@@ -4,13 +4,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-  childCommandMs,
-  folderMakeMs,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { stageTierMs } from "@babojubot/process/test-support";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const scripts = [
@@ -30,12 +26,13 @@ const scripts = [
 
 for (const { script, args } of scripts)
   for (const name of ["constructor", "toString"])
-    test(`${script} answers "${name}" with its usage`, () =>
-      withOwner(async (owner) => {
+    ownedTest(
+      `${script} answers "${name}" with its usage`,
+      "quick",
+      async (owner) => {
         const folder = await owner.within(
           owner.make("provider-arguments-"),
-          folderMakeMs,
-          "the arguments folder was not made"
+          "SCRIPT_TEST_FOLDER"
         );
         const result = spawnSync(
           process.execPath,
@@ -43,7 +40,7 @@ for (const { script, args } of scripts)
           {
             cwd: root,
             encoding: "utf8",
-            timeout: childCommandMs,
+            timeout: stageTierMs.step,
             killSignal: "SIGKILL",
             env: {
               ...Object.fromEntries(
@@ -61,4 +58,5 @@ for (const { script, args } of scripts)
         assert.equal(result.status, 2, result.stderr);
         assert.match(result.stderr, /^Usage: /);
         assert.equal(existsSync(path.join(folder, "fixture.json")), false);
-      }));
+      }
+    );

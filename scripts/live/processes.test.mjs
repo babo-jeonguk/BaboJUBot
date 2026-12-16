@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { test } from "node:test";
-import { withOwner } from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
 import { matchingPids, pidsFromPgrep, stillRunning } from "./processes.mjs";
 
 const pattern = "busy\\.mjs [0-9]+ marker$";
@@ -55,20 +54,19 @@ const noPgrep =
   process.platform === "win32" ? "pgrep does not exist on Windows" : false;
 const marker = `babojubot-pgrep-${process.pid}-${Date.now()}`;
 
-test(
+ownedTest(
   "the real pgrep finds the process whose command line matches",
-  { skip: noPgrep },
-  async () => {
-    await withOwner(async (owner) => {
-      const child = owner.ownChild(() =>
-        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", marker], {
-          stdio: "ignore",
-        })
-      );
-      await once(child, "spawn");
-      assert.deepEqual(matchingPids(`${marker}$`), [child.pid]);
-    });
-  }
+  "quick",
+  async (owner) => {
+    const child = owner.ownChild(() =>
+      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", marker], {
+        stdio: "ignore",
+      })
+    );
+    await owner.wait(owner.observe(child, "spawn"), "SCRIPT_CHILD_SPAWN");
+    assert.deepEqual(matchingPids(`${marker}$`), [child.pid]);
+  },
+  { skip: noPgrep }
 );
 
 test(
@@ -80,15 +78,19 @@ test(
   }
 );
 
-test("a stopped process is no longer running, and one left alive is named", async () => {
-  await withOwner(async (owner) => {
+ownedTest(
+  "a stopped process is no longer running, and one left alive is named",
+  "quick",
+  async (owner) => {
     const spawnIdle = () => {
       const child = owner.ownChild(() =>
         spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
           stdio: "ignore",
         })
       );
-      return once(child, "spawn").then(() => child);
+      return owner
+        .wait(owner.observe(child, "spawn"), "SCRIPT_CHILD_SPAWN")
+        .then(() => child);
     };
     const stopped = await spawnIdle();
     const alive = await spawnIdle();
@@ -99,5 +101,5 @@ test("a stopped process is no longer running, and one left alive is named", asyn
     assert.deepEqual(await stillRunning([stopped.pid, alive.pid], 500), [
       alive.pid,
     ]);
-  });
-});
+  }
+);

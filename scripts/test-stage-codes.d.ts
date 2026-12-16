@@ -8,5 +8,27 @@ declare module "@babojubot/process/test-support" {
     SCRIPT_TEST_FOLDER: Record<string, never>;
     /** 시험이 띄운 자식 프로그램의 끝 관찰. */
     SCRIPT_CHILD_EXIT: Record<string, never>;
+    /** 시험이 띄운 자식 프로그램이 떴는지 관찰. */
+    SCRIPT_CHILD_SPAWN: Record<string, never>;
+    /** 장면 준비가 끝나기를 기다리는 단계. */
+    CHAOS_RUN_SCENE_PREPARED: Record<string, never>;
+    /** 장면 준비의 거절을 받기까지. */
+    CHAOS_RUN_SCENE_PREPARE_REFUSED: Record<string, never>;
+    /** 장면 정리가 끝나기를 기다리는 단계. */
+    CHAOS_RUN_SCENE_CLEANED_UP: Record<string, never>;
+    /** record-cli가 첫 줄을 낼 때까지. */
+    RECORD_CLI_FIRST_LINE: Record<string, never>;
+    /** record-cli의 출력이 끝날 때까지. */
+    RECORD_CLI_OUTPUT_END: Record<string, never>;
+    /** 녹화에 찾는 기록이 닿을 때까지. */
+    RECORD_CLI_RECORDED_ROW: Record<string, never>;
+    /** 기록 프록시 연결이 열릴 때까지. */
+    RECORD_CLI_PROXY_CONNECT: Record<string, never>;
+    /** 기록 프록시 연결이 닫힐 때까지. */
+    RECORD_CLI_PROXY_CLOSED: Record<string, never>;
+    /** 기록 프록시가 요청을 받아 들일 때까지. */
+    RECORD_CLI_PROXY_TAKEN: Record<string, never>;
+    /** 기록 프록시를 거친 요청 하나의 답까지. */
+    RECORD_CLI_PROXY_FETCH: Record<string, never>;
   }
 }

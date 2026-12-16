@@ -5,7 +5,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
 import { accessShapes, skippedShapes } from "./lint-access-shapes.mjs";
 
 const repository = path.resolve(import.meta.dirname, "..");
@@ -51,8 +51,10 @@ const values = [
 // 같은 이름의 지역 값이 가리킬 값을 둔다.
 const prelude = `import { createRequire as makeRequire } from "node:module";\nconst require = makeRequire(import.meta.url);\nconst fakeValue = Symbol("fake");\n`;
 
-test("every access shape the generator makes reaches the same value as the canonical name", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "every access shape the generator makes reaches the same value as the canonical name",
+  "quick",
+  async (owner) => {
     const wrong = [];
     for (const entry of values) {
       const { value, home } = entry;
@@ -61,8 +63,7 @@ test("every access shape the generator makes reaches the same value as the canon
           ".access-shapes-",
           path.join(repository, home, "node_modules")
         ),
-        folderMakeMs,
-        `the access-shapes folder under ${home} was not made`
+        "SCRIPT_TEST_FOLDER"
       );
       const cases = accessShapes({
         value,
@@ -104,7 +105,8 @@ test("every access shape the generator makes reaches the same value as the canon
           );
     }
     assert.deepEqual(wrong, []);
-  }));
+  }
+);
 
 test("the generator leaves out shapes a module's format cannot reach, with the reason", () => {
   const reasons = (value) =>

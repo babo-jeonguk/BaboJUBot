@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
 import { Linter } from "eslint";
 import tseslint from "typescript-eslint";
 import {
@@ -493,8 +493,7 @@ test("does not take a local function named like require, createRequire or getBui
 async function samplePackage(owner, exports) {
   const root = await owner.within(
     owner.make("eslint-imports-package-"),
-    folderMakeMs,
-    "the eslint-imports-package folder was not made"
+    "SCRIPT_TEST_FOLDER"
   );
   const folder = "packages/sample";
   const manifest = { name: "@babojubot/sample", exports };
@@ -506,8 +505,10 @@ async function samplePackage(owner, exports) {
   return workspacePackage(folder, manifest, root);
 }
 
-test("resolves a workspace package entry as Node does: blocked, conditional and wildcard entries", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "resolves a workspace package entry as Node does: blocked, conditional and wildcard entries",
+  "quick",
+  async (owner) => {
     const pkg = await samplePackage(owner, {
       ".": { types: "./src/index.d.ts", import: "./src/index.ts" },
       "./testing": null,
@@ -529,10 +530,13 @@ test("resolves a workspace package entry as Node does: blocked, conditional and 
         ["./gone", { exported: false, file: undefined }],
       ]
     );
-  }));
+  }
+);
 
-test("resolves workspace package entries with Node's own resolver: invalid targets and wildcard key order", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "resolves workspace package entries with Node's own resolver: invalid targets and wildcard key order",
+  "quick",
+  async (owner) => {
     for (const order of ["short first", "long first"]) {
       const wildcards =
         order === "short first"
@@ -557,7 +561,8 @@ test("resolves workspace package entries with Node's own resolver: invalid targe
         order
       );
     }
-  }));
+  }
+);
 
 test("the setup files of a runner config are found by their static property name", () => {
   const read = (code) =>
