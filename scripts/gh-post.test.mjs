@@ -2,12 +2,19 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
   findLocalOnlyReferences,
+  findingText,
   loadContext,
   postToGitHub,
+  renderRefusal,
+  renderUsage,
+  undecidableCodes,
+  undecidableText,
+  usageCodes,
 } from "./gh-post.mjs";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { stageTierMs } from "@babojubot/process/test-support";
@@ -16,11 +23,6 @@ const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
 );
-
-const unknownRef =
-  "a link to a GitHub branch or commit not known here (write it with a full commit SHA or an origin branch name)";
-const ambiguousRef =
-  "a link to a GitHub ref that splits the path more than one way (write it with a full commit SHA or an origin branch name)";
 
 function git(cwd, ...args) {
   return execFileSync(
@@ -93,24 +95,56 @@ ownedTest(
   async (owner) => {
     await withFixture(owner, (fixture) => {
       const context = loadContext(fixture);
+      const found = (reference, line = 1) => [{ line, reference }];
       const rejected = [
-        "근거는 `.scratch/reference-cache/issue-1/`에 있다.",
-        "증거는 .scratch/chaos/<timestamp>/ 에 남긴다",
-        `원문은 ${fixture}/.scratch/run/log.md 에 있다`,
-        "[보고서](playwright-report/index.html)",
-        "[trace](./test-results/a/trace.zip)",
-        "https://github.com/acme/demo/blob/main/test-results/a/trace.zip",
-        "[캐시](https://github.com/Acme/Demo/tree/main/.scratch/reference-cache/issue-1)",
-        "[브랜치 파일](https://github.com/acme/demo/blob/fix/1-x/data/a.md)",
+        [
+          "근거는 `.scratch/reference-cache/issue-1/`에 있다.",
+          found(".scratch"),
+        ],
+        ["증거는 .scratch/chaos/<timestamp>/ 에 남긴다", found(".scratch")],
+        [`원문은 ${fixture}/.scratch/run/log.md 에 있다`, found(".scratch")],
+        [
+          "[보고서](playwright-report/index.html)",
+          found("playwright-report/index.html"),
+        ],
+        [
+          "[trace](./test-results/a/trace.zip)",
+          found("./test-results/a/trace.zip"),
+        ],
+        [
+          "https://github.com/acme/demo/blob/main/test-results/a/trace.zip",
+          found(
+            "https://github.com/acme/demo/blob/main/test-results/a/trace.zip"
+          ),
+        ],
+        [
+          "[캐시](https://github.com/Acme/Demo/tree/main/.scratch/reference-cache/issue-1)",
+          found(
+            "https://github.com/Acme/Demo/tree/main/.scratch/reference-cache/issue-1"
+          ),
+        ],
+        [
+          "[브랜치 파일](https://github.com/acme/demo/blob/fix/1-x/data/a.md)",
+          found("https://github.com/acme/demo/blob/fix/1-x/data/a.md"),
+        ],
         // 참조식 링크 정의(CommonMark §4.7)도 링크다.
-        "[보고서][r]\n\n[r]: playwright-report/index.html",
-        "[trace]: ./test-results/a/trace.zip",
-        '<a href="playwright-report/index.html">보고서</a>',
+        [
+          "[보고서][r]\n\n[r]: playwright-report/index.html",
+          found("playwright-report/index.html", 3),
+        ],
+        [
+          "[trace]: ./test-results/a/trace.zip",
+          found("./test-results/a/trace.zip"),
+        ],
+        [
+          '<a href="playwright-report/index.html">보고서</a>',
+          [{ line: 1, undecidable: { code: "RAW_HTML_HREF" } }],
+        ],
       ];
-      for (const text of rejected)
-        assert.notEqual(
-          findLocalOnlyReferences(text, context).length,
-          0,
+      for (const [text, findings] of rejected)
+        assert.deepEqual(
+          findLocalOnlyReferences(text, context),
+          findings,
           `expected rejection: ${text}`
         );
     });
@@ -170,13 +204,13 @@ ownedTest(
   "quick",
   async (owner) => {
     await withFixture(owner, (fixture) => {
-      const [finding] = findLocalOnlyReferences(
-        "첫 줄\n자세한 건 `.scratch/x.md` 참고",
-        loadContext(fixture)
+      assert.deepEqual(
+        findLocalOnlyReferences(
+          "첫 줄\n자세한 건 `.scratch/x.md` 참고",
+          loadContext(fixture)
+        ),
+        [{ line: 2, reference: ".scratch" }]
       );
-      assert.ok(finding && "reference" in finding, "no path finding");
-      assert.equal(finding.line, 2);
-      assert.match(finding.reference, /\.scratch/);
     });
   }
 );
@@ -194,16 +228,18 @@ function post(fixture, args, { stdin = "" } = {}) {
     },
     report: (message) => errors.push(message),
   });
-  return { status, calls, errors: errors.join("\n") };
+  return { status, calls, errors };
 }
 
 ownedTest("a clean body is passed to gh unchanged", "quick", async (owner) => {
   await withFixture(owner, (fixture) => {
     fs.writeFileSync(path.join(fixture, "body.md"), "결과를 요약했다.\n");
     const args = ["issue", "comment", "12", "--body-file", "body.md"];
-    const { status, calls } = post(fixture, args);
-    assert.equal(status, 0);
-    assert.deepEqual(calls, [{ args, input: undefined }]);
+    assert.deepEqual(post(fixture, args), {
+      status: 0,
+      calls: [{ args, input: undefined }],
+      errors: [],
+    });
   });
 });
 
@@ -216,17 +252,18 @@ ownedTest(
         path.join(fixture, "body.md"),
         "요약\n\n원문은 `.scratch/reference-cache/issue-1/`\n"
       );
-      const { status, calls, errors } = post(fixture, [
-        "issue",
-        "comment",
-        "12",
-        "--body-file",
-        "body.md",
-      ]);
-      assert.equal(status, 1);
-      assert.deepEqual(calls, []);
-      assert.match(errors, /body\.md:3/);
-      assert.match(errors, /\.scratch/);
+      assert.deepEqual(
+        post(fixture, ["issue", "comment", "12", "--body-file", "body.md"]),
+        {
+          status: 1,
+          calls: [],
+          errors: [
+            renderRefusal([
+              { source: "body.md", line: 3, reference: ".scratch" },
+            ]),
+          ],
+        }
+      );
     });
   }
 );
@@ -240,69 +277,65 @@ ownedTest(
       const cases = [
         [
           "[보고서](< playwright-report/index.html>)",
-          "a link path with space at either end",
+          "PATH_SPACE_AT_END",
           " playwright-report/index.html",
         ],
         [
           "[trace](test-results/a%09trace.zip)",
-          "a link path with a control character",
+          "PATH_CONTROL_CHARACTER",
           "test-results/a%09trace.zip",
         ],
         [
           "[trace](test-results\\a\\trace.zip)",
-          "a link path with a backslash",
+          "PATH_BACKSLASH",
           "test-results\\a\\trace.zip",
         ],
         [
           "[trace](//github.com/acme/demo/blob/main/test-results/a/trace.zip)",
-          "a link path that starts with //",
+          "PATH_DOUBLE_SLASH",
           "//github.com/acme/demo/blob/main/test-results/a/trace.zip",
         ],
         [
           "[보고서](docs/../playwright-report/index.html)",
-          "a link path with a .. segment",
+          "PATH_PARENT_SEGMENT",
           "docs/../playwright-report/index.html",
         ],
-        [
-          "[밖](../../outside.md)",
-          "a link path with a .. segment",
-          "../../outside.md",
-        ],
+        ["[밖](../../outside.md)", "PATH_PARENT_SEGMENT", "../../outside.md"],
         [
           "[trace](./test-results:a/trace.zip)",
-          "a link path with a colon",
+          "PATH_COLON",
           "./test-results:a/trace.zip",
         ],
         [
           "https://github.com/acme/demo/blob/main/test-results%5Ca%5Ctrace.zip",
-          "a link path with a backslash",
+          "PATH_BACKSLASH",
           "https://github.com/acme/demo/blob/main/test-results%5Ca%5Ctrace.zip",
         ],
         [
           "[문서](docs/%E0%A4%A.md)",
-          "a link path with invalid percent-encoding",
+          "PATH_BAD_PERCENT_ENCODING",
           "docs/%E0%A4%A.md",
         ],
         [
           "https://github.com/acme/demo/blob/main/docs/%E0%A4%A.md",
-          "a link path with invalid percent-encoding",
+          "PATH_BAD_PERCENT_ENCODING",
           "https://github.com/acme/demo/blob/main/docs/%E0%A4%A.md",
         ],
         [
           "https://github.com/acme/demo/blob/no-such-ref/docs/a.md",
-          unknownRef,
+          "REF_UNKNOWN",
           "https://github.com/acme/demo/blob/no-such-ref/docs/a.md",
         ],
         [
           "[주소](<https://[github.com/acme/demo>)",
-          "a link address the URL parser cannot read",
+          "URL_UNPARSEABLE",
           "https://[github.com/acme/demo",
         ],
       ];
-      for (const [text, reason, url] of cases)
+      for (const [text, code, target] of cases)
         assert.deepEqual(
           findLocalOnlyReferences(text, context),
-          [{ line: 1, undecidable: `${reason}: ${url}` }],
+          [{ line: 1, undecidable: { code, target } }],
           text
         );
     });
@@ -331,19 +364,19 @@ ownedTest(
       const context = loadContext(fixture);
       const file = (ref, rest) =>
         `https://github.com/acme/demo/blob/${ref}/${rest}`;
-      for (const [url, reason] of [
-        [file("origin/main", "docs/a.md"), unknownRef],
-        [file("refs/remotes/origin/main", "docs/a.md"), unknownRef],
-        [file("ORIG_HEAD", "docs/a.md"), unknownRef],
-        [file("HEAD", "docs/a.md"), unknownRef],
-        [file("local-only", "docs/a.md"), unknownRef],
-        [file(head.slice(0, 7), "docs/a.md"), unknownRef],
-        [file(unpushed, "docs/a.md"), unknownRef],
-        [file(head, "x/docs/a.md"), ambiguousRef],
+      for (const [url, code] of [
+        [file("origin/main", "docs/a.md"), "REF_UNKNOWN"],
+        [file("refs/remotes/origin/main", "docs/a.md"), "REF_UNKNOWN"],
+        [file("ORIG_HEAD", "docs/a.md"), "REF_UNKNOWN"],
+        [file("HEAD", "docs/a.md"), "REF_UNKNOWN"],
+        [file("local-only", "docs/a.md"), "REF_UNKNOWN"],
+        [file(head.slice(0, 7), "docs/a.md"), "REF_UNKNOWN"],
+        [file(unpushed, "docs/a.md"), "REF_UNKNOWN"],
+        [file(head, "x/docs/a.md"), "REF_AMBIGUOUS"],
       ])
         assert.deepEqual(
           findLocalOnlyReferences(url, context),
-          [{ line: 1, undecidable: `${reason}: ${url}` }],
+          [{ line: 1, undecidable: { code, target: url } }],
           url
         );
       // 태그 fix는 ref가 아니므로 origin 브랜치 fix/1-x로 경로(data/a.md)를 정한다.
@@ -377,10 +410,7 @@ ownedTest(
       git(fixture, "remote", "remove", "origin");
       const url = "https://github.com/acme/demo/blob/main/docs/a.md";
       assert.deepEqual(findLocalOnlyReferences(url, loadContext(fixture)), [
-        {
-          line: 1,
-          undecidable: `a link to GitHub while this checkout has no GitHub origin: ${url}`,
-        },
+        { line: 1, undecidable: { code: "NO_GITHUB_ORIGIN", target: url } },
       ]);
     });
   }
@@ -396,18 +426,21 @@ ownedTest(
         path.join(fixture, "body.md"),
         '요약\n\n<a href="playwright-report&#47;index.html">보고서</a>\n'
       );
-      const { status, calls, errors } = post(fixture, [
-        "issue",
-        "comment",
-        "12",
-        "--body-file",
-        "body.md",
-      ]);
-      assert.equal(status, 1);
-      assert.deepEqual(calls, []);
-      assert.match(
-        errors,
-        /Cannot tell where a link points in published text body\.md:3: href in raw HTML \(write the link in Markdown\)$/m
+      assert.deepEqual(
+        post(fixture, ["issue", "comment", "12", "--body-file", "body.md"]),
+        {
+          status: 1,
+          calls: [],
+          errors: [
+            renderRefusal([
+              {
+                source: "body.md",
+                line: 3,
+                undecidable: { code: "RAW_HTML_HREF" },
+              },
+            ]),
+          ],
+        }
       );
     });
   }
@@ -420,22 +453,32 @@ ownedTest(
     await withFixture(owner, (fixture) => {
       fs.writeFileSync(path.join(fixture, "bad.md"), "see .scratch/x\n");
       const cases = [
-        ["issue", "comment", "1", "--body", "see .scratch/x"],
-        ["issue", "comment", "1", "-b", "see .scratch/x"],
-        ["issue", "comment", "1", "--body=see .scratch/x"],
-        ["issue", "create", "--title", "fix .scratch/x", "--body", "ok"],
-        ["pr", "create", "-t", "fix .scratch/x", "-b", "ok"],
-        ["pr", "edit", "3", "-F", "bad.md"],
-        ["pr", "review", "3", "--comment", "--body-file=bad.md"],
-        ["issue", "close", "1", "--comment", "see .scratch/x"],
-        ["pr", "close", "1", "-c", "see .scratch/x"],
-        ["pr", "merge", "1", "--subject", "fix .scratch/x"],
+        [["issue", "comment", "1", "--body", "see .scratch/x"], "--body"],
+        [["issue", "comment", "1", "-b", "see .scratch/x"], "-b"],
+        [["issue", "comment", "1", "--body=see .scratch/x"], "--body"],
+        [
+          ["issue", "create", "--title", "fix .scratch/x", "--body", "ok"],
+          "--title",
+        ],
+        [["pr", "create", "-t", "fix .scratch/x", "-b", "ok"], "-t"],
+        [["pr", "edit", "3", "-F", "bad.md"], "bad.md"],
+        [["pr", "review", "3", "--comment", "--body-file=bad.md"], "bad.md"],
+        [["issue", "close", "1", "--comment", "see .scratch/x"], "--comment"],
+        [["pr", "close", "1", "-c", "see .scratch/x"], "-c"],
+        [["pr", "merge", "1", "--subject", "fix .scratch/x"], "--subject"],
       ];
-      for (const args of cases) {
-        const { status, calls } = post(fixture, args);
-        assert.equal(status, 1, `expected rejection: ${args.join(" ")}`);
-        assert.deepEqual(calls, []);
-      }
+      for (const [args, source] of cases)
+        assert.deepEqual(
+          post(fixture, args),
+          {
+            status: 1,
+            calls: [],
+            errors: [
+              renderRefusal([{ source, line: 1, reference: ".scratch" }]),
+            ],
+          },
+          `expected rejection: ${args.join(" ")}`
+        );
     });
   }
 );
@@ -446,29 +489,52 @@ ownedTest(
   async (owner) => {
     await withFixture(owner, (fixture) => {
       const args = ["pr", "comment", "3", "--body-file", "-"];
-      const clean = post(fixture, args, { stdin: "요약만 남긴다.\n" });
-      assert.equal(clean.status, 0);
-      assert.deepEqual(clean.calls, [{ args, input: "요약만 남긴다.\n" }]);
-
-      const dirty = post(fixture, args, { stdin: "원문은 .scratch/x\n" });
-      assert.equal(dirty.status, 1);
-      assert.deepEqual(dirty.calls, []);
+      assert.deepEqual(post(fixture, args, { stdin: "요약만 남긴다.\n" }), {
+        status: 0,
+        calls: [{ args, input: "요약만 남긴다.\n" }],
+        errors: [],
+      });
+      assert.deepEqual(post(fixture, args, { stdin: "원문은 .scratch/x\n" }), {
+        status: 1,
+        calls: [],
+        errors: [
+          renderRefusal([{ source: "stdin", line: 1, reference: ".scratch" }]),
+        ],
+      });
     });
   }
 );
 
 ownedTest("usage errors do not reach gh", "quick", async (owner) => {
   await withFixture(owner, (fixture) => {
-    for (const args of [
-      [],
-      ["api", "repos/acme/demo/issues/1/comments", "-f", "body=x"],
-      ["issue", "comment", "1", "--body-file", "missing.md"],
-      ["issue", "comment", "1", "--body"],
-    ]) {
-      const { status, calls } = post(fixture, args);
-      assert.equal(status, 2, `expected usage error: ${args.join(" ")}`);
-      assert.deepEqual(calls, []);
-    }
+    let missing;
+    assert.throws(
+      () => fs.readFileSync(path.join(fixture, "missing.md"), "utf8"),
+      (error) => {
+        missing = error;
+        return error instanceof Error && "code" in error;
+      }
+    );
+    for (const [args, detail] of [
+      [[], { code: "UNSUPPORTED_COMMAND" }],
+      [
+        ["api", "repos/acme/demo/issues/1/comments", "-f", "body=x"],
+        { code: "UNSUPPORTED_COMMAND" },
+      ],
+      [
+        ["issue", "comment", "1", "--body-file", "missing.md"],
+        { code: "BODY_UNREADABLE", file: "missing.md", cause: missing },
+      ],
+      [
+        ["issue", "comment", "1", "--body"],
+        { code: "OPTION_NEEDS_VALUE", name: "--body" },
+      ],
+    ])
+      assert.deepEqual(
+        post(fixture, args),
+        { status: 2, calls: [], errors: [renderUsage(detail)] },
+        `expected usage error: ${args.join(" ")}`
+      );
   });
 });
 
@@ -496,11 +562,138 @@ ownedTest(
           env: { ...process.env, PATH: "" },
         }
       );
-      assert.ifError(result.error);
-      assert.equal(result.signal, null, result.stderr);
-      assert.equal(result.status, 1, result.stderr);
-      assert.match(result.stderr, /\.scratch/);
-      assert.doesNotMatch(result.stderr, /ENOENT/);
+      const { error, status, signal, stdout, stderr } = result;
+      assert.deepEqual(
+        { error, status, signal, stdout, stderr },
+        {
+          error: undefined,
+          status: 1,
+          signal: null,
+          stdout: "",
+          stderr: renderRefusal([
+            { source: "--body", line: 1, reference: ".scratch" },
+          ]),
+        }
+      );
     });
   }
 );
+/** @typedef {import("./gh-post.mjs").Undecidable} Undecidable */
+/** @typedef {import("./gh-post.mjs").PostUsage} PostUsage */
+
+// 글이 code에서 나오는지 보도록 code마다 같은 대상을 쓴다.
+const target = "docs/a.md";
+const refAdvice = "(write it with a full commit SHA or an origin branch name)";
+
+/** @type {{ [C in Undecidable["code"]]: { undecidable: Extract<Undecidable, { code: C }>, text: string } }} */
+const undecidableLines = {
+  URL_UNPARSEABLE: {
+    undecidable: { code: "URL_UNPARSEABLE", target },
+    text: `a link address the URL parser cannot read: ${target}`,
+  },
+  NO_GITHUB_ORIGIN: {
+    undecidable: { code: "NO_GITHUB_ORIGIN", target },
+    text: `a link to GitHub while this checkout has no GitHub origin: ${target}`,
+  },
+  PATH_BAD_PERCENT_ENCODING: {
+    undecidable: { code: "PATH_BAD_PERCENT_ENCODING", target },
+    text: `a link path with invalid percent-encoding: ${target}`,
+  },
+  REF_UNKNOWN: {
+    undecidable: { code: "REF_UNKNOWN", target },
+    text: `a link to a GitHub branch or commit not known here ${refAdvice}: ${target}`,
+  },
+  REF_AMBIGUOUS: {
+    undecidable: { code: "REF_AMBIGUOUS", target },
+    text: `a link to a GitHub ref that splits the path more than one way ${refAdvice}: ${target}`,
+  },
+  PATH_SPACE_AT_END: {
+    undecidable: { code: "PATH_SPACE_AT_END", target },
+    text: `a link path with space at either end: ${target}`,
+  },
+  PATH_CONTROL_CHARACTER: {
+    undecidable: { code: "PATH_CONTROL_CHARACTER", target },
+    text: `a link path with a control character: ${target}`,
+  },
+  PATH_BACKSLASH: {
+    undecidable: { code: "PATH_BACKSLASH", target },
+    text: `a link path with a backslash: ${target}`,
+  },
+  PATH_DOUBLE_SLASH: {
+    undecidable: { code: "PATH_DOUBLE_SLASH", target },
+    text: `a link path that starts with //: ${target}`,
+  },
+  PATH_PARENT_SEGMENT: {
+    undecidable: { code: "PATH_PARENT_SEGMENT", target },
+    text: `a link path with a .. segment: ${target}`,
+  },
+  PATH_COLON: {
+    undecidable: { code: "PATH_COLON", target },
+    text: `a link path with a colon: ${target}`,
+  },
+  RAW_HTML_HREF: {
+    undecidable: { code: "RAW_HTML_HREF" },
+    text: "href in raw HTML (write the link in Markdown)",
+  },
+};
+
+/** @type {{ [C in PostUsage["code"]]: { detail: Extract<PostUsage, { code: C }>, text: string } }} */
+const usageLines = {
+  UNSUPPORTED_COMMAND: {
+    detail: { code: "UNSUPPORTED_COMMAND" },
+    text: "Only `gh issue ...` and `gh pr ...` are supported.",
+  },
+  OPTION_NEEDS_VALUE: {
+    detail: { code: "OPTION_NEEDS_VALUE", name: "--body" },
+    text: "--body needs a value.",
+  },
+  BODY_UNREADABLE: {
+    detail: {
+      code: "BODY_UNREADABLE",
+      file: "body.md",
+      cause: new Error("gone"),
+    },
+    text: "Cannot read body.md: gone",
+  },
+};
+
+test("renders each undecidable link, usage refusal and finding as its text", () => {
+  assert.deepEqual(
+    Object.keys(undecidableLines).sort(),
+    [...undecidableCodes].sort()
+  );
+  for (const { undecidable, text } of Object.values(undecidableLines))
+    assert.equal(undecidableText(undecidable), text, undecidable.code);
+  const reasons = Object.values(undecidableLines).map(({ text }) => text);
+  assert.equal(new Set(reasons).size, reasons.length);
+
+  assert.deepEqual(Object.keys(usageLines).sort(), [...usageCodes].sort());
+  for (const { detail, text } of Object.values(usageLines))
+    assert.equal(
+      renderUsage(detail),
+      `${text}\nUsage: node scripts/gh-post.mjs <issue|pr> <subcommand> [gh arguments]\n`,
+      detail.code
+    );
+  const usages = Object.values(usageLines).map(({ text }) => text);
+  assert.equal(new Set(usages).size, usages.length);
+  // 원인이 Error가 아닌 값이면 그 값의 글을 싣는다.
+  assert.equal(
+    renderUsage({ code: "BODY_UNREADABLE", file: "body.md", cause: "gone" }),
+    renderUsage(usageLines.BODY_UNREADABLE.detail)
+  );
+
+  const local = { source: "body.md", line: 3, reference: ".scratch" };
+  const link = {
+    source: "body.md",
+    line: 3,
+    undecidable: undecidableLines.URL_UNPARSEABLE.undecidable,
+  };
+  const pathLine = "Local-only path in published text body.md:3: .scratch";
+  const linkLine = `Cannot tell where a link points in published text body.md:3: ${undecidableLines.URL_UNPARSEABLE.text}`;
+  assert.equal(findingText(local), pathLine);
+  assert.equal(findingText(link), linkLine);
+  assert.equal(
+    renderRefusal([local, link]),
+    `${pathLine}\n${linkLine}\nNothing was posted. Readers cannot open Git-ignored paths: summarize the content in the text or link a committed file instead. Write a link that cannot be judged as a Markdown link with a plain repository path.\n`
+  );
+});

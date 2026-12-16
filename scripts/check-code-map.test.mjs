@@ -4,13 +4,22 @@ import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
+import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { findCodeMapProblems } from "./check-code-map.mjs";
+import {
+  findCodeMapProblems,
+  problemCodes,
+  problemText,
+  renderProblems,
+} from "./check-code-map.mjs";
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const area = "docs/agents/code-map/area.md";
+/** 이름·시험 이름을 찾은 범위: 줄이 가리키는 파일들 또는 저장소 전체. */
+const pointed = (...files) => ({ code: "POINTED", files });
+const all = { code: "ALL" };
 
 function table(...rows) {
   return [
@@ -77,7 +86,13 @@ ownedTest(
         ]),
       }),
       [
-        `${area}:5: 없는 이름 \`planRunBegin\` — 이 줄이 가리키는 파일: packages/core/src/run.ts`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "planRunBegin",
+          scope: pointed("packages/core/src/run.ts"),
+        },
       ]
     );
   }
@@ -94,7 +109,13 @@ ownedTest(
         [area]: table(["실행 시작", "core/run.ts `claimNextRun`", ""]),
       }),
       [
-        `${area}:5: 없는 이름 \`claimNextRun\` — 이 줄이 가리키는 파일: packages/core/src/run.ts`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "claimNextRun",
+          scope: pointed("packages/core/src/run.ts"),
+        },
       ]
     );
   }
@@ -120,9 +141,27 @@ ownedTest(
       ),
     };
     assert.deepEqual(await problemsOf(owner, files), [
-      `${area}:5: 없는 이름 \`releaseSlot\` — 저장소 소스 코드 전체에서 찾음`,
-      `${area}:5: 없는 이름 \`lockedName\` — 저장소 소스 코드 전체에서 찾음`,
-      `${area}:5: 없는 이름 \`configName\` — 저장소 소스 코드 전체에서 찾음`,
+      {
+        code: "NAME_MISSING",
+        file: area,
+        line: 5,
+        name: "releaseSlot",
+        scope: all,
+      },
+      {
+        code: "NAME_MISSING",
+        file: area,
+        line: 5,
+        name: "lockedName",
+        scope: all,
+      },
+      {
+        code: "NAME_MISSING",
+        file: area,
+        line: 5,
+        name: "configName",
+        scope: all,
+      },
     ]);
   }
 );
@@ -160,7 +199,14 @@ ownedTest(
         ...core,
         [area]: table(["실행 시작", "core/start.ts", ""]),
       }),
-      [`${area}:5: 맞는 파일이 없는 파일 표기 \`core/start.ts\``]
+      [
+        {
+          code: "FILE_UNMATCHED",
+          file: area,
+          line: 5,
+          notation: "core/start.ts",
+        },
+      ]
     );
   }
 );
@@ -176,7 +222,16 @@ ownedTest(
         [area]: table(["실행 시작", "run.ts `planRunStart`", ""]),
       }),
       [
-        `${area}:5: 여러 파일과 맞는 파일 표기 \`run.ts\`: packages/contracts/src/run.ts, packages/core/src/run.ts — 경로를 더 적어 하나로 좁히세요`,
+        {
+          code: "FILE_AMBIGUOUS",
+          file: area,
+          line: 5,
+          notation: "run.ts",
+          matches: [
+            "packages/contracts/src/run.ts",
+            "packages/core/src/run.ts",
+          ],
+        },
       ]
     );
   }
@@ -256,10 +311,35 @@ ownedTest(
         ]),
       }),
       [
-        `${area}:5: 없는 패키지 입구 \`@babojubot/process/test-cleanup\` — Node가 packages/process/package.json의 exports로 풀지 못함(ERR_PACKAGE_PATH_NOT_EXPORTED); exports: ., ./remove-folder, ./fixtures/*`,
-        `${area}:5: 없는 패키지 \`@babojubot/launch\` — workspace 패키지가 아니고 어느 package.json에도 의존성으로 없음`,
-        `${area}:5: 없는 패키지 입구 \`@babojubot/web/src/gone.tsx\` — apps/web/package.json에 exports가 없고 apps/web/src/gone.tsx 파일도 없음`,
-        `${area}:5: 없는 패키지 \`@vitest/ui\` — workspace 패키지가 아니고 어느 package.json에도 의존성으로 없음`,
+        {
+          code: "PACKAGE_ENTRY_REFUSED",
+          file: area,
+          line: 5,
+          specifier: "@babojubot/process/test-cleanup",
+          manifest: "packages/process/package.json",
+          refused: "ERR_PACKAGE_PATH_NOT_EXPORTED",
+          exportKeys: [".", "./remove-folder", "./fixtures/*"],
+        },
+        {
+          code: "PACKAGE_MISSING",
+          file: area,
+          line: 5,
+          specifier: "@babojubot/launch",
+        },
+        {
+          code: "PACKAGE_ENTRY_NO_EXPORTS",
+          file: area,
+          line: 5,
+          specifier: "@babojubot/web/src/gone.tsx",
+          manifest: "apps/web/package.json",
+          target: "apps/web/src/gone.tsx",
+        },
+        {
+          code: "PACKAGE_MISSING",
+          file: area,
+          line: 5,
+          specifier: "@vitest/ui",
+        },
       ]
     );
   }
@@ -293,11 +373,73 @@ ownedTest(
         ]),
       }),
       [
-        `${area}:5: 없는 패키지 입구 \`@babojubot/process/testing\` — Node가 packages/process/package.json의 exports로 풀지 못함(ERR_PACKAGE_PATH_NOT_EXPORTED); exports: ., ./remove-folder, ./internal/*, ./testing, ./gone, ./fixtures/*, ./browser`,
-        `${area}:5: 없는 패키지 입구 \`@babojubot/process/internal/secret\` — Node가 packages/process/package.json의 exports로 풀지 못함(ERR_PACKAGE_PATH_NOT_EXPORTED); exports: ., ./remove-folder, ./internal/*, ./testing, ./gone, ./fixtures/*, ./browser`,
-        `${area}:5: 없는 패키지 입구 \`@babojubot/process/gone\` — packages/process/package.json exports가 푼 packages/process/src/gone.ts 파일이 없음`,
-        `${area}:5: 없는 패키지 입구 \`@babojubot/process/fixtures/missing\` — packages/process/package.json exports가 푼 packages/process/src/fixtures/missing.ts 파일이 없음`,
-        `${area}:5: 없는 패키지 입구 \`@babojubot/process/browser\` — Node가 packages/process/package.json의 exports로 풀지 못함(ERR_PACKAGE_PATH_NOT_EXPORTED); exports: ., ./remove-folder, ./internal/*, ./testing, ./gone, ./fixtures/*, ./browser`,
+        {
+          code: "PACKAGE_ENTRY_REFUSED",
+          file: area,
+          line: 5,
+          specifier: "@babojubot/process/testing",
+          manifest: "packages/process/package.json",
+          refused: "ERR_PACKAGE_PATH_NOT_EXPORTED",
+          exportKeys: [
+            ".",
+            "./remove-folder",
+            "./internal/*",
+            "./testing",
+            "./gone",
+            "./fixtures/*",
+            "./browser",
+          ],
+        },
+        {
+          code: "PACKAGE_ENTRY_REFUSED",
+          file: area,
+          line: 5,
+          specifier: "@babojubot/process/internal/secret",
+          manifest: "packages/process/package.json",
+          refused: "ERR_PACKAGE_PATH_NOT_EXPORTED",
+          exportKeys: [
+            ".",
+            "./remove-folder",
+            "./internal/*",
+            "./testing",
+            "./gone",
+            "./fixtures/*",
+            "./browser",
+          ],
+        },
+        {
+          code: "PACKAGE_ENTRY_TARGET_MISSING",
+          file: area,
+          line: 5,
+          specifier: "@babojubot/process/gone",
+          manifest: "packages/process/package.json",
+          target: "packages/process/src/gone.ts",
+        },
+        {
+          code: "PACKAGE_ENTRY_TARGET_MISSING",
+          file: area,
+          line: 5,
+          specifier: "@babojubot/process/fixtures/missing",
+          manifest: "packages/process/package.json",
+          target: "packages/process/src/fixtures/missing.ts",
+        },
+        {
+          code: "PACKAGE_ENTRY_REFUSED",
+          file: area,
+          line: 5,
+          specifier: "@babojubot/process/browser",
+          manifest: "packages/process/package.json",
+          refused: "ERR_PACKAGE_PATH_NOT_EXPORTED",
+          exportKeys: [
+            ".",
+            "./remove-folder",
+            "./internal/*",
+            "./testing",
+            "./gone",
+            "./fixtures/*",
+            "./browser",
+          ],
+        },
       ]
     );
   }
@@ -332,16 +474,20 @@ ownedTest(
           "",
         ]),
       });
+      const refused = (specifier) => ({
+        code: "PACKAGE_ENTRY_REFUSED",
+        file: area,
+        line: 5,
+        specifier,
+        manifest: "packages/process/package.json",
+        refused: "ERR_INVALID_PACKAGE_TARGET",
+        exportKeys: [".", "./up", "./nm", ...Object.keys(wildcards)],
+      });
       assert.deepEqual(
-        problems.map((problem) => problem.replace(/ — .*/, "")),
-        [
-          `${area}:5: 없는 패키지 입구 \`@babojubot/process/up\``,
-          `${area}:5: 없는 패키지 입구 \`@babojubot/process/nm\``,
-        ],
+        problems,
+        [refused("@babojubot/process/up"), refused("@babojubot/process/nm")],
         order
       );
-      for (const problem of problems)
-        assert.match(problem, /ERR_INVALID_PACKAGE_TARGET/, order);
     }
   }
 );
@@ -368,9 +514,27 @@ ownedTest(
         ]),
       }),
       [
-        `${area}:5: 부를 수 있는 정의가 없는 호출 표기 \`status()\` — 이 줄이 가리키는 파일: apps/server/src/run.ts`,
-        `${area}:5: 부를 수 있는 정의가 없는 호출 표기 \`limit()\` — 이 줄이 가리키는 파일: apps/server/src/run.ts`,
-        `${area}:5: 부를 수 있는 정의가 없는 호출 표기 \`Run.status()\` — 이 줄이 가리키는 파일: apps/server/src/run.ts`,
+        {
+          code: "CALLABLE_MISSING",
+          file: area,
+          line: 5,
+          span: "status()",
+          scope: pointed("apps/server/src/run.ts"),
+        },
+        {
+          code: "CALLABLE_MISSING",
+          file: area,
+          line: 5,
+          span: "limit()",
+          scope: pointed("apps/server/src/run.ts"),
+        },
+        {
+          code: "CALLABLE_MISSING",
+          file: area,
+          line: 5,
+          span: "Run.status()",
+          scope: pointed("apps/server/src/run.ts"),
+        },
       ]
     );
   }
@@ -397,9 +561,26 @@ ownedTest(
         ),
       }),
       [
-        `${area}:5: 없는 이름 \`planRunGone\` — 저장소 소스 코드 전체에서 찾음`,
-        `${area}:6: 맞는 파일이 없는 파일 표기 \`docs/agents/gone.md\``,
-        `${area}:7: 여러 파일과 맞는 파일 표기 \`README.md\`: README.md, docs/README.md — 경로를 더 적어 하나로 좁히세요`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "planRunGone",
+          scope: all,
+        },
+        {
+          code: "FILE_UNMATCHED",
+          file: area,
+          line: 6,
+          notation: "docs/agents/gone.md",
+        },
+        {
+          code: "FILE_AMBIGUOUS",
+          file: area,
+          line: 7,
+          notation: "README.md",
+          matches: ["README.md", "docs/README.md"],
+        },
       ]
     );
   }
@@ -419,9 +600,29 @@ ownedTest(
         ]),
       }),
       [
-        `${area}:5: 없는 pnpm 스크립트 \`pnpm check:gone\` — package.json의 scripts에 check:gone 없음`,
-        `${area}:5: 없는 pnpm 스크립트 \`pnpm --filter @babojubot/web run build\` — apps/web/package.json의 scripts에 build 없음`,
-        `${area}:5: 없는 pnpm 스크립트 \`pnpm --filter @babojubot/nope test\` — workspace 패키지 @babojubot/nope 없음`,
+        {
+          code: "PNPM_NO_SCRIPT",
+          file: area,
+          line: 5,
+          command: "pnpm check:gone",
+          manifest: "package.json",
+          script: "check:gone",
+        },
+        {
+          code: "PNPM_NO_SCRIPT",
+          file: area,
+          line: 5,
+          command: "pnpm --filter @babojubot/web run build",
+          manifest: "apps/web/package.json",
+          script: "build",
+        },
+        {
+          code: "PNPM_NO_PACKAGE",
+          file: area,
+          line: 5,
+          command: "pnpm --filter @babojubot/nope test",
+          target: "@babojubot/nope",
+        },
       ]
     );
   }
@@ -471,8 +672,20 @@ ownedTest(
       ]),
     });
     assert.deepEqual(problems, [
-      `${area}:5: 없는 이름 \`hub.publish\` — 이 줄이 가리키는 파일: apps/server/src/dispatcher.ts`,
-      `${area}:5: 없는 이름 \`RunDispatcher.kick\` — 이 줄이 가리키는 파일: apps/server/src/dispatcher.ts`,
+      {
+        code: "NAME_MISSING",
+        file: area,
+        line: 5,
+        name: "hub.publish",
+        scope: pointed("apps/server/src/dispatcher.ts"),
+      },
+      {
+        code: "NAME_MISSING",
+        file: area,
+        line: 5,
+        name: "RunDispatcher.kick",
+        scope: pointed("apps/server/src/dispatcher.ts"),
+      },
     ]);
   }
 );
@@ -501,10 +714,34 @@ ownedTest(
         ]),
       }),
       [
-        `${area}:5: 부를 수 있는 정의가 없는 호출 표기 \`watchSelection()\` — 이 줄이 가리키는 파일: apps/web/src/selection.ts`,
-        `${area}:5: 부를 수 있는 정의가 없는 호출 표기 \`pollSelection()\` — 이 줄이 가리키는 파일: apps/web/src/selection.ts`,
-        `${area}:5: 부를 수 있는 정의가 없는 호출 표기 \`zoom()\` — 이 줄이 가리키는 파일: apps/web/src/selection.ts`,
-        `${area}:5: 부를 수 있는 정의가 없는 호출 표기 \`resetSelection()\` — 이 줄이 가리키는 파일: apps/web/src/selection.ts`,
+        {
+          code: "CALLABLE_MISSING",
+          file: area,
+          line: 5,
+          span: "watchSelection()",
+          scope: pointed("apps/web/src/selection.ts"),
+        },
+        {
+          code: "CALLABLE_MISSING",
+          file: area,
+          line: 5,
+          span: "pollSelection()",
+          scope: pointed("apps/web/src/selection.ts"),
+        },
+        {
+          code: "CALLABLE_MISSING",
+          file: area,
+          line: 5,
+          span: "zoom()",
+          scope: pointed("apps/web/src/selection.ts"),
+        },
+        {
+          code: "CALLABLE_MISSING",
+          file: area,
+          line: 5,
+          span: "resetSelection()",
+          scope: pointed("apps/web/src/selection.ts"),
+        },
       ]
     );
   }
@@ -528,8 +765,20 @@ ownedTest(
         ]),
       }),
       [
-        `${area}:5: 없는 이름 \`planRunStart\` — 이 줄이 가리키는 파일: packages/core/src/run.ts`,
-        `${area}:5: 없는 이름 \`planRunBegin\` — 이 줄이 가리키는 파일: packages/core/src/run.ts`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "planRunStart",
+          scope: pointed("packages/core/src/run.ts"),
+        },
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "planRunBegin",
+          scope: pointed("packages/core/src/run.ts"),
+        },
       ]
     );
   }
@@ -550,7 +799,13 @@ ownedTest(
         ),
       }),
       [
-        `${area}:5: 없는 이름 \`claimNextRun\` — 이 줄이 가리키는 파일: apps/server/src/dispatcher.ts`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "claimNextRun",
+          scope: pointed("apps/server/src/dispatcher.ts"),
+        },
       ]
     );
   }
@@ -608,7 +863,13 @@ ownedTest(
         ),
       }),
       [
-        `${area}:5: 없는 이름 \`onLoginGone\` — 이 줄이 가리키는 파일: apps/server/src/dispatcher.ts`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "onLoginGone",
+          scope: pointed("apps/server/src/dispatcher.ts"),
+        },
       ]
     );
   }
@@ -629,7 +890,13 @@ ownedTest(
         ]),
       }),
       [
-        `${area}:5: 없는 시험 이름·이름 \`InboxGone\` — 이 줄이 가리키는 파일: apps/server/test/notifications.test.ts`,
+        {
+          code: "TEST_NAME_OR_NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "InboxGone",
+          scope: pointed("apps/server/test/notifications.test.ts"),
+        },
       ]
     );
   }
@@ -653,7 +920,13 @@ ownedTest(
         ]),
       }),
       [
-        `${area}:5: 없는 이름 \`BABOJUBOT_OTHER\` — 이 줄이 가리키는 파일: apps/server/src/main.ts`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "BABOJUBOT_OTHER",
+          scope: pointed("apps/server/src/main.ts"),
+        },
       ]
     );
   }
@@ -684,8 +957,20 @@ ownedTest(
         ),
       }),
       [
-        `${area}:6: 없는 이름 \`test-gone\` — 이 줄이 가리키는 파일: .github/workflows/scaffold.yml`,
-        `${area}:7: 없는 이름 \`skip-gone\` — 이 줄이 가리키는 파일: apps/web/src/index.css`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 6,
+          name: "test-gone",
+          scope: pointed(".github/workflows/scaffold.yml"),
+        },
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 7,
+          name: "skip-gone",
+          scope: pointed("apps/web/src/index.css"),
+        },
       ]
     );
   }
@@ -719,8 +1004,20 @@ ownedTest(
         ),
       }),
       [
-        `${area}:6: 없는 시험 이름 \`isolated runs\` — 이 줄이 가리키는 시험 파일: apps/server/test/isolation.test.ts`,
-        `${area}:6: 없는 시험 이름 \`stale runs\` — 이 줄이 가리키는 시험 파일: apps/server/test/isolation.test.ts`,
+        {
+          code: "TEST_NAME_MISSING",
+          file: area,
+          line: 6,
+          testName: "isolated runs",
+          scope: pointed("apps/server/test/isolation.test.ts"),
+        },
+        {
+          code: "TEST_NAME_MISSING",
+          file: area,
+          line: 6,
+          testName: "stale runs",
+          scope: pointed("apps/server/test/isolation.test.ts"),
+        },
       ]
     );
   }
@@ -733,8 +1030,20 @@ ownedTest("matches names as whole words", "quick", async (owner) => {
       [area]: table(["실행 시작", "core/run.ts `planRun`·`no-run`", ""]),
     }),
     [
-      `${area}:5: 없는 이름 \`planRun\` — 이 줄이 가리키는 파일: packages/core/src/run.ts`,
-      `${area}:5: 없는 이름 \`no-run\` — 이 줄이 가리키는 파일: packages/core/src/run.ts`,
+      {
+        code: "NAME_MISSING",
+        file: area,
+        line: 5,
+        name: "planRun",
+        scope: pointed("packages/core/src/run.ts"),
+      },
+      {
+        code: "NAME_MISSING",
+        file: area,
+        line: 5,
+        name: "no-run",
+        scope: pointed("packages/core/src/run.ts"),
+      },
     ]
   );
 });
@@ -765,7 +1074,13 @@ ownedTest(
         ),
       }),
       [
-        `${area}:7: 없는 시험 이름 \`run ending\` — 이 줄이 가리키는 시험 파일: packages/core/src/run.test.ts`,
+        {
+          code: "TEST_NAME_MISSING",
+          file: area,
+          line: 7,
+          testName: "run ending",
+          scope: pointed("packages/core/src/run.test.ts"),
+        },
       ]
     );
   }
@@ -784,7 +1099,13 @@ ownedTest(
         ),
       }),
       [
-        `${area}:6: 없는 시험 이름 \`run ending\` — 저장소 시험 파일 전체에서 찾음`,
+        {
+          code: "TEST_NAME_MISSING",
+          file: area,
+          line: 6,
+          testName: "run ending",
+          scope: all,
+        },
       ]
     );
   }
@@ -823,7 +1144,13 @@ ownedTest(
         ].join("\n"),
       }),
       [
-        `${area}:7: 없는 이름 \`planRunEnd\` — 이 줄이 가리키는 파일: packages/core/src/run.ts`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 7,
+          name: "planRunEnd",
+          scope: pointed("packages/core/src/run.ts"),
+        },
       ]
     );
   }
@@ -841,7 +1168,13 @@ ownedTest(
         "docs/agents/code-map/nested/old.md": "`planRunGone`\n",
       }),
       [
-        `docs/agents/code-map.md:1: 없는 이름 \`planRunGone\` — 저장소 소스 코드 전체에서 찾음`,
+        {
+          code: "NAME_MISSING",
+          file: "docs/agents/code-map.md",
+          line: 1,
+          name: "planRunGone",
+          scope: all,
+        },
       ]
     );
   }
@@ -869,7 +1202,13 @@ ownedTest(
       files: [...Object.keys(files), ".claude/skills/reference-first"],
     });
     assert.deepEqual(problems, [
-      `${area}:5: 없는 이름 \`planRunGone\` — 저장소 소스 코드 전체에서 찾음`,
+      {
+        code: "NAME_MISSING",
+        file: area,
+        line: 5,
+        name: "planRunGone",
+        scope: all,
+      },
     ]);
   }
 );
@@ -898,10 +1237,30 @@ ownedTest(
         ),
       }),
       [
-        `${area}:5: 맞는 파일이 없는 파일 표기 \`process/gone.cs\``,
-        `${area}:6: 맞는 파일이 없는 파일 표기 \`web/other.jsx\``,
-        `${area}:6: 맞는 파일이 없는 파일 표기 \`web/gone.jsx\``,
-        `${area}:7: 맞는 파일이 없는 파일 표기 \`.github/workflows/missing.yml\``,
+        {
+          code: "FILE_UNMATCHED",
+          file: area,
+          line: 5,
+          notation: "process/gone.cs",
+        },
+        {
+          code: "FILE_UNMATCHED",
+          file: area,
+          line: 6,
+          notation: "web/other.jsx",
+        },
+        {
+          code: "FILE_UNMATCHED",
+          file: area,
+          line: 6,
+          notation: "web/gone.jsx",
+        },
+        {
+          code: "FILE_UNMATCHED",
+          file: area,
+          line: 7,
+          notation: ".github/workflows/missing.yml",
+        },
       ]
     );
   }
@@ -917,7 +1276,14 @@ ownedTest(
         "scripts/tool.mjs": "export {};\n",
         [area]: table(["폴더", "`scripts/`·`core/`·`set-aside/`", ""]),
       }),
-      [`${area}:5: 맞는 폴더가 없는 폴더 표기 \`set-aside/\``]
+      [
+        {
+          code: "FOLDER_UNMATCHED",
+          file: area,
+          line: 5,
+          notation: "set-aside/",
+        },
+      ]
     );
   }
 );
@@ -936,8 +1302,13 @@ ownedTest(
         ]),
       }),
       [
-        `${area}:5: 분류할 수 없는 코드 표기 \`MAP_PERF=1\` — 파일·폴더·패키지·pnpm 명령·이름·제외 규칙(문구, HTTP 경로, 무늬, 점·대시로 시작, 기호만) 어디에도 맞지 않음`,
-        `${area}:5: 분류할 수 없는 코드 표기 \`a:b\` — 파일·폴더·패키지·pnpm 명령·이름·제외 규칙(문구, HTTP 경로, 무늬, 점·대시로 시작, 기호만) 어디에도 맞지 않음`,
+        {
+          code: "NOTATION_UNCLASSIFIED",
+          file: area,
+          line: 5,
+          span: "MAP_PERF=1",
+        },
+        { code: "NOTATION_UNCLASSIFIED", file: area, line: 5, span: "a:b" },
       ]
     );
   }
@@ -959,9 +1330,27 @@ ownedTest(
         ]),
       }),
       [
-        `${area}:5: 없는 이름 \`leftpad\` — 이 줄이 가리키는 파일: scripts/tool.mjs`,
-        `${area}:5: 없는 이름 \`lazypkg\` — 이 줄이 가리키는 파일: scripts/tool.mjs`,
-        `${area}:5: 없는 이름 \`reqpkg\` — 이 줄이 가리키는 파일: scripts/tool.mjs`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "leftpad",
+          scope: pointed("scripts/tool.mjs"),
+        },
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "lazypkg",
+          scope: pointed("scripts/tool.mjs"),
+        },
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "reqpkg",
+          scope: pointed("scripts/tool.mjs"),
+        },
       ]
     );
     assert.deepEqual(
@@ -1011,8 +1400,20 @@ ownedTest(
         ].join("\n"),
       }),
       [
-        `${area}:15: 없는 이름 \`goneInParagraphContinuation\` — 저장소 소스 코드 전체에서 찾음`,
-        `${area}:19: 없는 이름 \`goneInListContinuation\` — 저장소 소스 코드 전체에서 찾음`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 15,
+          name: "goneInParagraphContinuation",
+          scope: all,
+        },
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 19,
+          name: "goneInListContinuation",
+          scope: all,
+        },
       ]
     );
   }
@@ -1035,7 +1436,13 @@ ownedTest(
         ].join("\n"),
       }),
       [
-        `${area}:5: 없는 이름 \`planRunEnd\` — 이 줄이 가리키는 파일: packages/core/src/run.ts`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "planRunEnd",
+          scope: pointed("packages/core/src/run.ts"),
+        },
       ]
     );
   }
@@ -1066,8 +1473,20 @@ ownedTest(
         ].join("\n"),
       }),
       [
-        `${area}:5: 없는 이름 \`planRunGone\` — 이 줄이 가리키는 파일: packages/core/src/run.ts`,
-        `${area}:7: 없는 이름 \`planRunQuoted\` — 저장소 소스 코드 전체에서 찾음`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "planRunGone",
+          scope: pointed("packages/core/src/run.ts"),
+        },
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 7,
+          name: "planRunQuoted",
+          scope: all,
+        },
       ]
     );
   }
@@ -1095,11 +1514,169 @@ ownedTest(
         ].join("\n"),
       }),
       [
-        `${area}:5: 없는 이름 \`otherOnly\` — 이 줄이 가리키는 파일: packages/core/src/run.ts`,
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "otherOnly",
+          scope: pointed("packages/core/src/run.ts"),
+        },
       ]
     );
   }
 );
+
+/** @typedef {import("./check-code-map.mjs").CodeMapProblem} CodeMapProblem */
+
+// 글이 code에서 나오는지 보도록 code마다 같은 필드 값을 쓴다.
+const at = { file: area, line: 5 };
+const manifest = "packages/process/package.json";
+const specifier = "@babojubot/process/gone";
+const target = "packages/process/src/gone.ts";
+const command = "pnpm --filter @babojubot/web run build";
+const scope = pointed(
+  "packages/core/src/run.ts",
+  "packages/core/src/run.test.ts"
+);
+
+/** @type {{ [C in CodeMapProblem["code"]]: { problem: Extract<CodeMapProblem, { code: C }>, text: string } }} */
+const problemLines = {
+  FOLDER_UNMATCHED: {
+    problem: { code: "FOLDER_UNMATCHED", ...at, notation: "core/run" },
+    text: `${area}:5: 맞는 폴더가 없는 폴더 표기 \`core/run\``,
+  },
+  FILE_UNMATCHED: {
+    problem: { code: "FILE_UNMATCHED", ...at, notation: "core/run" },
+    text: `${area}:5: 맞는 파일이 없는 파일 표기 \`core/run\``,
+  },
+  FILE_AMBIGUOUS: {
+    problem: {
+      code: "FILE_AMBIGUOUS",
+      ...at,
+      notation: "core/run",
+      matches: ["packages/core/src/run.ts", "packages/core/src/run.test.ts"],
+    },
+    text: `${area}:5: 여러 파일과 맞는 파일 표기 \`core/run\`: packages/core/src/run.ts, packages/core/src/run.test.ts — 경로를 더 적어 하나로 좁히세요`,
+  },
+  NOTATION_UNCLASSIFIED: {
+    problem: { code: "NOTATION_UNCLASSIFIED", ...at, span: "core/run" },
+    text: `${area}:5: 분류할 수 없는 코드 표기 \`core/run\` — 파일·폴더·패키지·pnpm 명령·이름·제외 규칙(문구, HTTP 경로, 무늬, 점·대시로 시작, 기호만) 어디에도 맞지 않음`,
+  },
+  PACKAGE_MISSING: {
+    problem: { code: "PACKAGE_MISSING", ...at, specifier },
+    text: `${area}:5: 없는 패키지 \`${specifier}\` — workspace 패키지가 아니고 어느 package.json에도 의존성으로 없음`,
+  },
+  PACKAGE_ENTRY_NO_EXPORTS: {
+    problem: {
+      code: "PACKAGE_ENTRY_NO_EXPORTS",
+      ...at,
+      specifier,
+      manifest,
+      target,
+    },
+    text: `${area}:5: 없는 패키지 입구 \`${specifier}\` — ${manifest}에 exports가 없고 ${target} 파일도 없음`,
+  },
+  PACKAGE_ENTRY_REFUSED: {
+    problem: {
+      code: "PACKAGE_ENTRY_REFUSED",
+      ...at,
+      specifier,
+      manifest,
+      refused: "ERR_PACKAGE_PATH_NOT_EXPORTED",
+      exportKeys: [".", "./fixtures/*"],
+    },
+    text: `${area}:5: 없는 패키지 입구 \`${specifier}\` — Node가 ${manifest}의 exports로 풀지 못함(ERR_PACKAGE_PATH_NOT_EXPORTED); exports: ., ./fixtures/*`,
+  },
+  PACKAGE_ENTRY_TARGET_MISSING: {
+    problem: {
+      code: "PACKAGE_ENTRY_TARGET_MISSING",
+      ...at,
+      specifier,
+      manifest,
+      target,
+    },
+    text: `${area}:5: 없는 패키지 입구 \`${specifier}\` — ${manifest} exports가 푼 ${target} 파일이 없음`,
+  },
+  PNPM_NO_ROOT: {
+    problem: { code: "PNPM_NO_ROOT", ...at, command },
+    text: `${area}:5: 없는 pnpm 스크립트 \`${command}\` — 뿌리 package.json 없음`,
+  },
+  PNPM_NO_PACKAGE: {
+    problem: {
+      code: "PNPM_NO_PACKAGE",
+      ...at,
+      command,
+      target: "@babojubot/web",
+    },
+    text: `${area}:5: 없는 pnpm 스크립트 \`${command}\` — workspace 패키지 @babojubot/web 없음`,
+  },
+  PNPM_NO_SCRIPT: {
+    problem: {
+      code: "PNPM_NO_SCRIPT",
+      ...at,
+      command,
+      manifest: "apps/web/package.json",
+      script: "build",
+    },
+    text: `${area}:5: 없는 pnpm 스크립트 \`${command}\` — apps/web/package.json의 scripts에 build 없음`,
+  },
+  NAME_MISSING: {
+    problem: { code: "NAME_MISSING", ...at, name: "planRun", scope },
+    text: `${area}:5: 없는 이름 \`planRun\` — 이 줄이 가리키는 파일: packages/core/src/run.ts, packages/core/src/run.test.ts`,
+  },
+  TEST_NAME_OR_NAME_MISSING: {
+    problem: {
+      code: "TEST_NAME_OR_NAME_MISSING",
+      ...at,
+      name: "planRun",
+      scope,
+    },
+    text: `${area}:5: 없는 시험 이름·이름 \`planRun\` — 이 줄이 가리키는 파일: packages/core/src/run.ts, packages/core/src/run.test.ts`,
+  },
+  CALLABLE_MISSING: {
+    problem: { code: "CALLABLE_MISSING", ...at, span: "planRun()", scope },
+    text: `${area}:5: 부를 수 있는 정의가 없는 호출 표기 \`planRun()\` — 이 줄이 가리키는 파일: packages/core/src/run.ts, packages/core/src/run.test.ts`,
+  },
+  TEST_NAME_MISSING: {
+    problem: { code: "TEST_NAME_MISSING", ...at, testName: "planRun", scope },
+    text: `${area}:5: 없는 시험 이름 \`planRun\` — 이 줄이 가리키는 시험 파일: packages/core/src/run.ts, packages/core/src/run.test.ts`,
+  },
+};
+
+/** 범위가 저장소 전체(`ALL`)일 때의 글. 시험 이름만 시험 파일 전체에서 찾는다. */
+const everywhereLines = {
+  NAME_MISSING: `${area}:5: 없는 이름 \`planRun\` — 저장소 소스 코드 전체에서 찾음`,
+  TEST_NAME_OR_NAME_MISSING: `${area}:5: 없는 시험 이름·이름 \`planRun\` — 저장소 소스 코드 전체에서 찾음`,
+  CALLABLE_MISSING: `${area}:5: 부를 수 있는 정의가 없는 호출 표기 \`planRun()\` — 저장소 소스 코드 전체에서 찾음`,
+  TEST_NAME_MISSING: `${area}:5: 없는 시험 이름 \`planRun\` — 저장소 시험 파일 전체에서 찾음`,
+};
+
+test("renders each code-map problem as its line, and the command's stderr as the lines and a closing count", () => {
+  assert.deepEqual(Object.keys(problemLines).sort(), [...problemCodes].sort());
+  for (const { problem, text } of Object.values(problemLines))
+    assert.equal(problemText(problem), text, problem.code);
+  for (const code of /** @type {const} */ ([
+    "NAME_MISSING",
+    "TEST_NAME_OR_NAME_MISSING",
+    "CALLABLE_MISSING",
+    "TEST_NAME_MISSING",
+  ]))
+    assert.equal(
+      problemText({ ...problemLines[code].problem, scope: all }),
+      everywhereLines[code],
+      code
+    );
+  const texts = [
+    ...Object.values(problemLines).map(({ text }) => text),
+    ...Object.values(everywhereLines),
+  ];
+  assert.equal(new Set(texts).size, texts.length);
+  const found = [problemLines.FILE_UNMATCHED, problemLines.PACKAGE_MISSING];
+  assert.equal(
+    renderProblems(found.map(({ problem }) => problem)),
+    `${found.map(({ text }) => `${text}\n`).join("")}코드 지도에서 문제 ${found.length}개를 찾았습니다. 지도를 코드에 맞게 고치세요(규칙: scripts/check-code-map.mjs 머리말).\n`
+  );
+});
 
 ownedTest(
   "the command checks Git's file list and fails with the problems",
@@ -1152,11 +1729,19 @@ ownedTest(
       },
       "the code-map command"
     );
-    assert.equal(result.code, 1);
-    assert.match(
-      result.stderr,
-      /docs\/agents\/code-map\/area\.md:5: 없는 이름 `claimNextRun` — 저장소 소스 코드 전체에서 찾음/
-    );
-    assert.doesNotMatch(result.stderr, /planRunStart/);
+    assert.deepEqual(result, {
+      code: 1,
+      signal: null,
+      stdout: "",
+      stderr: renderProblems([
+        {
+          code: "NAME_MISSING",
+          file: area,
+          line: 5,
+          name: "claimNextRun",
+          scope: all,
+        },
+      ]),
+    });
   }
 );
