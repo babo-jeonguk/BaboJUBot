@@ -16,10 +16,18 @@ import {
   NodeRunUsage,
   nodeRunOptions,
   nodeRunPlan,
+  renderUsage,
   reportTarget,
   suiteEnv,
+  type UsageDetail,
 } from "./run-node-tests.mjs";
-import { judgedMarker, ReportRefused, suiteNamed } from "./test-suites.ts";
+import {
+  judgedMarker,
+  ReportRefused,
+  renderRefusal,
+  suiteNamed,
+  type ReportRefusal,
+} from "./test-suites.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const runner = fileURLToPath(new URL("./run-node-tests.mjs", import.meta.url));
@@ -100,6 +108,89 @@ test("refuses a run plan without a suite, with an unknown suite, a suite that is
       },
     }
   );
+});
+
+const usage =
+  "usage: node scripts/run-node-tests.mjs <suite>[,<suite>...] | <suite> <file>... (files come from scripts/test-suites.ts)";
+
+const usageLines: {
+  [code in UsageDetail["code"]]: {
+    detail: Extract<UsageDetail, { code: code }>;
+    text: string;
+  };
+} = {
+  NO_SUITE: { detail: { code: "NO_SUITE" }, text: "no test suite is named" },
+  LIST_WITH_FILES: {
+    detail: { code: "LIST_WITH_FILES" },
+    text: "files can follow one test suite, not a list",
+  },
+  UNKNOWN_SUITE: {
+    detail: { code: "UNKNOWN_SUITE", suite: "check-rules" },
+    text: 'scripts/test-suites.ts has no test suite named "check-rules"',
+  },
+  REPEATED: {
+    detail: { code: "REPEATED", suite: "check-rules" },
+    text: "test suite check-rules is named twice",
+  },
+  NOT_NODE: {
+    detail: { code: "NOT_NODE", suite: "check-rules" },
+    text: "test suite check-rules is not a node:test suite",
+  },
+  NOT_IN_SUITE: {
+    detail: { code: "NOT_IN_SUITE", suite: "check-rules", file: "a.test.mjs" },
+    text: "a.test.mjs is not a file of test suite check-rules",
+  },
+};
+
+test("renders each run plan refusal as its reason and the usage line", () => {
+  const entries = Object.values(usageLines);
+  for (const { detail, text } of entries) {
+    assert.equal(renderUsage(detail), `${text}\n${usage}\n`, detail.code);
+    const refused = new NodeRunUsage(detail);
+    assert.equal(refused.name, "NodeRunUsage");
+    assert.equal(refused.message, text, detail.code);
+    assert.deepEqual(refused.detail, detail);
+  }
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+});
+
+const refusalLines: {
+  [code in ReportRefusal["code"]]: {
+    detail: Extract<ReportRefusal, { code: code }>;
+    text: string;
+  };
+} = {
+  REPORT_FOLDER_MISSING: {
+    detail: { code: "REPORT_FOLDER_MISSING", suite: "check-rules" },
+    text: "test suite check-rules runs where CI requires a report (BABOJUBOT_REQUIRE_TEST_REPORTS=1) but no report folder is given (BABOJUBOT_TEST_REPORTS); run it in a job that gives one and checks the counts (scripts/check-test-reports.mjs)",
+  },
+  REPORTS_JUDGED: {
+    detail: {
+      code: "REPORTS_JUDGED",
+      suite: "check-rules",
+      marker: "/reports/judged",
+    },
+    text: "test suite check-rules runs after this job's reports were judged (/reports/judged); run it before the job's \"Check test counts\" step",
+  },
+  PART_WITH_REPORTS: {
+    detail: { code: "PART_WITH_REPORTS", suite: "check-rules" },
+    text: "a part of test suite check-rules runs where reports are collected (BABOJUBOT_TEST_REPORTS); run the whole suite there, or the part where no report folder is given",
+  },
+};
+
+test("renders each report refusal of a suite as its stderr text", () => {
+  const entries = Object.values(refusalLines);
+  for (const { detail, text } of entries) {
+    assert.equal(renderRefusal(detail), `${text}\n`, detail.code);
+    const refused = new ReportRefused(detail);
+    assert.equal(refused.name, "ReportRefused");
+    assert.equal(refused.message, text, detail.code);
+    assert.equal(refused.code, detail.code);
+    assert.deepEqual(refused.detail, detail);
+  }
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
 });
 
 test("gives each test file process the suite context it runs, never one it inherited", () => {

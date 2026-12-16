@@ -9,13 +9,20 @@ import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import {
+  ReportCheckRefused,
   intendedExclusions,
   judgeReports,
+  problemCodes,
+  refusalCodes,
+  renderCheck,
+  renderRefused,
   systemOf,
 } from "./check-test-reports.mjs";
 import {
+  UnknownSuite,
   isTestInput,
   judgedMarker,
+  renderRefusal,
   suiteFiles,
   suiteNamed,
   testSuites,
@@ -90,7 +97,12 @@ test("rejects a todo test even beside passing ones", () => {
       server: report({ "apps/server/test/a.test.ts": ["passed", "todo"] }),
     }),
     [
-      "server: unfinished (todo): apps/server/test/a.test.ts › group case 1; write the test out or leave it in an issue",
+      {
+        code: "TEST_TODO",
+        suite: "server",
+        file: "apps/server/test/a.test.ts",
+        test: "group case 1",
+      },
     ]
   );
 });
@@ -189,87 +201,204 @@ test("lists intended exclusions only for files their suite selects", () => {
     );
 });
 
-/** @type {[string, Record<string, ReturnType<typeof report>>, string?, string[]?][]} */
+const a = "apps/server/test/a.test.ts";
+const b = "apps/server/test/b.test.ts";
+/** 그 시스템에서 건너뛴다고 적은 runtime 파일 가운데 보고서에 없는 것마다의 문제. */
+const exclusionsNotRun = (os, ran) =>
+  intendedExclusions
+    .filter(
+      (e) =>
+        e.report === "runtime" &&
+        e.systems.includes(os) &&
+        !ran.includes(e.file)
+    )
+    .map((e) => ({
+      code: "EXCLUDED_DID_NOT_RUN",
+      suite: "runtime",
+      file: e.file,
+      os,
+    }));
+const exclusionReason = (file) =>
+  intendedExclusions.find((e) => e.report === "runtime" && e.file === file)
+    ?.reason;
+
+/**
+ * @type {{ name: string, entries: Record<string, ReturnType<typeof report>>, os?: string, expected?: string[],
+ *   problems: import("./check-test-reports.mjs").ReportProblem[] }[]}
+ */
 const rejected = [
   // 이 파일의 시험이 모두 건너뛰어져도 Vitest는 0으로 끝난다(재현: test.skip만 있는 파일).
-  [
-    "a test file whose every test was skipped",
-    {
-      server: report({
-        "apps/server/test/a.test.ts": ["passed"],
-        "apps/server/test/b.test.ts": ["skipped", "skipped"],
-      }),
+  {
+    name: "a test file whose every test was skipped",
+    entries: {
+      server: report({ [a]: ["passed"], [b]: ["skipped", "skipped"] }),
     },
-  ],
-  [
-    "a test file with only todo tests",
-    { server: report({ "apps/server/test/a.test.ts": ["todo"] }) },
-  ],
-  [
-    "a test file with no test",
-    {
-      server: report({
-        "apps/server/test/a.test.ts": ["passed"],
-        "apps/server/test/b.test.ts": [],
-      }),
+    problems: [
+      {
+        code: "PASSED_NO_TEST",
+        suite: "server",
+        file: b,
+        os: "linux",
+        tests: 2,
+        statuses: ["skipped"],
+      },
+    ],
+  },
+  {
+    name: "a test file with only todo tests",
+    entries: { server: report({ [a]: ["todo"] }) },
+    problems: [
+      { code: "TEST_TODO", suite: "server", file: a, test: "group case 0" },
+      {
+        code: "PASSED_NO_TEST",
+        suite: "server",
+        file: a,
+        os: "linux",
+        tests: 1,
+        statuses: ["todo"],
+      },
+    ],
+  },
+  {
+    name: "a test file with no test",
+    entries: { server: report({ [a]: ["passed"], [b]: [] }) },
+    problems: [
+      {
+        code: "PASSED_NO_TEST",
+        suite: "server",
+        file: b,
+        os: "linux",
+        tests: 0,
+        statuses: [],
+      },
+    ],
+  },
+  {
+    name: "a report with no test file",
+    entries: { server: report({}) },
+    problems: [{ code: "NO_TEST_FILE_RAN", suite: "server" }],
+  },
+  {
+    name: "a failed test",
+    entries: { server: report({ [a]: ["passed", "failed"] }) },
+    problems: [
+      { code: "TEST_FAILED", suite: "server", file: a, test: "group case 1" },
+    ],
+  },
+  {
+    name: "an unknown status",
+    entries: { server: report({ [a]: ["passed", "disabled"] }) },
+    problems: [
+      {
+        code: "TEST_STATUS_UNKNOWN",
+        suite: "server",
+        file: a,
+        test: "group case 1",
+        status: "disabled",
+      },
+    ],
+  },
+  {
+    name: "the Windows-only launcher test skipped on Windows",
+    entries: { runtime: report({ [jobObject]: ["skipped"] }) },
+    os: "windows",
+    problems: [
+      {
+        code: "PASSED_NO_TEST",
+        suite: "runtime",
+        file: jobObject,
+        os: "windows",
+        tests: 1,
+        statuses: ["skipped"],
+      },
+      ...exclusionsNotRun("windows", [jobObject]),
+    ],
+  },
+  {
+    name: "a listed file skipped in another suite",
+    entries: { server: report({ [jobObject]: ["skipped"] }) },
+    problems: [
+      { code: "UNSELECTED_FILE_RAN", suite: "server", file: jobObject },
+      {
+        code: "PASSED_NO_TEST",
+        suite: "server",
+        file: jobObject,
+        os: "linux",
+        tests: 1,
+        statuses: ["skipped"],
+      },
+    ],
+  },
+  {
+    name: "the Docker test skipped on Linux, where CI requires Docker",
+    entries: {
+      runtime: report({ [docker]: ["skipped"], [jobObject]: ["skipped"] }),
     },
-  ],
-  ["a report with no test file", { server: report({}) }],
-  [
-    "a failed test",
-    { server: report({ "apps/server/test/a.test.ts": ["passed", "failed"] }) },
-  ],
-  [
-    "an unknown status",
-    {
-      server: report({ "apps/server/test/a.test.ts": ["passed", "disabled"] }),
-    },
-  ],
-  [
-    "the Windows-only launcher test skipped on Windows",
-    { runtime: report({ [jobObject]: ["skipped"] }) },
-    "windows",
-  ],
-  [
-    "a listed file skipped in another suite",
-    { server: report({ [jobObject]: ["skipped"] }) },
-  ],
-  [
-    "the Docker test skipped on Linux, where CI requires Docker",
-    { runtime: report({ [docker]: ["skipped"], [jobObject]: ["skipped"] }) },
-  ],
-  [
-    "a listed file that now passes on its system",
-    {
+    problems: [
+      {
+        code: "PASSED_NO_TEST",
+        suite: "runtime",
+        file: docker,
+        os: "linux",
+        tests: 1,
+        statuses: ["skipped"],
+      },
+      ...exclusionsNotRun("linux", [docker, jobObject]),
+    ],
+  },
+  {
+    name: "a listed file that now passes on its system",
+    entries: {
       runtime: report({
         [jobObject]: ["passed"],
         "packages/runtime/src/a.test.ts": ["passed"],
       }),
     },
-  ],
-  [
-    "a listed file missing from its suite",
-    { runtime: report({ "packages/runtime/src/a.test.ts": ["passed"] }) },
-  ],
-  [
-    "a missing report",
-    { server: report({ "apps/server/test/a.test.ts": ["passed"] }) },
-    "linux",
-    ["server", "server-files"],
-  ],
-  [
-    "a report nobody expected",
-    {
-      server: report({ "apps/server/test/a.test.ts": ["passed"] }),
+    problems: [
+      {
+        code: "EXCLUDED_BUT_PASSED",
+        suite: "runtime",
+        file: jobObject,
+        os: "linux",
+        reason: exclusionReason(jobObject),
+      },
+      ...exclusionsNotRun("linux", [jobObject]),
+    ],
+  },
+  {
+    name: "a listed file missing from its suite",
+    entries: {
+      runtime: report({ "packages/runtime/src/a.test.ts": ["passed"] }),
+    },
+    problems: [
+      {
+        code: "EXCLUDED_DID_NOT_RUN",
+        suite: "runtime",
+        file: jobObject,
+        os: "linux",
+      },
+      ...exclusionsNotRun("linux", [jobObject]),
+    ],
+  },
+  {
+    name: "a missing report",
+    entries: { server: report({ [a]: ["passed"] }) },
+    expected: ["server", "server-files"],
+    problems: [{ code: "NO_REPORT", suite: "server-files" }],
+  },
+  {
+    name: "a report nobody expected",
+    entries: {
+      server: report({ [a]: ["passed"] }),
       web: report({ "apps/web/src/a.test.ts": ["passed"] }),
     },
-    "linux",
-    ["server"],
-  ],
+    expected: ["server"],
+    problems: [{ code: "UNEXPECTED_REPORT", suite: "web" }],
+  },
 ];
-for (const [name, entries, os = "linux", expected] of rejected) {
+for (const { name, entries, os = "linux", expected, problems } of rejected) {
   test(`rejects ${name}`, () => {
-    assert.notDeepEqual(problemsOf(entries, os, expected), [], name);
+    assert.deepEqual(problemsOf(entries, os, expected), problems);
   });
 }
 
@@ -287,7 +416,11 @@ test("rejects a suite whose report misses a test file the suite selects", () => 
       { os: "linux", expected: ["contracts"], files }
     ).problems,
     [
-      "contracts: packages/contracts/src/b.test.ts did not run, though the suite selects it (scripts/test-suites.ts)",
+      {
+        code: "FILE_DID_NOT_RUN",
+        suite: "contracts",
+        file: "packages/contracts/src/b.test.ts",
+      },
     ]
   );
 });
@@ -305,9 +438,7 @@ test("rejects a report that ran a test file its suite does not select", () => {
       }),
       { os: "linux", expected: ["process"], files }
     ).problems,
-    [
-      `process: ran ${alone}, which the suite does not select (scripts/test-suites.ts)`,
-    ]
+    [{ code: "UNSELECTED_FILE_RAN", suite: "process", file: alone }]
   );
 });
 
@@ -337,7 +468,12 @@ test("rejects an intended exclusion that ran no test at all", () => {
       files,
     }).problems,
     [
-      `runtime: ${relay} is listed as skipped on windows but recorded no test; a skipped file still reports its skipped tests`,
+      {
+        code: "EXCLUDED_NO_TEST",
+        suite: "runtime",
+        file: relay,
+        os: "windows",
+      },
     ]
   );
 });
@@ -345,12 +481,199 @@ test("rejects an intended exclusion that ran no test at all", () => {
 test("rejects an unknown system and names the system of this computer", () => {
   assert.throws(
     () => judgeReports(reportsOf({}), { os: "aix", expected: [], files: [] }),
-    /unknown system "aix"/
+    {
+      name: "ReportCheckRefused",
+      detail: { code: "UNKNOWN_SYSTEM", os: "aix" },
+    }
   );
   assert.equal(systemOf("linux"), "linux");
   assert.equal(systemOf("darwin"), "macos");
   assert.equal(systemOf("win32"), "windows");
-  assert.throws(() => systemOf("aix"), /aix/);
+  assert.throws(() => systemOf("aix"), {
+    name: "ReportCheckRefused",
+    detail: { code: "UNSUPPORTED_PLATFORM", platform: "aix" },
+  });
+});
+
+/** @typedef {import("./check-test-reports.mjs").ReportProblem} ReportProblem */
+/** @typedef {import("./check-test-reports.mjs").Refusal} Refusal */
+/** @type {{ [C in ReportProblem["code"]]: { problem: Extract<ReportProblem, { code: C }>, text: string } }} */
+const problemLines = {
+  FILE_DID_NOT_RUN: {
+    problem: { code: "FILE_DID_NOT_RUN", suite: "server", file: a },
+    text: "server: apps/server/test/a.test.ts did not run, though the suite selects it (scripts/test-suites.ts)",
+  },
+  UNSELECTED_FILE_RAN: {
+    problem: { code: "UNSELECTED_FILE_RAN", suite: "server", file: a },
+    text: "server: ran apps/server/test/a.test.ts, which the suite does not select (scripts/test-suites.ts)",
+  },
+  NO_TEST_FILE_RAN: {
+    problem: { code: "NO_TEST_FILE_RAN", suite: "server" },
+    text: "server: no test file ran",
+  },
+  TEST_FAILED: {
+    problem: {
+      code: "TEST_FAILED",
+      suite: "server",
+      file: a,
+      test: "group case",
+    },
+    text: "server: failed: apps/server/test/a.test.ts › group case",
+  },
+  TEST_TODO: {
+    problem: {
+      code: "TEST_TODO",
+      suite: "server",
+      file: a,
+      test: "group case",
+    },
+    text: "server: unfinished (todo): apps/server/test/a.test.ts › group case; write the test out or leave it in an issue",
+  },
+  TEST_STATUS_UNKNOWN: {
+    problem: {
+      code: "TEST_STATUS_UNKNOWN",
+      suite: "server",
+      file: a,
+      test: "group case",
+      status: "disabled",
+    },
+    text: "server: unknown status disabled: apps/server/test/a.test.ts › group case",
+  },
+  EXCLUDED_BUT_PASSED: {
+    problem: {
+      code: "EXCLUDED_BUT_PASSED",
+      suite: "server",
+      file: a,
+      os: "linux",
+      reason: "no Docker",
+    },
+    text: "server: apps/server/test/a.test.ts passed on linux but is listed as skipped there (no Docker); remove it from the list",
+  },
+  EXCLUDED_NO_TEST: {
+    problem: {
+      code: "EXCLUDED_NO_TEST",
+      suite: "server",
+      file: a,
+      os: "linux",
+    },
+    text: "server: apps/server/test/a.test.ts is listed as skipped on linux but recorded no test; a skipped file still reports its skipped tests",
+  },
+  PASSED_NO_TEST: {
+    problem: {
+      code: "PASSED_NO_TEST",
+      suite: "server",
+      file: a,
+      os: "linux",
+      tests: 2,
+      statuses: ["skipped", "todo"],
+    },
+    text: "server: apps/server/test/a.test.ts passed no test on linux (2 tests: skipped, todo)",
+  },
+  EXCLUDED_DID_NOT_RUN: {
+    problem: {
+      code: "EXCLUDED_DID_NOT_RUN",
+      suite: "server",
+      file: a,
+      os: "linux",
+    },
+    text: "server: apps/server/test/a.test.ts is listed as skipped on linux but did not run; update the list",
+  },
+  NO_REPORT: {
+    problem: { code: "NO_REPORT", suite: "server" },
+    text: "server: no test report",
+  },
+  UNEXPECTED_REPORT: {
+    problem: { code: "UNEXPECTED_REPORT", suite: "server" },
+    text: "server: report this job did not expect",
+  },
+};
+
+test("renders each report problem code as its own stderr line", () => {
+  assert.deepEqual(Object.keys(problemLines).sort(), [...problemCodes].sort());
+  const entries = Object.values(problemLines);
+  for (const { problem, text } of entries)
+    assert.equal(renderCheck([problem]), `${text}\n`, problem.code);
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+  assert.equal(renderCheck([]), "");
+  assert.equal(
+    renderCheck([
+      problemLines.NO_REPORT.problem,
+      problemLines.TEST_FAILED.problem,
+    ]),
+    `${problemLines.NO_REPORT.text}\n${problemLines.TEST_FAILED.text}\n`
+  );
+  // 시험이 하나도 없던 파일은 상태 대신 none을 적는다.
+  assert.equal(
+    renderCheck([
+      { ...problemLines.PASSED_NO_TEST.problem, tests: 0, statuses: [] },
+    ]),
+    "server: apps/server/test/a.test.ts passed no test on linux (0 tests: none)\n"
+  );
+});
+
+const unreadableCause = new SyntaxError("Unexpected token");
+
+/** @type {{ [C in Refusal["code"]]: { detail: Extract<Refusal, { code: C }>, text: string } }} */
+const refusalLines = {
+  UNKNOWN_SYSTEM: {
+    detail: { code: "UNKNOWN_SYSTEM", os: "aix" },
+    text: 'unknown system "aix" (one of linux, macos, windows)',
+  },
+  UNSUPPORTED_PLATFORM: {
+    detail: { code: "UNSUPPORTED_PLATFORM", platform: "aix" },
+    text: 'unsupported platform "aix"',
+  },
+  USAGE: {
+    detail: { code: "USAGE" },
+    text: "usage: BABOJUBOT_TEST_REPORTS=<folder> node scripts/check-test-reports.mjs --expect <suite>[,<suite> ...]",
+  },
+  REPORT_UNREADABLE: {
+    detail: {
+      code: "REPORT_UNREADABLE",
+      file: "/reports/core.json",
+      cause: unreadableCause,
+    },
+    text: "cannot read test report /reports/core.json: Unexpected token",
+  },
+  UNKNOWN_SUITE: {
+    detail: { code: "UNKNOWN_SUITE", suite: "aix" },
+    text: `unknown test suite "aix" (scripts/test-suites.ts: ${testSuites.map((each) => each.name).join(", ")})`,
+  },
+};
+
+test("renders each refusal of the report checker as its stderr text", () => {
+  assert.deepEqual(Object.keys(refusalLines).sort(), [...refusalCodes].sort());
+  const entries = Object.values(refusalLines);
+  for (const { detail, text } of entries) {
+    assert.equal(renderRefused(detail), `${text}\n`, detail.code);
+    const refused =
+      detail.code === "UNKNOWN_SUITE"
+        ? new UnknownSuite(detail)
+        : new ReportCheckRefused(detail);
+    assert.equal(refused.message, text, detail.code);
+    assert.equal(refused.code, detail.code);
+    assert.deepEqual(refused.detail, detail);
+  }
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+  assert.equal(
+    new ReportCheckRefused(refusalLines.USAGE.detail).name,
+    "ReportCheckRefused"
+  );
+  assert.equal(
+    new UnknownSuite(refusalLines.UNKNOWN_SUITE.detail).name,
+    "UnknownSuite"
+  );
+  // 원인이 Error가 아닌 값이면 그 값의 글을 싣는다.
+  assert.equal(
+    renderRefused({
+      code: "REPORT_UNREADABLE",
+      file: "/reports/core.json",
+      cause: "gone",
+    }),
+    "cannot read test report /reports/core.json: gone\n"
+  );
 });
 
 const checker = fileURLToPath(
@@ -414,48 +737,121 @@ ownedTest(
       path.join(dir, "contracts.json"),
       JSON.stringify({ testResults: kept })
     );
+    const failed = ({ status, signal, stderr }) => ({
+      status,
+      signal,
+      stderr,
+    });
     const missingFile = await run("--expect", "contracts");
-    assert.equal(missingFile.status, 1);
-    assert.match(
-      missingFile.stderr,
-      new RegExp(
-        `contracts: ${path
-          .relative(root, dropped?.name ?? "")
-          .split(path.sep)
-          .join("/")
-          .replaceAll(".", "\\.")} did not run`
-      )
-    );
+    assert.deepEqual(failed(missingFile), {
+      status: 1,
+      signal: null,
+      stderr: renderCheck([
+        {
+          code: "FILE_DID_NOT_RUN",
+          suite: "contracts",
+          file: path
+            .relative(root, dropped?.name ?? "")
+            .split(path.sep)
+            .join("/"),
+        },
+      ]),
+    });
     writeFileSync(path.join(dir, "contracts.json"), JSON.stringify(contracts));
     writeFileSync(
       path.join(dir, "core.json"),
       JSON.stringify(fullReport("core", ["skipped"]))
     );
-    const skippedOnly = await run("--expect", "contracts,core");
-    assert.equal(skippedOnly.status, 1);
-    assert.match(
-      skippedOnly.stderr,
-      /^core: packages\/core\/.* passed no test/m
+    const os = systemOf(process.platform);
+    const coreSkips = new Set(
+      intendedExclusions
+        .filter((e) => e.report === "core" && e.systems.includes(os))
+        .map((e) => e.file)
     );
+    const coreFiles = suiteFiles(suiteNamed("core"), repositoryFiles);
+    assert.ok(coreFiles.length > 0);
+    const skippedOnly = await run("--expect", "contracts,core");
+    assert.deepEqual(failed(skippedOnly), {
+      status: 1,
+      signal: null,
+      stderr: renderCheck(
+        coreFiles
+          .filter((file) => !coreSkips.has(file))
+          .map((file) => ({
+            code: "PASSED_NO_TEST",
+            suite: "core",
+            file,
+            os,
+            tests: 1,
+            statuses: ["skipped"],
+          }))
+      ),
+    });
     writeFileSync(path.join(dir, "core.json"), "not json");
+    /** 보고서 해석 실패의 글은 Node가 만든다. 같은 입력을 직접 해석해 그 오류를 얻는다. */
+    let notJson;
+    assert.throws(
+      () => JSON.parse("not json"),
+      (error) => {
+        notJson = error;
+        return error instanceof SyntaxError;
+      }
+    );
     const unreadable = await run("--expect", "contracts,core");
-    assert.equal(unreadable.status, 1);
-    assert.match(unreadable.stderr, /cannot read test report .*core\.json/);
-    assert.equal((await run()).status, 1);
+    const usage = await run();
     const unknown = await run("--expect", "contracts,no-such-suite");
-    assert.notEqual(unknown.status, 0);
-    assert.match(unknown.stderr, /unknown test suite "no-such-suite"/);
     const empty = await runWith(
       path.join(dir, "never-made"),
       "--expect",
       "server,web"
     );
-    assert.equal(empty.status, 1, empty.stderr);
-    assert.match(empty.stderr, /^server: no test report$/m);
-    assert.match(empty.stderr, /^web: no test report$/m);
     const noFolder = await runWith("", "--expect", "server");
-    assert.equal(noFolder.status, 1);
-    assert.match(noFolder.stderr, /BABOJUBOT_TEST_REPORTS/);
+    assert.deepEqual(
+      {
+        unreadable: failed(unreadable),
+        usage: failed(usage),
+        unknown: failed(unknown),
+        empty: failed(empty),
+        noFolder: failed(noFolder),
+      },
+      {
+        unreadable: {
+          status: 1,
+          signal: null,
+          stderr: renderRefused({
+            code: "REPORT_UNREADABLE",
+            file: path.join(dir, "core.json"),
+            cause: notJson,
+          }),
+        },
+        usage: {
+          status: 1,
+          signal: null,
+          stderr: renderRefused({ code: "USAGE" }),
+        },
+        unknown: {
+          status: 1,
+          signal: null,
+          stderr: renderRefused({
+            code: "UNKNOWN_SUITE",
+            suite: "no-such-suite",
+          }),
+        },
+        empty: {
+          status: 1,
+          signal: null,
+          stderr: renderCheck([
+            { code: "NO_REPORT", suite: "server" },
+            { code: "NO_REPORT", suite: "web" },
+          ]),
+        },
+        noFolder: {
+          status: 1,
+          signal: null,
+          stderr: renderRefused({ code: "USAGE" }),
+        },
+      }
+    );
   }
 );
 
@@ -591,53 +987,39 @@ ownedTest(
       .relative(root, path.join(fixtures, "skips.test.mjs"))
       .split(path.sep)
       .join("/");
-    assert.match(
+    assert.deepEqual(
       judgeReports(reportsOf({ boot: judged }), {
         os: "linux",
         expected: [],
         files: [skipFile],
-      }).problems.join("\n"),
-      /boot: report this job did not expect/
+      }).problems,
+      [{ code: "UNEXPECTED_REPORT", suite: "boot" }]
     );
     // 보고 폴더가 없으면(로컬) 보고서를 남기지 않고 줄 보고만 낸다.
     const local = await runIn(childEnv(""), "fixture-local", "passes.test.mjs");
     assert.equal(local.status, 0, local.stderr);
     assert.equal(existsSync(path.join(dir, "fixture-local.json")), false);
-    const unreported = await runIn(
-      { ...childEnv(""), BABOJUBOT_REQUIRE_TEST_REPORTS: "1" },
-      "fixture-unreported",
-      "passes.test.mjs"
-    );
-    assert.notEqual(unreported.status, 0);
-    assert.match(
-      unreported.stderr,
-      /test suite fixture-unreported runs where CI requires a report/
-    );
-    assert.doesNotMatch(unreported.stdout, /✔ adds/);
-    // 그 job의 판정이 끝난 뒤에 남긴 보고서는 아무도 판정하지 않는다.
-    writeFileSync(path.join(dir, judgedMarker), "judged\n");
-    const afterJudging = await run("fixture-late", "passes.test.mjs");
-    assert.notEqual(afterJudging.status, 0);
-    assert.match(
-      afterJudging.stderr,
-      /test suite fixture-late runs after this job's reports were judged/
-    );
   }
 );
 
 ownedTest(
-  "prints the runner's usage failure for a file outside the suite or a suite that is not node:test, and ends with 1",
+  "prints the runner's usage failure or report refusal and ends with 1 before any test runs",
   "process",
   async (owner) => {
-    /** @param {string[]} args */
-    const usageRun = async (args) => {
+    const judged = await owner.within(
+      owner.make("node-judged-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    writeFileSync(path.join(judged, judgedMarker), "judged\n");
+    /** @param {string[]} args @param {NodeJS.ProcessEnv} [env] */
+    const usageRun = async (args, env = {}) => {
       const result = await ownedTreeRun(
         owner,
         {
           command: [process.execPath],
           args: [runner, ...args],
           cwd: root,
-          env: childEnv(""),
+          env: { ...childEnv(""), ...env },
           limitMs: stageTierMs.step,
         },
         "the node:test runner"
@@ -645,6 +1027,7 @@ ownedTest(
       return {
         status: result.code,
         signal: result.signal,
+        stdout: result.stdout,
         stderr: result.stderr,
       };
     };
@@ -652,11 +1035,18 @@ ownedTest(
       {
         outside: await usageRun(["check-rules", "scripts/gh-post.test.mjs"]),
         vitest: await usageRun(["core"]),
+        unreported: await usageRun(["check-rules"], {
+          BABOJUBOT_REQUIRE_TEST_REPORTS: "1",
+        }),
+        afterJudging: await usageRun(["check-rules"], {
+          BABOJUBOT_TEST_REPORTS: judged,
+        }),
       },
       {
         outside: {
           status: 1,
           signal: null,
+          stdout: "",
           stderr: renderUsage({
             code: "NOT_IN_SUITE",
             suite: "check-rules",
@@ -666,7 +1056,27 @@ ownedTest(
         vitest: {
           status: 1,
           signal: null,
+          stdout: "",
           stderr: renderUsage({ code: "NOT_NODE", suite: "core" }),
+        },
+        unreported: {
+          status: 1,
+          signal: null,
+          stdout: "",
+          stderr: renderRefusal({
+            code: "REPORT_FOLDER_MISSING",
+            suite: "check-rules",
+          }),
+        },
+        afterJudging: {
+          status: 1,
+          signal: null,
+          stdout: "",
+          stderr: renderRefusal({
+            code: "REPORTS_JUDGED",
+            suite: "check-rules",
+            marker: path.join(judged, judgedMarker),
+          }),
         },
       }
     );
