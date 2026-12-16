@@ -267,10 +267,22 @@ export function tieredRoundsOn(
         carriedParts.set(carried.failure, carried.parts);
     }
   }
+  /** 상한과 예산은 부르는 때 이미 안다: 값 비교라 일을 시작하기 전에 거절한다. `what`은 단계 code나 획득의 이름이다. */
+  const refuseCap = (what: string, capMs: number) => {
+    refuseNonDuration("cap", capMs);
+    if (capMs > budgetMs)
+      throw new TestResourceMisuse({
+        code: "CAP_OVER_BUDGET",
+        what,
+        capMs,
+        tier,
+        budgetMs,
+      });
+  };
   const timing: CleanupTiming = {
     admit: (entry, owning) => {
       liveBody(owning);
-      refuseNonDuration("cap", entry.startMs);
+      refuseCap(entry.what, entry.startMs);
       refuseNonDuration("releaseCap", entry.releaseMs);
       if (entry.cancellable) refuseNonDuration("endMs", entry.confirmMs);
       if (!entry.cancellable && entry.startMs > stageTierMs.boot)
@@ -414,17 +426,6 @@ export function tieredRoundsOn(
     body.refusePassed();
     return body;
   }
-  const refuseCap = (stage: BareStageCode, capMs: number) => {
-    refuseNonDuration("cap", capMs);
-    if (capMs > budgetMs)
-      throw new TestResourceMisuse({
-        code: "CAP_OVER_BUDGET",
-        stage,
-        capMs,
-        tier,
-        budgetMs,
-      });
-  };
   /**
    * 본문의 기다림 하나: 상한은 `min(cap, 남은 예산)`이다. 단계 시한은 `cap`이 남은 예산보다 짧을 때만 걸고, 아니면 본문 기한이 낸다.
    * `capMs`가 없으면 기다리는 일이 자기 시한을 가진다. 일(`work`)은 판정을 모두 지난 뒤에 시작한다. 기다린 일의 늦은 끝은 정리가

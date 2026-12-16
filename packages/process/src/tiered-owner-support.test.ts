@@ -10,7 +10,7 @@ import { StageTimeout, stagesOf } from "./stage-timeout.ts";
 import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
-import { outerMarginMs, stageTierMs } from "./test-tiers.ts";
+import { outerMarginMs, stageTierMs, type TierName } from "./test-tiers.ts";
 import {
   testedRoundsOn,
   tieredRoundsOn,
@@ -46,10 +46,11 @@ const outer = testFolders({ tier: "quick" });
 const made = () =>
   outer.within(outer.make("tiered-owner-"), "TIERED_FOLDER_MADE");
 
-const opened = () => {
+/** 시험 대상 회차. 티어는 그 시험이 쓰는 상한이 예산 안에 들도록 고른다. */
+const opened = (tier: TierName = "quick") => {
   const clock = manualClock();
   const late = vi.fn<(failure: Error) => void>();
-  const rounds = testedRoundsOn(outer, clock, "quick", { lateFailure: late });
+  const rounds = testedRoundsOn(outer, clock, tier, { lateFailure: late });
   return {
     clock,
     late,
@@ -619,7 +620,7 @@ it("removes the folders an acquisition names together, and keeps every folder wh
 });
 
 it("refuses at registration a cap above the boot stage that cannot be cancelled", async () => {
-  const { owner, finish } = opened();
+  const { owner, finish } = opened("process");
   const start = vi.fn(() => "never");
   expect(() =>
     owner.acquire(start, "ends by itself", "a long start", { cap: 120_001 })
@@ -685,7 +686,7 @@ it("does not count the judgement of a start that returned its value at once", as
 });
 
 it("does not count the end confirmation of a start that threw at once", async () => {
-  const { owner, finish } = opened();
+  const { owner, finish } = opened("process");
   const refused = new Error("did not start");
   expect(() =>
     owner.acquire(

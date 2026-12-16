@@ -141,7 +141,7 @@ type TestResourceMisuseDetail =
   | { code: "NOT_OBSERVATION"; stage: StageCode }
   | {
       code: "CAP_OVER_BUDGET";
-      stage: StageCode;
+      what: string;
       capMs: number;
       tier: TierName;
       budgetMs: number;
@@ -234,7 +234,7 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
     case "NOT_OBSERVATION":
       return `${detail.stage}: the awaited value is not an observation made by this owner`;
     case "CAP_OVER_BUDGET":
-      return `${detail.stage}: its cap of ${detail.capMs} ms is longer than the ${detail.tier} tier of ${detail.budgetMs} ms`;
+      return `${detail.what}: its cap of ${detail.capMs} ms is longer than the ${detail.tier} tier of ${detail.budgetMs} ms`;
     case "UNCANCELLABLE_CAP":
       return `${detail.what}: a cap of ${detail.capMs} ms is longer than the boot stage; declare how it is cancelled`;
     case "CLEANUP_OVER_LIMIT":

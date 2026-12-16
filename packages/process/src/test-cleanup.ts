@@ -459,7 +459,7 @@ const ownedTreeRunOutputBytes = 1 << 20;
 /** @untiered */
 export const ownedTreeRunMs = (limitMs: number) => limitMs + treeRunEndMs;
 
-/** 티어 얼굴의 실행 단계 상한: 실행의 상한과 그 뒤 끝을 감싸 실행의 상한이 늘 먼저 끊는다. 그래서 quick 티어 예산보다 길다. */
+/** 티어 얼굴의 실행 단계 상한: 실행의 상한과 그 뒤 끝을 감싸 실행의 상한이 늘 먼저 끊는다. quick 티어 예산보다 길어 그 티어에서는 등록이 띄우기 전에 거절한다. */
 export const ownedTreeRunCapMs = (limitMs: number) =>
   ownedTreeRunMs(limitMs) + outerMarginMs;
 
