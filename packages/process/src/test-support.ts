@@ -73,6 +73,7 @@ export {
 export { cleanupAnswerMs } from "./supervisor.ts";
 export { endLimitMs } from "./supervised.ts";
 export {
+  lineArrival,
   readyLine,
   ReadyLineFailure,
   type ReadySource,
