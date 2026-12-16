@@ -1,7 +1,12 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { assert, expect, expectTypeOf, it, vi } from "vitest";
 import { failureOf, sameAs } from "./failure-of-support.ts";
+import { lineMatching, OutputLines } from "./ready-line-support.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
@@ -348,6 +353,47 @@ it("fails a wait at once when the observed end comes before the arrival, with th
   );
   expect(listening()).toEqual(noneListening);
   await finish("failed");
+});
+
+/** 띄우지 못하는 프로그램(없는 경로)과, 그 원래 실패(Node가 띄우기에 낸 오류)의 구조 필드. */
+const unstarted = (owner: ReturnType<typeof opened>["owner"]) => {
+  const missing = path.join(tmpdir(), `tiered-owner-missing-${randomUUID()}`);
+  return {
+    child: owner.ownChild(() =>
+      spawn(missing, [], { stdio: ["ignore", "pipe", "ignore"] })
+    ),
+    failure: expect.objectContaining({
+      code: "ENOENT",
+      syscall: `spawn ${missing}`,
+    }),
+  };
+};
+
+it("keeps a program's failure to start as a failure of the round when its output ends before the awaited line", async () => {
+  const { owner, finish, ended } = opened();
+  const { child, failure } = unstarted(owner);
+  const lines = new OutputLines(child);
+  await expect(
+    owner.wait(
+      owner.observe(lines, "line", { until: lineMatching("ready") }),
+      "TIERED_ARRIVAL",
+      { unless: owner.observe(lines, "end") }
+    )
+  ).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "ENDED_BEFORE_ARRIVAL", what: "TIERED_ARRIVAL" },
+    })
+  );
+  await expect(finish("failed")).rejects.toEqual(failure);
+  expect(ended().failures).toEqual([failure]);
+});
+
+it("keeps a program's failure to start as a failure of the round when the wait for its close ends", async () => {
+  const { owner, finish, ended } = opened();
+  const { child, failure } = unstarted(owner);
+  await owner.wait(owner.observe(child, "close"), "TIERED_ARRIVAL");
+  await expect(finish("passed")).rejects.toEqual(failure);
+  expect(ended().failures).toEqual([failure]);
 });
 
 it("takes the arrival that comes before the observed end and leaves no listener", async () => {
