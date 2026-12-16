@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { folderRemoveMs } from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
+import { awaitedLater, folderRemoveMs } from "@babojubot/process/test-cleanup";
+import { outerMarginMs, StageTimeout } from "@babojubot/process/test-support";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { cleanupScene, prepareScene } from "./chaos-run.mjs";
 import { removeEndedFolder } from "./chaos-server.mjs";
@@ -81,14 +81,18 @@ async function cleanedUpWith(owner, dispose) {
       return dispose();
     },
   };
+  // 정리의 단계 상한이 harness 지우기의 진짜 끝까지 덮는다: 상한에서 보고받은 지우기도 끝을 본 뒤에야 정리가 끝난다.
   const cleanup = await owner.within(
     owner.acquire(
-      () =>
-        cleanupScene({
+      async () => {
+        const scene = await cleanupScene({
           server,
           harnessDir,
           marker: `chaos-cleanup-test-${randomUUID()}`,
-        }),
+        });
+        await scene.harnessRemoval;
+        return scene.cleanup;
+      },
       "ends by itself",
       "the scene cleanup"
     ),
@@ -188,24 +192,60 @@ ownedTest(
     const refused = Object.assign(new Error("permission denied"), {
       code: "EACCES",
     });
-    assert.deepEqual(
-      await removeEndedFolder(folder, {
-        rm: async () => {
-          throw refused;
-        },
-      }),
-      { end: "unconfirmed", failure: refused }
-    );
+    const failed = removeEndedFolder(folder, {
+      rm: async () => {
+        throw refused;
+      },
+    });
+    const [failedReport] = await Promise.all([failed.reported, failed.ended]);
+    assert.deepEqual(failedReport, { end: "unconfirmed", failure: refused });
     assert.equal(existsSync(folder), true);
     assert.deepEqual(
-      // 지우기는 자기 상한(`folderRemoveMs`) 안에서 끝을 낸다: 단계는 그 상한을 감싸 기다린다.
+      // 지우기는 자기 상한(`folderRemoveMs`) 안에서 보고한다: 단계는 그 상한을 감싸 보고와 진짜 끝을 기다린다.
       await owner.step(
         "CHAOS_RUN_FOLDER_REMOVED",
-        () => removeEndedFolder(folder),
+        async () => {
+          const removal = removeEndedFolder(folder);
+          const [reported] = await Promise.all([
+            removal.reported,
+            removal.ended,
+          ]);
+          return reported;
+        },
         { cap: folderRemoveMs + outerMarginMs }
       ),
       { end: "removed" }
     );
     assert.equal(existsSync(folder), false);
+  }
+);
+
+ownedTest(
+  "removing an ended folder reports unconfirmed at its limit and ends only when the removal itself ends",
+  "quick",
+  async () => {
+    /** @type {PromiseWithResolvers<void>} */
+    const removing = Promise.withResolvers();
+    const removal = removeEndedFolder("/the/stuck/folder", {
+      rm: () => removing.promise,
+      removeTimeoutMs: 50,
+    });
+    const order = [];
+    const ended = awaitedLater(
+      removal.ended.then(() => {
+        order.push("removal ended");
+      })
+    );
+    const reported = await removal.reported;
+    assert.equal(reported.end, "unconfirmed");
+    assert.ok(reported.failure instanceof StageTimeout);
+    assert.deepEqual(
+      { stage: reported.failure.stage, ms: reported.failure.ms },
+      { stage: "FOLDER_REMOVE", ms: 50 }
+    );
+    order.push("reported");
+    removing.resolve();
+    await ended;
+    assert.deepEqual(order, ["reported", "removal ended"]);
   }
 );

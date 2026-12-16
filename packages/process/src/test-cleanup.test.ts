@@ -4,6 +4,8 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import {
+  awaitedLater,
+  folderRemoval,
   killUnlessGone,
   lifelineHolder,
   processAlive,
@@ -27,6 +29,8 @@ declare module "./within-support.ts" {
     TEST_CLEANUP_HOLDER_FOLDER: Record<string, never>;
     /** 시한 안에 끝나지 않는 폴더 지우기를 기다리는 단계. */
     TEST_CLEANUP_REMOVE_FOLDER: Record<string, never>;
+    /** 상한에서 보고한 폴더 지우기의 진짜 끝을 기다리는 단계. */
+    TEST_CLEANUP_REMOVAL_ENDED: Record<string, never>;
   }
 }
 
@@ -248,6 +252,47 @@ describe("lifelineHolder", () => {
     await rounds.finish("passed");
 
     expect(sentToProgram).toEqual([[program.pid, "SIGKILL", true]]);
+  });
+});
+
+describe("folderRemoval", () => {
+  // 상한은 보고만 끝낸다: 진짜 끝은 지우기 자체가 끝날 때 온다.
+  it("reports at its limit while its end waits for the removal itself", async () => {
+    const removing = Promise.withResolvers<void>();
+    const removal = folderRemoval("/the/stuck/folder", {
+      rm: () => removing.promise,
+      removeTimeoutMs: 50,
+    });
+    const order: string[] = [];
+    const ended = awaitedLater(
+      removal.ended.then(() => {
+        order.push("removal ended");
+      })
+    );
+    expect(
+      await owner.rejection(
+        owner.acquire(
+          () => removal.reported,
+          "ends by itself",
+          "the stuck folder's report"
+        ),
+        "TEST_CLEANUP_REMOVE_FOLDER"
+      )
+    ).toEqual(
+      failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "FOLDER_REMOVE",
+        subject: { folder: "/the/stuck/folder" },
+        ms: 50,
+      })
+    );
+    order.push("reported");
+    removing.resolve();
+    await owner.within(
+      owner.acquire(() => ended, "ends by itself", "the stuck folder's end"),
+      "TEST_CLEANUP_REMOVAL_ENDED"
+    );
+    expect(order).toEqual(["reported", "removal ended"]);
   });
 });
 
