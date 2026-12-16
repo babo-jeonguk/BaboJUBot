@@ -25,14 +25,17 @@ test("refuses a 200 answer that breaks the dashboard's overview contract", () =>
   ])
     assert.throws(
       () => overviewFields("start", JSON.stringify(body)),
-      /^Error: start: \/api\/overview answered .* that breaks the overview contract: /,
+      {
+        name: "BootCheckFailure",
+        result: { code: "OVERVIEW_CONTRACT", step: "start" },
+      },
       JSON.stringify(body)
     );
 });
 
 test("refuses a 200 answer that is not JSON instead of waiting for another", () => {
-  assert.throws(
-    () => overviewFields("start", "<html>proxy error</html>"),
-    /^Error: start: \/api\/overview answered a body that is not JSON: /
-  );
+  assert.throws(() => overviewFields("start", "<html>proxy error</html>"), {
+    name: "BootCheckFailure",
+    result: { code: "OVERVIEW_NOT_JSON", step: "start" },
+  });
 });
