@@ -189,11 +189,11 @@ export type EntryOptions<R> = {
     AcquireOptions<R>["failedRelease"] | AcquireDeclared<R>["failedRelease"];
 };
 
-/** 형이 막는 것을 우회한 값은 경로로 바꿔 지우지 않는다. */
 /** 회차가 멈춘 일이 그 사유 그대로 거절한 것은 정상 끝이다. 사유를 감싼 거절은 알린다. */
 export const stoppedByRound = (round: OwnerRound, failure: unknown) =>
   failure === round.cancelReason;
 
+/** 형이 막는 것을 우회한 값은 경로로 바꿔 지우지 않는다. */
 export function folderPath(folder: unknown, what: string): string {
   if (typeof folder !== "string")
     throw new TestResourceMisuse({

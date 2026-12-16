@@ -53,10 +53,13 @@ export function lineArrival(
       )
     );
   if (signal.aborted) return Promise.reject(signal.reason);
+  const shown = String(line);
+  // 이미 끝난 출력에는 `end`가 다시 오지 않는다.
+  if (stream.readableEnded)
+    return Promise.reject(new ReadyLineFailure({ code: "EXITED", shown }));
   // 정규식은 `search`로 본다: `test`와 달리 `g`·`y` 정규식의 `lastIndex`에 판정이 달리지 않는다.
   const matches = (text: string) =>
     typeof line === "string" ? text === line : text.search(line) !== -1;
-  const shown = String(line);
   return new Promise<string>((resolve, reject) => {
     let buffer = "";
     const settle = (end: () => void) => {
