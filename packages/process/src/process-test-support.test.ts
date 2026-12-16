@@ -51,6 +51,8 @@ declare module "./within-support.ts" {
     PROCESS_SUPPORT_READY_LINE: Record<string, never>;
     /** 죽인 프로그램이 끝나기를 기다리는 단계. */
     PROCESS_SUPPORT_PROGRAM_EXIT: Record<string, never>;
+    /** 프로그램의 출력이 끝나기를 기다리는 단계. */
+    PROCESS_SUPPORT_OUTPUT_END: Record<string, never>;
     /** 끝내라고 한 프로그램이 끝나기를 기다리는 단계. */
     PROCESS_SUPPORT_PROGRAM_END: Record<string, never>;
     /** 남은 대상이 모두 끝나기를 기다리는 단계. */
@@ -270,6 +272,57 @@ it("leaves no listener on the program or its output once it took the ready line,
   expect(addedSince(before, child)).toEqual(noListeners);
 });
 
+// 시한 있는 입구는 줄 읽기 위에 자기 시한과 exit 듣기를 얹는다: 줄을 받은 뒤 그 듣기도 남지 않는다.
+it("leaves no listener once the timed entry took the ready line, also after the program exits", async () => {
+  const child = owner.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `process.stdout.write("ready\\n"); process.stdin.resume(); process.stdin.on("end", () => process.exit(0));`,
+      ],
+      { stdio: ["pipe", "pipe", "ignore"] }
+    )
+  );
+  const exited = owner.observe(once(child, "exit"), "the program's exit");
+  const before = listenersOn(child);
+  expect(
+    await owner.within(
+      owner.acquire(() => readyLine(child), "ends by itself", "the ready line"),
+      "PROCESS_SUPPORT_READY_LINE"
+    )
+  ).toBe("ready");
+  expect(addedSince(before, child)).toEqual(noListeners);
+  child.stdin!.end();
+  await owner.wait(exited, "PROCESS_SUPPORT_PROGRAM_EXIT");
+  expect(addedSince(before, child)).toEqual(noListeners);
+});
+
+it("fails the timed entry with no line once its own line limit passes", async () => {
+  const child = owner.ownChild(() =>
+    spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+      stdio: ["pipe", "pipe", "ignore"],
+    })
+  );
+  // 가짜 시계 되돌리기는 켜기 전에 맡긴다. 소유자의 기다림은 자기 시계로 잰다(가짜 시계와 무관).
+  owner.own(async () => {
+    vi.useRealTimers();
+  }, "restoring the real clock");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const refusing = owner.acquire(
+    () => readyLine(child, "ready", stageTierMs.step),
+    "ends by itself",
+    "the ready line"
+  );
+  vi.advanceTimersByTime(stageTierMs.step);
+  vi.useRealTimers();
+  expect(await owner.rejection(refusing, "PROCESS_SUPPORT_READY_LINE")).toEqual(
+    failureOf(ReadyLineFailure, {
+      detail: { code: "NO_LINE", shown: "ready", timeoutMs: stageTierMs.step },
+    })
+  );
+});
+
 // 줄 읽기는 타이머가 없다: 멈춤은 신호 하나로 오고, 멈춘 읽기는 단 듣기를 모두 떼고 그 사유 그대로 거절한다.
 it("stops reading and refuses with the stop's own reason once its signal stops", async () => {
   const child = owner.ownChild(() =>
@@ -349,19 +402,34 @@ it("fails when the chosen error output ends without the line", async () => {
       { stdio: ["ignore", "pipe", "pipe"] }
     )
   );
-  const reason = await owner
-    .wait(
+  await expect(
+    owner.wait(
       owner.observe(
         (signal) => lineArrival({ child, output: "stderr" }, "ready", signal),
         "the ready line"
       ),
       "PROCESS_SUPPORT_READY_LINE"
     )
-    .then(
-      (line) => line,
-      (failure: unknown) => failure
-    );
-  expect(reason).toEqual(
+  ).rejects.toEqual(
+    failureOf(ReadyLineFailure, { detail: { code: "EXITED", shown: "ready" } })
+  );
+});
+
+it("fails at once when the output already ended without the line", async () => {
+  const child = printing("noise\n");
+  await owner.wait(
+    owner.observe(finished(child.stdout!), "the program's output end"),
+    "PROCESS_SUPPORT_OUTPUT_END"
+  );
+  await expect(
+    owner.wait(
+      owner.observe(
+        (signal) => lineArrival(child, "ready", signal),
+        "the ready line"
+      ),
+      "PROCESS_SUPPORT_READY_LINE"
+    )
+  ).rejects.toEqual(
     failureOf(ReadyLineFailure, { detail: { code: "EXITED", shown: "ready" } })
   );
 });
@@ -369,19 +437,15 @@ it("fails when the chosen error output ends without the line", async () => {
 it("fails when the output ends without a line the pattern matches", async () => {
   const child = printing("noise\n");
   const pattern = /^\{"url":/;
-  const reason = await owner
-    .wait(
+  await expect(
+    owner.wait(
       owner.observe(
         (signal) => lineArrival(child, pattern, signal),
         "the ready line"
       ),
       "PROCESS_SUPPORT_READY_LINE"
     )
-    .then(
-      (line) => line,
-      (failure: unknown) => failure
-    );
-  expect(reason).toEqual(
+  ).rejects.toEqual(
     failureOf(ReadyLineFailure, {
       detail: { code: "EXITED", shown: '/^\\{"url":/' },
     })
@@ -636,19 +700,15 @@ it("fails when the program's output ends without its ready line", async () => {
       stdio: ["ignore", "pipe", "ignore"],
     })
   );
-  const reason = await owner
-    .wait(
+  await expect(
+    owner.wait(
       owner.observe(
         (signal) => lineArrival(child, "ready", signal),
         "the ready line"
       ),
       "PROCESS_SUPPORT_READY_LINE"
     )
-    .then(
-      (line) => line,
-      (failure: unknown) => failure
-    );
-  expect(reason).toEqual(
+  ).rejects.toEqual(
     failureOf(ReadyLineFailure, { detail: { code: "EXITED", shown: "ready" } })
   );
 });
