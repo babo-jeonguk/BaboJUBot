@@ -4,17 +4,21 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-  childCommandMs,
-  folderMakeMs,
-  type ResourceOwner,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
-import { readyLine } from "@babojubot/process/test-support";
+import { ownedTest } from "@babojubot/process/owned-test";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import { readyLine, stageTierMs } from "@babojubot/process/test-support";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 대역 서버가 듣는 주소를 알릴 때까지. */
+    MOCK_LLM_READY: Record<string, never>;
+    /** 대역 서버에 보낸 요청 하나의 답까지. */
+    MOCK_LLM_REQUEST: Record<string, never>;
+  }
+}
 
 const script = fileURLToPath(new URL("./mock-llm.ts", import.meta.url));
 const announcement = /^mock-llm on (http:\/\/127\.0\.0\.1:\d+\/v1)$/;
-const announceMs = 30_000;
 
 test("refuses a missing, non-numeric or out-of-range port and unknown arguments before it listens", () => {
   for (const args of [
@@ -31,7 +35,7 @@ test("refuses a missing, non-numeric or out-of-range port and unknown arguments 
   ]) {
     const result = spawnSync(process.execPath, [script, ...args], {
       encoding: "utf8",
-      timeout: childCommandMs,
+      timeout: stageTierMs.step,
       killSignal: "SIGKILL",
     });
     if (result.error) throw result.error;
@@ -47,7 +51,7 @@ test("refuses a missing, non-numeric or out-of-range port and unknown arguments 
 test("prints its help and does not listen", () => {
   const help = execFileSync(process.execPath, [script, "--help"], {
     encoding: "utf8",
-    timeout: childCommandMs,
+    timeout: stageTierMs.step,
     killSignal: "SIGKILL",
   });
   const lines = help.trimEnd().split("\n");
@@ -56,7 +60,7 @@ test("prints its help and does not listen", () => {
   assert.ok(lines.every((line) => !line.startsWith("import ")));
 });
 
-async function serve(owner: ResourceOwner, args: string[]) {
+async function serve(owner: TieredOwner, args: string[]) {
   // 읽지 않는 오류 출력도 흘려보내 출력 닫힘이 막히지 않게 한다.
   const child = owner.ownChild(() =>
     spawn(process.execPath, [script, "--port", "0", ...args], {
@@ -64,7 +68,9 @@ async function serve(owner: ResourceOwner, args: string[]) {
     })
   );
   child.stderr.resume();
-  const line = await readyLine(child, announcement, announceMs);
+  const line = await owner.step("MOCK_LLM_READY", () =>
+    readyLine(child, announcement, stageTierMs.step)
+  );
   return (
     announcement.exec(line)?.[1] ??
     assert.fail(`mock-llm announced no address: ${line}`)
@@ -85,21 +91,24 @@ function errorType(text: string): unknown {
   return answer.error.type;
 }
 
-async function post(url: string, body: string) {
-  const answer = await fetch(`${url}/chat/completions`, {
-    method: "POST",
-    body,
-    signal: AbortSignal.timeout(30_000),
+function post(owner: TieredOwner, url: string, body: string) {
+  return owner.step("MOCK_LLM_REQUEST", async (signal) => {
+    const answer = await fetch(`${url}/chat/completions`, {
+      method: "POST",
+      body,
+      signal,
+    });
+    return { status: answer.status, text: await answer.text() };
   });
-  return { status: answer.status, text: await answer.text() };
 }
 
-test("listens on the port the system picks for port 0 and answers by its rules", async () => {
-  await withOwner(async (owner) => {
+ownedTest(
+  "listens on the port the system picks for port 0 and answers by its rules",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("babojubot-mock-llm-"),
-      folderMakeMs,
-      "the mock-llm folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const rules = path.join(dir, "rules.json");
     writeFileSync(
@@ -109,6 +118,7 @@ test("listens on the port the system picks for port 0 and answers by its rules",
     const url = await serve(owner, ["--rules", rules]);
     assert.doesNotMatch(url, /:0\/v1$/);
     const plain = await post(
+      owner,
       url,
       JSON.stringify({ messages: [{ role: "user", content: "hello" }] })
     );
@@ -116,6 +126,7 @@ test("listens on the port the system picks for port 0 and answers by its rules",
     assert.match(plain.text, /"content":"mock reply"/);
     // 글이 없는 조각(이미지)은 맞출 글이 없을 뿐 잘못된 요청이 아니다.
     const parts = await post(
+      owner,
       url,
       JSON.stringify({
         messages: [
@@ -131,20 +142,22 @@ test("listens on the port the system picks for port 0 and answers by its rules",
     );
     assert.equal(parts.status, 503, parts.text);
     const failed = await post(
+      owner,
       url,
       JSON.stringify({ messages: [{ role: "user", content: "fail now" }] })
     );
     assert.equal(failed.status, 503, failed.text);
     assert.match(failed.text, /"message":"down"/);
-  });
-});
+  }
+);
 
-test("answers 500 naming a rule whose fields are not the documented types", async () => {
-  await withOwner(async (owner) => {
+ownedTest(
+  "answers 500 naming a rule whose fields are not the documented types",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("babojubot-mock-llm-"),
-      folderMakeMs,
-      "the mock-llm folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const url = await serve(owner, ["--rules", path.join(dir, "rules.json")]);
     for (const rule of [
@@ -171,18 +184,21 @@ test("answers 500 naming a rule whose fields are not the documented types", asyn
     ]) {
       writeFileSync(path.join(dir, "rules.json"), JSON.stringify([rule]));
       const answer = await post(
+        owner,
         url,
         JSON.stringify({ messages: [{ role: "user", content: "a" }] })
       );
       assert.equal(answer.status, 500, JSON.stringify(rule));
       assert.match(answer.text, /rule 0/, JSON.stringify(rule));
     }
-  });
-});
+  }
+);
 
 // OpenAI API처럼 요청의 모양이 틀리면 400이다.
-test("answers 400 to a request without a message list or with a stream flag that is not true or false", async () => {
-  await withOwner(async (owner) => {
+ownedTest(
+  "answers 400 to a request without a message list or with a stream flag that is not true or false",
+  "quick",
+  async (owner) => {
     const url = await serve(owner, []);
     for (const body of [
       "",
@@ -198,9 +214,9 @@ test("answers 400 to a request without a message list or with a stream flag that
         messages: [{ role: "user", content: [{ type: "text", text: 3 }] }],
       }),
     ]) {
-      const answer = await post(url, body);
+      const answer = await post(owner, url, body);
       assert.equal(answer.status, 400, `${body}: ${answer.text}`);
       assert.equal(errorType(answer.text), "invalid_request_error", body);
     }
-  });
-});
+  }
+);
