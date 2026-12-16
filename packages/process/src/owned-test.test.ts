@@ -112,24 +112,14 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
     tier: "quick",
     ms: 60_000,
   };
-  const round = (waiting: { code: string; progress: string }[]) => [
-    {
-      tier: "quick",
-      runnerMs: 365_000,
-      budget: { ms: 60_000, stages: { waiting, inProgress: [] } },
-      failures: [],
-    },
-  ];
+  const record = (waiting: { code: string; progress: string }[]) => ({
+    tier: "quick",
+    runnerMs: 365_000,
+    budget: { ms: 60_000, stages: { waiting, inProgress: [] } },
+    failures: [],
+  });
   const inStage = [{ code: "NODE_NEVER_SIGNALLED", progress: "none" }];
-  // 자식의 출력 줄은 결과 사건과 섞여 오는 차례가 정해져 있지 않아 갈래마다 본다.
-  expect({
-    output: events.filter(({ type }) => type === "test:stdout"),
-    results: events.filter(({ type }) => type !== "test:stdout"),
-  }).toEqual({
-    output: [
-      { type: "test:stdout", message: "released\n" },
-      { type: "test:stdout", message: "late: LateStageFailure\n" },
-    ],
+  expect(events).toEqual({
     results: [
       {
         type: "test:fail",
@@ -138,21 +128,20 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
           ...passed,
           stages: { waiting: [], inProgress: [] },
         },
-        round: round([]),
       },
       {
         type: "test:fail",
         name: "fails by itself after its tier",
         cause: { ...passed, stages: { waiting: [], inProgress: [] } },
-        round: round([]),
       },
       {
         type: "test:fail",
         name: "waits in a stage past its tier",
         cause: { ...passed, stages: { waiting: inStage, inProgress: [] } },
-        round: round(inStage),
       },
     ],
+    output: ["released\n", "late: LateStageFailure\n"],
+    diagnostics: [record([]), record([]), record(inStage)],
   });
 });
 
@@ -180,17 +169,16 @@ it("refuses every node:test test of a file whose suite context is missing, unrea
       type: "test:fail",
       name,
       cause: { name: "TestResourceMisuse", code },
-      round: [
-        {
-          tier: "process",
-          runnerMs: nodeTestMs("process"),
-          failures: [code],
-        },
-      ],
     });
+    const record = {
+      tier: "process",
+      runnerMs: nodeTestMs("process"),
+      failures: [code],
+    };
     return {
-      output: [],
       results: [result("a process test"), result("a skipped process test")],
+      output: [],
+      diagnostics: [record, record],
     };
   };
   const contexts = {
@@ -202,15 +190,9 @@ it("refuses every node:test test of a file whose suite context is missing, unrea
     "below the file": suite("quick", true),
     declared: suite("process", true),
   };
-  // 자식의 출력 줄은 결과 사건과 섞여 오는 차례가 정해져 있지 않아 갈래마다 본다.
-  const seen: Record<string, { output: Seen[]; results: Seen[] }> = {};
-  for (const [context, value] of Object.entries(contexts)) {
-    const events = await childEvents(suiteFile, withSuite(value));
-    seen[context] = {
-      output: events.filter(({ type }) => type === "test:stdout"),
-      results: events.filter(({ type }) => type !== "test:stdout"),
-    };
-  }
+  const seen: Record<string, Awaited<ReturnType<typeof childEvents>>> = {};
+  for (const [context, value] of Object.entries(contexts))
+    seen[context] = await childEvents(suiteFile, withSuite(value));
   expect(seen).toEqual({
     missing: refused("SUITE_UNDECLARED"),
     unreadable: refused("SUITE_UNREADABLE"),
@@ -219,16 +201,16 @@ it("refuses every node:test test of a file whose suite context is missing, unrea
     ownerless: refused("SUITE_OWNERLESS"),
     "below the file": refused("SUITE_TIER"),
     declared: {
-      output: [{ type: "test:stdout", message: "ran\n" }],
       results: [
-        { type: "test:pass", name: "a process test", round: [] },
+        { type: "test:pass", name: "a process test" },
         {
           type: "test:pass",
           name: "a skipped process test",
           skip: "not on this system",
-          round: [],
         },
       ],
+      output: ["ran\n"],
+      diagnostics: [],
     },
   });
 });
