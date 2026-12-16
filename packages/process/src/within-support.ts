@@ -78,26 +78,55 @@ export function pollUntil<T>(
   return pollUntilOn(realTimers, check, options);
 }
 
-/** 패키지 안 seam: 받은 타이머로 간격과 상한을 잰다. 패키지 exports에 넣지 않는다. */
-export async function pollUntilOn<T>(
+/** 패키지 안 seam: 받은 타이머로 간격과 상한을 잰다. 상한은 멈춤 입구(`pollUntilStoppedOn`)의 신호를 `expired()`로 멈춘다. 패키지 exports에 넣지 않는다. */
+export function pollUntilOn<T>(
   timers: Timers,
   check: Check<T>,
   { timeoutMs, intervalMs, expired }: PollOptions
 ): Promise<T> {
   const stop = new AbortController();
-  try {
-    return await withinOn(
-      timers,
-      askUntil(check, async () => {
-        await pauseOn(timers, intervalMs, stop.signal);
-        return !stop.signal.aborted;
-      }),
-      timeoutMs,
-      expired
+  const limit = timers.setTimeout(() => stop.abort(expired()), timeoutMs);
+  return pollUntilStoppedOn(timers, check, {
+    intervalMs,
+    signal: stop.signal,
+  }).finally(() => timers.clearTimeout(limit));
+}
+
+type StopOptions = { intervalMs: number; signal: AbortSignal };
+
+/**
+ * 묻기(`askUntil`)를 `signal`이 멈출 때까지 한다. 자기 상한은 없다: 멈추면 그 사유 그대로 거절하고 더 묻지 않으며, 이미 멈춘 신호면 묻지
+ * 않는다. 소유자의 단계(`owner.step`)가 주는 신호로 쓴다: 그 단계의 상한과 정리가 멈춘다.
+ */
+export function pollUntilStopped<T>(
+  check: Check<T>,
+  options: StopOptions
+): Promise<T> {
+  return pollUntilStoppedOn(realTimers, check, options);
+}
+
+/** 패키지 안 seam: 받은 타이머로 쉰다. 패키지 exports에 넣지 않는다. */
+export function pollUntilStoppedOn<T>(
+  timers: Timers,
+  check: Check<T>,
+  { intervalMs, signal }: StopOptions
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stopped = () => reject(signal.reason);
+    if (signal.aborted) return stopped();
+    signal.addEventListener("abort", stopped, { once: true });
+    const settle = (end: () => void) => {
+      signal.removeEventListener("abort", stopped);
+      end();
+    };
+    askUntil(check, async () => {
+      await pauseOn(timers, intervalMs, signal);
+      return !signal.aborted;
+    }).then(
+      (value) => settle(() => resolve(value)),
+      (failure: unknown) => settle(() => reject(failure))
     );
-  } finally {
-    stop.abort();
-  }
+  });
 }
 
 /**
