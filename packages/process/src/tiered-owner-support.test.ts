@@ -301,6 +301,107 @@ it("cancels at the cleanup a step its cap ended and confirms its end without rep
   expect(signals.map((signal) => signal.aborted)).toEqual([true]);
 });
 
+/** 신호가 멈추면 그 사유로 거절하는 도착. `value`가 있으면 그 값으로 바로 이행한다. 받은 신호를 `signals`에 모은다. */
+const arrivalWith =
+  (signals: AbortSignal[], value?: string) => (signal: AbortSignal) => {
+    signals.push(signal);
+    return new Promise<string>((resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      });
+      if (value !== undefined) resolve(value);
+    });
+  };
+
+it("stops the signal of an observed arrival once its wait ends, and at the close for one never waited", async () => {
+  const { owner, finish } = opened();
+  const signals: AbortSignal[] = [];
+  expect(
+    await owner.wait(
+      owner.observe(arrivalWith(signals, "came"), "an arrival"),
+      "TIERED_ARRIVAL"
+    )
+  ).toBe("came");
+  owner.observe(arrivalWith(signals), "an arrival never waited");
+  expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+  await finish("passed");
+  expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
+});
+
+it("stops the signal of an observed arrival whose wait ended at its cap without reporting the stop", async () => {
+  const { clock, owner, finish } = opened();
+  const signals: AbortSignal[] = [];
+  const waiting = awaitedLater(
+    owner.wait(
+      owner.observe(arrivalWith(signals), "a late arrival"),
+      "TIERED_ARRIVAL",
+      { cap: 1_000 }
+    )
+  );
+  clock.advance(1_000);
+  await expect(waiting).rejects.toEqual(
+    failureOf(StageTimeout, { stage: "TIERED_ARRIVAL" })
+  );
+  expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+  await finish("failed");
+});
+
+it("reports at the close the refusal of an observed arrival nobody waited for", async () => {
+  const { owner, finish } = opened();
+  const refused = new Error("did not arrive");
+  owner.observe(async () => {
+    throw refused;
+  }, "a refused arrival");
+  // 거절은 다음 차례에 닿는다: 정리가 그 거절을 본 뒤에 닫는다.
+  await Promise.resolve();
+  await expect(finish("passed")).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      code: "UNRECEIVED_FAILURE",
+      cause: sameAs(refused),
+    })
+  );
+});
+
+it("hands a synchronous throw of an observed arrival back on the spot and keeps nothing of it", async () => {
+  const { owner, finish } = opened();
+  const thrown = new Error("could not listen");
+  expect(() =>
+    owner.observe(() => {
+      throw thrown;
+    }, "an arrival that threw")
+  ).toThrow(sameAs(thrown));
+  await finish("passed");
+});
+
+// 소유자는 자기 사유 그대로의 거절만 멈춤으로 안다: 사유를 감싸 거절하는 도착은 그 거절이 실패로 드러난다.
+it("reports an observed arrival that refused its stop with another reason", async () => {
+  const { clock, owner, finish } = opened();
+  const waiting = awaitedLater(
+    owner.wait(
+      owner.observe(
+        (signal) =>
+          new Promise<void>((_, reject) =>
+            signal.addEventListener(
+              "abort",
+              () => reject(new Error("stopped", { cause: signal.reason })),
+              { once: true }
+            )
+          ),
+        "an arrival that wraps its stop"
+      ),
+      "TIERED_ARRIVAL",
+      { cap: 1_000 }
+    )
+  );
+  clock.advance(1_000);
+  await expect(waiting).rejects.toEqual(
+    failureOf(StageTimeout, { stage: "TIERED_ARRIVAL" })
+  );
+  await expect(finish("failed")).rejects.toEqual(
+    failureOf(TestResourceFailure, { code: "UNRECEIVED_FAILURE" })
+  );
+});
+
 it("refuses a wait on a value the owner did not make", async () => {
   const { owner, finish } = opened();
   await expect(
