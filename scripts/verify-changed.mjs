@@ -294,6 +294,43 @@ function workspaceDeps(packageJson) {
     .sort();
 }
 
+/** @typedef {{ code: "BASE_NEEDS_VALUE" } | { code: "UNKNOWN_OPTION", argument: string }} VerifyUsageDetail */
+
+/** @type {readonly VerifyUsageDetail["code"][]} */
+export const usageCodes = ["BASE_NEEDS_VALUE", "UNKNOWN_OPTION"];
+
+/** @param {VerifyUsageDetail} detail */
+function usageText(detail) {
+  switch (detail.code) {
+    case "BASE_NEEDS_VALUE":
+      return "--base requires a value";
+    case "UNKNOWN_OPTION":
+      return `unknown option: ${detail.argument}`;
+    default: {
+      /** @type {never} */
+      const unknown = detail;
+      return unknown;
+    }
+  }
+}
+
+/** @param {VerifyUsageDetail} detail */
+export const renderUsage = (detail) => `${usageText(detail)}\n`;
+
+/** @param {readonly string[]} files */
+export const renderNewJavaScript = (files) =>
+  files.map((file) => `${refusal(file)}\n`).join("");
+
+export class VerifyUsage extends Error {
+  name = "VerifyUsage";
+  /** @param {VerifyUsageDetail} detail */
+  constructor(detail) {
+    super(usageText(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
  * @param {string} message
  * @returns {Promise<number>}
@@ -307,26 +344,33 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   let base = "origin/main";
   let dryRun = false;
   let tests = false;
-  for (let index = 2; index < process.argv.length; index += 1) {
-    const argument = process.argv[index];
-    if (argument === "--") continue;
-    if (argument === "--dry-run") {
-      dryRun = true;
-      continue;
+  try {
+    for (let index = 2; index < process.argv.length; index += 1) {
+      const argument = process.argv[index];
+      if (argument === undefined) continue;
+      if (argument === "--") continue;
+      if (argument === "--dry-run") {
+        dryRun = true;
+        continue;
+      }
+      if (argument === "--tests") {
+        tests = true;
+        continue;
+      }
+      if (argument === "--base") {
+        const value = process.argv[index + 1];
+        if (value === undefined)
+          throw new VerifyUsage({ code: "BASE_NEEDS_VALUE" });
+        base = value;
+        index += 1;
+        continue;
+      }
+      throw new VerifyUsage({ code: "UNKNOWN_OPTION", argument });
     }
-    if (argument === "--tests") {
-      tests = true;
-      continue;
-    }
-    if (argument === "--base") {
-      const value = process.argv[index + 1];
-      if (value === undefined)
-        process.exit(await failure("--base requires a value"));
-      base = value;
-      index += 1;
-      continue;
-    }
-    process.exit(await failure(`unknown option: ${argument}`));
+  } catch (error) {
+    if (!(error instanceof VerifyUsage)) throw error;
+    process.stderr.write(renderUsage(error.detail));
+    process.exit(await afterOutput(2));
   }
 
   let root;
@@ -376,7 +420,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     ...untracked.filter(isJavaScript),
   ];
   if (added.length) {
-    for (const file of added) console.error(refusal(file));
+    process.stderr.write(renderNewJavaScript(added));
     process.exit(await afterOutput(1));
   }
 
