@@ -2,7 +2,6 @@
 // (POSIX의 파이프 쓰기는 비동기다, Node 문서 process `A note on process I/O`). 4MB를 쓰고 바로 끝낸 자식에서 부모가 받은 것은 146176바이트였다.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -69,21 +68,12 @@ process.stdin.once("data", async () => {
           stdio: ["pipe", "pipe", "pipe"],
         })
       );
-      const exited = once(child, "exit");
-      const ended = owner.observe(
-        Promise.all([
-          exited,
-          once(child.stderr, "end"),
-          once(child.stdout, "close"),
-          once(child, "close"),
-        ]),
-        "the driver and its output to end"
-      );
+      const closed = owner.observe(child, "close");
       let stderr = "";
       child.stderr.on("data", (chunk: Buffer) => (stderr += String(chunk)));
       child.stdout.destroy();
       child.stdin.write("go\n");
-      const [[code]] = await owner.wait(ended, "SCRIPT_CHILD_EXIT");
+      const [code] = await owner.wait(closed, "SCRIPT_CHILD_EXIT");
       assert.equal(code, expected, stderr);
       assert.equal(stderr, `handed back ${expected}\n`);
     }

@@ -2,7 +2,6 @@
 // 시험은 worker의 준비(시험의 연결)를 본 뒤에만 시계를 옮긴다. 실제 시계로는 느린 실행기에서 worker가 준비되기 전에 한도가 와 다른 장면을 본다.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,13 +13,6 @@ import {
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-
-declare module "@babojubot/process/test-support" {
-  interface StageCodes {
-    /** runner와 그 출력을 물려받은 자손이 모두 끝나 출력이 닫히기까지. */
-    RUN_WORKER_OUTPUT_END: Record<string, never>;
-  }
-}
 
 const script = fileURLToPath(new URL("./run-worker.ts", import.meta.url));
 const clockScript = fileURLToPath(
@@ -179,11 +171,7 @@ function runner(
   let output = "";
   stdout.on("data", (chunk) => (output += chunk));
   stderr.on("data", (chunk) => (output += chunk));
-  const exited = owner.observe(child, "exit");
-  const outputEnded = owner.observe(
-    Promise.all([once(stdout, "end"), once(stderr, "end")]),
-    "the runner output end"
-  );
+  const closed = owner.observe(child, "close");
   return {
     child,
     output: () => output,
@@ -192,8 +180,7 @@ function runner(
       child.send({ advance: ms });
     },
     ended: async () => {
-      const [code] = await owner.wait(exited, "SCRIPT_CHILD_EXIT");
-      await owner.wait(outputEnded, "RUN_WORKER_OUTPUT_END");
+      const [code] = await owner.wait(closed, "SCRIPT_CHILD_EXIT");
       return code;
     },
   };
