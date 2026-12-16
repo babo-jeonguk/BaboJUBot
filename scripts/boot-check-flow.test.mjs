@@ -1,5 +1,6 @@
 // 멈춤 요청은 이유를 남기고 동기로 돌아오므로, 요청 직후가 그 처리의 끝이다(실제 Postgres는 scripts/boot-check.test.mjs가 돌린다).
 import assert from "node:assert/strict";
+import { inspect } from "node:util";
 import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
@@ -104,6 +105,60 @@ ownedTest(
 );
 
 ownedTest(
+  "stops right after the second server start, before its check",
+  "quick",
+  async (owner) => {
+    const starting = owner.gate();
+    const { events, ops, requestStop, reached, reports } = fakeRun(owner, {
+      serve: (label) =>
+        label === "start after a killed server"
+          ? starting.wait(neverAborted)
+          : undefined,
+    });
+    const run = awaitedLater(flow(owner, ops));
+    await reached("serve:start after a killed server");
+
+    requestStop(sigterm);
+    starting.open();
+    const { code, failures } = await run;
+    assert.equal(code, 1);
+    assert.deepEqual(after(events, "serve:start after a killed server"), [
+      "stop requested",
+      "stop left Postgres",
+      "stop servers",
+      "removeFolder",
+    ]);
+    assertFailures(failures, [stepStopped("start after a killed server")]);
+    assert.deepEqual(reports, [stepStopped("start after a killed server")]);
+  }
+);
+
+ownedTest(
+  "reports the stop as well when a step fails for another reason after it",
+  "quick",
+  async (owner) => {
+    const opening = owner.gate();
+    const openFailure = new Error("could not open");
+    const { ops, requestStop, reached, reports } = fakeRun(owner, {
+      open: () =>
+        opening.wait(neverAborted).then(() => Promise.reject(openFailure)),
+    });
+    const run = awaitedLater(flow(owner, ops));
+    await reached("open:start");
+
+    requestStop(sigterm);
+    opening.open();
+    const { code, failures } = await run;
+    assert.equal(code, 1);
+    assert.deepEqual(failures, [openFailure]);
+    assert.deepEqual(reports, [
+      { code: "STEP_FAILED", step: "open after another killed server" },
+      { code: "STOPPED", stop: sigterm },
+    ]);
+  }
+);
+
+ownedTest(
   "runs every step and cleans up once without a stop",
   "quick",
   async (owner) => {
@@ -141,7 +196,7 @@ ownedTest(
     assert.deepEqual(reports, [
       { code: "STEP_FAILED", step: "open after another killed server" },
     ]);
-    assert.deepEqual(notes, [openFailure.stack]);
+    assert.deepEqual(notes, [inspect(openFailure)]);
     assert.equal(events.at(-1), "removeFolder");
     assert.equal(events.filter((event) => event === "removeFolder").length, 1);
   }

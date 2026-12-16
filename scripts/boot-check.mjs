@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { inspect } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { launchTree, prepareSupervisor } from "@babojubot/process";
 import {
@@ -15,7 +16,12 @@ import {
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
-import { runTimeoutMs, stopGraceMs } from "./boot-check-limits.mjs";
+import {
+  cleanupTimeoutMs,
+  runTimeoutMs,
+  stopGraceMs,
+  stopWaitMs,
+} from "./boot-check-limits.mjs";
 import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
 import { BootCheckFailure, render } from "./boot-check-output.ts";
 import { overviewFields } from "./boot-check-overview.ts";
@@ -25,31 +31,33 @@ import { afterOutput } from "./exit-after-output.ts";
 const readyLinePattern =
   /^BaboJUBot server on (https?:\/\/[^\s)]+) \(embedded Postgres [^\r\n]*\)\r?\n/m;
 const fetchTimeoutMs = 2_000;
-const cleanupTimeoutMs = 15_000;
-const stopWaitMs = 10_000;
 
-// stdout은 판정되는 결과 줄만 받고, 사람이 볼 진단(경로·pid·출력 꼬리)은 stderr로 간다.
+// stdout은 판정되는 결과 줄만 받고, 실행마다 바뀌는 진단(pid·출력 꼬리·작업 폴더 안내)은 stderr로 간다.
 const report = (result) => process.stdout.write(render([result]));
 const note = (text) => console.error(text);
 
-const { httpPort, dbPort, runDeadlineMs } = await readSettings();
-const home = mkdtempSync(path.join(tmpdir(), "babojubot-boot-"));
+const { httpPort, dbPort, runDeadlineMs, home } = await setUp();
 const dataDir = path.join(home, "postgres");
 const pidFile = path.join(dataDir, "postmaster.pid");
 const log = path.join(dataDir, "postgres.log");
 note(`boot check folder: ${home}`);
 
-async function readSettings() {
+/** 흐름 앞의 준비(설정 읽기, 작업 폴더 만들기). 실패도 흐름의 실패처럼 결과 줄로 알리고 끝낸다. */
+async function setUp() {
   try {
     return {
       httpPort: readPort("BOOT_CHECK_PORT"),
       dbPort: readPort("BOOT_CHECK_DB_PORT"),
       // 시험이 실행 시한을 줄일 때 쓴다(scripts/boot-check.test.mjs).
       runDeadlineMs: readTimeout("BOOT_CHECK_TIMEOUT_MS") ?? runTimeoutMs,
+      home: mkdtempSync(path.join(tmpdir(), "babojubot-boot-")),
     };
   } catch (error) {
-    if (!(error instanceof BootCheckFailure)) throw error;
-    report(error.result);
+    if (error instanceof BootCheckFailure) report(error.result);
+    else {
+      report({ code: "STEP_FAILED", step: "setup" });
+      note(inspect(error));
+    }
     process.exit(await afterOutput(1));
   }
 }

@@ -2,7 +2,7 @@
 export type StopReason =
   { code: "DEADLINE"; ms: number } | { code: "SIGNAL"; signal: string };
 
-/** 실패의 결과 줄. 사람용 글은 `render`만 만들고, 바뀌는 값(pid·경로·출력 꼬리)은 `BootCheckFailure.detail`로 stderr에 간다. */
+/** 실패의 결과 줄. 사람용 글은 `render`만 만들고, 실행마다 바뀌는 진단(pid·출력 꼬리)은 `BootCheckFailure.detail`로 stderr에 간다. */
 export type BootCheckFailureResult =
   | { code: "BAD_PORT"; name: string; value: string }
   | { code: "BAD_TIMEOUT"; name: string; value: string }

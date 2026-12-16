@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { attemptAll, attemptEach } from "@babojubot/contracts";
 import { BootCheckFailure } from "./boot-check-output.ts";
 
@@ -45,17 +46,18 @@ export async function runBootCheckFlow({
     handle = undefined;
     await close(opened);
   };
+  // 모르는 실패는 단계마다 한 줄로 알린다: 라이브러리가 묶은 오류의 수가 결과 줄 수를 정하지 않게.
   const reportFailure = (error, step) => {
-    for (const leaf of leaves(error))
+    const all = leaves(error);
+    const unknown = all.filter((leaf) => !(leaf instanceof BootCheckFailure));
+    for (const leaf of all)
       if (leaf instanceof BootCheckFailure) {
         report(leaf.result);
         if (leaf.detail !== undefined) note(leaf.detail);
-      } else {
-        report({ code: "STEP_FAILED", step });
-        note(
-          leaf instanceof Error ? (leaf.stack ?? leaf.message) : String(leaf)
-        );
       }
+    if (unknown.length === 0) return;
+    report({ code: "STEP_FAILED", step });
+    for (const leaf of unknown) note(inspect(leaf));
   };
   let step;
   const failures = await attemptEach([
