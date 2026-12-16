@@ -266,18 +266,17 @@ export function ownerCore(
     };
     timing.admit?.(entry, owning);
     owning.progress.add(progress);
+    /** 획득의 결과는 한 번만 단다: 시작에 먼저 단 반응이 달았으면 그대로 둔다. */
+    const settle = (outcome: NonNullable<OwnerEntry["outcome"]>) => {
+      owning.progress.delete(progress);
+      entry.outcome ??= outcome;
+    };
     acquired.promise.then(
-      (value) => {
-        owning.progress.delete(progress);
-        entry.outcome = { acquired: true, value };
-      },
-      (failure: unknown) => {
-        owning.progress.delete(progress);
-        entry.outcome = { acquired: false, failure };
-      }
+      (value) => settle({ acquired: true, value }),
+      (failure: unknown) => settle({ acquired: false, failure })
     );
     owning.entries.push(entry);
-    return { acquired, owning, entry };
+    return { acquired, owning, entry, settle };
   };
   const byStarted = new WeakMap<Promise<unknown>, OwnerEntry>();
   const byValue = new WeakMap<object, OwnerEntry>();
@@ -327,7 +326,11 @@ export function ownerCore(
     what: string,
     options: EntryOptions<Awaited<R>>
   ): R {
-    const { acquired, owning, entry } = register(release, what, options);
+    const { acquired, owning, entry, settle } = register(
+      release,
+      what,
+      options
+    );
     let started: R;
     try {
       started = rounds.run(owning, () => start(entry.controller.signal));
@@ -340,13 +343,14 @@ export function ownerCore(
     acquired.resolve(Promise.resolve(started));
     if (started instanceof Promise) {
       byStarted.set(started, entry);
-      // 얻은 값은 시작이 이행한 그 차례에 등록한다(부른 쪽이 받기 전에): 받자마자 그 값으로 끝을 청해도 찾는다. 거절은 등록이 받는다.
+      // 얻은 값과 결과는 시작이 이행한 그 차례에 단다(부른 쪽이 받기 전에): 받자마자 그 값으로 끝을 청하거나 다음 것을 얻어도 그것을 본다.
       started.then(
         (value: unknown) => {
+          settle({ acquired: true, value });
           if (typeof value === "object" && value !== null)
             byValue.set(value, entry);
         },
-        () => undefined
+        (failure: unknown) => settle({ acquired: false, failure })
       );
     } else if (typeof started === "object" && started !== null)
       byValue.set(started, entry);

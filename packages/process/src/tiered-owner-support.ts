@@ -121,8 +121,12 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
   const chain = [
     ...(confirmation ? [confirmation] : []),
     ...(beside !== undefined && beside.ms > sum(ordered) ? [beside] : ordered),
+    // 정리는 시작을 얻은 획득을 판정하지 않는다. 얻음은 등록이 단 뒤 되돌아가지 않아 이 항은 줄기만 한다.
     ...later
-      .filter((entry) => entry.failedStart !== undefined)
+      .filter(
+        (entry) =>
+          entry.failedStart !== undefined && entry.outcome?.acquired !== true
+      )
       .map((entry) => term(entry, "judgement", entry.releaseMs)),
     ...later
       .filter(
