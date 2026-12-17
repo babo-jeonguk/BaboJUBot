@@ -3,7 +3,11 @@
 // OpenCode permissions: OpenCode's `*` crosses `/`, and a check that read the same rules would miss what they let through.
 import { execFileSync, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { protectedReason } from "./protected-files.ts";
+import {
+  protectedReason,
+  protectedReasonText,
+  type ProtectedReason,
+} from "./protected-files.ts";
 import { matcher } from "./worker-permissions.ts";
 
 const USAGE =
@@ -12,6 +16,85 @@ const OUTPUT_LINES = 40;
 // A stuck test command must not hold the parent forever; the repository's full check fits well inside this.
 export const TEST_LIMIT_MS = 30 * 60_000;
 export const gitCommandMs = 60_000;
+
+export type TestEnding =
+  | { code: "EXIT"; status: number }
+  | { code: "SIGNAL"; signal: string }
+  | { code: "NOT_RUN"; message: string };
+
+export type ChangeProblem =
+  | { code: "NO_FILES_CHANGED" }
+  | { code: "PROTECTED_FILE"; file: string; reason: ProtectedReason }
+  | { code: "OUTSIDE_BRIEF"; file: string }
+  | { code: "UNREPORTED"; file: string }
+  | { code: "REPORTED_UNCHANGED"; file: string }
+  | { code: "HEAD_MOVED"; base: string; head: string }
+  | {
+      code: "TEST_FAILED";
+      command: string;
+      ending: TestEnding;
+      output: string;
+    };
+
+export type ChangeUsage =
+  { code: "BAD_ARGUMENT"; argument: string } | { code: "REQUIRED_MISSING" };
+
+function endingText(ending: TestEnding): string {
+  switch (ending.code) {
+    case "EXIT":
+      return `exit ${ending.status}`;
+    case "SIGNAL":
+      return ending.signal;
+    case "NOT_RUN":
+      return ending.message;
+    default:
+      return ending satisfies never;
+  }
+}
+
+function problemText(problem: ChangeProblem): string {
+  switch (problem.code) {
+    case "NO_FILES_CHANGED":
+      return "no files changed";
+    case "PROTECTED_FILE":
+      return `protected file changed: ${problem.file} (${protectedReasonText(problem.reason)})`;
+    case "OUTSIDE_BRIEF":
+      return `outside the brief: ${problem.file}`;
+    case "UNREPORTED":
+      return `changed but not reported: ${problem.file}`;
+    case "REPORTED_UNCHANGED":
+      return `reported but not changed: ${problem.file}`;
+    case "HEAD_MOVED":
+      return `HEAD moved from ${problem.base} to ${problem.head}`;
+    case "TEST_FAILED":
+      return `test command failed (${endingText(problem.ending)}): ${problem.command}\n${problem.output}`;
+    default:
+      return problem satisfies never;
+  }
+}
+
+/** The whole stderr of a refused change: one `problem:` line (and a failed command's output) per problem. */
+export const renderProblems = (problems: readonly ChangeProblem[]) =>
+  `${problems.map((problem) => `problem: ${problemText(problem)}`).join("\n")}\n`;
+
+/** The whole stderr of a usage refusal. */
+export function renderUsage(usage: ChangeUsage): string {
+  switch (usage.code) {
+    case "BAD_ARGUMENT":
+      return `bad argument: ${usage.argument}\n${USAGE}\n`;
+    case "REQUIRED_MISSING":
+      return `--base, --allow, --reported and --test are required\n${USAGE}\n`;
+    default:
+      return usage satisfies never;
+  }
+}
+
+const plural = (count: number, noun: string) =>
+  `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+/** The stdout of a change that passed. */
+export const renderOk = (files: number, tests: number) =>
+  `ok: ${plural(files, "file")}, ${plural(tests, "test command")} passed\n`;
 
 interface Options {
   base: string;
@@ -25,11 +108,12 @@ function parseArgs(argv: string[]): Options {
   for (let index = 0; index < argv.length; index += 2) {
     const name = argv[index]?.replace(/^--/, "");
     const value = argv[index + 1];
-    if (value === undefined) usage(`bad argument: ${argv[index]}`);
+    if (value === undefined)
+      usage({ code: "BAD_ARGUMENT", argument: argv[index] ?? "" });
     if (name === "base") options.base = value;
     else if (name === "allow" || name === "reported" || name === "test")
       options[name].push(value);
-    else usage(`bad argument: ${argv[index]}`);
+    else usage({ code: "BAD_ARGUMENT", argument: argv[index] ?? "" });
   }
   if (
     !options.base ||
@@ -37,17 +121,17 @@ function parseArgs(argv: string[]): Options {
     !options.reported.length ||
     !options.test.length
   )
-    usage("--base, --allow, --reported and --test are required");
+    usage({ code: "REQUIRED_MISSING" });
   return options;
 }
 
-function usage(message: string): never {
-  console.error(`${message}\n${USAGE}`);
+function usage(refused: ChangeUsage): never {
+  process.stderr.write(renderUsage(refused));
   process.exit(2);
 }
 
-function fail(reasons: string[]): never {
-  console.error(reasons.map((reason) => `problem: ${reason}`).join("\n"));
+function fail(problems: ChangeProblem[]): never {
+  process.stderr.write(renderProblems(problems));
   process.exit(1);
 }
 
@@ -91,14 +175,13 @@ function runTest(root: string, command: string) {
     .slice(-OUTPUT_LINES)
     .join("\n");
   // A command that a signal ended has no exit code; name the signal instead.
-  const ending =
-    result.error?.message ??
-    (result.status === null ? result.signal : `exit ${result.status}`);
-  fail([`test command failed (${ending}): ${command}\n${output}`]);
+  const ending: TestEnding = result.error
+    ? { code: "NOT_RUN", message: result.error.message }
+    : result.status === null
+      ? { code: "SIGNAL", signal: result.signal ?? "" }
+      : { code: "EXIT", status: result.status };
+  fail([{ code: "TEST_FAILED", command, ending, output }]);
 }
-
-const plural = (count: number, noun: string) =>
-  `${count} ${noun}${count === 1 ? "" : "s"}`;
 
 function checkChange(
   root: string,
@@ -107,20 +190,20 @@ function checkChange(
   reported: ReadonlySet<string>
 ) {
   const files = changedFiles(root, base);
-  if (files.length === 0) fail(["no files changed"]);
-  const reasons = files.flatMap((file) => {
-    const found: string[] = [];
+  if (files.length === 0) fail([{ code: "NO_FILES_CHANGED" }]);
+  const problems = files.flatMap((file) => {
+    const found: ChangeProblem[] = [];
     const reason = protectedReason(file);
-    if (reason) found.push(`protected file changed: ${file} (${reason})`);
+    if (reason) found.push({ code: "PROTECTED_FILE", file, reason });
     else if (!allowed.some((pattern) => pattern.test(file)))
-      found.push(`outside the brief: ${file}`);
-    if (!reported.has(file)) found.push(`changed but not reported: ${file}`);
+      found.push({ code: "OUTSIDE_BRIEF", file });
+    if (!reported.has(file)) found.push({ code: "UNREPORTED", file });
     return found;
   });
   for (const file of reported)
     if (!files.includes(file))
-      reasons.push(`reported but not changed: ${file}`);
-  if (reasons.length > 0) fail(reasons);
+      problems.push({ code: "REPORTED_UNCHANGED", file });
+  if (problems.length > 0) fail(problems);
   return files;
 }
 
@@ -129,7 +212,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const root = git(process.cwd(), "rev-parse", "--show-toplevel").trim();
   const head = git(root, "rev-parse", "HEAD").trim();
   const base = git(root, "rev-parse", `${options.base}^{commit}`).trim();
-  if (head !== base) fail([`HEAD moved from ${base} to ${head}`]);
+  if (head !== base) fail([{ code: "HEAD_MOVED", base, head }]);
 
   const allowed = options.allow.map(matcher);
   const reported = new Set(options.reported);
@@ -137,7 +220,5 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   checkChange(root, base, allowed, reported);
   for (const command of options.test) runTest(root, command);
   const files = checkChange(root, base, allowed, reported);
-  console.log(
-    `ok: ${plural(files.length, "file")}, ${plural(options.test.length, "test command")} passed`
-  );
+  process.stdout.write(renderOk(files.length, options.test.length));
 }

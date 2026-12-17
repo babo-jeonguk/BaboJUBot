@@ -39,26 +39,74 @@ const literal = (node: unknown) =>
   "value" in node &&
   typeof node.value === "string";
 
+export type Unfollowable =
+  | { code: "BUILTIN_MODULE_LOADER"; source: string }
+  | { code: "MODULE_LOADER_NAMESPACE"; source: string }
+  | { code: "MODULE_LOADER_IMPORT"; source: string; imported: string }
+  | { code: "REQUIRE_CALL" }
+  | { code: "COMMONJS_LOAD"; source: string; loader: string }
+  | { code: "LOADER_AS_VALUE"; expression: string }
+  | { code: "DYNAMIC_IMPORT_NAME" }
+  | { code: "DYNAMIC_LOADER_NAME"; loader: string };
+
+export function unfollowableText(detail: Unfollowable): string {
+  switch (detail.code) {
+    case "BUILTIN_MODULE_LOADER":
+      return `loads "${detail.source}" through getBuiltinModule, which can load a module by rules this check does not follow`;
+    case "MODULE_LOADER_NAMESPACE":
+      return `takes the whole module from "${detail.source}", which can load a module by rules this check does not follow`;
+    case "MODULE_LOADER_IMPORT":
+      return `takes "${detail.imported}" from "${detail.source}", which can load a module by rules this check does not follow`;
+    case "REQUIRE_CALL":
+      return "calls require, which this check does not follow";
+    case "COMMONJS_LOAD":
+      return `loads "${detail.source}" through ${detail.loader}, which resolves by CommonJS rules this check does not follow`;
+    case "LOADER_AS_VALUE":
+      return `hands on a module loader (${detail.expression}) as a value, which this check cannot follow`;
+    case "DYNAMIC_IMPORT_NAME":
+      return "loads a module through import() with a name that is not a string literal, which this check does not follow";
+    case "DYNAMIC_LOADER_NAME":
+      return `calls ${detail.loader} with a name that is not a string literal, which this check does not follow`;
+    default:
+      return detail satisfies never;
+  }
+}
+
+/** A load this check cannot follow, so the settings that import the file cannot be fully protected. */
+export class UnfollowableLoad extends Error {
+  override name = "UnfollowableLoad";
+  readonly file: string;
+  readonly detail: Unfollowable;
+  constructor(file: string, detail: Unfollowable) {
+    super(
+      `${file} ${unfollowableText(detail)}; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)`
+    );
+    this.file = file;
+    this.detail = detail;
+  }
+}
+
 /** The specifiers a file loads by string literal, and why each other load (one whose target is computed) cannot be followed. */
 export function moduleLoads(
   file: string,
   text: string
-): { specifiers: string[]; unfollowable: string[] } {
+): { specifiers: string[]; unfollowable: Unfollowable[] } {
   const found: string[] = [];
-  const refusals: { at: number; length: number; why: string }[] = [];
+  const refusals: { at: number; length: number; detail: Unfollowable }[] = [];
   const collect: Rule.RuleModule = {
     create(context) {
       const scopeOf = (node: Node) => context.sourceCode.getScope(node);
-      const refuseAt = (node: unknown, why: string) =>
-        refusals.push({ ...rangeOf(node), why });
+      const refuseAt = (node: unknown, detail: Unfollowable) =>
+        refusals.push({ ...rangeOf(node), detail });
       const sites = importSites(context, (site) => {
-        const refuse = (why: string) => refuseAt(site.node, why);
+        const refuse = (detail: Unfollowable) => refuseAt(site.node, detail);
         if (site.kind === "resolve") return;
         if (moduleLoader.has(site.source)) {
           if (site.loader === "getBuiltinModule")
-            return refuse(
-              `loads "${site.source}" through getBuiltinModule, which can load a module by rules this check does not follow`
-            );
+            return refuse({
+              code: "BUILTIN_MODULE_LOADER",
+              source: site.source,
+            });
           const loader = site.names.find(
             (name) =>
               !name.typeOnly &&
@@ -68,8 +116,12 @@ export function moduleLoads(
           if (loader !== undefined)
             return refuse(
               loader.imported === "*"
-                ? `takes the whole module from "${site.source}", which can load a module by rules this check does not follow`
-                : `takes "${loader.imported}" from "${site.source}", which can load a module by rules this check does not follow`
+                ? { code: "MODULE_LOADER_NAMESPACE", source: site.source }
+                : {
+                    code: "MODULE_LOADER_IMPORT",
+                    source: site.source,
+                    imported: loader.imported,
+                  }
             );
         }
         if (
@@ -79,8 +131,12 @@ export function moduleLoads(
         )
           return refuse(
             site.loader === "require"
-              ? "calls require, which this check does not follow"
-              : `loads "${site.source}" through ${site.loader}, which resolves by CommonJS rules this check does not follow`
+              ? { code: "REQUIRE_CALL" }
+              : {
+                  code: "COMMONJS_LOAD",
+                  source: site.source,
+                  loader: site.loader,
+                }
           );
         found.push(site.source);
       }) as Rule.RuleListener;
@@ -105,10 +161,10 @@ export function moduleLoads(
       const checkValue = (node: Node) => {
         const loader: unknown = loaderOf(scopeOf(node), node);
         if (loader === undefined || !handsOn(node)) return;
-        refuseAt(
-          node,
-          `hands on a module loader (${context.sourceCode.getText(node)}) as a value, which this check cannot follow`
-        );
+        refuseAt(node, {
+          code: "LOADER_AS_VALUE",
+          expression: context.sourceCode.getText(node),
+        });
       };
       const checkName = (node: Node & { type: "Identifier" }) => {
         const parent = field(node, "parent");
@@ -130,19 +186,13 @@ export function moduleLoads(
         ImportExpression(node) {
           sites.ImportExpression?.(node);
           if (!literal(node.source))
-            refuseAt(
-              node,
-              "loads a module through import() with a name that is not a string literal, which this check does not follow"
-            );
+            refuseAt(node, { code: "DYNAMIC_IMPORT_NAME" });
         },
         CallExpression(node: Node & { type: "CallExpression" }) {
           sites.CallExpression?.(node);
           const loader: unknown = loaderOf(scopeOf(node), node.callee);
           if (typeof loader === "string" && !literal(node.arguments[0]))
-            refuseAt(
-              node,
-              `calls ${loader} with a name that is not a string literal, which this check does not follow`
-            );
+            refuseAt(node, { code: "DYNAMIC_LOADER_NAME", loader });
           checkValue(node);
         },
         Identifier: checkName,
@@ -177,7 +227,7 @@ export function moduleLoads(
     specifiers: found,
     unfollowable: refusals
       .sort((a, b) => a.at - b.at || a.length - b.length)
-      .map(({ why }) => why),
+      .map(({ detail }) => detail),
   };
 }
 
@@ -187,9 +237,6 @@ export function importedSpecifiers(file: string, text: string): string[] {
     specifiers,
     unfollowable: [first],
   } = moduleLoads(file, text);
-  if (first !== undefined)
-    throw new Error(
-      `${file} ${first}; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)`
-    );
+  if (first !== undefined) throw new UnfollowableLoad(file, first);
   return specifiers;
 }

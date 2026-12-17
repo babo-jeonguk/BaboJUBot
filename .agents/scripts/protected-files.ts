@@ -129,6 +129,45 @@ export function isProductCode(file: string) {
 
 const codeFile = new RegExp(`\\.(?:${codeFormatNames.join("|")})$`);
 
+export type UnresolvedDetail =
+  | { code: "NOT_A_REPOSITORY_FILE" }
+  | { code: "PACKAGE_IMPORT" }
+  | { code: "NODE_REFUSED"; refused: string }
+  | { code: "OUTSIDE_REPOSITORY"; file: string };
+
+export function unresolvedText(detail: UnresolvedDetail): string {
+  switch (detail.code) {
+    case "NOT_A_REPOSITORY_FILE":
+      return "does not resolve to a repository file";
+    case "PACKAGE_IMPORT":
+      return "is a package import this check does not resolve";
+    case "NODE_REFUSED":
+      return `Node refuses (${detail.refused})`;
+    case "OUTSIDE_REPOSITORY":
+      return `resolves to ${detail.file}, which is not a repository file`;
+    default:
+      return detail satisfies never;
+  }
+}
+
+/** A file a check setting imports did not resolve, so the files it would protect are not known. */
+export class SettingImportUnresolved extends Error {
+  override name = "SettingImportUnresolved";
+  readonly code: UnresolvedDetail["code"];
+  readonly from: string;
+  readonly specifier: string;
+  readonly detail: UnresolvedDetail;
+  constructor(from: string, specifier: string, detail: UnresolvedDetail) {
+    super(
+      `${from} imports "${specifier}", which ${unresolvedText(detail)}; the files a check setting imports must resolve to protect them (.agents/scripts/protected-files.ts)`
+    );
+    this.code = detail.code;
+    this.from = from;
+    this.specifier = specifier;
+    this.detail = detail;
+  }
+}
+
 /**
  * A setting's code decides what the checks do (vitest.reports.ts sets every Vitest config's files and reports), so the
  * modules it imports are protected like the setting.
@@ -155,28 +194,21 @@ export function settingModules(
   }
   // A repository specifier that does not resolve is "not checked", not "nothing to protect", so it throws. There is no
   // tool-specific guess such as finding x.ts for ./x.js: the repository writes extensions as they are.
-  const unresolved = (from: string, specifier: string, why: string) =>
-    new Error(
-      `${from} imports "${specifier}", which ${why}; the files a check setting imports must resolve to protect them (.agents/scripts/protected-files.ts)`
-    );
+  const unresolved = (
+    from: string,
+    specifier: string,
+    detail: UnresolvedDetail
+  ) => new SettingImportUnresolved(from, specifier, detail);
   const resolve = (from: string, specifier: string): string | undefined => {
     if (/^(?:\.{1,2}\/|\/|file:)/.test(specifier)) {
       const url = new URL(specifier, pathToFileURL(path.join(root, from)));
       const file = repositoryRelative(root, fileURLToPath(url));
       if (!present.has(file))
-        throw unresolved(
-          from,
-          specifier,
-          "does not resolve to a repository file"
-        );
+        throw unresolved(from, specifier, { code: "NOT_A_REPOSITORY_FILE" });
       return file;
     }
     if (specifier.startsWith("#"))
-      throw unresolved(
-        from,
-        specifier,
-        "is a package import this check does not resolve"
-      );
+      throw unresolved(from, specifier, { code: "PACKAGE_IMPORT" });
     const name = [...packages.keys()].find(
       (each) => specifier === each || specifier.startsWith(`${each}/`)
     );
@@ -185,14 +217,13 @@ export function settingModules(
     const entry = specifier === name ? "." : `.${specifier.slice(name.length)}`;
     const resolved = resolvePackageEntry(path.join(root, folder), name, entry);
     if ("refused" in resolved)
-      throw unresolved(from, specifier, `Node refuses (${resolved.refused})`);
+      throw unresolved(from, specifier, {
+        code: "NODE_REFUSED",
+        refused: resolved.refused,
+      });
     const file = repositoryRelative(root, resolved.file);
     if (!present.has(file))
-      throw unresolved(
-        from,
-        specifier,
-        `resolves to ${file}, which is not a repository file`
-      );
+      throw unresolved(from, specifier, { code: "OUTSIDE_REPOSITORY", file });
     return file;
   };
   const modules = new Map<string, string>();
@@ -245,18 +276,45 @@ export function repositorySettingModules() {
   return repositoryModules;
 }
 
+export type ProtectedReason =
+  | { code: "TEST_FILE" }
+  | { code: "SECRET" }
+  | { code: "INSIDE"; folder: string }
+  | { code: "CHECK_SETTING" }
+  | { code: "IMPORTED_BY_SETTING"; setting: string }
+  | { code: "DOCUMENT" };
+
+export function protectedReasonText(reason: ProtectedReason): string {
+  switch (reason.code) {
+    case "TEST_FILE":
+      return "test file";
+    case "SECRET":
+      return "secret";
+    case "INSIDE":
+      return `inside ${reason.folder}/`;
+    case "CHECK_SETTING":
+      return "check setting";
+    case "IMPORTED_BY_SETTING":
+      return `imported by the check setting ${reason.setting}`;
+    case "DOCUMENT":
+      return "document";
+    default:
+      return reason satisfies never;
+  }
+}
+
 /** Why the worker may not edit `file` (a repository path with `/`), or undefined when it may. */
-export function protectedReason(file: string): string | undefined {
+export function protectedReason(file: string): ProtectedReason | undefined {
   const pieces = file.split("/");
   const name = pieces.at(-1) ?? "";
-  if (isTestFile(file)) return "test file";
-  if (name === ".env" || name.startsWith(".env.")) return "secret";
+  if (isTestFile(file)) return { code: "TEST_FILE" };
+  if (name === ".env" || name.startsWith(".env.")) return { code: "SECRET" };
   const folder = pieces.slice(0, -1).find((piece) => folders.has(piece));
-  if (folder !== undefined) return `inside ${folder}/`;
-  if (isSettingName(name)) return "check setting";
+  if (folder !== undefined) return { code: "INSIDE", folder };
+  if (isSettingName(name)) return { code: "CHECK_SETTING" };
   const setting = repositorySettingModules().get(file);
-  if (setting !== undefined) return `imported by the check setting ${setting}`;
-  if (name.endsWith(".md")) return "document";
+  if (setting !== undefined) return { code: "IMPORTED_BY_SETTING", setting };
+  if (name.endsWith(".md")) return { code: "DOCUMENT" };
   return undefined;
 }
 
