@@ -84,6 +84,27 @@ export function configInputs(root = repository) {
   return inputs;
 }
 
+/** @typedef {{ code: "MULTIPLE_CONFIGS", file: string, configs: string[] } | { code: "NO_CONFIG", file: string, namesakes: string[] }} OwnershipProblem */
+
+/** @type {readonly OwnershipProblem["code"][]} */
+export const ownershipCodes = ["MULTIPLE_CONFIGS", "NO_CONFIG"];
+
+/** @param {OwnershipProblem} problem */
+export function ownershipText(problem) {
+  switch (problem.code) {
+    case "MULTIPLE_CONFIGS":
+      return `${problem.file}: ${problem.configs.length} JS checking tsconfigs include it (${problem.configs.join(", ")})`;
+    case "NO_CONFIG":
+      return `${problem.file}: no JS checking tsconfig includes it${problem.namesakes.length > 1 ? ` (TypeScript keeps one of ${problem.namesakes.join(", ")})` : ""}`;
+    default: {
+      /** @type {never} */
+      const unknown = problem;
+      return unknown;
+    }
+  }
+}
+
+/** @returns {OwnershipProblem[]} */
 export function ownershipProblems(root = repository) {
   const javaScript = repositoryFiles(root).filter(isJavaScript);
   /** @type {Map<string, string[]>} JS 파일마다 그 파일을 고른 설정 */
@@ -93,15 +114,22 @@ export function ownershipProblems(root = repository) {
       owners.get(relative(root, name))?.push(file);
   const stem = (file) => file.slice(0, -path.posix.extname(file).length);
   return [...owners].flatMap(([file, configs]) => {
-    if (configs.length === 1) return [];
+    /** @type {OwnershipProblem[]} */
+    const problems = [];
+    if (configs.length === 1) return problems;
     if (configs.length > 1)
-      return [
-        `${file}: ${configs.length} JS checking tsconfigs include it (${configs.sort().join(", ")})`,
-      ];
-    const namesakes = javaScript.filter((other) => stem(other) === stem(file));
-    return [
-      `${file}: no JS checking tsconfig includes it${namesakes.length > 1 ? ` (TypeScript keeps one of ${namesakes.sort().join(", ")})` : ""}`,
-    ];
+      problems.push({
+        code: "MULTIPLE_CONFIGS",
+        file,
+        configs: [...configs].sort(),
+      });
+    else {
+      const namesakes = javaScript
+        .filter((other) => stem(other) === stem(file))
+        .sort();
+      problems.push({ code: "NO_CONFIG", file, namesakes });
+    }
+    return problems;
   });
 }
 
@@ -140,7 +168,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     getNewLine: () => "\n",
   };
   const ownership = ownershipProblems();
-  for (const problem of ownership) console.error(problem);
+  for (const problem of ownership) console.error(ownershipText(problem));
   let total = 0;
   for (const { file, diagnostics } of diagnosticsOf()) {
     total += diagnostics.length;

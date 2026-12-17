@@ -43,29 +43,47 @@ export const keyName = (property) =>
     ? property.key.name
     : staticText(property.key);
 
-export function setupFilesIn(program, config) {
-  const values = [];
-  const unreadable = () =>
-    new Error(
+/** @typedef {"MEMBER" | "ACCESSOR" | "METHOD" | "SHORTHAND" | "NOT_ARRAY" | "NON_LITERAL_ELEMENT"} SetupFilesShape */
+
+/** 설정의 `setupFiles`를 글자 그대로의 목록으로 읽지 못했다. 모양(`shape`)마다 고칠 곳은 같아 글은 하나다. */
+export class SetupFilesUnreadable extends Error {
+  name = "SetupFilesUnreadable";
+  code = "SETUP_FILES_NOT_LITERAL";
+  /** @param {string} config @param {SetupFilesShape} shape */
+  constructor(config, shape) {
+    super(
       `${config}: setupFiles must be a list of literal paths for the setup-file lint (tests/no-static-import-in-setup)`
     );
+    this.config = config;
+    this.shape = shape;
+  }
+}
+
+/** @param {{ kind: string, method: boolean, shorthand: boolean, value: any }} property @returns {SetupFilesShape | undefined} */
+const unreadableShape = ({ kind, method, shorthand, value }) => {
+  if (kind !== "init") return "ACCESSOR";
+  if (method) return "METHOD";
+  if (shorthand) return "SHORTHAND";
+  if (value.type !== "ArrayExpression") return "NOT_ARRAY";
+  if (
+    !value.elements.every(
+      (each) => each?.type === "Literal" && typeof each.value === "string"
+    )
+  )
+    return "NON_LITERAL_ELEMENT";
+  return undefined;
+};
+
+export function setupFilesIn(program, config) {
+  const values = [];
   const visit = (node) => {
     if (!node || typeof node.type !== "string") return;
     if (node.type === "MemberExpression" && propertyName(node) === "setupFiles")
-      throw unreadable();
+      throw new SetupFilesUnreadable(config, "MEMBER");
     if (node.type === "Property" && keyName(node) === "setupFiles") {
-      const { value } = node;
-      if (
-        node.kind !== "init" ||
-        node.method ||
-        node.shorthand ||
-        value.type !== "ArrayExpression" ||
-        !value.elements.every(
-          (each) => each?.type === "Literal" && typeof each.value === "string"
-        )
-      )
-        throw unreadable();
-      values.push(...value.elements.map((each) => each.value));
+      const shape = unreadableShape(node);
+      if (shape) throw new SetupFilesUnreadable(config, shape);
+      values.push(...node.value.elements.map((each) => each.value));
     }
     for (const [key, child] of Object.entries(node))
       if (key !== "parent") [child].flat().forEach(visit);
