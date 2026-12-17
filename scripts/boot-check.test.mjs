@@ -14,7 +14,11 @@ import { ownedTest } from "@babojubot/process/owned-test";
 import { processAlive } from "@babojubot/process/test-cleanup";
 import { StageTimeout } from "@babojubot/process/test-support";
 import { stageTierMs } from "@babojubot/process/test-tiers";
-import { hasErrorCode, overviewSchema } from "@babojubot/contracts";
+import {
+  combinedFailure,
+  hasErrorCode,
+  overviewSchema,
+} from "@babojubot/contracts";
 import { render } from "./boot-check-output.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -124,8 +128,18 @@ async function runBootCheck(owner, env) {
       // 끈 뒤에도 누가 출력을 쥐고 있으면 폴더를 쓰는 중일 수 있다: 놓기가 실패해 소유자가 폴더를 남긴다.
       const { stdout, stderr } = launched;
       assert.ok(stdout && stderr, "the boot check tree has no output pipes");
-      await deadline.within(finished(stdout), "BOOT_CHECK_STDOUT_CLOSED");
-      await deadline.within(finished(stderr), "BOOT_CHECK_STDERR_CLOSED");
+      const closes = await Promise.allSettled([
+        deadline.within(finished(stdout), "BOOT_CHECK_STDOUT_CLOSED"),
+        deadline.within(finished(stderr), "BOOT_CHECK_STDERR_CLOSED"),
+      ]);
+      const failures = closes.flatMap((close) =>
+        close.status === "rejected" ? [close.reason] : []
+      );
+      if (failures.length > 0)
+        throw combinedFailure(
+          failures,
+          "the boot check tree's output did not close"
+        );
     },
     "the boot check tree",
     { releaseCap: stageTierMs.boot }
