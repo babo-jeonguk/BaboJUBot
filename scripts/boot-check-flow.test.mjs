@@ -302,6 +302,31 @@ ownedTest(
 );
 
 ownedTest(
+  "stops after the first start when no Postgres was left, cleans up, and reports it",
+  "quick",
+  async (owner) => {
+    const notLeft = new BootCheckFailure({ code: "POSTGRES_NOT_LEFT" });
+    const { events, ops, reports, notes } = fakeRun(owner, {
+      expectLeftover: () => {
+        throw notLeft;
+      },
+    });
+    const { code, failures } = await flow(owner, ops);
+    assert.equal(code, 1);
+    assert.deepEqual(failures, [notLeft]);
+    assert.deepEqual(reports, [notLeft.result]);
+    assert.deepEqual(notes, []);
+    assert.deepEqual(events, [
+      "serve:first start",
+      "check leftover",
+      "stop left Postgres",
+      "stop servers",
+      "removeFolder",
+    ]);
+  }
+);
+
+ownedTest(
   "still stops the left Postgres and the servers when closing the database fails, and reports both",
   "quick",
   async (owner) => {
@@ -450,7 +475,10 @@ function fakeRun(owner, overrides = {}) {
       record(`serve:${label}`);
       await overrides.serve?.(label);
     },
-    expectLeftover: () => record("check leftover"),
+    expectLeftover: () => {
+      record("check leftover");
+      overrides.expectLeftover?.();
+    },
     expectCleanStart: (step) => {
       record("check clean start:" + step);
       overrides.expectCleanStart?.(step);
