@@ -291,11 +291,14 @@ ownedTest(
     const marker = `chaos-cleanup-test-${randomUUID()}`;
     const commands = [];
     for (let each = 0; each < 2; each += 1) {
-      // 장면의 시험용 명령과 같은 모양(`busy.mjs <초> <표시>`)이라 정리의 조회가 찾는다.
+      // 명령 줄은 장면의 시험용 명령 모양(`busy.mjs <초> <표시>`)이라 정리의 조회가 찾는다. 그 뒤 인수는 읽지 않는 빈 프로그램이라
+      // 스스로 끝나지 않고, 정리의 신호로만 끝난다.
       const command = owner.ownChild(() =>
-        spawn(process.execPath, [busyScript, "25", marker], {
-          stdio: "ignore",
-        })
+        spawn(
+          process.execPath,
+          ["-e", "setInterval(() => {}, 1000)", busyScript, "1", marker],
+          { stdio: "ignore" }
+        )
       );
       await owner.wait(owner.observe(command, "spawn"), "SCRIPT_CHILD_SPAWN");
       commands.push(command);
