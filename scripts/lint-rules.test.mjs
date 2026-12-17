@@ -4466,6 +4466,27 @@ for (const [shape, [code, expected]] of Object.entries(untieredShapes))
     assert.deepEqual([...new Set(await untieredIds(code))].sort(), expected);
   });
 
+// 스크립트·에이전트 도구 시험도 티어 소유자를 쓰므로 저장소 설정이 옛 입구를 막는다(규칙의 판정은 위 process 자리에서 본다).
+// 규칙이 타입 정보를 쓰므로 TypeScript 프로젝트에 든 있는 시험 파일 자리를 빌린다.
+const scriptOldEntry = `import { withOwner } from "@babojubot/process/test-cleanup";\nawait withOwner(async () => {});\n`;
+test("the repository config refuses old entries in script and agent tool tests", async () => {
+  for (const place of [
+    "scripts/gh-post.test.mjs",
+    "scripts/live/chaos-budget.test.mjs",
+    ".agents/scripts/run-worker.test.ts",
+  ])
+    await reportedAs(
+      scriptOldEntry,
+      place,
+      ["tests/no-untiered-entry"],
+      [
+        diagnostic("tests/no-untiered-entry", "reference"),
+        diagnostic("tests/no-untiered-entry", "call"),
+      ],
+      place
+    );
+});
+
 // 시험 조건은 호출 경계에서 대역으로 준다: 전역·가져온 값의 속성, 실제 객체의 메서드를 사후에 바꾸면 다른 시험과 제품이 같은 객체를 본다.
 const patchRules = ["tests/no-monkey-patch"];
 const patchPlace = "packages/process/src/tiered-helpers.test.ts";
