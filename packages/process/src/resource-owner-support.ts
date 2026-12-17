@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { attemptEach, combinedFailure, settled } from "@babojubot/contracts";
 import { callAttribution } from "./call-arming-support.ts";
-import { folderMakeMs, removeFolderWithin } from "./test-cleanup.ts";
+import { folderMakeMs, folderRemoval } from "./test-cleanup.ts";
 import type { Clock } from "./clock.ts";
 import type { InProgress } from "./stage-timeout.ts";
 import {
@@ -690,11 +690,21 @@ export function resourceOwner(
       removeFolders: (entry, folders) =>
         attemptEach(
           folders.map((folder) => async () => {
-            await removeFolderWithin(folderPath(folder, entry.what), {
+            const removal = folderRemoval(folderPath(folder, entry.what), {
               retries,
               retryDelayMs,
               removeTimeoutMs,
             });
+            // 상한 뒤에 난 지우기 실패는 끝 확인을 포기한 뒤의 실패로 늦은 실패에 보낸다(시작의 늦은 거절과 같은 모양).
+            removal.ended.catch((late: unknown) => {
+              lateFailure(
+                new TestResourceFailure(
+                  { code: "FAILED_AFTER_CLEANUP", what: entry.what },
+                  { cause: late }
+                )
+              );
+            });
+            await removal.reported;
           })
         ),
     },
