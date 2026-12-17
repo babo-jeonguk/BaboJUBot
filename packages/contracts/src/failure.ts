@@ -145,6 +145,11 @@ export function failureCode(error: unknown): string {
   return "unknown";
 }
 
+/** 사람에게 보이는 실패 글: Error면 그 message, 아니면 값의 글. */
+export function failureMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** 실패를 원래 실패와 함께 묶어야 하는 쪽의 바탕이며, 보통은 `attemptAll`을 쓴다. */
 export async function attemptEach(
   steps: Iterable<() => unknown>
@@ -168,7 +173,7 @@ export function combinedFailure(
   if (failures.length === 1) return failures[0];
   return new AggregateError(
     failures,
-    `${message}: ${failures.map((failure) => (failure instanceof Error ? failure.message : String(failure))).join(" — 그리고 ")}`,
+    `${message}: ${failures.map((failure) => failureMessage(failure)).join(" — 그리고 ")}`,
     options
   );
 }

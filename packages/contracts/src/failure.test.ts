@@ -6,6 +6,7 @@ import {
   combinedParts,
   continueAfterFailure,
   failureCode,
+  failureMessage,
   hasErrorCode,
   isDisconnect,
   orIfMissing,
@@ -288,6 +289,15 @@ describe("failureCode", () => {
     );
     expect(failureCode("plain")).toBe("unknown");
     expect(failureCode(undefined)).toBe("unknown");
+  });
+});
+
+describe("failureMessage", () => {
+  it("takes an Error's message and the text of any other value", () => {
+    expect(failureMessage(new TypeError("broken"))).toBe("broken");
+    expect(failureMessage("plain")).toBe("plain");
+    expect(failureMessage(undefined)).toBe("undefined");
+    expect(failureMessage(7)).toBe("7");
   });
 });
 

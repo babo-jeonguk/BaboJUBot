@@ -1,3 +1,4 @@
+import { failureMessage } from "@babojubot/contracts";
 import type { Clock, TreeExit, TreeStart } from "@babojubot/process";
 
 export type SendFailure =
@@ -44,6 +45,8 @@ function stoppedAtLimit(stopped: StopReason | undefined): boolean {
     case "SIGTERM":
     case undefined:
       return false;
+    default:
+      return stopped satisfies never;
   }
 }
 
@@ -242,9 +245,7 @@ function sendFailureText(send: SendFailure): string {
 function spawnFailureText(failure: SpawnFailure): string {
   switch (failure.code) {
     case "LAUNCH_REFUSED":
-      return failure.cause instanceof Error
-        ? failure.cause.message
-        : String(failure.cause);
+      return failureMessage(failure.cause);
     case "NOT_STARTED":
       return failure.reason;
     default:

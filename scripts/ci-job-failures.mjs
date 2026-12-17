@@ -323,6 +323,7 @@ async function lookup(what, work) {
 
 const base = (context) =>
   (context.apiUrl || "https://api.github.com").replace(/\/$/, "");
+// 설치 전에 도는 CI 단계가 이 파일을 불러, 공용 패키지의 failureMessage를 가져올 수 없다.
 const message = (error) =>
   error instanceof Error ? error.message : String(error);
 

@@ -1,3 +1,4 @@
+import { failureMessage } from "@babojubot/contracts";
 import type { TreeStart } from "@babojubot/process";
 
 type StartFailure = Extract<TreeStart, { kind: "failed" }>["failure"];
@@ -61,7 +62,7 @@ export function noteOf(failure: BootCheckFailure): string | undefined {
   const lines: string[] = [];
   if (Object.hasOwn(failure, "cause")) {
     const cause = failure.cause;
-    lines.push(cause instanceof Error ? cause.message : String(cause));
+    lines.push(failureMessage(cause));
   }
   if (failure.detail !== undefined) lines.push(failure.detail);
   return lines.length > 0 ? lines.join("\n") : undefined;

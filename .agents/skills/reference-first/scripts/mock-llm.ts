@@ -5,7 +5,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { orIfUnreadable } from "@babojubot/contracts";
+import { failureMessage, orIfUnreadable } from "@babojubot/contracts";
 import { field, isObject, listField } from "../../../scripts/json-field.ts";
 
 const USAGE =
@@ -130,9 +130,7 @@ type BrokenRulesDetail =
 function brokenRulesText(detail: BrokenRulesDetail): string {
   switch (detail.code) {
     case "RULES_UNREADABLE":
-      return detail.cause instanceof Error
-        ? detail.cause.message
-        : String(detail.cause);
+      return failureMessage(detail.cause);
     case "RULES_NOT_JSON":
       return detail.cause.message;
     case "RULES_NOT_ARRAY":
@@ -423,7 +421,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 // A broken request body or rules file answers 500 with the reason instead of leaving the client waiting.
 const server = createServer((req, res) => {
   handle(req, res).catch((error: unknown) => {
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = failureMessage(error);
     console.error(`mock-llm failed: ${reason}`);
     if (res.headersSent)
       res.destroy(error instanceof Error ? error : undefined);

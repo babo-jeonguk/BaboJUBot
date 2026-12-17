@@ -44,6 +44,11 @@ function usageMessage(detail) {
       return `test suite ${detail.suite} is not a node:test suite`;
     case "NOT_IN_SUITE":
       return `${detail.file} is not a file of test suite ${detail.suite}`;
+    default: {
+      /** @type {never} */
+      const unknown = detail;
+      return unknown;
+    }
   }
 }
 

@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
+  failureMessage,
   hasErrorCode,
   orIfMissing,
   orIfUnreadable,
@@ -370,7 +371,7 @@ function usageText(detail) {
     case "OPTION_NEEDS_VALUE":
       return `${detail.name} needs a value.`;
     case "BODY_UNREADABLE":
-      return `Cannot read ${detail.file}: ${detail.cause instanceof Error ? detail.cause.message : String(detail.cause)}`;
+      return `Cannot read ${detail.file}: ${failureMessage(detail.cause)}`;
     default: {
       /** @type {never} */
       const unknown = detail;
@@ -459,7 +460,7 @@ export function renderOutcome(outcome) {
     case "LOCAL_ONLY":
       return renderRefusal(outcome.findings);
     case "GH_NOT_RUN":
-      return `Cannot run gh: ${outcome.cause instanceof Error ? outcome.cause.message : String(outcome.cause)}\n`;
+      return `Cannot run gh: ${failureMessage(outcome.cause)}\n`;
     case "GH_EXITED":
       return "";
     default: {

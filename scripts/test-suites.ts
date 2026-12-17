@@ -271,6 +271,8 @@ export function suiteFiles(suite: TestSuite, files: string[]): string[] {
       return matching(files, suite.folder, suite.include, suite.exclude ?? []);
     case "playwright":
       return matching(files, suite.folder, suite.include, []);
+    default:
+      return suite satisfies never;
   }
 }
 

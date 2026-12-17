@@ -1,8 +1,10 @@
 // Playwright 종료 코드만으로는 테스트가 하나도 돌지 않음, 예상 밖 건너뜀, test.fail로 감춘 실패, spec이 통째로 빠짐을 알 수 없다.
 import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { failureMessage } from "@babojubot/contracts";
 import { codeFormats } from "./test-files.mjs";
 import { afterOutput } from "./exit-after-output.ts";
+import { textField } from "../.agents/scripts/json-field.ts";
 
 /** CI는 Linux job과 Windows shard job에서 E2E를 돈다. */
 const systems = ["linux", "windows"];
@@ -119,14 +121,8 @@ function specKeys(suites, out = new Set()) {
 function problemText(problem) {
   switch (problem.code) {
     case "RUN_ERROR": {
-      const { error } = problem;
       const message =
-        typeof error === "object" &&
-        error !== null &&
-        "message" in error &&
-        typeof error.message === "string"
-          ? error.message
-          : JSON.stringify(error);
+        textField(problem.error, "message") ?? JSON.stringify(problem.error);
       return `run error: ${message}`;
     }
     case "SHARD_SPLIT_MISMATCH":
@@ -178,7 +174,7 @@ function refusalText(detail) {
     case "USAGE":
       return `usage: node scripts/check-e2e-report.mjs --os <${systems.join("|")}> <report.json> [<report.json> ...]`;
     case "REPORT_UNREADABLE":
-      return `cannot read E2E report ${detail.file}: ${detail.cause instanceof Error ? detail.cause.message : String(detail.cause)}`;
+      return `cannot read E2E report ${detail.file}: ${failureMessage(detail.cause)}`;
     default: {
       /** @type {never} */
       const unknown = detail;

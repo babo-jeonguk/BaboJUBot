@@ -3,6 +3,7 @@
 // OpenCode permissions: OpenCode's `*` crosses `/`, and a check that read the same rules would miss what they let through.
 import { execFileSync, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { failureMessage } from "@babojubot/contracts";
 import {
   protectedReason,
   protectedReasonText,
@@ -46,9 +47,7 @@ function endingText(ending: TestEnding): string {
     case "SIGNAL":
       return ending.signal;
     case "NOT_RUN":
-      return ending.cause instanceof Error
-        ? ending.cause.message
-        : String(ending.cause);
+      return failureMessage(ending.cause);
     default:
       return ending satisfies never;
   }

@@ -4,7 +4,11 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import {
+  failureMessage,
+  hasErrorCode,
+  orIfMissing,
+} from "@babojubot/contracts";
 import {
   UnknownSuite,
   judgedMarker,
@@ -176,7 +180,7 @@ function refusalText(detail) {
     case "USAGE":
       return "usage: BABOJUBOT_TEST_REPORTS=<folder> node scripts/check-test-reports.mjs --expect <suite>[,<suite> ...]";
     case "REPORT_UNREADABLE":
-      return `cannot read test report ${detail.file}: ${detail.cause instanceof Error ? detail.cause.message : String(detail.cause)}`;
+      return `cannot read test report ${detail.file}: ${failureMessage(detail.cause)}`;
     case "UNKNOWN_SUITE":
       return unknownSuiteMessage(detail);
     default: {

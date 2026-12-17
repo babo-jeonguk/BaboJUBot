@@ -3,7 +3,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import {
+  failureMessage,
+  hasErrorCode,
+  orIfMissing,
+} from "@babojubot/contracts";
 import { addedJavaScript, isJavaScript, refusal } from "./javascript-files.ts";
 import { configInputs, isTypeScriptConfig } from "./typecheck-js.mjs";
 import {
@@ -324,11 +328,11 @@ export const renderNewJavaScript = (files) =>
 export function failureText(failure) {
   switch (failure.code) {
     case "NOT_A_REPOSITORY":
-      return `not inside a Git repository (${failure.cause instanceof Error ? failure.cause.message : String(failure.cause)})`;
+      return `not inside a Git repository (${failureMessage(failure.cause)})`;
     case "BASE_UNCOMPARABLE":
-      return `cannot compare HEAD with ${failure.base} (${failure.cause instanceof Error ? failure.cause.message : String(failure.cause)})`;
+      return `cannot compare HEAD with ${failure.base} (${failureMessage(failure.cause)})`;
     case "COMMAND_NOT_FINISHED":
-      return `${failure.command}: ${failure.cause instanceof Error ? failure.cause.message : String(failure.cause)}`;
+      return `${failure.command}: ${failureMessage(failure.cause)}`;
     case "COMMAND_SIGNALED":
       return `${failure.command}: stopped by ${failure.signal}`;
     default: {
