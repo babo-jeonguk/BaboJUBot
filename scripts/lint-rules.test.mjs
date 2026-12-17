@@ -4576,6 +4576,34 @@ const ownedLaunchShapes = {
     `import("node:child_process").then((loaded) => loaded.spawn("x"));\n`,
     [untracked],
   ],
+  "a dynamic import exported with its declaration": [
+    `export const cp = await import("node:child_process");\n`,
+    [untracked],
+  ],
+  "a launcher destructured in an exported declaration": [
+    `export const { spawn } = await import("node:child_process");\n`,
+    [untracked],
+  ],
+  "a renamed launcher required in an exported declaration": [
+    `export const { execFile: run } = require("node:child_process");\n`,
+    [untracked],
+  ],
+  "an import-equals exported with its declaration": [
+    `export import cp = require("node:child_process");\n`,
+    [untracked],
+  ],
+  "the module exported after its declaration": [
+    `const cp = await import("node:child_process");\nexport { cp };\n`,
+    [untracked],
+  ],
+  "a vitest loader that is not awaited": [
+    `import { vi } from "vitest";\nvi.importActual("node:child_process").then((loaded) => loaded.spawn("x"));\n`,
+    [untracked],
+  ],
+  "a vitest mock loader kept without await": [
+    `import { vi } from "vitest";\nconst pending = vi.importMock("node:child_process");\npending.then((loaded) => loaded.spawn("x"));\n`,
+    [untracked],
+  ],
   "a named import returned to ownChild": [
     `${spawnImport}export const run = (owner) => owner.ownChild(() => spawn("x", [], { stdio: "ignore" }));\n`,
     [],
@@ -4586,6 +4614,18 @@ const ownedLaunchShapes = {
   ],
   "a dynamically imported launcher returned to ownChild": [
     `const { fork } = await import("node:child_process");\nexport const run = (owner) => owner.ownChild(() => fork("x"));\n`,
+    [],
+  ],
+  "a dynamically imported module returned to ownChild": [
+    `const cp = await import("node:child_process");\nexport const run = (owner) => owner.ownChild(() => cp.spawn("x"));\n`,
+    [],
+  ],
+  "a required renamed launcher returned to ownChild": [
+    `const { execFile: run } = require("node:child_process");\nexport const go = (owner) => owner.ownChild(() => run("x", () => {}));\n`,
+    [],
+  ],
+  "an awaited vitest loader returned to ownChild": [
+    `import { vi } from "vitest";\nconst cp = await vi.importActual("node:child_process");\nexport const run = (owner) => owner.ownChild(() => cp.spawn("x"));\n`,
     [],
   ],
   "a getBuiltinModule launcher returned to ownChild": [
