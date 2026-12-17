@@ -1,14 +1,13 @@
 // 실제 boot-check를 감독 실행기 트리로 띄운다. 끝난 뒤 끄기 전에 남은 것을 한 번 보고, 끄기와 폴더 정리는 소유자가 맡는다.
 // Linux·macOS·Windows CI에서 돌아, Windows에서만 다른 정리 분기와 대소문자를 가리지 않는 환경 변수를 그곳에서 확인한다.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import "@babojubot/process/launcher-setup-node";
 import { launchTree, listenAttempt } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
@@ -148,11 +147,7 @@ async function runBootCheck(owner, env) {
   );
 
   const exit = await exitOf(owner, tree, outputs);
-  const left = await owner.step(
-    "BOOT_CHECK_LEFTOVERS",
-    (signal) => leftovers(scope, signal),
-    { cancel: { endMs: stageTierMs.step } }
-  );
+  const left = await leftovers(owner, scope);
   await owner.end(tree);
   return { start, exit, ...outputs, left };
 }
@@ -181,9 +176,9 @@ async function exitOf(owner, tree, outputs) {
 /**
  * 폴더에 남은 항목과 그 폴더를 쓰는 프로세스를 한 번 본다. Windows는 명령줄을 싸게 볼 수 없어 그 폴더의 postmaster.pid가 가리키는
  * 살아 있는 프로세스로 본다.
- * @type {(scope: string, signal: AbortSignal) => Promise<Leftovers>}
+ * @type {(owner: TieredOwner, scope: string) => Promise<Leftovers>}
  */
-async function leftovers(scope, signal) {
+async function leftovers(owner, scope) {
   // 소유자가 만든 폴더라 늘 있다. 없으면 읽기가 실패해 시험이 실패한다.
   const folders = readdirSync(scope);
   if (platform === "win32")
@@ -193,14 +188,22 @@ async function leftovers(scope, signal) {
         .filter(processAlive)
         .map((pid) => `postmaster ${pid}`),
     };
-  const { stdout } = await promisify(execFile)(
-    "ps",
-    ["-A", "-o", "pid=,args="],
-    {
-      encoding: "utf8",
-      signal,
-    }
+  const ps = owner.ownChild(() =>
+    spawn("ps", ["-A", "-o", "pid=,args="], {
+      stdio: ["ignore", "pipe", "pipe"],
+    })
   );
+  const closed = owner.observe(ps, "close");
+  let stdout = "";
+  let stderr = "";
+  ps.stdout.setEncoding("utf8").on("data", (chunk) => {
+    stdout += chunk;
+  });
+  ps.stderr.setEncoding("utf8").on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const [code, signal] = await owner.wait(closed, "BOOT_CHECK_LEFTOVERS");
+  assert.deepEqual({ code, signal }, { code: 0, signal: null }, stderr);
   return {
     folders,
     processes: stdout

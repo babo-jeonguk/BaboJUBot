@@ -44,7 +44,7 @@ declare module "@babojubot/process/test-support" {
     BOOT_CHECK_START: Record<string, never>;
     /** 실제 boot-check 트리의 끝 관찰. */
     BOOT_CHECK_EXIT: Record<string, never>;
-    /** 끝난 boot-check가 끄기 전에 남긴 것 한 번 보기. */
+    /** 끝난 boot-check가 끄기 전에 남긴 것 한 번 보기(POSIX는 ps의 끝 관찰). */
     BOOT_CHECK_LEFTOVERS: Record<string, never>;
     /** boot-check 트리 끄기(그 획득의 놓기). */
     BOOT_CHECK_TREE_STOP: Record<string, never>;
