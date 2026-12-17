@@ -287,8 +287,15 @@ ownedTest(
       { code: "STEP_FAILED", step: "open after another killed server" },
     ]);
     assert.deepEqual(notes, [inspect(openFailure)]);
-    assert.equal(events.at(-1), "removeFolder");
-    assert.equal(events.filter((event) => event === "removeFolder").length, 1);
+    assert.deepEqual(events, [
+      "serve:first start",
+      "serve:start after a killed server",
+      "check clean start:start after a killed server",
+      "open:start",
+      "stop left Postgres",
+      "stop servers",
+      "removeFolder",
+    ]);
   }
 );
 

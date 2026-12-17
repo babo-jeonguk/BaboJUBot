@@ -37,7 +37,8 @@ const fixtures = fileURLToPath(
 
 type Report = {
   testResults: {
-    assertionResults: { status: string }[];
+    name: string;
+    assertionResults: { title: string; fullName: string; status: string }[];
     diagnostics?: string[];
   }[];
 };
@@ -357,23 +358,25 @@ ownedTest(
       },
       "the node:test runner"
     );
-    const files = (name: string) => {
-      const report: unknown = JSON.parse(
+    const report = (name: string): unknown => {
+      const parsed: unknown = JSON.parse(
         readFileSync(path.join(dir, `${name}.json`), "utf8")
       );
-      assert.ok(isReport(report), name);
-      return report.testResults;
+      assert.ok(isReport(parsed), name);
+      return {
+        ...parsed,
+        testResults: parsed.testResults.map((file) =>
+          file.diagnostics === undefined
+            ? file
+            : {
+                ...file,
+                diagnostics: file.diagnostics.map((each): unknown =>
+                  JSON.parse(each)
+                ),
+              }
+        ),
+      };
     };
-    const statuses = (name: string) =>
-      files(name).flatMap((file) =>
-        file.assertionResults.map(({ status }) => status)
-      );
-    /** 파일마다 시험 상태와, 소유자 시험이 진단으로 남긴 회차 기록 전체. */
-    const recorded = (name: string) =>
-      files(name).map(({ assertionResults, diagnostics = [] }) => ({
-        statuses: assertionResults.map(({ status }) => status),
-        records: diagnostics.map((each): unknown => JSON.parse(each)),
-      }));
     const refused = (code: string) => ({
       tier: "process",
       runnerMs: nodeTestMs("process"),
@@ -384,23 +387,90 @@ ownedTest(
         code: result.code,
         signal: result.signal,
         stderr: result.stderr,
-        fail: statuses("fixture-fail"),
-        pass: statuses("fixture-pass"),
-        owned: recorded("fixture-owned"),
-        low: recorded("fixture-low"),
-        bare: recorded("fixture-bare"),
+        fail: report("fixture-fail"),
+        pass: report("fixture-pass"),
+        owned: report("fixture-owned"),
+        low: report("fixture-low"),
+        bare: report("fixture-bare"),
       },
       {
         code: 1,
         signal: null,
         stderr: "",
-        fail: ["failed"],
-        pass: ["passed", "passed", "skipped"],
-        owned: [{ statuses: ["passed"], records: [] }],
-        low: [{ statuses: ["failed"], records: [refused("SUITE_TIER")] }],
-        bare: [
-          { statuses: ["failed"], records: [refused("SUITE_UNDECLARED")] },
-        ],
+        fail: {
+          testResults: [
+            {
+              name: path.join(fixtures, "fails.test.mjs"),
+              assertionResults: [
+                { title: "breaks", fullName: "breaks", status: "failed" },
+              ],
+            },
+          ],
+        },
+        pass: {
+          testResults: [
+            {
+              name: path.join(fixtures, "passes.test.mjs"),
+              assertionResults: [
+                { title: "adds", fullName: "adds", status: "passed" },
+                {
+                  title: "nested",
+                  fullName: "group > nested",
+                  status: "passed",
+                },
+                {
+                  title: "skipped on purpose",
+                  fullName: "skipped on purpose",
+                  status: "skipped",
+                },
+              ],
+            },
+          ],
+        },
+        owned: {
+          testResults: [
+            {
+              name: path.join(fixtures, "owned.test.ts"),
+              assertionResults: [
+                {
+                  title: "a process test",
+                  fullName: "a process test",
+                  status: "passed",
+                },
+              ],
+            },
+          ],
+        },
+        low: {
+          testResults: [
+            {
+              name: path.join(fixtures, "owned.test.ts"),
+              assertionResults: [
+                {
+                  title: "a process test",
+                  fullName: "a process test",
+                  status: "failed",
+                },
+              ],
+              diagnostics: [refused("SUITE_TIER")],
+            },
+          ],
+        },
+        bare: {
+          testResults: [
+            {
+              name: path.join(fixtures, "owned.test.ts"),
+              assertionResults: [
+                {
+                  title: "a process test",
+                  fullName: "a process test",
+                  status: "failed",
+                },
+              ],
+              diagnostics: [refused("SUITE_UNDECLARED")],
+            },
+          ],
+        },
       }
     );
   }

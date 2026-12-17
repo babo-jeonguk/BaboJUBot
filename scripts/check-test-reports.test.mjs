@@ -996,6 +996,8 @@ ownedTest(
       return { ...result, status: result.code };
     };
     const run = (name, ...files) => runIn(childEnv(dir), name, ...files);
+    const written = (name) =>
+      JSON.parse(readFileSync(path.join(dir, `${name}.json`), "utf8"));
     const passing = await run("fixture-pass", "passes.test.mjs");
     assert.deepEqual(
       {
@@ -1005,25 +1007,22 @@ ownedTest(
       },
       { status: 0, signal: null, stderr: "" }
     );
-    const written = JSON.parse(
-      readFileSync(path.join(dir, "fixture-pass.json"), "utf8")
-    );
-    assert.deepEqual(
-      written.testResults.map((file) => [
-        path.basename(file.name),
-        file.assertionResults.map((t) => [t.fullName, t.status]),
-      ]),
-      [
-        [
-          "passes.test.mjs",
-          [
-            ["adds", "passed"],
-            ["group > nested", "passed"],
-            ["skipped on purpose", "skipped"],
+    assert.deepEqual(written("fixture-pass"), {
+      testResults: [
+        {
+          name: path.join(fixtures, "passes.test.mjs"),
+          assertionResults: [
+            { title: "adds", fullName: "adds", status: "passed" },
+            { title: "nested", fullName: "group > nested", status: "passed" },
+            {
+              title: "skipped on purpose",
+              fullName: "skipped on purpose",
+              status: "skipped",
+            },
           ],
-        ],
-      ]
-    );
+        },
+      ],
+    });
     // 시험 정의가 도움 모듈 안에 있어도(티어 소유자처럼) 보고서는 그 시험을 돌린 파일에 센다.
     writeFileSync(
       path.join(dir, "helper.mjs"),
@@ -1046,16 +1045,21 @@ ownedTest(
       },
       { status: 0, signal: null, stderr: "" }
     );
-    assert.deepEqual(
-      JSON.parse(
-        readFileSync(path.join(dir, "fixture-helper.json"), "utf8")
-      ).testResults.map((file) => [
-        file.name,
-        file.assertionResults.map((t) => [t.fullName, t.status]),
-      ]),
-      [[wrappedFile, [["through a helper", "passed"]]]]
-    );
-    // 시험이 모두 건너뛰어져도 node:test는 0으로 끝난다. 그 보고서를 검사기가 거부한다.
+    assert.deepEqual(written("fixture-helper"), {
+      testResults: [
+        {
+          name: wrappedFile,
+          assertionResults: [
+            {
+              title: "through a helper",
+              fullName: "through a helper",
+              status: "passed",
+            },
+          ],
+        },
+      ],
+    });
+    // 시험이 모두 건너뛰어져도 node:test는 0으로 끝난다. 그런 보고서의 판정(PASSED_NO_TEST)은 위 판정 표가 본다.
     const skipped = await run("fixture-skip", "skips.test.mjs");
     assert.deepEqual(
       {
@@ -1065,6 +1069,16 @@ ownedTest(
       },
       { status: 0, signal: null, stderr: "" }
     );
+    assert.deepEqual(written("fixture-skip"), {
+      testResults: [
+        {
+          name: path.join(fixtures, "skips.test.mjs"),
+          assertionResults: [
+            { title: "never runs", fullName: "never runs", status: "skipped" },
+          ],
+        },
+      ],
+    });
     const failing = await run("fixture-fail", "fails.test.mjs");
     assert.deepEqual(
       {
@@ -1074,14 +1088,16 @@ ownedTest(
       },
       { status: 1, signal: null, stderr: "" }
     );
-    assert.deepEqual(
-      JSON.parse(
-        readFileSync(path.join(dir, "fixture-fail.json"), "utf8")
-      ).testResults.map((file) =>
-        file.assertionResults.map((t) => [t.fullName, t.status])
-      ),
-      [[["breaks", "failed"]]]
-    );
+    assert.deepEqual(written("fixture-fail"), {
+      testResults: [
+        {
+          name: path.join(fixtures, "fails.test.mjs"),
+          assertionResults: [
+            { title: "breaks", fullName: "breaks", status: "failed" },
+          ],
+        },
+      ],
+    });
     // 미완성 표시(todo)는 lint가 시험 코드에서 막으므로 저장소의 시험 입력에 두지 않고 여기서 만든다. `node --test`와 달리 todo 시험의
     // 실패도 실행을 실패시키고, 보고서에는 todo로 남겨 검사기가 거부한다.
     const unfinished = path.join(dir, "unfinished.test.mjs");
@@ -1094,19 +1110,21 @@ ownedTest(
       { status: todo.status, signal: todo.signal, stderr: todo.stderr },
       { status: 1, signal: null, stderr: "" }
     );
-    assert.deepEqual(
-      JSON.parse(
-        readFileSync(path.join(dir, "fixture-todo.json"), "utf8")
-      ).testResults.map((file) =>
-        file.assertionResults.map((t) => [t.fullName, t.status])
-      ),
-      [
-        [
-          ["adds", "passed"],
-          ["breaks while unfinished", "todo"],
-        ],
-      ]
-    );
+    assert.deepEqual(written("fixture-todo"), {
+      testResults: [
+        {
+          name: unfinished,
+          assertionResults: [
+            { title: "adds", fullName: "adds", status: "passed" },
+            {
+              title: "breaks while unfinished",
+              fullName: "breaks while unfinished",
+              status: "todo",
+            },
+          ],
+        },
+      ],
+    });
     const missing = await run("fixture-missing", "missing.test.mjs");
     assert.deepEqual(
       {
@@ -1116,24 +1134,22 @@ ownedTest(
       },
       { status: 1, signal: null, stderr: "" }
     );
-    const judged = JSON.parse(
-      readFileSync(path.join(dir, "fixture-skip.json"), "utf8")
-    );
-    const skipFile = path
-      .relative(root, path.join(fixtures, "skips.test.mjs"))
-      .split(path.sep)
-      .join("/");
-    assert.deepEqual(
-      judgeReports(reportsOf({ boot: judged }), {
-        os: "linux",
-        expected: [],
-        files: [skipFile],
-      }),
-      {
-        lines: [],
-        problems: [{ code: "UNEXPECTED_REPORT", suite: "boot" }],
-      }
-    );
+    // 불러오지 못한 파일은 node:test가 그 경로를 이름으로 한 실패 하나로 알리고, 실행기는 받은 이름을 그대로 옮긴다.
+    const missingFile = path.join(fixtures, "missing.test.mjs");
+    assert.deepEqual(written("fixture-missing"), {
+      testResults: [
+        {
+          name: missingFile,
+          assertionResults: [
+            {
+              title: missingFile,
+              fullName: missingFile,
+              status: "failed",
+            },
+          ],
+        },
+      ],
+    });
     // 보고 폴더가 없으면(로컬) 보고서를 남기지 않고 줄 보고만 낸다.
     const local = await runIn(childEnv(""), "fixture-local", "passes.test.mjs");
     assert.deepEqual(

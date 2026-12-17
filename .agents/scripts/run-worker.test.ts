@@ -581,8 +581,24 @@ ownedTest(
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line));
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].input, bigBrief);
+    assert.deepEqual(calls, [
+      {
+        args: [
+          "run",
+          "--agent",
+          "dev-worker",
+          "--standalone",
+          "--auto",
+          "--format",
+          "json",
+          "-m",
+          "fake/model",
+          "--title",
+          "limit test",
+        ],
+        input: bigBrief,
+      },
+    ]);
   }
 );
 

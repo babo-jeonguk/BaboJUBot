@@ -122,6 +122,23 @@ function fakeRoutes(routes) {
   return { fetch, calls, unrouted };
 }
 
+/** 가짜 API가 받은 호출. `signal`은 제품이 만든 AbortSignal인지만 보고 뺀다(비교할 값이 없다). 나머지 칸은 모두 남긴다. */
+const sent = (calls) =>
+  calls.map(({ url, init: { signal, ...init } }) => {
+    assert.ok(signal instanceof AbortSignal, url);
+    return { url, init };
+  });
+const githubHeaders = {
+  accept: "application/vnd.github+json",
+  authorization: "Bearer token",
+  "x-github-api-version": "2022-11-28",
+};
+/** 저장소 API `path`에 보낸 호출의 기대값. */
+const asked = (path, method = "GET") => ({
+  url: `${api}${path}`,
+  init: { method, headers: githubHeaders },
+});
+
 /** @param {{ unrouted: string[] }} api */
 const assertAllRouted = ({ unrouted }) =>
   assert.deepEqual(unrouted, [], "준비하지 않은 요청");
@@ -257,7 +274,7 @@ test("calls a job whose step failed a test failure and names the step", async (t
     rowOf(each, "test", { code: "FAILED_STEPS", steps: ["Run tests"] }),
   ]);
   // 시험 실패는 주석을 읽지 않는다.
-  assert.equal(calls.length, 1);
+  assert.deepEqual(sent(calls), [asked(jobsPath())]);
 });
 
 test("calls a cancelled job unknown when its notes cannot be read", async (t) => {
@@ -329,11 +346,7 @@ test("refuses a job list longer than one page and does not follow the next page"
       })
     ),
   ]);
-  assert.deepEqual(
-    calls.map((call) => call.url),
-    [`${api}${jobsPath()}`]
-  );
-  assert.equal(calls[0].init.headers.authorization, "Bearer token");
+  assert.deepEqual(sent(calls), [asked(jobsPath())]);
 });
 
 // 실패한 job만 다시 돌린 2번째 시도: 목록에 1번째 시도의 같은 이름 job이 섞여 있다.
@@ -353,7 +366,7 @@ test("reads only the current attempt and ignores the same job from an earlier at
     await classifyFailures([each], context({ fetch, runAttempt: "2" })),
     [rowOf(each, "test", { code: "FAILED_STEPS", steps: ["Run tests"] })]
   );
-  assert.equal(calls[0].url, `${api}${jobsPath(2)}`);
+  assert.deepEqual(sent(calls), [asked(jobsPath(2))]);
 });
 
 test("calls a failure unknown when the current attempt has no record of the job", async (t) => {
@@ -547,10 +560,12 @@ test("looks only at the attempt right before this one", async (t) => {
     verdict,
     verdictOf({ ok: true, unverified: [unverifiedOf(macosRow, 3)] })
   );
-  assert.ok(
-    calls.every((call) => !call.url.includes("/attempts/1/")),
-    "asked attempt 1"
-  );
+  assert.deepEqual(sent(calls), [
+    asked(jobsPath(3)),
+    asked(notesPath(unassignedJob.id)),
+    asked(jobsPath(2)),
+    asked(notesPath(earlier(unassignedJob).id)),
+  ]);
 });
 
 ownedTest(
@@ -796,10 +811,7 @@ test("asks the previous attempt nothing without an unassigned macOS job", async 
     [],
     context({ fetch, runAttempt: "2" })
   );
-  assert.deepEqual(
-    calls.map((call) => call.url),
-    [`${api}${jobsPath(2)}`]
-  );
+  assert.deepEqual(sent(calls), [asked(jobsPath(2))]);
 });
 
 // 아래 시험은 모두 시험하려는 조건 하나만 빼고 건너뛰기가 성립하는 기록(시도 1·2 모두 미배정)에서 시작한다.
@@ -1276,9 +1288,7 @@ test("reruns the failed jobs once when the first attempt failed only on unassign
       jobs: macos.map((job) => job.name),
     });
     const posts = reruns(calls);
-    assert.equal(posts.length, 1);
-    assert.equal(posts[0].init.method, "POST");
-    assert.equal(posts[0].init.headers.authorization, "Bearer token");
+    assert.deepEqual(sent(posts), [asked(rerunPath, "POST")]);
   }
 });
 
@@ -1288,18 +1298,15 @@ test("checks the run again right before it asks for the rerun", async (t) => {
     retried: true,
     jobs: [unassignedJob.name],
   });
-  assert.deepEqual(
-    calls.map((call) => call.url.slice(api.length)),
-    [
-      runPath,
-      recentPath(),
-      jobsPath(1),
-      notesPath(unassignedJob.id),
-      runPath,
-      recentPath(),
-      rerunPath,
-    ]
-  );
+  assert.deepEqual(sent(calls), [
+    asked(runPath),
+    asked(recentPath()),
+    asked(jobsPath(1)),
+    asked(notesPath(unassignedJob.id)),
+    asked(runPath),
+    asked(recentPath()),
+    asked(rerunPath, "POST"),
+  ]);
 });
 
 test("reruns whatever order the recent runs come in", async (t) => {
@@ -1313,7 +1320,7 @@ test("reruns whatever order the recent runs come in", async (t) => {
       retried: true,
       jobs: [unassignedJob.name],
     });
-    assert.equal(reruns(calls).length, 1);
+    assert.deepEqual(sent(reruns(calls)), [asked(rerunPath, "POST")]);
   }
 });
 
@@ -1357,7 +1364,7 @@ const changedBetweenChecks = Object.freeze([
     { code: "NEWER_RUNS", count: 1 },
   ],
 ]);
-for (const [what, routes, asked, changed] of changedBetweenChecks) {
+for (const [what, routes, paths, changed] of changedBetweenChecks) {
   test(`does not rerun when ${what} between the two checks`, async (t) => {
     const { fetch, calls } = fakeApi(t, { ...retryRoutes(), ...routes });
     assert.deepEqual(await retryUnassigned(context({ fetch })), {
@@ -1365,8 +1372,8 @@ for (const [what, routes, asked, changed] of changedBetweenChecks) {
       refusal: { code: "CHANGED_BETWEEN_CHECKS", refusal: changed },
     });
     assert.deepEqual(
-      calls.map((call) => call.url.slice(api.length)),
-      asked
+      sent(calls),
+      paths.map((path) => asked(path))
     );
   });
 }
@@ -1520,10 +1527,7 @@ test("asks nothing beyond the run itself for a later attempt", async (t) => {
     retryRoutes({ runOverrides: { run_attempt: 2 } })
   );
   await retryUnassigned(context({ fetch }));
-  assert.deepEqual(
-    calls.map((call) => call.url),
-    [`${api}${runPath}`]
-  );
+  assert.deepEqual(sent(calls), [asked(runPath)]);
 });
 
 /** @type {readonly [string, string, Lookup][]} */

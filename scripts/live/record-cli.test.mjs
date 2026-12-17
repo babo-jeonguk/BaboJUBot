@@ -91,14 +91,6 @@ function recording(recordings) {
   return rows;
 }
 
-/** 녹화 줄을 kind별로 묶는다. 한 kind 안의 차례는 받은 차례 그대로 남긴다. */
-function byKind(rows) {
-  /** @type {Record<string, unknown[]>} */
-  const grouped = {};
-  for (const row of rows) (grouped[row.kind] ??= []).push(row);
-  return grouped;
-}
-
 /** 실제 시계로 생긴 `ms`는 그 줄에서 읽고 음 아닌 정수인지만 확인한다. */
 function msOf(row) {
   assert.ok(
@@ -106,6 +98,30 @@ function msOf(row) {
     JSON.stringify(row)
   );
   return row.ms;
+}
+
+/**
+ * 녹화에서 `kinds`의 줄만 받은 차례대로 고르고 `ms`를 확인해 뺀다. 그 밖 줄과의 차례는 보지 않는다.
+ * 고른 줄 안에서 바로 이웃한 같은 kind·id의 `text` 조각은 하나로 잇는다(data 조각 수는 계약이 아니다).
+ */
+function only(rows, ...kinds) {
+  /** @type {Record<string, unknown>[]} */
+  const kept = [];
+  for (const row of rows) {
+    if (!kinds.includes(row.kind)) continue;
+    msOf(row);
+    const { ms: _ms, ...rest } = row;
+    const last = kept.at(-1);
+    if (
+      typeof rest.text === "string" &&
+      typeof last?.text === "string" &&
+      last.kind === rest.kind &&
+      last.id === rest.id
+    )
+      last.text += rest.text;
+    else kept.push(rest);
+  }
+  return kept;
 }
 
 /** 녹화를 다시 읽는 간격. 중계는 기록을 썼다고 알리지 않아 다시 읽어 본다. */
@@ -300,55 +316,32 @@ ownedTest(
     assert.equal(run.stdout(), "echo:hello\n");
     assert.equal(run.stderr(), "fake stderr\n");
     const rows = recording(recordings);
-    const grouped = byKind(rows);
-    assert.equal(rows.length, 6, JSON.stringify(rows));
-    assert.equal(rows[0]?.kind, "start");
-    assert.equal(rows[rows.length - 1]?.kind, "exit");
-    assert.deepEqual(grouped, {
-      start: [
-        {
-          ms: msOf(grouped.start?.[0]),
-          kind: "start",
-          argv: [program],
-          cwd: process.cwd(),
-        },
-      ],
-      stdin: [
-        {
-          ms: msOf(grouped.stdin?.[0]),
-          kind: "stdin",
-          text: "hello\n",
-        },
-      ],
-      "stdin-end": [
-        {
-          ms: msOf(grouped["stdin-end"]?.[0]),
-          kind: "stdin-end",
-        },
-      ],
-      stderr: [
-        {
-          ms: msOf(grouped.stderr?.[0]),
-          kind: "stderr",
-          text: "fake stderr\n",
-        },
-      ],
-      stdout: [
-        {
-          ms: msOf(grouped.stdout?.[0]),
-          kind: "stdout",
-          text: "echo:hello\n",
-        },
-      ],
-      exit: [
-        {
-          ms: msOf(grouped.exit?.[0]),
-          kind: "exit",
-          code: 3,
-          signal: null,
-        },
-      ],
-    });
+    const start = { kind: "start", argv: [program], cwd: process.cwd() };
+    const stdin = { kind: "stdin", text: "hello\n" };
+    const stdinEnd = { kind: "stdin-end" };
+    const stdout = { kind: "stdout", text: "echo:hello\n" };
+    const stderr = { kind: "stderr", text: "fake stderr\n" };
+    const exit = { kind: "exit", code: 3, signal: null };
+    // 프로그램이 시작된 뒤 입력이 닿고 입력이 닫힌 뒤 프로그램이 끝난다.
+    assert.deepEqual(only(rows, "start", "stdin", "stdin-end", "exit"), [
+      start,
+      stdin,
+      stdinEnd,
+      exit,
+    ]);
+    // 보낸 입력의 메아리가 출력으로 돌아온다.
+    assert.deepEqual(only(rows, "stdin", "stdout"), [stdin, stdout]);
+    // 시작한 프로그램의 오류 출력이 온다.
+    assert.deepEqual(only(rows, "start", "stderr"), [start, stderr]);
+    assert.deepEqual(
+      rows.filter(
+        (row) =>
+          !["start", "stdin", "stdin-end", "stdout", "stderr", "exit"].includes(
+            row.kind
+          )
+      ),
+      []
+    );
   }
 );
 
@@ -420,82 +413,77 @@ ownedTest(
     );
     assert.equal(run.stderr(), "fake stderr\n");
     const rows = recording(recordings);
-    const grouped = byKind(rows);
-    const firstHttp = rows.find((row) => row.kind.startsWith("http-"));
-    assert.equal(typeof firstHttp?.id, "string", JSON.stringify(rows));
-    assert.equal(rows[0]?.kind, "start");
-    assert.equal(rows[rows.length - 1]?.kind, "exit");
-    assert.deepEqual(grouped, {
-      start: [
-        {
-          ms: msOf(grouped.start?.[0]),
-          kind: "start",
-          argv: [program],
-          cwd: process.cwd(),
-        },
-      ],
-      stderr: [
-        {
-          ms: msOf(grouped.stderr?.[0]),
-          kind: "stderr",
-          text: "fake stderr\n",
-        },
-      ],
-      stdout: [
-        {
-          ms: msOf(grouped.stdout?.[0]),
-          kind: "stdout",
-          text: `${JSON.stringify({ type: "server.listening", url: announced })}\n`,
-        },
-      ],
-      "stdin-end": [
-        {
-          ms: msOf(grouped["stdin-end"]?.[0]),
-          kind: "stdin-end",
-        },
-      ],
-      "http-request": [
-        {
-          ms: msOf(grouped["http-request"]?.[0]),
-          kind: "http-request",
-          id: firstHttp?.id,
-          method: "GET",
-          url: "/hello",
-          body: "",
-        },
-      ],
-      "http-response": [
-        {
-          ms: msOf(grouped["http-response"]?.[0]),
-          kind: "http-response",
-          id: firstHttp?.id,
-          status: 200,
-        },
-      ],
-      "http-chunk": [
-        {
-          ms: msOf(grouped["http-chunk"]?.[0]),
-          kind: "http-chunk",
-          id: firstHttp?.id,
-          text: "upstream:/hello",
-        },
-      ],
-      "http-end": [
-        {
-          ms: msOf(grouped["http-end"]?.[0]),
-          kind: "http-end",
-          id: firstHttp?.id,
-        },
-      ],
-      exit: [
-        {
-          ms: msOf(grouped.exit?.[0]),
-          kind: "exit",
-          code: 3,
-          signal: null,
-        },
-      ],
-    });
+    const [request] = only(rows, "http-request");
+    assert.equal(typeof request?.id, "string", JSON.stringify(rows));
+    const start = { kind: "start", argv: [program], cwd: process.cwd() };
+    const stdout = {
+      kind: "stdout",
+      text: `${JSON.stringify({ type: "server.listening", url: announced })}\n`,
+    };
+    const stderr = { kind: "stderr", text: "fake stderr\n" };
+    const httpRequest = {
+      kind: "http-request",
+      id: request?.id,
+      method: "GET",
+      url: "/hello",
+      body: "",
+    };
+    const httpResponse = {
+      kind: "http-response",
+      id: request?.id,
+      status: 200,
+    };
+    const httpChunk = {
+      kind: "http-chunk",
+      id: request?.id,
+      text: "upstream:/hello",
+    };
+    const httpEnd = { kind: "http-end", id: request?.id };
+    const stdinEnd = { kind: "stdin-end" };
+    const exit = { kind: "exit", code: 3, signal: null };
+    // 같은 요청의 줄은 이 차례로 오고, 시험은 답을 받은 뒤에 입력을 닫는다.
+    assert.deepEqual(
+      only(
+        rows,
+        "start",
+        "stdout",
+        "http-request",
+        "http-response",
+        "http-chunk",
+        "http-end",
+        "stdin-end",
+        "exit"
+      ),
+      [
+        start,
+        stdout,
+        httpRequest,
+        httpResponse,
+        httpChunk,
+        httpEnd,
+        stdinEnd,
+        exit,
+      ]
+    );
+    // 시작한 프로그램의 오류 출력이 온다.
+    assert.deepEqual(only(rows, "start", "stderr"), [start, stderr]);
+    assert.deepEqual(
+      rows.filter(
+        (row) =>
+          ![
+            "start",
+            "stdout",
+            "stderr",
+            "http-request",
+            "http-response",
+            "http-chunk",
+            "http-end",
+            "stdin-end",
+            "exit",
+          ].includes(row.kind)
+      ),
+      []
+    );
   }
 );
 
@@ -543,26 +531,58 @@ ownedTest(
     );
     assert.equal(run.stderr(), "fake stderr\n");
     const rows = recording(recordings);
-    const httpRows = rows.filter((row) => row.kind.startsWith("http-"));
-    assert.equal(httpRows.length, 2, JSON.stringify(rows));
-    const [request, failure] = httpRows;
-    assert.equal(typeof request.id, "string", JSON.stringify(rows));
-    assert.deepEqual(httpRows, [
-      {
-        ms: msOf(request),
-        kind: "http-request",
-        id: request.id,
-        method: "GET",
-        url: "/x",
-        body: "",
-      },
-      {
-        ms: msOf(failure),
-        kind: "http-error",
-        id: request.id,
-        code: "HPE_INVALID_CONSTANT",
-      },
-    ]);
+    const [request] = only(rows, "http-request");
+    assert.equal(typeof request?.id, "string", JSON.stringify(rows));
+    const start = { kind: "start", argv: [program], cwd: process.cwd() };
+    const stdout = {
+      kind: "stdout",
+      text: `${JSON.stringify({ type: "server.listening", url: announced })}\n`,
+    };
+    const stderr = { kind: "stderr", text: "fake stderr\n" };
+    const httpRequest = {
+      kind: "http-request",
+      id: request?.id,
+      method: "GET",
+      url: "/x",
+      body: "",
+    };
+    const httpError = {
+      kind: "http-error",
+      id: request?.id,
+      code: "HPE_INVALID_CONSTANT",
+    };
+    const stdinEnd = { kind: "stdin-end" };
+    const exit = { kind: "exit", code: 3, signal: null };
+    // 같은 요청의 줄은 이 차례로 오고, 시험은 연결이 끊긴 뒤에 입력을 닫는다.
+    assert.deepEqual(
+      only(
+        rows,
+        "start",
+        "stdout",
+        "http-request",
+        "http-error",
+        "stdin-end",
+        "exit"
+      ),
+      [start, stdout, httpRequest, httpError, stdinEnd, exit]
+    );
+    // 시작한 프로그램의 오류 출력이 온다.
+    assert.deepEqual(only(rows, "start", "stderr"), [start, stderr]);
+    assert.deepEqual(
+      rows.filter(
+        (row) =>
+          ![
+            "start",
+            "stdout",
+            "stderr",
+            "http-request",
+            "http-error",
+            "stdin-end",
+            "exit",
+          ].includes(row.kind)
+      ),
+      []
+    );
   }
 );
 
@@ -609,56 +629,41 @@ ownedTest(
     );
     assert.equal(run.stderr(), "fake stderr\n");
     const rows = recording(recordings);
-    const grouped = byKind(rows);
-    assert.equal(rows[0]?.kind, "start");
-    assert.equal(rows[rows.length - 1]?.kind, "exit");
-    assert.deepEqual(grouped, {
-      start: [
-        {
-          ms: msOf(grouped.start?.[0]),
-          kind: "start",
-          argv: [program],
-          cwd: process.cwd(),
-        },
-      ],
-      stderr: [
-        {
-          ms: msOf(grouped.stderr?.[0]),
-          kind: "stderr",
-          text: "fake stderr\n",
-        },
-      ],
-      stdout: [
-        {
-          ms: msOf(grouped.stdout?.[0]),
-          kind: "stdout",
-          text: `${JSON.stringify({ type: "server.listening", url: announced })}\n`,
-        },
-      ],
-      "stdin-end": [
-        {
-          ms: msOf(grouped["stdin-end"]?.[0]),
-          kind: "stdin-end",
-        },
-      ],
-      "http-request-error": [
-        {
-          ms: msOf(grouped["http-request-error"]?.[0]),
-          kind: "http-request-error",
-          method: "POST",
-          url: "/x",
-          code: "ECONNRESET",
-        },
-      ],
-      exit: [
-        {
-          ms: msOf(grouped.exit?.[0]),
-          kind: "exit",
-          code: 3,
-          signal: null,
-        },
-      ],
-    });
+    const start = { kind: "start", argv: [program], cwd: process.cwd() };
+    const stdout = {
+      kind: "stdout",
+      text: `${JSON.stringify({ type: "server.listening", url: announced })}\n`,
+    };
+    const stderr = { kind: "stderr", text: "fake stderr\n" };
+    const stdinEnd = { kind: "stdin-end" };
+    const httpRequestError = {
+      kind: "http-request-error",
+      method: "POST",
+      url: "/x",
+      code: "ECONNRESET",
+    };
+    const exit = { kind: "exit", code: 3, signal: null };
+    // 같은 요청의 오류 줄은 이 차례로 오고, 시험은 그 기록을 본 뒤에 입력을 닫는다.
+    assert.deepEqual(
+      only(rows, "start", "stdout", "http-request-error", "stdin-end", "exit"),
+      [start, stdout, httpRequestError, stdinEnd, exit]
+    );
+    // 시작한 프로그램의 오류 출력이 온다.
+    assert.deepEqual(only(rows, "start", "stderr"), [start, stderr]);
+    assert.deepEqual(
+      rows.filter(
+        (row) =>
+          ![
+            "start",
+            "stdout",
+            "stderr",
+            "http-request-error",
+            "stdin-end",
+            "exit",
+          ].includes(row.kind)
+      ),
+      []
+    );
     assert.deepEqual(received, []);
   }
 );
@@ -704,8 +709,29 @@ ownedTest(
       `${JSON.stringify({ type: "server.listening", url: proxy.href })}\n`
     );
     assert.equal(run.stderr(), "fake stderr\n");
+    const rows = recording(recordings);
+    const start = { kind: "start", argv: [program], cwd: process.cwd() };
+    const stdout = {
+      kind: "stdout",
+      text: `${JSON.stringify({ type: "server.listening", url: announced })}\n`,
+    };
+    const stderr = { kind: "stderr", text: "fake stderr\n" };
+    const stdinEnd = { kind: "stdin-end" };
+    const exit = { kind: "exit", code: 3, signal: null };
+    // 프로그램이 시작돼 주소를 알린 뒤 시험이 입력을 닫고 프로그램이 끝난다.
+    assert.deepEqual(only(rows, "start", "stdout", "stdin-end", "exit"), [
+      start,
+      stdout,
+      stdinEnd,
+      exit,
+    ]);
+    // 시작한 프로그램의 오류 출력이 온다.
+    assert.deepEqual(only(rows, "start", "stderr"), [start, stderr]);
     assert.deepEqual(
-      recording(recordings).filter((row) => row.kind.startsWith("http-")),
+      rows.filter(
+        (row) =>
+          !["start", "stdout", "stderr", "stdin-end", "exit"].includes(row.kind)
+      ),
       []
     );
   }
@@ -728,32 +754,18 @@ ownedTest(
     assert.equal(run.stdout(), "");
     assert.equal(run.stderr(), "");
     const rows = recording(recordings);
-    const grouped = byKind(rows);
-    assert.equal(rows.length, 3, JSON.stringify(rows));
-    assert.equal(rows[0]?.kind, "start");
-    assert.equal(rows[rows.length - 1]?.kind, "spawn-error");
-    assert.deepEqual(grouped, {
-      start: [
-        {
-          ms: msOf(grouped.start?.[0]),
-          kind: "start",
-          argv: [],
-          cwd: process.cwd(),
-        },
-      ],
-      "stdin-end": [
-        {
-          ms: msOf(grouped["stdin-end"]?.[0]),
-          kind: "stdin-end",
-        },
-      ],
-      "spawn-error": [
-        {
-          ms: msOf(grouped["spawn-error"]?.[0]),
-          kind: "spawn-error",
-          code: "ENOENT",
-        },
-      ],
-    });
+    const start = { kind: "start", argv: [], cwd: process.cwd() };
+    const stdinEnd = { kind: "stdin-end" };
+    const spawnError = { kind: "spawn-error", code: "ENOENT" };
+    // 시험이 닫은 입력은 프로그램이 시작하지 못해도 stdin-end로 남는다.
+    assert.deepEqual(only(rows, "start", "stdin-end"), [start, stdinEnd]);
+    // 시작하지 못한 프로그램은 spawn-error로 남는다.
+    assert.deepEqual(only(rows, "start", "spawn-error"), [start, spawnError]);
+    assert.deepEqual(
+      rows.filter(
+        (row) => !["start", "stdin-end", "spawn-error"].includes(row.kind)
+      ),
+      []
+    );
   }
 );

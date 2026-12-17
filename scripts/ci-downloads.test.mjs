@@ -123,7 +123,7 @@ ownedTest(
     const server = await serve([503, 502, 200], owner);
     const result = await download(server.url, owner);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(server.requests.length, 3);
+    assert.deepEqual(server.requests, Array(3).fill("/opencode.tar.gz"));
     assert.equal(readFileSync(result.file, "utf8"), "archive");
   },
   { skip: noCurl }
@@ -136,7 +136,7 @@ ownedTest(
     const server = await serve([404, 200], owner);
     const result = await download(server.url, owner);
     assert.equal(result.status, 22, result.stderr);
-    assert.equal(server.requests.length, 1);
+    assert.deepEqual(server.requests, ["/opencode.tar.gz"]);
     assert.equal(existsSync(result.file), false);
   },
   { skip: noCurl }
@@ -149,7 +149,7 @@ ownedTest(
     const server = await serve([503], owner);
     const result = await download(server.url, owner);
     assert.equal(result.status, 22, result.stderr);
-    assert.equal(server.requests.length, 3);
+    assert.deepEqual(server.requests, Array(3).fill("/opencode.tar.gz"));
   },
   { skip: noCurl }
 );
@@ -186,7 +186,7 @@ ownedTest(
       owner
     );
     assert.equal(result.status, 22, result.stderr);
-    assert.equal(requests.length, 1);
+    assert.deepEqual(requests, ["/opencode.tar.gz"]);
   },
   { skip: noCurl }
 );
@@ -216,7 +216,7 @@ ownedTest(
       `http://127.0.0.1:${portOf(server)}/opencode.tar.gz`,
     ]);
     assert.equal(status, 28, stderr);
-    assert.equal(requests.length, 3);
+    assert.deepEqual(requests, Array(3).fill("/opencode.tar.gz"));
   },
   { skip: noCurl }
 );
