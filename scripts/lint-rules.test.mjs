@@ -4604,6 +4604,14 @@ const ownedLaunchShapes = {
     `import { vi } from "vitest";\nconst pending = vi.importMock("node:child_process");\npending.then((loaded) => loaded.spawn("x"));\n`,
     [untracked],
   ],
+  "the original module handed to a vitest mock factory": [
+    `import { vi } from "vitest";\nvi.doMock("node:child_process", async (importOriginal) => {\n  const { spawn } = await importOriginal();\n  spawn("x");\n  return {};\n});\n`,
+    [untracked],
+  ],
+  "the original module spread by a vitest mock factory": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (importOriginal) => ({ ...(await importOriginal()) }));\n`,
+    [untracked],
+  ],
   "a named import returned to ownChild": [
     `${spawnImport}export const run = (owner) => owner.ownChild(() => spawn("x", [], { stdio: "ignore" }));\n`,
     [],
@@ -4626,6 +4634,10 @@ const ownedLaunchShapes = {
   ],
   "an awaited vitest loader returned to ownChild": [
     `import { vi } from "vitest";\nconst cp = await vi.importActual("node:child_process");\nexport const run = (owner) => owner.ownChild(() => cp.spawn("x"));\n`,
+    [],
+  ],
+  "a vitest mock without a factory": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process");\n`,
     [],
   ],
   "a getBuiltinModule launcher returned to ownChild": [
