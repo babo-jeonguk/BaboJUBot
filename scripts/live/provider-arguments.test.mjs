@@ -13,18 +13,24 @@ const scripts = [
   {
     script: "scripts/live/make-stdio-fixture.mjs",
     args: (name, folder) => [name, path.join(folder, "fixture.json")],
+    stderr:
+      "Usage: node scripts/live/make-stdio-fixture.mjs <claude|claude-background|codex-app-server|codex-exec|antigravity> <output file> <recording folder...>\n",
   },
   {
     script: "scripts/provider-live.mjs",
     args: (name) => [name, "--allow-live"],
+    stderr:
+      "Usage: BABOJUBOT_HOME=/absolute/product/home node scripts/provider-live.mjs <claude|codex|opencode|antigravity|kiro|grok|cursor> --allow-live [--record] [--scenes=a,b]\n",
   },
   {
     script: "scripts/provider-smoke.mjs",
     args: (name) => [name, "--allow-live"],
+    stderr:
+      "Usage: BABOJUBOT_HOME=/absolute/product/home node scripts/provider-smoke.mjs <claude|codex|opencode|antigravity|kiro|grok|cursor> --allow-live\nRequires product login and explicit permission to use subscription/model quota.\n",
   },
 ];
 
-for (const { script, args } of scripts)
+for (const { script, args, stderr: expected } of scripts)
   for (const name of ["constructor", "toString"])
     ownedTest(
       `${script} answers "${name}" with its usage`,
@@ -56,7 +62,8 @@ for (const { script, args } of scripts)
         if (result.error) throw result.error;
         assert.equal(result.signal, null, result.stderr);
         assert.equal(result.status, 2, result.stderr);
-        assert.match(result.stderr, /^Usage: /);
+        // 최상위 스크립트는 렌더 함수가 없어 사람이 읽는 사용법 글을 stderr 전체로 비교한다.
+        assert.equal(result.stderr, expected);
         assert.equal(existsSync(path.join(folder, "fixture.json")), false);
       }
     );

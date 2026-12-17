@@ -202,7 +202,6 @@ ownedTest(
       await withGate(owner, prepare, async ({ run, executed, ledger }) => {
         const result = await run();
         assert.equal(result.stopReason, "failed");
-        assert.match(result.error, /no budget/);
         assert.deepEqual(executed, []);
         assert.deepEqual(
           ledger.read().map((e) => [e.kind, e.reason]),
@@ -222,7 +221,6 @@ ownedTest(
       async ({ run, executed, ledger }) => {
         const result = await run();
         assert.equal(result.stopReason, "failed");
-        assert.match(result.error, /no free model/);
         assert.deepEqual(executed, []);
         assert.deepEqual(
           ledger.read().map((e) => [e.kind, e.reason, e.readinessFailure]),

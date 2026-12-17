@@ -253,9 +253,10 @@ ownedTest(
         2,
         `${args.length} arguments: ${result.stderr}`
       );
-      assert.match(
+      // 최상위 스크립트는 렌더 함수가 없어 사람이 읽는 사용법 글을 stderr 전체로 비교한다.
+      assert.equal(
         result.stderr,
-        /^Usage: node scripts\/live\/record-cli\.mjs /
+        "Usage: node scripts/live/record-cli.mjs <recording folder> <program> [arguments...]\n"
       );
       assert.deepEqual(readdirSync(dir), [], "a recording was started");
     }
@@ -271,7 +272,7 @@ ownedTest(
     run.child.stdin.end("hello\n");
     assert.equal(await run.ended(), 3, run.stderr());
     assert.equal(run.stdout(), "echo:hello\n");
-    assert.match(run.stderr(), /fake stderr/);
+    assert.equal(run.stderr(), "fake stderr\n");
     const rows = recording(recordings);
     assert.deepEqual(rows.find((row) => row.kind === "start")?.argv, [program]);
     assert.deepEqual(
