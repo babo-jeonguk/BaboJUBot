@@ -25,6 +25,7 @@ const script = fileURLToPath(new URL("./mock-llm.ts", import.meta.url));
 const announcement = /^mock-llm on (http:\/\/127\.0\.0\.1:\d+\/v1)$/;
 
 test("refuses a missing, non-numeric or out-of-range port and unknown arguments before it listens", () => {
+  const refusals = new Map<string, string>();
   for (const args of [
     ["--port"],
     ["--port", "abc"],
@@ -44,12 +45,19 @@ test("refuses a missing, non-numeric or out-of-range port and unknown arguments 
     });
     if (result.error) throw result.error;
     const shape = args.join(" ");
-    assert.equal(result.signal, null, `${shape}: ${result.stderr}`);
-    assert.equal(result.status, 2, `${shape}: ${result.stderr}`);
-    assert.match(result.stderr, /^bad argument: /m, shape);
-    assert.match(result.stderr, /^usage: node /m, shape);
-    assert.doesNotMatch(result.stdout, /mock-llm on/, shape);
+    // 종료 코드 2는 인수 거절만 쓴다. 듣기 시작했다는 줄도 없어야 한다.
+    assert.deepEqual(
+      { status: result.status, signal: result.signal, stdout: result.stdout },
+      { status: 2, signal: null, stdout: "" },
+      `${shape}: ${result.stderr}`
+    );
+    refusals.set(shape, result.stderr);
   }
+  // 거절 글은 사람이 읽는 사용법 계약이라 한 곳에서 통째로 본다.
+  assert.equal(
+    refusals.get("--nope x"),
+    "bad argument: --nope\nusage: node .agents/skills/reference-first/scripts/mock-llm.ts [--port <0-65535>] [--rules rules.json] [--log requests.jsonl]\n"
+  );
 });
 
 test("prints its help and does not listen", () => {
@@ -84,18 +92,17 @@ async function serve(owner: TieredOwner, args: string[]) {
   );
 }
 
-function errorType(text: string): unknown {
+function errorOf(text: string): Record<string, unknown> {
   const answer: unknown = JSON.parse(text);
   assert.ok(
     typeof answer === "object" &&
       answer !== null &&
       "error" in answer &&
       typeof answer.error === "object" &&
-      answer.error !== null &&
-      "type" in answer.error,
+      answer.error !== null,
     text
   );
-  return answer.error.type;
+  return { ...answer.error };
 }
 
 function post(owner: TieredOwner, url: string, body: string) {
@@ -158,7 +165,9 @@ ownedTest(
       JSON.stringify({ messages: [{ role: "user", content: "fail now" }] })
     );
     assert.equal(failed.status, 503, failed.text);
-    assert.match(failed.text, /"message":"down"/);
+    assert.deepEqual(JSON.parse(failed.text), {
+      error: { message: "down", type: "mock_error", code: 503 },
+    });
   }
 );
 
@@ -171,27 +180,42 @@ ownedTest(
       "SCRIPT_TEST_FOLDER"
     );
     const url = await serve(owner, ["--rules", path.join(dir, "rules.json")]);
-    for (const rule of [
-      { match: 1, reply: "a" },
-      { match: "^a", status: "500" },
-      { match: "^a", delay: "1000" },
-      { match: "^a", reply: 3 },
-      { match: "^a", hang: "yes" },
-      { match: "^a", message: "text" },
-      "not a rule",
+    const fieldType = (field: string, type: string) => ({
+      code: "FIELD_TYPE",
+      field,
+      type,
+    });
+    for (const [rule, why] of [
+      [{ match: 1, reply: "a" }, fieldType("match", "string")],
+      [{ match: "^a", status: "500" }, fieldType("status", "number")],
+      [{ match: "^a", delay: "1000" }, fieldType("delay", "number")],
+      [{ match: "^a", reply: 3 }, fieldType("reply", "string")],
+      [{ match: "^a", hang: "yes" }, fieldType("hang", "boolean")],
+      [{ match: "^a", message: "text" }, fieldType("message", "object")],
+      ["not a rule", { code: "NOT_OBJECT" }],
       // 성공 상태만으로는 답이 없다. 오류 상태(400-599)만 status가 답이다.
-      { match: "^a", status: 200 },
-      { match: "^a", status: 201, reply: "a" },
-      { match: "^a", status: 99, error: "a" },
+      [{ match: "^a", status: 200 }, { code: "NO_ANSWER" }],
+      [{ match: "^a", status: 201, reply: "a" }, { code: "STATUS_RANGE" }],
+      [{ match: "^a", status: 99, error: "a" }, { code: "STATUS_RANGE" }],
+      [
+        { match: "^a", message: { role: "assistant", content: 3 } },
+        { code: "MESSAGE_CONTENT_NOT_TEXT" },
+      ],
       // 도구 호출이 빈 목록인 메시지, 도구 호출과 함께 둔 글이 아닌 content도 답이 아니다.
-      {
-        match: "^a",
-        message: { role: "assistant", content: null, tool_calls: [] },
-      },
-      {
-        match: "^a",
-        message: { role: "assistant", content: 3, tool_calls: [{ id: "c" }] },
-      },
+      [
+        {
+          match: "^a",
+          message: { role: "assistant", content: null, tool_calls: [] },
+        },
+        { code: "TOOL_CALLS_SHAPE" },
+      ],
+      [
+        {
+          match: "^a",
+          message: { role: "assistant", content: 3, tool_calls: [{ id: "c" }] },
+        },
+        { code: "CONTENT_BESIDE_TOOL_CALLS" },
+      ],
     ]) {
       writeFileSync(path.join(dir, "rules.json"), JSON.stringify([rule]));
       const answer = await post(
@@ -200,7 +224,14 @@ ownedTest(
         JSON.stringify({ messages: [{ role: "user", content: "a" }] })
       );
       assert.equal(answer.status, 500, JSON.stringify(rule));
-      assert.match(answer.text, /rule 0/, JSON.stringify(rule));
+      // 사람이 읽는 message 글은 빼고 식별 값만 본다.
+      const { message, ...error } = errorOf(answer.text);
+      assert.equal(typeof message, "string", answer.text);
+      assert.deepEqual(
+        error,
+        { type: "mock_failure", code: "broken_rule", rule: 0, why },
+        JSON.stringify(rule)
+      );
     }
   }
 );
@@ -227,7 +258,7 @@ ownedTest(
     ]) {
       const answer = await post(owner, url, body);
       assert.equal(answer.status, 400, `${body}: ${answer.text}`);
-      assert.equal(errorType(answer.text), "invalid_request_error", body);
+      assert.equal(errorOf(answer.text).type, "invalid_request_error", body);
     }
   }
 );
