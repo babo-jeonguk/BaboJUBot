@@ -4487,6 +4487,140 @@ test("the repository config refuses old entries in script and agent tool tests",
     );
 });
 
+// 시험이 비동기로 띄우는 자식은 ownChild에 넘긴 화살표가 곧바로 돌려주는 호출로만 띄운다: 그래야 놓기가 끝(close)까지 확인한다.
+const ownedLaunchRule = ["tests/launch-through-own-child"];
+const ownedLaunchPlace = "scripts/gh-post.test.mjs";
+const unowned = diagnostic("tests/launch-through-own-child", "unowned");
+const untracked = diagnostic("tests/launch-through-own-child", "untracked");
+const cpImport = `import * as cp from "node:child_process";\n`;
+const spawnImport = `import { spawn } from "node:child_process";\n`;
+const ownedLaunchShapes = {
+  "a named import called directly": [`${spawnImport}spawn("x");\n`, [unowned]],
+  "a launcher through a namespace": [
+    `import * as cp from "child_process";\ncp.execFile("x", () => {});\n`,
+    [unowned],
+  ],
+  "a launcher through a default import": [
+    `import cp from "node:child_process";\ncp.fork("x");\n`,
+    [unowned],
+  ],
+  "a launcher destructured from a dynamic import": [
+    `const { exec } = await import("node:child_process");\nexec("x");\n`,
+    [unowned],
+  ],
+  "a launcher read on an awaited dynamic import": [
+    `(await import("node:child_process")).spawn("x");\n`,
+    [unowned],
+  ],
+  "a launcher through require": [
+    `const loaded = require("child_process");\nloaded.spawn("x");\n`,
+    [unowned],
+  ],
+  "a launcher through getBuiltinModule": [
+    `process.getBuiltinModule("node:child_process").spawn("x");\n`,
+    [unowned],
+  ],
+  "a launcher imported under another name": [
+    `import { execFile as run } from "node:child_process";\nrun("x");\n`,
+    [unowned],
+  ],
+  "a launcher passed as a value": [
+    `import { promisify } from "node:util";\nimport { execFile } from "node:child_process";\nawait promisify(execFile)("x");\n`,
+    [unowned],
+  ],
+  "a launcher copied to a local name": [
+    `${spawnImport}const launch = spawn;\nlaunch("x");\n`,
+    [unowned, unowned],
+  ],
+  "a launcher exported after its import": [
+    `${spawnImport}export { spawn };\n`,
+    [unowned],
+  ],
+  "a launcher in a block body of ownChild": [
+    `${spawnImport}export const run = (owner) =>\n  owner.ownChild(() => {\n    return spawn("x");\n  });\n`,
+    [unowned],
+  ],
+  "a launcher in another owner method": [
+    `${spawnImport}export const run = (owner) => owner.own(() => spawn("x"));\n`,
+    [unowned],
+  ],
+  "a launcher nested inside the ownChild arrow": [
+    `${spawnImport}export const run = (owner, wrap) => owner.ownChild(() => wrap(() => spawn("x")));\n`,
+    [unowned],
+  ],
+  "a launcher called through call": [
+    `${spawnImport}export const run = (owner) => owner.ownChild(() => spawn.call(undefined, "x"));\n`,
+    [unowned],
+  ],
+  "a launcher re-exported by name": [
+    `export { spawn } from "node:child_process";\n`,
+    [untracked],
+  ],
+  "every name re-exported": [
+    `export * from "node:child_process";\n`,
+    [untracked],
+  ],
+  "the module passed as a value": [
+    `${cpImport}export const run = (helper) => helper(cp);\n`,
+    [untracked],
+  ],
+  "the rest of a destructured module": [
+    `const { ...rest } = await import("node:child_process");\nrest.spawn("x");\n`,
+    [untracked],
+  ],
+  "a computed name on the module": [
+    `${cpImport}const name = "spawn";\ncp[name]("x");\n`,
+    [untracked],
+  ],
+  "a dynamic import that is not awaited": [
+    `import("node:child_process").then((loaded) => loaded.spawn("x"));\n`,
+    [untracked],
+  ],
+  "a named import returned to ownChild": [
+    `${spawnImport}export const run = (owner) => owner.ownChild(() => spawn("x", [], { stdio: "ignore" }));\n`,
+    [],
+  ],
+  "a namespace launcher returned to ownChild": [
+    `${cpImport}export const run = (owner) => owner.ownChild(() => cp.spawn("x"));\n`,
+    [],
+  ],
+  "a dynamically imported launcher returned to ownChild": [
+    `const { fork } = await import("node:child_process");\nexport const run = (owner) => owner.ownChild(() => fork("x"));\n`,
+    [],
+  ],
+  "a getBuiltinModule launcher returned to ownChild": [
+    `export const run = (owner) =>\n  owner.ownChild(() => process.getBuiltinModule("node:child_process").spawn("x"));\n`,
+    [],
+  ],
+  "a renamed launcher returned to ownChild": [
+    `import { spawn as launch } from "node:child_process";\nexport const run = (owner) => owner.ownChild(() => launch("x"));\n`,
+    [],
+  ],
+  "synchronous runs and the child class": [
+    `import { ChildProcess, execFileSync, spawnSync } from "node:child_process";\nexecFileSync("git", ["status"], { timeout: 1000, killSignal: "SIGKILL" });\nspawnSync("x", { timeout: 1000, killSignal: "SIGKILL" });\nexport const isChild = (value) => value instanceof ChildProcess;\n`,
+    [],
+  ],
+  "a local function named like a launcher": [
+    `const spawn = (name) => name;\nspawn("x");\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(ownedLaunchShapes))
+  test(`the owned launch rule judges ${shape}`, async () => {
+    await reportedAs(code, ownedLaunchPlace, ownedLaunchRule, expected, shape);
+  });
+
+test("the repository config refuses unowned child launches in script and agent tool tests", async () => {
+  const [code] = ownedLaunchShapes["a launcher passed as a value"];
+  for (const place of [
+    "scripts/gh-post.test.mjs",
+    "scripts/live/chaos-budget.test.mjs",
+    ".agents/scripts/run-worker.test.ts",
+  ])
+    await reportedAs(code, place, ownedLaunchRule, [unowned], place);
+});
+
 // 시험 조건은 호출 경계에서 대역으로 준다: 전역·가져온 값의 속성, 실제 객체의 메서드를 사후에 바꾸면 다른 시험과 제품이 같은 객체를 본다.
 const patchRules = ["tests/no-monkey-patch"];
 const patchPlace = "packages/process/src/tiered-helpers.test.ts";
