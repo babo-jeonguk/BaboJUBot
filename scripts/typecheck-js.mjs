@@ -8,14 +8,27 @@ const repository = path.resolve(import.meta.dirname, "..");
 /** 저장소 파일 목록(git ls-files) 한 번의 상한. 이 목록을 읽는 검사(verify:changed의 `configInputs` 등)의 시한은 이 이름으로 센다. */
 export const fileListMs = 60_000;
 
+export class ConfigUnreadable extends Error {
+  name = "ConfigUnreadable";
+  code = "CONFIG_UNREADABLE";
+  /**
+   * @param {string} file
+   * @param {import("typescript").Diagnostic} diagnostic
+   */
+  constructor(file, diagnostic) {
+    super(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"), {
+      cause: diagnostic,
+    });
+    this.file = file;
+  }
+}
+
 /** tsconfig를 tsc -p와 같이 읽는다. */
 export function readConfig(file) {
   const parsed = ts.getParsedCommandLineOfConfigFile(file, undefined, {
     ...ts.sys,
     onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
-      throw new Error(
-        ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")
-      );
+      throw new ConfigUnreadable(file, diagnostic);
     },
   });
   if (!parsed) throw new Error(`${file}: not read`);

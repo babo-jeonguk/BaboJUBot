@@ -1,6 +1,6 @@
 import { inspect } from "node:util";
 import { attemptAll, attemptEach } from "@babojubot/contracts";
-import { BootCheckFailure } from "./boot-check-output.ts";
+import { BootCheckFailure, noteOf } from "./boot-check-output.ts";
 
 /** 유예 뒤 부르기는 받은 시계(`setTimeout`만 씀)에 맡긴다: 실제 실행은 프로세스를 붙잡지 않는 타이머를, 시험은 주입 시계를 준다. */
 export function createStop({ graceMs, onGraceExpired, clock }) {
@@ -12,7 +12,7 @@ export function createStop({ graceMs, onGraceExpired, clock }) {
     request(why) {
       if (reason) return;
       reason = why;
-      clock.setTimeout(onGraceExpired, graceMs);
+      clock.setTimeout(() => onGraceExpired(reason), graceMs);
     },
     throwIfStopped(step) {
       if (reason)
@@ -53,7 +53,8 @@ export async function runBootCheckFlow({
     for (const leaf of all)
       if (leaf instanceof BootCheckFailure) {
         report(leaf.result);
-        if (leaf.detail !== undefined) note(leaf.detail);
+        const text = noteOf(leaf);
+        if (text !== undefined) note(text);
       }
     if (unknown.length === 0) return;
     report({ code: "STEP_FAILED", step });
@@ -61,7 +62,7 @@ export async function runBootCheckFlow({
   };
   let step;
   const failures = await attemptEach([
-    // 멈춤은 단계 바로 뒤에 보고, 그 단계의 확인은 멈추지 않았을 때만 한다.
+    // 멈춤은 다음 일에 들어가기 전에 본다: 열기·닫기 도중 멈춰도 그 결과는 확인한다.
     async () => {
       try {
         step = "first start";
@@ -73,13 +74,14 @@ export async function runBootCheckFlow({
         stop.throwIfStopped(step);
         expectCleanStart(step);
         step = "open after another killed server";
-        handle = await open();
         stop.throwIfStopped(step);
+        handle = await open();
         expectCleanStart(step);
         step = "close";
-        await closeOpened();
         stop.throwIfStopped(step);
+        await closeOpened();
         expectClosed();
+        stop.throwIfStopped("after close");
       } catch (error) {
         reportFailure(error, step);
         throw error;

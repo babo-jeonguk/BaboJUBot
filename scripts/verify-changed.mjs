@@ -318,17 +318,17 @@ export const renderUsage = (detail) => `${usageText(detail)}\n`;
 export const renderNewJavaScript = (files) =>
   files.map((file) => `${refusal(file)}\n`).join("");
 
-/** @typedef {{ code: "NOT_A_REPOSITORY", message: string } | { code: "BASE_UNCOMPARABLE", base: string, message: string } | { code: "COMMAND_NOT_FINISHED", command: string, message: string } | { code: "COMMAND_SIGNALED", command: string, signal: string }} VerifyFailure */
+/** @typedef {{ code: "NOT_A_REPOSITORY", cause: unknown } | { code: "BASE_UNCOMPARABLE", base: string, cause: unknown } | { code: "COMMAND_NOT_FINISHED", command: string, cause: unknown } | { code: "COMMAND_SIGNALED", command: string, signal: string }} VerifyFailure */
 
 /** @param {VerifyFailure} failure */
 export function failureText(failure) {
   switch (failure.code) {
     case "NOT_A_REPOSITORY":
-      return `not inside a Git repository (${failure.message})`;
+      return `not inside a Git repository (${failure.cause instanceof Error ? failure.cause.message : String(failure.cause)})`;
     case "BASE_UNCOMPARABLE":
-      return `cannot compare HEAD with ${failure.base} (${failure.message})`;
+      return `cannot compare HEAD with ${failure.base} (${failure.cause instanceof Error ? failure.cause.message : String(failure.cause)})`;
     case "COMMAND_NOT_FINISHED":
-      return `${failure.command}: ${failure.message}`;
+      return `${failure.command}: ${failure.cause instanceof Error ? failure.cause.message : String(failure.cause)}`;
     case "COMMAND_SIGNALED":
       return `${failure.command}: stopped by ${failure.signal}`;
     default: {
@@ -409,7 +409,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     process.exit(
       await fail({
         code: "NOT_A_REPOSITORY",
-        message: error instanceof Error ? error.message : String(error),
+        cause: error,
       })
     );
   }
@@ -429,7 +429,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       await fail({
         code: "BASE_UNCOMPARABLE",
         base,
-        message: error instanceof Error ? error.message : String(error),
+        cause: error,
       })
     );
   }
@@ -489,7 +489,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
         failureText({
           code: "COMMAND_NOT_FINISHED",
           command,
-          message: result.error.message,
+          cause: result.error,
         })
       );
     else if (result.signal)

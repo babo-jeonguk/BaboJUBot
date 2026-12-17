@@ -29,6 +29,19 @@ const pnpmCommands = new Set(
   ).split(" ")
 );
 
+export class CodeMapUnreadable extends Error {
+  name = "CodeMapUnreadable";
+  code = "YAML_UNREADABLE";
+  /**
+   * @param {string} file
+   * @param {unknown} cause
+   */
+  constructor(file, cause) {
+    super(`${file}: YAML을 읽지 못했다`, { cause });
+    this.file = file;
+  }
+}
+
 function isCodeMapFile(file) {
   return (
     file === "docs/agents/code-map.md" ||
@@ -296,9 +309,7 @@ export function definitionsOf(file, text) {
   if (language.yaml) {
     for (const document of parseAllDocuments(text)) {
       if (document.errors.length)
-        throw new Error(`${file}: YAML을 읽지 못했다`, {
-          cause: document.errors[0],
-        });
+        throw new CodeMapUnreadable(file, document.errors[0]);
       addValue("", document.toJS());
     }
     return found;

@@ -72,6 +72,18 @@ export function unfollowableText(detail: Unfollowable): string {
   }
 }
 
+/** A file the linter could not read; its cause is the lint message. */
+export class ModuleUnread extends Error {
+  override name = "ModuleUnread";
+  readonly code = "MODULE_UNREAD";
+  readonly file: string;
+  declare readonly cause: Linter.LintMessage;
+  constructor(file: string, message: Linter.LintMessage) {
+    super(`${file} was not read: ${message.message}`, { cause: message });
+    this.file = file;
+  }
+}
+
 /** A load this check cannot follow, so the settings that import the file cannot be fully protected. */
 export class UnfollowableLoad extends Error {
   override name = "UnfollowableLoad";
@@ -224,7 +236,7 @@ export function moduleLoads(
   );
   // The rule reports nothing, so any message (a parse error, no matching configuration) means the file was not read.
   const [unread] = messages;
-  if (unread) throw new Error(`${file} was not read: ${unread.message}`);
+  if (unread) throw new ModuleUnread(file, unread);
   return {
     specifiers: found,
     unfollowable: refusals

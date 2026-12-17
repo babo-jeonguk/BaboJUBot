@@ -25,6 +25,33 @@ const scriptRoot = path.resolve(
   ".."
 );
 
+/** @typedef {{ code: "GIT_FAILED", args: string[], status: number | null, signal: string | null, stderr: string } | { code: "GITDIR_UNNAMED", file: string }} GitFailure */
+
+/** @param {GitFailure} detail */
+function gitFailureText(detail) {
+  switch (detail.code) {
+    case "GIT_FAILED":
+      return `git ${detail.args.join(" ")} failed (exit ${detail.status ?? detail.signal}): ${detail.stderr}`;
+    case "GITDIR_UNNAMED":
+      return `${detail.file} does not name a gitdir`;
+    default: {
+      /** @type {never} */
+      const unknown = detail;
+      return unknown;
+    }
+  }
+}
+
+export class GhPostGitFailure extends Error {
+  name = "GhPostGitFailure";
+  /** @param {GitFailure} detail */
+  constructor(detail) {
+    super(gitFailureText(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
  * @param {string} root
  * @param {string[]} args
@@ -41,9 +68,13 @@ function gitOutput(root, args, { absent = [] } = {}) {
   if (result.error) throw result.error;
   if (result.status === 0) return result.stdout.trim();
   if (result.status !== null && absent.includes(result.status)) return "";
-  throw new Error(
-    `git ${args.join(" ")} failed (exit ${result.status ?? result.signal}): ${result.stderr.trim()}`
-  );
+  throw new GhPostGitFailure({
+    code: "GIT_FAILED",
+    args,
+    status: result.status,
+    signal: result.signal,
+    stderr: result.stderr.trim(),
+  });
 }
 
 function parseGitHubRepository(remote) {
@@ -64,7 +95,8 @@ function mainCheckout(root) {
   if (stat.isDirectory()) return root;
   const pointer = fs.readFileSync(dotGit, "utf8");
   const gitDir = /^gitdir:\s*(.+?)\s*$/m.exec(pointer)?.[1];
-  if (!gitDir) throw new Error(`${dotGit} does not name a gitdir`);
+  if (!gitDir)
+    throw new GhPostGitFailure({ code: "GITDIR_UNNAMED", file: dotGit });
   const worktreeDir = path.resolve(root, gitDir);
   // 없으면 commondir가 없는 worktree다. 그 밖의 읽기 오류는 드러낸다.
   const common = orIfMissing(
@@ -270,6 +302,11 @@ function linkedRepositoryPath(target, context) {
   return relative.startsWith("/") ? null : { path: relative };
 }
 
+/** @typedef {{ code: "LOCAL_ONLY_PATH", line: number, reference: string } | { code: "LINK_UNDECIDABLE", line: number, undecidable: Undecidable }} ReferenceFinding */
+
+/**
+ * @returns {ReferenceFinding[]}
+ */
 export function findLocalOnlyReferences(text, context) {
   let stripped = text;
   for (const prefix of context.roots)
@@ -284,25 +321,28 @@ export function findLocalOnlyReferences(text, context) {
       add(index + 1, match[0].trim().replace(/^[`'"(]/, ""));
   });
   const targets = linkTargets(parseMarkdown(stripped));
-  /** @type {{ line: number, undecidable: Undecidable }[]} */
+  /** @type {{ code: "LINK_UNDECIDABLE", line: number, undecidable: Undecidable }[]} */
   const undecidable = targets.undecidable.map(({ line, ...found }) => ({
+    code: "LINK_UNDECIDABLE",
     line,
     undecidable: found,
   }));
   for (const { url, line } of targets.links) {
     const linked = linkedRepositoryPath(url, context);
     if (linked && "undecidable" in linked)
-      undecidable.push({ line, undecidable: linked.undecidable });
+      undecidable.push({
+        code: "LINK_UNDECIDABLE",
+        line,
+        undecidable: linked.undecidable,
+      });
     else if (linked && context.isIgnored(linked.path)) add(line, url);
   }
-  return [
-    ...[...byLine.keys()]
-      .sort((a, b) => a - b)
-      .flatMap((line) =>
-        [...byLine.get(line)].map((reference) => ({ line, reference }))
-      ),
-    ...undecidable,
-  ];
+  /** @type {ReferenceFinding[]} */
+  const localOnly = [];
+  for (const line of [...byLine.keys()].sort((a, b) => a - b))
+    for (const reference of byLine.get(line))
+      localOnly.push({ code: "LOCAL_ONLY_PATH", line, reference });
+  return [...localOnly, ...undecidable];
 }
 
 const textOptions = {
@@ -343,50 +383,92 @@ function usageText(detail) {
  * 사용법 오류로 멈출 때 stderr로 내보내는 글 전체.
  * @param {PostUsage} detail
  */
-export const renderUsage = (detail) =>
+const renderUsage = (detail) =>
   `${usageText(detail)}\nUsage: node scripts/gh-post.mjs <issue|pr> <subcommand> [gh arguments]\n`;
 
-/** @typedef {{ code: "GH_NOT_RUN", message: string }} RunFailure */
+/** @typedef {{ source: string } & ReferenceFinding} Finding */
 
-/** @param {RunFailure} failure */
-function runFailureText(failure) {
-  const { code } = failure;
-  switch (code) {
-    case "GH_NOT_RUN":
-      return `Cannot run gh: ${failure.message}`;
+/** @param {Finding} finding */
+const findingText = (finding) => {
+  switch (finding.code) {
+    case "LOCAL_ONLY_PATH":
+      return `Local-only path in published text ${finding.source}:${finding.line}: ${finding.reference}`;
+    case "LINK_UNDECIDABLE":
+      return `Cannot tell where a link points in published text ${finding.source}:${finding.line}: ${undecidableText(finding.undecidable)}`;
     default: {
       /** @type {never} */
-      const unknown = code;
+      const unknown = finding;
       return unknown;
     }
   }
-}
-
-/**
- * gh를 띄우지 못했을 때 stderr로 내보내는 글 전체.
- * @param {RunFailure} failure
- */
-export const renderRunFailure = (failure) => `${runFailureText(failure)}\n`;
-
-/** @typedef {{ source: string, line: number } & ({ reference: string } | { undecidable: Undecidable })} Finding */
-
-/** @param {Finding} finding */
-export const findingText = (finding) =>
-  "undecidable" in finding
-    ? `Cannot tell where a link points in published text ${finding.source}:${finding.line}: ${undecidableText(finding.undecidable)}`
-    : `Local-only path in published text ${finding.source}:${finding.line}: ${finding.reference}`;
+};
 
 /**
  * 게시를 거부할 때 stderr로 내보내는 글 전체: 찾은 것마다 한 줄과 맺음 줄.
  * @param {readonly Finding[]} findings
  */
-export const renderRefusal = (findings) =>
+const renderRefusal = (findings) =>
   [
     ...findings.map(findingText),
     "Nothing was posted. Readers cannot open Git-ignored paths: summarize the content in the text or link a committed file instead. Write a link that cannot be judged as a Markdown link with a plain repository path.",
   ]
     .map((line) => `${line}\n`)
     .join("");
+
+/** @typedef {{ code: "GH_NOT_RUN", cause: unknown } | { code: "GH_EXITED", status: number | null, signal: string | null }} GhOutcome */
+
+/** @typedef {{ code: "USAGE", usage: PostUsage } | { code: "LOCAL_ONLY", findings: Finding[] } | GhOutcome } PostOutcome */
+
+/**
+ * @param {Pick<import("node:child_process").SpawnSyncReturns<Buffer>, "error" | "status" | "signal">} result
+ * @returns {GhOutcome}
+ */
+export function ghOutcome(result) {
+  if (result.error) return { code: "GH_NOT_RUN", cause: result.error };
+  return { code: "GH_EXITED", status: result.status, signal: result.signal };
+}
+
+/**
+ * @param {PostOutcome} outcome
+ */
+export function exitCodeOf(outcome) {
+  switch (outcome.code) {
+    case "USAGE":
+      return 2;
+    case "LOCAL_ONLY":
+      return 1;
+    case "GH_NOT_RUN":
+      return 2;
+    case "GH_EXITED":
+      return outcome.status ?? 1;
+    default: {
+      /** @type {never} */
+      const unknown = outcome;
+      return unknown;
+    }
+  }
+}
+
+/**
+ * @param {PostOutcome} outcome
+ */
+export function renderOutcome(outcome) {
+  switch (outcome.code) {
+    case "USAGE":
+      return renderUsage(outcome.usage);
+    case "LOCAL_ONLY":
+      return renderRefusal(outcome.findings);
+    case "GH_NOT_RUN":
+      return `Cannot run gh: ${outcome.cause instanceof Error ? outcome.cause.message : String(outcome.cause)}\n`;
+    case "GH_EXITED":
+      return "";
+    default: {
+      /** @type {never} */
+      const unknown = outcome;
+      return unknown;
+    }
+  }
+}
 
 /**
  * @param {string[]} args
@@ -429,22 +511,19 @@ function collectTexts(args, { cwd, readStdin }) {
   return { texts, input };
 }
 
-export function postToGitHub(args, { context, cwd, readStdin, runGh, report }) {
+/**
+ * @returns {PostOutcome}
+ */
+export function postToGitHub(args, { context, cwd, readStdin, runGh }) {
   const collected = collectTexts(args, { cwd, readStdin });
-  if ("usage" in collected) {
-    report(renderUsage(collected.usage));
-    return 2;
-  }
+  if ("usage" in collected) return { code: "USAGE", usage: collected.usage };
   const findings = collected.texts.flatMap(({ source, text }) =>
     findLocalOnlyReferences(text, context).map((finding) => ({
       source,
       ...finding,
     }))
   );
-  if (findings.length) {
-    report(renderRefusal(findings));
-    return 1;
-  }
+  if (findings.length) return { code: "LOCAL_ONLY", findings };
   return runGh(args, collected.input);
 }
 
@@ -452,11 +531,11 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  process.exitCode = postToGitHub(process.argv.slice(2), {
+  const outcome = postToGitHub(process.argv.slice(2), {
     context: loadContext(),
     cwd: process.cwd(),
     readStdin: () => fs.readFileSync(0, "utf8"),
-    runGh(args, input) {
+    runGh: (args, input) => {
       // 대화형 입력(편집기·질문)을 받는 gh도 끝나도록 넉넉한 상한을 둔다.
       const result = spawnSync("gh", args, {
         timeout: 30 * 60_000,
@@ -464,17 +543,9 @@ if (
         input,
         stdio: [input === undefined ? "inherit" : "pipe", "inherit", "inherit"],
       });
-      if (result.error) {
-        process.stderr.write(
-          renderRunFailure({
-            code: "GH_NOT_RUN",
-            message: result.error.message,
-          })
-        );
-        return 2;
-      }
-      return result.status ?? 1;
+      return ghOutcome(result);
     },
-    report: (text) => process.stderr.write(text),
   });
+  process.stderr.write(renderOutcome(outcome));
+  process.exitCode = exitCodeOf(outcome);
 }

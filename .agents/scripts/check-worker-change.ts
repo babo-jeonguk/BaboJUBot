@@ -20,7 +20,7 @@ export const gitCommandMs = 60_000;
 export type TestEnding =
   | { code: "EXIT"; status: number }
   | { code: "SIGNAL"; signal: string }
-  | { code: "NOT_RUN"; message: string };
+  | { code: "NOT_RUN"; cause: unknown };
 
 export type ChangeProblem =
   | { code: "NO_FILES_CHANGED" }
@@ -46,7 +46,9 @@ function endingText(ending: TestEnding): string {
     case "SIGNAL":
       return ending.signal;
     case "NOT_RUN":
-      return ending.message;
+      return ending.cause instanceof Error
+        ? ending.cause.message
+        : String(ending.cause);
     default:
       return ending satisfies never;
   }
@@ -175,11 +177,13 @@ function runTest(root: string, command: string) {
     .slice(-OUTPUT_LINES)
     .join("\n");
   // A command that a signal ended has no exit code; name the signal instead.
-  const ending: TestEnding = result.error
-    ? { code: "NOT_RUN", message: result.error.message }
-    : result.status === null
-      ? { code: "SIGNAL", signal: result.signal ?? "" }
-      : { code: "EXIT", status: result.status };
+  let ending: TestEnding;
+  if (result.error) ending = { code: "NOT_RUN", cause: result.error };
+  else if (result.status !== null)
+    ending = { code: "EXIT", status: result.status };
+  else if (result.signal !== null)
+    ending = { code: "SIGNAL", signal: result.signal };
+  else throw new Error("spawnSync ended with no error, exit status or signal");
   fail([{ code: "TEST_FAILED", command, ending, output }]);
 }
 

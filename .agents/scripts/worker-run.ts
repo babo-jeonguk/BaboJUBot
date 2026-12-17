@@ -51,7 +51,12 @@ type StartFailure = Extract<TreeStart, { kind: "failed" }>["failure"];
 
 export type SpawnFailure =
   | { code: "LAUNCH_REFUSED"; cause: unknown }
-  | { code: "NOT_STARTED"; failure: StartFailure; reason: string };
+  | {
+      code: "NOT_STARTED";
+      failure: StartFailure;
+      reason: string;
+      cause?: unknown;
+    };
 
 export type Outcome =
   | { code: "FINISHED" }
@@ -163,6 +168,7 @@ export function createWorkerRun({
               code: "NOT_STARTED",
               failure: started.failure,
               reason: started.reason,
+              ...(started.error === undefined ? {} : { cause: started.error }),
             },
           });
       });

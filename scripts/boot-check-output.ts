@@ -1,14 +1,18 @@
+import type { TreeStart } from "@babojubot/process";
+
+type StartFailure = Extract<TreeStart, { kind: "failed" }>["failure"];
+
 /** boot-check가 멈춘 이유. 시한이 지났거나 신호를 받았다. */
 export type StopReason =
   { code: "DEADLINE"; ms: number } | { code: "SIGNAL"; signal: string };
 
-/** 실패의 결과 줄. 사람용 글은 `render`만 만들고, 실행마다 바뀌는 진단(pid·출력 꼬리)은 `BootCheckFailure.detail`로 stderr에 간다. */
+/** 실패의 결과 줄. 사람용 글은 `render`만 만들고, 실행마다 바뀌는 진단(pid·출력 꼬리)은 detail, 받은 외부 오류는 cause로 stderr에 간다. */
 export type BootCheckFailureResult =
   | { code: "BAD_PORT"; name: string; value: string }
   | { code: "BAD_TIMEOUT"; name: string; value: string }
   | { code: "STEP_STOPPED"; step: string; stop: StopReason }
   | { code: "STOPPED"; stop: StopReason }
-  | { code: "SERVER_NOT_STARTED"; step: string }
+  | { code: "SERVER_NOT_STARTED"; step: string; start: StartFailure }
   | { code: "SERVER_EXITED_BEFORE_READY"; step: string }
   | { code: "SERVER_EXITED_BEFORE_OVERVIEW"; step: string }
   | { code: "OVERVIEW_NOT_JSON"; step: string }
@@ -31,18 +35,50 @@ export type BootCheckResult =
   | { code: "CLOSED_NORMALLY" }
   | BootCheckFailureResult;
 
+export type BootCheckDiagnosis = { cause?: unknown; detail?: string };
+
 export class BootCheckFailure extends Error {
   readonly code: BootCheckFailureResult["code"];
   readonly result: BootCheckFailureResult;
   readonly detail: string | undefined;
 
-  constructor(result: BootCheckFailureResult, detail?: string) {
-    super(line(result));
+  constructor(
+    result: BootCheckFailureResult,
+    diagnosis: BootCheckDiagnosis = {}
+  ) {
+    super(
+      line(result),
+      "cause" in diagnosis ? { cause: diagnosis.cause } : undefined
+    );
     this.name = "BootCheckFailure";
     this.code = result.code;
     this.result = result;
-    this.detail = detail;
+    this.detail = diagnosis.detail;
   }
+}
+
+export function noteOf(failure: BootCheckFailure): string | undefined {
+  const lines: string[] = [];
+  if (Object.hasOwn(failure, "cause")) {
+    const cause = failure.cause;
+    lines.push(cause instanceof Error ? cause.message : String(cause));
+  }
+  if (failure.detail !== undefined) lines.push(failure.detail);
+  return lines.length > 0 ? lines.join("\n") : undefined;
+}
+
+// launch 결과에 error가 있으면 reason은 그 message라 글은 한 번만 찍는다.
+export function serverNotStarted(
+  step: string,
+  started: Extract<TreeStart, { kind: "failed" }>,
+  tail: string
+): BootCheckFailure {
+  return new BootCheckFailure(
+    { code: "SERVER_NOT_STARTED", step, start: started.failure },
+    started.error !== undefined
+      ? { cause: started.error, detail: tail }
+      : { detail: `${started.reason}\n${tail}` }
+  );
 }
 
 /** 결과 줄들의 stdout 글. 줄마다 끝에 줄바꿈이 붙는다. */

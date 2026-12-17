@@ -23,7 +23,11 @@ import {
   stopWaitMs,
 } from "./boot-check-limits.mjs";
 import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
-import { BootCheckFailure, render } from "./boot-check-output.ts";
+import {
+  BootCheckFailure,
+  render,
+  serverNotStarted,
+} from "./boot-check-output.ts";
 import { overviewFields } from "./boot-check-overview.ts";
 import { afterOutput } from "./exit-after-output.ts";
 
@@ -104,10 +108,10 @@ async function serveAndKill(label) {
   let readyUrl;
   let exitInfo;
   let hasExited = false;
-  let spawnError;
+  let startFailure;
   // 시작 실패면 끝(exited)도 함께 온다. 기다림은 두 표시를 본다.
   void server.started.then((started) => {
-    if (started.kind === "failed") spawnError = new Error(started.reason);
+    if (started.kind === "failed") startFailure = started;
   });
   void server.exited.then((exit) => {
     hasExited = true;
@@ -138,15 +142,18 @@ async function serveAndKill(label) {
     [
       async () => {
         while (!readyUrl) {
-          if (spawnError)
-            throw new BootCheckFailure(
-              { code: "SERVER_NOT_STARTED", step: label },
-              `${spawnError.message}${outputTail(stdoutTail, stderrTail)}`
+          if (startFailure)
+            throw serverNotStarted(
+              label,
+              startFailure,
+              outputTail(stdoutTail, stderrTail)
             );
           if (hasExited)
             throw new BootCheckFailure(
               { code: "SERVER_EXITED_BEFORE_READY", step: label },
-              `${exitText(exitInfo)}${outputTail(stdoutTail, stderrTail)}`
+              {
+                detail: `${exitText(exitInfo)}\n${outputTail(stdoutTail, stderrTail)}`,
+              }
             );
           await delay(50);
         }
@@ -156,17 +163,20 @@ async function serveAndKill(label) {
           if (stop.reason)
             throw new BootCheckFailure(
               { code: "STEP_STOPPED", step: label, stop: stop.reason },
-              `${label}: last /api/overview attempt: ${lastAttempt}`
+              { detail: `${label}: last /api/overview attempt: ${lastAttempt}` }
             );
-          if (spawnError)
-            throw new BootCheckFailure(
-              { code: "SERVER_NOT_STARTED", step: label },
-              `${spawnError.message}${outputTail(stdoutTail, stderrTail)}`
+          if (startFailure)
+            throw serverNotStarted(
+              label,
+              startFailure,
+              outputTail(stdoutTail, stderrTail)
             );
           if (hasExited)
             throw new BootCheckFailure(
               { code: "SERVER_EXITED_BEFORE_OVERVIEW", step: label },
-              `${exitText(exitInfo)}${outputTail(stdoutTail, stderrTail)}`
+              {
+                detail: `${exitText(exitInfo)}\n${outputTail(stdoutTail, stderrTail)}`,
+              }
             );
           // 아직 듣지 않았거나 응답이 늦으면 답이 없는 것이다. 그 원인을 남기고 시한 안에서 다시 본다.
           const text = await continueAfterFailure(
@@ -216,7 +226,7 @@ async function crashServer(server, label) {
             reject(
               new BootCheckFailure(
                 { code: "SERVER_NOT_KILLED", step: label, ms: stopWaitMs },
-                `${label}: killed server pid ${server.pid}`
+                { detail: `${label}: killed server pid ${server.pid}` }
               )
             ),
           stopWaitMs
@@ -237,7 +247,7 @@ function expectCleanStart(label) {
   )
     throw new BootCheckFailure(
       { code: "NOT_CLEAN_START", step: label },
-      `${label}: Postgres log tail\n${text.slice(-2000)}`
+      { detail: `${label}: Postgres log tail\n${text.slice(-2000)}` }
     );
   report({ code: "CLEAN_START", step: label });
 }
@@ -298,7 +308,7 @@ async function stopLeftPostgres() {
   if (processAlive(running.pid))
     throw new BootCheckFailure(
       { code: "POSTGRES_NOT_STOPPED", ms: cleanupTimeoutMs },
-      `leftover embedded Postgres pid ${running.pid}`
+      { detail: `leftover embedded Postgres pid ${running.pid}` }
     );
 }
 
@@ -332,26 +342,23 @@ function exitText(exit) {
 
 function outputTail(...texts) {
   const output = texts.filter(Boolean).join("\n").trim();
-  return output ? `\n${output.slice(-4000)}` : "\n(no output)";
+  return output ? output.slice(-4000) : "(no output)";
 }
 
 const servers = [];
 const stop = createStop({
   graceMs: stopGraceMs,
-  onGraceExpired: () => void killServerAndExit(),
+  onGraceExpired: (reason) => void killServerAndExit(reason),
   clock: { setTimeout: (callback, ms) => setTimeout(callback, ms).unref() },
 });
-async function killServerAndExit() {
+async function killServerAndExit(reason) {
+  report({ code: "STOPPED", stop: reason });
   report({ code: "GRACE_EXPIRED", ms: stopGraceMs });
   const results = await Promise.allSettled(servers.map((tree) => tree.stop()));
   for (const result of results)
     if (result.status === "rejected") {
       report({ code: "TREE_MAY_REMAIN" });
-      note(
-        result.reason instanceof Error
-          ? result.reason.message
-          : String(result.reason)
-      );
+      note(inspect(result.reason));
     }
   report({ code: "FOLDER_LEFT", folder: home });
   // 비상 종료: 출력이 다 닿기를 기다리지 않는다(afterOutput을 쓰지 않는다). 멈춤 시한이 지나 자기 시한 + 유예 안에 끝나는 것을
@@ -380,7 +387,10 @@ const { code } = await runBootCheckFlow({
   open: async () => {
     const running = readPostmaster();
     if (!running?.port)
-      throw new BootCheckFailure({ code: "NO_POSTGRES_PORT" }, pidFile);
+      throw new BootCheckFailure(
+        { code: "NO_POSTGRES_PORT" },
+        { detail: pidFile }
+      );
     const { openDatabase } = await import("@babojubot/db");
     return openDatabase({
       embedded: { dataDir, port: running.port, persistent: true },

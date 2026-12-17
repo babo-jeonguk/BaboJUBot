@@ -198,7 +198,10 @@ export class ReportCheckRefused extends Error {
   name = "ReportCheckRefused";
   /** @param {CheckRefusal} detail */
   constructor(detail) {
-    super(refusalText(detail));
+    super(
+      refusalText(detail),
+      detail.code === "REPORT_UNREADABLE" ? { cause: detail.cause } : undefined
+    );
     this.code = detail.code;
     this.detail = detail;
   }

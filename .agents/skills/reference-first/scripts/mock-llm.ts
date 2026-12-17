@@ -122,6 +122,47 @@ class BrokenRule extends Error {
   }
 }
 
+type BrokenRulesDetail =
+  | { code: "RULES_UNREADABLE"; file: string; cause: unknown }
+  | { code: "RULES_NOT_JSON"; file: string; cause: SyntaxError }
+  | { code: "RULES_NOT_ARRAY"; file: string };
+
+function brokenRulesText(detail: BrokenRulesDetail): string {
+  switch (detail.code) {
+    case "RULES_UNREADABLE":
+      return detail.cause instanceof Error
+        ? detail.cause.message
+        : String(detail.cause);
+    case "RULES_NOT_JSON":
+      return detail.cause.message;
+    case "RULES_NOT_ARRAY":
+      return `the rules file is not an array: ${detail.file}`;
+    default:
+      return detail satisfies never;
+  }
+}
+
+/** A rules file the server cannot use; the 500 body carries the detail without the cause. */
+class BrokenRules extends Error {
+  override name = "BrokenRules";
+  readonly code: BrokenRulesDetail["code"];
+  readonly detail: BrokenRulesDetail;
+  constructor(detail: BrokenRulesDetail) {
+    super(
+      brokenRulesText(detail),
+      "cause" in detail ? { cause: detail.cause } : undefined
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+/** The detail a 500 body names: its code and file, not the caught error. */
+const whyOf = (detail: BrokenRulesDetail) => ({
+  code: detail.code,
+  file: detail.file,
+});
+
 function readRule(rule: unknown, index: number): Rule {
   const broken = (detail: BrokenRuleDetail) => new BrokenRule(index, detail);
   if (!isObject(rule)) throw broken({ code: "NOT_OBJECT" });
@@ -189,9 +230,21 @@ function readRule(rule: unknown, index: number): Rule {
 
 function rules(): Rule[] {
   if (!rulesPath) return [];
-  const parsed: unknown = JSON.parse(readFileSync(rulesPath, "utf8"));
+  let text: string;
+  try {
+    text = readFileSync(rulesPath, "utf8");
+  } catch (cause) {
+    throw new BrokenRules({ code: "RULES_UNREADABLE", file: rulesPath, cause });
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (cause) {
+    if (!(cause instanceof SyntaxError)) throw cause;
+    throw new BrokenRules({ code: "RULES_NOT_JSON", file: rulesPath, cause });
+  }
   if (!Array.isArray(parsed))
-    throw new Error(`the rules file is not an array: ${rulesPath}`);
+    throw new BrokenRules({ code: "RULES_NOT_ARRAY", file: rulesPath });
   return parsed.map(readRule);
 }
 const CORS = {
@@ -383,6 +436,10 @@ const server = createServer((req, res) => {
             code: "broken_rule",
             rule: error.index,
             why: error.detail,
+          }),
+          ...(error instanceof BrokenRules && {
+            code: "broken_rules",
+            why: whyOf(error.detail),
           }),
         },
       });

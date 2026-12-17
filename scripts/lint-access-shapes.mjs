@@ -50,7 +50,7 @@ function installedManifest(load, specifier, name) {
 }
 
 const facts = new Map();
-/** @typedef {{ builtin?: boolean, required?: "namespace" | "value", requireError?: string, requireErrorCode?: string | null, esmEntry?: boolean }} ModuleFacts */
+/** @typedef {{ builtin?: boolean, required?: "namespace" | "value", requireError?: unknown, esmEntry?: boolean }} ModuleFacts */
 function moduleFacts(specifier) {
   if (facts.has(specifier)) return facts.get(specifier);
   /** @type {ModuleFacts} */
@@ -73,13 +73,7 @@ function moduleFacts(specifier) {
           ? "namespace"
           : "value";
     } catch (error) {
-      found.requireError = String(
-        error instanceof Error ? error.message : error
-      ).split("\n")[0];
-      // 패키지가 일부러 막은 require와 풀리지 않은 require(MODULE_NOT_FOUND 등)를 가른다.
-      const code =
-        error instanceof Error && "code" in error ? error.code : null;
-      found.requireErrorCode = typeof code === "string" ? code : null;
+      found.requireError = error;
     }
     const manifest = installedManifest(load, specifier, name);
     found.esmEntry =
@@ -102,7 +96,7 @@ const names = {
 const member = (root, path) => [root, ...path].join(".");
 
 // 빼놓은 까닭: 전역엔 가져오는 모양 없음, ESM 입구 없는 CJS 이름 내보내기는 Node 정적 분석 몫, require가 던짐, 두 입구가 따로임.
-/** @typedef {{ code: "GLOBAL_HAS_NO_IMPORT" } | { code: "CJS_NAMED_IMPORT_UNKNOWN" } | { code: "REQUIRE_THROWS", message: string, errorCode: string | null } | { code: "DUAL_ENTRY" }} SkipWhy */
+/** @typedef {{ code: "GLOBAL_HAS_NO_IMPORT" } | { code: "CJS_NAMED_IMPORT_UNKNOWN" } | { code: "REQUIRE_THROWS", cause: unknown } | { code: "DUAL_ENTRY" }} SkipWhy */
 
 function plan(value, local) {
   const { path: valuePath } = value;
@@ -197,12 +191,8 @@ function plan(value, local) {
     );
   }
   // CJS·내장 모듈의 기본 값은 require 결과 자체이고, ESM 모듈을 require한 결과는 이름공간이다.
-  if (known.requireError)
-    skip("require", {
-      code: "REQUIRE_THROWS",
-      message: known.requireError,
-      errorCode: known.requireErrorCode ?? null,
-    });
+  if ("requireError" in known)
+    skip("require", { code: "REQUIRE_THROWS", cause: known.requireError });
   else if (known.required === "value" && known.esmEntry)
     skip("require", { code: "DUAL_ENTRY" });
   else if (isDefault && known.required !== "namespace")

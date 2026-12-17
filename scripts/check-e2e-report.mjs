@@ -87,7 +87,7 @@ function specKeys(suites, out = new Set()) {
   return out;
 }
 
-/** @typedef {{ code: "RUN_ERROR", message: string }} E2eRunError */
+/** @typedef {{ code: "RUN_ERROR", error: unknown }} E2eRunError */
 
 /** @typedef {{ code: "SHARD_SPLIT_MISMATCH", shards: unknown[] }} E2eSplitMismatch */
 
@@ -118,8 +118,17 @@ function specKeys(suites, out = new Set()) {
 /** @param {E2eProblem} problem */
 function problemText(problem) {
   switch (problem.code) {
-    case "RUN_ERROR":
-      return `run error: ${problem.message}`;
+    case "RUN_ERROR": {
+      const { error } = problem;
+      const message =
+        typeof error === "object" &&
+        error !== null &&
+        "message" in error &&
+        typeof error.message === "string"
+          ? error.message
+          : JSON.stringify(error);
+      return `run error: ${message}`;
+    }
     case "SHARD_SPLIT_MISMATCH":
       return `run error: shard reports are not shards 1-${problem.shards.length} of one split: ${JSON.stringify(problem.shards)}`;
     case "SHARD_PASSED_NO_TEST":
@@ -189,7 +198,10 @@ export class E2eReportRefused extends Error {
   name = "E2eReportRefused";
   /** @param {E2eRefusal} detail */
   constructor(detail) {
-    super(refusalText(detail));
+    super(
+      refusalText(detail),
+      detail.code === "REPORT_UNREADABLE" ? { cause: detail.cause } : undefined
+    );
     this.code = detail.code;
     this.detail = detail;
   }
@@ -244,10 +256,7 @@ export function judge(report, { os, specs }) {
   /** @type {E2eProblem[]} */
   const problems = [];
   for (const error of report.errors ?? [])
-    problems.push({
-      code: "RUN_ERROR",
-      message: error.message ?? JSON.stringify(error),
-    });
+    problems.push({ code: "RUN_ERROR", error });
   problems.push(...(report.problems ?? []));
   if (tests.length === 0) problems.push({ code: "NO_TEST_RAN" });
   for (const t of tests) {
