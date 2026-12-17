@@ -87,7 +87,10 @@ ownedTest(
   }
 );
 
-const noLeftovers = { folders: [], processes: [] };
+const noLeftovers = Object.freeze({
+  folders: Object.freeze([]),
+  processes: Object.freeze([]),
+});
 
 /** @typedef {{ folders: string[], processes: string[] }} Leftovers */
 
@@ -146,14 +149,14 @@ async function runBootCheck(owner, env) {
     { cancel: { endMs: stageTierMs.step } }
   );
   await owner.end(tree);
-  await owner.wait(stdoutClosed, "BOOT_CHECK_OUTPUT_CLOSED");
-  await owner.wait(stderrClosed, "BOOT_CHECK_OUTPUT_CLOSED");
+  await owner.wait(stdoutClosed, "BOOT_CHECK_STDOUT_CLOSED");
+  await owner.wait(stderrClosed, "BOOT_CHECK_STDERR_CLOSED");
   return { start, exit, ...outputs, left };
 }
 
 /**
- * boot-check가 단계 상한 안에 끝나지 않으면 그 까닭은 그때까지의 stderr에만 있다. 그 실패에만 stderr를 실어 다시 던진다
- * (정상 실행의 진단은 시험 로그에 싣지 않는다).
+ * boot-check가 단계 상한 안에 끝나지 않으면 그 까닭은 그때까지의 출력에만 있다. 그 실패에만 출력을 실어 다시 던진다.
+ * @type {(owner: TieredOwner, tree: import("@babojubot/process").LaunchedTree, outputs: { stdout: string, stderr: string }) => Promise<Exit>}
  */
 async function exitOf(owner, tree, outputs) {
   try {
@@ -166,7 +169,7 @@ async function exitOf(owner, tree, outputs) {
     if (!(error instanceof StageTimeout && error.stage === "BOOT_CHECK_EXIT"))
       throw error;
     throw new Error(
-      `the boot check did not end within its stage; its stderr so far:\n${outputs.stderr}`,
+      `the boot check did not end within its stage; its stdout so far:\n${outputs.stdout}\nits stderr so far:\n${outputs.stderr}`,
       { cause: error }
     );
   }
@@ -204,6 +207,7 @@ async function leftovers(scope, signal) {
   };
 }
 
+/** @type {(scope: string) => number[]} */
 function postmasterPids(scope) {
   const pids = [];
   for (const entry of readdirSync(scope, {
@@ -228,6 +232,7 @@ function postmasterPids(scope) {
   return pids;
 }
 
+/** @type {() => NodeJS.ProcessEnv} */
 function pollutedEnv() {
   /** @type {NodeJS.ProcessEnv} */
   const env = {
@@ -250,6 +255,7 @@ function pollutedEnv() {
 /**
  * 이미 누가 옛 기본 port(38417)를 쓰고 있으면 그대로 두고(그 프로그램이 무관한 listener 몫을 한다) `undefined`를 돌려준다.
  * 남이 쓰는 port는 정상 길이라 듣기 오류를 획득의 거절로 넘기지 않으려고 `listenAttempt`를 직접 얻는다.
+ * @type {(owner: TieredOwner) => Promise<{ requests: () => number } | undefined>}
  */
 async function occupyOldDefaultPort(owner) {
   let requests = 0;
