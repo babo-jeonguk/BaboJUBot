@@ -6,6 +6,7 @@ import {
   importSites,
   keyName,
   loadsPromise,
+  mockLoaders,
   moduleName,
   originName,
   originOf,
@@ -4879,7 +4880,7 @@ const launchThroughOwnChild = {
       unowned:
         "{{name}}: 시험이 비동기로 띄우는 자식은 owner.ownChild(() => {{name}}(…))처럼 ownChild에 넘긴 화살표가 곧바로 돌려주는 호출로만 띄웁니다. 그래야 소유자가 놓을 때 SIGKILL을 보내고 close까지 끝을 확인합니다. 다른 자리에서 부르거나 값으로 넘기면(promisify, 별칭, 내보내기) 취소가 신호만 보내고 끝을 확인하지 않습니다.",
       untracked:
-        "child_process 모듈을 lint가 이름을 따라갈 수 없는 모양(값으로 넘김, 나머지 구조 분해, 계산한 이름, await 없는 import()·vi.importActual, 내보내기)으로 씁니다. 이름으로 가져오거나 모듈 객체에서 정해진 이름으로 읽고, 비동기 띄우기는 owner.ownChild(() => spawn(…)) 안에서만 쓰세요.",
+        "child_process 모듈을 lint가 이름을 따라갈 수 없는 모양(값으로 넘김, 나머지 구조 분해, 계산한 이름, 곧바로 await하지 않은 약속 불러오기, vi.mock factory, 내보내기)으로 씁니다. 이름으로 가져오거나 모듈 객체에서 정해진 이름으로 읽고, 비동기 띄우기는 owner.ownChild(() => spawn(…)) 안에서만 쓰세요.",
     },
   },
   create(context) {
@@ -4939,11 +4940,13 @@ const launchThroughOwnChild = {
         context.report({ node, messageId: "untracked" });
     };
     const sites = importSites(context, (site) => {
-      const exported =
+      // vi.mock factory는 원래 모듈을 매개변수(importOriginal)로 받아 이름을 따라갈 수 없다.
+      const untrackable =
         site.kind === "export" ||
-        site.node.parent?.type === "ExportNamedDeclaration";
+        site.node.parent?.type === "ExportNamedDeclaration" ||
+        (mockLoaders.has(site.loader) && site.node.arguments.length > 1);
       if (
-        exported &&
+        untrackable &&
         !site.typeOnly &&
         moduleName(site.source) === "child_process"
       )

@@ -395,6 +395,10 @@ function vitestFunction(origin) {
 const vitestLoaders = new Set(["importActual", "importMock"]);
 /** factory가 받는 `importOriginal`(factory가 없으면 자동 대역)이 원래 모듈을 불러온다. */
 const vitestMocks = new Set(["mock", "doMock"]);
+/** `importSites`가 `vi.mock`·`vi.doMock` 자리에 붙이는 loader 이름. */
+export const mockLoaders = new Set(
+  [...vitestMocks].map((name) => `vi.${name}`)
+);
 
 export function loaderOf(scope, callee, depth = 0) {
   const origin = originOf(scope, callee, depth);
