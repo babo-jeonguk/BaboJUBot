@@ -256,6 +256,7 @@ ownedTest(
     assert.deepEqual(reports, []);
     assert.deepEqual(events, [
       "serve:first start",
+      "check leftover",
       "serve:start after a killed server",
       "check clean start:start after a killed server",
       "open:start",
@@ -289,6 +290,7 @@ ownedTest(
     assert.deepEqual(notes, [inspect(openFailure)]);
     assert.deepEqual(events, [
       "serve:first start",
+      "check leftover",
       "serve:start after a killed server",
       "check clean start:start after a killed server",
       "open:start",
