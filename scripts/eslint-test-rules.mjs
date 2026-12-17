@@ -5,6 +5,7 @@ import {
   combineVisitors,
   importSites,
   keyName,
+  loadsPromise,
   moduleName,
   originName,
   originOf,
@@ -4864,7 +4865,7 @@ const noMonkeyPatch = {
   },
 };
 
-/** 아는 모양만 통과: 비동기 띄우기는 ownChild 첫 인자 화살표가 곧바로 돌려주는 호출, 모듈 객체는 이름 해석이 이어지는 자리. */
+/** 아는 모양만 통과: 비동기 띄우기는 ownChild 첫 인자 화살표가 곧바로 돌려주는 호출, 모듈 객체는 이 파일 안에서 이름 해석이 이어지는 자리. */
 const launchThroughOwnChild = {
   meta: {
     /** @type {"problem"} */
@@ -4878,7 +4879,7 @@ const launchThroughOwnChild = {
       unowned:
         "{{name}}: 시험이 비동기로 띄우는 자식은 owner.ownChild(() => {{name}}(…))처럼 ownChild에 넘긴 화살표가 곧바로 돌려주는 호출로만 띄웁니다. 그래야 소유자가 놓을 때 SIGKILL을 보내고 close까지 끝을 확인합니다. 다른 자리에서 부르거나 값으로 넘기면(promisify, 별칭, 내보내기) 취소가 신호만 보내고 끝을 확인하지 않습니다.",
       untracked:
-        "child_process 모듈을 lint가 이름을 따라갈 수 없는 모양(값으로 넘김, 나머지 구조 분해, 계산한 이름, await 없는 import(), 다시 내보내기)으로 씁니다. 이름으로 가져오거나 모듈 객체에서 정해진 이름으로 읽고, 비동기 띄우기는 owner.ownChild(() => spawn(…)) 안에서만 쓰세요.",
+        "child_process 모듈을 lint가 이름을 따라갈 수 없는 모양(값으로 넘김, 나머지 구조 분해, 계산한 이름, await 없는 import()·vi.importActual, 내보내기)으로 씁니다. 이름으로 가져오거나 모듈 객체에서 정해진 이름으로 읽고, 비동기 띄우기는 owner.ownChild(() => spawn(…)) 안에서만 쓰세요.",
     },
   },
   create(context) {
@@ -4907,7 +4908,12 @@ const launchThroughOwnChild = {
       const parent = value.parent;
       if (parent?.type === "MemberExpression" && parent.object === value)
         return origin(parent) !== undefined;
-      if (parent?.type === "VariableDeclarator" && parent.init === value)
+      // 선언과 함께 내보낸 이름은 이 파일 밖에서 읽혀 따라갈 수 없다.
+      if (
+        parent?.type === "VariableDeclarator" &&
+        parent.init === value &&
+        parent.parent.parent?.type !== "ExportNamedDeclaration"
+      )
         return sourceCode
           .getDeclaredVariables(parent)
           .every((variable) => origin(variable.identifiers[0]) !== undefined);
@@ -4923,20 +4929,21 @@ const launchThroughOwnChild = {
         return;
       }
       if (found.path.length !== 0) return;
-      // import()는 약속을 돌려주므로 곧바로 await한 값만 모듈 객체다.
-      const value =
-        node.type !== "ImportExpression"
-          ? node
-          : node.parent?.type === "AwaitExpression" &&
-              node.parent.argument === node
-            ? node.parent
-            : undefined;
+      const value = !loadsPromise(sourceCode.getScope(node), node)
+        ? node
+        : node.parent?.type === "AwaitExpression" &&
+            node.parent.argument === node
+          ? node.parent
+          : undefined;
       if (!value || !tracked(value))
         context.report({ node, messageId: "untracked" });
     };
     const sites = importSites(context, (site) => {
+      const exported =
+        site.kind === "export" ||
+        site.node.parent?.type === "ExportNamedDeclaration";
       if (
-        site.kind === "export" &&
+        exported &&
         !site.typeOnly &&
         moduleName(site.source) === "child_process"
       )

@@ -409,6 +409,12 @@ export function loaderOf(scope, callee, depth = 0) {
   return undefined;
 }
 
+/** 약속을 돌려주는 불러오기(`import()`, `vi.importActual`·`vi.importMock`)인가. 그 값은 곧바로 await해야 모듈 객체다. */
+export const loadsPromise = (scope, node) =>
+  node.type === "ImportExpression" ||
+  (node.type === "CallExpression" &&
+    vitestLoaders.has(vitestFunction(originOf(scope, node.callee))));
+
 function loadOf(scope, call, depth = 0) {
   const [first] = call.arguments;
   if (!literalPath(first)) return undefined;
