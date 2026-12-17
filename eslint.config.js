@@ -399,13 +399,16 @@ export default defineConfig([
     },
   },
   {
-    // node:test를 쓰는 다른 시험(스크립트·에이전트 도구)도 공유 객체를 바꾸지 않는다.
+    // node:test를 쓰는 다른 시험(스크립트·에이전트 도구)도 티어 소유자를 써 옛 입구를 쓰지 않고, 공유 객체를 바꾸지 않는다.
     files: [
       `scripts/**/*.test.${codeFormats}`,
       `.agents/**/*.test.${codeFormats}`,
     ],
     plugins: { tests: testRules },
-    rules: { "tests/no-monkey-patch": "error" },
+    rules: {
+      "tests/no-monkey-patch": "error",
+      "tests/no-untiered-entry": "error",
+    },
   },
   {
     files: [`apps/web/e2e/**/*.${codeFormats}`],
