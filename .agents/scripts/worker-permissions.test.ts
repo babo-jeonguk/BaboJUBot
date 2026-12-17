@@ -564,6 +564,7 @@ test("renders each protected reason, unresolved setting import and unfollowable 
     assert.equal(unfollowableText(detail), text, detail.code);
     const failure = new UnfollowableLoad("file.ts", detail);
     assert.equal(failure.name, "UnfollowableLoad");
+    assert.equal(failure.code, detail.code);
     assert.equal(failure.file, "file.ts");
     assert.deepEqual(failure.detail, detail);
     assert.equal(

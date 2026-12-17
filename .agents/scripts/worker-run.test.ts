@@ -12,7 +12,6 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import {
-  briefUnsentPrefix,
   createWorkerRun,
   outcome,
   statusText,
@@ -713,7 +712,7 @@ test("renders each worker run outcome and brief send failure as its status text"
   for (const { send, text } of sends)
     assert.equal(
       statusText({ code: "BRIEF_UNSENT", send }),
-      `${briefUnsentPrefix}${text}`,
+      `could not send the brief: ${text}`,
       send.code
     );
   const sendTexts = sends.map(({ text }) => text);

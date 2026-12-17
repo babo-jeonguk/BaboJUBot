@@ -22,6 +22,7 @@ import {
   ownershipProblems,
   ownershipText,
   readConfig,
+  summaryLine,
 } from "./typecheck-js.mjs";
 import { codeFormatNames } from "./test-files.mjs";
 
@@ -370,5 +371,13 @@ test("renders each ownership problem code as its own stderr line", () => {
       namesakes: ["alone.mjs"],
     }),
     "alone.mjs: no JS checking tsconfig includes it"
+  );
+  assert.equal(
+    summaryLine({ errors: 0, misowned: 0 }),
+    "JS type check: 0 errors, 0 JS files not in exactly one JS checking tsconfig"
+  );
+  assert.equal(
+    summaryLine({ errors: 3, misowned: 2 }),
+    "JS type check: 3 errors, 2 JS files not in exactly one JS checking tsconfig"
   );
 });

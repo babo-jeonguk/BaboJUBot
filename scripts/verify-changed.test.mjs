@@ -13,8 +13,11 @@ import { codeFormats, isTestFile } from "./test-files.mjs";
 import {
   VerifyUsage,
   checkImports,
+  failureCodes,
+  failureText,
   plan,
   renderNewJavaScript,
+  renderOutcome,
   renderUsage,
   usageCodes,
 } from "./verify-changed.mjs";
@@ -77,6 +80,54 @@ test("renders each argument refusal and names its code", () => {
   }
   const texts = entries.map(({ text }) => text);
   assert.equal(new Set(texts).size, texts.length);
+});
+
+/** @typedef {import("./verify-changed.mjs").VerifyFailure} VerifyFailure */
+/** @type {{ [C in VerifyFailure["code"]]: { failure: Extract<VerifyFailure, { code: C }>, text: string } }} */
+const failureLines = {
+  NOT_A_REPOSITORY: {
+    failure: { code: "NOT_A_REPOSITORY", message: "not a git repository" },
+    text: "not inside a Git repository (not a git repository)",
+  },
+  BASE_UNCOMPARABLE: {
+    failure: {
+      code: "BASE_UNCOMPARABLE",
+      base: "origin/main",
+      message: "bad revision",
+    },
+    text: "cannot compare HEAD with origin/main (bad revision)",
+  },
+  COMMAND_NOT_FINISHED: {
+    failure: {
+      code: "COMMAND_NOT_FINISHED",
+      command: "pnpm check",
+      message: "spawnSync pnpm ENOENT",
+    },
+    text: "pnpm check: spawnSync pnpm ENOENT",
+  },
+  COMMAND_SIGNALED: {
+    failure: {
+      code: "COMMAND_SIGNALED",
+      command: "pnpm test",
+      signal: "SIGKILL",
+    },
+    text: "pnpm test: stopped by SIGKILL",
+  },
+};
+
+test("renders each verify failure and the outcome as its exact text", () => {
+  assert.deepEqual(Object.keys(failureLines).sort(), [...failureCodes].sort());
+  const entries = Object.values(failureLines);
+  for (const { failure, text } of entries)
+    assert.equal(failureText(failure), text, failure.code);
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+
+  assert.equal(renderOutcome([]), "모든 검사를 통과했습니다.\n");
+  assert.equal(
+    renderOutcome(["pnpm lint", "pnpm test"]),
+    "실패한 명령:\npnpm lint\npnpm test\n"
+  );
 });
 
 test("runs only the document check for document changes", () => {

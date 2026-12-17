@@ -119,6 +119,7 @@ test("renders each boot check result code as its own line", () => {
 
   const failure = new BootCheckFailure(lines.STEP_FAILED.result, "detail");
   assert.equal(failure.name, "BootCheckFailure");
+  assert.equal(failure.code, lines.STEP_FAILED.result.code);
   assert.equal(failure.message, lines.STEP_FAILED.text);
   assert.deepEqual(failure.result, lines.STEP_FAILED.result);
   assert.equal(failure.detail, "detail");

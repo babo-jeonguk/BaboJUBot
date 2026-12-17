@@ -123,7 +123,8 @@ test("the generator leaves out shapes a module's format cannot reach, with the r
   const { message, ...requireWhy } = vitest?.why ?? {};
   assert.deepEqual(
     { shape: vitest?.shape, why: requireWhy },
-    { shape: "require", why: { code: "REQUIRE_THROWS" } }
+    // Vitest가 일부러 막은 require라 Node의 오류 code가 없다(풀리지 않았다면 MODULE_NOT_FOUND).
+    { shape: "require", why: { code: "REQUIRE_THROWS", errorCode: null } }
   );
   assert.equal(typeof message, "string");
   assert.notEqual(message, "");
@@ -166,7 +167,7 @@ const whyLines = {
     text: "ESM 입구가 없는 CJS 모듈의 이름 내보내기가 import로 닿는지는 Node의 정적 분석에 달려 있다",
   },
   REQUIRE_THROWS: {
-    why: { code: "REQUIRE_THROWS", message: "no require" },
+    why: { code: "REQUIRE_THROWS", message: "no require", errorCode: null },
     text: "require하면 던진다: no require",
   },
   DUAL_ENTRY: {

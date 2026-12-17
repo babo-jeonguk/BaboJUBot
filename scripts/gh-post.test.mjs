@@ -11,7 +11,9 @@ import {
   loadContext,
   postToGitHub,
   renderRefusal,
+  renderRunFailure,
   renderUsage,
+  runFailureCodes,
   undecidableCodes,
   undecidableText,
   usageCodes,
@@ -583,6 +585,7 @@ ownedTest(
 );
 /** @typedef {import("./gh-post.mjs").Undecidable} Undecidable */
 /** @typedef {import("./gh-post.mjs").PostUsage} PostUsage */
+/** @typedef {import("./gh-post.mjs").RunFailure} RunFailure */
 
 // 글이 code에서 나오는지 보도록 code마다 같은 대상을 쓴다.
 const target = "docs/a.md";
@@ -660,6 +663,14 @@ const usageLines = {
   },
 };
 
+/** @type {{ [C in RunFailure["code"]]: { failure: Extract<RunFailure, { code: C }>, text: string } }} */
+const runFailureLines = {
+  GH_NOT_RUN: {
+    failure: { code: "GH_NOT_RUN", message: "spawnSync gh ENOENT" },
+    text: "Cannot run gh: spawnSync gh ENOENT",
+  },
+};
+
 test("renders each undecidable link, usage refusal and finding as its text", () => {
   assert.deepEqual(
     Object.keys(undecidableLines).sort(),
@@ -684,6 +695,13 @@ test("renders each undecidable link, usage refusal and finding as its text", () 
     renderUsage({ code: "BODY_UNREADABLE", file: "body.md", cause: "gone" }),
     renderUsage(usageLines.BODY_UNREADABLE.detail)
   );
+
+  assert.deepEqual(
+    Object.keys(runFailureLines).sort(),
+    [...runFailureCodes].sort()
+  );
+  for (const { failure, text } of Object.values(runFailureLines))
+    assert.equal(renderRunFailure(failure), `${text}\n`, failure.code);
 
   const local = { source: "body.md", line: 3, reference: ".scratch" };
   const link = {

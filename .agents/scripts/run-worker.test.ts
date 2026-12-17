@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { failureCode } from "@babojubot/contracts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
@@ -14,7 +15,7 @@ import {
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { briefUnsentPrefix, statusText, type Outcome } from "./worker-run.ts";
+import { statusText, type Outcome } from "./worker-run.ts";
 import {
   WorkerUsage,
   renderSummary,
@@ -437,6 +438,54 @@ ownedTest(
 // 파이프 버퍼보다 훨씬 큰 지침(8MB)을 읽지 않고 곧바로 끝나는 worker에 보내면 쓰기는 상대가 닫혀 반드시 실패한다(EPIPE 등).
 const bigBrief = "지침 한 줄입니다.\n".repeat(400_000);
 
+// 도구가 만나는 쓰기 실패와 같은 실패를 직접 일으켜 플랫폼이 정한 errno를 얻는다. 쓰기가 성공하면 그 자리에서 실패한다.
+async function briefWriteErrno(owner: TieredOwner) {
+  const child = owner.ownChild(() =>
+    spawn(process.execPath, ["-e", ""], {
+      stdio: ["pipe", "ignore", "ignore"],
+    })
+  );
+  const { stdin } = child;
+  assert.ok(stdin, "the child's standard input is not piped");
+  const error = await owner.step(
+    "SCRIPT_CHILD_INPUT_REFUSED",
+    () =>
+      new Promise<Error | undefined>((resolve) => {
+        stdin.on("error", resolve);
+        stdin.end(bigBrief, (failed?: Error | null) =>
+          resolve(failed ?? undefined)
+        );
+      })
+  );
+  assert.ok(error, "writing to a child that read nothing did not fail");
+  return failureCode(error);
+}
+
+/** 단계를 남기지 않은 실행의 요약 전체(가짜 worker는 단계·토큰·파일을 남기지 않는다). */
+const stepFreeSummary = (
+  f: { dir: string },
+  status: Outcome,
+  attempts: number,
+  durationSeconds: number
+) =>
+  renderSummary({
+    status,
+    model: "fake/model",
+    session: "",
+    attempts,
+    durationSeconds,
+    steps: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0 },
+    unreadableSteps: 0,
+    written: [],
+    denied: [],
+    errors: [],
+    unreadable: [],
+    out: path.join(f.dir, "out.jsonl"),
+    errFile: path.join(f.dir, "out.err"),
+    report: "",
+  });
+
 ownedTest(
   "a runner whose brief cannot be sent ends with exit code 4 and the reason, not as an error event",
   "process",
@@ -444,13 +493,14 @@ ownedTest(
     const f = await fixture(owner, { skipInput: "1,2" });
     const brief = path.join(f.dir, "brief.md");
     writeFileSync(brief, bigBrief);
+    const errno = await briefWriteErrno(owner);
     const run = runner(owner, f, 10, ["--brief", brief]);
     assert.equal(await run.ended(), 4, run.output());
-    const status = run.stdout().split("\n")[0] ?? "";
-    // 외부 errno라 머리만 본다.
-    assert.ok(status.startsWith(`status: ${briefUnsentPrefix}`), run.output());
-    assertLine(run.stdout(), "attempts: 2");
-    assertLine(run.stdout(), "errors: -");
+    const status: Outcome = {
+      code: "BRIEF_UNSENT",
+      send: { code: "WRITE_FAILED", errno },
+    };
+    assert.equal(run.stdout(), stepFreeSummary(f, status, 2, 0));
   }
 );
 
@@ -489,14 +539,16 @@ ownedTest(
     const f = await fixture(owner, { ignoreInput: true, ready: true });
     const brief = path.join(f.dir, "brief.md");
     writeFileSync(brief, bigBrief);
+    const errno = await briefWriteErrno(owner);
     const run = runner(owner, f, 10, ["--brief", brief]);
     await f.lifelines.connected("ready");
     run.advance(10 * 60_000);
     assert.equal(await run.ended(), 4, run.output());
-    const status = run.stdout().split("\n")[0] ?? "";
-    // 외부 errno라 머리만 본다.
-    assert.ok(status.startsWith(`status: ${briefUnsentPrefix}`), run.output());
-    assertLine(run.stdout(), "attempts: 1");
+    const status: Outcome = {
+      code: "BRIEF_UNSENT",
+      send: { code: "WRITE_FAILED", errno },
+    };
+    assert.equal(run.stdout(), stepFreeSummary(f, status, 1, 600));
     assert.equal(readFileSync(f.launches, "utf8"), "launch\n");
   }
 );
@@ -510,8 +562,10 @@ ownedTest(
     await f.lifelines.connected("ready");
     run.advance(10 * 60_000);
     assert.equal(await run.ended(), 4, run.output());
-    assertLine(run.stdout(), statusLine({ code: "LIMIT", limitMs: 600_000 }));
-    assertLine(run.stdout(), "attempts: 1");
+    assert.equal(
+      run.stdout(),
+      stepFreeSummary(f, { code: "LIMIT", limitMs: 600_000 }, 1, 600)
+    );
     assert.equal(readFileSync(f.launches, "utf8"), "launch\n");
   }
 );

@@ -292,6 +292,7 @@ test("gives up after the stop grace when a step never finishes", () => {
   assert.equal(expired, 1);
   assert.throws(() => stop.throwIfStopped("close"), {
     name: "BootCheckFailure",
+    code: "STEP_STOPPED",
     result: stepStopped("close"),
   });
 });
@@ -364,7 +365,7 @@ const after = (events, marker) => events.slice(events.indexOf(marker) + 1);
 
 function assertFailures(failures, results) {
   assert.deepEqual(
-    failures.map((failure) => [failure.name, failure.result]),
-    results.map((result) => ["BootCheckFailure", result])
+    failures.map((failure) => [failure.name, failure.code, failure.result]),
+    results.map((result) => ["BootCheckFailure", result.code, result])
   );
 }
