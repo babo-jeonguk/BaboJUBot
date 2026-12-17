@@ -294,6 +294,67 @@ describe("folderRemoval", () => {
     );
     expect(order).toEqual(["reported", "removal ended"]);
   });
+
+  // 상한 뒤에 난 실패는 보고가 알리지 못했다: 진짜 끝을 기다린 쪽이 그 실패를 받는다.
+  it("ends with the failure the removal met after its limit", async () => {
+    const removing = Promise.withResolvers<void>();
+    const removal = folderRemoval("/the/stuck/folder", {
+      rm: () => removing.promise,
+      removeTimeoutMs: 50,
+    });
+    expect(
+      await owner.rejection(
+        owner.acquire(
+          () => removal.reported,
+          "ends by itself",
+          "the stuck folder's report"
+        ),
+        "TEST_CLEANUP_REMOVE_FOLDER"
+      )
+    ).toBeInstanceOf(StageTimeout);
+    const refused = Object.assign(new Error("permission denied"), {
+      code: "EACCES",
+    });
+    removing.reject(refused);
+    expect(
+      await owner.rejection(
+        owner.acquire(
+          () => removal.ended,
+          "ends by itself",
+          "the stuck folder's end"
+        ),
+        "TEST_CLEANUP_REMOVAL_ENDED"
+      )
+    ).toBe(refused);
+  });
+
+  // 상한 전에 난 실패는 보고가 이미 알렸다: 진짜 끝은 같은 실패를 다시 내지 않는다.
+  it("ends without repeating the failure its report carried", async () => {
+    const refused = Object.assign(new Error("permission denied"), {
+      code: "EACCES",
+    });
+    const removal = folderRemoval("/the/refused/folder", {
+      rm: () => Promise.reject(refused),
+    });
+    expect(
+      await owner.rejection(
+        owner.acquire(
+          () => removal.reported,
+          "ends by itself",
+          "the refused folder's report"
+        ),
+        "TEST_CLEANUP_REMOVE_FOLDER"
+      )
+    ).toBe(refused);
+    await owner.within(
+      owner.acquire(
+        () => removal.ended,
+        "ends by itself",
+        "the refused folder's end"
+      ),
+      "TEST_CLEANUP_REMOVAL_ENDED"
+    );
+  });
 });
 
 describe("removeFolderWithin", () => {

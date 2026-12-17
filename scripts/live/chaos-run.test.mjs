@@ -9,9 +9,14 @@ import { ownedTest } from "@babojubot/process/owned-test";
 import { cleanupScene, prepareScene } from "./chaos-run.mjs";
 import { removeEndedFolder } from "./chaos-server.mjs";
 
+// 준비가 실패하면 그 준비가 시작한 폴더 지우기의 진짜 끝까지 기다린다: 소유자는 그 끝을 본 뒤에야 바깥 폴더를 지운다.
 const preparing = (owner, ready, root) =>
   owner.acquire(
-    () => prepareScene(ready, root),
+    async () => {
+      const scene = prepareScene(ready, root);
+      await scene.ended;
+      return scene.reported;
+    },
     "ends by itself",
     "the scene preparation"
   );
@@ -354,5 +359,36 @@ ownedTest(
     removing.resolve();
     await ended;
     assert.deepEqual(order, ["reported", "removal ended"]);
+  }
+);
+
+ownedTest(
+  "removing an ended folder fails its end with the failure the removal met after its limit",
+  "quick",
+  async (owner) => {
+    /** @type {PromiseWithResolvers<void>} */
+    const removing = Promise.withResolvers();
+    const removal = removeEndedFolder("/the/stuck/folder", {
+      rm: () => removing.promise,
+      removeTimeoutMs: 50,
+    });
+    const reported = await removal.reported;
+    assert.equal(reported.end, "unconfirmed");
+    assert.ok(reported.failure instanceof StageTimeout);
+    const refused = Object.assign(new Error("permission denied"), {
+      code: "EACCES",
+    });
+    removing.reject(refused);
+    assert.equal(
+      await owner.rejection(
+        owner.acquire(
+          () => removal.ended,
+          "ends by itself",
+          "the stuck folder's end"
+        ),
+        "CHAOS_RUN_FOLDER_REMOVED"
+      ),
+      refused
+    );
   }
 );
