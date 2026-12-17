@@ -1,5 +1,6 @@
 // 타입 정보를 쓰는 검사는 코드를 바꿀 때마다 TypeScript 프로그램을 다시 만들어 한 번에 100ms 가까이 든다. 그래서 확인할 규칙만 켜고,
 // 그 규칙 중 하나라도 타입 정보를 쓸 때(`meta.docs.requiresTypeChecking`)만 타입 정보를 만든다.
+import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { ESLint } from "eslint";
 
@@ -22,6 +23,35 @@ async function configuredRules(repository) {
     for (const id of Object.keys(config.rules ?? {}))
       rules.set(id, plugins.get(id) ?? {});
   return rules;
+}
+
+export const diagnostic = (ruleId, messageId) => ({ ruleId, messageId });
+
+/** no-restricted-syntax는 항목마다 messageId가 같아 설정 묶음의 message로 진단을 가린다. */
+export const restricted = (entry) => ({
+  ruleId: "no-restricted-syntax",
+  message: entry.message,
+});
+
+export const times = (count, identifier) =>
+  Array.from({ length: count }, () => identifier);
+
+export function identifierOf(message) {
+  return message.ruleId === "no-restricted-syntax"
+    ? { ruleId: message.ruleId, message: message.message }
+    : { ruleId: message.ruleId, messageId: message.messageId };
+}
+
+/** ruleLinter의 결과를 [식별 값] 목록으로 비교하는 시험 도움을 만든다. */
+export function lintIdentifiers(lint) {
+  const idsOf = async (code, filePath, rules) =>
+    (await lint(code, filePath, rules)).map(identifierOf);
+  const reportedAs = async (code, filePath, rules, expected, label) => {
+    const messages = await lint(code, filePath, rules);
+    assert.deepEqual(messages.map(identifierOf), expected, label);
+    return messages;
+  };
+  return { idsOf, reportedAs };
 }
 
 /** `rules`를 빼면 설정 전체(타입 정보 포함)로 검사해 모든 메시지를 돌려준다. */

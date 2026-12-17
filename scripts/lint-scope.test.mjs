@@ -270,8 +270,9 @@ async function mirrorOf(owner, samples) {
 }
 
 /**
- * lint는 typescript-eslint의 project service로 가장 가까운 tsconfig.json의 프로그램에서 타입을 얻고,
- * 프로그램에 없는 파일은 "was not found by the project service"로 거부한다(기본 프로젝트 특별 목록은 없다).
+ * lint는 project service로 가장 가까운 tsconfig.json의 프로그램에서 타입을 얻는다. 프로그램에 없는 표본은
+ * 파일 없이 fatal "was not found by the project service"로 거부된다(기본 프로젝트 특별 목록은 없다).
+ * 그래서 fatal 표본은 filesOf(fileNames)에 없을 때만 소속 밖이고, 프로그램에 든 fatal은 다른 원인이라 던진다.
  */
 async function projectMembership(owner, samples) {
   const mirror = await mirrorOf(owner, samples);
@@ -291,11 +292,12 @@ async function projectMembership(owner, samples) {
   const results = await eslint.lintFiles(samples);
   return new Map(
     results.map(({ filePath, messages }) => {
-      const sample = path.relative(mirror, filePath);
+      const sample = path.relative(mirror, filePath).replaceAll("\\", "/");
       const fatal = messages.find((m) => m.fatal);
-      if (fatal && !/was not found by the project service/.test(fatal.message))
-        throw new Error(`${sample}: ${fatal.message}`);
-      return [sample, !fatal];
+      if (!fatal) return [sample, true];
+      if (!filesOf(mirror, nearestConfig(sample)).has(sample))
+        return [sample, false];
+      throw new Error(`${sample}: ${fatal.message}`, { cause: fatal });
     })
   );
 }
