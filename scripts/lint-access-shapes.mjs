@@ -11,9 +11,11 @@ const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 const manifests = [
   ".",
   ...["apps", "packages"].flatMap((group) =>
+    // 의존성을 선언한 첫 패키지를 고르므로 폴더를 읽는 차례에 기대지 않게 이름 차례로 둔다.
     readdirSync(path.join(repository, group), { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => `${group}/${entry.name}`)
+      .sort()
   ),
 ]
   .filter((dir) => existsSync(path.join(repository, dir, "package.json")))

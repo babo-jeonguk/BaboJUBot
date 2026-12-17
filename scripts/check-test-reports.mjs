@@ -334,8 +334,9 @@ function check() {
   for (const name of expected) suiteNamed(name);
   const reports = new Map();
   // 폴더가 없으면 어느 묶음도 보고서를 남기지 않은 것이다. 그때는 예상한 묶음마다 보고서가 없다고 알린다.
+  // 보고서 줄은 묶음 이름 차례로 낸다. 폴더를 읽는 차례는 Node가 정하지 않는다.
   const entries = orIfMissing(
-    () => readdirSync(folder),
+    () => readdirSync(folder).sort(),
     hasErrorCode("ENOENT"),
     []
   );
