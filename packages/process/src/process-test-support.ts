@@ -72,9 +72,13 @@ export async function endChild(child: ChildProcess, ms = 10_000) {
   await within(ended, ms, `process ${child.pid} did not end after SIGKILL`);
 }
 
+/** 끝은 신호를 실제로 보낸 번호만 기다린다: 이미 없던 번호와 신호에 실패한 번호(그 실패는 함께 낸다)는 기다리지 않는다. */
 export async function killAndWait(pids: number[]) {
+  const sent: number[] = [];
   await attemptAll([
-    ...pids.map((pid) => () => killUnlessGone(pid)),
-    () => untilExited(pids),
+    ...pids.map((pid) => () => {
+      if (killUnlessGone(pid)) sent.push(pid);
+    }),
+    () => untilExited(sent),
   ]);
 }
