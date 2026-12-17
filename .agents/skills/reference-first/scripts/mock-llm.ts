@@ -111,10 +111,12 @@ function brokenRuleText(detail: BrokenRuleDetail): string {
 /** A rule the server cannot answer with; the 500 body carries its index and detail. */
 class BrokenRule extends Error {
   override name = "BrokenRule";
+  readonly code: BrokenRuleDetail["code"];
   readonly index: number;
   readonly detail: BrokenRuleDetail;
   constructor(index: number, detail: BrokenRuleDetail) {
     super(`rule ${index} ${brokenRuleText(detail)}`);
+    this.code = detail.code;
     this.index = index;
     this.detail = detail;
   }

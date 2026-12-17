@@ -369,6 +369,31 @@ function usageText(detail) {
 export const renderUsage = (detail) =>
   `${usageText(detail)}\nUsage: node scripts/gh-post.mjs <issue|pr> <subcommand> [gh arguments]\n`;
 
+/** @typedef {{ code: "GH_NOT_RUN", message: string }} RunFailure */
+
+/** @type {readonly RunFailure["code"][]} */
+export const runFailureCodes = ["GH_NOT_RUN"];
+
+/** @param {RunFailure} failure */
+function runFailureText(failure) {
+  const { code } = failure;
+  switch (code) {
+    case "GH_NOT_RUN":
+      return `Cannot run gh: ${failure.message}`;
+    default: {
+      /** @type {never} */
+      const unknown = code;
+      return unknown;
+    }
+  }
+}
+
+/**
+ * gh를 띄우지 못했을 때 stderr로 내보내는 글 전체.
+ * @param {RunFailure} failure
+ */
+export const renderRunFailure = (failure) => `${runFailureText(failure)}\n`;
+
 /** @typedef {{ source: string, line: number } & ({ reference: string } | { undecidable: Undecidable })} Finding */
 
 /** @param {Finding} finding */
@@ -466,7 +491,12 @@ if (
         stdio: [input === undefined ? "inherit" : "pipe", "inherit", "inherit"],
       });
       if (result.error) {
-        console.error(`Cannot run gh: ${result.error.message}`);
+        process.stderr.write(
+          renderRunFailure({
+            code: "GH_NOT_RUN",
+            message: result.error.message,
+          })
+        );
         return 2;
       }
       return result.status ?? 1;

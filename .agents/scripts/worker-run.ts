@@ -246,7 +246,7 @@ function spawnFailureText(failure: SpawnFailure): string {
   }
 }
 
-export const briefUnsentPrefix = "could not send the brief: ";
+const briefUnsentPrefix = "could not send the brief: ";
 
 /** What the runner summary's status line says for an outcome. */
 export function statusText(detail: Outcome): string {

@@ -32,12 +32,14 @@ export type BootCheckResult =
   | BootCheckFailureResult;
 
 export class BootCheckFailure extends Error {
+  readonly code: BootCheckFailureResult["code"];
   readonly result: BootCheckFailureResult;
   readonly detail: string | undefined;
 
   constructor(result: BootCheckFailureResult, detail?: string) {
     super(line(result));
     this.name = "BootCheckFailure";
+    this.code = result.code;
     this.result = result;
     this.detail = detail;
   }

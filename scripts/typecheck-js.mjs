@@ -104,6 +104,12 @@ export function ownershipText(problem) {
   }
 }
 
+/**
+ * @param {{ errors: number, misowned: number }} counts
+ */
+export const summaryLine = ({ errors, misowned }) =>
+  `JS type check: ${errors} errors, ${misowned} JS files not in exactly one JS checking tsconfig`;
+
 /** @returns {OwnershipProblem[]} */
 export function ownershipProblems(root = repository) {
   const javaScript = repositoryFiles(root).filter(isJavaScript);
@@ -179,9 +185,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     console.log(`${file}: ${diagnostics.length} errors`);
   }
   if (total > 0 || ownership.length > 0) {
-    console.error(
-      `JS type check: ${total} errors, ${ownership.length} JS files not in exactly one JS checking tsconfig`
-    );
+    console.error(summaryLine({ errors: total, misowned: ownership.length }));
     process.exitCode = 1;
   }
 }

@@ -75,12 +75,14 @@ export function unfollowableText(detail: Unfollowable): string {
 /** A load this check cannot follow, so the settings that import the file cannot be fully protected. */
 export class UnfollowableLoad extends Error {
   override name = "UnfollowableLoad";
+  readonly code: Unfollowable["code"];
   readonly file: string;
   readonly detail: Unfollowable;
   constructor(file: string, detail: Unfollowable) {
     super(
       `${file} ${unfollowableText(detail)}; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)`
     );
+    this.code = detail.code;
     this.file = file;
     this.detail = detail;
   }
