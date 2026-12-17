@@ -1,20 +1,26 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { combinedFailure } from "@babojubot/contracts";
+import { attemptAll, combinedFailure } from "@babojubot/contracts";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { awaitedLater, folderRemoveMs } from "@babojubot/process/test-cleanup";
 import { outerMarginMs, StageTimeout } from "@babojubot/process/test-support";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { cleanupScene, prepareScene } from "./chaos-run.mjs";
+import { busyScript } from "./chaos-scenes.mjs";
 import { removeEndedFolder } from "./chaos-server.mjs";
 
 // 준비가 실패하면 그 준비가 시작한 폴더 지우기의 진짜 끝까지 기다린다: 소유자는 그 끝을 본 뒤에야 바깥 폴더를 지운다.
+// 지우기의 늦은 실패와 준비의 원래 실패는 함께 낸다(하나뿐이면 그 실패 그대로).
 const preparing = (owner, ready, root) =>
   owner.acquire(
     async () => {
       const scene = prepareScene(ready, root);
-      await scene.ended;
+      await attemptAll(
+        [() => scene.ended, () => scene.reported],
+        "the scene preparation failed"
+      );
       return scene.reported;
     },
     "ends by itself",
@@ -279,6 +285,53 @@ ownedTest(
 );
 
 ownedTest(
+  "a scene's left commands are each signalled and confirmed ended before its harness is removed",
+  "quick",
+  async (owner) => {
+    const marker = `chaos-cleanup-test-${randomUUID()}`;
+    const commands = [];
+    for (let each = 0; each < 2; each += 1) {
+      // 장면의 시험용 명령과 같은 모양(`busy.mjs <초> <표시>`)이라 정리의 조회가 찾는다.
+      const command = owner.ownChild(() =>
+        spawn(process.execPath, [busyScript, "25", marker], {
+          stdio: "ignore",
+        })
+      );
+      await owner.wait(owner.observe(command, "spawn"), "SCRIPT_CHILD_SPAWN");
+      commands.push(command);
+    }
+    const { cleanup, harnessDir } = await cleanedUpWith(
+      owner,
+      async () => ({
+        postgres: false,
+        providerRecordsFound: 0,
+        providerRecordsLeft: 0,
+        home: "removed",
+      }),
+      { marker }
+    );
+    assert.deepEqual(
+      {
+        failures: cleanup.failures,
+        problems: cleanup.problems,
+        commandPidsLeft: cleanup.commandPidsLeft,
+        harness: cleanup.harness,
+        signalled: commands.map((command) => command.signalCode),
+      },
+      {
+        failures: [],
+        problems: 0,
+        commandPidsLeft: 2,
+        harness: "removed",
+        signalled: ["SIGKILL", "SIGKILL"],
+      }
+    );
+    assert.equal(existsSync(harnessDir), false);
+  },
+  { skip: noPgrep }
+);
+
+ownedTest(
   "a scene whose server cleanup kept its home for left provider records does not report it removed",
   "quick",
   async (owner) => {
@@ -304,13 +357,16 @@ ownedTest(
     const refused = Object.assign(new Error("permission denied"), {
       code: "EACCES",
     });
+    const received = [];
     const failed = removeEndedFolder(folder, {
-      rm: async () => {
+      rm: async (...args) => {
+        received.push(args);
         throw refused;
       },
     });
     const [failedReport] = await Promise.all([failed.reported, failed.ended]);
     assert.deepEqual(failedReport, { end: "unconfirmed", failure: refused });
+    assert.deepEqual(received, [[folder, { recursive: true, force: true }]]);
     assert.equal(existsSync(folder), true);
     assert.deepEqual(
       // 지우기는 자기 상한(`folderRemoveMs`) 안에서 보고한다: 단계는 그 상한을 감싸 보고와 진짜 끝을 기다린다.
@@ -338,8 +394,12 @@ ownedTest(
   async () => {
     /** @type {PromiseWithResolvers<void>} */
     const removing = Promise.withResolvers();
+    const received = [];
     const removal = removeEndedFolder("/the/stuck/folder", {
-      rm: () => removing.promise,
+      rm: (...args) => {
+        received.push(args);
+        return removing.promise;
+      },
       removeTimeoutMs: 50,
     });
     const order = [];
@@ -359,6 +419,9 @@ ownedTest(
     removing.resolve();
     await ended;
     assert.deepEqual(order, ["reported", "removal ended"]);
+    assert.deepEqual(received, [
+      ["/the/stuck/folder", { recursive: true, force: true }],
+    ]);
   }
 );
 
@@ -368,8 +431,14 @@ ownedTest(
   async (owner) => {
     /** @type {PromiseWithResolvers<void>} */
     const removing = Promise.withResolvers();
+    // 거절은 지우기가 기다린다(시험은 상한 뒤에 거절시킨다).
+    const removed = awaitedLater(removing.promise);
+    const received = [];
     const removal = removeEndedFolder("/the/stuck/folder", {
-      rm: () => removing.promise,
+      rm: (...args) => {
+        received.push(args);
+        return removed;
+      },
       removeTimeoutMs: 50,
     });
     const reported = await removal.reported;
@@ -390,5 +459,8 @@ ownedTest(
       ),
       refused
     );
+    assert.deepEqual(received, [
+      ["/the/stuck/folder", { recursive: true, force: true }],
+    ]);
   }
 );

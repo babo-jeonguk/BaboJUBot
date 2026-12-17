@@ -1,9 +1,11 @@
 // `pgrep`은 POSIX 도구라, 실행 결과를 pid 목록이나 오류로 바꾸는 판정(`pidsFromPgrep`)은 따로 두어 어느 OS에서나 시험한다.
 import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { processAlive } from "@babojubot/process/test-cleanup";
+import { attemptEach } from "@babojubot/contracts";
+import { killUnlessGone, processAlive } from "@babojubot/process/test-cleanup";
 
 export const pgrepLimitMs = 10_000;
+export const commandEndWaitMs = 10_000;
 const endPollMs = 100;
 
 export function matchingPids(pattern) {
@@ -55,12 +57,50 @@ export function pidsFromPgrep(result, pattern) {
   return result.stdout.split("\n").filter(Boolean).map(Number);
 }
 
+// 조회가 실패한 번호만 다시 묻지 않고(다른 사용자가 번호를 다시 썼을 수 있다) 다른 번호는 함께 쓰는 상한까지 계속 묻는다.
+/** @param {number[]} pids @param {number} withinMs */
 export async function stillRunning(pids, withinMs) {
   const deadline = Date.now() + withinMs;
-  let running = pids.filter((pid) => processAlive(pid));
-  while (running.length > 0 && Date.now() < deadline) {
+  /** @type {number[]} */
+  const ended = [];
+  /** @type {unknown[]} */
+  const checkFailures = [];
+  let left = pids;
+  for (;;) {
+    /** @type {number[]} */
+    const alive = [];
+    checkFailures.push(
+      ...(await attemptEach(
+        left.map((pid) => () => {
+          (processAlive(pid) ? alive : ended).push(pid);
+        })
+      ))
+    );
+    left = alive;
+    if (left.length === 0 || Date.now() >= deadline)
+      return { ended, left, checkFailures };
     await sleep(endPollMs);
-    running = running.filter((pid) => processAlive(pid));
   }
-  return running;
+}
+
+/**
+ * 명령마다 SIGKILL을 보내고, 실제로 보낸 번호만 함께 쓰는 상한(`commandEndWaitMs`) 안에서 끝을 확인한다. 이미 없던 번호(`gone`)는
+ * 확인하지 않고, 신호 실패(`signalFailures`)는 그 번호에만 남는다.
+ * @param {number[]} pids
+ */
+export async function endCommands(pids) {
+  /** @type {number[]} */
+  const sent = [];
+  /** @type {number[]} */
+  const gone = [];
+  const signalFailures = await attemptEach(
+    pids.map((pid) => () => {
+      (killUnlessGone(pid) ? sent : gone).push(pid);
+    })
+  );
+  return {
+    gone,
+    signalFailures,
+    ...(await stillRunning(sent, commandEndWaitMs)),
+  };
 }

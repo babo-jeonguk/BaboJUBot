@@ -11,11 +11,11 @@ import {
 } from "@babojubot/contracts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
+  awaitedLater,
   folderMakeMs,
+  folderRemoval,
   folderRemoveMs,
-  killUnlessGone,
   ProcessCheckFailure,
-  removeFolderWithin,
   withOwner,
 } from "@babojubot/process/test-cleanup";
 import { processRecordPids } from "@babojubot/runtime";
@@ -36,7 +36,7 @@ import {
   serverKillWaitMs,
   serverStopGraceMs,
 } from "./chaos-server.mjs";
-import { pgrepLimitMs, stillRunning } from "./processes.mjs";
+import { commandEndWaitMs, endCommands, pgrepLimitMs } from "./processes.mjs";
 import {
   brief,
   busyPids,
@@ -47,7 +47,6 @@ import {
   sceneOutcome,
 } from "./chaos-scenes.mjs";
 
-export const commandEndWaitMs = 10_000;
 /**
  * 가짜 연결 장면 본문의 API 호출 몫. 셀 수 없음: 루프백 API 왕복, 조용함 판정(`quietMs`), 가짜 준비 확인. 덮는 것: 가짜 연결 장면
  * 본문에서 가짜 명령 밖의 시간.
@@ -279,6 +278,7 @@ async function runScene({
   serverReadyMs,
 }) {
   const at = Date.now();
+  // 도구는 준비 실패 뒤의 폴더 지우기를 상한에서 보고받고 넘어간다: 진짜 끝은 시험 소유자만 기다린다.
   const { home, harnessDir } = await prepareScene(() =>
     writeBudget(budgetFile, {
       scene: scene.id,
@@ -286,7 +286,7 @@ async function runScene({
       sceneMaxRuns: sceneRunCap(scene.id),
       deadlineAt: sceneDeadlineAt,
     })
-  );
+  ).reported;
   const server = chaosServer({
     home,
     harnessDir,
@@ -439,37 +439,62 @@ function sceneCleanedUp(cleanup) {
   );
 }
 
-export async function prepareScene(ready, root = tmpdir()) {
-  const made = [];
-  try {
-    const home = await mkdtemp(path.join(root, "babojubot-chaos-home-"));
-    made.push(home);
-    const harnessDir = await mkdtemp(path.join(root, "babojubot-chaos-scene-"));
-    made.push(harnessDir);
-    await chmod(home, 0o700);
-    await chmod(harnessDir, 0o700);
-    ready();
-    return { home, harnessDir };
-  } catch (error) {
-    // 폴더마다 터미널에 알린다(`reportedStep`). 모은 실패의 코드는 하나라 폴더를 밝히지 못한다.
-    await continueAfterFailure(
-      () =>
-        attemptAll(
-          made.map((dir) =>
-            reportedStep(
-              (cleanupError) =>
-                `could not confirm the removal of scene folder ${dir} after a failed start (${failureCode(cleanupError)})`,
-              () => removeFolderWithin(dir)
+/**
+ * 장면 폴더(홈·harness)를 만든다. 보고(`reported`)는 만든 폴더나 원래 실패이고, 실패하면 그때까지 만든 폴더의 지우기를 상한에서 보고받는다.
+ * 진짜 끝(`ended`)은 그 지우기들이 실제로 끝날 때 오고 상한 뒤에 난 실패를 모아 낸다(준비가 성공하면 바로 온다).
+ */
+export function prepareScene(ready, root = tmpdir()) {
+  /** @type {Promise<void>[]} */
+  const removals = [];
+  const reported = (async () => {
+    const made = [];
+    try {
+      const home = await mkdtemp(path.join(root, "babojubot-chaos-home-"));
+      made.push(home);
+      const harnessDir = await mkdtemp(
+        path.join(root, "babojubot-chaos-scene-")
+      );
+      made.push(harnessDir);
+      await chmod(home, 0o700);
+      await chmod(harnessDir, 0o700);
+      ready();
+      return { home, harnessDir };
+    } catch (error) {
+      // 폴더마다 터미널에 알린다(`reportedStep`). 모은 실패의 코드는 하나라 폴더를 밝히지 못한다.
+      await continueAfterFailure(
+        () =>
+          attemptAll(
+            made.map((dir) =>
+              reportedStep(
+                (cleanupError) =>
+                  `could not confirm the removal of scene folder ${dir} after a failed start (${failureCode(cleanupError)})`,
+                () => {
+                  const removal = folderRemoval(dir);
+                  removals.push(removal.ended);
+                  return removal.reported;
+                }
+              )
             )
+          ),
+        (cleanupError) =>
+          console.error(
+            `[chaos] the removal of scene folders after a failed start was not confirmed (${failureCode(cleanupError)})`
           )
-        ),
-      (cleanupError) =>
-        console.error(
-          `[chaos] the removal of scene folders after a failed start was not confirmed (${failureCode(cleanupError)})`
+      );
+      throw error;
+    }
+  })();
+  return {
+    reported,
+    ended: awaitedLater(
+      settled(reported).then(() =>
+        attemptAll(
+          removals.map((end) => () => end),
+          "[chaos] scene folders removed after a failed start failed after their limit"
         )
-    );
-    throw error;
-  }
+      )
+    ),
+  };
 }
 
 /**
@@ -496,12 +521,16 @@ export async function cleanupScene({ server, harnessDir, marker }) {
       });
   };
   let notEnded = 0;
-  /** 시도 하나: 실패하면 터미널에 알리고(`reportedStep`) 기록하며, 끝을 확인하지 못한 것 하나로 센다(명령은 번호마다). */
+  /** 끝을 확인하지 못한 것 하나(명령은 번호마다): 기록하고 센다. harness 폴더는 이 수가 0일 때만 지운다. */
+  /** @type {(step: string, failure: unknown) => void} */
+  const unconfirmed = (step, failure) => {
+    notEnded += 1;
+    record(step, failure);
+  };
+  /** 시도 하나: 실패하면 터미널에 알린다(`reportedStep`). */
   const attempt = async (step, describe, work) => {
     const failed = await attemptEach([reportedStep(describe, work)]);
-    if (failed.length === 0) return;
-    notEnded += 1;
-    record(step, failed[0]);
+    if (failed.length) unconfirmed(step, failed[0]);
   };
   /** @type {Awaited<ReturnType<typeof server.dispose>> | undefined} */
   let leftovers;
@@ -536,35 +565,35 @@ export async function cleanupScene({ server, harnessDir, marker }) {
         current = busyPids(marker);
       }
     );
-  // 끝은 신호를 보낸 명령만 확인한다: 다시 본 목록에 없는 번호는 끝났거나 다른 프로세스가 다시 쓴 번호다.
-  const signalled = (left ?? []).filter((each) => current.includes(each));
-  for (const pid of signalled)
-    await attempt(
-      "command signal",
-      (error) =>
-        `could not stop test command ${pid} (${failureCode(error.cause ?? error)})`,
-      () => killUnlessGone(pid)
-    );
-  /** @type {number[]} */
-  let survivors = [];
+  // 신호는 다시 본 목록에도 있는 번호에만 보낸다: 없는 번호는 끝났거나 다른 프로세스가 다시 쓴 번호다. 끝은 신호를 실제로 보낸 번호만
+  // 확인하고(`endCommands`), 신호·조회 실패와 끝나지 않은 명령은 번호마다 알리고 기록하며 하나씩 센다.
+  const candidates = (left ?? []).filter((each) => current.includes(each));
+  /** @type {Awaited<ReturnType<typeof endCommands>> | undefined} */
+  let ends;
   await attempt(
     "command end",
     (error) =>
       `could not confirm the test commands ended (${failureCode(error)})`,
     async () => {
-      survivors = await stillRunning(signalled, commandEndWaitMs);
+      ends = await endCommands(candidates);
     }
   );
-  for (const pid of survivors) {
-    const failure = new ProcessCheckFailure({
-      code: "NOT_ENDED",
-      pid,
-      signal: "SIGKILL",
-    });
-    console.error(`[chaos] ${failure.message}`);
-    notEnded += 1;
-    record("command end", failure);
-  }
+  /** @type {(step: string, failure: unknown) => void} */
+  const commandFailed = (step, failure) => {
+    console.error(
+      `[chaos] ${failure instanceof Error ? failure.message : String(failure)} (${failureCode(failure instanceof Error && failure.cause !== undefined ? failure.cause : failure)})`
+    );
+    unconfirmed(step, failure);
+  };
+  for (const failure of ends?.signalFailures ?? [])
+    commandFailed("command signal", failure);
+  for (const failure of ends?.checkFailures ?? [])
+    commandFailed("command end", failure);
+  for (const pid of ends?.left ?? [])
+    commandFailed(
+      "command end",
+      new ProcessCheckFailure({ code: "NOT_ENDED", pid, signal: "SIGKILL" })
+    );
   // 장면 서버와 시험용 명령은 harness 폴더를 쓴다. 그 끝을 모두 확인했을 때만 지운다: 지우면 아직 쓰는 프로세스가 남은 채로 정리된 것처럼
   // 보인다.
   /** @type {import("./chaos-server.mjs").FolderEnd} */

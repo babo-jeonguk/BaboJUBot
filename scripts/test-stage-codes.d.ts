@@ -10,7 +10,7 @@ declare module "@babojubot/process/test-support" {
     SCRIPT_CHILD_EXIT: Record<string, never>;
     /** 시험이 띄운 자식 프로그램이 떴는지 관찰. */
     SCRIPT_CHILD_SPAWN: Record<string, never>;
-    /** 시험 명령에 신호를 보내고 그 끝을 확인하기까지. */
+    /** 시험이 끈(또는 끄는) 명령의 끝을 확인하기까지. */
     SCRIPT_COMMANDS_ENDED: Record<string, never>;
     /** 장면 준비가 끝나기를 기다리는 단계. */
     CHAOS_RUN_SCENE_PREPARED: Record<string, never>;
