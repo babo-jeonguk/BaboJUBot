@@ -381,11 +381,29 @@ test("gives up after the stop grace when a step never finishes", () => {
   // 두 번째 요청은 유예를 다시 걸지 않는다.
   clock.advance(1_000);
   assert.deepEqual(expired, [sigterm]);
-  assert.throws(() => stop.throwIfStopped("close"), {
-    name: "BootCheckFailure",
-    code: "STEP_STOPPED",
-    result: stepStopped("close"),
-  });
+  assert.throws(
+    () => stop.throwIfStopped("close"),
+    (error) => {
+      assert.ok(error instanceof BootCheckFailure);
+      assert.deepEqual(
+        {
+          name: error.name,
+          code: error.code,
+          result: error.result,
+          detail: error.detail,
+          cause: Object.hasOwn(error, "cause"),
+        },
+        {
+          name: "BootCheckFailure",
+          code: "STEP_STOPPED",
+          result: stepStopped("close"),
+          detail: undefined,
+          cause: false,
+        }
+      );
+      return true;
+    }
+  );
 });
 
 function fakeRun(owner, overrides = {}) {

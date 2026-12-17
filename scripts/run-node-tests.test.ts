@@ -229,12 +229,18 @@ ownedTest(
       owner.make("node-judged-"),
       "SCRIPT_TEST_FOLDER"
     );
-    writeFileSync(path.join(judged, judgedMarker), "judged\n");
+    const marker = path.join(judged, judgedMarker);
+    writeFileSync(marker, "judged\n");
     const outcome = (part: boolean, env: NodeJS.ProcessEnv): unknown => {
       try {
         return { folder: reportTarget({ name: "check-rules", part }, env) };
       } catch (error) {
-        if (error instanceof ReportRefused) return { code: error.code };
+        if (error instanceof ReportRefused)
+          return {
+            name: error.name,
+            code: error.code,
+            detail: error.detail,
+          };
         throw error;
       }
     };
@@ -255,13 +261,37 @@ ownedTest(
         wholeLocal: outcome(false, {}),
       },
       {
-        partRequiredWithoutFolder: { code: "REPORT_FOLDER_MISSING" },
-        partRequiredWithFolder: { code: "PART_WITH_REPORTS" },
-        partAfterJudging: { code: "REPORTS_JUDGED" },
-        partWithFolder: { code: "PART_WITH_REPORTS" },
+        partRequiredWithoutFolder: {
+          name: "ReportRefused",
+          code: "REPORT_FOLDER_MISSING",
+          detail: { code: "REPORT_FOLDER_MISSING", suite: "check-rules" },
+        },
+        partRequiredWithFolder: {
+          name: "ReportRefused",
+          code: "PART_WITH_REPORTS",
+          detail: { code: "PART_WITH_REPORTS", suite: "check-rules" },
+        },
+        partAfterJudging: {
+          name: "ReportRefused",
+          code: "REPORTS_JUDGED",
+          detail: { code: "REPORTS_JUDGED", suite: "check-rules", marker },
+        },
+        partWithFolder: {
+          name: "ReportRefused",
+          code: "PART_WITH_REPORTS",
+          detail: { code: "PART_WITH_REPORTS", suite: "check-rules" },
+        },
         partLocal: { folder: undefined },
-        wholeRequiredWithoutFolder: { code: "REPORT_FOLDER_MISSING" },
-        wholeAfterJudging: { code: "REPORTS_JUDGED" },
+        wholeRequiredWithoutFolder: {
+          name: "ReportRefused",
+          code: "REPORT_FOLDER_MISSING",
+          detail: { code: "REPORT_FOLDER_MISSING", suite: "check-rules" },
+        },
+        wholeAfterJudging: {
+          name: "ReportRefused",
+          code: "REPORTS_JUDGED",
+          detail: { code: "REPORTS_JUDGED", suite: "check-rules", marker },
+        },
         wholeWithFolder: { folder: open },
         wholeLocal: { folder: undefined },
       }
@@ -352,6 +382,8 @@ ownedTest(
     assert.deepEqual(
       {
         code: result.code,
+        signal: result.signal,
+        stderr: result.stderr,
         fail: statuses("fixture-fail"),
         pass: statuses("fixture-pass"),
         owned: recorded("fixture-owned"),
@@ -360,6 +392,8 @@ ownedTest(
       },
       {
         code: 1,
+        signal: null,
+        stderr: "",
         fail: ["failed"],
         pass: ["passed", "passed", "skipped"],
         owned: [{ statuses: ["passed"], records: [] }],

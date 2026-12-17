@@ -35,10 +35,14 @@ function runCheckerOnce(owner, fixture) {
   );
 }
 
-async function runChecker(owner, fixture) {
+async function runChecker(owner, fixture, markdownFiles) {
   const result = await runCheckerOnce(owner, fixture);
-  assert.equal(result.code, 0, `${result.stdout}${result.stderr}`);
-  return result.stdout;
+  assert.deepEqual(result, {
+    code: 0,
+    signal: null,
+    stdout: `Checked local links in ${markdownFiles} Markdown files. No product functionality was tested.\n`,
+    stderr: "",
+  });
 }
 
 async function runCheckerFailure(owner, fixture) {
@@ -103,7 +107,7 @@ ownedTest(
       stdio: "ignore",
     });
 
-    assert.match(await runChecker(owner, fixture), /Checked local links/);
+    await runChecker(owner, fixture, 4);
 
     // 무시되지 않은 untracked 문서(공백 있는 이름)도 검사한다.
     fs.writeFileSync(
@@ -163,7 +167,7 @@ ownedTest(
       path.join(fixture, "docs/code.md"),
       "```md\n[예시](./missing.md)\n```\n\n`[예시](./missing.md)`\n"
     );
-    assert.match(await runChecker(owner, fixture), /Checked local links/);
+    await runChecker(owner, fixture, 5);
 
     fs.writeFileSync(
       path.join(fixture, "docs/reference.md"),

@@ -23,6 +23,21 @@ const meta = {
   dir: "D:\\files",
   exitCode: 0,
 };
+/** @param {Record<string, string>} [overrides] */
+const recordedOutcomes = (overrides = {}) =>
+  Object.fromEntries(
+    caseIds.map((id) => {
+      const outcome = overrides[id] ?? "pass";
+      return [
+        id,
+        {
+          outcome,
+          detail: outcome === "pass" ? "" : "reason",
+          source: "recorded",
+        },
+      ];
+    })
+  );
 
 /** Vitest JSON 결과를 흉내 낸다. */
 function report(outcomes = {}) {
@@ -61,19 +76,35 @@ test("accepts passes, allowed limitations and features the file system lacks", (
     meta,
     report({ C05: "limitation", C17: "n/a" })
   );
-  assert.deepEqual(summary.problems, []);
+  assert.deepEqual(summary, {
+    volume: "NTFS",
+    environment: { platform: "win32" },
+    meta,
+    totals: { passed: 38, failed: 0, skipped: 1, total: 39 },
+    outcomes: recordedOutcomes({ C05: "limitation", C17: "n/a" }),
+    failures: [],
+    problems: [],
+  });
 });
 
 test("fails a volume when a case could not be verified, even though Vitest exited 0", () => {
   const summary = summarize("NTFS", meta, report({ C26: "unverified" }));
-  assert.deepEqual(summary.problems, [
-    {
-      code: "CASE_NOT_ACCEPTED",
-      id: "C26",
-      outcome: "unverified",
-      detail: "reason",
-    },
-  ]);
+  assert.deepEqual(summary, {
+    volume: "NTFS",
+    environment: { platform: "win32" },
+    meta,
+    totals: { passed: 38, failed: 0, skipped: 1, total: 39 },
+    outcomes: recordedOutcomes({ C26: "unverified" }),
+    failures: [],
+    problems: [
+      {
+        code: "CASE_NOT_ACCEPTED",
+        id: "C26",
+        outcome: "unverified",
+        detail: "reason",
+      },
+    ],
+  });
 });
 
 test("fails a case that was skipped without recording why", () => {
@@ -85,19 +116,29 @@ test("fails a case that was skipped without recording why", () => {
   c18.status = "skipped";
   c18.meta = {};
   const summary = summarize("NTFS", meta, skipped);
-  assert.deepEqual(summary.outcomes.C18, {
-    outcome: "unverified",
-    source: "status",
-    detail: "test skipped without a recorded outcome",
-  });
-  assert.deepEqual(summary.problems, [
-    {
-      code: "CASE_NOT_ACCEPTED",
-      id: "C18",
-      outcome: "unverified",
-      detail: "test skipped without a recorded outcome",
+  assert.deepEqual(summary, {
+    volume: "NTFS",
+    environment: { platform: "win32" },
+    meta,
+    totals: { passed: 39, failed: 0, skipped: 0, total: 39 },
+    outcomes: {
+      ...recordedOutcomes(),
+      C18: {
+        outcome: "unverified",
+        detail: "test skipped without a recorded outcome",
+        source: "status",
+      },
     },
-  ]);
+    failures: [],
+    problems: [
+      {
+        code: "CASE_NOT_ACCEPTED",
+        id: "C18",
+        outcome: "unverified",
+        detail: "test skipped without a recorded outcome",
+      },
+    ],
+  });
 });
 
 ownedTest(
@@ -139,9 +180,25 @@ ownedTest(
       }
     );
     assert.deepEqual(
-      JSON.parse(readFileSync(path.join(folder, "summary.json"), "utf8"))[0]
-        .outcomes.C34,
-      { outcome: "unverified", source: "recorded", detail: "reason" }
+      JSON.parse(readFileSync(path.join(folder, "summary.json"), "utf8")),
+      [
+        {
+          volume: "NTFS",
+          environment: { platform: "win32" },
+          meta,
+          totals: { passed: 38, failed: 0, skipped: 1, total: 39 },
+          outcomes: recordedOutcomes({ C34: "unverified" }),
+          failures: [],
+          problems: [
+            {
+              code: "CASE_NOT_ACCEPTED",
+              id: "C34",
+              outcome: "unverified",
+              detail: "reason",
+            },
+          ],
+        },
+      ]
     );
   }
 );

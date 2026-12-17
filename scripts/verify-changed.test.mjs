@@ -675,7 +675,12 @@ async function run(owner, cwd, args) {
     },
     "verify-changed.mjs"
   );
-  return { status: result.code, stdout: result.stdout, stderr: result.stderr };
+  return {
+    status: result.code,
+    signal: result.signal,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
 }
 
 ownedTest(
@@ -690,16 +695,21 @@ ownedTest(
 
     const result = await run(owner, cwd, ["--dry-run", "--base", base]);
 
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(result.stdout.trimEnd().split("\n"), [
-      "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts packages/a/src/new.ts",
-      "pnpm --filter @x/a run typecheck",
-      "pnpm --filter @x/b run typecheck",
-      "pnpm typecheck:tools",
-      "pnpm typecheck:js",
-      "pnpm check:docs",
-      "pnpm check:comments",
-    ]);
+    assert.deepEqual(result, {
+      status: 0,
+      signal: null,
+      stdout:
+        [
+          "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts packages/a/src/new.ts",
+          "pnpm --filter @x/a run typecheck",
+          "pnpm --filter @x/b run typecheck",
+          "pnpm typecheck:tools",
+          "pnpm typecheck:js",
+          "pnpm check:docs",
+          "pnpm check:comments",
+        ].join("\n") + "\n",
+      stderr: "",
+    });
   }
 );
 
@@ -717,17 +727,22 @@ ownedTest(
       base,
     ]);
 
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(result.stdout.trimEnd().split("\n"), [
-      "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts",
-      "pnpm --filter @x/a run typecheck",
-      "pnpm --filter @x/b run typecheck",
-      "pnpm typecheck:tools",
-      "pnpm typecheck:js",
-      "pnpm check:docs",
-      "pnpm check:comments",
-      "pnpm --filter @x/a --filter @x/b run test",
-    ]);
+    assert.deepEqual(result, {
+      status: 0,
+      signal: null,
+      stdout:
+        [
+          "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts",
+          "pnpm --filter @x/a run typecheck",
+          "pnpm --filter @x/b run typecheck",
+          "pnpm typecheck:tools",
+          "pnpm typecheck:js",
+          "pnpm check:docs",
+          "pnpm check:comments",
+          "pnpm --filter @x/a --filter @x/b run test",
+        ].join("\n") + "\n",
+      stderr: "",
+    });
   }
 );
 
@@ -735,6 +750,7 @@ ownedTest("rejects an unknown option", "process", async (owner) => {
   const { cwd } = await repository(owner);
   assert.deepEqual(await run(owner, cwd, ["--bogus"]), {
     status: 2,
+    signal: null,
     stdout: "",
     stderr: renderUsage({ code: "UNKNOWN_OPTION", argument: "--bogus" }),
   });
@@ -755,6 +771,7 @@ ownedTest(
     ]) {
       assert.deepEqual(await run(owner, cwd, args), {
         status: 1,
+        signal: null,
         stdout: "",
         stderr: renderNewJavaScript([
           "scripts/committed.mjs",
@@ -778,8 +795,20 @@ ownedTest(
     write(cwd, "scripts/kept.mjs", "export const kept = 2;\n");
 
     const result = await run(owner, cwd, ["--dry-run", "--base", base]);
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /pnpm typecheck:tools/);
+    assert.deepEqual(result, {
+      status: 0,
+      signal: null,
+      stdout:
+        [
+          "pnpm exec eslint --no-warn-ignored scripts/kept.mjs scripts/old.ts",
+          "pnpm typecheck:tools",
+          "pnpm typecheck:js",
+          "pnpm check:docs",
+          "pnpm check:comments",
+          "pnpm check:scripts",
+        ].join("\n") + "\n",
+      stderr: "",
+    });
   }
 );
 
@@ -801,6 +830,7 @@ ownedTest(
 
     assert.deepEqual(await run(owner, cwd, ["--dry-run", "--base", base]), {
       status: 1,
+      signal: null,
       stdout: "",
       stderr: renderNewJavaScript([
         'scripts/quote"d.mjs',
@@ -822,15 +852,21 @@ ownedTest(
     write(cwd, "packages/a/src/tab\tname.ts", "export const c = 2;\n");
 
     const result = await run(owner, cwd, ["--dry-run", "--base", base]);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(
-      result.stdout.split("\n")[0],
-      "pnpm exec eslint --no-warn-ignored 'packages/a/src/tab\tname.ts'"
-    );
-    assert.ok(
-      result.stdout.split("\n").includes("pnpm --filter @x/a run typecheck"),
-      result.stdout
-    );
+    assert.deepEqual(result, {
+      status: 0,
+      signal: null,
+      stdout:
+        [
+          "pnpm exec eslint --no-warn-ignored 'packages/a/src/tab\tname.ts'",
+          "pnpm --filter @x/a run typecheck",
+          "pnpm --filter @x/b run typecheck",
+          "pnpm typecheck:tools",
+          "pnpm typecheck:js",
+          "pnpm check:docs",
+          "pnpm check:comments",
+        ].join("\n") + "\n",
+      stderr: "",
+    });
   },
   { skip: quotedNames }
 );

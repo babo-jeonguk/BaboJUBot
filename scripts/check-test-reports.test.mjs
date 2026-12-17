@@ -62,10 +62,6 @@ const filesIn = (entries) =>
       path.relative(root, result.name).split(path.sep).join("/")
     )
   );
-const problemsOf = (entries, os = "linux", expected = Object.keys(entries)) =>
-  judgeReports(reportsOf(entries), { os, expected, files: filesIn(entries) })
-    .problems;
-
 const jobObject = "packages/runtime/src/providers/process-windows.test.ts";
 const docker = "packages/runtime/src/providers/container.docker.test.ts";
 
@@ -76,57 +72,88 @@ test("accepts reports where every test file passed a test, skips beside passes i
       "apps/server/test/b.test.ts": ["passed"],
     }),
   };
-  const { problems, lines } = judgeReports(reportsOf(entries), {
-    os: "linux",
-    expected: ["server"],
-    files: filesIn(entries),
-  });
-  assert.deepEqual(problems, []);
-  assert.deepEqual(lines, [
-    "server: 2 files, 3 tests, 2 passed, 1 skipped, 0 todo, 0 failed",
-  ]);
+  assert.deepEqual(
+    judgeReports(reportsOf(entries), {
+      os: "linux",
+      expected: ["server"],
+      files: filesIn(entries),
+    }),
+    {
+      lines: [
+        "server: 2 files, 3 tests, 2 passed, 1 skipped, 0 todo, 0 failed",
+      ],
+      problems: [],
+    }
+  );
 });
 
 // 미완성으로 표시한 시험(node:test·Vitest의 todo)은 실패해도 실행이 통과하거나 돌지 않는다. lint가 보지 못하는 모양(계산한 이름 등)으로
 // 남은 것은 보고서의 todo로 여기서 거부한다.
 test("rejects a todo test even beside passing ones", () => {
+  const entries = {
+    server: report({ "apps/server/test/a.test.ts": ["passed", "todo"] }),
+  };
   assert.deepEqual(
-    problemsOf({
-      server: report({ "apps/server/test/a.test.ts": ["passed", "todo"] }),
+    judgeReports(reportsOf(entries), {
+      os: "linux",
+      expected: ["server"],
+      files: filesIn(entries),
     }),
-    [
-      {
-        code: "TEST_TODO",
-        suite: "server",
-        file: "apps/server/test/a.test.ts",
-        test: "group case 1",
-      },
-    ]
+    {
+      lines: [
+        "server: 1 files, 2 tests, 1 passed, 0 skipped, 1 todo, 0 failed",
+      ],
+      problems: [
+        {
+          code: "TEST_TODO",
+          suite: "server",
+          file: "apps/server/test/a.test.ts",
+          test: "group case 1",
+        },
+      ],
+    }
   );
 });
 
 test("accepts a test file skipped on purpose on a system listed with its reason", () => {
-  assert.deepEqual(
-    problemsOf({
-      runtime: report({
-        [jobObject]: ["skipped", "skipped"],
-        "packages/runtime/src/a.test.ts": ["passed"],
-      }),
+  const onLinux = {
+    runtime: report({
+      [jobObject]: ["skipped", "skipped"],
+      "packages/runtime/src/a.test.ts": ["passed"],
     }),
-    []
-  );
+  };
   assert.deepEqual(
-    problemsOf(
-      {
-        runtime: report({
-          [jobObject]: ["skipped"],
-          [docker]: ["skipped"],
-          "packages/runtime/src/a.test.ts": ["passed"],
-        }),
-      },
-      "macos"
-    ),
-    []
+    judgeReports(reportsOf(onLinux), {
+      os: "linux",
+      expected: ["runtime"],
+      files: filesIn(onLinux),
+    }),
+    {
+      lines: [
+        "runtime: 2 files, 3 tests, 1 passed, 2 skipped, 0 todo, 0 failed",
+      ],
+      problems: [],
+    }
+  );
+  const onMacos = {
+    runtime: report({
+      [jobObject]: ["skipped"],
+      [docker]: ["skipped"],
+      "packages/runtime/src/a.test.ts": ["passed"],
+    }),
+  };
+  assert.deepEqual(
+    judgeReports(reportsOf(onMacos), {
+      os: "macos",
+      expected: ["runtime"],
+      files: filesIn(onMacos),
+    }),
+    {
+      lines: [
+        "runtime: 3 files, 3 tests, 1 passed, 2 skipped, 0 todo, 0 failed",
+      ],
+      problems: [],
+    }
   );
 });
 
@@ -230,7 +257,7 @@ const exclusionReason = (file) => {
 
 /**
  * @type {{ name: string, entries: Record<string, ReturnType<typeof report>>, os?: string, expected?: string[],
- *   problems: import("./check-test-reports.mjs").ReportProblem[] }[]}
+ *   lines: string[], problems: import("./check-test-reports.mjs").ReportProblem[] }[]}
  */
 const rejected = [
   // 이 파일의 시험이 모두 건너뛰어져도 Vitest는 0으로 끝난다(재현: test.skip만 있는 파일).
@@ -239,6 +266,7 @@ const rejected = [
     entries: {
       server: report({ [a]: ["passed"], [b]: ["skipped", "skipped"] }),
     },
+    lines: ["server: 2 files, 3 tests, 1 passed, 2 skipped, 0 todo, 0 failed"],
     problems: [
       {
         code: "PASSED_NO_TEST",
@@ -253,6 +281,7 @@ const rejected = [
   {
     name: "a test file with only todo tests",
     entries: { server: report({ [a]: ["todo"] }) },
+    lines: ["server: 1 files, 1 tests, 0 passed, 0 skipped, 1 todo, 0 failed"],
     problems: [
       { code: "TEST_TODO", suite: "server", file: a, test: "group case 0" },
       {
@@ -268,6 +297,7 @@ const rejected = [
   {
     name: "a test file with no test",
     entries: { server: report({ [a]: ["passed"], [b]: [] }) },
+    lines: ["server: 2 files, 1 tests, 1 passed, 0 skipped, 0 todo, 0 failed"],
     problems: [
       {
         code: "PASSED_NO_TEST",
@@ -282,11 +312,13 @@ const rejected = [
   {
     name: "a report with no test file",
     entries: { server: report({}) },
+    lines: ["server: 0 files, 0 tests, 0 passed, 0 skipped, 0 todo, 0 failed"],
     problems: [{ code: "NO_TEST_FILE_RAN", suite: "server" }],
   },
   {
     name: "a failed test",
     entries: { server: report({ [a]: ["passed", "failed"] }) },
+    lines: ["server: 1 files, 2 tests, 1 passed, 0 skipped, 0 todo, 1 failed"],
     problems: [
       { code: "TEST_FAILED", suite: "server", file: a, test: "group case 1" },
     ],
@@ -294,6 +326,7 @@ const rejected = [
   {
     name: "an unknown status",
     entries: { server: report({ [a]: ["passed", "disabled"] }) },
+    lines: ["server: 1 files, 2 tests, 1 passed, 0 skipped, 0 todo, 0 failed"],
     problems: [
       {
         code: "TEST_STATUS_UNKNOWN",
@@ -308,6 +341,7 @@ const rejected = [
     name: "the Windows-only launcher test skipped on Windows",
     entries: { runtime: report({ [jobObject]: ["skipped"] }) },
     os: "windows",
+    lines: ["runtime: 1 files, 1 tests, 0 passed, 1 skipped, 0 todo, 0 failed"],
     problems: [
       {
         code: "PASSED_NO_TEST",
@@ -323,6 +357,7 @@ const rejected = [
   {
     name: "a listed file skipped in another suite",
     entries: { server: report({ [jobObject]: ["skipped"] }) },
+    lines: ["server: 1 files, 1 tests, 0 passed, 1 skipped, 0 todo, 0 failed"],
     problems: [
       { code: "UNSELECTED_FILE_RAN", suite: "server", file: jobObject },
       {
@@ -340,6 +375,7 @@ const rejected = [
     entries: {
       runtime: report({ [docker]: ["skipped"], [jobObject]: ["skipped"] }),
     },
+    lines: ["runtime: 2 files, 2 tests, 0 passed, 2 skipped, 0 todo, 0 failed"],
     problems: [
       {
         code: "PASSED_NO_TEST",
@@ -360,6 +396,7 @@ const rejected = [
         "packages/runtime/src/a.test.ts": ["passed"],
       }),
     },
+    lines: ["runtime: 2 files, 2 tests, 2 passed, 0 skipped, 0 todo, 0 failed"],
     problems: [
       {
         code: "EXCLUDED_BUT_PASSED",
@@ -376,6 +413,7 @@ const rejected = [
     entries: {
       runtime: report({ "packages/runtime/src/a.test.ts": ["passed"] }),
     },
+    lines: ["runtime: 1 files, 1 tests, 1 passed, 0 skipped, 0 todo, 0 failed"],
     problems: [
       {
         code: "EXCLUDED_DID_NOT_RUN",
@@ -390,6 +428,7 @@ const rejected = [
     name: "a missing report",
     entries: { server: report({ [a]: ["passed"] }) },
     expected: ["server", "server-files"],
+    lines: ["server: 1 files, 1 tests, 1 passed, 0 skipped, 0 todo, 0 failed"],
     problems: [{ code: "NO_REPORT", suite: "server-files" }],
   },
   {
@@ -399,12 +438,27 @@ const rejected = [
       web: report({ "apps/web/src/a.test.ts": ["passed"] }),
     },
     expected: ["server"],
+    lines: ["server: 1 files, 1 tests, 1 passed, 0 skipped, 0 todo, 0 failed"],
     problems: [{ code: "UNEXPECTED_REPORT", suite: "web" }],
   },
 ];
-for (const { name, entries, os = "linux", expected, problems } of rejected) {
+for (const {
+  name,
+  entries,
+  os = "linux",
+  expected,
+  lines,
+  problems,
+} of rejected) {
   test(`rejects ${name}`, () => {
-    assert.deepEqual(problemsOf(entries, os, expected), problems);
+    assert.deepEqual(
+      judgeReports(reportsOf(entries), {
+        os,
+        expected: expected === undefined ? Object.keys(entries) : expected,
+        files: filesIn(entries),
+      }),
+      { lines, problems }
+    );
   });
 }
 
@@ -420,14 +474,19 @@ test("rejects a suite whose report misses a test file the suite selects", () => 
         contracts: report({ "packages/contracts/src/a.test.ts": ["passed"] }),
       }),
       { os: "linux", expected: ["contracts"], files }
-    ).problems,
-    [
-      {
-        code: "FILE_DID_NOT_RUN",
-        suite: "contracts",
-        file: "packages/contracts/src/b.test.ts",
-      },
-    ]
+    ),
+    {
+      lines: [
+        "contracts: 1 files, 1 tests, 1 passed, 0 skipped, 0 todo, 0 failed",
+      ],
+      problems: [
+        {
+          code: "FILE_DID_NOT_RUN",
+          suite: "contracts",
+          file: "packages/contracts/src/b.test.ts",
+        },
+      ],
+    }
   );
 });
 
@@ -443,8 +502,15 @@ test("rejects a report that ran a test file its suite does not select", () => {
         }),
       }),
       { os: "linux", expected: ["process"], files }
-    ).problems,
-    [{ code: "UNSELECTED_FILE_RAN", suite: "process", file: alone }]
+    ),
+    {
+      lines: [
+        "process: 2 files, 2 tests, 2 passed, 0 skipped, 0 todo, 0 failed",
+      ],
+      problems: [
+        { code: "UNSELECTED_FILE_RAN", suite: "process", file: alone },
+      ],
+    }
   );
 });
 
@@ -472,15 +538,20 @@ test("rejects an intended exclusion that ran no test at all", () => {
       os: "windows",
       expected: ["runtime"],
       files,
-    }).problems,
-    [
-      {
-        code: "EXCLUDED_NO_TEST",
-        suite: "runtime",
-        file: relay,
-        os: "windows",
-      },
-    ]
+    }),
+    {
+      lines: [
+        "runtime: 6 files, 5 tests, 2 passed, 3 skipped, 0 todo, 0 failed",
+      ],
+      problems: [
+        {
+          code: "EXCLUDED_NO_TEST",
+          suite: "runtime",
+          file: relay,
+          os: "windows",
+        },
+      ],
+    }
   );
 });
 
@@ -738,42 +809,36 @@ ownedTest(
       return { ...result, status: result.code };
     };
     const run = (...args) => runWith(dir, ...args);
-    const contracts = fullReport("contracts");
-    writeFileSync(path.join(dir, "contracts.json"), JSON.stringify(contracts));
-    const ok = await run("--expect", "contracts");
-    assert.equal(ok.status, 0, ok.stderr);
-    assert.match(
-      ok.stdout,
-      new RegExp(
-        `^contracts: ${contracts.testResults.length} files, ${contracts.testResults.length} tests, ${contracts.testResults.length} passed`,
-        "m"
-      )
-    );
-    assert.match(
-      readFileSync(path.join(dir, judgedMarker), "utf8"),
-      /contracts/
-    );
-    const [dropped, ...kept] = contracts.testResults;
-    writeFileSync(
-      path.join(dir, "contracts.json"),
-      JSON.stringify({ testResults: kept })
-    );
-    /** 읽은 보고서마다의 수 줄(stdout)은 통과 장면이 본다. */
-    const failed = ({ status, signal, stderr }) => ({
-      status,
-      signal,
-      stderr,
-    });
     const whole = ({ status, signal, stdout, stderr }) => ({
       status,
       signal,
       stdout,
       stderr,
     });
+    const contracts = fullReport("contracts");
+    writeFileSync(path.join(dir, "contracts.json"), JSON.stringify(contracts));
+    const contractsLine = `contracts: ${contracts.testResults.length} files, ${contracts.testResults.length} tests, ${contracts.testResults.length} passed, 0 skipped, 0 todo, 0 failed\n`;
+    const ok = await run("--expect", "contracts");
+    assert.deepEqual(whole(ok), {
+      status: 0,
+      signal: null,
+      stdout: contractsLine,
+      stderr: "",
+    });
+    assert.equal(
+      readFileSync(path.join(dir, judgedMarker), "utf8"),
+      "judged contracts\n"
+    );
+    const [dropped, ...kept] = contracts.testResults;
+    writeFileSync(
+      path.join(dir, "contracts.json"),
+      JSON.stringify({ testResults: kept })
+    );
     const missingFile = await run("--expect", "contracts");
-    assert.deepEqual(failed(missingFile), {
+    assert.deepEqual(whole(missingFile), {
       status: 1,
       signal: null,
+      stdout: `contracts: ${kept.length} files, ${kept.length} tests, ${kept.length} passed, 0 skipped, 0 todo, 0 failed\n`,
       stderr: renderCheck([
         {
           code: "FILE_DID_NOT_RUN",
@@ -799,9 +864,10 @@ ownedTest(
     const coreFiles = suiteFiles(suiteNamed("core"), repositoryFiles);
     assert.ok(coreFiles.length > 0);
     const skippedOnly = await run("--expect", "contracts,core");
-    assert.deepEqual(failed(skippedOnly), {
+    assert.deepEqual(whole(skippedOnly), {
       status: 1,
       signal: null,
+      stdout: `${contractsLine}core: ${coreFiles.length} files, ${coreFiles.length} tests, 0 passed, ${coreFiles.length} skipped, 0 todo, 0 failed\n`,
       stderr: renderCheck(
         coreFiles
           .filter((file) => !coreSkips.has(file))
@@ -931,8 +997,14 @@ ownedTest(
     };
     const run = (name, ...files) => runIn(childEnv(dir), name, ...files);
     const passing = await run("fixture-pass", "passes.test.mjs");
-    assert.equal(passing.status, 0, passing.stderr);
-    assert.match(passing.stdout, /✔ adds/);
+    assert.deepEqual(
+      {
+        status: passing.status,
+        signal: passing.signal,
+        stderr: passing.stderr,
+      },
+      { status: 0, signal: null, stderr: "" }
+    );
     const written = JSON.parse(
       readFileSync(path.join(dir, "fixture-pass.json"), "utf8")
     );
@@ -966,7 +1038,14 @@ ownedTest(
       "fixture-helper",
       path.relative(fixtures, wrappedFile)
     );
-    assert.equal(throughHelper.status, 0, throughHelper.stderr);
+    assert.deepEqual(
+      {
+        status: throughHelper.status,
+        signal: throughHelper.signal,
+        stderr: throughHelper.stderr,
+      },
+      { status: 0, signal: null, stderr: "" }
+    );
     assert.deepEqual(
       JSON.parse(
         readFileSync(path.join(dir, "fixture-helper.json"), "utf8")
@@ -978,9 +1057,23 @@ ownedTest(
     );
     // 시험이 모두 건너뛰어져도 node:test는 0으로 끝난다. 그 보고서를 검사기가 거부한다.
     const skipped = await run("fixture-skip", "skips.test.mjs");
-    assert.equal(skipped.status, 0, skipped.stderr);
+    assert.deepEqual(
+      {
+        status: skipped.status,
+        signal: skipped.signal,
+        stderr: skipped.stderr,
+      },
+      { status: 0, signal: null, stderr: "" }
+    );
     const failing = await run("fixture-fail", "fails.test.mjs");
-    assert.equal(failing.status, 1);
+    assert.deepEqual(
+      {
+        status: failing.status,
+        signal: failing.signal,
+        stderr: failing.stderr,
+      },
+      { status: 1, signal: null, stderr: "" }
+    );
     assert.deepEqual(
       JSON.parse(
         readFileSync(path.join(dir, "fixture-fail.json"), "utf8")
@@ -997,7 +1090,10 @@ ownedTest(
       `import assert from "node:assert/strict";\nimport { test } from "node:test";\ntest("adds", () => {\n  assert.equal(1 + 1, 2);\n});\ntest("breaks while unfinished", { todo: "this check shows a todo" }, () => {\n  assert.equal(1 + 1, 3);\n});\n`
     );
     const todo = await run("fixture-todo", path.relative(fixtures, unfinished));
-    assert.equal(todo.status, 1, todo.stdout);
+    assert.deepEqual(
+      { status: todo.status, signal: todo.signal, stderr: todo.stderr },
+      { status: 1, signal: null, stderr: "" }
+    );
     assert.deepEqual(
       JSON.parse(
         readFileSync(path.join(dir, "fixture-todo.json"), "utf8")
@@ -1012,7 +1108,14 @@ ownedTest(
       ]
     );
     const missing = await run("fixture-missing", "missing.test.mjs");
-    assert.equal(missing.status, 1);
+    assert.deepEqual(
+      {
+        status: missing.status,
+        signal: missing.signal,
+        stderr: missing.stderr,
+      },
+      { status: 1, signal: null, stderr: "" }
+    );
     const judged = JSON.parse(
       readFileSync(path.join(dir, "fixture-skip.json"), "utf8")
     );
@@ -1025,12 +1128,18 @@ ownedTest(
         os: "linux",
         expected: [],
         files: [skipFile],
-      }).problems,
-      [{ code: "UNEXPECTED_REPORT", suite: "boot" }]
+      }),
+      {
+        lines: [],
+        problems: [{ code: "UNEXPECTED_REPORT", suite: "boot" }],
+      }
     );
     // 보고 폴더가 없으면(로컬) 보고서를 남기지 않고 줄 보고만 낸다.
     const local = await runIn(childEnv(""), "fixture-local", "passes.test.mjs");
-    assert.equal(local.status, 0, local.stderr);
+    assert.deepEqual(
+      { status: local.status, signal: local.signal, stderr: local.stderr },
+      { status: 0, signal: null, stderr: "" }
+    );
     assert.equal(existsSync(path.join(dir, "fixture-local.json")), false);
   }
 );

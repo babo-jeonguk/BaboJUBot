@@ -15,7 +15,7 @@ import {
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { statusText, type Outcome } from "./worker-run.ts";
+import type { Outcome } from "./worker-run.ts";
 import {
   WorkerUsage,
   renderSummary,
@@ -29,14 +29,18 @@ const clockScript = fileURLToPath(
 );
 const windows = process.platform === "win32";
 
-const statusLine = (detail: Outcome) => `status: ${statusText(detail)}`;
-
-function assertLine(output: string, line: string) {
-  assert.deepEqual(
-    output.split("\n").filter((each) => each === line),
-    [line],
-    output
-  );
+function durationSecondsOf(stdout: string) {
+  const lines = stdout
+    .split("\n")
+    .filter((line) => line.startsWith("duration: "));
+  assert.equal(lines.length, 1, stdout);
+  const [line] = lines;
+  assert.ok(line !== undefined, stdout);
+  const parsed = /^duration: (\d+)m(\d+)s$/.exec(line);
+  assert.ok(parsed !== null, line);
+  const seconds = Number(parsed[1]) * 60 + Number(parsed[2]);
+  assert.ok(Number.isInteger(seconds) && seconds >= 0, line);
+  return seconds;
 }
 
 // FAKE_STUBBORN·FAKE_MOVED의 명령은 SIGTERM 무시를 설치한 뒤 받은 코드로 시험의 연결을 쥐므로, 연결이 열렸으면 무시가 설치된 것이다.
@@ -209,8 +213,8 @@ function runner(
       child.send({ advance: ms });
     },
     ended: async () => {
-      const [code] = await owner.wait(closed, "SCRIPT_CHILD_EXIT");
-      return code;
+      const [code, signal] = await owner.wait(closed, "SCRIPT_CHILD_EXIT");
+      return { code, signal };
     },
   };
 }
@@ -306,8 +310,33 @@ ownedTest(
       writeFileSync(brief, text);
       const args = kind === "--brief" ? [kind, brief] : [kind, text];
       const run = runner(owner, f, 10, args, { entry: "product" });
-      assert.equal(await run.ended(), 0, run.output());
-      assertLine(run.stdout(), statusLine({ code: "FINISHED" }));
+      assert.deepEqual(
+        await run.ended(),
+        { code: 0, signal: null },
+        run.output()
+      );
+      assert.equal(run.stderr(), "", run.output());
+      assert.equal(
+        run.stdout(),
+        renderSummary({
+          status: { code: "FINISHED" },
+          model: "fake/model",
+          session: "ses_fake",
+          attempts: 1,
+          durationSeconds: durationSecondsOf(run.stdout()),
+          steps: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0 },
+          unreadableSteps: 0,
+          written: [],
+          denied: [],
+          errors: [],
+          unreadable: [],
+          out: path.join(f.dir, "out.jsonl"),
+          errFile: path.join(f.dir, "out.err"),
+          report: "",
+        }),
+        `${kind}: ${run.output()}`
+      );
       const calls = readFileSync(f.calls, "utf8")
         .split("\n")
         .filter(Boolean)
@@ -405,7 +434,11 @@ ownedTest(
       events: [...events, "not JSON", "[1, 2]"],
     });
     const run = runner(owner, f, 10);
-    assert.equal(await run.ended(), 2, run.output());
+    assert.deepEqual(
+      await run.ended(),
+      { code: 2, signal: null },
+      run.output()
+    );
     assert.equal(run.stderr(), "");
     assert.equal(
       run.stdout(),
@@ -495,12 +528,17 @@ ownedTest(
     writeFileSync(brief, bigBrief);
     const errno = await briefWriteErrno(owner);
     const run = runner(owner, f, 10, ["--brief", brief]);
-    assert.equal(await run.ended(), 4, run.output());
+    assert.deepEqual(
+      await run.ended(),
+      { code: 4, signal: null },
+      run.output()
+    );
+    assert.equal(run.stderr(), "", run.output());
     const status: Outcome = {
       code: "BRIEF_UNSENT",
       send: { code: "WRITE_FAILED", errno },
     };
-    assert.equal(run.stdout(), stepFreeSummary(f, status, 2, 0));
+    assert.equal(run.stdout(), stepFreeSummary(f, status, 2, 0), run.output());
   }
 );
 
@@ -512,14 +550,32 @@ ownedTest(
     const brief = path.join(f.dir, "brief.md");
     writeFileSync(brief, bigBrief);
     const run = runner(owner, f, 10, ["--brief", brief]);
-    assert.equal(await run.ended(), 0, run.output());
-    assertLine(run.stdout(), statusLine({ code: "FINISHED" }));
-    assertLine(run.stdout(), "attempts: 2");
-    assertLine(run.stdout(), "errors: -");
-    assertLine(run.stdout(), "unreadable: -");
-    assertLine(
+    assert.deepEqual(
+      await run.ended(),
+      { code: 0, signal: null },
+      run.output()
+    );
+    assert.equal(run.stderr(), "", run.output());
+    assert.equal(
       run.stdout(),
-      "steps: 0  tokens: in 0 out 0 reasoning 0 cache-read 0"
+      renderSummary({
+        status: { code: "FINISHED" },
+        model: "fake/model",
+        session: "ses_fake",
+        attempts: 2,
+        durationSeconds: 0,
+        steps: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0 },
+        unreadableSteps: 0,
+        written: [],
+        denied: [],
+        errors: [],
+        unreadable: [],
+        out: path.join(f.dir, "out.jsonl"),
+        errFile: path.join(f.dir, "out.err"),
+        report: "",
+      }),
+      run.output()
     );
     const calls = readFileSync(f.calls, "utf8")
       .split("\n")
@@ -543,12 +599,21 @@ ownedTest(
     const run = runner(owner, f, 10, ["--brief", brief]);
     await f.lifelines.connected("ready");
     run.advance(10 * 60_000);
-    assert.equal(await run.ended(), 4, run.output());
+    assert.deepEqual(
+      await run.ended(),
+      { code: 4, signal: null },
+      run.output()
+    );
+    assert.equal(run.stderr(), "", run.output());
     const status: Outcome = {
       code: "BRIEF_UNSENT",
       send: { code: "WRITE_FAILED", errno },
     };
-    assert.equal(run.stdout(), stepFreeSummary(f, status, 1, 600));
+    assert.equal(
+      run.stdout(),
+      stepFreeSummary(f, status, 1, 600),
+      run.output()
+    );
     assert.equal(readFileSync(f.launches, "utf8"), "launch\n");
   }
 );
@@ -561,10 +626,16 @@ ownedTest(
     const run = runner(owner, f, 10);
     await f.lifelines.connected("ready");
     run.advance(10 * 60_000);
-    assert.equal(await run.ended(), 4, run.output());
+    assert.deepEqual(
+      await run.ended(),
+      { code: 4, signal: null },
+      run.output()
+    );
+    assert.equal(run.stderr(), "", run.output());
     assert.equal(
       run.stdout(),
-      stepFreeSummary(f, { code: "LIMIT", limitMs: 600_000 }, 1, 600)
+      stepFreeSummary(f, { code: "LIMIT", limitMs: 600_000 }, 1, 600),
+      run.output()
     );
     assert.equal(readFileSync(f.launches, "utf8"), "launch\n");
   }
@@ -578,7 +649,17 @@ ownedTest(
     const run = runner(owner, f, 10);
     await f.lifelines.connected("stubborn");
     run.advance(10 * 60_000);
-    assert.equal(await run.ended(), 4, run.output());
+    assert.deepEqual(
+      await run.ended(),
+      { code: 4, signal: null },
+      run.output()
+    );
+    assert.equal(run.stderr(), "", run.output());
+    assert.equal(
+      run.stdout(),
+      stepFreeSummary(f, { code: "LIMIT", limitMs: 600_000 }, 1, 600),
+      run.output()
+    );
     await f.lifelines.closed("stubborn");
   }
 );
@@ -591,7 +672,17 @@ ownedTest(
     const run = runner(owner, f, 10);
     await f.lifelines.connected("moved");
     run.advance(10 * 60_000);
-    assert.equal(await run.ended(), 4, run.output());
+    assert.deepEqual(
+      await run.ended(),
+      { code: 4, signal: null },
+      run.output()
+    );
+    assert.equal(run.stderr(), "", run.output());
+    assert.equal(
+      run.stdout(),
+      stepFreeSummary(f, { code: "LIMIT", limitMs: 600_000 }, 1, 600),
+      run.output()
+    );
     await f.lifelines.closed("moved");
   }
 );
@@ -605,7 +696,17 @@ ownedTest(
     const run = runner(owner, f, 10);
     await f.lifelines.connected("stubborn");
     run.child.kill("SIGTERM");
-    assert.equal(await run.ended(), 128 + 15, run.output());
+    assert.deepEqual(
+      await run.ended(),
+      { code: 128 + 15, signal: null },
+      run.output()
+    );
+    assert.equal(run.stderr(), "", run.output());
+    assert.equal(
+      run.stdout(),
+      stepFreeSummary(f, { code: "SIGNAL", signal: "SIGTERM" }, 1, 0),
+      run.output()
+    );
     await f.lifelines.closed("stubborn");
   },
   { skip: windows ? "Windows cannot send a signal the runner handles" : false }
@@ -621,7 +722,9 @@ ownedTest(
     const run = runner(owner, f, 10);
     await f.lifelines.connected("stubborn");
     run.child.kill("SIGKILL");
-    await run.ended();
+    assert.deepEqual(await run.ended(), { code: null, signal: "SIGKILL" });
+    assert.equal(run.stdout(), "");
+    assert.equal(run.stderr(), "");
     await f.lifelines.closed("stubborn");
   }
 );

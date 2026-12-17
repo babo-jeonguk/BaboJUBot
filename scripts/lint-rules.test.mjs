@@ -251,7 +251,12 @@ test("a script may remove files and call removeFolderWithin", async () => {
 
 const sleep = "await new Promise((resolve) => setTimeout(resolve, 50));\n";
 const commentedAreas = [
-  { places: testPlaces, rule: "tests/no-fixed-time-wait", violation: sleep },
+  {
+    places: testPlaces,
+    rule: "tests/no-fixed-time-wait",
+    messageId: "fixed",
+    violation: sleep,
+  },
   {
     places: [
       "scripts/lint-sample.mjs",
@@ -259,6 +264,7 @@ const commentedAreas = [
       "apps/web/src/lint-sample.tsx",
     ],
     rule: "no-empty-pattern",
+    messageId: "unexpected",
     violation: "const {} = {};\n",
   },
 ];
@@ -284,18 +290,24 @@ const liftingComments = {
 
 for (const [shape, comment] of Object.entries(liftingComments))
   test(`a comment that ${shape} does not lift the rule`, async () => {
-    for (const { places, rule, violation } of commentedAreas)
+    for (const { places, rule, messageId, violation } of commentedAreas)
       for (const place of places) {
         const code = comment(rule, violation);
         const messages = await lint(code, place, [rule, directive]);
+        const expected = [
+          diagnostic(directive, "disallowEslint"),
+          diagnostic(rule, messageId),
+          ...(shape === "disables a rule over a range"
+            ? [diagnostic(directive, "disallowEslint")]
+            : []),
+        ];
         assert.deepEqual(
-          messages.filter((m) => m.ruleId === rule).map((m) => m.severity),
-          [2],
+          messages.map((message) => ({
+            ruleId: message.ruleId,
+            messageId: message.messageId,
+          })),
+          expected,
           `${place}: ${code}`
-        );
-        assert.ok(
-          messages.some((m) => m.ruleId === directive && m.severity === 2),
-          `${place}: the comment is not reported`
         );
       }
   });
@@ -346,14 +358,21 @@ test("every directive comment ESLint reads is reported in every code area, and o
         const fatal = result.messages.filter((m) => m.fatal);
         if (fatal.length)
           throw new Error(`${place}: parsing failed: ${fatal[0]?.message}`);
-        const reported = result.messages.some((m) => m.ruleId === directive);
-        const eslintReads = result.messages.some(
-          (m) => m.ruleId === null && m.fatal !== true
-        );
-        if (eslintReads) read += 1;
-        if (reported !== eslintReads)
+        const messages = result.messages.map(({ ruleId, messageId }) => ({
+          ruleId,
+          messageId,
+        }));
+        const eslintReads = comment.startsWith("/*") || kind.endsWith("-line");
+        const expected = eslintReads
+          ? [
+              { ruleId: directive, messageId: "disallowEslint" },
+              { ruleId: null, messageId: undefined },
+            ]
+          : [];
+        if (messages.length > 0) read += 1;
+        if (!isDeepStrictEqual(messages, expected))
           wrong.push(
-            `${place} ${kind} ${comment}: no-use ${reported}, ESLint reads ${eslintReads}`
+            `${place} ${kind} ${comment}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(messages)}`
           );
       }
   assert.deepEqual(wrong, []);

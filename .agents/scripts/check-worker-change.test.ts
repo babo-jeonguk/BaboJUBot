@@ -110,6 +110,7 @@ async function run(owner: TieredOwner, cwd: string, args: string[]) {
   );
   return {
     status: result.code,
+    signal: result.signal,
     stdout: result.stdout,
     stderr: result.stderr,
   };
@@ -134,11 +135,17 @@ function check(
 }
 
 function assertProblem(
-  result: { status: number | null; stdout: string; stderr: string },
+  result: {
+    status: number | null;
+    signal: string | null;
+    stdout: string;
+    stderr: string;
+  },
   problems: readonly ChangeProblem[]
 ) {
   assert.deepEqual(result, {
     status: 1,
+    signal: null,
     stdout: "",
     stderr: renderProblems(problems),
   });
@@ -157,6 +164,7 @@ ownedTest(
     });
     assert.deepEqual(result, {
       status: 0,
+      signal: null,
       stdout: renderOk(2, 1),
       stderr: "",
     });
@@ -508,6 +516,7 @@ for (const file of [
       });
       assert.deepEqual(result, {
         status: 0,
+        signal: null,
         stdout: renderOk(1, 1),
         stderr: "",
       });
@@ -540,6 +549,7 @@ ownedTest(
         await run(owner, cwd, args),
         {
           status: 2,
+          signal: null,
           stdout: "",
           stderr: renderUsage({ code: "REQUIRED_MISSING" }),
         },

@@ -91,6 +91,23 @@ function recording(recordings) {
   return rows;
 }
 
+/** 녹화 줄을 kind별로 묶는다. 한 kind 안의 차례는 받은 차례 그대로 남긴다. */
+function byKind(rows) {
+  /** @type {Record<string, unknown[]>} */
+  const grouped = {};
+  for (const row of rows) (grouped[row.kind] ??= []).push(row);
+  return grouped;
+}
+
+/** 실제 시계로 생긴 `ms`는 그 줄에서 읽고 음 아닌 정수인지만 확인한다. */
+function msOf(row) {
+  assert.ok(
+    row !== undefined && Number.isInteger(row.ms) && row.ms >= 0,
+    JSON.stringify(row)
+  );
+  return row.ms;
+}
+
 /** 녹화를 다시 읽는 간격. 중계는 기록을 썼다고 알리지 않아 다시 읽어 본다. */
 const recordedRowPollMs = 20;
 
@@ -130,8 +147,8 @@ function recordCli(owner, args, env = {}) {
     stdout: () => stdout,
     stderr: () => stderr,
     ended: async () => {
-      const [code] = await owner.wait(closed, "SCRIPT_CHILD_EXIT");
-      return code;
+      const [code, signal] = await owner.wait(closed, "SCRIPT_CHILD_EXIT");
+      return { code, signal };
     },
   };
 }
@@ -253,6 +270,11 @@ ownedTest(
         2,
         `${args.length} arguments: ${result.stderr}`
       );
+      assert.equal(
+        result.stdout,
+        "",
+        `${args.length} arguments: ${result.stderr}`
+      );
       // 최상위 스크립트는 렌더 함수가 없어 사람이 읽는 사용법 글을 stderr 전체로 비교한다.
       assert.equal(
         result.stderr,
@@ -270,26 +292,63 @@ ownedTest(
     const { recordings, program } = await folders(owner);
     const run = recordCli(owner, [recordings, process.execPath, program]);
     run.child.stdin.end("hello\n");
-    assert.equal(await run.ended(), 3, run.stderr());
+    assert.deepEqual(
+      await run.ended(),
+      { code: 3, signal: null },
+      run.stderr()
+    );
     assert.equal(run.stdout(), "echo:hello\n");
     assert.equal(run.stderr(), "fake stderr\n");
     const rows = recording(recordings);
-    assert.deepEqual(rows.find((row) => row.kind === "start")?.argv, [program]);
-    assert.deepEqual(
-      rows
-        .filter((row) => row.kind === "stdin" || row.kind === "stdout")
-        .map((row) => [row.kind, row.text]),
-      [
-        ["stdin", "hello\n"],
-        ["stdout", "echo:hello\n"],
-      ]
-    );
-    assert.ok(rows.some((row) => row.kind === "stdin-end"));
-    assert.ok(rows.some((row) => row.kind === "stderr"));
-    assert.deepEqual(
-      rows.filter((row) => row.kind === "exit").map(({ code }) => code),
-      [3]
-    );
+    const grouped = byKind(rows);
+    assert.equal(rows.length, 6, JSON.stringify(rows));
+    assert.equal(rows[0]?.kind, "start");
+    assert.equal(rows[rows.length - 1]?.kind, "exit");
+    assert.deepEqual(grouped, {
+      start: [
+        {
+          ms: msOf(grouped.start?.[0]),
+          kind: "start",
+          argv: [program],
+          cwd: process.cwd(),
+        },
+      ],
+      stdin: [
+        {
+          ms: msOf(grouped.stdin?.[0]),
+          kind: "stdin",
+          text: "hello\n",
+        },
+      ],
+      "stdin-end": [
+        {
+          ms: msOf(grouped["stdin-end"]?.[0]),
+          kind: "stdin-end",
+        },
+      ],
+      stderr: [
+        {
+          ms: msOf(grouped.stderr?.[0]),
+          kind: "stderr",
+          text: "fake stderr\n",
+        },
+      ],
+      stdout: [
+        {
+          ms: msOf(grouped.stdout?.[0]),
+          kind: "stdout",
+          text: "echo:hello\n",
+        },
+      ],
+      exit: [
+        {
+          ms: msOf(grouped.exit?.[0]),
+          kind: "exit",
+          code: 3,
+          signal: null,
+        },
+      ],
+    });
   }
 );
 
@@ -305,7 +364,12 @@ ownedTest(
       FAKE_BULK: String(count),
     });
     run.child.stdin.end("last\n");
-    assert.equal(await run.ended(), 3, run.stderr());
+    assert.deepEqual(
+      await run.ended(),
+      { code: 3, signal: null },
+      run.stderr()
+    );
+    assert.equal(run.stderr(), "fake stderr\n");
     const expected = `${bulkLines(count)}echo:last\n`;
     assert.equal(run.stdout().length, expected.length);
     assert.ok(
@@ -345,49 +409,93 @@ ownedTest(
     // 기록이 읽히도록 압축하지 않은 응답을 받는다.
     assert.deepEqual(encodings, ["identity"]);
     run.child.stdin.end();
-    assert.equal(await run.ended(), 3, run.stderr());
-    const rows = recording(recordings);
     assert.deepEqual(
-      rows
-        .filter((row) => row.kind.startsWith("http-"))
-        .map(({ kind, method, url, status, text }) => ({
-          kind,
-          method,
-          url,
-          status,
-          text,
-        })),
-      [
+      await run.ended(),
+      { code: 3, signal: null },
+      run.stderr()
+    );
+    assert.equal(
+      run.stdout(),
+      `${JSON.stringify({ type: "server.listening", url: proxy.href })}\n`
+    );
+    assert.equal(run.stderr(), "fake stderr\n");
+    const rows = recording(recordings);
+    const grouped = byKind(rows);
+    const firstHttp = rows.find((row) => row.kind.startsWith("http-"));
+    assert.equal(typeof firstHttp?.id, "string", JSON.stringify(rows));
+    assert.equal(rows[0]?.kind, "start");
+    assert.equal(rows[rows.length - 1]?.kind, "exit");
+    assert.deepEqual(grouped, {
+      start: [
         {
+          ms: msOf(grouped.start?.[0]),
+          kind: "start",
+          argv: [program],
+          cwd: process.cwd(),
+        },
+      ],
+      stderr: [
+        {
+          ms: msOf(grouped.stderr?.[0]),
+          kind: "stderr",
+          text: "fake stderr\n",
+        },
+      ],
+      stdout: [
+        {
+          ms: msOf(grouped.stdout?.[0]),
+          kind: "stdout",
+          text: `${JSON.stringify({ type: "server.listening", url: announced })}\n`,
+        },
+      ],
+      "stdin-end": [
+        {
+          ms: msOf(grouped["stdin-end"]?.[0]),
+          kind: "stdin-end",
+        },
+      ],
+      "http-request": [
+        {
+          ms: msOf(grouped["http-request"]?.[0]),
           kind: "http-request",
+          id: firstHttp?.id,
           method: "GET",
           url: "/hello",
-          status: undefined,
-          text: undefined,
+          body: "",
         },
+      ],
+      "http-response": [
         {
+          ms: msOf(grouped["http-response"]?.[0]),
           kind: "http-response",
-          method: undefined,
-          url: undefined,
+          id: firstHttp?.id,
           status: 200,
-          text: undefined,
         },
+      ],
+      "http-chunk": [
         {
+          ms: msOf(grouped["http-chunk"]?.[0]),
           kind: "http-chunk",
-          method: undefined,
-          url: undefined,
-          status: undefined,
+          id: firstHttp?.id,
           text: "upstream:/hello",
         },
+      ],
+      "http-end": [
         {
+          ms: msOf(grouped["http-end"]?.[0]),
           kind: "http-end",
-          method: undefined,
-          url: undefined,
-          status: undefined,
-          text: undefined,
+          id: firstHttp?.id,
         },
-      ]
-    );
+      ],
+      exit: [
+        {
+          ms: msOf(grouped.exit?.[0]),
+          kind: "exit",
+          code: 3,
+          signal: null,
+        },
+      ],
+    });
   }
 );
 
@@ -424,17 +532,37 @@ ownedTest(
     );
     assert.equal(connection.reply(), "");
     run.child.stdin.end();
-    assert.equal(await run.ended(), 3, run.stderr());
-    const rows = recording(recordings);
     assert.deepEqual(
-      rows
-        .filter((row) => row.kind.startsWith("http-"))
-        .map(({ kind, code }) => [kind, code]),
-      [
-        ["http-request", undefined],
-        ["http-error", "HPE_INVALID_CONSTANT"],
-      ]
+      await run.ended(),
+      { code: 3, signal: null },
+      run.stderr()
     );
+    assert.equal(
+      run.stdout(),
+      `${JSON.stringify({ type: "server.listening", url: proxy.href })}\n`
+    );
+    assert.equal(run.stderr(), "fake stderr\n");
+    const rows = recording(recordings);
+    const httpRows = rows.filter((row) => row.kind.startsWith("http-"));
+    assert.equal(httpRows.length, 2, JSON.stringify(rows));
+    const [request, failure] = httpRows;
+    assert.equal(typeof request.id, "string", JSON.stringify(rows));
+    assert.deepEqual(httpRows, [
+      {
+        ms: msOf(request),
+        kind: "http-request",
+        id: request.id,
+        method: "GET",
+        url: "/x",
+        body: "",
+      },
+      {
+        ms: msOf(failure),
+        kind: "http-error",
+        id: request.id,
+        code: "HPE_INVALID_CONSTANT",
+      },
+    ]);
   }
 );
 
@@ -470,20 +598,67 @@ ownedTest(
     connection.socket.end("abc");
     await recordedRow(owner, recordings, "http-request-error");
     run.child.stdin.end();
-    assert.equal(await run.ended(), 3, run.stderr());
     assert.deepEqual(
-      recording(recordings)
-        .filter((row) => row.kind.startsWith("http-"))
-        .map(({ kind, method, url, code }) => ({ kind, method, url, code })),
-      [
+      await run.ended(),
+      { code: 3, signal: null },
+      run.stderr()
+    );
+    assert.equal(
+      run.stdout(),
+      `${JSON.stringify({ type: "server.listening", url: proxy.href })}\n`
+    );
+    assert.equal(run.stderr(), "fake stderr\n");
+    const rows = recording(recordings);
+    const grouped = byKind(rows);
+    assert.equal(rows[0]?.kind, "start");
+    assert.equal(rows[rows.length - 1]?.kind, "exit");
+    assert.deepEqual(grouped, {
+      start: [
         {
+          ms: msOf(grouped.start?.[0]),
+          kind: "start",
+          argv: [program],
+          cwd: process.cwd(),
+        },
+      ],
+      stderr: [
+        {
+          ms: msOf(grouped.stderr?.[0]),
+          kind: "stderr",
+          text: "fake stderr\n",
+        },
+      ],
+      stdout: [
+        {
+          ms: msOf(grouped.stdout?.[0]),
+          kind: "stdout",
+          text: `${JSON.stringify({ type: "server.listening", url: announced })}\n`,
+        },
+      ],
+      "stdin-end": [
+        {
+          ms: msOf(grouped["stdin-end"]?.[0]),
+          kind: "stdin-end",
+        },
+      ],
+      "http-request-error": [
+        {
+          ms: msOf(grouped["http-request-error"]?.[0]),
           kind: "http-request-error",
           method: "POST",
           url: "/x",
           code: "ECONNRESET",
         },
-      ]
-    );
+      ],
+      exit: [
+        {
+          ms: msOf(grouped.exit?.[0]),
+          kind: "exit",
+          code: 3,
+          signal: null,
+        },
+      ],
+    });
     assert.deepEqual(received, []);
   }
 );
@@ -519,7 +694,16 @@ ownedTest(
       ["HTTP/1.1", "400"]
     );
     run.child.stdin.end();
-    assert.equal(await run.ended(), 3, run.stderr());
+    assert.deepEqual(
+      await run.ended(),
+      { code: 3, signal: null },
+      run.stderr()
+    );
+    assert.equal(
+      run.stdout(),
+      `${JSON.stringify({ type: "server.listening", url: proxy.href })}\n`
+    );
+    assert.equal(run.stderr(), "fake stderr\n");
     assert.deepEqual(
       recording(recordings).filter((row) => row.kind.startsWith("http-")),
       []
@@ -536,16 +720,40 @@ ownedTest(
     assert.equal(existsSync(missing), false);
     const run = recordCli(owner, [recordings, missing]);
     run.child.stdin.end();
-    assert.equal(await run.ended(), 127, run.stderr());
-    const rows = recording(recordings);
     assert.deepEqual(
-      rows.filter((row) => row.kind === "spawn-error").length,
-      1,
-      JSON.stringify(rows)
+      await run.ended(),
+      { code: 127, signal: null },
+      run.stderr()
     );
-    assert.equal(
-      rows.some((row) => row.kind === "exit"),
-      false
-    );
+    assert.equal(run.stdout(), "");
+    assert.equal(run.stderr(), "");
+    const rows = recording(recordings);
+    const grouped = byKind(rows);
+    assert.equal(rows.length, 3, JSON.stringify(rows));
+    assert.equal(rows[0]?.kind, "start");
+    assert.equal(rows[rows.length - 1]?.kind, "spawn-error");
+    assert.deepEqual(grouped, {
+      start: [
+        {
+          ms: msOf(grouped.start?.[0]),
+          kind: "start",
+          argv: [],
+          cwd: process.cwd(),
+        },
+      ],
+      "stdin-end": [
+        {
+          ms: msOf(grouped["stdin-end"]?.[0]),
+          kind: "stdin-end",
+        },
+      ],
+      "spawn-error": [
+        {
+          ms: msOf(grouped["spawn-error"]?.[0]),
+          kind: "spawn-error",
+          code: "ENOENT",
+        },
+      ],
+    });
   }
 );

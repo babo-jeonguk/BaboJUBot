@@ -62,6 +62,7 @@ for (const { script, args, stderr: expected } of scripts)
         if (result.error) throw result.error;
         assert.equal(result.signal, null, result.stderr);
         assert.equal(result.status, 2, result.stderr);
+        assert.equal(result.stdout, "");
         // 최상위 스크립트는 렌더 함수가 없어 사람이 읽는 사용법 글을 stderr 전체로 비교한다.
         assert.equal(result.stderr, expected);
         assert.equal(existsSync(path.join(folder, "fixture.json")), false);

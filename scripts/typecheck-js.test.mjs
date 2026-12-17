@@ -325,18 +325,13 @@ ownedTest(
       ["ui/sample.js", "ui/sample.jsx"]
     );
     const problems = ownershipProblems(folder);
-    assert.deepEqual(
-      problems.map((problem) => ({
-        code: problem.code,
-        namesakes: "namesakes" in problem ? problem.namesakes : undefined,
-      })),
-      [
-        {
-          code: "NO_CONFIG",
-          namesakes: ["ui/sample.js", "ui/sample.jsx"],
-        },
-      ]
-    );
+    assert.deepEqual(problems, [
+      {
+        code: "NO_CONFIG",
+        file: "ui/sample.jsx",
+        namesakes: ["ui/sample.js", "ui/sample.jsx"],
+      },
+    ]);
     const [problem] = problems;
     assert.ok(problem && "namesakes" in problem, "no NO_CONFIG problem");
     assert.ok(problem.namesakes.includes(problem.file));

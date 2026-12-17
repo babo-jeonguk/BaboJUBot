@@ -201,12 +201,26 @@ ownedTest(
     ])
       await withGate(owner, prepare, async ({ run, executed, ledger }) => {
         const result = await run();
-        assert.equal(result.stopReason, "failed");
+        assert.deepEqual(result, {
+          stopReason: "failed",
+          error: "Chaos harness did not start the live run (no budget).",
+          summary: null,
+          usage: null,
+          nextSession: null,
+        });
         assert.deepEqual(executed, []);
-        assert.deepEqual(
-          ledger.read().map((e) => [e.kind, e.reason]),
-          [["refused", "no_budget"]]
-        );
+        const records = ledger.read();
+        assert.equal(records.length, 1, JSON.stringify(records));
+        assert.ok(Number.isInteger(records[0].at), JSON.stringify(records));
+        assert.deepEqual(records, [
+          {
+            at: records[0].at,
+            kind: "refused",
+            scene: null,
+            runId: "run-1",
+            reason: "no_budget",
+          },
+        ]);
       });
   }
 );
@@ -220,12 +234,27 @@ ownedTest(
       () => {},
       async ({ run, executed, ledger }) => {
         const result = await run();
-        assert.equal(result.stopReason, "failed");
+        assert.deepEqual(result, {
+          stopReason: "failed",
+          error: "Chaos harness did not start the live run (no free model).",
+          summary: null,
+          usage: null,
+          nextSession: null,
+        });
         assert.deepEqual(executed, []);
-        assert.deepEqual(
-          ledger.read().map((e) => [e.kind, e.reason, e.readinessFailure]),
-          [["refused", "no_free_model", "ECONNRESET"]]
-        );
+        const records = ledger.read();
+        assert.equal(records.length, 1, JSON.stringify(records));
+        assert.ok(Number.isInteger(records[0].at), JSON.stringify(records));
+        assert.deepEqual(records, [
+          {
+            at: records[0].at,
+            kind: "refused",
+            scene: "a",
+            runId: "run-1",
+            reason: "no_free_model",
+            readinessFailure: "ECONNRESET",
+          },
+        ]);
       },
       async () => {
         throw Object.assign(new Error("socket hang up"), {
@@ -250,10 +279,10 @@ ownedTest(
     );
     const file = path.join(dir, "token");
     // 문자열·버퍼가 아닌 내용은 파일을 만든 뒤 쓰기에서 실패한다.
-    await assert.rejects(
-      async () => writeSecretFile(file, { not: "text" }),
-      TypeError
-    );
+    await assert.rejects(async () => writeSecretFile(file, { not: "text" }), {
+      name: "TypeError",
+      code: "ERR_INVALID_ARG_TYPE",
+    });
     assert.deepEqual(readdirSync(dir), []);
   }
 );
@@ -270,7 +299,7 @@ ownedTest(
     writeSecretFile(file, '{"before":true}');
     await assert.rejects(
       async () => writeSecretFile(file, { not: "text" }, { replace: true }),
-      TypeError
+      { name: "TypeError", code: "ERR_INVALID_ARG_TYPE" }
     );
     assert.deepEqual(readdirSync(dir), ["control.json"]);
     assert.equal(readFileSync(file, "utf8"), '{"before":true}');

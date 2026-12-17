@@ -29,12 +29,6 @@ const workflow = fileURLToPath(
 const diff = (...entries: string[][]) =>
   entries.map((fields) => `${fields.join("\0")}\0`).join("");
 
-const annotations = (stdout: string) =>
-  stdout.split("\n").filter((line) => line.startsWith("::error"));
-
-const annotationHeads = (stdout: string) =>
-  annotations(stdout).map((line) => line.slice(0, line.indexOf("::", 2)));
-
 const check = (input: string) => {
   const result = spawnSync(process.execPath, [script], {
     input,
@@ -247,8 +241,10 @@ async function runDiffStep(
     "the changes step"
   );
   return {
-    ...result,
     status: result.code,
+    signal: result.signal,
+    stdout: result.stdout,
+    stderr: result.stderr,
     outputs: readFileSync(output, "utf8"),
   };
 }
@@ -267,13 +263,23 @@ ownedTest(
     const repo = await changesRepository(owner, { main: false });
     repo.add("typed.ts");
     const passed = await runDiffStep(owner, repo.cwd, repo.base);
-    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
-    assert.match(passed.outputs, /^code=true$/m);
+    assert.deepEqual(passed, {
+      status: 0,
+      signal: null,
+      stdout: "code=true\nfiles=false\n",
+      stderr: "",
+      outputs: "code=true\nfiles=false\n",
+    });
 
     repo.add("new.mjs");
     const refused = await runDiffStep(owner, repo.cwd, repo.base);
-    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
-    assert.deepEqual(annotations(refused.stdout), [annotation("new.mjs")]);
+    assert.deepEqual(refused, {
+      status: 1,
+      signal: null,
+      stdout: `code=true\nfiles=false\n${annotation("new.mjs")}\n`,
+      stderr: "",
+      outputs: "code=true\nfiles=false\n",
+    });
   },
   { skip: bashOnly }
 );
@@ -291,17 +297,17 @@ ownedTest(
       "1234567890123456789012345678901234567890",
     ]) {
       const refused = await runDiffStep(owner, repo.cwd, base);
-      assert.equal(
-        refused.status,
-        1,
-        `${base}: ${refused.stdout}${refused.stderr}`
-      );
       assert.deepEqual(
-        annotations(refused.stdout),
-        [annotation("new.mjs")],
+        refused,
+        {
+          status: 1,
+          signal: null,
+          stdout: `code=true\nfiles=true\n${annotation("new.mjs")}\n`,
+          stderr: "",
+          outputs: "code=true\nfiles=true\n",
+        },
         `${base}`
       );
-      assert.match(refused.outputs, /^code=true\nfiles=true$/m, `${base}`);
     }
   },
   { skip: bashOnly }
@@ -314,10 +320,14 @@ ownedTest(
     const repo = await changesRepository(owner, { main: false });
     repo.add("typed.ts");
     const result = await runDiffStep(owner, repo.cwd, undefined);
-    assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.deepEqual(annotationHeads(result.stdout), [
-      "::error title=missing JavaScript base",
-    ]);
+    assert.deepEqual(result, {
+      status: 1,
+      signal: null,
+      stdout:
+        "code=true\nfiles=true\n::error title=missing JavaScript base::no base to check new JavaScript files against (origin/main is missing)\n",
+      stderr: "",
+      outputs: "code=true\nfiles=true\n",
+    });
   },
   { skip: bashOnly }
 );
