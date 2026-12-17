@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
@@ -10,6 +11,15 @@ import {
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
+import {
+  renderOk,
+  renderProblems,
+  renderUsage,
+  type ChangeProblem,
+  type ChangeUsage,
+  type TestEnding,
+} from "./check-worker-change.ts";
+import type { ProtectedReason } from "./protected-files.ts";
 
 const script = fileURLToPath(
   new URL("./check-worker-change.ts", import.meta.url)
@@ -98,7 +108,11 @@ async function run(owner: TieredOwner, cwd: string, args: string[]) {
     },
     "the worker change check"
   );
-  return { status: result.code, output: result.stdout + result.stderr };
+  return {
+    status: result.code,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
 }
 
 function check(
@@ -120,11 +134,14 @@ function check(
 }
 
 function assertProblem(
-  result: { status: number | null; output: string },
-  reason: RegExp
+  result: { status: number | null; stdout: string; stderr: string },
+  problems: readonly ChangeProblem[]
 ) {
-  assert.equal(result.status, 1, result.output);
-  assert.match(result.output, reason);
+  assert.deepEqual(result, {
+    status: 1,
+    stdout: "",
+    stderr: renderProblems(problems),
+  });
 }
 
 ownedTest(
@@ -138,10 +155,11 @@ ownedTest(
       allow: ["src/*.ts"],
       reported: ["src/b.ts", "src/a.ts"],
     });
-    assert.equal(result.status, 0, result.output);
-    assert.equal(result.output.trim().split("\n").length, 1);
-    assert.match(result.output, /ok: 2 files, 1 test command/);
-    assert.doesNotMatch(result.output, /noisy output/);
+    assert.deepEqual(result, {
+      status: 0,
+      stdout: renderOk(2, 1),
+      stderr: "",
+    });
   }
 );
 
@@ -154,7 +172,13 @@ ownedTest(
     const result = await check(owner, repo, {
       reported: ["src/a.test.ts"],
     });
-    assertProblem(result, /protected file changed: src\/a\.test\.ts/);
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: "src/a.test.ts",
+        reason: { code: "TEST_FILE" },
+      },
+    ]);
   }
 );
 
@@ -169,8 +193,18 @@ ownedTest(
       allow: ["*"],
       reported: ["src/new.test.ts", "eslint.config.js"],
     });
-    assertProblem(result, /protected file changed: src\/new\.test\.ts/);
-    assertProblem(result, /protected file changed: eslint\.config\.js/);
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: "eslint.config.js",
+        reason: { code: "CHECK_SETTING" },
+      },
+      {
+        code: "PROTECTED_FILE",
+        file: "src/new.test.ts",
+        reason: { code: "TEST_FILE" },
+      },
+    ]);
   }
 );
 
@@ -180,7 +214,13 @@ ownedTest("reports a deleted test", "process", async (owner) => {
   const result = await check(owner, repo, {
     reported: ["src/a.test.ts"],
   });
-  assertProblem(result, /protected file changed: src\/a\.test\.ts/);
+  assertProblem(result, [
+    {
+      code: "PROTECTED_FILE",
+      file: "src/a.test.ts",
+      reason: { code: "TEST_FILE" },
+    },
+  ]);
 });
 
 ownedTest(
@@ -198,7 +238,18 @@ ownedTest(
       allow: ["*"],
       reported: [".opencode/agents/dev-worker.md", "src/a.test.ts"],
     });
-    assertProblem(result, /protected file changed: src\/a\.test\.ts/);
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: ".opencode/agents/dev-worker.md",
+        reason: { code: "INSIDE", folder: ".opencode" },
+      },
+      {
+        code: "PROTECTED_FILE",
+        file: "src/a.test.ts",
+        reason: { code: "TEST_FILE" },
+      },
+    ]);
   }
 );
 
@@ -225,14 +276,18 @@ ownedTest(
         "src/vitest.d/eslint.config.js",
       ],
     });
-    assert.deepEqual(
-      [result.status, result.output],
-      [
-        1,
-        "problem: protected file changed: src/tsconfig-tools/tsconfig.json (check setting)\n" +
-          "problem: protected file changed: src/vitest.d/eslint.config.js (check setting)\n",
-      ]
-    );
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: "src/tsconfig-tools/tsconfig.json",
+        reason: { code: "CHECK_SETTING" },
+      },
+      {
+        code: "PROTECTED_FILE",
+        file: "src/vitest.d/eslint.config.js",
+        reason: { code: "CHECK_SETTING" },
+      },
+    ]);
   }
 );
 
@@ -246,7 +301,14 @@ ownedTest(
     write(repo.cwd, "src/a.test.ts", "// test\n");
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
     const result = await check(owner, repo);
-    assertProblem(result, /protected file changed: src\/a\.test\.ts/);
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: "src/a.test.ts",
+        reason: { code: "TEST_FILE" },
+      },
+      { code: "UNREPORTED", file: "src/a.test.ts" },
+    ]);
   }
 );
 
@@ -259,7 +321,7 @@ ownedTest(
     const result = await check(owner, repo, {
       allow: ["src/b.ts"],
     });
-    assertProblem(result, /outside the brief: src\/a\.ts/);
+    assertProblem(result, [{ code: "OUTSIDE_BRIEF", file: "src/a.ts" }]);
   }
 );
 
@@ -273,8 +335,10 @@ ownedTest(
     const result = await check(owner, repo, {
       reported: ["src/a.ts", "src/c.ts"],
     });
-    assertProblem(result, /changed but not reported: src\/b\.ts/);
-    assertProblem(result, /reported but not changed: src\/c\.ts/);
+    assertProblem(result, [
+      { code: "UNREPORTED", file: "src/b.ts" },
+      { code: "REPORTED_UNCHANGED", file: "src/c.ts" },
+    ]);
   }
 );
 
@@ -285,7 +349,10 @@ ownedTest(
     const repo = await repository(owner);
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
     commit(repo.cwd, "worker commit");
-    assertProblem(await check(owner, repo), /HEAD moved/);
+    const head = git(repo.cwd, "rev-parse", "HEAD");
+    assertProblem(await check(owner, repo), [
+      { code: "HEAD_MOVED", base: repo.base, head },
+    ]);
   }
 );
 
@@ -295,13 +362,16 @@ ownedTest(
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
-    const result = await check(owner, repo, {
-      tests: [
-        `"${process.execPath}" -e "console.error('why it failed'); process.exit(3)"`,
-      ],
-    });
-    assertProblem(result, /test command failed \(exit 3\)/);
-    assertProblem(result, /why it failed/);
+    const command = `"${process.execPath}" -e "console.error('why it failed'); process.exit(3)"`;
+    const result = await check(owner, repo, { tests: [command] });
+    assertProblem(result, [
+      {
+        code: "TEST_FAILED",
+        command,
+        ending: { code: "EXIT", status: 3 },
+        output: "why it failed",
+      },
+    ]);
   }
 );
 
@@ -315,7 +385,14 @@ ownedTest(
     const result = await check(owner, repo, {
       tests: ["kill -KILL $$"],
     });
-    assertProblem(result, /test command failed \(SIGKILL\): kill -KILL \$\$/);
+    assertProblem(result, [
+      {
+        code: "TEST_FAILED",
+        command: "kill -KILL $$",
+        ending: { code: "SIGNAL", signal: "SIGKILL" },
+        output: "",
+      },
+    ]);
   },
   {
     skip:
@@ -338,7 +415,13 @@ ownedTest(
         `"${process.execPath}" -e "require('fs').writeFileSync(process.argv[1], '')" "${marker}"`,
       ],
     });
-    assert.equal(result.status, 1);
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: "src/a.test.ts",
+        reason: { code: "TEST_FILE" },
+      },
+    ]);
     assert.equal(fs.existsSync(marker), false);
   }
 );
@@ -354,7 +437,14 @@ ownedTest(
         `"${process.execPath}" -e "require('fs').writeFileSync('src/a.test.ts', '// rewritten')"`,
       ],
     });
-    assertProblem(result, /protected file changed: src\/a\.test\.ts/);
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: "src/a.test.ts",
+        reason: { code: "TEST_FILE" },
+      },
+      { code: "UNREPORTED", file: "src/a.test.ts" },
+    ]);
   }
 );
 
@@ -365,13 +455,29 @@ const realDefinition = () =>
     ),
     "utf8"
   );
-for (const file of [
-  "scripts/ci-changes.mjs",
-  "scripts/boot-check.mjs",
-  "scripts/file-boundary-run.mjs",
-  "scripts/live/chaos-run.mjs",
-  "patches/some-package.patch",
-])
+const protectedFiles: { file: string; reason: ProtectedReason }[] = [
+  {
+    file: "scripts/ci-changes.mjs",
+    reason: { code: "INSIDE", folder: "scripts" },
+  },
+  {
+    file: "scripts/boot-check.mjs",
+    reason: { code: "INSIDE", folder: "scripts" },
+  },
+  {
+    file: "scripts/file-boundary-run.mjs",
+    reason: { code: "INSIDE", folder: "scripts" },
+  },
+  {
+    file: "scripts/live/chaos-run.mjs",
+    reason: { code: "INSIDE", folder: "scripts" },
+  },
+  {
+    file: "patches/some-package.patch",
+    reason: { code: "INSIDE", folder: "patches" },
+  },
+];
+for (const { file, reason } of protectedFiles)
   ownedTest(
     `the real worker permissions protect ${file}`,
     "process",
@@ -382,7 +488,7 @@ for (const file of [
         allow: ["*"],
         reported: [file],
       });
-      assertProblem(result, new RegExp(`protected file changed: ${file}`));
+      assertProblem(result, [{ code: "PROTECTED_FILE", file, reason }]);
     }
   );
 for (const file of [
@@ -400,15 +506,18 @@ for (const file of [
         allow: ["*"],
         reported: [file],
       });
-      assert.equal(result.status, 0, result.output);
+      assert.deepEqual(result, {
+        status: 0,
+        stdout: renderOk(1, 1),
+        stderr: "",
+      });
     }
   );
 
 ownedTest("reports a run that changed nothing", "process", async (owner) => {
-  assertProblem(
-    await check(owner, await repository(owner)),
-    /no files changed/
-  );
+  assertProblem(await check(owner, await repository(owner)), [
+    { code: "NO_FILES_CHANGED" },
+  ]);
 });
 
 const required = ["--base", "--allow", "--reported", "--test"];
@@ -427,7 +536,129 @@ ownedTest(
       const args = Object.entries(complete)
         .filter(([name]) => name !== missing)
         .flat();
-      assert.equal((await run(owner, cwd, args)).status, 2, missing);
+      assert.deepEqual(
+        await run(owner, cwd, args),
+        {
+          status: 2,
+          stdout: "",
+          stderr: renderUsage({ code: "REQUIRED_MISSING" }),
+        },
+        missing
+      );
     }
   }
 );
+
+const problemLines: {
+  [C in ChangeProblem["code"]]: {
+    problem: Extract<ChangeProblem, { code: C }>;
+    text: string;
+  };
+} = {
+  NO_FILES_CHANGED: {
+    problem: { code: "NO_FILES_CHANGED" },
+    text: "no files changed",
+  },
+  PROTECTED_FILE: {
+    problem: {
+      code: "PROTECTED_FILE",
+      file: "src/a.ts",
+      reason: { code: "TEST_FILE" },
+    },
+    text: "protected file changed: src/a.ts (test file)",
+  },
+  OUTSIDE_BRIEF: {
+    problem: { code: "OUTSIDE_BRIEF", file: "src/a.ts" },
+    text: "outside the brief: src/a.ts",
+  },
+  UNREPORTED: {
+    problem: { code: "UNREPORTED", file: "src/a.ts" },
+    text: "changed but not reported: src/a.ts",
+  },
+  REPORTED_UNCHANGED: {
+    problem: { code: "REPORTED_UNCHANGED", file: "src/a.ts" },
+    text: "reported but not changed: src/a.ts",
+  },
+  HEAD_MOVED: {
+    problem: { code: "HEAD_MOVED", base: "aaa", head: "bbb" },
+    text: "HEAD moved from aaa to bbb",
+  },
+  TEST_FAILED: {
+    problem: {
+      code: "TEST_FAILED",
+      command: "pnpm test",
+      ending: { code: "EXIT", status: 1 },
+      output: "why it failed",
+    },
+    text: "test command failed (exit 1): pnpm test\nwhy it failed",
+  },
+};
+
+const endingLines: {
+  [C in TestEnding["code"]]: {
+    ending: Extract<TestEnding, { code: C }>;
+    text: string;
+  };
+} = {
+  EXIT: { ending: { code: "EXIT", status: 3 }, text: "exit 3" },
+  SIGNAL: { ending: { code: "SIGNAL", signal: "SIGKILL" }, text: "SIGKILL" },
+  NOT_RUN: {
+    ending: { code: "NOT_RUN", message: "spawnSync missing ENOENT" },
+    text: "spawnSync missing ENOENT",
+  },
+};
+
+const usageLine =
+  "usage: check-worker-change.ts --base <sha> --allow <pattern>... --reported <file>... --test <command>...";
+
+const usageLines: {
+  [C in ChangeUsage["code"]]: {
+    usage: Extract<ChangeUsage, { code: C }>;
+    text: string;
+  };
+} = {
+  BAD_ARGUMENT: {
+    usage: { code: "BAD_ARGUMENT", argument: "--bogus" },
+    text: `bad argument: --bogus\n${usageLine}\n`,
+  },
+  REQUIRED_MISSING: {
+    usage: { code: "REQUIRED_MISSING" },
+    text: `--base, --allow, --reported and --test are required\n${usageLine}\n`,
+  },
+};
+
+test("renders each change problem, test ending and usage refusal as its exact text", () => {
+  const problems = Object.values(problemLines);
+  for (const { problem, text } of problems)
+    assert.equal(renderProblems([problem]), `problem: ${text}\n`, problem.code);
+  const problemTexts = problems.map(({ text }) => text);
+  assert.equal(new Set(problemTexts).size, problemTexts.length);
+  const shown = [problemLines.PROTECTED_FILE, problemLines.NO_FILES_CHANGED];
+  assert.equal(
+    renderProblems(shown.map(({ problem }) => problem)),
+    shown.map(({ text }) => `problem: ${text}\n`).join("")
+  );
+
+  const endings = Object.values(endingLines);
+  for (const { ending, text } of endings)
+    assert.equal(
+      renderProblems([
+        {
+          code: "TEST_FAILED",
+          command: "pnpm test",
+          ending,
+          output: "out",
+        },
+      ]),
+      `problem: test command failed (${text}): pnpm test\nout\n`,
+      ending.code
+    );
+  const endingTexts = endings.map(({ text }) => text);
+  assert.equal(new Set(endingTexts).size, endingTexts.length);
+
+  const usages = Object.values(usageLines);
+  for (const { usage, text } of usages)
+    assert.equal(renderUsage(usage), text, usage.code);
+  const usageTexts = usages.map(({ text }) => text);
+  assert.equal(new Set(usageTexts).size, usageTexts.length);
+});

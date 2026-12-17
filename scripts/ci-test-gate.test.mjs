@@ -32,7 +32,7 @@ import {
   renderReport,
   retryError,
 } from "./ci-job-failures.mjs";
-import { importedSpecifiers } from "./module-imports.ts";
+import { UnfollowableLoad, importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
 import { testSuites } from "./test-suites.ts";
 
@@ -2620,6 +2620,17 @@ test("the retry script fails with the cause when it cannot look up the run", () 
   });
 });
 
+function unfollowableFailureOf(load) {
+  try {
+    load();
+  } catch (error) {
+    if (error instanceof UnfollowableLoad)
+      return { file: error.file, detail: error.detail };
+    throw error;
+  }
+  return assert.fail("the import did not fail");
+}
+
 ownedTest(
   "the install guard reads every script a step runs and fails on an import it cannot follow",
   "quick",
@@ -2650,12 +2661,13 @@ ownedTest(
         },
       ]
     );
-    assert.throws(
-      () => installProblems(job("node scripts/computed.mjs"), base),
+    assert.deepEqual(
+      unfollowableFailureOf(() =>
+        installProblems(job("node scripts/computed.mjs"), base)
+      ),
       {
-        name: "Error",
-        message:
-          "scripts/computed.mjs loads a module through import() with a name that is not a string literal, which this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
+        file: "scripts/computed.mjs",
+        detail: { code: "DYNAMIC_IMPORT_NAME" },
       }
     );
   }

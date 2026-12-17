@@ -9,12 +9,22 @@ import { ownedTest } from "@babojubot/process/owned-test";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { fileURLToPath } from "node:url";
 import { isTestFile, testFiles } from "../../scripts/test-files.mjs";
+import {
+  UnfollowableLoad,
+  unfollowableText,
+  type Unfollowable,
+} from "../../scripts/module-imports.ts";
 import { editRules, isProtected } from "./worker-permissions.ts";
 import {
+  SettingImportUnresolved,
   openCodeSettingBlock,
   protectedReason,
+  protectedReasonText,
   repositorySettingModules,
   settingModules,
+  unresolvedText,
+  type ProtectedReason,
+  type UnresolvedDetail,
 } from "./protected-files.ts";
 
 const root = path.resolve(
@@ -33,6 +43,32 @@ const tracked = execFileSync("git", ["ls-files", "-z"], {
 })
   .split("\0")
   .filter(Boolean);
+
+function unresolvedFailureOf(load: () => unknown) {
+  try {
+    load();
+  } catch (error) {
+    if (error instanceof SettingImportUnresolved)
+      return {
+        from: error.from,
+        specifier: error.specifier,
+        detail: error.detail,
+      };
+    throw error;
+  }
+  return assert.fail("the setting import did not fail");
+}
+
+function unfollowableFailureOf(load: () => unknown) {
+  try {
+    load();
+  } catch (error) {
+    if (error instanceof UnfollowableLoad)
+      return { file: error.file, detail: error.detail };
+    throw error;
+  }
+  return assert.fail("the setting load was followed");
+}
 
 function expand(pattern: string): string[] {
   const group = /\{([^{}]*)\}/.exec(pattern);
@@ -267,63 +303,79 @@ ownedTest(
       }
       return () => settingModules(root, Object.keys(files));
     };
-    assert.throws(
-      await sample({
-        "vitest.config.ts":
-          'import { a } from "./shared.js";\nimport "vitest/config";\nvoid a;\n',
-        "shared.ts": "export const a = 1;\n",
-      }),
+    assert.deepEqual(
+      unresolvedFailureOf(
+        await sample({
+          "vitest.config.ts":
+            'import { a } from "./shared.js";\nimport "vitest/config";\nvoid a;\n',
+          "shared.ts": "export const a = 1;\n",
+        })
+      ),
       {
-        name: "Error",
-        message:
-          'vitest.config.ts imports "./shared.js", which does not resolve to a repository file; the files a check setting imports must resolve to protect them (.agents/scripts/protected-files.ts)',
+        from: "vitest.config.ts",
+        specifier: "./shared.js",
+        detail: { code: "NOT_A_REPOSITORY_FILE" },
       }
     );
-    assert.throws(
-      await sample({
-        "packages/kit/package.json": JSON.stringify({
-          name: "@babojubot/kit",
-          exports: { "./hidden": null },
-        }),
-        "eslint.config.js": 'import "@babojubot/kit/hidden";\n',
-      }),
+    assert.deepEqual(
+      unresolvedFailureOf(
+        await sample({
+          "packages/kit/package.json": JSON.stringify({
+            name: "@babojubot/kit",
+            exports: { "./hidden": null },
+          }),
+          "eslint.config.js": 'import "@babojubot/kit/hidden";\n',
+        })
+      ),
       {
-        name: "Error",
-        message:
-          'eslint.config.js imports "@babojubot/kit/hidden", which Node refuses (ERR_PACKAGE_PATH_NOT_EXPORTED); the files a check setting imports must resolve to protect them (.agents/scripts/protected-files.ts)',
+        from: "eslint.config.js",
+        specifier: "@babojubot/kit/hidden",
+        detail: {
+          code: "NODE_REFUSED",
+          refused: "ERR_PACKAGE_PATH_NOT_EXPORTED",
+        },
       }
     );
-    for (const [setting, text, reason] of [
+    const unfollowableCases: [string, string, Unfollowable][] = [
       [
         "vitest.config.ts",
         'const name = "./shared.ts";\nawait import(name);\n',
-        "vitest.config.ts loads a module through import() with a name that is not a string literal, which this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
+        { code: "DYNAMIC_IMPORT_NAME" },
       ],
       [
         "eslint.config.js",
         'import { createRequire } from "node:module";\ncreateRequire(import.meta.url)("./shared.ts");\n',
-        'eslint.config.js takes "createRequire" from "node:module", which can load a module by rules this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)',
+        {
+          code: "MODULE_LOADER_IMPORT",
+          source: "node:module",
+          imported: "createRequire",
+        },
       ],
       [
         "eslint.config.js",
         'process.getBuiltinModule("module").createRequire(import.meta.url)("./shared.ts");\n',
-        'eslint.config.js loads "module" through getBuiltinModule, which can load a module by rules this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)',
+        { code: "BUILTIN_MODULE_LOADER", source: "module" },
       ],
       [
         "eslint.config.cjs",
         'require("./shared.ts");\n',
-        "eslint.config.cjs calls require, which this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
+        { code: "REQUIRE_CALL" },
       ],
-    ] as const)
-      assert.throws(
-        await sample({ [setting]: text, "shared.ts": "export const a = 1;\n" }),
-        { name: "Error", message: reason },
-        setting
+    ];
+    for (const [setting, text, detail] of unfollowableCases)
+      assert.deepEqual(
+        unfollowableFailureOf(
+          await sample({
+            [setting]: text,
+            "shared.ts": "export const a = 1;\n",
+          })
+        ),
+        { file: setting, detail },
+        text
       );
-    const viaModule = {
-      name: "Error",
-      message:
-        'eslint.config.js loads "module" through getBuiltinModule, which can load a module by rules this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)',
+    const viaModule: Unfollowable = {
+      code: "BUILTIN_MODULE_LOADER",
+      source: "module",
     };
     for (const text of [
       'import { getBuiltinModule } from "node:process";\ngetBuiltinModule("module").createRequire(import.meta.url)("./shared.ts");\n',
@@ -331,24 +383,30 @@ ownedTest(
       'const { getBuiltinModule } = process;\ngetBuiltinModule("module").createRequire(import.meta.url)("./shared.ts");\n',
       'globalThis.process.getBuiltinModule("module").createRequire(import.meta.url)("./shared.ts");\n',
     ])
-      assert.throws(
-        await sample({
-          "eslint.config.js": text,
-          "shared.ts": "export const a = 1;\n",
-        }),
-        viaModule,
+      assert.deepEqual(
+        unfollowableFailureOf(
+          await sample({
+            "eslint.config.js": text,
+            "shared.ts": "export const a = 1;\n",
+          })
+        ),
+        { file: "eslint.config.js", detail: viaModule },
         text
       );
-    assert.throws(
-      await sample({
-        "eslint.config.js":
-          'const loaders = [process.getBuiltinModule];\nloaders[0]("module").createRequire(import.meta.url)("./shared.ts");\n',
-        "shared.ts": "export const a = 1;\n",
-      }),
+    assert.deepEqual(
+      unfollowableFailureOf(
+        await sample({
+          "eslint.config.js":
+            'const loaders = [process.getBuiltinModule];\nloaders[0]("module").createRequire(import.meta.url)("./shared.ts");\n',
+          "shared.ts": "export const a = 1;\n",
+        })
+      ),
       {
-        name: "Error",
-        message:
-          "eslint.config.js hands on a module loader (process.getBuiltinModule) as a value, which this check cannot follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
+        file: "eslint.config.js",
+        detail: {
+          code: "LOADER_AS_VALUE",
+          expression: "process.getBuiltinModule",
+        },
       }
     );
     assert.deepEqual(
@@ -376,3 +434,143 @@ ownedTest(
     );
   }
 );
+
+const protectedReasonValue = "scripts";
+const protectedReasonLines: {
+  [C in ProtectedReason["code"]]: {
+    reason: Extract<ProtectedReason, { code: C }>;
+    text: string;
+  };
+} = {
+  TEST_FILE: { reason: { code: "TEST_FILE" }, text: "test file" },
+  SECRET: { reason: { code: "SECRET" }, text: "secret" },
+  INSIDE: {
+    reason: { code: "INSIDE", folder: protectedReasonValue },
+    text: `inside ${protectedReasonValue}/`,
+  },
+  CHECK_SETTING: {
+    reason: { code: "CHECK_SETTING" },
+    text: "check setting",
+  },
+  IMPORTED_BY_SETTING: {
+    reason: { code: "IMPORTED_BY_SETTING", setting: protectedReasonValue },
+    text: `imported by the check setting ${protectedReasonValue}`,
+  },
+  DOCUMENT: { reason: { code: "DOCUMENT" }, text: "document" },
+};
+
+const unresolvedLines: {
+  [C in UnresolvedDetail["code"]]: {
+    detail: Extract<UnresolvedDetail, { code: C }>;
+    text: string;
+  };
+} = {
+  NOT_A_REPOSITORY_FILE: {
+    detail: { code: "NOT_A_REPOSITORY_FILE" },
+    text: "does not resolve to a repository file",
+  },
+  PACKAGE_IMPORT: {
+    detail: { code: "PACKAGE_IMPORT" },
+    text: "is a package import this check does not resolve",
+  },
+  NODE_REFUSED: {
+    detail: {
+      code: "NODE_REFUSED",
+      refused: "ERR_PACKAGE_PATH_NOT_EXPORTED",
+    },
+    text: "Node refuses (ERR_PACKAGE_PATH_NOT_EXPORTED)",
+  },
+  OUTSIDE_REPOSITORY: {
+    detail: { code: "OUTSIDE_REPOSITORY", file: "outside.ts" },
+    text: "resolves to outside.ts, which is not a repository file",
+  },
+};
+
+const unfollowableValue = "loader";
+const unfollowableLines: {
+  [C in Unfollowable["code"]]: {
+    detail: Extract<Unfollowable, { code: C }>;
+    text: string;
+  };
+} = {
+  BUILTIN_MODULE_LOADER: {
+    detail: { code: "BUILTIN_MODULE_LOADER", source: unfollowableValue },
+    text: `loads "${unfollowableValue}" through getBuiltinModule, which can load a module by rules this check does not follow`,
+  },
+  MODULE_LOADER_NAMESPACE: {
+    detail: { code: "MODULE_LOADER_NAMESPACE", source: unfollowableValue },
+    text: `takes the whole module from "${unfollowableValue}", which can load a module by rules this check does not follow`,
+  },
+  MODULE_LOADER_IMPORT: {
+    detail: {
+      code: "MODULE_LOADER_IMPORT",
+      source: unfollowableValue,
+      imported: unfollowableValue,
+    },
+    text: `takes "${unfollowableValue}" from "${unfollowableValue}", which can load a module by rules this check does not follow`,
+  },
+  REQUIRE_CALL: {
+    detail: { code: "REQUIRE_CALL" },
+    text: "calls require, which this check does not follow",
+  },
+  COMMONJS_LOAD: {
+    detail: {
+      code: "COMMONJS_LOAD",
+      source: unfollowableValue,
+      loader: unfollowableValue,
+    },
+    text: `loads "${unfollowableValue}" through ${unfollowableValue}, which resolves by CommonJS rules this check does not follow`,
+  },
+  LOADER_AS_VALUE: {
+    detail: { code: "LOADER_AS_VALUE", expression: unfollowableValue },
+    text: `hands on a module loader (${unfollowableValue}) as a value, which this check cannot follow`,
+  },
+  DYNAMIC_IMPORT_NAME: {
+    detail: { code: "DYNAMIC_IMPORT_NAME" },
+    text: "loads a module through import() with a name that is not a string literal, which this check does not follow",
+  },
+  DYNAMIC_LOADER_NAME: {
+    detail: { code: "DYNAMIC_LOADER_NAME", loader: unfollowableValue },
+    text: `calls ${unfollowableValue} with a name that is not a string literal, which this check does not follow`,
+  },
+};
+
+test("renders each protected reason, unresolved setting import and unfollowable load as its exact text", () => {
+  const reasons = Object.values(protectedReasonLines);
+  for (const { reason, text } of reasons)
+    assert.equal(protectedReasonText(reason), text, reason.code);
+  const reasonTexts = reasons.map(({ text }) => text);
+  assert.equal(new Set(reasonTexts).size, reasonTexts.length);
+
+  const unresolved = Object.values(unresolvedLines);
+  for (const { detail, text } of unresolved) {
+    assert.equal(unresolvedText(detail), text, detail.code);
+    const failure = new SettingImportUnresolved("from.ts", "specifier", detail);
+    assert.equal(failure.name, "SettingImportUnresolved");
+    assert.equal(failure.code, detail.code);
+    assert.equal(failure.from, "from.ts");
+    assert.equal(failure.specifier, "specifier");
+    assert.deepEqual(failure.detail, detail);
+    assert.equal(
+      failure.message,
+      `from.ts imports "specifier", which ${text}; the files a check setting imports must resolve to protect them (.agents/scripts/protected-files.ts)`
+    );
+  }
+  const unresolvedTexts = unresolved.map(({ text }) => text);
+  assert.equal(new Set(unresolvedTexts).size, unresolvedTexts.length);
+
+  const unfollowable = Object.values(unfollowableLines);
+  for (const { detail, text } of unfollowable) {
+    assert.equal(unfollowableText(detail), text, detail.code);
+    const failure = new UnfollowableLoad("file.ts", detail);
+    assert.equal(failure.name, "UnfollowableLoad");
+    assert.equal(failure.file, "file.ts");
+    assert.deepEqual(failure.detail, detail);
+    assert.equal(
+      failure.message,
+      `file.ts ${text}; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)`
+    );
+  }
+  const unfollowableTexts = unfollowable.map(({ text }) => text);
+  assert.equal(new Set(unfollowableTexts).size, unfollowableTexts.length);
+});
