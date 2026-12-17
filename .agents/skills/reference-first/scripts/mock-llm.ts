@@ -70,29 +70,79 @@ interface Rule {
   message?: { value: object; toolCalls: object[] | undefined };
 }
 
+type FieldType = "string" | "number" | "boolean" | "object";
+type BrokenRuleDetail =
+  | { code: "NOT_OBJECT" }
+  | { code: "FIELD_TYPE"; field: string; type: FieldType }
+  | { code: "STATUS_RANGE" }
+  | { code: "MESSAGE_CONTENT_NOT_TEXT" }
+  | { code: "TOOL_CALLS_SHAPE" }
+  | { code: "CONTENT_BESIDE_TOOL_CALLS" }
+  | { code: "NO_ANSWER" };
+
+const typeWords: Record<FieldType, string> = {
+  string: "text",
+  number: "a number",
+  boolean: "true or false",
+  object: "an object",
+};
+
+function brokenRuleText(detail: BrokenRuleDetail): string {
+  switch (detail.code) {
+    case "NOT_OBJECT":
+      return "is not an object";
+    case "FIELD_TYPE":
+      return `has a ${detail.field} that is not ${typeWords[detail.type]}`;
+    case "STATUS_RANGE":
+      return "has a status that is not 200 or an error status (400-599)";
+    case "MESSAGE_CONTENT_NOT_TEXT":
+      return "has a message without tool_calls whose content is not text";
+    case "TOOL_CALLS_SHAPE":
+      return "has tool_calls that are not a list of tool call objects";
+    case "CONTENT_BESIDE_TOOL_CALLS":
+      return "has a message whose content beside tool_calls is not text or null";
+    case "NO_ANSWER":
+      return "does not answer (reply, message, an error status or hang)";
+    default:
+      return detail satisfies never;
+  }
+}
+
+/** A rule the server cannot answer with; the 500 body carries its index and detail. */
+class BrokenRule extends Error {
+  override name = "BrokenRule";
+  readonly index: number;
+  readonly detail: BrokenRuleDetail;
+  constructor(index: number, detail: BrokenRuleDetail) {
+    super(`rule ${index} ${brokenRuleText(detail)}`);
+    this.index = index;
+    this.detail = detail;
+  }
+}
+
 function readRule(rule: unknown, index: number): Rule {
-  const broken = (why: string) => new Error(`rule ${index} ${why}`);
-  if (!isObject(rule)) throw broken("is not an object");
+  const broken = (detail: BrokenRuleDetail) => new BrokenRule(index, detail);
+  if (!isObject(rule)) throw broken({ code: "NOT_OBJECT" });
   const optional = <T>(
     name: string,
-    kind: string,
+    type: FieldType,
     isKind: (value: unknown) => value is T
   ): T | undefined => {
     const value = field(rule, name);
     if (value === undefined) return undefined;
-    if (!isKind(value)) throw broken(`has a ${name} that is not ${kind}`);
+    if (!isKind(value)) throw broken({ code: "FIELD_TYPE", field: name, type });
     return value;
   };
   const isText = (value: unknown) => typeof value === "string";
   const isNumber = (value: unknown) => typeof value === "number";
   const isFlag = (value: unknown) => typeof value === "boolean";
   const read: Rule = {
-    match: optional("match", "text", isText) ?? "",
-    reply: optional("reply", "text", isText),
-    status: optional("status", "a number", isNumber),
-    error: optional("error", "text", isText),
-    delay: optional("delay", "a number", isNumber),
-    hang: optional("hang", "true or false", isFlag),
+    match: optional("match", "string", isText) ?? "",
+    reply: optional("reply", "string", isText),
+    status: optional("status", "number", isNumber),
+    error: optional("error", "string", isText),
+    delay: optional("delay", "number", isNumber),
+    hang: optional("hang", "boolean", isFlag),
   };
   const { status } = read;
   if (
@@ -100,28 +150,24 @@ function readRule(rule: unknown, index: number): Rule {
     status !== 200 &&
     !(Number.isInteger(status) && status >= 400 && status <= 599)
   )
-    throw broken("has a status that is not 200 or an error status (400-599)");
-  const message = optional("message", "an object", isObject);
+    throw broken({ code: "STATUS_RANGE" });
+  const message = optional("message", "object", isObject);
   if (message) {
     const calls = field(message, "tool_calls");
     const content = field(message, "content");
     if (calls === undefined) {
       if (typeof content !== "string")
-        throw broken(
-          "has a message without tool_calls whose content is not text"
-        );
+        throw broken({ code: "MESSAGE_CONTENT_NOT_TEXT" });
     } else {
       if (!Array.isArray(calls) || calls.length === 0 || !calls.every(isObject))
-        throw broken("has tool_calls that are not a list of tool call objects");
+        throw broken({ code: "TOOL_CALLS_SHAPE" });
       // Beside tool calls the content is text or null, as the API sends it.
       if (
         content !== undefined &&
         content !== null &&
         typeof content !== "string"
       )
-        throw broken(
-          "has a message whose content beside tool_calls is not text or null"
-        );
+        throw broken({ code: "CONTENT_BESIDE_TOOL_CALLS" });
     }
     read.message = {
       value: message,
@@ -135,7 +181,7 @@ function readRule(rule: unknown, index: number): Rule {
     read.message === undefined &&
     !read.hang
   )
-    throw broken("does not answer (reply, message, an error status or hang)");
+    throw broken({ code: "NO_ANSWER" });
   return read;
 }
 
@@ -331,6 +377,11 @@ const server = createServer((req, res) => {
         error: {
           message: `mock-llm failed: ${reason}`,
           type: "mock_failure",
+          ...(error instanceof BrokenRule && {
+            code: "broken_rule",
+            rule: error.index,
+            why: error.detail,
+          }),
         },
       });
   });
