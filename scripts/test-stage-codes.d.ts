@@ -48,9 +48,9 @@ declare module "@babojubot/process/test-support" {
     BOOT_CHECK_LEFTOVERS: Record<string, never>;
     /** boot-check 트리 끄기(그 획득의 놓기). */
     BOOT_CHECK_TREE_STOP: Record<string, never>;
-    /** 끈 boot-check 트리의 stdout 닫힘 관찰. */
+    /** boot-check 트리 놓기 안의 stdout 닫힘(그 획득의 놓기). */
     BOOT_CHECK_STDOUT_CLOSED: Record<string, never>;
-    /** 끈 boot-check 트리의 stderr 닫힘 관찰. */
+    /** boot-check 트리 놓기 안의 stderr 닫힘(그 획득의 놓기). */
     BOOT_CHECK_STDERR_CLOSED: Record<string, never>;
     /** 옛 기본 port를 쥐는 listener의 듣기. */
     BOOT_CHECK_LISTENER: Record<string, never>;

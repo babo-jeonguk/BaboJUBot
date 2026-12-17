@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import "@babojubot/process/launcher-setup-node";
@@ -119,8 +120,14 @@ async function runBootCheck(owner, env) {
         env: { ...env, TMPDIR: scope, TMP: scope, TEMP: scope },
         stdio: ["ignore", "pipe", "pipe"],
       }),
-    (launched, deadline) =>
-      deadline.within(launched.stop(), "BOOT_CHECK_TREE_STOP"),
+    async (launched, deadline) => {
+      await deadline.within(launched.stop(), "BOOT_CHECK_TREE_STOP");
+      // 끈 뒤에도 누가 출력을 쥐고 있으면 폴더를 쓰는 중일 수 있다: 놓기가 실패해 소유자가 폴더를 남긴다.
+      const { stdout, stderr } = launched;
+      assert.ok(stdout && stderr, "the boot check tree has no output pipes");
+      await deadline.within(finished(stdout), "BOOT_CHECK_STDOUT_CLOSED");
+      await deadline.within(finished(stderr), "BOOT_CHECK_STDERR_CLOSED");
+    },
     "the boot check tree",
     { releaseCap: stageTierMs.boot }
   );
@@ -135,8 +142,6 @@ async function runBootCheck(owner, env) {
   stderr.on("data", (chunk) => {
     outputs.stderr += chunk;
   });
-  const stdoutClosed = owner.observe(stdout, "close");
-  const stderrClosed = owner.observe(stderr, "close");
   const start = await owner.wait(
     owner.observe(tree.started, "the boot check's start"),
     "BOOT_CHECK_START"
@@ -149,8 +154,6 @@ async function runBootCheck(owner, env) {
     { cancel: { endMs: stageTierMs.step } }
   );
   await owner.end(tree);
-  await owner.wait(stdoutClosed, "BOOT_CHECK_STDOUT_CLOSED");
-  await owner.wait(stderrClosed, "BOOT_CHECK_STDERR_CLOSED");
   return { start, exit, ...outputs, left };
 }
 
