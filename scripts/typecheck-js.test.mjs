@@ -18,7 +18,6 @@ import {
   isJavaScript,
   isTypeScriptConfig,
   javaScriptConfigs,
-  ownershipCodes,
   ownershipProblems,
   ownershipText,
   readConfig,
@@ -355,10 +354,6 @@ const ownershipLines = {
 };
 
 test("renders each ownership problem code as its own stderr line", () => {
-  assert.deepEqual(
-    Object.keys(ownershipLines).sort(),
-    [...ownershipCodes].sort()
-  );
   const entries = Object.values(ownershipLines);
   for (const { problem, text } of entries)
     assert.equal(ownershipText(problem), text, problem.code);

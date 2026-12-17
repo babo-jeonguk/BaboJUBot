@@ -59,14 +59,26 @@ export class SetupFilesUnreadable extends Error {
   }
 }
 
-/** @param {{ kind: string, method: boolean, shorthand: boolean, value: any }} property @returns {SetupFilesShape | undefined} */
+/** @param {Extract<import("eslint").Rule.Node, { type: "Property" }>} property @returns {SetupFilesShape | undefined} */
 const unreadableShape = ({ kind, method, shorthand, value }) => {
-  if (kind !== "init") return "ACCESSOR";
+  switch (kind) {
+    case "get":
+    case "set":
+      return "ACCESSOR";
+    case "init":
+      break;
+    default: {
+      /** @type {never} */
+      const unknown = kind;
+      return unknown;
+    }
+  }
   if (method) return "METHOD";
   if (shorthand) return "SHORTHAND";
-  if (value.type !== "ArrayExpression") return "NOT_ARRAY";
+  const list = value.type === "ArrayExpression" ? value : undefined;
+  if (list === undefined) return "NOT_ARRAY";
   if (
-    !value.elements.every(
+    !list.elements.every(
       (each) => each?.type === "Literal" && typeof each.value === "string"
     )
   )

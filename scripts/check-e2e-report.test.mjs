@@ -9,8 +9,6 @@ import {
   E2eReportRefused,
   expectedSpecs,
   judge,
-  problemCodes,
-  refusalCodes,
   renderCheck,
   renderRefused,
 } from "./check-e2e-report.mjs";
@@ -472,7 +470,6 @@ const problemLines = {
 };
 
 test("renders each E2E report problem code as its own stderr line", () => {
-  assert.deepEqual(Object.keys(problemLines).sort(), [...problemCodes].sort());
   const entries = Object.values(problemLines);
   for (const { problem, text } of entries)
     assert.equal(renderCheck([problem]), `${text}\n`, problem.code);
@@ -535,7 +532,6 @@ const refusalLines = {
 };
 
 test("renders each refusal of the E2E report checker as its stderr text", () => {
-  assert.deepEqual(Object.keys(refusalLines).sort(), [...refusalCodes].sort());
   const entries = Object.values(refusalLines);
   for (const { detail, text } of entries) {
     assert.equal(renderRefused(detail), `${text}\n`, detail.code);

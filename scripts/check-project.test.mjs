@@ -8,11 +8,7 @@ import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import {
-  ProjectCheckFailure,
-  failureCodes,
-  renderFailure,
-} from "./check-project.mjs";
+import { ProjectCheckFailure, renderFailure } from "./check-project.mjs";
 
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -276,7 +272,6 @@ const failureLines = {
 };
 
 test("renders each project check failure and names its code", () => {
-  assert.deepEqual(Object.keys(failureLines).sort(), [...failureCodes].sort());
   const entries = Object.values(failureLines);
   for (const { detail, text } of entries) {
     assert.equal(renderFailure(detail), `${text}\n`, detail.code);

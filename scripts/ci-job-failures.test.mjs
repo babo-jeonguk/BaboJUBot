@@ -10,20 +10,14 @@ import {
   causeText,
   classifyFailures,
   gateLog,
-  gateNoteCodes,
   gateOutput,
   judgeFailures,
-  lookupFailureCodes,
   recentRunCount,
-  refusalCodes,
   refusalText,
   renderReport,
   retryError,
-  retryFailureCodes,
   retryNotice,
   retryUnassigned,
-  rowCauseCodes,
-  unwrittenCodes,
 } from "./ci-job-failures.mjs";
 import { ownedTest } from "@babojubot/process/owned-test";
 
@@ -2173,15 +2167,10 @@ const assertDistinct = (texts) =>
   assert.equal(new Set(texts).size, texts.length);
 
 test("renders each failure code of the CI failure tools as its own text", () => {
-  assert.deepEqual(Object.keys(causeLines).sort(), [...rowCauseCodes].sort());
   for (const { cause, text } of Object.values(causeLines))
     assert.equal(causeText(cause), text, cause.code);
   assertDistinct(Object.values(causeLines).map(({ text }) => text));
 
-  assert.deepEqual(
-    Object.keys(lookupFailureLines).sort(),
-    [...lookupFailureCodes].sort()
-  );
   for (const { detail, text } of [
     ...Object.values(lookupFailureLines),
     ...Object.values(incompleteLines),
@@ -2205,10 +2194,6 @@ test("renders each failure code of the CI failure tools as its own text", () => 
     "job 목록이 완전하지 않음: total_count 없음, jobs 2개"
   );
 
-  assert.deepEqual(
-    Object.keys(retryFailureLines).sort(),
-    [...retryFailureCodes].sort()
-  );
   for (const { detail, text } of Object.values(retryFailureLines)) {
     const failed = new RetryFailure(detail);
     assert.equal(failed.message, text, detail.code);
@@ -2232,25 +2217,16 @@ test("renders each failure code of the CI failure tools as its own text", () => 
     );
   assertDistinct(Object.values(lookupLines));
 
-  assert.deepEqual(Object.keys(refusalLines).sort(), [...refusalCodes].sort());
   for (const { refusal, text } of Object.values(refusalLines))
     assert.equal(refusalText(refusal), text, refusal.code);
   assertDistinct(Object.values(refusalLines).map(({ text }) => text));
 
-  assert.deepEqual(
-    Object.keys(unwrittenLines).sort(),
-    [...unwrittenCodes].sort()
-  );
   for (const { unwritten, text } of Object.values(unwrittenLines))
     assert.deepEqual(annotationLines({ unverified: [], unwritten }), [
       `::warning title=job summary::${text}`,
     ]);
   assertDistinct(Object.values(unwrittenLines).map(({ text }) => text));
 
-  assert.deepEqual(
-    Object.keys(gateNoteLines).sort(),
-    [...gateNoteCodes].sort()
-  );
   for (const { note, text } of Object.values(gateNoteLines))
     assert.equal(gateLog([], [note]), `${text}\n`, note.code);
   assertDistinct(Object.values(gateNoteLines).map(({ text }) => text));

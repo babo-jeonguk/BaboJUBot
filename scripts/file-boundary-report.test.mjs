@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import {
   caseIds,
   failedLine,
-  problemCodes,
   problemText,
   render,
   summarize,
@@ -187,7 +186,6 @@ const problemLines = {
 };
 
 test("renders each file boundary problem as its notes line and names the failed volumes", () => {
-  assert.deepEqual(Object.keys(problemLines).sort(), [...problemCodes].sort());
   for (const { problem, text } of Object.values(problemLines))
     assert.equal(problemText(problem), text, problem.code);
   const texts = Object.values(problemLines).map(({ text }) => text);

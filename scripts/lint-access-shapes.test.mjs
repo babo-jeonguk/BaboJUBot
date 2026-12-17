@@ -6,12 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { ownedTest } from "@babojubot/process/owned-test";
-import {
-  accessShapes,
-  skippedShapes,
-  whyCodes,
-  whyText,
-} from "./lint-access-shapes.mjs";
+import { accessShapes, skippedShapes } from "./lint-access-shapes.mjs";
 
 const repository = path.resolve(import.meta.dirname, "..");
 
@@ -154,32 +149,4 @@ test("the generator leaves out shapes a module's format cannot reach, with the r
       why: { code: "GLOBAL_HAS_NO_IMPORT" },
     },
   ]);
-});
-
-/** @type {{ [C in import("./lint-access-shapes.mjs").SkipWhy["code"]]: { why: Extract<import("./lint-access-shapes.mjs").SkipWhy, { code: C }>, text: string } }} */
-const whyLines = {
-  GLOBAL_HAS_NO_IMPORT: {
-    why: { code: "GLOBAL_HAS_NO_IMPORT" },
-    text: "전역 값은 가져오는 모양이 없다",
-  },
-  CJS_NAMED_IMPORT_UNKNOWN: {
-    why: { code: "CJS_NAMED_IMPORT_UNKNOWN" },
-    text: "ESM 입구가 없는 CJS 모듈의 이름 내보내기가 import로 닿는지는 Node의 정적 분석에 달려 있다",
-  },
-  REQUIRE_THROWS: {
-    why: { code: "REQUIRE_THROWS", message: "no require", errorCode: null },
-    text: "require하면 던진다: no require",
-  },
-  DUAL_ENTRY: {
-    why: { code: "DUAL_ENTRY" },
-    text: "CJS 입구와 ESM 입구가 따로라 같은 값을 준다는 보장이 없다",
-  },
-};
-
-test("renders each reason a shape is left out", () => {
-  assert.deepEqual(Object.keys(whyLines).sort(), [...whyCodes].sort());
-  for (const { why, text } of Object.values(whyLines))
-    assert.equal(whyText(why), text, why.code);
-  const texts = Object.values(whyLines).map(({ text }) => text);
-  assert.equal(new Set(texts).size, texts.length);
 });

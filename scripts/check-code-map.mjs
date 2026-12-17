@@ -479,25 +479,6 @@ function exclusionOf(span) {
  * @typedef {{ file: string, line: number } & (NotationProblem | AmbiguousProblem | UnclassifiedProblem | SpecifierProblem | CommandProblem | NameProblem | CallableProblem | TestNameProblem)} CodeMapProblem
  */
 
-/** @type {readonly CodeMapProblem["code"][]} */
-export const problemCodes = [
-  "FOLDER_UNMATCHED",
-  "FILE_UNMATCHED",
-  "FILE_AMBIGUOUS",
-  "NOTATION_UNCLASSIFIED",
-  "PACKAGE_MISSING",
-  "PACKAGE_ENTRY_NO_EXPORTS",
-  "PACKAGE_ENTRY_REFUSED",
-  "PACKAGE_ENTRY_TARGET_MISSING",
-  "PNPM_NO_ROOT",
-  "PNPM_NO_PACKAGE",
-  "PNPM_NO_SCRIPT",
-  "NAME_MISSING",
-  "TEST_NAME_OR_NAME_MISSING",
-  "CALLABLE_MISSING",
-  "TEST_NAME_MISSING",
-];
-
 /** @param {Scope} scope */
 const sourceScopeText = (scope) =>
   scope.code === "POINTED"

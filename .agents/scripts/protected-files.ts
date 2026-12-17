@@ -194,21 +194,20 @@ export function settingModules(
   }
   // A repository specifier that does not resolve is "not checked", not "nothing to protect", so it throws. There is no
   // tool-specific guess such as finding x.ts for ./x.js: the repository writes extensions as they are.
-  const unresolved = (
-    from: string,
-    specifier: string,
-    detail: UnresolvedDetail
-  ) => new SettingImportUnresolved(from, specifier, detail);
   const resolve = (from: string, specifier: string): string | undefined => {
     if (/^(?:\.{1,2}\/|\/|file:)/.test(specifier)) {
       const url = new URL(specifier, pathToFileURL(path.join(root, from)));
       const file = repositoryRelative(root, fileURLToPath(url));
       if (!present.has(file))
-        throw unresolved(from, specifier, { code: "NOT_A_REPOSITORY_FILE" });
+        throw new SettingImportUnresolved(from, specifier, {
+          code: "NOT_A_REPOSITORY_FILE",
+        });
       return file;
     }
     if (specifier.startsWith("#"))
-      throw unresolved(from, specifier, { code: "PACKAGE_IMPORT" });
+      throw new SettingImportUnresolved(from, specifier, {
+        code: "PACKAGE_IMPORT",
+      });
     const name = [...packages.keys()].find(
       (each) => specifier === each || specifier.startsWith(`${each}/`)
     );
@@ -217,13 +216,16 @@ export function settingModules(
     const entry = specifier === name ? "." : `.${specifier.slice(name.length)}`;
     const resolved = resolvePackageEntry(path.join(root, folder), name, entry);
     if ("refused" in resolved)
-      throw unresolved(from, specifier, {
+      throw new SettingImportUnresolved(from, specifier, {
         code: "NODE_REFUSED",
         refused: resolved.refused,
       });
     const file = repositoryRelative(root, resolved.file);
     if (!present.has(file))
-      throw unresolved(from, specifier, { code: "OUTSIDE_REPOSITORY", file });
+      throw new SettingImportUnresolved(from, specifier, {
+        code: "OUTSIDE_REPOSITORY",
+        file,
+      });
     return file;
   };
   const modules = new Map<string, string>();

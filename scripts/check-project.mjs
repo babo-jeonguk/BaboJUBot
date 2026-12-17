@@ -45,20 +45,6 @@ export const fileListMs = 60_000;
 
 /** @typedef {RequiredMissing | IgnoredFolderPath | HtmlLinkUndecidable | BrokenLocalLink | LinkToIgnored | RunWorkerAgent | WorkerStepsUnset | WorkerActionAllowed | WorkerNoPermissions | WorkerFileEditable} ProjectCheckDetail */
 
-/** @type {readonly ProjectCheckDetail["code"][]} */
-export const failureCodes = [
-  "REQUIRED_MISSING",
-  "IGNORED_FOLDER_PATH",
-  "HTML_LINK_UNDECIDABLE",
-  "BROKEN_LOCAL_LINK",
-  "LINK_TO_IGNORED",
-  "RUN_WORKER_AGENT",
-  "WORKER_STEPS_UNSET",
-  "WORKER_ACTION_ALLOWED",
-  "WORKER_NO_PERMISSIONS",
-  "WORKER_FILE_EDITABLE",
-];
-
 /** @param {ProjectCheckDetail} detail */
 function failureText(detail) {
   switch (detail.code) {

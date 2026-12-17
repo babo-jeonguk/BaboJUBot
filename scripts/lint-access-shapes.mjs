@@ -101,34 +101,8 @@ const names = {
 
 const member = (root, path) => [root, ...path].join(".");
 
+// 빼놓은 까닭: 전역엔 가져오는 모양 없음, ESM 입구 없는 CJS 이름 내보내기는 Node 정적 분석 몫, require가 던짐, 두 입구가 따로임.
 /** @typedef {{ code: "GLOBAL_HAS_NO_IMPORT" } | { code: "CJS_NAMED_IMPORT_UNKNOWN" } | { code: "REQUIRE_THROWS", message: string, errorCode: string | null } | { code: "DUAL_ENTRY" }} SkipWhy */
-
-/** @type {readonly SkipWhy["code"][]} */
-export const whyCodes = [
-  "GLOBAL_HAS_NO_IMPORT",
-  "CJS_NAMED_IMPORT_UNKNOWN",
-  "REQUIRE_THROWS",
-  "DUAL_ENTRY",
-];
-
-/** 빼놓은 모양마다 사람이 읽는 까닭. @param {SkipWhy} why @returns {string} */
-export function whyText(why) {
-  switch (why.code) {
-    case "GLOBAL_HAS_NO_IMPORT":
-      return "전역 값은 가져오는 모양이 없다";
-    case "CJS_NAMED_IMPORT_UNKNOWN":
-      return "ESM 입구가 없는 CJS 모듈의 이름 내보내기가 import로 닿는지는 Node의 정적 분석에 달려 있다";
-    case "REQUIRE_THROWS":
-      return `require하면 던진다: ${why.message}`;
-    case "DUAL_ENTRY":
-      return "CJS 입구와 ESM 입구가 따로라 같은 값을 준다는 보장이 없다";
-    default: {
-      /** @type {never} */
-      const unknown = why;
-      return unknown;
-    }
-  }
-}
 
 function plan(value, local) {
   const { path: valuePath } = value;

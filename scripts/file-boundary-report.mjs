@@ -35,17 +35,6 @@ const marks = new Map([
 
 /** @typedef {{ code: "NO_RUN_RECORD" } | { code: "RUN_ERROR", message: string } | { code: "TESTS_EXIT", exitCode: number } | { code: "NO_TEST_REPORT" } | { code: "FAILED_TESTS", count: number } | { code: "ENVIRONMENT_UNKNOWN" } | { code: "CASE_NOT_ACCEPTED", id: string, outcome: string, detail: string | undefined }} SummaryProblem */
 
-/** @type {readonly SummaryProblem["code"][]} */
-export const problemCodes = [
-  "NO_RUN_RECORD",
-  "RUN_ERROR",
-  "TESTS_EXIT",
-  "NO_TEST_REPORT",
-  "FAILED_TESTS",
-  "ENVIRONMENT_UNKNOWN",
-  "CASE_NOT_ACCEPTED",
-];
-
 /** @param {SummaryProblem} problem */
 export function problemText(problem) {
   switch (problem.code) {

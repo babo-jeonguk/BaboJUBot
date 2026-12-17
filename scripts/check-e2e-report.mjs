@@ -115,23 +115,6 @@ function specKeys(suites, out = new Set()) {
 
 /** @typedef {E2eRunError | E2eSplitMismatch | E2ePassedNoTest | E2eOverlap | E2eNoTestRan | E2eTestFailed | E2eTestFlaky | E2eUnexpectedSkip | E2eStatusUnknown | E2eExpectedStatus | E2eSpecDidNotRun | E2eSpecPassedNoTest | E2eSpecOutside} E2eProblem */
 
-/** @type {readonly E2eProblem["code"][]} */
-export const problemCodes = [
-  "RUN_ERROR",
-  "SHARD_SPLIT_MISMATCH",
-  "SHARD_PASSED_NO_TEST",
-  "SHARD_OVERLAP",
-  "NO_TEST_RAN",
-  "TEST_FAILED",
-  "TEST_FLAKY",
-  "UNEXPECTED_SKIP",
-  "STATUS_UNKNOWN",
-  "EXPECTED_STATUS",
-  "SPEC_DID_NOT_RUN",
-  "SPEC_PASSED_NO_TEST",
-  "SPEC_OUTSIDE",
-];
-
 /** @param {E2eProblem} problem */
 function problemText(problem) {
   switch (problem.code) {
@@ -177,9 +160,6 @@ export const renderCheck = (problems) =>
   problems.map((problem) => `${problemText(problem)}\n`).join("");
 
 /** @typedef {{ code: "UNKNOWN_SYSTEM", os: string } | { code: "USAGE" } | { code: "REPORT_UNREADABLE", file: string, cause: unknown }} E2eRefusal */
-
-/** @type {readonly E2eRefusal["code"][]} */
-export const refusalCodes = ["UNKNOWN_SYSTEM", "USAGE", "REPORT_UNREADABLE"];
 
 /** @param {E2eRefusal} detail */
 function refusalText(detail) {

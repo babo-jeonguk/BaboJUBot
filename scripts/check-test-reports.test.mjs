@@ -12,8 +12,6 @@ import {
   ReportCheckRefused,
   intendedExclusions,
   judgeReports,
-  problemCodes,
-  refusalCodes,
   renderCheck,
   renderRefused,
   systemOf,
@@ -597,7 +595,6 @@ const problemLines = {
 };
 
 test("renders each report problem code as its own stderr line", () => {
-  assert.deepEqual(Object.keys(problemLines).sort(), [...problemCodes].sort());
   const entries = Object.values(problemLines);
   for (const { problem, text } of entries)
     assert.equal(renderCheck([problem]), `${text}\n`, problem.code);
@@ -664,7 +661,6 @@ function refusedWith(detail) {
 }
 
 test("renders each refusal of the report checker as its stderr text", () => {
-  assert.deepEqual(Object.keys(refusalLines).sort(), [...refusalCodes].sort());
   const entries = Object.values(refusalLines);
   for (const { detail, text } of entries) {
     assert.equal(renderRefused(detail), `${text}\n`, detail.code);

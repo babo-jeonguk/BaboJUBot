@@ -1049,9 +1049,9 @@ const spawnLaunchCases = [
   },
 ];
 /**
- * @type {Array<{ rule: string, id: any, place?: string, kept?: boolean, overrides?: Record<string, any[]>,
- *   value: { module?: string, global?: string, path: string[] }, use: (ref: string) => string, head?: string,
- *   local?: boolean, localSkipped?: string }>}
+ * @type {Array<{ rule: string, id: { ruleId: string, messageId: string }, place?: string, kept?: boolean, overrides?:
+ *   Record<string, Array<{ ruleId: string, messageId: string }>>, value: { module?: string, global?: string,
+ *   path: string[] }, use: (ref: string) => string, head?: string, local?: boolean, localSkipped?: string }>}
  */
 const productOriginCases = [
   {

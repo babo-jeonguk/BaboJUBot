@@ -117,22 +117,6 @@ export const intendedExclusions = [
  * @typedef {SuiteProblem | FileProblem | TestProblem | StatusProblem | ListedProblem | ListedPassProblem | NoPassProblem} ReportProblem
  */
 
-/** @type {readonly ReportProblem["code"][]} */
-export const problemCodes = [
-  "FILE_DID_NOT_RUN",
-  "UNSELECTED_FILE_RAN",
-  "NO_TEST_FILE_RAN",
-  "TEST_FAILED",
-  "TEST_TODO",
-  "TEST_STATUS_UNKNOWN",
-  "EXCLUDED_BUT_PASSED",
-  "EXCLUDED_NO_TEST",
-  "PASSED_NO_TEST",
-  "EXCLUDED_DID_NOT_RUN",
-  "NO_REPORT",
-  "UNEXPECTED_REPORT",
-];
-
 /** @param {ReportProblem} problem */
 export function problemText(problem) {
   const { suite } = problem;
@@ -181,15 +165,6 @@ export const renderCheck = (problems) =>
 /** @typedef {PlainRefusal | { code: "REPORT_UNREADABLE", file: string, cause: unknown }} CheckRefusal */
 
 /** @typedef {CheckRefusal | import("./test-suites.ts").UnknownSuiteDetail} Refusal */
-
-/** @type {readonly Refusal["code"][]} */
-export const refusalCodes = [
-  "UNKNOWN_SYSTEM",
-  "UNSUPPORTED_PLATFORM",
-  "USAGE",
-  "REPORT_UNREADABLE",
-  "UNKNOWN_SUITE",
-];
 
 /** @param {Refusal} detail */
 function refusalText(detail) {

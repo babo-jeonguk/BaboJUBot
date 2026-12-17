@@ -86,9 +86,6 @@ export function configInputs(root = repository) {
 
 /** @typedef {{ code: "MULTIPLE_CONFIGS", file: string, configs: string[] } | { code: "NO_CONFIG", file: string, namesakes: string[] }} OwnershipProblem */
 
-/** @type {readonly OwnershipProblem["code"][]} */
-export const ownershipCodes = ["MULTIPLE_CONFIGS", "NO_CONFIG"];
-
 /** @param {OwnershipProblem} problem */
 export function ownershipText(problem) {
   switch (problem.code) {

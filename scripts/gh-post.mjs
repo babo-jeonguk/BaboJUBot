@@ -162,22 +162,6 @@ export function loadContext(root = scriptRoot) {
  * @typedef {{ [C in AddressCode | PathShapeCode]: { code: C, target: string } }[AddressCode | PathShapeCode] | import("./markdown.mjs").LinkUndecidable} Undecidable
  */
 
-/** @type {readonly Undecidable["code"][]} */
-export const undecidableCodes = [
-  "URL_UNPARSEABLE",
-  "NO_GITHUB_ORIGIN",
-  "PATH_BAD_PERCENT_ENCODING",
-  "REF_UNKNOWN",
-  "REF_AMBIGUOUS",
-  "PATH_SPACE_AT_END",
-  "PATH_CONTROL_CHARACTER",
-  "PATH_BACKSLASH",
-  "PATH_DOUBLE_SLASH",
-  "PATH_PARENT_SEGMENT",
-  "PATH_COLON",
-  "RAW_HTML_HREF",
-];
-
 const refAdvice = "(write it with a full commit SHA or an origin branch name)";
 
 /** @param {Undecidable} undecidable */
@@ -338,13 +322,6 @@ const closeTextOptions = { ...textOptions, "--comment": "text", "-c": "text" };
  * @typedef {{ code: "UNSUPPORTED_COMMAND" } | { code: "OPTION_NEEDS_VALUE", name: string } | { code: "BODY_UNREADABLE", file: string, cause: unknown }} PostUsage
  */
 
-/** @type {readonly PostUsage["code"][]} */
-export const usageCodes = [
-  "UNSUPPORTED_COMMAND",
-  "OPTION_NEEDS_VALUE",
-  "BODY_UNREADABLE",
-];
-
 /** @param {PostUsage} detail */
 function usageText(detail) {
   switch (detail.code) {
@@ -370,9 +347,6 @@ export const renderUsage = (detail) =>
   `${usageText(detail)}\nUsage: node scripts/gh-post.mjs <issue|pr> <subcommand> [gh arguments]\n`;
 
 /** @typedef {{ code: "GH_NOT_RUN", message: string }} RunFailure */
-
-/** @type {readonly RunFailure["code"][]} */
-export const runFailureCodes = ["GH_NOT_RUN"];
 
 /** @param {RunFailure} failure */
 function runFailureText(failure) {

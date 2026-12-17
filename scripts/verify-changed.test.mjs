@@ -13,13 +13,11 @@ import { codeFormats, isTestFile } from "./test-files.mjs";
 import {
   VerifyUsage,
   checkImports,
-  failureCodes,
   failureText,
   plan,
   renderNewJavaScript,
   renderOutcome,
   renderUsage,
-  usageCodes,
 } from "./verify-changed.mjs";
 
 const script = fileURLToPath(new URL("./verify-changed.mjs", import.meta.url));
@@ -68,7 +66,6 @@ const usageLines = {
 };
 
 test("renders each argument refusal and names its code", () => {
-  assert.deepEqual(Object.keys(usageLines).sort(), [...usageCodes].sort());
   const entries = Object.values(usageLines);
   for (const { detail, text } of entries) {
     assert.equal(renderUsage(detail), `${text}\n`, detail.code);
@@ -116,7 +113,6 @@ const failureLines = {
 };
 
 test("renders each verify failure and the outcome as its exact text", () => {
-  assert.deepEqual(Object.keys(failureLines).sort(), [...failureCodes].sort());
   const entries = Object.values(failureLines);
   for (const { failure, text } of entries)
     assert.equal(failureText(failure), text, failure.code);

@@ -74,52 +74,6 @@ export const kindLabels = {
 
 /** @typedef {{ retried: true, jobs: string[] } | { retried: false, refusal: Refusal }} RetryResult */
 
-/** @type {readonly RowCause["code"][]} */
-export const rowCauseCodes = [
-  "FAILED_STEPS",
-  "NO_FAILED_STEP",
-  "JOB_LIST_UNREAD",
-  "JOB_RECORD_COUNT",
-  "JOB_RECORD_MALFORMED",
-  "RESULT_MISMATCH",
-  "NOTES_UNREAD",
-  "NOTES_MALFORMED",
-  "SIGNS",
-  "CLASSIFY_FAILED",
-];
-/** @type {readonly LookupFailureDetail["code"][]} */
-export const lookupFailureCodes = [
-  "MISSING_INPUT",
-  "HTTP_STATUS",
-  "JOB_LIST_INCOMPLETE",
-  "TOO_MANY_PAGES",
-  "RESPONSE_SHAPE",
-];
-/** @type {readonly RetryFailureDetail["code"][]} */
-export const retryFailureCodes = [
-  "MISSING_INPUT",
-  "LOOKUP_FAILED",
-  "RESPONSE_SHAPE",
-];
-/** @type {readonly Refusal["code"][]} */
-export const refusalCodes = [
-  "RUN_NOT_COMPLETED",
-  "LATER_ATTEMPT",
-  "RUN_NOT_FAILED",
-  "RECENT_RUN_NUMBER_UNREAD",
-  "RUN_NOT_IN_RECENT",
-  "NEWER_RUNS",
-  "STRAY_ATTEMPT_JOBS",
-  "GATE_NOT_FAILED",
-  "OTHER_FAILURES",
-  "NO_UNASSIGNED_MACOS",
-  "CHANGED_BETWEEN_CHECKS",
-];
-/** @type {readonly Unwritten["code"][]} */
-export const unwrittenCodes = ["SUMMARY_PATH_MISSING", "SUMMARY_WRITE_FAILED"];
-/** @type {readonly GateNote["code"][]} */
-export const gateNoteCodes = ["CODE_OUTPUT_UNKNOWN", "FILES_OUTPUT_UNKNOWN"];
-
 /** GitHub API 조회가 판정에 쓸 기록을 주지 못했다. 글은 사람에게 보이는 안내이고, 시험은 `detail`로 가린다. */
 export class LookupFailure extends Error {
   name = "LookupFailure";

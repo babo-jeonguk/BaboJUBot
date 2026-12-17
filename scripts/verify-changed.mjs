@@ -296,9 +296,6 @@ function workspaceDeps(packageJson) {
 
 /** @typedef {{ code: "BASE_NEEDS_VALUE" } | { code: "UNKNOWN_OPTION", argument: string }} VerifyUsageDetail */
 
-/** @type {readonly VerifyUsageDetail["code"][]} */
-export const usageCodes = ["BASE_NEEDS_VALUE", "UNKNOWN_OPTION"];
-
 /** @param {VerifyUsageDetail} detail */
 function usageText(detail) {
   switch (detail.code) {
@@ -322,14 +319,6 @@ export const renderNewJavaScript = (files) =>
   files.map((file) => `${refusal(file)}\n`).join("");
 
 /** @typedef {{ code: "NOT_A_REPOSITORY", message: string } | { code: "BASE_UNCOMPARABLE", base: string, message: string } | { code: "COMMAND_NOT_FINISHED", command: string, message: string } | { code: "COMMAND_SIGNALED", command: string, signal: string }} VerifyFailure */
-
-/** @type {readonly VerifyFailure["code"][]} */
-export const failureCodes = [
-  "NOT_A_REPOSITORY",
-  "BASE_UNCOMPARABLE",
-  "COMMAND_NOT_FINISHED",
-  "COMMAND_SIGNALED",
-];
 
 /** @param {VerifyFailure} failure */
 export function failureText(failure) {

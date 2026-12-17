@@ -13,10 +13,7 @@ import {
   renderRefusal,
   renderRunFailure,
   renderUsage,
-  runFailureCodes,
-  undecidableCodes,
   undecidableText,
-  usageCodes,
 } from "./gh-post.mjs";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { stageTierMs } from "@babojubot/process/test-support";
@@ -672,16 +669,11 @@ const runFailureLines = {
 };
 
 test("renders each undecidable link, usage refusal and finding as its text", () => {
-  assert.deepEqual(
-    Object.keys(undecidableLines).sort(),
-    [...undecidableCodes].sort()
-  );
   for (const { undecidable, text } of Object.values(undecidableLines))
     assert.equal(undecidableText(undecidable), text, undecidable.code);
   const reasons = Object.values(undecidableLines).map(({ text }) => text);
   assert.equal(new Set(reasons).size, reasons.length);
 
-  assert.deepEqual(Object.keys(usageLines).sort(), [...usageCodes].sort());
   for (const { detail, text } of Object.values(usageLines))
     assert.equal(
       renderUsage(detail),
@@ -696,10 +688,6 @@ test("renders each undecidable link, usage refusal and finding as its text", () 
     renderUsage(usageLines.BODY_UNREADABLE.detail)
   );
 
-  assert.deepEqual(
-    Object.keys(runFailureLines).sort(),
-    [...runFailureCodes].sort()
-  );
   for (const { failure, text } of Object.values(runFailureLines))
     assert.equal(renderRunFailure(failure), `${text}\n`, failure.code);
 
