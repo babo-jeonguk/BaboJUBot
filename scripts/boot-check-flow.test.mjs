@@ -450,7 +450,7 @@ function fakeRun(owner, overrides = {}) {
       record(`serve:${label}`);
       await overrides.serve?.(label);
     },
-    expectLeftover: () => {},
+    expectLeftover: () => record("check leftover"),
     expectCleanStart: (step) => {
       record("check clean start:" + step);
       overrides.expectCleanStart?.(step);
