@@ -4,7 +4,10 @@ import { test } from "node:test";
 import { failureCode } from "@babojubot/contracts";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ProcessCheckFailure } from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
+import {
+  outerMarginMs,
+  permissionDenial,
+} from "@babojubot/process/test-support";
 import {
   commandEndWaitMs,
   endCommands,
@@ -147,14 +150,12 @@ ownedTest(
   }
 );
 
-// pid 1이 다른 사용자(root) 것이어야 신호·조회가 EPERM으로 실패한다: root에게는 그 경우가 없다. pid 1이 시험 사용자 것인
-// 컨테이너에서는 두 시험이 건너뛰지 않고 실패한다.
+// pid 1이 다른 사용자(root) 것이어야 신호·조회가 EPERM으로 실패한다. CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로 건너뛰지 않게 하고,
+// pid 1이 시험 사용자 것인 컨테이너에서는 두 시험이 건너뛰지 않고 실패한다.
 const notOwnerOfPid1 =
   process.platform === "win32"
     ? "pid 1 is not a root-owned process on Windows"
-    : process.getuid?.() === 0
-      ? "root is allowed to signal pid 1"
-      : false;
+    : !permissionDenial() && "root is allowed to signal pid 1";
 /** pid 상한(Linux 2^22, macOS 99999)보다 커서 어떤 프로세스도 갖지 못하는 번호: 실제 kill이 ESRCH로 답한다. */
 const noSuchPid = 2 ** 31 - 1;
 
@@ -162,16 +163,19 @@ ownedTest(
   "a process whose check failed keeps its failure while the others are still checked",
   "quick",
   async (owner) => {
-    const alive = await idleChild(owner);
-    const { ended, left, checkFailures } = await stillRunning(
-      [1, alive.pid],
-      0
+    const stopped = await idleChild(owner);
+    stopped.kill("SIGKILL");
+    // 끈 자식은 거두어지기 전까지 있는 것으로 답해 보통 두 번 이상 묻는다: 조회가 실패한 번호는 그 사이에 다시 묻지 않는다.
+    const { ended, left, checkFailures } = await owner.step(
+      "SCRIPT_COMMANDS_ENDED",
+      () => stillRunning([1, stopped.pid], commandEndWaitMs),
+      { cap: commandEndWaitMs + outerMarginMs }
     );
     assert.deepEqual(
       { ended, left, checkFailures: checkFailures.map(checked) },
       {
-        ended: [],
-        left: [alive.pid],
+        ended: [stopped.pid],
+        left: [],
         checkFailures: [
           { detail: { code: "ALIVE_UNKNOWN", pid: 1 }, cause: "EPERM" },
         ],
