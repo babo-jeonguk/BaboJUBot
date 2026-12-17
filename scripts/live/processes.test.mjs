@@ -3,10 +3,13 @@ import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { failureCode } from "@babojubot/contracts";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { ProcessCheckFailure } from "@babojubot/process/test-cleanup";
+import {
+  processAlive,
+  ProcessCheckFailure,
+} from "@babojubot/process/test-cleanup";
 import {
   outerMarginMs,
-  permissionDenial,
+  probeEnvironment,
 } from "@babojubot/process/test-support";
 import {
   commandEndWaitMs,
@@ -150,12 +153,40 @@ ownedTest(
   }
 );
 
-// pid 1이 다른 사용자(root) 것이어야 신호·조회가 EPERM으로 실패한다. CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로 건너뛰지 않게 하고,
-// pid 1이 시험 사용자 것인 컨테이너에서는 두 시험이 건너뛰지 않고 실패한다.
-const notOwnerOfPid1 =
-  process.platform === "win32"
-    ? "pid 1 is not a root-owned process on Windows"
-    : !permissionDenial() && "root is allowed to signal pid 1";
+// 신호를 보내지 않는 조회(signal 0)가 EPERM으로 거절될 때만 pid 1에 실제 신호를 보낸다. CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로
+// 건너뛰지 않고, 그 밖의 조회 결과(신호를 받을 수 있음, 다른 실패)는 신호를 보내기 전에 원인과 함께 실패한다.
+const pid1Refuses = probeEnvironment({
+  variable: "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
+  what: "이 사용자의 신호를 거절하는 pid 1",
+  unsupported:
+    process.platform === "win32"
+      ? "Windows의 pid 1은 다른 사용자의 프로세스가 아니다"
+      : undefined,
+  probe: () => {
+    try {
+      return {
+        missing: processAlive(1)
+          ? "pid 1이 이 사용자의 신호를 받는다"
+          : "pid 1이 없다",
+      };
+    } catch (failure) {
+      if (failure instanceof ProcessCheckFailure)
+        switch (failure.detail.code) {
+          case "ALIVE_UNKNOWN":
+            if (failureCode(failure.cause) === "EPERM") return { value: true };
+            break;
+          case "SIGNAL_FAILED":
+          case "STAT_UNREADABLE":
+          case "NOT_ENDED":
+            break;
+        }
+      return { missing: "pid 1 조회가 예상 밖으로 실패했다", cause: failure };
+    }
+  },
+});
+const notOwnerOfPid1 = pid1Refuses
+  ? false
+  : "pid 1 does not refuse this user's signals";
 /** pid 상한(Linux 2^22, macOS 99999)보다 커서 어떤 프로세스도 갖지 못하는 번호: 실제 kill이 ESRCH로 답한다. */
 const noSuchPid = 2 ** 31 - 1;
 
