@@ -377,11 +377,14 @@ function filesOf(root, config) {
   );
 }
 
+/** @typedef {{ code: "CONFIG_MISSING", folder: string, configs: string[] } | { code: "TEST_NOT_IN_PROJECT", file: string } | { code: "TEST_NOT_IN_TEST_CONFIG", file: string } | { code: "TEST_IN_PRODUCT_CONFIG", file: string } | { code: "PRODUCT_NOT_IN_PRODUCT_CONFIG", file: string }} SplitGap */
+
 /**
  * 시험 쪽 설정(tsconfig.test.json)에는 제품 파일이 들어도 된다: 시험 타입 검사는 가져오는 제품 파일을 어차피 함께 검사한다.
- * @type {(root: string, packages: string[], files: string[]) => string[]}
+ * @type {(root: string, packages: string[], files: string[]) => SplitGap[]}
  */
 function splitGaps(root, packages, files) {
+  /** @type {SplitGap[]} */
   const gaps = [];
   const configs = ["tsconfig.json", "tsconfig.src.json", "tsconfig.test.json"];
   for (const folder of packages) {
@@ -389,7 +392,7 @@ function splitGaps(root, packages, files) {
       (config) => !existsSync(path.join(root, folder, config))
     );
     if (missing.length > 0) {
-      gaps.push(`${folder}: no ${missing.join(", ")}`);
+      gaps.push({ code: "CONFIG_MISSING", folder, configs: missing });
       continue;
     }
     const project = filesOf(root, `${folder}/tsconfig.json`);
@@ -403,11 +406,14 @@ function splitGaps(root, packages, files) {
     ]);
     for (const file of candidates) {
       const test = isTestFile(file);
-      if (test && !project.has(file)) gaps.push(`${file} not in tsconfig.json`);
+      if (test && !project.has(file))
+        gaps.push({ code: "TEST_NOT_IN_PROJECT", file });
       if (test && !tests.has(file))
-        gaps.push(`${file} not in tsconfig.test.json`);
-      if (test === product.has(file))
-        gaps.push(`${file} ${test ? "in" : "not in"} tsconfig.src.json`);
+        gaps.push({ code: "TEST_NOT_IN_TEST_CONFIG", file });
+      if (test && product.has(file))
+        gaps.push({ code: "TEST_IN_PRODUCT_CONFIG", file });
+      if (!test && !product.has(file))
+        gaps.push({ code: "PRODUCT_NOT_IN_PRODUCT_CONFIG", file });
     }
   }
   return gaps;
@@ -521,7 +527,7 @@ ownedTest(
         ["packages/fresh"],
         ["packages/fresh/src/a.ts", "packages/fresh/src/a.test.ts"]
       ),
-      ["packages/fresh/src/a.test.ts not in tsconfig.json"]
+      [{ code: "TEST_NOT_IN_PROJECT", file: "packages/fresh/src/a.test.ts" }]
     );
   }
 );

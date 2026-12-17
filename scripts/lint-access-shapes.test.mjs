@@ -6,7 +6,12 @@ import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { accessShapes, skippedShapes } from "./lint-access-shapes.mjs";
+import {
+  accessShapes,
+  skippedShapes,
+  whyCodes,
+  whyText,
+} from "./lint-access-shapes.mjs";
 
 const repository = path.resolve(import.meta.dirname, "..");
 
@@ -109,18 +114,31 @@ ownedTest(
 );
 
 test("the generator leaves out shapes a module's format cannot reach, with the reason", () => {
-  const reasons = (value) =>
-    skippedShapes(value).map(({ shape, reason }) => `${shape}: ${reason}`);
-  assert.match(
-    reasons({ module: "vitest", path: ["expect"] }).join("\n"),
-    /^require: require하면 던진다: Vitest cannot be imported/m
+  // require가 던지는 글은 Vitest가 만든 것이라 값은 보지 않고 글이 있다는 것만 본다.
+  const [vitest, ...vitestRest] = skippedShapes({
+    module: "vitest",
+    path: ["expect"],
+  });
+  assert.deepEqual(vitestRest, []);
+  const { message, ...requireWhy } = vitest?.why ?? {};
+  assert.deepEqual(
+    { shape: vitest?.shape, why: requireWhy },
+    { shape: "require", why: { code: "REQUIRE_THROWS" } }
   );
-  assert.match(
-    reasons({ module: "@playwright/test", path: ["test"] }).join("\n"),
-    /^require: CJS 입구와 ESM 입구가 따로/m
+  assert.equal(typeof message, "string");
+  assert.notEqual(message, "");
+  assert.deepEqual(
+    skippedShapes({ module: "@playwright/test", path: ["test"] }),
+    [{ shape: "require", why: { code: "DUAL_ENTRY" } }]
   );
+  assert.deepEqual(skippedShapes({ module: "cross-spawn", path: ["sync"] }), [
+    { shape: "가져오기·이름공간", why: { code: "CJS_NAMED_IMPORT_UNKNOWN" } },
+  ]);
   // module.exports가 함수인 CJS는 require 결과 자체가 `default` 값이다.
-  assert.deepEqual(reasons({ module: "cross-spawn", path: ["default"] }), []);
+  assert.deepEqual(
+    skippedShapes({ module: "cross-spawn", path: ["default"] }),
+    []
+  );
   assert.ok(
     accessShapes({
       value: { module: "cross-spawn", path: ["default"] },
@@ -129,7 +147,38 @@ test("the generator leaves out shapes a module's format cannot reach, with the r
       code.includes('const requiredTool = require("cross-spawn")')
     )
   );
-  const [globalReason] = reasons({ global: "JSON", path: ["parse"] });
-  assert.ok(globalReason !== undefined, "no reason for a global");
-  assert.match(globalReason, /전역 값은 가져오는 모양이 없다/);
+  assert.deepEqual(skippedShapes({ global: "JSON", path: ["parse"] }), [
+    {
+      shape: "가져오기·이름공간·require",
+      why: { code: "GLOBAL_HAS_NO_IMPORT" },
+    },
+  ]);
+});
+
+/** @type {{ [C in import("./lint-access-shapes.mjs").SkipWhy["code"]]: { why: Extract<import("./lint-access-shapes.mjs").SkipWhy, { code: C }>, text: string } }} */
+const whyLines = {
+  GLOBAL_HAS_NO_IMPORT: {
+    why: { code: "GLOBAL_HAS_NO_IMPORT" },
+    text: "전역 값은 가져오는 모양이 없다",
+  },
+  CJS_NAMED_IMPORT_UNKNOWN: {
+    why: { code: "CJS_NAMED_IMPORT_UNKNOWN" },
+    text: "ESM 입구가 없는 CJS 모듈의 이름 내보내기가 import로 닿는지는 Node의 정적 분석에 달려 있다",
+  },
+  REQUIRE_THROWS: {
+    why: { code: "REQUIRE_THROWS", message: "no require" },
+    text: "require하면 던진다: no require",
+  },
+  DUAL_ENTRY: {
+    why: { code: "DUAL_ENTRY" },
+    text: "CJS 입구와 ESM 입구가 따로라 같은 값을 준다는 보장이 없다",
+  },
+};
+
+test("renders each reason a shape is left out", () => {
+  assert.deepEqual(Object.keys(whyLines).sort(), [...whyCodes].sort());
+  for (const { why, text } of Object.values(whyLines))
+    assert.equal(whyText(why), text, why.code);
+  const texts = Object.values(whyLines).map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
 });

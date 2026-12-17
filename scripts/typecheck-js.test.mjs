@@ -18,7 +18,9 @@ import {
   isJavaScript,
   isTypeScriptConfig,
   javaScriptConfigs,
+  ownershipCodes,
   ownershipProblems,
+  ownershipText,
   readConfig,
 } from "./typecheck-js.mjs";
 import { codeFormatNames } from "./test-files.mjs";
@@ -267,7 +269,11 @@ ownedTest(
       ["tools/shared.mjs", "alone.mjs"]
     );
     assert.deepEqual(ownershipProblems(folder), [
-      "tools/shared.mjs: 2 JS checking tsconfigs include it (tools/tsconfig.json, tsconfig.json)",
+      {
+        code: "MULTIPLE_CONFIGS",
+        file: "tools/shared.mjs",
+        configs: ["tools/tsconfig.json", "tsconfig.json"],
+      },
     ]);
   }
 );
@@ -282,11 +288,21 @@ ownedTest(
       ["ui/sample.js", "ui/sample.jsx"]
     );
     const problems = ownershipProblems(folder);
-    assert.equal(problems.length, 1, problems.join("\n"));
-    assert.match(
-      problems[0] ?? "",
-      /^ui\/sample\.jsx?: no JS checking tsconfig includes it \(TypeScript keeps one of ui\/sample\.js, ui\/sample\.jsx\)$/
+    assert.deepEqual(
+      problems.map((problem) => ({
+        code: problem.code,
+        namesakes: "namesakes" in problem ? problem.namesakes : undefined,
+      })),
+      [
+        {
+          code: "NO_CONFIG",
+          namesakes: ["ui/sample.js", "ui/sample.jsx"],
+        },
+      ]
     );
+    const [problem] = problems;
+    assert.ok(problem && "namesakes" in problem, "no NO_CONFIG problem");
+    assert.ok(problem.namesakes.includes(problem.file));
   }
 );
 
@@ -312,3 +328,47 @@ ownedTest(
     ]);
   }
 );
+
+/** @typedef {import("./typecheck-js.mjs").OwnershipProblem} OwnershipProblem */
+
+const sharedFile = "ui/sample.mjs";
+
+/** @type {{ [C in OwnershipProblem["code"]]: { problem: Extract<OwnershipProblem, { code: C }>, text: string } }} */
+const ownershipLines = {
+  MULTIPLE_CONFIGS: {
+    problem: {
+      code: "MULTIPLE_CONFIGS",
+      file: sharedFile,
+      configs: ["tools/tsconfig.json", "tsconfig.json"],
+    },
+    text: `${sharedFile}: 2 JS checking tsconfigs include it (tools/tsconfig.json, tsconfig.json)`,
+  },
+  NO_CONFIG: {
+    problem: {
+      code: "NO_CONFIG",
+      file: sharedFile,
+      namesakes: ["ui/sample.js", "ui/sample.mjs"],
+    },
+    text: `${sharedFile}: no JS checking tsconfig includes it (TypeScript keeps one of ui/sample.js, ui/sample.mjs)`,
+  },
+};
+
+test("renders each ownership problem code as its own stderr line", () => {
+  assert.deepEqual(
+    Object.keys(ownershipLines).sort(),
+    [...ownershipCodes].sort()
+  );
+  const entries = Object.values(ownershipLines);
+  for (const { problem, text } of entries)
+    assert.equal(ownershipText(problem), text, problem.code);
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+  assert.equal(
+    ownershipText({
+      code: "NO_CONFIG",
+      file: "alone.mjs",
+      namesakes: ["alone.mjs"],
+    }),
+    "alone.mjs: no JS checking tsconfig includes it"
+  );
+});
