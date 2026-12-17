@@ -106,11 +106,14 @@ export function setupFilesIn(program, config) {
 
 const builtins = new Set(builtinModules);
 /** Node 기본 모듈 이름은 `node:`를 떼어 한 철자로 본다. `node:test`처럼 접두사로만 있는 모듈은 그대로 둔다. */
-const moduleName = (source) =>
+export const moduleName = (source) =>
   source.startsWith("node:") && builtins.has(source.slice(5))
     ? source.slice(5)
     : source;
 const globalObjects = new Set(["globalThis", "global"]);
+
+/** child_process의 비동기 띄우기. */
+export const asyncLaunchers = new Set(["spawn", "fork", "exec", "execFile"]);
 
 export function variableIn(scope, name) {
   for (let at = scope; at; at = at.upper) {

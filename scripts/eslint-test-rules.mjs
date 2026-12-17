@@ -1,8 +1,11 @@
 // 시험 코드 전용 lint 규칙 가운데 선택자만으로는 판단할 수 없는 것(값이 어디로 가는지, 타이머가 무엇을 하는지)을 둔다.
 import ts from "typescript";
 import {
+  asyncLaunchers,
+  combineVisitors,
   importSites,
   keyName,
+  moduleName,
   originName,
   originOf,
   propertyName,
@@ -4861,6 +4864,97 @@ const noMonkeyPatch = {
   },
 };
 
+/** 아는 모양만 통과: 비동기 띄우기는 ownChild 첫 인자 화살표가 곧바로 돌려주는 호출, 모듈 객체는 이름 해석이 이어지는 자리. */
+const launchThroughOwnChild = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "launch asynchronous children in tests only through the owner's ownChild, which ends them and confirms the end at release",
+    },
+    schema: [],
+    messages: {
+      unowned:
+        "{{name}}: 시험이 비동기로 띄우는 자식은 owner.ownChild(() => {{name}}(…))처럼 ownChild에 넘긴 화살표가 곧바로 돌려주는 호출로만 띄웁니다. 그래야 소유자가 놓을 때 SIGKILL을 보내고 close까지 끝을 확인합니다. 다른 자리에서 부르거나 값으로 넘기면(promisify, 별칭, 내보내기) 취소가 신호만 보내고 끝을 확인하지 않습니다.",
+      untracked:
+        "child_process 모듈을 lint가 이름을 따라갈 수 없는 모양(값으로 넘김, 나머지 구조 분해, 계산한 이름, await 없는 import(), 다시 내보내기)으로 씁니다. 이름으로 가져오거나 모듈 객체에서 정해진 이름으로 읽고, 비동기 띄우기는 owner.ownChild(() => spawn(…)) 안에서만 쓰세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const origin = (node) => originOf(sourceCode.getScope(node), node);
+    const ownChildLaunch = (node) => {
+      const call = node.parent;
+      const arrow = call?.parent;
+      const owning = arrow?.parent;
+      return (
+        call?.type === "CallExpression" &&
+        call.callee === node &&
+        !call.optional &&
+        arrow.type === "ArrowFunctionExpression" &&
+        arrow.body === call &&
+        !arrow.async &&
+        owning.type === "CallExpression" &&
+        owning.arguments[0] === arrow &&
+        owning.callee.type === "MemberExpression" &&
+        !owning.callee.computed &&
+        owning.callee.property.type === "Identifier" &&
+        owning.callee.property.name === "ownChild"
+      );
+    };
+    const tracked = (value) => {
+      const parent = value.parent;
+      if (parent?.type === "MemberExpression" && parent.object === value)
+        return origin(parent) !== undefined;
+      if (parent?.type === "VariableDeclarator" && parent.init === value)
+        return sourceCode
+          .getDeclaredVariables(parent)
+          .every((variable) => origin(variable.identifiers[0]) !== undefined);
+      return false;
+    };
+    const judge = (node) => {
+      const found = origin(node);
+      if (found?.module !== "child_process") return;
+      const [name] = found.path;
+      if (found.path.length === 1 && asyncLaunchers.has(name)) {
+        if (!ownChildLaunch(node))
+          context.report({ node, messageId: "unowned", data: { name } });
+        return;
+      }
+      if (found.path.length !== 0) return;
+      // import()는 약속을 돌려주므로 곧바로 await한 값만 모듈 객체다.
+      const value =
+        node.type !== "ImportExpression"
+          ? node
+          : node.parent?.type === "AwaitExpression" &&
+              node.parent.argument === node
+            ? node.parent
+            : undefined;
+      if (!value || !tracked(value))
+        context.report({ node, messageId: "untracked" });
+    };
+    const sites = importSites(context, (site) => {
+      if (
+        site.kind === "export" &&
+        !site.typeOnly &&
+        moduleName(site.source) === "child_process"
+      )
+        context.report({ node: site.node, messageId: "untracked" });
+    });
+    return combineVisitors(sites, {
+      MemberExpression: judge,
+      CallExpression: judge,
+      ImportExpression: judge,
+      "Program:exit"() {
+        for (const scope of sourceCode.scopeManager.scopes)
+          for (const reference of scope.references)
+            if (reference.isRead()) judge(reference.identifier);
+      },
+    });
+  },
+};
+
 /**
  * 티어 소유자로 옮긴 뒤 지울 옛 입구는 선언에 `@untiered`를 단다. 이름 목록 없이 그 표시로 부른 서명, 기호를 가리키는 모든 길(가져오기·별칭·다시
  * 내보내기·namespace·대괄호), 옛 형으로 풀리는 값과 매개변수를 보고한다. 범위는 이행을 마친 패키지의 시험 파일이다.
@@ -4995,5 +5089,6 @@ export default {
     "no-state-between-tests": noStateBetweenTests,
     "no-static-import-in-setup": noStaticImportInSetup,
     "no-untiered-entry": noUntieredEntry,
+    "launch-through-own-child": launchThroughOwnChild,
   },
 };

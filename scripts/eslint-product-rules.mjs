@@ -4,6 +4,7 @@ import { builtinModules } from "node:module";
 import path from "node:path";
 import ts from "typescript";
 import {
+  asyncLaunchers,
   combineVisitors,
   importSites,
   originName,
@@ -829,7 +830,6 @@ const noNumberSignal = {
   },
 };
 
-const asyncLaunchers = new Set(["spawn", "fork", "exec", "execFile"]);
 const crossSpawn = "cross-spawn";
 const launchAlternatives =
   "오래 도는 자식은 공용 실행으로 띄우세요: launchTree(@babojubot/process, 그 패키지 안은 launch.ts)가 띄우면서 그 트리를 끄는 stop()을 함께 돌려줍니다(Linux·macOS는 프로세스 그룹과 표식, Windows는 묶음). 끝까지 돌릴 짧은 명령은 runTree가 상한·취소에서 트리를 끄고 확인합니다. 결과를 기다려도 되는 짧은 명령은 timeout을 둔 동기 실행(execFileSync·spawnSync)을 씁니다. 트리를 끄면 안 되는 실행(그 자체가 데몬을 띄움)만 eslint.config.js의 launchOwners에 이유와 함께 올립니다.";

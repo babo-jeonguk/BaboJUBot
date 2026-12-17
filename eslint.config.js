@@ -400,12 +400,14 @@ export default defineConfig([
   },
   {
     // node:test를 쓰는 다른 시험(스크립트·에이전트 도구)도 티어 소유자를 써 옛 입구를 쓰지 않고, 공유 객체를 바꾸지 않는다.
+    // 비동기 자식은 소유자의 ownChild로만 띄워, 놓기가 끝(close)까지 확인한다.
     files: [
       `scripts/**/*.test.${codeFormats}`,
       `.agents/**/*.test.${codeFormats}`,
     ],
     plugins: { tests: testRules },
     rules: {
+      "tests/launch-through-own-child": "error",
       "tests/no-monkey-patch": "error",
       "tests/no-untiered-entry": "error",
     },
