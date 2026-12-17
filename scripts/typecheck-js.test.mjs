@@ -10,10 +10,12 @@ import {
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { stageTierMs } from "@babojubot/process/test-support";
 import {
   configInputs,
+  ConfigUnreadable,
   diagnosticsOf,
   isJavaScript,
   isTypeScriptConfig,
@@ -231,6 +233,41 @@ ownedTest(
         diagnostic.code,
       ]),
       [["caller.mjs", 2554]]
+    );
+  }
+);
+
+ownedTest(
+  "keeps the diagnostic of a tsconfig it cannot read",
+  "quick",
+  async (owner) => {
+    const folder = await owner.within(
+      owner.make("typecheck-js-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    const file = path.join(folder, "missing/tsconfig.json");
+    const diagnostic = ts.readConfigFile(file, ts.sys.readFile).error;
+    assert.ok(diagnostic, "TypeScript reported no diagnostic");
+    assert.throws(
+      () => readConfig(file),
+      (error) => {
+        assert.ok(error instanceof ConfigUnreadable);
+        assert.deepEqual(
+          {
+            name: error.name,
+            code: error.code,
+            file: error.file,
+            cause: error.cause,
+          },
+          {
+            name: "ConfigUnreadable",
+            code: "CONFIG_UNREADABLE",
+            file,
+            cause: diagnostic,
+          }
+        );
+        return true;
+      }
     );
   }
 );

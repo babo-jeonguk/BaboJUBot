@@ -8,7 +8,9 @@ import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
+import { parseAllDocuments } from "yaml";
 import {
+  CodeMapUnreadable,
   findCodeMapProblems,
   problemText,
   renderProblems,
@@ -932,6 +934,44 @@ ownedTest(
           scope: pointed("apps/server/src/main.ts"),
         },
       ]
+    );
+  }
+);
+
+ownedTest(
+  "keeps the parse error of a YAML file it cannot read",
+  "quick",
+  async (owner) => {
+    const file = ".github/workflows/scaffold.yml";
+    const yaml = "a: [\n";
+    const [document] = parseAllDocuments(yaml);
+    assert.ok(document, "YAML reported no document");
+    const parseError = document.errors[0];
+    assert.ok(parseError, "YAML reported no parse error");
+    await assert.rejects(
+      () =>
+        problemsOf(owner, {
+          [file]: yaml,
+          [area]: table(["CI", "scaffold.yml `a`", ""]),
+        }),
+      (error) => {
+        assert.ok(error instanceof CodeMapUnreadable);
+        assert.deepEqual(
+          {
+            name: error.name,
+            code: error.code,
+            file: error.file,
+            cause: error.cause,
+          },
+          {
+            name: "CodeMapUnreadable",
+            code: "YAML_UNREADABLE",
+            file,
+            cause: parseError,
+          }
+        );
+        return true;
+      }
     );
   }
 );

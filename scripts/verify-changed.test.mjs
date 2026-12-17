@@ -83,14 +83,17 @@ test("renders each argument refusal and names its code", () => {
 /** @type {{ [C in VerifyFailure["code"]]: { failure: Extract<VerifyFailure, { code: C }>, text: string } }} */
 const failureLines = {
   NOT_A_REPOSITORY: {
-    failure: { code: "NOT_A_REPOSITORY", message: "not a git repository" },
+    failure: {
+      code: "NOT_A_REPOSITORY",
+      cause: Object.assign(new Error("not a git repository"), { status: 128 }),
+    },
     text: "not inside a Git repository (not a git repository)",
   },
   BASE_UNCOMPARABLE: {
     failure: {
       code: "BASE_UNCOMPARABLE",
       base: "origin/main",
-      message: "bad revision",
+      cause: Object.assign(new Error("bad revision"), { status: 128 }),
     },
     text: "cannot compare HEAD with origin/main (bad revision)",
   },
@@ -98,7 +101,9 @@ const failureLines = {
     failure: {
       code: "COMMAND_NOT_FINISHED",
       command: "pnpm check",
-      message: "spawnSync pnpm ENOENT",
+      cause: Object.assign(new Error("spawnSync pnpm ENOENT"), {
+        code: "ENOENT",
+      }),
     },
     text: "pnpm check: spawnSync pnpm ENOENT",
   },

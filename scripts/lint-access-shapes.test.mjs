@@ -109,20 +109,18 @@ ownedTest(
 );
 
 test("the generator leaves out shapes a module's format cannot reach, with the reason", () => {
-  // require가 던지는 글은 Vitest가 만든 것이라 값은 보지 않고 글이 있다는 것만 본다.
   const [vitest, ...vitestRest] = skippedShapes({
     module: "vitest",
     path: ["expect"],
   });
   assert.deepEqual(vitestRest, []);
-  const { message, ...requireWhy } = vitest?.why ?? {};
+  const { cause, ...requireWhy } = vitest?.why ?? {};
   assert.deepEqual(
     { shape: vitest?.shape, why: requireWhy },
-    // Vitest가 일부러 막은 require라 Node의 오류 code가 없다(풀리지 않았다면 MODULE_NOT_FOUND).
-    { shape: "require", why: { code: "REQUIRE_THROWS", errorCode: null } }
+    { shape: "require", why: { code: "REQUIRE_THROWS" } }
   );
-  assert.equal(typeof message, "string");
-  assert.notEqual(message, "");
+  assert.ok(cause instanceof Error);
+  assert.equal(Object.hasOwn(cause, "code"), false);
   assert.deepEqual(
     skippedShapes({ module: "@playwright/test", path: ["test"] }),
     [{ shape: "require", why: { code: "DUAL_ENTRY" } }]

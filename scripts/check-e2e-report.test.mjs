@@ -21,7 +21,7 @@ import { stageTierMs } from "@babojubot/process/test-support";
  */
 
 /** @typedef {{ current: number, total: number }} Shard */
-/** @typedef {{ errors?: { message: string }[], shard?: Shard }} ReportOptions */
+/** @typedef {{ errors?: unknown[], shard?: Shard }} ReportOptions */
 
 /** @returns {Case} */
 const passing = (file, title = "works") => ({
@@ -110,6 +110,23 @@ test("accepts a run where every expected spec ran and passed", () => {
 test("accepts the performance measurement skipped for its stated reason on every system", () => {
   for (const os of ["linux", "windows"])
     assert.deepEqual(check(allPassing(), os), [], os);
+});
+
+test("keeps a run error record in the verdict", () => {
+  assert.deepEqual(
+    judge(
+      report(allPassing(), {
+        errors: [{ message: "boom", stack: "at x" }],
+      }),
+      { os: "linux", specs }
+    ).problems,
+    [
+      {
+        code: "RUN_ERROR",
+        error: { message: "boom", stack: "at x" },
+      },
+    ]
+  );
 });
 
 test("accepts the helper's folder permission check skipped on Windows for its stated reason", () => {
@@ -392,9 +409,9 @@ const problemLines = {
   RUN_ERROR: {
     problem: {
       code: "RUN_ERROR",
-      message: "공용 E2E 서버가 정리에 실패했다",
+      error: { message: "boom", stack: "at x" },
     },
-    text: "run error: 공용 E2E 서버가 정리에 실패했다",
+    text: "run error: boom",
   },
   SHARD_SPLIT_MISMATCH: {
     problem: {
@@ -473,6 +490,10 @@ test("renders each E2E report problem code as its own stderr line", () => {
   const entries = Object.values(problemLines);
   for (const { problem, text } of entries)
     assert.equal(renderCheck([problem]), `${text}\n`, problem.code);
+  assert.equal(
+    renderCheck([{ code: "RUN_ERROR", error: { value: 3 } }]),
+    'run error: {"value":3}\n'
+  );
   const texts = entries.map(({ text }) => text);
   assert.equal(new Set(texts).size, texts.length);
   assert.equal(renderCheck([]), "");
@@ -540,6 +561,13 @@ test("renders each refusal of the E2E report checker as its stderr text", () => 
     assert.equal(refused.message, text, detail.code);
     assert.equal(refused.code, detail.code);
     assert.deepEqual(refused.detail, detail);
+    assert.equal(
+      Object.hasOwn(refused, "cause"),
+      detail.code === "REPORT_UNREADABLE",
+      detail.code
+    );
+    if (detail.code === "REPORT_UNREADABLE")
+      assert.equal(refused.cause, detail.cause);
   }
   const texts = entries.map(({ text }) => text);
   assert.equal(new Set(texts).size, texts.length);

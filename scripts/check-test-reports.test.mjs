@@ -668,6 +668,13 @@ test("renders each refusal of the report checker as its stderr text", () => {
     assert.equal(refused.message, text, detail.code);
     assert.equal(refused.code, detail.code);
     assert.deepEqual(refused.detail, detail);
+    assert.equal(
+      Object.hasOwn(refused, "cause"),
+      detail.code === "REPORT_UNREADABLE",
+      detail.code
+    );
+    if (detail.code === "REPORT_UNREADABLE")
+      assert.equal(refused.cause, detail.cause);
   }
   const texts = entries.map(({ text }) => text);
   assert.equal(new Set(texts).size, texts.length);

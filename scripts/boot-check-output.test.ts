@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   BootCheckFailure,
+  noteOf,
   render,
+  serverNotStarted,
   type BootCheckResult,
 } from "./boot-check-output.ts";
 
@@ -43,7 +45,11 @@ const lines: {
     text: "stopped by SIGTERM",
   },
   SERVER_NOT_STARTED: {
-    result: { code: "SERVER_NOT_STARTED", step },
+    result: {
+      code: "SERVER_NOT_STARTED",
+      step,
+      start: { code: "NOT_STARTED", errno: "ENOENT" },
+    },
     text: "first start: could not start the server",
   },
   SERVER_EXITED_BEFORE_READY: {
@@ -117,10 +123,76 @@ test("renders each boot check result code as its own line", () => {
     `${lines.CLEAN_START.text}\n${lines.CLOSED_NORMALLY.text}\n`
   );
 
-  const failure = new BootCheckFailure(lines.STEP_FAILED.result, "detail");
+  const failure = new BootCheckFailure(lines.STEP_FAILED.result, {
+    detail: "detail",
+  });
   assert.equal(failure.name, "BootCheckFailure");
   assert.equal(failure.code, lines.STEP_FAILED.result.code);
   assert.equal(failure.message, lines.STEP_FAILED.text);
   assert.deepEqual(failure.result, lines.STEP_FAILED.result);
   assert.equal(failure.detail, "detail");
+  assert.equal(Object.hasOwn(failure, "cause"), false);
+});
+
+test("renders a failure's diagnosis with its cause first", () => {
+  const boom = new Error("boom");
+  const table = [
+    [undefined, undefined],
+    [{ detail: "tail" }, "tail"],
+    [{ cause: boom }, "boom"],
+    [{ cause: new Error("boom"), detail: "tail" }, "boom\ntail"],
+    [{ cause: "plain" }, "plain"],
+  ] as const;
+  for (const [diagnosis, note] of table) {
+    const failure =
+      diagnosis === undefined
+        ? new BootCheckFailure(lines.STEP_FAILED.result)
+        : new BootCheckFailure(lines.STEP_FAILED.result, diagnosis);
+    assert.equal(noteOf(failure), note);
+    if (diagnosis !== undefined && "cause" in diagnosis)
+      assert.equal(failure.cause, diagnosis.cause);
+  }
+});
+
+test("builds a server that did not start from the launch result", () => {
+  const error = Object.assign(new Error("spawn node ENOENT"), {
+    code: "ENOENT",
+  });
+  const started = {
+    kind: "failed" as const,
+    reason: "spawn node ENOENT",
+    error,
+    failure: { code: "NOT_STARTED" as const, errno: "ENOENT" as const },
+  };
+  const failure = serverNotStarted("first start", started, "out");
+  assert.equal(failure.name, "BootCheckFailure");
+  assert.equal(failure.code, "SERVER_NOT_STARTED");
+  assert.deepEqual(failure.result, {
+    code: "SERVER_NOT_STARTED",
+    step: "first start",
+    start: started.failure,
+  });
+  assert.equal(failure.cause, error);
+  assert.equal(failure.detail, "out");
+  assert.equal(noteOf(failure), "spawn node ENOENT\nout");
+
+  const ended = serverNotStarted(
+    "first start",
+    {
+      kind: "failed",
+      reason: "the supervisor ended without a report",
+      failure: { code: "SUPERVISOR_ENDED" },
+    },
+    "out"
+  );
+  assert.equal(ended.name, "BootCheckFailure");
+  assert.equal(ended.code, "SERVER_NOT_STARTED");
+  assert.deepEqual(ended.result, {
+    code: "SERVER_NOT_STARTED",
+    step: "first start",
+    start: { code: "SUPERVISOR_ENDED" },
+  });
+  assert.equal(Object.hasOwn(ended, "cause"), false);
+  assert.equal(ended.detail, "the supervisor ended without a report\nout");
+  assert.equal(noteOf(ended), "the supervisor ended without a report\nout");
 });

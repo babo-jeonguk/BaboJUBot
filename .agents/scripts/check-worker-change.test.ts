@@ -603,7 +603,12 @@ const endingLines: {
   EXIT: { ending: { code: "EXIT", status: 3 }, text: "exit 3" },
   SIGNAL: { ending: { code: "SIGNAL", signal: "SIGKILL" }, text: "SIGKILL" },
   NOT_RUN: {
-    ending: { code: "NOT_RUN", message: "spawnSync missing ENOENT" },
+    ending: {
+      code: "NOT_RUN",
+      cause: Object.assign(new Error("spawnSync missing ENOENT"), {
+        code: "ENOENT",
+      }),
+    },
     text: "spawnSync missing ENOENT",
   },
 };

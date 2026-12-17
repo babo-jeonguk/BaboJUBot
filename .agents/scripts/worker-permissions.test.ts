@@ -10,6 +10,8 @@ import { stageTierMs } from "@babojubot/process/test-support";
 import { fileURLToPath } from "node:url";
 import { isTestFile, testFiles } from "../../scripts/test-files.mjs";
 import {
+  moduleLoads,
+  ModuleUnread,
   UnfollowableLoad,
   unfollowableText,
   type Unfollowable,
@@ -434,6 +436,22 @@ ownedTest(
     );
   }
 );
+
+test("keeps the parser message of a file it cannot read", () => {
+  assert.throws(
+    () => moduleLoads("broken.ts", "const = ;\n"),
+    (error) => {
+      assert.ok(error instanceof ModuleUnread);
+      assert.deepEqual(
+        { name: error.name, code: error.code, file: error.file },
+        { name: "ModuleUnread", code: "MODULE_UNREAD", file: "broken.ts" }
+      );
+      assert.equal(error.cause.fatal, true);
+      assert.equal(error.cause.ruleId, null);
+      return true;
+    }
+  );
+});
 
 const protectedReasonValue = "scripts";
 const protectedReasonLines: {

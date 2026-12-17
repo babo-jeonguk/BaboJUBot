@@ -548,6 +548,55 @@ ownedTest(
   }
 );
 
+ownedTest(
+  "keeps the launch error of an attempt that failed to start",
+  "quick",
+  async (owner) => {
+    const abandoned: number[] = [];
+    const { launch } = launcher(owner, treeGone);
+    const clock = manualClock();
+    const error = Object.assign(new Error("spawn opencode ENOENT"), {
+      code: "ENOENT",
+    });
+    const run = createWorkerRun({
+      launch: () => {
+        const tree = unfinishedBrief(owner, launch(), abandoned);
+        tree.started = Promise.resolve({
+          kind: "failed",
+          reason: "spawn opencode ENOENT",
+          error,
+          failure: { code: "NOT_STARTED", errno: "ENOENT" },
+        });
+        return tree;
+      },
+      hasSession: () => false,
+      startCheckMs: 60_000,
+      limitMs: 60_000,
+      clock,
+    });
+    const ended = await finish(owner, run, {
+      clock,
+      limitMs: 60_000,
+      session: "",
+      errors: [],
+    });
+    assert.deepEqual(abandoned, [100]);
+    assert.equal(ended.attempts, 1);
+    assert.deepEqual(ended.outcome, {
+      detail: {
+        code: "SPAWN_FAILED",
+        failure: {
+          code: "NOT_STARTED",
+          failure: { code: "NOT_STARTED", errno: "ENOENT" },
+          reason: "spawn opencode ENOENT",
+          cause: error,
+        },
+      },
+      exitCode: 4,
+    });
+  }
+);
+
 /** 시도가 지침 쓰기의 결과를 기다리기 시작한 것을 `then`이 불린 것으로 본다(`await`도 `then`을 부른다). */
 class WatchedWrite extends Promise<SendFailure | undefined> {
   onWait: () => void = () => {};

@@ -236,6 +236,37 @@ ownedTest(
   }
 );
 
+ownedTest(
+  "answers 500 naming a rules file it cannot use",
+  "quick",
+  async (owner) => {
+    const dir = await owner.within(
+      owner.make("babojubot-mock-llm-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    const file = path.join(dir, "rules.json");
+    const url = await serve(owner, ["--rules", file]);
+    const body = JSON.stringify({ messages: [{ role: "user", content: "a" }] });
+    for (const [content, code] of [
+      [undefined, "RULES_UNREADABLE"],
+      ["not json", "RULES_NOT_JSON"],
+      ["{}", "RULES_NOT_ARRAY"],
+    ]) {
+      if (content !== undefined) writeFileSync(file, content);
+      const answer = await post(owner, url, body);
+      assert.equal(answer.status, 500, answer.text);
+      // 사람이 읽는 message 글은 빼고 식별 값만 본다.
+      const { message, ...error } = errorOf(answer.text);
+      assert.equal(typeof message, "string", answer.text);
+      assert.deepEqual(error, {
+        type: "mock_failure",
+        code: "broken_rules",
+        why: { code, file },
+      });
+    }
+  }
+);
+
 // OpenAI API처럼 요청의 모양이 틀리면 400이다.
 ownedTest(
   "answers 400 to a request without a message list or with a stream flag that is not true or false",

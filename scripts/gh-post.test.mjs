@@ -6,13 +6,13 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  exitCodeOf,
   findLocalOnlyReferences,
-  findingText,
+  ghOutcome,
+  GhPostGitFailure,
   loadContext,
   postToGitHub,
-  renderRefusal,
-  renderRunFailure,
-  renderUsage,
+  renderOutcome,
   undecidableText,
 } from "./gh-post.mjs";
 import { ownedTest } from "@babojubot/process/owned-test";
@@ -94,7 +94,9 @@ ownedTest(
   async (owner) => {
     await withFixture(owner, (fixture) => {
       const context = loadContext(fixture);
-      const found = (reference, line = 1) => [{ line, reference }];
+      const found = (reference, line = 1) => [
+        { code: "LOCAL_ONLY_PATH", line, reference },
+      ];
       const rejected = [
         [
           "근거는 `.scratch/reference-cache/issue-1/`에 있다.",
@@ -137,7 +139,13 @@ ownedTest(
         ],
         [
           '<a href="playwright-report/index.html">보고서</a>',
-          [{ line: 1, undecidable: { code: "RAW_HTML_HREF" } }],
+          [
+            {
+              code: "LINK_UNDECIDABLE",
+              line: 1,
+              undecidable: { code: "RAW_HTML_HREF" },
+            },
+          ],
         ],
       ];
       for (const [text, findings] of rejected)
@@ -192,7 +200,11 @@ ownedTest(
         loadContext(fixture)
       );
       assert.deepEqual(findings, [
-        { line: 3, reference: "playwright-report/index.html" },
+        {
+          code: "LOCAL_ONLY_PATH",
+          line: 3,
+          reference: "playwright-report/index.html",
+        },
       ]);
     });
   }
@@ -208,7 +220,7 @@ ownedTest(
           "첫 줄\n자세한 건 `.scratch/x.md` 참고",
           loadContext(fixture)
         ),
-        [{ line: 2, reference: ".scratch" }]
+        [{ code: "LOCAL_ONLY_PATH", line: 2, reference: ".scratch" }]
       );
     });
   }
@@ -216,18 +228,16 @@ ownedTest(
 
 function post(fixture, args, { stdin = "" } = {}) {
   const calls = [];
-  const errors = [];
-  const status = postToGitHub(args, {
+  const outcome = postToGitHub(args, {
     context: loadContext(fixture),
     cwd: fixture,
     readStdin: () => stdin,
     runGh: (ghArgs, input) => {
       calls.push({ args: ghArgs, input });
-      return 0;
+      return { code: "GH_EXITED", status: 0, signal: null };
     },
-    report: (message) => errors.push(message),
   });
-  return { status, calls, errors };
+  return { outcome, calls };
 }
 
 ownedTest("a clean body is passed to gh unchanged", "quick", async (owner) => {
@@ -235,9 +245,8 @@ ownedTest("a clean body is passed to gh unchanged", "quick", async (owner) => {
     fs.writeFileSync(path.join(fixture, "body.md"), "결과를 요약했다.\n");
     const args = ["issue", "comment", "12", "--body-file", "body.md"];
     assert.deepEqual(post(fixture, args), {
-      status: 0,
+      outcome: { code: "GH_EXITED", status: 0, signal: null },
       calls: [{ args, input: undefined }],
-      errors: [],
     });
   });
 });
@@ -254,13 +263,18 @@ ownedTest(
       assert.deepEqual(
         post(fixture, ["issue", "comment", "12", "--body-file", "body.md"]),
         {
-          status: 1,
+          outcome: {
+            code: "LOCAL_ONLY",
+            findings: [
+              {
+                code: "LOCAL_ONLY_PATH",
+                source: "body.md",
+                line: 3,
+                reference: ".scratch",
+              },
+            ],
+          },
           calls: [],
-          errors: [
-            renderRefusal([
-              { source: "body.md", line: 3, reference: ".scratch" },
-            ]),
-          ],
         }
       );
     });
@@ -334,7 +348,13 @@ ownedTest(
       for (const [text, code, target] of cases)
         assert.deepEqual(
           findLocalOnlyReferences(text, context),
-          [{ line: 1, undecidable: { code, target } }],
+          [
+            {
+              code: "LINK_UNDECIDABLE",
+              line: 1,
+              undecidable: { code, target },
+            },
+          ],
           text
         );
     });
@@ -375,7 +395,13 @@ ownedTest(
       ])
         assert.deepEqual(
           findLocalOnlyReferences(url, context),
-          [{ line: 1, undecidable: { code, target: url } }],
+          [
+            {
+              code: "LINK_UNDECIDABLE",
+              line: 1,
+              undecidable: { code, target: url },
+            },
+          ],
           url
         );
       // 태그 fix는 ref가 아니므로 origin 브랜치 fix/1-x로 경로(data/a.md)를 정한다.
@@ -385,7 +411,7 @@ ownedTest(
       ])
         assert.deepEqual(
           findLocalOnlyReferences(url, context),
-          [{ line: 1, reference: url }],
+          [{ code: "LOCAL_ONLY_PATH", line: 1, reference: url }],
           url
         );
       for (const ref of ["main", head])
@@ -409,7 +435,11 @@ ownedTest(
       git(fixture, "remote", "remove", "origin");
       const url = "https://github.com/acme/demo/blob/main/docs/a.md";
       assert.deepEqual(findLocalOnlyReferences(url, loadContext(fixture)), [
-        { line: 1, undecidable: { code: "NO_GITHUB_ORIGIN", target: url } },
+        {
+          code: "LINK_UNDECIDABLE",
+          line: 1,
+          undecidable: { code: "NO_GITHUB_ORIGIN", target: url },
+        },
       ]);
     });
   }
@@ -428,17 +458,18 @@ ownedTest(
       assert.deepEqual(
         post(fixture, ["issue", "comment", "12", "--body-file", "body.md"]),
         {
-          status: 1,
-          calls: [],
-          errors: [
-            renderRefusal([
+          outcome: {
+            code: "LOCAL_ONLY",
+            findings: [
               {
+                code: "LINK_UNDECIDABLE",
                 source: "body.md",
                 line: 3,
                 undecidable: { code: "RAW_HTML_HREF" },
               },
-            ]),
-          ],
+            ],
+          },
+          calls: [],
         }
       );
     });
@@ -471,11 +502,18 @@ ownedTest(
         assert.deepEqual(
           post(fixture, args),
           {
-            status: 1,
+            outcome: {
+              code: "LOCAL_ONLY",
+              findings: [
+                {
+                  code: "LOCAL_ONLY_PATH",
+                  source,
+                  line: 1,
+                  reference: ".scratch",
+                },
+              ],
+            },
             calls: [],
-            errors: [
-              renderRefusal([{ source, line: 1, reference: ".scratch" }]),
-            ],
           },
           `expected rejection: ${args.join(" ")}`
         );
@@ -490,16 +528,22 @@ ownedTest(
     await withFixture(owner, (fixture) => {
       const args = ["pr", "comment", "3", "--body-file", "-"];
       assert.deepEqual(post(fixture, args, { stdin: "요약만 남긴다.\n" }), {
-        status: 0,
+        outcome: { code: "GH_EXITED", status: 0, signal: null },
         calls: [{ args, input: "요약만 남긴다.\n" }],
-        errors: [],
       });
       assert.deepEqual(post(fixture, args, { stdin: "원문은 .scratch/x\n" }), {
-        status: 1,
+        outcome: {
+          code: "LOCAL_ONLY",
+          findings: [
+            {
+              code: "LOCAL_ONLY_PATH",
+              source: "stdin",
+              line: 1,
+              reference: ".scratch",
+            },
+          ],
+        },
         calls: [],
-        errors: [
-          renderRefusal([{ source: "stdin", line: 1, reference: ".scratch" }]),
-        ],
       });
     });
   }
@@ -534,7 +578,7 @@ ownedTest("usage errors do not reach gh", "quick", async (owner) => {
     for (const [args, detail] of refusals)
       assert.deepEqual(
         post(fixture, args),
-        { status: 2, calls: [], errors: [renderUsage(detail)] },
+        { outcome: { code: "USAGE", usage: detail }, calls: [] },
         `expected usage error: ${args.join(" ")}`
       );
   });
@@ -572,9 +616,50 @@ ownedTest(
           status: 1,
           signal: null,
           stdout: "",
-          stderr: renderRefusal([
-            { source: "--body", line: 1, reference: ".scratch" },
-          ]),
+          stderr: renderOutcome({
+            code: "LOCAL_ONLY",
+            findings: [
+              {
+                code: "LOCAL_ONLY_PATH",
+                source: "--body",
+                line: 1,
+                reference: ".scratch",
+              },
+            ],
+          }),
+        }
+      );
+    });
+  }
+);
+
+ownedTest(
+  "reports that gh could not run when it is not on PATH",
+  "quick",
+  async (owner) => {
+    await withFixture(owner, (fixture) => {
+      /** @type {NodeJS.ProcessEnv} */
+      const env = { ...process.env, PATH: "" };
+      if (process.platform === "win32") env.Path = "";
+      const result = spawnSync(
+        process.execPath,
+        ["scripts/gh-post.mjs", "issue", "comment", "1", "--body", "깨끗한글"],
+        {
+          killSignal: "SIGKILL",
+          cwd: fixture,
+          encoding: "utf8",
+          timeout: stageTierMs.step,
+          env,
+        }
+      );
+      const { status, signal, stdout, stderr } = result;
+      assert.deepEqual(
+        { status, signal, stdout, stderr },
+        {
+          status: 2,
+          signal: null,
+          stdout: "",
+          stderr: "Cannot run gh: spawnSync gh ENOENT\n",
         }
       );
     });
@@ -582,7 +667,9 @@ ownedTest(
 );
 /** @typedef {import("./gh-post.mjs").Undecidable} Undecidable */
 /** @typedef {import("./gh-post.mjs").PostUsage} PostUsage */
-/** @typedef {import("./gh-post.mjs").RunFailure} RunFailure */
+/** @typedef {Parameters<typeof renderOutcome>[0]} PostOutcome */
+
+/** @typedef {import("./gh-post.mjs").Finding} Finding */
 
 // 글이 code에서 나오는지 보도록 code마다 같은 대상을 쓴다.
 const target = "docs/a.md";
@@ -660,12 +747,49 @@ const usageLines = {
   },
 };
 
-/** @type {{ [C in RunFailure["code"]]: { failure: Extract<RunFailure, { code: C }>, text: string } }} */
-const runFailureLines = {
-  GH_NOT_RUN: {
-    failure: { code: "GH_NOT_RUN", message: "spawnSync gh ENOENT" },
-    text: "Cannot run gh: spawnSync gh ENOENT",
-  },
+/** @type {Finding} */
+const local = {
+  code: "LOCAL_ONLY_PATH",
+  source: "body.md",
+  line: 3,
+  reference: ".scratch",
+};
+/** @type {Finding} */
+const link = {
+  code: "LINK_UNDECIDABLE",
+  source: "body.md",
+  line: 3,
+  undecidable: undecidableLines.URL_UNPARSEABLE.undecidable,
+};
+const pathLine = "Local-only path in published text body.md:3: .scratch";
+const linkLine = `Cannot tell where a link points in published text body.md:3: ${undecidableLines.URL_UNPARSEABLE.text}`;
+
+/** @type {{ [C in PostOutcome["code"]]: { outcome: Extract<PostOutcome, { code: C }>, text: string }[] }} */
+const outcomeLines = {
+  USAGE: Object.values(usageLines).map(({ detail, text }) => ({
+    outcome: { code: "USAGE", usage: detail },
+    text: `${text}\nUsage: node scripts/gh-post.mjs <issue|pr> <subcommand> [gh arguments]\n`,
+  })),
+  LOCAL_ONLY: [
+    {
+      outcome: { code: "LOCAL_ONLY", findings: [local, link] },
+      text: `${pathLine}\n${linkLine}\nNothing was posted. Readers cannot open Git-ignored paths: summarize the content in the text or link a committed file instead. Write a link that cannot be judged as a Markdown link with a plain repository path.\n`,
+    },
+  ],
+  GH_NOT_RUN: [
+    {
+      outcome: {
+        code: "GH_NOT_RUN",
+        cause: Object.assign(new Error("spawnSync gh ENOENT"), {
+          code: "ENOENT",
+        }),
+      },
+      text: "Cannot run gh: spawnSync gh ENOENT\n",
+    },
+  ],
+  GH_EXITED: [
+    { outcome: { code: "GH_EXITED", status: 0, signal: null }, text: "" },
+  ],
 };
 
 test("renders each undecidable link, usage refusal and finding as its text", () => {
@@ -674,35 +798,139 @@ test("renders each undecidable link, usage refusal and finding as its text", () 
   const reasons = Object.values(undecidableLines).map(({ text }) => text);
   assert.equal(new Set(reasons).size, reasons.length);
 
-  for (const { detail, text } of Object.values(usageLines))
-    assert.equal(
-      renderUsage(detail),
-      `${text}\nUsage: node scripts/gh-post.mjs <issue|pr> <subcommand> [gh arguments]\n`,
-      detail.code
-    );
+  for (const { outcome, text } of Object.values(outcomeLines).flat())
+    assert.equal(renderOutcome(outcome), text, outcome.code);
+
   const usages = Object.values(usageLines).map(({ text }) => text);
   assert.equal(new Set(usages).size, usages.length);
   // 원인이 Error가 아닌 값이면 그 값의 글을 싣는다.
   assert.equal(
-    renderUsage({ code: "BODY_UNREADABLE", file: "body.md", cause: "gone" }),
-    renderUsage(usageLines.BODY_UNREADABLE.detail)
-  );
-
-  for (const { failure, text } of Object.values(runFailureLines))
-    assert.equal(renderRunFailure(failure), `${text}\n`, failure.code);
-
-  const local = { source: "body.md", line: 3, reference: ".scratch" };
-  const link = {
-    source: "body.md",
-    line: 3,
-    undecidable: undecidableLines.URL_UNPARSEABLE.undecidable,
-  };
-  const pathLine = "Local-only path in published text body.md:3: .scratch";
-  const linkLine = `Cannot tell where a link points in published text body.md:3: ${undecidableLines.URL_UNPARSEABLE.text}`;
-  assert.equal(findingText(local), pathLine);
-  assert.equal(findingText(link), linkLine);
-  assert.equal(
-    renderRefusal([local, link]),
-    `${pathLine}\n${linkLine}\nNothing was posted. Readers cannot open Git-ignored paths: summarize the content in the text or link a committed file instead. Write a link that cannot be judged as a Markdown link with a plain repository path.\n`
+    renderOutcome({
+      code: "USAGE",
+      usage: { code: "BODY_UNREADABLE", file: "body.md", cause: "gone" },
+    }),
+    renderOutcome({
+      code: "USAGE",
+      usage: usageLines.BODY_UNREADABLE.detail,
+    })
   );
 });
+
+test("maps a finished gh run to its outcome and exit code", () => {
+  const error = Object.assign(new Error("spawnSync gh ENOENT"), {
+    code: "ENOENT",
+  });
+  const notRun = ghOutcome({ error, status: null, signal: null });
+  assert.deepEqual(notRun, { code: "GH_NOT_RUN", cause: error });
+  assert.ok("cause" in notRun && notRun.cause === error);
+  assert.equal(exitCodeOf(notRun), 2);
+
+  const failed = ghOutcome({ status: 3, signal: null });
+  assert.deepEqual(failed, { code: "GH_EXITED", status: 3, signal: null });
+  assert.equal(exitCodeOf(failed), 3);
+
+  const killed = ghOutcome({ status: null, signal: "SIGKILL" });
+  assert.deepEqual(killed, {
+    code: "GH_EXITED",
+    status: null,
+    signal: "SIGKILL",
+  });
+  assert.equal(exitCodeOf(killed), 1);
+
+  const finished = ghOutcome({ status: 0, signal: null });
+  assert.deepEqual(finished, { code: "GH_EXITED", status: 0, signal: null });
+  assert.equal(exitCodeOf(finished), 0);
+
+  assert.equal(
+    exitCodeOf({ code: "USAGE", usage: { code: "UNSUPPORTED_COMMAND" } }),
+    2
+  );
+  assert.equal(
+    exitCodeOf({
+      code: "LOCAL_ONLY",
+      findings: [
+        {
+          code: "LOCAL_ONLY_PATH",
+          source: "body.md",
+          line: 1,
+          reference: ".scratch",
+        },
+      ],
+    }),
+    1
+  );
+});
+
+ownedTest("names a .git file without a gitdir line", "quick", async (owner) => {
+  const dir = await owner.within(
+    owner.make("babojubot-gh-post-"),
+    "SCRIPT_TEST_FOLDER"
+  );
+  fs.writeFileSync(path.join(dir, ".git"), "not a pointer\n");
+  assert.throws(
+    () => loadContext(dir),
+    (error) => {
+      assert.ok(error instanceof GhPostGitFailure);
+      assert.deepEqual(
+        { name: error.name, code: error.code, detail: error.detail },
+        {
+          name: "GhPostGitFailure",
+          code: "GITDIR_UNNAMED",
+          detail: { code: "GITDIR_UNNAMED", file: path.join(dir, ".git") },
+        }
+      );
+      return true;
+    }
+  );
+});
+
+ownedTest(
+  "keeps a failed git command's exit and output",
+  "quick",
+  async (owner) => {
+    const dir = await owner.within(
+      owner.make("babojubot-gh-post-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    fs.writeFileSync(path.join(dir, ".gitignore"), "");
+    fs.mkdirSync(path.join(dir, ".git"));
+    const gitArgs = [
+      "for-each-ref",
+      "--format=%(refname:lstrip=3)",
+      "refs/remotes/origin",
+    ];
+    const direct = spawnSync(
+      "git",
+      ["for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin"],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        timeout: stageTierMs.step,
+        killSignal: "SIGKILL",
+      }
+    );
+    assert.equal(typeof direct.status, "number");
+    assert.notEqual(direct.status, 0);
+    assert.throws(
+      () => loadContext(dir).knownRef("main"),
+      (error) => {
+        assert.ok(error instanceof GhPostGitFailure);
+        assert.deepEqual(
+          { name: error.name, code: error.code, detail: error.detail },
+          {
+            name: "GhPostGitFailure",
+            code: "GIT_FAILED",
+            detail: {
+              code: "GIT_FAILED",
+              args: gitArgs,
+              status: direct.status,
+              signal: direct.signal,
+              stderr: direct.stderr.trim(),
+            },
+          }
+        );
+        return true;
+      }
+    );
+  }
+);
