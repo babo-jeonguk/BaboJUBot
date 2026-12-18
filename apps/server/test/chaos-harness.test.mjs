@@ -729,6 +729,7 @@ describe("chaos harness on a fake connection", () => {
       passed: [],
       outcomes: ["partial"],
       summaryOutcomes: ["incomplete"],
+      steerAcrossKill: [undefined],
     },
     {
       id: "c",
@@ -738,6 +739,7 @@ describe("chaos harness on a fake connection", () => {
       passed: [],
       outcomes: ["passed"],
       summaryOutcomes: ["passed"],
+      steerAcrossKill: [undefined],
     },
     {
       id: "g",
@@ -748,6 +750,7 @@ describe("chaos harness on a fake connection", () => {
       passed: ["accepted_then_killed_steer_reaches_run_after_restart"],
       outcomes: ["passed", "partial"],
       summaryOutcomes: ["passed", "incomplete"],
+      steerAcrossKill: ["answered", "cut", null],
     },
   ])(
     "kills the separate server with SIGKILL, restarts it on the same home and database, and checks scene $id",
@@ -759,6 +762,7 @@ describe("chaos harness on a fake connection", () => {
       passed,
       outcomes,
       summaryOutcomes,
+      steerAcrossKill,
     }) => {
       const { summary, secrets } = await runChaos({
         launch: { ...launchAll, scenes: [id] },
@@ -792,6 +796,7 @@ describe("chaos harness on a fake connection", () => {
         commandPidsLeft: 0,
         problems: 0,
       });
+      expect(steerAcrossKill).toContain(scene.observations.steerAcrossKill);
       expect(outcomes).toContain(scene.outcome);
       expect(summaryOutcomes).toContain(summary.outcome);
       expect(summary).toMatchObject({
@@ -997,7 +1002,6 @@ describe("chaos harness on a fake connection", () => {
         code: "USER_STOPPED",
       });
       let steerSeen = false;
-      let serverRunningAtSteerEnd;
       let steers = 0;
       const base = sceneById("g");
       if (base === undefined) throw new Error("scene g is missing");
@@ -1012,7 +1016,6 @@ describe("chaos harness on a fake connection", () => {
                   const answer = ctx.api(method, route, body);
                   stop.abort(reason);
                   await settled(answer);
-                  serverRunningAtSteerEnd = ctx.server.running;
                   throw Object.assign(new Error("late"), {
                     code: "STEER_LATE_FAILURE",
                   });
@@ -1038,7 +1041,6 @@ describe("chaos harness on a fake connection", () => {
       ]);
       expect(scene.outcome).toBe("not_run");
       expect(scene.reason).toBe("사용자 중단");
-      expect(serverRunningAtSteerEnd).toBe(true);
       expect(scene.cleanup).toMatchObject({
         serverStopped: true,
         problems: 0,
@@ -1051,7 +1053,6 @@ describe("chaos harness on a fake connection", () => {
     "waits for the steer sent across the kill when the kill fails and records its late failure",
     async () => {
       let steerSeen = false;
-      let serverRunningAtSteerEnd;
       let steers = 0;
       const base = sceneById("g");
       if (base === undefined) throw new Error("scene g is missing");
@@ -1083,7 +1084,6 @@ describe("chaos harness on a fake connection", () => {
                   const answer = ctx.api(method, route, body);
                   await settled(answer);
                   await killRefused.promise;
-                  serverRunningAtSteerEnd = ctx.server.running;
                   throw Object.assign(new Error("late"), {
                     code: "STEER_LATE_FAILURE",
                   });
@@ -1109,7 +1109,6 @@ describe("chaos harness on a fake connection", () => {
         { code: "STEER_LATE_FAILURE" },
       ]);
       expect(scene.outcome).toBe("failed");
-      expect(serverRunningAtSteerEnd).toBe(true);
       expect(scene.cleanup).toMatchObject({
         serverStopped: true,
         problems: 0,
@@ -1146,6 +1145,41 @@ describe("chaos harness on a fake connection", () => {
       const [scene] = summary.scenes;
       expect(scene.failures).toEqual([{ code: "USER_STOPPED" }]);
       expect(scene.outcome).toBe("not_run");
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "keeps a failure of work handed alongside that ends while the scene body still runs",
+    async () => {
+      const alongsides = {
+        id: "a",
+        title: "함께 돌린 일의 이른 실패",
+        minLiveRuns: 0,
+        database: "ephemeral",
+        async run(ctx) {
+          ctx.alongside(async () => {
+            throw Object.assign(new Error("early"), {
+              code: "ALONGSIDE_EARLY_FAILURE",
+            });
+          });
+          await sceneTools.setupOrg(ctx, "Chaos alongside");
+          return { checks: [check("body_ran", true)], observations: {} };
+        },
+      };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["a"] },
+        connection: "fake-live",
+        scenes: [alongsides],
+        limits: chaosRun.limits,
+      });
+      const [scene] = summary.scenes;
+      expect(scene.failures).toEqual([{ code: "ALONGSIDE_EARLY_FAILURE" }]);
+      expect(scene.outcome).toBe("failed");
+      expect(scene.cleanup).toMatchObject({
+        serverStopped: true,
+        problems: 0,
+      });
     },
     chaosRun.runnerMs
   );

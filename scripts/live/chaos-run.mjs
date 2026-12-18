@@ -320,7 +320,7 @@ async function runScene({
   const sceneClaims = () =>
     ledger.read().filter((e) => e.kind === "claim" && e.scene === scene.id)
       .length;
-  /** @type {Promise<unknown>[]} */
+  /** @type {Promise<unknown[]>[]} */
   const companions = [];
   let bodyEnded = false;
   const ctx = {
@@ -346,12 +346,12 @@ async function runScene({
       const text = await response.text();
       return { status: response.status, body: text ? JSON.parse(text) : null };
     },
-    /** 장면 본문과 함께 돌리는 일을 맡긴다. 일은 장면 신호를 따라야 하고(그 끝의 상한은 장면 시한), 본문이 어떻게 끝나든 정리 전에 그 끝을 기다린다. */
+    /** 장면 본문과 함께 돌리는 일을 맡긴다. 일은 장면 신호를 따라야 하고(그 끝의 상한은 장면 시한), 맡긴 일의 실패는 목록으로 모아 본문이 끝난 뒤 장면 실패에 더하며, 본문이 어떻게 끝나든 정리 전에 그 끝을 기다린다. */
     alongside: (work) => {
       if (bodyEnded)
         throw new Error("work was handed to the scene after its body ended");
       sceneSignal.throwIfAborted();
-      companions.push((async () => work())());
+      companions.push(attemptEach([work]));
     },
     query: async (sql, params) => {
       const { withClient } = await import("@babojubot/db/admin");
@@ -396,9 +396,7 @@ async function runScene({
       },
     ]);
     bodyEnded = true;
-    failures.push(
-      ...(await attemptEach(companions.map((companion) => () => companion)))
-    );
+    failures.push(...(await Promise.all(companions)).flat());
     if (failures.length)
       throw combinedFailure(distinctParts(failures), "the scene failed");
     return /** @type {Awaited<ReturnType<typeof scene.run>>} */ (result);
