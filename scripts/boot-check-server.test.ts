@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { combinedParts } from "@babojubot/contracts";
-import type { TreeExit, TreeStart } from "@babojubot/process";
+import type { TreeExit, TreeLaunch, TreeStart } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
@@ -29,7 +29,7 @@ const stepStopped = (step: string): BootCheckFailureResult => ({
   stop: sigterm,
 });
 const readyPattern =
-  /^BaboJUBot server on (\S+) \(embedded Postgres [^\r\n]*\)\r?\n/m;
+  /^BaboJUBot server on (\S+) \(embedded Postgres [^\r\n]*\)\r?$/;
 const url = "http://127.0.0.1:3000";
 const readyLine = (lineUrl: string): string =>
   `BaboJUBot server on ${lineUrl} (embedded Postgres 18)\n`;
@@ -37,6 +37,13 @@ const exit: TreeExit = { code: 0, signal: "SIGKILL" };
 const overviewRetryMs = 20;
 const stopWaitMs = 30;
 const endLimitMs = 40;
+const launchOptions: TreeLaunch = {
+  command: [process.execPath],
+  args: ["apps/server/src/main.ts"],
+  cwd: "/tmp/boot-check",
+  env: {},
+  stdio: ["ignore", "pipe", "pipe"],
+};
 const freshOverview = {
   asOf: "2026-11-23T00:00:00.000Z",
   runs: { running: 0, cancelling: 0 },
@@ -57,6 +64,11 @@ const bootFailureOf = async (
   assert.ok(failure instanceof BootCheckFailure);
   return failure;
 };
+
+const partValues = (thrown: unknown): unknown[] =>
+  combinedParts(thrown).map((part) =>
+    part instanceof BootCheckFailure ? part.result : part
+  );
 
 type TestSignal = ReturnType<TieredOwner["signal"]>;
 
@@ -118,6 +130,7 @@ function fakeTree(onKill: () => void): FakeTree {
 
 type HarnessOverrides = {
   graceMs?: number;
+  prepare?: () => Promise<unknown>;
   fetchOverview?: (args: {
     index: number;
     calledUrl: string;
@@ -137,12 +150,19 @@ function harness(owner: TieredOwner, overrides: HarnessOverrides = {}) {
   });
   let launches = 0;
   let fetches = 0;
+  const launched: TreeLaunch[] = [];
   const server = serverCheck({
-    launch: async () => {
+    prepare: async () => {
+      calls.record("prepare");
+      if (overrides.prepare) await overrides.prepare();
+    },
+    launch: (options) => {
       launches++;
       calls.record("launch");
+      launched.push(options);
       return fake.tree;
     },
+    launchOptions,
     fetchOverview: async (
       calledUrl: string,
       signal: AbortSignal
@@ -173,11 +193,12 @@ function harness(owner: TieredOwner, overrides: HarnessOverrides = {}) {
     server,
     launches: () => launches,
     fetches: () => fetches,
+    launched,
   };
 }
 
 ownedTest(
-  "reports SERVER_NOT_STARTED when the server start failed",
+  "reports a failed start once without its exit",
   "quick",
   async (owner) => {
     const { started, exited, server } = harness(owner);
@@ -189,12 +210,10 @@ ownedTest(
     const running = awaitedLater(server.serveAndKill(label));
     started.resolve(start);
     exited.resolve(exit);
-    const failure = await bootFailureOf(running);
-    assert.deepStrictEqual(failure.result, {
-      code: "SERVER_NOT_STARTED",
-      step: label,
-      start: start.failure,
-    });
+    const thrown = await rejectionOf(running);
+    assert.deepStrictEqual(partValues(thrown), [
+      { code: "SERVER_NOT_STARTED", step: label, start: start.failure },
+    ]);
   }
 );
 
@@ -215,6 +234,9 @@ ownedTest(
     assert.deepStrictEqual(failure.result, {
       code: "SERVER_EXITED_BEFORE_READY",
       step: label,
+      exitCode: 0,
+      signal: "SIGKILL",
+      output: "open",
     });
   }
 );
@@ -238,11 +260,19 @@ ownedTest(
       "FAKE_TIMER_SET"
     );
     exited.resolve(exit);
+    await owner.wait(
+      owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
+      "FAKE_TIMER_SET"
+    );
     clock.advance(overviewRetryMs);
+    clock.advance(endLimitMs);
     const failure = await bootFailureOf(running);
     assert.deepStrictEqual(failure.result, {
       code: "SERVER_EXITED_BEFORE_OVERVIEW",
       step: label,
+      exitCode: 0,
+      signal: "SIGKILL",
+      output: "open",
     });
   }
 );
@@ -280,9 +310,21 @@ ownedTest(
     await calls.reached("fetch:2");
     stop.request(sigterm);
     exited.resolve(exit);
-    const failure = await bootFailureOf(running);
-    assert.deepStrictEqual(failure.result, stepStopped(label));
-    assert.strictEqual(failure.lastAttempt, "HTTP 500");
+    const thrown = await rejectionOf(running);
+    const parts = combinedParts(thrown);
+    assert.strictEqual(parts.length, 2);
+    const [exitPart, stopPart] = parts;
+    assert.ok(exitPart instanceof BootCheckFailure);
+    assert.ok(stopPart instanceof BootCheckFailure);
+    assert.deepStrictEqual(exitPart.result, {
+      code: "SERVER_EXITED_BEFORE_OVERVIEW",
+      step: label,
+      exitCode: 0,
+      signal: "SIGKILL",
+      output: "draining",
+    });
+    assert.deepStrictEqual(stopPart.result, stepStopped(label));
+    assert.strictEqual(stopPart.lastAttempt, "HTTP 500");
   }
 );
 
@@ -357,18 +399,11 @@ ownedTest(
     stop.request(sigterm);
     started.resolve(start);
     exited.resolve(exit);
-    const failure = await rejectionOf(running);
-    assert.ok(failure instanceof AggregateError);
-    assert.deepStrictEqual(
-      failure.errors.map((leaf) => {
-        assert.ok(leaf instanceof BootCheckFailure);
-        return leaf.result;
-      }),
-      [
-        stepStopped(label),
-        { code: "SERVER_NOT_STARTED", step: label, start: start.failure },
-      ]
-    );
+    const thrown = await rejectionOf(running);
+    assert.deepStrictEqual(partValues(thrown), [
+      { code: "SERVER_NOT_STARTED", step: label, start: start.failure },
+      stepStopped(label),
+    ]);
   }
 );
 
@@ -393,9 +428,23 @@ ownedTest(
     );
     stdout.destroy(outputFailure);
     exited.resolve(exit);
+    await owner.wait(
+      owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
+      "FAKE_TIMER_SET"
+    );
     clock.advance(overviewRetryMs);
+    clock.advance(endLimitMs);
     const thrown = await rejectionOf(running);
-    assert.deepStrictEqual(combinedParts(thrown), [outputFailure]);
+    assert.deepStrictEqual(partValues(thrown), [
+      outputFailure,
+      {
+        code: "SERVER_EXITED_BEFORE_OVERVIEW",
+        step: label,
+        exitCode: 0,
+        signal: "SIGKILL",
+        output: "open",
+      },
+    ]);
   }
 );
 
@@ -440,6 +489,201 @@ ownedTest(
     exited.resolve(exit);
     const thrown = await rejectionOf(running);
     assert.deepStrictEqual(combinedParts(thrown), [first, second]);
+  }
+);
+
+ownedTest(
+  "reports STEP_STOPPED when the stop arrives during the preparation",
+  "quick",
+  async (owner) => {
+    const preparation = Promise.withResolvers<void>();
+    const { server, stop, calls, launches, kills } = harness(owner, {
+      prepare: () => preparation.promise,
+    });
+    const running = awaitedLater(server.serveAndKill(label));
+    await calls.reached("prepare");
+    stop.request(sigterm);
+    preparation.resolve();
+    const failure = await bootFailureOf(running);
+    assert.deepStrictEqual(failure.result, stepStopped(label));
+    assert.strictEqual(launches(), 0);
+    assert.strictEqual(kills(), 0);
+  }
+);
+
+ownedTest(
+  "reports both the stop and the exit when the server exits before ready and the stop arrives while its output drains",
+  "quick",
+  async (owner) => {
+    const { clock, started, exited, server, stop } = harness(owner);
+    const running = awaitedLater(server.serveAndKill(label));
+    started.resolve({ kind: "running" });
+    exited.resolve(exit);
+    await owner.wait(
+      owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
+      "FAKE_TIMER_SET"
+    );
+    stop.request(sigterm);
+    const thrown = await rejectionOf(running);
+    assert.deepStrictEqual(partValues(thrown), [
+      {
+        code: "SERVER_EXITED_BEFORE_READY",
+        step: label,
+        exitCode: 0,
+        signal: "SIGKILL",
+        output: "draining",
+      },
+      stepStopped(label),
+    ]);
+  }
+);
+
+ownedTest(
+  "reports both an output failure and the exit before ready",
+  "quick",
+  async (owner) => {
+    const outputFailure = new Error("stdout failed");
+    const { clock, stdout, stderr, started, exited, server } = harness(owner);
+    const running = awaitedLater(server.serveAndKill(label));
+    started.resolve({ kind: "running" });
+    exited.resolve(exit);
+    await owner.wait(
+      owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
+      "FAKE_TIMER_SET"
+    );
+    stdout.emit("error", outputFailure);
+    stdout.end();
+    stderr.end();
+    const thrown = await rejectionOf(running);
+    assert.deepStrictEqual(partValues(thrown), [
+      outputFailure,
+      {
+        code: "SERVER_EXITED_BEFORE_READY",
+        step: label,
+        exitCode: 0,
+        signal: "SIGKILL",
+        output: "closed",
+      },
+    ]);
+  }
+);
+
+ownedTest(
+  "reports both an output failure and the exit during the overview check",
+  "quick",
+  async (owner) => {
+    const stderrFailure = new Error("stderr failed");
+    const { clock, stdout, stderr, started, exited, server } = harness(owner, {
+      fetchOverview: () =>
+        Promise.resolve({ ok: false, status: 500, text: async () => "" }),
+    });
+    const running = awaitedLater(server.serveAndKill(label));
+    started.resolve({ kind: "running" });
+    stdout.write(readyLine(url));
+    await owner.wait(
+      owner.observe(
+        clock.whenScheduled(overviewRetryMs),
+        "the overview retry timer"
+      ),
+      "FAKE_TIMER_SET"
+    );
+    stderr.emit("error", stderrFailure);
+    exited.resolve(exit);
+    stdout.end();
+    stderr.end();
+    clock.advance(overviewRetryMs);
+    const thrown = await rejectionOf(running);
+    assert.deepStrictEqual(partValues(thrown), [
+      stderrFailure,
+      {
+        code: "SERVER_EXITED_BEFORE_OVERVIEW",
+        step: label,
+        exitCode: 0,
+        signal: "SIGKILL",
+        output: "closed",
+      },
+    ]);
+  }
+);
+
+ownedTest(
+  "reports the exit and the stop that both arrive while the overview request waits",
+  "quick",
+  async (owner) => {
+    const { clock, stdout, started, exited, server, stop, calls } = harness(
+      owner,
+      {
+        fetchOverview: ({ signal }) =>
+          new Promise<OverviewResponse>((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          }),
+      }
+    );
+    const running = awaitedLater(server.serveAndKill(label));
+    started.resolve({ kind: "running" });
+    stdout.write(readyLine(url));
+    await calls.reached("fetch:1");
+    exited.resolve(exit);
+    await owner.wait(
+      owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
+      "FAKE_TIMER_SET"
+    );
+    stop.request(sigterm);
+    const thrown = await rejectionOf(running);
+    const parts = combinedParts(thrown);
+    assert.strictEqual(parts.length, 2);
+    const [exitPart, stopPart] = parts;
+    assert.ok(exitPart instanceof BootCheckFailure);
+    assert.ok(stopPart instanceof BootCheckFailure);
+    assert.deepStrictEqual(exitPart.result, {
+      code: "SERVER_EXITED_BEFORE_OVERVIEW",
+      step: label,
+      exitCode: 0,
+      signal: "SIGKILL",
+      output: "draining",
+    });
+    assert.deepStrictEqual(stopPart.result, stepStopped(label));
+    assert.strictEqual(stopPart.lastAttempt, "no attempt yet");
+  }
+);
+
+ownedTest(
+  "keeps an output failure that arrives while the output drains after an exit during the overview check",
+  "quick",
+  async (owner) => {
+    const stdoutFailure = new Error("stdout failed");
+    const { clock, stdout, stderr, started, exited, server } = harness(owner, {
+      fetchOverview: () =>
+        Promise.resolve({ ok: false, status: 500, text: async () => "" }),
+    });
+    const running = awaitedLater(server.serveAndKill(label));
+    started.resolve({ kind: "running" });
+    stdout.write(readyLine(url));
+    await owner.wait(
+      owner.observe(
+        clock.whenScheduled(overviewRetryMs),
+        "the overview retry timer"
+      ),
+      "FAKE_TIMER_SET"
+    );
+    exited.resolve(exit);
+    clock.advance(overviewRetryMs);
+    stdout.emit("error", stdoutFailure);
+    stdout.end();
+    stderr.end();
+    const thrown = await rejectionOf(running);
+    assert.deepStrictEqual(partValues(thrown), [
+      stdoutFailure,
+      {
+        code: "SERVER_EXITED_BEFORE_OVERVIEW",
+        step: label,
+        exitCode: 0,
+        signal: "SIGKILL",
+        output: "closed",
+      },
+    ]);
   }
 );
 
