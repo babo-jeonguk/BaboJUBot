@@ -1,4 +1,5 @@
 import type { Readable } from "node:stream";
+import { distinctParts } from "@babojubot/contracts";
 import type {
   Clock,
   LaunchedTree,
@@ -22,22 +23,16 @@ export type Facts = {
   exit?: ExitFact;
 };
 
-export type ReadyKind = "ready" | "failed" | "exited" | "stopped" | "late";
+export type FailureFact =
+  | { kind: "not-started"; start: FailedStart }
+  | { kind: "output-failed"; error: Error }
+  | { kind: "exited"; exit: ExitFact; afterReadyLine: boolean }
+  | { kind: "stopped"; reason: unknown }
+  | { kind: "late" };
 
 export type ReadyOutcome =
-  | {
-      kind: "ready";
-      facts: Facts & { match: RegExpExecArray };
-      stopped?: unknown;
-    }
-  | { kind: "failed"; facts: Facts; stopped?: unknown }
-  | {
-      kind: "exited";
-      facts: Facts & { exit: ExitFact };
-      stopped?: unknown;
-    }
-  | { kind: "stopped"; facts: Facts; stopped: unknown }
-  | { kind: "late"; facts: Facts; stopped?: unknown };
+  | { kind: "ready"; match: RegExpExecArray }
+  | { kind: "failed"; failures: [FailureFact, ...FailureFact[]] };
 
 export type WatchOutputOptions = {
   tailChars: number;
@@ -57,57 +52,58 @@ export type OutputWatch = {
   ready(options: ReadyOptions): Promise<ReadyOutcome>;
 };
 
-/** 지금까지의 사실과 중지·시한으로 기다림을 끝낼 결과를 고른다. */
-function endOf(
-  facts: Facts,
-  { stopped, late }: { stopped: boolean; late: boolean }
-): ReadyKind | undefined {
-  if (facts.match !== undefined) return "ready";
-  if (facts.startFailure !== undefined || facts.outputFailures.length > 0)
-    return "failed";
-  if (facts.exit !== undefined) {
-    switch (facts.exit.output) {
-      case "closed":
-      case "open":
-        return "exited";
-      case "draining":
-        break;
-    }
-  }
-  if (stopped) return "stopped";
-  if (late && facts.exit === undefined) return "late";
-  return undefined;
+// 출력 실패를 합쳐 겹친 것을 추리고 Error가 아닌 값은 거절한다.
+function errorsOf(failures: readonly unknown[]): Error[] {
+  return distinctParts(failures).map((failure) => {
+    if (failure instanceof Error) return failure;
+    throw new Error("an output failure is not an Error", { cause: failure });
+  });
 }
 
-function outcomeOf(
-  kind: ReadyKind,
+export function failuresOf(
   facts: Facts,
-  signal: AbortSignal | undefined
-): ReadyOutcome {
-  const aborted = signal !== undefined && signal.aborted;
-  const reason: unknown = signal?.reason;
-  switch (kind) {
-    case "ready": {
-      const match = facts.match;
-      if (match === undefined)
-        throw new Error("a ready outcome has no ready match");
-      return { kind, facts: { ...facts, match } };
-    }
-    case "failed":
-      return aborted ? { kind, facts, stopped: reason } : { kind, facts };
-    case "exited": {
-      const exit = facts.exit;
-      if (exit === undefined) throw new Error("an exited outcome has no exit");
-      return aborted
-        ? { kind, facts: { ...facts, exit }, stopped: reason }
-        : { kind, facts: { ...facts, exit } };
-    }
-    case "stopped":
-      if (!aborted)
-        throw new Error("a stopped outcome requires an aborted signal");
-      return { kind, facts, stopped: reason };
-    case "late":
-      return aborted ? { kind, facts, stopped: reason } : { kind, facts };
+  at: { signal?: AbortSignal; late?: boolean }
+): FailureFact[] {
+  const failures: FailureFact[] = [];
+  if (facts.startFailure !== undefined)
+    failures.push({ kind: "not-started", start: facts.startFailure });
+  for (const error of errorsOf(facts.outputFailures))
+    failures.push({ kind: "output-failed", error });
+  if (facts.startFailure === undefined && facts.exit !== undefined)
+    failures.push({
+      kind: "exited",
+      exit: facts.exit,
+      afterReadyLine: facts.match !== undefined,
+    });
+  const signal = at.signal;
+  if (signal !== undefined && signal.aborted) {
+    const reason: unknown = signal.reason;
+    failures.push({ kind: "stopped", reason });
+  }
+  if (at.late === true && facts.exit === undefined)
+    failures.push({ kind: "late" });
+  return failures;
+}
+
+export function exitFields(exit: ExitFact): {
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  output: ExitOutput;
+} {
+  return {
+    exitCode: exit.value.code,
+    signal: exit.value.signal,
+    output: exit.output,
+  };
+}
+
+function isDrainingExit(exit: ExitFact): boolean {
+  switch (exit.output) {
+    case "draining":
+      return true;
+    case "closed":
+    case "open":
+      return false;
   }
 }
 
@@ -136,63 +132,107 @@ export function watchOutput(
   let exit: ExitFact | undefined;
   let drainTimer: unknown;
   let drainTimerArmed = false;
-  let stdoutClosed = stdout.readableEnded || stdout.destroyed;
-  let stderrClosed = stderr.readableEnded || stderr.destroyed;
+  let stdoutDone = stdout.readableEnded || stdout.destroyed;
+  let stderrDone = stderr.readableEnded || stderr.destroyed;
+  let stdoutCloseSeen = stdout.closed || stdout.destroyed;
+  let stderrCloseSeen = stderr.closed || stderr.destroyed;
+  let detached = false;
   const factListeners = new Set<() => void>();
 
   const notify = (): void => {
     for (const listener of [...factListeners]) listener();
+  };
+  const clearDrainTimer = (): void => {
+    if (!drainTimerArmed) return;
+    drainTimerArmed = false;
+    timers.clearTimeout(drainTimer);
   };
   const recordFailure = (error: Error): void => {
     if (outputFailures.some((seen) => seen === error)) return;
     outputFailures = [...outputFailures, error];
     notify();
   };
-  for (const stream of [stdout, stderr]) stream.on("error", recordFailure);
 
-  stdout.on("data", (chunk: unknown) => {
+  const onStdoutData = (chunk: unknown): void => {
     const text = String(chunk);
     stdoutTail = (stdoutTail + text).slice(-tailChars);
     pendingLine += text;
-    if (pendingLine.includes("\n") && match === undefined) {
-      const found = readyPattern.exec(pendingLine);
-      if (found) {
+    for (;;) {
+      const newline = pendingLine.indexOf("\n");
+      if (newline === -1) break;
+      const line = pendingLine.slice(0, newline);
+      pendingLine = pendingLine.slice(newline + 1);
+      if (match !== undefined) continue;
+      const found = readyPattern.exec(line);
+      if (found !== null) {
         match = found;
         notify();
       }
     }
-    const lastNewline = pendingLine.lastIndexOf("\n");
-    if (lastNewline !== -1) pendingLine = pendingLine.slice(lastNewline + 1);
     if (pendingLine.length > tailChars)
       pendingLine = pendingLine.slice(-tailChars);
-  });
-  stderr.on("data", (chunk: unknown) => {
+  };
+  const onStderrData = (chunk: unknown): void => {
     stderrTail = (stderrTail + String(chunk)).slice(-tailChars);
-  });
+  };
 
-  const closeOutput = (): void => {
-    if (!(stdoutClosed && stderrClosed)) return;
-    if (drainTimerArmed) {
-      drainTimerArmed = false;
-      timers.clearTimeout(drainTimer);
-    }
-    if (exit !== undefined && exit.output === "draining") {
+  const onStdoutEnd = (): void => {
+    stdoutDone = true;
+    closeOutput();
+  };
+  const onStderrEnd = (): void => {
+    stderrDone = true;
+    closeOutput();
+  };
+  const onStdoutClose = (): void => {
+    stdoutDone = true;
+    stdoutCloseSeen = true;
+    closeOutput();
+    finishIfFinal();
+  };
+  const onStderrClose = (): void => {
+    stderrDone = true;
+    stderrCloseSeen = true;
+    closeOutput();
+    finishIfFinal();
+  };
+
+  function closeOutput(): void {
+    if (!(stdoutDone && stderrDone)) return;
+    clearDrainTimer();
+    if (exit !== undefined && isDrainingExit(exit)) {
       exit = { value: exit.value, output: "closed" };
       notify();
     }
-  };
-  const onStdoutClosed = (): void => {
-    stdoutClosed = true;
-    closeOutput();
-  };
-  const onStderrClosed = (): void => {
-    stderrClosed = true;
-    closeOutput();
-  };
-  stdout.on("end", onStdoutClosed);
-  stdout.on("close", onStdoutClosed);
-  stderr.on("end", onStderrClosed);
-  stderr.on("close", onStderrClosed);
+    finishIfFinal();
+  }
+
+  function detachListeners(): void {
+    if (detached) return;
+    detached = true;
+    clearDrainTimer();
+    stdout.off("error", recordFailure);
+    stdout.off("data", onStdoutData);
+    stdout.off("end", onStdoutEnd);
+    stdout.off("close", onStdoutClose);
+    stderr.off("error", recordFailure);
+    stderr.off("data", onStderrData);
+    stderr.off("end", onStderrEnd);
+    stderr.off("close", onStderrClose);
+  }
+
+  function finishIfFinal(): void {
+    if (exit === undefined || !stdoutCloseSeen || !stderrCloseSeen) return;
+    detachListeners();
+  }
+
+  for (const stream of [stdout, stderr]) stream.on("error", recordFailure);
+  stdout.on("data", onStdoutData);
+  stderr.on("data", onStderrData);
+  stdout.on("end", onStdoutEnd);
+  stdout.on("close", onStdoutClose);
+  stderr.on("end", onStderrEnd);
+  stderr.on("close", onStderrClose);
 
   void tree.started.then((start) => {
     if (start.kind !== "failed" || startFailure !== undefined) return;
@@ -201,16 +241,17 @@ export function watchOutput(
   });
   void tree.exited.then((value) => {
     if (exit !== undefined) return;
-    if (stdoutClosed && stderrClosed) {
+    if (stdoutDone && stderrDone) {
       exit = { value, output: "closed" };
       notify();
+      finishIfFinal();
       return;
     }
     exit = { value, output: "draining" };
     drainTimerArmed = true;
     drainTimer = timers.setTimeout(() => {
       drainTimerArmed = false;
-      if (exit === undefined || exit.output !== "draining") return;
+      if (exit === undefined || !isDrainingExit(exit)) return;
       exit = { value: exit.value, output: "open" };
       notify();
     }, endLimitMs);
@@ -222,15 +263,12 @@ export function watchOutput(
     return output ? output.slice(-tailChars) : "(no output)";
   };
   const facts = (): Facts => {
-    const failures = [...outputFailures];
-    const recordStreamFailure = (error: Error | null): void => {
-      if (error === null) return;
-      if (failures.some((seen) => seen === error)) return;
-      failures.push(error);
+    const streamErrors: Error[] = [];
+    if (stdout.errored !== null) streamErrors.push(stdout.errored);
+    if (stderr.errored !== null) streamErrors.push(stderr.errored);
+    const snapshot: Facts = {
+      outputFailures: errorsOf([...outputFailures, ...streamErrors]),
     };
-    recordStreamFailure(stdout.errored);
-    recordStreamFailure(stderr.errored);
-    const snapshot: Facts = { outputFailures: failures };
     if (match !== undefined) snapshot.match = match;
     if (startFailure !== undefined) snapshot.startFailure = startFailure;
     if (exit !== undefined)
@@ -239,7 +277,7 @@ export function watchOutput(
   };
 
   /**
-   * 사실이 바뀌거나 신호가 멈추거나 `limitMs`가 지나면 `endOf`로 결과를 정해 한 번만 이행한다.
+   * 사실이 바뀌거나 신호가 멈추거나 `limitMs`가 지나면 실패 목록으로 결과를 정해 한 번만 이행한다.
    * 기다림을 끝내면 붙인 리스너와 시한 타이머를 지운다.
    */
   function ready({ signal, limitMs }: ReadyOptions): Promise<ReadyOutcome> {
@@ -257,19 +295,33 @@ export function watchOutput(
           timers.clearTimeout(limitTimer);
         }
       }
-      function settle(kind: ReadyKind, currentFacts: Facts): void {
+      function settle(outcome: ReadyOutcome): void {
         settled = true;
         cleanup();
-        resolve(outcomeOf(kind, currentFacts, signal));
+        resolve(outcome);
       }
       function evaluate(): void {
         if (settled) return;
-        const currentFacts = facts();
-        const kind = endOf(currentFacts, {
-          stopped: signal?.aborted ?? false,
-          late,
-        });
-        if (kind !== undefined) settle(kind, currentFacts);
+        const current = facts();
+        const stopped = signal?.aborted === true;
+        const failures = failuresOf(current, { signal, late });
+        if (
+          current.exit !== undefined &&
+          current.startFailure === undefined &&
+          isDrainingExit(current.exit) &&
+          !stopped &&
+          !late
+        )
+          return;
+        if (failures.length > 0) {
+          const [first, ...rest] = failures;
+          if (first === undefined)
+            throw new Error("a non-empty failure list has no first failure");
+          settle({ kind: "failed", failures: [first, ...rest] });
+          return;
+        }
+        if (current.match !== undefined)
+          settle({ kind: "ready", match: current.match });
       }
       function onFacts(): void {
         evaluate();

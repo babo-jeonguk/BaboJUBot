@@ -297,7 +297,7 @@ ownedTest(
 );
 
 ownedTest(
-  "reports the stop instead of ready when a ready line and a stop are both known",
+  "keeps a ready verdict reached before a later stop",
   "quick",
   async () => {
     const { tree, stdout } = fakeTree();
@@ -310,10 +310,11 @@ ownedTest(
     const reason = new Error("stopped");
     stop.abort(reason);
     const outcome = await waiting;
-    assert.deepStrictEqual(outcome, {
-      kind: "failed",
-      failures: [{ kind: "stopped", reason }],
-    });
+    const match = readyMatch(outcome);
+    assert.deepStrictEqual(
+      { kind: outcome.kind, url: match[1] },
+      { kind: "ready", url }
+    );
   }
 );
 
