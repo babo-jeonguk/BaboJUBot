@@ -402,7 +402,8 @@ const { code } = await runBootCheckFlow({
       throw new BootCheckFailure({ code: "STILL_RUNNING_AFTER_CLOSE" });
     report({ code: "CLOSED_NORMALLY" });
   },
-  stops: () => [stopLeftPostgres, ...servers.map((tree) => () => tree.stop())],
+  stopServers: () => servers.map((tree) => () => tree.stop()),
+  stopPostgres: stopLeftPostgres,
   // 내장 Postgres를 멈춘 직후 Windows가 잠깐 쥐는 파일을 기다리려고 다시 시도를 5번으로 둔다.
   // 이 서버는 실제 프로바이더 연결 없이 뜨므로(BABOJUBOT_PROVIDERS 빈 값) 프로바이더 프로그램과 그 복구 기록은 생기지 않는다.
   removeFolder: () => removeFolderWithin(home, { retries: 5 }),

@@ -5,13 +5,18 @@ import { BootCheckFailure, noteOf } from "./boot-check-output.ts";
 /** 유예 뒤 부르기는 받은 시계(`setTimeout`만 씀)에 맡긴다: 실제 실행은 프로세스를 붙잡지 않는 타이머를, 시험은 주입 시계를 준다. */
 export function createStop({ graceMs, onGraceExpired, clock }) {
   let reason;
+  const controller = new AbortController();
   return {
     get reason() {
       return reason;
     },
+    get signal() {
+      return controller.signal;
+    },
     request(why) {
       if (reason) return;
       reason = why;
+      controller.abort(why);
       clock.setTimeout(() => onGraceExpired(reason), graceMs);
     },
     throwIfStopped(step) {
@@ -25,6 +30,8 @@ export function createStop({ graceMs, onGraceExpired, clock }) {
   };
 }
 
+export const serveSteps = ["first start", "start after a killed server"];
+
 export async function runBootCheckFlow({
   stop,
   report,
@@ -36,9 +43,15 @@ export async function runBootCheckFlow({
   open,
   close,
   expectClosed,
-  stops,
+  stopServers,
+  stopPostgres,
   removeFolder,
 }) {
+  const serveChecks = {
+    "first start": () => expectLeftover(),
+    "start after a killed server": () =>
+      expectCleanStart("start after a killed server"),
+  };
   let handle;
   const closeOpened = async () => {
     if (!handle) return;
@@ -65,14 +78,12 @@ export async function runBootCheckFlow({
     // 멈춤은 다음 일에 들어가기 전에 본다: 열기·닫기 도중 멈춰도 그 결과는 확인한다.
     async () => {
       try {
-        step = "first start";
-        await serve(step);
-        stop.throwIfStopped(step);
-        expectLeftover();
-        step = "start after a killed server";
-        await serve(step);
-        stop.throwIfStopped(step);
-        expectCleanStart(step);
+        for (const serveStep of serveSteps) {
+          step = serveStep;
+          await serve(step);
+          stop.throwIfStopped(step);
+          serveChecks[step]();
+        }
         step = "open after another killed server";
         stop.throwIfStopped(step);
         handle = await open();
@@ -91,7 +102,7 @@ export async function runBootCheckFlow({
     async () => {
       try {
         await attemptAll(
-          [closeOpened, ...stops()],
+          [closeOpened, ...stopServers(), stopPostgres],
           "the boot check could not stop everything it started"
         );
         await removeFolder();

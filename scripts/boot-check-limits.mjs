@@ -1,12 +1,42 @@
+import {
+  leftoverStopSeconds,
+  pgCtlMarginMs,
+  pgCtlQuickMs,
+  pgCtlStartMs,
+  stopClusterMs,
+  stopSeconds,
+} from "@babojubot/db/admin";
+import { folderRemoveMs, treeStopMs } from "@babojubot/process/test-cleanup";
+import { serveSteps } from "./boot-check-flow.mjs";
+
 // 실행 전체의 시한. 지나면 멈춤을 요청한 것과 같다. CI 실측 전체 소요(macOS 약 5초, Windows 약 13초)의 9배 이상이다.
 export const runTimeoutMs = 120_000;
 
-// 멈춤 요청 뒤 끝나기까지의 시한. 멈춤은 진행 중인 단계가 끝난 뒤에 받으므로 가장 긴 한 단계를 담는다:
-// 남은 Postgres 정지(10초) + Postgres 시작(60초) + 닫을 때 정지(30초)와 정리(15초)에 여유를 더했다(packages/db/src/embedded.ts).
-export const stopGraceMs = 150_000;
+// 남은 영구 cluster 정지와, 주어진 port에서 한 번의 `pg_ctl start`.
+const openStepMs =
+  pgCtlQuickMs +
+  stopClusterMs({ seconds: leftoverStopSeconds, escalate: false }) +
+  pgCtlStartMs;
+// 닫을 때 영구 cluster의 정상 정지 한 번.
+const closeStepMs = stopClusterMs({ seconds: stopSeconds, escalate: false });
+
+// 남은 내장 Postgres를 멈추기까지의 상한. 제품이 한 번의 `pg_ctl stop`에 주는 합
+// (`-t` 시한과 pg_ctl 자체가 끝나기를 기다리는 여유)과 같다.
+export const cleanupTimeoutMs = leftoverStopSeconds * 1_000 + pgCtlMarginMs;
+
+// 셀 수 없음: 주인 연결 확인, 그 폴더의 서버인지·DB 만들기·마이그레이션 확인 질의, 닫을 때 연결 닫기, macOS의 시작 시각 읽기(ps)는
+// 제품에 내보낸 상한이 없다. 덮는 것: 같은 컴퓨터의 짧은 질의 몇 개.
+const unboundedDbWorkMs = 30_000;
+
+// 멈춤은 단계 사이에만 보이므로 가장 긴 길을 담는다: 열기 시작 때 멈춤이 오면
+// 열기, 닫기, 정리의 모든 단계를 차례로 지나간다.
+export const stopGraceMs =
+  openStepMs +
+  closeStepMs +
+  serveSteps.length * treeStopMs +
+  cleanupTimeoutMs +
+  folderRemoveMs +
+  unboundedDbWorkMs;
 
 // 강제로 끝낸 서버가 끝나기까지의 상한. 결과 줄(SERVER_NOT_KILLED)에 실려 시험도 같은 값을 읽는다.
 export const stopWaitMs = 10_000;
-
-// 남은 내장 Postgres를 멈추기까지의 상한(pg_ctl과 그 뒤 확인). 결과 줄(POSTGRES_NOT_STOPPED)에 실린다.
-export const cleanupTimeoutMs = 15_000;
