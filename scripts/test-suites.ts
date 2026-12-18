@@ -207,7 +207,11 @@ export const testSuites: TestSuite[] = [
     runner: "node",
     tier: "process",
     owner: { test: true, suite: false },
-    files: ["scripts/boot-check-flow.test.mjs", "scripts/boot-check.test.mjs"],
+    files: [
+      "scripts/boot-check-flow.test.mjs",
+      "scripts/server-output.test.mjs",
+      "scripts/boot-check.test.mjs",
+    ],
   },
   // CI 집계 판정이 macOS·Windows에서도 도는지(Linux는 check-scripts가 같은 파일을 돈다).
   {
