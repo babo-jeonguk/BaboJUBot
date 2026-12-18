@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { failureCode } from "@babojubot/contracts";
+import { realClock } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
+  awaitedLater,
   processAlive,
   ProcessCheckFailure,
 } from "@babojubot/process/test-cleanup";
 import {
+  manualClock,
   outerMarginMs,
   probeEnvironment,
 } from "@babojubot/process/test-support";
@@ -140,12 +143,12 @@ ownedTest(
     assert.deepEqual(
       await owner.step(
         "SCRIPT_COMMANDS_ENDED",
-        () => stillRunning([stopped.pid], commandEndWaitMs),
+        () => stillRunning([stopped.pid], commandEndWaitMs, realClock),
         { cap: commandEndWaitMs + outerMarginMs }
       ),
       { ended: [stopped.pid], left: [], checkFailures: [] }
     );
-    assert.deepEqual(await stillRunning([alive.pid], 0), {
+    assert.deepEqual(await stillRunning([alive.pid], 0, realClock), {
       ended: [],
       left: [alive.pid],
       checkFailures: [],
@@ -199,7 +202,7 @@ ownedTest(
     // 끈 자식은 거두어지기 전까지 있는 것으로 답해 보통 두 번 이상 묻는다: 조회가 실패한 번호는 그 사이에 다시 묻지 않는다.
     const { ended, left, checkFailures } = await owner.step(
       "SCRIPT_COMMANDS_ENDED",
-      () => stillRunning([1, stopped.pid], commandEndWaitMs),
+      () => stillRunning([1, stopped.pid], commandEndWaitMs, realClock),
       { cap: commandEndWaitMs + outerMarginMs }
     );
     assert.deepEqual(
@@ -223,7 +226,7 @@ ownedTest(
     const { pid: running } = await idleChild(owner);
     const ends = await owner.step(
       "SCRIPT_COMMANDS_ENDED",
-      () => endCommands([noSuchPid, 1, running]),
+      () => endCommands([noSuchPid, 1, running], realClock),
       { cap: commandEndWaitMs + outerMarginMs }
     );
     assert.deepEqual(
@@ -249,4 +252,23 @@ ownedTest(
     );
   },
   { skip: notOwnerOfPid1 }
+);
+
+ownedTest(
+  "a process still alive at the limit is left after the clock reaches it",
+  "quick",
+  async (owner) => {
+    const clock = manualClock();
+    const running = awaitedLater(stillRunning([process.pid], 60_000, clock));
+    await owner.wait(
+      owner.observe(clock.whenScheduled(60_000), "the end limit timer"),
+      "SERVER_OUTPUT_SCHEDULED"
+    );
+    clock.advance(60_000);
+    assert.deepEqual(await running, {
+      ended: [],
+      left: [process.pid],
+      checkFailures: [],
+    });
+  }
 );
