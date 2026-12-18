@@ -127,6 +127,8 @@ export function watchOutput(
   let stderrTail = "";
   let pendingLine = "";
   let match: RegExpExecArray | undefined;
+  // 시작 보고는 트리의 첫 사실이고 감독 실행기가 늘 보낸다.
+  let startKnown = false;
   let startFailure: FailedStart | undefined;
   let outputFailures: readonly Error[] = [];
   let exit: ExitFact | undefined;
@@ -235,8 +237,8 @@ export function watchOutput(
   stderr.on("close", onStderrClose);
 
   void tree.started.then((start) => {
-    if (start.kind !== "failed" || startFailure !== undefined) return;
-    startFailure = start;
+    startKnown = true;
+    if (start.kind === "failed") startFailure = start;
     notify();
   });
   void tree.exited.then((value) => {
@@ -301,7 +303,7 @@ export function watchOutput(
         resolve(outcome);
       }
       function evaluate(): void {
-        if (settled) return;
+        if (settled || !startKnown) return;
         const current = facts();
         const stopped = signal?.aborted === true;
         const failures = failuresOf(current, { signal, late });
