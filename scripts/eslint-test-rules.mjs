@@ -178,7 +178,7 @@ const noElapsedTimeAssertion = {
   },
 };
 
-const isFunction = (node) =>
+export const isFunction = (node) =>
   node?.type === "ArrowFunctionExpression" ||
   node?.type === "FunctionExpression";
 
@@ -210,7 +210,7 @@ function enclosingExecutor(node, sourceCode) {
   return undefined;
 }
 
-function onlyWakes(callback, resolve) {
+export function onlyWakes(callback, resolve) {
   if (callback?.type === "Identifier") return callback.name === resolve;
   if (!isFunction(callback)) return false;
   let body = callback.body;
@@ -227,7 +227,7 @@ function onlyWakes(callback, resolve) {
   );
 }
 
-function onlyExpression(callback) {
+export function onlyExpression(callback) {
   if (!isFunction(callback)) return undefined;
   const body = callback.body;
   if (body.type !== "BlockStatement") return body;
@@ -244,7 +244,7 @@ function onlyStatement(body) {
 }
 
 // Node 문서에서 `scheduler.wait`는 `setTimeout`과 같다.
-const delayWaits = new Set([
+export const delayWaits = new Set([
   "module:timers/promises:setTimeout",
   "module:timers/promises:setInterval",
   "module:timers/promises:scheduler.wait",
@@ -808,7 +808,7 @@ const noOneShotUiRead = {
 };
 
 /** 선언 없는 전역(설정한 전역 포함)이면 undefined. */
-function bindingOf(sourceCode, identifier) {
+export function bindingOf(sourceCode, identifier) {
   for (
     let scope = sourceCode.getScope(identifier);
     scope;

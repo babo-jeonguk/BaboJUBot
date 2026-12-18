@@ -15,6 +15,11 @@ import {
   workspacePackages,
 } from "./eslint-imports.mjs";
 import {
+  bindingOf,
+  delayWaits,
+  isFunction,
+  onlyExpression,
+  onlyWakes,
   skippedCleanupIn,
   skippedSyncCleanupIn,
 } from "./eslint-test-rules.mjs";
@@ -2185,6 +2190,139 @@ function nothing(node) {
   );
 }
 
+const loopTypes = new Set([
+  "WhileStatement",
+  "DoWhileStatement",
+  "ForStatement",
+]);
+/** 같은 함수 안에서 `node`를 감싼 반복(while·do·보통 for). 함수 경계에서 멈춘다. */
+function loopAround(node) {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (parent.type === "FunctionDeclaration" || isFunction(parent))
+      return undefined;
+    if (loopTypes.has(parent.type)) return parent;
+  }
+  return undefined;
+}
+
+const isGlobalTimeout = (sourceCode, call) =>
+  call?.type === "CallExpression" &&
+  originName(sourceCode, call.callee) === "global:setTimeout";
+
+const promiseExecutor = (sourceCode, node) =>
+  node?.type === "NewExpression" &&
+  originName(sourceCode, node.callee) === "global:Promise" &&
+  isFunction(node.arguments[0])
+    ? node.arguments[0]
+    : undefined;
+
+/** 함수 몸이 값 하나만 돌려주면 그 식. */
+function returnedOnly(fn) {
+  if (!fn) return undefined;
+  if (fn.body.type !== "BlockStatement") return fn.body;
+  const [only] = fn.body.body;
+  return fn.body.body.length === 1 && only.type === "ReturnStatement"
+    ? (only.argument ?? undefined)
+    : undefined;
+}
+
+/** 같은 파일에 선언한 함수(선언이나 const 함수). */
+function localFunction(sourceCode, callee) {
+  if (callee.type !== "Identifier") return undefined;
+  const def = bindingOf(sourceCode, callee)?.defs[0];
+  if (def?.type === "FunctionName") return def.node;
+  return def?.type === "Variable" &&
+    def.parent.kind === "const" &&
+    isFunction(def.node.init)
+    ? def.node.init
+    : undefined;
+}
+
+/** 타이머만 푸는 약속: timers/promises 잠, setTimeout으로 resolve만 하는 약속, 그것만 돌려주는 같은 파일 함수의 호출. */
+function wakesOnTimerOnly(sourceCode, node, throughWrapper = true) {
+  if (
+    node?.type === "CallExpression" &&
+    delayWaits.has(originName(sourceCode, node.callee) ?? "")
+  )
+    return true;
+  const executor = promiseExecutor(sourceCode, node);
+  const resolve = executor?.params[0];
+  if (resolve?.type === "Identifier") {
+    const timer = onlyExpression(executor);
+    return (
+      isGlobalTimeout(sourceCode, timer) &&
+      onlyWakes(timer.arguments[0], resolve.name)
+    );
+  }
+  if (!throughWrapper || node?.type !== "CallExpression") return false;
+  return wakesOnTimerOnly(
+    sourceCode,
+    returnedOnly(localFunction(sourceCode, node.callee)),
+    false
+  );
+}
+
+/** 타이머로만 거절하는 약속(그 자리의 식이나 그것을 담은 const). */
+function rejectsOnTimerOnly(sourceCode, node) {
+  if (node?.type === "Identifier") {
+    const def = bindingOf(sourceCode, node)?.defs[0];
+    return (
+      def?.type === "Variable" &&
+      def.parent.kind === "const" &&
+      rejectsOnTimerOnly(sourceCode, def.node.init)
+    );
+  }
+  const executor = promiseExecutor(sourceCode, node);
+  const reject = executor?.params[1];
+  if (reject?.type !== "Identifier") return false;
+  let timer = onlyExpression(executor);
+  if (timer?.type === "AssignmentExpression") timer = timer.right;
+  if (!isGlobalTimeout(sourceCode, timer)) return false;
+  const fired = onlyExpression(timer.arguments[0]);
+  return (
+    fired?.type === "CallExpression" &&
+    fired.callee.type === "Identifier" &&
+    fired.callee.name === reject.name
+  );
+}
+
+const noHandPoll = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow hand-written polling sleeps and timer races in tool scripts; wait with the shared helpers on an injected clock",
+    },
+    schema: [],
+    messages: {
+      loop: "반복 안에서 타이머만 푸는 약속을 기다려 상태를 다시 묻습니다. 잠든 시간은 신호가 아니고, 멈춤 요청은 잠이 끝나야 닿으며, 시험이 시간을 정할 수 없습니다. 사건(준비 줄·끝남)을 기다리거나, 다시 묻기는 pollFor, 한 일의 상한은 boundedBy(@babojubot/process/test-cleanup)에 시계와 멈춤 신호를 넘겨 쓰세요.",
+      race: "타이머로만 거절하는 약속과 경주시켜 손으로 상한을 둡니다. 상한이 와도 기다리던 일은 멈추지 않고 계속 돕니다. boundedBy(@babojubot/process/test-cleanup)로 감싸면 상한에서 그 일이 받은 신호가 끊깁니다.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    return {
+      AwaitExpression(node) {
+        if (loopAround(node) && wakesOnTimerOnly(sourceCode, node.argument))
+          context.report({ node, messageId: "loop" });
+      },
+      CallExpression(node) {
+        if (originName(sourceCode, node.callee) !== "global:Promise.race")
+          return;
+        const [members] = node.arguments;
+        if (
+          members?.type === "ArrayExpression" &&
+          members.elements.some((member) =>
+            rejectsOnTimerOnly(sourceCode, member)
+          )
+        )
+          context.report({ node, messageId: "race" });
+      },
+    };
+  },
+};
+
 const noFoldedUnionBranch = {
   meta: {
     /** @type {"problem"} */
@@ -2980,5 +3118,6 @@ export default {
     "no-server-not-running": noServerNotRunning,
     "no-absent-call-as-empty": noAbsentCallAsEmpty,
     "no-folded-union-branch": noFoldedUnionBranch,
+    "no-hand-poll": noHandPoll,
   },
 };

@@ -727,6 +727,13 @@ export default defineConfig([
     },
   },
   {
+    // 도구 스크립트의 손 폴링·손 시한. scripts/live는 서버 chaos 이행이 옮길 때 넣는다.
+    files: scriptFiles,
+    ignores: [...scriptIgnores, "scripts/live/**"],
+    plugins: { product: productRules },
+    rules: { "product/no-hand-poll": "error" },
+  },
+  {
     files: [...productFiles, ...scriptFiles, ...testFiles],
     ignores: ["packages/contracts/src/failure.ts"],
     plugins: { product: productRules },
