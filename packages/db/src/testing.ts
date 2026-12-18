@@ -31,10 +31,10 @@ import {
 import {
   isRunning,
   leftoverStopSeconds,
-  pgCtlMarginMs,
   pgCtlQuickMs,
+  pgCtlStartMs,
   portAttempts,
-  startSeconds,
+  stopClusterMs,
   stopSeconds,
   EmbeddedPostgresFailure,
   type EmbeddedCluster,
@@ -122,20 +122,13 @@ export const databaseTestTimeoutMs =
   outerMarginMs;
 
 /**
- * 제품 `stopCluster`는 정지 방식마다 `pg_ctl status`(`pgCtlQuickMs`)와 정지 시한(`seconds` + `pgCtlMarginMs`)을 쓰고 끝에 한 번 더 묻는다.
- * 영구 cluster는 정상 정지 하나, 임시 cluster는 즉시 정지까지 둘이다. 정지 방식의 차례를 제품이 바꾸면 이 식도 고친다.
- * 한계: 앞뒤의 연결 닫기·주인 기록 정리·임시 폴더 지우기는 제품에 상한이 없어 이 합에 들지 않는다.
- */
-const embeddedStopMs = (persistent: boolean, seconds = stopSeconds) =>
-  (persistent ? 1 : 2) * (pgCtlQuickMs + seconds * 1_000 + pgCtlMarginMs) +
-  pgCtlQuickMs;
-
-/**
  * 시험이 내장 Postgres(`startEmbeddedCluster`·`openDatabase({ embedded })`)를 놓는 기한(`releaseMs`)과, 그 정지를 본문에서 기다리는
  * 시험의 러너 시한에 쓸 값. 안쪽 상한 합에 여유(`outerMarginMs`)를 더해 정지가 원인과 함께 끝나기 전에 바깥 시한이 끊지 않게 한다.
+ * 한계: 앞뒤의 연결 닫기·주인 기록 정리·임시 폴더 지우기는 제품에 상한이 없어 이 합에 들지 않는다.
  */
 export const embeddedReleaseMs = (persistent: boolean) =>
-  embeddedStopMs(persistent) + outerMarginMs;
+  stopClusterMs({ seconds: stopSeconds, escalate: !persistent }) +
+  outerMarginMs;
 
 // 시작을 기다리는 시한은 정리가 끊고 보고하는 시한이라, 아래 합은 시작의 정상 길(제품의 대체 길 포함)만 센다.
 // 정상 길: 새 폴더의 initdb나 남은 Postgres 정지, `pg_ctl start` 한 번, 시험이 일부러 만드는 port 충돌의 다시 켜기.
@@ -156,17 +149,15 @@ const ownerCheckAllowanceMs = 5_000;
  * 덮는 것: 같은 컴퓨터 cluster에 대한 짧은 질의 하나.
  */
 const localQueryAllowanceMs = 5_000;
-/** `pg_ctl start` 한 번의 상한(제품: `-t startSeconds`에 `pgCtlMarginMs`). */
-const pgCtlStartMs = startSeconds * 1_000 + pgCtlMarginMs;
 /**
  * 남은 Postgres를 멈추는 정상 길의 상한 합: 돌고 있는지 묻기, 그 폴더의 서버인지 묻는 질의, 남은 것 시한의 정지.
- * 임시 cluster는 정상 정지가 시한을 넘기면 즉시 정지로 넘어가 성공하므로 두 방식을 센다(`embeddedStopMs(false, …)`).
+ * 임시 cluster는 정상 정지가 시한을 넘기면 즉시 정지로 넘어가 성공하므로 두 방식을 센다(`stopClusterMs({ seconds: leftoverStopSeconds, escalate: true })`).
  * 영구 cluster는 정상 정지 하나만 하고 넘기면 던지므로 그 합 안에 들어, 시작 대기 하나가 두 cluster를 다 덮는다.
  */
 const leftoverStopMs =
   pgCtlQuickMs +
   localQueryAllowanceMs +
-  embeddedStopMs(false, leftoverStopSeconds);
+  stopClusterMs({ seconds: leftoverStopSeconds, escalate: true });
 /**
  * port를 고르는 시작이 시험이 일부러 잡아 둔 port에 막혀 다시 켜는 몫(embedded-port 시험). 그 시도는 Postgres가 port를 잡지 못해 곧
  * 실패하는 정상 길이라, 시도마다 세는 것은 그 뒤 돌고 있는지 묻기(`pgCtlQuickMs`)다. 선택 칸 없이 모든 시작의 합에 둔다.
