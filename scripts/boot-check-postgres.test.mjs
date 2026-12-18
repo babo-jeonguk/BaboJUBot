@@ -34,6 +34,7 @@ ownedTest(
     const clock = manualClock();
     const gate = callGate(owner);
     const notes = [];
+    /** @type {AbortSignal | undefined} */
     let received;
     const limitMs = 30;
     const running = awaitedLater(

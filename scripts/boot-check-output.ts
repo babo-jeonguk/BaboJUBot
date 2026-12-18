@@ -36,12 +36,17 @@ export type BootCheckResult =
   | { code: "CLOSED_NORMALLY" }
   | BootCheckFailureResult;
 
-export type BootCheckDiagnosis = { cause?: unknown; detail?: string };
+export type BootCheckDiagnosis = {
+  cause?: unknown;
+  detail?: string;
+  lastAttempt?: string;
+};
 
 export class BootCheckFailure extends Error {
   readonly code: BootCheckFailureResult["code"];
   readonly result: BootCheckFailureResult;
   readonly detail: string | undefined;
+  readonly lastAttempt: string | undefined;
 
   constructor(
     result: BootCheckFailureResult,
@@ -55,6 +60,7 @@ export class BootCheckFailure extends Error {
     this.code = result.code;
     this.result = result;
     this.detail = diagnosis.detail;
+    this.lastAttempt = diagnosis.lastAttempt;
   }
 }
 
