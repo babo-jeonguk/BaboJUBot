@@ -3,9 +3,23 @@ import assert from "node:assert/strict";
 import { inspect } from "node:util";
 import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  folderRemoveMs,
+  neverAborted,
+  treeStopMs,
+} from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
+import {
+  leftoverStopSeconds,
+  pgCtlMarginMs,
+  pgCtlQuickMs,
+  pgCtlStartMs,
+  stopClusterMs,
+  stopSeconds,
+} from "@babojubot/db/admin";
 import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
+import { stopGraceMs } from "./boot-check-limits.mjs";
 import { BootCheckFailure } from "./boot-check-output.ts";
 import { combinedFailure } from "@babojubot/contracts";
 
@@ -39,10 +53,58 @@ ownedTest(
       "open:end",
       "check clean start:open after another killed server",
       "close:handle",
-      "stop left Postgres",
       "stop servers",
+      "stop left Postgres",
       "removeFolder",
     ]);
+  }
+);
+
+ownedTest(
+  "finishes the longest stopped path before the stop grace expires",
+  "quick",
+  async (owner) => {
+    const opening = owner.gate();
+    const clock = manualClock();
+    let served = 0;
+    const { events, ops, requestStop, reached, reports } = fakeRun(owner, {
+      graceMs: stopGraceMs,
+      clock,
+      serve: () => {
+        served++;
+      },
+      open: async () => {
+        await opening.wait(neverAborted);
+        clock.advance(
+          pgCtlQuickMs +
+            stopClusterMs({ seconds: leftoverStopSeconds, escalate: false }) +
+            pgCtlStartMs
+        );
+        return "handle";
+      },
+      close: () => {
+        clock.advance(stopClusterMs({ seconds: stopSeconds, escalate: false }));
+      },
+      stopServers: () => {
+        clock.advance(served * treeStopMs);
+      },
+      stopLeftPostgres: () => {
+        clock.advance(leftoverStopSeconds * 1_000 + pgCtlMarginMs);
+      },
+      removeFolder: () => {
+        clock.advance(folderRemoveMs);
+      },
+    });
+    const run = awaitedLater(flow(owner, ops));
+    await reached("open:start");
+
+    requestStop(sigterm);
+    opening.open();
+    const { code, failures } = await run;
+    assert.equal(code, 1);
+    assertFailures(failures, [stepStopped("close")]);
+    assert.deepEqual(reports, [stepStopped("close")]);
+    assert.equal(events.includes("grace expired"), false);
   }
 );
 
@@ -69,8 +131,8 @@ ownedTest(
     assert.deepEqual(after(events, "close:handle"), [
       "stop requested",
       "check closed",
-      "stop left Postgres",
       "stop servers",
+      "stop left Postgres",
       "removeFolder",
     ]);
   }
@@ -97,8 +159,8 @@ ownedTest(
     assert.deepEqual(events, [
       "serve:first start",
       "stop requested",
-      "stop left Postgres",
       "stop servers",
+      "stop left Postgres",
       "removeFolder",
     ]);
   }
@@ -124,8 +186,8 @@ ownedTest(
     assert.equal(code, 1);
     assert.deepEqual(after(events, "serve:start after a killed server"), [
       "stop requested",
-      "stop left Postgres",
       "stop servers",
+      "stop left Postgres",
       "removeFolder",
     ]);
     assertFailures(failures, [stepStopped("start after a killed server")]);
@@ -264,8 +326,8 @@ ownedTest(
       "check clean start:open after another killed server",
       "close:handle",
       "check closed",
-      "stop left Postgres",
       "stop servers",
+      "stop left Postgres",
       "removeFolder",
     ]);
   }
@@ -294,8 +356,8 @@ ownedTest(
       "serve:start after a killed server",
       "check clean start:start after a killed server",
       "open:start",
-      "stop left Postgres",
       "stop servers",
+      "stop left Postgres",
       "removeFolder",
     ]);
   }
@@ -319,8 +381,8 @@ ownedTest(
     assert.deepEqual(events, [
       "serve:first start",
       "check leftover",
-      "stop left Postgres",
       "stop servers",
+      "stop left Postgres",
       "removeFolder",
     ]);
   }
@@ -346,8 +408,8 @@ ownedTest(
     assert.deepEqual(after(events, "open:end"), [
       "check clean start:open after another killed server",
       "close:handle",
-      "stop left Postgres",
       "stop servers",
+      "stop left Postgres",
     ]);
     const [stepFailure, cleanupFailure, ...rest] = failures;
     assert.equal(stepFailure, notClean);
@@ -396,6 +458,22 @@ ownedTest(
     assert.deepEqual(reports, [{ code: "STOPPED", stop: sigterm }]);
   }
 );
+
+test("the stop signal aborts with the reason, set before abort listeners run", () => {
+  const stop = createStop({
+    graceMs: 50,
+    onGraceExpired() {},
+    clock: manualClock(),
+  });
+  const seen = [];
+  stop.signal.addEventListener("abort", () => seen.push(stop.reason));
+  stop.request(sigterm);
+  assert.equal(stop.signal.aborted, true);
+  assert.deepEqual(stop.signal.reason, sigterm);
+  assert.deepEqual(seen, [sigterm]);
+  stop.request({ code: "DEADLINE", ms: 1 });
+  assert.deepEqual(stop.signal.reason, sigterm);
+});
 
 test("gives up after the stop grace when a step never finishes", () => {
   const clock = manualClock();
@@ -457,10 +535,11 @@ function fakeRun(owner, overrides = {}) {
     else waiters.push({ event, signal });
     await owner.wait(signal.arrived, "BOOT_CHECK_FLOW_REACHED");
   };
+  const clock = overrides.clock ?? manualClock();
   const stop = createStop({
-    graceMs: 60_000,
+    graceMs: overrides.graceMs ?? 60_000,
     onGraceExpired: () => record("grace expired"),
-    clock: manualClock(),
+    clock,
   });
   const requestStop = (reason) => {
     stop.request(reason);
@@ -497,20 +576,22 @@ function fakeRun(owner, overrides = {}) {
       record("check closed");
       overrides.expectClosed?.();
     },
-    stops: () => [
-      async () => {
-        record("stop left Postgres");
-        await overrides.stopLeftPostgres?.();
-      },
+    stopServers: () => [
       async () => {
         record("stop servers");
+        await overrides.stopServers?.();
       },
     ],
+    stopPostgres: async () => {
+      record("stop left Postgres");
+      await overrides.stopLeftPostgres?.();
+    },
     async removeFolder() {
       record("removeFolder");
+      await overrides.removeFolder?.();
     },
   };
-  return { events, ops, requestStop, reached, reports, notes };
+  return { clock, events, ops, requestStop, reached, reports, notes };
 }
 
 const after = (events, marker) => events.slice(events.indexOf(marker) + 1);
