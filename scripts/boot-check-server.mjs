@@ -4,8 +4,7 @@ import { watchOutput } from "./server-output.mjs";
 import { BootCheckFailure, serverNotStarted } from "./boot-check-output.ts";
 import { overviewFields } from "./boot-check-overview.ts";
 
-const leaves = (error) =>
-  error instanceof AggregateError ? error.errors.flatMap(leaves) : [error];
+const ended = Symbol("ended");
 
 const exitText = (exit) =>
   `server exit code ${exit.code}, signal ${exit.signal}`;
@@ -29,7 +28,7 @@ export function serverCheck({
 }) {
   const exitDetail = (exit, tail, outputOpen) =>
     [
-      exitText(exit),
+      exitText(exit.value),
       tail,
       ...(outputOpen
         ? [`output did not close within ${endLimitMs} ms after the exit`]
@@ -53,140 +52,118 @@ export function serverCheck({
     stop.throwIfStopped(label);
     const server = await launch();
     servers.push(server);
-    const output = watchOutput(server, { tailChars: 4000 });
-    let startFailure;
-    let exit;
-    let hasExited = false;
-    void server.started.then((start) => {
-      if (start.kind === "failed") startFailure = start;
+    const output = watchOutput(server, {
+      tailChars: 4000,
+      readyPattern,
+      timers,
+      endLimitMs,
     });
-    void server.exited.then((value) => {
-      hasExited = true;
-      exit = value;
-    });
-
-    const outcomeFailure = (outcome) => {
-      let failure;
-      if (outcome.kind === "not-started") {
-        failure = serverNotStarted(label, outcome.start, output.tail());
-      } else if (outcome.kind === "exited") {
-        failure = new BootCheckFailure(
-          { code: "SERVER_EXITED_BEFORE_READY", step: label },
-          {
-            detail: exitDetail(outcome.exit, output.tail(), outcome.outputOpen),
-          }
-        );
-      } else if (outcome.kind === "output-failed") {
-        failure = outcome.error;
-      } else if (outcome.kind === "stopped") {
-        return new BootCheckFailure({
-          code: "STEP_STOPPED",
-          step: label,
-          stop: outcome.stopped,
-        });
-      } else throw new Error(`unexpected ready outcome: ${outcome.kind}`);
-      if (outcome.stopped !== undefined) {
-        const stepStopped = new BootCheckFailure({
-          code: "STEP_STOPPED",
-          step: label,
-          stop: outcome.stopped,
-        });
-        return combinedFailure(
-          [failure, stepStopped],
-          `${label}: stopped while the server had failed`
-        );
-      }
-      return failure;
-    };
-
-    let checkFailure;
-    const check = async () => {
-      try {
-        const outcome = await output.ready(readyPattern, {
-          signal: stop.signal,
-          timers,
-          endLimitMs,
-        });
-        if (outcome.kind !== "ready") throw outcomeFailure(outcome);
-        const url = outcome.match[1];
-        let lastAttempt = "no attempt yet";
-        let text;
-        try {
-          text = await pollFor(
-            async (signal) => {
-              const outputFailure = output.failure();
-              if (outputFailure) throw outputFailure;
-              if (startFailure)
-                throw serverNotStarted(label, startFailure, output.tail());
-              if (hasExited)
-                throw new BootCheckFailure(
-                  { code: "SERVER_EXITED_BEFORE_OVERVIEW", step: label },
-                  { detail: exitDetail(exit, output.tail(), false) }
-                );
-              try {
-                const response = await fetchOverview(url, signal);
-                lastAttempt = `HTTP ${response.status}`;
-                return response.ok ? await response.text() : undefined;
-              } catch (error) {
-                if (!signal.aborted)
-                  lastAttempt = failureCode(
-                    error instanceof Error && error.cause !== undefined
-                      ? error.cause
-                      : error
-                  );
-                return undefined;
-              }
-            },
-            {
-              intervalMs: overviewRetryMs,
-              signal: stop.signal,
-              timers,
-            }
-          );
-        } catch (error) {
-          if (error === stop.signal.reason)
-            throw new BootCheckFailure(
-              { code: "STEP_STOPPED", step: label, stop: stop.reason },
-              {
-                detail: `${label}: last /api/overview attempt: ${lastAttempt}`,
-                lastAttempt,
-              }
-            );
-          throw error;
+    const stepStopped = (reason) =>
+      new BootCheckFailure({
+        code: "STEP_STOPPED",
+        step: label,
+        stop: reason,
+      });
+    const exitFailure = (code, exit) =>
+      new BootCheckFailure(
+        { code, step: label },
+        {
+          detail: exitDetail(exit, output.tail(), exit.output === "open"),
         }
-        report({
-          code: "SERVER_READY",
-          step: label,
-          platform,
-          fields: overviewFields(label, text),
-        });
-      } catch (error) {
-        checkFailure = error;
-        throw error;
-      }
-    };
-
-    const hasNotStarted = (error) =>
-      error !== undefined &&
-      leaves(error).some(
-        (leaf) =>
-          leaf instanceof BootCheckFailure &&
-          leaf.result.code === "SERVER_NOT_STARTED"
       );
 
+    const check = async () => {
+      const outcome = await output.ready({ signal: stop.signal });
+      if (outcome.kind === "exited") {
+        const failure = exitFailure(
+          "SERVER_EXITED_BEFORE_READY",
+          outcome.facts.exit
+        );
+        if (outcome.stopped !== undefined)
+          throw combinedFailure(
+            [failure, stepStopped(outcome.stopped)],
+            `${label}: stopped while the server had failed`
+          );
+        throw failure;
+      }
+      if (outcome.kind === "stopped") throw stepStopped(outcome.stopped);
+      if (outcome.kind === "failed") {
+        if (outcome.stopped !== undefined) throw stepStopped(outcome.stopped);
+        return;
+      }
+      if (outcome.kind !== "ready")
+        throw new Error(`unexpected ready outcome: ${outcome.kind}`);
+      const url = outcome.facts.match[1];
+      let lastAttempt = "no attempt yet";
+      let text;
+      try {
+        text = await pollFor(
+          async (signal) => {
+            const facts = output.facts();
+            if (
+              facts.startFailure !== undefined ||
+              facts.outputFailure !== undefined
+            )
+              return ended;
+            if (facts.exit !== undefined)
+              throw exitFailure("SERVER_EXITED_BEFORE_OVERVIEW", facts.exit);
+            try {
+              const response = await fetchOverview(url, signal);
+              lastAttempt = `HTTP ${response.status}`;
+              return response.ok ? await response.text() : undefined;
+            } catch (error) {
+              if (!signal.aborted)
+                lastAttempt = failureCode(
+                  error instanceof Error && error.cause !== undefined
+                    ? error.cause
+                    : error
+                );
+              return undefined;
+            }
+          },
+          {
+            intervalMs: overviewRetryMs,
+            signal: stop.signal,
+            timers,
+          }
+        );
+      } catch (error) {
+        if (error === stop.signal.reason)
+          throw new BootCheckFailure(
+            { code: "STEP_STOPPED", step: label, stop: stop.reason },
+            {
+              detail: `${label}: last /api/overview attempt: ${lastAttempt}`,
+              lastAttempt,
+            }
+          );
+        throw error;
+      }
+      if (text === ended) return;
+      report({
+        code: "SERVER_READY",
+        step: label,
+        platform,
+        fields: overviewFields(label, text),
+      });
+    };
+
+    const recordFailures = () => {
+      const facts = output.facts();
+      const start =
+        facts.startFailure !== undefined
+          ? serverNotStarted(label, facts.startFailure, output.tail())
+          : undefined;
+      if (start !== undefined && facts.outputFailure !== undefined)
+        throw combinedFailure(
+          [start, facts.outputFailure],
+          `${label}: the server check failed`
+        );
+      if (start !== undefined) throw start;
+      if (facts.outputFailure !== undefined) throw facts.outputFailure;
+    };
+
     await attemptAll(
-      [
-        check,
-        () => crashServer(server, label),
-        () => {
-          const failure = output.failure();
-          if (failure) throw failure;
-        },
-        () => {
-          if (startFailure && !hasNotStarted(checkFailure))
-            throw serverNotStarted(label, startFailure, output.tail());
-        },
-      ],
+      [check, () => crashServer(server, label), recordFailures],
       `${label}: the server check failed`
     );
   }

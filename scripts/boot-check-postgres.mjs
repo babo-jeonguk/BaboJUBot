@@ -24,6 +24,7 @@ export async function stopLeftPostgres({
   await boundedBy(
     async (signal) => {
       const command = await pgCtl();
+      signal.throwIfAborted();
       const late = () => (signal.aborted ? " after the stage limit" : "");
       try {
         const result = await runPgCtl(

@@ -1,5 +1,5 @@
 import { inspect } from "node:util";
-import { attemptAll, attemptEach } from "@babojubot/contracts";
+import { attemptAll, attemptEach, combinedParts } from "@babojubot/contracts";
 import { BootCheckFailure, noteOf } from "./boot-check-output.ts";
 
 /** 유예 뒤 부르기는 받은 시계(`setTimeout`만 씀)에 맡긴다: 실제 실행은 프로세스를 붙잡지 않는 타이머를, 시험은 주입 시계를 준다. */
@@ -30,7 +30,16 @@ export function createStop({ graceMs, onGraceExpired, clock }) {
   };
 }
 
-export const serveSteps = ["first start", "start after a killed server"];
+export const serveSteps = [
+  {
+    name: "first start",
+    after: ({ expectLeftover }) => expectLeftover(),
+  },
+  {
+    name: "start after a killed server",
+    after: ({ expectCleanStart }, name) => expectCleanStart(name),
+  },
+];
 
 export async function runBootCheckFlow({
   stop,
@@ -47,11 +56,6 @@ export async function runBootCheckFlow({
   stopPostgres,
   removeFolder,
 }) {
-  const serveChecks = {
-    "first start": () => expectLeftover(),
-    "start after a killed server": () =>
-      expectCleanStart("start after a killed server"),
-  };
   let handle;
   const closeOpened = async () => {
     if (!handle) return;
@@ -61,7 +65,7 @@ export async function runBootCheckFlow({
   };
   // 모르는 실패는 단계마다 한 줄로 알린다: 라이브러리가 묶은 오류의 수가 결과 줄 수를 정하지 않게.
   const reportFailure = (error, step) => {
-    const all = leaves(error);
+    const all = combinedParts(error);
     const unknown = all.filter((leaf) => !(leaf instanceof BootCheckFailure));
     for (const leaf of all)
       if (leaf instanceof BootCheckFailure) {
@@ -79,10 +83,10 @@ export async function runBootCheckFlow({
     async () => {
       try {
         for (const serveStep of serveSteps) {
-          step = serveStep;
+          step = serveStep.name;
           await serve(step);
           stop.throwIfStopped(step);
-          serveChecks[step]();
+          serveStep.after({ expectLeftover, expectCleanStart }, step);
         }
         step = "open after another killed server";
         stop.throwIfStopped(step);
@@ -114,7 +118,7 @@ export async function runBootCheckFlow({
     },
   ]);
   const stepStopped = failures
-    .flatMap(leaves)
+    .flatMap(combinedParts)
     .some(
       (leaf) =>
         leaf instanceof BootCheckFailure && leaf.result.code === "STEP_STOPPED"
@@ -123,6 +127,3 @@ export async function runBootCheckFlow({
     report({ code: "STOPPED", stop: stop.reason });
   return { code: failures.length > 0 || stop.reason ? 1 : 0, failures };
 }
-
-const leaves = (error) =>
-  error instanceof AggregateError ? error.errors.flatMap(leaves) : [error];
