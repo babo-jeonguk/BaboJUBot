@@ -262,7 +262,7 @@ ownedTest(
     const running = awaitedLater(stillRunning([process.pid], 60_000, clock));
     await owner.wait(
       owner.observe(clock.whenScheduled(60_000), "the end limit timer"),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     clock.advance(60_000);
     assert.deepEqual(await running, {

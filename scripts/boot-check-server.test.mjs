@@ -163,7 +163,7 @@ ownedTest(
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     clock.advance(endLimitMs);
     const failure = await rejectionOf(running);
@@ -190,7 +190,7 @@ ownedTest(
         clock.whenScheduled(overviewRetryMs),
         "the overview retry timer"
       ),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     exited.resolve(exit);
     clock.advance(overviewRetryMs);
@@ -229,7 +229,7 @@ ownedTest(
         clock.whenScheduled(overviewRetryMs),
         "the overview retry timer"
       ),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     clock.advance(overviewRetryMs);
     await calls.reached("fetch:2");
@@ -258,7 +258,7 @@ ownedTest(
     stdout.write(readyLine(url));
     await owner.wait(
       owner.observe(clock.whenScheduled(stopWaitMs), "the kill-wait timer"),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     clock.advance(stopWaitMs);
     const failure = await rejectionOf(running);
@@ -341,7 +341,7 @@ ownedTest(
         clock.whenScheduled(overviewRetryMs),
         "the overview retry timer"
       ),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     stdout.destroy(outputFailure);
     exited.resolve(exit);

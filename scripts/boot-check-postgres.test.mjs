@@ -57,7 +57,7 @@ ownedTest(
     await gate.reached();
     await owner.wait(
       owner.observe(clock.whenScheduled(limitMs), "the postgres stage timer"),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     clock.advance(limitMs);
     const failure = await rejectionOf(running);
@@ -65,6 +65,7 @@ ownedTest(
       code: "POSTGRES_NOT_STOPPED",
       ms: limitMs,
     });
+    assert.ok(received);
     assert.strictEqual(received.aborted, true);
   }
 );

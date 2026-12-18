@@ -131,7 +131,7 @@ ownedTest(
     const starting = awaitedLater(server.start(neverAborted));
     await owner.wait(
       owner.observe(clock.whenScheduled(readyMs), "the ready limit timer"),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     clock.advance(readyMs);
     const failure = await rejectionOf(starting);
@@ -155,7 +155,7 @@ ownedTest(
     const starting = awaitedLater(server.start(scene.signal));
     await owner.wait(
       owner.observe(clock.whenScheduled(5_000), "the ready limit timer"),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     scene.abort(reason);
     await owner.wait(
@@ -163,7 +163,7 @@ ownedTest(
         clock.whenScheduled(serverKillWaitMs),
         "the kill wait timer"
       ),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     clock.advance(serverKillWaitMs);
     const failure = await rejectionOf(starting);

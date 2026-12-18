@@ -92,7 +92,7 @@ ownedTest(
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     stderr.write("later stderr");
     stdout.end();
@@ -122,7 +122,7 @@ ownedTest(
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     clock.advance(endLimitMs);
     const outcome = await waiting;
@@ -149,7 +149,7 @@ ownedTest(
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     stdout.write(readyLine(url));
     const outcome = await waiting;
@@ -244,7 +244,7 @@ ownedTest(
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     const reason = new Error("stopped");
     stop.abort(reason);
@@ -306,7 +306,7 @@ ownedTest(
     );
     await owner.wait(
       owner.observe(clock.whenScheduled(limitMs), "the late-limit timer"),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     clock.advance(limitMs);
     const outcome = await waiting;
@@ -344,7 +344,7 @@ ownedTest(
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
-      "SERVER_OUTPUT_SCHEDULED"
+      "FAKE_TIMER_SET"
     );
     stdout.write(readyLine(url));
     const outcome = await waiting;

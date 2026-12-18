@@ -40,8 +40,8 @@ declare module "@babojubot/process/test-support" {
     BOOT_CHECK_FLOW: Record<string, never>;
     /** 가짜 흐름의 단계 기록이 남을 때까지. */
     BOOT_CHECK_FLOW_REACHED: Record<string, never>;
-    /** 가짜 시계에 시한 타이머가 걸릴 때까지. */
-    SERVER_OUTPUT_SCHEDULED: Record<string, never>;
+    /** 가짜 시계에 그 지연의 타이머가 걸릴 때까지. */
+    FAKE_TIMER_SET: Record<string, never>;
     /** 가짜 서버 어댑터 호출을 기다리는 단계. */
     BOOT_CHECK_SERVER_CALL: Record<string, never>;
     /** 가짜 Postgres 어댑터 호출을 기다리는 단계. */
