@@ -39,7 +39,12 @@ export function watchOutput(tree, { tailChars }) {
     const output = [stdoutTail, stderrTail].filter(Boolean).join("\n").trim();
     return output ? output.slice(-tailChars) : "(no output)";
   };
-  const failure = () => outputFailure;
+  const failure = () => {
+    if (hasOutputFailure) return outputFailure;
+    if (stdout.errored) return stdout.errored;
+    if (stderr.errored) return stderr.errored;
+    return undefined;
+  };
 
   /**
    * 준비 줄, 시작 실패, 출력 오류, 프로세스 끝, 시한 초과, 중지를 기다려 결과 객체로 끝낸다.
