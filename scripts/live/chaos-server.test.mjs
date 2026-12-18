@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
+import { combinedParts } from "@babojubot/contracts";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
@@ -58,7 +59,10 @@ function fakeTree({
   };
 }
 
-async function serverOn(owner, { readyMs = 60_000, launch }) {
+async function serverOn(
+  owner,
+  { readyMs = 60_000, prepare = async () => {}, launch }
+) {
   const clock = manualClock();
   const harnessDir = await owner.within(
     owner.make("babojubot-chaos-server-"),
@@ -71,6 +75,7 @@ async function serverOn(owner, { readyMs = 60_000, launch }) {
     database: "ephemeral",
     readyMs,
     timers: clock,
+    prepare,
     launch: () => launch(harnessDir),
   });
   return { server, clock, harnessDir };
@@ -141,17 +146,17 @@ ownedTest(
       },
     });
     const failure = await rejectionOf(server.start(scene.signal));
-    assert.ok(failure instanceof AggregateError);
-    assert.equal(failure.errors.length, 2);
-    const startedFailure = failure.errors.find(
-      (error) => error instanceof ChaosServerFailure
-    );
-    assert.ok(startedFailure);
+    const parts = combinedParts(failure);
+    assert.equal(parts.length, 2);
+    const startedFailure = parts[0];
+    assert.ok(startedFailure instanceof ChaosServerFailure);
     assert.equal(startedFailure.code, "NOT_STARTED");
-    assert.strictEqual(
-      failure.errors.find((error) => error === reason),
-      reason
-    );
+    assert.deepStrictEqual(startedFailure.detail, {
+      code: "NOT_STARTED",
+      failure: { code: "NOT_STARTED", errno: "ENOENT" },
+      reason: "the program did not start",
+    });
+    assert.strictEqual(parts[1], reason);
     assert.equal(fake.kills(), 0);
   }
 );
@@ -205,29 +210,137 @@ ownedTest(
     );
     clock.advance(serverKillWaitMs);
     const failure = await rejectionOf(starting);
-    assert.ok(failure instanceof AggregateError);
-    assert.equal(failure.errors.length, 2);
-    assert.strictEqual(
-      failure.errors.find((error) => error === reason),
-      reason
-    );
-    const killFailure = failure.errors.find((error) => error !== reason);
+    const parts = combinedParts(failure);
+    assert.equal(parts.length, 2);
+    assert.strictEqual(parts[0], reason);
+    const killFailure = parts[1];
     assert.ok(killFailure instanceof ChaosServerFailure);
     assert.equal(killFailure.code, "NOT_KILLED");
-    assert.equal(killFailure.pid, fake.tree.pid);
+    assert.deepStrictEqual(killFailure.detail, {
+      code: "NOT_KILLED",
+      pid: 4321,
+      ms: serverKillWaitMs,
+    });
     assert.notStrictEqual(killFailure, reason);
   }
 );
 
 ownedTest(
-  "a server that exits before its ready line fails with its output tail",
+  "does not launch the server when the scene stops during the preparation",
   "quick",
   async (owner) => {
     const fake = fakeTree();
-    const stderrText = "chaos server crashed before ready";
+    const scene = new AbortController();
+    const reason = new Error("scene stopped");
+    const preparation = Promise.withResolvers();
+    const arrived = owner.signal();
+    let launches = 0;
+    const { server } = await serverOn(owner, {
+      prepare: () => {
+        arrived.fire();
+        return preparation.promise;
+      },
+      launch: () => {
+        launches++;
+        return fake.tree;
+      },
+    });
+    const starting = awaitedLater(server.start(scene.signal));
+    await owner.wait(arrived.arrived, "SERVER_LAUNCH_PREPARE_CALL");
+    scene.abort(reason);
+    preparation.resolve();
+    const failure = await rejectionOf(starting);
+    assert.strictEqual(failure, reason);
+    assert.equal(launches, 0);
+    assert.equal(server.starts, 0);
+  }
+);
+
+ownedTest(
+  "rejects a ready line that comes with an output failure",
+  "quick",
+  async (owner) => {
+    const fake = fakeTree();
+    const outputFailure = new Error("stdout failed");
+    const attached = owner.signal();
+    fake.stdout.on("newListener", (event) => {
+      if (event === "error") attached.fire();
+    });
     const { server } = await serverOn(owner, {
       launch: () => {
-        fake.stderr.write(stderrText);
+        fake.stdout.write("chaos server ready (pid 4321)\n");
+        return fake.tree;
+      },
+    });
+    const starting = awaitedLater(server.start(neverAborted));
+    await owner.wait(attached.arrived, "CHAOS_SERVER_OUTPUT_WATCHED");
+    fake.stdout.emit("error", outputFailure);
+    const failure = await rejectionOf(starting);
+    assert.strictEqual(failure, outputFailure);
+    assert.equal(fake.kills(), 1);
+  }
+);
+
+ownedTest(
+  "rejects a ready line when the scene has already stopped",
+  "quick",
+  async (owner) => {
+    const fake = fakeTree();
+    const scene = new AbortController();
+    const reason = new Error("scene stopped");
+    const { server } = await serverOn(owner, {
+      launch: () => {
+        fake.stdout.write("chaos server ready (pid 4321)\n");
+        scene.abort(reason);
+        return fake.tree;
+      },
+    });
+    const failure = await rejectionOf(server.start(scene.signal));
+    assert.strictEqual(failure, reason);
+    assert.equal(fake.kills(), 1);
+  }
+);
+
+ownedTest(
+  "keeps the start failure fields and cause in NOT_STARTED",
+  "quick",
+  async (owner) => {
+    const errnoError = Object.assign(new Error("spawn ENOENT"), {
+      code: "ENOENT",
+    });
+    const started = Promise.withResolvers();
+    const fake = fakeTree({ started: started.promise });
+    const { server } = await serverOn(owner, {
+      launch: () => {
+        started.resolve({
+          kind: "failed",
+          reason: "spawn failed",
+          error: errnoError,
+          failure: { code: "NOT_STARTED", errno: "ENOENT" },
+        });
+        return fake.tree;
+      },
+    });
+    const failure = await rejectionOf(server.start(neverAborted));
+    assert.ok(failure instanceof ChaosServerFailure);
+    assert.equal(failure.code, "NOT_STARTED");
+    assert.deepStrictEqual(failure.detail, {
+      code: "NOT_STARTED",
+      failure: { code: "NOT_STARTED", errno: "ENOENT" },
+      reason: "spawn failed",
+    });
+    assert.strictEqual(failure.cause, errnoError);
+  }
+);
+
+ownedTest(
+  "keeps the exit code, signal, and output state in EXITED_BEFORE_READY",
+  "quick",
+  async (owner) => {
+    const fake = fakeTree();
+    const { server } = await serverOn(owner, {
+      launch: () => {
+        fake.stderr.write("chaos server crashed before ready");
         fake.exited.resolve({ code: 1, signal: null });
         fake.end();
         return fake.tree;
@@ -236,7 +349,14 @@ ownedTest(
     const failure = await rejectionOf(server.start(neverAborted));
     assert.ok(failure instanceof ChaosServerFailure);
     assert.equal(failure.code, "EXITED_BEFORE_READY");
-    assert.ok(failure.tail.includes(stderrText));
+    assert.deepStrictEqual(failure.detail, {
+      code: "EXITED_BEFORE_READY",
+      exitCode: 1,
+      signal: null,
+      output: "closed",
+      afterReadyLine: false,
+    });
+    assert.equal("tail" in failure, false);
   }
 );
 

@@ -35,7 +35,6 @@ import {
   chaosEnvironment,
   chaosServer,
   folderOutcome,
-  launchServerTree,
   scrubEnvironment,
 } from "../../../scripts/live/chaos-server.mjs";
 import {
@@ -43,7 +42,7 @@ import {
   pgrepLimitMs,
 } from "../../../scripts/live/processes.mjs";
 import { attemptAll } from "@babojubot/contracts";
-import { realClock } from "@babojubot/process";
+import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
   drivenTestFolders,
@@ -700,6 +699,15 @@ const memberConnectMs = 10_000;
 /** 시간 초과 시험의 장면 시한: 시간 초과를 내려고 정상 길보다 짧게 둔 값이다(판정 값이 아님). */
 const hangSceneMs = 30_000;
 const hangRun = chaosTestRun(chaosBounds, { scenes: 1, sceneMs: hangSceneMs });
+/** 장면 본문은 멈춤을 받으면 기다림을 그 이유로 거절하며 빠져나온다. */
+const stopWait = (signal) =>
+  new Promise((_, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    else
+      signal.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      });
+  });
 
 // 시험마다 장면 하나를 시작한다(건너뛸 장면은 시작 전 검사가 정한다). 러너 시한은 그 장면의 정상 길로 센 시한 합이다(`chaosRun`).
 describe("chaos harness on a fake connection", () => {
@@ -815,7 +823,7 @@ describe("chaos harness on a fake connection", () => {
           await sceneTools.startLongRun(ctx, org);
           // 서버만 강제로 끝낸다. 내장 DB는 남는다.
           await ctx.server.kill();
-          await new Promise(() => {});
+          await stopWait(ctx.signal);
         },
       };
       const { summary } = await runChaos({
@@ -902,7 +910,7 @@ describe("chaos harness on a fake connection", () => {
           const org = await sceneTools.setupOrg(ctx, "Chaos interrupt");
           await sceneTools.startLongRun(ctx, org);
           stop.abort(new Error("user interrupt"));
-          await new Promise(() => {});
+          await stopWait(ctx.signal);
         },
       };
       const { summary } = await runChaos({
@@ -922,6 +930,60 @@ describe("chaos harness on a fake connection", () => {
         problems: 0,
       });
       // 두 번째 장면은 시작 전 검사(사용자 중단)가 건너뛰므로 시작하는 장면은 하나다.
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "waits for a stopped scene body to end before cleanup and records its late failure",
+    async () => {
+      const stop = new AbortController();
+      const reason = Object.assign(new Error("user interrupt"), {
+        code: "USER_STOPPED",
+      });
+      const bodyStarted = Promise.withResolvers();
+      let bodyRunning;
+      const late = {
+        id: "a",
+        title: "본문 끝",
+        minLiveRuns: 0,
+        database: "ephemeral",
+        async run(ctx) {
+          await sceneTools.setupOrg(ctx, "Chaos late");
+          bodyStarted.resolve();
+          await new Promise((resolve) => {
+            const stopped = () => resolve();
+            if (ctx.signal.aborted) stopped();
+            else ctx.signal.addEventListener("abort", stopped, { once: true });
+          });
+          bodyRunning = ctx.server.running;
+          throw Object.assign(new Error("late"), {
+            code: "SCENE_LATE_FAILURE",
+          });
+        },
+      };
+      const running = awaitedLater(
+        runChaos({
+          launch: { ...launchAll, scenes: ["a"] },
+          connection: "fake-live",
+          scenes: [late],
+          signal: stop.signal,
+          limits: chaosRun.limits,
+        })
+      );
+      await bodyStarted.promise;
+      stop.abort(reason);
+      const { summary } = await running;
+      const [scene] = summary.scenes;
+      expect(scene).toMatchObject({
+        outcome: "not_run",
+        reason: "사용자 중단",
+      });
+      expect(scene.failures).toEqual([
+        { code: "USER_STOPPED" },
+        { code: "SCENE_LATE_FAILURE" },
+      ]);
+      expect(bodyRunning).toBe(true);
     },
     chaosRun.runnerMs
   );
@@ -1109,7 +1171,8 @@ describe("chaos harness on a fake connection", () => {
           database: "persistent",
           readyMs: chaosBounds.serverReadyMs,
           timers: realClock,
-          launch: launchServerTree,
+          prepare: prepareSupervisor,
+          launch: launchTree,
         })
       );
       // 서버 프로그램을 띄워 준비를 기다리기 시작한 뒤(시작 횟수가 는 뒤) 중단한다. 멈춘 이유는 시작 실패가 아니라 그 중단의

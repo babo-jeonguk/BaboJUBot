@@ -7,9 +7,9 @@ import path from "node:path";
 import { awaitedLater, folderRemoveMs } from "@babojubot/process/test-cleanup";
 import { outerMarginMs, StageTimeout } from "@babojubot/process/test-support";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { cleanupScene, prepareScene } from "./chaos-run.mjs";
-import { busyScript } from "./chaos-scenes.mjs";
-import { removeEndedFolder } from "./chaos-server.mjs";
+import { cleanupScene, prepareScene, sceneFailure } from "./chaos-run.mjs";
+import { busyScript, InvariantBroken, NotRun } from "./chaos-scenes.mjs";
+import { ChaosServerFailure, removeEndedFolder } from "./chaos-server.mjs";
 
 // 준비가 실패하면 그 준비가 시작한 폴더 지우기의 진짜 끝까지 기다린다: 소유자는 그 끝을 본 뒤에야 바깥 폴더를 지운다.
 // 지우기의 늦은 실패와 준비의 원래 실패는 함께 낸다(하나뿐이면 그 실패 그대로).
@@ -465,5 +465,144 @@ ownedTest(
     assert.deepEqual(received, [
       ["/the/stuck/folder", { recursive: true, force: true }],
     ]);
+  }
+);
+
+ownedTest(
+  "records every part of a scene failure with its code and fields but not the output tail",
+  "quick",
+  async () => {
+    const errnoError = Object.assign(new Error("spawn failed"), {
+      code: "ENOENT",
+    });
+    const plainError = new Error("secret plain message");
+    const error = combinedFailure(
+      [
+        new ChaosServerFailure(
+          {
+            code: "NOT_STARTED",
+            failure: { code: "NOT_STARTED", errno: "ENOENT" },
+            reason: "secret path /x",
+          },
+          { cause: errnoError }
+        ),
+        new ChaosServerFailure({
+          code: "EXITED_BEFORE_READY",
+          exitCode: 1,
+          signal: null,
+          output: "open",
+          afterReadyLine: true,
+        }),
+        plainError,
+      ],
+      "<msg>"
+    );
+    assert.deepStrictEqual(
+      sceneFailure(error, {
+        userStopped: true,
+        sceneTimedOut: false,
+        wholeRunCap: false,
+      }),
+      {
+        outcome: "not_run",
+        reason: "사용자 중단",
+        failures: [
+          {
+            code: "NOT_STARTED",
+            cause: "ENOENT",
+            detail: { startFailure: "NOT_STARTED", errno: "ENOENT" },
+          },
+          {
+            code: "EXITED_BEFORE_READY",
+            detail: {
+              exitCode: 1,
+              signal: null,
+              output: "open",
+              afterReadyLine: true,
+            },
+          },
+          { code: "Error" },
+        ],
+      }
+    );
+  }
+);
+
+ownedTest(
+  "keeps the scene verdict of NotRun and InvariantBroken without failure parts",
+  "quick",
+  async () => {
+    assert.deepStrictEqual(
+      sceneFailure(new NotRun("준비되지 않음"), {
+        userStopped: true,
+        sceneTimedOut: true,
+        wholeRunCap: true,
+      }),
+      { outcome: "not_run", reason: "준비되지 않음", failures: [] }
+    );
+    assert.deepStrictEqual(
+      sceneFailure(new InvariantBroken("깨진 조건"), {
+        userStopped: true,
+        sceneTimedOut: true,
+        wholeRunCap: true,
+      }),
+      { outcome: "failed", reason: "깨진 조건", failures: [] }
+    );
+  }
+);
+
+ownedTest(
+  "classifies a scene timeout and an unexpected error as before",
+  "quick",
+  async () => {
+    const timeout = new ChaosServerFailure({
+      code: "NOT_READY_IN_TIME",
+      ms: 5000,
+    });
+    assert.deepStrictEqual(
+      sceneFailure(timeout, {
+        userStopped: false,
+        sceneTimedOut: true,
+        wholeRunCap: false,
+      }),
+      {
+        outcome: "failed",
+        reason: "장면 시간 초과",
+        failures: [{ code: "NOT_READY_IN_TIME", detail: { ms: 5000 } }],
+      }
+    );
+    assert.deepStrictEqual(
+      sceneFailure(timeout, {
+        userStopped: false,
+        sceneTimedOut: true,
+        wholeRunCap: true,
+      }),
+      {
+        outcome: "failed",
+        reason: "전체 시간 한도로 장면을 멈춤",
+        failures: [{ code: "NOT_READY_IN_TIME", detail: { ms: 5000 } }],
+      }
+    );
+    assert.deepStrictEqual(
+      sceneFailure(new Error("boom"), {
+        userStopped: false,
+        sceneTimedOut: false,
+        wholeRunCap: false,
+      }),
+      {
+        outcome: "failed",
+        reason: "오류: boom",
+        failures: [{ code: "Error" }],
+      }
+    );
+    const long = new Error("x".repeat(400));
+    assert.equal(
+      sceneFailure(long, {
+        userStopped: false,
+        sceneTimedOut: false,
+        wholeRunCap: false,
+      }).reason,
+      `오류: ${long.message}`.slice(0, 300)
+    );
   }
 );

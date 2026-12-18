@@ -10,7 +10,7 @@ import {
   pollFor as entryPollFor,
   treeStopMs as entryTreeStopMs,
 } from "./test-cleanup.ts";
-import { boundedBy, pollFor } from "./script-wait.ts";
+import { boundedBy, ownedUntil, pollFor } from "./script-wait.ts";
 import { commandEndMs } from "./bounded-command.ts";
 import { endLimitMs } from "./supervised.ts";
 import { treeStopMs } from "./tree-limits-support.ts";
@@ -526,6 +526,54 @@ describe("boundedBy", () => {
         }
       )
     ).rejects.toBe(failure);
+  });
+});
+
+describe("ownedUntil", () => {
+  it("ownedUntil waits for owned work after the stop and keeps its late failure", async () => {
+    const stop = new AbortController();
+    const reason = new Error("stopped");
+    const work = Promise.withResolvers<string>();
+    let settled = false;
+    const running = awaitedLater(
+      ownedUntil(work.promise, stop.signal).finally(() => {
+        settled = true;
+      })
+    );
+    stop.abort(reason);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    const late = new Error("late");
+    work.reject(late);
+    const thrown = await running.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(thrown).toBeInstanceOf(AggregateError);
+    const parts = combinedParts(thrown);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toBe(reason);
+    expect(parts[1]).toBe(late);
+  });
+
+  it("ownedUntil rejects with the stop reason when the work ends with a value after the stop", async () => {
+    const stop = new AbortController();
+    const reason = new Error("stopped");
+    const work = Promise.withResolvers<string>();
+    const running = awaitedLater(ownedUntil(work.promise, stop.signal));
+    stop.abort(reason);
+    work.resolve("value");
+    const thrown = await running.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(thrown).toBe(reason);
+    expect(thrown).not.toBeInstanceOf(AggregateError);
+  });
+
+  it("ownedUntil returns the work's value when nothing stopped", async () => {
+    const stop = new AbortController();
+    expect(await ownedUntil(Promise.resolve("done"), stop.signal)).toBe("done");
   });
 });
 
