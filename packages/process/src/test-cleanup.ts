@@ -49,7 +49,7 @@ export type { TieredOwner } from "./tiered-owner-support.ts";
 export { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 // 도구 스크립트의 기다림: 남이 끝을 소유한 약속은 상한까지만 보고(`observeWithin`), 소유한 일은 상한·멈춤 뒤 끝까지 기다린다(`boundedBy`·`pollFor`).
 // 모두 주입 시계로 재고, 제품 트리·명령의 끝 상한으로 기다림의 몫을 센다.
-export { boundedBy, pollFor } from "./script-wait.ts";
+export { boundedBy, ownedUntil, pollFor } from "./script-wait.ts";
 export { withinOn as observeWithin } from "./within.ts";
 export { commandEndMs } from "./bounded-command.ts";
 export { endLimitMs } from "./supervised.ts";

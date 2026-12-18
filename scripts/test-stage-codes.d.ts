@@ -50,6 +50,8 @@ declare module "@babojubot/process/test-support" {
     SERVER_LAUNCH_PREPARE_CALL: Record<string, never>;
     /** 지켜보는 가짜 출력 통로가 닫힐 때까지. */
     SERVER_OUTPUT_CLOSED: Record<string, never>;
+    /** chaos 서버가 가짜 출력 통로를 지켜보기 시작할 때까지. */
+    CHAOS_SERVER_OUTPUT_WATCHED: Record<string, never>;
     /** 실제 boot-check 트리의 시작 관찰. */
     BOOT_CHECK_START: Record<string, never>;
     /** 실제 boot-check 트리의 끝 관찰. */

@@ -183,8 +183,6 @@ export function chaosServer({
       timers,
       endLimitMs,
     });
-    // 이미 정해진 시작 결과는 ready가 멈춤을 먼저 판정하기 전에 기록되어야 함께 남는다.
-    await Promise.resolve();
     const outcome = await output.ready({ signal, limitMs: readyMs });
     if (outcome.kind === "ready") {
       info = JSON.parse(readFileSync(files.info, "utf8"));

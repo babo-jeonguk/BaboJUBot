@@ -941,6 +941,7 @@ describe("chaos harness on a fake connection", () => {
       const reason = Object.assign(new Error("user interrupt"), {
         code: "USER_STOPPED",
       });
+      /** @type {PromiseWithResolvers<void>} */
       const bodyStarted = Promise.withResolvers();
       let bodyRunning;
       const late = {
@@ -952,7 +953,7 @@ describe("chaos harness on a fake connection", () => {
           await sceneTools.setupOrg(ctx, "Chaos late");
           bodyStarted.resolve();
           await new Promise((resolve) => {
-            const stopped = () => resolve();
+            const stopped = () => resolve(undefined);
             if (ctx.signal.aborted) stopped();
             else ctx.signal.addEventListener("abort", stopped, { once: true });
           });

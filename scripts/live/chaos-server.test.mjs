@@ -232,6 +232,7 @@ ownedTest(
     const fake = fakeTree();
     const scene = new AbortController();
     const reason = new Error("scene stopped");
+    /** @type {PromiseWithResolvers<void>} */
     const preparation = Promise.withResolvers();
     const arrived = owner.signal();
     let launches = 0;

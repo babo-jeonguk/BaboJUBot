@@ -79,6 +79,27 @@ export function pollFor<T>(
 }
 
 /**
+ * 멈춤이 바깥에서 오는 소유한 일의 끝을 기다린다. 일은 그 신호를 따라야 하며, 멈춘 뒤 끝나면 멈춤 이유와 늦은 실패를 함께 남긴다.
+ */
+export async function ownedUntil<T>(
+  running: Promise<T>,
+  signal: AbortSignal
+): Promise<T> {
+  let value: T;
+  try {
+    value = await running;
+  } catch (failure) {
+    if (!signal.aborted) throw failure;
+    throw combinedFailure(
+      distinctParts([signal.reason, failure]),
+      "owned work failed after it stopped"
+    );
+  }
+  if (signal.aborted) throw signal.reason;
+  return value;
+}
+
+/**
  * `work`가 `ms` 안에 끝나면 그 결과로, 상한이 먼저면 `expired()`로 끝난다. 상한 때 `work`의 신호를 멈추고 그 작업이 끝날 때까지 기다린다.
  * `work`는 신호를 따르지 않으면 이 기다림은 끝나지 않는다. `timers`를 필수로 받아 숨은 실제 시계가 없다.
  */
@@ -89,15 +110,7 @@ export async function boundedBy<T>(
   const controller = new AbortController();
   const timer = timers.setTimeout(() => controller.abort(expired()), ms);
   try {
-    const value = await work(controller.signal);
-    controller.signal.throwIfAborted();
-    return value;
-  } catch (failure) {
-    if (!controller.signal.aborted) throw failure;
-    throw combinedFailure(
-      distinctParts([controller.signal.reason, failure]),
-      "bounded work failed after its limit"
-    );
+    return await ownedUntil(work(controller.signal), controller.signal);
   } finally {
     timers.clearTimeout(timer);
   }

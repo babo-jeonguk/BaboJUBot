@@ -9,13 +9,14 @@ import {
   failureCode,
   settled,
 } from "@babojubot/contracts";
-import { realClock } from "@babojubot/process";
+import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   awaitedLater,
   folderMakeMs,
   folderRemoval,
   folderRemoveMs,
+  ownedUntil,
   ProcessCheckFailure,
   withOwner,
 } from "@babojubot/process/test-cleanup";
@@ -30,13 +31,13 @@ import {
 import {
   chaosServer,
   folderOutcome,
-  launchServerTree,
   maxServerStarts,
   removeEndedFolder,
   reportedStep,
   serverKillWaitMs,
   serverStopGraceMs,
 } from "./chaos-server.mjs";
+import { failurePart } from "./failure-parts.ts";
 import { commandEndWaitMs, endCommands, pgrepLimitMs } from "./processes.mjs";
 import {
   brief,
@@ -53,6 +54,11 @@ import {
  * 본문에서 가짜 명령 밖의 시간.
  */
 const fakeSceneCallsMs = 30_000;
+/**
+ * 장면 본문이 멈춤 뒤에 끝나기를 기다리는 몫. 셀 수 없음: 장면 본문의 로컬 DB 조회(`ctx.query`)는 신호를 받지 않는다.
+ * 덮는 것: 같은 컴퓨터의 짧은 질의.
+ */
+const sceneQueryMs = 10_000;
 const fakeSceneBodyMs =
   Math.max(...Object.values(limits.sceneRuns)) * fakeRunMaxSeconds * 1000 +
   fakeSceneCallsMs;
@@ -99,7 +105,8 @@ export function chaosTestRun(bounds, { scenes, sceneMs }) {
     2 * pgrepLimitMs +
     commandEndWaitMs +
     folderRemoveMs;
-  const sceneShareMs = deadlineMs + startOverrunMs + sceneCleanupMs;
+  const sceneShareMs =
+    deadlineMs + startOverrunMs + sceneQueryMs + sceneCleanupMs;
   return {
     /** @type {import("./chaos-budget.mjs").ChaosLimits} */
     limits: Object.freeze({
@@ -107,7 +114,7 @@ export function chaosTestRun(bounds, { scenes, sceneMs }) {
       totalMs: scenes * sceneShareMs + limits.minSceneMs,
       sceneMs: deadlineMs,
       serverReadyMs: bounds.serverReadyMs,
-      cleanupMs: startOverrunMs + sceneCleanupMs,
+      cleanupMs: startOverrunMs + sceneQueryMs + sceneCleanupMs,
     }),
     runnerMs:
       scenes * sceneShareMs + folderMakeMs + folderRemoveMs + bounds.marginMs,
@@ -298,7 +305,8 @@ async function runScene({
     budgetFile,
     readyMs: serverReadyMs,
     timers: realClock,
-    launch: launchServerTree,
+    prepare: prepareSupervisor,
+    launch: launchTree,
   });
   const marker = `chaos${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const timeout = AbortSignal.timeout(
@@ -366,43 +374,22 @@ async function runScene({
   let outcome,
     reason = null,
     checks = [],
-    observations = {};
+    observations = {},
+    failures = [];
   try {
     await server.start(sceneSignal);
     secrets.add(server.info.dbUrl);
-    const aborted = new Promise((_, reject) =>
-      sceneSignal.addEventListener("abort", () => reject(sceneSignal.reason), {
-        once: true,
-      })
-    );
-    // 중단 실패는 아래 경주가 받는다. 경주가 먼저 끝난 뒤의 거절이 처리되지 않은 거절로 남지 않게 끝남만 지킨다.
-    void settled(aborted);
-    ({ checks, observations } = await Promise.race([scene.run(ctx), aborted]));
+    ({ checks, observations } = await ownedUntil(scene.run(ctx), sceneSignal));
     outcome = sceneOutcome(checks);
   } catch (error) {
-    if (error instanceof NotRun) {
-      outcome = "not_run";
-      reason = error.message;
-    } else if (error instanceof InvariantBroken) {
-      outcome = "failed";
-      reason = error.message;
-    } else if (signal.aborted) {
-      outcome = "not_run";
-      reason = "사용자 중단";
-    } else if (timeout.aborted) {
-      outcome = "failed";
-      reason =
-        sceneDeadlineAt >= globalDeadlineAt
-          ? "전체 시간 한도로 장면을 멈춤"
-          : "장면 시간 초과";
-    } else {
-      outcome = "failed";
-      reason =
-        `오류: ${error instanceof Error ? error.message : String(error)}`.slice(
-          0,
-          300
-        );
-    }
+    const failed = sceneFailure(error, {
+      userStopped: signal.aborted,
+      sceneTimedOut: timeout.aborted,
+      wholeRunCap: sceneDeadlineAt >= globalDeadlineAt,
+    });
+    outcome = failed.outcome;
+    reason = failed.reason;
+    failures = failed.failures;
   }
   // 도구는 harness 지우기를 상한에서 보고받고 넘어간다: 진짜 끝은 시험 소유자만 기다린다.
   const { cleanup } = await cleanupScene({ server, harnessDir, marker });
@@ -420,6 +407,7 @@ async function runScene({
     ...base,
     outcome,
     reason,
+    failures,
     seconds: (Date.now() - at) / 1000,
     liveRuns: sceneEntries.filter((e) => e.kind === "claim").length,
     refusedRuns: sceneEntries.filter((e) => e.kind === "refused").length,
@@ -440,6 +428,39 @@ function sceneCleanedUp(cleanup) {
     cleanup.problems === 0 &&
     cleanup.commandPidsLeft === 0
   );
+}
+
+/**
+ * 장면의 실패를 판정·이유·실패 부분으로 나눈다. 실패 부분은 원인 코드와 구조만 남기고 메시지·출력 꼬리는 담지 않는다.
+ * @param {unknown} error
+ * @param {{ userStopped: boolean, sceneTimedOut: boolean, wholeRunCap: boolean }} state
+ */
+export function sceneFailure(
+  error,
+  { userStopped, sceneTimedOut, wholeRunCap }
+) {
+  if (error instanceof NotRun)
+    return { outcome: "not_run", reason: error.message, failures: [] };
+  if (error instanceof InvariantBroken)
+    return { outcome: "failed", reason: error.message, failures: [] };
+  const failures = combinedParts(error).map(failurePart);
+  if (userStopped)
+    return { outcome: "not_run", reason: "사용자 중단", failures };
+  if (sceneTimedOut)
+    return {
+      outcome: "failed",
+      reason: wholeRunCap ? "전체 시간 한도로 장면을 멈춤" : "장면 시간 초과",
+      failures,
+    };
+  return {
+    outcome: "failed",
+    reason:
+      `오류: ${error instanceof Error ? error.message : String(error)}`.slice(
+        0,
+        300
+      ),
+    failures,
+  };
 }
 
 /**
@@ -503,7 +524,7 @@ export function prepareScene(ready, root = tmpdir()) {
 /**
  * 끝을 확인하지 못한 정리 단계의 실패 하나. 모은 실패는 원소마다 적는다: `code`는 그 실패의, `cause`는 그 원인의 code이고, `pid`는 프로세스
  * 확인 실패가 가진 번호다. 서버 정리(`dispose`) 안 원소의 대상과 폴더 경로는 증거에 넣지 않고 터미널 알림에만 남긴다.
- * @typedef {{ step: string, code: string, cause?: string, pid?: number }} SceneFailure
+ * @typedef {{ step: string } & import("./failure-parts.ts").FailurePart} SceneFailure
  */
 
 export async function cleanupScene({ server, harnessDir, marker }) {
@@ -512,16 +533,7 @@ export async function cleanupScene({ server, harnessDir, marker }) {
   /** @type {(step: string, failure: unknown) => void} */
   const record = (step, failure) => {
     for (const part of combinedParts(failure))
-      failures.push({
-        step,
-        code: failureCode(part),
-        ...(part instanceof Error && part.cause !== undefined
-          ? { cause: failureCode(part.cause) }
-          : {}),
-        ...(part instanceof ProcessCheckFailure
-          ? { pid: part.detail.pid }
-          : {}),
-      });
+      failures.push({ step, ...failurePart(part) });
   };
   let notEnded = 0;
   /** 끝을 확인하지 못한 것 하나(명령은 번호마다): 기록하고 센다. harness 폴더는 이 수가 0일 때만 지운다. */
