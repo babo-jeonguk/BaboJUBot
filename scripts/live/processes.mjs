@@ -61,45 +61,40 @@ export function pidsFromPgrep(result, pattern) {
 }
 
 // 조회가 실패한 번호만 다시 묻지 않고(다른 사용자가 번호를 다시 썼을 수 있다) 다른 번호는 함께 쓰는 상한까지 계속 묻는다.
-/** @param {number[]} pids @param {number} withinMs @param {import("@babojubot/process").Clock} timers */
-export async function stillRunning(pids, withinMs, timers) {
+/** @param {number[]} pids @param {number} withinMs @param {import("@babojubot/process").Clock} timers @param {(pid: number) => boolean} alive */
+export async function stillRunning(pids, withinMs, timers, alive) {
   /** @type {number[]} */
   const ended = [];
   /** @type {unknown[]} */
   const checkFailures = [];
   let left = pids;
-  const limitReached = new Error("stillRunning limit reached");
-  try {
-    return await pollFor(
-      async () => {
-        /** @type {number[]} */
-        const alive = [];
-        checkFailures.push(
-          ...(await attemptEach(
-            left.map((pid) => () => {
-              (processAlive(pid) ? alive : ended).push(pid);
-            })
-          ))
-        );
-        left = alive;
-        return left.length === 0 ? { ended, left, checkFailures } : undefined;
-      },
-      {
-        intervalMs: endPollMs,
-        timeoutMs: withinMs,
-        expired: () => limitReached,
-        timers,
-      }
+  const result = () => ({
+    ended: [...ended],
+    left: [...left],
+    checkFailures: [...checkFailures],
+  });
+  const round = async () => {
+    /** @type {number[]} */
+    const still = [];
+    checkFailures.push(
+      ...(await attemptEach(
+        left.map((pid) => () => {
+          (alive(pid) ? still : ended).push(pid);
+        })
+      ))
     );
-  } catch (error) {
-    if (error === limitReached)
-      return {
-        ended: [...ended],
-        left: [...left],
-        checkFailures: [...checkFailures],
-      };
-    throw error;
-  }
+    left = still;
+    return left.length === 0 ? result() : undefined;
+  };
+  return pollFor(round, {
+    intervalMs: endPollMs,
+    timeoutMs: withinMs,
+    atLimit: async () => {
+      await round();
+      return result();
+    },
+    timers,
+  });
 }
 
 /**
@@ -120,6 +115,6 @@ export async function endCommands(pids, timers) {
   return {
     gone,
     signalFailures,
-    ...(await stillRunning(sent, commandEndWaitMs, timers)),
+    ...(await stillRunning(sent, commandEndWaitMs, timers, processAlive)),
   };
 }
