@@ -351,6 +351,89 @@ test("long-running children are launched only through the shared launch", async 
       );
 });
 
+const handPollRule = ["product/no-hand-poll"];
+const handPolls = {
+  "a renamed timer awaited in a while loop": `import { setTimeout as delay } from "node:timers/promises";\nwhile (!ready()) await delay(50);\n`,
+  "a named timer awaited in a plain for loop": `import { setTimeout } from "node:timers/promises";\nfor (;;) {\n  if (done()) break;\n  await setTimeout(250);\n}\n`,
+  "a namespaced timer awaited in a do-while loop": `import * as timers from "node:timers/promises";\ndo {\n  await timers.setTimeout(10);\n} while (!done());\n`,
+  "a hand-written promise awaited in a while loop": `while (!done()) await new Promise((resolve) => setTimeout(resolve, 100));\n`,
+  "a hand-written promise resolved from a timer callback": `while (!done()) await new Promise((r) => setTimeout(() => r(), 100));\n`,
+  "a same-file arrow helper awaited in a while loop": `const sleep = (ms) => new Promise((r) => setTimeout(r, ms));\nwhile (!done()) await sleep(100);\n`,
+  "a same-file function declaration helper awaited in a for loop": `function pause(ms) {\n  return new Promise((r) => setTimeout(r, ms));\n}\nfor (let i = 0; i < 5; i++) await pause(100);\n`,
+  "scheduler.wait awaited in a while loop": `import { scheduler } from "node:timers/promises";\nwhile (!done()) await scheduler.wait(100);\n`,
+  "a rejecting timer promise in Promise.race": `await Promise.race([work(), new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 100))]);\n`,
+  "a rejecting timer promise with a kept timer in Promise.race": `let timer;\nawait Promise.race([\n  work(),\n  new Promise((_, reject) => {\n    timer = setTimeout(() => reject(new Error("late")), 100);\n  }),\n]);\nclearTimeout(timer);\n`,
+  "a named rejecting timer promise in Promise.race": `const late = new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 100));\nawait Promise.race([work(), late]);\n`,
+  "a timer awaited in a for-of loop": `import { setTimeout as delay } from "node:timers/promises";\nfor (const item of items) await delay(10);\n`,
+  "a sleep outside any loop": `import { setTimeout as delay } from "node:timers/promises";\nawait delay(10);\n`,
+  "a timer awaited by a callback inside a loop": `import { setTimeout as delay } from "node:timers/promises";\nwhile (!done()) {\n  items.forEach(async () => {\n    await delay(1);\n  });\n  await next();\n}\n`,
+  "a race with no timer member": `await Promise.race([a(), b()]);\n`,
+  "a timer member that resolves in Promise.race": `await Promise.race([work(), new Promise((r) => setTimeout(r, 100))]);\n`,
+  "an injected clock awaited in a while loop": `async function poll(timers) {\n  while (!done()) await new Promise((r) => timers.setTimeout(r, 10));\n}\n`,
+  "the shared polling helpers used once each": `import { pollFor, boundedBy } from "@babojubot/process/test-cleanup";\nawait pollFor(async () => (done() ? true : undefined), { intervalMs: 10, timers });\nawait boundedBy(async () => 1, { ms: 100, expired: () => new Error("late"), timers });\n`,
+};
+const handPollReports = {
+  "a renamed timer awaited in a while loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a named timer awaited in a plain for loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a namespaced timer awaited in a do-while loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a hand-written promise awaited in a while loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a hand-written promise resolved from a timer callback": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a same-file arrow helper awaited in a while loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a same-file function declaration helper awaited in a for loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "scheduler.wait awaited in a while loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a rejecting timer promise in Promise.race": [
+    diagnostic("product/no-hand-poll", "race"),
+  ],
+  "a rejecting timer promise with a kept timer in Promise.race": [
+    diagnostic("product/no-hand-poll", "race"),
+  ],
+  "a named rejecting timer promise in Promise.race": [
+    diagnostic("product/no-hand-poll", "race"),
+  ],
+  "a timer awaited in a for-of loop": [],
+  "a sleep outside any loop": [],
+  "a timer awaited by a callback inside a loop": [],
+  "a race with no timer member": [],
+  "a timer member that resolves in Promise.race": [],
+  "an injected clock awaited in a while loop": [],
+  "the shared polling helpers used once each": [],
+};
+
+test("hand-written polling loops and timer races are refused in tool scripts", async () => {
+  const place = "scripts/provider-live.mjs";
+  for (const [shape, code] of Object.entries(handPolls))
+    assert.deepEqual(
+      await idsOf(code, place, handPollRule),
+      handPollReports[shape],
+      `${place}: ${shape}`
+    );
+  assert.deepEqual(
+    await idsOf(
+      handPolls["a renamed timer awaited in a while loop"],
+      "scripts/live/chaos-run.mjs",
+      handPollRule
+    ),
+    [],
+    "scripts/live/chaos-run.mjs: a renamed timer awaited in a while loop"
+  );
+});
+
 const numberRule = ["product/no-number-signal"];
 const numberSignals = {
   "process.kill with a signal": `export function stop(pid) {\n  process.kill(pid, "SIGTERM");\n}\n`,
