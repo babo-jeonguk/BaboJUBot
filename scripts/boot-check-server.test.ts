@@ -138,6 +138,7 @@ type HarnessOverrides = {
     index: number;
     calledUrl: string;
     signal: AbortSignal;
+    calls: ReturnType<typeof callLog>;
   }) => Promise<OverviewResponse>;
 };
 
@@ -174,7 +175,7 @@ function harness(owner: TieredOwner, overrides: HarnessOverrides = {}) {
       const index = fetches;
       calls.record(`fetch:${index}`);
       return overrides.fetchOverview
-        ? overrides.fetchOverview({ index, calledUrl, signal })
+        ? overrides.fetchOverview({ index, calledUrl, signal, calls })
         : { ok: false, status: 500, text: async () => "" };
     },
     report: (result) => reports.push(result),
@@ -291,11 +292,9 @@ ownedTest(
           index === 1
             ? Promise.resolve({ ok: false, status: 500, text: async () => "" })
             : new Promise<OverviewResponse>((_, reject) => {
-                signal.addEventListener(
-                  "abort",
-                  () => reject(new Error("overview aborted")),
-                  { once: true }
-                );
+                signal.addEventListener("abort", () => reject(signal.reason), {
+                  once: true,
+                });
               }),
       }
     );
@@ -707,6 +706,85 @@ ownedTest(
     });
     assert.deepStrictEqual(stopPart.result, stepStopped(label));
     assert.strictEqual(stopPart.lastAttempt, "no attempt yet");
+  }
+);
+
+ownedTest(
+  "keeps a failed overview request that ends after the stop",
+  "quick",
+  async (owner) => {
+    const requestFailure = Object.assign(new Error("request failed"), {
+      code: "OVERVIEW_REQUEST_FAILED",
+    });
+    const { stdout, started, exited, server, stop, calls, kills } = harness(
+      owner,
+      {
+        fetchOverview: ({ signal }) =>
+          new Promise<OverviewResponse>((_, reject) => {
+            signal.addEventListener("abort", () => reject(requestFailure), {
+              once: true,
+            });
+          }),
+      }
+    );
+    const running = awaitedLater(server.serveAndKill(label));
+    started.resolve({ kind: "running" });
+    stdout.write(readyLine(url));
+    await calls.reached("fetch:1");
+    stop.request(sigterm);
+    await calls.reached("killLeader");
+    exited.resolve(exit);
+    const thrown = await rejectionOf(running);
+    const parts = combinedParts(thrown);
+    assert.strictEqual(parts.length, 2);
+    const [stopped, failed] = parts;
+    assert.ok(stopped instanceof BootCheckFailure);
+    assert.deepStrictEqual(stopped.result, stepStopped(label));
+    assert.strictEqual(failed, requestFailure);
+    assert.strictEqual(kills(), 1);
+  }
+);
+
+ownedTest(
+  "keeps a failed overview body read that ends after the stop",
+  "quick",
+  async (owner) => {
+    const readFailure = Object.assign(new Error("read failed"), {
+      code: "OVERVIEW_READ_FAILED",
+    });
+    const { stdout, started, exited, server, stop, calls, kills } = harness(
+      owner,
+      {
+        fetchOverview: ({ signal, calls }) =>
+          Promise.resolve({
+            ok: true,
+            status: 200,
+            text: () => {
+              calls.record("text:1");
+              return new Promise<string>((_, reject) => {
+                signal.addEventListener("abort", () => reject(readFailure), {
+                  once: true,
+                });
+              });
+            },
+          }),
+      }
+    );
+    const running = awaitedLater(server.serveAndKill(label));
+    started.resolve({ kind: "running" });
+    stdout.write(readyLine(url));
+    await calls.reached("text:1");
+    stop.request(sigterm);
+    await calls.reached("killLeader");
+    exited.resolve(exit);
+    const thrown = await rejectionOf(running);
+    const parts = combinedParts(thrown);
+    assert.strictEqual(parts.length, 2);
+    const [stopped, failed] = parts;
+    assert.ok(stopped instanceof BootCheckFailure);
+    assert.deepStrictEqual(stopped.result, stepStopped(label));
+    assert.strictEqual(failed, readFailure);
+    assert.strictEqual(kills(), 1);
   }
 );
 

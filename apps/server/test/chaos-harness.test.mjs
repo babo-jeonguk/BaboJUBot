@@ -41,7 +41,7 @@ import {
   matchingPids,
   pgrepLimitMs,
 } from "../../../scripts/live/processes.mjs";
-import { attemptAll } from "@babojubot/contracts";
+import { attemptAll, settled } from "@babojubot/contracts";
 import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
@@ -985,6 +985,164 @@ describe("chaos harness on a fake connection", () => {
         { code: "SCENE_LATE_FAILURE" },
       ]);
       expect(bodyRunning).toBe(true);
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "waits for the steer sent across the kill when the scene stops and records its late failure",
+    async () => {
+      const stop = new AbortController();
+      const reason = Object.assign(new Error("user interrupt"), {
+        code: "USER_STOPPED",
+      });
+      let steerSeen = false;
+      let serverRunningAtSteerEnd;
+      let steers = 0;
+      const base = sceneById("g");
+      const wrapped = (ctx) =>
+        Object.create(ctx, {
+          api: {
+            value: async (method, route, body) => {
+              if (method === "POST" && body?.delivery === "steer") {
+                steers += 1;
+                if (steers === 2) {
+                  steerSeen = true;
+                  const answer = ctx.api(method, route, body);
+                  stop.abort(reason);
+                  await settled(answer);
+                  serverRunningAtSteerEnd = ctx.server.running;
+                  throw Object.assign(new Error("late"), {
+                    code: "STEER_LATE_FAILURE",
+                  });
+                }
+              }
+              return ctx.api(method, route, body);
+            },
+          },
+        });
+      const steerScene = { ...base, run: (ctx) => base.run(wrapped(ctx)) };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["g"] },
+        connection: "fake-live",
+        scenes: [steerScene],
+        signal: stop.signal,
+        limits: chaosRun.limits,
+      });
+      const [scene] = summary.scenes;
+      expect(steerSeen).toBe(true);
+      expect(scene.failures).toEqual([
+        { code: "USER_STOPPED" },
+        { code: "STEER_LATE_FAILURE" },
+      ]);
+      expect(scene.outcome).toBe("not_run");
+      expect(scene.reason).toBe("사용자 중단");
+      expect(serverRunningAtSteerEnd).toBe(true);
+      expect(scene.cleanup).toMatchObject({
+        serverStopped: true,
+        problems: 0,
+      });
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "waits for the steer sent across the kill when the kill fails and records its late failure",
+    async () => {
+      let steerSeen = false;
+      let serverRunningAtSteerEnd;
+      let steers = 0;
+      const base = sceneById("g");
+      const wrapped = (ctx) => {
+        let kills = 0;
+        const killRefused = Promise.withResolvers();
+        const server = Object.create(ctx.server, {
+          kill: {
+            value: async () => {
+              kills += 1;
+              if (kills === 2) {
+                killRefused.resolve();
+                throw Object.assign(new Error("kill refused"), {
+                  code: "KILL_REFUSED",
+                });
+              }
+              return ctx.server.kill();
+            },
+          },
+        });
+        return Object.create(ctx, {
+          api: {
+            value: async (method, route, body) => {
+              if (method === "POST" && body?.delivery === "steer") {
+                steers += 1;
+                if (steers === 2) {
+                  steerSeen = true;
+                  const answer = ctx.api(method, route, body);
+                  await settled(answer);
+                  await killRefused.promise;
+                  serverRunningAtSteerEnd = ctx.server.running;
+                  throw Object.assign(new Error("late"), {
+                    code: "STEER_LATE_FAILURE",
+                  });
+                }
+              }
+              return ctx.api(method, route, body);
+            },
+          },
+          server: { value: server },
+        });
+      };
+      const steerScene = { ...base, run: (ctx) => base.run(wrapped(ctx)) };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["g"] },
+        connection: "fake-live",
+        scenes: [steerScene],
+        limits: chaosRun.limits,
+      });
+      const [scene] = summary.scenes;
+      expect(steerSeen).toBe(true);
+      expect(scene.failures).toEqual([
+        { code: "KILL_REFUSED" },
+        { code: "STEER_LATE_FAILURE" },
+      ]);
+      expect(scene.outcome).toBe("failed");
+      expect(serverRunningAtSteerEnd).toBe(true);
+      expect(scene.cleanup).toMatchObject({
+        serverStopped: true,
+        problems: 0,
+      });
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "starts no database query after the scene stops",
+    async () => {
+      const stop = new AbortController();
+      const reason = Object.assign(new Error("user interrupt"), {
+        code: "USER_STOPPED",
+      });
+      const stopped = {
+        id: "a",
+        title: "멈춘 뒤 조회",
+        minLiveRuns: 0,
+        database: "ephemeral",
+        async run(ctx) {
+          await sceneTools.setupOrg(ctx, "Chaos query");
+          stop.abort(reason);
+          await ctx.query("select 1/0");
+        },
+      };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["a"] },
+        connection: "fake-live",
+        scenes: [stopped],
+        signal: stop.signal,
+        limits: chaosRun.limits,
+      });
+      const [scene] = summary.scenes;
+      expect(scene.failures).toEqual([{ code: "USER_STOPPED" }]);
+      expect(scene.outcome).toBe("not_run");
     },
     chaosRun.runnerMs
   );
