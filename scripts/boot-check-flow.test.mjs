@@ -425,7 +425,13 @@ ownedTest(
 
 ownedTest("reports each failure a step combined", "quick", async (owner) => {
   const exited = new BootCheckFailure(
-    { code: "SERVER_EXITED_BEFORE_READY", step: "first start" },
+    {
+      code: "SERVER_EXITED_BEFORE_READY",
+      step: "first start",
+      exitCode: 1,
+      signal: null,
+      output: "closed",
+    },
     { detail: "server output" }
   );
   const notKilled = new BootCheckFailure({

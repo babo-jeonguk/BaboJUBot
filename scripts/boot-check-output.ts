@@ -14,8 +14,20 @@ export type BootCheckFailureResult =
   | { code: "STEP_STOPPED"; step: string; stop: StopReason }
   | { code: "STOPPED"; stop: StopReason }
   | { code: "SERVER_NOT_STARTED"; step: string; start: StartFailure }
-  | { code: "SERVER_EXITED_BEFORE_READY"; step: string }
-  | { code: "SERVER_EXITED_BEFORE_OVERVIEW"; step: string }
+  | {
+      code: "SERVER_EXITED_BEFORE_READY";
+      step: string;
+      exitCode: number | null;
+      signal: string | null;
+      output: "draining" | "closed" | "open";
+    }
+  | {
+      code: "SERVER_EXITED_BEFORE_OVERVIEW";
+      step: string;
+      exitCode: number | null;
+      signal: string | null;
+      output: "draining" | "closed" | "open";
+    }
   | { code: "OVERVIEW_NOT_JSON"; step: string }
   | { code: "OVERVIEW_CONTRACT"; step: string }
   | { code: "SERVER_NOT_KILLED"; step: string; ms: number }

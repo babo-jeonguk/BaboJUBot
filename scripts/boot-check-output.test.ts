@@ -53,11 +53,23 @@ const lines: {
     text: "first start: could not start the server",
   },
   SERVER_EXITED_BEFORE_READY: {
-    result: { code: "SERVER_EXITED_BEFORE_READY", step },
+    result: {
+      code: "SERVER_EXITED_BEFORE_READY",
+      step,
+      exitCode: 0,
+      signal: "SIGKILL",
+      output: "closed",
+    },
     text: "first start: server exited before it was ready",
   },
   SERVER_EXITED_BEFORE_OVERVIEW: {
-    result: { code: "SERVER_EXITED_BEFORE_OVERVIEW", step },
+    result: {
+      code: "SERVER_EXITED_BEFORE_OVERVIEW",
+      step,
+      exitCode: 1,
+      signal: null,
+      output: "open",
+    },
     text: "first start: server exited before /api/overview answered",
   },
   OVERVIEW_NOT_JSON: {

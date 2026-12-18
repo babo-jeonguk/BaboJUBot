@@ -29,7 +29,7 @@ import { afterOutput } from "./exit-after-output.ts";
 
 // main.ts가 서버를 띄운 뒤 내는 완전한 한 줄. 내장 DB로 띄운 서버만 받는다.
 const readyLinePattern =
-  /^BaboJUBot server on (https?:\/\/[^\s)]+) \(embedded Postgres [^\r\n]*\)\r?\n/m;
+  /^BaboJUBot server on (https?:\/\/[^\s)]+) \(embedded Postgres [^\r\n]*\)\r?$/;
 const fetchTimeoutMs = 2_000;
 // 개요 응답이 아직 없을 때 다시 묻는 간격.
 const overviewRetryMs = 250;
@@ -174,16 +174,15 @@ for (const signal of ["SIGTERM", "SIGINT"])
   process.on(signal, () => stop.request({ code: "SIGNAL", signal }));
 
 const { serveAndKill } = serverCheck({
-  launch: async () => {
-    // 감독 실행기 없이는 띄우지 않는다(남긴 서버를 끌 수 없다). 준비하지 못하면 launchTree가 그 이유로 거절한다.
-    await prepareSupervisor();
-    return launchTree({
-      command: [process.execPath],
-      args: ["apps/server/src/main.ts"],
-      cwd: process.cwd(),
-      env: serverEnv(),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+  // 감독 실행기 없이는 띄우지 않는다(남긴 서버를 끌 수 없다). 준비하지 못하면 launchTree가 그 이유로 거절한다.
+  prepare: prepareSupervisor,
+  launch: launchTree,
+  launchOptions: {
+    command: [process.execPath],
+    args: ["apps/server/src/main.ts"],
+    cwd: process.cwd(),
+    env: serverEnv(),
+    stdio: ["ignore", "pipe", "pipe"],
   },
   fetchOverview: (url, signal) =>
     fetch(`${url}/api/overview`, {
