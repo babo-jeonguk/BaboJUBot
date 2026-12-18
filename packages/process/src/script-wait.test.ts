@@ -4,13 +4,17 @@ import { manualClock } from "./test-support.ts";
 import {
   awaitedLater,
   boundedBy as entryBoundedBy,
+  commandEndMs as entryCommandEndMs,
   endLimitMs as entryEndLimitMs,
+  observeWithin as entryObserveWithin,
   pollFor as entryPollFor,
   treeStopMs as entryTreeStopMs,
 } from "./test-cleanup.ts";
 import { boundedBy, pollFor } from "./script-wait.ts";
+import { commandEndMs } from "./bounded-command.ts";
 import { endLimitMs } from "./supervised.ts";
 import { treeStopMs } from "./tree-limits-support.ts";
+import { withinOn } from "./within.ts";
 
 describe("pollFor", () => {
   it("returns the first non-undefined value, asking once at start and once after the interval with no timers left", async () => {
@@ -528,6 +532,8 @@ describe("boundedBy", () => {
 it("exports the script wait helpers and source limits from test-cleanup", () => {
   expect(entryPollFor).toBe(pollFor);
   expect(entryBoundedBy).toBe(boundedBy);
+  expect(entryObserveWithin).toBe(withinOn);
+  expect(entryCommandEndMs).toBe(commandEndMs);
   expect(entryEndLimitMs).toBe(endLimitMs);
   expect(entryTreeStopMs).toBe(treeStopMs);
 });

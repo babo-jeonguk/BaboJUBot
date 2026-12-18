@@ -718,6 +718,7 @@ export const processNonLaunchers = [
   "pollWithin",
   "pollFor",
   "boundedBy",
+  "observeWithin",
   "manualClock",
   "permissionDenial",
   "fileLinks",
@@ -2339,8 +2340,8 @@ const noHandPoll = {
     },
     schema: [],
     messages: {
-      loop: "반복 안에서 타이머만 푸는 약속을 기다려 상태를 다시 묻습니다. 잠든 시간은 신호가 아니고, 멈춤 요청은 잠이 끝나야 닿으며, 시험이 시간을 정할 수 없습니다. 사건(준비 줄·끝남)을 기다리거나, 다시 묻기는 pollFor, 한 일의 상한은 boundedBy(@babojubot/process/test-cleanup)에 시계와 멈춤 신호를 넘겨 쓰세요.",
-      race: "타이머로만 거절하는 약속과 경주시켜 손으로 상한을 둡니다. 상한이 와도 기다리던 일은 멈추지 않고 계속 돕니다. boundedBy(@babojubot/process/test-cleanup)로 감싸면 상한에서 그 일이 받은 신호가 끊깁니다.",
+      loop: "반복 안에서 타이머만 푸는 약속을 기다려 상태를 다시 묻습니다. 잠든 시간은 신호가 아니고, 멈춤 요청은 잠이 끝나야 닿으며, 시험이 시간을 정할 수 없습니다. 사건(준비 줄·끝남)을 기다리거나, 다시 묻기는 pollFor, 소유한 일의 상한은 boundedBy, 남이 끝을 소유한 약속을 상한까지만 보기는 observeWithin(@babojubot/process/test-cleanup)에 시계와 멈춤 신호를 넘겨 쓰세요.",
+      race: "타이머로만 거절하는 약속과 경주시켜 손으로 상한을 둡니다. 상한이 와도 기다리던 일은 멈추지 않고 계속 돕니다. 소유한 일은 boundedBy(@babojubot/process/test-cleanup)로 감싸면 상한에서 그 일이 받은 신호가 끊기고 그 끝까지 기다립니다. 남이 끝을 소유한 약속(트리의 끝남 등)은 observeWithin으로 상한까지만 봅니다.",
       deadline:
         "반복 조건에서 실제 시계로 시한을 잽니다. 시험이 시간을 정할 수 없고 멈춤 요청은 다음 조건까지 닿지 않습니다. 다시 묻기는 pollFor(@babojubot/process/test-cleanup)에 timeoutMs·시계·멈춤 신호를 넘겨 쓰세요.",
     },

@@ -50,9 +50,10 @@ type Check<T> = () => T | undefined | Promise<T | undefined>;
 
 /**
  * 묻기의 핵심: `check`를 바로 한 번 묻고, 값을 돌려주면(`undefined`는 아직) 그 값으로 끝난다. 던지면 다시 묻지 않고 그 실패를 그대로 낸다.
- * 아직이면 `pause`가 끝난 뒤 다시 묻는다. `pause`가 `false`로 끝나면 더 묻지 않고 끝나지 않은 채 남는다: 끝은 바깥의 상한이나 기한이 낸다.
+ * 아직이면 `pause`가 끝난 뒤 다시 묻는다. `pause`가 `false`로 끝나면 더 묻지 않고 끝나지 않은 채 남고, 던지면 그 실패로 끝난다.
+ * 패키지 안 seam(도구 기다림 `pollFor`가 같이 쓴다). 패키지 exports에 넣지 않는다.
  */
-async function askUntil<T>(
+export async function askUntil<T>(
   check: Check<T>,
   pause: () => Promise<boolean>
 ): Promise<T> {
@@ -164,8 +165,8 @@ export function pollWithinOn<T>(
   );
 }
 
-/** `ms`가 지나거나 `signal`이 멈추면 끝나는 쉼. 어느 쪽이든 타이머와 듣기를 뗀다. */
-function pauseOn(timers: Timers, ms: number, signal?: AbortSignal) {
+/** `ms`가 지나거나 `signal`이 멈추면 끝나는 쉼. 어느 쪽이든 타이머와 듣기를 뗀다. 패키지 안 seam: 패키지 exports에 넣지 않는다. */
+export function pauseOn(timers: Timers, ms: number, signal?: AbortSignal) {
   return new Promise<void>((resolve) => {
     if (signal?.aborted) return resolve();
     const done = () => {

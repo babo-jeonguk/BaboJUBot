@@ -185,6 +185,11 @@ export function combinedParts(failure: unknown): unknown[] {
     : [failure];
 }
 
+/** 여러 실패를 `combinedParts`로 펼쳐 같은 객체는 한 번만, 처음 나온 차례로 남긴다. */
+export function distinctParts(failures: readonly unknown[]): unknown[] {
+  return [...new Set(failures.flatMap(combinedParts))];
+}
+
 export async function attemptAll(
   steps: Iterable<() => unknown>,
   message = "정리가 실패했다"

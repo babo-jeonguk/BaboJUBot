@@ -24,6 +24,12 @@ export type BootCheckFailureResult =
   | { code: "NO_POSTGRES_PORT" }
   | { code: "STILL_RUNNING_AFTER_CLOSE" }
   | { code: "POSTGRES_NOT_STOPPED"; ms: number }
+  | {
+      code: "PG_CTL_FAILED";
+      exitCode: number | null;
+      signal: string | null;
+      killed: boolean;
+    }
   | { code: "STEP_FAILED"; step: string }
   | { code: "FOLDER_LEFT"; folder: string }
   | { code: "TREE_MAY_REMAIN" }
@@ -142,6 +148,8 @@ function line(result: BootCheckResult): string {
       return "the embedded Postgres was still running after close";
     case "POSTGRES_NOT_STOPPED":
       return `leftover embedded Postgres did not stop in ${result.ms}ms`;
+    case "PG_CTL_FAILED":
+      return `pg_ctl failed with exit code ${result.exitCode}, signal ${result.signal}, killed ${result.killed}`;
     case "STEP_FAILED":
       return `${result.step}: failed with an unexpected error (details on stderr)`;
     case "FOLDER_LEFT":

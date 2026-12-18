@@ -9,6 +9,9 @@ import type { Readable } from "node:stream";
 const killGraceMs = 5_000;
 const drainMs = 1_000;
 
+/** `runCommand`가 신호나 상한 뒤 끝나기까지 걸릴 수 있는 최대: SIGKILL 유예와 출력 드레인을 더한 시간이다. */
+export const commandEndMs = killGraceMs + drainMs;
+
 export type BoundedExit = {
   code: number | null;
   signal: NodeJS.Signals | null;

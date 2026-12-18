@@ -1,5 +1,6 @@
-import { withinOn, type Timers } from "./within.ts";
-import { pollUntilStoppedOn } from "./within-support.ts";
+import { combinedFailure, distinctParts } from "@babojubot/contracts/failure";
+import type { Timers } from "./within.ts";
+import { askUntil, pauseOn } from "./within-support.ts";
 
 type PollForCheck<T> = (
   signal: AbortSignal
@@ -21,8 +22,8 @@ type PollForOptions<T> = {
 );
 
 /**
- * `check`가 값을 낼 때까지 `intervalMs`마다 묻는다. 값, 바깥 신호의 중지, 또는 `timeoutMs` 상한이 끝낸다.
- * 상한에 닿으면 `expired`로 거절하거나 `atLimit`의 값으로 끝낸다. `timers`를 필수로 받아 숨은 실제 시계가 없다.
+ * `check`가 값을 낼 때까지 `intervalMs`마다 묻는다. `check`는 받은 신호를 따르고, 중지 뒤 도는 묻기는 그 끝을 기다린다.
+ * 값·중지·`timeoutMs` 상한이 끝내며 상한은 `expired`로 거절하거나 `atLimit` 값으로 끝낸다. `timers`를 필수로 받아 숨은 실제 시계가 없다.
  */
 export function pollFor<T>(
   check: PollForCheck<T>,
@@ -46,10 +47,29 @@ export function pollFor<T>(
     options.signal === undefined
       ? limit.signal
       : AbortSignal.any([limit.signal, options.signal]);
-  const polling = pollUntilStoppedOn(timers, () => check(combined), {
-    intervalMs,
-    signal: combined,
-  }).finally(() => timers.clearTimeout(limitTimer));
+  const ask = async (): Promise<T | undefined> => {
+    let value: T | undefined;
+    try {
+      value = await check(combined);
+    } catch (failure) {
+      if (combined.aborted)
+        throw combinedFailure(
+          distinctParts([combined.reason, failure]),
+          "polling failed after it stopped"
+        );
+      throw failure;
+    }
+    if (combined.aborted) throw combined.reason;
+    return value;
+  };
+  const pause = async (): Promise<boolean> => {
+    await pauseOn(timers, intervalMs, combined);
+    combined.throwIfAborted();
+    return true;
+  };
+  const polling = (
+    combined.aborted ? Promise.reject(combined.reason) : askUntil(ask, pause)
+  ).finally(() => timers.clearTimeout(limitTimer));
   const atLimit = options.atLimit;
   if (atLimit === undefined) return polling;
   return polling.catch((error: unknown) => {
@@ -59,18 +79,26 @@ export function pollFor<T>(
 }
 
 /**
- * `work`가 `ms` 안에 끝나면 그 결과로, 상한이 먼저면 `expired()`로 끝난다. 상한 때 `work`의 신호를 멈춘다.
- * `timers`를 필수로 받아 숨은 실제 시계가 없다.
+ * `work`가 `ms` 안에 끝나면 그 결과로, 상한이 먼저면 `expired()`로 끝난다. 상한 때 `work`의 신호를 멈추고 그 작업이 끝날 때까지 기다린다.
+ * `work`는 신호를 따르지 않으면 이 기다림은 끝나지 않는다. `timers`를 필수로 받아 숨은 실제 시계가 없다.
  */
-export function boundedBy<T>(
+export async function boundedBy<T>(
   work: (signal: AbortSignal) => Promise<T>,
   { ms, expired, timers }: { ms: number; expired: () => Error; timers: Timers }
 ): Promise<T> {
   const controller = new AbortController();
-  const running = (async () => work(controller.signal))();
-  return withinOn(timers, running, ms, () => {
-    const failure = expired();
-    controller.abort(failure);
-    return failure;
-  });
+  const timer = timers.setTimeout(() => controller.abort(expired()), ms);
+  try {
+    const value = await work(controller.signal);
+    controller.signal.throwIfAborted();
+    return value;
+  } catch (failure) {
+    if (!controller.signal.aborted) throw failure;
+    throw combinedFailure(
+      distinctParts([controller.signal.reason, failure]),
+      "bounded work failed after its limit"
+    );
+  } finally {
+    timers.clearTimeout(timer);
+  }
 }

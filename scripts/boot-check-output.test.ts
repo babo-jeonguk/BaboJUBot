@@ -92,6 +92,15 @@ const lines: {
     result: { code: "POSTGRES_NOT_STOPPED", ms: 10 },
     text: "leftover embedded Postgres did not stop in 10ms",
   },
+  PG_CTL_FAILED: {
+    result: {
+      code: "PG_CTL_FAILED",
+      exitCode: 1,
+      signal: null,
+      killed: false,
+    },
+    text: "pg_ctl failed with exit code 1, signal null, killed false",
+  },
   STEP_FAILED: {
     result: { code: "STEP_FAILED", step },
     text: "first start: failed with an unexpected error (details on stderr)",

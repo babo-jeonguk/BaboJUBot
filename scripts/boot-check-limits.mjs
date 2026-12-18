@@ -6,6 +6,7 @@ import {
   stopClusterMs,
   stopSeconds,
 } from "@babojubot/db/admin";
+import { commandEndMs } from "@babojubot/process";
 import { folderRemoveMs, treeStopMs } from "@babojubot/process/test-cleanup";
 import { serveSteps } from "./boot-check-flow.mjs";
 
@@ -25,16 +26,17 @@ const closeStepMs = stopClusterMs({ seconds: stopSeconds, escalate: false });
 export const cleanupTimeoutMs = leftoverStopSeconds * 1_000 + pgCtlMarginMs;
 
 // 셀 수 없음: 주인 연결 확인, 그 폴더의 서버인지·DB 만들기·마이그레이션 확인 질의, 닫을 때 연결 닫기, macOS의 시작 시각 읽기(ps)는
-// 제품에 내보낸 상한이 없다. 덮는 것: 같은 컴퓨터의 짧은 질의 몇 개.
+// 제품에 내보낸 상한이 없다. 덮는 것: 같은 컴퓨터의 짧은 질의 몇 개, pg_ctl 경로 조회(embedded-postgres 모듈 읽기).
 const unboundedDbWorkMs = 30_000;
 
 // 멈춤은 단계 사이에만 보이므로 가장 긴 길을 담는다: 열기 시작 때 멈춤이 오면
-// 열기, 닫기, 정리의 모든 단계를 차례로 지나간다.
+// 열기, 닫기, 정리의 모든 단계를 차례로 지나간다. 남은 Postgres 단계는 상한 뒤에도 pg_ctl이 끝나기를 기다린다.
 export const stopGraceMs =
   openStepMs +
   closeStepMs +
   serveSteps.length * treeStopMs +
   cleanupTimeoutMs +
+  commandEndMs +
   folderRemoveMs +
   unboundedDbWorkMs;
 
