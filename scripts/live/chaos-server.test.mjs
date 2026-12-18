@@ -5,7 +5,11 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { combinedParts } from "@babojubot/contracts";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  neverAborted,
+  supervisorStartLimitMs,
+} from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import {
   chaosServer,
@@ -180,6 +184,48 @@ ownedTest(
     const failure = await rejectionOf(starting);
     assert.ok(failure instanceof ChaosServerFailure);
     assert.equal(failure.code, "NOT_READY_IN_TIME");
+    assert.equal(fake.kills(), 1);
+  }
+);
+
+ownedTest(
+  "a start that is never reported ends after the start report wait when the scene stops",
+  "quick",
+  async (owner) => {
+    const started = Promise.withResolvers();
+    const fake = fakeTree({ started: started.promise });
+    const scene = new AbortController();
+    const reason = new Error("scene stopped");
+    const readyMs = 60_000;
+    const { server, clock } = await serverOn(owner, {
+      readyMs,
+      launch: () => fake.tree,
+    });
+    const starting = awaitedLater(server.start(scene.signal));
+    await owner.wait(
+      owner.observe(clock.whenScheduled(readyMs), "the ready limit timer"),
+      "FAKE_TIMER_SET"
+    );
+    scene.abort(reason);
+    await owner.wait(
+      owner.observe(
+        clock.whenScheduled(supervisorStartLimitMs),
+        "the start report timer"
+      ),
+      "FAKE_TIMER_SET"
+    );
+    clock.advance(supervisorStartLimitMs);
+    const failure = await rejectionOf(starting);
+    const parts = combinedParts(failure);
+    assert.equal(parts.length, 2);
+    const startFailure = parts[0];
+    assert.ok(startFailure instanceof ChaosServerFailure);
+    assert.equal(startFailure.code, "START_UNREPORTED");
+    assert.deepStrictEqual(startFailure.detail, {
+      code: "START_UNREPORTED",
+      ms: supervisorStartLimitMs,
+    });
+    assert.strictEqual(parts[1], reason);
     assert.equal(fake.kills(), 1);
   }
 );

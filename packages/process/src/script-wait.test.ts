@@ -234,6 +234,30 @@ describe("pollFor", () => {
     expect(expiredThrown).not.toBeInstanceOf(AggregateError);
   });
 
+  it("rejects with the check's own failure when it fails after the limit with atLimit", async () => {
+    const clock = manualClock();
+    const failure = new Error("the check failed");
+    const atLimit = vi.fn(() => "limit value");
+    const asking = Promise.withResolvers<string | undefined>();
+    const polling = awaitedLater(
+      pollFor(() => asking.promise, {
+        intervalMs: 10,
+        timeoutMs: 30,
+        timers: clock,
+        atLimit,
+      })
+    );
+    await vi.waitFor(() => expect(clock.scheduled()).toEqual([30]));
+    clock.advance(30);
+    asking.reject(failure);
+    const thrown = await polling.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(thrown).toBe(failure);
+    expect(atLimit).not.toHaveBeenCalled();
+  });
+
   it("rejects with an already aborted signal's reason without asking the check", async () => {
     const clock = manualClock();
     const stop = new AbortController();

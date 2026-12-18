@@ -52,7 +52,7 @@ export { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 export { boundedBy, ownedUntil, pollFor } from "./script-wait.ts";
 export { withinOn as observeWithin } from "./within.ts";
 export { commandEndMs } from "./bounded-command.ts";
-export { endLimitMs } from "./supervised.ts";
+export { endLimitMs, supervisorStartLimitMs } from "./supervised.ts";
 export { treeStopMs } from "./tree-limits-support.ts";
 // 소유자(`withOwner`)의 실패. vitest 밖(Playwright e2e)에서도 그 class로 견준다.
 export { TestResourceFailure } from "./resource-owner-failure.ts";

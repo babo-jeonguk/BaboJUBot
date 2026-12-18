@@ -4,7 +4,10 @@ import { combinedParts } from "@babojubot/contracts";
 import type { TreeExit, TreeLaunch, TreeStart } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  supervisorStartLimitMs,
+} from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import { createStop } from "./boot-check-flow.mjs";
 import {
@@ -373,6 +376,37 @@ ownedTest(
 );
 
 ownedTest(
+  "reports SERVER_START_UNREPORTED with STEP_STOPPED when the start is never reported",
+  "quick",
+  async (owner) => {
+    const { clock, exited, server, stop, calls, kills } = harness(owner);
+    const running = awaitedLater(server.serveAndKill(label));
+    await calls.reached("launch");
+    stop.request(sigterm);
+    await owner.wait(
+      owner.observe(
+        clock.whenScheduled(supervisorStartLimitMs),
+        "the start report timer"
+      ),
+      "FAKE_TIMER_SET"
+    );
+    clock.advance(supervisorStartLimitMs);
+    await calls.reached("killLeader");
+    exited.resolve(exit);
+    const thrown = await rejectionOf(running);
+    assert.deepStrictEqual(partValues(thrown), [
+      {
+        code: "SERVER_START_UNREPORTED",
+        step: label,
+        ms: supervisorStartLimitMs,
+      },
+      stepStopped(label),
+    ]);
+    assert.strictEqual(kills(), 1);
+  }
+);
+
+ownedTest(
   "reports STEP_STOPPED without launching when already stopped",
   "quick",
   async (owner) => {
@@ -506,6 +540,33 @@ ownedTest(
     preparation.resolve();
     const failure = await bootFailureOf(running);
     assert.deepStrictEqual(failure.result, stepStopped(label));
+    assert.strictEqual(launches(), 0);
+    assert.strictEqual(kills(), 0);
+  }
+);
+
+ownedTest(
+  "keeps the stop and the preparation failure when the preparation fails after a stop",
+  "quick",
+  async (owner) => {
+    const preparation = Promise.withResolvers<void>();
+    const prepared = awaitedLater(preparation.promise);
+    const preparationFailure = new Error("the preparation failed");
+    const { server, stop, calls, launches, kills } = harness(owner, {
+      prepare: () => prepared,
+    });
+    const running = awaitedLater(server.serveAndKill(label));
+    await calls.reached("prepare");
+    stop.request(sigterm);
+    preparation.reject(preparationFailure);
+    const thrown = await rejectionOf(running);
+    const parts = combinedParts(thrown);
+    assert.strictEqual(parts.length, 2);
+    const [stopped, failed] = parts;
+    assert.ok(stopped instanceof BootCheckFailure);
+    assert.strictEqual(stopped.code, "STEP_STOPPED");
+    assert.deepStrictEqual(stopped.result, stepStopped(label));
+    assert.strictEqual(failed, preparationFailure);
     assert.strictEqual(launches(), 0);
     assert.strictEqual(kills(), 0);
   }

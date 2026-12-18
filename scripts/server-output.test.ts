@@ -20,6 +20,7 @@ const readyPattern =
 const url = "http://127.0.0.1:3000";
 const readyLine = (lineUrl: string): string =>
   `BaboJUBot server on ${lineUrl} (embedded Postgres 18)\n`;
+const startReportMs = 10;
 const exit: TreeExit = { code: 1, signal: null };
 
 type FakeTree = {
@@ -57,6 +58,7 @@ const watched = (
     readyPattern,
     timers: clock,
     endLimitMs,
+    startReportMs,
   });
 
 const listenerCounts = (stdout: PassThrough, stderr: PassThrough) => ({
@@ -359,6 +361,44 @@ ownedTest(
 );
 
 ownedTest(
+  "reports an unreported start after a stop once the start report wait ends",
+  "quick",
+  async (owner) => {
+    const { tree } = fakeTree();
+    const clock = manualClock();
+    const output = watched(tree, clock, 50);
+    const stop = new AbortController();
+    const reason = new Error("stopped");
+    let settled = false;
+    const waiting = awaitedLater(
+      output.ready({ signal: stop.signal }).finally(() => {
+        settled = true;
+      })
+    );
+    stop.abort(reason);
+    await owner.wait(
+      owner.observe(
+        clock.whenScheduled(startReportMs),
+        "the start report timer"
+      ),
+      "FAKE_TIMER_SET"
+    );
+    clock.advance(startReportMs - 1);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(settled, false);
+    clock.advance(1);
+    const outcome = await waiting;
+    assert.deepStrictEqual(outcome, {
+      kind: "failed",
+      failures: [
+        { kind: "start-unreported", ms: startReportMs },
+        { kind: "stopped", reason },
+      ],
+    });
+  }
+);
+
+ownedTest(
   "reports late when the limit passes first",
   "quick",
   async (owner) => {
@@ -379,6 +419,41 @@ ownedTest(
     assert.deepStrictEqual(outcome, {
       kind: "failed",
       failures: [{ kind: "late" }],
+    });
+  }
+);
+
+ownedTest(
+  "reports an unreported start when the ready limit passes",
+  "quick",
+  async (owner) => {
+    const { tree } = fakeTree();
+    const clock = manualClock();
+    const output = watched(tree, clock, 50);
+    const limitMs = 20;
+    const waiting = awaitedLater(
+      output.ready({ signal: neverAborted, limitMs })
+    );
+    await owner.wait(
+      owner.observe(clock.whenScheduled(limitMs), "the ready-limit timer"),
+      "FAKE_TIMER_SET"
+    );
+    clock.advance(limitMs);
+    await owner.wait(
+      owner.observe(
+        clock.whenScheduled(startReportMs),
+        "the start report timer"
+      ),
+      "FAKE_TIMER_SET"
+    );
+    clock.advance(startReportMs);
+    const outcome = await waiting;
+    assert.deepStrictEqual(outcome, {
+      kind: "failed",
+      failures: [
+        { kind: "start-unreported", ms: startReportMs },
+        { kind: "late" },
+      ],
     });
   }
 );
