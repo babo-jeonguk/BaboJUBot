@@ -15,7 +15,7 @@ import { combinedParts, failureMessage } from "@babojubot/contracts";
 import { openEphemeralDatabase } from "@babojubot/db";
 import { agentSessions } from "@babojubot/db/admin";
 import { eq } from "drizzle-orm";
-import { startServer } from "@babojubot/server";
+import { compactionTimeLimitMs, startServer } from "@babojubot/server";
 import { realClock } from "@babojubot/process";
 import { boundedBy, pollFor } from "@babojubot/process/test-cleanup";
 import { withCheckServer } from "./live/check-server.mjs";
@@ -114,17 +114,21 @@ if (ready.status === "not_ready") process.exit(await afterOutput(1));
 const busy = path.resolve("scripts/live/busy.mjs");
 // 실행이 끝나기를 기다리는 상한. 가장 긴 장면 명령(45초)과 모델의 답을 감당한다.
 const runEndMs = 10 * 60_000;
-// 실행 시작(`started`)을 기다리는 상한.
+// 장면이 실행 시작(`started`) 하나에 내주는 몫.
 const runStartMs = 90_000;
 // steer 메시지를 보내기 전에 기다리는 시간.
 const steerPauseMs = 4_000;
 // cancel 메시지를 보내기 전에 기다리는 시간.
 const cancelPauseMs = 6_000;
-// 셀 수 없음 — 로컬 서버 API·DB 조회와 정리 호출(같은 컴퓨터); 덮는 것: 장면 하나의 짧은 조회들.
+// 셀 수 없음 — 로컬 API·DB·정리와 cancel 장면의 프로세스 조회(`matchingPids`의 짧은 `pgrep` 세 번); 덮는 것: 장면 하나의 짧은 조회들.
 const localCallsMs = 30_000;
-// 장면은 기다리는 실행마다 끝(runEndMs), started마다 시작(runStartMs), 고정 지연, 로컬 호출만큼만 기다린다.
-const sceneMs = ({ runs, starts = 0, pausesMs = 0 }) =>
-  runs * runEndMs + starts * runStartMs + pausesMs + localCallsMs;
+// 장면은 실행 끝(runEndMs), 시작(runStartMs), 압축(compactionTimeLimitMs), 고정 지연, 로컬 호출만큼만 기다린다.
+const sceneMs = ({ runs, starts = 0, compactions = 0, pausesMs = 0 }) =>
+  runs * runEndMs +
+  starts * runStartMs +
+  compactions * compactionTimeLimitMs +
+  pausesMs +
+  localCallsMs;
 // 장면의 절대 기한 하나가 넘었을 때의 실패.
 class SceneDeadlineFailure extends Error {
   name = "SceneDeadlineFailure";
@@ -143,8 +147,18 @@ let scene = { transform: (input) => input };
 let sceneSignal;
 let clockShiftMs = 0;
 const results = [];
-const startLiveServer = ({ database, workspace }) =>
-  startServer({
+const startLiveServer = ({ database, workspace }) => {
+  const sceneSignalWith = (signal) =>
+    AbortSignal.any([
+      signal,
+      stop.signal,
+      ...(sceneSignal ? [sceneSignal] : []),
+    ]);
+  const sceneControl = (control) => ({
+    ...control,
+    signal: sceneSignalWith(control.signal),
+  });
+  return startServer({
     db: database.db,
     dataDir: workspace,
     port: 0,
@@ -154,26 +168,30 @@ const startLiveServer = ({ database, workspace }) =>
         ...connection,
         adapter: {
           ...connection.adapter,
+          ...(connection.adapter.precompact
+            ? {
+                precompact(input, signal) {
+                  return connection.adapter.precompact(
+                    input,
+                    sceneSignalWith(signal)
+                  );
+                },
+              }
+            : {}),
           execute(input, control) {
             return connection.adapter.execute(
               scene.transform({
                 ...input,
                 instructions: [{ path: "AGENTS.md", content: brief }],
               }),
-              {
-                ...control,
-                signal: AbortSignal.any([
-                  control.signal,
-                  stop.signal,
-                  ...(sceneSignal ? [sceneSignal] : []),
-                ]),
-              }
+              sceneControl(control)
             );
           },
         },
       },
     ],
   });
+};
 
 /** 끝나면(실패해도) 진행 중인 실행을 멈춰 서버가 닫힐 수 있게 한다. */
 async function runScenes({ database, server }) {
@@ -272,8 +290,6 @@ async function scenes({ database, server }) {
       },
       {
         intervalMs: 500,
-        timeoutMs: runStartMs,
-        expired: () => new Error("run did not start"),
         timers: realClock,
         signal,
       }
@@ -284,9 +300,6 @@ async function scenes({ database, server }) {
         (await detail(id, pollSignal)).status === "running" ? undefined : true,
       {
         intervalMs: everyMs,
-        timeoutMs: runEndMs,
-        expired: () =>
-          new Error(`run ${id} did not end in ${runEndMs / 1000}s`),
         timers: realClock,
         signal,
       }
@@ -509,7 +522,7 @@ async function scenes({ database, server }) {
   });
 
   if (connection.adapter.capabilities.precompact)
-    await attempt("precompact", { runs: 2 }, async (signal) => {
+    await attempt("precompact", { runs: 1, compactions: 1 }, async (signal) => {
       // 실제 예약 경로를 쓰되 작은 세션도 대상이 되게 기록된 크기와 시계만 옮긴다.
       await say('Send_message with body "READY" once.', signal);
       await server.drain();
