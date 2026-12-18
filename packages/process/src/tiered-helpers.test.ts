@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
+import { existsSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -8,7 +9,10 @@ import { describe, expect, it, vi } from "vitest";
 import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { acquireLifelines } from "./lifeline-support.ts";
-import { TestResourceFailure } from "./resource-owner-failure.ts";
+import {
+  TestResourceFailure,
+  TestResourceMisuse,
+} from "./resource-owner-failure.ts";
 import { ownedSpy } from "./resource-owner-support.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 import {
@@ -18,15 +22,15 @@ import {
   awaitedLater,
   lifelineHolder,
   ownedTreeRun,
+  ownedTreeRunCapMs,
   processAlive,
 } from "./test-cleanup.ts";
 import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
 import { ownedConnect } from "./test-connect.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
-import { stageTierMs } from "./test-tiers.ts";
+import { bodyTierMs, stageTierMs } from "./test-tiers.ts";
 import type { TreeLaunch } from "./supervised.ts";
-import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
 import { testedRoundsOn, tieredRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock, type StageCode } from "./within-support.ts";
 
@@ -206,7 +210,8 @@ it("runs a program tree through a tiered owner and returns what it printed", asy
   await rounds.finish("passed");
 });
 
-it("fails a tiered tree run that does not end with its stage code and stops it at the cleanup", async () => {
+// 단계는 실행의 상한과 그 뒤 끝을 감싸 기다린다. 실행의 상한은 실제 시계라 주입 시계만 나아간 이 시험에서는 오지 않는다.
+it("fails a tiered tree run that does not end past the cap that wraps its limit, and stops it at the cleanup", async () => {
   const clock = manualClock();
   const rounds = opened(clock);
   const running = ownedTreeRun(
@@ -216,13 +221,57 @@ it("fails a tiered tree run that does not end with its stage code and stops it a
       args: ["-e", "setInterval(() => {}, 1000)"],
       cwd: process.cwd(),
       env: process.env,
-      limitMs: 10 * stageTierMs.step,
+      limitMs: stageTierMs.step,
     },
     "a tree that keeps running"
   );
-  clock.advance(stageTierMs.step);
-  await expect(running).rejects.toEqual(stageTimeout("TREE_RUN_END"));
+  clock.advance(ownedTreeRunCapMs(stageTierMs.step));
+  await expect(running).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TREE_RUN_END",
+      ms: ownedTreeRunCapMs(stageTierMs.step),
+    })
+  );
   await rounds.finish("failed");
+});
+
+// 감싼 상한은 quick 티어 예산보다 길다: 등록이 트리를 띄우기 전에 거절한다(띄웠다면 정리가 그 끝을 확인해 표식이 남는다).
+it("refuses a tiered tree run in the quick tier before launching it", async () => {
+  const folder = await outer.within(
+    outer.make("tiered-helpers-quick-run-"),
+    "TIERED_HELPERS_FOLDER"
+  );
+  const marker = path.join(folder, "launched");
+  const rounds = testedRoundsOn(outer, manualClock(), "quick");
+  await expect(
+    ownedTreeRun(
+      rounds.owner,
+      {
+        command: [process.execPath],
+        args: [
+          "-e",
+          `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")`,
+        ],
+        cwd: process.cwd(),
+        env: process.env,
+        limitMs: stageTierMs.step,
+      },
+      "a quick tree run"
+    )
+  ).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CAP_OVER_BUDGET",
+        what: "a quick tree run",
+        capMs: ownedTreeRunCapMs(stageTierMs.step),
+        tier: "quick",
+        budgetMs: bodyTierMs.quick,
+      },
+    })
+  );
+  await rounds.finish("failed");
+  expect(existsSync(marker)).toBe(false);
 });
 
 it("connects through a tiered owner and fails an unanswered CONNECT with its stage code", async () => {
@@ -512,8 +561,6 @@ describe("a tiered tree run that did not end as it should", () => {
   const runLimitMs = 2_000;
   /** 출력 상한 시험이 주는 출력 상한(프로그램은 이보다 많이 쓴다). */
   const smallOutputBytes = 1_024;
-  /** 실행을 끝까지 기다리는 상한: 실행의 상한과 그 뒤 끝의 제품 상한에 티어 모듈의 여유를 더한다. */
-  const runCapMs = runLimitMs + treeRunEndMs + outerMarginMs;
   const launch = (
     script: string
   ): Omit<TreeLaunch, "stdio"> & { limitMs: number } => ({
@@ -532,8 +579,7 @@ describe("a tiered tree run that did not end as it should", () => {
         ...launch(""),
         command: [path.join(process.cwd(), "no-such-program")],
       },
-      "the tool run",
-      { cap: runCapMs }
+      "the tool run"
     ).then(
       () => undefined,
       (error: unknown) => error
@@ -559,8 +605,7 @@ describe("a tiered tree run that did not end as it should", () => {
       ownedTreeRun(
         rounds.owner,
         launch('process.stderr.write("stuck"); setInterval(() => {}, 1_000);'),
-        "the tool run",
-        { cap: runCapMs }
+        "the tool run"
       )
     ).rejects.toEqual(
       failureOf(TreeRunFailure, {
@@ -586,8 +631,7 @@ describe("a tiered tree run that did not end as it should", () => {
           ),
           maxOutputBytes: smallOutputBytes,
         },
-        "the tool run",
-        { cap: runCapMs }
+        "the tool run"
       )
     ).rejects.toEqual(
       failureOf(TreeRunFailure, {

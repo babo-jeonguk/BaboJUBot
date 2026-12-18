@@ -4,6 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { ESLint } from "eslint";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
   historyLikeTexts,
   historyTexts,
@@ -14,31 +15,23 @@ import {
   shortRuns,
 } from "./comment-cases.ts";
 import { NeedsTypeInformation } from "./eslint-test-rules.mjs";
+import config, { restrictedSyntax } from "../eslint.config.js";
 import { accessShapes } from "./lint-access-shapes.mjs";
-import { ruleLinter } from "./lint-rule-testing.mjs";
+import {
+  diagnostic,
+  lintIdentifiers,
+  restricted,
+  ruleLinter,
+  times,
+} from "./lint-rule-testing.mjs";
 
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
 );
 const lint = ruleLinter(repository);
-
-const idsOf = async (code, filePath, rules) =>
-  (await lint(code, filePath, rules)).map((message) => [
-    message.ruleId,
-    message.messageId,
-  ]);
-
-const reportedAs = async (code, filePath, rules, expected, label) => {
-  const messages = await lint(code, filePath, rules);
-  assert.deepEqual(
-    messages.map((message) => [message.ruleId, message.messageId]),
-    expected,
-    label
-  );
-  return messages;
-};
-const times = (count, id) => Array.from({ length: count }, () => id);
+const configured = new ESLint({ cwd: repository });
+const { idsOf, reportedAs } = lintIdentifiers(lint);
 
 const testPlaces = Object.freeze([
   "apps/server/test/lint-sample.test.ts",
@@ -68,19 +61,14 @@ const removalRules = ["no-restricted-syntax"];
 
 for (const [shape, code] of Object.entries(folderRemovals))
   test(`test code may not remove a folder by ${shape}`, async () => {
-    for (const place of testPlaces) {
-      const [message] = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         code,
         place,
         removalRules,
-        [["no-restricted-syntax", "restrictedSyntax"]],
+        [restricted(restrictedSyntax.testFolders.removal)],
         place
       );
-      assert.match(
-        message.message,
-        /removeFolder\(@babojubot\/process\/remove-folder\)/
-      );
-    }
   });
 
 test("test code may not import a remover from fs under another name", async () => {
@@ -88,16 +76,14 @@ test("test code may not import a remover from fs under another name", async () =
     `import { rm as remove } from "node:fs/promises";\nawait remove("dir", { recursive: true });\n`,
     `import { rmSync as wipe } from "fs";\nwipe("dir", { recursive: true });\n`,
     `import { rmdir as drop } from "node:fs";\ndrop("dir", () => {});\n`,
-  ]) {
-    const messages = await reportedAs(
+  ])
+    await reportedAs(
       code,
       "apps/server/test/lint-sample.test.ts",
       removalRules,
-      [["no-restricted-syntax", "restrictedSyntax"]],
+      [restricted(restrictedSyntax.testFolders.renamedImport)],
       code
     );
-    assert.match(messages[0].message, /이름 그대로 가져오세요/);
-  }
 });
 
 test("test code may remove files, use recursive elsewhere and call removeFolder", async () => {
@@ -131,34 +117,123 @@ const scriptPlaces = [
   ".agents/scripts/lint-sample.mjs",
 ];
 
+const entriesOfSetting = (setting) => (setting ?? []).slice(1);
+/** @type {(entries: object[]) => (place: string) => [string, object[]]} */
+const placeWith = (entries) => (place) => [place, entries];
+const byValue = (entries) =>
+  [...entries].sort((a, b) =>
+    JSON.stringify(a).localeCompare(JSON.stringify(b))
+  );
+const isError = (setting) =>
+  setting !== undefined && [2, "error"].includes(setting[0] ?? setting);
+
+test("every restricted syntax entry has its own message and is what the config applies", async () => {
+  const bundles = Object.values(restrictedSyntax).flatMap(Object.values);
+  const configuredEntries = config.flatMap((block) =>
+    entriesOfSetting(block.rules?.["no-restricted-syntax"])
+  );
+  assert.deepEqual(byValue(configuredEntries), byValue(bundles));
+  const messages = configuredEntries.map((entry) => entry.message);
+  assert.deepEqual(
+    messages.filter((message, index) => messages.indexOf(message) !== index),
+    []
+  );
+  const testEntries = [
+    ...Object.values(restrictedSyntax.testFolders),
+    ...Object.values(restrictedSyntax.fixtures),
+  ];
+  const scriptEntries = Object.values(restrictedSyntax.scriptFolders);
+  const serverEntries = Object.values(restrictedSyntax.afterCommit);
+  const runtimeEntries = Object.values(restrictedSyntax.runtimeLaunch);
+  const processEntries = Object.values(restrictedSyntax.processPackageLaunch);
+  /** @type {Array<[string, object[]]>} */
+  const places = [
+    ...[
+      ...testPlaces,
+      "packages/runtime/src/providers/process.test.ts",
+      "packages/runtime/src/providers/test-support.ts",
+      "packages/process/src/lint-sample.test.ts",
+      "packages/process/src/test-cleanup.ts",
+      "apps/server/src/lint-sample.test.ts",
+      ".agents/scripts/lint-sample.test.ts",
+    ].map(placeWith(testEntries)),
+    ...[
+      ...scriptPlaces,
+      ".agents/skills/reference-first/scripts/lint-sample.mjs",
+    ].map(placeWith(scriptEntries)),
+    ["apps/server/src/lint-sample.ts", serverEntries],
+    ...[
+      "apps/server/src/after-commit.ts",
+      "apps/server/src/dispatcher.ts",
+      "apps/server/src/readiness.ts",
+    ].map(placeWith([])),
+    ...[
+      "packages/runtime/src/providers/claude.ts",
+      "packages/runtime/src/providers/codex-connection.ts",
+      "packages/runtime/src/index.ts",
+    ].map(placeWith(runtimeEntries)),
+    ...[
+      "packages/runtime/src/providers/container.ts",
+      "packages/runtime/src/providers/recovery.ts",
+      "packages/runtime/src/providers/login.ts",
+    ].map(placeWith([])),
+    ...[
+      "packages/process/src/launch.ts",
+      "packages/process/src/supervisor.ts",
+      "packages/process/src/lease.ts",
+      "packages/process/src/clock.ts",
+      "packages/process/src/remove-folder.ts",
+    ].map(placeWith(processEntries)),
+    ...[
+      "packages/process/src/supervised.ts",
+      "packages/process/src/bounded-command.ts",
+      "packages/process/src/ps.ts",
+    ].map(placeWith([])),
+    ...[
+      "packages/db/src/embedded.ts",
+      "packages/db/src/approvals.ts",
+      "packages/core/src/lint-sample.ts",
+      "apps/web/src/api.ts",
+      "packages/runtime/test-fixtures/lint-sample.mjs",
+      "scripts/fixtures/test-exit-code/broken-setup.mjs",
+      "docker/runner/sample.mjs",
+      "eslint.config.js",
+    ].map(placeWith([])),
+  ];
+  for (const [place, expected] of places) {
+    const setting = (await configured.calculateConfigForFile(place))?.rules?.[
+      "no-restricted-syntax"
+    ];
+    assert.deepEqual(entriesOfSetting(setting), expected, place);
+    if (expected.length > 0)
+      assert.ok(
+        isError(setting?.[0]),
+        `${place}: no-restricted-syntax is not an error`
+      );
+  }
+});
+
 for (const [shape, code] of Object.entries(folderRemovals))
   test(`a script may not remove a folder by ${shape}`, async () => {
-    for (const place of scriptPlaces) {
-      const [message] = await reportedAs(
+    for (const place of scriptPlaces)
+      await reportedAs(
         code,
         place,
         removalRules,
-        [["no-restricted-syntax", "restrictedSyntax"]],
+        [restricted(restrictedSyntax.scriptFolders.removal)],
         place
       );
-      assert.match(
-        message.message,
-        /removeFolderWithin\(@babojubot\/process\/test-cleanup\)/
-      );
-    }
   });
 
 test("a script may not import a remover from fs under another name", async () => {
-  for (const place of scriptPlaces) {
-    const messages = await reportedAs(
+  for (const place of scriptPlaces)
+    await reportedAs(
       `import { rm as remove } from "node:fs/promises";\nawait remove("dir", { recursive: true });\n`,
       place,
       removalRules,
-      [["no-restricted-syntax", "restrictedSyntax"]],
+      [restricted(restrictedSyntax.scriptFolders.renamedImport)],
       place
     );
-    assert.match(messages[0].message, /이름 그대로 가져오세요/);
-  }
 });
 
 test("a script may remove files and call removeFolderWithin", async () => {
@@ -176,7 +251,12 @@ test("a script may remove files and call removeFolderWithin", async () => {
 
 const sleep = "await new Promise((resolve) => setTimeout(resolve, 50));\n";
 const commentedAreas = [
-  { places: testPlaces, rule: "tests/no-fixed-time-wait", violation: sleep },
+  {
+    places: testPlaces,
+    rule: "tests/no-fixed-time-wait",
+    messageId: "fixed",
+    violation: sleep,
+  },
   {
     places: [
       "scripts/lint-sample.mjs",
@@ -184,6 +264,7 @@ const commentedAreas = [
       "apps/web/src/lint-sample.tsx",
     ],
     rule: "no-empty-pattern",
+    messageId: "unexpected",
     violation: "const {} = {};\n",
   },
 ];
@@ -209,18 +290,24 @@ const liftingComments = {
 
 for (const [shape, comment] of Object.entries(liftingComments))
   test(`a comment that ${shape} does not lift the rule`, async () => {
-    for (const { places, rule, violation } of commentedAreas)
+    for (const { places, rule, messageId, violation } of commentedAreas)
       for (const place of places) {
         const code = comment(rule, violation);
         const messages = await lint(code, place, [rule, directive]);
+        const expected = [
+          diagnostic(directive, "disallowEslint"),
+          diagnostic(rule, messageId),
+          ...(shape === "disables a rule over a range"
+            ? [diagnostic(directive, "disallowEslint")]
+            : []),
+        ];
         assert.deepEqual(
-          messages.filter((m) => m.ruleId === rule).map((m) => m.severity),
-          [2],
+          messages.map((message) => ({
+            ruleId: message.ruleId,
+            messageId: message.messageId,
+          })),
+          expected,
           `${place}: ${code}`
-        );
-        assert.ok(
-          messages.some((m) => m.ruleId === directive && m.severity === 2),
-          `${place}: the comment is not reported`
         );
       }
   });
@@ -268,14 +355,24 @@ test("every directive comment ESLint reads is reported in every code area, and o
           { filePath: place }
         );
         assert.ok(result, `${place}: no lint result`);
-        const reported = result.messages.some((m) => m.ruleId === directive);
-        const eslintReads = result.messages.some(
-          (m) => m.ruleId === null && /has no effect/.test(m.message)
-        );
-        if (eslintReads) read += 1;
-        if (reported !== eslintReads)
+        const fatal = result.messages.filter((m) => m.fatal);
+        if (fatal.length)
+          throw new Error(`${place}: parsing failed: ${fatal[0]?.message}`);
+        const messages = result.messages.map(({ ruleId, messageId }) => ({
+          ruleId,
+          messageId,
+        }));
+        const eslintReads = comment.startsWith("/*") || kind.endsWith("-line");
+        const expected = eslintReads
+          ? [
+              { ruleId: directive, messageId: "disallowEslint" },
+              { ruleId: null, messageId: undefined },
+            ]
+          : [];
+        if (messages.length > 0) read += 1;
+        if (!isDeepStrictEqual(messages, expected))
           wrong.push(
-            `${place} ${kind} ${comment}: no-use ${reported}, ESLint reads ${eslintReads}`
+            `${place} ${kind} ${comment}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(messages)}`
           );
       }
   assert.deepEqual(wrong, []);
@@ -285,14 +382,13 @@ test("every directive comment ESLint reads is reported in every code area, and o
 
 test("a comment does not declare a global", async () => {
   const code = "/* global answer -- 이유 */\nexport const a = answer;\n";
-  const messages = await lint(code, "scripts/lint-sample.mjs", [
-    "no-undef",
-    directive,
-  ]);
-  assert.deepEqual(messages.map((m) => m.ruleId).sort(), [
-    directive,
-    "no-undef",
-  ]);
+  await reportedAs(
+    code,
+    "scripts/lint-sample.mjs",
+    ["no-undef", directive],
+    [diagnostic(directive, "disallowEslint"), diagnostic("no-undef", "undef")],
+    code
+  );
 });
 
 const commentRules = [
@@ -359,16 +455,14 @@ const historyLikeComments = {
 
 for (const [shape, code] of Object.entries(historyComments))
   test(`a comment may not carry ${shape}`, async () => {
-    for (const place of commentPlaces) {
-      const [message] = await reportedAs(
+    for (const place of commentPlaces)
+      await reportedAs(
         `${code}export const a = 1;\n`,
         place,
         commentRules,
-        [["product/no-history-comment", "history"]],
+        [diagnostic("product/no-history-comment", "history")],
         place
       );
-      assert.match(message.message, /CODING_STANDARDS\.md#comments/);
-    }
   });
 
 test("a comment may name a color, another repository's issue, a URL fragment or a word starting with PR", async () => {
@@ -408,16 +502,14 @@ const separatorTradeoffComments = Object.entries(separatorTradeoffs).filter(
 
 for (const [shape, code] of Object.entries(separatorComments))
   test(`a comment may not be ${shape} of symbols`, async () => {
-    for (const place of commentPlaces) {
-      const [message] = await reportedAs(
+    for (const place of commentPlaces)
+      await reportedAs(
         `${code}export const a = 1;\n`,
         place,
         commentRules,
-        [["product/no-separator-comment", "separator"]],
+        [diagnostic("product/no-separator-comment", "separator")],
         place
       );
-      assert.match(message.message, /CODING_STANDARDS\.md#comments/);
-    }
   });
 
 test("a comment may hold an arrow, a negative value or a doc comment", async () => {
@@ -435,7 +527,7 @@ test("the shapes the separator share cannot tell apart are caught or passed as t
     for (const [shape, { comment, caught }] of separatorTradeoffComments)
       assert.deepEqual(
         await idsOf(`${comment}\nexport const a = 1;\n`, place, commentRules),
-        caught ? [["product/no-separator-comment", "separator"]] : [],
+        caught ? [diagnostic("product/no-separator-comment", "separator")] : [],
         `${place}: ${shape}`
       );
 });
@@ -459,19 +551,28 @@ const shortComments = {
   "a doc comment of three lines and a blank one": `/**\n * 줄 1\n *\n * 줄 2\n * 줄 3\n */\n`,
 };
 
+const fromPosition = (text, line, column) => {
+  const rows = text.split("\n");
+  return [rows[line - 1].slice(column - 1), ...rows.slice(line)].join("\n");
+};
+
 for (const [shape, code] of Object.entries(longComments))
   test(`a comment may not run longer than three lines: ${shape}`, async () => {
     for (const place of commentPlaces) {
+      const sample = `${code}export const a = 1;\n`;
       const [message] = await reportedAs(
-        `${code}export const a = 1;\n`,
+        sample,
         place,
         commentRules,
-        [["product/max-comment-lines", "tooLong"]],
+        [diagnostic("product/max-comment-lines", "tooLong")],
         place
       );
-      assert.match(message.message, /[4-9]줄/);
-      assert.match(message.message, /120자/);
-      assert.match(message.message, /CODING_STANDARDS\.md#comments/);
+      const start = code.search(/\/\/|\/\*/);
+      assert.deepEqual(
+        fromPosition(sample, message.line, message.column),
+        sample.slice(start),
+        `${place}: ${shape}`
+      );
     }
   });
 
@@ -498,7 +599,7 @@ test("a Playwright fixture may take its dependencies as an empty pattern in test
       "const {} = {};\n",
       place,
       ["no-empty-pattern"],
-      times(1, ["no-empty-pattern", "unexpected"]),
+      times(1, diagnostic("no-empty-pattern", "unexpected")),
       place
     );
 });
@@ -524,7 +625,7 @@ test("a regex may hold a control character only as the NUL-free pattern itself",
       nulFreeDeclaration,
       place,
       controlRegexRules,
-      times(1, ["no-control-regex", "unexpected"]),
+      times(1, diagnostic("no-control-regex", "unexpected")),
       place
     );
 });
@@ -537,15 +638,11 @@ test("the file of the NUL-free pattern reports anything beside the pattern, any 
     'export const fromText = new RegExp("\\\\x00");\n',
     "export const flagged = /^[^\\x00]*$/u;\n",
   ])
-    assert.equal(
-      (
-        await lint(
-          nulFreeDeclaration + extra,
-          "packages/contracts/src/nul-free.ts",
-          controlRegexRules
-        )
-      ).length,
-      1,
+    await reportedAs(
+      nulFreeDeclaration + extra,
+      "packages/contracts/src/nul-free.ts",
+      controlRegexRules,
+      [diagnostic("product/nul-free-file-shape", "other")],
       extra
     );
 });
@@ -568,17 +665,14 @@ test("test code may not assert real elapsed time", async () => {
     "performance from perf_hooks under another name": `import { performance as perf } from "node:perf_hooks";\nconst started = perf.now();\nexpect(perf.now() - started).toBeLessThan(500);\n`,
   };
   for (const [shape, code] of Object.entries(asserted))
-    for (const place of testPlaces) {
-      const [message] = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         code,
         place,
         elapsedRules,
-        [["tests/no-elapsed-time-assertion", "elapsed"]],
+        [diagnostic("tests/no-elapsed-time-assertion", "elapsed")],
         `${place}: ${shape}`
       );
-      assert.match(message.message, /manualClock/);
-      assert.match(message.message, /순서·상태/);
-    }
 });
 
 test("test code may make past times, log or record durations, wait to a deadline and assert a fake clock", async () => {
@@ -761,16 +855,14 @@ test("a module double may not look up state the tests swap after an await or in 
     ],
   };
   for (const [shape, [double, count]] of Object.entries(late))
-    for (const place of testPlaces) {
-      const messages = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         mocked(double),
         place,
         hoistedRules,
-        times(count, ["tests/hoisted-state-at-call", "late"]),
+        times(count, diagnostic("tests/hoisted-state-at-call", "late")),
         `${place}: ${shape}`
       );
-      assert.match(messages[0].message, /첫 await 전에 칸을 지역 값으로 잡고/);
-    }
   const fs = `vi.mock("node:fs/promises", async (importOriginal) => {\n  const real = await importOriginal();\n`;
   const otherState = {
     "a destructured hoisted declaration": [
@@ -852,7 +944,7 @@ test("a module double may not look up state the tests swap after an await or in 
         code,
         place,
         hoistedRules,
-        times(count, ["tests/hoisted-state-at-call", kind]),
+        times(count, diagnostic("tests/hoisted-state-at-call", kind)),
         `${place}: ${shape}`
       );
   const supportHead = `export const faults = { fails: undefined };\n`;
@@ -884,7 +976,7 @@ test("a module double may not look up state the tests swap after an await or in 
         code,
         place,
         hoistedRules,
-        times(count, ["tests/hoisted-state-at-call", "late"]),
+        times(count, diagnostic("tests/hoisted-state-at-call", "late")),
         `${place}: ${shape}`
       );
   for (const place of testPlaces) {
@@ -895,7 +987,7 @@ test("a module double may not look up state the tests swap after an await or in 
       kitHere("current: () => faults.fails"),
       place,
       hoistedRules,
-      times(1, ["tests/hoisted-state-at-call", "late"]),
+      times(1, diagnostic("tests/hoisted-state-at-call", "late")),
       `${place}: a kit's function in the same file`
     );
     assert.deepEqual(
@@ -910,7 +1002,7 @@ test("a module double may not look up state the tests swap after an await or in 
       hoistedLocal,
       place,
       hoistedRules,
-      times(3, ["tests/hoisted-state-at-call", "late"]),
+      times(3, diagnostic("tests/hoisted-state-at-call", "late")),
       `${place}: hoisted locals read in its functions`
     );
   const wrapped = {
@@ -923,7 +1015,7 @@ test("a module double may not look up state the tests swap after an await or in 
         code,
         place,
         hoistedRules,
-        times(1, ["tests/hoisted-state-at-call", "late"]),
+        times(1, diagnostic("tests/hoisted-state-at-call", "late")),
         `${place}: ${shape}`
       );
 });
@@ -982,7 +1074,7 @@ test("a module double may take the state the tests swap before its first await a
       aliasedContainer,
       place,
       hoistedRules,
-      times(1, ["tests/hoisted-state-at-call", "late"]),
+      times(1, diagnostic("tests/hoisted-state-at-call", "late")),
       `${place}: a container aliased inside the double`
     );
   }
@@ -1036,17 +1128,14 @@ test("test code may not wait a fixed time", async () => {
     waitForTimeout: `await page.waitForTimeout(300);\n`,
   };
   for (const [shape, code] of Object.entries(waits))
-    for (const place of testPlaces) {
-      const [message] = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         code,
         place,
         waitRules,
-        [["tests/no-fixed-time-wait", "fixed"]],
+        [diagnostic("tests/no-fixed-time-wait", "fixed")],
         `${place}: ${shape}`
       );
-      assert.match(message.message, /vi\.waitFor·expect\.poll/);
-      assert.match(message.message, /manualClock/);
-    }
 });
 
 test("test code may use timers that bound a wait, answer late, check again or come from a clock", async () => {
@@ -1135,18 +1224,14 @@ test("test code may not abort after a fixed time or count event loop turns as th
     ],
   };
   for (const [shape, [code, kind, count = 1]] of Object.entries(ordered))
-    for (const place of testPlaces) {
-      const messages = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         code,
         place,
         waitRules,
-        times(count, ["tests/no-fixed-time-wait", kind]),
+        times(count, diagnostic("tests/no-fixed-time-wait", kind)),
         `${place}: ${shape}`
       );
-      for (const message of messages) {
-        assert.match(message.message, /신호/);
-      }
-    }
   // 한 반복은 한 번만 알린다.
   const microtasks = ordered["counted microtasks"];
   assert.ok(microtasks, "no counted microtasks case");
@@ -1154,7 +1239,7 @@ test("test code may not abort after a fixed time or count event loop turns as th
     microtasks[0],
     testPlaces[0],
     waitRules,
-    times(3, ["tests/no-fixed-time-wait", "turns"]),
+    times(3, diagnostic("tests/no-fixed-time-wait", "turns")),
     "counted microtasks"
   );
 });
@@ -1211,7 +1296,7 @@ test("test code may not reach a fixed wait or counted turns through a computed n
     for (const place of testPlaces)
       assert.deepEqual(
         await idsOf(code, place, waitRules),
-        [["tests/no-fixed-time-wait", kind]],
+        [diagnostic("tests/no-fixed-time-wait", kind)],
         `${place}: ${shape}`
       );
 });
@@ -1271,16 +1356,14 @@ test("an E2E may not search the whole page by text or pick by position among pag
     ],
   };
   for (const [shape, [code, kind]] of Object.entries(found))
-    for (const place of e2ePlaces) {
-      const [message] = await reportedAs(
+    for (const place of e2ePlaces)
+      await reportedAs(
         e2eHead + code,
         place,
         locatorRules,
-        [["tests/no-page-wide-locator", kind]],
+        [diagnostic("tests/no-page-wide-locator", kind)],
         `${place}: ${shape}`
       );
-      assert.match(message.message, /영역|ID/);
-    }
 });
 
 test("an E2E may find areas on the page, search inside them, pick list items by order and wait for either of two", async () => {
@@ -1345,31 +1428,21 @@ test("test code may not wait or call a failing cleanup in finally", async () => 
     "fs.rmSync": `import fs from "node:fs";\ntry {\n  check();\n} finally {\n  fs.rmSync("link", { force: true });\n}\n`,
     chmodSync: `import { chmodSync } from "node:fs";\ntry {\n  check();\n} finally {\n  chmodSync("dir", 0o700);\n}\n`,
   };
-  /** @type {Array<[string, Record<string, string>, RegExp]>} */
+  /** @type {Array<[string, Record<string, string>]>} */
   const kinds = [
-    ["awaited", awaited, /onTestFinished/],
-    ["thrown", thrown, /이미 사라진 대상/],
+    ["awaited", awaited],
+    ["thrown", thrown],
   ];
-  for (const [kind, shapes, pattern] of kinds)
+  for (const [kind, shapes] of kinds)
     for (const [shape, code] of Object.entries(shapes))
-      for (const place of testPlaces) {
-        const [message] = await reportedAs(
+      for (const place of testPlaces)
+        await reportedAs(
           code,
           place,
           finallyRules,
-          [["tests/no-cleanup-in-finally", kind]],
+          [diagnostic("tests/no-cleanup-in-finally", kind)],
           `${place}: ${shape}`
         );
-        assert.match(
-          message.message,
-          /원래 실패를 가리고/,
-          `${kind}: ${shape}`
-        );
-        assert.match(message.message, pattern, `${kind}: ${shape}`);
-        assert.match(message.message, /withOwner/, `${kind}: ${shape}`);
-        // 실패를 삼키라고 안내하지 않는다.
-        assert.doesNotMatch(message.message, /catch/);
-      }
 });
 
 test("test code may release without waiting in finally and register cleanups where it takes a resource", async () => {
@@ -1416,24 +1489,15 @@ test("a shared cleanup hook may not stop at the first failing cleanup", async ()
     "node:test's after": `after(async () => {\n  await environment.removeOrphans();\n  await relays.close();\n});\n`,
   };
   for (const [shape, code] of Object.entries(shapes))
-    for (const place of testPlaces) {
-      const [message] = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         code,
         place,
         skippedCleanupRules,
-        [["tests/no-skipped-cleanup", "skipped"]],
+        [diagnostic("tests/no-skipped-cleanup", "skipped")],
         `${place}: ${shape}`
       );
-      assertCleanupAdvice(message);
-    }
 });
-
-function assertCleanupAdvice(message) {
-  assert.match(message.message, /뒤 자원/);
-  assert.match(message.message, /attemptAll/);
-  assert.match(message.message, /onTestFinished/);
-  assert.match(message.message, /소유자 획득의 차례/);
-}
 
 test("catching every cleanup in one try still skips the later ones", async () => {
   const shapes = {
@@ -1442,17 +1506,14 @@ test("catching every cleanup in one try still skips the later ones", async () =>
     "a later close nested in the same try": `afterEach(async () => {\n  try {\n    await server.close();\n    if (model) {\n      await model.close();\n    }\n  } catch (error) {\n    failures.push(error);\n  }\n});\n`,
   };
   for (const [shape, code] of Object.entries(shapes))
-    for (const place of testPlaces) {
-      const [message] = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         code,
         place,
         skippedCleanupRules,
-        [["tests/no-skipped-cleanup", "caught"]],
+        [diagnostic("tests/no-skipped-cleanup", "caught")],
         `${place}: ${shape}`
       );
-      assert.match(message.message, /한 try…catch/);
-      assertCleanupAdvice(message);
-    }
 });
 
 test("cleanup hooks are told by where they come from, and the same check covers a hook's helper and a fixture", async () => {
@@ -1500,16 +1561,14 @@ test("cleanup hooks are told by where they come from, and the same check covers 
     ],
   };
   for (const [shape, [code, kind]] of Object.entries(shapes))
-    for (const place of testPlaces) {
-      const [message] = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         code,
         place,
         skippedCleanupRules,
-        [["tests/no-skipped-cleanup", kind]],
+        [diagnostic("tests/no-skipped-cleanup", kind)],
         `${place}: ${shape}`
       );
-      assertCleanupAdvice(message);
-    }
 });
 
 test("a shared cleanup hook may try every cleanup, and a resource's own cleanup may chain its steps", async () => {
@@ -1602,21 +1661,14 @@ test("test code may not ignore the error of process.kill", async () => {
     ],
   };
   for (const [shape, [code, kind]] of Object.entries(shapes))
-    for (const place of testPlaces) {
-      const [message] = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         code,
         place,
         killErrorRules,
-        [["tests/no-ignored-kill-error", kind]],
+        [diagnostic("tests/no-ignored-kill-error", kind)],
         `${place}: ${shape}`
       );
-      assert.match(message.message, /EPERM/);
-      assert.match(
-        message.message,
-        kind === "probe" ? /processAlive/ : /killUnlessGone/
-      );
-      assert.match(message.message, /ESRCH/);
-    }
 });
 
 test("test code may pass over a finished process by its error code", async () => {
@@ -1687,27 +1739,21 @@ test("test code may not fulfil a Promise with the error of a Node server's close
     ],
   };
   for (const [shape, [code, places, count = 1]] of Object.entries(shapes))
-    for (const place of places) {
-      const messages = await reportedAs(
+    for (const place of places)
+      await reportedAs(
         code,
         place,
         closeErrorRules,
-        times(count, ["tests/no-ignored-close-error", "dropped"]),
+        times(count, diagnostic("tests/no-ignored-close-error", "dropped")),
         `${place}: ${shape}`
       );
-      for (const message of messages) {
-        assert.match(message.message, /Promise가 이행/);
-        assert.match(message.message, /reject\(error\)/);
-        assert.match(message.message, /attemptAll/);
-      }
-    }
   const typedList = shapes["servers from a typed list"];
   assert.ok(typedList, "no typed list case");
   await reportedAs(
     typedList[0],
     typedPlaces[0],
     closeErrorRules,
-    times(2, ["tests/no-ignored-close-error", "dropped"]),
+    times(2, diagnostic("tests/no-ignored-close-error", "dropped")),
     "the typed list"
   );
 });
@@ -1758,18 +1804,14 @@ test("test code may not mark a test as expected to fail", async () => {
     "Vitest it imported under another name": `import { it as check } from "vitest";\ncheck.fails("saves", async () => {\n  await save();\n});\n`,
   };
   for (const [shape, code] of Object.entries(shapes))
-    for (const place of testPlaces) {
-      const [message] = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         code,
         place,
         expectedFailureRules,
-        [["tests/no-expected-failure", "expected"]],
+        [diagnostic("tests/no-expected-failure", "expected")],
         `${place}: ${shape}`
       );
-      assert.match(message.message, /어떤 이유로 실패해도/);
-      assert.match(message.message, /runPlaywright/);
-      assert.match(message.message, /rejects\.toThrow/);
-    }
 });
 
 test("test code may fail on purpose through other values and check a failure by its message", async () => {
@@ -1806,7 +1848,7 @@ test("test code may not mark a test as unfinished", async () => {
     for (const place of testPlaces)
       assert.deepEqual(
         await idsOf(code, place, expectedFailureRules),
-        [["tests/no-expected-failure", "unfinished"]],
+        [diagnostic("tests/no-expected-failure", "unfinished")],
         `${place}: ${shape}`
       );
   const allowed = [
@@ -1852,7 +1894,7 @@ test("a test, group or step title may not carry work history", async () => {
     for (const place of testPlaces)
       assert.deepEqual(
         await idsOf(code, place, titleRules),
-        [["tests/no-history-title", "history"]],
+        [diagnostic("tests/no-history-title", "history")],
         `${place}: ${shape}`
       );
 });
@@ -1902,16 +1944,14 @@ test("test code may not pass state from one test to another", async () => {
   ];
   for (const [kind, shapes] of kinds)
     for (const [shape, code] of Object.entries(shapes))
-      for (const place of testPlaces) {
-        const [message] = await reportedAs(
+      for (const place of testPlaces)
+        await reportedAs(
           code,
           place,
           stateRules,
-          [["tests/no-state-between-tests", kind]],
+          [diagnostic("tests/no-state-between-tests", kind)],
           `${place}: ${shape}`
         );
-        assert.match(message.message, /beforeEach·fixture/, shape);
-      }
 });
 
 test("test code may not read an outer container whose contents another test changes", async () => {
@@ -1931,16 +1971,14 @@ test("test code may not read an outer container whose contents another test chan
     "a map inside a frozen object": `const seen = Object.freeze({ all: new Map() });\ntest("fills", () => {\n  seen.all.set("a", 1);\n});\ntest("reads", () => {\n  expect(seen.all.size).toBe(1);\n});\n`,
   };
   for (const [shape, code] of Object.entries(changed))
-    for (const place of testPlaces) {
-      const [message] = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         code,
         place,
         stateRules,
-        [["tests/no-state-between-tests", "shared"]],
+        [diagnostic("tests/no-state-between-tests", "shared")],
         `${place}: ${shape}`
       );
-      assert.match(message.message, /바꾼 값/, shape);
-    }
   const allowed = [
     // 그릇을 바꾸고 읽는 시험이 하나뿐이다.
     `const seen = [];\ntest("a", () => {\n  seen.push(1);\n  expect(seen).toEqual([1]);\n});\ntest("b", () => {\n  expect(1).toBe(1);\n});\n`,
@@ -1958,7 +1996,7 @@ test("test code may not read an outer container whose contents another test chan
   for (const place of testPlaces.filter((p) => p.endsWith(".ts")))
     assert.deepEqual(
       await idsOf(typed, place, stateRules),
-      [["tests/no-state-between-tests", "shared"]],
+      [diagnostic("tests/no-state-between-tests", "shared")],
       place
     );
   const constTable = `const places = ["a", "b"] as const;\ntest("a", () => {\n  use(places.filter(Boolean));\n});\ntest("b", () => {\n  use(places.map(String));\n});\n`;
@@ -1979,8 +2017,8 @@ test("test code may not share a value two tests set only when it is missing, or 
       assert.deepEqual(
         await idsOf(code, place, stateRules),
         [
-          ["tests/no-state-between-tests", "shared"],
-          ["tests/no-state-between-tests", "shared"],
+          diagnostic("tests/no-state-between-tests", "shared"),
+          diagnostic("tests/no-state-between-tests", "shared"),
         ],
         `${place}: ${shape}`
       );
@@ -1988,7 +2026,7 @@ test("test code may not share a value two tests set only when it is missing, or 
   for (const place of testPlaces)
     assert.deepEqual(
       await idsOf(readFirst, place, stateRules),
-      [["tests/no-state-between-tests", "shared"]],
+      [diagnostic("tests/no-state-between-tests", "shared")],
       place
     );
 });
@@ -2025,47 +2063,58 @@ test("code outside tests may share state between calls and mark failures", async
 
 /** 시험 데이터 단언은 금지 구문 규칙의 한 갈래다. */
 const fixtureRules = ["no-restricted-syntax"];
-const fixtureMessages = (messages) =>
-  messages.filter(
-    (m) => m.ruleId === "no-restricted-syntax" && /satisfies T/.test(m.message)
-  );
 /** 타입 단언은 .mjs에 쓸 수 없다. */
 const typedTestPlaces = testPlaces.filter((place) => place.endsWith(".ts"));
 
 const fixtureAssertions = {
-  "a partial object through unknown": `type Item = { kind: "a"; id: string; at: string };\nexport const item = { kind: "a" } as unknown as Item;\n`,
-  "a value through any": `declare const value: string;\nexport const n = value as any as number;\n`,
-  "angle-bracket assertions through unknown": `declare const value: string;\nexport const n = <number>(<unknown>value);\n`,
-  "a mixed as and angle-bracket pair": `declare const value: string;\nexport const n = <number>(value as unknown);\n`,
+  "a partial object through unknown": [
+    `type Item = { kind: "a"; id: string; at: string };\nexport const item = { kind: "a" } as unknown as Item;\n`,
+    restrictedSyntax.fixtures.doubleAssertion,
+  ],
+  "a value through any": [
+    `declare const value: string;\nexport const n = value as any as number;\n`,
+    restrictedSyntax.fixtures.doubleAssertion,
+  ],
+  "angle-bracket assertions through unknown": [
+    `declare const value: string;\nexport const n = <number>(<unknown>value);\n`,
+    restrictedSyntax.fixtures.doubleAssertion,
+  ],
+  "a mixed as and angle-bracket pair": [
+    `declare const value: string;\nexport const n = <number>(value as unknown);\n`,
+    restrictedSyntax.fixtures.doubleAssertion,
+  ],
   // 객체 리터럴에 바로 붙인 단언은 필드를 빠뜨려도 통과한다.
-  "an object literal as its type": `type Result = { stopReason: string; error: string | null };\nexport const result = { stopReason: "cancelled" } as Result;\n`,
-  "an object literal argument": `type Options = { a: number };\ndeclare function f(options: Options): void;\nf({} as Options);\n`,
-  "an angle-bracket object literal": `type Options = { a: number };\nexport const options = <Options>{};\n`,
+  "an object literal as its type": [
+    `type Result = { stopReason: string; error: string | null };\nexport const result = { stopReason: "cancelled" } as Result;\n`,
+    restrictedSyntax.fixtures.objectLiteralAssertion,
+  ],
+  "an object literal argument": [
+    `type Options = { a: number };\ndeclare function f(options: Options): void;\nf({} as Options);\n`,
+    restrictedSyntax.fixtures.objectLiteralAssertion,
+  ],
+  "an angle-bracket object literal": [
+    `type Options = { a: number };\nexport const options = <Options>{};\n`,
+    restrictedSyntax.fixtures.objectLiteralAssertion,
+  ],
   // never는 어느 자리에도 들어가 그 자리의 타입 검사를 끈다.
-  "a placeholder as never": `declare class Workspaces {\n  constructor(root: string, db: { query(): void });\n}\nexport const w = new Workspaces("root", null as never);\n`,
-  "an object literal as never": `declare function set(value: { color: "sky" }): void;\nset({ color: "neon" } as never);\n`,
-  "an angle-bracket never": `declare const value: string;\nexport const n: number = <never>value;\n`,
+  "a placeholder as never": [
+    `declare class Workspaces {\n  constructor(root: string, db: { query(): void });\n}\nexport const w = new Workspaces("root", null as never);\n`,
+    restrictedSyntax.fixtures.asNever,
+  ],
+  "an object literal as never": [
+    `declare function set(value: { color: "sky" }): void;\nset({ color: "neon" } as never);\n`,
+    restrictedSyntax.fixtures.asNever,
+  ],
+  "an angle-bracket never": [
+    `declare const value: string;\nexport const n: number = <never>value;\n`,
+    restrictedSyntax.fixtures.asNever,
+  ],
 };
 
-for (const [shape, code] of Object.entries(fixtureAssertions))
+for (const [shape, [code, bundle]] of Object.entries(fixtureAssertions))
   test(`test code may not build data with ${shape}`, async () => {
-    for (const place of typedTestPlaces) {
-      const messages = fixtureMessages(await lint(code, place, fixtureRules));
-      assert.deepEqual(
-        messages.map((message) => [message.ruleId, message.messageId]),
-        [["no-restricted-syntax", "restrictedSyntax"]],
-        place
-      );
-      const [message] = messages;
-      assert.match(message.message, /필드/);
-      assert.match(message.message, /satisfies T/);
-      assert.match(message.message, /fakeDeclarations/);
-      assert.match(message.message, /Pick<T, …>/);
-      if (shape.includes("never")) {
-        assert.match(message.message, /unused/);
-        assert.match(message.message, /outsideContract/);
-      }
-    }
+    for (const place of typedTestPlaces)
+      await reportedAs(code, place, fixtureRules, [restricted(bundle)], place);
   });
 
 test("test code may check data against its type, add properties with one assertion and narrow known values", async () => {
@@ -2082,22 +2131,16 @@ test("test code may check data against its type, add properties with one asserti
   ];
   for (const code of allowed)
     for (const place of typedTestPlaces)
-      assert.deepEqual(
-        fixtureMessages(await lint(code, place, fixtureRules)),
-        [],
-        code
-      );
+      assert.deepEqual(await lint(code, place, fixtureRules), [], code);
 });
 
 test("product code may assert types", async () => {
   // 타입 정보로 검사하므로 있는 파일 자리를 빌린다.
   assert.deepEqual(
-    fixtureMessages(
-      await lint(
-        fixtureAssertions["a partial object through unknown"],
-        "packages/runtime/src/providers/login.ts",
-        fixtureRules
-      )
+    await lint(
+      fixtureAssertions["a partial object through unknown"][0],
+      "packages/runtime/src/providers/login.ts",
+      fixtureRules
     ),
     []
   );
@@ -2144,20 +2187,14 @@ const envChanges = {
 
 for (const [shape, code] of Object.entries(envChanges))
   test(`test code may not change process.env with ${shape}`, async () => {
-    for (const place of testPlaces) {
-      const [message] = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         code,
         place,
         envRules,
-        [["tests/no-process-env-change", "change"]],
+        [diagnostic("tests/no-process-env-change", "change")],
         place
       );
-      assert.match(message.message, /원래 값을 잃고/);
-      assert.match(message.message, /vi\.stubEnv/);
-      assert.match(message.message, /vi\.unstubAllEnvs/);
-      assert.match(message.message, /새 객체/);
-      assert.match(message.message, /provide/);
-    }
   });
 
 test("test code may read process.env, stub it, build a child's environment from it and change values of the same names that are not it", async () => {
@@ -2219,39 +2256,45 @@ test("tests may not leave a promise unawaited, drop it with void, or hand an asy
   const found = {
     "an unawaited resolves assertion": [
       `expect(reply).resolves.toBe(1);\n`,
-      ["@typescript-eslint/no-floating-promises", "floating"],
+      diagnostic("@typescript-eslint/no-floating-promises", "floating"),
     ],
     "an unawaited rejects assertion": [
       `expect(reply).rejects.toThrow("x");\n`,
-      ["@typescript-eslint/no-floating-promises", "floating"],
+      diagnostic("@typescript-eslint/no-floating-promises", "floating"),
     ],
     "an unawaited poll": [
       `expect.poll(() => 1).toBe(1);\n`,
-      ["@typescript-eslint/no-floating-promises", "floating"],
+      diagnostic("@typescript-eslint/no-floating-promises", "floating"),
     ],
     "background work left running": [
       `work();\n`,
-      ["@typescript-eslint/no-floating-promises", "floating"],
+      diagnostic("@typescript-eslint/no-floating-promises", "floating"),
     ],
     "a then without a failure handler": [
       `reply.then((value) => value + 1);\n`,
-      ["@typescript-eslint/no-floating-promises", "floating"],
+      diagnostic("@typescript-eslint/no-floating-promises", "floating"),
     ],
     "work dropped with void": [
       `void work();\n`,
-      ["@typescript-eslint/no-floating-promises", "floating"],
+      diagnostic("@typescript-eslint/no-floating-promises", "floating"),
     ],
     "an assertion dropped with void": [
       `void expect(reply).resolves.toBe(1);\n`,
-      ["@typescript-eslint/no-floating-promises", "floating"],
+      diagnostic("@typescript-eslint/no-floating-promises", "floating"),
     ],
     "an async request handler": [
       `http.createServer(async (_req, res) => {\n  await work();\n  res.end();\n});\n`,
-      ["@typescript-eslint/no-misused-promises", "voidReturnArgument"],
+      diagnostic(
+        "@typescript-eslint/no-misused-promises",
+        "voidReturnArgument"
+      ),
     ],
     "an async listener": [
       `process.once("beforeExit", async () => {\n  await work();\n});\n`,
-      ["@typescript-eslint/no-misused-promises", "voidReturnArgument"],
+      diagnostic(
+        "@typescript-eslint/no-misused-promises",
+        "voidReturnArgument"
+      ),
     ],
   };
   for (const [shape, [code, id]] of Object.entries(found))
@@ -2274,7 +2317,7 @@ test("tests may not leave a promise unawaited, drop it with void, or hand an asy
         promiseHead(place) + e2eOnly + code,
         place,
         promiseRules,
-        [["@typescript-eslint/no-floating-promises", "floating"]],
+        [diagnostic("@typescript-eslint/no-floating-promises", "floating")],
         `${place}: ${code}`
       );
     }
@@ -2351,16 +2394,14 @@ test("tests may not end a rejection handler normally without looking at the erro
     "a catch clause taking the error apart and throwing anew": `export async function read() {\n  try {\n    await p;\n  } catch ({ code }) {\n    if (code === "ENOENT") return;\n    throw new Error(String(code));\n  }\n}\n`,
   };
   for (const [shape, code] of Object.entries(found))
-    for (const place of testPlaces) {
-      const [message] = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         droppedHead + code,
         place,
         droppedRules,
-        [["tests/no-dropped-rejection", "dropped"]],
+        [diagnostic("tests/no-dropped-rejection", "dropped")],
         `${place}: ${shape}`
       );
-      assert.match(message.message, /awaitedLater/);
-    }
 });
 
 // Playwright의 `behavior: "ignoreErrors"`는 떼어 낸 route 처리기가 그 뒤 낸 오류를 Playwright가 버리게 한다.
@@ -2378,16 +2419,14 @@ test("an E2E may not have Playwright drop the errors of the handlers it takes of
     "a computed option name": `declare const key: "behavior";\nawait page.unrouteAll({ [key]: "wait" });\n`,
   };
   for (const [shape, code] of Object.entries(found))
-    for (const place of e2ePlaces) {
-      const [message] = await reportedAs(
+    for (const place of e2ePlaces)
+      await reportedAs(
         e2eHead + code,
         place,
         handlerRules,
-        [["tests/no-dropped-handler-errors", "handlerErrorsDropped"]],
+        [diagnostic("tests/no-dropped-handler-errors", "handlerErrorsDropped")],
         `${place}: ${shape}`
       );
-      assert.match(message.message, /wait/);
-    }
   const allowed = [
     `await page.unrouteAll();\n`,
     `await page.unrouteAll({ behavior: "wait" });\n`,
@@ -2418,7 +2457,7 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     for (const place of testPlaces)
       assert.deepEqual(
         await idsOf(droppedHead + code, place, droppedRules),
-        [["tests/no-dropped-rejection", "dropped"]],
+        [diagnostic("tests/no-dropped-rejection", "dropped")],
         `${place}: ${shape}`
       );
   // 던지지 않는 길이 그 밖의 거절을 이행으로 바꾼다. 값으로 써도 같다. 넘길 것을 확인해 return하고 마지막 문에서 다시 던지는 모양만 받는다.
@@ -2453,7 +2492,7 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     for (const place of testPlaces)
       assert.deepEqual(
         await idsOf(droppedHead + code, place, droppedRules),
-        [["tests/no-dropped-rejection", "oneBranch"]],
+        [diagnostic("tests/no-dropped-rejection", "oneBranch")],
         `${place}: ${shape}`
       );
   const allowed = [
@@ -2526,148 +2565,133 @@ test("code outside tests may drop a rejection", async () => {
 const oneShotRules = ["tests/no-one-shot-ui-read"];
 const oneShotHead = `import { expect, type Locator, type Page } from "@playwright/test";\ndeclare const page: Page;\ndeclare const box: Locator;\nexport {};\n`;
 
+const sliceAt = (text, message) => {
+  const rows = text.split("\n");
+  if (message.line === message.endLine)
+    return rows[message.line - 1].slice(
+      message.column - 1,
+      message.endColumn - 1
+    );
+  return [
+    rows[message.line - 1].slice(message.column - 1),
+    ...rows.slice(message.line, message.endLine - 1),
+    rows[message.endLine - 1].slice(0, message.endColumn - 1),
+  ].join("\n");
+};
+
 test("an E2E may not assert a UI state it read once from a locator", async () => {
-  /** @type {Record<string, [string, string, string]>} */
+  /** @type {Record<string, [string, string]>} */
   const found = {
     "isChecked into toBe": [
       `expect(await box.isChecked()).toBe(true);\n`,
-      "isChecked",
-      "toBeChecked",
+      "box.isChecked()",
     ],
     "isVisible negated": [
       `expect(!(await box.isVisible())).toBe(false);\n`,
-      "isVisible",
-      "toBeVisible",
+      "box.isVisible()",
     ],
     "isHidden truthy": [
       `expect(await box.isHidden()).toBeTruthy();\n`,
-      "isHidden",
-      "toBeHidden",
+      "box.isHidden()",
     ],
     "isEnabled with not": [
       `expect(await box.isEnabled()).not.toBe(false);\n`,
-      "isEnabled",
-      "toBeEnabled",
+      "box.isEnabled()",
     ],
     isDisabled: [
       `expect(await box.isDisabled()).toBe(false);\n`,
-      "isDisabled",
-      "toBeDisabled",
+      "box.isDisabled()",
     ],
     isEditable: [
       `expect(await box.isEditable()).toBe(true);\n`,
-      "isEditable",
-      "toBeEditable",
+      "box.isEditable()",
     ],
     "getAttribute compared to another read": [
       `expect(await box.getAttribute("aria-controls")).toBe("panel");\n`,
-      "getAttribute",
-      "toHaveAttribute",
+      'box.getAttribute("aria-controls")',
     ],
     "textContent trimmed": [
       `expect((await box.textContent())!.trim()).toBe("저장됨");\n`,
-      "textContent",
-      "toHaveText",
+      "box.textContent()",
     ],
     "innerText with a fallback": [
       `expect((await box.innerText()) ?? "").toContain("저장");\n`,
-      "innerText",
-      "toHaveText",
+      "box.innerText()",
     ],
     innerHTML: [
       `expect(await box.innerHTML()).toContain("<b>");\n`,
-      "innerHTML",
-      "toHaveText",
+      "box.innerHTML()",
     ],
     "allTextContents length": [
       `expect((await box.allTextContents()).length).toBe(2);\n`,
-      "allTextContents",
-      "toHaveText",
+      "box.allTextContents()",
     ],
     allInnerTexts: [
       `expect(await box.allInnerTexts()).toEqual(["a"]);\n`,
-      "allInnerTexts",
-      "toHaveText",
+      "box.allInnerTexts()",
     ],
     "inputValue converted": [
       `expect(Number(await box.inputValue())).toBeGreaterThan(1);\n`,
-      "inputValue",
-      "toHaveValue",
+      "box.inputValue()",
     ],
     "count with any matcher": [
       `expect(await box.count()).toBeGreaterThan(3);\n`,
-      "count",
-      "toHaveCount",
+      "box.count()",
     ],
     "a soft assertion": [
       `expect.soft(await box.count()).toBe(1);\n`,
-      "count",
-      "toHaveCount",
+      "box.count()",
     ],
-    "page title": [
-      `expect(await page.title()).toBe("홈");\n`,
-      "title",
-      "toHaveTitle",
-    ],
+    "page title": [`expect(await page.title()).toBe("홈");\n`, "page.title()"],
     "an asserted type": [
       `expect((await box.getAttribute("id")) as string).toBe("x");\n`,
-      "getAttribute",
-      "toHaveAttribute",
+      'box.getAttribute("id")',
     ],
     "an optional chain": [
       `expect((await box.textContent())?.trim()).toBe("x");\n`,
-      "textContent",
-      "toHaveText",
+      "box.textContent()",
     ],
     "a computed method name": [
       `expect(await box["isChecked"]()).toBe(true);\n`,
-      "isChecked",
-      "toBeChecked",
+      'box["isChecked"]()',
     ],
     "a read kept in a variable": [
       `const checked = await box.isChecked();\nexpect(checked).toBe(true);\n`,
-      "isChecked",
-      "toBeChecked",
+      "box.isChecked()",
     ],
     "a read assigned later": [
       `let id: string | null = null;\nid = await box.getAttribute("id");\nexpect(id).toBeTruthy();\n`,
-      "getAttribute",
-      "toHaveAttribute",
+      'box.getAttribute("id")',
     ],
     "a read through two variables": [
       `const n = await box.count();\nconst total = n + 1;\nexpect(total).toBe(3);\n`,
-      "count",
-      "toHaveCount",
+      "box.count()",
     ],
     "a helper returning a read": [
       `const idOf = (l: Locator) => l.getAttribute("id");\nexpect(await idOf(box)).toBe("x");\n`,
-      "getAttribute",
-      "toHaveAttribute",
+      'l.getAttribute("id")',
     ],
     "an async helper returning a read": [
       `async function countOf(l: Locator) {\n  return l.count();\n}\nconst n = await countOf(box);\nexpect(n).toBe(1);\n`,
-      "count",
-      "toHaveCount",
+      "l.count()",
     ],
     // 다시 시도하는 자리 밖에서 읽고 그 안에서 단언하면 다시 읽지 않는다.
     "a read outside the retried block": [
       `const n = await box.count();\nawait expect(async () => {\n  expect(n).toBe(1);\n}).toPass();\n`,
-      "count",
-      "toHaveCount",
+      "box.count()",
     ],
   };
-  for (const [shape, [code, method, matcher]] of Object.entries(found))
+  for (const [shape, [code, call]] of Object.entries(found))
     for (const place of e2ePlaces) {
+      const sample = oneShotHead + code;
       const [message] = await reportedAs(
-        oneShotHead + code,
+        sample,
         place,
         oneShotRules,
-        [["tests/no-one-shot-ui-read", "once"]],
+        [diagnostic("tests/no-one-shot-ui-read", "once")],
         `${place}: ${shape}`
       );
-      assert.match(message.message, new RegExp(`${method}\\(\\)`), shape);
-      assert.match(message.message, new RegExp(matcher), shape);
-      assert.match(message.message, /expect\.poll/);
+      assert.deepEqual(sliceAt(sample, message), call, `${place}: ${shape}`);
     }
 });
 
@@ -2681,7 +2705,7 @@ test("an E2E may not assert a UI state it read once and handed to a then callbac
     for (const place of e2ePlaces)
       assert.deepEqual(
         await idsOf(oneShotHead + code, place, oneShotRules),
-        [["tests/no-one-shot-ui-read", "once"]],
+        [diagnostic("tests/no-one-shot-ui-read", "once")],
         `${place}: ${shape}`
       );
 });
@@ -2740,16 +2764,14 @@ test("test code may not end a start on a fixed time or count event loop turns in
     ],
   };
   for (const [shape, [code, kind]] of Object.entries(found))
-    for (const place of testPlaces) {
-      const [message] = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         code,
         place,
         waitRules,
-        [["tests/no-fixed-time-wait", kind]],
+        [diagnostic("tests/no-fixed-time-wait", kind)],
         `${place}: ${shape}`
       );
-      assert.match(message.message, /신호/);
-    }
 });
 
 test("test code may bound a wait with a timed signal, expect another failure under it, and take a single turn", async () => {
@@ -2834,7 +2856,7 @@ test("tests may not make a promise, wait for something else and only then wait f
     for (const place of promisePlaces)
       assert.deepEqual(
         await idsOf(promiseHead(place) + code, place, markRules),
-        [["tests/no-unmarked-later-await", "unmarked"]],
+        [diagnostic("tests/no-unmarked-later-await", "unmarked")],
         `${place}: ${shape}`
       );
   assert.deepEqual(
@@ -2843,7 +2865,7 @@ test("tests may not make a promise, wait for something else and only then wait f
       "scripts/live/processes.test.mjs",
       markRules
     ),
-    [["tests/no-unmarked-later-await", "unmarked"]]
+    [diagnostic("tests/no-unmarked-later-await", "unmarked")]
   );
   const allowed = [
     `const a = work();\nconst b = work();\nawait Promise.all([a, b]);\nawait work();\n`,
@@ -2924,17 +2946,25 @@ test("tests may not make a promise, wait for something else and only then wait f
 });
 
 test("JS tests may not leave a promise unawaited either, while node:test's own test calls stay as they are", async () => {
-  /** @type {Array<[string, [string, string]]>} */
   const found = [
-    [`work();\n`, ["@typescript-eslint/no-floating-promises", "floating"]],
-    [`void work();\n`, ["@typescript-eslint/no-floating-promises", "floating"]],
+    [
+      `work();\n`,
+      diagnostic("@typescript-eslint/no-floating-promises", "floating"),
+    ],
+    [
+      `void work();\n`,
+      diagnostic("@typescript-eslint/no-floating-promises", "floating"),
+    ],
     [
       `assert.rejects(work());\n`,
-      ["@typescript-eslint/no-floating-promises", "floating"],
+      diagnostic("@typescript-eslint/no-floating-promises", "floating"),
     ],
     [
       `process.once("beforeExit", async () => {\n  await work();\n});\n`,
-      ["@typescript-eslint/no-misused-promises", "voidReturnArgument"],
+      diagnostic(
+        "@typescript-eslint/no-misused-promises",
+        "voidReturnArgument"
+      ),
     ],
   ];
   for (const [code, id] of found)
@@ -3251,14 +3281,14 @@ test("a promise marked with awaitedLater must be stored and awaited later in the
     ],
   };
   for (const [shape, [code, kind]] of Object.entries(found))
-    for (const place of testPlaces) {
-      const messages = await lint(code, place, laterRules);
-      assert.deepEqual(
-        messages.map((message) => [message.ruleId, message.messageId]),
-        [["tests/no-unawaited-later", kind]],
+    for (const place of testPlaces)
+      await reportedAs(
+        code,
+        place,
+        laterRules,
+        [diagnostic("tests/no-unawaited-later", kind)],
         `${place}: ${shape}`
       );
-    }
 });
 
 test("a deadline wait whose rejection is wrapped with its cause and thrown again on every path still waits", async () => {
@@ -3278,7 +3308,7 @@ test("a deadline wait whose rejection is wrapped with its cause and thrown again
   for (const place of testPlaces)
     assert.deepEqual(
       await idsOf(laterImport + laterHead + oneBranch, place, laterRules),
-      [["tests/no-unawaited-later", "notAwaited"]],
+      [diagnostic("tests/no-unawaited-later", "notAwaited")],
       place
     );
 });
@@ -3373,7 +3403,7 @@ test("a marked promise counts as awaited by the first argument of a repository h
       place,
       rules
     ),
-    [["tests/no-unawaited-later", "notAwaited"]]
+    [diagnostic("tests/no-unawaited-later", "notAwaited")]
   );
 });
 
@@ -3439,25 +3469,21 @@ test("a deadline wait gets the same verdict written directly or moved into a loc
   for (const pair of pairs) {
     const kind = /** @type {string | null} */ (pair.at(-1));
     for (const code of /** @type {string[]} */ (pair.slice(0, -1)))
-      for (const place of testPlaces) {
-        const messages = await lint(
-          laterImport + laterHead + code,
-          place,
-          laterRules
-        );
-        if (kind === null) {
-          assert.deepEqual(messages, [], `${place}: ${code}`);
-          continue;
-        }
-        const [message, ...rest] = messages;
-        assert.ok(message, `${place}: not reported: ${code}`);
-        assert.deepEqual(rest, [], `${place}: ${code}`);
-        assert.deepEqual(
-          [message.ruleId, message.messageId],
-          ["tests/no-unawaited-later", kind],
-          code
-        );
-      }
+      for (const place of testPlaces)
+        if (kind === null)
+          assert.deepEqual(
+            await idsOf(laterImport + laterHead + code, place, laterRules),
+            [],
+            `${place}: ${code}`
+          );
+        else
+          await reportedAs(
+            laterImport + laterHead + code,
+            place,
+            laterRules,
+            [diagnostic("tests/no-unawaited-later", kind)],
+            `${place}: ${code}`
+          );
   }
 });
 
@@ -3465,22 +3491,29 @@ test("test rules tell globals and test tools by origin, not by name", async () =
   const reported = [
     [
       "tests/no-elapsed-time-assertion",
+      "elapsed",
       `import { expect as check } from "vitest";\ncheck(Date.now() - started).toBeLessThan(5000);\n`,
     ],
     [
       "tests/no-fixed-time-wait",
+      "fixed",
       `const P = Promise;\nawait new P((resolve) => setTimeout(resolve, 50));\n`,
     ],
     [
       "tests/no-ignored-kill-error",
+      "signal",
       `const proc = process;\ntry {\n  proc.kill(pid, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
     ],
   ];
-  for (const [rule, code] of reported)
-    for (const place of testPlaces) {
-      const messages = await lint(code, place, [rule]);
-      assert.ok(messages.length > 0, `${place}: ${rule} not reported: ${code}`);
-    }
+  for (const [rule, messageId, code] of reported)
+    for (const place of testPlaces)
+      await reportedAs(
+        code,
+        place,
+        [rule],
+        [diagnostic(rule, messageId)],
+        `${place}: ${code}`
+      );
   const kept = [
     [
       "tests/no-elapsed-time-assertion",
@@ -3514,71 +3547,90 @@ test("test rules see a tool under every name its module exports it", async () =>
   const reported = [
     [
       "tests/no-elapsed-time-assertion",
+      "elapsed",
       `import { assert } from "vitest";\nconst started = Date.now();\nassert(Date.now() - started < 500);\n`,
     ],
     [
       "tests/no-elapsed-time-assertion",
+      "elapsed",
       `import { assert } from "vitest";\nconst check = assert;\ncheck.isBelow(Date.now() - started, 500);\n`,
     ],
     [
       "tests/no-elapsed-time-assertion",
+      "elapsed",
       `import { chai } from "vitest";\nchai.assert.isBelow(Date.now() - started, 500);\n`,
     ],
     [
       "tests/no-elapsed-time-assertion",
+      "elapsed",
       `import { chai } from "vitest";\nchai.expect(Date.now() - started).to.be.below(500);\n`,
     ],
     [
       "tests/no-elapsed-time-assertion",
+      "elapsed",
       `import { expect } from "vitest";\nexpect.assert(Date.now() - started < 500);\n`,
     ],
     [
       "tests/no-elapsed-time-assertion",
+      "elapsed",
       `import { ok as check } from "node:assert/strict";\ncheck(Date.now() - started < 500);\n`,
     ],
     [
       "tests/no-elapsed-time-assertion",
+      "elapsed",
       `import { test } from "@playwright/test";\nconst { expect: check } = test;\ncheck(Date.now() - started).toBeLessThan(500);\n`,
     ],
     // Playwright의 expect.extend·expect.configure는 새 expect를 돌려준다(test.extend처럼 따라간다).
     [
       "tests/no-elapsed-time-assertion",
+      "elapsed",
       `import { expect as base } from "@playwright/test";\nconst expect = base.configure({ timeout: 1000 });\nexpect(Date.now() - started).toBeLessThan(500);\n`,
     ],
     [
       "tests/no-elapsed-time-assertion",
+      "elapsed",
       `import { expect as base } from "@playwright/test";\nconst check = base.extend({});\ncheck(Date.now() - started).toBeLessThan(500);\n`,
     ],
     [
       "tests/no-fixed-time-wait",
+      "fixed",
       `import { promises } from "node:timers";\nawait promises.setTimeout(100);\n`,
     ],
     [
       "tests/no-fixed-time-wait",
+      "fixed",
       `import timers from "node:timers";\nconst { setTimeout: sleep } = timers.promises;\nawait sleep(100);\n`,
     ],
     [
       "tests/no-state-between-tests",
+      "shared",
       `import check from "node:test";\n${shared("check")}`,
     ],
     [
       "tests/no-state-between-tests",
+      "shared",
       `import nodeTest from "node:test";\nconst { it: check } = nodeTest;\n${shared("check")}`,
     ],
     [
       "tests/no-ignored-kill-error",
+      "signal",
       `import { warn } from "node:console";\n${kill("warn")}`,
     ],
     [
       "tests/no-ignored-kill-error",
+      "signal",
       `import logger from "node:console";\n${kill("logger.warn")}`,
     ],
   ];
-  for (const [rule, code] of reported)
-    for (const place of testPlaces) {
-      const messages = await lint(code, place, [rule]);
-      assert.ok(messages.length > 0, `${place}: ${rule} not reported: ${code}`);
-    }
+  for (const [rule, messageId, code] of reported)
+    for (const place of testPlaces)
+      await reportedAs(
+        code,
+        place,
+        [rule],
+        [diagnostic(rule, messageId)],
+        `${place}: ${code}`
+      );
   const kept = [
     [
       "tests/no-elapsed-time-assertion",
@@ -3622,12 +3674,14 @@ const hookCleanups = (hook) =>
   `${hook}(async () => {\n  await t?.close();\n  await model?.close();\n});\n`;
 const laterHeadImport = `import { awaitedLater } from "@babojubot/process/test-cleanup";\n`;
 /**
- * @type {Array<{ rule: string, kept?: boolean, value: { module?: string, global?: string, path: string[] },
+ * @type {Array<{ rule: string, kept?: boolean, id: { ruleId: string, messageId: string, message?: string },
+ *   value: { module?: string, global?: string, path: string[] },
  *   use: (ref: string) => string, head?: string, local?: boolean, localSkipped?: string }>}
  */
 const originCases = [
   {
     rule: "tests/hoisted-state-at-call",
+    id: diagnostic("tests/hoisted-state-at-call", "late"),
     value: { module: "vitest", path: ["vi", "hoisted"] },
     head: `import { vi as mocking } from "vitest";\n`,
     local: false,
@@ -3638,6 +3692,7 @@ const originCases = [
   },
   {
     rule: "tests/hoisted-state-at-call",
+    id: diagnostic("tests/hoisted-state-at-call", "late"),
     value: { module: "vitest", path: ["vi", "mock"] },
     head: `import { vi as hoisting } from "vitest";\n`,
     use: (r) =>
@@ -3650,6 +3705,7 @@ const originCases = [
     { global: "expect", path: [] },
   ].map((value) => ({
     rule: "tests/no-elapsed-time-assertion",
+    id: diagnostic("tests/no-elapsed-time-assertion", "elapsed"),
     value,
     use: (r) => `${r}(Date.now() - started).toBeLessThan(5000);\n`,
   })),
@@ -3660,6 +3716,7 @@ const originCases = [
     { module: "node:assert", path: ["strict", "ok"] },
   ].map((value) => ({
     rule: "tests/no-elapsed-time-assertion",
+    id: diagnostic("tests/no-elapsed-time-assertion", "elapsed"),
     value,
     use: (r) => `${r}(Date.now() - started < 5000);\n`,
   })),
@@ -3669,12 +3726,14 @@ const originCases = [
     { module: "node:perf_hooks", path: ["performance", "now"] },
   ].map((value) => ({
     rule: "tests/no-elapsed-time-assertion",
+    id: diagnostic("tests/no-elapsed-time-assertion", "elapsed"),
     value,
     use: (r) =>
       `const started = ${r}();\nexpect(${r}() - started).toBeLessThan(5000);\n`,
   })),
   {
     rule: "tests/no-elapsed-time-assertion",
+    id: diagnostic("tests/no-elapsed-time-assertion", "elapsed"),
     value: { global: "Math", path: ["round"] },
     use: (r) => `expect(${r}(Date.now() - started)).toBeLessThan(5);\n`,
   },
@@ -3683,6 +3742,7 @@ const originCases = [
     { module: "node:timers", path: ["setTimeout"] },
   ].map((value) => ({
     rule: "tests/no-fixed-time-wait",
+    id: diagnostic("tests/no-fixed-time-wait", "fixed"),
     value,
     use: (r) => `await new Promise((resolve) => ${r}(resolve, 50));\n`,
   })),
@@ -3692,28 +3752,33 @@ const originCases = [
     { module: "node:timers", path: ["promises", "setTimeout"] },
   ].map((value) => ({
     rule: "tests/no-fixed-time-wait",
+    id: diagnostic("tests/no-fixed-time-wait", "fixed"),
     value,
     use: (r) => `await ${r}(100);\n`,
   })),
   {
     rule: "tests/no-fixed-time-wait",
+    id: diagnostic("tests/no-fixed-time-wait", "fixed"),
     value: { global: "Promise", path: [] },
     use: (r) => `await new ${r}((resolve) => setTimeout(resolve, 50));\n`,
   },
   {
     rule: "tests/no-fixed-time-wait",
+    id: diagnostic("tests/no-fixed-time-wait", "abortAfter"),
     value: { global: "AbortSignal", path: ["timeout"] },
     use: (r) =>
       `await expect(server.start(${r}(200))).rejects.toMatchObject({ name: "TimeoutError" });\n`,
   },
   {
     rule: "tests/no-fixed-time-wait",
+    id: diagnostic("tests/no-fixed-time-wait", "abortAfter"),
     value: { module: "vitest", path: ["expect"] },
     use: (r) =>
       `await ${r}(server.start(AbortSignal.timeout(200))).rejects.toMatchObject({ name: "TimeoutError" });\n`,
   },
   {
     rule: "tests/no-fixed-time-wait",
+    id: diagnostic("tests/no-fixed-time-wait", "abortAfter"),
     value: { module: "node:assert/strict", path: ["rejects"] },
     use: (r) =>
       `await ${r}(server.start(AbortSignal.timeout(200)), { name: "AbortError" });\n`,
@@ -3724,6 +3789,7 @@ const originCases = [
     { module: "node:process", path: ["nextTick"] },
   ].map((value) => ({
     rule: "tests/no-fixed-time-wait",
+    id: diagnostic("tests/no-fixed-time-wait", "turns"),
     value,
     use: (r) =>
       `for (let i = 0; i < 5; i++) await new Promise((wake) => ${r}(wake));\n`,
@@ -3734,11 +3800,13 @@ const originCases = [
     { global: "Promise", path: ["resolve"] },
   ].map((value) => ({
     rule: "tests/no-fixed-time-wait",
+    id: diagnostic("tests/no-fixed-time-wait", "turns"),
     value,
     use: (r) => `for (let i = 0; i < 5; i++) await ${r}();\n`,
   })),
   {
     rule: "tests/no-unawaited-later",
+    id: diagnostic("tests/no-unawaited-later", "notStored"),
     value: {
       module: "@babojubot/process/test-cleanup",
       path: ["awaitedLater"],
@@ -3760,6 +3828,7 @@ const originCases = [
     },
   ].map(({ value, use }) => ({
     rule: "tests/no-unawaited-later",
+    id: diagnostic("tests/no-unawaited-later", "notAwaited"),
     value,
     head: `${laterHeadImport}const exited = awaitedLater(work());\n`,
     use,
@@ -3770,6 +3839,7 @@ const originCases = [
     { module: "node:process", path: ["env"] },
   ].map((value) => ({
     rule: "tests/no-process-env-change",
+    id: diagnostic("tests/no-process-env-change", "change"),
     value,
     use: (r) => `${r}.SETTING = "1";\n`,
   })),
@@ -3778,11 +3848,13 @@ const originCases = [
     { global: "Reflect", path: ["set"] },
   ].map((value) => ({
     rule: "tests/no-process-env-change",
+    id: diagnostic("tests/no-process-env-change", "change"),
     value,
     use: (r) => `${r}(process.env, "SETTING", "1");\n`,
   })),
   {
     rule: "tests/no-process-env-change",
+    id: diagnostic("tests/no-process-env-change", "change"),
     value: { global: "process", path: [] },
     use: (r) => `Reflect.set(${r}, "env", {});\n`,
   },
@@ -3791,11 +3863,13 @@ const originCases = [
     { global: "Reflect", path: ["deleteProperty"] },
   ].map((value) => ({
     rule: "tests/no-process-env-change",
+    id: diagnostic("tests/no-process-env-change", "change"),
     value,
     use: (r) => `${r}(process, "env", { value: {} });\n`,
   })),
   {
     rule: "tests/no-fixed-time-wait",
+    id: diagnostic("tests/no-fixed-time-wait", "abortAfter"),
     value: { global: "AbortSignal", path: ["timeout"] },
     use: (r) =>
       `const options = { signal: ${r}(200) };\nawait expect(start(options)).rejects.toMatchObject({ name: "TimeoutError" });\n`,
@@ -3806,12 +3880,14 @@ const originCases = [
   ].flatMap((value) => [
     {
       rule: "tests/no-ignored-kill-error",
+      id: diagnostic("tests/no-ignored-kill-error", "signal"),
       value,
       use: (r) =>
         `try {\n  ${r}(pid, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
     },
     {
       rule: "tests/no-cleanup-in-finally",
+      id: diagnostic("tests/no-cleanup-in-finally", "thrown"),
       value,
       use: (r) =>
         `try {\n  check();\n} finally {\n  ${r}(pid, "SIGKILL");\n}\n`,
@@ -3822,6 +3898,7 @@ const originCases = [
     { module: "node:console", path: ["warn"] },
   ].map((value) => ({
     rule: "tests/no-ignored-kill-error",
+    id: diagnostic("tests/no-ignored-kill-error", "signal"),
     value,
     use: (r) =>
       `try {\n  process.kill(pid, "SIGKILL");\n} catch (error) {\n  ${r}(error);\n}\n`,
@@ -3835,17 +3912,20 @@ const originCases = [
     { module: "@playwright/test", path: ["test", "afterAll"] },
   ].map((value) => ({
     rule: "tests/no-skipped-cleanup",
+    id: diagnostic("tests/no-skipped-cleanup", "skipped"),
     value,
     use: hookCleanups,
   })),
   {
     rule: "tests/no-skipped-cleanup",
+    id: diagnostic("tests/no-skipped-cleanup", "skipped"),
     value: { global: "Promise", path: [] },
     use: (r) =>
       `afterEach(async () => {\n  await new ${r}((resolve) => server.close(resolve));\n  await model.close();\n});\n`,
   },
   {
     rule: "tests/no-skipped-cleanup",
+    id: diagnostic("tests/no-skipped-cleanup", "skipped"),
     value: { module: "@playwright/test", path: ["test", "extend"] },
     use: (r) =>
       `export const fixtures = ${r}({\n  servers: async ({ page }, provide) => {\n    await provide(page);\n    await server.close();\n    await model.close();\n  },\n});\n`,
@@ -3853,6 +3933,7 @@ const originCases = [
   // 공용 폴더 지우기: 닫은 뒤 지우기만 이어지면 통과하고, 첫 정리로 지우면 뒤 정리를 건너뛸 수 있다.
   {
     rule: "tests/no-skipped-cleanup",
+    id: diagnostic("tests/no-skipped-cleanup", "skipped"),
     value: {
       module: "@babojubot/process/remove-folder",
       path: ["removeFolder"],
@@ -3863,6 +3944,7 @@ const originCases = [
   },
   {
     rule: "tests/no-skipped-cleanup",
+    id: diagnostic("tests/no-skipped-cleanup", "skipped"),
     value: {
       module: "@babojubot/process/remove-folder",
       path: ["removeFolder"],
@@ -3879,12 +3961,14 @@ const originCases = [
     { module: "node:http2", path: ["createSecureServer"] },
   ].map((value) => ({
     rule: "tests/no-ignored-close-error",
+    id: diagnostic("tests/no-ignored-close-error", "dropped"),
     value,
     use: (r) =>
       `const server = ${r}();\nawait new Promise((resolve) => server.close(resolve));\n`,
   })),
   {
     rule: "tests/no-ignored-close-error",
+    id: diagnostic("tests/no-ignored-close-error", "dropped"),
     value: { module: "node:net", path: ["Server"] },
     use: (r) =>
       `const server = new ${r}();\nawait new Promise((resolve) => server.close(resolve));\n`,
@@ -3896,6 +3980,7 @@ const originCases = [
     { module: "@playwright/test", path: ["test", "fail"] },
   ].map((value) => ({
     rule: "tests/no-expected-failure",
+    id: diagnostic("tests/no-expected-failure", "expected"),
     value,
     use: (r) => `${r}("saves", async () => {\n  await save();\n});\n`,
   })),
@@ -3907,6 +3992,7 @@ const originCases = [
     { module: "@playwright/test", path: ["test", "fixme"] },
   ].map((value) => ({
     rule: "tests/no-expected-failure",
+    id: diagnostic("tests/no-expected-failure", "unfinished"),
     value,
     use: (r) => `${r}("saves", async () => {\n  await save();\n});\n`,
   })),
@@ -3915,6 +4001,7 @@ const originCases = [
     { module: "node:test", path: ["describe"] },
   ].map((value) => ({
     rule: "tests/no-expected-failure",
+    id: diagnostic("tests/no-expected-failure", "unfinished"),
     value,
     use: (r) =>
       `${r}("saves", { todo: true }, async () => {\n  await save();\n});\n`,
@@ -3928,11 +4015,13 @@ const originCases = [
     { module: "@playwright/test", path: ["test"] },
   ].map((value) => ({
     rule: "tests/no-state-between-tests",
+    id: diagnostic("tests/no-state-between-tests", "shared"),
     value,
     use: shareState,
   })),
   {
     rule: "tests/no-state-between-tests",
+    id: diagnostic("tests/no-state-between-tests", "serial"),
     value: {
       module: "@playwright/test",
       path: ["test", "describe", "configure"],
@@ -3941,6 +4030,7 @@ const originCases = [
   },
   {
     rule: "tests/no-state-between-tests",
+    id: diagnostic("tests/no-state-between-tests", "serial"),
     value: { module: "@playwright/test", path: ["test", "describe", "serial"] },
     use: (r) => `${r}("steps", () => {});\n`,
   },
@@ -3949,6 +4039,7 @@ const originCases = [
     { module: "@playwright/test", path: ["test", "afterEach"] },
   ].map((value) => ({
     rule: "tests/no-state-between-tests",
+    id: diagnostic("tests/no-state-between-tests", "shared"),
     value,
     use: (r) => `${r}(() => {\n  shared = undefined;\n});\n${shareState("it")}`,
     kept: true,
@@ -3968,18 +4059,20 @@ const oneShotCases = [
 
 test("every test rule that judges by origin sees its tool through every access shape and passes a same-named local", async () => {
   const wrong = [];
-  const check = async (rule, place, { shape, code, same }, kept) => {
-    const found = (await lint(code, place, [rule])).length > 0;
-    if (found !== (kept ? !same : same))
-      wrong.push(`${rule} ${shape} (${found ? "reported" : "kept"}): ${code}`);
+  const check = async (rule, place, { shape, code, same }, kept, id) => {
+    const expected = kept ? (same ? [] : [id]) : same ? [id] : [];
+    const found = await idsOf(code, place, [rule]);
+    if (!isDeepStrictEqual(found, expected))
+      wrong.push(`${rule} ${shape} (${JSON.stringify(found)}): ${code}`);
   };
-  for (const { rule, kept, ...spec } of originCases)
+  for (const { rule, kept, id, ...spec } of originCases)
     for (const generated of accessShapes(spec))
       await check(
         rule,
         "apps/server/test/lint-sample.test.ts",
         generated,
-        kept
+        kept,
+        id
       );
   for (const spec of oneShotCases)
     for (const generated of accessShapes({ ...spec, head: e2eOnly }))
@@ -3987,7 +4080,8 @@ test("every test rule that judges by origin sees its tool through every access s
         "tests/no-one-shot-ui-read",
         "apps/web/e2e/support/organization.ts",
         generated,
-        false
+        false,
+        diagnostic("tests/no-one-shot-ui-read", "once")
       );
   assert.deepEqual(wrong, []);
 });
@@ -4009,7 +4103,7 @@ test("a setup file a runner config names loads repository modules only inside it
     for (const place of setupPlaces)
       assert.deepEqual(
         await idsOf(code, place, setupRules),
-        [["tests/no-static-import-in-setup", "staticImport"]],
+        [diagnostic("tests/no-static-import-in-setup", "staticImport")],
         `${place}: ${shape}`
       );
   const allowed = [
@@ -4040,21 +4134,31 @@ test("awaitedLater is told by the file it comes from, not by how the path is spe
     [
       "apps/server/test/lint-sample.test.ts",
       marked("../../../packages/process/src/test-cleanup.ts"),
+      "notStored",
     ],
-    ["packages/process/src/test-cleanup.test.ts", marked("./test-cleanup")],
+    [
+      "packages/process/src/test-cleanup.test.ts",
+      marked("./test-cleanup"),
+      "notStored",
+    ],
     [
       "apps/server/test/lint-sample.test.ts",
       `export { awaitedLater as later } from "../../../packages/process/src/test-cleanup.ts";\n`,
+      "notCalled",
     ],
     [
       "packages/process/src/test-cleanup.test.ts",
       `export * from "./test-cleanup.ts";\n`,
+      "notCalled",
     ],
   ];
-  for (const [place, code] of reported)
-    assert.ok(
-      (await lint(code, place, laterRules)).length > 0,
-      `${place}: ${code} not reported`
+  for (const [place, code, messageId] of reported)
+    await reportedAs(
+      code,
+      place,
+      laterRules,
+      [diagnostic("tests/no-unawaited-later", messageId)],
+      `${place}: ${code}`
     );
   for (const place of testPlaces)
     for (const code of [
@@ -4085,16 +4189,14 @@ const callContextShapes = {
 
 for (const [shape, code] of Object.entries(callContextShapes))
   test(`test code takes a call's context only through callArming, not with ${shape}`, async () => {
-    for (const place of testPlaces) {
-      const messages = await reportedAs(
+    for (const place of testPlaces)
+      await reportedAs(
         code,
         place,
         ["tests/call-context-through-arming"],
-        [["tests/call-context-through-arming", "own"]],
+        [diagnostic("tests/call-context-through-arming", "own")],
         `${place}: ${code}`
       );
-      assert.match(messages[0].message, /@babojubot\/process\/call-arming/);
-    }
   });
 
 test("the shared call-arming helper is the one place that holds a call's context", async () => {
@@ -4163,7 +4265,7 @@ test("a module const whose type can change, or whose type is unknown, is state t
         constRead(declaration, use),
         place,
         hoistedRules,
-        times(1, ["tests/hoisted-state-at-call", "late"]),
+        times(1, diagnostic("tests/hoisted-state-at-call", "late")),
         `${place}: ${shape}`
       );
   // 타입 정보가 없으면 바뀔 수 없음을 증명할 수 없어 칸이다.
@@ -4182,7 +4284,7 @@ test("a module const whose type can change, or whose type is unknown, is state t
       constRead(declaration, use),
       untypedConstPlace,
       hoistedRules,
-      times(1, ["tests/hoisted-state-at-call", "late"]),
+      times(1, diagnostic("tests/hoisted-state-at-call", "late")),
       `${untypedConstPlace}: ${shape}`
     );
 });
@@ -4210,7 +4312,7 @@ test("state is judged the same whether it is declared with let, kept in a hoiste
         code,
         place,
         hoistedRules,
-        times(1, ["tests/hoisted-state-at-call", "late"]),
+        times(1, diagnostic("tests/hoisted-state-at-call", "late")),
         `${place}: ${shape}`
       );
 });
@@ -4222,7 +4324,7 @@ test("an exported double the factory hands over and a let alias behind an assert
       exportedDouble,
       place,
       hoistedRules,
-      times(1, ["tests/hoisted-state-at-call", "late"]),
+      times(1, diagnostic("tests/hoisted-state-at-call", "late")),
       `${place}: an exported double the factory hands over`
     );
   const letAlias = (capture) =>
@@ -4233,7 +4335,7 @@ test("an exported double the factory hands over and a let alias behind an assert
         letAlias(capture),
         place,
         hoistedRules,
-        times(1, ["tests/hoisted-state-at-call", "late"]),
+        times(1, diagnostic("tests/hoisted-state-at-call", "late")),
         `${place}: a let alias through ${capture}`
       );
 });
@@ -4242,15 +4344,11 @@ test("an array is proven readonly only by the default library's ReadonlyArray, n
   // 저장소가 같은 이름으로 선언하거나 넓힌 ReadonlyArray는 바꿀 수 있는 멤버를 가질 수 있어 증명이 아니다(이름으로 구조를 판정하지 않음).
   const augmented = `declare global {\n  interface ReadonlyArray<T> {\n    push(...items: T[]): number;\n  }\n}\nconst list: readonly string[] = ["a"];`;
   for (const place of typedConstPlaces) {
-    assert.equal(
-      (
-        await lint(
-          constRead(augmented, `list.join(",") + text`),
-          place,
-          hoistedRules
-        )
-      ).length,
-      1,
+    await reportedAs(
+      constRead(augmented, `list.join(",") + text`),
+      place,
+      hoistedRules,
+      times(1, diagnostic("tests/hoisted-state-at-call", "late")),
       `${place}: a ReadonlyArray widened by the repository`
     );
     assert.deepEqual(
@@ -4368,10 +4466,218 @@ for (const [shape, [code, expected]] of Object.entries(untieredShapes))
     assert.deepEqual([...new Set(await untieredIds(code))].sort(), expected);
   });
 
+// 스크립트·에이전트 도구 시험도 티어 소유자를 쓰므로 저장소 설정이 옛 입구를 막는다(규칙의 판정은 위 process 자리에서 본다).
+// 규칙이 타입 정보를 쓰므로 TypeScript 프로젝트에 든 있는 시험 파일 자리를 빌린다.
+const scriptOldEntry = `import { withOwner } from "@babojubot/process/test-cleanup";\nawait withOwner(async () => {});\n`;
+test("the repository config refuses old entries in script and agent tool tests", async () => {
+  for (const place of [
+    "scripts/gh-post.test.mjs",
+    "scripts/live/chaos-budget.test.mjs",
+    ".agents/scripts/run-worker.test.ts",
+  ])
+    await reportedAs(
+      scriptOldEntry,
+      place,
+      ["tests/no-untiered-entry"],
+      [
+        diagnostic("tests/no-untiered-entry", "reference"),
+        diagnostic("tests/no-untiered-entry", "call"),
+      ],
+      place
+    );
+});
+
+// 시험이 비동기로 띄우는 자식은 ownChild에 넘긴 화살표가 곧바로 돌려주는 호출로만 띄운다: 그래야 놓기가 끝(close)까지 확인한다.
+const ownedLaunchRule = ["tests/launch-through-own-child"];
+const ownedLaunchPlace = "scripts/gh-post.test.mjs";
+const unowned = diagnostic("tests/launch-through-own-child", "unowned");
+const untracked = diagnostic("tests/launch-through-own-child", "untracked");
+const cpImport = `import * as cp from "node:child_process";\n`;
+const spawnImport = `import { spawn } from "node:child_process";\n`;
+const ownedLaunchShapes = {
+  "a named import called directly": [`${spawnImport}spawn("x");\n`, [unowned]],
+  "a launcher through a namespace": [
+    `import * as cp from "child_process";\ncp.execFile("x", () => {});\n`,
+    [unowned],
+  ],
+  "a launcher through a default import": [
+    `import cp from "node:child_process";\ncp.fork("x");\n`,
+    [unowned],
+  ],
+  "a launcher destructured from a dynamic import": [
+    `const { exec } = await import("node:child_process");\nexec("x");\n`,
+    [unowned],
+  ],
+  "a launcher read on an awaited dynamic import": [
+    `(await import("node:child_process")).spawn("x");\n`,
+    [unowned],
+  ],
+  "a launcher through require": [
+    `const loaded = require("child_process");\nloaded.spawn("x");\n`,
+    [unowned],
+  ],
+  "a launcher through getBuiltinModule": [
+    `process.getBuiltinModule("node:child_process").spawn("x");\n`,
+    [unowned],
+  ],
+  "a launcher imported under another name": [
+    `import { execFile as run } from "node:child_process";\nrun("x");\n`,
+    [unowned],
+  ],
+  "a launcher passed as a value": [
+    `import { promisify } from "node:util";\nimport { execFile } from "node:child_process";\nawait promisify(execFile)("x");\n`,
+    [unowned],
+  ],
+  "a launcher copied to a local name": [
+    `${spawnImport}const launch = spawn;\nlaunch("x");\n`,
+    [unowned, unowned],
+  ],
+  "a launcher exported after its import": [
+    `${spawnImport}export { spawn };\n`,
+    [unowned],
+  ],
+  "a launcher in a block body of ownChild": [
+    `${spawnImport}export const run = (owner) =>\n  owner.ownChild(() => {\n    return spawn("x");\n  });\n`,
+    [unowned],
+  ],
+  "a launcher in another owner method": [
+    `${spawnImport}export const run = (owner) => owner.own(() => spawn("x"));\n`,
+    [unowned],
+  ],
+  "a launcher nested inside the ownChild arrow": [
+    `${spawnImport}export const run = (owner, wrap) => owner.ownChild(() => wrap(() => spawn("x")));\n`,
+    [unowned],
+  ],
+  "a launcher called through call": [
+    `${spawnImport}export const run = (owner) => owner.ownChild(() => spawn.call(undefined, "x"));\n`,
+    [unowned],
+  ],
+  "a launcher re-exported by name": [
+    `export { spawn } from "node:child_process";\n`,
+    [untracked],
+  ],
+  "every name re-exported": [
+    `export * from "node:child_process";\n`,
+    [untracked],
+  ],
+  "the module passed as a value": [
+    `${cpImport}export const run = (helper) => helper(cp);\n`,
+    [untracked],
+  ],
+  "the rest of a destructured module": [
+    `const { ...rest } = await import("node:child_process");\nrest.spawn("x");\n`,
+    [untracked],
+  ],
+  "a computed name on the module": [
+    `${cpImport}const name = "spawn";\ncp[name]("x");\n`,
+    [untracked],
+  ],
+  "a dynamic import that is not awaited": [
+    `import("node:child_process").then((loaded) => loaded.spawn("x"));\n`,
+    [untracked],
+  ],
+  "a dynamic import exported with its declaration": [
+    `export const cp = await import("node:child_process");\n`,
+    [untracked],
+  ],
+  "a launcher destructured in an exported declaration": [
+    `export const { spawn } = await import("node:child_process");\n`,
+    [untracked],
+  ],
+  "a renamed launcher required in an exported declaration": [
+    `export const { execFile: run } = require("node:child_process");\n`,
+    [untracked],
+  ],
+  "an import-equals exported with its declaration": [
+    `export import cp = require("node:child_process");\n`,
+    [untracked],
+  ],
+  "the module exported after its declaration": [
+    `const cp = await import("node:child_process");\nexport { cp };\n`,
+    [untracked],
+  ],
+  "a vitest loader that is not awaited": [
+    `import { vi } from "vitest";\nvi.importActual("node:child_process").then((loaded) => loaded.spawn("x"));\n`,
+    [untracked],
+  ],
+  "a vitest mock loader kept without await": [
+    `import { vi } from "vitest";\nconst pending = vi.importMock("node:child_process");\npending.then((loaded) => loaded.spawn("x"));\n`,
+    [untracked],
+  ],
+  "the original module handed to a vitest mock factory": [
+    `import { vi } from "vitest";\nvi.doMock("node:child_process", async (importOriginal) => {\n  const { spawn } = await importOriginal();\n  spawn("x");\n  return {};\n});\n`,
+    [untracked],
+  ],
+  "the original module spread by a vitest mock factory": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (importOriginal) => ({ ...(await importOriginal()) }));\n`,
+    [untracked],
+  ],
+  "a named import returned to ownChild": [
+    `${spawnImport}export const run = (owner) => owner.ownChild(() => spawn("x", [], { stdio: "ignore" }));\n`,
+    [],
+  ],
+  "a namespace launcher returned to ownChild": [
+    `${cpImport}export const run = (owner) => owner.ownChild(() => cp.spawn("x"));\n`,
+    [],
+  ],
+  "a dynamically imported launcher returned to ownChild": [
+    `const { fork } = await import("node:child_process");\nexport const run = (owner) => owner.ownChild(() => fork("x"));\n`,
+    [],
+  ],
+  "a dynamically imported module returned to ownChild": [
+    `const cp = await import("node:child_process");\nexport const run = (owner) => owner.ownChild(() => cp.spawn("x"));\n`,
+    [],
+  ],
+  "a required renamed launcher returned to ownChild": [
+    `const { execFile: run } = require("node:child_process");\nexport const go = (owner) => owner.ownChild(() => run("x", () => {}));\n`,
+    [],
+  ],
+  "an awaited vitest loader returned to ownChild": [
+    `import { vi } from "vitest";\nconst cp = await vi.importActual("node:child_process");\nexport const run = (owner) => owner.ownChild(() => cp.spawn("x"));\n`,
+    [],
+  ],
+  "a vitest mock without a factory": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process");\n`,
+    [],
+  ],
+  "a getBuiltinModule launcher returned to ownChild": [
+    `export const run = (owner) =>\n  owner.ownChild(() => process.getBuiltinModule("node:child_process").spawn("x"));\n`,
+    [],
+  ],
+  "a renamed launcher returned to ownChild": [
+    `import { spawn as launch } from "node:child_process";\nexport const run = (owner) => owner.ownChild(() => launch("x"));\n`,
+    [],
+  ],
+  "synchronous runs and the child class": [
+    `import { ChildProcess, execFileSync, spawnSync } from "node:child_process";\nexecFileSync("git", ["status"], { timeout: 1000, killSignal: "SIGKILL" });\nspawnSync("x", { timeout: 1000, killSignal: "SIGKILL" });\nexport const isChild = (value) => value instanceof ChildProcess;\n`,
+    [],
+  ],
+  "a local function named like a launcher": [
+    `const spawn = (name) => name;\nspawn("x");\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(ownedLaunchShapes))
+  test(`the owned launch rule judges ${shape}`, async () => {
+    await reportedAs(code, ownedLaunchPlace, ownedLaunchRule, expected, shape);
+  });
+
+test("the repository config refuses unowned child launches in script and agent tool tests", async () => {
+  const [code] = ownedLaunchShapes["a launcher passed as a value"];
+  for (const place of [
+    "scripts/gh-post.test.mjs",
+    "scripts/live/chaos-budget.test.mjs",
+    ".agents/scripts/run-worker.test.ts",
+  ])
+    await reportedAs(code, place, ownedLaunchRule, [unowned], place);
+});
+
 // 시험 조건은 호출 경계에서 대역으로 준다: 전역·가져온 값의 속성, 실제 객체의 메서드를 사후에 바꾸면 다른 시험과 제품이 같은 객체를 본다.
 const patchRules = ["tests/no-monkey-patch"];
 const patchPlace = "packages/process/src/tiered-helpers.test.ts";
 const patchHead = `import { vi } from "vitest";\nimport net from "node:net";\nimport * as fsp from "node:fs/promises";\nimport { ChildProcess } from "node:child_process";\n`;
+/** @type {Record<string, [string, string[]]>} */
 const patchShapes = {
   "a global property defined": [
     `Object.defineProperty(process, "platform", { value: "aix" });\n`,
@@ -4466,10 +4772,10 @@ const patchShapes = {
 for (const [shape, [code, expected]] of Object.entries(patchShapes))
   test(`the monkey-patch rule judges ${shape}`, async () => {
     assert.deepEqual(
-      (await idsOf(patchHead + code, patchPlace, patchRules)).map(
-        ([, id]) => id
-      ),
-      expected
+      await idsOf(patchHead + code, patchPlace, patchRules),
+      expected.map((messageId) =>
+        diagnostic("tests/no-monkey-patch", messageId)
+      )
     );
   });
 
@@ -4480,6 +4786,83 @@ test("the monkey-patch rule leaves the tests of the old entries and other packag
     "packages/db/src/client.test.ts",
   ])
     assert.deepEqual(await idsOf(code, place, patchRules), [], place);
+});
+
+// node:test의 mock은 새 함수(`fn`)만 만든다. 나머지 입구는 받은 객체의 메서드·속성이나 전역 시계를 그 자리에서 바꾼다.
+const nodeMockPlace = "scripts/live/chaos-run.test.mjs";
+/** @type {Record<string, [string, string[]]>} */
+const nodeMockShapes = {
+  "a console method replaced through the shared mock": [
+    `import { mock } from "node:test";\nmock.method(console, "error");\n`,
+    ["nodeMock"],
+  ],
+  "a method replaced through the test context's mock": [
+    `import { test } from "node:test";\ntest("x", (t) => {\n  t.mock.method(console, "error");\n});\n`,
+    ["nodeMock"],
+  ],
+  "the clock replaced through the test context's mock": [
+    `import { test } from "node:test";\ntest("x", (t) => {\n  t.mock.timers.enable({ apis: ["setTimeout"] });\n  t.mock.timers.tick(1);\n});\n`,
+    ["nodeMock", "nodeMock"],
+  ],
+  "a getter, a setter and a property replaced": [
+    `import { mock } from "node:test";\nmock.getter(process, "pid", () => 1);\nmock.setter(process, "exitCode", () => {});\nmock.property(process, "exitCode", 3);\n`,
+    ["nodeMock", "nodeMock", "nodeMock"],
+  ],
+  "a module replaced": [
+    `import { mock } from "node:test";\nmock.module("node:fs", {});\n`,
+    ["nodeMock"],
+  ],
+  "the shared mock under another name": [
+    `import { mock as tracker } from "node:test";\ntracker.method(console, "log");\n`,
+    ["nodeMock"],
+  ],
+  "the shared mock through the module namespace": [
+    `import * as nodeTest from "node:test";\nnodeTest.mock.method(console, "log");\n`,
+    ["nodeMock"],
+  ],
+  "the shared mock through the default export": [
+    `import test from "node:test";\ntest.mock.method(console, "log");\n`,
+    ["nodeMock"],
+  ],
+  "the shared mock kept in a variable": [
+    `import { mock } from "node:test";\nconst tracker = mock;\ntracker.method(console, "log");\n`,
+    ["nodeMock"],
+  ],
+  "an entry taken out of the mock": [
+    `import { mock } from "node:test";\nconst { method } = mock;\nmethod(console, "log");\n`,
+    ["nodeMock"],
+  ],
+  "an entry taken by bracket access": [
+    `import { mock } from "node:test";\nmock["method"](console, "log");\n`,
+    ["nodeMock"],
+  ],
+  "a new mock function": [
+    `import { mock, test } from "node:test";\nmock.fn(() => 1);\ntest("x", (t) => {\n  t.mock.fn();\n});\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(nodeMockShapes))
+  test(`the monkey-patch rule judges ${shape}`, async () => {
+    assert.deepEqual(
+      await idsOf(code, nodeMockPlace, patchRules),
+      expected.map((messageId) =>
+        diagnostic("tests/no-monkey-patch", messageId)
+      )
+    );
+  });
+
+test("the monkey-patch rule judges the node:test files of the scripts and the agent tools", async () => {
+  const code = `import { mock } from "node:test";\nmock.method(console, "error");\n`;
+  for (const place of [
+    "scripts/boot-check-flow.test.mjs",
+    ".agents/scripts/worker-run.test.ts",
+  ])
+    assert.deepEqual(
+      await idsOf(code, place, patchRules),
+      [diagnostic("tests/no-monkey-patch", "nodeMock")],
+      place
+    );
 });
 
 // 형으로 판정하는 규칙은 형 정보 없이 돌면 판정하지 않고 통과시키는 대신 멈춘다. 자리는 그 규칙이 걸리는 디스크의 시험 파일이다.

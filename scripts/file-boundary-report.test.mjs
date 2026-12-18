@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { caseIds, summarize } from "./file-boundary-report.mjs";
 import {
-  childCommandMs,
-  folderMakeMs,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
+  caseIds,
+  failedLine,
+  problemText,
+  render,
+  summarize,
+} from "./file-boundary-report.mjs";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { stageTierMs } from "@babojubot/process/test-support";
 
 const script = fileURLToPath(
   new URL("./file-boundary-report.mjs", import.meta.url)
@@ -20,6 +23,21 @@ const meta = {
   dir: "D:\\files",
   exitCode: 0,
 };
+/** @param {Record<string, string>} [overrides] */
+const recordedOutcomes = (overrides = {}) =>
+  Object.fromEntries(
+    caseIds.map((id) => {
+      const outcome = overrides[id] ?? "pass";
+      return [
+        id,
+        {
+          outcome,
+          detail: outcome === "pass" ? "" : "reason",
+          source: "recorded",
+        },
+      ];
+    })
+  );
 
 /** Vitest JSON 결과를 흉내 낸다. */
 function report(outcomes = {}) {
@@ -58,12 +76,35 @@ test("accepts passes, allowed limitations and features the file system lacks", (
     meta,
     report({ C05: "limitation", C17: "n/a" })
   );
-  assert.deepEqual(summary.problems, []);
+  assert.deepEqual(summary, {
+    volume: "NTFS",
+    environment: { platform: "win32" },
+    meta,
+    totals: { passed: 38, failed: 0, skipped: 1, total: 39 },
+    outcomes: recordedOutcomes({ C05: "limitation", C17: "n/a" }),
+    failures: [],
+    problems: [],
+  });
 });
 
 test("fails a volume when a case could not be verified, even though Vitest exited 0", () => {
   const summary = summarize("NTFS", meta, report({ C26: "unverified" }));
-  assert.deepEqual(summary.problems, ["C26 unverified: reason"]);
+  assert.deepEqual(summary, {
+    volume: "NTFS",
+    environment: { platform: "win32" },
+    meta,
+    totals: { passed: 38, failed: 0, skipped: 1, total: 39 },
+    outcomes: recordedOutcomes({ C26: "unverified" }),
+    failures: [],
+    problems: [
+      {
+        code: "CASE_NOT_ACCEPTED",
+        id: "C26",
+        outcome: "unverified",
+        detail: "reason",
+      },
+    ],
+  });
 });
 
 test("fails a case that was skipped without recording why", () => {
@@ -74,34 +115,153 @@ test("fails a case that was skipped without recording why", () => {
   assert.ok(c18, "no C18 case");
   c18.status = "skipped";
   c18.meta = {};
-  assert.deepEqual(summarize("NTFS", meta, skipped).problems, [
-    "C18 unverified: test skipped without a recorded outcome",
-  ]);
+  const summary = summarize("NTFS", meta, skipped);
+  assert.deepEqual(summary, {
+    volume: "NTFS",
+    environment: { platform: "win32" },
+    meta,
+    totals: { passed: 39, failed: 0, skipped: 0, total: 39 },
+    outcomes: {
+      ...recordedOutcomes(),
+      C18: {
+        outcome: "unverified",
+        detail: "test skipped without a recorded outcome",
+        source: "status",
+      },
+    },
+    failures: [],
+    problems: [
+      {
+        code: "CASE_NOT_ACCEPTED",
+        id: "C18",
+        outcome: "unverified",
+        detail: "test skipped without a recorded outcome",
+      },
+    ],
+  });
 });
 
-test("the command exits non-zero when one case is unverified", async () => {
-  await withOwner(async (owner) => {
+ownedTest(
+  "the command exits non-zero when one case is unverified",
+  "quick",
+  async (owner) => {
     const folder = await owner.within(
       owner.make("bj-report-"),
-      folderMakeMs,
-      "the report folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
+    const volumeReport = report({ C34: "unverified" });
     writeFileSync(path.join(folder, "NTFS.meta.json"), JSON.stringify(meta));
-    writeFileSync(
-      path.join(folder, "NTFS.json"),
-      JSON.stringify(report({ C34: "unverified" }))
-    );
+    writeFileSync(path.join(folder, "NTFS.json"), JSON.stringify(volumeReport));
     const env = { ...process.env };
     delete env.GITHUB_STEP_SUMMARY;
     const result = spawnSync(
       process.execPath,
       [script, "--require", "NTFS", "--reports", folder],
-      { encoding: "utf8", env, timeout: childCommandMs, killSignal: "SIGKILL" }
+      {
+        encoding: "utf8",
+        env,
+        timeout: stageTierMs.step,
+        killSignal: "SIGKILL",
+      }
     );
     assert.ifError(result.error);
-    assert.equal(result.signal, null, result.stderr);
-    assert.equal(result.status, 1, result.stdout);
-    assert.match(result.stderr, /failed on NTFS/);
-    assert.match(result.stdout, /C34 unverified: reason/);
-  });
+    assert.deepEqual(
+      {
+        status: result.status,
+        signal: result.signal,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      },
+      {
+        status: 1,
+        signal: null,
+        stdout: `${render([summarize("NTFS", meta, volumeReport)])}\n`,
+        stderr: `${failedLine(["NTFS"])}\n`,
+      }
+    );
+    assert.deepEqual(
+      JSON.parse(readFileSync(path.join(folder, "summary.json"), "utf8")),
+      [
+        {
+          volume: "NTFS",
+          environment: { platform: "win32" },
+          meta,
+          totals: { passed: 38, failed: 0, skipped: 1, total: 39 },
+          outcomes: recordedOutcomes({ C34: "unverified" }),
+          failures: [],
+          problems: [
+            {
+              code: "CASE_NOT_ACCEPTED",
+              id: "C34",
+              outcome: "unverified",
+              detail: "reason",
+            },
+          ],
+        },
+      ]
+    );
+  }
+);
+
+/** @typedef {import("./file-boundary-report.mjs").SummaryProblem} SummaryProblem */
+
+/** @type {{ [C in SummaryProblem["code"]]: { problem: Extract<SummaryProblem, { code: C }>, text: string } }} */
+const problemLines = {
+  NO_RUN_RECORD: {
+    problem: { code: "NO_RUN_RECORD" },
+    text: "no run record",
+  },
+  RUN_ERROR: {
+    problem: { code: "RUN_ERROR", message: "Permission denied" },
+    text: "Permission denied",
+  },
+  TESTS_EXIT: {
+    problem: { code: "TESTS_EXIT", exitCode: 1 },
+    text: "tests exited with 1",
+  },
+  NO_TEST_REPORT: {
+    problem: { code: "NO_TEST_REPORT" },
+    text: "no test report",
+  },
+  FAILED_TESTS: {
+    problem: { code: "FAILED_TESTS", count: 2 },
+    text: "2 failed tests",
+  },
+  ENVIRONMENT_UNKNOWN: {
+    problem: { code: "ENVIRONMENT_UNKNOWN" },
+    text: "environment not identified",
+  },
+  CASE_NOT_ACCEPTED: {
+    problem: {
+      code: "CASE_NOT_ACCEPTED",
+      id: "C26",
+      outcome: "unverified",
+      detail: "reason",
+    },
+    text: "C26 unverified: reason",
+  },
+};
+
+test("renders each file boundary problem as its notes line and names the failed volumes", () => {
+  for (const { problem, text } of Object.values(problemLines))
+    assert.equal(problemText(problem), text, problem.code);
+  const texts = Object.values(problemLines).map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+  assert.equal(
+    problemText({
+      code: "CASE_NOT_ACCEPTED",
+      id: "C27",
+      outcome: "missing",
+      detail: "",
+    }),
+    "C27 missing"
+  );
+  assert.equal(
+    failedLine(["NTFS"]),
+    "file boundary verification failed on NTFS"
+  );
+  assert.equal(
+    failedLine(["NTFS", "FAT32"]),
+    "file boundary verification failed on NTFS, FAT32"
+  );
 });

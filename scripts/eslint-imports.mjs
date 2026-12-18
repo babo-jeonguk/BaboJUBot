@@ -43,29 +43,59 @@ export const keyName = (property) =>
     ? property.key.name
     : staticText(property.key);
 
-export function setupFilesIn(program, config) {
-  const values = [];
-  const unreadable = () =>
-    new Error(
+/** @typedef {"MEMBER" | "ACCESSOR" | "METHOD" | "SHORTHAND" | "NOT_ARRAY" | "NON_LITERAL_ELEMENT"} SetupFilesShape */
+
+/** 설정의 `setupFiles`를 글자 그대로의 목록으로 읽지 못했다. 모양(`shape`)마다 고칠 곳은 같아 글은 하나다. */
+export class SetupFilesUnreadable extends Error {
+  name = "SetupFilesUnreadable";
+  code = "SETUP_FILES_NOT_LITERAL";
+  /** @param {string} config @param {SetupFilesShape} shape */
+  constructor(config, shape) {
+    super(
       `${config}: setupFiles must be a list of literal paths for the setup-file lint (tests/no-static-import-in-setup)`
     );
+    this.config = config;
+    this.shape = shape;
+  }
+}
+
+/** @param {Extract<import("eslint").Rule.Node, { type: "Property" }>} property @returns {SetupFilesShape | undefined} */
+const unreadableShape = ({ kind, method, shorthand, value }) => {
+  switch (kind) {
+    case "get":
+    case "set":
+      return "ACCESSOR";
+    case "init":
+      break;
+    default: {
+      /** @type {never} */
+      const unknown = kind;
+      return unknown;
+    }
+  }
+  if (method) return "METHOD";
+  if (shorthand) return "SHORTHAND";
+  const list = value.type === "ArrayExpression" ? value : undefined;
+  if (list === undefined) return "NOT_ARRAY";
+  if (
+    !list.elements.every(
+      (each) => each?.type === "Literal" && typeof each.value === "string"
+    )
+  )
+    return "NON_LITERAL_ELEMENT";
+  return undefined;
+};
+
+export function setupFilesIn(program, config) {
+  const values = [];
   const visit = (node) => {
     if (!node || typeof node.type !== "string") return;
     if (node.type === "MemberExpression" && propertyName(node) === "setupFiles")
-      throw unreadable();
+      throw new SetupFilesUnreadable(config, "MEMBER");
     if (node.type === "Property" && keyName(node) === "setupFiles") {
-      const { value } = node;
-      if (
-        node.kind !== "init" ||
-        node.method ||
-        node.shorthand ||
-        value.type !== "ArrayExpression" ||
-        !value.elements.every(
-          (each) => each?.type === "Literal" && typeof each.value === "string"
-        )
-      )
-        throw unreadable();
-      values.push(...value.elements.map((each) => each.value));
+      const shape = unreadableShape(node);
+      if (shape) throw new SetupFilesUnreadable(config, shape);
+      values.push(...node.value.elements.map((each) => each.value));
     }
     for (const [key, child] of Object.entries(node))
       if (key !== "parent") [child].flat().forEach(visit);
@@ -76,11 +106,14 @@ export function setupFilesIn(program, config) {
 
 const builtins = new Set(builtinModules);
 /** Node 기본 모듈 이름은 `node:`를 떼어 한 철자로 본다. `node:test`처럼 접두사로만 있는 모듈은 그대로 둔다. */
-const moduleName = (source) =>
+export const moduleName = (source) =>
   source.startsWith("node:") && builtins.has(source.slice(5))
     ? source.slice(5)
     : source;
 const globalObjects = new Set(["globalThis", "global"]);
+
+/** child_process의 비동기 띄우기. */
+export const asyncLaunchers = new Set(["spawn", "fork", "exec", "execFile"]);
 
 export function variableIn(scope, name) {
   for (let at = scope; at; at = at.upper) {
@@ -362,6 +395,10 @@ function vitestFunction(origin) {
 const vitestLoaders = new Set(["importActual", "importMock"]);
 /** factory가 받는 `importOriginal`(factory가 없으면 자동 대역)이 원래 모듈을 불러온다. */
 const vitestMocks = new Set(["mock", "doMock"]);
+/** `importSites`가 `vi.mock`·`vi.doMock` 자리에 붙이는 loader 이름. */
+export const mockLoaders = new Set(
+  [...vitestMocks].map((name) => `vi.${name}`)
+);
 
 export function loaderOf(scope, callee, depth = 0) {
   const origin = originOf(scope, callee, depth);
@@ -375,6 +412,12 @@ export function loaderOf(scope, callee, depth = 0) {
     return "getBuiltinModule";
   return undefined;
 }
+
+/** 약속을 돌려주는 불러오기(`import()`, `vi.importActual`·`vi.importMock`)인가. 그 값은 곧바로 await해야 모듈 객체다. */
+export const loadsPromise = (scope, node) =>
+  node.type === "ImportExpression" ||
+  (node.type === "CallExpression" &&
+    vitestLoaders.has(vitestFunction(originOf(scope, node.callee))));
 
 function loadOf(scope, call, depth = 0) {
   const [first] = call.arguments;

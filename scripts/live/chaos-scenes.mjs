@@ -5,12 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { processAlive } from "@babojubot/process/test-cleanup";
-import {
-  continueAfterFailure,
-  failureCode,
-  hasErrorCode,
-  orIfMissing,
-} from "@babojubot/contracts";
+import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { limits, maxOverlap } from "./chaos-budget.mjs";
 import { matchingPids } from "./processes.mjs";
 
@@ -209,6 +204,15 @@ const unlessBroken = (fallback) => (error) => {
   if (error instanceof InvariantBroken) return fallback;
   throw error;
 };
+/** 강제 종료가 진행 중 요청에 낼 수 있는 연결 끝(머리 전·본문 중 끊김, 연결 전 사라짐). code는 fetch 실패의 원인에 있다. */
+const cutByKill = (error) =>
+  error instanceof TypeError &&
+  hasErrorCode(
+    "UND_ERR_SOCKET",
+    "ECONNRESET",
+    "EPIPE",
+    "ECONNREFUSED"
+  )(error.cause);
 
 const seconds = (ctx, n) =>
   Math.min(
@@ -517,6 +521,7 @@ async function startLongRun(ctx, org, secondsWanted = 85, prefix = "") {
 }
 
 async function killAndRestart(ctx) {
+  ctx.signal.throwIfAborted();
   await ctx.server.kill();
   await ctx.server.start(ctx.signal);
 }
@@ -1103,6 +1108,7 @@ async function steerKillScene(ctx) {
     acceptedRecovered: facts.acceptedRecovered,
     acceptedWakePending: stuck?.pending ?? null,
     acceptedMessageDelivery: stuck?.delivery ?? null,
+    steerAcrossKill: /** @type {"answered" | "cut" | null} */ (null),
   };
   if (ctx.remainingSceneRuns() >= 1) {
     // 응답을 기다리지 않고 바로 끝낸다. 끼워 넣기가 어디까지 갔든 메시지는 다음 실행에 와야 한다.
@@ -1110,21 +1116,25 @@ async function steerKillScene(ctx) {
       'When the command finishes, send_message with body "AFTER2" once.';
     ctx.secrets.add(body);
     const beforeSecondKill = (await runsOf(ctx, org)).map((r) => r.id);
-    // 이 요청이 가는 동안 서버를 강제로 끝내므로 연결이 끊겨 실패할 수 있다. 결과는 보지 않고, 실패하면 그 원인만 남긴다.
-    const inFlight = continueAfterFailure(
-      () =>
-        ctx.api("POST", `/api/organizations/${org.id}/messages`, {
+    // 강제 종료가 이 요청의 연결을 끊는 것은 의도한 일이다. 그 밖의 실패는 장면 실패이고, 결과 칸은 장면이 끝을 기다린 뒤 증거에 적힌다.
+    ctx.alongside(() =>
+      ctx
+        .api("POST", `/api/organizations/${org.id}/messages`, {
           body,
           delivery: "steer",
-        }),
-      (error) =>
-        console.error(
-          `[chaos] the steer sent across the forced kill got no answer (${failureCode(error instanceof Error ? (error.cause ?? error) : error)})`
+        })
+        .then(
+          () => {
+            observations.steerAcrossKill = "answered";
+          },
+          (error) => {
+            if (!cutByKill(error)) throw error;
+            observations.steerAcrossKill = "cut";
+          }
         )
     );
     await sleep(inFlightKillDelayMs, ctx.signal);
     await killAndRestart(ctx);
-    await inFlight;
     // 두 번째 재시작이 일하던 실행을 끝냈으므로 그 깨우기를 받은 새 실행이 생긴다. 두 번째 강제 종료 전에 찍은 실행 목록과 비교해
     // 찾으므로, 조직 준비 때 끝난 실행 같은 이전 실행을 새 실행으로 잘못 잡지 않는다. 멈추기 전에 실행기에 닿을 때까지 기다린다.
     const third = await newRun(ctx, org, beforeSecondKill);

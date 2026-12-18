@@ -16,6 +16,8 @@ import {
   DeadlineFailure,
   LateStageFailure,
   pollUntilOn,
+  pollUntilStopped,
+  pollUntilStoppedOn,
   pollWithinOn,
   withinDeadline,
   type Deadline,
@@ -114,6 +116,30 @@ it("measures its limit on the timers it was given", async () => {
   expect(clock.scheduled()).toEqual([]);
 });
 
+describe("manualClock whenScheduled", () => {
+  it("resolves when a timer of that ms is set later", async () => {
+    const clock = manualClock();
+    const waiting = clock.whenScheduled(20);
+    clock.setTimeout(() => {}, 5);
+    clock.setTimeout(() => {}, 20);
+    await waiting;
+    expect(clock.scheduled()).toEqual([5, 20]);
+  });
+
+  it("resolves at once when a timer of that ms is already set", async () => {
+    const clock = manualClock();
+    clock.setTimeout(() => {}, 20);
+    await clock.whenScheduled(20);
+  });
+
+  it("counts the ms from when the timer was set", async () => {
+    const clock = manualClock();
+    clock.advance(10);
+    clock.setTimeout(() => {}, 20);
+    await clock.whenScheduled(20);
+  });
+});
+
 describe("pollUntil", () => {
   const limit = { timeoutMs: 30, intervalMs: 50 };
 
@@ -190,6 +216,99 @@ describe("pollUntil", () => {
       made: 1,
       scheduled: [],
     });
+  });
+});
+
+describe("pollUntilStopped", () => {
+  it("asks at once and again after each interval with no limit of its own until the check returns a value", async () => {
+    const clock = manualClock();
+    const answers = [undefined, undefined, "ready"];
+    let asked = 0;
+    const polling = awaitedLater(
+      pollUntilStoppedOn(
+        clock,
+        () => {
+          asked++;
+          return answers.shift();
+        },
+        { intervalMs: 10, signal: new AbortController().signal }
+      )
+    );
+    await vi.waitFor(() => expect(clock.scheduled()).toEqual([10]));
+    clock.advance(10);
+    await vi.waitFor(() => expect(asked).toBe(2));
+    clock.advance(10);
+    expect(await polling).toBe("ready");
+    expect({ asked, scheduled: clock.scheduled() }).toEqual({
+      asked: 3,
+      scheduled: [],
+    });
+  });
+
+  it("rejects with the stop's own reason once its signal stops, and asks no more", async () => {
+    const clock = manualClock();
+    const stop = new AbortController();
+    let asked = 0;
+    const polling = awaitedLater(
+      pollUntilStoppedOn(
+        clock,
+        () => {
+          asked++;
+          return undefined;
+        },
+        { intervalMs: 10, signal: stop.signal }
+      )
+    );
+    await vi.waitFor(() => expect(clock.scheduled()).toEqual([10]));
+    const reason = new Error("stopped");
+    stop.abort(reason);
+    await expect(polling).rejects.toBe(reason);
+    clock.advance(10);
+    expect({ asked, scheduled: clock.scheduled() }).toEqual({
+      asked: 1,
+      scheduled: [],
+    });
+  });
+
+  it("asks nothing for a signal that already stopped", async () => {
+    const clock = manualClock();
+    const stop = new AbortController();
+    const reason = new Error("stopped");
+    stop.abort(reason);
+    const check = vi.fn(() => "ready");
+    await expect(
+      pollUntilStoppedOn(clock, check, { intervalMs: 10, signal: stop.signal })
+    ).rejects.toBe(reason);
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it("rejects with the check's failure unchanged and asks no more", async () => {
+    const clock = manualClock();
+    const failure = new Error("the check failed");
+    const check = vi.fn(() => {
+      throw failure;
+    });
+    await expect(
+      pollUntilStoppedOn(clock, check, {
+        intervalMs: 10,
+        signal: new AbortController().signal,
+      })
+    ).rejects.toBe(failure);
+    expect(check).toHaveBeenCalledOnce();
+    expect(clock.scheduled()).toEqual([]);
+  });
+
+  it("takes only a check that answers at once", async () => {
+    const stop = new AbortController();
+    const reason = new Error("stopped");
+    stop.abort(reason);
+    await expect(
+      pollUntilStopped(
+        // @ts-expect-error 멈춘 뒤에도 도는 물음이 남지 않게 묻기는 동기다
+        async () => "ready",
+        { intervalMs: 10, signal: stop.signal }
+      )
+    ).rejects.toBe(reason);
   });
 });
 

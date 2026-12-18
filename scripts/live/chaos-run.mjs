@@ -4,16 +4,23 @@ import path from "node:path";
 import {
   attemptAll,
   attemptEach,
+  combinedFailure,
+  combinedParts,
   continueAfterFailure,
+  distinctParts,
   failureCode,
   settled,
 } from "@babojubot/contracts";
+import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
+  awaitedLater,
   folderMakeMs,
+  folderRemoval,
   folderRemoveMs,
-  killUnlessGone,
-  removeFolderWithin,
+  ownedUntil,
+  ProcessCheckFailure,
+  supervisorStartLimitMs,
   withOwner,
 } from "@babojubot/process/test-cleanup";
 import { processRecordPids } from "@babojubot/runtime";
@@ -28,13 +35,13 @@ import {
   chaosServer,
   folderOutcome,
   maxServerStarts,
-  readyPollMs,
   removeEndedFolder,
   reportedStep,
   serverKillWaitMs,
   serverStopGraceMs,
 } from "./chaos-server.mjs";
-import { pgrepLimitMs, stillRunning } from "./processes.mjs";
+import { failurePart } from "./failure-parts.ts";
+import { commandEndWaitMs, endCommands, pgrepLimitMs } from "./processes.mjs";
 import {
   brief,
   busyPids,
@@ -45,12 +52,25 @@ import {
   sceneOutcome,
 } from "./chaos-scenes.mjs";
 
-export const commandEndWaitMs = 10_000;
+/** 본문이 끝난 뒤 맡긴 일. 아무도 그 끝을 기다리지 않으므로 시작하지 않고 실패로 남긴다. */
+class HandedAfterBody extends Error {
+  name = "HandedAfterBody";
+  code = "HANDED_AFTER_BODY";
+  constructor() {
+    super("work was handed to the scene after its body ended");
+  }
+}
+
 /**
  * 가짜 연결 장면 본문의 API 호출 몫. 셀 수 없음: 루프백 API 왕복, 조용함 판정(`quietMs`), 가짜 준비 확인. 덮는 것: 가짜 연결 장면
  * 본문에서 가짜 명령 밖의 시간.
  */
 const fakeSceneCallsMs = 30_000;
+/**
+ * 장면 본문이 멈춤 뒤에 끝나기를 기다리는 몫. 셀 수 없음: 장면 본문의 로컬 DB 조회(`ctx.query`)는 신호를 받지 않는다.
+ * 덮는 것: 같은 컴퓨터의 짧은 질의.
+ */
+const sceneQueryMs = 10_000;
 const fakeSceneBodyMs =
   Math.max(...Object.values(limits.sceneRuns)) * fakeRunMaxSeconds * 1000 +
   fakeSceneCallsMs;
@@ -86,7 +106,8 @@ export function chaosTestRun(bounds, { scenes, sceneMs }) {
     maxServerStarts * startMs +
       (maxServerStarts - 1) * serverKillWaitMs +
       fakeSceneBodyMs;
-  const startOverrunMs = bounds.prepareMs + readyPollMs + serverKillWaitMs;
+  const startOverrunMs =
+    bounds.prepareMs + serverKillWaitMs + supervisorStartLimitMs;
   const sceneCleanupMs =
     serverStopGraceMs +
     bounds.treeStopMs +
@@ -97,7 +118,8 @@ export function chaosTestRun(bounds, { scenes, sceneMs }) {
     2 * pgrepLimitMs +
     commandEndWaitMs +
     folderRemoveMs;
-  const sceneShareMs = deadlineMs + startOverrunMs + sceneCleanupMs;
+  const sceneShareMs =
+    deadlineMs + startOverrunMs + sceneQueryMs + sceneCleanupMs;
   return {
     /** @type {import("./chaos-budget.mjs").ChaosLimits} */
     limits: Object.freeze({
@@ -105,7 +127,7 @@ export function chaosTestRun(bounds, { scenes, sceneMs }) {
       totalMs: scenes * sceneShareMs + limits.minSceneMs,
       sceneMs: deadlineMs,
       serverReadyMs: bounds.serverReadyMs,
-      cleanupMs: startOverrunMs + sceneCleanupMs,
+      cleanupMs: startOverrunMs + sceneQueryMs + sceneCleanupMs,
     }),
     runnerMs:
       scenes * sceneShareMs + folderMakeMs + folderRemoveMs + bounds.marginMs,
@@ -277,6 +299,7 @@ async function runScene({
   serverReadyMs,
 }) {
   const at = Date.now();
+  // 도구는 준비 실패 뒤의 폴더 지우기를 상한에서 보고받고 넘어간다: 진짜 끝은 시험 소유자만 기다린다.
   const { home, harnessDir } = await prepareScene(() =>
     writeBudget(budgetFile, {
       scene: scene.id,
@@ -284,7 +307,7 @@ async function runScene({
       sceneMaxRuns: sceneRunCap(scene.id),
       deadlineAt: sceneDeadlineAt,
     })
-  );
+  ).reported;
   const server = chaosServer({
     home,
     harnessDir,
@@ -294,6 +317,9 @@ async function runScene({
     ledgerFile: ledger.file,
     budgetFile,
     readyMs: serverReadyMs,
+    timers: realClock,
+    prepare: prepareSupervisor,
+    launch: launchTree,
   });
   const marker = `chaos${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const timeout = AbortSignal.timeout(
@@ -303,6 +329,9 @@ async function runScene({
   const sceneClaims = () =>
     ledger.read().filter((e) => e.kind === "claim" && e.scene === scene.id)
       .length;
+  /** @type {Promise<unknown[]>[]} */
+  const companions = [];
+  let bodyEnded = false;
   const ctx = {
     scene: scene.id,
     fake,
@@ -326,11 +355,20 @@ async function runScene({
       const text = await response.text();
       return { status: response.status, body: text ? JSON.parse(text) : null };
     },
+    /** 장면 본문과 함께 돌리는 일을 맡긴다. 일은 장면 신호를 따라야 하고(그 끝의 상한은 장면 시한), 맡긴 일의 실패는 목록으로 모아 본문이 끝난 뒤 장면 실패에 더하며, 본문이 어떻게 끝나든 정리 전에 그 끝을 기다린다. */
+    alongside: (work) => {
+      if (bodyEnded) throw new HandedAfterBody();
+      sceneSignal.throwIfAborted();
+      companions.push(attemptEach([work]));
+    },
     query: async (sql, params) => {
       const { withClient } = await import("@babojubot/db/admin");
-      return withClient(
-        server.info.dbUrl,
-        async (client) => (await client.query(sql, params)).rows
+      sceneSignal.throwIfAborted();
+      return ownedUntil(
+        withClient(server.info.dbUrl, async (client) => {
+          return (await client.query(sql, params)).rows;
+        }),
+        sceneSignal
       );
     },
     control: (settings) =>
@@ -358,48 +396,41 @@ async function runScene({
         );
     },
   };
+  const sceneWork = async () => {
+    /** @type {unknown} */ let result;
+    const failures = await attemptEach([
+      async () => {
+        result = await scene.run(ctx);
+      },
+    ]);
+    bodyEnded = true;
+    failures.push(...(await Promise.all(companions)).flat());
+    if (failures.length)
+      throw combinedFailure(distinctParts(failures), "the scene failed");
+    return /** @type {Awaited<ReturnType<typeof scene.run>>} */ (result);
+  };
   let outcome,
     reason = null,
     checks = [],
-    observations = {};
+    observations = {},
+    failures = [];
   try {
     await server.start(sceneSignal);
     secrets.add(server.info.dbUrl);
-    const aborted = new Promise((_, reject) =>
-      sceneSignal.addEventListener("abort", () => reject(sceneSignal.reason), {
-        once: true,
-      })
-    );
-    // 중단 실패는 아래 경주가 받는다. 경주가 먼저 끝난 뒤의 거절이 처리되지 않은 거절로 남지 않게 끝남만 지킨다.
-    void settled(aborted);
-    ({ checks, observations } = await Promise.race([scene.run(ctx), aborted]));
+    ({ checks, observations } = await ownedUntil(sceneWork(), sceneSignal));
     outcome = sceneOutcome(checks);
   } catch (error) {
-    if (error instanceof NotRun) {
-      outcome = "not_run";
-      reason = error.message;
-    } else if (error instanceof InvariantBroken) {
-      outcome = "failed";
-      reason = error.message;
-    } else if (signal.aborted) {
-      outcome = "not_run";
-      reason = "사용자 중단";
-    } else if (timeout.aborted) {
-      outcome = "failed";
-      reason =
-        sceneDeadlineAt >= globalDeadlineAt
-          ? "전체 시간 한도로 장면을 멈춤"
-          : "장면 시간 초과";
-    } else {
-      outcome = "failed";
-      reason =
-        `오류: ${error instanceof Error ? error.message : String(error)}`.slice(
-          0,
-          300
-        );
-    }
+    const failed = sceneFailure(error, {
+      userStopped: signal.aborted,
+      sceneTimedOut: timeout.aborted,
+      wholeRunCap: sceneDeadlineAt >= globalDeadlineAt,
+    });
+    outcome = failed.outcome;
+    reason = failed.reason;
+    failures = failed.failures;
   }
-  const cleanup = await cleanupScene({ server, harnessDir, marker });
+  // 도구는 harness 지우기를 상한에서 보고받고 넘어간다: 진짜 끝은 시험 소유자만 기다린다.
+  const { cleanup } = await cleanupScene({ server, harnessDir, marker });
   if (!sceneCleanedUp(cleanup)) {
     checks = [
       ...checks,
@@ -414,6 +445,7 @@ async function runScene({
     ...base,
     outcome,
     reason,
+    failures,
     seconds: (Date.now() - at) / 1000,
     liveRuns: sceneEntries.filter((e) => e.kind === "claim").length,
     refusedRuns: sceneEntries.filter((e) => e.kind === "refused").length,
@@ -436,140 +468,232 @@ function sceneCleanedUp(cleanup) {
   );
 }
 
-export async function prepareScene(ready, root = tmpdir()) {
-  const made = [];
-  try {
-    const home = await mkdtemp(path.join(root, "babojubot-chaos-home-"));
-    made.push(home);
-    const harnessDir = await mkdtemp(path.join(root, "babojubot-chaos-scene-"));
-    made.push(harnessDir);
-    await chmod(home, 0o700);
-    await chmod(harnessDir, 0o700);
-    ready();
-    return { home, harnessDir };
-  } catch (error) {
-    // 폴더마다 터미널에 알린다(`reportedStep`). 모은 실패의 코드는 하나라 폴더를 밝히지 못한다.
-    await continueAfterFailure(
-      () =>
-        attemptAll(
-          made.map((dir) =>
-            reportedStep(
-              (cleanupError) =>
-                `could not confirm the removal of scene folder ${dir} after a failed start (${failureCode(cleanupError)})`,
-              () => removeFolderWithin(dir)
-            )
-          )
-        ),
-      (cleanupError) =>
-        console.error(
-          `[chaos] the removal of scene folders after a failed start was not confirmed (${failureCode(cleanupError)})`
-        )
-    );
-    throw error;
-  }
+/**
+ * 장면의 실패를 판정·이유·실패 부분으로 나눈다. 실패 부분은 원인 코드와 구조만 남기고 메시지·출력 꼬리는 담지 않는다.
+ * @param {unknown} error
+ * @param {{ userStopped: boolean, sceneTimedOut: boolean, wholeRunCap: boolean }} state
+ */
+export function sceneFailure(
+  error,
+  { userStopped, sceneTimedOut, wholeRunCap }
+) {
+  if (error instanceof NotRun)
+    return { outcome: "not_run", reason: error.message, failures: [] };
+  if (error instanceof InvariantBroken)
+    return { outcome: "failed", reason: error.message, failures: [] };
+  const failures = combinedParts(error).map(failurePart);
+  if (userStopped)
+    return { outcome: "not_run", reason: "사용자 중단", failures };
+  if (sceneTimedOut)
+    return {
+      outcome: "failed",
+      reason: wholeRunCap ? "전체 시간 한도로 장면을 멈춤" : "장면 시간 초과",
+      failures,
+    };
+  return {
+    outcome: "failed",
+    reason:
+      `오류: ${error instanceof Error ? error.message : String(error)}`.slice(
+        0,
+        300
+      ),
+    failures,
+  };
 }
 
-/** `signal`은 이 파일의 시험이 거절을 낼 때만 바꾼다. */
-export function signalCommands(pids, signal = killUnlessGone) {
-  return attemptAll(
-    pids.map((pid) =>
-      reportedStep(
-        (error) =>
-          `could not stop test command ${pid} (${failureCode(error.cause ?? error)})`,
-        () => signal(pid)
+/**
+ * 장면 폴더(홈·harness)를 만든다. 보고(`reported`)는 만든 폴더나 원래 실패이고, 실패하면 그때까지 만든 폴더의 지우기를 상한에서 보고받는다.
+ * 진짜 끝(`ended`)은 그 지우기들이 실제로 끝날 때 오고 상한 뒤에 난 실패를 모아 낸다(준비가 성공하면 바로 온다).
+ */
+export function prepareScene(ready, root = tmpdir()) {
+  /** @type {Promise<void>[]} */
+  const removals = [];
+  const reported = (async () => {
+    const made = [];
+    try {
+      const home = await mkdtemp(path.join(root, "babojubot-chaos-home-"));
+      made.push(home);
+      const harnessDir = await mkdtemp(
+        path.join(root, "babojubot-chaos-scene-")
+      );
+      made.push(harnessDir);
+      await chmod(home, 0o700);
+      await chmod(harnessDir, 0o700);
+      ready();
+      return { home, harnessDir };
+    } catch (error) {
+      // 폴더마다 터미널에 알린다(`reportedStep`). 모은 실패의 코드는 하나라 폴더를 밝히지 못한다.
+      await continueAfterFailure(
+        () =>
+          attemptAll(
+            made.map((dir) =>
+              reportedStep(
+                (cleanupError) =>
+                  `could not confirm the removal of scene folder ${dir} after a failed start (${failureCode(cleanupError)})`,
+                () => {
+                  const removal = folderRemoval(dir);
+                  removals.push(removal.ended);
+                  return removal.reported;
+                }
+              )
+            )
+          ),
+        (cleanupError) =>
+          console.error(
+            `[chaos] the removal of scene folders after a failed start was not confirmed (${failureCode(cleanupError)})`
+          )
+      );
+      throw error;
+    }
+  })();
+  return {
+    reported,
+    ended: awaitedLater(
+      settled(reported).then(() =>
+        attemptAll(
+          removals.map((end) => () => end),
+          "[chaos] scene folders removed after a failed start failed after their limit"
+        )
       )
     ),
-    "[chaos] test commands could not be signalled"
-  );
+  };
 }
 
+/**
+ * 끝을 확인하지 못한 정리 단계의 실패 하나. 모은 실패는 원소마다 적는다: `code`는 그 실패의, `cause`는 그 원인의 code이고, `pid`는 프로세스
+ * 확인 실패가 가진 번호다. 서버 정리(`dispose`) 안 원소의 대상과 폴더 경로는 증거에 넣지 않고 터미널 알림에만 남긴다.
+ * @typedef {{ step: string } & import("./failure-parts.ts").FailurePart} SceneFailure
+ */
+
 export async function cleanupScene({ server, harnessDir, marker }) {
-  const step = reportedStep;
-  const code = (error) => failureCode(error.cause ?? error);
+  /** @type {SceneFailure[]} */
+  const failures = [];
+  /** @type {(step: string, failure: unknown) => void} */
+  const record = (step, failure) => {
+    for (const part of combinedParts(failure))
+      failures.push({ step, ...failurePart(part) });
+  };
+  let notEnded = 0;
+  /** 끝을 확인하지 못한 것 하나(명령은 번호마다): 기록하고 센다. harness 폴더는 이 수가 0일 때만 지운다. */
+  /** @type {(step: string, failure: unknown) => void} */
+  const unconfirmed = (step, failure) => {
+    notEnded += 1;
+    record(step, failure);
+  };
+  /** 시도 하나: 실패하면 터미널에 알린다(`reportedStep`). */
+  const attempt = async (step, describe, work) => {
+    const failed = await attemptEach([reportedStep(describe, work)]);
+    if (failed.length) unconfirmed(step, failed[0]);
+  };
   /** @type {Awaited<ReturnType<typeof server.dispose>> | undefined} */
   let leftovers;
   /** @type {ReturnType<typeof busyPids> | undefined} */
   let left;
-  const serverAndList = await attemptEach([
-    // 서버 정리(`dispose`)는 원소마다 터미널에 알린다(`reportedStep`). 모은 실패면 이 줄의 코드는 하나("AggregateError")다.
-    step(
-      (error) => `scene server cleanup failed (${failureCode(error)})`,
-      async () => {
-        leftovers = await server.dispose();
-      }
-    ),
-    // 이 장면 표시가 붙은 시험용 명령만 남아 있으면 끝낸다. 다른 작업의 프로세스는 표시가 달라 건드리지 않는다.
-    // 조회가 실패하면 남은 명령을 모르므로 그 수를 비우고(null) 문제로 센 뒤 나머지 정리를 이어 간다.
-    step(
-      (error) => `could not list test commands (${code(error)})`,
+  await attempt(
+    "server cleanup",
+    (error) => `scene server cleanup failed (${failureCode(error)})`,
+    async () => {
+      leftovers = await server.dispose();
+    }
+  );
+  // 이 장면 표시가 붙은 시험용 명령만 남아 있으면 끝낸다. 다른 작업의 프로세스는 표시가 달라 건드리지 않는다.
+  // 조회가 실패하면 남은 명령을 모르므로 그 수를 비우고(null) 문제로 센 뒤 나머지 정리를 이어 간다.
+  await attempt(
+    "command list",
+    (error) => `could not list test commands (${failureCode(error)})`,
+    () => {
+      left = busyPids(marker);
+    }
+  );
+  // 목록을 만든 뒤 다른 정리를 기다렸으므로, 그 번호가 아직 이 장면의 명령인지 신호 바로 앞에서 한 번 다시 본다(신호는 동기라 그 사이에
+  // I/O 기다림이 없다). 다시 보기는 한 번이라 `pgrep`은 명령 수와 상관없이 두 번이다(정리 상한이 명령 수로 늘지 않는다).
+  /** @type {number[]} */
+  let current = [];
+  if (left?.length)
+    await attempt(
+      "command relist",
+      (error) =>
+        `could not list the test commands again before stopping them (${failureCode(error)})`,
       () => {
-        left = busyPids(marker);
+        current = busyPids(marker);
       }
-    ),
-  ]);
-  let survivors = [];
-  const commands = await attemptEach([
-    // 목록을 만든 뒤 다른 정리를 기다렸으므로, 그 번호가 아직 이 장면의 명령인지 신호 바로 앞에서 한 번 다시 본다(신호는 동기라 그 사이에
-    // I/O 기다림이 없다). 다시 보기는 한 번이라 `pgrep`은 명령 수와 상관없이 두 번이다(정리 상한이 명령 수로 늘지 않는다).
-    step(
-      (error) => `could not stop the test commands (${code(error)})`,
-      async () => {
-        if (!left?.length) return;
-        const current = busyPids(marker);
-        await signalCommands(left.filter((pid) => current.includes(pid)));
-      }
-    ),
-    step(
-      (error) => `could not confirm the test commands ended (${code(error)})`,
-      async () => {
-        survivors = await stillRunning(left ?? [], commandEndWaitMs);
-      }
-    ),
-    step(
-      (error) => error.message,
-      () => {
-        if (survivors.length)
-          throw new Error(
-            `test commands still running after SIGKILL: ${survivors.join(", ")}`
-          );
-      }
-    ),
-  ]);
+    );
+  // 신호는 다시 본 목록에도 있는 번호에만 보낸다: 없는 번호는 끝났거나 다른 프로세스가 다시 쓴 번호다. 끝은 신호를 실제로 보낸 번호만
+  // 확인하고(`endCommands`), 신호·조회 실패와 끝나지 않은 명령은 번호마다 알리고 기록하며 하나씩 센다.
+  const candidates = (left ?? []).filter((each) => current.includes(each));
+  /** @type {Awaited<ReturnType<typeof endCommands>> | undefined} */
+  let ends;
+  await attempt(
+    "command end",
+    (error) =>
+      `could not confirm the test commands ended (${failureCode(error)})`,
+    async () => {
+      ends = await endCommands(candidates, realClock);
+    }
+  );
+  /** @type {(step: string, failure: unknown) => void} */
+  const commandFailed = (step, failure) => {
+    console.error(
+      `[chaos] ${failure instanceof Error ? failure.message : String(failure)} (${failureCode(failure instanceof Error && failure.cause !== undefined ? failure.cause : failure)})`
+    );
+    unconfirmed(step, failure);
+  };
+  for (const failure of ends?.signalFailures ?? [])
+    commandFailed("command signal", failure);
+  for (const failure of ends?.checkFailures ?? [])
+    commandFailed("command end", failure);
+  for (const pid of ends?.left ?? [])
+    commandFailed(
+      "command end",
+      new ProcessCheckFailure({ code: "NOT_ENDED", pid, signal: "SIGKILL" })
+    );
   // 장면 서버와 시험용 명령은 harness 폴더를 쓴다. 그 끝을 모두 확인했을 때만 지운다: 지우면 아직 쓰는 프로세스가 남은 채로 정리된 것처럼
   // 보인다.
-  const notEnded = serverAndList.length + commands.length;
   /** @type {import("./chaos-server.mjs").FolderEnd} */
   let harness = "kept";
+  /** @type {Promise<void>} */
+  let harnessRemoval = Promise.resolve();
   if (notEnded)
     console.error(
       `[chaos] the scene harness folder ${harnessDir} is kept: the scene server or its commands were not confirmed ended`
     );
   else {
-    const removal = await removeEndedFolder(harnessDir);
+    const removing = removeEndedFolder(harnessDir);
+    harnessRemoval = removing.ended;
+    const removal = await removing.reported;
     harness = removal.end;
-    if (removal.end === "unconfirmed")
+    if (removal.end === "unconfirmed") {
       console.error(
-        `[chaos] could not confirm that the scene harness folder was removed (${code(removal.failure)})`
+        `[chaos] could not confirm that the scene harness folder was removed (${failureCode(removal.failure)})`
       );
+      record("harness removal", removal.failure);
+    }
   }
   // 폴더 칸은 지우기를 실제로 한 결과다(뒤에 조회해 짐작하지 않는다: 조회 실패도 "없음"으로 나온다). 홈의 남김은 서버 정리(`dispose`)가
   // 지우기를 시작하기 전에 거절했거나 기록을 지키려 남긴 것이다.
   /** @type {import("./chaos-server.mjs").FolderEnd} */
   const home = leftovers === undefined ? "kept" : leftovers.home;
+  if (home === "unconfirmed") record("home removal", leftovers?.homeFailure);
+  // 결과는 증거로 적히므로 진짜 끝(promise)은 그 밖에 둔다.
   return {
-    serverStopped: !server.running,
-    home,
-    // 서버 정리(`dispose`)가 결과를 주지 못했으면 남은 DB·기록을 모른다. "남은 것 없음"(false·0)으로 적지 않고 모름(null)으로 적는다.
-    postgresLeft: leftovers?.postgres ?? null,
-    providerRecordsFound: leftovers?.providerRecordsFound ?? null,
-    providerRecordsLeft: leftovers?.providerRecordsLeft ?? null,
-    // 정리에 들어갈 때 시험용 명령이 남아 있었다는 것 자체가 정리 실패의 신호다. 끈 뒤에 끝났는지와 상관없이 그 수를 센다.
-    commandPidsLeft: left?.length ?? null,
-    harness,
-    // 남긴 폴더는 여기서 다시 세지 않는다: 서버·명령의 끝 확인 실패는 `notEnded`로 세고, 기록을 지키려 남긴 홈은 `providerRecordsLeft`가
-    // 장면을 정리되지 않은 것으로 만든다(`sceneCleanedUp`). 지우기를 확인하지 못한 폴더는 하나씩 센다.
-    problems:
-      notEnded + folderOutcome(home).problem + folderOutcome(harness).problem,
+    harnessRemoval,
+    cleanup: {
+      serverStopped: !server.running,
+      home,
+      // 서버 정리(`dispose`)가 결과를 주지 못했으면 남은 DB·기록을 모른다. "남은 것 없음"(false·0)으로 적지 않고 모름(null)으로 적는다.
+      postgresLeft: leftovers?.postgres ?? null,
+      providerRecordsFound: leftovers?.providerRecordsFound ?? null,
+      providerRecordsLeft: leftovers?.providerRecordsLeft ?? null,
+      // 정리에 들어갈 때 시험용 명령이 남아 있었다는 것 자체가 정리 실패의 신호다. 끈 뒤에 끝났는지와 상관없이 그 수를 센다.
+      commandPidsLeft: left?.length ?? null,
+      // 끝을 확인하지 못한 정리 단계의 실패(`SceneFailure`, 차례대로). 터미널 알림이 사라진 뒤에도 기록에서 원인을 읽는다.
+      failures,
+      harness,
+      // 남긴 폴더는 여기서 다시 세지 않는다: 서버·명령의 끝 확인 실패는 `notEnded`로 세고, 기록을 지키려 남긴 홈은 `providerRecordsLeft`가
+      // 장면을 정리되지 않은 것으로 만든다(`sceneCleanedUp`). 지우기를 확인하지 못한 폴더는 하나씩 센다.
+      problems:
+        notEnded + folderOutcome(home).problem + folderOutcome(harness).problem,
+    },
   };
 }
 

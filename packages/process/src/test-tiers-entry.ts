@@ -8,9 +8,11 @@ export {
   ownerCleanupMs,
   runnerTestMs,
   stageTierMs,
+  suiteContextVariable,
   suiteSetupMs,
   UnjudgedStep,
   vitestTeardownMs,
+  type SuiteContext,
   type SuiteStep,
   type TierName,
 } from "./test-tiers.ts";

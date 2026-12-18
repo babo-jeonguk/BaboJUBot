@@ -19,12 +19,12 @@ export type VitestSuite = {
   include: string[];
   exclude?: string[];
 } & SuiteLimits;
-/** `files`는 저장소 기준 경로다. */
+/** `files`는 저장소 기준 경로다. node:test 스위트는 실행기가 시험 파일에 넘기는 문맥이라 티어와 소유자를 늘 적는다. */
 export type NodeSuite = {
   name: string;
   runner: Runner<"node">;
   files: string[];
-} & SuiteLimits;
+} & Pick<SuiteStep, "tier" | "owner">;
 /** Playwright 묶음: 판정은 scripts/check-e2e-report.mjs가 E2E 폴더의 spec 목록으로 따로 한다. */
 export type PlaywrightSuite = {
   name: string;
@@ -139,6 +139,8 @@ export const testSuites: TestSuite[] = [
   {
     name: "check-rules",
     runner: "node",
+    tier: "quick",
+    owner: { test: true, suite: false },
     files: [
       "scripts/eslint-imports.test.mjs",
       "scripts/lint-access-shapes.test.mjs",
@@ -151,6 +153,8 @@ export const testSuites: TestSuite[] = [
   {
     name: "check-agents",
     runner: "node",
+    tier: "process",
+    owner: { test: true, suite: false },
     files: [
       ".agents/scripts/check-worker-change.test.ts",
       ".agents/scripts/json-field.test.ts",
@@ -164,15 +168,19 @@ export const testSuites: TestSuite[] = [
   {
     name: "check-scripts",
     runner: "node",
+    tier: "process",
+    owner: { test: true, suite: false },
     files: [
       "scripts/check-project.test.mjs",
       "scripts/check-code-map.test.mjs",
       "scripts/markdown.test.ts",
       "scripts/boot-check-overview.test.ts",
+      "scripts/boot-check-output.test.ts",
       "scripts/exit-after-output.test.ts",
       "scripts/gh-post.test.mjs",
       "scripts/ci-test-gate.test.mjs",
       "scripts/check-test-reports.test.mjs",
+      "scripts/run-node-tests.test.ts",
       "scripts/ci-job-failures.test.mjs",
       "scripts/ci-downloads.test.mjs",
       "scripts/ci-changes.test.mjs",
@@ -197,18 +205,31 @@ export const testSuites: TestSuite[] = [
   {
     name: "boot-check",
     runner: "node",
-    files: ["scripts/boot-check-flow.test.mjs", "scripts/boot-check.test.mjs"],
+    tier: "process",
+    owner: { test: true, suite: false },
+    files: [
+      "scripts/boot-check-flow.test.mjs",
+      "scripts/server-output.test.ts",
+      "scripts/server-launch.test.ts",
+      "scripts/boot-check-server.test.ts",
+      "scripts/boot-check-postgres.test.ts",
+      "scripts/boot-check.test.mjs",
+    ],
   },
   // CI 집계 판정이 macOS·Windows에서도 도는지(Linux는 check-scripts가 같은 파일을 돈다).
   {
     name: "ci-gate",
     runner: "node",
+    tier: "quick",
+    owner: { test: true, suite: false },
     files: ["scripts/ci-test-gate.test.mjs"],
   },
   // 작업자 실행기를 macOS·Windows에서 돈다(Linux는 check-agents가 같은 파일을 돈다).
   {
     name: "worker-runner",
     runner: "node",
+    tier: "process",
+    owner: { test: true, suite: false },
     files: [
       ".agents/scripts/run-worker.test.ts",
       ".agents/scripts/worker-run.test.ts",
@@ -221,12 +242,27 @@ export const testInputs = ["scripts/fixtures/**"];
 
 const byName = new Map(testSuites.map((suite) => [suite.name, suite]));
 
+export type UnknownSuiteDetail = { code: "UNKNOWN_SUITE"; suite: string };
+
+export const unknownSuiteMessage = ({ suite }: UnknownSuiteDetail): string =>
+  `unknown test suite "${suite}" (scripts/test-suites.ts: ${[...byName.keys()].join(", ")})`;
+
+/** 이 정의에 없는 스위트 이름. 글은 사람에게 보이는 안내이고, 시험은 `detail`로 가린다. */
+export class UnknownSuite extends Error {
+  readonly code: UnknownSuiteDetail["code"];
+  readonly detail: UnknownSuiteDetail;
+
+  constructor(detail: UnknownSuiteDetail) {
+    super(unknownSuiteMessage(detail));
+    this.name = "UnknownSuite";
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 export function suiteNamed(name: string): TestSuite {
   const suite = byName.get(name);
-  if (!suite)
-    throw new Error(
-      `unknown test suite "${name}" (scripts/test-suites.ts: ${[...byName.keys()].join(", ")})`
-    );
+  if (!suite) throw new UnknownSuite({ code: "UNKNOWN_SUITE", suite: name });
   return suite;
 }
 
@@ -242,6 +278,8 @@ export function suiteFiles(suite: TestSuite, files: string[]): string[] {
       return matching(files, suite.folder, suite.include, suite.exclude ?? []);
     case "playwright":
       return matching(files, suite.folder, suite.include, []);
+    default:
+      return suite satisfies never;
   }
 }
 
@@ -274,6 +312,41 @@ export function isTestInput(file: string): boolean {
 /** 판정 단계가 보고 폴더에 남기는 표식. 그 뒤에 도는 묶음의 보고서는 판정되지 않으므로 시작하지 않는다. */
 export const judgedMarker = "judged";
 
+export type ReportRefusal =
+  | { code: "REPORT_FOLDER_MISSING"; suite: string }
+  | { code: "REPORTS_JUDGED"; suite: string; marker: string }
+  | { code: "PART_WITH_REPORTS"; suite: string };
+
+function refusalMessage(detail: ReportRefusal): string {
+  switch (detail.code) {
+    case "REPORT_FOLDER_MISSING":
+      return `test suite ${detail.suite} runs where CI requires a report (BABOJUBOT_REQUIRE_TEST_REPORTS=1) but no report folder is given (BABOJUBOT_TEST_REPORTS); run it in a job that gives one and checks the counts (scripts/check-test-reports.mjs)`;
+    case "REPORTS_JUDGED":
+      return `test suite ${detail.suite} runs after this job's reports were judged (${detail.marker}); run it before the job's "Check test counts" step`;
+    case "PART_WITH_REPORTS":
+      return `a part of test suite ${detail.suite} runs where reports are collected (BABOJUBOT_TEST_REPORTS); run the whole suite there, or the part where no report folder is given`;
+    default:
+      return detail satisfies never;
+  }
+}
+
+/** 거절에 실행기가 stderr로 내보내는 글 전체. */
+export const renderRefusal = (detail: ReportRefusal): string =>
+  `${refusalMessage(detail)}\n`;
+
+/** 스위트가 보고서 규칙에 맞지 않아 시작하지 않는다. 글은 사람에게 보이는 안내이고, 시험은 `code`로 가린다. */
+export class ReportRefused extends Error {
+  readonly code: ReportRefusal["code"];
+  readonly detail: ReportRefusal;
+
+  constructor(detail: ReportRefusal) {
+    super(refusalMessage(detail));
+    this.name = "ReportRefused";
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /** 보고 폴더가 없으면(로컬) undefined다. */
 export function reportFolder(
   name: string,
@@ -282,14 +355,11 @@ export function reportFolder(
   const folder = env.BABOJUBOT_TEST_REPORTS || undefined;
   if (folder === undefined) {
     if (env.BABOJUBOT_REQUIRE_TEST_REPORTS === "1")
-      throw new Error(
-        `test suite ${name} runs where CI requires a report (BABOJUBOT_REQUIRE_TEST_REPORTS=1) but no report folder is given (BABOJUBOT_TEST_REPORTS); run it in a job that gives one and checks the counts (scripts/check-test-reports.mjs)`
-      );
+      throw new ReportRefused({ code: "REPORT_FOLDER_MISSING", suite: name });
     return undefined;
   }
-  if (statSync(path.join(folder, judgedMarker), { throwIfNoEntry: false }))
-    throw new Error(
-      `test suite ${name} runs after this job's reports were judged (${path.join(folder, judgedMarker)}); run it before the job's "Check test counts" step`
-    );
+  const marker = path.join(folder, judgedMarker);
+  if (statSync(marker, { throwIfNoEntry: false }))
+    throw new ReportRefused({ code: "REPORTS_JUDGED", suite: name, marker });
   return folder;
 }

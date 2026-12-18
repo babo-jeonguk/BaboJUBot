@@ -4,6 +4,8 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import {
+  awaitedLater,
+  folderRemoval,
   killUnlessGone,
   lifelineHolder,
   processAlive,
@@ -27,6 +29,8 @@ declare module "./within-support.ts" {
     TEST_CLEANUP_HOLDER_FOLDER: Record<string, never>;
     /** 시한 안에 끝나지 않는 폴더 지우기를 기다리는 단계. */
     TEST_CLEANUP_REMOVE_FOLDER: Record<string, never>;
+    /** 상한에서 보고한 폴더 지우기의 진짜 끝을 기다리는 단계. */
+    TEST_CLEANUP_REMOVAL_ENDED: Record<string, never>;
   }
 }
 
@@ -251,15 +255,139 @@ describe("lifelineHolder", () => {
   });
 });
 
+/** 받은 인수를 남기는 `rm` 대역: 지우기가 그 폴더를 지우는 옵션으로 불렀는지 시험이 단언한다. */
+function recordingRm(answer: () => Promise<void>) {
+  const received: unknown[][] = [];
+  return {
+    received,
+    rm: (...args: [string, { recursive: true; force: true }]) => {
+      received.push(args);
+      return answer();
+    },
+  };
+}
+const removedWith = (folder: string) => [
+  [folder, { recursive: true, force: true }],
+];
+
+describe("folderRemoval", () => {
+  // 상한은 보고만 끝낸다: 진짜 끝은 지우기 자체가 끝날 때 온다.
+  it("reports at its limit while its end waits for the removal itself", async () => {
+    const removing = Promise.withResolvers<void>();
+    const { rm, received } = recordingRm(() => removing.promise);
+    const removal = folderRemoval("/the/stuck/folder", {
+      rm,
+      removeTimeoutMs: 50,
+    });
+    const order: string[] = [];
+    const ended = awaitedLater(
+      removal.ended.then(() => {
+        order.push("removal ended");
+      })
+    );
+    expect(
+      await owner.rejection(
+        owner.acquire(
+          () => removal.reported,
+          "ends by itself",
+          "the stuck folder's report"
+        ),
+        "TEST_CLEANUP_REMOVE_FOLDER"
+      )
+    ).toEqual(
+      failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "FOLDER_REMOVE",
+        subject: { folder: "/the/stuck/folder" },
+        ms: 50,
+      })
+    );
+    order.push("reported");
+    removing.resolve();
+    await owner.within(
+      owner.acquire(() => ended, "ends by itself", "the stuck folder's end"),
+      "TEST_CLEANUP_REMOVAL_ENDED"
+    );
+    expect(order).toEqual(["reported", "removal ended"]);
+    expect(received).toEqual(removedWith("/the/stuck/folder"));
+  });
+
+  // 상한 뒤에 난 실패는 보고가 알리지 못했다: 진짜 끝을 기다린 쪽이 그 실패를 받는다.
+  it("ends with the failure the removal met after its limit", async () => {
+    const removing = Promise.withResolvers<void>();
+    // 거절은 지우기가 기다린다(시험은 상한 뒤에 거절시킨다).
+    const removed = awaitedLater(removing.promise);
+    const { rm, received } = recordingRm(() => removed);
+    const removal = folderRemoval("/the/stuck/folder", {
+      rm,
+      removeTimeoutMs: 50,
+    });
+    expect(
+      await owner.rejection(
+        owner.acquire(
+          () => removal.reported,
+          "ends by itself",
+          "the stuck folder's report"
+        ),
+        "TEST_CLEANUP_REMOVE_FOLDER"
+      )
+    ).toBeInstanceOf(StageTimeout);
+    const refused = Object.assign(new Error("permission denied"), {
+      code: "EACCES",
+    });
+    removing.reject(refused);
+    expect(
+      await owner.rejection(
+        owner.acquire(
+          () => removal.ended,
+          "ends by itself",
+          "the stuck folder's end"
+        ),
+        "TEST_CLEANUP_REMOVAL_ENDED"
+      )
+    ).toBe(refused);
+    expect(received).toEqual(removedWith("/the/stuck/folder"));
+  });
+
+  // 상한 전에 난 실패는 보고가 이미 알렸다: 진짜 끝은 같은 실패를 다시 내지 않는다.
+  it("ends without repeating the failure its report carried", async () => {
+    const refused = Object.assign(new Error("permission denied"), {
+      code: "EACCES",
+    });
+    const { rm, received } = recordingRm(() => Promise.reject(refused));
+    const removal = folderRemoval("/the/refused/folder", { rm });
+    expect(
+      await owner.rejection(
+        owner.acquire(
+          () => removal.reported,
+          "ends by itself",
+          "the refused folder's report"
+        ),
+        "TEST_CLEANUP_REMOVE_FOLDER"
+      )
+    ).toBe(refused);
+    await owner.within(
+      owner.acquire(
+        () => removal.ended,
+        "ends by itself",
+        "the refused folder's end"
+      ),
+      "TEST_CLEANUP_REMOVAL_ENDED"
+    );
+    expect(received).toEqual(removedWith("/the/refused/folder"));
+  });
+});
+
 describe("removeFolderWithin", () => {
   // 폴더 지우기를 기다리는 데는 이름 있는 상한을 둔다: 지우기가 매달리면 정리가 이름 없이 hook 시한까지 멈춘다.
   it("fails naming the folder when removing it does not end within its bound", async () => {
+    const { rm, received } = recordingRm(() => new Promise<never>(() => {}));
     expect(
       await owner.rejection(
         owner.acquire(
           () =>
             removeFolderWithin("/the/stuck/folder", {
-              rm: () => new Promise<never>(() => {}),
+              rm,
               removeTimeoutMs: 50,
             }),
           "ends by itself",
@@ -275,5 +403,6 @@ describe("removeFolderWithin", () => {
         ms: 50,
       })
     );
+    expect(received).toEqual(removedWith("/the/stuck/folder"));
   });
 });

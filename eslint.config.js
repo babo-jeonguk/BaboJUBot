@@ -137,38 +137,40 @@ const processPackageLaunchMessage =
 
 const getBuiltinModule = "getBuiltinModule";
 
+/** 실행 경계 밖에서 child_process 금지를 피하는 구문. 글 끝에 그 패키지의 실행 안내를 붙인다. */
+const launchSyntax = (launchMessage) => ({
+  computedImport: {
+    // 문자열 경로는 product/launch-boundary가 본다.
+    selector: "ImportExpression:not([source.type='Literal'])",
+    message: `계산한 경로·template literal의 dynamic import는 무엇을 가져오는지 lint가 볼 수 없어 child_process 금지를 피합니다. 경로를 문자열 그대로 적으세요(\`await import("./claude.ts")\`). ${launchMessage}`,
+  },
+  getBuiltinModule: {
+    selector: [
+      `ImportSpecifier[imported.name='${getBuiltinModule}']`,
+      `ExportSpecifier[local.name='${getBuiltinModule}']`,
+      `MemberExpression[property.name='${getBuiltinModule}']`,
+      `MemberExpression[property.value='${getBuiltinModule}']`,
+      `ObjectPattern > Property[key.name='${getBuiltinModule}']`,
+    ].join(", "),
+    message: `process.getBuiltinModule은 import 검사를 거치지 않고 모듈을 불러오므로 child_process 금지를 피합니다. 패키지는 import로 가져오세요. ${launchMessage}`,
+  },
+  computedProcessProperty: {
+    // process[name]·globalThis.process[name]. 이름을 그대로 적은 읽기와 process.env[name]은 보지 않는다.
+    selector:
+      "MemberExpression[computed=true]:not([property.type='Literal']):matches([object.name='process'], [object.object.name='globalThis'][object.property.name='process'])",
+    message: `process의 속성을 계산한 이름으로 읽으면 getBuiltinModule 같은 모듈 불러오기를 lint가 볼 수 없습니다. 속성 이름을 그대로 적으세요(process.env[name]처럼 그 안의 값은 그대로 읽습니다). ${launchMessage}`,
+  },
+});
+
 /** @returns {import("eslint").Linter.Config} */
-function launchBoundary(files, owners, launchMessage) {
+function launchBoundary(files, owners, launchMessage, syntax) {
   return {
     files,
     ignores: [...testFiles, ...owners],
     plugins: { product: productRules },
     rules: {
       "product/launch-boundary": ["error", { message: launchMessage }],
-      "no-restricted-syntax": [
-        "error",
-        {
-          // 문자열 경로는 product/launch-boundary가 본다.
-          selector: "ImportExpression:not([source.type='Literal'])",
-          message: `계산한 경로·template literal의 dynamic import는 무엇을 가져오는지 lint가 볼 수 없어 child_process 금지를 피합니다. 경로를 문자열 그대로 적으세요(\`await import("./claude.ts")\`). ${launchMessage}`,
-        },
-        {
-          selector: [
-            `ImportSpecifier[imported.name='${getBuiltinModule}']`,
-            `ExportSpecifier[local.name='${getBuiltinModule}']`,
-            `MemberExpression[property.name='${getBuiltinModule}']`,
-            `MemberExpression[property.value='${getBuiltinModule}']`,
-            `ObjectPattern > Property[key.name='${getBuiltinModule}']`,
-          ].join(", "),
-          message: `process.getBuiltinModule은 import 검사를 거치지 않고 모듈을 불러오므로 child_process 금지를 피합니다. 패키지는 import로 가져오세요. ${launchMessage}`,
-        },
-        {
-          // process[name]·globalThis.process[name]. 이름을 그대로 적은 읽기와 process.env[name]은 보지 않는다.
-          selector:
-            "MemberExpression[computed=true]:not([property.type='Literal']):matches([object.name='process'], [object.object.name='globalThis'][object.property.name='process'])",
-          message: `process의 속성을 계산한 이름으로 읽으면 getBuiltinModule 같은 모듈 불러오기를 lint가 볼 수 없습니다. 속성 이름을 그대로 적으세요(process.env[name]처럼 그 안의 값은 그대로 읽습니다). ${launchMessage}`,
-        },
-      ],
+      "no-restricted-syntax": ["error", ...Object.values(syntax)],
     },
   };
 }
@@ -207,28 +209,68 @@ const removeFolderMessage =
   "시험의 폴더 지우기는 removeFolder(@babojubot/process/remove-folder)로 합니다. 폴더 안에서 돈 프로그램의 종료와 stdio 닫힘을 먼저 기다린 뒤 부르세요. Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다.";
 const scriptRemoveFolderMessage =
   "스크립트의 폴더 지우기는 removeFolderWithin(@babojubot/process/test-cleanup)으로 합니다. 상한 안에서 지우고 Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다. 폴더 안에서 돈 프로그램의 끝을 확인한 뒤에만 부르세요.";
-const folderRemovalRules = (message) => [
-  {
-    selector: `CallExpression[callee.name=${recursiveRemovers}] > ObjectExpression.arguments > Property[key.name='recursive']`,
+const folderRemovalSyntax = (message) => ({
+  removal: {
+    selector: [
+      `CallExpression[callee.name=${recursiveRemovers}] > ObjectExpression.arguments > Property[key.name='recursive']`,
+      `CallExpression[callee.property.name=${recursiveRemovers}] > ObjectExpression.arguments > Property[key.name='recursive']`,
+      `CallExpression[callee.name=${folderRemovers}]`,
+      `CallExpression[callee.property.name=${folderRemovers}]`,
+    ].join(", "),
     message,
   },
-  {
-    selector: `CallExpression[callee.property.name=${recursiveRemovers}] > ObjectExpression.arguments > Property[key.name='recursive']`,
-    message,
-  },
-  {
-    selector: `CallExpression[callee.name=${folderRemovers}], CallExpression[callee.property.name=${folderRemovers}]`,
-    message,
-  },
-  {
+  renamedImport: {
     selector: `ImportDeclaration[source.value=/^(node:)?fs(\\/promises)?$/] > ImportSpecifier[imported.name=${removers}][local.name!=${removers}]`,
     message: `fs의 지우기 함수 이름을 바꿔 가져오면 폴더 지우기 검사를 피합니다. 이름 그대로 가져오세요. ${message}`,
   },
-];
+});
 
 const assertions = ":matches(TSAsExpression, TSTypeAssertion)";
 const fixtureAlternatives =
   "실제 값을 흉내 내는 데이터는 완전한 값으로 만들어 `satisfies T`나 타입 표기(`const x: T = …`)로 확인하고, 있는 가짜·builder(`fakeDeclarations`·`createScriptedRuntime` 등)를 재사용하세요. 진입점이 정말 일부 필드만 쓰면 그 매개변수 타입을 그 범위(`Pick<T, …>`)로 좁힙니다.";
+
+/** 옵션으로 글을 받는 규칙(`product/launch-boundary`)에 넘기는 실행 안내. 시험이 푼 설정의 옵션과 견준다. */
+export const launchMessages = {
+  runtime: runtimeLaunchMessage,
+  processPackage: processPackageLaunchMessage,
+};
+
+/** `no-restricted-syntax` 항목 전부를 글 하나마다 이름 붙여 둔다. 시험은 진단을 이 글로 가린다. */
+export const restrictedSyntax = {
+  runtimeLaunch: launchSyntax(launchMessages.runtime),
+  processPackageLaunch: launchSyntax(launchMessages.processPackage),
+  testFolders: folderRemovalSyntax(removeFolderMessage),
+  scriptFolders: folderRemovalSyntax(scriptRemoveFolderMessage),
+  fixtures: {
+    doubleAssertion: {
+      selector: `${assertions}[expression.type=/^(TSAsExpression|TSTypeAssertion)$/][expression.typeAnnotation.type=/^TS(Unknown|Any)Keyword$/]`,
+      message: `unknown·any를 거친 이중 단언은 TypeScript가 두 타입이 겹치는지 보지 않게 해, T의 필수 필드가 빠지거나 T가 바뀌어도 타입 검사가 통과합니다. ${fixtureAlternatives} 있는 객체에 속성을 덧붙여 읽는 것이면 \`x as typeof x & { … }\` 한 번으로 씁니다.`,
+    },
+    asNever: {
+      selector: `${assertions}[typeAnnotation.type='TSNeverKeyword']`,
+      message: `\`as never\`는 어느 타입 자리에도 들어가는 값을 만들어 그 자리의 타입 검사를 끕니다. 시험 경로가 쓰지 않는 의존성은 읽으면 이름과 함께 실패하는 대역(\`unused\`, apps/server/test/stand-ins.ts)으로 넣고, 타입이 막는 값을 일부러 넣는 시험은 그 필드에만 \`outsideContract\`를 쓰거나 저장된 데이터라면 SQL로 넣습니다. ${fixtureAlternatives}`,
+    },
+    objectLiteralAssertion: {
+      // `as const`와 unknown·any로 바꾸는 단언은 데이터를 T로 주장하지 않아 보지 않고, never는 위 선택자가 본다.
+      selector: `${assertions}[expression.type='ObjectExpression']:not([typeAnnotation.type=/^TS(Unknown|Any|Never)Keyword$/]):not([typeAnnotation.typeName.name='const'])`,
+      message: `객체 리터럴에 붙인 \`{ … } as T\`는 필드를 빠뜨리거나 T에 없는 필드를 넣어도 통과합니다. ${fixtureAlternatives}`,
+    },
+  },
+  afterCommit: {
+    hubPublish: {
+      selector:
+        "CallExpression[callee.object.name='hub'][callee.property.name=/^publish/]",
+      message:
+        "저장 결과의 commit 뒤 할 일로 담아 applyAfterCommit으로 알립니다.",
+    },
+    dispatcherCall: {
+      selector:
+        "CallExpression[callee.object.name='dispatcher'][callee.property.name=/^(cancel|kick|kickOrganization|kickProvider)$/]",
+      message:
+        "저장 결과의 commit 뒤 할 일로 담아 applyAfterCommit으로 적용합니다.",
+    },
+  },
+};
 
 export default defineConfig([
   globalIgnores([
@@ -320,20 +362,8 @@ export default defineConfig([
       "tests/no-state-between-tests": "error",
       "no-restricted-syntax": [
         "error",
-        ...folderRemovalRules(removeFolderMessage),
-        {
-          selector: `${assertions}[expression.type=/^(TSAsExpression|TSTypeAssertion)$/][expression.typeAnnotation.type=/^TS(Unknown|Any)Keyword$/]`,
-          message: `unknown·any를 거친 이중 단언은 TypeScript가 두 타입이 겹치는지 보지 않게 해, T의 필수 필드가 빠지거나 T가 바뀌어도 타입 검사가 통과합니다. ${fixtureAlternatives} 있는 객체에 속성을 덧붙여 읽는 것이면 \`x as typeof x & { … }\` 한 번으로 씁니다.`,
-        },
-        {
-          selector: `${assertions}[typeAnnotation.type='TSNeverKeyword']`,
-          message: `\`as never\`는 어느 타입 자리에도 들어가는 값을 만들어 그 자리의 타입 검사를 끕니다. 시험 경로가 쓰지 않는 의존성은 읽으면 이름과 함께 실패하는 대역(\`unused\`, apps/server/test/stand-ins.ts)으로 넣고, 타입이 막는 값을 일부러 넣는 시험은 그 필드에만 \`outsideContract\`를 쓰거나 저장된 데이터라면 SQL로 넣습니다. ${fixtureAlternatives}`,
-        },
-        {
-          // `as const`와 unknown·any로 바꾸는 단언은 데이터를 T로 주장하지 않아 보지 않고, never는 위 선택자가 본다.
-          selector: `${assertions}[expression.type='ObjectExpression']:not([typeAnnotation.type=/^TS(Unknown|Any|Never)Keyword$/]):not([typeAnnotation.typeName.name='const'])`,
-          message: `객체 리터럴에 붙인 \`{ … } as T\`는 필드를 빠뜨리거나 T에 없는 필드를 넣어도 통과합니다. ${fixtureAlternatives}`,
-        },
+        ...Object.values(restrictedSyntax.testFolders),
+        ...Object.values(restrictedSyntax.fixtures),
       ],
     },
   },
@@ -364,6 +394,20 @@ export default defineConfig([
     ],
     plugins: { tests: testRules },
     rules: {
+      "tests/no-monkey-patch": "error",
+      "tests/no-untiered-entry": "error",
+    },
+  },
+  {
+    // node:test를 쓰는 다른 시험(스크립트·에이전트 도구)도 티어 소유자를 써 옛 입구를 쓰지 않고, 공유 객체를 바꾸지 않는다.
+    // 비동기 자식은 소유자의 ownChild로만 띄워, 놓기가 끝(close)까지 확인한다.
+    files: [
+      `scripts/**/*.test.${codeFormats}`,
+      `.agents/**/*.test.${codeFormats}`,
+    ],
+    plugins: { tests: testRules },
+    rules: {
+      "tests/launch-through-own-child": "error",
       "tests/no-monkey-patch": "error",
       "tests/no-untiered-entry": "error",
     },
@@ -456,18 +500,7 @@ export default defineConfig([
     rules: {
       "no-restricted-syntax": [
         "error",
-        {
-          selector:
-            "CallExpression[callee.object.name='hub'][callee.property.name=/^publish/]",
-          message:
-            "저장 결과의 commit 뒤 할 일로 담아 applyAfterCommit으로 알립니다.",
-        },
-        {
-          selector:
-            "CallExpression[callee.object.name='dispatcher'][callee.property.name=/^(cancel|kick|kickOrganization|kickProvider)$/]",
-          message:
-            "저장 결과의 commit 뒤 할 일로 담아 applyAfterCommit으로 적용합니다.",
-        },
+        ...Object.values(restrictedSyntax.afterCommit),
       ],
     },
   },
@@ -514,7 +547,7 @@ export default defineConfig([
     rules: {
       "no-restricted-syntax": [
         "error",
-        ...folderRemovalRules(scriptRemoveFolderMessage),
+        ...Object.values(restrictedSyntax.scriptFolders),
       ],
     },
   },
@@ -694,6 +727,13 @@ export default defineConfig([
     },
   },
   {
+    // 도구 스크립트의 손 폴링·손 시한(scripts/live 제외).
+    files: scriptFiles,
+    ignores: [...scriptIgnores, "scripts/live/**"],
+    plugins: { product: productRules },
+    rules: { "product/no-hand-poll": "error" },
+  },
+  {
     files: [...productFiles, ...scriptFiles, ...testFiles],
     ignores: ["packages/contracts/src/failure.ts"],
     plugins: { product: productRules },
@@ -713,12 +753,14 @@ export default defineConfig([
   launchBoundary(
     [`packages/runtime/src/**/*.${codeFormats}`],
     processOwners,
-    runtimeLaunchMessage
+    launchMessages.runtime,
+    restrictedSyntax.runtimeLaunch
   ),
   launchBoundary(
     [`packages/process/src/**/*.${codeFormats}`],
     processPackageOwners,
-    processPackageLaunchMessage
+    launchMessages.processPackage,
+    restrictedSyntax.processPackageLaunch
   ),
   {
     // 테스트는 응답 JSON을 그대로 다룬다.

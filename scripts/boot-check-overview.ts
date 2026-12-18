@@ -1,20 +1,25 @@
-import { orIfUnreadable, overviewSchema } from "@babojubot/contracts";
-
-const notJson = Symbol("not JSON");
+import { overviewSchema } from "@babojubot/contracts";
+import { BootCheckFailure } from "./boot-check-output.ts";
 
 export function overviewFields(label: string, text: string): number {
-  const body: unknown = orIfUnreadable(
-    (): unknown => JSON.parse(text),
-    notJson
-  );
-  if (body === notJson)
-    throw new Error(
-      `${label}: /api/overview answered a body that is not JSON: ${text.slice(0, 200)}`
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch (cause) {
+    if (!(cause instanceof SyntaxError)) throw cause;
+    throw new BootCheckFailure(
+      { code: "OVERVIEW_NOT_JSON", step: label },
+      { cause, detail: `/api/overview body: ${text.slice(0, 200)}` }
     );
+  }
   const parsed = overviewSchema.safeParse(body);
   if (!parsed.success)
-    throw new Error(
-      `${label}: /api/overview answered ${JSON.stringify(body).slice(0, 200)} that breaks the overview contract: ${parsed.error.message}`
+    throw new BootCheckFailure(
+      { code: "OVERVIEW_CONTRACT", step: label },
+      {
+        cause: parsed.error,
+        detail: `/api/overview body: ${JSON.stringify(body).slice(0, 200)}`,
+      }
     );
   return Object.keys(parsed.data).length;
 }

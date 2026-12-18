@@ -24,6 +24,9 @@ import { shownPath } from "./worker-summary.ts";
 import {
   createWorkerRun,
   outcome,
+  statusText,
+  type Outcome,
+  type SendFailure,
   type StopSignal,
   type WorkerTree,
 } from "./worker-run.ts";
@@ -31,6 +34,50 @@ import {
 const USAGE = `usage: run-worker.ts --model <provider/model> --title <title> --out <file.jsonl>
   (--brief <file> | --message <text>) [--session <sessionID>] [--start-check <seconds>]
   [--limit <minutes>]`;
+
+export type WorkerUsageDetail =
+  | { code: "BAD_ARGUMENT"; argument: string }
+  | { code: "GIVEN_TWICE"; name: string }
+  | { code: "REQUIRED_MISSING" }
+  | { code: "BRIEF_NOT_FOUND"; file: string }
+  | { code: "BRIEF_CHOICE" }
+  | { code: "START_CHECK_INVALID" }
+  | { code: "LIMIT_INVALID" };
+
+function usageMessage(detail: WorkerUsageDetail): string {
+  switch (detail.code) {
+    case "BAD_ARGUMENT":
+      return `bad argument: ${detail.argument}`;
+    case "GIVEN_TWICE":
+      return `--${detail.name} given twice`;
+    case "REQUIRED_MISSING":
+      return "--model, --title and --out are required";
+    case "BRIEF_NOT_FOUND":
+      return `brief not found: ${detail.file}`;
+    case "BRIEF_CHOICE":
+      return "give exactly one of --brief and --message";
+    case "START_CHECK_INVALID":
+      return "--start-check must be a positive number of seconds";
+    case "LIMIT_INVALID":
+      return "--limit must be a positive number of minutes";
+    default:
+      return detail satisfies never;
+  }
+}
+
+export const renderUsage = (detail: WorkerUsageDetail) =>
+  `${usageMessage(detail)}\n${USAGE}\n`;
+
+export class WorkerUsage extends Error {
+  override readonly name = "WorkerUsage";
+  readonly code: WorkerUsageDetail["code"];
+  readonly detail: WorkerUsageDetail;
+  constructor(detail: WorkerUsageDetail) {
+    super(usageMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
 
 function parseArgs(argv: string[]) {
   const known = new Set([
@@ -48,14 +95,18 @@ function parseArgs(argv: string[]) {
     const name = argv[i]?.replace(/^--/, "");
     const value = argv[i + 1];
     if (name === undefined || !known.has(name) || value === undefined)
-      fail(`bad argument: ${argv[i]}`);
-    if (values.has(name)) fail(`--${name} given twice`);
+      throw new WorkerUsage({
+        code: "BAD_ARGUMENT",
+        argument: String(argv[i]),
+      });
+    if (values.has(name)) throw new WorkerUsage({ code: "GIVEN_TWICE", name });
     values.set(name, value);
   }
   const model = values.get("model");
   const title = values.get("title");
   const out = values.get("out");
-  if (!model || !title || !out) fail("--model, --title and --out are required");
+  if (!model || !title || !out)
+    throw new WorkerUsage({ code: "REQUIRED_MISSING" });
   const briefFile = values.get("brief");
   const message = values.get("message");
   let text: string | undefined;
@@ -66,16 +117,16 @@ function parseArgs(argv: string[]) {
       hasErrorCode("ENOENT"),
       undefined
     );
-    if (text === undefined) fail(`brief not found: ${briefFile}`);
+    if (text === undefined)
+      throw new WorkerUsage({ code: "BRIEF_NOT_FOUND", file: briefFile });
   } else if (message && !briefFile) text = message;
-  else fail("give exactly one of --brief and --message");
-  // 위 갈래는 지침을 읽었거나 끝났다(fail은 돌아오지 않는다). 빈 파일도 지침이다.
-  if (text === undefined) fail("give exactly one of --brief and --message");
+  else throw new WorkerUsage({ code: "BRIEF_CHOICE" });
+  // 위 갈래는 지침을 읽었거나 던졌다(WorkerUsage는 돌아오지 않는다). 빈 파일도 지침이다.
+  if (text === undefined) throw new WorkerUsage({ code: "BRIEF_CHOICE" });
   const startCheck = Number(values.get("start-check") ?? 180);
-  if (!(startCheck > 0))
-    fail("--start-check must be a positive number of seconds");
+  if (!(startCheck > 0)) throw new WorkerUsage({ code: "START_CHECK_INVALID" });
   const limit = Number(values.get("limit") ?? 110);
-  if (!(limit > 0)) fail("--limit must be a positive number of minutes");
+  if (!(limit > 0)) throw new WorkerUsage({ code: "LIMIT_INVALID" });
   return {
     model,
     title,
@@ -87,17 +138,12 @@ function parseArgs(argv: string[]) {
   };
 }
 
-function fail(message: string): never {
-  console.error(`${message}\n${USAGE}`);
-  process.exit(1);
-}
-
 const config = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../opencode-worker.json"
 );
 
-const unfinished = "not all written when the attempt ended";
+const unfinished: SendFailure = { code: "UNFINISHED" };
 
 function sendBrief(
   stdin: Writable | null,
@@ -105,23 +151,27 @@ function sendBrief(
 ): Pick<WorkerTree, "delivered" | "abandonBrief"> {
   if (!stdin)
     return {
-      delivered: Promise.resolve("no standard input"),
-      abandonBrief: () => "no standard input",
+      delivered: Promise.resolve({ code: "NO_STDIN" }),
+      abandonBrief: () => ({ code: "NO_STDIN" }),
     };
-  const send = Promise.withResolvers<string | undefined>();
+  const send = Promise.withResolvers<SendFailure | undefined>();
   let sending = true;
-  let failure: string | undefined;
-  const settle = (result: string | undefined) => {
+  let failure: SendFailure | undefined;
+  const settle = (result: SendFailure | undefined) => {
     if (!sending) return;
     sending = false;
     failure = result;
     send.resolve(result);
   };
+  const writeFailure = (error: unknown): SendFailure => ({
+    code: "WRITE_FAILED",
+    errno: failureCode(error),
+  });
   // Node passes the end callback the write's error (its type declaration leaves the argument out); the listener keeps a later
   // error from being unhandled.
-  stdin.on("error", (error: Error) => settle(failureCode(error)));
+  stdin.on("error", (error: Error) => settle(writeFailure(error)));
   stdin.end(message, (error?: Error | null) =>
-    settle(error ? failureCode(error) : undefined)
+    settle(error ? writeFailure(error) : undefined)
   );
   return {
     delivered: send.promise,
@@ -171,6 +221,68 @@ const sessionOf = (events: WorkerEvent[]) =>
 const plural = (count: number, noun: string) =>
   `${count} ${noun}${count === 1 ? "" : "s"}`;
 
+export interface SummaryFields {
+  status: Outcome;
+  model: string;
+  session: string;
+  attempts: number;
+  durationSeconds: number;
+  steps: number;
+  tokens: {
+    input: number;
+    output: number;
+    reasoning: number;
+    cacheRead: number;
+  };
+  unreadableSteps: number;
+  written: string[];
+  denied: string[];
+  errors: string[];
+  unreadable: string[];
+  out: string;
+  errFile: string;
+  report: string;
+}
+
+export function renderSummary({
+  status,
+  model,
+  session,
+  attempts,
+  durationSeconds,
+  steps,
+  tokens,
+  unreadableSteps,
+  written,
+  denied,
+  errors,
+  unreadable,
+  out,
+  errFile,
+  report,
+}: SummaryFields): string {
+  const lines = [
+    `status: ${statusText(status)}`,
+    `model: ${model}`,
+    `session: ${session || "-"}`,
+    `attempts: ${attempts}`,
+    `duration: ${Math.floor(durationSeconds / 60)}m${durationSeconds % 60}s`,
+    `steps: ${steps}  tokens: in ${tokens.input} out ${tokens.output} reasoning ${tokens.reasoning} cache-read ${tokens.cacheRead}${
+      unreadableSteps
+        ? ` (unreadable in ${plural(unreadableSteps, "step")})`
+        : ""
+    }`,
+    `written: ${written.join(", ") || "-"}`,
+    `denied: ${denied.join(" | ") || "-"}`,
+    `errors: ${errors.join(" | ") || "-"}`,
+    `unreadable: ${unreadable.join(", ") || "-"}`,
+    `output: ${out} (stderr: ${errFile})`,
+    "--- final report ---",
+    report || "(none)",
+  ];
+  return `${lines.join("\n")}\n`;
+}
+
 function launch({
   out,
   errFile,
@@ -212,7 +324,14 @@ function launch({
 }
 
 export async function runWorker(argv: string[], clock: Clock): Promise<never> {
-  const opts = parseArgs(argv);
+  let opts: ReturnType<typeof parseArgs>;
+  try {
+    opts = parseArgs(argv);
+  } catch (error) {
+    if (!(error instanceof WorkerUsage)) throw error;
+    process.stderr.write(renderUsage(error.detail));
+    process.exit(1);
+  }
   const message = opts.text;
   const errFile = `${opts.out.replace(/\.jsonl$/, "")}.err`;
   const args = [
@@ -325,7 +444,7 @@ export async function runWorker(argv: string[], clock: Clock): Promise<never> {
       `${errorEvents.filter((e) => e.error === undefined).length} error without its error`,
   ].filter((part) => typeof part === "string");
 
-  const [status, exitCode] = outcome({
+  const { detail: outcomeDetail, exitCode } = outcome({
     result,
     requested,
     deadlineAt,
@@ -336,27 +455,27 @@ export async function runWorker(argv: string[], clock: Clock): Promise<never> {
   });
 
   const seconds = Math.round((clock.now() - started) / 1000);
-  const lines = [
-    `status: ${status}`,
-    `model: ${opts.model}`,
-    `session: ${session || "-"}`,
-    `attempts: ${attempts}`,
-    `duration: ${Math.floor(seconds / 60)}m${seconds % 60}s`,
-    `steps: ${steps.length}  tokens: in ${tokens.input} out ${tokens.output} reasoning ${tokens.reasoning} cache-read ${
-      tokens.cacheRead
-    }${unreadableSteps ? ` (unreadable in ${plural(unreadableSteps, "step")})` : ""}`,
-    `written: ${written.join(", ") || "-"}`,
-    `denied: ${denied.join(" | ") || "-"}`,
-    `errors: ${errors.join(" | ") || "-"}`,
-    `unreadable: ${unreadable.join(", ") || "-"}`,
-    `output: ${opts.out} (stderr: ${errFile})`,
-    "--- final report ---",
-    report || "(none)",
-  ];
+  const summary = renderSummary({
+    status: outcomeDetail,
+    model: opts.model,
+    session,
+    attempts,
+    durationSeconds: seconds,
+    steps: steps.length,
+    tokens,
+    unreadableSteps,
+    written,
+    denied,
+    errors,
+    unreadable,
+    out: opts.out,
+    errFile,
+    report,
+  });
   // Writes to a pipe are asynchronous on POSIX and process.exit() drops what is not written yet (Node docs, process "A note
   // on process I/O"), so the runner exits once the summary, the parent's only report of the call, is written.
   const reported = await new Promise<boolean>((resolve) =>
-    process.stdout.write(`${lines.join("\n")}\n`, (error) => resolve(!error))
+    process.stdout.write(summary, (error) => resolve(!error))
   );
   process.exit(reported ? exitCode : 4);
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   existsSync,
   globSync,
   mkdirSync,
@@ -13,19 +14,25 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { isAlias, isSeq, parse, parseDocument } from "yaml";
-import {
-  childCommandMs,
-  folderMakeMs,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { stageTierMs } from "@babojubot/process/test-support";
 import {
   ciStepMs,
   runnerTestMs,
   suiteSetupMs,
   vitestTeardownMs,
 } from "@babojubot/process/test-tiers";
-import { gateJobName, macosJobs } from "./ci-job-failures.mjs";
-import { importedSpecifiers } from "./module-imports.ts";
+import {
+  LookupFailure,
+  annotationLines,
+  gateJobName,
+  gateLog,
+  gateOutput,
+  macosJobs,
+  renderReport,
+  retryError,
+} from "./ci-job-failures.mjs";
+import { UnfollowableLoad, importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
 import { testSuites } from "./test-suites.ts";
 
@@ -116,11 +123,11 @@ function runGate({
       .reduce((object, key) => object?.[key], needs[match[1]]);
     env[name] = value ?? "";
   }
-  // 판정 스크립트는 환경만 읽고 하위 프로그램을 띄우지 않는 프로그램 한 번이다(`childCommandMs`).
+  // 판정 스크립트는 환경만 읽고 하위 프로그램을 띄우지 않는 프로그램 한 번이다(`stageTierMs.step`).
   const result = spawnSync(process.execPath, [gateScript], {
     env,
     encoding: "utf8",
-    timeout: childCommandMs,
+    timeout: stageTierMs.step,
     killSignal: "SIGKILL",
   });
   assert.ifError(result.error);
@@ -128,13 +135,83 @@ function runGate({
   return result;
 }
 
-function assertRejected(input) {
-  const result = runGate(input);
-  assert.notEqual(
-    result.status,
-    0,
-    `Gate accepted unsafe results: ${result.stdout}`
+/** @typedef {import("./ci-job-failures.mjs").Failure} Failure */
+/** @typedef {import("./ci-job-failures.mjs").GateNote} GateNote */
+/** @typedef {import("./ci-job-failures.mjs").Unwritten} Unwritten */
+
+/** GitHub는 name이 없는 job을 id로 보여 준다. */
+const jobName = (/** @type {string} */ id) => workflow.jobs[id].name ?? id;
+
+/**
+ * 시험 환경에는 저장소·실행 값이 없어 판정 스크립트는 job 기록을 조회하지 못하고 모든 실패를 알 수 없음으로 둔다.
+ * @param {Failure[]} failures
+ */
+const unreadRows = (failures) =>
+  failures.map((each) => ({
+    ...each,
+    kind: /** @type {const} */ ("unknown"),
+    cause: /** @type {const} */ ({
+      code: "JOB_LIST_UNREAD",
+      failure: new LookupFailure({ code: "MISSING_INPUT", key: "repository" }),
+    }),
+  }));
+
+/**
+ * 판정 스크립트의 종료와 출력 전체.
+ * @param {{ pass?: { code: string, files: string }, failures?: Failure[], notes?: GateNote[], unwritten?: Unwritten }} expected
+ */
+function gateRun({ pass, failures = [], notes = [], unwritten }) {
+  const report = renderReport(unreadRows(failures), notes);
+  return {
+    status: failures.length === 0 && notes.length === 0 ? 0 : 1,
+    signal: null,
+    stdout: gateOutput(pass, {
+      report,
+      annotations: annotationLines({ unverified: [], unwritten }),
+    }),
+    stderr: gateLog(failures, notes),
+  };
+}
+
+/** @param {{ status: number | null, signal: NodeJS.Signals | null, stdout: string, stderr: string }} result */
+const outputOf = ({ status, signal, stdout, stderr }) => ({
+  status,
+  signal,
+  stdout,
+  stderr,
+});
+
+/**
+ * @param {Parameters<typeof runGate>[0]} input
+ * @param {{ failures?: Failure[], notes?: GateNote[] }} expected
+ */
+function assertRejected(input, expected) {
+  assert.deepEqual(outputOf(runGate(input)), gateRun(expected));
+}
+
+/**
+ * @param {Parameters<typeof runGate>[0]} input
+ * @param {{ code: string, files: string }} pass
+ */
+function assertAccepted(input, pass) {
+  assert.deepEqual(outputOf(runGate(input)), gateRun({ pass }));
+}
+
+/**
+ * 판정 스크립트가 job summary를 쓰다 받는 것과 같은 Node 오류를 시험이 같은 쓰기로 직접 일으켜 얻는다.
+ * @param {string} file
+ */
+function writeFailure(file) {
+  /** @type {unknown} */
+  let failure;
+  assert.throws(
+    () => appendFileSync(file, ""),
+    (error) => {
+      failure = error;
+      return error instanceof Error;
+    }
   );
+  return failure;
 }
 
 test("each mandatory suite has its own job result and direct gate dependency", () => {
@@ -315,7 +392,7 @@ test("splits the Windows E2E into two shard jobs and judges their reports togeth
   assert.equal(check.if, "${{ !cancelled() }}");
   for (const each of judge.steps)
     assert.notEqual(each["continue-on-error"], true);
-  const linux = workflow.jobs.check.steps.find((each) =>
+  const linux = workflow.jobs["ci-matrix"].steps.find((each) =>
     /check-e2e-report\.mjs/.test(each.run ?? "")
   );
   assert.equal(
@@ -395,168 +472,237 @@ test("lets an agent run the whole verification on a branch or an exact commit by
 });
 
 test("accepts code only when every test job succeeded", () => {
-  assert.equal(runGate().status, 0);
+  assertAccepted({}, { code: "true", files: "false" });
 });
 
 test("accepts Markdown-only changes when every test job was skipped", () => {
-  assert.equal(runGate({ code: "false" }).status, 0);
+  assertAccepted({ code: "false" }, { code: "false", files: "false" });
 });
 
 test("accepts a file-boundary change only when every file-system verification succeeded", () => {
-  assert.equal(runGate({ files: "true" }).status, 0);
+  assertAccepted({ files: "true" }, { code: "true", files: "true" });
 });
 
 for (const suite of fileSuites) {
   for (const result of ["failure", "cancelled", "skipped", ""]) {
     test(`rejects a file-boundary change with ${suite}=${result || "missing"}`, () => {
-      assertRejected({ files: "true", fileResults: { [suite]: result } });
+      assertRejected(
+        { files: "true", fileResults: { [suite]: result } },
+        { failures: [{ name: jobName(suite), result, expected: "success" }] }
+      );
     });
   }
   for (const result of ["success", "failure", "cancelled", ""]) {
     test(`rejects ${suite}=${result || "missing"} when the file boundary did not change`, () => {
-      assertRejected({ fileResults: { [suite]: result } });
+      assertRejected(
+        { fileResults: { [suite]: result } },
+        { failures: [{ name: jobName(suite), result, expected: "skipped" }] }
+      );
     });
   }
 }
 
 for (const files of ["", "unknown"]) {
-  test(`rejects files=${files || "missing"}`, () => assertRejected({ files }));
+  test(`rejects files=${files || "missing"}`, () =>
+    assertRejected(
+      { files },
+      {
+        notes: [
+          { code: "FILES_OUTPUT_UNKNOWN", value: files, codeValue: "true" },
+        ],
+      }
+    ));
 }
 
 test("rejects a file-boundary change reported for a Markdown-only change", () => {
-  assertRejected({ code: "false", files: "true" });
+  assertRejected(
+    { code: "false", files: "true" },
+    {
+      notes: [
+        { code: "FILES_OUTPUT_UNKNOWN", value: "true", codeValue: "false" },
+      ],
+    }
+  );
 });
 
 for (const suite of suites) {
+  const name = jobName(`test-${suite}`);
   for (const result of ["failure", "cancelled", "skipped", ""]) {
     test(`rejects ${suite}=${result || "missing"} despite a successful matrix summary`, () => {
-      assertRejected({ results: { [suite]: result } });
+      assertRejected(
+        { results: { [suite]: result } },
+        { failures: [{ name, result, expected: "success" }] }
+      );
     });
   }
   for (const result of ["success", "failure", "cancelled", ""]) {
     test(`rejects Markdown-only ${suite}=${result || "missing"} despite a skipped matrix summary`, () => {
-      assertRejected({ code: "false", results: { [suite]: result } });
+      assertRejected(
+        { code: "false", results: { [suite]: result } },
+        { failures: [{ name, result, expected: "skipped" }] }
+      );
     });
   }
 }
 
 for (const changes of ["failure", "cancelled", "skipped", ""]) {
   test(`rejects changes=${changes || "missing"}`, () => {
-    assertRejected({ changes });
-    assertRejected({ changes, code: "false" });
+    const failures = [
+      { name: jobName("changes"), result: changes, expected: "success" },
+    ];
+    assertRejected({ changes }, { failures });
+    assertRejected({ changes, code: "false" }, { failures });
   });
 }
 
 for (const code of ["", "unknown"]) {
-  test(`rejects code=${code || "missing"}`, () => assertRejected({ code }));
+  test(`rejects code=${code || "missing"}`, () =>
+    assertRejected(
+      { code },
+      { notes: [{ code: "CODE_OUTPUT_UNKNOWN", value: code }] }
+    ));
 }
 
-test("rejects a partial rerun where one test recovered but another still failed", () => {
-  assertRejected({ results: { unit: "success", runtime: "failure" } });
-});
-
 // Windows 개발에는 셸 설치 없이 Node·Git만 필요하다.
-test("runs the real workflow gate without any executable on PATH", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "runs the real workflow gate without any executable on PATH",
+  "quick",
+  async (owner) => {
     const emptyPath = await owner.within(
       owner.make("ci-gate-no-shell-"),
-      folderMakeMs,
-      "the ci-gate-no-shell folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
-    assert.equal(runGate({ executablePath: emptyPath }).status, 0);
-    assert.equal(
-      runGate({ code: "false", executablePath: emptyPath }).status,
-      0
+    assertAccepted(
+      { executablePath: emptyPath },
+      { code: "true", files: "false" }
     );
-    assertRejected({
-      executablePath: emptyPath,
-      results: { opencode: "cancelled" },
-    });
-  }));
+    assertAccepted(
+      { code: "false", executablePath: emptyPath },
+      { code: "false", files: "false" }
+    );
+    assertRejected(
+      { executablePath: emptyPath, results: { opencode: "cancelled" } },
+      {
+        failures: [
+          {
+            name: jobName("test-opencode"),
+            result: "cancelled",
+            expected: "success",
+          },
+        ],
+      }
+    );
+  }
+);
 
 // 실패 이유는 job 이름으로 job 기록을 찾는다. 판정 스크립트의 이름이 workflow의 name과 같아야 한다.
-test("names each failed job by its workflow name in the log and the job summary", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "names each failed job by its workflow name in the log and the job summary",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("ci-gate-summary-"),
-      folderMakeMs,
-      "the ci-gate-summary folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     for (const suite of suites) {
       const summary = path.join(dir, `${suite}.md`);
-      const result = runGate({ results: { [suite]: "cancelled" }, summary });
-      assert.notEqual(result.status, 0);
-      const name = workflow.jobs[`test-${suite}`].name;
-      assert.ok(
-        result.stderr.includes(
-          `${name} did not finish as success: 'cancelled'`
-        ),
-        result.stderr
+      const failures = [
+        {
+          name: jobName(`test-${suite}`),
+          result: "cancelled",
+          expected: "success",
+        },
+      ];
+      assert.deepEqual(
+        outputOf(runGate({ results: { [suite]: "cancelled" }, summary })),
+        gateRun({ failures })
       );
       // 토큰이 없어 조회하지 못한 job은 알 수 없음이다. 판정은 그대로 실패다.
-      assert.ok(
-        readFileSync(summary, "utf8").includes(
-          `| ${name} | cancelled | success | 알 수 없음 |`
-        ),
+      assert.equal(
+        readFileSync(summary, "utf8"),
+        renderReport(unreadRows(failures)),
         suite
       );
     }
-    for (const suite of fileSuites) {
-      const result = runGate({
-        files: "true",
-        fileResults: { [suite]: "failure" },
-      });
-      assert.ok(
-        result.stderr.includes(
-          `${workflow.jobs[suite].name} did not finish as success`
-        ),
-        result.stderr
+    for (const suite of fileSuites)
+      assertRejected(
+        { files: "true", fileResults: { [suite]: "failure" } },
+        {
+          failures: [
+            { name: jobName(suite), result: "failure", expected: "success" },
+          ],
+        }
       );
-    }
-  }));
+  }
+);
 
 test("lists every failed job, not only the first", () => {
-  const result = runGate({ results: { unit: "failure", macos: "cancelled" } });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stdout, /\| tests \/ unit \| failure \|/);
-  assert.match(result.stdout, /\| runtime on macos-latest \| cancelled \|/);
+  assertRejected(
+    { results: { unit: "failure", macos: "cancelled" } },
+    {
+      failures: [
+        { name: jobName("test-unit"), result: "failure", expected: "success" },
+        {
+          name: jobName("test-macos"),
+          result: "cancelled",
+          expected: "success",
+        },
+      ],
+    }
+  );
 });
 
-test("writes 'no failures' to the job summary when the gate passes", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "writes 'no failures' to the job summary when the gate passes",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("ci-gate-summary-"),
-      folderMakeMs,
-      "the ci-gate-summary folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const summary = path.join(dir, "summary.md");
-    assert.equal(runGate({ summary }).status, 0);
-    assert.match(readFileSync(summary, "utf8"), /실패 없음/);
-  }));
+    assert.deepEqual(
+      outputOf(runGate({ summary })),
+      gateRun({ pass: { code: "true", files: "false" } })
+    );
+    assert.equal(readFileSync(summary, "utf8"), renderReport([]));
+  }
+);
 
 // 건너뛴 job이 있을 때 표를 못 쓰면 실패하는 규칙은 GitHub API가 있어야 생기므로 judgeFailures 시험이 본다(scripts/ci-job-failures.test.mjs).
-test("keeps the verdict and warns when it cannot write the job summary and skipped nothing", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "keeps the verdict and warns when it cannot write the job summary and skipped nothing",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("ci-gate-summary-"),
-      folderMakeMs,
-      "the ci-gate-summary folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const summary = path.join(dir, "missing", "summary.md");
-    /** @type {[Record<string, string>, number][]} */
-    const cases = [
-      [{}, 0],
-      [{ unit: "failure" }, 1],
-    ];
-    for (const [results, status] of cases) {
-      const result = runGate({ results, summary });
-      assert.equal(result.status, status, result.stdout + result.stderr);
-      assert.match(
-        result.stdout,
-        /^::warning title=job summary::job summary를 쓰지 못함: ENOENT/m
-      );
-    }
-  }));
+    /** @type {Unwritten} */
+    const unwritten = {
+      code: "SUMMARY_WRITE_FAILED",
+      cause: writeFailure(summary),
+    };
+    assert.deepEqual(
+      outputOf(runGate({ summary })),
+      gateRun({ pass: { code: "true", files: "false" }, unwritten })
+    );
+    assert.deepEqual(
+      outputOf(runGate({ results: { unit: "failure" }, summary })),
+      gateRun({
+        failures: [
+          {
+            name: jobName("test-unit"),
+            result: "failure",
+            expected: "success",
+          },
+        ],
+        unwritten,
+      })
+    );
+  }
+);
 
 test("lets the gate read job records and notes but not rerun anything", () => {
   assert.deepEqual(gate.permissions, {
@@ -579,15 +725,16 @@ const runSteps = (job) => job.steps.filter((each) => each.run);
 test("gives test and install steps time limits that fit inside the job's with room for reports", () => {
   /** @type {[string, RegExp][]} */
   const timed = [
-    ["check", /^pnpm run test:e2e$|playwright install/],
+    ["ci-matrix", /^pnpm run test:e2e$|playwright install/],
+    ["check", /run-node-tests/],
     ["test-unit", /run test/],
     ["test-runtime", /run test|apt-get/],
     ["test-db", /run test|check-test-exit-code|run-node-tests/],
     ["test-server", /vitest run/],
     ["test-opencode", /vitest run|curl /],
     ["test-opencode-newest", /vitest run|curl /],
-    ["test-macos", /runtime test|vitest|run-node-tests\.mjs boot-check/],
-    ["test-windows", /runtime test|vitest|run-node-tests\.mjs boot-check/],
+    ["test-macos", /runtime test|vitest|run-node-tests/],
+    ["test-windows", /runtime test|vitest|run-node-tests/],
     ["test-e2e-windows-1", /vitest|playwright/],
     ["test-e2e-windows-2", /playwright/],
   ];
@@ -631,14 +778,18 @@ const defaultVitestConfig = "vitest.config.ts";
  * @type {(run: string, suites: TestSuite[], packages: WorkspacePackages) => string[] | undefined}
  */
 const suitesRunBy = (run, suites, packages) => {
-  const [, nodeSuite] =
-    /^node scripts\/run-node-tests\.mjs ([\w-]+)$/.exec(run) ?? [];
-  if (nodeSuite !== undefined)
-    return suites.some(
-      (suite) => suite.runner === "node" && suite.name === nodeSuite
-    )
-      ? [nodeSuite]
+  const [, nodeList] =
+    /^node scripts\/run-node-tests\.mjs ([\w-]+(?:,[\w-]+)*)$/.exec(run) ?? [];
+  if (nodeList !== undefined) {
+    const nodeSuites = nodeList.split(",");
+    // 실행기는 같은 이름을 두 번 적은 목록을 거절한다.
+    return new Set(nodeSuites).size === nodeSuites.length &&
+      nodeSuites.every((name) =>
+        suites.some((suite) => suite.runner === "node" && suite.name === name)
+      )
+      ? nodeSuites
       : undefined;
+  }
   const [, filters, script] =
     /^pnpm((?: --filter [\w@/.-]+)+) (?:run )?([\w:-]+)$/.exec(run) ?? [];
   const [, execFilter, execRun] =
@@ -898,19 +1049,82 @@ const timeLimitProblems = (flow, suites, jobs, packages) => {
  * @type {readonly TimedJob[]}
  */
 const timedJobs = Object.freeze([
-  // 평소 몫은 job마다 지금 process 묶음을 돌린 최근 CI 3회의 최댓값이다. 준비·보고 몫은 나누기 전 job 시한에서 step 시한 합을 뺀 값이다.
-  ...[
-    { id: "test-runtime", usualMs: 83_000 },
-    { id: "test-macos", usualMs: 109_400 },
-    { id: "test-windows", usualMs: 80_200 },
-  ].map(({ id, usualMs }) => ({
-    id,
+  // 평소 몫은 job·step마다 그 묶음을 돌린 main 최근 CI 3회의 최댓값이다. 준비·보고 몫은 시한 없는 step(설치·빌드 등)의 몫이다.
+  {
+    id: "check",
+    reserveMinutes: 5,
+    steps: [
+      {
+        name: "Run check tests",
+        suites: ["check-rules", "check-agents", "check-scripts"],
+        usualMs: 167_600,
+      },
+    ],
+  },
+  {
+    id: "test-db",
+    reserveMinutes: 5,
+    steps: [
+      {
+        name: "Check boot script isolation",
+        suites: ["boot-check"],
+        usualMs: 25_500,
+      },
+    ],
+  },
+  {
+    id: "test-runtime",
     reserveMinutes: 5,
     steps: [
       {
         name: "Run process tests",
         suites: ["process", "process-alone"],
-        usualMs,
+        usualMs: 83_000,
+      },
+    ],
+  },
+  ...[
+    {
+      id: "test-macos",
+      usualMs: {
+        process: 109_400,
+        ciGate: 21_200,
+        boot: 33_100,
+        worker: 17_500,
+      },
+    },
+    {
+      id: "test-windows",
+      usualMs: {
+        process: 80_200,
+        ciGate: 22_000,
+        boot: 17_900,
+        worker: 11_500,
+      },
+    },
+  ].map(({ id, usualMs }) => ({
+    id,
+    reserveMinutes: 5,
+    steps: [
+      {
+        name: "Check CI gate portability",
+        suites: ["ci-gate"],
+        usualMs: usualMs.ciGate,
+      },
+      {
+        name: "Run process tests",
+        suites: ["process", "process-alone"],
+        usualMs: usualMs.process,
+      },
+      {
+        name: "Check boot script on this system",
+        suites: ["boot-check"],
+        usualMs: usualMs.boot,
+      },
+      {
+        name: "Check worker runner on this system",
+        suites: ["worker-runner"],
+        usualMs: usualMs.worker,
       },
     ],
   })),
@@ -1077,6 +1291,57 @@ test("refuses to derive the limit of a job whose matrix branches share it", () =
   assert.deepEqual(timeLimitProblems(flow, recorded, [dbJob], dbPackages), [
     { code: "MATRIX_JOB", job: "test-db" },
   ]);
+});
+
+test("reads a comma list of node:test suites as one step that runs each of them, and no other list", () => {
+  /** @type {TieredSuite} */
+  const otherSuite = {
+    ...bootCheckSuite,
+    name: "other-check",
+    files: ["scripts/other.test.mjs"],
+  };
+  const listJob = {
+    id: "test-db",
+    reserveMinutes: 5,
+    steps: [
+      { name: "Run DB tests", suites: ["db"], usualMs: 120_000 },
+      {
+        name: "Check boot script isolation",
+        suites: ["boot-check", "other-check"],
+        usualMs: 60_000,
+      },
+    ],
+  };
+  /** @param {string} run */
+  const listed = (run) =>
+    timeLimitProblems(
+      dbFlow({
+        steps: dbSteps().map((each) =>
+          each.name === "Check boot script isolation" ? { ...each, run } : each
+        ),
+      }),
+      [...recorded, otherSuite],
+      [listJob],
+      dbPackages
+    );
+  const unread = [
+    {
+      code: "UNREAD_COMMAND",
+      job: "test-db",
+      step: "Check boot script isolation",
+    },
+  ];
+  assert.deepEqual(
+    {
+      list: listed("node scripts/run-node-tests.mjs boot-check,other-check"),
+      twice: listed("node scripts/run-node-tests.mjs boot-check,boot-check"),
+      vitest: listed("node scripts/run-node-tests.mjs boot-check,db"),
+      part: listed(
+        "node scripts/run-node-tests.mjs boot-check scripts/boot-check.test.mjs"
+      ),
+    },
+    { list: [], twice: unread, vitest: unread, part: unread }
+  );
 });
 
 /** @type {TieredSuite} */
@@ -1475,7 +1740,7 @@ test("refuses a job that expects a tiered suite but is missing from the step tab
 // apt는 시간 초과·연결 실패 같은 일시적인 받기 오류에만 Acquire::Retries를 쓴다. 종료 코드 100만 보고 다시 돌리지 않는다.
 test("lets apt retry transient download failures before every apt install", () => {
   const config = /Acquire::Retries "2";.*\/etc\/apt\/apt\.conf\.d\/zzz-/;
-  const linuxE2e = runSteps(workflow.jobs.check);
+  const linuxE2e = runSteps(workflow.jobs["ci-matrix"]);
   const install = linuxE2e.findIndex((each) => /--with-deps/.test(each.run));
   const retries = linuxE2e.findIndex((each) => config.test(each.run));
   assert.ok(retries >= 0 && retries < install);
@@ -1493,11 +1758,11 @@ test("lets apt retry transient download failures before every apt install", () =
       .filter((each) => /apt-get|--with-deps/.test(each.run ?? ""))
       .map(() => id)
   );
-  assert.deepEqual(aptUsers, ["check", "test-runtime"]);
+  assert.deepEqual(aptUsers, ["ci-matrix", "test-runtime"]);
 });
 
-test("limits only the E2E run in the check matrix, not check, typecheck, lint or build", () => {
-  const runs = runSteps(workflow.jobs.check).filter((each) =>
+test("limits only the E2E run in the ci matrix, not typecheck, lint or build", () => {
+  const runs = runSteps(workflow.jobs["ci-matrix"]).filter((each) =>
     /^pnpm run /.test(each.run)
   );
   assert.deepEqual(
@@ -1517,9 +1782,220 @@ test("limits only the E2E run in the check matrix, not check, typecheck, lint or
   );
 });
 
+/**
+ * check job의 문제(code와 그 값). 셸 문법은 풀지 않는다: step은 아는 모양 중 하나여야 하고, 그 step에서 만든 명령 줄이 `check`
+ * 스크립트와 글자 그대로 같아야 한다. Markdown만 바뀌어도 문서 검사가 돌아야 하므로 job·step과 기다리는 changes job에 조건이 없어야
+ * 한다(건너뛴 필수 상태는 통과로 센다).
+ */
+function checkJobProblems(flow) {
+  const problems = [];
+  const job = flow.jobs.check;
+  const { scripts } = packageJson(".");
+  const scriptOf = new Map(
+    Object.entries(scripts).map(([name, command]) => [command, name])
+  );
+  if (job.name !== "ci / check")
+    problems.push({ code: "CHECK_NAME", name: job.name });
+  if (job.strategy !== undefined) problems.push({ code: "CHECK_MATRIX" });
+  for (const [id, each] of [
+    ["check", job],
+    ["changes", flow.jobs.changes],
+  ])
+    for (const key of ["if", "continue-on-error"])
+      if (each?.[key] !== undefined)
+        problems.push({ code: "CHECK_JOB_CONDITION", job: id, key });
+  if (job.needs !== "changes")
+    problems.push({ code: "CHECK_NEEDS", needs: job.needs });
+  for (const key of Object.keys(job))
+    if (!checkJobKeys.has(key))
+      problems.push({ code: "UNREAD_CHECK_KEY", at: "check", key });
+  // 환경 값도 아는 것만 받는다: NODE_OPTIONS 같은 값은 아는 run 글 그대로 다른 일을 하게 한다.
+  if (
+    !isDeepStrictEqual(job.env, { BABOJUBOT_TEST_REPORTS: reportFolderValue })
+  )
+    problems.push({ code: "CHECK_JOB_ENV", env: job.env });
+  const ran = [];
+  const listed = [];
+  const counted = [];
+  for (const each of job.steps) {
+    for (const key of Object.keys(each))
+      if (!checkStepKeys.has(key))
+        problems.push({ code: "UNREAD_CHECK_KEY", at: stepLabel(each), key });
+    const kind = checkStepKind(each);
+    if (kind === undefined) {
+      problems.push({ code: "UNREAD_CHECK_STEP", step: stepLabel(each) });
+      continue;
+    }
+    if (
+      each.if !== (kind.counts ? "${{ !cancelled() }}" : undefined) ||
+      each["continue-on-error"] !== undefined
+    )
+      problems.push({ code: "CHECK_STEP_CONDITION", step: stepLabel(each) });
+    if (kind.script) ran.push(kind.script);
+    if (kind.suites) {
+      listed.push(kind.suites);
+      ran.push(
+        ...kind.suites.map((suite) =>
+          scriptOf.get(`node scripts/run-node-tests.mjs ${suite}`)
+        )
+      );
+      if (!isDeepStrictEqual(each.env, checkTestEnv))
+        problems.push({ code: "CHECK_TEST_ENV", env: each.env });
+    } else if (each.env !== undefined)
+      problems.push({
+        code: "CHECK_STEP_ENV",
+        step: stepLabel(each),
+        env: each.env,
+      });
+    if (kind.counts) counted.push(kind.counts);
+  }
+  const chain = ran.map((script) => `pnpm run ${script}`).join(" && ");
+  if (chain !== scripts.check)
+    problems.push({ code: "CHECK_SCRIPT_MISMATCH", chain });
+  // 판정 step 하나가 시험 step 하나가 돌린 목록을 그대로 기대해야 수가 그 실행의 것이다.
+  if (
+    listed.length !== 1 ||
+    counted.length !== 1 ||
+    listed[0]?.join(",") !== counted[0]?.join(",")
+  )
+    problems.push({ code: "CHECK_COUNTS_LIST", listed, counted });
+  return problems;
+}
+/**
+ * check job step의 아는 모양: 준비 action, 설치, 감독 실행기 빌드, `check:*` 스크립트, 실행기의 스위트 목록, 그 목록의 수 확인.
+ * 그 밖은 undefined다.
+ */
+function checkStepKind(each) {
+  if (each.uses !== undefined)
+    return each.run === undefined &&
+      /^(actions\/checkout|actions\/setup-node|pnpm\/action-setup)@/.test(
+        each.uses
+      )
+      ? {}
+      : undefined;
+  if (
+    each.run === "pnpm install --frozen-lockfile" ||
+    each.run === "pnpm --filter @babojubot/process run build"
+  )
+    return {};
+  const [, script] = /^pnpm run (check:[\w-]+)$/.exec(each.run ?? "") ?? [];
+  if (script !== undefined) return { script };
+  const [, suites] =
+    /^node scripts\/run-node-tests\.mjs ([\w-]+(?:,[\w-]+)*)$/.exec(
+      each.run ?? ""
+    ) ?? [];
+  if (suites !== undefined) return { suites: suites.split(",") };
+  const [, counts] =
+    /^node scripts\/check-test-reports\.mjs --expect ([\w-]+(?:,[\w-]+)*)$/.exec(
+      each.run ?? ""
+    ) ?? [];
+  if (counts !== undefined) return { counts: counts.split(",") };
+  return undefined;
+}
+/** 읽는 열쇠(조건 둘은 위에서 따로 판정). 그 밖(shell, working-directory, defaults, container 등)은 명령이 도는 모양을 바꾼다. */
+const checkJobKeys = new Set([
+  "name",
+  "needs",
+  "runs-on",
+  "timeout-minutes",
+  "env",
+  "steps",
+  "if",
+  "continue-on-error",
+]);
+const checkStepKeys = new Set([
+  "name",
+  "uses",
+  "with",
+  "run",
+  "env",
+  "timeout-minutes",
+  "if",
+  "continue-on-error",
+]);
+const checkTestEnv = {
+  BABOJUBOT_REQUIRE_CURL: "1",
+  BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1",
+};
+const stepLabel = (each) => each.name ?? each.run ?? each.uses;
+
+test("runs in the check job, always and whole, the checks `pnpm run check` runs locally, with the requirements the check tests had", () => {
+  assert.deepEqual(checkJobProblems(workflow), []);
+});
+
+test("refuses a check job that may fail without failing its status", () => {
+  const flow = structuredClone(workflow);
+  flow.jobs.check["continue-on-error"] = true;
+  assert.deepEqual(checkJobProblems(flow), [
+    { code: "CHECK_JOB_CONDITION", job: "check", key: "continue-on-error" },
+  ]);
+});
+
+test("refuses a check job that waits for a job other than changes, or a changes job that may be skipped", () => {
+  const waits = structuredClone(workflow);
+  waits.jobs.check.needs = ["changes", "ci-matrix"];
+  const skipped = structuredClone(workflow);
+  skipped.jobs.changes.if = "${{ github.event_name == 'push' }}";
+  assert.deepEqual(
+    {
+      waits: checkJobProblems(waits),
+      skipped: checkJobProblems(skipped),
+    },
+    {
+      waits: [{ code: "CHECK_NEEDS", needs: ["changes", "ci-matrix"] }],
+      skipped: [{ code: "CHECK_JOB_CONDITION", job: "changes", key: "if" }],
+    }
+  );
+});
+
+test("refuses a check job or step key it does not read", () => {
+  const flow = structuredClone(workflow);
+  flow.jobs.check.defaults = { run: { shell: "bash" } };
+  const docs = flow.jobs.check.steps.find(
+    (each) => each.run === "pnpm run check:docs"
+  );
+  docs.shell = "echo {0}";
+  assert.deepEqual(checkJobProblems(flow), [
+    { code: "UNREAD_CHECK_KEY", at: "check", key: "defaults" },
+    { code: "UNREAD_CHECK_KEY", at: "Check docs", key: "shell" },
+  ]);
+});
+
+test("refuses an environment the check job does not read, on the job or on a step other than the check tests", () => {
+  const job = structuredClone(workflow);
+  job.jobs.check.env = {
+    ...job.jobs.check.env,
+    NODE_OPTIONS: "--require ./elsewhere.cjs",
+  };
+  const step = structuredClone(workflow);
+  const docs = step.jobs.check.steps.find(
+    (each) => each.run === "pnpm run check:docs"
+  );
+  docs.env = { NODE_OPTIONS: "--require ./elsewhere.cjs" };
+  assert.deepEqual(
+    { job: checkJobProblems(job), step: checkJobProblems(step) },
+    {
+      job: [{ code: "CHECK_JOB_ENV", env: job.jobs.check.env }],
+      step: [{ code: "CHECK_STEP_ENV", step: "Check docs", env: docs.env }],
+    }
+  );
+});
+
+test("refuses a check job step it cannot read", () => {
+  const flow = structuredClone(workflow);
+  const steps = flow.jobs.check.steps;
+  steps.splice(steps.length - 1, 0, {
+    name: "Check more",
+    run: "pnpm run check:docs || true",
+  });
+  assert.deepEqual(checkJobProblems(flow), [
+    { code: "UNREAD_CHECK_STEP", step: "Check more" },
+  ]);
+});
+
 // Linux의 Chromium·시스템 의존성 설치는 최근 35회 중 최대 511초였고, Ubuntu 미러가 느리면 3분 시한을 넘긴다.
 test("gives the Linux Chromium and system dependency install room for a slow package mirror", () => {
-  const install = runSteps(workflow.jobs.check).find((each) =>
+  const install = runSteps(workflow.jobs["ci-matrix"]).find((each) =>
     /--with-deps/.test(each.run)
   );
   assert.ok(
@@ -1566,7 +2042,7 @@ function configRead(config) {
     ],
     {
       encoding: "utf8",
-      timeout: childCommandMs,
+      timeout: stageTierMs.step,
       killSignal: "SIGKILL",
       env: {
         ...process.env,
@@ -1783,12 +2259,13 @@ test("every suite in the suite definition is judged in CI", () => {
   assert.ok(e2eChecks.length > 0, "no E2E report check");
 });
 
-test("does not take a report named only in a comment of a Vitest config", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "does not take a report named only in a comment of a Vitest config",
+  "quick",
+  async (owner) => {
     const folder = await owner.within(
       owner.make("ci-gate-config-"),
-      folderMakeMs,
-      "the ci-gate-config folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const config = path.join(folder, "vitest.config.mjs");
     writeFileSync(
@@ -1796,7 +2273,8 @@ test("does not take a report named only in a comment of a Vitest config", () =>
       '// reporters: [...configDefaults.reporters, ...testReport("web")]\nexport default { test: { reporters: ["default"] } };\n'
     );
     assert.equal(configRead(config).report, undefined);
-  }));
+  }
+);
 
 test("refuses a workflow that does not require every suite run in CI to leave a report", () => {
   const flow = structuredClone(workflow);
@@ -2126,23 +2604,40 @@ test("the retry script fails with the cause when it cannot look up the run", () 
         new URL(`../${retryStep.run.split(" ")[1]}`, import.meta.url)
       ),
     ],
-    { env, encoding: "utf8", timeout: childCommandMs, killSignal: "SIGKILL" }
+    {
+      env,
+      encoding: "utf8",
+      timeout: stageTierMs.step,
+      killSignal: "SIGKILL",
+    }
   );
   assert.ifError(result.error);
-  assert.equal(result.signal, null);
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(
-    result.stdout,
-    /^::error title=macOS 미배정 재시도::.*token 없음/m
-  );
+  assert.deepEqual(outputOf(result), {
+    status: 1,
+    signal: null,
+    stdout: retryError({ code: "MISSING_INPUT", key: "token" }),
+    stderr: "",
+  });
 });
 
-test("the install guard reads every script a step runs and fails on an import it cannot follow", () =>
-  withOwner(async (owner) => {
+function unfollowableFailureOf(load) {
+  try {
+    load();
+  } catch (error) {
+    if (error instanceof UnfollowableLoad)
+      return { file: error.file, detail: error.detail };
+    throw error;
+  }
+  return assert.fail("the import did not fail");
+}
+
+ownedTest(
+  "the install guard reads every script a step runs and fails on an import it cannot follow",
+  "quick",
+  async (owner) => {
     const base = await owner.within(
       owner.make("babojubot-install-guard-"),
-      folderMakeMs,
-      "the babojubot-install-guard folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     mkdirSync(path.join(base, "scripts"));
     for (const [file, text] of Object.entries({
@@ -2166,22 +2661,25 @@ test("the install guard reads every script a step runs and fails on an import it
         },
       ]
     );
-    assert.throws(
-      () => installProblems(job("node scripts/computed.mjs"), base),
+    assert.deepEqual(
+      unfollowableFailureOf(() =>
+        installProblems(job("node scripts/computed.mjs"), base)
+      ),
       {
-        name: "Error",
-        message:
-          "scripts/computed.mjs loads a module through import() with a name that is not a string literal, which this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
+        file: "scripts/computed.mjs",
+        detail: { code: "DYNAMIC_IMPORT_NAME" },
       }
     );
-  }));
+  }
+);
 
-test("the install guard reads node's script past ./, and reports a runner whose target it cannot read", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "the install guard reads node's script past ./, and reports a runner whose target it cannot read",
+  "quick",
+  async (owner) => {
     const base = await owner.within(
       owner.make("babojubot-install-guard-"),
-      folderMakeMs,
-      "the babojubot-install-guard folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     mkdirSync(path.join(base, "scripts"));
     writeFileSync(
@@ -2234,15 +2732,17 @@ test("the install guard reads node's script past ./, and reports a runner whose 
       ),
       []
     );
-  }));
+  }
+);
 
 // node 옵션, NODE_OPTIONS, 앞 단계의 $GITHUB_ENV 쓰기는 node가 무엇을 불러오는지 바꿀 수 있다. node 옵션 해석은 흉내 내지 않는다.
-test("the install guard reads only node <script>, and fails on node options, NODE_OPTIONS or an earlier $GITHUB_ENV write", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "the install guard reads only node <script>, and fails on node options, NODE_OPTIONS or an earlier $GITHUB_ENV write",
+  "quick",
+  async (owner) => {
     const base = await owner.within(
       owner.make("babojubot-install-guard-"),
-      folderMakeMs,
-      "the babojubot-install-guard folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     mkdirSync(path.join(base, "scripts"));
     writeFileSync(
@@ -2320,4 +2820,5 @@ test("the install guard reads only node <script>, and fails on node options, NOD
       ),
       []
     );
-  }));
+  }
+);

@@ -5,17 +5,10 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
-import {
-  childCommandMs,
-  folderMakeMs,
-  folderRemoveMs,
-  ownedTreeRun,
-  ownedTreeRunMs,
-  ownedTreeRunOwner,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
-import { fileListMs } from "./check-project.mjs";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { ownedTreeRun } from "@babojubot/process/test-cleanup";
+import { stageTierMs } from "@babojubot/process/test-support";
+import { ProjectCheckFailure, renderFailure } from "./check-project.mjs";
 
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -27,22 +20,7 @@ function copyFromRepository(relative, destination) {
   fs.copyFileSync(path.join(repository, relative), destination);
 }
 
-/**
- * 검사기 한 번(check-project.mjs와 그것이 띄우는 git, 트리)의 상한: 파일 목록 git 한 번(`fileListMs`)과 도구 자기 몫(`childCommandMs`).
- * 검사기는 있는 로컬 링크마다 `git check-ignore`(`ignoreCheckMs`)를 부르지만, 이 시험들의 문서에는 있는 로컬 링크가 없다(깨진 링크는
- * 그 전에 실패한다).
- */
-const checkerLimitMs = fileListMs + childCommandMs;
-const checkerOwner = ownedTreeRunOwner(checkerLimitMs);
-/** 시험의 러너 시한: 본문 차례 합(폴더 만들기, git `gits`번, 검사기 `runs`번) + 정리(진행 중인 검사기의 끝 확인, 폴더 지우기) + 여유. */
-const checkerTestMs = ({ gits, runs }) =>
-  folderMakeMs +
-  gits * childCommandMs +
-  runs * ownedTreeRunMs(checkerLimitMs) +
-  checkerOwner.stopTimeoutMs +
-  folderRemoveMs +
-  outerMarginMs;
-
+/** @param {import("@babojubot/process/test-cleanup").TieredOwner} owner */
 function runCheckerOnce(owner, fixture) {
   return ownedTreeRun(
     owner,
@@ -51,32 +29,35 @@ function runCheckerOnce(owner, fixture) {
       args: [],
       cwd: fixture,
       env: process.env,
-      limitMs: checkerLimitMs,
+      limitMs: stageTierMs.step,
     },
     "check-project.mjs"
   );
 }
 
-async function runChecker(owner, fixture) {
+async function runChecker(owner, fixture, markdownFiles) {
   const result = await runCheckerOnce(owner, fixture);
-  assert.equal(result.code, 0, `${result.stdout}${result.stderr}`);
-  return result.stdout;
+  assert.deepEqual(result, {
+    code: 0,
+    signal: null,
+    stdout: `Checked local links in ${markdownFiles} Markdown files. No product functionality was tested.\n`,
+    stderr: "",
+  });
 }
 
 async function runCheckerFailure(owner, fixture) {
   const result = await runCheckerOnce(owner, fixture);
-  assert.notEqual(result.code, 0, "check-project.mjs unexpectedly succeeded");
-  return { status: result.code, output: `${result.stdout}${result.stderr}` };
+  return { code: result.code, stdout: result.stdout, stderr: result.stderr };
 }
 
 async function createFixture(owner) {
   const fixture = await owner.within(
     owner.make("babojubot-check-project-"),
-    folderMakeMs,
-    "the check-project folder was not made"
+    "SCRIPT_TEST_FOLDER"
   );
   for (const relative of [
     "scripts/check-project.mjs",
+    "scripts/exit-after-output.ts",
     "scripts/ignored-dot-folders.mjs",
     "scripts/markdown.mjs",
     ".agents/scripts/run-worker.ts",
@@ -101,118 +82,209 @@ async function createFixture(owner) {
   return fixture;
 }
 
-test(
+ownedTest(
   "check-project checks Git's file list without scanning ignored worktrees",
-  { timeout: checkerTestMs({ gits: 3, runs: 3 }) },
-  async () => {
-    await withOwner(async (owner) => {
-      const fixture = await createFixture(owner);
+  "process",
+  async (owner) => {
+    const fixture = await createFixture(owner);
 
-      fs.mkdirSync(path.join(fixture, ".worktrees/other"), { recursive: true });
-      fs.writeFileSync(
-        path.join(fixture, ".worktrees/other/broken.md"),
-        "[missing](./missing.md)\n\n이 폴더는 `.worktrees/other/`에 있다.\n"
-      );
+    fs.mkdirSync(path.join(fixture, ".worktrees/other"), { recursive: true });
+    fs.writeFileSync(
+      path.join(fixture, ".worktrees/other/broken.md"),
+      "[missing](./missing.md)\n\n이 폴더는 `.worktrees/other/`에 있다.\n"
+    );
 
-      execFileSync("git", ["init"], {
-        timeout: childCommandMs,
-        killSignal: "SIGKILL",
-        cwd: fixture,
-        stdio: "ignore",
-      });
-      execFileSync("git", ["add", "."], {
-        timeout: childCommandMs,
-        killSignal: "SIGKILL",
-        cwd: fixture,
-        stdio: "ignore",
-      });
+    execFileSync("git", ["init"], {
+      timeout: stageTierMs.step,
+      killSignal: "SIGKILL",
+      cwd: fixture,
+      stdio: "ignore",
+    });
+    execFileSync("git", ["add", "."], {
+      timeout: stageTierMs.step,
+      killSignal: "SIGKILL",
+      cwd: fixture,
+      stdio: "ignore",
+    });
 
-      assert.match(await runChecker(owner, fixture), /Checked local links/);
+    await runChecker(owner, fixture, 4);
 
-      // 무시되지 않은 untracked 문서(공백 있는 이름)도 검사한다.
-      fs.writeFileSync(
-        path.join(fixture, "broken link.md"),
-        "[missing](./missing.md)\n"
-      );
-      const untracked = await runCheckerFailure(owner, fixture);
-      assert.notEqual(untracked.status, 0);
-      assert.match(untracked.output, /Broken local link/);
+    // 무시되지 않은 untracked 문서(공백 있는 이름)도 검사한다.
+    fs.writeFileSync(
+      path.join(fixture, "broken link.md"),
+      "[missing](./missing.md)\n"
+    );
+    assert.deepEqual(await runCheckerFailure(owner, fixture), {
+      code: 1,
+      stdout: "",
+      stderr: renderFailure({
+        code: "BROKEN_LOCAL_LINK",
+        file: path.join(fs.realpathSync(fixture), "broken link.md"),
+        line: 1,
+        url: "./missing.md",
+      }),
+    });
 
-      fs.rmSync(path.join(fixture, "broken link.md"));
-      // index에 든 문서를 깨진 링크로 바꾸면 unstaged 수정도 읽어 실패한다.
-      fs.writeFileSync(path.join(fixture, "docs/tracked.md"), "# Tracked\n");
-      execFileSync("git", ["add", "docs/tracked.md"], {
-        timeout: childCommandMs,
-        killSignal: "SIGKILL",
-        cwd: fixture,
-        stdio: "ignore",
-      });
-      fs.writeFileSync(
-        path.join(fixture, "docs/tracked.md"),
-        "[missing](./missing.md)\n"
-      );
-      const tracked = await runCheckerFailure(owner, fixture);
-      assert.notEqual(tracked.status, 0);
-      assert.match(tracked.output, /Broken local link/);
-    }, checkerOwner);
+    fs.rmSync(path.join(fixture, "broken link.md"));
+    // index에 든 문서를 깨진 링크로 바꾸면 unstaged 수정도 읽어 실패한다.
+    fs.writeFileSync(path.join(fixture, "docs/tracked.md"), "# Tracked\n");
+    execFileSync("git", ["add", "docs/tracked.md"], {
+      timeout: stageTierMs.step,
+      killSignal: "SIGKILL",
+      cwd: fixture,
+      stdio: "ignore",
+    });
+    fs.writeFileSync(
+      path.join(fixture, "docs/tracked.md"),
+      "[missing](./missing.md)\n"
+    );
+    assert.deepEqual(await runCheckerFailure(owner, fixture), {
+      code: 1,
+      stdout: "",
+      stderr: renderFailure({
+        code: "BROKEN_LOCAL_LINK",
+        file: path.join(fs.realpathSync(fixture), "docs/tracked.md"),
+        line: 1,
+        url: "./missing.md",
+      }),
+    });
   }
 );
 
-test(
+ownedTest(
   "check-project reads links by CommonMark: reference definitions count, code does not",
-  { timeout: checkerTestMs({ gits: 1, runs: 2 }) },
-  async () => {
-    await withOwner(async (owner) => {
-      const fixture = await createFixture(owner);
-      execFileSync("git", ["init"], {
-        timeout: childCommandMs,
-        killSignal: "SIGKILL",
-        cwd: fixture,
-        stdio: "ignore",
-      });
+  "process",
+  async (owner) => {
+    const fixture = await createFixture(owner);
+    execFileSync("git", ["init"], {
+      timeout: stageTierMs.step,
+      killSignal: "SIGKILL",
+      cwd: fixture,
+      stdio: "ignore",
+    });
 
-      fs.writeFileSync(
-        path.join(fixture, "docs/code.md"),
-        "```md\n[예시](./missing.md)\n```\n\n`[예시](./missing.md)`\n"
-      );
-      assert.match(await runChecker(owner, fixture), /Checked local links/);
+    fs.writeFileSync(
+      path.join(fixture, "docs/code.md"),
+      "```md\n[예시](./missing.md)\n```\n\n`[예시](./missing.md)`\n"
+    );
+    await runChecker(owner, fixture, 5);
 
-      fs.writeFileSync(
-        path.join(fixture, "docs/reference.md"),
-        "[예시][r]\n\n[r]: ./missing.md\n"
-      );
-      const reference = await runCheckerFailure(owner, fixture);
-      assert.notEqual(reference.status, 0);
-      assert.match(
-        reference.output,
-        /Broken local link .*docs\/reference\.md:3: \.\/missing\.md/
-      );
-    }, checkerOwner);
+    fs.writeFileSync(
+      path.join(fixture, "docs/reference.md"),
+      "[예시][r]\n\n[r]: ./missing.md\n"
+    );
+    assert.deepEqual(await runCheckerFailure(owner, fixture), {
+      code: 1,
+      stdout: "",
+      stderr: renderFailure({
+        code: "BROKEN_LOCAL_LINK",
+        file: path.join(fs.realpathSync(fixture), "docs/reference.md"),
+        line: 3,
+        url: "./missing.md",
+      }),
+    });
   }
 );
 
 // Markdown 파서가 태그로 읽지 못하는 `<a/href=…>`도 브라우저는 링크로 연다.
-test(
+ownedTest(
   "check-project fails on an HTML link it cannot read",
-  { timeout: checkerTestMs({ gits: 1, runs: 1 }) },
-  async () => {
-    await withOwner(async (owner) => {
-      const fixture = await createFixture(owner);
-      execFileSync("git", ["init"], {
-        timeout: childCommandMs,
-        killSignal: "SIGKILL",
-        cwd: fixture,
-        stdio: "ignore",
-      });
-      fs.writeFileSync(
-        path.join(fixture, "docs/html.md"),
-        '<div>\n<a/href="./missing.md">예시</a>\n</div>\n'
-      );
-      const result = await runCheckerFailure(owner, fixture);
-      assert.match(
-        result.output,
-        /Cannot tell where an HTML link points .*docs\/html\.md:2: /
-      );
-    }, checkerOwner);
+  "process",
+  async (owner) => {
+    const fixture = await createFixture(owner);
+    execFileSync("git", ["init"], {
+      timeout: stageTierMs.step,
+      killSignal: "SIGKILL",
+      cwd: fixture,
+      stdio: "ignore",
+    });
+    fs.writeFileSync(
+      path.join(fixture, "docs/html.md"),
+      '<div>\n<a/href="./missing.md">예시</a>\n</div>\n'
+    );
+    assert.deepEqual(await runCheckerFailure(owner, fixture), {
+      code: 1,
+      stdout: "",
+      stderr: renderFailure({
+        code: "HTML_LINK_UNDECIDABLE",
+        file: path.join(fs.realpathSync(fixture), "docs/html.md"),
+        line: 2,
+        why: "RAW_HTML_HREF",
+      }),
+    });
   }
 );
+
+/** @typedef {import("./check-project.mjs").ProjectCheckDetail} ProjectCheckDetail */
+/** @type {{ [C in ProjectCheckDetail["code"]]: { detail: ProjectCheckDetail & { code: C }, text: string } }} */
+const failureLines = {
+  REQUIRED_MISSING: {
+    detail: { code: "REQUIRED_MISSING", location: "AGENTS.md" },
+    text: "Missing AGENTS.md",
+  },
+  IGNORED_FOLDER_PATH: {
+    detail: { code: "IGNORED_FOLDER_PATH", file: "docs/a.md", line: 2 },
+    text: "Path to Git-ignored folder docs/a.md:2",
+  },
+  HTML_LINK_UNDECIDABLE: {
+    detail: {
+      code: "HTML_LINK_UNDECIDABLE",
+      file: "/repo/docs/html.md",
+      line: 2,
+      why: "RAW_HTML_HREF",
+    },
+    text: "Cannot tell where an HTML link points /repo/docs/html.md:2: href in raw HTML (write the link in Markdown). Write it as a Markdown link.",
+  },
+  BROKEN_LOCAL_LINK: {
+    detail: {
+      code: "BROKEN_LOCAL_LINK",
+      file: "/repo/docs/a.md",
+      line: 3,
+      url: "./missing.md",
+    },
+    text: "Broken local link /repo/docs/a.md:3: ./missing.md",
+  },
+  LINK_TO_IGNORED: {
+    detail: {
+      code: "LINK_TO_IGNORED",
+      file: "/repo/docs/a.md",
+      line: 4,
+      url: "./ignored.md",
+    },
+    text: "Link to Git-ignored path /repo/docs/a.md:4: ./ignored.md",
+  },
+  RUN_WORKER_AGENT: {
+    detail: { code: "RUN_WORKER_AGENT" },
+    text: "run-worker.ts must pass --agent dev-worker",
+  },
+  WORKER_STEPS_UNSET: {
+    detail: { code: "WORKER_STEPS_UNSET" },
+    text: "dev-worker.md must set steps",
+  },
+  WORKER_ACTION_ALLOWED: {
+    detail: { code: "WORKER_ACTION_ALLOWED", action: "webfetch" },
+    text: "dev-worker.md must deny webfetch",
+  },
+  WORKER_NO_PERMISSIONS: {
+    detail: { code: "WORKER_NO_PERMISSIONS" },
+    text: "dev-worker.md has no permissions frontmatter",
+  },
+  WORKER_FILE_EDITABLE: {
+    detail: { code: "WORKER_FILE_EDITABLE", file: "eslint.config.js" },
+    text: "dev-worker.md must deny editing eslint.config.js",
+  },
+};
+
+test("renders each project check failure and names its code", () => {
+  const entries = Object.values(failureLines);
+  for (const { detail, text } of entries) {
+    assert.equal(renderFailure(detail), `${text}\n`, detail.code);
+    const failure = new ProjectCheckFailure(detail);
+    assert.equal(failure.name, "ProjectCheckFailure");
+    assert.equal(failure.code, detail.code);
+    assert.deepEqual(failure.detail, detail);
+    assert.equal(failure.message, text);
+  }
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+});

@@ -1,5 +1,8 @@
 // Windows 개발 환경은 Node·Git만 약속하므로 workflow가 Bash를 요구하지 않게 판정을 Node로 한 번만 구현한다.
-import { judgeFailures } from "./ci-job-failures.mjs";
+import { gateLog, gateOutput, judgeFailures } from "./ci-job-failures.mjs";
+
+/** @typedef {import("./ci-job-failures.mjs").Failure} Failure */
+/** @typedef {import("./ci-job-failures.mjs").GateNote} GateNote */
 
 // 이름은 workflow job의 name(GitHub가 보여 주는 이름)과 같아야 한다(scripts/ci-test-gate.test.mjs).
 const suites = [
@@ -21,9 +24,14 @@ const fileSuites = [
   ["files / macos", process.env.FILES_MACOS_RESULT],
 ];
 
-// 빠진 환경 변수 값은 빈 문자열처럼 다뤄 모두 거부한다.
+/**
+ * 빠진 환경 변수 값은 빈 문자열처럼 다뤄 모두 거부한다. `pass`는 모든 job이 기대대로 끝났을 때만 있다.
+ * @returns {{ failures: Failure[], notes: GateNote[], pass?: { code: string, files: string } }}
+ */
 function decide() {
+  /** @type {Failure[]} */
   const failures = [];
+  /** @type {GateNote[]} */
   const notes = [];
   const verdict = () => ({ failures, notes });
   const changes = process.env.CHANGES_RESULT;
@@ -42,7 +50,7 @@ function decide() {
   } else if (code === "true") {
     expected = "success";
   } else {
-    notes.push(`unknown changes output: '${code ?? ""}'`);
+    notes.push({ code: "CODE_OUTPUT_UNKNOWN", value: code ?? "" });
     return verdict();
   }
   const mismatched = (list, want) =>
@@ -59,32 +67,23 @@ function decide() {
     (files !== "true" && files !== "false") ||
     (code === "false" && files === "true")
   ) {
-    notes.push(`unknown files output: '${files ?? ""}' (code '${code}')`);
+    notes.push({
+      code: "FILES_OUTPUT_UNKNOWN",
+      value: files ?? "",
+      codeValue: code,
+    });
     return verdict();
   }
   failures.push(
     ...mismatched(fileSuites, files === "true" ? "success" : "skipped")
   );
   if (failures.length > 0) return verdict();
-  if (expected === "skipped") {
-    console.log("Markdown-only change; tests skipped.");
-  } else {
-    console.log(
-      files === "true"
-        ? "All test suites and file-system verifications passed."
-        : "All test suites passed; file-system verification not affected."
-    );
-  }
-  return verdict();
+  return { ...verdict(), pass: { code, files } };
 }
 
-const { failures, notes } = decide();
-for (const each of failures)
-  console.error(
-    `${each.name} did not finish as ${each.expected}: '${each.result}'`
-  );
-for (const note of notes) console.error(note);
-const { ok, report, annotations } = await judgeFailures(failures, notes, {
+const { failures, notes, pass } = decide();
+process.stderr.write(gateLog(failures, notes));
+const verdict = await judgeFailures(failures, notes, {
   apiUrl: process.env.GITHUB_API_URL,
   repository: process.env.GITHUB_REPOSITORY,
   runId: process.env.GITHUB_RUN_ID,
@@ -92,6 +91,5 @@ const { ok, report, annotations } = await judgeFailures(failures, notes, {
   token: process.env.GITHUB_TOKEN,
   summary: process.env.GITHUB_STEP_SUMMARY,
 });
-console.log(report);
-for (const each of annotations) console.log(each);
-process.exitCode = ok ? 0 : 1;
+process.stdout.write(gateOutput(pass, verdict));
+process.exitCode = verdict.ok ? 0 : 1;

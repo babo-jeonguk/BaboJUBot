@@ -1,0 +1,71 @@
+import { failureCode } from "@babojubot/contracts";
+import { ProcessCheckFailure } from "@babojubot/process/test-cleanup";
+import { ChaosServerFailure } from "./chaos-server.mjs";
+
+export type FailurePart = {
+  code: string;
+  cause?: string;
+  pid?: number;
+  detail?: Record<string, string | number | boolean | null>;
+};
+
+type StartFailure = import("../server-output.ts").FailedStart["failure"];
+
+function startDetail(
+  failure: StartFailure
+): Record<string, string | number | boolean | null> {
+  const base = { startFailure: failure.code };
+  switch (failure.code) {
+    case "NOT_STARTED":
+      return { ...base, errno: failure.errno };
+    case "SUPERVISOR_SPAWN_FAILED":
+      return { ...base, spawnFailure: failure.failure };
+    case "PROTOCOL_BROKEN":
+      return { ...base, protocol: failure.protocol.code };
+    case "SUPERVISOR_FAILED":
+    case "SUPERVISOR_ENDED":
+      return base;
+    default: {
+      const unknown: never = failure;
+      throw new Error(`unknown start failure ${String(unknown)}`);
+    }
+  }
+}
+
+function detailFields(
+  detail: import("./chaos-server.mjs").ChaosServerFailureDetail
+): Record<string, string | number | boolean | null> {
+  switch (detail.code) {
+    case "NOT_STARTED":
+      return startDetail(detail.failure);
+    case "EXITED_BEFORE_READY":
+      return {
+        exitCode: detail.exitCode,
+        signal: detail.signal,
+        output: detail.output,
+        afterReadyLine: detail.afterReadyLine,
+      };
+    case "NOT_READY_IN_TIME":
+      return { ms: detail.ms };
+    case "START_UNREPORTED":
+      return { ms: detail.ms };
+    case "NOT_KILLED":
+      return detail.pid === undefined
+        ? { ms: detail.ms }
+        : { pid: detail.pid, ms: detail.ms };
+    default: {
+      const unknown: never = detail;
+      throw new Error(`unknown chaos server failure ${String(unknown)}`);
+    }
+  }
+}
+
+export function failurePart(part: unknown): FailurePart {
+  const result: FailurePart = { code: failureCode(part) };
+  if (part instanceof Error && part.cause !== undefined)
+    result.cause = failureCode(part.cause);
+  if (part instanceof ProcessCheckFailure) result.pid = part.detail.pid;
+  if (part instanceof ChaosServerFailure)
+    result.detail = detailFields(part.detail);
+  return result;
+}

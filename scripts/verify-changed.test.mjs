@@ -5,20 +5,20 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
-import {
-  childCommandMs,
-  folderMakeMs,
-  folderRemoveMs,
-  ownedTreeRun,
-  ownedTreeRunMs,
-  ownedTreeRunOwner,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { ownedTreeRun } from "@babojubot/process/test-cleanup";
+import { stageTierMs } from "@babojubot/process/test-support";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormats, isTestFile } from "./test-files.mjs";
-import { fileListMs } from "./typecheck-js.mjs";
-import { checkImports, gitCommandMs, plan } from "./verify-changed.mjs";
+import {
+  VerifyUsage,
+  checkImports,
+  failureText,
+  plan,
+  renderNewJavaScript,
+  renderOutcome,
+  renderUsage,
+} from "./verify-changed.mjs";
 
 const script = fileURLToPath(new URL("./verify-changed.mjs", import.meta.url));
 
@@ -51,6 +51,85 @@ const outsidePackages = ["pnpm typecheck:tools", "pnpm typecheck:js"];
 const rules = "pnpm check:rules";
 const agents = "pnpm check:agents";
 const scripts = "pnpm check:scripts";
+
+/** @typedef {import("./verify-changed.mjs").VerifyUsageDetail} VerifyUsageDetail */
+/** @type {{ [C in VerifyUsageDetail["code"]]: { detail: VerifyUsageDetail & { code: C }, text: string } }} */
+const usageLines = {
+  BASE_NEEDS_VALUE: {
+    detail: { code: "BASE_NEEDS_VALUE" },
+    text: "--base requires a value",
+  },
+  UNKNOWN_OPTION: {
+    detail: { code: "UNKNOWN_OPTION", argument: "--bogus" },
+    text: "unknown option: --bogus",
+  },
+};
+
+test("renders each argument refusal and names its code", () => {
+  const entries = Object.values(usageLines);
+  for (const { detail, text } of entries) {
+    assert.equal(renderUsage(detail), `${text}\n`, detail.code);
+    const refused = new VerifyUsage(detail);
+    assert.equal(refused.name, "VerifyUsage");
+    assert.equal(refused.code, detail.code);
+    assert.deepEqual(refused.detail, detail);
+    assert.equal(refused.message, text);
+  }
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+});
+
+/** @typedef {import("./verify-changed.mjs").VerifyFailure} VerifyFailure */
+/** @type {{ [C in VerifyFailure["code"]]: { failure: Extract<VerifyFailure, { code: C }>, text: string } }} */
+const failureLines = {
+  NOT_A_REPOSITORY: {
+    failure: {
+      code: "NOT_A_REPOSITORY",
+      cause: Object.assign(new Error("not a git repository"), { status: 128 }),
+    },
+    text: "not inside a Git repository (not a git repository)",
+  },
+  BASE_UNCOMPARABLE: {
+    failure: {
+      code: "BASE_UNCOMPARABLE",
+      base: "origin/main",
+      cause: Object.assign(new Error("bad revision"), { status: 128 }),
+    },
+    text: "cannot compare HEAD with origin/main (bad revision)",
+  },
+  COMMAND_NOT_FINISHED: {
+    failure: {
+      code: "COMMAND_NOT_FINISHED",
+      command: "pnpm check",
+      cause: Object.assign(new Error("spawnSync pnpm ENOENT"), {
+        code: "ENOENT",
+      }),
+    },
+    text: "pnpm check: spawnSync pnpm ENOENT",
+  },
+  COMMAND_SIGNALED: {
+    failure: {
+      code: "COMMAND_SIGNALED",
+      command: "pnpm test",
+      signal: "SIGKILL",
+    },
+    text: "pnpm test: stopped by SIGKILL",
+  },
+};
+
+test("renders each verify failure and the outcome as its exact text", () => {
+  const entries = Object.values(failureLines);
+  for (const { failure, text } of entries)
+    assert.equal(failureText(failure), text, failure.code);
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+
+  assert.equal(renderOutcome([]), "모든 검사를 통과했습니다.\n");
+  assert.equal(
+    renderOutcome(["pnpm lint", "pnpm test"]),
+    "실패한 명령:\npnpm lint\npnpm test\n"
+  );
+});
 
 test("runs only the document check for document changes", () => {
   assert.deepEqual(plan(["README.md", "docs/agents/worker.md"], graph), [
@@ -535,7 +614,7 @@ function git(cwd, ...args) {
     cwd,
     env,
     encoding: "utf8",
-    timeout: childCommandMs,
+    timeout: stageTierMs.step,
     killSignal: "SIGKILL",
   }).trim();
 }
@@ -548,8 +627,7 @@ function write(cwd, file, content) {
 async function repository(owner) {
   const cwd = await owner.within(
     owner.make("babojubot-verify-"),
-    folderMakeMs,
-    "the babojubot-verify folder was not made"
+    "SCRIPT_TEST_FOLDER"
   );
   write(cwd, "package.json", '{ "name": "root" }\n');
   write(cwd, "packages/a/package.json", '{ "name": "@x/a" }\n');
@@ -584,38 +662,8 @@ function commit(cwd, message) {
   );
 }
 
-// 명령 한 번(verify-changed.mjs와 그것이 띄우는 git, 트리)의 상한: 그 경로에서 차례로 도는 도구의 이름 상한 합 + 도구 자기 몫(`childCommandMs`).
-/**
- * 검사 계획을 내는 경로(`--dry-run`): git 다섯(뿌리 찾기, 기준 비교, 새 파일 목록, 이름 바꿈을 센 차이, 바뀐 파일 차이; `gitCommandMs`)과
- * tsconfig 목록(typecheck-js의 `fileListMs`).
- */
-const planLimitMs = 5 * gitCommandMs + fileListMs + childCommandMs;
-/** 새 JS를 거절하는 경로: git 넷(뿌리 찾기, 기준 비교, 새 파일 목록, 이름 바꿈을 센 차이) 뒤에 검사를 돌리기 전에 거절한다. */
-const refusedLimitMs = 4 * gitCommandMs + childCommandMs;
-/** 인수 거절: 인수를 읽고 git 전에 끝난다. */
-const usageLimitMs = childCommandMs;
-/** 임시 저장소 하나를 만드는 기다림: 폴더 만들기와 git 넷(init, add, commit, rev-parse). */
-const repositoryMs = folderMakeMs + 4 * childCommandMs;
-/** @type {(name: string, limitMs: number, body: (owner: import("@babojubot/process/test-cleanup").ResourceOwner) => Promise<void>, options?: { runs?: number; gits?: number; skip?: string | false }) => void} */
-function ownedTest(name, limitMs, body, { runs = 1, gits = 0, skip } = {}) {
-  const owner = ownedTreeRunOwner(limitMs);
-  test(
-    name,
-    {
-      timeout:
-        repositoryMs +
-        gits * childCommandMs +
-        runs * ownedTreeRunMs(limitMs) +
-        owner.stopTimeoutMs +
-        folderRemoveMs +
-        outerMarginMs,
-      skip,
-    },
-    () => withOwner(body, owner)
-  );
-}
-
-async function run(owner, cwd, args, limitMs) {
+/** @param {import("@babojubot/process/test-cleanup").TieredOwner} owner */
+async function run(owner, cwd, args) {
   const result = await ownedTreeRun(
     owner,
     {
@@ -623,16 +671,21 @@ async function run(owner, cwd, args, limitMs) {
       args: [],
       cwd,
       env,
-      limitMs,
+      limitMs: stageTierMs.step,
     },
     "verify-changed.mjs"
   );
-  return { status: result.code, stdout: result.stdout, stderr: result.stderr };
+  return {
+    status: result.code,
+    signal: result.signal,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
 }
 
 ownedTest(
   "prints the plan for uncommitted, untracked and deleted files against the base",
-  planLimitMs,
+  "process",
   async (owner) => {
     const { cwd, base } = await repository(owner);
     write(cwd, "packages/a/src/a.ts", "export const a = 2;\n");
@@ -640,65 +693,72 @@ ownedTest(
     fs.rmSync(path.join(cwd, "packages/a/src/gone.ts"));
     write(cwd, "docs/a.md", "# a\n");
 
-    const result = await run(
-      owner,
-      cwd,
-      ["--dry-run", "--base", base],
-      planLimitMs
-    );
+    const result = await run(owner, cwd, ["--dry-run", "--base", base]);
 
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(result.stdout.trimEnd().split("\n"), [
-      "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts packages/a/src/new.ts",
-      "pnpm --filter @x/a run typecheck",
-      "pnpm --filter @x/b run typecheck",
-      "pnpm typecheck:tools",
-      "pnpm typecheck:js",
-      "pnpm check:docs",
-      "pnpm check:comments",
-    ]);
+    assert.deepEqual(result, {
+      status: 0,
+      signal: null,
+      stdout:
+        [
+          "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts packages/a/src/new.ts",
+          "pnpm --filter @x/a run typecheck",
+          "pnpm --filter @x/b run typecheck",
+          "pnpm typecheck:tools",
+          "pnpm typecheck:js",
+          "pnpm check:docs",
+          "pnpm check:comments",
+        ].join("\n") + "\n",
+      stderr: "",
+    });
   }
 );
 
 ownedTest(
   "adds the tests of the changed packages with --tests",
-  planLimitMs,
+  "process",
   async (owner) => {
     const { cwd, base } = await repository(owner);
     write(cwd, "packages/a/src/a.ts", "export const a = 2;\n");
 
-    const result = await run(
-      owner,
-      cwd,
-      ["--dry-run", "--tests", "--base", base],
-      planLimitMs
-    );
-
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(result.stdout.trimEnd().split("\n"), [
-      "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts",
-      "pnpm --filter @x/a run typecheck",
-      "pnpm --filter @x/b run typecheck",
-      "pnpm typecheck:tools",
-      "pnpm typecheck:js",
-      "pnpm check:docs",
-      "pnpm check:comments",
-      "pnpm --filter @x/a --filter @x/b run test",
+    const result = await run(owner, cwd, [
+      "--dry-run",
+      "--tests",
+      "--base",
+      base,
     ]);
+
+    assert.deepEqual(result, {
+      status: 0,
+      signal: null,
+      stdout:
+        [
+          "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts",
+          "pnpm --filter @x/a run typecheck",
+          "pnpm --filter @x/b run typecheck",
+          "pnpm typecheck:tools",
+          "pnpm typecheck:js",
+          "pnpm check:docs",
+          "pnpm check:comments",
+          "pnpm --filter @x/a --filter @x/b run test",
+        ].join("\n") + "\n",
+      stderr: "",
+    });
   }
 );
 
-ownedTest("rejects an unknown option", usageLimitMs, async (owner) => {
+ownedTest("rejects an unknown option", "process", async (owner) => {
   const { cwd } = await repository(owner);
-  const result = await run(owner, cwd, ["--bogus"], usageLimitMs);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /--bogus/);
+  assert.deepEqual(await run(owner, cwd, ["--bogus"]), {
+    status: 2,
+    signal: null,
+    stdout: "",
+    stderr: renderUsage({ code: "UNKNOWN_OPTION", argument: "--bogus" }),
+  });
 });
 
-// 두 명령 모두 검사를 돌리기 전에 거절한다(검사 명령의 상한은 이 경로에 없다). 본문의 git 둘은 커밋(add, commit)이다.
 ownedTest(
   "refuses new JavaScript files, committed or not, naming each",
-  refusedLimitMs,
+  "process",
   async (owner) => {
     const { cwd, base } = await repository(owner);
     write(cwd, "scripts/committed.mjs", "export const a = 1;\n");
@@ -709,20 +769,22 @@ ownedTest(
       ["--dry-run", "--base", base],
       ["--base", base],
     ]) {
-      const result = await run(owner, cwd, args, refusedLimitMs);
-      assert.equal(result.status, 1, result.stdout);
-      assert.match(result.stderr, /scripts\/committed\.mjs/);
-      assert.match(result.stderr, /scripts\/untracked\.cjs/);
-      assert.match(result.stderr, /TypeScript/);
-      assert.equal(result.stdout, "", "ran checks after refusing");
+      assert.deepEqual(await run(owner, cwd, args), {
+        status: 1,
+        signal: null,
+        stdout: "",
+        stderr: renderNewJavaScript([
+          "scripts/committed.mjs",
+          "scripts/untracked.cjs",
+        ]),
+      });
     }
-  },
-  { runs: 2, gits: 2 }
+  }
 );
 
 ownedTest(
   "takes JavaScript moved to TypeScript and edited JavaScript",
-  planLimitMs,
+  "process",
   async (owner) => {
     const { cwd, base } = await repository(owner);
     fs.renameSync(
@@ -732,16 +794,22 @@ ownedTest(
     commit(cwd, "move to TypeScript");
     write(cwd, "scripts/kept.mjs", "export const kept = 2;\n");
 
-    const result = await run(
-      owner,
-      cwd,
-      ["--dry-run", "--base", base],
-      planLimitMs
-    );
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /pnpm typecheck:tools/);
-  },
-  { gits: 2 }
+    const result = await run(owner, cwd, ["--dry-run", "--base", base]);
+    assert.deepEqual(result, {
+      status: 0,
+      signal: null,
+      stdout:
+        [
+          "pnpm exec eslint --no-warn-ignored scripts/kept.mjs scripts/old.ts",
+          "pnpm typecheck:tools",
+          "pnpm typecheck:js",
+          "pnpm check:docs",
+          "pnpm check:comments",
+          "pnpm check:scripts",
+        ].join("\n") + "\n",
+      stderr: "",
+    });
+  }
 );
 
 // Git은 줄바꿈·따옴표·탭이 든 이름을 줄 단위 출력에서 따옴표로 감싸 이스케이프한다(core.quotePath를 꺼도).
@@ -753,36 +821,29 @@ const quotedNames =
 
 ownedTest(
   "refuses new JavaScript whose name Git would quote, committed or not",
-  refusedLimitMs,
+  "process",
   async (owner) => {
     const { cwd, base } = await repository(owner);
     write(cwd, 'scripts/quote"d.mjs', "export const a = 1;\n");
     commit(cwd, "add a script");
     write(cwd, "scripts/new\nline.mjs", "export const b = 1;\n");
 
-    const result = await run(
-      owner,
-      cwd,
-      ["--dry-run", "--base", base],
-      refusedLimitMs
-    );
-    assert.equal(result.status, 1, result.stdout);
-    assert.ok(
-      result.stderr.includes('scripts/quote"d.mjs: a new JavaScript file'),
-      result.stderr
-    );
-    assert.ok(
-      result.stderr.includes("scripts/new\nline.mjs: a new JavaScript file"),
-      result.stderr
-    );
+    assert.deepEqual(await run(owner, cwd, ["--dry-run", "--base", base]), {
+      status: 1,
+      signal: null,
+      stdout: "",
+      stderr: renderNewJavaScript([
+        'scripts/quote"d.mjs',
+        "scripts/new\nline.mjs",
+      ]),
+    });
   },
-  { gits: 2, skip: quotedNames }
+  { skip: quotedNames }
 );
 
-// 본문의 git 셋은 커밋(add, commit)과 기준 찾기(rev-parse)다.
 ownedTest(
   "plans the checks of a changed file whose name Git would quote by its real name",
-  planLimitMs,
+  "process",
   async (owner) => {
     const { cwd } = await repository(owner);
     write(cwd, "packages/a/src/tab\tname.ts", "export const c = 1;\n");
@@ -790,21 +851,22 @@ ownedTest(
     const base = git(cwd, "rev-parse", "HEAD");
     write(cwd, "packages/a/src/tab\tname.ts", "export const c = 2;\n");
 
-    const result = await run(
-      owner,
-      cwd,
-      ["--dry-run", "--base", base],
-      planLimitMs
-    );
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(
-      result.stdout.split("\n")[0],
-      "pnpm exec eslint --no-warn-ignored 'packages/a/src/tab\tname.ts'"
-    );
-    assert.ok(
-      result.stdout.split("\n").includes("pnpm --filter @x/a run typecheck"),
-      result.stdout
-    );
+    const result = await run(owner, cwd, ["--dry-run", "--base", base]);
+    assert.deepEqual(result, {
+      status: 0,
+      signal: null,
+      stdout:
+        [
+          "pnpm exec eslint --no-warn-ignored 'packages/a/src/tab\tname.ts'",
+          "pnpm --filter @x/a run typecheck",
+          "pnpm --filter @x/b run typecheck",
+          "pnpm typecheck:tools",
+          "pnpm typecheck:js",
+          "pnpm check:docs",
+          "pnpm check:comments",
+        ].join("\n") + "\n",
+      stderr: "",
+    });
   },
-  { gits: 3, skip: quotedNames }
+  { skip: quotedNames }
 );

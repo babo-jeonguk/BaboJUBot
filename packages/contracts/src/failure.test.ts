@@ -2,8 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import {
   AsyncReadError,
   attemptAll,
+  combinedFailure,
+  combinedParts,
   continueAfterFailure,
+  distinctParts,
   failureCode,
+  failureMessage,
   hasErrorCode,
   isDisconnect,
   orIfMissing,
@@ -286,6 +290,51 @@ describe("failureCode", () => {
     );
     expect(failureCode("plain")).toBe("unknown");
     expect(failureCode(undefined)).toBe("unknown");
+  });
+});
+
+describe("failureMessage", () => {
+  it("takes an Error's message and the text of any other value", () => {
+    expect(failureMessage(new TypeError("broken"))).toBe("broken");
+    expect(failureMessage("plain")).toBe("plain");
+    expect(failureMessage(undefined)).toBe("undefined");
+    expect(failureMessage(7)).toBe("7");
+  });
+});
+
+describe("combinedParts", () => {
+  it("gives back each failure that combinedFailure joined, nested or not, and a single failure as itself", () => {
+    const [first, second, third] = ["EBUSY", "EPERM", "EACCES"].map(coded);
+    const parts = combinedParts(
+      combinedFailure(
+        [first, combinedFailure([second, third], "inner")],
+        "outer"
+      )
+    );
+    expect(parts).toHaveLength(3);
+    [first, second, third].forEach((failure, index) =>
+      expect(parts[index]).toBe(failure)
+    );
+    const [alone] = combinedParts(first);
+    expect(alone).toBe(first);
+  });
+});
+
+describe("distinctParts", () => {
+  it("spreads combined failures and keeps each failure once in first-seen order", () => {
+    const [a, b, c] = ["EA", "EB", "EC"].map(coded);
+    const parts = distinctParts([a, combinedFailure([a, b], "nested"), b, c]);
+    expect(parts).toHaveLength(3);
+    expect(parts[0]).toBe(a);
+    expect(parts[1]).toBe(b);
+    expect(parts[2]).toBe(c);
+    expect(distinctParts([])).toEqual([]);
+    const first = coded("EBUSY");
+    const second = coded("EBUSY");
+    const sameMessage = distinctParts([first, second]);
+    expect(sameMessage).toHaveLength(2);
+    expect(sameMessage[0]).toBe(first);
+    expect(sameMessage[1]).toBe(second);
   });
 });
 

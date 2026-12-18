@@ -6,11 +6,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   attemptAll,
+  attemptEach,
   continueAfterFailure,
   failureCode,
 } from "@babojubot/contracts";
-import { launchTree, prepareSupervisor } from "@babojubot/process";
-import { removeFolderWithin } from "@babojubot/process/test-cleanup";
+import {
+  endLimitMs,
+  folderRemoval,
+  observeWithin,
+  supervisorStartLimitMs,
+} from "@babojubot/process/test-cleanup";
 import { gateConnection, writeSecretFile } from "./chaos-budget.mjs";
 import {
   processRecordPids,
@@ -18,6 +23,8 @@ import {
   sharedVariables,
 } from "@babojubot/runtime";
 import { afterOutput } from "../exit-after-output.ts";
+import { launchAfterPrepare } from "../server-launch.ts";
+import { exitFields, watchOutput } from "../server-output.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
@@ -27,10 +34,62 @@ const repoRoot = path.resolve(here, "../..");
  * 장면 기한과 정리 상한을 세므로(chaos-run.mjs `chaosTestRun`) 넘는 시작은 오류로 멈춘다.
  */
 export const maxServerStarts = 3;
-export const readyPollMs = 200;
 export const serverKillWaitMs = 30_000;
 export const serverStopGraceMs = 30_000;
 const outputTailChars = 3000;
+
+/** @typedef {{ home: string, harnessDir: string, connection: string, database: string, brief?: string | null, ledgerFile?: string, budgetFile?: string, readyMs: number, timers: import("@babojubot/process").Clock, prepare: () => Promise<unknown>, launch: ChaosServerLaunch }} ChaosServerOptions */
+
+/** @typedef {(options: import("@babojubot/process").TreeLaunch) => import("@babojubot/process").LaunchedTree | Promise<import("@babojubot/process").LaunchedTree>} ChaosServerLaunch */
+
+/** @typedef {import("../server-output.ts").FailedStart["failure"]} ChaosStartFailure */
+
+/** @typedef {import("../server-output.ts").ExitOutput} ChaosExitOutput */
+
+/** @typedef {{ exitCode: number | null, signal: NodeJS.Signals | null, output: ChaosExitOutput }} ChaosExitFields */
+
+/** @typedef {{ code: "NOT_STARTED", failure: ChaosStartFailure, reason: string } | { code: "EXITED_BEFORE_READY", afterReadyLine: boolean } & ChaosExitFields | { code: "NOT_READY_IN_TIME", ms: number } | { code: "START_UNREPORTED", ms: number } | { code: "NOT_KILLED", pid: number | undefined, ms: number }} ChaosServerFailureDetail */
+
+/** @param {ChaosServerFailureDetail} detail */
+function failureMessage(detail) {
+  switch (detail.code) {
+    case "NOT_STARTED":
+      return "chaos server did not start";
+    case "EXITED_BEFORE_READY":
+      return "chaos server exited before it was ready";
+    case "NOT_READY_IN_TIME":
+      return "chaos server was not ready in time";
+    case "START_UNREPORTED":
+      return `chaos server did not report its start within ${detail.ms / 1000}s`;
+    case "NOT_KILLED":
+      return `chaos server ${detail.pid} did not exit within ${detail.ms / 1000}s after SIGKILL`;
+  }
+}
+
+/** 실패의 식별 code와 구조화한 `detail`을 남긴다. */
+export class ChaosServerFailure extends Error {
+  name = "ChaosServerFailure";
+  /** @param {ChaosServerFailureDetail} detail @param {ErrorOptions} [options] */
+  constructor(detail, options) {
+    super(failureMessage(detail), options);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+/**
+ * 서버 출력은 증거에 넣지 않는다. 사람이 원인을 보도록 터미널에만 보이고, 오류에는 짧은 문구만 담는다.
+ * @param {ChaosServerFailureDetail} detail
+ * @param {{ tail?: string, cause?: unknown }} [options]
+ */
+function startFailure(detail, { tail, ...options } = {}) {
+  const failure = new ChaosServerFailure(detail, options);
+  if (tail)
+    console.error(
+      `[chaos-server] ${failure.message}; last server output:\n${tail}`
+    );
+  return failure;
+}
 
 export function chaosEnvironment(env, home) {
   const picked = Object.fromEntries(
@@ -47,8 +106,6 @@ export function scrubEnvironment(env) {
   return env;
 }
 
-/** @typedef {{ home: string, harnessDir: string, connection: string, database: string, brief?: string | null, ledgerFile?: string, budgetFile?: string, readyMs: number }} ChaosServerOptions */
-
 /**
  * `home`과 `harnessDir`(토큰·설정, 0700)는 부르는 쪽이 만든다. 실행 기록·예산 파일은 장면을 건너 전체 한도를 세도록 부르는 쪽이
  * 정한다(기본은 `harnessDir` 안). `fake-live` 연결은 자동 검사용 가짜지만 실제처럼 예산·토큰 관문을 지난다.
@@ -63,8 +120,10 @@ export function chaosServer({
   ledgerFile = path.join(harnessDir, "ledger.jsonl"),
   budgetFile = path.join(harnessDir, "budget.json"),
   readyMs,
+  timers,
+  prepare,
+  launch,
 }) {
-  // 상한이 없으면 준비 대기가 끝나지 않는다(`Date.now() + undefined`는 NaN이라 넘었음을 보지 못함).
   if (!Number.isFinite(readyMs) || readyMs <= 0)
     throw new RangeError(
       `chaos server: readyMs must be a positive number, got ${readyMs}`
@@ -87,7 +146,7 @@ export function chaosServer({
   let starts = 0;
 
   async function start(signal) {
-    if (signal?.aborted) throw signal.reason;
+    if (signal.aborted) throw signal.reason;
     if (starts >= maxServerStarts)
       throw new Error(
         `chaos server: start ${starts + 1} exceeds the ${maxServerStarts} starts a scene may make`
@@ -99,50 +158,95 @@ export function chaosServer({
       { replace: true }
     );
     rmSync(files.info, { force: true });
-    // 감독 실행기 없이는 띄우지 않는다(이 검사가 남긴 서버를 끌 수 없다). 준비하지 못하면 launchTree가 그 이유로 거절한다.
-    await prepareSupervisor();
-    child = launchTree({
-      command: [process.execPath],
-      args: [fileURLToPath(import.meta.url), files.config],
-      cwd: repoRoot,
-      env: chaosEnvironment(process.env, home),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    child = await launchAfterPrepare(
+      { prepare, launch },
+      {
+        command: [process.execPath],
+        args: [fileURLToPath(import.meta.url), files.config],
+        cwd: repoRoot,
+        env: chaosEnvironment(process.env, home),
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+      signal
+    );
     trees.push(child);
     leaderGone = false;
     starts++;
-    let tail = "";
-    const keep = (chunk) => {
-      tail = (tail + chunk).slice(-outputTailChars);
-    };
     // 출력을 pipe로 띄웠으므로 둘 다 있다. 없으면 시작이 설정과 다르게 된 것이다(트리는 trees에 있어 정리가 끈다).
     const { stdout, stderr } = child;
     if (!stdout || !stderr)
       throw new Error("chaos server: the server started without piped output");
-    stdout.on("data", keep);
-    stderr.on("data", keep);
     exited = child.exited;
-    let gone = false;
     void exited.then(() => {
-      gone = true;
       leaderGone = true;
     });
-    const deadline = Date.now() + readyMs;
-    while (!existsSync(files.info)) {
-      if (signal?.aborted) {
-        await kill();
-        throw signal.reason;
-      }
-      if (gone)
-        throw startFailure("chaos server exited before it was ready", tail);
-      if (Date.now() > deadline) {
-        await kill();
-        throw startFailure("chaos server was not ready in time", tail);
-      }
-      await new Promise((r) => setTimeout(r, readyPollMs));
+    const output = watchOutput(child, {
+      tailChars: outputTailChars,
+      readyPattern: /^chaos server ready \(pid \d+\)$/,
+      timers,
+      endLimitMs,
+      startReportMs: supervisorStartLimitMs,
+    });
+    const outcome = await output.ready({ signal, limitMs: readyMs });
+    if (outcome.kind === "ready") {
+      info = JSON.parse(readFileSync(files.info, "utf8"));
+      return info;
     }
-    info = JSON.parse(readFileSync(files.info, "utf8"));
-    return info;
+    const tail = output.tail();
+    const failures = outcome.failures.map((fact) => {
+      switch (fact.kind) {
+        case "not-started":
+          return startFailure(
+            {
+              code: "NOT_STARTED",
+              failure: fact.start.failure,
+              reason: fact.start.reason,
+            },
+            { tail, cause: fact.start.error }
+          );
+        case "output-failed":
+          return fact.error;
+        case "exited":
+          return startFailure(
+            {
+              code: "EXITED_BEFORE_READY",
+              ...exitFields(fact.exit),
+              afterReadyLine: fact.afterReadyLine,
+            },
+            { tail }
+          );
+        case "late":
+          return startFailure(
+            { code: "NOT_READY_IN_TIME", ms: readyMs },
+            { tail }
+          );
+        case "start-unreported":
+          return startFailure(
+            { code: "START_UNREPORTED", ms: fact.ms },
+            { tail }
+          );
+        case "stopped":
+          return fact.reason;
+        default: {
+          /** @type {never} */
+          const unknown = fact;
+          throw new Error(`unknown server failure ${String(unknown)}`);
+        }
+      }
+    });
+    const mayStillRun = !outcome.failures.some(
+      (fact) => fact.kind === "exited" || fact.kind === "not-started"
+    );
+    const killFailures = mayStillRun ? await attemptEach([kill]) : [];
+    await attemptAll([
+      ...failures.map((failure) => () => {
+        throw failure;
+      }),
+      ...killFailures.map((failure) => () => {
+        throw failure;
+      }),
+    ]);
+    throw new Error("a failed chaos server start must have thrown");
   }
 
   /** 사고 재현: 서버 프로세스만 강제로 끝내고 내장 DB와 프로바이더 프로세스는 남긴다. */
@@ -151,23 +255,17 @@ export function chaosServer({
     forced = true;
     child.killLeader();
     const pid = child.pid;
-    let timer;
-    const late = new Promise((_, reject) => {
-      timer = setTimeout(
-        () =>
-          reject(
-            new Error(
-              `chaos server ${pid} did not exit within ${serverKillWaitMs / 1000}s after SIGKILL`
-            )
-          ),
-        serverKillWaitMs
-      );
-    });
-    try {
-      await Promise.race([exited, late]);
-    } finally {
-      clearTimeout(timer);
-    }
+    await observeWithin(
+      timers,
+      exited,
+      serverKillWaitMs,
+      () =>
+        new ChaosServerFailure({
+          code: "NOT_KILLED",
+          pid,
+          ms: serverKillWaitMs,
+        })
+    );
   }
 
   /** Windows는 유예 없이 바로 끈다. 이미 강제로 끝난 서버의 남은 것은 그대로 둔다(다음 시작이 정리). */
@@ -178,7 +276,7 @@ export function chaosServer({
 
   /**
    * 다른 작업의 프로세스는 건드리지 않는다(이 홈의 기록과 이 홈의 DB만 본다). 거절은 홈 지우기를 시작하기 전에만 난다(그때 홈은
-   * 남긴 것이다). 홈 지우기의 실패·상한 초과는 거절하지 않고 `home: "unconfirmed"`로 돌려준다.
+   * 남긴 것이다). 홈 지우기의 실패·상한 초과는 거절하지 않고 `home: "unconfirmed"`와 그 실패(`homeFailure`)로 돌려준다.
    */
   async function dispose() {
     const leftovers = {
@@ -189,6 +287,8 @@ export function chaosServer({
       // 지우기를 시작한 뒤에는 그 결과(지움·확인 못 함)다.
       /** @type {FolderEnd} */
       home: "kept",
+      /** @type {unknown} */
+      homeFailure: undefined,
     };
     const { openDatabase, openEphemeralDatabase } =
       await import("@babojubot/db");
@@ -251,12 +351,14 @@ export function chaosServer({
         `[chaos] ${leftovers.providerRecordsLeft} provider process record(s) could not be recovered; kept ${home} for manual cleanup`
       );
     } else {
-      const removal = await removeEndedFolder(home);
+      const removal = await removeEndedFolder(home).reported;
       leftovers.home = removal.end;
-      if (removal.end === "unconfirmed")
+      if (removal.end === "unconfirmed") {
+        leftovers.homeFailure = removal.failure;
         console.error(
           `[chaos] could not confirm that the scene home ${home} was removed (${failureCode(removal.failure)})`
         );
+      }
     }
     return leftovers;
   }
@@ -267,10 +369,6 @@ export function chaosServer({
     kill,
     stop,
     dispose,
-    restart: async () => {
-      await stop();
-      return start();
-    },
     get info() {
       return info;
     },
@@ -287,23 +385,25 @@ export function chaosServer({
 }
 
 /**
- * `kept`: 지우기를 시작하지 않음. `unconfirmed`: 지우기를 시작했지만 실패했거나 상한 안에 끝을 보지 못함(`removeFolderWithin`의
- * 상한은 기다림만 끝내므로 그 뒤에 지워질 수 있다). 남김과 확인 못 함을 한 칸에 접지 않는다.
+ * `kept`: 지우기를 시작하지 않음. `unconfirmed`: 지우기를 시작했지만 실패했거나 상한 안에 끝을 보지 못함(상한은 보고만 끝내므로 그 뒤에
+ * 지워질 수 있다). 남김과 확인 못 함을 한 칸에 접지 않는다.
  * @typedef {"removed" | "kept" | "unconfirmed"} FolderEnd
  */
 
 /**
  * @param {string} folder
- * @param {Parameters<typeof removeFolderWithin>[1]} [options]
- * @returns {Promise<{ end: "removed" } | { end: "unconfirmed", failure: unknown }>}
+ * @param {Parameters<typeof folderRemoval>[1]} [options]
+ * @returns {{ reported: Promise<{ end: "removed" } | { end: "unconfirmed", failure: unknown }>, ended: Promise<void> }}
  */
-export async function removeEndedFolder(folder, options) {
-  try {
-    await removeFolderWithin(folder, options);
-    return { end: "removed" };
-  } catch (failure) {
-    return { end: "unconfirmed", failure };
-  }
+export function removeEndedFolder(folder, options) {
+  const { reported, ended } = folderRemoval(folder, options);
+  return {
+    reported: reported.then(
+      () => ({ end: /** @type {const} */ ("removed") }),
+      (failure) => ({ end: /** @type {const} */ ("unconfirmed"), failure })
+    ),
+    ended,
+  };
 }
 
 /**
@@ -356,13 +456,6 @@ export async function cleanUpScene({
     ],
     message
   );
-}
-
-/** 서버 출력은 증거에 넣지 않는다. 사람이 원인을 보도록 터미널에만 보이고, 오류에는 짧은 문구만 담는다. */
-function startFailure(message, tail) {
-  if (tail)
-    console.error(`[chaos-server] ${message}; last server output:\n${tail}`);
-  return new Error(message);
 }
 
 const fakeReadinessMs = 500;

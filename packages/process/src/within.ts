@@ -18,7 +18,10 @@ export function within<T>(promise: Promise<T>, ms: number, what: string) {
   return withinOn(realClock, promise, ms, () => new TimeoutFailure(what, ms));
 }
 
-/** 패키지 안 seam: 받은 타이머로 재고, 시한이 지나면 부른 module이 만든 실패(`expired`)로 거절한다. 패키지 exports에 넣지 않는다. */
+/**
+ * 받은 타이머로 재고, 시한이 지나면 부른 module이 만든 실패(`expired`)로 거절한다. 약속의 일은 건드리지 않는다.
+ * 도구 입구(`test-cleanup`)는 끝을 남이 소유한 약속을 상한까지만 보는 `observeWithin`으로 낸다.
+ */
 export async function withinOn<T>(
   timers: Timers,
   promise: Promise<T>,

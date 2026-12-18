@@ -3,7 +3,14 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ESLint } from "eslint";
-import { ruleLinter } from "./lint-rule-testing.mjs";
+import { launchMessages, restrictedSyntax } from "../eslint.config.js";
+import {
+  diagnostic,
+  lintIdentifiers,
+  restricted,
+  ruleLinter,
+  times,
+} from "./lint-rule-testing.mjs";
 
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -11,11 +18,7 @@ const repository = path.resolve(
 );
 const eslint = new ESLint({ cwd: repository });
 const lint = ruleLinter(repository);
-const idsOf = async (code, filePath, rules) =>
-  (await lint(code, filePath, rules)).map((message) => [
-    message.ruleId,
-    message.messageId,
-  ]);
+const { idsOf, reportedAs } = lintIdentifiers(lint);
 
 // src 안은 타입 정보로 검사하므로(TypeScript 프로젝트에 든 파일만) 있는 파일 자리를 빌린다.
 const productPlaces = [
@@ -60,10 +63,9 @@ const launches = {
   "a computed name on process": `const name = ["getBuiltin", "Module"].join("");\nprocess[name]("child_process");\n`,
   "a computed name on globalThis.process": `const name = ["getBuiltin", "Module"].join("");\nglobalThis.process[name]("child_process");\n`,
 };
-const boundary = ["product/launch-boundary", "launch"];
-const loader = ["product/launch-boundary", "loader"];
-const restricted = ["no-restricted-syntax", "restrictedSyntax"];
-const launchReports = {
+const boundary = diagnostic("product/launch-boundary", "launch");
+const loader = diagnostic("product/launch-boundary", "loader");
+const launchBoundaryReports = {
   "a named import": boundary,
   "a namespace import": boundary,
   "a re-export": boundary,
@@ -72,8 +74,6 @@ const launchReports = {
   "cross-spawn dynamically": boundary,
   "a require": boundary,
   "an import-equals require": boundary,
-  "a computed dynamic import": restricted,
-  "a template literal dynamic import": restricted,
   createRequire: loader,
   "createRequire renamed": loader,
   "createRequire on the module": loader,
@@ -81,35 +81,45 @@ const launchReports = {
   "createRequire re-exported": loader,
   "createRequire by a string key": loader,
   "Module._load": loader,
-  "process.getBuiltinModule": restricted,
-  "getBuiltinModule from node:process": restricted,
-  "getBuiltinModule destructured": restricted,
-  "a computed name on process": restricted,
-  "a computed name on globalThis.process": restricted,
 };
+const launchReports = (packageLaunch) => ({
+  ...launchBoundaryReports,
+  "a computed dynamic import": restricted(packageLaunch.computedImport),
+  "a template literal dynamic import": restricted(packageLaunch.computedImport),
+  "process.getBuiltinModule": restricted(packageLaunch.getBuiltinModule),
+  "getBuiltinModule from node:process": restricted(
+    packageLaunch.getBuiltinModule
+  ),
+  "getBuiltinModule destructured": restricted(packageLaunch.getBuiltinModule),
+  "a computed name on process": restricted(
+    packageLaunch.computedProcessProperty
+  ),
+  "a computed name on globalThis.process": restricted(
+    packageLaunch.computedProcessProperty
+  ),
+});
+const runtimeLaunchReports = launchReports(restrictedSyntax.runtimeLaunch);
+const processLaunchReports = launchReports(
+  restrictedSyntax.processPackageLaunch
+);
 
-test("runtime code launches programs only through the process owners, and the report names startProcess, runProbe and providerEnvironment", async () => {
+test("runtime code launches programs only through the process owners", async () => {
   for (const place of [
     "packages/runtime/src/providers/claude.ts",
     "packages/runtime/src/providers/codex-connection.ts",
     "packages/runtime/src/index.ts",
   ])
-    for (const [shape, code] of Object.entries(launches)) {
-      const [message, ...rest] = await lint(code, place, launchRules);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.deepEqual(
-        [message.ruleId, message.messageId],
-        launchReports[shape],
+    for (const [shape, code] of Object.entries(launches))
+      await reportedAs(
+        code,
+        place,
+        launchRules,
+        [runtimeLaunchReports[shape]],
         `${place}: ${shape}`
       );
-      assert.match(message.message, /startProcess/);
-      assert.match(message.message, /runProbe/);
-      assert.match(message.message, /providerEnvironment/);
-    }
 });
 
-test("process package code launches programs only through its launch owners, and the report names launchTree, runCommand and processPackageOwners", async () => {
+test("process package code launches programs only through its launch owners", async () => {
   for (const place of [
     "packages/process/src/launch.ts",
     "packages/process/src/supervisor.ts",
@@ -117,19 +127,68 @@ test("process package code launches programs only through its launch owners, and
     "packages/process/src/clock.ts",
     "packages/process/src/remove-folder.ts",
   ])
-    for (const [shape, code] of Object.entries(launches)) {
-      const [message, ...rest] = await lint(code, place, launchRules);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.deepEqual(
-        [message.ruleId, message.messageId],
-        launchReports[shape],
+    for (const [shape, code] of Object.entries(launches))
+      await reportedAs(
+        code,
+        place,
+        launchRules,
+        [processLaunchReports[shape]],
         `${place}: ${shape}`
       );
-      assert.match(message.message, /launchTree/);
-      assert.match(message.message, /runCommand/);
-      assert.match(message.message, /processPackageOwners/);
-    }
+});
+
+test("launch-boundary checks the launch messages the config exports, only at the runtime and process package places", async () => {
+  const configured = new ESLint({ cwd: repository });
+  assert.notEqual(launchMessages.runtime, launchMessages.processPackage);
+  for (const place of [
+    "packages/runtime/src/providers/claude.ts",
+    "packages/runtime/src/providers/codex-connection.ts",
+    "packages/runtime/src/index.ts",
+  ]) {
+    const setting = (await configured.calculateConfigForFile(place)).rules?.[
+      "product/launch-boundary"
+    ];
+    assert.ok(setting, `${place}: product/launch-boundary is not set`);
+    assert.deepEqual(
+      setting.slice(1),
+      [{ message: launchMessages.runtime }],
+      place
+    );
+  }
+  for (const place of [
+    "packages/process/src/launch.ts",
+    "packages/process/src/supervisor.ts",
+    "packages/process/src/lease.ts",
+    "packages/process/src/clock.ts",
+    "packages/process/src/remove-folder.ts",
+  ]) {
+    const setting = (await configured.calculateConfigForFile(place)).rules?.[
+      "product/launch-boundary"
+    ];
+    assert.ok(setting, `${place}: product/launch-boundary is not set`);
+    assert.deepEqual(
+      setting.slice(1),
+      [{ message: launchMessages.processPackage }],
+      place
+    );
+  }
+  for (const place of [
+    "packages/runtime/src/providers/container.ts",
+    "packages/runtime/src/providers/recovery.ts",
+    "packages/runtime/src/providers/login.ts",
+    "packages/process/src/supervised.ts",
+    "packages/process/src/bounded-command.ts",
+    "packages/process/src/ps.ts",
+    "packages/runtime/src/providers/process.test.ts",
+    ...testPlaces,
+  ])
+    assert.equal(
+      (await configured.calculateConfigForFile(place)).rules?.[
+        "product/launch-boundary"
+      ],
+      undefined,
+      place
+    );
 });
 
 test("process owners, type imports and code outside runtime may use child_process", async () => {
@@ -255,9 +314,14 @@ test("product code declares the type of an object literal instead of asserting i
   ];
   for (const place of productPlaces)
     for (const code of asserted)
-      assert.equal(
-        (await lint(code, place, assertionRule)).length,
-        1,
+      assert.deepEqual(
+        await idsOf(code, place, assertionRule),
+        [
+          diagnostic(
+            "@typescript-eslint/consistent-type-assertions",
+            "unexpectedObjectTypeAssertion"
+          ),
+        ],
         `${place}: ${code}`
       );
   const allowed = [
@@ -286,9 +350,9 @@ test("product code compares strictly except for the null check", async () => {
       `export const same = (a: unknown, b: unknown) => a == b;\n`,
       `export const other = (a: unknown) => a != 0;\n`,
     ])
-      assert.equal(
-        (await lint(code, place, equalityRule)).length,
-        1,
+      assert.deepEqual(
+        await idsOf(code, place, equalityRule),
+        [diagnostic("eqeqeq", "unexpected")],
         `${place}: ${code}`
       );
     assert.deepEqual(
@@ -337,14 +401,14 @@ test("code does not check a computed key with in", async () => {
     "a call result": `export const has = (table, raw) => raw.trim() in table;\n`,
   };
   for (const place of everyCodePlace)
-    for (const [shape, code] of Object.entries(caught)) {
-      const [message, ...rest] = await lint(code, place, computedInRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /constructor/);
-      assert.match(message.message, /Object\.hasOwn/);
-      assert.match(message.message, /Map/);
-    }
+    for (const [shape, code] of Object.entries(caught))
+      await reportedAs(
+        code,
+        place,
+        computedInRule,
+        [diagnostic("product/no-computed-in", "computed")],
+        `${place}: ${shape}`
+      );
 });
 
 test("code may check a written key with in, and checks a computed key with Object.hasOwn or a Map", async () => {
@@ -377,9 +441,9 @@ test("product code handles the failure of every promise it starts", async () => 
   };
   for (const place of productPlaces)
     for (const [shape, code] of Object.entries(floating))
-      assert.equal(
-        (await lint(code, place, floatingRule)).length,
-        1,
+      assert.deepEqual(
+        await idsOf(code, place, floatingRule),
+        [diagnostic("@typescript-eslint/no-floating-promises", "floatingVoid")],
         `${place}: ${shape}`
       );
   const handled = {
@@ -395,9 +459,9 @@ test("product code handles the failure of every promise it starts", async () => 
       shape
     );
   for (const place of testPlaces)
-    assert.equal(
-      (await lint(floating["a bare call"], place, floatingRule)).length,
-      1,
+    assert.deepEqual(
+      await idsOf(floating["a bare call"], place, floatingRule),
+      [diagnostic("@typescript-eslint/no-floating-promises", "floating")],
       place
     );
 });
@@ -406,26 +470,38 @@ const misusedRule = ["@typescript-eslint/no-misused-promises"];
 
 test("product code does not pass an async function where the result is dropped", async () => {
   const misused = {
-    "a callback": `${asyncWork}export const run = (items: number[]) => items.forEach(work);\n`,
-    "a handler property": `const on = (handlers: { onError: () => void }) => handlers;\nexport const run = () => on({ onError: async () => {} });\n`,
-    "a condition": `${asyncWork}export const run = () => (work() ? 1 : 2);\n`,
+    "a callback": [
+      `${asyncWork}export const run = (items: number[]) => items.forEach(work);\n`,
+      "voidReturnArgument",
+    ],
+    "a handler property": [
+      `const on = (handlers: { onError: () => void }) => handlers;\nexport const run = () => on({ onError: async () => {} });\n`,
+      "voidReturnProperty",
+    ],
+    "a condition": [
+      `${asyncWork}export const run = () => (work() ? 1 : 2);\n`,
+      "conditional",
+    ],
   };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(misused))
-      assert.equal(
-        (await lint(code, place, misusedRule)).length,
-        1,
+    for (const [shape, [code, messageId]] of Object.entries(misused))
+      assert.deepEqual(
+        await idsOf(code, place, misusedRule),
+        [diagnostic("@typescript-eslint/no-misused-promises", messageId)],
         `${place}: ${shape}`
       );
-  assert.equal(
-    (
-      await lint(
-        `export const view = <button onClick={async () => {}} />;\n`,
-        "apps/web/src/shell.tsx",
-        misusedRule
-      )
-    ).length,
-    1
+  assert.deepEqual(
+    await idsOf(
+      `export const view = <button onClick={async () => {}} />;\n`,
+      "apps/web/src/shell.tsx",
+      misusedRule
+    ),
+    [
+      diagnostic(
+        "@typescript-eslint/no-misused-promises",
+        "voidReturnAttribute"
+      ),
+    ]
   );
   assert.deepEqual(
     await lint(
@@ -436,9 +512,14 @@ test("product code does not pass an async function where the result is dropped",
     []
   );
   for (const place of testPlaces)
-    assert.equal(
-      (await lint(misused["a callback"], place, misusedRule)).length,
-      1,
+    assert.deepEqual(
+      await idsOf(misused["a callback"][0], place, misusedRule),
+      [
+        diagnostic(
+          "@typescript-eslint/no-misused-promises",
+          "voidReturnArgument"
+        ),
+      ],
       place
     );
 });
@@ -450,9 +531,9 @@ test("product code does not use what is marked deprecated", async () => {
     `${tag}const old = () => 1;\nexport const value = old();\n`;
   const deprecated = uses(`/** @deprecated 새 함수를 씁니다. */\n`);
   for (const place of productPlaces)
-    assert.equal(
-      (await lint(deprecated, place, deprecatedRule)).length,
-      1,
+    assert.deepEqual(
+      await idsOf(deprecated, place, deprecatedRule),
+      [diagnostic("@typescript-eslint/no-deprecated", "deprecatedWithReason")],
       place
     );
   assert.deepEqual(await lint(uses(""), productPlaces[0], deprecatedRule), []);
@@ -477,13 +558,14 @@ test("product code does not assert a type on data it has just read", async () =>
     "a body with a fallback": `type Row = { id: number };\nexport const read = async (res: Response) =>\n  (await res.json().catch(() => undefined)) as Row | undefined;\n`,
   };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(asserted)) {
-      const [message, ...rest] = await lint(code, place, parsedRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /unknown/);
-      assert.match(message.message, /safeParse/);
-    }
+    for (const [shape, code] of Object.entries(asserted))
+      await reportedAs(
+        code,
+        place,
+        parsedRule,
+        [diagnostic("product/no-assertion-on-parsed-data", "asserted")],
+        `${place}: ${shape}`
+      );
   const checked = {
     "received as unknown": `export const read = (text: string) => {\n  const row: unknown = JSON.parse(text);\n  return typeof row === "number" ? row : undefined;\n};\n`,
     "asserted as unknown": `export const read = (text: string) => JSON.parse(text) as unknown;\n`,
@@ -491,12 +573,13 @@ test("product code does not assert a type on data it has just read", async () =>
     "another value": `export const read = (value: unknown) => value as string;\n`,
     "another then": `export const read = (work: Promise<unknown>) => work.then((value) => String(value)) as Promise<string>;\n`,
   };
-  const [aliased] = await lint(
+  await reportedAs(
     `type Row = { id: number };\nconst Json = JSON;\nexport const read = (text: string) => Json.parse(text) as Row;\n`,
     productPlaces[0],
-    parsedRule
+    parsedRule,
+    [diagnostic("product/no-assertion-on-parsed-data", "asserted")],
+    "an alias of JSON"
   );
-  assert.ok(aliased, "an alias of JSON not reported");
   checked["a local JSON"] =
     `type Row = { id: number };\nconst JSON = { parse: (text: string): Row => ({ id: text.length }) };\nexport const read = (text: string) => JSON.parse(text) as Row;\n`;
   for (const [shape, code] of Object.entries(checked))
@@ -511,24 +594,27 @@ test("product code does not assert a type on data it has just read", async () =>
 
 test("the read-assertion rule does not replace the bans already on server and runtime code", async () => {
   // 같은 규칙 이름을 뒤 블록이 덮어쓰면 기존 금지가 조용히 사라진다.
-  const [hub] = await lint(
+  await reportedAs(
     `declare const hub: { publish(): void };\nhub.publish();\n`,
     "apps/server/src/app.ts",
-    ["no-restricted-syntax"]
+    ["no-restricted-syntax"],
+    [restricted(restrictedSyntax.afterCommit.hubPublish)],
+    "the server's commit-effect ban is gone"
   );
-  assert.ok(hub, "the server's commit-effect ban is gone");
-  const [bypass] = await lint(
+  await reportedAs(
     `const name = ["node", "child_process"].join(":");\nconst cp = await import(name);\nvoid cp;\n`,
     "packages/runtime/src/providers/claude.ts",
-    ["no-restricted-syntax"]
+    ["no-restricted-syntax"],
+    [restricted(restrictedSyntax.runtimeLaunch.computedImport)],
+    "the runtime's launch bypass ban is gone"
   );
-  assert.ok(bypass, "the runtime's launch bypass ban is gone");
-  const [launch] = await lint(
+  await reportedAs(
     `const cp = await import("node:child_process");\ncp.spawn("x");\n`,
     "packages/runtime/src/providers/claude.ts",
-    ["product/launch-boundary"]
+    ["product/launch-boundary"],
+    [diagnostic("product/launch-boundary", "launch")],
+    "the runtime's launch ban is gone"
   );
-  assert.ok(launch, "the runtime's launch ban is gone");
 });
 
 const syncCommandRule = ["product/sync-command-timeout"];
@@ -555,7 +641,7 @@ test("product code runs a program synchronously only with a timeout", async () =
     for (const [shape, code] of Object.entries(unbounded))
       assert.deepEqual(
         await idsOf(code, place, syncCommandRule),
-        [["product/sync-command-timeout", "missing"]],
+        [diagnostic("product/sync-command-timeout", "missing")],
         `${place}: ${shape}`
       );
   // 시한은 있지만 시한에 신호(기본 SIGTERM)만 보내 끝을 보장하지 않는다.
@@ -568,7 +654,7 @@ test("product code runs a program synchronously only with a timeout", async () =
     for (const [shape, code] of Object.entries(soft))
       assert.deepEqual(
         await idsOf(code, place, syncCommandRule),
-        [["product/sync-command-timeout", "soft"]],
+        [diagnostic("product/sync-command-timeout", "soft")],
         `${place}: ${shape}`
       );
   const bounded = [
@@ -623,7 +709,7 @@ test("product code does not drop an error without naming it", async () => {
     for (const [shape, code] of Object.entries(dropped))
       assert.deepEqual(
         await idsOf(code, place, ignoredErrorRule),
-        [["product/no-ignored-error", droppedAs[shape]]],
+        [diagnostic("product/no-ignored-error", droppedAs[shape])],
         `${place}: ${shape}`
       );
   const kept = [
@@ -675,14 +761,14 @@ test("product code does not chain follow-up work inside settled", async () => {
     "an async function mapped over the works": `${settledImport}export const save = (works: Promise<string>[], done: () => void) =>\n  settled(\n    Promise.all(\n      works.map(async (work) => {\n        await work;\n        done();\n      })\n    )\n  );\n`,
   };
   for (const place of [...productPlaces, "apps/web/src/chat.tsx"])
-    for (const [shape, code] of Object.entries(chained)) {
-      const [message, ...rest] = await lint(code, place, chainedSettledRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /onSuccess/);
-      assert.match(message.message, /continueAfterFailure/);
-      assert.match(message.message, /CODING_STANDARDS\.md/);
-    }
+    for (const [shape, code] of Object.entries(chained))
+      await reportedAs(
+        code,
+        place,
+        chainedSettledRule,
+        [diagnostic("product/no-chained-settled", "chained")],
+        `${place}: ${shape}`
+      );
   const kept = [
     `${settledImport}export const wait = (work: Promise<string>) => settled(work);\n`,
     // settled 뒤에 이은 일의 실패는 버려지지 않고 돌려준 promise로 간다.
@@ -741,8 +827,8 @@ const unreadableIo = {
   "a name taken from a dynamic import": `import { readFileSync } from "node:fs";\nconst { orIfUnreadable: parsed } = await import("@babojubot/contracts");\nexport const read = (file) => parsed(() => readFileSync(file, "utf8"), undefined);\n`,
 };
 
-const io = ["product/no-io-in-unreadable", "io"];
-const asyncRead = ["product/no-io-in-unreadable", "async"];
+const io = diagnostic("product/no-io-in-unreadable", "io");
+const asyncRead = diagnostic("product/no-io-in-unreadable", "async");
 const unreadableReports = {
   "a file read": [io],
   "a file read on the module": [io],
@@ -762,7 +848,9 @@ const unreadableReports = {
   "an await": [asyncRead, asyncRead, io],
   "a renamed import": [io],
   "a namespace import": [io],
-  "a callback passed by name": [["product/no-io-in-unreadable", "named"]],
+  "a callback passed by name": [
+    diagnostic("product/no-io-in-unreadable", "named"),
+  ],
   "a const alias": [io],
   "a name taken from a dynamic import": [io],
 };
@@ -815,15 +903,14 @@ test("orIfUnreadable is told by the file it comes from, not by how the path is s
     ["packages/core/src/harness.ts", "@babojubot/contracts/failure"],
   ];
   for (const [place, source] of reported)
-    assert.ok(
-      (
-        await lint(
-          `${read}import { orIfUnreadable } from "${source}";\n${body}`,
-          place,
-          unreadableRule
-        )
-      ).length > 0,
-      `${place}: ${source} not reported`
+    assert.deepEqual(
+      await idsOf(
+        `${read}import { orIfUnreadable } from "${source}";\n${body}`,
+        place,
+        unreadableRule
+      ),
+      [io],
+      `${place}: ${source}`
     );
   const kept = [
     ["apps/server/src/app.ts", "./failure.ts"],
@@ -871,7 +958,7 @@ test("product code does not drop the error an error listener or an error-first c
     for (const [shape, code] of Object.entries(dropped))
       assert.deepEqual(
         await idsOf(code, place, ignoredErrorRule),
-        [["product/no-ignored-error", droppedAs[shape]]],
+        [diagnostic("product/no-ignored-error", droppedAs[shape])],
         `${place}: ${shape}`
       );
   const kept = [
@@ -912,12 +999,14 @@ test("product code does not fold a non-zero exit of an outside command into an e
     "false in the else branch": `export const running = (result) => {\n  if (result.status === 0) return true;\n  else return false;\n};\n`,
   };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(folded)) {
-      const [message, ...rest] = await lint(code, place, exitRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /없음/);
-    }
+    for (const [shape, code] of Object.entries(folded))
+      await reportedAs(
+        code,
+        place,
+        exitRule,
+        [diagnostic("product/no-silent-exit-status", "folded")],
+        `${place}: ${shape}`
+      );
   const kept = [
     `export const pids = (result) => {\n  if (result.status === 1) return [];\n  if (result.status !== 0) throw new Error(\`pgrep failed (exit \${result.status}): \${result.stderr}\`);\n  return result.stdout.split("\\n");\n};\n`,
     `const gone = (result) => result.status === 1 && !result.stdout && !result.stderr;\nexport const field = (result) => {\n  if (gone(result)) return undefined;\n  if (result.status !== 0) throw new Error(\`ps failed (exit \${result.status})\`);\n  return result.stdout.trim();\n};\n`,
@@ -944,7 +1033,7 @@ test("product code does not fold a non-zero exit of an outside command into an e
 
 const importRule = ["product/no-undeclared-import"];
 
-test("product code imports only the packages its package.json declares, as runtime dependencies, and the report names that package.json", async () => {
+test("product code imports only the packages its package.json declares, as runtime dependencies", async () => {
   // packages/runtime: zod는 dependencies, vitest는 devDependencies, left-pad는 선언되지 않았다.
   const place = "packages/runtime/src/providers/claude.ts";
   /** @type {Record<string, [code: string, messageId: string]>} */
@@ -982,17 +1071,14 @@ test("product code imports only the packages its package.json declares, as runti
       "devOnly",
     ],
   };
-  for (const [shape, [code, messageId]] of Object.entries(reported)) {
-    const [message, ...rest] = await lint(code, place, importRule);
-    assert.ok(message, `${shape} not reported`);
-    assert.deepEqual(rest, [], shape);
-    assert.deepEqual(
-      [message.ruleId, message.messageId],
-      ["product/no-undeclared-import", messageId],
+  for (const [shape, [code, messageId]] of Object.entries(reported))
+    await reportedAs(
+      code,
+      place,
+      importRule,
+      [diagnostic("product/no-undeclared-import", messageId)],
       shape
     );
-    assert.match(message.message, /packages\/runtime\/package\.json/, shape);
-  }
   const kept = [
     `import { z } from "zod";\nexport const schema = z.string();\n`,
     // 타입만 가져오면 실행에 남지 않는다.
@@ -1014,12 +1100,13 @@ test("product code imports only the packages its package.json declares, as runti
       [],
       test
     );
-    const [message] = await lint(
+    await reportedAs(
       `import pad from "left-pad";\nexport const padded = pad("1", 3);\n`,
       test,
-      importRule
+      importRule,
+      [diagnostic("product/no-undeclared-import", "undeclared")],
+      test
     );
-    assert.ok(message, `${test}: undeclared package not reported`);
   }
 });
 const reopenRule = ["product/no-check-then-reopen"];
@@ -1036,13 +1123,14 @@ test("product code does not reopen by name a path it has just checked by name", 
     "a stream after a check": `import { createWriteStream, statSync } from "node:fs";\nexport function log(file: string) {\n  if (statSync(file).size > 1000) return undefined;\n  return createWriteStream(file, { flags: "a" });\n}\n`,
   };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(reopened)) {
-      const [message, ...rest] = await lint(code, place, reopenRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /handle/);
-      assert.match(message.message, /CWE-367/);
-    }
+    for (const [shape, code] of Object.entries(reopened))
+      await reportedAs(
+        code,
+        place,
+        reopenRule,
+        [diagnostic("product/no-check-then-reopen", "reopen")],
+        `${place}: ${shape}`
+      );
   const kept = {
     "one opened handle": `import { constants } from "node:fs";\nimport { open } from "node:fs/promises";\nexport async function read(file: string) {\n  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));\n  try {\n    if (!(await handle.stat()).isFile()) return undefined;\n    return await handle.readFile("utf8");\n  } finally {\n    await handle.close();\n  }\n}\n`,
     // 연 뒤에 경로가 연 파일을 가리키는지 보는 것은 확인한 뒤 다시 여는 것이 아니다.
@@ -1081,12 +1169,14 @@ test("product code does not take ERR_SERVER_NOT_RUNNING as a closed server", asy
     "a code check helper": `import { hasErrorCode } from "@babojubot/contracts";\nexport const nothing = hasErrorCode("ERR_SERVER_NOT_RUNNING");\n`,
   };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(folded)) {
-      const [message, ...rest] = await lint(code, place, notRunningRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /listenAttempt/);
-    }
+    for (const [shape, code] of Object.entries(folded))
+      await reportedAs(
+        code,
+        place,
+        notRunningRule,
+        [diagnostic("product/no-server-not-running", "folded")],
+        `${place}: ${shape}`
+      );
   const kept = {
     "another code": `export const busy = (error: { code?: string }) => error.code === "EADDRINUSE";\n`,
     "the shared listen attempt": `import net from "node:net";\nimport { listenAttempt } from "@babojubot/process";\nexport const listen = (server: net.Server) => listenAttempt(server, () => server.listen(0, "127.0.0.1"));\n`,
@@ -1109,27 +1199,49 @@ const ownOpenRule = ["product/no-own-untrusted-open"];
 
 test("product code outside @babojubot/files does not write its own open of a place others can change", async () => {
   const own = {
-    "an O_NOFOLLOW open": `import { constants } from "node:fs";\nimport { open } from "node:fs/promises";\nexport const read = (file: string) => open(file, constants.O_RDONLY | constants.O_NOFOLLOW);\n`,
-    "an O_NONBLOCK open through fs.constants": `import fs from "node:fs";\nexport const read = (file: string) => fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);\n`,
-    "a destructured flag": `import { constants } from "node:fs";\nconst { O_NOFOLLOW } = constants;\nexport const flags = O_NOFOLLOW;\n`,
-    "a computed flag name": `import { constants } from "node:fs";\nexport const flags = constants["O_NONBLOCK"];\n`,
-    "a dev and ino comparison": `import type { Stats } from "node:fs";\nexport const same = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino;\n`,
-    "a destructured ino": `import type { Stats } from "node:fs";\nexport const id = ({ dev, ino }: Stats) => \`\${dev}:\${ino}\`;\n`,
-    "a flag in script text": `export const script = \`\nconst fs = require("node:fs");\nfs.openSync(name, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);\n\`;\n`,
-    "an ino comparison in script text": `export const script = "const same = (a, b) => a.dev === b.dev && a.ino === b.ino;";\n`,
+    "an O_NOFOLLOW open": [
+      `import { constants } from "node:fs";\nimport { open } from "node:fs/promises";\nexport const read = (file: string) => open(file, constants.O_RDONLY | constants.O_NOFOLLOW);\n`,
+      1,
+    ],
+    "an O_NONBLOCK open through fs.constants": [
+      `import fs from "node:fs";\nexport const read = (file: string) => fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);\n`,
+      1,
+    ],
+    "a destructured flag": [
+      `import { constants } from "node:fs";\nconst { O_NOFOLLOW } = constants;\nexport const flags = O_NOFOLLOW;\n`,
+      1,
+    ],
+    "a computed flag name": [
+      `import { constants } from "node:fs";\nexport const flags = constants["O_NONBLOCK"];\n`,
+      1,
+    ],
+    "a dev and ino comparison": [
+      `import type { Stats } from "node:fs";\nexport const same = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino;\n`,
+      2,
+    ],
+    "a destructured ino": [
+      `import type { Stats } from "node:fs";\nexport const id = ({ dev, ino }: Stats) => \`\${dev}:\${ino}\`;\n`,
+      1,
+    ],
+    "a flag in script text": [
+      `export const script = \`\nconst fs = require("node:fs");\nfs.openSync(name, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);\n\`;\n`,
+      1,
+    ],
+    "an ino comparison in script text": [
+      `export const script = "const same = (a, b) => a.dev === b.dev && a.ino === b.ino;";\n`,
+      1,
+    ],
   };
   // 읽은 자리마다 짚는다(dev·ino 대조는 양쪽 `ino` 두 곳).
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(own)) {
-      const messages = await lint(code, place, ownOpenRule);
-      assert.ok(messages.length > 0, `${place}: ${shape} not reported`);
-      for (const message of messages)
-        assert.match(
-          message.message,
-          /@babojubot\/files/,
-          `${place}: ${shape}`
-        );
-    }
+    for (const [shape, [code, count]] of Object.entries(own))
+      await reportedAs(
+        code,
+        place,
+        ownOpenRule,
+        times(count, diagnostic("product/no-own-untrusted-open", "own")),
+        `${place}: ${shape}`
+      );
   const kept = {
     "the shared open": `import { openRegularFile } from "@babojubot/files";\nexport const read = (file: string) => openRegularFile(file);\n`,
     "other open flags": `import { constants } from "node:fs";\nimport { open } from "node:fs/promises";\nexport const write = (file: string) => open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);\n`,
@@ -1148,7 +1260,7 @@ test("product code outside @babojubot/files does not write its own open of a pla
     "packages/files/src/regular-file.test.ts",
     ...testPlaces,
   ])
-    for (const [shape, code] of Object.entries(own))
+    for (const [shape, [code]] of Object.entries(own))
       assert.deepEqual(
         await lint(code, place, ownOpenRule),
         [],
@@ -1169,12 +1281,14 @@ test("product code does not fold an optional call's absent result into an empty 
     "a non-null call": `export const ports = (hooks?: { ports(): number[] | undefined }) => hooks?.ports()! ?? [];\n`,
   };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(folded)) {
-      const [message, ...rest] = await lint(code, place, absentCallRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /모름이 허용으로/);
-    }
+    for (const [shape, code] of Object.entries(folded))
+      await reportedAs(
+        code,
+        place,
+        absentCallRule,
+        [diagnostic("product/no-absent-call-as-empty", "folded")],
+        `${place}: ${shape}`
+      );
   const kept = {
     "a plain call": `export const ports = (read: () => number[] | undefined) => read() ?? [];\n`,
     "an optional read": `export const items = (data?: { items: string[] }) => data?.items ?? [];\n`,
@@ -1254,7 +1368,7 @@ test("typed code does not send two or more unnamed members of a union of three o
     for (const [shape, code] of Object.entries(folded))
       assert.deepEqual(
         await idsOf(unionHead + code, place, unionRules),
-        [["product/no-folded-union-branch", "folded"]],
+        [diagnostic("product/no-folded-union-branch", "folded")],
         `${place}: ${shape}`
       );
   const kept = {
@@ -1325,7 +1439,7 @@ test("typed code does not send two or more unnamed members of a union of three o
       "scripts/ci-test-gate.test.mjs",
       unionRules
     ),
-    [["product/no-folded-union-branch", "folded"]]
+    [diagnostic("product/no-folded-union-branch", "folded")]
   );
 });
 
@@ -1341,10 +1455,10 @@ test("a switch over a union in tests and scripts handles every member", async ()
         "@typescript-eslint/switch-exhaustiveness-check",
       ]),
       [
-        [
+        diagnostic(
           "@typescript-eslint/switch-exhaustiveness-check",
-          "switchIsNotExhaustive",
-        ],
+          "switchIsNotExhaustive"
+        ),
       ],
       place
     );

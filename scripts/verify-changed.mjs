@@ -3,7 +3,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import {
+  failureMessage,
+  hasErrorCode,
+  orIfMissing,
+} from "@babojubot/contracts";
 import { addedJavaScript, isJavaScript, refusal } from "./javascript-files.ts";
 import { configInputs, isTypeScriptConfig } from "./typecheck-js.mjs";
 import {
@@ -294,12 +298,73 @@ function workspaceDeps(packageJson) {
     .sort();
 }
 
+/** @typedef {{ code: "BASE_NEEDS_VALUE" } | { code: "UNKNOWN_OPTION", argument: string }} VerifyUsageDetail */
+
+/** @param {VerifyUsageDetail} detail */
+function usageText(detail) {
+  switch (detail.code) {
+    case "BASE_NEEDS_VALUE":
+      return "--base requires a value";
+    case "UNKNOWN_OPTION":
+      return `unknown option: ${detail.argument}`;
+    default: {
+      /** @type {never} */
+      const unknown = detail;
+      return unknown;
+    }
+  }
+}
+
+/** @param {VerifyUsageDetail} detail */
+export const renderUsage = (detail) => `${usageText(detail)}\n`;
+
+/** @param {readonly string[]} files */
+export const renderNewJavaScript = (files) =>
+  files.map((file) => `${refusal(file)}\n`).join("");
+
+/** @typedef {{ code: "NOT_A_REPOSITORY", cause: unknown } | { code: "BASE_UNCOMPARABLE", base: string, cause: unknown } | { code: "COMMAND_NOT_FINISHED", command: string, cause: unknown } | { code: "COMMAND_SIGNALED", command: string, signal: string }} VerifyFailure */
+
+/** @param {VerifyFailure} failure */
+export function failureText(failure) {
+  switch (failure.code) {
+    case "NOT_A_REPOSITORY":
+      return `not inside a Git repository (${failureMessage(failure.cause)})`;
+    case "BASE_UNCOMPARABLE":
+      return `cannot compare HEAD with ${failure.base} (${failureMessage(failure.cause)})`;
+    case "COMMAND_NOT_FINISHED":
+      return `${failure.command}: ${failureMessage(failure.cause)}`;
+    case "COMMAND_SIGNALED":
+      return `${failure.command}: stopped by ${failure.signal}`;
+    default: {
+      /** @type {never} */
+      const unknown = failure;
+      return unknown;
+    }
+  }
+}
+
+/** @param {readonly string[]} failedCommands */
+export const renderOutcome = (failedCommands) =>
+  failedCommands.length
+    ? `${["실패한 명령:", ...failedCommands].join("\n")}\n`
+    : "모든 검사를 통과했습니다.\n";
+
+export class VerifyUsage extends Error {
+  name = "VerifyUsage";
+  /** @param {VerifyUsageDetail} detail */
+  constructor(detail) {
+    super(usageText(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
- * @param {string} message
+ * @param {VerifyFailure} failure
  * @returns {Promise<number>}
  */
-async function failure(message) {
-  console.error(message);
+async function fail(failure) {
+  console.error(failureText(failure));
   return afterOutput(2);
 }
 
@@ -307,26 +372,33 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   let base = "origin/main";
   let dryRun = false;
   let tests = false;
-  for (let index = 2; index < process.argv.length; index += 1) {
-    const argument = process.argv[index];
-    if (argument === "--") continue;
-    if (argument === "--dry-run") {
-      dryRun = true;
-      continue;
+  try {
+    for (let index = 2; index < process.argv.length; index += 1) {
+      const argument = process.argv[index];
+      if (argument === undefined) continue;
+      if (argument === "--") continue;
+      if (argument === "--dry-run") {
+        dryRun = true;
+        continue;
+      }
+      if (argument === "--tests") {
+        tests = true;
+        continue;
+      }
+      if (argument === "--base") {
+        const value = process.argv[index + 1];
+        if (value === undefined)
+          throw new VerifyUsage({ code: "BASE_NEEDS_VALUE" });
+        base = value;
+        index += 1;
+        continue;
+      }
+      throw new VerifyUsage({ code: "UNKNOWN_OPTION", argument });
     }
-    if (argument === "--tests") {
-      tests = true;
-      continue;
-    }
-    if (argument === "--base") {
-      const value = process.argv[index + 1];
-      if (value === undefined)
-        process.exit(await failure("--base requires a value"));
-      base = value;
-      index += 1;
-      continue;
-    }
-    process.exit(await failure(`unknown option: ${argument}`));
+  } catch (error) {
+    if (!(error instanceof VerifyUsage)) throw error;
+    process.stderr.write(renderUsage(error.detail));
+    process.exit(await afterOutput(2));
   }
 
   let root;
@@ -339,9 +411,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     }).trim();
   } catch (error) {
     process.exit(
-      await failure(
-        `not inside a Git repository (${error instanceof Error ? error.message : String(error)})`
-      )
+      await fail({
+        code: "NOT_A_REPOSITORY",
+        cause: error,
+      })
     );
   }
 
@@ -357,9 +430,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     comparison = git("merge-base", "HEAD", base).trim();
   } catch (error) {
     process.exit(
-      await failure(
-        `cannot compare HEAD with ${base} (${error instanceof Error ? error.message : String(error)})`
-      )
+      await fail({
+        code: "BASE_UNCOMPARABLE",
+        base,
+        cause: error,
+      })
     );
   }
 
@@ -376,7 +451,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     ...untracked.filter(isJavaScript),
   ];
   if (added.length) {
-    for (const file of added) console.error(refusal(file));
+    process.stderr.write(renderNewJavaScript(added));
     process.exit(await afterOutput(1));
   }
 
@@ -413,17 +488,25 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       killSignal: "SIGKILL",
     });
     // 상한을 넘기면 오류(ETIMEDOUT)로, 밖에서 받은 신호는 그 신호로 원인을 남긴다. 둘 다 종료 코드가 없어 실패로 센다.
-    if (result.error) console.error(`${command}: ${result.error.message}`);
+    if (result.error)
+      console.error(
+        failureText({
+          code: "COMMAND_NOT_FINISHED",
+          command,
+          cause: result.error,
+        })
+      );
     else if (result.signal)
-      console.error(`${command}: stopped by ${result.signal}`);
+      console.error(
+        failureText({
+          code: "COMMAND_SIGNALED",
+          command,
+          signal: result.signal,
+        })
+      );
     if (result.status !== 0) failed.push(command);
   }
 
-  if (failed.length) {
-    console.log("실패한 명령:");
-    for (const command of failed) console.log(command);
-    process.exitCode = 1;
-  } else {
-    console.log("모든 검사를 통과했습니다.");
-  }
+  if (failed.length) process.exitCode = 1;
+  process.stdout.write(renderOutcome(failed));
 }

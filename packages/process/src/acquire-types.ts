@@ -116,19 +116,30 @@ export type AcquireDeclared<R> = {
   ) => Promise<unknown>;
 };
 
+/**
+ * 일이 받는 매개변수가 취소 선언을 정한다: 신호를 받는 일은 `cancel`을 선언해야 그 신호가 정리 때 멈추고, 받지 않는 일에는 멈출 것이 없다.
+ */
+export type CancelDeclared<
+  F extends (signal: AbortSignal) => unknown,
+  D extends object,
+> =
+  Parameters<F> extends []
+    ? [declared?: D & { cancel?: never }]
+    : [declared: D & { cancel: { endMs: number } }];
+
 export type TieredAcquire = {
-  <V>(
-    start: (signal: AbortSignal) => Promise<V>,
-    release: StagedRelease<V>,
+  <F extends (signal: AbortSignal) => Promise<unknown>>(
+    start: F,
+    release: StagedRelease<Awaited<ReturnType<F>>>,
     what?: string,
-    declared?: AcquireDeclared<V>
-  ): Acquiring<V>;
-  <R>(
-    start: (signal: AbortSignal) => R,
-    release: StagedRelease<Awaited<R>>,
+    ...declared: CancelDeclared<F, AcquireDeclared<Awaited<ReturnType<F>>>>
+  ): Acquiring<Awaited<ReturnType<F>>>;
+  <F extends (signal: AbortSignal) => unknown>(
+    start: F,
+    release: StagedRelease<Awaited<ReturnType<F>>>,
     what?: string,
-    declared?: AcquireDeclared<Awaited<R>>
-  ): R;
+    ...declared: CancelDeclared<F, AcquireDeclared<Awaited<ReturnType<F>>>>
+  ): ReturnType<F>;
 };
 
 declare const observation: unique symbol;

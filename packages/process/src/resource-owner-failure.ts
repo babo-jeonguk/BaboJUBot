@@ -141,7 +141,7 @@ type TestResourceMisuseDetail =
   | { code: "NOT_OBSERVATION"; stage: StageCode }
   | {
       code: "CAP_OVER_BUDGET";
-      stage: StageCode;
+      what: string;
       capMs: number;
       tier: TierName;
       budgetMs: number;
@@ -234,7 +234,7 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
     case "NOT_OBSERVATION":
       return `${detail.stage}: the awaited value is not an observation made by this owner`;
     case "CAP_OVER_BUDGET":
-      return `${detail.stage}: its cap of ${detail.capMs} ms is longer than the ${detail.tier} tier of ${detail.budgetMs} ms`;
+      return `${detail.what}: its cap of ${detail.capMs} ms is longer than the ${detail.tier} tier of ${detail.budgetMs} ms`;
     case "UNCANCELLABLE_CAP":
       return `${detail.what}: a cap of ${detail.capMs} ms is longer than the boot stage; declare how it is cancelled`;
     case "CLEANUP_OVER_LIMIT":
@@ -246,7 +246,7 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
     case "HOLDER_MISMATCH":
       return `${detail.name}: the cleanup deadline and the lifeline watch come from different owner faces`;
     case "SUITE_UNDECLARED":
-      return "the suite config provides no suite context (testSuite); declare the suite's tier and owner in scripts/test-suites.ts";
+      return "no suite context reached this test file; run it through its suite (the suite's Vitest config, or node scripts/run-node-tests.mjs for node:test) and declare the suite's tier and owner in scripts/test-suites.ts";
     case "SUITE_UNREADABLE":
       return `the suite context ${detail.value} is not a suite name, a test tier and an owner of two booleans`;
     case "SUITE_OWNERLESS":

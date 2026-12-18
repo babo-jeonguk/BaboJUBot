@@ -456,6 +456,18 @@ const stopCommand = (pgCtl: string, dataDir: string) =>
 /** `pg_ctl`이 `-t`로 기다리는 시간에 더해, 이 프로세스가 `pg_ctl` 자체의 끝을 기다리는 여유. */
 export const pgCtlMarginMs = 15_000;
 export const pgCtlQuickMs = 15_000;
+/** `stopCluster` 한 번의 상한: 방식마다 돌고 있는지 묻기(`pgCtlQuickMs`)와 정지 시한(`seconds` + `pgCtlMarginMs`), 끝에 한 번 더 묻기. 정지 차례를 바꾸면 이 식도 고친다. */
+export const stopClusterMs = ({
+  seconds,
+  escalate,
+}: {
+  seconds: number;
+  escalate: boolean;
+}) =>
+  (escalate ? 2 : 1) * (pgCtlQuickMs + seconds * 1_000 + pgCtlMarginMs) +
+  pgCtlQuickMs;
+/** `pg_ctl start` 한 번의 상한(`-t startSeconds`에 `pgCtlMarginMs`). */
+export const pgCtlStartMs = startSeconds * 1_000 + pgCtlMarginMs;
 
 /**
  * Postgres는 pg_ctl로 켠다: 새 session(Windows는 관리자 권한을 내려놓은 숨은 콘솔)에서 돌아 Ctrl+C·창 닫기가 닿지 않고 Windows 관리자 계정에서도 켜진다.

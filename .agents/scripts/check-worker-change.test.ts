@@ -2,98 +2,29 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import test from "node:test";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
+import { ownedTest } from "@babojubot/process/owned-test";
 import {
-  childCommandMs,
-  folderMakeMs,
-  folderRemoveMs,
   ownedTreeRun,
-  ownedTreeRunMs,
-  ownedTreeRunOwner,
-  type ResourceOwner,
-  withOwner,
+  type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
-import { gitCommandMs, TEST_LIMIT_MS } from "./check-worker-change.ts";
-import { repositoryFilesMs } from "./protected-files.ts";
-import { workspaceEntryResolutions } from "../../scripts/eslint-imports.mjs";
-import { entryResolveMs } from "../../scripts/package-exports.ts";
+import { stageTierMs } from "@babojubot/process/test-support";
+import {
+  renderOk,
+  renderProblems,
+  renderUsage,
+  type ChangeProblem,
+  type ChangeUsage,
+  type TestEnding,
+} from "./check-worker-change.ts";
+import type { ProtectedReason } from "./protected-files.ts";
 
 const script = fileURLToPath(
   new URL("./check-worker-change.ts", import.meta.url)
 );
 const passing = `"${process.execPath}" -e "console.log('noisy output')"`;
-
-/**
- * check 한 번이 그 경로에서 거치는 도구 안의 이름 상한: git 명령 수(`gitCommandMs`), 원본 파일 판정이 읽는 저장소 파일 목록
- * (`repositoryFilesMs`) 수와 시험 명령 수(`TEST_LIMIT_MS`). 시험 명령의 상한은 도구의 실제 값 그대로 센다(시험 때문에 도구에 손잡이를
- * 두지 않는다).
- */
-type CheckPath = { gits: number; repositoryFiles: number; tests: number };
-/** 인수 거절: 도구를 불러온 뒤 인수를 읽고 git 전에 끝난다. */
-const usagePath: CheckPath = { gits: 0, repositoryFiles: 0, tests: 0 };
-/** HEAD가 기준에서 옮겨짐: 저장소·HEAD·기준을 찾는 git 셋 뒤에 끝난다. */
-const headMovedPath: CheckPath = { gits: 3, repositoryFiles: 0, tests: 0 };
-/**
- * 시험 명령 전에 문제를 찾음(바뀐 것 없음 포함): 찾기 셋과 바뀐 파일 목록 셋 뒤에 끝난다. 바뀐 파일의 원본 판정은 저장소 파일 목록을
- * 한 번 읽을 수 있다(바뀐 파일이 시험 파일·설정 이름·보호 폴더뿐이면 건너뛴다). 경로마다 위로 센다.
- */
-const problemPath: CheckPath = { gits: 6, repositoryFiles: 1, tests: 0 };
-/** 시험 명령이 실패함: 찾기 셋, 목록 셋, 원본 판정의 파일 목록 하나, 시험 명령 하나 뒤에 끝난다. */
-const failedTestPath: CheckPath = { gits: 6, repositoryFiles: 1, tests: 1 };
-/** 시험 명령까지 지남: 찾기 셋, 목록 셋, 원본 판정의 파일 목록 하나, 시험 명령 하나, 다시 목록 셋(시험 명령이 남긴 변경을 본다). */
-const fullPath: CheckPath = { gits: 9, repositoryFiles: 1, tests: 1 };
-/**
- * 도구를 불러올 때의 몫: 보호 판정이 불러오는 lint 가져오기 규칙이 저장소 패키지의 무늬 없는 입구마다 Node를 하나씩 띄워 푼다
- * (`workspaceEntryResolutions` × `entryResolveMs`). 모든 경로가 인수를 읽기 전에 거친다.
- */
-const toolLoadMs = workspaceEntryResolutions * entryResolveMs;
-/** 끝의 `childCommandMs`는 도구 자기 몫이다. */
-const checkLimitMs = ({ gits, repositoryFiles, tests }: CheckPath) =>
-  toolLoadMs +
-  gits * gitCommandMs +
-  repositoryFiles * repositoryFilesMs +
-  tests * TEST_LIMIT_MS +
-  childCommandMs;
-const checkRunMs = (checkPath: CheckPath) =>
-  ownedTreeRunMs(checkLimitMs(checkPath));
-/** 임시 저장소 하나를 만드는 기다림: 폴더 만들기와 git 넷(init, add, commit, rev-parse). */
-const repositoryMs = folderMakeMs + 4 * childCommandMs;
-const ownerFor = (checkPath: CheckPath) =>
-  ownedTreeRunOwner(checkLimitMs(checkPath));
-/** `withOwner` 시험의 러너 시한: 본문 차례 합 + 정리(진행 중 check의 끝 확인, 폴더 지우기) + 여유. */
-const checkTestMs = ({
-  checkPath,
-  checks = 1,
-  gits = 0,
-}: {
-  checkPath: CheckPath;
-  checks?: number;
-  gits?: number;
-}) =>
-  repositoryMs +
-  gits * childCommandMs +
-  checks * checkRunMs(checkPath) +
-  ownerFor(checkPath).stopTimeoutMs +
-  folderRemoveMs +
-  outerMarginMs;
-/** `gits`는 본문이 저장소를 만든 뒤에 더 부르는 git 수, `checks`는 같은 경로의 check 수다. */
-function ownedTest(
-  name: string,
-  checkPath: CheckPath,
-  body: (owner: ResourceOwner) => Promise<void>,
-  {
-    checks,
-    gits,
-    skip,
-  }: { checks?: number; gits?: number; skip?: string | false } = {}
-) {
-  test(name, { timeout: checkTestMs({ checkPath, checks, gits }), skip }, () =>
-    withOwner(body, ownerFor(checkPath))
-  );
-}
 
 const workerDefinition = `---
 description: test worker
@@ -122,7 +53,7 @@ function git(cwd: string, ...args: string[]) {
     cwd,
     env,
     encoding: "utf8",
-    timeout: childCommandMs,
+    timeout: stageTierMs.step,
     killSignal: "SIGKILL",
   }).trim();
 }
@@ -148,14 +79,10 @@ function write(cwd: string, file: string, content: string) {
   fs.writeFileSync(path.join(cwd, file), content);
 }
 
-async function repository(
-  owner: Pick<ResourceOwner, "make" | "within">,
-  definition = workerDefinition
-) {
+async function repository(owner: TieredOwner, definition = workerDefinition) {
   const cwd = await owner.within(
     owner.make("babojubot-worker-change-"),
-    folderMakeMs,
-    "the worker change folder was not made"
+    "SCRIPT_TEST_FOLDER"
   );
   fs.mkdirSync(path.join(cwd, ".opencode/agents"), { recursive: true });
   fs.mkdirSync(path.join(cwd, "src"));
@@ -169,12 +96,7 @@ async function repository(
   return { cwd, base: git(cwd, "rev-parse", "HEAD") };
 }
 
-async function run(
-  owner: ResourceOwner,
-  cwd: string,
-  args: string[],
-  checkPath: CheckPath
-) {
+async function run(owner: TieredOwner, cwd: string, args: string[]) {
   const result = await ownedTreeRun(
     owner,
     {
@@ -182,16 +104,20 @@ async function run(
       args: [],
       cwd,
       env,
-      limitMs: checkLimitMs(checkPath),
+      limitMs: stageTierMs.step,
     },
     "the worker change check"
   );
-  return { status: result.code, output: result.stdout + result.stderr };
+  return {
+    status: result.code,
+    signal: result.signal,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
 }
 
 function check(
-  owner: ResourceOwner,
-  checkPath: CheckPath,
+  owner: TieredOwner,
   { cwd, base }: { cwd: string; base: string },
   {
     allow = ["src/*"],
@@ -199,87 +125,115 @@ function check(
     tests = [passing],
   }: { allow?: string[]; reported?: string[]; tests?: string[] } = {}
 ) {
-  return run(
-    owner,
-    cwd,
-    [
-      "--base",
-      base,
-      ...allow.flatMap((pattern) => ["--allow", pattern]),
-      ...reported.flatMap((file) => ["--reported", file]),
-      ...tests.flatMap((command) => ["--test", command]),
-    ],
-    checkPath
-  );
+  return run(owner, cwd, [
+    "--base",
+    base,
+    ...allow.flatMap((pattern) => ["--allow", pattern]),
+    ...reported.flatMap((file) => ["--reported", file]),
+    ...tests.flatMap((command) => ["--test", command]),
+  ]);
 }
 
 function assertProblem(
-  result: { status: number | null; output: string },
-  reason: RegExp
+  result: {
+    status: number | null;
+    signal: string | null;
+    stdout: string;
+    stderr: string;
+  },
+  problems: readonly ChangeProblem[]
 ) {
-  assert.equal(result.status, 1, result.output);
-  assert.match(result.output, reason);
+  assert.deepEqual(result, {
+    status: 1,
+    signal: null,
+    stdout: "",
+    stderr: renderProblems(problems),
+  });
 }
 
 ownedTest(
   "passes a change inside the allowed files and reports it in one line",
-  fullPath,
+  "process",
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
     write(repo.cwd, "src/b.ts", "export const b = 1;\n");
-    const result = await check(owner, fullPath, repo, {
+    const result = await check(owner, repo, {
       allow: ["src/*.ts"],
       reported: ["src/b.ts", "src/a.ts"],
     });
-    assert.equal(result.status, 0, result.output);
-    assert.equal(result.output.trim().split("\n").length, 1);
-    assert.match(result.output, /ok: 2 files, 1 test command/);
-    assert.doesNotMatch(result.output, /noisy output/);
+    assert.deepEqual(result, {
+      status: 0,
+      signal: null,
+      stdout: renderOk(2, 1),
+      stderr: "",
+    });
   }
 );
 
 ownedTest(
   "reports an edited test even when the allowed files include it",
-  problemPath,
+  "process",
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/a.test.ts", "// weakened\n");
-    const result = await check(owner, problemPath, repo, {
+    const result = await check(owner, repo, {
       reported: ["src/a.test.ts"],
     });
-    assertProblem(result, /protected file changed: src\/a\.test\.ts/);
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: "src/a.test.ts",
+        reason: { code: "TEST_FILE" },
+      },
+    ]);
   }
 );
 
 ownedTest(
   "reports a new test file and an edited check setting",
-  problemPath,
+  "process",
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/new.test.ts", "// new\n");
     write(repo.cwd, "eslint.config.js", "export default {};\n");
-    const result = await check(owner, problemPath, repo, {
+    const result = await check(owner, repo, {
       allow: ["*"],
       reported: ["src/new.test.ts", "eslint.config.js"],
     });
-    assertProblem(result, /protected file changed: src\/new\.test\.ts/);
-    assertProblem(result, /protected file changed: eslint\.config\.js/);
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: "eslint.config.js",
+        reason: { code: "CHECK_SETTING" },
+      },
+      {
+        code: "PROTECTED_FILE",
+        file: "src/new.test.ts",
+        reason: { code: "TEST_FILE" },
+      },
+    ]);
   }
 );
 
-ownedTest("reports a deleted test", problemPath, async (owner) => {
+ownedTest("reports a deleted test", "process", async (owner) => {
   const repo = await repository(owner);
   fs.rmSync(path.join(repo.cwd, "src/a.test.ts"));
-  const result = await check(owner, problemPath, repo, {
+  const result = await check(owner, repo, {
     reported: ["src/a.test.ts"],
   });
-  assertProblem(result, /protected file changed: src\/a\.test\.ts/);
+  assertProblem(result, [
+    {
+      code: "PROTECTED_FILE",
+      file: "src/a.test.ts",
+      reason: { code: "TEST_FILE" },
+    },
+  ]);
 });
 
 ownedTest(
   "does not let a change to the worker's permissions loosen what it may change",
-  problemPath,
+  "process",
   async (owner) => {
     const repo = await repository(owner);
     write(
@@ -288,18 +242,29 @@ ownedTest(
       "---\npermissions: []\n---\n"
     );
     write(repo.cwd, "src/a.test.ts", "// weakened\n");
-    const result = await check(owner, problemPath, repo, {
+    const result = await check(owner, repo, {
       allow: ["*"],
       reported: [".opencode/agents/dev-worker.md", "src/a.test.ts"],
     });
-    assertProblem(result, /protected file changed: src\/a\.test\.ts/);
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: ".opencode/agents/dev-worker.md",
+        reason: { code: "INSIDE", folder: ".opencode" },
+      },
+      {
+        code: "PROTECTED_FILE",
+        file: "src/a.test.ts",
+        reason: { code: "TEST_FILE" },
+      },
+    ]);
   }
 );
 
 // OpenCode의 `*`는 `/`를 넘어 권한이 다시 연 폴더 안의 실제 설정을 놓칠 수 있어, 같은 판정기를 쓰면 사후 확인도 똑같이 놓친다.
 ownedTest(
   "judges protected files by their names, not by OpenCode's patterns",
-  problemPath,
+  "process",
   async (owner) => {
     const repo = await repository(
       owner,
@@ -311,7 +276,7 @@ ownedTest(
     write(repo.cwd, "src/vitest.d/eslint.config.js", "export default [];\n");
     write(repo.cwd, "src/tsconfig-tools/tsconfig.json", "{}\n");
     write(repo.cwd, "src/vitest-tools/config.ts", "export const a = 1;\n");
-    const result = await check(owner, problemPath, repo, {
+    const result = await check(owner, repo, {
       allow: ["src/*"],
       reported: [
         "src/tsconfig-tools/tsconfig.json",
@@ -319,100 +284,123 @@ ownedTest(
         "src/vitest.d/eslint.config.js",
       ],
     });
-    assert.deepEqual(
-      [result.status, result.output],
-      [
-        1,
-        "problem: protected file changed: src/tsconfig-tools/tsconfig.json (check setting)\n" +
-          "problem: protected file changed: src/vitest.d/eslint.config.js (check setting)\n",
-      ]
-    );
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: "src/tsconfig-tools/tsconfig.json",
+        reason: { code: "CHECK_SETTING" },
+      },
+      {
+        code: "PROTECTED_FILE",
+        file: "src/vitest.d/eslint.config.js",
+        reason: { code: "CHECK_SETTING" },
+      },
+    ]);
   }
 );
 
 ownedTest(
   "reports a staged change that the working tree no longer shows",
-  problemPath,
+  "process",
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/a.test.ts", "// weakened\n");
     git(repo.cwd, "add", "src/a.test.ts");
     write(repo.cwd, "src/a.test.ts", "// test\n");
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
-    const result = await check(owner, problemPath, repo);
-    assertProblem(result, /protected file changed: src\/a\.test\.ts/);
-  },
-  { gits: 1 }
+    const result = await check(owner, repo);
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: "src/a.test.ts",
+        reason: { code: "TEST_FILE" },
+      },
+      { code: "UNREPORTED", file: "src/a.test.ts" },
+    ]);
+  }
 );
 
 ownedTest(
   "reports a file outside the allowed files",
-  problemPath,
+  "process",
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
-    const result = await check(owner, problemPath, repo, {
+    const result = await check(owner, repo, {
       allow: ["src/b.ts"],
     });
-    assertProblem(result, /outside the brief: src\/a\.ts/);
+    assertProblem(result, [{ code: "OUTSIDE_BRIEF", file: "src/a.ts" }]);
   }
 );
 
 ownedTest(
   "reports a report that differs from the actual change",
-  problemPath,
+  "process",
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
     write(repo.cwd, "src/b.ts", "export const b = 1;\n");
-    const result = await check(owner, problemPath, repo, {
+    const result = await check(owner, repo, {
       reported: ["src/a.ts", "src/c.ts"],
     });
-    assertProblem(result, /changed but not reported: src\/b\.ts/);
-    assertProblem(result, /reported but not changed: src\/c\.ts/);
+    assertProblem(result, [
+      { code: "UNREPORTED", file: "src/b.ts" },
+      { code: "REPORTED_UNCHANGED", file: "src/c.ts" },
+    ]);
   }
 );
 
-// 본문의 git 둘은 worker commit(add, commit)이다.
 ownedTest(
   "reports a run that moved HEAD away from the base",
-  headMovedPath,
+  "process",
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
     commit(repo.cwd, "worker commit");
-    assertProblem(await check(owner, headMovedPath, repo), /HEAD moved/);
-  },
-  { gits: 2 }
+    const head = git(repo.cwd, "rev-parse", "HEAD");
+    assertProblem(await check(owner, repo), [
+      { code: "HEAD_MOVED", base: repo.base, head },
+    ]);
+  }
 );
 
 ownedTest(
   "shows the output of a failing test command",
-  failedTestPath,
+  "process",
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
-    const result = await check(owner, failedTestPath, repo, {
-      tests: [
-        `"${process.execPath}" -e "console.error('why it failed'); process.exit(3)"`,
-      ],
-    });
-    assertProblem(result, /test command failed \(exit 3\)/);
-    assertProblem(result, /why it failed/);
+    const command = `"${process.execPath}" -e "console.error('why it failed'); process.exit(3)"`;
+    const result = await check(owner, repo, { tests: [command] });
+    assertProblem(result, [
+      {
+        code: "TEST_FAILED",
+        command,
+        ending: { code: "EXIT", status: 3 },
+        output: "why it failed",
+      },
+    ]);
   }
 );
 
 // 셸이 자기 자신을 끝내는 명령이라 POSIX만이다(check:agents는 Linux에서 돈다).
 ownedTest(
   "names the signal that ended a test command",
-  failedTestPath,
+  "process",
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
-    const result = await check(owner, failedTestPath, repo, {
+    const result = await check(owner, repo, {
       tests: ["kill -KILL $$"],
     });
-    assertProblem(result, /test command failed \(SIGKILL\): kill -KILL \$\$/);
+    assertProblem(result, [
+      {
+        code: "TEST_FAILED",
+        command: "kill -KILL $$",
+        ending: { code: "SIGNAL", signal: "SIGKILL" },
+        output: "",
+      },
+    ]);
   },
   {
     skip:
@@ -424,34 +412,47 @@ ownedTest(
 
 ownedTest(
   "does not run test commands once a problem is found",
-  problemPath,
+  "process",
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/a.test.ts", "// weakened\n");
     const marker = path.join(repo.cwd, "ignored-marker");
-    const result = await check(owner, problemPath, repo, {
+    const result = await check(owner, repo, {
       reported: ["src/a.test.ts"],
       tests: [
         `"${process.execPath}" -e "require('fs').writeFileSync(process.argv[1], '')" "${marker}"`,
       ],
     });
-    assert.equal(result.status, 1);
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: "src/a.test.ts",
+        reason: { code: "TEST_FILE" },
+      },
+    ]);
     assert.equal(fs.existsSync(marker), false);
   }
 );
 
 ownedTest(
   "reports a change that the test commands leave behind",
-  fullPath,
+  "process",
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
-    const result = await check(owner, fullPath, repo, {
+    const result = await check(owner, repo, {
       tests: [
         `"${process.execPath}" -e "require('fs').writeFileSync('src/a.test.ts', '// rewritten')"`,
       ],
     });
-    assertProblem(result, /protected file changed: src\/a\.test\.ts/);
+    assertProblem(result, [
+      {
+        code: "PROTECTED_FILE",
+        file: "src/a.test.ts",
+        reason: { code: "TEST_FILE" },
+      },
+      { code: "UNREPORTED", file: "src/a.test.ts" },
+    ]);
   }
 );
 
@@ -462,24 +463,40 @@ const realDefinition = () =>
     ),
     "utf8"
   );
-for (const file of [
-  "scripts/ci-changes.mjs",
-  "scripts/boot-check.mjs",
-  "scripts/file-boundary-run.mjs",
-  "scripts/live/chaos-run.mjs",
-  "patches/some-package.patch",
-])
+const protectedFiles: { file: string; reason: ProtectedReason }[] = [
+  {
+    file: "scripts/ci-changes.mjs",
+    reason: { code: "INSIDE", folder: "scripts" },
+  },
+  {
+    file: "scripts/boot-check.mjs",
+    reason: { code: "INSIDE", folder: "scripts" },
+  },
+  {
+    file: "scripts/file-boundary-run.mjs",
+    reason: { code: "INSIDE", folder: "scripts" },
+  },
+  {
+    file: "scripts/live/chaos-run.mjs",
+    reason: { code: "INSIDE", folder: "scripts" },
+  },
+  {
+    file: "patches/some-package.patch",
+    reason: { code: "INSIDE", folder: "patches" },
+  },
+];
+for (const { file, reason } of protectedFiles)
   ownedTest(
     `the real worker permissions protect ${file}`,
-    problemPath,
+    "process",
     async (owner) => {
       const repo = await repository(owner, realDefinition());
       write(repo.cwd, file, "// changed\n");
-      const result = await check(owner, problemPath, repo, {
+      const result = await check(owner, repo, {
         allow: ["*"],
         reported: [file],
       });
-      assertProblem(result, new RegExp(`protected file changed: ${file}`));
+      assertProblem(result, [{ code: "PROTECTED_FILE", file, reason }]);
     }
   );
 for (const file of [
@@ -489,29 +506,33 @@ for (const file of [
 ])
   ownedTest(
     `the real worker permissions leave ${file} editable`,
-    fullPath,
+    "process",
     async (owner) => {
       const repo = await repository(owner, realDefinition());
       write(repo.cwd, file, "// changed\n");
-      const result = await check(owner, fullPath, repo, {
+      const result = await check(owner, repo, {
         allow: ["*"],
         reported: [file],
       });
-      assert.equal(result.status, 0, result.output);
+      assert.deepEqual(result, {
+        status: 0,
+        signal: null,
+        stdout: renderOk(1, 1),
+        stderr: "",
+      });
     }
   );
 
-ownedTest("reports a run that changed nothing", problemPath, async (owner) => {
-  assertProblem(
-    await check(owner, problemPath, await repository(owner)),
-    /no files changed/
-  );
+ownedTest("reports a run that changed nothing", "process", async (owner) => {
+  assertProblem(await check(owner, await repository(owner)), [
+    { code: "NO_FILES_CHANGED" },
+  ]);
 });
 
 const required = ["--base", "--allow", "--reported", "--test"];
 ownedTest(
   "requires a base, allowed files, the reported files and a test command",
-  usagePath,
+  "process",
   async (owner) => {
     const { cwd, base } = await repository(owner);
     const complete = {
@@ -524,8 +545,135 @@ ownedTest(
       const args = Object.entries(complete)
         .filter(([name]) => name !== missing)
         .flat();
-      assert.equal((await run(owner, cwd, args, usagePath)).status, 2, missing);
+      assert.deepEqual(
+        await run(owner, cwd, args),
+        {
+          status: 2,
+          signal: null,
+          stdout: "",
+          stderr: renderUsage({ code: "REQUIRED_MISSING" }),
+        },
+        missing
+      );
     }
-  },
-  { checks: required.length }
+  }
 );
+
+const problemLines: {
+  [C in ChangeProblem["code"]]: {
+    problem: Extract<ChangeProblem, { code: C }>;
+    text: string;
+  };
+} = {
+  NO_FILES_CHANGED: {
+    problem: { code: "NO_FILES_CHANGED" },
+    text: "no files changed",
+  },
+  PROTECTED_FILE: {
+    problem: {
+      code: "PROTECTED_FILE",
+      file: "src/a.ts",
+      reason: { code: "TEST_FILE" },
+    },
+    text: "protected file changed: src/a.ts (test file)",
+  },
+  OUTSIDE_BRIEF: {
+    problem: { code: "OUTSIDE_BRIEF", file: "src/a.ts" },
+    text: "outside the brief: src/a.ts",
+  },
+  UNREPORTED: {
+    problem: { code: "UNREPORTED", file: "src/a.ts" },
+    text: "changed but not reported: src/a.ts",
+  },
+  REPORTED_UNCHANGED: {
+    problem: { code: "REPORTED_UNCHANGED", file: "src/a.ts" },
+    text: "reported but not changed: src/a.ts",
+  },
+  HEAD_MOVED: {
+    problem: { code: "HEAD_MOVED", base: "aaa", head: "bbb" },
+    text: "HEAD moved from aaa to bbb",
+  },
+  TEST_FAILED: {
+    problem: {
+      code: "TEST_FAILED",
+      command: "pnpm test",
+      ending: { code: "EXIT", status: 1 },
+      output: "why it failed",
+    },
+    text: "test command failed (exit 1): pnpm test\nwhy it failed",
+  },
+};
+
+const endingLines: {
+  [C in TestEnding["code"]]: {
+    ending: Extract<TestEnding, { code: C }>;
+    text: string;
+  };
+} = {
+  EXIT: { ending: { code: "EXIT", status: 3 }, text: "exit 3" },
+  SIGNAL: { ending: { code: "SIGNAL", signal: "SIGKILL" }, text: "SIGKILL" },
+  NOT_RUN: {
+    ending: {
+      code: "NOT_RUN",
+      cause: Object.assign(new Error("spawnSync missing ENOENT"), {
+        code: "ENOENT",
+      }),
+    },
+    text: "spawnSync missing ENOENT",
+  },
+};
+
+const usageLine =
+  "usage: check-worker-change.ts --base <sha> --allow <pattern>... --reported <file>... --test <command>...";
+
+const usageLines: {
+  [C in ChangeUsage["code"]]: {
+    usage: Extract<ChangeUsage, { code: C }>;
+    text: string;
+  };
+} = {
+  BAD_ARGUMENT: {
+    usage: { code: "BAD_ARGUMENT", argument: "--bogus" },
+    text: `bad argument: --bogus\n${usageLine}\n`,
+  },
+  REQUIRED_MISSING: {
+    usage: { code: "REQUIRED_MISSING" },
+    text: `--base, --allow, --reported and --test are required\n${usageLine}\n`,
+  },
+};
+
+test("renders each change problem, test ending and usage refusal as its exact text", () => {
+  const problems = Object.values(problemLines);
+  for (const { problem, text } of problems)
+    assert.equal(renderProblems([problem]), `problem: ${text}\n`, problem.code);
+  const problemTexts = problems.map(({ text }) => text);
+  assert.equal(new Set(problemTexts).size, problemTexts.length);
+  const shown = [problemLines.PROTECTED_FILE, problemLines.NO_FILES_CHANGED];
+  assert.equal(
+    renderProblems(shown.map(({ problem }) => problem)),
+    shown.map(({ text }) => `problem: ${text}\n`).join("")
+  );
+
+  const endings = Object.values(endingLines);
+  for (const { ending, text } of endings)
+    assert.equal(
+      renderProblems([
+        {
+          code: "TEST_FAILED",
+          command: "pnpm test",
+          ending,
+          output: "out",
+        },
+      ]),
+      `problem: test command failed (${text}): pnpm test\nout\n`,
+      ending.code
+    );
+  const endingTexts = endings.map(({ text }) => text);
+  assert.equal(new Set(endingTexts).size, endingTexts.length);
+
+  const usages = Object.values(usageLines);
+  for (const { usage, text } of usages)
+    assert.equal(renderUsage(usage), text, usage.code);
+  const usageTexts = usages.map(({ text }) => text);
+  assert.equal(new Set(usageTexts).size, usageTexts.length);
+});

@@ -1,8 +1,13 @@
 // 시험 코드 전용 lint 규칙 가운데 선택자만으로는 판단할 수 없는 것(값이 어디로 가는지, 타이머가 무엇을 하는지)을 둔다.
 import ts from "typescript";
 import {
+  asyncLaunchers,
+  combineVisitors,
   importSites,
   keyName,
+  loadsPromise,
+  mockLoaders,
+  moduleName,
   originName,
   originOf,
   propertyName,
@@ -173,7 +178,7 @@ const noElapsedTimeAssertion = {
   },
 };
 
-const isFunction = (node) =>
+export const isFunction = (node) =>
   node?.type === "ArrowFunctionExpression" ||
   node?.type === "FunctionExpression";
 
@@ -205,7 +210,7 @@ function enclosingExecutor(node, sourceCode) {
   return undefined;
 }
 
-function onlyWakes(callback, resolve) {
+export function onlyWakes(callback, resolve) {
   if (callback?.type === "Identifier") return callback.name === resolve;
   if (!isFunction(callback)) return false;
   let body = callback.body;
@@ -222,7 +227,7 @@ function onlyWakes(callback, resolve) {
   );
 }
 
-function onlyExpression(callback) {
+export function onlyExpression(callback) {
   if (!isFunction(callback)) return undefined;
   const body = callback.body;
   if (body.type !== "BlockStatement") return body;
@@ -239,7 +244,7 @@ function onlyStatement(body) {
 }
 
 // Node 문서에서 `scheduler.wait`는 `setTimeout`과 같다.
-const delayWaits = new Set([
+export const delayWaits = new Set([
   "module:timers/promises:setTimeout",
   "module:timers/promises:setInterval",
   "module:timers/promises:scheduler.wait",
@@ -803,7 +808,7 @@ const noOneShotUiRead = {
 };
 
 /** 선언 없는 전역(설정한 전역 포함)이면 undefined. */
-function bindingOf(sourceCode, identifier) {
+export function bindingOf(sourceCode, identifier) {
   for (
     let scope = sourceCode.getScope(identifier);
     scope;
@@ -4709,6 +4714,8 @@ const noMonkeyPatch = {
         "전역이나 가져온 값(모듈, 그 클래스·프로토타입, 그 멤버)의 속성을 바꿉니다. 같은 객체를 다른 시험과 제품 코드가 함께 보아, 복구가 빠지거나 늦으면 시험끼리 결과가 바뀝니다. 제품이 그 값을 읽는 곳에 인자나 선택 값으로 이음매를 두고 시험은 그 이음매로 값을 주세요. 모듈 경계의 대역은 `vi.mock`과 `callArming`으로 그 호출에만 겁니다.",
       method:
         "실제 객체의 메서드를 대입이나 속성 정의로 바꿉니다. 그 객체를 받은 제품 코드가 바뀐 메서드를 부르는지 시험이 보장하지 못하고, 객체의 다른 메서드가 원래 메서드에 기대면 결과가 어긋납니다. 바뀐 동작이 필요한 면만 가진 대역 객체를 호출 경계에 넘기거나, 하위 클래스로 그 메서드를 다시 정의하세요.",
+      nodeMock:
+        "node:test의 mock(`mock`·`t.mock`)으로 받은 객체의 메서드·속성, 모듈이나 시계를 그 자리에서 바꿉니다. 같은 객체를 다른 시험과 제품이 함께 봅니다. 새 함수는 `mock.fn()`으로 만들어 호출 경계에 넘기고, 실패는 결과·장부 같은 구조 출력으로 보며, 시계는 주입 시계(`manualClock`)로 주세요.",
       spy: "모듈 객체나 이 파일의 객체 리터럴이 아닌 값에 spy를 겁니다. 전역·가져온 클래스·받은 객체의 메서드를 그 자리에서 바꾸는 것이라 다른 시험과 제품이 같은 객체를 봅니다. 모듈 경계에서 보거나 바꾸려면 그 모듈 객체에 걸고, 그 밖의 값은 대역을 호출 경계에 넘기세요.",
     },
   },
@@ -4775,8 +4782,51 @@ const noMonkeyPatch = {
       if (callee === "global:Object.assign") return rest.flatMap(literalKeys);
       return [];
     };
+    // node:test의 mock 형은 그 모듈 선언 안의 것만 본다: 이름이 같은 다른 형은 node:test의 mock이 아니다.
+    const inNodeTest = (declaration) => {
+      for (let at = declaration.parent; at; at = at.parent)
+        if (ts.isModuleDeclaration(at) && at.name.text === "node:test")
+          return true;
+      return false;
+    };
+    const nodeMock = (node) => {
+      const symbol = checker
+        .getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(node))
+        .getSymbol();
+      return (
+        symbol?.getName() === "MockTracker" &&
+        (symbol.declarations ?? []).some(inNodeTest)
+      );
+    };
+    // 아는 꼴은 새 함수 만들기(`fn`) 하나다. 글자가 아닌 열쇠로 꺼낸 입구는 무엇인지 몰라 보고한다.
+    const newFunction = (key) =>
+      key !== undefined &&
+      ((key.type === "Identifier" && key.name === "fn") ||
+        (key.type === "Literal" && key.value === "fn"));
+    const takenEntries = (pattern, from) => {
+      if (pattern.type !== "ObjectPattern" || !from || !nodeMock(from)) return;
+      for (const property of pattern.properties)
+        if (
+          property.type !== "Property" ||
+          property.computed ||
+          !newFunction(property.key)
+        )
+          context.report({ node: property, messageId: "nodeMock" });
+    };
     return {
+      MemberExpression(node) {
+        if (!nodeMock(node.object)) return;
+        const key =
+          node.computed && node.property.type !== "Literal"
+            ? undefined
+            : node.property;
+        if (!newFunction(key)) context.report({ node, messageId: "nodeMock" });
+      },
+      VariableDeclarator(node) {
+        takenEntries(node.id, node.init);
+      },
       AssignmentExpression(node) {
+        takenEntries(node.left, node.right);
         const { left } = node;
         if (left.type !== "MemberExpression") return;
         if (shared(left.object)) context.report({ node, messageId: "shared" });
@@ -4813,6 +4863,105 @@ const noMonkeyPatch = {
           context.report({ node, messageId: "spy" });
       },
     };
+  },
+};
+
+/** 아는 모양만 통과: 비동기 띄우기는 ownChild 첫 인자 화살표가 곧바로 돌려주는 호출, 모듈 객체는 이 파일 안에서 이름 해석이 이어지는 자리. */
+const launchThroughOwnChild = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "launch asynchronous children in tests only through the owner's ownChild, which ends them and confirms the end at release",
+    },
+    schema: [],
+    messages: {
+      unowned:
+        "{{name}}: 시험이 비동기로 띄우는 자식은 owner.ownChild(() => {{name}}(…))처럼 ownChild에 넘긴 화살표가 곧바로 돌려주는 호출로만 띄웁니다. 그래야 소유자가 놓을 때 SIGKILL을 보내고 close까지 끝을 확인합니다. 다른 자리에서 부르거나 값으로 넘기면(promisify, 별칭, 내보내기) 취소가 신호만 보내고 끝을 확인하지 않습니다.",
+      untracked:
+        "child_process 모듈을 lint가 이름을 따라갈 수 없는 모양(값으로 넘김, 나머지 구조 분해, 계산한 이름, 곧바로 await하지 않은 약속 불러오기, vi.mock factory, 내보내기)으로 씁니다. 이름으로 가져오거나 모듈 객체에서 정해진 이름으로 읽고, 비동기 띄우기는 owner.ownChild(() => spawn(…)) 안에서만 쓰세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const origin = (node) => originOf(sourceCode.getScope(node), node);
+    const ownChildLaunch = (node) => {
+      const call = node.parent;
+      const arrow = call?.parent;
+      const owning = arrow?.parent;
+      return (
+        call?.type === "CallExpression" &&
+        call.callee === node &&
+        !call.optional &&
+        arrow.type === "ArrowFunctionExpression" &&
+        arrow.body === call &&
+        !arrow.async &&
+        owning.type === "CallExpression" &&
+        owning.arguments[0] === arrow &&
+        owning.callee.type === "MemberExpression" &&
+        !owning.callee.computed &&
+        owning.callee.property.type === "Identifier" &&
+        owning.callee.property.name === "ownChild"
+      );
+    };
+    const tracked = (value) => {
+      const parent = value.parent;
+      if (parent?.type === "MemberExpression" && parent.object === value)
+        return origin(parent) !== undefined;
+      // 선언과 함께 내보낸 이름은 이 파일 밖에서 읽혀 따라갈 수 없다.
+      if (
+        parent?.type === "VariableDeclarator" &&
+        parent.init === value &&
+        parent.parent.parent?.type !== "ExportNamedDeclaration"
+      )
+        return sourceCode
+          .getDeclaredVariables(parent)
+          .every((variable) => origin(variable.identifiers[0]) !== undefined);
+      return false;
+    };
+    const judge = (node) => {
+      const found = origin(node);
+      if (found?.module !== "child_process") return;
+      const [name] = found.path;
+      if (found.path.length === 1 && asyncLaunchers.has(name)) {
+        if (!ownChildLaunch(node))
+          context.report({ node, messageId: "unowned", data: { name } });
+        return;
+      }
+      if (found.path.length !== 0) return;
+      const value = !loadsPromise(sourceCode.getScope(node), node)
+        ? node
+        : node.parent?.type === "AwaitExpression" &&
+            node.parent.argument === node
+          ? node.parent
+          : undefined;
+      if (!value || !tracked(value))
+        context.report({ node, messageId: "untracked" });
+    };
+    const sites = importSites(context, (site) => {
+      // vi.mock factory는 원래 모듈을 매개변수(importOriginal)로 받아 이름을 따라갈 수 없다.
+      const untrackable =
+        site.kind === "export" ||
+        site.node.parent?.type === "ExportNamedDeclaration" ||
+        (mockLoaders.has(site.loader) && site.node.arguments.length > 1);
+      if (
+        untrackable &&
+        !site.typeOnly &&
+        moduleName(site.source) === "child_process"
+      )
+        context.report({ node: site.node, messageId: "untracked" });
+    });
+    return combineVisitors(sites, {
+      MemberExpression: judge,
+      CallExpression: judge,
+      ImportExpression: judge,
+      "Program:exit"() {
+        for (const scope of sourceCode.scopeManager.scopes)
+          for (const reference of scope.references)
+            if (reference.isRead()) judge(reference.identifier);
+      },
+    });
   },
 };
 
@@ -4950,5 +5099,6 @@ export default {
     "no-state-between-tests": noStateBetweenTests,
     "no-static-import-in-setup": noStaticImportInSetup,
     "no-untiered-entry": noUntieredEntry,
+    "launch-through-own-child": launchThroughOwnChild,
   },
 };

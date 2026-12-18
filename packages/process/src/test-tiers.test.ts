@@ -170,6 +170,7 @@ it("exports derived limits but not the margin through the tier entry", () => {
     "ownerCleanupMs",
     "runnerTestMs",
     "stageTierMs",
+    "suiteContextVariable",
     "suiteSetupMs",
     "vitestTeardownMs",
   ]);

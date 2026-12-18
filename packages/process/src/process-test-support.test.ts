@@ -1,5 +1,10 @@
 import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
-import { ReadyLineFailure } from "./ready-line-support.ts";
+import {
+  lineMatching,
+  OutputLines,
+  ReadyLineFailure,
+  type ReadySource,
+} from "./ready-line-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { PsQueryFailure } from "./ps.ts";
 import {
@@ -7,10 +12,8 @@ import {
   type ChildProcess,
   type SpawnSyncReturns,
 } from "node:child_process";
-import { once } from "node:events";
 import { createServer, Socket, type AddressInfo } from "node:net";
-import { combinedFailure, isDisconnect } from "@babojubot/contracts";
-import type { Readable } from "node:stream";
+import { isDisconnect } from "@babojubot/contracts";
 import { finished } from "node:stream/promises";
 import { describe, expect, it, vi } from "vitest";
 import { StageTimeout } from "./stage-timeout.ts";
@@ -19,6 +22,7 @@ import {
   awaitedLater,
   killUnlessGone,
 } from "./test-cleanup.ts";
+import { TestResourceFailure } from "./resource-owner-failure.ts";
 import { NotAProcessNumber, reportedPid } from "./test-support.ts";
 import {
   endChild,
@@ -51,6 +55,8 @@ declare module "./within-support.ts" {
     PROCESS_SUPPORT_READY_LINE: Record<string, never>;
     /** 죽인 프로그램이 끝나기를 기다리는 단계. */
     PROCESS_SUPPORT_PROGRAM_EXIT: Record<string, never>;
+    /** 프로그램의 출력이 끝나기를 기다리는 단계. */
+    PROCESS_SUPPORT_OUTPUT_END: Record<string, never>;
     /** 끝내라고 한 프로그램이 끝나기를 기다리는 단계. */
     PROCESS_SUPPORT_PROGRAM_END: Record<string, never>;
     /** 남은 대상이 모두 끝나기를 기다리는 단계. */
@@ -199,6 +205,21 @@ it.skipIf(process.platform === "win32")(
   }
 );
 
+/** 줄 대상 위에서 맞는 줄을 기다린다. 출력이 그 줄 없이 먼저 끝나면 그 끝으로 바로 실패한다. 띄운 바로 그 차례에 부른다. */
+async function lineFrom(source: ReadySource, line: string | RegExp) {
+  const lines = new OutputLines(source);
+  const [taken] = await owner.wait(
+    owner.observe(lines, "line", { until: lineMatching(line) }),
+    "PROCESS_SUPPORT_READY_LINE",
+    { unless: owner.observe(lines, "end") }
+  );
+  return taken;
+}
+/** 출력이 줄 없이 끝나 기다림이 낸 실패. */
+const endedFirst = failureOf(TestResourceFailure, {
+  detail: { code: "ENDED_BEFORE_ARRIVAL", what: "PROCESS_SUPPORT_READY_LINE" },
+});
+
 it("still reads a ready line written just before the program exits", async () => {
   const child = owner.ownChild(() =>
     spawn(
@@ -207,9 +228,7 @@ it("still reads a ready line written just before the program exits", async () =>
       { stdio: ["ignore", "pipe", "ignore"] }
     )
   );
-  expect(
-    await owner.step("PROCESS_SUPPORT_READY_LINE", () => readyLine(child))
-  ).toBe("ready");
+  expect(await lineFrom(child, "ready")).toBe("ready");
 });
 
 /** 시험이 띄운 프로그램과 그 출력에 지금 붙은 듣기(기다림이 붙이는 사건만). */
@@ -234,9 +253,8 @@ const addedSince = (
 };
 const noListeners = { exit: [], error: [], data: [], end: [] };
 
-// 끝난 기다림이 끝 뒤에 타이머를 걸 수 있는 길은 남은 듣기뿐이다: 끝 듣기가 남으면 프로그램이 끝날 때 출력 끝 상한 타이머가 새로 걸린다.
-// 프로세스 전체의 타이머 수는 같은 작업자의 무관한 일까지 세므로 보지 않는다.
-it("leaves no listener on the program or its output once it took the ready line, also after the program exits", async () => {
+// 줄 대상은 시간을 재지 않는다: 기다림이 끝나면 소유자가 그 듣기를 떼고, 줄 대상은 출력이 끝날 때 출력의 듣기를 뗀다.
+it("leaves no listener on the lines once it took the ready line, and none on the output once the output ended", async () => {
   const child = owner.ownChild(() =>
     spawn(
       process.execPath,
@@ -247,15 +265,84 @@ it("leaves no listener on the program or its output once it took the ready line,
       { stdio: ["pipe", "pipe", "ignore"] }
     )
   );
-  const exited = owner.observe(once(child, "exit"), "the program's exit");
+  const closed = owner.observe(child, "close");
+  const before = listenersOn(child);
+  const lines = new OutputLines(child);
+  expect(
+    await owner.wait(
+      owner.observe(lines, "line", { until: lineMatching("ready") }),
+      "PROCESS_SUPPORT_READY_LINE",
+      { unless: owner.observe(lines, "end") }
+    )
+  ).toEqual(["ready"]);
+  expect([lines.listenerCount("line"), lines.listenerCount("end")]).toEqual([
+    0, 0,
+  ]);
+  child.stdin!.end();
+  await owner.wait(closed, "PROCESS_SUPPORT_PROGRAM_EXIT");
+  expect(addedSince(before, child)).toEqual(noListeners);
+});
+
+it("stops listening to the output once the lines are closed", () => {
+  const child = owner.ownChild(() =>
+    spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+      stdio: ["pipe", "pipe", "ignore"],
+    })
+  );
+  const before = listenersOn(child);
+  new OutputLines(child).close();
+  expect(addedSince(before, child)).toEqual(noListeners);
+});
+
+// 시한 있는 입구는 줄 읽기 위에 자기 시한과 exit 듣기를 얹는다: 줄을 받은 뒤 그 듣기도 남지 않는다.
+it("leaves no listener once the timed entry took the ready line, also after the program exits", async () => {
+  const child = owner.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `process.stdout.write("ready\\n"); process.stdin.resume(); process.stdin.on("end", () => process.exit(0));`,
+      ],
+      { stdio: ["pipe", "pipe", "ignore"] }
+    )
+  );
+  const exited = owner.observe(child, "exit");
   const before = listenersOn(child);
   expect(
-    await owner.step("PROCESS_SUPPORT_READY_LINE", () => readyLine(child))
+    await owner.within(
+      owner.acquire(() => readyLine(child), "ends by itself", "the ready line"),
+      "PROCESS_SUPPORT_READY_LINE"
+    )
   ).toBe("ready");
   expect(addedSince(before, child)).toEqual(noListeners);
   child.stdin!.end();
   await owner.wait(exited, "PROCESS_SUPPORT_PROGRAM_EXIT");
   expect(addedSince(before, child)).toEqual(noListeners);
+});
+
+it("fails the timed entry with no line once its own line limit passes", async () => {
+  const child = owner.ownChild(() =>
+    spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+      stdio: ["pipe", "pipe", "ignore"],
+    })
+  );
+  // 가짜 시계 되돌리기는 켜기 전에 맡긴다. 소유자의 기다림은 자기 시계로 잰다(가짜 시계와 무관).
+  owner.own(async () => {
+    vi.useRealTimers();
+  }, "restoring the real clock");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const refusing = owner.acquire(
+    () => readyLine(child, "ready", stageTierMs.step),
+    "ends by itself",
+    "the ready line"
+  );
+  vi.advanceTimersByTime(stageTierMs.step);
+  vi.useRealTimers();
+  expect(await owner.rejection(refusing, "PROCESS_SUPPORT_READY_LINE")).toEqual(
+    failureOf(ReadyLineFailure, {
+      detail: { code: "NO_LINE", shown: "ready", timeoutMs: stageTierMs.step },
+    })
+  );
 });
 
 // 바뀌는 값을 담은 준비 줄(서버 주소 등)은 정규식으로 받고 맞은 완전한 줄을 돌려받는다. 끝 처리는 정한 줄과 같다.
@@ -275,11 +362,7 @@ const printing = (lines: string) =>
 
 it("returns the first complete line a pattern matches", async () => {
   const child = printing(`noise\n${addressLine}\n{"url":"later"}\n`);
-  expect(
-    await owner.step("PROCESS_SUPPORT_READY_LINE", () =>
-      readyLine(child, /^\{"url":/)
-    )
-  ).toBe(addressLine);
+  expect(await lineFrom(child, /^\{"url":/)).toBe(addressLine);
 });
 
 // 준비 줄을 오류 출력에 쓰는 프로그램도 같은 계약으로 기다린다: 고른 출력의 끝에서 포기하고 맞은 줄을 돌려준다.
@@ -294,11 +377,9 @@ it("reads the ready line from the error output when the test chooses it", async 
       { stdio: ["ignore", "pipe", "pipe"] }
     )
   );
-  expect(
-    await owner.step("PROCESS_SUPPORT_READY_LINE", () =>
-      readyLine({ child, output: "stderr" }, /^Stopping/)
-    )
-  ).toBe("Stopping now");
+  expect(await lineFrom({ child, output: "stderr" }, /^Stopping/)).toBe(
+    "Stopping now"
+  );
 });
 
 it("fails when the chosen error output ends without the line", async () => {
@@ -312,35 +393,20 @@ it("fails when the chosen error output ends without the line", async () => {
       { stdio: ["ignore", "pipe", "pipe"] }
     )
   );
-  const reason = await owner.rejection(
-    owner.acquire(
-      () => readyLine({ child, output: "stderr" }),
-      "ends by itself",
-      "the ready line"
-    ),
-    "PROCESS_SUPPORT_READY_LINE"
+  await expect(lineFrom({ child, output: "stderr" }, "ready")).rejects.toEqual(
+    endedFirst
   );
-  expect(reason).toEqual(
-    failureOf(ReadyLineFailure, { detail: { code: "EXITED", shown: "ready" } })
-  );
+});
+
+it("fails at once when the output already ended without the line", async () => {
+  const child = printing("noise\n");
+  await owner.wait(owner.observe(child, "close"), "PROCESS_SUPPORT_OUTPUT_END");
+  await expect(lineFrom(child, "ready")).rejects.toEqual(endedFirst);
 });
 
 it("fails when the output ends without a line the pattern matches", async () => {
   const child = printing("noise\n");
-  const pattern = /^\{"url":/;
-  const reason = await owner.rejection(
-    owner.acquire(
-      () => readyLine(child, pattern),
-      "ends by itself",
-      "the ready line"
-    ),
-    "PROCESS_SUPPORT_READY_LINE"
-  );
-  expect(reason).toEqual(
-    failureOf(ReadyLineFailure, {
-      detail: { code: "EXITED", shown: '/^\\{"url":/' },
-    })
-  );
+  await expect(lineFrom(child, /^\{"url":/)).rejects.toEqual(endedFirst);
 });
 
 /**
@@ -395,8 +461,8 @@ it("does not signal the descendant after it ended by itself", async () => {
   ).toEqual([]);
 });
 
-// 자손이 연결만 하고 답하지 않아도 정리는 받은 연결을 닫고 자손과 프로그램의 끝을 확인한다. 시험은 준비 줄이 오지 않은 실패(기다림의 시한과
-// 자손을 끈 뒤 준비 줄 자신의 판정)로만 끝난다.
+// 자손이 연결만 하고 답하지 않아도 정리는 받은 연결을 닫고 자손과 프로그램의 끝을 확인한다. 시험은 준비 줄이 오지 않은 실패(기다림의 시한)로만
+// 끝난다.
 it("cleans up a descendant that connects and never answers, and fails only for the missing line", async () => {
   const failure: unknown = await lateReadyLine(
     owner,
@@ -408,35 +474,21 @@ it("cleans up a descendant that connects and never answers, and fails only for t
     (error: unknown) => error
   );
   expect(failure).toEqual(
-    failureOf(AggregateError, {
-      errors: [
-        failureOf(StageTimeout, {
-          budget: "stage",
-          stage: "PROCESS_SUPPORT_READY_LINE",
-          ms: 2_000,
-        }),
-        failureOf(ReadyLineFailure, {
-          detail: { code: "EXITED", shown: "ready" },
-        }),
-      ],
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "PROCESS_SUPPORT_READY_LINE",
+      ms: 2_000,
     })
   );
 });
 
-/** 출력의 이벤트 콜백은 줄을 모으기만 하고 확인은 그 뒤 Promise 사슬에서 한다: 콜백 안에서 던지면 기다리는 쪽에 가지 않고 처리되지 않은 예외가 된다. */
-function reportedDescendant(errors: Readable) {
+/** 프로그램이 오류 출력의 첫 줄로 알린 자손의 번호. 띄운 바로 그 차례에 불러 줄을 놓치지 않는다. */
+function reportedDescendant(child: ChildProcess) {
+  const errors = new OutputLines({ child, output: "stderr" });
   return new Promise<string>((resolve, reject) => {
-    let text = "";
-    errors.on("data", (chunk: Buffer) => {
-      text += String(chunk);
-      if (text.includes("\n")) resolve(text.slice(0, text.indexOf("\n")));
-    });
+    errors.once("line", resolve);
     errors.once("end", () =>
-      reject(
-        new Error(
-          `the program ended without reporting its descendant (${JSON.stringify(text)})`
-        )
-      )
+      reject(new Error("the program ended without reporting its descendant"))
     );
   }).then((line) => reportedPid(line, "the descendant the program reported"));
 }
@@ -450,7 +502,7 @@ it("rejects the wait for a descendant's number with what the program reported in
   );
   const reason = await owner.rejection(
     owner.acquire(
-      () => reportedDescendant(child.stderr!),
+      () => reportedDescendant(child),
       "ends by itself",
       "the descendant's number"
     ),
@@ -467,7 +519,7 @@ it("rejects the wait for a descendant's number with what the program reported in
 /**
  * 늦은 준비 줄 장면: 출력의 끝을 시간으로 판정하면 늦게 닿은 줄을 놓치므로, 자손이 프로그램이 끝난 뒤 시험이 시킬 때 준비 줄을 써 순서를 상태로 만든다.
  * 프로그램은 출력을 물려받은 자손을 떼어 띄우고 시험이 시킬 때 끝난다. 자손(`descendant(port)`)은 시험의 서버에 연결하고, 시험은 프로그램의
- * 끝 뒤 가짜 시계를 5초 옮긴 다음 그 연결로 시킨다(자식의 입력은 자식이 끝날 때 Node가 닫아 통로가 되지 못한다).
+ * 끝 뒤에 그 연결로 시킨다(자식의 입력은 자식이 끝날 때 Node가 닫아 통로가 되지 못한다).
  */
 async function lateReadyLine(
   owner: TieredOwner,
@@ -516,7 +568,7 @@ async function lateReadyLine(
         { stdio: ["pipe", "pipe", "pipe"] }
       );
       // stderr 듣기는 spawn과 같은 동기 구간에서 붙인다.
-      const descendantPid = awaitedLater(reportedDescendant(child.stderr!));
+      const descendantPid = awaitedLater(reportedDescendant(child));
       return { child, holder: outputHolder(child), descendantPid };
     },
     async ({ child, holder, descendantPid }, deadline) => {
@@ -536,39 +588,19 @@ async function lateReadyLine(
     connected,
     "PROCESS_SUPPORT_DESCENDANT_CONNECT"
   );
-  // (d) 가짜 시계 되돌리기는 켜기 전에 맡긴다.
-  owner.own(async () => {
-    vi.useRealTimers();
-  }, "restoring the real clock");
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const ready = owner.observe(readyLine(child), "the ready line");
-  // 프로그램의 끝은 소유자의 진짜 시계로 기다린다(가짜 시계와 무관).
+  // (d) 줄 대상은 시간을 재지 않아 프로그램이 끝난 뒤에도 출력이 끝나기 전까지 읽는다.
+  const lines = new OutputLines(child);
+  const ready = owner.observe(lines, "line", { until: lineMatching("ready") });
+  const outputEnded = owner.observe(lines, "end");
   const exited = owner.observe(child, "exit");
   child.stdin!.write("exit\n");
   await owner.wait(exited, "PROCESS_SUPPORT_PROGRAM_END");
-  // readyLine의 시계는 가짜라 exit 뒤 시간이 얼마나 지나도 출력이 열려 있는 동안은 기다린다.
-  vi.advanceTimersByTime(5_000);
-  // readyLine의 시한은 가짜 시계에 남긴 채 실제 시계로 돌아와, 준비 줄을 기다리는 상한을 둔다.
-  vi.useRealTimers();
   output.write("go");
   // 준비 줄의 끝은 자손을 끄는 정리에 달려 있어 획득으로 두지 않고 그 도착만 기다린다.
-  const missed = await owner
-    .wait(ready, "PROCESS_SUPPORT_READY_LINE", { cap: readyCapMs })
-    .then(
-      () => undefined,
-      (failure: unknown) => failure
-    );
-  if (missed !== undefined) {
-    // 줄이 오지 않았다: 자손을 지금 끄면 준비 줄은 그 끝으로 거절된다. 그 판정까지 받아 기다림의 실패와 함께 던진다.
-    await owner.end(started);
-    const verdict = await owner.wait(ready, "PROCESS_SUPPORT_READY_LINE").then(
-      () => new Error("the ready line came after its wait failed"),
-      (failure: unknown) => failure
-    );
-    throw combinedFailure([missed, verdict], "no ready line", {
-      cause: missed,
-    });
-  }
+  await owner.wait(ready, "PROCESS_SUPPORT_READY_LINE", {
+    cap: readyCapMs,
+    unless: outputEnded,
+  });
   // 답한 자손은 연결을 닫고 스스로 끝난다. 그 끝을 본 뒤에 정리로 넘어간다.
   await owner.wait(
     owner.observe(holder.ended(), "the descendant's output end"),
@@ -591,13 +623,7 @@ it("fails when the program's output ends without its ready line", async () => {
       stdio: ["ignore", "pipe", "ignore"],
     })
   );
-  const reason = await owner.rejection(
-    owner.acquire(() => readyLine(child), "ends by itself", "the ready line"),
-    "PROCESS_SUPPORT_READY_LINE"
-  );
-  expect(reason).toEqual(
-    failureOf(ReadyLineFailure, { detail: { code: "EXITED", shown: "ready" } })
-  );
+  await expect(lineFrom(child, "ready")).rejects.toEqual(endedFirst);
 });
 
 /** 시험이 끝날 때까지 도는 프로그램. 시험이 끝나면 끄고 끝날 때까지 기다린다. */
@@ -790,7 +816,7 @@ describe("untilExited", () => {
         stdio: "ignore",
       })
     );
-    const exit = owner.observe(once(child, "exit"), "the program's exit");
+    const exit = owner.observe(child, "exit");
     const refused = running();
     const cause = failure("EPERM");
     // 남은 대상을 두 번째로 확인하면, 조회 실패 뒤에도 기다리고 있다는 도착 신호다.

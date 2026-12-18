@@ -6,19 +6,19 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import "@babojubot/process/launcher-setup-node";
+import { ownedTest } from "@babojubot/process/owned-test";
 import {
-  childCommandMs,
-  folderMakeMs,
-  folderRemoveMs,
   ownedTreeRun,
-  ownedTreeRunMs,
-  ownedTreeRunOwner,
-  type ResourceOwner,
-  withOwner,
+  type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
+import { stageTierMs } from "@babojubot/process/test-support";
 import { field } from "../.agents/scripts/json-field.ts";
-import { addedJavaScript, isJavaScript } from "./javascript-files.ts";
+import {
+  addedJavaScript,
+  annotation,
+  isJavaScript,
+  refusal,
+} from "./javascript-files.ts";
 
 const script = fileURLToPath(new URL("./javascript-files.ts", import.meta.url));
 const workflow = fileURLToPath(
@@ -29,17 +29,11 @@ const workflow = fileURLToPath(
 const diff = (...entries: string[][]) =>
   entries.map((fields) => `${fields.join("\0")}\0`).join("");
 
-const annotationHeads = (stdout: string) =>
-  stdout
-    .split("\n")
-    .filter((line) => line.startsWith("::error"))
-    .map((line) => line.slice(0, line.indexOf("::", 2)));
-
 const check = (input: string) => {
   const result = spawnSync(process.execPath, [script], {
     input,
     encoding: "utf8",
-    timeout: childCommandMs,
+    timeout: stageTierMs.step,
     killSignal: "SIGKILL",
   });
   assert.ifError(result.error);
@@ -110,16 +104,29 @@ test("the command names each new JavaScript file and fails, and passes when ther
   const refused = check(
     diff(["A", "scripts/new.mjs"], ["A", "a folder/b.cjs"], ["A", "c.ts"])
   );
-  assert.equal(refused.status, 1, refused.stderr);
-  assert.deepEqual(annotationHeads(refused.stdout), [
-    "::error file=scripts/new.mjs",
-    "::error file=a folder/b.cjs",
-  ]);
-  assert.match(refused.stdout, /TypeScript/);
+  assert.deepEqual(
+    { status: refused.status, stdout: refused.stdout, stderr: refused.stderr },
+    {
+      status: 1,
+      stdout:
+        ["scripts/new.mjs", "a folder/b.cjs"].map(annotation).join("\n") + "\n",
+      stderr: "",
+    }
+  );
 
   const passed = check(diff(["M", "scripts/gh-post.mjs"], ["A", "c.ts"]));
-  assert.equal(passed.status, 0, passed.stderr);
-  assert.equal(passed.stdout, "");
+  assert.deepEqual(
+    { status: passed.status, stdout: passed.stdout, stderr: passed.stderr },
+    { status: 0, stdout: "", stderr: "" }
+  );
+});
+
+test("names a new JavaScript file and its error annotation", () => {
+  const file = "scripts/new.mjs";
+  const text =
+    "scripts/new.mjs: a new JavaScript file. Write scripts, tests and tools in TypeScript; Node runs .ts directly (CODING_STANDARDS.md).";
+  assert.equal(refusal(file), text);
+  assert.equal(annotation(file), `::error file=${file}::${text}`);
 });
 
 // changes job은 타입을 지우고 .ts를 바로 돌리는 Node 24를 준비한다.
@@ -151,19 +158,18 @@ function diffStep() {
 }
 
 async function changesRepository(
-  owner: ResourceOwner,
+  owner: TieredOwner,
   { main }: { main: boolean }
 ) {
   const cwd = await owner.within(
     owner.make("babojubot-changes-step-"),
-    folderMakeMs,
-    "the babojubot-changes-step folder was not made"
+    "SCRIPT_TEST_FOLDER"
   );
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd,
       encoding: "utf8",
-      timeout: childCommandMs,
+      timeout: stageTierMs.step,
       killSignal: "SIGKILL",
       env: gitEnvironment,
     }).trim();
@@ -211,29 +217,9 @@ const gitEnvironment = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))
 );
 
-/**
- * 단계 한 번(bash와 그것이 띄우는 git·node, 트리)의 상한. 셸 단계라 안에 이름 있는 상한이 없어 차례로 거치는 단계마다
- * `childCommandMs`를 더한다. 가장 긴 길은 기준 확인(git cat-file), 분류(node ci-changes.mjs), main 찾기(git rev-parse), 새 JS
- * 판정(git diff | node javascript-files.ts)의 넷이다. 파이프의 프로그램들은 함께 돌아 한 단계로 센다. 여기에 bash 자기 몫을 더한다.
- */
-const diffStepLimitMs = 4 * childCommandMs + childCommandMs;
-/** 기준 저장소를 만드는 git 횟수: init과 첫 commit(add·commit·rev-parse). `main`이면 update-ref가 하나 더 든다. */
-const repositoryGits = (main: boolean) => 4 + (main ? 1 : 0);
-/** 파일 하나를 더한 commit의 git 횟수(add·commit·rev-parse). */
-const addGits = 3;
-/** 단계 시험의 소유자: 진행 중인 단계의 끝 확인은 본문이 단계를 기다리는 상한을 덮고, 폴더는 지우기의 이름 상한으로 지운다. */
-const stepOwner = ownedTreeRunOwner(diffStepLimitMs);
-const stepTestMs = ({ gits, runs }: { gits: number; runs: number }) =>
-  folderMakeMs +
-  gits * childCommandMs +
-  runs * ownedTreeRunMs(diffStepLimitMs) +
-  stepOwner.stopTimeoutMs +
-  folderRemoveMs +
-  outerMarginMs;
-
 /** 단계를 GitHub처럼(bash --noprofile --norc -eo pipefail) 돌린다. 단계는 git·node를 띄우므로 트리로 끝까지 돌린다. */
 async function runDiffStep(
-  owner: ResourceOwner,
+  owner: TieredOwner,
   cwd: string,
   base: string | undefined
 ) {
@@ -250,13 +236,15 @@ async function runDiffStep(
         GITHUB_OUTPUT: output,
         ...(base === undefined ? {} : { BASE: base }),
       },
-      limitMs: diffStepLimitMs,
+      limitMs: stageTierMs.step,
     },
     "the changes step"
   );
   return {
-    ...result,
     status: result.code,
+    signal: result.signal,
+    stdout: result.stdout,
+    stderr: result.stderr,
     outputs: readFileSync(output, "utf8"),
   };
 }
@@ -264,79 +252,82 @@ async function runDiffStep(
 const bashOnly =
   process.platform === "win32" ? "the CI step is a bash script" : false;
 
-test(
+ownedTest(
   "the changes step refuses new JavaScript against the base the event gives",
-  {
-    skip: bashOnly,
-    timeout: stepTestMs({ gits: repositoryGits(false) + 2 * addGits, runs: 2 }),
-  },
-  () =>
-    withOwner(async (owner) => {
-      assert.match(
-        diffStep(),
-        /git diff -z --name-only "\$BASE" HEAD \| node scripts\/ci-changes\.mjs/
-      );
-      const repo = await changesRepository(owner, { main: false });
-      repo.add("typed.ts");
-      const passed = await runDiffStep(owner, repo.cwd, repo.base);
-      assert.equal(passed.status, 0, passed.stdout + passed.stderr);
-      assert.match(passed.outputs, /^code=true$/m);
+  "process",
+  async (owner) => {
+    assert.match(
+      diffStep(),
+      /git diff -z --name-only "\$BASE" HEAD \| node scripts\/ci-changes\.mjs/
+    );
+    const repo = await changesRepository(owner, { main: false });
+    repo.add("typed.ts");
+    const passed = await runDiffStep(owner, repo.cwd, repo.base);
+    assert.deepEqual(passed, {
+      status: 0,
+      signal: null,
+      stdout: "code=true\nfiles=false\n",
+      stderr: "",
+      outputs: "code=true\nfiles=false\n",
+    });
 
-      repo.add("new.mjs");
-      const refused = await runDiffStep(owner, repo.cwd, repo.base);
-      assert.equal(refused.status, 1, refused.stdout + refused.stderr);
-      assert.deepEqual(annotationHeads(refused.stdout), [
-        "::error file=new.mjs",
-      ]);
-    }, stepOwner)
+    repo.add("new.mjs");
+    const refused = await runDiffStep(owner, repo.cwd, repo.base);
+    assert.deepEqual(refused, {
+      status: 1,
+      signal: null,
+      stdout: `code=true\nfiles=false\n${annotation("new.mjs")}\n`,
+      stderr: "",
+      outputs: "code=true\nfiles=false\n",
+    });
+  },
+  { skip: bashOnly }
 );
 
-test(
+ownedTest(
   "the changes step compares a run without a base (manual, first push) with main",
-  {
-    skip: bashOnly,
-    timeout: stepTestMs({ gits: repositoryGits(true) + addGits, runs: 4 }),
+  "process",
+  async (owner) => {
+    const repo = await changesRepository(owner, { main: true });
+    repo.add("new.mjs");
+    for (const base of [
+      undefined,
+      "",
+      "0000000000000000000000000000000000000000",
+      "1234567890123456789012345678901234567890",
+    ]) {
+      const refused = await runDiffStep(owner, repo.cwd, base);
+      assert.deepEqual(
+        refused,
+        {
+          status: 1,
+          signal: null,
+          stdout: `code=true\nfiles=true\n${annotation("new.mjs")}\n`,
+          stderr: "",
+          outputs: "code=true\nfiles=true\n",
+        },
+        `${base}`
+      );
+    }
   },
-  () =>
-    withOwner(async (owner) => {
-      const repo = await changesRepository(owner, { main: true });
-      repo.add("new.mjs");
-      for (const base of [
-        undefined,
-        "",
-        "0000000000000000000000000000000000000000",
-        "1234567890123456789012345678901234567890",
-      ]) {
-        const refused = await runDiffStep(owner, repo.cwd, base);
-        assert.equal(
-          refused.status,
-          1,
-          `${base}: ${refused.stdout}${refused.stderr}`
-        );
-        assert.deepEqual(
-          annotationHeads(refused.stdout),
-          ["::error file=new.mjs"],
-          `${base}`
-        );
-        assert.match(refused.outputs, /^code=true\nfiles=true$/m, `${base}`);
-      }
-    }, stepOwner)
+  { skip: bashOnly }
 );
 
-test(
+ownedTest(
   "the changes step fails when a run without a base has no main to compare with",
-  {
-    skip: bashOnly,
-    timeout: stepTestMs({ gits: repositoryGits(false) + addGits, runs: 1 }),
+  "process",
+  async (owner) => {
+    const repo = await changesRepository(owner, { main: false });
+    repo.add("typed.ts");
+    const result = await runDiffStep(owner, repo.cwd, undefined);
+    assert.deepEqual(result, {
+      status: 1,
+      signal: null,
+      stdout:
+        "code=true\nfiles=true\n::error title=missing JavaScript base::no base to check new JavaScript files against (origin/main is missing)\n",
+      stderr: "",
+      outputs: "code=true\nfiles=true\n",
+    });
   },
-  () =>
-    withOwner(async (owner) => {
-      const repo = await changesRepository(owner, { main: false });
-      repo.add("typed.ts");
-      const result = await runDiffStep(owner, repo.cwd, undefined);
-      assert.equal(result.status, 1, result.stdout + result.stderr);
-      assert.deepEqual(annotationHeads(result.stdout), [
-        "::error title=missing JavaScript base",
-      ]);
-    }, stepOwner)
+  { skip: bashOnly }
 );

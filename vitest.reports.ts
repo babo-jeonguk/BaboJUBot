@@ -6,7 +6,7 @@ import {
 } from "@babojubot/process/test-tiers";
 // 준비 파일과 러너 어댑터가 받는 스위트 문맥의 형(`ProvidedContext`)을 그 값을 주는 이 설정에도 들인다.
 import type {} from "@babojubot/process/launcher-setup";
-import type {} from "@babojubot/process/test-runner-adapter";
+import type {} from "@babojubot/process/testing";
 import { reportFolder, suiteNamed } from "./scripts/test-suites.ts";
 
 /** Vitest 기본값 중 suiteTest가 이어 쓰는 것(`configDefaults`). 이 파일은 vitest를 가져오지 않는다(뿌리는 vitest에 의존하지 않음). */

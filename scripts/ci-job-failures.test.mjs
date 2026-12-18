@@ -1,15 +1,28 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { devNull } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import {
+  LookupFailure,
+  RetryFailure,
+  annotationLines,
+  causeText,
   classifyFailures,
+  gateLog,
+  gateOutput,
   judgeFailures,
+  recentRunCount,
+  refusalText,
   renderReport,
+  retryError,
+  retryNotice,
   retryUnassigned,
 } from "./ci-job-failures.mjs";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
+
+/** @import { GateNote, Lookup, LookupFailureDetail, Refusal, RetryFailureDetail } from "./ci-job-failures.mjs" */
+/** @import { Row, RowCause, Unverified, Unwritten } from "./ci-job-failures.mjs" */
 
 const api = "https://api.github.test";
 const repository = "owner/repo";
@@ -66,10 +79,25 @@ const ranJob = (overrides) => ({
 // 준비하지 않은 주소는 404로 답하되 기록해 시험이 끝날 때 실패시킨다: 실패를 기대하는 시험이 준비 누락 때문에 통과하지 않게 한다.
 /** @param {import("node:test").TestContext} t */
 function fakeApi(t, routes) {
+  const api = fakeRoutes(routes);
+  t.after(() => assertAllRouted(api));
+  return api;
+}
+
+/**
+ * 소유자 시험은 끝 hook 대신 소유자의 정리 단계로 본다: 본문의 단언이 실패해도 준비하지 않은 요청이 함께 드러난다.
+ * @param {import("@babojubot/process/test-cleanup").TieredOwner} owner
+ */
+function ownedApi(owner, routes) {
+  const api = fakeRoutes(routes);
+  owner.own(async () => assertAllRouted(api), "the requests with no route");
+  return api;
+}
+
+function fakeRoutes(routes) {
   const calls = [];
   /** @type {string[]} */
   const unrouted = [];
-  t.after(() => assert.deepEqual(unrouted, [], "준비하지 않은 요청"));
   const fetch = async (url, init) => {
     calls.push({ url: String(url), init });
     const path = String(url).slice(api.length);
@@ -91,8 +119,29 @@ function fakeApi(t, routes) {
       headers: link ? { link } : {},
     });
   };
-  return { fetch, calls };
+  return { fetch, calls, unrouted };
 }
+
+/** 가짜 API가 받은 호출. `signal`은 제품이 만든 AbortSignal인지만 보고 뺀다(비교할 값이 없다). 나머지 칸은 모두 남긴다. */
+const sent = (calls) =>
+  calls.map(({ url, init: { signal, ...init } }) => {
+    assert.ok(signal instanceof AbortSignal, url);
+    return { url, init };
+  });
+const githubHeaders = {
+  accept: "application/vnd.github+json",
+  authorization: "Bearer token",
+  "x-github-api-version": "2022-11-28",
+};
+/** 저장소 API `path`에 보낸 호출의 기대값. */
+const asked = (path, method = "GET") => ({
+  url: `${api}${path}`,
+  init: { method, headers: githubHeaders },
+});
+
+/** @param {{ unrouted: string[] }} api */
+const assertAllRouted = ({ unrouted }) =>
+  assert.deepEqual(unrouted, [], "준비하지 않은 요청");
 /** @param {number | string} [attempt] 시험은 읽지 못하는 시도 번호('two')도 넣는다. */
 const jobsPath = (attempt = 1) =>
   `/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`;
@@ -103,23 +152,65 @@ const failure = (name, result = "cancelled", expected = "success") => ({
   result,
   expected,
 });
+/** @type {(runner: "none" | "present", steps: number, notAcquiredNote: boolean) => RowCause} */
+const signs = (runner, steps, notAcquiredNote) => ({
+  code: "SIGNS",
+  runner,
+  steps,
+  notAcquiredNote,
+});
+const unassignedSigns = signs("none", 0, true);
+/** @type {(each: { name: string, result: string, expected: string }, kind: Row["kind"], cause: RowCause) => Row} */
+const rowOf = (each, kind, cause) => ({ ...each, kind, cause });
+/** @type {(detail: LookupFailureDetail) => RowCause} */
+const unread = (detail) => ({
+  code: "JOB_LIST_UNREAD",
+  failure: new LookupFailure(detail),
+});
+/** @param {number} status */
+const httpFailure = (status) =>
+  new LookupFailure({ code: "HTTP_STATUS", status });
+/** @type {(row: Row, earlier: Row | undefined, attempt?: number) => Row} */
+const notSkipped = (row, earlier, attempt = 1) => ({
+  ...row,
+  previous: { attempt, row: earlier },
+});
+/**
+ * 판정 전체: 보고서·annotation은 같은 값의 렌더다.
+ * @param {{ ok: boolean, failing?: Row[], unverified?: Unverified[], unwritten?: Unwritten }} verdict
+ * @param {GateNote[]} [notes]
+ */
+const verdictOf = (
+  { ok, failing = [], unverified = [], unwritten },
+  notes = []
+) => ({
+  ok,
+  report: renderReport(failing, notes, unverified),
+  annotations: annotationLines({ unverified, unwritten }),
+  failing,
+  unverified,
+  unwritten,
+});
 
 test("calls a cancelled job with no runner, no steps and the not-acquired note unassigned", async (t) => {
   const { fetch } = fakeApi(t, {
     [jobsPath()]: { body: { total_count: 1, jobs: [unassignedJob] } },
     [notesPath(unassignedJob.id)]: { body: [unassignedNote, capacityNote] },
   });
-  const [row] = await classifyFailures(
-    [failure("runtime on macos-latest")],
-    context({ fetch })
-  );
-  assert.ok(row, "no row");
-  assert.equal(row.kind, "unassigned");
+  const each = failure("runtime on macos-latest");
+  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+    rowOf(each, "unassigned", unassignedSigns),
+  ]);
 });
 
-/** @type {[string, Job, Note[]][]} */
+/** @type {[string, Job, Note[], RowCause][]} */
 const notUnassigned = [
-  ["a runner", { ...unassignedJob, runner_id: 7 }, [unassignedNote]],
+  [
+    "a runner",
+    { ...unassignedJob, runner_id: 7 },
+    [unassignedNote],
+    signs("present", 0, true),
+  ],
   [
     "a step",
     {
@@ -127,21 +218,25 @@ const notUnassigned = [
       steps: [{ name: "Set up job", conclusion: "success" }],
     },
     [unassignedNote],
+    signs("none", 1, true),
   ],
-  ["no not-acquired note", unassignedJob, [capacityNote]],
+  [
+    "no not-acquired note",
+    unassignedJob,
+    [capacityNote],
+    signs("none", 0, false),
+  ],
 ];
-for (const [what, job, notes] of notUnassigned) {
+for (const [what, job, notes, cause] of notUnassigned) {
   test(`calls a cancelled job with ${what} unknown, not unassigned`, async (t) => {
     const { fetch } = fakeApi(t, {
       [jobsPath()]: { body: { total_count: 1, jobs: [job] } },
       [notesPath(job.id)]: { body: notes },
     });
-    const [row] = await classifyFailures(
-      [failure(job.name)],
-      context({ fetch })
-    );
-    assert.ok(row, "no row");
-    assert.equal(row.kind, "unknown");
+    const each = failure(job.name);
+    assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+      rowOf(each, "unknown", cause),
+    ]);
   });
 }
 
@@ -163,9 +258,10 @@ test("calls a job cancelled after it ran cancelled", async (t) => {
       ],
     },
   });
-  const [row] = await classifyFailures([failure(job.name)], context({ fetch }));
-  assert.ok(row, "no row");
-  assert.equal(row.kind, "cancelled");
+  const each = failure(job.name);
+  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+    rowOf(each, "cancelled", signs("present", 2, false)),
+  ]);
 });
 
 test("calls a job whose step failed a test failure and names the step", async (t) => {
@@ -173,15 +269,12 @@ test("calls a job whose step failed a test failure and names the step", async (t
   const { fetch, calls } = fakeApi(t, {
     [jobsPath()]: { body: { total_count: 1, jobs: [job] } },
   });
-  const [row] = await classifyFailures(
-    [failure(job.name, "failure")],
-    context({ fetch })
-  );
-  assert.ok(row, "no row");
-  assert.equal(row.kind, "test");
-  assert.match(row.reason, /Run tests/);
+  const each = failure(job.name, "failure");
+  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+    rowOf(each, "test", { code: "FAILED_STEPS", steps: ["Run tests"] }),
+  ]);
   // 시험 실패는 주석을 읽지 않는다.
-  assert.equal(calls.length, 1);
+  assert.deepEqual(sent(calls), [asked(jobsPath())]);
 });
 
 test("calls a cancelled job unknown when its notes cannot be read", async (t) => {
@@ -189,39 +282,46 @@ test("calls a cancelled job unknown when its notes cannot be read", async (t) =>
     [jobsPath()]: { body: { total_count: 1, jobs: [unassignedJob] } },
     [notesPath(unassignedJob.id)]: { status: 500, body: {} },
   });
-  const [row] = await classifyFailures(
-    [failure(unassignedJob.name)],
-    context({ fetch })
-  );
-  assert.ok(row, "no row");
-  assert.equal(row.kind, "unknown");
-  assert.match(row.reason, /주석 조회 실패: HTTP 500/);
+  const each = failure(unassignedJob.name);
+  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+    rowOf(each, "unknown", { code: "NOTES_UNREAD", failure: httpFailure(500) }),
+  ]);
 });
 
 test("calls every failure unknown when the job list cannot be read", async (t) => {
-  for (const fetch of [
-    fakeApi(t, { [jobsPath()]: new TypeError("fetch failed") }).fetch,
-    fakeApi(t, { [jobsPath()]: { status: 403, body: {} } }).fetch,
-  ]) {
-    const rows = await classifyFailures(
-      [failure("tests / unit", "failure"), failure(unassignedJob.name)],
-      context({ fetch })
-    );
+  const offline = new TypeError("fetch failed");
+  /** @type {[typeof globalThis.fetch, unknown][]} */
+  const unreadable = [
+    [fakeApi(t, { [jobsPath()]: offline }).fetch, offline],
+    [
+      fakeApi(t, { [jobsPath()]: { status: 403, body: {} } }).fetch,
+      httpFailure(403),
+    ],
+  ];
+  for (const [fetch, cause] of unreadable) {
+    const failures = [
+      failure("tests / unit", "failure"),
+      failure(unassignedJob.name),
+    ];
     assert.deepEqual(
-      rows.map((row) => row.kind),
-      ["unknown", "unknown"]
+      await classifyFailures(failures, context({ fetch })),
+      failures.map((each) =>
+        rowOf(each, "unknown", { code: "JOB_LIST_UNREAD", failure: cause })
+      )
     );
   }
 });
 
 test("calls every failure unknown without a token or run, and asks nothing", async (t) => {
   const { fetch, calls } = fakeApi(t, {});
-  const [row] = await classifyFailures(
-    [failure(unassignedJob.name)],
-    context({ fetch, token: "", runId: undefined })
+  const each = failure(unassignedJob.name);
+  assert.deepEqual(
+    await classifyFailures(
+      [each],
+      context({ fetch, token: "", runId: undefined })
+    ),
+    [rowOf(each, "unknown", unread({ code: "MISSING_INPUT", key: "runId" }))]
   );
-  assert.ok(row, "no row");
-  assert.equal(row.kind, "unknown");
   assert.equal(calls.length, 0);
 });
 
@@ -229,27 +329,24 @@ test("refuses a job list longer than one page and does not follow the next page"
   const filler = Array.from({ length: 99 }, (_, i) =>
     ranJob({ id: 1000 + i, name: `other ${i}`, conclusion: "success" })
   );
+  const body = { total_count: 101, jobs: [...filler, unassignedJob] };
   const { fetch, calls } = fakeApi(t, {
-    [jobsPath()]: {
-      body: { total_count: 101, jobs: [...filler, unassignedJob] },
-      link: `<${api}${jobsPath()}&page=2>; rel="next"`,
-    },
+    [jobsPath()]: { body, link: `<${api}${jobsPath()}&page=2>; rel="next"` },
   });
-  const [row] = await classifyFailures(
-    [failure(unassignedJob.name)],
-    context({ fetch })
-  );
-  assert.ok(row, "no row");
-  assert.equal(row.kind, "unknown");
-  assert.equal(
-    row.reason,
-    "job 목록 조회 실패: job 목록이 완전하지 않음: total_count 101, jobs 100개"
-  );
-  assert.deepEqual(
-    calls.map((call) => call.url),
-    [`${api}${jobsPath()}`]
-  );
-  assert.equal(calls[0].init.headers.authorization, "Bearer token");
+  const each = failure(unassignedJob.name);
+  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+    rowOf(
+      each,
+      "unknown",
+      unread({
+        code: "JOB_LIST_INCOMPLETE",
+        why: "COUNT_MISMATCH",
+        totalCount: body.total_count,
+        count: body.jobs.length,
+      })
+    ),
+  ]);
+  assert.deepEqual(sent(calls), [asked(jobsPath())]);
 });
 
 // 실패한 job만 다시 돌린 2번째 시도: 목록에 1번째 시도의 같은 이름 job이 섞여 있다.
@@ -264,25 +361,23 @@ test("reads only the current attempt and ignores the same job from an earlier at
   const { fetch, calls } = fakeApi(t, {
     [jobsPath(2)]: { body: { total_count: 2, jobs: [earlier, current] } },
   });
-  const [row] = await classifyFailures(
-    [failure(unassignedJob.name, "failure")],
-    context({ fetch, runAttempt: "2" })
+  const each = failure(unassignedJob.name, "failure");
+  assert.deepEqual(
+    await classifyFailures([each], context({ fetch, runAttempt: "2" })),
+    [rowOf(each, "test", { code: "FAILED_STEPS", steps: ["Run tests"] })]
   );
-  assert.ok(row, "no row");
-  assert.equal(row.kind, "test");
-  assert.equal(calls[0].url, `${api}${jobsPath(2)}`);
+  assert.deepEqual(sent(calls), [asked(jobsPath(2))]);
 });
 
 test("calls a failure unknown when the current attempt has no record of the job", async (t) => {
   const { fetch } = fakeApi(t, {
     [jobsPath(2)]: { body: { total_count: 1, jobs: [unassignedJob] } },
   });
-  const [row] = await classifyFailures(
-    [failure(unassignedJob.name)],
-    context({ fetch, runAttempt: "2" })
+  const each = failure(unassignedJob.name);
+  assert.deepEqual(
+    await classifyFailures([each], context({ fetch, runAttempt: "2" })),
+    [rowOf(each, "unknown", { code: "JOB_RECORD_COUNT", attempt: 2, count: 0 })]
   );
-  assert.ok(row, "no row");
-  assert.equal(row.kind, "unknown");
 });
 
 test("classifies an unassigned job and a test failure in the same run separately", async (t) => {
@@ -291,30 +386,18 @@ test("classifies an unassigned job and a test failure in the same run separately
     [jobsPath()]: { body: { total_count: 2, jobs: [unit, unassignedJob] } },
     [notesPath(unassignedJob.id)]: { body: [unassignedNote] },
   });
-  const rows = await classifyFailures(
-    [failure("tests / unit", "failure"), failure(unassignedJob.name)],
-    context({ fetch })
-  );
+  const unitFailure = failure("tests / unit", "failure");
+  const macosFailure = failure(unassignedJob.name);
   assert.deepEqual(
-    rows.map((row) => [row.name, row.kind]),
+    await classifyFailures([unitFailure, macosFailure], context({ fetch })),
     [
-      ["tests / unit", "test"],
-      ["runtime on macos-latest", "unassigned"],
+      rowOf(unitFailure, "test", {
+        code: "FAILED_STEPS",
+        steps: ["Run tests"],
+      }),
+      rowOf(macosFailure, "unassigned", unassignedSigns),
     ]
   );
-  const report = renderReport(rows);
-  assert.match(
-    report,
-    /\| tests \/ unit \| failure \| success \| 시험 실패 \|/
-  );
-  assert.match(
-    report,
-    /\| runtime on macos-latest \| cancelled \| success \| 실행 컴퓨터 미배정 \|/
-  );
-});
-
-test("reports no failures", () => {
-  assert.match(renderReport([]), /실패 없음/);
 });
 
 // 대기 중에 사람이나 concurrency가 취소한 job은 실행기·단계·주석이 모두 없다.
@@ -323,36 +406,36 @@ test("calls a job cancelled while still queued unknown", async (t) => {
     [jobsPath()]: { body: { total_count: 1, jobs: [unassignedJob] } },
     [notesPath(unassignedJob.id)]: { body: [] },
   });
-  const [row] = await classifyFailures(
-    [failure(unassignedJob.name)],
-    context({ fetch })
-  );
-  assert.ok(row, "no row");
-  assert.equal(row.kind, "unknown");
-  assert.match(row.reason, /실행기 없음, 단계 0개, 미배정 주석 없음/);
+  const each = failure(unassignedJob.name);
+  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+    rowOf(each, "unknown", signs("none", 0, false)),
+  ]);
 });
 
 // 전체 시한은 응답하지 않는 조회가 시작된 뒤에 지나게 한다. 조회마다의 시한(10초)이 아니라 전체 시한이 그 조회를 끊었다는 것은
 // 실패 이유에 담긴 시한의 이유로 본다(걸린 시간을 재지 않는다, CODING_STANDARDS.md#시간).
 test("gives up within the overall lookup deadline and calls the rest unknown", async (t) => {
   const overall = new AbortController();
+  const expired = new Error("전체 조회 시한이 지났다");
   const { fetch } = fakeApi(t, {
     [jobsPath()]: { body: { total_count: 1, jobs: [unassignedJob] } },
     [notesPath(unassignedJob.id)]: "hang",
   });
   const hangingThenDeadline = (url, init) => {
     const response = fetch(url, init);
-    if (String(url).includes("/annotations"))
-      overall.abort(new Error("전체 조회 시한이 지났다"));
+    if (String(url).includes("/annotations")) overall.abort(expired);
     return response;
   };
-  const [row] = await classifyFailures(
-    [failure(unassignedJob.name)],
+  const each = failure(unassignedJob.name);
+  const rows = await classifyFailures(
+    [each],
     context({ fetch: hangingThenDeadline, deadline: overall.signal })
   );
-  assert.ok(row, "no row");
-  assert.equal(row.kind, "unknown");
-  assert.match(row.reason, /주석 조회 실패: 전체 조회 시한이 지났다/);
+  assert.deepEqual(rows, [
+    rowOf(each, "unknown", { code: "NOTES_UNREAD", failure: expired }),
+  ]);
+  assert.ok(rows[0]?.cause.code === "NOTES_UNREAD");
+  assert.equal(rows[0].cause.failure, expired);
 });
 
 test("calls an unassigned job unassigned when the gate input says abandoned", async (t) => {
@@ -361,12 +444,10 @@ test("calls an unassigned job unassigned when the gate input says abandoned", as
     [jobsPath()]: { body: { total_count: 1, jobs: [job] } },
     [notesPath(job.id)]: { body: [unassignedNote, capacityNote] },
   });
-  const [row] = await classifyFailures(
-    [failure(job.name, "abandoned")],
-    context({ fetch })
-  );
-  assert.ok(row, "no row");
-  assert.equal(row.kind, "unassigned");
+  const each = failure(job.name, "abandoned");
+  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+    rowOf(each, "unassigned", unassignedSigns),
+  ]);
 });
 
 const filesMacosJob = Object.freeze({
@@ -401,12 +482,35 @@ const unassignedTwiceRoutes = (attempt, jobs) => ({
   ...unassignedRoutes(attempt - 1, jobs.map(earlier)),
   ...unassignedRoutes(attempt, jobs),
 });
-const unassignedSigns = "실행기 없음, 단계 0개, 미배정 주석 있음";
-const unverifiedWarning = (name, attempt) =>
-  `::warning title=macOS 미검증::${name}: macOS 미검증(실행 컴퓨터 미배정 2회), 시도 ${attempt - 1}·${attempt} 모두 미배정`;
-const withoutNodeDetail = (annotations) =>
-  annotations.map((each) => each.replace(/: ENOENT: .*$/, ": ENOENT"));
-const unassignedRow = `| runtime on macos-latest | cancelled | success | 실행 컴퓨터 미배정 | ${unassignedSigns} |`;
+const macosRow = rowOf(
+  failure(unassignedJob.name),
+  "unassigned",
+  unassignedSigns
+);
+// 두 시도 모두 미배정인 job. 직전 시도의 결과는 그 시도의 job 기록(cancelled)에서 온다.
+/** @type {(row: Row, attempt: number) => Unverified} */
+const unverifiedOf = (row, attempt) => ({
+  name: row.name,
+  attempt,
+  row,
+  previous: rowOf(failure(row.name), "unassigned", unassignedSigns),
+});
+/**
+ * 판정이 job summary를 쓰다 받는 것과 같은 Node 오류를 시험이 같은 쓰기로 직접 일으켜 얻는다.
+ * @param {string} file
+ */
+function writeFailure(file) {
+  /** @type {unknown} */
+  let failure;
+  assert.throws(
+    () => appendFileSync(file, ""),
+    (error) => {
+      failure = error;
+      return error instanceof Error;
+    }
+  );
+  return failure;
+}
 
 test("fails an unassigned macOS job on the first attempt so that the retry can run", async (t) => {
   // 시도 번호만 빼고 건너뛰기가 성립하는 기록이다(시도 0도 미배정).
@@ -416,10 +520,7 @@ test("fails an unassigned macOS job on the first attempt so that the retry can r
     [],
     context({ fetch })
   );
-  assert.equal(verdict.ok, false);
-  assert.deepEqual(verdict.annotations, []);
-  assert.ok(verdict.report.includes(`${unassignedRow}\n`), verdict.report);
-  assert.doesNotMatch(verdict.report, /미검증/);
+  assert.deepEqual(verdict, verdictOf({ ok: false, failing: [macosRow] }));
 });
 
 test("passes and marks unverified the macOS jobs unassigned on both the previous and this attempt", async (t) => {
@@ -427,24 +528,22 @@ test("passes and marks unverified the macOS jobs unassigned on both the previous
     t,
     unassignedTwiceRoutes(2, [unassignedJob, filesMacosJob])
   );
+  const filesFailure = failure(filesMacosJob.name, "abandoned");
   const verdict = await judgeFailures(
-    [failure(unassignedJob.name), failure(filesMacosJob.name, "abandoned")],
+    [failure(unassignedJob.name), filesFailure],
     [],
     context({ fetch, runAttempt: "2", summary: devNull })
   );
-  assert.equal(verdict.ok, true, verdict.report);
-  assert.deepEqual(verdict.annotations, [
-    "::warning title=macOS 미검증::runtime on macos-latest: macOS 미검증(실행 컴퓨터 미배정 2회), 시도 1·2 모두 미배정",
-    "::warning title=macOS 미검증::files / macos: macOS 미검증(실행 컴퓨터 미배정 2회), 시도 1·2 모두 미배정",
-  ]);
-  assert.match(verdict.report, /실패 없음/);
-  for (const name of ["runtime on macos-latest", "files / macos"])
-    assert.ok(
-      verdict.report.includes(
-        `| ${name} | macOS 미검증(실행 컴퓨터 미배정 2회) | 시도 1·2 모두 미배정. 시도 2: ${unassignedSigns}; 시도 1: ${unassignedSigns} |`
-      ),
-      verdict.report
-    );
+  assert.deepEqual(
+    verdict,
+    verdictOf({
+      ok: true,
+      unverified: [
+        unverifiedOf(macosRow, 2),
+        unverifiedOf(rowOf(filesFailure, "unassigned", unassignedSigns), 2),
+      ],
+    })
+  );
 });
 
 test("looks only at the attempt right before this one", async (t) => {
@@ -457,97 +556,115 @@ test("looks only at the attempt right before this one", async (t) => {
     [],
     context({ fetch, runAttempt: "3", summary: devNull })
   );
-  assert.equal(verdict.ok, true, verdict.report);
-  assert.deepEqual(verdict.annotations, [
-    unverifiedWarning(unassignedJob.name, 3),
-  ]);
-  assert.ok(
-    calls.every((call) => !call.url.includes("/attempts/1/")),
-    "asked attempt 1"
+  assert.deepEqual(
+    verdict,
+    verdictOf({ ok: true, unverified: [unverifiedOf(macosRow, 3)] })
   );
+  assert.deepEqual(sent(calls), [
+    asked(jobsPath(3)),
+    asked(notesPath(unassignedJob.id)),
+    asked(jobsPath(2)),
+    asked(notesPath(earlier(unassignedJob).id)),
+  ]);
 });
 
-test("writes the unverified table to the job summary and passes", (t) =>
-  withOwner(async (owner) => {
+ownedTest(
+  "writes the unverified table to the job summary and passes",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("ci-gate-summary-"),
-      folderMakeMs,
-      "the ci-gate-summary folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const summary = path.join(dir, "summary.md");
-    const { fetch } = fakeApi(t, unassignedTwiceRoutes(2, [unassignedJob]));
+    const { fetch } = ownedApi(
+      owner,
+      unassignedTwiceRoutes(2, [unassignedJob])
+    );
     const verdict = await judgeFailures(
       [failure(unassignedJob.name)],
       [],
       context({ fetch, runAttempt: "2", summary })
     );
-    assert.equal(verdict.ok, true, verdict.report);
+    assert.deepEqual(
+      verdict,
+      verdictOf({ ok: true, unverified: [unverifiedOf(macosRow, 2)] })
+    );
     assert.equal(readFileSync(summary, "utf8"), verdict.report);
-    assert.match(verdict.report, /## 미검증/);
-    assert.deepEqual(verdict.annotations, [
-      unverifiedWarning(unassignedJob.name, 2),
-    ]);
-  }));
+  }
+);
 
-test("fails with the cause when it skips an unassigned macOS job but cannot write the job summary", (t) =>
-  withOwner(async (owner) => {
+ownedTest(
+  "fails with the cause when it skips an unassigned macOS job but cannot write the job summary",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("ci-gate-summary-"),
-      folderMakeMs,
-      "the ci-gate-summary folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
-    /** @type {[string | undefined, string][]} */
+    const missing = path.join(dir, "missing", "summary.md");
+    /** @type {[string | undefined, Unwritten][]} */
     const unwritable = [
-      [
-        path.join(dir, "missing", "summary.md"),
-        "job summary를 쓰지 못함: ENOENT",
-      ],
-      [undefined, "job summary 경로 없음"],
+      [missing, { code: "SUMMARY_WRITE_FAILED", cause: writeFailure(missing) }],
+      [undefined, { code: "SUMMARY_PATH_MISSING" }],
     ];
-    for (const [summary, cause] of unwritable) {
-      const { fetch } = fakeApi(t, unassignedTwiceRoutes(2, [unassignedJob]));
+    for (const [summary, unwritten] of unwritable) {
+      const { fetch } = ownedApi(
+        owner,
+        unassignedTwiceRoutes(2, [unassignedJob])
+      );
       const verdict = await judgeFailures(
         [failure(unassignedJob.name)],
         [],
         context({ fetch, runAttempt: "2", summary })
       );
-      assert.equal(verdict.ok, false, String(summary));
-      assert.deepEqual(withoutNodeDetail(verdict.annotations), [
-        unverifiedWarning(unassignedJob.name, 2),
-        `::error title=macOS 미검증::미검증 표를 남기지 못함: ${cause}`,
-      ]);
+      assert.deepEqual(
+        verdict,
+        verdictOf({
+          ok: false,
+          unverified: [unverifiedOf(macosRow, 2)],
+          unwritten,
+        }),
+        String(summary)
+      );
     }
-  }));
+  }
+);
 
 // 경로가 없으면(로컬 실행) 아무것도 남기지 않는다.
-test("keeps the verdict when it skips nothing and cannot write the job summary", (t) =>
-  withOwner(async (owner) => {
+ownedTest(
+  "keeps the verdict when it skips nothing and cannot write the job summary",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("ci-gate-summary-"),
-      folderMakeMs,
-      "the ci-gate-summary folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const summary = path.join(dir, "missing", "summary.md");
-    const { fetch } = fakeApi(t, {});
-    const passed = await judgeFailures([], [], context({ fetch, summary }));
-    assert.equal(passed.ok, true);
-    const unwritten =
-      "::warning title=job summary::job summary를 쓰지 못함: ENOENT";
-    assert.deepEqual(withoutNodeDetail(passed.annotations), [unwritten]);
-    const failed = await judgeFailures(
-      [],
-      ["unknown changes output: 'maybe'"],
-      context({ fetch, summary })
-    );
-    assert.equal(failed.ok, false);
-    assert.deepEqual(withoutNodeDetail(failed.annotations), [unwritten]);
+    /** @type {Unwritten} */
+    const unwritten = {
+      code: "SUMMARY_WRITE_FAILED",
+      cause: writeFailure(summary),
+    };
+    const { fetch } = ownedApi(owner, {});
     assert.deepEqual(
-      (await judgeFailures([], [], context({ fetch }))).annotations,
-      []
+      await judgeFailures([], [], context({ fetch, summary })),
+      verdictOf({ ok: true, unwritten })
     );
-  }));
+    /** @type {GateNote[]} */
+    const notes = [{ code: "CODE_OUTPUT_UNKNOWN", value: "maybe" }];
+    assert.deepEqual(
+      await judgeFailures([], notes, context({ fetch, summary })),
+      verdictOf({ ok: false, unwritten }, notes)
+    );
+    assert.deepEqual(
+      await judgeFailures([], [], context({ fetch })),
+      verdictOf({ ok: true })
+    );
+  }
+);
 
-/** @type {readonly [string, Record<string, unknown>, string][]} */
+/** @type {readonly [string, Record<string, unknown>, Row][]} */
 const previousNotUnassigned = Object.freeze([
   [
     "a test failure on the previous attempt",
@@ -566,7 +683,10 @@ const previousNotUnassigned = Object.freeze([
         },
       },
     },
-    "건너뛰지 않음: 직전 시도 1의 결과는 시험 실패(실패한 단계: Run tests)",
+    rowOf(failure(unassignedJob.name, "failure"), "test", {
+      code: "FAILED_STEPS",
+      steps: ["Run tests"],
+    }),
   ],
   [
     "a cancel while still queued on the previous attempt",
@@ -577,7 +697,7 @@ const previousNotUnassigned = Object.freeze([
       },
       [notesPath(earlier(unassignedJob).id)]: { body: [] },
     },
-    "건너뛰지 않음: 직전 시도 1의 결과는 알 수 없음(실행기 없음, 단계 0개, 미배정 주석 없음)",
+    rowOf(failure(unassignedJob.name), "unknown", signs("none", 0, false)),
   ],
   [
     "an unreadable previous job list",
@@ -585,7 +705,10 @@ const previousNotUnassigned = Object.freeze([
       ...unassignedRoutes(2, [unassignedJob]),
       [jobsPath(1)]: { status: 502, body: {} },
     },
-    "건너뛰지 않음: 직전 시도 1의 결과는 알 수 없음(job 목록 조회 실패: HTTP 502)",
+    rowOf(failure(unassignedJob.name, ""), "unknown", {
+      code: "JOB_LIST_UNREAD",
+      failure: httpFailure(502),
+    }),
   ],
   [
     "unreadable previous notes",
@@ -596,7 +719,10 @@ const previousNotUnassigned = Object.freeze([
       },
       [notesPath(earlier(unassignedJob).id)]: { status: 500, body: {} },
     },
-    "건너뛰지 않음: 직전 시도 1의 결과는 알 수 없음(주석 조회 실패: HTTP 500)",
+    rowOf(failure(unassignedJob.name), "unknown", {
+      code: "NOTES_UNREAD",
+      failure: httpFailure(500),
+    }),
   ],
   [
     "no record of the job on the previous attempt",
@@ -604,10 +730,14 @@ const previousNotUnassigned = Object.freeze([
       ...unassignedRoutes(2, [unassignedJob]),
       [jobsPath(1)]: { body: { total_count: 0, jobs: [] } },
     },
-    "건너뛰지 않음: 직전 시도 1의 결과는 알 수 없음(시도 1의 job 기록 0개)",
+    rowOf(failure(unassignedJob.name, ""), "unknown", {
+      code: "JOB_RECORD_COUNT",
+      attempt: 1,
+      count: 0,
+    }),
   ],
 ]);
-for (const [what, routes, reason] of previousNotUnassigned) {
+for (const [what, routes, previous] of previousNotUnassigned) {
   test(`fails an unassigned macOS job after ${what}`, async (t) => {
     const { fetch } = fakeApi(t, routes);
     const verdict = await judgeFailures(
@@ -615,13 +745,9 @@ for (const [what, routes, reason] of previousNotUnassigned) {
       [],
       context({ fetch, runAttempt: "2" })
     );
-    assert.equal(verdict.ok, false);
-    assert.deepEqual(verdict.annotations, []);
-    assert.ok(
-      verdict.report.includes(
-        `| runtime on macos-latest | cancelled | success | 실행 컴퓨터 미배정 | 실행기 없음, 단계 0개, 미배정 주석 있음; ${reason} |`
-      ),
-      verdict.report
+    assert.deepEqual(
+      verdict,
+      verdictOf({ ok: false, failing: [notSkipped(macosRow, previous)] })
     );
   });
 }
@@ -640,18 +766,27 @@ test("skips only the macOS job that was also unassigned on the previous attempt 
     },
     [notesPath(earlier(unassignedJob).id)]: { body: [unassignedNote] },
   });
+  const filesFailure = failure(filesMacosJob.name);
   const verdict = await judgeFailures(
-    [failure(unassignedJob.name), failure(filesMacosJob.name)],
+    [failure(unassignedJob.name), filesFailure],
     [],
     context({ fetch, runAttempt: "2", summary: devNull })
   );
-  assert.equal(verdict.ok, false);
-  assert.deepEqual(verdict.annotations, [
-    "::warning title=macOS 미검증::runtime on macos-latest: macOS 미검증(실행 컴퓨터 미배정 2회), 시도 1·2 모두 미배정",
-  ]);
-  assert.match(
-    verdict.report,
-    /\| files \/ macos \| cancelled \| success \| 실행 컴퓨터 미배정 \| .*건너뛰지 않음: 직전 시도 1의 결과는 시험 실패/
+  assert.deepEqual(
+    verdict,
+    verdictOf({
+      ok: false,
+      failing: [
+        notSkipped(
+          rowOf(filesFailure, "unassigned", unassignedSigns),
+          rowOf(failure(filesMacosJob.name, "failure"), "test", {
+            code: "FAILED_STEPS",
+            steps: ["Run tests"],
+          })
+        ),
+      ],
+      unverified: [unverifiedOf(macosRow, 2)],
+    })
   );
 });
 
@@ -676,10 +811,7 @@ test("asks the previous attempt nothing without an unassigned macOS job", async 
     [],
     context({ fetch, runAttempt: "2" })
   );
-  assert.deepEqual(
-    calls.map((call) => call.url),
-    [`${api}${jobsPath(2)}`]
-  );
+  assert.deepEqual(sent(calls), [asked(jobsPath(2))]);
 });
 
 // 아래 시험은 모두 시험하려는 조건 하나만 빼고 건너뛰기가 성립하는 기록(시도 1·2 모두 미배정)에서 시작한다.
@@ -688,7 +820,7 @@ const windowsJob = Object.freeze({
   id: 77,
   name: "runtime on windows-latest",
 });
-/** @type {readonly [string, Record<string, unknown>, ReturnType<typeof failure>[], string][]} */
+/** @type {readonly [string, Record<string, unknown>, ReturnType<typeof failure>[], Parameters<typeof verdictOf>[0]][]} */
 const laterAttemptFailures = Object.freeze([
   [
     "a macOS test failure",
@@ -708,7 +840,15 @@ const laterAttemptFailures = Object.freeze([
       },
     },
     [failure(unassignedJob.name, "failure")],
-    "| runtime on macos-latest | failure | success | 시험 실패 | 실패한 단계: Run tests |",
+    {
+      ok: false,
+      failing: [
+        rowOf(failure(unassignedJob.name, "failure"), "test", {
+          code: "FAILED_STEPS",
+          steps: ["Run tests"],
+        }),
+      ],
+    },
   ],
   [
     "a macOS job cancelled after it ran",
@@ -736,7 +876,16 @@ const laterAttemptFailures = Object.freeze([
       },
     },
     [failure(unassignedJob.name)],
-    "| runtime on macos-latest | cancelled | success | 취소 | 실행기 있음, 단계 2개, 미배정 주석 없음 |",
+    {
+      ok: false,
+      failing: [
+        rowOf(
+          failure(unassignedJob.name),
+          "cancelled",
+          signs("present", 2, false)
+        ),
+      ],
+    },
   ],
   [
     "a macOS job cancelled while still queued",
@@ -754,25 +903,49 @@ const laterAttemptFailures = Object.freeze([
       },
     },
     [failure(unassignedJob.name)],
-    "| runtime on macos-latest | cancelled | success | 알 수 없음 | 실행기 없음, 단계 0개, 미배정 주석 없음 |",
+    {
+      ok: false,
+      failing: [
+        rowOf(failure(unassignedJob.name), "unknown", signs("none", 0, false)),
+      ],
+    },
   ],
   [
     "unreadable macOS notes",
     { [notesPath(unassignedJob.id)]: { status: 500, body: {} } },
     [failure(unassignedJob.name)],
-    "| runtime on macos-latest | cancelled | success | 알 수 없음 | 주석 조회 실패: HTTP 500 |",
+    {
+      ok: false,
+      failing: [
+        rowOf(failure(unassignedJob.name), "unknown", {
+          code: "NOTES_UNREAD",
+          failure: httpFailure(500),
+        }),
+      ],
+    },
   ],
   [
     "an unreadable job list",
     { [jobsPath(2)]: { status: 502, body: {} } },
     [failure(unassignedJob.name)],
-    "| runtime on macos-latest | cancelled | success | 알 수 없음 | job 목록 조회 실패: HTTP 502 |",
+    {
+      ok: false,
+      failing: [
+        rowOf(failure(unassignedJob.name), "unknown", {
+          code: "JOB_LIST_UNREAD",
+          failure: httpFailure(502),
+        }),
+      ],
+    },
   ],
   [
     "an unassigned Windows job",
     unassignedTwiceRoutes(2, [windowsJob]),
     [failure(windowsJob.name)],
-    `| runtime on windows-latest | cancelled | success | 실행 컴퓨터 미배정 | ${unassignedSigns} |`,
+    {
+      ok: false,
+      failing: [rowOf(failure(windowsJob.name), "unassigned", unassignedSigns)],
+    },
   ],
   [
     "an unassigned macOS job next to a test failure",
@@ -793,10 +966,20 @@ const laterAttemptFailures = Object.freeze([
       },
     },
     [failure(unassignedJob.name), failure("tests / unit", "failure")],
-    "| tests / unit | failure | success | 시험 실패 | 실패한 단계: Run tests |",
+    {
+      ok: false,
+      failing: [
+        rowOf(failure("tests / unit", "failure"), "test", {
+          code: "FAILED_STEPS",
+          steps: ["Run tests"],
+        }),
+      ],
+      unverified: [unverifiedOf(macosRow, 2)],
+      unwritten: { code: "SUMMARY_PATH_MISSING" },
+    },
   ],
 ]);
-for (const [what, routes, failures, row] of laterAttemptFailures) {
+for (const [what, routes, failures, expected] of laterAttemptFailures) {
   test(`fails a later attempt with ${what}`, async (t) => {
     const { fetch } = fakeApi(t, {
       ...unassignedTwiceRoutes(2, [unassignedJob]),
@@ -807,60 +990,66 @@ for (const [what, routes, failures, row] of laterAttemptFailures) {
       [],
       context({ fetch, runAttempt: "2" })
     );
-    assert.equal(verdict.ok, false);
-    assert.ok(verdict.report.includes(`${row}\n`), verdict.report);
+    assert.deepEqual(verdict, verdictOf(expected));
   });
 }
 
 test("keeps failing an unassigned macOS job that was expected to be skipped", async (t) => {
   const { fetch } = fakeApi(t, unassignedTwiceRoutes(2, [filesMacosJob]));
+  const expectedSkip = failure(filesMacosJob.name, "cancelled", "skipped");
   const verdict = await judgeFailures(
-    [failure(filesMacosJob.name, "cancelled", "skipped")],
+    [expectedSkip],
     [],
     context({ fetch, runAttempt: "2" })
   );
-  assert.equal(verdict.ok, false);
-  assert.deepEqual(verdict.annotations, []);
-  assert.ok(
-    verdict.report.includes(
-      `| files / macos | cancelled | skipped | 실행 컴퓨터 미배정 | ${unassignedSigns} |\n`
-    ),
-    verdict.report
+  assert.deepEqual(
+    verdict,
+    verdictOf({
+      ok: false,
+      failing: [rowOf(expectedSkip, "unassigned", unassignedSigns)],
+    })
   );
 });
 
 test("keeps failing when an unknown changes output came with the unassigned macOS job", async (t) => {
   const { fetch } = fakeApi(t, unassignedTwiceRoutes(2, [unassignedJob]));
+  /** @type {GateNote[]} */
+  const notes = [
+    { code: "FILES_OUTPUT_UNKNOWN", value: "maybe", codeValue: "true" },
+  ];
   const verdict = await judgeFailures(
     [failure(unassignedJob.name)],
-    ["unknown files output: 'maybe' (code 'true')"],
+    notes,
     context({ fetch, runAttempt: "2", summary: devNull })
   );
-  assert.equal(verdict.ok, false);
-  assert.deepEqual(verdict.annotations, [
-    unverifiedWarning(unassignedJob.name, 2),
-  ]);
-  assert.match(verdict.report, /^- unknown files output/m);
-  assert.doesNotMatch(
-    verdict.report,
-    /\| runtime on macos-latest \| cancelled/
+  assert.deepEqual(
+    verdict,
+    verdictOf({ ok: false, unverified: [unverifiedOf(macosRow, 2)] }, notes)
   );
 });
 
-/** @type {readonly [string, Record<string, unknown>, string][]} */
+/** @type {readonly [string, Record<string, unknown>, Row][]} */
 const unreadableAttempts = Object.freeze([
   [
     "",
     {},
-    "| runtime on macos-latest | cancelled | success | 알 수 없음 | job 목록 조회 실패: runAttempt 없음 |",
+    rowOf(
+      failure(unassignedJob.name),
+      "unknown",
+      unread({ code: "MISSING_INPUT", key: "runAttempt" })
+    ),
   ],
   [
     "two",
     unassignedRoutes("two", [unassignedJob]),
-    "| runtime on macos-latest | cancelled | success | 알 수 없음 | 시도 NaN의 job 기록 0개 |",
+    rowOf(failure(unassignedJob.name), "unknown", {
+      code: "JOB_RECORD_COUNT",
+      attempt: Number.NaN,
+      count: 0,
+    }),
   ],
-  ["2.5", unassignedTwiceRoutes(2.5, [unassignedJob]), unassignedRow],
-  ["0", unassignedTwiceRoutes(0, [unassignedJob]), unassignedRow],
+  ["2.5", unassignedTwiceRoutes(2.5, [unassignedJob]), macosRow],
+  ["0", unassignedTwiceRoutes(0, [unassignedJob]), macosRow],
 ]);
 for (const [runAttempt, routes, row] of unreadableAttempts) {
   test(`keeps failing an unassigned macOS job when the attempt is '${runAttempt}'`, async (t) => {
@@ -870,20 +1059,14 @@ for (const [runAttempt, routes, row] of unreadableAttempts) {
       [],
       context({ fetch, runAttempt })
     );
-    assert.equal(verdict.ok, false);
-    assert.deepEqual(verdict.annotations, []);
-    assert.ok(verdict.report.includes(`${row}\n`), verdict.report);
+    assert.deepEqual(verdict, verdictOf({ ok: false, failing: [row] }));
   });
 }
 
 test("passes with no failures and asks nothing", async (t) => {
   const { fetch, calls } = fakeApi(t, {});
   const verdict = await judgeFailures([], [], context({ fetch }));
-  assert.deepEqual(verdict, {
-    ok: true,
-    annotations: [],
-    report: "## ci / test 실패 이유\n\n실패 없음\n",
-  });
+  assert.deepEqual(verdict, verdictOf({ ok: true }));
   assert.equal(calls.length, 0);
 });
 
@@ -891,7 +1074,7 @@ const workflowId = 5551;
 const runPath = `/repos/${repository}/actions/runs/${runId}`;
 const rerunPath = `${runPath}/rerun-failed-jobs`;
 const recentPath = (branch = "fix/x", event = "pull_request") =>
-  `/repos/${repository}/actions/workflows/${workflowId}/runs?branch=${encodeURIComponent(branch)}&event=${event}&per_page=20`;
+  `/repos/${repository}/actions/workflows/${workflowId}/runs?branch=${encodeURIComponent(branch)}&event=${event}&per_page=${recentRunCount}`;
 const runNumber = 975;
 const run = (overrides = {}) => ({
   id: Number(runId),
@@ -958,41 +1141,56 @@ const otherRun = (offset) => ({
   run_number: runNumber + offset,
 });
 
-/** @type {readonly [string, (jobs: Record<string, unknown>[]) => { body: Record<string, unknown>, cause: string }][]} */
+/** @type {readonly [string, (jobs: Record<string, unknown>[]) => { body: Record<string, unknown>, cause: LookupFailureDetail }][]} */
 const incompleteJobLists = Object.freeze([
   [
     "fewer jobs than total_count",
     (jobs) => ({
       body: { total_count: jobs.length + 1, jobs },
-      cause: `total_count ${jobs.length + 1}, jobs ${jobs.length}개`,
+      cause: {
+        code: "JOB_LIST_INCOMPLETE",
+        why: "COUNT_MISMATCH",
+        totalCount: jobs.length + 1,
+        count: jobs.length,
+      },
     }),
   ],
   [
     "jobs that are not an array",
     (jobs) => ({
       body: { total_count: jobs.length, jobs: {} },
-      cause: "jobs가 배열이 아님",
+      cause: { code: "JOB_LIST_INCOMPLETE", why: "NOT_ARRAY" },
     }),
   ],
   [
     "no total_count",
     (jobs) => ({
       body: { jobs },
-      cause: `total_count 없음, jobs ${jobs.length}개`,
+      cause: {
+        code: "JOB_LIST_INCOMPLETE",
+        why: "COUNT_MISMATCH",
+        totalCount: undefined,
+        count: jobs.length,
+      },
     }),
   ],
   [
     "a total_count in text",
     (jobs) => ({
       body: { total_count: String(jobs.length), jobs },
-      cause: `total_count "${jobs.length}", jobs ${jobs.length}개`,
+      cause: {
+        code: "JOB_LIST_INCOMPLETE",
+        why: "COUNT_MISMATCH",
+        totalCount: String(jobs.length),
+        count: jobs.length,
+      },
     }),
   ],
   [
     "the same passed job twice",
     (jobs) => ({
       body: { total_count: jobs.length + 1, jobs: [...jobs, passedJob] },
-      cause: "job id가 없거나 겹침",
+      cause: { code: "JOB_LIST_INCOMPLETE", why: "BAD_IDS" },
     }),
   ],
   [
@@ -1004,12 +1202,28 @@ const incompleteJobLists = Object.freeze([
           job === passedJob ? { ...job, id: undefined } : job
         ),
       },
-      cause: "job id가 없거나 겹침",
+      cause: { code: "JOB_LIST_INCOMPLETE", why: "BAD_IDS" },
     }),
   ],
 ]);
-const incompleteList = (cause) =>
-  `job 목록 조회 실패: job 목록이 완전하지 않음: ${cause}`;
+/**
+ * 재시도 스크립트가 판단하지 못하고 던진 실패를 class·code·구조 필드로 가린다.
+ * @param {Promise<unknown>} work
+ * @param {RetryFailureDetail} detail
+ */
+const rejectsWith = (work, detail) =>
+  assert.rejects(work, (error) => {
+    assert.ok(error instanceof RetryFailure);
+    assert.equal(error.name, "RetryFailure");
+    assert.equal(error.code, detail.code);
+    const got = error.detail;
+    assert.deepEqual(got, detail);
+    assert.equal(
+      error.cause,
+      got.code === "LOOKUP_FAILED" ? got.cause : undefined
+    );
+    return true;
+  });
 for (const [what, incomplete] of incompleteJobLists) {
   test(`calls the failures unknown when this attempt's job list has ${what}`, async (t) => {
     const { body, cause } = incomplete([unassignedJob, passedJob]);
@@ -1019,11 +1233,7 @@ for (const [what, incomplete] of incompleteJobLists) {
       context({ fetch })
     );
     assert.deepEqual(rows, [
-      {
-        ...failure(unassignedJob.name),
-        kind: "unknown",
-        reason: incompleteList(cause),
-      },
+      rowOf(failure(unassignedJob.name), "unknown", unread(cause)),
     ]);
   });
 
@@ -1038,13 +1248,17 @@ for (const [what, incomplete] of incompleteJobLists) {
       [],
       context({ fetch, runAttempt: "2", summary: devNull })
     );
-    assert.equal(verdict.ok, false);
-    assert.deepEqual(verdict.annotations, []);
-    assert.ok(
-      verdict.report.includes(
-        `| runtime on macos-latest | cancelled | success | 실행 컴퓨터 미배정 | ${unassignedSigns}; 건너뛰지 않음: 직전 시도 1의 결과는 알 수 없음(${incompleteList(cause)}) |\n`
-      ),
-      verdict.report
+    assert.deepEqual(
+      verdict,
+      verdictOf({
+        ok: false,
+        failing: [
+          notSkipped(
+            macosRow,
+            rowOf(failure(unassignedJob.name, ""), "unknown", unread(cause))
+          ),
+        ],
+      })
     );
   });
 
@@ -1054,45 +1268,45 @@ for (const [what, incomplete] of incompleteJobLists) {
       ...retryRoutes(),
       [jobsPath(1)]: { body },
     });
-    await assert.rejects(retryUnassigned(context({ fetch })), {
-      name: "Error",
-      message: incompleteList(cause),
+    await rejectsWith(retryUnassigned(context({ fetch })), {
+      code: "LOOKUP_FAILED",
+      what: "JOB_LIST",
+      cause: new LookupFailure(cause),
     });
     assert.deepEqual(reruns(calls), []);
   });
 }
 
 test("reruns the failed jobs once when the first attempt failed only on unassigned macOS jobs", async (t) => {
-  for (const jobs of [
-    [unassignedJob, gateJob, passedJob],
-    [unassignedJob, filesMacosJob, gateJob, passedJob],
-  ]) {
-    const { fetch, calls } = fakeApi(t, retryRoutes({ jobs }));
-    const result = await retryUnassigned(context({ fetch }));
-    assert.equal(result.retried, true, result.reason);
+  for (const macos of [[unassignedJob], [unassignedJob, filesMacosJob]]) {
+    const { fetch, calls } = fakeApi(
+      t,
+      retryRoutes({ jobs: [...macos, gateJob, passedJob] })
+    );
+    assert.deepEqual(await retryUnassigned(context({ fetch })), {
+      retried: true,
+      jobs: macos.map((job) => job.name),
+    });
     const posts = reruns(calls);
-    assert.equal(posts.length, 1);
-    assert.equal(posts[0].init.method, "POST");
-    assert.equal(posts[0].init.headers.authorization, "Bearer token");
+    assert.deepEqual(sent(posts), [asked(rerunPath, "POST")]);
   }
 });
 
 test("checks the run again right before it asks for the rerun", async (t) => {
   const { fetch, calls } = fakeApi(t, retryRoutes());
-  const result = await retryUnassigned(context({ fetch }));
-  assert.equal(result.retried, true, result.reason);
-  assert.deepEqual(
-    calls.map((call) => call.url.slice(api.length)),
-    [
-      runPath,
-      recentPath(),
-      jobsPath(1),
-      notesPath(unassignedJob.id),
-      runPath,
-      recentPath(),
-      rerunPath,
-    ]
-  );
+  assert.deepEqual(await retryUnassigned(context({ fetch })), {
+    retried: true,
+    jobs: [unassignedJob.name],
+  });
+  assert.deepEqual(sent(calls), [
+    asked(runPath),
+    asked(recentPath()),
+    asked(jobsPath(1)),
+    asked(notesPath(unassignedJob.id)),
+    asked(runPath),
+    asked(recentPath()),
+    asked(rerunPath, "POST"),
+  ]);
 });
 
 test("reruns whatever order the recent runs come in", async (t) => {
@@ -1102,13 +1316,15 @@ test("reruns whatever order the recent runs come in", async (t) => {
     [self, otherRun(-1)],
   ]) {
     const { fetch, calls } = fakeApi(t, retryRoutes({ recent }));
-    const result = await retryUnassigned(context({ fetch }));
-    assert.equal(result.retried, true, result.reason);
-    assert.equal(reruns(calls).length, 1);
+    assert.deepEqual(await retryUnassigned(context({ fetch })), {
+      retried: true,
+      jobs: [unassignedJob.name],
+    });
+    assert.deepEqual(sent(reruns(calls)), [asked(rerunPath, "POST")]);
   }
 });
 
-/** @type {readonly [string, Record<string, unknown>, string[]][]} */
+/** @type {readonly [string, Record<string, unknown>, string[], Refusal][]} */
 const changedBetweenChecks = Object.freeze([
   [
     "a person reran the run",
@@ -1116,6 +1332,7 @@ const changedBetweenChecks = Object.freeze([
       [runPath]: [{ body: run() }, { body: run({ run_attempt: 2 }) }],
     },
     [runPath, recentPath(), jobsPath(1), notesPath(unassignedJob.id), runPath],
+    { code: "LATER_ATTEMPT", attempt: 2 },
   ],
   [
     "a newer run started",
@@ -1144,33 +1361,39 @@ const changedBetweenChecks = Object.freeze([
       runPath,
       recentPath(),
     ],
+    { code: "NEWER_RUNS", count: 1 },
   ],
 ]);
-for (const [what, routes, asked] of changedBetweenChecks) {
+for (const [what, routes, paths, changed] of changedBetweenChecks) {
   test(`does not rerun when ${what} between the two checks`, async (t) => {
     const { fetch, calls } = fakeApi(t, { ...retryRoutes(), ...routes });
-    const result = await retryUnassigned(context({ fetch }));
-    assert.equal(result.retried, false);
-    assert.match(result.reason, /^확인 사이에 상태가 바뀜: /);
+    assert.deepEqual(await retryUnassigned(context({ fetch })), {
+      retried: false,
+      refusal: { code: "CHANGED_BETWEEN_CHECKS", refusal: changed },
+    });
     assert.deepEqual(
-      calls.map((call) => call.url.slice(api.length)),
-      asked
+      sent(calls),
+      paths.map((path) => asked(path))
     );
   });
 }
 
-/** @type {readonly [string, Parameters<typeof retryRoutes>[0], RegExp][]} */
+/** @type {readonly [string, Parameters<typeof retryRoutes>[0], Refusal][]} */
 const noRetry = Object.freeze([
-  ["a later attempt", { runOverrides: { run_attempt: 2 } }, /시도 2/],
+  [
+    "a later attempt",
+    { runOverrides: { run_attempt: 2 } },
+    { code: "LATER_ATTEMPT", attempt: 2 },
+  ],
   [
     "a run cancelled as a whole (a newer push)",
     { runOverrides: { conclusion: "cancelled" } },
-    /실행 결과 'cancelled'/,
+    { code: "RUN_NOT_FAILED", conclusion: "cancelled" },
   ],
   [
     "a run that has not finished",
     { runOverrides: { status: "in_progress", conclusion: null } },
-    /끝나지 않/,
+    { code: "RUN_NOT_COMPLETED", status: "in_progress" },
   ],
   [
     "another failure next to the unassigned macOS job",
@@ -1181,7 +1404,15 @@ const noRetry = Object.freeze([
         ranJob({ id: 3, name: "tests / unit", conclusion: "failure" }),
       ],
     },
-    /tests \/ unit/,
+    {
+      code: "OTHER_FAILURES",
+      rows: [
+        rowOf(failure("tests / unit", "failure"), "test", {
+          code: "FAILED_STEPS",
+          steps: ["Run tests"],
+        }),
+      ],
+    },
   ],
   [
     "an unassigned Windows job",
@@ -1191,7 +1422,16 @@ const noRetry = Object.freeze([
         gateJob,
       ],
     },
-    /runtime on windows-latest/,
+    {
+      code: "OTHER_FAILURES",
+      rows: [
+        rowOf(
+          failure("runtime on windows-latest"),
+          "unassigned",
+          unassignedSigns
+        ),
+      ],
+    },
   ],
   [
     "a macOS job cancelled while still queued",
@@ -1209,7 +1449,12 @@ const noRetry = Object.freeze([
         },
       },
     },
-    /runtime on macos-latest/,
+    {
+      code: "OTHER_FAILURES",
+      rows: [
+        rowOf(failure(unassignedJob.name), "unknown", signs("none", 0, false)),
+      ],
+    },
   ],
   [
     "unreadable macOS notes",
@@ -1217,7 +1462,15 @@ const noRetry = Object.freeze([
       jobs: [{ ...unassignedJob, id: 79 }, gateJob],
       notes: { [notesPath(79)]: { status: 500, body: {} } },
     },
-    /주석 조회 실패/,
+    {
+      code: "OTHER_FAILURES",
+      rows: [
+        rowOf(failure(unassignedJob.name), "unknown", {
+          code: "NOTES_UNREAD",
+          failure: httpFailure(500),
+        }),
+      ],
+    },
   ],
   [
     "a passing gate",
@@ -1227,42 +1480,43 @@ const noRetry = Object.freeze([
         { ...gateJob, conclusion: "success", steps: passedJob.steps },
       ],
     },
-    /ci \/ test/,
+    { code: "GATE_NOT_FAILED" },
   ],
   [
     "no unassigned macOS job",
     {
       jobs: [gateJob, passedJob],
     },
-    /미배정 macOS job 없음/,
+    { code: "NO_UNASSIGNED_MACOS" },
   ],
   [
     "a newer run on the same branch",
     { recent: [otherRun(9), { id: Number(runId), run_number: runNumber }] },
-    /더 새 실행 1개/,
+    { code: "NEWER_RUNS", count: 1 },
   ],
   [
     "a newer run listed after this one",
     { recent: [{ id: Number(runId), run_number: runNumber }, otherRun(9)] },
-    /더 새 실행 1개/,
+    { code: "NEWER_RUNS", count: 1 },
   ],
   [
     "a recent run without a run number",
     { recent: [{ id: Number(runId), run_number: runNumber }, { id: 1 }] },
-    /run_number/,
+    { code: "RECENT_RUN_NUMBER_UNREAD" },
   ],
   [
     "a run missing from the recent runs",
     { recent: [otherRun(-9)] },
-    /최근 실행 20개에 이 실행이 없음/,
+    { code: "RUN_NOT_IN_RECENT", count: recentRunCount },
   ],
 ]);
-for (const [what, routes, reason] of noRetry) {
+for (const [what, routes, refusal] of noRetry) {
   test(`does not rerun for ${what}`, async (t) => {
     const { fetch, calls } = fakeApi(t, retryRoutes(routes));
-    const result = await retryUnassigned(context({ fetch }));
-    assert.equal(result.retried, false);
-    assert.match(result.reason, reason);
+    assert.deepEqual(await retryUnassigned(context({ fetch })), {
+      retried: false,
+      refusal,
+    });
     assert.deepEqual(reruns(calls), []);
   });
 }
@@ -1273,28 +1527,26 @@ test("asks nothing beyond the run itself for a later attempt", async (t) => {
     retryRoutes({ runOverrides: { run_attempt: 2 } })
   );
   await retryUnassigned(context({ fetch }));
-  assert.deepEqual(
-    calls.map((call) => call.url),
-    [`${api}${runPath}`]
-  );
+  assert.deepEqual(sent(calls), [asked(runPath)]);
 });
 
-/** @type {readonly [string, string, string][]} */
+/** @type {readonly [string, string, Lookup][]} */
 const brokenLookups = Object.freeze([
-  ["the run", runPath, "실행 조회 실패: HTTP 500"],
-  ["the recent runs", recentPath(), "최근 실행 조회 실패: HTTP 500"],
-  ["the job list", jobsPath(1), "job 목록 조회 실패: HTTP 500"],
-  ["the rerun request", rerunPath, "재실행 요청 실패: HTTP 500"],
+  ["the run", runPath, "RUN"],
+  ["the recent runs", recentPath(), "RECENT_RUNS"],
+  ["the job list", jobsPath(1), "JOB_LIST"],
+  ["the rerun request", rerunPath, "RERUN_REQUEST"],
 ]);
-for (const [what, broken, error] of brokenLookups) {
+for (const [what, broken, lookup] of brokenLookups) {
   test(`fails with the cause when ${what} cannot be read or sent`, async (t) => {
     const { fetch, calls } = fakeApi(t, {
       ...retryRoutes(),
       [broken]: { status: 500, body: {} },
     });
-    await assert.rejects(retryUnassigned(context({ fetch })), {
-      name: "Error",
-      message: error,
+    await rejectsWith(retryUnassigned(context({ fetch })), {
+      code: "LOOKUP_FAILED",
+      what: lookup,
+      cause: httpFailure(500),
     });
     if (broken !== rerunPath) assert.deepEqual(reruns(calls), []);
   });
@@ -1317,9 +1569,9 @@ const malformedRuns = Object.freeze([
 for (const [what, runOverrides, recent] of malformedRuns) {
   test(`fails without rerunning when the run has ${what}`, async (t) => {
     const { fetch, calls } = fakeApi(t, retryRoutes({ runOverrides, recent }));
-    await assert.rejects(retryUnassigned(context({ fetch })), {
-      name: "Error",
-      message: "실행 조회 실패: 예상과 다른 응답",
+    await rejectsWith(retryUnassigned(context({ fetch })), {
+      code: "RESPONSE_SHAPE",
+      what: "RUN",
     });
     assert.deepEqual(reruns(calls), []);
   });
@@ -1332,21 +1584,25 @@ test("does not rerun when a job in the first attempt's list has no attempt numbe
     t,
     retryRoutes({ jobs: [unassignedJob, gateJob, passedJob, unit] })
   );
-  const result = await retryUnassigned(context({ fetch }));
-  assert.equal(result.retried, false);
-  assert.match(result.reason, /^시도 1의 job 목록 모양이 다름: tests \/ unit/);
+  assert.deepEqual(await retryUnassigned(context({ fetch })), {
+    retried: false,
+    refusal: {
+      code: "STRAY_ATTEMPT_JOBS",
+      jobs: [{ name: unit.name, attempt: undefined }],
+    },
+  });
   assert.deepEqual(reruns(calls), []);
 });
 
 test("fails without a token or run, and asks nothing", async (t) => {
   const { fetch, calls } = fakeApi(t, {});
-  await assert.rejects(retryUnassigned(context({ fetch, token: "" })), {
-    name: "Error",
-    message: "token 없음",
+  await rejectsWith(retryUnassigned(context({ fetch, token: "" })), {
+    code: "MISSING_INPUT",
+    key: "token",
   });
-  await assert.rejects(retryUnassigned(context({ fetch, runId: "" })), {
-    name: "Error",
-    message: "runId 없음",
+  await rejectsWith(retryUnassigned(context({ fetch, runId: "" })), {
+    code: "MISSING_INPUT",
+    key: "runId",
   });
   assert.equal(calls.length, 0);
 });
@@ -1355,15 +1611,60 @@ const unassignedWithout = (key) =>
   Object.fromEntries(
     Object.entries(unassignedJob).filter(([each]) => each !== key)
   );
-/** @type {readonly [string, Record<string, unknown>, unknown[]][]} */
+/**
+ * @param {unknown} runnerId
+ * @param {unknown} steps
+ * @returns {RowCause}
+ */
+const malformed = (runnerId, steps) => ({
+  code: "JOB_RECORD_MALFORMED",
+  runnerId,
+  steps,
+});
+/** @type {readonly [string, Record<string, unknown>, unknown[], RowCause][]} */
 const notQuiteUnassigned = Object.freeze([
-  ["no runner_id", unassignedWithout("runner_id"), [unassignedNote]],
-  ["runner_id -1", { ...unassignedJob, runner_id: -1 }, [unassignedNote]],
-  ["runner_id null", { ...unassignedJob, runner_id: null }, [unassignedNote]],
-  ["runner_id '0'", { ...unassignedJob, runner_id: "0" }, [unassignedNote]],
-  ["no steps", unassignedWithout("steps"), [unassignedNote]],
-  ["steps {}", { ...unassignedJob, steps: {} }, [unassignedNote]],
-  ["steps ''", { ...unassignedJob, steps: "" }, [unassignedNote]],
+  [
+    "no runner_id",
+    unassignedWithout("runner_id"),
+    [unassignedNote],
+    malformed(undefined, []),
+  ],
+  [
+    "runner_id -1",
+    { ...unassignedJob, runner_id: -1 },
+    [unassignedNote],
+    malformed(-1, []),
+  ],
+  [
+    "runner_id null",
+    { ...unassignedJob, runner_id: null },
+    [unassignedNote],
+    malformed(null, []),
+  ],
+  [
+    "runner_id '0'",
+    { ...unassignedJob, runner_id: "0" },
+    [unassignedNote],
+    malformed("0", []),
+  ],
+  [
+    "no steps",
+    unassignedWithout("steps"),
+    [unassignedNote],
+    malformed(0, undefined),
+  ],
+  [
+    "steps {}",
+    { ...unassignedJob, steps: {} },
+    [unassignedNote],
+    malformed(0, {}),
+  ],
+  [
+    "steps ''",
+    { ...unassignedJob, steps: "" },
+    [unassignedNote],
+    malformed(0, ""),
+  ],
   [
     "a part of the not-acquired message",
     unassignedJob,
@@ -1373,49 +1674,63 @@ const notQuiteUnassigned = Object.freeze([
         message: "The job was not acquired by Runner",
       },
     ],
+    signs("none", 0, false),
   ],
   [
     "more than the not-acquired message",
     unassignedJob,
     [{ ...unassignedNote, message: `${unassignedNote.message}. Retrying.` }],
+    signs("none", 0, false),
   ],
   [
     "the not-acquired message at the warning level",
     unassignedJob,
     [{ ...unassignedNote, annotation_level: "warning" }],
+    signs("none", 0, false),
   ],
   [
     "a note without a message",
     unassignedJob,
     [unassignedNote, { annotation_level: "notice" }],
+    { code: "NOTES_MALFORMED" },
   ],
 ]);
-for (const [what, job, notes] of notQuiteUnassigned) {
+for (const [what, job, notes, cause] of notQuiteUnassigned) {
   test(`calls a cancelled job with ${what} unknown, and neither skips nor reruns it`, async (t) => {
     const id = /** @type {number} */ (job.id);
-    const [row] = await classifyFailures(
-      [failure(unassignedJob.name)],
-      context({ fetch: fakeApi(t, unassignedRoutes(1, [job], notes)).fetch })
+    const unknownRow = rowOf(failure(unassignedJob.name), "unknown", cause);
+    assert.deepEqual(
+      await classifyFailures(
+        [failure(unassignedJob.name)],
+        context({ fetch: fakeApi(t, unassignedRoutes(1, [job], notes)).fetch })
+      ),
+      [unknownRow]
     );
-    assert.equal(row?.kind, "unknown", row?.reason);
 
-    for (const routes of [
-      {
-        ...unassignedRoutes(1, [earlier(unassignedJob)]),
-        ...unassignedRoutes(2, [job], notes),
-      },
-      {
-        ...unassignedRoutes(1, [{ ...job, id: id + 1_000_000 }], notes),
-        ...unassignedRoutes(2, [unassignedJob]),
-      },
-    ]) {
+    /** @type {[Record<string, unknown>, Row][]} */
+    const attempts = [
+      [
+        {
+          ...unassignedRoutes(1, [earlier(unassignedJob)]),
+          ...unassignedRoutes(2, [job], notes),
+        },
+        unknownRow,
+      ],
+      [
+        {
+          ...unassignedRoutes(1, [{ ...job, id: id + 1_000_000 }], notes),
+          ...unassignedRoutes(2, [unassignedJob]),
+        },
+        notSkipped(macosRow, unknownRow),
+      ],
+    ];
+    for (const [routes, failing] of attempts) {
       const verdict = await judgeFailures(
         [failure(unassignedJob.name)],
         [],
         context({ fetch: fakeApi(t, routes).fetch, runAttempt: "2" })
       );
-      assert.equal(verdict.ok, false, verdict.report);
-      assert.deepEqual(verdict.annotations, []);
+      assert.deepEqual(verdict, verdictOf({ ok: false, failing: [failing] }));
     }
 
     const { fetch, calls } = fakeApi(
@@ -1425,17 +1740,15 @@ for (const [what, job, notes] of notQuiteUnassigned) {
         notes: { [notesPath(id)]: { body: notes } },
       })
     );
-    const result = await retryUnassigned(context({ fetch }));
-    assert.equal(result.retried, false);
-    assert.match(
-      result.reason,
-      /다른 실패: runtime on macos-latest\(알 수 없음/
-    );
+    assert.deepEqual(await retryUnassigned(context({ fetch })), {
+      retried: false,
+      refusal: { code: "OTHER_FAILURES", rows: [unknownRow] },
+    });
     assert.deepEqual(reruns(calls), []);
   });
 }
 
-/** @type {readonly [string, Record<string, unknown>, string][]} */
+/** @type {readonly [string, Record<string, unknown>, string, RowCause][]} */
 const notQuiteRan = Object.freeze([
   [
     "a test failure with a runner id '1000008047'",
@@ -1446,6 +1759,7 @@ const notQuiteRan = Object.freeze([
       runner_id: "1000008047",
     }),
     "failure",
+    malformed("1000008047", ranJob({}).steps),
   ],
   [
     "a cancel after it ran with a runner id 1.5",
@@ -1456,6 +1770,7 @@ const notQuiteRan = Object.freeze([
       runner_id: 1.5,
     }),
     "cancelled",
+    malformed(1.5, ranJob({}).steps),
   ],
   [
     "a cancel after it ran with steps {}",
@@ -1466,19 +1781,457 @@ const notQuiteRan = Object.freeze([
       steps: {},
     }),
     "cancelled",
+    malformed(ranJob({}).runner_id, {}),
   ],
 ]);
-for (const [what, job, result] of notQuiteRan) {
+for (const [what, job, result, cause] of notQuiteRan) {
   test(`calls ${what} unknown`, async (t) => {
     const { fetch } = fakeApi(t, {
       [jobsPath()]: { body: { total_count: 1, jobs: [job] } },
       [notesPath(9)]: { body: [] },
     });
-    const [row] = await classifyFailures(
-      [failure(/** @type {string} */ (job.name), result)],
-      context({ fetch })
-    );
-    assert.equal(row?.kind, "unknown", row?.reason);
-    assert.match(row.reason, /^job 기록 모양이 다름/);
+    const each = failure(/** @type {string} */ (job.name), result);
+    assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+      rowOf(each, "unknown", cause),
+    ]);
   });
 }
+
+// 사람이 읽는 job summary 표와 GitHub가 읽는 workflow 명령 줄은 글 자체가 계약이라 이 한 곳에서 전체를 비교한다.
+test("renders the job summary report, the workflow command lines and the script outputs in their fixed shape", () => {
+  const unit = rowOf(failure("tests / unit", "failure"), "test", {
+    code: "FAILED_STEPS",
+    steps: ["Run tests", "Upload | report\nfiles"],
+  });
+  const server = rowOf(
+    failure("tests / server"),
+    "cancelled",
+    signs("present", 2, false)
+  );
+  const windows = rowOf(failure("runtime on windows-latest", ""), "unknown", {
+    code: "JOB_RECORD_COUNT",
+    attempt: 2,
+    count: 0,
+  });
+  const filesRow = rowOf(
+    failure("files / macos"),
+    "unassigned",
+    unassignedSigns
+  );
+  const files = notSkipped(
+    filesRow,
+    rowOf(failure("files / macos", "failure"), "test", {
+      code: "FAILED_STEPS",
+      steps: ["Run tests"],
+    })
+  );
+  /** @type {GateNote[]} */
+  const notes = [
+    { code: "CODE_OUTPUT_UNKNOWN", value: "maybe" },
+    { code: "FILES_OUTPUT_UNKNOWN", value: "maybe", codeValue: "true" },
+  ];
+  assert.equal(
+    renderReport(
+      [unit, server, windows, files, notSkipped(macosRow, undefined)],
+      notes,
+      [unverifiedOf(macosRow, 2)]
+    ),
+    [
+      "## ci / test 실패 이유",
+      "",
+      "- unknown changes output: 'maybe'",
+      "- unknown files output: 'maybe' (code 'true')",
+      "",
+      "| job | 결과 | 기대 | 분류 | 근거 |",
+      "| --- | --- | --- | --- | --- |",
+      "| tests / unit | failure | success | 시험 실패 | 실패한 단계: Run tests, Upload \\| report files |",
+      "| tests / server | cancelled | success | 취소 | 실행기 있음, 단계 2개, 미배정 주석 없음 |",
+      "| runtime on windows-latest | 없음 | success | 알 수 없음 | 시도 2의 job 기록 0개 |",
+      "| files / macos | cancelled | success | 실행 컴퓨터 미배정 | 실행기 없음, 단계 0개, 미배정 주석 있음; 건너뛰지 않음: 직전 시도 1의 결과는 시험 실패(실패한 단계: Run tests) |",
+      "| runtime on macos-latest | cancelled | success | 실행 컴퓨터 미배정 | 실행기 없음, 단계 0개, 미배정 주석 있음; 건너뛰지 않음: 직전 시도 1의 결과는 분류 없음 |",
+      "",
+      "## 미검증",
+      "",
+      "| job | 표시 | 근거 |",
+      "| --- | --- | --- |",
+      "| runtime on macos-latest | macOS 미검증(실행 컴퓨터 미배정 2회) | 시도 1·2 모두 미배정. 시도 2: 실행기 없음, 단계 0개, 미배정 주석 있음; 시도 1: 실행기 없음, 단계 0개, 미배정 주석 있음 |",
+      "",
+    ].join("\n")
+  );
+  assert.equal(renderReport([]), "## ci / test 실패 이유\n\n실패 없음\n");
+  assert.equal(
+    renderReport([], [], [unverifiedOf(filesRow, 3)]),
+    [
+      "## ci / test 실패 이유",
+      "",
+      "실패 없음",
+      "",
+      "## 미검증",
+      "",
+      "| job | 표시 | 근거 |",
+      "| --- | --- | --- |",
+      "| files / macos | macOS 미검증(실행 컴퓨터 미배정 2회) | 시도 2·3 모두 미배정. 시도 3: 실행기 없음, 단계 0개, 미배정 주석 있음; 시도 2: 실행기 없음, 단계 0개, 미배정 주석 있음 |",
+      "",
+    ].join("\n")
+  );
+
+  assert.deepEqual(
+    annotationLines({
+      unverified: [unverifiedOf(macosRow, 2), unverifiedOf(filesRow, 2)],
+      unwritten: { code: "SUMMARY_PATH_MISSING" },
+    }),
+    [
+      "::warning title=macOS 미검증::runtime on macos-latest: macOS 미검증(실행 컴퓨터 미배정 2회), 시도 1·2 모두 미배정",
+      "::warning title=macOS 미검증::files / macos: macOS 미검증(실행 컴퓨터 미배정 2회), 시도 1·2 모두 미배정",
+      "::error title=macOS 미검증::미검증 표를 남기지 못함: job summary 경로 없음",
+    ]
+  );
+  assert.deepEqual(
+    annotationLines({
+      unverified: [],
+      unwritten: { code: "SUMMARY_PATH_MISSING" },
+    }),
+    ["::warning title=job summary::job summary 경로 없음"]
+  );
+  assert.deepEqual(
+    annotationLines({ unverified: [], unwritten: undefined }),
+    []
+  );
+
+  assert.equal(
+    retryNotice({ retried: true, jobs: [macosRow.name, filesRow.name] }),
+    "::notice title=macOS 미배정 재시도::실행 컴퓨터를 받지 못한 runtime on macos-latest, files / macos와 ci / test를 다시 돌림\n"
+  );
+  assert.equal(
+    retryNotice({ retried: false, refusal: { code: "GATE_NOT_FAILED" } }),
+    "::notice title=macOS 미배정 재시도::다시 돌리지 않음: ci / test가 실패하지 않음\n"
+  );
+  assert.equal(
+    retryError({ code: "MISSING_INPUT", key: "token" }),
+    "::error title=macOS 미배정 재시도::token 없음\n"
+  );
+
+  assert.equal(
+    gateLog(
+      [
+        failure("tests / unit", "failure"),
+        failure("files / macos", "", "skipped"),
+      ],
+      notes
+    ),
+    [
+      "tests / unit did not finish as success: 'failure'",
+      "files / macos did not finish as skipped: ''",
+      "unknown changes output: 'maybe'",
+      "unknown files output: 'maybe' (code 'true')",
+      "",
+    ].join("\n")
+  );
+  assert.equal(gateLog([], []), "");
+  const passed = verdictOf({ ok: true });
+  /** @type {[{ code: string, files: string } | undefined, string][]} */
+  const passLines = [
+    [
+      { code: "false", files: "false" },
+      "Markdown-only change; tests skipped.\n",
+    ],
+    [
+      { code: "true", files: "true" },
+      "All test suites and file-system verifications passed.\n",
+    ],
+    [
+      { code: "true", files: "false" },
+      "All test suites passed; file-system verification not affected.\n",
+    ],
+    [undefined, ""],
+  ];
+  for (const [pass, line] of passLines)
+    assert.equal(
+      gateOutput(pass, passed),
+      `${line}## ci / test 실패 이유\n\n실패 없음\n\n`,
+      String(pass?.files)
+    );
+  assert.equal(
+    gateOutput(undefined, {
+      report: "## report\n",
+      annotations: ["::warning title=a::b", "::error title=c::d"],
+    }),
+    "## report\n\n::warning title=a::b\n::error title=c::d\n"
+  );
+});
+
+/** @type {{ [C in RowCause["code"]]: { cause: RowCause & { code: C }, text: string } }} */
+const causeLines = {
+  FAILED_STEPS: {
+    cause: { code: "FAILED_STEPS", steps: ["Run tests", "Upload"] },
+    text: "실패한 단계: Run tests, Upload",
+  },
+  NO_FAILED_STEP: {
+    cause: { code: "NO_FAILED_STEP", failed: 0 },
+    text: "결과 failure, 실패한 단계 0개",
+  },
+  JOB_LIST_UNREAD: {
+    cause: { code: "JOB_LIST_UNREAD", failure: httpFailure(502) },
+    text: "job 목록 조회 실패: HTTP 502",
+  },
+  JOB_RECORD_COUNT: {
+    cause: { code: "JOB_RECORD_COUNT", attempt: 2, count: 0 },
+    text: "시도 2의 job 기록 0개",
+  },
+  JOB_RECORD_MALFORMED: {
+    cause: { code: "JOB_RECORD_MALFORMED", runnerId: "0", steps: undefined },
+    text: 'job 기록 모양이 다름: runner_id "0", steps 없음',
+  },
+  RESULT_MISMATCH: {
+    cause: { code: "RESULT_MISMATCH", input: "skipped", record: "cancelled" },
+    text: "판정 입력 'skipped', job 기록 'cancelled'",
+  },
+  NOTES_UNREAD: {
+    cause: { code: "NOTES_UNREAD", failure: "gone" },
+    text: "주석 조회 실패: gone",
+  },
+  NOTES_MALFORMED: {
+    cause: { code: "NOTES_MALFORMED" },
+    text: "주석 모양이 다름: 문구가 없는 주석",
+  },
+  SIGNS: {
+    cause: { code: "SIGNS", runner: "none", steps: 0, notAcquiredNote: true },
+    text: "실행기 없음, 단계 0개, 미배정 주석 있음",
+  },
+  CLASSIFY_FAILED: {
+    cause: { code: "CLASSIFY_FAILED", failure: new TypeError("boom") },
+    text: "분류 실패: boom",
+  },
+};
+
+/** @type {{ [C in LookupFailureDetail["code"]]: { detail: LookupFailureDetail & { code: C }, text: string } }} */
+const lookupFailureLines = {
+  MISSING_INPUT: {
+    detail: { code: "MISSING_INPUT", key: "token" },
+    text: "token 없음",
+  },
+  HTTP_STATUS: {
+    detail: { code: "HTTP_STATUS", status: 403 },
+    text: "HTTP 403",
+  },
+  JOB_LIST_INCOMPLETE: {
+    detail: { code: "JOB_LIST_INCOMPLETE", why: "NOT_ARRAY" },
+    text: "job 목록이 완전하지 않음: jobs가 배열이 아님",
+  },
+  TOO_MANY_PAGES: {
+    detail: { code: "TOO_MANY_PAGES" },
+    text: "쪽이 너무 많음",
+  },
+  RESPONSE_SHAPE: {
+    detail: { code: "RESPONSE_SHAPE" },
+    text: "예상과 다른 응답",
+  },
+};
+/** @typedef {LookupFailureDetail & { code: "JOB_LIST_INCOMPLETE" }} Incomplete */
+/** @type {{ [W in Incomplete["why"]]: { detail: Incomplete & { why: W }, text: string } }} */
+const incompleteLines = {
+  NOT_ARRAY: {
+    detail: { code: "JOB_LIST_INCOMPLETE", why: "NOT_ARRAY" },
+    text: "job 목록이 완전하지 않음: jobs가 배열이 아님",
+  },
+  COUNT_MISMATCH: {
+    detail: {
+      code: "JOB_LIST_INCOMPLETE",
+      why: "COUNT_MISMATCH",
+      totalCount: "3",
+      count: 2,
+    },
+    text: 'job 목록이 완전하지 않음: total_count "3", jobs 2개',
+  },
+  BAD_IDS: {
+    detail: { code: "JOB_LIST_INCOMPLETE", why: "BAD_IDS" },
+    text: "job 목록이 완전하지 않음: job id가 없거나 겹침",
+  },
+};
+
+/** @type {{ [C in RetryFailureDetail["code"]]: { detail: RetryFailureDetail & { code: C }, text: string } }} */
+const retryFailureLines = {
+  MISSING_INPUT: {
+    detail: { code: "MISSING_INPUT", key: "runId" },
+    text: "runId 없음",
+  },
+  LOOKUP_FAILED: {
+    detail: { code: "LOOKUP_FAILED", what: "RUN", cause: httpFailure(500) },
+    text: "실행 조회 실패: HTTP 500",
+  },
+  RESPONSE_SHAPE: {
+    detail: { code: "RESPONSE_SHAPE", what: "RECENT_RUNS" },
+    text: "최근 실행 조회 실패: 예상과 다른 응답",
+  },
+};
+/** @type {{ [L in Lookup]: string }} */
+const lookupLines = {
+  RUN: "실행 조회 실패: offline",
+  RECENT_RUNS: "최근 실행 조회 실패: offline",
+  JOB_LIST: "job 목록 조회 실패: offline",
+  RERUN_REQUEST: "재실행 요청 실패: offline",
+};
+
+/** @type {{ [C in Refusal["code"]]: { refusal: Refusal & { code: C }, text: string } }} */
+const refusalLines = {
+  RUN_NOT_COMPLETED: {
+    refusal: { code: "RUN_NOT_COMPLETED", status: "in_progress" },
+    text: "실행이 끝나지 않음('in_progress')",
+  },
+  LATER_ATTEMPT: {
+    refusal: { code: "LATER_ATTEMPT", attempt: 2 },
+    text: "시도 2: 자동 재시도는 첫 시도에서만 한다",
+  },
+  RUN_NOT_FAILED: {
+    refusal: { code: "RUN_NOT_FAILED", conclusion: "cancelled" },
+    text: "실행 결과 'cancelled'",
+  },
+  RECENT_RUN_NUMBER_UNREAD: {
+    refusal: { code: "RECENT_RUN_NUMBER_UNREAD" },
+    text: "최근 실행의 run_number를 읽지 못함",
+  },
+  RUN_NOT_IN_RECENT: {
+    refusal: { code: "RUN_NOT_IN_RECENT", count: 7 },
+    text: "최근 실행 7개에 이 실행이 없음",
+  },
+  NEWER_RUNS: {
+    refusal: { code: "NEWER_RUNS", count: 1 },
+    text: "같은 브랜치·이벤트에 더 새 실행 1개가 있음",
+  },
+  STRAY_ATTEMPT_JOBS: {
+    refusal: {
+      code: "STRAY_ATTEMPT_JOBS",
+      jobs: [
+        { name: "tests / unit", attempt: undefined },
+        { name: "tests / db", attempt: 2 },
+      ],
+    },
+    text: "시도 1의 job 목록 모양이 다름: tests / unit(시도 없음), tests / db(시도 2)",
+  },
+  GATE_NOT_FAILED: {
+    refusal: { code: "GATE_NOT_FAILED" },
+    text: "ci / test가 실패하지 않음",
+  },
+  OTHER_FAILURES: {
+    refusal: {
+      code: "OTHER_FAILURES",
+      rows: [
+        rowOf(failure("tests / unit", "failure"), "test", {
+          code: "FAILED_STEPS",
+          steps: ["Run tests"],
+        }),
+        rowOf(
+          failure("runtime on windows-latest"),
+          "unassigned",
+          unassignedSigns
+        ),
+      ],
+    },
+    text: "다른 실패: tests / unit(시험 실패: 실패한 단계: Run tests), runtime on windows-latest(실행 컴퓨터 미배정: 실행기 없음, 단계 0개, 미배정 주석 있음)",
+  },
+  NO_UNASSIGNED_MACOS: {
+    refusal: { code: "NO_UNASSIGNED_MACOS" },
+    text: "미배정 macOS job 없음",
+  },
+  CHANGED_BETWEEN_CHECKS: {
+    refusal: {
+      code: "CHANGED_BETWEEN_CHECKS",
+      refusal: { code: "LATER_ATTEMPT", attempt: 2 },
+    },
+    text: "확인 사이에 상태가 바뀜: 시도 2: 자동 재시도는 첫 시도에서만 한다",
+  },
+};
+
+/** @type {{ [C in Unwritten["code"]]: { unwritten: Unwritten & { code: C }, text: string } }} */
+const unwrittenLines = {
+  SUMMARY_PATH_MISSING: {
+    unwritten: { code: "SUMMARY_PATH_MISSING" },
+    text: "job summary 경로 없음",
+  },
+  SUMMARY_WRITE_FAILED: {
+    unwritten: { code: "SUMMARY_WRITE_FAILED", cause: new Error("disk full") },
+    text: "job summary를 쓰지 못함: disk full",
+  },
+};
+
+/** @type {{ [C in GateNote["code"]]: { note: GateNote & { code: C }, text: string } }} */
+const gateNoteLines = {
+  CODE_OUTPUT_UNKNOWN: {
+    note: { code: "CODE_OUTPUT_UNKNOWN", value: "maybe" },
+    text: "unknown changes output: 'maybe'",
+  },
+  FILES_OUTPUT_UNKNOWN: {
+    note: { code: "FILES_OUTPUT_UNKNOWN", value: "", codeValue: "false" },
+    text: "unknown files output: '' (code 'false')",
+  },
+};
+
+/** @param {string[]} texts */
+const assertDistinct = (texts) =>
+  assert.equal(new Set(texts).size, texts.length);
+
+test("renders each failure code of the CI failure tools as its own text", () => {
+  for (const { cause, text } of Object.values(causeLines))
+    assert.equal(causeText(cause), text, cause.code);
+  assertDistinct(Object.values(causeLines).map(({ text }) => text));
+
+  for (const { detail, text } of [
+    ...Object.values(lookupFailureLines),
+    ...Object.values(incompleteLines),
+  ]) {
+    const failed = new LookupFailure(detail);
+    assert.equal(failed.message, text, detail.code);
+    assert.equal(failed.name, "LookupFailure");
+    assert.equal(failed.code, detail.code);
+    assert.deepEqual(failed.detail, detail);
+  }
+  assertDistinct(Object.values(lookupFailureLines).map(({ text }) => text));
+  assertDistinct(Object.values(incompleteLines).map(({ text }) => text));
+  // total_count가 없으면 없음이라 적는다.
+  assert.equal(
+    new LookupFailure({
+      code: "JOB_LIST_INCOMPLETE",
+      why: "COUNT_MISMATCH",
+      totalCount: undefined,
+      count: 2,
+    }).message,
+    "job 목록이 완전하지 않음: total_count 없음, jobs 2개"
+  );
+
+  for (const { detail, text } of Object.values(retryFailureLines)) {
+    const failed = new RetryFailure(detail);
+    assert.equal(failed.message, text, detail.code);
+    assert.equal(failed.name, "RetryFailure");
+    assert.equal(failed.code, detail.code);
+    assert.deepEqual(failed.detail, detail);
+    assert.equal(
+      retryError(detail),
+      `::error title=macOS 미배정 재시도::${text}\n`
+    );
+  }
+  assertDistinct(Object.values(retryFailureLines).map(({ text }) => text));
+  for (const [what, text] of Object.entries(lookupLines))
+    assert.equal(
+      new RetryFailure({
+        code: "LOOKUP_FAILED",
+        what: /** @type {Lookup} */ (what),
+        cause: "offline",
+      }).message,
+      text
+    );
+  assertDistinct(Object.values(lookupLines));
+
+  for (const { refusal, text } of Object.values(refusalLines))
+    assert.equal(refusalText(refusal), text, refusal.code);
+  assertDistinct(Object.values(refusalLines).map(({ text }) => text));
+
+  for (const { unwritten, text } of Object.values(unwrittenLines))
+    assert.deepEqual(annotationLines({ unverified: [], unwritten }), [
+      `::warning title=job summary::${text}`,
+    ]);
+  assertDistinct(Object.values(unwrittenLines).map(({ text }) => text));
+
+  for (const { note, text } of Object.values(gateNoteLines))
+    assert.equal(gateLog([], [note]), `${text}\n`, note.code);
+  assertDistinct(Object.values(gateNoteLines).map(({ text }) => text));
+});

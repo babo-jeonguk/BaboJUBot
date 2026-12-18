@@ -11,9 +11,11 @@ const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 const manifests = [
   ".",
   ...["apps", "packages"].flatMap((group) =>
+    // 의존성을 선언한 첫 패키지를 고르므로 폴더를 읽는 차례에 기대지 않게 이름 차례로 둔다.
     readdirSync(path.join(repository, group), { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => `${group}/${entry.name}`)
+      .sort()
   ),
 ]
   .filter((dir) => existsSync(path.join(repository, dir, "package.json")))
@@ -50,7 +52,7 @@ function installedManifest(load, specifier, name) {
 }
 
 const facts = new Map();
-/** @typedef {{ builtin?: boolean, required?: "namespace" | "value", requireError?: string, esmEntry?: boolean }} ModuleFacts */
+/** @typedef {{ builtin?: boolean, required?: "namespace" | "value", requireError?: unknown, esmEntry?: boolean }} ModuleFacts */
 function moduleFacts(specifier) {
   if (facts.has(specifier)) return facts.get(specifier);
   /** @type {ModuleFacts} */
@@ -73,9 +75,7 @@ function moduleFacts(specifier) {
           ? "namespace"
           : "value";
     } catch (error) {
-      found.requireError = String(
-        error instanceof Error ? error.message : error
-      ).split("\n")[0];
+      found.requireError = error;
     }
     const manifest = installedManifest(load, specifier, name);
     found.esmEntry =
@@ -97,13 +97,19 @@ const names = {
 
 const member = (root, path) => [root, ...path].join(".");
 
+// 빼놓은 까닭: 전역엔 가져오는 모양 없음, ESM 입구 없는 CJS 이름 내보내기는 Node 정적 분석 몫, require가 던짐, 두 입구가 따로임.
+/** @typedef {{ code: "GLOBAL_HAS_NO_IMPORT" } | { code: "CJS_NAMED_IMPORT_UNKNOWN" } | { code: "REQUIRE_THROWS", cause: unknown } | { code: "DUAL_ENTRY" }} SkipWhy */
+
 function plan(value, local) {
   const { path: valuePath } = value;
   const shapes = [];
   const skipped = [];
   const add = (shape, lines, ref, same = true) =>
     shapes.push({ shape, lines, ref, same });
-  const skip = (shape, reason) => skipped.push({ shape, reason });
+  /** @type {(shape: string, why: SkipWhy) => void} */
+  const skip = (shape, why) => {
+    skipped.push({ shape, why });
+  };
   if (value.module === undefined) {
     // 전역과 같은 값을 내보내는 모듈(node:process 등)은 그 모듈 값으로 따로 넘긴다.
     const { global } = value;
@@ -121,7 +127,7 @@ function plan(value, local) {
       names.picked
     );
     add("전역 객체 속성", "", member("globalThis", [global, ...valuePath]));
-    skip("가져오기·이름공간·require", "전역 값은 가져오는 모양이 없다");
+    skip("가져오기·이름공간·require", { code: "GLOBAL_HAS_NO_IMPORT" });
     if (local)
       add(
         "같은 이름의 지역 값",
@@ -140,10 +146,7 @@ function plan(value, local) {
   // ESM 입구가 없는 CJS는 기본 가져오기가 module.exports이고, 이름 내보내기가 import로 닿는지는 Node의 정적 분석(cjs-module-lexer)에 달렸다.
   const importable = known.builtin || known.esmEntry || isDefault;
   if (!importable)
-    skip(
-      "가져오기·이름공간",
-      "ESM 입구가 없는 CJS 모듈의 이름 내보내기가 import로 닿는지는 Node의 정적 분석에 달려 있다"
-    );
+    skip("가져오기·이름공간", { code: "CJS_NAMED_IMPORT_UNKNOWN" });
   else {
     if (isDefault)
       // 기본 내보내기는 가져올 때 언제나 이름을 새로 붙이므로 정식 모양과 이름 바꾼 가져오기가 같다. CJS면 그 값은 module.exports다.
@@ -190,13 +193,10 @@ function plan(value, local) {
     );
   }
   // CJS·내장 모듈의 기본 값은 require 결과 자체이고, ESM 모듈을 require한 결과는 이름공간이다.
-  if (known.requireError)
-    skip("require", `require하면 던진다: ${known.requireError}`);
+  if ("requireError" in known)
+    skip("require", { code: "REQUIRE_THROWS", cause: known.requireError });
   else if (known.required === "value" && known.esmEntry)
-    skip(
-      "require",
-      "CJS 입구와 ESM 입구가 따로라 같은 값을 준다는 보장이 없다"
-    );
+    skip("require", { code: "DUAL_ENTRY" });
   else if (isDefault && known.required !== "namespace")
     add(
       "require 결과",

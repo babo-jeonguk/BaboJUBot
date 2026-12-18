@@ -17,9 +17,24 @@ export function parseMarkdown(text) {
 // `--!>` 주석, NBSP)이 남는다. raw HTML 글에 `href`(대소문자 무관)가 있으면 그 자리는 판정할 수 없음이다. 링크는 Markdown으로 쓴다.
 const hrefText = /href/gi;
 
+/** @typedef {{ code: "RAW_HTML_HREF" }} LinkUndecidable */
+
+/** @param {LinkUndecidable} undecidable */
+export function linkUndecidableText(undecidable) {
+  switch (undecidable.code) {
+    case "RAW_HTML_HREF":
+      return "href in raw HTML (write the link in Markdown)";
+    default: {
+      /** @type {never} */
+      const unknown = undecidable.code;
+      return unknown;
+    }
+  }
+}
+
 /**
- * raw HTML 글의 `href`는 `undecidable`로 따로 내며, 호출자는 그것을 실패로 다룬다.
- * @returns {{ links: { url: string, line: number }[], undecidable: { reason: string, line: number }[] }}
+ * raw HTML 글의 `href`는 `undecidable`로 따로 내며, 호출자는 그것을 실패로 다룬다. 글은 `linkUndecidableText`가 만든다.
+ * @returns {{ links: { url: string, line: number }[], undecidable: (LinkUndecidable & { line: number })[] }}
  */
 export function linkTargets(tree) {
   const links = [];
@@ -30,7 +45,7 @@ export function linkTargets(tree) {
     else if (node.type === "html")
       for (const { index } of node.value.matchAll(hrefText))
         undecidable.push({
-          reason: "href in raw HTML (write the link in Markdown)",
+          code: "RAW_HTML_HREF",
           line:
             node.position.start.line +
             (node.value.slice(0, index).match(/\n/g) ?? []).length,

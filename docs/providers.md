@@ -283,7 +283,7 @@ BABOJUBOT_HOME="$product_root" node scripts/provider-smoke.mjs claude --allow-li
 # Required for codex/antigravity/kiro/grok/cursor: BABOJUBOT_SMOKE_MODEL=<cheapest-model-id>
 ```
 
-- For multi-scene live verification (45s background command, session resume, steering, cancel, session failure, compaction), run `node scripts/provider-live.mjs <conn> --allow-live` (`--record` saves raw recordings outside Git). `--scenes=a,b` validates scene names and connection capabilities before invoking any model and succeeds only when every selected scene passes all assertions (`scripts/live/provider-scenes.mjs`).
+- For multi-scene live verification (45s background command, session resume, steering, cancel, session failure, compaction), run `node scripts/provider-live.mjs <conn> --allow-live` (`--record` saves raw recordings outside Git). `--scenes=a,b` validates scene names and connection capabilities before invoking any model and succeeds only when every selected scene passes all assertions. Once a scene ends with an error, including at its scene deadline, the remaining selected scenes are not started and are reported as not run (`PREVIOUS_SCENE_FAILED`), because work the failed scene started on the server could otherwise run into the next scene (`scripts/live/provider-scenes.mjs`).
 - Automated tests use **synthetic** CLI/HTTP/SSE peers under `packages/runtime/test-fixtures` (never raw recordings); see [test-fixtures README](../packages/runtime/test-fixtures/README.md).
 
 ### Verifying a New OpenCode Version

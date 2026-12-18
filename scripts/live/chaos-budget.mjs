@@ -243,14 +243,18 @@ export function gateConnection(
       const budget = readBudget(budgetFile);
       if (live) {
         let ready = { status: "ready", reason: null };
+        /** 준비 확인이 던진 실패의 code. 거절 기록에 남겨 실행 뒤에도 원인을 읽는다. */
+        let readinessFailure = null;
         if (Date.now() >= readyUntil) {
           // 확인이 실패하면 그 원인을 남기고 준비되지 않은 것으로 본다. 아래에서 시작하지 않는다.
           ready = await continueAfterFailure(
             () => inner.checkReadiness(ctl.signal),
-            (error) =>
+            (error) => {
+              readinessFailure = failureCode(error);
               console.error(
-                `[chaos] readiness check failed (${failureCode(error)}); the live run is not started`
-              )
+                `[chaos] readiness check failed (${readinessFailure}); the live run is not started`
+              );
+            }
           );
           if (ready?.status === "ready") readyUntil = Date.now() + readyReuseMs;
         }
@@ -275,6 +279,7 @@ export function gateConnection(
             scene: budget?.scene ?? null,
             runId,
             reason: "no_free_model",
+            readinessFailure,
           });
           return refusal("no_free_model");
         }
