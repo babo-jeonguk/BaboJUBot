@@ -192,18 +192,12 @@ export function serverCheck({
             const final = await output.ready({ signal: stop.signal });
             if (final.kind === "failed") facts = final.failures;
             else if (typeof text === "string") {
-              const overviewText = text;
-              failures.push(
-                ...(await attemptEach([
-                  () =>
-                    report({
-                      code: "SERVER_READY",
-                      step: label,
-                      platform,
-                      fields: overviewFields(label, overviewText),
-                    }),
-                ]))
-              );
+              report({
+                code: "SERVER_READY",
+                step: label,
+                platform,
+                fields: overviewFields(label, text),
+              });
             } else if (failures.length === 0) {
               failures.push(
                 new Error(

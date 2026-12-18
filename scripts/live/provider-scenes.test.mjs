@@ -166,6 +166,26 @@ test("does not start the scenes after a scene that failed before its deadline", 
   });
 });
 
+test("keeps starting scenes after a scene whose checks failed", async () => {
+  const runner = sceneRunner({ chosen: ["a", "b"], timers: manualClock() });
+  const started = [];
+  await runner.attempt("a", 1000, async () => ({ ok: false }));
+  await runner.attempt("b", 1000, async () => {
+    started.push("b");
+    return { ok: true };
+  });
+  const skipped = await runner.attempt("z", 1000, async () => {
+    started.push("z");
+    return { ok: true };
+  });
+  assert.deepEqual(started, ["b"]);
+  assert.equal(skipped, undefined);
+  assert.deepEqual(runner.results, [
+    { scene: "a", ok: false },
+    { scene: "b", ok: true },
+  ]);
+});
+
 test("counts the session usage scene only when the session left its usage facts", () => {
   const now = Date.parse("2026-11-20T00:01:00Z");
   const row = {
