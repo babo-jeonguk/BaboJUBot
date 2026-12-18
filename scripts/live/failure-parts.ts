@@ -47,6 +47,8 @@ function detailFields(
       };
     case "NOT_READY_IN_TIME":
       return { ms: detail.ms };
+    case "START_UNREPORTED":
+      return { ms: detail.ms };
     case "NOT_KILLED":
       return detail.pid === undefined
         ? { ms: detail.ms }

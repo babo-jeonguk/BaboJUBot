@@ -25,6 +25,7 @@ export type Facts = {
 
 export type FailureFact =
   | { kind: "not-started"; start: FailedStart }
+  | { kind: "start-unreported"; ms: number }
   | { kind: "output-failed"; error: Error }
   | { kind: "exited"; exit: ExitFact; afterReadyLine: boolean }
   | { kind: "stopped"; reason: unknown }
@@ -39,6 +40,7 @@ export type WatchOutputOptions = {
   readyPattern: RegExp;
   timers: Clock;
   endLimitMs: number;
+  startReportMs: number;
 };
 
 export type ReadyOptions = {
@@ -120,14 +122,20 @@ function streamsOf(tree: OutputTree): { stdout: Readable; stderr: Readable } {
  */
 export function watchOutput(
   tree: OutputTree,
-  { tailChars, readyPattern, timers, endLimitMs }: WatchOutputOptions
+  {
+    tailChars,
+    readyPattern,
+    timers,
+    endLimitMs,
+    startReportMs,
+  }: WatchOutputOptions
 ): OutputWatch {
   const { stdout, stderr } = streamsOf(tree);
   let stdoutTail = "";
   let stderrTail = "";
   let pendingLine = "";
   let match: RegExpExecArray | undefined;
-  // 시작 보고는 트리의 첫 사실이고 감독 실행기가 늘 보낸다.
+  // 시작 보고는 트리의 첫 사실이고 감독 실행기가 늘 보낸다. 멈춤·시한 뒤에는 startReportMs까지만 기다린다.
   let startKnown = false;
   let startFailure: FailedStart | undefined;
   let outputFailures: readonly Error[] = [];
@@ -288,6 +296,9 @@ export function watchOutput(
       let late = false;
       let limitTimer: unknown;
       let limitArmed = false;
+      let startWaitTimer: unknown;
+      let startWaitArmed = false;
+      let startWaitOver = false;
 
       function cleanup(): void {
         factListeners.delete(onFacts);
@@ -296,17 +307,38 @@ export function watchOutput(
           limitArmed = false;
           timers.clearTimeout(limitTimer);
         }
+        if (startWaitArmed) {
+          startWaitArmed = false;
+          timers.clearTimeout(startWaitTimer);
+        }
       }
       function settle(outcome: ReadyOutcome): void {
         settled = true;
         cleanup();
         resolve(outcome);
       }
+      function armStartWait(): void {
+        if (startWaitArmed || startWaitOver || startKnown) return;
+        if (!late && signal?.aborted !== true) return;
+        startWaitArmed = true;
+        startWaitTimer = timers.setTimeout(() => {
+          startWaitArmed = false;
+          startWaitOver = true;
+          evaluate();
+        }, startReportMs);
+      }
       function evaluate(): void {
-        if (settled || !startKnown) return;
+        if (settled || (!startKnown && !startWaitOver)) return;
         const current = facts();
         const stopped = signal?.aborted === true;
-        const failures = failuresOf(current, { signal, late });
+        const known = failuresOf(current, { signal, late });
+        const failures =
+          startWaitOver && !startKnown
+            ? [
+                { kind: "start-unreported" as const, ms: startReportMs },
+                ...known,
+              ]
+            : known;
         if (
           current.exit !== undefined &&
           current.startFailure === undefined &&
@@ -329,9 +361,11 @@ export function watchOutput(
         evaluate();
       }
       function onAbort(): void {
+        armStartWait();
         evaluate();
       }
 
+      if (signal?.aborted === true) armStartWait();
       evaluate();
       if (settled) return;
       factListeners.add(onFacts);
@@ -342,6 +376,7 @@ export function watchOutput(
         limitTimer = timers.setTimeout(() => {
           limitArmed = false;
           late = true;
+          armStartWait();
           evaluate();
         }, delayMs);
       }

@@ -14,6 +14,7 @@ import {
   endLimitMs,
   folderRemoval,
   observeWithin,
+  supervisorStartLimitMs,
 } from "@babojubot/process/test-cleanup";
 import { gateConnection, writeSecretFile } from "./chaos-budget.mjs";
 import {
@@ -47,7 +48,7 @@ const outputTailChars = 3000;
 
 /** @typedef {{ exitCode: number | null, signal: NodeJS.Signals | null, output: ChaosExitOutput }} ChaosExitFields */
 
-/** @typedef {{ code: "NOT_STARTED", failure: ChaosStartFailure, reason: string } | { code: "EXITED_BEFORE_READY", afterReadyLine: boolean } & ChaosExitFields | { code: "NOT_READY_IN_TIME", ms: number } | { code: "NOT_KILLED", pid: number | undefined, ms: number }} ChaosServerFailureDetail */
+/** @typedef {{ code: "NOT_STARTED", failure: ChaosStartFailure, reason: string } | { code: "EXITED_BEFORE_READY", afterReadyLine: boolean } & ChaosExitFields | { code: "NOT_READY_IN_TIME", ms: number } | { code: "START_UNREPORTED", ms: number } | { code: "NOT_KILLED", pid: number | undefined, ms: number }} ChaosServerFailureDetail */
 
 /** @param {ChaosServerFailureDetail} detail */
 function failureMessage(detail) {
@@ -58,6 +59,8 @@ function failureMessage(detail) {
       return "chaos server exited before it was ready";
     case "NOT_READY_IN_TIME":
       return "chaos server was not ready in time";
+    case "START_UNREPORTED":
+      return `chaos server did not report its start within ${detail.ms / 1000}s`;
     case "NOT_KILLED":
       return `chaos server ${detail.pid} did not exit within ${detail.ms / 1000}s after SIGKILL`;
   }
@@ -179,9 +182,10 @@ export function chaosServer({
     });
     const output = watchOutput(child, {
       tailChars: outputTailChars,
-      readyPattern: /^chaos server ready \(pid \d+\)$/m,
+      readyPattern: /^chaos server ready \(pid \d+\)$/,
       timers,
       endLimitMs,
+      startReportMs: supervisorStartLimitMs,
     });
     const outcome = await output.ready({ signal, limitMs: readyMs });
     if (outcome.kind === "ready") {
@@ -216,6 +220,11 @@ export function chaosServer({
             { code: "NOT_READY_IN_TIME", ms: readyMs },
             { tail }
           );
+        case "start-unreported":
+          return startFailure(
+            { code: "START_UNREPORTED", ms: fact.ms },
+            { tail }
+          );
         case "stopped":
           return fact.reason;
         default: {
@@ -237,8 +246,7 @@ export function chaosServer({
         throw failure;
       }),
     ]);
-    info = JSON.parse(readFileSync(files.info, "utf8"));
-    return info;
+    throw new Error("a failed chaos server start must have thrown");
   }
 
   /** 사고 재현: 서버 프로세스만 강제로 끝내고 내장 DB와 프로바이더 프로세스는 남긴다. */

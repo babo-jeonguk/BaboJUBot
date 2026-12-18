@@ -14,6 +14,7 @@ export type BootCheckFailureResult =
   | { code: "STEP_STOPPED"; step: string; stop: StopReason }
   | { code: "STOPPED"; stop: StopReason }
   | { code: "SERVER_NOT_STARTED"; step: string; start: StartFailure }
+  | { code: "SERVER_START_UNREPORTED"; step: string; ms: number }
   | {
       code: "SERVER_EXITED_BEFORE_READY";
       step: string;
@@ -140,6 +141,8 @@ function line(result: BootCheckResult): string {
       return stopText(result.stop);
     case "SERVER_NOT_STARTED":
       return `${result.step}: could not start the server`;
+    case "SERVER_START_UNREPORTED":
+      return `${result.step}: the server tree did not report its start within ${result.ms} ms`;
     case "SERVER_EXITED_BEFORE_READY":
       return `${result.step}: server exited before it was ready`;
     case "SERVER_EXITED_BEFORE_OVERVIEW":

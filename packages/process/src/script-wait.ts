@@ -1,4 +1,8 @@
-import { combinedFailure, distinctParts } from "@babojubot/contracts/failure";
+import {
+  combinedFailure,
+  combinedParts,
+  distinctParts,
+} from "@babojubot/contracts/failure";
 import type { Timers } from "./within.ts";
 import { askUntil, pauseOn } from "./within-support.ts";
 
@@ -47,21 +51,8 @@ export function pollFor<T>(
     options.signal === undefined
       ? limit.signal
       : AbortSignal.any([limit.signal, options.signal]);
-  const ask = async (): Promise<T | undefined> => {
-    let value: T | undefined;
-    try {
-      value = await check(combined);
-    } catch (failure) {
-      if (combined.aborted)
-        throw combinedFailure(
-          distinctParts([combined.reason, failure]),
-          "polling failed after it stopped"
-        );
-      throw failure;
-    }
-    if (combined.aborted) throw combined.reason;
-    return value;
-  };
+  const ask = (): Promise<T | undefined> =>
+    ownedUntil((async () => check(combined))(), combined);
   const pause = async (): Promise<boolean> => {
     await pauseOn(timers, intervalMs, combined);
     combined.throwIfAborted();
@@ -73,8 +64,12 @@ export function pollFor<T>(
   const atLimit = options.atLimit;
   if (atLimit === undefined) return polling;
   return polling.catch((error: unknown) => {
-    if (error !== limitMarker) throw error;
-    return atLimit();
+    if (error === limitMarker) return atLimit();
+    const parts = combinedParts(error);
+    const rest = parts.filter((part) => part !== limitMarker);
+    if (rest.length === parts.length) throw error;
+    if (rest.length === 1) throw rest[0];
+    throw combinedFailure(rest, "polling failed after its limit");
   });
 }
 

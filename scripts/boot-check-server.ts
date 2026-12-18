@@ -5,7 +5,11 @@ import type {
   TreeExit,
   TreeLaunch,
 } from "@babojubot/process";
-import { observeWithin, pollFor } from "@babojubot/process/test-cleanup";
+import {
+  observeWithin,
+  pollFor,
+  supervisorStartLimitMs,
+} from "@babojubot/process/test-cleanup";
 import { launchAfterPrepare } from "./server-launch.ts";
 import {
   exitFields,
@@ -115,25 +119,6 @@ export function serverCheck({
 
   async function serveAndKill(label: string): Promise<void> {
     stop.throwIfStopped(label);
-    let server: ServerTree;
-    try {
-      server = await launchAfterPrepare(
-        { prepare, launch },
-        launchOptions,
-        stop.signal
-      );
-    } catch (error) {
-      if (stop.reason !== undefined && error === stop.signal.reason)
-        stop.throwIfStopped(label);
-      throw error;
-    }
-    servers.push(server);
-    const output = watchOutput(server, {
-      tailChars: 4000,
-      readyPattern,
-      timers,
-      endLimitMs,
-    });
     const stepStopped = (
       reason: StopReason,
       lastAttempt: string | undefined
@@ -153,6 +138,39 @@ export function serverCheck({
         throw new Error("the stop signal has no stop reason");
       return reason;
     };
+    let server: ServerTree;
+    try {
+      server = await launchAfterPrepare(
+        { prepare, launch },
+        launchOptions,
+        stop.signal
+      );
+    } catch (error) {
+      const reason = stop.reason;
+      if (reason !== undefined) {
+        if (error === stop.signal.reason) stop.throwIfStopped(label);
+        await attemptAll(
+          [
+            () => {
+              throw stepStopped(reason, undefined);
+            },
+            () => {
+              throw error;
+            },
+          ],
+          `${label}: the server check failed`
+        );
+      }
+      throw error;
+    }
+    servers.push(server);
+    const output = watchOutput(server, {
+      tailChars: 4000,
+      readyPattern,
+      timers,
+      endLimitMs,
+      startReportMs: supervisorStartLimitMs,
+    });
     const translate = (
       failure: FailureFact,
       overviewReached: boolean,
@@ -161,6 +179,17 @@ export function serverCheck({
       switch (failure.kind) {
         case "not-started":
           return serverNotStarted(label, failure.start, output.tail());
+        case "start-unreported":
+          return new BootCheckFailure(
+            {
+              code: "SERVER_START_UNREPORTED",
+              step: label,
+              ms: failure.ms,
+            },
+            {
+              detail: `${label}: the server tree did not report its start within ${failure.ms} ms\n${output.tail()}`,
+            }
+          );
         case "output-failed":
           return failure.error;
         case "exited": {
@@ -253,6 +282,19 @@ export function serverCheck({
             } catch (error) {
               reportFailure = { error };
             }
+          } else if (
+            text === ended ||
+            (text === undefined &&
+              urlFailure === undefined &&
+              pollFailure === undefined &&
+              reportFailure === undefined &&
+              checkFailure === undefined)
+          ) {
+            checkFailure = {
+              error: new Error(
+                "the overview check ended on a failure the final verdict does not hold"
+              ),
+            };
           }
         }
       }

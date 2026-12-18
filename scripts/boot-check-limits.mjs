@@ -7,7 +7,11 @@ import {
   stopSeconds,
 } from "@babojubot/db/admin";
 import { commandEndMs } from "@babojubot/process";
-import { folderRemoveMs, treeStopMs } from "@babojubot/process/test-cleanup";
+import {
+  folderRemoveMs,
+  supervisorStartLimitMs,
+  treeStopMs,
+} from "@babojubot/process/test-cleanup";
 import { serveSteps } from "./boot-check-flow.mjs";
 
 // 실행 전체의 시한. 지나면 멈춤을 요청한 것과 같다. CI 실측 전체 소요(macOS 약 5초, Windows 약 13초)의 9배 이상이다.
@@ -31,10 +35,12 @@ const unboundedDbWorkMs = 30_000;
 
 // 멈춤은 단계 사이에만 보이므로 가장 긴 길을 담는다: 열기 시작 때 멈춤이 오면
 // 열기, 닫기, 정리의 모든 단계를 차례로 지나간다. 남은 Postgres 단계는 상한 뒤에도 pg_ctl이 끝나기를 기다린다.
+// 서버 단계가 준비 줄을 기다리는 중 멈춤이 오면 시작 보고를 이만큼 더 기다린다.
 export const stopGraceMs =
   openStepMs +
   closeStepMs +
   serveSteps.length * treeStopMs +
+  supervisorStartLimitMs +
   cleanupTimeoutMs +
   commandEndMs +
   folderRemoveMs +

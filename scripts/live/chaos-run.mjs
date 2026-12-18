@@ -18,6 +18,7 @@ import {
   folderRemoveMs,
   ownedUntil,
   ProcessCheckFailure,
+  supervisorStartLimitMs,
   withOwner,
 } from "@babojubot/process/test-cleanup";
 import { processRecordPids } from "@babojubot/runtime";
@@ -94,7 +95,8 @@ export function chaosTestRun(bounds, { scenes, sceneMs }) {
     maxServerStarts * startMs +
       (maxServerStarts - 1) * serverKillWaitMs +
       fakeSceneBodyMs;
-  const startOverrunMs = bounds.prepareMs + serverKillWaitMs;
+  const startOverrunMs =
+    bounds.prepareMs + serverKillWaitMs + supervisorStartLimitMs;
   const sceneCleanupMs =
     serverStopGraceMs +
     bounds.treeStopMs +

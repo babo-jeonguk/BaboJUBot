@@ -52,6 +52,10 @@ const lines: {
     },
     text: "first start: could not start the server",
   },
+  SERVER_START_UNREPORTED: {
+    result: { code: "SERVER_START_UNREPORTED", step, ms: 10 },
+    text: "first start: the server tree did not report its start within 10 ms",
+  },
   SERVER_EXITED_BEFORE_READY: {
     result: {
       code: "SERVER_EXITED_BEFORE_READY",
