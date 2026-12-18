@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
+import { combinedParts } from "@babojubot/contracts";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
@@ -32,9 +33,6 @@ const rejectionOf = (promise) =>
     () => assert.fail("the server check did not fail"),
     (error) => error
   );
-
-const leavesOf = (error) =>
-  error instanceof AggregateError ? error.errors.flatMap(leavesOf) : [error];
 
 function callLog(owner) {
   const events = [];
@@ -347,7 +345,28 @@ ownedTest(
     exited.resolve(exit);
     clock.advance(overviewRetryMs);
     const thrown = await rejectionOf(running);
-    assert.ok(leavesOf(thrown).includes(outputFailure));
+    assert.deepStrictEqual(combinedParts(thrown), [outputFailure]);
+  }
+);
+
+ownedTest(
+  "carries an output error before the ready line exactly once",
+  "quick",
+  async (owner) => {
+    const outputFailure = new Error("stdout failed");
+    const { stdout, started, exited, server, calls } = harness(owner);
+    const attached = owner.signal();
+    stdout.on("newListener", (event) => {
+      if (event === "error") attached.fire();
+    });
+    const running = awaitedLater(server.serveAndKill(label));
+    started.resolve({ kind: "running" });
+    await owner.wait(attached.arrived, "BOOT_CHECK_SERVER_CALL");
+    stdout.destroy(outputFailure);
+    await calls.reached("killLeader");
+    exited.resolve(exit);
+    const thrown = await rejectionOf(running);
+    assert.deepStrictEqual(combinedParts(thrown), [outputFailure]);
   }
 );
 

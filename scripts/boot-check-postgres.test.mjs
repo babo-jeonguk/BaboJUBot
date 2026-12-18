@@ -71,6 +71,51 @@ ownedTest(
   }
 );
 
+ownedTest(
+  "does not run pg_ctl when the limit passes while pgCtl is pending",
+  "quick",
+  async (owner) => {
+    const clock = manualClock();
+    const gate = callGate(owner);
+    const limitMs = 30;
+    let runCount = 0;
+    const pendingPgCtl = Promise.withResolvers();
+    clock.setTimeout(() => pendingPgCtl.resolve("/bin/pg_ctl"), limitMs);
+    const running = awaitedLater(
+      stopLeftPostgres({
+        readPostmaster: () => ({ pid: 123, port: 5432 }),
+        pgCtl: () => {
+          gate.mark();
+          return pendingPgCtl.promise;
+        },
+        runPgCtl: async () => {
+          runCount++;
+          return { code: 0, signal: null, killed: false, stderr: "" };
+        },
+        alive: () => true,
+        note: () => {},
+        timers: clock,
+        dataDir: "/data",
+        stopSeconds: 5,
+        limitMs,
+        checkMs: 10,
+      })
+    );
+    await gate.reached();
+    await owner.wait(
+      owner.observe(clock.whenScheduled(limitMs), "the postgres stage timer"),
+      "FAKE_TIMER_SET"
+    );
+    clock.advance(limitMs);
+    const failure = await rejectionOf(running);
+    assert.deepStrictEqual(failure.result, {
+      code: "POSTGRES_NOT_STOPPED",
+      ms: limitMs,
+    });
+    assert.strictEqual(runCount, 0);
+  }
+);
+
 test("notes a failed pg_ctl once and resolves when the process is gone", async () => {
   const clock = manualClock();
   const notes = [];

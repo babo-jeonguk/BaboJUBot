@@ -1,31 +1,60 @@
-import { boundedBy } from "@babojubot/process/test-cleanup";
+/** 지금까지의 사실과 중지·시한으로 기다림을 끝낼 결과를 고른다. */
+function endOf(facts, { stopped, late }) {
+  if (facts.match !== undefined) return "ready";
+  if (facts.startFailure !== undefined || facts.outputFailure !== undefined)
+    return "failed";
+  if (facts.exit !== undefined && facts.exit.output !== "draining")
+    return "exited";
+  if (stopped) return "stopped";
+  if (late && facts.exit === undefined) return "late";
+  return undefined;
+}
 
 /**
- * 서버 트리의 출력 꼬리와 첫 출력 오류를 모아 두고 `ready`로 준비 줄이나 끝을 기다린다.
- * 꼬리는 `tailChars`만큼 남기고, 기다림 시한은 `ready`가 받는 `timers`로 잰다.
+ * 서버 트리의 출력 꼬리와 준비 줄·시작 실패·출력 오류·끝 사실을 만들 때부터 모은다.
+ * 꼬리는 `tailChars`만큼 남기고, 끝난 출력은 `timers`의 `endLimitMs` 안에서 닫힘을 기다린다.
  */
-export function watchOutput(tree, { tailChars }) {
+export function watchOutput(
+  tree,
+  { tailChars, readyPattern, timers, endLimitMs }
+) {
   const { stdout, stderr } = tree;
   let stdoutTail = "";
   let stderrTail = "";
   let pendingLine = "";
+  let match;
+  let startFailure;
   let hasOutputFailure = false;
   let outputFailure;
-  const lineListeners = new Set();
-  const failureListeners = new Set();
+  let exit;
+  let drainTimer;
+  let drainTimerArmed = false;
+  let stdoutClosed = stdout.readableEnded || stdout.destroyed;
+  let stderrClosed = stderr.readableEnded || stderr.destroyed;
+  const factListeners = new Set();
 
+  const notify = () => {
+    for (const listener of [...factListeners]) listener();
+  };
   const recordFailure = (error) => {
     if (hasOutputFailure) return;
     hasOutputFailure = true;
     outputFailure = error;
-    for (const listener of [...failureListeners]) listener();
+    notify();
   };
   for (const stream of [stdout, stderr]) stream.on("error", recordFailure);
+
   stdout.on("data", (chunk) => {
     const text = String(chunk);
     stdoutTail = (stdoutTail + text).slice(-tailChars);
     pendingLine += text;
-    for (const listener of [...lineListeners]) listener();
+    if (pendingLine.includes("\n") && match === undefined) {
+      const found = readyPattern.exec(pendingLine);
+      if (found) {
+        match = found;
+        notify();
+      }
+    }
     const lastNewline = pendingLine.lastIndexOf("\n");
     if (lastNewline !== -1) pendingLine = pendingLine.slice(lastNewline + 1);
     if (pendingLine.length > tailChars)
@@ -35,206 +64,129 @@ export function watchOutput(tree, { tailChars }) {
     stderrTail = (stderrTail + String(chunk)).slice(-tailChars);
   });
 
+  const closeOutput = () => {
+    if (!(stdoutClosed && stderrClosed)) return;
+    if (drainTimerArmed) {
+      drainTimerArmed = false;
+      timers.clearTimeout(drainTimer);
+    }
+    if (exit !== undefined && exit.output === "draining") {
+      exit = { value: exit.value, output: "closed" };
+      notify();
+    }
+  };
+  const onStdoutClosed = () => {
+    stdoutClosed = true;
+    closeOutput();
+  };
+  const onStderrClosed = () => {
+    stderrClosed = true;
+    closeOutput();
+  };
+  stdout.on("end", onStdoutClosed);
+  stdout.on("close", onStdoutClosed);
+  stderr.on("end", onStderrClosed);
+  stderr.on("close", onStderrClosed);
+
+  void tree.started.then((start) => {
+    if (start.kind !== "failed" || startFailure !== undefined) return;
+    startFailure = start;
+    notify();
+  });
+  void tree.exited.then((value) => {
+    if (exit !== undefined) return;
+    if (stdoutClosed && stderrClosed) {
+      exit = { value, output: "closed" };
+      notify();
+      return;
+    }
+    exit = { value, output: "draining" };
+    drainTimerArmed = true;
+    drainTimer = timers.setTimeout(() => {
+      drainTimerArmed = false;
+      if (exit === undefined || exit.output !== "draining") return;
+      exit = { value: exit.value, output: "open" };
+      notify();
+    }, endLimitMs);
+    notify();
+  });
+
   const tail = () => {
     const output = [stdoutTail, stderrTail].filter(Boolean).join("\n").trim();
     return output ? output.slice(-tailChars) : "(no output)";
   };
-  const failure = () => {
-    if (hasOutputFailure) return outputFailure;
-    if (stdout.errored) return stdout.errored;
-    if (stderr.errored) return stderr.errored;
-    return undefined;
+  const facts = () => {
+    const snapshot = {};
+    if (match !== undefined) snapshot.match = match;
+    if (startFailure !== undefined) snapshot.startFailure = startFailure;
+    let failure;
+    if (hasOutputFailure) failure = outputFailure;
+    else if (stdout.errored) failure = stdout.errored;
+    else if (stderr.errored) failure = stderr.errored;
+    if (failure !== undefined) snapshot.outputFailure = failure;
+    if (exit !== undefined)
+      snapshot.exit = { value: exit.value, output: exit.output };
+    return snapshot;
   };
 
   /**
-   * 준비 줄, 시작 실패, 출력 오류, 프로세스 끝, 시한 초과, 중지를 기다려 결과 객체로 끝낸다.
-   * 끝난 뒤의 출력은 `endLimitMs` 안에 닫히기를 기다리며, `timers`로 타이머를 재어 숨은 실제 시계가 없다.
+   * 사실이 바뀌거나 신호가 멈추거나 `limitMs`가 지나면 `endOf`로 결과를 정해 한 번만 이행한다.
+   * 기다림을 끝내면 붙인 리스너와 시한 타이머를 지운다.
+   * @param {{ signal: AbortSignal, limitMs?: number }} options
    */
-  function ready(pattern, options) {
-    const { signal, timers, endLimitMs, limitMs } = options;
+  function ready({ signal, limitMs }) {
     return new Promise((resolve) => {
-      const initialMatch = pattern.exec(pendingLine);
-      if (initialMatch) {
-        resolve({ kind: "ready", match: initialMatch });
-        return;
-      }
-      if (signal?.aborted) {
-        resolve({ kind: "stopped", stopped: signal.reason });
-        return;
-      }
-
-      const outputOpenMarker = new Error("the outputs stayed open");
       let settled = false;
-      let forcedOutcome;
-      let match;
-      let startFailure;
-      let failureNow = hasOutputFailure;
-      let failureError = outputFailure;
-      let stopSeen = false;
-      let stopReason;
-      let exitedSeen = false;
-      let exitValue;
-      let drainInProgress = false;
-      let drainDone = false;
-      let drainOpen = false;
-      let lateDue = false;
-      let limitArmed = false;
+      let late = false;
       let limitTimer;
+      let limitArmed = false;
 
-      let stdoutClosed = stdout.readableEnded || stdout.destroyed;
-      let stderrClosed = stderr.readableEnded || stderr.destroyed;
-      const bothClosed = Promise.withResolvers();
-      const markClosed = () => {
-        if (stdoutClosed && stderrClosed) bothClosed.resolve(undefined);
-      };
-      const onStdoutClosed = () => {
-        stdoutClosed = true;
-        markClosed();
-      };
-      const onStderrClosed = () => {
-        stderrClosed = true;
-        markClosed();
-      };
-      if (stdoutClosed && stderrClosed) bothClosed.resolve(undefined);
-      stdout.on("end", onStdoutClosed);
-      stdout.on("close", onStdoutClosed);
-      stderr.on("end", onStderrClosed);
-      stderr.on("close", onStderrClosed);
-
-      const clearLimit = () => {
-        if (!limitArmed) return;
-        limitArmed = false;
-        timers.clearTimeout(limitTimer);
-      };
-      const cleanup = () => {
-        lineListeners.delete(lineListener);
-        failureListeners.delete(failureListener);
-        stdout.off("end", onStdoutClosed);
-        stdout.off("close", onStdoutClosed);
-        stderr.off("end", onStderrClosed);
-        stderr.off("close", onStderrClosed);
+      function cleanup() {
+        factListeners.delete(onFacts);
         signal?.removeEventListener("abort", onAbort);
-        clearLimit();
-      };
-      const finishNow = (outcome) => {
-        if (settled) return;
+        if (limitArmed) {
+          limitArmed = false;
+          timers.clearTimeout(limitTimer);
+        }
+      }
+      function settle(kind, currentFacts) {
         settled = true;
         cleanup();
+        const outcome = { kind, facts: currentFacts };
+        if ((signal?.aborted ?? false) && kind !== "ready")
+          outcome.stopped = signal.reason;
         resolve(outcome);
-      };
-      const finish = (outcome) => {
-        if (settled || forcedOutcome !== undefined) return;
-        if (drainInProgress) {
-          forcedOutcome = outcome;
-          bothClosed.resolve(undefined);
-          return;
-        }
-        finishNow(outcome);
-      };
-      const decide = () => {
-        if (settled || forcedOutcome !== undefined) return;
-        if (match !== undefined) {
-          finish({ kind: "ready", match });
-          return;
-        }
-        if (startFailure !== undefined) {
-          finish({ kind: "not-started", start: startFailure });
-          return;
-        }
-        if (failureNow) {
-          finish({ kind: "output-failed", error: failureError });
-          return;
-        }
-        if (drainDone) {
-          finish({ kind: "exited", exit: exitValue, outputOpen: drainOpen });
-          return;
-        }
-        if (stopSeen) {
-          if (exitedSeen && !drainDone) {
-            finish({
-              kind: "exited",
-              exit: exitValue,
-              outputOpen: true,
-              stopped: stopReason,
-            });
-          } else {
-            finish({ kind: "stopped", stopped: stopReason });
-          }
-          return;
-        }
-        if (lateDue && !exitedSeen) finish({ kind: "late", limitMs });
-      };
-      const lineListener = () => {
-        if (settled || forcedOutcome !== undefined || match !== undefined)
-          return;
-        const found = pattern.exec(pendingLine);
-        if (!found) return;
-        match = found;
-        decide();
-      };
-      const failureListener = () => {
-        if (settled || forcedOutcome !== undefined) return;
-        failureNow = true;
-        failureError = outputFailure;
-        decide();
-      };
-      const onAbort = () => {
-        if (settled || forcedOutcome !== undefined) return;
-        stopSeen = true;
-        stopReason = signal?.reason;
-        decide();
-      };
-      const drainSettled = (open) => {
-        drainInProgress = false;
+      }
+      function evaluate() {
         if (settled) return;
-        if (forcedOutcome !== undefined) {
-          finishNow(forcedOutcome);
-          return;
-        }
-        drainDone = true;
-        drainOpen = open;
-        decide();
-      };
+        const currentFacts = facts();
+        const kind = endOf(currentFacts, {
+          stopped: signal?.aborted ?? false,
+          late,
+        });
+        if (kind !== undefined) settle(kind, currentFacts);
+      }
+      function onFacts() {
+        evaluate();
+      }
+      function onAbort() {
+        evaluate();
+      }
 
-      lineListeners.add(lineListener);
-      failureListeners.add(failureListener);
+      evaluate();
+      if (settled) return;
+      factListeners.add(onFacts);
       signal?.addEventListener("abort", onAbort, { once: true });
       if (limitMs !== undefined) {
         limitArmed = true;
         limitTimer = timers.setTimeout(() => {
           limitArmed = false;
-          if (settled || forcedOutcome !== undefined) return;
-          lateDue = true;
-          decide();
+          late = true;
+          evaluate();
         }, limitMs);
       }
-      tree.started.then((start) => {
-        if (settled || forcedOutcome !== undefined) return;
-        if (start.kind !== "failed") return;
-        startFailure = start;
-        decide();
-      });
-      tree.exited.then((exit) => {
-        if (settled || forcedOutcome !== undefined) return;
-        exitedSeen = true;
-        exitValue = exit;
-        clearLimit();
-        drainInProgress = true;
-        boundedBy(() => bothClosed.promise, {
-          ms: endLimitMs,
-          expired: () => outputOpenMarker,
-          timers,
-        }).then(
-          () => drainSettled(false),
-          (drainFailure) => {
-            if (drainFailure !== outputOpenMarker) throw drainFailure;
-            drainSettled(true);
-          }
-        );
-      });
-      if (failureNow) queueMicrotask(decide);
     });
   }
 
-  return { tail, failure, ready };
+  return { tail, facts, ready };
 }
