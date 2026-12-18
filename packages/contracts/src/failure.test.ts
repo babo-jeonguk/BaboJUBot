@@ -5,6 +5,7 @@ import {
   combinedFailure,
   combinedParts,
   continueAfterFailure,
+  distinctParts,
   failureCode,
   failureMessage,
   hasErrorCode,
@@ -316,6 +317,24 @@ describe("combinedParts", () => {
     );
     const [alone] = combinedParts(first);
     expect(alone).toBe(first);
+  });
+});
+
+describe("distinctParts", () => {
+  it("spreads combined failures and keeps each failure once in first-seen order", () => {
+    const [a, b, c] = ["EA", "EB", "EC"].map(coded);
+    const parts = distinctParts([a, combinedFailure([a, b], "nested"), b, c]);
+    expect(parts).toHaveLength(3);
+    expect(parts[0]).toBe(a);
+    expect(parts[1]).toBe(b);
+    expect(parts[2]).toBe(c);
+    expect(distinctParts([])).toEqual([]);
+    const first = coded("EBUSY");
+    const second = coded("EBUSY");
+    const sameMessage = distinctParts([first, second]);
+    expect(sameMessage).toHaveLength(2);
+    expect(sameMessage[0]).toBe(first);
+    expect(sameMessage[1]).toBe(second);
   });
 });
 

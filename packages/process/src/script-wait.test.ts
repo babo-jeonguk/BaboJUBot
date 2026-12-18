@@ -1,3 +1,4 @@
+import { combinedParts } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { manualClock } from "./test-support.ts";
 import {
@@ -38,7 +39,7 @@ describe("pollFor", () => {
     expect(clock.scheduled()).toEqual([]);
   });
 
-  it("stops an async check at once with the stop reason and aborts the signal the check received", async () => {
+  it("stops an async check as soon as the check ends after the stop and aborts the signal the check received", async () => {
     const clock = manualClock();
     const stop = new AbortController();
     let asked = 0;
@@ -48,7 +49,11 @@ describe("pollFor", () => {
         (signal: AbortSignal) => {
           asked++;
           seen = signal;
-          return new Promise<string | undefined>(() => {});
+          return new Promise<string | undefined>((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          });
         },
         {
           intervalMs: 10,
@@ -66,6 +71,12 @@ describe("pollFor", () => {
     expect(seen?.aborted).toBe(true);
     expect(seen?.reason).toBe(reason);
     expect(asked).toBe(1);
+    const thrown = await polling.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(thrown).toBe(reason);
+    expect(thrown).not.toBeInstanceOf(AggregateError);
   });
 
   it("rejects with the expired object when the limit passes during an async check and aborts the check's signal", async () => {
@@ -77,7 +88,11 @@ describe("pollFor", () => {
       pollFor(
         (signal: AbortSignal) => {
           seen = signal;
-          return new Promise<string | undefined>(() => {});
+          return new Promise<string | undefined>((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          });
         },
         {
           intervalMs: 10,
@@ -93,6 +108,12 @@ describe("pollFor", () => {
     expect(expired).toHaveBeenCalledOnce();
     expect(seen?.aborted).toBe(true);
     expect(seen?.reason).toBe(passed);
+    const thrown = await polling.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(thrown).toBe(passed);
+    expect(thrown).not.toBeInstanceOf(AggregateError);
   });
 
   it("resolves with atLimit's value at the limit and aborts the check's signal", async () => {
@@ -103,7 +124,11 @@ describe("pollFor", () => {
       pollFor(
         (signal: AbortSignal) => {
           seen = signal;
-          return new Promise<string | undefined>(() => {});
+          return new Promise<string | undefined>((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          });
         },
         {
           intervalMs: 10,
@@ -119,6 +144,9 @@ describe("pollFor", () => {
     expect(atLimit).toHaveBeenCalledOnce();
     expect(seen?.aborted).toBe(true);
     expect(clock.scheduled()).toEqual([]);
+    const result: unknown = await polling;
+    expect(result).toBe("limit value");
+    expect(result).not.toBeInstanceOf(AggregateError);
   });
 
   it("clears the limit timer when the value arrives before the limit with atLimit", async () => {
@@ -145,33 +173,61 @@ describe("pollFor", () => {
     const stop = new AbortController();
     const stopReason = new Error("stopped");
     const stopping = awaitedLater(
-      pollFor(() => new Promise<string | undefined>(() => {}), {
-        intervalMs: 10,
-        timeoutMs: 30,
-        timers: stoppedClock,
-        expired: () => new Error("the limit passed"),
-        signal: stop.signal,
-      })
+      pollFor(
+        (signal: AbortSignal) =>
+          new Promise<string | undefined>((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          }),
+        {
+          intervalMs: 10,
+          timeoutMs: 30,
+          timers: stoppedClock,
+          expired: () => new Error("the limit passed"),
+          signal: stop.signal,
+        }
+      )
     );
     stop.abort(stopReason);
     stoppedClock.advance(30);
     await expect(stopping).rejects.toBe(stopReason);
+    const stoppedThrown = await stopping.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(stoppedThrown).toBe(stopReason);
+    expect(stoppedThrown).not.toBeInstanceOf(AggregateError);
 
     const expiredClock = manualClock();
     const lateStop = new AbortController();
     const expiredReason = new Error("the limit passed");
     const expiring = awaitedLater(
-      pollFor(() => new Promise<string | undefined>(() => {}), {
-        intervalMs: 10,
-        timeoutMs: 30,
-        timers: expiredClock,
-        expired: () => expiredReason,
-        signal: lateStop.signal,
-      })
+      pollFor(
+        (signal: AbortSignal) =>
+          new Promise<string | undefined>((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          }),
+        {
+          intervalMs: 10,
+          timeoutMs: 30,
+          timers: expiredClock,
+          expired: () => expiredReason,
+          signal: lateStop.signal,
+        }
+      )
     );
     expiredClock.advance(30);
     lateStop.abort(new Error("stopped"));
     await expect(expiring).rejects.toBe(expiredReason);
+    const expiredThrown = await expiring.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(expiredThrown).toBe(expiredReason);
+    expect(expiredThrown).not.toBeInstanceOf(AggregateError);
   });
 
   it("rejects with an already aborted signal's reason without asking the check", async () => {
@@ -234,6 +290,104 @@ describe("pollFor", () => {
       scheduled: [],
     });
   });
+
+  it("pollFor waits for an asking check after a stop and keeps its failure", async () => {
+    const clock = manualClock();
+    const stop = new AbortController();
+    const stopReason = new Error("stopped");
+    const asking = Promise.withResolvers<string | undefined>();
+    let seen: AbortSignal | undefined;
+    let settled = false;
+    const polling = awaitedLater(
+      pollFor(
+        (signal: AbortSignal) => {
+          seen = signal;
+          return asking.promise;
+        },
+        { intervalMs: 10, timers: clock, signal: stop.signal }
+      ).finally(() => {
+        settled = true;
+      })
+    );
+    stop.abort(stopReason);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    expect(seen?.aborted).toBe(true);
+    const late = new Error("late");
+    asking.reject(late);
+    const thrown = await polling.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(thrown).toBeInstanceOf(AggregateError);
+    const parts = combinedParts(thrown);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toBe(stopReason);
+    expect(parts[1]).toBe(late);
+  });
+
+  it("pollFor does not settle before the asking check ends and starts no check after a stop", async () => {
+    const clock = manualClock();
+    const stop = new AbortController();
+    const stopReason = new Error("stopped");
+    const asking = Promise.withResolvers<string | undefined>();
+    let asked = 0;
+    let settled = false;
+    const polling = awaitedLater(
+      pollFor(
+        () => {
+          asked++;
+          return asking.promise;
+        },
+        {
+          intervalMs: 10,
+          timeoutMs: 100,
+          timers: clock,
+          expired: () => new Error("the limit passed"),
+          signal: stop.signal,
+        }
+      ).finally(() => {
+        settled = true;
+      })
+    );
+    expect(asked).toBe(1);
+    stop.abort(stopReason);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    asking.resolve(undefined);
+    const thrown = await polling.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(thrown).toBe(stopReason);
+    expect(thrown).not.toBeInstanceOf(AggregateError);
+    clock.advance(30);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(asked).toBe(1);
+    expect(clock.scheduled()).toEqual([]);
+  });
+
+  it("pollFor rejects with the stop reason when the asking check returns a value after the stop", async () => {
+    const clock = manualClock();
+    const stop = new AbortController();
+    const stopReason = new Error("stopped");
+    const asking = Promise.withResolvers<string | undefined>();
+    const polling = awaitedLater(
+      pollFor(() => asking.promise, {
+        intervalMs: 10,
+        timers: clock,
+        signal: stop.signal,
+      })
+    );
+    stop.abort(stopReason);
+    asking.resolve("ready");
+    const thrown = await polling.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(thrown).toBe(stopReason);
+    expect(thrown).not.toBeInstanceOf(AggregateError);
+  });
 });
 
 describe("boundedBy", () => {
@@ -257,7 +411,11 @@ describe("boundedBy", () => {
       boundedBy(
         (signal: AbortSignal) => {
           signals.push(signal);
-          return new Promise<string>(() => {});
+          return new Promise<string>((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          });
         },
         { ms: 50, timers: clock, expired }
       )
@@ -269,6 +427,71 @@ describe("boundedBy", () => {
     const seen = signals.at(0);
     expect(seen?.aborted).toBe(true);
     expect(seen?.reason).toBe(failure);
+    const thrown = await waiting.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(thrown).toBe(failure);
+    expect(thrown).not.toBeInstanceOf(AggregateError);
+  });
+
+  it("boundedBy waits for the work to end after the limit and keeps its different failure", async () => {
+    const clock = manualClock();
+    const expired = new Error("the limit passed");
+    const work = Promise.withResolvers<string>();
+    let seen: AbortSignal | undefined;
+    let settled = false;
+    const running = awaitedLater(
+      boundedBy(
+        (signal: AbortSignal) => {
+          seen = signal;
+          return work.promise;
+        },
+        { ms: 50, timers: clock, expired: () => expired }
+      ).finally(() => {
+        settled = true;
+      })
+    );
+    expect(clock.scheduled()).toEqual([50]);
+    clock.advance(50);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    expect(seen?.aborted).toBe(true);
+    const late = new Error("late");
+    work.reject(late);
+    const thrown = await running.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(thrown).toBeInstanceOf(AggregateError);
+    const parts = combinedParts(thrown);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toBe(expired);
+    expect(parts[1]).toBe(late);
+    expect(clock.scheduled()).toEqual([]);
+  });
+
+  it("boundedBy rejects with the limit failure when the work ends with a value after the limit", async () => {
+    const clock = manualClock();
+    const expired = new Error("the limit passed");
+    const work = Promise.withResolvers<string>();
+    const running = awaitedLater(
+      boundedBy(() => work.promise, {
+        ms: 50,
+        timers: clock,
+        expired: () => expired,
+      })
+    );
+    expect(clock.scheduled()).toEqual([50]);
+    clock.advance(50);
+    work.resolve("value");
+    const thrown = await running.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(thrown).toBe(expired);
+    expect(thrown).not.toBeInstanceOf(AggregateError);
+    expect(clock.scheduled()).toEqual([]);
   });
 
   it("rejects with the work's own failure when it fails before the limit, with no timers left", async () => {
