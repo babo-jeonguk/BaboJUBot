@@ -718,6 +718,7 @@ export const processNonLaunchers = [
   "pollWithin",
   "pollFor",
   "boundedBy",
+  "ownedUntil",
   "observeWithin",
   "manualClock",
   "permissionDenial",
