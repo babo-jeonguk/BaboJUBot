@@ -95,6 +95,51 @@ describe("pollFor", () => {
     expect(seen?.reason).toBe(passed);
   });
 
+  it("resolves with atLimit's value at the limit and aborts the check's signal", async () => {
+    const clock = manualClock();
+    const atLimit = vi.fn(() => "limit value");
+    let seen: AbortSignal | undefined;
+    const polling = awaitedLater(
+      pollFor(
+        (signal: AbortSignal) => {
+          seen = signal;
+          return new Promise<string | undefined>(() => {});
+        },
+        {
+          intervalMs: 10,
+          timeoutMs: 30,
+          timers: clock,
+          atLimit,
+        }
+      )
+    );
+    await vi.waitFor(() => expect(clock.scheduled()).toEqual([30]));
+    clock.advance(30);
+    expect(await polling).toBe("limit value");
+    expect(atLimit).toHaveBeenCalledOnce();
+    expect(seen?.aborted).toBe(true);
+    expect(clock.scheduled()).toEqual([]);
+  });
+
+  it("clears the limit timer when the value arrives before the limit with atLimit", async () => {
+    const clock = manualClock();
+    const answers: (string | undefined)[] = [undefined, "ready"];
+    const atLimit = vi.fn(() => "late");
+    const polling = awaitedLater(
+      pollFor(() => answers.shift(), {
+        intervalMs: 10,
+        timeoutMs: 100,
+        timers: clock,
+        atLimit,
+      })
+    );
+    await vi.waitFor(() => expect(clock.scheduled()).toEqual([100, 10]));
+    clock.advance(10);
+    expect(await polling).toBe("ready");
+    expect(atLimit).not.toHaveBeenCalled();
+    expect(clock.scheduled()).toEqual([]);
+  });
+
   it("decides stop and limit in the same turn by whichever happens first", async () => {
     const stoppedClock = manualClock();
     const stop = new AbortController();

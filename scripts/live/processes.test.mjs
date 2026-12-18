@@ -143,16 +143,25 @@ ownedTest(
     assert.deepEqual(
       await owner.step(
         "SCRIPT_COMMANDS_ENDED",
-        () => stillRunning([stopped.pid], commandEndWaitMs, realClock),
+        () =>
+          stillRunning(
+            [stopped.pid],
+            commandEndWaitMs,
+            realClock,
+            processAlive
+          ),
         { cap: commandEndWaitMs + outerMarginMs }
       ),
       { ended: [stopped.pid], left: [], checkFailures: [] }
     );
-    assert.deepEqual(await stillRunning([alive.pid], 0, realClock), {
-      ended: [],
-      left: [alive.pid],
-      checkFailures: [],
-    });
+    assert.deepEqual(
+      await stillRunning([alive.pid], 0, realClock, processAlive),
+      {
+        ended: [],
+        left: [alive.pid],
+        checkFailures: [],
+      }
+    );
   }
 );
 
@@ -202,7 +211,13 @@ ownedTest(
     // 끈 자식은 거두어지기 전까지 있는 것으로 답해 보통 두 번 이상 묻는다: 조회가 실패한 번호는 그 사이에 다시 묻지 않는다.
     const { ended, left, checkFailures } = await owner.step(
       "SCRIPT_COMMANDS_ENDED",
-      () => stillRunning([1, stopped.pid], commandEndWaitMs, realClock),
+      () =>
+        stillRunning(
+          [1, stopped.pid],
+          commandEndWaitMs,
+          realClock,
+          processAlive
+        ),
       { cap: commandEndWaitMs + outerMarginMs }
     );
     assert.deepEqual(
@@ -259,7 +274,9 @@ ownedTest(
   "quick",
   async (owner) => {
     const clock = manualClock();
-    const running = awaitedLater(stillRunning([process.pid], 60_000, clock));
+    const running = awaitedLater(
+      stillRunning([process.pid], 60_000, clock, processAlive)
+    );
     await owner.wait(
       owner.observe(clock.whenScheduled(60_000), "the end limit timer"),
       "FAKE_TIMER_SET"
@@ -268,6 +285,29 @@ ownedTest(
     assert.deepEqual(await running, {
       ended: [],
       left: [process.pid],
+      checkFailures: [],
+    });
+  }
+);
+
+ownedTest(
+  "a process that ends at the limit is reported ended after one final check",
+  "quick",
+  async (owner) => {
+    const clock = manualClock();
+    let alive = true;
+    const running = awaitedLater(
+      stillRunning([process.pid], 300, clock, () => alive)
+    );
+    await owner.wait(
+      owner.observe(clock.whenScheduled(100), "the poll interval timer"),
+      "FAKE_TIMER_SET"
+    );
+    alive = false;
+    clock.advance(300);
+    assert.deepEqual(await running, {
+      ended: [process.pid],
+      left: [],
       checkFailures: [],
     });
   }
