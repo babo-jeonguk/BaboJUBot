@@ -15,6 +15,8 @@ import { openEphemeralDatabase } from "@babojubot/db";
 import { agentSessions } from "@babojubot/db/admin";
 import { eq } from "drizzle-orm";
 import { startServer } from "@babojubot/server";
+import { realClock } from "@babojubot/process";
+import { pollFor } from "@babojubot/process/test-cleanup";
 import { withCheckServer } from "./live/check-server.mjs";
 import { matchingPids } from "./live/processes.mjs";
 import {
@@ -207,25 +209,34 @@ async function scenes({ database, server }) {
     };
   };
   const newest = async () => (await runs())[0];
-  const started = async (previousId, withinMs = 90000) => {
-    const deadline = Date.now() + withinMs;
-    while (Date.now() < deadline) {
-      const run = await newest();
-      if (run && run.id !== previousId && run.status === "running") {
-        const full = await detail(run.id);
-        if (activityTypes(full).length) return run;
+  const started = (previousId, withinMs = 90000) =>
+    pollFor(
+      async () => {
+        const run = await newest();
+        if (run && run.id !== previousId && run.status === "running") {
+          const full = await detail(run.id);
+          if (activityTypes(full).length) return run;
+        }
+        return undefined;
+      },
+      {
+        intervalMs: 500,
+        timeoutMs: withinMs,
+        expired: () => new Error("run did not start"),
+        timers: realClock,
       }
-      await sleep(500);
-    }
-    throw new Error("run did not start");
-  };
+    );
   const ended = async (id, everyMs) => {
-    const deadline = Date.now() + runEndMs;
-    while ((await detail(id)).status === "running") {
-      if (Date.now() > deadline)
-        throw new Error(`run ${id} did not end in ${runEndMs / 1000}s`);
-      await sleep(everyMs);
-    }
+    await pollFor(
+      async () => ((await detail(id)).status === "running" ? undefined : true),
+      {
+        intervalMs: everyMs,
+        timeoutMs: runEndMs,
+        expired: () =>
+          new Error(`run ${id} did not end in ${runEndMs / 1000}s`),
+        timers: realClock,
+      }
+    );
   };
   const wanted = (name) => chosen.scenes.includes(name);
   const attempt = async (name, body) => {
