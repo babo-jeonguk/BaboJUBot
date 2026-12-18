@@ -353,3 +353,15 @@ ownedTest(
     assert.deepEqual(counts(), before);
   }
 );
+
+ownedTest(
+  "failure() reports a stream destroyed with an error before its error event",
+  "quick",
+  async () => {
+    const { tree, stdout } = fakeTree();
+    const output = watchOutput(tree, { tailChars: 100 });
+    const failure = new Error("stdout failed");
+    stdout.destroy(failure);
+    assert.strictEqual(output.failure(), failure);
+  }
+);
