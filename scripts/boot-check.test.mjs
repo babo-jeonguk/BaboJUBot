@@ -25,6 +25,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const oldDefaultPort = 38417;
 const overviewFieldCount = Object.keys(overviewSchema.shape).length;
 const platform = process.platform;
+const noInterrupt =
+  process.platform === "win32"
+    ? "Windows has no interrupt for a running tree"
+    : false;
 
 ownedTest(
   "boot check ignores inherited database, host, shutdown, and provider settings",
@@ -62,7 +66,7 @@ ownedTest(
   }
 );
 
-// 시한이 이미 지난 채로 띄워도 서버 시작은 끊지 않으므로, 첫 서버가 뜬 뒤 첫 단계의 개요 확인 앞에서 멈추고 그것들을 치운다.
+// 시한이 이미 지난 채로 띄우면 서버를 띄우기 전에 멈추고 아무것도 남기지 않는다.
 ownedTest(
   "boot check stops at its own deadline and leaves nothing behind",
   "process",
@@ -91,6 +95,54 @@ ownedTest(
   }
 );
 
+ownedTest(
+  "boot check stops on an interrupt after its server is up and leaves nothing behind",
+  "process",
+  async (owner) => {
+    const ready = render([
+      {
+        code: "SERVER_READY",
+        step: "first start",
+        platform,
+        fields: overviewFieldCount,
+      },
+    ]);
+    let interrupted = false;
+    const run = await runBootCheck(owner, pollutedEnv(), {
+      onStdout: (stdout, tree) => {
+        if (interrupted || !stdout.includes(ready)) return;
+        interrupted = true;
+        tree.interrupt();
+      },
+    });
+    assert.deepEqual(
+      { start: run.start, exit: run.exit, left: run.left },
+      {
+        start: { kind: "running" },
+        exit: { code: 1, signal: null },
+        left: noLeftovers,
+      },
+      run.stderr
+    );
+    const stoppedLines = ["first start", "start after a killed server"].map(
+      (step) =>
+        render([
+          {
+            code: "STEP_STOPPED",
+            step,
+            stop: { code: "SIGNAL", signal: "SIGINT" },
+          },
+        ]).trimEnd()
+    );
+    const lines = run.stdout.split("\n");
+    assert.equal(lines.length, 3, run.stderr);
+    assert.equal(lines[2], "");
+    assert.equal(lines[0], ready.trimEnd());
+    assert.ok(stoppedLines.some((line) => line === lines[1]));
+  },
+  { skip: noInterrupt }
+);
+
 const noLeftovers = Object.freeze({
   folders: Object.freeze([]),
   processes: Object.freeze([]),
@@ -104,12 +156,16 @@ const noLeftovers = Object.freeze({
 
 /** @typedef {import("@babojubot/process/test-cleanup").TieredOwner} TieredOwner */
 
+/** @typedef {{ onStdout?: (stdout: string, tree: import("@babojubot/process").LaunchedTree) => void }} BootCheckHooks */
+
+/** @typedef {(owner: TieredOwner, env: NodeJS.ProcessEnv, hooks?: BootCheckHooks) => Promise<BootCheckRun>} RunBootCheck */
+
 /**
  * 트리 끄기는 남은 것을 조용히 끄므로, 끄기 전에 남은 것을 한 번 봐야 boot-check가 스스로 치우지 못한 것이 드러난다.
  * stderr는 판정하지 않는 진단이라 실패 글에만 싣는다.
- * @type {(owner: TieredOwner, env: NodeJS.ProcessEnv) => Promise<BootCheckRun>}
+ * @type {RunBootCheck}
  */
-async function runBootCheck(owner, env) {
+async function runBootCheck(owner, env, { onStdout } = {}) {
   const scope = await owner.within(
     owner.make("boot-check-supervised-"),
     "SCRIPT_TEST_FOLDER"
@@ -151,6 +207,7 @@ async function runBootCheck(owner, env) {
   stderr.setEncoding("utf8");
   stdout.on("data", (chunk) => {
     outputs.stdout += chunk;
+    onStdout?.(outputs.stdout, tree);
   });
   stderr.on("data", (chunk) => {
     outputs.stderr += chunk;
