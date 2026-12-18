@@ -52,6 +52,15 @@ import {
   sceneOutcome,
 } from "./chaos-scenes.mjs";
 
+/** 본문이 끝난 뒤 맡긴 일. 아무도 그 끝을 기다리지 않으므로 시작하지 않고 실패로 남긴다. */
+class HandedAfterBody extends Error {
+  name = "HandedAfterBody";
+  code = "HANDED_AFTER_BODY";
+  constructor() {
+    super("work was handed to the scene after its body ended");
+  }
+}
+
 /**
  * 가짜 연결 장면 본문의 API 호출 몫. 셀 수 없음: 루프백 API 왕복, 조용함 판정(`quietMs`), 가짜 준비 확인. 덮는 것: 가짜 연결 장면
  * 본문에서 가짜 명령 밖의 시간.
@@ -348,8 +357,7 @@ async function runScene({
     },
     /** 장면 본문과 함께 돌리는 일을 맡긴다. 일은 장면 신호를 따라야 하고(그 끝의 상한은 장면 시한), 맡긴 일의 실패는 목록으로 모아 본문이 끝난 뒤 장면 실패에 더하며, 본문이 어떻게 끝나든 정리 전에 그 끝을 기다린다. */
     alongside: (work) => {
-      if (bodyEnded)
-        throw new Error("work was handed to the scene after its body ended");
+      if (bodyEnded) throw new HandedAfterBody();
       sceneSignal.throwIfAborted();
       companions.push(attemptEach([work]));
     },

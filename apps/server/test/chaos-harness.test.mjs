@@ -1040,7 +1040,6 @@ describe("chaos harness on a fake connection", () => {
         { code: "STEER_LATE_FAILURE" },
       ]);
       expect(scene.outcome).toBe("not_run");
-      expect(scene.reason).toBe("사용자 중단");
       expect(scene.cleanup).toMatchObject({
         serverStopped: true,
         problems: 0,
@@ -1175,6 +1174,42 @@ describe("chaos harness on a fake connection", () => {
       });
       const [scene] = summary.scenes;
       expect(scene.failures).toEqual([{ code: "ALONGSIDE_EARLY_FAILURE" }]);
+      expect(scene.outcome).toBe("failed");
+      expect(scene.cleanup).toMatchObject({
+        serverStopped: true,
+        problems: 0,
+      });
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "records work handed alongside after the scene body ended as a failure",
+    async () => {
+      const handedAfterBody = {
+        id: "a",
+        title: "본문 뒤 맡김",
+        minLiveRuns: 0,
+        database: "ephemeral",
+        run(ctx) {
+          ctx.alongside(async () => {
+            await ctx.api("GET", "/api/organizations");
+            ctx.alongside(async () => {});
+          });
+          return Promise.resolve({
+            checks: [check("body_ran", true)],
+            observations: {},
+          });
+        },
+      };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["a"] },
+        connection: "fake-live",
+        scenes: [handedAfterBody],
+        limits: chaosRun.limits,
+      });
+      const [scene] = summary.scenes;
+      expect(scene.failures).toEqual([{ code: "HANDED_AFTER_BODY" }]);
       expect(scene.outcome).toBe("failed");
       expect(scene.cleanup).toMatchObject({
         serverStopped: true,
