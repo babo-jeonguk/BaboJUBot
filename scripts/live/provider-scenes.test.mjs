@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { manualClock } from "@babojubot/process/test-support";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   liveScenes,
   movedToFreshSession,
   parseScenes,
   sameSession,
+  sceneRunner,
   ScenesRefused,
   usageFacts,
   verdict,
 } from "./provider-scenes.mjs";
-import * as scenesModule from "./provider-scenes.mjs";
 
 const all = { steer: true, precompact: true };
 const none = { steer: false, precompact: false };
@@ -110,19 +111,20 @@ test("counts a scene left unrun after a failed scene as not run, not failed", ()
 });
 
 test("does not start the scenes after a scene that ended at its deadline", async () => {
-  assert.equal(typeof scenesModule.sceneRunner, "function");
   const timers = manualClock();
-  const runner = scenesModule.sceneRunner({ chosen: ["a", "b"], timers });
+  const runner = sceneRunner({ chosen: ["a", "b"], timers });
   const started = [];
-  const first = runner.attempt(
-    "a",
-    1000,
-    (signal) =>
-      new Promise((_, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), {
-          once: true,
-        });
-      })
+  const first = awaitedLater(
+    runner.attempt(
+      "a",
+      1000,
+      (signal) =>
+        new Promise((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        })
+    )
   );
   await timers.whenScheduled(1000);
   timers.advance(1000);
@@ -141,9 +143,8 @@ test("does not start the scenes after a scene that ended at its deadline", async
 });
 
 test("does not start the scenes after a scene that failed before its deadline", async () => {
-  assert.equal(typeof scenesModule.sceneRunner, "function");
   const timers = manualClock();
-  const runner = scenesModule.sceneRunner({ chosen: ["a", "b"], timers });
+  const runner = sceneRunner({ chosen: ["a", "b"], timers });
   const started = [];
   await runner.attempt("a", 1000, () =>
     Promise.reject(

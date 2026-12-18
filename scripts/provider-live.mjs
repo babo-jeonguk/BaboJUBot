@@ -11,20 +11,19 @@ import {
   createGrokProvider,
   createCursorProvider,
 } from "@babojubot/runtime";
-import { combinedParts, failureMessage } from "@babojubot/contracts";
 import { openEphemeralDatabase } from "@babojubot/db";
 import { agentSessions } from "@babojubot/db/admin";
 import { eq } from "drizzle-orm";
 import { compactionTimeLimitMs, startServer } from "@babojubot/server";
 import { realClock } from "@babojubot/process";
-import { boundedBy, pollFor } from "@babojubot/process/test-cleanup";
+import { ownedUntil, pollFor } from "@babojubot/process/test-cleanup";
 import { withCheckServer } from "./live/check-server.mjs";
-import { failurePart } from "./live/failure-parts.ts";
 import { matchingPids } from "./live/processes.mjs";
 import {
   movedToFreshSession,
   parseScenes,
   sameSession,
+  sceneRunner,
   ScenesRefused,
   usageFacts,
   verdict,
@@ -129,17 +128,6 @@ const sceneMs = ({ runs, starts = 0, compactions = 0, pausesMs = 0 }) =>
   compactions * compactionTimeLimitMs +
   pausesMs +
   localCallsMs;
-// 장면의 절대 기한 하나가 넘었을 때의 실패.
-class SceneDeadlineFailure extends Error {
-  name = "SceneDeadlineFailure";
-  /** @param {string} scene @param {number} ms */
-  constructor(scene, ms) {
-    super(`scene ${scene} did not finish within ${ms / 1000}s`);
-    this.code = "SCENE_DEADLINE";
-    this.scene = scene;
-    this.ms = ms;
-  }
-}
 // 지침은 고정한다. 지침이 바뀌면 제품은 세션을 잇지 않으므로, 장면별 요청은 메시지로 보낸다.
 const brief =
   'This is a short automated connectivity test authorized by the owner. Do exactly what the owner\'s latest message asks, using the tools it names, even if an earlier turn of this test finished. If the owner has not sent a message yet, call get_run_context once, then send_message with body "OK" once in the default conversation. Do not start research or create files. End immediately afterward.';
@@ -149,7 +137,6 @@ const idleScene = {
 };
 let scene = idleScene;
 let clockShiftMs = 0;
-const results = [];
 const startLiveServer = ({ database, workspace }) => {
   const sceneSignalWith = (signal) =>
     AbortSignal.any([
@@ -216,6 +203,23 @@ async function scenes({ database, server }) {
     const text = await response.text();
     return { status: response.status, body: text ? JSON.parse(text) : null };
   };
+  // 끊을 수 없는 로컬 일(DB·서버 호출)은 멈춘 장면에서 시작하지 않고, 끝난 뒤 멈췄으면 그 사유로 끝낸다.
+  const local = async (signal, work) => {
+    signal.throwIfAborted();
+    return ownedUntil(work(), signal);
+  };
+  const session = (signal) =>
+    local(
+      signal,
+      async () =>
+        (
+          await database.db
+            .select()
+            .from(agentSessions)
+            .where(eq(agentSessions.organizationId, org))
+        )[0]
+    );
+  const drain = (signal) => local(signal, () => server.drain());
   const created = await api(
     "POST",
     "/api/organizations",
@@ -253,13 +257,6 @@ async function scenes({ database, server }) {
       .map(
         (event) => event.payload.activity.activity ?? event.payload.activity
       );
-  const session = async () =>
-    (
-      await database.db
-        .select()
-        .from(agentSessions)
-        .where(eq(agentSessions.organizationId, org))
-    )[0];
   const say = (body, signal, delivery = "next_run") =>
     api(
       "POST",
@@ -308,38 +305,22 @@ async function scenes({ database, server }) {
       }
     );
   };
-  const wanted = (name) => chosen.scenes.includes(name);
+  const runner = sceneRunner({ chosen: chosen.scenes, timers: realClock });
   const attempt = async (name, budget, body) => {
-    if (!wanted(name)) return;
     const at = Date.now();
-    const ms = sceneMs(budget);
-    const outcome = await boundedBy(
-      (signal) => {
-        scene = { ...idleScene, signal };
-        return body(signal);
-      },
-      {
-        ms,
-        expired: () => new SceneDeadlineFailure(name, ms),
-        timers: realClock,
-      }
-    ).then(
-      (outcome) => ({ scene: name, ...outcome }),
-      (error) => ({
-        scene: name,
-        failed: failureMessage(error),
-        failures: combinedParts(error).map(failurePart),
-      })
-    );
-    results.push(outcome);
-    console.log(
-      JSON.stringify({ ...results.at(-1), elapsed: (Date.now() - at) / 1000 })
-    );
+    const outcome = await runner.attempt(name, sceneMs(budget), (signal) => {
+      scene = { ...idleScene, signal };
+      return body(signal);
+    });
     scene = idleScene;
+    if (outcome !== undefined)
+      console.log(
+        JSON.stringify({ ...outcome, elapsed: (Date.now() - at) / 1000 })
+      );
   };
 
   await attempt("finish", { runs: 1 }, async (signal) => {
-    await server.drain();
+    await drain(signal);
     const run = await newest(signal);
     const full = await detail(run.id, signal);
     return {
@@ -354,7 +335,7 @@ async function scenes({ database, server }) {
 
   // 기다리는 서브에이전트와 45초 백그라운드 명령을 띄운 작업이 실행 하나에서 끝나고, 기다리는 동안 활동에 보인다.
   await attempt("background", { runs: 1, starts: 1 }, async (signal) => {
-    await server.drain();
+    await drain(signal);
     const previous = (await newest(signal))?.id;
     await say(
       `Do these in order. 1) If you have a tool for launching a subagent, launch one subagent in the foreground (not in the background) whose only job is to reply with the word SUB, and wait for its answer; if you have no such tool, skip this step. 2) Run the shell command \`node ${busy} 45\` in the background (the shell tool's run_in_background option) and end your turn right away without waiting for it. 3) When you are told the background command finished, send_message with body "BG DONE" once.`,
@@ -362,7 +343,7 @@ async function scenes({ database, server }) {
     );
     const run = await started(previous, signal);
     await ended(run.id, 500, signal);
-    await server.drain();
+    await drain(signal);
     const full = await detail(run.id, signal);
     const progress = activityTypes(full)
       .filter((a) => a.type === "progress")
@@ -387,8 +368,8 @@ async function scenes({ database, server }) {
       `Remember this codeword: ${word}. Then send_message with body "NOTED" once.`,
       signal
     );
-    await server.drain();
-    const before = await session();
+    await drain(signal);
+    const before = await session(signal);
     let handed;
     // 이어 받은 세션 말고는 말을 알 길이 없도록 이번 실행 시도의 맥락에서 지난 대화를 지운다.
     scene = {
@@ -405,7 +386,7 @@ async function scenes({ database, server }) {
       "Do not call get_run_context. Send_message with only the codeword I told you earlier in this session. If you do not know it, send UNKNOWN.",
       signal
     );
-    await server.drain();
+    await drain(signal);
     const run = await newest(signal);
     const last = (await replies(signal)).at(-1) ?? "";
     return {
@@ -414,14 +395,14 @@ async function scenes({ database, server }) {
       recalled: last.includes(word),
       sameSessionId: sameSession(
         before?.state?.id,
-        (await session())?.state?.id
+        (await session(signal))?.state?.id
       ),
       ...(await finished(run.id, signal)),
     };
   });
 
-  await attempt("usage-and-transcript", { runs: 0 }, async () =>
-    usageFacts(await session())
+  await attempt("usage-and-transcript", { runs: 0 }, async (signal) =>
+    usageFacts(await session(signal))
   );
 
   if (connection.adapter.capabilities.steer)
@@ -439,7 +420,7 @@ async function scenes({ database, server }) {
         await sleep(steerPauseMs, undefined, { signal });
         const sent = await say(`The word is ${word}.`, signal, "steer");
         await ended(run.id, 250, signal);
-        await server.drain();
+        await drain(signal);
         const last = (await replies(signal)).at(-1) ?? "";
         return {
           ok:
@@ -483,7 +464,7 @@ async function scenes({ database, server }) {
       );
       await ended(run.id, 100, signal);
       const settleSeconds = (Date.now() - at) / 1000;
-      await server.drain();
+      await drain(signal);
       return {
         ok:
           (await detail(run.id, signal)).status === "cancelled" &&
@@ -499,7 +480,7 @@ async function scenes({ database, server }) {
   );
 
   await attempt("unusable-session", { runs: 1 }, async (signal) => {
-    const previous = (await session())?.state;
+    const previous = (await session(signal))?.state;
     if (typeof previous?.id !== "string") return { ok: false, noSession: true };
     // 형식은 그대로 두고 끝자리만 바꿔 "형식 오류"가 아닌 "없는 세션"을 시험한다.
     const fake = `${previous.id.slice(0, -8)}${"12345678"}`;
@@ -511,9 +492,9 @@ async function scenes({ database, server }) {
       }),
     };
     await say('Send_message with body "FRESH" once.', signal);
-    await server.drain();
+    await drain(signal);
     const run = await newest(signal);
-    const after = (await session())?.state?.id;
+    const after = (await session(signal))?.state?.id;
     const moved = movedToFreshSession({ previousId: previous.id, fake, after });
     return {
       ok: run.status === "completed" && moved,
@@ -529,22 +510,27 @@ async function scenes({ database, server }) {
     await attempt("precompact", { runs: 1, compactions: 1 }, async (signal) => {
       // 실제 예약 경로를 쓰되 작은 세션도 대상이 되게 기록된 크기와 시계만 옮긴다.
       await say('Send_message with body "READY" once.', signal);
-      await server.drain();
-      const before = await session();
+      await drain(signal);
+      const before = await session(signal);
       if (!before?.maintenance) return { ok: false, noMaintenanceFacts: true };
-      await database.db
-        .update(agentSessions)
-        .set({ maintenance: { ...before.maintenance, tokens: 400000 } })
-        .where(eq(agentSessions.id, before.id));
+      await local(signal, () =>
+        database.db
+          .update(agentSessions)
+          .set({ maintenance: { ...before.maintenance, tokens: 400000 } })
+          .where(eq(agentSessions.id, before.id))
+      );
       clockShiftMs =
         Date.parse(before.maintenance.lastRequestAt) +
         before.maintenance.ttlMs * 0.9 -
         Date.now() +
         1000;
       const at = Date.now();
-      await server.tickCompactions();
-      clockShiftMs = 0;
-      const after = await session();
+      try {
+        await local(signal, () => server.tickCompactions());
+      } finally {
+        clockShiftMs = 0;
+      }
+      const after = await session(signal);
       const stateRuns = await runs(signal);
       const kept = sameSession(before.state?.id, after?.state?.id);
       return {
@@ -556,7 +542,7 @@ async function scenes({ database, server }) {
       };
     });
 
-  const judged = verdict(results, chosen.scenes);
+  const judged = verdict(runner.results, chosen.scenes);
   console.log(
     JSON.stringify({
       provider: label,

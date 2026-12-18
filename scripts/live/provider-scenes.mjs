@@ -1,3 +1,7 @@
+import { combinedParts, failureMessage } from "@babojubot/contracts";
+import { boundedBy } from "@babojubot/process/test-cleanup";
+import { failurePart } from "./failure-parts.ts";
+
 export const liveScenes = [
   { id: "finish" },
   { id: "background" },
@@ -11,6 +15,18 @@ export const liveScenes = [
 ];
 
 export class ScenesRefused extends Error {}
+
+// 장면의 절대 기한 하나가 넘었을 때의 실패.
+export class SceneDeadlineFailure extends Error {
+  name = "SceneDeadlineFailure";
+  /** @param {string} scene @param {number} ms */
+  constructor(scene, ms) {
+    super(`scene ${scene} did not finish within ${ms / 1000}s`);
+    this.code = "SCENE_DEADLINE";
+    this.scene = scene;
+    this.ms = ms;
+  }
+}
 
 export function parseScenes(flags, capabilities) {
   const sceneFlags = flags.filter((flag) => flag.startsWith("--scenes="));
@@ -45,8 +61,51 @@ export function parseScenes(flags, capabilities) {
   return { record: flags.includes("--record"), scenes: chosen };
 }
 
+/**
+ * 고른 장면을 차례로 돌린다. 장면마다 시한(`ms`) 하나를 그 본문에 신호로 넘기고, 본문이 거절로 끝나면(시한이든 다른 실패든) 앞 장면이
+ * 서버에 남긴 일이 다음 장면에 섞일 수 있어 남은 장면은 본문을 부르지 않고 미실행(`PREVIOUS_SCENE_FAILED`)으로 남긴다.
+ * @param {{ chosen: string[], timers: import("@babojubot/process").Clock }} options
+ */
+export function sceneRunner({ chosen, timers }) {
+  /** @type {object[]} */ const results = [];
+  /** @type {string | undefined} */ let failedScene;
+  /** @param {string} name @param {number} ms @param {(signal: AbortSignal) => Promise<object>} body */
+  async function attempt(name, ms, body) {
+    if (!chosen.includes(name)) return undefined;
+    const result =
+      failedScene !== undefined
+        ? {
+            scene: name,
+            notRun: true,
+            failures: [{ code: "PREVIOUS_SCENE_FAILED", scene: failedScene }],
+          }
+        : await boundedBy(body, {
+            ms,
+            expired: () => new SceneDeadlineFailure(name, ms),
+            timers,
+          }).then(
+            (outcome) => ({ scene: name, ...outcome }),
+            (error) => {
+              failedScene = name;
+              return {
+                scene: name,
+                failed: failureMessage(error),
+                failures: combinedParts(error).map(failurePart),
+              };
+            }
+          );
+    results.push(result);
+    return result;
+  }
+  return { results, attempt };
+}
+
 export function verdict(results, scenes) {
-  const ran = new Map(results.map((result) => [result.scene, result]));
+  const ran = new Map(
+    results
+      .filter((result) => !result.notRun)
+      .map((result) => [result.scene, result])
+  );
   const missing = scenes.filter((id) => !ran.has(id));
   const passed = scenes.filter((id) => ran.get(id)?.ok === true);
   const failed = scenes.filter((id) => ran.has(id) && ran.get(id).ok !== true);
