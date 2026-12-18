@@ -47,6 +47,10 @@ export {
 export type { Acquiring, Observation } from "./acquire-types.ts";
 export type { TieredOwner } from "./tiered-owner-support.ts";
 export { ProcessCheckFailure } from "./test-cleanup-failure.ts";
+// 도구 스크립트의 기다림: 주입 시계로 다시 묻기·상한을 두고, 제품 트리의 끝 상한으로 기다림의 몫을 센다.
+export { boundedBy, pollFor } from "./script-wait.ts";
+export { endLimitMs } from "./supervised.ts";
+export { treeStopMs } from "./tree-limits-support.ts";
 // 소유자(`withOwner`)의 실패. vitest 밖(Playwright e2e)에서도 그 class로 견준다.
 export { TestResourceFailure } from "./resource-owner-failure.ts";
 
