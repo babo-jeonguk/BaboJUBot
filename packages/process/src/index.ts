@@ -16,7 +16,6 @@ export { TreeStopFailure, type TreeStopCode } from "./supervised.ts";
 export {
   BoundChildFailure,
   boundChild,
-  commandEndMs,
   runCommand,
   type BoundedExit,
   type BoundedRun,

@@ -143,8 +143,11 @@ class SceneDeadlineFailure extends Error {
 // 지침은 고정한다. 지침이 바뀌면 제품은 세션을 잇지 않으므로, 장면별 요청은 메시지로 보낸다.
 const brief =
   'This is a short automated connectivity test authorized by the owner. Do exactly what the owner\'s latest message asks, using the tools it names, even if an earlier turn of this test finished. If the owner has not sent a message yet, call get_run_context once, then send_message with body "OK" once in the default conversation. Do not start research or create files. End immediately afterward.';
-let scene = { transform: (input) => input };
-let sceneSignal;
+const idleScene = {
+  transform: (input) => input,
+  signal: /** @type {AbortSignal | undefined} */ (undefined),
+};
+let scene = idleScene;
 let clockShiftMs = 0;
 const results = [];
 const startLiveServer = ({ database, workspace }) => {
@@ -152,7 +155,7 @@ const startLiveServer = ({ database, workspace }) => {
     AbortSignal.any([
       signal,
       stop.signal,
-      ...(sceneSignal ? [sceneSignal] : []),
+      ...(scene.signal ? [scene.signal] : []),
     ]);
   const sceneControl = (control) => ({
     ...control,
@@ -312,7 +315,7 @@ async function scenes({ database, server }) {
     const ms = sceneMs(budget);
     const outcome = await boundedBy(
       (signal) => {
-        sceneSignal = signal;
+        scene = { ...idleScene, signal };
         return body(signal);
       },
       {
@@ -332,8 +335,7 @@ async function scenes({ database, server }) {
     console.log(
       JSON.stringify({ ...results.at(-1), elapsed: (Date.now() - at) / 1000 })
     );
-    scene = { transform: (input) => input };
-    sceneSignal = undefined;
+    scene = idleScene;
   };
 
   await attempt("finish", { runs: 1 }, async (signal) => {
@@ -390,6 +392,7 @@ async function scenes({ database, server }) {
     let handed;
     // 이어 받은 세션 말고는 말을 알 길이 없도록 이번 실행 시도의 맥락에서 지난 대화를 지운다.
     scene = {
+      ...scene,
       transform: (input) => {
         handed = input.previousSession;
         return {
@@ -501,6 +504,7 @@ async function scenes({ database, server }) {
     // 형식은 그대로 두고 끝자리만 바꿔 "형식 오류"가 아닌 "없는 세션"을 시험한다.
     const fake = `${previous.id.slice(0, -8)}${"12345678"}`;
     scene = {
+      ...scene,
       transform: (input) => ({
         ...input,
         previousSession: { ...input.previousSession, id: fake },

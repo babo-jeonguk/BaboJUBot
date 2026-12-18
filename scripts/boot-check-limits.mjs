@@ -6,8 +6,8 @@ import {
   stopClusterMs,
   stopSeconds,
 } from "@babojubot/db/admin";
-import { commandEndMs } from "@babojubot/process";
 import {
+  commandEndMs,
   folderRemoveMs,
   supervisorStartLimitMs,
   treeStopMs,
