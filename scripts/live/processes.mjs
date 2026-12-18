@@ -1,8 +1,11 @@
 // `pgrep`은 POSIX 도구라, 실행 결과를 pid 목록이나 오류로 바꾸는 판정(`pidsFromPgrep`)은 따로 두어 어느 OS에서나 시험한다.
 import { spawnSync } from "node:child_process";
-import { setTimeout as sleep } from "node:timers/promises";
 import { attemptEach } from "@babojubot/contracts";
-import { killUnlessGone, processAlive } from "@babojubot/process/test-cleanup";
+import {
+  killUnlessGone,
+  pollFor,
+  processAlive,
+} from "@babojubot/process/test-cleanup";
 
 export const pgrepLimitMs = 10_000;
 export const commandEndWaitMs = 10_000;
@@ -58,37 +61,53 @@ export function pidsFromPgrep(result, pattern) {
 }
 
 // 조회가 실패한 번호만 다시 묻지 않고(다른 사용자가 번호를 다시 썼을 수 있다) 다른 번호는 함께 쓰는 상한까지 계속 묻는다.
-/** @param {number[]} pids @param {number} withinMs */
-export async function stillRunning(pids, withinMs) {
-  const deadline = Date.now() + withinMs;
+/** @param {number[]} pids @param {number} withinMs @param {import("@babojubot/process").Clock} timers */
+export async function stillRunning(pids, withinMs, timers) {
   /** @type {number[]} */
   const ended = [];
   /** @type {unknown[]} */
   const checkFailures = [];
   let left = pids;
-  for (;;) {
-    /** @type {number[]} */
-    const alive = [];
-    checkFailures.push(
-      ...(await attemptEach(
-        left.map((pid) => () => {
-          (processAlive(pid) ? alive : ended).push(pid);
-        })
-      ))
+  const limitReached = new Error("stillRunning limit reached");
+  try {
+    return await pollFor(
+      async () => {
+        /** @type {number[]} */
+        const alive = [];
+        checkFailures.push(
+          ...(await attemptEach(
+            left.map((pid) => () => {
+              (processAlive(pid) ? alive : ended).push(pid);
+            })
+          ))
+        );
+        left = alive;
+        return left.length === 0 ? { ended, left, checkFailures } : undefined;
+      },
+      {
+        intervalMs: endPollMs,
+        timeoutMs: withinMs,
+        expired: () => limitReached,
+        timers,
+      }
     );
-    left = alive;
-    if (left.length === 0 || Date.now() >= deadline)
-      return { ended, left, checkFailures };
-    await sleep(endPollMs);
+  } catch (error) {
+    if (error === limitReached)
+      return {
+        ended: [...ended],
+        left: [...left],
+        checkFailures: [...checkFailures],
+      };
+    throw error;
   }
 }
 
 /**
  * 명령마다 SIGKILL을 보내고, 실제로 보낸 번호만 함께 쓰는 상한(`commandEndWaitMs`) 안에서 끝을 확인한다. 이미 없던 번호(`gone`)는
  * 확인하지 않고, 신호 실패(`signalFailures`)는 그 번호에만 남는다.
- * @param {number[]} pids
+ * @param {number[]} pids @param {import("@babojubot/process").Clock} timers
  */
-export async function endCommands(pids) {
+export async function endCommands(pids, timers) {
   /** @type {number[]} */
   const sent = [];
   /** @type {number[]} */
@@ -101,6 +120,6 @@ export async function endCommands(pids) {
   return {
     gone,
     signalFailures,
-    ...(await stillRunning(sent, commandEndWaitMs)),
+    ...(await stillRunning(sent, commandEndWaitMs, timers)),
   };
 }

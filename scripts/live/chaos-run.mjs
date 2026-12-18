@@ -9,6 +9,7 @@ import {
   failureCode,
   settled,
 } from "@babojubot/contracts";
+import { realClock } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   awaitedLater,
@@ -575,7 +576,7 @@ export async function cleanupScene({ server, harnessDir, marker }) {
     (error) =>
       `could not confirm the test commands ended (${failureCode(error)})`,
     async () => {
-      ends = await endCommands(candidates);
+      ends = await endCommands(candidates, realClock);
     }
   );
   /** @type {(step: string, failure: unknown) => void} */
