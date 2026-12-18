@@ -8,7 +8,7 @@ import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import {
   chaosServer,
-  ChaosServerStartFailure,
+  ChaosServerFailure,
   cleanUpScene,
   serverKillWaitMs,
 } from "./chaos-server.mjs";
@@ -20,7 +20,10 @@ const rejectionOf = (promise) =>
   );
 
 // 시작·끝과 두 출력 통로를 시험이 직접 채우는 가짜 트리다.
-function fakeTree({ exitOnKill = true } = {}) {
+function fakeTree({
+  exitOnKill = true,
+  started = Promise.resolve({ kind: "running" }),
+} = {}) {
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   stdout.setEncoding("utf8");
@@ -35,7 +38,7 @@ function fakeTree({ exitOnKill = true } = {}) {
     tree: {
       stdout,
       stderr,
-      started: Promise.resolve({ kind: "running" }),
+      started,
       exited: exited.promise,
       pid: 4321,
       killLeader() {
@@ -119,6 +122,41 @@ ownedTest(
 );
 
 ownedTest(
+  "a start failure and a stop during launch are both reported without killing",
+  "quick",
+  async (owner) => {
+    const started = Promise.withResolvers();
+    const fake = fakeTree({ started: started.promise });
+    const scene = new AbortController();
+    const reason = new Error("scene stopped");
+    const { server } = await serverOn(owner, {
+      launch: () => {
+        scene.abort(reason);
+        started.resolve({
+          kind: "failed",
+          reason: "the program did not start",
+          failure: { code: "NOT_STARTED", errno: "ENOENT" },
+        });
+        return fake.tree;
+      },
+    });
+    const failure = await rejectionOf(server.start(scene.signal));
+    assert.ok(failure instanceof AggregateError);
+    assert.equal(failure.errors.length, 2);
+    const startedFailure = failure.errors.find(
+      (error) => error instanceof ChaosServerFailure
+    );
+    assert.ok(startedFailure);
+    assert.equal(startedFailure.code, "NOT_STARTED");
+    assert.strictEqual(
+      failure.errors.find((error) => error === reason),
+      reason
+    );
+    assert.equal(fake.kills(), 0);
+  }
+);
+
+ownedTest(
   "a start that is not ready in time is killed and fails as late",
   "quick",
   async (owner) => {
@@ -135,7 +173,7 @@ ownedTest(
     );
     clock.advance(readyMs);
     const failure = await rejectionOf(starting);
-    assert.ok(failure instanceof ChaosServerStartFailure);
+    assert.ok(failure instanceof ChaosServerFailure);
     assert.equal(failure.code, "NOT_READY_IN_TIME");
     assert.equal(fake.kills(), 1);
   }
@@ -174,7 +212,9 @@ ownedTest(
       reason
     );
     const killFailure = failure.errors.find((error) => error !== reason);
-    assert.ok(killFailure instanceof Error);
+    assert.ok(killFailure instanceof ChaosServerFailure);
+    assert.equal(killFailure.code, "NOT_KILLED");
+    assert.equal(killFailure.pid, fake.tree.pid);
     assert.notStrictEqual(killFailure, reason);
   }
 );
@@ -194,7 +234,7 @@ ownedTest(
       },
     });
     const failure = await rejectionOf(server.start(neverAborted));
-    assert.ok(failure instanceof ChaosServerStartFailure);
+    assert.ok(failure instanceof ChaosServerFailure);
     assert.equal(failure.code, "EXITED_BEFORE_READY");
     assert.ok(failure.tail.includes(stderrText));
   }
