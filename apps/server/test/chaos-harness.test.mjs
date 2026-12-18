@@ -35,6 +35,7 @@ import {
   chaosEnvironment,
   chaosServer,
   folderOutcome,
+  launchServerTree,
   scrubEnvironment,
 } from "../../../scripts/live/chaos-server.mjs";
 import {
@@ -42,6 +43,7 @@ import {
   pgrepLimitMs,
 } from "../../../scripts/live/processes.mjs";
 import { attemptAll } from "@babojubot/contracts";
+import { realClock } from "@babojubot/process";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
   drivenTestFolders,
@@ -1106,6 +1108,8 @@ describe("chaos harness on a fake connection", () => {
           connection: "fake-live",
           database: "persistent",
           readyMs: chaosBounds.serverReadyMs,
+          timers: realClock,
+          launch: launchServerTree,
         })
       );
       // 서버 프로그램을 띄워 준비를 기다리기 시작한 뒤(시작 횟수가 는 뒤) 중단한다. 멈춘 이유는 시작 실패가 아니라 그 중단의
@@ -1122,7 +1126,7 @@ describe("chaos harness on a fake connection", () => {
       expect(server.running).toBe(false);
     },
     // 시험 시한은 본문의 보고하는 시한 합이다: 시작 횟수가 늘기를 기다리는 상한(`startedWithinMs`) + 중단된 시작이 기한 뒤에 넘칠 수 있는
-    // 상한(`startOverrunMs`: 준비, 조회 간격 하나, 강제 종료 대기) + 여유. 장면 서버 정리는 소유자의 놓기 기한(`sceneServerReleaseMs`)이
+    // 상한(`startOverrunMs`: 준비, 강제 종료 대기) + 여유. 장면 서버 정리는 소유자의 놓기 기한(`sceneServerReleaseMs`)이
     // 따로 보고한다(정리 hook에는 러너 시한이 없다).
     startedWithinMs + chaosRun.startOverrunMs + outerMarginMs
   );

@@ -30,8 +30,8 @@ import {
 import {
   chaosServer,
   folderOutcome,
+  launchServerTree,
   maxServerStarts,
-  readyPollMs,
   removeEndedFolder,
   reportedStep,
   serverKillWaitMs,
@@ -88,7 +88,7 @@ export function chaosTestRun(bounds, { scenes, sceneMs }) {
     maxServerStarts * startMs +
       (maxServerStarts - 1) * serverKillWaitMs +
       fakeSceneBodyMs;
-  const startOverrunMs = bounds.prepareMs + readyPollMs + serverKillWaitMs;
+  const startOverrunMs = bounds.prepareMs + serverKillWaitMs;
   const sceneCleanupMs =
     serverStopGraceMs +
     bounds.treeStopMs +
@@ -297,6 +297,8 @@ async function runScene({
     ledgerFile: ledger.file,
     budgetFile,
     readyMs: serverReadyMs,
+    timers: realClock,
+    launch: launchServerTree,
   });
   const marker = `chaos${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const timeout = AbortSignal.timeout(
