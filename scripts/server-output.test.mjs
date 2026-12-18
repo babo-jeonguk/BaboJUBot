@@ -29,81 +29,48 @@ function fakeTree() {
   };
 }
 
-function watchedClock(owner) {
+ownedTest("finds the ready URL across two stdout chunks", "quick", async () => {
+  const { tree, stdout } = fakeTree();
+  const output = watchOutput(tree, { tailChars: 100 });
   const clock = manualClock();
-  const waiters = [];
-  const fire = (ms) => {
-    for (const waiter of waiters.splice(0))
-      if (waiter.ms === ms) waiter.signal.fire();
-      else waiters.push(waiter);
-  };
-  const timers = {
-    setTimeout: (callback, ms) => {
-      const handle = clock.setTimeout(callback, ms);
-      fire(ms);
-      return handle;
-    },
-    clearTimeout: clock.clearTimeout,
-  };
-  const scheduled = async (ms) => {
-    const signal = owner.signal();
-    if (clock.scheduled().includes(ms)) signal.fire();
-    else waiters.push({ ms, signal });
-    await owner.wait(signal.arrived, "SERVER_OUTPUT_SCHEDULED");
-  };
-  return { clock, timers, scheduled };
-}
+  const waiting = awaitedLater(
+    output.ready(readyPattern, {
+      signal: neverAborted,
+      timers: clock,
+      endLimitMs: 50,
+    })
+  );
+  stdout.write("BaboJUBot server on http://127.0.0.1:");
+  stdout.write("3000 (embedded Postgres 18)\n");
+  const outcome = await waiting;
+  assert.deepEqual(
+    { kind: outcome.kind, url: outcome.match[1] },
+    { kind: "ready", url }
+  );
+});
 
-ownedTest(
-  "finds the ready URL across two stdout chunks",
-  "quick",
-  async (owner) => {
-    const { tree, stdout } = fakeTree();
-    const output = watchOutput(tree, { tailChars: 100 });
-    const { timers } = watchedClock(owner);
-    const waiting = awaitedLater(
-      output.ready(readyPattern, {
-        signal: neverAborted,
-        timers,
-        endLimitMs: 50,
-      })
-    );
-    stdout.write("BaboJUBot server on http://127.0.0.1:");
-    stdout.write("3000 (embedded Postgres 18)\n");
-    const outcome = await waiting;
-    assert.deepEqual(
-      { kind: outcome.kind, url: outcome.match[1] },
-      { kind: "ready", url }
-    );
-  }
-);
-
-ownedTest(
-  "reports a failed start with the start object",
-  "quick",
-  async (owner) => {
-    const { tree, started, exited } = fakeTree();
-    const output = watchOutput(tree, { tailChars: 100 });
-    const { timers } = watchedClock(owner);
-    const start = {
-      kind: "failed",
-      reason: "the program did not start",
-      failure: { code: "NOT_STARTED", errno: "ENOENT" },
-    };
-    const waiting = awaitedLater(
-      output.ready(readyPattern, {
-        signal: neverAborted,
-        timers,
-        endLimitMs: 50,
-      })
-    );
-    started.resolve(start);
-    exited.resolve(exit);
-    const outcome = await waiting;
-    assert.deepEqual(outcome, { kind: "not-started", start });
-    assert.equal(outcome.start, start);
-  }
-);
+ownedTest("reports a failed start with the start object", "quick", async () => {
+  const { tree, started, exited } = fakeTree();
+  const output = watchOutput(tree, { tailChars: 100 });
+  const clock = manualClock();
+  const start = {
+    kind: "failed",
+    reason: "the program did not start",
+    failure: { code: "NOT_STARTED", errno: "ENOENT" },
+  };
+  const waiting = awaitedLater(
+    output.ready(readyPattern, {
+      signal: neverAborted,
+      timers: clock,
+      endLimitMs: 50,
+    })
+  );
+  started.resolve(start);
+  exited.resolve(exit);
+  const outcome = await waiting;
+  assert.deepEqual(outcome, { kind: "not-started", start });
+  assert.equal(outcome.start, start);
+});
 
 ownedTest(
   "waits for both outputs to end after exit and keeps their later tail",
@@ -111,19 +78,22 @@ ownedTest(
   async (owner) => {
     const { tree, stdout, stderr, started, exited } = fakeTree();
     const output = watchOutput(tree, { tailChars: 100 });
-    const { timers, scheduled } = watchedClock(owner);
+    const clock = manualClock();
     const endLimitMs = 50;
     const waiting = awaitedLater(
       output.ready(readyPattern, {
         signal: neverAborted,
-        timers,
+        timers: clock,
         endLimitMs,
       })
     );
     stdout.write("first output");
     started.resolve({ kind: "running" });
     exited.resolve(exit);
-    await scheduled(endLimitMs);
+    await owner.wait(
+      owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
+      "SERVER_OUTPUT_SCHEDULED"
+    );
     stderr.write("later stderr");
     stdout.end();
     stderr.end();
@@ -139,18 +109,21 @@ ownedTest(
   async (owner) => {
     const { tree, started, exited } = fakeTree();
     const output = watchOutput(tree, { tailChars: 100 });
-    const { clock, timers, scheduled } = watchedClock(owner);
+    const clock = manualClock();
     const endLimitMs = 30;
     const waiting = awaitedLater(
       output.ready(readyPattern, {
         signal: neverAborted,
-        timers,
+        timers: clock,
         endLimitMs,
       })
     );
     started.resolve({ kind: "running" });
     exited.resolve(exit);
-    await scheduled(endLimitMs);
+    await owner.wait(
+      owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
+      "SERVER_OUTPUT_SCHEDULED"
+    );
     clock.advance(endLimitMs);
     const outcome = await waiting;
     assert.deepEqual(outcome, { kind: "exited", exit, outputOpen: true });
@@ -163,18 +136,21 @@ ownedTest(
   async (owner) => {
     const { tree, stdout, started, exited } = fakeTree();
     const output = watchOutput(tree, { tailChars: 100 });
-    const { timers, scheduled } = watchedClock(owner);
+    const clock = manualClock();
     const endLimitMs = 30;
     const waiting = awaitedLater(
       output.ready(readyPattern, {
         signal: neverAborted,
-        timers,
+        timers: clock,
         endLimitMs,
       })
     );
     started.resolve({ kind: "running" });
     exited.resolve(exit);
-    await scheduled(endLimitMs);
+    await owner.wait(
+      owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
+      "SERVER_OUTPUT_SCHEDULED"
+    );
     stdout.write(readyLine(url));
     const outcome = await waiting;
     assert.deepEqual(
@@ -187,15 +163,15 @@ ownedTest(
 ownedTest(
   "reports the first output error as output-failed",
   "quick",
-  async (owner) => {
+  async () => {
     const { tree, stdout } = fakeTree();
     const output = watchOutput(tree, { tailChars: 100 });
-    const { timers } = watchedClock(owner);
+    const clock = manualClock();
     const failure = new Error("stdout failed");
     const waiting = awaitedLater(
       output.ready(readyPattern, {
         signal: neverAborted,
-        timers,
+        timers: clock,
         endLimitMs: 50,
       })
     );
@@ -210,16 +186,16 @@ ownedTest(
 ownedTest(
   "stops at once for a signal that was already aborted",
   "quick",
-  async (owner) => {
+  async () => {
     const { tree } = fakeTree();
     const output = watchOutput(tree, { tailChars: 100 });
-    const { timers } = watchedClock(owner);
+    const clock = manualClock();
     const stop = new AbortController();
     const reason = new Error("stopped");
     stop.abort(reason);
     const outcome = await output.ready(readyPattern, {
       signal: stop.signal,
-      timers,
+      timers: clock,
       endLimitMs: 50,
     });
     assert.deepEqual(outcome, { kind: "stopped", stopped: reason });
@@ -229,15 +205,15 @@ ownedTest(
 ownedTest(
   "stops while waiting when the signal aborts later",
   "quick",
-  async (owner) => {
+  async () => {
     const { tree } = fakeTree();
     const output = watchOutput(tree, { tailChars: 100 });
-    const { timers } = watchedClock(owner);
+    const clock = manualClock();
     const stop = new AbortController();
     const waiting = awaitedLater(
       output.ready(readyPattern, {
         signal: stop.signal,
-        timers,
+        timers: clock,
         endLimitMs: 50,
       })
     );
@@ -254,19 +230,22 @@ ownedTest(
   async (owner) => {
     const { tree, started, exited } = fakeTree();
     const output = watchOutput(tree, { tailChars: 100 });
-    const { timers, scheduled } = watchedClock(owner);
+    const clock = manualClock();
     const stop = new AbortController();
     const endLimitMs = 30;
     const waiting = awaitedLater(
       output.ready(readyPattern, {
         signal: stop.signal,
-        timers,
+        timers: clock,
         endLimitMs,
       })
     );
     started.resolve({ kind: "running" });
     exited.resolve(exit);
-    await scheduled(endLimitMs);
+    await owner.wait(
+      owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
+      "SERVER_OUTPUT_SCHEDULED"
+    );
     const reason = new Error("stopped");
     stop.abort(reason);
     const outcome = await waiting;
@@ -282,15 +261,15 @@ ownedTest(
 ownedTest(
   "keeps a ready line seen before a stop without a stopped field",
   "quick",
-  async (owner) => {
+  async () => {
     const { tree, stdout } = fakeTree();
     const output = watchOutput(tree, { tailChars: 100 });
-    const { timers } = watchedClock(owner);
+    const clock = manualClock();
     const stop = new AbortController();
     const waiting = awaitedLater(
       output.ready(readyPattern, {
         signal: stop.signal,
-        timers,
+        timers: clock,
         endLimitMs: 50,
       })
     );
@@ -315,17 +294,20 @@ ownedTest(
   async (owner) => {
     const { tree } = fakeTree();
     const output = watchOutput(tree, { tailChars: 100 });
-    const { clock, timers, scheduled } = watchedClock(owner);
+    const clock = manualClock();
     const limitMs = 20;
     const waiting = awaitedLater(
       output.ready(readyPattern, {
         signal: neverAborted,
-        timers,
+        timers: clock,
         endLimitMs: 50,
         limitMs,
       })
     );
-    await scheduled(limitMs);
+    await owner.wait(
+      owner.observe(clock.whenScheduled(limitMs), "the late-limit timer"),
+      "SERVER_OUTPUT_SCHEDULED"
+    );
     clock.advance(limitMs);
     const outcome = await waiting;
     assert.deepEqual(outcome, { kind: "late", limitMs });
@@ -338,7 +320,7 @@ ownedTest(
   async (owner) => {
     const { tree, stdout, stderr, started, exited } = fakeTree();
     const output = watchOutput(tree, { tailChars: 100 });
-    const { clock, timers, scheduled } = watchedClock(owner);
+    const clock = manualClock();
     const endLimitMs = 30;
     const counts = () => ({
       stdout: {
@@ -354,13 +336,16 @@ ownedTest(
     const waiting = awaitedLater(
       output.ready(readyPattern, {
         signal: neverAborted,
-        timers,
+        timers: clock,
         endLimitMs,
       })
     );
     started.resolve({ kind: "running" });
     exited.resolve(exit);
-    await scheduled(endLimitMs);
+    await owner.wait(
+      owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
+      "SERVER_OUTPUT_SCHEDULED"
+    );
     stdout.write(readyLine(url));
     const outcome = await waiting;
     assert.equal(outcome.kind, "ready");

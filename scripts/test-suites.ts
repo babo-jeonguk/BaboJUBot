@@ -210,6 +210,8 @@ export const testSuites: TestSuite[] = [
     files: [
       "scripts/boot-check-flow.test.mjs",
       "scripts/server-output.test.mjs",
+      "scripts/boot-check-server.test.mjs",
+      "scripts/boot-check-postgres.test.mjs",
       "scripts/boot-check.test.mjs",
     ],
   },

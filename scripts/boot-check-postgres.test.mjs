@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { manualClock } from "@babojubot/process/test-support";
+import { stopLeftPostgres } from "./boot-check-postgres.mjs";
+
+const rejectionOf = (promise) =>
+  promise.then(
+    () => assert.fail("stopping the leftover Postgres did not fail"),
+    (error) => error
+  );
+
+function callGate(owner) {
+  let called = false;
+  const waiters = [];
+  const mark = () => {
+    called = true;
+    for (const waiter of waiters.splice(0)) waiter.fire();
+  };
+  const reached = async () => {
+    const signal = owner.signal();
+    if (called) signal.fire();
+    else waiters.push(signal);
+    await owner.wait(signal.arrived, "BOOT_CHECK_POSTGRES_CALL");
+  };
+  return { mark, reached };
+}
+
+ownedTest(
+  "reports POSTGRES_NOT_STOPPED and aborts the pg_ctl signal at the stage limit",
+  "quick",
+  async (owner) => {
+    const clock = manualClock();
+    const gate = callGate(owner);
+    const notes = [];
+    let received;
+    const limitMs = 30;
+    const running = awaitedLater(
+      stopLeftPostgres({
+        readPostmaster: () => ({ pid: 123, port: 5432 }),
+        pgCtl: async () => "/bin/pg_ctl",
+        runPgCtl: async (command, args, options) => {
+          received = options.signal;
+          gate.mark();
+          return new Promise(() => {});
+        },
+        alive: () => true,
+        note: (text) => notes.push(text),
+        timers: clock,
+        dataDir: "/data",
+        stopSeconds: 5,
+        limitMs,
+        checkMs: 10,
+      })
+    );
+    await gate.reached();
+    await owner.wait(
+      owner.observe(clock.whenScheduled(limitMs), "the postgres stage timer"),
+      "SERVER_OUTPUT_SCHEDULED"
+    );
+    clock.advance(limitMs);
+    const failure = await rejectionOf(running);
+    assert.deepStrictEqual(failure.result, {
+      code: "POSTGRES_NOT_STOPPED",
+      ms: limitMs,
+    });
+    assert.strictEqual(received.aborted, true);
+  }
+);
+
+test("notes a failed pg_ctl once and resolves when the process is gone", async () => {
+  const clock = manualClock();
+  const notes = [];
+  let aliveNow = true;
+  await stopLeftPostgres({
+    readPostmaster: () => ({ pid: 123, port: 5432 }),
+    pgCtl: async () => "/bin/pg_ctl",
+    runPgCtl: async () => {
+      aliveNow = false;
+      return { code: 1, signal: null, killed: false, stderr: "x" };
+    },
+    alive: () => aliveNow,
+    note: (text) => notes.push(text),
+    timers: clock,
+    dataDir: "/data",
+    stopSeconds: 5,
+    limitMs: 30,
+    checkMs: 10,
+  });
+  assert.strictEqual(notes.length, 1);
+});
+
+test("does nothing when there is no pid or the process is not alive", async () => {
+  const clock = manualClock();
+  let runCount = 0;
+  const notes = [];
+  const common = {
+    pgCtl: async () => "/bin/pg_ctl",
+    runPgCtl: async () => {
+      runCount++;
+      return { code: 0, signal: null, killed: false, stderr: "" };
+    },
+    note: (text) => notes.push(text),
+    timers: clock,
+    dataDir: "/data",
+    stopSeconds: 5,
+    limitMs: 30,
+    checkMs: 10,
+  };
+  await stopLeftPostgres({
+    ...common,
+    readPostmaster: () => undefined,
+    alive: () => true,
+  });
+  await stopLeftPostgres({
+    ...common,
+    readPostmaster: () => ({ pid: 123, port: 5432 }),
+    alive: () => false,
+  });
+  assert.strictEqual(runCount, 0);
+});
