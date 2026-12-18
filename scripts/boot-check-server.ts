@@ -1,4 +1,9 @@
-import { attemptAll, failureCode } from "@babojubot/contracts";
+import {
+  attemptAll,
+  attemptEach,
+  combinedParts,
+  failureCode,
+} from "@babojubot/contracts";
 import type {
   Clock,
   LaunchedTree,
@@ -117,6 +122,103 @@ export function serverCheck({
     );
   };
 
+  type CheckOutcome = {
+    facts: FailureFact[];
+    overviewReached: boolean;
+    lastAttempt: string;
+    failures: unknown[];
+  };
+  /** 준비 줄과 개요를 확인한 결과. 던지지 않는다: 판정 사실 밖의 실패는 모두 `failures`에 담는다. */
+  async function checkServer(
+    output: ReturnType<typeof watchOutput>,
+    label: string
+  ): Promise<CheckOutcome> {
+    let facts: FailureFact[] = [];
+    let overviewReached = false;
+    let lastAttempt = "no attempt yet";
+    const failures: unknown[] = [];
+    const unexpected = await attemptEach([
+      async () => {
+        const first = await output.ready({ signal: stop.signal });
+        if (first.kind === "failed") {
+          facts = first.failures;
+        } else {
+          overviewReached = true;
+          const match = first.match;
+          const url = match[1];
+          if (url === undefined) {
+            failures.push(
+              new Error("the ready line has no URL capture", { cause: match })
+            );
+          } else {
+            let text: string | typeof ended | undefined;
+            const pollFailures = await attemptEach([
+              async () => {
+                text = await pollFor<string | typeof ended>(
+                  async (
+                    signal
+                  ): Promise<string | typeof ended | undefined> => {
+                    if (failuresOf(output.facts(), {}).length > 0) return ended;
+                    try {
+                      const response = await fetchOverview(url, signal);
+                      lastAttempt = `HTTP ${response.status}`;
+                      return response.ok ? await response.text() : undefined;
+                    } catch (error) {
+                      if (signal.aborted) throw error;
+                      lastAttempt = failureCode(
+                        error instanceof Error && error.cause !== undefined
+                          ? error.cause
+                          : error
+                      );
+                      return undefined;
+                    }
+                  },
+                  {
+                    intervalMs: overviewRetryMs,
+                    signal: stop.signal,
+                    timers,
+                  }
+                );
+              },
+            ]);
+            failures.push(
+              ...pollFailures
+                .flatMap(combinedParts)
+                .filter(
+                  (part) =>
+                    !(stop.signal.aborted && part === stop.signal.reason)
+                )
+            );
+            const final = await output.ready({ signal: stop.signal });
+            if (final.kind === "failed") facts = final.failures;
+            else if (typeof text === "string") {
+              const overviewText = text;
+              failures.push(
+                ...(await attemptEach([
+                  () =>
+                    report({
+                      code: "SERVER_READY",
+                      step: label,
+                      platform,
+                      fields: overviewFields(label, overviewText),
+                    }),
+                ]))
+              );
+            } else if (failures.length === 0) {
+              failures.push(
+                new Error(
+                  "the overview check ended on a failure the final verdict does not hold"
+                )
+              );
+            }
+          }
+        }
+      },
+    ]);
+    failures.push(...unexpected);
+    return { facts, overviewReached, lastAttempt, failures };
+  }
+
   async function serveAndKill(label: string): Promise<void> {
     stop.throwIfStopped(label);
     const stepStopped = (
@@ -217,107 +319,23 @@ export function serverCheck({
       }
     };
 
-    let verdictFacts: FailureFact[] = [];
-    let overviewReached = false;
-    let lastAttempt = "no attempt yet";
-    let urlFailure: { error: unknown } | undefined;
-    let pollFailure: { error: unknown } | undefined;
-    let reportFailure: { error: unknown } | undefined;
-    let checkFailure: { error: unknown } | undefined;
-
-    try {
-      const first = await output.ready({ signal: stop.signal });
-      if (first.kind === "failed") {
-        verdictFacts = first.failures;
-      } else {
-        overviewReached = true;
-        const match = first.match;
-        const url = match[1];
-        if (url === undefined) {
-          urlFailure = {
-            error: new Error("the ready line has no URL capture", {
-              cause: match,
-            }),
-          };
-        } else {
-          let text: string | typeof ended | undefined;
-          try {
-            text = await pollFor<string | typeof ended>(
-              async (signal): Promise<string | typeof ended | undefined> => {
-                if (failuresOf(output.facts(), {}).length > 0) return ended;
-                try {
-                  const response = await fetchOverview(url, signal);
-                  lastAttempt = `HTTP ${response.status}`;
-                  return response.ok ? await response.text() : undefined;
-                } catch (error) {
-                  if (!signal.aborted)
-                    lastAttempt = failureCode(
-                      error instanceof Error && error.cause !== undefined
-                        ? error.cause
-                        : error
-                    );
-                  return undefined;
-                }
-              },
-              {
-                intervalMs: overviewRetryMs,
-                signal: stop.signal,
-                timers,
-              }
-            );
-          } catch (error) {
-            if (stop.reason === undefined || error !== stop.signal.reason)
-              pollFailure = { error };
-          }
-          const final = await output.ready({ signal: stop.signal });
-          if (final.kind === "failed") verdictFacts = final.failures;
-          else if (typeof text === "string") {
-            try {
-              report({
-                code: "SERVER_READY",
-                step: label,
-                platform,
-                fields: overviewFields(label, text),
-              });
-            } catch (error) {
-              reportFailure = { error };
-            }
-          } else if (
-            text === ended ||
-            (text === undefined &&
-              urlFailure === undefined &&
-              pollFailure === undefined &&
-              reportFailure === undefined &&
-              checkFailure === undefined)
-          ) {
-            checkFailure = {
-              error: new Error(
-                "the overview check ended on a failure the final verdict does not hold"
-              ),
-            };
-          }
-        }
-      }
-    } catch (error) {
-      checkFailure = { error };
-    }
-
-    const steps: (() => unknown)[] = verdictFacts.map((failure) => () => {
-      throw translate(failure, overviewReached, lastAttempt);
-    });
-    const addFailure = (slot: { error: unknown } | undefined): void => {
-      if (slot === undefined) return;
-      const { error } = slot;
-      steps.push(() => {
-        throw error;
-      });
-    };
-    addFailure(urlFailure);
-    addFailure(pollFailure);
-    addFailure(reportFailure);
-    addFailure(checkFailure);
-    steps.push(() => crashServer(server, label));
-    await attemptAll(steps, `${label}: the server check failed`);
+    const outcome = await checkServer(output, label);
+    await attemptAll(
+      [
+        ...outcome.facts.map((failure) => () => {
+          throw translate(
+            failure,
+            outcome.overviewReached,
+            outcome.lastAttempt
+          );
+        }),
+        ...outcome.failures.map((failure) => () => {
+          throw failure;
+        }),
+        () => crashServer(server, label),
+      ],
+      `${label}: the server check failed`
+    );
   }
 
   return { serveAndKill };
