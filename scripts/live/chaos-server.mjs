@@ -40,28 +40,36 @@ const outputTailChars = 3000;
 
 /** @typedef {(options: import("@babojubot/process").TreeLaunch) => import("@babojubot/process").LaunchedTree | Promise<import("@babojubot/process").LaunchedTree>} ChaosServerLaunch */
 
-/** @typedef {"NOT_STARTED" | "EXITED_BEFORE_READY" | "NOT_READY_IN_TIME"} ChaosServerStartCode */
+/** @typedef {"NOT_STARTED" | "EXITED_BEFORE_READY" | "NOT_READY_IN_TIME" | "NOT_KILLED"} ChaosServerCode */
 
-const startFailureMessages = {
-  NOT_STARTED: "chaos server did not start",
-  EXITED_BEFORE_READY: "chaos server exited before it was ready",
-  NOT_READY_IN_TIME: "chaos server was not ready in time",
-};
+function failureMessage(code, pid) {
+  switch (code) {
+    case "NOT_STARTED":
+      return "chaos server did not start";
+    case "EXITED_BEFORE_READY":
+      return "chaos server exited before it was ready";
+    case "NOT_READY_IN_TIME":
+      return "chaos server was not ready in time";
+    case "NOT_KILLED":
+      return `chaos server ${pid} did not exit within ${serverKillWaitMs / 1000}s after SIGKILL`;
+  }
+}
 
-/** 시작 실패의 식별 code와 서버 출력 꼬리(`tail`)를 남긴다. */
-export class ChaosServerStartFailure extends Error {
-  name = "ChaosServerStartFailure";
-  /** @param {ChaosServerStartCode} code @param {string} tail */
-  constructor(code, tail) {
-    super(startFailureMessages[code]);
+/** 실패의 식별 code와 서버 출력 꼬리(`tail`), 강제 종료 실패의 `pid`를 남긴다. */
+export class ChaosServerFailure extends Error {
+  name = "ChaosServerFailure";
+  /** @param {ChaosServerCode} code @param {string} tail @param {number} [pid] */
+  constructor(code, tail, pid) {
+    super(failureMessage(code, pid));
     this.code = code;
     this.tail = tail;
+    if (pid !== undefined) this.pid = pid;
   }
 }
 
 /** 서버 출력은 증거에 넣지 않는다. 사람이 원인을 보도록 터미널에만 보이고, 오류에는 짧은 문구만 담는다. */
 function startFailure(code, tail) {
-  const failure = new ChaosServerStartFailure(code, tail);
+  const failure = new ChaosServerFailure(code, tail);
   if (tail)
     console.error(
       `[chaos-server] ${failure.message}; last server output:\n${tail}`
@@ -160,59 +168,36 @@ export function chaosServer({
     void exited.then(() => {
       leaderGone = true;
     });
-    const output = watchOutput(child, { tailChars: outputTailChars });
-    const outcome = await output.ready(/^chaos server ready \(pid \d+\)$/m, {
-      signal,
+    const output = watchOutput(child, {
+      tailChars: outputTailChars,
+      readyPattern: /^chaos server ready \(pid \d+\)$/m,
       timers,
       endLimitMs,
-      limitMs: readyMs,
     });
+    const outcome = await output.ready({ signal, limitMs: readyMs });
     const tail = output.tail();
-    switch (outcome.kind) {
-      case "ready":
-        break;
-      case "stopped":
-        await attemptAll([
-          kill,
-          () => {
-            throw signal.reason;
-          },
-        ]);
-        break;
-      case "late":
-        await attemptAll([
-          kill,
-          () => {
-            throw startFailure("NOT_READY_IN_TIME", tail);
-          },
-        ]);
-        break;
-      case "not-started":
-        throw startFailure("NOT_STARTED", tail);
-      case "exited": {
-        const failure = startFailure("EXITED_BEFORE_READY", tail);
-        if (outcome.stopped !== undefined)
-          await attemptAll([
-            () => {
-              throw failure;
-            },
-            () => {
-              throw outcome.stopped;
-            },
-          ]);
-        throw failure;
-      }
-      case "output-failed":
-        await attemptAll([
-          kill,
-          () => {
-            throw outcome.error;
-          },
-        ]);
-        break;
-      default:
-        throw new Error(`unexpected ready outcome: ${outcome.kind}`);
+    if (outcome.facts.match !== undefined) {
+      info = JSON.parse(readFileSync(files.info, "utf8"));
+      return info;
     }
+    const facts = output.facts();
+    const failures = [];
+    if (facts.startFailure !== undefined)
+      failures.push(startFailure("NOT_STARTED", tail));
+    if (facts.outputFailure !== undefined) failures.push(facts.outputFailure);
+    if (facts.exit !== undefined)
+      failures.push(startFailure("EXITED_BEFORE_READY", tail));
+    if (outcome.kind === "late")
+      failures.push(startFailure("NOT_READY_IN_TIME", tail));
+    if (outcome.stopped !== undefined) failures.push(outcome.stopped);
+    const mayStillRun =
+      facts.exit === undefined && facts.startFailure === undefined;
+    await attemptAll([
+      ...(mayStillRun ? [kill] : []),
+      ...failures.map((failure) => () => {
+        throw failure;
+      }),
+    ]);
     info = JSON.parse(readFileSync(files.info, "utf8"));
     return info;
   }
@@ -225,10 +210,7 @@ export function chaosServer({
     const pid = child.pid;
     await boundedBy(() => exited, {
       ms: serverKillWaitMs,
-      expired: () =>
-        new Error(
-          `chaos server ${pid} did not exit within ${serverKillWaitMs / 1000}s after SIGKILL`
-        ),
+      expired: () => new ChaosServerFailure("NOT_KILLED", "", pid),
       timers,
     });
   }
