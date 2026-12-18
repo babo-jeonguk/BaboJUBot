@@ -364,6 +364,13 @@ const handPolls = {
   "a rejecting timer promise in Promise.race": `await Promise.race([work(), new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 100))]);\n`,
   "a rejecting timer promise with a kept timer in Promise.race": `let timer;\nawait Promise.race([\n  work(),\n  new Promise((_, reject) => {\n    timer = setTimeout(() => reject(new Error("late")), 100);\n  }),\n]);\nclearTimeout(timer);\n`,
   "a named rejecting timer promise in Promise.race": `const late = new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 100));\nawait Promise.race([work(), late]);\n`,
+  "a timer that rejects directly in Promise.race": `await Promise.race([work(), new Promise((_, reject) => setTimeout(reject, 100, new Error("late")))]);\n`,
+  "a timers/promises sleep chained to a throw in Promise.race": `import { setTimeout as delay } from "node:timers/promises";\nawait Promise.race([work(), delay(100).then(() => {\n  throw new Error("late");\n})]);\n`,
+  "a rejecting timer promise in Promise.any": `await Promise.any([work(), new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 100))]);\n`,
+  "a Date.now deadline in a while condition": `const deadline = Date.now() + 1000;\nwhile (Date.now() < deadline) {\n  if (await ready()) break;\n}\n`,
+  "a performance.now deadline in a for condition": `const end = performance.now() + 1000;\nfor (; performance.now() < end; ) await next();\n`,
+  "a Date.now deadline in a do-while condition": `const deadline = Date.now() + 1000;\ndo {\n  await next();\n} while (Date.now() < deadline);\n`,
+  "a Date.now read in a loop body": `while (!done()) {\n  stamps.push(Date.now());\n  await next();\n}\n`,
   "a timer awaited in a for-of loop": `import { setTimeout as delay } from "node:timers/promises";\nfor (const item of items) await delay(10);\n`,
   "a sleep outside any loop": `import { setTimeout as delay } from "node:timers/promises";\nawait delay(10);\n`,
   "a timer awaited by a callback inside a loop": `import { setTimeout as delay } from "node:timers/promises";\nwhile (!done()) {\n  items.forEach(async () => {\n    await delay(1);\n  });\n  await next();\n}\n`,
@@ -406,6 +413,25 @@ const handPollReports = {
   "a named rejecting timer promise in Promise.race": [
     diagnostic("product/no-hand-poll", "race"),
   ],
+  "a timer that rejects directly in Promise.race": [
+    diagnostic("product/no-hand-poll", "race"),
+  ],
+  "a timers/promises sleep chained to a throw in Promise.race": [
+    diagnostic("product/no-hand-poll", "race"),
+  ],
+  "a rejecting timer promise in Promise.any": [
+    diagnostic("product/no-hand-poll", "race"),
+  ],
+  "a Date.now deadline in a while condition": [
+    diagnostic("product/no-hand-poll", "deadline"),
+  ],
+  "a performance.now deadline in a for condition": [
+    diagnostic("product/no-hand-poll", "deadline"),
+  ],
+  "a Date.now deadline in a do-while condition": [
+    diagnostic("product/no-hand-poll", "deadline"),
+  ],
+  "a Date.now read in a loop body": [],
   "a timer awaited in a for-of loop": [],
   "a sleep outside any loop": [],
   "a timer awaited by a callback inside a loop": [],
