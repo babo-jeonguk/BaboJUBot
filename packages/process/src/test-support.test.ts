@@ -116,6 +116,30 @@ it("measures its limit on the timers it was given", async () => {
   expect(clock.scheduled()).toEqual([]);
 });
 
+describe("manualClock whenScheduled", () => {
+  it("resolves when a timer of that ms is set later", async () => {
+    const clock = manualClock();
+    const waiting = clock.whenScheduled(20);
+    clock.setTimeout(() => {}, 5);
+    clock.setTimeout(() => {}, 20);
+    await waiting;
+    expect(clock.scheduled()).toEqual([5, 20]);
+  });
+
+  it("resolves at once when a timer of that ms is already set", async () => {
+    const clock = manualClock();
+    clock.setTimeout(() => {}, 20);
+    await clock.whenScheduled(20);
+  });
+
+  it("counts the ms from when the timer was set", async () => {
+    const clock = manualClock();
+    clock.advance(10);
+    clock.setTimeout(() => {}, 20);
+    await clock.whenScheduled(20);
+  });
+});
+
 describe("pollUntil", () => {
   const limit = { timeoutMs: 30, intervalMs: 50 };
 
