@@ -1,21 +1,20 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { inspect } from "node:util";
-import { setTimeout as delay } from "node:timers/promises";
-import { launchTree, prepareSupervisor } from "@babojubot/process";
 import {
+  launchTree,
+  prepareSupervisor,
+  realClock,
+  runCommand,
+} from "@babojubot/process";
+import {
+  endLimitMs,
   processAlive,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
-import {
-  attemptAll,
-  continueAfterFailure,
-  failureCode,
-  hasErrorCode,
-  orIfMissing,
-} from "@babojubot/contracts";
+import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import { leftoverStopSeconds } from "@babojubot/db/admin";
 import {
   cleanupTimeoutMs,
   runTimeoutMs,
@@ -23,18 +22,18 @@ import {
   stopWaitMs,
 } from "./boot-check-limits.mjs";
 import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
-import {
-  BootCheckFailure,
-  render,
-  serverNotStarted,
-} from "./boot-check-output.ts";
-import { overviewFields } from "./boot-check-overview.ts";
+import { serverCheck } from "./boot-check-server.mjs";
+import { stopLeftPostgres } from "./boot-check-postgres.mjs";
+import { BootCheckFailure, render } from "./boot-check-output.ts";
 import { afterOutput } from "./exit-after-output.ts";
 
 // main.ts가 서버를 띄운 뒤 내는 완전한 한 줄. 내장 DB로 띄운 서버만 받는다.
 const readyLinePattern =
   /^BaboJUBot server on (https?:\/\/[^\s)]+) \(embedded Postgres [^\r\n]*\)\r?\n/m;
 const fetchTimeoutMs = 2_000;
+// 개요 응답이 아직 없을 때 다시 묻는 간격.
+const overviewRetryMs = 250;
+const postgresCheckMs = 100;
 
 // stdout은 판정되는 결과 줄만 받고, 실행마다 바뀌는 진단(pid·출력 꼬리·작업 폴더 안내)은 stderr로 간다.
 const report = (result) => process.stdout.write(render([result]));
@@ -90,154 +89,6 @@ function serverEnv() {
   };
 }
 
-/** 서버 프로세스만 강제로 끝내 IDE 강제 정지·OOM과 같은 상황을 만든다. 내장 DB는 따로 남는다. */
-async function serveAndKill(label) {
-  // 감독 실행기 없이는 띄우지 않는다(남긴 서버를 끌 수 없다). 준비하지 못하면 launchTree가 그 이유로 거절한다.
-  await prepareSupervisor();
-  const server = launchTree({
-    command: [process.execPath],
-    args: ["apps/server/src/main.ts"],
-    cwd: process.cwd(),
-    env: serverEnv(),
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  servers.push(server);
-  let stdoutTail = "";
-  let stderrTail = "";
-  let pendingLine = "";
-  let readyUrl;
-  let exitInfo;
-  let hasExited = false;
-  let startFailure;
-  // 시작 실패면 끝(exited)도 함께 온다. 기다림은 두 표시를 본다.
-  void server.started.then((started) => {
-    if (started.kind === "failed") startFailure = started;
-  });
-  void server.exited.then((exit) => {
-    hasExited = true;
-    exitInfo = exit;
-  });
-
-  server.stdout?.setEncoding("utf8");
-  server.stderr?.setEncoding("utf8");
-  server.stdout?.on("data", (chunk) => {
-    const text = String(chunk);
-    stdoutTail = (stdoutTail + text).slice(-4000);
-    if (readyUrl) return;
-    pendingLine += text;
-    const match = readyLinePattern.exec(pendingLine);
-    if (match) {
-      readyUrl = match[1];
-      return;
-    }
-    const lastNewline = pendingLine.lastIndexOf("\n");
-    if (lastNewline !== -1) pendingLine = pendingLine.slice(lastNewline + 1);
-    if (pendingLine.length > 4000) pendingLine = pendingLine.slice(-4000);
-  });
-  server.stderr?.on("data", (chunk) => {
-    stderrTail = (stderrTail + String(chunk)).slice(-4000);
-  });
-
-  await attemptAll(
-    [
-      async () => {
-        while (!readyUrl) {
-          if (startFailure)
-            throw serverNotStarted(
-              label,
-              startFailure,
-              outputTail(stdoutTail, stderrTail)
-            );
-          if (hasExited)
-            throw new BootCheckFailure(
-              { code: "SERVER_EXITED_BEFORE_READY", step: label },
-              {
-                detail: `${exitText(exitInfo)}\n${outputTail(stdoutTail, stderrTail)}`,
-              }
-            );
-          await delay(50);
-        }
-
-        let lastAttempt = "no attempt yet";
-        for (;;) {
-          if (stop.reason)
-            throw new BootCheckFailure(
-              { code: "STEP_STOPPED", step: label, stop: stop.reason },
-              { detail: `${label}: last /api/overview attempt: ${lastAttempt}` }
-            );
-          if (startFailure)
-            throw serverNotStarted(
-              label,
-              startFailure,
-              outputTail(stdoutTail, stderrTail)
-            );
-          if (hasExited)
-            throw new BootCheckFailure(
-              { code: "SERVER_EXITED_BEFORE_OVERVIEW", step: label },
-              {
-                detail: `${exitText(exitInfo)}\n${outputTail(stdoutTail, stderrTail)}`,
-              }
-            );
-          // 아직 듣지 않았거나 응답이 늦으면 답이 없는 것이다. 그 원인을 남기고 시한 안에서 다시 본다.
-          const text = await continueAfterFailure(
-            async () => {
-              const response = await fetch(`${readyUrl}/api/overview`, {
-                signal: AbortSignal.timeout(fetchTimeoutMs),
-              });
-              lastAttempt = `HTTP ${response.status}`;
-              return response.ok ? await response.text() : undefined;
-            },
-            (error) => {
-              lastAttempt = failureCode(
-                error instanceof Error && error.cause !== undefined
-                  ? error.cause
-                  : error
-              );
-            }
-          );
-          if (text === undefined) {
-            await delay(250);
-            continue;
-          }
-          report({
-            code: "SERVER_READY",
-            step: label,
-            platform: process.platform,
-            fields: overviewFields(label, text),
-          });
-          break;
-        }
-      },
-      () => crashServer(server, label),
-    ],
-    `${label}: the server check failed`
-  );
-}
-
-async function crashServer(server, label) {
-  server.killLeader();
-  let timer;
-  try {
-    await Promise.race([
-      server.exited,
-      new Promise((_, reject) => {
-        timer = setTimeout(
-          () =>
-            reject(
-              new BootCheckFailure(
-                { code: "SERVER_NOT_KILLED", step: label, ms: stopWaitMs },
-                { detail: `${label}: killed server pid ${server.pid}` }
-              )
-            ),
-          stopWaitMs
-        );
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** 이번 Postgres가 정상 정지된 cluster에서 시작했는지. 강제로 끝난 cluster면 복구 과정을 거친다. */
 function expectCleanStart(label) {
   const text = readFileSync(log, "utf8");
@@ -270,48 +121,6 @@ function readPostmaster() {
   };
 }
 
-/**
- * 제품처럼 pg_ctl로 즉시 정지한다. postmaster가 자기 자식까지 끝내므로, Windows에서 postmaster만 강제로 끝내
- * 자식이 남아 폴더와 출력을 잡는 일이 없다. pg_ctl은 그 폴더의 postmaster에만 보낸다.
- */
-async function stopLeftPostgres() {
-  const running = readPostmaster();
-  if (!running?.pid || !processAlive(running.pid)) return;
-  // 이미 멈췄거나 시한 안에 멈추지 않았으면 pg_ctl이 실패한다. 무엇이 실패했는지 남기고, 멈췄는지는 아래에서 확인한다.
-  await continueAfterFailure(
-    async () =>
-      execFileSync(
-        await pgCtl(),
-        [
-          "stop",
-          "-D",
-          dataDir,
-          "-m",
-          "immediate",
-          "-w",
-          "-t",
-          String(cleanupTimeoutMs / 1000),
-        ],
-        {
-          stdio: "ignore",
-          timeout: cleanupTimeoutMs + 5_000,
-          killSignal: "SIGKILL",
-        }
-      ),
-    (error) =>
-      note(
-        `pg_ctl stop of Postgres ${running.pid} did not succeed (${failureCode(error)}); checking whether it stopped`
-      )
-  );
-  const deadline = Date.now() + cleanupTimeoutMs;
-  while (processAlive(running.pid) && Date.now() < deadline) await delay(100);
-  if (processAlive(running.pid))
-    throw new BootCheckFailure(
-      { code: "POSTGRES_NOT_STOPPED", ms: cleanupTimeoutMs },
-      { detail: `leftover embedded Postgres pid ${running.pid}` }
-    );
-}
-
 /** 제품(packages/db)이 쓰는 내장 Postgres의 pg_ctl. 루트도 db와 같은 판(같은 patch)을 선언해 같은 설치 폴더를 받는다. */
 async function pgCtl() {
   const { getBinaries } = await import("embedded-postgres");
@@ -334,15 +143,6 @@ function readTimeout(name) {
   if (!Number.isInteger(ms) || ms < 1 || ms > 2_147_483_647)
     throw new BootCheckFailure({ code: "BAD_TIMEOUT", name, value });
   return ms;
-}
-
-function exitText(exit) {
-  return `server exit code ${exit?.code}, signal ${exit?.signal}`;
-}
-
-function outputTail(...texts) {
-  const output = texts.filter(Boolean).join("\n").trim();
-  return output ? output.slice(-4000) : "(no output)";
 }
 
 const servers = [];
@@ -372,6 +172,33 @@ setTimeout(
 ).unref();
 for (const signal of ["SIGTERM", "SIGINT"])
   process.on(signal, () => stop.request({ code: "SIGNAL", signal }));
+
+const { serveAndKill } = serverCheck({
+  launch: async () => {
+    // 감독 실행기 없이는 띄우지 않는다(남긴 서버를 끌 수 없다). 준비하지 못하면 launchTree가 그 이유로 거절한다.
+    await prepareSupervisor();
+    return launchTree({
+      command: [process.execPath],
+      args: ["apps/server/src/main.ts"],
+      cwd: process.cwd(),
+      env: serverEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  },
+  fetchOverview: (url, signal) =>
+    fetch(`${url}/api/overview`, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(fetchTimeoutMs)]),
+    }),
+  report,
+  stop,
+  timers: realClock,
+  servers,
+  readyPattern: readyLinePattern,
+  overviewRetryMs,
+  stopWaitMs,
+  endLimitMs,
+  platform: process.platform,
+});
 
 const { code } = await runBootCheckFlow({
   stop,
@@ -403,7 +230,25 @@ const { code } = await runBootCheckFlow({
     report({ code: "CLOSED_NORMALLY" });
   },
   stopServers: () => servers.map((tree) => () => tree.stop()),
-  stopPostgres: stopLeftPostgres,
+  stopPostgres: () =>
+    stopLeftPostgres({
+      readPostmaster,
+      pgCtl,
+      // 단계 신호가 pg_ctl을 끝내고, limitMs는 그것을 뒤에서 받친다.
+      runPgCtl: (command, args, { limitMs, signal }) =>
+        runCommand(command, args, {
+          limitMs,
+          signal,
+          maxOutputBytes: 2_000,
+        }),
+      alive: processAlive,
+      note,
+      timers: realClock,
+      dataDir,
+      stopSeconds: leftoverStopSeconds,
+      limitMs: cleanupTimeoutMs,
+      checkMs: postgresCheckMs,
+    }),
   // 내장 Postgres를 멈춘 직후 Windows가 잠깐 쥐는 파일을 기다리려고 다시 시도를 5번으로 둔다.
   // 이 서버는 실제 프로바이더 연결 없이 뜨므로(BABOJUBOT_PROVIDERS 빈 값) 프로바이더 프로그램과 그 복구 기록은 생기지 않는다.
   removeFolder: () => removeFolderWithin(home, { retries: 5 }),
