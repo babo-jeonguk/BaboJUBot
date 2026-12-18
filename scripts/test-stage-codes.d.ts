@@ -46,6 +46,10 @@ declare module "@babojubot/process/test-support" {
     BOOT_CHECK_SERVER_CALL: Record<string, never>;
     /** 가짜 Postgres 어댑터 호출을 기다리는 단계. */
     BOOT_CHECK_POSTGRES_CALL: Record<string, never>;
+    /** 띄우기 전 가짜 준비 호출이 닿을 때까지. */
+    SERVER_LAUNCH_PREPARE_CALL: Record<string, never>;
+    /** 지켜보는 가짜 출력 통로가 닫힐 때까지. */
+    SERVER_OUTPUT_CLOSED: Record<string, never>;
     /** 실제 boot-check 트리의 시작 관찰. */
     BOOT_CHECK_START: Record<string, never>;
     /** 실제 boot-check 트리의 끝 관찰. */

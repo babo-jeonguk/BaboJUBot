@@ -1,18 +1,22 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { PassThrough } from "node:stream";
 import type { TreeExit, TreeStart } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import {
+  exitFields,
+  failuresOf,
   watchOutput,
+  type Facts,
   type OutputTree,
   type OutputWatch,
   type ReadyOutcome,
 } from "./server-output.ts";
 
 const readyPattern =
-  /^BaboJUBot server on (\S+) \(embedded Postgres [^\r\n]*\)\r?\n/m;
+  /^BaboJUBot server on (\S+) \(embedded Postgres [^\r\n]*\)\r?$/;
 const url = "http://127.0.0.1:3000";
 const readyLine = (lineUrl: string): string =>
   `BaboJUBot server on ${lineUrl} (embedded Postgres 18)\n`;
@@ -55,9 +59,24 @@ const watched = (
     endLimitMs,
   });
 
+const listenerCounts = (stdout: PassThrough, stderr: PassThrough) => ({
+  stdout: {
+    data: stdout.listenerCount("data"),
+    error: stdout.listenerCount("error"),
+    end: stdout.listenerCount("end"),
+    close: stdout.listenerCount("close"),
+  },
+  stderr: {
+    data: stderr.listenerCount("data"),
+    error: stderr.listenerCount("error"),
+    end: stderr.listenerCount("end"),
+    close: stderr.listenerCount("close"),
+  },
+});
+
 const readyMatch = (outcome: ReadyOutcome): RegExpExecArray => {
   if (outcome.kind !== "ready") assert.fail("the outcome is not ready");
-  return outcome.facts.match;
+  return outcome.match;
 };
 
 ownedTest("finds the ready URL across two stdout chunks", "quick", async () => {
@@ -90,7 +109,7 @@ ownedTest("reports a failed start with the start object", "quick", async () => {
   const outcome = await waiting;
   assert.deepStrictEqual(outcome, {
     kind: "failed",
-    facts: { startFailure: start, outputFailures: [] },
+    failures: [{ kind: "not-started", start }],
   });
 });
 
@@ -115,8 +134,14 @@ ownedTest(
     stderr.end();
     const outcome = await waiting;
     assert.deepStrictEqual(outcome, {
-      kind: "exited",
-      facts: { exit: { value: exit, output: "closed" }, outputFailures: [] },
+      kind: "failed",
+      failures: [
+        {
+          kind: "exited",
+          exit: { value: exit, output: "closed" },
+          afterReadyLine: false,
+        },
+      ],
     });
     assert.strictEqual(output.tail(), "first output\nlater stderr");
     assert.deepStrictEqual(clock.scheduled(), []);
@@ -141,17 +166,23 @@ ownedTest(
     clock.advance(endLimitMs);
     const outcome = await waiting;
     assert.deepStrictEqual(outcome, {
-      kind: "exited",
-      facts: { exit: { value: exit, output: "open" }, outputFailures: [] },
+      kind: "failed",
+      failures: [
+        {
+          kind: "exited",
+          exit: { value: exit, output: "open" },
+          afterReadyLine: false,
+        },
+      ],
     });
   }
 );
 
 ownedTest(
-  "uses the ready line that arrives after exit but before outputs end",
+  "reports the exit after a ready line that arrives while the output drains",
   "quick",
   async (owner) => {
-    const { tree, stdout, started, exited } = fakeTree();
+    const { tree, stdout, stderr, started, exited } = fakeTree();
     const clock = manualClock();
     const endLimitMs = 30;
     const output = watched(tree, clock, endLimitMs);
@@ -163,20 +194,19 @@ ownedTest(
       "FAKE_TIMER_SET"
     );
     stdout.write(readyLine(url));
+    stdout.end();
+    stderr.end();
     const outcome = await waiting;
-    const match = readyMatch(outcome);
-    assert.deepStrictEqual(
-      {
-        kind: outcome.kind,
-        url: match[1],
-        exit: outcome.facts.exit,
-      },
-      {
-        kind: "ready",
-        url,
-        exit: { value: exit, output: "draining" },
-      }
-    );
+    assert.deepStrictEqual(outcome, {
+      kind: "failed",
+      failures: [
+        {
+          kind: "exited",
+          exit: { value: exit, output: "closed" },
+          afterReadyLine: true,
+        },
+      ],
+    });
   }
 );
 
@@ -188,9 +218,10 @@ ownedTest("reports the first output error as failed", "quick", async () => {
   const waiting = awaitedLater(output.ready({ signal: neverAborted }));
   stdout.destroy(failure);
   const outcome = await waiting;
-  assert.strictEqual(outcome.kind, "failed");
-  assert.strictEqual(outcome.facts.outputFailures.length, 1);
-  assert.strictEqual(outcome.facts.outputFailures[0], failure);
+  assert.deepStrictEqual(outcome, {
+    kind: "failed",
+    failures: [{ kind: "output-failed", error: failure }],
+  });
   assert.strictEqual(output.facts().outputFailures.length, 1);
   assert.strictEqual(output.facts().outputFailures[0], failure);
 });
@@ -207,9 +238,8 @@ ownedTest(
     stop.abort(reason);
     const outcome = await output.ready({ signal: stop.signal });
     assert.deepStrictEqual(outcome, {
-      kind: "stopped",
-      facts: { outputFailures: [] },
-      stopped: reason,
+      kind: "failed",
+      failures: [{ kind: "stopped", reason }],
     });
   }
 );
@@ -227,9 +257,8 @@ ownedTest(
     stop.abort(reason);
     const outcome = await waiting;
     assert.deepStrictEqual(outcome, {
-      kind: "stopped",
-      facts: { outputFailures: [] },
-      stopped: reason,
+      kind: "failed",
+      failures: [{ kind: "stopped", reason }],
     });
   }
 );
@@ -254,18 +283,21 @@ ownedTest(
     stop.abort(reason);
     const outcome = await waiting;
     assert.deepStrictEqual(outcome, {
-      kind: "stopped",
-      facts: {
-        exit: { value: exit, output: "draining" },
-        outputFailures: [],
-      },
-      stopped: reason,
+      kind: "failed",
+      failures: [
+        {
+          kind: "exited",
+          exit: { value: exit, output: "draining" },
+          afterReadyLine: false,
+        },
+        { kind: "stopped", reason },
+      ],
     });
   }
 );
 
 ownedTest(
-  "keeps a ready line seen before a stop without a stopped field",
+  "reports the stop instead of ready when a ready line and a stop are both known",
   "quick",
   async () => {
     const { tree, stdout } = fakeTree();
@@ -275,17 +307,13 @@ ownedTest(
     const waiting = awaitedLater(output.ready({ signal: stop.signal }));
     stdout.write(readyLine(url));
     await Promise.resolve();
-    stop.abort(new Error("stopped"));
+    const reason = new Error("stopped");
+    stop.abort(reason);
     const outcome = await waiting;
-    const match = readyMatch(outcome);
-    assert.deepStrictEqual(
-      {
-        kind: outcome.kind,
-        url: match[1],
-        stopped: "stopped" in outcome,
-      },
-      { kind: "ready", url, stopped: false }
-    );
+    assert.deepStrictEqual(outcome, {
+      kind: "failed",
+      failures: [{ kind: "stopped", reason }],
+    });
   }
 );
 
@@ -307,43 +335,208 @@ ownedTest(
     clock.advance(limitMs);
     const outcome = await waiting;
     assert.deepStrictEqual(outcome, {
-      kind: "late",
-      facts: { outputFailures: [] },
+      kind: "failed",
+      failures: [{ kind: "late" }],
     });
   }
 );
 
 ownedTest(
-  "removes its timers and output listeners after settling",
+  "does not report ready when an independent failure is also known",
   "quick",
   async (owner) => {
-    const { tree, stdout, stderr } = fakeTree();
+    {
+      const { tree, stdout } = fakeTree();
+      const clock = manualClock();
+      const output = watched(tree, clock, 50);
+      const error = new Error("stdout failed");
+      stdout.write(readyLine(url));
+      await Promise.resolve();
+      stdout.destroy(error);
+      await Promise.resolve();
+      const outcome = await output.ready({ signal: neverAborted });
+      assert.deepStrictEqual(outcome, {
+        kind: "failed",
+        failures: [{ kind: "output-failed", error }],
+      });
+    }
+    {
+      const { tree, stdout } = fakeTree();
+      const clock = manualClock();
+      const output = watched(tree, clock, 50);
+      stdout.write(readyLine(url));
+      await Promise.resolve();
+      const stop = new AbortController();
+      const reason = new Error("stopped");
+      stop.abort(reason);
+      const outcome = await output.ready({ signal: stop.signal });
+      assert.deepStrictEqual(outcome, {
+        kind: "failed",
+        failures: [{ kind: "stopped", reason }],
+      });
+    }
+    {
+      const { tree, stdout, stderr, started, exited } = fakeTree();
+      const clock = manualClock();
+      const output = watched(tree, clock, 50);
+      stdout.write(readyLine(url));
+      await Promise.resolve();
+      started.resolve({ kind: "running" });
+      exited.resolve(exit);
+      const stdoutClosed = owner.observe(once(stdout, "close"), "stdout close");
+      const stderrClosed = owner.observe(once(stderr, "close"), "stderr close");
+      stdout.end();
+      stderr.end();
+      await owner.wait(stdoutClosed, "SERVER_OUTPUT_CLOSED");
+      await owner.wait(stderrClosed, "SERVER_OUTPUT_CLOSED");
+      const outcome = await output.ready({ signal: neverAborted });
+      assert.deepStrictEqual(outcome, {
+        kind: "failed",
+        failures: [
+          {
+            kind: "exited",
+            exit: { value: exit, output: "closed" },
+            afterReadyLine: true,
+          },
+        ],
+      });
+    }
+    {
+      const { tree, stdout, started } = fakeTree();
+      const clock = manualClock();
+      const output = watched(tree, clock, 50);
+      const start: Extract<TreeStart, { kind: "failed" }> = {
+        kind: "failed",
+        reason: "the program did not start",
+        failure: { code: "NOT_STARTED", errno: "ENOENT" },
+      };
+      stdout.write(readyLine(url));
+      await Promise.resolve();
+      started.resolve(start);
+      await Promise.resolve();
+      const outcome = await output.ready({ signal: neverAborted });
+      assert.deepStrictEqual(outcome, {
+        kind: "failed",
+        failures: [{ kind: "not-started", start }],
+      });
+    }
+  }
+);
+
+ownedTest(
+  "judges only complete lines for the ready line",
+  "quick",
+  async (owner) => {
+    const incomplete = `other line\nBaboJUBot server on ${url} (embedded Postgres 18)`;
+    {
+      const { tree, stdout } = fakeTree();
+      const clock = manualClock();
+      const output = watched(tree, clock, 50);
+      const limitMs = 20;
+      stdout.write(incomplete);
+      const waiting = awaitedLater(
+        output.ready({ signal: neverAborted, limitMs })
+      );
+      await owner.wait(
+        owner.observe(clock.whenScheduled(limitMs), "the ready-limit timer"),
+        "FAKE_TIMER_SET"
+      );
+      clock.advance(limitMs);
+      const outcome = await waiting;
+      assert.deepStrictEqual(outcome, {
+        kind: "failed",
+        failures: [{ kind: "late" }],
+      });
+    }
+    {
+      const { tree, stdout } = fakeTree();
+      const clock = manualClock();
+      const output = watched(tree, clock, 50);
+      stdout.write(incomplete);
+      await Promise.resolve();
+      stdout.write("\n");
+      await Promise.resolve();
+      const outcome = await output.ready({ signal: neverAborted });
+      const match = readyMatch(outcome);
+      assert.deepStrictEqual(
+        { kind: outcome.kind, url: match[1] },
+        { kind: "ready", url }
+      );
+    }
+  }
+);
+
+ownedTest(
+  "removes its own listeners and timer once the facts are final",
+  "quick",
+  async (owner) => {
+    const { tree, stdout, stderr, started, exited } = fakeTree();
     const clock = manualClock();
+    const before = listenerCounts(stdout, stderr);
     const output = watched(tree, clock, 30);
-    const counts = () => ({
-      stdout: {
-        error: stdout.listenerCount("error"),
-        end: stdout.listenerCount("end"),
-      },
-      stderr: {
-        error: stderr.listenerCount("error"),
-        end: stderr.listenerCount("end"),
-      },
+    const waiting = awaitedLater(output.ready({ signal: neverAborted }));
+    started.resolve({ kind: "running" });
+    exited.resolve(exit);
+    const stdoutClosed = owner.observe(once(stdout, "close"), "stdout close");
+    const stderrClosed = owner.observe(once(stderr, "close"), "stderr close");
+    stdout.end();
+    stderr.end();
+    const outcome = await waiting;
+    assert.deepStrictEqual(outcome, {
+      kind: "failed",
+      failures: [
+        {
+          kind: "exited",
+          exit: { value: exit, output: "closed" },
+          afterReadyLine: false,
+        },
+      ],
     });
-    const before = counts();
-    const limitMs = 20;
-    const waiting = awaitedLater(
-      output.ready({ signal: neverAborted, limitMs })
-    );
+    await owner.wait(stdoutClosed, "SERVER_OUTPUT_CLOSED");
+    await owner.wait(stderrClosed, "SERVER_OUTPUT_CLOSED");
+    assert.deepStrictEqual(listenerCounts(stdout, stderr), before);
+    assert.deepStrictEqual(clock.scheduled(), []);
+  }
+);
+
+ownedTest(
+  "releases its listeners when the outputs close after the close wait expired",
+  "quick",
+  async (owner) => {
+    const { tree, stdout, stderr, exited } = fakeTree();
+    const clock = manualClock();
+    const endLimitMs = 30;
+    const before = listenerCounts(stdout, stderr);
+    const output = watched(tree, clock, endLimitMs);
+    const waiting = awaitedLater(output.ready({ signal: neverAborted }));
+    exited.resolve(exit);
     await owner.wait(
-      owner.observe(clock.whenScheduled(limitMs), "the ready-limit timer"),
+      owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
       "FAKE_TIMER_SET"
     );
-    stdout.write(readyLine(url));
+    clock.advance(endLimitMs);
     const outcome = await waiting;
-    assert.strictEqual(outcome.kind, "ready");
+    assert.deepStrictEqual(outcome, {
+      kind: "failed",
+      failures: [
+        {
+          kind: "exited",
+          exit: { value: exit, output: "open" },
+          afterReadyLine: false,
+        },
+      ],
+    });
+    assert.strictEqual(stdout.destroyed, false);
+    assert.strictEqual(stderr.destroyed, false);
+    assert.notDeepStrictEqual(listenerCounts(stdout, stderr), before);
+    const stdoutClosed = owner.observe(once(stdout, "close"), "stdout close");
+    const stderrClosed = owner.observe(once(stderr, "close"), "stderr close");
+    stdout.end();
+    stderr.end();
+    await owner.wait(stdoutClosed, "SERVER_OUTPUT_CLOSED");
+    await owner.wait(stderrClosed, "SERVER_OUTPUT_CLOSED");
+    assert.deepStrictEqual(listenerCounts(stdout, stderr), before);
     assert.deepStrictEqual(clock.scheduled(), []);
-    assert.deepStrictEqual(counts(), before);
   }
 );
 
@@ -381,7 +574,7 @@ ownedTest(
 );
 
 ownedTest("carries a start failure and a stop together", "quick", async () => {
-  const { tree, started } = fakeTree();
+  const { tree, started, exited } = fakeTree();
   const clock = manualClock();
   const output = watched(tree, clock, 50);
   const start: Extract<TreeStart, { kind: "failed" }> = {
@@ -392,15 +585,17 @@ ownedTest("carries a start failure and a stop together", "quick", async () => {
   const stop = new AbortController();
   const reason = new Error("stopped");
   started.resolve(start);
+  exited.resolve(exit);
   await Promise.resolve();
   stop.abort(reason);
   const outcome = await output.ready({ signal: stop.signal });
-  assert.strictEqual(outcome.kind, "failed");
-  assert.deepStrictEqual(outcome.facts, {
-    startFailure: start,
-    outputFailures: [],
+  assert.deepStrictEqual(outcome, {
+    kind: "failed",
+    failures: [
+      { kind: "not-started", start },
+      { kind: "stopped", reason },
+    ],
   });
-  assert.strictEqual(outcome.stopped, reason);
 });
 
 ownedTest(
@@ -434,5 +629,47 @@ ownedTest(
     const failures = output.facts().outputFailures;
     assert.strictEqual(failures.length, 1);
     assert.strictEqual(failures[0], failure);
+  }
+);
+
+ownedTest(
+  "exitFields gives the exit code, signal, and output state",
+  "quick",
+  () => {
+    assert.deepStrictEqual(
+      exitFields({ value: { code: null, signal: "SIGKILL" }, output: "open" }),
+      { exitCode: null, signal: "SIGKILL", output: "open" }
+    );
+  }
+);
+
+ownedTest(
+  "failuresOf lists every independent failure once in a fixed order",
+  "quick",
+  () => {
+    const start: Extract<TreeStart, { kind: "failed" }> = {
+      kind: "failed",
+      reason: "the program did not start",
+      failure: { code: "NOT_STARTED", errno: "ENOENT" },
+    };
+    const first = new Error("stdout failed");
+    const second = new Error("stderr failed");
+    const stop = new AbortController();
+    const reason = new Error("stopped");
+    stop.abort(reason);
+    const facts: Facts = {
+      startFailure: start,
+      outputFailures: [first, second],
+      exit: { value: exit, output: "closed" },
+    };
+    assert.deepStrictEqual(
+      failuresOf(facts, { signal: stop.signal, late: true }),
+      [
+        { kind: "not-started", start },
+        { kind: "output-failed", error: first },
+        { kind: "output-failed", error: second },
+        { kind: "stopped", reason },
+      ]
+    );
   }
 );
