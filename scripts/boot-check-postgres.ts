@@ -1,6 +1,33 @@
 import { failureCode } from "@babojubot/contracts";
+import type { Clock } from "@babojubot/process";
 import { boundedBy, pollFor } from "@babojubot/process/test-cleanup";
 import { BootCheckFailure } from "./boot-check-output.ts";
+
+export type Postmaster = { pid?: number; port?: number };
+
+export type PgCtlResult = {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  killed: boolean;
+  stderr: string;
+};
+
+export type StopLeftPostgresOptions = {
+  readPostmaster: () => Postmaster | undefined;
+  pgCtl: () => Promise<string>;
+  runPgCtl: (
+    command: string,
+    args: readonly string[],
+    options: { limitMs: number; signal: AbortSignal }
+  ) => Promise<PgCtlResult>;
+  alive: (pid: number) => boolean;
+  note: (text: string) => void;
+  timers: Clock;
+  dataDir: string;
+  stopSeconds: number;
+  limitMs: number;
+  checkMs: number;
+};
 
 /**
  * 남은 내장 Postgres를 한 시한 안에서 즉시 정지하고 사라졌는지 묻는다.
@@ -17,12 +44,13 @@ export async function stopLeftPostgres({
   stopSeconds,
   limitMs,
   checkMs,
-}) {
+}: StopLeftPostgresOptions): Promise<void> {
   const running = readPostmaster();
-  if (!running?.pid || !alive(running.pid)) return;
+  if (!running?.pid) return;
   const pid = running.pid;
+  if (!alive(pid)) return;
   await boundedBy(
-    async (signal) => {
+    async (signal: AbortSignal): Promise<void> => {
       const command = await pgCtl();
       signal.throwIfAborted();
       const late = () => (signal.aborted ? " after the stage limit" : "");

@@ -209,9 +209,9 @@ export const testSuites: TestSuite[] = [
     owner: { test: true, suite: false },
     files: [
       "scripts/boot-check-flow.test.mjs",
-      "scripts/server-output.test.mjs",
-      "scripts/boot-check-server.test.mjs",
-      "scripts/boot-check-postgres.test.mjs",
+      "scripts/server-output.test.ts",
+      "scripts/boot-check-server.test.ts",
+      "scripts/boot-check-postgres.test.ts",
       "scripts/boot-check.test.mjs",
     ],
   },

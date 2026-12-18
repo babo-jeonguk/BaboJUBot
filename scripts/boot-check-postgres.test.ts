@@ -1,24 +1,39 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
-import { stopLeftPostgres } from "./boot-check-postgres.mjs";
+import { BootCheckFailure } from "./boot-check-output.ts";
+import {
+  stopLeftPostgres,
+  type StopLeftPostgresOptions,
+} from "./boot-check-postgres.ts";
 
-const rejectionOf = (promise) =>
+const rejectionOf = (promise: Promise<unknown>): Promise<unknown> =>
   promise.then(
     () => assert.fail("stopping the leftover Postgres did not fail"),
-    (error) => error
+    (error: unknown) => error
   );
 
-function callGate(owner) {
+const bootFailureOf = async (
+  promise: Promise<unknown>
+): Promise<BootCheckFailure> => {
+  const failure = await rejectionOf(promise);
+  assert.ok(failure instanceof BootCheckFailure);
+  return failure;
+};
+
+type TestSignal = ReturnType<TieredOwner["signal"]>;
+
+function callGate(owner: TieredOwner) {
   let called = false;
-  const waiters = [];
-  const mark = () => {
+  const waiters: TestSignal[] = [];
+  const mark = (): void => {
     called = true;
     for (const waiter of waiters.splice(0)) waiter.fire();
   };
-  const reached = async () => {
+  const reached = async (): Promise<void> => {
     const signal = owner.signal();
     if (called) signal.fire();
     else waiters.push(signal);
@@ -33,9 +48,8 @@ ownedTest(
   async (owner) => {
     const clock = manualClock();
     const gate = callGate(owner);
-    const notes = [];
-    /** @type {AbortSignal | undefined} */
-    let received;
+    const notes: string[] = [];
+    let received: AbortSignal | undefined;
     const limitMs = 30;
     const running = awaitedLater(
       stopLeftPostgres({
@@ -44,7 +58,7 @@ ownedTest(
         runPgCtl: async (command, args, options) => {
           received = options.signal;
           gate.mark();
-          return new Promise(() => {});
+          return new Promise<never>(() => {});
         },
         alive: () => true,
         note: (text) => notes.push(text),
@@ -61,7 +75,7 @@ ownedTest(
       "FAKE_TIMER_SET"
     );
     clock.advance(limitMs);
-    const failure = await rejectionOf(running);
+    const failure = await bootFailureOf(running);
     assert.deepStrictEqual(failure.result, {
       code: "POSTGRES_NOT_STOPPED",
       ms: limitMs,
@@ -79,7 +93,7 @@ ownedTest(
     const gate = callGate(owner);
     const limitMs = 30;
     let runCount = 0;
-    const pendingPgCtl = Promise.withResolvers();
+    const pendingPgCtl = Promise.withResolvers<string>();
     clock.setTimeout(() => pendingPgCtl.resolve("/bin/pg_ctl"), limitMs);
     const running = awaitedLater(
       stopLeftPostgres({
@@ -107,7 +121,7 @@ ownedTest(
       "FAKE_TIMER_SET"
     );
     clock.advance(limitMs);
-    const failure = await rejectionOf(running);
+    const failure = await bootFailureOf(running);
     assert.deepStrictEqual(failure.result, {
       code: "POSTGRES_NOT_STOPPED",
       ms: limitMs,
@@ -118,7 +132,7 @@ ownedTest(
 
 test("notes a failed pg_ctl once and resolves when the process is gone", async () => {
   const clock = manualClock();
-  const notes = [];
+  const notes: string[] = [];
   let aliveNow = true;
   await stopLeftPostgres({
     readPostmaster: () => ({ pid: 123, port: 5432 }),
@@ -141,8 +155,8 @@ test("notes a failed pg_ctl once and resolves when the process is gone", async (
 test("does nothing when there is no pid or the process is not alive", async () => {
   const clock = manualClock();
   let runCount = 0;
-  const notes = [];
-  const common = {
+  const notes: string[] = [];
+  const common: Omit<StopLeftPostgresOptions, "readPostmaster" | "alive"> = {
     pgCtl: async () => "/bin/pg_ctl",
     runPgCtl: async () => {
       runCount++;

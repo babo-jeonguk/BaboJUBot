@@ -1,23 +1,39 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { combinedParts } from "@babojubot/contracts";
+import type { TreeExit, TreeStart } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import { createStop } from "./boot-check-flow.mjs";
-import { serverCheck } from "./boot-check-server.mjs";
+import {
+  serverCheck,
+  type OverviewResponse,
+  type ServerTree,
+} from "./boot-check-server.ts";
+import {
+  BootCheckFailure,
+  type BootCheckFailureResult,
+  type BootCheckResult,
+  type StopReason,
+} from "./boot-check-output.ts";
 import { overviewFields } from "./boot-check-overview.ts";
 
 const label = "first start";
 const platform = "linux";
-const sigterm = { code: "SIGNAL", signal: "SIGTERM" };
-const stepStopped = (step) => ({ code: "STEP_STOPPED", step, stop: sigterm });
+const sigterm: StopReason = { code: "SIGNAL", signal: "SIGTERM" };
+const stepStopped = (step: string): BootCheckFailureResult => ({
+  code: "STEP_STOPPED",
+  step,
+  stop: sigterm,
+});
 const readyPattern =
   /^BaboJUBot server on (\S+) \(embedded Postgres [^\r\n]*\)\r?\n/m;
 const url = "http://127.0.0.1:3000";
-const readyLine = (lineUrl) =>
+const readyLine = (lineUrl: string): string =>
   `BaboJUBot server on ${lineUrl} (embedded Postgres 18)\n`;
-const exit = { code: 0, signal: "SIGKILL" };
+const exit: TreeExit = { code: 0, signal: "SIGKILL" };
 const overviewRetryMs = 20;
 const stopWaitMs = 30;
 const endLimitMs = 40;
@@ -28,22 +44,32 @@ const freshOverview = {
 };
 const overviewText = JSON.stringify(freshOverview);
 
-const rejectionOf = (promise) =>
+const rejectionOf = (promise: Promise<unknown>): Promise<unknown> =>
   promise.then(
     () => assert.fail("the server check did not fail"),
-    (error) => error
+    (error: unknown) => error
   );
 
-function callLog(owner) {
-  const events = [];
-  const waiters = [];
-  const record = (event) => {
+const bootFailureOf = async (
+  promise: Promise<unknown>
+): Promise<BootCheckFailure> => {
+  const failure = await rejectionOf(promise);
+  assert.ok(failure instanceof BootCheckFailure);
+  return failure;
+};
+
+type TestSignal = ReturnType<TieredOwner["signal"]>;
+
+function callLog(owner: TieredOwner) {
+  const events: string[] = [];
+  const waiters: { event: string; signal: TestSignal }[] = [];
+  const record = (event: string): void => {
     events.push(event);
     for (const waiter of waiters.splice(0))
       if (waiter.event === event) waiter.signal.fire();
       else waiters.push(waiter);
   };
-  const reached = async (event) => {
+  const reached = async (event: string): Promise<void> => {
     const signal = owner.signal();
     if (events.includes(event)) signal.fire();
     else waiters.push({ event, signal });
@@ -52,14 +78,23 @@ function callLog(owner) {
   return { events, record, reached };
 }
 
+type FakeTree = {
+  tree: ServerTree;
+  stdout: PassThrough;
+  stderr: PassThrough;
+  started: PromiseWithResolvers<TreeStart>;
+  exited: PromiseWithResolvers<TreeExit>;
+  kills: () => number;
+};
+
 // 시작·끝과 두 출력 통로를 시험이 직접 채우는 가짜 트리다.
-function fakeTree(onKill) {
+function fakeTree(onKill: () => void): FakeTree {
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   stdout.setEncoding("utf8");
   stderr.setEncoding("utf8");
-  const started = Promise.withResolvers();
-  const exited = Promise.withResolvers();
+  const started = Promise.withResolvers<TreeStart>();
+  const exited = Promise.withResolvers<TreeExit>();
   let kills = 0;
   return {
     tree: {
@@ -81,11 +116,20 @@ function fakeTree(onKill) {
   };
 }
 
-function harness(owner, overrides = {}) {
+type HarnessOverrides = {
+  graceMs?: number;
+  fetchOverview?: (args: {
+    index: number;
+    calledUrl: string;
+    signal: AbortSignal;
+  }) => Promise<OverviewResponse>;
+};
+
+function harness(owner: TieredOwner, overrides: HarnessOverrides = {}) {
   const clock = manualClock();
   const calls = callLog(owner);
   const fake = fakeTree(() => calls.record("killLeader"));
-  const reports = [];
+  const reports: BootCheckResult[] = [];
   const stop = createStop({
     graceMs: overrides.graceMs ?? 60_000,
     onGraceExpired: () => {},
@@ -99,7 +143,10 @@ function harness(owner, overrides = {}) {
       calls.record("launch");
       return fake.tree;
     },
-    fetchOverview: async (calledUrl, signal) => {
+    fetchOverview: async (
+      calledUrl: string,
+      signal: AbortSignal
+    ): Promise<OverviewResponse> => {
       fetches++;
       const index = fetches;
       calls.record(`fetch:${index}`);
@@ -134,7 +181,7 @@ ownedTest(
   "quick",
   async (owner) => {
     const { started, exited, server } = harness(owner);
-    const start = {
+    const start: Extract<TreeStart, { kind: "failed" }> = {
       kind: "failed",
       reason: "the program did not start",
       failure: { code: "NOT_STARTED", errno: "ENOENT" },
@@ -142,7 +189,7 @@ ownedTest(
     const running = awaitedLater(server.serveAndKill(label));
     started.resolve(start);
     exited.resolve(exit);
-    const failure = await rejectionOf(running);
+    const failure = await bootFailureOf(running);
     assert.deepStrictEqual(failure.result, {
       code: "SERVER_NOT_STARTED",
       step: label,
@@ -164,7 +211,7 @@ ownedTest(
       "FAKE_TIMER_SET"
     );
     clock.advance(endLimitMs);
-    const failure = await rejectionOf(running);
+    const failure = await bootFailureOf(running);
     assert.deepStrictEqual(failure.result, {
       code: "SERVER_EXITED_BEFORE_READY",
       step: label,
@@ -192,7 +239,7 @@ ownedTest(
     );
     exited.resolve(exit);
     clock.advance(overviewRetryMs);
-    const failure = await rejectionOf(running);
+    const failure = await bootFailureOf(running);
     assert.deepStrictEqual(failure.result, {
       code: "SERVER_EXITED_BEFORE_OVERVIEW",
       step: label,
@@ -210,7 +257,7 @@ ownedTest(
         fetchOverview: ({ index, signal }) =>
           index === 1
             ? Promise.resolve({ ok: false, status: 500, text: async () => "" })
-            : new Promise((_, reject) => {
+            : new Promise<OverviewResponse>((_, reject) => {
                 signal.addEventListener(
                   "abort",
                   () => reject(new Error("overview aborted")),
@@ -233,7 +280,7 @@ ownedTest(
     await calls.reached("fetch:2");
     stop.request(sigterm);
     exited.resolve(exit);
-    const failure = await rejectionOf(running);
+    const failure = await bootFailureOf(running);
     assert.deepStrictEqual(failure.result, stepStopped(label));
     assert.strictEqual(failure.lastAttempt, "HTTP 500");
   }
@@ -259,7 +306,7 @@ ownedTest(
       "FAKE_TIMER_SET"
     );
     clock.advance(stopWaitMs);
-    const failure = await rejectionOf(running);
+    const failure = await bootFailureOf(running);
     assert.deepStrictEqual(failure.result, {
       code: "SERVER_NOT_KILLED",
       step: label,
@@ -278,7 +325,7 @@ ownedTest(
     await calls.reached("launch");
     stop.request(sigterm);
     exited.resolve(exit);
-    const failure = await rejectionOf(running);
+    const failure = await bootFailureOf(running);
     assert.deepStrictEqual(failure.result, stepStopped(label));
   }
 );
@@ -289,7 +336,7 @@ ownedTest(
   async (owner) => {
     const { stop, server, launches } = harness(owner);
     stop.request(sigterm);
-    const failure = await rejectionOf(server.serveAndKill(label));
+    const failure = await bootFailureOf(server.serveAndKill(label));
     assert.deepStrictEqual(failure.result, stepStopped(label));
     assert.strictEqual(launches(), 0);
   }
@@ -300,7 +347,7 @@ ownedTest(
   "quick",
   async (owner) => {
     const { started, exited, server, stop, calls } = harness(owner);
-    const start = {
+    const start: Extract<TreeStart, { kind: "failed" }> = {
       kind: "failed",
       reason: "the program did not start",
       failure: { code: "NOT_STARTED", errno: "ENOENT" },
@@ -313,7 +360,10 @@ ownedTest(
     const failure = await rejectionOf(running);
     assert.ok(failure instanceof AggregateError);
     assert.deepStrictEqual(
-      failure.errors.map((leaf) => leaf.result),
+      failure.errors.map((leaf) => {
+        assert.ok(leaf instanceof BootCheckFailure);
+        return leaf.result;
+      }),
       [
         stepStopped(label),
         { code: "SERVER_NOT_STARTED", step: label, start: start.failure },
@@ -367,6 +417,29 @@ ownedTest(
     exited.resolve(exit);
     const thrown = await rejectionOf(running);
     assert.deepStrictEqual(combinedParts(thrown), [outputFailure]);
+  }
+);
+
+ownedTest(
+  "carries every distinct output error once in arrival order",
+  "quick",
+  async (owner) => {
+    const first = new Error("stdout failed");
+    const second = new Error("stderr failed");
+    const { stdout, stderr, started, exited, server, calls } = harness(owner);
+    const attached = owner.signal();
+    stdout.on("newListener", (event) => {
+      if (event === "error") attached.fire();
+    });
+    const running = awaitedLater(server.serveAndKill(label));
+    started.resolve({ kind: "running" });
+    await owner.wait(attached.arrived, "BOOT_CHECK_SERVER_CALL");
+    stdout.destroy(first);
+    stderr.destroy(second);
+    await calls.reached("killLeader");
+    exited.resolve(exit);
+    const thrown = await rejectionOf(running);
+    assert.deepStrictEqual(combinedParts(thrown), [first, second]);
   }
 );
 

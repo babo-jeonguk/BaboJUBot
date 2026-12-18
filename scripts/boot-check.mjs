@@ -22,8 +22,8 @@ import {
   stopWaitMs,
 } from "./boot-check-limits.mjs";
 import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
-import { serverCheck } from "./boot-check-server.mjs";
-import { stopLeftPostgres } from "./boot-check-postgres.mjs";
+import { serverCheck } from "./boot-check-server.ts";
+import { stopLeftPostgres } from "./boot-check-postgres.ts";
 import { BootCheckFailure, render } from "./boot-check-output.ts";
 import { afterOutput } from "./exit-after-output.ts";
 

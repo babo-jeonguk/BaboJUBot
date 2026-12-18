@@ -22,7 +22,7 @@ import {
   sharedVariables,
 } from "@babojubot/runtime";
 import { afterOutput } from "../exit-after-output.ts";
-import { watchOutput } from "../server-output.mjs";
+import { watchOutput } from "../server-output.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
@@ -184,7 +184,7 @@ export function chaosServer({
     const failures = [];
     if (facts.startFailure !== undefined)
       failures.push(startFailure("NOT_STARTED", tail));
-    if (facts.outputFailure !== undefined) failures.push(facts.outputFailure);
+    failures.push(...facts.outputFailures);
     if (facts.exit !== undefined)
       failures.push(startFailure("EXITED_BEFORE_READY", tail));
     if (outcome.kind === "late")
