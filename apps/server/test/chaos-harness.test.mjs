@@ -1000,6 +1000,7 @@ describe("chaos harness on a fake connection", () => {
       let serverRunningAtSteerEnd;
       let steers = 0;
       const base = sceneById("g");
+      if (base === undefined) throw new Error("scene g is missing");
       const wrapped = (ctx) =>
         Object.create(ctx, {
           api: {
@@ -1053,8 +1054,10 @@ describe("chaos harness on a fake connection", () => {
       let serverRunningAtSteerEnd;
       let steers = 0;
       const base = sceneById("g");
+      if (base === undefined) throw new Error("scene g is missing");
       const wrapped = (ctx) => {
         let kills = 0;
+        /** @type {PromiseWithResolvers<void>} */
         const killRefused = Promise.withResolvers();
         const server = Object.create(ctx.server, {
           kill: {

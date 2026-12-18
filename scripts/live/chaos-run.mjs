@@ -4,8 +4,10 @@ import path from "node:path";
 import {
   attemptAll,
   attemptEach,
+  combinedFailure,
   combinedParts,
   continueAfterFailure,
+  distinctParts,
   failureCode,
   settled,
 } from "@babojubot/contracts";
@@ -318,6 +320,9 @@ async function runScene({
   const sceneClaims = () =>
     ledger.read().filter((e) => e.kind === "claim" && e.scene === scene.id)
       .length;
+  /** @type {Promise<unknown>[]} */
+  const companions = [];
+  let bodyEnded = false;
   const ctx = {
     scene: scene.id,
     fake,
@@ -341,11 +346,21 @@ async function runScene({
       const text = await response.text();
       return { status: response.status, body: text ? JSON.parse(text) : null };
     },
+    /** 장면 본문과 함께 돌리는 일을 맡긴다. 일은 장면 신호를 따라야 하고(그 끝의 상한은 장면 시한), 본문이 어떻게 끝나든 정리 전에 그 끝을 기다린다. */
+    alongside: (work) => {
+      if (bodyEnded)
+        throw new Error("work was handed to the scene after its body ended");
+      sceneSignal.throwIfAborted();
+      companions.push((async () => work())());
+    },
     query: async (sql, params) => {
       const { withClient } = await import("@babojubot/db/admin");
-      return withClient(
-        server.info.dbUrl,
-        async (client) => (await client.query(sql, params)).rows
+      sceneSignal.throwIfAborted();
+      return ownedUntil(
+        withClient(server.info.dbUrl, async (client) => {
+          return (await client.query(sql, params)).rows;
+        }),
+        sceneSignal
       );
     },
     control: (settings) =>
@@ -373,6 +388,21 @@ async function runScene({
         );
     },
   };
+  const sceneWork = async () => {
+    /** @type {unknown} */ let result;
+    const failures = await attemptEach([
+      async () => {
+        result = await scene.run(ctx);
+      },
+    ]);
+    bodyEnded = true;
+    failures.push(
+      ...(await attemptEach(companions.map((companion) => () => companion)))
+    );
+    if (failures.length)
+      throw combinedFailure(distinctParts(failures), "the scene failed");
+    return /** @type {Awaited<ReturnType<typeof scene.run>>} */ (result);
+  };
   let outcome,
     reason = null,
     checks = [],
@@ -381,7 +411,7 @@ async function runScene({
   try {
     await server.start(sceneSignal);
     secrets.add(server.info.dbUrl);
-    ({ checks, observations } = await ownedUntil(scene.run(ctx), sceneSignal));
+    ({ checks, observations } = await ownedUntil(sceneWork(), sceneSignal));
     outcome = sceneOutcome(checks);
   } catch (error) {
     const failed = sceneFailure(error, {
