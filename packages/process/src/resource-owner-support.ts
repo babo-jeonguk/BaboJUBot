@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { attemptEach, combinedFailure, settled } from "@babojubot/contracts";
 import { callAttribution } from "./call-arming-support.ts";
-import { folderMakeMs, removeFolderWithin } from "./test-cleanup.ts";
+import { folderMakeMs, folderRemoval } from "./test-cleanup.ts";
 import type { Clock } from "./clock.ts";
 import type { InProgress } from "./stage-timeout.ts";
 import {
@@ -129,6 +129,8 @@ export type OwnerEntry = {
   outcome?:
     { acquired: true; value: unknown } | { acquired: false; failure: unknown };
   received?: true;
+  /** 놓기 실행이 끝남(성공이든 실패든). 그 실행이 끝나는 차례에 달고 되돌아가지 않는다. */
+  released?: true;
   /** 이 획득의 놓기 실행(한 번만). 시험이 중간에 끝을 청했으면(`end`) 그때 시작하고, 정리는 같은 실행의 결과를 받는다. */
   ending?: Promise<Ending>;
 };
@@ -266,18 +268,17 @@ export function ownerCore(
     };
     timing.admit?.(entry, owning);
     owning.progress.add(progress);
+    /** 획득의 결과는 한 번만 단다: 시작에 먼저 단 반응이 달았으면 그대로 둔다. */
+    const settle = (outcome: NonNullable<OwnerEntry["outcome"]>) => {
+      owning.progress.delete(progress);
+      entry.outcome ??= outcome;
+    };
     acquired.promise.then(
-      (value) => {
-        owning.progress.delete(progress);
-        entry.outcome = { acquired: true, value };
-      },
-      (failure: unknown) => {
-        owning.progress.delete(progress);
-        entry.outcome = { acquired: false, failure };
-      }
+      (value) => settle({ acquired: true, value }),
+      (failure: unknown) => settle({ acquired: false, failure })
     );
     owning.entries.push(entry);
-    return { acquired, owning, entry };
+    return { acquired, owning, entry, settle };
   };
   const byStarted = new WeakMap<Promise<unknown>, OwnerEntry>();
   const byValue = new WeakMap<object, OwnerEntry>();
@@ -304,6 +305,9 @@ export function ownerCore(
       .catch((error: unknown) => {
         if (released === undefined || !entry.failedRelease) throw error;
         throw unconfirmedEnd(entry.what, "release", released.failure, error);
+      })
+      .finally(() => {
+        entry.released = true;
       }));
   };
   const unconfirmedEnd = (
@@ -327,29 +331,38 @@ export function ownerCore(
     what: string,
     options: EntryOptions<Awaited<R>>
   ): R {
-    const { acquired, owning, entry } = register(release, what, options);
+    const { acquired, owning, entry, settle } = register(
+      release,
+      what,
+      options
+    );
     let started: R;
     try {
       started = rounds.run(owning, () => start(entry.controller.signal));
     } catch (error) {
-      // 동기로 던진 시작은 부른 쪽이 그 자리에서 받는다(묶거나 버릴 Promise가 없다).
+      // 동기로 던진 시작은 부른 쪽이 그 자리에서 받는다(묶거나 버릴 Promise가 없다). 결과도 그 자리에서 단다.
       entry.received = true;
+      settle({ acquired: false, failure: error });
       acquired.reject(error);
       throw error;
     }
     acquired.resolve(Promise.resolve(started));
     if (started instanceof Promise) {
       byStarted.set(started, entry);
-      // 얻은 값은 시작이 이행한 그 차례에 등록한다(부른 쪽이 받기 전에): 받자마자 그 값으로 끝을 청해도 찾는다. 거절은 등록이 받는다.
+      // 얻은 값과 결과는 시작이 이행한 그 차례에 단다(부른 쪽이 받기 전에): 받자마자 그 값으로 끝을 청하거나 다음 것을 얻어도 그것을 본다.
       started.then(
         (value: unknown) => {
+          settle({ acquired: true, value });
           if (typeof value === "object" && value !== null)
             byValue.set(value, entry);
         },
-        () => undefined
+        (failure: unknown) => settle({ acquired: false, failure })
       );
-    } else if (typeof started === "object" && started !== null)
-      byValue.set(started, entry);
+    } else {
+      settle({ acquired: true, value: started });
+      if (typeof started === "object" && started !== null)
+        byValue.set(started, entry);
+    }
     // 시작이 돌려준 Promise가 이 소유자의 획득이라는 표시(`Acquiring`)는 형에만 있다(겹친 형). 실행 중에는 `byStarted`가 그것을 가린다.
     return started;
   }
@@ -587,23 +600,50 @@ export function ownedGateParts(owning: OwnerRound) {
 
 /** 출력을 물려받은 자손이 남으면 `close`가 오지 않으므로 그런 자손은 시험이 따로 끝낸다. */
 export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
-  const ending: { closed?: Promise<void> } = {};
+  const ending: {
+    closed?: Promise<void>;
+    failed?: { failure: unknown };
+    heard?: (failure: unknown) => void;
+  } = {};
   return {
     start: () => {
       const child = launch();
-      // 띄운 직후부터 듣는다. 정리 전에 이미 닫혔어도 놓치지 않는다. spawn이 실패하면 close 없이 error만 온다.
+      // 띄운 직후부터 듣는다. 정리 전에 이미 닫혔어도 놓치지 않는다. 번호 없이 온 error는 띄우기의 실패다.
       ending.closed = new Promise<void>((resolve) => {
         child.once("close", () => resolve());
-        child.once("error", () => {
+        ending.heard = (failure) => {
+          ending.failed = {
+            failure: ending.failed
+              ? combinedFailure(
+                  [ending.failed.failure, failure],
+                  "the test program failed"
+                )
+              : failure,
+          };
           if (child.pid === undefined) resolve();
-        });
+        };
+        child.on("error", ending.heard);
       });
       return child;
     },
     release: async (child: T) => {
-      if (child.exitCode === null && child.signalCode === null)
-        child.kill("SIGKILL");
-      await ending.closed;
+      const before = ending.failed;
+      try {
+        if (child.exitCode === null && child.signalCode === null)
+          try {
+            child.kill("SIGKILL");
+          } catch (failure) {
+            // 신호를 보내지 못한 실패는 던지거나 같은 차례의 error로 온다: 앞의 error와 함께 낸다.
+            ending.heard?.(failure);
+          }
+        // 신호를 보내지 못했으면 닫힘이 오지 않으므로 기다리지 않는다.
+        if (ending.failed === before) await ending.closed;
+      } finally {
+        // 놓은 뒤의 error는 받을 놓기가 없다: 듣기를 떼어 잡히지 않은 error로 드러낸다.
+        if (ending.heard) child.off("error", ending.heard);
+      }
+      // 기다림은 출력의 끝이나 닫힘만 보므로 프로그램의 error는 놓기가 회차의 실패로 낸다.
+      if (ending.failed) throw ending.failed.failure;
     },
   };
 }
@@ -650,11 +690,21 @@ export function resourceOwner(
       removeFolders: (entry, folders) =>
         attemptEach(
           folders.map((folder) => async () => {
-            await removeFolderWithin(folderPath(folder, entry.what), {
+            const removal = folderRemoval(folderPath(folder, entry.what), {
               retries,
               retryDelayMs,
               removeTimeoutMs,
             });
+            // 상한 뒤에 난 지우기 실패는 끝 확인을 포기한 뒤의 실패로 늦은 실패에 보낸다(시작의 늦은 거절과 같은 모양).
+            removal.ended.catch((late: unknown) => {
+              lateFailure(
+                new TestResourceFailure(
+                  { code: "FAILED_AFTER_CLEANUP", what: entry.what },
+                  { cause: late }
+                )
+              );
+            });
+            await removal.reported;
           })
         ),
     },

@@ -13,11 +13,8 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-  childCommandMs,
-  folderMakeMs,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { stageTierMs } from "@babojubot/process/test-support";
 import { ESLint } from "eslint";
 import { parseDocument } from "yaml";
 import { codeFormats, isTestFile } from "./test-files.mjs";
@@ -243,8 +240,7 @@ function nearestConfig(relative) {
 async function mirrorOf(owner, samples) {
   const mirror = await owner.within(
     owner.make("lint-scope-"),
-    folderMakeMs,
-    "the lint-scope folder was not made"
+    "SCRIPT_TEST_FOLDER"
   );
   const configs = new Set(["tsconfig.base.json"]);
   for (const config of samples.map(nearestConfig))
@@ -274,8 +270,9 @@ async function mirrorOf(owner, samples) {
 }
 
 /**
- * lint는 typescript-eslint의 project service로 가장 가까운 tsconfig.json의 프로그램에서 타입을 얻고,
- * 프로그램에 없는 파일은 "was not found by the project service"로 거부한다(기본 프로젝트 특별 목록은 없다).
+ * lint는 project service로 가장 가까운 tsconfig.json의 프로그램에서 타입을 얻는다. 프로그램에 없는 표본은
+ * 파일 없이 fatal "was not found by the project service"로 거부된다(기본 프로젝트 특별 목록은 없다).
+ * 그래서 fatal 표본은 filesOf(fileNames)에 없을 때만 소속 밖이고, 프로그램에 든 fatal은 다른 원인이라 던진다.
  */
 async function projectMembership(owner, samples) {
   const mirror = await mirrorOf(owner, samples);
@@ -295,11 +292,12 @@ async function projectMembership(owner, samples) {
   const results = await eslint.lintFiles(samples);
   return new Map(
     results.map(({ filePath, messages }) => {
-      const sample = path.relative(mirror, filePath);
+      const sample = path.relative(mirror, filePath).replaceAll("\\", "/");
       const fatal = messages.find((m) => m.fatal);
-      if (fatal && !/was not found by the project service/.test(fatal.message))
-        throw new Error(`${sample}: ${fatal.message}`);
-      return [sample, !fatal];
+      if (!fatal) return [sample, true];
+      if (!filesOf(mirror, nearestConfig(sample)).has(sample))
+        return [sample, false];
+      throw new Error(`${sample}: ${fatal.message}`, { cause: fatal });
     })
   );
 }
@@ -314,8 +312,10 @@ async function outsideProjects(owner, samples) {
   return samples.filter((sample) => !found.get(sample));
 }
 
-test("the project check tells a file in a project from one outside every project", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "the project check tells a file in a project from one outside every project",
+  "quick",
+  async (owner) => {
     // 패키지 뿌리와 빌드 산출물(dist) 폴더의 파일은 그 tsconfig.json의 include(src·러너 설정)에 들지 않는다.
     // 저장소 lint는 dist를 무시 목록으로 건너뛰지만, 이 판정은 무시 목록 없이 parser 경로만 본다.
     assert.deepEqual(
@@ -329,10 +329,13 @@ test("the project check tells a file in a project from one outside every project
         "packages/core/dist/sample.test.ts",
       ]
     );
-  }));
+  }
+);
 
-test("every test file format and runner config belongs to a TypeScript project", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "every test file format and runner config belongs to a TypeScript project",
+  "quick",
+  async (owner) => {
     // TypeScript는 이름이 같고 확장자만 다른 파일 중 하나만 프로그램에 넣으므로(`a.ts`가 있으면 `a.tsx`·`a.js`는 빠진다) 형식마다 이름을 다르게 한다.
     const samples = [
       ...testPlaces,
@@ -352,7 +355,8 @@ test("every test file format and runner config belongs to a TypeScript project",
       await outsideProjects(owner, [...samples, ...configs]),
       []
     );
-  }));
+  }
+);
 
 function filesOf(root, config) {
   const parsed = ts.getParsedCommandLineOfConfigFile(
@@ -375,11 +379,14 @@ function filesOf(root, config) {
   );
 }
 
+/** @typedef {{ code: "CONFIG_MISSING", folder: string, configs: string[] } | { code: "TEST_NOT_IN_PROJECT", file: string } | { code: "TEST_NOT_IN_TEST_CONFIG", file: string } | { code: "TEST_IN_PRODUCT_CONFIG", file: string } | { code: "PRODUCT_NOT_IN_PRODUCT_CONFIG", file: string }} SplitGap */
+
 /**
  * 시험 쪽 설정(tsconfig.test.json)에는 제품 파일이 들어도 된다: 시험 타입 검사는 가져오는 제품 파일을 어차피 함께 검사한다.
- * @type {(root: string, packages: string[], files: string[]) => string[]}
+ * @type {(root: string, packages: string[], files: string[]) => SplitGap[]}
  */
 function splitGaps(root, packages, files) {
+  /** @type {SplitGap[]} */
   const gaps = [];
   const configs = ["tsconfig.json", "tsconfig.src.json", "tsconfig.test.json"];
   for (const folder of packages) {
@@ -387,7 +394,7 @@ function splitGaps(root, packages, files) {
       (config) => !existsSync(path.join(root, folder, config))
     );
     if (missing.length > 0) {
-      gaps.push(`${folder}: no ${missing.join(", ")}`);
+      gaps.push({ code: "CONFIG_MISSING", folder, configs: missing });
       continue;
     }
     const project = filesOf(root, `${folder}/tsconfig.json`);
@@ -401,11 +408,14 @@ function splitGaps(root, packages, files) {
     ]);
     for (const file of candidates) {
       const test = isTestFile(file);
-      if (test && !project.has(file)) gaps.push(`${file} not in tsconfig.json`);
+      if (test && !project.has(file))
+        gaps.push({ code: "TEST_NOT_IN_PROJECT", file });
       if (test && !tests.has(file))
-        gaps.push(`${file} not in tsconfig.test.json`);
-      if (test === product.has(file))
-        gaps.push(`${file} ${test ? "in" : "not in"} tsconfig.src.json`);
+        gaps.push({ code: "TEST_NOT_IN_TEST_CONFIG", file });
+      if (test && product.has(file))
+        gaps.push({ code: "TEST_IN_PRODUCT_CONFIG", file });
+      if (!test && !product.has(file))
+        gaps.push({ code: "PRODUCT_NOT_IN_PRODUCT_CONFIG", file });
     }
   }
   return gaps;
@@ -417,8 +427,10 @@ function packagesToSplit(root) {
   }).map((file) => path.dirname(file).replaceAll("\\", "/"));
 }
 
-test("the product and test type checks split files the way the test scope does", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "the product and test type checks split files the way the test scope does",
+  "quick",
+  async (owner) => {
     // tsconfig는 JSON이라 시험 범위(codeFormats)를 가져올 수 없다. 저장소 파일과 형식마다 만든 표본으로 같은 범위인지 본다.
     const packages = packagesToSplit(repository);
     assert.ok(packages.length > 0, "no workspace package found");
@@ -426,7 +438,7 @@ test("the product and test type checks split files the way the test scope does",
       "git",
       ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
       {
-        timeout: childCommandMs,
+        timeout: stageTierMs.step,
         killSignal: "SIGKILL",
         cwd: repository,
         encoding: "utf8",
@@ -456,13 +468,13 @@ test("the product and test type checks split files the way the test scope does",
       splitGaps(await mirrorOf(owner, samples), packages, samples),
       []
     );
-  }));
+  }
+);
 
 async function sampleRepository(owner, files) {
   const root = await owner.within(
     owner.make("lint-scope-split-"),
-    folderMakeMs,
-    "the lint-scope-split folder was not made"
+    "SCRIPT_TEST_FOLDER"
   );
   for (const [file, content] of Object.entries(files)) {
     mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
@@ -475,18 +487,23 @@ async function sampleRepository(owner, files) {
 }
 const sampleOptions = { allowJs: true, noEmit: true, types: [] };
 
-test("finds the packages to split by their package.json, not by a test config they may lack", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "finds the packages to split by their package.json, not by a test config they may lack",
+  "quick",
+  async (owner) => {
     const root = await sampleRepository(owner, {
       "packages/fresh/package.json": { name: "@babojubot/fresh" },
       "packages/fresh/tsconfig.json": { compilerOptions: sampleOptions },
       "packages/fresh/src/a.test.ts": "export {};\n",
     });
     assert.deepEqual(packagesToSplit(root), ["packages/fresh"]);
-  }));
+  }
+);
 
-test("reports a test file the lint project leaves out", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "reports a test file the lint project leaves out",
+  "quick",
+  async (owner) => {
     const root = await sampleRepository(owner, {
       "packages/fresh/package.json": { name: "@babojubot/fresh" },
       "packages/fresh/tsconfig.json": {
@@ -512,9 +529,10 @@ test("reports a test file the lint project leaves out", () =>
         ["packages/fresh"],
         ["packages/fresh/src/a.ts", "packages/fresh/src/a.test.ts"]
       ),
-      ["packages/fresh/src/a.test.ts not in tsconfig.json"]
+      [{ code: "TEST_NOT_IN_PROJECT", file: "packages/fresh/src/a.test.ts" }]
     );
-  }));
+  }
+);
 
 const formatName = `(?:${runnerFormats.join("|")})`;
 const handWrittenFormats = [
@@ -561,7 +579,7 @@ test("format lists and format globs are built from codeFormats", () => {
   // 형식 목록은 scripts/test-files.mjs의 codeFormats 하나다. 손으로 적은 형식 목록·glob은 형식이 빠진 사본이 되어 확장자만 바꾸면
   // 규칙·검사 밖이 된다. 시험 파일의 표본 이름·입력은 형식 목록이 아니어서 보지 않는다. agent 정의(.opencode)는 머리말(YAML)의 권한 경로를 본다.
   const files = execFileSync("git", ["ls-files", "-z"], {
-    timeout: childCommandMs,
+    timeout: stageTierMs.step,
     killSignal: "SIGKILL",
     cwd: repository,
     encoding: "utf8",

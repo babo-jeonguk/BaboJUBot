@@ -226,7 +226,7 @@ it("releases only what was acquired, after its acquisition ended", async () => {
   };
   const acquiring = awaitedLater(owner.acquire(() => gate.promise, release));
   const refused = new Error("could not acquire");
-  const failing = owner.acquire(() => Promise.reject(refused), release);
+  const failing = owner.acquire(() => Promise.reject<string>(refused), release);
   // 거절을 기대하는 획득은 소유자의 `rejection`으로 받는다(받은 거절은 정리가 다시 알리지 않는다).
   expect(await owner.rejection(failing, "TEST_FOLDERS_REFUSED")).toBe(refused);
   const cleaning = awaitedLater(rounds.finish("passed"));

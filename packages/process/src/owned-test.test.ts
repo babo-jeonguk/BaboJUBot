@@ -7,7 +7,7 @@ import { TestResourceMisuse } from "./resource-owner-failure.ts";
 import { stagesOf, type StageTimeout } from "./stage-timeout.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
-import { stageTierMs } from "./test-tiers.ts";
+import { nodeTestMs, stageTierMs, suiteContextVariable } from "./test-tiers.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -21,59 +21,95 @@ const owner = testFolders({ tier: "quick" });
 const childFile = fileURLToPath(
   new URL("./owned-test-run/past-tier.check.ts", import.meta.url)
 );
+const bodyAndCleanupFile = fileURLToPath(
+  new URL("./owned-test-run/body-and-cleanup.check.ts", import.meta.url)
+);
+const suiteFile = fileURLToPath(
+  new URL("./owned-test-run/suite-refusal.check.ts", import.meta.url)
+);
 
 /** 다른 프로세스에서 건너온 실패의 원인: class는 `Error`로 바뀌고 자기 필드는 남는다. */
 type Crossed = Pick<
   StageTimeout,
   "name" | "budget" | "tier" | "ms" | "waiting" | "inProgress"
->;
+> & { code: string };
 
-/** 원인이 단계 진단을 담지 않으면 그 이름만 남긴다(자식이 시험 전에 실패한 경우 등). */
+/**
+ * 원인이 단계 진단을 담지 않으면 그 이름만 남긴다(자식이 시험 전에 실패한 경우 등). 묶인 실패는 건너오며 안쪽 필드를 잃어 그 수만 남긴다.
+ */
 const crossed = (error: unknown) => {
-  const { cause } = error as { cause?: Partial<Crossed> };
+  const { cause } = error as {
+    cause?: Partial<Crossed> & { errors?: unknown[] };
+  };
+  if (cause?.errors !== undefined)
+    return { name: cause.name, errors: cause.errors.length };
   if (cause?.waiting === undefined || cause.inProgress === undefined)
-    return { name: cause?.name };
+    return { name: cause?.name, code: cause?.code };
   const { name, budget, tier, ms, waiting, inProgress } = cause;
   return { name, budget, tier, ms, stages: stagesOf({ waiting, inProgress }) };
 };
 
-it("fails a node:test test past its tier after its cleanup ran, and sends a body failure after the tier to the late failures", async () => {
-  const events = await owner.step(
+/** 자식이 받는 환경: 바깥 환경에서 스위트 문맥 변수만 정한다(없으면 지운다). 물려받은 문맥으로 판정하지 않는다. */
+const withSuite = (suite: string | undefined): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env[suiteContextVariable];
+  if (suite !== undefined) env[suiteContextVariable] = suite;
+  return env;
+};
+
+type Result = {
+  type: "test:fail" | "test:pass";
+  name: string;
+  skip?: string | boolean;
+  cause?: unknown;
+};
+
+/**
+ * 자식 node:test 실행 하나의 결과·출력·진단을 서로 따로 받은 차례대로 모은다. 진단에는 시험 id가 없고 결과와의 차례도
+ * 문서가 정하지 않아 결과에 붙이지 않는다. 실행 전체의 요약 진단은 시험 파일 위치가 없어 뺀다.
+ */
+const childEvents = (file: string, env: NodeJS.ProcessEnv) =>
+  owner.step(
     "NODE_CHILD_RUN",
     async (signal) => {
-      const seen: {
-        type: string;
-        name?: string;
-        message?: string;
-        cause?: unknown;
-        round?: unknown[];
-      }[] = [];
-      for await (const event of run({ files: [childFile], signal })) {
+      const results: Result[] = [];
+      const output: string[] = [];
+      const diagnostics: unknown[] = [];
+      for await (const event of run({ files: [file], signal, env })) {
         if (event.type === "test:fail")
-          seen.push({
+          results.push({
             type: event.type,
             name: event.data.name,
             cause: crossed(event.data.details.error),
-            round: [],
           });
         else if (event.type === "test:pass")
-          seen.push({ type: event.type, name: event.data.name, round: [] });
-        else if (event.type === "test:stdout")
-          seen.push({ type: event.type, message: event.data.message });
-        // 시험의 진단은 그 시험의 결과 바로 뒤에 온다. 실행 전체의 요약 진단은 시험 파일 위치가 없다.
+          results.push({
+            type: event.type,
+            name: event.data.name,
+            ...(event.data.skip === undefined ? {} : { skip: event.data.skip }),
+          });
+        else if (event.type === "test:stdout") output.push(event.data.message);
         else if (
           event.type === "test:diagnostic" &&
           event.data.file !== undefined
-        ) {
-          const result = seen.findLast(({ round }) => round !== undefined);
-          if (!result?.round)
-            throw new Error("a test diagnostic came before any test result");
-          result.round.push(JSON.parse(event.data.message));
-        }
+        )
+          diagnostics.push(JSON.parse(event.data.message));
       }
-      return seen;
+      return { results, output, diagnostics };
     },
     { cancel: { endMs: stageTierMs.step } }
+  );
+
+it("fails a node:test test past its tier after its cleanup ran, and sends a body failure after the tier to the late failures", async () => {
+  const events = await childEvents(
+    childFile,
+    withSuite(
+      JSON.stringify({
+        name: "a quick suite",
+        tier: "quick",
+        owner: { test: true, suite: false },
+      })
+    )
   );
   const passed = {
     name: "StageTimeout",
@@ -81,24 +117,14 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
     tier: "quick",
     ms: 60_000,
   };
-  const round = (waiting: { code: string; progress: string }[]) => [
-    {
-      tier: "quick",
-      runnerMs: 365_000,
-      budget: { ms: 60_000, stages: { waiting, inProgress: [] } },
-      failures: [],
-    },
-  ];
+  const record = (waiting: { code: string; progress: string }[]) => ({
+    tier: "quick",
+    runnerMs: 365_000,
+    budget: { ms: 60_000, stages: { waiting, inProgress: [] } },
+    failures: [],
+  });
   const inStage = [{ code: "NODE_NEVER_SIGNALLED", progress: "none" }];
-  // 자식의 출력 줄은 결과 사건과 섞여 오는 차례가 정해져 있지 않아 갈래마다 본다.
-  expect({
-    output: events.filter(({ type }) => type === "test:stdout"),
-    results: events.filter(({ type }) => type !== "test:stdout"),
-  }).toEqual({
-    output: [
-      { type: "test:stdout", message: "released\n" },
-      { type: "test:stdout", message: "late: LateStageFailure\n" },
-    ],
+  expect(events).toEqual({
     results: [
       {
         type: "test:fail",
@@ -107,20 +133,45 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
           ...passed,
           stages: { waiting: [], inProgress: [] },
         },
-        round: round([]),
       },
       {
         type: "test:fail",
         name: "fails by itself after its tier",
         cause: { ...passed, stages: { waiting: [], inProgress: [] } },
-        round: round([]),
       },
       {
         type: "test:fail",
         name: "waits in a stage past its tier",
         cause: { ...passed, stages: { waiting: inStage, inProgress: [] } },
-        round: round(inStage),
       },
+    ],
+    output: ["released\n", "late: LateStageFailure\n"],
+    diagnostics: [record([]), record([]), record(inStage)],
+  });
+});
+
+it("keeps a body failure beside the cleanup failure that followed it, and records the cleanup failure of the round", async () => {
+  const events = await childEvents(
+    bodyAndCleanupFile,
+    withSuite(
+      JSON.stringify({
+        name: "a quick suite",
+        tier: "quick",
+        owner: { test: true, suite: false },
+      })
+    )
+  );
+  expect(events).toEqual({
+    results: [
+      {
+        type: "test:fail",
+        name: "fails in its body and in its cleanup",
+        cause: { name: "AggregateError", errors: 2 },
+      },
+    ],
+    output: [],
+    diagnostics: [
+      { tier: "quick", runnerMs: nodeTestMs("quick"), failures: ["Error"] },
     ],
   });
 });
@@ -139,4 +190,58 @@ it("refuses a tier the tier module does not have before declaring the node:test 
       detail: { code: "UNKNOWN_TIER", tier: "unheard of" },
     })
   );
+});
+
+it("refuses every node:test test of a file whose suite context is missing, unreadable (bad JSON, empty, not an object), ownerless or below the file's tier, before its body or skip", async () => {
+  const suite = (tier: string, test: boolean) =>
+    JSON.stringify({ name: "scripts", tier, owner: { test, suite: false } });
+  const refused = (code: string) => {
+    const result = (name: string) => ({
+      type: "test:fail",
+      name,
+      cause: { name: "TestResourceMisuse", code },
+    });
+    const record = {
+      tier: "process",
+      runnerMs: nodeTestMs("process"),
+      failures: [code],
+    };
+    return {
+      results: [result("a process test"), result("a skipped process test")],
+      output: [],
+      diagnostics: [record, record],
+    };
+  };
+  const contexts = {
+    missing: undefined,
+    unreadable: "{",
+    empty: "",
+    "not an object": "null",
+    ownerless: suite("process", false),
+    "below the file": suite("quick", true),
+    declared: suite("process", true),
+  };
+  const seen: Record<string, Awaited<ReturnType<typeof childEvents>>> = {};
+  for (const [context, value] of Object.entries(contexts))
+    seen[context] = await childEvents(suiteFile, withSuite(value));
+  expect(seen).toEqual({
+    missing: refused("SUITE_UNDECLARED"),
+    unreadable: refused("SUITE_UNREADABLE"),
+    empty: refused("SUITE_UNREADABLE"),
+    "not an object": refused("SUITE_UNREADABLE"),
+    ownerless: refused("SUITE_OWNERLESS"),
+    "below the file": refused("SUITE_TIER"),
+    declared: {
+      results: [
+        { type: "test:pass", name: "a process test" },
+        {
+          type: "test:pass",
+          name: "a skipped process test",
+          skip: "not on this system",
+        },
+      ],
+      output: ["ran\n"],
+      diagnostics: [],
+    },
+  });
 });

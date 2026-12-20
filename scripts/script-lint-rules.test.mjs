@@ -3,20 +3,21 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import ts from "typescript";
 import { accessShapes } from "./lint-access-shapes.mjs";
-import { ruleLinter } from "./lint-rule-testing.mjs";
+import {
+  diagnostic,
+  lintIdentifiers,
+  ruleLinter,
+} from "./lint-rule-testing.mjs";
 
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
 );
 const lint = ruleLinter(repository);
-const idsOf = async (code, filePath, rules) =>
-  (await lint(code, filePath, rules)).map((message) => [
-    message.ruleId,
-    message.messageId,
-  ]);
+const { idsOf } = lintIdentifiers(lint);
 
 // 스크립트는 타입 정보로 검사하므로(scripts/tsconfig.json에 든 파일만) 있는 파일 자리를 빌린다.
 const scriptPlaces = [
@@ -27,41 +28,48 @@ const scriptPlaces = [
 ];
 const scriptTestPlaces = Object.freeze([
   "scripts/gh-post.test.mjs",
-  "scripts/test-fixtures/stuck-run.mjs",
   "scripts/fixtures/test-exit-code/broken-setup.mjs",
   ".agents/scripts/check-worker-change.test.ts",
 ]);
 
 const scriptRules = {
   "@typescript-eslint/no-floating-promises": {
+    messageId: "floatingVoid",
     reported: `import { readFile } from "node:fs/promises";\nreadFile("x");\n`,
     kept: `import { readFile } from "node:fs/promises";\nawait readFile("x");\n`,
   },
   "@typescript-eslint/no-misused-promises": {
+    messageId: "voidReturnArgument",
     reported: `const work = async () => 1;\n[1].forEach(async () => {\n  await work();\n});\n`,
     kept: `const work = async () => 1;\nfor (const _ of [1]) await work();\n`,
   },
   "@typescript-eslint/no-deprecated": {
+    messageId: "deprecatedWithReason",
     reported: `import { parse } from "node:url";\nparse("http://x");\n`,
     kept: `new URL("http://x");\n`,
   },
   "product/sync-command-timeout": {
+    messageId: "missing",
     reported: `import { execFileSync } from "node:child_process";\nexecFileSync("git", ["status"]);\n`,
     kept: `import { execFileSync } from "node:child_process";\nexecFileSync("git", ["status"], { timeout: 10_000, killSignal: "SIGKILL" });\n`,
   },
   "product/no-ignored-error": {
+    messageId: "unnamed",
     reported: `try {\n  JSON.parse("x");\n} catch {\n  console.log("not JSON");\n}\n`,
     kept: `try {\n  JSON.parse("x");\n} catch (error) {\n  if (!(error instanceof SyntaxError)) throw error;\n}\n`,
   },
   "product/no-silent-exit-status": {
+    messageId: "folded",
     reported: `export const text = (result) => (result.status === 0 ? result.stdout.trim() : "");\n`,
     kept: `export const text = (result) => {\n  if (result.status !== 0) throw new Error(\`git failed (exit \${result.status}): \${result.stderr}\`);\n  return result.stdout.trim();\n};\n`,
   },
   "product/no-io-in-unreadable": {
+    messageId: "io",
     reported: `import { readFileSync } from "node:fs";\nimport { orIfUnreadable } from "@babojubot/contracts";\nexport const read = (file) => orIfUnreadable(() => JSON.parse(readFileSync(file, "utf8")), undefined);\n`,
     kept: `import { readFileSync } from "node:fs";\nimport { orIfUnreadable } from "@babojubot/contracts";\nexport const read = (file) => {\n  const text = readFileSync(file, "utf8");\n  return orIfUnreadable(() => JSON.parse(text), undefined);\n};\n`,
   },
   eqeqeq: {
+    messageId: "unexpected",
     reported: `export const same = (a, b) => a == b;\n`,
     kept: `export const same = (a, b) => a === b;\nexport const none = (a) => a == null;\n`,
   },
@@ -69,10 +77,14 @@ const scriptRules = {
 
 test("development scripts get the product rules", async () => {
   for (const place of scriptPlaces)
-    for (const [rule, { reported, kept }] of Object.entries(scriptRules)) {
-      const [message, ...rest] = await lint(reported, place, [rule]);
-      assert.ok(message, `${place}: ${rule} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${rule}`);
+    for (const [rule, { messageId, reported, kept }] of Object.entries(
+      scriptRules
+    )) {
+      assert.deepEqual(
+        await idsOf(reported, place, [rule]),
+        [diagnostic(rule, messageId)],
+        `${place}: ${rule}`
+      );
       assert.deepEqual(
         await lint(kept, place, [rule]),
         [],
@@ -84,12 +96,17 @@ test("development scripts get the product rules", async () => {
     "@typescript-eslint/no-floating-promises",
     "@typescript-eslint/no-misused-promises",
   ]);
+  const testMessageIds = {
+    "@typescript-eslint/no-floating-promises": "floating",
+  };
   for (const place of scriptTestPlaces)
-    for (const [rule, { reported }] of Object.entries(scriptRules)) {
+    for (const [rule, { messageId, reported }] of Object.entries(scriptRules)) {
       const expected =
-        testPromiseRules.has(rule) && /\.test\.[cm]?[jt]s$/.test(place) ? 1 : 0;
-      assert.equal(
-        (await lint(reported, place, [rule])).length,
+        testPromiseRules.has(rule) && /\.test\.[cm]?[jt]s$/.test(place)
+          ? [diagnostic(rule, testMessageIds[rule] ?? messageId)]
+          : [];
+      assert.deepEqual(
+        await idsOf(reported, place, [rule]),
         expected,
         `${place}: ${rule}`
       );
@@ -107,7 +124,7 @@ test("development scripts and their tests import only declared packages", async 
   ]) {
     assert.deepEqual(
       await idsOf(reported, place, rule),
-      [["product/no-undeclared-import", "undeclared"]],
+      [diagnostic("product/no-undeclared-import", "undeclared")],
       place
     );
     assert.deepEqual(await lint(kept, place, rule), [], `${place}: ${kept}`);
@@ -119,9 +136,11 @@ test("development scripts do not drop the error an error listener receives", asy
   const kept = `import { isDisconnect } from "@babojubot/contracts";\nexport const watch = (child, record) =>\n  child.stdin.on("error", (error) => {\n    if (!isDisconnect(error)) record("stdin-error", { code: error.code });\n  });\n`;
   const rule = ["product/no-ignored-error"];
   for (const place of scriptPlaces) {
-    const [message, ...rest] = await lint(reported, place, rule);
-    assert.ok(message, `${place}: not reported`);
-    assert.deepEqual(rest, [], place);
+    assert.deepEqual(
+      await idsOf(reported, place, rule),
+      [diagnostic("product/no-ignored-error", "unnamed")],
+      place
+    );
     assert.deepEqual(await lint(kept, place, rule), [], `${place}: ${kept}`);
   }
   for (const place of scriptTestPlaces)
@@ -185,7 +204,7 @@ test("cleanup chains in finally and catch blocks are reported in product code an
       for (const [shape, code] of Object.entries(shapes))
         assert.deepEqual(
           await idsOf(code, place, chainRule),
-          [["product/no-cleanup-chain", messageId]],
+          [diagnostic("product/no-cleanup-chain", messageId)],
           `${place}: ${shape}`
         );
     for (const code of keptChains)
@@ -218,13 +237,12 @@ const keptGroupCalls = [
 
 test("signalling a process group is left to the product's process group stop", async () => {
   for (const place of chainPlaces) {
-    for (const [shape, code] of Object.entries(groupSignals)) {
-      const [message, ...rest] = await lint(code, place, groupRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /launchTree/);
-      assert.match(message.message, /group\.ts/);
-    }
+    for (const [shape, code] of Object.entries(groupSignals))
+      assert.deepEqual(
+        await idsOf(code, place, groupRule),
+        [diagnostic("product/no-process-group-signal", "group")],
+        `${place}: ${shape}`
+      );
     for (const code of keptGroupCalls)
       assert.deepEqual(
         await lint(code, place, groupRule),
@@ -261,8 +279,8 @@ const directLaunches = {
   "an alias of the module object": `import * as cp from "node:child_process";\nconst tools = cp;\ntools.spawn("x", []);\n`,
   "an alias of the cross-spawn function": `import crossSpawn from "cross-spawn";\nconst run = crossSpawn;\nrun("x", []);\n`,
 };
-const direct = ["product/no-direct-launch", "direct"];
-const loaded = ["product/no-direct-launch", "loaded"];
+const direct = diagnostic("product/no-direct-launch", "direct");
+const loaded = diagnostic("product/no-direct-launch", "loaded");
 const directLaunchReports = {
   "spawn imported by name": [direct],
   "execFile renamed": [direct],
@@ -331,6 +349,115 @@ test("long-running children are launched only through the shared launch", async 
         [],
         `${place}: ${code}`
       );
+});
+
+const handPollRule = ["product/no-hand-poll"];
+const handPolls = {
+  "a renamed timer awaited in a while loop": `import { setTimeout as delay } from "node:timers/promises";\nwhile (!ready()) await delay(50);\n`,
+  "a named timer awaited in a plain for loop": `import { setTimeout } from "node:timers/promises";\nfor (;;) {\n  if (done()) break;\n  await setTimeout(250);\n}\n`,
+  "a namespaced timer awaited in a do-while loop": `import * as timers from "node:timers/promises";\ndo {\n  await timers.setTimeout(10);\n} while (!done());\n`,
+  "a hand-written promise awaited in a while loop": `while (!done()) await new Promise((resolve) => setTimeout(resolve, 100));\n`,
+  "a hand-written promise resolved from a timer callback": `while (!done()) await new Promise((r) => setTimeout(() => r(), 100));\n`,
+  "a same-file arrow helper awaited in a while loop": `const sleep = (ms) => new Promise((r) => setTimeout(r, ms));\nwhile (!done()) await sleep(100);\n`,
+  "a same-file function declaration helper awaited in a for loop": `function pause(ms) {\n  return new Promise((r) => setTimeout(r, ms));\n}\nfor (let i = 0; i < 5; i++) await pause(100);\n`,
+  "scheduler.wait awaited in a while loop": `import { scheduler } from "node:timers/promises";\nwhile (!done()) await scheduler.wait(100);\n`,
+  "a rejecting timer promise in Promise.race": `await Promise.race([work(), new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 100))]);\n`,
+  "a rejecting timer promise with a kept timer in Promise.race": `let timer;\nawait Promise.race([\n  work(),\n  new Promise((_, reject) => {\n    timer = setTimeout(() => reject(new Error("late")), 100);\n  }),\n]);\nclearTimeout(timer);\n`,
+  "a named rejecting timer promise in Promise.race": `const late = new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 100));\nawait Promise.race([work(), late]);\n`,
+  "a timer that rejects directly in Promise.race": `await Promise.race([work(), new Promise((_, reject) => setTimeout(reject, 100, new Error("late")))]);\n`,
+  "a timers/promises sleep chained to a throw in Promise.race": `import { setTimeout as delay } from "node:timers/promises";\nawait Promise.race([work(), delay(100).then(() => {\n  throw new Error("late");\n})]);\n`,
+  "a rejecting timer promise in Promise.any": `await Promise.any([work(), new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 100))]);\n`,
+  "a Date.now deadline in a while condition": `const deadline = Date.now() + 1000;\nwhile (Date.now() < deadline) {\n  if (await ready()) break;\n}\n`,
+  "a performance.now deadline in a for condition": `const end = performance.now() + 1000;\nfor (; performance.now() < end; ) await next();\n`,
+  "a Date.now deadline in a do-while condition": `const deadline = Date.now() + 1000;\ndo {\n  await next();\n} while (Date.now() < deadline);\n`,
+  "a Date.now read in a loop body": `while (!done()) {\n  stamps.push(Date.now());\n  await next();\n}\n`,
+  "a timer awaited in a for-of loop": `import { setTimeout as delay } from "node:timers/promises";\nfor (const item of items) await delay(10);\n`,
+  "a sleep outside any loop": `import { setTimeout as delay } from "node:timers/promises";\nawait delay(10);\n`,
+  "a timer awaited by a callback inside a loop": `import { setTimeout as delay } from "node:timers/promises";\nwhile (!done()) {\n  items.forEach(async () => {\n    await delay(1);\n  });\n  await next();\n}\n`,
+  "a race with no timer member": `await Promise.race([a(), b()]);\n`,
+  "a timer member that resolves in Promise.race": `await Promise.race([work(), new Promise((r) => setTimeout(r, 100))]);\n`,
+  "an injected clock awaited in a while loop": `async function poll(timers) {\n  while (!done()) await new Promise((r) => timers.setTimeout(r, 10));\n}\n`,
+  "the shared polling helpers used once each": `import { pollFor, boundedBy } from "@babojubot/process/test-cleanup";\nawait pollFor(async () => (done() ? true : undefined), { intervalMs: 10, timers });\nawait boundedBy(async () => 1, { ms: 100, expired: () => new Error("late"), timers });\n`,
+};
+const handPollReports = {
+  "a renamed timer awaited in a while loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a named timer awaited in a plain for loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a namespaced timer awaited in a do-while loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a hand-written promise awaited in a while loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a hand-written promise resolved from a timer callback": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a same-file arrow helper awaited in a while loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a same-file function declaration helper awaited in a for loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "scheduler.wait awaited in a while loop": [
+    diagnostic("product/no-hand-poll", "loop"),
+  ],
+  "a rejecting timer promise in Promise.race": [
+    diagnostic("product/no-hand-poll", "race"),
+  ],
+  "a rejecting timer promise with a kept timer in Promise.race": [
+    diagnostic("product/no-hand-poll", "race"),
+  ],
+  "a named rejecting timer promise in Promise.race": [
+    diagnostic("product/no-hand-poll", "race"),
+  ],
+  "a timer that rejects directly in Promise.race": [
+    diagnostic("product/no-hand-poll", "race"),
+  ],
+  "a timers/promises sleep chained to a throw in Promise.race": [
+    diagnostic("product/no-hand-poll", "race"),
+  ],
+  "a rejecting timer promise in Promise.any": [
+    diagnostic("product/no-hand-poll", "race"),
+  ],
+  "a Date.now deadline in a while condition": [
+    diagnostic("product/no-hand-poll", "deadline"),
+  ],
+  "a performance.now deadline in a for condition": [
+    diagnostic("product/no-hand-poll", "deadline"),
+  ],
+  "a Date.now deadline in a do-while condition": [
+    diagnostic("product/no-hand-poll", "deadline"),
+  ],
+  "a Date.now read in a loop body": [],
+  "a timer awaited in a for-of loop": [],
+  "a sleep outside any loop": [],
+  "a timer awaited by a callback inside a loop": [],
+  "a race with no timer member": [],
+  "a timer member that resolves in Promise.race": [],
+  "an injected clock awaited in a while loop": [],
+  "the shared polling helpers used once each": [],
+};
+
+test("hand-written polling loops and timer races are refused in tool scripts", async () => {
+  const place = "scripts/provider-live.mjs";
+  for (const [shape, code] of Object.entries(handPolls))
+    assert.deepEqual(
+      await idsOf(code, place, handPollRule),
+      handPollReports[shape],
+      `${place}: ${shape}`
+    );
+  assert.deepEqual(
+    await idsOf(
+      handPolls["a renamed timer awaited in a while loop"],
+      "scripts/live/chaos-run.mjs",
+      handPollRule
+    ),
+    [],
+    "scripts/live/chaos-run.mjs: a renamed timer awaited in a while loop"
+  );
 });
 
 const numberRule = ["product/no-number-signal"];
@@ -440,14 +567,12 @@ test("signalling a process by its number is left to the supervisor", async () =>
     "packages/runtime/src/providers/recovery.ts",
     "packages/process/src/group.ts",
   ]) {
-    for (const [shape, code] of Object.entries(numberSignals)) {
-      const [message, ...rest] = await lint(code, place, numberRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /감독 실행기/);
-      assert.match(message.message, /launchTree/);
-      assert.match(message.message, /cleanThroughSupervisor/);
-    }
+    for (const [shape, code] of Object.entries(numberSignals))
+      assert.deepEqual(
+        await idsOf(code, place, numberRule),
+        [diagnostic("product/no-number-signal", "signal")],
+        `${place}: ${shape}`
+      );
     for (const code of keptNumberCalls)
       assert.deepEqual(
         await lint(code, place, numberRule),
@@ -506,7 +631,7 @@ test("launch owners end short commands at their time limit", async () => {
     for (const [shape, code] of Object.entries(softCommands))
       assert.deepEqual(
         await idsOf(code, place, boundedRule),
-        [["product/bounded-command", softCommandReports[shape]]],
+        [diagnostic("product/bounded-command", softCommandReports[shape])],
         `${place}: ${shape}`
       );
     for (const code of boundedCommands)
@@ -674,7 +799,7 @@ test("other modules reach runtime and the process package only through their lis
   for (const [place, code, messageId] of refused)
     assert.deepEqual(
       await idsOf(code, place, scopeRule),
-      [["product/package-import-scope", messageId]],
+      [diagnostic("product/package-import-scope", messageId)],
       `${place}: ${code}`
     );
   const kept = [
@@ -844,16 +969,12 @@ test("other workspace packages are imported only through their exported entries"
       "unexported",
     ],
   ];
-  for (const [place, code, messageId] of refused) {
-    const [message, ...rest] = await lint(code, place, entryRule);
-    assert.ok(message, `${place}: ${code} not reported`);
-    assert.deepEqual(rest, [], `${place}: ${code}`);
+  for (const [place, code, messageId] of refused)
     assert.deepEqual(
-      [message.ruleId, message.messageId],
-      ["product/package-entry-only", messageId],
+      await idsOf(code, place, entryRule),
+      [diagnostic("product/package-entry-only", messageId)],
       `${place}: ${code}`
     );
-  }
   const kept = [
     [
       "scripts/live/chaos-run.mjs",
@@ -962,7 +1083,7 @@ test("failures are collected only through attemptAll, attemptEach and combinedFa
     for (const [shape, code] of Object.entries(collected))
       assert.deepEqual(
         await idsOf(code, place, collectingRule),
-        [["product/no-failure-collecting", collectedAs[shape]]],
+        [diagnostic("product/no-failure-collecting", collectedAs[shape])],
         `${place}: ${shape}`
       );
   const kept = [
@@ -1002,58 +1123,103 @@ test("failures are collected only through attemptAll, attemptEach and combinedFa
 // `kept`면 정식 사례가 통과하는 사례다. 가져오는 자리를 보는 규칙(package-entry-only·package-import-scope·launch-boundary·
 // no-undeclared-import)은 값이 아니라 가져오는 경로로 판정해 여기에 넣지 않는다(불러오는 함수의 모양은 scripts/eslint-imports.test.mjs).
 const product = "apps/server/src/app.ts";
+/**
+ * @type {Array<{ value: { module?: string, global?: string, path: string[] },
+ *   overrides: Record<string, Array<{ ruleId: string, messageId: string }>> }>}
+ */
+const spawnLaunchCases = [
+  {
+    value: { module: "node:child_process", path: ["spawn"] },
+    overrides: {
+      "require 구조 분해": [diagnostic("product/no-direct-launch", "loaded")],
+    },
+  },
+  {
+    value: { module: "cross-spawn", path: ["default"] },
+    overrides: {
+      "이름공간 속성": [
+        diagnostic("product/no-direct-launch", "direct"),
+        diagnostic("product/no-direct-launch", "direct"),
+      ],
+      "모듈 객체 별칭": [
+        diagnostic("product/no-direct-launch", "direct"),
+        diagnostic("product/no-direct-launch", "direct"),
+      ],
+      "구조 분해": [
+        diagnostic("product/no-direct-launch", "direct"),
+        diagnostic("product/no-direct-launch", "direct"),
+      ],
+      "require 결과": [
+        diagnostic("product/no-direct-launch", "loaded"),
+        diagnostic("product/no-direct-launch", "direct"),
+      ],
+    },
+  },
+];
+/**
+ * @type {Array<{ rule: string, id: { ruleId: string, messageId: string }, place?: string, kept?: boolean, overrides?:
+ *   Record<string, Array<{ ruleId: string, messageId: string }>>, value: { module?: string, global?: string,
+ *   path: string[] }, use: (ref: string) => string, head?: string, local?: boolean, localSkipped?: string }>}
+ */
 const productOriginCases = [
   {
     rule: "product/sync-command-timeout",
+    id: diagnostic("product/sync-command-timeout", "missing"),
     value: { module: "node:child_process", path: ["execFileSync"] },
     use: (r) => `export const out = () => ${r}("ps", []);\n`,
   },
   {
     rule: "product/no-chained-settled",
+    id: diagnostic("product/no-chained-settled", "chained"),
     value: { module: "@babojubot/contracts", path: ["settled"] },
     use: (r) => `export const save = (work, done) => ${r}(work.then(done));\n`,
   },
   {
     rule: "product/no-io-in-unreadable",
+    id: diagnostic("product/no-io-in-unreadable", "io"),
     value: { module: "@babojubot/contracts", path: ["orIfUnreadable"] },
     head: `import { readFileSync } from "node:fs";\n`,
     use: (r) =>
       `export const read = (file) => ${r}(() => readFileSync(file, "utf8"), undefined);\n`,
   },
-  ...[
-    { module: "node:child_process", path: ["spawn"] },
-    { module: "cross-spawn", path: ["default"] },
-  ].map((value) => ({
+  ...spawnLaunchCases.map(({ value, overrides }) => ({
     rule: "product/no-direct-launch",
+    id: diagnostic("product/no-direct-launch", "direct"),
     value,
+    overrides,
     use: (r) => `${r}("x", []);\n`,
   })),
   {
     rule: "product/bounded-command",
+    id: diagnostic("product/bounded-command", "callback"),
     place: "packages/process/src/supervised.ts",
     value: { module: "node:child_process", path: ["execFile"] },
     use: (r) => `${r}("ps", [], () => {});\n`,
   },
   {
     rule: "product/no-assertion-on-parsed-data",
+    id: diagnostic("product/no-assertion-on-parsed-data", "asserted"),
     value: { global: "JSON", path: ["parse"] },
     use: (r) =>
       `type Row = { id: number };\nexport const read = (text: string) => ${r}(text) as Row;\n`,
   },
   {
     rule: "product/no-failure-collecting",
+    id: diagnostic("product/no-failure-collecting", "combined"),
     value: { global: "AggregateError", path: [] },
     use: (r) =>
       `export function fail(errors) {\n  throw new ${r}(errors, "failed");\n}\n`,
   },
   {
     rule: "product/no-failure-collecting",
+    id: diagnostic("product/no-failure-collecting", "collected"),
     value: { module: "@babojubot/contracts", path: ["continueAfterFailure"] },
     use: (r) =>
       `export function stop(pids, kill, failures) {\n  for (const pid of pids)\n    ${r}(\n      () => kill(pid),\n      (error) => failures.push(error)\n    );\n}\n`,
   },
   {
     rule: "product/no-cleanup-chain",
+    id: diagnostic("product/no-cleanup-chain", "skipped"),
     value: { global: "process", path: ["kill"] },
     use: (r) =>
       `export async function run(work, pids) {\n  try {\n    await work();\n  } finally {\n    for (const pid of pids) ${r}(pid, "SIGKILL");\n  }\n}\n`,
@@ -1064,6 +1230,7 @@ const productOriginCases = [
     { module: "node:fs", path: ["accessSync"] },
   ].map((value) => ({
     rule: "product/no-check-then-reopen",
+    id: diagnostic("product/no-check-then-reopen", "reopen"),
     value,
     head: `import { readFileSync as reopen } from "node:fs";\n`,
     use: (r) =>
@@ -1075,6 +1242,7 @@ const productOriginCases = [
     { module: "node:fs", path: ["writeFileSync"] },
   ].map((value) => ({
     rule: "product/no-check-then-reopen",
+    id: diagnostic("product/no-check-then-reopen", "reopen"),
     value,
     head: `import { lstatSync as look } from "node:fs";\n`,
     use: (r) =>
@@ -1083,6 +1251,7 @@ const productOriginCases = [
   // 공용 폴더 지우기: 끈 뒤 지우기만 이어지면 통과하고, 첫 정리로 지우면 뒤 정리를 건너뛸 수 있다.
   {
     rule: "product/no-cleanup-chain",
+    id: diagnostic("product/no-cleanup-chain", "skipped"),
     value: {
       module: "@babojubot/process/remove-folder",
       path: ["removeFolder"],
@@ -1093,6 +1262,7 @@ const productOriginCases = [
   },
   {
     rule: "product/no-cleanup-chain",
+    id: diagnostic("product/no-cleanup-chain", "skipped"),
     value: {
       module: "@babojubot/process/remove-folder",
       path: ["removeFolder"],
@@ -1107,13 +1277,20 @@ const productOriginCases = [
 
 test("every product rule that judges by origin sees its value through every access shape and passes a same-named local", async () => {
   const wrong = [];
-  for (const { rule, place = product, kept, ...spec } of productOriginCases)
+  for (const {
+    rule,
+    id,
+    place = product,
+    kept,
+    overrides = {},
+    ...spec
+  } of productOriginCases)
     for (const { shape, code, same } of accessShapes(spec)) {
-      const found = (await lint(code, place, [rule])).length > 0;
-      if (found !== (kept ? !same : same))
-        wrong.push(
-          `${rule} ${shape} (${found ? "reported" : "kept"}): ${code}`
-        );
+      const base = kept ? (same ? [] : [id]) : same ? [id] : [];
+      const expected = same && overrides[shape] ? overrides[shape] : base;
+      const found = await idsOf(code, place, [rule]);
+      if (!isDeepStrictEqual(found, expected))
+        wrong.push(`${rule} ${shape} (${JSON.stringify(found)}): ${code}`);
     }
   assert.deepEqual(wrong, []);
 });
@@ -1195,11 +1372,9 @@ const gitLists = [
 test("git path lists are read with -z, judged by the syntax tree of the call", async () => {
   for (const place of gitListPlaces)
     for (const [reported, kept] of gitLists) {
-      const found = await lint(childProcess + reported, place, gitListRule);
-      assert.equal(found.length, 1, `${place}: ${reported}`);
       assert.deepEqual(
-        [found[0]?.ruleId, found[0]?.messageId],
-        ["product/git-path-list-nul", "missing"],
+        await idsOf(childProcess + reported, place, gitListRule),
+        [diagnostic("product/git-path-list-nul", "missing")],
         `${place}: ${reported}`
       );
       assert.deepEqual(
@@ -1225,15 +1400,12 @@ test("a git call whose subcommand or options the rule cannot read is reported, n
     'execFileSync("git", ["diff", "--no-renames", "--name-only"]);\n',
     'execFileSync("git", ["log", "--name-only", process.argv[2]]);\n',
     "execSync(`git status --porcelain ${process.argv[2]}`);\n",
-  ]) {
-    const found = await lint(childProcess + code, place, gitListRule);
-    assert.equal(found.length, 1, code);
+  ])
     assert.deepEqual(
-      [found[0]?.ruleId, found[0]?.messageId],
-      ["product/git-path-list-nul", "unjudged"],
+      await idsOf(childProcess + code, place, gitListRule),
+      [diagnostic("product/git-path-list-nul", "unjudged")],
       code
     );
-  }
   for (const code of [
     'const git = (...args) => execFileSync("git", args);\ngit("rev-parse", "HEAD");\n',
     'const git = (...args) => execFileSync("git", args);\n',
@@ -1267,11 +1439,8 @@ test("past counterexamples to the git option reading are all reported", async ()
   ]) {
     const code = `${childProcess}execFileSync("git", ${args});\n`;
     assert.deepEqual(
-      (await lint(code, place, gitListRule)).map((found) => [
-        found.ruleId,
-        found.messageId,
-      ]),
-      [["product/git-path-list-nul", messageId]],
+      await idsOf(code, place, gitListRule),
+      [diagnostic("product/git-path-list-nul", messageId)],
       args
     );
   }
@@ -1284,7 +1453,11 @@ test("git calls are found by where the launch comes from, not by its name", asyn
     'import cp from "node:child_process";\ncp.spawnSync("git", ["status", "--short"]);\n',
     'import * as cp from "child_process";\ncp.execFileSync("git", ["log", "--name-only"]);\n',
   ])
-    assert.equal((await lint(code, place, gitListRule)).length, 1, code);
+    assert.deepEqual(
+      await idsOf(code, place, gitListRule),
+      [diagnostic("product/git-path-list-nul", "missing")],
+      code
+    );
   for (const code of [
     `${childProcess}execFileSync("git", ["rev-parse", "--show-toplevel"]);\n`,
     `${childProcess}execFileSync("git", ["merge-base", "HEAD", "origin/main"]);\n`,

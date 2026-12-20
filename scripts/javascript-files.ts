@@ -35,12 +35,14 @@ export function addedJavaScript(diff: string): string[] {
 export const refusal = (file: string) =>
   `${file}: a new JavaScript file. Write scripts, tests and tools in TypeScript; Node runs .ts directly (CODING_STANDARDS.md).`;
 
+export const annotation = (file: string) =>
+  `::error file=${file}::${refusal(file)}`;
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   let diff = "";
   for await (const chunk of process.stdin) diff += String(chunk);
   const added = addedJavaScript(diff);
   // GitHub Actions가 파일에 붙여 보여 주는 형식이다. 로컬에서도 그대로 읽힌다.
-  for (const file of added)
-    console.log(`::error file=${file}::${refusal(file)}`);
+  for (const file of added) console.log(annotation(file));
   if (added.length) process.exitCode = 1;
 }

@@ -20,7 +20,7 @@ import { issueRunToken, digestRunToken } from "./run-token.ts";
 import { mcpRoutes } from "./mcp.ts";
 
 /** 압축은 화면에서 취소할 수 없고 끝날 때까지 그 에이전트의 실행 시도를 막으므로 서버 시계로 시간을 제한한다. */
-const compactionTimeLimitMs = 15 * 60 * 1000;
+export const compactionTimeLimitMs = 15 * 60 * 1000;
 
 /** Maintenance has a separate, list-only credential and never creates a Run or Event. */
 export class CompactionScheduler {

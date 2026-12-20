@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
 import { Linter } from "eslint";
 import tseslint from "typescript-eslint";
 import {
@@ -493,8 +493,7 @@ test("does not take a local function named like require, createRequire or getBui
 async function samplePackage(owner, exports) {
   const root = await owner.within(
     owner.make("eslint-imports-package-"),
-    folderMakeMs,
-    "the eslint-imports-package folder was not made"
+    "SCRIPT_TEST_FOLDER"
   );
   const folder = "packages/sample";
   const manifest = { name: "@babojubot/sample", exports };
@@ -506,8 +505,10 @@ async function samplePackage(owner, exports) {
   return workspacePackage(folder, manifest, root);
 }
 
-test("resolves a workspace package entry as Node does: blocked, conditional and wildcard entries", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "resolves a workspace package entry as Node does: blocked, conditional and wildcard entries",
+  "quick",
+  async (owner) => {
     const pkg = await samplePackage(owner, {
       ".": { types: "./src/index.d.ts", import: "./src/index.ts" },
       "./testing": null,
@@ -529,10 +530,13 @@ test("resolves a workspace package entry as Node does: blocked, conditional and 
         ["./gone", { exported: false, file: undefined }],
       ]
     );
-  }));
+  }
+);
 
-test("resolves workspace package entries with Node's own resolver: invalid targets and wildcard key order", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "resolves workspace package entries with Node's own resolver: invalid targets and wildcard key order",
+  "quick",
+  async (owner) => {
     for (const order of ["short first", "long first"]) {
       const wildcards =
         order === "short first"
@@ -557,7 +561,8 @@ test("resolves workspace package entries with Node's own resolver: invalid targe
         order
       );
     }
-  }));
+  }
+);
 
 test("the setup files of a runner config are found by their static property name", () => {
   const read = (code) =>
@@ -569,15 +574,41 @@ test("the setup files of a runner config are found by their static property name
     'export default { test: { [`setupFiles`]: ["./a.ts"] } };\n',
   ])
     assert.deepEqual(read(code), ["./a.ts"], code);
-  for (const code of [
-    `const setupFiles = ["./a.ts"];\nexport default { test: { setupFiles } };\n`,
-    `const a = "./a.ts";\nexport default { test: { setupFiles: [a] } };\n`,
-    `export default { test: { "setupFiles": "./a.ts" } };\n`,
-    `const config = { test: {} as { setupFiles?: string[] } };\nconfig.test.setupFiles = ["./a.ts"];\nexport default config;\n`,
+  // 모양마다 code는 하나이고 글도 하나다(설정을 읽다 멈춘 사람이 볼 글).
+  const message =
+    "vitest.config.ts: setupFiles must be a list of literal paths for the setup-file lint (tests/no-static-import-in-setup)";
+  for (const [code, shape] of [
+    [
+      `const config = { test: {} as { setupFiles?: string[] } };\nconfig.test.setupFiles = ["./a.ts"];\nexport default config;\n`,
+      "MEMBER",
+    ],
+    [
+      `export default { test: { get setupFiles() { return ["./a.ts"]; } } };\n`,
+      "ACCESSOR",
+    ],
+    [
+      `export default { test: { setupFiles() { return ["./a.ts"]; } } };\n`,
+      "METHOD",
+    ],
+    [
+      `const setupFiles = ["./a.ts"];\nexport default { test: { setupFiles } };\n`,
+      "SHORTHAND",
+    ],
+    [`export default { test: { "setupFiles": "./a.ts" } };\n`, "NOT_ARRAY"],
+    [
+      `const a = "./a.ts";\nexport default { test: { setupFiles: [a] } };\n`,
+      "NON_LITERAL_ELEMENT",
+    ],
   ])
     assert.throws(
       () => read(code),
-      /vitest\.config\.ts: setupFiles must be a list of literal paths/,
+      {
+        name: "SetupFilesUnreadable",
+        code: "SETUP_FILES_NOT_LITERAL",
+        config: "vitest.config.ts",
+        shape,
+        message,
+      },
       code
     );
 });

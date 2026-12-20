@@ -41,7 +41,8 @@ import {
   matchingPids,
   pgrepLimitMs,
 } from "../../../scripts/live/processes.mjs";
-import { attemptAll } from "@babojubot/contracts";
+import { attemptAll, settled } from "@babojubot/contracts";
+import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
   drivenTestFolders,
@@ -698,6 +699,15 @@ const memberConnectMs = 10_000;
 /** 시간 초과 시험의 장면 시한: 시간 초과를 내려고 정상 길보다 짧게 둔 값이다(판정 값이 아님). */
 const hangSceneMs = 30_000;
 const hangRun = chaosTestRun(chaosBounds, { scenes: 1, sceneMs: hangSceneMs });
+/** 장면 본문은 멈춤을 받으면 기다림을 그 이유로 거절하며 빠져나온다. */
+const stopWait = (signal) =>
+  new Promise((_, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    else
+      signal.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      });
+  });
 
 // 시험마다 장면 하나를 시작한다(건너뛸 장면은 시작 전 검사가 정한다). 러너 시한은 그 장면의 정상 길로 센 시한 합이다(`chaosRun`).
 describe("chaos harness on a fake connection", () => {
@@ -719,6 +729,7 @@ describe("chaos harness on a fake connection", () => {
       passed: [],
       outcomes: ["partial"],
       summaryOutcomes: ["incomplete"],
+      steerAcrossKill: [undefined],
     },
     {
       id: "c",
@@ -728,6 +739,7 @@ describe("chaos harness on a fake connection", () => {
       passed: [],
       outcomes: ["passed"],
       summaryOutcomes: ["passed"],
+      steerAcrossKill: [undefined],
     },
     {
       id: "g",
@@ -738,6 +750,7 @@ describe("chaos harness on a fake connection", () => {
       passed: ["accepted_then_killed_steer_reaches_run_after_restart"],
       outcomes: ["passed", "partial"],
       summaryOutcomes: ["passed", "incomplete"],
+      steerAcrossKill: ["answered", "cut", null],
     },
   ])(
     "kills the separate server with SIGKILL, restarts it on the same home and database, and checks scene $id",
@@ -749,6 +762,7 @@ describe("chaos harness on a fake connection", () => {
       passed,
       outcomes,
       summaryOutcomes,
+      steerAcrossKill,
     }) => {
       const { summary, secrets } = await runChaos({
         launch: { ...launchAll, scenes: [id] },
@@ -782,6 +796,7 @@ describe("chaos harness on a fake connection", () => {
         commandPidsLeft: 0,
         problems: 0,
       });
+      expect(steerAcrossKill).toContain(scene.observations.steerAcrossKill);
       expect(outcomes).toContain(scene.outcome);
       expect(summaryOutcomes).toContain(summary.outcome);
       expect(summary).toMatchObject({
@@ -813,7 +828,7 @@ describe("chaos harness on a fake connection", () => {
           await sceneTools.startLongRun(ctx, org);
           // 서버만 강제로 끝낸다. 내장 DB는 남는다.
           await ctx.server.kill();
-          await new Promise(() => {});
+          await stopWait(ctx.signal);
         },
       };
       const { summary } = await runChaos({
@@ -900,7 +915,7 @@ describe("chaos harness on a fake connection", () => {
           const org = await sceneTools.setupOrg(ctx, "Chaos interrupt");
           await sceneTools.startLongRun(ctx, org);
           stop.abort(new Error("user interrupt"));
-          await new Promise(() => {});
+          await stopWait(ctx.signal);
         },
       };
       const { summary } = await runChaos({
@@ -920,6 +935,286 @@ describe("chaos harness on a fake connection", () => {
         problems: 0,
       });
       // 두 번째 장면은 시작 전 검사(사용자 중단)가 건너뛰므로 시작하는 장면은 하나다.
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "waits for a stopped scene body to end before cleanup and records its late failure",
+    async () => {
+      const stop = new AbortController();
+      const reason = Object.assign(new Error("user interrupt"), {
+        code: "USER_STOPPED",
+      });
+      /** @type {PromiseWithResolvers<void>} */
+      const bodyStarted = Promise.withResolvers();
+      let bodyRunning;
+      const late = {
+        id: "a",
+        title: "본문 끝",
+        minLiveRuns: 0,
+        database: "ephemeral",
+        async run(ctx) {
+          await sceneTools.setupOrg(ctx, "Chaos late");
+          bodyStarted.resolve();
+          await new Promise((resolve) => {
+            const stopped = () => resolve(undefined);
+            if (ctx.signal.aborted) stopped();
+            else ctx.signal.addEventListener("abort", stopped, { once: true });
+          });
+          bodyRunning = ctx.server.running;
+          throw Object.assign(new Error("late"), {
+            code: "SCENE_LATE_FAILURE",
+          });
+        },
+      };
+      const running = awaitedLater(
+        runChaos({
+          launch: { ...launchAll, scenes: ["a"] },
+          connection: "fake-live",
+          scenes: [late],
+          signal: stop.signal,
+          limits: chaosRun.limits,
+        })
+      );
+      await bodyStarted.promise;
+      stop.abort(reason);
+      const { summary } = await running;
+      const [scene] = summary.scenes;
+      expect(scene).toMatchObject({
+        outcome: "not_run",
+        reason: "사용자 중단",
+      });
+      expect(scene.failures).toEqual([
+        { code: "USER_STOPPED" },
+        { code: "SCENE_LATE_FAILURE" },
+      ]);
+      expect(bodyRunning).toBe(true);
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "waits for the steer sent across the kill when the scene stops and records its late failure",
+    async () => {
+      const stop = new AbortController();
+      const reason = Object.assign(new Error("user interrupt"), {
+        code: "USER_STOPPED",
+      });
+      let steerSeen = false;
+      let steers = 0;
+      const base = sceneById("g");
+      if (base === undefined) throw new Error("scene g is missing");
+      const wrapped = (ctx) =>
+        Object.create(ctx, {
+          api: {
+            value: async (method, route, body) => {
+              if (method === "POST" && body?.delivery === "steer") {
+                steers += 1;
+                if (steers === 2) {
+                  steerSeen = true;
+                  const answer = ctx.api(method, route, body);
+                  stop.abort(reason);
+                  await settled(answer);
+                  throw Object.assign(new Error("late"), {
+                    code: "STEER_LATE_FAILURE",
+                  });
+                }
+              }
+              return ctx.api(method, route, body);
+            },
+          },
+        });
+      const steerScene = { ...base, run: (ctx) => base.run(wrapped(ctx)) };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["g"] },
+        connection: "fake-live",
+        scenes: [steerScene],
+        signal: stop.signal,
+        limits: chaosRun.limits,
+      });
+      const [scene] = summary.scenes;
+      expect(steerSeen).toBe(true);
+      expect(scene.failures).toEqual([
+        { code: "USER_STOPPED" },
+        { code: "STEER_LATE_FAILURE" },
+      ]);
+      expect(scene.outcome).toBe("not_run");
+      expect(scene.cleanup).toMatchObject({
+        serverStopped: true,
+        problems: 0,
+      });
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "waits for the steer sent across the kill when the kill fails and records its late failure",
+    async () => {
+      let steerSeen = false;
+      let steers = 0;
+      const base = sceneById("g");
+      if (base === undefined) throw new Error("scene g is missing");
+      const wrapped = (ctx) => {
+        let kills = 0;
+        /** @type {PromiseWithResolvers<void>} */
+        const killRefused = Promise.withResolvers();
+        const server = Object.create(ctx.server, {
+          kill: {
+            value: async () => {
+              kills += 1;
+              if (kills === 2) {
+                killRefused.resolve();
+                throw Object.assign(new Error("kill refused"), {
+                  code: "KILL_REFUSED",
+                });
+              }
+              return ctx.server.kill();
+            },
+          },
+        });
+        return Object.create(ctx, {
+          api: {
+            value: async (method, route, body) => {
+              if (method === "POST" && body?.delivery === "steer") {
+                steers += 1;
+                if (steers === 2) {
+                  steerSeen = true;
+                  const answer = ctx.api(method, route, body);
+                  await settled(answer);
+                  await killRefused.promise;
+                  throw Object.assign(new Error("late"), {
+                    code: "STEER_LATE_FAILURE",
+                  });
+                }
+              }
+              return ctx.api(method, route, body);
+            },
+          },
+          server: { value: server },
+        });
+      };
+      const steerScene = { ...base, run: (ctx) => base.run(wrapped(ctx)) };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["g"] },
+        connection: "fake-live",
+        scenes: [steerScene],
+        limits: chaosRun.limits,
+      });
+      const [scene] = summary.scenes;
+      expect(steerSeen).toBe(true);
+      expect(scene.failures).toEqual([
+        { code: "KILL_REFUSED" },
+        { code: "STEER_LATE_FAILURE" },
+      ]);
+      expect(scene.outcome).toBe("failed");
+      expect(scene.cleanup).toMatchObject({
+        serverStopped: true,
+        problems: 0,
+      });
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "starts no database query after the scene stops",
+    async () => {
+      const stop = new AbortController();
+      const reason = Object.assign(new Error("user interrupt"), {
+        code: "USER_STOPPED",
+      });
+      const stopped = {
+        id: "a",
+        title: "멈춘 뒤 조회",
+        minLiveRuns: 0,
+        database: "ephemeral",
+        async run(ctx) {
+          await sceneTools.setupOrg(ctx, "Chaos query");
+          stop.abort(reason);
+          await ctx.query("select 1/0");
+        },
+      };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["a"] },
+        connection: "fake-live",
+        scenes: [stopped],
+        signal: stop.signal,
+        limits: chaosRun.limits,
+      });
+      const [scene] = summary.scenes;
+      expect(scene.failures).toEqual([{ code: "USER_STOPPED" }]);
+      expect(scene.outcome).toBe("not_run");
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "keeps a failure of work handed alongside that ends while the scene body still runs",
+    async () => {
+      const alongsides = {
+        id: "a",
+        title: "함께 돌린 일의 이른 실패",
+        minLiveRuns: 0,
+        database: "ephemeral",
+        async run(ctx) {
+          ctx.alongside(async () => {
+            throw Object.assign(new Error("early"), {
+              code: "ALONGSIDE_EARLY_FAILURE",
+            });
+          });
+          await sceneTools.setupOrg(ctx, "Chaos alongside");
+          return { checks: [check("body_ran", true)], observations: {} };
+        },
+      };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["a"] },
+        connection: "fake-live",
+        scenes: [alongsides],
+        limits: chaosRun.limits,
+      });
+      const [scene] = summary.scenes;
+      expect(scene.failures).toEqual([{ code: "ALONGSIDE_EARLY_FAILURE" }]);
+      expect(scene.outcome).toBe("failed");
+      expect(scene.cleanup).toMatchObject({
+        serverStopped: true,
+        problems: 0,
+      });
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "records work handed alongside after the scene body ended as a failure",
+    async () => {
+      const handedAfterBody = {
+        id: "a",
+        title: "본문 뒤 맡김",
+        minLiveRuns: 0,
+        database: "ephemeral",
+        run(ctx) {
+          ctx.alongside(async () => {
+            await ctx.api("GET", "/api/organizations");
+            ctx.alongside(async () => {});
+          });
+          return Promise.resolve({
+            checks: [check("body_ran", true)],
+            observations: {},
+          });
+        },
+      };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["a"] },
+        connection: "fake-live",
+        scenes: [handedAfterBody],
+        limits: chaosRun.limits,
+      });
+      const [scene] = summary.scenes;
+      expect(scene.failures).toEqual([{ code: "HANDED_AFTER_BODY" }]);
+      expect(scene.outcome).toBe("failed");
+      expect(scene.cleanup).toMatchObject({
+        serverStopped: true,
+        problems: 0,
+      });
     },
     chaosRun.runnerMs
   );
@@ -1106,6 +1401,9 @@ describe("chaos harness on a fake connection", () => {
           connection: "fake-live",
           database: "persistent",
           readyMs: chaosBounds.serverReadyMs,
+          timers: realClock,
+          prepare: prepareSupervisor,
+          launch: launchTree,
         })
       );
       // 서버 프로그램을 띄워 준비를 기다리기 시작한 뒤(시작 횟수가 는 뒤) 중단한다. 멈춘 이유는 시작 실패가 아니라 그 중단의
@@ -1122,7 +1420,7 @@ describe("chaos harness on a fake connection", () => {
       expect(server.running).toBe(false);
     },
     // 시험 시한은 본문의 보고하는 시한 합이다: 시작 횟수가 늘기를 기다리는 상한(`startedWithinMs`) + 중단된 시작이 기한 뒤에 넘칠 수 있는
-    // 상한(`startOverrunMs`: 준비, 조회 간격 하나, 강제 종료 대기) + 여유. 장면 서버 정리는 소유자의 놓기 기한(`sceneServerReleaseMs`)이
+    // 상한(`startOverrunMs`: 준비, 강제 종료 대기) + 여유. 장면 서버 정리는 소유자의 놓기 기한(`sceneServerReleaseMs`)이
     // 따로 보고한다(정리 hook에는 러너 시한이 없다).
     startedWithinMs + chaosRun.startOverrunMs + outerMarginMs
   );

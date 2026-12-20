@@ -4,10 +4,8 @@ import { existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import {
-  TestResourceFailure,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { TestResourceFailure } from "@babojubot/process/test-cleanup";
 import { withCheckServer } from "./check-server.mjs";
 
 /** `owner`가 있으면 서버가 제품 폴더를 받는 순간 그 폴더의 지우기를 시험의 소유자에게 맡긴다(닫기가 실패해 폴더가 남는 시험). */
@@ -48,8 +46,10 @@ test("a finished check closes the server and the database and removes the folder
   assert.equal(existsSync(opened.workspace), false);
 });
 
-test("a failing server close still closes the database and keeps the folder, and the check failure stays visible", async () => {
-  await withOwner(async (owner) => {
+ownedTest(
+  "a failing server close still closes the database and keeps the folder, and the check failure stays visible",
+  "quick",
+  async (owner) => {
     const { closed, opened, closeFailures, options } = resources(
       ["server"],
       owner
@@ -70,11 +70,13 @@ test("a failing server close still closes the database and keeps the folder, and
     );
     assert.deepEqual(closed, ["server", "database"]);
     assert.equal(existsSync(opened.workspace), true);
-  });
-});
+  }
+);
 
-test("a failing database close after a passed check is reported and the folder is kept", async () => {
-  await withOwner(async (owner) => {
+ownedTest(
+  "a failing database close after a passed check is reported and the folder is kept",
+  "quick",
+  async (owner) => {
     const { closed, opened, closeFailures, options } = resources(
       ["database"],
       owner
@@ -88,12 +90,14 @@ test("a failing database close after a passed check is reported and the folder i
     );
     assert.deepEqual(closed, ["server", "database"]);
     assert.equal(existsSync(opened.workspace), true);
-  });
-});
+  }
+);
 
 // 시작이 거절되면 그 시작이 켠 것이 끝났는지 도구가 확인할 수 없어(제품의 서버 시작·DB 열기는 실패 때 자기 정리를 확인해 주지 않는다) 폴더를 남긴다.
-test("a server that does not start still closes the database, reports the start failure and keeps the folder", async () => {
-  await withOwner(async (owner) => {
+ownedTest(
+  "a server that does not start still closes the database, reports the start failure and keeps the folder",
+  "quick",
+  async (owner) => {
     const { closed, opened, options } = resources([], owner);
     const notStarted = new Error("server did not start");
     await assert.rejects(
@@ -112,11 +116,13 @@ test("a server that does not start still closes the database, reports the start 
     assert.deepEqual(closed, ["database"]);
     assert.ok(opened.workspace, "the server was not started with a workspace");
     assert.equal(existsSync(opened.workspace), true);
-  });
-});
+  }
+);
 
-test("a database that does not open reports the failure and makes no folder", async () => {
-  await withOwner(async (owner) => {
+ownedTest(
+  "a database that does not open reports the failure and makes no folder",
+  "quick",
+  async (owner) => {
     const { closed, options } = resources();
     const notOpened = new Error("database did not open");
     const before = new Set(
@@ -141,8 +147,8 @@ test("a database that does not open reports the failure and makes no folder", as
     startFailure(failure, notOpened, "the check database");
     assert.deepEqual(closed, []);
     assert.deepEqual(left, [], `the made folders: ${left.join(", ")}`);
-  });
-});
+  }
+);
 
 function startFailure(error, thrown, what) {
   assert.ok(error instanceof AggregateError, String(error));

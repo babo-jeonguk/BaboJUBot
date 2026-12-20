@@ -29,6 +29,19 @@ const pnpmCommands = new Set(
   ).split(" ")
 );
 
+export class CodeMapUnreadable extends Error {
+  name = "CodeMapUnreadable";
+  code = "YAML_UNREADABLE";
+  /**
+   * @param {string} file
+   * @param {unknown} cause
+   */
+  constructor(file, cause) {
+    super(`${file}: YAML을 읽지 못했다`, { cause });
+    this.file = file;
+  }
+}
+
 function isCodeMapFile(file) {
   return (
     file === "docs/agents/code-map.md" ||
@@ -296,9 +309,7 @@ export function definitionsOf(file, text) {
   if (language.yaml) {
     for (const document of parseAllDocuments(text)) {
       if (document.errors.length)
-        throw new Error(`${file}: YAML을 읽지 못했다`, {
-          cause: document.errors[0],
-        });
+        throw new CodeMapUnreadable(file, document.errors[0]);
       addValue("", document.toJS());
     }
     return found;
@@ -440,9 +451,114 @@ function exclusionOf(span) {
 }
 
 /**
+ * 이름·시험 이름을 찾은 범위. `POINTED`는 그 줄이 가리키는 파일들, `ALL`은 저장소 전체(이름은 소스, 시험 이름은 시험 파일)다.
+ * @typedef {{ code: "POINTED", files: string[] } | { code: "ALL" }} Scope
+ */
+
+/** @typedef {{ code: "FOLDER_UNMATCHED", notation: string } | { code: "FILE_UNMATCHED", notation: string }} NotationProblem */
+
+/** @typedef {{ code: "FILE_AMBIGUOUS", notation: string, matches: string[] }} AmbiguousProblem */
+
+/** @typedef {{ code: "NOTATION_UNCLASSIFIED", span: string }} UnclassifiedProblem */
+
+/** @typedef {{ code: "PACKAGE_MISSING", specifier: string }} PackageProblem */
+
+/** @typedef {{ specifier: string, manifest: string, target: string }} EntryFields */
+
+/** @typedef {({ code: "PACKAGE_ENTRY_NO_EXPORTS" } & EntryFields) | ({ code: "PACKAGE_ENTRY_TARGET_MISSING" } & EntryFields)} EntryProblem */
+
+/** @typedef {{ code: "PACKAGE_ENTRY_REFUSED", specifier: string, manifest: string, refused: string, exportKeys: string[] }} RefusedEntryProblem */
+
+/** @typedef {{ code: "PNPM_NO_ROOT", command: string }} NoRootProblem */
+
+/** @typedef {{ code: "PNPM_NO_PACKAGE", command: string, target: string }} NoPackageProblem */
+
+/** @typedef {{ code: "PNPM_NO_SCRIPT", command: string, manifest: string, script: string }} NoScriptProblem */
+
+/** @typedef {{ code: "NAME_MISSING", name: string, scope: Scope } | { code: "TEST_NAME_OR_NAME_MISSING", name: string, scope: Scope }} NameProblem */
+
+/** @typedef {{ code: "CALLABLE_MISSING", span: string, scope: Scope }} CallableProblem */
+
+/** @typedef {{ code: "TEST_NAME_MISSING", testName: string, scope: Scope }} TestNameProblem */
+
+/** @typedef {NoRootProblem | NoPackageProblem | NoScriptProblem} CommandProblem */
+
+/** @typedef {PackageProblem | EntryProblem | RefusedEntryProblem} SpecifierProblem */
+
+/**
+ * 코드 지도의 문제 하나. `file`·`line`은 지도 파일과 그 줄이다.
+ * @typedef {{ file: string, line: number } & (NotationProblem | AmbiguousProblem | UnclassifiedProblem | SpecifierProblem | CommandProblem | NameProblem | CallableProblem | TestNameProblem)} CodeMapProblem
+ */
+
+/** @param {Scope} scope */
+const sourceScopeText = (scope) =>
+  scope.code === "POINTED"
+    ? `이 줄이 가리키는 파일: ${scope.files.join(", ")}`
+    : "저장소 소스 코드 전체에서 찾음";
+
+/** @param {CodeMapProblem} problem */
+function problemBody(problem) {
+  switch (problem.code) {
+    case "FOLDER_UNMATCHED":
+      return `맞는 폴더가 없는 폴더 표기 \`${problem.notation}\``;
+    case "FILE_UNMATCHED":
+      return `맞는 파일이 없는 파일 표기 \`${problem.notation}\``;
+    case "FILE_AMBIGUOUS":
+      return `여러 파일과 맞는 파일 표기 \`${problem.notation}\`: ${problem.matches.join(", ")} — 경로를 더 적어 하나로 좁히세요`;
+    case "NOTATION_UNCLASSIFIED":
+      return `분류할 수 없는 코드 표기 \`${problem.span}\` — 파일·폴더·패키지·pnpm 명령·이름·제외 규칙(문구, HTTP 경로, 무늬, 점·대시로 시작, 기호만) 어디에도 맞지 않음`;
+    case "PACKAGE_MISSING":
+      return `없는 패키지 \`${problem.specifier}\` — workspace 패키지가 아니고 어느 package.json에도 의존성으로 없음`;
+    case "PACKAGE_ENTRY_NO_EXPORTS":
+      return `없는 패키지 입구 \`${problem.specifier}\` — ${problem.manifest}에 exports가 없고 ${problem.target} 파일도 없음`;
+    case "PACKAGE_ENTRY_REFUSED":
+      return `없는 패키지 입구 \`${problem.specifier}\` — Node가 ${problem.manifest}의 exports로 풀지 못함(${problem.refused}); exports: ${problem.exportKeys.join(", ")}`;
+    case "PACKAGE_ENTRY_TARGET_MISSING":
+      return `없는 패키지 입구 \`${problem.specifier}\` — ${problem.manifest} exports가 푼 ${problem.target} 파일이 없음`;
+    case "PNPM_NO_ROOT":
+      return `없는 pnpm 스크립트 \`${problem.command}\` — 뿌리 package.json 없음`;
+    case "PNPM_NO_PACKAGE":
+      return `없는 pnpm 스크립트 \`${problem.command}\` — workspace 패키지 ${problem.target} 없음`;
+    case "PNPM_NO_SCRIPT":
+      return `없는 pnpm 스크립트 \`${problem.command}\` — ${problem.manifest}의 scripts에 ${problem.script} 없음`;
+    case "NAME_MISSING":
+      return `없는 이름 \`${problem.name}\` — ${sourceScopeText(problem.scope)}`;
+    case "TEST_NAME_OR_NAME_MISSING":
+      return `없는 시험 이름·이름 \`${problem.name}\` — ${sourceScopeText(problem.scope)}`;
+    case "CALLABLE_MISSING":
+      return `부를 수 있는 정의가 없는 호출 표기 \`${problem.span}\` — ${sourceScopeText(problem.scope)}`;
+    case "TEST_NAME_MISSING":
+      return problem.scope.code === "POINTED"
+        ? `없는 시험 이름 \`${problem.testName}\` — 이 줄이 가리키는 시험 파일: ${problem.scope.files.join(", ")}`
+        : `없는 시험 이름 \`${problem.testName}\` — 저장소 시험 파일 전체에서 찾음`;
+    default: {
+      /** @type {never} */
+      const unknown = problem;
+      return unknown;
+    }
+  }
+}
+
+/** @param {CodeMapProblem} problem */
+export const problemText = (problem) =>
+  `${problem.file}:${problem.line}: ${problemBody(problem)}`;
+
+/**
+ * 문제가 있을 때 명령이 stderr로 내보내는 글 전체: 문제마다 한 줄과 맺음 줄. 줄마다 끝에 줄바꿈이 붙는다.
+ * @param {readonly CodeMapProblem[]} problems
+ */
+export const renderProblems = (problems) =>
+  [
+    ...problems.map(problemText),
+    `코드 지도에서 문제 ${problems.length}개를 찾았습니다. 지도를 코드에 맞게 고치세요(규칙: scripts/check-code-map.mjs 머리말).`,
+  ]
+    .map((line) => `${line}\n`)
+    .join("");
+
+/**
  * Git이 파일 하나로 적는 폴더 링크처럼 일반 파일이 아닌 것과 작업 트리에서 지운 파일은 뺀다.
  * @param {{ root: string, files: string[] }} options
- * @returns {string[]}
+ * @returns {CodeMapProblem[]}
  */
 export function findCodeMapProblems({ root, files }) {
   const present = files
@@ -495,6 +611,7 @@ export function findCodeMapProblems({ root, files }) {
     return definitionCache.get(file);
   };
 
+  /** @returns {SpecifierProblem | undefined} */
   const specifierProblem = (specifier) => {
     const match = packageSpecifier.exec(specifier);
     if (!match) throw new Error(`패키지 표기가 아니다: ${specifier}`);
@@ -503,14 +620,19 @@ export function findCodeMapProblems({ root, files }) {
     if (!manifest)
       return manifests.declared.has(name)
         ? undefined
-        : `없는 패키지 \`${specifier}\` — workspace 패키지가 아니고 어느 package.json에도 의존성으로 없음`;
+        : { code: "PACKAGE_MISSING", specifier };
     if (manifest.json.exports === undefined) {
       const file = path.posix.join(
         path.posix.dirname(manifest.file),
         subpath ?? ""
       );
       if (subpath === undefined || presentFiles.has(file)) return undefined;
-      return `없는 패키지 입구 \`${specifier}\` — ${manifest.file}에 exports가 없고 ${file} 파일도 없음`;
+      return {
+        code: "PACKAGE_ENTRY_NO_EXPORTS",
+        specifier,
+        manifest: manifest.file,
+        target: file,
+      };
     }
     const entry = subpath === undefined ? "." : `./${subpath}`;
     // Node 해석기는 대상 파일이 있는지 보지 않으므로 그것은 여기서 본다.
@@ -520,11 +642,23 @@ export function findCodeMapProblems({ root, files }) {
       entry
     );
     if ("refused" in resolved)
-      return `없는 패키지 입구 \`${specifier}\` — Node가 ${manifest.file}의 exports로 풀지 못함(${resolved.refused}); exports: ${exportKeys(manifest.json.exports).join(", ")}`;
+      return {
+        code: "PACKAGE_ENTRY_REFUSED",
+        specifier,
+        manifest: manifest.file,
+        refused: resolved.refused,
+        exportKeys: exportKeys(manifest.json.exports),
+      };
     const file = repositoryRelative(root, resolved.file);
     if (presentFiles.has(file)) return undefined;
-    return `없는 패키지 입구 \`${specifier}\` — ${manifest.file} exports가 푼 ${file} 파일이 없음`;
+    return {
+      code: "PACKAGE_ENTRY_TARGET_MISSING",
+      specifier,
+      manifest: manifest.file,
+      target: file,
+    };
   };
+  /** @returns {CommandProblem | undefined} */
   const commandProblem = (command) => {
     const words = command.split(/\s+/).slice(1);
     const filters = [];
@@ -543,18 +677,24 @@ export function findCodeMapProblems({ root, files }) {
         target === undefined ? manifests.root : manifests.byName.get(target);
       if (!manifest)
         return target === undefined
-          ? "뿌리 package.json 없음"
-          : `workspace 패키지 ${target} 없음`;
+          ? { code: "PNPM_NO_ROOT", command }
+          : { code: "PNPM_NO_PACKAGE", command, target };
       if (!Object.hasOwn(manifest.json.scripts ?? {}, script))
-        return `${manifest.file}의 scripts에 ${script} 없음`;
+        return {
+          code: "PNPM_NO_SCRIPT",
+          command,
+          manifest: manifest.file,
+          script,
+        };
     }
     return undefined;
   };
 
+  /** @type {CodeMapProblem[]} */
   const problems = [];
   for (const mapFile of present.filter(isCodeMapFile)) {
     const folder = path.dirname(path.join(root, mapFile));
-    const at = (line) => `${mapFile}:${line}`;
+    const at = (line) => ({ file: mapFile, line });
     const { units, definitions: references } = unitsOf(
       parseMarkdown(read(mapFile))
     );
@@ -578,18 +718,17 @@ export function findCodeMapProblems({ root, files }) {
           if (fileNotation.test(span)) notations.push({ value: span, line });
           else if (folderNotation.test(span)) {
             if (!folderExists(span))
-              problems.push(
-                `${at(line)}: 맞는 폴더가 없는 폴더 표기 \`${span}\``
-              );
+              problems.push({
+                ...at(line),
+                code: "FOLDER_UNMATCHED",
+                notation: span,
+              });
           } else if (packageSpecifier.test(span)) {
             const problem = specifierProblem(span);
-            if (problem) problems.push(`${at(line)}: ${problem}`);
+            if (problem) problems.push({ ...at(line), ...problem });
           } else if (/^pnpm\s/.test(span)) {
             const problem = commandProblem(span);
-            if (problem)
-              problems.push(
-                `${at(line)}: 없는 pnpm 스크립트 \`${span}\` — ${problem}`
-              );
+            if (problem) problems.push({ ...at(line), ...problem });
           } else if (span === name && manifests.declared.has(span)) continue;
           else if (testColumn && name !== undefined)
             titlesOrNames.push({ value: name, line, span });
@@ -600,9 +739,7 @@ export function findCodeMapProblems({ root, files }) {
             testNames.push({ value: span, line });
           else if (name !== undefined) names.push({ value: name, line, span });
           else if (exclusionOf(span) === undefined)
-            problems.push(
-              `${at(line)}: 분류할 수 없는 코드 표기 \`${span}\` — 파일·폴더·패키지·pnpm 명령·이름·제외 규칙(문구, HTTP 경로, 무늬, 점·대시로 시작, 기호만) 어디에도 맞지 않음`
-            );
+            problems.push({ ...at(line), code: "NOTATION_UNCLASSIFIED", span });
         }
         const cellFiles = links
           .map((target) =>
@@ -618,13 +755,14 @@ export function findCodeMapProblems({ root, files }) {
             for (const only of matches)
               if (isCodeFile.has(only)) cellFiles.push(only);
           } else if (matches.length === 0)
-            problems.push(
-              `${at(line)}: 맞는 파일이 없는 파일 표기 \`${notation}\``
-            );
+            problems.push({ ...at(line), code: "FILE_UNMATCHED", notation });
           else
-            problems.push(
-              `${at(line)}: 여러 파일과 맞는 파일 표기 \`${notation}\`: ${matches.join(", ")} — 경로를 더 적어 하나로 좁히세요`
-            );
+            problems.push({
+              ...at(line),
+              code: "FILE_AMBIGUOUS",
+              notation,
+              matches,
+            });
         }
         for (const file of cellFiles) {
           pointed.add(file);
@@ -633,17 +771,23 @@ export function findCodeMapProblems({ root, files }) {
       }
 
       const nameScope = pointed.size ? [...pointed] : sourceFiles;
-      const scopeText = pointed.size
-        ? `이 줄이 가리키는 파일: ${nameScope.join(", ")}`
-        : "저장소 소스 코드 전체에서 찾음";
+      /** @type {Scope} */
+      const scope = pointed.size
+        ? { code: "POINTED", files: nameScope }
+        : { code: "ALL" };
       const defined = ({ value: name, span }) =>
         span === name
           ? nameScope.some((file) => defines(definitions(file), name))
           : nameScope.some((file) => definesCallable(definitions(file), name));
-      const missing = ({ value: name, line, span }, kind) =>
+      /**
+       * @param {{ value: string, line: number, span: string }} notation
+       * @param {NameProblem["code"]} code
+       * @returns {CodeMapProblem}
+       */
+      const missing = ({ value: name, line, span }, code) =>
         span === name
-          ? `${at(line)}: ${kind} \`${name}\` — ${scopeText}`
-          : `${at(line)}: 부를 수 있는 정의가 없는 호출 표기 \`${span}\` — ${scopeText}`;
+          ? { ...at(line), code, name, scope }
+          : { ...at(line), code: "CALLABLE_MISSING", span, scope };
       const titleScope = pointedTests.size ? [...pointedTests] : testFiles;
       const hasTitle = (testName) => {
         const start = testName.replace(/…$/, "");
@@ -654,17 +798,21 @@ export function findCodeMapProblems({ root, files }) {
         );
       };
       for (const notation of names)
-        if (!defined(notation)) problems.push(missing(notation, "없는 이름"));
+        if (!defined(notation))
+          problems.push(missing(notation, "NAME_MISSING"));
       for (const notation of titlesOrNames)
         if (!hasTitle(notation.value) && !defined(notation))
-          problems.push(missing(notation, "없는 시험 이름·이름"));
+          problems.push(missing(notation, "TEST_NAME_OR_NAME_MISSING"));
       for (const { value: testName, line } of testNames)
         if (!hasTitle(testName))
-          problems.push(
-            pointedTests.size
-              ? `${at(line)}: 없는 시험 이름 \`${testName}\` — 이 줄이 가리키는 시험 파일: ${titleScope.join(", ")}`
-              : `${at(line)}: 없는 시험 이름 \`${testName}\` — 저장소 시험 파일 전체에서 찾음`
-          );
+          problems.push({
+            ...at(line),
+            code: "TEST_NAME_MISSING",
+            testName,
+            scope: pointedTests.size
+              ? { code: "POINTED", files: titleScope }
+              : { code: "ALL" },
+          });
     }
   }
   return problems;
@@ -681,11 +829,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     .split("\0")
     .filter(Boolean);
   const problems = findCodeMapProblems({ root, files });
-  for (const problem of problems) console.error(problem);
   if (problems.length) {
-    console.error(
-      `코드 지도에서 문제 ${problems.length}개를 찾았습니다. 지도를 코드에 맞게 고치세요(규칙: scripts/check-code-map.mjs 머리말).`
-    );
+    process.stderr.write(renderProblems(problems));
     process.exitCode = 1;
   } else
     console.log(

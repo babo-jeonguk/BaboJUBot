@@ -1,113 +1,344 @@
 // 멈춤 요청은 이유를 남기고 동기로 돌아오므로, 요청 직후가 그 처리의 끝이다(실제 Postgres는 scripts/boot-check.test.mjs가 돌린다).
 import assert from "node:assert/strict";
+import { inspect } from "node:util";
 import { test } from "node:test";
-import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
+import { ownedTest } from "@babojubot/process/owned-test";
 import {
   awaitedLater,
+  folderRemoveMs,
   neverAborted,
-  ownedStep,
-  withOwner,
+  treeStopMs,
 } from "@babojubot/process/test-cleanup";
+import { manualClock } from "@babojubot/process/test-support";
+import {
+  leftoverStopSeconds,
+  pgCtlMarginMs,
+  pgCtlQuickMs,
+  pgCtlStartMs,
+  stopClusterMs,
+  stopSeconds,
+} from "@babojubot/db/admin";
+import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
+import { stopGraceMs } from "./boot-check-limits.mjs";
+import { BootCheckFailure } from "./boot-check-output.ts";
+import { combinedFailure } from "@babojubot/contracts";
 
-/** 가짜 단계의 기록 하나나 흐름의 끝을 기다리는 상한. 가짜 단계는 메모리 안이라 곧 온다. */
-const eventMs = 10_000;
+const sigterm = { code: "SIGNAL", signal: "SIGTERM" };
+const stepStopped = (step) => ({ code: "STEP_STOPPED", step, stop: sigterm });
 
 const flow = (owner, ops) =>
-  ownedStep(owner, "the boot check flow", () => runBootCheckFlow(ops), eventMs);
+  owner.step("BOOT_CHECK_FLOW", () => runBootCheckFlow(ops));
 
-test("waits for an opening database before it cleans up on stop", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "waits for an opening database before it cleans up on stop",
+  "quick",
+  async (owner) => {
     const opening = owner.gate();
-    const { events, ops, stop, reached } = fakeRun(owner, {
+    const { events, ops, requestStop, reached, reports } = fakeRun(owner, {
       open: () => opening.wait(neverAborted).then(() => "handle"),
     });
     const run = awaitedLater(flow(owner, ops));
     await reached("open:start");
 
-    stop.request("stop requested");
+    requestStop(sigterm);
     assert.deepEqual(after(events, "open:start"), ["stop requested"]);
 
     opening.open();
-    const { code } = await run;
+    const { code, failures } = await run;
     assert.equal(code, 1);
+    assertFailures(failures, [stepStopped("close")]);
+    assert.deepEqual(reports, [stepStopped("close")]);
     assert.deepEqual(after(events, "open:start"), [
       "stop requested",
       "open:end",
+      "check clean start:open after another killed server",
       "close:handle",
-      "stop left Postgres",
       "stop servers",
+      "stop left Postgres",
       "removeFolder",
     ]);
-  }));
+  }
+);
 
-test("waits for a closing database before it cleans up on stop", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "finishes the longest stopped path before the stop grace expires",
+  "quick",
+  async (owner) => {
+    const opening = owner.gate();
+    const clock = manualClock();
+    let served = 0;
+    const { events, ops, requestStop, reached, reports } = fakeRun(owner, {
+      graceMs: stopGraceMs,
+      clock,
+      serve: () => {
+        served++;
+      },
+      open: async () => {
+        await opening.wait(neverAborted);
+        clock.advance(
+          pgCtlQuickMs +
+            stopClusterMs({ seconds: leftoverStopSeconds, escalate: false }) +
+            pgCtlStartMs
+        );
+        return "handle";
+      },
+      close: () => {
+        clock.advance(stopClusterMs({ seconds: stopSeconds, escalate: false }));
+      },
+      stopServers: () => {
+        clock.advance(served * treeStopMs);
+      },
+      stopLeftPostgres: () => {
+        clock.advance(leftoverStopSeconds * 1_000 + pgCtlMarginMs);
+      },
+      removeFolder: () => {
+        clock.advance(folderRemoveMs);
+      },
+    });
+    const run = awaitedLater(flow(owner, ops));
+    await reached("open:start");
+
+    requestStop(sigterm);
+    opening.open();
+    const { code, failures } = await run;
+    assert.equal(code, 1);
+    assertFailures(failures, [stepStopped("close")]);
+    assert.deepEqual(reports, [stepStopped("close")]);
+    assert.equal(events.includes("grace expired"), false);
+  }
+);
+
+ownedTest(
+  "waits for a closing database before it cleans up on stop",
+  "quick",
+  async (owner) => {
     const closing = owner.gate();
-    const { events, ops, stop, reached } = fakeRun(owner, {
+    const { events, ops, requestStop, reached, reports } = fakeRun(owner, {
       close: () => closing.wait(neverAborted),
     });
     const run = awaitedLater(flow(owner, ops));
     await reached("close:handle");
 
-    stop.request("stop requested");
+    requestStop(sigterm);
     assert.deepEqual(after(events, "close:handle"), ["stop requested"]);
 
     closing.open();
-    const { code } = await run;
+    const { code, failures } = await run;
     assert.equal(code, 1);
+    assertFailures(failures, [stepStopped("after close")]);
+    assert.deepEqual(reports, [stepStopped("after close")]);
     // 닫은 handle은 다시 닫지 않는다.
     assert.deepEqual(after(events, "close:handle"), [
       "stop requested",
-      "stop left Postgres",
+      "check closed",
       "stop servers",
+      "stop left Postgres",
       "removeFolder",
     ]);
-  }));
+  }
+);
 
-test("stops at the next step after a server start and cleans up once", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "stops at the next step after a server start and cleans up once",
+  "quick",
+  async (owner) => {
     const starting = owner.gate();
-    const { events, ops, stop, reached } = fakeRun(owner, {
+    const { events, ops, requestStop, reached, reports } = fakeRun(owner, {
       serve: (label) =>
         label === "first start" ? starting.wait(neverAborted) : undefined,
     });
     const run = awaitedLater(flow(owner, ops));
     await reached("serve:first start");
 
-    stop.request("stop requested");
+    requestStop(sigterm);
     starting.open();
-    const { code } = await run;
+    const { code, failures } = await run;
     assert.equal(code, 1);
+    assertFailures(failures, [stepStopped("first start")]);
+    assert.deepEqual(reports, [stepStopped("first start")]);
     assert.deepEqual(events, [
       "serve:first start",
       "stop requested",
-      "stop left Postgres",
       "stop servers",
+      "stop left Postgres",
       "removeFolder",
     ]);
-  }));
+  }
+);
 
-test("runs every step and cleans up once without a stop", () =>
-  withOwner(async (owner) => {
-    const { events, ops } = fakeRun(owner);
-    const { code } = await flow(owner, ops);
+ownedTest(
+  "stops right after the second server start, before its check",
+  "quick",
+  async (owner) => {
+    const starting = owner.gate();
+    const { events, ops, requestStop, reached, reports } = fakeRun(owner, {
+      serve: (label) =>
+        label === "start after a killed server"
+          ? starting.wait(neverAborted)
+          : undefined,
+    });
+    const run = awaitedLater(flow(owner, ops));
+    await reached("serve:start after a killed server");
+
+    requestStop(sigterm);
+    starting.open();
+    const { code, failures } = await run;
+    assert.equal(code, 1);
+    assert.deepEqual(after(events, "serve:start after a killed server"), [
+      "stop requested",
+      "stop servers",
+      "stop left Postgres",
+      "removeFolder",
+    ]);
+    assertFailures(failures, [stepStopped("start after a killed server")]);
+    assert.deepEqual(reports, [stepStopped("start after a killed server")]);
+  }
+);
+
+ownedTest(
+  "reports the stop as well when a step fails for another reason after it",
+  "quick",
+  async (owner) => {
+    const opening = owner.gate();
+    const openFailure = new Error("could not open");
+    const { ops, requestStop, reached, reports } = fakeRun(owner, {
+      open: () =>
+        opening.wait(neverAborted).then(() => Promise.reject(openFailure)),
+    });
+    const run = awaitedLater(flow(owner, ops));
+    await reached("open:start");
+
+    requestStop(sigterm);
+    opening.open();
+    const { code, failures } = await run;
+    assert.equal(code, 1);
+    assert.deepEqual(failures, [openFailure]);
+    assert.deepEqual(reports, [
+      { code: "STEP_FAILED", step: "open after another killed server" },
+      { code: "STOPPED", stop: sigterm },
+    ]);
+  }
+);
+
+ownedTest(
+  "checks the clean start of a database that finished opening after a stop, and reports its failure",
+  "quick",
+  async (owner) => {
+    const opening = owner.gate();
+    const notClean = new BootCheckFailure({
+      code: "NOT_CLEAN_START",
+      step: "open after another killed server",
+    });
+    const { ops, requestStop, reached, reports } = fakeRun(owner, {
+      open: () => opening.wait(neverAborted).then(() => "handle"),
+      expectCleanStart: (label) => {
+        if (label === "open after another killed server") throw notClean;
+      },
+    });
+    const run = awaitedLater(flow(owner, ops));
+    await reached("open:start");
+
+    requestStop(sigterm);
+    opening.open();
+    const { code, failures } = await run;
+    assert.equal(code, 1);
+    assert.deepEqual(failures, [notClean]);
+    assert.deepEqual(reports, [
+      notClean.result,
+      { code: "STOPPED", stop: sigterm },
+    ]);
+  }
+);
+
+ownedTest(
+  "checks that a database closing during a stop really stopped, and reports its failure",
+  "quick",
+  async (owner) => {
+    const closing = owner.gate();
+    const stillRunning = new BootCheckFailure({
+      code: "STILL_RUNNING_AFTER_CLOSE",
+    });
+    const { ops, requestStop, reached, reports } = fakeRun(owner, {
+      close: () => closing.wait(neverAborted),
+      expectClosed: () => {
+        throw stillRunning;
+      },
+    });
+    const run = awaitedLater(flow(owner, ops));
+    await reached("close:handle");
+
+    requestStop(sigterm);
+    closing.open();
+    const { code, failures } = await run;
+    assert.equal(code, 1);
+    assert.deepEqual(failures, [stillRunning]);
+    assert.deepEqual(reports, [
+      stillRunning.result,
+      { code: "STOPPED", stop: sigterm },
+    ]);
+  }
+);
+
+ownedTest(
+  "reports an unexpected check failure after a stop as a failed step",
+  "quick",
+  async (owner) => {
+    const closing = owner.gate();
+    const checkFailure = new Error("could not tell");
+    const { ops, requestStop, reached, reports, notes } = fakeRun(owner, {
+      close: () => closing.wait(neverAborted),
+      expectClosed: () => {
+        throw checkFailure;
+      },
+    });
+    const run = awaitedLater(flow(owner, ops));
+    await reached("close:handle");
+
+    requestStop(sigterm);
+    closing.open();
+    const { code, failures } = await run;
+    assert.equal(code, 1);
+    assert.deepEqual(failures, [checkFailure]);
+    assert.deepEqual(reports, [
+      { code: "STEP_FAILED", step: "close" },
+      { code: "STOPPED", stop: sigterm },
+    ]);
+    assert.deepEqual(notes, [inspect(checkFailure)]);
+  }
+);
+
+ownedTest(
+  "runs every step and cleans up once without a stop",
+  "quick",
+  async (owner) => {
+    const { events, ops, reports } = fakeRun(owner);
+    const { code, failures } = await flow(owner, ops);
     assert.equal(code, 0);
+    assert.deepEqual(failures, []);
+    assert.deepEqual(reports, []);
     assert.deepEqual(events, [
       "serve:first start",
+      "check leftover",
       "serve:start after a killed server",
+      "check clean start:start after a killed server",
       "open:start",
       "open:end",
+      "check clean start:open after another killed server",
       "close:handle",
-      "stop left Postgres",
+      "check closed",
       "stop servers",
+      "stop left Postgres",
       "removeFolder",
     ]);
-  }));
+  }
+);
 
-test("fails and still cleans up when a step fails", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "fails and still cleans up when a step fails",
+  "quick",
+  async (owner) => {
     const openFailure = new Error("could not open");
-    const { events, ops } = fakeRun(owner, {
+    const { events, ops, reports, notes } = fakeRun(owner, {
       open: () => Promise.reject(openFailure),
     });
     const { code, failures } = await flow(owner, ops);
@@ -115,107 +346,277 @@ test("fails and still cleans up when a step fails", () =>
     const [failure, ...rest] = failures;
     assert.equal(failure, openFailure);
     assert.deepEqual(rest, []);
-    assert.equal(events.at(-1), "removeFolder");
-    assert.equal(events.filter((event) => event === "removeFolder").length, 1);
-  }));
+    assert.deepEqual(reports, [
+      { code: "STEP_FAILED", step: "open after another killed server" },
+    ]);
+    assert.deepEqual(notes, [inspect(openFailure)]);
+    assert.deepEqual(events, [
+      "serve:first start",
+      "check leftover",
+      "serve:start after a killed server",
+      "check clean start:start after a killed server",
+      "open:start",
+      "stop servers",
+      "stop left Postgres",
+      "removeFolder",
+    ]);
+  }
+);
 
-test("still stops the left Postgres and the servers when closing the database fails, and reports both", () =>
-  withOwner(async (owner) => {
-    const closeFailure = new Error("could not close");
-    const notClean = new Error("not a clean start");
-    const { events, ops } = fakeRun(owner, {
-      close: () => Promise.reject(closeFailure),
+ownedTest(
+  "stops after the first start when no Postgres was left, cleans up, and reports it",
+  "quick",
+  async (owner) => {
+    const notLeft = new BootCheckFailure({ code: "POSTGRES_NOT_LEFT" });
+    const { events, ops, reports, notes } = fakeRun(owner, {
+      expectLeftover: () => {
+        throw notLeft;
+      },
     });
-    ops.expectCleanStart = (label) => {
-      if (label === "open after another killed server") throw notClean;
-    };
+    const { code, failures } = await flow(owner, ops);
+    assert.equal(code, 1);
+    assert.deepEqual(failures, [notLeft]);
+    assert.deepEqual(reports, [notLeft.result]);
+    assert.deepEqual(notes, []);
+    assert.deepEqual(events, [
+      "serve:first start",
+      "check leftover",
+      "stop servers",
+      "stop left Postgres",
+      "removeFolder",
+    ]);
+  }
+);
+
+ownedTest(
+  "still stops the left Postgres and the servers when closing the database fails, and reports both",
+  "quick",
+  async (owner) => {
+    const closeFailure = new Error("could not close");
+    const notClean = new BootCheckFailure({
+      code: "NOT_CLEAN_START",
+      step: "open after another killed server",
+    });
+    const { events, ops, reports } = fakeRun(owner, {
+      close: () => Promise.reject(closeFailure),
+      expectCleanStart: (label) => {
+        if (label === "open after another killed server") throw notClean;
+      },
+    });
     const { code, failures } = await flow(owner, ops);
     assert.equal(code, 1);
     assert.deepEqual(after(events, "open:end"), [
+      "check clean start:open after another killed server",
       "close:handle",
-      "stop left Postgres",
       "stop servers",
+      "stop left Postgres",
     ]);
     const [stepFailure, cleanupFailure, ...rest] = failures;
     assert.equal(stepFailure, notClean);
     assert.equal(cleanupFailure, closeFailure);
     assert.deepEqual(rest, []);
-  }));
+    assert.deepEqual(reports, [
+      notClean.result,
+      { code: "STEP_FAILED", step: "cleanup" },
+      { code: "FOLDER_LEFT", folder: "the boot check folder" },
+    ]);
+  }
+);
 
-test("gives up after the stop grace when a step never finishes", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  let expired = 0;
+ownedTest("reports each failure a step combined", "quick", async (owner) => {
+  const exited = new BootCheckFailure(
+    {
+      code: "SERVER_EXITED_BEFORE_READY",
+      step: "first start",
+      exitCode: 1,
+      signal: null,
+      output: "closed",
+    },
+    { detail: "server output" }
+  );
+  const notKilled = new BootCheckFailure({
+    code: "SERVER_NOT_KILLED",
+    step: "first start",
+    ms: 10,
+  });
+  const { ops, reports, notes } = fakeRun(owner, {
+    serve: (label) =>
+      label === "first start"
+        ? Promise.reject(combinedFailure([exited, notKilled], "x"))
+        : undefined,
+  });
+  const { code } = await flow(owner, ops);
+  assert.equal(code, 1);
+  assert.deepEqual(reports, [exited.result, notKilled.result]);
+  assert.deepEqual(notes, ["server output"]);
+});
+
+ownedTest(
+  "reports a stop that came while cleaning up",
+  "quick",
+  async (owner) => {
+    const { ops, requestStop, reports } = fakeRun(owner, {
+      stopLeftPostgres: () => requestStop(sigterm),
+    });
+    const { code, failures } = await flow(owner, ops);
+    assert.equal(code, 1);
+    assert.deepEqual(failures, []);
+    assert.deepEqual(reports, [{ code: "STOPPED", stop: sigterm }]);
+  }
+);
+
+test("the stop signal aborts with the reason, set before abort listeners run", () => {
   const stop = createStop({
     graceMs: 50,
-    onGraceExpired: () => expired++,
-    log: () => {},
+    onGraceExpired() {},
+    clock: manualClock(),
   });
-  stop.request("first");
-  stop.request("second");
-  assert.equal(stop.reason, "first");
-  t.mock.timers.tick(49);
-  assert.equal(expired, 0);
-  t.mock.timers.tick(1);
-  assert.equal(expired, 1);
+  const seen = [];
+  stop.signal.addEventListener("abort", () => seen.push(stop.reason));
+  stop.request(sigterm);
+  assert.equal(stop.signal.aborted, true);
+  assert.deepEqual(stop.signal.reason, sigterm);
+  assert.deepEqual(seen, [sigterm]);
+  stop.request({ code: "DEADLINE", ms: 1 });
+  assert.deepEqual(stop.signal.reason, sigterm);
+});
+
+test("gives up after the stop grace when a step never finishes", () => {
+  const clock = manualClock();
+  const expired = [];
+  const stop = createStop({
+    graceMs: 50,
+    onGraceExpired: (reason) => expired.push(reason),
+    clock,
+  });
+  stop.request(sigterm);
+  stop.request({ code: "DEADLINE", ms: 1 });
+  assert.deepEqual(stop.reason, sigterm);
+  clock.advance(49);
+  assert.deepEqual(expired, []);
+  clock.advance(1);
+  assert.deepEqual(expired, [sigterm]);
   // 두 번째 요청은 유예를 다시 걸지 않는다.
-  t.mock.timers.tick(1_000);
-  assert.equal(expired, 1);
+  clock.advance(1_000);
+  assert.deepEqual(expired, [sigterm]);
+  assert.throws(
+    () => stop.throwIfStopped("close"),
+    (error) => {
+      assert.ok(error instanceof BootCheckFailure);
+      assert.deepEqual(
+        {
+          name: error.name,
+          code: error.code,
+          result: error.result,
+          detail: error.detail,
+          cause: Object.hasOwn(error, "cause"),
+        },
+        {
+          name: "BootCheckFailure",
+          code: "STEP_STOPPED",
+          result: stepStopped("close"),
+          detail: undefined,
+          cause: false,
+        }
+      );
+      return true;
+    }
+  );
 });
 
 function fakeRun(owner, overrides = {}) {
   const events = [];
+  const reports = [];
+  const notes = [];
   const waiters = [];
-  const note = (event) => {
+  const record = (event) => {
     events.push(event);
     for (const waiter of waiters.splice(0))
       if (waiter.event === event) waiter.signal.fire();
       else waiters.push(waiter);
   };
-  const reached = (event) => {
+  const reached = async (event) => {
     const signal = owner.signal();
     if (events.includes(event)) signal.fire();
     else waiters.push({ event, signal });
-    return signal.arrived(eventMs, `${event} was not recorded`);
+    await owner.wait(signal.arrived, "BOOT_CHECK_FLOW_REACHED");
   };
+  const clock = overrides.clock ?? manualClock();
   const stop = createStop({
-    graceMs: 60_000,
-    onGraceExpired: () => note("grace expired"),
-    log: (message) => note(message),
+    graceMs: overrides.graceMs ?? 60_000,
+    onGraceExpired: () => record("grace expired"),
+    clock,
   });
+  const requestStop = (reason) => {
+    stop.request(reason);
+    record("stop requested");
+  };
   const ops = {
     stop,
-    log: () => {},
+    report: (result) => reports.push(result),
+    note: (text) => notes.push(text),
+    folder: "the boot check folder",
     async serve(label) {
-      note(`serve:${label}`);
+      record(`serve:${label}`);
       await overrides.serve?.(label);
     },
-    expectLeftover: () => {},
-    expectCleanStart: () => {},
+    expectLeftover: () => {
+      record("check leftover");
+      overrides.expectLeftover?.();
+    },
+    expectCleanStart: (step) => {
+      record("check clean start:" + step);
+      overrides.expectCleanStart?.(step);
+    },
     async open() {
-      note("open:start");
+      record("open:start");
       const handle = overrides.open ? await overrides.open() : "handle";
-      note("open:end");
+      record("open:end");
       return handle;
     },
     async close(handle) {
-      note(`close:${handle}`);
+      record(`close:${handle}`);
       await overrides.close?.(handle);
     },
-    expectClosed: () => {},
-    stops: () => [
+    expectClosed: () => {
+      record("check closed");
+      overrides.expectClosed?.();
+    },
+    stopServers: () => [
       async () => {
-        note("stop left Postgres");
-        await overrides.stopLeftPostgres?.();
-      },
-      async () => {
-        note("stop servers");
+        record("stop servers");
+        await overrides.stopServers?.();
       },
     ],
+    stopPostgres: async () => {
+      record("stop left Postgres");
+      await overrides.stopLeftPostgres?.();
+    },
     async removeFolder() {
-      note("removeFolder");
+      record("removeFolder");
+      await overrides.removeFolder?.();
     },
   };
-  return { events, ops, stop, reached };
+  return { clock, events, ops, requestStop, reached, reports, notes };
 }
 
 const after = (events, marker) => events.slice(events.indexOf(marker) + 1);
+
+function assertFailures(failures, results) {
+  assert.deepEqual(
+    failures.map((failure) => [
+      failure.name,
+      failure.code,
+      failure.result,
+      failure.detail,
+      Object.hasOwn(failure, "cause"),
+    ]),
+    results.map((result) => [
+      "BootCheckFailure",
+      result.code,
+      result,
+      undefined,
+      false,
+    ])
+  );
+}

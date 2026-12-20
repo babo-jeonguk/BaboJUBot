@@ -59,22 +59,55 @@ jobs:
             fi
           fi
           git diff -z --name-status --find-renames "$javascript_base"...HEAD | node scripts/javascript-files.ts
+  # node:test 묶음은 job 시한을 티어 식으로 세도록 matrix 밖에서 돈다(시한 판정은 matrix job을 읽지 않는다). 이름은 브랜치 보호의
+  # 필수 상태 이름이다. Markdown만 바뀌어도 문서 검사가 돌아야 하므로 늘 돈다.
   check:
+    name: ci / check
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          cache: true
+      - run: pnpm install --frozen-lockfile
+      # 작업자 실행기 시험이 프로세스를 띄운다.
+      - name: Build the supervisor
+        run: pnpm --filter @babojubot/process run build
+      - name: Check docs
+        run: pnpm run check:docs
+      - name: Check comments
+        run: pnpm run check:comments
+      - name: Run check tests
+        timeout-minutes: 13
+        env:
+          BABOJUBOT_REQUIRE_CURL: "1"
+          BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
+        run: node scripts/run-node-tests.mjs check-rules,check-agents,check-scripts
+      - name: Check test counts
+        if: ${{ !cancelled() }}
+        run: node scripts/check-test-reports.mjs --expect check-rules,check-agents,check-scripts
+  ci-matrix:
     name: ci / ${{ matrix.script }}
     needs: changes
     # 로컬 개발 환경과 같은 Ubuntu LTS를 사용하고 OS 판 변경은 별도로 검증한다.
     runs-on: ubuntu-24.04
-    # job 시한은 가장 긴 check(문서 검사)로 센다: node:test 세 묶음이 차례로 돌아 묶음마다 가장 긴 파일 길을 더한다(eslint-imports,
-    # check-worker-change, ci-test-gate의 합 13371 s). 파일 길은 불러올 때의 자식 실행 시한 합 + `launcherSetupMs`(쓰는 파일만) + 가장 긴
-    # 시험 길(러너 시한, 없으면 자식 실행 시한 합 + 폴더 만들기·지우기 20 s)이다. 평소 3분을 더해 13551 s → 226분.
-    timeout-minutes: 226
+    # 가장 긴 갈래(E2E)의 step 시한 합(Chromium 설치 12 + E2E 12)에 준비·보고 5분을 더한다.
+    timeout-minutes: 29
     strategy:
       fail-fast: false
       matrix:
-        script: [check, typecheck, lint, build, "test:e2e"]
+        script: [typecheck, lint, build, "test:e2e"]
     env:
-      RUN: ${{ matrix.script == 'check' || needs.changes.outputs.code == 'true' }}
-      BABOJUBOT_TEST_REPORTS: ${{ matrix.script == 'check' && format('{0}/test-reports', github.workspace) || '' }}
+      RUN: ${{ needs.changes.outputs.code == 'true' }}
     steps:
       - if: env.RUN != 'true'
         run: echo "Markdown만 바뀌어 ${{ matrix.script }}를 건너뜁니다."
@@ -92,9 +125,9 @@ jobs:
           cache: true
       - if: env.RUN == 'true'
         run: pnpm install --frozen-lockfile
-      # check(작업자 실행기 시험)와 E2E만 프로세스를 띄운다. build는 그 스크립트가 같은 빌드를 돌린다.
+      # E2E만 프로세스를 띄운다. build는 그 스크립트가 같은 빌드를 돌린다.
       - name: Build the supervisor
-        if: env.RUN == 'true' && (matrix.script == 'check' || matrix.script == 'test:e2e')
+        if: env.RUN == 'true' && matrix.script == 'test:e2e'
         run: pnpm --filter @babojubot/process run build
       # clippy는 링크하지 않아 세 OS 대상 모두 여기서 검사한다. Rust 시험은 이 시스템 것만 돌고 macOS·Windows는 그 시스템의
       # runtime job이 돌린다.
@@ -121,13 +154,7 @@ jobs:
           DEBUG: pw:install
         run: pnpm --filter @babojubot/web exec playwright install --with-deps chromium
       - if: env.RUN == 'true' && matrix.script != 'test:e2e'
-        env:
-          BABOJUBOT_REQUIRE_CURL: "1"
-          BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
         run: pnpm run ${{ matrix.script }}
-      - name: Check test counts
-        if: ${{ !cancelled() && env.RUN == 'true' && matrix.script == 'check' }}
-        run: node scripts/check-test-reports.mjs --expect check-rules,check-agents,check-scripts
       - name: Run E2E
         if: env.RUN == 'true' && matrix.script == 'test:e2e'
         timeout-minutes: 12
@@ -225,7 +252,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 63
+    timeout-minutes: 46
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -249,10 +276,8 @@ jobs:
       - name: Check test exit codes
         timeout-minutes: 3
         run: node scripts/check-test-exit-code.mjs
-      # 단계 시한: 가장 긴 길 scripts/boot-check.test.mjs `keptFolderTestMs` 1589 s(node:test는 소유자의 정리가 러너 시한 안에서
-      # 돈다) + 평소 묶음 시간(최근 30 s 안쪽, 60 s로 센다) = 1649 s → 28분.
       - name: Check boot script isolation
-        timeout-minutes: 28
+        timeout-minutes: 11
         run: node scripts/run-node-tests.mjs boot-check
       - name: Check test counts
         if: ${{ !cancelled() }}
@@ -413,7 +438,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
-    timeout-minutes: 119
+    timeout-minutes: 114
     # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -437,6 +462,7 @@ jobs:
         working-directory: packages/process/supervisor
         run: cargo test --locked
       - name: Check CI gate portability
+        timeout-minutes: 8
         run: node scripts/run-node-tests.mjs ci-gate
       - run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime run typecheck
       - name: Run process tests
@@ -452,15 +478,11 @@ jobs:
       - if: needs.changes.outputs.files != 'true'
         timeout-minutes: 14
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.files.config.ts
-      # 단계 시한: 가장 긴 길 scripts/boot-check.test.mjs `keptFolderTestMs` 1589 s(node:test는 소유자의 정리가 러너 시한 안에서
-      # 돈다) + 평소 묶음 시간(최근 30 s 안쪽, 60 s로 센다) = 1649 s → 28분.
       - name: Check boot script on this system
-        timeout-minutes: 28
+        timeout-minutes: 11
         run: node scripts/run-node-tests.mjs boot-check
-      # 단계 시한: 러너 시한이 없는 node:test라 본문 기다림의 차례 합과 정리로 센다. 가장 긴 길 .agents/scripts/run-worker.test.ts
-      # "a runner sends a multi-line brief …" 378 s + 평소 묶음 시간(최근 25 s 안쪽, 30 s로 센다) = 408 s → 7분.
       - name: Check worker runner on this system
-        timeout-minutes: 7
+        timeout-minutes: 11
         run: node scripts/run-node-tests.mjs worker-runner
       - name: Check test counts
         if: ${{ !cancelled() }}
@@ -470,7 +492,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 118
+    timeout-minutes: 113
     # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -494,6 +516,7 @@ jobs:
         working-directory: packages/process/supervisor
         run: cargo test --locked
       - name: Check CI gate portability
+        timeout-minutes: 8
         run: node scripts/run-node-tests.mjs ci-gate
       - run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime run typecheck
       - name: Run process tests
@@ -511,15 +534,11 @@ jobs:
         env:
           BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES: "1"
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.files.config.ts
-      # 단계 시한: 가장 긴 길 scripts/boot-check.test.mjs `keptFolderTestMs` 1589 s(node:test는 소유자의 정리가 러너 시한 안에서
-      # 돈다) + 평소 묶음 시간(최근 30 s 안쪽, 60 s로 센다) = 1649 s → 28분.
       - name: Check boot script on this system
-        timeout-minutes: 28
+        timeout-minutes: 11
         run: node scripts/run-node-tests.mjs boot-check
-      # 단계 시한: 러너 시한이 없는 node:test라 본문 기다림의 차례 합과 정리로 센다. 가장 긴 길 .agents/scripts/run-worker.test.ts
-      # "a runner sends a multi-line brief …" 378 s + 평소 묶음 시간(최근 25 s 안쪽, 30 s로 센다) = 408 s → 7분.
       - name: Check worker runner on this system
-        timeout-minutes: 7
+        timeout-minutes: 11
         run: node scripts/run-node-tests.mjs worker-runner
       - name: Check test counts
         if: ${{ !cancelled() }}

@@ -4,6 +4,7 @@ import { builtinModules } from "node:module";
 import path from "node:path";
 import ts from "typescript";
 import {
+  asyncLaunchers,
   combineVisitors,
   importSites,
   originName,
@@ -14,6 +15,11 @@ import {
   workspacePackages,
 } from "./eslint-imports.mjs";
 import {
+  bindingOf,
+  delayWaits,
+  isFunction,
+  onlyExpression,
+  onlyWakes,
   skippedCleanupIn,
   skippedSyncCleanupIn,
 } from "./eslint-test-rules.mjs";
@@ -680,6 +686,7 @@ export const processNonLaunchers = [
   "processStartTicks",
   "cleanThroughSupervisor",
   "removeFolder",
+  "folderRemoval",
   "removeFolderWithin",
   "processAlive",
   "killUnlessGone",
@@ -689,6 +696,7 @@ export const processNonLaunchers = [
   "acquireClosable",
   "acquireRun",
   "ownedTreeRunMs",
+  "ownedTreeRunCapMs",
   "ownedTreeRunOwner",
   "awaitedLater",
   "acquireLifelines",
@@ -700,11 +708,18 @@ export const processNonLaunchers = [
   "exited",
   "killAndWait",
   "readyLine",
+  "OutputLines",
+  "lineMatching",
   "untilExited",
   "within",
   "withinDeadline",
   "pollUntil",
+  "pollUntilStopped",
   "pollWithin",
+  "pollFor",
+  "boundedBy",
+  "ownedUntil",
+  "observeWithin",
   "manualClock",
   "permissionDenial",
   "fileLinks",
@@ -824,7 +839,6 @@ const noNumberSignal = {
   },
 };
 
-const asyncLaunchers = new Set(["spawn", "fork", "exec", "execFile"]);
 const crossSpawn = "cross-spawn";
 const launchAlternatives =
   "오래 도는 자식은 공용 실행으로 띄우세요: launchTree(@babojubot/process, 그 패키지 안은 launch.ts)가 띄우면서 그 트리를 끄는 stop()을 함께 돌려줍니다(Linux·macOS는 프로세스 그룹과 표식, Windows는 묶음). 끝까지 돌릴 짧은 명령은 runTree가 상한·취소에서 트리를 끄고 확인합니다. 결과를 기다려도 되는 짧은 명령은 timeout을 둔 동기 실행(execFileSync·spawnSync)을 씁니다. 트리를 끄면 안 되는 실행(그 자체가 데몬을 띄움)만 eslint.config.js의 launchOwners에 이유와 함께 올립니다.";
@@ -2178,6 +2192,189 @@ function nothing(node) {
   );
 }
 
+const loopTypes = new Set([
+  "WhileStatement",
+  "DoWhileStatement",
+  "ForStatement",
+]);
+/** 같은 함수 안에서 `node`를 감싼 반복(while·do·보통 for). 함수 경계에서 멈춘다. */
+function loopAround(node) {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (parent.type === "FunctionDeclaration" || isFunction(parent))
+      return undefined;
+    if (loopTypes.has(parent.type)) return parent;
+  }
+  return undefined;
+}
+
+const isGlobalTimeout = (sourceCode, call) =>
+  call?.type === "CallExpression" &&
+  originName(sourceCode, call.callee) === "global:setTimeout";
+
+const promiseExecutor = (sourceCode, node) =>
+  node?.type === "NewExpression" &&
+  originName(sourceCode, node.callee) === "global:Promise" &&
+  isFunction(node.arguments[0])
+    ? node.arguments[0]
+    : undefined;
+
+/** 함수 몸이 값 하나만 돌려주면 그 식. */
+function returnedOnly(fn) {
+  if (!fn) return undefined;
+  if (fn.body.type !== "BlockStatement") return fn.body;
+  const [only] = fn.body.body;
+  return fn.body.body.length === 1 && only.type === "ReturnStatement"
+    ? (only.argument ?? undefined)
+    : undefined;
+}
+
+/** 같은 파일에 선언한 함수(선언이나 const 함수). */
+function localFunction(sourceCode, callee) {
+  if (callee.type !== "Identifier") return undefined;
+  const def = bindingOf(sourceCode, callee)?.defs[0];
+  if (def?.type === "FunctionName") return def.node;
+  return def?.type === "Variable" &&
+    def.parent.kind === "const" &&
+    isFunction(def.node.init)
+    ? def.node.init
+    : undefined;
+}
+
+/** 타이머만 푸는 약속: timers/promises 잠, setTimeout으로 resolve만 하는 약속, 그것만 돌려주는 같은 파일 함수의 호출. */
+function wakesOnTimerOnly(sourceCode, node, throughWrapper = true) {
+  if (
+    node?.type === "CallExpression" &&
+    delayWaits.has(originName(sourceCode, node.callee) ?? "")
+  )
+    return true;
+  const executor = promiseExecutor(sourceCode, node);
+  const resolve = executor?.params[0];
+  if (resolve?.type === "Identifier") {
+    const timer = onlyExpression(executor);
+    return (
+      isGlobalTimeout(sourceCode, timer) &&
+      onlyWakes(timer.arguments[0], resolve.name)
+    );
+  }
+  if (!throughWrapper || node?.type !== "CallExpression") return false;
+  return wakesOnTimerOnly(
+    sourceCode,
+    returnedOnly(localFunction(sourceCode, node.callee)),
+    false
+  );
+}
+
+/** 타이머로만 거절하는 약속(그 자리의 식이나 그것을 담은 const). */
+function rejectsOnTimerOnly(sourceCode, node) {
+  if (node?.type === "Identifier") {
+    const def = bindingOf(sourceCode, node)?.defs[0];
+    return (
+      def?.type === "Variable" &&
+      def.parent.kind === "const" &&
+      rejectsOnTimerOnly(sourceCode, def.node.init)
+    );
+  }
+  const executor = promiseExecutor(sourceCode, node);
+  const reject = executor?.params[1];
+  if (reject?.type !== "Identifier") return false;
+  let timer = onlyExpression(executor);
+  if (timer?.type === "AssignmentExpression") timer = timer.right;
+  if (!isGlobalTimeout(sourceCode, timer)) return false;
+  const [callback] = timer.arguments;
+  if (callback?.type === "Identifier") return callback.name === reject.name;
+  const fired = onlyExpression(callback);
+  return (
+    fired?.type === "CallExpression" &&
+    fired.callee.type === "Identifier" &&
+    fired.callee.name === reject.name
+  );
+}
+
+/** timers/promises 잠에 던지기만 하는 `then`을 이은 약속. */
+function throwsAfterSleep(sourceCode, node) {
+  if (
+    node?.type !== "CallExpression" ||
+    node.callee.type !== "MemberExpression" ||
+    node.callee.property.type !== "Identifier" ||
+    node.callee.property.name !== "then"
+  )
+    return false;
+  const sleep = node.callee.object;
+  const [onWake] = node.arguments;
+  return (
+    sleep.type === "CallExpression" &&
+    delayWaits.has(originName(sourceCode, sleep.callee) ?? "") &&
+    isFunction(onWake) &&
+    onWake.body.type === "BlockStatement" &&
+    onWake.body.body.length === 1 &&
+    onWake.body.body[0].type === "ThrowStatement"
+  );
+}
+
+const settleRaces = new Set(["global:Promise.race", "global:Promise.any"]);
+const clockReads = new Set(["global:Date.now", "global:performance.now"]);
+
+/** 식 안에서 실제 시계를 읽는 호출이 있는지. 안쪽 함수는 보지 않는다. */
+function readsClock(sourceCode, node) {
+  if (!node || typeof node.type !== "string" || isFunction(node)) return false;
+  if (
+    node.type === "CallExpression" &&
+    clockReads.has(originName(sourceCode, node.callee) ?? "")
+  )
+    return true;
+  return Object.entries(node).some(
+    ([key, value]) =>
+      key !== "parent" &&
+      (Array.isArray(value)
+        ? value.some((item) => readsClock(sourceCode, item))
+        : typeof value === "object" && readsClock(sourceCode, value))
+  );
+}
+
+const noHandPoll = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow hand-written polling sleeps and timer races in tool scripts; wait with the shared helpers on an injected clock",
+    },
+    schema: [],
+    messages: {
+      loop: "반복 안에서 타이머만 푸는 약속을 기다려 상태를 다시 묻습니다. 잠든 시간은 신호가 아니고, 멈춤 요청은 잠이 끝나야 닿으며, 시험이 시간을 정할 수 없습니다. 사건(준비 줄·끝남)을 기다리거나, 다시 묻기는 pollFor, 소유한 일의 상한은 boundedBy, 남이 끝을 소유한 약속을 상한까지만 보기는 observeWithin(@babojubot/process/test-cleanup)에 시계와 멈춤 신호를 넘겨 쓰세요.",
+      race: "타이머로만 거절하는 약속과 경주시켜 손으로 상한을 둡니다. 상한이 와도 기다리던 일은 멈추지 않고 계속 돕니다. 소유한 일은 boundedBy(@babojubot/process/test-cleanup)로 감싸면 상한에서 그 일이 받은 신호가 끊기고 그 끝까지 기다립니다. 남이 끝을 소유한 약속(트리의 끝남 등)은 observeWithin으로 상한까지만 봅니다.",
+      deadline:
+        "반복 조건에서 실제 시계로 시한을 잽니다. 시험이 시간을 정할 수 없고 멈춤 요청은 다음 조건까지 닿지 않습니다. 다시 묻기는 pollFor(@babojubot/process/test-cleanup)에 timeoutMs·시계·멈춤 신호를 넘겨 쓰세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    return {
+      AwaitExpression(node) {
+        if (loopAround(node) && wakesOnTimerOnly(sourceCode, node.argument))
+          context.report({ node, messageId: "loop" });
+      },
+      CallExpression(node) {
+        if (!settleRaces.has(originName(sourceCode, node.callee) ?? "")) return;
+        const [members] = node.arguments;
+        if (
+          members?.type === "ArrayExpression" &&
+          members.elements.some(
+            (member) =>
+              rejectsOnTimerOnly(sourceCode, member) ||
+              throwsAfterSleep(sourceCode, member)
+          )
+        )
+          context.report({ node, messageId: "race" });
+      },
+      "WhileStatement, DoWhileStatement, ForStatement"(node) {
+        if (readsClock(sourceCode, node.test))
+          context.report({ node: node.test, messageId: "deadline" });
+      },
+    };
+  },
+};
+
 const noFoldedUnionBranch = {
   meta: {
     /** @type {"problem"} */
@@ -2973,5 +3170,6 @@ export default {
     "no-server-not-running": noServerNotRunning,
     "no-absent-call-as-empty": noAbsentCallAsEmpty,
     "no-folded-union-branch": noFoldedUnionBranch,
+    "no-hand-poll": noHandPoll,
   },
 };

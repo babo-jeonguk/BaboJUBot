@@ -1,8 +1,10 @@
 // Playwright 종료 코드만으로는 테스트가 하나도 돌지 않음, 예상 밖 건너뜀, test.fail로 감춘 실패, spec이 통째로 빠짐을 알 수 없다.
 import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { failureMessage } from "@babojubot/contracts";
 import { codeFormats } from "./test-files.mjs";
 import { afterOutput } from "./exit-after-output.ts";
+import { textField } from "../.agents/scripts/json-field.ts";
 
 /** CI는 Linux job과 Windows shard job에서 E2E를 돈다. */
 const systems = ["linux", "windows"];
@@ -87,23 +89,157 @@ function specKeys(suites, out = new Set()) {
   return out;
 }
 
+/** @typedef {{ code: "RUN_ERROR", error: unknown }} E2eRunError */
+
+/** @typedef {{ code: "SHARD_SPLIT_MISMATCH", shards: unknown[] }} E2eSplitMismatch */
+
+/** @typedef {{ code: "SHARD_PASSED_NO_TEST", index: number }} E2ePassedNoTest */
+
+/** @typedef {{ code: "SHARD_OVERLAP", key: string }} E2eOverlap */
+
+/** @typedef {{ code: "NO_TEST_RAN" }} E2eNoTestRan */
+
+/** @typedef {{ code: "TEST_FAILED", file: string, title: string }} E2eTestFailed */
+
+/** @typedef {{ code: "TEST_FLAKY", file: string, title: string }} E2eTestFlaky */
+
+/** @typedef {{ code: "UNEXPECTED_SKIP", file: string, title: string, os: string, reasons: string[] }} E2eUnexpectedSkip */
+
+/** @typedef {{ code: "STATUS_UNKNOWN", file: string, title: string, status: unknown }} E2eStatusUnknown */
+
+/** @typedef {{ code: "EXPECTED_STATUS", file: string, title: string, expectedStatus: string, testFail: boolean }} E2eExpectedStatus */
+
+/** @typedef {{ code: "SPEC_DID_NOT_RUN", spec: string }} E2eSpecDidNotRun */
+
+/** @typedef {{ code: "SPEC_PASSED_NO_TEST", spec: string }} E2eSpecPassedNoTest */
+
+/** @typedef {{ code: "SPEC_OUTSIDE", file: string }} E2eSpecOutside */
+
+/** @typedef {E2eRunError | E2eSplitMismatch | E2ePassedNoTest | E2eOverlap | E2eNoTestRan | E2eTestFailed | E2eTestFlaky | E2eUnexpectedSkip | E2eStatusUnknown | E2eExpectedStatus | E2eSpecDidNotRun | E2eSpecPassedNoTest | E2eSpecOutside} E2eProblem */
+
+/** @param {E2eProblem} problem */
+function problemText(problem) {
+  switch (problem.code) {
+    case "RUN_ERROR": {
+      const message =
+        textField(problem.error, "message") ?? JSON.stringify(problem.error);
+      return `run error: ${message}`;
+    }
+    case "SHARD_SPLIT_MISMATCH":
+      return `run error: shard reports are not shards 1-${problem.shards.length} of one split: ${JSON.stringify(problem.shards)}`;
+    case "SHARD_PASSED_NO_TEST":
+      return `run error: shard report ${problem.index} passed no test`;
+    case "SHARD_OVERLAP":
+      return `run error: shard reports overlap: ${problem.key}`;
+    case "NO_TEST_RAN":
+      return "no E2E test ran";
+    case "TEST_FAILED":
+      return `failed: ${problem.file} › ${problem.title}`;
+    case "TEST_FLAKY":
+      return `flaky: ${problem.file} › ${problem.title}`;
+    case "UNEXPECTED_SKIP":
+      return `unexpected skip on ${problem.os}: ${problem.file} › ${problem.title} (${problem.reasons.join("; ") || "no reason"})`;
+    case "STATUS_UNKNOWN":
+      return `unknown status ${String(problem.status)}: ${problem.file} › ${problem.title}`;
+    case "EXPECTED_STATUS":
+      return `expected status "${problem.expectedStatus}"${problem.testFail ? " (test.fail)" : ""} instead of "passed": ${problem.file} › ${problem.title}`;
+    case "SPEC_DID_NOT_RUN":
+      return `expected spec did not run: ${problem.spec}`;
+    case "SPEC_PASSED_NO_TEST":
+      return `expected spec passed no test: ${problem.spec}`;
+    case "SPEC_OUTSIDE":
+      return `spec outside the E2E folder's specs: ${problem.file}`;
+    default: {
+      /** @type {never} */
+      const unknown = problem;
+      return unknown;
+    }
+  }
+}
+
+/**
+ * 검사기가 stderr로 내보내는 문제 글 전체.
+ * @param {readonly E2eProblem[]} problems
+ */
+export const renderCheck = (problems) =>
+  problems.map((problem) => `${problemText(problem)}\n`).join("");
+
+/** @typedef {{ code: "UNKNOWN_SYSTEM", os: string } | { code: "USAGE" } | { code: "REPORT_UNREADABLE", file: string, cause: unknown }} E2eRefusal */
+
+/** @param {E2eRefusal} detail */
+function refusalText(detail) {
+  switch (detail.code) {
+    case "UNKNOWN_SYSTEM":
+      return `unknown system "${detail.os}" (one of ${systems.join(", ")})`;
+    case "USAGE":
+      return `usage: node scripts/check-e2e-report.mjs --os <${systems.join("|")}> <report.json> [<report.json> ...]`;
+    case "REPORT_UNREADABLE":
+      return `cannot read E2E report ${detail.file}: ${failureMessage(detail.cause)}`;
+    default: {
+      /** @type {never} */
+      const unknown = detail;
+      return unknown;
+    }
+  }
+}
+
+/**
+ * 검사기가 판정 전에 멈출 때 stderr로 내보내는 글 전체.
+ * @param {E2eRefusal} detail
+ */
+export const renderRefused = (detail) => `${refusalText(detail)}\n`;
+
+/** 검사기가 판정 전에 멈추는 까닭. 글은 이 검사기의 시스템 목록·사용법으로 만든다. */
+export class E2eReportRefused extends Error {
+  name = "E2eReportRefused";
+  /** @param {E2eRefusal} detail */
+  constructor(detail) {
+    super(
+      refusalText(detail),
+      detail.code === "REPORT_UNREADABLE" ? { cause: detail.cause } : undefined
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+/** @returns {E2eProblem | undefined} */
 function problemOf(t, os) {
-  const name = `${t.file} › ${t.title}`;
-  if (t.status === "unexpected") return `failed: ${name}`;
-  if (t.status === "flaky") return `flaky: ${name}`;
+  if (t.status === "unexpected")
+    return { code: "TEST_FAILED", file: t.file, title: t.title };
+  if (t.status === "flaky")
+    return { code: "TEST_FLAKY", file: t.file, title: t.title };
   if (t.status === "skipped")
     return allowedSkip(t, os)
       ? undefined
-      : `unexpected skip on ${os}: ${name} (${t.skipReasons.join("; ") || "no reason"})`;
-  if (t.status !== "expected") return `unknown status ${t.status}: ${name}`;
+      : {
+          code: "UNEXPECTED_SKIP",
+          file: t.file,
+          title: t.title,
+          os,
+          reasons: t.skipReasons,
+        };
+  if (t.status !== "expected")
+    return {
+      code: "STATUS_UNKNOWN",
+      file: t.file,
+      title: t.title,
+      status: t.status,
+    };
   if (t.expectedStatus !== "passed" || t.annotationTypes.includes("fail"))
-    return `expected status "${t.expectedStatus}"${t.annotationTypes.includes("fail") ? " (test.fail)" : ""} instead of "passed": ${name}`;
+    return {
+      code: "EXPECTED_STATUS",
+      file: t.file,
+      title: t.title,
+      expectedStatus: t.expectedStatus,
+      testFail: t.annotationTypes.includes("fail"),
+    };
   return undefined;
 }
 
 export function judge(report, { os, specs }) {
   if (!systems.includes(os))
-    throw new Error(`unknown system "${os}" (one of ${systems.join(", ")})`);
+    throw new E2eReportRefused({ code: "UNKNOWN_SYSTEM", os });
   const tests = collect(report.suites);
   const count = (status) => tests.filter((t) => t.status === status).length;
   const summary = {
@@ -113,10 +249,12 @@ export function judge(report, { os, specs }) {
     flaky: count("flaky"),
     skipped: count("skipped"),
   };
+  /** @type {E2eProblem[]} */
   const problems = [];
   for (const error of report.errors ?? [])
-    problems.push(`run error: ${error.message ?? JSON.stringify(error)}`);
-  if (tests.length === 0) problems.push("no E2E test ran");
+    problems.push({ code: "RUN_ERROR", error });
+  problems.push(...(report.problems ?? []));
+  if (tests.length === 0) problems.push({ code: "NO_TEST_RAN" });
   for (const t of tests) {
     const problem = problemOf(t, os);
     if (problem) problems.push(problem);
@@ -128,13 +266,12 @@ export function judge(report, { os, specs }) {
     if (!onlyAllowedSkips && !own.some(passed))
       problems.push(
         own.length === 0
-          ? `expected spec did not run: ${spec}`
-          : `expected spec passed no test: ${spec}`
+          ? { code: "SPEC_DID_NOT_RUN", spec }
+          : { code: "SPEC_PASSED_NO_TEST", spec }
       );
   }
   for (const file of new Set(tests.map((t) => t.file)))
-    if (!specs.includes(file))
-      problems.push(`spec outside the E2E folder's specs: ${file}`);
+    if (!specs.includes(file)) problems.push({ code: "SPEC_OUTSIDE", file });
   const skips = tests
     .filter((t) => t.status === "skipped")
     .map((t) => `${t.file} › ${t.title}: ${t.skipReasons.join("; ")}`);
@@ -147,6 +284,8 @@ export function judge(report, { os, specs }) {
  */
 export function combine(reports) {
   const errors = reports.flatMap((report) => report.errors ?? []);
+  /** @type {E2eProblem[]} */
+  const problems = [];
   if (reports.length > 1) {
     const shards = reports.map((report) => report.config?.shard);
     const numbers = new Set(shards.map((shard) => shard?.current));
@@ -155,12 +294,10 @@ export function combine(reports) {
       numbers.size !== reports.length ||
       [...numbers].some((n) => !(n >= 1 && n <= reports.length))
     )
-      errors.push({
-        message: `shard reports are not shards 1-${reports.length} of one split: ${JSON.stringify(shards)}`,
-      });
+      problems.push({ code: "SHARD_SPLIT_MISMATCH", shards });
     reports.forEach((report, index) => {
       if (!collect(report.suites).some(passed))
-        errors.push({ message: `shard report ${index + 1} passed no test` });
+        problems.push({ code: "SHARD_PASSED_NO_TEST", index: index + 1 });
     });
     const seen = new Set();
     const duplicated = new Set();
@@ -168,37 +305,34 @@ export function combine(reports) {
       for (const key of specKeys(report.suites))
         if (seen.has(key)) duplicated.add(key);
         else seen.add(key);
-    for (const key of duplicated)
-      errors.push({ message: `shard reports overlap: ${key}` });
+    for (const key of duplicated) problems.push({ code: "SHARD_OVERLAP", key });
   }
   return {
     suites: reports.flatMap((report) => report.suites ?? []),
     errors,
+    problems,
   };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+function check() {
   const [flag, os, ...files] = process.argv.slice(2);
   if (
     flag !== "--os" ||
     os === undefined ||
     !systems.includes(os) ||
     files.length === 0
-  ) {
-    console.error(
-      `usage: node scripts/check-e2e-report.mjs --os <${systems.join("|")}> <report.json> [<report.json> ...]`
-    );
-    process.exit(await afterOutput(1));
-  }
+  )
+    throw new E2eReportRefused({ code: "USAGE" });
   const reports = [];
   for (const file of files) {
     try {
       reports.push(JSON.parse(readFileSync(file, "utf8")));
-    } catch (error) {
-      console.error(
-        `cannot read E2E report ${file}: ${error instanceof Error ? error.message : String(error)}`
-      );
-      process.exit(await afterOutput(1));
+    } catch (cause) {
+      throw new E2eReportRefused({
+        code: "REPORT_UNREADABLE",
+        file,
+        cause,
+      });
     }
   }
   const { summary, skips, problems } = judge(combine(reports), {
@@ -209,6 +343,16 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     `E2E on ${os}: ${summary.total} tests, ${summary.passed} passed, ${summary.failed} failed, ${summary.flaky} flaky, ${summary.skipped} skipped`
   );
   for (const skip of skips) console.log(`skipped: ${skip}`);
-  for (const problem of problems) console.error(problem);
+  process.stderr.write(renderCheck(problems));
   process.exitCode = problems.length === 0 ? 0 : 1;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  try {
+    check();
+  } catch (error) {
+    if (!(error instanceof E2eReportRefused)) throw error;
+    process.stderr.write(renderRefused(error.detail));
+    process.exit(await afterOutput(1));
+  }
 }

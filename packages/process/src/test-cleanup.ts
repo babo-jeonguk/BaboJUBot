@@ -47,6 +47,13 @@ export {
 export type { Acquiring, Observation } from "./acquire-types.ts";
 export type { TieredOwner } from "./tiered-owner-support.ts";
 export { ProcessCheckFailure } from "./test-cleanup-failure.ts";
+// 도구 스크립트의 기다림: 남이 끝을 소유한 약속은 상한까지만 보고(`observeWithin`), 소유한 일은 상한·멈춤 뒤 끝까지 기다린다(`boundedBy`·`pollFor`).
+// 모두 주입 시계로 재고, 제품 트리·명령의 끝 상한으로 기다림의 몫을 센다.
+export { boundedBy, ownedUntil, pollFor } from "./script-wait.ts";
+export { withinOn as observeWithin } from "./within.ts";
+export { commandEndMs } from "./bounded-command.ts";
+export { endLimitMs, supervisorStartLimitMs } from "./supervised.ts";
+export { treeStopMs } from "./tree-limits-support.ts";
 // 소유자(`withOwner`)의 실패. vitest 밖(Playwright e2e)에서도 그 class로 견준다.
 export { TestResourceFailure } from "./resource-owner-failure.ts";
 
@@ -66,10 +73,11 @@ export const folderMakeMs = 10_000;
 export const childCommandMs = 30_000;
 
 /**
+ * 지우기 하나의 보고(`reported`, 상한에서 시한 실패)와 진짜 끝(`ended`, 멈출 수 없는 `fs.rm`이 실제로 끝날 때). 진짜 끝은 보고가 알리지 못한
+ * 상한 뒤 실패만 내고, 기다리지 않는 쪽(상한에서 넘어가는 도구)에서 잡히지 않은 거절이 되지 않는다.
  * 기본 상한 10초는 기본 다시 시도(3회, 대기 합 0.6초)를 담는다. 다시 시도를 늘리면 그 합보다 긴 `removeTimeoutMs`를 함께 준다.
- * 상한은 기다림만 끝낸다: 진행 중인 `fs.rm`은 멈출 수단이 없어 그 뒤에도 돌 수 있다.
  */
-export function removeFolderWithin(
+export function folderRemoval(
   folder: string,
   {
     removeTimeoutMs = folderRemoveMs,
@@ -78,9 +86,31 @@ export function removeFolderWithin(
     removeTimeoutMs?: number;
   } = {}
 ) {
-  return realWithin(removeFolder(folder, options), removeTimeoutMs, () =>
+  const removing = removeFolder(folder, options);
+  const reported = realWithin(removing, removeTimeoutMs, () =>
     folderRemoveTimeout(folder, removeTimeoutMs)
   );
+  return {
+    reported,
+    ended: awaitedLater(
+      Promise.allSettled([removing, reported]).then(([removal, report]) => {
+        // 상한 전 실패는 보고가 받은 그 실패다(상한은 거절을 감싸지 않는다).
+        if (
+          removal.status === "rejected" &&
+          !(report.status === "rejected" && report.reason === removal.reason)
+        )
+          throw removal.reason;
+      })
+    ),
+  };
+}
+
+/** 보고만 기다리는 지우기(`folderRemoval`의 `reported`): 상한에서 알리고 넘어가는 도구와 소유자 자신의 정리가 쓴다. */
+export function removeFolderWithin(
+  folder: string,
+  options: Parameters<typeof folderRemoval>[1] = {}
+) {
+  return folderRemoval(folder, options).reported;
 }
 
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
@@ -459,6 +489,10 @@ const ownedTreeRunOutputBytes = 1 << 20;
 /** @untiered */
 export const ownedTreeRunMs = (limitMs: number) => limitMs + treeRunEndMs;
 
+/** 티어 얼굴의 실행 단계 상한: 실행의 상한과 그 뒤 끝을 감싸 실행의 상한이 늘 먼저 끊는다. quick 티어 예산보다 길어 그 티어에서는 등록이 띄우기 전에 거절한다. */
+export const ownedTreeRunCapMs = (limitMs: number) =>
+  ownedTreeRunMs(limitMs) + outerMarginMs;
+
 /** @untiered */
 export const ownedTreeRunOwner = (limitMs: number) => ({
   stopTimeoutMs: ownedTreeRunMs(limitMs),
@@ -471,12 +505,7 @@ type TreeRunLaunch = Omit<TreeLaunch, "stdio"> & {
 };
 type TreeRunArgs =
   | readonly [owner: UntieredRunOwner, launch: TreeRunLaunch, what: string]
-  | readonly [
-      owner: TieredRunOwner,
-      launch: TreeRunLaunch,
-      what: string,
-      options?: { cap?: number },
-    ];
+  | readonly [owner: TieredRunOwner, launch: TreeRunLaunch, what: string];
 type TreeRunResult = {
   code: number | null;
   signal: NodeJS.Signals | null;
@@ -495,14 +524,13 @@ export async function ownedTreeRun(
   what: string
 ): Promise<TreeRunResult>;
 /**
- * 티어 소유자: 실행의 끝을 `TREE_RUN_END` 단계로 `cap`(기본 `step`, 정상 길이 끝까지 기다리는 제품 상한이 있으면 그 이름)까지 기다린다.
- * `limitMs`는 멈춘 길만 끊는 제품 상한이라 트리 실행에 그대로 넘긴다. 정리는 실행을 취소하고 그 끝을 `treeRunEndMs`에 여유를 더한 시한 안에 확인한다.
+ * 티어 소유자: 실행의 끝을 `TREE_RUN_END` 단계로 `ownedTreeRunCapMs(limitMs)`까지 기다린다. 멈춘 실행은 그 안에서 실행의 상한이 끊는다.
+ * 정리는 실행을 취소하고 그 끝을 `treeRunEndMs`에 여유를 더한 시한 안에 확인한다.
  */
 export async function ownedTreeRun(
   owner: TieredRunOwner,
   launch: TreeRunLaunch,
-  what: string,
-  options?: { cap?: number }
+  what: string
 ): Promise<TreeRunResult>;
 export async function ownedTreeRun(
   ...args: TreeRunArgs
@@ -514,7 +542,7 @@ export async function ownedTreeRun(
   const run = isTieredCall(args)
     ? await args[0].within(
         acquireRun(args[0], runTreeWith, what, {
-          cap: args[3]?.cap,
+          cap: ownedTreeRunCapMs(launch.limitMs),
           endMs: treeRunEndMs + outerMarginMs,
         }),
         "TREE_RUN_END"

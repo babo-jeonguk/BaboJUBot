@@ -1,7 +1,8 @@
 type ProcessCheckDetail =
   | { code: "ALIVE_UNKNOWN"; pid: number }
   | { code: "SIGNAL_FAILED"; pid: number; signal: NodeJS.Signals }
-  | { code: "STAT_UNREADABLE"; pid: number; file: string };
+  | { code: "STAT_UNREADABLE"; pid: number; file: string }
+  | { code: "NOT_ENDED"; pid: number; signal: NodeJS.Signals };
 
 function processCheckMessage(detail: ProcessCheckDetail) {
   switch (detail.code) {
@@ -11,10 +12,12 @@ function processCheckMessage(detail: ProcessCheckDetail) {
       return `프로세스 ${detail.pid}에 ${detail.signal}을 보내지 못했다`;
     case "STAT_UNREADABLE":
       return `프로세스 ${detail.pid}의 상태(${detail.file})를 읽지 못했다`;
+    case "NOT_ENDED":
+      return `프로세스 ${detail.pid}가 ${detail.signal} 뒤에도 끝나지 않았다`;
   }
 }
 
-/** 번호로 프로세스를 묻거나 신호를 보내지 못했다. 원인(`cause`)은 OS 오류다. */
+/** 번호로 프로세스를 묻거나 신호를 보내지 못했거나, 신호 뒤에도 끝나지 않았다. 원인(`cause`)이 있으면 OS 오류다. */
 export class ProcessCheckFailure extends Error {
   override readonly name = "ProcessCheckFailure";
   readonly code: ProcessCheckDetail["code"];

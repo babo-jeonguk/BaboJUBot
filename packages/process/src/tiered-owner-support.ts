@@ -6,6 +6,7 @@ import path from "node:path";
 import { combinedFailure, settled } from "@babojubot/contracts";
 import type {
   AcquireDeclared,
+  CancelDeclared,
   Acquiring,
   Observation,
   StagedRelease,
@@ -105,10 +106,17 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
     named: CleanupTerm["term"],
     ms: number
   ): CleanupTerm => ({ what: entry.what, term: named, ms });
+  // 정리가 아직 하는 일만 센다: 시작이 선 획득의 끝 확인은 곧 끝나고, 거절된 시작은 놓지 않으며, 놓기가 끝난 획득은 그 끝만 돌려받는다.
+  const releasing = (entry: OwnerEntry) =>
+    entry.outcome?.acquired !== false && entry.released !== true;
   const released = (entry: OwnerEntry, independent: boolean) =>
-    typeof entry.release === "function" && entry.independent === independent;
+    typeof entry.release === "function" &&
+    entry.independent === independent &&
+    releasing(entry);
   const confirmation = longest(
-    entries.map((entry) => term(entry, "end confirmation", entry.confirmMs))
+    entries
+      .filter((entry) => entry.outcome === undefined)
+      .map((entry) => term(entry, "end confirmation", entry.confirmMs))
   );
   const ordered = later
     .filter((entry) => released(entry, false))
@@ -122,18 +130,26 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
     ...(confirmation ? [confirmation] : []),
     ...(beside !== undefined && beside.ms > sum(ordered) ? [beside] : ordered),
     ...later
-      .filter((entry) => entry.failedStart !== undefined)
+      .filter(
+        (entry) =>
+          entry.failedStart !== undefined && entry.outcome?.acquired !== true
+      )
       .map((entry) => term(entry, "judgement", entry.releaseMs)),
     ...later
       .filter(
-        ({ release }) => typeof release === "object" && "whenEnded" in release
+        (entry) =>
+          typeof entry.release === "object" &&
+          "whenEnded" in entry.release &&
+          releasing(entry)
       )
       .map((entry) => term(entry, "release after the end", entry.releaseMs)),
     ...later
       .filter(
-        ({ release }) =>
-          release === "remove folder" ||
-          (typeof release === "object" && "removeFolders" in release)
+        (entry) =>
+          (entry.release === "remove folder" ||
+            (typeof entry.release === "object" &&
+              "removeFolders" in entry.release)) &&
+          releasing(entry)
       )
       .map((entry) => term(entry, "folder removal", folderRemoveMs)),
   ];
@@ -251,10 +267,22 @@ export function tieredRoundsOn(
         carriedParts.set(carried.failure, carried.parts);
     }
   }
+  /** 상한과 예산은 부르는 때 이미 안다: 값 비교라 일을 시작하기 전에 거절한다. `what`은 단계 code나 획득의 이름이다. */
+  const refuseCap = (what: string, capMs: number) => {
+    refuseNonDuration("cap", capMs);
+    if (capMs > budgetMs)
+      throw new TestResourceMisuse({
+        code: "CAP_OVER_BUDGET",
+        what,
+        capMs,
+        tier,
+        budgetMs,
+      });
+  };
   const timing: CleanupTiming = {
     admit: (entry, owning) => {
       liveBody(owning);
-      refuseNonDuration("cap", entry.startMs);
+      refuseCap(entry.what, entry.startMs);
       refuseNonDuration("releaseCap", entry.releaseMs);
       if (entry.cancellable) refuseNonDuration("endMs", entry.confirmMs);
       if (!entry.cancellable && entry.startMs > stageTierMs.boot)
@@ -398,17 +426,6 @@ export function tieredRoundsOn(
     body.refusePassed();
     return body;
   }
-  const refuseCap = (stage: BareStageCode, capMs: number) => {
-    refuseNonDuration("cap", capMs);
-    if (capMs > budgetMs)
-      throw new TestResourceMisuse({
-        code: "CAP_OVER_BUDGET",
-        stage,
-        capMs,
-        tier,
-        budgetMs,
-      });
-  };
   /**
    * 본문의 기다림 하나: 상한은 `min(cap, 남은 예산)`이다. 단계 시한은 `cap`이 남은 예산보다 짧을 때만 걸고, 아니면 본문 기한이 낸다.
    * `capMs`가 없으면 기다리는 일이 자기 시한을 가진다. 일(`work`)은 판정을 모두 지난 뒤에 시작한다. 기다린 일의 늦은 끝은 정리가
@@ -457,18 +474,18 @@ export function tieredRoundsOn(
       new TestResourceMisuse({ code: "NOT_ACQUISITION", what: stage })
     );
 
-  function acquire<V>(
-    start: (signal: AbortSignal) => Promise<V>,
-    release: StagedRelease<V>,
+  function acquire<F extends (signal: AbortSignal) => Promise<unknown>>(
+    start: F,
+    release: StagedRelease<Awaited<ReturnType<F>>>,
     what?: string,
-    declared?: AcquireDeclared<V>
-  ): Acquiring<V>;
-  function acquire<R>(
-    start: (signal: AbortSignal) => R,
-    release: StagedRelease<Awaited<R>>,
+    ...declared: CancelDeclared<F, AcquireDeclared<Awaited<ReturnType<F>>>>
+  ): Acquiring<Awaited<ReturnType<F>>>;
+  function acquire<F extends (signal: AbortSignal) => unknown>(
+    start: F,
+    release: StagedRelease<Awaited<ReturnType<F>>>,
     what?: string,
-    declared?: AcquireDeclared<Awaited<R>>
-  ): R;
+    ...declared: CancelDeclared<F, AcquireDeclared<Awaited<ReturnType<F>>>>
+  ): ReturnType<F>;
   function acquire<R>(
     start: (signal: AbortSignal) => R,
     release: StagedRelease<Awaited<R>>,
@@ -593,6 +610,17 @@ export function tieredRoundsOn(
     return observation(arrived.promise, { detach });
   }
 
+  /** 기다림의 `unless`: 이 소유자의 관찰이나 획득이 아니면 `null`. */
+  const endOf = (
+    unless: Acquiring<unknown> | Observation<unknown>
+  ): { ended: Promise<unknown>; observing?: Observing } | null => {
+    const observing = observations.get(unless);
+    if (observing) return { ended: observing.arrived, observing };
+    return unless instanceof Promise && core.byStarted.has(unless)
+      ? { ended: unless }
+      : null;
+  };
+
   const owner = {
     acquire: acquire satisfies TieredAcquire,
     /** 획득을 그 `cap`과 남은 예산 중 짧은 쪽까지 기다린다. */
@@ -630,15 +658,13 @@ export function tieredRoundsOn(
       });
     },
     /** 본문이 상한을 두고 기다리는 실제 일. 일은 획득으로 남아, 상한 뒤의 끝도 정리가 확인한다. */
-    step: <T>(
+    step: <F extends (signal: AbortSignal) => Promise<unknown>>(
       stage: BareStageCode,
-      work: (signal: AbortSignal) => Promise<T>,
-      {
-        cap = stageTierMs.step,
-        cancel,
-      }: { cap?: number; cancel?: { endMs: number } } = {}
-    ): Promise<T> =>
-      bodyWait(stage, cap, undefined, () =>
+      work: F,
+      ...declared: CancelDeclared<F, { cap?: number }>
+    ): Promise<Awaited<ReturnType<F>>> => {
+      const [{ cap = stageTierMs.step, cancel } = {}] = declared;
+      return bodyWait(stage, cap, undefined, () =>
         core.acquire(work, "ends by itself", stage, {
           startMs: cap,
           confirmMs: cancel?.endMs,
@@ -647,31 +673,41 @@ export function tieredRoundsOn(
           kind: "step",
           stage,
         })
-      ),
-    /** 소유자가 만든 관찰만 기다린다. `unless` 획득이 먼저 끝나면 그 실패다. */
+      ) as Promise<Awaited<ReturnType<F>>>;
+    },
+    /**
+     * 소유자가 만든 관찰만 기다린다. `unless`(획득이나 관찰, 출력의 끝처럼 사건으로 오는 끝)가 먼저 끝나면 그 값을 원인으로 실패한다.
+     * 기다리기 전에 둘 다 왔으면 도착을 받는다. 단계가 끝나면 두 관찰의 듣기를 모두 뗀다: 쓴 `unless` 관찰은 다시 기다리지 않는다.
+     */
     wait: <T>(
       observed: Observation<T>,
       stage: BareStageCode,
       {
         cap = stageTierMs.step,
         unless,
-      }: { cap?: number; unless?: Acquiring<unknown> } = {}
+      }: {
+        cap?: number;
+        unless?: Acquiring<unknown> | Observation<unknown>;
+      } = {}
     ): Promise<T> => {
       const observing = observations.get(observed);
       if (!observing)
         return Promise.reject(
           new TestResourceMisuse({ code: "NOT_OBSERVATION", stage })
         );
-      if (unless !== undefined && !core.byStarted.has(unless))
-        return notAcquisition(stage);
+      const ending = unless === undefined ? undefined : endOf(unless);
+      if (ending === null) return notAcquisition(stage);
+      const parts = ending?.observing
+        ? [observing, ending.observing]
+        : [observing];
       return bodyWait(stage, cap, undefined, () =>
         Promise.race([
           // 관찰의 형 인수는 그 관찰을 만든 입구가 정했다.
           observing.arrived as Promise<T>,
-          ...(unless === undefined
+          ...(ending === undefined
             ? []
             : [
-                unless.then((value: unknown) => {
+                ending.ended.then((value: unknown) => {
                   throw new TestResourceFailure(
                     { code: "ENDED_BEFORE_ARRIVAL", what: stage },
                     { cause: value }
@@ -681,10 +717,12 @@ export function tieredRoundsOn(
         ])
       )
         .catch((failure: unknown) => {
-          observing.taken?.(failure);
+          for (const part of parts) part.taken?.(failure);
           throw failure;
         })
-        .finally(() => observing.detach?.());
+        .finally(() => {
+          for (const part of parts) part.detach?.();
+        });
     },
     observe,
     /** 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이 아닌 값은 거절한다. */

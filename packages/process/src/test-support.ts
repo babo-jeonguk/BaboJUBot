@@ -29,6 +29,7 @@ export {
   DeadlineFailure,
   outerMarginMs,
   pollUntil,
+  pollUntilStopped,
   pollWithin,
   within,
   withinDeadline,
@@ -73,6 +74,8 @@ export {
 export { cleanupAnswerMs } from "./supervisor.ts";
 export { endLimitMs } from "./supervised.ts";
 export {
+  lineMatching,
+  OutputLines,
   readyLine,
   ReadyLineFailure,
   type ReadySource,
@@ -85,12 +88,23 @@ export function manualClock() {
     number,
     { at: number; setAt: number; callback: () => void }
   >();
+  const waiters: { ms: number; arrived: () => void }[] = [];
   return {
     now: () => now,
     setTimeout: (callback: () => void, ms: number) => {
       timers.set(++sequence, { at: now + ms, setAt: now, callback });
+      for (const waiter of waiters.splice(0))
+        if (waiter.ms === ms) waiter.arrived();
+        else waiters.push(waiter);
       return sequence;
     },
+    /** `ms` 타이머가 걸리면(이미 걸려 있으면 곧) 이행한다: 기다림이 타이머에 닿은 때를 시험이 사건으로 받는다. */
+    whenScheduled: (ms: number) =>
+      new Promise<void>((arrived) => {
+        if ([...timers.values()].some((timer) => timer.at - timer.setAt === ms))
+          arrived();
+        else waiters.push({ ms, arrived });
+      }),
     clearTimeout: (handle: unknown) => {
       timers.delete(handle as number);
     },

@@ -10,7 +10,7 @@
   "type": "module",
   "packageManager": "pnpm@10.33.0",
   "engines": {
-    "node": ">=24 <25"
+    "node": ">=24.20.0 <25"
   },
   "scripts": {
     "dev": "pnpm --parallel --filter @babojubot/server --filter @babojubot/web run dev",

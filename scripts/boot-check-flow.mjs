@@ -1,33 +1,59 @@
-import { attemptAll, attemptEach } from "@babojubot/contracts";
+import { inspect } from "node:util";
+import { attemptAll, attemptEach, combinedParts } from "@babojubot/contracts";
+import { BootCheckFailure, noteOf } from "./boot-check-output.ts";
 
-export function createStop({ graceMs, onGraceExpired, log }) {
+/** 유예 뒤 부르기는 받은 시계(`setTimeout`만 씀)에 맡긴다: 실제 실행은 프로세스를 붙잡지 않는 타이머를, 시험은 주입 시계를 준다. */
+export function createStop({ graceMs, onGraceExpired, clock }) {
   let reason;
+  const controller = new AbortController();
   return {
     get reason() {
       return reason;
     },
+    get signal() {
+      return controller.signal;
+    },
     request(why) {
       if (reason) return;
       reason = why;
-      log(why);
-      setTimeout(onGraceExpired, graceMs).unref();
+      controller.abort(why);
+      clock.setTimeout(() => onGraceExpired(reason), graceMs);
     },
-    throwIfStopped(where) {
-      if (reason) throw new Error(`${where}: ${reason}`);
+    throwIfStopped(step) {
+      if (reason)
+        throw new BootCheckFailure({
+          code: "STEP_STOPPED",
+          step,
+          stop: reason,
+        });
     },
   };
 }
 
+export const serveSteps = [
+  {
+    name: "first start",
+    after: ({ expectLeftover }) => expectLeftover(),
+  },
+  {
+    name: "start after a killed server",
+    after: ({ expectCleanStart }, name) => expectCleanStart(name),
+  },
+];
+
 export async function runBootCheckFlow({
   stop,
-  log,
+  report,
+  note,
+  folder,
   serve,
   expectLeftover,
   expectCleanStart,
   open,
   close,
   expectClosed,
-  stops,
+  stopServers,
+  stopPostgres,
   removeFolder,
 }) {
   let handle;
@@ -37,24 +63,42 @@ export async function runBootCheckFlow({
     handle = undefined;
     await close(opened);
   };
+  // 모르는 실패는 단계마다 한 줄로 알린다: 라이브러리가 묶은 오류의 수가 결과 줄 수를 정하지 않게.
+  const reportFailure = (error, step) => {
+    const all = combinedParts(error);
+    const unknown = all.filter((leaf) => !(leaf instanceof BootCheckFailure));
+    for (const leaf of all)
+      if (leaf instanceof BootCheckFailure) {
+        report(leaf.result);
+        const text = noteOf(leaf);
+        if (text !== undefined) note(text);
+      }
+    if (unknown.length === 0) return;
+    report({ code: "STEP_FAILED", step });
+    for (const leaf of unknown) note(inspect(leaf));
+  };
+  let step;
   const failures = await attemptEach([
+    // 멈춤은 다음 일에 들어가기 전에 본다: 열기·닫기 도중 멈춰도 그 결과는 확인한다.
     async () => {
       try {
-        await serve("first start");
-        stop.throwIfStopped("first start");
-        expectLeftover();
-        await serve("start after a killed server");
-        stop.throwIfStopped("start after a killed server");
-        expectCleanStart("start after a killed server");
-        stop.throwIfStopped("open after another killed server");
+        for (const serveStep of serveSteps) {
+          step = serveStep.name;
+          await serve(step);
+          stop.throwIfStopped(step);
+          serveStep.after({ expectLeftover, expectCleanStart }, step);
+        }
+        step = "open after another killed server";
+        stop.throwIfStopped(step);
         handle = await open();
-        expectCleanStart("open after another killed server");
-        stop.throwIfStopped("close");
+        expectCleanStart(step);
+        step = "close";
+        stop.throwIfStopped(step);
         await closeOpened();
         expectClosed();
         stop.throwIfStopped("after close");
       } catch (error) {
-        log(text(error));
+        reportFailure(error, step);
         throw error;
       }
     },
@@ -62,18 +106,24 @@ export async function runBootCheckFlow({
     async () => {
       try {
         await attemptAll(
-          [closeOpened, ...stops()],
+          [closeOpened, ...stopServers(), stopPostgres],
           "the boot check could not stop everything it started"
         );
         await removeFolder();
       } catch (error) {
-        log(`cleanup failed: ${text(error)}`);
+        reportFailure(error, "cleanup");
+        report({ code: "FOLDER_LEFT", folder });
         throw error;
       }
     },
   ]);
+  const stepStopped = failures
+    .flatMap(combinedParts)
+    .some(
+      (leaf) =>
+        leaf instanceof BootCheckFailure && leaf.result.code === "STEP_STOPPED"
+    );
+  if (stop.reason && !stepStopped)
+    report({ code: "STOPPED", stop: stop.reason });
   return { code: failures.length > 0 || stop.reason ? 1 : 0, failures };
 }
-
-const text = (error) =>
-  error instanceof Error ? error.message : String(error);

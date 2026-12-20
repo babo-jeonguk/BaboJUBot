@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { manualClock } from "@babojubot/process/test-support";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   liveScenes,
   movedToFreshSession,
   parseScenes,
   sameSession,
+  sceneRunner,
   ScenesRefused,
   usageFacts,
   verdict,
@@ -83,6 +86,104 @@ test("passes only when every chosen scene ran and passed", () => {
     verdict([{ scene: "finish", ok: true }], ["finish", "cancel"]).missing,
     ["cancel"]
   );
+});
+
+test("counts a scene left unrun after a failed scene as not run, not failed", () => {
+  assert.deepEqual(
+    verdict(
+      [
+        { scene: "a", ok: true },
+        {
+          scene: "b",
+          failed: "x",
+          failures: [{ code: "SCENE_DEADLINE" }],
+        },
+        {
+          scene: "c",
+          notRun: true,
+          failures: [{ code: "PREVIOUS_SCENE_FAILED", scene: "b" }],
+        },
+      ],
+      ["a", "b", "c"]
+    ),
+    { passed: ["a"], failed: ["b"], missing: ["c"], ok: false }
+  );
+});
+
+test("does not start the scenes after a scene that ended at its deadline", async () => {
+  const timers = manualClock();
+  const runner = sceneRunner({ chosen: ["a", "b"], timers });
+  const started = [];
+  const first = awaitedLater(
+    runner.attempt(
+      "a",
+      1000,
+      (signal) =>
+        new Promise((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        })
+    )
+  );
+  await timers.whenScheduled(1000);
+  timers.advance(1000);
+  await first;
+  await runner.attempt("b", 1000, async () => {
+    started.push("b");
+    return { ok: true };
+  });
+  assert.deepEqual(started, []);
+  assert.equal(runner.results[0].failures[0].code, "SCENE_DEADLINE");
+  assert.deepEqual(runner.results[1], {
+    scene: "b",
+    notRun: true,
+    failures: [{ code: "PREVIOUS_SCENE_FAILED", scene: "a" }],
+  });
+});
+
+test("does not start the scenes after a scene that failed before its deadline", async () => {
+  const timers = manualClock();
+  const runner = sceneRunner({ chosen: ["a", "b"], timers });
+  const started = [];
+  await runner.attempt("a", 1000, () =>
+    Promise.reject(
+      Object.assign(new Error("run detail failed"), {
+        code: "RUN_DETAIL_FAILED",
+      })
+    )
+  );
+  await runner.attempt("b", 1000, async () => {
+    started.push("b");
+    return { ok: true };
+  });
+  assert.deepEqual(started, []);
+  assert.equal(runner.results[0].failures[0].code, "RUN_DETAIL_FAILED");
+  assert.deepEqual(runner.results[1], {
+    scene: "b",
+    notRun: true,
+    failures: [{ code: "PREVIOUS_SCENE_FAILED", scene: "a" }],
+  });
+});
+
+test("keeps starting scenes after a scene whose checks failed", async () => {
+  const runner = sceneRunner({ chosen: ["a", "b"], timers: manualClock() });
+  const started = [];
+  await runner.attempt("a", 1000, async () => ({ ok: false }));
+  await runner.attempt("b", 1000, async () => {
+    started.push("b");
+    return { ok: true };
+  });
+  const skipped = await runner.attempt("z", 1000, async () => {
+    started.push("z");
+    return { ok: true };
+  });
+  assert.deepEqual(started, ["b"]);
+  assert.equal(skipped, undefined);
+  assert.deepEqual(runner.results, [
+    { scene: "a", ok: false },
+    { scene: "b", ok: true },
+  ]);
 });
 
 test("counts the session usage scene only when the session left its usage facts", () => {

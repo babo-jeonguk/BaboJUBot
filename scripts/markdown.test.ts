@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { linkTargets, parseMarkdown } from "./markdown.mjs";
 
-const reason = "href in raw HTML (write the link in Markdown)";
+const rawHtmlHref = (line: number) => ({ code: "RAW_HTML_HREF", line });
 
 test("reads Markdown links, images, autolinks and reference definitions with their lines", () => {
   assert.deepEqual(
@@ -50,7 +50,7 @@ test("reports every href in raw HTML as undecidable and reads no link from it", 
   ].join("\n");
   assert.deepEqual(linkTargets(parseMarkdown(markdown)), {
     links: [],
-    undecidable: [1, 3, 5, 7, 9, 11, 11, 13].map((line) => ({ reason, line })),
+    undecidable: [1, 3, 5, 7, 9, 11, 11, 13].map(rawHtmlHref),
   });
 });
 
@@ -66,7 +66,7 @@ test("reports an href next to a non-breaking space or across lines in raw HTML",
   ].join("\n");
   assert.deepEqual(linkTargets(parseMarkdown(markdown)), {
     links: [],
-    undecidable: [2, 3, 5].map((line) => ({ reason, line })),
+    undecidable: [2, 3, 5].map(rawHtmlHref),
   });
 });
 

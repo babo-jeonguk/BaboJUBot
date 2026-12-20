@@ -5,7 +5,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
 import { accessShapes, skippedShapes } from "./lint-access-shapes.mjs";
 
 const repository = path.resolve(import.meta.dirname, "..");
@@ -51,8 +51,10 @@ const values = [
 // 같은 이름의 지역 값이 가리킬 값을 둔다.
 const prelude = `import { createRequire as makeRequire } from "node:module";\nconst require = makeRequire(import.meta.url);\nconst fakeValue = Symbol("fake");\n`;
 
-test("every access shape the generator makes reaches the same value as the canonical name", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "every access shape the generator makes reaches the same value as the canonical name",
+  "quick",
+  async (owner) => {
     const wrong = [];
     for (const entry of values) {
       const { value, home } = entry;
@@ -61,8 +63,7 @@ test("every access shape the generator makes reaches the same value as the canon
           ".access-shapes-",
           path.join(repository, home, "node_modules")
         ),
-        folderMakeMs,
-        `the access-shapes folder under ${home} was not made`
+        "SCRIPT_TEST_FOLDER"
       );
       const cases = accessShapes({
         value,
@@ -104,21 +105,34 @@ test("every access shape the generator makes reaches the same value as the canon
           );
     }
     assert.deepEqual(wrong, []);
-  }));
+  }
+);
 
 test("the generator leaves out shapes a module's format cannot reach, with the reason", () => {
-  const reasons = (value) =>
-    skippedShapes(value).map(({ shape, reason }) => `${shape}: ${reason}`);
-  assert.match(
-    reasons({ module: "vitest", path: ["expect"] }).join("\n"),
-    /^require: require하면 던진다: Vitest cannot be imported/m
+  const [vitest, ...vitestRest] = skippedShapes({
+    module: "vitest",
+    path: ["expect"],
+  });
+  assert.deepEqual(vitestRest, []);
+  const { cause, ...requireWhy } = vitest?.why ?? {};
+  assert.deepEqual(
+    { shape: vitest?.shape, why: requireWhy },
+    { shape: "require", why: { code: "REQUIRE_THROWS" } }
   );
-  assert.match(
-    reasons({ module: "@playwright/test", path: ["test"] }).join("\n"),
-    /^require: CJS 입구와 ESM 입구가 따로/m
+  assert.ok(cause instanceof Error);
+  assert.equal(Object.hasOwn(cause, "code"), false);
+  assert.deepEqual(
+    skippedShapes({ module: "@playwright/test", path: ["test"] }),
+    [{ shape: "require", why: { code: "DUAL_ENTRY" } }]
   );
+  assert.deepEqual(skippedShapes({ module: "cross-spawn", path: ["sync"] }), [
+    { shape: "가져오기·이름공간", why: { code: "CJS_NAMED_IMPORT_UNKNOWN" } },
+  ]);
   // module.exports가 함수인 CJS는 require 결과 자체가 `default` 값이다.
-  assert.deepEqual(reasons({ module: "cross-spawn", path: ["default"] }), []);
+  assert.deepEqual(
+    skippedShapes({ module: "cross-spawn", path: ["default"] }),
+    []
+  );
   assert.ok(
     accessShapes({
       value: { module: "cross-spawn", path: ["default"] },
@@ -127,7 +141,10 @@ test("the generator leaves out shapes a module's format cannot reach, with the r
       code.includes('const requiredTool = require("cross-spawn")')
     )
   );
-  const [globalReason] = reasons({ global: "JSON", path: ["parse"] });
-  assert.ok(globalReason !== undefined, "no reason for a global");
-  assert.match(globalReason, /전역 값은 가져오는 모양이 없다/);
+  assert.deepEqual(skippedShapes({ global: "JSON", path: ["parse"] }), [
+    {
+      shape: "가져오기·이름공간·require",
+      why: { code: "GLOBAL_HAS_NO_IMPORT" },
+    },
+  ]);
 });

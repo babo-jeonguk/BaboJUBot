@@ -8,14 +8,27 @@ const repository = path.resolve(import.meta.dirname, "..");
 /** 저장소 파일 목록(git ls-files) 한 번의 상한. 이 목록을 읽는 검사(verify:changed의 `configInputs` 등)의 시한은 이 이름으로 센다. */
 export const fileListMs = 60_000;
 
+export class ConfigUnreadable extends Error {
+  name = "ConfigUnreadable";
+  code = "CONFIG_UNREADABLE";
+  /**
+   * @param {string} file
+   * @param {import("typescript").Diagnostic} diagnostic
+   */
+  constructor(file, diagnostic) {
+    super(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"), {
+      cause: diagnostic,
+    });
+    this.file = file;
+  }
+}
+
 /** tsconfig를 tsc -p와 같이 읽는다. */
 export function readConfig(file) {
   const parsed = ts.getParsedCommandLineOfConfigFile(file, undefined, {
     ...ts.sys,
     onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
-      throw new Error(
-        ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")
-      );
+      throw new ConfigUnreadable(file, diagnostic);
     },
   });
   if (!parsed) throw new Error(`${file}: not read`);
@@ -84,6 +97,30 @@ export function configInputs(root = repository) {
   return inputs;
 }
 
+/** @typedef {{ code: "MULTIPLE_CONFIGS", file: string, configs: string[] } | { code: "NO_CONFIG", file: string, namesakes: string[] }} OwnershipProblem */
+
+/** @param {OwnershipProblem} problem */
+export function ownershipText(problem) {
+  switch (problem.code) {
+    case "MULTIPLE_CONFIGS":
+      return `${problem.file}: ${problem.configs.length} JS checking tsconfigs include it (${problem.configs.join(", ")})`;
+    case "NO_CONFIG":
+      return `${problem.file}: no JS checking tsconfig includes it${problem.namesakes.length > 1 ? ` (TypeScript keeps one of ${problem.namesakes.join(", ")})` : ""}`;
+    default: {
+      /** @type {never} */
+      const unknown = problem;
+      return unknown;
+    }
+  }
+}
+
+/**
+ * @param {{ errors: number, misowned: number }} counts
+ */
+export const summaryLine = ({ errors, misowned }) =>
+  `JS type check: ${errors} errors, ${misowned} JS files not in exactly one JS checking tsconfig`;
+
+/** @returns {OwnershipProblem[]} */
 export function ownershipProblems(root = repository) {
   const javaScript = repositoryFiles(root).filter(isJavaScript);
   /** @type {Map<string, string[]>} JS 파일마다 그 파일을 고른 설정 */
@@ -93,15 +130,22 @@ export function ownershipProblems(root = repository) {
       owners.get(relative(root, name))?.push(file);
   const stem = (file) => file.slice(0, -path.posix.extname(file).length);
   return [...owners].flatMap(([file, configs]) => {
-    if (configs.length === 1) return [];
+    /** @type {OwnershipProblem[]} */
+    const problems = [];
+    if (configs.length === 1) return problems;
     if (configs.length > 1)
-      return [
-        `${file}: ${configs.length} JS checking tsconfigs include it (${configs.sort().join(", ")})`,
-      ];
-    const namesakes = javaScript.filter((other) => stem(other) === stem(file));
-    return [
-      `${file}: no JS checking tsconfig includes it${namesakes.length > 1 ? ` (TypeScript keeps one of ${namesakes.sort().join(", ")})` : ""}`,
-    ];
+      problems.push({
+        code: "MULTIPLE_CONFIGS",
+        file,
+        configs: [...configs].sort(),
+      });
+    else {
+      const namesakes = javaScript
+        .filter((other) => stem(other) === stem(file))
+        .sort();
+      problems.push({ code: "NO_CONFIG", file, namesakes });
+    }
+    return problems;
   });
 }
 
@@ -140,7 +184,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     getNewLine: () => "\n",
   };
   const ownership = ownershipProblems();
-  for (const problem of ownership) console.error(problem);
+  for (const problem of ownership) console.error(ownershipText(problem));
   let total = 0;
   for (const { file, diagnostics } of diagnosticsOf()) {
     total += diagnostics.length;
@@ -151,9 +195,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     console.log(`${file}: ${diagnostics.length} errors`);
   }
   if (total > 0 || ownership.length > 0) {
-    console.error(
-      `JS type check: ${total} errors, ${ownership.length} JS files not in exactly one JS checking tsconfig`
-    );
+    console.error(summaryLine({ errors: total, misowned: ownership.length }));
     process.exitCode = 1;
   }
 }
