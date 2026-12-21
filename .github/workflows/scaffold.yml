@@ -295,7 +295,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     # 단계 시한 합에 보고 단계 몫 5분과 준비·빌드 몫(평소 2분 안쪽)을 더한다.
-    timeout-minutes: 112
+    timeout-minutes: 118
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -319,11 +319,11 @@ jobs:
         env:
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
         run: pnpm --filter @babojubot/server exec vitest run
-      # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/chaos-harness.test.mjs 프로바이더 기록 복구 실패 시험, 3310 s),
-      # 평소 묶음 시간(main 최근 3회 최댓값 97 s)과 스위트 정리(`vitestTeardownMs`, 305 s)를 덮는다: 3712 s → 62분.
+      # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/chaos-harness.test.mjs 프로바이더 기록 복구 실패 시험, 3670 s),
+      # 평소 묶음 시간(main 최근 3회 최댓값 97 s)과 스위트 정리(`vitestTeardownMs`, 305 s)를 덮는다: 4072 s → 68분.
       - name: Run chaos harness tests
         if: ${{ !cancelled() }}
-        timeout-minutes: 62
+        timeout-minutes: 68
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.chaos.config.ts
       - name: Check test counts
         if: ${{ !cancelled() }}

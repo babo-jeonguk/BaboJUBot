@@ -1,4 +1,7 @@
 import {
+  dataDirProbeMs,
+  ensureDatabaseMs,
+  initdbLimitMs,
   leftoverStopSeconds,
   pgCtlMarginMs,
   pgCtlQuickMs,
@@ -17,11 +20,17 @@ import { serveSteps } from "./boot-check-flow.mjs";
 // 실행 전체의 시한. 지나면 멈춤을 요청한 것과 같다. CI 실측 전체 소요(macOS 약 5초, Windows 약 13초)의 9배 이상이다.
 export const runTimeoutMs = 120_000;
 
-// 남은 영구 cluster 정지와, 주어진 port에서 한 번의 `pg_ctl start`.
+// 새 폴더의 initdb나 남은 영구 cluster 정지(돌고 있는지·그 폴더의 서버인지 묻고 멈춤) 가운데 하나, 주어진 port에서 한 번의
+// `pg_ctl start`, 앱 DB 만들기.
 export const openStepMs =
-  pgCtlQuickMs +
-  stopClusterMs({ seconds: leftoverStopSeconds, escalate: false }) +
-  pgCtlStartMs;
+  Math.max(
+    initdbLimitMs,
+    pgCtlQuickMs +
+      dataDirProbeMs +
+      stopClusterMs({ seconds: leftoverStopSeconds, escalate: false })
+  ) +
+  pgCtlStartMs +
+  ensureDatabaseMs;
 // 닫을 때 영구 cluster의 정상 정지 한 번.
 export const closeStepMs = stopClusterMs({
   seconds: stopSeconds,
@@ -35,7 +44,7 @@ export const cleanupTimeoutMs = leftoverStopSeconds * 1_000 + pgCtlMarginMs;
 // 끝낸 서버 단계마다 트리 끄기 한 번.
 export const serveStopMs = (count) => count * treeStopMs;
 
-// 셀 수 없음: 주인 연결 확인, 그 폴더의 서버인지·DB 만들기·마이그레이션 확인 질의, 닫을 때 연결 닫기, macOS의 시작 시각 읽기(ps)는
+// 셀 수 없음: 주인 연결 확인, 마이그레이션 확인 질의, 닫을 때 연결 닫기, macOS의 시작 시각 읽기(ps)는
 // 제품에 내보낸 상한이 없다. 덮는 것: 같은 컴퓨터의 짧은 질의 몇 개, pg_ctl 경로 조회(embedded-postgres 모듈 읽기).
 const unboundedDbWorkMs = 30_000;
 

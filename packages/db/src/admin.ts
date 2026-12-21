@@ -11,3 +11,5 @@ export {
   stopClusterMs,
   stopSeconds,
 } from "./embedded.ts";
+export { initdbLimitMs } from "./initdb.ts";
+export { dataDirProbeMs, ensureDatabaseMs } from "./local-sql.ts";

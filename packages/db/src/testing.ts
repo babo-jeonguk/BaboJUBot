@@ -45,6 +45,8 @@ import {
   type EmbeddedOptions,
 } from "./embedded.ts";
 import { insertInstructionCopies } from "./harness.ts";
+import { initdbLimitMs } from "./initdb.ts";
+import { dataDirProbeMs, ensureDatabaseMs } from "./local-sql.ts";
 import { conversationRow } from "./conversations.ts";
 import {
   agentRow,
@@ -154,25 +156,15 @@ export const databaseTestTimeoutMs =
       sideDatabaseStepMs) +
   outerMarginMs;
 
-// 시작을 기다리는 시한은 정리가 끊고 보고하는 시한이라, 아래 합은 시작의 정상 길(제품의 대체 길 포함)만 센다.
+// 시작을 기다리는 시한은 정리가 끊고 보고하는 시한이라, 아래 합은 시작의 정상 길(제품의 대체 길 포함)만 센다. initdb·로컬 질의는 제품 상한을 쓴다.
 // 정상 길: 새 폴더의 initdb나 남은 Postgres 정지, `pg_ctl start` 한 번, 시험이 일부러 만드는 port 충돌의 다시 켜기.
 // 시작이 실패로 끝나는 고장 길(실패 뒤 정지, 영구 cluster의 정상 정지 시한 초과, 매번 시한까지 걸리는 다시 켜기)은 세지 않는다.
 
-/**
- * initdb 몫. 셀 수 없음: 제품은 새 cluster를 만드는 initdb(embedded-postgres `initialise`)를 시한 없이 기다린다.
- * 덮는 것: 새 폴더 하나의 initdb(로컬 디스크에서 수 초).
- */
-const initdbAllowanceMs = 30_000;
 /**
  * 주인 확인 몫. 셀 수 없음: 제품의 주인 연결 확인 상한(`ownerCheckMs`)과 그 다시 하기를 내보내지 않는다.
  * 덮는 것: 기록된 앞 주인 하나의 연결 확인 한 번(같은 컴퓨터 연결이라 곧 답한다).
  */
 const ownerCheckAllowanceMs = 5_000;
-/**
- * 로컬 질의 몫. 셀 수 없음: 제품이 막 켠 cluster에 묻는 질의(`servesDataDir`의 data_directory, `openDatabase`의 DB 만들기)에 시한이 없다.
- * 덮는 것: 같은 컴퓨터 cluster에 대한 짧은 질의 하나.
- */
-const localQueryAllowanceMs = 5_000;
 /**
  * 남은 Postgres를 멈추는 정상 길의 상한 합: 돌고 있는지 묻기, 그 폴더의 서버인지 묻는 질의, 남은 것 시한의 정지.
  * 임시 cluster는 정상 정지가 시한을 넘기면 즉시 정지로 넘어가 성공하므로 두 방식을 센다(`stopClusterMs({ seconds: leftoverStopSeconds, escalate: true })`).
@@ -180,7 +172,7 @@ const localQueryAllowanceMs = 5_000;
  */
 const leftoverStopMs =
   pgCtlQuickMs +
-  localQueryAllowanceMs +
+  dataDirProbeMs +
   stopClusterMs({ seconds: leftoverStopSeconds, escalate: true });
 /**
  * port를 고르는 시작이 시험이 일부러 잡아 둔 port에 막혀 다시 켜는 몫(embedded-port 시험). 그 시도는 Postgres가 port를 잡지 못해 곧
@@ -195,10 +187,11 @@ const portConflictMs = (portAttempts - 1) * pgCtlQuickMs;
 export const embeddedStartWaitMs =
   ownerCheckAllowanceMs +
   // initdb는 새 폴더(PG_VERSION 없음)에서만 돌고, 막 만든 폴더에는 잠금 파일이 없어 남은 것 정지가 돌지 않는다. 둘 중 하나만이다.
-  Math.max(initdbAllowanceMs, leftoverStopMs) +
+  Math.max(initdbLimitMs, leftoverStopMs) +
   pgCtlStartMs +
   portConflictMs +
-  localQueryAllowanceMs +
+  // `openDatabase`가 막 켠 cluster에 앱 DB를 만든다.
+  ensureDatabaseMs +
   outerMarginMs;
 
 /**
