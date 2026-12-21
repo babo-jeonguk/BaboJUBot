@@ -17,7 +17,7 @@ import {
 import { stageTierMs, type Deadline } from "@babojubot/process/test-support";
 import { stagedCall, type StagedLimits } from "@babojubot/process/staged-call";
 import { callPlanOf } from "./call-plans.ts";
-import { callUsersEnded } from "./users-ended.ts";
+import { callUsersEnded, usersEndedOf } from "./users-ended.ts";
 import { usersEnded } from "./process.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -573,6 +573,28 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
     );
     return { run, finished };
   };
+  /**
+   * 제어 객체가 없는 제품 호출(격리 확인 등)을 단계로 맡긴다: 정리는 호출이 돌려준 Promise에 단 쓰는 쪽의 끝 뒤에 다른 것을 놓는다.
+   * 달지 않은 호출은 넘기지 않아, 정리는 호출 전체의 끝을 쓰는 쪽의 상한(`usersMs`) 안에 기다린다.
+   */
+  const ownCallInStages = <R>(
+    signal: AbortSignal,
+    start: (signal: AbortSignal) => Promise<R>,
+    limits: { endMs: number; usersMs: number }
+  ) => {
+    if (!face.stagedCall)
+      throw new TypeError("only a tiered owner owns a call in stages");
+    return face.stagedCall(
+      (stop, handOver) => {
+        const running = start(AbortSignal.any([signal, stop]));
+        const ended = usersEndedOf(running);
+        if (ended) handOver(ended);
+        return running;
+      },
+      limits,
+      "provider run"
+    );
+  };
   /** `done`은 끝의 증거가 아니므로 판정하지 않고, 트리의 끝은 경계 대역이 맡은 실제 끄기가 확인한다(`treeScene`). 대역이 없는 파일에서는 던진다. */
   const ownBrokenRun = <
     T extends { end: () => void; done: Promise<{ broken: boolean }> },
@@ -619,6 +641,7 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
     },
     /** 프로바이더 연결 밖의 제품 호출(격리 환경 확인 등)에 쓴다. */
     ownCall,
+    ownCallInStages,
     ownProvider,
     /** 시험 파일은 가져온 factory를 이것으로 한 번 묶어 쓰므로, 시험 표나 연결 설정에 값으로 넘긴 factory로 만든 연결도 정리에서 빠지지 않는다. */
     owning<A extends unknown[], T extends Provider>(
