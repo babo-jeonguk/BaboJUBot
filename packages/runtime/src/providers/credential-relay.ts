@@ -75,7 +75,37 @@ type GrantState = {
   inflight: Set<{ destroy: () => void }>;
   failure: AbortController;
   release: () => void;
+  work: GrantWork;
 };
+
+type GrantWork = ReturnType<typeof grantWork>;
+
+/** 원본 읽기는 끊을 수 없어 거둔 뒤에도 이어지므로, 거둔 뒤 남은 요청 일이 다 끝나야 한 번 알린다. */
+function grantWork() {
+  const drained = Promise.withResolvers<void>();
+  let open = 0;
+  let revoked = false;
+  const check = () => {
+    if (revoked && open === 0) drained.resolve();
+  };
+  return {
+    drained: drained.promise,
+    enter() {
+      open++;
+      let left = false;
+      return () => {
+        if (left) return;
+        left = true;
+        open--;
+        check();
+      };
+    },
+    revoke() {
+      revoked = true;
+      check();
+    },
+  };
+}
 
 /** 거두지 못한 권한이 오래 남지 않게 한다. */
 const grantLifetimeMs = 12 * 60 * 60 * 1000;
@@ -242,6 +272,7 @@ export function createCredentialRelay(options: {
     if (failure) state.failure.abort(new Error("credential relay failed"));
     for (const request of state.inflight) request.destroy();
     state.inflight.clear();
+    state.work.revoke();
   };
   const fail = (cause: RelayFailure, credential?: string) => {
     if (!failed) {
@@ -288,6 +319,7 @@ export function createCredentialRelay(options: {
       const token = randomBytes(32).toString("base64url");
       const failure = new AbortController();
       const stop = () => revoke(token, false);
+      const work = grantWork();
       grants.set(token, {
         organizationId,
         runId,
@@ -295,6 +327,7 @@ export function createCredentialRelay(options: {
         inflight: new Set(),
         failure,
         release: () => signal.removeEventListener("abort", stop),
+        work,
       });
       signal.addEventListener("abort", stop, { once: true });
       if (signal.aborted) stop();
@@ -305,10 +338,12 @@ export function createCredentialRelay(options: {
         failed: failure.signal,
         revoke: stop,
       };
-      recordUsersEnded(issued, Promise.resolve());
+      recordUsersEnded(issued, work.drained);
       return issued;
     },
     handle(req, res) {
+      // 경로를 받은 요청의 일을 권한에 센다. 답을 넘기기 시작하면 그 답의 끝이 넘겨받는다.
+      let leave: (() => void) | undefined;
       void (async () => {
         // 이 중계가 발급한 권한인 값만 본다. 서로 다른 권한 둘을 실은 요청은 어느 실행인지 정할 수 없어 거부한다.
         const known = [
@@ -338,6 +373,7 @@ export function createCredentialRelay(options: {
             candidate.method === method && candidate.path === target.pathname
         );
         if (!route) return deny(res, 403, "relay_route_refused");
+        leave = state.work.enter();
         // 거둔 뒤나 프로그램이 연결을 끊은 뒤 끝난 원본 읽기는 쓰지 않는다.
         let gone = false;
         res.once("close", () => {
@@ -396,9 +432,12 @@ export function createCredentialRelay(options: {
           if (!route.fixed) fail("unusable", credential);
           return deny(res, 503, "relay_unavailable");
         }
+        const leaveWithAnswer = leave;
+        leave = undefined;
         // 중계가 끊은 것(떠남·취소)이 먼저 알려지므로 뒤따르는 상류 오류를 상류 장애로 남기지 않는다.
         const answer = passAnswer<"guard">(outgoing, res, (end) => {
           done();
+          leaveWithAnswer();
           switch (end.by) {
             // 프로그램이 끝까지 받았거나 먼저 떠났거나, 중계가 스스로 거부했거나, 실행 취소·권한 회수로 중계가 끊었다. 모두 답이다.
             case "complete":
@@ -496,12 +535,14 @@ export function createCredentialRelay(options: {
             );
           answer.cancel();
         });
-      })().catch((error: unknown) => {
-        console.warn(
-          `[provider] the relay failed a request (${failureCode(error)})`
-        );
-        deny(res, 500, "relay_failed");
-      });
+      })()
+        .catch((error: unknown) => {
+          console.warn(
+            `[provider] the relay failed a request (${failureCode(error)})`
+          );
+          deny(res, 500, "relay_failed");
+        })
+        .finally(() => leave?.());
     },
   };
 }
