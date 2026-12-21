@@ -96,13 +96,15 @@ export type StagedRelease<R> =
   | { whenEnded: (acquired: R, deadline: StageDeadline) => Promise<unknown> };
 
 /**
- * 티어 소유자의 획득 선언. `cap`은 끝을 확인하는 상한(기본 `step`), `releaseCap`은 놓기·판정·끝난 뒤 놓기의 상한(기본 `step`)이다.
+ * 티어 소유자의 획득 선언. `cap`은 끝을 확인하는 상한(기본 `step`), `releaseCap`은 놓기·끝난 뒤 놓기의 상한(기본 `step`),
+ * `judgementCap`은 거절된 시작의 판정 상한(기본 `releaseCap`)이다.
  * `cancel`을 선언하면 정리의 첫 단계에서 `start`가 받은 신호를 멈추고 그 끝을 `endMs` 안에 확인한다. `independent` 놓기는 차례를 기다리지 않는다.
  */
 export type AcquireDeclared<R> = {
   cap?: number;
   cancel?: { endMs: number };
   releaseCap?: number;
+  judgementCap?: number;
   independent?: true;
   failedStart?: (
     failure: unknown,

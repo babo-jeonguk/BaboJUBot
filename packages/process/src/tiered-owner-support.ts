@@ -100,6 +100,17 @@ const longest = (terms: readonly CleanupTerm[]) =>
  * 정리가 걸릴 수 있는 가장 긴 시간과 그 항들. 끝 확인은 함께 돌아 가장 긴 것 하나, 차례 놓기는 합과 가장 긴 독립 놓기 중 긴 쪽,
  * 판정·끝난 뒤 놓기·폴더 지우기는 하나씩 차례로 돈다. 항은 정리가 도는 차례(늦게 얻은 것부터)다.
  */
+/** 정리 단계의 상한: 거절된 시작의 판정은 자기 상한, 놓기는 놓기 상한이다. */
+function capOf(kind: CleanupKind, entry: OwnerEntry) {
+  switch (kind) {
+    case "judgement":
+      return entry.judgementMs;
+    case "release":
+    case "release after the end":
+      return entry.releaseMs;
+  }
+}
+
 function cleanupChain(entries: readonly OwnerEntry[]) {
   const later = [...entries].reverse();
   const term = (
@@ -114,17 +125,19 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
     typeof entry.release === "function" &&
     entry.independent === independent &&
     releasing(entry);
-  // 아직 서지 않은 시작은 얻으면 놓기만, 거절되면 판정만 돈다(결과는 한 번만 선다): 두 단계는 같은 상한이라 놓기 하나로 센다.
+  // 아직 서지 않은 시작은 얻으면 놓기만, 거절되면 판정만 돈다(결과는 한 번만 선다): 둘 중 긴 상한 하나로 센다.
   const eitherOf = (entry: OwnerEntry) =>
     entry.failedStart !== undefined &&
     entry.outcome === undefined &&
     typeof entry.release === "function";
   const releaseTerm = (entry: OwnerEntry, named: CleanupTerm["term"]) =>
-    term(
-      entry,
-      eitherOf(entry) ? "release or judgement" : named,
-      entry.releaseMs
-    );
+    eitherOf(entry)
+      ? term(
+          entry,
+          "release or judgement",
+          Math.max(entry.releaseMs, entry.judgementMs)
+        )
+      : term(entry, named, entry.releaseMs);
   const confirmation = longest(
     entries
       .filter((entry) => entry.outcome === undefined)
@@ -148,7 +161,7 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
           entry.outcome?.acquired !== true &&
           !eitherOf(entry)
       )
-      .map((entry) => term(entry, "judgement", entry.releaseMs)),
+      .map((entry) => term(entry, "judgement", entry.judgementMs)),
     ...later
       .filter(
         (entry) =>
@@ -298,7 +311,14 @@ export function tieredRoundsOn(
       liveBody(owning);
       refuseCap(entry.what, entry.startMs);
       refuseNonDuration("releaseCap", entry.releaseMs);
+      refuseNonDuration("judgementCap", entry.judgementMs);
       if (entry.cancellable) refuseNonDuration("endMs", entry.confirmMs);
+      // 판정은 차례 놓기 뒤에 하나씩 돌아, 곁에서 도는 놓기와 한 항으로 셀 수 없다.
+      if (entry.independent && entry.failedStart)
+        throw new TestResourceMisuse({
+          code: "JUDGED_INDEPENDENT_START",
+          what: entry.what,
+        });
       if (!entry.cancellable && entry.startMs > stageTierMs.boot)
         throw new TestResourceMisuse({
           code: "UNCANCELLABLE_CAP",
@@ -330,20 +350,15 @@ export function tieredRoundsOn(
         : failure,
     stage: (kind, entry, run) => {
       const stage = cleanupCodes[kind];
+      const ms = capOf(kind, entry);
       return staged(
         kind,
         entry,
         {
           stage,
-          ms: entry.releaseMs,
+          ms,
           expired: (waiting) =>
-            stageTimeout(
-              stage,
-              entry.releaseMs,
-              entry.what,
-              entry.owning,
-              waiting
-            ),
+            stageTimeout(stage, ms, entry.what, entry.owning, waiting),
         },
         run
       );
@@ -511,6 +526,7 @@ export function tieredRoundsOn(
       cap = stageTierMs.step,
       cancel,
       releaseCap = stageTierMs.step,
+      judgementCap = releaseCap,
       independent,
       failedStart,
       failedRelease,
@@ -520,6 +536,7 @@ export function tieredRoundsOn(
       startMs: cap,
       confirmMs: cancel?.endMs,
       releaseMs: releaseCap,
+      judgementMs: judgementCap,
       cancellable: cancel !== undefined,
       independent: independent === true,
       failedStart,

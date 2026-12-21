@@ -148,6 +148,7 @@ type TestResourceMisuseDetail =
       budgetMs: number;
     }
   | { code: "UNCANCELLABLE_CAP"; what: string; capMs: number }
+  | { code: "JUDGED_INDEPENDENT_START"; what: string }
   | {
       code: "CLEANUP_OVER_LIMIT";
       what: string;
@@ -169,7 +170,7 @@ type TestResourceMisuseDetail =
   | { code: "SUITE_TIER"; suite: string; tier: TierName; suiteTier: TierName }
   | {
       code: "LIMIT_NOT_DURATION";
-      limit: "cap" | "releaseCap" | "endMs" | "suiteSetupMs";
+      limit: "cap" | "releaseCap" | "judgementCap" | "endMs" | "suiteSetupMs";
       value: string;
     };
 
@@ -241,6 +242,8 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return `${detail.what}: its cap of ${detail.capMs} ms is longer than the ${detail.tier} tier of ${detail.budgetMs} ms`;
     case "UNCANCELLABLE_CAP":
       return `${detail.what}: a cap of ${detail.capMs} ms is longer than the boot stage; declare how it is cancelled`;
+    case "JUDGED_INDEPENDENT_START":
+      return `${detail.what}: a start judged on its refusal is released in the ordered releases, since its judgement runs after them`;
     case "CLEANUP_OVER_LIMIT":
       return `${detail.what} would make the cleanup take up to ${detail.wMs} ms: ${detail.chain.map(({ what, term, ms }) => `${term} of ${what} ${ms} ms`).join(" + ")}`;
     case "RUNNER_STATE":

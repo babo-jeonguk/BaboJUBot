@@ -118,6 +118,8 @@ export type OwnerEntry = {
   startMs: number;
   confirmMs: number;
   releaseMs: number;
+  /** 거절된 시작의 판정 상한. */
+  judgementMs: number;
   independent: boolean;
   /** `start`가 받는 신호. 취소를 선언한 획득(`cancellable`)만 정리의 첫 동기 단계에서 회차의 취소 사유로 멈춘다. */
   controller: AbortController;
@@ -189,6 +191,7 @@ export type EntryOptions<R> = {
   startMs: number;
   confirmMs?: number;
   releaseMs: number;
+  judgementMs?: number;
   cancellable?: boolean;
   independent?: boolean;
   kind?: "step";
@@ -276,6 +279,7 @@ export function ownerCore(
       startMs: options.startMs,
       confirmMs: options.confirmMs ?? options.startMs,
       releaseMs: options.releaseMs,
+      judgementMs: options.judgementMs ?? options.releaseMs,
       independent: options.independent ?? false,
       controller,
       cancellable: options.cancellable ?? false,
