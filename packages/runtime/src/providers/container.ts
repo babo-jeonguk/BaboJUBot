@@ -616,6 +616,40 @@ export async function removeContainer(
   return false;
 }
 
+export type ContainerLeaseDetail =
+  | { code: "LEASE_ENDED" | "LEASE_LAUNCHED"; container: string }
+  | { code: "REMOVE_UNCONFIRMED"; container: string };
+
+export class ContainerLeaseFailure extends Error {
+  readonly detail: ContainerLeaseDetail;
+  constructor(detail: ContainerLeaseDetail, options?: ErrorOptions) {
+    super(detail.code, options);
+    this.name = "ContainerLeaseFailure";
+    this.detail = detail;
+  }
+}
+
+export type ContainerLease = {
+  readonly name: string;
+  launch<T>(
+    create: (name: string) => T,
+    closed: (made: T) => Promise<unknown>
+  ): T;
+  end(): Promise<void>;
+};
+
+export function reserveContainer(
+  _settings: ContainerSettings,
+  prefix = "babojubot"
+): ContainerLease {
+  const name = `${prefix}-${crypto.randomUUID()}`;
+  return {
+    name,
+    launch: (create) => create(name),
+    end: async () => undefined,
+  };
+}
+
 // 막힘으로 세는 답은 직접 연결의 거부(연결 거부·경로 없음·권한 거부)와 중계의 주소 거부(403 address_not_allowed)뿐이다.
 // 중계의 답은 Node HTTP 파서가 다 읽은 머리로만 판정한다. 그 밖의 답·오류·시한은 닿았는지 확인하지 못한 것이라 원인만 남긴다.
 const probeScript = `
