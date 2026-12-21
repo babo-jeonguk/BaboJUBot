@@ -6,7 +6,10 @@ import { neverAborted } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { containerRunEndMs, startProcess, usersEnded } from "./process.ts";
 import type { RelayHub } from "./relay.ts";
-import { sharedRelayHub } from "./shared-relay-hub-support.ts";
+import {
+  sharedRelayHub,
+  sharedRelayHubWithoutToolsEnd,
+} from "./shared-relay-hub-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -27,7 +30,7 @@ declare module "@babojubot/process/test-support" {
 
 const folders = testFolders({ tier: "process" });
 const relayHub = sharedRelayHub(folders);
-const relayHubWithoutToolsEnd = sharedRelayHub(folders, "none");
+const relayHubWithoutToolsEnd = sharedRelayHubWithoutToolsEnd(folders);
 const fakeDocker = path.resolve("test-fixtures", "fake-docker.mjs");
 
 // 프로그램은 중계의 도구 경로에 한 번 묻고 나서 프레임을 낸다.

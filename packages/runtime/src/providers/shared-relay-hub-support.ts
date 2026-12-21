@@ -93,13 +93,9 @@ export function relayHubShare(toolsEnd: FixedToolsEnd = "promise") {
   };
 }
 
-/**
- * 이 파일의 시험이 함께 빌리는 relay hub. 파일 준비에서 얻어 파일 끝에 닫고, 시험마다 그 시험이 연 중계가 다 닫혔는지 본다.
- * 시험의 티어 소유자(`testFolders({ tier })`)를 만든 뒤에 부른다: 시험마다의 확인이 그 소유자의 회차에 맡겨진다.
- */
-export function sharedRelayHub(
+function borrowedHub(
   folders: Pick<TieredOwner, "restore">,
-  toolsEnd: FixedToolsEnd = "promise"
+  toolsEnd: FixedToolsEnd
 ) {
   const share = relayHubShare(toolsEnd);
   let close: (() => Promise<void>) | undefined;
@@ -113,4 +109,19 @@ export function sharedRelayHub(
     await close?.();
   });
   return share.hub;
+}
+
+/**
+ * 이 파일의 시험이 함께 빌리는 relay hub. 파일 준비에서 얻어 파일 끝에 닫고, 시험마다 그 시험이 연 중계가 다 닫혔는지 본다.
+ * 시험의 티어 소유자(`testFolders({ tier })`)를 만든 뒤에 부른다: 시험마다의 확인이 그 소유자의 회차에 맡겨진다.
+ */
+export function sharedRelayHub(folders: Pick<TieredOwner, "restore">) {
+  return borrowedHub(folders, "promise");
+}
+
+/** 도구 hook이 Promise를 돌려주지 않아(서버의 express 앱처럼) 중계가 쓴 쪽의 끝을 모르는 길을 시험할 때만 쓴다. */
+export function sharedRelayHubWithoutToolsEnd(
+  folders: Pick<TieredOwner, "restore">
+) {
+  return borrowedHub(folders, "none");
 }
