@@ -18,6 +18,7 @@ export {
   TreeStopFailure,
   treeRunEndMs,
   treeStopMs,
+  type StartFailure,
   type TreeStopCode,
 } from "./supervised.ts";
 export { cleanupAnswerMs } from "./supervisor.ts";

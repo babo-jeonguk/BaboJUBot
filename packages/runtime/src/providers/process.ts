@@ -17,6 +17,7 @@ import {
   treeStopMs,
   TreeLaunchRefused,
   type Clock,
+  type StartFailure,
 } from "@babojubot/process";
 import type { ContainerLaunch } from "./container.ts";
 import {
@@ -251,9 +252,11 @@ export function startProcess(options: {
   let broken = false,
     leaderExited = false;
   let startFailure: string | undefined, inputFailure: string | undefined;
+  let startProblem: StartFailure | undefined;
   void tree.started.then((start) => {
     if (start.kind === "failed") {
       broken = true;
+      startProblem = start.failure;
       startFailure =
         start.error === undefined ? "start_failed" : failureCode(start.error);
       // 시작 오류(ENOENT 등)는 경로·로그인 내용이 섞일 수 있어 문구 대신 짧은 이름만 남긴다.
@@ -382,6 +385,8 @@ export function startProcess(options: {
     /** 시작 실패·입력 실패처럼 끝을 확인한 뒤의 `broken`과 다르다. 실행 시도 폴더는 이 값으로 지울지 정한다. */
     ended: boolean;
     causes: readonly string[];
+    /** 시작하지 못한 까닭. `causes`의 짧은 이름은 여러 까닭을 하나로 합친다. */
+    startProblem?: StartFailure;
     stderr: string;
   }>((resolve) => {
     /** 남긴 자식이 출력을 쥐고 있어도 출력이 닫히기를 시간으로 기다리지 않는다: 중계를 닫고 트리를 끈 뒤 닫힌 출력을 끝까지 읽는다. */
@@ -502,6 +507,7 @@ export function startProcess(options: {
           broken,
           ended: stopped && outputClosed && containerGone,
           causes,
+          ...(startProblem !== undefined && { startProblem }),
           stderr,
         });
       })();
