@@ -22,6 +22,7 @@ import {
   type CleanupTerm,
 } from "./resource-owner-failure.ts";
 import {
+  cleanupGroups,
   folderPath,
   ownedChildParts,
   ownedGateParts,
@@ -60,6 +61,9 @@ import {
   type StageDeadline,
 } from "./within-support.ts";
 import { withinOn } from "./within.ts";
+
+/** 사슬을 만드는 입구의 열쇠: 시험 파일은 소유자에서 이것을 부르지 않고 `separateCleanup`만 쓴다. */
+const separating = Symbol("separate cleanup");
 
 /** 구조 필드가 없는 단계. 본문의 기다림과 소유자의 정리 단계는 이것만 받는다. */
 type BareStageCode = {
@@ -111,7 +115,7 @@ function capOf(kind: CleanupKind, entry: OwnerEntry) {
   }
 }
 
-function cleanupChain(entries: readonly OwnerEntry[]) {
+function groupChain(entries: readonly OwnerEntry[]) {
   const later = [...entries].reverse();
   const term = (
     entry: OwnerEntry,
@@ -180,6 +184,20 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
       )
       .map((entry) => term(entry, "folder removal", folderRemoveMs)),
   ];
+  return { ms: sum(chain), chain };
+}
+
+/** 사슬들은 함께 돌아 가장 긴 사슬 하나, 사슬 밖의 것은 모든 사슬 뒤에 돈다: 실행과 같은 묶음(`cleanupGroups`)으로 센다. */
+function cleanupChain(entries: readonly OwnerEntry[]) {
+  const { separate, shared } = cleanupGroups(entries);
+  const longestApart = separate
+    .map(groupChain)
+    .reduce<ReturnType<typeof groupChain> | undefined>(
+      (found, group) =>
+        found === undefined || group.ms > found.ms ? group : found,
+      undefined
+    );
+  const chain = [...(longestApart?.chain ?? []), ...groupChain(shared).chain];
   return { ms: sum(chain), chain };
 }
 
@@ -313,6 +331,24 @@ export function tieredRoundsOn(
       refuseNonDuration("releaseCap", entry.releaseMs);
       refuseNonDuration("judgementCap", entry.judgementMs);
       if (entry.cancellable) refuseNonDuration("endMs", entry.confirmMs);
+      // 사슬 밖의 것은 모든 사슬 뒤에 놓여, 사슬보다 늦게 얻으면 그것에 기댄 것이 먼저 놓인다.
+      if (
+        entry.chain === undefined &&
+        owning.entries.some((owned) => owned.chain !== undefined)
+      )
+        throw new TestResourceMisuse({
+          code: "SHARED_AFTER_SEPARATE",
+          what: entry.what,
+        });
+      if (
+        entry.chain !== undefined &&
+        typeof entry.release === "object" &&
+        "restore" in entry.release
+      )
+        throw new TestResourceMisuse({
+          code: "RESTORE_IN_SEPARATE",
+          what: entry.what,
+        });
       // 판정은 차례 놓기 뒤에 하나씩 돌아, 곁에서 도는 놓기와 한 항으로 셀 수 없다.
       if (entry.independent && entry.failedStart)
         throw new TestResourceMisuse({
@@ -505,6 +541,38 @@ export function tieredRoundsOn(
     Promise.reject(
       new TestResourceMisuse({ code: "NOT_ACQUISITION", what: stage })
     );
+  /** 따로 정리하는 사슬 안에서 다른 사슬의 것을 쓰면 그 실패. 사슬 밖(본문)과 사슬 밖의 것은 모든 사슬과 함께 쓴다. */
+  const crossing = (entry: OwnerEntry) => {
+    const from = core.chainOf();
+    return entry.chain === undefined ||
+      from === undefined ||
+      entry.chain === from
+      ? undefined
+      : new TestResourceMisuse({
+          code: "CROSS_CHAIN",
+          what: entry.what,
+          chain: entry.chain.what,
+          from: from.what,
+        });
+  };
+  /** 다른 사슬이 지울 폴더 안의 곳이면 그 폴더의 획득으로 거절한다: 그 사슬은 이 사슬과 함께 지운다. */
+  const refuseInsideOtherChain = (place: string) => {
+    for (const entry of core.open().entries) {
+      const { outcome, release } = entry;
+      if (outcome?.acquired !== true || crossing(entry) === undefined) continue;
+      const folders =
+        release === "remove folder"
+          ? [outcome.value]
+          : typeof release === "object" && "removeFolders" in release
+            ? release.removeFolders(outcome.value)
+            : [];
+      for (const folder of folders) {
+        const relative = path.relative(folderPath(folder, entry.what), place);
+        if (!relative.startsWith("..") && !path.isAbsolute(relative))
+          throw crossing(entry);
+      }
+    }
+  };
 
   function acquire<F extends (signal: AbortSignal) => Promise<unknown>>(
     start: F,
@@ -647,12 +715,17 @@ export function tieredRoundsOn(
   /** 기다림의 `unless`: 이 소유자의 관찰이나 획득이 아니면 `null`. */
   const endOf = (
     unless: Acquiring<unknown> | Observation<unknown>
-  ): { ended: Promise<unknown>; observing?: Observing } | null => {
+  ):
+    | { ended: Promise<unknown>; observing?: Observing }
+    | { crossed: TestResourceMisuse }
+    | null => {
     const observing = observations.get(unless);
     if (observing) return { ended: observing.arrived, observing };
-    return unless instanceof Promise && core.byStarted.has(unless)
-      ? { ended: unless }
-      : null;
+    if (!(unless instanceof Promise)) return null;
+    const entry = core.byStarted.get(unless);
+    if (!entry) return null;
+    const crossed = crossing(entry);
+    return crossed ? { crossed } : { ended: unless };
   };
 
   const owner = {
@@ -662,6 +735,8 @@ export function tieredRoundsOn(
       <T>(acquired: Acquiring<T>, stage: BareStageCode): Promise<T> => {
         const entry = core.byStarted.get(acquired);
         if (!entry) return notAcquisition(stage);
+        const crossed = crossing(entry);
+        if (crossed) return Promise.reject(crossed);
         // 획득의 거절은 등록이 받아 둔다: 기다림이 판정에서 거절돼도 버려지지 않는다.
         const waited = awaitedLater(acquired);
         return acquiredWait(entry, stage, () => waited);
@@ -674,6 +749,8 @@ export function tieredRoundsOn(
     ): Promise<unknown> => {
       const entry = core.byStarted.get(acquired);
       if (!entry) return notAcquisition(stage);
+      const crossed = crossing(entry);
+      if (crossed) return Promise.reject(crossed);
       const refusing = awaitedLater(acquired);
       return acquiredWait(entry, stage, () =>
         refusing.then(
@@ -731,6 +808,8 @@ export function tieredRoundsOn(
         );
       const ending = unless === undefined ? undefined : endOf(unless);
       if (ending === null) return notAcquisition(stage);
+      if (ending !== undefined && "crossed" in ending)
+        return Promise.reject(ending.crossed);
       const parts = ending?.observing
         ? [observing, ending.observing]
         : [observing];
@@ -762,6 +841,8 @@ export function tieredRoundsOn(
     /** 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이 아닌 값은 거절한다. */
     end: async (acquired: object): Promise<void> => {
       const entry = core.endable(acquired);
+      const crossed = crossing(entry);
+      if (crossed) throw crossed;
       const value =
         acquired instanceof Promise
           ? await acquiredWait<unknown>(
@@ -792,14 +873,18 @@ export function tieredRoundsOn(
         arrived: observation(fired.promise),
       };
     },
-    make: (prefix: string, base = tmpdir()) =>
-      acquire(
+    make: (prefix: string, base = tmpdir()) => {
+      refuseInsideOtherChain(base);
+      return acquire(
         () => mkdtemp(path.join(base, prefix)),
         "remove folder",
         "a test folder being made"
-      ),
-    adopt: (folder: string) =>
-      acquire(() => folder, "remove folder", "an adopted test folder"),
+      );
+    },
+    adopt: (folder: string) => {
+      refuseInsideOtherChain(folder);
+      return acquire(() => folder, "remove folder", "an adopted test folder");
+    },
     /** 얻는 것이 없는 정리 단계(판정·기록 확인 등)만 맡긴다. 자원은 `acquire`로 얻는다. */
     own: (
       step: (deadline: StageDeadline) => Promise<unknown>,
@@ -830,6 +915,9 @@ export function tieredRoundsOn(
       const child = ownedChildParts(launch);
       return acquire(child.start, child.release, "a test program");
     },
+    /** `separateCleanup`만 부른다: 그 안에서 맡긴 것은 따로 정리하는 사슬 하나가 된다. */
+    [separating]: <T>(what: string, work: () => T): T =>
+      core.separately(what, work),
     /**
      * 시험 대상 회차를 이 회차의 정리에 맡긴다. 정리는 무엇을 놓기 전에 그 회차를 단계 시한 없이 닫는다: 그 끝은 그 회차의 단계
      * 시한과 백스톱이 보장한다. `make`가 받는 길이는 그 회차 몫을 뺀 이 정리의 길이다.
@@ -1049,7 +1137,7 @@ export function separateCleanup<T>(
   what: string,
   work: () => T
 ): T {
-  return [owner, what].length ? work() : work();
+  return owner[separating](what, work);
 }
 
 declare const restoring: unique symbol;

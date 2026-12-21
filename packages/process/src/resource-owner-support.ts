@@ -142,7 +142,30 @@ export type OwnerEntry = {
   released?: true;
   /** 이 획득의 놓기 실행(한 번만). 시험이 중간에 끝을 청했으면(`end`) 그때 시작하고, 정리는 같은 실행의 결과를 받는다. */
   ending?: Promise<Ending>;
+  /** 이 획득을 맡긴 따로 정리하는 사슬. 없으면 모든 사슬 뒤에 정리한다. */
+  chain?: SeparateChain;
 };
+
+/** 다른 사슬과 함께 정리되는 사슬 하나. 정리 계획과 실행은 같은 묶음(`cleanupGroups`)을 쓴다. */
+export type SeparateChain = { readonly what: string };
+
+/**
+ * 정리의 그래프: 따로 정리하는 사슬마다의 획득(처음 맡긴 차례)과 사슬 밖의 획득. 정리 길이의 셈과 정리 실행이 함께 쓴다.
+ */
+export function cleanupGroups(entries: readonly OwnerEntry[]) {
+  const separate = new Map<SeparateChain, OwnerEntry[]>();
+  const shared: OwnerEntry[] = [];
+  for (const entry of entries) {
+    if (entry.chain === undefined) {
+      shared.push(entry);
+      continue;
+    }
+    const group = separate.get(entry.chain) ?? [];
+    group.push(entry);
+    separate.set(entry.chain, group);
+  }
+  return { separate: [...separate.values()], shared };
+}
 
 /** 정리의 차례 사슬에서 놓는 것: 함수 놓기를 가진 획득과 되돌리기. */
 type Releasable = OwnerEntry &
@@ -244,6 +267,8 @@ export function ownerCore(
     cancelReason: new TestResourceFailure({ code: "CLOSED" }),
   });
   let round = opened();
+  // 따로 정리하는 사슬 안에서 맡긴 것(그 안에서 시작한 늦은 일이 맡긴 것까지)은 그 사슬에 든다.
+  const chains = callAttribution<SeparateChain>();
   // 획득의 시작은 그 회차의 문맥에서 돈다(`rounds`). 그 시작이 일으킨 늦은 일(제품이 늦게 띄운 트리 등)은 다음 회차가 열렸어도 자기
   // 회차를 찾아, 닫혔으면 시작하지 않고 던진다. 문맥 밖(시험 본문)은 지금 회차다.
   const open = () => {
@@ -287,6 +312,7 @@ export function ownerCore(
       // 획득마다 값의 형이 다르다. 등록할 때 형이 맞춘 판정을 값의 형을 지우고 담는다.
       failedStart: options.failedStart as OwnerEntry["failedStart"],
       failedRelease: options.failedRelease as OwnerEntry["failedRelease"],
+      chain: chains.current(),
     };
     timing.admit?.(entry, owning);
     owning.progress.add(progress);
@@ -468,7 +494,32 @@ export function ownerCore(
           (failure: unknown) => [failure]
         ))
       );
-    const entries = ending.entries.splice(0);
+    // 사슬들은 함께 정리하고, 사슬 밖의 것은 모든 사슬이 끝난 뒤에 정리한다. 한 사슬의 실패는 다른 사슬을 멈추지 않지만, 실패가 있으면
+    // 사슬 밖의 폴더는 남긴다(사슬이 남긴 것이 그 안에 있을 수 있다).
+    const { separate, shared } = cleanupGroups(ending.entries.splice(0));
+    const held = endFailures.length > 0 || nestedFailures.length > 0;
+    // 사슬이 없으면 기다리지 않는다: 끝 확인의 기한이 정리를 시작한 그 차례에 선다.
+    const apart =
+      separate.length === 0
+        ? []
+        : (
+            await Promise.all(
+              separate.map((entries) => cleanGroup(ending, entries, held))
+            )
+          ).flat();
+    return [
+      ...endFailures,
+      ...nestedFailures,
+      ...apart,
+      ...(await cleanGroup(ending, shared, held || apart.length > 0)),
+    ];
+  }
+  /** 획득 묶음 하나의 정리: 끝 확인, 놓기, 판정, 끝난 뒤 놓기, 폴더 지우기 차례다. `held`면 실패가 이미 있어 폴더를 남긴다. */
+  async function cleanGroup(
+    ending: OwnerRound,
+    entries: readonly OwnerEntry[],
+    held: boolean
+  ): Promise<unknown[]> {
     const confirmations = await Promise.all(
       entries.map(async (entry) => {
         try {
@@ -568,8 +619,6 @@ export function ownerCore(
       Promise.allSettled(releasing(true).map((release) => release())),
     ]);
     const failures = [
-      ...endFailures,
-      ...nestedFailures,
       ...unconfirmedFailures,
       ...failedAcquisitions,
       ...ordered,
@@ -578,7 +627,7 @@ export function ownerCore(
       ),
       ...(await attemptEach(judgements)),
     ];
-    if (failures.length) return failures;
+    if (held || failures.length) return failures;
     const afterEnd = await attemptEach(
       taken
         .flatMap(({ entry, value }) => {
@@ -618,6 +667,13 @@ export function ownerCore(
   }
   return {
     acquire,
+    /** `work` 안에서 맡긴 것을 따로 정리하는 사슬 하나로 묶는다. 사슬 안의 사슬은 셈과 실행이 한 겹이라 거절한다. */
+    separately: <T>(what: string, work: () => T): T => {
+      if (chains.current() !== undefined)
+        throw new TestResourceMisuse({ code: "SEPARATE_IN_SEPARATE", what });
+      return chains.run({ what }, work);
+    },
+    chainOf: () => chains.current(),
     open,
     reopen,
     close,
