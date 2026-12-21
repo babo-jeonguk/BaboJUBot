@@ -6,6 +6,7 @@ import {
   appendFileSync,
   existsSync,
   readFileSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import net from "node:net";
@@ -166,6 +167,23 @@ if (verb === "run") {
   // so `inspect` finds it; otherwise `inspect` answers "No such container".
   const failing = existsSync(path.join(stateDir, "rm-fails"));
   if (verb === "rm") {
+    // With a <stateDir>/rm-hold folder, `rm` writes `asked` there and waits until the test writes `released`.
+    const hold = path.join(stateDir, "rm-hold");
+    if (existsSync(hold)) {
+      const released = path.join(hold, "released");
+      writeFileSync(path.join(hold, "asked"), "");
+      await new Promise((resolve) => {
+        const watcher = watch(hold, () => {
+          if (!existsSync(released)) return;
+          watcher.close();
+          resolve(undefined);
+        });
+        if (existsSync(released)) {
+          watcher.close();
+          resolve(undefined);
+        }
+      });
+    }
     let relayOpen = false;
     try {
       const relay = readFileSync(path.join(stateDir, "relay-dir"), "utf8");

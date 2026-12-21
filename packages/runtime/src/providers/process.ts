@@ -204,6 +204,11 @@ export function probeEnding(error: unknown): string {
   return failureCode(error);
 }
 
+/** 내부 전용: 실행 시도가 시험·제품의 설비를 더 쓰지 않게 된 때. 공개 결과에 섞지 않는다. */
+export function usersEnded(run: { done: Promise<unknown> }): Promise<void> {
+  return run.done.then(() => undefined);
+}
+
 export function startProcess(options: {
   command: readonly [string, ...string[]];
   args: string[];
