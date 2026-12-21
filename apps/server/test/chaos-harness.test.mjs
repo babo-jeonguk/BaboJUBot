@@ -66,8 +66,8 @@ import { embeddedReleaseMs } from "@babojubot/db/admin";
 import {
   embeddedStartWaitMs,
   ephemeralClusterWaitMs,
-  testRunFolder,
 } from "@babojubot/db/testing";
+import { testRunFolder } from "@babojubot/process/run-folder";
 import { recordRecoveryMs } from "@babojubot/runtime/testing";
 import {
   childServerReadyMs,

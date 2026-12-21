@@ -86,6 +86,36 @@ test("test code may not import a remover from fs under another name", async () =
     );
 });
 
+const releaseRemovals = {
+  "removeFolder in an acquire release": `import { removeFolder } from "@babojubot/process/remove-folder";\nowner.acquire(\n  () => make(),\n  (folder, deadline) => deadline.within(removeFolder(folder), "FOLDER"),\n  "a folder"\n);\n`,
+  "removeFolderWithin in an acquire release": `import { removeFolderWithin } from "@babojubot/process/test-cleanup";\nowner.acquire(\n  () => make(),\n  async (folder) => {\n    await removeFolderWithin(folder, { retries: 5 });\n  },\n  "a folder"\n);\n`,
+  "removeFolder in an own cleanup": `import { removeFolder } from "@babojubot/process/remove-folder";\nowner.own(async () => {\n  await removeFolder(dir);\n}, "a folder");\n`,
+};
+
+for (const [shape, code] of Object.entries(releaseRemovals))
+  test(`test code may not remove a folder by ${shape}`, async () => {
+    for (const place of testPlaces)
+      await reportedAs(
+        code,
+        place,
+        removalRules,
+        [restricted(restrictedSyntax.testFolders.inRelease)],
+        place
+      );
+  });
+
+test("test code may name folders for the owner's folder stage and remove a folder as a step of the scene", async () => {
+  const allowed = [
+    `owner.acquire(() => make(), "remove folder", "a folder");\n`,
+    `owner.acquire(() => make(), { removeFolders: (made) => [made] }, "folders");\n`,
+    `import { removeFolder } from "@babojubot/process/remove-folder";\nawait owner.step("SCENE", () => removeFolder(dir));\n`,
+    `import { removeFolder } from "@babojubot/process/remove-folder";\nowner.acquire(async () => {\n  await removeFolder(dir);\n  return make();\n}, "remove folder", "a folder");\n`,
+  ];
+  for (const code of allowed)
+    for (const place of testPlaces)
+      assert.deepEqual(await lint(code, place, removalRules), [], code);
+});
+
 test("test code may remove files, use recursive elsewhere and call removeFolder", async () => {
   const allowed = [
     // 파일 하나 지우기는 폴더 잠김과 다른 일이다.
@@ -232,6 +262,17 @@ test("a script may not import a remover from fs under another name", async () =>
       place,
       removalRules,
       [restricted(restrictedSyntax.scriptFolders.renamedImport)],
+      place
+    );
+});
+
+test("a script may not remove a folder inside an owner's release", async () => {
+  for (const place of scriptPlaces)
+    await reportedAs(
+      releaseRemovals["removeFolderWithin in an acquire release"],
+      place,
+      removalRules,
+      [restricted(restrictedSyntax.scriptFolders.inRelease)],
       place
     );
 });

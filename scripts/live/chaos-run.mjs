@@ -12,7 +12,6 @@ import {
   settled,
 } from "@babojubot/contracts";
 import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
-import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   awaitedLater,
   folderMakeMs,
@@ -149,25 +148,17 @@ export async function runChaos({
   const secrets = new Set();
   const results = [];
   const fake = connection !== "opencode";
-  // 장면 서버들이 이 폴더의 기록·예산 파일을 쓰므로, 띄운 장면의 정리가 모두 끝났음을 봤을 때만 지운다. 남기는 것은 실패가 아니므로
-  // 소유자의 폴더 단계(`make`)가 아닌 놓기 함수로 고른다.
+  // 장면 서버들이 이 폴더의 기록·예산 파일을 쓰므로, 띄운 장면의 정리가 모두 끝났음을 본문 끝에서 봤을 때만 소유자의 폴더 단계에
+  // 맡긴다. 남기는 것은 실패가 아니다. 본문이 중간에 던지면 정리를 확인하지 못한 것이라 남긴다.
   const uncleaned = [];
   await withOwner(
     async (owner) => {
       const runDir = await owner.within(
         owner.acquire(
           () => mkdtemp(path.join(tmpdir(), "babojubot-chaos-run-")),
-          async (dir, deadline) => {
-            if (uncleaned.length) {
-              console.error(
-                `[chaos] the run folder ${dir} is kept: the cleanup of ${uncleaned.join(", ")} was not confirmed`
-              );
-              return;
-            }
-            await deadline.within(removeFolder(dir), `removing ${dir}`);
-          },
+          "ends by itself",
           "the chaos run folder",
-          { startMs: folderMakeMs, releaseMs: folderRemoveMs }
+          { startMs: folderMakeMs }
         ),
         folderMakeMs,
         "the chaos run folder was not made"
@@ -230,6 +221,11 @@ export async function runChaos({
           `${scene.id} ${scene.title}: ${last.outcome}${last.reason ? ` (${last.reason})` : ""}`
         );
       }
+      if (uncleaned.length)
+        console.error(
+          `[chaos] the run folder ${runDir} is kept: the cleanup of ${uncleaned.join(", ")} was not confirmed`
+        );
+      else owner.adopt(runDir);
     },
     {
       lateFailure: (failure) => {

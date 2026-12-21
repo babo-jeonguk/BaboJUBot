@@ -9,7 +9,7 @@ import type {
   NotificationChannel,
   ProviderConnection,
 } from "@babojubot/contracts";
-import { testRunFolder } from "@babojubot/db/testing";
+import { testRunFolder } from "@babojubot/process/run-folder";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   TestAcquireFailure,

@@ -8,9 +8,7 @@ import {
   realpath,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { removeFolder } from "@babojubot/process/remove-folder";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -33,8 +31,6 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** Antigravity 설정 시험 폴더가 만들어지기까지. */
     AGY_CONFIG_FOLDER: Record<string, never>;
-    /** 설정 시험 폴더를 정리에서 지우기까지. */
-    AGY_CONFIG_FOLDER_REMOVE: Record<string, never>;
     /** 맡긴 설정 정리 스크립트 실행이 끝나기까지. */
     AGY_CONFIG_RUN: Record<string, never>;
     /** 설정 시험의 파일 읽기·쓰기·경로 확인. */
@@ -85,14 +81,10 @@ const createAntigravityProvider = providers.owning(
   antigravityCallLimits
 );
 const ownedLeftover = JSON.stringify({ babojubotOwner: ownerMark });
-async function workspace() {
-  const folder = folders.acquire(
-    () => mkdtemp(path.join(tmpdir(), "agy-config-")),
-    (created, deadline) =>
-      deadline.within(removeFolder(created), "AGY_CONFIG_FOLDER_REMOVE"),
-    "a configuration workspace folder"
-  );
-  const created = await folders.within(folder, "AGY_CONFIG_FOLDER");
+const ownedFolder = () =>
+  folders.within(folders.make("agy-config-"), "AGY_CONFIG_FOLDER");
+async function workspace(created?: string) {
+  created ??= await ownedFolder();
   const root = await folders.step("AGY_CONFIG_READ", () => realpath(created));
   const cwd = path.join(root, "organizations/one/shared");
   const agents = path.join(cwd, ".agents");
@@ -118,12 +110,7 @@ async function workspace() {
       },
       { signal: new AbortController().signal, emit: async () => {} }
     );
-  const close = async () => {
-    await folder;
-    await folders.end(folder);
-  };
   return {
-    close,
     root,
     cwd,
     agents,
@@ -229,9 +216,14 @@ const lastMoment = 10;
 
 it("never removes another organization's file when .agents is swapped at any moment", async () => {
   const results: number[] = [];
+  // 순간마다 새 작업 폴더를 쓰되 한 소유 폴더 아래에 두어, 정리에서 그 폴더 하나만 지운다.
+  const base = await ownedFolder();
   for (const plan of moments(lastMoment)) {
-    const { close, cwd, agents, config, otherAgents, otherConfig } =
-      await workspace();
+    const { cwd, agents, config, otherAgents, otherConfig } = await workspace(
+      await folders.step("AGY_CONFIG_READ", () =>
+        mkdtemp(path.join(base, "moment-"))
+      )
+    );
     await folders.step("AGY_CONFIG_READ", async () => {
       await writeFile(config, ownedLeftover);
       await writeFile(otherConfig, ownedLeftover);
@@ -245,7 +237,6 @@ it("never removes another organization's file when .agents is swapped at any mom
       await folders.step("AGY_CONFIG_READ", () => readFile(otherConfig, "utf8"))
     ).toBe(ownedLeftover);
     results.push(status);
-    await close();
   }
   expect(results).toContain(0);
   expect(results.some((status) => status !== 0)).toBe(true);

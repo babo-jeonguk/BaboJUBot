@@ -198,6 +198,7 @@ const processEntries = {
     "@babojubot/process/call-arming",
     "@babojubot/process/fs-swap",
     "@babojubot/process/test-tiers",
+    "@babojubot/process/run-folder",
   ],
 };
 
@@ -214,6 +215,8 @@ const processTestBodyEntries = [
 const removers = "/^(rm|rmSync|rmdir|rmdirSync)$/";
 const recursiveRemovers = "/^(rm|rmSync)$/";
 const folderRemovers = "/^(rmdir|rmdirSync)$/";
+// 폴더 지우기 도움(removeFolder·removeFolderWithin).
+const folderHelpers = "/^(removeFolder|removeFolderWithin)$/";
 const removeFolderMessage =
   "시험의 폴더 지우기는 removeFolder(@babojubot/process/remove-folder)로 합니다. 폴더 안에서 돈 프로그램의 종료와 stdio 닫힘을 먼저 기다린 뒤 부르세요. Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다.";
 const scriptRemoveFolderMessage =
@@ -231,6 +234,14 @@ const folderRemovalSyntax = (message) => ({
   renamedImport: {
     selector: `ImportDeclaration[source.value=/^(node:)?fs(\\/promises)?$/] > ImportSpecifier[imported.name=${removers}][local.name!=${removers}]`,
     message: `fs의 지우기 함수 이름을 바꿔 가져오면 폴더 지우기 검사를 피합니다. 이름 그대로 가져오세요. ${message}`,
+  },
+  inRelease: {
+    selector: [
+      `CallExpression[callee.property.name='acquire'] > :function:nth-child(2) CallExpression[callee.name=${folderHelpers}]`,
+      `CallExpression[callee.property.name='own'] > :function:first-child CallExpression[callee.name=${folderHelpers}]`,
+    ].join(", "),
+    message:
+      '소유자의 놓기 안에서 폴더를 지우면 그 폴더를 쓰던 일의 끝 확인과 폴더 단계(FOLDER_REMOVE, 폴더 지우기 상한, 실패의 folder 필드)를 건너뜁니다. 지울 폴더는 make·adopt나 "remove folder"·removeFolders 놓기로 소유자에 맡기고, 다른 정리와 따로 지워야 하면 그 획득을 separateCleanup을 쓰는 도움 안에서 합니다(예: acquireRunFolder).',
   },
 });
 

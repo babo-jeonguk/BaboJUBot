@@ -8,5 +8,7 @@ export default defineConfig({
     ...suiteTest("runtime", configDefaults),
     // 세 OS 모두 감독 실행기 없이 프로그램을 띄우지 않으므로 시험 파일마다 준비한다.
     setupFiles: ["@babojubot/process/launcher-setup"],
+    // 끝을 일부러 확인할 수 없게 한 시험의 폴더는 실행 단위 폴더 아래에 두어 실행이 끝날 때 지운다.
+    globalSetup: ["@babojubot/process/run-folder"],
   },
 });

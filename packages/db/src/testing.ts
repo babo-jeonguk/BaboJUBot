@@ -14,7 +14,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { getBinaries } from "embedded-postgres";
 import { folderMakeMs, isTieredCall } from "@babojubot/process/test-cleanup";
-import { removeFolder } from "@babojubot/process/remove-folder";
+import { acquireRunFolder } from "@babojubot/process/run-folder";
 import { runSuiteSetup } from "@babojubot/process/testing";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
@@ -91,10 +91,6 @@ declare module "@babojubot/process/test-support" {
     EMBEDDED_STOP: Record<string, never>;
     /** 폴더에 Postgres가 도는지 `pg_ctl status`로 묻는 단계. */
     POSTGRES_STATUS: Record<string, never>;
-    /** 테스트 실행 단위 폴더를 만드는 단계. */
-    RUN_FOLDER: Record<string, never>;
-    /** 테스트 실행 단위 폴더를 지우는 단계. */
-    RUN_FOLDER_REMOVE: Record<string, never>;
   }
 }
 
@@ -484,8 +480,6 @@ declare module "vitest" {
   export interface ProvidedContext {
     /** 테스트 실행이 띄운 cluster의 port. vitest globalSetup(`startTestCluster`)이 넘기고 시험이 `inject`로 받는다. */
     testClusterPort: number;
-    /** 테스트 실행 단위 임시 폴더. globalSetup(`startTestCluster`)이 만들고 실행이 끝나면 지운다. 시험은 `testRunFolder()`로 받는다. */
-    testRunFolder: string;
   }
 }
 const templateName = "babojubot_template";
@@ -493,25 +487,13 @@ const templateName = "babojubot_template";
 const testSettings: readonly string[] = ["max_connections=500"];
 
 /**
- * 테스트 실행 하나가 같이 쓰는 embedded Postgres를 띄우고, migration을 적용한 원본 DB를 만든다. 실행 단위 임시 폴더(`testRunFolder`)도
- * 만든다. 준비는 스위트 소유자 하나가 `boot` 안에 마치고, 돌려준 함수가 얻은 것을 늦게 얻은 것부터 놓는다.
+ * 테스트 실행 하나가 같이 쓰는 embedded Postgres를 띄우고, migration을 적용한 원본 DB를 만든 뒤 실행 단위 폴더(`acquireRunFolder`)를
+ * 얻는다. 준비는 스위트 소유자 하나가 `boot` 안에 마치고, 돌려준 함수가 얻은 것을 늦게 얻은 것부터 놓는다.
  */
 export function startTestCluster(
   project: Pick<TestProject, "provide">
 ): Promise<() => Promise<void>> {
   return runSuiteSetup(async (owner) => {
-    // 실행 단위 폴더를 쓰는 시험은 자기 worker 안에서 서버 끄기를 이미 시도했고 그 대역에는 자식 프로세스가 없다. 그래서 cluster를
-    // 멈추지 못해도 이 폴더는 따로 지운다(독립 놓기).
-    const runFolder = await owner.within(
-      owner.acquire(
-        () => fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-test-run-")),
-        (folder, deadline) =>
-          deadline.within(removeFolder(folder), "RUN_FOLDER_REMOVE"),
-        "the test run folder",
-        { independent: true }
-      ),
-      "RUN_FOLDER"
-    );
     // 제품이 폴더와 주인 기록을 함께 만든다: 그 획득을 먼저 등록해 시작 전에 실패해도 둘 다 정리가 지운다.
     const options = await owner.within(
       owner.acquire(
@@ -545,21 +527,8 @@ export function startTestCluster(
     );
     await owner.end(template);
     project.provide("testClusterPort", port);
-    project.provide("testRunFolder", runFolder);
+    project.provide("testRunFolder", await acquireRunFolder(owner));
   });
-}
-
-/**
- * 테스트 실행이 만든 실행 단위 임시 폴더(`startTestCluster`). 끝을 일부러 확인할 수 없게 한 시험이 그 소유자의 폴더를 이 아래에 만든다
- * (`make(prefix, testRunFolder())`): 소유자가 확인하지 못해 남긴 폴더는 실행이 끝날 때 이 폴더와 함께 지워진다.
- */
-export function testRunFolder() {
-  const folder = inject("testRunFolder");
-  if (!folder)
-    throw new Error(
-      "테스트 실행 폴더가 없습니다. vitest 설정의 globalSetup에 packages/db/src/test-cluster.ts를 넣으세요."
-    );
-  return folder;
 }
 
 export function testClusterPort() {

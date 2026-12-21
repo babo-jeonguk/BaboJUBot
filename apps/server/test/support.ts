@@ -15,9 +15,9 @@ import {
   ephemeralClusterWaitMs,
   testDatabaseReleaseMs,
   testDatabaseStartMs,
-  testRunFolder,
   type TestDatabase,
 } from "@babojubot/db/testing";
+import { testRunFolder } from "@babojubot/process/run-folder";
 import { drivenTestFolders, ownedStep } from "@babojubot/process/testing";
 import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import { vi } from "vitest";
