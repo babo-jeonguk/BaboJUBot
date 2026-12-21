@@ -4,13 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import {
   TestResourceFailure,
-  drivenTestFolders,
   failureOf,
   sameAs,
   testFolders,
 } from "@babojubot/process/testing";
 import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { EmbeddedPostgresFailure } from "./embedded.ts";
 import {
   PostgresStillRuns,
@@ -175,28 +174,4 @@ it("hands back the cluster without its stop, so only its owner stops it", async 
   expect(stopped).toEqual(["stopped"]);
   await rounds.finish("passed");
   expect(stopped).toEqual(["stopped"]);
-});
-
-// 본문이 놓기 안에서 붙잡는 시간(`heldMs`)은 놓기 기한에 더하는 몫이라 유한한 0 이상만 받는다. 음수·무한은 시작하지 않고 거절한다.
-it("refuses a negative or infinite held time without starting the cluster", async () => {
-  const test = drivenTestFolders();
-  const start = vi.fn(async () => {
-    throw new Error("the cluster must not start");
-  });
-  expect(() =>
-    acquireEmbeddedCluster(
-      test,
-      { dataDir: "/nonexistent-babojubot-held", persistent: true },
-      { start, heldMs: -1 }
-    )
-  ).toThrow(RangeError);
-  expect(() =>
-    acquireEmbeddedCluster(
-      test,
-      { dataDir: "/nonexistent-babojubot-held", persistent: true },
-      { start, heldMs: Number.POSITIVE_INFINITY }
-    )
-  ).toThrow(RangeError);
-  expect(start).not.toHaveBeenCalled();
-  await test.cleanup();
 });

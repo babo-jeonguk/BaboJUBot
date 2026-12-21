@@ -247,19 +247,13 @@ type EmbeddedAcquireOptions<T> = {
     /** `confirm`의 안쪽 상한 합(판정이 받는 기한에 더한다). */
     withinMs: number;
   };
-  /** 본문이 놓기 안에서 단계를 붙잡는 시간이라 놓기 기한에 더한다. 무한은 타이머가 받지 못해 1 ms로 바뀌므로 유한한 0 이상만 받는다. */
-  heldMs?: number;
 };
 
 /** 내장 Postgres 입구가 소유자에 넘기는 선택: 시한과, `dataDir`의 끝을 확인하는 판정. */
 function embeddedAcquireOptions<T>(
   { dataDir, persistent }: EmbeddedOptions,
-  { failedStop, alsoConfirm, heldMs = 0 }: EmbeddedAcquireOptions<unknown>
+  { failedStop, alsoConfirm }: EmbeddedAcquireOptions<unknown>
 ) {
-  if (!Number.isFinite(heldMs) || heldMs < 0)
-    throw new RangeError(
-      `heldMs must be a finite number 0 or more, got ${heldMs}`
-    );
   const confirm = async (deadline: Deadline) => {
     await confirmPostgresEnded(dataDir, deadline);
     await alsoConfirm?.confirm(deadline);
@@ -269,9 +263,7 @@ function embeddedAcquireOptions<T>(
   return {
     startMs: embeddedStartWaitMs,
     releaseMs:
-      embeddedReleaseMs(persistent) +
-      heldMs +
-      (failedStop === "judged" ? confirmMs : 0),
+      embeddedReleaseMs(persistent) + (failedStop === "judged" ? confirmMs : 0),
     failedStart: (_failure: unknown, deadline: Deadline) => confirm(deadline),
     ...(failedStop === "judged" && {
       failedRelease: (_failure: unknown, _acquired: T, deadline: Deadline) =>

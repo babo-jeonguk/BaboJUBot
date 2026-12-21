@@ -3,17 +3,14 @@ import { hasErrorCode, type RuntimeAdapter } from "@babojubot/contracts";
 import type { LaunchedTree, TreeStopFailure } from "@babojubot/process";
 import {
   callArming,
-  type ArmingOwner,
   type TieredArmingOwner,
 } from "@babojubot/process/call-arming";
 import {
-  isTieredCall,
   type Acquiring,
-  type ResourceOwner,
   type StageDeadline,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { stageTierMs, type Deadline } from "@babojubot/process/test-support";
+import { stageTierMs } from "@babojubot/process/test-support";
 import { stagedCall, type StagedLimits } from "@babojubot/process/staged-call";
 import { callPlanOf } from "./call-plans.ts";
 import { callUsersEnded, usersEnded, usersEndedOf } from "./users-ended.ts";
@@ -117,11 +114,6 @@ export type CallLimits = {
   steer?: number;
 };
 
-type ProviderOwner = Pick<
-  ResourceOwner,
-  "acquire" | "own" | "atClose" | "within"
->;
-type TieredProviderOwner = TieredOwner;
 type Waiting = <V>(
   promise: Promise<V>,
   code: "PROVIDER_RUN_DONE" | "PROVIDER_TREE_STOP",
@@ -129,8 +121,8 @@ type Waiting = <V>(
 ) => Promise<V>;
 
 /**
- * 두 소유자의 차이를 이 한 곳에 둔다. `call`은 정리가 멈추고 그 끝을 `endMs` 안에 확인하는 호출, `steer`는 신호 없이 스스로 끝나는
- * 호출, `held`는 놓기를 `releaseMs` 안에서 기다리는 손잡이다. 티어 소유자는 호출의 본문 상한(`cap`)과 멈춘 뒤의 끝을 따로 받는다.
+ * 프로바이더 호출을 소유자에게 맡기는 길을 이 한 곳에 둔다. `call`은 정리가 멈추고 그 끝을 `endMs` 안에 확인하는 호출(본문 상한 `cap`),
+ * `steer`는 신호 없이 스스로 끝나는 호출, `held`는 놓기를 `releaseMs` 안에서 기다리는 손잡이다.
  */
 type OwnerFace = {
   call<R>(
@@ -147,8 +139,8 @@ type OwnerFace = {
     releaseMs: number
   ): T;
   own(step: () => Promise<unknown>, what: string): void;
-  /** 티어 소유자만: 쓰는 쪽의 끝 뒤에 다른 것을 놓는 호출. */
-  stagedCall?<R>(
+  /** 쓰는 쪽의 끝 뒤에 다른 것을 놓는 호출. */
+  stagedCall<R>(
     start: (
       stop: AbortSignal,
       handOver: (usersEnded: Promise<unknown>) => void
@@ -158,35 +150,7 @@ type OwnerFace = {
   ): Acquiring<R>;
 };
 
-function untieredFace(folders: ProviderOwner): OwnerFace {
-  const waiting =
-    (deadline: Deadline): Waiting =>
-    (promise, code, what) =>
-      deadline.within(promise, what, { code });
-  return {
-    call: (start, endMs, _cap, what) => {
-      const stop = new AbortController();
-      folders.atClose(() => stop.abort());
-      return folders.acquire(() => start(stop.signal), "ends by itself", what, {
-        startMs: endMs,
-      });
-    },
-    steer: (start, ms) =>
-      folders.acquire(start, "ends by itself", "a provider steer", {
-        startMs: ms,
-      }),
-    held: (start, release, what, releaseMs) =>
-      folders.acquire(
-        start,
-        (value, deadline) => release(value, waiting(deadline)),
-        what,
-        { releaseMs }
-      ),
-    own: (step, what) => folders.own(() => step(), what),
-  };
-}
-
-function tieredFace(folders: TieredProviderOwner): OwnerFace {
+function tieredFace(folders: TieredOwner): OwnerFace {
   const waiting =
     (deadline: StageDeadline): Waiting =>
     (promise, code) =>
@@ -273,27 +237,17 @@ function limitOf(limits: CallLimits, call: LimitedCall) {
 
 /**
  * 맡긴 것은 정리가 늦게 맡긴 것부터 멈추고 끝나기를 기다린 뒤에만 폴더를 지운다.
- * @untiered
+ * 호출은 본문 상한 `step`(준비 확인은 `boot`) 안에 기다리고, 정리는 멈춘 뒤 그 끝을 호출 상한 안에 확인한다.
  */
-export function providerOwnership(folders: ProviderOwner): ProviderOwnership;
-/** 티어 소유자: 호출은 본문 상한 `step`(준비 확인은 `boot`) 안에 기다리고, 정리는 멈춘 뒤 그 끝을 호출 상한 안에 확인한다. */
-export function providerOwnership(
-  folders: TieredProviderOwner
-): ProviderOwnership;
-export function providerOwnership(
-  ...args: readonly [ProviderOwner] | readonly [TieredProviderOwner]
-) {
-  if (isTieredCall(args)) return ownershipOn(tieredFace(args[0]), args[0]);
-  const [owner] = args;
-  return ownershipOn(untieredFace(owner), owner);
+export function providerOwnership(folders: TieredOwner) {
+  return ownershipOn(tieredFace(folders), folders);
 }
-type ProviderOwnership = ReturnType<typeof ownershipOn>;
 
-function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
+function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
   /** 트리 장면은 그 시험이 부른 호출의 문맥에 묶는다. 앞 시험의 획득이 일으킨 늦은 띄우기는 닫힌 회차를 찾아 던지고, 어느 획득 문맥에도 없는 띄우기만 장면 없이 맡는다. */
   const sceneCalls = callArming<
     { scene: TreeScene; calls: unknown[][] },
-    ArmingOwner | TieredArmingOwner
+    TieredArmingOwner
   >();
   const ownLaunchedTree = <T extends StoppableTree>(
     launch: () => T,
@@ -420,11 +374,7 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
             limits.execute
           );
         const usersMs = limits.executeUsers;
-        if (
-          plan.followUp === "possible" ||
-          usersMs === undefined ||
-          !face.stagedCall
-        )
+        if (plan.followUp === "possible" || usersMs === undefined)
           return ownCall(
             control.signal,
             (signal) => plan.run({ ...control, signal }),
@@ -553,8 +503,6 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
       advance: (ms: number) => void;
     }
   ) => {
-    if (!face.stagedCall)
-      throw new TypeError("only a tiered owner owns a run attempt in stages");
     let run!: T;
     const finished = face.stagedCall(
       async (stop, handOver) => {
@@ -579,8 +527,6 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
     start: (signal: AbortSignal) => Promise<R>,
     limits: StagedLimits
   ) => {
-    if (!face.stagedCall)
-      throw new TypeError("only a tiered owner owns a call in stages");
     return face.stagedCall(
       (stop, handOver) => {
         const running = start(AbortSignal.any([signal, stop]));

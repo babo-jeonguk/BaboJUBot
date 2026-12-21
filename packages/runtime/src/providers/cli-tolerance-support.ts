@@ -1,11 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  folderMakeMs,
-  isTieredCall,
-  type ResourceOwner,
-  type TieredOwner,
-} from "@babojubot/process/test-cleanup";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider } from "./claude.ts";
 import { createCodexProvider } from "./codex.ts";
@@ -73,36 +68,16 @@ export const cliAdapters = (
 });
 
 /** 폴더 정리(`make`)가 만들기를 시작 순간 맡으므로, 시험이 만들기 도중 끝나도 정리가 그 끝을 확인한 뒤 지운다. */
-export function createCliHome(
-  folders: Pick<ResourceOwner, "make" | "within">
-): Promise<string>;
-export function createCliHome(
-  folders: Pick<TieredOwner, "make" | "step" | "within">
-): Promise<string>;
 export async function createCliHome(
-  ...args:
-    | readonly [folders: Pick<ResourceOwner, "make" | "within">]
-    | readonly [folders: Pick<TieredOwner, "make" | "step" | "within">]
+  folders: Pick<TieredOwner, "make" | "step" | "within">
 ): Promise<string> {
-  if (isTieredCall(args)) {
-    const [folders] = args;
-    const root = await folders.within(
-      folders.make("babojubot-tolerance-"),
-      "CLI_HOME_FOLDER"
-    );
-    await folders.step("CLI_HOME_WRITE", async () => {
-      await mkdir(path.join(root, "providers/claude"), { recursive: true });
-      await writeFile(path.join(root, "providers/claude/setup-token"), "login");
-    });
-    return root;
-  }
-  const [folders] = args;
   const root = await folders.within(
     folders.make("babojubot-tolerance-"),
-    folderMakeMs,
-    "the CLI home folder was not made"
+    "CLI_HOME_FOLDER"
   );
-  await mkdir(path.join(root, "providers/claude"), { recursive: true });
-  await writeFile(path.join(root, "providers/claude/setup-token"), "login");
+  await folders.step("CLI_HOME_WRITE", async () => {
+    await mkdir(path.join(root, "providers/claude"), { recursive: true });
+    await writeFile(path.join(root, "providers/claude/setup-token"), "login");
+  });
   return root;
 }

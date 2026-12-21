@@ -4,11 +4,7 @@ import {
   type Destination,
   type RunRequest,
 } from "@babojubot/contracts";
-import {
-  isTieredCall,
-  type ResourceOwner,
-  type TieredOwner,
-} from "@babojubot/process/test-cleanup";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { outerMarginMs } from "@babojubot/process/test-support";
 import { acpRunEndMs } from "./acp-session.ts";
 import { antigravityRunEndMs } from "./antigravity.ts";
@@ -25,19 +21,6 @@ declare module "@babojubot/process/test-support" {
     RELAY_HUB_CLOSE: Record<string, never>;
   }
 }
-
-/** 시험 안의 보고하는 기다림 하나의 상한. 느린 실행기를 감당하게 잡는다. */
-export const waitMs = 10_000;
-/** 시험 폴더·가짜 프로그램 시작, 보고하는 기다림으로 감싸지 않은 실행 하나의 몫이다. 바쁜 기기에서는 평소 1초 안쪽인 실행이 6.6초까지 걸렸다. */
-export const unreportedRunMs = 15_000;
-/**
- * 러너가 끊기 전에 보고하는 기다림이 무엇을 기다렸는지 먼저 알리도록, 차례로 도는 기다림의 상한을 모두 더하고 보고하지 않는 몫과 여유를 더한다.
- * 함께 기다린 묶음은 한 칸이다.
- */
-export const runnerMs = (waits: readonly number[] = [], runs = 1) =>
-  waits.reduce((sum, ms) => sum + ms, 0) +
-  runs * unreportedRunMs +
-  outerMarginMs;
 
 /** 없는 칸은 그 이름과 함께 던진다. `!`로 감추면 이름 없는 TypeError가 되어 까닭이 흐려진다. */
 export const required = <T extends object, K extends keyof T>(
@@ -102,9 +85,6 @@ export const containerCallLimits = <L extends CallLimits>(limits: L) =>
     }),
   }) satisfies CallLimits;
 
-/** 닫기(relay.ts `close`)는 제품 상한이 없어 여유 몫만 준다. 시험마다의 실행 시도는 자기 중계를 이미 닫는다. */
-export const relayHubCloseMs = outerMarginMs;
-
 /** `"none"`은 서버의 express 앱처럼 Promise를 돌려주지 않는 도구 hook이라, 그 hub의 중계는 쓴 쪽의 끝을 알리지 않는다. */
 export type FixedToolsEnd = "promise" | "none";
 
@@ -151,36 +131,12 @@ export function fixedPolicyRelayHub(
 
 /** 고정 정책(`fixedHooks`)의 hub. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
 export function attachedRelayHub(
-  owner: Pick<ResourceOwner, "acquire">
-): RelayHub;
-export function attachedRelayHub(
   owner: Pick<TieredOwner, "acquire" | "within">,
   toolsEnd?: FixedToolsEnd
-): RelayHub;
-export function attachedRelayHub(
-  ...args:
-    | readonly [owner: Pick<ResourceOwner, "acquire">]
-    | readonly [
-        owner: Pick<TieredOwner, "acquire" | "within">,
-        toolsEnd?: FixedToolsEnd,
-      ]
 ): RelayHub {
-  if (isTieredCall(args)) {
-    const [owner, toolsEnd] = args;
-    return fixedPolicyRelayHub(owner, { toolsEnd });
-  }
-  const [owner] = args;
-  return owner.acquire(
-    () => {
-      const hub = createRelayHub();
-      hub.attach(fixedHooks({}));
-      return hub;
-    },
-    (hub, deadline) => deadline.within(hub.close(), "the relay hub to close"),
-    "the relay hub",
-    { releaseMs: relayHubCloseMs }
-  );
+  return fixedPolicyRelayHub(owner, { toolsEnd });
 }
+
 export function request(): RunRequest {
   const organizationId = crypto.randomUUID(),
     agentId = crypto.randomUUID();
