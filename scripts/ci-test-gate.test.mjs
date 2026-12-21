@@ -1082,6 +1082,11 @@ const timedJobs = Object.freeze([
         suites: ["process", "process-alone"],
         usualMs: 83_000,
       },
+      {
+        name: "Run runtime tests",
+        suites: ["files", "runtime", "runtime-alone"],
+        usualMs: 217_000,
+      },
     ],
   },
   ...[
@@ -1092,6 +1097,7 @@ const timedJobs = Object.freeze([
         ciGate: 21_200,
         boot: 33_100,
         worker: 17_500,
+        filesRuntime: 284_000,
       },
     },
     {
@@ -1101,6 +1107,7 @@ const timedJobs = Object.freeze([
         ciGate: 22_000,
         boot: 17_900,
         worker: 11_500,
+        filesRuntime: 171_000,
       },
     },
   ].map(({ id, usualMs }) => ({
@@ -1116,6 +1123,11 @@ const timedJobs = Object.freeze([
         name: "Run process tests",
         suites: ["process", "process-alone"],
         usualMs: usualMs.process,
+      },
+      {
+        name: "Run files and runtime tests",
+        suites: ["files", "runtime", "runtime-alone"],
+        usualMs: usualMs.filesRuntime,
       },
       {
         name: "Check boot script on this system",

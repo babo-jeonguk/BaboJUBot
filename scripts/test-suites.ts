@@ -42,9 +42,17 @@ const aloneTests = `src/**/*.alone.test.${codeFormats}`;
 /**
  * 따로 도는 묶음을 둔 패키지와 그 두 묶음의 시한. process의 스위트 범위 준비(감독자 빌드 확인)는 소유자 없이 `suiteSetupMs`로 돈다.
  */
-const alonePairs: [string, SuiteLimits][] = [
-  ["process", { tier: "process", owner: { test: true, suite: false } }],
-  ["runtime", {}],
+const alonePairs: [string, SuiteLimits, SuiteLimits][] = [
+  [
+    "process",
+    { tier: "process", owner: { test: true, suite: false } },
+    { tier: "process", owner: { test: true, suite: false } },
+  ],
+  [
+    "runtime",
+    { tier: "system", owner: { test: true, suite: false } },
+    { tier: "process", owner: { test: true, suite: false } },
+  ],
 ];
 
 /** 스위트 범위 준비가 있는 db만 스위트 소유자를 둔다(시험 cluster 하나를 실행 전체가 쓴다). */
@@ -52,7 +60,7 @@ const packageSuites: [string, SuiteLimits][] = [
   ["contracts", {}],
   ["core", {}],
   ["db", { tier: "process", owner: { test: true, suite: true } }],
-  ["files", {}],
+  ["files", { tier: "process", owner: { test: true, suite: false } }],
 ];
 
 export const testSuites: TestSuite[] = [
@@ -64,7 +72,7 @@ export const testSuites: TestSuite[] = [
     include: [allTests],
     ...limits,
   })),
-  ...alonePairs.flatMap(([name, limits]): VitestSuite[] => [
+  ...alonePairs.flatMap(([name, limits, aloneLimits]): VitestSuite[] => [
     {
       name,
       runner: "vitest",
@@ -80,7 +88,7 @@ export const testSuites: TestSuite[] = [
       folder: `packages/${name}`,
       config: "vitest.alone.config.ts",
       include: [aloneTests],
-      ...limits,
+      ...aloneLimits,
     },
   ]),
   {
