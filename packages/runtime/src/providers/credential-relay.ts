@@ -17,7 +17,7 @@ import {
 import { inFolder, type Folder } from "@babojubot/files";
 import { relayIdentityHeaders } from "./relay.ts";
 import { passAnswer } from "./answer-flow.ts";
-import { recordUsersEnded } from "./users-ended.ts";
+import { recordGrantDrained } from "./users-ended.ts";
 
 export type RelayInjection = {
   headers: Record<string, string>;
@@ -338,7 +338,7 @@ export function createCredentialRelay(options: {
         failed: failure.signal,
         revoke: stop,
       };
-      recordUsersEnded(issued, work.drained);
+      recordGrantDrained(issued, work.drained);
       return issued;
     },
     handle(req, res) {

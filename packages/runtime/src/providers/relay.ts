@@ -22,6 +22,7 @@ import {
   type IpAddress,
 } from "@babojubot/contracts";
 import { listenAttempt } from "@babojubot/process";
+import { recordRelayDrained } from "./users-ended.ts";
 import {
   allowsConnection,
   decideDestination,
@@ -46,7 +47,11 @@ export type RelayIdentity = {
 export type RelayHooks = {
   /** 초기 연구 승인 전이면 빈 목록이다. 읽지 못하면 던진다(거부). 연결마다 부른다. */
   research(identity: RelayIdentity): Promise<readonly Destination[]>;
-  tools: http.RequestListener;
+  /** 돌려준 Promise가 끝나야 그 요청의 일이 끝난 것으로 본다. 돌려주지 않으면 그 중계의 끝을 알 수 없다. */
+  tools: (
+    req: http.IncomingMessage,
+    res: http.ServerResponse
+  ) => void | Promise<void>;
   protectedPorts(): number[];
   /** 비밀값은 없다. */
   refused?(
@@ -590,7 +595,7 @@ export function createRelayHub(): RelayHub {
         respondRefusal(res, "policy_unavailable", 503);
         return;
       }
-      current.tools(req, res);
+      void current.tools(req, res);
     });
 
   return {
@@ -818,7 +823,7 @@ export function createRelayHub(): RelayHub {
           };
           waiting.push(give);
         });
-      return {
+      const opened: OpenRelay = {
         directory,
         ready,
         inboundOrigin() {
@@ -853,6 +858,8 @@ export function createRelayHub(): RelayHub {
         },
         close: () => relay.close(),
       };
+      recordRelayDrained(opened, Promise.resolve("drained"));
+      return opened;
     },
     async revalidate(organizationId) {
       await Promise.all(

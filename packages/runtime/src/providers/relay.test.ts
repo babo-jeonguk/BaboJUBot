@@ -181,14 +181,15 @@ function hub(
   );
   relays.attach({
     research: async () => research,
-    tools: (req, res) =>
+    tools: (req, res) => {
       res.end(
         JSON.stringify({
           url: req.url,
           run: req.headers["x-babojubot-relay-run"],
           organization: req.headers["x-babojubot-relay-organization"],
         })
-      ),
+      );
+    },
     protectedPorts: () => [],
     refused: (_identity, detail) => refused.push(detail),
     ...overrides,
