@@ -1,6 +1,8 @@
 import {
   defaultApprovalPolicy,
+  orgTools,
   resultArtifactsMax,
+  resultSummaryMaxLength,
   resultSubmissionSchema,
   submitResultInputSchema,
   taskReportMaxLength,
@@ -10,15 +12,38 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   createScriptedRuntime,
+  defaultFakeUsage,
   defaultScriptSelector,
+  demoCompletionCriteria,
   demoLeadScript,
   demoWorkerScript,
   leadReplyScript,
   parseGoalMessage,
   type Script,
 } from "./scripted.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
-import { waitMs } from "./providers/test-support.ts";
+import { stageTierMs } from "@babojubot/process/test-support";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** The scripted run reached its held step. */
+    SCRIPTED_HELD: Record<string, never>;
+  }
+}
+
+const folders = testFolders({ tier: "quick" });
+const runResult = (
+  stopReason: "completed" | "cancelled" | "failed",
+  fields: { summary?: string | null; error?: string | null } = {}
+) => ({
+  stopReason,
+  error: null,
+  summary: null,
+  usage: defaultFakeUsage,
+  nextSession: { turns: 1, notes: [] },
+  ...fields,
+});
 
 const ids = {
   organizationId: crypto.randomUUID(),
@@ -75,40 +100,52 @@ function toolServer(status = 200) {
     body: unknown;
   }[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
-    const url = String(input);
+    const url = new URL(String(input));
+    const method = init?.method ?? "GET";
+    const bodyText = init?.body ? String(init.body) : undefined;
+    const body = bodyText ? JSON.parse(bodyText) : undefined;
     init?.signal?.throwIfAborted();
     calls.push({
-      method: init?.method ?? "GET",
-      url,
+      method,
+      url: url.href,
       auth: new Headers(init?.headers).get("authorization"),
-      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      body,
     });
-    if (status !== 200)
-      return Response.json({ error: { code: "invalid_token" } }, { status });
-    if (url.endsWith("/run-context"))
+    if (url.origin !== "http://tools.test")
+      throw new Error(`unexpected tools origin: ${url.href}`);
+    if (method === "GET" && url.pathname === "/api/tools/run-context") {
+      if (status !== 200)
+        return Response.json({ error: { code: "invalid_token" } }, { status });
       return Response.json({
         identity: request.identity,
         wakeReasons: request.wakeReasons,
         context: request.context,
       });
-    return Response.json(
-      {
-        id: crypto.randomUUID(),
-        organizationId: ids.organizationId,
-        agentId: ids.agentId,
-        conversationId:
-          (calls.at(-1)!.body as { conversationId?: string }).conversationId ??
-          defaultConversationId,
-        author: "agent",
-        body: (calls.at(-1)!.body as { body: string }).body,
-        delivery: null,
-        sentByRunId: ids.runId,
-        deliveredToRunId: null,
-        deliveredAt: null,
-        createdAt: new Date().toISOString(),
-      },
-      { status: 201 }
-    );
+    }
+    if (method === "POST" && url.pathname === "/api/tools/messages") {
+      if (status !== 200)
+        throw new Error(`unexpected message call with status ${status}`);
+      const parsed = orgTools.send_message.input.safeParse(body);
+      if (!parsed.success)
+        throw new Error(`invalid message input: ${bodyText ?? "(none)"}`);
+      return Response.json(
+        {
+          id: crypto.randomUUID(),
+          organizationId: ids.organizationId,
+          agentId: ids.agentId,
+          conversationId: parsed.data.conversationId ?? defaultConversationId,
+          author: "agent",
+          body: parsed.data.body,
+          delivery: null,
+          sentByRunId: ids.runId,
+          deliveredToRunId: null,
+          deliveredAt: null,
+          createdAt: new Date().toISOString(),
+        },
+        { status: 201 }
+      );
+    }
+    throw new Error(`unexpected tool request: ${method} ${url.href}`);
   };
   return { calls, fetch };
 }
@@ -124,30 +161,42 @@ const control = () => {
   };
 };
 
-const folders = testFolders();
-
 describe("scripted runtime", () => {
   it("answers the Lead conversation through the organization tools with the run token", async () => {
     const tools = toolServer();
     const runtime = createScriptedRuntime({ fetch: tools.fetch });
     const c = control();
 
-    const result = await runtime.execute(request, {
-      signal: c.controller.signal,
-      emit: c.emit,
-    });
+    const result = await folders.step(
+      "PROVIDER_EXECUTE",
+      (signal) =>
+        runtime.execute(request, {
+          signal: AbortSignal.any([c.controller.signal, signal]),
+          emit: c.emit,
+        }),
+      { cancel: { endMs: stageTierMs.step } }
+    );
 
-    expect(result).toMatchObject({ stopReason: "completed", error: null });
-    expect(result.summary).toBeTruthy();
+    expect(result).toEqual(
+      runResult("completed", {
+        summary: "깨우기 1개에 답장 1개를 보냈습니다.",
+      })
+    );
     expect(tools.calls.map((x) => [x.method, x.url, x.auth])).toEqual([
       ["GET", "http://tools.test/api/tools/run-context", "Bearer secret-token"],
       ["POST", "http://tools.test/api/tools/messages", "Bearer secret-token"],
     ]);
     expect(tools.calls[1]!.body).toEqual({
-      body: expect.stringContaining("목표를 정하자"),
+      body: [
+        "(가짜 프로바이더) 메시지 1개를 받았습니다.",
+        "- “목표를 정하자”",
+        "목표가 정해지면 `목표: …`와 `완료 기준: …` 줄로 보내 주세요. 기록하고 초기 연구 승인을 요청합니다.",
+      ].join("\n"),
       conversationId: defaultConversationId,
     });
-    expect(c.emitted).toEqual([{ type: "progress", text: expect.any(String) }]);
+    expect(c.emitted).toEqual([
+      { type: "progress", text: "받은 메시지를 읽었습니다." },
+    ]);
   });
 
   it("stops at a held step when cancelled and settles as cancelled without further tool calls", async () => {
@@ -165,27 +214,27 @@ describe("scripted runtime", () => {
     });
     const c = control();
 
-    const done = folders.acquire(
-      () =>
-        runtime.execute(request, {
-          signal: c.controller.signal,
-          emit: c.emit,
-        }),
-      "ends by itself",
-      "the scripted run",
-      { startMs: waitMs }
+    const done = awaitedLater(
+      folders.acquire(
+        (signal) =>
+          runtime.execute(request, {
+            signal: AbortSignal.any([c.controller.signal, signal]),
+            emit: c.emit,
+          }),
+        "ends by itself",
+        "the scripted run",
+        { cap: stageTierMs.step, cancel: { endMs: stageTierMs.step } }
+      )
     );
-    await gate.arrived(waitMs, "the run did not reach the held step", done);
+    await folders.wait(gate.arrived, "SCRIPTED_HELD", { unless: done });
     c.controller.abort();
 
-    expect(
-      await folders.within(
-        done,
-        waitMs,
-        "the run did not settle after the cancel"
-      )
-    ).toMatchObject({ stopReason: "cancelled" });
-    expect(tools.calls.map((x) => x.method)).toEqual(["GET"]);
+    expect(await folders.within(done, "PROVIDER_EXECUTE")).toEqual(
+      runResult("cancelled")
+    );
+    expect(tools.calls.map((x) => [x.method, x.url, x.auth])).toEqual([
+      ["GET", "http://tools.test/api/tools/run-context", "Bearer secret-token"],
+    ]);
   });
 
   it("fails the run when an organization tool refuses the token", async () => {
@@ -193,33 +242,57 @@ describe("scripted runtime", () => {
     const runtime = createScriptedRuntime({ fetch: tools.fetch });
     const c = control();
 
-    const result = await runtime.execute(request, {
-      signal: c.controller.signal,
-      emit: c.emit,
-    });
+    const result = await folders.step(
+      "PROVIDER_EXECUTE",
+      (signal) =>
+        runtime.execute(request, {
+          signal: AbortSignal.any([c.controller.signal, signal]),
+          emit: c.emit,
+        }),
+      { cancel: { endMs: stageTierMs.step } }
+    );
 
-    expect(result).toMatchObject({ stopReason: "failed" });
+    expect(result.stopReason).toBe("failed");
+    expect(result.summary).toBeNull();
+    expect(result.usage).toEqual(defaultFakeUsage);
+    expect(result.nextSession).toEqual({ turns: 1, notes: [] });
     expect(result.error).toContain("401");
-    expect(result.error).not.toContain("secret-token");
+    expect(JSON.stringify(result)).not.toContain("secret-token");
+    expect(tools.calls.map((x) => [x.method, x.url, x.auth])).toEqual([
+      ["GET", "http://tools.test/api/tools/run-context", "Bearer secret-token"],
+    ]);
   });
 
   it("fails when no scenario matches the agent and wake", async () => {
+    const tools = toolServer();
     const runtime = createScriptedRuntime({
-      fetch: toolServer().fetch,
+      fetch: tools.fetch,
       select: () => undefined,
     });
     const c = control();
-    const result = await runtime.execute(
-      {
-        ...request,
-        context: {
-          ...request.context,
-          agent: { ...request.context.agent, role: "worker" },
-        },
-      },
-      { signal: c.controller.signal, emit: c.emit }
+    const result = await folders.step(
+      "PROVIDER_EXECUTE",
+      (signal) =>
+        runtime.execute(
+          {
+            ...request,
+            context: {
+              ...request.context,
+              agent: { ...request.context.agent, role: "worker" },
+            },
+          },
+          {
+            signal: AbortSignal.any([c.controller.signal, signal]),
+            emit: c.emit,
+          }
+        ),
+      { cancel: { endMs: stageTierMs.step } }
     );
     expect(result.stopReason).toBe("failed");
+    expect(result.summary).toBeNull();
+    expect(result.usage).toEqual(defaultFakeUsage);
+    expect(result.nextSession).toEqual({ turns: 1, notes: [] });
+    expect(tools.calls).toEqual([]);
   });
 });
 
@@ -254,8 +327,50 @@ describe("demo Lead scenario", () => {
       calls: [],
       steered: [],
       notes: [],
-    }) as { plan: string; completionCriteria?: string };
+    }) as Record<string, unknown>;
   };
+  const proposalPlan = (goal: string, feedback?: string) =>
+    [
+      "# 초기 연구 계획",
+      "",
+      `목표: ${goal}`,
+      "",
+      "1. 연구 문제를 목록화한다.",
+      "2. 문제마다 가설·아이디어와 검증 방법을 세운다.",
+      "3. 연구원 두 명이 실험·검증을 나눠 수행하고 결과를 평가한다.",
+      ...(feedback ? ["", `반영한 사용자 의견: ${feedback}`] : []),
+    ].join("\n");
+  const proposalEnvironment = [
+    "# 연구 환경 명세",
+    "",
+    "- compute: 로컬 CPU",
+    "- 데이터: 사용자가 지정할 공개 데이터셋",
+    "",
+    "## 환경 점검 결과",
+    "",
+    "| 항목 | 요구사항 | 결과 | 확인한 환경 | 확인 방법·근거 | 후속 조치 |",
+    "| --- | --- | --- | --- | --- | --- |",
+    "| python3 | 3.10 이상 | 확인 불가 | Lead 실행 환경 | 가짜 프로바이더는 명령을 실행하지 않음 | 승인 후 첫 작업에서 확인 |",
+    "",
+    "## 사용자만 준비할 일",
+    "",
+    "- 공개 데이터셋 지정",
+    "",
+    "(가짜 프로바이더가 만든 예시입니다.)",
+  ].join("\n");
+  const expectedProposal = (
+    goal: string,
+    completionCriteria: string | null,
+    feedback?: string
+  ) => ({
+    plan: proposalPlan(goal, feedback),
+    ...(completionCriteria === null
+      ? { completionCriteria: demoCompletionCriteria(goal) }
+      : {}),
+    environment: proposalEnvironment,
+    template: "basic-research",
+    team: [{ role: "researcher", count: 2 }],
+  });
   const created = () => ({
     kind: "organization_created" as const,
     wakeId: crypto.randomUUID(),
@@ -273,13 +388,15 @@ describe("demo Lead scenario", () => {
       at("planning", [created()], "오류 절반", "WER 10%")
     );
     expect(calls(withCriteria)).toEqual(["request_initial_approval"]);
-    expect(inputOf(withCriteria)).not.toHaveProperty("completionCriteria");
+    expect(inputOf(withCriteria)).toEqual(
+      expectedProposal("오류 절반", "WER 10%")
+    );
 
     const without = demoLeadScript(
       at("planning", [created()], "오류 절반", null)
     );
     expect(calls(without)).toEqual(["request_initial_approval"]);
-    expect(inputOf(without).completionCriteria).toContain("오류 절반");
+    expect(inputOf(without)).toEqual(expectedProposal("오류 절반", null));
     expect(
       without.steps.some(
         (s) =>
@@ -331,10 +448,9 @@ describe("demo Lead scenario", () => {
     const resubmit = demoLeadScript(
       at("planning", [sentBack], "오류 절반", null)
     );
-    expect(inputOf(resubmit)).toMatchObject({
-      plan: expect.stringContaining("기준을 구체적으로"),
-      completionCriteria: expect.stringContaining("오류 절반"),
-    });
+    expect(inputOf(resubmit)).toEqual(
+      expectedProposal("오류 절반", null, "기준을 구체적으로")
+    );
   });
 
   it("reads a goal only from both `목표:` and `완료 기준:` lines", () => {
@@ -367,8 +483,9 @@ describe("demo Lead scenario", () => {
     };
     const resubmit = demoLeadScript(at("planning", [sentBack], "오류 절반"));
     expect(calls(resubmit)).toEqual(["request_initial_approval"]);
-    expect(inputOf(resubmit).plan).toContain("줄여 주세요");
-    expect(inputOf(resubmit)).not.toHaveProperty("completionCriteria");
+    expect(inputOf(resubmit)).toEqual(
+      expectedProposal("오류 절반", "기준", "줄여 주세요")
+    );
     expect(demoLeadScript(at("researching", [message("진행 상황은?")]))).toBe(
       leadReplyScript
     );
@@ -411,10 +528,10 @@ describe("demo Lead scenario", () => {
     );
     expect(sentTo(mixed)).toEqual([other, defaultConversationId]);
     const bodies = replies(demoLeadScript(mixed), mixed).map((m) => m.body);
-    expect(bodies[0]).toContain("진행 상황은?");
-    expect(bodies[0]).not.toContain("안녕");
-    expect(bodies[1]).toContain("안녕");
-    expect(bodies[1]).toContain("작업자 추가 승인 요청 승인");
+    expect(bodies).toEqual([
+      "(가짜 프로바이더) 메시지 1개를 받았습니다.\n- “진행 상황은?”",
+      "(가짜 프로바이더) 메시지 2개를 받았습니다.\n- “안녕”\n- 작업자 추가 승인 요청 승인",
+    ]);
     // 부탁받은 일은 부탁한 대화로, 승인 직후의 분담은 기본 대화로 알린다.
     expect(sentTo(at("researching", [message("작업자 추가", other)]))).toEqual([
       other,
@@ -566,9 +683,15 @@ describe("demo Lead scenario", () => {
       ]);
       const hold = steps[1] as Extract<(typeof steps)[number], { do: "hold" }>;
       const controller = new AbortController();
-      const held = hold.until(controller.signal);
-      controller.abort("cancel");
-      await expect(held).rejects.toBe("cancel");
+      const reason = new Error("cancel");
+      const held = folders.acquire(
+        (signal) => hold.until(AbortSignal.any([controller.signal, signal])),
+        "ends by itself",
+        "the held scenario run",
+        { cap: stageTierMs.step, cancel: { endMs: stageTierMs.step } }
+      );
+      controller.abort(reason);
+      expect(await folders.rejection(held, "PROVIDER_EXECUTE")).toBe(reason);
     }
     expect(
       demoLeadScript(
@@ -659,22 +782,31 @@ describe("demo Lead scenario", () => {
     );
     const submitted: unknown[] = [];
     const sent: string[] = [];
+    const requests: string[] = [];
     const fetch: typeof globalThis.fetch = async (input, init) => {
-      const path = new URL(String(input)).pathname.replace("/api/tools", "");
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      if (path === "/run-context")
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      const path = url.pathname.replace("/api/tools", "");
+      const bodyText = init?.body ? String(init.body) : undefined;
+      const body = bodyText ? JSON.parse(bodyText) : undefined;
+      init?.signal?.throwIfAborted();
+      requests.push(`${method} ${path}`);
+      if (method === "GET" && path === "/run-context")
         return Response.json({
           identity: researching.identity,
           wakeReasons: researching.wakeReasons,
           context: researching.context,
         });
-      if (path === "/tasks")
+      if (method === "GET" && path === "/tasks")
         return Response.json(
           tasks.map(({ comments: _c, artifacts: _a, ...task }) => task)
         );
-      if (path.startsWith("/tasks/"))
-        return Response.json(tasks.find((t) => path.endsWith(t.id)));
-      if (path === "/results") {
+      if (method === "GET" && path.startsWith("/tasks/")) {
+        const found = tasks.find((t) => t.id === path.slice("/tasks/".length));
+        if (!found) throw new Error(`the fixture has no task for ${path}`);
+        return Response.json(found);
+      }
+      if (method === "POST" && path === "/results") {
         submitted.push(body);
         // 서버처럼 계약 밖 입력은 422로 거부한다.
         const parsed = submitResultInputSchema.safeParse(body);
@@ -702,16 +834,19 @@ describe("demo Lead scenario", () => {
           { status: 201 }
         );
       }
-      if (path === "/messages") {
-        sent.push(body.body);
+      if (method === "POST" && path === "/messages") {
+        const parsed = orgTools.send_message.input.safeParse(body);
+        if (!parsed.success)
+          throw new Error(`invalid message input: ${bodyText ?? "(none)"}`);
+        sent.push(parsed.data.body);
         return Response.json(
           {
             id: crypto.randomUUID(),
             organizationId: ids.organizationId,
             agentId: lead,
-            conversationId: body.conversationId,
+            conversationId: parsed.data.conversationId ?? defaultConversationId,
             author: "agent",
-            body: body.body,
+            body: parsed.data.body,
             delivery: null,
             sentByRunId: ids.runId,
             deliveredToRunId: null,
@@ -725,24 +860,59 @@ describe("demo Lead scenario", () => {
     };
     const c = control();
 
-    const result = await createScriptedRuntime({ fetch }).execute(researching, {
-      signal: c.controller.signal,
-      emit: c.emit,
-    });
+    const result = await folders.step(
+      "PROVIDER_EXECUTE",
+      (signal) =>
+        createScriptedRuntime({ fetch }).execute(researching, {
+          signal: AbortSignal.any([c.controller.signal, signal]),
+          emit: c.emit,
+        }),
+      { cancel: { endMs: stageTierMs.step } }
+    );
 
-    expect(result).toMatchObject({ stopReason: "completed", error: null });
+    expect(result).toEqual(
+      runResult("completed", { summary: "결과를 제출했습니다." })
+    );
+    const reports = tasks.map(
+      (t) => `- ${t.title}: ${t.report?.summary ?? ""}`
+    );
+    const summaryLines = (n: number) =>
+      [
+        "# 결과 요약",
+        "",
+        "목표: 오류 유형을 정리한다",
+        "",
+        `완료한 작업 ${tasks.length}개의 자기 보고:`,
+        ...reports.slice(0, n),
+        ...(n < reports.length
+          ? [
+              `- 작업 ${reports.length - n}개의 자기 보고는 길이 제한으로 생략했습니다.`,
+            ]
+          : []),
+        "",
+        "(가짜 프로바이더가 만든 예시 요약입니다. 완료 기준 충족을 판단하지 않았습니다.)",
+      ].join("\n");
+    let kept = tasks.length;
+    while (kept > 0 && summaryLines(kept).length > resultSummaryMaxLength)
+      kept--;
+    expect(kept).toBeLessThan(tasks.length);
+    const expectedSummary = summaryLines(kept);
     const [input] = submitted as { summary: string; artifactIds: string[] }[];
-    expect(submitResultInputSchema.safeParse(input).success).toBe(true);
-    expect(input!.artifactIds).toEqual(
-      tasks.slice(0, resultArtifactsMax).map((t) => t.artifacts[0]!.id)
-    );
-    expect(input!.summary).toMatch(
-      /작업 \d+개의 자기 보고는 길이 제한으로 생략/
-    );
+    expect(submitResultInputSchema.parse(input)).toEqual({
+      summary: expectedSummary,
+      artifactIds: tasks
+        .slice(0, resultArtifactsMax)
+        .map((t) => t.artifacts[0]!.id),
+    });
     expect(sent).toEqual([
-      expect.stringContaining(
-        `근거 산출물 ${tasks.length}개 중 ${resultArtifactsMax}개`
-      ),
+      `(가짜 프로바이더) 결과를 근거 산출물 ${tasks.length}개 중 ${resultArtifactsMax}개(제출 상한)와 함께 제출했습니다. Inbox에서 검토하고 수정 요청 또는 최종 완료를 결정해 주세요.`,
+    ]);
+    expect(requests).toEqual([
+      "GET /run-context",
+      "GET /tasks",
+      ...tasks.map((t) => `GET /tasks/${t.id}`),
+      "POST /results",
+      "POST /messages",
     ]);
   });
 });
@@ -786,9 +956,15 @@ describe("demo worker scenario", () => {
     ]);
     const hold = steps[1] as Extract<(typeof steps)[number], { do: "hold" }>;
     const controller = new AbortController();
-    const held = hold.until(controller.signal);
-    controller.abort("cancel");
-    await expect(held).rejects.toBe("cancel");
+    const reason = new Error("cancel");
+    const held = folders.acquire(
+      (signal) => hold.until(AbortSignal.any([controller.signal, signal])),
+      "ends by itself",
+      "the held scenario run",
+      { cap: stageTierMs.step, cancel: { endMs: stageTierMs.step } }
+    );
+    controller.abort(reason);
+    expect(await folders.rejection(held, "PROVIDER_EXECUTE")).toBe(reason);
     expect(
       demoWorkerScript(comment("실행 유지 연습은 하지 마세요")).steps.map(
         (s) => s.do
@@ -859,9 +1035,10 @@ describe("demo worker scenario", () => {
           s.do === "call" && s.tool === tool
       )!;
     expect(step("create_research_node").when!(started)).toBe(true);
-    expect(step("create_research_node").input!(started)).toMatchObject({
+    expect(step("create_research_node").input!(started)).toEqual({
       kind: "problem",
       title: "자료 조사",
+      body: "작업 “자료 조사”에서 정리한 연구 문제 후보. 근거는 이 작업의 산출물에 있습니다. (가짜 프로바이더가 만든 예시입니다.)",
     });
     expect(step("link_task_research_node").input!(started)).toEqual({
       taskId,
