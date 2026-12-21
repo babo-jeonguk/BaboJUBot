@@ -74,6 +74,8 @@ export {
   ReadyLineFailure,
   type ReadySource,
 } from "./ready-line-support.ts";
+// 시험 대상 회차를 바깥 티어 소유자에 맡겨 연다: 도움이 정리에서 내는 실패를 본문이 직접 닫아 받는다. 시계는 부른 쪽이 준다.
+export { testedRoundsOn } from "./tiered-owner-support.ts";
 
 export function manualClock() {
   let now = 0,
