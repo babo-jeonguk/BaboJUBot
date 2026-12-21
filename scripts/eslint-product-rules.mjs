@@ -696,6 +696,7 @@ export const processNonLaunchers = [
   "acquireListener",
   "acquireClosable",
   "acquireRun",
+  "separateCleanup",
   "ownedTreeRunMs",
   "ownedTreeRunCapMs",
   "ownedTreeRunOwner",
