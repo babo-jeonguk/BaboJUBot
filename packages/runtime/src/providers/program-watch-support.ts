@@ -1,6 +1,9 @@
 import type { Readable } from "node:stream";
 import { callAttribution } from "@babojubot/process/call-arming";
-import type { ResourceOwner } from "@babojubot/process/test-cleanup";
+import type {
+  ResourceOwner,
+  TieredOwner,
+} from "@babojubot/process/test-cleanup";
 
 // runtime은 공용 실행 둘로만 프로그램을 띄우므로(`product/no-direct-launch`) `./providers/process.ts`와 `@babojubot/process`를 대역으로 감싼다.
 // `run`(`startProcess`)은 그 아래 `tree` 하나의 출력 처리 경계라 프로그램 수에 넣지 않고 끝만 본다.
@@ -386,7 +389,7 @@ export function endProblems(owner: Owner): Problem[] {
 
 /** 그 실행 시도를 얻기 전에 부른다: 정리는 늦게 맡긴 것부터 놓으므로 판정은 그 실행 시도의 끝 확인 뒤, 폴더 지우기 앞에 돈다. */
 export function judgeAtCleanup(
-  resources: Pick<ResourceOwner, "own">,
+  resources: Pick<ResourceOwner, "own"> | Pick<TieredOwner, "own">,
   owner: Owner,
   what: string
 ) {

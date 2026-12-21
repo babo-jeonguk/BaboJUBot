@@ -13,7 +13,7 @@ import {
   type EgressRules,
 } from "./egress-policy.ts";
 
-const folders = testFolders();
+const owner = testFolders({ tier: "quick" });
 const destination = (value: unknown): Destination =>
   destinationSchema.parse(value);
 const ip = (text: string): IpAddress => {
@@ -31,8 +31,9 @@ const rules = (
   ...extra,
 });
 const resolver =
-  (answers: Record<string, string[]>) =>
+  (answers: Record<string, string[]>, asked: string[] = []) =>
   async (host: string): Promise<string[]> => {
+    asked.push(host);
     const found = answers[host];
     if (!found) throw new Error("not found");
     return found;
@@ -40,17 +41,20 @@ const resolver =
 
 describe("egress destination decision", () => {
   it("opens an allowed name and port and connects to the address it checked", async () => {
+    const asked: string[] = [];
     const decision = await decideDestination(
       rules([{ host: "api.example.com", port: 443 }]),
       "API.Example.com.",
       443,
-      resolver({ "api.example.com": ["93.184.216.34"] })
+      resolver({ "api.example.com": ["93.184.216.34"] }, asked)
     );
     expect(decision).toEqual({ allowed: true, addresses: ["93.184.216.34"] });
+    expect(asked).toEqual(["api.example.com"]);
   });
 
   it("refuses a name or port that is not on the list, and an empty list", async () => {
-    const resolve = resolver({ "api.example.com": ["93.184.216.34"] });
+    const asked: string[] = [];
+    const resolve = resolver({ "api.example.com": ["93.184.216.34"] }, asked);
     const allowed = rules([{ host: "api.example.com", port: 443 }]);
     for (const [policy, host, port] of [
       [allowed, "api.example.com", 80],
@@ -62,6 +66,7 @@ describe("egress destination decision", () => {
         allowed: false,
         reason: "destination_not_allowed",
       });
+    expect(asked).toEqual([]);
   });
 
   it("matches a wildcard against sub-names only", async () => {
@@ -153,7 +158,9 @@ describe("egress destination decision", () => {
   });
 
   it("opens a literal IP only when that exact IP is listed, without resolving it", async () => {
-    const noResolve = async () => {
+    const asked: string[] = [];
+    const noResolve = async (host: string) => {
+      asked.push(host);
       throw new Error("must not resolve a literal address");
     };
     expect(
@@ -181,6 +188,7 @@ describe("egress destination decision", () => {
         noResolve
       )
     ).toEqual({ allowed: true, addresses: ["2606:2800:220:1:0:0:0:1"] });
+    expect(asked).toEqual([]);
   });
 
   it("opens a user-listed internal endpoint only at its listed addresses, never the user API or DB port", async () => {
@@ -290,34 +298,39 @@ describe("egress destination decision", () => {
   });
 
   it("reports a name it cannot resolve", async () => {
+    const asked: string[] = [];
     expect(
       await decideDestination(
         rules([{ host: "api.example.com", port: 443 }]),
         "api.example.com",
         443,
-        resolver({})
+        resolver({}, asked)
       )
     ).toEqual({ allowed: false, reason: "not_resolved" });
+    expect(asked).toEqual(["api.example.com"]);
   });
 
   it("leaves why a name could not be resolved when it refuses the connection", async () => {
-    const warned = ownedSpy(folders, () =>
+    const warned = ownedSpy(owner, () =>
       vi.spyOn(console, "warn")
     ).mockImplementation(() => {});
     const busy = Object.assign(new Error("lookup failed"), {
       code: "EAI_AGAIN",
     });
+    const asked: string[] = [];
     expect(
       await decideDestination(
         rules([{ host: "api.example.com", port: 443 }]),
         "api.example.com",
         443,
-        async () => {
+        async (host) => {
+          asked.push(host);
           throw busy;
         }
       )
     ).toEqual({ allowed: false, reason: "not_resolved" });
     expect(loggedCodes(warned.mock.calls)).toEqual(["EAI_AGAIN"]);
+    expect(asked).toEqual(["api.example.com"]);
   });
 
   it("rejects ambiguous names in the policy itself", () => {
