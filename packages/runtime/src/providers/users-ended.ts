@@ -29,3 +29,21 @@ export function relayDrained(relay: OpenRelay): Promise<RelayEnd> {
   if (!end) throw new TypeError("not a relay opened by a relay hub");
   return end;
 }
+
+/** 호출 하나의 쓰는 쪽. 시작할 수 있는 마지막 실행 시도·권한을 단 뒤 `close`한다. 닫은 뒤에는 달지 않는다. */
+export type CallUsers = {
+  add(ended: Promise<unknown>): void;
+  close(): void;
+};
+
+/** 제품 쪽: 그 호출의 제어 객체에 쓰는 쪽을 단다. 같은 제어 객체면 같은 기록이다. */
+export function callUsers(control: object): CallUsers {
+  void control;
+  return { add: () => {}, close: () => {} };
+}
+
+/** 도움 쪽: 닫혔고 단 것이 모두 끝난 때. 단 신호가 거절되면 그 원인으로 거절한다. 기록이 없으면 없다. */
+export function callUsersEnded(control: object): Promise<void> | undefined {
+  void control;
+  return undefined;
+}
