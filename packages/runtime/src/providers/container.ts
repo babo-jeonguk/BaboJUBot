@@ -624,8 +624,6 @@ export const removeContainerPauseMs = 1000;
 /** 시도마다 docker 명령 둘과 쉼을 시도 수만큼 더한다. `--rm` 자동 지우기와 겹치면 지운 뒤에도 잠시 보여 다시 시도가 그것을 성공으로 끝내므로 정상 길이다. */
 export const containerRemoveMs =
   removeContainerAttempts * (2 * dockerCommandLimitMs + removeContainerPauseMs);
-/** 지우기가 실패 한계까지 가는 길을 기다리는 보고 시한. */
-export const containerRemovalReportMs = reportAfter(containerRemoveMs);
 /** 컨테이너로 도는 실행의 끝에 컨테이너 지우기가 더해진다. */
 export const withContainerRemoval = (endMs: number) =>
   endMs + containerRemoveMs;

@@ -19,6 +19,7 @@ import {
   writeFileSync,
   type FSWatcher,
 } from "node:fs";
+import { reportAfter } from "@babojubot/process";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import http from "node:http";
@@ -50,7 +51,7 @@ import {
   ContainerLeaseFailure,
   DockerCommandFailure,
   DockerEngineRefusal,
-  containerRemovalReportMs,
+  containerRemoveMs,
   createDockerEnvironment,
   daemonCheckMs,
   isolationProbeMs,
@@ -3888,7 +3889,7 @@ describe("docker failures during container cleanup", () => {
         providers.ownCall(
           neverAborted,
           () => removeContainer(failing, "babojubot-test"),
-          containerRemovalReportMs
+          reportAfter(containerRemoveMs)
         ),
         "CONTAINER_DOCKER"
       )

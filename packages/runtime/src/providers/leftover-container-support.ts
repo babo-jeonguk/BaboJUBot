@@ -1,7 +1,8 @@
 import { separateCleanup } from "@babojubot/process/separate-cleanup";
 import type { Acquiring, TieredOwner } from "@babojubot/process/test-cleanup";
+import { reportAfter } from "@babojubot/process";
 import {
-  containerRemovalReportMs,
+  containerRemoveMs,
   createDockerEnvironment,
   dockerCommandLimitMs,
   orphansRemoveMs,
@@ -10,6 +11,9 @@ import {
   type ContainerSettings,
 } from "./container.ts";
 import { dockerCommandEndMs, probeEndMs } from "./process.ts";
+
+/** 지우기가 실패 한계까지 가는 길을 기다리는 보고 시한. */
+const containerRemovalReportMs = reportAfter(containerRemoveMs);
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
