@@ -584,6 +584,10 @@ export const daemonCheckMs = reportAfter(3 * daemonCommandLimitMs);
 export const isolationProbeMs = reportAfter(
   Math.max(probeRunLimitMs, treeRunEndMs) + containerRemoveMs
 );
+/** 검사 컨테이너 실행이 끝나고 중계가 빌 때까지. 그 뒤에는 컨테이너 지우기만 남는다. */
+export const isolationProbeUsersMs = reportAfter(
+  Math.max(probeRunLimitMs, treeRunEndMs)
+);
 /** 목록 명령 하나와 남은 컨테이너 `containers`개를 차례로 지우는 길이다. `containers`는 그 시험 파일이 띄우는 컨테이너 실행 수다. */
 export const orphansRemoveMs = (containers: number) =>
   reportAfter(dockerCommandLimitMs + containers * containerRemoveMs);
