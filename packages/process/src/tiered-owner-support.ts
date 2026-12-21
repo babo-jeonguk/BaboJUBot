@@ -23,6 +23,7 @@ import {
 } from "./resource-owner-failure.ts";
 import {
   cleanupGroups,
+  confirmationPhases,
   folderPath,
   ownedChildParts,
   ownedGateParts,
@@ -34,6 +35,7 @@ import {
   type OwnerEntry,
   type OwnerRound,
   type Progress,
+  type StagedEnd,
   type SyncRestore,
 } from "./resource-owner-support.ts";
 import {
@@ -64,6 +66,8 @@ import { withinOn } from "./within.ts";
 
 /** 사슬을 만드는 입구의 열쇠: 시험 파일은 소유자에서 이것을 부르지 않고 `separateCleanup`만 쓴다. */
 const separating = Symbol("separate cleanup");
+/** 단계 호출의 입구 열쇠: 시험 파일은 이것을 부르지 않고 `stagedCall`을 쓰는 도움만 쓴다. */
+export const staging = Symbol("staged call");
 
 /** 구조 필드가 없는 단계. 본문의 기다림과 소유자의 정리 단계는 이것만 받는다. */
 type BareStageCode = {
@@ -142,10 +146,28 @@ function groupChain(entries: readonly OwnerEntry[]) {
           Math.max(entry.releaseMs, entry.judgementMs)
         )
       : term(entry, named, entry.releaseMs);
+  const phases = confirmationPhases(
+    entries.filter((entry) => entry.outcome === undefined)
+  );
   const confirmation = longest(
-    entries
-      .filter((entry) => entry.outcome === undefined)
-      .map((entry) => term(entry, "end confirmation", entry.confirmMs))
+    phases.map((phased) =>
+      phased.phase === "users"
+        ? term(phased.entry, "users' end", phased.staged.usersMs)
+        : term(phased.entry, "end confirmation", phased.entry.confirmMs)
+    )
+  );
+  const wholeBeside = longest(
+    phases.flatMap((phased) =>
+      phased.phase === "users"
+        ? [
+            term(
+              phased.entry,
+              "end confirmation beside the releases",
+              phased.entry.confirmMs
+            ),
+          ]
+        : []
+    )
   );
   const ordered = later
     .filter((entry) => released(entry, false))
@@ -155,9 +177,15 @@ function groupChain(entries: readonly OwnerEntry[]) {
       .filter((entry) => released(entry, true))
       .map((entry) => releaseTerm(entry, "independent release"))
   );
-  const chain = [
+  const front = [
     ...(confirmation ? [confirmation] : []),
     ...(beside !== undefined && beside.ms > sum(ordered) ? [beside] : ordered),
+  ];
+  const chain = [
+    // 단계 호출의 전체 끝은 놓기 곁에서 확인해, 두 갈래 중 긴 쪽이 판정 앞의 길이다.
+    ...(wholeBeside !== undefined && wholeBeside.ms > sum(front)
+      ? [wholeBeside]
+      : front),
     ...later
       .filter(
         (entry) =>
@@ -331,6 +359,16 @@ export function tieredRoundsOn(
       refuseNonDuration("releaseCap", entry.releaseMs);
       refuseNonDuration("judgementCap", entry.judgementMs);
       if (entry.cancellable) refuseNonDuration("endMs", entry.confirmMs);
+      if (entry.staged) {
+        refuseNonDuration("usersMs", entry.staged.usersMs);
+        if (entry.staged.usersMs > entry.confirmMs)
+          throw new TestResourceMisuse({
+            code: "USERS_OVER_END",
+            what: entry.what,
+            usersMs: entry.staged.usersMs,
+            endMs: entry.confirmMs,
+          });
+      }
       // 사슬 밖의 것은 모든 사슬 뒤에 놓여, 사슬보다 늦게 얻으면 그것에 기댄 것이 먼저 놓인다.
       if (
         entry.chain === undefined &&
@@ -376,6 +414,27 @@ export function tieredRoundsOn(
           entry.owning
         )
       ),
+    // 호출이 먼저 끝났으면 쓰는 쪽도 끝났다. 제품의 신호가 거절되면 끝을 모르는 것이라 그 원인으로 실패한다.
+    confirmUsers: async (entry) => {
+      const { staged } = entry;
+      if (!staged) return;
+      const usersEnd = await withinOn(
+        clock,
+        Promise.race([
+          staged.users,
+          settled(entry.acquiring).then(() => ({ ended: true }) as const),
+        ]),
+        staged.usersMs,
+        () =>
+          stageTimeout(
+            "ACQUISITION_USERS_END",
+            staged.usersMs,
+            entry.what,
+            entry.owning
+          )
+      );
+      if (!usersEnd.ended) throw usersEnd.error;
+    },
     // 취소를 받는다고 선언한 획득만 끝 확인 실패를 자기 실패로 바꾼다: 시한은 그 원인에 남는다.
     unconfirmed: (entry, failure) =>
       entry.cancellable
@@ -610,6 +669,56 @@ export function tieredRoundsOn(
       failedStart,
       failedRelease,
     });
+  }
+
+  /** 단계 호출: 등록과 정리는 `confirmationPhases`가 가른 두 갈래로 돈다. 처음 넘긴 신호만 쓴다. */
+  function stagedAcquire<T>(
+    start: (
+      signal: AbortSignal,
+      handOver: (usersEnded: Promise<unknown>) => void
+    ) => Promise<T>,
+    what: string,
+    limits: { cap?: number; endMs: number; usersMs: number }
+  ): Acquiring<T>;
+  function stagedAcquire<T>(
+    start: (
+      signal: AbortSignal,
+      handOver: (usersEnded: Promise<unknown>) => void
+    ) => Promise<T>,
+    what: string,
+    {
+      cap = stageTierMs.step,
+      endMs,
+      usersMs,
+    }: { cap?: number; endMs: number; usersMs: number }
+  ): Promise<T> {
+    const handed =
+      Promise.withResolvers<
+        StagedEnd["users"] extends Promise<infer U> ? U : never
+      >();
+    let given = false;
+    const handOver = (usersEnded: Promise<unknown>) => {
+      if (given) return;
+      given = true;
+      void usersEnded.then(
+        () => handed.resolve({ ended: true }),
+        (error: unknown) => handed.resolve({ ended: false, error })
+      );
+    };
+    return core.acquire(
+      (signal) => start(signal, handOver),
+      "ends by itself",
+      what,
+      {
+        startMs: cap,
+        confirmMs: endMs,
+        releaseMs: stageTierMs.step,
+        judgementMs: stageTierMs.step,
+        cancellable: true,
+        independent: false,
+        staged: { usersMs, users: handed.promise },
+      }
+    );
   }
 
   const observation = <T>(
@@ -918,6 +1027,8 @@ export function tieredRoundsOn(
     /** `separateCleanup`만 부른다: 그 안에서 맡긴 것은 따로 정리하는 사슬 하나가 된다. */
     [separating]: <T>(what: string, work: () => T): T =>
       core.separately(what, work),
+    /** `stagedCall`만 부른다. */
+    [staging]: stagedAcquire,
     /**
      * 시험 대상 회차를 이 회차의 정리에 맡긴다. 정리는 무엇을 놓기 전에 그 회차를 단계 시한 없이 닫는다: 그 끝은 그 회차의 단계
      * 시한과 백스톱이 보장한다. `make`가 받는 길이는 그 회차 몫을 뺀 이 정리의 길이다.

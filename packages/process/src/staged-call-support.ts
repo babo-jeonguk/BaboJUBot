@@ -1,5 +1,5 @@
 import type { Acquiring } from "./acquire-types.ts";
-import type { TieredOwner } from "./tiered-owner-support.ts";
+import { staging, type TieredOwner } from "./tiered-owner-support.ts";
 
 /** 쓰는 쪽의 끝(`usersMs`)과 호출 전체의 끝(`endMs`)의 상한. 둘 다 정리가 멈춤 신호를 보낸 때부터 잰다. */
 export type StagedLimits = { cap?: number; endMs: number; usersMs: number };
@@ -17,10 +17,5 @@ export function stagedCall<R>(
   what: string,
   limits: StagedLimits
 ): Acquiring<R> {
-  return owner.acquire(
-    (signal: AbortSignal) => start(signal, () => {}),
-    "ends by itself",
-    what,
-    { cap: limits.cap, cancel: { endMs: limits.endMs } }
-  );
+  return owner[staging](start, what, limits);
 }

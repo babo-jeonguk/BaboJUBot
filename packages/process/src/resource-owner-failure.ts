@@ -175,7 +175,13 @@ type TestResourceMisuseDetail =
   | { code: "SUITE_TIER"; suite: string; tier: TierName; suiteTier: TierName }
   | {
       code: "LIMIT_NOT_DURATION";
-      limit: "cap" | "releaseCap" | "judgementCap" | "endMs" | "suiteSetupMs";
+      limit:
+        | "cap"
+        | "releaseCap"
+        | "judgementCap"
+        | "endMs"
+        | "usersMs"
+        | "suiteSetupMs";
       value: string;
     };
 

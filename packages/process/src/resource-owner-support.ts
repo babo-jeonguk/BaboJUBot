@@ -144,7 +144,27 @@ export type OwnerEntry = {
   ending?: Promise<Ending>;
   /** 이 획득을 맡긴 따로 정리하는 사슬. 없으면 모든 사슬 뒤에 정리한다. */
   chain?: SeparateChain;
+  /** 단계 호출(`stagedCall`): 놓기 앞에서는 쓰는 쪽의 끝만, 호출 전체의 끝은 놓기 곁에서 확인한다. */
+  staged?: StagedEnd;
 };
+
+/** 쓰는 쪽의 끝. `users`는 거절하지 않고, 제품의 신호가 거절되면 그 원인을 싣는다. */
+export type StagedEnd = {
+  usersMs: number;
+  users: Promise<{ ended: true } | { ended: false; error: unknown }>;
+};
+
+/**
+ * 놓기 앞에서 기다리는 끝: 단계 호출은 쓰는 쪽의 끝(`users`)이고 그 전체 끝은 놓기 곁에서 확인한다. 나머지는 끝(`end`) 그대로다.
+ * 정리 길이의 셈과 정리 실행이 함께 쓴다.
+ */
+export function confirmationPhases(entries: readonly OwnerEntry[]) {
+  return entries.map((entry) =>
+    entry.staged === undefined
+      ? { entry, phase: "end" as const }
+      : { entry, phase: "users" as const, staged: entry.staged }
+  );
+}
 
 /** 다른 사슬과 함께 정리되는 사슬 하나. 정리 계획과 실행은 같은 묶음(`cleanupGroups`)을 쓴다. */
 export type SeparateChain = { readonly what: string };
@@ -194,6 +214,8 @@ export type CleanupTiming = {
   /** 등록하기 전의 판정. 던지면 등록하지 않고 `start`도 부르지 않는다. */
   admit?: (entry: OwnerEntry, owning: OwnerRound) => void;
   confirm: (entry: OwnerEntry) => Promise<unknown>;
+  /** 단계 호출의 쓰는 쪽 끝. 단계 호출을 받지 않는 소유자는 두지 않는다. */
+  confirmUsers?: (entry: OwnerEntry) => Promise<unknown>;
   /** 끝을 확인하지 못한 획득의 실패. `failure`는 확인이 실패한 원인이다. */
   unconfirmed: (entry: OwnerEntry, failure: unknown) => unknown;
   stage: <T>(
@@ -220,6 +242,7 @@ export type EntryOptions<R> = {
   kind?: "step";
   /** 그 획득을 기다리는 단계가 늘 같으면(`step`) 그 code. 진단에 적는다. */
   stage?: StageCode;
+  staged?: StagedEnd;
   failedStart?:
     AcquireOptions<R>["failedStart"] | AcquireDeclared<R>["failedStart"];
   failedRelease?:
@@ -313,6 +336,7 @@ export function ownerCore(
       failedStart: options.failedStart as OwnerEntry["failedStart"],
       failedRelease: options.failedRelease as OwnerEntry["failedRelease"],
       chain: chains.current(),
+      staged: options.staged,
     };
     timing.admit?.(entry, owning);
     owning.progress.add(progress);
@@ -520,28 +544,94 @@ export function ownerCore(
     entries: readonly OwnerEntry[],
     held: boolean
   ): Promise<unknown[]> {
-    const confirmations = await Promise.all(
-      entries.map(async (entry) => {
-        try {
-          // 끝남만 본다. 획득의 결과와 실패는 등록이 받아 둔다(`outcome`, 등록이 먼저 단 반응이라 이 확인보다 먼저 선다).
-          await timing.confirm(entry);
-          const { outcome } = entry;
-          // 등록이 결과를 받지 못했으면 끝을 확인하지 못한 것이다(지우지 않는다).
-          if (outcome === undefined)
-            throw new TestResourceFailure({
-              code: "NO_OUTCOME",
-              what: entry.what,
-            });
-          return { entry, confirmed: true as const, outcome };
-        } catch (failure) {
-          return {
-            entry,
-            confirmed: false as const,
-            failure: timing.unconfirmed(entry, failure),
-          };
+    type Confirmation =
+      | {
+          entry: OwnerEntry;
+          confirmed: true;
+          outcome: NonNullable<OwnerEntry["outcome"]>;
         }
-      })
+      | { entry: OwnerEntry; confirmed: false; failure: unknown };
+    const confirmationOf = async (entry: OwnerEntry): Promise<Confirmation> => {
+      try {
+        // 끝남만 본다. 획득의 결과와 실패는 등록이 받아 둔다(`outcome`, 등록이 먼저 단 반응이라 이 확인보다 먼저 선다).
+        await timing.confirm(entry);
+        const { outcome } = entry;
+        // 등록이 결과를 받지 못했으면 끝을 확인하지 못한 것이다(지우지 않는다).
+        if (outcome === undefined)
+          throw new TestResourceFailure({
+            code: "NO_OUTCOME",
+            what: entry.what,
+          });
+        return { entry, confirmed: true, outcome };
+      } catch (failure) {
+        return {
+          entry,
+          confirmed: false,
+          failure: timing.unconfirmed(entry, failure),
+        };
+      }
+    };
+    const usersEndOf = async (entry: OwnerEntry) => {
+      try {
+        await (timing.confirmUsers ?? timing.confirm)(entry);
+        return undefined;
+      } catch (failure) {
+        return { failure: timing.unconfirmed(entry, failure) };
+      }
+    };
+    // 단계 호출의 전체 끝도 정리를 시작한 그 차례에 상한을 건다: 셈은 그 상한을 놓기 곁의 한 갈래로 센다. 확인은 거절하지 않는다.
+    const started = confirmationPhases(entries).map((phased) =>
+      phased.phase === "end"
+        ? { ...phased, confirmation: confirmationOf(phased.entry) }
+        : {
+            ...phased,
+            users: usersEndOf(phased.entry),
+            whole: confirmationOf(phased.entry),
+          }
     );
+    // 놓기는 놓기 앞의 끝을 모두 본 뒤에 시작한다. 놓기는 단계 호출이 아닌 획득에만 있다(단계 호출은 스스로 끝난다).
+    const firsts = await Promise.all(
+      started.map((phased) =>
+        phased.phase === "end" ? phased.confirmation : undefined
+      )
+    );
+    await Promise.all(
+      started.map((phased) =>
+        phased.phase === "users" ? phased.users : undefined
+      )
+    );
+    const releasable = firsts.flatMap((confirmation) =>
+      confirmation?.confirmed && confirmation.outcome.acquired
+        ? [{ entry: confirmation.entry, value: confirmation.outcome.value }]
+        : []
+    );
+    const releasing = (independent: boolean) =>
+      releasable
+        .flatMap(({ entry, value }) =>
+          releasesInOrder(entry) && entry.independent === independent
+            ? [() => releaseOnce(entry, value)]
+            : []
+        )
+        .reverse();
+    // 서로 기대지 않는 놓기(`independent`)는 차례 사슬과 함께 돌고, 단계 호출의 전체 끝은 그 곁에서 확인해 판정 전에 합친다.
+    const [[ordered, beside], confirmations] = await Promise.all([
+      Promise.all([
+        attemptEach(releasing(false)),
+        Promise.allSettled(releasing(true).map((release) => release())),
+      ]),
+      Promise.all(
+        started.map(async (phased): Promise<Confirmation> => {
+          if (phased.phase === "end") return phased.confirmation;
+          const [users, whole] = await Promise.all([
+            phased.users,
+            phased.whole,
+          ]);
+          return users === undefined
+            ? whole
+            : { entry: phased.entry, confirmed: false, failure: users.failure };
+        })
+      ),
+    ]);
     const confirmed = confirmations.flatMap((confirmation) =>
       confirmation.confirmed ? [confirmation] : []
     );
@@ -581,14 +671,6 @@ export function ownerCore(
     const taken = confirmed.flatMap(({ entry, outcome }) =>
       outcome.acquired ? [{ entry, value: outcome.value }] : []
     );
-    const releasing = (independent: boolean) =>
-      taken
-        .flatMap(({ entry, value }) =>
-          releasesInOrder(entry) && entry.independent === independent
-            ? [() => releaseOnce(entry, value)]
-            : []
-        )
-        .reverse();
     // 판정은 놓기를 모두 한 뒤에 돈다: 그 시작보다 먼저 얻어 같은 것을 쓰던 것(폴더의 Postgres를 쥔 프로그램 등)이 놓여야 거절된 시작이 남긴 것을 가를 수 있다.
     const judgements = confirmed
       .flatMap(({ entry, outcome }) => {
@@ -613,11 +695,6 @@ export function ownerCore(
         ];
       })
       .reverse();
-    // 서로 기대지 않는 놓기(`independent`)는 차례 사슬과 함께 돈다.
-    const [ordered, beside] = await Promise.all([
-      attemptEach(releasing(false)),
-      Promise.allSettled(releasing(true).map((release) => release())),
-    ]);
     const failures = [
       ...unconfirmedFailures,
       ...failedAcquisitions,
