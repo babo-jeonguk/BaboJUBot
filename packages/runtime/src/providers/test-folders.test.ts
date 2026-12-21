@@ -22,7 +22,7 @@ import { TreeStopFailure, reportAfter, treeStopMs } from "@babojubot/process";
 import { fakeDeclarations } from "../testing.ts";
 import { request } from "./test-support.ts";
 import { publishCallPlans } from "./call-plans.ts";
-import { callUsers, recordCallUsers } from "./users-ended.ts";
+import { callUsers, recordCallUsers, recordRunUsers } from "./users-ended.ts";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import {
   StageTimeout,
@@ -484,7 +484,7 @@ it.each([
 );
 
 /** 쓰는 쪽의 끝과 전체의 끝을 시험이 정하는 가짜 실행 시도. */
-function stagedRun(broken: boolean) {
+function stagedRun(broken: boolean, recorded = true) {
   const users = outer.gate();
   const whole = outer.gate();
   const ended: string[] = [];
@@ -492,6 +492,8 @@ function stagedRun(broken: boolean) {
     end: () => ended.push("end"),
     done: whole.wait(neverAborted).then(() => ({ broken })),
   };
+  // 제품의 실행 시도처럼 쓰는 쪽의 끝을 같은 기록에 단다.
+  if (recorded) recordRunUsers(run, users.wait(neverAborted));
   return { run, users, whole, ended };
 }
 const stagedRunLimits = { endMs: 200_000, usersMs: 79_000 };
@@ -511,10 +513,7 @@ it("registers a run attempt with its users' limit in stages, so the releases sta
     "a listener"
   );
   const made = stagedRun(false);
-  owned.ownRunInStages(() => made.run, {
-    ...stagedRunLimits,
-    usersOf: () => made.users.wait(neverAborted),
-  });
+  owned.ownRunInStages(() => made.run, stagedRunLimits);
   const settling = awaitedLater(rounds.settle());
   await outer.step("TEST_FOLDERS_SCHEDULED", () =>
     clock.whenScheduled(stagedRunLimits.usersMs)
@@ -527,14 +526,31 @@ it("registers a run attempt with its users' limit in stages, so the releases sta
   expect(await settling).toEqual([]);
 });
 
+it("waits for the whole end of a run attempt whose users' end it cannot read, and fails it by name", async () => {
+  const clock = manualClock();
+  const rounds = testedRoundsOn(outer, clock, "process");
+  const owned = providerOwnership(rounds.owner);
+  const made = stagedRun(false, false);
+  owned.ownRunInStages(() => made.run, stagedRunLimits);
+  const settling = awaitedLater(rounds.settle());
+  // 쓰는 쪽의 끝을 모르면 정리는 실행 전체의 끝을 그 상한으로 기다린다.
+  await outer.step("TEST_FOLDERS_SCHEDULED", () =>
+    clock.whenScheduled(stagedRunLimits.endMs)
+  );
+  expect(made.ended).toEqual(["end"]);
+  made.whole.open();
+  expect(await settling).toEqual([
+    failureOf(TestResourceFailure, {
+      detail: { code: "USERS_UNCONFIRMED", what: "run attempt", held: [] },
+    }),
+  ]);
+});
+
 it("fails a run attempt registered in stages by name when it reports broken", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "process");
   const owned = providerOwnership(rounds.owner);
   const made = stagedRun(true);
-  owned.ownRunInStages(() => made.run, {
-    ...stagedRunLimits,
-    usersOf: () => made.users.wait(neverAborted),
-  });
+  owned.ownRunInStages(() => made.run, stagedRunLimits);
   made.users.open();
   made.whole.open();
   // 시험이 받지 않은 등록의 실패로 알린다: 그 원인이 이름 있는 실패다.
