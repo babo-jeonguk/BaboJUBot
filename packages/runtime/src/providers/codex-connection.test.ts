@@ -1,35 +1,40 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   openCodexConnection,
   ProtocolClosed,
   ProtocolRejection,
   ProtocolTimeout,
 } from "./codex-connection.ts";
+import { defaultTimeouts } from "./codex.ts";
 import { testFolders } from "@babojubot/process/testing";
-import {
-  acquireLifelines,
-  type LifelineWatch,
-} from "@babojubot/process/lifelines";
-import {
-  awaitedLater,
-  folderMakeMs,
-  lifelineHolder,
-  listenerListenMs,
-} from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
+import { acquireLifelines } from "@babojubot/process/lifelines";
+import { awaitedLater, lifelineHolder } from "@babojubot/process/test-cleanup";
+import { manualClock } from "@babojubot/process/test-support";
 import { runEndMs } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { runnerMs, waitMs } from "./test-support.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 연결 시험 폴더가 만들어지기까지. */
+    CODEX_CONNECTION_FOLDER: Record<string, never>;
+    /** 연결 시험의 파일 쓰기. */
+    CODEX_CONNECTION_IO: Record<string, never>;
+    /** 프로그램이 준비 문구를 알리기까지. */
+    CODEX_CONNECTION_READY: Record<string, never>;
+    /** 프로그램이 자식을 알리기까지. */
+    CODEX_CONNECTION_CHILD: Record<string, never>;
+  }
+}
 
 // 합성 peer(replay.mjs)로 응답·종료를 정한다. 모델·네트워크는 쓰지 않는다.
 // 띄운 트리는 모두 공용 실행 경계 대역(`owningLaunchTree`)이 띄운 직후 그 실제 끄기를 폴더 정리에 맡긴다.
 vi.mock("@babojubot/process", async (original) =>
   (await import("./test-folders.ts")).owningLaunchTree(await original())
 );
-const folders = testFolders();
-const providers = providerOwnership(folders);
+const owner = testFolders({ tier: "process" });
+const providers = providerOwnership(owner);
 /**
  * 연결의 끝은 `ownRun`이 판정한다(`broken`이면 정리 실패).
  * 일부러 `broken`으로 끝나는 장면은 `providers.ownBrokenRun`을 넘기고, 프로그램과 감독 실행기의 끝은 경계 대역이 맡은 실제 끄기가 확인한다.
@@ -45,18 +50,15 @@ function openOwned(
 }
 // 프로그램이 남긴 자식은 연결을 쥐고 돈다. 끝은 번호가 아니라 연결의 닫힘으로 보고, 시험이 끄지 못한 것은 정리가 연결이 열려 있음을
 // 본 직후에만 그 번호로 끈다(`lifelineHolder`). 끝난 번호는 다른 프로그램에 다시 쓰일 수 있다.
-/** 이 파일 수명의 소유자: 자손이 쥐는 연결의 서버(lifelines). 시험마다의 정리 뒤에도 살아 있어야 해 파일 끝에 닫는다. */
-const suite = testFolders(afterAll);
-let lifelines: LifelineWatch;
-beforeAll(async () => {
-  lifelines = await acquireLifelines(suite);
-}, listenerListenMs + outerMarginMs);
 let leftCount = 0;
 /**
  * 자식은 연결을 쥔 뒤 넷째 핸들에 한 줄을 쓰고, 프로그램은 그 줄을 받은 뒤에 자식을 알린다.
  * 그래야 프로그램이 곧 끝나 자식이 함께 꺼져도 그 끝이 연결 닫힘으로 보인다.
  */
-function leftChild(root: string) {
+function leftChild(
+  root: string,
+  lifelines: Awaited<ReturnType<typeof acquireLifelines>>
+) {
   const name = `left-child-${++leftCount}`;
   const held = lifelineHolder(
     lifelines,
@@ -70,19 +72,21 @@ function leftChild(root: string) {
     end: held.end,
   };
 }
-async function peer(steps: unknown[]) {
-  const root = await folders.within(
-    folders.make("codex-connection-"),
-    folderMakeMs,
-    "the connection folder was not made"
+async function peer(steps: unknown[], clock?: ReturnType<typeof manualClock>) {
+  const root = await owner.within(
+    owner.make("codex-connection-"),
+    "CODEX_CONNECTION_FOLDER"
   );
   const file = path.join(root, "peer.json");
-  await writeFile(file, JSON.stringify({ steps }));
+  await owner.step("CODEX_CONNECTION_IO", () =>
+    writeFile(file, JSON.stringify({ steps }))
+  );
   return openOwned({
     command: [process.execPath, path.resolve("test-fixtures/replay.mjs")],
     args: [file],
     cwd: root,
     env: { PATH: process.env.PATH },
+    ...(clock ? { clock } : {}),
   });
 }
 
@@ -99,14 +103,22 @@ describe("a Codex app-server connection", () => {
       { frame: { id: 3, result: { which: "third" } } },
     ]);
     const first = awaitedLater(
-      connection.request("first", {}, { timeoutMs: 5_000 })
+      connection.request("first", {}, { timeoutMs: defaultTimeouts.request })
     );
-    const second = connection.request("second", {}, { timeoutMs: 5_000 });
+    const second = connection.request(
+      "second",
+      {},
+      { timeoutMs: defaultTimeouts.request }
+    );
     expect(await second).toEqual({ which: "second" });
     expect(await first).toEqual({ which: "first" });
-    expect(await connection.request("third", {}, { timeoutMs: 5_000 })).toEqual(
-      { which: "third" }
-    );
+    expect(
+      await connection.request(
+        "third",
+        {},
+        { timeoutMs: defaultTimeouts.request }
+      )
+    ).toEqual({ which: "third" });
     connection.close();
     await connection.done;
   });
@@ -119,12 +131,16 @@ describe("a Codex app-server connection", () => {
       { frame: { id: 2, result: {} } },
     ]);
     await expect(
-      connection.request("refused", {}, { timeoutMs: 5_000 })
+      connection.request("refused", {}, { timeoutMs: defaultTimeouts.request })
     ).rejects.toBeInstanceOf(ProtocolRejection);
     expect(connection.closed).toBe(false);
-    expect(await connection.request("next", {}, { timeoutMs: 5_000 })).toEqual(
-      {}
-    );
+    expect(
+      await connection.request(
+        "next",
+        {},
+        { timeoutMs: defaultTimeouts.request }
+      )
+    ).toEqual({});
     connection.close();
     await connection.done;
   });
@@ -136,31 +152,52 @@ describe("a Codex app-server connection", () => {
       { frame: { id: 2, result: {} } },
     ]);
     await expect(
-      connection.request("unwritable", { size: 1n }, { timeoutMs: 5_000 })
+      connection.request(
+        "unwritable",
+        { size: 1n },
+        { timeoutMs: defaultTimeouts.request }
+      )
     ).rejects.toBeInstanceOf(TypeError);
     expect(connection.closed).toBe(false);
-    expect(await connection.request("next", {}, { timeoutMs: 5_000 })).toEqual(
-      {}
-    );
+    expect(
+      await connection.request(
+        "next",
+        {},
+        { timeoutMs: defaultTimeouts.request }
+      )
+    ).toEqual({});
     connection.close();
     await connection.done;
   });
 
   it("times a request out without closing, and a late answer does not complete the next request", async () => {
-    const connection = await peer([
-      { input: { id: 1, method: "slow" } },
-      { input: { id: 2, method: "next" } },
-      { frame: { id: 1, result: { which: "late" } } },
-      { sleepMs: 100 },
-      { frame: { id: 2, result: { which: "next" } } },
-    ]);
-    await expect(
-      connection.request("slow", {}, { timeoutMs: 50 })
-    ).rejects.toBeInstanceOf(ProtocolTimeout);
+    const clock = manualClock();
+    const connection = await peer(
+      [
+        { input: { id: 1, method: "slow" } },
+        { input: { id: 2, method: "next" } },
+        { frame: { id: 1, result: { which: "late" } } },
+        { sleepMs: 100 },
+        { frame: { id: 2, result: { which: "next" } } },
+      ],
+      clock
+    );
+    const slow = awaitedLater(
+      connection.request("slow", {}, { timeoutMs: defaultTimeouts.request })
+    );
+    await clock.whenScheduled(defaultTimeouts.request);
+    clock.advance(defaultTimeouts.request);
+    await expect(slow).rejects.toBeInstanceOf(ProtocolTimeout);
     expect(connection.closed).toBe(false);
-    expect(await connection.request("next", {}, { timeoutMs: 5_000 })).toEqual({
-      which: "next",
-    });
+    expect(
+      await connection.request(
+        "next",
+        {},
+        {
+          timeoutMs: defaultTimeouts.request,
+        }
+      )
+    ).toEqual({ which: "next" });
     connection.close();
     await connection.done;
   });
@@ -174,22 +211,30 @@ describe("a Codex app-server connection", () => {
     await expect(
       connection.request("never", {}, { timeoutMs: 0 })
     ).rejects.toBeInstanceOf(ProtocolTimeout);
-    expect(await connection.request("sent", {}, { timeoutMs: 5_000 })).toEqual(
-      {}
-    );
+    expect(
+      await connection.request(
+        "sent",
+        {},
+        { timeoutMs: defaultTimeouts.request }
+      )
+    ).toEqual({});
     connection.close();
     expect((await connection.done).code).toBe(0);
   });
 
   it("on close, fails every waiting request at once, refuses new ones and ends the process", async () => {
     const connection = await peer([{ input: { id: 1, method: "waiting" } }]);
-    const waiting = connection.request("waiting", {}, { timeoutMs: 60_000 });
+    const waiting = connection.request(
+      "waiting",
+      {},
+      { timeoutMs: defaultTimeouts.request }
+    );
     const failure = expect(waiting).rejects.toBeInstanceOf(ProtocolClosed);
     connection.close();
     await failure;
     expect(connection.closed).toBe(true);
     await expect(
-      connection.request("after", {}, { timeoutMs: 60_000 })
+      connection.request("after", {}, { timeoutMs: defaultTimeouts.request })
     ).rejects.toBeInstanceOf(ProtocolClosed);
     expect(connection.notify("after")).toBe(false);
     await connection.done;
@@ -202,7 +247,7 @@ describe("a Codex app-server connection", () => {
     ]);
     const order: string[] = [];
     const waiting = connection
-      .request("waiting", {}, { timeoutMs: 60_000 })
+      .request("waiting", {}, { timeoutMs: defaultTimeouts.request })
       .catch((error: unknown) => {
         order.push("request");
         return error;
@@ -216,7 +261,7 @@ describe("a Codex app-server connection", () => {
     expect(await waiting).toBeInstanceOf(ProtocolClosed);
     expect(connection.closed).toBe(true);
     await expect(
-      connection.request("after", {}, { timeoutMs: 60_000 })
+      connection.request("after", {}, { timeoutMs: defaultTimeouts.request })
     ).rejects.toBeInstanceOf(ProtocolClosed);
     expect((await cleaned).code).toBe(3);
     expect(order).toEqual(["request", "cleanup"]);
@@ -227,13 +272,13 @@ describe("a Codex app-server connection", () => {
   it.skipIf(process.platform === "win32")(
     "ends a request as soon as its write fails, while the program is still running, and the connection with it",
     async () => {
+      const lifelines = await acquireLifelines(owner);
       // The program closes its input but keeps running, so writing to it fails (EPIPE).
-      const root = await folders.within(
-        folders.make("codex-connection-"),
-        folderMakeMs,
-        "the connection folder was not made"
+      const root = await owner.within(
+        owner.make("codex-connection-"),
+        "CODEX_CONNECTION_FOLDER"
       );
-      const closedInput = folders.signal();
+      const closedInput = owner.signal();
       // 입력이 깨져 연결의 끝은 `broken`이라(제품이 끝을 확인했다는 증거가 없다) `ownBrokenRun`에 맡긴다.
       // 트리와 감독 실행기의 끝은 경계 대역의 실제 끄기가, 프로그램의 끝은 그 프로그램이 쥔 연결의 닫힘이 확인한다.
       const name = `write-fails-${++leftCount}`;
@@ -243,7 +288,9 @@ describe("a Codex app-server connection", () => {
         path.join(root, `${name}.pid`),
         'console.log(JSON.stringify({ method: "ready", params: {} }));'
       );
-      folders.own(held.end, name);
+      owner.own(async (deadline) => {
+        await held.end(deadline);
+      }, name);
       const connection = openOwned(
         {
           command: [process.execPath],
@@ -257,39 +304,32 @@ describe("a Codex app-server connection", () => {
         },
         providers.ownBrokenRun
       );
-      await closedInput.arrived(
-        waitMs,
-        "the program did not tell it was ready"
-      );
+      await owner.wait(closedInput.arrived, "CODEX_CONNECTION_READY");
       // 요청 상한은 보고하는 기다림이다: 쓰기 실패가 요청을 끝내지 않는 회귀는 이 상한에 ProtocolTimeout으로 드러난다.
       await expect(
-        connection.request("lost", {}, { timeoutMs: waitMs })
+        connection.request("lost", {}, { timeoutMs: defaultTimeouts.request })
       ).rejects.toBeInstanceOf(ProtocolClosed);
       // The failed write ends the wait at once, not when the program has been stopped about two seconds later.
       expect(lifelines.open(name)).toBe(true);
       expect(connection.closed).toBe(true);
       await expect(
-        connection.request("after", {}, { timeoutMs: waitMs })
+        connection.request("after", {}, { timeoutMs: defaultTimeouts.request })
       ).rejects.toBeInstanceOf(ProtocolClosed);
       await connection.done;
-    },
-    runnerMs([folderMakeMs, waitMs, waitMs, waitMs])
+    }
   );
-
-  /** 프로그램이 죽어 끝나는 요청과 그 직전의 답을 함께 기다리는 상한(두 요청은 함께 기다린 한 칸이다). */
-  const dyingRequestMs = 15_000;
 
   // Windows cannot find the children of a program that has already ended, so they are only stopped with the whole tree on cancel.
   it.skipIf(process.platform === "win32")(
     "fails waiting requests when the program dies even if a child it left behind keeps its output open, and keeps its last answer",
     async () => {
-      const root = await folders.within(
-        folders.make("codex-connection-"),
-        folderMakeMs,
-        "the connection folder was not made"
+      const lifelines = await acquireLifelines(owner);
+      const root = await owner.within(
+        owner.make("codex-connection-"),
+        "CODEX_CONNECTION_FOLDER"
       );
       // The program starts a child that shares its output and never ends, answers one request, then exits with the other unanswered.
-      const left = leftChild(root);
+      const left = leftChild(root, lifelines);
       const program = `
         const child = require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(left.script)}], { stdio: ["ignore", "inherit", "ignore", "pipe"] });
         child.stdio[3].once("data", () => console.log(JSON.stringify({ method: "child", params: {} })));
@@ -298,7 +338,7 @@ describe("a Codex app-server connection", () => {
           if (frame.method === "answered")
             process.stdout.write(JSON.stringify({ id: frame.id, result: { which: "answered" } }) + "\\n", () => process.exit(3));
         });`;
-      const childStarted = folders.signal();
+      const childStarted = owner.signal();
       const connection = openOwned({
         command: [process.execPath],
         args: ["-e", program],
@@ -307,44 +347,46 @@ describe("a Codex app-server connection", () => {
         onNotification: () => childStarted.fire(),
       });
       // 프로그램이 남긴 자식을 연결을 닫기 전에(등록 역순), 시험 폴더를 지우기 전에 끈다.
-      folders.own(left.end, "the child the program left");
+      owner.own(async (deadline) => {
+        await left.end(deadline);
+      }, "the child the program left");
 
-      await childStarted.arrived(
-        waitMs,
-        "the program did not tell its child started"
-      );
+      await owner.wait(childStarted.arrived, "CODEX_CONNECTION_CHILD");
       const waiting = connection.request(
         "waiting",
         {},
-        { timeoutMs: dyingRequestMs }
+        { timeoutMs: defaultTimeouts.request }
       );
       const failure = awaitedLater(
         expect(waiting).rejects.toBeInstanceOf(ProtocolClosed)
       );
       expect(
-        await connection.request("answered", {}, { timeoutMs: dyingRequestMs })
+        await connection.request(
+          "answered",
+          {},
+          {
+            timeoutMs: defaultTimeouts.request,
+          }
+        )
       ).toEqual({ which: "answered" });
       await failure;
       expect((await connection.done).code).toBe(3);
       // 프로그램과 함께 꺼진다. 끝은 자식이 쥔 연결의 닫힘으로 본다.
-      await lifelines.closed(left.name, waitMs);
-    },
-    runnerMs([folderMakeMs, waitMs, dyingRequestMs, waitMs])
+      await lifelines.closed(left.name);
+    }
   );
 
   // A child that left the program's process group cannot be stopped with it (on Windows no child can once the program has ended).
   // The waits still end when the program ends, and its last answer still arrives.
-  it(
-    "fails waiting requests when the program dies even if a child it cannot stop keeps its output open",
-    async () => {
-      const root = await folders.within(
-        folders.make("codex-connection-"),
-        folderMakeMs,
-        "the connection folder was not made"
-      );
-      // The child runs outside the test folder: on Windows a just-killed process can still hold its folder, which blocks removing it.
-      const left = leftChild(root);
-      const program = `
+  it("fails waiting requests when the program dies even if a child it cannot stop keeps its output open", async () => {
+    const lifelines = await acquireLifelines(owner);
+    const root = await owner.within(
+      owner.make("codex-connection-"),
+      "CODEX_CONNECTION_FOLDER"
+    );
+    // The child runs outside the test folder: on Windows a just-killed process can still hold its folder, which blocks removing it.
+    const left = leftChild(root, lifelines);
+    const program = `
       const child = require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(left.script)}], { stdio: ["ignore", "inherit", "ignore", "pipe"], detached: true, cwd: require("os").tmpdir() });
       child.stdio[3].once("data", () => console.log(JSON.stringify({ method: "child", params: {} })));
       require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
@@ -352,37 +394,40 @@ describe("a Codex app-server connection", () => {
         if (frame.method === "answered")
           process.stdout.write(JSON.stringify({ id: frame.id, result: { which: "answered" } }) + "\\n", () => process.exit(3));
       });`;
-      const childStarted = folders.signal();
-      const connection = openOwned({
-        command: [process.execPath],
-        args: ["-e", program],
-        cwd: root,
-        env: { PATH: process.env.PATH },
-        onNotification: () => childStarted.fire(),
-      });
-      // 프로그램이 남긴 자식을 연결을 닫기 전에(등록 역순), 시험 폴더를 지우기 전에 끈다.
-      folders.own(left.end, "the child the program left");
+    const childStarted = owner.signal();
+    const connection = openOwned({
+      command: [process.execPath],
+      args: ["-e", program],
+      cwd: root,
+      env: { PATH: process.env.PATH },
+      onNotification: () => childStarted.fire(),
+    });
+    // 프로그램이 남긴 자식을 연결을 닫기 전에(등록 역순), 시험 폴더를 지우기 전에 끈다.
+    owner.own(async (deadline) => {
+      await left.end(deadline);
+    }, "the child the program left");
 
-      await childStarted.arrived(
-        waitMs,
-        "the program did not tell its child started"
-      );
-      const waiting = connection.request(
-        "waiting",
+    await owner.wait(childStarted.arrived, "CODEX_CONNECTION_CHILD");
+    const waiting = connection.request(
+      "waiting",
+      {},
+      { timeoutMs: defaultTimeouts.request }
+    );
+    const failure = awaitedLater(
+      expect(waiting).rejects.toBeInstanceOf(ProtocolClosed)
+    );
+    expect(
+      await connection.request(
+        "answered",
         {},
-        { timeoutMs: dyingRequestMs }
-      );
-      const failure = awaitedLater(
-        expect(waiting).rejects.toBeInstanceOf(ProtocolClosed)
-      );
-      expect(
-        await connection.request("answered", {}, { timeoutMs: dyingRequestMs })
-      ).toEqual({ which: "answered" });
-      await failure;
-      expect((await connection.done).code).toBe(3);
-    },
-    runnerMs([folderMakeMs, waitMs, dyingRequestMs])
-  );
+        {
+          timeoutMs: defaultTimeouts.request,
+        }
+      )
+    ).toEqual({ which: "answered" });
+    await failure;
+    expect((await connection.done).code).toBe(3);
+  });
 
   it("delivers a response the process wrote right before it exited", async () => {
     const connection = await peer([
@@ -390,7 +435,13 @@ describe("a Codex app-server connection", () => {
       { frame: { id: 1, result: { which: "last" } } },
       { exit: 0 },
     ]);
-    expect(await connection.request("last", {}, { timeoutMs: 5_000 })).toEqual({
+    expect(
+      await connection.request(
+        "last",
+        {},
+        { timeoutMs: defaultTimeouts.request }
+      )
+    ).toEqual({
       which: "last",
     });
     await connection.done;
@@ -398,25 +449,26 @@ describe("a Codex app-server connection", () => {
 
   it("hands notifications to the caller in order, and runs the handshake", async () => {
     const seen: unknown[] = [];
-    const root = await folders.within(
-      folders.make("codex-connection-"),
-      folderMakeMs,
-      "the connection folder was not made"
+    const root = await owner.within(
+      owner.make("codex-connection-"),
+      "CODEX_CONNECTION_FOLDER"
     );
     const file = path.join(root, "peer.json");
-    await writeFile(
-      file,
-      JSON.stringify({
-        steps: [
-          { input: { id: 1, method: "initialize" } },
-          { frame: { method: "note", params: { n: 1 } } },
-          { frame: { id: 7, method: "server/request", params: {} } },
-          { frame: { id: 1, result: { ready: true } } },
-          { input: { method: "initialized" } },
-          { frame: { method: "note", params: { n: 2 } } },
-          { exit: 0 },
-        ],
-      })
+    await owner.step("CODEX_CONNECTION_IO", () =>
+      writeFile(
+        file,
+        JSON.stringify({
+          steps: [
+            { input: { id: 1, method: "initialize" } },
+            { frame: { method: "note", params: { n: 1 } } },
+            { frame: { id: 7, method: "server/request", params: {} } },
+            { frame: { id: 1, result: { ready: true } } },
+            { input: { method: "initialized" } },
+            { frame: { method: "note", params: { n: 2 } } },
+            { exit: 0 },
+          ],
+        })
+      )
     );
     const connection = openOwned({
       command: [process.execPath, path.resolve("test-fixtures/replay.mjs")],
@@ -427,7 +479,9 @@ describe("a Codex app-server connection", () => {
         seen.push(frame.params);
       },
     });
-    expect(await connection.initialize({ timeoutMs: 5_000 })).toEqual({
+    expect(
+      await connection.initialize({ timeoutMs: defaultTimeouts.request })
+    ).toEqual({
       ready: true,
     });
     expect((await connection.done).code).toBe(0);

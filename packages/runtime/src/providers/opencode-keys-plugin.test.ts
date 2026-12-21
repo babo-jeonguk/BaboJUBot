@@ -5,9 +5,19 @@ import { describe, expect, it, vi } from "vitest";
 import { organizationKeysPluginSource } from "./opencode-keys-plugin.ts";
 import { answering } from "../testing.ts";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
-import { waitMs } from "./test-support.ts";
 
-const folders = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 조직 도구 키 plugin을 준비하기까지. */
+    OPENCODE_KEYS_PLUGIN_SETUP: Record<string, never>;
+    /** 세 조직 도구 호출이 권한 확인에 닿기까지. */
+    OPENCODE_KEYS_CHECKED: Record<string, never>;
+    /** 맡긴 조직 도구 호출이 답하기까지. */
+    OPENCODE_KEYS_SEND: Record<string, never>;
+  }
+}
+
+const folders = testFolders({ tier: "quick" });
 
 // 제품이 OpenCode 설정 폴더에 써 넣는 plugin을 OpenCode 없이 그 공개 API 모양(ctx.tool.transform·editor.update)의 가짜로 돌린다.
 // 실제 OpenCode 2.2.6에서의 동작은 apps/server/test/opencode-real-cli.test.ts가 본다.
@@ -19,6 +29,17 @@ async function mcpServer(reply: (body: any) => unknown) {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
+    if (
+      body?.jsonrpc !== "2.0" ||
+      body.method !== "tools/call" ||
+      (typeof body.id !== "string" && typeof body.id !== "number") ||
+      typeof body.params !== "object" ||
+      body.params === null ||
+      typeof body.params.name !== "string" ||
+      typeof body.params.arguments !== "object" ||
+      body.params.arguments === null
+    )
+      throw new Error("the fake MCP server got an unexpected request");
     captured.push({ headers: req.headers, body });
     res.writeHead(200, { "content-type": "application/json" });
     res.end(
@@ -89,7 +110,8 @@ async function loadPlugin(
     list: () => [...tools.values()],
     update: (id: string, fn: (draft: any) => void) => {
       const tool = tools.get(id);
-      if (tool) fn(tool);
+      if (!tool) throw new Error(`the plugin updated an unknown tool: ${id}`);
+      fn(tool);
     },
   };
   const ctx = {
@@ -109,8 +131,15 @@ async function loadPlugin(
     },
     event: { subscribe: async function* () {} },
   };
-  const cleanup = await module.default.setup(ctx);
-  return { tools, permissions, cleanup, callKey: module.callKey };
+  await folders.within(
+    folders.acquire(
+      () => module.default.setup(ctx),
+      (cleanup: (() => void) | undefined) => Promise.resolve(cleanup?.()),
+      "the organization keys plugin"
+    ),
+    "OPENCODE_KEYS_PLUGIN_SETUP"
+  );
+  return { tools, permissions, callKey: module.callKey };
 }
 
 const context = (id: string, messageID = "msg-1") => ({
@@ -135,13 +164,10 @@ describe("OpenCode organization call key plugin", () => {
     const held = folders.gate();
     const allChecking = folders.signal();
     let checks = 0;
-    const { tools, permissions, cleanup, callKey } = await loadPlugin(
-      server.url,
-      () => {
-        if (++checks === 3) allChecking.fire();
-        return held.wait(new AbortController().signal);
-      }
-    );
+    const { tools, permissions, callKey } = await loadPlugin(server.url, () => {
+      if (++checks === 3) allChecking.fire();
+      return held.wait(new AbortController().signal);
+    });
     const send = tools.get("organization_send_message")!.execute;
     const calls = [
       context("call_a"),
@@ -149,12 +175,15 @@ describe("OpenCode organization call key plugin", () => {
       context("call_a", "msg-2"),
     ];
     const sending = awaitedLater(
-      Promise.all(calls.map((call) => send({ body: "같은 내용" }, call)))
+      Promise.all(
+        calls.map((call) =>
+          folders.step("OPENCODE_KEYS_SEND", () =>
+            send({ body: "같은 내용" }, call)
+          )
+        )
+      )
     );
-    await allChecking.arrived(
-      waitMs,
-      "the three calls did not reach the permission check"
-    );
+    await folders.wait(allChecking.arrived, "OPENCODE_KEYS_CHECKED");
     expect(server.captured).toEqual([]);
     held.open();
     const [a, b, c] = await sending;
@@ -177,15 +206,17 @@ describe("OpenCode organization call key plugin", () => {
       expect(headers["babojubot-call-key"]).toBe("required");
     }
     expect(permissions).toEqual(
-      calls.map(({ messageID, id }) =>
-        expect.objectContaining({
-          action: "organization_send_message",
-          source: { type: "tool", messageID, id },
-        })
-      )
+      calls.map(({ messageID, id }) => ({
+        sessionID: "ses-1",
+        agent: "build",
+        action: "organization_send_message",
+        resources: ["*"],
+        save: ["*"],
+        metadata: { input: { body: "같은 내용" } },
+        source: { type: "tool", messageID, id },
+      }))
     );
     expect(tools.get("bash")!.execute).toBe("native");
-    cleanup?.();
   });
 
   it("does not send a call the permission check refuses", async () => {
@@ -193,21 +224,28 @@ describe("OpenCode organization call key plugin", () => {
       content: [{ type: "text", text: "{}" }],
     }));
     const refusal = new Error("permission refused");
-    const { tools, cleanup, callKey } = await loadPlugin(
-      server.url,
-      async (request) => {
-        if ((request as { source: { id: string } }).source.id === "refused")
-          throw refusal;
-      }
-    );
+    const { tools, callKey } = await loadPlugin(server.url, async (request) => {
+      if ((request as { source: { id: string } }).source.id === "refused")
+        throw refusal;
+    });
     const send = tools.get("organization_send_message")!.execute;
-    await expect(send({ body: "x" }, context("refused"))).rejects.toBe(refusal);
+    const refused = await folders.rejection(
+      folders.acquire(
+        () => send({ body: "x" }, context("refused")),
+        "ends by itself",
+        "a refused organization tool call"
+      ),
+      "OPENCODE_KEYS_SEND"
+    );
+    expect(refused).toBe(refusal);
+    expect(server.captured).toEqual([]);
     // 거부 뒤에 보낸 호출이 끝난 것을 순서 신호로 삼아, 서버가 받은 것이 그 호출 하나뿐인지 본다.
-    await send({ body: "y" }, context("allowed"));
+    await folders.step("OPENCODE_KEYS_SEND", () =>
+      send({ body: "y" }, context("allowed"))
+    );
     expect(
       server.captured.map((x) => x.body.params._meta["idempotency-key"])
     ).toEqual([callKey(context("allowed"))]);
-    cleanup?.();
   });
 
   it("refuses to send without a call identity and turns an error result into a tool error", async () => {
@@ -216,15 +254,30 @@ describe("OpenCode organization call key plugin", () => {
       content: [{ type: "text", text: '{"error":{"code":"stage_closed"}}' }],
       structuredContent: { error: { code: "stage_closed" } },
     }));
-    const { tools, cleanup } = await loadPlugin(server.url);
+    const { tools } = await loadPlugin(server.url);
     const send = tools.get("organization_send_message")!.execute;
-    await expect(
-      send({ body: "x" }, { ...context("call_a"), id: undefined })
-    ).rejects.toThrow("no call identity");
-    expect(server.captured).toHaveLength(0);
-    await expect(send({ body: "x" }, context("call_a"))).rejects.toThrow(
-      '{"error":{"code":"stage_closed"}}'
+    const missingIdentity = await folders.rejection(
+      folders.acquire(
+        () => send({ body: "x" }, { ...context("call_a"), id: undefined }),
+        "ends by itself",
+        "an organization tool call without an identity"
+      ),
+      "OPENCODE_KEYS_SEND"
     );
-    cleanup?.();
+    expect(() => {
+      throw missingIdentity;
+    }).toThrow("no call identity");
+    expect(server.captured).toHaveLength(0);
+    const failedResult = await folders.rejection(
+      folders.acquire(
+        () => send({ body: "x" }, context("call_a")),
+        "ends by itself",
+        "an organization tool call with a failed result"
+      ),
+      "OPENCODE_KEYS_SEND"
+    );
+    expect(() => {
+      throw failedResult;
+    }).toThrow('{"error":{"code":"stage_closed"}}');
   });
 });

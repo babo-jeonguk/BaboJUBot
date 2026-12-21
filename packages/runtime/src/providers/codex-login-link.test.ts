@@ -15,11 +15,24 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import { loginLink } from "./login-link.ts";
-import { request, waitMs, runnerMs, codexCallLimits } from "./test-support.ts";
+import { request, codexCallLimits } from "./test-support.ts";
 import { testFolders } from "@babojubot/process/testing";
-import { folderMakeMs, neverAborted } from "@babojubot/process/test-cleanup";
+import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { providerOwnership } from "./test-folders.ts";
 import { insideFolder, realPlace } from "@babojubot/process/test-support";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** Codex 로그인 시험 폴더가 만들어지기까지. */
+    CODEX_LOGIN_LINK_FOLDER: Record<string, never>;
+    /** Codex 로그인 시험의 파일 읽기·쓰기·경로 확인. */
+    CODEX_LOGIN_LINK_IO: Record<string, never>;
+    /** 원본 로그인을 옮기는 첫 rename에 닿기까지. */
+    CODEX_LOGIN_LINK_RENAME: Record<string, never>;
+    /** 맡긴 로그인 링크 호출이 끝나기까지. */
+    CODEX_LOGIN_LINK_CALL: Record<string, never>;
+  }
+}
 
 // Codex 로그인 하나를 연결의 모든 조직이 링크로 같이 쓴다.
 
@@ -33,6 +46,7 @@ let refusal: { in: string; refused: string[] } | undefined;
 let gatedOriginal: string | undefined;
 let heldOriginalRename:
   Pick<ReturnType<typeof folders.gate>, "wait"> | undefined;
+let originalRenameArrived: (() => void) | undefined;
 let originalRenames = 0;
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -54,6 +68,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     rename: (...args: Parameters<typeof actual.rename>) => {
       if (gatedOriginal && String(args[1]) === gatedOriginal) {
         originalRenames += 1;
+        if (originalRenames === 1) originalRenameArrived?.();
         // 붙잡힌 rename은 gate가 열리기를 기다린다. 멈춤 신호는 받지 않는다: gate는 정리의 첫 동기 단계에서 열린다.
         if (heldOriginalRename)
           return heldOriginalRename
@@ -69,9 +84,10 @@ afterEach(() => {
   refusal = undefined;
   gatedOriginal = undefined;
   heldOriginalRename = undefined;
+  originalRenameArrived = undefined;
   originalRenames = 0;
 });
-const folders = testFolders();
+const folders = testFolders({ tier: "process" });
 const providers = providerOwnership(folders);
 const createCodexProvider = providers.owning(
   unownedCodexProvider,
@@ -84,24 +100,26 @@ const control = () => ({
 
 async function setup() {
   // 제품이 확인한 폴더 handle로 다루는 경로도 이 폴더로 가를 수 있게 실제 경로로 둔다(`insideFolder`).
-  const root = await realpath(
-    await folders.within(
-      folders.make("babojubot-codex-login-"),
-      folderMakeMs,
-      "the login folder was not made"
-    )
+  const created = await folders.within(
+    folders.make("babojubot-codex-login-"),
+    "CODEX_LOGIN_LINK_FOLDER"
+  );
+  const root = await folders.step("CODEX_LOGIN_LINK_IO", () =>
+    realpath(created)
   );
   const dump = path.join(root, "env.jsonl");
   const script = path.join(root, "dump-env.cjs");
-  // 받은 환경을 한 줄로 남기고 끝나는 프로그램. 실행은 실패하지만 어느 폴더로 띄웠는지는 남는다.
-  await writeFile(
-    script,
-    `require("node:fs").appendFileSync(${JSON.stringify(dump)}, JSON.stringify(process.env) + "\\n");`
-  );
   const connection = path.join(root, "providers/codex");
-  await mkdir(connection, { recursive: true });
-  // 연결 폴더에 바로 있는 로그인(로그인 명령이 쓴 파일, 예전 판의 로그인).
-  await writeFile(path.join(connection, "auth.json"), '{"synthetic":1}');
+  // 받은 환경을 한 줄로 남기고 끝나는 프로그램. 실행은 실패하지만 어느 폴더로 띄웠는지는 남는다.
+  await folders.step("CODEX_LOGIN_LINK_IO", async () => {
+    await writeFile(
+      script,
+      `require("node:fs").appendFileSync(${JSON.stringify(dump)}, JSON.stringify(process.env) + "\\n");`
+    );
+    await mkdir(connection, { recursive: true });
+    // 연결 폴더에 바로 있는 로그인(로그인 명령이 쓴 파일, 예전 판의 로그인).
+    await writeFile(path.join(connection, "auth.json"), '{"synthetic":1}');
+  });
   const provider = createCodexProvider({
     dataDir: root,
     command: [process.execPath, script],
@@ -111,137 +129,148 @@ async function setup() {
     input.identity.organizationId = organizationId;
     input.context.organization.id = organizationId;
     const shared = path.join(root, "organizations", organizationId, "shared");
-    await mkdir(shared, { recursive: true });
+    await folders.step("CODEX_LOGIN_LINK_IO", () =>
+      mkdir(shared, { recursive: true })
+    );
     return { ...input, workspace: { cwd: shared, organization: shared } };
   };
   // 프로그램이 돌기 전에는 파일이 없다.
   const dumps = async (): Promise<NodeJS.ProcessEnv[]> =>
-    (
-      await orIfMissing(
-        () => readFile(dump, "utf8"),
-        hasErrorCode("ENOENT"),
-        ""
+    folders.step("CODEX_LOGIN_LINK_IO", async () =>
+      (
+        await orIfMissing(
+          () => readFile(dump, "utf8"),
+          hasErrorCode("ENOENT"),
+          ""
+        )
       )
-    )
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as NodeJS.ProcessEnv);
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as NodeJS.ProcessEnv)
+    );
   return { root, connection, provider, requestFor, dumps };
 }
 
 describe("Codex login link", () => {
-  it(
-    "leaves the login in the connection folder when this machine cannot create file links",
-    async () => {
-      const env = await setup();
-      const refused = { in: env.root, refused: [] as string[] };
-      refusal = refused;
-      await folders.within(
-        env.provider.adapter.checkReadiness(new AbortController().signal),
-        codexCallLimits.checkReadiness,
-        "the readiness check did not end"
-      );
-      const input = await env.requestFor(crypto.randomUUID());
-      await folders.within(
-        env.provider.adapter.execute(input, control()),
-        codexCallLimits.execute,
-        "the run did not end"
-      );
-      // 링크 없이 도는 실행은 연결 폴더를 쓰므로 로그인도 그 자리에 그대로 있어야 한다.
-      const login = path.join(env.connection, "auth.json");
-      expect((await lstat(login)).isFile()).toBe(true);
-      expect(await readFile(login, "utf8")).toBe('{"synthetic":1}');
-      await expect(
-        lstat(path.join(env.connection, "login", "auth.json"))
-      ).rejects.toSatisfy(hasErrorCode("ENOENT"));
-      const dumped = await env.dumps();
-      expect(dumped.length).toBeGreaterThan(0);
-      for (const one of dumped) expect(one.CODEX_HOME).toBe(env.connection);
-      // 제품은 링크를 그 자리의 폴더에 임시 이름으로 먼저 만들므로, 거절된 자리는 대역이 받은 경로의 폴더로 견준다.
-      expect([...new Set(refused.refused.map(path.dirname))]).toEqual([
-        env.connection,
-        path.join(
-          env.connection,
-          "organizations",
-          input.identity.organizationId
-        ),
-      ]);
-    },
-    runnerMs([
-      folderMakeMs,
-      codexCallLimits.checkReadiness,
-      codexCallLimits.execute,
-    ])
-  );
+  it("leaves the login in the connection folder when this machine cannot create file links", async () => {
+    const env = await setup();
+    const refused = { in: env.root, refused: [] as string[] };
+    refusal = refused;
+    await folders.within(
+      env.provider.adapter.checkReadiness(new AbortController().signal),
+      "PROVIDER_EXECUTE"
+    );
+    const input = await env.requestFor(crypto.randomUUID());
+    await folders.within(
+      env.provider.adapter.execute(input, control()),
+      "PROVIDER_EXECUTE"
+    );
+    // 링크 없이 도는 실행은 연결 폴더를 쓰므로 로그인도 그 자리에 그대로 있어야 한다.
+    const login = path.join(env.connection, "auth.json");
+    const [isFile, contents] = await folders.step(
+      "CODEX_LOGIN_LINK_IO",
+      async () => [(await lstat(login)).isFile(), await readFile(login, "utf8")]
+    );
+    expect(isFile).toBe(true);
+    expect(contents).toBe('{"synthetic":1}');
+    const absent = await folders.step("CODEX_LOGIN_LINK_IO", () =>
+      lstat(path.join(env.connection, "login", "auth.json")).then(
+        () => undefined,
+        (error: NodeJS.ErrnoException) => ({
+          code: error.code,
+          path: error.path,
+        })
+      )
+    );
+    expect(absent).toEqual({
+      code: "ENOENT",
+      path: path.join(env.connection, "login", "auth.json"),
+    });
+    const dumped = await env.dumps();
+    expect(dumped.length).toBeGreaterThan(0);
+    for (const one of dumped) expect(one.CODEX_HOME).toBe(env.connection);
+    // 제품은 링크를 그 자리의 폴더에 임시 이름으로 먼저 만들므로, 거절된 자리는 대역이 받은 경로의 폴더로 견준다.
+    expect([...new Set(refused.refused.map(path.dirname))]).toEqual([
+      env.connection,
+      path.join(env.connection, "organizations", input.identity.organizationId),
+    ]);
+  });
 
-  it(
-    "moves the connection's login once when several organizations start together",
-    async () => {
-      const env = await setup();
-      const organizations = [1, 2, 3].map(() => crypto.randomUUID());
-      const requests = await Promise.all(organizations.map(env.requestFor));
-      // 함께 기다리므로 러너는 둘 가운데 긴 상한 하나로 센다.
-      const [readiness, executions] = await Promise.all([
-        Promise.all(
-          [1, 2, 3, 4].map(() =>
-            folders.within(
-              env.provider.adapter.checkReadiness(new AbortController().signal),
-              codexCallLimits.checkReadiness,
-              "a readiness check did not end"
-            )
+  it("moves the connection's login once when several organizations start together", async () => {
+    const env = await setup();
+    const organizations = [1, 2, 3].map(() => crypto.randomUUID());
+    const requests = await Promise.all(organizations.map(env.requestFor));
+    // 함께 기다리므로 러너는 둘 가운데 긴 상한 하나로 센다.
+    const [readiness, executions] = await Promise.all([
+      Promise.all(
+        Array.from({ length: 4 }, () =>
+          folders.within(
+            env.provider.adapter.checkReadiness(new AbortController().signal),
+            "PROVIDER_EXECUTE"
           )
-        ),
-        Promise.all(
-          requests.map((input) =>
-            folders.within(
-              env.provider.adapter.execute(input, control()),
-              codexCallLimits.execute,
-              "a run did not end"
-            )
+        )
+      ),
+      Promise.all(
+        requests.map((input) =>
+          folders.within(
+            env.provider.adapter.execute(input, control()),
+            "PROVIDER_EXECUTE"
           )
-        ),
-      ]);
-      expect(readiness).toHaveLength(4);
-      expect(executions).toHaveLength(3);
-      for (const one of readiness)
-        expect(one).toEqual({
-          status: "unknown",
-          reason: "credentials_unverified",
-        });
-      for (const one of executions)
-        expect(one).toMatchObject({ stopReason: "failed" });
-      const original = path.join(env.connection, "login", "auth.json");
-      expect((await lstat(original)).isFile()).toBe(true);
-      expect(await readFile(original, "utf8")).toBe('{"synthetic":1}');
-      for (const at of [
-        path.join(env.connection, "auth.json"),
-        ...organizations.map((organizationId) =>
-          path.join(
-            env.connection,
-            "organizations",
-            organizationId,
-            "auth.json"
-          )
-        ),
-      ]) {
-        expect(await readlink(at)).toBe(original);
-        expect(await readFile(at, "utf8")).toBe('{"synthetic":1}');
-      }
-    },
-    runnerMs([
-      folderMakeMs,
-      Math.max(codexCallLimits.checkReadiness, codexCallLimits.execute),
-    ])
-  );
+        )
+      ),
+    ]);
+    expect(readiness).toEqual(
+      Array.from({ length: 4 }, () => ({
+        status: "unknown",
+        reason: "credentials_unverified",
+      }))
+    );
+    expect(executions).toEqual(
+      requests.map(() => ({
+        stopReason: "failed",
+        error: "프로바이더 실행이 실패했습니다.",
+        summary: null,
+        usage: null,
+        nextSession: null,
+      }))
+    );
+    expect((await env.dumps()).length).toBeGreaterThan(0);
+    const original = path.join(env.connection, "login", "auth.json");
+    const [originalFile, originalContents] = await folders.step(
+      "CODEX_LOGIN_LINK_IO",
+      async () => [
+        (await lstat(original)).isFile(),
+        await readFile(original, "utf8"),
+      ]
+    );
+    expect(originalFile).toBe(true);
+    expect(originalContents).toBe('{"synthetic":1}');
+    for (const at of [
+      path.join(env.connection, "auth.json"),
+      ...organizations.map((organizationId) =>
+        path.join(env.connection, "organizations", organizationId, "auth.json")
+      ),
+    ]) {
+      const [target, content] = await folders.step(
+        "CODEX_LOGIN_LINK_IO",
+        async () => [await readlink(at), await readFile(at, "utf8")]
+      );
+      expect({ at, target, content }).toEqual({
+        at,
+        target: original,
+        content: '{"synthetic":1}',
+      });
+    }
+  });
 
   it("serializes concurrent link calls for one login at the original migration", async () => {
     // 제품이 확인한 폴더 handle로 다루는 경로도 이 폴더로 가를 수 있게 실제 경로로 둔다(`insideFolder`).
-    const root = await realpath(
-      await folders.within(
-        folders.make("babojubot-codex-login-"),
-        folderMakeMs,
-        "the login folder was not made"
-      )
+    const created = await folders.within(
+      folders.make("babojubot-codex-login-"),
+      "CODEX_LOGIN_LINK_FOLDER"
+    );
+    const root = await folders.step("CODEX_LOGIN_LINK_IO", () =>
+      realpath(created)
     );
     const connection = path.join(root, "providers/codex");
     const original = path.join(connection, "login", "auth.json");
@@ -249,8 +278,10 @@ describe("Codex login link", () => {
     const links = ["one", "two", "three"].map((name) =>
       path.join(connection, "links", name, "auth.json")
     );
-    await mkdir(connection, { recursive: true });
-    await writeFile(fallback, '{"synthetic":1}');
+    await folders.step("CODEX_LOGIN_LINK_IO", async () => {
+      await mkdir(connection, { recursive: true });
+      await writeFile(fallback, '{"synthetic":1}');
+    });
     // 제품처럼 연결 폴더의 set-aside에 치운 로그인을 둔다(codex.ts).
     const setAside = path.join(connection, "set-aside");
     const share = loginLink({ original, fallback, label: "Codex", setAside });
@@ -266,47 +297,60 @@ describe("Codex login link", () => {
     gatedOriginal = original;
     const held = folders.gate();
     heldOriginalRename = held;
+    const arrived = folders.signal();
+    originalRenameArrived = arrived.fire;
     let completed = 0;
     // 링크 호출은 본문이 시작하는 일이라 이 시험의 소유자가 얻는다: 본문이 결과를 받기 전에 실패해도 정리가 gate를 연 뒤 그 끝을 확인한다.
-    const operations = [
-      () => share(fallback),
-      () => otherShare(links[0]!),
-      () => share(links[1]!),
-      () => otherShare(links[2]!),
-    ].map((call, index) =>
-      folders.acquire(
-        () =>
-          call().then((value) => {
-            completed += 1;
-            return value;
-          }),
-        "ends by itself",
-        `link call ${index + 1}`,
-        { startMs: waitMs }
+    const results = awaitedLater(
+      Promise.all(
+        [
+          () => share(fallback),
+          () => otherShare(links[0]!),
+          () => share(links[1]!),
+          () => otherShare(links[2]!),
+        ].map((call, index) =>
+          folders.within(
+            folders.acquire(
+              () =>
+                call().then((value) => {
+                  completed += 1;
+                  return value;
+                }),
+              "ends by itself",
+              `link call ${index + 1}`
+            ),
+            "CODEX_LOGIN_LINK_CALL"
+          )
+        )
       )
     );
     // 첫 호출이 원본 로그인을 옮기는 rename에 들어갔다. 그동안 다른 호출은 그 rename에 들어오지 못한다.
-    // 15초는 다른 호출이 시작하는 시간을 담으려고 정한 손 숫자다.
-    await vi.waitFor(
-      () => {
-        expect(originalRenames).toBe(1);
-        expect(completed).toBe(0);
-      },
-      { timeout: 15_000 }
-    );
-    held.open();
-    const results = await Promise.all(
-      operations.map((operation) =>
-        folders.within(operation, waitMs, "a link call did not end")
-      )
-    );
-    expect(results).toEqual([true, true, true, true]);
+    await folders.wait(arrived.arrived, "CODEX_LOGIN_LINK_RENAME");
     expect(originalRenames).toBe(1);
-    expect((await lstat(original)).isFile()).toBe(true);
-    expect(await readFile(original, "utf8")).toBe('{"synthetic":1}');
+    expect(completed).toBe(0);
+    held.open();
+    expect(await results).toEqual([true, true, true, true]);
+    expect(completed).toBe(4);
+    expect(originalRenames).toBe(1);
+    const [originalFile, originalContents] = await folders.step(
+      "CODEX_LOGIN_LINK_IO",
+      async () => [
+        (await lstat(original)).isFile(),
+        await readFile(original, "utf8"),
+      ]
+    );
+    expect(originalFile).toBe(true);
+    expect(originalContents).toBe('{"synthetic":1}');
     for (const at of [fallback, ...links]) {
-      expect(await readlink(at)).toBe(original);
-      expect(await readFile(at, "utf8")).toBe('{"synthetic":1}');
+      const [target, content] = await folders.step(
+        "CODEX_LOGIN_LINK_IO",
+        async () => [await readlink(at), await readFile(at, "utf8")]
+      );
+      expect({ at, target, content }).toEqual({
+        at,
+        target: original,
+        content: '{"synthetic":1}',
+      });
     }
   });
 });
