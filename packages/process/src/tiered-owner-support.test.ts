@@ -996,6 +996,91 @@ it("counts the release of an acquisition still being released", async () => {
   await finish("passed");
 });
 
+it("counts one release or judgement for a start still starting that has both, since only one of them runs", async () => {
+  const { owner, finish } = opened("process");
+  const starting = Promise.withResolvers<string>();
+  const release = async () => undefined;
+  const judged = owner.acquire(
+    () => starting.promise,
+    release,
+    "a start still starting",
+    {
+      cap: stageTierMs.boot,
+      releaseCap: 140_000,
+      failedStart: async () => undefined,
+    }
+  );
+  owner.acquire(() => "server", release, "a server", { releaseCap: 20_000 });
+  const start = vi.fn(() => "client");
+  expect(() =>
+    owner.acquire(start, release, "a client", { releaseCap: 40_000 })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "a client",
+        wMs: 320_000 + reserveMs,
+        chain: [
+          {
+            what: "a start still starting",
+            term: "end confirmation",
+            ms: stageTierMs.boot,
+          },
+          { what: "a client", term: "release", ms: 40_000 },
+          { what: "a server", term: "release", ms: 20_000 },
+          {
+            what: "a start still starting",
+            term: "release or judgement",
+            ms: 140_000,
+          },
+          aroundOpened,
+        ],
+      },
+    })
+  );
+  expect(start).not.toHaveBeenCalled();
+  starting.resolve("started");
+  expect(await owner.within(judged, "TIERED_ACQUIRED")).toBe("started");
+  await finish("passed");
+});
+
+it("runs only the judgement of a refused start and only the release of an acquired one", async () => {
+  const { owner, finish } = opened();
+  const calls: string[] = [];
+  const declared = (name: string) => ({
+    failedStart: async () => {
+      calls.push(`judge the ${name}`);
+    },
+  });
+  const refused = owner.acquire(
+    async () => {
+      throw new Error("did not start");
+    },
+    async () => {
+      calls.push("release the refused start");
+    },
+    "a refused start",
+    declared("refused start")
+  );
+  await owner.rejection(refused, "TIERED_ACQUIRED");
+  await owner.within(
+    owner.acquire(
+      async () => "acquired",
+      async () => {
+        calls.push("release the acquired start");
+      },
+      "an acquired start",
+      declared("acquired start")
+    ),
+    "TIERED_ACQUIRED"
+  );
+  await finish("passed");
+  expect(calls).toEqual([
+    "release the acquired start",
+    "judge the refused start",
+  ]);
+});
+
 it("counts the judgement of a start that is still starting or was refused", async () => {
   const { owner, finish } = opened();
   const judged = { failedStart: async () => undefined };
