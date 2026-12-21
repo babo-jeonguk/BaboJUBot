@@ -1,5 +1,7 @@
 import { hasErrorCode, type RuntimeAdapter } from "@babojubot/contracts";
-import { reportAfter, treeStopMs, type LaunchedTree } from "@babojubot/process";
+// 이 파일을 부르는 경계 대역이 "@babojubot/process"를 갈음하므로 그 입구에서 값을 읽으면 모듈 읽기가 서로를 기다린다.
+// 이 파일을 부르는 경계 대역이 "@babojubot/process"를 갈음하므로 그 입구의 값은 대역이 받은 진짜 모듈에서 읽는다(여기서 읽으면 모듈 읽기가 서로를 기다린다).
+import type { LaunchedTree } from "@babojubot/process";
 import {
   callArming,
   type ArmingOwner,
@@ -28,7 +30,8 @@ type StoppableTree = Pick<LaunchedTree, "stop">;
  * 대역을 건 시험 파일에서는 `providerOwnership`을 처음 붙인 소유자 하나가 트리를 맡는다. 둘째 소유자에 붙이면 어느 정리가 맡는지 모르게 되므로 던진다.
  * 모듈 상태는 vitest가 시험 파일마다 새로 읽는다.
  */
-let treeOwner: (<T extends StoppableTree>(launch: () => T) => T) | undefined;
+let treeOwner:
+  (<T extends StoppableTree>(launch: () => T, stopMs: number) => T) | undefined;
 let boundary = false;
 
 /**
@@ -36,7 +39,11 @@ let boundary = false;
  * 트리마다 그 파일의 트리 주인에 먼저 등록한 뒤 띄우고, 맡을 소유자가 없거나 그 정리가 이미 시작됐으면 띄우지 않고 던진다.
  */
 export function owningLaunchTree<
-  P extends { launchTree: (...args: never[]) => StoppableTree },
+  P extends {
+    launchTree: (...args: never[]) => StoppableTree;
+    treeStopMs: number;
+    reportAfter: (innerMs: number) => number;
+  },
 >(real: P): P {
   boundary = true;
   const launchTree = ((...args: Parameters<P["launchTree"]>) => {
@@ -44,7 +51,10 @@ export function owningLaunchTree<
       throw new Error(
         "no test folder owns the trees launched in this file; attach providerOwnership(owner) before launching"
       );
-    return treeOwner(() => real.launchTree(...args));
+    return treeOwner(
+      () => real.launchTree(...args),
+      real.reportAfter(real.treeStopMs)
+    );
   }) as P["launchTree"];
   return { ...real, launchTree };
 }
@@ -251,6 +261,7 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
   >();
   const ownLaunchedTree = <T extends StoppableTree>(
     launch: () => T,
+    stopMs: number,
     { expectStop, failProductStop }: TreeScene,
     calls: unknown[][] = []
   ): T => {
@@ -271,7 +282,7 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
         }
       },
       "a launched tree, by its real stop",
-      reportAfter(treeStopMs)
+      stopMs
     );
     if (!failProductStop) return tree;
     return {
@@ -289,9 +300,12 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
       },
     };
   };
-  const ownTree = <T extends StoppableTree>(launch: () => T): T => {
+  const ownTree = <T extends StoppableTree>(
+    launch: () => T,
+    stopMs: number
+  ): T => {
     const armed = sceneCalls.current();
-    return ownLaunchedTree(launch, armed?.scene ?? {}, armed?.calls);
+    return ownLaunchedTree(launch, stopMs, armed?.scene ?? {}, armed?.calls);
   };
   if (boundary) {
     if (treeOwner)
