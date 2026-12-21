@@ -39,6 +39,7 @@ export type TestResourceFailureDetail =
       what: string;
       after: "start" | "release" | "cancel";
     }
+  | { code: "USERS_UNCONFIRMED"; what: string; held: readonly string[] }
   | { code: "FAILED_AFTER_CLEANUP"; what: string }
   | { code: "UNRECEIVED_FAILURE"; what: string }
   | { code: "NO_OUTCOME"; what: string }
@@ -89,6 +90,8 @@ function testResourceSummary(detail: TestResourceFailureDetail) {
       return timedOut(detail);
     case "END_UNCONFIRMED":
       return unconfirmedEndMessage(detail.what, detail.after);
+    case "USERS_UNCONFIRMED":
+      return `${detail.what} did not confirm that it stopped using the test's resources after it was cancelled; ${detail.held.length} release(s) it may still use wait for its end`;
     case "FAILED_AFTER_CLEANUP":
       return `${detail.what} failed after the cleanup stopped waiting for it`;
     case "UNRECEIVED_FAILURE":

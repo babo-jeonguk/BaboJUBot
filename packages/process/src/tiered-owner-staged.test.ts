@@ -152,22 +152,44 @@ it("starts the releases once a staged call's users ended and joins its whole end
   expect(removed).toEqual(["a folder"]);
 });
 
-it("fails a staged call whose users' end does not come within its limit and keeps the folders", async () => {
+it("keeps what a staged call may still use when its users' end does not come in time, releases the rest and fails keeping the folders", async () => {
   const { clock, owner, finish, removed } = opened();
+  const order: string[] = [];
+  const laterReleased = outer.signal();
+  const listenerReleased = outer.signal();
   owner.adopt("a folder");
+  owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+      listenerReleased.fire();
+    },
+    "a listener"
+  );
   const { whole } = heldCall(owner);
+  // 호출을 시작한 뒤에 얻은 것은 호출이 받지 않았다.
+  owner.acquire(
+    () => "later",
+    async () => {
+      order.push("later released");
+      laterReleased.fire();
+    },
+    "a later resource"
+  );
   const cleaning = awaitedLater(finish("passed"));
   await outer.step("STAGED_SCHEDULED", () =>
     clock.whenScheduled(runLimits.usersMs)
   );
   clock.advance(runLimits.usersMs);
-  whole.open();
+  await outer.wait(laterReleased.arrived, "STAGED_RELEASE");
+  // 호출 전체의 끝도 상한을 넘겨, 정리가 끝난 때 그 정리가 한 놓기는 모두 끝났다.
+  clock.advance(runLimits.endMs - runLimits.usersMs);
   await expect(cleaning).rejects.toEqual(
     failureOf(TestResourceFailure, {
       detail: {
-        code: "END_UNCONFIRMED",
+        code: "USERS_UNCONFIRMED",
         what: "a provider run",
-        after: "cancel",
+        held: ["a listener"],
       },
       cause: failureOf(StageTimeout, {
         budget: "stage",
@@ -176,6 +198,11 @@ it("fails a staged call whose users' end does not come within its limit and keep
       }),
     })
   );
+  expect(order).toEqual(["later released"]);
+  // 호출이 늦게라도 끝나면 붙잡아 둔 것을 그때 놓는다.
+  whole.open();
+  await outer.wait(listenerReleased.arrived, "STAGED_RELEASE");
+  expect(order).toEqual(["later released", "listener released"]);
   expect(removed).toEqual([]);
 });
 
