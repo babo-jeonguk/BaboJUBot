@@ -39,8 +39,8 @@ it("refuses an owner it did not register before any database work", async () => 
   await expect(databaseBefore(copy, "0000")).rejects.toEqual(notOwner);
 });
 
-// 끝나지 않은 임시 cluster 시작 하나와 그 폴더가 정리 상한을 꼭 채운다: 시작의 끝 확인, 정지, 시작 실패의 판정, 폴더 지우기.
-it("admits one pending temporary cluster start with its folder at the cleanup limit and refuses more before starting it", async () => {
+// 끝나지 않은 임시 cluster 시작은 끝 확인과, 얻으면 정지·거절되면 판정 중 하나로 센다. 둘째 시작은 그 위에 더해져 상한을 넘는다.
+it("admits one pending temporary cluster start with its folder and refuses a second before starting it", async () => {
   const dataDir = await acquireClusterFolder(owner);
   const held = Promise.withResolvers<EmbeddedCluster>();
   const first = acquireEmbeddedCluster(
@@ -66,15 +66,14 @@ it("admits one pending temporary cluster start with its folder at the cleanup li
   const chain = [
     { what: "a held start", term: "end confirmation", ms: stageTierMs.boot },
     {
-      what: "the end of a start over the limit unless it started",
-      term: "release",
-      ms: stageTierMs.step,
+      what: "a start over the limit",
+      term: "release or judgement",
+      ms: embeddedReleaseMs(false),
     },
-    { what: "a held start", term: "release", ms: embeddedReleaseMs(false) },
     {
-      what: "the end of a held start unless it started",
-      term: "release",
-      ms: stageTierMs.step,
+      what: "a held start",
+      term: "release or judgement",
+      ms: embeddedReleaseMs(false),
     },
     { what: "a cluster folder", term: "folder removal", ms: folderRemoveMs },
   ] as const;
@@ -82,7 +81,7 @@ it("admits one pending temporary cluster start with its folder at the cleanup li
     failureOf(TestResourceMisuse, {
       detail: {
         code: "CLEANUP_OVER_LIMIT",
-        what: "the end of a start over the limit unless it started",
+        what: "a start over the limit",
         wMs: chain.reduce((total, { ms }) => total + ms, 0),
         chain,
       },
