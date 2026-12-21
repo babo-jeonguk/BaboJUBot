@@ -30,6 +30,7 @@ import { z } from "zod";
 import { providerUsage } from "./usage.ts";
 import {
   startProcess,
+  usersEnded,
   probeTimeoutMs,
   startupLimitMs,
   saysLoginProblem,
@@ -56,6 +57,7 @@ import {
 } from "./credential-relay.ts";
 import { attemptFolder } from "./attempt-folder.ts";
 import { publishCallPlans, type CallPlan } from "./call-plans.ts";
+import { gatheringUsers, grantDrained, type CallUsers } from "./users-ended.ts";
 
 export type ClaudeOptions = {
   dataDir: string;
@@ -224,14 +226,15 @@ export function createClaudeProvider(
     const runId = request.identity.runId;
     return {
       followUp: followUpOf(attempt),
-      run: async (control) => {
-        if (active.has(runId)) return failed();
-        try {
-          return await executeClaude(attempt, control, connection);
-        } finally {
-          active.delete(runId);
-        }
-      },
+      run: (control) =>
+        gatheringUsers(control, async (users) => {
+          if (active.has(runId)) return failed();
+          try {
+            return await executeClaude(attempt, control, connection, users);
+          } finally {
+            active.delete(runId);
+          }
+        }),
     };
   };
   const provider: ProviderConnection = {
@@ -284,18 +287,22 @@ export function createClaudeProvider(
         const launch = launchSchema.safeParse(session.launch);
         if (!launch.success || typeof session.id !== "string")
           return { ok: false, nextSession: null };
-        const result = await executeClaude(
-          {
-            ...launch.data,
-            access,
-            previousSession: session,
-            prompt: "/compact",
-            execution,
-            organizationId,
-            maintenance: true,
-          },
-          { signal, emit: async () => {} },
-          connection
+        const maintenanceControl = { signal, emit: async () => {} };
+        const result = await gatheringUsers(maintenanceControl, (users) =>
+          executeClaude(
+            {
+              ...launch.data,
+              access,
+              previousSession: session,
+              prompt: "/compact",
+              execution,
+              organizationId,
+              maintenance: true,
+            },
+            maintenanceControl,
+            connection,
+            users
+          )
         );
         return {
           ok: result.stopReason === "completed",
@@ -334,7 +341,8 @@ function endedInFailure(stopReason: RunStopReason): boolean {
 async function executeClaude(
   request: ClaudeAttempt,
   control: Parameters<RuntimeAdapter["execute"]>[1],
-  connection: ClaudeConnection
+  connection: ClaudeConnection,
+  users: CallUsers
 ): Promise<RunResult> {
   const { folders, command, active } = connection;
   const home = folders.organization(request.organizationId);
@@ -391,6 +399,7 @@ async function executeClaude(
           )
       );
       if (!grant) return { ...failed(), error: relayFailure };
+      users.add(grantDrained(grant));
     }
     const config = await attempt.credential(
       "mcp.json",
@@ -569,6 +578,9 @@ async function executeClaude(
         },
       })
     );
+    users.add(usersEnded(process));
+    // 다음 시도가 없으면 이것이 이 호출의 마지막 실행 시도다.
+    if (followUpOf(request) === "none") users.close();
     const startup = setTimeout(() => process.end(), startupLimitMs);
     if (request.runId)
       active.set(request.runId, (message) => {
@@ -661,7 +673,8 @@ async function executeClaude(
         return executeClaude(
           { ...request, previousSession: null },
           control,
-          connection
+          connection,
+          users
         );
       }
       if (!hasResult) return { ...failed(), usage };

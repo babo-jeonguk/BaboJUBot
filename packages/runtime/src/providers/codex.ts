@@ -31,6 +31,7 @@ import { readRegularFile } from "./regular-file.ts";
 import { realClock, reportAfter, type Clock } from "@babojubot/process";
 import {
   startProcess,
+  usersEnded,
   probeTimeoutMs,
   saysLoginProblem,
   commandFor,
@@ -49,6 +50,8 @@ import {
   type RelayGrant,
   type RelayProfile,
 } from "./credential-relay.ts";
+import { publishCallPlans, type CallPlan } from "./call-plans.ts";
+import { gatheringUsers, grantDrained, type CallUsers } from "./users-ended.ts";
 import { providerDestinations } from "./destinations.ts";
 import { type AttemptLoginFile, fileLogin } from "./file-login.ts";
 import { record } from "./record.ts";
@@ -366,7 +369,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     string,
     (message: SteerMessage) => Promise<SteerOutcome>
   >();
-  return {
+  const provider: ProviderConnection = {
     id,
     label: options.label ?? "Codex",
     isolatable: true,
@@ -449,360 +452,376 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               return active.get(message.runId)?.(message) ?? "rejected";
             },
           }),
-      async execute(request, control) {
-        if (control.signal.aborted)
-          return { ...failed(), stopReason: "cancelled", error: null };
-        const isolated = request.execution === "container";
-        const prepared = await login.prepare(
-          request.identity.organizationId,
-          isolated
-        );
-        if (prepared.refusal !== undefined)
-          return { ...failed(), error: prepared.refusal };
-        const codexHome = prepared.home;
-        const cwd = request.workspace?.cwd ?? codexHome;
-        const placement = placeAttempt(options.container, codexHome, request);
-        if (!placement) return failed();
-        // 권한은 실행 시도를 정리하는 이 try 안에서 받는다. 어디서 끝나든 finally가 거두고 이 실행 시도 전용 폴더를 지운다.
-        let grant: RelayGrant | undefined;
-        let attempt: AttemptFolder | undefined;
-        try {
-          let loginFile: AttemptLoginFile | undefined;
-          if (prepared.attemptLogin) {
-            grant = continueAfterFailure(
-              () =>
-                relay.grant({
-                  signal: control.signal,
-                  organizationId: request.identity.organizationId,
-                  runId: request.identity.runId,
-                }),
-              (error) =>
-                console.warn(
-                  `[provider] the isolated run relay refused a grant (${failureCode(error)})`
-                )
-            );
-            if (!grant) return { ...failed(), error: relayFailure };
-            attempt = attemptFolder(
-              await mkdtemp(path.join(os.tmpdir(), "babojubot-attempt-")),
-              {
-                kind: "attempt folder",
-                connection: id,
-                runId: request.identity.runId,
-              }
-            );
-            loginFile = await prepared.attemptLogin(attempt, grant.token);
-          }
-          let container: ContainerLaunch | undefined;
-          try {
-            container = placement.container?.({
-              cwd,
-              program: "codex",
-              destinations: providerDestinations.codex,
-              ...(loginFile ? { files: [loginFile] } : {}),
-            });
-          } catch (error) {
-            if (error instanceof ContainerRefusal)
-              return { ...failed(), error: error.message };
-            throw error;
-          }
-          let result = failed(),
-            threadId = "",
-            turnId = "";
-          let totals: CodexTotals | undefined;
-          let baseline = readTotals(
-            request.previousSession?.tokens,
-            appServerKeys
-          );
-          let activities = Promise.resolve();
-          const relayBase = new URL(
-            `/api/relay/${encodeURIComponent(id)}`,
-            request.access.toolsBaseUrl
-          ).href;
-          const runControl = grant
-            ? {
-                ...control,
-                signal: AbortSignal.any([control.signal, grant.failed]),
-              }
-            : control;
-          const env = {
-            ...environment(codexHome, isolated),
-            BABOJUBOT_MCP_TOKEN: request.access.token,
-            ...(isolated
-              ? { CODEX_REFRESH_TOKEN_URL_OVERRIDE: `${relayBase}/oauth/token` }
-              : {}),
-          };
-          const args = [
-            "-c",
-            'approval_policy="never"',
-            "-c",
-            'sandbox_mode="danger-full-access"',
-            "-c",
-            "project_doc_max_bytes=0",
-            "-c",
-            `mcp_servers.organization.url=${JSON.stringify(new URL("/api/tools/mcp", request.access.toolsBaseUrl).href)}`,
-            "-c",
-            'mcp_servers.organization.bearer_token_env_var="BABOJUBOT_MCP_TOKEN"',
-          ];
-          // -c는 에이전트가 고칠 수 있는 조직 폴더의 config.toml보다 우선한다.
-          if (isolated)
-            args.push(
-              "-c",
-              `model_provider=${JSON.stringify("babojubot_relay")}`,
-              "-c",
-              `model_providers.babojubot_relay={name="BaboJUBot relay",base_url=${JSON.stringify(relayBase)},wire_api="responses",requires_openai_auth=true,supports_websockets=false}`,
-              "-c",
-              `chatgpt_base_url=${JSON.stringify(relayBase + "/backend-api/")}`,
-              "-c",
-              `cli_auth_credentials_store=${JSON.stringify("file")}`,
-              "-c",
-              `forced_login_method=${JSON.stringify("chatgpt")}`,
-              "-c",
-              "check_for_update_on_startup=false",
-              "-c",
-              "analytics.enabled=false",
-              "-c",
-              "features.apps=false",
-              "-c",
-              "features.plugins=false",
-              "-c",
-              "features.remote_plugin=false",
-              "-c",
-              "features.plugin_discovery_prefetch=false"
-            );
-          if (options.mode === "exec") {
-            const outcome = await executeExec(request, runControl, {
-              provider: id,
-              command,
-              config: args,
-              stateDir: home,
-              cwd,
-              env,
-              container,
-              attempt,
-            });
-            // 중계가 실패해 멈췄으면 취소가 아니라 중계 실패다. 사용자의 중단은 그대로 취소다.
-            if (grant?.failed.aborted && !control.signal.aborted)
-              return {
-                ...failed(),
-                error: relayFailure,
-                usage: outcome.usage,
-                nextSession: null,
-              };
-            return outcome;
-          }
-          if (control.signal.aborted)
-            return { ...failed(), stopReason: "cancelled", error: null };
-          if (grant?.failed.aborted)
-            return { ...failed(), error: relayFailure, nextSession: null };
-          args.unshift("app-server");
-          const connection = startIn(
-            attempt,
-            () =>
-              openCodexConnection({
-                stateDir: home,
-                command,
-                args,
-                cwd,
-                env,
-                container,
-                clock,
-                onNotification: (frame) => {
-                  const params = record(frame.params);
-                  if (params.threadId !== threadId) return;
-                  if (frame.method === "thread/tokenUsage/updated") {
-                    // 합이 아니라 세션 누계이므로 새 누계가 앞의 누계(잘못된 것이었어도)를 대신한다.
-                    totals = readTotals(
-                      record(params.tokenUsage).total,
-                      appServerKeys
-                    );
-                  }
-                  if (frame.method === "turn/completed") {
-                    const turn = record(params.turn);
-                    if (turn.id !== turnId) return;
-                    active.delete(request.identity.runId);
-                    result = {
-                      ...failed(),
-                      stopReason:
-                        turn.status === "completed"
-                          ? "completed"
-                          : turn.status === "interrupted"
-                            ? "cancelled"
-                            : "failed",
-                      error:
-                        turn.status === "failed"
-                          ? "프로바이더 실행이 실패했습니다."
-                          : null,
-                      usage: null,
-                      nextSession: {
-                        id: threadId,
-                        tokens: totals
-                          ? savedTotals(totals, appServerKeys)
-                          : {},
-                      },
-                    };
-                    if (
-                      turn.status === "failed" &&
-                      saysLoginProblem(record(turn.error).message)
-                    )
-                      result.errorCode = "login_required";
-                    connection.close();
-                  }
-                },
-              }),
-            (opened) => ({ end: () => opened.close(), done: opened.done })
-          );
-          /** 응답이 없으면 실패이며 다시 보내지 않는다(아래 catch가 연결을 닫는다). */
-          const rpc = (method: string, params: unknown) =>
-            connection.request(method, params, { timeoutMs: timeouts.request });
-          const cancel = () => {
-            try {
-              if (threadId && turnId)
-                connection.send("turn/interrupt", { threadId, turnId });
-            } finally {
-              connection.close();
-            }
-          };
-          runControl.signal.addEventListener("abort", cancel, { once: true });
-          try {
-            if (runControl.signal.aborted) cancel();
-            else {
-              await connection.initialize({ timeoutMs: timeouts.request });
-              const config = {
-                cwd,
-                model: request.model,
-                approvalPolicy: "never",
-                sandbox: "danger-full-access",
-                developerInstructions: request.instructions
-                  .map((f) => f.content)
-                  .join("\n\n"),
-              };
-              let started: Record<string, unknown>;
-              try {
-                started = await rpc(
-                  request.previousSession?.id
-                    ? "thread/resume"
-                    : "thread/start",
-                  {
-                    ...config,
-                    ...(request.previousSession?.id
-                      ? { threadId: request.previousSession.id }
-                      : {}),
-                  }
-                );
-              } catch (error) {
-                if (
-                  !request.previousSession ||
-                  !(error instanceof ProtocolRejection) ||
-                  runControl.signal.aborted ||
-                  connection.closed
-                )
-                  throw error;
-                baseline = readTotals({}, appServerKeys);
-                await runControl.emit({
-                  type: "progress",
-                  text: "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
-                });
-                started = await rpc("thread/start", config);
-              }
-              threadId = String(record(started.thread).id);
-              const turn = await rpc("turn/start", {
-                threadId,
-                input: [
-                  {
-                    type: "text",
-                    text: JSON.stringify({
-                      identity: request.identity,
-                      context: request.context,
-                      wakeReasons: request.wakeReasons,
-                    }),
-                  },
-                ],
-              });
-              turnId = String(record(turn.turn).id);
-              const ended = () =>
-                runControl.signal.aborted || connection.closed;
-              active.set(request.identity.runId, async (message) => {
-                if (ended()) return "rejected";
-                const expectedTurnId = turnId;
-                /** 읽지 못했거나 그사이 실행 시도가 끝났으면 받았다고 보지 않는다. */
-                const recorded = async () =>
-                  orIfProbeFailed(
-                    async () => {
-                      const read = await connection.request(
-                        "thread/read",
-                        { threadId, includeTurns: true },
-                        { timeoutMs: timeouts.steerRecord }
-                      );
-                      return (
-                        !ended() && holdsClientMessage(read, message.messageId)
-                      );
-                    },
-                    false,
-                    (error) =>
-                      console.warn(
-                        `[provider] the Codex thread record could not be read; the steer delivery stays unknown (${failureCode(error)})`
-                      )
-                  );
-                try {
-                  const ack = await connection.request(
-                    "turn/steer",
-                    {
-                      threadId,
-                      expectedTurnId,
-                      clientUserMessageId: message.messageId,
-                      input: [{ type: "text", text: message.body }],
-                    },
-                    { timeoutMs: timeouts.steer }
-                  );
-                  return ack.turnId === expectedTurnId
-                    ? "accepted"
-                    : "rejected";
-                } catch (error) {
-                  if (error instanceof ProtocolRejection) return "rejected";
-                  if (error instanceof ProtocolTimeout && (await recorded()))
-                    return "accepted";
-                  throw error;
-                }
-              });
-              activities = activities.then(() =>
-                runControl.emit({
-                  type: "progress",
-                  text: "프로바이더가 작업을 시작했습니다.",
-                })
-              );
-            }
-          } catch (error) {
-            if (!runControl.signal.aborted)
-              console.warn(
-                `[provider] the Codex run failed; closing its connection (${failureCode(error)})`
-              );
-            connection.close();
-          }
-          // 대기는 이미 끝났다. 프로세스·자식·컨테이너·중계 정리가 끝난 뒤에 돌아간다.
-          await connection.done;
-          runControl.signal.removeEventListener("abort", cancel);
-          active.delete(request.identity.runId);
-          await activities;
-          const usage = totals
-            ? providerUsage(id, codexUsage(totals, baseline))
-            : null;
-          if (control.signal.aborted)
-            return { ...failed(), stopReason: "cancelled", error: null, usage };
-          if (grant?.failed.aborted)
-            return {
-              ...failed(),
-              error: relayFailure,
-              usage,
-              nextSession: null,
-            };
-          return { ...result, usage };
-        } finally {
-          grant?.revoke();
-          await attempt?.remove();
-        }
-      },
+      execute: (request, control) => prepareExecute(request).run(control),
     },
   };
+  /** 입력은 여기서 한 번 받아 둔다. exec만, 이어 갈 세션을 열지 못하면 새 세션으로 한 번 더 연다. */
+  const prepareExecute = (input: RunRequest): CallPlan => {
+    const request = { ...input };
+    return {
+      followUp:
+        options.mode === "exec" && request.previousSession
+          ? "possible"
+          : "none",
+      run: (control) =>
+        gatheringUsers(control, (users) =>
+          executeCodex(request, control, users)
+        ),
+    };
+  };
+  async function executeCodex(
+    request: RunRequest,
+    control: Parameters<RuntimeAdapter["execute"]>[1],
+    users: CallUsers
+  ): Promise<RunResult> {
+    if (control.signal.aborted)
+      return { ...failed(), stopReason: "cancelled", error: null };
+    const isolated = request.execution === "container";
+    const prepared = await login.prepare(
+      request.identity.organizationId,
+      isolated
+    );
+    if (prepared.refusal !== undefined)
+      return { ...failed(), error: prepared.refusal };
+    const codexHome = prepared.home;
+    const cwd = request.workspace?.cwd ?? codexHome;
+    const placement = placeAttempt(options.container, codexHome, request);
+    if (!placement) return failed();
+    // 권한은 실행 시도를 정리하는 이 try 안에서 받는다. 어디서 끝나든 finally가 거두고 이 실행 시도 전용 폴더를 지운다.
+    let grant: RelayGrant | undefined;
+    let attempt: AttemptFolder | undefined;
+    try {
+      let loginFile: AttemptLoginFile | undefined;
+      if (prepared.attemptLogin) {
+        grant = continueAfterFailure(
+          () =>
+            relay.grant({
+              signal: control.signal,
+              organizationId: request.identity.organizationId,
+              runId: request.identity.runId,
+            }),
+          (error) =>
+            console.warn(
+              `[provider] the isolated run relay refused a grant (${failureCode(error)})`
+            )
+        );
+        if (!grant) return { ...failed(), error: relayFailure };
+        users.add(grantDrained(grant));
+        attempt = attemptFolder(
+          await mkdtemp(path.join(os.tmpdir(), "babojubot-attempt-")),
+          {
+            kind: "attempt folder",
+            connection: id,
+            runId: request.identity.runId,
+          }
+        );
+        loginFile = await prepared.attemptLogin(attempt, grant.token);
+      }
+      let container: ContainerLaunch | undefined;
+      try {
+        container = placement.container?.({
+          cwd,
+          program: "codex",
+          destinations: providerDestinations.codex,
+          ...(loginFile ? { files: [loginFile] } : {}),
+        });
+      } catch (error) {
+        if (error instanceof ContainerRefusal)
+          return { ...failed(), error: error.message };
+        throw error;
+      }
+      let result = failed(),
+        threadId = "",
+        turnId = "";
+      let totals: CodexTotals | undefined;
+      let baseline = readTotals(request.previousSession?.tokens, appServerKeys);
+      let activities = Promise.resolve();
+      const relayBase = new URL(
+        `/api/relay/${encodeURIComponent(id)}`,
+        request.access.toolsBaseUrl
+      ).href;
+      const runControl = grant
+        ? {
+            ...control,
+            signal: AbortSignal.any([control.signal, grant.failed]),
+          }
+        : control;
+      const env = {
+        ...environment(codexHome, isolated),
+        BABOJUBOT_MCP_TOKEN: request.access.token,
+        ...(isolated
+          ? { CODEX_REFRESH_TOKEN_URL_OVERRIDE: `${relayBase}/oauth/token` }
+          : {}),
+      };
+      const args = [
+        "-c",
+        'approval_policy="never"',
+        "-c",
+        'sandbox_mode="danger-full-access"',
+        "-c",
+        "project_doc_max_bytes=0",
+        "-c",
+        `mcp_servers.organization.url=${JSON.stringify(new URL("/api/tools/mcp", request.access.toolsBaseUrl).href)}`,
+        "-c",
+        'mcp_servers.organization.bearer_token_env_var="BABOJUBOT_MCP_TOKEN"',
+      ];
+      // -c는 에이전트가 고칠 수 있는 조직 폴더의 config.toml보다 우선한다.
+      if (isolated)
+        args.push(
+          "-c",
+          `model_provider=${JSON.stringify("babojubot_relay")}`,
+          "-c",
+          `model_providers.babojubot_relay={name="BaboJUBot relay",base_url=${JSON.stringify(relayBase)},wire_api="responses",requires_openai_auth=true,supports_websockets=false}`,
+          "-c",
+          `chatgpt_base_url=${JSON.stringify(relayBase + "/backend-api/")}`,
+          "-c",
+          `cli_auth_credentials_store=${JSON.stringify("file")}`,
+          "-c",
+          `forced_login_method=${JSON.stringify("chatgpt")}`,
+          "-c",
+          "check_for_update_on_startup=false",
+          "-c",
+          "analytics.enabled=false",
+          "-c",
+          "features.apps=false",
+          "-c",
+          "features.plugins=false",
+          "-c",
+          "features.remote_plugin=false",
+          "-c",
+          "features.plugin_discovery_prefetch=false"
+        );
+      if (options.mode === "exec") {
+        const outcome = await executeExec(request, runControl, {
+          provider: id,
+          command,
+          config: args,
+          stateDir: home,
+          cwd,
+          env,
+          container,
+          attempt,
+          users,
+        });
+        // 중계가 실패해 멈췄으면 취소가 아니라 중계 실패다. 사용자의 중단은 그대로 취소다.
+        if (grant?.failed.aborted && !control.signal.aborted)
+          return {
+            ...failed(),
+            error: relayFailure,
+            usage: outcome.usage,
+            nextSession: null,
+          };
+        return outcome;
+      }
+      if (control.signal.aborted)
+        return { ...failed(), stopReason: "cancelled", error: null };
+      if (grant?.failed.aborted)
+        return { ...failed(), error: relayFailure, nextSession: null };
+      args.unshift("app-server");
+      const connection = startIn(
+        attempt,
+        () =>
+          openCodexConnection({
+            stateDir: home,
+            command,
+            args,
+            cwd,
+            env,
+            container,
+            clock,
+            onNotification: (frame) => {
+              const params = record(frame.params);
+              if (params.threadId !== threadId) return;
+              if (frame.method === "thread/tokenUsage/updated") {
+                // 합이 아니라 세션 누계이므로 새 누계가 앞의 누계(잘못된 것이었어도)를 대신한다.
+                totals = readTotals(
+                  record(params.tokenUsage).total,
+                  appServerKeys
+                );
+              }
+              if (frame.method === "turn/completed") {
+                const turn = record(params.turn);
+                if (turn.id !== turnId) return;
+                active.delete(request.identity.runId);
+                result = {
+                  ...failed(),
+                  stopReason:
+                    turn.status === "completed"
+                      ? "completed"
+                      : turn.status === "interrupted"
+                        ? "cancelled"
+                        : "failed",
+                  error:
+                    turn.status === "failed"
+                      ? "프로바이더 실행이 실패했습니다."
+                      : null,
+                  usage: null,
+                  nextSession: {
+                    id: threadId,
+                    tokens: totals ? savedTotals(totals, appServerKeys) : {},
+                  },
+                };
+                if (
+                  turn.status === "failed" &&
+                  saysLoginProblem(record(turn.error).message)
+                )
+                  result.errorCode = "login_required";
+                connection.close();
+              }
+            },
+          }),
+        (opened) => ({ end: () => opened.close(), done: opened.done })
+      );
+      // 연결 하나가 이 호출의 유일한 실행 시도다.
+      users.add(connection.usersEnded);
+      users.close();
+      /** 응답이 없으면 실패이며 다시 보내지 않는다(아래 catch가 연결을 닫는다). */
+      const rpc = (method: string, params: unknown) =>
+        connection.request(method, params, { timeoutMs: timeouts.request });
+      const cancel = () => {
+        try {
+          if (threadId && turnId)
+            connection.send("turn/interrupt", { threadId, turnId });
+        } finally {
+          connection.close();
+        }
+      };
+      runControl.signal.addEventListener("abort", cancel, { once: true });
+      try {
+        if (runControl.signal.aborted) cancel();
+        else {
+          await connection.initialize({ timeoutMs: timeouts.request });
+          const config = {
+            cwd,
+            model: request.model,
+            approvalPolicy: "never",
+            sandbox: "danger-full-access",
+            developerInstructions: request.instructions
+              .map((f) => f.content)
+              .join("\n\n"),
+          };
+          let started: Record<string, unknown>;
+          try {
+            started = await rpc(
+              request.previousSession?.id ? "thread/resume" : "thread/start",
+              {
+                ...config,
+                ...(request.previousSession?.id
+                  ? { threadId: request.previousSession.id }
+                  : {}),
+              }
+            );
+          } catch (error) {
+            if (
+              !request.previousSession ||
+              !(error instanceof ProtocolRejection) ||
+              runControl.signal.aborted ||
+              connection.closed
+            )
+              throw error;
+            baseline = readTotals({}, appServerKeys);
+            await runControl.emit({
+              type: "progress",
+              text: "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
+            });
+            started = await rpc("thread/start", config);
+          }
+          threadId = String(record(started.thread).id);
+          const turn = await rpc("turn/start", {
+            threadId,
+            input: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  identity: request.identity,
+                  context: request.context,
+                  wakeReasons: request.wakeReasons,
+                }),
+              },
+            ],
+          });
+          turnId = String(record(turn.turn).id);
+          const ended = () => runControl.signal.aborted || connection.closed;
+          active.set(request.identity.runId, async (message) => {
+            if (ended()) return "rejected";
+            const expectedTurnId = turnId;
+            /** 읽지 못했거나 그사이 실행 시도가 끝났으면 받았다고 보지 않는다. */
+            const recorded = async () =>
+              orIfProbeFailed(
+                async () => {
+                  const read = await connection.request(
+                    "thread/read",
+                    { threadId, includeTurns: true },
+                    { timeoutMs: timeouts.steerRecord }
+                  );
+                  return (
+                    !ended() && holdsClientMessage(read, message.messageId)
+                  );
+                },
+                false,
+                (error) =>
+                  console.warn(
+                    `[provider] the Codex thread record could not be read; the steer delivery stays unknown (${failureCode(error)})`
+                  )
+              );
+            try {
+              const ack = await connection.request(
+                "turn/steer",
+                {
+                  threadId,
+                  expectedTurnId,
+                  clientUserMessageId: message.messageId,
+                  input: [{ type: "text", text: message.body }],
+                },
+                { timeoutMs: timeouts.steer }
+              );
+              return ack.turnId === expectedTurnId ? "accepted" : "rejected";
+            } catch (error) {
+              if (error instanceof ProtocolRejection) return "rejected";
+              if (error instanceof ProtocolTimeout && (await recorded()))
+                return "accepted";
+              throw error;
+            }
+          });
+          activities = activities.then(() =>
+            runControl.emit({
+              type: "progress",
+              text: "프로바이더가 작업을 시작했습니다.",
+            })
+          );
+        }
+      } catch (error) {
+        if (!runControl.signal.aborted)
+          console.warn(
+            `[provider] the Codex run failed; closing its connection (${failureCode(error)})`
+          );
+        connection.close();
+      }
+      // 대기는 이미 끝났다. 프로세스·자식·컨테이너·중계 정리가 끝난 뒤에 돌아간다.
+      await connection.done;
+      runControl.signal.removeEventListener("abort", cancel);
+      active.delete(request.identity.runId);
+      await activities;
+      const usage = totals
+        ? providerUsage(id, codexUsage(totals, baseline))
+        : null;
+      if (control.signal.aborted)
+        return { ...failed(), stopReason: "cancelled", error: null, usage };
+      if (grant?.failed.aborted)
+        return {
+          ...failed(),
+          error: relayFailure,
+          usage,
+          nextSession: null,
+        };
+      return { ...result, usage };
+    } finally {
+      grant?.revoke();
+      await attempt?.remove();
+    }
+  }
+  publishCallPlans(provider.adapter, prepareExecute);
+  return provider;
 }
 
 async function executeExec(
@@ -817,6 +836,7 @@ async function executeExec(
     env: NodeJS.ProcessEnv;
     container?: ContainerLaunch;
     attempt?: AttemptFolder;
+    users: CallUsers;
   }
 ): Promise<RunResult> {
   const { command, config, stateDir, cwd, env, container } = launch;
@@ -884,6 +904,9 @@ async function executeExec(
       }),
     (started) => started
   );
+  launch.users.add(usersEnded(child));
+  // 이어 갈 세션이 없으면 다시 열지 않으므로 이것이 마지막 실행 시도다.
+  if (!request.previousSession) launch.users.close();
   const cancel = () => {
     child.interrupt();
     child.end();

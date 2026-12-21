@@ -68,6 +68,22 @@ export function callUsers(control: object): CallUsers {
 }
 
 /**
+ * 제품 쪽: 호출을 시작하자마자(첫 기다림 전에) 기록을 만들고, 어느 길로 끝나든 닫는다. 시작할 수 있는 마지막 실행 시도를 단 곳에서는
+ * 더 일찍 닫는다.
+ */
+export async function gatheringUsers<T>(
+  control: object,
+  run: (users: CallUsers) => Promise<T>
+): Promise<T> {
+  const users = callUsers(control);
+  try {
+    return await run(users);
+  } finally {
+    users.close();
+  }
+}
+
+/**
  * 도움 쪽: 닫혔고 단 것이 모두 끝난 때. 단 신호가 거절되면 그 원인으로 거절한다. 기록이 없으면 없다.
  * 읽는 쪽이 있을 때만 만든다: 아무도 읽지 않는 제품 실행에 받을 이 없는 거절을 남기지 않는다.
  */

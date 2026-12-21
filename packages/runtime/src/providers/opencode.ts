@@ -7,6 +7,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
   ProviderConnection,
+  RunRequest,
+  RuntimeAdapter,
   RunResult,
   Usage,
   SteerMessage,
@@ -40,6 +42,7 @@ import {
 } from "@babojubot/process";
 import {
   startProcess,
+  usersEnded,
   probeTimeoutMs,
   runEndMs,
   startupLimitMs,
@@ -63,6 +66,8 @@ import {
   type ResidueCheck,
   residueRefusal,
 } from "./credential-relay.ts";
+import { publishCallPlans, type CallPlan } from "./call-plans.ts";
+import { gatheringUsers, grantDrained, type CallUsers } from "./users-ended.ts";
 import { providerDestinations } from "./destinations.ts";
 import { connectionFolders } from "./folders.ts";
 import { record } from "./record.ts";
@@ -791,11 +796,12 @@ export function createOpenCodeProvider(options: {
     container?: ContainerLaunch,
     productHome = home,
     waiting?: () => Promise<void>,
-    runId?: string
+    runId?: string,
+    users?: CallUsers
   ) {
     const release = await startupTurn(productHome, signal, waiting);
     try {
-      return await launch(signal, config, container, productHome, runId);
+      return await launch(signal, config, container, productHome, runId, users);
     } finally {
       release();
     }
@@ -805,7 +811,9 @@ export function createOpenCodeProvider(options: {
     config: Record<string, unknown>,
     container: ContainerLaunch | undefined,
     productHome: string,
-    runId?: string
+    runId?: string,
+    /** 띄운 서버를 그 호출의 쓰는 쪽으로 단다. */
+    users?: CallUsers
   ) {
     const attempt = attemptFolder(
         await mkdtemp(path.join(productHome, "attempt-")),
@@ -890,6 +898,7 @@ export function createOpenCodeProvider(options: {
           },
         })
       );
+      users?.add(usersEnded(started));
       const stop = () => started.end();
       lifetime.signal.addEventListener("abort", stop, { once: true });
       if (lifetime.signal.aborted) stop();
@@ -1218,398 +1227,412 @@ export function createOpenCodeProvider(options: {
     async steer(message) {
       return active.get(message.runId)?.(message) ?? "rejected";
     },
-    async execute(input, control) {
-      let service: Awaited<ReturnType<typeof server>> | undefined,
-        grant: RelayGrant | undefined,
-        events: Promise<void> | undefined;
-      const organizationId = input.identity.organizationId;
-      let counted = false;
-      /** 이벤트 흐름은 서비스가 닫혀야 끝나므로 닫기가 실패하면 기다리지 않는다. */
-      const closeServiceThenDrainEvents = async () => {
-        await service?.close();
-        if (events) await settled(events);
-      };
-      try {
-        const organization = folders.organization(
-          input.identity.organizationId
+    execute: (request, control) => prepareExecute(request).run(control),
+  };
+  /** 실행 시도는 서버 하나뿐이라 다음 시도가 없다. 입력은 여기서 한 번 받아 둔다. */
+  const prepareExecute = (input: RunRequest): CallPlan => {
+    const request = { ...input };
+    return {
+      followUp: "none",
+      run: (control) =>
+        gatheringUsers(control, (users) =>
+          executeOpenCode(request, control, users)
+        ),
+    };
+  };
+  async function executeOpenCode(
+    input: RunRequest,
+    control: Parameters<RuntimeAdapter["execute"]>[1],
+    users: CallUsers
+  ): Promise<RunResult> {
+    let service: Awaited<ReturnType<typeof server>> | undefined,
+      grant: RelayGrant | undefined,
+      events: Promise<void> | undefined;
+    const organizationId = input.identity.organizationId;
+    let counted = false;
+    /** 이벤트 흐름은 서비스가 닫혀야 끝나므로 닫기가 실패하면 기다리지 않는다. */
+    const closeServiceThenDrainEvents = async () => {
+      await service?.close();
+      if (events) await settled(events);
+    };
+    try {
+      const organization = folders.organization(input.identity.organizationId);
+      const placement = placeAttempt(options.container, organization, input);
+      if (!placement) return failure();
+      if (placement.container) {
+        isolatedRuns.set(
+          organizationId,
+          (isolatedRuns.get(organizationId) ?? 0) + 1
         );
-        const placement = placeAttempt(options.container, organization, input);
-        if (!placement) return failure();
-        if (placement.container) {
-          isolatedRuns.set(
-            organizationId,
-            (isolatedRuns.get(organizationId) ?? 0) + 1
-          );
-          counted = true;
-        }
-        await prepare();
-        await mkdir(organization, { recursive: true, mode: 0o700 });
-        const copies = placement.container && copying.get(organizationId);
-        if (copies && copies.size > 0) {
-          await control.emit({
-            type: "progress",
-            text: "로그인 정보를 옮기는 중이라 끝날 때까지 기다립니다.",
-          });
-          await Promise.all(copies);
-        }
-        if (placement.container) {
-          const refusal = residueRefusalFor(
-            await openCodeLoginResidue(organization)
-          );
-          if (refusal !== undefined) return { ...failure(), error: refusal };
-        }
-        let container: ContainerLaunch | undefined;
-        try {
-          container = placement.container?.({
-            cwd: organization,
-            program: "opencode",
-            destinations: providerDestinations.opencode,
-            inbound: 4096,
-          });
-        } catch (error) {
-          if (error instanceof ContainerRefusal)
-            return { ...failure(), error: error.message };
-          throw error;
-        }
-        if (placement.container) {
-          grant = continueAfterFailure(
-            () =>
-              relay.grant({
-                signal: control.signal,
-                organizationId: input.identity.organizationId,
-                runId: input.identity.runId,
-              }),
-            (error) =>
-              console.warn(
-                `[provider] the isolated run relay refused a grant (${failureCode(error)})`
-              )
-          );
-          if (!grant) return { ...failure(), error: relayFailure };
-        }
-        const runControl = grant
-          ? {
-              ...control,
-              signal: AbortSignal.any([control.signal, grant.failed]),
-            }
-          : control;
-        const relayBase = new URL(
-          `/api/relay/${encodeURIComponent(connectionId)}`,
-          input.access.toolsBaseUrl
-        ).href;
-        // Instructions are attached separately; never set agent.system, which replaces the native prompt.
-        const config = {
-          permissions: [{ action: "*", resource: "*", effect: "allow" }],
-          mcp: {
-            servers: {
-              organization: {
-                type: "remote",
-                url: new URL("/api/tools/mcp", input.access.toolsBaseUrl).href,
-                headers: {
-                  Authorization: `Bearer ${input.access.token}`,
-                  // 쓰기 도구는 plugin이 넣는 호출 키 없이는 거부된다(키 없는 쓰기로 우회하지 않음).
-                  [callKeyRequiredHeader]: "required",
-                },
-                oauth: false,
-                codemode: false,
+        counted = true;
+      }
+      await prepare();
+      await mkdir(organization, { recursive: true, mode: 0o700 });
+      const copies = placement.container && copying.get(organizationId);
+      if (copies && copies.size > 0) {
+        await control.emit({
+          type: "progress",
+          text: "로그인 정보를 옮기는 중이라 끝날 때까지 기다립니다.",
+        });
+        await Promise.all(copies);
+      }
+      if (placement.container) {
+        const refusal = residueRefusalFor(
+          await openCodeLoginResidue(organization)
+        );
+        if (refusal !== undefined) return { ...failure(), error: refusal };
+      }
+      let container: ContainerLaunch | undefined;
+      try {
+        container = placement.container?.({
+          cwd: organization,
+          program: "opencode",
+          destinations: providerDestinations.opencode,
+          inbound: 4096,
+        });
+      } catch (error) {
+        if (error instanceof ContainerRefusal)
+          return { ...failure(), error: error.message };
+        throw error;
+      }
+      if (placement.container) {
+        grant = continueAfterFailure(
+          () =>
+            relay.grant({
+              signal: control.signal,
+              organizationId: input.identity.organizationId,
+              runId: input.identity.runId,
+            }),
+          (error) =>
+            console.warn(
+              `[provider] the isolated run relay refused a grant (${failureCode(error)})`
+            )
+        );
+        if (!grant) return { ...failure(), error: relayFailure };
+        users.add(grantDrained(grant));
+      }
+      const runControl = grant
+        ? {
+            ...control,
+            signal: AbortSignal.any([control.signal, grant.failed]),
+          }
+        : control;
+      const relayBase = new URL(
+        `/api/relay/${encodeURIComponent(connectionId)}`,
+        input.access.toolsBaseUrl
+      ).href;
+      // Instructions are attached separately; never set agent.system, which replaces the native prompt.
+      const config = {
+        permissions: [{ action: "*", resource: "*", effect: "allow" }],
+        mcp: {
+          servers: {
+            organization: {
+              type: "remote",
+              url: new URL("/api/tools/mcp", input.access.toolsBaseUrl).href,
+              headers: {
+                Authorization: `Bearer ${input.access.token}`,
+                // 쓰기 도구는 plugin이 넣는 호출 키 없이는 거부된다(키 없는 쓰기로 우회하지 않음).
+                [callKeyRequiredHeader]: "required",
               },
+              oauth: false,
+              codemode: false,
             },
           },
-          // 권한은 이 실행 시도의 환경에만 들어간다. Zen 무료 모델은 공개 키를 그대로 두고 권한은 `x-api-key`로 싣는다.
-          // 정책은 따로 나가는 다른 제공자들을 쓰지 않게 한다.
-          ...(grant
-            ? {
-                policies: [
-                  { action: "provider.use", resource: "*", effect: "deny" },
-                  {
-                    action: "provider.use",
-                    resource: "opencode-go",
-                    effect: "allow",
-                  },
-                  {
-                    action: "provider.use",
-                    resource: "opencode",
-                    effect: "allow",
-                  },
-                ],
-                share: "disabled",
-                providers: {
-                  opencode: {
-                    settings: { baseURL: `${relayBase}/zen` },
-                    headers: { "x-api-key": grant.token },
-                  },
-                  "opencode-go": {
-                    settings: {
-                      baseURL: `${relayBase}/go`,
-                      apiKey: grant.token,
-                    },
+        },
+        // 권한은 이 실행 시도의 환경에만 들어간다. Zen 무료 모델은 공개 키를 그대로 두고 권한은 `x-api-key`로 싣는다.
+        // 정책은 따로 나가는 다른 제공자들을 쓰지 않게 한다.
+        ...(grant
+          ? {
+              policies: [
+                { action: "provider.use", resource: "*", effect: "deny" },
+                {
+                  action: "provider.use",
+                  resource: "opencode-go",
+                  effect: "allow",
+                },
+                {
+                  action: "provider.use",
+                  resource: "opencode",
+                  effect: "allow",
+                },
+              ],
+              share: "disabled",
+              providers: {
+                opencode: {
+                  settings: { baseURL: `${relayBase}/zen` },
+                  headers: { "x-api-key": grant.token },
+                },
+                "opencode-go": {
+                  settings: {
+                    baseURL: `${relayBase}/go`,
+                    apiKey: grant.token,
                   },
                 },
-              }
-            : {}),
-        };
-        service = await server(
-          runControl.signal,
-          config,
-          container,
-          organization,
-          () =>
-            control.emit({
-              type: "progress",
-              text: "먼저 시작한 OpenCode가 준비될 때까지 기다립니다.",
-            }),
-          input.identity.runId
-        );
-        const api = service;
-        if (container) {
+              },
+            }
+          : {}),
+      };
+      service = await server(
+        runControl.signal,
+        config,
+        container,
+        organization,
+        () =>
+          control.emit({
+            type: "progress",
+            text: "먼저 시작한 OpenCode가 준비될 때까지 기다립니다.",
+          }),
+        input.identity.runId,
+        users
+      );
+      const api = service;
+      if (container) {
+        if (
+          objectsIn(await api.json("/api/credential"), "the login list").length
+        )
+          return { ...failure(), error: residueRefusal };
+      } else if (isolatedRuns.get(organizationId)) {
+        // 살아 있는 격리 컨테이너가 조직의 제품 폴더를 넣은 채 돌고 있다.
+        await runControl.emit({
+          type: "progress",
+          text: "같은 조직의 격리 실행이 진행 중이라 연결의 로그인을 조직 폴더로 옮기지 않았습니다.",
+        });
+      } else {
+        const copy = copyLogin(api, runControl.signal);
+        const pending = copying.get(organizationId) ?? new Set<Promise<void>>();
+        pending.add(copy);
+        copying.set(organizationId, pending);
+        try {
+          await copy;
+        } finally {
+          pending.delete(copy);
+          if (!pending.size) copying.delete(organizationId);
+        }
+      }
+      // 서버가 이 호출의 마지막 실행 시도다. 아래에서는 더 띄우지 않는다.
+      users.close();
+      const selected = await api.choose(input.model);
+      let session: ListedSession | undefined;
+      if (typeof input.previousSession?.id === "string") {
+        try {
+          // 답이 그 세션이 아니면 엉뚱한 세션에 모델을 정하지 않는다.
+          session = sessionIn(
+            await api.json(
+              `/api/session/${encodeURIComponent(input.previousSession.id)}`
+            ),
+            "the previous session",
+            input.previousSession.id
+          );
+        } catch (e) {
+          // 없는 세션도, 받아들이지 않는 세션도 새 세션으로 시작한다. 로그인 오류와 서버 오류는 세션 문제가 아니다.
           if (
-            objectsIn(await api.json("/api/credential"), "the login list")
-              .length
+            !(e instanceof HttpFailure) ||
+            e.status < 400 ||
+            e.status >= 500 ||
+            e.status === 401 ||
+            e.status === 403
           )
-            return { ...failure(), error: residueRefusal };
-        } else if (isolatedRuns.get(organizationId)) {
-          // 살아 있는 격리 컨테이너가 조직의 제품 폴더를 넣은 채 돌고 있다.
+            throw e;
           await runControl.emit({
             type: "progress",
-            text: "같은 조직의 격리 실행이 진행 중이라 연결의 로그인을 조직 폴더로 옮기지 않았습니다.",
+            text: "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
           });
-        } else {
-          const copy = copyLogin(api, runControl.signal);
-          const pending =
-            copying.get(organizationId) ?? new Set<Promise<void>>();
-          pending.add(copy);
-          copying.set(organizationId, pending);
-          try {
-            await copy;
-          } finally {
-            pending.delete(copy);
-            if (!pending.size) copying.delete(organizationId);
-          }
         }
-        const selected = await api.choose(input.model);
-        let session: ListedSession | undefined;
-        if (typeof input.previousSession?.id === "string") {
-          try {
-            // 답이 그 세션이 아니면 엉뚱한 세션에 모델을 정하지 않는다.
-            session = sessionIn(
-              await api.json(
-                `/api/session/${encodeURIComponent(input.previousSession.id)}`
-              ),
-              "the previous session",
-              input.previousSession.id
-            );
-          } catch (e) {
-            // 없는 세션도, 받아들이지 않는 세션도 새 세션으로 시작한다. 로그인 오류와 서버 오류는 세션 문제가 아니다.
-            if (
-              !(e instanceof HttpFailure) ||
-              e.status < 400 ||
-              e.status >= 500 ||
-              e.status === 401 ||
-              e.status === 403
-            )
-              throw e;
-            await runControl.emit({
-              type: "progress",
-              text: "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
-            });
-          }
-        }
-        const model = { providerID: selected.providerID, id: selected.id };
-        if (!session)
-          session = sessionIn(
-            await api.json("/api/session", {
-              method: "POST",
-              body: {
-                location: {
-                  directory: input.workspace?.cwd ?? organization,
-                },
-                agent: "build",
-                model,
-                permissions: [{ action: "*", resource: "*", effect: "allow" }],
-              },
-            }),
-            "the new session"
-          );
-        else
-          await api.request(
-            `/api/session/${encodeURIComponent(session.id)}/model`,
-            { method: "POST", body: { model } }
-          );
-        const id = session.id,
-          route = `/api/session/${encodeURIComponent(id)}`;
-        await api.request(
-          `/api/experimental/session/${encodeURIComponent(id)}/instructions/entries/babojubot`,
-          {
-            method: "PUT",
+      }
+      const model = { providerID: selected.providerID, id: selected.id };
+      if (!session)
+        session = sessionIn(
+          await api.json("/api/session", {
+            method: "POST",
             body: {
-              value: input.instructions
-                .map((file) => file.content)
-                .join("\n\n"),
+              location: {
+                directory: input.workspace?.cwd ?? organization,
+              },
+              agent: "build",
+              model,
+              permissions: [{ action: "*", resource: "*", effect: "allow" }],
             },
-          }
+          }),
+          "the new session"
         );
-        const before = session;
-        let began = false,
-          finished = false,
-          success = false,
-          failedError: unknown;
-        let end!: () => void;
-        const ended = new Promise<void>((resolve) => {
-          end = resolve;
-        });
-        const stream = await api.events("/api/event");
-        if (!stream.body) throw new UnreadableAnswer("the event stream");
-        events = (async () => {
-          const decoder = new TextDecoder();
-          let buffer = "";
-          for await (const chunk of chunksOf(stream.body!)) {
-            buffer += decoder.decode(chunk, { stream: true });
-            if (buffer.length > maxEventLength) buffer = "";
-            let boundary: RegExpExecArray | null;
-            while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
-              const block = buffer.slice(0, boundary.index);
-              buffer = buffer.slice(boundary.index + boundary[0].length);
-              const data = block
-                .split(/\r?\n/)
-                .filter((line) => line.startsWith("data:"))
-                .map((line) => line.slice(5).trimStart())
-                .join("\n");
-              if (!data) continue;
-              const event = orIfUnreadable(
-                () => record(JSON.parse(data)),
-                undefined
-              );
-              if (!event) continue;
-              const payload = record(event.data);
-              if (payload.sessionID !== id) continue;
-              if (event.type === "session.execution.started") {
-                began = true;
-                await runControl.emit({
-                  type: "progress",
-                  text: "프로바이더가 작업을 시작했습니다.",
-                });
-              }
-              if (
-                began &&
-                [
-                  "session.execution.succeeded",
-                  "session.execution.failed",
-                  "session.execution.interrupted",
-                ].includes(String(event.type))
-              ) {
-                finished = true;
-                success = event.type === "session.execution.succeeded";
-                if (event.type === "session.execution.failed")
-                  failedError = payload.error;
-                end();
-                return;
-              }
+      else
+        await api.request(
+          `/api/session/${encodeURIComponent(session.id)}/model`,
+          { method: "POST", body: { model } }
+        );
+      const id = session.id,
+        route = `/api/session/${encodeURIComponent(id)}`;
+      await api.request(
+        `/api/experimental/session/${encodeURIComponent(id)}/instructions/entries/babojubot`,
+        {
+          method: "PUT",
+          body: {
+            value: input.instructions.map((file) => file.content).join("\n\n"),
+          },
+        }
+      );
+      const before = session;
+      let began = false,
+        finished = false,
+        success = false,
+        failedError: unknown;
+      let end!: () => void;
+      const ended = new Promise<void>((resolve) => {
+        end = resolve;
+      });
+      const stream = await api.events("/api/event");
+      if (!stream.body) throw new UnreadableAnswer("the event stream");
+      events = (async () => {
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for await (const chunk of chunksOf(stream.body!)) {
+          buffer += decoder.decode(chunk, { stream: true });
+          if (buffer.length > maxEventLength) buffer = "";
+          let boundary: RegExpExecArray | null;
+          while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+            const block = buffer.slice(0, boundary.index);
+            buffer = buffer.slice(boundary.index + boundary[0].length);
+            const data = block
+              .split(/\r?\n/)
+              .filter((line) => line.startsWith("data:"))
+              .map((line) => line.slice(5).trimStart())
+              .join("\n");
+            if (!data) continue;
+            const event = orIfUnreadable(
+              () => record(JSON.parse(data)),
+              undefined
+            );
+            if (!event) continue;
+            const payload = record(event.data);
+            if (payload.sessionID !== id) continue;
+            if (event.type === "session.execution.started") {
+              began = true;
+              await runControl.emit({
+                type: "progress",
+                text: "프로바이더가 작업을 시작했습니다.",
+              });
+            }
+            if (
+              began &&
+              [
+                "session.execution.succeeded",
+                "session.execution.failed",
+                "session.execution.interrupted",
+              ].includes(String(event.type))
+            ) {
+              finished = true;
+              success = event.type === "session.execution.succeeded";
+              if (event.type === "session.execution.failed")
+                failedError = payload.error;
+              end();
+              return;
             }
           }
-          throw new EventStreamEnded();
-        })();
-        // Attach a handler immediately: a disconnected stream is a failed attempt, never a false success.
-        void events.catch((error: unknown) => {
-          if (!runControl.signal.aborted)
-            console.warn(
-              `[provider] the OpenCode event stream failed; the run ends as failed (${failureCode(error)})`
-            );
-          end();
-        });
-        active.set(input.identity.runId, async (message) => {
-          if (!began || finished || runControl.signal.aborted)
-            return "rejected";
-          try {
-            await api.request(route + "/prompt", {
-              method: "POST",
-              body: { text: message.body, delivery: "steer" },
-              timeout: steerTimeoutMs,
-            });
-            return "accepted";
-          } catch (e) {
-            if (e instanceof HttpFailure && e.status >= 400 && e.status < 500)
-              return "rejected";
-            throw e;
-          }
-        });
-        const cancel = () => {
-          void continueAfterFailure(
-            () =>
-              api.request(route + "/interrupt", {
-                method: "POST",
-                timeout: interruptRequestMs,
-              }),
-            (error) =>
-              console.warn(
-                `[provider] the OpenCode interrupt request failed; the connection is closed (${failureCode(error)})`
-              )
-          ).then(() => api.lifetime.abort());
-        };
-        // Server lifetime uses a separate signal below so interrupt can be sent before escalation.
-        api.setInterrupt(cancel);
-        if (runControl.signal.aborted) cancel();
+        }
+        throw new EventStreamEnded();
+      })();
+      // Attach a handler immediately: a disconnected stream is a failed attempt, never a false success.
+      void events.catch((error: unknown) => {
+        if (!runControl.signal.aborted)
+          console.warn(
+            `[provider] the OpenCode event stream failed; the run ends as failed (${failureCode(error)})`
+          );
+        end();
+      });
+      active.set(input.identity.runId, async (message) => {
+        if (!began || finished || runControl.signal.aborted) return "rejected";
         try {
           await api.request(route + "/prompt", {
             method: "POST",
-            body: {
-              text: JSON.stringify({
-                identity: input.identity,
-                context: input.context,
-                wakeReasons: input.wakeReasons,
-              }),
-            },
+            body: { text: message.body, delivery: "steer" },
+            timeout: steerTimeoutMs,
           });
-          await Promise.race([ended, api.closed, events]);
-          if (grant?.failed.aborted && !control.signal.aborted)
-            return { ...failure(), error: relayFailure };
-          if (control.signal.aborted)
-            return { ...failure(), stopReason: "cancelled", error: null };
-          if (!finished) return cutOffFailure();
-          // 실패를 같은 요청으로 다시 보내지 않는다. 요청 거부는 다시 보내도 거부된다.
-          if (!success) return failedExecution(failedError);
-          // 다시 읽은 답이 이 세션이 아니면 다른 세션의 누계로 사용량을 세지 않는다.
-          const after = sessionIn(
-            await api.json(route),
-            "the session after the run",
-            id
-          );
-          return {
-            stopReason: "completed",
-            error: null,
-            summary: null,
-            usage: sessionUsage(connectionId, before, after),
-            nextSession: { id },
-          };
-        } finally {
-          api.setInterrupt(() => api.lifetime.abort());
+          return "accepted";
+        } catch (e) {
+          if (e instanceof HttpFailure && e.status >= 400 && e.status < 500)
+            return "rejected";
+          throw e;
         }
-      } catch (error) {
-        // 감독 실행기를 쓸 수 없어 띄우지 않은 거절은 그 이유가 실행 시도의 실패 원인으로 보이도록 넘긴다.
-        if (error instanceof TreeLaunchRefused) throw error;
-        if (!control.signal.aborted)
-          console.warn(
-            `[provider] the OpenCode run failed (${failureCode(error)})`
-          );
+      });
+      const cancel = () => {
+        void continueAfterFailure(
+          () =>
+            api.request(route + "/interrupt", {
+              method: "POST",
+              timeout: interruptRequestMs,
+            }),
+          (error) =>
+            console.warn(
+              `[provider] the OpenCode interrupt request failed; the connection is closed (${failureCode(error)})`
+            )
+        ).then(() => api.lifetime.abort());
+      };
+      // Server lifetime uses a separate signal below so interrupt can be sent before escalation.
+      api.setInterrupt(cancel);
+      if (runControl.signal.aborted) cancel();
+      try {
+        await api.request(route + "/prompt", {
+          method: "POST",
+          body: {
+            text: JSON.stringify({
+              identity: input.identity,
+              context: input.context,
+              wakeReasons: input.wakeReasons,
+            }),
+          },
+        });
+        await Promise.race([ended, api.closed, events]);
         if (grant?.failed.aborted && !control.signal.aborted)
           return { ...failure(), error: relayFailure };
-        return control.signal.aborted
-          ? { ...failure(), stopReason: "cancelled", error: null }
-          : failureFor(error);
+        if (control.signal.aborted)
+          return { ...failure(), stopReason: "cancelled", error: null };
+        if (!finished) return cutOffFailure();
+        // 실패를 같은 요청으로 다시 보내지 않는다. 요청 거부는 다시 보내도 거부된다.
+        if (!success) return failedExecution(failedError);
+        // 다시 읽은 답이 이 세션이 아니면 다른 세션의 누계로 사용량을 세지 않는다.
+        const after = sessionIn(
+          await api.json(route),
+          "the session after the run",
+          id
+        );
+        return {
+          stopReason: "completed",
+          error: null,
+          summary: null,
+          usage: sessionUsage(connectionId, before, after),
+          nextSession: { id },
+        };
       } finally {
-        grant?.revoke();
-        active.delete(input.identity.runId);
-        try {
-          await closeServiceThenDrainEvents();
-        } finally {
-          // 컨테이너를 지운 뒤에야 이 격리 실행을 센 것에서 뺀다.
-          if (counted) {
-            const remaining = (isolatedRuns.get(organizationId) ?? 1) - 1;
-            if (remaining) isolatedRuns.set(organizationId, remaining);
-            else isolatedRuns.delete(organizationId);
-          }
+        api.setInterrupt(() => api.lifetime.abort());
+      }
+    } catch (error) {
+      // 감독 실행기를 쓸 수 없어 띄우지 않은 거절은 그 이유가 실행 시도의 실패 원인으로 보이도록 넘긴다.
+      if (error instanceof TreeLaunchRefused) throw error;
+      if (!control.signal.aborted)
+        console.warn(
+          `[provider] the OpenCode run failed (${failureCode(error)})`
+        );
+      if (grant?.failed.aborted && !control.signal.aborted)
+        return { ...failure(), error: relayFailure };
+      return control.signal.aborted
+        ? { ...failure(), stopReason: "cancelled", error: null }
+        : failureFor(error);
+    } finally {
+      grant?.revoke();
+      active.delete(input.identity.runId);
+      try {
+        await closeServiceThenDrainEvents();
+      } finally {
+        // 컨테이너를 지운 뒤에야 이 격리 실행을 센 것에서 뺀다.
+        if (counted) {
+          const remaining = (isolatedRuns.get(organizationId) ?? 1) - 1;
+          if (remaining) isolatedRuns.set(organizationId, remaining);
+          else isolatedRuns.delete(organizationId);
         }
       }
-    },
-  };
+    }
+  }
+  publishCallPlans(adapter, prepareExecute);
   return {
     id: connectionId,
     label: options.label ?? "OpenCode",

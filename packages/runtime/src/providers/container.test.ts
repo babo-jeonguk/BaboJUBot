@@ -580,33 +580,39 @@ const replaying = (record: string) => [
 const openCodeSimulator = [process.execPath, fixture("opencode-simulator.mjs")];
 
 // 정리는 이 신호로 컨테이너 지우기를 기다리지 않고 그 호출이 쓰던 설비를 놓는다. 가짜 docker의 지우기는 시험이 놓아 줄 때까지 붙잡힌다.
+type ContainerCallCase = {
+  name: string;
+  programs: Record<string, string[]>;
+  create: (options: {
+    dataDir: string;
+    container: ContainerSettings;
+  }) => ProviderConnection;
+  limits: CallLimits;
+};
 describe.skipIf(process.platform === "win32")("a call's users", () => {
-  it.each([
+  it.each<ContainerCallCase>([
     {
       name: "Claude",
       programs: { claude: replaying("claude-finish.synthetic.json") },
-      create: (options: { dataDir: string; container: ContainerSettings }) =>
-        unownedClaudeProvider(options),
+      create: (options) => unownedClaudeProvider(options),
       limits: claudeLimits,
     },
     {
       name: "Codex (app-server)",
       programs: { codex: replaying("codex-finish.synthetic.json") },
-      create: (options: { dataDir: string; container: ContainerSettings }) =>
-        unownedCodexProvider(options),
+      create: (options) => unownedCodexProvider(options),
       limits: codexLimits,
     },
     {
       name: "Codex (exec)",
       programs: { codex: replaying("codex-exec.synthetic.json") },
-      create: (options: { dataDir: string; container: ContainerSettings }) =>
-        unownedCodexProvider({ ...options, mode: "exec" }),
+      create: (options) => unownedCodexProvider({ ...options, mode: "exec" }),
       limits: codexLimits,
     },
     {
       name: "OpenCode",
       programs: { opencode: openCodeSimulator },
-      create: (options: { dataDir: string; container: ContainerSettings }) =>
+      create: (options) =>
         unownedOpenCodeProvider({
           ...options,
           command: [openCodeSimulator[0]!, openCodeSimulator[1]!],
@@ -618,8 +624,7 @@ describe.skipIf(process.platform === "win32")("a call's users", () => {
       programs: {
         agy: [process.execPath, fixture("antigravity-simulator.mjs")],
       },
-      create: (options: { dataDir: string; container: ContainerSettings }) =>
-        unownedAntigravityProvider(options),
+      create: (options) => unownedAntigravityProvider(options),
       limits: antigravityLimits,
     },
   ])(
@@ -664,7 +669,10 @@ describe.skipIf(process.platform === "win32")("a call's users", () => {
           cancel.abort();
           expect(callUsersEnded(callControl)).toBeDefined();
           await folders.wait(
-            callUsersEnded(callControl)!,
+            folders.observe(
+              callUsersEnded(callControl)!,
+              "the call's users ended"
+            ),
             "CONTAINER_USERS_ENDED"
           );
           await folders.step("CONTAINER_IO", () => writeFile(released, ""));
