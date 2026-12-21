@@ -119,6 +119,32 @@ it("counts a staged call by its users' end before the releases and its whole end
   await finish("passed");
 });
 
+// 거절된 시작의 판정은 단계 호출의 전체 끝까지 합친 뒤에 돈다: 전체 끝이 더 긴 길이어도 그 판정을 뒤에 센다.
+it("counts the judgement of a start still starting after a staged call's whole end that is longer than the releases", async () => {
+  const { owner, finish, cleanupMs } = opened();
+  const starting = Promise.withResolvers<string>();
+  const judged = owner.acquire(
+    () => starting.promise,
+    async () => undefined,
+    "a start still starting",
+    {
+      cap: 120_000,
+      releaseCap: 10_000,
+      judgementCap: 30_000,
+      failedStart: async () => undefined,
+    }
+  );
+  const { call, users, whole } = heldCall(owner);
+  // 확인(120,000)과 차례 놓기(30,000)보다 호출 전체의 끝(200,000)이 길어, 그 뒤에 거절됐을 때의 판정이 온다.
+  expect(cleanupMs()).toBe(200_000 + 30_000);
+  starting.resolve("started");
+  users.open();
+  whole.open();
+  await owner.within(judged, "STAGED_RELEASE");
+  await owner.within(call, "STAGED_RELEASE");
+  await finish("passed");
+});
+
 it("starts the releases once a staged call's users ended and joins its whole end before the folders", async () => {
   const { clock, owner, finish, removed } = opened();
   const order: string[] = [];

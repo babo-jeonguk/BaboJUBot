@@ -1061,6 +1061,36 @@ it("counts one release or judgement for a start still starting that has both, si
   await finish("passed");
 });
 
+// 거절된 시작의 판정은 곁 놓기까지 다 끝난 뒤에 돈다: 곁 놓기가 더 긴 길이어도 그 판정을 뒤에 센다.
+it("counts the judgement of a start still starting after an independent release that is longer than the ordered ones", async () => {
+  const rounds = testedRoundsOn(outer, manualClock(), "process", {
+    lateFailure: vi.fn<(failure: Error) => void>(),
+  });
+  const { owner } = rounds;
+  const starting = Promise.withResolvers<string>();
+  const release = async () => undefined;
+  const judged = owner.acquire(
+    () => starting.promise,
+    release,
+    "a start still starting",
+    {
+      cap: stageTierMs.boot,
+      releaseCap: 10_000,
+      judgementCap: 30_000,
+      failedStart: async () => undefined,
+    }
+  );
+  owner.acquire(() => "server", release, "a server", {
+    releaseCap: 100_000,
+    independent: true,
+  });
+  // 차례 놓기(max(10,000, 30,000))보다 곁 놓기가 길어, 길은 확인 뒤 곁 놓기와 거절됐을 때의 판정이다.
+  expect(rounds.cleanupMs()).toBe(stageTierMs.boot + 100_000 + 30_000);
+  starting.resolve("started");
+  expect(await owner.within(judged, "TIERED_ACQUIRED")).toBe("started");
+  await rounds.finish("passed");
+});
+
 it("runs only the judgement of a refused start and only the release of an acquired one", async () => {
   const { owner, finish } = opened();
   const calls: string[] = [];
