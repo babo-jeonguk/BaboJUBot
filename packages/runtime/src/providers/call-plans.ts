@@ -15,12 +15,13 @@ export type CallPlan = {
   ) => Promise<RunResult>;
 };
 
+const plans = new WeakMap<RuntimeAdapter, (request: RunRequest) => CallPlan>();
+
 export function publishCallPlans(
   adapter: RuntimeAdapter,
   prepare: (request: RunRequest) => CallPlan
 ): void {
-  void adapter;
-  void prepare;
+  plans.set(adapter, prepare);
 }
 
 /** 계획을 내지 않는 adapter면 없다. */
@@ -28,7 +29,5 @@ export function callPlanOf(
   adapter: RuntimeAdapter,
   request: RunRequest
 ): CallPlan | undefined {
-  void adapter;
-  void request;
-  return undefined;
+  return plans.get(adapter)?.(request);
 }

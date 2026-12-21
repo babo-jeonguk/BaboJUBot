@@ -55,6 +55,7 @@ import {
   type RelayProfile,
 } from "./credential-relay.ts";
 import { attemptFolder } from "./attempt-folder.ts";
+import { publishCallPlans, type CallPlan } from "./call-plans.ts";
 
 export type ClaudeOptions = {
   dataDir: string;
@@ -199,7 +200,41 @@ export function createClaudeProvider(
         readFile(path.join(connectionHome, "setup-token"), "utf8"),
     }),
   };
-  return {
+  /** 입력은 여기서 한 번 받아 두고, 실행은 그것으로만 돈다. 다음 시도가 있을지는 같은 입력이 정한다. */
+  const prepareExecute = (request: RunRequest): CallPlan => {
+    const attempt: ClaudeAttempt = {
+      instructions: request.instructions.map((f) => f.content).join("\n\n"),
+      cwd:
+        request.workspace?.cwd ??
+        folders.organization(request.identity.organizationId),
+      model: request.model,
+      access: request.access,
+      previousSession: request.previousSession,
+      prompt: JSON.stringify({
+        identity: request.identity,
+        context: request.context,
+        wakeReasons: request.wakeReasons,
+      }),
+      runId: request.identity.runId,
+      execution: request.execution,
+      workspace: request.workspace,
+      identity: request.identity,
+      organizationId: request.identity.organizationId,
+    };
+    const runId = request.identity.runId;
+    return {
+      followUp: followUpOf(attempt),
+      run: async (control) => {
+        if (active.has(runId)) return failed();
+        try {
+          return await executeClaude(attempt, control, connection);
+        } finally {
+          active.delete(runId);
+        }
+      },
+    };
+  };
+  const provider: ProviderConnection = {
     id,
     label: options.label ?? "Claude Code",
     openModels: true,
@@ -271,40 +306,18 @@ export function createClaudeProvider(
       async steer(message) {
         return active.get(message.runId)?.(message) ?? "rejected";
       },
-      async execute(request, control) {
-        if (active.has(request.identity.runId)) return failed();
-        try {
-          return await executeClaude(
-            {
-              instructions: request.instructions
-                .map((f) => f.content)
-                .join("\n\n"),
-              cwd:
-                request.workspace?.cwd ??
-                folders.organization(request.identity.organizationId),
-              model: request.model,
-              access: request.access,
-              previousSession: request.previousSession,
-              prompt: JSON.stringify({
-                identity: request.identity,
-                context: request.context,
-                wakeReasons: request.wakeReasons,
-              }),
-              runId: request.identity.runId,
-              execution: request.execution,
-              workspace: request.workspace,
-              identity: request.identity,
-              organizationId: request.identity.organizationId,
-            },
-            control,
-            connection
-          );
-        } finally {
-          active.delete(request.identity.runId);
-        }
-      },
+      execute: (request, control) => prepareExecute(request).run(control),
     },
   };
+  publishCallPlans(provider.adapter, prepareExecute);
+  return provider;
+}
+
+/** 이어 갈 세션이 있는 실행만, 시작하지 못하고 실패하면 새 세션으로 한 번 더 연다(세션 정비는 다시 열지 않는다). */
+function followUpOf(attempt: ClaudeAttempt): CallPlan["followUp"] {
+  return attempt.previousSession && !(attempt.maintenance ?? false)
+    ? "possible"
+    : "none";
 }
 
 /** 시작조차 못 했는지는 부르는 쪽의 `!ready`가 본다. */
@@ -638,8 +651,7 @@ async function executeClaude(
       if (
         !ready &&
         endedInFailure(result.stopReason) &&
-        request.previousSession &&
-        !maintenance &&
+        followUpOf(request) === "possible" &&
         result.errorCode !== "login_required"
       ) {
         await control.emit({
