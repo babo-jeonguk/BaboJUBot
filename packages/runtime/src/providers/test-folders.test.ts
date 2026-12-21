@@ -483,6 +483,65 @@ it.each([
   }
 );
 
+/** 쓰는 쪽의 끝과 전체의 끝을 시험이 정하는 가짜 실행 시도. */
+function stagedRun(broken: boolean) {
+  const users = outer.gate();
+  const whole = outer.gate();
+  const ended: string[] = [];
+  const run = {
+    end: () => ended.push("end"),
+    done: whole.wait(neverAborted).then(() => ({ broken })),
+  };
+  return { run, users, whole, ended };
+}
+const stagedRunLimits = { endMs: 200_000, usersMs: 79_000 };
+
+it("registers a run attempt with its users' limit in stages, so the releases start once the run's users ended", async () => {
+  const clock = manualClock();
+  const rounds = testedRoundsOn(outer, clock, "process");
+  const owned = providerOwnership(rounds.owner);
+  const order: string[] = [];
+  const released = outer.signal();
+  rounds.owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+      released.fire();
+    },
+    "a listener"
+  );
+  const made = stagedRun(false);
+  owned.ownRun(() => made.run, {
+    ...stagedRunLimits,
+    usersOf: () => made.users.wait(neverAborted),
+  });
+  const settling = awaitedLater(rounds.settle());
+  await outer.step("TEST_FOLDERS_SCHEDULED", () =>
+    clock.whenScheduled(stagedRunLimits.usersMs)
+  );
+  expect(made.ended).toEqual(["end"]);
+  expect(order).toEqual([]);
+  made.users.open();
+  await outer.wait(released.arrived, "TEST_FOLDERS_RELEASE");
+  made.whole.open();
+  expect(await settling).toEqual([]);
+});
+
+it("fails a run attempt registered in stages by name when it reports broken", async () => {
+  const rounds = testedRoundsOn(outer, manualClock(), "process");
+  const owned = providerOwnership(rounds.owner);
+  const made = stagedRun(true);
+  owned.ownRun(() => made.run, {
+    ...stagedRunLimits,
+    usersOf: () => made.users.wait(neverAborted),
+  });
+  made.users.open();
+  made.whole.open();
+  expect(await rounds.settle()).toEqual([
+    failureOf(ProviderOwnershipFailure, { detail: { code: "RUN_BROKEN" } }),
+  ]);
+});
+
 const treeStopLimitMs = reportAfter(treeStopMs);
 const treeStop = { stopMs: treeStopLimitMs, TreeStopFailure };
 
