@@ -511,7 +511,7 @@ it("registers a run attempt with its users' limit in stages, so the releases sta
     "a listener"
   );
   const made = stagedRun(false);
-  owned.ownRun(() => made.run, {
+  owned.ownRunInStages(() => made.run, {
     ...stagedRunLimits,
     usersOf: () => made.users.wait(neverAborted),
   });
@@ -531,14 +531,20 @@ it("fails a run attempt registered in stages by name when it reports broken", as
   const rounds = testedRoundsOn(outer, manualClock(), "process");
   const owned = providerOwnership(rounds.owner);
   const made = stagedRun(true);
-  owned.ownRun(() => made.run, {
+  owned.ownRunInStages(() => made.run, {
     ...stagedRunLimits,
     usersOf: () => made.users.wait(neverAborted),
   });
   made.users.open();
   made.whole.open();
+  // 시험이 받지 않은 등록의 실패로 알린다: 그 원인이 이름 있는 실패다.
   expect(await rounds.settle()).toEqual([
-    failureOf(ProviderOwnershipFailure, { detail: { code: "RUN_BROKEN" } }),
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "run attempt" },
+      cause: failureOf(ProviderOwnershipFailure, {
+        detail: { code: "RUN_BROKEN" },
+      }),
+    }),
   ]);
 });
 

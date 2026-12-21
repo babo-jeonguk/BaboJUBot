@@ -18,6 +18,7 @@ import { stageTierMs, type Deadline } from "@babojubot/process/test-support";
 import { stagedCall, type StagedLimits } from "@babojubot/process/staged-call";
 import { callPlanOf } from "./call-plans.ts";
 import { callUsersEnded } from "./users-ended.ts";
+import { usersEnded } from "./process.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -217,6 +218,13 @@ function tieredFace(folders: TieredProviderOwner): OwnerFace {
       stagedCall(folders, start, what, limits),
   };
 }
+
+/** 실행 시도가 설비를 더 쓰지 않게 되기까지(`usersMs`)를 함께 주면 단계로 맡긴다. 쓰는 쪽의 끝은 기본으로 그 실행 시도의 것이다. */
+export type StagedRunLimits<T> = {
+  endMs: number;
+  usersMs: number;
+  usersOf?: (run: T) => Promise<unknown>;
+};
 
 type LimitedCall = "precompact" | "listModels" | "steer";
 
@@ -495,6 +503,24 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
    * `done`의 이행은 프로그램의 끝을 증명하지 않으므로(제품은 끝을 확인하지 못해도 `broken: true`로 이행) `broken`이면 정리 실패로 드러내 폴더를 남긴다.
    * 일부러 `broken`으로 끝나는 실행 시도는 `ownBrokenRun`으로 얻는다.
    */
+  const ending = (
+    run: { end: () => void },
+    clock?: {
+      untilNext: () => number | undefined;
+      advance: (ms: number) => void;
+    }
+  ) => {
+    run.end();
+    if (clock) {
+      const stop = clock.untilNext();
+      if (stop !== undefined) clock.advance(stop);
+    }
+  };
+  const unbroken = <R extends { broken: boolean }>(result: R) => {
+    if (result.broken)
+      throw new ProviderOwnershipFailure({ code: "RUN_BROKEN" });
+    return result;
+  };
   const ownRun = <
     T extends { end: () => void; done: Promise<{ broken: boolean }> },
   >(
@@ -508,20 +534,45 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
     face.held(
       start,
       async (run, wait) => {
-        run.end();
-        if (clock) {
-          const stop = clock.untilNext();
-          if (stop !== undefined) clock.advance(stop);
-        }
-        if (
-          (await wait(run.done, "PROVIDER_RUN_DONE", "the run attempt to end"))
-            .broken
-        )
-          throw new ProviderOwnershipFailure({ code: "RUN_BROKEN" });
+        ending(run, clock);
+        unbroken(
+          await wait(run.done, "PROVIDER_RUN_DONE", "the run attempt to end")
+        );
       },
       "run attempt",
       endMs
     );
+  /**
+   * 실행 시도를 얻는 일과 그 끝을 한 등록으로 맡긴다: 정리는 그 실행 시도가 설비를 더 쓰지 않게 된 뒤(`usersMs`) 다른 것을 놓고,
+   * 전체의 끝(`endMs`)은 그 곁에서 확인한다. 본문은 `finished`를 소유자의 `within`으로 기다린다.
+   */
+  const ownRunInStages = <
+    T extends { end: () => void; done: Promise<{ broken: boolean }> },
+  >(
+    start: () => T,
+    { endMs, usersMs, usersOf = usersEnded }: StagedRunLimits<T>,
+    clock?: {
+      untilNext: () => number | undefined;
+      advance: (ms: number) => void;
+    }
+  ) => {
+    if (!face.stagedCall)
+      throw new TypeError("only a tiered owner owns a run attempt in stages");
+    let run!: T;
+    const finished = face.stagedCall(
+      (stop, handOver) => {
+        run = start();
+        stop.addEventListener("abort", () => ending(run, clock), {
+          once: true,
+        });
+        handOver(usersOf(run));
+        return run.done.then(unbroken);
+      },
+      { endMs, usersMs },
+      "run attempt"
+    );
+    return { run, finished };
+  };
   /** `done`은 끝의 증거가 아니므로 판정하지 않고, 트리의 끝은 경계 대역이 맡은 실제 끄기가 확인한다(`treeScene`). 대역이 없는 파일에서는 던진다. */
   const ownBrokenRun = <
     T extends { end: () => void; done: Promise<{ broken: boolean }> },
@@ -542,6 +593,7 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
   };
   return {
     ownRun,
+    ownRunInStages,
     ownBrokenRun,
     /** 판정 시험이 전역 상태 없이 부르도록 내보낸다. */
     ownLaunchedTree,
