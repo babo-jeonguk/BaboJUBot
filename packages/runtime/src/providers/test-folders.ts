@@ -504,22 +504,22 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
     ownLaunchedTree,
     /**
      * 무장은 호출 전에 소유자에 맡겨 정리의 첫 동기 단계에서 끝나고, 장면의 판정은 그 뒤에 돈다.
-     * 실패하는 끄기를 넣은 장면이면 제품이 그것을 인수 없이 불렀는지 본다.
+     * 판정은 실패하는 끄기를 넣은 장면에만 맡긴다(제품이 그것을 인수 없이 불렀는지). 그 밖의 장면은 판정할 것이 없어 정리 시간을 쓰지 않는다.
      */
     treeScene<T>(next: TreeScene, call: () => T): T {
       ownsTrees();
       const calls: unknown[][] = [];
-      face.own(async () => {
-        if (!next.failProductStop) return;
-        if (calls.length === 0)
-          throw new ProviderOwnershipFailure({ code: "STOP_NOT_CALLED" });
-        const withArguments = calls.filter((received) => received.length > 0);
-        if (withArguments.length > 0)
-          throw new ProviderOwnershipFailure({
-            code: "STOP_ARGUMENTS",
-            argumentCounts: withArguments.map((received) => received.length),
-          });
-      }, "tree scene");
+      if (next.failProductStop)
+        face.own(async () => {
+          if (calls.length === 0)
+            throw new ProviderOwnershipFailure({ code: "STOP_NOT_CALLED" });
+          const withArguments = calls.filter((received) => received.length > 0);
+          if (withArguments.length > 0)
+            throw new ProviderOwnershipFailure({
+              code: "STOP_ARGUMENTS",
+              argumentCounts: withArguments.map((received) => received.length),
+            });
+        }, "tree scene");
       return sceneCalls.run({ scene: next, calls }, call, arming);
     },
     /** 프로바이더 연결 밖의 제품 호출(격리 환경 확인 등)에 쓴다. */
