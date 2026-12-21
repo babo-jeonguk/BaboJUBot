@@ -15,7 +15,9 @@ import {
   renameSync,
   statSync,
   unlinkSync,
+  watch,
   writeFileSync,
+  type FSWatcher,
 } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -114,6 +116,7 @@ import {
   type OwnedProvider,
 } from "./test-folders.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
+import { callUsersEnded } from "./users-ended.ts";
 
 /** 그 시험이 부른 호출의 문맥(`treeCalls`)에서만 갈음하고, 문맥 밖이면 실제로 돈다. */
 type TreeStub = { result: () => unknown; ran: unknown[][] };
@@ -290,6 +293,10 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_DOCKER: Record<string, never>;
     /** 컨테이너 시험이 시험 시계의 타이머를 기다리는 단계. */
     CONTAINER_CLOCK: Record<string, never>;
+    /** 가짜 docker의 지우기가 시험에 닿기까지. */
+    CONTAINER_USERS_REMOVAL: Record<string, never>;
+    /** 호출이 설비를 더 쓰지 않게 되기까지. */
+    CONTAINER_USERS_ENDED: Record<string, never>;
   }
 }
 
@@ -563,6 +570,108 @@ const removed = (calls: Call[], name: string) =>
 const control = (signal = new AbortController().signal) => ({
   signal,
   emit: async () => {},
+});
+
+const replaying = (record: string) => [
+  process.execPath,
+  fixture("replay.mjs"),
+  fixture(record),
+];
+const openCodeSimulator = [process.execPath, fixture("opencode-simulator.mjs")];
+
+// 정리는 이 신호로 컨테이너 지우기를 기다리지 않고 그 호출이 쓰던 설비를 놓는다. 가짜 docker의 지우기는 시험이 놓아 줄 때까지 붙잡힌다.
+describe.skipIf(process.platform === "win32")("a call's users", () => {
+  it.each([
+    {
+      name: "Claude",
+      programs: { claude: replaying("claude-finish.synthetic.json") },
+      create: (options: { dataDir: string; container: ContainerSettings }) =>
+        unownedClaudeProvider(options),
+      limits: claudeLimits,
+    },
+    {
+      name: "Codex (app-server)",
+      programs: { codex: replaying("codex-finish.synthetic.json") },
+      create: (options: { dataDir: string; container: ContainerSettings }) =>
+        unownedCodexProvider(options),
+      limits: codexLimits,
+    },
+    {
+      name: "Codex (exec)",
+      programs: { codex: replaying("codex-exec.synthetic.json") },
+      create: (options: { dataDir: string; container: ContainerSettings }) =>
+        unownedCodexProvider({ ...options, mode: "exec" }),
+      limits: codexLimits,
+    },
+    {
+      name: "OpenCode",
+      programs: { opencode: openCodeSimulator },
+      create: (options: { dataDir: string; container: ContainerSettings }) =>
+        unownedOpenCodeProvider({
+          ...options,
+          command: [openCodeSimulator[0]!, openCodeSimulator[1]!],
+        }),
+      limits: openCodeLimits,
+    },
+    {
+      name: "Antigravity",
+      programs: {
+        agy: [process.execPath, fixture("antigravity-simulator.mjs")],
+      },
+      create: (options: { dataDir: string; container: ContainerSettings }) =>
+        unownedAntigravityProvider(options),
+      limits: antigravityLimits,
+    },
+  ])(
+    "tells that the $name call stopped using its fixtures while its container's removal is still held",
+    async ({ programs, create, limits }) => {
+      const env = await setup(programs);
+      const hold = path.join(env.state, "rm-hold");
+      await folders.step("CONTAINER_IO", () => mkdir(hold));
+      // 감시를 닫는 일은 기다림이 없어 복원으로 맡긴다. 이 폴더에 처음 생기는 것은 지우기가 쓰는 `asked`다.
+      const watching: { watcher?: FSWatcher } = {};
+      folders.restore(() => {
+        watching.watcher?.close();
+      }, "the removal watch");
+      watching.watcher = watch(hold);
+      const removalAsked = folders.observe(watching.watcher, "change");
+      const provider = create({ dataDir: env.root, container: env.container });
+      const released = path.join(hold, "released");
+      const cancel = new AbortController();
+      const callControl = control(cancel.signal);
+      const call = folders.acquire(
+        (stop) => {
+          // 시험이 중간에 실패해도 정리가 붙잡힌 지우기를 놓아 호출이 끝난다.
+          stop.addEventListener(
+            "abort",
+            () => {
+              cancel.abort();
+              writeFileSync(released, "");
+            },
+            { once: true }
+          );
+          return provider.adapter.execute(env.isolated(), callControl);
+        },
+        "ends by itself",
+        "a provider call",
+        { cancel: { endMs: limits.execute } }
+      );
+      await Promise.all([
+        folders.within(call, "PROVIDER_EXECUTE"),
+        (async () => {
+          await folders.wait(removalAsked, "CONTAINER_USERS_REMOVAL");
+          // 정리가 하듯 호출을 멈춘다. 붙잡힌 지우기는 아직 끝나지 않았다.
+          cancel.abort();
+          expect(callUsersEnded(callControl)).toBeDefined();
+          await folders.wait(
+            callUsersEnded(callControl)!,
+            "CONTAINER_USERS_ENDED"
+          );
+          await folders.step("CONTAINER_IO", () => writeFile(released, ""));
+        })(),
+      ]);
+    }
+  );
 });
 
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행). 실행 시도 중계의 파일 소켓은 Linux·macOS에서 본다.
