@@ -181,11 +181,6 @@ function tieredFace(folders: TieredOwner): OwnerFace {
   };
 }
 
-/** 실행 시도가 설비를 더 쓰지 않게 되기까지(`usersMs`)를 함께 주면 단계로 맡긴다. 쓰는 쪽의 끝은 기본으로 그 실행 시도의 것이다. */
-export type StagedRunLimits<T> = StagedLimits & {
-  usersOf?: (run: T) => Promise<unknown>;
-};
-
 type LimitedCall = "precompact" | "listModels" | "steer";
 
 type ProviderOwnershipDetail =
@@ -497,7 +492,7 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
     T extends { end: () => void; done: Promise<R> },
   >(
     start: () => T & { done: Promise<R> },
-    { usersOf = usersEnded, ...limits }: StagedRunLimits<T>,
+    limits: StagedLimits,
     clock?: {
       untilNext: () => number | undefined;
       advance: (ms: number) => void;
@@ -510,7 +505,8 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
         stop.addEventListener("abort", () => ending(run, clock), {
           once: true,
         });
-        handOver(usersOf(run));
+        // 쓰는 쪽의 끝은 제품이 그 실행 시도에 단 신호뿐이다. 읽지 못하면 끝을 모르는 것으로 넘겨, 정리는 실행의 끝을 기다린다.
+        handOver(Promise.resolve(run).then(usersEnded));
         return unbroken(await run.done);
       },
       limits,
