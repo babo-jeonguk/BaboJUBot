@@ -22,7 +22,7 @@ import { TreeStopFailure, reportAfter, treeStopMs } from "@babojubot/process";
 import { fakeDeclarations } from "../testing.ts";
 import { request } from "./test-support.ts";
 import { publishCallPlans } from "./call-plans.ts";
-import { callUsers } from "./users-ended.ts";
+import { callUsers, recordCallUsers } from "./users-ended.ts";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import {
   StageTimeout,
@@ -547,6 +547,52 @@ it("fails a run attempt registered in stages by name when it reports broken", as
     }),
   ]);
 });
+
+/** 제어 객체가 없는 제품 호출(격리 확인 등)처럼, 쓰는 쪽의 끝을 돌려준 Promise에 다는 가짜 호출. 끝은 시험이 정한다. */
+function recordedCall(records: boolean) {
+  const users = outer.gate();
+  const whole = outer.gate();
+  const call = () => {
+    const running = whole.wait(neverAborted).then(() => "probed");
+    if (records) recordCallUsers(running, users.wait(neverAborted));
+    return running;
+  };
+  return { call, users, whole };
+}
+
+it.each([
+  { records: true, ends: "users" as const },
+  { records: false, ends: "whole" as const },
+])(
+  "registers a call that returns its users' end in stages, so the releases wait for the $ends end (records: $records)",
+  async ({ records, ends }) => {
+    const clock = manualClock();
+    const rounds = testedRoundsOn(outer, clock, "process");
+    const owned = providerOwnership(rounds.owner);
+    const order: string[] = [];
+    const released = outer.signal();
+    rounds.owner.acquire(
+      () => "listener",
+      async () => {
+        order.push("listener released");
+        released.fire();
+      },
+      "a listener"
+    );
+    const made = recordedCall(records);
+    owned.ownCallInStages(neverAborted, made.call, stagedRunLimits);
+    const settling = awaitedLater(rounds.settle());
+    await outer.step("TEST_FOLDERS_SCHEDULED", () =>
+      clock.whenScheduled(stagedRunLimits.usersMs)
+    );
+    expect(order).toEqual([]);
+    made[ends].open();
+    await outer.wait(released.arrived, "TEST_FOLDERS_RELEASE");
+    made.users.open();
+    made.whole.open();
+    expect(await settling).toEqual([]);
+  }
+);
 
 const treeStopLimitMs = reportAfter(treeStopMs);
 const treeStop = { stopMs: treeStopLimitMs, TreeStopFailure };
