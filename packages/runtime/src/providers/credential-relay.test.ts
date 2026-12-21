@@ -1,5 +1,6 @@
 import http from "node:http";
 import net from "node:net";
+import { EventEmitter } from "node:events";
 import { gzipSync } from "node:zlib";
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -11,15 +12,13 @@ import {
 } from "./credential-relay.ts";
 import { failingConnectsDuring } from "./connect-failure-support.ts";
 import { relayIdentityHeaders } from "./relay.ts";
-import { runnerMs, waitMs } from "./test-support.ts";
 import {
   acquireListener,
   awaitedLater,
-  folderMakeMs,
   neverAborted,
 } from "@babojubot/process/test-cleanup";
 import { loggedCodes, permissionDenial } from "@babojubot/process/test-support";
-import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { hasErrorCode } from "@babojubot/contracts";
 
 // `credential-relay.ts`가 상류로 여는 연결을 시험이 정한 오류로 실패시킬 수 있게 한다.
@@ -29,8 +28,28 @@ vi.mock("node:http", async (importOriginal) =>
     await import("node:net")
   )
 );
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 중계의 답을 기다리는 단계. */
+    CREDENTIAL_RELAY_ANSWER: Record<string, never>;
+    /** 시험 폴더가 만들어지기까지. */
+    CREDENTIAL_RELAY_FOLDER: Record<string, never>;
+    /** 붙잡아 둔 전송 구간의 상류 연결이 닫히기까지. */
+    CREDENTIAL_RELAY_TRANSPORT_CLOSE: Record<string, never>;
+    /** 원본 읽기가 시작되기까지. */
+    CREDENTIAL_RELAY_READ_START: Record<string, never>;
+    /** B의 요청이 전송 구간에 붙잡히기까지. */
+    CREDENTIAL_RELAY_PARKED: Record<string, never>;
+    /** 상류가 닫힌 연결을 알리기까지. */
+    CREDENTIAL_RELAY_UPSTREAM_CLOSED: Record<string, never>;
+    /** 상류가 요청을 받기까지. */
+    CREDENTIAL_RELAY_REQUEST_SEEN: Record<string, never>;
+    /** 중계 서버의 연결이 모두 닫히기까지. */
+    CREDENTIAL_RELAY_CONNECTIONS_CLOSED: Record<string, never>;
+  }
+}
 // 연결 실패 무장은 이 파일의 시험 자원 소유자가 맡아, 시험마다 그 정리의 첫 동기 단계에서 끝낸다.
-const owner = testFolders();
+const owner = testFolders({ tier: "quick" });
 
 type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders };
 async function listen(handler: http.RequestListener) {
@@ -40,24 +59,36 @@ async function listen(handler: http.RequestListener) {
     { port: 0, host: "127.0.0.1" },
     "a test HTTP server"
   );
+  const open = new Set<net.Socket>();
+  const changes = new EventEmitter();
+  server.on("connection", (socket) => {
+    open.add(socket);
+    socket.once("close", () => {
+      open.delete(socket);
+      changes.emit("closed");
+    });
+  });
   return {
     url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`,
     server,
+    whenNoConnections: async () => {
+      while (open.size > 0) {
+        const observed = owner.observe(changes, "closed");
+        await owner.wait(observed, "CREDENTIAL_RELAY_CONNECTIONS_CLOSED");
+      }
+    },
   };
 }
-const connections = (server: http.Server) =>
-  new Promise<number>((resolve, reject) =>
-    server.getConnections((error, count) =>
-      error ? reject(error) : resolve(count)
-    )
-  );
 
 async function upstream() {
   const seen: Seen[] = [];
   const closed: string[] = [];
   const streams: http.ServerResponse[] = [];
+  const seenChanged = new EventEmitter();
+  const closedChanged = new EventEmitter();
   const { url, server } = await listen((req, res) => {
     seen.push({ method: req.method!, url: req.url!, headers: req.headers });
+    seenChanged.emit("seen");
     req.resume();
     if (req.url?.startsWith("/base/v1/rejected")) {
       res.writeHead(401, { "content-type": "application/json" });
@@ -111,7 +142,10 @@ async function upstream() {
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write("data: first\n\n");
       streams.push(res);
-      res.on("close", () => closed.push(req.url!));
+      res.on("close", () => {
+        closed.push(req.url!);
+        closedChanged.emit("closed");
+      });
       return;
     }
     res.writeHead(200, {
@@ -130,12 +164,22 @@ async function upstream() {
     streams,
     server,
     opened: () => opened,
+    whenClosed: async (count: number) => {
+      while (closed.length < count) {
+        const observed = owner.observe(closedChanged, "closed");
+        await owner.wait(observed, "CREDENTIAL_RELAY_UPSTREAM_CLOSED");
+      }
+    },
+    whenSeen: async (name: string) => {
+      while (!arrived(seen).includes(name)) {
+        const observed = owner.observe(seenChanged, "seen");
+        await owner.wait(observed, "CREDENTIAL_RELAY_REQUEST_SEEN");
+      }
+    },
   };
 }
 
 /** 중계가 이 header를 그대로 상류에 넘기므로, 상류가 받은 요청이 어느 요청인지 가린다. */
-/** Waiting for the relay to close or reach a connection: a socket event, bounded for a slow runner. */
-const settles = { timeout: 15_000 };
 const requestTag = "x-test-request";
 const tag = (name: string) => ({ [requestTag]: name });
 const statusOf = (url: string, token: string, name: string) =>
@@ -178,7 +222,7 @@ async function holdingTransport(target: string, parkedTag: string) {
     });
     await deadline.within(
       Promise.all(closing),
-      "the holding transport's upstream connections to close"
+      "CREDENTIAL_RELAY_TRANSPORT_CLOSE"
     );
   }, "the holding transport's upstream connections");
   const server = await acquireListener(
@@ -271,8 +315,10 @@ async function setup(
       return options.credential ? options.credential() : "real-account-secret";
     },
   });
-  const { url, server } = await listen((req, res) => relay.handle(req, res));
-  return { up, relay, url, server, reads: () => reads };
+  const { url, server, whenNoConnections } = await listen((req, res) =>
+    relay.handle(req, res)
+  );
+  return { up, relay, url, server, whenNoConnections, reads: () => reads };
 }
 
 const send = (
@@ -443,11 +489,8 @@ describe("the credential relay", () => {
     const { relay, url } = await setup({
       through: async (up) => `http://127.0.0.1:${port}${new URL(up).pathname}`,
     });
-    const response = await ownedStep(
-      owner,
-      "the relay's answer",
-      () => send(url, relay.grant(scope()).token),
-      waitMs
+    const response = await owner.step("CREDENTIAL_RELAY_ANSWER", () =>
+      send(url, relay.grant(scope()).token)
     );
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({
@@ -475,7 +518,8 @@ describe("the credential relay", () => {
       "first"
     );
     hangingUp.abort();
-    await expect.poll(() => up.closed, settles).toEqual(["/base/v1/stream"]);
+    await up.whenClosed(1);
+    expect(up.closed).toEqual(["/base/v1/stream"]);
     const cancel = new AbortController();
     const cancelled = await send(
       url,
@@ -487,9 +531,8 @@ describe("the credential relay", () => {
       new TextDecoder().decode((await cancelledReader.read()).value)
     ).toContain("first");
     cancel.abort();
-    await expect
-      .poll(() => up.closed, settles)
-      .toEqual(["/base/v1/stream", "/base/v1/stream"]);
+    await up.whenClosed(2);
+    expect(up.closed).toEqual(["/base/v1/stream", "/base/v1/stream"]);
     // 판정 시점: 그 뒤 보낸 요청이 상류의 답까지 받은 다음. 두 끊김의 처리는 그보다 먼저 끝났다.
     expect(await statusOf(url, relay.grant(scope()).token, "after")).toBe(200);
     expect(warned).not.toHaveBeenCalled();
@@ -575,7 +618,8 @@ describe("the credential relay", () => {
     ).rejects.toSatisfy(cutBySocket);
     expect((await send(url, grant.token)).status).toBe(401);
     expect(up.seen).toHaveLength(1);
-    await expect.poll(() => up.closed, settles).toEqual(["/base/v1/stream"]);
+    await up.whenClosed(1);
+    expect(up.closed).toEqual(["/base/v1/stream"]);
     expect(grant.failed.aborted).toBe(false);
   });
 
@@ -713,7 +757,7 @@ describe("the credential relay", () => {
     // 멈춤 신호는 받지 않는다: 프로그램이 끊어도 원본 읽기는 이어지는 장면이다.
     const reading = owner.gate();
     const startedReading = owner.signal();
-    const { up, relay, url, server } = await setup({
+    const { up, relay, url, whenNoConnections } = await setup({
       credential: async () => {
         startedReading.fire();
         await reading.wait(neverAborted);
@@ -733,11 +777,11 @@ describe("the credential relay", () => {
         throw error;
       })
     );
-    await startedReading.arrived(waitMs, "the credential read did not start");
+    await owner.wait(startedReading.arrived, "CREDENTIAL_RELAY_READ_START");
     controller.abort();
     expect(await request).toBe("aborted");
     // 중계가 끊긴 연결을 처리한 뒤에 원본 읽기를 끝낸다.
-    await expect.poll(() => connections(server), settles).toBe(0);
+    await whenNoConnections();
     reading.open();
     // 판정 시점: 그 뒤 보낸 확인 요청이 상류의 답까지 받은 다음. 중계가 그보다 먼저 시작한 전송은 그 사이에 상류에 닿는다.
     expect(await statusOf(url, relay.grant(scope()).token, "probe")).toBe(200);
@@ -1111,7 +1155,7 @@ describe("the credential relay with runs that overlap", () => {
         return login;
       },
       started: (n: number) =>
-        starts[n]!.arrived(waitMs, `credential read ${n + 1} did not start`),
+        owner.wait(starts[n]!.arrived, "CREDENTIAL_RELAY_READ_START"),
       release: (n: number) => holds[n]!.open(),
     };
   }
@@ -1178,7 +1222,8 @@ describe("the credential relay with runs that overlap", () => {
     expect((await send(url, a.token)).status).toBe(401);
     expect((await send(url, b.token)).status).toBe(200);
     expect(b.failed.aborted).toBe(false);
-    await expect.poll(() => up.closed, settles).toEqual(["/base/v1/stream"]);
+    await up.whenClosed(1);
+    expect(up.closed).toEqual(["/base/v1/stream"]);
     await streamB.cancel();
   });
 
@@ -1200,7 +1245,8 @@ describe("the credential relay with runs that overlap", () => {
     for (const grant of [streaming, rejected])
       expect((await send(url, grant.token)).status).toBe(401);
     expect(up.seen).toHaveLength(before);
-    await expect.poll(() => up.closed, settles).toEqual(["/base/v1/stream"]);
+    await up.whenClosed(1);
+    expect(up.closed).toEqual(["/base/v1/stream"]);
   });
 
   it("when several runs' requests are rejected at the same time, the connection fails for all of them and no retry reaches the upstream afterwards", async () => {
@@ -1247,63 +1293,60 @@ describe("the credential relay with runs that overlap", () => {
     expect(arrived(up.seen)).toContain("probe");
   });
 
-  it(
-    "a run's first request that reaches the upstream only after the login was rejected is not a retry: every run's retry is refused and none reaches the upstream",
-    async () => {
-      // A와 B가 같은 원본을 쓴다. B의 요청은 중계가 상류로 보냈지만 전송 구간에 붙잡혀 있다. 그 사이 A의 요청이 거부돼 연결이 실패하고
-      // 중계는 B의 요청을 끊는다. 이미 보낸 B의 바이트는 실패 확정과 재시도가 끝난 뒤에야 상류에 도착한다.
-      const held = heldReads(2, "expired-login");
-      let login: string | undefined;
-      let transport!: Awaited<ReturnType<typeof holdingTransport>>;
-      const { up, relay, url } = await setup({
-        credential: async () => login ?? held.credential(),
-        through: async (target) =>
-          (transport = await holdingTransport(target, "initial-b")).url,
-      });
-      const notified: boolean[] = [];
-      relay.onFailure(() => notified.push(relay.failed()));
-      const a = relay.grant(scope());
-      const b = relay.grant(scope());
-      const first = awaitedLater(
-        send(url, a.token, "/v1/rejected", tag("initial-a"))
-      );
-      await held.started(0);
-      const second = awaitedLater(
-        send(url, b.token, "/v1/rejected", tag("initial-b")).then(
-          (response) => response.status,
-          (error: unknown) => {
-            if (cutBySocket(error)) return "cut";
-            throw error;
-          }
-        )
-      );
-      await held.started(1);
-      held.release(1);
-      await transport.parked.arrived(waitMs, "B's request was not parked");
-      held.release(0);
-      expect((await first).status).toBe(503);
-      expect(await second).toBe("cut");
+  it("a run's first request that reaches the upstream only after the login was rejected is not a retry: every run's retry is refused and none reaches the upstream", async () => {
+    // A와 B가 같은 원본을 쓴다. B의 요청은 중계가 상류로 보냈지만 전송 구간에 붙잡혀 있다. 그 사이 A의 요청이 거부돼 연결이 실패하고
+    // 중계는 B의 요청을 끊는다. 이미 보낸 B의 바이트는 실패 확정과 재시도가 끝난 뒤에야 상류에 도착한다.
+    const held = heldReads(2, "expired-login");
+    let login: string | undefined;
+    let transport!: Awaited<ReturnType<typeof holdingTransport>>;
+    const { up, relay, url } = await setup({
+      credential: async () => login ?? held.credential(),
+      through: async (target) =>
+        (transport = await holdingTransport(target, "initial-b")).url,
+    });
+    const notified: boolean[] = [];
+    relay.onFailure(() => notified.push(relay.failed()));
+    const a = relay.grant(scope());
+    const b = relay.grant(scope());
+    const first = awaitedLater(
+      send(url, a.token, "/v1/rejected", tag("initial-a"))
+    );
+    await held.started(0);
+    const second = awaitedLater(
+      send(url, b.token, "/v1/rejected", tag("initial-b")).then(
+        (response) => response.status,
+        (error: unknown) => {
+          if (cutBySocket(error)) return "cut";
+          throw error;
+        }
+      )
+    );
+    await held.started(1);
+    held.release(1);
+    await owner.wait(transport.parked.arrived, "CREDENTIAL_RELAY_PARKED");
+    held.release(0);
+    expect((await first).status).toBe(503);
+    expect(await second).toBe("cut");
 
-      expect(relay.failed()).toBe(true);
-      expect(notified).toEqual([true]);
-      expect(a.failed.aborted).toBe(true);
-      expect(b.failed.aborted).toBe(true);
-      expect(() => relay.grant(scope())).toThrow();
-      expect(await statusOf(url, a.token, "retry-a")).toBe(401);
-      expect(await statusOf(url, b.token, "retry-b")).toBe(401);
+    expect(relay.failed()).toBe(true);
+    expect(notified).toEqual([true]);
+    expect(a.failed.aborted).toBe(true);
+    expect(b.failed.aborted).toBe(true);
+    expect(() => relay.grant(scope())).toThrow();
+    expect(await statusOf(url, a.token, "retry-a")).toBe(401);
+    expect(await statusOf(url, b.token, "retry-b")).toBe(401);
 
-      transport.deliver();
-      await expect.poll(() => arrived(up.seen), settles).toContain("initial-b");
-      expect(await statusOf(url, a.token, "retry-a-again")).toBe(401);
-      expect(await statusOf(url, b.token, "retry-b-again")).toBe(401);
-      await probeAfterNewLogin(relay, url, () => {
-        login = "new-login";
-      });
-      expect(arrived(up.seen)).toEqual(["initial-a", "initial-b", "probe"]);
-      // 차례로 도는 보고하는 기다림: 두 읽기의 시작과 B의 붙잡힘(`waitMs` 셋), 늦게 도착한 B의 기록(`settles`).
-    },
-    runnerMs([waitMs, waitMs, waitMs, settles.timeout])
-  );
+    transport.deliver();
+    await up.whenSeen("initial-b");
+    expect(arrived(up.seen)).toContain("initial-b");
+    expect(await statusOf(url, a.token, "retry-a-again")).toBe(401);
+    expect(await statusOf(url, b.token, "retry-b-again")).toBe(401);
+    await probeAfterNewLogin(relay, url, () => {
+      login = "new-login";
+    });
+    expect(arrived(up.seen)).toEqual(["initial-a", "initial-b", "probe"]);
+    // 차례로 도는 보고하는 기다림: 두 읽기의 시작과 B의 붙잡힘, 늦게 도착한 B의 기록.
+  });
 
   it("a request still reading the credential when another run's login is rejected does not reach the upstream", async () => {
     const held = heldReads(2, "expired-login");
@@ -1337,8 +1380,7 @@ describe("login residue in an organization's product folder", () => {
   it("tells a login left as a file, folder or foreign link from none, and from a place it cannot look into", async () => {
     const root = await owner.within(
       owner.make("babojubot-relay-"),
-      folderMakeMs,
-      "the relay folder was not made"
+      "CREDENTIAL_RELAY_FOLDER"
     );
     const login = path.join(root, "connection/login/auth.json");
     expect(await credentialResidue(root, ["auth.json"], login)).toEqual({
@@ -1384,8 +1426,7 @@ describe("login residue in an organization's product folder", () => {
       ).mockImplementation(() => {});
       const root = await owner.within(
         owner.make("babojubot-relay-"),
-        folderMakeMs,
-        "the relay folder was not made"
+        "CREDENTIAL_RELAY_FOLDER"
       );
       owner.own(async () => {
         await chmod(path.join(root, "locked"), 0o700);

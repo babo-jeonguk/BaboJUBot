@@ -5,26 +5,24 @@ import type * as dnsModule from "node:dns/promises";
 import type * as httpModule from "node:http";
 import type * as netModule from "node:net";
 import path from "node:path";
-import { test, vi } from "vitest";
-import type { ArmingOwner } from "@babojubot/process/call-arming";
-import { combinedFailure, parseIp } from "@babojubot/contracts";
-import type { Deadline } from "@babojubot/process/test-support";
-import {
-  acquireRun,
-  neverAborted,
-  type ResourceOwner,
+import { test } from "vitest";
+import type { TieredArmingOwner } from "@babojubot/process/call-arming";
+import { combinedParts, failureCode, parseIp } from "@babojubot/contracts";
+import type {
+  Acquiring,
+  StageDeadline,
+  TieredOwner,
 } from "@babojubot/process/test-cleanup";
+import { acquireRun, neverAborted } from "@babojubot/process/test-cleanup";
 import { callArming } from "@babojubot/process/call-arming";
+import { stageTierMs } from "@babojubot/process/test-tiers";
 
 // 닫은 포트에 다시 붙는 실제 연결은 그 사이 다른 프로그램이 그 번호를 잡으면 제품 결함 없이 실패하므로, 연결·서버 경계를 모듈 대역으로 감싼다.
 // 아무도 열지 않은 포트는 그 시험만의 자원이 아니므로 결함은 그 시험이 부른 제품 호출의 문맥에 묶는다.
 // 결함을 건 동안에도 그 밖의 연결(시험이 띄운 listener, 파일 소켓)은 진짜로 간다.
 
 /** 단계는 소유자가 준 기한 하나를 받아 안의 차례 대기가 그것을 나눠 쓴다. */
-export type Owner = ArmingOwner &
-  Pick<ResourceOwner, "within"> & {
-    own(step: (deadline: Deadline) => Promise<unknown>, what?: string): void;
-  };
+export type Owner = TieredArmingOwner & Pick<TieredOwner, "own" | "within">;
 
 const gateBrand: unique symbol = Symbol("gate");
 export type Gate = {
@@ -84,7 +82,7 @@ export type Holds = {
  * 상태는 `"open"` → `"givenUp"`(시험 자원 소유자 정리의 reset) → `"ended"`(시험 수명의 끝)로만 가고, 등록은 `"open"`일 때만 한다.
  * 그 뒤의 시도는 등록하지 않고 곧바로 답하며 늦은 등록 목록에 남는다. `end()`는 사건이 오지 않은 기다림과 늦은 등록이 있으면 그 목록으로 던진다.
  */
-export function holdsOwner(owner: Pick<ResourceOwner, "gate">) {
+export function holdsOwner(owner: Pick<TieredOwner, "gate">) {
   let state: "open" | "givenUp" | "ended" = "open";
   const gates = new Set<() => void>();
   const waiting = new Set<{ what: string }>();
@@ -200,7 +198,7 @@ export function holdsOwner(owner: Pick<ResourceOwner, "gate">) {
  * 쓰는 법: `const holdsTest = holdingTest(owner)` 뒤 `holdsTest("…", async ({ holds }) => …)`, 표 시험은 `holdsTest.for(표)(…)`.
  * fixture는 본문 전에 reset과 끝을 소유자의 정리 사슬에 맡겨, 다른 hook(afterEach·onTestFinished)의 순서에 기대지 않는다.
  */
-export function holdingTest(owner: Owner & Pick<ResourceOwner, "gate">) {
+export function holdingTest(owner: Owner & Pick<TieredOwner, "gate">) {
   return test.extend<{ holds: Holds }>({
     holds: async ({}, use) => {
       const holding = holdsOwner(owner);
@@ -211,36 +209,58 @@ export function holdingTest(owner: Owner & Pick<ResourceOwner, "gate">) {
   });
 }
 
-/** 정한 것이 없으면 대역이 만든 서버도 진짜와 같다. */
-export const serverFaults = {
-  /**
-   * `at`에 맞는 파일 소켓 서버의 닫기가 실제로 닫은 뒤 이 코드로 실패를 알린다(닫기 콜백의 오류).
-   * 포트로 들은 서버는 대상이 아니고, 닫을 것이 없던 서버의 원래 오류(ERR_SERVER_NOT_RUNNING)는 그대로 넘긴다.
-   * 기록은 닫기를 부를 때 잡은 결함에 남으므로, 닫기가 reset 뒤에 끝나도 다음 시험의 기록에 섞이지 않는다.
-   */
-  close: undefined as
-    | {
-        code: string;
-        at: (address: string) => boolean;
-        failedAt: string[];
-        /** 대역이 실패를 알린 닫기도 서버가 실제로 닫혔는지 여기서 본다. 정리는 이것이 모두 끝난 뒤 `failedAt`을 읽는다. */
-        closing: Promise<RealClose>[];
-      }
-    | undefined,
-  /**
-   * `at`에 맞는 서버의 닫기를 `held`가 풀릴 때까지 미루고(그 뒤에는 위 `close` 결함까지 그대로), 미룬 닫기마다 `heldClose`를 그 주소로 부른다.
-   * 시험이 닫기가 시작된 뒤의 순간을 상태로 붙잡을 때 쓴다.
-   */
-  holdClose: undefined as
-    { at: (address: string) => boolean; held: Gate } | undefined,
-  heldClose: vi.fn<(address: string) => void>(),
+type CloseFailure = { code: string };
+
+export type RelayClosePlanOptions = {
+  matches: (address: string) => boolean;
+  hold?: Gate;
+  onHeld?: (address: string) => void;
+  failure?: CloseFailure;
 };
 
-/** 시험마다 맨 먼저 맡겨 맨 나중에 놓으므로, 버려진 호출과 hub·중계를 놓은 뒤에 되돌린다. */
-export function resetServerFaults() {
-  serverFaults.close = undefined;
-  serverFaults.holdClose = undefined;
-  serverFaults.heldClose.mockReset();
+type ClosePlan = {
+  readonly matches: (address: string) => boolean;
+  readonly hold: Gate | undefined;
+  readonly onHeld: ((address: string) => void) | undefined;
+  readonly failure: CloseFailure | undefined;
+  readonly failedAt: string[];
+  readonly heldAt: string[];
+  readonly closing: Promise<RealClose>[];
+};
+
+type CloseTerms = {
+  readonly address: string;
+  readonly plan: ClosePlan;
+  readonly hold: Gate | undefined;
+  readonly onHeld: ((address: string) => void) | undefined;
+  readonly failure: CloseFailure | undefined;
+};
+
+const creationPlans = callArming<ClosePlan, Owner>();
+const closePlans = callArming<ClosePlan, Owner>();
+
+/** 한 서버에 적용되는 계획은 하나다: 만든 호출의 계획이 우선이고, 서로 다른 계획이 둘 다 걸리면 거절한다. */
+function resolveClosePlans(
+  creation: ClosePlan | undefined,
+  call: ClosePlan | undefined
+) {
+  if (creation && call && creation !== call)
+    throw new Error(
+      "a relay server was created while two close plans applied to it"
+    );
+  return creation ?? call;
+}
+
+function closePlanOf(options: RelayClosePlanOptions): ClosePlan {
+  return {
+    matches: options.matches,
+    hold: options.hold,
+    onHeld: options.onHeld,
+    failure: options.failure,
+    failedAt: [],
+    heldAt: [],
+    closing: [],
+  };
 }
 
 function codeError(message: string, code: string) {
@@ -257,6 +277,11 @@ function socketPath(address: unknown): string | undefined {
 function faultyServer(Base: typeof netModule.Server) {
   return class extends Base {
     listenedAt: string | undefined;
+    planTargeted = false;
+    readonly closePlan = resolveClosePlans(
+      creationPlans.current(),
+      closePlans.current()
+    );
     override listen(...args: unknown[]) {
       // 결함은 그 시험이 부른 제품 호출의 문맥에서 불린 순간 잡는다(`failingListensDuring`).
       const fault = listenCalls.current();
@@ -270,71 +295,83 @@ function faultyServer(Base: typeof netModule.Server) {
         return this;
       }
       this.listenedAt = socket;
+      this.planTargeted =
+        this.closePlan !== undefined &&
+        socket !== undefined &&
+        this.closePlan.matches(socket);
       const watching = listenWatchCalls.current();
       const listening = (super.listen as (...args: unknown[]) => this)(...args);
       watching?.watch(address, this);
       return listening;
     }
     override close(callback?: (error?: Error) => void) {
-      // 결함은 닫기를 부른 순간 잡는다. 붙잡힌 닫기는 gate가 풀린 뒤에 닫으므로, 그때 칸을 다시 찾으면 그 사이 reset이 바꾼 칸을 본다.
-      const { holdClose: hold, heldClose } = serverFaults;
-      const fault = serverFaults.close ?? closeCalls.current();
-      const held = this.listenedAt;
-      // 이 결함이 잡은 닫기는 부른 순간 센다(붙잡힌 닫기도). 정리가 그 끝을 기다린 뒤 기록을 읽는다. 그 끝은 닫기가 알리는 사건이다.
-      if (fault && held !== undefined && fault.at(held))
-        fault.closing.push(
+      const plan = resolveClosePlans(this.closePlan, closePlans.current());
+      const address = this.listenedAt;
+      const matched =
+        plan !== undefined &&
+        address !== undefined &&
+        (plan === this.closePlan ? this.planTargeted : plan.matches(address));
+      if (!matched || plan === undefined || address === undefined) {
+        this.closeOrHold(undefined, callback);
+        return this;
+      }
+      const terms: CloseTerms = {
+        address,
+        plan,
+        hold: plan.hold,
+        onHeld: plan.onHeld,
+        failure: plan.failure,
+      };
+      // 이 결함이 잡은 닫기는 부른 순간 센다(붙잡힌 닫기도). 정리가 그 끝을 기다린 뒤 기록을 읽는다.
+      if (terms.failure)
+        plan.closing.push(
           new Promise<RealClose>((ended) =>
-            this.closeOrHold({ hold, heldClose }, fault, callback, ended)
+            this.closeOrHold(terms, callback, ended)
           )
         );
-      else this.closeOrHold({ hold, heldClose }, fault, callback);
+      else this.closeOrHold(terms, callback);
       return this;
     }
     closeOrHold(
-      {
-        hold,
-        heldClose,
-      }: Pick<typeof serverFaults, "heldClose"> & {
-        hold: (typeof serverFaults)["holdClose"];
-      },
-      fault: (typeof serverFaults)["close"],
+      terms: CloseTerms | undefined,
       callback?: (error?: Error) => void,
       ended?: (close: RealClose) => void
     ) {
-      const held = this.listenedAt;
-      if (hold && held !== undefined && hold.at(held)) {
-        heldClose(held);
+      if (terms?.hold) {
+        const { address, hold, onHeld, plan } = terms;
+        plan.heldAt.push(address);
+        onHeld?.(address);
         // gate는 풀리기만 한다(거절하지 않음). 거절이 오면 그 원인을 닫기의 실패로 넘긴다.
-        hold.held.until.then(
-          () => void this.closeNow(fault, callback, ended),
+        hold.until.then(
+          () => void this.closeNow(terms, callback, ended),
           (error: unknown) => {
             const failure = new Error("the held close failed", {
               cause: error,
             });
-            ended?.({ address: held, failure });
+            ended?.({ address, failure });
             callback?.(failure);
           }
         );
         return;
       }
-      this.closeNow(fault, callback, ended);
+      this.closeNow(terms, callback, ended);
     }
     closeNow(
-      fault: (typeof serverFaults)["close"],
+      terms: CloseTerms | undefined,
       callback?: (error?: Error) => void,
       ended?: (close: RealClose) => void
     ) {
-      const at = this.listenedAt;
-      if (!fault || at === undefined || !fault.at(at))
-        return super.close(callback);
-      return super.close((error?: Error) => {
-        if (!error) fault.failedAt.push(at);
+      if (!terms?.failure) {
+        super.close(callback);
+        return;
+      }
+      const { address, plan, failure } = terms;
+      super.close((error?: Error) => {
+        if (!error) plan.failedAt.push(address);
         ended?.(
-          error
-            ? { address: at, failure: error }
-            : { address: at, closed: true }
+          error ? { address, failure: error } : { address, closed: true }
         );
-        callback?.(error ?? codeError("close failed", fault.code));
+        callback?.(error ?? codeError("close failed", failure.code));
       });
     }
   };
@@ -393,7 +430,10 @@ function heldSocket(real: typeof netModule, fault: HoldConnectFault) {
   return { socket, closed };
 }
 
-async function releaseHeld({ socket, closed }: ReturnType<typeof heldSocket>) {
+async function releaseHeld(
+  { socket, closed }: ReturnType<typeof heldSocket>,
+  deadline: StageDeadline
+) {
   if (!socket.destroyed)
     socket.destroy(
       codeError(
@@ -401,7 +441,7 @@ async function releaseHeld({ socket, closed }: ReturnType<typeof heldSocket>) {
         "ECONNABORTED"
       )
     );
-  await closed;
+  await deadline.within(closed, "HELD_SOCKET_CLOSED");
 }
 
 // 시험 파일에서: `vi.mock("node:net", async (importOriginal) => (await import("./connect-failure-support.ts")).failingNet(await importOriginal()))`.
@@ -493,20 +533,19 @@ export function failingDns(real: typeof dnsModule) {
 type RealClose =
   { address: string; closed: true } | { address: string; failure: unknown };
 
-type CloseFault = NonNullable<(typeof serverFaults)["close"]>;
 type ConnectFault = {
   port: number;
   code: string;
   dialed: { host: unknown; port: number }[];
 };
-const connectCalls = callArming<ConnectFault>();
+const connectCalls = callArming<ConnectFault, Owner>();
 /** 연결 실패보다 먼저 본다. 이름(host)을 보지 않으므로 그 시험이 부른 제품 호출에 묶는다. */
 type HoldConnectFault = {
   port: number;
   held: netModule.Socket[];
   onHeld: (socket: netModule.Socket) => void;
 };
-const holdConnectCalls = callArming<HoldConnectFault>();
+const holdConnectCalls = callArming<HoldConnectFault, Owner>();
 /** 이름은 시험마다 다르게 두지만 그 다름에 기대지 않도록 그 시험이 부른 제품 호출에 묶는다. */
 type NameFault = {
   host: string;
@@ -514,19 +553,20 @@ type NameFault = {
   looked: [host: string, options: unknown][];
   onLooked: () => void;
 };
-const nameCalls = callArming<NameFault>();
-const listenWatchCalls = callArming<{
-  watch: (address: unknown, server: netModule.Server) => void;
-}>();
+const nameCalls = callArming<NameFault, Owner>();
+const listenWatchCalls = callArming<
+  {
+    watch: (address: unknown, server: netModule.Server) => void;
+  },
+  Owner
+>();
 type ListenFault = {
   code: string;
   at: (address: string) => boolean;
   refused: string[];
 };
 /** 공유 임시 폴더에 무작위 이름으로 생기는 중계 폴더의 소켓은 그 시험만의 경로로 고를 수 없어 제품 호출에 묶는다. */
-const listenCalls = callArming<ListenFault>();
-/** 닫기 대역은 불린 순간 `serverFaults.close`(경로로 고른 결함)가 없으면 이 문맥의 결함을 잡는다. */
-const closeCalls = callArming<CloseFault>();
+const listenCalls = callArming<ListenFault, Owner>();
 
 /**
  * `call`(그 시험이 부른 것, 그것이 만든 중계의 처리기 포함)이 `port`로 붙는 연결(`net.connect`·`createConnection`·`http.request`)을 실패시킨다.
@@ -594,32 +634,44 @@ export function failingListensDuring<T>(
   return { refused: fault.refused as readonly string[], result };
 }
 
-/** 끝은 중계 닫기의 거절 모양이 아니라 대역이 잡은 진짜 닫기의 결과로 확인한다. 기다리는 사이 새로 잡힌 닫기도 기다린다. */
-async function confirmRealCloses(fault: CloseFault, deadline: Deadline) {
+const closeWrapperCode = "relay_folder_kept";
+
+/** 실제 중계 닫기가 알려 준 거절이 이 계획이 넣은 errno를 제품 틀과 원인에 담았는지 본다. */
+function isExpectedCloseRefusal(failure: unknown, code: string): boolean {
+  const wrappers = combinedParts(failure);
+  return (
+    wrappers.length > 0 &&
+    wrappers.every((wrapper) => {
+      if (
+        !(wrapper instanceof Error) ||
+        failureCode(wrapper) !== closeWrapperCode
+      )
+        return false;
+      const causes = combinedParts(wrapper.cause);
+      return (
+        causes.length > 0 &&
+        causes.every(
+          (cause) =>
+            cause instanceof Error &&
+            failureCode(cause) === code &&
+            cause.cause instanceof Error &&
+            failureCode(cause.cause) === code
+        )
+      );
+    })
+  );
+}
+
+async function drainRealCloses(plan: ClosePlan, deadline: StageDeadline) {
   const closes: RealClose[] = [];
-  for (let waited = 0; waited < fault.closing.length;) {
-    const pending = fault.closing.slice(waited);
-    waited = fault.closing.length;
+  for (let waited = 0; waited < plan.closing.length;) {
+    const pending = plan.closing.slice(waited);
+    waited = plan.closing.length;
     closes.push(
-      ...(await deadline.within(
-        Promise.all(pending),
-        "a relay close the double failed did not end"
-      ))
+      ...(await deadline.within(Promise.all(pending), "RELAY_REAL_CLOSE"))
     );
   }
-  const unclosed = closes.flatMap((close) =>
-    "failure" in close ? [close] : []
-  );
-  if (unclosed.length > 0)
-    throw new Error(
-      `the relay servers at ${unclosed.map(({ address }) => address).join(", ")} did not close`,
-      {
-        cause: combinedFailure(
-          unclosed.map(({ failure }) => failure),
-          "the relay servers did not close"
-        ),
-      }
-    );
+  return closes;
 }
 
 /**
@@ -628,7 +680,7 @@ async function confirmRealCloses(fault: CloseFault, deadline: Deadline) {
  */
 function keptRelaysJudgement(
   owner: Owner,
-  fault: CloseFault,
+  plan: ClosePlan,
   ending: () => Promise<unknown>
 ) {
   const kept: string[] = [];
@@ -637,67 +689,111 @@ function keptRelaysJudgement(
     { removeFolders: (folders) => folders },
     "the relay folders a close fault kept"
   );
-  return async (deadline: Deadline) => {
-    const ended = await deadline
-      .within(ending(), "the relays did not close")
-      .then(
-        () => ({ failure: undefined }),
-        (failure: unknown) => ({ failure })
-      );
-    await confirmRealCloses(fault, deadline);
-    if (ended.failure === undefined) {
-      if (fault.failedAt.length > 0)
+  return async (deadline: StageDeadline) => {
+    const [settledEnding] = await Promise.allSettled([
+      deadline.within(ending(), "RELAY_END_RESULT"),
+    ]);
+    if (settledEnding.status === "rejected" && deadline.remainingMs() === 0)
+      throw settledEnding.reason;
+    const ended = settledEnding.status === "fulfilled";
+    const endedFailure =
+      settledEnding.status === "rejected" ? settledEnding.reason : undefined;
+    let closes: RealClose[];
+    try {
+      closes = await drainRealCloses(plan, deadline);
+    } catch (failure) {
+      if (endedFailure !== undefined && deadline.remainingMs() > 0)
+        throw endedFailure;
+      throw failure;
+    }
+    if (ended) {
+      if (plan.failedAt.length > 0)
         throw new Error(
-          `the relay close succeeded although the double failed ${fault.failedAt.join(", ")}`
+          `the relay close succeeded although the double failed ${plan.failedAt.join(", ")}`
         );
       return;
     }
-    if (fault.failedAt.length === 0) throw ended.failure;
-    kept.push(...fault.failedAt.map((address) => path.dirname(address)));
+    const code = plan.failure?.code;
+    const closed = closes.filter(
+      (close): close is { address: string; closed: true } => "closed" in close
+    );
+    const addresses = plan.failedAt;
+    const expected =
+      code !== undefined &&
+      addresses.length > 0 &&
+      closes.length === closed.length &&
+      closed.length === addresses.length &&
+      closed.every(
+        (close) =>
+          plan.matches(close.address) && addresses.includes(close.address)
+      ) &&
+      addresses.every((address) => plan.matches(address)) &&
+      isExpectedCloseRefusal(endedFailure, code);
+    if (!expected) throw endedFailure;
+    kept.push(...addresses.map((address) => path.dirname(address)));
+  };
+}
+
+/** 만든 호출 안에서 만드는 서버들에만 이 close 계획을 묶는다. `matches`는 listen에서 주소를 보고 고른다. */
+export function withRelayClosePlan<T>(
+  owner: Owner,
+  options: RelayClosePlanOptions,
+  createOrOpen: () => T
+) {
+  const plan = closePlanOf(options);
+  const result = creationPlans.run(plan, createOrOpen, owner);
+  return {
+    result,
+    failedAt: plan.failedAt as readonly string[],
+    heldAt: plan.heldAt as readonly string[],
   };
 }
 
 /**
- * `at`에 맞는 중계 서버의 닫기가 실패를 알리게 한다(서버는 실제로 닫힌다). `at`은 그 시험만의 경로(그 시험이 연 중계의 소켓)를 골라야 한다.
+ * `at`에 맞는 중계 서버의 닫기가 실패를 알리게 한다(서버는 실제로 닫힌다). `matches`는 그 시험만의 경로(그 시험이 연 중계의 소켓)를 골라야 한다.
  * `closing`은 그 중계들의 닫기 전부가 끝나는 promise를 돌려준다. 시험이 이미 시작한 닫기면 그 promise를 그대로 준다: hub의 `close`는 남은 중계만 닫는다.
  */
-export function failingRelayCloses(
+export function failingRelayCloses<T>(
   owner: Owner,
-  at: (address: string) => boolean,
-  closing: () => Promise<unknown>,
-  code = "EBUSY"
+  options: RelayClosePlanOptions,
+  createOrOpen: () => T,
+  closing: (result: T) => Promise<unknown>
 ) {
-  const fault: CloseFault = { code, at, failedAt: [], closing: [] };
-  serverFaults.close = fault;
+  const plan = closePlanOf({
+    ...options,
+    failure: options.failure ?? { code: "EBUSY" },
+  });
+  const result = creationPlans.run(plan, createOrOpen, owner);
   owner.own(
-    keptRelaysJudgement(owner, fault, closing),
+    keptRelaysJudgement(owner, plan, () => closing(result)),
     "the relays a close fault kept"
   );
-  return { failedAt: fault.failedAt as readonly string[] };
+  return {
+    result,
+    failedAt: plan.failedAt as readonly string[],
+    heldAt: plan.heldAt as readonly string[],
+  };
 }
 
 /**
  * 앞 시험의 늦은 닫기는 이 호출의 문맥이 아니라 걸리지 않는다. 시험은 `failedAt`이 비지 않았음을 단언해 문맥이 끊긴 채 통과하지 않게 한다.
- * `callEndMs`는 정리가 그 호출의 끝을 확인하는 시한이고, 시험은 결과를 같은 이름 값으로 기다린다.
+ * 호출은 신호를 받지 않으므로 취소를 선언하지 않고 cap S로 얻는다.
  */
 export function failingRelayClosesDuring<T>(
   owner: Owner,
-  at: (address: string) => boolean,
+  matches: (address: string) => boolean,
   call: () => Promise<T>,
-  callEndMs: number,
   code = "EBUSY"
 ) {
-  const fault: CloseFault = { code, at, failedAt: [], closing: [] };
-  // 제품 호출은 소유자의 획득이다: 등록한 뒤 무장의 문맥에서 시작하고, 호출이 결과 전에 던져도 그 실패를 거절된 결과로 받는다.
-  // 무장의 끝은 정리의 첫 동기 단계라 그 뒤에 시작한 닫기는 결함에 걸리지 않는다. 무장 함수는 불린 순간 잡는다.
-  const { run } = closeCalls;
+  const plan = closePlanOf({ matches, failure: { code } });
+  const what = "the call a relay close fault arms";
   // 호출의 거절은 "중계의 끝을 확인하지 못함"일 수 있어 거절만으로는 끝을 모른다: 남긴 중계의 판정이 진짜 닫기가 모두 닫혔는지로 끝을 확인한다.
-  const judged = keptRelaysJudgement(owner, fault, () => result);
-  const result = acquireRun(
-    owner,
+  // 그 판정은 호출보다 먼저 맡겨지고, 시험이 받지 않은 거절은 정리의 실패다(`acquireRun`의 판정).
+  const result: Acquiring<T> = closePlans.run(
+    plan,
     () =>
-      run(
-        fault,
+      acquireRun(
+        owner,
         () => {
           try {
             return call();
@@ -705,13 +801,26 @@ export function failingRelayClosesDuring<T>(
             return Promise.reject(error);
           }
         },
-        owner
+        what,
+        {
+          cap: stageTierMs.step,
+          endConfirmedBy: keptRelaysJudgement(owner, plan, () => result),
+        }
       ),
-    "the call a relay close fault arms",
-    {
-      startMs: callEndMs,
-      endConfirmedBy: judged,
-    }
+    owner
   );
-  return { failedAt: fault.failedAt as readonly string[], result };
+  return { failedAt: plan.failedAt as readonly string[], result };
+}
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 중계 닫기 결함의 종료 결과를 기다리는 단계. */
+    RELAY_END_RESULT: Record<string, never>;
+    /** 대역이 실패를 알린 닫기 서버들의 실제 닫힘을 기다리는 단계. */
+    RELAY_REAL_CLOSE: Record<string, never>;
+    /** 붙잡은 연결이 내는 오류 사건을 기다리는 단계. */
+    HELD_SOCKET_ERROR: Record<string, never>;
+    /** 붙잡은 연결의 실제 닫힘을 기다리는 단계. */
+    HELD_SOCKET_CLOSED: Record<string, never>;
+  }
 }
