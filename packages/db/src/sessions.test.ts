@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { RunResult, SessionState } from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
-import { runSuiteSetup, testFolders } from "@babojubot/process/testing";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { testFolders } from "@babojubot/process/testing";
+import { describe, expect, it } from "vitest";
 import { insertOwnerMessage } from "./conversations.ts";
 import {
   claimCompaction,
@@ -23,20 +23,15 @@ declare module "@babojubot/process/test-support" {
 }
 
 const owner = testFolders({ tier: "process" });
-let t: OwnedTestDatabase;
-let closeFileDatabase: (() => Promise<void>) | undefined;
-beforeAll(async () => {
-  closeFileDatabase = await runSuiteSetup(async (fileOwner) => {
-    t = await acquireTestDatabase(fileOwner);
-    for (const provider of ["fake", "fake-2"])
-      await fileOwner.step("DATABASE_QUERY", () =>
-        updateProviderLimit(t.db, provider, 0)
-      );
-  });
-});
-afterAll(async () => {
-  await closeFileDatabase?.();
-});
+
+async function database() {
+  const t = await acquireTestDatabase(owner);
+  for (const provider of ["fake", "fake-2"])
+    await owner.step("DATABASE_QUERY", () =>
+      updateProviderLimit(t.db, provider, 0)
+    );
+  return t;
+}
 
 const source = { newId: randomUUID, now: () => new Date() };
 const ended = (nextSession: SessionState | null): RunResult => ({
@@ -48,7 +43,7 @@ const ended = (nextSession: SessionState | null): RunResult => ({
 });
 
 /** Lead 하나인 조직. 생성 깨우기의 실행 시도를 세션 없이 끝낸 뒤에서 시작한다. */
-async function organization() {
+async function organization(t: OwnedTestDatabase) {
   const creation = planOrganizationCreation(
     { name: "조직", goal: "목표", lead: { provider: "fake", model: null } },
     { files: [] },
@@ -148,7 +143,8 @@ const turnFields = (run: {
 
 describe("sessions per agent and task", () => {
   it("keeps one session per task and one for the agent, and picks the task's only when every wake is for that task", async () => {
-    const org = await organization();
+    const t = await database();
+    const org = await organization(t);
     const a = await org.task();
     const b = await org.task();
 
@@ -193,7 +189,8 @@ describe("sessions per agent and task", () => {
   });
 
   it("clears every session of the agent on a provider change, keeps them on a model change, and a late finish from before the change brings none back", async () => {
-    const org = await organization();
+    const t = await database();
+    const org = await organization(t);
     const a = await org.task();
     await org.assign(a);
     await org.turn({ at: "A" });
@@ -227,7 +224,8 @@ describe("sessions per agent and task", () => {
   });
 
   it("keeps the session a run started with when the server stops it", async () => {
-    const org = await organization();
+    const t = await database();
+    const org = await organization(t);
     await org.send("하나");
     await org.turn({ at: "before" });
     await org.send("멈출 실행");
@@ -245,6 +243,7 @@ describe("session compaction is exclusive per agent", () => {
 
   /** 그 작업 세션의 실행 시도를 끝내 압축 예약을 남긴다. */
   const reserve = async (
+    t: OwnedTestDatabase,
     org: Awaited<ReturnType<typeof organization>>,
     taskId: string
   ) => {
@@ -266,17 +265,21 @@ describe("session compaction is exclusive per agent", () => {
       )
     );
   };
-  const candidates = async (org: Awaited<ReturnType<typeof organization>>) =>
+  const candidates = async (
+    t: OwnedTestDatabase,
+    org: Awaited<ReturnType<typeof organization>>
+  ) =>
     (
       await owner.step("DATABASE_QUERY", () => listCompactionCandidates(t.db))
     ).filter((candidate) => candidate.agentId === org.lead.id);
 
   it("holds a run for another task while the agent compacts and starts it afterward", async () => {
-    const org = await organization();
+    const t = await database();
+    const org = await organization(t);
     const a = await org.task();
     const b = await org.task();
-    await reserve(org, a);
-    const [candidate] = await candidates(org);
+    await reserve(t, org, a);
+    const [candidate] = await candidates(t, org);
     const lease = await owner.step("DATABASE_QUERY", () =>
       claimCompaction(t.db, candidate!, due, ["fake"])
     );
@@ -295,10 +298,11 @@ describe("session compaction is exclusive per agent", () => {
   });
 
   it("compacts one session of an agent at a time and keeps the other reservation", async () => {
-    const org = await organization();
-    await reserve(org, await org.task());
-    await reserve(org, await org.task());
-    const reservations = await candidates(org);
+    const t = await database();
+    const org = await organization(t);
+    await reserve(t, org, await org.task());
+    await reserve(t, org, await org.task());
+    const reservations = await candidates(t, org);
     expect(reservations).toHaveLength(2);
 
     const first = await owner.step("DATABASE_QUERY", () =>
@@ -326,7 +330,8 @@ describe("a run that did not finish", () => {
   it.each(["failed", "cancelled"] as const)(
     "keeps the session after a %s run",
     async (stopReason) => {
-      const org = await organization();
+      const t = await database();
+      const org = await organization(t);
       await org.send("안녕");
       await org.turn({ at: "kept" });
       await org.send("다시");

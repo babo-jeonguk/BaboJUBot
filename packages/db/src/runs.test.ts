@@ -41,8 +41,10 @@ import {
   databaseRefusal,
   settledSteps,
 } from "./testing.ts";
+import { realClock } from "@babojubot/process";
+import { outerMarginMs } from "@babojubot/process/test-support";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { awaitedLater, pollFor } from "@babojubot/process/test-cleanup";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -487,19 +489,18 @@ describe("wake queue admission", () => {
 
 /** 다른 연결이 행 잠금을 기다리기 시작할 때까지. 잠금 대기가 보이면 바로 끝난다. */
 const someoneWaitsForALock = async () => {
-  const waiter = owner.observe(
-    (async () => {
-      for (;;) {
-        const waiting = await owner.step("DATABASE_QUERY", () =>
-          lockWaiters(t.db)
-        );
-        if (waiting > 0) return waiting;
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-    })(),
-    "a connection waiting for a lock"
+  await owner.step(
+    "RUNS_LOCK_WAIT",
+    (signal) =>
+      pollFor(
+        async () => {
+          const v = await lockWaiters(t.db);
+          return v > 0 ? v : undefined;
+        },
+        { intervalMs: 20, signal, timers: realClock }
+      ),
+    { cancel: { endMs: outerMarginMs } }
   );
-  await owner.wait(waiter, "RUNS_LOCK_WAIT");
 };
 
 describe("admission and organization stage", () => {

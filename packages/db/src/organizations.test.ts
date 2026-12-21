@@ -8,6 +8,8 @@ import {
   instructionsBundleVersion,
   planOrganizationCreation,
 } from "@babojubot/core";
+import { realClock } from "@babojubot/process";
+import { outerMarginMs } from "@babojubot/process/test-support";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { sql } from "drizzle-orm";
 import pg from "pg";
@@ -31,7 +33,7 @@ import {
 import { updateProviderLimit } from "./providers.ts";
 import { listAgentsWithPendingWakes } from "./runs.ts";
 import { agents, organizations, wakes } from "./schema.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { awaitedLater, pollFor } from "@babojubot/process/test-cleanup";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -579,25 +581,26 @@ describe("agent names", () => {
       )
     );
     // 이름 변경이 unique index에서 기다리기 시작할 때까지. 상한은 느린 실행기에서 질의가 잠금에 닿기까지를 감당한다.
-    const waiter = owner.observe(
-      (async () => {
-        for (;;) {
-          const waiting = await owner.step("DATABASE_QUERY", () =>
-            t.db.execute<{ waiting: number }>(
+    const waiter = await owner.step(
+      "ORGANIZATIONS_LOCK_WAIT",
+      (signal) =>
+        pollFor(
+          async () => {
+            const waiting = await t.db.execute<{ waiting: number }>(
               sql`select count(*)::int as waiting from pg_stat_activity
                   where datname = current_database()
                     and wait_event_type = 'Lock'
                     and query like 'update "agents"%'
                     and ${otherPid} = any(pg_blocking_pids(pid))`
-            )
-          );
-          if (waiting.rows[0]!.waiting > 0) return waiting.rows[0]!.waiting;
-          await new Promise<void>((resolve) => setImmediate(resolve));
-        }
-      })(),
-      "the rename waiting behind the organization lock"
+            );
+            const v = waiting.rows[0]!.waiting;
+            return v > 0 ? v : undefined;
+          },
+          { intervalMs: 20, signal, timers: realClock }
+        ),
+      { cancel: { endMs: outerMarginMs } }
     );
-    expect(await owner.wait(waiter, "ORGANIZATIONS_LOCK_WAIT")).toBe(1);
+    expect(waiter).toBe(1);
     commit = true;
     release.open();
     await holding;

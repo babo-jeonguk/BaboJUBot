@@ -7,10 +7,12 @@ import {
   neverAborted,
   testFolders,
 } from "@babojubot/process/testing";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { realClock } from "@babojubot/process";
+import { awaitedLater, pollFor } from "@babojubot/process/test-cleanup";
 import {
   StageTimeout,
   manualClock,
+  outerMarginMs,
   stageTierMs,
   stagesOf,
   testedRoundsOn,
@@ -123,37 +125,35 @@ it("keeps the test database and reports why when its connections do not close", 
     });
     heldStart.open();
     expect(
-      await outer.wait(
-        outer.observe(
-          (async () => {
-            for (;;) {
-              const { rows } = await outer.step("DATABASE_QUERY", () =>
-                database.db.execute<{ n: number }>(
-                  sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`
-                )
+      await outer.step(
+        "TEST_DATABASE_LOCK_WAITED",
+        (signal) =>
+          pollFor(
+            async () => {
+              const { rows } = await database.db.execute<{ n: number }>(
+                sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`
               );
-              const n = rows[0]!.n;
-              if (n > 0) return n;
-              await new Promise<void>((resolve) => setImmediate(resolve));
-            }
-          })(),
-          "the query waiting for the lock"
-        ),
-        "TEST_DATABASE_LOCK_WAITED"
+              const v = rows[0]!.n;
+              return v > 0 ? v : undefined;
+            },
+            { intervalMs: 20, signal, timers: realClock }
+          ),
+        { cancel: { endMs: outerMarginMs } }
       )
     ).toBe(1);
     const cleaning = awaitedLater(rounds.finish("passed"));
-    const closing = outer.observe(
-      (async () => {
-        for (;;) {
-          if (database.progress() === "closing connections")
-            return database.progress();
-          await new Promise<void>((resolve) => setImmediate(resolve));
-        }
-      })(),
-      "the test database closing its connections"
+    await outer.step(
+      "TEST_DATABASE_CLOSE_WAITING",
+      (signal) =>
+        pollFor(
+          () =>
+            database.progress() === "closing connections"
+              ? database.progress()
+              : undefined,
+          { intervalMs: 20, signal, timers: realClock }
+        ),
+      { cancel: { endMs: outerMarginMs } }
     );
-    await outer.wait(closing, "TEST_DATABASE_CLOSE_WAITING");
     await clock.whenScheduled(stageTierMs.step);
     clock.advance(stageTierMs.step);
     const ended = await cleaning.then(
