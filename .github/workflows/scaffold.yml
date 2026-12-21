@@ -246,6 +246,8 @@ jobs:
           out="$RUNNER_TEMP/docker-fixture.json"
           node scripts/prepare-runtime-docker-fixture.ts prepare --invocation "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --out "$out"
           echo "BABOJUBOT_DOCKER_FIXTURE=$out" >> "$GITHUB_ENV"
+      # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 217 s는 8b8585f1의 main run 1046 attempt 1·2·3
+      # (217·196·212 s)의 최댓값이다.
       - name: Run runtime tests
         timeout-minutes: 29
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime run test
@@ -475,6 +477,8 @@ jobs:
       - name: Run process tests
         timeout-minutes: 13
         run: pnpm --filter @babojubot/process run test
+      # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 284 s는 main run 1025(281 s), 1046(253 s),
+      # 1046 attempt 4(284 s)의 최댓값이다.
       - name: Run files and runtime tests
         timeout-minutes: 30
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime test
@@ -527,6 +531,8 @@ jobs:
       - name: Run process tests
         timeout-minutes: 12
         run: pnpm --filter @babojubot/process run test
+      # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 171 s는 main run 1025(171 s), 1046(168 s),
+      # 1046 attempt 5(167 s)의 최댓값이다.
       - name: Run files and runtime tests
         timeout-minutes: 29
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime test
