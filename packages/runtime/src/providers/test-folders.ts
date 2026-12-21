@@ -1,7 +1,27 @@
 import { hasErrorCode, type RuntimeAdapter } from "@babojubot/contracts";
-import { treeStopMs, type LaunchedTree } from "@babojubot/process";
-import { callArming } from "@babojubot/process/call-arming";
-import type { Acquiring, ResourceOwner } from "@babojubot/process/test-cleanup";
+import { reportAfter, treeStopMs, type LaunchedTree } from "@babojubot/process";
+import {
+  callArming,
+  type ArmingOwner,
+  type TieredArmingOwner,
+} from "@babojubot/process/call-arming";
+import {
+  isTieredCall,
+  type Acquiring,
+  type ResourceOwner,
+  type StageDeadline,
+  type TieredOwner,
+} from "@babojubot/process/test-cleanup";
+import { stageTierMs, type Deadline } from "@babojubot/process/test-support";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 맡긴 실행 시도가 끝나 `done`을 내기까지. */
+    PROVIDER_RUN_DONE: Record<string, never>;
+    /** 맡긴 트리를 실제로 끄기까지. */
+    PROVIDER_TREE_STOP: Record<string, never>;
+  }
+}
 
 type StoppableTree = Pick<LaunchedTree, "stop">;
 /**
@@ -80,7 +100,97 @@ export type CallLimits = {
   steer?: number;
 };
 
-type ProviderOwner = Pick<ResourceOwner, "acquire" | "own" | "atClose">;
+type ProviderOwner = Pick<
+  ResourceOwner,
+  "acquire" | "own" | "atClose" | "within"
+>;
+type TieredProviderOwner = Pick<
+  TieredOwner,
+  "acquire" | "own" | "atClose" | "within"
+>;
+type Waiting = <V>(
+  promise: Promise<V>,
+  code: "PROVIDER_RUN_DONE" | "PROVIDER_TREE_STOP",
+  what: string
+) => Promise<V>;
+
+/**
+ * 두 소유자의 차이를 이 한 곳에 둔다. `call`은 정리가 멈추고 그 끝을 `endMs` 안에 확인하는 호출, `steer`는 신호 없이 스스로 끝나는
+ * 호출, `held`는 놓기를 `releaseMs` 안에서 기다리는 손잡이다. 티어 소유자는 호출의 본문 상한(`cap`)과 멈춘 뒤의 끝을 따로 받는다.
+ */
+type OwnerFace = {
+  call<R>(
+    start: (stop: AbortSignal) => Promise<R>,
+    endMs: number,
+    cap: number,
+    what: string
+  ): Acquiring<R>;
+  steer<R>(start: () => Promise<R>, ms: number): Acquiring<R>;
+  held<T>(
+    start: () => T,
+    release: (value: T, wait: Waiting) => Promise<unknown>,
+    what: string,
+    releaseMs: number
+  ): T;
+  own(step: () => Promise<unknown>, what: string): void;
+};
+
+function untieredFace(folders: ProviderOwner): OwnerFace {
+  const waiting =
+    (deadline: Deadline): Waiting =>
+    (promise, code, what) =>
+      deadline.within(promise, what, { code });
+  return {
+    call: (start, endMs, _cap, what) => {
+      const stop = new AbortController();
+      folders.atClose(() => stop.abort());
+      return folders.acquire(() => start(stop.signal), "ends by itself", what, {
+        startMs: endMs,
+      });
+    },
+    steer: (start, ms) =>
+      folders.acquire(start, "ends by itself", "a provider steer", {
+        startMs: ms,
+      }),
+    held: (start, release, what, releaseMs) =>
+      folders.acquire(
+        start,
+        (value, deadline) => release(value, waiting(deadline)),
+        what,
+        { releaseMs }
+      ),
+    own: (step, what) => folders.own(() => step(), what),
+  };
+}
+
+function tieredFace(folders: TieredProviderOwner): OwnerFace {
+  const waiting =
+    (deadline: StageDeadline): Waiting =>
+    (promise, code) =>
+      deadline.within(promise, code);
+  return {
+    call: (start, endMs, cap, what) =>
+      folders.acquire(
+        (stop: AbortSignal) => start(stop),
+        "ends by itself",
+        what,
+        { cap, cancel: { endMs } }
+      ),
+    // 신호가 없어 정리는 그 끝만 확인한다: 그 상한이 본문이 기다리는 상한이다.
+    steer: (start, ms) =>
+      folders.acquire(() => start(), "ends by itself", "a provider steer", {
+        cap: ms,
+      }),
+    held: (start, release, what, releaseMs) =>
+      folders.acquire(
+        start,
+        (value, deadline) => release(value, waiting(deadline)),
+        what,
+        { releaseCap: releaseMs }
+      ),
+    own: (step, what) => folders.own(() => step(), what),
+  };
+}
 
 type LimitedCall = "precompact" | "listModels" | "steer";
 
@@ -115,20 +225,44 @@ function limitOf(limits: CallLimits, call: LimitedCall) {
   return ms;
 }
 
-/** 맡긴 것은 정리가 늦게 맡긴 것부터 멈추고 끝나기를 기다린 뒤에만 폴더를 지운다. */
-export function providerOwnership(folders: ProviderOwner) {
+/**
+ * 맡긴 것은 정리가 늦게 맡긴 것부터 멈추고 끝나기를 기다린 뒤에만 폴더를 지운다.
+ * @untiered
+ */
+export function providerOwnership(folders: ProviderOwner): ProviderOwnership;
+/** 티어 소유자: 호출은 본문 상한 `step`(준비 확인은 `boot`) 안에 기다리고, 정리는 멈춘 뒤 그 끝을 호출 상한 안에 확인한다. */
+export function providerOwnership(
+  folders: TieredProviderOwner
+): ProviderOwnership;
+export function providerOwnership(
+  ...args: readonly [ProviderOwner] | readonly [TieredProviderOwner]
+) {
+  if (isTieredCall(args)) return ownershipOn(tieredFace(args[0]), args[0]);
+  const [owner] = args;
+  return ownershipOn(untieredFace(owner), owner);
+}
+type ProviderOwnership = ReturnType<typeof ownershipOn>;
+
+function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
   /** 트리 장면은 그 시험이 부른 호출의 문맥에 묶는다. 앞 시험의 획득이 일으킨 늦은 띄우기는 닫힌 회차를 찾아 던지고, 어느 획득 문맥에도 없는 띄우기만 장면 없이 맡는다. */
-  const sceneCalls = callArming<{ scene: TreeScene; calls: unknown[][] }>();
+  const sceneCalls = callArming<
+    { scene: TreeScene; calls: unknown[][] },
+    ArmingOwner | TieredArmingOwner
+  >();
   const ownLaunchedTree = <T extends StoppableTree>(
     launch: () => T,
     { expectStop, failProductStop }: TreeScene,
     calls: unknown[][] = []
   ): T => {
-    const tree = folders.acquire(
+    const tree = face.held(
       launch,
-      async (launched) => {
+      async (launched, wait) => {
         try {
-          await launched.stop();
+          await wait(
+            launched.stop(),
+            "PROVIDER_TREE_STOP",
+            "the launched tree to stop"
+          );
         } catch (error) {
           // 오류의 `code`만 본다. 코드 없이 이름만 같은 오류는 장면이 선언한 답이 아니다.
           if (expectStop !== undefined && hasErrorCode(expectStop)(error))
@@ -137,7 +271,7 @@ export function providerOwnership(folders: ProviderOwner) {
         }
       },
       "a launched tree, by its real stop",
-      { releaseMs: treeStopMs }
+      reportAfter(treeStopMs)
     );
     if (!failProductStop) return tree;
     return {
@@ -180,17 +314,15 @@ export function providerOwnership(folders: ProviderOwner) {
   const ownCall = <R>(
     signal: AbortSignal,
     start: (signal: AbortSignal) => Promise<R>,
-    endMs: number
-  ) => {
-    const stop = new AbortController();
-    folders.atClose(() => stop.abort());
-    return folders.acquire(
-      () => start(AbortSignal.any([signal, stop.signal])),
-      "ends by itself",
-      "provider run",
-      { startMs: endMs }
+    endMs: number,
+    cap: number = stageTierMs.step
+  ) =>
+    face.call(
+      (stop) => start(AbortSignal.any([signal, stop])),
+      endMs,
+      cap,
+      "provider run"
     );
-  };
   /** 같은 연결을 다시 맡겨도 호출이 두 번 등록되지 않게(두 번 기다리고 두 번 실패를 알리지 않게) 맡긴 것을 기억한다. */
   const ownedAdapters = new WeakMap<RuntimeAdapter, OwnedAdapter>();
   const ownedLists = new WeakMap<
@@ -211,14 +343,7 @@ export function providerOwnership(folders: ProviderOwner) {
       steerMs: number
     ): NonNullable<OwnedAdapter["steer"]> =>
     (message) =>
-      folders.acquire(
-        () => steer(message),
-        "ends by itself",
-        "a provider steer",
-        {
-          startMs: steerMs,
-        }
-      );
+      face.steer(() => steer(message), steerMs);
   const ownAdapter = (
     adapter: RuntimeAdapter,
     limits: CallLimits
@@ -241,11 +366,13 @@ export function providerOwnership(folders: ProviderOwner) {
           (signal) => adapter.execute(request, { ...control, signal }),
           limits.execute
         ),
+      // 준비 확인만 실제 기동을 기다린다.
       checkReadiness: (signal) =>
         ownCall(
           signal,
           (joined) => adapter.checkReadiness(joined),
-          limits.checkReadiness
+          limits.checkReadiness,
+          stageTierMs.boot
         ),
       ...(precompact && {
         precompact: ownPrecompact(precompact, limitOf(limits, "precompact")),
@@ -302,19 +429,22 @@ export function providerOwnership(folders: ProviderOwner) {
       advance: (ms: number) => void;
     }
   ): T =>
-    folders.acquire(
+    face.held(
       start,
-      async (run) => {
+      async (run, wait) => {
         run.end();
         if (clock) {
           const stop = clock.untilNext();
           if (stop !== undefined) clock.advance(stop);
         }
-        if ((await run.done).broken)
+        if (
+          (await wait(run.done, "PROVIDER_RUN_DONE", "the run attempt to end"))
+            .broken
+        )
           throw new ProviderOwnershipFailure({ code: "RUN_BROKEN" });
       },
       "run attempt",
-      { releaseMs: endMs }
+      endMs
     );
   /** `done`은 끝의 증거가 아니므로 판정하지 않고, 트리의 끝은 경계 대역이 맡은 실제 끄기가 확인한다(`treeScene`). 대역이 없는 파일에서는 던진다. */
   const ownBrokenRun = <
@@ -324,14 +454,14 @@ export function providerOwnership(folders: ProviderOwner) {
     endMs: number
   ): T => {
     ownsTrees();
-    return folders.acquire(
+    return face.held(
       start,
-      async (run) => {
+      async (run, wait) => {
         run.end();
-        await run.done;
+        await wait(run.done, "PROVIDER_RUN_DONE", "the run attempt to end");
       },
       "deliberately broken run attempt",
-      { releaseMs: endMs }
+      endMs
     );
   };
   return {
@@ -346,7 +476,7 @@ export function providerOwnership(folders: ProviderOwner) {
     treeScene<T>(next: TreeScene, call: () => T): T {
       ownsTrees();
       const calls: unknown[][] = [];
-      folders.own(async () => {
+      face.own(async () => {
         if (!next.failProductStop) return;
         if (calls.length === 0)
           throw new Error("the product never called the failing tree stop");
@@ -356,7 +486,7 @@ export function providerOwnership(folders: ProviderOwner) {
             `the product called the failing tree stop with arguments: ${JSON.stringify(withArguments)}`
           );
       }, "tree scene");
-      return sceneCalls.run({ scene: next, calls }, call, folders);
+      return sceneCalls.run({ scene: next, calls }, call, arming);
     },
     /** 프로바이더 연결 밖의 제품 호출(격리 환경 확인 등)에 쓴다. */
     ownCall,
