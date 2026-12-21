@@ -15,6 +15,9 @@ import {
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs, type Deadline } from "@babojubot/process/test-support";
+import { stagedCall, type StagedLimits } from "@babojubot/process/staged-call";
+import { callPlanOf } from "./call-plans.ts";
+import { callUsersEnded } from "./users-ended.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -119,10 +122,7 @@ type ProviderOwner = Pick<
   ResourceOwner,
   "acquire" | "own" | "atClose" | "within"
 >;
-type TieredProviderOwner = Pick<
-  TieredOwner,
-  "acquire" | "own" | "atClose" | "within"
->;
+type TieredProviderOwner = TieredOwner;
 type Waiting = <V>(
   promise: Promise<V>,
   code: "PROVIDER_RUN_DONE" | "PROVIDER_TREE_STOP",
@@ -148,6 +148,15 @@ type OwnerFace = {
     releaseMs: number
   ): T;
   own(step: () => Promise<unknown>, what: string): void;
+  /** 티어 소유자만: 쓰는 쪽의 끝 뒤에 다른 것을 놓는 호출. */
+  stagedCall?<R>(
+    start: (
+      stop: AbortSignal,
+      handOver: (usersEnded: Promise<unknown>) => void
+    ) => Promise<R>,
+    limits: StagedLimits,
+    what: string
+  ): Acquiring<R>;
 };
 
 function untieredFace(folders: ProviderOwner): OwnerFace {
@@ -204,6 +213,8 @@ function tieredFace(folders: TieredProviderOwner): OwnerFace {
         { releaseCap: releaseMs }
       ),
     own: (step, what) => folders.own(() => step(), what),
+    stagedCall: (start, limits, what) =>
+      stagedCall(folders, start, what, limits),
   };
 }
 
@@ -395,12 +406,42 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
     } = adapter;
     const ownedAdapter: OwnedAdapter = {
       ...rest,
-      execute: (request, control) =>
-        ownCall(
-          control.signal,
-          (signal) => adapter.execute(request, { ...control, signal }),
-          limits.execute
-        ),
+      execute: (request, control) => {
+        // 제품이 낸 계획만 따른다: 그 계획이 받아 둔 입력으로 돌고, 다음 시도가 있을 수 있으면 두 시도를 차례로 센다.
+        const plan = callPlanOf(adapter, request);
+        if (!plan)
+          return ownCall(
+            control.signal,
+            (signal) => adapter.execute(request, { ...control, signal }),
+            limits.execute
+          );
+        const usersMs = limits.executeUsers;
+        if (
+          plan.followUp === "possible" ||
+          usersMs === undefined ||
+          !face.stagedCall
+        )
+          return ownCall(
+            control.signal,
+            (signal) => plan.run({ ...control, signal }),
+            plan.followUp === "possible" ? 2 * limits.execute : limits.execute
+          );
+        return face.stagedCall(
+          (stop, handOver) => {
+            const joined = {
+              ...control,
+              signal: AbortSignal.any([control.signal, stop]),
+            };
+            const running = plan.run(joined);
+            // 제품이 쓰는 쪽을 달지 않았으면 넘기지 않는다: 정리는 호출 전체의 끝을 쓰는 쪽의 상한 안에 기다린다.
+            const ended = callUsersEnded(joined);
+            if (ended) handOver(ended);
+            return running;
+          },
+          { endMs: limits.execute, usersMs },
+          "provider run"
+        );
+      },
       // 준비 확인만 실제 기동을 기다린다.
       checkReadiness: (signal) =>
         ownCall(
