@@ -1666,7 +1666,7 @@ async function relayed(
   // 서버마다 따로 소유자가 얻어 한 서버를 닫지 못해도 다른 서버를 닫는다. 이것을 쓰는 시험은 따로 닫지 않는다.
   const listen = async (handler: http.RequestListener, what: string) => {
     const server = await acquireListener(
-      legacy,
+      folders,
       () => http.createServer(handler),
       { port: 0, host: "127.0.0.1" },
       what
@@ -1705,7 +1705,7 @@ describe.skipIf(process.platform === "win32")(
     };
 
     it("lets the program reach the model only through the relay, which puts the connection's login in place of the run's grant", async () => {
-      const env = await legacySetup(relayProgram);
+      const env = await setup(relayProgram);
       await mkdir(path.join(env.root, "providers/claude"), {
         recursive: true,
       });
@@ -1718,7 +1718,7 @@ describe.skipIf(process.platform === "win32")(
       vi.stubEnv("BABOJUBOT_CLAUDE_PASS_ENV", "ANTHROPIC_API_KEY");
       let provider!: ReturnType<typeof createClaudeProvider>;
       const network = await relayed("claude", (upstream) => {
-        provider = providerOwnership(legacy).owning(
+        provider = providerOwnership(folders).owning(
           unownedClaudeProvider,
           claudeLimits
         )({
@@ -1731,10 +1731,9 @@ describe.skipIf(process.platform === "win32")(
 
       const input = env.isolated();
       input.access = { ...input.access, toolsBaseUrl: network.tools };
-      const result = await legacy.within(
+      const result = await folders.within(
         provider.adapter.execute(input, control()),
-        claudeLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
       expect(network.seen).toHaveLength(1);
@@ -1757,10 +1756,10 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("ends the run as failed with the reason when the relay cannot read the login, and the program's own retries never reach the model", async () => {
-      const env = await legacySetup(relayProgram);
+      const env = await setup(relayProgram);
       let provider!: ReturnType<typeof createClaudeProvider>;
       const network = await relayed("claude", (upstream) => {
-        provider = providerOwnership(legacy).owning(
+        provider = providerOwnership(folders).owning(
           unownedClaudeProvider,
           claudeLimits
         )({
@@ -1773,20 +1772,18 @@ describe.skipIf(process.platform === "win32")(
 
       const input = env.isolated();
       input.access = { ...input.access, toolsBaseUrl: network.tools };
-      const result = await legacy.within(
+      const result = await folders.within(
         provider.adapter.execute(input, control()),
-        claudeLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("failed");
       expect(result.error).toContain("인증 중계");
       expect(network.seen).toHaveLength(0);
       expect(required(provider, "credentialRelay").failed()).toBe(true);
       // 복구 전에는 새 실행 시도도 시작하지 않는다.
-      const again = await legacy.within(
+      const again = await folders.within(
         provider.adapter.execute(env.isolated(), control()),
-        claudeLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(again.stopReason).toBe("failed");
       expect(
@@ -1882,7 +1879,7 @@ describe.skipIf(process.platform === "win32")(
       timeouts?: CodexOptions["timeouts"],
       program: string[] = relayProgram.codex
     ) {
-      const env = await legacySetup({ codex: program });
+      const env = await setup({ codex: program });
       const loginFolder = path.join(env.root, "providers/codex/login");
       await mkdir(loginFolder, { recursive: true });
       if (login !== null)
@@ -1891,7 +1888,7 @@ describe.skipIf(process.platform === "win32")(
         });
       let provider!: ReturnType<typeof createCodexProvider>;
       const network = await relayed("codex", (upstream) => {
-        provider = providerOwnership(legacy).owning(
+        provider = providerOwnership(folders).owning(
           unownedCodexProvider,
           codexLimits
         )({
@@ -1945,10 +1942,9 @@ describe.skipIf(process.platform === "win32")(
     it("lets the program reach the model only through the relay, which puts the connection's access token and account in place of the run's grant", async () => {
       const t = await codexSetup();
 
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        codexLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
       expect(t.network.urls).toEqual(["/responses"]);
@@ -2004,10 +2000,9 @@ describe.skipIf(process.platform === "win32")(
           flag,
         ]);
 
-        const result = await legacy.within(
+        const result = await folders.within(
           t.provider().adapter.execute(t.input(), control()),
-          codexLimits.execute,
-          "the run did not end"
+          "PROVIDER_EXECUTE"
         );
         expect(result.stopReason).toBe("failed");
         const calls = await t.env.calls();
@@ -2032,20 +2027,18 @@ describe.skipIf(process.platform === "win32")(
     it("ends the run as failed with the reason when the relay cannot read the login, and the program's own retries never reach the model", async () => {
       const t = await codexSetup(null);
 
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        codexLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("failed");
       expect(result.error).toContain("인증 중계");
       expect(t.network.urls).toHaveLength(0);
       expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
       // 복구 전에는 새 실행 시도도 시작하지 않는다.
-      const again = await legacy.within(
+      const again = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        codexLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(again.stopReason).toBe("failed");
       expect(
@@ -2060,17 +2053,15 @@ describe.skipIf(process.platform === "win32")(
       const before = await readFile(original, "utf8");
       await mkdir(t.organization, { recursive: true });
       await symlink(original, path.join(t.organization, "auth.json"));
-      const first = await legacy.within(
+      const first = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        codexLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(first.stopReason).toBe("completed");
       expect(await readFile(original, "utf8")).toBe(before);
-      const second = await legacy.within(
+      const second = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        codexLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(second.stopReason).toBe("completed");
       expect(await readFile(original, "utf8")).toBe(before);
@@ -2082,10 +2073,9 @@ describe.skipIf(process.platform === "win32")(
 
       const results = await Promise.all(
         [1, 2].map(() =>
-          legacy.within(
+          folders.within(
             t.provider().adapter.execute(t.input(), control()),
-            codexLimits.execute,
-            "a run did not end"
+            "PROVIDER_EXECUTE"
           )
         )
       );
@@ -2108,10 +2098,9 @@ describe.skipIf(process.platform === "win32")(
       const before = await readFile(original, "utf8");
       expect(
         (
-          await legacy.within(
+          await folders.within(
             t.provider().adapter.execute(t.input(), control()),
-            codexLimits.execute,
-            "the run did not end"
+            "PROVIDER_EXECUTE"
           )
         ).stopReason
       ).toBe("completed");
@@ -2119,10 +2108,9 @@ describe.skipIf(process.platform === "win32")(
       delete host.execution;
       expect(
         (
-          await legacy.within(
+          await folders.within(
             t.provider().adapter.execute(host, control()),
-            codexLimits.execute,
-            "the run did not end"
+            "PROVIDER_EXECUTE"
           )
         ).stopReason
       ).toBe("completed");
@@ -2151,10 +2139,9 @@ describe.skipIf(process.platform === "win32")(
     ) {
       const log = path.join(
         await realpath(
-          await legacy.within(
-            legacy.make("babojubot-refresh-"),
-            folderMakeMs,
-            "the refresh folder was not made"
+          await folders.within(
+            folders.make("babojubot-refresh-"),
+            "CONTAINER_FOLDER"
           )
         ),
         "refreshes.log"
@@ -2181,10 +2168,9 @@ describe.skipIf(process.platform === "win32")(
     it("refreshes a login about to expire once on this machine, before sending the model request with the new access token", async () => {
       const t = await refreshSetup("ok");
 
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        codexLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
       expect(await t.refreshes()).toBe(1);
@@ -2206,10 +2192,9 @@ describe.skipIf(process.platform === "win32")(
 
       const results = await Promise.all(
         [1, 2].map(() =>
-          legacy.within(
+          folders.within(
             t.provider().adapter.execute(t.input(), control()),
-            codexLimits.execute,
-            "a run did not end"
+            "PROVIDER_EXECUTE"
           )
         )
       );
@@ -2227,19 +2212,17 @@ describe.skipIf(process.platform === "win32")(
     it("fails the run and the connection when the refresh fails, and nothing reaches the model", async () => {
       const t = await refreshSetup("fail");
 
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        codexLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("failed");
       expect(result.error).toContain("인증 중계");
       expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
       expect(t.network.urls).toHaveLength(0);
-      const again = await legacy.within(
+      const again = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        codexLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(again.stopReason).toBe("failed");
       expect(t.network.urls).toHaveLength(0);
@@ -2258,10 +2241,9 @@ describe.skipIf(process.platform === "win32")(
       async (_case, mode, timeouts) => {
         const t = await refreshSetup(mode, timeouts);
 
-        const result = await legacy.within(
+        const result = await folders.within(
           t.provider().adapter.execute(t.input(), control()),
-          codexLimits.execute,
-          "the run did not end"
+          "PROVIDER_EXECUTE"
         );
         expect(result.stopReason).toBe("failed");
         expect(result.error).toContain("인증 중계");
@@ -2273,10 +2255,9 @@ describe.skipIf(process.platform === "win32")(
     it("refreshes again after a failed refresh once the relay is checked again", async () => {
       const t = await refreshSetup("fail-once");
 
-      const first = await legacy.within(
+      const first = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        codexLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(first.stopReason).toBe("failed");
       expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
@@ -2284,10 +2265,9 @@ describe.skipIf(process.platform === "win32")(
       await required(t.provider(), "credentialRelay").recover();
       expect(await t.refreshes()).toBe(1);
       expect(required(t.provider(), "credentialRelay").failed()).toBe(false);
-      const again = await legacy.within(
+      const again = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        codexLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(again.stopReason).toBe("completed");
       expect(await t.refreshes()).toBe(1);
@@ -2306,10 +2286,9 @@ describe.skipIf(process.platform === "win32")(
           },
         })
       );
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        codexLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
       expect(await t.refreshes()).toBe(0);
@@ -2323,10 +2302,9 @@ describe.skipIf(process.platform === "win32")(
         path.join(t.organization, "auth.json"),
         JSON.stringify({ ...realLogin, tokens: { ...realLogin.tokens } })
       );
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        codexLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("failed");
       expect(result.error).toContain(leftLogin);
@@ -2365,7 +2343,7 @@ describe.skipIf(process.platform === "win32")(
       db.close();
     }
     async function openCodeSetup(login = true, hold = false) {
-      const env = await legacySetup(relayProgram);
+      const env = await setup(relayProgram);
       const connection = path.join(env.root, "providers/opencode");
       if (login)
         await storeLogins(path.join(connection, "data"), [
@@ -2378,7 +2356,7 @@ describe.skipIf(process.platform === "win32")(
       const network = await relayed(
         "opencode",
         (upstream) => {
-          provider = providerOwnership(legacy).owning(
+          provider = providerOwnership(folders).owning(
             unownedOpenCodeProvider,
             openCodeLimits
           )({
@@ -2404,10 +2382,9 @@ describe.skipIf(process.platform === "win32")(
     it("sends the free model through the relay with the public key only, as today", async () => {
       const t = await openCodeSetup();
 
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        openCodeLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
       expect(t.network.urls).toEqual(["/openai/v1/responses"]);
@@ -2435,10 +2412,9 @@ describe.skipIf(process.platform === "win32")(
       async (_family, model, upstreamPath, header, value) => {
         const t = await openCodeSetup();
 
-        const result = await legacy.within(
+        const result = await folders.within(
           t.provider().adapter.execute(t.input(model), control()),
-          openCodeLimits.execute,
-          "the run did not end"
+          "PROVIDER_EXECUTE"
         );
         expect(result.stopReason).toBe("completed");
         expect(t.network.urls).toEqual([upstreamPath]);
@@ -2534,12 +2510,11 @@ describe.skipIf(process.platform === "win32")(
         const t = await openCodeSetup();
 
         await leave(path.join(t.organization, "data"));
-        const result = await legacy.within(
+        const result = await folders.within(
           t
             .provider()
             .adapter.execute(t.input("opencode-go/glm-5.3"), control()),
-          openCodeLimits.execute,
-          "the run did not end"
+          "PROVIDER_EXECUTE"
         );
         expect(result.stopReason).toBe("failed");
         if (because) expectUnverified(result.error, because);
@@ -2553,11 +2528,11 @@ describe.skipIf(process.platform === "win32")(
     // DB로 옮기고 WAL을 비우면, 사본은 옛 DB와 빈 WAL이 되어 정상적으로 열리면서 행을 0개로 센다.
     // 그런 사본은 원본의 어느 한 때와도 같지 않으므로 남은 로그인이 없다고 볼 근거가 되지 못한다.
     it("does not start a container when the organization's database moved a login from its log into the database while it was being copied", async () => {
-      const warned = ownedSpy(legacy, () => vi.spyOn(console, "warn"));
+      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const t = await openCodeSetup();
       const store = path.join(t.organization, "data", "opencode");
       await mkdir(store, { recursive: true });
-      const db = legacy.acquire(
+      const db = folders.acquire(
         () => new DatabaseSync(path.join(store, "opencode.db")),
         async (opened) => opened.close(),
         "the organization's test database"
@@ -2580,10 +2555,9 @@ describe.skipIf(process.platform === "win32")(
       opening.beforeWal = beforeWal;
       warned.mockClear().mockImplementation(() => {});
 
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input("opencode-go/glm-5.3"), control()),
-        openCodeLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(beforeWal.ran).toBe(true);
       expect(result.stopReason).toBe("failed");
@@ -2604,10 +2578,9 @@ describe.skipIf(process.platform === "win32")(
         missed: 0,
       };
       opening.missMain = miss;
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input("opencode-go/glm-5.3"), control()),
-        openCodeLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(miss.missed).toBe(1);
       expect(result.stopReason).toBe("failed");
@@ -2617,7 +2590,7 @@ describe.skipIf(process.platform === "win32")(
 
     // 복사한 handle의 내용이 그대로여도, 그 사이 그 이름에 다른 저장소가 들어왔으면 읽은 것은 지금 그 이름의 저장소가 아니다.
     it("does not start a container when another store with a login took the database's name while it was being copied", async () => {
-      const warned = ownedSpy(legacy, () => vi.spyOn(console, "warn"));
+      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const t = await openCodeSetup();
       const data = path.join(t.organization, "data");
       await storeLogins(data, []);
@@ -2637,10 +2610,9 @@ describe.skipIf(process.platform === "win32")(
       opening.beforeWal = beforeWal;
       warned.mockClear().mockImplementation(() => {});
 
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input("opencode-go/glm-5.3"), control()),
-        openCodeLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(beforeWal.ran).toBe(true);
       expect(result.stopReason).toBe("failed");
@@ -2668,11 +2640,11 @@ describe.skipIf(process.platform === "win32")(
     ] as const)(
       "does not start a container when %s while the organization's database was being copied",
       async (_case, withLog, change) => {
-        const warned = ownedSpy(legacy, () => vi.spyOn(console, "warn"));
+        const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
         const t = await openCodeSetup();
         const store = path.join(t.organization, "data", "opencode");
         await mkdir(store, { recursive: true });
-        const db = legacy.acquire(
+        const db = folders.acquire(
           () => new DatabaseSync(path.join(store, "opencode.db")),
           async (opened) => opened.close(),
           "the organization's test database"
@@ -2697,12 +2669,11 @@ describe.skipIf(process.platform === "win32")(
         opening.beforeNameCheck = beforeNameCheck;
         warned.mockClear().mockImplementation(() => {});
 
-        const result = await legacy.within(
+        const result = await folders.within(
           t
             .provider()
             .adapter.execute(t.input("opencode-go/glm-5.3"), control()),
-          openCodeLimits.execute,
-          "the run did not end"
+          "PROVIDER_EXECUTE"
         );
         expect(beforeNameCheck.ran).toBe(true);
         expect(result.stopReason).toBe("failed");
@@ -2743,7 +2714,7 @@ describe.skipIf(process.platform === "win32")(
         .toBe(1);
       // 그 사이 사용자가 격리를 끄고, 같은 조직의 다음 실행이 이 컴퓨터에서 돈다.
       const base = t.input();
-      const host = await legacy.within(
+      const host = await folders.within(
         t.provider().adapter.execute(
           {
             ...base,
@@ -2752,8 +2723,7 @@ describe.skipIf(process.platform === "win32")(
           },
           control()
         ),
-        openCodeLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(host.stopReason).toBe("completed");
       await expect(
@@ -2761,13 +2731,7 @@ describe.skipIf(process.platform === "win32")(
       ).rejects.toSatisfy(hasErrorCode("ENOENT"));
       cancel.abort();
       expect(
-        (
-          await legacy.within(
-            isolated,
-            openCodeLimits.execute,
-            "the run did not end"
-          )
-        ).stopReason
+        (await folders.within(isolated, "PROVIDER_EXECUTE")).stopReason
       ).toBe("cancelled");
     });
 
@@ -2822,7 +2786,7 @@ describe.skipIf(process.platform === "win32")(
         .toBe(true);
       // 옮기기가 끝나지 않은 동안 같은 조직의 격리 실행이 시작해, 옮기기를 기다린다고 알린 자리에서 멈춘다.
       // 처음 알린 진행 문구만 담고 신호를 낸다.
-      const waitingForCopy = legacy.signal();
+      const waitingForCopy = folders.signal();
       let waitedFor: string | undefined;
       const isolated = awaitedLater(
         t.provider().adapter.execute(t.input(), {
@@ -2839,10 +2803,7 @@ describe.skipIf(process.platform === "win32")(
           },
         })
       );
-      await waitingForCopy.arrived(
-        waitMs,
-        "the isolated run did not say it waits for the login copy"
-      );
+      await folders.wait(waitingForCopy.arrived, "CONTAINER_IO");
       expect(waitedFor).toBe(
         "로그인 정보를 옮기는 중이라 끝날 때까지 기다립니다."
       );
@@ -2850,20 +2811,10 @@ describe.skipIf(process.platform === "win32")(
         (await t.env.calls()).some((call) => call.args.includes("run"))
       ).toBe(false);
       await rm(hold);
-      expect(
-        (
-          await legacy.within(
-            host,
-            openCodeLimits.execute,
-            "the run did not end"
-          )
-        ).stopReason
-      ).toBe("completed");
-      const refused = await legacy.within(
-        isolated,
-        openCodeLimits.execute,
-        "the run did not end"
+      expect((await folders.within(host, "PROVIDER_EXECUTE")).stopReason).toBe(
+        "completed"
       );
+      const refused = await folders.within(isolated, "PROVIDER_EXECUTE");
       expect(refused.stopReason).toBe("failed");
       expect(refused.error).toContain(leftLogin);
       expect(t.network.urls).toHaveLength(0);
@@ -2872,10 +2823,9 @@ describe.skipIf(process.platform === "win32")(
     it("ends the run as failed with the reason when the relay cannot read the Go login", async () => {
       const t = await openCodeSetup(false);
 
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input("opencode-go/glm-5.3"), control()),
-        openCodeLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("failed");
       expect(result.error).toContain("인증 중계");
@@ -2901,7 +2851,7 @@ describe.skipIf(process.platform === "win32")(
       ...fields,
     });
     async function agySetup(login: unknown = realLogin()) {
-      const env = await legacySetup({ agy: simulator });
+      const env = await setup({ agy: simulator });
       const loginFolder = path.join(env.root, "providers/antigravity/login");
       await mkdir(loginFolder, { recursive: true });
       const original = path.join(loginFolder, "antigravity-oauth-token");
@@ -2909,7 +2859,7 @@ describe.skipIf(process.platform === "win32")(
         await writeFile(original, JSON.stringify(login), { mode: 0o600 });
       let provider!: ReturnType<typeof createAntigravityProvider>;
       const network = await relayed("antigravity", (upstream) => {
-        provider = providerOwnership(legacy).owning(
+        provider = providerOwnership(folders).owning(
           unownedAntigravityProvider,
           antigravityLimits
         )({
@@ -2948,10 +2898,9 @@ describe.skipIf(process.platform === "win32")(
     it("lets the program reach the model only through the relay, which puts the connection's access token in place of the run's grant", async () => {
       const t = await agySetup();
 
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        antigravityLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
       expect(t.network.urls).toEqual([
@@ -2984,10 +2933,9 @@ describe.skipIf(process.platform === "win32")(
     it("ends the run as failed with the reason when the relay cannot read the login", async () => {
       const t = await agySetup(null);
 
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        antigravityLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("failed");
       expect(result.error).toContain("인증 중계");
@@ -3008,10 +2956,9 @@ describe.skipIf(process.platform === "win32")(
         })
       );
 
-      const result = await legacy.within(
+      const result = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        antigravityLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
       const login = JSON.parse(await readFile(t.original, "utf8")) as {
@@ -3029,17 +2976,15 @@ describe.skipIf(process.platform === "win32")(
       const t = await agySetup();
 
       const before = await readFile(t.original, "utf8");
-      await legacy.within(
+      await folders.within(
         t.provider().adapter.execute(t.input(), control()),
-        antigravityLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       const host = t.input();
       delete host.execution;
-      await legacy.within(
+      await folders.within(
         t.provider().adapter.execute(host, control()),
-        antigravityLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(await readFile(t.original, "utf8")).toBe(before);
       expect(await readFile(t.loginAt, "utf8")).toBe(before);
@@ -3145,7 +3090,7 @@ describe.skipIf(process.platform === "win32")(
       "%s: a cancel refuses the run's grant at once, cuts the model request, and returns only after the container is removed",
       async (id) => {
         const connection = connections[id];
-        const env = await legacySetup({
+        const env = await setup({
           [containerProgram[id]]: [
             process.execPath,
             fixture(connection.program),
@@ -3161,7 +3106,7 @@ describe.skipIf(process.platform === "win32")(
         const network = await relayed(
           id,
           (upstream) => {
-            provider = providerOwnership(legacy).owning(
+            provider = providerOwnership(folders).owning(
               connection.create,
               connection.limits
             )({
@@ -3172,7 +3117,7 @@ describe.skipIf(process.platform === "win32")(
             });
             const relay = provider.credentialRelay as CredentialRelay;
             // 엿볼 중계는 제품 factory가 만든 뒤에만 있어 만든 자리에서 엿보기를 맡긴다.
-            granted = ownedSpy(legacy, () => vi.spyOn(relay, "grant"));
+            granted = ownedSpy(folders, () => vi.spyOn(relay, "grant"));
             return relay;
           },
           { hold: true }
@@ -3195,11 +3140,7 @@ describe.skipIf(process.platform === "win32")(
         });
         expect(after.status).toBe(401);
         await expect.poll(() => network.closed.length, programStart).toBe(1);
-        const result = await legacy.within(
-          running,
-          connection.limits.execute,
-          "the run did not end"
-        );
+        const result = await folders.within(running, "PROVIDER_EXECUTE");
         expect(result.stopReason).toBe("cancelled");
         expect(network.urls).toHaveLength(1);
         // 실행 시도는 컨테이너를 지운 뒤에야 끝난다(그 전에 같은 자리를 다시 쓰지 않는다).
@@ -3328,7 +3269,7 @@ describe.skipIf(process.platform === "win32")(
         login: (access: string) => codexLogin(access),
         limits: codexLimits,
         create: (options: Parameters<typeof createCodexProvider>[0]) =>
-          providerOwnership(legacy).owning(
+          providerOwnership(folders).owning(
             unownedCodexProvider,
             codexLimits
           )({
@@ -3348,7 +3289,7 @@ describe.skipIf(process.platform === "win32")(
         login: (access: string) => codexLogin(access),
         limits: codexLimits,
         create: (options: Parameters<typeof createCodexProvider>[0]) =>
-          providerOwnership(legacy).owning(
+          providerOwnership(folders).owning(
             unownedCodexProvider,
             codexLimits
           )({
@@ -3369,7 +3310,7 @@ describe.skipIf(process.platform === "win32")(
         login: (access: string) => agyLogin(access),
         limits: antigravityLimits,
         create: (options: Parameters<typeof createAntigravityProvider>[0]) =>
-          providerOwnership(legacy).owning(
+          providerOwnership(folders).owning(
             unownedAntigravityProvider,
             antigravityLimits
           )({
@@ -3393,7 +3334,7 @@ describe.skipIf(process.platform === "win32")(
       } = {}
     ) {
       const create = options.create ?? connection.create;
-      const env = await legacySetup(connection.programs, options.base);
+      const env = await setup(connection.programs, options.base);
       const folder = path.join(env.root, "providers", connection.id);
       const original = path.join(folder, "login", connection.place.at(-1)!);
       /** 연결 폴더의 로그인 자리. 링크를 만들 수 없으면 이 컴퓨터의 실행·로그인 명령·갱신이 여기의 로그인을 읽고 쓴다. */
@@ -3453,10 +3394,9 @@ describe.skipIf(process.platform === "win32")(
       const authorizations = () =>
         network.seen.map((headers) => headers.authorization);
       const execute = (request: RunRequest) =>
-        legacy.within(
+        folders.within(
           provider.adapter.execute(request, control()),
-          connection.limits.execute,
-          `the ${connection.name} run did not end`
+          "PROVIDER_EXECUTE"
         );
       return {
         env,
@@ -3614,10 +3554,9 @@ describe.skipIf(process.platform === "win32")(
     it("refreshes an expiring Codex login once on this machine at the connection folder's place, and the model gets the refreshed login", async () => {
       const log = path.join(
         await realpath(
-          await legacy.within(
-            legacy.make("babojubot-refresh-"),
-            folderMakeMs,
-            "the refresh folder was not made"
+          await folders.within(
+            folders.make("babojubot-refresh-"),
+            "CONTAINER_FOLDER"
           )
         ),
         "refreshes.log"
@@ -3633,7 +3572,7 @@ describe.skipIf(process.platform === "win32")(
       })();
       const t = await noLinkSetup(byName("Codex (app-server)"), expiring, {
         create: (options) =>
-          providerOwnership(legacy).owning(
+          providerOwnership(folders).owning(
             unownedCodexProvider,
             codexLimits
           )({
@@ -3753,10 +3692,9 @@ describe.skipIf(process.platform === "win32")(
     });
     describe.skipIf(!volume)("on a real disk that refuses links", () => {
       it("refuses a file link in that folder", async () => {
-        const probe = await legacy.within(
-          legacy.make("babojubot-probe-", volume!),
-          folderMakeMs,
-          "the probe folder was not made"
+        const probe = await folders.within(
+          folders.make("babojubot-probe-", volume!),
+          "CONTAINER_FOLDER"
         );
         await writeFile(path.join(probe, "target"), "");
         const code = await symlink(
@@ -3779,10 +3717,9 @@ describe.skipIf(process.platform === "win32")(
 
           const run = async () =>
             (
-              await legacy.within(
+              await folders.within(
                 t.provider().adapter.execute(t.isolated(), control()),
-                connection.limits.execute,
-                "the run did not end"
+                "PROVIDER_EXECUTE"
               )
             ).stopReason;
           expect(await run()).toBe("completed");
