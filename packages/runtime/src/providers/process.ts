@@ -28,7 +28,7 @@ import {
   withContainerRemoval,
 } from "./container.ts";
 import { recordProcess } from "./recovery.ts";
-import { relayDrained, type RelayEnd } from "./users-ended.ts";
+import { recordRunUsers, relayDrained, type RelayEnd } from "./users-ended.ts";
 
 /** 바쁜 컴퓨터에서도 넘지 않을 만큼 넉넉하게 둔다. */
 export const probeTimeoutMs = 15_000;
@@ -203,19 +203,6 @@ export function probeEnding(error: unknown): string {
   if (typeof failure?.code === "number") return `exit ${failure.code}`;
   if (typeof failure?.signal === "string") return failure.signal;
   return failureCode(error);
-}
-
-const runUsers = new WeakMap<object, Promise<void>>();
-
-/**
- * 내부 전용: 실행 시도가 설비를 더 쓰지 않게 된 때. 중계를 닫고 그 중계가 시작한 일이 끝나고, 트리 끄기 시도가 끝나고, 출력이
- * 닫히고, 받은 프레임의 처리가 다 끝난 뒤다. 컨테이너 지우기는 기다리지 않는다. 중계의 끝을 모르면 실행 시도의 끝(`done`)과 같다.
- * 공개 결과에 섞지 않는다.
- */
-export function usersEnded(run: object): Promise<void> {
-  const ended = runUsers.get(run);
-  if (!ended) throw new TypeError("not a run attempt started by startProcess");
-  return ended;
 }
 
 export function startProcess(options: {
@@ -576,6 +563,6 @@ export function startProcess(options: {
       return closed;
     },
   };
-  runUsers.set(run, users.promise);
+  recordRunUsers(run, users.promise);
   return run;
 }

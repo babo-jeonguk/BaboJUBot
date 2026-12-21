@@ -1,5 +1,4 @@
 import { hasErrorCode, type RuntimeAdapter } from "@babojubot/contracts";
-// 이 파일을 부르는 경계 대역이 "@babojubot/process"를 갈음하므로 그 입구에서 값을 읽으면 모듈 읽기가 서로를 기다린다.
 // 이 파일을 부르는 경계 대역이 "@babojubot/process"를 갈음하므로 그 입구의 값은 대역이 받은 진짜 모듈에서 읽는다(여기서 읽으면 모듈 읽기가 서로를 기다린다).
 import type { LaunchedTree, TreeStopFailure } from "@babojubot/process";
 import {
@@ -17,8 +16,7 @@ import {
 import { stageTierMs, type Deadline } from "@babojubot/process/test-support";
 import { stagedCall, type StagedLimits } from "@babojubot/process/staged-call";
 import { callPlanOf } from "./call-plans.ts";
-import { callUsersEnded, usersEndedOf } from "./users-ended.ts";
-import { usersEnded } from "./process.ts";
+import { callUsersEnded, usersEnded, usersEndedOf } from "./users-ended.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

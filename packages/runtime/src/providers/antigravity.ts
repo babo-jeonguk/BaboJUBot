@@ -27,7 +27,6 @@ import { providerUsage } from "./usage.ts";
 import { TreeLaunchRefused } from "@babojubot/process";
 import {
   startProcess,
-  usersEnded,
   probeTimeoutMs,
   runEndMs,
   startupLimitMs,
@@ -54,7 +53,12 @@ import {
   type RelayProfile,
 } from "./credential-relay.ts";
 import { publishCallPlans, type CallPlan } from "./call-plans.ts";
-import { gatheringUsers, grantDrained, type CallUsers } from "./users-ended.ts";
+import {
+  gatheringUsers,
+  grantDrained,
+  type CallUsers,
+  usersEnded,
+} from "./users-ended.ts";
 import { providerDestinations } from "./destinations.ts";
 import { fileLogin } from "./file-login.ts";
 import { record } from "./record.ts";

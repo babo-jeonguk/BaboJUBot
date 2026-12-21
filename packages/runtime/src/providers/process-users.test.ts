@@ -4,7 +4,8 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { neverAborted } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
-import { containerRunEndMs, startProcess, usersEnded } from "./process.ts";
+import { containerRunEndMs, startProcess } from "./process.ts";
+import { usersEnded } from "./users-ended.ts";
 import type { RelayHub } from "./relay.ts";
 import {
   sharedRelayHub,

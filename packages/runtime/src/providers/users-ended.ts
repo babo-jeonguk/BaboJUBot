@@ -4,6 +4,22 @@ import type { OpenRelay } from "./relay.ts";
 // 패키지 안에서만 읽는다. 공개 입구로 내보내면 내부 신호가 공개 결과·형에 섞인다.
 const grants = new WeakMap<RelayGrant, Promise<void>>();
 const relays = new WeakMap<OpenRelay, Promise<RelayEnd>>();
+const runs = new WeakMap<object, Promise<void>>();
+
+export function recordRunUsers(run: object, ended: Promise<void>) {
+  runs.set(run, ended);
+}
+
+/**
+ * 내부 전용: 실행 시도가 설비를 더 쓰지 않게 된 때. 중계를 닫고 그 중계가 시작한 일이 끝나고, 트리 끄기 시도가 끝나고, 출력이
+ * 닫히고, 받은 프레임의 처리가 다 끝난 뒤다. 컨테이너 지우기는 기다리지 않는다. 중계의 끝을 모르면 실행 시도의 끝(`done`)과 같다.
+ * 공개 결과에 섞지 않는다.
+ */
+export function usersEnded(run: object): Promise<void> {
+  const ended = runs.get(run);
+  if (!ended) throw new TypeError("not a run attempt started by startProcess");
+  return ended;
+}
 
 /** `unknown`이면 끝을 알 수 없는 일이 남았을 수 있어, 그 중계를 쓴 쪽은 끝남을 앞당기지 않는다. */
 export type RelayEnd = "drained" | "unknown";

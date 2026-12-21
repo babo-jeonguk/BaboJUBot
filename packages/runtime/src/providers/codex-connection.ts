@@ -1,5 +1,6 @@
 import { realClock, type Clock } from "@babojubot/process";
-import { startProcess, usersEnded } from "./process.ts";
+import { startProcess } from "./process.ts";
+import { usersEnded } from "./users-ended.ts";
 import { record } from "./record.ts";
 
 // 이 연결은 결과를 모르는 요청을 다시 보내거나 새 세션을 고르지 않는다. 그런 판단과 시한은 부르는 쪽이 정한다.

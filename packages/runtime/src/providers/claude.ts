@@ -30,7 +30,6 @@ import { z } from "zod";
 import { providerUsage } from "./usage.ts";
 import {
   startProcess,
-  usersEnded,
   probeTimeoutMs,
   startupLimitMs,
   saysLoginProblem,
@@ -57,7 +56,12 @@ import {
 } from "./credential-relay.ts";
 import { attemptFolder } from "./attempt-folder.ts";
 import { publishCallPlans, type CallPlan } from "./call-plans.ts";
-import { gatheringUsers, grantDrained, type CallUsers } from "./users-ended.ts";
+import {
+  gatheringUsers,
+  grantDrained,
+  type CallUsers,
+  usersEnded,
+} from "./users-ended.ts";
 
 export type ClaudeOptions = {
   dataDir: string;
