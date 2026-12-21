@@ -36,14 +36,47 @@ export type CallUsers = {
   close(): void;
 };
 
+type CallRecord = {
+  users: CallUsers;
+  added: Promise<unknown>[];
+  closed: Promise<void>;
+  ended?: Promise<void>;
+};
+const calls = new WeakMap<object, CallRecord>();
+
 /** 제품 쪽: 그 호출의 제어 객체에 쓰는 쪽을 단다. 같은 제어 객체면 같은 기록이다. */
 export function callUsers(control: object): CallUsers {
-  void control;
-  return { add: () => {}, close: () => {} };
+  const known = calls.get(control);
+  if (known) return known.users;
+  const added: Promise<unknown>[] = [];
+  const closed = Promise.withResolvers<void>();
+  let open = true;
+  const users: CallUsers = {
+    add(ended) {
+      if (!open)
+        throw new TypeError("a user was added after its call was closed");
+      added.push(ended);
+    },
+    close() {
+      if (!open) return;
+      open = false;
+      closed.resolve();
+    },
+  };
+  calls.set(control, { users, added, closed: closed.promise });
+  return users;
 }
 
-/** 도움 쪽: 닫혔고 단 것이 모두 끝난 때. 단 신호가 거절되면 그 원인으로 거절한다. 기록이 없으면 없다. */
+/**
+ * 도움 쪽: 닫혔고 단 것이 모두 끝난 때. 단 신호가 거절되면 그 원인으로 거절한다. 기록이 없으면 없다.
+ * 읽는 쪽이 있을 때만 만든다: 아무도 읽지 않는 제품 실행에 받을 이 없는 거절을 남기지 않는다.
+ */
 export function callUsersEnded(control: object): Promise<void> | undefined {
-  void control;
-  return undefined;
+  const record = calls.get(control);
+  if (!record) return undefined;
+  // 닫힌 뒤에는 더 달리지 않으므로 그때 단 것만 기다리면 된다.
+  record.ended ??= record.closed.then(async () => {
+    await Promise.all(record.added);
+  });
+  return record.ended;
 }
