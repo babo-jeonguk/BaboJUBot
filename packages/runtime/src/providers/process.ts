@@ -204,9 +204,16 @@ export function probeEnding(error: unknown): string {
   return failureCode(error);
 }
 
-/** 내부 전용: 실행 시도가 시험·제품의 설비를 더 쓰지 않게 된 때. 공개 결과에 섞지 않는다. */
-export function usersEnded(run: { done: Promise<unknown> }): Promise<void> {
-  return run.done.then(() => undefined);
+const runUsers = new WeakMap<object, Promise<void>>();
+
+/**
+ * 내부 전용: 실행 시도가 설비를 더 쓰지 않게 된 때. 중계를 닫고, 트리 끄기 시도가 끝나고, 출력이 닫히고, 받은 프레임의 처리가 다
+ * 끝난 뒤다. 컨테이너 지우기는 기다리지 않는다. 공개 결과에 섞지 않는다.
+ */
+export function usersEnded(run: object): Promise<void> {
+  const ended = runUsers.get(run);
+  if (!ended) throw new TypeError("not a run attempt started by startProcess");
+  return ended;
 }
 
 export function startProcess(options: {
@@ -226,6 +233,7 @@ export function startProcess(options: {
   const lease = container ? reserveContainer(container.settings) : undefined;
   /** 컨테이너를 만드는 docker 명령은 트리를 끄는 시도가 끝나면 더는 컨테이너를 만들 수 없다. */
   const creationClosed = Promise.withResolvers<void>();
+  const users = Promise.withResolvers<void>();
   requireSupervisor();
   const relay = options.container?.settings.relay.open({
     identity: options.container.relay.identity,
@@ -485,6 +493,7 @@ export function startProcess(options: {
             deliverRest();
             finished = true;
             void queue.then(reportExit);
+            void settled(queue).then(users.resolve);
           },
           // docker 프로그램이 끝나도 컨테이너는 남을 수 있으므로 지우고 없어졌는지 확인한다.
           reported(
@@ -540,7 +549,7 @@ export function startProcess(options: {
       finish(code, signal);
     });
   });
-  return {
+  const run = {
     write,
     end,
     /** 컨테이너·기록 정리는 기다리지 않는다(정리 완료는 `done`). */
@@ -558,4 +567,6 @@ export function startProcess(options: {
       return closed;
     },
   };
+  runUsers.set(run, users.promise);
+  return run;
 }

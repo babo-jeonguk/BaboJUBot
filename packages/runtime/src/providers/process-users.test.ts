@@ -40,7 +40,7 @@ it("tells that a container run's users ended after its frames are handled, witho
     watching.watcher?.close();
   }, "the removal watch");
   watching.watcher = watch(hold);
-  const removalAsked = folders.observe(watching.watcher, "rename");
+  const removalAsked = folders.observe(watching.watcher, "change");
   const frameGate = folders.gate();
   const frames: unknown[] = [];
   let run!: ReturnType<typeof startProcess>;
