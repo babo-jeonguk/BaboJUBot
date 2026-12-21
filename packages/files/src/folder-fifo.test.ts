@@ -6,7 +6,8 @@ import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { inFolder, openRegularFile } from "./index.ts";
+import { inFolder } from "./index.ts";
+import { folderOpening } from "./fifo-test-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -31,33 +32,12 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 const windows = process.platform === "win32";
-
-async function openedIn(root: string, parts: string[], name: string) {
-  return await owner.step("FOLDER_FIFO_REACH", () =>
-    inFolder(root, parts, async (folder) => {
-      const opened = await owner.within(
-        owner.acquire(
-          () => openRegularFile(folder.at(name)),
-          (opened, deadline) =>
-            typeof opened === "string"
-              ? Promise.resolve()
-              : deadline.within(
-                  opened.handle.close(),
-                  "FOLDER_FIFO_FILE_CLOSE"
-                ),
-          "an opened regular file"
-        ),
-        "FOLDER_FIFO_FILE_OPEN"
-      );
-      if (typeof opened === "string") return opened;
-      const content = await owner.step("FOLDER_FIFO_FILE_READ", () =>
-        opened.handle.readFile("utf8")
-      );
-      await owner.end(opened);
-      return content;
-    })
-  );
-}
+const { openedIn } = folderOpening(owner, {
+  reach: "FOLDER_FIFO_REACH",
+  open: "FOLDER_FIFO_FILE_OPEN",
+  close: "FOLDER_FIFO_FILE_CLOSE",
+  read: "FOLDER_FIFO_FILE_READ",
+});
 
 describe("reaching a name inside folders others can change", () => {
   // Windows에는 FIFO가 없고 파일 링크는 권한이 있어야 만든다(아래 두 시험).

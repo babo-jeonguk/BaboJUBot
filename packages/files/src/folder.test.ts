@@ -2,7 +2,8 @@ import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { FolderStepRefused, inFolder, openRegularFile } from "./index.ts";
+import { FolderStepRefused, inFolder } from "./index.ts";
+import { folderOpening } from "./fifo-test-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -30,6 +31,12 @@ declare module "@babojubot/process/test-support" {
 }
 
 const owner = testFolders({ tier: "quick" });
+const { openedIn } = folderOpening(owner, {
+  reach: "FOLDER_REACH",
+  open: "FOLDER_FILE_OPEN",
+  close: "FOLDER_FILE_CLOSE",
+  read: "FOLDER_FILE_READ",
+});
 
 async function placed(parts: string[], name: string, content: string) {
   const root = await owner.within(
@@ -43,30 +50,6 @@ async function placed(parts: string[], name: string, content: string) {
     writeFile(path.join(root, ...parts, name), content)
   );
   return root;
-}
-
-async function openedIn(root: string, parts: string[], name: string) {
-  return await owner.step("FOLDER_REACH", () =>
-    inFolder(root, parts, async (folder) => {
-      const opened = await owner.within(
-        owner.acquire(
-          () => openRegularFile(folder.at(name)),
-          (opened, deadline) =>
-            typeof opened === "string"
-              ? Promise.resolve()
-              : deadline.within(opened.handle.close(), "FOLDER_FILE_CLOSE"),
-          "an opened regular file"
-        ),
-        "FOLDER_FILE_OPEN"
-      );
-      if (typeof opened === "string") return opened;
-      const content = await owner.step("FOLDER_FILE_READ", () =>
-        opened.handle.readFile("utf8")
-      );
-      await owner.end(opened);
-      return content;
-    })
-  );
 }
 
 describe("reaching a name inside folders others can change", () => {

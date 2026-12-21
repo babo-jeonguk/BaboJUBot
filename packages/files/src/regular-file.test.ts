@@ -4,7 +4,7 @@ import { armSwap } from "@babojubot/process/fs-swap";
 import { fileLinks } from "@babojubot/process/test-support";
 import { sameAs, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { openRegularFile } from "./regular-file.ts";
+import { regularFileOpening } from "./fifo-test-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -63,25 +63,11 @@ beforeEach(() => {
   swap.rechecked = [];
 });
 
-const openForTest = (file: string) =>
-  owner.acquire(
-    () => openRegularFile(file),
-    (opened, deadline) =>
-      typeof opened === "string"
-        ? Promise.resolve()
-        : deadline.within(opened.handle.close(), "REGULAR_FILE_CLOSE"),
-    "an opened regular file"
-  );
-
-async function opened(file: string) {
-  const opened = await owner.within(openForTest(file), "REGULAR_FILE_OPEN");
-  if (typeof opened === "string") return opened;
-  const content = await owner.step("REGULAR_FILE_READ", () =>
-    opened.handle.readFile("utf8")
-  );
-  await owner.end(opened);
-  return content;
-}
+const { openForTest, opened } = regularFileOpening(owner, {
+  open: "REGULAR_FILE_OPEN",
+  close: "REGULAR_FILE_CLOSE",
+  read: "REGULAR_FILE_READ",
+});
 
 function errnoOf(failure: unknown) {
   if (

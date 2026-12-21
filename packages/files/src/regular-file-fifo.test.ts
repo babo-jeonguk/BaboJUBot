@@ -5,7 +5,7 @@ import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { openRegularFile } from "./regular-file.ts";
+import { regularFileOpening } from "./fifo-test-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -21,26 +21,11 @@ declare module "@babojubot/process/test-support" {
 }
 
 const owner = testFolders({ tier: "process" });
-
-async function opened(file: string) {
-  const opened = await owner.within(
-    owner.acquire(
-      () => openRegularFile(file),
-      (opened, deadline) =>
-        typeof opened === "string"
-          ? Promise.resolve()
-          : deadline.within(opened.handle.close(), "REGULAR_FILE_FIFO_CLOSE"),
-      "an opened regular file"
-    ),
-    "REGULAR_FILE_FIFO_OPEN"
-  );
-  if (typeof opened === "string") return opened;
-  const content = await owner.step("REGULAR_FILE_FIFO_READ", () =>
-    opened.handle.readFile("utf8")
-  );
-  await owner.end(opened);
-  return content;
-}
+const { opened } = regularFileOpening(owner, {
+  open: "REGULAR_FILE_FIFO_OPEN",
+  close: "REGULAR_FILE_FIFO_CLOSE",
+  read: "REGULAR_FILE_FIFO_READ",
+});
 
 describe("opening a file in a place others can change, only if it is a regular file", () => {
   // Windows에는 FIFO가 없다.
