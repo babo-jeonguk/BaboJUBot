@@ -220,9 +220,7 @@ function tieredFace(folders: TieredProviderOwner): OwnerFace {
 }
 
 /** 실행 시도가 설비를 더 쓰지 않게 되기까지(`usersMs`)를 함께 주면 단계로 맡긴다. 쓰는 쪽의 끝은 기본으로 그 실행 시도의 것이다. */
-export type StagedRunLimits<T> = {
-  endMs: number;
-  usersMs: number;
+export type StagedRunLimits<T> = StagedLimits & {
   usersOf?: (run: T) => Promise<unknown>;
 };
 
@@ -547,10 +545,11 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
    * 전체의 끝(`endMs`)은 그 곁에서 확인한다. 본문은 `finished`를 소유자의 `within`으로 기다린다.
    */
   const ownRunInStages = <
-    T extends { end: () => void; done: Promise<{ broken: boolean }> },
+    R extends { broken: boolean },
+    T extends { end: () => void; done: Promise<R> },
   >(
-    start: () => T,
-    { endMs, usersMs, usersOf = usersEnded }: StagedRunLimits<T>,
+    start: () => T & { done: Promise<R> },
+    { usersOf = usersEnded, ...limits }: StagedRunLimits<T>,
     clock?: {
       untilNext: () => number | undefined;
       advance: (ms: number) => void;
@@ -560,15 +559,15 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
       throw new TypeError("only a tiered owner owns a run attempt in stages");
     let run!: T;
     const finished = face.stagedCall(
-      (stop, handOver) => {
+      async (stop, handOver) => {
         run = start();
         stop.addEventListener("abort", () => ending(run, clock), {
           once: true,
         });
         handOver(usersOf(run));
-        return run.done.then(unbroken);
+        return unbroken(await run.done);
       },
-      { endMs, usersMs },
+      limits,
       "run attempt"
     );
     return { run, finished };
@@ -580,7 +579,7 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
   const ownCallInStages = <R>(
     signal: AbortSignal,
     start: (signal: AbortSignal) => Promise<R>,
-    limits: { endMs: number; usersMs: number }
+    limits: StagedLimits
   ) => {
     if (!face.stagedCall)
       throw new TypeError("only a tiered owner owns a call in stages");

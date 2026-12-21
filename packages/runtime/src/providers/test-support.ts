@@ -1,5 +1,9 @@
 import type http from "node:http";
-import { defaultApprovalPolicy, type RunRequest } from "@babojubot/contracts";
+import {
+  defaultApprovalPolicy,
+  type Destination,
+  type RunRequest,
+} from "@babojubot/contracts";
 import {
   isTieredCall,
   type ResourceOwner,
@@ -109,15 +113,41 @@ const answerNotFound = (res: http.ServerResponse) => {
   res.end();
 };
 
-/** 연구 목적지는 없고 조직 도구는 404로 답한다. */
-const fixedHooks = (toolsEnd: FixedToolsEnd): RelayHooks => ({
-  research: async () => [],
+/** 만들 때 한 번 정해 바꾸지 않는 정책. 정하지 않으면 연구 목적지·보호 포트가 없다. 조직 도구는 404로 답한다. */
+export type FixedRelayPolicy = {
+  research?: readonly Destination[];
+  protectedPorts?: readonly number[];
+  toolsEnd?: FixedToolsEnd;
+};
+
+const fixedHooks = ({
+  research = [],
+  protectedPorts = [],
+  toolsEnd = "promise",
+}: FixedRelayPolicy): RelayHooks => ({
+  research: async () => research,
   tools:
     toolsEnd === "promise"
       ? async (_req, res) => answerNotFound(res)
       : (_req, res) => answerNotFound(res),
-  protectedPorts: () => [],
+  protectedPorts: () => [...protectedPorts],
 });
+
+/** 시험이 정한 고정 정책의 hub. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
+export function fixedPolicyRelayHub(
+  owner: Pick<TieredOwner, "acquire" | "within">,
+  policy: FixedRelayPolicy
+): RelayHub {
+  return owner.acquire(
+    () => {
+      const hub = createRelayHub();
+      hub.attach(fixedHooks(policy));
+      return hub;
+    },
+    (hub, deadline) => deadline.within(hub.close(), "RELAY_HUB_CLOSE"),
+    "the relay hub"
+  );
+}
 
 /** 고정 정책(`fixedHooks`)의 hub. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
 export function attachedRelayHub(
@@ -136,22 +166,14 @@ export function attachedRelayHub(
       ]
 ): RelayHub {
   if (isTieredCall(args)) {
-    const [owner, toolsEnd = "promise"] = args;
-    return owner.acquire(
-      () => {
-        const hub = createRelayHub();
-        hub.attach(fixedHooks(toolsEnd));
-        return hub;
-      },
-      (hub, deadline) => deadline.within(hub.close(), "RELAY_HUB_CLOSE"),
-      "the relay hub"
-    );
+    const [owner, toolsEnd] = args;
+    return fixedPolicyRelayHub(owner, { toolsEnd });
   }
   const [owner] = args;
   return owner.acquire(
     () => {
       const hub = createRelayHub();
-      hub.attach(fixedHooks("promise"));
+      hub.attach(fixedHooks({}));
       return hub;
     },
     (hub, deadline) => deadline.within(hub.close(), "the relay hub to close"),
