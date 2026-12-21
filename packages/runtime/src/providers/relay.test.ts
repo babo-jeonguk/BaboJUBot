@@ -51,6 +51,7 @@ import {
   type OpenRelay,
   type RelayHooks,
 } from "./relay.ts";
+import { relayDrained } from "./users-ended.ts";
 
 // 대역은 시험이 무장한 목적지 연결과 중계 서버의 듣기·닫기에만 끼어들고(실패·붙잡기), 나머지는 실제 모듈로 넘긴다.
 vi.mock("node:net", async (importOriginal) =>
@@ -88,6 +89,8 @@ declare module "@babojubot/process/test-support" {
     RELAY_TUNNEL_CLOSED: Record<string, never>;
     /** 중계의 닫기가 끝나기까지. */
     RELAY_CLOSE: Record<string, never>;
+    /** 중계를 쓴 쪽이 끝났는지 정해지기까지. */
+    RELAY_USERS_END: Record<string, never>;
     /** 중계의 역방향 주소를 얻기까지. */
     RELAY_ORIGIN: Record<string, never>;
     /** 정책 다시 보기가 끝나기까지. */
@@ -1377,6 +1380,13 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     expect(failedAt).toEqual([socketOf(relay, relaySockets.egress)]);
     expect(existsSync(relay.directory)).toBe(true);
     expect(warned.mock.calls).toEqual([[keptWarning(relay, "EBUSY")]]);
+    // 닫히지 않은 서버가 남았으니 이 중계를 쓴 쪽이 끝났다고 앞당겨 알리지 않는다.
+    expect(
+      await folders.wait(
+        folders.observe(relayDrained(relay), "the relay's users ending"),
+        "RELAY_USERS_END"
+      )
+    ).toBe("unknown");
   });
 
   // 남긴 폴더는 소유자의 마지막 단계가 모든 놓기·판정이 실패 없이 끝났을 때만 지운다.
