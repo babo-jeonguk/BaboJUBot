@@ -1,4 +1,5 @@
 import net from "node:net";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   StageTimeout,
@@ -9,6 +10,7 @@ import {
 } from "@babojubot/process/test-support";
 import { expect, it, vi } from "vitest";
 import {
+  RelayCloseFailure,
   failingRelayCloses,
   holdingConnectsDuring,
   holdsOwner,
@@ -22,6 +24,10 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 붙잡은 연결의 대역 시험 폴더가 만들어지기까지. */
     CONNECT_FAILURE_FOLDER: Record<string, never>;
+    /** 대역 시험이 폴더에 파일을 쓰는 단계. */
+    CONNECT_FAILURE_IO: Record<string, never>;
+    /** 듣기를 시작하지 못한 서버가 그 실패를 알리기까지. */
+    CONNECT_FAILURE_LISTEN: Record<string, never>;
   }
 }
 
@@ -220,3 +226,35 @@ it.skipIf(process.platform === "win32")(
     expect(late).toEqual([]);
   }
 );
+
+// 제품이 실제 닫기의 실패를 삼키고 이행해도, 판정은 대역이 본 실제 닫기의 실패로 그 정리를 실패시킨다.
+it("fails the judgement when a real relay close failed though the product's close fulfilled", async () => {
+  const rounds = testedRoundsOn(folders, manualClock(), "quick", {
+    lateFailure: vi.fn<(failure: Error) => void>(),
+  });
+  const judging = rounds.owner;
+  const dir = await folders.within(
+    folders.make("close-real-failure-"),
+    "CONNECT_FAILURE_FOLDER"
+  );
+  const at = path.join(dir, "relay.sock");
+  // 자리에 파일이 있어 듣기가 실패한 서버는 닫기도 실제로 실패한다(듣지 않는 서버).
+  await folders.step("CONNECT_FAILURE_IO", () => writeFile(at, ""));
+  const { result: server } = failingRelayCloses(
+    judging,
+    { matches: (address) => address === at },
+    () => net.createServer(),
+    (made) =>
+      new Promise<void>((closed) => {
+        made.close(() => closed());
+      })
+  );
+  const refused = folders.observe(server, "error");
+  server.listen(at);
+  await folders.wait(refused, "CONNECT_FAILURE_LISTEN");
+  expect(await rounds.settle()).toEqual([
+    failureOf(RelayCloseFailure, {
+      detail: { code: "REAL_CLOSE_FAILED", addresses: [at] },
+    }),
+  ]);
+});
