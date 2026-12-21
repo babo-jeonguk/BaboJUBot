@@ -1,10 +1,33 @@
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import net from "node:net";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { within } from "@babojubot/process/test-support";
-import { readyLine, testFolders } from "@babojubot/process/testing";
+import {
+  lineMatching,
+  OutputLines,
+  stageTierMs,
+} from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** testing 시험 폴더가 만들어지기까지. */
+    TESTING_FOLDER: Record<string, never>;
+    /** 가짜 HTTP 서버가 준비 줄을 알리기까지. */
+    TESTING_SERVER_READY: Record<string, never>;
+    /** 가짜 HTTP 서버가 다음 줄을 알리기까지. */
+    TESTING_SERVER_LINE: Record<string, never>;
+    /** 가짜 HTTP 서버가 종료하고 출력이 닫히기까지. */
+    TESTING_SERVER_END: Record<string, never>;
+    /** 원시 요청 소켓이 연결되기까지. */
+    TESTING_SOCKET_CONNECT: Record<string, never>;
+    /** 원시 요청 소켓이 닫히기까지. */
+    TESTING_SOCKET_CLOSE: Record<string, never>;
+    /** 실제 HTTP 요청·본문. */
+    TESTING_REQUEST: Record<string, never>;
+    /** 응답 본문 읽기. */
+    TESTING_RESPONSE_BODY: Record<string, never>;
+  }
+}
 
 // 자식의 import에는 파일 주소를 넘긴다. Windows 경로(`C:\\…`)는 ESM import가 받지 않는다.
 const testing = new URL("./testing.ts", import.meta.url).href;
@@ -15,6 +38,14 @@ const script = `
   import http from "node:http";
   import { once } from "node:events";
   const { answering } = await import(${JSON.stringify(testing)});
+  process.on("uncaughtExceptionMonitor", (error) => {
+    const cause = error.cause;
+    process.stderr.write("@failure " + JSON.stringify({
+      class: error.constructor.name,
+      causeClass: cause instanceof Error ? cause.constructor.name : typeof cause,
+      causeMessage: cause instanceof Error ? cause.message : String(cause),
+    }) + "\\n");
+  });
   const server = http.createServer(
     answering(async (req, res) => {
       if (req.url === "/fail") throw new Error("handler broke");
@@ -31,16 +62,27 @@ const script = `
         res.end("read");
         return;
       }
-      res.end("bye", () => process.exit(0));
+      if (req.url === "/exit") {
+        res.end("bye", () => process.exit(0));
+        return;
+      }
+      res.statusCode = 404;
+      res.end("not found");
     })
   );
   server.listen(0, "127.0.0.1", () => console.log(server.address().port + "\\nlistening"));
 `;
 
-const programs = testFolders();
+const programs = testFolders({ tier: "process" });
+
+const monitorEvents = (stderr: string) =>
+  stderr
+    .split("\n")
+    .filter((line) => line.startsWith("@failure "))
+    .map((line) => JSON.parse(line.slice("@failure ".length)) as unknown);
 
 /**
- * `line(text)`는 자식이 끝난 뒤에도 출력이 끝날 때까지 읽는다(`readyLine`).
+ * `line(text)`는 자식이 끝난 뒤에도 출력이 끝날 때까지 읽는다(`OutputLines`).
  * 출력(`stderr()`)은 `ended()`가 끝과 출력 닫힘을 함께 본 뒤에 단언한다.
  */
 async function startFake() {
@@ -51,50 +93,104 @@ async function startFake() {
   );
   // 끝(exit)과 출력의 끝을 함께 본 뒤에 오는 신호. IPC 채널이 없는 자식의 `close`는 끝나고 stdout·stderr가 모두 닫힌 뒤에 온다
   // (Node child_process 'close'). `exit` 때는 stderr의 마지막 조각이 아직 닿지 않았을 수 있다.
-  const ended = awaitedLater(
-    once(child, "close").then(([code]) => code as number | null)
-  );
+  const endedObservation = programs.observe(child, "close");
+  const outLines = new OutputLines(child);
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
   child.stderr.on("data", (chunk) => (stderr += chunk));
+  await programs.wait(
+    programs.observe(outLines, "line", {
+      until: lineMatching("listening"),
+    }),
+    "TESTING_SERVER_READY",
+    { cap: stageTierMs.boot }
+  );
   const line = (text: string) =>
-    readyLine(child, text).catch((error: unknown) => {
-      throw new Error(`fake server did not print "${text}": ${stderr}`, {
-        cause: error,
+    programs
+      .wait(
+        programs.observe(outLines, "line", {
+          until: lineMatching(text),
+        }),
+        "TESTING_SERVER_LINE"
+      )
+      .then(() => text)
+      .catch((error: unknown) => {
+        throw new Error(`fake server did not print "${text}": ${stderr}`, {
+          cause: error,
+        });
       });
-    });
-  await line("listening");
   return {
     port: Number(stdout.split("\n")[0]),
-    ended: () =>
-      within(
-        ended,
-        10_000,
-        `fake server ${child.pid} did not end with its output closed`
-      ),
+    ended: async () =>
+      (await programs.wait(endedObservation, "TESTING_SERVER_END"))[0] as
+        number | null,
     line,
     stderr: () => stderr,
   };
 }
 
 async function rawRequest(port: number, text: string) {
-  const socket = net.connect(port, "127.0.0.1");
-  await once(socket, "connect");
-  socket.write(text);
-  return socket;
+  const connection = programs.acquire(
+    () => {
+      const socket = net.connect(port, "127.0.0.1");
+      // 소켓을 만들자마자 닫힘을 듣는다: 정리가 끊은 소켓의 닫힘을 놓치지 않는다.
+      const closed = new Promise<void>((resolve) =>
+        socket.once("close", () => resolve())
+      );
+      return { socket, closed };
+    },
+    async ({ socket, closed }, deadline) => {
+      socket.destroy();
+      await deadline.within(closed, "TESTING_SOCKET_CLOSE");
+    },
+    "the raw request socket"
+  );
+  await programs.wait(
+    programs.observe(connection.socket, "connect"),
+    "TESTING_SOCKET_CONNECT"
+  );
+  await programs.step("TESTING_REQUEST", async () => {
+    connection.socket.write(text);
+  });
+  return connection.socket;
 }
 
 it("answers a failed fake-server handler with a 500 and reports the failure as an uncaught error", async () => {
   const fake = await startFake();
-  const response = await fetch(`http://127.0.0.1:${fake.port}/fail`);
-  expect(response.status).toBe(500);
-  expect(await response.text()).toContain("handler broke");
+  const response = await programs.step("TESTING_REQUEST", () =>
+    fetch(`http://127.0.0.1:${fake.port}/fail`)
+  );
+  const body = await programs.step("TESTING_RESPONSE_BODY", () =>
+    response.text()
+  );
+  expect({
+    status: response.status,
+    statusText: response.statusText,
+    contentType: response.headers.get("content-type"),
+    firstLine: body.split("\n")[0],
+    restIsStack: body
+      .split("\n")
+      .slice(1)
+      .every((line) => line.startsWith("    at ")),
+  }).toEqual({
+    status: 500,
+    statusText: "Internal Server Error",
+    contentType: "text/plain",
+    firstLine: "fake server failed: Error: handler broke",
+    restIsStack: true,
+  });
   expect(await fake.ended()).toBe(1);
+  expect(monitorEvents(fake.stderr())).toEqual([
+    {
+      class: "Error",
+      causeClass: "Error",
+      causeMessage: "handler broke",
+    },
+  ]);
   expect(fake.stderr()).toContain(
     "가짜 HTTP 서버가 GET /fail을 처리하지 못했다"
   );
-  expect(fake.stderr()).toContain("handler broke");
 });
 
 it("still reports a handler failure that comes after the client left before the reply", async () => {
@@ -104,12 +200,20 @@ it("still reports a handler failure that comes after the client left before the 
     "GET /fail-after-leave HTTP/1.1\r\nHost: x\r\n\r\n"
   );
   await fake.line("arrived");
-  socket.destroy();
+  await programs.step("TESTING_REQUEST", async () => {
+    socket.destroy();
+  });
   expect(await fake.ended()).toBe(1);
+  expect(monitorEvents(fake.stderr())).toEqual([
+    {
+      class: "Error",
+      causeClass: "Error",
+      causeMessage: "handler broke after the client left",
+    },
+  ]);
   expect(fake.stderr()).toContain(
     "가짜 HTTP 서버가 GET /fail-after-leave을 처리하지 못했다"
   );
-  expect(fake.stderr()).toContain("handler broke after the client left");
 });
 
 it("does not report the client's own cancellation while the handler reads the request", async () => {
@@ -119,11 +223,16 @@ it("does not report the client's own cancellation while the handler reads the re
     "POST /read-body HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\npartial"
   );
   await fake.line("reading");
-  socket.destroy();
+  await programs.step("TESTING_REQUEST", async () => {
+    socket.destroy();
+  });
   // 서버가 끊긴 요청을 처리한 뒤에 끝내라고 한다. 그 사이 실패를 알렸다면 자식은 그 오류로 먼저 끝난다.
   await fake.line("request closed");
-  const bye = await fetch(`http://127.0.0.1:${fake.port}/exit`);
-  expect(await bye.text()).toBe("bye");
+  const bye = await programs.step("TESTING_REQUEST", () =>
+    fetch(`http://127.0.0.1:${fake.port}/exit`)
+  );
+  const body = await programs.step("TESTING_RESPONSE_BODY", () => bye.text());
+  expect(body).toBe("bye");
   expect(await fake.ended()).toBe(0);
-  expect(fake.stderr()).not.toContain("처리하지 못했다");
+  expect(monitorEvents(fake.stderr())).toEqual([]);
 });

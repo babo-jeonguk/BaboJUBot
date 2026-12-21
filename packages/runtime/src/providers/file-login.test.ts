@@ -15,17 +15,27 @@ import {
   orIfMissing,
 } from "@babojubot/contracts";
 import { fileLinks } from "@babojubot/process/test-support";
-import {
-  awaitedLater,
-  folderMakeMs,
-  type Acquiring,
-} from "@babojubot/process/test-cleanup";
+import { awaitedLater, type Acquiring } from "@babojubot/process/test-cleanup";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileLogin, type FileLoginShape } from "./file-login.ts";
 import { readRegularFile } from "./regular-file.ts";
 import { attemptFolder } from "./attempt-folder.ts";
-import { waitMs } from "./test-support.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** file-login 시험 폴더가 만들어지기까지. */
+    FILE_LOGIN_FOLDER: Record<string, never>;
+    /** file-login 시험의 파일 읽기·쓰기·목록·링크 확인. */
+    FILE_LOGIN_FS: Record<string, never>;
+    /** 맡긴 로그인 준비가 끝나기까지. */
+    FILE_LOGIN_PREPARE: Record<string, never>;
+    /** 맡긴 로그인 자리 표시 배치가 끝나기까지. */
+    FILE_LOGIN_PLACE: Record<string, never>;
+    /** 둘째 로그인 시도가 자리에 닿기까지 기다리는 단계. */
+    FILE_LOGIN_ARRIVED: Record<string, never>;
+  }
+}
 
 const attemptAt = (folder: string) =>
   attemptFolder(folder, { kind: "attempt folder", connection: "test" });
@@ -122,6 +132,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     default: { ...real, writeFile, open, rename },
   };
 });
+const folders = testFolders({ tier: "quick" });
 afterEach(() => {
   race.holdFirstWrite = undefined;
   race.onOpen = undefined;
@@ -129,8 +140,6 @@ afterEach(() => {
   race.published = undefined;
   race.turnRequested = undefined;
 });
-
-const folders = testFolders();
 const windows = process.platform === "win32";
 const organizationId = "0b7f3c1e-0000-4000-8000-000000000002";
 
@@ -154,17 +163,10 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
   it("does not follow a folder link to the connection's own login", async () => {
     const root = await folders.within(
       folders.make("babojubot-file-login-"),
-      folderMakeMs,
-      "the login folder was not made"
+      "FILE_LOGIN_FOLDER"
     );
     const login = fileLogin(root, "nested", nested);
     const original = path.join(root, "providers", "nested", "login", "token");
-    await mkdir(path.dirname(original), { recursive: true });
-    await writeFile(original, "REAL LOGIN");
-
-    const prepared = await login.prepare(organizationId, true);
-    if (prepared.refusal !== undefined || !prepared.attemptLogin)
-      throw new Error(`no isolated login: ${prepared.refusal}`);
     const organization = path.join(
       root,
       "providers",
@@ -172,51 +174,74 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       "organizations",
       organizationId
     );
-    await mkdir(path.join(organization, ".gemini"), { recursive: true });
-    // .gemini/antigravity-cli → providers/nested/login
-    await symlink(
-      path.dirname(original),
-      path.join(organization, ".gemini", "antigravity-cli"),
-      "junction"
+    await folders.step("FILE_LOGIN_FS", async () => {
+      await mkdir(path.dirname(original), { recursive: true });
+      await writeFile(original, "REAL LOGIN");
+    });
+
+    const prepared = await folders.step("FILE_LOGIN_PREPARE", () =>
+      login.prepare(organizationId, true)
     );
+    if (prepared.refusal !== undefined || !prepared.attemptLogin)
+      throw new Error(`no isolated login: ${prepared.refusal}`);
+    await folders.step("FILE_LOGIN_FS", async () => {
+      await mkdir(path.join(organization, ".gemini"), { recursive: true });
+      // .gemini/antigravity-cli → providers/nested/login
+      await symlink(
+        path.dirname(original),
+        path.join(organization, ".gemini", "antigravity-cli"),
+        "junction"
+      );
+    });
     const attempt = await folders.within(
       folders.make("babojubot-attempt-"),
-      folderMakeMs,
-      "the attempt folder was not made"
+      "FILE_LOGIN_FOLDER"
     );
 
-    await expect(
-      prepared.attemptLogin(attemptAt(attempt), "grant")
-    ).rejects.toMatchObject({
+    const failed = await folders.rejection(
+      folders.acquire(
+        () => prepared.attemptLogin!(attemptAt(attempt), "grant"),
+        "ends by itself",
+        "placing the login stand-in"
+      ),
+      "FILE_LOGIN_PLACE"
+    );
+    expect(failed).toMatchObject({
       message:
         "the login place in the organization folder is not a folder; the stand-in was not placed",
     });
-    expect(await readFile(original, "utf8")).toBe("REAL LOGIN");
+    expect(
+      await folders.step("FILE_LOGIN_FS", () => readFile(original, "utf8"))
+    ).toBe("REAL LOGIN");
   });
 
   it("places the stand-in in the organization's own folders", async () => {
     const root = await folders.within(
       folders.make("babojubot-file-login-"),
-      folderMakeMs,
-      "the login folder was not made"
+      "FILE_LOGIN_FOLDER"
     );
     const login = fileLogin(root, "nested", nested);
-    const prepared = await login.prepare(organizationId, true);
+    const prepared = await folders.step("FILE_LOGIN_PREPARE", () =>
+      login.prepare(organizationId, true)
+    );
     if (prepared.refusal !== undefined || !prepared.attemptLogin)
       throw new Error(`no isolated login: ${prepared.refusal}`);
     const attempt = await folders.within(
       folders.make("babojubot-attempt-"),
-      folderMakeMs,
-      "the attempt folder was not made"
+      "FILE_LOGIN_FOLDER"
     );
 
-    const placed = await prepared.attemptLogin(attemptAt(attempt), "grant");
-    expect(await readFile(placed.source, "utf8")).toBe(
-      JSON.stringify({ token: "grant" })
+    const placed = await folders.step("FILE_LOGIN_PLACE", () =>
+      prepared.attemptLogin!(attemptAt(attempt), "grant")
     );
-    expect(await readFile(placed.target, "utf8")).toBe(
-      JSON.stringify({ token: "" })
-    );
+    const contents = await folders.step("FILE_LOGIN_FS", async () => [
+      await readFile(placed.source, "utf8"),
+      await readFile(placed.target, "utf8"),
+    ]);
+    expect(contents).toEqual([
+      JSON.stringify({ token: "grant" }),
+      JSON.stringify({ token: "" }),
+    ]);
   });
 
   // 격리 실행의 컨테이너가 심어 둔 링크는 격리를 끈 뒤에도 남는다. 이 컴퓨터의 실행이 조직 자리에 링크를 만들며 그 링크를 따라가면
@@ -224,13 +249,10 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
   it("does not follow a folder link an isolated run left when a host run links the login", async () => {
     const root = await folders.within(
       folders.make("babojubot-file-login-"),
-      folderMakeMs,
-      "the login folder was not made"
+      "FILE_LOGIN_FOLDER"
     );
     const login = fileLogin(root, "nested", nested);
     const original = path.join(root, "providers", "nested", "login", "token");
-    await mkdir(path.dirname(original), { recursive: true });
-    await writeFile(original, "REAL LOGIN");
     const organization = path.join(
       root,
       "providers",
@@ -238,17 +260,29 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       "organizations",
       organizationId
     );
-    await mkdir(path.join(organization, ".gemini"), { recursive: true });
-    await symlink(
-      path.dirname(original),
-      path.join(organization, ".gemini", "antigravity-cli"),
-      "junction"
-    );
+    await folders.step("FILE_LOGIN_FS", async () => {
+      await mkdir(path.dirname(original), { recursive: true });
+      await writeFile(original, "REAL LOGIN");
+      await mkdir(path.join(organization, ".gemini"), { recursive: true });
+      await symlink(
+        path.dirname(original),
+        path.join(organization, ".gemini", "antigravity-cli"),
+        "junction"
+      );
+    });
 
-    await expect(login.prepare(organizationId, false)).rejects.toThrow(
-      /not a folder/
+    const failed = await folders.rejection(
+      folders.acquire(
+        () => login.prepare(organizationId, false),
+        "ends by itself",
+        "preparing the login"
+      ),
+      "FILE_LOGIN_PREPARE"
     );
-    expect(await readFile(original, "utf8")).toBe("REAL LOGIN");
+    expect((failed as Error).message).toMatch(/not a folder/);
+    expect(
+      await folders.step("FILE_LOGIN_FS", () => readFile(original, "utf8"))
+    ).toBe("REAL LOGIN");
   });
 
   // 자리 표시는 완성된 파일로 한 번에 나타나야 하고, 먼저 게시한 것은 바뀌면 안 된다(그 위에 넣은 컨테이너의 마운트가 떨어진다).
@@ -257,11 +291,12 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
   it("lets two attempts of one organization place the stand-in one after the other, never replacing the one placed first", async () => {
     const root = await folders.within(
       folders.make("babojubot-file-login-"),
-      folderMakeMs,
-      "the login folder was not made"
+      "FILE_LOGIN_FOLDER"
     );
     const login = fileLogin(root, "nested", nested);
-    const prepared = await login.prepare(organizationId, true);
+    const prepared = await folders.step("FILE_LOGIN_PREPARE", () =>
+      login.prepare(organizationId, true)
+    );
     if (prepared.refusal !== undefined || !prepared.attemptLogin)
       throw new Error(`no isolated login: ${prepared.refusal}`);
     const attemptLogin = prepared.attemptLogin;
@@ -283,13 +318,11 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
     race.published = published;
     const first = await folders.within(
       folders.make("babojubot-attempt-"),
-      folderMakeMs,
-      "the attempt folder was not made"
+      "FILE_LOGIN_FOLDER"
     );
     const second = await folders.within(
       folders.make("babojubot-attempt-"),
-      folderMakeMs,
-      "the attempt folder was not made"
+      "FILE_LOGIN_FOLDER"
     );
     const secondAttempt: {
       done?: Acquiring<Awaited<ReturnType<typeof attemptLogin>>>;
@@ -297,6 +330,8 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
     let checkedWhilePlacing = false;
     let turnsWhileHeld: string[] = [];
     const opened: string[] = [];
+    let releaseFirst: (() => void) | undefined;
+    folders.atClose(() => releaseFirst?.());
     race.holdFirstWrite = {
       in: placeFolder,
       hold: async (write) => {
@@ -317,48 +352,50 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
           opened,
         };
         // 본문은 첫 시도가 끝난 뒤에 둘째 시도의 결과를 받는다.
-        secondAttempt.done = awaitedLater(
-          folders.acquire(
-            () => attemptLogin(attemptAt(second), "grant-two"),
-            "ends by itself",
-            "the second login attempt",
-            { startMs: waitMs }
-          )
+        const secondRun = folders.acquire(
+          () => attemptLogin(attemptAt(second), "grant-two"),
+          "ends by itself",
+          "the second login attempt"
         );
-        await secondArrived.arrived(
-          waitMs,
-          "the second login attempt did not reach the place",
-          secondAttempt.done
-        );
+        secondAttempt.done = awaitedLater(secondRun);
+        releaseFirst = () => secondArrived.fire();
+        await folders.wait(secondArrived.arrived, "FILE_LOGIN_ARRIVED", {
+          unless: secondRun,
+        });
         turnsWhileHeld = [...turn.requested];
         await write();
       },
     };
 
-    const placed = await attemptLogin(attemptAt(first), "grant-one");
+    const firstAttempt = folders.acquire(
+      () => attemptLogin(attemptAt(first), "grant-one"),
+      "ends by itself",
+      "the first login attempt"
+    );
+    const placed = await folders.within(firstAttempt, "FILE_LOGIN_PLACE");
     if (!secondAttempt.done)
       throw new Error("the second login attempt was not started");
-    const other = await folders.within(
-      secondAttempt.done,
-      waitMs,
-      "the second login attempt did not end"
-    );
+    const other = await folders.within(secondAttempt.done, "FILE_LOGIN_PLACE");
+    await secondAttempt.done;
     expect(checkedWhilePlacing).toBe(false);
     // 첫 쓰기를 붙잡은 동안 둘째 시도가 그 자리의 차례를 청해 기다렸다(붙잡기가 실제로 그 사이를 만들었다).
     expect(turnsWhileHeld).toEqual([place]);
     // 감시가 이 시험의 자리 표시 폴더를 실제로 보았다(고르기가 어긋나 감시가 꺼진 채 통과하지 않게).
     expect(opened.length).toBeGreaterThan(0);
     expect(published.renamed).toHaveLength(1);
-    expect(placed.target).toBe(place);
-    expect(other.target).toBe(place);
-    expect(await readFile(placed.source, "utf8")).toBe(
-      JSON.stringify({ token: "grant-one" })
-    );
-    expect(await readFile(other.source, "utf8")).toBe(
-      JSON.stringify({ token: "grant-two" })
-    );
-    expect(await readFile(place, "utf8")).toBe(JSON.stringify({ token: "" }));
-    expect(await readdir(path.dirname(place))).toEqual(["token"]);
+    expect([placed.target, other.target]).toEqual([place, place]);
+    const contents = await folders.step("FILE_LOGIN_FS", async () => [
+      await readFile(placed.source, "utf8"),
+      await readFile(other.source, "utf8"),
+      await readFile(place, "utf8"),
+      await readdir(path.dirname(place)),
+    ]);
+    expect(contents).toEqual([
+      JSON.stringify({ token: "grant-one" }),
+      JSON.stringify({ token: "grant-two" }),
+      JSON.stringify({ token: "" }),
+      ["token"],
+    ]);
   });
 
   // 격리를 끈 실행은 조직 자리의 자리 표시를 지우고 연결의 로그인 링크를 두며, 그 자리의 보통 파일은 연결 폴더의 set-aside로 옮긴다.
@@ -369,8 +406,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const root = await folders.within(
         folders.make("babojubot-file-login-"),
-        folderMakeMs,
-        "the login folder was not made"
+        "FILE_LOGIN_FOLDER"
       );
       let hostRun = false;
       let swapped = false;
@@ -388,38 +424,48 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
         },
       });
       const original = path.join(root, "providers", "nested", "login", "token");
-      await mkdir(path.dirname(original), { recursive: true });
-      await writeFile(original, "REAL LOGIN");
-      const isolated = await login.prepare(organizationId, true);
+      await folders.step("FILE_LOGIN_FS", async () => {
+        await mkdir(path.dirname(original), { recursive: true });
+        await writeFile(original, "REAL LOGIN");
+      });
+      const isolated = await folders.step("FILE_LOGIN_PREPARE", () =>
+        login.prepare(organizationId, true)
+      );
       if (isolated.refusal !== undefined || !isolated.attemptLogin)
         throw new Error(`no isolated login: ${isolated.refusal}`);
-      await isolated.attemptLogin(
-        attemptAt(
-          await folders.within(
-            folders.make("babojubot-attempt-"),
-            folderMakeMs,
-            "the attempt folder was not made"
-          )
-        ),
-        "grant"
+      const attempt = await folders.within(
+        folders.make("babojubot-attempt-"),
+        "FILE_LOGIN_FOLDER"
+      );
+      await folders.step("FILE_LOGIN_PLACE", () =>
+        isolated.attemptLogin!(attemptAt(attempt), "grant")
       );
 
       hostRun = true;
       warned.mockClear().mockImplementation(() => {});
-      await login.prepare(organizationId, false);
+      await folders.step("FILE_LOGIN_PREPARE", () =>
+        login.prepare(organizationId, false)
+      );
       expect(swapped).toBe(true);
       // 확인해 보니 자리 표시가 아니어서 되돌린 것은 지운 것이 아니다. 그 까닭을 남긴다.
-      expect(warned.mock.calls.map(([line]) => String(line))).toContain(
-        "[provider] a file put in place of the Nested login stand-in after it was checked was put back; it is not removed"
-      );
+      expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
+        "[provider] a file put in place of the Nested login stand-in after it was checked was put back; it is not removed",
+        "[provider] a file at an organization's Nested login place was moved to the connection's set-aside folder, not used as the connection's login",
+      ]);
       const setAside = path.join(root, "providers", "nested", "set-aside");
-      const kept = await Promise.all(
-        (await readdir(setAside)).map((name) =>
-          readFile(path.join(setAside, name), "utf8")
-        )
+      const [kept, originalContent] = await folders.step(
+        "FILE_LOGIN_FS",
+        async () => [
+          await Promise.all(
+            (await readdir(setAside)).map((name) =>
+              readFile(path.join(setAside, name), "utf8")
+            )
+          ),
+          await readFile(original, "utf8"),
+        ]
       );
       expect(kept).toEqual(["agent file"]);
-      expect(await readFile(original, "utf8")).toBe("REAL LOGIN");
+      expect(originalContent).toBe("REAL LOGIN");
     }
   );
 
@@ -430,8 +476,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const root = await folders.within(
         folders.make("babojubot-file-login-"),
-        folderMakeMs,
-        "the login folder was not made"
+        "FILE_LOGIN_FOLDER"
       );
       let hostRun = false;
       const login = fileLogin(root, "nested", {
@@ -449,25 +494,28 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
         },
       });
       const original = path.join(root, "providers", "nested", "login", "token");
-      await mkdir(path.dirname(original), { recursive: true });
-      await writeFile(original, "REAL LOGIN");
-      const isolated = await login.prepare(organizationId, true);
+      await folders.step("FILE_LOGIN_FS", async () => {
+        await mkdir(path.dirname(original), { recursive: true });
+        await writeFile(original, "REAL LOGIN");
+      });
+      const isolated = await folders.step("FILE_LOGIN_PREPARE", () =>
+        login.prepare(organizationId, true)
+      );
       if (isolated.refusal !== undefined || !isolated.attemptLogin)
         throw new Error(`no isolated login: ${isolated.refusal}`);
-      await isolated.attemptLogin(
-        attemptAt(
-          await folders.within(
-            folders.make("babojubot-attempt-"),
-            folderMakeMs,
-            "the attempt folder was not made"
-          )
-        ),
-        "grant"
+      const attempt = await folders.within(
+        folders.make("babojubot-attempt-"),
+        "FILE_LOGIN_FOLDER"
+      );
+      await folders.step("FILE_LOGIN_PLACE", () =>
+        isolated.attemptLogin!(attemptAt(attempt), "grant")
       );
 
       hostRun = true;
       warned.mockClear().mockImplementation(() => {});
-      await login.prepare(organizationId, false);
+      await folders.step("FILE_LOGIN_PREPARE", () =>
+        login.prepare(organizationId, false)
+      );
       const kept = warned.mock.calls.flatMap(([line]) => {
         const found =
           /^\[provider\] a file put in place of the Nested login stand-in was kept as "(.+)" in the organization folder$/.exec(
@@ -488,7 +536,9 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
         organizationId
       );
       expect(
-        await readFile(path.join(organizationFolder, kept[0]!), "utf8")
+        await folders.step("FILE_LOGIN_FS", () =>
+          readFile(path.join(organizationFolder, kept[0]!), "utf8")
+        )
       ).toBe(JSON.stringify({ token: "" }));
     }
   );
@@ -496,17 +546,17 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
   it("leaves no temporary file in the organization folder when writing the stand-in fails", async () => {
     const root = await folders.within(
       folders.make("babojubot-file-login-"),
-      folderMakeMs,
-      "the login folder was not made"
+      "FILE_LOGIN_FOLDER"
     );
     const login = fileLogin(root, "nested", nested);
-    const prepared = await login.prepare(organizationId, true);
+    const prepared = await folders.step("FILE_LOGIN_PREPARE", () =>
+      login.prepare(organizationId, true)
+    );
     if (prepared.refusal !== undefined || !prepared.attemptLogin)
       throw new Error(`no isolated login: ${prepared.refusal}`);
     const attempt = await folders.within(
       folders.make("babojubot-attempt-"),
-      folderMakeMs,
-      "the attempt folder was not made"
+      "FILE_LOGIN_FOLDER"
     );
     const place = path.join(
       root,
@@ -523,9 +573,17 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       in: path.join(realpathSync(root), path.relative(root, place)),
       error: full,
     };
-    await expect(
-      prepared.attemptLogin(attemptAt(attempt), "grant")
-    ).rejects.toBe(full);
-    expect(await readdir(place)).toEqual([]);
+    const failed = await folders.rejection(
+      folders.acquire(
+        () => prepared.attemptLogin!(attemptAt(attempt), "grant"),
+        "ends by itself",
+        "placing the login stand-in"
+      ),
+      "FILE_LOGIN_PLACE"
+    );
+    expect(failed).toBe(full);
+    expect(await folders.step("FILE_LOGIN_FS", () => readdir(place))).toEqual(
+      []
+    );
   });
 });

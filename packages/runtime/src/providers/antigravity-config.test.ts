@@ -2,12 +2,16 @@ import { execFile } from "node:child_process";
 import {
   chmod,
   mkdir,
+  mkdtemp,
   readdir,
   readFile,
   realpath,
   writeFile,
 } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { removeFolder } from "@babojubot/process/remove-folder";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   cleanupAntigravityWorkspaces,
@@ -21,11 +25,22 @@ import {
   ownerMark,
   readCleanupReasons,
 } from "./antigravity-config.ts";
-import { folderMakeMs } from "@babojubot/process/test-cleanup";
-import { permissionDenial } from "@babojubot/process/test-support";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { request, runnerMs, antigravityCallLimits } from "./test-support.ts";
+import { permissionDenial, stageTierMs } from "@babojubot/process/test-support";
+import { request, antigravityCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** Antigravity 설정 시험 폴더가 만들어지기까지. */
+    AGY_CONFIG_FOLDER: Record<string, never>;
+    /** 설정 시험 폴더를 정리에서 지우기까지. */
+    AGY_CONFIG_FOLDER_REMOVE: Record<string, never>;
+    /** 맡긴 설정 정리 스크립트 실행이 끝나기까지. */
+    AGY_CONFIG_RUN: Record<string, never>;
+    /** 설정 시험의 파일 읽기·쓰기·경로 확인. */
+    AGY_CONFIG_READ: Record<string, never>;
+  }
+}
 
 /**
  * 그 시험의 작업 폴더에서 도는 설정 스크립트의 `runTree` 결과만 `result`로 갈음하고, 그 밖의 실행은 실제로 돈다.
@@ -60,11 +75,10 @@ const stoppedBySignal = () => ({
   stderr: Buffer.alloc(0),
   stopped: "limit",
 });
+const folders = testFolders({ tier: "process" });
 afterEach(() => {
   tree = undefined;
 });
-
-const folders = testFolders();
 const providers = providerOwnership(folders);
 const createAntigravityProvider = providers.owning(
   unownedAntigravityProvider,
@@ -72,18 +86,22 @@ const createAntigravityProvider = providers.owning(
 );
 const ownedLeftover = JSON.stringify({ babojubotOwner: ownerMark });
 async function workspace() {
-  const created = await folders.within(
-    folders.make("agy-config-"),
-    folderMakeMs,
-    "the configuration workspace was not made"
+  const folder = folders.acquire(
+    () => mkdtemp(path.join(tmpdir(), "agy-config-")),
+    (created, deadline) =>
+      deadline.within(removeFolder(created), "AGY_CONFIG_FOLDER_REMOVE"),
+    "a configuration workspace folder"
   );
-  const root = await realpath(created);
+  const created = await folders.within(folder, "AGY_CONFIG_FOLDER");
+  const root = await folders.step("AGY_CONFIG_READ", () => realpath(created));
   const cwd = path.join(root, "organizations/one/shared");
   const agents = path.join(cwd, ".agents");
   const otherCwd = path.join(root, "organizations/two/shared");
   const otherAgents = path.join(otherCwd, ".agents");
-  await mkdir(agents, { recursive: true });
-  await mkdir(otherAgents, { recursive: true });
+  await folders.step("AGY_CONFIG_READ", async () => {
+    await mkdir(agents, { recursive: true });
+    await mkdir(otherAgents, { recursive: true });
+  });
   const execute = () =>
     createAntigravityProvider({
       dataDir: root,
@@ -100,7 +118,12 @@ async function workspace() {
       },
       { signal: new AbortController().signal, emit: async () => {} }
     );
+  const close = async () => {
+    await folder;
+    await folders.end(folder);
+  };
   return {
+    close,
     root,
     cwd,
     agents,
@@ -150,40 +173,50 @@ const script = (
   plan: Record<string, unknown> = {},
   preload = interrupt
 ) =>
-  new Promise<{ status: number; stderr: string }>((resolve) => {
-    const child = folders.ownChild(() =>
-      execFile(
-        process.execPath,
-        [
-          "--import",
-          `data:text/javascript,${encodeURIComponent(preload)}`,
-          configScriptFile,
-          JSON.stringify([ownerMark]),
-        ],
-        {
-          cwd,
-          env: {
-            ...(process.env.SystemRoot
-              ? { SystemRoot: process.env.SystemRoot }
-              : {}),
-            PLAN: JSON.stringify(plan),
+  folders.step(
+    "AGY_CONFIG_RUN",
+    () => {
+      const done = Promise.withResolvers<{ status: number; stderr: string }>();
+      let endChild = async () => {};
+      const child = folders.ownChild(() =>
+        execFile(
+          process.execPath,
+          [
+            "--import",
+            `data:text/javascript,${encodeURIComponent(preload)}`,
+            configScriptFile,
+            JSON.stringify([ownerMark]),
+          ],
+          {
+            cwd,
+            env: {
+              ...(process.env.SystemRoot
+                ? { SystemRoot: process.env.SystemRoot }
+                : {}),
+              PLAN: JSON.stringify(plan),
+            },
           },
-        },
-        (error, _stdout, stderr) =>
-          resolve({
-            status: error
-              ? typeof error.code === "number"
-                ? error.code
-                : -1
-              : 0,
-            stderr: String(stderr),
-          })
-      )
-    );
-    // 계획에 따라 자식은 입력을 읽기 전에 끝날 수 있다. 그때의 쓰기 오류(EPIPE)는 예상된 것이며 결과는 종료 코드로 본다.
-    child.stdin!.on("error", () => {});
-    child.stdin!.end();
-  });
+          (error, _stdout, stderr) => {
+            const result = {
+              status: error
+                ? typeof error.code === "number"
+                  ? error.code
+                  : -1
+                : 0,
+              stderr: String(stderr),
+            };
+            void endChild().then(() => done.resolve(result), done.reject);
+          }
+        )
+      );
+      endChild = () => folders.end(child);
+      // 계획에 따라 자식은 입력을 읽기 전에 끝날 수 있다. 그때의 쓰기 오류(EPIPE)는 예상된 것이며 결과는 종료 코드로 본다.
+      child.stdin!.on("error", () => {});
+      child.stdin!.end();
+      return done.promise;
+    },
+    { cap: stageTierMs.boot }
+  );
 const moments = (last: number) => {
   const plans: { swapAt: number; restoreAt: number }[] = [];
   for (let swapAt = 1; swapAt <= last; swapAt++)
@@ -191,54 +224,32 @@ const moments = (last: number) => {
       plans.push({ swapAt, restoreAt });
   return plans;
 };
-const momentWorkers = 8;
 /** 바꿔치기 시험이 도는 마지막 작업 번호. */
 const lastMoment = 10;
-/**
- * 러너 시한은 가장 많이 도는 일꾼이 차례로 도는 계획 수만큼 폴더 만들기와 설정 스크립트 실행을 기다린다.
- * 일꾼이 큐에서 하나씩 가져가 먼저 끝난 일꾼이 하나 더 가져갈 수 있으므로, 가장 많이 도는 일꾼은 `Math.ceil(n / k) + 1`회다.
- */
-const plansPerWorker =
-  Math.ceil(moments(lastMoment).length / momentWorkers) + 1;
-async function atEveryMoment(
-  last: number,
-  attempt: (plan: { swapAt: number; restoreAt: number }) => Promise<number>
-) {
-  const queue = moments(last);
-  const results: number[] = [];
-  await Promise.all(
-    Array.from({ length: momentWorkers }, async () => {
-      for (let plan = queue.shift(); plan; plan = queue.shift())
-        results.push(await attempt(plan));
-    })
-  );
-  return results;
-}
 
-it(
-  "never removes another organization's file when .agents is swapped at any moment",
-  async () => {
-    const results = await atEveryMoment(lastMoment, async (plan) => {
-      const { cwd, agents, config, otherAgents, otherConfig } =
-        await workspace();
+it("never removes another organization's file when .agents is swapped at any moment", async () => {
+  const results: number[] = [];
+  for (const plan of moments(lastMoment)) {
+    const { close, cwd, agents, config, otherAgents, otherConfig } =
+      await workspace();
+    await folders.step("AGY_CONFIG_READ", async () => {
       await writeFile(config, ownedLeftover);
       await writeFile(otherConfig, ownedLeftover);
-      const { status } = await script(cwd, {
-        ...plan,
-        from: agents,
-        to: otherAgents,
-      });
-      expect(await readFile(otherConfig, "utf8")).toBe(ownedLeftover);
-      return status;
     });
-    expect(results).toContain(0);
-    expect(results.some((status) => status !== 0)).toBe(true);
-  },
-  runnerMs(
-    Array.from({ length: plansPerWorker }, () => folderMakeMs),
-    plansPerWorker
-  )
-);
+    const { status } = await script(cwd, {
+      ...plan,
+      from: agents,
+      to: otherAgents,
+    });
+    expect(
+      await folders.step("AGY_CONFIG_READ", () => readFile(otherConfig, "utf8"))
+    ).toBe(ownedLeftover);
+    results.push(status);
+    await close();
+  }
+  expect(results).toContain(0);
+  expect(results.some((status) => status !== 0)).toBe(true);
+});
 
 // 사용자(이 컴퓨터의 Antigravity 실행)가 편집기처럼 다 쓴 임시 파일을 같은 이름으로 옮겨 새 설정을 저장하는 장면을 끼운다.
 // `plan.at`이 "removal"이면 처음 지우는 작업 앞, "name"이면 설정 이름을 옮기거나 지우는 처음 작업 앞이다.
@@ -284,14 +295,20 @@ it.each([
   "keeps a configuration the user saved under the same name %s",
   async (_moment, at, status, why) => {
     const { cwd, agents, config } = await workspace();
-    await writeFile(config, ownedLeftover);
+    await folders.step("AGY_CONFIG_READ", () =>
+      writeFile(config, ownedLeftover)
+    );
     const saved = '{"mcpServers":{"mine":{}}}';
     const ended = await script(cwd, { at, content: saved }, userSave);
     expect(ended.status).toBe(status);
     expect(reasons(ended.stderr)).toEqual(why);
-    expect(await readFile(config, "utf8")).toBe(saved);
+    const [configContent, names] = await folders.step(
+      "AGY_CONFIG_READ",
+      async () => [await readFile(config, "utf8"), await readdir(agents)]
+    );
+    expect(configContent).toBe(saved);
     // 정리가 옮겨 둔 것을 남기지 않는다.
-    expect(await readdir(agents)).toEqual(["mcp_config.json"]);
+    expect(names).toEqual(["mcp_config.json"]);
   }
 );
 
@@ -304,34 +321,47 @@ it.each([
   async (_name, content) => {
     const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
     const { root, config, execute } = await workspace();
-    await writeFile(config, content);
+    await folders.step("AGY_CONFIG_READ", () => writeFile(config, content));
     // 실행은 작업 폴더의 설정을 쓰지도 지우지도 않는다(조직 도구는 ACP 세션으로 준다).
-    const result = await folders.within(
-      execute(),
-      antigravityCallLimits.execute,
-      "the run did not end"
-    );
+    const result = await folders.within(execute(), "PROVIDER_EXECUTE");
     expect(result.stopReason).toBe("completed");
-    expect(await readFile(config, "utf8")).toBe(content);
+    expect(
+      await folders.step("AGY_CONFIG_READ", () => readFile(config, "utf8"))
+    ).toBe(content);
     warned.mockClear().mockImplementation(() => {});
-    await cleanupAntigravityWorkspaces(root);
-    expect(await readFile(config, "utf8")).toBe(content);
+    await folders.step(
+      "AGY_CONFIG_RUN",
+      () => cleanupAntigravityWorkspaces(root),
+      { cap: stageTierMs.boot }
+    );
+    expect(
+      await folders.step("AGY_CONFIG_READ", () => readFile(config, "utf8"))
+    ).toBe(content);
     // 서버 기록에는 정해진 까닭과 직렬화한 이름만 남고, 스크립트가 쓴 글은 그대로 옮기지 않는다.
     expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
       '[provider] the Antigravity configuration of organization one could not be cleared; unowned files are kept (unmarked "mcp_config.json")',
     ]);
-  },
-  runnerMs([folderMakeMs, antigravityCallLimits.execute])
+  }
 );
 
 it("clears only leftovers carrying our mark at server start", async () => {
   {
     const { root, agents, config } = await workspace();
-    await writeFile(config, ownedLeftover);
-    await writeFile(path.join(agents, ".babojubot-left.tmp"), ownedLeftover);
-    await writeFile(path.join(agents, ".babojubot-notes.tmp"), "사용자 메모");
-    await cleanupAntigravityWorkspaces(root);
-    expect(await readdir(agents)).toEqual([".babojubot-notes.tmp"]);
+    const leftover = path.join(agents, ".babojubot-left.tmp");
+    const notes = path.join(agents, ".babojubot-notes.tmp");
+    await folders.step("AGY_CONFIG_READ", async () => {
+      await writeFile(config, ownedLeftover);
+      await writeFile(leftover, ownedLeftover);
+      await writeFile(notes, "사용자 메모");
+    });
+    await folders.step(
+      "AGY_CONFIG_RUN",
+      () => cleanupAntigravityWorkspaces(root),
+      { cap: stageTierMs.boot }
+    );
+    expect(
+      await folders.step("AGY_CONFIG_READ", () => readdir(agents))
+    ).toEqual([".babojubot-notes.tmp"]);
   }
 });
 
@@ -352,11 +382,13 @@ it("keeps the reasons given before the configuration script was stopped, with wh
     ran: [] as string[],
   };
   tree = faked;
-  const failed = await clearOwnedConfig(cwd).then(
-    () => {
-      throw new Error("expected the configuration not to be cleared");
-    },
-    (error: unknown) => error
+  const failed = await folders.rejection(
+    folders.acquire(
+      () => clearOwnedConfig(cwd),
+      "ends by itself",
+      "clearing the owned config"
+    ),
+    "AGY_CONFIG_RUN"
   );
   if (!(failed instanceof ConfigNotCleared))
     throw new Error(`expected ConfigNotCleared, got ${String(failed)}`);
@@ -377,7 +409,7 @@ it("keeps the reasons given before the configuration script was stopped, with wh
 // 설정 자리가 일반 파일이 아니면(폴더·링크) 우리 것인지 확인하지 못한 것이라 "표시 없음"과 다른 까닭으로 남긴다.
 it("keeps a configuration place that is not a regular file and says so", async () => {
   const { cwd, config } = await workspace();
-  await mkdir(config);
+  await folders.step("AGY_CONFIG_READ", () => mkdir(config));
   const ended = await script(cwd);
   expect(ended.status).toBe(3);
   expect(reasons(ended.stderr)).toEqual([
@@ -415,7 +447,9 @@ const missOnce = `{
 it("keeps a temporary file that changed while it was checked and says so", async () => {
   const { cwd, agents } = await workspace();
   const temporary = path.join(agents, ".babojubot-left.tmp");
-  await writeFile(temporary, ownedLeftover);
+  await folders.step("AGY_CONFIG_READ", () =>
+    writeFile(temporary, ownedLeftover)
+  );
   const ended = await script(
     cwd,
     { miss: "\\.babojubot-left\\.tmp$" },
@@ -425,25 +459,31 @@ it("keeps a temporary file that changed while it was checked and says so", async
   expect(reasons(ended.stderr)).toEqual([
     { reason: "changed", name: ".babojubot-left.tmp" },
   ]);
-  expect(await readFile(temporary, "utf8")).toBe(ownedLeftover);
+  expect(
+    await folders.step("AGY_CONFIG_READ", () => readFile(temporary, "utf8"))
+  ).toBe(ownedLeftover);
 });
 
 it("keeps a temporary file place that is not a regular file and says so", async () => {
   const { cwd, agents } = await workspace();
-  await mkdir(path.join(agents, ".babojubot-dir.tmp"));
+  await folders.step("AGY_CONFIG_READ", () =>
+    mkdir(path.join(agents, ".babojubot-dir.tmp"))
+  );
   const ended = await script(cwd);
   expect(ended.status).toBe(3);
   expect(reasons(ended.stderr)).toEqual([
     { reason: "not_regular", name: ".babojubot-dir.tmp" },
   ]);
-  expect(await readdir(agents)).toEqual([".babojubot-dir.tmp"]);
+  expect(await folders.step("AGY_CONFIG_READ", () => readdir(agents))).toEqual([
+    ".babojubot-dir.tmp",
+  ]);
 });
 
 // 옮긴 설정이 다시 확인하는 사이 바뀌었으면 "우리 것 아님"이 아니라 확인하지 못한 것이다.
 // 되돌리되 까닭은 "restored"(사용자 설정을 되돌림)가 아니라 changed다.
 it("puts the configuration back and says it changed when the moved file changes while it is confirmed", async () => {
   const { cwd, agents, config } = await workspace();
-  await writeFile(config, ownedLeftover);
+  await folders.step("AGY_CONFIG_READ", () => writeFile(config, ownedLeftover));
   const ended = await script(
     cwd,
     { miss: "\\.mcp_config\\.json\\.[0-9a-f-]+\\.removing$" },
@@ -453,14 +493,18 @@ it("puts the configuration back and says it changed when the moved file changes 
   expect(reasons(ended.stderr)).toEqual([
     { reason: "changed", name: "mcp_config.json" },
   ]);
-  expect(await readFile(config, "utf8")).toBe(ownedLeftover);
-  expect(await readdir(agents)).toEqual(["mcp_config.json"]);
+  const [configContent, names] = await folders.step(
+    "AGY_CONFIG_READ",
+    async () => [await readFile(config, "utf8"), await readdir(agents)]
+  );
+  expect(configContent).toBe(ownedLeftover);
+  expect(names).toEqual(["mcp_config.json"]);
 });
 
 // 되돌리지 못해 옮긴 이름에 남긴 위치는 사람이 읽을 글이 아니라 정해진 모양(JSON 한 줄)의 까닭에 담아야 서버가 읽는다.
 it("names where it kept the configuration when it could neither confirm it nor put it back, up to the server's reading", async () => {
   const { cwd, agents, config } = await workspace();
-  await writeFile(config, ownedLeftover);
+  await folders.step("AGY_CONFIG_READ", () => writeFile(config, ownedLeftover));
   const ended = await script(
     cwd,
     { miss: "\\.mcp_config\\.json\\.[0-9a-f-]+\\.removing$", take: config },
@@ -478,14 +522,21 @@ it("names where it kept the configuration when it could neither confirm it nor p
     },
   ]);
   const keptAs = read[0]!.keptAs!;
-  expect(await readFile(path.join(agents, keptAs), "utf8")).toBe(ownedLeftover);
-  expect(await readFile(config, "utf8")).toBe("saved meanwhile");
+  const [kept, configContent] = await folders.step(
+    "AGY_CONFIG_READ",
+    async () => [
+      await readFile(path.join(agents, keptAs), "utf8"),
+      await readFile(config, "utf8"),
+    ]
+  );
+  expect(kept).toBe(ownedLeftover);
+  expect(configContent).toBe("saved meanwhile");
 });
 
 // 확인이 읽기 오류로 던져도 스크립트가 스택을 남기고 죽지 않고, 원인 코드와 남긴 위치를 정해진 까닭 줄로 남겨 3으로 끝난다.
 it("names the read failure and where it kept the configuration when confirming it failed, up to the server's reading", async () => {
   const { cwd, agents, config } = await workspace();
-  await writeFile(config, ownedLeftover);
+  await folders.step("AGY_CONFIG_READ", () => writeFile(config, ownedLeftover));
   const ended = await script(
     cwd,
     {
@@ -508,13 +559,20 @@ it("names the read failure and where it kept the configuration when confirming i
     },
   ]);
   const keptAs = read[0]!.keptAs!;
-  expect(await readFile(path.join(agents, keptAs), "utf8")).toBe(ownedLeftover);
-  expect(await readFile(config, "utf8")).toBe("saved meanwhile");
+  const [kept, configContent] = await folders.step(
+    "AGY_CONFIG_READ",
+    async () => [
+      await readFile(path.join(agents, keptAs), "utf8"),
+      await readFile(config, "utf8"),
+    ]
+  );
+  expect(kept).toBe(ownedLeftover);
+  expect(configContent).toBe("saved meanwhile");
 });
 
 it("keeps the confirmation failure and the unexpected put-back failure apart", async () => {
   const { cwd, agents, config } = await workspace();
-  await writeFile(config, ownedLeftover);
+  await folders.step("AGY_CONFIG_READ", () => writeFile(config, ownedLeftover));
   const ended = await script(
     cwd,
     {
@@ -537,9 +595,11 @@ it("keeps the confirmation failure and the unexpected put-back failure apart", a
       keptCode: "ENOSPC",
     },
   ]);
-  expect(await readFile(path.join(agents, read[0]!.keptAs!), "utf8")).toBe(
-    ownedLeftover
-  );
+  expect(
+    await folders.step("AGY_CONFIG_READ", () =>
+      readFile(path.join(agents, read[0]!.keptAs!), "utf8")
+    )
+  ).toBe(ownedLeftover);
   expect(describeCleanup(read)).toBe(
     `not_checkable "mcp_config.json" as ${JSON.stringify(read[0]!.keptAs)} because ENOSPC (EIO)`
   );
@@ -552,9 +612,11 @@ it.skipIf(process.platform === "win32" || !permissionDenial())(
   async () => {
     const { cwd, agents, config } = await workspace();
     const temporary = path.join(agents, ".babojubot-left.tmp");
-    await writeFile(temporary, ownedLeftover);
-    await writeFile(config, ownedLeftover);
-    await chmod(config, 0o000);
+    await folders.step("AGY_CONFIG_READ", async () => {
+      await writeFile(temporary, ownedLeftover);
+      await writeFile(config, ownedLeftover);
+      await chmod(config, 0o000);
+    });
     const ended = await script(
       cwd,
       {
@@ -564,6 +626,15 @@ it.skipIf(process.platform === "win32" || !permissionDenial())(
       missOnce
     );
     expect(ended.status).toBe(1);
+    const early = readCleanupReasons(ended.stderr, false);
+    const keptAs = early[0]?.keptAs;
+    if (keptAs === undefined)
+      throw new Error("the cleanup script did not name the kept file");
+    expect(
+      await folders.step("AGY_CONFIG_READ", () =>
+        readFile(path.join(agents, keptAs), "utf8")
+      )
+    ).toBe(ownedLeftover);
     const faked = {
       cwd,
       script: configScriptFile,
@@ -577,11 +648,13 @@ it.skipIf(process.platform === "win32" || !permissionDenial())(
       ran: [] as string[],
     };
     tree = faked;
-    const failed = await clearOwnedConfig(cwd).then(
-      () => {
-        throw new Error("expected the configuration not to be cleared");
-      },
-      (error: unknown) => error
+    const failed = await folders.rejection(
+      folders.acquire(
+        () => clearOwnedConfig(cwd),
+        "ends by itself",
+        "clearing the owned config"
+      ),
+      "AGY_CONFIG_RUN"
     );
     if (!(failed instanceof ConfigNotCleared))
       throw new Error(`expected ConfigNotCleared, got ${String(failed)}`);
