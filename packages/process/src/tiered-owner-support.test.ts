@@ -868,6 +868,23 @@ it("refuses at registration a cap above the boot stage that cannot be cancelled"
   await finish("passed");
 });
 
+it("refuses at registration a start judged on refusal that is also released beside the ordered releases", async () => {
+  const { owner, finish } = opened("process");
+  const start = vi.fn(() => "server");
+  expect(() =>
+    owner.acquire(start, async () => undefined, "a judged server", {
+      independent: true,
+      failedStart: async () => undefined,
+    })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "JUDGED_INDEPENDENT_START", what: "a judged server" },
+    })
+  );
+  expect(start).not.toHaveBeenCalled();
+  await finish("passed");
+});
+
 it("refuses at registration what would make the cleanup longer than its limit, naming each term of that cleanup", async () => {
   const { owner, finish } = opened();
   const release = async () => undefined;
@@ -1597,6 +1614,110 @@ it("fails a release after the end that does not end within its release cap", asy
       budget: "stage",
       stage: "RELEASE_AFTER_END",
       ms: 1_000,
+    })
+  );
+});
+
+it("counts a refused start's judgement by its own cap and a start still starting by the longer of its release and judgement", async () => {
+  const { owner, finish } = opened("process");
+  const release = async () => undefined;
+  const refused = owner.acquire(
+    async () => {
+      throw new Error("did not start");
+    },
+    release,
+    "a refused start",
+    {
+      releaseCap: 80_000,
+      judgementCap: 30_000,
+      failedStart: async () => undefined,
+    }
+  );
+  await owner.rejection(refused, "TIERED_ACQUIRED");
+  const starting = Promise.withResolvers<string>();
+  const pending = owner.acquire(
+    () => starting.promise,
+    release,
+    "a start still starting",
+    {
+      cap: stageTierMs.boot,
+      releaseCap: 20_000,
+      judgementCap: 60_000,
+      failedStart: async () => undefined,
+    }
+  );
+  const start = vi.fn(() => "client");
+  expect(() =>
+    owner.acquire(start, release, "a client", { releaseCap: 100_000 })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "a client",
+        wMs: 310_000 + reserveMs,
+        chain: [
+          {
+            what: "a start still starting",
+            term: "end confirmation",
+            ms: stageTierMs.boot,
+          },
+          { what: "a client", term: "release", ms: 100_000 },
+          {
+            what: "a start still starting",
+            term: "release or judgement",
+            ms: 60_000,
+          },
+          { what: "a refused start", term: "judgement", ms: 30_000 },
+          aroundOpened,
+        ],
+      },
+    })
+  );
+  starting.resolve("started");
+  expect(await owner.within(pending, "TIERED_ACQUIRED")).toBe("started");
+  await finish("passed");
+});
+
+it("fails a judgement of a failed start that does not end within its judgement cap", async () => {
+  const { clock, owner, finish } = opened();
+  const judging = Promise.withResolvers<void>();
+  const startFailure = new Error("did not start");
+  const refused = owner.acquire(
+    async () => {
+      throw startFailure;
+    },
+    async () => undefined,
+    "a refused start",
+    {
+      releaseCap: 5_000,
+      judgementCap: 1_000,
+      failedStart: async () => {
+        judging.resolve();
+        await new Promise(() => {});
+      },
+    }
+  );
+  await owner.rejection(refused, "TIERED_ACQUIRED");
+  const cleaning = awaitedLater(finish("passed"));
+  await judging.promise;
+  clock.advance(1_000);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "a refused start",
+        after: "start",
+      },
+      cause: failureOf(AggregateError, {
+        errors: [
+          sameAs(startFailure),
+          failureOf(StageTimeout, {
+            budget: "stage",
+            stage: "JUDGEMENT",
+            ms: 1_000,
+          }),
+        ],
+      }),
     })
   );
 });
