@@ -26,6 +26,7 @@ export { reportAfter } from "./test-tiers.ts";
 export {
   BoundChildFailure,
   boundChild,
+  commandEndMs,
   runCommand,
   type BoundedExit,
   type BoundedRun,

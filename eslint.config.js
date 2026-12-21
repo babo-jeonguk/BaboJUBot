@@ -740,7 +740,11 @@ export default defineConfig([
         "error",
         {
           packages: {
-            "@babojubot/runtime": ["@babojubot/runtime"],
+            // 시험 이미지 준비 스크립트는 그 이미지를 대조하는 시험과 같은 재료·인계물 모듈을 쓴다.
+            "@babojubot/runtime": [
+              "@babojubot/runtime",
+              "@babojubot/runtime/docker-fixture",
+            ],
             "@babojubot/process": processEntries.scripts,
             // 사고 재현·실제 모델 시험은 DB를 직접 들여다본다(연결 하나 열기와 표 정의).
             "@babojubot/db": ["@babojubot/db", "@babojubot/db/admin"],
