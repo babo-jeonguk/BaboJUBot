@@ -16,8 +16,9 @@ import {
   folderMakeMs,
   folderRemoveMs,
   isTieredCall,
-  removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
+import { removeFolder } from "@babojubot/process/remove-folder";
+import { runSuiteSetup } from "@babojubot/process/testing";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
 import {
@@ -62,11 +63,7 @@ import {
   runs,
   toolOperations,
 } from "./schema.ts";
-import {
-  attemptEach,
-  combinedFailure,
-  failureCode,
-} from "@babojubot/contracts";
+import { failureCode } from "@babojubot/contracts";
 import {
   outerMarginMs,
   stageTierMs,
@@ -95,6 +92,10 @@ declare module "@babojubot/process/test-support" {
     EMBEDDED_STOP: Record<string, never>;
     /** 폴더에 Postgres가 도는지 `pg_ctl status`로 묻는 단계. */
     POSTGRES_STATUS: Record<string, never>;
+    /** 테스트 실행 단위 폴더를 만드는 단계. */
+    RUN_FOLDER: Record<string, never>;
+    /** 테스트 실행 단위 폴더를 지우는 단계. */
+    RUN_FOLDER_REMOVE: Record<string, never>;
   }
 }
 
@@ -527,51 +528,65 @@ const testSettings: readonly string[] = ["max_connections=500"];
 
 /**
  * 안쪽 상한의 합이다: 임시 cluster 멈추기(`embeddedReleaseMs(false)`) + 실행 단위 폴더 지우기(`folderRemoveMs`).
- * vitest 기본값(10 s)은 멈추기의 상한보다 짧아 정리의 실패가 보고되지 않는다. 이 globalSetup을 쓰는 vitest 설정은 모두 이 값을 넣는다.
+ * 이 globalSetup을 쓰는 옛 설정(server)의 정리 시한이다. db 설정은 스위트 선언의 시한을 쓴다.
  */
 export const testRunTeardownMs = embeddedReleaseMs(false) + folderRemoveMs;
 
 /**
  * 테스트 실행 하나가 같이 쓰는 embedded Postgres를 띄우고, migration을 적용한 원본 DB를 만든다. 실행 단위 임시 폴더(`testRunFolder`)도
- * 만든다. vitest globalSetup용이다. 돌려준 함수가 cluster를 멈추고 dataDir를 지운 뒤 실행 단위 폴더를 지운다.
+ * 만든다. 준비는 스위트 소유자 하나가 `boot` 안에 마치고, 돌려준 함수가 얻은 것을 늦게 얻은 것부터 놓는다.
  */
-export async function startTestCluster(
+export function startTestCluster(
   project: Pick<TestProject, "provide">
 ): Promise<() => Promise<void>> {
-  const options = await ephemeralCluster();
-  const { port, stop } = await startEmbeddedCluster(options, [...testSettings]);
-  let runFolder: string | undefined;
-  // 실행 단위 폴더는 vitest가 모든 시험 파일이 끝난 뒤, worker pool을 닫기 전에 부르는 teardown에서 지운다.
-  // 그때 쓰는 것이 없는 까닭: 이 폴더를 쓰는 시험은 자기 worker 안에서 서버 끄기를 이미 시도했고, 그 대역에는 자식 프로세스가 없다.
-  // 멈추기가 실패해도 폴더는 지우고 두 실패를 함께 알린다.
-  const teardown = async () => {
-    const failures = await attemptEach([
-      stop,
-      () => runFolder && removeFolderWithin(runFolder),
-    ]);
-    if (failures.length > 0)
-      throw combinedFailure(failures, "the test run was not cleaned up");
-  };
-  try {
-    runFolder = await fsp.mkdtemp(
-      path.join(os.tmpdir(), "babojubot-test-run-")
+  return runSuiteSetup(async (owner) => {
+    // 실행 단위 폴더를 쓰는 시험은 자기 worker 안에서 서버 끄기를 이미 시도했고 그 대역에는 자식 프로세스가 없다. 그래서 cluster를
+    // 멈추지 못해도 이 폴더는 따로 지운다(독립 놓기).
+    const runFolder = await owner.within(
+      owner.acquire(
+        () => fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-test-run-")),
+        (folder, deadline) =>
+          deadline.within(removeFolder(folder), "RUN_FOLDER_REMOVE"),
+        "the test run folder",
+        { independent: true }
+      ),
+      "RUN_FOLDER"
     );
-    await withClient(clusterUrl(port, "postgres"), (client) =>
-      client.query(`create database ${templateName}`)
+    // 제품이 폴더와 주인 기록을 함께 만든다: 그 획득을 먼저 등록해 시작 전에 실패해도 둘 다 정리가 지운다.
+    const options = await owner.within(
+      owner.acquire(
+        () => ephemeralCluster(),
+        { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
+        "the test cluster folder",
+        { cap: stageTierMs.boot }
+      ),
+      "CLUSTER_FOLDER"
+    );
+    const { port } = await acquireEmbeddedCluster(owner, options, {
+      start: () => startEmbeddedCluster(options, [...testSettings]),
+      what: "the test cluster",
+    });
+    await owner.step("DATABASE_CREATE", () =>
+      withClient(clusterUrl(port, "postgres"), (client) =>
+        client.query(`create database ${templateName}`)
+      )
     );
     // 원본에 연결이 남으면 복제할 수 없으므로 migration 뒤 바로 닫는다.
-    await (await openDatabase({ url: clusterUrl(port, templateName) })).close();
+    const template = await owner.within(
+      owner.acquire(
+        () => openDatabase({ url: clusterUrl(port, templateName) }),
+        (handle, deadline) =>
+          deadline.within(handle.close(), "DATABASE_CLOSE", {
+            progress: handle.progress,
+          }),
+        "the template database"
+      ),
+      "DATABASE_OPEN"
+    );
+    await owner.end(template);
     project.provide("testClusterPort", port);
     project.provide("testRunFolder", runFolder);
-    return teardown;
-  } catch (error) {
-    // 준비 실패를 그대로 알린다. 멈추기나 폴더 지우기가 실패하면 그 실패를 함께 알린다.
-    throw combinedFailure(
-      [error, ...(await attemptEach([teardown]))],
-      "the test cluster was not prepared and stopping it failed",
-      { cause: error }
-    );
-  }
+  });
 }
 
 /**
