@@ -114,6 +114,17 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
     typeof entry.release === "function" &&
     entry.independent === independent &&
     releasing(entry);
+  // 아직 서지 않은 시작은 얻으면 놓기만, 거절되면 판정만 돈다(결과는 한 번만 선다): 두 단계는 같은 상한이라 놓기 하나로 센다.
+  const eitherOf = (entry: OwnerEntry) =>
+    entry.failedStart !== undefined &&
+    entry.outcome === undefined &&
+    typeof entry.release === "function";
+  const releaseTerm = (entry: OwnerEntry, named: CleanupTerm["term"]) =>
+    term(
+      entry,
+      eitherOf(entry) ? "release or judgement" : named,
+      entry.releaseMs
+    );
   const confirmation = longest(
     entries
       .filter((entry) => entry.outcome === undefined)
@@ -121,11 +132,11 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
   );
   const ordered = later
     .filter((entry) => released(entry, false))
-    .map((entry) => term(entry, "release", entry.releaseMs));
+    .map((entry) => releaseTerm(entry, "release"));
   const beside = longest(
     entries
       .filter((entry) => released(entry, true))
-      .map((entry) => term(entry, "independent release", entry.releaseMs))
+      .map((entry) => releaseTerm(entry, "independent release"))
   );
   const chain = [
     ...(confirmation ? [confirmation] : []),
@@ -133,7 +144,9 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
     ...later
       .filter(
         (entry) =>
-          entry.failedStart !== undefined && entry.outcome?.acquired !== true
+          entry.failedStart !== undefined &&
+          entry.outcome?.acquired !== true &&
+          !eitherOf(entry)
       )
       .map((entry) => term(entry, "judgement", entry.releaseMs)),
     ...later

@@ -179,6 +179,7 @@ export type CleanupTerm = {
   term:
     | "end confirmation"
     | "release"
+    | "release or judgement"
     | "independent release"
     | "judgement"
     | "release after the end"
