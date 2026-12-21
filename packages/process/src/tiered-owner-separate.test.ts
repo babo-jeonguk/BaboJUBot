@@ -1,0 +1,240 @@
+import { expect, it, vi } from "vitest";
+import { failureOf } from "./failure-of-support.ts";
+import { TestResourceMisuse } from "./resource-owner-failure.ts";
+import { neverAborted } from "./resource-owner-support.ts";
+import { awaitedLater } from "./test-cleanup.ts";
+import { testFolders } from "./test-folders.ts";
+import { manualClock } from "./test-support.ts";
+import { outerMarginMs, stageTierMs, type TierName } from "./test-tiers.ts";
+import { separateCleanup, testedRoundsOn } from "./tiered-owner-support.ts";
+
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 이 파일의 시험이 획득을 기다리는 단계. */
+    SEPARATE_ACQUIRED: Record<string, never>;
+    /** 따로 정리하는 사슬 하나의 놓기가 시작되거나 끝나기까지. */
+    SEPARATE_RELEASE: Record<string, never>;
+    /** 시험 대상 소유자가 맡을 폴더를 바깥 소유자가 만드는 단계. */
+    SEPARATE_FOLDER_MADE: Record<string, never>;
+  }
+}
+
+// 실제 폴더는 바깥 소유자가 얻는다: 시험 대상 소유자가 지우지 못해도 바깥 정리가 지운다.
+const outer = testFolders({ tier: "quick" });
+
+/** 시험 대상 회차. 폴더 지우기는 지운 차례만 적는다. */
+const opened = (tier: TierName = "quick") => {
+  const removed: string[] = [];
+  const rounds = testedRoundsOn(outer, manualClock(), tier, {
+    lateFailure: vi.fn<(failure: Error) => void>(),
+    removeFolder: async (folder: string) => {
+      removed.push(folder);
+    },
+  });
+  return { removed, ...rounds };
+};
+
+/** `opened()`의 회차는 바깥 소유자에 맡긴 회차라, 바깥 정리가 그 몫으로 잡아 두는 여유가 정리 셈의 마지막 항이다. */
+const aroundOpened = {
+  what: "the owner around this round",
+  term: "outer cleanup",
+  ms: 2 * outerMarginMs,
+} as const;
+
+const release = async () => undefined;
+
+it("counts separate chains by the longest one and the resources outside them after it", async () => {
+  const { owner, finish, cleanupMs } = opened("process");
+  owner.acquire(() => "shared", release, "a shared resource", {
+    releaseCap: 60_000,
+  });
+  const servedBy = (run: string) => {
+    owner.acquire(() => "server", release, `${run}'s server`, {
+      releaseCap: 100_000,
+    });
+    owner.acquire(() => "program", release, `${run}'s program`, {
+      releaseCap: 90_000,
+    });
+  };
+  separateCleanup(owner, "the first run", () => servedBy("the first run"));
+  separateCleanup(owner, "the second run", () => {
+    servedBy("the second run");
+    expect(cleanupMs()).toBe(250_000);
+    expect(() =>
+      owner.acquire(() => "watcher", release, "the second run's watcher", {
+        releaseCap: 20_000,
+      })
+    ).toThrow(
+      failureOf(TestResourceMisuse, {
+        detail: {
+          code: "CLEANUP_OVER_LIMIT",
+          what: "the second run's watcher",
+          wMs: 310_000,
+          chain: [
+            {
+              what: "the second run's watcher",
+              term: "end confirmation",
+              ms: stageTierMs.step,
+            },
+            { what: "the second run's watcher", term: "release", ms: 20_000 },
+            { what: "the second run's program", term: "release", ms: 90_000 },
+            { what: "the second run's server", term: "release", ms: 100_000 },
+            { what: "a shared resource", term: "release", ms: 60_000 },
+            aroundOpened,
+          ],
+        },
+      })
+    );
+  });
+  await finish("passed");
+});
+
+it("cleans separate chains side by side and the resources outside them after every chain", async () => {
+  const { owner, finish } = opened();
+  const order: string[] = [];
+  const held = outer.gate();
+  const firstReleased = outer.signal();
+  owner.acquire(
+    () => "shared",
+    async () => {
+      order.push("shared released");
+    },
+    "a shared resource"
+  );
+  separateCleanup(owner, "the first run", () => {
+    owner.acquire(
+      () => "first",
+      async () => {
+        order.push("first released");
+        firstReleased.fire();
+      },
+      "the first run's program"
+    );
+  });
+  // 늦게 얻은 것부터 놓는 한 사슬이라면 이 놓기가 앞 실행의 놓기를 붙잡는다.
+  separateCleanup(owner, "the second run", () => {
+    owner.acquire(
+      () => "second",
+      async () => {
+        order.push("second started");
+        await held.wait(neverAborted);
+        order.push("second released");
+      },
+      "the second run's program"
+    );
+  });
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.wait(held.arrived, "SEPARATE_RELEASE");
+  await outer.wait(firstReleased.arrived, "SEPARATE_RELEASE");
+  // 두 사슬은 함께 돌아, 어느 놓기가 먼저 시작했는지는 정하지 않는다.
+  expect(new Set(order)).toEqual(new Set(["second started", "first released"]));
+  held.open();
+  await cleaning;
+  expect(order.slice(2)).toEqual(["second released", "shared released"]);
+});
+
+it("keeps cleaning a separate chain when another chain's release fails, and keeps the folders outside the chains", async () => {
+  const { owner, finish, ended, removed } = opened();
+  owner.adopt("shared");
+  const failed = new Error("the program did not stop");
+  separateCleanup(owner, "the first run", () => {
+    owner.adopt("first");
+    owner.acquire(
+      () => "first",
+      async () => {
+        throw failed;
+      },
+      "the first run's program"
+    );
+  });
+  separateCleanup(owner, "the second run", () => {
+    owner.adopt("second");
+    owner.acquire(() => "second", release, "the second run's program");
+  });
+  await expect(finish("passed")).rejects.toBe(failed);
+  expect(removed).toEqual(["second"]);
+  expect(ended().failures).toEqual([failed]);
+});
+
+it("refuses a separate chain that uses another chain's acquisition or folder", async () => {
+  const { owner, finish } = opened();
+  const folder = await outer.within(
+    outer.make("tiered-separate-"),
+    "SEPARATE_FOLDER_MADE"
+  );
+  const first = separateCleanup(owner, "the first run", () => {
+    owner.adopt(folder);
+    return owner.acquire(
+      async () => ({ port: 1 }),
+      release,
+      "the first run's server"
+    );
+  });
+  // 본문은 어느 사슬에도 들지 않아 사슬의 것을 기다리고 끝낼 수 있다.
+  const server = await owner.within(first, "SEPARATE_ACQUIRED");
+  const crossing = (what: string) =>
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CROSS_CHAIN",
+        what,
+        chain: "the first run",
+        from: "the second run",
+      },
+    });
+  await separateCleanup(owner, "the second run", async () => {
+    await expect(owner.within(first, "SEPARATE_ACQUIRED")).rejects.toEqual(
+      crossing("the first run's server")
+    );
+    await expect(owner.rejection(first, "SEPARATE_ACQUIRED")).rejects.toEqual(
+      crossing("the first run's server")
+    );
+    await expect(owner.end(server)).rejects.toEqual(
+      crossing("the first run's server")
+    );
+    await expect(
+      owner.wait(owner.signal().arrived, "SEPARATE_ACQUIRED", {
+        unless: first,
+      })
+    ).rejects.toEqual(crossing("the first run's server"));
+    expect(() => owner.make("inside-", folder)).toThrow(
+      crossing("an adopted test folder")
+    );
+    expect(() => owner.adopt(folder)).toThrow(
+      crossing("an adopted test folder")
+    );
+  });
+  await owner.end(server);
+  await finish("passed");
+});
+
+it("refuses resources outside the chains once a chain started, a restore inside a chain and a chain inside a chain", async () => {
+  const { owner, finish } = opened();
+  separateCleanup(owner, "a run", () => {
+    expect(() =>
+      owner.restore(() => undefined, "an environment value")
+    ).toThrow(
+      failureOf(TestResourceMisuse, {
+        detail: { code: "RESTORE_IN_SEPARATE", what: "an environment value" },
+      })
+    );
+    expect(() =>
+      separateCleanup(owner, "a run inside", () => undefined)
+    ).toThrow(
+      failureOf(TestResourceMisuse, {
+        detail: { code: "SEPARATE_IN_SEPARATE", what: "a run inside" },
+      })
+    );
+    owner.acquire(() => "program", release, "the run's program");
+  });
+  expect(() =>
+    owner.acquire(() => "late", release, "a resource after the chains")
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "SHARED_AFTER_SEPARATE",
+        what: "a resource after the chains",
+      },
+    })
+  );
+  await finish("passed");
+});

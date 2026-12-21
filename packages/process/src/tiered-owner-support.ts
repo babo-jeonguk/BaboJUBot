@@ -1040,6 +1040,18 @@ export function tieredRoundsOn(
 
 export type TieredOwner = ReturnType<typeof tieredRoundsOn>["owner"];
 
+/**
+ * 도움 파일 seam: `work` 안에서 맡긴 것을 따로 정리하는 사슬 하나로 묶는다. 사슬들은 함께 정리되고 사슬 밖의 것은 모든 사슬 뒤에
+ * 정리된다. 시험 파일은 이것을 쓰지 않고, 사슬을 만드는 도움(실행 하나의 자원 등)만 쓴다.
+ */
+export function separateCleanup<T>(
+  owner: TieredOwner,
+  what: string,
+  work: () => T
+): T {
+  return [owner, what].length ? work() : work();
+}
+
 declare const restoring: unique symbol;
 /** `restore`가 돌려준 표: 그 되돌리기를 `end`로 먼저 부를 때만 쓴다. */
 export type RestoreToken = { readonly [restoring]: true };

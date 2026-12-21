@@ -149,6 +149,10 @@ type TestResourceMisuseDetail =
     }
   | { code: "UNCANCELLABLE_CAP"; what: string; capMs: number }
   | { code: "JUDGED_INDEPENDENT_START"; what: string }
+  | { code: "CROSS_CHAIN"; what: string; chain: string; from: string }
+  | { code: "SHARED_AFTER_SEPARATE"; what: string }
+  | { code: "RESTORE_IN_SEPARATE"; what: string }
+  | { code: "SEPARATE_IN_SEPARATE"; what: string }
   | {
       code: "CLEANUP_OVER_LIMIT";
       what: string;
@@ -244,6 +248,14 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return `${detail.what}: a cap of ${detail.capMs} ms is longer than the boot stage; declare how it is cancelled`;
     case "JUDGED_INDEPENDENT_START":
       return `${detail.what}: a start judged on its refusal is released in the ordered releases, since its judgement runs after them`;
+    case "CROSS_CHAIN":
+      return `${detail.what} is cleaned with ${detail.chain}, beside ${detail.from}: a chain cleaned beside another cannot use what the other releases`;
+    case "SHARED_AFTER_SEPARATE":
+      return `${detail.what}: what the test acquires after a chain cleaned on its own is released after every chain, so it cannot come later than them`;
+    case "RESTORE_IN_SEPARATE":
+      return `${detail.what}: a restore changes what every chain cleaned side by side sees, so it belongs outside the chains`;
+    case "SEPARATE_IN_SEPARATE":
+      return `${detail.what}: a chain cleaned on its own cannot hold another one`;
     case "CLEANUP_OVER_LIMIT":
       return `${detail.what} would make the cleanup take up to ${detail.wMs} ms: ${detail.chain.map(({ what, term, ms }) => `${term} of ${what} ${ms} ms`).join(" + ")}`;
     case "RUNNER_STATE":
