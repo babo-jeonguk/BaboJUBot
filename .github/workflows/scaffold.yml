@@ -86,6 +86,8 @@ jobs:
         run: pnpm run check:docs
       - name: Check comments
         run: pnpm run check:comments
+      - name: Check mock factory loads
+        run: pnpm run check:mock-loads
       - name: Run check tests
         timeout-minutes: 13
         env:
