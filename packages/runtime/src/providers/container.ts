@@ -16,6 +16,7 @@ import {
   type TreeRun,
 } from "@babojubot/process";
 import type { RelayHub, RelayIdentity } from "./relay.ts";
+import { recordCallUsers, relayDrained, type RelayEnd } from "./users-ended.ts";
 
 export type ContainerSettings = {
   docker: readonly [string, ...string[]];
@@ -924,103 +925,17 @@ export function createDockerEnvironment(
           "runner image is outdated; rebuild it with pnpm runner:build"
         );
     },
-    async probe(input, signal) {
-      const lease = reserveContainer(settings, "babojubot-probe");
-      const relay = settings.relay.open({
-        identity: { organizationId: "isolation-probe" },
-        // 금지 목적지를 목록에 올려 두고도 주소 확인이 막는지 본다.
-        required: input.forbidden.map((target) => ({
-          host: target.host,
-          port: target.port,
-        })),
-      });
-      let output: string | undefined;
-      // 중계를 먼저 닫아, 컨테이너가 늦게 지워지거나 못 지워져도 그 사이 밖에 닿지 못하게 한다.
-      await attemptAll(
-        [
-          async () => {
-            await relay.ready;
-            const launch: ContainerLaunch = {
-              settings,
-              mounts: [],
-              labels: { probe: "1" },
-              program: "node",
-              env: {},
-              relay: {
-                identity: { organizationId: "isolation-probe" },
-                required: [],
-              },
-            };
-            const finished = await lease.launch(
-              (name) =>
-                runDocker(
-                  settings,
-                  dockerRunArgs(launch, {
-                    name,
-                    cwd: "/",
-                    env: {},
-                    args: ["-e", probeScript, JSON.stringify(input)],
-                    relay: relay.directory,
-                  }),
-                  probeRunLimitMs,
-                  signal
-                ),
-              (running) => running
-            );
-            // 정리 단계가 먼저 던지면 이 실패의 끝남 코드·오류 출력이 사라진다. 본문에서 바로 검사한다.
-            if (finished.code !== 0)
-              throw new Error("isolation probe container failed", {
-                cause: new Error(dockerEnding(finished)),
-              });
-            output = finished.stdout;
-          },
-          () => relay.close(),
-          () => lease.end(),
-        ],
-        "the isolation probe could not finish"
+    probe(input, signal) {
+      const relayEnd = Promise.withResolvers<RelayEnd>();
+      const running = probeIsolation(settings, input, signal, relayEnd.resolve);
+      // 중계가 쓴 쪽의 끝을 모르면 검사가 끝날 때까지 쓰는 쪽이 남았다고 본다.
+      recordCallUsers(
+        running,
+        relayEnd.promise.then((end) =>
+          end === "drained" ? undefined : settled(running)
+        )
       );
-      if (output === undefined)
-        throw new Error("the isolation probe container did not run");
-      const line = output
-        .split("\n")
-        .map((value) => value.trim())
-        .filter(Boolean)
-        .at(-1);
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line ?? "");
-      } catch {
-        throw new Error("isolation probe returned an invalid result");
-      }
-      const value = (
-        typeof parsed === "object" && parsed !== null ? parsed : {}
-      ) as Record<string, unknown>;
-      if (
-        !Array.isArray(value.interfaces) ||
-        !value.interfaces.every((entry) => typeof entry === "string") ||
-        !Array.isArray(value.reached) ||
-        !value.reached.every(isTarget) ||
-        !Array.isArray(value.proxied) ||
-        !value.proxied.every(isTarget) ||
-        typeof value.toolsReached !== "boolean" ||
-        !Array.isArray(value.failures) ||
-        !value.failures.every(isProbeFailure) ||
-        typeof value.proxyEnv !== "boolean"
-      )
-        throw new Error("isolation probe returned an invalid result");
-      // 컨테이너 안의 오류를 같은 모양으로 되살려 이름 붙이기를 failureCode 한 곳에 맡긴다. 다른 갈래는 상태·닫힘·기다린 시간을 그대로 적는다.
-      const failures = value.failures as ProbeFailure[];
-      for (const failure of failures)
-        console.warn(
-          `[provider] the isolation probe's ${failure.probe} check failed (${probeFailureText(failure)})`
-        );
-      return {
-        interfaces: value.interfaces as string[],
-        reached: value.reached as { host: string; port: number }[],
-        proxied: value.proxied as { host: string; port: number }[],
-        toolsReached: value.toolsReached && value.proxyEnv,
-        unverified: [...new Set(failures.map((failure) => failure.probe))],
-      };
+      return running;
     },
     async removeOrphans() {
       const listed = await runDocker(settings, [
@@ -1045,6 +960,117 @@ export function createDockerEnvironment(
         );
     },
   };
+}
+
+/** 검사 하나. 중계를 열기 전에 끝나는 길에서도 쓰는 쪽의 끝이 나오게 마지막에 "모름"으로 닫는다(먼저 온 값이 남는다). */
+async function probeIsolation(
+  settings: ContainerSettings,
+  input: IsolationProbe,
+  signal: AbortSignal,
+  relayEnded: (end: RelayEnd) => void
+): Promise<IsolationProbeResult> {
+  try {
+    const lease = reserveContainer(settings, "babojubot-probe");
+    const relay = settings.relay.open({
+      identity: { organizationId: "isolation-probe" },
+      // 금지 목적지를 목록에 올려 두고도 주소 확인이 막는지 본다.
+      required: input.forbidden.map((target) => ({
+        host: target.host,
+        port: target.port,
+      })),
+    });
+    // 검사 컨테이너 실행이 끝난 뒤에야 중계를 닫으므로, 중계가 다 비면 지우기만 남는다.
+    void relayDrained(relay).then(relayEnded);
+    let output: string | undefined;
+    // 중계를 먼저 닫아, 컨테이너가 늦게 지워지거나 못 지워져도 그 사이 밖에 닿지 못하게 한다.
+    await attemptAll(
+      [
+        async () => {
+          await relay.ready;
+          const launch: ContainerLaunch = {
+            settings,
+            mounts: [],
+            labels: { probe: "1" },
+            program: "node",
+            env: {},
+            relay: {
+              identity: { organizationId: "isolation-probe" },
+              required: [],
+            },
+          };
+          const finished = await lease.launch(
+            (name) =>
+              runDocker(
+                settings,
+                dockerRunArgs(launch, {
+                  name,
+                  cwd: "/",
+                  env: {},
+                  args: ["-e", probeScript, JSON.stringify(input)],
+                  relay: relay.directory,
+                }),
+                probeRunLimitMs,
+                signal
+              ),
+            (running) => running
+          );
+          // 정리 단계가 먼저 던지면 이 실패의 끝남 코드·오류 출력이 사라진다. 본문에서 바로 검사한다.
+          if (finished.code !== 0)
+            throw new Error("isolation probe container failed", {
+              cause: new Error(dockerEnding(finished)),
+            });
+          output = finished.stdout;
+        },
+        () => relay.close(),
+        () => lease.end(),
+      ],
+      "the isolation probe could not finish"
+    );
+    if (output === undefined)
+      throw new Error("the isolation probe container did not run");
+    const line = output
+      .split("\n")
+      .map((value) => value.trim())
+      .filter(Boolean)
+      .at(-1);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line ?? "");
+    } catch {
+      throw new Error("isolation probe returned an invalid result");
+    }
+    const value = (
+      typeof parsed === "object" && parsed !== null ? parsed : {}
+    ) as Record<string, unknown>;
+    if (
+      !Array.isArray(value.interfaces) ||
+      !value.interfaces.every((entry) => typeof entry === "string") ||
+      !Array.isArray(value.reached) ||
+      !value.reached.every(isTarget) ||
+      !Array.isArray(value.proxied) ||
+      !value.proxied.every(isTarget) ||
+      typeof value.toolsReached !== "boolean" ||
+      !Array.isArray(value.failures) ||
+      !value.failures.every(isProbeFailure) ||
+      typeof value.proxyEnv !== "boolean"
+    )
+      throw new Error("isolation probe returned an invalid result");
+    // 컨테이너 안의 오류를 같은 모양으로 되살려 이름 붙이기를 failureCode 한 곳에 맡긴다. 다른 갈래는 상태·닫힘·기다린 시간을 그대로 적는다.
+    const failures = value.failures as ProbeFailure[];
+    for (const failure of failures)
+      console.warn(
+        `[provider] the isolation probe's ${failure.probe} check failed (${probeFailureText(failure)})`
+      );
+    return {
+      interfaces: value.interfaces as string[],
+      reached: value.reached as { host: string; port: number }[],
+      proxied: value.proxied as { host: string; port: number }[],
+      toolsReached: value.toolsReached && value.proxyEnv,
+      unverified: [...new Set(failures.map((failure) => failure.probe))],
+    };
+  } finally {
+    relayEnded("unknown");
+  }
 }
 
 export type IsolationProbe = {
