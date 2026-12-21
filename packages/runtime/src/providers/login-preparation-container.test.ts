@@ -10,7 +10,6 @@ import type { ContainerSettings } from "./container.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import {
   request,
-  waitMs,
   antigravityCallLimits,
   codexCallLimits,
   containerCallLimits,
@@ -19,15 +18,14 @@ import { insideFolder, realPlace } from "@babojubot/process/test-support";
 import {
   acquireListener,
   awaitedLater,
-  folderMakeMs,
+  neverAborted,
 } from "@babojubot/process/test-cleanup";
-import { callArming } from "@babojubot/process/call-arming";
-import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import {
-  drivenTestFolders,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
+  callArming,
+  type TieredArmingOwner,
+} from "@babojubot/process/call-arming";
+import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { providerOwnership, type CallLimits } from "./test-folders.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 
@@ -37,6 +35,8 @@ declare module "@babojubot/process/test-support" {
     LOGIN_PREP_CONTAINER_FOLDER: Record<string, never>;
     /** 로그인 준비 컨테이너 시험의 파일 읽기·쓰기·확인. */
     LOGIN_PREP_CONTAINER_IO: Record<string, never>;
+    /** 붙잡은 파일 작업에 실행이 닿기까지. */
+    LOGIN_PREP_CONTAINER_HOLD: Record<string, never>;
   }
 }
 
@@ -330,54 +330,12 @@ async function isolatedSetup(connection: (typeof connections)[number]) {
   return { ...env, provider };
 }
 
-/**
- * 중계 HTTP 검사를 하는 장면: 상류 서버와 중계 HTTP 서버를 얻는다.
- * 컨테이너 실행의 정리 길이가 티어 상한을 넘어(CLEANUP_OVER_LIMIT) 이 장면만 옛 소유자에 남긴다.
- */
-async function legacySetup(
-  connection: (typeof connections)[number],
-  legacy: ReturnType<typeof drivenTestFolders>
-) {
-  const root = await realpath(
-    await legacy.within(
-      legacy.make("babojubot-login-prep-"),
-      folderMakeMs,
-      "the login-preparation folder was not made"
-    )
-  );
-  // 받은 환경을 남기고 끝나는 프로그램이라 프로바이더 실행은 실패하지만, 프로세스를 띄웠는지·어느 폴더로 띄웠는지는 남는다.
-  // 컨테이너 안에서 돌면 붙인 자리(FAKE_DOCKER_MOUNTS)를 그때 모두 훑어 로그인 내용이 든 파일을 남긴다.
-  // 실행 시도의 임시 자리는 실행이 끝나면 지워지므로 끝난 뒤에는 볼 수 없다.
-  const script = path.join(root, "dump-env.cjs");
-  const dump = path.join(root, "env.jsonl");
-  const scans = path.join(root, "mount-scans.jsonl");
-  await writeFile(
-    script,
-    `require("node:fs").appendFileSync(${JSON.stringify(dump)}, JSON.stringify(process.env) + "\\n");
-if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
-  require(${JSON.stringify(fixture("mount-scan.ts"))}).scanMounts(${JSON.stringify(scans)}, "synthetic-login");`
-  );
-  const dumper: [string, ...string[]] = [process.execPath, script];
-  const state = path.join(root, "docker-state");
-  await mkdir(state);
-  const container: ContainerSettings = {
-    docker: [
-      process.execPath,
-      fixture("fake-docker.mjs"),
-      state,
-      JSON.stringify({ codex: dumper, agy: dumper }),
-    ],
-    image: "babojubot-runner-test",
-    owner: "owner-test",
-    relay: relayHub,
-  };
-  const folder = path.join(root, "providers", connection.id);
-  const original = path.join(folder, "login", connection.original);
-  await mkdir(path.dirname(original), { recursive: true });
-  await writeFile(original, '{"synthetic-login":1}', { mode: 0o600 });
+/** 중계 HTTP 검사를 하는 장면: 상류 서버와 중계 HTTP 서버를 얻는다. */
+async function relayedSetup(connection: (typeof connections)[number]) {
+  const env = await prepare(connection);
   const listen = async (handler: http.RequestListener) => {
     const server = await acquireListener(
-      legacy,
+      folders,
       () => http.createServer(handler),
       { port: 0, host: "127.0.0.1" },
       "a mock server"
@@ -391,18 +349,15 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     res.writeHead(200, { "content-type": "application/json" }).end("{}");
   });
   const created = connection.create({
-    dataDir: root,
-    command: dumper,
-    container,
+    dataDir: env.root,
+    command: env.dumper,
+    container: env.container,
     relay: { upstream, verified: true },
   });
-  const provider = providerOwnership(legacy).ownProvider(
-    created,
-    connection.limits
-  );
+  const provider = providers.ownProvider(created, connection.limits);
   const relay = provider.credentialRelay as CredentialRelay;
   // 엿볼 중계는 제품 factory가 만든 뒤에만 있어, 되돌리기를 만든 자리에서 소유자에 맡긴다.
-  const granted = ownedSpy(legacy, () => vi.spyOn(relay, "grant"));
+  const granted = ownedSpy(folders, () => vi.spyOn(relay, "grant"));
   const grants = () => granted.mock.results.map(({ value }) => value.token);
   const handed: { onHanded?: () => void } = {};
   const relayUrl = await listen((req, res) => {
@@ -411,38 +366,18 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
   });
   /** 살아 있는 권한이면 403(경로 거절), 거둔 권한이면 401이다. */
   const relayStatus = async (token: string) =>
-    (
-      await fetch(`${relayUrl}/not-a-route`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(5_000),
-      })
-    ).status;
-  const requestFor = async (
-    organizationId: string,
-    execution?: "container"
-  ): Promise<RunRequest> => {
-    const input = request();
-    input.identity.organizationId = organizationId;
-    input.context.organization.id = organizationId;
-    const shared = path.join(root, "organizations", organizationId, "shared");
-    await mkdir(shared, { recursive: true });
-    return {
-      ...input,
-      ...(execution ? { execution } : {}),
-      workspace: { cwd: shared, organization: shared },
-    };
-  };
-  const organization = (organizationId: string) =>
-    path.join(folder, "organizations", organizationId);
-  const loginAt = (organizationId: string) =>
-    path.join(organization(organizationId), ...connection.place);
+    folders.step(
+      "LOGIN_PREP_CONTAINER_IO",
+      async () =>
+        (
+          await fetch(`${relayUrl}/not-a-route`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${token}` },
+          })
+        ).status
+    );
   return {
-    root,
-    folder,
-    original,
-    /** 연결 폴더의 로그인 자리. 링크를 만들 수 없으면 원본이 여기 보통 파일로 있다. */
-    connectionPlace: path.join(folder, ...connection.place),
+    ...env,
     upstreamSeen,
     relay,
     relayUrl,
@@ -450,30 +385,23 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     provider,
     grants,
     relayStatus,
-    requestFor,
-    organization,
-    loginAt,
   };
 }
 
-function holdAt(
-  owner: ReturnType<typeof drivenTestFolders>,
-  operation: Operation,
-  matches: (file: string) => boolean
-) {
-  const held = owner.gate();
+function holdAt(operation: Operation, matches: (file: string) => boolean) {
+  const held = folders.gate();
   const entered: { file?: string } = {};
   gate = {
     claim(asked, file) {
       if (entered.file !== undefined || asked !== operation || !matches(file))
         return undefined;
       entered.file = file;
-      return held.wait(new AbortController().signal);
+      return held.wait(neverAborted);
     },
   };
   return {
     reached: async () => {
-      await held.arrived(waitMs, `no ${operation} reached the gate`);
+      await folders.wait(held.arrived, "LOGIN_PREP_CONTAINER_HOLD");
       return entered.file!;
     },
     release: () => held.open(),
@@ -484,7 +412,7 @@ function holdAt(
  * 실행 시도 폴더(`babojubot-attempt-*`)는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 그 시험의 것을 가를 수 없다.
  * 그래서 그 폴더의 작업은 그 시험이 감싼 실행의 문맥인지로 가른다.
  */
-const runCalls = callArming<{ test: string }>();
+const runCalls = callArming<{ test: string }, TieredArmingOwner>();
 
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
 const noIsolation = process.platform === "win32";
@@ -493,13 +421,11 @@ describe.each(connections)("$name", (connection) => {
   it.skipIf(noIsolation)(
     "does not start the container when cancelled while the run's own login file is being written, takes the grant back and deletes the run's folder",
     async () => {
-      const legacy = drivenTestFolders();
-      const env = await legacySetup(connection, legacy);
+      const env = await relayedSetup(connection);
       const a = crypto.randomUUID();
       // 그 시험의 실행 호출(대역이 불린 순간의 문맥) 안에서 실행 시도 폴더에 쓰는 첫 파일을 붙잡는다.
       const thisRun = { test: "own login file" };
       const held = holdAt(
-        legacy,
         "writeFile",
         (file) =>
           runCalls.current() === thisRun &&
@@ -511,7 +437,7 @@ describe.each(connections)("$name", (connection) => {
         runCalls.run(
           thisRun,
           () => env.provider.adapter.execute(input, control(cancel.signal)),
-          legacy
+          folders
         )
       );
       const attemptFile = await held.reached();
@@ -519,34 +445,39 @@ describe.each(connections)("$name", (connection) => {
       expect(await env.relayStatus(env.grants()[0]!)).toBe(403);
       cancel.abort();
       held.release();
-      const result = await legacy.within(
-        running,
-        connection.limits.execute,
-        "the run did not end"
-      );
+      const result = await folders.within(running, "PROVIDER_EXECUTE");
       expect(result.stopReason).toBe("cancelled");
       expect(spawned).toEqual([]);
       expect(await env.relayStatus(env.grants()[0]!)).toBe(401);
-      await expect(stat(path.dirname(attemptFile))).rejects.toSatisfy(
-        hasErrorCode("ENOENT")
-      );
-      const left = await orIfMissing(
-        () => readFile(env.loginAt(a), "utf8"),
-        hasErrorCode("ENOENT"),
-        ""
+      expect(
+        await folders.step("LOGIN_PREP_CONTAINER_IO", () =>
+          orIfMissing(
+            async () => (await stat(path.dirname(attemptFile))).isDirectory(),
+            hasErrorCode("ENOENT"),
+            "absent"
+          )
+        )
+      ).toBe("absent");
+      const left = await folders.step("LOGIN_PREP_CONTAINER_IO", () =>
+        orIfMissing(
+          () => readFile(env.loginAt(a), "utf8"),
+          hasErrorCode("ENOENT"),
+          ""
+        )
       );
       expect(left).not.toContain(env.grants()[0]!);
-      expect(await readFile(env.original, "utf8")).toBe(
-        '{"synthetic-login":1}'
-      );
+      expect(
+        await folders.step("LOGIN_PREP_CONTAINER_IO", () =>
+          readFile(env.original, "utf8")
+        )
+      ).toBe('{"synthetic-login":1}');
       // 다음 조직의 준비는 막히지 않는다.
-      await legacy.within(
+      await folders.within(
         env.provider.adapter.execute(
           await env.requestFor(crypto.randomUUID(), "container"),
           control()
         ),
-        connection.limits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       // 정리의 docker 명령(rm·inspect)도 공용 실행으로 띄우므로, 실행 시도를 띄운 docker run만 센다.
       expect(spawned.filter((command) => command.includes("run"))).toHaveLength(
