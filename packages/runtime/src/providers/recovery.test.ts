@@ -3,7 +3,12 @@ import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
-import { launchTree, treeStopMs, TreeStopFailure } from "@babojubot/process";
+import {
+  launchTree,
+  realClock,
+  treeStopMs,
+  TreeStopFailure,
+} from "@babojubot/process";
 import {
   processRecordPids,
   recordProcess,
@@ -31,11 +36,13 @@ import {
   killUnlessGone,
   lifelineHolder,
   ownedTreeRun,
+  pollFor,
 } from "@babojubot/process/test-cleanup";
 import {
   lineMatching,
   loggedCauses,
   OutputLines,
+  outerMarginMs,
   reportedPid,
 } from "@babojubot/process/test-support";
 import { stageTierMs } from "@babojubot/process/test-tiers";
@@ -54,6 +61,8 @@ declare module "@babojubot/process/test-support" {
     RECOVERY_PID_EXIT: Record<string, never>;
     /** 기록된 자식 프로세스가 띄워지기까지. */
     RECOVERY_CHILD_SPAWN: Record<string, never>;
+    /** 거둔 프로세스 그룹이 사라지기까지. */
+    RECOVERY_GROUP_GONE: Record<string, never>;
     /** 대표 프로그램이 끝나기까지. */
     RECOVERY_LEADER_END: Record<string, never>;
     /** 남은 구성원을 끝내고 연결이 닫히기까지. */
@@ -226,20 +235,22 @@ const makeDir = (directory: string) =>
   folders.step("RECOVERY_IO", () => mkdir(directory, { recursive: true }));
 const writeJson = (file: string, record: Record<string, unknown>) =>
   write(file, JSON.stringify(record));
-async function spawnChild(launch: () => ChildProcess) {
-  const child = folders.ownChild(launch);
+async function spawned(child: ChildProcess) {
   await folders.wait(folders.observe(child, "spawn"), "RECOVERY_CHILD_SPAWN");
   return child;
 }
-const recheckGone = async (group: number) => {
-  // 실제 복구와 파일 확인은 기다림 밖에서 한 번만 한다: 이 기다림은 거둬지는지(그룹이 사라지는지)만 본다.
-  await vi.waitFor(
-    () => {
-      expect(groupAlive(group)).toBe(false);
-    },
-    { timeout: stageTierMs.step }
+// 실제 복구와 파일 확인은 기다림 밖에서 한 번만 한다: 이 기다림은 거둬지는지(그룹이 사라지는지)만 본다. 사라짐에는 사건이 없어 단계 안에서 묻는다.
+const recheckGone = (group: number) =>
+  folders.step(
+    "RECOVERY_GROUP_GONE",
+    (signal) =>
+      pollFor(() => !groupAlive(group) || undefined, {
+        intervalMs: 20,
+        signal,
+        timers: realClock,
+      }),
+    { cancel: { endMs: outerMarginMs } }
   );
-};
 
 // 기록한 트리의 정리는 그 기록들의 복구를 기다린 뒤 트리를 끈다: 보고 여유는 그 합에 한 번만 붙는다.
 it("bounds the cleanup of a recorded tree by the recovery of its records and one tree stop", () => {
@@ -303,11 +314,6 @@ it.runIf(process.platform === "linux")(
 
 // /proc가 없는 경로는 프로세스 시작 시각으로 판단하므로 Linux에서도 시험할 수 있다. 다른 OS는 자기 경로를 시험한다.
 const withoutProc = process.platform === "linux" ? "darwin" : process.platform;
-const longRunning = () =>
-  spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-    detached: true,
-    stdio: "ignore",
-  });
 /** Node가 끝을 보기 전에는 거두어지지 않아 그 번호는 아직 그 자식이다. 거두어지기 전의 좀비도 끝난 것으로 본다. */
 const gone = (child: ChildProcess) =>
   child.exitCode !== null || child.signalCode !== null || exited(child.pid!);
@@ -315,7 +321,14 @@ const gone = (child: ChildProcess) =>
 // 시작 시각은 언제 물어도 같으므로 비교에 여유를 두지 않는다.
 it("leaves a process whose start differs from the recorded one", async () => {
   const { root, directory } = await records();
-  const child = await spawnChild(longRunning);
+  const child = await spawned(
+    folders.ownChild(() =>
+      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        detached: true,
+        stdio: "ignore",
+      })
+    )
+  );
 
   await writeJson(
     path.join(directory, `${child.pid}.json`),
@@ -340,7 +353,14 @@ it.skipIf(process.platform === "win32")(
       () => {}
     );
     const { root, directory } = await records();
-    const child = await spawnChild(longRunning);
+    const child = await spawned(
+      folders.ownChild(() =>
+        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+          detached: true,
+          stdio: "ignore",
+        })
+      )
+    );
     const file = `${child.pid}.json`;
     // 이전 서버가 남긴 모양 그대로 ps의 초 단위 시작 시각을 밀리초로 쓴다.
     // ps가 실패하거나 시각을 읽지 못하면 여기서 멈춰, 틀린 기록이 다른 단언에서 원인 없이 실패하지 않게 한다.
@@ -383,7 +403,14 @@ it.skipIf(process.platform === "win32")(
 // 시작 시각을 남기기 전에 서버가 죽은 기록이라 우리 것인지 모른다.
 it("keeps a record without a start and leaves the process alone", async () => {
   const { root, directory } = await records();
-  const child = await spawnChild(longRunning);
+  const child = await spawned(
+    folders.ownChild(() =>
+      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        detached: true,
+        stdio: "ignore",
+      })
+    )
+  );
   const file = `${child.pid}.json`;
 
   await writeJson(path.join(directory, file), {
@@ -483,7 +510,14 @@ it("stops a process it recorded itself", async () => {
 // 기록은 서버 밖의 프로그램도 고칠 수 있다. 이름과 맞지 않거나 번호가 아닌 기록으로는 아무것도 끝내지 않는다.
 it("does not act on a record that does not match its name", async () => {
   const { root, directory } = await records();
-  const child = await spawnChild(longRunning);
+  const child = await spawned(
+    folders.ownChild(() =>
+      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        detached: true,
+        stdio: "ignore",
+      })
+    )
+  );
 
   await writeJson(path.join(directory, "123.json"), {
     pid: child.pid,
@@ -521,10 +555,12 @@ it.skipIf(process.platform === "win32")(
 
 it("keeps the record of a live process whose start cannot be read", async () => {
   const { root, directory } = await records();
-  const child = await spawnChild(() =>
-    spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-      stdio: "ignore",
-    })
+  const child = await spawned(
+    folders.ownChild(() =>
+      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        stdio: "ignore",
+      })
+    )
   );
   const file = `${child.pid}.json`;
   folders.own(async () => {

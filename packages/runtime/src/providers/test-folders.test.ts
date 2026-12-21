@@ -580,7 +580,9 @@ it.each([
       "a listener"
     );
     const made = recordedCall(records);
-    owned.ownCallInStages(neverAborted, made.call, stagedRunLimits);
+    const called = awaitedLater(
+      owned.ownCallInStages(neverAborted, made.call, stagedRunLimits)
+    );
     const settling = awaitedLater(rounds.settle());
     await outer.step("TEST_FOLDERS_SCHEDULED", () =>
       clock.whenScheduled(stagedRunLimits.usersMs)
@@ -590,6 +592,7 @@ it.each([
     await outer.wait(released.arrived, "TEST_FOLDERS_RELEASE");
     made.users.open();
     made.whole.open();
+    expect(await called).toBe("probed");
     expect(await settling).toEqual([]);
   }
 );
@@ -702,42 +705,11 @@ const boundaryReal = {
   TreeStopFailure,
 };
 let boundaryModule: typeof boundaryReal | undefined;
-let boundaryProvider: ReturnType<typeof providerOwnership> | undefined;
-let boundaryCleanup: (() => Promise<void>) | undefined;
-let boundaryReopen: (() => void) | undefined;
-const boundaryOwner = testFolders(
-  (cleanup: () => Promise<void>) => {
-    boundaryCleanup = cleanup;
-  },
-  {
-    reopen: (open) => {
-      boundaryReopen = open;
-    },
-  }
-);
 
 function boundaryDouble() {
   if (boundaryModule === undefined)
     throw new Error("the launchTree boundary double was not installed");
   return boundaryModule;
-}
-
-function boundaryOwnership() {
-  if (boundaryProvider === undefined)
-    throw new Error("the boundary owner did not get its provider ownership");
-  return boundaryProvider;
-}
-
-function cleanupBoundaryOwner() {
-  if (boundaryCleanup === undefined)
-    throw new Error("the boundary owner did not provide its cleanup");
-  return boundaryCleanup();
-}
-
-function reopenBoundaryOwner() {
-  if (boundaryReopen === undefined)
-    throw new Error("the boundary owner did not provide its reopen");
-  boundaryReopen();
 }
 
 it("refuses to own launched trees when the file has no launchTree boundary double", () => {
@@ -756,30 +728,23 @@ it("refuses to launch a tree when no owner is attached to the boundary double", 
   );
 });
 
-it("refuses to attach a second provider ownership to the boundary double's tree owner", () => {
-  boundaryProvider = providerOwnership(boundaryOwner);
-  expect(() => providerOwnership(boundaryOwner)).toThrow(
+// 대역의 트리 주인은 파일에 하나라 붙이기는 이 파일에서 한 번뿐이다: 두 번째 붙이기 거절과 두 장면의 판정을 한 시험 대상 소유자의 두 회차로 본다.
+it("attaches one provider ownership to the boundary double's tree owner and judges how the product called the failing tree stop", async () => {
+  const rounds = testedRoundsOn(outer, manualClock(), "quick");
+  const owned = providerOwnership(rounds.owner);
+  expect(() => providerOwnership(rounds.owner)).toThrow(
     failureOf(ProviderOwnershipFailure, {
       detail: { code: "TREE_OWNER_ALREADY_ATTACHED" },
     })
   );
-});
-
-it("fails the tree scene cleanup when the product never calls the failing tree stop", async () => {
-  boundaryOwnership().treeScene(
-    { failProductStop: "without-stopping" },
-    () => {}
-  );
-  await expect(cleanupBoundaryOwner()).rejects.toEqual(
+  owned.treeScene({ failProductStop: "without-stopping" }, () => {});
+  expect(await rounds.settle()).toEqual([
     failureOf(ProviderOwnershipFailure, {
       detail: { code: "STOP_NOT_CALLED" },
-    })
-  );
-});
-
-it("fails the tree scene cleanup with the argument counts when the product passes arguments to the failing tree stop", async () => {
-  reopenBoundaryOwner();
-  const launched = boundaryOwnership().treeScene(
+    }),
+  ]);
+  rounds.open();
+  const launched = owned.treeScene(
     { failProductStop: "without-stopping" },
     () => boundaryDouble().launchTree()
   );
@@ -790,9 +755,9 @@ it("fails the tree scene cleanup with the argument counts when the product passe
       leftReason: "TREE_NOT_ENDED",
     })
   );
-  await expect(cleanupBoundaryOwner()).rejects.toEqual(
+  expect(await rounds.settle()).toEqual([
     failureOf(ProviderOwnershipFailure, {
       detail: { code: "STOP_ARGUMENTS", argumentCounts: [2] },
-    })
-  );
+    }),
+  ]);
 });

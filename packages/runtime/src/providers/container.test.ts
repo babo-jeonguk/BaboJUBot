@@ -9,9 +9,9 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
 import {
   copyFileSync,
+  existsSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -68,7 +68,6 @@ import {
 import {
   acquireListener,
   awaitedLater,
-  childCommandMs,
   lifelineHolder,
   neverAborted,
   ownedTreeRun,
@@ -76,6 +75,8 @@ import {
 import {
   insideFolder,
   manualClock,
+  outerMarginMs,
+  pollUntilStopped,
   probeEnvironment,
   realPlace,
   stageTierMs,
@@ -85,7 +86,6 @@ import {
   required,
   attachedRelayHub,
   request,
-  waitMs,
   antigravityCallLimits,
   claudeCallLimits,
   codexCallLimits,
@@ -297,6 +297,8 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_USERS_ENDED: Record<string, never>;
     /** 맡긴 컨테이너 실행 시도가 끝나기까지. */
     CONTAINER_RUN_END: Record<string, never>;
+    /** 모의 상류가 요청을 받거나 붙잡은 요청이 끊기기까지. */
+    CONTAINER_UPSTREAM: Record<string, never>;
   }
 }
 
@@ -475,8 +477,6 @@ const leftBehind = (held: string) => `
     setInterval(() => fs.existsSync(process.argv[1] + ".exit") && process.exit(0), 10)
   );
 `;
-/** Starting a (fake Docker) program and seeing it react, on a slow machine. */
-const programStart = { timeout: 30_000 };
 /** 컨테이너 실행 시도는 지우기 전에 설비를 더 쓰지 않게 된다. */
 const containerRunStages = { endMs: containerRunEndMs, usersMs: runEndMs };
 const runCall = (calls: Call[]) => {
@@ -967,7 +967,8 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
     );
     const finished = awaitedLater(running);
 
-    await expect.poll(() => clock.scheduled(), programStart).toEqual([2_000]);
+    await folders.step("CONTAINER_CLOCK", () => clock.whenScheduled(2_000));
+    expect(clock.scheduled()).toEqual([2_000]);
     clock.advance(1_500);
     // The program ends 1.5 s after the cancel, before the stop timer.
     await folders.step("CONTAINER_IO", () => writeFile(log + ".exit", ""));
@@ -1594,6 +1595,8 @@ async function relayed(
   const urls: string[] = [];
   /** 상류에서 끊긴 요청의 경로. `hold`면 상류는 답하지 않고 요청을 열어 둔다. */
   const closed: string[] = [];
+  const firstRequest = folders.signal();
+  const firstClose = folders.signal();
   // 서버마다 따로 소유자가 얻어 한 서버를 닫지 못해도 다른 서버를 닫는다. 이것을 쓰는 시험은 따로 닫지 않는다.
   const listen = async (handler: http.RequestListener, what: string) => {
     const server = await acquireListener(
@@ -1607,9 +1610,13 @@ async function relayed(
   const upstream = await listen((req, res) => {
     seen.push(req.headers);
     urls.push(req.url ?? "");
+    firstRequest.fire();
     req.resume();
     if (options.hold) {
-      res.on("close", () => closed.push(req.url ?? ""));
+      res.on("close", () => {
+        closed.push(req.url ?? "");
+        firstClose.fire();
+      });
       return;
     }
     res.writeHead(200, { "content-type": "application/json" });
@@ -1625,7 +1632,16 @@ async function relayed(
     req.url = req.url.slice(prefix.length);
     relay.handle(req, res);
   }, "the organization tools listener");
-  return { tools, seen, urls, closed };
+  return {
+    tools,
+    seen,
+    urls,
+    closed,
+    /** 상류가 첫 요청을 받은 때. */
+    requested: firstRequest.arrived,
+    /** 붙잡은 첫 요청이 상류에서 끊긴 때. */
+    abandoned: firstClose.arrived,
+  };
 }
 
 describe.skipIf(process.platform === "win32")(
@@ -2393,11 +2409,22 @@ describe.skipIf(process.platform === "win32")(
       [
         "a FIFO in place of the organization's database",
         async (data: string) => {
-          await mkdir(path.join(data, "opencode"), { recursive: true });
-          execFileSync("mkfifo", [path.join(data, "opencode", "opencode.db")], {
-            timeout: childCommandMs,
-            killSignal: "SIGKILL",
-          });
+          await folders.step("CONTAINER_IO", () =>
+            mkdir(path.join(data, "opencode"), { recursive: true })
+          );
+          expect(
+            await ownedTreeRun(
+              folders,
+              {
+                command: ["mkfifo"],
+                args: [path.join(data, "opencode", "opencode.db")],
+                cwd: process.cwd(),
+                env: process.env,
+                limitMs: stageTierMs.step,
+              },
+              "the fifo"
+            )
+          ).toEqual({ code: 0, signal: null, stdout: "", stderr: "" });
         },
         "notRegular",
       ],
@@ -2405,11 +2432,22 @@ describe.skipIf(process.platform === "win32")(
       [
         "a FIFO in place of the organization's login folder",
         async (data: string) => {
-          await mkdir(data, { recursive: true });
-          execFileSync("mkfifo", [path.join(data, "opencode")], {
-            timeout: childCommandMs,
-            killSignal: "SIGKILL",
-          });
+          await folders.step("CONTAINER_IO", () =>
+            mkdir(data, { recursive: true })
+          );
+          expect(
+            await ownedTreeRun(
+              folders,
+              {
+                command: ["mkfifo"],
+                args: [path.join(data, "opencode")],
+                cwd: process.cwd(),
+                env: process.env,
+                limitMs: stageTierMs.step,
+              },
+              "the fifo"
+            )
+          ).toEqual({ code: 0, signal: null, stdout: "", stderr: "" });
         },
         "path",
       ],
@@ -2640,9 +2678,8 @@ describe.skipIf(process.platform === "win32")(
         t.provider().adapter.execute(t.input(), control(cancel.signal))
       );
       // 격리 실행의 컨테이너가 조직 제품 폴더를 넣은 채 모델 응답을 기다린다.
-      await expect
-        .poll(() => t.network.urls.length, { timeout: waitMs })
-        .toBe(1);
+      await folders.wait(t.network.requested, "CONTAINER_UPSTREAM");
+      expect(t.network.urls).toHaveLength(1);
       // 그 사이 사용자가 격리를 끄고, 같은 조직의 다음 실행이 이 컴퓨터에서 돈다.
       const base = t.input();
       const host = await folders.within(
@@ -2700,21 +2737,16 @@ describe.skipIf(process.platform === "win32")(
           control()
         )
       );
-      await expect
-        .poll(
-          () =>
-            stat(`${hold}.reached`).then(
-              () => true,
-              (error: unknown) => {
-                if (hasErrorCode("ENOENT")(error)) return false;
-                throw error;
-              }
-            ),
-          {
-            timeout: waitMs,
-          }
-        )
-        .toBe(true);
+      // 프로그램이 붙잡힌 자리에 닿았다고 남기는 파일은 사건이 없어 단계 안에서 묻는다.
+      await folders.step(
+        "CONTAINER_IO",
+        (signal) =>
+          pollUntilStopped(() => existsSync(`${hold}.reached`) || undefined, {
+            intervalMs: 10,
+            signal,
+          }),
+        { cancel: { endMs: outerMarginMs } }
+      );
       // 옮기기가 끝나지 않은 동안 같은 조직의 격리 실행이 시작해, 옮기기를 기다린다고 알린 자리에서 멈춘다.
       // 처음 알린 진행 문구만 담고 신호를 낸다.
       const waitingForCopy = folders.signal();
@@ -3060,9 +3092,8 @@ describe.skipIf(process.platform === "win32")(
         const running = awaitedLater(
           provider.adapter.execute(input, control(cancel.signal))
         );
-        await expect
-          .poll(() => network.urls.length, { timeout: waitMs })
-          .toBe(1);
+        await folders.wait(network.requested, "CONTAINER_UPSTREAM");
+        expect(network.urls).toHaveLength(1);
         cancel.abort();
         // 중단이 효력을 갖는 순간부터 그 권한의 새 요청은 상류에 닿지 않는다.
         const after = await fetch(`${network.tools}/api/relay/${id}/any`, {
@@ -3070,7 +3101,8 @@ describe.skipIf(process.platform === "win32")(
           headers: { authorization: `Bearer ${grants()[0]}` },
         });
         expect(after.status).toBe(401);
-        await expect.poll(() => network.closed.length, programStart).toBe(1);
+        await folders.wait(network.abandoned, "CONTAINER_UPSTREAM");
+        expect(network.closed).toHaveLength(1);
         const result = await folders.within(running, "PROVIDER_EXECUTE");
         expect(result.stopReason).toBe("cancelled");
         expect(network.urls).toHaveLength(1);

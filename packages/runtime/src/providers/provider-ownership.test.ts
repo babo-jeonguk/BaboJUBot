@@ -77,7 +77,7 @@ it("fails a provider call that does not end within its end limit after the stop"
   const run = awaitedLater(
     owned.ownProvider(made, limits).adapter.execute(request(), runOptions())
   );
-  const settling = rounds.settle();
+  const settling = awaitedLater(rounds.settle());
   await clock.whenScheduled(runEndMs);
   clock.advance(runEndMs);
   expect(await settling).toEqual([
