@@ -5,6 +5,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { attemptAll } from "@babojubot/contracts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   defaultFixtureBase,
@@ -40,19 +41,24 @@ async function main() {
   }
   if (mode !== "prepare" || out === undefined) throw new Error(usage);
   const workDir = await mkdtemp(path.join(tmpdir(), "babojubot-fixture-"));
-  try {
-    const fixture = await prepareDockerFixture({
-      docker,
-      signal: stop.signal,
-      base: process.env.BABOJUBOT_TEST_CONTAINER_BASE || defaultFixtureBase,
-      invocation,
-      workDir,
-      out: path.resolve(out),
-    });
-    console.log(`prepared ${fixture.imageId} for ${invocation}`);
-  } finally {
-    await removeFolder(workDir);
-  }
+  // 준비가 실패해도 임시 폴더를 지우고, 두 실패를 함께 알린다.
+  await attemptAll(
+    [
+      async () => {
+        const fixture = await prepareDockerFixture({
+          docker,
+          signal: stop.signal,
+          base: process.env.BABOJUBOT_TEST_CONTAINER_BASE || defaultFixtureBase,
+          invocation,
+          workDir,
+          out: path.resolve(out),
+        });
+        console.log(`prepared ${fixture.imageId} for ${invocation}`);
+      },
+      () => removeFolder(workDir),
+    ],
+    "the Docker test image could not be prepared"
+  );
 }
 
 let code = 0;
