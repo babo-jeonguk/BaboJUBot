@@ -1,27 +1,31 @@
 import net from "node:net";
 import path from "node:path";
-import { outerMarginMs, within } from "@babojubot/process/test-support";
+import {
+  StageTimeout,
+  manualClock,
+  stageTierMs,
+  stagesOf,
+  testedRoundsOn,
+} from "@babojubot/process/test-support";
 import { expect, it, vi } from "vitest";
 import {
   failingRelayCloses,
   holdingConnectsDuring,
   holdsOwner,
-  resetServerFaults,
-  serverFaults,
+  withRelayClosePlan,
 } from "./connect-failure-support.ts";
-import {
-  acquireListener,
-  awaitedLater,
-  folderMakeMs,
-} from "@babojubot/process/test-cleanup";
-import {
-  drivenTestFolders,
-  failureOf,
-  TestResourceFailure,
-  testFolders,
-} from "@babojubot/process/testing";
+import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
+import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
+import { combinedFailure } from "@babojubot/contracts";
 
-const folders = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 붙잡은 연결의 대역 시험 폴더가 만들어지기까지. */
+    CONNECT_FAILURE_FOLDER: Record<string, never>;
+  }
+}
+
+const folders = testFolders({ tier: "quick" });
 
 // 붙잡은 연결은 그 무장을 맡은 시험 자원 소유자가 얻고 놓는다: 다른 hook이 끊으면 무장 끝과의 순서에 기대 늦은 연결이 다음 시험에 들어간다.
 vi.mock("node:net", async (importOriginal) =>
@@ -30,97 +34,189 @@ vi.mock("node:net", async (importOriginal) =>
   )
 );
 
+it("binds a relay close plan to the servers made in its call across overlapping closes", async () => {
+  const root = await folders.within(
+    folders.make("close-plan-"),
+    "CONNECT_FAILURE_FOLDER"
+  );
+  const atFirst = path.join(root, "first.sock");
+  const atOther = path.join(root, "other.sock");
+  const atSecond = path.join(root, "second.sock");
+  const holding = holdsOwner(folders);
+  const hold = holding.holds.gate();
+  const first = withRelayClosePlan(
+    folders,
+    {
+      matches: (address) => address === atFirst,
+      hold,
+      failure: { code: "EBUSY" },
+    },
+    async () => ({
+      matched: await acquireListener(
+        folders,
+        () => net.createServer(),
+        { path: atFirst },
+        "the first relay server"
+      ),
+      unmatched: await acquireListener(
+        folders,
+        () => net.createServer(),
+        { path: atOther },
+        "the other relay server"
+      ),
+    })
+  );
+  const { matched, unmatched } = await first.result;
+  const firstClosed = awaitedLater(
+    new Promise<Error | undefined>((resolve) =>
+      matched.close((error) => resolve(error))
+    )
+  );
+  // 같은 계획 안에서도 맞지 않는 서버는 정말 열려 있다가 실제로 닫힌다.
+  expect(unmatched.listening).toBe(true);
+  expect(first.failedAt).toEqual([]);
+  const otherClosed = new Promise<Error | undefined>((resolve) =>
+    unmatched.close((error) => resolve(error))
+  );
+  expect(
+    await folders.step("CLOSABLE_CLOSE", () => otherClosed)
+  ).toBeUndefined();
+  expect(unmatched.listening).toBe(false);
+  expect(first.failedAt).toEqual([]);
+
+  const second = withRelayClosePlan(
+    folders,
+    {
+      matches: (address) => address === atFirst,
+      failure: { code: "EBUSY" },
+    },
+    () =>
+      acquireListener(
+        folders,
+        () => net.createServer(),
+        { path: atSecond },
+        "the second relay server"
+      )
+  );
+  const secondServer = await second.result;
+  expect(secondServer.listening).toBe(true);
+  const secondClosed = new Promise<Error | undefined>((resolve) =>
+    secondServer.close((error) => resolve(error))
+  );
+  expect(
+    await folders.step("CLOSABLE_CLOSE", () => secondClosed)
+  ).toBeUndefined();
+  expect(secondServer.listening).toBe(false);
+  expect(second.failedAt).toEqual([]);
+
+  // 첫 계획으로 만든 서버의 늦은 닫기는 두 번째 계획이 아닌 첫 계획에 남는다.
+  hold.open();
+  expect(await folders.step("CLOSABLE_CLOSE", () => firstClosed)).toMatchObject(
+    {
+      code: "EBUSY",
+    }
+  );
+  expect(first.failedAt).toEqual([atFirst]);
+  expect(second.failedAt).toEqual([]);
+});
+
 it("hands a held connect to the owner of its arming, whose cleanup ends it and confirms its close", async () => {
-  // 정리를 시험이 직접 부르는 소유자(본문이 부르기 전에 실패해도 시험 끝에 같은 정리가 돈다).
-  const owner = drivenTestFolders();
+  const rounds = testedRoundsOn(folders, manualClock(), "quick");
   // 아무도 듣지 않는 포트. 붙잡은 연결은 붙지 않은 채 남는다.
   const port = 1;
-  const { held } = holdingConnectsDuring(owner, port, () =>
+  const { held } = holdingConnectsDuring(rounds.owner, port, () =>
     net.connect({ port, host: "127.0.0.1" })
   );
   const [socket] = held;
   if (!socket) throw new Error("the connect was not held");
   // 끊길 때의 오류와 닫힘을 따로 듣는다(닫힘을 기다리는 `events.once`는 그 전의 `error`로 거절된다).
-  const failure = awaitedLater(
-    new Promise<unknown>((resolve) => socket.once("error", resolve))
-  );
-  const closed = awaitedLater(
-    new Promise<void>((resolve) => socket.once("close", () => resolve()))
-  );
+  const failure = folders.observe(socket, "error");
+  const closed = folders.observe(socket, "close");
   expect(socket.destroyed).toBe(false);
-  await owner.cleanup();
+  const errors = await rounds.settle();
+  expect(errors).toEqual([]);
   expect(socket.destroyed).toBe(true);
-  // 정리가 닫힘을 이미 확인했다: 두 사건은 이미 왔고, 상한은 여유뿐이다.
-  await within(closed, outerMarginMs, "the held connect did not close");
-  expect(
-    await within(failure, outerMarginMs, "the held connect did not fail")
-  ).toMatchObject({
+  const [error] = await folders.wait(failure, "HELD_SOCKET_ERROR");
+  expect({ code: (error as NodeJS.ErrnoException).code }).toEqual({
     code: "ECONNABORTED",
   });
+  expect(await folders.wait(closed, "HELD_SOCKET_CLOSED")).toEqual([]);
 });
 
-/** 대역이 잡은 닫기가 끝나지 않는 장면에서 판정 단계가 받는 기한. 짧을수록 시험이 빨리 끝나고, 결과(기한 실패)는 길이와 무관하다. */
-const heldCloseMs = 200;
-
 // 판정 단계는 받은 중계 닫기의 거절을 기한 안의 단계 실패로 남겨, 그 뒤 기한이 지나도 그 거절이 기한 실패와 함께 드러난다.
-// 거절을 값으로 바꾼 뒤 단계에 넘기면 단계는 이행으로 남아 거절이 사라진다.
 // 이 중계(relay.ts의 파일 소켓)는 Docker 격리에만 있는데 Windows는 그 격리를 지원하지 않고, Node도 파일 소켓 경로로 듣지 않는다.
 it.skipIf(process.platform === "win32")(
   "reports the relays' close failure with the deadline when a close the double caught does not end",
   async () => {
-    // 대역 결함은 모듈 칸이라 이 시험의 끝에 되돌린다(맨 먼저 맡겨 맨 나중에).
-    folders.own(async () => resetServerFaults(), "resetting the server faults");
-    // 판정하는 소유자: 기한이 지난 뒤에도 도는 판정의 실패는 그 기한 실패가 이미 알렸으므로 모아만 둔다.
+    const clock = manualClock();
     const late: Error[] = [];
-    const judging = drivenTestFolders({
-      stopTimeoutMs: heldCloseMs,
+    const rounds = testedRoundsOn(folders, clock, "quick", {
       lateFailure: (failure) => late.push(failure),
     });
+    const judging = rounds.owner;
     const dir = await folders.within(
       folders.make("close-fault-"),
-      folderMakeMs,
-      "the socket folder was not made"
+      "CONNECT_FAILURE_FOLDER"
     );
     const at = path.join(dir, "relay.sock");
-    // 판정하는 소유자가 서버를 얻어 그 정리가 닫기의 결과를 받는다.
-    await acquireListener(
-      judging,
-      () => net.createServer(),
-      { path: at },
-      "the relay server"
-    );
-    // 이 시험의 닫기를 붙잡는 문은 판정하는 소유자 밖의 것이라 그 정리가 열지 않는다. 시험의 소유자가 정리 첫 단계에서 연다.
     const holding = holdsOwner(folders);
     folders.atClose(() => holding.giveUp());
-    serverFaults.holdClose = {
-      at: (address) => address === at,
-      held: holding.holds.gate(),
-    };
+    const caught = folders.signal();
     const refused = new Error("the relay close failed");
-    failingRelayCloses(
+    const { result: listening } = failingRelayCloses(
       judging,
-      (address) => address === at,
-      () => {
-        // 붙잡힌 닫기는 결함에 잡혀 판정이 그 끝을 기다린다. 닫기의 결과는 시험의 소유자가 서버를 놓을 때 받는다.
-        return Promise.reject(refused);
-      }
+      {
+        matches: (address) => address === at,
+        hold: holding.holds.gate(),
+        onHeld: () => caught.fire(),
+        failure: { code: "EBUSY" },
+      },
+      () =>
+        acquireListener(
+          judging,
+          () => net.createServer(),
+          { path: at },
+          "the relay server"
+        ),
+      () => Promise.reject(refused)
     );
-    await expect(judging.cleanup()).rejects.toEqual(
+    // 판정하는 소유자가 서버를 얻은 뒤에 판정을 맡긴다: 닫힘 단계가 붙잡히는 순간을 여기서 기다린다.
+    await listening;
+    const settling = awaitedLater(rounds.settle());
+    await folders.wait(caught.arrived, "CLOSABLE_CLOSE");
+    await clock.whenScheduled(stageTierMs.step);
+    await Promise.resolve();
+    clock.advance(stageTierMs.step);
+    const errors = await settling;
+    expect(errors).toEqual([
+      sameAs(refused),
+      failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "RELEASE",
+        ms: stageTierMs.step,
+        subject: {},
+      }),
+    ]);
+    expect(combinedFailure(errors, "the test failed at its end")).toEqual(
       failureOf(AggregateError, {
         errors: [
-          refused,
-          failureOf(TestResourceFailure, {
-            detail: {
-              code: "TIMEOUT",
-              stage: "release",
-              what: "the relay server",
-              ms: heldCloseMs,
-              waiting: [{ stage: "the relay server to close" }],
-            },
+          sameAs(refused),
+          failureOf(StageTimeout, {
+            budget: "stage",
+            stage: "RELEASE",
+            ms: stageTierMs.step,
+            subject: {},
           }),
         ],
       })
     );
+    const timeout = errors[1];
+    if (!(timeout instanceof StageTimeout))
+      throw new Error("expected the release deadline failure");
+    expect(stagesOf(timeout)).toEqual({
+      waiting: [{ code: "CLOSABLE_CLOSE", progress: "none" }],
+      inProgress: [{ kind: "release", stage: "RELEASE", cancelled: false }],
+    });
     expect(late).toEqual([]);
   }
 );
