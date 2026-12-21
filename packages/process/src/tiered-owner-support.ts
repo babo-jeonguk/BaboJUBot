@@ -177,15 +177,23 @@ function groupChain(entries: readonly OwnerEntry[]) {
       .filter((entry) => released(entry, true))
       .map((entry) => releaseTerm(entry, "independent release"))
   );
+  // 아직 서지 않은 시작이 거절되면 그 판정은 곁 갈래까지 다 끝난 뒤에 돈다: 곁 갈래를 길로 고르면 그 판정을 뒤에 붙인다.
+  const refusedJudgements = later
+    .filter(eitherOf)
+    .map((entry) => term(entry, "judgement", entry.judgementMs));
+  const besideThenJudged = (side: CleanupTerm, path: CleanupTerm[]) =>
+    side.ms + sum(refusedJudgements) > sum(path)
+      ? [side, ...refusedJudgements]
+      : path;
   // 쓰는 쪽의 끝을 확인하지 못한 호출이 쓸 수 있는 놓기(`usedBy`)는 정리 밖으로 미뤄져 길을 줄이기만 한다: 가장 긴 길은 모두 놓는 길이다.
   const front = [
     ...(confirmation ? [confirmation] : []),
-    ...(beside !== undefined && beside.ms > sum(ordered) ? [beside] : ordered),
+    ...(beside !== undefined ? besideThenJudged(beside, ordered) : ordered),
   ];
   const chain = [
     // 단계 호출의 전체 끝은 놓기 곁에서 확인해, 두 갈래 중 긴 쪽이 판정 앞의 길이다.
-    ...(wholeBeside !== undefined && wholeBeside.ms > sum(front)
-      ? [wholeBeside]
+    ...(wholeBeside !== undefined
+      ? besideThenJudged(wholeBeside, front)
       : front),
     ...later
       .filter(
