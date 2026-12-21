@@ -16,11 +16,7 @@ import {
   type RunRequest,
 } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
-import {
-  drivenTestFolders,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
@@ -33,7 +29,6 @@ import {
 } from "@babojubot/process/test-support";
 import {
   required,
-  attachedRelayHub,
   request,
   antigravityCallLimits,
   claudeCallLimits,
@@ -46,6 +41,7 @@ import {
   type CallLimits,
   type OwnedProvider,
 } from "./test-folders.ts";
+import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -88,6 +84,7 @@ vi.mock("./regular-file.ts", async (importOriginal) => {
 // 한 조직이 써 둔 설정을 다른 조직의 프로그램이 읽어 그 조직의 실행 시도 토큰을 내보내지 못하게 조직마다 제품 폴더를 따로 쓴다.
 
 const folders = testFolders({ tier: "process" });
+const relayHub = sharedRelayHub(folders);
 const providers = providerOwnership(folders);
 const claudeLimits = claudeCallLimits;
 const codexLimits = codexCallLimits;
@@ -204,7 +201,7 @@ async function setup() {
     ],
     image: "babojubot-runner-test",
     owner: "owner-test",
-    relay: attachedRelayHub(folders),
+    relay: relayHub,
   };
   const requestFor = async (
     organizationId: string,
@@ -277,15 +274,8 @@ async function missingAt(read: () => Promise<unknown>) {
 
 describe.each(connections)(
   "%s",
-  (_name, create, source, id, configVariable, limits, containerLimits) => {
-    const legacyContainer = (
-      legacy: ReturnType<typeof drivenTestFolders>,
-      options: Parameters<Create>[0]
-    ) => providerOwnership(legacy).owning(source, containerLimits)(options);
-    const legacyHost = (
-      legacy: ReturnType<typeof drivenTestFolders>,
-      options: Parameters<Create>[0]
-    ) => providerOwnership(legacy).owning(source, limits)(options);
+  (_name, create, source, id, configVariable, _limits, containerLimits) => {
+    const containerProvider = providers.owning(source, containerLimits);
     it("runs each organization with its own product folder of the connection on this machine", async () => {
       const env = await setup();
       const provider = create({ dataDir: env.root, command: env.dumper });
@@ -326,30 +316,26 @@ describe.each(connections)(
       "puts only that organization's product folder into its container, never the connection folder",
       async () => {
         const env = await setup();
-        // 이 장면은 컨테이너 지우기 상한이 정리 상한에 닿아 옛 소유자로 남긴다(CLEANUP_OVER_LIMIT).
-        const legacy = drivenTestFolders();
-        const provider = legacyContainer(legacy, {
+        const provider = containerProvider({
           dataDir: env.root,
           command: env.dumper,
           container: env.container,
         });
         const a = crypto.randomUUID(),
           b = crypto.randomUUID();
-        await legacy.within(
+        await folders.within(
           provider.adapter.execute(
             await env.requestFor(a, "container"),
             control()
           ),
-          containerLimits.execute,
-          "the run did not end"
+          "PROVIDER_EXECUTE"
         );
-        await legacy.within(
+        await folders.within(
           provider.adapter.execute(
             await env.requestFor(b, "container"),
             control()
           ),
-          containerLimits.execute,
-          "the run did not end"
+          "PROVIDER_EXECUTE"
         );
         const connection = path.join(env.root, "providers", id);
         const [mountsA, mountsB] = await env.runMounts();
@@ -371,34 +357,35 @@ describe.each(connections)(
     it.skipIf(noIsolation)(
       "passes the variables named for the connection to its program on this machine but never into a container",
       async () => {
-        folders.own(async () => {
+        folders.restore(() => {
           vi.unstubAllEnvs();
-        }, "restoring the stubbed variables");
+        }, "restoring the environment");
         const env = await setup();
-        // 컨테이너 실행이 정리 상한에 닿아 옛 소유자로 남긴다(CLEANUP_OVER_LIMIT).
-        const legacy = drivenTestFolders();
         const setting = `BABOJUBOT_${id.toUpperCase()}_PASS_ENV`;
         // 사용자가 그 연결에 적어 둔 다른 로그인(API 키·클라우드 키 같은 것). 컨테이너 전체가 장악돼도 나가면 안 된다.
         vi.stubEnv("ORG_FOLDERS_NAMED_SECRET", "named-secret");
         vi.stubEnv(setting, "ORG_FOLDERS_NAMED_SECRET");
         const a = crypto.randomUUID(),
           b = crypto.randomUUID();
-        await legacy.within(
-          legacyHost(legacy, {
-            dataDir: env.root,
-            command: env.dumper,
-          }).adapter.execute(await env.requestFor(a), control()),
-          limits.execute,
-          "the run did not end"
+        const host = create({
+          dataDir: env.root,
+          command: env.dumper,
+        });
+        const containerized = containerProvider({
+          dataDir: env.root,
+          command: env.dumper,
+          container: env.container,
+        });
+        await folders.within(
+          host.adapter.execute(await env.requestFor(a), control()),
+          "PROVIDER_EXECUTE"
         );
-        await legacy.within(
-          legacyContainer(legacy, {
-            dataDir: env.root,
-            command: env.dumper,
-            container: env.container,
-          }).adapter.execute(await env.requestFor(b, "container"), control()),
-          containerLimits.execute,
-          "the run did not end"
+        await folders.within(
+          containerized.adapter.execute(
+            await env.requestFor(b, "container"),
+            control()
+          ),
+          "PROVIDER_EXECUTE"
         );
         const connection = path.join(env.root, "providers", id);
         const dumped = await env.dumps();
@@ -690,9 +677,7 @@ describe("OpenCode", () => {
           opencode: [process.execPath, fixture("opencode-simulator.mjs")],
         }),
       ];
-      // 컨테이너 실행이 정리 상한에 닿아 옛 소유자로 남긴다(CLEANUP_OVER_LIMIT).
-      const legacy = drivenTestFolders();
-      const provider = providerOwnership(legacy).owning(
+      const provider = providers.owning(
         unownedOpenCodeProvider,
         containerOpenCodeLimits
       )({
@@ -700,13 +685,12 @@ describe("OpenCode", () => {
         command: [path.join(env.root, "missing-opencode")],
         container: env.container,
       });
-      const result = await legacy.within(
+      const result = await folders.within(
         provider.adapter.execute(
           await env.requestFor(crypto.randomUUID(), "container"),
           control()
         ),
-        containerOpenCodeLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
     }
