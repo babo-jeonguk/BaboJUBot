@@ -33,9 +33,9 @@ import {
   outerMarginMs,
   within,
 } from "@babojubot/process/test-support";
-import { startProcess } from "./process.ts";
+import { runEndMs, startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { runEndMs, runnerMs } from "./test-support.ts";
+import { runnerMs } from "./test-support.ts";
 
 // 환경을 읽을 수 없게 막은 프로그램(gpg-agent·ssh-agent처럼 PR_SET_DUMPABLE 0)은 표식을 확인할 수 없다.
 // 이 시험이 띄운 그런 프로그램은 같은 시각의 다른 시험 실행 시도에도 그렇게 보이므로, 이 파일은 다른 시험과 겹치지 않게 따로 돈다.

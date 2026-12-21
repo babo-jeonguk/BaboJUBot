@@ -6,10 +6,17 @@ import { failureCode, modelIdSchema } from "@babojubot/contracts";
 import { TreeLaunchRefused } from "@babojubot/process";
 import { connectionFolders } from "./folders.ts";
 import { dedupeModelOptions, isAuthProblem } from "./host-cli.ts";
-import { probeTimeoutMs, startProcess, startupLimitMs } from "./process.ts";
+import {
+  probeTimeoutMs,
+  runEndMs,
+  startProcess,
+  startupLimitMs,
+} from "./process.ts";
 import { record } from "./record.ts";
 
 export const cancelGraceMs = 3_000;
+/** ACP 프로그램(cursor·kiro·grok) 실행이 멈춘 뒤 돌아오기까지: 취소를 알린 뒤의 유예(`cancelGraceMs`)와 실행 시도의 끝. */
+export const acpRunEndMs = cancelGraceMs + runEndMs;
 const jsonRpcMethodNotFound = -32601;
 const jsonRpcInvalidParams = -32602;
 

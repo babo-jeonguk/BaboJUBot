@@ -19,7 +19,7 @@ import {
   orIfProbeFailed,
   orIfUnreadable,
 } from "@babojubot/contracts";
-import { psField, runCommand } from "@babojubot/process";
+import { psField, reportAfter, runCommand } from "@babojubot/process";
 import { candidatePort } from "./ports.ts";
 
 /** `persistent: false`면 디스크 확정 기록 없이 띄우고 정지 때 dataDir를 지운다. */
@@ -466,6 +466,9 @@ export const stopClusterMs = ({
 }) =>
   (escalate ? 2 : 1) * (pgCtlQuickMs + seconds * 1_000 + pgCtlMarginMs) +
   pgCtlQuickMs;
+/** 시험이 내장 Postgres를 놓는 상한: 정지의 상한 합에 보고 여유를 더한다. 앞뒤의 연결 닫기·주인 기록 정리·폴더 지우기는 제품 상한이 없어 들지 않는다. */
+export const embeddedReleaseMs = (persistent: boolean) =>
+  reportAfter(stopClusterMs({ seconds: stopSeconds, escalate: !persistent }));
 /** `pg_ctl start` 한 번의 상한(`-t startSeconds`에 `pgCtlMarginMs`). */
 export const pgCtlStartMs = startSeconds * 1_000 + pgCtlMarginMs;
 

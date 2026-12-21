@@ -672,6 +672,7 @@ export const processNonLaunchers = [
   "PsQueryFailure",
   "suiteRefusal",
   "vitestTeardownMs",
+  "reportAfter",
   "TestAcquireFailure",
   "SwapAlreadyArmed",
   "CallArmingEnded",

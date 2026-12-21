@@ -7,7 +7,13 @@ import {
   type Destination,
   type RunRequest,
 } from "@babojubot/contracts";
-import { runTree, TreeLaunchRefused, type TreeRun } from "@babojubot/process";
+import {
+  reportAfter,
+  runTree,
+  treeRunEndMs,
+  TreeLaunchRefused,
+  type TreeRun,
+} from "@babojubot/process";
 import type { RelayHub, RelayIdentity } from "./relay.ts";
 
 export type ContainerSettings = {
@@ -558,6 +564,27 @@ function dockerEnding(
 /** 시도마다 지우기와 조회 두 명령을 낸다(각 `dockerCommandLimitMs`). */
 export const removeContainerAttempts = 3;
 export const removeContainerPauseMs = 1000;
+
+/** 시도마다 docker 명령 둘과 쉼을 시도 수만큼 더한다. `--rm` 자동 지우기와 겹치면 지운 뒤에도 잠시 보여 다시 시도가 그것을 성공으로 끝내므로 정상 길이다. */
+export const containerRemoveMs =
+  removeContainerAttempts * (2 * dockerCommandLimitMs + removeContainerPauseMs);
+/** 지우기가 실패 한계까지 가는 길을 기다리는 보고 시한. */
+export const containerRemovalReportMs = reportAfter(containerRemoveMs);
+/** 컨테이너로 도는 실행의 끝에 컨테이너 지우기가 더해진다. */
+export const withContainerRemoval = (endMs: number) =>
+  endMs + containerRemoveMs;
+/** 명령 셋(DOCKER_HOST가 없을 때의 context inspect, info, image inspect)이 저마다 `daemonCommandLimitMs` 안에 끝나는 길이다. 멈춤 신호로 명령 하나를 끄는 길은 이보다 짧다. */
+export const daemonCheckMs = reportAfter(3 * daemonCommandLimitMs);
+/**
+ * 검사 컨테이너 실행의 끝과 멈춤 신호로 끄는 길 가운데 긴 쪽에 컨테이너 지우기와 여유를 더한다.
+ * 중계 열기·닫기는 제품 상한이 없어 여유 몫에 든다.
+ */
+export const isolationProbeMs = reportAfter(
+  Math.max(probeRunLimitMs, treeRunEndMs) + containerRemoveMs
+);
+/** 목록 명령 하나와 남은 컨테이너 `containers`개를 차례로 지우는 길이다. `containers`는 그 시험 파일이 띄우는 컨테이너 실행 수다. */
+export const orphansRemoveMs = (containers: number) =>
+  reportAfter(dockerCommandLimitMs + containers * containerRemoveMs);
 
 export async function removeContainer(
   settings: ContainerSettings,

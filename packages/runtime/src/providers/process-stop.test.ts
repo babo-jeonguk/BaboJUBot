@@ -15,9 +15,9 @@ import {
   listenerListenMs,
 } from "@babojubot/process/test-cleanup";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { startProcess } from "./process.ts";
+import { runEndMs, startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { runnerMs, waitMs, runEndMs } from "./test-support.ts";
+import { runnerMs, waitMs } from "./test-support.ts";
 
 // 실제 프로세스로는 SIGKILL 뒤에도 끝나지 않는 대표를 만들 수 없어, 경계 대역(`owningLaunchTree`)이 제품에만 끄기가 실패하는 트리를 준다.
 // 감독 실행기의 답이 끄기의 실패가 되는 길은 @babojubot/process의 launch-stop.test.ts가 본다.

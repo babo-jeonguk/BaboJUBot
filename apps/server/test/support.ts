@@ -23,12 +23,11 @@ import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import { vi } from "vitest";
 import {
   outerMarginMs,
-  preparingProcessMs,
   within,
   withinDeadline,
   type Deadline,
 } from "@babojubot/process/test-support";
-import { TreeStopFailure } from "@babojubot/process";
+import { preparingProcessMs, TreeStopFailure } from "@babojubot/process";
 import WebSocket from "ws";
 import {
   FailedStartCleanup,

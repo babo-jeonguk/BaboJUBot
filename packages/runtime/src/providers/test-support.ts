@@ -1,28 +1,12 @@
 import { defaultApprovalPolicy, type RunRequest } from "@babojubot/contracts";
 import type { ResourceOwner } from "@babojubot/process/test-cleanup";
-import {
-  cleanupAnswerMs,
-  endLimitMs,
-  outerMarginMs,
-  treeRunEndMs,
-  treeStopMs,
-} from "@babojubot/process/test-support";
-import { cancelGraceMs as acpCancelGraceMs } from "./acp-session.ts";
-import { cancelGraceMs as antigravityCancelGraceMs } from "./antigravity.ts";
-import {
-  daemonCommandLimitMs,
-  dockerCommandLimitMs,
-  probeRunLimitMs,
-  removeContainerAttempts,
-  removeContainerPauseMs,
-} from "./container.ts";
-import { defaultTimeouts as codexTimeouts } from "./codex.ts";
-import {
-  interruptRequestMs,
-  steerTimeoutMs as openCodeSteerTimeoutMs,
-} from "./opencode.ts";
-import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
-import { recordedEndLimitMs } from "./recovery.ts";
+import { outerMarginMs } from "@babojubot/process/test-support";
+import { acpRunEndMs } from "./acp-session.ts";
+import { antigravityRunEndMs } from "./antigravity.ts";
+import { withContainerRemoval } from "./container.ts";
+import { codexSteerMs } from "./codex.ts";
+import { openCodeRunEndMs, openCodeSteerMs } from "./opencode.ts";
+import { probeEndMs, runEndMs } from "./process.ts";
 import type { CallLimits } from "./test-folders.ts";
 import { createRelayHub } from "./relay.ts";
 
@@ -50,48 +34,8 @@ export const required = <T extends object, K extends keyof T>(
   return value;
 };
 
-/** 입력을 닫은 뒤의 유예, 트리 끄기, 출력 닫힘, 여유의 합이다. 컨테이너로 돌지 않는 실행 시도의 길이다. */
-export const runEndMs =
-  inputCloseGraceMs + treeStopMs + outputCloseLimitMs + outerMarginMs;
-
-// 아래는 멈춤을 받은 뒤 돌아오기까지의 정상 길 상한(제품 단계 상한의 이름 합)이며, 정리와 본문이 같은 값으로 기다린다.
-// 명령이 상한에 닿은 뒤의 트리 끄기는 실패 길이라 넣지 않는다: 그때 정리는 실패로 알리고 폴더를 남긴다.
-
-/** 짧은 확인 명령 하나(`runProbe`·`runTree`)가 멈춘 뒤 돌아오기까지: 트리 끄기와 출력 닫힘(`treeRunEndMs`), 여유. */
-export const probeEndMs = treeRunEndMs + outerMarginMs;
-/** 시도마다 docker 명령 둘과 쉼을 시도 수만큼 더한다. `--rm` 자동 지우기와 겹치면 지운 뒤에도 잠시 보여 다시 시도가 그것을 성공으로 끝내므로 정상 길이다. */
-export const containerRemoveMs =
-  removeContainerAttempts * (2 * dockerCommandLimitMs + removeContainerPauseMs);
-/** 지우기 실패를 일부러 만드는 시험의 길이다(`removeContainer`가 `false`를 돌려줌). */
-export const containerRemoveFailingMs = containerRemoveMs + outerMarginMs;
-/** docker 명령 하나(`runDocker`, 공용 `runTree`)가 상한 `limitMs` 안에 끝나거나 그 상한에 닿아 멈춘 뒤 돌아오기까지. */
-export const dockerCommandEndMs = (limitMs: number = dockerCommandLimitMs) =>
-  limitMs + probeEndMs;
-/** 실행 시도의 끝과 컨테이너 지우기의 합이다. 그 사이 중계 닫기는 제품 상한이 없어 `runEndMs`의 여유 몫에 든다. */
-export const containerRunEndMs = runEndMs + containerRemoveMs;
-/** 명령 셋(DOCKER_HOST가 없을 때의 context inspect, info, image inspect)이 저마다 `daemonCommandLimitMs` 안에 끝나는 길이다. 멈춤 신호로 명령 하나를 끄는 길은 이보다 짧다. */
-export const daemonCheckMs = 3 * daemonCommandLimitMs + outerMarginMs;
-/**
- * 검사 컨테이너 실행의 끝과 멈춤 신호로 끄는 길 가운데 긴 쪽에 컨테이너 지우기와 여유를 더한다.
- * 중계 열기·닫기는 제품 상한이 없어 여유 몫에 든다.
- */
-export const isolationProbeMs =
-  Math.max(probeRunLimitMs, treeRunEndMs) + containerRemoveMs + outerMarginMs;
-/** 목록 명령 하나와 남은 컨테이너 `containers`개를 차례로 지우는 길이다. `containers`는 그 시험 파일이 띄우는 컨테이너 실행 수다. */
-export const orphansRemoveMs = (containers: number) =>
-  dockerCommandLimitMs + containers * containerRemoveMs + outerMarginMs;
-/** ACP 프로그램(cursor·kiro·grok) 실행이 멈춘 뒤 돌아오기까지: 취소를 알린 뒤의 유예(acp-session.ts `cancelGraceMs`)와 실행 시도의 끝. */
-export const acpRunEndMs = acpCancelGraceMs + runEndMs;
-/** Antigravity 실행이 멈춘 뒤 돌아오기까지: 취소를 알린 뒤의 유예(antigravity.ts `cancelGraceMs`)와 실행 시도의 끝. */
-export const antigravityRunEndMs = antigravityCancelGraceMs + runEndMs;
-/** OpenCode 실행이 멈춘 뒤 돌아오기까지: 서버에 보내는 중단 요청(`interruptRequestMs`)과 서버 실행 시도의 끝. */
-export const openCodeRunEndMs = interruptRequestMs + runEndMs;
 /** Claude의 끼워 넣기: 돌고 있는 프로그램의 입력에 한 줄을 쓰고 곧 답한다(기다림 없음). 여유 몫만 준다. */
 export const claudeSteerMs = outerMarginMs;
-/** Codex의 끼워 넣기: 응답 제한(`steer`)과 응답이 없을 때 대화 기록 한 번 읽기(`steerRecord`), 여유. */
-export const codexSteerMs =
-  codexTimeouts.steer + codexTimeouts.steerRecord + outerMarginMs;
-export const openCodeSteerMs = openCodeSteerTimeoutMs + outerMarginMs;
 
 /**
  * 시험 본문은 호출 결과를 같은 객체의 칸으로 기다린다(`owner.within(call, claudeCallLimits.execute, …)`).
@@ -135,17 +79,11 @@ export const grokCallLimits = kiroCallLimits;
 export const containerCallLimits = <L extends CallLimits>(limits: L) =>
   ({
     ...limits,
-    execute: limits.execute + containerRemoveMs,
+    execute: withContainerRemoval(limits.execute),
     ...(limits.precompact !== undefined && {
-      precompact: limits.precompact + containerRemoveMs,
+      precompact: withContainerRemoval(limits.precompact),
     }),
   }) satisfies CallLimits;
-
-/** 실행기 정리의 답과 실행기의 끝, 기록한 프로세스의 끝을 차례로 기다리는 길이다. */
-export const recoveryRecordMs =
-  cleanupAnswerMs + endLimitMs + recordedEndLimitMs;
-export const recoveryMs = (records: number) =>
-  records * recoveryRecordMs + outerMarginMs;
 
 /** 닫기(relay.ts `close`)는 제품 상한이 없어 여유 몫만 준다. 시험마다의 실행 시도는 자기 중계를 이미 닫는다. */
 export const relayHubCloseMs = outerMarginMs;

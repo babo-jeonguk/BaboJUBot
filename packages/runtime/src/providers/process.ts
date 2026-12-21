@@ -10,16 +10,21 @@ import {
 import {
   launchTree,
   realClock,
+  reportAfter,
   requireSupervisor,
   runTree,
+  treeRunEndMs,
+  treeStopMs,
   TreeLaunchRefused,
   type Clock,
 } from "@babojubot/process";
 import type { ContainerLaunch } from "./container.ts";
 import {
   dockerClientEnv,
+  dockerCommandLimitMs,
   dockerRunArgs,
   removeContainer,
+  withContainerRemoval,
 } from "./container.ts";
 import { recordProcess } from "./recovery.ts";
 
@@ -33,6 +38,16 @@ const unreadable = Symbol("unreadable");
 /** 트리가 끝났으면 출력을 쥔 프로그램이 없어 곧 닫힌다. 넘기면 트리 밖의 누군가가 출력을 쥔 것이다. */
 export const outputCloseLimitMs = 10_000;
 export const inputCloseGraceMs = 2000;
+
+/** 멈춤을 받은 실행 시도가 돌아오기까지: 입력 닫기 유예, 트리 끄기, 출력 닫힘. */
+export const runEndMs = reportAfter(
+  inputCloseGraceMs + treeStopMs + outputCloseLimitMs
+);
+/** 짧은 확인 명령 하나(`runProbe`·`runTree`)가 멈춘 뒤 돌아오기까지. */
+export const probeEndMs = reportAfter(treeRunEndMs);
+export const dockerCommandEndMs = (limitMs: number = dockerCommandLimitMs) =>
+  limitMs + probeEndMs;
+export const containerRunEndMs = withContainerRemoval(runEndMs);
 
 /** 공개 기록에 옮기지 않고 판단에만 쓴다. */
 export const saysLoginProblem = (text: unknown) =>

@@ -47,10 +47,14 @@ import {
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import {
+  containerRemovalReportMs,
   createDockerEnvironment,
-  type ContainerSettings,
+  daemonCheckMs,
+  isolationProbeMs,
+  orphansRemoveMs,
   removeContainer,
   runDocker,
+  type ContainerSettings,
 } from "./container.ts";
 import { callArming } from "@babojubot/process/call-arming";
 import {
@@ -87,19 +91,17 @@ import {
   codexCallLimits,
   openCodeCallLimits,
   containerCallLimits,
-  containerRemoveFailingMs,
-  containerRunEndMs,
-  daemonCheckMs,
-  dockerCommandEndMs,
-  isolationProbeMs,
-  orphansRemoveMs,
 } from "./test-support.ts";
 import {
   failingConnectsDuring,
   failingRelayClosesDuring,
   resetServerFaults,
 } from "./connect-failure-support.ts";
-import { startProcess } from "./process.ts";
+import {
+  containerRunEndMs,
+  dockerCommandEndMs,
+  startProcess,
+} from "./process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import {
@@ -4058,7 +4060,7 @@ describe("docker failures during container cleanup", () => {
       const warned = ownedSpy(folders, () =>
         vi.spyOn(console, "warn")
       ).mockImplementation(() => {});
-      const removalLimitMs = containerRemoveFailingMs;
+      const removalLimitMs = containerRemovalReportMs;
       expect(
         await folders.within(
           folders.acquire(
@@ -4077,7 +4079,7 @@ describe("docker failures during container cleanup", () => {
         )
       );
     },
-    runnerMs([containerRemoveFailingMs])
+    runnerMs([containerRemovalReportMs])
   );
 });
 

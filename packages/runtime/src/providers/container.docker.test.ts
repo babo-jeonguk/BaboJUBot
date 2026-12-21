@@ -18,12 +18,15 @@ import { destinationSchema, type RunRequest } from "@babojubot/contracts";
 import {
   ContainerRefusal,
   createDockerEnvironment,
+  daemonCheckMs,
+  isolationProbeMs,
+  orphansRemoveMs,
   placeAttempt,
   type AttemptContainer,
   type ContainerSettings,
   type DockerEnvironment,
 } from "./container.ts";
-import { startProcess } from "./process.ts";
+import { containerRunEndMs, startProcess } from "./process.ts";
 import { createRelayHub } from "./relay.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
@@ -42,14 +45,7 @@ import {
   neverAborted,
 } from "@babojubot/process/test-cleanup";
 import { providerOwnership } from "./test-folders.ts";
-import {
-  runnerMs,
-  containerRunEndMs,
-  daemonCheckMs,
-  isolationProbeMs,
-  orphansRemoveMs,
-  relayHubCloseMs,
-} from "./test-support.ts";
+import { relayHubCloseMs, runnerMs } from "./test-support.ts";
 
 // 실제 Docker에서만 돈다. Linux CI는 BABOJUBOT_REQUIRE_DOCKER=1로 필수로 정해 Docker 확인이 실패하면 건너뛰지 않고 실패한다.
 // 이미지는 Node 공개 이미지에 docker/runner의 시작 프로그램만 얹은 것이라 네 프로바이더가 든 제품 공통 이미지 검사는 아니다.

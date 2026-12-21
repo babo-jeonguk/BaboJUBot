@@ -29,13 +29,13 @@ import {
   type DatabaseHandle,
 } from "./client.ts";
 import {
+  embeddedReleaseMs,
   isRunning,
   leftoverStopSeconds,
   pgCtlQuickMs,
   pgCtlStartMs,
   portAttempts,
   stopClusterMs,
-  stopSeconds,
   EmbeddedPostgresFailure,
   type EmbeddedCluster,
   type EmbeddedFailureDetail,
@@ -119,15 +119,6 @@ export const databaseTestTimeoutMs =
       testDatabaseStartMs +
       2 * testDatabaseReleaseMs +
       sideDatabaseStepMs) +
-  outerMarginMs;
-
-/**
- * 시험이 내장 Postgres(`startEmbeddedCluster`·`openDatabase({ embedded })`)를 놓는 기한(`releaseMs`)과, 그 정지를 본문에서 기다리는
- * 시험의 러너 시한에 쓸 값. 안쪽 상한 합에 여유(`outerMarginMs`)를 더해 정지가 원인과 함께 끝나기 전에 바깥 시한이 끊지 않게 한다.
- * 한계: 앞뒤의 연결 닫기·주인 기록 정리·임시 폴더 지우기는 제품에 상한이 없어 이 합에 들지 않는다.
- */
-export const embeddedReleaseMs = (persistent: boolean) =>
-  stopClusterMs({ seconds: stopSeconds, escalate: !persistent }) +
   outerMarginMs;
 
 // 시작을 기다리는 시한은 정리가 끊고 보고하는 시한이라, 아래 합은 시작의 정상 길(제품의 대체 길 포함)만 센다.

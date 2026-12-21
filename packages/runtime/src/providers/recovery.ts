@@ -14,6 +14,7 @@ import {
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
+import { cleanupAnswerMs, endLimitMs, reportAfter } from "@babojubot/process";
 import {
   groupAlive,
   holdsLease,
@@ -101,6 +102,12 @@ type Recorded = {
 const nothingLeft: Recorded = { settle: async () => {} };
 /** 살아 있는 실행기의 끄기(유예 2초, 마지막 확인 10초, 확인하지 못한 것 2초)보다 길다. */
 export const recordedEndLimitMs = 20_000;
+/** 기록 하나를 복구하는 정리: 실행기 정리의 답과 기록한 프로세스의 끝. */
+export const recordRecoveryMs = cleanupAnswerMs + recordedEndLimitMs;
+/** 복구 정리를 기다리는 시험의 기록 하나: 위 길에 실행기의 끝을 더한다. */
+export const recoveryRecordMs = recordRecoveryMs + endLimitMs;
+export const recoveryMs = (records: number) =>
+  reportAfter(records * recoveryRecordMs);
 const untilEnded = (
   running: () => boolean,
   what: string,

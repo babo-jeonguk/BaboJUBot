@@ -1,7 +1,13 @@
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
-import { probeEnding, runProbe, startProcess } from "./process.ts";
+import {
+  probeEndMs,
+  probeEnding,
+  runEndMs,
+  runProbe,
+  startProcess,
+} from "./process.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
   awaitedLater,
@@ -18,7 +24,7 @@ import {
 import { callArming } from "@babojubot/process/call-arming";
 import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
-import { runnerMs, waitMs, runEndMs, probeEndMs } from "./test-support.ts";
+import { runnerMs, waitMs } from "./test-support.ts";
 
 /**
  * 확인 명령은 시험끼리 같은 스크립트·작업 폴더로 돌 수 있어 인수로 그 시험의 것을 가를 수 없으므로 호출 문맥으로 가른다.

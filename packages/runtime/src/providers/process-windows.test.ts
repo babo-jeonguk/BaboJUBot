@@ -6,13 +6,13 @@ import { copyFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { existsSync } from "node:fs";
-import { prepareSupervisor, TreeLaunchRefused } from "@babojubot/process";
-import { startProcess } from "./process.ts";
 import {
-  outerMarginMs,
+  prepareSupervisor,
   preparingProcessMs,
-  within,
-} from "@babojubot/process/test-support";
+  TreeLaunchRefused,
+} from "@babojubot/process";
+import { runEndMs, startProcess } from "./process.ts";
+import { outerMarginMs, within } from "@babojubot/process/test-support";
 import {
   acquireLifelines,
   type LifelineWatch,
@@ -23,7 +23,7 @@ import {
   ownedStep,
 } from "@babojubot/process/test-cleanup";
 import { readyLine, testFolders } from "@babojubot/process/testing";
-import { runEndMs, runnerMs, waitMs } from "./test-support.ts";
+import { runnerMs, waitMs } from "./test-support.ts";
 import type { Deadline } from "@babojubot/process/test-support";
 
 // Windows에는 프로세스 그룹이 없어, 실행 시도의 프로그램이 남긴 프로그램을 감독 실행기의 묶음(Job Object)이 끄는지를 본다.

@@ -11,6 +11,8 @@ import { launchTree, OutputOpenAfterEnd, runTree } from "./launch.ts";
 import {
   endLimitMs,
   TreeStopFailure,
+  treeRunEndMs,
+  treeStopMs,
   type TreeLaunch,
   type TreeStopCode,
 } from "./supervised.ts";
@@ -19,11 +21,7 @@ import {
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
-import {
-  outerMarginMs,
-  treeRunEndMs,
-  treeStopMs,
-} from "./tree-limits-support.ts";
+import { outerMarginMs } from "./test-tiers.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {

@@ -23,6 +23,7 @@ import { TreeLaunchRefused } from "@babojubot/process";
 import {
   startProcess,
   probeTimeoutMs,
+  runEndMs,
   startupLimitMs,
   commandFor,
   providerEnvironment,
@@ -52,6 +53,8 @@ import { record } from "./record.ts";
 import { attemptFolder, type AttemptFolder } from "./attempt-folder.ts";
 class AcpRejection extends Error {}
 export const cancelGraceMs = 3_000;
+/** Antigravity 실행이 멈춘 뒤 돌아오기까지: 취소를 알린 뒤의 유예(`cancelGraceMs`)와 실행 시도의 끝. */
+export const antigravityRunEndMs = cancelGraceMs + runEndMs;
 const relayFailure =
   "인증 중계가 연결의 로그인을 쓰지 못해 실행을 끝냈습니다. 로그인을 확인한 뒤 다시 실행하세요.";
 export const antigravityRelayProfile: RelayProfile = {

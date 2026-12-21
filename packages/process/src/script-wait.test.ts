@@ -8,12 +8,14 @@ import {
   endLimitMs as entryEndLimitMs,
   observeWithin as entryObserveWithin,
   pollFor as entryPollFor,
-  treeStopMs as entryTreeStopMs,
 } from "./test-cleanup.ts";
 import { boundedBy, ownedUntil, pollFor } from "./script-wait.ts";
 import { commandEndMs } from "./bounded-command.ts";
-import { endLimitMs } from "./supervised.ts";
-import { treeStopMs } from "./tree-limits-support.ts";
+import {
+  endLimitMs,
+  treeStopMs,
+  treeStopMs as entryTreeStopMs,
+} from "./supervised.ts";
 import { withinOn } from "./within.ts";
 
 describe("pollFor", () => {

@@ -26,7 +26,8 @@ import {
   isPositiveLoginLine,
   parsePlainBulletModels,
 } from "./host-cli.ts";
-import { acpRunEndMs, request, runnerMs } from "./test-support.ts";
+import { acpRunEndMs } from "./acp-session.ts";
+import { request, runnerMs } from "./test-support.ts";
 import { testFolders } from "@babojubot/process/testing";
 
 const folders = testFolders();

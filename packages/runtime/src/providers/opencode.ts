@@ -32,10 +32,16 @@ import {
 import { organizationKeysPluginSource } from "./opencode-keys-plugin.ts";
 import type { UsageUnit } from "@babojubot/contracts";
 import { providerUsage } from "./usage.ts";
-import { realClock, TreeLaunchRefused, type Clock } from "@babojubot/process";
+import {
+  realClock,
+  reportAfter,
+  TreeLaunchRefused,
+  type Clock,
+} from "@babojubot/process";
 import {
   startProcess,
   probeTimeoutMs,
+  runEndMs,
   startupLimitMs,
   commandFor,
   providerEnvironment,
@@ -328,6 +334,8 @@ const pluginsActivating = (body: unknown) => {
 export const pluginActivationMs = 60_000;
 /** 답을 기다리지 않고 그 뒤 서버를 끈다. */
 export const interruptRequestMs = 1500;
+/** OpenCode 실행이 멈춘 뒤 돌아오기까지: 서버에 보내는 중단 요청(`interruptRequestMs`)과 서버 실행 시도의 끝. */
+export const openCodeRunEndMs = interruptRequestMs + runEndMs;
 /** 서버가 답하기 전에 이미 5초 기다리므로, 곧바로 답한 경우에도 연달아 묻지 않게만 한다. */
 export const activationPauseMs = 1_000;
 /** v2.4는 목록을 기다리지 않고 바로 답하므로 짧게 둔다(v2.4.2 실제 CLI에서 목록이 차기까지 0.97–1.95초). */
@@ -349,6 +357,7 @@ function pauseOn(clock: Clock, ms: number, signal: AbortSignal) {
 /** 모델 목록은 실제로 몇 초씩 걸린다. */
 export const requestTimeoutMs = 60_000;
 export const steerTimeoutMs = 10_000;
+export const openCodeSteerMs = reportAfter(steerTimeoutMs);
 /** 이보다 큰 이벤트는 메모리를 지키려고 버린다. */
 const maxEventLength = 64 * 1024 * 1024;
 export const opencodeRelayProfile: RelayProfile = {

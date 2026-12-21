@@ -65,12 +65,6 @@ export {
   type FailureKind,
 } from "./failure-match.ts";
 
-// 서버 시작은 `trialLimitMs`가 아니라 `preparingProcessMs`로 센다: 시험 실행이 시한을 넘겨도 준비가 실행기를 끄고 답하며 서버는 정상으로 뜨므로 그 대체 길도 정상 길이다.
-export {
-  preparingProcessMs,
-  treeRunEndMs,
-  treeStopMs,
-} from "./tree-limits-support.ts";
 export { cleanupAnswerMs } from "./supervisor.ts";
 export { endLimitMs } from "./supervised.ts";
 export {

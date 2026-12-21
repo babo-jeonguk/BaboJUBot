@@ -4,9 +4,9 @@ import path from "node:path";
 import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
-import { startProcess } from "./process.ts";
+import { runEndMs, startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { runEndMs, runnerMs } from "./test-support.ts";
+import { runnerMs } from "./test-support.ts";
 
 // 자리는 반납해도, 끝났음을 확인하지 못한 프로세스의 복구 기록은 다음 시작 때 다시 보도록 남긴다.
 // 끄기의 실패는 공용 실행 경계 대역(`owningLaunchTree`)이 제품에 실제로 끈 뒤 실패로 답하는 끄기를 돌려줘 만든다.

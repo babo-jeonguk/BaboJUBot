@@ -29,7 +29,7 @@ import {
   ownedTreeRunMs,
   ownedTreeRunOwner,
 } from "./test-cleanup.ts";
-import { outerMarginMs } from "./tree-limits-support.ts";
+import { outerMarginMs } from "./test-tiers.ts";
 import {
   drivenHookMs,
   drivenTeardownMs,

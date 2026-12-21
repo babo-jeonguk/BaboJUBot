@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startProcess } from "./process.ts";
+import { runEndMs, startProcess } from "./process.ts";
 import {
   acquireLifelines,
   type LifelineWatch,
@@ -13,7 +13,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { exited, testFolders } from "@babojubot/process/testing";
 import { outerMarginMs, within } from "@babojubot/process/test-support";
-import { runEndMs, runnerMs, waitMs } from "./test-support.ts";
+import { runnerMs, waitMs } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // Claude Code·Codex·Antigravity는 셸 명령을 새 세션에 띄우므로 그 명령과 그것이 띄운 프로그램은 표식으로 찾는다.

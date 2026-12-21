@@ -10,9 +10,13 @@ import {
   ownedStep,
   type ResourceOwner,
 } from "@babojubot/process/test-cleanup";
-import { runAcpSession, type AcpSessionOptions } from "./acp-session.ts";
+import {
+  acpRunEndMs,
+  runAcpSession,
+  type AcpSessionOptions,
+} from "./acp-session.ts";
 import { record } from "./record.ts";
-import { acpRunEndMs, request } from "./test-support.ts";
+import { request } from "./test-support.ts";
 import type { CallLimits, OwnedProvider } from "./test-folders.ts";
 
 export const acpRpc = (id: number, body: Record<string, unknown>) => ({

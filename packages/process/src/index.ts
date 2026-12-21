@@ -12,7 +12,16 @@ export {
   type TreeStart,
   type TreeStdio,
 } from "./launch.ts";
-export { TreeStopFailure, type TreeStopCode } from "./supervised.ts";
+export {
+  endLimitMs,
+  preparingProcessMs,
+  TreeStopFailure,
+  treeRunEndMs,
+  treeStopMs,
+  type TreeStopCode,
+} from "./supervised.ts";
+export { cleanupAnswerMs } from "./supervisor.ts";
+export { reportAfter } from "./test-tiers.ts";
 export {
   BoundChildFailure,
   boundChild,

@@ -19,8 +19,9 @@ import {
   listenerListenMs,
 } from "@babojubot/process/test-cleanup";
 import { outerMarginMs } from "@babojubot/process/test-support";
+import { runEndMs } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { runnerMs, waitMs, runEndMs } from "./test-support.ts";
+import { runnerMs, waitMs } from "./test-support.ts";
 
 // 합성 peer(replay.mjs)로 응답·종료를 정한다. 모델·네트워크는 쓰지 않는다.
 // 띄운 트리는 모두 공용 실행 경계 대역(`owningLaunchTree`)이 띄운 직후 그 실제 끄기를 폴더 정리에 맡긴다.

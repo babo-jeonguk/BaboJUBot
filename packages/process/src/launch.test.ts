@@ -11,20 +11,16 @@ import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
-import {
-  supervisorProtocol,
-  trialLimitMs,
-  type SupervisorProblem,
-} from "./supervisor.ts";
+import { supervisorProtocol, type SupervisorProblem } from "./supervisor.ts";
 import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
-import { stageTierMs } from "./test-tiers.ts";
+import { stageTierMs, outerMarginMs } from "./test-tiers.ts";
 import {
-  outerMarginMs,
   preparingProcessMs,
   treeRunEndMs,
   treeStopMs,
-} from "./tree-limits-support.ts";
+  trialLimitMs,
+} from "./supervised.ts";
 import { reportedPid } from "./test-support.ts";
 import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
 

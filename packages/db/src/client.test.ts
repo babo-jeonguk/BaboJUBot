@@ -11,7 +11,7 @@ import { DrizzleQueryError, sql } from "drizzle-orm";
 import pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { clusterUrl, ephemeralCluster, processIdentity } from "./client.ts";
-import { emergencyStopMs } from "./embedded.ts";
+import { embeddedReleaseMs, emergencyStopMs } from "./embedded.ts";
 import { candidatePort } from "./ports.ts";
 import { psField } from "@babojubot/process";
 import {
@@ -20,7 +20,6 @@ import {
   acquireEmbeddedDatabase,
   acquireTestDatabase,
   databaseTestTimeoutMs,
-  embeddedReleaseMs,
   embeddedStartWaitMs,
   embeddedTestTimeoutMs,
   ephemeralClusterWaitMs,

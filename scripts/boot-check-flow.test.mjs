@@ -7,19 +7,16 @@ import {
   awaitedLater,
   folderRemoveMs,
   neverAborted,
-  treeStopMs,
 } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
-import {
-  leftoverStopSeconds,
-  pgCtlMarginMs,
-  pgCtlQuickMs,
-  pgCtlStartMs,
-  stopClusterMs,
-  stopSeconds,
-} from "@babojubot/db/admin";
 import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
-import { stopGraceMs } from "./boot-check-limits.mjs";
+import {
+  cleanupTimeoutMs,
+  closeStepMs,
+  openStepMs,
+  serveStopMs,
+  stopGraceMs,
+} from "./boot-check-limits.mjs";
 import { BootCheckFailure } from "./boot-check-output.ts";
 import { combinedFailure } from "@babojubot/contracts";
 
@@ -75,21 +72,17 @@ ownedTest(
       },
       open: async () => {
         await opening.wait(neverAborted);
-        clock.advance(
-          pgCtlQuickMs +
-            stopClusterMs({ seconds: leftoverStopSeconds, escalate: false }) +
-            pgCtlStartMs
-        );
+        clock.advance(openStepMs);
         return "handle";
       },
       close: () => {
-        clock.advance(stopClusterMs({ seconds: stopSeconds, escalate: false }));
+        clock.advance(closeStepMs);
       },
       stopServers: () => {
-        clock.advance(served * treeStopMs);
+        clock.advance(serveStopMs(served));
       },
       stopLeftPostgres: () => {
-        clock.advance(leftoverStopSeconds * 1_000 + pgCtlMarginMs);
+        clock.advance(cleanupTimeoutMs);
       },
       removeFolder: () => {
         clock.advance(folderRemoveMs);

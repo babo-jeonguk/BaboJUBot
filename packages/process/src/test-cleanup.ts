@@ -33,8 +33,8 @@ import {
   TestAcquireFailure,
   TreeRunFailure,
 } from "./test-cleanup-failure.ts";
-import type { TreeLaunch } from "./supervised.ts";
-import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
+import { treeRunEndMs, type TreeLaunch } from "./supervised.ts";
+import { outerMarginMs, reportAfter } from "./test-tiers.ts";
 
 export {
   defaultStopTimeoutMs,
@@ -53,7 +53,6 @@ export { boundedBy, ownedUntil, pollFor } from "./script-wait.ts";
 export { withinOn as observeWithin } from "./within.ts";
 export { commandEndMs } from "./bounded-command.ts";
 export { endLimitMs, supervisorStartLimitMs } from "./supervised.ts";
-export { treeStopMs } from "./tree-limits-support.ts";
 // 소유자(`withOwner`)의 실패. vitest 밖(Playwright e2e)에서도 그 class로 견준다.
 export { TestResourceFailure } from "./resource-owner-failure.ts";
 
@@ -543,7 +542,7 @@ export async function ownedTreeRun(
     ? await args[0].within(
         acquireRun(args[0], runTreeWith, what, {
           cap: ownedTreeRunCapMs(launch.limitMs),
-          endMs: treeRunEndMs + outerMarginMs,
+          endMs: reportAfter(treeRunEndMs),
         }),
         "TREE_RUN_END"
       )

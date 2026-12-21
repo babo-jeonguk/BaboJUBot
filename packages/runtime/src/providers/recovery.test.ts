@@ -9,11 +9,12 @@ import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
-import { launchTree, TreeStopFailure } from "@babojubot/process";
+import { launchTree, treeStopMs, TreeStopFailure } from "@babojubot/process";
 import {
   processRecordPids,
   recordProcess,
   recoverProviderProcesses,
+  recoveryMs,
 } from "./recovery.ts";
 import { leaseVariable, processStartTicks } from "@babojubot/process/recovery";
 import {
@@ -37,12 +38,11 @@ import {
 import {
   loggedCodes,
   outerMarginMs,
-  treeStopMs,
   within,
   withinDeadline,
 } from "@babojubot/process/test-support";
 import { stageTierMs } from "@babojubot/process/test-tiers";
-import { recoveryMs, runnerMs, waitMs } from "./test-support.ts";
+import { runnerMs, waitMs } from "./test-support.ts";
 
 /** 고정 번호는 다른 시스템에서 살아 있을 수 있어 Node를 한 번 띄워 그 끝난 번호를 쓴다. */
 function finishedPid(): number {

@@ -6,11 +6,11 @@ import {
   stopClusterMs,
   stopSeconds,
 } from "@babojubot/db/admin";
+import { treeStopMs } from "@babojubot/process";
 import {
   commandEndMs,
   folderRemoveMs,
   supervisorStartLimitMs,
-  treeStopMs,
 } from "@babojubot/process/test-cleanup";
 import { serveSteps } from "./boot-check-flow.mjs";
 
@@ -18,16 +18,22 @@ import { serveSteps } from "./boot-check-flow.mjs";
 export const runTimeoutMs = 120_000;
 
 // 남은 영구 cluster 정지와, 주어진 port에서 한 번의 `pg_ctl start`.
-const openStepMs =
+export const openStepMs =
   pgCtlQuickMs +
   stopClusterMs({ seconds: leftoverStopSeconds, escalate: false }) +
   pgCtlStartMs;
 // 닫을 때 영구 cluster의 정상 정지 한 번.
-const closeStepMs = stopClusterMs({ seconds: stopSeconds, escalate: false });
+export const closeStepMs = stopClusterMs({
+  seconds: stopSeconds,
+  escalate: false,
+});
 
 // 남은 내장 Postgres를 멈추기까지의 상한. 제품이 한 번의 `pg_ctl stop`에 주는 합
 // (`-t` 시한과 pg_ctl 자체가 끝나기를 기다리는 여유)과 같다.
 export const cleanupTimeoutMs = leftoverStopSeconds * 1_000 + pgCtlMarginMs;
+
+// 끝낸 서버 단계마다 트리 끄기 한 번.
+export const serveStopMs = (count) => count * treeStopMs;
 
 // 셀 수 없음: 주인 연결 확인, 그 폴더의 서버인지·DB 만들기·마이그레이션 확인 질의, 닫을 때 연결 닫기, macOS의 시작 시각 읽기(ps)는
 // 제품에 내보낸 상한이 없다. 덮는 것: 같은 컴퓨터의 짧은 질의 몇 개, pg_ctl 경로 조회(embedded-postgres 모듈 읽기).
@@ -39,7 +45,7 @@ const unboundedDbWorkMs = 30_000;
 export const stopGraceMs =
   openStepMs +
   closeStepMs +
-  serveSteps.length * treeStopMs +
+  serveStopMs(serveSteps.length) +
   supervisorStartLimitMs +
   cleanupTimeoutMs +
   commandEndMs +

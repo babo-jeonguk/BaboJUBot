@@ -1,8 +1,7 @@
 import { hasErrorCode, type RuntimeAdapter } from "@babojubot/contracts";
-import type { LaunchedTree } from "@babojubot/process";
+import { treeStopMs, type LaunchedTree } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import type { Acquiring, ResourceOwner } from "@babojubot/process/test-cleanup";
-import { treeStopMs } from "@babojubot/process/test-support";
 
 type StoppableTree = Pick<LaunchedTree, "stop">;
 /**
