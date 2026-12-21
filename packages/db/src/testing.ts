@@ -331,6 +331,8 @@ async function tieredEmbedded<T, V>(
   const starting = owner.acquire(() => opening.start(), opening.release, what, {
     cap: stageTierMs.boot,
     releaseCap: embeddedReleaseMs(persistent),
+    // 거절된 시작의 판정은 그 폴더의 Postgres 상태를 한 번 보는 단계다.
+    judgementCap: stageTierMs.step,
     failedStart: (_failure: unknown, deadline: StageDeadline) =>
       judge(deadline),
     ...(failedStop === "judged" && {
