@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { expect, it } from "vitest";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { TestResourceFailure } from "./resource-owner-failure.ts";
@@ -103,6 +104,33 @@ it("starts no new work in the suite owner once its preparation is done", async (
   );
   expect(started).toBe(false);
   await teardown();
+});
+
+// 준비를 마친 소유자는 일을 맡기는 입구뿐 아니라 관찰·gate·신호·정리 전 할 일을 더하는 입구도 모두 같은 거절로 막는다.
+it("refuses every way to add an effect to the suite owner once its preparation is done, and while it closes", async () => {
+  const clock = manualClock();
+  const { prepare, kept } = preparing();
+  const teardown = await runSuiteSetupOn(clock, prepare);
+  const owner = kept();
+  const emitter = new EventEmitter();
+  const target = new EventTarget();
+  const effects = {
+    "observe a promise": () =>
+      owner.observe(Promise.resolve(), "a late arrival"),
+    "observe an emitter": () => owner.observe(emitter, "ready"),
+    "observe an event target": () => owner.observe(target, "ready"),
+    gate: () => owner.gate(),
+    signal: () => owner.signal(),
+    atClose: () => owner.atClose(() => {}),
+  };
+  const closed = failureOf(TestResourceFailure, { detail: { code: "CLOSED" } });
+  for (const [name, effect] of Object.entries(effects))
+    expect(effect, name).toThrow(closed);
+  const closing = teardown();
+  for (const [name, effect] of Object.entries(effects))
+    expect(effect, `${name} while it closes`).toThrow(closed);
+  await closing;
+  expect(emitter.listenerCount("ready")).toBe(0);
 });
 
 it("fails the setup at the preparation stage after the boot limit and releases what it got", async () => {

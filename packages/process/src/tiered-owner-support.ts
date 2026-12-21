@@ -569,6 +569,12 @@ export function tieredRoundsOn(
     body.refusePassed();
     return body;
   }
+  /** 일·관찰·gate·신호·정리 전 할 일을 더하는 입구가 모두 지나는 곳: 본문이 열린 회차만 받는다(준비를 마쳤거나 닫는 회차는 거절). */
+  function liveRound() {
+    const owning = core.open();
+    liveBody(owning);
+    return owning;
+  }
   /**
    * 본문의 기다림 하나: 상한은 `min(cap, 남은 예산)`이다. 단계 시한은 `cap`이 남은 예산보다 짧을 때만 걸고, 아니면 본문 기한이 낸다.
    * `capMs`가 없으면 기다리는 일이 자기 시한을 가진다. 일(`work`)은 판정을 모두 지난 뒤에 시작한다. 기다린 일의 늦은 끝은 정리가
@@ -746,7 +752,7 @@ export function tieredRoundsOn(
     return key as Observation<T>;
   };
   const arrivalOf = (arrival: Promise<unknown>, what: string) => {
-    const owning = core.open();
+    const owning = liveRound();
     let refused: { reason: unknown } | undefined;
     let taken = false;
     arrival.catch((reason: unknown) => {
@@ -815,7 +821,7 @@ export function tieredRoundsOn(
     event: string,
     options: { until?: (value: never) => boolean }
   ): Observation<unknown> {
-    const owning = core.open();
+    const owning = liveRound();
     const arrived = Promise.withResolvers<unknown>();
     const until = options.until as ((value: unknown) => boolean) | undefined;
     const heard = (value: unknown) => {
@@ -983,7 +989,7 @@ export function tieredRoundsOn(
       if (ended) throw ended.judged;
     },
     gate: () => {
-      const gate = ownedGateParts(core.open());
+      const gate = ownedGateParts(liveRound());
       return {
         wait: gate.wait,
         open: gate.open,
@@ -991,7 +997,7 @@ export function tieredRoundsOn(
       };
     },
     signal: () => {
-      core.open();
+      liveRound();
       const fired = Promise.withResolvers<void>();
       return {
         fire: () => fired.resolve(),
@@ -1034,7 +1040,7 @@ export function tieredRoundsOn(
       ),
     /** 정리가 무엇을 기다리기 전에 풀어야 하는 것(호출 무장의 끝, 대역이 붙잡은 것, gate)에 쓴다. */
     atClose: (end: () => void) => {
-      core.open().armings.push(end);
+      liveRound().armings.push(end);
     },
     ownChild: <T extends ChildProcess>(launch: () => T): T => {
       const child = ownedChildParts(launch);
@@ -1052,8 +1058,7 @@ export function tieredRoundsOn(
     nest: <N extends NestedRound>(make: (sharedMs: () => number) => N): N => {
       if (sharedMs !== undefined)
         throw new TestResourceMisuse({ code: "NESTED_TWICE" });
-      const owning = core.open();
-      liveBody(owning);
+      const owning = liveRound();
       overLimit(
         "the round under test",
         owning,
