@@ -136,6 +136,7 @@ type TestResourceMisuseDetail =
     }
   | { code: "NOT_FOLDER_PATH"; what: string; valueType: string }
   | { code: "NO_RELEASE"; what: string }
+  | { code: "INVALID_SYNC_RESTORE_RESULT"; what: string; kind: string }
   | { code: "NOT_OWNER" }
   | { code: "NESTED_TWICE" }
   | { code: "NOT_OBSERVATION"; stage: StageCode }
@@ -227,6 +228,8 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return `${detail.what} was acquired as ${detail.valueType}, not a folder path; it is not removed`;
     case "NO_RELEASE":
       return `${detail.what} has no release to run before the cleanup; the cleanup ends it`;
+    case "INVALID_SYNC_RESTORE_RESULT":
+      return `${detail.what}: a restore gave back a ${detail.kind}; a restore runs to its end at once and gives back nothing`;
     case "NOT_OWNER":
       return "the owner was not made by testFolders";
     case "NESTED_TWICE":

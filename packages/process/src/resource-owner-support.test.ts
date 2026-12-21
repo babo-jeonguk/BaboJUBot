@@ -24,6 +24,22 @@ describe("ownedSpy", () => {
     expect(target.greet()).toBe("real");
   });
 
+  it("adds nothing to the cleanup length of a tiered owner", async () => {
+    const rounds = opened();
+    const target = { greet: () => "real" };
+    ownedSpy(rounds.owner, () => vi.spyOn(target, "greet"));
+    rounds.owner.acquire(
+      () => "server",
+      async () => undefined,
+      "a server",
+      {
+        releaseCap: 260_000,
+      }
+    );
+    await rounds.finish("passed");
+    expect(target.greet()).toBe("real");
+  });
+
   it("leaves nothing to restore when making the spy throws", async () => {
     const rounds = opened();
     const failure = new Error("cannot spy");

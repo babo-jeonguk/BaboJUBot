@@ -19,7 +19,11 @@ import {
   type WaitingStage,
 } from "./within-support.ts";
 import { TimeoutFailure } from "./within.ts";
-import { ownerWithin, ownerWithinFailing } from "./owner-within.ts";
+import {
+  isTieredCall,
+  ownerWithin,
+  ownerWithinFailing,
+} from "./owner-within.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
@@ -79,6 +83,8 @@ type ReleaseFunction = (
   acquired: unknown,
   deadline: AnyDeadline
 ) => Promise<unknown>;
+/** 기다림 없이 그 자리에서 끝나는 되돌리기(환경 값, 엿본 메서드, 주입한 실패). 돌려주는 값이 없다. */
+export type SyncRestore = () => undefined;
 /** 놓기가 거절됐지만 판정(`failedRelease`)이 끝을 확인했으면 그 거절이 `judged`에 있고, 본문의 `end`가 그것을 받는다. */
 type Ending = { judged: unknown } | undefined;
 
@@ -106,7 +112,8 @@ export type OwnerEntry = {
     | "remove folder"
     | "ends by itself"
     | { removeFolders: (acquired: unknown) => readonly string[] }
-    | { whenEnded: ReleaseFunction };
+    | { whenEnded: ReleaseFunction }
+    | { restore: SyncRestore };
   what: string;
   startMs: number;
   confirmMs: number;
@@ -134,6 +141,10 @@ export type OwnerEntry = {
   /** 이 획득의 놓기 실행(한 번만). 시험이 중간에 끝을 청했으면(`end`) 그때 시작하고, 정리는 같은 실행의 결과를 받는다. */
   ending?: Promise<Ending>;
 };
+
+/** 정리의 차례 사슬에서 놓는 것: 함수 놓기를 가진 획득과 되돌리기. */
+type Releasable = OwnerEntry &
+  ({ release: ReleaseFunction } | { release: { restore: SyncRestore } });
 
 /** 소유자에 맡긴 시험 대상 회차: 남은 정리의 길이(닫을 것이 없으면 없음)와, 그 회차를 닫거나 닫는 중이면 기다려 낸 실패들. */
 export type NestedRound = {
@@ -214,6 +225,13 @@ export function ownerCore(
     entry: OwnerEntry
   ): entry is OwnerEntry & { release: ReleaseFunction } =>
     typeof entry.release === "function";
+  const isRestore = (
+    entry: OwnerEntry
+  ): entry is OwnerEntry & { release: { restore: SyncRestore } } =>
+    typeof entry.release === "object" && "restore" in entry.release;
+  /** 정리의 차례 사슬에 서는 것: 함수 놓기와 되돌리기. */
+  const releasesInOrder = (entry: OwnerEntry): entry is Releasable =>
+    hasReleaseFunction(entry) || isRestore(entry);
   const opened = (): OwnerRound => ({
     closed: false,
     entries: [],
@@ -235,7 +253,7 @@ export function ownerCore(
     if (round.closed) round = opened();
   };
   const register = <R>(
-    release: Release<R> | StagedRelease<R>,
+    release: Release<R> | StagedRelease<R> | { restore: SyncRestore },
     what: string,
     options: EntryOptions<R>
   ) => {
@@ -283,10 +301,8 @@ export function ownerCore(
   const byStarted = new WeakMap<Promise<unknown>, OwnerEntry>();
   const byValue = new WeakMap<object, OwnerEntry>();
   /** 판정의 거절은 기한 안에서 그대로 던진다: 기한이 지나 난 거절은 기한이 자기 실패로 알아보고 늦은 실패로 다시 알리지 않는다. */
-  const releaseOnce = (
-    entry: OwnerEntry & { release: ReleaseFunction },
-    value: unknown
-  ) => {
+  const releaseOnce = (entry: Releasable, value: unknown) => {
+    if (isRestore(entry)) return restoreOnce(entry);
     let released: { failure: unknown } | undefined;
     return (entry.ending ??= timing
       .stage("release", entry, async (deadline): Promise<Ending> => {
@@ -310,6 +326,39 @@ export function ownerCore(
         entry.released = true;
       }));
   };
+  /**
+   * 되돌리기는 시한 없이 그 자리에서 한 번 돈다. 값을 돌려주면 기다림이 숨은 것이라 거절하고, 그것이 Promise면 늦은 거절도
+   * 잃지 않게 늦은 실패로 알린다(이미 시작한 일을 멈췄다고 하지 않는다).
+   */
+  const restoreOnce = (
+    entry: OwnerEntry & { release: { restore: SyncRestore } }
+  ): Promise<Ending> =>
+    (entry.ending ??= (async () => {
+      try {
+        const result: unknown = entry.release.restore();
+        if (result === undefined) return undefined;
+        const thenable =
+          (typeof result === "object" || typeof result === "function") &&
+          result !== null &&
+          typeof (result as { then?: unknown }).then === "function";
+        if (thenable)
+          (result as PromiseLike<unknown>).then(undefined, (late: unknown) => {
+            lateFailure(
+              new TestResourceFailure(
+                { code: "FAILED_AFTER_CLEANUP", what: entry.what },
+                { cause: late }
+              )
+            );
+          });
+        throw new TestResourceMisuse({
+          code: "INVALID_SYNC_RESTORE_RESULT",
+          what: entry.what,
+          kind: thenable ? "thenable" : typeof result,
+        });
+      } finally {
+        entry.released = true;
+      }
+    })());
   const unconfirmedEnd = (
     what: string,
     after: "start" | "release",
@@ -327,7 +376,10 @@ export function ownerCore(
   };
   function acquire<R>(
     start: (signal: AbortSignal) => R,
-    release: Release<Awaited<R>> | StagedRelease<Awaited<R>>,
+    release:
+      | Release<Awaited<R>>
+      | StagedRelease<Awaited<R>>
+      | { restore: SyncRestore },
     what: string,
     options: EntryOptions<Awaited<R>>
   ): R {
@@ -373,7 +425,7 @@ export function ownerCore(
         ? byStarted.get(acquired)
         : byValue.get(acquired);
     if (!entry) throw new TestResourceMisuse({ code: "END_NOT_ACQUISITION" });
-    if (!hasReleaseFunction(entry))
+    if (!releasesInOrder(entry))
       throw new TestResourceMisuse({ code: "NO_RELEASE", what: entry.what });
     return entry;
   };
@@ -477,7 +529,7 @@ export function ownerCore(
     const releasing = (independent: boolean) =>
       taken
         .flatMap(({ entry, value }) =>
-          hasReleaseFunction(entry) && entry.independent === independent
+          releasesInOrder(entry) && entry.independent === independent
             ? [() => releaseOnce(entry, value)]
             : []
         )
@@ -992,22 +1044,28 @@ export async function ownedStep<T>(
  * @untiered
  */
 export function ownedSpy<S extends { mockRestore(): void }>(
-  owner: Pick<ResourceOwner, "own">,
+  owner: Pick<ResourceOwner, "own" | "within">,
   spy: () => S
 ): S;
 export function ownedSpy<S extends { mockRestore(): void }>(
-  owner: Pick<TieredOwner, "own">,
+  owner: Pick<TieredOwner, "restore" | "within">,
   spy: () => S
 ): S;
 export function ownedSpy<S extends { mockRestore(): void }>(
-  owner: Pick<ResourceOwner, "own"> | Pick<TieredOwner, "own">,
-  spy: () => S
+  ...args:
+    | readonly [owner: Pick<ResourceOwner, "own" | "within">, spy: () => S]
+    | readonly [owner: Pick<TieredOwner, "restore" | "within">, spy: () => S]
 ): S {
   // 되돌리기는 엿보기를 만들기 전에 맡긴다. 만들기가 던지면 되돌릴 것이 없다.
   const made: { spy?: S } = {};
-  owner.own(async () => {
+  const undo: SyncRestore = () => {
     made.spy?.mockRestore();
-  }, "restoring a spied method");
-  made.spy = spy();
+  };
+  if (isTieredCall(args)) args[0].restore(undo, "restoring a spied method");
+  else
+    args[0].own(async () => {
+      undo();
+    }, "restoring a spied method");
+  made.spy = args[1]();
   return made.spy;
 }

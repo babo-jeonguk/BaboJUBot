@@ -33,6 +33,7 @@ import {
   type OwnerEntry,
   type OwnerRound,
   type Progress,
+  type SyncRestore,
 } from "./resource-owner-support.ts";
 import {
   folderRemoveTimeout,
@@ -780,6 +781,17 @@ export function tieredRoundsOn(
         what
       );
     },
+    /**
+     * 기다림 없이 그 자리에서 끝나는 되돌리기(환경 값, 엿본 메서드, 주입한 실패)를 바꾸기 전에 맡긴다. 정리는 늦게 얻은 것부터
+     * 놓는 차례의 그 자리에서 부르고 정리 길이에 더하지 않는다. 돌려준 표는 `end`로 먼저 되돌릴 때 쓴다.
+     */
+    restore: (undo: SyncRestore, what = "a restore"): RestoreToken =>
+      core.acquire(
+        () => Object.freeze({}) as RestoreToken,
+        { restore: undo },
+        what,
+        { startMs: 0, releaseMs: 0 }
+      ),
     /** 정리가 무엇을 기다리기 전에 풀어야 하는 것(호출 무장의 끝, 대역이 붙잡은 것, gate)에 쓴다. */
     atClose: (end: () => void) => {
       core.open().armings.push(end);
@@ -997,6 +1009,10 @@ export function tieredRoundsOn(
 }
 
 export type TieredOwner = ReturnType<typeof tieredRoundsOn>["owner"];
+
+declare const restoring: unique symbol;
+/** `restore`가 돌려준 표: 그 되돌리기를 `end`로 먼저 부를 때만 쓴다. */
+export type RestoreToken = { readonly [restoring]: true };
 
 /**
  * 시험 대상 회차를 바깥 소유자에 맡기고 연다. 본문이 그 회차를 닫지 못하고 끝나도(단언 실패 등) 바깥 정리가 무엇을 놓기 전에

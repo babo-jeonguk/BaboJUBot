@@ -725,7 +725,7 @@ it("runs a restore in its place of the reverse release order without counting it
     })
   );
   owner.acquire(() => "third", release("third"), "the third", {
-    releaseCap: 30_000,
+    releaseCap: 20_000,
   });
   await finish("passed");
   expect(order).toEqual(["third", "second", "restore", "first"]);
@@ -763,11 +763,13 @@ it("refuses a restore that gives back a value or a promise, and reports the prom
   const { owner, finish, late } = opened();
   // @ts-expect-error 기다림이 있는 되돌리기는 형이 막는다.
   owner.restore(async () => undefined, "an awaited restore");
-  const valued = (() => 1) as unknown as () => undefined;
-  owner.restore(valued, "a restore giving a value");
+  // 형을 좁혀 단언하면 형이 막지 못한다: 실행 때 거절한다.
+  const valued = (): unknown => 1;
+  owner.restore(valued as () => undefined, "a restore giving a value");
   const rejected = Promise.withResolvers<void>();
-  const awaited = (() => rejected.promise) as unknown as () => undefined;
-  owner.restore(awaited, "a restore giving a promise");
+  const given = awaitedLater(rejected.promise);
+  const awaited = (): unknown => given;
+  owner.restore(awaited as () => undefined, "a restore giving a promise");
   const cleaning = awaitedLater(finish("passed"));
   await expect(cleaning).rejects.toEqual(
     failureOf(AggregateError, {
@@ -798,7 +800,7 @@ it("refuses a restore that gives back a value or a promise, and reports the prom
   );
   const failure = new Error("the restore failed after it returned");
   rejected.reject(failure);
-  await Promise.allSettled([rejected.promise]);
+  await Promise.allSettled([given]);
   expect(late.mock.calls).toEqual([
     [
       failureOf(TestResourceFailure, {
