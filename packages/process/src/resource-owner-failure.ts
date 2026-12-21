@@ -40,6 +40,21 @@ export type TestResourceFailureDetail =
       after: "start" | "release" | "cancel";
     }
   | { code: "USERS_UNCONFIRMED"; what: string; held: readonly string[] }
+  | { code: "EARLIER_ROUND_HELD"; held: readonly string[] }
+  | {
+      code: "CHAIN_FOLDERS_CROSS";
+      chain: string;
+      folder: string;
+      other: string;
+      otherFolder: string;
+    }
+  | {
+      code: "CHAIN_FOLDER_UNCHECKED";
+      chain: string;
+      folder: string;
+      other: string;
+      otherWhat: string;
+    }
   | { code: "FAILED_AFTER_CLEANUP"; what: string }
   | { code: "UNRECEIVED_FAILURE"; what: string }
   | { code: "NO_OUTCOME"; what: string }
@@ -92,6 +107,12 @@ function testResourceSummary(detail: TestResourceFailureDetail) {
       return unconfirmedEndMessage(detail.what, detail.after);
     case "USERS_UNCONFIRMED":
       return `${detail.what} did not confirm that it stopped using the test's resources after it was cancelled; ${detail.held.length} release(s) it may still use wait for its end`;
+    case "EARLIER_ROUND_HELD":
+      return `an earlier test still holds ${detail.held.length} release(s) that a call it could not confirm ended may still use (${detail.held.join(", ")}); this test did not start`;
+    case "CHAIN_FOLDERS_CROSS":
+      return `${detail.chain} kept its folder ${detail.folder}: ${detail.other} removes ${detail.otherFolder} at the same time and one lies inside the other`;
+    case "CHAIN_FOLDER_UNCHECKED":
+      return `${detail.chain} kept its folder ${detail.folder}: the folder of ${detail.otherWhat} in ${detail.other} was not known, so it could not be checked apart`;
     case "FAILED_AFTER_CLEANUP":
       return `${detail.what} failed after the cleanup stopped waiting for it`;
     case "UNRECEIVED_FAILURE":

@@ -6,7 +6,8 @@ import {
 } from "./resource-owner-failure.ts";
 import { neverAborted } from "./resource-owner-support.ts";
 import { stagedCall } from "./staged-call-support.ts";
-import { awaitedLater } from "./test-cleanup.ts";
+import { realClock } from "./clock.ts";
+import { awaitedLater, pollFor } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
 import { outerMarginMs } from "./test-tiers.ts";
@@ -140,8 +141,10 @@ it("counts the judgement of a start still starting after a staged call's whole e
   starting.resolve("started");
   users.open();
   whole.open();
-  await owner.within(judged, "STAGED_RELEASE");
-  await owner.within(call, "STAGED_RELEASE");
+  await Promise.all([
+    owner.within(judged, "STAGED_RELEASE"),
+    owner.within(call, "STAGED_RELEASE"),
+  ]);
   await finish("passed");
 });
 
@@ -230,6 +233,70 @@ it("keeps what a staged call may still use when its users' end does not come in 
   await outer.wait(listenerReleased.arrived, "STAGED_RELEASE");
   expect(order).toEqual(["later released", "listener released"]);
   expect(removed).toEqual([]);
+});
+
+it("does not start the next round while an earlier round still holds what an unconfirmed call may use, and starts rounds again once it is released", async () => {
+  const { clock, owner, finish, open, held } = opened();
+  const listenerReleasing = outer.signal();
+  const releaseEnds = outer.gate();
+  owner.acquire(
+    () => "listener",
+    async () => {
+      listenerReleasing.fire();
+      await releaseEnds.wait(neverAborted);
+    },
+    "a listener"
+  );
+  const { whole } = heldCall(owner);
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.step("STAGED_SCHEDULED", () =>
+    clock.whenScheduled(runLimits.usersMs)
+  );
+  clock.advance(runLimits.endMs);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "USERS_UNCONFIRMED",
+        what: "a provider run",
+        held: ["a listener"],
+      },
+    })
+  );
+  const refusedWhileHeld = () =>
+    expect(() => open()).toThrow(
+      failureOf(TestResourceFailure, {
+        detail: { code: "EARLIER_ROUND_HELD", held: ["a listener"] },
+        cause: failureOf(TestResourceFailure, {
+          detail: {
+            code: "USERS_UNCONFIRMED",
+            what: "a provider run",
+            held: ["a listener"],
+          },
+        }),
+      })
+    );
+  // 거절한 회차도 열어 두어, 러너가 그 회차를 닫는다.
+  refusedWhileHeld();
+  await finish("failed");
+  // 붙든 놓기가 도는 동안에도 다음 회차는 시작하지 않는다.
+  whole.open();
+  await outer.wait(listenerReleasing.arrived, "STAGED_RELEASE");
+  refusedWhileHeld();
+  await finish("failed");
+  releaseEnds.open();
+  await outer.step(
+    "STAGED_RELEASE",
+    (signal) =>
+      pollFor(() => (held().length === 0 ? true : undefined), {
+        intervalMs: 1,
+        signal,
+        timers: realClock,
+      }),
+    { cancel: { endMs: outerMarginMs } }
+  );
+  open();
+  owner.adopt("a later folder");
+  await finish("passed");
 });
 
 it("refuses a staged call whose users' limit is longer than its end limit", async () => {

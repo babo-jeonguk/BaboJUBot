@@ -1,7 +1,12 @@
 import { expect, it, vi } from "vitest";
+import path from "node:path";
 import { failureOf } from "./failure-of-support.ts";
-import { TestResourceMisuse } from "./resource-owner-failure.ts";
+import {
+  TestResourceFailure,
+  TestResourceMisuse,
+} from "./resource-owner-failure.ts";
 import { neverAborted } from "./resource-owner-support.ts";
+import { StageTimeout } from "./stage-timeout.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
@@ -25,13 +30,14 @@ const outer = testFolders({ tier: "quick" });
 /** 시험 대상 회차. 폴더 지우기는 지운 차례만 적는다. */
 const opened = (tier: TierName = "quick") => {
   const removed: string[] = [];
-  const rounds = testedRoundsOn(outer, manualClock(), tier, {
+  const clock = manualClock();
+  const rounds = testedRoundsOn(outer, clock, tier, {
     lateFailure: vi.fn<(failure: Error) => void>(),
     removeFolder: async (folder: string) => {
       removed.push(folder);
     },
   });
-  return { removed, ...rounds };
+  return { removed, clock, ...rounds };
 };
 
 /** `opened()`의 회차는 바깥 소유자에 맡긴 회차라, 바깥 정리가 그 몫으로 잡아 두는 여유가 정리 셈의 마지막 항이다. */
@@ -154,6 +160,87 @@ it("keeps cleaning a separate chain when another chain's release fails, and keep
   await expect(finish("passed")).rejects.toBe(failed);
   expect(removed).toEqual(["second"]);
   expect(ended().failures).toEqual([failed]);
+});
+
+it("keeps the folders of separate chains whose folders lie one inside the other, even when a folder is known only once acquired", async () => {
+  const { owner, finish, ended, removed } = opened();
+  const inner = path.join("shared-place", "first");
+  const first = separateCleanup(owner, "the first run", () =>
+    owner.acquire(async () => inner, "remove folder", "the first run's folder")
+  );
+  expect(await owner.within(first, "SEPARATE_ACQUIRED")).toBe(inner);
+  // 바깥 폴더를 뒤에 맡겨도, 앞 사슬의 폴더가 그 안에 있으면 함께 지울 수 없다.
+  separateCleanup(owner, "the second run", () => {
+    owner.adopt("shared-place");
+  });
+  separateCleanup(owner, "the third run", () => {
+    owner.adopt("apart");
+  });
+  await expect(finish("passed")).rejects.toBeInstanceOf(Error);
+  expect(ended().failures).toEqual([
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "CHAIN_FOLDERS_CROSS",
+        chain: "the first run",
+        folder: inner,
+        other: "the second run",
+        otherFolder: "shared-place",
+      },
+    }),
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "CHAIN_FOLDERS_CROSS",
+        chain: "the second run",
+        folder: "shared-place",
+        other: "the first run",
+        otherFolder: inner,
+      },
+    }),
+  ]);
+  expect(removed).toEqual(["apart"]);
+});
+
+it("keeps a separate chain's folders while another chain's folder is not known", async () => {
+  const { owner, finish, ended, removed, clock } = opened();
+  const starting = Promise.withResolvers<string>();
+  separateCleanup(owner, "the first run", () => {
+    owner.adopt("first");
+  });
+  // 정리가 끝을 확인하지 못한 획득은 늦게 끝나도 그 값을 돌려준다(놓는 정리는 없다).
+  const late = awaitedLater(
+    separateCleanup(owner, "the second run", () =>
+      owner.acquire(
+        () => starting.promise,
+        "remove folder",
+        "the second run's folder"
+      )
+    )
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.step("SEPARATE_RELEASE", () =>
+    clock.whenScheduled(stageTierMs.step)
+  );
+  clock.advance(stageTierMs.step);
+  await expect(cleaning).rejects.toBeInstanceOf(Error);
+  expect(ended().failures).toEqual([
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "CHAIN_FOLDER_UNCHECKED",
+        chain: "the first run",
+        folder: "first",
+        other: "the second run",
+        otherWhat: "the second run's folder",
+      },
+    }),
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "ACQUISITION_END",
+      ms: stageTierMs.step,
+    }),
+  ]);
+  expect(removed).toEqual([]);
+  starting.resolve("second");
+  expect(await late).toBe("second");
 });
 
 it("refuses a separate chain that uses another chain's acquisition or folder", async () => {

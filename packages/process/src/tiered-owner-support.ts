@@ -541,6 +541,13 @@ export function tieredRoundsOn(
     observations: new WeakMap<object, Observing>(),
   });
   let { core, observations } = roundParts();
+  // 놓기를 붙든 채 닫힌 회차들: 그 놓기가 다 끝나야 다음 회차가 시작한다.
+  const holdingCores = new Set<typeof core>();
+  const heldNow = () => {
+    for (const earlier of holdingCores)
+      if (earlier.held().length === 0) holdingCores.delete(earlier);
+    return [...holdingCores].flatMap((earlier) => earlier.held());
+  };
   const bodies = new WeakMap<
     OwnerRound,
     ReturnType<typeof openStagedDeadline<StageTimeout>>
@@ -1174,6 +1181,7 @@ export function tieredRoundsOn(
       // 맡긴 회차를 다시 열면 바깥 정리가 그 몫을 다시 잡는다: 그 사이 바깥이 얻은 것까지 함께 센다.
       if (sharedMs !== undefined)
         overLimit("the round under test", core.current(), []);
+      holdingCores.add(core);
       ({ core, observations } = roundParts());
       const owning = core.current();
       bodies.set(
@@ -1190,7 +1198,24 @@ export function tieredRoundsOn(
           lateFailure,
         })
       );
+      // 앞 회차가 붙든 놓기가 이 시험 중에 돌지 않게 시작하지 않는다. 회차는 열어 두어 러너가 닫는다.
+      const held = heldNow();
+      if (held.length > 0)
+        throw new TestResourceFailure(
+          { code: "EARLIER_ROUND_HELD", held: held.map(({ what }) => what) },
+          {
+            cause:
+              held.length === 1
+                ? held[0]?.cause
+                : combinedFailure(
+                    held.map(({ cause }) => cause),
+                    "earlier calls did not confirm their users' end"
+                  ),
+          }
+        );
     },
+    /** 앞 회차들이 붙든 채 아직 끝나지 않은 놓기의 이름. */
+    held: () => heldNow().map(({ what }) => what),
     /** 본문을 지금 회차의 기한 안에서 돌린다: 단계 밖에서 멈춘 본문도 기한이 지나면 그 실패로 끝난다(시험 함수가 정리를 함께 맡는 러너). */
     bounded: <T>(work: () => Promise<T>): Promise<T> => {
       const body = bodies.get(core.open());
