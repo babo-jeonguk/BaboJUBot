@@ -8,6 +8,7 @@ import {
 } from "@babojubot/process/testing";
 import {
   manualClock,
+  outerMarginMs,
   stageTierMs,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
@@ -113,6 +114,63 @@ it("receives a refused start and removes its folder only after judging no Postgr
   expect(await rounds.settle()).toEqual([]);
   expect(judged).toHaveBeenCalledTimes(1);
   expect(fs.existsSync(dataDir)).toBe(false);
+});
+
+// 거절된 시작에 남은 일은 그 폴더의 판정 하나다: 정지 상한이 아니라 한 단계의 상한으로 센다.
+it("counts the judgement left by a refused start as one step, not as its stop", async () => {
+  const rounds = testedRoundsOn(owner, manualClock(), "process");
+  const test = rounds.owner;
+  const dataDir = await acquireClusterFolder(test);
+  await acquireEmbeddedCluster(
+    test,
+    { dataDir, persistent: true },
+    {
+      start: () =>
+        Promise.reject(
+          new EmbeddedPostgresFailure(
+            { code: "EMBEDDED_EXITED_BEFORE_READY" },
+            "the fake start ended before it was ready"
+          )
+        ),
+      alsoConfirm: () => Promise.resolve(),
+      refused: true,
+    }
+  );
+  const chain = [
+    { what: "a long release", term: "end confirmation", ms: stageTierMs.step },
+    { what: "a long release", term: "release", ms: 270_000 },
+    {
+      what: "an embedded cluster",
+      term: "judgement",
+      ms: stageTierMs.step,
+    },
+    { what: "a cluster folder", term: "folder removal", ms: folderRemoveMs },
+    {
+      what: "the owner around this round",
+      term: "outer cleanup",
+      ms: 2 * outerMarginMs,
+    },
+  ] as const;
+  expect(() =>
+    test.acquire(
+      () => "long",
+      async () => undefined,
+      "a long release",
+      {
+        releaseCap: 270_000,
+      }
+    )
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "a long release",
+        wMs: chain.reduce((total, { ms }) => total + ms, 0),
+        chain,
+      },
+    })
+  );
+  expect(await rounds.settle()).toEqual([]);
 });
 
 it("keeps the folder of a refused start and reports the judgement that could not confirm its end", async () => {
