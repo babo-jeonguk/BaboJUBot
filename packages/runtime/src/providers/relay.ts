@@ -22,7 +22,7 @@ import {
   type IpAddress,
 } from "@babojubot/contracts";
 import { listenAttempt } from "@babojubot/process";
-import { recordRelayDrained } from "./users-ended.ts";
+import { recordRelayDrained, type RelayEnd } from "./users-ended.ts";
 import {
   allowsConnection,
   decideDestination,
@@ -129,6 +129,8 @@ type Relay = {
   hold(socket: net.Socket): net.Socket;
   /** `acquire`·`whileOpen`·`dial`이 닫기 뒤 내는 거절은 모두 같은 이유 객체다. */
   closedBy(error: unknown): boolean;
+  /** 도구 요청의 일. Promise가 없으면 그 일의 끝을 알 수 없다. */
+  served(work: void | Promise<void>): void;
 };
 
 /** 조회가 실패하거나 해석하지 못한 주소가 하나라도 있으면 던진다. */
@@ -595,7 +597,7 @@ export function createRelayHub(): RelayHub {
         respondRefusal(res, "policy_unavailable", 503);
         return;
       }
-      void current.tools(req, res);
+      relay.served(current.tools(req, res));
     });
 
   return {
@@ -623,6 +625,20 @@ export function createRelayHub(): RelayHub {
       const waiting: ((socket: net.Socket) => void)[] = [];
       let local: Promise<string> | undefined;
       let ended: Promise<void> | undefined;
+      /** 닫기가 기다리지 않는 일(멈출 수 없는 조회, 도구 요청)의 끝. 끝나면 빠진다. */
+      const working = new Set<Promise<void>>();
+      let endUnknown = false;
+      const track = (work: Promise<unknown>) => {
+        const end = settled(work);
+        working.add(end);
+        void end.then(() => working.delete(end));
+      };
+      const closedAll = Promise.withResolvers<boolean>();
+      // 닫기가 끝까지 해냈을 때만 참이 먼저 정해진다. 닫기의 실패는 닫는 쪽이 받는다.
+      const outcomeOf = (closing: Promise<void>) => {
+        void settled(closing).then(() => closedAll.resolve(false));
+        return closing;
+      };
       const reason = () => life.signal.reason as Error;
       const relay: Relay = {
         identity: { ...identity },
@@ -659,6 +675,7 @@ export function createRelayHub(): RelayHub {
           } catch (error) {
             return Promise.reject(error as Error);
           }
+          track(work);
           return new Promise((resolve, reject) => {
             const stop = () => reject(reason());
             life.signal.addEventListener("abort", stop, { once: true });
@@ -681,75 +698,91 @@ export function createRelayHub(): RelayHub {
         },
         closedBy: (error) =>
           life.signal.aborted && error === life.signal.reason,
-        close: () =>
-          (ended ??= (async () => {
-            // 첫 동기 구간: 수명을 끝내 뒤의 획득을 막는다. 목적지 답 흐름을 소켓보다 먼저 취소로 끝내고 맡은 소켓을 모두 끊는다.
-            life.abort(
-              Object.assign(
-                new Error("the relay is closing; nothing new is started"),
-                { code: "relay_closed" }
-              )
-            );
-            for (const tunnel of relay.tunnels) tunnel.cancel?.();
-            relay.tunnels.clear();
-            const sockets = [...held];
-            for (const socket of sockets) socket.destroy();
-            // 진행 중 획득의 끝과 끊은 소켓의 닫힘을 본다. 듣기 시도는 듣기 시작이나 듣기 오류로 끝난다(그 전에 닫으면 듣기 시도가 끝나지 않는다).
-            await Promise.all([
-              ...pending,
-              ...sockets.map(
-                (socket) =>
-                  new Promise<void>((resolve) =>
-                    socket.once("close", () => resolve())
-                  )
-              ),
-            ]);
-            // 모든 서버가 닫혔음을 확인한 뒤에만 폴더를 지운다: 지우면 아직 듣는 서버가 남은 채로 닫힌 것처럼 보인다.
-            // 듣지 못한 서버는 닫을 것이 없고, 들은 서버의 닫기 오류는 무엇이든 실패다.
-            const failures = await attemptEach(
-              owned
-                .filter(({ listened }) => listened)
-                .map(({ server }) => async () => {
-                  await new Promise<void>((resolve, reject) => {
-                    (server as http.Server).closeAllConnections?.();
-                    server.close((error) => {
-                      if (error)
-                        reject(
-                          Object.assign(
-                            new Error(
-                              `a relay server did not close (${failureCode(error)})`,
-                              { cause: error }
-                            ),
-                            { code: failureCode(error) }
-                          )
-                        );
-                      else resolve();
-                    });
-                  });
-                })
-            );
-            relays.delete(relay);
-            // 거절을 받는 쪽은 코드만 기록하므로(process.ts), 남긴 폴더의 위치는 여기서 경고로도 남긴다.
-            if (failures.length > 0) {
+        served(work) {
+          if (!(work instanceof Promise)) {
+            endUnknown = true;
+            return;
+          }
+          track(
+            work.catch((error: unknown) => {
               console.warn(
-                `[provider] the isolated run relay's servers did not all close; its folder is kept at ${directory} (${failures.map(failureCode).join(", ")})`
+                `[provider] a tools request failed in the relay (${failureCode(error)})`
               );
-              // 코드만 남기는 쪽(process.ts·실행 시도 폴더의 원인)도 무엇이 실패했는지 알도록 이름 붙은 코드를 둔다.
-              throw Object.assign(
-                new Error(
-                  `the relay could not be closed; its folder ${directory} is kept`,
-                  {
-                    cause: combinedFailure(
-                      failures,
-                      "the relay's servers did not close"
-                    ),
-                  }
+            })
+          );
+        },
+        close: () =>
+          (ended ??= outcomeOf(
+            (async () => {
+              // 첫 동기 구간: 수명을 끝내 뒤의 획득을 막는다. 목적지 답 흐름을 소켓보다 먼저 취소로 끝내고 맡은 소켓을 모두 끊는다.
+              life.abort(
+                Object.assign(
+                  new Error("the relay is closing; nothing new is started"),
+                  { code: "relay_closed" }
+                )
+              );
+              for (const tunnel of relay.tunnels) tunnel.cancel?.();
+              relay.tunnels.clear();
+              const sockets = [...held];
+              for (const socket of sockets) socket.destroy();
+              // 진행 중 획득의 끝과 끊은 소켓의 닫힘을 본다. 듣기 시도는 듣기 시작이나 듣기 오류로 끝난다(그 전에 닫으면 듣기 시도가 끝나지 않는다).
+              await Promise.all([
+                ...pending,
+                ...sockets.map(
+                  (socket) =>
+                    new Promise<void>((resolve) =>
+                      socket.once("close", () => resolve())
+                    )
                 ),
-                { code: "relay_folder_kept" }
+              ]);
+              // 모든 서버가 닫혔음을 확인한 뒤에만 폴더를 지운다: 지우면 아직 듣는 서버가 남은 채로 닫힌 것처럼 보인다.
+              // 듣지 못한 서버는 닫을 것이 없고, 들은 서버의 닫기 오류는 무엇이든 실패다.
+              const failures = await attemptEach(
+                owned
+                  .filter(({ listened }) => listened)
+                  .map(({ server }) => async () => {
+                    await new Promise<void>((resolve, reject) => {
+                      (server as http.Server).closeAllConnections?.();
+                      server.close((error) => {
+                        if (error)
+                          reject(
+                            Object.assign(
+                              new Error(
+                                `a relay server did not close (${failureCode(error)})`,
+                                { cause: error }
+                              ),
+                              { code: failureCode(error) }
+                            )
+                          );
+                        else resolve();
+                      });
+                    });
+                  })
               );
-            }
-            rmSync(directory, { recursive: true, force: true });
-          })()),
+              relays.delete(relay);
+              // 거절을 받는 쪽은 코드만 기록하므로(process.ts), 남긴 폴더의 위치는 여기서 경고로도 남긴다.
+              if (failures.length > 0) {
+                console.warn(
+                  `[provider] the isolated run relay's servers did not all close; its folder is kept at ${directory} (${failures.map(failureCode).join(", ")})`
+                );
+                // 코드만 남기는 쪽(process.ts·실행 시도 폴더의 원인)도 무엇이 실패했는지 알도록 이름 붙은 코드를 둔다.
+                throw Object.assign(
+                  new Error(
+                    `the relay could not be closed; its folder ${directory} is kept`,
+                    {
+                      cause: combinedFailure(
+                        failures,
+                        "the relay's servers did not close"
+                      ),
+                    }
+                  ),
+                  { code: "relay_folder_kept" }
+                );
+              }
+              rmSync(directory, { recursive: true, force: true });
+              closedAll.resolve(true);
+            })()
+          )),
       };
       relays.add(relay);
       /** 만든 서버는 듣기 전에(같은 동기 구간) 소유 목록에 넣어 닫기가 그 듣기 시도의 끝을 보고 닫게 한다. */
@@ -858,7 +891,15 @@ export function createRelayHub(): RelayHub {
         },
         close: () => relay.close(),
       };
-      recordRelayDrained(opened, Promise.resolve("drained"));
+      // 닫기가 끝나면 새 조회·도구 요청은 시작되지 않으므로, 그때 남은 일만 기다리면 된다.
+      recordRelayDrained(
+        opened,
+        closedAll.promise.then(async (closed): Promise<RelayEnd> => {
+          if (!closed) return "unknown";
+          await Promise.all(working);
+          return endUnknown ? "unknown" : "drained";
+        })
+      );
       return opened;
     },
     async revalidate(organizationId) {
