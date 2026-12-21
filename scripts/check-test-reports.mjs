@@ -33,6 +33,13 @@ export const intendedExclusions = [
   },
   {
     report: "runtime",
+    file: "packages/runtime/src/providers/process-windows-start.test.ts",
+    systems: ["linux", "macos"],
+    reason:
+      "감독 실행기의 Windows 묶음으로 띄우는 실행 시도의 시작 실패 시험이라 Windows에서만 돈다",
+  },
+  {
+    report: "runtime",
     file: "packages/runtime/src/providers/container.docker.test.ts",
     systems: ["macos", "windows"],
     reason:
@@ -76,6 +83,13 @@ export const intendedExclusions = [
   {
     report: "runtime",
     file: "packages/runtime/src/providers/process-leftovers.test.ts",
+    systems: ["windows"],
+    reason:
+      "Windows에는 새 세션으로 나가는 명령이 없다(남은 프로그램은 process-windows.test.ts가 본다)",
+  },
+  {
+    report: "runtime",
+    file: "packages/runtime/src/providers/process-leftovers-one-run.test.ts",
     systems: ["windows"],
     reason:
       "Windows에는 새 세션으로 나가는 명령이 없다(남은 프로그램은 process-windows.test.ts가 본다)",
