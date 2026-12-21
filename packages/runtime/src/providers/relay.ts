@@ -598,7 +598,10 @@ export function createRelayHub(): RelayHub {
       hooks = value;
     },
     open({ identity, required, inbound }) {
-      if (!hooks) throw new Error("isolated run relay is not ready");
+      if (!hooks)
+        throw Object.assign(new Error("isolated run relay is not ready"), {
+          code: "relay_not_ready",
+        });
       const directory = mkdtempSync(path.join(os.tmpdir(), "babojubot-relay-"));
       /** 이 중계의 수명. 닫기의 첫 동기 구간에서 끝나고, 그 뒤 획득은 시작하지 않으며 진행 중인 기다림은 끝난다. */
       const life = new AbortController();

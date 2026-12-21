@@ -1,5 +1,9 @@
 import { defaultApprovalPolicy, type RunRequest } from "@babojubot/contracts";
-import type { ResourceOwner } from "@babojubot/process/test-cleanup";
+import {
+  isTieredCall,
+  type ResourceOwner,
+  type TieredOwner,
+} from "@babojubot/process/test-cleanup";
 import { outerMarginMs } from "@babojubot/process/test-support";
 import { acpRunEndMs } from "./acp-session.ts";
 import { antigravityRunEndMs } from "./antigravity.ts";
@@ -8,7 +12,14 @@ import { codexSteerMs } from "./codex.ts";
 import { openCodeRunEndMs, openCodeSteerMs } from "./opencode.ts";
 import { probeEndMs, runEndMs } from "./process.ts";
 import type { CallLimits } from "./test-folders.ts";
-import { createRelayHub } from "./relay.ts";
+import { createRelayHub, type RelayHub } from "./relay.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 맡긴 중계 허브를 닫기까지. */
+    RELAY_HUB_CLOSE: Record<string, never>;
+  }
+}
 
 /** 시험 안의 보고하는 기다림 하나의 상한. 느린 실행기를 감당하게 잡는다. */
 export const waitMs = 10_000;
@@ -89,7 +100,37 @@ export const containerCallLimits = <L extends CallLimits>(limits: L) =>
 export const relayHubCloseMs = outerMarginMs;
 
 /** 연구 목적지는 없고 조직 도구는 404로 답한다. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
-export function attachedRelayHub(owner: Pick<ResourceOwner, "acquire">) {
+export function attachedRelayHub(
+  owner: Pick<ResourceOwner, "acquire">
+): RelayHub;
+export function attachedRelayHub(
+  owner: Pick<TieredOwner, "acquire" | "within">
+): RelayHub;
+export function attachedRelayHub(
+  ...args:
+    | readonly [owner: Pick<ResourceOwner, "acquire">]
+    | readonly [owner: Pick<TieredOwner, "acquire" | "within">]
+): RelayHub {
+  if (isTieredCall(args)) {
+    const [owner] = args;
+    return owner.acquire(
+      () => {
+        const hub = createRelayHub();
+        hub.attach({
+          research: async () => [],
+          tools: (_req, res) => {
+            res.statusCode = 404;
+            res.end();
+          },
+          protectedPorts: () => [],
+        });
+        return hub;
+      },
+      (hub, deadline) => deadline.within(hub.close(), "RELAY_HUB_CLOSE"),
+      "the relay hub"
+    );
+  }
+  const [owner] = args;
   return owner.acquire(
     () => {
       const hub = createRelayHub();
