@@ -720,32 +720,17 @@ const boundaryReal = {
   reportAfter,
   TreeStopFailure,
 };
-let boundaryModule: typeof boundaryReal | undefined;
-
-function boundaryDouble() {
-  if (boundaryModule === undefined)
-    throw new Error("the launchTree boundary double was not installed");
-  return boundaryModule;
-}
-
-it("refuses to own launched trees when the file has no launchTree boundary double", () => {
-  const test = providerOwnership(outer);
-  expect(() => test.treeScene({}, () => {})).toThrow(
+// 대역과 그 트리 주인은 파일에 하나라(제품이 부르는 모듈 갈음) 설치 전·주인 없음·붙이기·두 번째 붙이기 거절·두 장면의 판정을 한 시험에서 차례로 본다.
+it("owns launched trees only through one provider ownership attached to the boundary double, and judges how the product called the failing tree stop", async () => {
+  expect(() => providerOwnership(outer).treeScene({}, () => {})).toThrow(
     failureOf(ProviderOwnershipFailure, {
       detail: { code: "TREE_BOUNDARY_MISSING" },
     })
   );
-});
-
-it("refuses to launch a tree when no owner is attached to the boundary double", () => {
-  boundaryModule = owningLaunchTree(boundaryReal);
-  expect(() => boundaryDouble().launchTree()).toThrow(
+  const boundary = owningLaunchTree(boundaryReal);
+  expect(() => boundary.launchTree()).toThrow(
     failureOf(ProviderOwnershipFailure, { detail: { code: "NO_TREE_OWNER" } })
   );
-});
-
-// 대역의 트리 주인은 파일에 하나라 붙이기는 이 파일에서 한 번뿐이다: 두 번째 붙이기 거절과 두 장면의 판정을 한 시험 대상 소유자의 두 회차로 본다.
-it("attaches one provider ownership to the boundary double's tree owner and judges how the product called the failing tree stop", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "quick");
   const owned = providerOwnership(rounds.owner);
   expect(() => providerOwnership(rounds.owner)).toThrow(
@@ -762,7 +747,7 @@ it("attaches one provider ownership to the boundary double's tree owner and judg
   rounds.open();
   const launched = owned.treeScene(
     { failProductStop: "without-stopping" },
-    () => boundaryDouble().launchTree()
+    () => boundary.launchTree()
   );
   await expect(launched.stop("first", "second")).rejects.toEqual(
     failureOf(TreeStopFailure, {
