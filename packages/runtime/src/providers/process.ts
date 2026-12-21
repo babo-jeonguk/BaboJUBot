@@ -28,6 +28,7 @@ import {
   withContainerRemoval,
 } from "./container.ts";
 import { recordProcess } from "./recovery.ts";
+import { relayDrained, type RelayEnd } from "./users-ended.ts";
 
 /** 바쁜 컴퓨터에서도 넘지 않을 만큼 넉넉하게 둔다. */
 export const probeTimeoutMs = 15_000;
@@ -207,8 +208,9 @@ export function probeEnding(error: unknown): string {
 const runUsers = new WeakMap<object, Promise<void>>();
 
 /**
- * 내부 전용: 실행 시도가 설비를 더 쓰지 않게 된 때. 중계를 닫고, 트리 끄기 시도가 끝나고, 출력이 닫히고, 받은 프레임의 처리가 다
- * 끝난 뒤다. 컨테이너 지우기는 기다리지 않는다. 공개 결과에 섞지 않는다.
+ * 내부 전용: 실행 시도가 설비를 더 쓰지 않게 된 때. 중계를 닫고 그 중계가 시작한 일이 끝나고, 트리 끄기 시도가 끝나고, 출력이
+ * 닫히고, 받은 프레임의 처리가 다 끝난 뒤다. 컨테이너 지우기는 기다리지 않는다. 중계의 끝을 모르면 실행 시도의 끝(`done`)과 같다.
+ * 공개 결과에 섞지 않는다.
  */
 export function usersEnded(run: object): Promise<void> {
   const ended = runUsers.get(run);
@@ -240,6 +242,9 @@ export function startProcess(options: {
     required: options.container.relay.required,
     inbound: options.container.relay.inbound !== undefined,
   });
+  const relayEnd: Promise<RelayEnd> = relay
+    ? relayDrained(relay)
+    : Promise.resolve("drained");
   const tree =
     container && lease
       ? lease.launch(
@@ -493,7 +498,9 @@ export function startProcess(options: {
             deliverRest();
             finished = true;
             void queue.then(reportExit);
-            void settled(queue).then(users.resolve);
+            void Promise.all([relayEnd, settled(queue)]).then(([end]) => {
+              if (end === "drained") users.resolve();
+            });
           },
           // docker 프로그램이 끝나도 컨테이너는 남을 수 있으므로 지우고 없어졌는지 확인한다.
           reported(
@@ -541,6 +548,8 @@ export function startProcess(options: {
           ...(startProblem !== undefined && { startProblem }),
           stderr,
         });
+        // 앞당겨 알리지 못한 끝은 실행 시도의 끝과 함께 알린다.
+        users.resolve();
       })();
     };
     finishWithoutLeader = () => finish(null, null);
