@@ -7,6 +7,7 @@ import { launchTree, treeStopMs, TreeStopFailure } from "@babojubot/process";
 import {
   processRecordPids,
   recordProcess,
+  recordedTreeCleanupMs,
   recoverProviderProcesses,
   recoveryMs,
 } from "./recovery.ts";
@@ -18,6 +19,7 @@ import {
 import {
   drivenTestFolders,
   exited,
+  failureOf,
   ownedSpy,
   ownedStep,
   testFolders,
@@ -272,6 +274,18 @@ function legacyRecordedTreeScene() {
     );
   return { resources, records, recover };
 }
+
+// 기록한 트리의 정리는 그 기록들의 복구를 기다린 뒤 트리를 끈다: 보고 여유는 그 합에 한 번만 붙는다.
+it("bounds the cleanup of a recorded tree by the recovery of its records and one tree stop", () => {
+  for (const records of [0, 1, 3])
+    expect(recordedTreeCleanupMs(records)).toBe(
+      recoveryMs(records) + treeStopMs
+    );
+  for (const records of [-1, 0.5, Number.POSITIVE_INFINITY, Number.NaN])
+    expect(() => recordedTreeCleanupMs(records)).toThrow(
+      failureOf(RangeError, {})
+    );
+});
 
 it("skips a record that cannot be read and still handles the others", async () => {
   const { root, directory } = await records();
