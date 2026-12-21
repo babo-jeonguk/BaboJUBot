@@ -8,6 +8,7 @@ import {
 import { lifelineHolder } from "@babojubot/process/test-cleanup";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { runEndMs, startProcess } from "./process.ts";
+import { usersEnded } from "./users-ended.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -77,12 +78,26 @@ describe("stopping a tree", () => {
           runEndMs
         )
     );
+    // 끄지 못한 트리는 아직 설비를 쓸 수 있어, 쓰는 쪽의 끝은 실행 시도의 끝보다 앞서지 않는다.
+    const seen = { done: false, endedAfterDone: false };
+    const done = folders.observe(
+      attempt.done.then((result) => {
+        seen.done = true;
+        return result;
+      }),
+      "the run did not finish"
+    );
+    const users = folders.observe(
+      usersEnded(attempt).then(() => {
+        seen.endedAfterDone = seen.done;
+      }),
+      "the attempt's users ended"
+    );
     await lifelines.connected(leader.name);
     attempt.end();
-    const exit = await folders.wait(
-      folders.observe(attempt.done, "the run did not finish"),
-      "PROVIDER_RUN_DONE"
-    );
+    const exit = await folders.wait(done, "PROVIDER_RUN_DONE");
+    await folders.wait(users, "PROVIDER_RUN_DONE");
+    expect(seen.endedAfterDone).toBe(true);
     expect(exit).toEqual({
       code: null,
       signal: null,

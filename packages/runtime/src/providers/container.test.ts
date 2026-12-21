@@ -4005,6 +4005,49 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     expect(observed.endedAfterDone).toBe(true);
   });
 
+  // 끄기를 확인하지 못한 docker 클라이언트는 아직 시험 설비를 쓸 수 있어, 중계가 다 비어도 신호를 앞당기지 않는다.
+  it("tells that the isolation probe stopped using its fixtures only with its end when its docker client was not confirmed stopped", async () => {
+    const stub: TreeStub = {
+      result: () => Promise.reject(new Error("the docker client was left")),
+      ran: [],
+    };
+    const environment = createDockerEnvironment({
+      docker: ["docker"],
+      image,
+      owner: "owner-test",
+      relay: relayHub,
+    });
+    const seen = { settled: false, endedAfterSettled: false };
+    let running!: ReturnType<typeof environment.probe>;
+    const probed = providers.ownCall(
+      neverAborted,
+      (signal) =>
+        treeCalls.run(
+          stub,
+          () => {
+            running = environment.probe({ blocked: [], forbidden: [] }, signal);
+            return running.finally(() => {
+              seen.settled = true;
+            });
+          },
+          folders
+        ),
+      isolationProbeMs
+    );
+    expect(usersEndedOf(running)).toBeDefined();
+    const users = folders.observe(
+      usersEndedOf(running)!.then(() => {
+        seen.endedAfterSettled = seen.settled;
+      }),
+      "the probe's users ended"
+    );
+    expect(await folders.rejection(probed, "CONTAINER_PROBE")).toEqual(
+      failureOf(AggregateError, {})
+    );
+    await folders.wait(users, "CONTAINER_USERS_ENDED");
+    expect(seen.endedAfterSettled).toBe(true);
+  });
+
   // 확인하지 못한 검사는 "막혔다"가 아니다. 결과를 모를 때 안전한 쪽은 확인 불가다.
   it("reports the checks it could not complete as unverified and names each failure from the original error's code and name", async () => {
     const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
