@@ -688,6 +688,130 @@ it("releases in reverse order one after another, and runs an independent release
   expect(order).toEqual(["beside", "second", "first"]);
 });
 
+it("runs a restore in its place of the reverse release order without counting it in the cleanup", async () => {
+  const { owner, finish } = opened();
+  const order: string[] = [];
+  const release = (name: string) => async () => {
+    order.push(name);
+  };
+  owner.acquire(() => "first", release("first"), "the first", {
+    releaseCap: 120_000,
+  });
+  owner.restore(() => {
+    order.push("restore");
+  }, "restoring a value");
+  owner.acquire(() => "second", release("second"), "the second", {
+    releaseCap: 120_000,
+  });
+  const start = vi.fn(() => "third");
+  expect(() =>
+    owner.acquire(start, release("third"), "the third", {
+      releaseCap: 40_000,
+    })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "the third",
+        wMs: 310_000 + reserveMs,
+        chain: [
+          { what: "the third", term: "end confirmation", ms: 30_000 },
+          { what: "the third", term: "release", ms: 40_000 },
+          { what: "the second", term: "release", ms: 120_000 },
+          { what: "the first", term: "release", ms: 120_000 },
+          aroundOpened,
+        ],
+      },
+    })
+  );
+  owner.acquire(() => "third", release("third"), "the third", {
+    releaseCap: 30_000,
+  });
+  await finish("passed");
+  expect(order).toEqual(["third", "second", "restore", "first"]);
+});
+
+it("restores once when the body ends a restore, and not again at the cleanup", async () => {
+  const { owner, finish } = opened();
+  const undo = vi.fn(() => undefined);
+  const restoring = owner.restore(undo, "restoring a value");
+  await owner.end(restoring);
+  expect(undo).toHaveBeenCalledOnce();
+  await finish("passed");
+  expect(undo).toHaveBeenCalledOnce();
+});
+
+it("keeps a restore's failure as a failure of the round and still runs the earlier releases", async () => {
+  const { owner, finish } = opened();
+  const released = vi.fn<() => void>();
+  owner.acquire(
+    () => "first",
+    async () => {
+      released();
+    },
+    "the first"
+  );
+  const failed = new Error("the value could not be restored");
+  owner.restore(() => {
+    throw failed;
+  }, "restoring a value");
+  await expect(finish("passed")).rejects.toEqual(sameAs(failed));
+  expect(released).toHaveBeenCalledOnce();
+});
+
+it("refuses a restore that gives back a value or a promise, and reports the promise's later failure", async () => {
+  const { owner, finish, late } = opened();
+  // @ts-expect-error 기다림이 있는 되돌리기는 형이 막는다.
+  owner.restore(async () => undefined, "an awaited restore");
+  const valued = (() => 1) as unknown as () => undefined;
+  owner.restore(valued, "a restore giving a value");
+  const rejected = Promise.withResolvers<void>();
+  const awaited = (() => rejected.promise) as unknown as () => undefined;
+  owner.restore(awaited, "a restore giving a promise");
+  const cleaning = awaitedLater(finish("passed"));
+  await expect(cleaning).rejects.toEqual(
+    failureOf(AggregateError, {
+      errors: [
+        failureOf(TestResourceMisuse, {
+          detail: {
+            code: "INVALID_SYNC_RESTORE_RESULT",
+            what: "a restore giving a promise",
+            kind: "thenable",
+          },
+        }),
+        failureOf(TestResourceMisuse, {
+          detail: {
+            code: "INVALID_SYNC_RESTORE_RESULT",
+            what: "a restore giving a value",
+            kind: "number",
+          },
+        }),
+        failureOf(TestResourceMisuse, {
+          detail: {
+            code: "INVALID_SYNC_RESTORE_RESULT",
+            what: "an awaited restore",
+            kind: "thenable",
+          },
+        }),
+      ],
+    })
+  );
+  const failure = new Error("the restore failed after it returned");
+  rejected.reject(failure);
+  await Promise.allSettled([rejected.promise]);
+  expect(late.mock.calls).toEqual([
+    [
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "FAILED_AFTER_CLEANUP",
+          what: "a restore giving a promise",
+        },
+        cause: sameAs(failure),
+      }),
+    ],
+  ]);
+});
+
 it("removes the folders an acquisition names together, and keeps every folder when an end is not confirmed", async () => {
   const pair = [await made(), await made()] as const;
   const kept = await made();
