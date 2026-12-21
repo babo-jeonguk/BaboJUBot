@@ -177,6 +177,7 @@ function groupChain(entries: readonly OwnerEntry[]) {
       .filter((entry) => released(entry, true))
       .map((entry) => releaseTerm(entry, "independent release"))
   );
+  // 쓰는 쪽의 끝을 확인하지 못한 호출이 쓸 수 있는 놓기(`usedBy`)는 정리 밖으로 미뤄져 길을 줄이기만 한다: 가장 긴 길은 모두 놓는 길이다.
   const front = [
     ...(confirmation ? [confirmation] : []),
     ...(beside !== undefined && beside.ms > sum(ordered) ? [beside] : ordered),

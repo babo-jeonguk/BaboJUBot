@@ -156,14 +156,17 @@ export type StagedEnd = {
 
 /**
  * 놓기 앞에서 기다리는 끝: 단계 호출은 쓰는 쪽의 끝(`users`)이고 그 전체 끝은 놓기 곁에서 확인한다. 나머지는 끝(`end`) 그대로다.
- * 정리 길이의 셈과 정리 실행이 함께 쓴다.
+ * `usedBy`는 그 획득을 아직 쓸 수 있는 단계 호출(그보다 뒤에 맡긴 것)이다. 정리 길이의 셈과 정리 실행이 함께 쓴다.
  */
 export function confirmationPhases(entries: readonly OwnerEntry[]) {
-  return entries.map((entry) =>
-    entry.staged === undefined
-      ? { entry, phase: "end" as const }
-      : { entry, phase: "users" as const, staged: entry.staged }
-  );
+  return entries.map((entry, index) => {
+    const usedBy = entries
+      .slice(index + 1)
+      .filter((later) => later.staged !== undefined);
+    return entry.staged === undefined
+      ? { entry, usedBy, phase: "end" as const }
+      : { entry, usedBy, phase: "users" as const, staged: entry.staged };
+  });
 }
 
 /** 다른 사슬과 함께 정리되는 사슬 하나. 정리 계획과 실행은 같은 묶음(`cleanupGroups`)을 쓴다. */
@@ -576,7 +579,7 @@ export function ownerCore(
         await (timing.confirmUsers ?? timing.confirm)(entry);
         return undefined;
       } catch (failure) {
-        return { failure: timing.unconfirmed(entry, failure) };
+        return { failure };
       }
     };
     // 단계 호출의 전체 끝도 정리를 시작한 그 차례에 상한을 건다: 셈은 그 상한을 놓기 곁의 한 갈래로 센다. 확인은 거절하지 않는다.
@@ -595,18 +598,50 @@ export function ownerCore(
         phased.phase === "end" ? phased.confirmation : undefined
       )
     );
-    await Promise.all(
+    const usersEnds = await Promise.all(
       started.map((phased) =>
         phased.phase === "users" ? phased.users : undefined
       )
     );
-    const releasable = firsts.flatMap((confirmation) =>
-      confirmation?.confirmed && confirmation.outcome.acquired
-        ? [{ entry: confirmation.entry, value: confirmation.outcome.value }]
+    // 쓰는 쪽의 끝을 확인하지 못한 호출이 아직 쓸 수 있는 것은 놓지 않고, 그 호출이 끝나면 그때 놓는다(정리 뒤라도).
+    const unconfirmedUsers = new Set(
+      started.flatMap((phased, index) =>
+        usersEnds[index] === undefined ? [] : [phased.entry]
+      )
+    );
+    const releasable = started.flatMap((phased, index) => {
+      const confirmation = firsts[index];
+      return confirmation?.confirmed && confirmation.outcome.acquired
+        ? [
+            {
+              entry: confirmation.entry,
+              value: confirmation.outcome.value,
+              holders: phased.usedBy.filter((user) =>
+                unconfirmedUsers.has(user)
+              ),
+            },
+          ]
+        : [];
+    });
+    const keptForUsers = releasable.flatMap(({ entry, value, holders }) =>
+      holders.length > 0 && releasesInOrder(entry)
+        ? [{ entry, value, holders }]
         : []
     );
+    for (const { entry, value, holders } of keptForUsers)
+      void Promise.all(holders.map((holder) => settled(holder.acquiring)))
+        .then(() => releaseOnce(entry, value))
+        .catch((late: unknown) => {
+          lateFailure(
+            new TestResourceFailure(
+              { code: "FAILED_AFTER_CLEANUP", what: entry.what },
+              { cause: late }
+            )
+          );
+        });
     const releasing = (independent: boolean) =>
       releasable
+        .filter(({ holders }) => holders.length === 0)
         .flatMap(({ entry, value }) =>
           releasesInOrder(entry) && entry.independent === independent
             ? [() => releaseOnce(entry, value)]
@@ -620,15 +655,27 @@ export function ownerCore(
         Promise.allSettled(releasing(true).map((release) => release())),
       ]),
       Promise.all(
-        started.map(async (phased): Promise<Confirmation> => {
+        started.map(async (phased, index): Promise<Confirmation> => {
           if (phased.phase === "end") return phased.confirmation;
-          const [users, whole] = await Promise.all([
-            phased.users,
-            phased.whole,
-          ]);
-          return users === undefined
-            ? whole
-            : { entry: phased.entry, confirmed: false, failure: users.failure };
+          const whole = await phased.whole;
+          const users = usersEnds[index];
+          if (users === undefined) return whole;
+          const kept = keptForUsers
+            .filter(({ holders }) => holders.includes(phased.entry))
+            .map(({ entry }) => entry.what)
+            .reverse();
+          return {
+            entry: phased.entry,
+            confirmed: false,
+            failure: new TestResourceFailure(
+              {
+                code: "USERS_UNCONFIRMED",
+                what: phased.entry.what,
+                held: kept,
+              },
+              { cause: users.failure }
+            ),
+          };
         })
       ),
     ]);
