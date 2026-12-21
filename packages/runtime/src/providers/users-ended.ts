@@ -96,3 +96,20 @@ export function callUsersEnded(control: object): Promise<void> | undefined {
   });
   return record.ended;
 }
+
+const callEnds = new WeakMap<Promise<unknown>, Promise<void>>();
+
+/** 제품 쪽: 제어 객체가 없는 호출은 그 호출이 돌려준 Promise에 쓰는 쪽의 끝을 단다. */
+export function recordCallUsers(
+  call: Promise<unknown>,
+  ended: Promise<void>
+): void {
+  callEnds.set(call, ended);
+}
+
+/** 도움 쪽: 호출이 돌려준 Promise에 단 쓰는 쪽의 끝. 달지 않았으면 없다. */
+export function usersEndedOf(
+  call: Promise<unknown>
+): Promise<void> | undefined {
+  return callEnds.get(call);
+}

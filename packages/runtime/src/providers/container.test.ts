@@ -103,14 +103,18 @@ import {
   startProcess,
 } from "./process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
+import type { RelayHub } from "./relay.ts";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import {
   providerOwnership,
   type CallLimits,
   type OwnedProvider,
 } from "./test-folders.ts";
-import { sharedRelayHub } from "./shared-relay-hub-support.ts";
-import { callUsersEnded } from "./users-ended.ts";
+import {
+  sharedRelayHub,
+  sharedRelayHubWithoutToolsEnd,
+} from "./shared-relay-hub-support.ts";
+import { callUsersEnded, usersEndedOf } from "./users-ended.ts";
 
 /** 그 시험이 부른 호출의 문맥(`treeCalls`)에서만 갈음하고, 문맥 밖이면 실제로 돈다. */
 type TreeStub = { result: () => unknown; ran: unknown[][] };
@@ -298,6 +302,7 @@ declare module "@babojubot/process/test-support" {
 
 const folders = testFolders({ tier: "process" });
 const relayHub = sharedRelayHub(folders);
+const relayHubWithoutToolsEnd = sharedRelayHubWithoutToolsEnd(folders);
 const providers = providerOwnership(folders);
 let leftCount = 0;
 /** 정리는 연결이 열려 있음을 본 직후에만 그 번호로 끄고(이미 끝났으면 신호하지 않는다) 닫힘을 기다린 뒤 폴더를 지운다. */
@@ -3860,6 +3865,114 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       (signal) => environment.probe(input, signal),
       isolationProbeMs
     );
+  /** 중계의 도구 경로에 한 번 묻고 나서 모두 막힌 결과를 내는 검사 프로그램. 지우기는 시험이 놓아 줄 때까지 붙잡힌다. */
+  async function probeScene(hub: RelayHub) {
+    const root = await folders.within(
+      folders.make("babojubot-probe-users-"),
+      "CONTAINER_FOLDER"
+    );
+    const answer = path.join(root, "answer.cjs");
+    const hold = path.join(root, "rm-hold");
+    await folders.step("CONTAINER_IO", async () => {
+      await mkdir(hold);
+      await writeFile(
+        answer,
+        [
+          'const http = require("node:http"), path = require("node:path");',
+          'const mount = JSON.parse(process.env.FAKE_DOCKER_MOUNTS).find((m) => m.target === "/run/babojubot");',
+          'http.get({ socketPath: path.join(mount.source, "tools.sock"), path: "/api/tools/mcp" }, (answer) => {',
+          "  answer.resume();",
+          `  answer.on("end", () => console.log(${JSON.stringify(JSON.stringify({ interfaces: [], reached: [], proxied: [], toolsReached: true, failures: [], proxyEnv: true }))}));`,
+          "});",
+        ].join("\n")
+      );
+    });
+    // 감시를 닫는 일은 기다림이 없어 복원으로 맡긴다. 이 폴더에 처음 생기는 것은 지우기가 쓰는 `asked`다.
+    const watching: { watcher?: FSWatcher } = {};
+    folders.restore(() => {
+      watching.watcher?.close();
+    }, "the removal watch");
+    watching.watcher = watch(hold);
+    const removalAsked = folders.observe(watching.watcher, "change");
+    const environment = createDockerEnvironment({
+      docker: [
+        process.execPath,
+        fixture("fake-docker.mjs"),
+        root,
+        JSON.stringify({ node: [process.execPath, answer] }),
+      ],
+      image,
+      owner: "owner-test",
+      relay: hub,
+    });
+    const released = path.join(hold, "released");
+    const seen = { done: false };
+    let running!: ReturnType<typeof environment.probe>;
+    const finished = folders.acquire(
+      (stop) => {
+        // 시험이 중간에 실패해도 정리가 붙잡힌 지우기를 놓아 검사가 끝난다.
+        stop.addEventListener("abort", () => writeFileSync(released, ""), {
+          once: true,
+        });
+        running = environment.probe({ blocked: [], forbidden: [] }, stop);
+        return running.then((result) => {
+          seen.done = true;
+          return result;
+        });
+      },
+      "ends by itself",
+      "an isolation probe",
+      { cancel: { endMs: isolationProbeMs } }
+    );
+    return {
+      seen,
+      finished,
+      removalAsked,
+      users: () => usersEndedOf(running),
+      releaseRemoval: () =>
+        folders.step("CONTAINER_IO", () => writeFile(released, "")),
+    };
+  }
+
+  it("tells that the isolation probe stopped using its fixtures while its container's removal is still held", async () => {
+    const scene = await probeScene(relayHub);
+    await Promise.all([
+      folders.within(scene.finished, "CONTAINER_PROBE"),
+      (async () => {
+        await folders.wait(scene.removalAsked, "CONTAINER_USERS_REMOVAL");
+        expect(scene.users()).toBeDefined();
+        await folders.wait(
+          folders.observe(scene.users()!, "the probe's users ended"),
+          "CONTAINER_USERS_ENDED"
+        );
+        expect(scene.seen.done).toBe(false);
+        await scene.releaseRemoval();
+      })(),
+    ]);
+  });
+
+  it("tells that the isolation probe stopped using its fixtures only with its end when its relay's tools hook returns no promise", async () => {
+    const scene = await probeScene(relayHubWithoutToolsEnd);
+    const observed = { endedAfterDone: false };
+    await Promise.all([
+      folders.within(scene.finished, "CONTAINER_PROBE"),
+      (async () => {
+        await folders.wait(scene.removalAsked, "CONTAINER_USERS_REMOVAL");
+        expect(scene.users()).toBeDefined();
+        const users = folders.observe(
+          scene.users()!.then(() => {
+            observed.endedAfterDone = scene.seen.done;
+          }),
+          "the probe's users ended"
+        );
+        // 지우기를 놓는 쓰기가 끝나기 전에, 앞당긴 신호라면 이미 왔다.
+        await scene.releaseRemoval();
+        await folders.wait(users, "CONTAINER_USERS_ENDED");
+      })(),
+    ]);
+    expect(observed.endedAfterDone).toBe(true);
+  });
+
   // 확인하지 못한 검사는 "막혔다"가 아니다. 결과를 모를 때 안전한 쪽은 확인 불가다.
   it("reports the checks it could not complete as unverified and names each failure from the original error's code and name", async () => {
     const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
