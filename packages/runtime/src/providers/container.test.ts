@@ -63,13 +63,12 @@ import {
 } from "@babojubot/process/call-arming";
 import {
   acquireLifelines,
-  type LifelineWatch,
+  type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
 import {
   acquireListener,
   awaitedLater,
   childCommandMs,
-  folderMakeMs,
   lifelineHolder,
   neverAborted,
   ownedTreeRun,
@@ -80,7 +79,6 @@ import {
   probeEnvironment,
   realPlace,
   stageTierMs,
-  within,
 } from "@babojubot/process/test-support";
 import { relaySockets } from "./relay.ts";
 import {
@@ -101,15 +99,11 @@ import {
 import {
   containerRunEndMs,
   dockerCommandEndMs,
+  runEndMs,
   startProcess,
 } from "./process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
-import {
-  drivenTestFolders,
-  failureOf,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
+import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import {
   providerOwnership,
   type CallLimits,
@@ -297,24 +291,20 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_USERS_REMOVAL: Record<string, never>;
     /** 호출이 설비를 더 쓰지 않게 되기까지. */
     CONTAINER_USERS_ENDED: Record<string, never>;
+    /** 맡긴 컨테이너 실행 시도가 끝나기까지. */
+    CONTAINER_RUN_END: Record<string, never>;
   }
 }
 
 const folders = testFolders({ tier: "process" });
 const relayHub = sharedRelayHub(folders);
 const providers = providerOwnership(folders);
-/** 이 파일에서 옛 소유자에 남기는 장면들이 시험마다 얻는 소유자다. */
-let legacy!: ReturnType<typeof drivenTestFolders>;
-beforeEach(() => {
-  legacy = drivenTestFolders();
-});
 let leftCount = 0;
 /** 정리는 연결이 열려 있음을 본 직후에만 그 번호로 끄고(이미 끝났으면 신호하지 않는다) 닫힘을 기다린 뒤 폴더를 지운다. */
-async function leftChild(lifelines: LifelineWatch) {
-  const folder = await legacy.within(
-    legacy.make("babojubot-left-child-"),
-    folderMakeMs,
-    "the left-child folder was not made"
+async function leftChild(lifelines: TieredLifelineWatch) {
+  const folder = await folders.within(
+    folders.make("babojubot-left-child-"),
+    "CONTAINER_FOLDER"
   );
   const name = `left-child-${++leftCount}`;
   const held = lifelineHolder(
@@ -323,7 +313,7 @@ async function leftChild(lifelines: LifelineWatch) {
     path.join(folder, "pid"),
     "console.log(JSON.stringify({ ready: true }));"
   );
-  legacy.own(held.end, "the child the program left");
+  folders.own(held.end, "the child the program left");
   return { name, code: held.code };
 }
 const claudeLimits = containerCallLimits(claudeCallLimits);
@@ -457,81 +447,6 @@ async function setup(programs: Record<string, string[]>, base = tmpdir()) {
   };
 }
 
-async function legacySetup(
-  programs: Record<string, string[]>,
-  base = tmpdir()
-) {
-  // 임시 폴더가 링크 뒤에 있으면(macOS) 그 실제 경로로 둔다. 링크 뒤 데이터 폴더는 container-mounts 시험이 본다.
-  const root = await realpath(
-    await legacy.within(
-      legacy.make("babojubot-container-", base),
-      folderMakeMs,
-      "the container folder was not made"
-    )
-  );
-  const state = path.join(root, "docker-state");
-  await mkdir(state);
-  const org = crypto.randomUUID(),
-    self = crypto.randomUUID(),
-    peer = crypto.randomUUID();
-  const shared = path.join(root, "organizations", org, "shared");
-  const personal = path.join(root, "organizations", org, "agents", self);
-  const peerFolder = path.join(root, "organizations", org, "agents", peer);
-  for (const folder of [shared, personal, peerFolder])
-    await mkdir(folder, { recursive: true });
-  const container: ContainerSettings = {
-    docker: [
-      process.execPath,
-      fixture("fake-docker.mjs"),
-      state,
-      JSON.stringify(programs),
-    ],
-    image,
-    owner: "owner-test",
-    relay: relayHub,
-  };
-  const isolated = (): RunRequest => {
-    const input = request();
-    input.identity.organizationId = org;
-    input.identity.agentId = self;
-    input.context.organization.id = org;
-    return {
-      ...input,
-      execution: "container",
-      workspace: {
-        cwd: shared,
-        organization: shared,
-        personal,
-        peers: [{ agentId: peer, path: peerFolder, access: "read" }],
-      },
-    };
-  };
-  const calls = async (): Promise<Call[]> => {
-    try {
-      return (await readFile(path.join(state, "calls.jsonl"), "utf8"))
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as Call);
-    } catch (error) {
-      if (hasErrorCode("ENOENT")(error)) return [];
-      throw error;
-    }
-  };
-  return {
-    root,
-    state,
-    container,
-    isolated,
-    calls,
-    shared,
-    personal,
-    peerFolder,
-    org,
-    self,
-  };
-}
-
 /**
  * 출력을 함께 쥐는 자식 하나를 남기고 끝나는 컨테이너 프로그램. 자식은 끄라는 신호(SIGTERM)를 받을 때 중계가 아직 열려 있었는지 기록하고 끝나며,
  * 연결(`held`)을 쥔 뒤 준비 프레임을 낸다.
@@ -557,6 +472,8 @@ const leftBehind = (held: string) => `
 `;
 /** Starting a (fake Docker) program and seeing it react, on a slow machine. */
 const programStart = { timeout: 30_000 };
+/** 컨테이너 실행 시도는 지우기 전에 설비를 더 쓰지 않게 된다. */
+const containerRunStages = { endMs: containerRunEndMs, usersMs: runEndMs };
 const runCall = (calls: Call[]) => {
   const runs = calls.filter((c) => c.args.includes("run"));
   expect(runs).toHaveLength(1);
@@ -967,15 +884,17 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
   });
 
   it("takes the relay back before stopping what a finished program left running, even when that keeps its output open", async () => {
-    const lifelines = await acquireLifelines(legacy);
+    const lifelines = await acquireLifelines(folders);
     const left = await leftChild(lifelines);
-    const env = await legacySetup({
+    const env = await setup({
       codex: [process.execPath, "-e", leftBehind(left.code)],
     });
     // The program shares the Docker program's output, so the child it leaves holds that output open after both end.
-    await writeFile(path.join(env.state, "pass-output"), "");
+    await folders.step("CONTAINER_IO", () =>
+      writeFile(path.join(env.state, "pass-output"), "")
+    );
     const log = path.join(env.root, "relay-at-stop");
-    const started = providerOwnership(legacy).ownRun(
+    const { run: started, finished } = providers.ownRunInStages(
       () =>
         startProcess({
           command: ["unused"],
@@ -994,25 +913,29 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
             started.write({ go: true });
           },
         }),
-      containerRunEndMs
+      containerRunStages
     );
 
-    await within(started.done, containerRunEndMs, "the run did not finish");
-    expect(await readFile(log, "utf8")).toBe("relay closed");
+    await folders.within(finished, "CONTAINER_RUN_END");
+    expect(
+      await folders.step("CONTAINER_IO", () => readFile(log, "utf8"))
+    ).toBe("relay closed");
   });
 
   it("takes the relay back before stopping what a cancelled program left running, when the program ends before its stop timer", async () => {
-    const lifelines = await acquireLifelines(legacy);
+    const lifelines = await acquireLifelines(folders);
     const left = await leftChild(lifelines);
-    const env = await legacySetup({
+    const env = await setup({
       codex: [process.execPath, "-e", leftBehind(left.code)],
     });
-    await writeFile(path.join(env.state, "pass-output"), "");
+    await folders.step("CONTAINER_IO", () =>
+      writeFile(path.join(env.state, "pass-output"), "")
+    );
     const log = path.join(env.root, "relay-at-stop");
     // The stop timer (2 s after cancel) is on the test clock, so the program ends before it by state, not a race.
     // Once the program ends, the run takes the relay back and stops the tree at once; nothing waits on the clock.
     const clock = manualClock();
-    const started = providerOwnership(legacy).ownRun(
+    const { run: started, finished: running } = providers.ownRunInStages(
       () =>
         startProcess({
           clock,
@@ -1033,17 +956,20 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
             started.end();
           },
         }),
-      containerRunEndMs,
+      containerRunStages,
       // 취소 뒤 끄기 타이머는 시험 시계 위라, 정리는 그 타이머까지 시계를 옮긴다.
       clock
     );
+    const finished = awaitedLater(running);
 
     await expect.poll(() => clock.scheduled(), programStart).toEqual([2_000]);
     clock.advance(1_500);
     // The program ends 1.5 s after the cancel, before the stop timer.
-    await writeFile(log + ".exit", "");
-    await within(started.done, containerRunEndMs, "the run did not finish");
-    expect(await readFile(log, "utf8")).toBe("relay closed");
+    await folders.step("CONTAINER_IO", () => writeFile(log + ".exit", ""));
+    await folders.within(finished, "CONTAINER_RUN_END");
+    expect(
+      await folders.step("CONTAINER_IO", () => readFile(log, "utf8"))
+    ).toBe("relay closed");
   });
 
   it("takes the relay back before removing the container, even when Docker cannot remove it", async () => {
