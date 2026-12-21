@@ -1,7 +1,7 @@
 import { hasErrorCode, type RuntimeAdapter } from "@babojubot/contracts";
 // 이 파일을 부르는 경계 대역이 "@babojubot/process"를 갈음하므로 그 입구에서 값을 읽으면 모듈 읽기가 서로를 기다린다.
 // 이 파일을 부르는 경계 대역이 "@babojubot/process"를 갈음하므로 그 입구의 값은 대역이 받은 진짜 모듈에서 읽는다(여기서 읽으면 모듈 읽기가 서로를 기다린다).
-import type { LaunchedTree } from "@babojubot/process";
+import type { LaunchedTree, TreeStopFailure } from "@babojubot/process";
 import {
   callArming,
   type ArmingOwner,
@@ -26,12 +26,16 @@ declare module "@babojubot/process/test-support" {
 }
 
 type StoppableTree = Pick<LaunchedTree, "stop">;
+type TreeStop = {
+  stopMs: number;
+  TreeStopFailure: typeof TreeStopFailure;
+};
 /**
  * 대역을 건 시험 파일에서는 `providerOwnership`을 처음 붙인 소유자 하나가 트리를 맡는다. 둘째 소유자에 붙이면 어느 정리가 맡는지 모르게 되므로 던진다.
  * 모듈 상태는 vitest가 시험 파일마다 새로 읽는다.
  */
 let treeOwner:
-  (<T extends StoppableTree>(launch: () => T, stopMs: number) => T) | undefined;
+  (<T extends StoppableTree>(launch: () => T, stop: TreeStop) => T) | undefined;
 let boundary = false;
 
 /**
@@ -43,18 +47,17 @@ export function owningLaunchTree<
     launchTree: (...args: never[]) => StoppableTree;
     treeStopMs: number;
     reportAfter: (innerMs: number) => number;
+    TreeStopFailure: typeof TreeStopFailure;
   },
 >(real: P): P {
   boundary = true;
   const launchTree = ((...args: Parameters<P["launchTree"]>) => {
     if (!treeOwner)
-      throw new Error(
-        "no test folder owns the trees launched in this file; attach providerOwnership(owner) before launching"
-      );
-    return treeOwner(
-      () => real.launchTree(...args),
-      real.reportAfter(real.treeStopMs)
-    );
+      throw new ProviderOwnershipFailure({ code: "NO_TREE_OWNER" });
+    return treeOwner(() => real.launchTree(...args), {
+      stopMs: real.reportAfter(real.treeStopMs),
+      TreeStopFailure: real.TreeStopFailure,
+    });
   }) as P["launchTree"];
   return { ...real, launchTree };
 }
@@ -205,7 +208,13 @@ function tieredFace(folders: TieredProviderOwner): OwnerFace {
 type LimitedCall = "precompact" | "listModels" | "steer";
 
 type ProviderOwnershipDetail =
-  { code: "NO_CALL_LIMIT"; call: LimitedCall } | { code: "RUN_BROKEN" };
+  | { code: "NO_CALL_LIMIT"; call: LimitedCall }
+  | { code: "RUN_BROKEN" }
+  | { code: "NO_TREE_OWNER" }
+  | { code: "TREE_OWNER_ALREADY_ATTACHED" }
+  | { code: "TREE_BOUNDARY_MISSING" }
+  | { code: "STOP_NOT_CALLED" }
+  | { code: "STOP_ARGUMENTS"; argumentCounts: number[] };
 
 function providerOwnershipMessage(detail: ProviderOwnershipDetail) {
   switch (detail.code) {
@@ -213,6 +222,16 @@ function providerOwnershipMessage(detail: ProviderOwnershipDetail) {
       return `the provider has ${detail.call} but no end limit was given for it (CallLimits.${detail.call})`;
     case "RUN_BROKEN":
       return "the run attempt ended without confirming that its programs and their cleanup ended (broken); its folder is kept";
+    case "NO_TREE_OWNER":
+      return "no test folder owns the trees launched in this file; attach providerOwnership(owner) before launching";
+    case "TREE_OWNER_ALREADY_ATTACHED":
+      return "a test file with the launchTree boundary double attaches providerOwnership to one owner; a second one would leave it unclear which cleanup owns the trees";
+    case "TREE_BOUNDARY_MISSING":
+      return "this owner does not own launched trees: the file needs the launchTree boundary double (owningLaunchTree) and one providerOwnership(owner)";
+    case "STOP_NOT_CALLED":
+      return "the product never called the failing tree stop";
+    case "STOP_ARGUMENTS":
+      return `the product called the failing tree stop with arguments: ${JSON.stringify(detail.argumentCounts)}`;
   }
 }
 
@@ -261,7 +280,7 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
   >();
   const ownLaunchedTree = <T extends StoppableTree>(
     launch: () => T,
-    stopMs: number,
+    { stopMs, TreeStopFailure }: TreeStop,
     { expectStop, failProductStop }: TreeScene,
     calls: unknown[][] = []
   ): T => {
@@ -290,36 +309,36 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
       stop: async (...received: Parameters<T["stop"]>) => {
         calls.push(received);
         if (failProductStop === "after-stopping") await tree.stop(...received);
-        // 실제 끄기가 남은 프로그램을 알릴 때와 같은 코드(`TREE_LEFT`, @babojubot/process `supervised.ts`)다.
-        throw Object.assign(
-          new Error(
-            "programs of this tree did not end (left: 1 (the tree did not end))"
-          ),
-          { code: "TREE_LEFT" }
+        // 실제 끄기가 남은 프로그램을 알릴 때와 같은 모양이다(@babojubot/process `supervised.ts`).
+        throw new TreeStopFailure(
+          "TREE_LEFT",
+          "programs of this tree did not end (left: 1 (the tree did not end))",
+          {
+            left: "1 (the tree did not end)",
+            leftReason: "TREE_NOT_ENDED",
+          }
         );
       },
     };
   };
   const ownTree = <T extends StoppableTree>(
     launch: () => T,
-    stopMs: number
+    stop: TreeStop
   ): T => {
     const armed = sceneCalls.current();
-    return ownLaunchedTree(launch, stopMs, armed?.scene ?? {}, armed?.calls);
+    return ownLaunchedTree(launch, stop, armed?.scene ?? {}, armed?.calls);
   };
   if (boundary) {
     if (treeOwner)
-      throw new Error(
-        "a test file with the launchTree boundary double attaches providerOwnership to one owner; a second one would leave it unclear which cleanup owns the trees"
-      );
+      throw new ProviderOwnershipFailure({
+        code: "TREE_OWNER_ALREADY_ATTACHED",
+      });
     treeOwner = ownTree;
   }
   const owning = boundary;
   const ownsTrees = () => {
     if (!owning)
-      throw new Error(
-        "this owner does not own launched trees: the file needs the launchTree boundary double (owningLaunchTree) and one providerOwnership(owner)"
-      );
+      throw new ProviderOwnershipFailure({ code: "TREE_BOUNDARY_MISSING" });
   };
   /**
    * 멈춤 신호는 정리의 첫 동기 단계(`atClose`)에 보내고, 정리는 그 호출이 `endMs` 안에 돌아오기를 확인한다.
@@ -493,12 +512,13 @@ function ownershipOn(face: OwnerFace, arming: ArmingOwner | TieredArmingOwner) {
       face.own(async () => {
         if (!next.failProductStop) return;
         if (calls.length === 0)
-          throw new Error("the product never called the failing tree stop");
+          throw new ProviderOwnershipFailure({ code: "STOP_NOT_CALLED" });
         const withArguments = calls.filter((received) => received.length > 0);
         if (withArguments.length > 0)
-          throw new Error(
-            `the product called the failing tree stop with arguments: ${JSON.stringify(withArguments)}`
-          );
+          throw new ProviderOwnershipFailure({
+            code: "STOP_ARGUMENTS",
+            argumentCounts: withArguments.map((received) => received.length),
+          });
       }, "tree scene");
       return sceneCalls.run({ scene: next, calls }, call, arming);
     },
