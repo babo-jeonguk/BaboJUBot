@@ -414,6 +414,23 @@ type TieredRunOptions = {
   endMs: number;
   endConfirmedBy?: (deadline: StageDeadline) => Promise<unknown>;
 };
+/** 신호를 받지 않는 호출: 멈출 것이 없어 취소를 선언하지 않는다. */
+type TieredCallOptions = {
+  cap?: number;
+  endConfirmedBy?: (deadline: StageDeadline) => Promise<unknown>;
+};
+type TieredRunArgs<T> = readonly [
+  owner: TieredRunOwner,
+  run: (signal: AbortSignal) => Promise<T>,
+  what: string,
+  options: TieredRunOptions,
+];
+type TieredCallArgs<T> = readonly [
+  owner: TieredRunOwner,
+  run: () => Promise<T>,
+  what: string,
+  options: TieredCallOptions,
+];
 type RunArgs<T> =
   | readonly [
       owner: UntieredRunOwner,
@@ -421,12 +438,13 @@ type RunArgs<T> =
       what: string,
       options?: UntieredRunOptions,
     ]
-  | readonly [
-      owner: TieredRunOwner,
-      run: (signal: AbortSignal) => Promise<T>,
-      what: string,
-      options: TieredRunOptions,
-    ];
+  | TieredRunArgs<T>
+  | TieredCallArgs<T>;
+
+/** 취소의 끝 상한을 준 실행만 신호를 받는다. */
+const cancellableRun = <T>(
+  args: TieredRunArgs<T> | TieredCallArgs<T>
+): args is TieredRunArgs<T> => "endMs" in args[3];
 
 /** 실행의 거절을 받은 끝 확인 단계가 없으면 정리가 그 끝을 확인하지 못한 것으로 정한다. 두 얼굴이 함께 쓰는 판정이다. */
 const runStartJudgement =
@@ -464,15 +482,31 @@ export function acquireRun<T>(
   what: string,
   options: TieredRunOptions
 ): Acquiring<T>;
+/** 티어 소유자의 신호를 받지 않는 호출: 취소 없이 `cap` 안에 끝을 확인한다. 거절의 판정은 같다. */
+export function acquireRun<T>(
+  owner: TieredRunOwner,
+  run: () => Promise<T>,
+  what: string,
+  options: TieredCallOptions
+): Acquiring<T>;
 export function acquireRun<T>(...args: RunArgs<T>): Acquiring<T> {
   if (isTieredCall(args)) {
-    const [owner, run, what, { cap, endMs, endConfirmedBy }] = args;
+    const [owner, , what, { cap, endConfirmedBy }] = args;
     // 끝을 확인하는 단계는 실행보다 먼저 같은 소유자에 맡긴다: 정리의 첫 단계가 실행의 끝을 확인한 뒤에 돈다.
     if (endConfirmedBy) owner.own(endConfirmedBy, `the end of ${what}`);
-    return owner.acquire(run, "ends by itself", what, {
+    const failedStart = runStartJudgement(what, endConfirmedBy !== undefined);
+    if (cancellableRun(args)) {
+      const [, run, , { endMs }] = args;
+      return owner.acquire(run, "ends by itself", what, {
+        cap,
+        cancel: { endMs },
+        failedStart,
+      });
+    }
+    const [, call] = args;
+    return owner.acquire(() => call(), "ends by itself", what, {
       cap,
-      cancel: { endMs },
-      failedStart: runStartJudgement(what, endConfirmedBy !== undefined),
+      failedStart,
     });
   }
   const [owner, run, what, { endConfirmedBy, startMs } = {}] = args;
