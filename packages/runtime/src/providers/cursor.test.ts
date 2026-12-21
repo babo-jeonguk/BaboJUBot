@@ -8,8 +8,10 @@ import {
   awaitedLater,
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { createCursorProvider as unownedCursorProvider } from "./cursor.ts";
+import { AcpProtocolError } from "./acp-session.ts";
+import { ModelListFailure } from "./model-list-failure.ts";
 import {
   acpOpening,
   acpOrganizationMcp,
@@ -1064,13 +1066,9 @@ describe("Cursor ACP model discovery", () => {
         command: [process.execPath, script],
       }).listModels;
       if (!listModels) throw new Error("listModels missing");
-      expect(
-        await refusal(listModels(new AbortController().signal))
-      ).toMatchObject({
-        message: expect.stringMatching(
-          /^ACP session model list returned an unexpected shape$/
-        ),
-      });
+      expect(await refusal(listModels(new AbortController().signal))).toEqual(
+        failureOf(ModelListFailure, { code: "SESSION_LIST_SHAPE" })
+      );
     }
   );
 
@@ -1093,13 +1091,9 @@ describe("Cursor ACP model discovery", () => {
       command: [process.execPath, script],
     }).listModels;
     if (!listModels) throw new Error("listModels missing");
-    expect(
-      await refusal(listModels(new AbortController().signal))
-    ).toMatchObject({
-      message: expect.stringMatching(
-        /^Cursor model probe rejected \(code -32000\)$/
-      ),
-    });
+    expect(await refusal(listModels(new AbortController().signal))).toEqual(
+      failureOf(ModelListFailure, { code: "REJECTED", rpcCode: -32000 })
+    );
   });
 
   /** 모델 목록 답(`cursor/list_available_models`)이 잘못된 회차들. */
@@ -1163,11 +1157,7 @@ describe("Cursor ACP model discovery", () => {
             })
           )
         )
-      ).toMatchObject({
-        message: expect.stringMatching(
-          /^ACP model catalog returned an unexpected shape$/
-        ),
-      });
+      ).toEqual(failureOf(ModelListFailure, { code: "CATALOG_SHAPE" }));
     }
   );
 
@@ -1199,9 +1189,7 @@ describe("Cursor ACP model discovery", () => {
           })
         )
       )
-    ).toMatchObject({
-      message: expect.stringMatching(/^Cursor returned no models$/),
-    });
+    ).toEqual(failureOf(ModelListFailure, { code: "NO_MODELS" }));
     const emptyFrames = await readRecordedFrames(folders, empty.logFile);
     // 권한 요청에는 취소 하나만 답한다. 같은 요청 번호로 `selected`가 함께 가면 실패한다.
     expect(emptyFrames.filter((frame) => frame.id === 99)).toEqual([
@@ -1237,9 +1225,9 @@ describe("Cursor ACP model discovery", () => {
     const pendingInFlight = awaitedLater(
       inFlightList(inFlightController.signal)
     );
-    expect(await refusal(pendingInFlight)).toMatchObject({
-      message: expect.stringMatching(/^Cursor model probe aborted$/),
-    });
+    expect(await refusal(pendingInFlight)).toEqual(
+      failureOf(ModelListFailure, { code: "ABORTED" })
+    );
 
     const cleanupRoot = await folders.within(
       folders.make("cursor-models-abort-cleanup-"),
@@ -1263,9 +1251,9 @@ describe("Cursor ACP model discovery", () => {
       command: [process.execPath, cleanup.script],
     }).listModels;
     if (!cleanupList) throw new Error("listModels missing");
-    expect(await refusal(cleanupList(cleanupController.signal))).toMatchObject({
-      message: expect.stringMatching(/^Cursor model probe aborted$/),
-    });
+    expect(await refusal(cleanupList(cleanupController.signal))).toEqual(
+      failureOf(ModelListFailure, { code: "ABORTED" })
+    );
     const cleanupFrames = await readRecordedFrames(folders, cleanup.logFile);
     expect(cleanupFrames.map((frame) => frame.method)).toEqual([
       "initialize",
@@ -1306,11 +1294,12 @@ describe("Cursor ACP model discovery", () => {
           listModels(new AbortController().signal)
         )
       )
-    ).toMatchObject({
-      message: expect.stringMatching(
-        /^Cursor model probe cleanup failed \(TREE_LEFT\)$/
-      ),
-    });
+    ).toEqual(
+      failureOf(ModelListFailure, {
+        code: "CLEANUP_FAILED",
+        causes: ["TREE_LEFT"],
+      })
+    );
   });
 
   it("keeps the first failure when cleanup also fails and reports the cleanup failure separately", async () => {
@@ -1339,11 +1328,7 @@ describe("Cursor ACP model discovery", () => {
           listModels(new AbortController().signal)
         )
       )
-    ).toMatchObject({
-      message: expect.stringMatching(
-        /^ACP model catalog returned an unexpected shape$/
-      ),
-    });
+    ).toEqual(failureOf(ModelListFailure, { code: "CATALOG_SHAPE" }));
     expect(warnSpy.mock.calls).toEqual([
       ["[provider] the Cursor model probe cleanup failed (TREE_LEFT)"],
     ]);
@@ -1375,9 +1360,13 @@ describe("Cursor ACP model discovery", () => {
           })
         )
       )
-    ).toMatchObject({
-      message: expect.stringMatching(/^Cursor model probe exited with code 3$/),
-    });
+    ).toEqual(
+      failureOf(ModelListFailure, {
+        code: "PROCESS_ENDED",
+        exitCode: 3,
+        signal: null,
+      })
+    );
     expect(warnSpy.mock.calls).toEqual([
       ["[provider] program exited with code 3"],
     ]);
@@ -1435,7 +1424,7 @@ describe("Cursor ACP model discovery", () => {
           `  else if (msg.method === 'cursor/list_available_models') out(${catalogAnswer ?? "{ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } }"});`,
         ].join("\n"),
       });
-      const method = sent[sent.length - 1];
+      const method = sent[sent.length - 1]!;
       expect(
         await refusal(
           listing(
@@ -1446,11 +1435,12 @@ describe("Cursor ACP model discovery", () => {
             })
           )
         )
-      ).toMatchObject({
-        message: expect.stringMatching(
-          new RegExp(`^ACP peer answered ${method} outside the protocol$`)
-        ),
-      });
+      ).toEqual(
+        failureOf(AcpProtocolError, {
+          code: "OUTSIDE_PROTOCOL",
+          method,
+        })
+      );
       const received = await readRecordedFrames(folders, logFile);
       expect([label, received.map((frame) => frame.method)]).toEqual([
         label,
@@ -1494,11 +1484,9 @@ describe("Cursor ACP model discovery", () => {
             })
           )
         )
-      ).toMatchObject({
-        message: expect.stringMatching(
-          /^Cursor model probe rejected \(code unknown\)$/
-        ),
-      });
+      ).toEqual(
+        failureOf(ModelListFailure, { code: "REJECTED", rpcCode: undefined })
+      );
     }
   });
 
@@ -1580,8 +1568,8 @@ describe("Cursor ACP model discovery", () => {
     // Linux·macOS는 신호로 끝나고, Windows는 신호 없이 종료 코드 1로 끝난다(Node `process.kill`).
     const expected =
       process.platform === "win32"
-        ? "Cursor model probe exited with code 1"
-        : "Cursor model probe ended by SIGKILL";
+        ? { exitCode: 1, signal: null }
+        : { exitCode: null, signal: "SIGKILL" };
     const error = await refusal(
       listing(
         createCursorProvider({
@@ -1591,10 +1579,9 @@ describe("Cursor ACP model discovery", () => {
         })
       )
     );
-    expect({
-      name: error instanceof Error ? error.name : undefined,
-      message: error instanceof Error ? error.message : String(error),
-    }).toEqual({ name: "Error", message: expected });
+    expect(error).toEqual(
+      failureOf(ModelListFailure, { code: "PROCESS_ENDED", ...expected })
+    );
   });
 
   it("reports a request failure that happened before a cancel during cleanup", async () => {
@@ -1624,10 +1611,6 @@ describe("Cursor ACP model discovery", () => {
           "listModels"
         )(controller.signal)
       )
-    ).toMatchObject({
-      message: expect.stringMatching(
-        /^ACP model catalog returned an unexpected shape$/
-      ),
-    });
+    ).toEqual(failureOf(ModelListFailure, { code: "CATALOG_SHAPE" }));
   });
 });

@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   createCodexProvider as unownedCodexProvider,
+  threadRecordUnreadWarning,
   type CodexOptions,
 } from "./codex.ts";
 import { ProtocolTimeout } from "./codex-connection.ts";
@@ -1101,7 +1102,7 @@ describe("one app-server connection per call", () => {
           (await folders.within(t.run, "PROVIDER_EXECUTE")).stopReason
         ).toBe("completed");
         expect(warned).toHaveBeenCalledWith(
-          expect.stringContaining("Codex thread record could not be read")
+          `${threadRecordUnreadWarning} (ProtocolRejection)`
         );
       });
 

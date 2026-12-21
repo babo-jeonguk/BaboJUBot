@@ -563,6 +563,60 @@ function dockerEnding(
   return `${ending}${reported ? `: ${reported}` : ""}`;
 }
 
+export type DockerCommandFailureCode =
+  "LEFTOVER_LIST_FAILED" | "PROBE_CONTAINER_FAILED";
+
+export class DockerCommandFailure extends Error {
+  override readonly name = "DockerCommandFailure";
+  readonly code: DockerCommandFailureCode;
+  readonly exitCode: number | null;
+  readonly stopped: DockerResult["stopped"];
+  readonly signal: DockerResult["signal"];
+  readonly failure: DockerResult["failure"];
+  readonly stderr: string;
+  constructor(
+    code: DockerCommandFailureCode,
+    message: string,
+    result: Pick<
+      DockerResult,
+      "code" | "stderr" | "stopped" | "signal" | "failure"
+    >,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
+    this.code = code;
+    this.exitCode = result.code;
+    this.stopped = result.stopped;
+    this.signal = result.signal;
+    this.failure = result.failure;
+    this.stderr = result.stderr.trim().slice(-300);
+  }
+}
+
+export type DockerEngineRefusalCode =
+  | "CONTEXT_UNREADABLE"
+  | "NOT_LOCAL"
+  | "DOCKER_UNAVAILABLE"
+  | "INFO_UNREADABLE"
+  | "NOT_LINUX"
+  | "DOCKER_DESKTOP"
+  | "ROOTLESS"
+  | "IMAGE_MISSING"
+  | "RUNNER_OUTDATED";
+
+export class DockerEngineRefusal extends Error {
+  override readonly name = "DockerEngineRefusal";
+  readonly code: DockerEngineRefusalCode;
+  constructor(
+    code: DockerEngineRefusalCode,
+    message: string,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
+    this.code = code;
+  }
+}
+
 /** 시도마다 지우기와 조회 두 명령을 낸다(각 `dockerCommandLimitMs`). */
 export const removeContainerAttempts = 3;
 export const removeContainerPauseMs = 1000;
@@ -866,13 +920,18 @@ export function createDockerEnvironment(
         );
         signal.throwIfAborted();
         if (context.code !== 0)
-          throw new Error("docker context could not be inspected", {
-            cause: new Error(dockerEnding(context)),
-          });
+          throw new DockerEngineRefusal(
+            "CONTEXT_UNREADABLE",
+            "docker context could not be inspected",
+            { cause: new Error(dockerEnding(context)) }
+          );
         host = context.stdout.trim();
       }
       if (!host.startsWith("unix://"))
-        throw new Error("docker daemon is not on this computer");
+        throw new DockerEngineRefusal(
+          "NOT_LOCAL",
+          "docker daemon is not on this computer"
+        );
       const info = await runDocker(
         settings,
         ["info", "--format", "{{json .}}"],
@@ -881,32 +940,49 @@ export function createDockerEnvironment(
       );
       signal.throwIfAborted();
       if (info.code !== 0)
-        throw new Error("docker is not available", {
-          cause: new Error(dockerEnding(info)),
-        });
+        throw new DockerEngineRefusal(
+          "DOCKER_UNAVAILABLE",
+          "docker is not available",
+          { cause: new Error(dockerEnding(info)) }
+        );
       let value: unknown;
       try {
         value = JSON.parse(info.stdout);
       } catch {
-        throw new Error("docker info could not be read");
+        throw new DockerEngineRefusal(
+          "INFO_UNREADABLE",
+          "docker info could not be read"
+        );
       }
       if (typeof value !== "object" || value === null || Array.isArray(value))
-        throw new Error("docker info could not be read");
+        throw new DockerEngineRefusal(
+          "INFO_UNREADABLE",
+          "docker info could not be read"
+        );
       const parsed = value as Record<string, unknown>;
       if (parsed.OSType !== "linux")
-        throw new Error("docker daemon is not a Linux engine");
+        throw new DockerEngineRefusal(
+          "NOT_LINUX",
+          "docker daemon is not a Linux engine"
+        );
       if (
         typeof parsed.OperatingSystem === "string" &&
         /docker desktop/i.test(parsed.OperatingSystem)
       )
-        throw new Error("Docker Desktop is not supported for isolated runs");
+        throw new DockerEngineRefusal(
+          "DOCKER_DESKTOP",
+          "Docker Desktop is not supported for isolated runs"
+        );
       if (
         Array.isArray(parsed.SecurityOptions) &&
         parsed.SecurityOptions.some(
           (option) => typeof option === "string" && /rootless/.test(option)
         )
       )
-        throw new Error("rootless Docker is not supported for isolated runs");
+        throw new DockerEngineRefusal(
+          "ROOTLESS",
+          "rootless Docker is not supported for isolated runs"
+        );
       const image = await runDocker(
         settings,
         [
@@ -921,11 +997,14 @@ export function createDockerEnvironment(
       );
       signal.throwIfAborted();
       if (image.code !== 0)
-        throw new Error("runner image is missing", {
-          cause: new Error(dockerEnding(image)),
-        });
+        throw new DockerEngineRefusal(
+          "IMAGE_MISSING",
+          "runner image is missing",
+          { cause: new Error(dockerEnding(image)) }
+        );
       if (image.stdout.trim() !== runnerVersion)
-        throw new Error(
+        throw new DockerEngineRefusal(
+          "RUNNER_OUTDATED",
           "runner image is outdated; rebuild it with pnpm runner:build"
         );
     },
@@ -949,8 +1028,10 @@ export function createDockerEnvironment(
         `label=babojubot.owner=${settings.owner}`,
       ]);
       if (listed.code !== 0)
-        throw new Error(
-          `leftover containers could not be listed (${dockerEnding(listed)})`
+        throw new DockerCommandFailure(
+          "LEFTOVER_LIST_FAILED",
+          `leftover containers could not be listed (${dockerEnding(listed)})`,
+          listed
         );
       const failed: string[] = [];
       for (const id of listed.stdout
@@ -1023,9 +1104,12 @@ async function probeIsolation(
             relayEnded("unknown");
           // 정리 단계가 먼저 던지면 이 실패의 끝남 코드·오류 출력이 사라진다. 본문에서 바로 검사한다.
           if (finished.code !== 0)
-            throw new Error("isolation probe container failed", {
-              cause: new Error(dockerEnding(finished)),
-            });
+            throw new DockerCommandFailure(
+              "PROBE_CONTAINER_FAILED",
+              "isolation probe container failed",
+              finished,
+              { cause: new Error(dockerEnding(finished)) }
+            );
           output = finished.stdout;
         },
         () => relay.close(),

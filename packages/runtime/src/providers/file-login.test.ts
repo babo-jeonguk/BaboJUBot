@@ -16,9 +16,13 @@ import {
 } from "@babojubot/contracts";
 import { fileLinks } from "@babojubot/process/test-support";
 import { awaitedLater, type Acquiring } from "@babojubot/process/test-cleanup";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fileLogin, type FileLoginShape } from "./file-login.ts";
+import {
+  fileLogin,
+  LoginPlaceRefusal,
+  type FileLoginShape,
+} from "./file-login.ts";
 import { readRegularFile } from "./regular-file.ts";
 import { attemptFolder } from "./attempt-folder.ts";
 
@@ -206,10 +210,12 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       ),
       "FILE_LOGIN_PLACE"
     );
-    expect(failed).toMatchObject({
-      message:
-        "the login place in the organization folder is not a folder; the stand-in was not placed",
-    });
+    expect(failed).toEqual(
+      failureOf(LoginPlaceRefusal, {
+        code: "LOGIN_PLACE_NOT_FOLDER",
+        stage: "stand-in",
+      })
+    );
     expect(
       await folders.step("FILE_LOGIN_FS", () => readFile(original, "utf8"))
     ).toBe("REAL LOGIN");
@@ -279,7 +285,12 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       ),
       "FILE_LOGIN_PREPARE"
     );
-    expect((failed as Error).message).toMatch(/not a folder/);
+    expect(failed).toEqual(
+      failureOf(LoginPlaceRefusal, {
+        code: "LOGIN_PLACE_NOT_FOLDER",
+        stage: "run",
+      })
+    );
     expect(
       await folders.step("FILE_LOGIN_FS", () => readFile(original, "utf8"))
     ).toBe("REAL LOGIN");

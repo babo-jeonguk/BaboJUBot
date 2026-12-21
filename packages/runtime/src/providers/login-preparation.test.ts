@@ -28,7 +28,8 @@ import {
 import { insideFolder, stageTierMs } from "@babojubot/process/test-support";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
+import { OrganizationIdRefusal } from "./folders.ts";
 import { providerOwnership } from "./test-folders.ts";
 import {
   connectionsFor,
@@ -496,9 +497,12 @@ describe.each(connections)("$name", (connection) => {
     input.identity.organizationId = "../escape";
     const running = env.provider.adapter.execute(input, control());
     if (connection.invalidOrganization === "throws")
-      expect(await runRefusal(running)).toMatchObject({
-        message: expect.stringContaining("organization id must be a UUID"),
-      });
+      expect(await runRefusal(running)).toEqual(
+        failureOf(OrganizationIdRefusal, {
+          code: "ORGANIZATION_ID_NOT_UUID",
+          organizationId: "../escape",
+        })
+      );
     else
       expect(
         (await folders.within(running, "PROVIDER_EXECUTE")).stopReason

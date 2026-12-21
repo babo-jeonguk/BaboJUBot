@@ -6,6 +6,7 @@ import { failureCode, modelIdSchema } from "@babojubot/contracts";
 import { TreeLaunchRefused } from "@babojubot/process";
 import { connectionFolders } from "./folders.ts";
 import { dedupeModelOptions, isAuthProblem } from "./host-cli.ts";
+import { ModelListFailure } from "./model-list-failure.ts";
 import {
   probeTimeoutMs,
   runEndMs,
@@ -31,10 +32,13 @@ class AcpRejection extends Error {
 }
 
 /** 성공도 거절도 아니라 판정할 수 없는 답이다. 메서드 이름만 남기고 답 내용은 남기지 않는다. */
-class AcpProtocolError extends Error {
+export class AcpProtocolError extends Error {
+  override readonly name = "AcpProtocolError";
+  readonly code = "OUTSIDE_PROTOCOL";
+  readonly method: string;
   constructor(method: string) {
     super(`ACP peer answered ${method} outside the protocol`);
-    this.name = "AcpProtocolError";
+    this.method = method;
   }
 }
 
@@ -239,7 +243,10 @@ function modelsFromSessionResponse(
 function parseExtensionCatalogModels(response: unknown): ModelOption[] {
   const catalog = acpCatalogSchema.safeParse(response);
   if (!catalog.success)
-    throw new Error("ACP model catalog returned an unexpected shape");
+    throw new ModelListFailure(
+      { code: "CATALOG_SHAPE" },
+      "ACP model catalog returned an unexpected shape"
+    );
   return dedupeModelOptions(
     catalog.data.models.map((choice) => ({
       id: choice.value,
@@ -658,7 +665,11 @@ export async function probeAcpModels(
   options: AcpModelProbeOptions,
   signal: AbortSignal
 ): Promise<ModelOption[]> {
-  if (signal.aborted) throw new Error(`${options.logName} model probe aborted`);
+  if (signal.aborted)
+    throw new ModelListFailure(
+      { code: "ABORTED" },
+      `${options.logName} model probe aborted`
+    );
   const deadline = AbortSignal.any([
     signal,
     AbortSignal.timeout(probeTimeoutMs),
@@ -666,7 +677,11 @@ export async function probeAcpModels(
   const folders = connectionFolders(options.dataDir, options.connectionId);
   await mkdir(folders.connection, { recursive: true, mode: 0o700 });
   const cwd = await realpath(os.tmpdir());
-  if (signal.aborted) throw new Error(`${options.logName} model probe aborted`);
+  if (signal.aborted)
+    throw new ModelListFailure(
+      { code: "ABORTED" },
+      `${options.logName} model probe aborted`
+    );
   if (deadline.aborted)
     throw new Error(
       `${options.logName} model probe timed out after ${probeTimeoutMs}ms`
@@ -743,14 +758,18 @@ export async function probeAcpModels(
   const requestFailure =
     failure ??
     (fallbackSession !== undefined && sessionModels === undefined
-      ? new Error("ACP session model list returned an unexpected shape")
+      ? new ModelListFailure(
+          { code: "SESSION_LIST_SHAPE" },
+          "ACP session model list returned an unexpected shape"
+        )
       : undefined);
   const listed = models ?? sessionModels;
 
   /** 이쪽이 끈 끝의 신호·종료 코드는 운영체제가 정하므로 보지 않는다(POSIX는 신호, Windows는 종료 코드 1). */
   const ending = ((): Error | undefined => {
     if (!done.ended)
-      return new Error(
+      return new ModelListFailure(
+        { code: "CLEANUP_FAILED", causes: done.causes },
         `${options.logName} model probe cleanup failed (${done.causes.join(", ") || "cleanup_unconfirmed"})`
       );
     if (done.broken || done.causes.length > 0)
@@ -758,7 +777,8 @@ export async function probeAcpModels(
         `${options.logName} model probe failed (${done.causes.join(", ") || "broken"})`
       );
     if (done.code === 0 || done.stoppedAfterInputClosed) return undefined;
-    return new Error(
+    return new ModelListFailure(
+      { code: "PROCESS_ENDED", exitCode: done.code, signal: done.signal },
       done.code === null
         ? `${options.logName} model probe ended by ${done.signal ?? "an unknown signal"}`
         : `${options.logName} model probe exited with code ${done.code}`
@@ -767,7 +787,8 @@ export async function probeAcpModels(
   /** 연결이 닫히기 전에 난 요청 실패가 가장 먼저이고, 그다음이 취소와 시한이다. 원시 peer 문구는 담지 않는다. */
   const first = ((): Error | undefined => {
     if (requestFailure instanceof AcpRejection)
-      return new Error(
+      return new ModelListFailure(
+        { code: "REJECTED", rpcCode: requestFailure.code },
         `${options.logName} model probe rejected (code ${requestFailure.code ?? "unknown"})`
       );
     if (
@@ -778,7 +799,10 @@ export async function probeAcpModels(
         ? requestFailure
         : new Error(`${options.logName} model probe failed`);
     if (signal.aborted)
-      return new Error(`${options.logName} model probe aborted`);
+      return new ModelListFailure(
+        { code: "ABORTED" },
+        `${options.logName} model probe aborted`
+      );
     if (deadline.aborted)
       return new Error(
         `${options.logName} model probe timed out after ${probeTimeoutMs}ms`

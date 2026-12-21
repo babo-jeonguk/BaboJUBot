@@ -13,6 +13,7 @@ import {
 } from "./process.ts";
 import { hostProviderEnvironment, probeErrorFields } from "./host-cli.ts";
 import { probeAcpModels, runAcpSession } from "./acp-session.ts";
+import { ModelListFailure } from "./model-list-failure.ts";
 
 /** 이를 보내야 Cursor ACP가 `default[]`·`gpt-5.4[...]` 대신 `default`·`composer-2.5` 같은 일반 ACP 모델 ID를 돌려준다. */
 const cursorClientCapabilityMeta = {
@@ -158,7 +159,11 @@ export function createCursorProvider(options: {
         },
         signal
       );
-      if (models.length === 0) throw new Error("Cursor returned no models");
+      if (models.length === 0)
+        throw new ModelListFailure(
+          { code: "NO_MODELS" },
+          "Cursor returned no models"
+        );
       return models;
     },
   };

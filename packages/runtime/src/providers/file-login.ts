@@ -15,6 +15,18 @@ import {
 } from "@babojubot/files";
 import { failureCode } from "@babojubot/contracts";
 
+export type LoginPlaceStage = "stand-in" | "run";
+
+export class LoginPlaceRefusal extends Error {
+  override readonly name = "LoginPlaceRefusal";
+  readonly code = "LOGIN_PLACE_NOT_FOLDER";
+  readonly stage: LoginPlaceStage;
+  constructor(stage: LoginPlaceStage, message: string) {
+    super(message);
+    this.stage = stage;
+  }
+}
+
 export type FileLoginShape = {
   label: string;
   /** 원본은 연결의 로그인 전용 폴더에 같은 파일 이름으로 둔다. */
@@ -83,7 +95,8 @@ export function fileLogin(
             "the login place in the organization folder disappeared while it was prepared; the stand-in was not placed"
           );
         case "unverifiable":
-          throw new Error(
+          throw new LoginPlaceRefusal(
+            "stand-in",
             "the login place in the organization folder is not a folder; the stand-in was not placed"
           );
         default: {
@@ -195,7 +208,8 @@ export function fileLogin(
             "the login place in the organization folder disappeared while it was prepared; the run was not started"
           );
         case "unverifiable":
-          throw new Error(
+          throw new LoginPlaceRefusal(
+            "run",
             "the login place in the organization folder is not a folder; the run was not started"
           );
         default: {

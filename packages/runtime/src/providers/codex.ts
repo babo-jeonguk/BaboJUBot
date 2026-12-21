@@ -271,6 +271,9 @@ export const codexSteerMs = reportAfter(
   defaultTimeouts.steer + defaultTimeouts.steerRecord
 );
 
+export const threadRecordUnreadWarning =
+  "[provider] the Codex thread record could not be read; the steer delivery stays unknown";
+
 export function createCodexProvider(options: CodexOptions): ProviderConnection {
   const id = options.id ?? "codex";
   const login = fileLogin(options.dataDir, id, {
@@ -765,7 +768,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
                 false,
                 (error) =>
                   console.warn(
-                    `[provider] the Codex thread record could not be read; the steer delivery stays unknown (${failureCode(error)})`
+                    `${threadRecordUnreadWarning} (${failureCode(error)})`
                   )
               );
             try {

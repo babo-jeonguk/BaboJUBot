@@ -15,6 +15,7 @@ import {
   probeErrorFields,
 } from "./host-cli.ts";
 import { runAcpSession } from "./acp-session.ts";
+import { ModelListFailure } from "./model-list-failure.ts";
 
 export function createGrokProvider(options: {
   dataDir: string;
@@ -93,7 +94,11 @@ export function createGrokProvider(options: {
     async listModels(signal) {
       const { stdout } = await probe(["models"], signal);
       const parsed = parseCliModels(stdout);
-      if (parsed.length === 0) throw new Error("Grok returned no models");
+      if (parsed.length === 0)
+        throw new ModelListFailure(
+          { code: "NO_MODELS" },
+          "Grok returned no models"
+        );
       return parsed;
     },
   };

@@ -1,9 +1,10 @@
 import type { Acquiring } from "@babojubot/process/test-cleanup";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { createGrokProvider as unownedGrokProvider } from "./grok.ts";
+import { ModelListFailure } from "./model-list-failure.ts";
 import {
   acpOpening,
   acpOrganizationMcp,
@@ -427,9 +428,7 @@ describe("Grok readiness and models", () => {
     });
     expect(
       await modelRefusal(required(emptyModels, "listModels")(signal))
-    ).toMatchObject({
-      message: expect.stringContaining("Grok returned no models"),
-    });
+    ).toEqual(failureOf(ModelListFailure, { code: "NO_MODELS" }));
     const missing = createGrokProvider({
       dataDir: root,
       id: "grok-missing",

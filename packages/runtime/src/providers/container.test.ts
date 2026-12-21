@@ -48,6 +48,8 @@ import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import {
   ContainerLeaseFailure,
+  DockerCommandFailure,
+  DockerEngineRefusal,
   containerRemovalReportMs,
   createDockerEnvironment,
   daemonCheckMs,
@@ -3725,11 +3727,12 @@ describe("docker failures during container cleanup", () => {
         ),
         "CONTAINER_DOCKER"
       )
-    ).toHaveProperty(
-      "message",
-      expect.stringMatching(
-        /could not be listed \(exit 1: Cannot connect to the Docker daemon\)/
-      )
+    ).toEqual(
+      failureOf(DockerCommandFailure, {
+        code: "LEFTOVER_LIST_FAILED",
+        exitCode: 1,
+        stderr: "Cannot connect to the Docker daemon",
+      })
     );
   });
 
@@ -3793,9 +3796,13 @@ describe("docker failures during container cleanup", () => {
           ),
           "CONTAINER_DOCKER"
         )
-      ).toHaveProperty(
-        "message",
-        "leftover containers could not be listed (signal SIGTERM)"
+      ).toEqual(
+        failureOf(DockerCommandFailure, {
+          code: "LEFTOVER_LIST_FAILED",
+          exitCode: null,
+          signal: "SIGTERM",
+          stderr: "",
+        })
       );
     }
   );
@@ -3816,8 +3823,14 @@ describe("docker failures during container cleanup", () => {
         () => createDockerEnvironment(failing).removeOrphans(),
         folders
       )
-    ).rejects.toThrow(
-      "leftover containers could not be listed (stopped: limit, signal SIGKILL)"
+    ).rejects.toEqual(
+      failureOf(DockerCommandFailure, {
+        code: "LEFTOVER_LIST_FAILED",
+        exitCode: null,
+        stopped: "limit",
+        signal: "SIGKILL",
+        stderr: "",
+      })
     );
     expect(stub.ran).toEqual([
       [expect.objectContaining({ command: failing.docker, args: ["ps"] })],
@@ -3855,11 +3868,13 @@ describe("docker failures during container cleanup", () => {
         ),
         "CONTAINER_DOCKER"
       )
-    ).toHaveProperty(
-      "message",
-      process.platform === "win32"
-        ? "leftover containers could not be listed (stopped: output)"
-        : "leftover containers could not be listed (stopped: output, signal SIGTERM)"
+    ).toEqual(
+      failureOf(DockerCommandFailure, {
+        code: "LEFTOVER_LIST_FAILED",
+        exitCode: null,
+        stopped: "output",
+        stderr: "",
+      })
     );
   });
 
@@ -4248,9 +4263,12 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       });
     const [ran, removed, ...rest] = failure.errors as Error[];
     expect(rest).toEqual([]);
-    expect(ran?.message).toBe("isolation probe container failed");
-    expect((ran?.cause as Error | undefined)?.message).toBe(
-      "exit 3: probe broke"
+    expect(ran).toEqual(
+      failureOf(DockerCommandFailure, {
+        code: "PROBE_CONTAINER_FAILED",
+        exitCode: 3,
+        stderr: "probe broke",
+      })
     );
     expect(removed).toEqual(
       failureOf(ContainerLeaseFailure, {
@@ -4663,7 +4681,7 @@ describe("the Docker engine check", () => {
           SecurityOptions: [],
         }),
       },
-      "Docker Desktop is not supported for isolated runs",
+      "DOCKER_DESKTOP",
       ["info"],
     ],
     [
@@ -4675,7 +4693,7 @@ describe("the Docker engine check", () => {
           SecurityOptions: ["name=rootless"],
         }),
       },
-      "rootless Docker is not supported for isolated runs",
+      "ROOTLESS",
       ["info"],
     ],
     [
@@ -4687,22 +4705,22 @@ describe("the Docker engine check", () => {
           SecurityOptions: [],
         }),
       },
-      "docker daemon is not a Linux engine",
+      "NOT_LINUX",
       ["info"],
     ],
     [
       "an image without the relay start program",
       { "runner-version": "" },
-      "runner image is outdated; rebuild it with pnpm runner:build",
+      "RUNNER_OUTDATED",
       ["image", "inspect"],
     ],
     [
       "a Docker context on another computer",
       { "context-host": "ssh://user@build-box" },
-      "docker daemon is not on this computer",
+      "NOT_LOCAL",
       ["context", "inspect"],
     ],
-  ])("refuses %s", async (_case, files, refusal, answeredBy) => {
+  ] as const)("refuses %s", async (_case, files, code, answeredBy) => {
     const { environment, calls } = await engine(files);
     expect(
       await folders.rejection(
@@ -4713,7 +4731,7 @@ describe("the Docker engine check", () => {
         ),
         "CONTAINER_PROBE"
       )
-    ).toMatchObject({ message: refusal });
+    ).toEqual(failureOf(DockerEngineRefusal, { code }));
     // 거절은 그 시험 폴더의 파일로 답한 가짜 docker 호출 바로 뒤에 났다(그 뒤로 묻지 않았다).
     expect((await calls()).at(-1)?.slice(0, answeredBy.length)).toEqual(
       answeredBy
@@ -4731,8 +4749,6 @@ describe("the Docker engine check", () => {
         ),
         "CONTAINER_PROBE"
       )
-    ).toMatchObject({
-      message: expect.stringMatching(/not on this computer/),
-    });
+    ).toEqual(failureOf(DockerEngineRefusal, { code: "NOT_LOCAL" }));
   });
 });

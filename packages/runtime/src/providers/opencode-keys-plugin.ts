@@ -3,6 +3,16 @@
  * transform은 등록 순서대로 다시 적용되므로, 나중에 등록된 MCP 도구를 보지 못했으면 다시 등록해 뒤로 보낸다.
  * 제품이 실행 시도마다 `plugins/`에 써 넣는 글이며 Bun이 그대로 읽는 ESM JavaScript다.
  */
+export class CallIdentityMissing extends Error {
+  override readonly name = "CallIdentityMissing";
+  readonly code = "NO_CALL_IDENTITY";
+  constructor() {
+    super(
+      "BaboJUBot organization tool call has no call identity; it was not sent"
+    );
+  }
+}
+
 export const organizationKeysPluginSource = String.raw`// BaboJUBot이 실행 시도마다 써 넣는 파일이다. 고치지 않는다.
 import { createHash } from "node:crypto";
 
@@ -12,10 +22,18 @@ const executionTimeoutMs = 12 * 60 * 60 * 1000;
 const keyField = "idempotency-key";
 
 /** 호출 신원으로 만든 같은 호출 키. 신원이 하나라도 없으면 던진다. */
+class CallIdentityMissing extends Error {
+  constructor() {
+    super("BaboJUBot organization tool call has no call identity; it was not sent");
+    this.name = "CallIdentityMissing";
+    this.code = "NO_CALL_IDENTITY";
+  }
+}
+
 export function callKey(context) {
   const parts = [context?.sessionID, context?.messageID, context?.id];
   if (!parts.every((part) => typeof part === "string" && part.length > 0))
-    throw new Error("BaboJUBot organization tool call has no call identity; it was not sent");
+    throw new CallIdentityMissing();
   return "oc1:" + createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 
