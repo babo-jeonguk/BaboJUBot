@@ -7,7 +7,12 @@ import type * as netModule from "node:net";
 import path from "node:path";
 import { test } from "vitest";
 import type { TieredArmingOwner } from "@babojubot/process/call-arming";
-import { combinedParts, failureCode, parseIp } from "@babojubot/contracts";
+import {
+  combinedFailure,
+  combinedParts,
+  failureCode,
+  parseIp,
+} from "@babojubot/contracts";
 import type {
   Acquiring,
   StageDeadline,
@@ -209,6 +214,34 @@ export function holdingTest(owner: Owner & Pick<TieredOwner, "gate">) {
   });
 }
 
+type RelayCloseDetail =
+  | { code: "TWO_CLOSE_PLANS" }
+  | { code: "REAL_CLOSE_FAILED"; addresses: string[] }
+  | { code: "CLOSED_DESPITE_FAULT"; failedAt: string[] };
+
+function relayCloseMessage(detail: RelayCloseDetail) {
+  switch (detail.code) {
+    case "TWO_CLOSE_PLANS":
+      return "a relay server was created while two close plans applied to it";
+    case "REAL_CLOSE_FAILED":
+      return `the relay servers at ${detail.addresses.join(", ")} did not close`;
+    case "CLOSED_DESPITE_FAULT":
+      return `the relay close succeeded although the double failed ${detail.failedAt.join(", ")}`;
+  }
+}
+
+/** 중계 닫기 대역(`failingRelayCloses`·`withRelayClosePlan`)의 판정 실패: 계획 둘, 실제로 닫히지 않은 서버, 실패를 넣었는데 이행한 닫기. */
+export class RelayCloseFailure extends Error {
+  override readonly name = "RelayCloseFailure";
+  readonly code: RelayCloseDetail["code"];
+  readonly detail: RelayCloseDetail;
+  constructor(detail: RelayCloseDetail, options?: ErrorOptions) {
+    super(relayCloseMessage(detail), options);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 type CloseFailure = { code: string };
 
 export type RelayClosePlanOptions = {
@@ -245,9 +278,7 @@ function resolveClosePlans(
   call: ClosePlan | undefined
 ) {
   if (creation && call && creation !== call)
-    throw new Error(
-      "a relay server was created while two close plans applied to it"
-    );
+    throw new RelayCloseFailure({ code: "TWO_CLOSE_PLANS" });
   return creation ?? call;
 }
 
@@ -690,40 +721,27 @@ function keptRelaysJudgement(
     "the relay folders a close fault kept"
   );
   return async (deadline: StageDeadline) => {
+    // 끝의 결과는 이행·거절 그대로 받아 아래에서 판정한다. 기한에 닿았으면 다음 기다림이 그 기한의 실패를 던진다.
     const [settledEnding] = await Promise.allSettled([
       deadline.within(ending(), "RELAY_END_RESULT"),
     ]);
-    if (settledEnding.status === "rejected" && deadline.remainingMs() === 0)
-      throw settledEnding.reason;
-    const ended = settledEnding.status === "fulfilled";
-    const endedFailure =
-      settledEnding.status === "rejected" ? settledEnding.reason : undefined;
-    let closes: RealClose[];
-    try {
-      closes = await drainRealCloses(plan, deadline);
-    } catch (failure) {
-      if (endedFailure !== undefined && deadline.remainingMs() > 0)
-        throw endedFailure;
-      throw failure;
-    }
-    if (ended) {
+    const closes = await drainRealCloses(plan, deadline);
+    if (settledEnding.status === "fulfilled") {
       if (plan.failedAt.length > 0)
-        throw new Error(
-          `the relay close succeeded although the double failed ${plan.failedAt.join(", ")}`
-        );
+        throw new RelayCloseFailure({
+          code: "CLOSED_DESPITE_FAULT",
+          failedAt: [...plan.failedAt],
+        });
       return;
     }
+    const endedFailure: unknown = settledEnding.reason;
     const code = plan.failure?.code;
-    const closed = closes.filter(
-      (close): close is { address: string; closed: true } => "closed" in close
-    );
     const addresses = plan.failedAt;
     const expected =
       code !== undefined &&
       addresses.length > 0 &&
-      closes.length === closed.length &&
-      closed.length === addresses.length &&
-      closed.every(
+      closes.length === addresses.length &&
+      closes.every(
         (close) =>
           plan.matches(close.address) && addresses.includes(close.address)
       ) &&
