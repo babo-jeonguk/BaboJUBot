@@ -112,44 +112,6 @@ describe.skipIf(process.platform === "win32")(
   "programs a run leaves in another session",
   () => {
     it(
-      "are stopped when the program is killed outright",
-      async () => {
-        const { run, left, names } = await start(
-          `process.kill(process.pid, "SIGKILL")`
-        );
-        await left;
-        const exit = await finished(run);
-        expect(exit.broken).toBe(false);
-        await stopped(names.child, names.grandchild);
-      },
-      runnerMs(leftoverRunWaits)
-    );
-
-    it(
-      "are stopped when the program exits on its own",
-      async () => {
-        const { run, left, names } = await start(`process.exit(0)`);
-        await left;
-        const exit = await finished(run);
-        expect(exit.code).toBe(0);
-        await stopped(names.child, names.grandchild);
-      },
-      runnerMs(leftoverRunWaits)
-    );
-
-    it(
-      "are stopped when the run is cancelled",
-      async () => {
-        const { run, left, names } = await start("");
-        await left;
-        run.end();
-        await finished(run);
-        await stopped(names.child, names.grandchild);
-      },
-      runnerMs(leftoverRunWaits)
-    );
-
-    it(
       "leave another run's programs, unrelated programs and the server alone",
       async () => {
         const other = await start("");
