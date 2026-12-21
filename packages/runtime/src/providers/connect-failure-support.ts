@@ -726,6 +726,22 @@ function keptRelaysJudgement(
       deadline.within(ending(), "RELAY_END_RESULT"),
     ]);
     const closes = await drainRealCloses(plan, deadline);
+    const unclosed = closes.flatMap((close) =>
+      "failure" in close ? [close] : []
+    );
+    if (unclosed.length > 0)
+      throw new RelayCloseFailure(
+        {
+          code: "REAL_CLOSE_FAILED",
+          addresses: unclosed.map(({ address }) => address),
+        },
+        {
+          cause: combinedFailure(
+            unclosed.map(({ failure }) => failure),
+            "the relay servers did not close"
+          ),
+        }
+      );
     if (settledEnding.status === "fulfilled") {
       if (plan.failedAt.length > 0)
         throw new RelayCloseFailure({
