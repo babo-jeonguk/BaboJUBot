@@ -221,7 +221,7 @@ const removeFolderMessage =
   "시험의 폴더 지우기는 removeFolder(@babojubot/process/remove-folder)로 합니다. 폴더 안에서 돈 프로그램의 종료와 stdio 닫힘을 먼저 기다린 뒤 부르세요. Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다.";
 const scriptRemoveFolderMessage =
   "스크립트의 폴더 지우기는 removeFolderWithin(@babojubot/process/test-cleanup)으로 합니다. 상한 안에서 지우고 Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다. 폴더 안에서 돈 프로그램의 끝을 확인한 뒤에만 부르세요.";
-const folderRemovalSyntax = (message) => ({
+const folderRemovalSyntax = (message, who) => ({
   removal: {
     selector: [
       `CallExpression[callee.name=${recursiveRemovers}] > ObjectExpression.arguments > Property[key.name='recursive']`,
@@ -240,8 +240,7 @@ const folderRemovalSyntax = (message) => ({
       `CallExpression[callee.property.name='acquire'] > :function:nth-child(2) CallExpression[callee.name=${folderHelpers}]`,
       `CallExpression[callee.property.name='own'] > :function:first-child CallExpression[callee.name=${folderHelpers}]`,
     ].join(", "),
-    message:
-      '소유자의 놓기 안에서 폴더를 지우면 그 폴더를 쓰던 일의 끝 확인과 폴더 단계(FOLDER_REMOVE, 폴더 지우기 상한, 실패의 folder 필드)를 건너뜁니다. 지울 폴더는 make·adopt나 "remove folder"·removeFolders 놓기로 소유자에 맡기고, 다른 정리와 따로 지워야 하면 그 획득을 separateCleanup을 쓰는 도움 안에서 합니다(예: acquireRunFolder).',
+    message: `${who} 소유자의 놓기 안에서 폴더를 지우면 그 폴더를 쓰던 일의 끝 확인과 폴더 단계(FOLDER_REMOVE, 폴더 지우기 상한, 실패의 folder 필드)를 건너뜁니다. 지울 폴더는 make·adopt나 "remove folder"·removeFolders 놓기로 소유자에 맡기고, 다른 정리와 따로 지워야 하면 그 획득을 separateCleanup을 쓰는 도움 안에서 합니다(예: acquireRunFolder).`,
   },
 });
 
@@ -259,8 +258,8 @@ export const launchMessages = {
 export const restrictedSyntax = {
   runtimeLaunch: launchSyntax(launchMessages.runtime),
   processPackageLaunch: launchSyntax(launchMessages.processPackage),
-  testFolders: folderRemovalSyntax(removeFolderMessage),
-  scriptFolders: folderRemovalSyntax(scriptRemoveFolderMessage),
+  testFolders: folderRemovalSyntax(removeFolderMessage, "시험이"),
+  scriptFolders: folderRemovalSyntax(scriptRemoveFolderMessage, "스크립트가"),
   fixtures: {
     doubleAssertion: {
       selector: `${assertions}[expression.type=/^(TSAsExpression|TSTypeAssertion)$/][expression.typeAnnotation.type=/^TS(Unknown|Any)Keyword$/]`,

@@ -21,8 +21,8 @@ export function acquireRunFolder(owner: TieredOwner): Promise<string> {
   );
 }
 
-/** vitest globalSetup: 실행 단위 폴더 하나를 만들어 시험에 넘기고, 실행이 끝나면 지운다. */
-export default function startRunFolder(
+/** vitest globalSetup의 `setup`: 실행 단위 폴더 하나를 만들어 시험에 넘기고, 실행이 끝나면 지운다. */
+export function setup(
   project: Pick<TestProject, "provide">
 ): Promise<() => Promise<void>> {
   return runSuiteSetup(async (owner) => {
