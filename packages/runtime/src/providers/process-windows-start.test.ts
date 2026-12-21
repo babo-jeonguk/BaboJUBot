@@ -6,6 +6,10 @@ import { prepareSupervisor, preparingProcessMs } from "@babojubot/process";
 import { testFolders } from "@babojubot/process/testing";
 import { runEndMs, startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
+import {
+  windowsSupervisorHelpers,
+  type PreparedSupervisor,
+} from "./process-windows-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -30,63 +34,19 @@ vi.mock("@babojubot/process", async (original) =>
 const windows = process.platform === "win32";
 const owner = testFolders({ tier: "process" });
 const providers = providerOwnership(owner);
-type PreparedSupervisor = Awaited<ReturnType<typeof prepareSupervisor>>;
-let supervisorRestoreUnconfirmed = false;
-
-const temp = (name: string) =>
-  owner.within(owner.make(name), "PROCESS_WINDOWS_START_FOLDER");
-const record = (frame: unknown) => frame as Record<string, unknown>;
-
-async function prepareSupervisorForTest() {
-  if (supervisorRestoreUnconfirmed)
-    throw new Error(
-      "the previous supervisor preparation could not be confirmed settled; refusing to prepare or launch in this worker"
-    );
-  const prepared = await owner.step(
-    "SUPERVISOR_PREPARE",
-    () => prepareSupervisor(),
-    { cap: preparingProcessMs }
-  );
-  if (!prepared.ok) throw prepared;
-  expect(prepared).toEqual({ ok: true, file: prepared.file });
-  return prepared.file;
-}
-
-function expectExactSupervisor(prepared: PreparedSupervisor, file: string) {
-  if (!prepared.ok) throw prepared;
-  expect(prepared).toEqual({ ok: true, file });
-}
-
-/** 감독 실행기 준비를 바꾸기 전에 정상 file로의 복원을 먼저 맡긴다. */
-function restoreSupervisor(
-  baselineFile: string,
-  changed: { prepare?: Promise<PreparedSupervisor> }
-) {
-  owner.acquire(
-    () => baselineFile,
-    async (file, deadline) => {
-      if (changed.prepare !== undefined) {
-        try {
-          await deadline.within(changed.prepare, "SUPERVISOR_RESTORE", {
-            what: "the changed supervisor preparation to settle",
-          });
-        } catch (error) {
-          supervisorRestoreUnconfirmed = true;
-          throw error;
-        }
-      }
-      await deadline.within(
-        prepareSupervisor({ file }).then((prepared) => {
-          expectExactSupervisor(prepared, file);
-          return prepared;
-        }),
-        "SUPERVISOR_RESTORE"
-      );
-    },
-    "restoring the prepared supervisor",
-    { releaseCap: preparingProcessMs }
-  );
-}
+const {
+  temp,
+  record,
+  prepareSupervisorForTest,
+  expectExactSupervisor,
+  restoreSupervisor,
+  ended,
+  marker,
+} = windowsSupervisorHelpers(owner, {
+  folderStage: "PROCESS_WINDOWS_START_FOLDER",
+  prepareSupervisor,
+  preparingProcessMs,
+});
 
 function run(
   script: string,
@@ -112,20 +72,6 @@ function run(
     runEndMs
   );
   return { attempt, frames };
-}
-
-const ended = (attempt: ReturnType<typeof startProcess>) =>
-  owner.wait(
-    owner.observe(attempt.done, "the run did not end"),
-    "PROVIDER_RUN_DONE"
-  );
-
-async function marker() {
-  const file = path.join(await temp("babojubot-job-refused-"), "ran");
-  return {
-    file,
-    script: `require("node:fs").writeFileSync(${JSON.stringify(file)}, "")`,
-  };
 }
 
 describe.runIf(windows)("startProcess start failures on Windows", () => {

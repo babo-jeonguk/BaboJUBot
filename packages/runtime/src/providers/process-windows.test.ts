@@ -22,6 +22,10 @@ import {
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { runEndMs, startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
+import {
+  windowsSupervisorHelpers,
+  type PreparedSupervisor,
+} from "./process-windows-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -50,63 +54,18 @@ declare module "@babojubot/process/test-support" {
 const windows = process.platform === "win32";
 const owner = testFolders({ tier: "process" });
 const providers = providerOwnership(owner);
-type PreparedSupervisor = Awaited<ReturnType<typeof prepareSupervisor>>;
-let supervisorRestoreUnconfirmed = false;
-
-const temp = (name: string) =>
-  owner.within(owner.make(name), "PROCESS_WINDOWS_FOLDER");
-const record = (frame: unknown) => frame as Record<string, unknown>;
-
-async function prepareSupervisorForTest() {
-  if (supervisorRestoreUnconfirmed)
-    throw new Error(
-      "the previous supervisor preparation could not be confirmed settled; refusing to prepare or launch in this worker"
-    );
-  const prepared = await owner.step(
-    "SUPERVISOR_PREPARE",
-    () => prepareSupervisor(),
-    { cap: preparingProcessMs }
-  );
-  if (!prepared.ok) throw prepared;
-  expect(prepared).toEqual({ ok: true, file: prepared.file });
-  return prepared.file;
-}
-
-function expectExactSupervisor(prepared: PreparedSupervisor, file: string) {
-  if (!prepared.ok) throw prepared;
-  expect(prepared).toEqual({ ok: true, file });
-}
-
-/** 감독 실행기 준비를 바꾸기 전에 정상 file로의 복원을 먼저 맡긴다. */
-function restoreSupervisor(
-  baselineFile: string,
-  changed: { prepare?: Promise<PreparedSupervisor> }
-) {
-  owner.acquire(
-    () => baselineFile,
-    async (file, deadline) => {
-      if (changed.prepare !== undefined) {
-        try {
-          await deadline.within(changed.prepare, "SUPERVISOR_RESTORE", {
-            what: "the changed supervisor preparation to settle",
-          });
-        } catch (error) {
-          supervisorRestoreUnconfirmed = true;
-          throw error;
-        }
-      }
-      await deadline.within(
-        prepareSupervisor({ file }).then((prepared) => {
-          expectExactSupervisor(prepared, file);
-          return prepared;
-        }),
-        "SUPERVISOR_RESTORE"
-      );
-    },
-    "restoring the prepared supervisor",
-    { releaseCap: preparingProcessMs }
-  );
-}
+const {
+  temp,
+  record,
+  prepareSupervisorForTest,
+  restoreSupervisor,
+  ended,
+  marker,
+} = windowsSupervisorHelpers(owner, {
+  folderStage: "PROCESS_WINDOWS_FOLDER",
+  prepareSupervisor,
+  preparingProcessMs,
+});
 
 /**
  * 끝마다 이 이름의 연결이 닫혔는지로 그 프로세스의 끝을 본다.
@@ -166,12 +125,6 @@ async function observedScene() {
   const unique = (label: string) => `${label}-${++count}`;
   return { lifelines, descendants, unique };
 }
-
-const ended = (attempt: ReturnType<typeof startProcess>) =>
-  owner.wait(
-    owner.observe(attempt.done, "the run did not end"),
-    "PROVIDER_RUN_DONE"
-  );
 
 /** 묶음 실행기 없이 cross-spawn으로 띄워 끝과 출력 계약을 확인한 결과로, 인수 전달이 같은지 비교하는 기준이다. */
 async function direct(command: string, args: string[], cwd: string) {
@@ -245,14 +198,6 @@ async function printer(name: string) {
     )
   );
   return root;
-}
-
-async function marker() {
-  const file = path.join(await temp("babojubot-job-refused-"), "ran");
-  return {
-    file,
-    script: `require("node:fs").writeFileSync(${JSON.stringify(file)}, "")`,
-  };
 }
 
 /** 묶음 없이 띄우는 길은 없으므로, 정리 장치를 쓸 수 없으면 프로그램을 띄우지 않고 `TreeLaunchRefused`로 거절한다. */

@@ -2,7 +2,7 @@ import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
 import path from "node:path";
-import type { ProviderConnection, RunRequest } from "@babojubot/contracts";
+import type { RunRequest } from "@babojubot/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider } from "./codex.ts";
@@ -14,20 +14,26 @@ import {
   codexCallLimits,
   containerCallLimits,
 } from "./test-support.ts";
-import { insideFolder, realPlace } from "@babojubot/process/test-support";
-import {
-  acquireListener,
-  awaitedLater,
-  neverAborted,
-} from "@babojubot/process/test-cleanup";
+import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   callArming,
   type TieredArmingOwner,
 } from "@babojubot/process/call-arming";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { providerOwnership, type CallLimits } from "./test-folders.ts";
+import { insideFolder } from "@babojubot/process/test-support";
+import { providerOwnership } from "./test-folders.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
+import {
+  connectionsFor,
+  control,
+  fixture,
+  holdAt,
+  resetDoubles,
+  resetGate,
+  setRefusal,
+  spawned,
+} from "./login-preparation-doubles-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -40,80 +46,16 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
-/** 실행 시도는 공용 실행(`launchTree`) 하나로만 띄우므로(감독 실행기로 띄워 cross-spawn을 거치지 않는다) 그 입구에서 명령을 본다. */
-let spawned: string[][] = [];
-vi.mock("@babojubot/process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@babojubot/process")>();
-  const launchTree = ((options: Parameters<typeof actual.launchTree>[0]) => {
-    spawned.push([...options.command, ...options.args]);
-    return actual.launchTree(options);
-  }) as typeof actual.launchTree;
-  return { ...actual, launchTree };
-});
-
-type Operation = "symlink" | "writeFile" | "rename";
-/**
- * 한 번만 붙잡는다: 그 표시는 이 객체가 가진다(`claim`이 맞으면 표시하고 기다릴 것을 돌려준다).
- * 대역은 불린 순간 지금의 gate를 잡고 그 객체에만 묻는다.
- */
-type Gate = {
-  claim: (operation: Operation, file: string) => Promise<void> | undefined;
-};
-let gate: Gate | undefined;
-/** 로그인 옮기기와 중계 읽기의 차례를 보는 끼움이다. `afterRename`이 기다릴 것을 돌려주면 그동안 다음 작업을 붙잡는다. */
-let race:
-  | {
-      afterRename?: (from: string, to: string) => Promise<void> | undefined;
-      onRead?: (file: string) => void;
-    }
-  | undefined;
-/**
- * 이 폴더(`in`) 안의 링크 만들기를 이 오류 코드로 거절한다(권한 없는 Windows·링크를 모르는 파일 시스템).
- * 거절한 자리를 `refused`에 남겨 거절이 실제로 그 자리에서 났는지 본다.
- * handle을 거친 경로(`/proc/self/fd/<n>/…`)는 handle을 닫은 뒤에도 볼 수 있게 폴더의 실제 경로로 남긴다.
- */
-let refusal: { in: string; code: string; refused: string[] } | undefined;
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return {
-    ...actual,
-    symlink: (...args: Parameters<typeof actual.symlink>) => {
-      // 결함과 gate는 불린 순간(기다리기 전) 읽는다.
-      const current = gate;
-      if (refusal && insideFolder(refusal.in, String(args[1]))) {
-        const link = String(args[1]);
-        refusal.refused.push(realPlace(link));
-        return Promise.reject(
-          Object.assign(new Error(`${refusal.code}: cannot link`), {
-            code: refusal.code,
-          })
-        );
-      }
-      const held = current?.claim("symlink", String(args[1]));
-      return held
-        ? held.then(() => actual.symlink(...args))
-        : actual.symlink(...args);
-    },
-    rename: async (...args: Parameters<typeof actual.rename>) => {
-      // 끼움·gate는 불린 순간 잡는다. 기다린 뒤 칸을 다시 찾으면 그 사이 afterEach·다음 시험이 바꾼 것을 부른다.
-      const afterRename = race?.afterRename;
-      const held = gate?.claim("rename", String(args[0]));
-      await held;
-      await actual.rename(...args);
-      await afterRename?.(String(args[0]), String(args[1]));
-    },
-    readFile: ((...args: Parameters<typeof actual.readFile>) => {
-      race?.onRead?.(String(args[0]));
-      return actual.readFile(...args);
-    }) as typeof actual.readFile,
-    writeFile: (...args: Parameters<typeof actual.writeFile>) => {
-      const held = gate?.claim("writeFile", String(args[0]));
-      return held
-        ? held.then(() => actual.writeFile(...args))
-        : actual.writeFile(...args);
-    },
-  };
-});
+vi.mock("@babojubot/process", async (original) =>
+  (await import("./login-preparation-doubles-support.ts")).processDouble(
+    await original()
+  )
+);
+vi.mock("node:fs/promises", async (original) =>
+  (await import("./login-preparation-doubles-support.ts")).fsDouble(
+    await original()
+  )
+);
 
 /**
  * 정리는 붙잡은 작업을 풀고 실행에 멈춤 신호를 보내 돌아오기를 기다린 뒤 서버를 닫고 대역 칸을 되돌리며, 모두 확인했을 때만 폴더를 지운다.
@@ -125,88 +67,20 @@ const providers = providerOwnership(folders);
 // 대역 칸 되돌리기는 시험마다 맨 먼저 맡겨 맨 나중에 놓는다(실행이 돌아온 뒤). gate는 정리의 첫 동기 단계에서 끈다(붙잡힌 작업 풀기와
 // 함께, 실행을 멈추기 전).
 beforeEach(() => {
-  folders.atClose(() => {
-    gate = undefined;
-  });
-  folders.restore(() => {
-    refusal = undefined;
-    spawned = [];
-    race = undefined;
-  }, "the doubles' reset");
-});
-const fixture = (name: string) => path.resolve("test-fixtures", name);
-const control = (signal = new AbortController().signal) => ({
-  signal,
-  emit: async () => {},
+  folders.atClose(resetGate);
+  folders.restore(resetDoubles, "the doubles' reset");
 });
 
-type Create = (options: {
-  dataDir: string;
-  command?: readonly [string, ...string[]];
-  container?: ContainerSettings;
-  relay?: { upstream?: string; verified?: boolean };
-}) => ProviderConnection;
-const connections: {
-  name: string;
-  id: string;
-  create: Create;
-  /** 이 연결의 호출 끝 상한(컨테이너로 돈다). 정리와 본문 기다림이 같이 쓴다. */
-  limits: CallLimits;
-  /** 제품 폴더 안 로그인 자리. */
-  place: string[];
-  /** 로그인 전용 폴더의 원본 이름. */
-  original: string;
-  invalidOrganization: "throws" | "fails";
-  /** 그 접근 토큰을 담은 연결의 로그인(합성)과, 중계가 그 로그인을 넣어 보내는 모델 요청 경로. */
-  login: (access: string) => string;
-  route: string;
-}[] = [
+const connections = connectionsFor(
   {
-    name: "Codex (app-server)",
-    id: "codex",
-    create: createCodexProvider,
-    limits: containerCallLimits(codexCallLimits),
-    place: ["auth.json"],
-    original: "auth.json",
-    invalidOrganization: "throws",
-    login: (access) =>
-      JSON.stringify({
-        tokens: { access_token: access, account_id: "synthetic-account" },
-      }),
-    route: "/responses",
+    codex: createCodexProvider,
+    antigravity: createAntigravityProvider,
   },
   {
-    name: "Codex (exec)",
-    id: "codex",
-    create: (options) => createCodexProvider({ ...options, mode: "exec" }),
-    limits: containerCallLimits(codexCallLimits),
-    place: ["auth.json"],
-    original: "auth.json",
-    invalidOrganization: "throws",
-    login: (access) =>
-      JSON.stringify({
-        tokens: { access_token: access, account_id: "synthetic-account" },
-      }),
-    route: "/responses",
-  },
-  {
-    name: "Antigravity",
-    id: "antigravity",
-    create: createAntigravityProvider,
-    limits: containerCallLimits(antigravityCallLimits),
-    place: [".gemini", "antigravity-cli", "antigravity-oauth-token"],
-    original: "antigravity-oauth-token",
-    invalidOrganization: "fails",
-    login: (access) =>
-      JSON.stringify({
-        token: {
-          access_token: access,
-          expiry: new Date(Date.now() + 3_600_000).toISOString(),
-        },
-      }),
-    route: "/v1internal:streamGenerateContent",
-  },
-];
+    codex: containerCallLimits(codexCallLimits),
+    antigravity: containerCallLimits(antigravityCallLimits),
+  }
+);
 
 /** HTTP 검사가 없는 장면이 쓰는 폴더와 대역 프로그램·컨테이너 설정. 시험마다 새로 만든다. */
 async function prepare(connection: (typeof connections)[number]) {
@@ -388,26 +262,6 @@ async function relayedSetup(connection: (typeof connections)[number]) {
   };
 }
 
-function holdAt(operation: Operation, matches: (file: string) => boolean) {
-  const held = folders.gate();
-  const entered: { file?: string } = {};
-  gate = {
-    claim(asked, file) {
-      if (entered.file !== undefined || asked !== operation || !matches(file))
-        return undefined;
-      entered.file = file;
-      return held.wait(neverAborted);
-    },
-  };
-  return {
-    reached: async () => {
-      await folders.wait(held.arrived, "LOGIN_PREP_CONTAINER_HOLD");
-      return entered.file!;
-    },
-    release: () => held.open(),
-  };
-}
-
 /**
  * 실행 시도 폴더(`babojubot-attempt-*`)는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 그 시험의 것을 가를 수 없다.
  * 그래서 그 폴더의 작업은 그 시험이 감싼 실행의 문맥인지로 가른다.
@@ -426,6 +280,7 @@ describe.each(connections)("$name", (connection) => {
       // 그 시험의 실행 호출(대역이 불린 순간의 문맥) 안에서 실행 시도 폴더에 쓰는 첫 파일을 붙잡는다.
       const thisRun = { test: "own login file" };
       const held = holdAt(
+        folders,
         "writeFile",
         (file) =>
           runCalls.current() === thisRun &&
@@ -440,7 +295,8 @@ describe.each(connections)("$name", (connection) => {
           folders
         )
       );
-      const attemptFile = await held.reached();
+      await folders.wait(held.arrived, "LOGIN_PREP_CONTAINER_HOLD");
+      const attemptFile = held.entered();
       expect(env.grants()).toHaveLength(1);
       expect(await env.relayStatus(env.grants()[0]!)).toBe(403);
       cancel.abort();
@@ -491,7 +347,7 @@ describe.each(connections)("$name", (connection) => {
     async () => {
       const env = await isolatedSetup(connection);
       const refuse = { in: env.folder, code: "EPERM", refused: [] as string[] };
-      refusal = refuse;
+      setRefusal(refuse);
       const a = crypto.randomUUID();
       await folders.within(
         env.provider.adapter.execute(

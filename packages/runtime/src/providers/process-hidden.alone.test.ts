@@ -3,11 +3,12 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { attemptAll } from "@babojubot/contracts";
-import { psField } from "@babojubot/process";
+import { psField, realClock } from "@babojubot/process";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
   killUnlessGone,
   lifelineHolder,
+  pollFor,
 } from "@babojubot/process/test-cleanup";
 import { exited, ownedSpy, testFolders } from "@babojubot/process/testing";
 import {
@@ -38,6 +39,14 @@ declare module "@babojubot/process/test-support" {
 // 이 시험이 띄운 그런 프로그램은 같은 시각의 다른 시험 실행 시도에도 그렇게 보이므로, 이 파일은 다른 시험과 겹치지 않게 따로 돈다.
 /** `start`는 알린 때 본 시작 시각(`ps`의 lstart)이다. */
 type Reported = { pid: number; start: string | undefined };
+class HiddenProgramLeft extends Error {
+  readonly code = "HIDDEN_PROGRAM_LEFT";
+  readonly pid: number;
+  constructor(pid: number) {
+    super(`the hidden program ${pid} did not end after its stop`);
+    this.pid = pid;
+  }
+}
 /**
  * 알린 프로그램이 끝났는가. 시작 시각이 알린 때와 다르거나 없으면 끝났고, 같으면 그 프로그램이라 그 상태(거두어진 좀비 포함)를 본다.
  * 시작 시각을 알린 때 읽지 못했으면 고유 신원을 확인하지 못한 것이라 끝났다고 보지 않는다(보수적 미확정).
@@ -78,13 +87,15 @@ describe.runIf(process.platform === "linux")(
             );
             if (current !== item.start) return;
             killUnlessGone(item.pid);
-            while (
-              !(await deadline.within(
-                Promise.resolve().then(() => ended(item)),
-                "PROCESS_HIDDEN_PS"
-              ))
-            )
-              await new Promise<void>((resolve) => setImmediate(resolve));
+            await deadline.within(
+              pollFor(() => (ended(item) ? true : undefined), {
+                intervalMs: 50,
+                timers: realClock,
+                timeoutMs: deadline.remainingMs(),
+                expired: () => new HiddenProgramLeft(item.pid),
+              }),
+              "PROCESS_HIDDEN_PS"
+            );
           })
         );
       }, "the hidden programs the run left");

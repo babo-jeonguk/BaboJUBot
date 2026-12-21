@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   acquireLifelines,
@@ -29,10 +30,9 @@ const keep = "setInterval(() => {}, 1000)";
  */
 export function leftoverRuns(folders: TieredOwner) {
   const providers = providerOwnership(folders);
-  let count = 0;
   /** 새 세션의 자식이 다시 새 세션의 손자를 띄우고, 둘 다 연결을 쥔 뒤 둘의 번호를 프레임으로 알리고 `then`을 한다. */
   const start = (then: string) => {
-    const id = ++count;
+    const id = randomUUID();
     return separateCleanup(folders, `the leftovers run ${id}`, async () => {
       const lifelines = await acquireLifelines(folders);
       const folder = await folders.within(
