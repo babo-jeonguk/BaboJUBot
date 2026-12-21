@@ -78,6 +78,20 @@ export const uncaughtLate: LateFailure = (failure) =>
     throw failure;
   });
 
+const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  (typeof value === "object" || typeof value === "function") &&
+  value !== null &&
+  typeof (value as { then?: unknown }).then === "function";
+
+/**
+ * 질의 builder처럼 `then`을 부를 때마다 일을 다시 하는 값은 여기서 한 번만 따라 Promise로 바꾼다. 소유자와 부른 쪽이 각자
+ * 기다려도 일은 한 번만 돈다.
+ */
+const adoptedOnce = <R>(started: R): R =>
+  isThenable(started) && !(started instanceof Promise)
+    ? (Promise.resolve(started) as R)
+    : started;
+
 type AnyDeadline = Deadline | StageDeadline;
 type ReleaseFunction = (
   acquired: unknown,
@@ -491,12 +505,9 @@ export function ownerCore(
       try {
         const result: unknown = entry.release.restore();
         if (result === undefined) return undefined;
-        const thenable =
-          (typeof result === "object" || typeof result === "function") &&
-          result !== null &&
-          typeof (result as { then?: unknown }).then === "function";
+        const thenable = isThenable(result);
         if (thenable)
-          (result as PromiseLike<unknown>).then(undefined, (late: unknown) => {
+          result.then(undefined, (late: unknown) => {
             lateFailure(
               new TestResourceFailure(
                 { code: "FAILED_AFTER_CLEANUP", what: entry.what },
@@ -544,7 +555,9 @@ export function ownerCore(
     );
     let started: R;
     try {
-      started = rounds.run(owning, () => start(entry.controller.signal));
+      started = adoptedOnce(
+        rounds.run(owning, () => start(entry.controller.signal))
+      );
     } catch (error) {
       // 동기로 던진 시작은 부른 쪽이 그 자리에서 받는다(묶거나 버릴 Promise가 없다). 결과도 그 자리에서 단다.
       entry.received = true;

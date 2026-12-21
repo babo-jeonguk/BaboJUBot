@@ -187,6 +187,41 @@ it.each([
   }
 );
 
+/** 질의 builder처럼 `then`을 부를 때마다 일을 다시 하는 Promise 형의 값(Promise 인스턴스는 아니다). */
+class RerunningWork implements Promise<number> {
+  readonly ran: { runs: number };
+  constructor(ran: { runs: number }) {
+    this.ran = ran;
+  }
+  readonly [Symbol.toStringTag] = "RerunningWork";
+  then<T = number, E = never>(
+    onFulfilled?: ((value: number) => T | PromiseLike<T>) | null,
+    onRejected?: ((reason: unknown) => E | PromiseLike<E>) | null
+  ): Promise<T | E> {
+    this.ran.runs += 1;
+    return Promise.resolve(this.ran.runs).then(onFulfilled, onRejected);
+  }
+  catch<E = never>(
+    onRejected?: ((reason: unknown) => E | PromiseLike<E>) | null
+  ): Promise<number | E> {
+    return this.then(undefined, onRejected);
+  }
+  finally(onFinally?: (() => void) | null): Promise<number> {
+    return this.then((value) => {
+      onFinally?.();
+      return value;
+    });
+  }
+}
+
+it("runs a step whose work gives back a re-running thenable only once", async () => {
+  const { owner, finish } = opened();
+  const counted = { runs: 0 };
+  const ran = await owner.step("TIERED_STEP", () => new RerunningWork(counted));
+  expect({ ran, runs: counted.runs }).toEqual({ ran: 1, runs: 1 });
+  await finish("passed");
+});
+
 it("gives a step's value back and fails a step and an arrival wait at their caps", async () => {
   const { clock, owner, finish } = opened();
   expect(await owner.step("TIERED_STEP", async () => "done")).toBe("done");
