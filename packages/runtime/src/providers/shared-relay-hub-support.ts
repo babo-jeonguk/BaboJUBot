@@ -2,7 +2,8 @@ import { afterAll, beforeAll, beforeEach } from "vitest";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { runSuiteSetup } from "@babojubot/process/testing";
 import type { OpenRelay, RelayHub } from "./relay.ts";
-import { attachedRelayHub } from "./test-support.ts";
+import { attachedRelayHub, type FixedToolsEnd } from "./test-support.ts";
+import { recordRelayDrained, relayDrained } from "./users-ended.ts";
 
 type SharedRelayHubCode =
   | "NOT_PREPARED"
@@ -41,7 +42,7 @@ export class SharedRelayHubFailure extends Error {
  * 고정 정책(연구 목적지 없음·조직 도구 404)의 hub 하나를 여러 시험이 빌린다. 시험마다 연 중계를 세고, 시험의 정리 끝에 그 중계가
  * 모두 닫혔는지 그 자리에서 본다(정리 길이에 더하지 않는다). 하나라도 남으면 그 시험이 실패하고 뒤 시험은 hub를 빌리지 못한다.
  */
-export function relayHubShare() {
+export function relayHubShare(toolsEnd: FixedToolsEnd = "promise") {
   let real: RelayHub | undefined;
   let lent: Set<{ closed: boolean }> | undefined;
   let dirty = false;
@@ -58,20 +59,23 @@ export function relayHubShare() {
       const relay = real.open(input);
       const opened = { closed: false };
       lent.add(opened);
-      return {
+      const lentRelay: OpenRelay = {
         ...relay,
         close: () =>
           relay.close().then(() => {
             opened.closed = true;
           }),
       };
+      // 빌려준 중계는 실제 중계와 같은 끝을 알린다.
+      recordRelayDrained(lentRelay, relayDrained(relay));
+      return lentRelay;
     },
   };
   return {
     hub,
     /** 실제 hub를 그 소유자가 쥔다: 소유자의 정리가 hub를 닫아 그 끝을 확인한다. */
     prepare: async (owner: Pick<TieredOwner, "acquire" | "within">) => {
-      real = attachedRelayHub(owner);
+      real = attachedRelayHub(owner, toolsEnd);
     },
     /** 시험의 소유자에 맨 먼저 맡겨, 그 시험의 다른 정리가 다 끝난 뒤 남은 중계를 본다. */
     begin: (owner: Pick<TieredOwner, "restore">) => {
@@ -93,8 +97,11 @@ export function relayHubShare() {
  * 이 파일의 시험이 함께 빌리는 relay hub. 파일 준비에서 얻어 파일 끝에 닫고, 시험마다 그 시험이 연 중계가 다 닫혔는지 본다.
  * 시험의 티어 소유자(`testFolders({ tier })`)를 만든 뒤에 부른다: 시험마다의 확인이 그 소유자의 회차에 맡겨진다.
  */
-export function sharedRelayHub(folders: Pick<TieredOwner, "restore">) {
-  const share = relayHubShare();
+export function sharedRelayHub(
+  folders: Pick<TieredOwner, "restore">,
+  toolsEnd: FixedToolsEnd = "promise"
+) {
+  const share = relayHubShare(toolsEnd);
   let close: (() => Promise<void>) | undefined;
   beforeAll(async () => {
     close = await runSuiteSetup((owner) => share.prepare(owner));

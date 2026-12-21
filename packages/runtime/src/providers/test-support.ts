@@ -1,3 +1,4 @@
+import type http from "node:http";
 import { defaultApprovalPolicy, type RunRequest } from "@babojubot/contracts";
 import {
   isTieredCall,
@@ -12,7 +13,7 @@ import { codexSteerMs } from "./codex.ts";
 import { openCodeRunEndMs, openCodeSteerMs } from "./opencode.ts";
 import { probeEndMs, runEndMs } from "./process.ts";
 import type { CallLimits } from "./test-folders.ts";
-import { createRelayHub, type RelayHub } from "./relay.ts";
+import { createRelayHub, type RelayHooks, type RelayHub } from "./relay.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -99,31 +100,46 @@ export const containerCallLimits = <L extends CallLimits>(limits: L) =>
 /** 닫기(relay.ts `close`)는 제품 상한이 없어 여유 몫만 준다. 시험마다의 실행 시도는 자기 중계를 이미 닫는다. */
 export const relayHubCloseMs = outerMarginMs;
 
-/** 연구 목적지는 없고 조직 도구는 404로 답한다. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
+/** `"none"`은 서버의 express 앱처럼 Promise를 돌려주지 않는 도구 hook이라, 그 hub의 중계는 쓴 쪽의 끝을 알리지 않는다. */
+export type FixedToolsEnd = "promise" | "none";
+
+const answerNotFound = (res: http.ServerResponse) => {
+  res.statusCode = 404;
+  res.end();
+};
+
+/** 연구 목적지는 없고 조직 도구는 404로 답한다. */
+const fixedHooks = (toolsEnd: FixedToolsEnd): RelayHooks => ({
+  research: async () => [],
+  tools:
+    toolsEnd === "promise"
+      ? async (_req, res) => answerNotFound(res)
+      : (_req, res) => answerNotFound(res),
+  protectedPorts: () => [],
+});
+
+/** 고정 정책(`fixedHooks`)의 hub. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
 export function attachedRelayHub(
   owner: Pick<ResourceOwner, "acquire">
 ): RelayHub;
 export function attachedRelayHub(
-  owner: Pick<TieredOwner, "acquire" | "within">
+  owner: Pick<TieredOwner, "acquire" | "within">,
+  toolsEnd?: FixedToolsEnd
 ): RelayHub;
 export function attachedRelayHub(
   ...args:
     | readonly [owner: Pick<ResourceOwner, "acquire">]
-    | readonly [owner: Pick<TieredOwner, "acquire" | "within">]
+    | readonly [
+        owner: Pick<TieredOwner, "acquire" | "within">,
+        toolsEnd?: FixedToolsEnd,
+      ]
 ): RelayHub {
   if (isTieredCall(args)) {
-    const [owner] = args;
+    const [owner, toolsEnd = "promise"] = args;
     return owner.acquire(
       () => {
         const hub = createRelayHub();
-        hub.attach({
-          research: async () => [],
-          tools: (_req, res) => {
-            res.statusCode = 404;
-            res.end();
-          },
-          protectedPorts: () => [],
-        });
+        hub.attach(fixedHooks(toolsEnd));
         return hub;
       },
       (hub, deadline) => deadline.within(hub.close(), "RELAY_HUB_CLOSE"),
@@ -134,14 +150,7 @@ export function attachedRelayHub(
   return owner.acquire(
     () => {
       const hub = createRelayHub();
-      hub.attach({
-        research: async () => [],
-        tools: (_req, res) => {
-          res.statusCode = 404;
-          res.end();
-        },
-        protectedPorts: () => [],
-      });
+      hub.attach(fixedHooks("promise"));
       return hub;
     },
     (hub, deadline) => deadline.within(hub.close(), "the relay hub to close"),

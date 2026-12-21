@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import { neverAborted } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { containerRunEndMs, startProcess, usersEnded } from "./process.ts";
+import type { RelayHub } from "./relay.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -19,15 +20,31 @@ declare module "@babojubot/process/test-support" {
     PROCESS_USERS_ENDED: Record<string, never>;
     /** 실행 시도가 끝나기까지. */
     PROCESS_USERS_DONE: Record<string, never>;
+    /** 받은 프레임의 처리가 끝나기까지. */
+    PROCESS_USERS_FRAME: Record<string, never>;
   }
 }
 
 const folders = testFolders({ tier: "process" });
 const relayHub = sharedRelayHub(folders);
+const relayHubWithoutToolsEnd = sharedRelayHub(folders, "none");
 const fakeDocker = path.resolve("test-fixtures", "fake-docker.mjs");
 
-// 가짜 docker의 지우기는 시험의 폴더에 알린 뒤 시험이 놓아 줄 때까지 기다린다. 그래서 지우기가 도는 동안의 신호를 시간 없이 본다.
-it("tells that a container run's users ended after its frames are handled, without waiting for the container's removal", async () => {
+// 프로그램은 중계의 도구 경로에 한 번 묻고 나서 프레임을 낸다.
+const askingTools = [
+  "-e",
+  [
+    'const http = require("node:http"), path = require("node:path");',
+    'const mount = JSON.parse(process.env.FAKE_DOCKER_MOUNTS).find((m) => m.target === "/run/babojubot");',
+    'http.get({ socketPath: path.join(mount.source, "tools.sock"), path: "/api/tools/mcp" }, (answer) => {',
+    "  answer.resume();",
+    '  answer.on("end", () => console.log(JSON.stringify({ n: 1 })));',
+    "});",
+  ].join("\n"),
+];
+
+/** 가짜 docker의 지우기는 시험의 폴더에 알린 뒤 시험이 놓아 줄 때까지 기다린다. 그래서 지우기가 도는 동안의 신호를 시간 없이 본다. */
+async function containerScene(relay: RelayHub) {
   const root = await folders.within(
     folders.make("babojubot-users-"),
     "PROCESS_USERS_FOLDER"
@@ -42,13 +59,15 @@ it("tells that a container run's users ended after its frames are handled, witho
   watching.watcher = watch(hold);
   const removalAsked = folders.observe(watching.watcher, "change");
   const frameGate = folders.gate();
+  const handled = folders.signal();
   const frames: unknown[] = [];
   let run!: ReturnType<typeof startProcess>;
+  const seen = { done: false, ended: false, endedAfterDone: false };
   const finished = folders.acquire(
     (stop) => {
       run = startProcess({
         command: ["unused"],
-        args: ["-e", "console.log(JSON.stringify({ n: 1 }));"],
+        args: askingTools,
         cwd: root,
         env: {},
         container: {
@@ -61,7 +80,7 @@ it("tells that a container run's users ended after its frames are handled, witho
             ],
             image: "babojubot-runner",
             owner: "owner-test",
-            relay: relayHub,
+            relay,
           },
           mounts: [],
           labels: {},
@@ -72,36 +91,72 @@ it("tells that a container run's users ended after its frames are handled, witho
         onFrame: async (frame) => {
           frames.push(frame);
           await frameGate.wait(neverAborted);
+          handled.fire();
         },
       });
       stop.addEventListener("abort", () => run.end(), { once: true });
       run.endInput();
-      return run.done;
+      return run.done.then((result) => {
+        seen.done = true;
+        return result;
+      });
     },
     "ends by itself",
     "a container run",
     { cancel: { endMs: containerRunEndMs } }
   );
-  let ended = false;
   const users = folders.observe(
     usersEnded(run).then(() => {
-      ended = true;
+      seen.ended = true;
+      seen.endedAfterDone = seen.done;
     }),
     "the run's users ended"
   );
-  const [done] = await Promise.all([
-    folders.within(finished, "PROCESS_USERS_DONE"),
-    (async () => {
-      await folders.wait(removalAsked, "PROCESS_USERS_REMOVAL");
-      // 지우기는 시작했지만 프레임 처리가 아직 돈다.
-      expect(frames).toEqual([{ n: 1 }]);
-      expect(ended).toBe(false);
-      frameGate.open();
-      await folders.wait(users, "PROCESS_USERS_ENDED");
-      await folders.step("PROCESS_USERS_IO", () =>
+  return {
+    frames,
+    seen,
+    users,
+    removalAsked,
+    finished,
+    openFrames: () => frameGate.open(),
+    handled: () => folders.wait(handled.arrived, "PROCESS_USERS_FRAME"),
+    releaseRemoval: () =>
+      folders.step("PROCESS_USERS_IO", () =>
         writeFile(path.join(hold, "released"), "")
-      );
+      ),
+  };
+}
+
+it("tells that a container run's users ended after its frames are handled, without waiting for the container's removal", async () => {
+  const scene = await containerScene(relayHub);
+  const [done] = await Promise.all([
+    folders.within(scene.finished, "PROCESS_USERS_DONE"),
+    (async () => {
+      await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
+      // 지우기는 시작했지만 프레임 처리가 아직 돈다.
+      expect(scene.frames).toEqual([{ n: 1 }]);
+      expect(scene.seen.ended).toBe(false);
+      scene.openFrames();
+      await folders.wait(scene.users, "PROCESS_USERS_ENDED");
+      await scene.releaseRemoval();
     })(),
   ]);
+  expect(done).toEqual(expect.objectContaining({ broken: false, ended: true }));
+});
+
+it("tells that a container run's users ended only with the run's end when its relay's tools hook returns no promise", async () => {
+  const scene = await containerScene(relayHubWithoutToolsEnd);
+  const [done] = await Promise.all([
+    folders.within(scene.finished, "PROCESS_USERS_DONE"),
+    (async () => {
+      await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
+      scene.openFrames();
+      await scene.handled();
+      // 지우기를 놓는 쓰기가 끝나기 전에, 앞당긴 신호라면 이미 왔다.
+      await scene.releaseRemoval();
+    })(),
+  ]);
+  await folders.wait(scene.users, "PROCESS_USERS_ENDED");
+  expect(scene.seen.endedAfterDone).toBe(true);
   expect(done).toEqual(expect.objectContaining({ broken: false, ended: true }));
 });
