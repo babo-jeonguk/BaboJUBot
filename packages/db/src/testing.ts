@@ -12,11 +12,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { getBinaries } from "embedded-postgres";
-import {
-  folderMakeMs,
-  folderRemoveMs,
-  isTieredCall,
-} from "@babojubot/process/test-cleanup";
+import { folderMakeMs, isTieredCall } from "@babojubot/process/test-cleanup";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { runSuiteSetup } from "@babojubot/process/testing";
 import { inject } from "vitest";
@@ -525,12 +521,6 @@ declare module "vitest" {
 const templateName = "babojubot_template";
 // 서버 테스트 파일들이 동시에 연결을 연다. 임시 cluster라 디스크 확정 기록은 startEmbeddedCluster가 끈다.
 const testSettings: readonly string[] = ["max_connections=500"];
-
-/**
- * 안쪽 상한의 합이다: 임시 cluster 멈추기(`embeddedReleaseMs(false)`) + 실행 단위 폴더 지우기(`folderRemoveMs`).
- * 이 globalSetup을 쓰는 옛 설정(server)의 정리 시한이다. db 설정은 스위트 선언의 시한을 쓴다.
- */
-export const testRunTeardownMs = embeddedReleaseMs(false) + folderRemoveMs;
 
 /**
  * 테스트 실행 하나가 같이 쓰는 embedded Postgres를 띄우고, migration을 적용한 원본 DB를 만든다. 실행 단위 임시 폴더(`testRunFolder`)도
