@@ -700,6 +700,7 @@ export const processNonLaunchers = [
   "ownedTreeRunCapMs",
   "ownedTreeRunOwner",
   "awaitedLater",
+  "isTieredCall",
   "acquireLifelines",
   "testFolders",
   "drivenTestFolders",
