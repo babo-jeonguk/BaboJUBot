@@ -485,8 +485,10 @@ export function startProcess(options: {
             deliverRest();
             finished = true;
             void queue.then(reportExit);
+            // 트리를 끄지 못했거나 출력이 닫히지 않았으면 아직 설비를 쓸 수 있어 앞당기지 않는다.
+            const confirmed = stopped && outputClosed;
             void Promise.all([relayEnd, settled(queue)]).then(([end]) => {
-              if (end === "drained") users.resolve();
+              if (end === "drained" && confirmed) users.resolve();
             });
           },
           // docker 프로그램이 끝나도 컨테이너는 남을 수 있으므로 지우고 없어졌는지 확인한다.

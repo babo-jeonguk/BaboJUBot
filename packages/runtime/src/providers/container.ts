@@ -1018,6 +1018,9 @@ async function probeIsolation(
               ),
             (running) => running
           );
+          // 끄기를 확인하지 못한 docker 클라이언트는 아직 설비를 쓸 수 있어, 중계가 다 비어도 쓰는 쪽의 끝은 검사의 끝으로 알린다.
+          if (finished.failure === "not-confirmed-stopped")
+            relayEnded("unknown");
           // 정리 단계가 먼저 던지면 이 실패의 끝남 코드·오류 출력이 사라진다. 본문에서 바로 검사한다.
           if (finished.code !== 0)
             throw new Error("isolation probe container failed", {
