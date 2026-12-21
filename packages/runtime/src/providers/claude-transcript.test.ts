@@ -1,18 +1,28 @@
-import { execFileSync } from "node:child_process";
 import { closeSync, constants, openSync } from "node:fs";
 import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hasErrorCode } from "@babojubot/contracts";
-import { childCommandMs, folderMakeMs } from "@babojubot/process/test-cleanup";
+import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import {
   fileLinks,
   insideFolder,
   realPlace,
+  stageTierMs,
 } from "@babojubot/process/test-support";
-import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { claudeSessionCost, claudeSessionFacts } from "./claude-transcript.ts";
-import { runnerMs } from "./test-support.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** Claude 세션 기록 시험 폴더가 만들어지기까지. */
+    CLAUDE_TRANSCRIPT_FOLDER: Record<string, never>;
+    /** Claude 세션 기록 시험의 폴더·파일·링크 쓰기. */
+    CLAUDE_TRANSCRIPT_WRITE: Record<string, never>;
+    /** Claude 세션 기록 시험의 실제 경로 확인과 읽기. */
+    CLAUDE_TRANSCRIPT_READ: Record<string, never>;
+  }
+}
 
 /**
  * 그 시험의 세션 기록 파일(`at`, 실제 경로) 열기가 자리는 그대로인 채 "없음"으로 실패한다(여는 사이 바뀐 장면).
@@ -36,9 +46,7 @@ afterEach(() => {
   missing = undefined;
 });
 
-const folders = testFolders();
-/** 로컬 파일 하나를 읽는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
-const fileReadMs = folderMakeMs;
+const folders = testFolders({ tier: "process" });
 const windows = process.platform === "win32";
 const session = "3f8a2c1e-0000-4000-8000-000000000001";
 const transcript = [
@@ -67,13 +75,18 @@ describe.each(readers)(
     it("reads a transcript in the organization's own folders", async () => {
       const home = await folders.within(
         folders.make("babojubot-transcript-"),
-        folderMakeMs,
-        "the transcript folder was not made"
+        "CLAUDE_TRANSCRIPT_FOLDER"
       );
       const projects = path.join(home, "config", "projects", "project");
-      await mkdir(projects, { recursive: true });
-      await writeFile(path.join(projects, `${session}.jsonl`), transcript);
-      expect(await readTranscript(home, session)).toBeDefined();
+      await folders.step("CLAUDE_TRANSCRIPT_WRITE", async () => {
+        await mkdir(projects, { recursive: true });
+        await writeFile(path.join(projects, `${session}.jsonl`), transcript);
+      });
+      expect(
+        await folders.step("CLAUDE_TRANSCRIPT_READ", () =>
+          readTranscript(home, session)
+        )
+      ).toBeDefined();
     });
 
     // 에이전트가 쓸 수 있는 폴더라 기록 자리가 폴더나 링크로 바뀔 수 있고, 그것은 "기록 없음"이 아니라 확인하지 못한 것이다.
@@ -82,13 +95,18 @@ describe.each(readers)(
       const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const home = await folders.within(
         folders.make("babojubot-transcript-"),
-        folderMakeMs,
-        "the transcript folder was not made"
+        "CLAUDE_TRANSCRIPT_FOLDER"
       );
       const projects = path.join(home, "config", "projects", "project");
-      await mkdir(path.join(projects, `${session}.jsonl`), { recursive: true });
+      await folders.step("CLAUDE_TRANSCRIPT_WRITE", () =>
+        mkdir(path.join(projects, `${session}.jsonl`), { recursive: true })
+      );
       warned.mockClear().mockImplementation(() => {});
-      expect(await readTranscript(home, session)).toBeUndefined();
+      expect(
+        await folders.step("CLAUDE_TRANSCRIPT_READ", () =>
+          readTranscript(home, session)
+        )
+      ).toBeUndefined();
       expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
         "[provider] a Claude session transcript is not a regular file",
       ]);
@@ -101,16 +119,21 @@ describe.each(readers)(
         const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
         const home = await folders.within(
           folders.make("babojubot-transcript-"),
-          folderMakeMs,
-          "the transcript folder was not made"
+          "CLAUDE_TRANSCRIPT_FOLDER"
         );
         const projects = path.join(home, "config", "projects", "project");
-        await mkdir(projects, { recursive: true });
         const elsewhere = path.join(home, "elsewhere.jsonl");
-        await writeFile(elsewhere, transcript);
-        await symlink(elsewhere, path.join(projects, `${session}.jsonl`));
+        await folders.step("CLAUDE_TRANSCRIPT_WRITE", async () => {
+          await mkdir(projects, { recursive: true });
+          await writeFile(elsewhere, transcript);
+          await symlink(elsewhere, path.join(projects, `${session}.jsonl`));
+        });
         warned.mockClear().mockImplementation(() => {});
-        expect(await readTranscript(home, session)).toBeUndefined();
+        expect(
+          await folders.step("CLAUDE_TRANSCRIPT_READ", () =>
+            readTranscript(home, session)
+          )
+        ).toBeUndefined();
         expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
           "[provider] a Claude session transcript is not a regular file",
         ]);
@@ -121,34 +144,45 @@ describe.each(readers)(
       const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const home = await folders.within(
         folders.make("babojubot-transcript-"),
-        folderMakeMs,
-        "the transcript folder was not made"
+        "CLAUDE_TRANSCRIPT_FOLDER"
       );
-      await mkdir(path.join(home, "config", "projects", "project"), {
-        recursive: true,
-      });
+      await folders.step("CLAUDE_TRANSCRIPT_WRITE", () =>
+        mkdir(path.join(home, "config", "projects", "project"), {
+          recursive: true,
+        })
+      );
       warned.mockClear().mockImplementation(() => {});
-      expect(await readTranscript(home, session)).toBeUndefined();
+      expect(
+        await folders.step("CLAUDE_TRANSCRIPT_READ", () =>
+          readTranscript(home, session)
+        )
+      ).toBeUndefined();
       expect(warned).not.toHaveBeenCalled();
     });
 
     it("skips a transcript that changed while it was opened, saying so", async () => {
       const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-      const home = await realpath(
-        await folders.within(
-          folders.make("babojubot-transcript-"),
-          folderMakeMs,
-          "the transcript folder was not made"
-        )
+      const made = await folders.within(
+        folders.make("babojubot-transcript-"),
+        "CLAUDE_TRANSCRIPT_FOLDER"
+      );
+      const home = await folders.step("CLAUDE_TRANSCRIPT_READ", () =>
+        realpath(made)
       );
       const projects = path.join(home, "config", "projects", "project");
-      await mkdir(projects, { recursive: true });
       const file = path.join(projects, `${session}.jsonl`);
-      await writeFile(file, transcript);
+      await folders.step("CLAUDE_TRANSCRIPT_WRITE", async () => {
+        await mkdir(projects, { recursive: true });
+        await writeFile(file, transcript);
+      });
       warned.mockClear().mockImplementation(() => {});
       const failing = { at: file, missed: [] as string[] };
       missing = failing;
-      expect(await readTranscript(home, session)).toBeUndefined();
+      expect(
+        await folders.step("CLAUDE_TRANSCRIPT_READ", () =>
+          readTranscript(home, session)
+        )
+      ).toBeUndefined();
       expect(failing.missed).toEqual([file]);
       expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
         "[provider] a Claude session transcript changed while it was opened",
@@ -161,20 +195,25 @@ describe.each(readers)(
       const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const home = await folders.within(
         folders.make("babojubot-transcript-"),
-        folderMakeMs,
-        "the transcript folder was not made"
+        "CLAUDE_TRANSCRIPT_FOLDER"
       );
       const elsewhere = path.join(home, "elsewhere");
-      await mkdir(path.join(elsewhere, "projects", "project"), {
-        recursive: true,
+      await folders.step("CLAUDE_TRANSCRIPT_WRITE", async () => {
+        await mkdir(path.join(elsewhere, "projects", "project"), {
+          recursive: true,
+        });
+        await writeFile(
+          path.join(elsewhere, "projects", "project", `${session}.jsonl`),
+          transcript
+        );
+        await symlink(elsewhere, path.join(home, "config"), "junction");
       });
-      await writeFile(
-        path.join(elsewhere, "projects", "project", `${session}.jsonl`),
-        transcript
-      );
-      await symlink(elsewhere, path.join(home, "config"), "junction");
       warned.mockClear().mockImplementation(() => {});
-      expect(await readTranscript(home, session)).toBeUndefined();
+      expect(
+        await folders.step("CLAUDE_TRANSCRIPT_READ", () =>
+          readTranscript(home, session)
+        )
+      ).toBeUndefined();
       expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
         "[provider] a Claude session transcript folder could not be checked (link)",
       ]);
@@ -188,15 +227,29 @@ describe.each(readers)(
         const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
         const home = await folders.within(
           folders.make("babojubot-transcript-"),
-          folderMakeMs,
-          "the transcript folder was not made"
+          "CLAUDE_TRANSCRIPT_FOLDER"
         );
         const projects = path.join(home, "config", "projects", "project");
-        await mkdir(projects, { recursive: true });
+        await folders.step("CLAUDE_TRANSCRIPT_WRITE", () =>
+          mkdir(projects, { recursive: true })
+        );
         const fifo = path.join(projects, `${session}.jsonl`);
-        execFileSync("mkfifo", [fifo], {
-          timeout: childCommandMs,
-          killSignal: "SIGKILL",
+        const made = await ownedTreeRun(
+          folders,
+          {
+            command: ["mkfifo"],
+            args: [fifo],
+            cwd: process.cwd(),
+            env: process.env,
+            limitMs: stageTierMs.step,
+          },
+          "the mkfifo command"
+        );
+        expect(made).toEqual({
+          code: 0,
+          signal: null,
+          stdout: "",
+          stderr: "",
         });
         warned.mockClear().mockImplementation(() => {});
         // 읽기는 그 일 자체를 정리에 등록한 뒤 시작한다. 열기가 멈춰 있으면 정리의 첫 단계가 쓰는 쪽으로 한 번 열어 풀어 주고(읽는
@@ -211,19 +264,16 @@ describe.each(readers)(
           }
         });
         expect(
-          await ownedStep(
-            folders,
-            "the transcript read",
+          await folders.step(
+            "CLAUDE_TRANSCRIPT_READ",
             // 두 읽기 함수의 결과 형이 달라 시작의 결과를 하나의 Promise로 적는다(획득은 Promise를 돌려주는 시작만 받는다).
-            (): Promise<unknown> => readTranscript(home, session),
-            fileReadMs
+            (): Promise<unknown> => readTranscript(home, session)
           )
         ).toBeUndefined();
         expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
           "[provider] a Claude session transcript is not a regular file",
         ]);
-      },
-      runnerMs([folderMakeMs, childCommandMs, fileReadMs])
+      }
     );
   }
 );

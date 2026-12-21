@@ -1,9 +1,33 @@
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { commandFor, providerEnvironment } from "./process.ts";
+import { commandFor, providerEnvironment, sharedVariables } from "./process.ts";
 
 afterEach(() => {
   vi.unstubAllEnvs();
 });
+
+const expectedEnv = (own: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const picked: NodeJS.ProcessEnv = {};
+  for (const name of sharedVariables) {
+    const value = Object.hasOwn(process.env, name)
+      ? process.env[name]
+      : undefined;
+    if (value !== undefined) picked[name] = value;
+  }
+  return {
+    ...picked,
+    PATH: process.env.PATH,
+    HOME: "/product",
+    ...(process.platform === "win32"
+      ? {
+          USERPROFILE: "/product",
+          APPDATA: path.join("/product", "AppData/Roaming"),
+          LOCALAPPDATA: path.join("/product", "AppData/Local"),
+        }
+      : {}),
+    ...own,
+  };
+};
 
 it("passes network, certificate and locale settings but no personal secrets", () => {
   vi.stubEnv("HTTPS_PROXY", "http://proxy");
@@ -12,12 +36,12 @@ it("passes network, certificate and locale settings but no personal secrets", ()
   vi.stubEnv("ANTHROPIC_API_KEY", "personal-key");
   vi.stubEnv("CLAUDE_CODE_SESSION_ID", "this-session");
   const env = providerEnvironment("claude", "/product", { HOME: "/product" });
-  expect(env).toMatchObject({
+  expect(env).toEqual(expectedEnv({ HOME: "/product" }));
+  expect(env).toEqual({
+    ...expectedEnv({ HOME: "/product" }),
     HTTPS_PROXY: "http://proxy",
     NODE_EXTRA_CA_CERTS: "/certs.pem",
     LANG: "ko_KR.UTF-8",
-    HOME: "/product",
-    PATH: process.env.PATH,
   });
   expect(env.ANTHROPIC_API_KEY).toBeUndefined();
   expect(env.CLAUDE_CODE_SESSION_ID).toBeUndefined();
@@ -27,15 +51,10 @@ it("passes only the variables named for that connection", () => {
   vi.stubEnv("ANTHROPIC_API_KEY", "chosen");
   vi.stubEnv("OPENAI_API_KEY", "other");
   vi.stubEnv("BABOJUBOT_CLAUDE_WORK_PASS_ENV", "ANTHROPIC_API_KEY, MISSING");
-  expect(
-    providerEnvironment("claude-work", "/product", {}).ANTHROPIC_API_KEY
-  ).toBe("chosen");
-  expect(
-    providerEnvironment("claude-work", "/product", {}).OPENAI_API_KEY
-  ).toBeUndefined();
-  expect(
-    providerEnvironment("codex", "/product", {}).ANTHROPIC_API_KEY
-  ).toBeUndefined();
+  expect(providerEnvironment("claude-work", "/product", {})).toEqual(
+    expectedEnv({ ANTHROPIC_API_KEY: "chosen" })
+  );
+  expect(providerEnvironment("codex", "/product", {})).toEqual(expectedEnv({}));
 });
 
 // 이름은 사용자 설정에서 온다. process.env도 물려받은 이름(constructor·toString)에 함수를 돌려주므로 그 이름은 환경에 없는 변수다.
