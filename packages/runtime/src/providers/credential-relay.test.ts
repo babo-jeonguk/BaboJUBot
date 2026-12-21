@@ -8,10 +8,12 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createCredentialRelay,
   credentialResidue,
+  type RelayGrant,
   type RelayProfile,
 } from "./credential-relay.ts";
 import { failingConnectsDuring } from "./connect-failure-support.ts";
 import { relayIdentityHeaders } from "./relay.ts";
+import { grantDrained } from "./users-ended.ts";
 import {
   acquireListener,
   awaitedLater,
@@ -46,6 +48,8 @@ declare module "@babojubot/process/test-support" {
     CREDENTIAL_RELAY_REQUEST_SEEN: Record<string, never>;
     /** 중계 서버의 연결이 모두 닫히기까지. */
     CREDENTIAL_RELAY_CONNECTIONS_CLOSED: Record<string, never>;
+    /** 거둔 권한의 요청 일이 다 끝나기까지. */
+    CREDENTIAL_RELAY_GRANT_DRAINED: Record<string, never>;
   }
 }
 // 연결 실패 무장은 이 파일의 시험 자원 소유자가 맡아, 시험마다 그 정리의 첫 동기 단계에서 끝낸다.
@@ -1202,6 +1206,79 @@ describe("the credential relay with runs that overlap", () => {
     expect(arrived(up.seen)).toEqual(["probe"]);
     expect(up.opened()).toBe(1);
     expect(relay.failed()).toBe(false);
+  });
+
+  /** 끝남을 기다리지 않고 그 순간 끝났는지만 본다. 끝나지 않았다는 판정은 늘 앞선 사건 뒤에 한다. */
+  function drainOf(grant: RelayGrant) {
+    const seen = { drained: false };
+    const drained = awaitedLater(
+      grantDrained(grant).then(() => {
+        seen.drained = true;
+      })
+    );
+    return {
+      drained: () => seen.drained,
+      // 표시를 남기는 처리기는 끝남 바로 뒤에 돌므로 함께 기다려도 한도 밖으로 늘지 않는다.
+      wait: () =>
+        Promise.all([
+          owner.wait(
+            owner.observe(grantDrained(grant), "the grant's requests ending"),
+            "CREDENTIAL_RELAY_GRANT_DRAINED"
+          ),
+          drained,
+        ]),
+    };
+  }
+
+  it("a grant has not drained before it is revoked, even with no request left", async () => {
+    const { relay, url } = await setup();
+    const grant = relay.grant(scope());
+    const drain = drainOf(grant);
+    expect(await statusOf(url, grant.token, "answered")).toBe(200);
+    expect(drain.drained()).toBe(false);
+    grant.revoke();
+    await drain.wait();
+  });
+
+  it("a revoked grant drains only after the credential read its request started has ended", async () => {
+    const held = heldReads(1);
+    const { relay, url, whenNoConnections } = await setup({
+      credential: held.credential,
+    });
+    const grant = relay.grant(scope());
+    const drain = drainOf(grant);
+    const request = awaitedLater(
+      send(url, grant.token).then(
+        (response) => response.status,
+        (error: unknown) => {
+          if (cutBySocket(error)) return "cut";
+          throw error;
+        }
+      )
+    );
+    await held.started(0);
+    grant.revoke();
+    // 거두면 프로그램의 연결은 곧 끊기지만, 원본 읽기는 아직 붙잡혀 있다.
+    expect(await request).toBe("cut");
+    await whenNoConnections();
+    expect(drain.drained()).toBe(false);
+    held.release(0);
+    await drain.wait();
+  });
+
+  it("a revoked grant drains once the answer it was streaming is cut", async () => {
+    const { up, relay, url } = await setup();
+    const grant = relay.grant(scope());
+    const drain = drainOf(grant);
+    const stream = (
+      await send(url, grant.token, "/v1/stream")
+    ).body!.getReader();
+    await stream.read();
+    expect(drain.drained()).toBe(false);
+    grant.revoke();
+    await expect(cutOff(stream)).rejects.toSatisfy(cutBySocket);
+    await drain.wait();
+    await up.whenClosed(1);
   });
 
   it("cancelling one organization's run cuts only that run's stream; another organization's run on the same connection keeps going", async () => {

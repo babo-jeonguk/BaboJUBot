@@ -17,6 +17,7 @@ import {
 import { inFolder, type Folder } from "@babojubot/files";
 import { relayIdentityHeaders } from "./relay.ts";
 import { passAnswer } from "./answer-flow.ts";
+import { recordUsersEnded } from "./users-ended.ts";
 
 export type RelayInjection = {
   headers: Record<string, string>;
@@ -297,13 +298,15 @@ export function createCredentialRelay(options: {
       });
       signal.addEventListener("abort", stop, { once: true });
       if (signal.aborted) stop();
-      return {
+      const issued: RelayGrant = {
         token,
         organizationId,
         runId,
         failed: failure.signal,
         revoke: stop,
       };
+      recordUsersEnded(issued, Promise.resolve());
+      return issued;
     },
     handle(req, res) {
       void (async () => {
