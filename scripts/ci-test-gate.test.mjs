@@ -1154,11 +1154,17 @@ test("prepares the runtime Docker fixture before the runtime tests and removes i
   const prepare = steps[at("Prepare the runtime Docker fixture")];
   const remove = steps[at("Remove the runtime Docker fixture")];
   const invocation = '--invocation "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"';
-  assert.ok(prepare.run.includes(`prepare ${invocation} --out`));
-  assert.ok(
-    prepare.run.includes('BABOJUBOT_DOCKER_FIXTURE=$out" >> "$GITHUB_ENV"')
+  const script = "node scripts/prepare-runtime-docker-fixture.mjs";
+  assert.equal(
+    prepare.run,
+    [
+      'out="$RUNNER_TEMP/docker-fixture.json"',
+      `${script} prepare ${invocation} --out "$out"`,
+      'echo "BABOJUBOT_DOCKER_FIXTURE=$out" >> "$GITHUB_ENV"',
+      "",
+    ].join("\n")
   );
-  assert.ok(remove.run.endsWith(`remove ${invocation}`));
+  assert.equal(remove.run, `${script} remove ${invocation}`);
   assert.equal(remove.if, "${{ always() }}");
   assert.deepEqual(
     [prepare["timeout-minutes"], remove["timeout-minutes"]],
