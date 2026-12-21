@@ -29,7 +29,6 @@ import {
   processAlive,
 } from "@babojubot/process/test-cleanup";
 import type {
-  ResourceOwner,
   StageDeadline,
   TieredOwner,
 } from "@babojubot/process/test-cleanup";
@@ -39,14 +38,8 @@ import {
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
+import { reportedPid, stageTierMs } from "@babojubot/process/test-support";
 import {
-  reportedPid,
-  stageTierMs,
-  within,
-  withinDeadline,
-} from "@babojubot/process/test-support";
-import {
-  drivenTestFolders,
   failureOf,
   neverAborted,
   testFolders,
@@ -738,50 +731,33 @@ describe("a Postgres left by a killed process", () => {
 
   // 주인이 살아 있는지는 기록한 번호가 아니라 주인이 쥔 연결로 본다. 기록한 번호의 프로그램이 돌아도 연결이 없으면 주인이 죽은 것이다.
   // 주인 기록과 연결은 제품이 만든다: 손으로 쓴 기록이면 해석기가 그 기록을 버려도 같은 결과라 인과를 보지 못한다.
-  // 정리 상한(300초)을 넘는 장면이라 정리 실패를 직접 확인하는 옛 소유자에 그대로 둔다.
   it("takes over a folder whose recorded owner no longer holds its connection, even when its process id belongs to a running program", async () => {
-    const test = drivenTestFolders();
-    const limits = {
-      answerMs: 10_000,
-      endAnswerMs: 5_000,
-      postgresEndMs: 10_000,
-    };
-    const startWaitMs = 265_000;
-    const leftoverStopMs =
-      2 * limits.answerMs +
-      2 * (limits.postgresEndMs + limits.endAnswerMs) +
-      5_000;
-    const dataDir = await acquireClusterFolder(test);
+    const dataDir = await acquireClusterFolder(owner);
     const seen: { postgres?: Postgres } = {};
-    legacyOwnLeftoverStop(
-      test,
-      async () =>
-        legacyStopPostgres(
-          await legacyPostgresIn(dataDir, seen.postgres, limits),
-          limits
-        ),
-      leftoverStopMs
-    );
-    const unrelated = test.ownChild(() =>
+    ownLeftoverStop(async (deadline) => {
+      await stopPostgres(
+        deadline,
+        await postgresIn(deadline, dataDir, seen.postgres)
+      );
+    });
+    const unrelated = owner.ownChild(() =>
       spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
         stdio: "ignore",
       })
     );
-    const { child: holder } = await legacyHoldDatabase(
-      test,
-      `
+    const { child: holder } = await holdDatabase(`
       await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } });
       console.log("ready");
-    `,
-      startWaitMs
-    );
-    const postgres = identified(readPostmaster(dataDir));
+    `);
+    const postgres = await postmasterIdentity(dataDir);
     seen.postgres = postgres;
     const owners = `${dataDir}.owner`;
-    const [generation, ...others] = fs.readdirSync(owners);
+    const [generation, ...others] = await fixture(() => fs.readdirSync(owners));
     expect(others).toEqual([]);
     const recordFile = path.join(owners, generation!);
-    const record: unknown = JSON.parse(fs.readFileSync(recordFile, "utf8"));
+    const record: unknown = await fixture(() =>
+      JSON.parse(fs.readFileSync(recordFile, "utf8"))
+    );
     expect(record).toEqual({
       pid: holder.pid,
       persistent: true,
@@ -789,28 +765,35 @@ describe("a Postgres left by a killed process", () => {
     });
 
     // 주인이 살아 있는 동안은 그 기록으로 거부된다.
-    expect(
-      await embeddedFailure(
-        acquireEmbeddedDatabase(test, { dataDir, persistent: true })
-      )
-    ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: holder.pid });
+    const refusal = await acquireEmbeddedDatabase(
+      owner,
+      { dataDir, persistent: true },
+      { refused: true }
+    );
+    expect(await embeddedFailure(Promise.reject(refusal))).toEqual({
+      code: "EMBEDDED_IN_USE",
+      ownerPid: holder.pid,
+    });
 
     // 주인이 죽어 연결이 닫히고, 기록한 번호는 다른 프로그램에 다시 주어졌다(번호 재사용은 OS가 정해 시험이 일으킬 수 없어, 같은
     // 기록의 번호만 지금 도는 무관한 프로그램의 번호로 바꾼다). 주인 연결의 자리는 제품이 쓴 그대로다.
-    await test.end(holder);
-    fs.writeFileSync(
-      recordFile,
-      JSON.stringify({ ...(record as object), pid: unrelated.pid })
-    );
-    const handle = await acquireEmbeddedDatabase(test, {
+    await owner.end(holder);
+    await fixture(() => {
+      fs.writeFileSync(
+        recordFile,
+        JSON.stringify({ ...(record as object), pid: unrelated.pid })
+      );
+    });
+    const handle = await acquireEmbeddedDatabase(owner, {
       dataDir,
       persistent: true,
     });
-    const { rows } = await handle.db.execute(sql`select 1 as one`);
+    const { rows } = await owner.step("DATABASE_QUERY", async () =>
+      handle.db.execute(sql`select 1 as one`)
+    );
     expect(rows).toEqual([{ one: 1 }]);
-    await test.end(handle);
-    expect(isAlive(unrelated.pid!)).toBe(true);
-    await test.cleanup();
+    await owner.end(handle);
+    expect(await status(() => isAlive(unrelated.pid!))).toBe(true);
   });
 
   // 주인 연결의 소켓 경로는 OS 한도(Linux 107, macOS 103) 안이어야 한다. 임시 폴더를 깊게 바꿔도(boot-check처럼) 이 사용자 전용
@@ -2059,183 +2042,4 @@ function reportFailure(run: () => unknown) {
     throw failure;
   }
   throw new Error("nothing was thrown");
-}
-
-type LegacyLimits = {
-  answerMs: number;
-  endAnswerMs: number;
-  postgresEndMs: number;
-};
-
-/** 정리 상한을 넘어 옛 소유자에 남긴 장면 하나가 쓰는 옛 획득·기다림. */
-function legacyOwnLeftoverStop(
-  resources: ResourceOwner,
-  stop: () => Promise<unknown>,
-  releaseMs: number
-) {
-  return resources.acquire(
-    () => ({ leftover: "the Postgres left in the folder" }),
-    (_leftover, deadline) =>
-      deadline.within(stop(), "the Postgres left in the folder to end"),
-    "the Postgres left in the folder",
-    { releaseMs }
-  );
-}
-
-async function legacyAskServer<T>(
-  url: string,
-  ask: (client: pg.Client) => Promise<T>,
-  limits: LegacyLimits,
-  what: string
-) {
-  const opened = testConnection(url);
-  const close = (limitMs: number, what: string) => {
-    const ended = opened.client.end();
-    opened.socket.destroy();
-    return within(Promise.all([ended, opened.closed]), limitMs, what);
-  };
-  const asked = within(
-    opened.client.connect().then(() => ask(opened.client)),
-    limits.answerMs,
-    what
-  );
-  await Promise.allSettled([asked]);
-  await attemptAll(
-    [
-      () => asked,
-      () => close(limits.answerMs, `${what}, and its connection did not close`),
-    ],
-    what
-  );
-  return asked;
-}
-
-async function legacyRunningPostgresIn(
-  dataDir: string,
-  limits: LegacyLimits
-): Promise<Postgres | undefined> {
-  const lock = orIfMissing(
-    () => fs.readFileSync(path.join(dataDir, "postmaster.pid"), "utf8"),
-    hasErrorCode("ENOENT"),
-    undefined
-  );
-  if (lock === undefined) return undefined;
-  const [, , , port] = lock.split("\n");
-  try {
-    return await legacyAskServer(
-      clusterUrl(Number(port), "postgres"),
-      async (client) => {
-        const { rows } = await client.query<{ dir: string; pid: number }>(
-          "select current_setting('data_directory') as dir, pg_backend_pid() as pid"
-        );
-        const { dir, pid } = rows[0]!;
-        if (fs.realpathSync(dir) !== fs.realpathSync(dataDir))
-          throw new Error(`the server on port ${port} serves ${dir}`);
-        const parent = Number(psField(pid, "ppid", limits.endAnswerMs));
-        if (!(parent > 1))
-          throw new Error(`the parent of backend ${pid} could not be read`);
-        return identified(parent);
-      },
-      limits,
-      `the server on port ${port} did not answer`
-    );
-  } catch (error) {
-    throw new PostgresUnconfirmed(dataDir, { cause: error });
-  }
-}
-
-async function legacyPostgresIn(
-  dataDir: string,
-  known: Postgres | undefined,
-  limits: LegacyLimits
-) {
-  return known ?? (await legacyRunningPostgresIn(dataDir, limits));
-}
-
-async function legacyEndsWithin(
-  target: Postgres,
-  ms: number,
-  limits: LegacyLimits
-): Promise<boolean> {
-  return withinDeadline(
-    ms + limits.endAnswerMs,
-    `Postgres ${target.pid} did not answer whether it ended`,
-    async (deadline) => {
-      const share = deadline.part(ms);
-      await vi.waitUntil(
-        () => stateOf(target) === "ended" || share.remainingMs() === 0,
-        { timeout: deadline.remainingMs(), interval: 50 }
-      );
-      return stateOf(target) === "ended";
-    }
-  );
-}
-
-async function legacyStopPostgres(
-  target: Postgres | undefined,
-  limits: LegacyLimits
-) {
-  if (target === undefined || stateOf(target) === "ended") return;
-  if (!killUnlessGone(target.pid, "SIGQUIT")) return;
-  if (await legacyEndsWithin(target, limits.postgresEndMs, limits)) return;
-  await legacyKillPostgres([target], limits);
-}
-
-async function legacyKillPostgres(targets: Postgres[], limits: LegacyLimits) {
-  await attemptAll([
-    ...targets.map((target) => () => {
-      if (stateOf(target) === "ended") return;
-      if (
-        process.platform !== "win32" &&
-        !killUnlessGone(target.pid, "SIGCONT")
-      )
-        return;
-      killUnlessGone(target.pid);
-    }),
-    ...targets.map((target) => async () => {
-      if (!(await legacyEndsWithin(target, limits.postgresEndMs, limits)))
-        throw new PostgresKept(target.pid, limits.postgresEndMs);
-    }),
-  ]);
-}
-
-function legacyLineReader(child: Spawned, timeoutMs: number) {
-  const lines = createInterface({ input: child.stdout! });
-  const iterator = lines[Symbol.asyncIterator]();
-  return {
-    async next(limit = timeoutMs) {
-      const { value, done } = await within(
-        iterator.next(),
-        limit,
-        `child ${child.pid} did not print a line`
-      );
-      if (done)
-        throw new Error(
-          `child ended before its next line (code ${child.exitCode}, signal ${child.signalCode})`
-        );
-      return value.trim();
-    },
-  };
-}
-
-async function legacyHoldDatabase(
-  resources: ResourceOwner,
-  open: string,
-  timeoutMs: number
-) {
-  const clientModule = fileURLToPath(new URL("./client.ts", import.meta.url));
-  const script = `
-    const db = await import(${JSON.stringify(clientModule)});
-    ${open}
-    setInterval(() => {}, 1000);
-  `;
-  const child = resources.ownChild(() =>
-    spawn(process.execPath, ["--input-type=module", "-e", script], {
-      stdio: ["ignore", "pipe", "inherit"],
-    })
-  );
-  return {
-    child,
-    line: await legacyLineReader(child, timeoutMs).next(),
-  };
 }

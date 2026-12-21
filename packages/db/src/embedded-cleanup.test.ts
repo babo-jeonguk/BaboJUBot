@@ -6,24 +6,18 @@ import {
   callArming,
   type TieredArmingOwner,
 } from "@babojubot/process/call-arming";
-import {
-  drivenTestFolders,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
+import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { loggedCauses, loggedCodes } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
-import { ephemeralCluster } from "./embedded.ts";
-import {
-  acquireEmbeddedCluster,
-  embeddedFailure,
-  ephemeralClusterWaitMs,
-} from "./testing.ts";
+import { EmbeddedPostgresFailure, ephemeralCluster } from "./embedded.ts";
+import { acquireEmbeddedCluster } from "./testing.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 제품이 안에서 만드는 임시 cluster 폴더와 옵션을 얻는 단계. */
     EPHEMERAL_OPTIONS: Record<string, never>;
+    /** 실패할 임시 cluster 폴더에 cluster가 아닌 파일을 두는 단계. */
+    EPHEMERAL_FIXTURE_WRITE: Record<string, never>;
     /** 주인 기록 폴더와 기록 파일을 만들고 읽고 보는 단계. */
     OWNER_RECORD_IO: Record<string, never>;
   }
@@ -132,79 +126,53 @@ function logged() {
 
 const clusterFolders = (dataDir: string) => [dataDir, `${dataDir}.owner`];
 
-/** 실패 주입은 소유자의 획득으로 건다(놓기가 끈다). 주입이 지우기를 막는 폴더는 이보다 먼저 얻어 끈 뒤에 지운다. */
+/** 실패 주입은 소유자의 되돌리기로 건다(놓기가 끈다). 주입이 지우기를 막는 폴더는 이보다 먼저 얻어 끈 뒤에 지운다. */
 function injectUntilCleanup<K extends keyof typeof inject>(
   key: K,
   fault: (typeof inject)[K]
 ) {
-  return owner.acquire(
-    () => {
-      inject[key] = fault;
-      return { key };
-    },
-    async () => {
-      inject[key] = undefined;
-    },
-    "the injected failure"
-  );
+  const token = owner.restore(() => {
+    inject[key] = undefined;
+  }, "the injected failure");
+  inject[key] = fault;
+  return token;
 }
 
 describe("a temporary cluster whose cleanup fails after a failed start", () => {
-  // 정리 상한(300초)을 넘어 이 시험은 옛 소유자에 그대로 둔다: 임시 cluster 옵션 10 + 시작 끝 확인 120 + 정지 140 +
-  // 시작 실패 판정 30 = 300에 주입 30과 console 복원 30이 더해 360초가 된다.
   it("keeps the creation error and records the removal failure", async () => {
-    const legacy = drivenTestFolders();
     // 지우기를 실패시킨 폴더는 시험 정리가 지운다. 정리는 그 폴더를 쓰는 시작 호출의 끝을 확인하고 실패 주입을 끈 뒤에 지운다.
-    const options = await legacy.within(
-      legacy.acquire(
+    const options = await owner.within(
+      owner.acquire(
         () => ephemeralCluster(),
         { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
-        "a temporary cluster folder",
-        { startMs: ephemeralClusterWaitMs }
+        "a temporary cluster folder"
       ),
-      ephemeralClusterWaitMs,
-      "a temporary cluster folder was not made"
+      "EPHEMERAL_OPTIONS"
     );
     // 비어 있지 않은 폴더에는 initdb가 cluster를 만들지 않는다.
-    fs.writeFileSync(path.join(options.dataDir, "unrelated"), "");
+    await owner.step("EPHEMERAL_FIXTURE_WRITE", async () =>
+      fs.writeFileSync(path.join(options.dataDir, "unrelated"), "")
+    );
     const removeError = Object.assign(
       new Error("injected: removing the folder failed"),
       { code: "EACCES" }
     );
-    const doubles = ownedSpy(legacy, () => {
-      const error = vi.spyOn(console, "error");
-      const warn = vi.spyOn(console, "warn");
-      return {
-        mockRestore() {
-          error.mockRestore();
-          warn.mockRestore();
-        },
-        calls: () => [...error.mock.calls, ...warn.mock.calls],
-      };
-    });
-    const logs = () => doubles.calls();
+    const logs = logged();
     const removeFails = {
       at: options.dataDir,
       error: removeError,
       failedAt: [] as string[],
     };
-    legacy.acquire(
-      () => {
-        inject.removeFails = removeFails;
-        return { key: "removeFails" };
-      },
-      async () => {
-        inject.removeFails = undefined;
-      },
-      "the injected failure"
+    injectUntilCleanup("removeFails", removeFails);
+    const refused = await acquireEmbeddedCluster(owner, options, {
+      what: "a cluster start that should fail",
+      refused: true,
+    });
+    expect(refused).toEqual(
+      failureOf(EmbeddedPostgresFailure, {
+        detail: { code: "EMBEDDED_CREATE_FAILED" },
+      })
     );
-    expect(
-      await embeddedFailure(
-        acquireEmbeddedCluster(legacy, options, {
-          what: "a cluster start that should fail",
-        })
-      )
-    ).toEqual({ code: "EMBEDDED_CREATE_FAILED" });
     // 지우기 실패는 그 시험의 cluster 폴더에서 났다.
     expect(removeFails.failedAt).toEqual([options.dataDir]);
     expect(loggedCodes(logs())).toEqual(["EACCES"]);

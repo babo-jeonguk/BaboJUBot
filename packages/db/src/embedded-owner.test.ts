@@ -12,22 +12,16 @@ import {
 } from "@babojubot/process/call-arming";
 import {
   awaitedLater,
-  folderMakeMs,
-  type ResourceOwner,
   type StageDeadline,
 } from "@babojubot/process/test-cleanup";
 import {
   OutputLines,
   lineMatching,
   loggedCauses,
-  within,
-  type Deadline,
 } from "@babojubot/process/test-support";
 import {
-  drivenTestFolders,
   failureOf,
   ownedSpy,
-  ownedStep,
   sameAs,
   testFolders,
 } from "@babojubot/process/testing";
@@ -37,7 +31,7 @@ import {
   ephemeralCluster,
   type EmbeddedOptions,
 } from "./embedded.ts";
-import { acquireEmbeddedCluster, ephemeralClusterWaitMs } from "./testing.ts";
+import { acquireEmbeddedCluster } from "./testing.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -45,6 +39,8 @@ declare module "@babojubot/process/test-support" {
     OWNER_TEMPORARY_FOLDER: Record<string, never>;
     /** 그 아래 시험용 data 폴더를 만드는 단계. */
     OWNER_DATA_FOLDER: Record<string, never>;
+    /** 제품이 안에서 만드는 임시 cluster 폴더와 옵션을 얻는 단계. */
+    EPHEMERAL_OPTIONS: Record<string, never>;
     /** 주인 기록 폴더·파일을 쓰고 읽고 그 자리를 보는 단계. */
     OWNER_RECORD_IO: Record<string, never>;
     /** 주인 연결에 연결하는 실제 일. */
@@ -172,20 +168,15 @@ beforeEach(() => {
   inject.listened = [];
 });
 
-/** 실패 주입은 소유자의 획득으로 건다(놓기가 끈다). */
+/** 실패 주입은 소유자의 되돌리기로 건다(놓기가 끈다). */
 function injectUntilCleanup<
   K extends "recordFails" | "removeFails" | "listenFails" | "closeFails",
 >(key: K, fault: (typeof inject)[K]) {
-  return owner.acquire(
-    () => {
-      inject[key] = fault;
-      return { key };
-    },
-    async () => {
-      inject[key] = undefined;
-    },
-    "the injected failure"
-  );
+  const token = owner.restore(() => {
+    inject[key] = undefined;
+  }, "the injected failure");
+  inject[key] = fault;
+  return token;
 }
 
 /**
@@ -193,7 +184,7 @@ function injectUntilCleanup<
  * 환경은 그 안에서 띄운 cluster를 멈춘 뒤에 되돌린다(되돌리기를 그보다 먼저 맡긴다).
  */
 async function ownTemporaryFolder(name = "babojubot-owner-tmp-") {
-  owner.own(async () => {
+  owner.restore(() => {
     vi.unstubAllEnvs();
   }, "restoring the environment");
   const base = await owner.within(owner.make(name), "OWNER_TEMPORARY_FOLDER");
@@ -205,6 +196,16 @@ async function ownTemporaryFolder(name = "babojubot-owner-tmp-") {
 const folderIn = (base: string, prefix = "babojubot-pg-") =>
   owner.within(owner.make(prefix, base), "OWNER_DATA_FOLDER");
 
+const ownedEphemeralCluster = () =>
+  owner.within(
+    owner.acquire(
+      () => ephemeralCluster(),
+      { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
+      "a temporary cluster folder"
+    ),
+    "EPHEMERAL_OPTIONS"
+  );
+
 /** 일부러 실패시키는 정지는 `failedStop: "judged"`로 넘긴다: 정리는 그 폴더에 Postgres가 없고 들었던 주인 연결이 모두 닫힌 것을 확인했을 때만 그 정지를 끝난 것으로 받는다. */
 async function startOwned(options: EmbeddedOptions, failedStop?: "judged") {
   const cluster = await acquireEmbeddedCluster(owner, options, {
@@ -212,6 +213,15 @@ async function startOwned(options: EmbeddedOptions, failedStop?: "judged") {
     alsoConfirm: ownerConnectionsClosed,
   });
   return { cluster, stop: () => owner.end(cluster) };
+}
+
+/** 거절을 기다리는 시작: 거절된 원인을 돌려주고, 그 시작의 판정은 정리에 맡긴다. */
+function startRefusedOwned(options: EmbeddedOptions, failedStop?: "judged") {
+  return acquireEmbeddedCluster(owner, options, {
+    failedStop,
+    alsoConfirm: ownerConnectionsClosed,
+    refused: true,
+  });
 }
 
 /** 그 연결이 연결되면 "open", 자리가 없거나 거부되면 "closed"로 답한다. 그 밖의 오류는 그대로 던진다. */
@@ -315,137 +325,13 @@ async function ownerConnectionsClosed(deadline: StageDeadline) {
     );
 }
 
-/**
- * 정리 상한(300초)을 넘는 장면은 옛 소유자에 그대로 둔다. 이 도움은 그 장면들이 쓰던 옛 획득·기다림을 같은 뜻으로 제공한다.
- */
-function legacyScene(resources: ResourceOwner) {
-  const ownerAnswerMs = 10_000;
-  const statesEndMs = 2 * ownerAnswerMs;
-  async function listenedStates(
-    wait: <T>(work: Promise<T>, what: string) => Promise<T> = (work, what) =>
-      within(work, ownerAnswerMs, `${what} did not answer`)
-  ): Promise<("open" | "closed")[]> {
-    const checks = inject.listened.map(async (handle) => {
-      const what = `the owner connection ${handle}`;
-      const client = net.connect(handle);
-      const closed = new Promise<void>((resolve) =>
-        client.once("close", () => resolve())
-      );
-      const state = awaitedLater(wait(connectionState(client), what));
-      await Promise.allSettled([state]);
-      client.destroy();
-      await attemptAll(
-        [() => state, () => wait(closed, `${what} to close`)],
-        `${what} was not checked`
-      );
-      return state;
-    });
-    const settled = await Promise.allSettled(checks);
-    await attemptAll(
-      settled.map((result) => () => {
-        if (result.status === "rejected") throw result.reason;
-      }),
-      "the owner connections were not checked"
-    );
-    return settled.flatMap((result) =>
-      result.status === "fulfilled" ? [result.value] : []
-    );
-  }
-  const ownedStates = () =>
-    ownedStep(
-      resources,
-      "the check of the owner connections",
-      () => listenedStates(),
-      statesEndMs
-    );
-  async function ownerConnectionsClosed(deadline: Deadline) {
-    const states = await deadline.within(
-      listenedStates((work, what) => deadline.within(work, what)),
-      "the owner connections to answer"
-    );
-    if (states.some((state) => state !== "closed"))
-      throw new Error(
-        `an owner connection is still open: ${JSON.stringify(states)}`
-      );
-  }
-  async function ownTemporaryFolder(name = "babojubot-owner-tmp-") {
-    const base = await resources.within(
-      resources.make(name),
-      folderMakeMs,
-      "the temporary folder was not made"
-    );
-    resources.own(async () => {
-      vi.unstubAllEnvs();
-    }, "restoring the environment");
-    vi.stubEnv("TMPDIR", base);
-    vi.stubEnv("XDG_RUNTIME_DIR", "");
-    return { base };
-  }
-  const folderIn = (base: string, prefix = "babojubot-pg-") =>
-    resources.within(
-      resources.make(prefix, base),
-      folderMakeMs,
-      "a folder inside the temporary folder was not made"
-    );
-  const ownedEphemeralCluster = () =>
-    resources.within(
-      resources.acquire(
-        () => ephemeralCluster(),
-        { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
-        "a temporary cluster folder",
-        { startMs: ephemeralClusterWaitMs }
-      ),
-      ephemeralClusterWaitMs,
-      "a temporary cluster folder was not made"
-    );
-  async function startOwned(options: EmbeddedOptions, failedStop?: "judged") {
-    const cluster = await acquireEmbeddedCluster(resources, options, {
-      failedStop,
-      alsoConfirm: { confirm: ownerConnectionsClosed, withinMs: ownerAnswerMs },
-    });
-    return { cluster, stop: () => resources.end(cluster) };
-  }
-  function injectUntilCleanup<
-    K extends "recordFails" | "removeFails" | "listenFails" | "closeFails",
-  >(key: K, fault: (typeof inject)[K]) {
-    return resources.acquire(
-      () => {
-        inject[key] = fault;
-        return { key };
-      },
-      async () => {
-        inject[key] = undefined;
-      },
-      "the injected failure"
-    );
-  }
-  return {
-    owner: resources,
-    ownTemporaryFolder,
-    folderIn,
-    ownedEphemeralCluster,
-    startOwned,
-    ownedStates,
-    injectUntilCleanup,
-  };
-}
-
 const privateFolder = (base: string) =>
   path.join(base, `babojubot-${process.getuid!()}`);
 describe.runIf(posix)(
   "the owner connection of an embedded Postgres folder",
   () => {
     // 주인 연결을 연 뒤 기록을 쓰지 못하면, 이번에 연 연결을 닫고 실패한다. 연결이 남으면 주인이 아닌 프로세스가 주인처럼 보인다.
-    // 정리 상한(300초)을 넘어(옛 계산 230+20+30+30=310초) 이 시험은 옛 소유자에 그대로 둔다.
     it("closes the connection it opened when its owner record cannot be written", async () => {
-      const {
-        owner,
-        ownTemporaryFolder,
-        folderIn,
-        startOwned,
-        ownedStates,
-        injectUntilCleanup,
-      } = legacyScene(drivenTestFolders());
       const { base } = await ownTemporaryFolder();
       const failure = Object.assign(
         new Error("injected: the owner record could not be written"),
@@ -457,18 +343,14 @@ describe.runIf(posix)(
         error: failure,
       });
       // 실패를 기대하는 시작도 시작하기 전에 그 멈춤을 맡긴다(잘못 켜지면 정리가 멈춘다).
-      await expect(startOwned({ dataDir, persistent: true })).rejects.toBe(
-        failure
-      );
+      const refused = await startRefusedOwned({ dataDir, persistent: true });
+      expect(refused).toEqual(sameAs(failure));
       await owner.end(recordFailsInjection);
       expect(await ownedStates()).toEqual(["closed"]);
     });
 
     // 한 프로세스가 같은 폴더를 동시에 두 번 열어도 주인 연결은 하나만 남는다. 앞 연결을 덮어 잃으면 내려놓을 때 닫지 못한다.
-    // 정리 상한(300초)을 넘어(옛 계산 120+160+60=340초, 폴더 둘과 환경까지 390초) 이 시험은 옛 소유자에 그대로 둔다.
     it("keeps a single owner connection when one process opens the same folder twice at once", async () => {
-      const { ownTemporaryFolder, folderIn, startOwned, ownedStates } =
-        legacyScene(drivenTestFolders());
       const { base } = await ownTemporaryFolder();
       const dataDir = await folderIn(base);
       const stops: (() => Promise<void>)[] = [];
@@ -485,11 +367,11 @@ describe.runIf(posix)(
         each.status === "rejected" ? [each.reason] : []
       );
       expect(stops).toHaveLength(1);
-      expect(
-        refused.map((reason) =>
-          reason instanceof EmbeddedPostgresFailure ? reason.detail : reason
-        )
-      ).toEqual([{ code: "EMBEDDED_IN_USE", ownerPid: process.pid }]);
+      expect(refused).toEqual([
+        failureOf(EmbeddedPostgresFailure, {
+          detail: { code: "EMBEDDED_IN_USE", ownerPid: process.pid },
+        }),
+      ]);
       expect(await ownedStates()).toEqual(["open"]);
       await stops[0]!();
       expect(await ownedStates()).toEqual(["closed"]);
@@ -497,16 +379,7 @@ describe.runIf(posix)(
 
     // 임시 cluster는 Postgres를 멈춘 뒤 폴더 지우기가 실패해도 주인 연결을 닫는다(둘은 서로 독립이다).
     // 남은 폴더는 주인이 없으니 다음 시작의 남은 cluster 정리가 가져가 지운다.
-    // 정리 상한(300초)을 넘어(옛 계산 120+140+30+30+10+10=340초) 이 시험은 옛 소유자에 그대로 둔다.
     it("releases its owner connection when removing its temporary folder fails after Postgres stopped", async () => {
-      const {
-        owner,
-        ownTemporaryFolder,
-        ownedEphemeralCluster,
-        startOwned,
-        ownedStates,
-        injectUntilCleanup,
-      } = legacyScene(drivenTestFolders());
       await ownTemporaryFolder();
       const options = await ownedEphemeralCluster();
       const failure = Object.assign(
@@ -526,10 +399,10 @@ describe.runIf(posix)(
         "removeFails",
         removeFails
       );
-      await expect(stop()).rejects.toBe(failure);
+      await expect(stop()).rejects.toEqual(sameAs(failure));
       await owner.end(removeFailsInjection);
       // 지우기 실패는 그 시험의 임시 cluster 폴더에서 났다.
-      expect([...new Set(removeFails.failedAt)]).toEqual([options.dataDir]);
+      expect(removeFails.failedAt).toEqual([options.dataDir]);
       expect(await ownedStates()).toEqual(["closed"]);
     });
 
@@ -604,16 +477,7 @@ describe.runIf(posix)(
       expect(peerFailure).toBeUndefined();
     });
 
-    // 정리 상한(300초)을 넘어(옛 계산 120+140+30+30+10+10=340초) 이 시험은 옛 소유자에 그대로 둔다.
     it("fails a temporary stop with the owner connection's close failure", async () => {
-      const {
-        owner,
-        ownTemporaryFolder,
-        ownedEphemeralCluster,
-        startOwned,
-        ownedStates,
-        injectUntilCleanup,
-      } = legacyScene(drivenTestFolders());
       const { base } = await ownTemporaryFolder();
       const options = await ownedEphemeralCluster();
       const failure = Object.assign(
@@ -631,7 +495,7 @@ describe.runIf(posix)(
       await expect(stop()).rejects.toEqual(
         failureOf(EmbeddedPostgresFailure, {
           detail: { code: "EMBEDDED_OWNER_CLOSE_FAILED" },
-          cause: failure,
+          cause: sameAs(failure),
         })
       );
       await owner.end(closeFailsInjection);
@@ -642,16 +506,7 @@ describe.runIf(posix)(
     });
 
     // 주인 기록을 쓰지 못해 이번에 연 연결을 닫을 때 그 닫기도 실패하면, 원래 실패를 그대로 던지고 닫기 실패는 원인 코드로 남긴다.
-    // 정리 상한(300초)을 넘어(옛 계산 120+80+30+30+30+30+30+10+10=370초) 이 시험은 옛 소유자에 그대로 둔다.
     it("keeps the record failure and logs the close failure of the connection it opened", async () => {
-      const {
-        owner,
-        ownTemporaryFolder,
-        folderIn,
-        startOwned,
-        ownedStates,
-        injectUntilCleanup,
-      } = legacyScene(drivenTestFolders());
       const { base } = await ownTemporaryFolder();
       const failure = Object.assign(
         new Error("injected: the owner record could not be written"),
@@ -673,9 +528,9 @@ describe.runIf(posix)(
       const closeFailsInjection = injectUntilCleanup("closeFails", closeFails);
       const logged = ownedSpy(owner, () => vi.spyOn(console, "error"));
       // 실패를 기대하는 시작도 시작하기 전에 그 멈춤을 맡긴다(잘못 켜지면 정리가 멈춘다).
-      await expect(startOwned({ dataDir, persistent: true })).rejects.toBe(
-        failure
-      );
+      const refused = await startRefusedOwned({ dataDir, persistent: true });
+      expect(refused).toEqual(sameAs(failure));
+      // 로그 줄은 문자열 하나라 대상 폴더를 구조 필드로 가릴 수 없다. 같은 시험의 한 줄인지 경로로 본다.
       expect(
         loggedCauses(logged.mock.calls).map(({ line, code }) => ({
           code,
@@ -690,30 +545,38 @@ describe.runIf(posix)(
     });
 
     // 후보 폴더의 검사를 통과해도 실제로 듣기가 실패할 수 있다(소켓을 지원하지 않는 볼륨 등). 그러면 다음 후보(`/tmp`)에서 듣는다.
-    // 정리 상한(300초)을 넘어(옛 계산 120+80+30+30+30+10+10=310초) 이 시험은 옛 소유자에 그대로 둔다.
     it("moves on to the next folder when listening in a candidate fails", async () => {
-      const { ownTemporaryFolder, folderIn, startOwned, injectUntilCleanup } =
-        legacyScene(drivenTestFolders());
       const { base } = await ownTemporaryFolder();
       const first = privateFolder(base);
       const next = privateFolder("/tmp");
-      injectUntilCleanup("listenFails", (handle) =>
-        path.dirname(handle) === first
-          ? Object.assign(new Error(`injected: cannot listen at ${handle}`), {
-              code: "EOPNOTSUPP",
-            })
-          : undefined
-      );
+      const injected: (Error & { code: string })[] = [];
+      injectUntilCleanup("listenFails", (handle) => {
+        if (path.dirname(handle) !== first) return undefined;
+        const failure = Object.assign(
+          new Error(`injected: cannot listen at ${handle}`),
+          { code: "EOPNOTSUPP" }
+        );
+        injected.push(failure);
+        return failure;
+      });
       const dataDir = await folderIn(base);
       const { stop } = await startOwned({ dataDir, persistent: true });
       expect(
-        inject.listens.map(({ handle, failure }) => ({
-          folder: path.dirname(handle),
-          failed: failure !== undefined,
-        }))
+        inject.listens.map(({ handle, failure }) => [
+          path.dirname(handle),
+          failure === undefined
+            ? undefined
+            : [
+                failure === injected[0],
+                "code" in failure ? failure.code : undefined,
+              ],
+        ])
       ).toEqual([
-        { folder: first, failed: true },
-        { folder: next, failed: false },
+        [first, [true, "EOPNOTSUPP"]],
+        [next, undefined],
+      ]);
+      expect(inject.listened.map((handle) => path.dirname(handle))).toEqual([
+        next,
       ]);
       await stop();
     });
@@ -770,24 +633,28 @@ describe.runIf(posix)(
       await stop();
     });
 
-    // 정리 상한(300초)을 넘어(옛 계산 230+20+30+30=310초) 이 시험은 옛 소유자에 그대로 둔다.
     it.skipIf(process.getuid?.() === 0)(
       "moves on to the next folder when a candidate cannot be written",
       async () => {
-        const { owner, ownTemporaryFolder, folderIn, startOwned } =
-          legacyScene(drivenTestFolders());
         const { base } = await ownTemporaryFolder();
         // 남이 읽거나 쓸 수 없는(0o077 조건은 맞는) 폴더지만 이 사용자도 쓸 수 없다(0500).
-        owner.own(
-          () => fsp.chmod(privateFolder(base), 0o700),
-          "restoring the folder permission"
-        );
-        fs.mkdirSync(privateFolder(base), { mode: 0o500 });
+        owner.own(async () => {
+          await fsp.chmod(privateFolder(base), 0o700);
+        }, "restoring the folder permission");
+        await owner.step("OWNER_RECORD_IO", async () => {
+          fs.mkdirSync(privateFolder(base), { mode: 0o500 });
+        });
         const dataDir = await folderIn(base);
         const { stop } = await startOwned({
           dataDir,
           persistent: true,
         });
+        expect(
+          inject.listens.map(({ handle }) => path.dirname(handle))
+        ).toEqual([privateFolder("/tmp")]);
+        expect(inject.listened.map((handle) => path.dirname(handle))).toEqual([
+          privateFolder("/tmp"),
+        ]);
         await stop();
       }
     );

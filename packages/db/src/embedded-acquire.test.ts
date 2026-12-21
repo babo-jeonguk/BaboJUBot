@@ -6,6 +6,7 @@ import {
   TestResourceFailure,
   drivenTestFolders,
   failureOf,
+  sameAs,
   testFolders,
 } from "@babojubot/process/testing";
 import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
@@ -40,23 +41,26 @@ const sharedClusterFolder = () =>
   );
 
 it("keeps the folder and reports a refused start while Postgres still runs in it", async () => {
-  const test = drivenTestFolders();
+  const rounds = testedRoundsOn(outer, manualClock(), "process");
+  const test = rounds.owner;
   // 폴더는 만들기만 한다. 앞 시작(같은 폴더에서 도는 Postgres)은 파일 소유자가 맡는다.
   const dataDir = await sharedClusterFolder();
   await acquireEmbeddedCluster(outer, { dataDir, persistent: true });
   // 같은 폴더의 둘째 시작은 앞 시작이 도는 동안 거절된다. 그 폴더에는 Postgres가 돌아 거절된 시작의 끝을 확인하지 못한다.
-  const refused = await acquireEmbeddedCluster(test, {
-    dataDir,
-    persistent: true,
-  }).then(
-    () => new Error("the second start was not refused"),
-    (error: unknown) => error
+  const refused = await acquireEmbeddedCluster(
+    test,
+    {
+      dataDir,
+      persistent: true,
+    },
+    { refused: true }
   );
-  expect(
-    refused instanceof EmbeddedPostgresFailure ? refused.detail : refused
-  ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: process.pid });
-  const cleaning = test.cleanup();
-  await expect(cleaning).rejects.toEqual(
+  expect(refused).toEqual(
+    failureOf(EmbeddedPostgresFailure, {
+      detail: { code: "EMBEDDED_IN_USE", ownerPid: process.pid },
+    })
+  );
+  await expect(rounds.finish("passed")).rejects.toEqual(
     failureOf(TestResourceFailure, {
       detail: {
         code: "END_UNCONFIRMED",
@@ -64,32 +68,40 @@ it("keeps the folder and reports a refused start while Postgres still runs in it
         after: "start",
       },
       cause: failureOf(AggregateError, {
-        errors: [refused, failureOf(PostgresStillRuns, { dataDir })],
+        errors: [sameAs(refused), failureOf(PostgresStillRuns, { dataDir })],
       }),
     })
   );
+  expect(
+    await outer.step("EMBEDDED_ACQUIRE_EXISTS", async () =>
+      fs.existsSync(dataDir)
+    )
+  ).toBe(true);
   // 지우기는 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 맡긴다. 본문이 그 전에 실패하면 폴더는 남는다.
   outer.adopt(dataDir);
   outer.adopt(`${dataDir}.owner`);
 });
 
 it("keeps the folder and reports a refused database open while Postgres still runs in it", async () => {
-  const test = drivenTestFolders();
+  const rounds = testedRoundsOn(outer, manualClock(), "process");
+  const test = rounds.owner;
   // 폴더는 만들기만 한다. 앞 시작(같은 폴더에서 도는 Postgres)은 파일 소유자가 맡는다.
   const dataDir = await sharedClusterFolder();
   await acquireEmbeddedCluster(outer, { dataDir, persistent: true });
-  const refused = await acquireEmbeddedDatabase(test, {
-    dataDir,
-    persistent: true,
-  }).then(
-    () => new Error("the second open was not refused"),
-    (error: unknown) => error
+  const refused = await acquireEmbeddedDatabase(
+    test,
+    {
+      dataDir,
+      persistent: true,
+    },
+    { refused: true }
   );
-  expect(
-    refused instanceof EmbeddedPostgresFailure ? refused.detail : refused
-  ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: process.pid });
-  const cleaning = test.cleanup();
-  await expect(cleaning).rejects.toEqual(
+  expect(refused).toEqual(
+    failureOf(EmbeddedPostgresFailure, {
+      detail: { code: "EMBEDDED_IN_USE", ownerPid: process.pid },
+    })
+  );
+  await expect(rounds.finish("passed")).rejects.toEqual(
     failureOf(TestResourceFailure, {
       detail: {
         code: "END_UNCONFIRMED",
@@ -97,10 +109,15 @@ it("keeps the folder and reports a refused database open while Postgres still ru
         after: "start",
       },
       cause: failureOf(AggregateError, {
-        errors: [refused, failureOf(PostgresStillRuns, { dataDir })],
+        errors: [sameAs(refused), failureOf(PostgresStillRuns, { dataDir })],
       }),
     })
   );
+  expect(
+    await outer.step("EMBEDDED_ACQUIRE_EXISTS", async () =>
+      fs.existsSync(dataDir)
+    )
+  ).toBe(true);
   // 지우기는 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 맡긴다. 본문이 그 전에 실패하면 폴더는 남는다.
   outer.adopt(dataDir);
   outer.adopt(`${dataDir}.owner`);
