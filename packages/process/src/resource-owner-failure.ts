@@ -153,6 +153,7 @@ type TestResourceMisuseDetail =
   | { code: "SHARED_AFTER_SEPARATE"; what: string }
   | { code: "RESTORE_IN_SEPARATE"; what: string }
   | { code: "SEPARATE_IN_SEPARATE"; what: string }
+  | { code: "USERS_OVER_END"; what: string; usersMs: number; endMs: number }
   | {
       code: "CLEANUP_OVER_LIMIT";
       what: string;
@@ -183,6 +184,8 @@ export type CleanupTerm = {
   what: string;
   term:
     | "end confirmation"
+    | "users' end"
+    | "end confirmation beside the releases"
     | "release"
     | "release or judgement"
     | "independent release"
@@ -256,6 +259,8 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return `${detail.what}: a restore changes what every chain cleaned side by side sees, so it belongs outside the chains`;
     case "SEPARATE_IN_SEPARATE":
       return `${detail.what}: a chain cleaned on its own cannot hold another one`;
+    case "USERS_OVER_END":
+      return `${detail.what}: its users' end limit of ${detail.usersMs} ms is longer than its end limit of ${detail.endMs} ms`;
     case "CLEANUP_OVER_LIMIT":
       return `${detail.what} would make the cleanup take up to ${detail.wMs} ms: ${detail.chain.map(({ what, term, ms }) => `${term} of ${what} ${ms} ms`).join(" + ")}`;
     case "RUNNER_STATE":

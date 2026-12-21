@@ -810,6 +810,16 @@ test("other modules reach runtime and the process package only through their lis
       `import { separateCleanup } from "@babojubot/process/separate-cleanup";\nvoid separateCleanup;\n`,
       "outside",
     ],
+    [
+      "packages/runtime/src/providers/codex.test.ts",
+      `import { stagedCall } from "@babojubot/process/staged-call";\nvoid stagedCall;\n`,
+      "outside",
+    ],
+    [
+      "packages/db/src/client.test.ts",
+      `const { stagedCall } = await import("@babojubot/process/staged-call");\nvoid stagedCall;\n`,
+      "outside",
+    ],
   ];
   for (const [place, code, messageId] of refused)
     assert.deepEqual(
@@ -845,6 +855,10 @@ test("other modules reach runtime and the process package only through their lis
     [
       "packages/runtime/src/providers/process-leftovers-support.ts",
       `import { separateCleanup } from "@babojubot/process/separate-cleanup";\nvoid separateCleanup;\n`,
+    ],
+    [
+      "packages/runtime/src/providers/test-folders.ts",
+      `import { stagedCall } from "@babojubot/process/staged-call";\nvoid stagedCall;\n`,
     ],
     [
       "packages/runtime/src/providers/container.test.ts",

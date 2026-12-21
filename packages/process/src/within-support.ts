@@ -197,6 +197,8 @@ export interface StageCodes {
   CLOSABLE_CLOSE: Record<string, never>;
   /** 정리가 진행 중인 획득의 끝을 확인하는 단계. */
   ACQUISITION_END: Record<string, never>;
+  /** 정리가 멈춘 호출이 설비를 더 쓰지 않게 되기까지. 그 뒤에 다른 것을 놓는다. */
+  ACQUISITION_USERS_END: Record<string, never>;
   /** 본문이 끝을 청한 획득이 먼저 얻어지기를 기다리는 단계. */
   ACQUISITION_BEFORE_END: Record<string, never>;
   /** 주입한 시계로 재는 소유자의 정리 전체를 실제 시간으로 끊는 백스톱. */

@@ -1,0 +1,200 @@
+import { expect, it, vi } from "vitest";
+import { failureOf } from "./failure-of-support.ts";
+import {
+  TestResourceFailure,
+  TestResourceMisuse,
+} from "./resource-owner-failure.ts";
+import { neverAborted } from "./resource-owner-support.ts";
+import { stagedCall } from "./staged-call-support.ts";
+import { awaitedLater } from "./test-cleanup.ts";
+import { testFolders } from "./test-folders.ts";
+import { manualClock } from "./test-support.ts";
+import { outerMarginMs } from "./test-tiers.ts";
+import { testedRoundsOn } from "./tiered-owner-support.ts";
+import { StageTimeout } from "./stage-timeout.ts";
+
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 시험 대상 정리가 단계의 상한을 걸기까지. */
+    STAGED_SCHEDULED: Record<string, never>;
+    /** 시험 대상 정리의 놓기가 시작되기까지. */
+    STAGED_RELEASE: Record<string, never>;
+  }
+}
+
+// 실제 폴더는 바깥 소유자가 얻는다: 시험 대상 소유자는 지운 차례만 적는다.
+const outer = testFolders({ tier: "quick" });
+
+const opened = () => {
+  const clock = manualClock();
+  const removed: string[] = [];
+  const rounds = testedRoundsOn(outer, clock, "process", {
+    lateFailure: vi.fn<(failure: Error) => void>(),
+    removeFolder: async (folder: string) => {
+      removed.push(folder);
+    },
+  });
+  return { clock, removed, ...rounds };
+};
+
+const aroundOpened = {
+  what: "the owner around this round",
+  term: "outer cleanup",
+  ms: 2 * outerMarginMs,
+} as const;
+
+// 바깥 소유자의 단계가 이 회차의 정리 길이 위에 서므로 실제 실행 상한보다 짧게 둔다.
+const runLimits = { endMs: 200_000, usersMs: 79_000 };
+
+/** 끝을 시험이 정하는 호출: `users`를 열면 쓰는 쪽이 끝났다고 알리고, `whole`을 열면 호출이 끝난다. */
+function heldCall(owner: ReturnType<typeof opened>["owner"]) {
+  const users = outer.gate();
+  const whole = outer.gate();
+  const call = stagedCall(
+    owner,
+    async (_signal, handOver) => {
+      handOver(users.wait(neverAborted));
+      await whole.wait(neverAborted);
+      return "result";
+    },
+    "a provider run",
+    runLimits
+  );
+  return { call, users, whole };
+}
+
+it("counts a staged call by its users' end before the releases and its whole end beside them", async () => {
+  const { owner, finish, cleanupMs } = opened();
+  owner.acquire(
+    () => "listener",
+    async () => undefined,
+    "a listener",
+    {
+      releaseCap: 30_000,
+    }
+  );
+  owner.acquire(
+    () => "upstream",
+    async () => undefined,
+    "an upstream",
+    {
+      releaseCap: 30_000,
+    }
+  );
+  const { call, users, whole } = heldCall(owner);
+  // 쓰는 쪽의 끝 뒤 놓기 둘(79,000 + 60,000)보다 호출 전체의 끝(200,000)이 길다.
+  expect(cleanupMs()).toBe(200_000);
+  const big = (what: string) =>
+    owner.acquire(
+      () => "big",
+      async () => undefined,
+      what,
+      {
+        releaseCap: 120_000,
+      }
+    );
+  // 놓기가 더 길어지면 쓰는 쪽의 끝 뒤 갈래가 가장 긴 길이 된다.
+  big("a first big release");
+  expect(cleanupMs()).toBe(79_000 + 120_000 + 60_000);
+  expect(() => big("a second big release")).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "a second big release",
+        wMs: 79_000 + 240_000 + 60_000 + aroundOpened.ms,
+        chain: [
+          { what: "a provider run", term: "users' end", ms: 79_000 },
+          { what: "a second big release", term: "release", ms: 120_000 },
+          { what: "a first big release", term: "release", ms: 120_000 },
+          { what: "an upstream", term: "release", ms: 30_000 },
+          { what: "a listener", term: "release", ms: 30_000 },
+          aroundOpened,
+        ],
+      },
+    })
+  );
+  users.open();
+  whole.open();
+  await owner.within(call, "STAGED_RELEASE");
+  await finish("passed");
+});
+
+it("starts the releases once a staged call's users ended and joins its whole end before the folders", async () => {
+  const { clock, owner, finish, removed } = opened();
+  const order: string[] = [];
+  const released = outer.signal();
+  owner.adopt("a folder");
+  owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+      released.fire();
+    },
+    "a listener"
+  );
+  const { users, whole } = heldCall(owner);
+  const cleaning = awaitedLater(finish("passed"));
+  // 정리는 쓰는 쪽의 끝을 그 상한으로, 호출 전체의 끝을 그 상한으로 함께 기다리기 시작한다.
+  await outer.step("STAGED_SCHEDULED", () =>
+    Promise.all([
+      clock.whenScheduled(runLimits.usersMs),
+      clock.whenScheduled(runLimits.endMs),
+    ])
+  );
+  expect(order).toEqual([]);
+  users.open();
+  await outer.wait(released.arrived, "STAGED_RELEASE");
+  // 호출은 아직 돈다: 폴더는 그 끝을 합친 뒤에 지운다.
+  expect(removed).toEqual([]);
+  whole.open();
+  await cleaning;
+  expect(order).toEqual(["listener released"]);
+  expect(removed).toEqual(["a folder"]);
+});
+
+it("fails a staged call whose users' end does not come within its limit and keeps the folders", async () => {
+  const { clock, owner, finish, removed } = opened();
+  owner.adopt("a folder");
+  const { whole } = heldCall(owner);
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.step("STAGED_SCHEDULED", () =>
+    clock.whenScheduled(runLimits.usersMs)
+  );
+  clock.advance(runLimits.usersMs);
+  whole.open();
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "a provider run",
+        after: "cancel",
+      },
+      cause: failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "ACQUISITION_USERS_END",
+        ms: runLimits.usersMs,
+      }),
+    })
+  );
+  expect(removed).toEqual([]);
+});
+
+it("refuses a staged call whose users' limit is longer than its end limit", async () => {
+  const { owner, finish } = opened();
+  expect(() =>
+    stagedCall(owner, async () => "result", "a provider run", {
+      endMs: 60_000,
+      usersMs: 61_000,
+    })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "USERS_OVER_END",
+        what: "a provider run",
+        usersMs: 61_000,
+        endMs: 60_000,
+      },
+    })
+  );
+  await finish("passed");
+});
