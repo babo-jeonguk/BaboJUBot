@@ -201,6 +201,15 @@ const processEntries = {
   ],
 };
 
+/** 시험 파일이 가져오는 프로세스 입구: 따로 정리하는 사슬(`separate-cleanup`)은 그것을 만드는 도움 파일만 쓴다. */
+const processTestBodyEntries = [
+  ...processEntries.tests,
+  "@babojubot/process/recovery",
+  "@babojubot/process/owned-test",
+  "@babojubot/process/test-runner-adapter",
+  "@babojubot/process/launcher-setup-node",
+];
+
 // rm·rmSync는 recursive일 때만 폴더를 지운다(파일 지우기는 허용). rmdir·rmdirSync는 옵션 없이도 빈 폴더를 지운다.
 const removers = "/^(rm|rmSync|rmdir|rmdirSync)$/";
 const recursiveRemovers = "/^(rm|rmSync)$/";
@@ -703,6 +712,21 @@ export default defineConfig([
             "@babojubot/db": ["@babojubot/db"],
           },
           why: dbScopeWhy,
+        },
+      ],
+    },
+  },
+  {
+    // db 시험은 위 설정이, 프로세스 패키지 자신의 시험은 소유 엔진을 직접 본다.
+    files: [`**/*.{test,spec}.${codeFormats}`],
+    ignores: ["packages/db/**", "packages/process/**"],
+    plugins: { product: productRules },
+    rules: {
+      "product/package-import-scope": [
+        "error",
+        {
+          packages: { "@babojubot/process": processTestBodyEntries },
+          why: "따로 정리하는 사슬을 시험이 고르면 정리 셈을 피하는 길이 됩니다. 사슬은 실행 하나의 자원을 맡는 도움 파일이 만듭니다.",
         },
       ],
     },

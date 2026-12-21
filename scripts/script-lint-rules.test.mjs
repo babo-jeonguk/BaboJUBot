@@ -795,6 +795,21 @@ test("other modules reach runtime and the process package only through their lis
       `import { identity } from "../../../process/src/recovery.ts";\nvoid identity;\n`,
       "outside",
     ],
+    [
+      "packages/runtime/src/providers/container.test.ts",
+      `import { separateCleanup } from "@babojubot/process/separate-cleanup";\nvoid separateCleanup;\n`,
+      "outside",
+    ],
+    [
+      "packages/files/src/folder.test.ts",
+      `const { separateCleanup } = await import("@babojubot/process/separate-cleanup");\nvoid separateCleanup;\n`,
+      "outside",
+    ],
+    [
+      "packages/db/src/client.test.ts",
+      `import { separateCleanup } from "@babojubot/process/separate-cleanup";\nvoid separateCleanup;\n`,
+      "outside",
+    ],
   ];
   for (const [place, code, messageId] of refused)
     assert.deepEqual(
@@ -826,6 +841,14 @@ test("other modules reach runtime and the process package only through their lis
     [
       "packages/runtime/src/providers/attempt-folder.ts",
       `import { removeFolder } from "@babojubot/process/remove-folder";\nvoid removeFolder;\n`,
+    ],
+    [
+      "packages/runtime/src/providers/process-leftovers-support.ts",
+      `import { separateCleanup } from "@babojubot/process/separate-cleanup";\nvoid separateCleanup;\n`,
+    ],
+    [
+      "packages/runtime/src/providers/container.test.ts",
+      `import { testFolders } from "@babojubot/process/testing";\nimport { ownedTest } from "@babojubot/process/owned-test";\nvoid [testFolders, ownedTest];\n`,
     ],
     [
       "packages/runtime/src/providers/recovery.ts",

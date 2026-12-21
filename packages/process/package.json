@@ -16,6 +16,7 @@
     "./test-runner-adapter": "./src/runner-adapter-support.ts",
     "./owned-test": "./src/owned-test.ts",
     "./test-tiers": "./src/test-tiers-entry.ts",
+    "./separate-cleanup": "./src/separate-cleanup-support.ts",
     "./launcher-setup": "./src/launcher-setup-support.ts",
     "./launcher-setup-node": "./src/launcher-setup-node-support.ts"
   },
