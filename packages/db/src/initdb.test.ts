@@ -1,0 +1,283 @@
+import fs from "node:fs";
+import path from "node:path";
+import { BoundChildFailure, type BoundedRun } from "@babojubot/process";
+import {
+  callArming,
+  type TieredArmingOwner,
+} from "@babojubot/process/call-arming";
+import { failureOf, testFolders } from "@babojubot/process/testing";
+import { describe, expect, it, vi } from "vitest";
+import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
+import { initdbLimitMs, initialiseDataDir, stagePrefix } from "./initdb.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 만들기 호출 하나(실제 initdb면 몇 초). */
+    INITDB_CALL: Record<string, never>;
+    /** 시험 폴더를 만들고 읽는 단계. */
+    INITDB_FS: Record<string, never>;
+  }
+}
+
+/**
+ * `result`가 있으면 initdb 대신 그 결과를 내고, 없으면 실제 initdb를 돌린다. `ran`은 돌리려 한 명령,
+ * `afterRun`은 실행이 끝난 직후(옮기기 전)에 시험이 하는 일이다.
+ */
+type TreeArming = {
+  ran: string[];
+  result?: () => Promise<BoundedRun>;
+  afterRun?: () => void;
+};
+const treeCalls = callArming<TreeArming, TieredArmingOwner>();
+
+vi.mock("@babojubot/process", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@babojubot/process")>();
+  return {
+    ...real,
+    runCommand: async (...args: Parameters<typeof real.runCommand>) => {
+      const arming = treeCalls.current();
+      if (!arming) return real.runCommand(...args);
+      arming.ran.push(path.basename(args[0]));
+      const result = await (arming.result?.() ?? real.runCommand(...args));
+      arming.afterRun?.();
+      return result;
+    },
+  };
+});
+
+const owner = testFolders({ tier: "process" });
+
+async function place() {
+  const parent = await owner.within(
+    owner.make("babojubot-initdb-"),
+    "INITDB_FS"
+  );
+  return { parent, dataDir: path.join(parent, "data") };
+}
+
+const create = (arming: TreeArming, dataDir: string) =>
+  owner.step("INITDB_CALL", () =>
+    treeCalls.run(arming, () => initialiseDataDir(dataDir), owner)
+  );
+/** 거절을 그 단계 안에서 값으로 받는다(단계가 받지 못한 거절은 정리가 실패로 알린다). */
+const refusal = (arming: TreeArming, dataDir: string) =>
+  owner.step("INITDB_CALL", () =>
+    treeCalls
+      .run(arming, () => initialiseDataDir(dataDir), owner)
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      )
+  );
+
+const listing = (folder: string) =>
+  owner.step("INITDB_FS", async () => fs.readdirSync(folder).sort());
+/** 남은 옆 폴더가 꼭 하나여야 그 자리를 돌려준다. */
+const onlyStage = (parent: string) =>
+  owner.step("INITDB_FS", async () => {
+    const stages = fs
+      .readdirSync(parent)
+      .filter((name) => name.startsWith(stagePrefix));
+    if (stages.length !== 1)
+      throw new Error(`expected one creation folder, found ${stages.length}`);
+    return path.join(parent, stages[0]!);
+  });
+const exists = (file: string) =>
+  owner.step("INITDB_FS", async () => fs.existsSync(file));
+
+const exited = (code: number): BoundedRun => ({
+  code,
+  signal: null,
+  killed: false,
+  stdout: "",
+  stderr: "",
+});
+const killedAtLimit: BoundedRun = {
+  code: null,
+  signal: "SIGKILL",
+  killed: true,
+  stdout: "",
+  stderr: "",
+};
+
+describe("creating a cluster beside its folder", () => {
+  it.each([
+    { case: "no folder", prepare: () => undefined },
+    {
+      case: "an empty folder",
+      prepare: (dataDir: string) => fs.mkdirSync(dataDir),
+    },
+  ])(
+    "creates the cluster beside $case and moves it there only after initdb ended",
+    async ({ prepare }) => {
+      const { parent, dataDir } = await place();
+      await owner.step("INITDB_FS", async () => prepare(dataDir));
+      const atEnd: { placed?: boolean; staged?: string[] } = {};
+      const arming: TreeArming = {
+        ran: [],
+        afterRun: () => {
+          atEnd.placed = fs.existsSync(path.join(dataDir, "PG_VERSION"));
+          atEnd.staged = fs
+            .readdirSync(parent)
+            .filter((name) => name.startsWith(stagePrefix));
+        },
+      };
+      await create(arming, dataDir);
+      // initdb가 끝난 때 자리에는 아직 cluster가 없고 옆 폴더 하나에서 만들어졌다.
+      expect(atEnd).toEqual({ placed: false, staged: [expect.any(String)] });
+      expect(arming.ran).toHaveLength(1);
+      expect(await exists(path.join(dataDir, "PG_VERSION"))).toBe(true);
+      expect(await listing(parent)).toEqual(["data"]);
+    }
+  );
+
+  it("refuses a folder that already has content without running initdb", async () => {
+    const { parent, dataDir } = await place();
+    await owner.step("INITDB_FS", async () => {
+      fs.mkdirSync(dataDir);
+      fs.writeFileSync(path.join(dataDir, "unrelated"), "");
+    });
+    const arming: TreeArming = { ran: [] };
+    expect(await refusal(arming, dataDir)).toEqual(
+      failureOf(EmbeddedPostgresFailure, {
+        detail: {
+          code: "EMBEDDED_INIT_TARGET_CONFLICT",
+          phase: "prepare",
+          target: "nonempty",
+          stage: "not-created",
+        },
+      })
+    );
+    expect(arming.ran).toEqual([]);
+    expect(await listing(dataDir)).toEqual(["unrelated"]);
+    expect(await listing(parent)).toEqual(["data"]);
+  });
+
+  it("keeps the new cluster beside the folder and leaves the folder alone when content appears there before the move", async () => {
+    const { parent, dataDir } = await place();
+    const arming: TreeArming = {
+      ran: [],
+      afterRun: () => {
+        fs.mkdirSync(dataDir);
+        fs.writeFileSync(path.join(dataDir, "unrelated"), "");
+      },
+    };
+    const refused = await refusal(arming, dataDir);
+    const stage = await onlyStage(parent);
+    expect(refused).toEqual(
+      failureOf(EmbeddedPostgresFailure, {
+        detail: {
+          code: "EMBEDDED_INIT_TARGET_CONFLICT",
+          phase: "publish",
+          target: "nonempty",
+          stage: "kept",
+          stagePath: stage,
+        },
+      })
+    );
+    expect(await exists(path.join(stage, "data", "PG_VERSION"))).toBe(true);
+    expect(await listing(dataDir)).toEqual(["unrelated"]);
+  });
+
+  it.each([
+    { case: "initdb was ended", result: async () => killedAtLimit },
+    {
+      case: "initdb did not end after it was ended",
+      result: () =>
+        Promise.reject(
+          new BoundChildFailure({
+            code: "NOT_ENDED_AFTER_KILL",
+            pid: undefined,
+            graceMs: 0,
+          })
+        ),
+    },
+  ])(
+    "keeps its folder and leaves the place alone at the limit when $case",
+    async ({ result }) => {
+      // 시한에 initdb만 끊으므로 그것이 띄운 postgres가 남아 옆 폴더에 쓰고 있을 수 있다.
+      const { parent, dataDir } = await place();
+      const refused = await refusal({ ran: [], result }, dataDir);
+      const stage = await onlyStage(parent);
+      expect(refused).toEqual(
+        failureOf(EmbeddedPostgresFailure, {
+          detail: {
+            code: "EMBEDDED_INIT_TIMEOUT",
+            limitMs: initdbLimitMs,
+            treeEnd: "unconfirmed",
+            stage: "kept",
+            stagePath: stage,
+          },
+        })
+      );
+      expect(await exists(stage)).toBe(true);
+      expect(await exists(dataDir)).toBe(false);
+    }
+  );
+
+  it("removes its folder when initdb fails", async () => {
+    const { parent, dataDir } = await place();
+    const arming: TreeArming = { ran: [], result: async () => exited(1) };
+    expect(await refusal(arming, dataDir)).toEqual(
+      failureOf(EmbeddedPostgresFailure, {
+        detail: {
+          code: "EMBEDDED_CREATE_FAILED",
+          treeEnd: "confirmed",
+          stage: "removed",
+        },
+      })
+    );
+    expect(await listing(parent)).toEqual([]);
+  });
+
+  it("refuses a second creation of the same folder while one runs", async () => {
+    const { dataDir } = await place();
+    const gate = Promise.withResolvers<BoundedRun>();
+    const first: TreeArming = { ran: [], result: () => gate.promise };
+    const second: TreeArming = { ran: [] };
+    const [firstOutcome, secondOutcome] = await Promise.all([
+      refusal(first, dataDir),
+      refusal(second, dataDir).finally(() => gate.resolve(exited(1))),
+    ]);
+    expect(secondOutcome).toEqual(
+      failureOf(EmbeddedPostgresFailure, {
+        detail: { code: "EMBEDDED_IN_USE", ownerPid: process.pid },
+      })
+    );
+    expect(second.ran).toEqual([]);
+    expect(firstOutcome).toEqual(
+      failureOf(EmbeddedPostgresFailure, {
+        detail: {
+          code: "EMBEDDED_CREATE_FAILED",
+          treeEnd: "confirmed",
+          stage: "removed",
+        },
+      })
+    );
+  });
+
+  it("relies on a folder move that does not replace a folder with content", async () => {
+    const { parent } = await place();
+    const from = path.join(parent, "from");
+    const to = path.join(parent, "to");
+    const moved = await owner.step("INITDB_FS", async () => {
+      fs.mkdirSync(from);
+      fs.writeFileSync(path.join(from, "new"), "");
+      fs.mkdirSync(to);
+      fs.writeFileSync(path.join(to, "kept"), "");
+      try {
+        fs.renameSync(from, to);
+        return { refused: false };
+      } catch (error) {
+        return { refused: true, code: (error as NodeJS.ErrnoException).code };
+      }
+    });
+    // Windows는 대상이 있으면 내용과 상관없이 거절한다(그 code는 CI에서 본다).
+    expect(moved).toEqual(
+      process.platform === "win32"
+        ? { refused: true, code: expect.any(String) }
+        : { refused: true, code: expect.stringMatching(/^(ENOTEMPTY|EEXIST)$/) }
+    );
+    expect(await listing(to)).toEqual(["kept"]);
+  });
+});

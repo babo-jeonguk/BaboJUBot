@@ -97,7 +97,11 @@ it("receives a refused start and removes its folder only after judging no Postgr
   const test = rounds.owner;
   const dataDir = await acquireClusterFolder(test);
   const refusal = new EmbeddedPostgresFailure(
-    { code: "EMBEDDED_EXITED_BEFORE_READY" },
+    {
+      code: "EMBEDDED_EXITED_BEFORE_READY",
+      reason: "unclassified",
+      logTail: "the fake start ended before it was ready",
+    },
     "the fake start ended before it was ready"
   );
   const judged = vi.fn(() => Promise.resolve());
@@ -128,7 +132,11 @@ it("counts the judgement left by a refused start as one step, not as its stop", 
       start: () =>
         Promise.reject(
           new EmbeddedPostgresFailure(
-            { code: "EMBEDDED_EXITED_BEFORE_READY" },
+            {
+              code: "EMBEDDED_EXITED_BEFORE_READY",
+              reason: "unclassified",
+              logTail: "the fake start ended before it was ready",
+            },
             "the fake start ended before it was ready"
           )
         ),
@@ -179,7 +187,11 @@ it("keeps the folder of a refused start and reports the judgement that could not
   const dataDir = await acquireClusterFolder(test);
   const unconfirmed = new Error("the fake judgement saw a Postgres");
   const refusal = new EmbeddedPostgresFailure(
-    { code: "EMBEDDED_EXITED_BEFORE_READY" },
+    {
+      code: "EMBEDDED_EXITED_BEFORE_READY",
+      reason: "unclassified",
+      logTail: "the fake start ended before it was ready",
+    },
     "the fake start ended before it was ready"
   );
   await acquireEmbeddedCluster(

@@ -149,7 +149,7 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
       ),
       "EPHEMERAL_OPTIONS"
     );
-    // 비어 있지 않은 폴더에는 initdb가 cluster를 만들지 않는다.
+    // 내용이 있는 폴더에는 initdb를 돌리기 전에 만들기를 거절한다.
     await owner.step("EPHEMERAL_FIXTURE_WRITE", async () =>
       fs.writeFileSync(path.join(options.dataDir, "unrelated"), "")
     );
@@ -170,7 +170,12 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
     });
     expect(refused).toEqual(
       failureOf(EmbeddedPostgresFailure, {
-        detail: { code: "EMBEDDED_CREATE_FAILED" },
+        detail: {
+          code: "EMBEDDED_INIT_TARGET_CONFLICT",
+          phase: "prepare",
+          target: "nonempty",
+          stage: "not-created",
+        },
       })
     );
     // 지우기 실패는 그 시험의 cluster 폴더에서 났다.

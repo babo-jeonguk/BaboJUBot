@@ -125,13 +125,13 @@ describe("embedded Postgres port", () => {
     });
     expect(refused).toEqual(
       failureOf(EmbeddedPostgresFailure, {
-        detail: { code: "EMBEDDED_EXITED_BEFORE_READY" },
+        detail: {
+          code: "EMBEDDED_EXITED_BEFORE_READY",
+          reason: "port_taken",
+          logTail: expect.any(String),
+        },
       })
     );
-    // bind 원인을 가릴 구조 필드가 제품에 없어 이 줄의 글 단언을 유지한다.
-    expect(() => {
-      throw refused;
-    }).toThrow('could not bind IPv4 address "127.0.0.1"');
     expect(arming.picked).toEqual([]);
     expect(
       await owner.step("EMBEDDED_PORT_FS", async () => fs.existsSync(dataDir))
@@ -152,7 +152,11 @@ describe("embedded Postgres port", () => {
     });
     expect(refused).toEqual(
       failureOf(EmbeddedPostgresFailure, {
-        detail: { code: "EMBEDDED_EXITED_BEFORE_READY" },
+        detail: {
+          code: "EMBEDDED_EXITED_BEFORE_READY",
+          reason: "port_taken",
+          logTail: expect.any(String),
+        },
       })
     );
     expect(arming.picked).toEqual(

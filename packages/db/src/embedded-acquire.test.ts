@@ -136,7 +136,11 @@ it("removes the folder of a refused start after confirming no Postgres runs in i
   );
   expect(refusal).toEqual(
     failureOf(EmbeddedPostgresFailure, {
-      detail: { code: "EMBEDDED_EXITED_BEFORE_READY" },
+      detail: {
+        code: "EMBEDDED_EXITED_BEFORE_READY",
+        reason: "unclassified",
+        logTail: expect.any(String),
+      },
     })
   );
   await rounds.finish("passed");

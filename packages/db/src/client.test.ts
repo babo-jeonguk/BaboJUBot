@@ -368,7 +368,7 @@ describe("embedded Postgres lifetime", () => {
           () => console.log(JSON.stringify({ opened: true })),
           (error) => {
             if (!(error instanceof EmbeddedPostgresFailure)) throw error;
-            console.log(JSON.stringify({ detail: error.detail, message: error.message }));
+            console.log(JSON.stringify(error.detail));
           }
         );
     `;
@@ -395,11 +395,15 @@ describe("embedded Postgres lifetime", () => {
     });
     await owner.wait(outputEnded, "CLIENT_CHILD_OUTPUT_END");
 
-    // 왜 끝났는지 알 수 있어야 한다. 시스템마다 이유가 달라 Postgres가 남긴 말을 그대로 보이므로, 문구 끝에 그 말이 붙었는지만 본다.
-    expect(JSON.parse(output)).toEqual({
-      detail: { code: "EMBEDDED_EXITED_BEFORE_READY" },
-      message: expect.stringMatching(/: \S/),
-    });
+    // 왜 끝났는지와 Postgres가 남긴 로그의 끝은 구조 필드로 본다.
+    const detail = JSON.parse(output) as {
+      code: string;
+      reason: string;
+      logTail: string;
+    };
+    expect(detail.code).toBe("EMBEDDED_EXITED_BEFORE_READY");
+    expect(typeof detail.logTail).toBe("string");
+    expect(detail.logTail).not.toBe("");
   });
 
   it.each([
@@ -1244,7 +1248,7 @@ describe("a Postgres left by a killed process", () => {
       ),
       "CLUSTER_FOLDER"
     );
-    // 비어 있지 않은 폴더에는 initdb가 cluster를 만들지 않는다.
+    // 내용이 있는 폴더에는 initdb를 돌리기 전에 만들기를 거절한다.
     await fixture(() => {
       fs.writeFileSync(path.join(options.dataDir, "unrelated"), "");
     });
@@ -1252,7 +1256,10 @@ describe("a Postgres left by a killed process", () => {
       refused: true,
     });
     expect(await embeddedFailure(Promise.reject(refusal))).toEqual({
-      code: "EMBEDDED_CREATE_FAILED",
+      code: "EMBEDDED_INIT_TARGET_CONFLICT",
+      phase: "prepare",
+      target: "nonempty",
+      stage: "not-created",
     });
     expect(await fixture(() => absenceOf(options.dataDir))).toEqual({
       absent: true,
