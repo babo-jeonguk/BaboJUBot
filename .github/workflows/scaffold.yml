@@ -252,7 +252,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 46
+    timeout-minutes: 36
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -268,10 +268,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
-      # 보고 없이 끊는 시한이라 가장 긴 러너 시한(packages/db/src/client.test.ts 넘겨받기 시험, 18분)과 그 시험 소유자의 정리
-      # (약 4분), 평소 묶음 시간(2분 안쪽)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다.
       - name: Run DB tests
-        timeout-minutes: 27
+        timeout-minutes: 17
         run: pnpm --filter @babojubot/db run test
       - name: Check test exit codes
         timeout-minutes: 3

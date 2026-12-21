@@ -1065,6 +1065,7 @@ const timedJobs = Object.freeze([
     id: "test-db",
     reserveMinutes: 5,
     steps: [
+      { name: "Run DB tests", suites: ["db"], usualMs: 93_000 },
       {
         name: "Check boot script isolation",
         suites: ["boot-check"],
