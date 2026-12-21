@@ -50,12 +50,12 @@ const alonePairs: [string, SuiteLimits, SuiteLimits][] = [
   ],
   [
     "runtime",
-    { tier: "system", owner: { test: true, suite: false } },
+    { tier: "system", owner: { test: true, suite: true } },
     { tier: "process", owner: { test: true, suite: false } },
   ],
 ];
 
-/** 스위트 범위 준비가 있는 db만 스위트 소유자를 둔다(시험 cluster 하나를 실행 전체가 쓴다). */
+/** 스위트 범위 준비가 있는 묶음만 스위트 소유자를 둔다: db는 시험 cluster 하나를, runtime은 파일마다 고정 정책의 relay hub 하나를 함께 쓴다. */
 const packageSuites: [string, SuiteLimits][] = [
   ["contracts", {}],
   ["core", {}],

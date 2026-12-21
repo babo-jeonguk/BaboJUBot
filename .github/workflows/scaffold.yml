@@ -200,7 +200,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 49
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       BABOJUBOT_REQUIRE_DOCKER: "1"
@@ -239,7 +239,7 @@ jobs:
         timeout-minutes: 12
         run: pnpm --filter @babojubot/process run test
       - name: Run runtime tests
-        timeout-minutes: 25
+        timeout-minutes: 29
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime run test
       - name: Check test counts
         if: ${{ !cancelled() }}
@@ -433,7 +433,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
-    timeout-minutes: 88
+    timeout-minutes: 92
     # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -464,7 +464,7 @@ jobs:
         timeout-minutes: 13
         run: pnpm --filter @babojubot/process run test
       - name: Run files and runtime tests
-        timeout-minutes: 26
+        timeout-minutes: 30
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime test
       # 단계 시한: files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)`) 505 s + 그 시험 소유자의 정리
       # 140 s + 평소(main 최근 3회 최대 167 s) + teardown(vitest 기본값 10 s) = 822 s → 14분.
@@ -485,7 +485,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 85
+    timeout-minutes: 90
     # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -516,7 +516,7 @@ jobs:
         timeout-minutes: 12
         run: pnpm --filter @babojubot/process run test
       - name: Run files and runtime tests
-        timeout-minutes: 24
+        timeout-minutes: 29
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime test
       # 단계 시한: files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)`) 505 s + 그 시험 소유자의 정리
       # 140 s + 평소(main 최근 3회 최대 167 s) + teardown(vitest 기본값 10 s) = 822 s → 14분.
