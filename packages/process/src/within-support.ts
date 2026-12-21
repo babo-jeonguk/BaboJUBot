@@ -215,6 +215,8 @@ export interface StageCodes {
   TREE_RUN_END: Record<string, never>;
   /** `ownedConnect`의 CONNECT가 답을 받기까지. */
   CONNECT_ANSWER: Record<string, never>;
+  /** 스위트 전체가 쓰는 자원을 준비하기까지(`runSuiteSetup`). */
+  SUITE_PREPARE: Record<string, never>;
   /** 생명선의 프로그램이 이름을 알리며 연결하기까지. */
   LIFELINE_CONNECT: Record<string, never>;
   /** 생명선의 연결이 닫히기까지(그 프로그램이 끝나기까지). */

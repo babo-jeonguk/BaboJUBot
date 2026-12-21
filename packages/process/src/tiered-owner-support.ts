@@ -413,6 +413,8 @@ export function tieredRoundsOn(
     ReturnType<typeof openStagedDeadline<StageTimeout>>
   >();
   const ends = new WeakMap<OwnerRound, RoundEnd>();
+  // 준비를 마치고 쥔 자원만 남긴 회차: 본문 기한은 닫혔고 새 일은 받지 않는다.
+  const retained = new WeakSet<OwnerRound>();
   const closings = new WeakMap<OwnerRound, Promise<Closed>>();
   // 닫기 시작한 회차의 정리 길이: 등록부가 비워진 뒤에도 바깥 셈과 백스톱이 같은 값을 쓴다.
   const closingMs = new WeakMap<OwnerRound, number>();
@@ -422,7 +424,8 @@ export function tieredRoundsOn(
   /** 일을 시작하는 입구가 모두 지나는 곳: 본문 기한이 지났으면 일을 시작하지 않고 그 실패를 던진다. */
   function liveBody(owning: OwnerRound) {
     const body = bodies.get(owning);
-    if (!body) throw new TestResourceFailure({ code: "CLOSED" });
+    if (!body || retained.has(owning))
+      throw new TestResourceFailure({ code: "CLOSED" });
     body.refusePassed();
     return body;
   }
@@ -945,6 +948,12 @@ export function tieredRoundsOn(
         return Promise.reject(new TestResourceFailure({ code: "CLOSED" }));
       return body.bound(work);
     },
+    /** 본문 기한을 닫고 얻은 것은 그대로 쥔다: 그 뒤 새 일은 받지 않고, 놓기는 `finish`가 한다. 기한이 이미 지났으면 그 실패를 던진다. */
+    retain: () => {
+      const owning = core.current();
+      liveBody(owning).close();
+      retained.add(owning);
+    },
     /** 러너가 준 본문의 끝 값(`status`)으로 회차를 닫고, 다시 던질 기한의 실패와 회차의 실패가 있으면 묶어 던진다. */
     finish: (status: string): Promise<void> =>
       closeRound(status).then(({ rethrown, failures }) => {
@@ -1008,4 +1017,42 @@ export function testedRoundsOn(
   });
   rounds.open();
   return rounds;
+}
+
+/**
+ * 패키지 안 seam: 스위트 전체가 쓰는 자원(vitest globalSetup)을 소유자 하나로 준비한다. 준비는 `boot` 안에 끝나야 하고, 끝나면 얻은 것을
+ * 시한 없이 쥔 채 새 일은 받지 않는다. 돌려준 정리는 몇 번 불러도 한 번만 놓는다. 준비가 실패하면 곧 놓고 그 실패와 정리의 실패를 함께 던진다.
+ */
+export async function runSuiteSetupOn(
+  clock: Clock,
+  prepare: (owner: TieredOwner) => Promise<void>
+): Promise<() => Promise<void>> {
+  const rounds = tieredRoundsOn(clock, "process");
+  rounds.open();
+  try {
+    await rounds.bounded(() =>
+      withinOn(
+        clock,
+        prepare(rounds.owner),
+        stageTierMs.boot,
+        () =>
+          new StageTimeout({
+            budget: "stage",
+            stage: "SUITE_PREPARE",
+            subject: {},
+            ms: stageTierMs.boot,
+          })
+      )
+    );
+    rounds.retain();
+  } catch (failure) {
+    const cleanup = await rounds.settle();
+    throw cleanup.length
+      ? combinedFailure([failure, ...cleanup], "the suite setup failed", {
+          cause: failure,
+        })
+      : failure;
+  }
+  let closing: Promise<void> | undefined;
+  return () => (closing ??= rounds.finish("passed"));
 }

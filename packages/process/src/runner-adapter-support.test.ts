@@ -1,12 +1,12 @@
 import { expect, it } from "vitest";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { TestResourceFailure } from "./resource-owner-failure.ts";
-import { runSuiteSetupOn, suiteRefusal } from "./runner-adapter-support.ts";
+import { suiteRefusal } from "./runner-adapter-support.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { manualClock } from "./test-support.ts";
 import { bodyTierMs, stageTierMs } from "./test-tiers.ts";
-import type { TieredOwner } from "./tiered-owner-support.ts";
+import { runSuiteSetupOn, type TieredOwner } from "./tiered-owner-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
