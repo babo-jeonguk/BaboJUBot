@@ -307,8 +307,8 @@ type EmbeddedArgs<T> =
     ];
 
 /**
- * 시작의 놓기는 제품 정지 상한의 합(`embeddedReleaseMs`)을 받는다. 시작이 서지 않으면 그 폴더에 Postgres가 돌지 않음을 판정하는 놓기가
- * 시작보다 먼저 등록돼 시작보다 늦게 돈다: 판정의 실패는 폴더를 남긴다. 시작이 서면 판정은 할 일이 없어 곧 놓는다(정리 길이가 준다).
+ * 시작의 놓기는 제품 정지 상한의 합(`embeddedReleaseMs`)을 받는다. 시작이 거절되면 같은 획득의 판정이 그 폴더에 Postgres가 돌지
+ * 않음을 확인하고, 판정의 실패는 폴더를 남긴다. 결과는 한 번만 서서 정지와 판정 중 하나만 돈다(정리 길이에도 하나로 센다).
  */
 async function tieredEmbedded<T, V>(
   owner: TieredEmbeddedOwner,
@@ -328,36 +328,18 @@ async function tieredEmbedded<T, V>(
     if (running) throw new PostgresStillRuns(dataDir);
     await alsoConfirm?.(deadline);
   };
-  let started = false;
-  const judgement = owner.acquire(
-    () => ({}),
-    (_token, deadline) => (started ? Promise.resolve() : judge(deadline)),
-    `the end of ${what} unless it started`
-  );
-  const starting = owner.acquire(
-    async () => {
-      const value = await opening.start();
-      started = true;
-      return value;
-    },
-    opening.release,
-    what,
-    {
-      cap: stageTierMs.boot,
-      releaseCap: embeddedReleaseMs(persistent),
-      ...(failedStop === "judged" && {
-        failedRelease: (
-          _failure: unknown,
-          _value: V,
-          deadline: StageDeadline
-        ) => judge(deadline),
-      }),
-    }
-  );
+  const starting = owner.acquire(() => opening.start(), opening.release, what, {
+    cap: stageTierMs.boot,
+    releaseCap: embeddedReleaseMs(persistent),
+    failedStart: (_failure: unknown, deadline: StageDeadline) =>
+      judge(deadline),
+    ...(failedStop === "judged" && {
+      failedRelease: (_failure: unknown, _value: V, deadline: StageDeadline) =>
+        judge(deadline),
+    }),
+  });
   if (refused) return owner.rejection(starting, "EMBEDDED_START");
-  const value = await owner.within(starting, "EMBEDDED_START");
-  await owner.end(judgement);
-  return value;
+  return owner.within(starting, "EMBEDDED_START");
 }
 
 /**

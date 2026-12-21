@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import {
+  TestResourceFailure,
   TestResourceMisuse,
   failureOf,
   sameAs,
@@ -119,22 +120,31 @@ it("keeps the folder of a refused start and reports the judgement that could not
   const test = rounds.owner;
   const dataDir = await acquireClusterFolder(test);
   const unconfirmed = new Error("the fake judgement saw a Postgres");
+  const refusal = new EmbeddedPostgresFailure(
+    { code: "EMBEDDED_EXITED_BEFORE_READY" },
+    "the fake start ended before it was ready"
+  );
   await acquireEmbeddedCluster(
     test,
     { dataDir, persistent: true },
     {
-      start: () =>
-        Promise.reject(
-          new EmbeddedPostgresFailure(
-            { code: "EMBEDDED_EXITED_BEFORE_READY" },
-            "the fake start ended before it was ready"
-          )
-        ),
+      start: () => Promise.reject(refusal),
       alsoConfirm: () => Promise.reject(unconfirmed),
       refused: true,
     }
   );
-  expect(await rounds.settle()).toEqual([sameAs(unconfirmed)]);
+  expect(await rounds.settle()).toEqual([
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "an embedded cluster",
+        after: "start",
+      },
+      cause: failureOf(AggregateError, {
+        errors: [sameAs(refusal), sameAs(unconfirmed)],
+      }),
+    }),
+  ]);
   expect(fs.existsSync(dataDir)).toBe(true);
   owner.adopt(dataDir);
 });
