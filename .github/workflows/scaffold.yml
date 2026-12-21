@@ -200,7 +200,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 49
+    timeout-minutes: 65
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       BABOJUBOT_REQUIRE_DOCKER: "1"
@@ -238,12 +238,22 @@ jobs:
       - name: Run process tests
         timeout-minutes: 12
         run: pnpm --filter @babojubot/process run test
+      - name: Prepare the runtime Docker fixture
+        timeout-minutes: 14
+        run: |
+          out="$RUNNER_TEMP/docker-fixture.json"
+          node scripts/prepare-runtime-docker-fixture.mjs prepare --invocation "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --out "$out"
+          echo "BABOJUBOT_DOCKER_FIXTURE=$out" >> "$GITHUB_ENV"
       - name: Run runtime tests
         timeout-minutes: 29
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime run test
       - name: Check test counts
         if: ${{ !cancelled() }}
         run: node scripts/check-test-reports.mjs --expect process,process-alone,files,runtime,runtime-alone
+      - name: Remove the runtime Docker fixture
+        if: ${{ always() }}
+        timeout-minutes: 2
+        run: node scripts/prepare-runtime-docker-fixture.mjs remove --invocation "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
   test-db:
     name: tests / db
     needs: changes

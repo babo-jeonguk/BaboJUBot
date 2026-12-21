@@ -12,7 +12,6 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { destinationSchema, type RunRequest } from "@babojubot/contracts";
 import {
@@ -44,17 +43,17 @@ import {
   ownedStep,
   neverAborted,
 } from "@babojubot/process/test-cleanup";
+import {
+  fixtureCheckMs,
+  verifyDockerFixture,
+} from "./docker-fixture-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 import { relayHubCloseMs, runnerMs } from "./test-support.ts";
 
 // 실제 Docker에서만 돈다. Linux CI는 BABOJUBOT_REQUIRE_DOCKER=1로 필수로 정해 Docker 확인이 실패하면 건너뛰지 않고 실패한다.
-// 이미지는 Node 공개 이미지에 docker/runner의 시작 프로그램만 얹은 것이라 네 프로바이더가 든 제품 공통 이미지 검사는 아니다.
-const base =
-  process.env.BABOJUBOT_TEST_CONTAINER_BASE || "node:24-bookworm-slim";
-const runnerDir = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../../docker/runner"
-);
+// 이미지는 시험 밖의 준비(scripts/prepare-runtime-docker-fixture.mjs)가 만들고 인계물(BABOJUBOT_DOCKER_FIXTURE)로 넘긴다. 시험은 그 인계물이
+// 이 엔진·지금 재료의 이미지일 때만 쓴다. Node 공개 이미지에 시작 프로그램만 얹은 것이라 제품 공통 이미지 검사는 아니다.
+const fixtureFile = process.env.BABOJUBOT_DOCKER_FIXTURE;
 const dockerCommandMs = 60_000;
 const docker = (args: string[], timeout = dockerCommandMs, input?: string) =>
   execFileSync("docker", args, {
@@ -70,10 +69,6 @@ function removeContainer(id: string) {
 }
 /** 동기 명령이라 기한이 끊지 못하고 각 docker 명령의 상한이 끊는다. */
 const removeContainerMs = 2 * dockerCommandMs + outerMarginMs;
-/** 느린 CI 망에서 기반 이미지(node slim)를 받는 시간을 덮는다. 동기 명령이라 이 상한(`timeout`)이 명령을 끊는다. */
-const imagePullMs = 300_000;
-/** 받아 둔 기반 이미지 위에 시작 프로그램 파일 둘을 얹는 빌드를 덮는다. */
-const imageBuildMs = 300_000;
 /**
  * `inContainer` 다섯 곳, 직접 띄우는 실행 시도 두 곳, 남은 컨테이너 시험의 하나, 격리 확인(`probe`)의 검사 컨테이너 하나다.
  * 파일 끝의 남은 컨테이너 지우기가 이만큼 지울 수 있게 잡는다.
@@ -95,7 +90,13 @@ const available = probeEnvironment({
       ["info", "--format", "{{.ServerVersion}}"],
       dockerCommandMs
     );
-    return missing === undefined ? { value: true } : { missing };
+    if (missing !== undefined) return { missing };
+    return fixtureFile
+      ? { value: fixtureFile }
+      : {
+          missing:
+            "준비한 시험 이미지 인계물이 없다(scripts/prepare-runtime-docker-fixture.mjs prepare로 만들고 BABOJUBOT_DOCKER_FIXTURE로 넘긴다)",
+        };
   },
 });
 
@@ -106,7 +107,7 @@ const providers = providerOwnership(programs);
 
 describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
   const suffix = crypto.randomUUID().slice(0, 8);
-  const image = `babojubot-runner-test-${suffix}`;
+  let image: string;
   let research: unknown[] = [];
   let protectedPorts: number[] = [];
   let settings: ContainerSettings;
@@ -115,30 +116,20 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
   // CI runtime 단계 시한(.github/workflows/scaffold.yml `Run runtime tests`)이 이 러너 시한을 더해 세므로 바뀌면 함께 고친다.
   beforeAll(
     async () => {
-      suite.acquire(
-        () => {
-          if (docker(["image", "ls", "-q", base]).trim() === "")
-            docker(["pull", base], imagePullMs);
-          docker(
-            ["build", "-q", "-t", image, "-f", "-", runnerDir],
-            imageBuildMs,
-            [
-              `FROM ${base}`,
-              "COPY entry.sh /usr/local/bin/babojubot-entry",
-              "COPY relay.mjs /usr/local/lib/babojubot/relay.mjs",
-              "RUN chmod 0755 /usr/local/bin/babojubot-entry",
-              'LABEL babojubot.runner="2"',
-              'ENTRYPOINT ["/usr/local/bin/babojubot-entry"]',
-            ].join("\n")
-          );
-          return image;
-        },
-        async (built) => {
-          docker(["image", "rm", "-f", built]);
-        },
-        "the test image",
-        { releaseMs: dockerCommandMs + outerMarginMs }
-      );
+      // 인계물이 이 엔진·지금 재료의 이미지가 아니면 아무것도 띄우지 않고 실패한다. 이미지는 준비가 회수한다.
+      image = (
+        await ownedStep(
+          suite,
+          "the prepared test image check",
+          () =>
+            verifyDockerFixture({
+              docker: ["docker"],
+              signal: neverAborted,
+              file: available!,
+            }),
+          fixtureCheckMs
+        )
+      ).imageId;
       // hub를 닫으면 연 중계도 함께 닫는다. 제품에 닫기 상한이 없어 시험 공용 상한(`relayHubCloseMs`)을 쓴다.
       const relays = suite.acquire(
         () => createRelayHub(),
@@ -180,7 +171,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
         { releaseMs: orphansRemoveMs(fileContainerRuns) }
       );
     },
-    dockerCommandMs + imagePullMs + imageBuildMs + folderMakeMs + outerMarginMs
+    fixtureCheckMs + folderMakeMs + outerMarginMs
   );
 
   const containersOf = (owner: string) =>
