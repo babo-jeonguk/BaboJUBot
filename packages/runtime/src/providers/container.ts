@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   attemptAll,
   failureCode,
+  settled,
   type Destination,
   type RunRequest,
 } from "@babojubot/contracts";
@@ -616,21 +617,38 @@ export async function removeContainer(
   return false;
 }
 
-export type ContainerLeaseDetail =
-  | { code: "LEASE_ENDED" | "LEASE_LAUNCHED"; container: string }
-  | { code: "REMOVE_UNCONFIRMED"; container: string };
+export type ContainerLeaseDetail = {
+  code: "LEASE_ENDED" | "LEASE_LAUNCHED" | "REMOVE_UNCONFIRMED";
+  container: string;
+};
+
+const leaseMessages: Record<ContainerLeaseDetail["code"], string> = {
+  LEASE_ENDED: "it has ended and cannot be launched",
+  LEASE_LAUNCHED: "it was already launched",
+  REMOVE_UNCONFIRMED:
+    "it could not be removed; it is removed at the next server start",
+};
 
 export class ContainerLeaseFailure extends Error {
   readonly detail: ContainerLeaseDetail;
   constructor(detail: ContainerLeaseDetail, options?: ErrorOptions) {
-    super(detail.code, options);
+    super(
+      `the container ${detail.container}: ${leaseMessages[detail.code]}`,
+      options
+    );
     this.name = "ContainerLeaseFailure";
     this.detail = detail;
   }
 }
 
+/**
+ * 컨테이너 하나의 만들기와 끝을 한 곳이 맡는다. 이름은 만드는 명령보다 먼저 정해지고, 만드는 명령은 한 번만 낸다.
+ * 끝은 몇 번 불러도 같은 하나다: 만드는 명령이 닫힌 뒤에만 지우고 없어졌는지 확인한다. 확인하지 못하면 그 이름으로 실패하고
+ * 다시 쓰지 않으며, 남은 것은 다음 서버 시작의 남은 컨테이너 지우기가 회수한다.
+ */
 export type ContainerLease = {
   readonly name: string;
+  /** `closed`는 만드는 명령이 더는 컨테이너를 만들 수 없게 된 때(그 명령의 끝이나 끄기의 끝)에 이행한다. */
   launch<T>(
     create: (name: string) => T,
     closed: (made: T) => Promise<unknown>
@@ -639,14 +657,34 @@ export type ContainerLease = {
 };
 
 export function reserveContainer(
-  _settings: ContainerSettings,
+  settings: ContainerSettings,
   prefix = "babojubot"
 ): ContainerLease {
   const name = `${prefix}-${crypto.randomUUID()}`;
+  /** 만드는 명령을 내지 않았으면 비어 있다. 내다가 던졌어도 만들어졌을 수 있어 닫힌 것으로 채운다. */
+  let creation: Promise<unknown> | undefined;
+  let ending: Promise<void> | undefined;
+  const refuse = (code: ContainerLeaseDetail["code"]) =>
+    new ContainerLeaseFailure({ code, container: name });
   return {
     name,
-    launch: (create) => create(name),
-    end: async () => undefined,
+    launch(create, closed) {
+      if (ending) throw refuse("LEASE_ENDED");
+      if (creation) throw refuse("LEASE_LAUNCHED");
+      creation = Promise.resolve();
+      const made = create(name);
+      creation = settled(closed(made));
+      return made;
+    },
+    end() {
+      ending ??= (async () => {
+        if (!creation) return;
+        await creation;
+        if (!(await removeContainer(settings, name)))
+          throw refuse("REMOVE_UNCONFIRMED");
+      })();
+      return ending;
+    },
   };
 }
 
@@ -887,7 +925,7 @@ export function createDockerEnvironment(
         );
     },
     async probe(input, signal) {
-      const name = `babojubot-probe-${crypto.randomUUID()}`;
+      const lease = reserveContainer(settings, "babojubot-probe");
       const relay = settings.relay.open({
         identity: { organizationId: "isolation-probe" },
         // 금지 목적지를 목록에 올려 두고도 주소 확인이 막는지 본다.
@@ -913,18 +951,21 @@ export function createDockerEnvironment(
                 required: [],
               },
             };
-            const args = dockerRunArgs(launch, {
-              name,
-              cwd: "/",
-              env: {},
-              args: ["-e", probeScript, JSON.stringify(input)],
-              relay: relay.directory,
-            });
-            const finished = await runDocker(
-              settings,
-              args,
-              probeRunLimitMs,
-              signal
+            const finished = await lease.launch(
+              (name) =>
+                runDocker(
+                  settings,
+                  dockerRunArgs(launch, {
+                    name,
+                    cwd: "/",
+                    env: {},
+                    args: ["-e", probeScript, JSON.stringify(input)],
+                    relay: relay.directory,
+                  }),
+                  probeRunLimitMs,
+                  signal
+                ),
+              (running) => running
             );
             // 정리 단계가 먼저 던지면 이 실패의 끝남 코드·오류 출력이 사라진다. 본문에서 바로 검사한다.
             if (finished.code !== 0)
@@ -934,12 +975,7 @@ export function createDockerEnvironment(
             output = finished.stdout;
           },
           () => relay.close(),
-          async () => {
-            if (!(await removeContainer(settings, name)))
-              throw new Error(
-                `the isolation probe container ${name} could not be removed`
-              );
-          },
+          () => lease.end(),
         ],
         "the isolation probe could not finish"
       );

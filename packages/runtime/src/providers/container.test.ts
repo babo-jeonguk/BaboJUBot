@@ -45,6 +45,7 @@ import {
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import {
+  ContainerLeaseFailure,
   containerRemovalReportMs,
   createDockerEnvironment,
   daemonCheckMs,
@@ -103,6 +104,7 @@ import {
 import type { CredentialRelay } from "./credential-relay.ts";
 import {
   drivenTestFolders,
+  failureOf,
   ownedSpy,
   testFolders,
 } from "@babojubot/process/testing";
@@ -4020,23 +4022,24 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
     const { environment, removals } = await cleanProbe({ "rm-fails": "" });
     warned.mockClear().mockImplementation(() => {});
-    expect(
-      await folders.rejection(
-        probe(environment, { blocked: [], forbidden: [] }),
-        "CONTAINER_PROBE"
-      )
-    ).toHaveProperty(
-      "message",
-      expect.stringMatching(
-        /the isolation probe container babojubot-probe-\S+ could not be removed/
-      )
+    const failure = await folders.rejection(
+      probe(environment, { blocked: [], forbidden: [] }),
+      "CONTAINER_PROBE"
     );
     // 가짜 docker가 rm 때 중계 소켓이 남았는지(`relayOpen`) 기록한다.
-    expect(await removals()).toEqual(
+    const removed = await removals();
+    const container = String(removed[0]?.args[2]);
+    expect(container).toMatch(/^babojubot-probe-/);
+    expect(removed).toEqual(
       Array.from({ length: 3 }, () => ({
-        args: ["rm", "-f", expect.stringMatching(/^babojubot-probe-/)],
+        args: ["rm", "-f", container],
         relayOpen: false,
       }))
+    );
+    expect(failure).toEqual(
+      failureOf(ContainerLeaseFailure, {
+        detail: { code: "REMOVE_UNCONFIRMED", container },
+      })
     );
   });
 
@@ -4081,8 +4084,13 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     expect((ran?.cause as Error | undefined)?.message).toBe(
       "exit 3: probe broke"
     );
-    expect(removed?.message).toMatch(
-      /^the isolation probe container babojubot-probe-\S+ could not be removed$/
+    expect(removed).toEqual(
+      failureOf(ContainerLeaseFailure, {
+        detail: {
+          code: "REMOVE_UNCONFIRMED",
+          container: expect.stringMatching(/^babojubot-probe-/),
+        },
+      })
     );
   });
 });

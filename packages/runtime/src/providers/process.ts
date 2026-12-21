@@ -24,7 +24,7 @@ import {
   dockerClientEnv,
   dockerCommandLimitMs,
   dockerRunArgs,
-  removeContainer,
+  reserveContainer,
   withContainerRemoval,
 } from "./container.ts";
 import { recordProcess } from "./recovery.ts";
@@ -217,32 +217,42 @@ export function startProcess(options: {
 }) {
   const clock = options.clock ?? realClock;
   const maxLineLength = options.maxLineLength ?? defaultMaxLineLength;
-  const name = options.container
-    ? `babojubot-${crypto.randomUUID()}`
-    : undefined;
+  const container = options.container;
+  const lease = container ? reserveContainer(container.settings) : undefined;
+  /** 컨테이너를 만드는 docker 명령은 트리를 끄는 시도가 끝나면 더는 컨테이너를 만들 수 없다. */
+  const creationClosed = Promise.withResolvers<void>();
   requireSupervisor();
   const relay = options.container?.settings.relay.open({
     identity: options.container.relay.identity,
     required: options.container.relay.required,
     inbound: options.container.relay.inbound !== undefined,
   });
-  const tree = launchTree({
-    ...(options.container
-      ? {
-          command: options.container.settings.docker,
-          args: dockerRunArgs(options.container, {
-            name: name!,
-            cwd: options.cwd,
-            env: { ...options.env, ...options.container.env },
-            args: options.args,
-            relay: relay!.directory,
-          }),
-          env: dockerClientEnv({ ...options.env, ...options.container.env }),
-        }
-      : { command: options.command, args: options.args, env: options.env }),
-    cwd: options.cwd,
-    stdio: "pipe",
-  });
+  const tree =
+    container && lease
+      ? lease.launch(
+          (name) =>
+            launchTree({
+              command: container.settings.docker,
+              args: dockerRunArgs(container, {
+                name,
+                cwd: options.cwd,
+                env: { ...options.env, ...container.env },
+                args: options.args,
+                relay: relay!.directory,
+              }),
+              env: dockerClientEnv({ ...options.env, ...container.env }),
+              cwd: options.cwd,
+              stdio: "pipe",
+            }),
+          () => creationClosed.promise
+        )
+      : launchTree({
+          command: options.command,
+          args: options.args,
+          env: options.env,
+          cwd: options.cwd,
+          stdio: "pipe",
+        });
   let finishWithoutLeader = () => {};
   /** 대표가 SIGKILL 뒤에도 끝나지 않아 끄기가 실패하면 대표의 끝을 기다리지 않고 그 실패로 정리한다. */
   const stopTree = () =>
@@ -423,8 +433,12 @@ export function startProcess(options: {
             (error) =>
               `programs this run started could not all be stopped; releasing the run and keeping its recovery record (${failureCode(error)})`,
             async () => {
-              await tree.stop();
-              stopped = true;
+              try {
+                await tree.stop();
+                stopped = true;
+              } finally {
+                creationClosed.resolve();
+              }
             }
           ),
           // 닫히지 않으면(트리를 끄지 못함, 트리 밖의 누군가가 쥠) 상한 뒤 이쪽 끝을 닫고 실패로 남긴다.
@@ -472,14 +486,17 @@ export function startProcess(options: {
             (error) =>
               `a container could not be removed; it is removed at the next server start (${failureCode(error)})`,
             async () => {
-              if (
-                options.container &&
-                !(await removeContainer(options.container.settings, name!))
-              )
+              if (!lease) return;
+              try {
+                await lease.end();
+              } catch (error) {
                 throw Object.assign(
-                  new Error("it was still there after removing it"),
+                  new Error("it was still there after removing it", {
+                    cause: error,
+                  }),
                   { code: "container_left" }
                 );
+              }
               containerGone = true;
             }
           ),
