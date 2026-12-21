@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { NewEvent } from "@babojubot/contracts";
+import { fakeChannelMessageSchema, type NewEvent } from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
 import { testFolders } from "@babojubot/process/testing";
 import { and, eq } from "drizzle-orm";
@@ -21,16 +21,28 @@ import {
   acquireTestDatabase,
   type OwnedTestDatabase,
   databaseRefusal,
+  settledSteps,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 시험 DB에 질의하는 단계. */
+    DATABASE_QUERY: Record<string, never>;
+    /** 시험 DB의 트랜잭션 하나를 장면으로 다루는 단계. */
+    NOTIFICATION_TRANSACTION: Record<string, never>;
+  }
+}
+
 // claim은 DB 전체에서 보낼 항목을 가져가므로, 검사마다 자기 DB에서 자기가 만든 항목만 본다.
-const owner = testFolders();
+const owner = testFolders({ tier: "process" });
 let t: OwnedTestDatabase;
 beforeEach(async () => {
   t = await acquireTestDatabase(owner);
   // 한 검사가 조직 여럿의 실행 시도를 열어 둔다. 가짜 연결의 동시 실행 상한을 풀어 서로 막지 않게 한다.
-  await updateProviderLimit(t.db, "fake", 0);
+  await owner.step("DATABASE_QUERY", () =>
+    updateProviderLimit(t.db, "fake", 0)
+  );
 });
 
 const source = { newId: randomUUID, now: () => new Date() };
@@ -47,21 +59,27 @@ async function organization() {
     { files: [] },
     source
   );
-  await insertOrganizationCreation(t.db, creation);
+  await owner.step("DATABASE_QUERY", () =>
+    insertOrganizationCreation(t.db, creation)
+  );
   const lead = creation.agents[0]!;
-  await insertOwnerMessage(
-    t.db,
-    planOwnerMessage(
-      { organizationId: lead.organizationId, agents: creation.agents },
-      creation.defaultConversation,
-      { body: "시작", delivery: "next_run" },
-      source
+  await owner.step("DATABASE_QUERY", () =>
+    insertOwnerMessage(
+      t.db,
+      planOwnerMessage(
+        { organizationId: lead.organizationId, agents: creation.agents },
+        creation.defaultConversation,
+        { body: "시작", delivery: "next_run" },
+        source
+      )
     )
   );
-  const claimed = await claimNextRun(t.db, lead.id, {
-    tokenDigest: randomUUID(),
-    source,
-  });
+  const claimed = await owner.step("DATABASE_QUERY", () =>
+    claimNextRun(t.db, lead.id, {
+      tokenDigest: randomUUID(),
+      source,
+    })
+  );
   const run = {
     id: claimed!.run.id,
     organizationId: lead.organizationId,
@@ -69,17 +87,19 @@ async function organization() {
     agentRole: "lead" as const,
   };
   const leadMessage = async (body: string) => {
-    const written = await insertAgentMessage(
-      t.db,
-      run,
-      { body },
-      {
-        activity: {
-          source: "control_plane",
-          activity: { type: "org_tool", tool: "send_message", summary: body },
-        },
-        source,
-      }
+    const written = await owner.step("DATABASE_QUERY", () =>
+      insertAgentMessage(
+        t.db,
+        run,
+        { body },
+        {
+          activity: {
+            source: "control_plane",
+            activity: { type: "org_tool", tool: "send_message", summary: body },
+          },
+          source,
+        }
+      )
     );
     if (written.kind !== "ok") throw new Error(written.kind);
     const [event] = written.after.events;
@@ -89,7 +109,9 @@ async function organization() {
 }
 
 const outboxOf = async (organizationId: string) =>
-  (await listOutbox(t.db)).filter((e) => e.organizationId === organizationId);
+  (await owner.step("DATABASE_QUERY", () => listOutbox(t.db))).filter(
+    (e) => e.organizationId === organizationId
+  );
 
 describe("notification outbox", () => {
   it("stores the delivery intent with the Event in the same transaction, once per Event", async () => {
@@ -97,16 +119,33 @@ describe("notification outbox", () => {
     const { messageId, event } = await org.leadMessage("보고합니다");
     // Event를 남긴 transaction이 되돌려지면 전송 의도도 남지 않는다.
     const rollback = new Error("rollback");
-    await expect(
-      t.db.transaction(async (tx) => {
-        const { id: _id, createdAt: _createdAt, ...again } = event;
-        await insertEvent(tx, again as NewEvent);
-        throw rollback;
-      })
-    ).rejects.toBe(rollback);
+    const rolledBack = await owner.step("NOTIFICATION_TRANSACTION", () =>
+      t.db
+        .transaction(async (tx) => {
+          const { id: _id, createdAt: _createdAt, ...again } = event;
+          await insertEvent(tx, again as NewEvent);
+          throw rollback;
+        })
+        .catch((failure: unknown) => {
+          if (failure === rollback) return failure;
+          throw failure;
+        })
+    );
+    expect(rolledBack).toBe(rollback);
 
-    expect(await outboxOf(org.organizationId)).toEqual([
-      expect.objectContaining({
+    expect(
+      (await outboxOf(org.organizationId)).map(
+        ({ organizationId, kind, sourceId, eventId, delivery }) => ({
+          organizationId,
+          kind,
+          sourceId,
+          eventId,
+          delivery,
+        })
+      )
+    ).toEqual([
+      {
+        organizationId: org.organizationId,
         kind: "lead_message",
         sourceId: messageId,
         eventId: event.id,
@@ -117,16 +156,18 @@ describe("notification outbox", () => {
           sentAt: null,
           lastError: null,
         },
-      }),
+      },
     ]);
     expect(
-      await databaseRefusal(
-        t.db.insert(notificationOutbox).values({
-          organizationId: org.organizationId,
-          eventId: event.id,
-          kind: "lead_message",
-          sourceId: messageId,
-        })
+      await owner.step("DATABASE_QUERY", () =>
+        databaseRefusal(
+          t.db.insert(notificationOutbox).values({
+            organizationId: org.organizationId,
+            eventId: event.id,
+            kind: "lead_message",
+            sourceId: messageId,
+          })
+        )
       )
     ).toEqual({
       code: "23505",
@@ -147,7 +188,7 @@ describe("notification outbox", () => {
       { body: "안녕", delivery: "next_run" },
       source
     );
-    await insertOwnerMessage(t.db, plan);
+    await owner.step("DATABASE_QUERY", () => insertOwnerMessage(t.db, plan));
     expect(await outboxOf(org.organizationId)).toEqual([]);
   });
 
@@ -155,23 +196,27 @@ describe("notification outbox", () => {
     const a = await organization();
     const b = await organization();
     const { messageId } = await a.leadMessage("A의 보고");
-    const [created] = await t.db
-      .select({ id: events.id })
-      .from(events)
-      .where(
-        and(
-          eq(events.organizationId, a.organizationId),
-          eq(events.type, "organization.created")
+    const [created] = await owner.step("DATABASE_QUERY", () =>
+      t.db
+        .select({ id: events.id })
+        .from(events)
+        .where(
+          and(
+            eq(events.organizationId, a.organizationId),
+            eq(events.type, "organization.created")
+          )
         )
-      );
+    );
     expect(
-      await databaseRefusal(
-        t.db.insert(notificationOutbox).values({
-          organizationId: b.organizationId,
-          eventId: created!.id,
-          kind: "lead_message",
-          sourceId: messageId,
-        })
+      await owner.step("DATABASE_QUERY", () =>
+        databaseRefusal(
+          t.db.insert(notificationOutbox).values({
+            organizationId: b.organizationId,
+            eventId: created!.id,
+            kind: "lead_message",
+            sourceId: messageId,
+          })
+        )
       )
     ).toEqual({
       code: "23503",
@@ -184,12 +229,17 @@ describe("notification outbox", () => {
 
   it("claims each due entry once, assembles the content, and settles only with the current claim", async () => {
     const org = await organization();
-    const { messageId } = await org.leadMessage("실험 결과를 보고합니다");
+    const { messageId, event } =
+      await org.leadMessage("실험 결과를 보고합니다");
     const now = new Date();
 
-    const [first, second] = await Promise.all([
-      claimNotifications(t.db, { now, leaseMs: lease, limit: 10 }),
-      claimNotifications(t.db, { now, leaseMs: lease, limit: 10 }),
+    const [first, second] = await settledSteps([
+      owner.step("DATABASE_QUERY", () =>
+        claimNotifications(t.db, { now, leaseMs: lease, limit: 10 })
+      ),
+      owner.step("DATABASE_QUERY", () =>
+        claimNotifications(t.db, { now, leaseMs: lease, limit: 10 })
+      ),
     ]);
     const claims = [...first!, ...second!];
     expect(claims).toHaveLength(1);
@@ -203,76 +253,105 @@ describe("notification outbox", () => {
       title: "Research Lead 메시지",
       body: "실험 결과를 보고합니다",
       link: `/orgs/${org.organizationId}/chat/${org.creation.defaultConversation.id}`,
-      createdAt: expect.any(String),
+      createdAt: event.createdAt,
     });
     expect(claim.attempts).toBe(1);
 
     // claim이 살아 있는 동안은 다시 가져가지 않는다.
     expect(
-      await claimNotifications(t.db, { now, leaseMs: lease, limit: 10 })
+      await owner.step("DATABASE_QUERY", () =>
+        claimNotifications(t.db, { now, leaseMs: lease, limit: 10 })
+      )
     ).toEqual([]);
 
     // 만료 뒤 다른 전송이 다시 가져가면, 처음 claim의 늦은 정산은 아무것도 바꾸지 않는다.
     const later = new Date(now.getTime() + lease + 1);
-    const [retaken] = await claimNotifications(t.db, {
-      now: later,
-      leaseMs: lease,
-      limit: 10,
-    });
-    expect(retaken!.id).toBe(claim.id);
-    expect(retaken!.attempts).toBe(2);
-    expect(await settleNotification(t.db, claim, { kind: "sent" }, later)).toBe(
-      false
-    );
-    expect(
-      await settleNotification(
-        t.db,
-        claim,
-        { kind: "failed", error: "늦은 실패" },
-        later
-      )
-    ).toBe(false);
-    expect((await outboxOf(org.organizationId))[0]!.delivery).toMatchObject({
-      status: "pending",
-      attempts: 2,
-      lastError: null,
-    });
-
-    expect(
-      await settleNotification(t.db, retaken!, { kind: "sent" }, later)
-    ).toBe(true);
-    expect((await outboxOf(org.organizationId))[0]!.delivery).toMatchObject({
-      status: "sent",
-      sentAt: later.toISOString(),
-    });
-    // 보낸 항목은 다시 가져가지 않고, 같은 claim의 두 번째 정산도 무시한다.
-    expect(
-      await claimNotifications(t.db, {
-        now: new Date(later.getTime() + 10 * lease),
+    const [retaken] = await owner.step("DATABASE_QUERY", () =>
+      claimNotifications(t.db, {
+        now: later,
         leaseMs: lease,
         limit: 10,
       })
+    );
+    expect(retaken!.id).toBe(claim.id);
+    expect(retaken!.attempts).toBe(2);
+    const baseline = (await outboxOf(org.organizationId))[0]!.delivery;
+    expect(baseline).toEqual({
+      status: "pending",
+      attempts: 2,
+      nextAttemptAt: null,
+      sentAt: null,
+      lastError: null,
+    });
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        settleNotification(t.db, claim, { kind: "sent" }, later)
+      )
+    ).toBe(false);
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        settleNotification(
+          t.db,
+          claim,
+          { kind: "failed", error: "늦은 실패" },
+          later
+        )
+      )
+    ).toBe(false);
+    expect((await outboxOf(org.organizationId))[0]!.delivery).toEqual(baseline);
+
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        settleNotification(t.db, retaken!, { kind: "sent" }, later)
+      )
+    ).toBe(true);
+    const sentDelivery = (await outboxOf(org.organizationId))[0]!.delivery;
+    expect(sentDelivery).toEqual({
+      status: "sent",
+      attempts: 2,
+      nextAttemptAt: null,
+      sentAt: later.toISOString(),
+      lastError: null,
+    });
+    // 보낸 항목은 다시 가져가지 않고, 같은 claim의 두 번째 정산도 무시한다.
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        claimNotifications(t.db, {
+          now: new Date(later.getTime() + 10 * lease),
+          leaseMs: lease,
+          limit: 10,
+        })
+      )
     ).toEqual([]);
     expect(
-      await settleNotification(t.db, retaken!, { kind: "sent" }, later)
+      await owner.step("DATABASE_QUERY", () =>
+        settleNotification(t.db, retaken!, { kind: "sent" }, later)
+      )
     ).toBe(false);
+    expect((await outboxOf(org.organizationId))[0]!.delivery).toEqual(
+      sentDelivery
+    );
   });
 
   it("waits out the retry delay after a failed delivery", async () => {
     const org = await organization();
     await org.leadMessage("재시도할 보고");
     const now = new Date();
-    const [claim] = await claimNotifications(t.db, {
-      now,
-      leaseMs: lease,
-      limit: 10,
-    });
+    const [claim] = await owner.step("DATABASE_QUERY", () =>
+      claimNotifications(t.db, {
+        now,
+        leaseMs: lease,
+        limit: 10,
+      })
+    );
     expect(
-      await settleNotification(
-        t.db,
-        claim!,
-        { kind: "failed", error: "채널 꺼짐" },
-        now
+      await owner.step("DATABASE_QUERY", () =>
+        settleNotification(
+          t.db,
+          claim!,
+          { kind: "failed", error: "채널 꺼짐" },
+          now
+        )
       )
     ).toBe(true);
     expect((await outboxOf(org.organizationId))[0]!.delivery).toEqual({
@@ -283,17 +362,21 @@ describe("notification outbox", () => {
       lastError: "채널 꺼짐",
     });
     expect(
-      await claimNotifications(t.db, {
-        now: new Date(now.getTime() + 999),
+      await owner.step("DATABASE_QUERY", () =>
+        claimNotifications(t.db, {
+          now: new Date(now.getTime() + 999),
+          leaseMs: lease,
+          limit: 10,
+        })
+      )
+    ).toEqual([]);
+    const [again] = await owner.step("DATABASE_QUERY", () =>
+      claimNotifications(t.db, {
+        now: new Date(now.getTime() + 1_000),
         leaseMs: lease,
         limit: 10,
       })
-    ).toEqual([]);
-    const [again] = await claimNotifications(t.db, {
-      now: new Date(now.getTime() + 1_000),
-      leaseMs: lease,
-      limit: 10,
-    });
+    );
     expect(again!.id).toBe(claim!.id);
     expect(again!.attempts).toBe(2);
   });
@@ -302,45 +385,59 @@ describe("notification outbox", () => {
 describe("notification content", () => {
   it("settles an entry whose content cannot be built as a failed attempt and still hands out the others", async () => {
     const org = await organization();
-    const [created] = await t.db
-      .select({ id: events.id })
-      .from(events)
-      .where(
-        and(
-          eq(events.organizationId, org.organizationId),
-          eq(events.type, "organization.created")
+    const [created] = await owner.step("DATABASE_QUERY", () =>
+      t.db
+        .select({ id: events.id })
+        .from(events)
+        .where(
+          and(
+            eq(events.organizationId, org.organizationId),
+            eq(events.type, "organization.created")
+          )
         )
-      );
+    );
     // 원본이 없는 항목(가리키는 메시지가 없다)을 먼저, 정상 항목을 뒤에 둔다.
-    const [broken] = await t.db
-      .insert(notificationOutbox)
-      .values({
-        organizationId: org.organizationId,
-        eventId: created!.id,
-        kind: "lead_message",
-        sourceId: randomUUID(),
-      })
-      .returning();
+    const brokenSourceId = randomUUID();
+    const [broken] = await owner.step("DATABASE_QUERY", () =>
+      t.db
+        .insert(notificationOutbox)
+        .values({
+          organizationId: org.organizationId,
+          eventId: created!.id,
+          kind: "lead_message",
+          sourceId: brokenSourceId,
+        })
+        .returning()
+    );
+    expect(broken!.sourceId).toBe(brokenSourceId);
     const { messageId } = await org.leadMessage("정상 보고");
     const now = new Date();
 
-    const claimed = await claimNotifications(t.db, {
-      now,
-      leaseMs: lease,
-      limit: 10,
-    });
+    const claimed = await owner.step("DATABASE_QUERY", () =>
+      claimNotifications(t.db, {
+        now,
+        leaseMs: lease,
+        limit: 10,
+      })
+    );
     expect(claimed.map((c) => c.notification.sourceId)).toEqual([messageId]);
     const entry = (await outboxOf(org.organizationId)).find(
       (e) => e.id === broken!.id
     )!;
     // 채널에 넘기지 못했어도 전송 시도 하나로 센다(contracts `attempts`).
-    expect(entry.delivery).toMatchObject({
+    expect({
+      status: entry.delivery.status,
+      attempts: entry.delivery.attempts,
+      nextAttemptAt: entry.delivery.nextAttemptAt,
+      sentAt: entry.delivery.sentAt,
+      lastErrorRecorded: entry.delivery.lastError !== null,
+    }).toEqual({
       status: "pending",
       attempts: 1,
       nextAttemptAt: new Date(now.getTime() + 1_000).toISOString(),
+      sentAt: null,
+      lastErrorRecorded: true,
     });
-    // 원인은 기록된다(저장된 글의 내용은 보지 않는다).
-    expect(entry.delivery.lastError?.length).toBeGreaterThan(0);
   });
 });
 
@@ -348,32 +445,50 @@ describe("fake channel record", () => {
   it("keeps one record per notification even when the same notification arrives twice", async () => {
     const org = await organization();
     await org.leadMessage("두 번 보낼 보고");
-    const [claim] = await claimNotifications(t.db, {
-      now: new Date(),
-      leaseMs: lease,
-      limit: 10,
+    const [claim] = await owner.step("DATABASE_QUERY", () =>
+      claimNotifications(t.db, {
+        now: new Date(),
+        leaseMs: lease,
+        limit: 10,
+      })
+    );
+    const first = await owner.step("DATABASE_QUERY", () =>
+      recordFakeChannelMessage(t.db, claim!.notification)
+    );
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        recordFakeChannelMessage(t.db, claim!.notification)
+      )
+    ).toBe(first);
+    const records = (
+      await owner.step("DATABASE_QUERY", () => listFakeChannelMessages(t.db))
+    ).filter((m) => m.organizationId === org.organizationId);
+    expect(records).toHaveLength(1);
+    const record = records[0]!;
+    expect({
+      id: record.id,
+      notificationId: record.notificationId,
+      organizationId: record.organizationId,
+      organizationName: record.organizationName,
+      kind: record.kind,
+      sourceId: record.sourceId,
+      title: record.title,
+      body: record.body,
+      link: record.link,
+      deliveredAtIsValidTime:
+        fakeChannelMessageSchema.safeParse(record).success,
+    }).toEqual({
+      id: first,
+      notificationId: claim!.id,
+      organizationId: org.organizationId,
+      organizationName: "알림 조직",
+      kind: "lead_message",
+      sourceId: claim!.notification.sourceId,
+      title: "Research Lead 메시지",
+      body: "두 번 보낼 보고",
+      link: `/orgs/${org.organizationId}/chat/${org.creation.defaultConversation.id}`,
+      deliveredAtIsValidTime: true,
     });
-    const first = await recordFakeChannelMessage(t.db, claim!.notification);
-    expect(await recordFakeChannelMessage(t.db, claim!.notification)).toBe(
-      first
-    );
-    const records = (await listFakeChannelMessages(t.db)).filter(
-      (m) => m.organizationId === org.organizationId
-    );
-    expect(records).toEqual([
-      {
-        id: first,
-        notificationId: claim!.id,
-        organizationId: org.organizationId,
-        organizationName: "알림 조직",
-        kind: "lead_message",
-        sourceId: claim!.notification.sourceId,
-        title: "Research Lead 메시지",
-        body: "두 번 보낼 보고",
-        link: `/orgs/${org.organizationId}/chat/${org.creation.defaultConversation.id}`,
-        deliveredAt: expect.any(String),
-      },
-    ]);
     // 정산 전이라 전송 기록이 있어도 outbox는 아직 보내지 않은 상태다.
     const [entry] = await outboxOf(org.organizationId);
     expect(entry!.delivery.status).toBe("pending");
@@ -384,18 +499,22 @@ describe("app messages linked to notifications", () => {
   it("links the app message a channel sent to the notification, keyed by the channel name", async () => {
     const org = await organization();
     const { messageId } = await org.leadMessage("답장받을 보고");
-    const [claim] = await claimNotifications(t.db, {
-      now: new Date(),
-      leaseMs: lease,
-      limit: 10,
-    });
+    const [claim] = await owner.step("DATABASE_QUERY", () =>
+      claimNotifications(t.db, {
+        now: new Date(),
+        leaseMs: lease,
+        limit: 10,
+      })
+    );
     const appMessageId = `app-${randomUUID()}`;
     expect(
-      await settleNotification(
-        t.db,
-        claim!,
-        { kind: "sent", link: { channel: "phone", appMessageId } },
-        new Date()
+      await owner.step("DATABASE_QUERY", () =>
+        settleNotification(
+          t.db,
+          claim!,
+          { kind: "sent", link: { channel: "phone", appMessageId } },
+          new Date()
+        )
       )
     ).toBe(true);
 
@@ -407,24 +526,34 @@ describe("app messages linked to notifications", () => {
       conversationId: org.creation.defaultConversation.id,
     };
     expect(
-      await findRepliedNotification(t.db, "phone", { appMessageId })
+      await owner.step("DATABASE_QUERY", () =>
+        findRepliedNotification(t.db, "phone", { appMessageId })
+      )
     ).toEqual(replied);
     expect(
-      await findRepliedNotification(t.db, "phone", {
-        notificationId: claim!.id,
-      })
+      await owner.step("DATABASE_QUERY", () =>
+        findRepliedNotification(t.db, "phone", {
+          notificationId: claim!.id,
+        })
+      )
     ).toEqual(replied);
     // 다른 채널의 같은 번호, 모르는 번호·알림은 가리키는 알림이 없다.
     expect(
-      await findRepliedNotification(t.db, "other", { appMessageId })
+      await owner.step("DATABASE_QUERY", () =>
+        findRepliedNotification(t.db, "other", { appMessageId })
+      )
     ).toBeUndefined();
     expect(
-      await findRepliedNotification(t.db, "phone", { appMessageId: "모름" })
+      await owner.step("DATABASE_QUERY", () =>
+        findRepliedNotification(t.db, "phone", { appMessageId: "모름" })
+      )
     ).toBeUndefined();
     expect(
-      await findRepliedNotification(t.db, "phone", {
-        notificationId: "not-a-uuid",
-      })
+      await owner.step("DATABASE_QUERY", () =>
+        findRepliedNotification(t.db, "phone", {
+          notificationId: "not-a-uuid",
+        })
+      )
     ).toBeUndefined();
   });
 });

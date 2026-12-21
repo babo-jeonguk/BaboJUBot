@@ -4,6 +4,7 @@ import type {
   TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { randomUUID } from "node:crypto";
+import { combinedFailure } from "@babojubot/contracts";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -1139,6 +1140,19 @@ export async function setOrganizationStage(
     .update(organizations)
     .set({ stage })
     .where(eq(organizations.id, organizationId));
+}
+
+/** 함께 출발한 단계를 모두 끝까지 기다린다. 하나라도 실패하면 실패한 원인을 모두 함께 던진다. */
+export async function settledSteps<const S extends readonly Promise<unknown>[]>(
+  steps: S
+) {
+  const settled = await Promise.allSettled(steps);
+  const failures = settled.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : []
+  );
+  if (failures.length > 0)
+    throw combinedFailure(failures, "racing steps failed");
+  return Promise.all(steps);
 }
 
 export type DatabaseRefusal = {
