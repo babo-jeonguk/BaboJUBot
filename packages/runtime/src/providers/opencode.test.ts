@@ -1,24 +1,31 @@
-import { EventEmitter, once } from "node:events";
-import type { Acquiring } from "@babojubot/process/test-cleanup";
 import { spawn } from "node:child_process";
-import { rmSync } from "node:fs";
-import { isDeepStrictEqual } from "node:util";
+import { rmSync, watch } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
-import { describe, it, expect, vi } from "vitest";
+import { isDeepStrictEqual } from "node:util";
+import { describe, expect, it, vi } from "vitest";
 import type { Clock } from "@babojubot/process";
-import { acquireListener, folderMakeMs } from "@babojubot/process/test-cleanup";
 import {
-  ReadyLineFailure,
+  acquireListener,
+  awaitedLater,
+  type Acquiring,
+} from "@babojubot/process/test-cleanup";
+import {
+  loggedCodes,
   manualClock,
-  within,
+  ReadyLineFailure,
 } from "@babojubot/process/test-support";
-import { orIfUnreadable, type RunResult } from "@babojubot/contracts";
+import {
+  attemptEach,
+  combinedFailure,
+  hasErrorCode,
+  orIfUnreadable,
+  type RunResult,
+} from "@babojubot/contracts";
 import {
   failureOf,
   ownedSpy,
-  ownedStep,
   readyLine,
   testFolders,
 } from "@babojubot/process/testing";
@@ -32,121 +39,132 @@ import {
 import {
   required,
   request,
-  runnerMs,
   saying,
-  waitMs,
   openCodeCallLimits,
 } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-const folders = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** OpenCode 시험 폴더가 만들어지기까지. */
+    OPENCODE_FOLDER: Record<string, never>;
+    /** OpenCode 시험의 fixture·상태 파일 읽기. */
+    OPENCODE_FIXTURE_READ: Record<string, never>;
+    /** OpenCode 시험의 fixture·상태 파일 쓰기. */
+    OPENCODE_FIXTURE_WRITE: Record<string, never>;
+    /** 맡긴 OpenCode 준비 확인이 끝나기까지. */
+    OPENCODE_READINESS: Record<string, never>;
+    /** 맡긴 OpenCode 모델 목록 조회가 끝나기까지. */
+    OPENCODE_LIST_MODELS: Record<string, never>;
+    /** 제품이 활성화 쉼 타이머를 걸기까지. */
+    OPENCODE_PAUSE: Record<string, never>;
+    /** 가짜 서버가 다시 묻는 요청을 받기까지. */
+    OPENCODE_NOTICE: Record<string, never>;
+    /** 가짜 서버가 시작 gate 파일을 남기기까지. */
+    OPENCODE_GATE_STAT: Record<string, never>;
+    /** 가짜 서버의 시작 gate 도착 파일이 보이기까지. */
+    OPENCODE_GATE_REACHED: Record<string, never>;
+    /** 가짜 서버가 붙잡아 둔 로그인 파일의 도착 표시를 보는 단계. */
+    OPENCODE_HOLD_STAT: Record<string, never>;
+    /** 가짜 서버가 붙잡아 둔 로그인 파일이 보이기까지. */
+    OPENCODE_HOLD_REACHED: Record<string, never>;
+    /** 붙잡아 둔 로그인 파일을 지우는 단계. */
+    OPENCODE_HOLD_RELEASE: Record<string, never>;
+    /** 실행이 시작됐다는 진행 알림이 오기까지. */
+    OPENCODE_RUN_BEGAN: Record<string, never>;
+    /** 완료한 요청의 타이머가 시계에 남았는지 보는 단계. */
+    OPENCODE_TIMER_SCHEDULED: Record<string, never>;
+    /** 가짜 서버의 요청 계약 확인 HTTP 요청. */
+    OPENCODE_SIMULATOR_REQUEST: Record<string, never>;
+    /** 다른 실행이 끝나기 전에 경합 도착 신호를 기다리는 단계. */
+    OPENCODE_RACE_SIGNAL: Record<string, never>;
+  }
+}
+
+const folders = testFolders({ tier: "process" });
 /** 조회는 가짜 프로그램 하나의 시작부터 끝까지라 그 연결의 모델 목록 상한으로 기다린다. */
 const modelRefusal = (listing: Acquiring<unknown>) =>
-  folders.rejection(
-    listing,
-    openCodeCallLimits.listModels,
-    "the model list was not refused"
-  );
+  folders.rejection(listing, "OPENCODE_LIST_MODELS");
 const providers = providerOwnership(folders);
 const createOpenCodeProvider = providers.owning(
   unownedOpenCodeProvider,
   openCodeCallLimits
 );
-it(
-  "runs an isolated v2 server per attempt, uses a free model, and stops it after success",
-  async () => {
-    const root = await folders.within(
-      folders.make("opencode-test-"),
-      folderMakeMs,
-      "the test folder was not made"
-    );
-    const provider = createOpenCodeProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-      ],
-    });
-    expect(
-      await folders.within(
-        provider.adapter.checkReadiness(new AbortController().signal),
-        openCodeCallLimits.checkReadiness,
-        "the readiness check did not end"
-      )
-    ).toMatchObject({ status: "ready" });
-    const input = request();
-    input.instructions = [{ path: "role.md", content: "제품 역할 지침" }];
-    const result = await folders.within(
-      provider.adapter.execute(input, {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      }),
-      openCodeCallLimits.execute,
-      "the run did not end"
-    );
-    expect(result.stopReason).toBe("completed");
-    expect(result.nextSession?.id).toMatch(/^ses_/);
-    expect(result.usage).toEqual({
-      inputTokens: 12,
-      outputTokens: 3,
-      cacheReadTokens: 5,
-      cacheWriteTokens: 0,
-      costUsd: 0,
-    });
-  },
-  runnerMs(
-    [
-      folderMakeMs,
-      openCodeCallLimits.checkReadiness,
-      openCodeCallLimits.execute,
+it("runs an isolated v2 server per attempt, uses a free model, and stops it after success", async () => {
+  const root = await folders.within(
+    folders.make("opencode-test-"),
+    "OPENCODE_FOLDER"
+  );
+  const provider = createOpenCodeProvider({
+    dataDir: root,
+    command: [
+      process.execPath,
+      path.resolve("test-fixtures/opencode-simulator.mjs"),
     ],
-    2
-  )
-);
+  });
+  expect(
+    await folders.within(
+      provider.adapter.checkReadiness(new AbortController().signal),
+      "OPENCODE_READINESS"
+    )
+  ).toMatchObject({ status: "ready" });
+  const input = request();
+  input.instructions = [{ path: "role.md", content: "제품 역할 지침" }];
+  const result = await folders.within(
+    provider.adapter.execute(input, {
+      signal: new AbortController().signal,
+      emit: async () => {},
+    }),
+    "PROVIDER_EXECUTE"
+  );
+  expect(result.stopReason).toBe("completed");
+  expect(result.nextSession?.id).toMatch(/^ses_/);
+  expect(result.usage).toEqual({
+    inputTokens: 12,
+    outputTokens: 3,
+    cacheReadTokens: 5,
+    cacheWriteTokens: 0,
+    costUsd: 0,
+  });
+});
 
-it(
-  "keeps its SSE stream alive beyond the startup timeout",
-  async () => {
-    const root = await folders.within(
-      folders.make("opencode-long-"),
-      folderMakeMs,
-      "the long-run folder was not made"
-    );
-    const provider = createOpenCodeProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-      ],
-    });
-    const input = request();
-    input.wakeReasons = saying("느린 작업")(
-      input.access,
-      input.identity
-    ).wakeReasons;
-    const result = await folders.within(
-      provider.adapter.execute(input, {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      }),
-      openCodeCallLimits.execute,
-      "the run did not end"
-    );
-    expect(result.stopReason).toBe("completed");
-  },
-  runnerMs([folderMakeMs, openCodeCallLimits.execute])
-);
+it("keeps its SSE stream alive beyond the startup timeout", async () => {
+  const root = await folders.within(
+    folders.make("opencode-long-"),
+    "OPENCODE_FOLDER"
+  );
+  const provider = createOpenCodeProvider({
+    dataDir: root,
+    command: [
+      process.execPath,
+      path.resolve("test-fixtures/opencode-simulator.mjs"),
+    ],
+  });
+  const input = request();
+  input.wakeReasons = saying("느린 작업")(
+    input.access,
+    input.identity
+  ).wakeReasons;
+  const result = await folders.within(
+    provider.adapter.execute(input, {
+      signal: new AbortController().signal,
+      emit: async () => {},
+    }),
+    "PROVIDER_EXECUTE"
+  );
+  expect(result.stopReason).toBe("completed");
+});
 
 describe("usage numbers outside the contract", () => {
   async function run(usage: { before: unknown; after: unknown }) {
     const root = await folders.within(
       folders.make("opencode-usage-"),
-      folderMakeMs,
-      "the usage folder was not made"
+      "OPENCODE_FOLDER"
     );
     const file = path.join(root, "usage.json");
-    await writeFile(file, JSON.stringify(usage));
+    await folders.step("OPENCODE_FIXTURE_WRITE", () =>
+      writeFile(file, JSON.stringify(usage))
+    );
     return await folders.within(
       createOpenCodeProvider({
         dataDir: root,
@@ -160,72 +178,63 @@ describe("usage numbers outside the contract", () => {
         signal: new AbortController().signal,
         emit: async () => {},
       }),
-      openCodeCallLimits.execute,
-      "the run did not end"
+      "PROVIDER_EXECUTE"
     );
   }
 
-  it(
-    "leaves a decreased, fractional or unsafe session total unreported and keeps the success and the other figures",
-    async () => {
-      const warn = ownedSpy(folders, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
-      const result = await run({
-        before: {
-          tokens: { input: 100, output: 50, cache: { read: 10, write: 0 } },
-          cost: 0.5,
+  it("leaves a decreased, fractional or unsafe session total unreported and keeps the success and the other figures", async () => {
+    const warn = ownedSpy(folders, () =>
+      vi.spyOn(console, "warn")
+    ).mockImplementation(() => {});
+    const result = await run({
+      before: {
+        tokens: { input: 100, output: 50, cache: { read: 10, write: 0 } },
+        cost: 0.5,
+      },
+      after: {
+        tokens: {
+          input: 90,
+          output: 60.5,
+          cache: { read: 2 ** 53, write: 3 },
         },
-        after: {
-          tokens: {
-            input: 90,
-            output: 60.5,
-            cache: { read: 2 ** 53, write: 3 },
-          },
-          cost: 0.75,
-        },
-      });
-      expect(result.stopReason).toBe("completed");
-      expect(result.nextSession?.id).toMatch(/^ses_/);
-      expect(result.usage).toEqual({
-        inputTokens: null,
-        outputTokens: null,
-        cacheReadTokens: null,
-        cacheWriteTokens: 3,
-        costUsd: 0.25,
-      });
-      expect(warn.mock.calls.map((call) => call.join(" "))).toEqual([
-        expect.stringMatching(/inputTokens.*negative_result/),
-        expect.stringMatching(/outputTokens.*invalid_value/),
-        expect.stringMatching(/cacheReadTokens.*invalid_value/),
-      ]);
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+        cost: 0.75,
+      },
+    });
+    expect(result.stopReason).toBe("completed");
+    expect(result.nextSession?.id).toMatch(/^ses_/);
+    expect(result.usage).toEqual({
+      inputTokens: null,
+      outputTokens: null,
+      cacheReadTokens: null,
+      cacheWriteTokens: 3,
+      costUsd: 0.25,
+    });
+    expect(warn.mock.calls.map((call) => call.join(" "))).toEqual([
+      expect.stringMatching(/inputTokens.*negative_result/),
+      expect.stringMatching(/outputTokens.*invalid_value/),
+      expect.stringMatching(/cacheReadTokens.*invalid_value/),
+    ]);
+  });
 
-  it(
-    "reads an unreported starting total as zero but not a bad one",
-    async () => {
-      ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-        () => {}
-      );
-      const result = await run({
-        before: { tokens: { input: -1, output: 0 }, cost: null },
-        after: {
-          tokens: { input: 10, output: 4, cache: { read: 5, write: 1 } },
-          cost: 0.1,
-        },
-      });
-      expect(result.usage).toEqual({
-        inputTokens: null,
-        outputTokens: 4,
-        cacheReadTokens: 5,
-        cacheWriteTokens: 1,
-        costUsd: 0.1,
-      });
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+  it("reads an unreported starting total as zero but not a bad one", async () => {
+    ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
+      () => {}
+    );
+    const result = await run({
+      before: { tokens: { input: -1, output: 0 }, cost: null },
+      after: {
+        tokens: { input: 10, output: 4, cache: { read: 5, write: 1 } },
+        cost: 0.1,
+      },
+    });
+    expect(result.usage).toEqual({
+      inputTokens: null,
+      outputTokens: 4,
+      cacheReadTokens: 5,
+      cacheWriteTokens: 1,
+      costUsd: 0.1,
+    });
+  });
 });
 
 // OpenCode 2.2.6 `session.execution.failed`의 data.error(type·선택 status)만 읽어 제품 문구로 알린다.
@@ -236,11 +245,12 @@ describe("failed executions", () => {
   async function run(failing: { error: unknown; foreign?: boolean }) {
     const root = await folders.within(
       folders.make("opencode-failed-"),
-      folderMakeMs,
-      "the failed-run folder was not made"
+      "OPENCODE_FOLDER"
     );
     const file = path.join(root, "fail.json");
-    await writeFile(file, JSON.stringify(failing));
+    await folders.step("OPENCODE_FIXTURE_WRITE", () =>
+      writeFile(file, JSON.stringify(failing))
+    );
     const activities: unknown[] = [];
     const input = request();
     const result = await folders.within(
@@ -258,10 +268,13 @@ describe("failed executions", () => {
           activities.push(activity);
         },
       }),
-      openCodeCallLimits.execute,
-      "the run did not end"
+      "PROVIDER_EXECUTE"
     );
-    const prompts = (await readFile(file + ".prompts", "utf8"))
+    const prompts = (
+      await folders.step("OPENCODE_FIXTURE_READ", () =>
+        readFile(file + ".prompts", "utf8")
+      )
+    )
       .trim()
       .split("\n").length;
     return { result, activities, prompts, token: input.access.token };
@@ -284,66 +297,44 @@ describe("failed executions", () => {
     );
   };
 
-  it(
-    "reports a refused request with a safe reason, not as login required, and sends the prompt once",
-    async () => {
-      const { result, activities, prompts, token } = await run({
-        error: tainted("provider.invalid-request", 400),
-      });
-      expect(result).toMatchObject({
-        stopReason: "failed",
-        usage: null,
-        error:
-          "모델 서비스가 요청을 거부했습니다(HTTP 400). 도구 정의나 입력이 이 모델과 맞지 않을 수 있습니다.",
-      });
-      expect(result.errorCode ?? null).toBeNull();
-      expect(prompts).toBe(1);
-      expect(exposes(result, token) || exposes(activities, token)).toBe(false);
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+  it("reports a refused request with a safe reason, not as login required, and sends the prompt once", async () => {
+    const { result, activities, prompts, token } = await run({
+      error: tainted("provider.invalid-request", 400),
+    });
+    expect(result).toMatchObject({
+      stopReason: "failed",
+      usage: null,
+      error:
+        "모델 서비스가 요청을 거부했습니다(HTTP 400). 도구 정의나 입력이 이 모델과 맞지 않을 수 있습니다.",
+    });
+    expect(result.errorCode ?? null).toBeNull();
+    expect(prompts).toBe(1);
+    expect(exposes(result, token) || exposes(activities, token)).toBe(false);
+  });
 
-  it(
-    "leaves the status out when OpenCode gives none or an invalid one",
-    async () => {
-      for (const status of [undefined, 999, 400.5]) {
-        const { result } = await run({
-          error: { ...tainted("provider.invalid-request"), status },
-        });
-        expect(result.error, String(status)).toBe(
-          "모델 서비스가 요청을 거부했습니다. 도구 정의나 입력이 이 모델과 맞지 않을 수 있습니다."
-        );
-      }
-    },
-    runnerMs(
-      [
-        folderMakeMs,
-        openCodeCallLimits.execute,
-        folderMakeMs,
-        openCodeCallLimits.execute,
-        folderMakeMs,
-        openCodeCallLimits.execute,
-      ],
-      3
-    )
-  );
+  it("leaves the status out when OpenCode gives none or an invalid one", async () => {
+    for (const status of [undefined, 999, 400.5]) {
+      const { result } = await run({
+        error: { ...tainted("provider.invalid-request"), status },
+      });
+      expect(result.error, String(status)).toBe(
+        "모델 서비스가 요청을 거부했습니다. 도구 정의나 입력이 이 모델과 맞지 않을 수 있습니다."
+      );
+    }
+  });
 
-  it(
-    "reports an explicit authentication failure as login required",
-    async () => {
-      const { result, token } = await run({
-        error: tainted("provider.auth", 401),
-      });
-      expect(result).toMatchObject({
-        stopReason: "failed",
-        errorCode: "login_required",
-        error:
-          "모델 서비스가 인증을 거부했습니다(HTTP 401). 프로바이더 로그인을 확인해 주세요.",
-      });
-      expect(exposes(result, token)).toBe(false);
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+  it("reports an explicit authentication failure as login required", async () => {
+    const { result, token } = await run({
+      error: tainted("provider.auth", 401),
+    });
+    expect(result).toMatchObject({
+      stopReason: "failed",
+      errorCode: "login_required",
+      error:
+        "모델 서비스가 인증을 거부했습니다(HTTP 401). 프로바이더 로그인을 확인해 주세요.",
+    });
+    expect(exposes(result, token)).toBe(false);
+  });
 
   const unknownKind = (http: string) =>
     `OpenCode가 실행을 실패로 끝냈습니다${http}. 다시 실행해 보고, 같은 일이 계속되면 프로바이더 상태를 확인해 주세요.`;
@@ -380,22 +371,17 @@ describe("failed executions", () => {
       expect(result).toMatchObject({ stopReason: "failed", error: reason });
       expect(result.errorCode ?? null).toBeNull();
       expect(exposes(result, token)).toBe(false);
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
+    }
   );
 
-  it(
-    "ignores another session's failure on the shared event stream",
-    async () => {
-      const { result } = await run({
-        foreign: true,
-        error: tainted("provider.invalid-request", 400),
-      });
-      expect(result.errorCode ?? null).toBeNull();
-      expect(result.error).toMatch(/^모델 서비스가 요청을 거부했습니다/);
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+  it("ignores another session's failure on the shared event stream", async () => {
+    const { result } = await run({
+      foreign: true,
+      error: tainted("provider.invalid-request", 400),
+    });
+    expect(result.errorCode ?? null).toBeNull();
+    expect(result.error).toMatch(/^모델 서비스가 요청을 거부했습니다/);
+  });
 });
 
 // 실제 OpenCode 2.2.6은 새 조직 폴더에 서버 둘이 함께 뜨면 DB를 함께 만들다 하나가 끝났다. `--startup-race`가 그 합성이다.
@@ -404,25 +390,35 @@ describe("one organization folder", () => {
   const waitingText = "먼저 시작한 OpenCode가 준비될 때까지 기다립니다.";
   const isWaiting = (activity: unknown) =>
     isDeepStrictEqual(activity, { type: "progress", text: waitingText });
-  type Run = Promise<{ stopReason: string }>;
-  /** 도착 신호(앞 서버가 뜨는 중에 닿음·차례 대기 알림)의 상한. 앞 서버의 시작을 기다리므로 기다림 하나의 두 배다. */
-  const arrivalMs = 2 * waitMs;
-  const arrival = (check: () => unknown, runs: Run[]) =>
-    Promise.race([
-      vi.waitFor(check, { timeout: arrivalMs }),
-      Promise.any(runs).then((result) => {
-        throw new Error(
-          `a run ended (${result.stopReason}) before the signal arrived`
-        );
-      }),
-    ]);
+  const arrival = (
+    signal: ReturnType<typeof folders.signal>,
+    runs: Acquiring<RunResult>[]
+  ) => {
+    const ended = folders.observe(
+      Promise.race(runs),
+      "a run ended before the signal arrived"
+    );
+    return folders.wait(signal.arrived, "OPENCODE_RACE_SIGNAL", {
+      unless: ended,
+    });
+  };
   const racing = async () => {
     const root = await folders.within(
       folders.make("opencode-race-"),
-      folderMakeMs,
-      "the race folder was not made"
+      "OPENCODE_FOLDER"
     );
     const gate = path.join(root, "startup-gate");
+    let changed: (() => void) | undefined;
+    folders.acquire(
+      () =>
+        watch(root, { persistent: false }, () => {
+          changed?.();
+        }),
+      async (watcher) => {
+        watcher.close();
+      },
+      "the startup gate watcher"
+    );
     const adapter = createOpenCodeProvider({
       dataDir: root,
       command: [
@@ -432,19 +428,38 @@ describe("one organization folder", () => {
         gate,
       ],
     }).adapter;
-    return {
-      adapter,
-      atGate: (run: Run) =>
-        arrival(async () => {
+    const atGate = async (stop: { run: Acquiring<RunResult> }) => {
+      const ended = folders.observe(stop.run, "the run ended before the gate");
+      for (;;) {
+        const fired = folders.signal();
+        changed = fired.fire;
+        const reached = await folders.step("OPENCODE_GATE_STAT", async () => {
           try {
             await stat(`${gate}.reached`);
-          } catch {
-            throw new Error(
-              "the first OpenCode server did not reach the startup gate"
-            );
+            return true;
+          } catch (error) {
+            if (hasErrorCode("ENOENT")(error)) return false;
+            throw error;
           }
-        }, [run]),
-      openGate: () => writeFile(gate, ""),
+        });
+        if (reached) {
+          changed = undefined;
+          return;
+        }
+        try {
+          await folders.wait(fired.arrived, "OPENCODE_GATE_REACHED", {
+            unless: ended,
+          });
+        } finally {
+          changed = undefined;
+        }
+      }
+    };
+    return {
+      adapter,
+      atGate,
+      openGate: () =>
+        folders.step("OPENCODE_FIXTURE_WRITE", () => writeFile(gate, "")),
     };
   };
   const sameOrganization = (organizationId: string) => {
@@ -454,127 +469,96 @@ describe("one organization folder", () => {
     return input;
   };
   const waitingSignal = () => {
-    let seen = false;
+    const seen = folders.signal();
     return {
       emit: async (activity: unknown) => {
-        if (isWaiting(activity)) seen = true;
+        if (isWaiting(activity)) seen.fire();
       },
-      before: (runs: Run[]) =>
-        arrival(() => {
-          if (!seen)
-            throw new Error(
-              "OpenCode startup waiting progress was not observed"
-            );
-        }, runs),
+      before: (runs: Acquiring<RunResult>[]) => arrival(seen, runs),
     };
   };
 
-  it(
-    "starts the servers of two agents one at a time and lets both runs finish",
-    async () => {
-      const { adapter, openGate } = await racing();
-      const first = request();
-      const activities: unknown[] = [];
-      const waiting = waitingSignal();
-      const runs = [first, sameOrganization(first.identity.organizationId)].map(
-        (input) =>
-          adapter.execute(input, {
-            signal: new AbortController().signal,
-            emit: async (activity) => {
-              activities.push(activity);
-              await waiting.emit(activity);
-            },
-          })
-      );
-      await waiting.before(runs);
-      await openGate();
-      // 두 실행을 함께 기다리므로 러너는 실행 상한 한 칸으로 센다.
-      const results = await Promise.all(
-        runs.map((run) =>
-          folders.within(run, openCodeCallLimits.execute, "a run did not end")
-        )
-      );
-      expect(results.map((r) => r.stopReason)).toEqual([
-        "completed",
-        "completed",
-      ]);
-      expect(activities.filter(isWaiting)).toHaveLength(1);
-      // 두 실행 모두 세션을 남겼는지 먼저 본다. 한쪽이 비어 있으면 아래 비교는 다르다는 이유로 통과한다.
-      const sessions = results.map((r) => r.nextSession?.id);
-      expect(sessions).toEqual([expect.any(String), expect.any(String)]);
-      expect(sessions[0]).not.toBe(sessions[1]);
-    },
-    runnerMs([folderMakeMs, arrivalMs, openCodeCallLimits.execute])
-  );
+  it("starts the servers of two agents one at a time and lets both runs finish", async () => {
+    const { adapter, openGate } = await racing();
+    const first = request();
+    const activities: unknown[] = [];
+    const waiting = waitingSignal();
+    const runs = [first, sameOrganization(first.identity.organizationId)].map(
+      (input) => ({
+        run: adapter.execute(input, {
+          signal: new AbortController().signal,
+          emit: async (activity) => {
+            activities.push(activity);
+            await waiting.emit(activity);
+          },
+        }),
+      })
+    );
+    await waiting.before(runs.map((entry) => entry.run));
+    await openGate();
+    // 두 실행을 함께 기다리므로 러너는 실행 상한 한 칸으로 센다.
+    const results: RunResult[] = [];
+    const failures = await attemptEach(
+      runs.map((entry) => async () => {
+        results.push(await folders.within(entry.run, "PROVIDER_EXECUTE"));
+      })
+    );
+    if (failures.length > 0)
+      throw combinedFailure(failures, "the runs did not end");
+    expect(results.map((r) => r.stopReason)).toEqual([
+      "completed",
+      "completed",
+    ]);
+    expect(activities.filter(isWaiting)).toHaveLength(1);
+    // 두 실행 모두 세션을 남겼는지 먼저 본다. 한쪽이 비어 있으면 아래 비교는 다르다는 이유로 통과한다.
+    const sessions = results.map((r) => r.nextSession?.id);
+    expect(sessions).toEqual([expect.any(String), expect.any(String)]);
+    expect(sessions[0]).not.toBe(sessions[1]);
+  });
 
-  it(
-    "stops waiting for its turn when cancelled and hands the turn on",
-    async () => {
-      const { adapter, atGate, openGate } = await racing();
-      const first = request();
-      const organizationId = first.identity.organizationId;
-      const run = (
-        input: ReturnType<typeof request>,
-        signal: AbortSignal,
-        emit: (activity: unknown) => Promise<void> = async () => {}
-      ) => adapter.execute(input, { signal, emit });
-      const running = awaitedLater(run(first, new AbortController().signal));
-      // 취소할 실행이 뒤 차례가 되게, 앞 실행의 서버가 뜨는 중(gate)에 닿은 뒤에 시작한다.
-      await atGate(running);
-      const cancel = new AbortController();
-      const signal = waitingSignal();
-      const waiting = awaitedLater(
-        run(sameOrganization(organizationId), cancel.signal, signal.emit)
-      );
-      // 차례를 기다리는 분기에 들어간 것을 확인한 뒤 취소한다. 앞 서버는 아직 뜨는 중이다(gate가 닫혀 있다).
-      await signal.before([running, waiting]);
-      cancel.abort();
-      expect(
-        await folders.within(
-          waiting,
-          openCodeCallLimits.execute,
-          "the run did not end"
-        )
-      ).toMatchObject({
-        stopReason: "cancelled",
-        error: null,
-      });
-      // 취소한 실행이 차례를 넘겼으면, 다음 실행은 앞 서버가 뜬 뒤 차례를 받아 끝난다.
-      const after = awaitedLater(
-        run(sameOrganization(organizationId), new AbortController().signal)
-      );
-      await openGate();
-      expect(
-        (
-          await folders.within(
-            running,
-            openCodeCallLimits.execute,
-            "the run did not end"
-          )
-        ).stopReason
-      ).toBe("completed");
-      expect(
-        (
-          await folders.within(
-            after,
-            openCodeCallLimits.execute,
-            "the run did not end"
-          )
-        ).stopReason
-      ).toBe("completed");
-    },
-    runnerMs(
-      [
-        folderMakeMs,
-        arrivalMs,
-        arrivalMs,
-        openCodeCallLimits.execute,
-        openCodeCallLimits.execute,
-        openCodeCallLimits.execute,
-      ],
-      3
-    )
-  );
+  it("stops waiting for its turn when cancelled and hands the turn on", async () => {
+    const { adapter, atGate, openGate } = await racing();
+    const first = request();
+    const organizationId = first.identity.organizationId;
+    const run = (
+      input: ReturnType<typeof request>,
+      signal: AbortSignal,
+      emit: (activity: unknown) => Promise<void> = async () => {}
+    ) => adapter.execute(input, { signal, emit });
+    const running = awaitedLater(run(first, new AbortController().signal));
+    // 취소할 실행이 뒤 차례가 되게, 앞 실행의 서버가 뜨는 중(gate)에 닿은 뒤에 시작한다.
+    await atGate({ run: running });
+    const cancel = new AbortController();
+    const signal = waitingSignal();
+    const waiting = awaitedLater(
+      run(sameOrganization(organizationId), cancel.signal, signal.emit)
+    );
+    // 차례를 기다리는 분기에 들어간 것을 확인한 뒤 취소한다. 앞 서버는 아직 뜨는 중이다(gate가 닫혀 있다).
+    await signal.before([running, waiting]);
+    cancel.abort();
+    expect(await folders.within(waiting, "PROVIDER_EXECUTE")).toMatchObject({
+      stopReason: "cancelled",
+      error: null,
+    });
+    // 취소한 실행이 차례를 넘겼으면, 다음 실행은 앞 서버가 뜬 뒤 차례를 받아 끝난다.
+    const after = awaitedLater(
+      run(sameOrganization(organizationId), new AbortController().signal)
+    );
+    await openGate();
+    const results: { running?: RunResult; after?: RunResult } = {};
+    const failures = await attemptEach([
+      async () => {
+        results.running = await folders.within(running, "PROVIDER_EXECUTE");
+      },
+      async () => {
+        results.after = await folders.within(after, "PROVIDER_EXECUTE");
+      },
+    ]);
+    if (failures.length > 0)
+      throw combinedFailure(failures, "the runs did not end");
+    expect(results.running?.stopReason).toBe("completed");
+    expect(results.after?.stopReason).toBe("completed");
+  });
 });
 
 // 활성화 기다림 전체(다시 물을지 정하기·쉼·다시 묻기의 답·503 본문 판독)는 서버 주소 뒤 시한 하나를 함께 쓴다.
@@ -583,23 +567,29 @@ describe("one organization folder", () => {
 const notReady = `OpenCode가 ${pluginActivationMs / 1000}초 안에 준비를 마치지 못해 실행을 시작하지 않았습니다. OpenCode 설정과 plugin을 확인한 뒤 다시 실행해 주세요.`;
 function pausingClock(pauseMs: number) {
   const clock = manualClock();
-  // 쉼 타이머는 제품 코드가 걸어 정리 중에도 걸릴 수 있고 닫힌 소유자는 새 신호를 만들면 던지므로, 소유자 신호 대신 사건을 기다린다.
-  const paused = new EventEmitter();
   let count = 0;
-  const reached = async (n: number) => {
-    while (count < n) await once(paused, "pause");
-  };
+  const waiters: {
+    n: number;
+    signal: ReturnType<typeof folders.signal>;
+  }[] = [];
   return {
     ...clock,
     setTimeout(callback: () => void, ms: number) {
       const handle = clock.setTimeout(callback, ms);
       if (ms === pauseMs) {
         count++;
-        paused.emit("pause");
+        for (let index = waiters.length - 1; index >= 0; index--)
+          if (waiters[index]!.n <= count)
+            waiters.splice(index, 1)[0]!.signal.fire();
       }
       return handle;
     },
-    pause: (n: number) => within(reached(n), waitMs, `pause ${n} was not set`),
+    pause: (n: number) => {
+      if (count >= n) return Promise.resolve();
+      const signal = folders.signal();
+      waiters.push({ n, signal });
+      return folders.wait(signal.arrived, "OPENCODE_PAUSE");
+    },
   };
 }
 /** 시뮬레이터가 요청(시한 전의 다시 묻기, 붙잡아 둔 요청)을 받으면 이 listener에 알린다. */
@@ -620,7 +610,7 @@ async function notifying() {
     throw new Error("the notice listener has no TCP address");
   return {
     url: `http://127.0.0.1:${address.port}/`,
-    arrived: () => arrived.arrived(waitMs, "the asking again did not arrive"),
+    arrived: () => folders.wait(arrived.arrived, "OPENCODE_NOTICE"),
   };
 }
 // OpenCode 2.2.6(server/src/location.ts)은 서버를 연 뒤에도 plugin 활성화를 기다리며, 5초가 지나면 503으로 답한다.
@@ -638,76 +628,66 @@ describe("plugins still activating", () => {
     const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
     const root = await folders.within(
       folders.make("opencode-activating-"),
-      folderMakeMs,
-      "the activating folder was not made"
+      "OPENCODE_FOLDER"
     );
     const file = path.join(root, "activating.json");
-    await writeFile(file, JSON.stringify(scene));
-    const running = createOpenCodeProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-        "--plugins-activating",
-        file,
-      ],
-      ...(clock ? { clock } : {}),
-    }).adapter.execute(request(), {
-      signal: new AbortController().signal,
-      emit: async () => {},
-    });
+    await folders.step("OPENCODE_FIXTURE_WRITE", () =>
+      writeFile(file, JSON.stringify(scene))
+    );
+    const running = awaitedLater(
+      createOpenCodeProvider({
+        dataDir: root,
+        command: [
+          process.execPath,
+          path.resolve("test-fixtures/opencode-simulator.mjs"),
+          "--plugins-activating",
+          file,
+        ],
+        ...(clock ? { clock } : {}),
+      }).adapter.execute(request(), {
+        signal: new AbortController().signal,
+        emit: async () => {},
+      })
+    );
     return {
       running,
       asked: async () =>
-        (await readFile(file + ".asked", "utf8")).split("\n").filter(Boolean)
-          .length,
+        (
+          await folders.step("OPENCODE_FIXTURE_READ", () =>
+            readFile(file + ".asked", "utf8")
+          )
+        )
+          .split("\n")
+          .filter(Boolean).length,
       warned: () => warn.mock.calls,
     };
   }
   async function run(scene: Scene) {
     const started = await start(scene);
-    const result = await folders.within(
-      started.running,
-      openCodeCallLimits.execute,
-      "the run did not end"
-    );
+    const result = await folders.within(started.running, "PROVIDER_EXECUTE");
     return { result, asked: await started.asked(), warned: started.warned() };
   }
 
-  it(
-    "asks again while OpenCode's plugins are still activating, and runs once they are",
-    async () => {
-      const { result, asked, warned } = await run({ busy: 2 });
-      expect(result.stopReason).toBe("completed");
-      expect(asked).toBe(3);
-      expect(warned).toEqual([]);
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+  it("asks again while OpenCode's plugins are still activating, and runs once they are", async () => {
+    const { result, asked, warned } = await run({ busy: 2 });
+    expect(result.stopReason).toBe("completed");
+    expect(asked).toBe(3);
+    expect(loggedCodes(warned)).toEqual([]);
+  });
 
-  it(
-    "fails at once on any other unavailable answer, naming its HTTP status",
-    async () => {
-      const { result, asked, warned } = await run({
-        busy: 1,
-        body: {
-          _tag: "ServiceUnavailableError",
-          message: "Storage is not ready",
-          service: "storage",
-        },
-      });
-      expect(result.stopReason).toBe("failed");
-      expect(asked).toBe(1);
-      expect(warned).toEqual([
-        ["[provider] the OpenCode run failed (HTTP_503)"],
-      ]);
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
-
-  const notActivated = [
-    ["[provider] the OpenCode run failed (plugins_not_activated)"],
-  ];
+  it("fails at once on any other unavailable answer, naming its HTTP status", async () => {
+    const { result, asked, warned } = await run({
+      busy: 1,
+      body: {
+        _tag: "ServiceUnavailableError",
+        message: "Storage is not ready",
+        service: "storage",
+      },
+    });
+    expect(result.stopReason).toBe("failed");
+    expect(asked).toBe(1);
+    expect(loggedCodes(warned)).toEqual(["HTTP_503"]);
+  });
 
   it.each([
     ["still activating", 99],
@@ -722,16 +702,11 @@ describe("plugins still activating", () => {
       clock.advance(pluginActivationMs - activationPauseMs / 2);
       await clock.pause(2);
       clock.advance(activationPauseMs);
-      const result = await folders.within(
-        started.running,
-        openCodeCallLimits.execute,
-        "the run did not end"
-      );
+      const result = await folders.within(started.running, "PROVIDER_EXECUTE");
       expect(result).toMatchObject({ stopReason: "failed", error: notReady });
       expect(await started.asked()).toBe(2);
-      expect(started.warned()).toEqual(notActivated);
-    },
-    runnerMs([folderMakeMs, waitMs, waitMs, openCodeCallLimits.execute])
+      expect(loggedCodes(started.warned())).toEqual(["plugins_not_activated"]);
+    }
   );
 
   it.each([
@@ -747,16 +722,11 @@ describe("plugins still activating", () => {
       clock.advance(activationPauseMs);
       await notice.arrived();
       clock.advance(pluginActivationMs);
-      const result = await folders.within(
-        started.running,
-        openCodeCallLimits.execute,
-        "the run did not end"
-      );
+      const result = await folders.within(started.running, "PROVIDER_EXECUTE");
       expect(result).toMatchObject({ stopReason: "failed", error: notReady });
       expect(await started.asked()).toBe(2);
-      expect(started.warned()).toEqual(notActivated);
-    },
-    runnerMs([folderMakeMs, waitMs, waitMs, openCodeCallLimits.execute])
+      expect(loggedCodes(started.warned())).toEqual(["plugins_not_activated"]);
+    }
   );
 });
 
@@ -813,11 +783,12 @@ describe("the model list while OpenCode activates", () => {
   async function connect(scene: Scene, clock?: Clock) {
     const root = await folders.within(
       folders.make("opencode-catalog-"),
-      folderMakeMs,
-      "the catalog folder was not made"
+      "OPENCODE_FOLDER"
     );
     const file = path.join(root, "catalog.json");
-    await writeFile(file, JSON.stringify(scene));
+    await folders.step("OPENCODE_FIXTURE_WRITE", () =>
+      writeFile(file, JSON.stringify(scene))
+    );
     const provider = createOpenCodeProvider({
       dataDir: root,
       command: [
@@ -832,9 +803,19 @@ describe("the model list while OpenCode activates", () => {
       root,
       provider,
       asked: async () =>
-        (await readFile(file + ".asked", "utf8")).split("\n").filter(Boolean),
+        (
+          await folders.step("OPENCODE_FIXTURE_READ", () =>
+            readFile(file + ".asked", "utf8")
+          )
+        )
+          .split("\n")
+          .filter(Boolean),
       chosen: async () =>
-        JSON.parse(await readFile(file + ".model", "utf8")) as unknown,
+        JSON.parse(
+          await folders.step("OPENCODE_FIXTURE_READ", () =>
+            readFile(file + ".model", "utf8")
+          )
+        ) as unknown,
     };
   }
   async function start(
@@ -844,120 +825,77 @@ describe("the model list while OpenCode activates", () => {
     const connection = await connect(scene, options.clock);
     const input = request();
     if (options.model) input.model = options.model;
-    const running = connection.provider.adapter.execute(input, {
-      signal: options.signal ?? new AbortController().signal,
-      emit: async () => {},
-    });
+    const running = awaitedLater(
+      connection.provider.adapter.execute(input, {
+        signal: options.signal ?? new AbortController().signal,
+        emit: async () => {},
+      })
+    );
     return { ...connection, running };
   }
-  // 감싼 연결의 실행은 이 파일의 소유자가 얻은 것이라 그 소유자의 상한으로 기다린다(상한이 그 획득의 끝 확인 시한과 대조된다).
   const ended = (running: Acquiring<RunResult>) =>
-    folders.within(running, openCodeCallLimits.execute, "the run did not end");
+    folders.within(running, "PROVIDER_EXECUTE");
 
-  it(
-    "runs once the model list fills on the same server after the plugins activate",
-    async () => {
-      const t = await start({
-        plugins: 2,
-        before: list(),
-        after: [list(), list(free)],
-      });
-      expect(
-        await folders.within(
-          t.running,
-          openCodeCallLimits.execute,
-          "the run did not end"
-        )
-      ).toMatchObject({ stopReason: "completed" });
-      expect(await t.asked()).toEqual([
-        "GET plugin",
-        "GET plugin",
-        "GET plugin",
-        "GET model",
-        "GET model",
-      ]);
-      expect(await t.chosen()).toEqual({
-        providerID: "opencode",
-        id: "synthetic-free",
-      });
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+  it("runs once the model list fills on the same server after the plugins activate", async () => {
+    const t = await start({
+      plugins: 2,
+      before: list(),
+      after: [list(), list(free)],
+    });
+    expect(await ended(t.running)).toMatchObject({ stopReason: "completed" });
+    expect(await t.asked()).toEqual([
+      "GET plugin",
+      "GET plugin",
+      "GET plugin",
+      "GET model",
+      "GET model",
+    ]);
+    expect(await t.chosen()).toEqual({
+      providerID: "opencode",
+      id: "synthetic-free",
+    });
+  });
 
-  it(
-    "chooses the default model from the list after activation, not from a partial one before it",
-    async () => {
-      const t = await start({
-        plugins: 1,
-        before: list(paid),
-        after: [list(paid, free)],
-      });
-      expect(
-        await folders.within(
-          t.running,
-          openCodeCallLimits.execute,
-          "the run did not end"
-        )
-      ).toMatchObject({ stopReason: "completed" });
-      expect(await t.chosen()).toEqual({
-        providerID: "opencode",
-        id: "synthetic-free",
-      });
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+  it("chooses the default model from the list after activation, not from a partial one before it", async () => {
+    const t = await start({
+      plugins: 1,
+      before: list(paid),
+      after: [list(paid, free)],
+    });
+    expect(await ended(t.running)).toMatchObject({ stopReason: "completed" });
+    expect(await t.chosen()).toEqual({
+      providerID: "opencode",
+      id: "synthetic-free",
+    });
+  });
 
-  it(
-    "waits for the chosen model to appear in a partial list",
-    async () => {
-      const t = await start(
-        { plugins: 0, after: [list(paid), list(paid, chosen)] },
-        { model: "someone/chosen" }
-      );
-      expect(
-        await folders.within(
-          t.running,
-          openCodeCallLimits.execute,
-          "the run did not end"
-        )
-      ).toMatchObject({ stopReason: "completed" });
-      expect(await t.chosen()).toEqual({ providerID: "someone", id: "chosen" });
-      expect(await t.asked()).toEqual(["GET plugin", "GET model", "GET model"]);
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+  it("waits for the chosen model to appear in a partial list", async () => {
+    const t = await start(
+      { plugins: 0, after: [list(paid), list(paid, chosen)] },
+      { model: "someone/chosen" }
+    );
+    expect(await ended(t.running)).toMatchObject({ stopReason: "completed" });
+    expect(await t.chosen()).toEqual({ providerID: "someone", id: "chosen" });
+    expect(await t.asked()).toEqual(["GET plugin", "GET model", "GET model"]);
+  });
 
-  it(
-    "lists the models and checks readiness only after the plugins activate",
-    async () => {
-      const scene = { plugins: 1, before: list(), after: [list(free)] };
-      const listed = await connect(scene);
-      expect(
-        await folders.within(
-          required(listed.provider, "listModels")(new AbortController().signal),
-          openCodeCallLimits.listModels,
-          "the model list did not end"
-        )
-      ).toEqual([{ id: "opencode/synthetic-free", label: "Synthetic Free" }]);
-      const checked = await connect(scene);
-      expect(
-        await folders.within(
-          checked.provider.adapter.checkReadiness(new AbortController().signal),
-          openCodeCallLimits.checkReadiness,
-          "the readiness check did not end"
-        )
-      ).toEqual({ status: "ready", reason: null });
-    },
-    runnerMs(
-      [
-        folderMakeMs,
-        openCodeCallLimits.listModels,
-        folderMakeMs,
-        openCodeCallLimits.checkReadiness,
-      ],
-      2
-    )
-  );
+  it("lists the models and checks readiness only after the plugins activate", async () => {
+    const scene = { plugins: 1, before: list(), after: [list(free)] };
+    const listed = await connect(scene);
+    expect(
+      await folders.within(
+        required(listed.provider, "listModels")(new AbortController().signal),
+        "OPENCODE_LIST_MODELS"
+      )
+    ).toEqual([{ id: "opencode/synthetic-free", label: "Synthetic Free" }]);
+    const checked = await connect(scene);
+    expect(
+      await folders.within(
+        checked.provider.adapter.checkReadiness(new AbortController().signal),
+        "OPENCODE_READINESS"
+      )
+    ).toEqual({ status: "ready", reason: null });
+  });
 
   it.each([
     ["a model list whose data is not a list", { after: [{ data: {} }] }],
@@ -995,18 +933,13 @@ describe("the model list while OpenCode activates", () => {
     "refuses %s with its own reason and does not ask again",
     async (_name, scene) => {
       const t = await start({ plugins: 0, ...scene });
-      const result = await folders.within(
-        t.running,
-        openCodeCallLimits.execute,
-        "the run did not end"
-      );
+      const result = await folders.within(t.running, "PROVIDER_EXECUTE");
       expect(result).toMatchObject({ stopReason: "failed", error: unreadable });
       expect(result.errorCode ?? null).toBeNull();
       expect(await t.asked()).toEqual(
         scene.pluginBody ? ["GET plugin"] : ["GET plugin", "GET model"]
       );
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
+    }
   );
 
   it.each([
@@ -1040,23 +973,11 @@ describe("the model list while OpenCode activates", () => {
       expect(
         await folders.within(
           checked.provider.adapter.checkReadiness(new AbortController().signal),
-          openCodeCallLimits.checkReadiness,
-          "the readiness check did not end"
+          "OPENCODE_READINESS"
         )
       ).toEqual({ status: "not_ready", reason: "check_failed" });
-      expect(warn.mock.calls).toEqual([
-        ["[provider] the opencode readiness check failed (unreadable_answer)"],
-      ]);
-    },
-    runnerMs(
-      [
-        folderMakeMs,
-        openCodeCallLimits.listModels,
-        folderMakeMs,
-        openCodeCallLimits.checkReadiness,
-      ],
-      2
-    )
+      expect(loggedCodes(warn.mock.calls)).toEqual(["unreadable_answer"]);
+    }
   );
 
   it.each([
@@ -1094,8 +1015,7 @@ describe("the model list while OpenCode activates", () => {
       const result = await ended(t.running);
       expect(result).toMatchObject({ stopReason: "failed", error: reason });
       expect(result.errorCode ?? null).toBeNull();
-    },
-    runnerMs([folderMakeMs, waitMs, openCodeCallLimits.execute])
+    }
   );
 
   it.each([
@@ -1138,8 +1058,7 @@ describe("the model list while OpenCode activates", () => {
         stopReason: "failed",
         error: reason,
       });
-    },
-    runnerMs([folderMakeMs, waitMs, waitMs, openCodeCallLimits.execute])
+    }
   );
 
   // "준비 중"(503) 답 뒤에 다시 물은 요청은 답 본문을 다 읽을 때까지 요청 상한이 아니라 활성화 시한에 묶인다.
@@ -1168,65 +1087,65 @@ describe("the model list while OpenCode activates", () => {
       const result = await ended(t.running);
       expect(result).toMatchObject({ stopReason: "failed", error: notReady });
       expect(result.errorCode ?? null).toBeNull();
-    },
-    runnerMs([folderMakeMs, waitMs, waitMs, openCodeCallLimits.execute])
+    }
   );
 
   // 실행이 시작된 뒤(진행 알림) 시계에 남는 타이머는 서버의 활성화 시한 하나뿐이다. 이벤트 흐름은 상한이 없다.
-  it(
-    "leaves no timer of a finished request on the clock while the run goes on",
-    async () => {
-      const clock = manualClock();
-      const t = await connect({ plugins: 0, after: [list(free)] }, clock);
-      const input = request();
-      input.wakeReasons = saying("실행 유지 연습")(
-        input.access,
-        input.identity
-      ).wakeReasons;
-      const began = folders.signal();
-      const controller = new AbortController();
-      const running = awaitedLater(
-        t.provider.adapter.execute(input, {
-          signal: controller.signal,
-          emit: async (activity) => {
-            if (
-              isDeepStrictEqual(activity, {
-                type: "progress",
-                text: "프로바이더가 작업을 시작했습니다.",
-              })
-            )
-              began.fire();
-          },
-        })
-      );
-      await began.arrived(waitMs, "the run did not begin");
-      // 진행 알림은 이벤트 흐름으로 오고, 본 실행 요청의 끝(그 시도의 정리)은 다른 연결이라 둘의 차례는 정해져 있지 않다. 상한 안에서
-      // 다시 본다: 타이머가 새면 계속 남아 이 확인이 실패한다.
-      await vi.waitFor(
-        () => expect(clock.scheduled()).toEqual([pluginActivationMs]),
-        { timeout: waitMs }
-      );
-      controller.abort();
-      expect(await ended(running)).toMatchObject({ stopReason: "cancelled" });
-    },
-    runnerMs([folderMakeMs, waitMs, waitMs, openCodeCallLimits.execute])
-  );
+  it("leaves no timer of a finished request on the clock while the run goes on", async () => {
+    const clock = manualClock();
+    const t = await connect({ plugins: 0, after: [list(free)] }, clock);
+    const input = request();
+    input.wakeReasons = saying("실행 유지 연습")(
+      input.access,
+      input.identity
+    ).wakeReasons;
+    const began = folders.signal();
+    const controller = new AbortController();
+    const running = awaitedLater(
+      t.provider.adapter.execute(input, {
+        signal: controller.signal,
+        emit: async (activity) => {
+          if (
+            isDeepStrictEqual(activity, {
+              type: "progress",
+              text: "프로바이더가 작업을 시작했습니다.",
+            })
+          )
+            began.fire();
+        },
+      })
+    );
+    await folders.wait(began.arrived, "OPENCODE_RUN_BEGAN", {
+      unless: running,
+    });
+    await folders.wait(
+      folders.observe(
+        clock.whenScheduled(pluginActivationMs),
+        "the activation deadline timer"
+      ),
+      "OPENCODE_TIMER_SCHEDULED",
+      { unless: running }
+    );
+    expect(clock.scheduled()).toEqual([pluginActivationMs]);
+    controller.abort();
+    expect(await ended(running)).toMatchObject({ stopReason: "cancelled" });
+  });
 
   // 앞 단계(연결의 로그인을 조직 서버로 옮기기)가 길어 활성화 시한이 첫 확인 전에 지나도, 첫 확인은 한 번 하고 준비됐으면 돈다.
   // 조직 서버가 로그인 넣기 요청을 붙잡아 둔 동안 시계를 옮긴다. 그 요청은 요청 상한에 끊기고 로그인 옮기기는 건너뛴다(최선의 단계).
-  it(
-    "checks once more after the deadline passed before the first check, and runs when it is ready",
-    async () => {
-      const clock = pausingClock(catalogPauseMs);
-      const t = await connect({ plugins: 0, after: [list(free)] }, clock);
-      const input = request();
-      const connection = path.join(t.root, "providers", "opencode");
-      const organization = path.join(
-        connection,
-        "organizations",
-        input.identity.organizationId,
-        "data"
-      );
+  it("checks once more after the deadline passed before the first check, and runs when it is ready", async () => {
+    const clock = pausingClock(catalogPauseMs);
+    const t = await connect({ plugins: 0, after: [list(free)] }, clock);
+    const input = request();
+    const connection = path.join(t.root, "providers", "opencode");
+    const organization = path.join(
+      connection,
+      "organizations",
+      input.identity.organizationId,
+      "data"
+    );
+    const hold = path.join(organization, "hold-credential");
+    await folders.step("OPENCODE_FIXTURE_WRITE", async () => {
       await mkdir(path.join(connection, "data"), { recursive: true });
       await writeFile(
         path.join(connection, "data", "synthetic-credentials.json"),
@@ -1241,70 +1160,94 @@ describe("the model list while OpenCode activates", () => {
         ])
       );
       await mkdir(organization, { recursive: true });
-      const hold = path.join(organization, "hold-credential");
       await writeFile(hold, "");
-      // 시뮬레이터는 이 파일이 지워질 때까지 로그인 저장을 붙잡는다. 본문이 지우기 전에 실패해도 정리의 첫 동기 단계가 지워 풀고,
-      // 그 뒤에 실행을 멈춘다.
-      folders.atClose(() => rmSync(hold, { force: true }));
-      const running = awaitedLater(
-        t.provider.adapter.execute(input, {
-          signal: new AbortController().signal,
-          emit: async () => {},
-        })
-      );
-      await vi.waitFor(() => stat(hold + ".reached"), { timeout: waitMs });
-      clock.advance(requestTimeoutMs);
-      await rm(hold);
-      expect(await ended(running)).toMatchObject({ stopReason: "completed" });
-      expect(await t.asked()).toEqual(["GET plugin", "GET model"]);
-    },
-    runnerMs([folderMakeMs, waitMs, openCodeCallLimits.execute])
-  );
-
-  it(
-    "stops waiting when cancelled during a pause",
-    async () => {
-      const clock = pausingClock(catalogPauseMs);
-      const controller = new AbortController();
-      const t = await start(
-        { plugins: 0, after: [list()] },
-        { clock, signal: controller.signal }
-      );
-      await clock.pause(1);
-      controller.abort();
-      expect(await ended(t.running)).toMatchObject({
-        stopReason: "cancelled",
-        error: null,
+    });
+    // 시뮬레이터는 이 파일이 지워질 때까지 로그인 저장을 붙잡는다. 본문이 지우기 전에 실패해도 정리의 첫 동기 단계가 지워 풀고,
+    // 그 뒤에 실행을 멈춘다.
+    folders.atClose(() => rmSync(hold, { force: true }));
+    let changed: (() => void) | undefined;
+    folders.acquire(
+      () =>
+        watch(organization, { persistent: false }, () => {
+          changed?.();
+        }),
+      async (watcher) => {
+        watcher.close();
+      },
+      "the held credential watcher"
+    );
+    const running = awaitedLater(
+      t.provider.adapter.execute(input, {
+        signal: new AbortController().signal,
+        emit: async () => {},
+      })
+    );
+    for (;;) {
+      const fired = folders.signal();
+      changed = fired.fire;
+      const reached = await folders.step("OPENCODE_HOLD_STAT", async () => {
+        try {
+          await stat(hold + ".reached");
+          return true;
+        } catch (error) {
+          if (hasErrorCode("ENOENT")(error)) return false;
+          throw error;
+        }
       });
-    },
-    runnerMs([folderMakeMs, waitMs, openCodeCallLimits.execute])
-  );
+      if (reached) {
+        changed = undefined;
+        break;
+      }
+      try {
+        await folders.wait(fired.arrived, "OPENCODE_HOLD_REACHED", {
+          unless: running,
+        });
+      } finally {
+        changed = undefined;
+      }
+    }
+    clock.advance(requestTimeoutMs);
+    await folders.step("OPENCODE_HOLD_RELEASE", () => rm(hold));
+    expect(await ended(running)).toMatchObject({ stopReason: "completed" });
+    expect(await t.asked()).toEqual(["GET plugin", "GET model"]);
+  });
 
-  it(
-    "stops waiting when cancelled while asking again",
-    async () => {
-      const clock = pausingClock(catalogPauseMs);
-      const notice = await notifying();
-      const controller = new AbortController();
-      const t = await start(
-        {
-          plugins: 0,
-          after: [list()],
-          then: { on: "model", answer: "hold", notify: notice.url },
-        },
-        { clock, signal: controller.signal }
-      );
-      await clock.pause(1);
-      clock.advance(catalogPauseMs);
-      await notice.arrived();
-      controller.abort();
-      expect(await ended(t.running)).toMatchObject({
-        stopReason: "cancelled",
-        error: null,
-      });
-    },
-    runnerMs([folderMakeMs, waitMs, waitMs, openCodeCallLimits.execute])
-  );
+  it("stops waiting when cancelled during a pause", async () => {
+    const clock = pausingClock(catalogPauseMs);
+    const controller = new AbortController();
+    const t = await start(
+      { plugins: 0, after: [list()] },
+      { clock, signal: controller.signal }
+    );
+    await clock.pause(1);
+    controller.abort();
+    expect(await ended(t.running)).toMatchObject({
+      stopReason: "cancelled",
+      error: null,
+    });
+  });
+
+  it("stops waiting when cancelled while asking again", async () => {
+    const clock = pausingClock(catalogPauseMs);
+    const notice = await notifying();
+    const controller = new AbortController();
+    const t = await start(
+      {
+        plugins: 0,
+        after: [list()],
+        then: { on: "model", answer: "hold", notify: notice.url },
+      },
+      { clock, signal: controller.signal }
+    );
+    await clock.pause(1);
+    clock.advance(catalogPauseMs);
+    await notice.arrived();
+    controller.abort();
+    expect(await ended(t.running)).toMatchObject({
+      stopReason: "cancelled",
+      error: null,
+    });
+  });
 });
 
 describe("endings and answers the run cannot read", () => {
@@ -1314,8 +1257,7 @@ describe("endings and answers the run cannot read", () => {
   ) {
     const root = await folders.within(
       folders.make("opencode-ending-"),
-      folderMakeMs,
-      "the ending folder was not made"
+      "OPENCODE_FOLDER"
     );
     const input = request();
     if (previousSession) input.previousSession = { id: previousSession };
@@ -1332,8 +1274,7 @@ describe("endings and answers the run cannot read", () => {
         signal: new AbortController().signal,
         emit: async () => {},
       }),
-      openCodeCallLimits.execute,
-      "the run did not end"
+      "PROVIDER_EXECUTE"
     );
   }
   const cutOff =
@@ -1348,8 +1289,7 @@ describe("endings and answers the run cannot read", () => {
       const result = await run([option]);
       expect(result).toMatchObject({ stopReason: "failed", error: cutOff });
       expect(result.errorCode ?? null).toBeNull();
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
+    }
   );
 
   const unreadable =
@@ -1358,16 +1298,12 @@ describe("endings and answers the run cannot read", () => {
   it.each([
     ["is not an object", "not-an-object"],
     ["is another session", "another-session"],
-  ])(
-    "refuses a previous session whose answer %s",
-    async (_name, id) => {
-      expect(await run([], { previousSession: id })).toMatchObject({
-        stopReason: "failed",
-        error: unreadable,
-      });
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+  ])("refuses a previous session whose answer %s", async (_name, id) => {
+    expect(await run([], { previousSession: id })).toMatchObject({
+      stopReason: "failed",
+      error: unreadable,
+    });
+  });
 
   // 세션 답은 만들기·이전 세션 조회·실행 뒤 다시 읽기가 같은 판독을 쓴다: 객체이고 id가 글자이며, 조회한 세션이면 그 id다.
   // 실행 뒤 다시 읽은 답이 그 세션이 아니면 다른 세션의 누계로 사용량을 세지 않는다.
@@ -1385,138 +1321,108 @@ describe("endings and answers the run cannot read", () => {
         error: unreadable,
         usage: null,
       });
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
+    }
   );
 
-  it.each(shapes)(
-    "refuses a new session answer %s",
-    async (_name, kind) => {
-      expect(await run(["--session-answer", kind])).toMatchObject({
-        stopReason: "failed",
-        error: unreadable,
-      });
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+  it.each(shapes)("refuses a new session answer %s", async (_name, kind) => {
+    expect(await run(["--session-answer", kind])).toMatchObject({
+      stopReason: "failed",
+      error: unreadable,
+    });
+  });
 
-  it(
-    "names the HTTP status when the server fails a request",
-    async () => {
-      expect(await run([], { previousSession: "server-error" })).toMatchObject({
-        stopReason: "failed",
-        error:
-          "OpenCode 서버가 요청을 처리하지 못했습니다(HTTP 500). 다시 실행해 보고, 같은 일이 계속되면 OpenCode 설치를 확인해 주세요.",
-      });
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+  it("names the HTTP status when the server fails a request", async () => {
+    expect(await run([], { previousSession: "server-error" })).toMatchObject({
+      stopReason: "failed",
+      error:
+        "OpenCode 서버가 요청을 처리하지 못했습니다(HTTP 500). 다시 실행해 보고, 같은 일이 계속되면 OpenCode 설치를 확인해 주세요.",
+    });
+  });
 
   const fixIt =
     "다시 실행해 보고, 같은 일이 계속되면 OpenCode 설치를 확인해 주세요.";
 
-  it(
-    "names a server that ends before it starts",
-    async () => {
-      const result = await run(["--exit-before-ready"]);
-      expect(result).toMatchObject({
-        stopReason: "failed",
-        error:
-          "OpenCode 서버를 시작하지 못했습니다. OpenCode 설치와 설정을 확인한 뒤 다시 실행해 주세요.",
-      });
-      expect(result.errorCode ?? null).toBeNull();
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+  it("names a server that ends before it starts", async () => {
+    const result = await run(["--exit-before-ready"]);
+    expect(result).toMatchObject({
+      stopReason: "failed",
+      error:
+        "OpenCode 서버를 시작하지 못했습니다. OpenCode 설치와 설정을 확인한 뒤 다시 실행해 주세요.",
+    });
+    expect(result.errorCode ?? null).toBeNull();
+  });
 
   it.each([
     ["before it answers", "before"],
     ["in the middle of its answer", "middle"],
-  ])(
-    "names the connection lost %s",
-    async (_name, when) => {
-      expect(await run(["--drop-session", when])).toMatchObject({
-        stopReason: "failed",
-        error: `OpenCode 서버에 요청하는 중 연결이 끊겼습니다. ${fixIt}`,
-      });
-    },
-    runnerMs([folderMakeMs, openCodeCallLimits.execute])
-  );
+  ])("names the connection lost %s", async (_name, when) => {
+    expect(await run(["--drop-session", when])).toMatchObject({
+      stopReason: "failed",
+      error: `OpenCode 서버에 요청하는 중 연결이 끊겼습니다. ${fixIt}`,
+    });
+  });
 
   // 요청 상한은 주입한 시계로 잰다. 요청이 시뮬레이터에 닿은 것(알림)을 본 뒤에만 시계를 옮긴다.
-  it(
-    "names a request the server does not answer in time",
-    async () => {
-      const clock = manualClock();
-      const notice = await notifying();
-      const running = awaitedLater(
-        run(["--hold-session", notice.url], { clock })
-      );
-      await notice.arrived();
-      clock.advance(requestTimeoutMs);
-      expect(await running).toMatchObject({
-        stopReason: "failed",
-        error: `OpenCode 서버가 제한 시간 안에 답하지 않아 실행을 끝냈습니다. ${fixIt}`,
-      });
-    },
-    runnerMs([folderMakeMs, waitMs, openCodeCallLimits.execute])
-  );
+  it("names a request the server does not answer in time", async () => {
+    const clock = manualClock();
+    const notice = await notifying();
+    const running = awaitedLater(
+      run(["--hold-session", notice.url], { clock })
+    );
+    await notice.arrived();
+    clock.advance(requestTimeoutMs);
+    expect(await running).toMatchObject({
+      stopReason: "failed",
+      error: `OpenCode 서버가 제한 시간 안에 답하지 않아 실행을 끝냈습니다. ${fixIt}`,
+    });
+  });
 });
 
 describe("cancelling a run", () => {
-  it(
-    "closes the connection and leaves the cause when the interrupt request fails",
-    async () => {
-      // 경고는 그대로 내보내고 기록만 한다. 엿보기는 이 시험의 첫 획득(폴더)보다 먼저 맡긴다.
-      const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-      const root = await folders.within(
-        folders.make("opencode-interrupt-"),
-        folderMakeMs,
-        "the interrupt folder was not made"
-      );
-      const input = request();
-      input.wakeReasons = saying("실행 유지 연습")(
-        input.access,
-        input.identity
-      ).wakeReasons;
-      const began = folders.signal();
-      const controller = new AbortController();
-      const running = awaitedLater(
-        createOpenCodeProvider({
-          dataDir: root,
-          command: [
-            process.execPath,
-            path.resolve("test-fixtures/opencode-simulator.mjs"),
-            "--refuse-interrupt",
-          ],
-        }).adapter.execute(input, {
-          signal: controller.signal,
-          emit: async (activity) => {
-            if (
-              isDeepStrictEqual(activity, {
-                type: "progress",
-                text: "프로바이더가 작업을 시작했습니다.",
-              })
-            )
-              began.fire();
-          },
-        })
-      );
-      await began.arrived(waitMs, "the run did not begin");
-      controller.abort();
-      expect(
-        await folders.within(
-          running,
-          openCodeCallLimits.execute,
-          "the run did not end"
-        )
-      ).toMatchObject({ stopReason: "cancelled" });
-      expect(warn).toHaveBeenCalledWith(
-        "[provider] the OpenCode interrupt request failed; the connection is closed (HTTP_500)"
-      );
-    },
-    runnerMs([folderMakeMs, waitMs, openCodeCallLimits.execute])
-  );
+  it("closes the connection and leaves the cause when the interrupt request fails", async () => {
+    // 경고는 그대로 내보내고 기록만 한다. 엿보기는 이 시험의 첫 획득(폴더)보다 먼저 맡긴다.
+    const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const root = await folders.within(
+      folders.make("opencode-interrupt-"),
+      "OPENCODE_FOLDER"
+    );
+    const input = request();
+    input.wakeReasons = saying("실행 유지 연습")(
+      input.access,
+      input.identity
+    ).wakeReasons;
+    const began = folders.signal();
+    const controller = new AbortController();
+    const running = awaitedLater(
+      createOpenCodeProvider({
+        dataDir: root,
+        command: [
+          process.execPath,
+          path.resolve("test-fixtures/opencode-simulator.mjs"),
+          "--refuse-interrupt",
+        ],
+      }).adapter.execute(input, {
+        signal: controller.signal,
+        emit: async (activity) => {
+          if (
+            isDeepStrictEqual(activity, {
+              type: "progress",
+              text: "프로바이더가 작업을 시작했습니다.",
+            })
+          )
+            began.fire();
+        },
+      })
+    );
+    await folders.wait(began.arrived, "OPENCODE_RUN_BEGAN", {
+      unless: running,
+    });
+    controller.abort();
+    expect(await folders.within(running, "PROVIDER_EXECUTE")).toMatchObject({
+      stopReason: "cancelled",
+    });
+    expect(loggedCodes(warn.mock.calls)).toEqual(["HTTP_500"]);
+  });
 });
 
 // 시뮬레이터는 경로마다 이 연결이 쓰는 메서드만 받고 다른 메서드는 405로 거절한다.
@@ -1527,8 +1433,7 @@ describe("the OpenCode simulator's request contract", () => {
   async function simulator(args: string[] = []) {
     const root = await folders.within(
       folders.make("opencode-contract-"),
-      folderMakeMs,
-      "the contract folder was not made"
+      "OPENCODE_FOLDER"
     );
     const child = folders.ownChild(() =>
       spawn(
@@ -1544,7 +1449,7 @@ describe("the OpenCode simulator's request contract", () => {
         }
       )
     );
-    const line = await readyLine(child, addressLine, waitMs);
+    const line = await readyLine(child, addressLine);
     const printed = orIfUnreadable(
       () => JSON.parse(line) as unknown,
       undefined
@@ -1561,23 +1466,17 @@ describe("the OpenCode simulator's request contract", () => {
         `the simulator printed an address line without an http address: ${line}`
       );
     return (method: string, route: string) =>
-      ownedStep(
-        folders,
-        `${method} ${route}`,
-        async () => {
-          const response = await fetch(url + route, {
-            method,
-            headers: {
-              authorization:
-                "Basic " +
-                Buffer.from("opencode:" + password).toString("base64"),
-            },
-          });
-          await response.body?.cancel();
-          return response.status;
-        },
-        waitMs
-      );
+      folders.step("OPENCODE_SIMULATOR_REQUEST", async () => {
+        const response = await fetch(url + route, {
+          method,
+          headers: {
+            authorization:
+              "Basic " + Buffer.from("opencode:" + password).toString("base64"),
+          },
+        });
+        await response.body?.cancel();
+        return response.status;
+      });
   }
 
   const wrong = [
@@ -1594,35 +1493,26 @@ describe("the OpenCode simulator's request contract", () => {
   ];
   const asked = [...wrong, ["GET", "/api/plugin"]];
 
-  it(
-    "refuses each route asked with a method the connection does not use",
-    async () => {
-      const ask = await simulator();
-      // 마지막의 맞는 메서드는 받으므로 모든 요청을 거절하는 가짜가 아님을 함께 본다.
-      const statuses: [string, number][] = [];
-      for (const [method, route] of asked)
-        statuses.push([`${method} ${route}`, await ask(method!, route!)]);
-      expect(statuses).toEqual([
-        ...wrong.map(([method, route]): [string, number] => [
-          `${method} ${route}`,
-          405,
-        ]),
-        ["GET /api/plugin", 200],
-      ]);
-    },
-    // 주소 받기 한 칸과 요청마다 한 칸이 차례로 돈다.
-    runnerMs([folderMakeMs, waitMs, ...asked.map(() => waitMs)])
-  );
+  it("refuses each route asked with a method the connection does not use", async () => {
+    const ask = await simulator();
+    // 마지막의 맞는 메서드는 받으므로 모든 요청을 거절하는 가짜가 아님을 함께 본다.
+    const statuses: [string, number][] = [];
+    for (const [method, route] of asked)
+      statuses.push([`${method} ${route}`, await ask(method!, route!)]);
+    expect(statuses).toEqual([
+      ...wrong.map(([method, route]): [string, number] => [
+        `${method} ${route}`,
+        405,
+      ]),
+      ["GET /api/plugin", 200],
+    ]);
+  });
 
-  it(
-    "fails at the end of the simulator's output when it ends without its address",
-    async () => {
-      await expect(simulator(["--exit-before-ready"])).rejects.toEqual(
-        failureOf(ReadyLineFailure, {
-          detail: { code: "EXITED", shown: '/^\\{"url":/' },
-        })
-      );
-    },
-    runnerMs([folderMakeMs, waitMs])
-  );
+  it("fails at the end of the simulator's output when it ends without its address", async () => {
+    await expect(simulator(["--exit-before-ready"])).rejects.toEqual(
+      failureOf(ReadyLineFailure, {
+        detail: { code: "EXITED", shown: '/^\\{"url":/' },
+      })
+    );
+  });
 });
