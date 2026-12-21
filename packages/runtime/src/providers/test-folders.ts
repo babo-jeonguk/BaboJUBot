@@ -106,6 +106,8 @@ export type OwnedProvider<T extends Provider> = {
  */
 export type CallLimits = {
   execute: number;
+  /** 실행 호출이 설비를 더 쓰지 않게 되기까지(컨테이너로 돌면 지우기 전까지). 있으면 계획을 낸 호출을 단계로 맡긴다. */
+  executeUsers?: number;
   checkReadiness: number;
   precompact?: number;
   listModels?: number;

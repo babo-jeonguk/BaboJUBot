@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import {
   TestResourceFailure,
+  TestResourceMisuse,
   failureOf,
   sameAs,
   testFolders,
@@ -20,10 +21,13 @@ import type {
 import { TreeStopFailure, reportAfter, treeStopMs } from "@babojubot/process";
 import { fakeDeclarations } from "../testing.ts";
 import { request } from "./test-support.ts";
+import { publishCallPlans } from "./call-plans.ts";
+import { callUsers } from "./users-ended.ts";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import {
   StageTimeout,
   manualClock,
+  outerMarginMs,
   stageTierMs,
   stagesOf,
   testedRoundsOn,
@@ -37,6 +41,10 @@ declare module "@babojubot/process/test-support" {
     TEST_FOLDERS_HELD: Record<string, never>;
     /** 맡긴 제공자 호출의 거절을 받기까지. */
     TEST_FOLDERS_CALL: Record<string, never>;
+    /** 시험 대상 정리가 단계의 상한을 걸기까지. */
+    TEST_FOLDERS_SCHEDULED: Record<string, never>;
+    /** 시험 대상 정리의 놓기가 시작되기까지. */
+    TEST_FOLDERS_RELEASE: Record<string, never>;
   }
 }
 
@@ -590,4 +598,90 @@ it("fails the tree scene cleanup with the argument counts when the product passe
       detail: { code: "STOP_ARGUMENTS", argumentCounts: [2] },
     })
   );
+});
+
+/** 계획을 내는 가짜 연결: 호출마다 쓰는 쪽 하나를 달고 닫은 뒤, 시험이 정한 때 끝난다. */
+function plannedProvider(followUp: "none" | "possible") {
+  const users = outer.gate();
+  const whole = outer.gate();
+  let runs = 0;
+  const execute: RuntimeAdapter["execute"] = async (_request, control) => {
+    runs++;
+    const recorded = callUsers(control);
+    recorded.add(users.wait(neverAborted));
+    recorded.close();
+    await whole.wait(neverAborted);
+    return cancelledResult;
+  };
+  const adapter = { ...fakeDeclarations(), execute } satisfies RuntimeAdapter;
+  publishCallPlans(adapter, (input) => ({
+    followUp,
+    run: (control) => execute(input, control),
+  }));
+  return { provider: { adapter }, users, whole, runs: () => runs };
+}
+
+const plannedLimits = {
+  ...callLimits,
+  execute: 200_000,
+  executeUsers: 79_000,
+} satisfies CallLimits;
+
+it("registers a call its product planned with one attempt in stages, so the releases start once the call's users ended", async () => {
+  const clock = manualClock();
+  const rounds = testedRoundsOn(outer, clock, "process");
+  const owned = providerOwnership(rounds.owner);
+  const order: string[] = [];
+  const released = outer.signal();
+  rounds.owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+      released.fire();
+    },
+    "a listener"
+  );
+  const made = plannedProvider("none");
+  const provider = owned.ownProvider(made.provider, plannedLimits);
+  const run = awaitedLater(provider.adapter.execute(request(), runOptions()));
+  const settling = awaitedLater(rounds.settle());
+  await outer.step("TEST_FOLDERS_SCHEDULED", () =>
+    clock.whenScheduled(plannedLimits.executeUsers)
+  );
+  expect(order).toEqual([]);
+  made.users.open();
+  await outer.wait(released.arrived, "TEST_FOLDERS_RELEASE");
+  made.whole.open();
+  expect(await settling).toEqual([]);
+  expect(await run).toEqual(cancelledResult);
+});
+
+it("refuses before it starts a call that may open a second attempt when two attempts do not fit the cleanup", async () => {
+  const rounds = testedRoundsOn(outer, manualClock(), "process");
+  const owned = providerOwnership(rounds.owner);
+  const made = plannedProvider("possible");
+  const provider = owned.ownProvider(made.provider, {
+    ...plannedLimits,
+    execute: 160_000,
+  });
+  expect(() => provider.adapter.execute(request(), runOptions())).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "provider run",
+        wMs: 2 * 160_000 + 2 * outerMarginMs,
+        chain: [
+          { what: "provider run", term: "end confirmation", ms: 320_000 },
+          {
+            what: "the owner around this round",
+            term: "outer cleanup",
+            ms: 2 * outerMarginMs,
+          },
+        ],
+      },
+    })
+  );
+  expect(made.runs()).toBe(0);
+  made.whole.open();
+  expect(await rounds.settle()).toEqual([]);
 });
