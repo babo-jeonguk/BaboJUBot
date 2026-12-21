@@ -251,7 +251,10 @@ const hopByHop = new Set([
   "upgrade",
 ]);
 
-export function createRelayHub(): RelayHub {
+/** `folderBase`는 중계마다 소켓 폴더를 만들 곳이다. 닫지 못한 중계의 폴더는 그 자리에 남는다. */
+export function createRelayHub({
+  folderBase = os.tmpdir(),
+}: { folderBase?: string } = {}): RelayHub {
   let hooks: RelayHooks | undefined;
   const relays = new Set<Relay>();
 
@@ -609,7 +612,7 @@ export function createRelayHub(): RelayHub {
         throw Object.assign(new Error("isolated run relay is not ready"), {
           code: "relay_not_ready",
         });
-      const directory = mkdtempSync(path.join(os.tmpdir(), "babojubot-relay-"));
+      const directory = mkdtempSync(path.join(folderBase, "babojubot-relay-"));
       /** 이 중계의 수명. 닫기의 첫 동기 구간에서 끝나고, 그 뒤 획득은 시작하지 않으며 진행 중인 기다림은 끝난다. */
       const life = new AbortController();
       // 연결마다 기다림 하나가 이 신호를 듣는다(조회·판정). 동시 연결 수가 EventTarget 경고 기본값(10)을 넘을 수

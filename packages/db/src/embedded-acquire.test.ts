@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import {
   TestResourceFailure,
@@ -8,6 +7,7 @@ import {
   sameAs,
   testFolders,
 } from "@babojubot/process/testing";
+import { testRunFolder } from "@babojubot/process/run-folder";
 import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
 import { expect, it } from "vitest";
 import { EmbeddedPostgresFailure } from "./embedded.ts";
@@ -32,7 +32,7 @@ const outer = testFolders({ tier: "process" });
 const sharedClusterFolder = () =>
   outer.within(
     outer.acquire(
-      () => fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-pg-")),
+      () => fsp.mkdtemp(path.join(testRunFolder(), "babojubot-pg-")),
       "ends by itself",
       "a cluster folder both owners use"
     ),
@@ -76,7 +76,7 @@ it("keeps the folder and reports a refused start while Postgres still runs in it
       fs.existsSync(dataDir)
     )
   ).toBe(true);
-  // 지우기는 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 맡긴다. 본문이 그 전에 실패하면 폴더는 남는다.
+  // 지우기는 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 맡긴다. 본문이 그 전에 실패하면 실행 단위 폴더의 제거에 맡긴다.
   outer.adopt(dataDir);
   outer.adopt(`${dataDir}.owner`);
 });
@@ -117,7 +117,7 @@ it("keeps the folder and reports a refused database open while Postgres still ru
       fs.existsSync(dataDir)
     )
   ).toBe(true);
-  // 지우기는 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 맡긴다. 본문이 그 전에 실패하면 폴더는 남는다.
+  // 지우기는 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 맡긴다. 본문이 그 전에 실패하면 실행 단위 폴더의 제거에 맡긴다.
   outer.adopt(dataDir);
   outer.adopt(`${dataDir}.owner`);
 });

@@ -12,7 +12,12 @@ import {
   stageTierMs,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
-import { awaitedLater, folderRemoveMs } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  folderRemoveMs,
+  neverAborted,
+} from "@babojubot/process/test-cleanup";
+import { testRunFolder } from "@babojubot/process/run-folder";
 import { expect, it, vi } from "vitest";
 import { EmbeddedPostgresFailure, embeddedReleaseMs } from "./embedded.ts";
 import type { EmbeddedCluster } from "./embedded.ts";
@@ -22,6 +27,15 @@ import {
   acquireTestDatabase,
   databaseBefore,
 } from "./testing.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 판정이 gate에 닿기를 기다리는 단계. */
+    TESTING_OWNER_JUDGING: Record<string, never>;
+    /** 거절된 시작 뒤 폴더가 남았는지 또는 사라졌는지 보는 단계. */
+    TESTING_OWNER_FOLDER: Record<string, never>;
+  }
+}
 
 const owner = testFolders({ tier: "process" });
 
@@ -44,11 +58,15 @@ it("refuses an owner it did not register before any database work", async () => 
 // 끝나지 않은 임시 cluster 시작은 끝 확인과, 얻으면 정지·거절되면 판정 중 하나로 센다. 둘째 시작은 그 위에 더해져 상한을 넘는다.
 it("admits one pending temporary cluster start with its folder and refuses a second before starting it", async () => {
   const dataDir = await acquireClusterFolder(owner);
-  const held = Promise.withResolvers<EmbeddedCluster>();
+  const cluster = fakeCluster();
+  const held = owner.gate();
   const first = acquireEmbeddedCluster(
     owner,
     { dataDir, persistent: false },
-    { start: () => held.promise, what: "a held start" }
+    {
+      start: () => held.wait(neverAborted).then(() => cluster),
+      what: "a held start",
+    }
   );
   const start = vi.fn(() => Promise.resolve(fakeCluster()));
   const refused = awaitedLater(
@@ -58,8 +76,7 @@ it("admits one pending temporary cluster start with its folder and refuses a sec
       { start, what: "a start over the limit" }
     )
   );
-  const cluster = fakeCluster();
-  held.resolve(cluster);
+  held.open();
   expect(await first).toEqual({
     port: cluster.port,
     stopping: cluster.stopping,
@@ -96,6 +113,7 @@ it("receives a refused start and removes its folder only after judging no Postgr
   const rounds = testedRoundsOn(owner, manualClock(), "process");
   const test = rounds.owner;
   const dataDir = await acquireClusterFolder(test);
+  const judging = owner.gate();
   const refusal = new EmbeddedPostgresFailure(
     {
       code: "EMBEDDED_EXITED_BEFORE_READY",
@@ -104,7 +122,7 @@ it("receives a refused start and removes its folder only after judging no Postgr
     },
     "the fake start ended before it was ready"
   );
-  const judged = vi.fn(() => Promise.resolve());
+  const judged = vi.fn(() => judging.wait(neverAborted));
   const received = await acquireEmbeddedCluster(
     test,
     { dataDir, persistent: true },
@@ -115,9 +133,22 @@ it("receives a refused start and removes its folder only after judging no Postgr
     }
   );
   expect(received).toBe(refusal);
-  expect(await rounds.settle()).toEqual([]);
+  const settling = awaitedLater(rounds.settle());
+  await owner.wait(judging.arrived, "TESTING_OWNER_JUDGING");
+  expect(
+    await owner.step("TESTING_OWNER_FOLDER", async () => fs.existsSync(dataDir))
+  ).toBe(true);
+  judging.open();
+  expect(await settling).toEqual([]);
   expect(judged).toHaveBeenCalledTimes(1);
-  expect(fs.existsSync(dataDir)).toBe(false);
+  const gone = await owner.step("TESTING_OWNER_FOLDER", () =>
+    fs.promises.lstat(dataDir).then(
+      () => undefined,
+      (error: unknown) => error
+    )
+  );
+  expect(gone).toEqual(failureOf(Error, {}));
+  expect(gone).toMatchObject({ code: "ENOENT" });
 });
 
 // 거절된 시작에 남은 일은 그 폴더의 판정 하나다: 정지 상한이 아니라 한 단계의 상한으로 센다.
@@ -184,7 +215,7 @@ it("counts the judgement left by a refused start as one step, not as its stop", 
 it("keeps the folder of a refused start and reports the judgement that could not confirm its end", async () => {
   const rounds = testedRoundsOn(owner, manualClock(), "process");
   const test = rounds.owner;
-  const dataDir = await acquireClusterFolder(test);
+  const dataDir = await acquireClusterFolder(test, testRunFolder());
   const unconfirmed = new Error("the fake judgement saw a Postgres");
   const refusal = new EmbeddedPostgresFailure(
     {
@@ -216,5 +247,4 @@ it("keeps the folder of a refused start and reports the judgement that could not
     }),
   ]);
   expect(fs.existsSync(dataDir)).toBe(true);
-  owner.adopt(dataDir);
 });

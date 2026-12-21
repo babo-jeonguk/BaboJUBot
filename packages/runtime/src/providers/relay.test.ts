@@ -29,6 +29,7 @@ import {
   testFolders,
 } from "@babojubot/process/testing";
 import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
+import { testRunFolder } from "@babojubot/process/run-folder";
 import {
   answeringNamesDuring,
   failingConnectsDuring,
@@ -171,13 +172,14 @@ async function fixture(kind: "echo" | "http") {
 
 function hub(
   overrides: Partial<RelayHooks> = {},
-  owner: Pick<typeof folders, "acquire"> = folders
+  owner: Pick<typeof folders, "acquire"> = folders,
+  folderBase?: string
 ) {
   const refused: { host: string; port: number; reason: string }[] = [];
   let research: Destination[] = [];
   // hub 닫기는 연 중계들의 닫기를 함께 기다리므로 놓기 기한은 중계 닫기 하나의 상한이다.
   const relays = owner.acquire(
-    () => createRelayHub(),
+    () => createRelayHub({ folderBase }),
     (made, deadline) => deadline.within(made.close(), "RELAY_HUB_CLOSE"),
     "the relay hub"
   );
@@ -1392,7 +1394,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
   it("keeps the folders a relay close fault named when another release of the same owner fails", async () => {
     const rounds = testedRoundsOn(folders, manualClock(), "quick");
     const owner = rounds.owner;
-    const { relays } = hub({}, owner);
+    const { relays } = hub({}, owner, testRunFolder());
     const { failedAt, result: relay } = failingRelayCloses(
       owner,
       {
@@ -1416,10 +1418,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       "RELAY_CLOSE"
     );
     const cleaned = await rounds.settle();
-    // 남은 폴더는 두 단언이 지난 뒤에만 이 파일의 소유자에 맡긴다: 단언이 실패하면 확인하지 못한 폴더라 남긴다.
     expect(cleaned).toEqual([other]);
     expect(existsSync(relay.directory)).toBe(true);
-    folders.adopt(relay.directory);
     expect(closing).toMatchObject(keptFolder(relay, "EBUSY"));
     expect(failedAt).toEqual([socketOf(relay, relaySockets.egress)]);
   });
