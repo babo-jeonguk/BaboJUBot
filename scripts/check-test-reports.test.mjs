@@ -63,6 +63,8 @@ const filesIn = (entries) =>
     )
   );
 const jobObject = "packages/runtime/src/providers/process-windows.test.ts";
+const jobObjectStart =
+  "packages/runtime/src/providers/process-windows-start.test.ts";
 const docker = "packages/runtime/src/providers/container.docker.test.ts";
 
 test("accepts reports where every test file passed a test, skips beside passes included", () => {
@@ -119,6 +121,7 @@ test("accepts a test file skipped on purpose on a system listed with its reason"
   const onLinux = {
     runtime: report({
       [jobObject]: ["skipped", "skipped"],
+      [jobObjectStart]: ["skipped"],
       "packages/runtime/src/a.test.ts": ["passed"],
     }),
   };
@@ -130,7 +133,7 @@ test("accepts a test file skipped on purpose on a system listed with its reason"
     }),
     {
       lines: [
-        "runtime: 2 files, 3 tests, 1 passed, 2 skipped, 0 todo, 0 failed",
+        "runtime: 3 files, 4 tests, 1 passed, 3 skipped, 0 todo, 0 failed",
       ],
       problems: [],
     }
@@ -138,6 +141,7 @@ test("accepts a test file skipped on purpose on a system listed with its reason"
   const onMacos = {
     runtime: report({
       [jobObject]: ["skipped"],
+      [jobObjectStart]: ["skipped"],
       [docker]: ["skipped"],
       "packages/runtime/src/a.test.ts": ["passed"],
     }),
@@ -150,7 +154,7 @@ test("accepts a test file skipped on purpose on a system listed with its reason"
     }),
     {
       lines: [
-        "runtime: 3 files, 3 tests, 1 passed, 2 skipped, 0 todo, 0 failed",
+        "runtime: 4 files, 4 tests, 1 passed, 3 skipped, 0 todo, 0 failed",
       ],
       problems: [],
     }
@@ -541,7 +545,7 @@ test("rejects an intended exclusion that ran no test at all", () => {
     }),
     {
       lines: [
-        "runtime: 6 files, 5 tests, 2 passed, 3 skipped, 0 todo, 0 failed",
+        "runtime: 7 files, 6 tests, 2 passed, 4 skipped, 0 todo, 0 failed",
       ],
       problems: [
         {
