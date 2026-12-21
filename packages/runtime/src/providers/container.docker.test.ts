@@ -74,7 +74,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 // 실제 Docker에서만 돈다. Linux CI는 BABOJUBOT_REQUIRE_DOCKER=1로 필수로 정해 Docker 확인이 실패하면 건너뛰지 않고 실패한다.
-// 이미지는 시험 밖의 준비(scripts/prepare-runtime-docker-fixture.mjs)가 만들고 인계물(BABOJUBOT_DOCKER_FIXTURE)로 넘긴다. 시험은 그 인계물이
+// 이미지는 시험 밖의 준비(scripts/prepare-runtime-docker-fixture.ts)가 만들고 인계물(BABOJUBOT_DOCKER_FIXTURE)로 넘긴다. 시험은 그 인계물이
 // 이 엔진·지금 재료의 이미지일 때만 쓴다. Node 공개 이미지에 시작 프로그램만 얹은 것이라 제품 공통 이미지 검사는 아니다.
 const fixtureFile = process.env.BABOJUBOT_DOCKER_FIXTURE;
 const dockerCommandMs = 60_000;
@@ -99,7 +99,7 @@ const available = probeEnvironment({
       ? { value: fixtureFile }
       : {
           missing:
-            "준비한 시험 이미지 인계물이 없다(scripts/prepare-runtime-docker-fixture.mjs prepare로 만들고 BABOJUBOT_DOCKER_FIXTURE로 넘긴다)",
+            "준비한 시험 이미지 인계물이 없다(scripts/prepare-runtime-docker-fixture.ts prepare로 만들고 BABOJUBOT_DOCKER_FIXTURE로 넘긴다)",
         };
   },
 });

@@ -15,7 +15,7 @@ import {
 import { afterOutput } from "./exit-after-output.ts";
 
 const usage =
-  "usage: prepare-runtime-docker-fixture.mjs prepare --invocation <id> --out <file> | remove --invocation <id>";
+  "usage: prepare-runtime-docker-fixture.ts prepare --invocation <id> --out <file> | remove --invocation <id>";
 const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: { invocation: { type: "string" }, out: { type: "string" } },
@@ -24,7 +24,7 @@ const [mode] = positionals;
 const { invocation, out } = values;
 const docker = ["docker"];
 const stop = new AbortController();
-for (const signal of ["SIGINT", "SIGTERM"])
+for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.once(signal, () => stop.abort(new Error(`stopped by ${signal}`)));
 
 async function main() {

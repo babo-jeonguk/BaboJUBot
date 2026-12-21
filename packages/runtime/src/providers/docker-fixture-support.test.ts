@@ -65,7 +65,7 @@ async function fakeEngine(start: Partial<EngineState> = {}) {
   return {
     docker: [
       process.execPath,
-      path.resolve("test-fixtures", "fake-docker-images.mjs"),
+      path.resolve("test-fixtures", "fake-docker-images.ts"),
       stateFile,
     ],
     out: path.join(folder, "fixture.json"),

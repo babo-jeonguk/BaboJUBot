@@ -244,7 +244,7 @@ jobs:
         timeout-minutes: 14
         run: |
           out="$RUNNER_TEMP/docker-fixture.json"
-          node scripts/prepare-runtime-docker-fixture.mjs prepare --invocation "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --out "$out"
+          node scripts/prepare-runtime-docker-fixture.ts prepare --invocation "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --out "$out"
           echo "BABOJUBOT_DOCKER_FIXTURE=$out" >> "$GITHUB_ENV"
       - name: Run runtime tests
         timeout-minutes: 29
@@ -255,7 +255,7 @@ jobs:
       - name: Remove the runtime Docker fixture
         if: ${{ always() }}
         timeout-minutes: 2
-        run: node scripts/prepare-runtime-docker-fixture.mjs remove --invocation "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        run: node scripts/prepare-runtime-docker-fixture.ts remove --invocation "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
   test-db:
     name: tests / db
     needs: changes

@@ -1154,7 +1154,7 @@ test("prepares the runtime Docker fixture before the runtime tests and removes i
   const prepare = steps[at("Prepare the runtime Docker fixture")];
   const remove = steps[at("Remove the runtime Docker fixture")];
   const invocation = '--invocation "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"';
-  const script = "node scripts/prepare-runtime-docker-fixture.mjs";
+  const script = "node scripts/prepare-runtime-docker-fixture.ts";
   assert.equal(
     prepare.run,
     [

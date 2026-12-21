@@ -12,7 +12,7 @@ import {
 import { dockerCommandLimitMs, runnerVersion } from "./container.ts";
 
 /**
- * Docker 시험 이미지 한 곳: 준비 스크립트(scripts/prepare-runtime-docker-fixture.mjs)가 만들고 인계물을 쓰며, 시험은 인계물을
+ * Docker 시험 이미지 한 곳: 준비 스크립트(scripts/prepare-runtime-docker-fixture.ts)가 만들고 인계물을 쓰며, 시험은 인계물을
  * 실제 엔진과 지금 재료에 대조해 같은 이미지일 때만 쓴다. 이미지는 Node 공개 이미지에 시작 프로그램 둘만 얹은 것이다.
  */
 
