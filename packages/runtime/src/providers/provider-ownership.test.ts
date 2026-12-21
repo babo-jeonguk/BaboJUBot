@@ -1,0 +1,111 @@
+import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
+import {
+  TestResourceFailure,
+  failureOf,
+  testFolders,
+} from "@babojubot/process/testing";
+import {
+  StageTimeout,
+  manualClock,
+  stageTierMs,
+  testedRoundsOn,
+} from "@babojubot/process/test-support";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { expect, it } from "vitest";
+import { fakeDeclarations } from "../testing.ts";
+import { runEndMs } from "./process.ts";
+import {
+  ProviderOwnershipFailure,
+  providerOwnership,
+  type CallLimits,
+} from "./test-folders.ts";
+import { request } from "./test-support.ts";
+
+// 연결 맡기기의 티어 얼굴만 본다. 정리의 결과는 시험 대상 회차를 직접 닫아 받는다.
+const owner = testFolders({ tier: "process" });
+
+// 가짜 끼워 넣기는 곧 답하므로 본문의 단계 상한 하나를 준다.
+const limits = {
+  execute: runEndMs,
+  checkReadiness: runEndMs,
+  steer: stageTierMs.step,
+} satisfies CallLimits;
+
+const cancelled: RunResult = {
+  stopReason: "cancelled",
+  error: null,
+  summary: null,
+  usage: null,
+  nextSession: null,
+};
+
+/** 멈춤 신호를 받으면 끝나는 실행, 또는 끝나지 않는 실행. 끝나지 않는 쪽은 시험이 끝을 따로 풀어 준다. */
+function adapter({ endsOnStop }: { endsOnStop: boolean }) {
+  const held = Promise.withResolvers<RunResult>();
+  const execute: RuntimeAdapter["execute"] = (_request, { signal }) => {
+    if (endsOnStop)
+      signal.addEventListener("abort", () => held.resolve(cancelled));
+    return held.promise;
+  };
+  return {
+    adapter: { ...fakeDeclarations(), execute } satisfies RuntimeAdapter,
+    letGo: () => held.resolve(cancelled),
+  };
+}
+
+const runOptions = () => ({
+  signal: new AbortController().signal,
+  emit: async () => {},
+});
+
+it("stops a provider call left running and confirms its end before the round closes", async () => {
+  const rounds = testedRoundsOn(owner, manualClock(), "process");
+  const owned = providerOwnership(rounds.owner);
+  const made = adapter({ endsOnStop: true });
+  const run = awaitedLater(
+    owned.ownProvider(made, limits).adapter.execute(request(), runOptions())
+  );
+  expect(await rounds.settle()).toEqual([]);
+  expect(await run).toEqual(cancelled);
+});
+
+it("fails a provider call that does not end within its end limit after the stop", async () => {
+  const clock = manualClock();
+  const rounds = testedRoundsOn(owner, clock, "process");
+  const owned = providerOwnership(rounds.owner);
+  const made = adapter({ endsOnStop: false });
+  const run = awaitedLater(
+    owned.ownProvider(made, limits).adapter.execute(request(), runOptions())
+  );
+  const settling = rounds.settle();
+  await clock.whenScheduled(runEndMs);
+  clock.advance(runEndMs);
+  expect(await settling).toEqual([
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "provider run",
+        after: "cancel",
+      },
+      cause: failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "ACQUISITION_END",
+        ms: runEndMs,
+      }),
+    }),
+  ]);
+  made.letGo();
+  expect(await run).toEqual(cancelled);
+});
+
+it("fails the round when a run attempt it owns ends without confirming its programs ended", async () => {
+  const rounds = testedRoundsOn(owner, manualClock(), "process");
+  const owned = providerOwnership(rounds.owner);
+  owned.ownRun(
+    () => ({ end: () => {}, done: Promise.resolve({ broken: true }) }),
+    runEndMs
+  );
+  expect(await rounds.settle()).toEqual([
+    failureOf(ProviderOwnershipFailure, { detail: { code: "RUN_BROKEN" } }),
+  ]);
+});
