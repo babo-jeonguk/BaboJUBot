@@ -87,11 +87,12 @@ export const kiroCallLimits = {
   listModels: probeEndMs,
 } satisfies CallLimits;
 export const grokCallLimits = kiroCallLimits;
-/** 실행·압축이 컨테이너로 돌면 그 끝에 컨테이너 지우기가 더해진다. */
+/** 실행·압축이 컨테이너로 돌면 그 끝에 컨테이너 지우기가 더해진다. 실행이 설비를 쓰는 것은 지우기 전까지다. */
 export const containerCallLimits = <L extends CallLimits>(limits: L) =>
   ({
     ...limits,
     execute: withContainerRemoval(limits.execute),
+    executeUsers: limits.execute,
     ...(limits.precompact !== undefined && {
       precompact: withContainerRemoval(limits.precompact),
     }),
