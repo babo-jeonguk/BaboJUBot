@@ -69,6 +69,21 @@ export function manualClock() {
     { at: number; setAt: number; callback: () => void }
   >();
   const waiters: { ms: number; arrived: () => void }[] = [];
+  const onlyWaiters: { ms: number[]; arrived: () => void }[] = [];
+  const scheduled = () =>
+    [...timers.values()].map((timer) => timer.at - timer.setAt);
+  const sameTimers = (ms: number[]) => {
+    const set = scheduled().sort((a, b) => a - b);
+    return (
+      set.length === ms.length &&
+      [...ms].sort((a, b) => a - b).every((m, i) => m === set[i])
+    );
+  };
+  const settleOnly = () => {
+    for (const waiter of onlyWaiters.splice(0))
+      if (sameTimers(waiter.ms)) waiter.arrived();
+      else onlyWaiters.push(waiter);
+  };
   return {
     now: () => now,
     setTimeout: (callback: () => void, ms: number) => {
@@ -76,6 +91,7 @@ export function manualClock() {
       for (const waiter of waiters.splice(0))
         if (waiter.ms === ms) waiter.arrived();
         else waiters.push(waiter);
+      settleOnly();
       return sequence;
     },
     /** `ms` 타이머가 걸리면(이미 걸려 있으면 곧) 이행한다: 기다림이 타이머에 닿은 때를 시험이 사건으로 받는다. */
@@ -85,11 +101,17 @@ export function manualClock() {
           arrived();
         else waiters.push({ ms, arrived });
       }),
+    /** 걸린 타이머가 정확히 이 `ms`들뿐이 되면(이미 그렇다면 곧) 이행한다: 다른 타이머가 지워지거나 돌 때까지 기다린다. */
+    whenOnlyScheduled: (...ms: number[]) =>
+      new Promise<void>((arrived) => {
+        if (sameTimers(ms)) arrived();
+        else onlyWaiters.push({ ms, arrived });
+      }),
     clearTimeout: (handle: unknown) => {
       timers.delete(handle as number);
+      settleOnly();
     },
-    scheduled: () =>
-      [...timers.values()].map((timer) => timer.at - timer.setAt),
+    scheduled,
     untilNext: () =>
       timers.size
         ? Math.min(...[...timers.values()].map((timer) => timer.at)) - now
@@ -106,6 +128,7 @@ export function manualClock() {
         timers.delete(handle);
         now = timer.at;
         timer.callback();
+        settleOnly();
       }
       now = until;
     },

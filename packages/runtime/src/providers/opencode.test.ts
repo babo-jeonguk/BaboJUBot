@@ -1118,10 +1118,12 @@ describe("the model list while OpenCode activates", () => {
     await folders.wait(began.arrived, "OPENCODE_RUN_BEGAN", {
       unless: running,
     });
+    // 진행 알림은 이벤트 흐름으로 오고, 본 실행 요청의 끝(그 요청 타이머 지우기)은 다른 연결이라 둘의 차례는 정해져 있지 않다.
+    // 활성화 시한 하나만 남을 때를 기다린다: 끝난 요청의 타이머가 새면 남아 이 기다림이 단계 상한에 실패한다.
     await folders.wait(
       folders.observe(
-        clock.whenScheduled(pluginActivationMs),
-        "the activation deadline timer"
+        clock.whenOnlyScheduled(pluginActivationMs),
+        "only the activation deadline timer"
       ),
       "OPENCODE_TIMER_SCHEDULED",
       { unless: running }

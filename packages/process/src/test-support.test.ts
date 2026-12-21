@@ -140,6 +140,29 @@ describe("manualClock whenScheduled", () => {
   });
 });
 
+describe("manualClock whenOnlyScheduled", () => {
+  it("resolves once the set timers are exactly those ms, not while another is still set", async () => {
+    const clock = manualClock();
+    clock.setTimeout(() => {}, 60);
+    const request = clock.setTimeout(() => {}, 60);
+    clock.setTimeout(() => {}, 5);
+    const seen = awaitedLater(
+      clock.whenOnlyScheduled(60).then(() => clock.scheduled())
+    );
+    clock.advance(5);
+    // 이르게 이행했으면 이 차례에 닿아 그때 걸린 타이머를 본다.
+    await new Promise((turned) => setImmediate(turned));
+    clock.clearTimeout(request);
+    expect(await seen).toEqual([60]);
+  });
+
+  it("resolves at once when only those timers are set", async () => {
+    const clock = manualClock();
+    clock.setTimeout(() => {}, 60);
+    await clock.whenOnlyScheduled(60);
+  });
+});
+
 describe("pollUntil", () => {
   const limit = { timeoutMs: 30, intervalMs: 50 };
 
