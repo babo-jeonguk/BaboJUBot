@@ -703,6 +703,7 @@ export const processNonLaunchers = [
   "acquireLifelines",
   "testFolders",
   "drivenTestFolders",
+  "runSuiteSetup",
   "withOwner",
   "ownedStep",
   "ownedSpy",
