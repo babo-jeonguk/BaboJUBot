@@ -14,7 +14,12 @@ import {
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
-import { cleanupAnswerMs, endLimitMs, reportAfter } from "@babojubot/process";
+import {
+  cleanupAnswerMs,
+  endLimitMs,
+  reportAfter,
+  treeStopMs,
+} from "@babojubot/process";
 import {
   groupAlive,
   holdsLease,
@@ -108,6 +113,14 @@ export const recordRecoveryMs = cleanupAnswerMs + recordedEndLimitMs;
 export const recoveryRecordMs = recordRecoveryMs + endLimitMs;
 export const recoveryMs = (records: number) =>
   reportAfter(records * recoveryRecordMs);
+/** 기록한 트리의 정리: 그 기록들의 복구를 기다린 뒤 그 트리를 끈다. 보고 여유는 그 합에 한 번만 붙는다. */
+export const recordedTreeCleanupMs = (records: number) => {
+  if (!Number.isSafeInteger(records) || records < 0)
+    throw new RangeError(
+      `records must be a whole number of 0 or more, got ${records}`
+    );
+  return reportAfter(records * recoveryRecordMs + treeStopMs);
+};
 const untilEnded = (
   running: () => boolean,
   what: string,

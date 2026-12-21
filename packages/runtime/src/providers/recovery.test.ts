@@ -17,11 +17,9 @@ import {
   processStartTicks,
 } from "@babojubot/process/recovery";
 import {
-  drivenTestFolders,
   exited,
   failureOf,
   ownedSpy,
-  ownedStep,
   testFolders,
 } from "@babojubot/process/testing";
 import {
@@ -30,7 +28,6 @@ import {
 } from "@babojubot/process/lifelines";
 import {
   awaitedLater,
-  folderMakeMs,
   killUnlessGone,
   lifelineHolder,
   ownedTreeRun,
@@ -40,7 +37,6 @@ import {
   loggedCauses,
   OutputLines,
   reportedPid,
-  within,
 } from "@babojubot/process/test-support";
 import { stageTierMs } from "@babojubot/process/test-tiers";
 
@@ -244,36 +240,6 @@ const recheckGone = async (group: number) => {
     { timeout: stageTierMs.step }
   );
 };
-/** 감독 실행기가 뜨고 첫 메시지를 보내는 데 걸리는 시간을 담는다(느린 Windows 실행기). */
-const treeStartMs = 20_000;
-/**
- * 정리 상한(300초)을 넘는 장면은 옛 소유자에 그대로 둔다: 복구 기다림 뒤에 트리를 끊는 제품 상한의 합이
- * 아직 제품 값으로 정해지지 않아(`recoveryMs(1) + treeStopMs`) 이 시험 하나만 옛 획득·기다림을 같은 뜻으로 쓴다.
- */
-function legacyRecordedTreeScene() {
-  const resources = drivenTestFolders();
-  const records = async () => {
-    const root = await resources.within(
-      resources.make("babojubot-recovery-"),
-      folderMakeMs,
-      "the recovery folder was not made"
-    );
-    const directory = path.join(root, "providers/claude/processes");
-    await mkdir(directory, { recursive: true });
-    return { root, directory };
-  };
-  const recover = (
-    records: number,
-    ...args: Parameters<typeof recoverProviderProcesses>
-  ) =>
-    ownedStep(
-      resources,
-      "the process recovery",
-      () => recoverProviderProcesses(...args),
-      recoveryMs(records)
-    );
-  return { resources, records, recover };
-}
 
 // 기록한 트리의 정리는 그 기록들의 복구를 기다린 뒤 트리를 끈다: 보고 여유는 그 합에 한 번만 붙는다.
 it("bounds the cleanup of a recorded tree by the recovery of its records and one tree stop", () => {
@@ -432,18 +398,13 @@ it("keeps a record without a start and leaves the process alone", async () => {
 // 이 시스템의 실제 경로: 복구가 감독 실행기에 정리를 청해 실행기(기록한 프로세스)와 표식을 가진 프로그램을 끈다.
 // Windows는 실행기를 끄면 그 묶음이 닫혀 트리가 끝난다.
 it("stops a process it recorded itself", async () => {
-  const {
-    resources,
-    records: legacyRecords,
-    recover: legacyRecover,
-  } = legacyRecordedTreeScene();
-  const { root } = await legacyRecords();
+  const { root } = await records();
   const home = path.join(root, "providers/claude");
   // 시험이 어디서 끝나든 트리를 끄되, 복구의 실행기 정리가 이 트리의 실행기에 성공했으면 부르지 않는다: 밖에서 끝난 실행기에 stop()을 부르면 던진다.
   // 그 정리의 성공은 실행기와, Linux·macOS에서는 표식을 가진 프로그램(대표 포함)이 남지 않았음을 확인한 것이다. `tree.exited`는 끝의 증거가 아니다.
   // 복구 판정을 Promise로 남겨 복구와 stop()이 같은 실행기를 함께 끄지 않는다. 복구가 실패했거나 확인되지 않았으면 stop()이 끝을 확인하고, 그것도 실패하면 폴더를 남긴다.
   const recovery: { recovered?: Promise<boolean> } = {};
-  const tree = resources.acquire(
+  const tree = folders.acquire(
     () =>
       launchTree({
         command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
@@ -466,11 +427,15 @@ it("stops a process it recorded itself", async () => {
     },
     "the recorded tree",
     // 놓기는 진행 중인 복구(기록 하나)의 끝을 받은 뒤 트리를 끈다. 시작(`launchTree`)은 동기라 끝을 확인할 것이 없다.
-    { releaseMs: recoveryMs(1) + treeStopMs }
+    { releaseCap: recordedTreeCleanupMs(1) }
   );
   expect(
-    (await within(tree.started, treeStartMs, "the recorded tree did not start"))
-      .kind
+    (
+      await folders.wait(
+        folders.observe(tree.started, "the recorded tree's start"),
+        "RECOVERY_TREE_START"
+      )
+    ).kind
   ).toBe("running");
   const file = path.join(home, "processes", `${tree.pid}.json`);
   recordProcess(home, {
@@ -480,12 +445,16 @@ it("stops a process it recorded itself", async () => {
   });
   // 기록의 시작 시각은 이미 쓰였다: Linux는 `recordProcess`가 그 자리에서, 그 밖의 OS는 그것이 `tree.supervisorStart`에 먼저 건 이행 반응 안에서 동기로 쓴다.
   // 같은 Promise의 반응은 건 차례로 돈다. 쓰기가 실패해 타이머로 미뤄졌으면 여기서 실패한다.
-  const supervisorStart = await within(
-    tree.supervisorStart,
-    treeStartMs,
-    "the supervisor did not report the tree's start"
+  const supervisorStart = await folders.wait(
+    folders.observe(
+      tree.supervisorStart,
+      "the supervisor's report of the start"
+    ),
+    "RECOVERY_SUPERVISOR_START"
   );
-  const written = await readFile(file, "utf8");
+  const written = await folders.step("RECOVERY_IO", () =>
+    readFile(file, "utf8")
+  );
   const record = JSON.parse(written) as { pid?: unknown; start?: unknown };
   expect({ pid: record.pid, start: record.start }).toEqual({
     pid: tree.pid,
@@ -494,7 +463,7 @@ it("stops a process it recorded itself", async () => {
   // 대상은 요청의 기록한 프로세스가 이 트리의 실행기(번호와 실행기가 알린 시작 시각)인 정리다. 표식 정리가 없는 Windows에서는
   // 실행기를 끄면 묶음이 닫혀 트리가 끝나는 것이 공용 실행(`launchTree`)의 계약이다.
   const recovered = awaitedLater(
-    legacyRecover(1, root).then(() =>
+    recover(1, root).then(() =>
       lease.cleaned.some(
         (request) =>
           request.recorded?.pid === tree.pid &&
@@ -506,7 +475,9 @@ it("stops a process it recorded itself", async () => {
   );
   recovery.recovered = recovered;
   expect(await recovered).toBe(true);
-  expect(await readdir(path.dirname(file))).toEqual([]);
+  expect(
+    await folders.step("RECOVERY_IO", () => readdir(path.dirname(file)))
+  ).toEqual([]);
 });
 
 // 기록은 서버 밖의 프로그램도 고칠 수 있다. 이름과 맞지 않거나 번호가 아닌 기록으로는 아무것도 끝내지 않는다.
