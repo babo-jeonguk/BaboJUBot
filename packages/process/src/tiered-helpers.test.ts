@@ -193,6 +193,41 @@ it("fails the cleanup of a tiered run whose failure no step took", async () => {
   ]);
 });
 
+it("owns a call that takes no signal without a cancel, and fails the cleanup of its failure that no step took", async () => {
+  const rounds = opened(realMonotonicClock);
+  const failure = new Error("the call failed");
+  const failed = acquireRun(
+    rounds.owner,
+    async () => {
+      throw failure;
+    },
+    "a call without a signal",
+    {}
+  );
+  await Promise.allSettled([failed]);
+  await expect(rounds.finish("passed")).rejects.toBeDefined();
+  expect(rounds.ended().failures).toEqual([
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "a call without a signal",
+        after: "start",
+      },
+      cause: failureOf(AggregateError, {
+        errors: [
+          sameAs(failure),
+          failureOf(TestAcquireFailure, {
+            detail: {
+              code: "RUN_NO_END_STEP",
+              what: "a call without a signal",
+            },
+          }),
+        ],
+      }),
+    }),
+  ]);
+});
+
 it("runs a program tree through a tiered owner and returns what it printed", async () => {
   const rounds = opened(realMonotonicClock);
   const run = await ownedTreeRun(
