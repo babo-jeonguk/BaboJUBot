@@ -13,7 +13,7 @@ export default defineConfig({
     setupFiles: ["@babojubot/process/launcher-setup"],
     hookTimeout: 120_000,
     testTimeout: 120_000,
-    // 공유 시험 cluster는 스위트 소유자가 정리한다(db 스위트와 같은 준비). 서버 스위트는 아직 티어를 적지 않아 이 한 필드만 둔다.
+    // 공유 시험 cluster는 스위트 소유자가 정리한다(db 스위트와 같은 준비). 서버 스위트는 티어를 적지 않아 이 한 필드만 둔다.
     teardownTimeout: vitestTeardownMs({ test: true, suite: true }),
   },
 });

@@ -122,7 +122,6 @@ declare module "@babojubot/process/test-support" {
 
 // 대역이 붙잡는 것(gate·콜백 안 기다림)을 쓰는 시험은 `holdsTest`로 둔다: 정리의 첫 동기 단계가 그것을 풀어야 hub 닫기가 걸리지 않는다.
 const folders = testFolders({ tier: "quick" });
-/** 주소 조회 대역 도움은 아직 옛 소유자 형을 받지만 정리의 첫 동기 단계만 쓴다. */
 function connected(connect: () => net.Socket, what: string) {
   return folders.acquire(
     () => {
