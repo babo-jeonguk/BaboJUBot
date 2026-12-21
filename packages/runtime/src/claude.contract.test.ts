@@ -1,3 +1,4 @@
+import { testFolders } from "@babojubot/process/testing";
 import { saying, claudeCallLimits } from "./providers/test-support.ts";
 import { describeRuntimeContract } from "./runtime-contract.ts";
 import { createClaudeProvider } from "./providers/claude.ts";
@@ -17,6 +18,7 @@ vi.mock("@babojubot/process", async (importOriginal) =>
     await importOriginal()
   )
 );
+const resources = testFolders({ tier: "process" });
 async function claudeLogin(dataDir: string) {
   await mkdir(path.join(dataDir, "providers/claude"), { recursive: true });
   await writeFile(
@@ -28,6 +30,7 @@ async function claudeLogin(dataDir: string) {
 
 for (const recorded of [false, true])
   describeRuntimeContract(
+    resources,
     recorded
       ? "Claude with recorded protocol output (reviewed real frames, scripted behaviour)"
       : "Claude synthetic process (not recorded model evidence)",

@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { testFolders } from "@babojubot/process/testing";
 import { vi } from "vitest";
 import { describeRuntimeContract } from "./runtime-contract.ts";
 import { createAntigravityProvider } from "./providers/antigravity.ts";
@@ -28,6 +29,7 @@ vi.mock("@babojubot/process", async (importOriginal) =>
     await importOriginal()
   )
 );
+const resources = testFolders({ tier: "process" });
 /**
  * 로그인은 `pnpm provider:login antigravity`가 남기는 자리(연결 폴더)에만 있다.
  * 실행 시도는 조직 폴더로 돌므로 이 로그인이 조직 실행에서 보여야 공통 검사(녹화 재생 포함)가 통과한다.
@@ -42,6 +44,7 @@ async function antigravityLogin(dataDir: string) {
 }
 for (const kind of ["antigravity", "opencode"] as const)
   describeRuntimeContract(
+    resources,
     `${kind} synthetic process (not recorded model evidence)`,
     {
       launches: "programs",
@@ -79,6 +82,7 @@ for (const kind of ["antigravity", "opencode"] as const)
   );
 
 describeRuntimeContract(
+  resources,
   "antigravity with recorded protocol output (reviewed real frames, scripted behaviour)",
   {
     launches: "programs",
@@ -107,6 +111,7 @@ describeRuntimeContract(
 );
 
 describeRuntimeContract(
+  resources,
   "opencode with recorded protocol output (reviewed real frames, scripted behaviour)",
   {
     launches: "programs",
@@ -139,6 +144,7 @@ describeRuntimeContract(
 );
 
 describeRuntimeContract(
+  resources,
   "kiro synthetic process (not recorded model evidence)",
   {
     launches: "programs",
@@ -172,6 +178,7 @@ describeRuntimeContract(
 );
 
 describeRuntimeContract(
+  resources,
   "grok synthetic process (not recorded model evidence)",
   {
     launches: "programs",
@@ -205,6 +212,7 @@ describeRuntimeContract(
 );
 
 describeRuntimeContract(
+  resources,
   "cursor synthetic process (not recorded model evidence)",
   {
     launches: "programs",
