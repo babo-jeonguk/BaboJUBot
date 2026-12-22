@@ -438,9 +438,18 @@ const server = http.createServer(async (req, res) => {
     // 2.2.5의 `GET`/`POST /api/credential`(Credential.Entry·CreateInput). 로그인은 그 실행의 데이터 폴더에 둔다.
     if (pathname === "/api/credential") {
       const store = path.join(dataHome(), "synthetic-credentials.json");
-      const stored = JSON.parse(
-        await readFile(store, "utf8").catch(() => "[]")
-      );
+      let stored;
+      try {
+        stored = JSON.parse(
+          await orIfMissing(
+            () => readFile(store, "utf8"),
+            hasErrorCode("ENOENT"),
+            "[]"
+          )
+        );
+      } catch (error) {
+        await fixtureFault(error);
+      }
       if (req.method === "GET") {
         json({ data: stored });
         return;
@@ -639,14 +648,14 @@ if (startupRace !== null) {
   const starting = path.join(dataHome(), "starting");
   try {
     await writeFile(starting, "", { flag: "wx" });
-  } catch {
+  } catch (error) {
+    if (!hasErrorCode("EEXIST")(error)) throw error;
     console.error("synthetic: table already exists");
     process.exit(await afterOutput(1));
   }
   try {
     await enterFixturePoint(points, "opencode:startup", "startup").released;
   } catch (error) {
-    await rm(starting);
     await fixtureFault(error);
   }
   await rm(starting);

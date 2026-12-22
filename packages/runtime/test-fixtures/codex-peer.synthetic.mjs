@@ -1,9 +1,10 @@
-// Synthetic Codex app-server peer; no model or network requests.
+// Synthetic Codex app-server peer; no model calls or external network requests.
 // Usage: codex-peer.synthetic.mjs <script.json> [args...]; script is { log, steps, lifeline?, points, prefix }.
 // steps: { "<method>": [step, ...] }; each request waits at its fixture point and answers (last repeats).
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
 import { enterFixturePoint, isPointAddress } from "./fixture-point.ts";
 
@@ -26,8 +27,8 @@ if (
 const out = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");
 /** 이름은 상대가 보낸 프레임에서 오므로 일반 객체 대신 Map에 센다. */
 const seen = new Map();
-/** 받은 요청의 기록. 프로그램이 끝나기 전에 모두 세어지기를 기다린다. */
-const recorded = [];
+/** 받은 요청의 기록을 이어 가는 약속. 프로그램이 끝나기 전에 모두 세어지기를 기다린다. */
+const pending = { recorded: Promise.resolve() };
 
 async function failed(error) {
   process.stderr.write(String(error) + "\n");
@@ -36,7 +37,7 @@ async function failed(error) {
 
 async function exitAfterRecorded(code) {
   try {
-    await Promise.all(recorded);
+    await pending.recorded;
   } catch (error) {
     return failed(error);
   }
@@ -79,7 +80,9 @@ function serve() {
         ? undefined
         : `${script.prefix}${step.holdUntil}`
     );
-    recorded.push(pass.recorded);
+    pending.recorded = awaitedLater(
+      Promise.all([pending.recorded, pass.recorded]).then(() => {})
+    );
     pass.released.then(() => answer(frame, step)).catch(failed);
   });
   input.on("close", () => {
