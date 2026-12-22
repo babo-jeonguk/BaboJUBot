@@ -24,6 +24,8 @@ declare module "./within-support.ts" {
     STAGED_CALL_END: Record<string, never>;
     /** 시험 대상 호출의 끝을 실제 시계로 기다리는 바깥 단계. */
     STAGED_CALL_DONE: Record<string, never>;
+    /** 시험 대상 호출의 쓰는 쪽 끝을 기다리는 바깥 단계. */
+    STAGED_USERS_ENDED: Record<string, never>;
   }
 }
 
@@ -272,6 +274,69 @@ it("releases what a staged call held once its users' signal comes after the call
   expect(order).toEqual(["listener released"]);
 });
 
+it("keeps counting a staged call's users' end once the call itself ended, until that end comes", async () => {
+  const { owner, finish, cleanupMs } = opened();
+  owner.acquire(
+    () => "listener",
+    async () => undefined,
+    "a listener",
+    {
+      releaseCap: 30_000,
+    }
+  );
+  owner.acquire(
+    () => "upstream",
+    async () => undefined,
+    "an upstream",
+    {
+      releaseCap: 30_000,
+    }
+  );
+  const { call, users, whole } = heldCall(owner);
+  whole.open();
+  await outer.wait(
+    outer.observe(
+      owner.within(call, "STAGED_CALL_END"),
+      "the staged call ending"
+    ),
+    "STAGED_CALL_DONE"
+  );
+  expect(cleanupMs()).toBe(79_000 + 60_000);
+  // 170,000은 놓기 둘만 세면 한도 안이고, 쓰는 쪽의 끝을 더하면 한도를 넘는 값이다.
+  expect(() =>
+    owner.acquire(
+      () => "near",
+      async () => undefined,
+      "a near-limit release",
+      {
+        releaseCap: 170_000,
+      }
+    )
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "a near-limit release",
+        wMs: 79_000 + 170_000 + 60_000 + aroundOpened.ms,
+        chain: [
+          { what: "a provider run", term: "users' end", ms: 79_000 },
+          { what: "a near-limit release", term: "release", ms: 170_000 },
+          { what: "an upstream", term: "release", ms: 30_000 },
+          { what: "a listener", term: "release", ms: 30_000 },
+          aroundOpened,
+        ],
+      },
+    })
+  );
+  users.open();
+  await outer.wait(
+    outer.observe(users.wait(neverAborted), "the users' end"),
+    "STAGED_USERS_ENDED"
+  );
+  expect(cleanupMs()).toBe(60_000);
+  await finish("passed");
+});
+
 it("keeps what a staged call may still use when its users' end does not come in time, releases the rest and fails keeping the folders", async () => {
   const { clock, owner, finish, removed } = opened();
   const order: string[] = [];
@@ -304,18 +369,35 @@ it("keeps what a staged call may still use when its users' end does not come in 
   await outer.wait(laterReleased.arrived, "STAGED_RELEASE");
   // 호출 전체의 끝도 상한을 넘겨, 정리가 끝난 때 그 정리가 한 놓기는 모두 끝났다.
   clock.advance(runLimits.endMs - runLimits.usersMs);
+  // 두 끝을 모두 확인하지 못했으므로 두 실패를 함께 보고한다.
   await expect(cleaning).rejects.toEqual(
-    failureOf(TestResourceFailure, {
-      detail: {
-        code: "USERS_UNCONFIRMED",
-        what: "a provider run",
-        held: ["a listener"],
-      },
-      cause: failureOf(StageTimeout, {
-        budget: "stage",
-        stage: "ACQUISITION_USERS_END",
-        ms: runLimits.usersMs,
-      }),
+    failureOf(AggregateError, {
+      errors: [
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "USERS_UNCONFIRMED",
+            what: "a provider run",
+            held: ["a listener"],
+          },
+          cause: failureOf(StageTimeout, {
+            budget: "stage",
+            stage: "ACQUISITION_USERS_END",
+            ms: runLimits.usersMs,
+          }),
+        }),
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "END_UNCONFIRMED",
+            what: "a provider run",
+            after: "cancel",
+          },
+          cause: failureOf(StageTimeout, {
+            budget: "stage",
+            stage: "ACQUISITION_END",
+            ms: runLimits.endMs,
+          }),
+        }),
+      ],
     })
   );
   expect(order).toEqual(["later released"]);
@@ -357,13 +439,30 @@ it("releases what an unconfirmed call held in reverse order, one after the other
     clock.whenScheduled(runLimits.usersMs)
   );
   clock.advance(runLimits.endMs);
+  // 두 끝을 모두 확인하지 못했으므로 두 실패를 함께 보고한다.
   await expect(cleaning).rejects.toEqual(
-    failureOf(TestResourceFailure, {
-      detail: {
-        code: "USERS_UNCONFIRMED",
-        what: "a provider run",
-        held: ["a later resource", "an earlier resource"],
-      },
+    failureOf(AggregateError, {
+      errors: [
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "USERS_UNCONFIRMED",
+            what: "a provider run",
+            held: ["a later resource", "an earlier resource"],
+          },
+        }),
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "END_UNCONFIRMED",
+            what: "a provider run",
+            after: "cancel",
+          },
+          cause: failureOf(StageTimeout, {
+            budget: "stage",
+            stage: "ACQUISITION_END",
+            ms: runLimits.endMs,
+          }),
+        }),
+      ],
     })
   );
   whole.open();
@@ -397,13 +496,30 @@ it("does not start the next round while an earlier round still holds what an unc
     clock.whenScheduled(runLimits.usersMs)
   );
   clock.advance(runLimits.endMs);
+  // 두 끝을 모두 확인하지 못했으므로 두 실패를 함께 보고한다.
   await expect(cleaning).rejects.toEqual(
-    failureOf(TestResourceFailure, {
-      detail: {
-        code: "USERS_UNCONFIRMED",
-        what: "a provider run",
-        held: ["a listener"],
-      },
+    failureOf(AggregateError, {
+      errors: [
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "USERS_UNCONFIRMED",
+            what: "a provider run",
+            held: ["a listener"],
+          },
+        }),
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "END_UNCONFIRMED",
+            what: "a provider run",
+            after: "cancel",
+          },
+          cause: failureOf(StageTimeout, {
+            budget: "stage",
+            stage: "ACQUISITION_END",
+            ms: runLimits.endMs,
+          }),
+        }),
+      ],
     })
   );
   const refusedWhileHeld = () =>

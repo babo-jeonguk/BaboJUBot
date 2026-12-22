@@ -169,20 +169,31 @@ export type OwnerEntry = {
 export type StagedEnd = {
   usersMs: number;
   users: Promise<{ ended: true } | { ended: false; error: unknown }>;
+  /** `users`가 정해진 때 그 자리에서 단다. 정리 길이의 셈이 아직 기다릴 항인지 동기로 본다. */
+  usersEnded?: true;
 };
 
 /**
  * 놓기 앞에서 기다리는 끝: 단계 호출은 쓰는 쪽의 끝(`users`)이고 그 전체 끝은 놓기 곁에서 확인한다. 나머지는 끝(`end`) 그대로다.
- * `usedBy`는 그 획득을 아직 쓸 수 있는 단계 호출(그보다 뒤에 맡긴 것)이다. 정리 길이의 셈과 정리 실행이 함께 쓴다.
+ * `usedBy`는 그 획득을 아직 쓸 수 있는 단계 호출(그보다 뒤에 맡긴 것)이고, `…Pending`은 아직 정해지지 않아 기다릴 수 있는 끝이다.
+ * 정리 길이의 셈과 정리 실행이 함께 쓴다: 두 끝은 따로 정해지므로 셈은 정해지지 않은 끝의 항만 센다.
  */
 export function confirmationPhases(entries: readonly OwnerEntry[]) {
   return entries.map((entry, index) => {
     const usedBy = entries
       .slice(index + 1)
       .filter((later) => later.staged !== undefined);
+    const endPending = entry.outcome === undefined;
     return entry.staged === undefined
-      ? { entry, usedBy, phase: "end" as const }
-      : { entry, usedBy, phase: "users" as const, staged: entry.staged };
+      ? { entry, usedBy, phase: "end" as const, pending: endPending }
+      : {
+          entry,
+          usedBy,
+          phase: "users" as const,
+          staged: entry.staged,
+          usersPending: entry.staged.usersEnded !== true,
+          wholePending: endPending,
+        };
   });
 }
 
@@ -674,7 +685,7 @@ export function ownerCore(
           confirmed: true;
           outcome: NonNullable<OwnerEntry["outcome"]>;
         }
-      | { entry: OwnerEntry; confirmed: false; failure: unknown };
+      | { entry: OwnerEntry; confirmed: false; failures: unknown[] };
     const confirmationOf = async (entry: OwnerEntry): Promise<Confirmation> => {
       try {
         // 끝남만 본다. 획득의 결과와 실패는 등록이 받아 둔다(`outcome`, 등록이 먼저 단 반응이라 이 확인보다 먼저 선다).
@@ -691,7 +702,7 @@ export function ownerCore(
         return {
           entry,
           confirmed: false,
-          failure: timing.unconfirmed(entry, failure),
+          failures: [timing.unconfirmed(entry, failure)],
         };
       }
     };
@@ -860,7 +871,14 @@ export function ownerCore(
           const whole = await phased.whole;
           const failure = usersFailures.get(phased.entry);
           if (failure === undefined) return whole;
-          return { entry: phased.entry, confirmed: false, failure };
+          // 두 끝을 모두 확인하지 못했으면 둘 다 알린다(쓰는 쪽의 끝이 먼저).
+          return {
+            entry: phased.entry,
+            confirmed: false,
+            failures: whole.confirmed
+              ? [failure]
+              : [failure, ...whole.failures],
+          };
         })
       ),
     ]);
@@ -868,7 +886,7 @@ export function ownerCore(
       confirmation.confirmed ? [confirmation] : []
     );
     const unconfirmedFailures = confirmations.flatMap((confirmation) =>
-      confirmation.confirmed ? [] : [confirmation.failure]
+      confirmation.confirmed ? [] : confirmation.failures
     );
     // 회차가 멈춘 획득이 그 사유로 거절한 것은 정상 끝이다.
     const reported = (failure: unknown) => failure !== ending.cancelReason;

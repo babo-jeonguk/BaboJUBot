@@ -149,19 +149,21 @@ function groupChain(entries: readonly OwnerEntry[]) {
           Math.max(entry.releaseMs, entry.judgementMs)
         )
       : term(entry, named, entry.releaseMs);
-  const phases = confirmationPhases(
-    entries.filter((entry) => entry.outcome === undefined)
-  );
+  const phases = confirmationPhases(entries);
   const confirmation = longest(
-    phases.map((phased) =>
-      phased.phase === "users"
-        ? term(phased.entry, "users' end", phased.staged.usersMs)
-        : term(phased.entry, "end confirmation", phased.entry.confirmMs)
-    )
+    phases.flatMap((phased) => {
+      if (phased.phase === "users")
+        return phased.usersPending
+          ? [term(phased.entry, "users' end", phased.staged.usersMs)]
+          : [];
+      return phased.pending
+        ? [term(phased.entry, "end confirmation", phased.entry.confirmMs)]
+        : [];
+    })
   );
   const wholeBeside = longest(
     phases.flatMap((phased) =>
-      phased.phase === "users"
+      phased.phase === "users" && phased.wholePending
         ? [
             term(
               phased.entry,
@@ -702,13 +704,19 @@ export function tieredRoundsOn(
       Promise.withResolvers<
         StagedEnd["users"] extends Promise<infer U> ? U : never
       >();
+    const staged: StagedEnd = { usersMs, users: handed.promise };
+    // 정한 그 자리에서 표시해, 정리 길이의 셈이 그 뒤로는 쓰는 쪽의 끝을 세지 않는다.
+    const usersSettle = (result: Awaited<StagedEnd["users"]>) => {
+      staged.usersEnded = true;
+      handed.resolve(result);
+    };
     let given = false;
     const handOver = (usersEnded: Promise<unknown>) => {
       if (given) return;
       given = true;
       void usersEnded.then(
-        () => handed.resolve({ ended: true }),
-        (error: unknown) => handed.resolve({ ended: false, error })
+        () => usersSettle({ ended: true }),
+        (error: unknown) => usersSettle({ ended: false, error })
       );
     };
     const acquiring = core.acquire(
@@ -722,14 +730,14 @@ export function tieredRoundsOn(
         judgementMs: stageTierMs.step,
         cancellable: true,
         independent: false,
-        staged: { usersMs, users: handed.promise },
+        staged,
       }
     );
     // 신호를 넘기지 않고 끝난 호출은 쓰는 쪽도 끝났다. 신호를 넘긴 호출은 먼저 끝나도 그 신호만 본다.
     const endedItself = () => {
       if (given) return;
       given = true;
-      handed.resolve({ ended: true });
+      usersSettle({ ended: true });
     };
     void acquiring.then(endedItself, endedItself);
     return acquiring;
