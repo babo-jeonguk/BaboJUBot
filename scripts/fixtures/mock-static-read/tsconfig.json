@@ -1,0 +1,7 @@
+// 정적 import 이름을 바로 읽는 대역 확인(scripts/check-test-exit-code.mjs)이 vitest로 돌리는 시험. 그 vitest 모양 선언(vitest.d.ts)이
+// 다른 스크립트로 새지 않게 이 폴더만 따로 검사한다.
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": { "checkJs": true, "noImplicitAny": false },
+  "include": ["**/*"]
+}

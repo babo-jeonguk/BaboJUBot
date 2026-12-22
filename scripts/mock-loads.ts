@@ -1,6 +1,6 @@
 // `vi.mock(대상, factory)`의 factory가 불러오는 파일이 값 가져오기로 그 대상에 닿으면, 대상의 적재가 factory를, factory가 그 파일을,
-// 그 파일이 다시 대상을 기다려 시험 파일이 시작하지 못하고 시간 초과로만 보인다. 형 전용 가져오기와 나중에 도는 동적 가져오기는 적재
-// 고리에 들지 않는다.
+// 그 파일이 다시 대상을 기다려 시험 파일이 시작하지 못하고 시간 초과로만 보인다. 지연 여부는 추정하지 않고 모든 적재 부름을 지금 도는 것으로
+// 본다. 정적 import 이름을 factory가 바로 읽으면 vitest가 그 자리에서 실패시키므로, 이 검사는 factory가 새로 시작하는 적재만 본다.
 import { isBuiltin } from "node:module";
 import { extname } from "node:path";
 import { Linter, type Rule } from "eslint";
@@ -118,11 +118,6 @@ const viMockArguments = (node: unknown): readonly unknown[] | undefined => {
     : undefined;
 };
 
-const functionTypes = new Set([
-  "ArrowFunctionExpression",
-  "FunctionExpression",
-  "FunctionDeclaration",
-]);
 const skippedKeys = new Set(["parent", "loc", "range", "tokens", "comments"]);
 
 const isRuleNode = (value: unknown): value is Node =>
@@ -134,43 +129,6 @@ const childEntries = (node: unknown): [string, unknown][] =>
   typeof node === "object" && node !== null
     ? Object.entries(node).filter(([key]) => !skippedKeys.has(key))
     : [];
-
-const propertyText = (member: unknown): string | undefined => {
-  if (field(member, "computed") === true)
-    return stringLiteral(field(member, "property"));
-  const property = field(member, "property");
-  const name = field(property, "name");
-  return typeof name === "string" ? name : stringLiteral(property);
-};
-
-const paramName = (param: unknown): string | undefined => {
-  const type = field(param, "type");
-  if (type === "Identifier") {
-    const name = field(param, "name");
-    return typeof name === "string" ? name : undefined;
-  }
-  if (type === "AssignmentPattern") return paramName(field(param, "left"));
-  if (type === "RestElement") return paramName(field(param, "argument"));
-  return undefined;
-};
-
-const factoryParameters = (factory: unknown): Set<string> => {
-  const params = field(factory, "params");
-  return new Set(
-    Array.isArray(params)
-      ? params.flatMap((param) => paramName(param) ?? [])
-      : []
-  );
-};
-
-const declaredVariable = (
-  context: Context,
-  node: Node,
-  name: string
-): ScopeVariable | undefined =>
-  context.sourceCode
-    .getDeclaredVariables(node)
-    .find((variable) => variable.name === name);
 
 const variableNamed = (
   context: Context,
@@ -188,244 +146,147 @@ const variableNamed = (
   return undefined;
 };
 
-const variableDeferred = (
-  variable: ScopeVariable,
-  context: Context,
-  seen: Set<ScopeVariable>
-): boolean => {
-  if (seen.has(variable)) return false;
-  const nextSeen = new Set(seen);
-  nextSeen.add(variable);
-  return variable.references.every(
-    (reference) =>
-      reference.init === true ||
-      expressionDeferred(reference.identifier, context, nextSeen)
+const rangeOf = (node: unknown): readonly [number, number] | undefined => {
+  const range = field(node, "range");
+  return Array.isArray(range) &&
+    typeof range[0] === "number" &&
+    typeof range[1] === "number"
+    ? [range[0], range[1]]
+    : undefined;
+};
+
+const inside = (node: unknown, root: unknown) => {
+  const at = rangeOf(node);
+  const around = rangeOf(root);
+  return (
+    at !== undefined &&
+    around !== undefined &&
+    at[0] >= around[0] &&
+    at[1] <= around[1]
   );
 };
 
-const expressionDeferred = (
-  node: unknown,
-  context: Context,
-  seen: Set<ScopeVariable>
-): boolean => {
-  const parent = field(node, "parent");
-  if (!isRuleNode(parent)) return true;
+/** 값이 아니라 이름 자리(속성 이름, 멤버 이름)에 쓰인 식별자. */
+const namePosition = (node: unknown, parent: unknown) => {
   const type = field(parent, "type");
-  switch (type) {
-    case "ReturnStatement":
-      return field(parent, "argument") === node;
-    case "ArrowFunctionExpression":
-      return field(parent, "body") === node;
-    case "Property":
-      return (
-        (field(parent, "value") === node || field(parent, "key") === node) &&
-        expressionDeferred(parent, context, seen)
-      );
-    case "ObjectExpression":
-    case "ArrayExpression":
-    case "MemberExpression":
-      return expressionDeferred(parent, context, seen);
-    case "SpreadElement":
-      return (
-        field(parent, "argument") === node &&
-        expressionDeferred(parent, context, seen)
-      );
-    case "ChainExpression":
-    case "TSAsExpression":
-    case "TSNonNullExpression":
-    case "TSSatisfiesExpression":
-      return (
-        field(parent, "expression") === node &&
-        expressionDeferred(parent, context, seen)
-      );
-    case "ConditionalExpression":
-      return (
-        (field(parent, "consequent") === node ||
-          field(parent, "alternate") === node) &&
-        expressionDeferred(parent, context, seen)
-      );
-    case "LogicalExpression":
-      return (
-        (field(parent, "left") === node || field(parent, "right") === node) &&
-        expressionDeferred(parent, context, seen)
-      );
-    case "VariableDeclarator": {
-      if (field(parent, "init") !== node) return false;
-      const id = field(parent, "id");
-      const name = field(id, "name");
-      if (field(id, "type") !== "Identifier" || typeof name !== "string")
-        return false;
-      const variable = declaredVariable(context, parent, name);
-      return (
-        variable !== undefined && variableDeferred(variable, context, seen)
-      );
-    }
-    case "ExportSpecifier":
-    case "ExportNamedDeclaration":
-    case "ExportDefaultDeclaration":
-      return true;
-    default:
-      return false;
-  }
-};
-
-const functionDeferred = (
-  fn: unknown,
-  context: Context,
-  seen: Set<ScopeVariable>
-): boolean => {
-  const type = field(fn, "type");
-  const name = field(field(fn, "id"), "name");
+  if (type === "MemberExpression")
+    return (
+      field(parent, "property") === node && field(parent, "computed") !== true
+    );
   if (
-    type === "FunctionDeclaration" &&
-    typeof name === "string" &&
-    isRuleNode(fn)
-  ) {
-    const variable = declaredVariable(context, fn, name);
-    if (variable !== undefined)
-      return variableDeferred(variable, context, seen);
-  }
-  return expressionDeferred(fn, context, seen);
+    type === "Property" ||
+    type === "MethodDefinition" ||
+    type === "PropertyDefinition"
+  )
+    return (
+      field(parent, "key") === node &&
+      field(parent, "computed") !== true &&
+      field(parent, "shorthand") !== true
+    );
+  return false;
 };
 
-const nearestFunction = (node: Node, context: Context): unknown => {
-  const ancestors = context.sourceCode.getAncestors(node);
-  for (let index = ancestors.length - 1; index >= 0; index--) {
-    const type = field(ancestors[index], "type");
-    if (typeof type === "string" && functionTypes.has(type))
-      return ancestors[index];
-  }
-  return undefined;
-};
+/** 형만 담는 마디는 값을 불러오지 않는다. 식을 감싼 형 단언은 그 식만 본다. */
+const typeOnlyNode = (type: string) =>
+  type.startsWith("TS") &&
+  type !== "TSAsExpression" &&
+  type !== "TSNonNullExpression" &&
+  type !== "TSSatisfiesExpression" &&
+  type !== "TSTypeAssertion" &&
+  type !== "TSInstantiationExpression";
 
-type FactoryParts = {
-  imports: { node: unknown; functions: readonly unknown[] }[];
-  calls: unknown[];
-};
+type Loads = { loads: string[]; reasons: Set<string> };
 
-const factoryParts = (factory: unknown): FactoryParts => {
-  const imports: FactoryParts["imports"] = [];
-  const calls: unknown[] = [];
-  const visit = (value: unknown, functions: readonly unknown[]) => {
+/**
+ * `root` 아래의 모든 식을 지연 여부와 상관없이 지금 도는 것으로 보고 적재 부름을 모은다. 적재 수단은 바로 부르는 모양만 받는다:
+ * `import("이름")`, `vi.importActual/importMock("이름")`, `require("이름")`. 같은 파일의 바깥 선언을 쓰면 그 선언(함수 본문이나
+ * 선언식) 안의 적재 부름도 같은 규칙으로 본다.
+ */
+function collectLoads(
+  context: Context,
+  root: unknown,
+  found: Loads,
+  followed: Set<unknown>
+) {
+  const refuse = (reason: string) => found.reasons.add(reason);
+  const follow = (declaration: unknown) => {
+    if (declaration === undefined || followed.has(declaration)) return;
+    followed.add(declaration);
+    collectLoads(context, declaration, found, followed);
+  };
+  const literalArgument = (call: unknown) =>
+    stringLiteral(field(field(call, "arguments"), "0"));
+  const reference = (node: Node, name: string) => {
+    if (name === "createRequire") {
+      refuse("createRequire is used");
+      return;
+    }
+    const variable = variableNamed(context, node, name);
+    const definition = variable?.defs[0];
+    if (definition === undefined || inside(definition.node, root)) return;
+    switch (definition.type) {
+      case "FunctionName":
+      case "ClassName":
+        follow(definition.node);
+        return;
+      case "Variable":
+        follow(field(definition.node, "init"));
+        return;
+      default:
+        return;
+    }
+  };
+  const visit = (value: unknown, parent: unknown) => {
     if (Array.isArray(value)) {
-      for (const each of value) visit(each, functions);
+      for (const each of value) visit(each, parent);
       return;
     }
     const type = field(value, "type");
-    if (typeof type !== "string") return;
-    if (type === "ImportExpression") imports.push({ node: value, functions });
-    if (type === "CallExpression" && functions.length === 0) calls.push(value);
-    const next = functionTypes.has(type) ? [...functions, value] : functions;
-    for (const [, child] of childEntries(value)) visit(child, next);
+    if (typeof type !== "string" || !isRuleNode(value)) return;
+    if (typeOnlyNode(type)) return;
+    if (type === "ImportExpression") {
+      const source = stringLiteral(field(value, "source"));
+      if (source === undefined)
+        refuse("a dynamic import has no literal specifier");
+      else found.loads.push(source);
+    }
+    if (type === "CallExpression") {
+      const callee = field(value, "callee");
+      const calleeType = field(callee, "type");
+      if (calleeType === "Identifier" && field(callee, "name") === "require") {
+        const source = literalArgument(value);
+        if (source === undefined) refuse("require has no literal specifier");
+        else found.loads.push(source);
+        for (const [key, child] of childEntries(value))
+          if (key !== "callee") visit(child, value);
+        return;
+      }
+      if (
+        calleeType === "MemberExpression" &&
+        field(callee, "computed") === false &&
+        field(field(callee, "object"), "type") === "Identifier" &&
+        field(field(callee, "object"), "name") === "vi"
+      ) {
+        const method = field(field(callee, "property"), "name");
+        if (method === "importActual" || method === "importMock") {
+          const source = literalArgument(value);
+          if (source === undefined)
+            refuse(`vi.${String(method)} has no literal specifier`);
+          else found.loads.push(source);
+        }
+      }
+    }
+    if (type === "Identifier" && !namePosition(value, parent)) {
+      const name = field(value, "name");
+      if (name === "require") refuse("require is used other than called");
+      else if (typeof name === "string") reference(value, name);
+    }
+    for (const [, child] of childEntries(value)) visit(child, value);
   };
-  for (const [, child] of childEntries(factory)) visit(child, []);
-  return { imports, calls };
-};
+  visit(root, field(root, "parent"));
+}
 
-type CallOutcome =
-  | { kind: "ok" }
-  | { kind: "load"; specifier: string }
-  | { kind: "unsupported"; reason: string };
-
-const ok: CallOutcome = { kind: "ok" };
-
-const memberRoot = (node: unknown): unknown => {
-  let at = node;
-  while (true) {
-    const type = field(at, "type");
-    if (type === "MemberExpression") at = field(at, "object");
-    else if (type === "ChainExpression") at = field(at, "expression");
-    else return at;
-  }
-};
-
-const topLevelCall = (
-  call: unknown,
-  context: Context,
-  params: Set<string>
-): CallOutcome => {
-  if (!isRuleNode(call)) return { kind: "ok" };
-  const callee = field(call, "callee");
-  const type = field(callee, "type");
-  if (type === "Identifier") {
-    const name = field(callee, "name");
-    if (typeof name !== "string") return ok;
-    if (params.has(name)) return ok;
-    if (name === "require")
-      return { kind: "unsupported", reason: "the factory calls require" };
-    const variable = variableNamed(context, call, name);
-    return variable === undefined
-      ? ok
-      : {
-          kind: "unsupported",
-          reason: `the factory calls ${name}, a helper whose body is not followed`,
-        };
-  }
-  if (type === "MemberExpression") {
-    const object = field(callee, "object");
-    const name = field(object, "name");
-    if (field(object, "type") === "Identifier" && name === "vi") {
-      const method = propertyText(callee);
-      if (method === "importActual" || method === "importMock") {
-        const first = field(field(call, "arguments"), "0");
-        const specifier = stringLiteral(first);
-        return specifier === undefined
-          ? {
-              kind: "unsupported",
-              reason: `vi.${method} has no literal specifier`,
-            }
-          : { kind: "load", specifier };
-      }
-      return ok;
-    }
-    const root = memberRoot(callee);
-    const rootType = field(root, "type");
-    if (rootType === "AwaitExpression") {
-      const awaited = field(root, "argument");
-      const awaitedType = field(awaited, "type");
-      if (awaitedType === "ImportExpression") return ok;
-      if (awaitedType === "CallExpression") {
-        const inner = field(awaited, "callee");
-        const innerName = field(inner, "name");
-        if (
-          field(inner, "type") === "Identifier" &&
-          typeof innerName === "string" &&
-          params.has(innerName)
-        )
-          return ok;
-      }
-      return {
-        kind: "unsupported",
-        reason: "the factory calls a method on an awaited helper",
-      };
-    }
-    if (rootType === "Identifier") {
-      const rootName = field(root, "name");
-      if (typeof rootName !== "string") return ok;
-      if (params.has(rootName)) return ok;
-      if (rootName === "vi") return ok;
-      const variable = variableNamed(context, call, rootName);
-      return variable === undefined
-        ? ok
-        : {
-            kind: "unsupported",
-            reason: `the factory calls a method on ${rootName}, a helper whose body is not followed`,
-          };
-    }
-    return {
-      kind: "unsupported",
-      reason: "the factory calls an unrecognised member expression",
-    };
-  }
-  if (type === "FunctionExpression" || type === "ArrowFunctionExpression")
-    return {
-      kind: "unsupported",
-      reason: "the factory calls an inline helper whose body is not followed",
-    };
-  return ok;
-};
-
-/** 파일을 읽어 `visit`의 규칙으로 한 번 훑는다. */
+/** 파일을 읽어 `create`의 규칙으로 한 번 훑는다. */
 function scan(file: string, text: string, create: Rule.RuleModule["create"]) {
   const linter = new Linter({ configType: "flat" });
   const [unread] = linter.verify(
@@ -458,24 +319,59 @@ const addFactoryLoad = (
   else factories.push({ mocked, loads: [load] });
 };
 
-/** factory마다 그 대상 이름과 factory 안의 즉시 실행 동적 가져오기, 판정하지 못한 자리. */
+/** `vi`를 `vi.이름` 말고 다른 모양(별칭, 구조 분해, 계산한 이름, 값으로 넘김)으로 쓰면 그 자리의 적재를 볼 수 없다. */
+const viReferenceRefusal = (node: Node): string | undefined => {
+  const parent = field(node, "parent");
+  const type = field(parent, "type");
+  if (type === "MemberExpression" && field(parent, "object") === node)
+    return field(parent, "computed") === true
+      ? "vi is used as the object of a computed member"
+      : undefined;
+  if (type === "ImportSpecifier")
+    return field(field(parent, "local"), "name") === "vi"
+      ? undefined
+      : "vi is imported under another name";
+  if (type === "VariableDeclarator" && field(parent, "id") === node)
+    return undefined;
+  return "vi is used other than as vi.<name>";
+};
+
+/** factory마다 그 대상 이름과 factory가 부르는 적재, 판정하지 못한 자리. */
 function mockFactories(file: string, text: string) {
   const factories: { mocked: string; loads: string[] }[] = [];
-  const unsupported: MockLoadUnsupported[] = [];
+  const reasons = new Set<string>();
   let mockCalls = 0;
   scan(file, text, (context) => ({
+    ImportSpecifier(node: Node & { type: "ImportSpecifier" }) {
+      const imported = field(node, "imported");
+      if (
+        field(imported, "name") === "vi" &&
+        field(field(node, "local"), "name") !== "vi"
+      )
+        reasons.add("vi is imported under another name");
+    },
+    ImportNamespaceSpecifier(
+      node: Node & { type: "ImportNamespaceSpecifier" }
+    ) {
+      if (stringLiteral(field(field(node, "parent"), "source")) === "vitest")
+        reasons.add("vitest is imported as a namespace");
+    },
+    Identifier(node: Node & { type: "Identifier" }) {
+      if (field(node, "name") !== "vi") return;
+      const parent = field(node, "parent");
+      // 형 자리의 vi(예: `typeof vi`)는 값을 불러오지 않는다.
+      const parentType = field(parent, "type");
+      if (typeof parentType === "string" && parentType.startsWith("TS")) return;
+      const refusal = viReferenceRefusal(node);
+      if (refusal !== undefined) reasons.add(refusal);
+    },
     CallExpression(node: Node & { type: "CallExpression" }) {
       const args = viMockArguments(node);
       if (args === undefined) return;
       mockCalls += 1;
       const mocked = stringLiteral(args[0]);
       if (mocked === undefined) {
-        unsupported.push(
-          new MockLoadUnsupported(
-            file,
-            "the vi.mock target is not a string literal"
-          )
-        );
+        reasons.add("the vi.mock target is not a string literal");
         return;
       }
       if (args.length < 2) return;
@@ -485,69 +381,21 @@ function mockFactories(file: string, text: string) {
         factoryType !== "ArrowFunctionExpression" &&
         factoryType !== "FunctionExpression"
       ) {
-        unsupported.push(
-          new MockLoadUnsupported(
-            file,
-            "the vi.mock factory is not an inline function"
-          )
-        );
+        reasons.add("the vi.mock factory is not an inline function");
         return;
       }
-      const params = factoryParameters(factory);
-      const parts = factoryParts(factory);
-      for (const { node: importNode, functions } of parts.imports) {
-        if (functions.length > 0) {
-          const nearest = functions.at(-1);
-          if (
-            nearest !== undefined &&
-            functionDeferred(nearest, context, new Set())
-          )
-            continue;
-          unsupported.push(
-            new MockLoadUnsupported(
-              file,
-              "the factory calls or passes a nested function whose imports are not followed"
-            )
-          );
-          continue;
-        }
-        const load = stringLiteral(field(importNode, "source"));
-        if (load === undefined) {
-          unsupported.push(
-            new MockLoadUnsupported(
-              file,
-              "the factory has a dynamic import without a literal specifier"
-            )
-          );
-          continue;
-        }
-        addFactoryLoad(factories, mocked, load);
-      }
-      const found = new Set<string>();
-      for (const call of parts.calls) {
-        const outcome = topLevelCall(call, context, params);
-        switch (outcome.kind) {
-          case "ok":
-            break;
-          case "load":
-            addFactoryLoad(factories, mocked, outcome.specifier);
-            break;
-          case "unsupported":
-            if (!found.has(outcome.reason)) {
-              found.add(outcome.reason);
-              unsupported.push(new MockLoadUnsupported(file, outcome.reason));
-            }
-            break;
-          default:
-            outcome satisfies never;
-        }
-      }
+      const found: Loads = { loads: [], reasons };
+      collectLoads(context, factory, found, new Set([factory]));
+      for (const load of found.loads) addFactoryLoad(factories, mocked, load);
     },
   }));
+  const unsupported = [...reasons].map(
+    (reason) => new MockLoadUnsupported(file, reason)
+  );
   return { mockCalls, factories, unsupported };
 }
 
-/** 파일이 읽히는 동안 함께 읽히는 이름: 형 전용이 아닌 정적 가져오기·다시 내보내기·require와 최상위 동적 가져오기. */
+/** 파일이 읽히는 동안 불러올 수 있는 이름: 형 전용이 아닌 정적 가져오기·다시 내보내기·require와, 어디에 있든 모든 동적 가져오기. */
 function valueLoads(file: string, text: string) {
   const loads: string[] = [];
   const unsupported: MockLoadUnsupported[] = [];
@@ -565,22 +413,7 @@ function valueLoads(file: string, text: string) {
     return {
       ...sites,
       ImportExpression(node: Node & { type: "ImportExpression" }) {
-        const nearest = nearestFunction(node, context);
-        if (
-          nearest !== undefined &&
-          functionDeferred(nearest, context, new Set())
-        )
-          return;
         const source = stringLiteral(field(node, "source"));
-        if (nearest !== undefined) {
-          unsupported.push(
-            new MockLoadUnsupported(
-              file,
-              "a loaded module calls a helper whose dynamic imports are not followed"
-            )
-          );
-          return;
-        }
         if (source === undefined) {
           unsupported.push(
             new MockLoadUnsupported(

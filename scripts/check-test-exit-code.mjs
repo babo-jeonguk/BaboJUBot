@@ -1,6 +1,7 @@
 // 내장 DB를 싣는 라이브러리가 실패 코드를 0으로 덮어쓰면 패키지 안의 테스트는 그 실패를 스스로 숨기므로,
 // 실패한 테스트가 실패 코드로 끝나는지 밖에서 실제 vitest로 본다.
 import { spawnSync } from "node:child_process";
+import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterOutput } from "./exit-after-output.ts";
@@ -67,7 +68,61 @@ for (const { name, workspace, args, expected } of cases) {
     `실패: ${name}. 실패 코드와 ${expected}가 함께 나와야 합니다. 종료 코드 ${status}, 신호 ${signal}, 오류 ${error?.message}\n${output}`
   );
 }
+// 대역 factory가 정적 import 이름을 바로 읽으면 vitest는 그 자리에서 실패시킨다(멈추지 않는다). scripts/mock-loads.ts가 정적 import
+// 이름을 고리로 세지 않는 근거라, 그 동작을 실제 vitest로 고정한다. 판정은 종료 코드와 JSON 보고의 구조로 한다.
+const staticRead = {
+  name: "정적 import 이름을 바로 읽는 대역",
+  workspace: "packages/contracts",
+  config: path.join(
+    root,
+    "scripts/fixtures/mock-static-read/static-read.config.mjs"
+  ),
+};
+{
+  const cwd = path.join(root, staticRead.workspace);
+  // git이 보지 않는 곳에 두고, 지난 실행의 보고를 읽지 않도록 먼저 지운다.
+  const report = path.join(cwd, "node_modules/.cache/mock-static-read.json");
+  rmSync(report, { force: true });
+  const { status, signal, error, stdout, stderr } = spawnSync(
+    process.execPath,
+    [
+      path.join(cwd, "node_modules/vitest/vitest.mjs"),
+      "run",
+      "--config",
+      staticRead.config,
+      "--reporter=json",
+      `--outputFile.json=${report}`,
+    ],
+    {
+      cwd,
+      encoding: "utf8",
+      timeout: 300_000,
+      killSignal: "SIGKILL",
+      env: { ...inherited, NO_COLOR: "1", FORCE_COLOR: "0" },
+    }
+  );
+  const judged =
+    !error && !signal && status
+      ? /** @type {unknown} */ (JSON.parse(readFileSync(report, "utf8")))
+      : undefined;
+  // 시험 하나도 돌지 못하고 그 파일만 실패해야 한다: 대역을 읽는 자리에서 끝났다는 뜻이다.
+  const endedAtMock =
+    typeof judged === "object" &&
+    judged !== null &&
+    "numTotalTests" in judged &&
+    judged.numTotalTests === 0 &&
+    "numFailedTestSuites" in judged &&
+    judged.numFailedTestSuites === 1;
+  if (endedAtMock)
+    console.log(`확인: ${staticRead.name} → 종료 코드 ${status}`);
+  else {
+    failed = true;
+    console.error(
+      `실패: ${staticRead.name}. 시험이 돌기 전에 그 파일만 실패한 보고와 실패 코드가 함께 나와야 합니다. 종료 코드 ${status}, 신호 ${signal}, 오류 ${error?.message}\n${stdout}\n${stderr}`
+    );
+  }
+}
 if (failed) process.exit(await afterOutput(1));
 console.log(
-  `시험 실패가 실패 종료로 이어지는 것을 ${cases.length}가지로 확인했습니다.`
+  `시험 실패가 실패 종료로 이어지는 것을 ${cases.length + 1}가지로 확인했습니다.`
 );

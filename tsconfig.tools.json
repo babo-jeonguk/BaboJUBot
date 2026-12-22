@@ -5,6 +5,9 @@
   "compilerOptions": { "incremental": false },
   // 폴더 전체를 넣는다(형식 목록은 scripts/test-files.mjs 한 곳에 둔다).
   "include": [".agents/**/*", "scripts/**/*"],
-  // 시험 실패 종료 코드 확인의 vitest 전역(`it`)은 그 폴더의 설정만 받는다(fixtures/test-exit-code/tsconfig.json).
-  "exclude": ["scripts/fixtures/test-exit-code"]
+  // 시험 실패 종료 코드 확인이 vitest로 돌리는 폴더는 그 폴더의 설정만 받는다(각 폴더의 tsconfig.json).
+  "exclude": [
+    "scripts/fixtures/test-exit-code",
+    "scripts/fixtures/mock-static-read"
+  ]
 }
