@@ -5,7 +5,7 @@ import {
   type Destination,
   type RunRequest,
 } from "@babojubot/contracts";
-import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import type { Acquiring, TieredOwner } from "@babojubot/process/test-cleanup";
 import { outerMarginMs } from "@babojubot/process/test-support";
 import { acpRunEndMs } from "./acp-session.ts";
 import { antigravityRunEndMs } from "./antigravity.ts";
@@ -208,6 +208,7 @@ export function attachedRelayHub(
 /**
  * 폴더 감시의 알림은 깨우기만 한다. macOS는 감시를 켜기 전의 변화도 뒤늦게 알리므로 증거는 `seen`이 참인 것이다.
  * 감시를 먼저 켜고 처음 한 번 본 뒤 알림마다 다시 본다. 감시의 오류는 기다림이, 기다리지 않을 때는 정리가 실패로 알린다.
+ * `endsWith`(실행의 끝 등)와 오류는 깨우기만 하며, 판정은 늘 증거로 한다.
  */
 export function watchedFolder(
   owner: Pick<TieredOwner, "restore" | "observe" | "wait" | "signal">,
@@ -215,6 +216,7 @@ export function watchedFolder(
   what: string
 ) {
   let changed: (() => void) | undefined;
+  let broke = false;
   const broken = Promise.withResolvers<never>();
   const watching: { watcher?: FSWatcher } = {};
   // 감시를 닫는 일은 기다림이 없어 복원으로 맡긴다.
@@ -224,21 +226,50 @@ export function watchedFolder(
   const watcher = watch(folder, { persistent: false }, () => {
     changed?.();
   });
-  watcher.once("error", broken.reject);
+  // 오류는 기다림을 깨워 그 오류를 받게 한다. 다음 오류도 처리되지 않은 사건이 되지 않게 계속 듣는다.
+  watcher.on("error", (error) => {
+    broke = true;
+    broken.reject(error);
+    changed?.();
+  });
   watching.watcher = watcher;
   const failed = owner.observe(broken.promise, `${what} failed`);
   return {
-    /** `seen`이 참이 될 때까지 기다린다. */
+    /** `seen`이 참이 될 때까지 기다린다. `endsWith`가 끝나거나 감시가 깨지면 증거를 한 번 더 본 뒤 그래도 없으면 그 끝·오류로 실패한다. */
     until: async (
       seen: () => Promise<boolean>,
-      stage: Parameters<TieredOwner["wait"]>[1]
+      stage: Parameters<TieredOwner["wait"]>[1],
+      { endsWith }: { endsWith?: Acquiring<unknown> } = {}
     ): Promise<void> => {
+      let ended = false;
       for (;;) {
-        const fired = owner.signal();
-        changed = fired.fire;
+        const woke = Promise.withResolvers<void>();
+        changed = woke.resolve;
         try {
+          // 끝·오류를 본 뒤에 증거를 한 번 더 본다. 그래도 없으면 그 끝·오류로 실패한다.
+          const endedBefore = ended;
+          const brokeBefore = broke;
           if (await seen()) return;
-          await owner.wait(fired.arrived, stage, { unless: failed });
+          if (brokeBefore) await owner.wait(failed, stage);
+          if (endedBefore)
+            await owner.wait(owner.signal().arrived, stage, {
+              unless: endsWith,
+            });
+          // 끝도 알림처럼 깨우기만 한다. 끝의 실패는 위의 기다림이 그대로 낸다.
+          await owner.wait(
+            owner.observe(
+              endsWith
+                ? Promise.race([
+                    woke.promise,
+                    Promise.allSettled([endsWith]).then(() => {
+                      ended = true;
+                    }),
+                  ])
+                : woke.promise,
+              `${what}: a notice`
+            ),
+            stage
+          );
         } finally {
           changed = undefined;
         }

@@ -1,8 +1,8 @@
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { neverAborted } from "@babojubot/process/test-cleanup";
+import { entryState } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { containerRunEndMs, startProcess } from "./process.ts";
 import { usersEnded } from "./users-ended.ts";
@@ -132,15 +132,9 @@ async function containerScene(relay: RelayHub) {
     removalAsked: () =>
       holdWatch.until(
         () =>
-          folders.step("PROCESS_USERS_IO", () =>
-            orIfMissing(
-              async () => {
-                await stat(path.join(hold, "asked"));
-                return true;
-              },
-              hasErrorCode("ENOENT"),
-              false
-            )
+          folders.step(
+            "PROCESS_USERS_IO",
+            async () => entryState(path.join(hold, "asked")) === "present"
           ),
         "PROCESS_USERS_REMOVAL"
       ),

@@ -1,4 +1,3 @@
-import { watch } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -10,7 +9,12 @@ import {
 import { ProtocolTimeout } from "./codex-connection.ts";
 import type { Clock } from "@babojubot/process";
 import { manualClock, reportedPid } from "@babojubot/process/test-support";
-import { required, request, codexCallLimits } from "./test-support.ts";
+import {
+  required,
+  request,
+  watchedFolder,
+  codexCallLimits,
+} from "./test-support.ts";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import {
   attemptEach,
@@ -576,41 +580,19 @@ describe("one app-server connection per call", () => {
     const allEnded = async () => {
       for (const name of programs()) await lifelines.closed(name);
     };
-    let changed: (() => void) | undefined;
-    folders.acquire(
-      () =>
-        watch(root, { persistent: false }, () => {
-          changed?.();
-        }),
-      async (watcher) => {
-        watcher.close();
-      },
-      "the peer log watcher"
-    );
+    const peerLog = watchedFolder(folders, root, "the peer log watcher");
     /** Waits until the program has received `count` requests of `method`. */
-    const arrived = async (
+    const arrived = (
       method: string,
       count: number,
       stop: { run: Acquiring<unknown> }
-    ) => {
-      const ended = folders.observe(stop.run, "the run ended");
-      for (;;) {
-        const fired = folders.signal();
-        changed = fired.fire;
-        const seen = (await methods()).filter((m) => m === method).length;
-        if (seen >= count) {
-          changed = undefined;
-          return;
-        }
-        try {
-          await folders.wait(fired.arrived, "CODEX_PEER_ARRIVED", {
-            unless: ended,
-          });
-        } finally {
-          changed = undefined;
-        }
-      }
-    };
+    ) =>
+      peerLog.until(
+        async () =>
+          (await methods()).filter((m) => m === method).length >= count,
+        "CODEX_PEER_ARRIVED",
+        { endsWith: stop.run }
+      );
     /** Lets the program answer the steps held with `holdUntil: name`. */
     const releaseFile = (name: string) => writeFile(path.join(root, name), "");
     const release = (name: string) =>

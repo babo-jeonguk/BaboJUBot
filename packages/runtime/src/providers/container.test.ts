@@ -364,6 +364,20 @@ type Call = {
   env?: Record<string, string>;
   relayOpen?: boolean;
 };
+/** 가짜 docker가 받은 호출(받은 차례대로). 프로그램이 아직 아무것도 받지 않았으면 빈 목록이다. */
+const dockerCalls = (state: string): Promise<Call[]> =>
+  folders.step("CONTAINER_IO", async () =>
+    (
+      await orIfMissing(
+        () => readFile(path.join(state, "calls.jsonl"), "utf8"),
+        hasErrorCode("ENOENT"),
+        ""
+      )
+    )
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Call)
+  );
 const image = "babojubot-runner-test";
 /** 남은 로그인이 있어 시작하지 않은 실행 시도의 안내. */
 const leftLogin = "로그인 기록이 남아 있어";
@@ -434,19 +448,7 @@ async function setup(programs: Record<string, string[]>, base = tmpdir()) {
       },
     };
   };
-  const calls = async (): Promise<Call[]> =>
-    folders.step("CONTAINER_IO", async () => {
-      try {
-        return (await readFile(path.join(state, "calls.jsonl"), "utf8"))
-          .trim()
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => JSON.parse(line) as Call);
-      } catch (error) {
-        if (hasErrorCode("ENOENT")(error)) return [];
-        throw error;
-      }
-    });
+  const calls = () => dockerCalls(state);
   return {
     root,
     state,
@@ -497,15 +499,9 @@ const nameOf = (call: Call) => valuesOf(call.args, "--name")[0]!;
 const removed = (calls: Call[], name: string) =>
   calls.some((c) => c.args.includes("rm") && c.args.includes(name));
 const removalStarted = (hold: string) =>
-  folders.step("CONTAINER_IO", () =>
-    orIfMissing(
-      async () => {
-        await stat(path.join(hold, "asked"));
-        return true;
-      },
-      hasErrorCode("ENOENT"),
-      false
-    )
+  folders.step(
+    "CONTAINER_IO",
+    async () => entryState(path.join(hold, "asked")) === "present"
   );
 const control = (signal = new AbortController().signal) => ({
   signal,
@@ -4033,19 +4029,8 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       finished,
       runStarted: () =>
         stateWatch.until(
-          () =>
-            folders.step("CONTAINER_IO", async () =>
-              (
-                await orIfMissing(
-                  () => readFile(path.join(root, "calls.jsonl"), "utf8"),
-                  hasErrorCode("ENOENT"),
-                  ""
-                )
-              )
-                .split("\n")
-                .filter(Boolean)
-                .some((line) => (JSON.parse(line) as Call).args[0] === "run")
-            ),
+          async () =>
+            (await dockerCalls(root)).some((call) => call.args[0] === "run"),
           "CONTAINER_USERS_START"
         ),
       removalAsked: () =>
@@ -4397,13 +4382,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       relay: attachedRelayHub(folders),
     });
     const removals = async () =>
-      folders.step("CONTAINER_IO", async () =>
-        (await readFile(path.join(root, "calls.jsonl"), "utf8"))
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line) as Call)
-          .filter((call) => call.args[0] === "rm")
-      );
+      (await dockerCalls(root)).filter((call) => call.args[0] === "rm");
     return { environment, removals };
   }
 
@@ -4937,12 +4916,7 @@ describe("the Docker engine check", () => {
       relay: relayHub,
     });
     const calls = async () =>
-      folders.step("CONTAINER_IO", async () =>
-        (await readFile(path.join(root, "calls.jsonl"), "utf8"))
-          .trim()
-          .split("\n")
-          .map((line) => (JSON.parse(line) as Call).args)
-      );
+      (await dockerCalls(root)).map((call) => call.args);
     return { environment, calls };
   }
 

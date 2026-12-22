@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { rmSync, watch } from "node:fs";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { rmSync } from "node:fs";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -12,6 +12,7 @@ import {
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
 import {
+  entryState,
   lineMatching,
   loggedCodes,
   manualClock,
@@ -22,7 +23,6 @@ import {
 import {
   attemptEach,
   combinedFailure,
-  hasErrorCode,
   orIfUnreadable,
   type RunResult,
 } from "@babojubot/contracts";
@@ -43,6 +43,7 @@ import {
   required,
   request,
   saying,
+  watchedFolder,
   openCodeCallLimits,
 } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
@@ -413,17 +414,7 @@ describe("one organization folder", () => {
       "OPENCODE_FOLDER"
     );
     const gate = path.join(root, "startup-gate");
-    let changed: (() => void) | undefined;
-    folders.acquire(
-      () =>
-        watch(root, { persistent: false }, () => {
-          changed?.();
-        }),
-      async (watcher) => {
-        watcher.close();
-      },
-      "the startup gate watcher"
-    );
+    const gateWatch = watchedFolder(folders, root, "the startup gate watcher");
     const adapter = createOpenCodeProvider({
       dataDir: root,
       command: [
@@ -433,33 +424,16 @@ describe("one organization folder", () => {
         gate,
       ],
     }).adapter;
-    const atGate = async (stop: { run: Acquiring<RunResult> }) => {
-      const ended = folders.observe(stop.run, "the run ended before the gate");
-      for (;;) {
-        const fired = folders.signal();
-        changed = fired.fire;
-        const reached = await folders.step("OPENCODE_GATE_STAT", async () => {
-          try {
-            await stat(`${gate}.reached`);
-            return true;
-          } catch (error) {
-            if (hasErrorCode("ENOENT")(error)) return false;
-            throw error;
-          }
-        });
-        if (reached) {
-          changed = undefined;
-          return;
-        }
-        try {
-          await folders.wait(fired.arrived, "OPENCODE_GATE_REACHED", {
-            unless: ended,
-          });
-        } finally {
-          changed = undefined;
-        }
-      }
-    };
+    const atGate = (stop: { run: Acquiring<RunResult> }) =>
+      gateWatch.until(
+        () =>
+          folders.step(
+            "OPENCODE_GATE_STAT",
+            async () => entryState(`${gate}.reached`) === "present"
+          ),
+        "OPENCODE_GATE_REACHED",
+        { endsWith: stop.run }
+      );
     return {
       adapter,
       atGate,
@@ -1172,15 +1146,9 @@ describe("the model list while OpenCode activates", () => {
     // 시뮬레이터는 이 파일이 지워질 때까지 로그인 저장을 붙잡는다. 본문이 지우기 전에 실패해도 정리의 첫 동기 단계가 지워 풀고,
     // 그 뒤에 실행을 멈춘다.
     folders.atClose(() => rmSync(hold, { force: true }));
-    let changed: (() => void) | undefined;
-    folders.acquire(
-      () =>
-        watch(organization, { persistent: false }, () => {
-          changed?.();
-        }),
-      async (watcher) => {
-        watcher.close();
-      },
+    const credentialWatch = watchedFolder(
+      folders,
+      organization,
       "the held credential watcher"
     );
     const running = awaitedLater(
@@ -1189,30 +1157,15 @@ describe("the model list while OpenCode activates", () => {
         emit: async () => {},
       })
     );
-    for (;;) {
-      const fired = folders.signal();
-      changed = fired.fire;
-      const reached = await folders.step("OPENCODE_HOLD_STAT", async () => {
-        try {
-          await stat(hold + ".reached");
-          return true;
-        } catch (error) {
-          if (hasErrorCode("ENOENT")(error)) return false;
-          throw error;
-        }
-      });
-      if (reached) {
-        changed = undefined;
-        break;
-      }
-      try {
-        await folders.wait(fired.arrived, "OPENCODE_HOLD_REACHED", {
-          unless: running,
-        });
-      } finally {
-        changed = undefined;
-      }
-    }
+    await credentialWatch.until(
+      () =>
+        folders.step(
+          "OPENCODE_HOLD_STAT",
+          async () => entryState(hold + ".reached") === "present"
+        ),
+      "OPENCODE_HOLD_REACHED",
+      { endsWith: running }
+    );
     clock.advance(requestTimeoutMs);
     await folders.step("OPENCODE_HOLD_RELEASE", () => rm(hold));
     expect(await ended(running)).toMatchObject({ stopReason: "completed" });
