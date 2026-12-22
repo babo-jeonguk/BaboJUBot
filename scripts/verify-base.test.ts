@@ -191,6 +191,27 @@ ownedTest(
 );
 
 ownedTest(
+  "chooseBase returns the common ancestor for a divergent option commit",
+  "process",
+  async (owner) => {
+    const repo = await initRepository(owner);
+    write(repo.cwd, "base.txt", "base\n");
+    const base = repo.commit("base");
+    git(repo.cwd, "checkout", "-q", "-b", "other", base);
+    write(repo.cwd, "other.txt", "other\n");
+    const other = repo.commit("other");
+    git(repo.cwd, "checkout", "-q", "-b", "topic", base);
+    write(repo.cwd, "topic.txt", "topic\n");
+    const head = repo.commit("topic");
+    assert.notEqual(head, other);
+    assert.deepEqual(chooseBase(repo.git, other), {
+      commit: base,
+      source: "option",
+    });
+  }
+);
+
+ownedTest(
   "chooseBase keeps the old verified ref after merging origin/main into its branch",
   "process",
   async (owner) => {
