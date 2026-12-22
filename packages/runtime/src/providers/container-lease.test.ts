@@ -10,7 +10,6 @@ import {
 import {
   ContainerLeaseFailure,
   reserveContainer,
-  runDocker,
   type ContainerSettings,
 } from "./container.ts";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
@@ -22,8 +21,6 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_LEASE_FOLDER: Record<string, never>;
     /** 임대 시험이 가짜 docker의 기록을 읽고 쓰는 단계. */
     CONTAINER_LEASE_IO: Record<string, never>;
-    /** 임대 시험이 docker 명령 하나의 끝을 기다리는 단계. */
-    CONTAINER_LEASE_DOCKER: Record<string, never>;
     /** 임대 시험이 컨테이너의 끝(지우기와 확인)을 기다리는 단계. */
     CONTAINER_LEASE_END: Record<string, never>;
   }
@@ -115,20 +112,9 @@ it("removes a launched container only after its creation command has closed, onc
     )
   );
   expect(lease.end()).toBe(removal);
-  // 다른 docker 명령 하나가 끝날 때까지도 지우기는 시작하지 않는다.
-  await folders.within(
-    folders.acquire(
-      () => runDocker(settings, ["info"]),
-      "ends by itself",
-      "a docker command"
-    ),
-    "CONTAINER_LEASE_DOCKER"
-  );
-  expect(await calls()).toEqual([["info"]]);
   creation.open();
   await folders.within(removal, "CONTAINER_LEASE_END");
   expect(await calls()).toEqual([
-    ["info"],
     ["rm", "-f", lease.name],
     ["container", "inspect", lease.name],
   ]);

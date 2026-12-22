@@ -68,7 +68,13 @@ async function containerScene(relay: RelayHub) {
   const handled = folders.signal();
   const frames: unknown[] = [];
   let run!: ReturnType<typeof startProcess>;
-  const seen = { done: false, ended: false, endedAfterDone: false };
+  const seen = {
+    done: false,
+    ended: false,
+    endedAfterDone: false,
+    toolsReleased: false,
+    toolsReleasedAtNotice: false,
+  };
   const finished = folders.acquire(
     (stop) => {
       run = startProcess({
@@ -115,6 +121,7 @@ async function containerScene(relay: RelayHub) {
     usersEnded(run).then(() => {
       seen.ended = true;
       seen.endedAfterDone = seen.done;
+      seen.toolsReleasedAtNotice = seen.toolsReleased;
     }),
     "the run's users ended"
   );
@@ -126,6 +133,9 @@ async function containerScene(relay: RelayHub) {
     finished,
     openFrames: () => frameGate.open(),
     handled: () => folders.wait(handled.arrived, "PROCESS_USERS_FRAME"),
+    markToolsReleased: () => {
+      seen.toolsReleased = true;
+    },
     releaseRemoval: () =>
       folders.step("PROCESS_USERS_IO", () =>
         writeFile(path.join(hold, "released"), "")
@@ -158,12 +168,18 @@ it("tells that a container run's users ended only with the run's end when its re
       await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
       scene.openFrames();
       await scene.handled();
-      // 지우기를 놓는 쓰기가 끝나기 전에, 앞당긴 신호라면 이미 왔다.
+      scene.markToolsReleased();
       await scene.releaseRemoval();
     })(),
   ]);
   await folders.wait(scene.users, "PROCESS_USERS_ENDED");
-  expect(scene.seen.endedAfterDone).toBe(true);
+  expect(scene.seen).toEqual({
+    done: true,
+    ended: true,
+    endedAfterDone: true,
+    toolsReleased: true,
+    toolsReleasedAtNotice: true,
+  });
   expect(done).toEqual(expect.objectContaining({ broken: false, ended: true }));
 });
 
@@ -179,15 +195,15 @@ it("does not tell that a container run's users ended while a tools request it st
       await scene.releaseRemoval();
     })(),
   ]);
-  // 파일 쓰기 한 번은 실행 시도의 끝 뒤에 이어 온 일(앞당긴 신호)이 다 돈 뒤다.
-  await scene.releaseRemoval();
-  expect(scene.seen).toEqual({
-    done: true,
-    ended: false,
-    endedAfterDone: false,
-  });
+  scene.markToolsReleased();
   heldTools.openTools();
   await folders.wait(scene.users, "PROCESS_USERS_ENDED");
-  expect(scene.seen.endedAfterDone).toBe(true);
+  expect(scene.seen).toEqual({
+    done: true,
+    ended: true,
+    endedAfterDone: true,
+    toolsReleased: true,
+    toolsReleasedAtNotice: true,
+  });
   expect(done).toEqual(expect.objectContaining({ broken: false, ended: true }));
 });

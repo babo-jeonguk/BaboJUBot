@@ -1,5 +1,3 @@
-import { readdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
 import { failureOf } from "./failure-of-support.ts";
 import {
@@ -22,6 +20,8 @@ declare module "./within-support.ts" {
     STAGED_SCHEDULED: Record<string, never>;
     /** 시험 대상 정리의 놓기가 시작되기까지. */
     STAGED_RELEASE: Record<string, never>;
+    /** 시험 대상 호출이 끝나기까지. */
+    STAGED_CALL_END: Record<string, never>;
   }
 }
 
@@ -184,7 +184,47 @@ it("starts the releases once a staged call's users ended and joins its whole end
 });
 
 // 제품이 쓰는 쪽의 끝을 알리는 호출은 그 신호로만 놓기를 시작한다: 호출이 먼저 끝나도 그 신호가 오기 전에는 놓지 않는다.
-it("waits for the users' signal a staged call handed over even when the call itself ends first", async () => {
+it("does not take a staged call's own end as the users' signal and fails keeping what it held", async () => {
+  const { clock, owner, finish, removed } = opened();
+  const order: string[] = [];
+  const released = outer.signal();
+  owner.adopt("a folder");
+  owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+      released.fire();
+    },
+    "a listener"
+  );
+  const { call, whole } = heldCall(owner);
+  whole.open();
+  await owner.within(call, "STAGED_CALL_END");
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.step("STAGED_SCHEDULED", () =>
+    clock.whenScheduled(runLimits.usersMs)
+  );
+  clock.advance(runLimits.usersMs);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "USERS_UNCONFIRMED",
+        what: "a provider run",
+        held: ["a listener"],
+      },
+      cause: failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "ACQUISITION_USERS_END",
+        ms: runLimits.usersMs,
+      }),
+    })
+  );
+  expect(removed).toEqual([]);
+  await outer.wait(released.arrived, "STAGED_RELEASE");
+  expect(order).toEqual(["listener released"]);
+});
+
+it("releases what a staged call held once its users' signal comes after the call ended", async () => {
   const { owner, finish } = opened();
   const order: string[] = [];
   const released = outer.signal();
@@ -196,12 +236,10 @@ it("waits for the users' signal a staged call handed over even when the call its
     },
     "a listener"
   );
-  const { users, whole } = heldCall(owner);
-  const cleaning = awaitedLater(finish("passed"));
+  const { call, users, whole } = heldCall(owner);
   whole.open();
-  // 파일 시스템 한 번 다녀오는 사이에 호출의 끝 뒤로 이어지는 일은 모두 돈다.
-  await outer.step("STAGED_RELEASE", () => readdir(tmpdir()));
-  expect(order).toEqual([]);
+  await owner.within(call, "STAGED_CALL_END");
+  const cleaning = awaitedLater(finish("passed"));
   users.open();
   await outer.wait(released.arrived, "STAGED_RELEASE");
   await cleaning;
