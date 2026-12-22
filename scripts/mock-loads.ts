@@ -1,6 +1,6 @@
-// `vi.mock(대상, factory)`의 factory가 불러오는 파일이 값 가져오기로 그 대상에 닿으면, 대상의 적재가 factory를, factory가 그 파일을,
-// 그 파일이 다시 대상을 기다려 시험 파일이 시작하지 못하고 시간 초과로만 보인다. 지연 여부는 추정하지 않고 모든 적재 부름을 지금 도는 것으로
-// 본다. 정적 import 이름을 factory가 바로 읽으면 vitest가 그 자리에서 실패시키므로, 이 검사는 factory가 새로 시작하는 적재만 본다.
+// `vi.mock(대상, factory)`의 factory가 부르는 적재가 대상에 닿으면 대상과 factory가 서로 기다려 시험이 시간 초과로만 보인다. 지연 여부는
+// 추정하지 않고 모든 적재 부름을 지금 도는 것으로 본다. factory가 쓰는 정적 import 이름은 그 모듈의 정적 범위 안 동적 적재만 시작점으로
+// 더한다: 정적으로 대상에 닿는 이름을 바로 읽으면 vitest가 그 자리에서 실패시키지만, 불릴 때 동적으로 닿는 도움은 멈춘다.
 import { isBuiltin } from "node:module";
 import { extname } from "node:path";
 import { Linter, type Rule } from "eslint";
@@ -195,7 +195,8 @@ const typeOnlyNode = (type: string) =>
   type !== "TSTypeAssertion" &&
   type !== "TSInstantiationExpression";
 
-type Loads = { loads: string[]; reasons: Set<string> };
+/** `loads`: factory가 바로 부르는 적재. `helpers`: factory가 쓰는 값 이름을 정적으로 가져온 곳. */
+type Loads = { loads: string[]; helpers: string[]; reasons: Set<string> };
 
 /**
  * `root` 아래의 모든 식을 지연 여부와 상관없이 지금 도는 것으로 보고 적재 부름을 모은다. 적재 수단은 바로 부르는 모양만 받는다:
@@ -232,6 +233,17 @@ function collectLoads(
       case "Variable":
         follow(field(definition.node, "init"));
         return;
+      case "ImportBinding": {
+        const declaration = field(definition.node, "parent");
+        const source = stringLiteral(field(declaration, "source"));
+        if (
+          source !== undefined &&
+          field(declaration, "importKind") !== "type" &&
+          field(definition.node, "importKind") !== "type"
+        )
+          found.helpers.push(source);
+        return;
+      }
       default:
         return;
     }
@@ -309,14 +321,16 @@ function scan(file: string, text: string, create: Rule.RuleModule["create"]) {
   if (unread) throw new MockLoadUnread(file, unread);
 }
 
-const addFactoryLoad = (
-  factories: { mocked: string; loads: string[] }[],
+const addFactoryLoads = (
+  factories: { mocked: string; loads: string[]; helpers: string[] }[],
   mocked: string,
-  load: string
+  found: Loads
 ) => {
   const entry = factories.find((each) => each.mocked === mocked);
-  if (entry) entry.loads.push(load);
-  else factories.push({ mocked, loads: [load] });
+  if (entry) {
+    entry.loads.push(...found.loads);
+    entry.helpers.push(...found.helpers);
+  } else factories.push({ mocked, loads: found.loads, helpers: found.helpers });
 };
 
 /** `vi`를 `vi.이름` 말고 다른 모양(별칭, 구조 분해, 계산한 이름, 값으로 넘김)으로 쓰면 그 자리의 적재를 볼 수 없다. */
@@ -338,7 +352,8 @@ const viReferenceRefusal = (node: Node): string | undefined => {
 
 /** factory마다 그 대상 이름과 factory가 부르는 적재, 판정하지 못한 자리. */
 function mockFactories(file: string, text: string) {
-  const factories: { mocked: string; loads: string[] }[] = [];
+  const factories: { mocked: string; loads: string[]; helpers: string[] }[] =
+    [];
   const reasons = new Set<string>();
   let mockCalls = 0;
   scan(file, text, (context) => ({
@@ -384,9 +399,9 @@ function mockFactories(file: string, text: string) {
         reasons.add("the vi.mock factory is not an inline function");
         return;
       }
-      const found: Loads = { loads: [], reasons };
+      const found: Loads = { loads: [], helpers: [], reasons };
       collectLoads(context, factory, found, new Set([factory]));
-      for (const load of found.loads) addFactoryLoad(factories, mocked, load);
+      addFactoryLoads(factories, mocked, found);
     },
   }));
   const unsupported = [...reasons].map(
@@ -395,9 +410,13 @@ function mockFactories(file: string, text: string) {
   return { mockCalls, factories, unsupported };
 }
 
-/** 파일이 읽히는 동안 불러올 수 있는 이름: 형 전용이 아닌 정적 가져오기·다시 내보내기·require와, 어디에 있든 모든 동적 가져오기. */
+/**
+ * 파일이 불러올 수 있는 이름. `statics`: 파일이 읽힐 때 함께 읽히는 형 전용이 아닌 정적 가져오기·다시 내보내기·`import =`와 require.
+ * `dynamics`: 불릴 때 시작할 수 있는 적재(어디에 있든 모든 동적 가져오기와 require). require는 둘 다에 든다.
+ */
 function valueLoads(file: string, text: string) {
-  const loads: string[] = [];
+  const statics: string[] = [];
+  const dynamics: string[] = [];
   const unsupported: MockLoadUnsupported[] = [];
   scan(file, text, (context) => {
     const sites = importSites(context, (site) => {
@@ -408,7 +427,9 @@ function valueLoads(file: string, text: string) {
         site.names.every((name) => name.typeOnly === true)
       )
         return;
-      loads.push(site.source);
+      statics.push(site.source);
+      if (site.kind === "require" && site.loader !== "import =")
+        dynamics.push(site.source);
     });
     return {
       ...sites,
@@ -423,11 +444,11 @@ function valueLoads(file: string, text: string) {
           );
           return;
         }
-        loads.push(source);
+        dynamics.push(source);
       },
     };
   });
-  return { loads, unsupported };
+  return { statics, dynamics, unsupported };
 }
 
 const outsideName = (specifier: string) =>
@@ -451,16 +472,21 @@ export function analyzeMockLoads(
       throw new MockLoadUnresolved(file, { cause: error });
     }
   };
-  const loadsOf = new Map<
-    string,
-    { loads: ResolvedIdentity[]; unsupported: MockLoadUnsupported[] }
-  >();
+  type FileLoads = {
+    statics: ResolvedIdentity[];
+    dynamics: { at: ResolvedIdentity }[];
+    unsupported: MockLoadUnsupported[];
+  };
+  const loadsOf = new Map<string, FileLoads>();
   const loadsFrom = (file: string) => {
     let found = loadsOf.get(file);
     if (found === undefined) {
       const loaded = valueLoads(file, readable(file));
       found = {
-        loads: loaded.loads.map((specifier) => identity(file, specifier)),
+        statics: loaded.statics.map((specifier) => identity(file, specifier)),
+        dynamics: loaded.dynamics.map((specifier) => ({
+          at: identity(file, specifier),
+        })),
         unsupported: loaded.unsupported,
       };
       loadsOf.set(file, found);
@@ -478,46 +504,72 @@ export function analyzeMockLoads(
     seenUnsupported.add(each);
     diagnostics.push(each);
   };
-  for (const { mocked, loads } of factories) {
-    const target = identity(testFile, mocked).key;
-    for (const load of loads) {
-      const start = identity(testFile, load);
-      if (start.key === target || start.file === undefined) continue;
-      // 너비 우선으로 따라가 가장 짧은 고리를 보인다.
-      const cameFrom = new Map<string, string | undefined>([
-        [start.key, undefined],
-      ]);
-      const queue = [start.file];
-      for (const file of queue) {
-        const from = loadsFrom(file);
-        for (const problem of from.unsupported) addUnsupported(problem);
-        for (const next of from.loads) {
-          if (cameFrom.has(next.key)) continue;
-          cameFrom.set(next.key, file);
-          if (next.key === target) {
-            const chain: string[] = [];
-            for (
-              let at: string | undefined = next.key;
-              at !== undefined;
-              at = cameFrom.get(at)
-            )
-              chain.unshift(at);
-            diagnostics.push(new MockLoadCycle(testFile, mocked, load, chain));
-            break;
-          }
-          if (next.file !== undefined) queue.push(next.file);
-        }
-        if (
-          diagnostics.some(
-            (each) =>
-              each instanceof MockLoadCycle &&
-              each.testFile === testFile &&
-              each.mocked === mocked &&
-              each.load === load
+  /** 처음 읽은 곳에서 너비 우선으로 모든 적재를 따라가, 대상에 닿는 가장 짧은 차례를 돌려준다. */
+  const reach = (start: ResolvedIdentity, target: string) => {
+    if (start.key === target || start.file === undefined) return undefined;
+    const cameFrom = new Map<string, string | undefined>([
+      [start.key, undefined],
+    ]);
+    const queue = [start.file];
+    for (const file of queue) {
+      const from = loadsFrom(file);
+      for (const problem of from.unsupported) addUnsupported(problem);
+      for (const next of [...from.statics, ...from.dynamics.map((d) => d.at)]) {
+        if (cameFrom.has(next.key)) continue;
+        cameFrom.set(next.key, file);
+        if (next.key === target) {
+          const chain: string[] = [];
+          for (
+            let at: string | undefined = next.key;
+            at !== undefined;
+            at = cameFrom.get(at)
           )
-        )
-          break;
+            chain.unshift(at);
+          return chain;
+        }
+        if (next.file !== undefined) queue.push(next.file);
       }
+    }
+    return undefined;
+  };
+  /** 도움 모듈이 정적으로 닿는 파일마다 그 파일까지의 차례(대상은 들어가지 않는다). */
+  const staticClosure = (helper: ResolvedIdentity, target: string) => {
+    const paths = new Map<string, string[]>();
+    if (helper.key === target || helper.file === undefined) return paths;
+    paths.set(helper.file, [helper.file]);
+    const queue = [helper.file];
+    for (const file of queue) {
+      const from = loadsFrom(file);
+      for (const problem of from.unsupported) addUnsupported(problem);
+      for (const next of from.statics) {
+        if (next.key === target || next.file === undefined) continue;
+        if (paths.has(next.file)) continue;
+        paths.set(next.file, [...(paths.get(file) ?? [file]), next.file]);
+        queue.push(next.file);
+      }
+    }
+    return paths;
+  };
+  /** 도움 모듈의 정적 범위 안 동적 적재 중 대상에 닿는 첫 차례(도움 → 동적 적재가 있는 파일 → … → 대상). */
+  const helperCycle = (helper: ResolvedIdentity, target: string) => {
+    for (const [file, path] of staticClosure(helper, target))
+      for (const { at } of loadsFrom(file).dynamics) {
+        const chain = reach(at, target);
+        if (chain !== undefined) return [...path, ...chain];
+      }
+    return undefined;
+  };
+  for (const { mocked, loads, helpers } of factories) {
+    const target = identity(testFile, mocked).key;
+    for (const load of new Set(loads)) {
+      const chain = reach(identity(testFile, load), target);
+      if (chain !== undefined)
+        diagnostics.push(new MockLoadCycle(testFile, mocked, load, chain));
+    }
+    for (const name of new Set(helpers)) {
+      const chain = helperCycle(identity(testFile, name), target);
+      if (chain !== undefined)
+        diagnostics.push(new MockLoadCycle(testFile, mocked, name, chain));
     }
   }
   return { mockCalls, diagnostics };

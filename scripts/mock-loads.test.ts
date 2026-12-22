@@ -211,6 +211,39 @@ test("does not count a statically imported name the factory uses as a load", () 
   );
 });
 
+test("counts a dynamic load that a statically imported helper starts when the factory calls it", () => {
+  assert.deepEqual(
+    cyclesOf({
+      "src/a.test.ts": `import { load } from "./lazy.ts";\nimport { start } from "./product.ts";\nvi.mock("./target.ts", async () => ({ start: await load() }));\nexport { start };`,
+      "src/lazy.ts": `import { label } from "./label.ts";\nexport const load = async () => (await import("./other.ts")).other + label;`,
+      "src/label.ts": `export const later = () => import("./other.ts");\nexport const label = "";`,
+      "src/other.ts": `import { start } from "./target.ts";\nexport const other = start;`,
+      "src/product.ts": `export { start } from "./target.ts";`,
+      "src/target.ts": `export const start = 1;`,
+    }),
+    [
+      {
+        code: "MOCK_LOAD_CYCLE",
+        mocked: "./target.ts",
+        load: "./lazy.ts",
+        chain: ["src/lazy.ts", "src/other.ts", "src/target.ts"],
+      },
+    ]
+  );
+});
+
+test("passes a statically imported helper whose dynamic loads do not reach the mocked module", () => {
+  assert.deepEqual(
+    cyclesOf({
+      "src/a.test.ts": `import { load } from "./lazy.ts";\nvi.mock("./target.ts", async () => ({ start: await load() }));`,
+      "src/lazy.ts": `export const load = async () => (await import("./free.ts")).free;`,
+      "src/free.ts": `export const free = 1;`,
+      "src/target.ts": `export const start = 1;`,
+    }),
+    []
+  );
+});
+
 test("passes method calls on hoisted state and globals, which load no module", () => {
   assert.deepEqual(
     unsupportedDiagnosticsOf({
