@@ -25,7 +25,7 @@ import {
   permissionDenial,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { hasErrorCode } from "@babojubot/contracts";
 
 // `credential-relay.ts`가 상류로 여는 연결을 시험이 정한 오류로 실패시킬 수 있게 한다.
@@ -122,6 +122,14 @@ async function upstream() {
     }
     if (req.url?.startsWith("/base/v1/reset")) {
       req.socket.resetAndDestroy();
+      return;
+    }
+    if (req.url?.startsWith("/base/v1/partial")) {
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "content-length": "32",
+      });
+      res.write('{"part":', () => res.socket?.destroy());
       return;
     }
     if (req.url?.startsWith("/base/v1/redirect")) {
@@ -318,6 +326,7 @@ const profile = (url: string): RelayProfile => ({
     { method: "POST", path: "/v1/stream" },
     { method: "POST", path: "/v1/redirect" },
     { method: "POST", path: "/v1/reset" },
+    { method: "POST", path: "/v1/partial" },
     { method: "POST", path: "/v1/rejected" },
     { method: "POST", path: "/v1/unchanged" },
     { method: "POST", path: "/v1/echo-header" },
@@ -381,16 +390,36 @@ const scope = (signal = new AbortController().signal) => ({ signal });
 const cutBySocket = (error: unknown) =>
   error instanceof TypeError && hasErrorCode("UND_ERR_SOCKET")(error.cause);
 
-async function received(response: Response, onFirstChunk?: () => void) {
+/** 끊김을 기대한 답이 정상 끝에 이르렀을 때의 실패. */
+class AnswerNotCut extends Error {
+  override readonly name = "AnswerNotCut";
+  readonly code = "ANSWER_NOT_CUT";
+  constructor() {
+    super("the relay's answer ended without being cut");
+  }
+}
+
+async function received(
+  response: Response,
+  onFirstChunk?: () => void,
+  cutExpected = false
+) {
   const decoder = new TextDecoder();
   const reader = response.body?.getReader();
-  if (!reader) return { text: "", cut: false };
+  // 304처럼 본문이 없는 답이 있으므로 정상 끝으로 본다.
+  if (!reader) {
+    if (cutExpected) throw new AnswerNotCut();
+    return "";
+  }
   let text = "";
   let first = true;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return { text, cut: false };
+      if (done) {
+        if (cutExpected) throw new AnswerNotCut();
+        return text;
+      }
       text += decoder.decode(value, { stream: true });
       if (first) {
         first = false;
@@ -398,29 +427,24 @@ async function received(response: Response, onFirstChunk?: () => void) {
       }
     }
   } catch (error) {
-    if (cutBySocket(error)) return { text, cut: true };
+    if (cutExpected && cutBySocket(error)) return text;
     throw error;
   }
 }
 
-/** 중계가 보낸 답을 끝까지 읽고, 응답의 머리·본문과 소켓 끊김 여부를 함께 돌려준다. */
-const answered = (
+function readAnswer(
   url: string,
   token: string | undefined,
-  pathname = "/v1/messages",
-  headers: Record<string, string> = {},
-  onFirstChunk?: () => void
-) => {
+  pathname: string,
+  headers: Record<string, string>,
+  onFirstChunk: (() => void) | undefined,
+  cutExpected: boolean
+) {
   const answer = owner.acquire(
     async (signal) => {
       const response = await send(url, token, pathname, headers, signal);
-      const body = await received(response, onFirstChunk);
-      return {
-        status: response.status,
-        headers: response.headers,
-        text: body.text,
-        cut: body.cut,
-      };
+      const text = await received(response, onFirstChunk, cutExpected);
+      return { status: response.status, headers: response.headers, text };
     },
     "ends by itself",
     "the relay's answer",
@@ -432,7 +456,25 @@ const answered = (
       await owner.rejection(answer, "CREDENTIAL_RELAY_ANSWER");
       throw failure;
     });
-};
+}
+
+/** 중계가 보낸 답을 정상 끝까지 읽고 응답의 머리·본문을 돌려준다. */
+const answered = (
+  url: string,
+  token: string | undefined,
+  pathname = "/v1/messages",
+  headers: Record<string, string> = {},
+  onFirstChunk?: () => void
+) => readAnswer(url, token, pathname, headers, onFirstChunk, false);
+
+/** 끊김을 기대하는 시험용: 읽은 부분을 돌려주고 정상 끝이면 실패한다. */
+const cutAnswer = (
+  url: string,
+  token: string | undefined,
+  pathname = "/v1/messages",
+  headers: Record<string, string> = {},
+  onFirstChunk?: () => void
+) => readAnswer(url, token, pathname, headers, onFirstChunk, true);
 
 /** 중계에 GET으로 보낸 요청의 상태만 본다: 본문은 받지 않고 버린다. */
 const got = (url: string, token: string, pathname = "/v1/messages") =>
@@ -451,22 +493,32 @@ const got = (url: string, token: string, pathname = "/v1/messages") =>
 
 /**
  * 조각을 읽으며 상류의 끊김·취소를 시험하는 스트림을 소유한다.
- * 응답은 획득으로 맡겨 정리 때 reader를 닫고, 읽기는 단계로 감싼다.
+ * 응답은 획득 하나가 맡아 정리 때 reader를 닫고, 읽기는 단계 신호가 멈추면 reader를 취소한다.
  */
 async function streamed(
   url: string,
   token: string | undefined,
-  pathname = "/v1/stream"
+  pathname = "/v1/stream",
+  { cutBy }: { cutBy?: AbortController } = {}
 ) {
+  const expectedCancel = (error: unknown) =>
+    cutBySocket(error) ||
+    (cutBy !== undefined && error === cutBy.signal.reason);
   const opened = owner.acquire(
     async (signal) => {
-      const response = await send(url, token, pathname, {}, signal);
+      const response = await send(
+        url,
+        token,
+        pathname,
+        {},
+        cutBy ? AbortSignal.any([signal, cutBy.signal]) : signal
+      );
       return { response, reader: response.body!.getReader() };
     },
     async ({ reader }, deadline) => {
       await deadline.within(
         reader.cancel().catch((error: unknown) => {
-          if (!cutBySocket(error)) throw error;
+          if (!expectedCancel(error)) throw error;
         }),
         "CREDENTIAL_RELAY_STREAM_CLOSE"
       );
@@ -478,16 +530,39 @@ async function streamed(
     opened,
     "CREDENTIAL_RELAY_ANSWER"
   );
+  const cancelOnAbort = (signal: AbortSignal) => {
+    const cancel = () => {
+      reader.cancel(signal.reason).catch((error: unknown) => {
+        if (!expectedCancel(error)) throw error;
+      });
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    return () => signal.removeEventListener("abort", cancel);
+  };
   return {
     status: response.status,
-    next: () => owner.step("CREDENTIAL_RELAY_STREAM_READ", () => reader.read()),
+    next: () =>
+      owner.step(
+        "CREDENTIAL_RELAY_STREAM_READ",
+        (signal) => {
+          const stop = cancelOnAbort(signal);
+          return reader.read().finally(stop);
+        },
+        { cancel: { endMs: stageTierMs.step } }
+      ),
     rest: () => {
       const ending = owner.acquire(
-        async () => {
-          for (;;) if ((await reader.read()).done) return "ended";
+        async (signal) => {
+          const stop = cancelOnAbort(signal);
+          try {
+            for (;;) if ((await reader.read()).done) return "ended";
+          } finally {
+            stop();
+          }
         },
         "ends by itself",
-        "the rest of the relay's stream"
+        "the rest of the relay's stream",
+        { cancel: { endMs: stageTierMs.step } }
       );
       return owner
         .within(ending, "CREDENTIAL_RELAY_STREAM_READ")
@@ -497,30 +572,6 @@ async function streamed(
         });
     },
     cancel: () => owner.end(opened),
-  };
-}
-
-/** 프로그램이 스스로 끊는 스트림: 요청 시작과 첫 조각 읽기를 소유 단계로 묶고 시험의 끊기 신호를 함께 받는다. */
-async function hangingStream(
-  url: string,
-  token: string,
-  controller: AbortController
-) {
-  const response = await owner.step(
-    "CREDENTIAL_RELAY_ANSWER",
-    (signal) =>
-      send(
-        url,
-        token,
-        "/v1/stream",
-        {},
-        AbortSignal.any([signal, controller.signal])
-      ),
-    { cancel: { endMs: stageTierMs.step } }
-  );
-  const reader = response.body!.getReader();
-  return {
-    next: () => owner.step("CREDENTIAL_RELAY_STREAM_READ", () => reader.read()),
   };
 }
 
@@ -609,6 +660,22 @@ describe("the credential relay", () => {
     ]);
   });
 
+  it("rejects a cut answer instead of passing the part it read as the whole answer", async () => {
+    const { relay, url } = await setup();
+    const grant = relay.grant(scope());
+    await expect(answered(url, grant.token, "/v1/partial")).rejects.toSatisfy(
+      cutBySocket
+    );
+  });
+
+  it("fails when a cut is expected and the upstream ends its answer normally", async () => {
+    const { relay, url } = await setup();
+    const grant = relay.grant(scope());
+    await expect(cutAnswer(url, grant.token)).rejects.toEqual(
+      failureOf(AnswerNotCut, { code: "ANSWER_NOT_CUT" })
+    );
+  });
+
   // 뒤따르는 연결 끊김(ECONNRESET)으로 파서 오류를 바꿔 남기지 않는다.
   it("leaves the parser's cause once when the upstream's answer turns malformed mid-way", async () => {
     const warned = ownedSpy(owner, () =>
@@ -685,10 +752,11 @@ describe("the credential relay", () => {
     ).mockImplementation(() => {});
     const { up, relay, url } = await setup();
     const hangingUp = new AbortController();
-    const stream = await hangingStream(
+    const stream = await streamed(
       url,
       relay.grant(scope()).token,
-      hangingUp
+      "/v1/stream",
+      { cutBy: hangingUp }
     );
     expect(new TextDecoder().decode((await stream.next()).value)).toContain(
       "first"
@@ -711,6 +779,23 @@ describe("the credential relay", () => {
     // 판정 시점: 그 뒤 보낸 요청이 상류의 답까지 받은 다음. 두 끊김의 처리는 그보다 먼저 끝났다.
     expect(await statusOf(url, relay.grant(scope()).token, "after")).toBe(200);
     expect(warned).not.toHaveBeenCalled();
+  });
+
+  it("closes the upstream stream when the test ends the streamed answer", async () => {
+    const { up, relay, url } = await setup();
+    const cut = new AbortController();
+    const stream = await streamed(
+      url,
+      relay.grant(scope()).token,
+      "/v1/stream",
+      { cutBy: cut }
+    );
+    expect(new TextDecoder().decode((await stream.next()).value)).toContain(
+      "first"
+    );
+    await stream.cancel();
+    await up.whenClosed(1);
+    expect(up.closed).toEqual(["/base/v1/stream"]);
   });
 
   it("sends an allowed request to the fixed upstream with the real credential in place of the run's grant, and returns no cookie", async () => {
@@ -845,16 +930,18 @@ describe("the credential relay", () => {
     expect(header.status).toBe(502);
     expect(JSON.stringify([...header.headers])).not.toContain("real-account");
     expect(header.text).not.toContain("real-account");
-    const error = await answered(url, grant.token, "/v1/echo-error");
+    const error = await cutAnswer(url, grant.token, "/v1/echo-error");
     expect(error.text).not.toContain("real-account");
-    expect(error.cut).toBe(true);
     // 원본의 앞부분이 한 조각 끝에 오면, 원본인지 알 수 있을 때까지 그 부분을 내보내지 않는다.
-    const stream = await answered(url, grant.token, "/v1/echo-stream", {}, () =>
-      up.finishEchoStream()
+    const stream = await cutAnswer(
+      url,
+      grant.token,
+      "/v1/echo-stream",
+      {},
+      () => up.finishEchoStream()
     );
     await up.echoStreamEnded();
     expect(stream.text).not.toContain("real-a");
-    expect(stream.cut).toBe(true);
     // 본문에서 찾은 반향마다 거르개가 멈춘 까닭을 한 번 남긴다(머리의 반향은 본문을 넘기기 전에 거부한다).
     expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
       "[provider] the credential relay stopped passing an upstream answer (credential_echoed)",
@@ -1110,15 +1197,18 @@ describe("the credential relay's per-connection differences", () => {
     const header = await answered(url, grant.token, "/v1/echo-header");
     expect(header.status).toBe(502);
     expect(header.text).not.toContain("real-access-token");
-    const error = await answered(url, grant.token, "/v1/echo-error");
+    const error = await cutAnswer(url, grant.token, "/v1/echo-error");
     expect(error.text).not.toContain("real-access-token");
-    const stream = await answered(url, grant.token, "/v1/echo-stream", {}, () =>
-      up.finishEchoStream()
+    const stream = await cutAnswer(
+      url,
+      grant.token,
+      "/v1/echo-stream",
+      {},
+      () => up.finishEchoStream()
     );
     await up.echoStreamEnded();
     expect(stream.text).not.toContain("real-access-token");
     expect(stream.text).not.toContain("access-token");
-    expect(stream.cut).toBe(true);
     expect(relay.failed()).toBe(false);
   });
 
