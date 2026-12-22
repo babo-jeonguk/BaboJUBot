@@ -231,6 +231,33 @@ export async function confirmPostgresEnded(
   if (running) throw new PostgresStillRuns(dataDir);
 }
 
+/** 거절된 시작의 끝을 확인하지 못함: initdb 트리의 끝을 모르는 실패라, 그것이 띄운 postgres가 옆 폴더에 쓸 수 있다. 정리는 폴더를 남긴다. */
+export class StartEndUnconfirmed extends Error {
+  override readonly name = "StartEndUnconfirmed";
+  readonly dataDir: string;
+  constructor(dataDir: string, options: ErrorOptions) {
+    super(
+      `the refused start in ${dataDir} may have left a process running`,
+      options
+    );
+    this.dataDir = dataDir;
+  }
+}
+
+/** 거절된 시작의 실패(원인 사슬까지)가 initdb 트리의 끝을 모른다고 적었으면 그 실패를 원인으로 던진다. */
+export function refuseUnconfirmedStartEnd(
+  failure: unknown,
+  dataDir: string
+): void {
+  for (let at: unknown = failure; at instanceof Error; at = at.cause)
+    if (
+      at instanceof EmbeddedPostgresFailure &&
+      "treeEnd" in at.detail &&
+      at.detail.treeEnd === "unconfirmed"
+    )
+      throw new StartEndUnconfirmed(dataDir, { cause: failure });
+}
+
 /**
  * `failedStop`이 `"judged"`면 일부러 실패시킨 정지도 그 끝을 같은 판정으로 확인해 끝난 것으로 받는다. 정하지 않으면 정지의 실패는 정리 실패다.
  * `alsoConfirm`은 폴더 확인 뒤에 더 볼 끝과 그 상한이다. 판정이 있는 정지의 기한은 정지 상한 합에 판정의 상한을 더한다.
@@ -261,7 +288,10 @@ function embeddedAcquireOptions<T>(
     startMs: embeddedStartWaitMs,
     releaseMs:
       embeddedReleaseMs(persistent) + (failedStop === "judged" ? confirmMs : 0),
-    failedStart: (_failure: unknown, deadline: Deadline) => confirm(deadline),
+    failedStart: (failure: unknown, deadline: Deadline) => {
+      refuseUnconfirmedStartEnd(failure, dataDir);
+      return confirm(deadline);
+    },
     ...(failedStop === "judged" && {
       failedRelease: (_failure: unknown, _acquired: T, deadline: Deadline) =>
         confirm(deadline),
@@ -322,8 +352,10 @@ async function tieredEmbedded<T, V>(
     releaseCap: embeddedReleaseMs(persistent),
     // 거절된 시작의 판정은 그 폴더의 Postgres 상태를 한 번 보는 단계다.
     judgementCap: stageTierMs.step,
-    failedStart: (_failure: unknown, deadline: StageDeadline) =>
-      judge(deadline),
+    failedStart: (failure: unknown, deadline: StageDeadline) => {
+      refuseUnconfirmedStartEnd(failure, dataDir);
+      return judge(deadline);
+    },
     ...(failedStop === "judged" && {
       failedRelease: (_failure: unknown, _value: V, deadline: StageDeadline) =>
         judge(deadline),

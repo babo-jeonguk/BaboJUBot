@@ -10,6 +10,7 @@ import { entryState } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
 import { initdbLimitMs, initialiseDataDir, stagePrefix } from "./initdb.ts";
+import { refuseUnconfirmedStartEnd } from "./testing.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -56,10 +57,22 @@ async function place() {
   return { parent, dataDir: path.join(parent, "data") };
 }
 
-const create = (arming: TreeArming, dataDir: string) =>
-  owner.step("INITDB_CALL", () =>
-    treeCalls.run(arming, () => initialiseDataDir(dataDir), owner)
+const initdbCall = (arming: TreeArming, dataDir: string) =>
+  owner.acquire(
+    () => treeCalls.run(arming, () => initialiseDataDir(dataDir), owner),
+    "ends by itself",
+    "the initdb call",
+    {
+      failedStart: async (failure) =>
+        refuseUnconfirmedStartEnd(failure, dataDir),
+    }
   );
+
+const create = (arming: TreeArming, dataDir: string) =>
+  owner.within(initdbCall(arming, dataDir), "INITDB_CALL");
+/** 실제 initdb의 거절을 받는다: 그 끝은 시작처럼 판정한다. */
+const realRefusal = (arming: TreeArming, dataDir: string) =>
+  owner.rejection(initdbCall(arming, dataDir), "INITDB_CALL");
 /** 거절을 그 단계 안에서 값으로 받는다(단계가 받지 못한 거절은 정리가 실패로 알린다). */
 const refusal = (arming: TreeArming, dataDir: string) =>
   owner.step("INITDB_CALL", () =>
@@ -139,7 +152,7 @@ describe("creating a cluster beside its folder", () => {
       fs.writeFileSync(path.join(dataDir, "unrelated"), "");
     });
     const arming: TreeArming = { ran: [] };
-    expect(await refusal(arming, dataDir)).toEqual(
+    expect(await realRefusal(arming, dataDir)).toEqual(
       failureOf(EmbeddedPostgresFailure, {
         detail: {
           code: "EMBEDDED_INIT_TARGET_CONFLICT",
@@ -163,7 +176,7 @@ describe("creating a cluster beside its folder", () => {
         fs.writeFileSync(path.join(dataDir, "unrelated"), "");
       },
     };
-    const refused = await refusal(arming, dataDir);
+    const refused = await realRefusal(arming, dataDir);
     const stage = await onlyStage(parent);
     expect(refused).toEqual(
       failureOf(EmbeddedPostgresFailure, {
@@ -276,7 +289,7 @@ describe("creating a cluster beside its folder", () => {
     const second: TreeArming = { ran: [] };
     const [firstOutcome, secondOutcome] = await Promise.all([
       refusal(first, dataDir),
-      refusal(second, dataDir).finally(() => gate.resolve(exited(1))),
+      realRefusal(second, dataDir).finally(() => gate.resolve(exited(1))),
     ]);
     expect(secondOutcome).toEqual(
       failureOf(EmbeddedPostgresFailure, {

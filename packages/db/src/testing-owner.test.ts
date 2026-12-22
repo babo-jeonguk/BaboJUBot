@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import {
   TestResourceFailure,
   TestResourceMisuse,
@@ -27,7 +28,9 @@ import {
   acquireEmbeddedCluster,
   acquireTestDatabase,
   databaseBefore,
+  StartEndUnconfirmed,
 } from "./testing.ts";
+import { initdbLimitMs, stagePrefix } from "./initdb.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -37,6 +40,8 @@ declare module "@babojubot/process/test-support" {
     TESTING_OWNER_FOLDER: Record<string, never>;
     /** 시험 대상 회차에서 실제 cluster 폴더가 만들어지기까지. */
     TESTING_OWNER_CLUSTER_FOLDER: Record<string, never>;
+    /** initdb가 남겼을 옆 폴더를 만드는 단계. */
+    TESTING_OWNER_STAGE_FOLDER: Record<string, never>;
   }
 }
 
@@ -155,6 +160,63 @@ it("receives a refused start and removes its folder only after judging no Postgr
   );
   expect(gone).toEqual(failureOf(Error, {}));
   expect(gone).toMatchObject({ code: "ENOENT" });
+});
+
+// initdb가 시한에 끊겨 끝을 모르는 시작은 옆 폴더에 남은 postgres가 쓸 수 있어, dataDir만 보고 지우지 않는다.
+it("keeps the folders of a refused start whose initdb end is unknown", async () => {
+  const rounds = testedRoundsOn(owner, manualClock(), "process");
+  const test = rounds.owner;
+  const dataDir = await owner.wait(
+    owner.observe(
+      acquireClusterFolder(test, testRunFolder()),
+      "the cluster folder being made"
+    ),
+    "TESTING_OWNER_CLUSTER_FOLDER"
+  );
+  const stage = path.join(path.dirname(dataDir), `${stagePrefix}kept`);
+  await owner.step("TESTING_OWNER_STAGE_FOLDER", async () =>
+    fs.promises.mkdir(stage)
+  );
+  const refusal = new EmbeddedPostgresFailure(
+    {
+      code: "EMBEDDED_INIT_TIMEOUT",
+      limitMs: initdbLimitMs,
+      treeEnd: "unconfirmed",
+      stage: "kept",
+      stagePath: stage,
+    },
+    "the fake initdb was ended at its limit"
+  );
+  const received = await acquireEmbeddedCluster(
+    test,
+    { dataDir, persistent: true },
+    { start: () => Promise.reject(refusal), refused: true }
+  );
+  expect(received).toBe(refusal);
+  expect(await rounds.settle()).toEqual([
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "an embedded cluster",
+        after: "start",
+      },
+      cause: failureOf(AggregateError, {
+        errors: [
+          sameAs(refusal),
+          failureOf(StartEndUnconfirmed, {
+            dataDir,
+            cause: sameAs(refusal),
+          }),
+        ],
+      }),
+    }),
+  ]);
+  expect(
+    await owner.step("TESTING_OWNER_FOLDER", async () => entryState(dataDir))
+  ).toBe("present");
+  expect(
+    await owner.step("TESTING_OWNER_FOLDER", async () => entryState(stage))
+  ).toBe("present");
 });
 
 // 거절된 시작에 남은 일은 그 폴더의 판정 하나다: 정지 상한이 아니라 한 단계의 상한으로 센다.
