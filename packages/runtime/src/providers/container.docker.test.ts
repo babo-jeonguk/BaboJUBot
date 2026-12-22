@@ -627,6 +627,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
   it("removes a container that ignores the stop signals as the last step of cancellation", async () => {
     const scene = await dockerScene();
     const org = await organization(await dockerFolder());
+    const seen = { endAsked: false };
     const { run: child, finished } = providers.ownRunInStages(
       () =>
         startProcess({
@@ -639,6 +640,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
           env: { HOME: org.home },
           container: launchFor(scene, org),
           onFrame: async () => {
+            seen.endAsked = true;
             child.end();
           },
         }),
@@ -646,6 +648,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
     );
     // 멈춤 단계의 순서는 가짜 docker로 container.test.ts가 본다. 여기서는 걸린 시간을 재지 않는다.
     const done = await folders.within(finished, "REAL_DOCKER_RUN_END");
+    expect(seen.endAsked).toBe(true);
     expect(done.broken).toBe(false);
     expect(await containersOf(scene.settings)).toBe("");
   });

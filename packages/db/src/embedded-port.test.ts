@@ -47,6 +47,9 @@ vi.mock("./ports.ts", async (importOriginal) => {
 });
 
 const owner = testFolders({ tier: "process" });
+const nonEmptyText = expect.toSatisfy(
+  (tail: unknown) => typeof tail === "string" && tail.trim() !== ""
+);
 
 /** 거절되면 그 폴더에 Postgres가 없음을 확인한다. */
 function startScene(
@@ -129,7 +132,7 @@ describe("embedded Postgres port", () => {
         detail: {
           code: "EMBEDDED_EXITED_BEFORE_READY",
           reason: "port_taken",
-          logTail: expect.any(String),
+          logTail: nonEmptyText,
         },
       })
     );
@@ -156,7 +159,7 @@ describe("embedded Postgres port", () => {
         detail: {
           code: "EMBEDDED_EXITED_BEFORE_READY",
           reason: "port_taken",
-          logTail: expect.any(String),
+          logTail: nonEmptyText,
         },
       })
     );

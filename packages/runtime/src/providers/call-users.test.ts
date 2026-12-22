@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { neverAborted } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { callUsers, callUsersEnded } from "./users-ended.ts";
@@ -51,7 +51,7 @@ it("tells a call's users ended once it is closed and every user it added has end
   expect(end.seen.ended).toBe(true);
 });
 
-it("does not tell a call's users ended before it is closed, even with nothing added", async () => {
+it("does not tell a call's users ended before it is closed, even when every user it added has ended", async () => {
   const control = {};
   const users = callUsers(control);
   const end = tracked(control);
@@ -66,10 +66,19 @@ it("does not tell a call's users ended before it is closed, even with nothing ad
   await end.wait();
 });
 
-it("refuses a user added after the call was closed, and keeps one record per control", () => {
+it("ends the users of a call closed with nothing added, refuses a user added after, and keeps one record per control", async () => {
   const control = {};
   const users = callUsers(control);
   users.close();
+  const ended = callUsersEnded(control);
+  assert(ended, "the closed call has no users' record");
+  await folders.wait(
+    folders.observe(
+      ended.then(() => undefined),
+      "the closed call's users"
+    ),
+    "CALL_USERS_END"
+  );
   expect(() => users.add(Promise.resolve())).toThrow(TypeError);
   expect(callUsers(control)).toBe(users);
   expect(callUsersEnded({})).toBeUndefined();
