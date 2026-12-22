@@ -28,6 +28,8 @@ declare module "@babojubot/process/test-support" {
     CONNECT_FAILURE_IO: Record<string, never>;
     /** 듣기를 시작하지 못한 서버가 그 실패를 알리기까지. */
     CONNECT_FAILURE_LISTEN: Record<string, never>;
+    /** 실제 중계 서버가 듣기 시작하기까지. */
+    CONNECT_FAILURE_LISTEN_READY: Record<string, never>;
     /** 판정 정리의 놓기 단계 상한이 걸리기까지. */
     CONNECT_FAILURE_RELEASE_LIMIT: Record<string, never>;
   }
@@ -171,25 +173,30 @@ it.skipIf(process.platform === "win32")(
     folders.atClose(() => holding.giveUp());
     const caught = folders.signal();
     const refused = new Error("the relay close failed");
-    const { result: listening } = failingRelayCloses(
-      judging,
-      {
-        matches: (address) => address === at,
-        hold: holding.holds.gate(),
-        onHeld: () => caught.fire(),
-        failure: { code: "EBUSY" },
-      },
-      () =>
-        acquireListener(
-          judging,
-          () => net.createServer(),
-          { path: at },
-          "the relay server"
-        ),
-      () => Promise.reject(refused)
-    );
     // 판정하는 소유자가 서버를 얻은 뒤에 판정을 맡긴다: 닫힘 단계가 붙잡히는 순간을 여기서 기다린다.
-    await listening;
+    await folders.wait(
+      folders.observe(
+        failingRelayCloses(
+          judging,
+          {
+            matches: (address) => address === at,
+            hold: holding.holds.gate(),
+            onHeld: () => caught.fire(),
+            failure: { code: "EBUSY" },
+          },
+          () =>
+            acquireListener(
+              judging,
+              () => net.createServer(),
+              { path: at },
+              "the relay server"
+            ),
+          () => Promise.reject(refused)
+        ).result,
+        "the relay server listening"
+      ),
+      "CONNECT_FAILURE_LISTEN_READY"
+    );
     const settling = awaitedLater(rounds.settle());
     await folders.wait(caught.arrived, "CLOSABLE_CLOSE");
     await folders.step("CONNECT_FAILURE_RELEASE_LIMIT", () =>

@@ -35,6 +35,8 @@ declare module "@babojubot/process/test-support" {
     TESTING_OWNER_JUDGING: Record<string, never>;
     /** 거절된 시작 뒤 폴더가 남았는지 또는 사라졌는지 보는 단계. */
     TESTING_OWNER_FOLDER: Record<string, never>;
+    /** 시험 대상 회차에서 실제 cluster 폴더가 만들어지기까지. */
+    TESTING_OWNER_CLUSTER_FOLDER: Record<string, never>;
   }
 }
 
@@ -113,7 +115,10 @@ it("admits one pending temporary cluster start with its folder and refuses a sec
 it("receives a refused start and removes its folder only after judging no Postgres runs in it", async () => {
   const rounds = testedRoundsOn(owner, manualClock(), "process");
   const test = rounds.owner;
-  const dataDir = await acquireClusterFolder(test);
+  const dataDir = await owner.wait(
+    owner.observe(acquireClusterFolder(test), "the cluster folder being made"),
+    "TESTING_OWNER_CLUSTER_FOLDER"
+  );
   const judging = owner.gate();
   const refusal = new EmbeddedPostgresFailure(
     {
@@ -156,7 +161,10 @@ it("receives a refused start and removes its folder only after judging no Postgr
 it("counts the judgement left by a refused start as one step, not as its stop", async () => {
   const rounds = testedRoundsOn(owner, manualClock(), "process");
   const test = rounds.owner;
-  const dataDir = await acquireClusterFolder(test);
+  const dataDir = await owner.wait(
+    owner.observe(acquireClusterFolder(test), "the cluster folder being made"),
+    "TESTING_OWNER_CLUSTER_FOLDER"
+  );
   await acquireEmbeddedCluster(
     test,
     { dataDir, persistent: true },
@@ -216,7 +224,13 @@ it("counts the judgement left by a refused start as one step, not as its stop", 
 it("keeps the folder of a refused start and reports the judgement that could not confirm its end", async () => {
   const rounds = testedRoundsOn(owner, manualClock(), "process");
   const test = rounds.owner;
-  const dataDir = await acquireClusterFolder(test, testRunFolder());
+  const dataDir = await owner.wait(
+    owner.observe(
+      acquireClusterFolder(test, testRunFolder()),
+      "the cluster folder being made"
+    ),
+    "TESTING_OWNER_CLUSTER_FOLDER"
+  );
   const unconfirmed = new Error("the fake judgement saw a Postgres");
   const refusal = new EmbeddedPostgresFailure(
     {

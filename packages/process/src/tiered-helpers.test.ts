@@ -49,6 +49,12 @@ declare module "./within-support.ts" {
     TIERED_HELPERS_RUN_REFUSED: Record<string, never>;
     /** 실행이 본문 몰래 거절했다는 신호를 기다리는 단계. */
     TIERED_HELPERS_RUN_THROWN: Record<string, never>;
+    /** 실제 생명선 서버가 듣기 시작하기까지. */
+    TIERED_HELPERS_LIFELINES_READY: Record<string, never>;
+    /** 실제 생명선 프로그램이 연결하기까지. */
+    TIERED_HELPERS_LIFELINE_CONNECTED: Record<string, never>;
+    /** 실제 생명선 프로그램의 연결이 닫히기까지. */
+    TIERED_HELPERS_LIFELINE_CLOSED: Record<string, never>;
   }
 }
 
@@ -351,16 +357,34 @@ it("connects through a tiered owner and fails an unanswered CONNECT with its sta
 it("waits for a tiered lifeline to connect and close, and fails one that never connects with its stage code", async () => {
   const clock = manualClock();
   const rounds = opened(clock);
-  const lifelines = await acquireLifelines(rounds.owner);
+  const lifelines = await outer.wait(
+    outer.observe(
+      acquireLifelines(rounds.owner),
+      "the lifeline server listening"
+    ),
+    "TIERED_HELPERS_LIFELINES_READY"
+  );
   const child = rounds.owner.ownChild(() =>
     spawn(process.execPath, ["-e", lifelines.hold("a held program")], {
       stdio: "ignore",
     })
   );
-  await lifelines.connected("a held program");
+  await outer.wait(
+    outer.observe(
+      lifelines.connected("a held program"),
+      "the held lifeline program connecting"
+    ),
+    "TIERED_HELPERS_LIFELINE_CONNECTED"
+  );
   expect(lifelines.open("a held program")).toBe(true);
   child.kill();
-  await lifelines.closed("a held program");
+  await outer.wait(
+    outer.observe(
+      lifelines.closed("a held program"),
+      "the held lifeline program's connection closing"
+    ),
+    "TIERED_HELPERS_LIFELINE_CLOSED"
+  );
   const never = lifelines.connected("a program never started");
   clock.advance(stageTierMs.step);
   await expect(never).rejects.toEqual(stageTimeout("LIFELINE_CONNECT"));

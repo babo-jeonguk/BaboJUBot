@@ -20,6 +20,12 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 가짜 peer가 세션에 들어가 프롬프트를 받기까지. */
     ACP_PEER_ENTERED: Record<string, never>;
+    /** 시험 대상 회차에서 실제 폴더가 만들어지기까지. */
+    ACP_FOLDER_READY: Record<string, never>;
+    /** 실제 ACP 세션 입구 서버가 듣기 시작하기까지. */
+    ACP_LISTENER_READY: Record<string, never>;
+    /** 실제 ACP peer 파일이 쓰이기까지. */
+    ACP_FILE_WRITTEN: Record<string, never>;
   }
 }
 
@@ -44,33 +50,51 @@ it("closes the relay hub the tiered face acquired before the round ends", async 
 
 it("stops an ACP session left running and confirms its end before the round closes", async () => {
   const rounds = testedRoundsOn(owner, manualClock(), "process");
-  const root = await rounds.owner.within(
-    rounds.owner.make("runtime-helpers-owner-"),
-    "ACP_FOLDER"
+  const root = await owner.wait(
+    owner.observe(
+      rounds.owner.within(
+        rounds.owner.make("runtime-helpers-owner-"),
+        "ACP_FOLDER"
+      ),
+      "the session folder being made"
+    ),
+    "ACP_FOLDER_READY"
   );
   const entered = owner.signal();
-  const entry = await acquireListener(
-    rounds.owner,
-    () =>
-      http.createServer((_req, res) => {
-        entered.fire();
-        res.writeHead(200);
-        res.end("ok");
-      }),
-    { port: 0, host: "127.0.0.1" },
-    "the ACP session entry"
+  const entry = await owner.wait(
+    owner.observe(
+      acquireListener(
+        rounds.owner,
+        () =>
+          http.createServer((_req, res) => {
+            entered.fire();
+            res.writeHead(200);
+            res.end("ok");
+          }),
+        { port: 0, host: "127.0.0.1" },
+        "the ACP session entry"
+      ),
+      "the ACP session entry listening"
+    ),
+    "ACP_LISTENER_READY"
   );
   const address = entry.address();
   if (!address || typeof address === "string")
     throw new Error("the ACP session entry has no port");
-  const { script } = await writeRecordingAcpPeer(rounds.owner, root, {
-    expectedArgs: ["acp"],
-    body: [
-      "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
-      "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 's-running' } });",
-      `  else if (msg.method === 'session/prompt') await fetch(${JSON.stringify(`http://127.0.0.1:${address.port}/`)});`,
-    ].join("\n"),
-  });
+  const { script } = await owner.wait(
+    owner.observe(
+      writeRecordingAcpPeer(rounds.owner, root, {
+        expectedArgs: ["acp"],
+        body: [
+          "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 's-running' } });",
+          `  else if (msg.method === 'session/prompt') await fetch(${JSON.stringify(`http://127.0.0.1:${address.port}/`)});`,
+        ].join("\n"),
+      }),
+      "the recording ACP peer file being written"
+    ),
+    "ACP_FILE_WRITTEN"
+  );
   let ended = false;
   const run = awaitedLater(
     runOwnedAcpSession(
@@ -99,18 +123,30 @@ it("stops an ACP session left running and confirms its end before the round clos
 
 it("fails waiting for the peer by name when the session ends before the peer enters", async () => {
   const rounds = testedRoundsOn(owner, manualClock(), "process");
-  const root = await rounds.owner.within(
-    rounds.owner.make("runtime-helpers-owner-"),
-    "ACP_FOLDER"
+  const root = await owner.wait(
+    owner.observe(
+      rounds.owner.within(
+        rounds.owner.make("runtime-helpers-owner-"),
+        "ACP_FOLDER"
+      ),
+      "the session folder being made"
+    ),
+    "ACP_FOLDER_READY"
   );
   const entered = owner.signal();
-  const { script } = await writeRecordingAcpPeer(rounds.owner, root, {
-    expectedArgs: ["acp"],
-    body: [
-      "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
-      "  else if (msg.method === 'session/new') out({ id: msg.id, error: { code: -32000, message: 'refused' } });",
-    ].join("\n"),
-  });
+  const { script } = await owner.wait(
+    owner.observe(
+      writeRecordingAcpPeer(rounds.owner, root, {
+        expectedArgs: ["acp"],
+        body: [
+          "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+          "  else if (msg.method === 'session/new') out({ id: msg.id, error: { code: -32000, message: 'refused' } });",
+        ].join("\n"),
+      }),
+      "the recording ACP peer file being written"
+    ),
+    "ACP_FILE_WRITTEN"
+  );
   const run = awaitedLater(
     runOwnedAcpSession(
       rounds.owner,

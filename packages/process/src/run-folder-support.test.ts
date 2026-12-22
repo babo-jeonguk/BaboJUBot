@@ -13,6 +13,13 @@ import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
 import { testedRoundsOn } from "./tiered-owner-support.ts";
 
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 시험 대상 회차에서 실행 단위 폴더가 만들어지기까지. */
+    RUN_FOLDER_MADE: Record<string, never>;
+  }
+}
+
 // 시험 대상 회차는 바깥 소유자에 맡긴다: 본문이 중간에 실패해도 바깥 정리가 그 회차를 닫아 실행 폴더를 지운다.
 const outer = testFolders({ tier: "quick" });
 
@@ -33,7 +40,10 @@ it("removes the run folder at the owner's folder stage even when another release
     },
     "a release that fails"
   );
-  const folder = await acquireRunFolder(rounds.owner);
+  const folder = await outer.wait(
+    outer.observe(acquireRunFolder(rounds.owner), "the run folder being made"),
+    "RUN_FOLDER_MADE"
+  );
   expect(await rounds.settle()).toEqual([failed]);
   expect(removed).toEqual([folder]);
   const gone = await outer.step("RUN_FOLDER_CHECK", () =>

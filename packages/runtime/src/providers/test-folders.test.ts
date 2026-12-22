@@ -45,6 +45,10 @@ declare module "@babojubot/process/test-support" {
     TEST_FOLDERS_SCHEDULED: Record<string, never>;
     /** 시험 대상 정리의 놓기가 시작되기까지. */
     TEST_FOLDERS_RELEASE: Record<string, never>;
+    /** 시험 대상 회차에서 실제 시험 폴더가 만들어지기까지. */
+    TEST_FOLDERS_FOLDER_READY: Record<string, never>;
+    /** 맡긴 제공자 호출의 거절을 받는 바깥 단계. */
+    TEST_FOLDERS_CALL_REFUSED: Record<string, never>;
   }
 }
 
@@ -109,9 +113,15 @@ const runOptions = () => ({
 it("stops a provider run a failed test left in progress and removes the folder only after the run ends", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "quick");
   const owned = providerOwnership(rounds.owner);
-  const root = await rounds.owner.within(
-    rounds.owner.make("test-folders-"),
-    "TEST_FOLDERS_FOLDER"
+  const root = await outer.wait(
+    outer.observe(
+      rounds.owner.within(
+        rounds.owner.make("test-folders-"),
+        "TEST_FOLDERS_FOLDER"
+      ),
+      "the test folder being made"
+    ),
+    "TEST_FOLDERS_FOLDER_READY"
   );
   const order: string[] = [];
   const provider = owned.ownProvider(heldProvider(order, root), callLimits);
@@ -126,9 +136,15 @@ it("keeps the folder and fails by name when a provider run does not end after th
   const clock = manualClock();
   const rounds = testedRoundsOn(outer, clock, "quick");
   const owned = providerOwnership(rounds.owner);
-  const root = await rounds.owner.within(
-    rounds.owner.make("test-folders-"),
-    "TEST_FOLDERS_FOLDER"
+  const root = await outer.wait(
+    outer.observe(
+      rounds.owner.within(
+        rounds.owner.make("test-folders-"),
+        "TEST_FOLDERS_FOLDER"
+      ),
+      "the test folder being made"
+    ),
+    "TEST_FOLDERS_FOLDER_READY"
   );
   const held: { run?: Promise<RunResult> } = {};
   const order: string[] = [];
@@ -205,7 +221,15 @@ it("does not report a provider call's rejection the test received", async () => 
     () => Promise.reject(refused),
     stageTierMs.step
   );
-  expect(await rounds.owner.rejection(call, "TEST_FOLDERS_CALL")).toBe(refused);
+  expect(
+    await outer.wait(
+      outer.observe(
+        rounds.owner.rejection(call, "TEST_FOLDERS_CALL"),
+        "the provider call's rejection"
+      ),
+      "TEST_FOLDERS_CALL_REFUSED"
+    )
+  ).toBe(refused);
   expect(await rounds.settle()).toEqual([]);
 });
 
@@ -229,9 +253,15 @@ it("does not start a provider call once its cleanup has begun", async () => {
 it("owns the runs of providers made by a factory passed around as a value", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "quick");
   const owned = providerOwnership(rounds.owner);
-  const root = await rounds.owner.within(
-    rounds.owner.make("test-folders-"),
-    "TEST_FOLDERS_FOLDER"
+  const root = await outer.wait(
+    outer.observe(
+      rounds.owner.within(
+        rounds.owner.make("test-folders-"),
+        "TEST_FOLDERS_FOLDER"
+      ),
+      "the test folder being made"
+    ),
+    "TEST_FOLDERS_FOLDER_READY"
   );
   const order: string[] = [];
   const table = [
@@ -254,9 +284,15 @@ it("owns a provider once even when it is handed to cleanup twice", async () => {
   const clock = manualClock();
   const rounds = testedRoundsOn(outer, clock, "quick");
   const owned = providerOwnership(rounds.owner);
-  const root = await rounds.owner.within(
-    rounds.owner.make("test-folders-"),
-    "TEST_FOLDERS_FOLDER"
+  const root = await outer.wait(
+    outer.observe(
+      rounds.owner.within(
+        rounds.owner.make("test-folders-"),
+        "TEST_FOLDERS_FOLDER"
+      ),
+      "the test folder being made"
+    ),
+    "TEST_FOLDERS_FOLDER_READY"
   );
   const held: { run?: Promise<RunResult> } = {};
   const made = heldProvider([], root, { stuck: true });
@@ -402,9 +438,15 @@ it("keeps the folder and fails by name when a provider steer does not end", asyn
   const clock = manualClock();
   const rounds = testedRoundsOn(outer, clock, "quick");
   const owned = providerOwnership(rounds.owner);
-  const root = await rounds.owner.within(
-    rounds.owner.make("test-folders-"),
-    "TEST_FOLDERS_FOLDER"
+  const root = await outer.wait(
+    outer.observe(
+      rounds.owner.within(
+        rounds.owner.make("test-folders-"),
+        "TEST_FOLDERS_FOLDER"
+      ),
+      "the test folder being made"
+    ),
+    "TEST_FOLDERS_FOLDER_READY"
   );
   const { adapter } = heldProvider([], root);
   // 붙잡은 끼워 넣기는 이 파일 소유자의 gate를 기다린다: 시험이 끝나면 그 정리가 열고 남긴 폴더를 지운다.
@@ -462,9 +504,15 @@ it.each([
   async ({ broken, left }) => {
     const rounds = testedRoundsOn(outer, manualClock(), "quick");
     const owned = providerOwnership(rounds.owner);
-    const root = await rounds.owner.within(
-      rounds.owner.make("test-folders-"),
-      "TEST_FOLDERS_FOLDER"
+    const root = await outer.wait(
+      outer.observe(
+        rounds.owner.within(
+          rounds.owner.make("test-folders-"),
+          "TEST_FOLDERS_FOLDER"
+        ),
+        "the test folder being made"
+      ),
+      "TEST_FOLDERS_FOLDER_READY"
     );
     outer.adopt(root);
     const ended: string[] = [];
@@ -693,9 +741,15 @@ it.each([
   async ({ failure, by, expectStop, kept }) => {
     const rounds = testedRoundsOn(outer, manualClock(), "quick");
     const owned = providerOwnership(rounds.owner);
-    const root = await rounds.owner.within(
-      rounds.owner.make("test-folders-"),
-      "TEST_FOLDERS_FOLDER"
+    const root = await outer.wait(
+      outer.observe(
+        rounds.owner.within(
+          rounds.owner.make("test-folders-"),
+          "TEST_FOLDERS_FOLDER"
+        ),
+        "the test folder being made"
+      ),
+      "TEST_FOLDERS_FOLDER_READY"
     );
     outer.adopt(root);
     const stops: string[] = [];

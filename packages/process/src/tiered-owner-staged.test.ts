@@ -22,6 +22,8 @@ declare module "./within-support.ts" {
     STAGED_RELEASE: Record<string, never>;
     /** 시험 대상 호출이 끝나기까지. */
     STAGED_CALL_END: Record<string, never>;
+    /** 시험 대상 호출의 끝을 실제 시계로 기다리는 바깥 단계. */
+    STAGED_CALL_DONE: Record<string, never>;
   }
 }
 
@@ -118,7 +120,13 @@ it("counts a staged call by its users' end before the releases and its whole end
   );
   users.open();
   whole.open();
-  await owner.within(call, "STAGED_RELEASE");
+  await outer.wait(
+    outer.observe(
+      owner.within(call, "STAGED_RELEASE"),
+      "the staged call ending"
+    ),
+    "STAGED_CALL_DONE"
+  );
   await finish("passed");
 });
 
@@ -145,7 +153,13 @@ it("counts the judgement of a start still starting after a staged call's whole e
   whole.open();
   await Promise.all([
     owner.within(judged, "STAGED_RELEASE"),
-    owner.within(call, "STAGED_RELEASE"),
+    outer.wait(
+      outer.observe(
+        owner.within(call, "STAGED_RELEASE"),
+        "the staged call ending"
+      ),
+      "STAGED_CALL_DONE"
+    ),
   ]);
   await finish("passed");
 });
@@ -199,7 +213,13 @@ it("does not take a staged call's own end as the users' signal and fails keeping
   );
   const { call, whole } = heldCall(owner);
   whole.open();
-  await owner.within(call, "STAGED_CALL_END");
+  await outer.wait(
+    outer.observe(
+      owner.within(call, "STAGED_CALL_END"),
+      "the staged call ending"
+    ),
+    "STAGED_CALL_DONE"
+  );
   const cleaning = awaitedLater(finish("passed"));
   await outer.step("STAGED_SCHEDULED", () =>
     clock.whenScheduled(runLimits.usersMs)
@@ -238,7 +258,13 @@ it("releases what a staged call held once its users' signal comes after the call
   );
   const { call, users, whole } = heldCall(owner);
   whole.open();
-  await owner.within(call, "STAGED_CALL_END");
+  await outer.wait(
+    outer.observe(
+      owner.within(call, "STAGED_CALL_END"),
+      "the staged call ending"
+    ),
+    "STAGED_CALL_DONE"
+  );
   const cleaning = awaitedLater(finish("passed"));
   users.open();
   await outer.wait(released.arrived, "STAGED_RELEASE");

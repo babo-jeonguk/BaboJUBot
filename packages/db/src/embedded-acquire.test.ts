@@ -11,6 +11,7 @@ import { testRunFolder } from "@babojubot/process/run-folder";
 import {
   entryState,
   manualClock,
+  stageTierMs,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
 import { expect, it } from "vitest";
@@ -28,6 +29,12 @@ declare module "@babojubot/process/test-support" {
     EMBEDDED_ACQUIRE_VERSION: Record<string, never>;
     /** 거절된 시작 뒤 폴더가 남았는지 보는 단계. */
     EMBEDDED_ACQUIRE_EXISTS: Record<string, never>;
+    /** 실제 내장 Postgres의 시작 거절을 받기를 기다리는 바깥 단계. */
+    EMBEDDED_ACQUIRE_START: Record<string, never>;
+    /** 시험 대상 회차에서 실제 cluster 폴더가 만들어지기까지. */
+    EMBEDDED_ACQUIRE_FOLDER: Record<string, never>;
+    /** 시험 대상 회차에서 실제 파일 쓰기가 끝나기까지. */
+    EMBEDDED_ACQUIRE_WRITE: Record<string, never>;
   }
 }
 
@@ -70,13 +77,17 @@ it("keeps the folder and reports a refused start while Postgres still runs in it
   const dataDir = await sharedClusterFolder();
   await acquireEmbeddedCluster(outer, { dataDir, persistent: true });
   // 같은 폴더의 둘째 시작은 앞 시작이 도는 동안 거절된다. 그 폴더에는 Postgres가 돌아 거절된 시작의 끝을 확인하지 못한다.
-  const refused = await acquireEmbeddedCluster(
-    test,
-    {
-      dataDir,
-      persistent: true,
-    },
-    { refused: true }
+  const refused = await outer.wait(
+    outer.observe(
+      acquireEmbeddedCluster(
+        test,
+        { dataDir, persistent: true },
+        { refused: true }
+      ),
+      "the embedded cluster start refusal"
+    ),
+    "EMBEDDED_ACQUIRE_START",
+    { cap: stageTierMs.boot }
   );
   expect(refused).toEqual(
     failureOf(EmbeddedPostgresFailure, {
@@ -106,13 +117,17 @@ it("keeps the folder and reports a refused database open while Postgres still ru
   // 폴더는 만들기만 한다. 앞 시작(같은 폴더에서 도는 Postgres)은 파일 소유자가 맡는다.
   const dataDir = await sharedClusterFolder();
   await acquireEmbeddedCluster(outer, { dataDir, persistent: true });
-  const refused = await acquireEmbeddedDatabase(
-    test,
-    {
-      dataDir,
-      persistent: true,
-    },
-    { refused: true }
+  const refused = await outer.wait(
+    outer.observe(
+      acquireEmbeddedDatabase(
+        test,
+        { dataDir, persistent: true },
+        { refused: true }
+      ),
+      "the embedded database start refusal"
+    ),
+    "EMBEDDED_ACQUIRE_START",
+    { cap: stageTierMs.boot }
   );
   expect(refused).toEqual(
     failureOf(EmbeddedPostgresFailure, {
@@ -139,14 +154,30 @@ it("keeps the folder and reports a refused database open while Postgres still ru
 it("removes the folder of a refused start after confirming no Postgres runs in it", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "process");
   const test = rounds.owner;
-  const dataDir = await acquireClusterFolder(test);
+  const dataDir = await outer.wait(
+    outer.observe(acquireClusterFolder(test), "the cluster folder being made"),
+    "EMBEDDED_ACQUIRE_FOLDER"
+  );
   // PG_VERSION이 있어 initdb를 건너뛰지만 cluster가 아니므로 Postgres가 준비 전에 끝난다.
-  await test.step("EMBEDDED_ACQUIRE_VERSION", () =>
-    fsp.writeFile(path.join(dataDir, "PG_VERSION"), "0\n"));
-  const refusal = await acquireEmbeddedCluster(
-    test,
-    { dataDir, persistent: true },
-    { refused: true }
+  await outer.wait(
+    outer.observe(
+      test.step("EMBEDDED_ACQUIRE_VERSION", () =>
+        fsp.writeFile(path.join(dataDir, "PG_VERSION"), "0\n")),
+      "the PG_VERSION file being written"
+    ),
+    "EMBEDDED_ACQUIRE_WRITE"
+  );
+  const refusal = await outer.wait(
+    outer.observe(
+      acquireEmbeddedCluster(
+        test,
+        { dataDir, persistent: true },
+        { refused: true }
+      ),
+      "the embedded cluster start refusal"
+    ),
+    "EMBEDDED_ACQUIRE_START",
+    { cap: stageTierMs.boot }
   );
   expect(refusal).toEqual(
     failureOf(EmbeddedPostgresFailure, {

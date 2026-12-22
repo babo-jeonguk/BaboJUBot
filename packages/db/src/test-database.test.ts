@@ -45,6 +45,12 @@ declare module "@babojubot/process/test-support" {
     TEST_DATABASE_LOCK_RELEASED: Record<string, never>;
     /** 잠금을 기다리던 질의의 끝을 확인하는 단계. */
     TEST_DATABASE_HELD_ENDED: Record<string, never>;
+    /** 시험 대상 회차에서 시험 DB가 열리기를 기다리는 바깥 단계. */
+    TEST_DATABASE_READY: Record<string, never>;
+    /** 시험 DB에 실제 질의하거나 그 질의의 거절을 받기를 기다리는 바깥 단계. */
+    TEST_DATABASE_QUERY_DONE: Record<string, never>;
+    /** 시험 대상 회차에서 곁 DB의 준비와 마이그레이션이 끝나기를 기다리는 바깥 단계. */
+    TEST_DATABASE_SIDE_READY: Record<string, never>;
   }
 }
 
@@ -74,11 +80,21 @@ const nameOf = (url: string) => new URL(url).pathname.slice(1);
 it("drops the test database only after its connections closed", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "process");
   const test = rounds.owner;
-  const database = await acquireTestDatabase(test);
+  const database = await outer.wait(
+    outer.observe(acquireTestDatabase(test), "the test database opening"),
+    "TEST_DATABASE_READY",
+    { cap: stageTierMs.boot }
+  );
   const name = nameOf(database.url);
   // 시험 DB에 닿는 것은 그 풀의 질의(획득의 사용)로 쓴다: 그 끝은 풀 닫기가 확인한다.
-  await test.step("DATABASE_QUERY", async () =>
-    database.db.execute(sql`select 1`));
+  await outer.wait(
+    outer.observe(
+      test.step("DATABASE_QUERY", async () =>
+        database.db.execute(sql`select 1`)),
+      "the test database query ending"
+    ),
+    "TEST_DATABASE_QUERY_DONE"
+  );
   expect(await exists(name)).toBe(true);
   await rounds.finish("passed");
   expect(await exists(name)).toBe(false);
@@ -88,7 +104,11 @@ it("keeps the test database and reports why when its connections do not close", 
   const clock = manualClock();
   const rounds = testedRoundsOn(outer, clock, "process");
   const test = rounds.owner;
-  const database = await acquireTestDatabase(test);
+  const database = await outer.wait(
+    outer.observe(acquireTestDatabase(test), "the test database opening"),
+    "TEST_DATABASE_READY",
+    { cap: stageTierMs.boot }
+  );
   const name = nameOf(database.url);
   // 남긴 DB는 지우지 않는다: 시험 cluster는 실행마다 임시로 띄워 폴더째 지우고, 이름이 시험마다 새로 지어져 다른 시험에 닿지 않는다.
   // 풀에서 빌린 연결의 트랜잭션 advisory lock으로 붙잡아 시간 창에 기대지 않는다. 시험 DB에 닿는 것은 모두 그 풀을 써서 풀 닫기가 그 끝을 확인한다.
@@ -209,19 +229,35 @@ it("keeps the test database and reports why when its connections do not close", 
 it("closes the test database mid-test through its owner and drops it at the cleanup", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "process");
   const test = rounds.owner;
-  const database = await acquireTestDatabase(test);
+  const database = await outer.wait(
+    outer.observe(acquireTestDatabase(test), "the test database opening"),
+    "TEST_DATABASE_READY",
+    { cap: stageTierMs.boot }
+  );
   const name = nameOf(database.url);
-  await test.step("DATABASE_QUERY", async () =>
-    database.db.execute(sql`select 1`));
+  await outer.wait(
+    outer.observe(
+      test.step("DATABASE_QUERY", async () =>
+        database.db.execute(sql`select 1`)),
+      "the test database query ending"
+    ),
+    "TEST_DATABASE_QUERY_DONE"
+  );
   await test.end(database);
   // 닫힌 풀은 질의를 받지 않는다. DB는 정리가 지운다(확인 뒤 놓기).
-  const failed = await test.rejection(
-    test.acquire(
-      async () => database.db.execute(sql`select 1`),
-      "ends by itself",
-      "the query on the closed test database"
+  const failed = await outer.wait(
+    outer.observe(
+      test.rejection(
+        test.acquire(
+          async () => database.db.execute(sql`select 1`),
+          "ends by itself",
+          "the query on the closed test database"
+        ),
+        "DATABASE_QUERY"
+      ),
+      "the closed database query's rejection"
     ),
-    "DATABASE_QUERY"
+    "TEST_DATABASE_QUERY_DONE"
   );
   expect(failed).toEqual(
     failureOf(DrizzleQueryError, {
@@ -239,7 +275,11 @@ it("closes the test database mid-test through its owner and drops it at the clea
 it("hands back the database without its close, so only its owner closes it", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "process");
   const test = rounds.owner;
-  const database = await acquireTestDatabase(test);
+  const database = await outer.wait(
+    outer.observe(acquireTestDatabase(test), "the test database opening"),
+    "TEST_DATABASE_READY",
+    { cap: stageTierMs.boot }
+  );
   // @ts-expect-error -- 시험 DB는 소유자만 닫는다. 시험 중간에 닫으려면 소유자의 `end`를 부른다.
   expect(database.close).toBeUndefined();
   await rounds.finish("passed");
@@ -249,9 +289,13 @@ it("hands back the database without its close, so only its owner closes it", asy
 it("starts the side database's later migration through its owner and hands back its pool without its close", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "process");
   const test = rounds.owner;
-  const { pool, migrateAll } = await databaseBefore(
-    test,
-    "0017_agent_name_unique"
+  const { pool, migrateAll } = await outer.wait(
+    outer.observe(
+      databaseBefore(test, "0017_agent_name_unique"),
+      "the side database being prepared and migrated"
+    ),
+    "TEST_DATABASE_SIDE_READY",
+    { cap: stageTierMs.boot }
   );
   // @ts-expect-error -- 곁 DB의 풀은 소유자만 닫는다. 시험은 질의만 받는다.
   expect(pool.end).toBeUndefined();

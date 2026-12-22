@@ -23,6 +23,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 판정하는 소유자가 일부러 남길 시험 폴더를 만드는 단계. */
     PROGRAM_WATCH_FOLDER: Record<string, never>;
+    /** 시험 대상 회차에서 실제 시험 폴더가 만들어지기까지. */
+    PROGRAM_WATCH_FOLDER_READY: Record<string, never>;
   }
 }
 
@@ -425,9 +427,15 @@ describe("judging a run at its owner's cleanup", () => {
 
   async function judging() {
     const rounds = testedRoundsOn(owner, manualClock(), "quick");
-    const folder = await rounds.owner.within(
-      rounds.owner.make("program-watch-"),
-      "PROGRAM_WATCH_FOLDER"
+    const folder = await owner.wait(
+      owner.observe(
+        rounds.owner.within(
+          rounds.owner.make("program-watch-"),
+          "PROGRAM_WATCH_FOLDER"
+        ),
+        "the program watch folder being made"
+      ),
+      "PROGRAM_WATCH_FOLDER_READY"
     );
     owner.adopt(folder);
     return { rounds, folder };

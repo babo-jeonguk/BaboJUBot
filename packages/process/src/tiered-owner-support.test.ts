@@ -43,6 +43,8 @@ declare module "./within-support.ts" {
     TIERED_NESTED_STARTED: Record<string, never>;
     /** 본문이 청한 놓기가 시작되기까지. */
     TIERED_RELEASE_STARTED: Record<string, never>;
+    /** 띄운 프로그램의 끝이나 실패를 기다리는 바깥 단계. */
+    TIERED_PROGRAM_END: Record<string, never>;
   }
 }
 
@@ -409,10 +411,16 @@ it("keeps a program's failure to start as a failure of the round when its output
   const { child, failure } = unstarted(owner);
   const lines = new OutputLines(child);
   await expect(
-    owner.wait(
-      owner.observe(lines, "line", { until: lineMatching("ready") }),
-      "TIERED_ARRIVAL",
-      { unless: owner.observe(lines, "end") }
+    outer.wait(
+      outer.observe(
+        owner.wait(
+          owner.observe(lines, "line", { until: lineMatching("ready") }),
+          "TIERED_ARRIVAL",
+          { unless: owner.observe(lines, "end") }
+        ),
+        "the missing program's output"
+      ),
+      "TIERED_PROGRAM_END"
     )
   ).rejects.toEqual(
     failureOf(TestResourceFailure, {
@@ -426,7 +434,13 @@ it("keeps a program's failure to start as a failure of the round when its output
 it("keeps a program's failure to start as a failure of the round when the wait for its close ends", async () => {
   const { owner, finish, ended } = opened();
   const { child, failure } = unstarted(owner);
-  await owner.wait(owner.observe(child, "close"), "TIERED_ARRIVAL");
+  await outer.wait(
+    outer.observe(
+      owner.wait(owner.observe(child, "close"), "TIERED_ARRIVAL"),
+      "the unstarted program's close"
+    ),
+    "TIERED_PROGRAM_END"
+  );
   await expect(finish("passed")).rejects.toEqual(failure);
   expect(ended().failures).toEqual([failure]);
 });
@@ -438,12 +452,26 @@ it("keeps an error of a started program as a failure of the round", async () => 
       stdio: ["ignore", "ignore", "ignore", "ipc"],
     })
   );
-  await owner.wait(owner.observe(child, "close"), "TIERED_ARRIVAL");
+  await outer.wait(
+    outer.observe(
+      owner.wait(owner.observe(child, "close"), "TIERED_ARRIVAL"),
+      "the started program's close"
+    ),
+    "TIERED_PROGRAM_END"
+  );
   const failed = owner.observe(child, "error");
   // 닫힌 통로로 보내면 Node는 그 실패를 다음 차례에 프로그램의 error로 낸다.
   child.send("after its end");
   const failure = expect.objectContaining({ code: "ERR_IPC_CHANNEL_CLOSED" });
-  expect(await owner.wait(failed, "TIERED_ARRIVAL")).toEqual([failure]);
+  expect(
+    await outer.wait(
+      outer.observe(
+        owner.wait(failed, "TIERED_ARRIVAL"),
+        "the closed program's error"
+      ),
+      "TIERED_PROGRAM_END"
+    )
+  ).toEqual([failure]);
   await expect(finish("passed")).rejects.toEqual(failure);
   expect(ended().failures).toEqual([failure]);
   expect(child.listenerCount("error")).toBe(0);
