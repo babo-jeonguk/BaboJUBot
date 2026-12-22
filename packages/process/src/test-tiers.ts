@@ -22,6 +22,12 @@ export const outerMarginMs = 5_000;
 /** 안쪽 제품 상한을 감싸는 보고 시한: 안쪽이 먼저 원인과 함께 끝나게 여유를 한 번 더한다. */
 export const reportAfter = (innerMs: number) => innerMs + outerMarginMs;
 
+/**
+ * 시험 대상 회차 하나를 위해 바깥 정리가 잡아 두는 몫: 그 회차의 실제 시간 백스톱 여유 하나와, 그 백스톱이 바깥 상한보다 먼저
+ * 걸리게 하는 여유 하나.
+ */
+export const nestedReserveMs = 2 * outerMarginMs;
+
 /** 진단 글에 싣는 진행 중 항목 수와 항목마다의 글자 수. 구조 필드에는 전체가 남는다. */
 export const diagnosticLimits = { items: 20, chars: 200 } as const;
 

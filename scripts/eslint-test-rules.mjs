@@ -2187,6 +2187,29 @@ const noTickWait = {
   },
 };
 
+const noMarginImport = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "leave the report margin to the tier and support modules instead of adding it in a test",
+    },
+    schema: [],
+    messages: {
+      margin:
+        "시험이 보고 여유(`outerMarginMs`)를 더해 시한을 셈합니다. 시한은 그 일을 아는 단계·지원 모듈이 정한 값(`stageTierMs`, `nestedReserveMs`, `reportAfter`, 지원 모듈의 끝 시한)을 씁니다.",
+    },
+  },
+  create(context) {
+    const report = (node) => context.report({ node, messageId: "margin" });
+    return {
+      "ImportSpecifier[imported.name='outerMarginMs']": report,
+      "MemberExpression[property.name='outerMarginMs']": report,
+    };
+  },
+};
+
 const noExistsSync = {
   meta: {
     /** @type {"problem"} */
@@ -5303,5 +5326,6 @@ export default {
     "owned-test-shape": ownedTestShape,
     "no-tick-wait": noTickWait,
     "no-exists-sync": noExistsSync,
+    "no-margin-import": noMarginImport,
   },
 };

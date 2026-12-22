@@ -741,6 +741,7 @@ export const processNonLaunchers = [
   "swapAfter",
   "callArming",
   "callAttribution",
+  "folderHolds",
   "insideFolder",
   "realPlace",
   "loggedCauses",
@@ -3153,6 +3154,30 @@ const maxCommentLinesRule = {
   },
 };
 
+const noDotDotPrefix = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description: "do not tell a place outside a folder by a `..` prefix",
+    },
+    schema: [],
+    messages: {
+      prefix:
+        "`..`로 시작하는지만 보면 이름이 `..`로 시작하는 안쪽 칸(`..cache`)도 바깥으로 봅니다. 폴더 안쪽 판정은 @babojubot/process의 folderHolds로 합니다(위로 나가는 칸은 `..` 하나이거나 `..`와 구분자로 시작한다).",
+    },
+  },
+  create(context) {
+    const report = (node) => context.report({ node, messageId: "prefix" });
+    return {
+      "CallExpression[callee.property.name='startsWith'][arguments.0.value='..']":
+        report,
+      "CallExpression[callee.property.name='startsWith'][arguments.0.type='TemplateLiteral'][arguments.0.expressions.length=0][arguments.0.quasis.0.value.cooked='..']":
+        report,
+    };
+  },
+};
+
 export default {
   rules: {
     "no-history-comment": noHistoryComment,
@@ -3183,5 +3208,6 @@ export default {
     "no-absent-call-as-empty": noAbsentCallAsEmpty,
     "no-folded-union-branch": noFoldedUnionBranch,
     "no-hand-poll": noHandPoll,
+    "no-dot-dot-prefix": noDotDotPrefix,
   },
 };

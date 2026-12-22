@@ -16,6 +16,7 @@ import {
   type RunRequest,
 } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
+import { folderHolds } from "@babojubot/process";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
@@ -249,14 +250,8 @@ async function setup() {
   return { root, dumper, container, requestFor, dumps, runMounts };
 }
 
-const inside = (folder: string, file: string | undefined) => {
-  if (!file) return false;
-  const relative = path.relative(folder, file);
-  return (
-    relative === "" ||
-    (!relative.startsWith("..") && !path.isAbsolute(relative))
-  );
-};
+const inside = (folder: string, file: string | undefined) =>
+  file !== undefined && file !== "" && folderHolds(folder, file);
 
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행). 중계의 파일 소켓·폴더 자리 확인은 Linux·macOS에서 본다.
 const noIsolation = process.platform === "win32";

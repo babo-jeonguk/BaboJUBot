@@ -10,7 +10,7 @@ import {
   stageTierMs,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { expect, it } from "vitest";
 import { fakeDeclarations } from "../testing.ts";
 import { runEndMs } from "./process.ts";
@@ -41,15 +41,14 @@ const cancelled: RunResult = {
 
 /** 멈춤 신호를 받으면 끝나는 실행, 또는 끝나지 않는 실행. 끝나지 않는 쪽은 시험이 끝을 따로 풀어 준다. */
 function adapter({ endsOnStop }: { endsOnStop: boolean }) {
-  const held = Promise.withResolvers<RunResult>();
+  const held = owner.gate();
   const execute: RuntimeAdapter["execute"] = (_request, { signal }) => {
-    if (endsOnStop)
-      signal.addEventListener("abort", () => held.resolve(cancelled));
-    return held.promise;
+    if (endsOnStop) signal.addEventListener("abort", () => held.open());
+    return held.wait(neverAborted).then(() => cancelled);
   };
   return {
     adapter: { ...fakeDeclarations(), execute } satisfies RuntimeAdapter,
-    letGo: () => held.resolve(cancelled),
+    letGo: () => held.open(),
   };
 }
 

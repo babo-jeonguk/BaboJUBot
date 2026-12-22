@@ -573,6 +573,40 @@ test("the shapes the separator share cannot tell apart are caught or passed as t
       );
 });
 
+const dotDotRule = ["product/no-dot-dot-prefix"];
+const dotDotPrefixes = {
+  "a string": `export const outside = (relative) => relative.startsWith("..");\n`,
+  "a template":
+    "export const outside = (relative) => relative.startsWith(`..`);\n",
+};
+const otherPrefixes = {
+  "a climb with its separator":
+    'import path from "node:path";\nexport const outside = (relative) => relative === ".." || relative.startsWith(`..${path.sep}`);\n',
+  "a local mark": `export const local = (name) => name.startsWith("./");\n`,
+};
+
+for (const [shape, code] of Object.entries(dotDotPrefixes))
+  test(`a place outside a folder is not told by a \`..\` prefix in ${shape}`, async () => {
+    for (const place of commentPlaces)
+      await reportedAs(
+        code,
+        place,
+        dotDotRule,
+        [diagnostic("product/no-dot-dot-prefix", "prefix")],
+        place
+      );
+  });
+
+test("a climb with its separator and other prefixes pass", async () => {
+  for (const place of commentPlaces)
+    for (const [shape, code] of Object.entries(otherPrefixes))
+      assert.deepEqual(
+        await idsOf(code, place, dotDotRule),
+        [],
+        `${place}: ${shape}`
+      );
+});
+
 const lines = (count, line) =>
   Array.from({ length: count }, (_, index) => line(index + 1)).join("\n");
 const longComments = {
@@ -4834,6 +4868,48 @@ test("the repository config applies the owned test shapes to the moved packages 
     [],
     "the engine's own tests"
   );
+});
+
+// 옮긴 패키지의 시험은 보고 여유를 더하지 않고 단계·지원 모듈이 정한 시한을 쓴다.
+const marginRule = ["tests/no-margin-import"];
+const margin = diagnostic("tests/no-margin-import", "margin");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const marginShapes = {
+  "a named import of the margin": [
+    `import { outerMarginMs } from "@babojubot/process/test-support";\nexport const endMs = 2 * outerMarginMs;\n`,
+    [margin],
+  ],
+  "a renamed import of the margin": [
+    `import { outerMarginMs as slack } from "@babojubot/process/test-support";\nexport const endMs = slack;\n`,
+    [margin],
+  ],
+  "the margin read from a namespace": [
+    `import * as tiers from "@babojubot/process/test-support";\nexport const endMs = tiers.outerMarginMs;\n`,
+    [margin],
+  ],
+  "a time the tier module gives": [
+    `import { nestedReserveMs, stageTierMs } from "@babojubot/process/test-support";\nexport const endMs = [stageTierMs.step, nestedReserveMs];\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(marginShapes))
+  test(`the margin import rule judges ${shape}`, async () => {
+    for (const place of [
+      "packages/db/src/runs.test.ts",
+      "packages/files/src/folder.test.ts",
+      "packages/runtime/src/providers/codex.test.ts",
+    ])
+      await reportedAs(code, place, marginRule, expected, `${place}: ${shape}`);
+  });
+
+test("the margin import rule leaves the engine's own tests and the support modules alone", async () => {
+  const [code] = marginShapes["a named import of the margin"];
+  for (const place of [
+    "packages/process/src/script-wait.test.ts",
+    "packages/runtime/src/providers/test-support.ts",
+  ])
+    await reportedAs(code, place, marginRule, [], place);
 });
 
 // 항목이 있는지는 조회 실패 코드로 본다: existsSync는 다른 조회 실패도 "없음"으로 접는다.

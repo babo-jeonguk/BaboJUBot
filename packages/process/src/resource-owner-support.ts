@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { attemptEach, combinedFailure, settled } from "@babojubot/contracts";
 import { callAttribution } from "./call-arming-support.ts";
+import { folderHolds } from "./folder-holds.ts";
 import { folderMakeMs, folderRemoval } from "./test-cleanup.ts";
 import type { Clock } from "./clock.ts";
 import type { InProgress } from "./stage-timeout.ts";
@@ -129,6 +130,8 @@ export type OwnerEntry = {
     | { whenEnded: ReleaseFunction }
     | { restore: SyncRestore };
   what: string;
+  /** 지울 폴더 목록(`removedFolders`가 처음 물을 때 정한다). */
+  listedFolders?: ListedFolders;
   startMs: number;
   confirmMs: number;
   releaseMs: number;
@@ -277,11 +280,21 @@ export function folderPath(folder: unknown, what: string): string {
   return folder;
 }
 
-/** 폴더를 지우는 획득이 그 값으로 지울 폴더들. 목록을 얻지 못하면 그 실패다(그 획득의 지우기도 같은 실패로 남는다). */
-function removedFolders(
+type ListedFolders = { folders: readonly string[] } | { failure: unknown };
+
+/**
+ * 폴더를 지우는 획득이 그 값으로 지울 폴더들. 목록을 얻지 못하면 그 실패다(그 획득의 지우기도 같은 실패로 남는다).
+ * 획득마다 한 번만 물어, 사슬끼리 견준 목록과 실제로 지우는 목록이 같다.
+ */
+export function removedFolders(
   entry: OwnerEntry,
   value: unknown
-): { folders: readonly string[] } | { failure: unknown } {
+): ListedFolders {
+  entry.listedFolders ??= listFolders(entry, value);
+  return entry.listedFolders;
+}
+
+function listFolders(entry: OwnerEntry, value: unknown): ListedFolders {
   const { release } = entry;
   try {
     if (release === "remove folder")
@@ -301,17 +314,6 @@ function removedFolders(
 const removesFolders = (entry: OwnerEntry) =>
   entry.release === "remove folder" ||
   (typeof entry.release === "object" && "removeFolders" in entry.release);
-
-/** 한 폴더가 다른 폴더이거나 그 안에 있는가. */
-const insideOrSame = (inner: string, outer: string) => {
-  const relative = path.relative(outer, inner);
-  return (
-    relative === "" ||
-    (relative !== ".." &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative))
-  );
-};
 
 /**
  * 함께 지우는 사슬들의 폴더가 서로 겹치면 지우지 않는다: 한 사슬이 다른 사슬이 아직 쓰거나 지우는 폴더를 지운다. 다른 사슬의 폴더를
@@ -351,8 +353,8 @@ function chainFolderRefusals(
         return listed.folders
           .filter(
             (otherFolder) =>
-              insideOrSame(folder, otherFolder) ||
-              insideOrSame(otherFolder, folder)
+              folderHolds(otherFolder, folder) ||
+              folderHolds(folder, otherFolder)
           )
           .map(
             (otherFolder) =>
@@ -742,19 +744,44 @@ export function ownerCore(
           ]
         : [];
     });
-    const keptForUsers = releasable.flatMap(({ entry, value, holders }) =>
-      holders.length > 0 && releasesInOrder(entry)
-        ? [{ entry, value, holders }]
-        : []
+    // 차례 사슬은 늦게 얻은 것부터 놓는다. 붙잡은 것이 있으면 그것과 그보다 먼저 얻은 것은 모두 그 뒤로 미뤄, 붙잡은 호출이 끝난 뒤
+    // 같은 차례로 하나씩 놓는다(늦게 얻은 것이 먼저 얻은 것에 기댈 수 있다). 서로 기대지 않는 놓기는 제 쓰는 쪽만 기다린다.
+    const releases = releasable.flatMap(({ entry, value, holders }) =>
+      releasesInOrder(entry) ? [{ entry, value, holders }] : []
     );
+    const inOrder = releases
+      .filter(({ entry }) => !entry.independent)
+      .reverse();
+    const firstHeld = inOrder.findIndex(({ holders }) => holders.length > 0);
+    const nowInOrder = firstHeld < 0 ? inOrder : inOrder.slice(0, firstHeld);
+    const lateChain = firstHeld < 0 ? [] : inOrder.slice(firstHeld);
+    const besideNow = releases
+      .filter(({ entry, holders }) => entry.independent && holders.length === 0)
+      .reverse();
+    const lateBeside = releases
+      .filter(({ entry, holders }) => entry.independent && holders.length > 0)
+      .reverse();
+    // 미룬 것마다 기다리는 호출들: 사슬에서는 앞(늦게 얻은 것)을 붙잡은 호출까지 쌓인다.
+    const chainWaits = lateChain.reduce<
+      { late: (typeof lateChain)[number]; waits: OwnerEntry[] }[]
+    >((before, late) => {
+      const earlier = before.at(-1)?.waits ?? [];
+      return [
+        ...before,
+        { late, waits: [...new Set([...earlier, ...late.holders])] },
+      ];
+    }, []);
+    const kept = [
+      ...chainWaits,
+      ...lateBeside.map((late) => ({ late, waits: late.holders })),
+    ];
     const usersFailures = new Map(
       started.flatMap((phased, index) => {
         const users = usersEnds[index];
         if (users === undefined) return [];
-        const kept = keptForUsers
-          .filter(({ holders }) => holders.includes(phased.entry))
-          .map(({ entry }) => entry.what)
-          .reverse();
+        const held = kept
+          .filter(({ waits }) => waits.includes(phased.entry))
+          .map(({ late }) => late.entry.what);
         return [
           [
             phased.entry,
@@ -762,7 +789,7 @@ export function ownerCore(
               {
                 code: "USERS_UNCONFIRMED",
                 what: phased.entry.what,
-                held: kept,
+                held,
               },
               { cause: users.failure }
             ),
@@ -770,40 +797,57 @@ export function ownerCore(
         ];
       })
     );
-    for (const { entry, value, holders } of keptForUsers) {
-      const causes = holders.flatMap((holder) => {
+    const holds = kept.map(({ late, waits }) => {
+      const causes = waits.flatMap((holder) => {
         const failure = usersFailures.get(holder);
         return failure === undefined ? [] : [failure];
       });
       const hold: HeldRelease = {
-        what: entry.what,
+        what: late.entry.what,
         cause:
           causes.length === 1
             ? causes[0]
             : combinedFailure(causes, "calls did not confirm their users' end"),
       };
       heldReleases.add(hold);
-      void Promise.all(holders.map((holder) => settled(holder.acquiring)))
+      return { late, hold };
+    });
+    const releaseLate = ({
+      late: { entry, value, holders },
+      hold,
+    }: (typeof holds)[number]) =>
+      Promise.all(holders.map((holder) => settled(holder.acquiring)))
         .then(() => releaseOnce(entry, value))
-        .catch((late: unknown) => {
-          lateFailure(
-            new TestResourceFailure(
-              { code: "FAILED_AFTER_CLEANUP", what: entry.what },
-              { cause: late }
-            )
-          );
-        })
         .finally(() => heldReleases.delete(hold));
-    }
+    const failedLate =
+      ({ late }: (typeof holds)[number]) =>
+      (failure: unknown) =>
+        lateFailure(
+          new TestResourceFailure(
+            { code: "FAILED_AFTER_CLEANUP", what: late.entry.what },
+            { cause: failure }
+          )
+        );
+    // 사슬은 앞의 놓기가 끝난 뒤(실패해도) 다음을 놓는다.
+    const releaseChain = ([first, ...after]: typeof holds): void => {
+      if (first === undefined) return;
+      releaseLate(first).then(
+        () => releaseChain(after),
+        (failure: unknown) => {
+          failedLate(first)(failure);
+          releaseChain(after);
+        }
+      );
+    };
+    releaseChain(holds.slice(0, chainWaits.length));
+    for (const late of holds.slice(chainWaits.length))
+      releaseLate(late).then(undefined, failedLate(late));
     const releasing = (independent: boolean) =>
-      releasable
-        .filter(({ holders }) => holders.length === 0)
-        .flatMap(({ entry, value }) =>
-          releasesInOrder(entry) && entry.independent === independent
-            ? [() => releaseOnce(entry, value)]
-            : []
-        )
-        .reverse();
+      (independent ? besideNow : nowInOrder).map(
+        ({ entry, value }) =>
+          () =>
+            releaseOnce(entry, value)
+      );
     // 서로 기대지 않는 놓기(`independent`)는 차례 사슬과 함께 돌고, 단계 호출의 전체 끝은 그 곁에서 확인해 판정 전에 합친다.
     const [[ordered, beside], confirmations] = await Promise.all([
       Promise.all([
@@ -915,16 +959,14 @@ export function ownerCore(
     if (crossing.length > 0) return [...afterEnd, ...crossing];
     // 폴더도 정리 계획과 같은 차례(늦게 얻은 것부터)로 지운다. 폴더 목록을 얻는 일도 그 그룹의 단계라, 실패하면 그 그룹의 실패
     // 하나가 되고 다음 그룹은 계속 돈다. 실패는 묶지 않고 하나씩 회차의 실패로 둔다.
-    const removals = [...taken].reverse().flatMap(({ entry, value }) => {
-      const { release } = entry;
-      if (release === "remove folder")
-        return [() => timing.removeFolders(entry, [value])];
-      if (typeof release === "object" && "removeFolders" in release)
-        return [
-          async () => timing.removeFolders(entry, release.removeFolders(value)),
-        ];
-      return [];
-    });
+    const removals = [...taken]
+      .reverse()
+      .filter(({ entry }) => removesFolders(entry))
+      .map(({ entry, value }) => async () => {
+        const listed = removedFolders(entry, value);
+        if (!("folders" in listed)) throw listed.failure;
+        return timing.removeFolders(entry, listed.folders);
+      });
     const unremoved: unknown[] = [];
     for (const removal of removals)
       unremoved.push(

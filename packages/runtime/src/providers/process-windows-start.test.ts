@@ -1,7 +1,11 @@
 import { copyFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { prepareSupervisor, preparingProcessMs } from "@babojubot/process";
+import {
+  prepareSupervisor,
+  preparingProcessMs,
+  reportAfter,
+} from "@babojubot/process";
 import { testFolders } from "@babojubot/process/testing";
 import { entryState } from "@babojubot/process/test-support";
 import { runEndMs, startProcess } from "./process.ts";
@@ -107,7 +111,7 @@ describe.runIf(windows)("startProcess start failures on Windows", () => {
           changed.prepare = prepareSupervisor({ file: copy });
           return changed.prepare;
         },
-        { cap: preparingProcessMs }
+        { cap: reportAfter(preparingProcessMs) }
       ),
       copy
     );

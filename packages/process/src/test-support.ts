@@ -34,6 +34,7 @@ export {
   bodyTierMs,
   cleanupLimitMs,
   diagnosticLimits,
+  nestedReserveMs,
   nodeTestMs,
   ownerCleanupMs,
   runnerTestMs,

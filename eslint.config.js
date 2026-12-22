@@ -328,6 +328,7 @@ export default defineConfig([
       "product/no-history-comment": ["error", { repository: ownRepository }],
       "product/no-separator-comment": "error",
       "product/max-comment-lines": "error",
+      "product/no-dot-dot-prefix": "error",
     },
   },
   {
@@ -431,6 +432,7 @@ export default defineConfig([
       "tests/no-untiered-entry": "error",
       "tests/owned-test-shape": "error",
       "tests/no-tick-wait": "error",
+      "tests/no-margin-import": "error",
     },
   },
   {

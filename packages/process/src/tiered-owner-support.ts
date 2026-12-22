@@ -13,6 +13,7 @@ import type {
   TieredAcquire,
 } from "./acquire-types.ts";
 import type { Clock } from "./clock.ts";
+import { folderHolds } from "./folder-holds.ts";
 import { tieredWithin } from "./owner-within.ts";
 import { removeFolder } from "./remove-folder.ts";
 import {
@@ -25,6 +26,7 @@ import {
   cleanupGroups,
   confirmationPhases,
   folderPath,
+  removedFolders,
   ownedChildParts,
   ownedGateParts,
   ownerCore,
@@ -49,6 +51,7 @@ import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import {
   bodyTierMs,
   cleanupLimitMs,
+  nestedReserveMs,
   outerMarginMs,
   stageTierMs,
   type TierName,
@@ -252,12 +255,6 @@ export type RoundEnd = { budget?: StageTimeout; failures: unknown[] };
 type Closed = { rethrown: StageTimeout[]; failures: unknown[] };
 
 /**
- * 시험 대상 회차 하나를 위해 바깥 정리가 잡아 두는 몫: 그 회차의 실제 시간 백스톱 여유 하나와, 그 백스톱이 바깥 상한보다 먼저
- * 걸리게 하는 여유 하나.
- */
-const nestedReserveMs = 2 * outerMarginMs;
-
-/**
  * 패키지 안 seam: 티어 하나의 소유자를 받은 시계로 만든다. 러너 어댑터가 시험마다 회차를 열고(`open`) 본문의 끝 값으로 닫는다(`finish`).
  * 소유자 시계가 실제 단조 시계가 아니면 정리 전체를 실제 시간 `cleanupLimitMs`로도 끊는다.
  */
@@ -423,24 +420,17 @@ export function tieredRoundsOn(
           entry.owning
         )
       ),
-    // 호출이 먼저 끝났으면 쓰는 쪽도 끝났다. 제품의 신호가 거절되면 끝을 모르는 것이라 그 원인으로 실패한다.
+    // 제품의 신호가 거절되면 끝을 모르는 것이라 그 원인으로 실패한다. 신호를 넘기지 않은 호출은 그 끝이 신호다(`stagedAcquire`).
     confirmUsers: async (entry) => {
       const { staged } = entry;
       if (!staged) return;
-      const usersEnd = await withinOn(
-        clock,
-        Promise.race([
-          staged.users,
-          settled(entry.acquiring).then(() => ({ ended: true }) as const),
-        ]),
-        staged.usersMs,
-        () =>
-          stageTimeout(
-            "ACQUISITION_USERS_END",
-            staged.usersMs,
-            entry.what,
-            entry.owning
-          )
+      const usersEnd = await withinOn(clock, staged.users, staged.usersMs, () =>
+        stageTimeout(
+          "ACQUISITION_USERS_END",
+          staged.usersMs,
+          entry.what,
+          entry.owning
+        )
       );
       if (!usersEnd.ended) throw usersEnd.error;
     },
@@ -639,18 +629,12 @@ export function tieredRoundsOn(
   /** 다른 사슬이 지울 폴더 안의 곳이면 그 폴더의 획득으로 거절한다: 그 사슬은 이 사슬과 함께 지운다. */
   const refuseInsideOtherChain = (place: string) => {
     for (const entry of core.open().entries) {
-      const { outcome, release } = entry;
+      const { outcome } = entry;
       if (outcome?.acquired !== true || crossing(entry) === undefined) continue;
-      const folders =
-        release === "remove folder"
-          ? [outcome.value]
-          : typeof release === "object" && "removeFolders" in release
-            ? release.removeFolders(outcome.value)
-            : [];
-      for (const folder of folders) {
-        const relative = path.relative(folderPath(folder, entry.what), place);
-        if (!relative.startsWith("..") && !path.isAbsolute(relative))
-          throw crossing(entry);
+      const listed = removedFolders(entry, outcome.value);
+      if (!("folders" in listed)) throw listed.failure;
+      for (const folder of listed.folders) {
+        if (folderHolds(folder, place)) throw crossing(entry);
       }
     }
   };
@@ -727,7 +711,7 @@ export function tieredRoundsOn(
         (error: unknown) => handed.resolve({ ended: false, error })
       );
     };
-    return core.acquire(
+    const acquiring = core.acquire(
       (signal) => start(signal, handOver),
       "ends by itself",
       what,
@@ -741,6 +725,14 @@ export function tieredRoundsOn(
         staged: { usersMs, users: handed.promise },
       }
     );
+    // 신호를 넘기지 않고 끝난 호출은 쓰는 쪽도 끝났다. 신호를 넘긴 호출은 먼저 끝나도 그 신호만 본다.
+    const endedItself = () => {
+      if (given) return;
+      given = true;
+      handed.resolve({ ended: true });
+    };
+    void acquiring.then(endedItself, endedItself);
+    return acquiring;
   }
 
   const observation = <T>(

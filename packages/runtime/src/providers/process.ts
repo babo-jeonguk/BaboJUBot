@@ -223,7 +223,7 @@ export function startProcess(options: {
   const maxLineLength = options.maxLineLength ?? defaultMaxLineLength;
   const container = options.container;
   const lease = container ? reserveContainer(container.settings) : undefined;
-  /** 컨테이너를 만드는 docker 명령은 트리를 끄는 시도가 끝나면 더는 컨테이너를 만들 수 없다. */
+  /** 컨테이너를 만드는 docker 명령은 트리 끄기를 확인한 뒤에는 더는 컨테이너를 만들 수 없다. 확인하지 못하면 그 원인으로 거절한다. */
   const creationClosed = Promise.withResolvers<void>();
   const users = Promise.withResolvers<void>();
   requireSupervisor();
@@ -447,10 +447,13 @@ export function startProcess(options: {
             async () => {
               try {
                 await tree.stop();
-                stopped = true;
-              } finally {
-                creationClosed.resolve();
+              } catch (error) {
+                // 끄기를 확인하지 못한 만드는 명령은 아직 컨테이너를 만들 수 있다: 컨테이너는 지우지 않고 다음 서버 시작에 맡긴다.
+                if (lease) creationClosed.reject(error);
+                throw error;
               }
+              stopped = true;
+              creationClosed.resolve();
             }
           ),
           // 닫히지 않으면(트리를 끄지 못함, 트리 밖의 누군가가 쥠) 상한 뒤 이쪽 끝을 닫고 실패로 남긴다.
@@ -498,22 +501,14 @@ export function startProcess(options: {
               if (end === "drained" && confirmed) users.resolve();
             });
           },
-          // docker 프로그램이 끝나도 컨테이너는 남을 수 있으므로 지우고 없어졌는지 확인한다.
+          // docker 프로그램이 끝나도 컨테이너는 남을 수 있으므로 지우고 없어졌는지 확인한다. 만드는 명령의 닫힘을 확인하지 못했으면
+          // 지우지 않는다. 어느 쪽이든 실패의 code(`ContainerLeaseFailure`)가 까닭을 가른다.
           reported(
             (error) =>
               `a container could not be removed; it is removed at the next server start (${failureCode(error)})`,
             async () => {
               if (!lease) return;
-              try {
-                await lease.end();
-              } catch (error) {
-                throw Object.assign(
-                  new Error("it was still there after removing it", {
-                    cause: error,
-                  }),
-                  { code: "container_left" }
-                );
-              }
+              await lease.end();
               containerGone = true;
             }
           ),
@@ -544,8 +539,9 @@ export function startProcess(options: {
           ...(startProblem !== undefined && { startProblem }),
           stderr,
         });
-        // 앞당겨 알리지 못한 끝은 실행 시도의 끝과 함께 알린다.
-        users.resolve();
+        // 앞당겨 알리지 못한 끝은 실행 시도의 끝 뒤, 중계의 끝이 정해진 때 알린다. 끝을 모르는 중계(`unknown`)는 실행 시도의 끝과
+        // 같고, 끝나지 않은 hook의 일이 남았으면 그 끝까지 알리지 않는다.
+        void relayEnd.then(() => users.resolve());
       })();
     };
     finishWithoutLeader = () => finish(null, null);

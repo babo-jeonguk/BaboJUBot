@@ -38,6 +38,7 @@ import {
   startProcess,
 } from "./process.ts";
 import type { RelayHub } from "./relay.ts";
+import { reportAfter } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   commandFailure,
@@ -111,7 +112,7 @@ const providers = providerOwnership(folders);
 const containerRunStages = {
   endMs: containerRunEndMs,
   usersMs: runEndMs,
-  cap: containerRunEndMs,
+  cap: reportAfter(containerRunEndMs),
 };
 
 /**
@@ -279,7 +280,10 @@ async function inContainer(
           frames.push(frame);
         },
       }),
-    { ...containerRunStages, cap: scriptMs + containerRunEndMs }
+    {
+      ...containerRunStages,
+      cap: reportAfter(scriptMs + containerRunEndMs),
+    }
   );
   run.endInput();
   const done = await folders.within(finished, "REAL_DOCKER_RUN_END");
@@ -470,7 +474,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
         {
           endMs: isolationProbeMs,
           usersMs: isolationProbeUsersMs,
-          cap: isolationProbeMs,
+          cap: reportAfter(isolationProbeMs),
         }
       ),
       "REAL_DOCKER_PROBE"

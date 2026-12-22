@@ -1,6 +1,6 @@
-import path from "node:path";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
+import { folderHolds } from "./folder-holds.ts";
 import { TestResourceMisuse } from "./resource-owner-failure.ts";
 import { runSuiteSetup } from "./runner-adapter-support.ts";
 import { separateCleanup, type TieredOwner } from "./tiered-owner-support.ts";
@@ -55,12 +55,7 @@ export function refuseRealUserInRunFolder(
   what: string,
   runFolder = testRunFolder()
 ): void {
-  const relative = path.relative(runFolder, folder);
-  const outside =
-    relative === ".." ||
-    relative.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(relative);
-  if (!outside)
+  if (folderHolds(runFolder, folder))
     throw new TestResourceMisuse({
       code: "RUN_FOLDER_REAL_USER",
       what,

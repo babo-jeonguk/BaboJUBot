@@ -9,7 +9,7 @@ import {
   startProcess,
 } from "./process.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
-import type { Clock } from "@babojubot/process";
+import { reportAfter, type Clock } from "@babojubot/process";
 import {
   awaitedLater,
   lifelineHolder,
@@ -463,7 +463,7 @@ describe("runProbe", () => {
           "ends by itself",
           "the check program's probe",
           {
-            cap: probeEndMs,
+            cap: reportAfter(probeEndMs),
             cancel: { endMs: probeEndMs },
             failedStart: async (failure) => {
               const fields = ownFields(failure);
@@ -523,7 +523,7 @@ describe("runProbe", () => {
           signal,
           clock
         ),
-      { cap: probeEndMs, cancel: { endMs: probeEndMs } }
+      { cap: reportAfter(probeEndMs), cancel: { endMs: probeEndMs } }
     );
     expect(result.stdout).toBe("done\n");
     await lifelines.closed("holder");

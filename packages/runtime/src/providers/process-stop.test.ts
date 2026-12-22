@@ -1,4 +1,5 @@
 import { loggedCodes } from "@babojubot/process/test-support";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -8,6 +9,7 @@ import {
 import { lifelineHolder } from "@babojubot/process/test-cleanup";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { runEndMs, startProcess } from "./process.ts";
+import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { usersEnded } from "./users-ended.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -15,6 +17,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 시험이 실행할 스크립트를 둘 폴더를 만드는 단계. */
     PROCESS_STOP_FOLDER: Record<string, never>;
+    /** 시험이 가짜 docker의 기록을 쓰고 읽는 단계. */
+    PROCESS_STOP_IO: Record<string, never>;
   }
 }
 
@@ -27,6 +31,8 @@ vi.mock("@babojubot/process", async (original) =>
 
 const folders = testFolders({ tier: "process" });
 const providers = providerOwnership(folders);
+const relayHub = sharedRelayHub(folders);
+const fakeDocker = path.resolve("test-fixtures", "fake-docker.mjs");
 let count = 0;
 const unique = (label: string) => `${label}-${++count}`;
 const keep = "setInterval(() => {}, 1000);";
@@ -112,5 +118,69 @@ describe("stopping a tree", () => {
       "TREE_LEFT",
       "output_not_closed",
     ]);
+  });
+
+  // 끄기를 확인하지 못한 docker 클라이언트는 아직 컨테이너를 만들 수 있어, 그 컨테이너는 지우지 않고 다음 서버 시작에 맡긴다.
+  it("keeps the container of an attempt whose docker client it could not confirm stopped", async () => {
+    const error = ownedSpy(folders, () => vi.spyOn(console, "error"));
+    error.mockImplementation(() => {});
+    const root = await folders.within(
+      folders.make("babojubot-launch-stop-"),
+      "PROCESS_STOP_FOLDER"
+    );
+    await folders.step("PROCESS_STOP_IO", () =>
+      writeFile(path.join(root, "calls.jsonl"), "")
+    );
+    const attempt = providers.treeScene(
+      { failProductStop: "without-stopping" },
+      () =>
+        providers.ownBrokenRun(
+          () =>
+            startProcess({
+              command: ["unused"],
+              args: ["-e", `process.stdin.resume(); ${keep}`],
+              cwd: root,
+              env: {},
+              container: {
+                settings: {
+                  docker: [
+                    process.execPath,
+                    fakeDocker,
+                    root,
+                    JSON.stringify({ node: [process.execPath] }),
+                  ],
+                  image: "babojubot-runner",
+                  owner: "owner-test",
+                  relay: relayHub,
+                },
+                mounts: [],
+                labels: {},
+                program: "node",
+                env: {},
+                relay: {
+                  identity: { organizationId: "stop-test" },
+                  required: [],
+                },
+              },
+              onFrame: async () => {},
+            }),
+          // 만드는 명령의 닫힘을 확인하지 못하면 컨테이너를 지우지 않아, 끝은 지우기 몫 없는 실행의 끝 상한 안에 온다.
+          runEndMs
+        )
+    );
+    attempt.end();
+    const exit = await folders.wait(
+      folders.observe(attempt.done, "the run did not finish"),
+      "PROVIDER_RUN_DONE"
+    );
+    expect(exit).toMatchObject({ broken: true, ended: false });
+    expect(exit.causes).toContain("CREATION_UNCONFIRMED");
+    const verbs = await folders.step("PROCESS_STOP_IO", async () =>
+      (await readFile(path.join(root, "calls.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => (JSON.parse(line) as { args: string[] }).args[0])
+    );
+    expect(verbs).not.toContain("rm");
   });
 });

@@ -1,7 +1,9 @@
+import { runCommand } from "@babojubot/process";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { failureOf, testFolders } from "@babojubot/process/testing";
+import { stageTierMs } from "@babojubot/process/test-support";
 import { runnerVersion } from "./container.ts";
 import {
   DockerFixtureFailure,
@@ -19,6 +21,8 @@ declare module "@babojubot/process/test-support" {
     DOCKER_FIXTURE: Record<string, never>;
     /** 대역 엔진의 상태·인계물 파일을 읽고 쓰는 단계. */
     DOCKER_FIXTURE_FILE: Record<string, never>;
+    /** 대역 이미지 엔진이 미지원 요청을 거절하는지 직접 부르는 단계. */
+    DOCKER_FIXTURE_ARGUMENTS: Record<string, never>;
   }
 }
 
@@ -34,6 +38,7 @@ type EngineState = {
   tags: Record<string, string>;
   images: Record<string, { labels: Record<string, string> }>;
   pull: Record<string, string>;
+  dockerfile: string;
   fail?: Record<string, number>;
   moveBaseOnBuild?: string;
   keepOnRemove?: boolean;
@@ -52,6 +57,15 @@ async function fakeEngine(start: Partial<EngineState> = {}) {
     tags: {},
     images: {},
     pull: { [base]: baseId },
+    dockerfile: [
+      `FROM ${base}`,
+      "COPY entry.sh /usr/local/bin/babojubot-entry",
+      "COPY relay.mjs /usr/local/lib/babojubot/relay.mjs",
+      "RUN chmod 0755 /usr/local/bin/babojubot-entry",
+      'LABEL babojubot.runner="2"',
+      'ENTRYPOINT ["/usr/local/bin/babojubot-entry"]',
+      "",
+    ].join("\n"),
     calls: [],
     ...start,
   };
@@ -316,3 +330,48 @@ it("fails a removal that leaves the images of its preparation", async () => {
     })
   );
 });
+
+async function runFake(engine: Engine, args: string[]) {
+  return folders.step(
+    "DOCKER_FIXTURE_ARGUMENTS",
+    (signal) =>
+      runCommand(engine.docker[0]!, [...engine.docker.slice(1), ...args], {
+        limitMs: 10_000,
+        maxOutputBytes: 64 * 1024,
+        signal,
+      }),
+    { cancel: { endMs: stageTierMs.step } }
+  );
+}
+
+it.each([
+  [
+    "an unsupported option",
+    [
+      "info",
+      "--format",
+      "[{{json .ID}},{{json .Name}},{{json .OSType}},{{json .Architecture}}]",
+      "--debug",
+    ],
+  ],
+  [
+    "an unsupported format",
+    ["image", "inspect", "--format", "{{.RepoTags}}", base],
+  ],
+  ["an unknown pull item", ["pull", "node:not-prepared"]],
+  ["an unknown base", ["image", "ls", "-q", "--no-trunc", "node:not-prepared"]],
+] as const)(
+  "refuses %s with its own diagnostic from the fake image engine",
+  async (_what, args) => {
+    const engine = await fakeEngine();
+    const command = [...args];
+    const run = await runFake(engine, command);
+    expect(run.code).toBe(64);
+    const lines = run.stderr.trim().split("\n");
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toEqual({
+      code: "FAKE_DOCKER_UNSUPPORTED",
+      args: command,
+    });
+  }
+);

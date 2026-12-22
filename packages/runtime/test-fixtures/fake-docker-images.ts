@@ -11,6 +11,7 @@ type State = {
   tags: Record<string, string>;
   images: Record<string, { labels: Labels }>;
   pull: Record<string, string>;
+  dockerfile: string;
   fail?: Record<string, number>;
   calls: string[][];
   moveBaseOnBuild?: string;
@@ -29,9 +30,16 @@ if (failure !== undefined) {
   save();
   process.exit(failure);
 }
-const option = (name: string) => {
-  const at = args.indexOf(name);
-  return at < 0 ? undefined : args[at + 1];
+const unsupported = (): never => {
+  save();
+  process.stderr.write(
+    JSON.stringify({ code: "FAKE_DOCKER_UNSUPPORTED", args }) + "\n"
+  );
+  process.exit(64);
+};
+const missing = (): never => {
+  save();
+  process.exit(1);
 };
 const labelled = (filter: string) => {
   const [key = "", value] = filter.slice("label=".length).split(/=(.*)/s);
@@ -43,49 +51,121 @@ const idOf = (ref: string | undefined) =>
   ref === undefined
     ? undefined
     : (state.tags[ref] ?? (state.images[ref] ? ref : undefined));
+const recipeLabel = "babojubot.fixture.recipe=";
+const invocationLabel = "babojubot.fixture.invocation=";
+const invocationFilter = `label=${invocationLabel}`;
 
 switch (command) {
-  case "info":
+  case "info": {
+    if (
+      args.length !== 3 ||
+      args[1] !== "--format" ||
+      args[2] !==
+        "[{{json .ID}},{{json .Name}},{{json .OSType}},{{json .Architecture}}]"
+    )
+      unsupported();
     console.log(JSON.stringify(state.engine));
     break;
+  }
   case "image ls": {
-    const filter = option("--filter");
-    const ids =
-      filter === undefined
-        ? [idOf(args.at(-1))].filter((id) => id !== undefined)
-        : labelled(filter);
-    for (const id of ids) console.log(id);
+    const ref = args[4];
+    if (
+      args.length === 5 &&
+      args[2] === "-q" &&
+      args[3] === "--no-trunc" &&
+      ref !== undefined &&
+      (idOf(ref) !== undefined || Object.hasOwn(state.pull, ref))
+    ) {
+      const id = idOf(ref);
+      if (id !== undefined) console.log(id);
+      break;
+    }
+    const filter = args[5];
+    if (
+      args.length === 6 &&
+      args[2] === "-q" &&
+      args[3] === "--no-trunc" &&
+      args[4] === "--filter" &&
+      filter !== undefined &&
+      filter.startsWith(invocationFilter)
+    ) {
+      for (const id of labelled(filter)) console.log(id);
+      break;
+    }
+    unsupported();
     break;
   }
   case "pull": {
-    const name = args[1]!;
+    const name = args[1];
+    if (
+      args.length !== 2 ||
+      name === undefined ||
+      !Object.hasOwn(state.pull, name) ||
+      typeof state.pull[name] !== "string"
+    )
+      unsupported();
     const id = state.pull[name]!;
     state.tags[name] = id;
     state.images[id] ??= { labels: {} };
     break;
   }
   case "image inspect": {
-    const id = idOf(args.at(-1));
-    if (id === undefined) {
-      save();
-      process.exit(1);
+    const format = args[3];
+    const ref = args[4];
+    if (
+      args.length !== 5 ||
+      args[2] !== "--format" ||
+      format === undefined ||
+      ref === undefined
+    )
+      unsupported();
+    if (format === "{{.Id}}") {
+      const id = idOf(ref);
+      if (id === undefined) missing();
+      console.log(id);
+      break;
     }
-    const format = option("--format");
-    console.log(
-      format === "{{.Id}}" ? id : JSON.stringify([id, state.images[id]!.labels])
-    );
+    if (format === "[{{json .Id}},{{json .Config.Labels}}]") {
+      const id = idOf(ref);
+      const image = id === undefined ? undefined : state.images[id];
+      if (id === undefined || image === undefined) missing();
+      console.log(JSON.stringify([id, image.labels]));
+      break;
+    }
+    unsupported();
     break;
   }
   case "build": {
-    const context = args.at(-1)!;
-    const dockerfile = readFileSync(path.join(context, "Dockerfile"), "utf8");
+    const context = args[6];
+    const recipe = args[3];
+    const invocation = args[5];
+    if (
+      args.length !== 7 ||
+      args[1] !== "-q" ||
+      args[2] !== "--label" ||
+      args[4] !== "--label" ||
+      context === undefined ||
+      recipe === undefined ||
+      invocation === undefined ||
+      !recipe.startsWith(recipeLabel) ||
+      recipe.length === recipeLabel.length ||
+      !invocation.startsWith(invocationLabel) ||
+      invocation.length === invocationLabel.length
+    )
+      unsupported();
+    let dockerfile: string;
+    try {
+      dockerfile = readFileSync(path.join(context, "Dockerfile"), "utf8");
+    } catch {
+      unsupported();
+    }
+    if (typeof state.dockerfile !== "string" || dockerfile !== state.dockerfile)
+      unsupported();
     const labels: Labels = {};
-    args.forEach((arg, at) => {
-      if (arg === "--label") {
-        const [key = "", value = ""] = args[at + 1]!.split(/=(.*)/s);
-        labels[key] = value;
-      }
-    });
+    for (const flag of [recipe, invocation]) {
+      const [key = "", value = ""] = flag.split(/=(.*)/s);
+      labels[key] = value;
+    }
     for (const [, key, value] of dockerfile.matchAll(
       /^LABEL ([^=]+)="([^"]*)"$/gm
     ))
@@ -102,12 +182,14 @@ switch (command) {
     console.log(id);
     break;
   }
-  case "image rm":
-    if (!state.keepOnRemove)
-      for (const id of args.slice(2)) delete state.images[id];
+  case "image rm": {
+    const ids = args.slice(2);
+    if (ids.length === 0 || !ids.every((id) => Object.hasOwn(state.images, id)))
+      unsupported();
+    if (!state.keepOnRemove) for (const id of ids) delete state.images[id];
     break;
+  }
   default:
-    save();
-    process.exit(125);
+    unsupported();
 }
 save();

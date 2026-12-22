@@ -9,12 +9,11 @@ import {
 } from "@babojubot/process/testing";
 import {
   ContainerLeaseFailure,
-  dockerCommandLimitMs,
   reserveContainer,
   runDocker,
   type ContainerSettings,
 } from "./container.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { attachedRelayHub } from "./test-support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -103,27 +102,31 @@ it("launches a container once", async () => {
 it("removes a launched container only after its creation command has closed, once for every caller", async () => {
   const { settings, calls } = await fakeEngine();
   const lease = reserveContainer(settings);
-  const creation = Promise.withResolvers<void>();
+  const creation = folders.gate();
   lease.launch(
     () => "creating",
-    () => creation.promise
+    () => creation.wait(neverAborted)
   );
-  const first = lease.end();
-  expect(lease.end()).toBe(first);
-  const removal = awaitedLater(first);
+  const removal = awaitedLater(
+    folders.acquire(
+      () => lease.end(),
+      "ends by itself",
+      "a launched container's end"
+    )
+  );
+  expect(lease.end()).toBe(removal);
   // 다른 docker 명령 하나가 끝날 때까지도 지우기는 시작하지 않는다.
   await folders.within(
     folders.acquire(
       () => runDocker(settings, ["info"]),
       "ends by itself",
-      "a docker command",
-      { cap: dockerCommandLimitMs }
+      "a docker command"
     ),
     "CONTAINER_LEASE_DOCKER"
   );
   expect(await calls()).toEqual([["info"]]);
-  creation.resolve();
-  await ended(() => removal);
+  creation.open();
+  await folders.within(removal, "CONTAINER_LEASE_END");
   expect(await calls()).toEqual([
     ["info"],
     ["rm", "-f", lease.name],
@@ -169,4 +172,52 @@ it("fails with the container's name when its removal is not confirmed, and gives
     })
   );
   await expect(lease.end()).rejects.toBe(failure);
+});
+
+it("does not remove a container whose creation command was not confirmed closed, and fails with that cause", async () => {
+  const { settings, calls } = await fakeEngine();
+  const lease = reserveContainer(settings);
+  const unconfirmed = new Error("the docker client was not confirmed stopped");
+  lease.launch(
+    () => "created",
+    () => Promise.reject(unconfirmed)
+  );
+  const failure = await folders.rejection(
+    ending(() => lease.end()),
+    "CONTAINER_LEASE_END"
+  );
+  expect(failure).toEqual(
+    failureOf(ContainerLeaseFailure, {
+      detail: { code: "CREATION_UNCONFIRMED", container: lease.name },
+      cause: sameAs(unconfirmed),
+    })
+  );
+  expect(await calls()).toEqual([]);
+});
+
+it("waits for the creation command's close when its end is asked while it is being made", async () => {
+  const { settings, calls } = await fakeEngine();
+  const lease = reserveContainer(settings);
+  const creation = folders.gate();
+  const endAsked = () =>
+    folders.acquire(
+      () => lease.end(),
+      "ends by itself",
+      "an end asked while the container is being made"
+    );
+  let asked: ReturnType<typeof endAsked> | undefined;
+  lease.launch(
+    () => {
+      asked = endAsked();
+      return "creating";
+    },
+    () => creation.wait(neverAborted)
+  );
+  expect(await calls()).toEqual([]);
+  creation.open();
+  await folders.within(asked!, "CONTAINER_LEASE_END");
+  expect(await calls()).toEqual([
+    ["rm", "-f", lease.name],
+    ["container", "inspect", lease.name],
+  ]);
 });

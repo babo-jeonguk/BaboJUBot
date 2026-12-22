@@ -6,6 +6,7 @@ import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import {
   launchTree,
   realClock,
+  reportAfter,
   treeStopMs,
   TreeStopFailure,
 } from "@babojubot/process";
@@ -42,7 +43,6 @@ import {
   lineMatching,
   loggedCauses,
   OutputLines,
-  outerMarginMs,
   reportedPid,
 } from "@babojubot/process/test-support";
 import { stageTierMs } from "@babojubot/process/test-tiers";
@@ -175,7 +175,7 @@ const recover = (
   ...args: Parameters<typeof recoverProviderProcesses>
 ) =>
   folders.step("RECOVERY_RUN", () => recoverProviderProcesses(...args), {
-    cap: recoveryMs(records),
+    cap: reportAfter(recoveryMs(records)),
   });
 let members = 0;
 /** `leader`는 구성원을 자기 그룹에 띄우고, 구성원이 연결을 쥐었다고 알린 뒤 끝나는 대표의 문장이다. */
@@ -251,7 +251,7 @@ const recheckGone = (group: number) =>
         signal,
         timers: realClock,
       }),
-    { cancel: { endMs: outerMarginMs } }
+    { cancel: { endMs: stageTierMs.step } }
   );
 
 // 기록한 트리의 정리는 그 기록들의 복구를 기다린 뒤 트리를 끈다: 보고 여유는 그 합에 한 번만 붙는다.

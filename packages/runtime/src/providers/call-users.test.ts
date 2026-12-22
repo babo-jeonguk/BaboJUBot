@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { neverAborted } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { callUsers, callUsersEnded } from "./users-ended.ts";
 
@@ -33,10 +34,10 @@ it("tells a call's users ended once it is closed and every user it added has end
   const control = {};
   const users = callUsers(control);
   const run = Promise.withResolvers<void>();
-  const grant = Promise.withResolvers<void>();
+  const grant = folders.gate();
   users.add(run.promise);
   const end = tracked(control);
-  users.add(grant.promise);
+  users.add(grant.wait(neverAborted));
   run.resolve();
   await folders.wait(
     folders.observe(run.promise, "the run's users"),
@@ -45,7 +46,7 @@ it("tells a call's users ended once it is closed and every user it added has end
   users.close();
   // 닫혔지만 권한이 아직 쓰인다.
   expect(end.seen.ended).toBe(false);
-  grant.resolve();
+  grant.open();
   await end.wait();
   expect(end.seen.ended).toBe(true);
 });
