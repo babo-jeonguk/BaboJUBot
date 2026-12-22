@@ -177,6 +177,7 @@ type TestResourceMisuseDetail =
   | { code: "SHARED_AFTER_SEPARATE"; what: string }
   | { code: "RUN_FOLDER_REAL_USER"; what: string; folder: string }
   | { code: "RESTORE_IN_SEPARATE"; what: string }
+  | { code: "STAGED_IN_SEPARATE"; what: string }
   | { code: "SEPARATE_IN_SEPARATE"; what: string }
   | { code: "USERS_OVER_END"; what: string; usersMs: number; endMs: number }
   | {
@@ -290,6 +291,8 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return `${detail.what}: what the test acquires after a chain cleaned on its own is released after every chain, so it cannot come later than them`;
     case "RESTORE_IN_SEPARATE":
       return `${detail.what}: a restore changes what every chain cleaned side by side sees, so it belongs outside the chains`;
+    case "STAGED_IN_SEPARATE":
+      return `${detail.what}: a staged call's users' end holds back only the releases of its own chain, so it belongs outside the chains`;
     case "SEPARATE_IN_SEPARATE":
       return `${detail.what}: a chain cleaned on its own cannot hold another one`;
     case "USERS_OVER_END":

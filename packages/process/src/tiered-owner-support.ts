@@ -414,6 +414,12 @@ export function tieredRoundsOn(
           code: "RESTORE_IN_SEPARATE",
           what: entry.what,
         });
+      // 쓰는 쪽 끝은 같은 묶음의 놓기만 기다린다: 사슬 안의 호출이 사슬 밖의 것을 쓰면 그것은 호출 아래에서 놓인다.
+      if (entry.chain !== undefined && entry.staged !== undefined)
+        throw new TestResourceMisuse({
+          code: "STAGED_IN_SEPARATE",
+          what: entry.what,
+        });
       // 판정은 차례 놓기 뒤에 하나씩 돌아, 곁에서 도는 놓기와 한 항으로 셀 수 없다.
       if (entry.independent && entry.failedStart)
         throw new TestResourceMisuse({
