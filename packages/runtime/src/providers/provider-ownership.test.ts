@@ -21,6 +21,13 @@ import {
 } from "./test-folders.ts";
 import { request } from "./test-support.ts";
 
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 맡긴 제공자 호출의 끝 확인 시한이 걸리기까지. */
+    PROVIDER_RUN_END_LIMIT: Record<string, never>;
+  }
+}
+
 // 연결 맡기기의 티어 얼굴만 본다. 정리의 결과는 시험 대상 회차를 직접 닫아 받는다.
 const owner = testFolders({ tier: "process" });
 
@@ -77,7 +84,9 @@ it("fails a provider call that does not end within its end limit after the stop"
     owned.ownProvider(made, limits).adapter.execute(request(), runOptions())
   );
   const settling = awaitedLater(rounds.settle());
-  await clock.whenScheduled(runEndMs);
+  await owner.step("PROVIDER_RUN_END_LIMIT", () =>
+    clock.whenScheduled(runEndMs)
+  );
   clock.advance(runEndMs);
   expect(await settling).toEqual([
     failureOf(TestResourceFailure, {

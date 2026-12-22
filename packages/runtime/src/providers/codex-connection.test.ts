@@ -33,6 +33,8 @@ declare module "@babojubot/process/test-support" {
     CODEX_CONNECTION_END: Record<string, never>;
     /** 둘째 요청의 답을 지난 peer의 알림이 오기까지. */
     CODEX_CONNECTION_ANSWER_SEEN: Record<string, never>;
+    /** 요청의 시한 타이머가 걸리기까지. */
+    CODEX_CONNECTION_REQUEST_LIMIT: Record<string, never>;
   }
 }
 
@@ -208,7 +210,9 @@ describe("a Codex app-server connection", () => {
       () => nextAnswered.fire()
     );
     const slow = awaitedLater(refused(connection, "slow"));
-    await clock.whenScheduled(defaultTimeouts.request);
+    await owner.step("CODEX_CONNECTION_REQUEST_LIMIT", () =>
+      clock.whenScheduled(defaultTimeouts.request)
+    );
     clock.advance(defaultTimeouts.request);
     expect(await slow).toBeInstanceOf(ProtocolTimeout);
     expect(connection.closed).toBe(false);

@@ -5,6 +5,7 @@ import { TestResourceFailure } from "./resource-owner-failure.ts";
 import { suiteRefusal } from "./runner-adapter-support.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 import { awaitedLater } from "./test-cleanup.ts";
+import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
 import { bodyTierMs, stageTierMs } from "./test-tiers.ts";
 import { runSuiteSetupOn, type TieredOwner } from "./tiered-owner-support.ts";
@@ -13,8 +14,13 @@ declare module "./within-support.ts" {
   interface StageCodes {
     /** 이 파일의 시험이 준비를 마친 스위트 소유자에 새 일을 맡기는 단계. */
     SUITE_SETUP_LATE_WORK: Record<string, never>;
+    /** 시험 대상 준비가 시작 상한 타이머를 걸기까지. */
+    SUITE_SETUP_LIMIT_SET: Record<string, never>;
   }
 }
+
+// 시험 대상 준비는 수동 시계로 돌고, 그 예약을 기다리는 일은 실제 시계의 바깥 소유자가 단계로 맡는다.
+const outer = testFolders({ tier: "quick" });
 
 const suite = {
   name: "sample",
@@ -142,7 +148,9 @@ it("fails the setup at the preparation stage after the boot limit and releases w
       await new Promise<never>(() => {});
     })
   );
-  await clock.whenScheduled(stageTierMs.boot);
+  await outer.step("SUITE_SETUP_LIMIT_SET", () =>
+    clock.whenScheduled(stageTierMs.boot)
+  );
   clock.advance(stageTierMs.boot);
   await expect(setup).rejects.toEqual(
     failureOf(StageTimeout, {

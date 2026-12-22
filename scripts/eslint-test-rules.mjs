@@ -2246,6 +2246,30 @@ const noUnsignalledFetch = {
   },
 };
 
+const noBareScheduleWait = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "wait for a manual clock's schedule inside an owner step of the real-clock owner",
+    },
+    schema: [],
+    messages: {
+      bare: "수동 시계의 예약을 단계 밖에서 바로 기다리면, 예약이 생기지 않을 때 단계 code 없이 러너 시한까지 멈춥니다. 바깥(실제 시계) 소유자의 `step(code, () => clock.whenScheduled(…))`로 기다리세요.",
+    },
+  },
+  create(context) {
+    return {
+      "AwaitExpression > CallExpression.argument[callee.type='MemberExpression'][callee.property.name=/^when(Only)?Scheduled$/]"(
+        node
+      ) {
+        context.report({ node, messageId: "bare" });
+      },
+    };
+  },
+};
+
 const noExistsSync = {
   meta: {
     /** @type {"problem"} */
@@ -5364,5 +5388,6 @@ export default {
     "no-exists-sync": noExistsSync,
     "no-margin-import": noMarginImport,
     "no-unsignalled-fetch": noUnsignalledFetch,
+    "no-bare-schedule-wait": noBareScheduleWait,
   },
 };

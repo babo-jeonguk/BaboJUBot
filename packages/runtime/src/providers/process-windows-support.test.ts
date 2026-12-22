@@ -16,6 +16,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 바뀐 준비를 되돌리는 감독 실행기 복원 호출이 시작되기까지. */
     PROCESS_WINDOWS_RESTORE_CALL: Record<string, never>;
+    /** 감독 실행기 복원 정리가 단계 상한을 걸기까지. */
+    PROCESS_WINDOWS_RESTORE_LIMIT: Record<string, never>;
   }
 }
 
@@ -44,7 +46,9 @@ it("refuses the next preparation when restoring the supervisor times out", async
   helpers.restoreSupervisor(baseline, {});
   const settling = awaitedLater(rounds.settle());
   await folders.wait(restoreCalled.arrived, "PROCESS_WINDOWS_RESTORE_CALL");
-  await clock.whenOnlyScheduled(1_000);
+  await folders.step("PROCESS_WINDOWS_RESTORE_LIMIT", () =>
+    clock.whenOnlyScheduled(1_000)
+  );
   clock.advance(1_000);
   expect(await settling).toEqual([
     failureOf(StageTimeout, {

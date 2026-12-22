@@ -434,6 +434,7 @@ export default defineConfig([
       "tests/no-tick-wait": "error",
       "tests/no-margin-import": "error",
       "tests/no-unsignalled-fetch": "error",
+      "tests/no-bare-schedule-wait": "error",
     },
   },
   {

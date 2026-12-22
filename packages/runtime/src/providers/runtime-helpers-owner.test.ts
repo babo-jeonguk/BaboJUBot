@@ -2,7 +2,11 @@ import http from "node:http";
 import { hasErrorCode } from "@babojubot/contracts";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  testFolders,
+  TestResourceFailure,
+} from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import {
   acpWorkspace,
@@ -44,7 +48,7 @@ it("stops an ACP session left running and confirms its end before the round clos
     rounds.owner.make("runtime-helpers-owner-"),
     "ACP_FOLDER"
   );
-  const entered = rounds.owner.signal();
+  const entered = owner.signal();
   const entry = await acquireListener(
     rounds.owner,
     () =>
@@ -78,7 +82,9 @@ it("stops an ACP session left running and confirms its end before the round clos
       return value;
     })
   );
-  await rounds.owner.wait(entered.arrived, "ACP_PEER_ENTERED");
+  await owner.wait(entered.arrived, "ACP_PEER_ENTERED", {
+    unless: owner.observe(run, "the ACP session run"),
+  });
   expect(await rounds.settle()).toEqual([]);
   expect(ended).toBe(true);
   const { result } = await run;
@@ -89,4 +95,38 @@ it("stops an ACP session left running and confirms its end before the round clos
     usage: null,
     nextSession: null,
   });
+});
+
+it("fails waiting for the peer by name when the session ends before the peer enters", async () => {
+  const rounds = testedRoundsOn(owner, manualClock(), "process");
+  const root = await rounds.owner.within(
+    rounds.owner.make("runtime-helpers-owner-"),
+    "ACP_FOLDER"
+  );
+  const entered = owner.signal();
+  const { script } = await writeRecordingAcpPeer(rounds.owner, root, {
+    expectedArgs: ["acp"],
+    body: [
+      "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+      "  else if (msg.method === 'session/new') out({ id: msg.id, error: { code: -32000, message: 'refused' } });",
+    ].join("\n"),
+  });
+  const run = awaitedLater(
+    runOwnedAcpSession(
+      rounds.owner,
+      testAcpSessionOptions(root, [process.execPath, script]),
+      { ...request(), workspace: acpWorkspace(root) }
+    )
+  );
+  await expect(
+    owner.wait(entered.arrived, "ACP_PEER_ENTERED", {
+      unless: owner.observe(run, "the ACP session run"),
+    })
+  ).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "ENDED_BEFORE_ARRIVAL", what: "ACP_PEER_ENTERED" },
+    })
+  );
+  await run;
+  expect(await rounds.settle()).toEqual([]);
 });

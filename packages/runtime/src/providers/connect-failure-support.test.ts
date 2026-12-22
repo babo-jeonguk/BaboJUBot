@@ -28,6 +28,8 @@ declare module "@babojubot/process/test-support" {
     CONNECT_FAILURE_IO: Record<string, never>;
     /** 듣기를 시작하지 못한 서버가 그 실패를 알리기까지. */
     CONNECT_FAILURE_LISTEN: Record<string, never>;
+    /** 판정 정리의 놓기 단계 상한이 걸리기까지. */
+    CONNECT_FAILURE_RELEASE_LIMIT: Record<string, never>;
   }
 }
 
@@ -190,7 +192,9 @@ it.skipIf(process.platform === "win32")(
     await listening;
     const settling = awaitedLater(rounds.settle());
     await folders.wait(caught.arrived, "CLOSABLE_CLOSE");
-    await clock.whenOnlyScheduled(stageTierMs.step);
+    await folders.step("CONNECT_FAILURE_RELEASE_LIMIT", () =>
+      clock.whenOnlyScheduled(stageTierMs.step)
+    );
     clock.advance(stageTierMs.step);
     const errors = await settling;
     expect(errors).toEqual([

@@ -4949,6 +4949,41 @@ for (const [shape, [code, expected]] of Object.entries(fetchShapes))
       await reportedAs(code, place, fetchRule, expected, `${place}: ${shape}`);
   });
 
+// 수동 시계의 예약은 바깥 소유자의 단계 안에서 기다려, 예약이 생기지 않으면 단계 code로 실패한다.
+const scheduleRule = ["tests/no-bare-schedule-wait"];
+const bareSchedule = diagnostic("tests/no-bare-schedule-wait", "bare");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const scheduleShapes = {
+  "an awaited whenScheduled": [
+    `export const set = async (clock) => {\n  await clock.whenScheduled(100);\n};\n`,
+    [bareSchedule],
+  ],
+  "an awaited whenOnlyScheduled": [
+    `export const set = async (clock) => {\n  await clock.whenOnlyScheduled(100, 200);\n};\n`,
+    [bareSchedule],
+  ],
+  "a schedule wait inside an owner step": [
+    `export const set = (owner, clock) => owner.step("LIMIT_SET", () => clock.whenScheduled(100));\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(scheduleShapes))
+  test(`the bare schedule wait rule judges ${shape}`, async () => {
+    for (const place of [
+      "packages/db/src/runs.test.ts",
+      "packages/files/src/folder.test.ts",
+      "packages/runtime/src/providers/codex.test.ts",
+    ])
+      await reportedAs(
+        code,
+        place,
+        scheduleRule,
+        expected,
+        `${place}: ${shape}`
+      );
+  });
+
 // 항목이 있는지는 조회 실패 코드로 본다: existsSync는 다른 조회 실패도 "없음"으로 접는다.
 const existsRule = ["tests/no-exists-sync"];
 const existsCall = diagnostic("tests/no-exists-sync", "existsSync");

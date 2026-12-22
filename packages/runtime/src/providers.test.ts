@@ -12,6 +12,10 @@ declare module "@babojubot/process/test-support" {
     PROVIDER_MODELS_REFRESH: Record<string, never>;
     /** 시한이 지난 목록 요청이 실제로 취소되기까지. */
     PROVIDER_MODELS_ABORTED: Record<string, never>;
+    /** 목록 요청의 기다림 시한이 걸리기까지. */
+    PROVIDER_MODELS_WAIT_LIMIT: Record<string, never>;
+    /** 목록 요청의 기다림과 받기 시한이 걸리기까지. */
+    PROVIDER_MODELS_LIMITS_SET: Record<string, never>;
   }
 }
 
@@ -117,7 +121,9 @@ describe("listProviderModels", () => {
         listProviderModels(connection, limits)
       )
     );
-    await clock.whenScheduled(100);
+    await owner.step("PROVIDER_MODELS_WAIT_LIMIT", () =>
+      clock.whenScheduled(100)
+    );
     clock.advance(100);
     expect(await first).toEqual(fixed);
     late.open();
@@ -236,7 +242,9 @@ describe("listProviderModels", () => {
     );
     expect(started).toBe(true);
     // 답을 기다리는 시한이 먼저 지나 고정 목록으로 답하고, 받기는 제 시한까지 돈다.
-    await clock.whenOnlyScheduled(1_000, 100);
+    await owner.step("PROVIDER_MODELS_LIMITS_SET", () =>
+      clock.whenOnlyScheduled(1_000, 100)
+    );
     clock.advance(100);
     expect(await listing).toEqual(fixed);
     clock.advance(900);
