@@ -1,7 +1,6 @@
 import { watch } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import {
   createCodexProvider as unownedCodexProvider,
@@ -1279,13 +1278,10 @@ describe("one app-server connection per call", () => {
       });
       const turnStarted = folders.signal();
       const w = watch((activity) => {
-        if (
-          isDeepStrictEqual(activity, {
-            type: "progress",
-            text: "프로바이더가 작업을 시작했습니다.",
-          })
-        )
-          turnStarted.fire();
+        // 이 장면은 이전 스레드를 이어 가므로 제품의 첫 progress는 턴의 답을 받은 뒤에 온다.
+        // 새 세션으로 시작합니다 안내는 이어 가기가 실패할 때만 나온다.
+        const { type } = activity as { type: string };
+        if (type === "progress") turnStarted.fire();
       });
       const cancel = new AbortController();
       const running = awaitedLater(
