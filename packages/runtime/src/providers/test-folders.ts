@@ -505,7 +505,8 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
         stop.addEventListener("abort", () => ending(run, clock), {
           once: true,
         });
-        // 쓰는 쪽의 끝은 제품이 그 실행 시도에 단 신호뿐이다. 읽지 못하면 끝을 모르는 것으로 넘겨, 정리는 실행의 끝을 기다린다.
+        // 쓰는 쪽의 끝은 제품이 그 실행 시도에 단 신호뿐이다. 읽지 못하면 끝을 모르는 것으로 넘겨, 정리는 실패하고 이 실행 시도가
+        // 쓸 수 있는 것은 놓지 않는다(실행의 끝은 그 증거가 아니다).
         handOver(Promise.resolve(run).then(usersEnded));
         return unbroken(await run.done);
       },

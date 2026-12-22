@@ -735,7 +735,7 @@ export function ownerCore(
         phased.phase === "users" ? phased.users : undefined
       )
     );
-    // 쓰는 쪽의 끝을 확인하지 못한 호출이 아직 쓸 수 있는 것은 놓지 않고, 그 호출이 끝나면 그때 놓는다(정리 뒤라도).
+    // 쓰는 쪽의 끝을 확인하지 못한 호출이 아직 쓸 수 있는 것은 놓지 않고, 그 호출의 쓰는 쪽 끝이 늦게라도 정해지면 그때 놓는다.
     const unconfirmedUsers = new Set(
       started.flatMap((phased, index) =>
         usersEnds[index] === undefined ? [] : [phased.entry]
@@ -823,13 +823,23 @@ export function ownerCore(
       heldReleases.add(hold);
       return { late, hold };
     });
-    const releaseLate = ({
+    // 놓아도 된다는 증거는 쓰는 쪽의 끝(`ended: true`) 하나다: 호출 전체의 끝은 그 증거가 아니다. 신호가 거절되면 끝을 영영 모르므로
+    // 놓지 않고 붙든 채 둔다(다음 회차가 거절된다). 그 실패는 이미 `USERS_UNCONFIRMED`로 알렸다.
+    const releaseLate = async ({
       late: { entry, value, holders },
       hold,
-    }: (typeof holds)[number]) =>
-      Promise.all(holders.map((holder) => settled(holder.acquiring)))
-        .then(() => releaseOnce(entry, value))
-        .finally(() => heldReleases.delete(hold));
+    }: (typeof holds)[number]): Promise<boolean> => {
+      const ends = await Promise.all(
+        holders.map((holder) => holder.staged?.users)
+      );
+      if (!ends.every((end) => end?.ended === true)) return false;
+      try {
+        await releaseOnce(entry, value);
+      } finally {
+        heldReleases.delete(hold);
+      }
+      return true;
+    };
     const failedLate =
       ({ late }: (typeof holds)[number]) =>
       (failure: unknown) =>
@@ -839,11 +849,13 @@ export function ownerCore(
             { cause: failure }
           )
         );
-    // 사슬은 앞의 놓기가 끝난 뒤(실패해도) 다음을 놓는다.
+    // 사슬은 앞의 놓기가 끝난 뒤(실패해도) 다음을 놓는다. 앞을 놓지 않으면 그보다 먼저 얻은 것도 놓지 않는다.
     const releaseChain = ([first, ...after]: typeof holds): void => {
       if (first === undefined) return;
       releaseLate(first).then(
-        () => releaseChain(after),
+        (released) => {
+          if (released) releaseChain(after);
+        },
         (failure: unknown) => {
           failedLate(first)(failure);
           releaseChain(after);

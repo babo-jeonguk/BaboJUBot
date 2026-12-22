@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { failureOf } from "./failure-of-support.ts";
+import { failureOf, sameAs } from "./failure-of-support.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
@@ -67,6 +67,52 @@ function heldCall(owner: ReturnType<typeof opened>["owner"]) {
   );
   return { call, users, whole };
 }
+
+/** 쓰는 쪽의 신호를 시험이 거절하는 호출: `users.reject`로 신호가 거절되고 `whole`을 열면 호출이 끝난다. */
+function heldCallWithRefusedUsers(owner: ReturnType<typeof opened>["owner"]) {
+  const users = Promise.withResolvers<never>();
+  const usersEnded = awaitedLater(users.promise);
+  const whole = outer.gate();
+  const call = stagedCall(
+    owner,
+    async (_signal, handOver) => {
+      handOver(usersEnded);
+      await whole.wait(neverAborted);
+      return "result";
+    },
+    "a provider run",
+    runLimits
+  );
+  return { call, users, usersEnded, whole };
+}
+
+/** 앞 회차가 붙든 놓기 때문에 다음 회차가 거절되는지 본다. 거절한 회차도 열린 채라 시험이 `finish`로 닫는다. */
+const refusedWhileHeld = (open: () => void) =>
+  expect(() => open()).toThrow(
+    failureOf(TestResourceFailure, {
+      detail: { code: "EARLIER_ROUND_HELD", held: ["a listener"] },
+      cause: failureOf(TestResourceFailure, {
+        detail: {
+          code: "USERS_UNCONFIRMED",
+          what: "a provider run",
+          held: ["a listener"],
+        },
+      }),
+    })
+  );
+
+/** 붙든 놓기가 모두 끝나 다음 회차를 열 수 있게 되기까지. 놓기 신호 뒤 붙듦을 푸는 차례는 사건이 없어 묻는다. */
+const heldReleased = (held: () => readonly string[]) =>
+  outer.step(
+    "STAGED_RELEASE",
+    (signal) =>
+      pollFor(() => (held().length === 0 ? true : undefined), {
+        intervalMs: 1,
+        signal,
+        timers: realClock,
+      }),
+    { cancel: { endMs: stageTierMs.step } }
+  );
 
 it("counts a staged call by its users' end before the releases and its whole end beside them", async () => {
   const { owner, finish, cleanupMs } = opened();
@@ -187,7 +233,7 @@ it("starts the releases once a staged call's users ended and joins its whole end
 
 // 제품이 쓰는 쪽의 끝을 알리는 호출은 그 신호로만 놓기를 시작한다: 호출이 먼저 끝나도 그 신호가 오기 전에는 놓지 않는다.
 it("does not take a staged call's own end as the users' signal and fails keeping what it held", async () => {
-  const { clock, owner, finish, removed } = opened();
+  const { clock, owner, finish, open, held, removed } = opened();
   const order: string[] = [];
   const released = outer.signal();
   owner.adopt("a folder");
@@ -199,7 +245,7 @@ it("does not take a staged call's own end as the users' signal and fails keeping
     },
     "a listener"
   );
-  const { call, whole } = heldCall(owner);
+  const { call, users, whole } = heldCall(owner);
   whole.open();
   await owner.within(call, "STAGED_CALL_END");
   const cleaning = awaitedLater(finish("passed"));
@@ -222,8 +268,138 @@ it("does not take a staged call's own end as the users' signal and fails keeping
     })
   );
   expect(removed).toEqual([]);
+  refusedWhileHeld(open);
+  await finish("failed");
+  users.open();
   await outer.wait(released.arrived, "STAGED_RELEASE");
   expect(order).toEqual(["listener released"]);
+  await heldReleased(held);
+  open();
+  await finish("passed");
+});
+
+it("keeps what a staged call held when the call ends after its users' limit, until its users' signal comes", async () => {
+  const { clock, owner, finish, open, held } = opened();
+  const order: string[] = [];
+  const released = outer.signal();
+  owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+      released.fire();
+    },
+    "a listener"
+  );
+  const { users, whole } = heldCall(owner);
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.step("STAGED_SCHEDULED", () =>
+    clock.whenScheduled(runLimits.usersMs)
+  );
+  clock.advance(runLimits.usersMs);
+  whole.open();
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "USERS_UNCONFIRMED",
+        what: "a provider run",
+        held: ["a listener"],
+      },
+      cause: failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "ACQUISITION_USERS_END",
+        ms: runLimits.usersMs,
+      }),
+    })
+  );
+  refusedWhileHeld(open);
+  await finish("failed");
+  users.open();
+  await outer.wait(released.arrived, "STAGED_RELEASE");
+  expect(order).toEqual(["listener released"]);
+  await heldReleased(held);
+  open();
+  await finish("passed");
+});
+
+it("never releases what a staged call held when its users' signal is refused, even after the call ends", async () => {
+  const { owner, finish, open } = opened();
+  const order: string[] = [];
+  owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+    },
+    "a listener"
+  );
+  const refusedCall = heldCallWithRefusedUsers(owner);
+  const call = awaitedLater(refusedCall.call);
+  const reason = new Error("users unknown");
+  refusedCall.users.reject(reason);
+  refusedCall.whole.open();
+  await expect(finish("passed")).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "USERS_UNCONFIRMED",
+        what: "a provider run",
+        held: ["a listener"],
+      },
+      cause: sameAs(reason),
+    })
+  );
+  refusedWhileHeld(open);
+  await finish("failed");
+  await outer.wait(
+    outer.observe(call, "the staged call ending"),
+    "STAGED_CALL_END"
+  );
+  await call;
+  refusedWhileHeld(open);
+  await finish("failed");
+  expect(order).toEqual([]);
+});
+
+it("keeps an independent release a staged call may still use until its users' signal comes", async () => {
+  const { clock, owner, finish, open, held } = opened();
+  const order: string[] = [];
+  const released = outer.signal();
+  owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+      released.fire();
+    },
+    "a listener",
+    { independent: true }
+  );
+  const { users, whole } = heldCall(owner);
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.step("STAGED_SCHEDULED", () =>
+    clock.whenScheduled(runLimits.usersMs)
+  );
+  clock.advance(runLimits.usersMs);
+  whole.open();
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "USERS_UNCONFIRMED",
+        what: "a provider run",
+        held: ["a listener"],
+      },
+      cause: failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "ACQUISITION_USERS_END",
+        ms: runLimits.usersMs,
+      }),
+    })
+  );
+  refusedWhileHeld(open);
+  await finish("failed");
+  users.open();
+  await outer.wait(released.arrived, "STAGED_RELEASE");
+  expect(order).toEqual(["listener released"]);
+  await heldReleased(held);
+  open();
+  await finish("passed");
 });
 
 it("releases what a staged call held once its users' signal comes after the call ended", async () => {
@@ -319,7 +495,7 @@ it("keeps what a staged call may still use when its users' end does not come in 
     },
     "a listener"
   );
-  const { whole } = heldCall(owner);
+  const { users, whole } = heldCall(owner);
   // 호출을 시작한 뒤에 얻은 것은 호출이 받지 않았다.
   owner.acquire(
     () => "later",
@@ -369,7 +545,8 @@ it("keeps what a staged call may still use when its users' end does not come in 
     })
   );
   expect(order).toEqual(["later released"]);
-  // 호출이 늦게라도 끝나면 붙잡아 둔 것을 그때 놓는다.
+  // 쓰는 쪽의 신호가 오면 붙잡아 둔 것을 그때 놓는다.
+  users.open();
   whole.open();
   await outer.wait(listenerReleased.arrived, "STAGED_RELEASE");
   expect(order).toEqual(["later released", "listener released"]);
@@ -377,7 +554,7 @@ it("keeps what a staged call may still use when its users' end does not come in 
 });
 
 // 늦게 얻은 것은 먼저 얻은 것에 기댈 수 있다: 붙잡았다가 늦게 놓는 것들도 늦게 얻은 것부터 하나씩 놓는다.
-it("releases what an unconfirmed call held in reverse order, one after the other, once the call ends", async () => {
+it("releases what an unconfirmed call held in reverse order, one after the other, once its users' signal comes", async () => {
   const { clock, owner, finish } = opened();
   const order: string[] = [];
   const laterReleasing = outer.signal();
@@ -401,7 +578,7 @@ it("releases what an unconfirmed call held in reverse order, one after the other
     },
     "a later resource"
   );
-  const { whole } = heldCall(owner);
+  const { users, whole } = heldCall(owner);
   const cleaning = awaitedLater(finish("passed"));
   await outer.step("STAGED_SCHEDULED", () =>
     clock.whenScheduled(runLimits.usersMs)
@@ -433,6 +610,7 @@ it("releases what an unconfirmed call held in reverse order, one after the other
       ],
     })
   );
+  users.open();
   whole.open();
   await outer.wait(laterReleasing.arrived, "STAGED_RELEASE");
   // 늦게 얻은 것의 놓기가 붙잡힌 동안 먼저 얻은 것은 놓기를 시작하지 않는다(놓기 신호는 다음 차례에만 온다).
@@ -458,7 +636,7 @@ it("does not start the next round while an earlier round still holds what an unc
     },
     "a listener"
   );
-  const { whole } = heldCall(owner);
+  const { users, whole } = heldCall(owner);
   const cleaning = awaitedLater(finish("passed"));
   await outer.step("STAGED_SCHEDULED", () =>
     clock.whenScheduled(runLimits.usersMs)
@@ -490,38 +668,17 @@ it("does not start the next round while an earlier round still holds what an unc
       ],
     })
   );
-  const refusedWhileHeld = () =>
-    expect(() => open()).toThrow(
-      failureOf(TestResourceFailure, {
-        detail: { code: "EARLIER_ROUND_HELD", held: ["a listener"] },
-        cause: failureOf(TestResourceFailure, {
-          detail: {
-            code: "USERS_UNCONFIRMED",
-            what: "a provider run",
-            held: ["a listener"],
-          },
-        }),
-      })
-    );
   // 거절한 회차도 열어 두어, 러너가 그 회차를 닫는다.
-  refusedWhileHeld();
+  refusedWhileHeld(open);
   await finish("failed");
   // 붙든 놓기가 도는 동안에도 다음 회차는 시작하지 않는다.
+  users.open();
   whole.open();
   await outer.wait(listenerReleasing.arrived, "STAGED_RELEASE");
-  refusedWhileHeld();
+  refusedWhileHeld(open);
   await finish("failed");
   releaseEnds.open();
-  await outer.step(
-    "STAGED_RELEASE",
-    (signal) =>
-      pollFor(() => (held().length === 0 ? true : undefined), {
-        intervalMs: 1,
-        signal,
-        timers: realClock,
-      }),
-    { cancel: { endMs: stageTierMs.step } }
-  );
+  await heldReleased(held);
   open();
   owner.adopt("a later folder");
   await finish("passed");
