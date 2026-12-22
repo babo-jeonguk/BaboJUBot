@@ -305,6 +305,8 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_USERS_ENDED: Record<string, never>;
     /** 이 컴퓨터의 실행이 조직 폴더에 로그인을 쓰는 자리에 닿기까지. */
     CONTAINER_LOGIN_COPY_HELD: Record<string, never>;
+    /** 입력이 닫힌 프로그램이 `left:end` 지점에 닿기까지. */
+    CONTAINER_LEFT_END: Record<string, never>;
     /** 맡긴 컨테이너 실행 시도가 끝나기까지. */
     CONTAINER_RUN_END: Record<string, never>;
     /** 모의 상류가 요청을 받거나 붙잡은 요청이 끊기기까지. */
@@ -499,14 +501,9 @@ const leftBehind = (held: string) => {
   process.stdin.once("data", () => process.exit(0));
   // Cancelled: the input closes, and the program ends when the test lets it.
   process.stdin.on("end", async () => {
-    try {
-      const { enterFixturePoint } = await import(${points});
-      await enterFixturePoint(JSON.parse(process.argv[2]), "left:end", "exit").released;
-      process.exit(0);
-    } catch (error) {
-      process.stderr.write(String(error) + "\\n");
-      process.exit(1);
-    }
+    const { enterFixturePoint } = await import(${points});
+    await enterFixturePoint(JSON.parse(process.argv[2]), "left:end", "exit").released;
+    process.exit(0);
   });
 `;
 };
@@ -1001,6 +998,9 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
 
     await folders.step("CONTAINER_CLOCK", () => clock.whenScheduled(2_000));
     expect(clock.scheduled()).toEqual([2_000]);
+    await fixturePoints.scene().reached("left:end", "CONTAINER_LEFT_END", {
+      endsWith: finished,
+    });
     clock.advance(1_500);
     // The program ends 1.5 s after the cancel, before the stop timer.
     fixturePoints.scene().release("exit");
