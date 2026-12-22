@@ -1,5 +1,5 @@
 import { assert, expect, it } from "vitest";
-import { neverAborted } from "@babojubot/process/test-cleanup";
+import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { callUsers, callUsersEnded } from "./users-ended.ts";
 
@@ -90,8 +90,11 @@ it("fails a call's users' end with the cause when a user it added fails", async 
   const broken = new Error("the signal broke");
   users.add(Promise.reject(broken));
   users.close();
+  const record = callUsersEnded(control);
+  assert(record, "the closed call has no users' record");
+  const ended = awaitedLater(record);
   const ending = folders.acquire(
-    () => callUsersEnded(control) ?? Promise.resolve(),
+    () => ended,
     "ends by itself",
     "the call's users"
   );

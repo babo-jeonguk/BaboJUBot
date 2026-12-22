@@ -4183,6 +4183,11 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
   it("waits for the relay's held tools work before telling the isolation probe's users ended, when its docker client was not confirmed stopped", async () => {
     const tools = folders.gate();
     const hub = attachedRelayHub(folders, { held: tools.wait(neverAborted) });
+    const seen = {
+      toolsAnswered: false,
+      toolsOpened: false,
+      usersAfterTools: false,
+    };
     const stub: TreeStub = {
       ran: [],
       result: async () => {
@@ -4205,21 +4210,26 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
           throw new Error("the probe command did not mount its relay");
         await folders.step(
           "CONTAINER_IO",
-          () =>
+          (signal) =>
             new Promise<void>((resolve, reject) => {
               const request = http.get(
                 {
                   socketPath: path.join(source, "tools.sock"),
                   path: "/api/tools/mcp",
+                  signal,
                 },
                 (answer) => {
                   answer.once("error", reject);
-                  answer.once("end", () => resolve());
+                  answer.once("end", () => {
+                    seen.toolsAnswered = true;
+                    resolve();
+                  });
                   answer.resume();
                 }
               );
               request.once("error", reject);
-            })
+            }),
+          { cancel: { endMs: stageTierMs.step } }
         );
         throw new Error("the docker client was left");
       },
@@ -4230,7 +4240,6 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       owner: "owner-test",
       relay: hub,
     });
-    const seen = { toolsOpened: false, usersAfterTools: false };
     let running!: ProbeRun;
     const probed = providers.ownCall(
       neverAborted,
@@ -4252,9 +4261,25 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       "the probe's users ended"
     );
     expect(usersEndedOf(running)).toBeDefined();
+    // 실행기는 대역이 던진 오류를 끝남 정보로만 남기므로, 끄기를 확인하지 못한 두 실패의 모양과 도구 요청이 답을 받은 기록으로 본다.
     expect(await folders.rejection(probed, "CONTAINER_PROBE")).toEqual(
-      failureOf(AggregateError, {})
+      failureOf(AggregateError, {
+        errors: [
+          failureOf(DockerCommandFailure, {
+            code: "PROBE_CONTAINER_FAILED",
+            failure: "not-confirmed-stopped",
+          }),
+          failureOf(ContainerLeaseFailure, {
+            code: "CREATION_UNCONFIRMED",
+            cause: failureOf(DockerCommandFailure, {
+              code: "CLIENT_NOT_CONFIRMED_STOPPED",
+              failure: "not-confirmed-stopped",
+            }),
+          }),
+        ],
+      })
     );
+    expect(seen.toolsAnswered).toBe(true);
     seen.toolsOpened = true;
     tools.open();
     await folders.wait(users, "CONTAINER_USERS_ENDED");

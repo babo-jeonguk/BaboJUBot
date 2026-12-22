@@ -103,7 +103,7 @@ export type DockerFixtureDetail =
 function fixtureMessage(detail: DockerFixtureDetail) {
   switch (detail.code) {
     case "COMMAND_FAILED":
-      return `docker ${detail.operation} failed (exit ${detail.exitCode}, signal ${detail.signal}${detail.killed ? ", killed" : ""}): ${detail.stderrTail}`;
+      return `docker ${detail.operation} failed (exit ${detail.exitCode}, signal ${detail.signal}${detail.killed ? ", killed" : ""})${detail.stderrTail === "" ? "" : `: ${detail.stderrTail}`}`;
     case "OUTPUT_INVALID":
       return `docker ${detail.operation} printed what the fixture cannot read`;
     case "BASE_MOVED":
