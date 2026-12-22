@@ -395,6 +395,20 @@ it("refuses a wrong request with its own diagnostic even when the engine would f
   });
 });
 
+it("fails an image inspect of a missing image with the planned failure before answering missing", async () => {
+  const engine = await fakeEngine({ fail: { "image inspect": 7 } });
+  for (const format of ["{{.Id}}", "[{{json .Id}},{{json .Config.Labels}}]"]) {
+    const run = await runFake(engine, [
+      "image",
+      "inspect",
+      "--format",
+      format,
+      "node:not-prepared",
+    ]);
+    expect(run.code).toBe(7);
+  }
+});
+
 it("refuses an invocation filter with no value", async () => {
   const engine = await fakeEngine();
   const command = [

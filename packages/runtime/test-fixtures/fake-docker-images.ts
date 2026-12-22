@@ -122,25 +122,21 @@ switch (command) {
       args.length !== 5 ||
       args[2] !== "--format" ||
       format === undefined ||
-      ref === undefined
+      ref === undefined ||
+      (format !== "{{.Id}}" &&
+        format !== "[{{json .Id}},{{json .Config.Labels}}]")
     )
       await unsupported();
+    if (failure !== undefined) endWithFailure(failure);
+    const id = idOf(ref);
     if (format === "{{.Id}}") {
-      const id = idOf(ref);
       if (id === undefined) missing();
-      if (failure !== undefined) endWithFailure(failure);
       console.log(id);
       break;
     }
-    if (format === "[{{json .Id}},{{json .Config.Labels}}]") {
-      const id = idOf(ref);
-      const image = id === undefined ? undefined : state.images[id];
-      if (id === undefined || image === undefined) missing();
-      if (failure !== undefined) endWithFailure(failure);
-      console.log(JSON.stringify([id, image.labels]));
-      break;
-    }
-    await unsupported();
+    const image = id === undefined ? undefined : state.images[id];
+    if (id === undefined || image === undefined) missing();
+    console.log(JSON.stringify([id, image.labels]));
     break;
   }
   case "build": {
