@@ -26,7 +26,11 @@ import {
   stageTierMs,
 } from "@babojubot/process/test-support";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
-import { hasErrorCode } from "@babojubot/contracts";
+import {
+  attemptEach,
+  combinedFailure,
+  hasErrorCode,
+} from "@babojubot/contracts";
 
 // `credential-relay.ts`가 상류로 여는 연결을 시험이 정한 오류로 실패시킬 수 있게 한다.
 vi.mock("node:http", async (importOriginal) =>
@@ -531,35 +535,52 @@ async function streamed(
     "CREDENTIAL_RELAY_ANSWER"
   );
   const cancelOnAbort = (signal: AbortSignal) => {
+    const state: { cancelled?: Promise<void> } = {};
     const cancel = () => {
-      reader.cancel(signal.reason).catch((error: unknown) => {
-        if (!expectedCancel(error)) throw error;
-      });
+      state.cancelled = awaitedLater(
+        reader.cancel(signal.reason).catch((error: unknown) => {
+          if (!expectedCancel(error)) throw error;
+        })
+      );
     };
     signal.addEventListener("abort", cancel, { once: true });
-    return () => signal.removeEventListener("abort", cancel);
+    return async () => {
+      signal.removeEventListener("abort", cancel);
+      await state.cancelled;
+    };
+  };
+  // 취소 약속을 떨어진 체인이 아니라 읽기 단계가 기다려, 예기치 않은 취소 실패가 그 단계의 실패로 남게 한다.
+  const readWithCancel = async <T>(
+    signal: AbortSignal,
+    read: () => Promise<T>
+  ): Promise<T> => {
+    const stop = cancelOnAbort(signal);
+    const outcome: { value: T }[] = [];
+    const failures = await attemptEach([
+      async () => {
+        outcome.push({ value: await read() });
+      },
+      stop,
+    ]);
+    const [done] = outcome;
+    if (failures.length > 0 || done === undefined)
+      throw combinedFailure(failures, "the stream read and its cancel failed");
+    return done.value;
   };
   return {
     status: response.status,
     next: () =>
       owner.step(
         "CREDENTIAL_RELAY_STREAM_READ",
-        (signal) => {
-          const stop = cancelOnAbort(signal);
-          return reader.read().finally(stop);
-        },
+        (signal) => readWithCancel(signal, () => reader.read()),
         { cancel: { endMs: stageTierMs.step } }
       ),
     rest: () => {
       const ending = owner.acquire(
-        async (signal) => {
-          const stop = cancelOnAbort(signal);
-          try {
+        async (signal) =>
+          readWithCancel(signal, async () => {
             for (;;) if ((await reader.read()).done) return "ended";
-          } finally {
-            stop();
-          }
-        },
+          }),
         "ends by itself",
         "the rest of the relay's stream",
         { cancel: { endMs: stageTierMs.step } }
@@ -783,12 +804,10 @@ describe("the credential relay", () => {
 
   it("closes the upstream stream when the test ends the streamed answer", async () => {
     const { up, relay, url } = await setup();
-    const cut = new AbortController();
     const stream = await streamed(
       url,
       relay.grant(scope()).token,
-      "/v1/stream",
-      { cutBy: cut }
+      "/v1/stream"
     );
     expect(new TextDecoder().decode((await stream.next()).value)).toContain(
       "first"
