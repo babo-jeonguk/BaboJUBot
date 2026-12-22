@@ -23,6 +23,7 @@ import {
   calls,
   createSteps,
   goal,
+  idle,
   proposeScript,
   researchingSteps,
   scriptedAgents,
@@ -762,6 +763,8 @@ describe("channel replies", () => {
           `/api/organizations/${org.id}/results/${message.sourceId}/decision`,
           body
         );
+      // 변경 요청이 이기면 다음 실행이 스스로 결과를 다시 내지 않도록 맥락만 읽게 한다.
+      agents.queue(org.lead.id, idle);
       const leadRuns = agents.of(org.lead.id).length;
 
       const results = await Promise.all([
