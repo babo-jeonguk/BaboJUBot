@@ -74,6 +74,8 @@ async function containerScene(relay: RelayHub) {
     endedAfterDone: false,
     toolsReleased: false,
     toolsReleasedAtNotice: false,
+    handled: false,
+    handledAtNotice: false,
   };
   const finished = folders.acquire(
     (stop) => {
@@ -103,6 +105,7 @@ async function containerScene(relay: RelayHub) {
         onFrame: async (frame) => {
           frames.push(frame);
           await frameGate.wait(neverAborted);
+          seen.handled = true;
           handled.fire();
         },
       });
@@ -122,6 +125,7 @@ async function containerScene(relay: RelayHub) {
       seen.ended = true;
       seen.endedAfterDone = seen.done;
       seen.toolsReleasedAtNotice = seen.toolsReleased;
+      seen.handledAtNotice = seen.handled;
     }),
     "the run's users ended"
   );
@@ -149,11 +153,11 @@ it("tells that a container run's users ended after its frames are handled, witho
     folders.within(scene.finished, "PROCESS_USERS_DONE"),
     (async () => {
       await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
-      // 지우기는 시작했지만 프레임 처리가 아직 돈다.
+      // 지우기는 시작했지만 프레임 처리가 아직 돈다. 알림이 처리 끝을 기다렸는지는 알림 쪽 기록(handledAtNotice)이 보인다.
       expect(scene.frames).toEqual([{ n: 1 }]);
-      expect(scene.seen.ended).toBe(false);
       scene.openFrames();
       await folders.wait(scene.users, "PROCESS_USERS_ENDED");
+      expect(scene.seen.handledAtNotice).toBe(true);
       await scene.releaseRemoval();
     })(),
   ]);
@@ -179,6 +183,8 @@ it("tells that a container run's users ended only with the run's end when its re
     endedAfterDone: true,
     toolsReleased: true,
     toolsReleasedAtNotice: true,
+    handled: true,
+    handledAtNotice: true,
   });
   expect(done).toEqual(expect.objectContaining({ broken: false, ended: true }));
 });
@@ -204,6 +210,8 @@ it("does not tell that a container run's users ended while a tools request it st
     endedAfterDone: true,
     toolsReleased: true,
     toolsReleasedAtNotice: true,
+    handled: true,
+    handledAtNotice: true,
   });
   expect(done).toEqual(expect.objectContaining({ broken: false, ended: true }));
 });
