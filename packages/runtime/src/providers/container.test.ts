@@ -94,6 +94,7 @@ import {
   codexCallLimits,
   openCodeCallLimits,
   containerCallLimits,
+  stderrJsonLines,
 } from "./test-support.ts";
 import {
   failingConnectsDuring,
@@ -387,17 +388,6 @@ function expectUnverified(
   expect(error).not.toContain(leftLogin);
 }
 const fixture = (name: string) => path.resolve("test-fixtures", name);
-/** 표준 오류의 빈 줄이 아닌 줄을 JSON으로 읽는다. JSON이 아닌 줄이 있으면 던진다. */
-function stderrJsonLines(stderr: string): unknown[] {
-  return stderr
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => {
-      const parsed: unknown = JSON.parse(line);
-      return parsed;
-    });
-}
-
 async function setup(programs: Record<string, string[]>, base = tmpdir()) {
   // 임시 폴더가 링크 뒤에 있으면(macOS) 그 실제 경로로 둔다. 링크 뒤 데이터 폴더는 container-mounts 시험이 본다.
   const made = await folders.within(

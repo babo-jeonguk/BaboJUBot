@@ -355,7 +355,6 @@ const addFactoryLoads = (
   } else factories.push({ mocked, loads: found.loads, helpers: found.helpers });
 };
 
-/** `vi`를 `vi.이름` 말고 다른 모양(별칭, 구조 분해, 계산한 이름, 값으로 넘김)으로 쓰면 그 자리의 적재를 볼 수 없다. */
 /** 바로 불러야만 적재·대역을 볼 수 있는 `vi`의 이름. 값으로 넘기거나 담으면 그 부름을 따라갈 수 없다. */
 const viLoadingNames = new Set([
   "mock",
@@ -365,8 +364,8 @@ const viLoadingNames = new Set([
 ]);
 
 /**
- * `vi`는 `vi.이름` 멤버로만 받고, 적재·대역 이름은 그 멤버가 바로 부르는 callee일 때만 받는다. 형 질의(`typeof vi`)만 형 자리로
- * 건너뛴다. 나머지 모양(별칭, 형 단언으로 감쌈, 계산한 이름, 값으로 넘김)은 그 자리의 적재를 볼 수 없다.
+ * `vi`는 `vi.이름` 멤버로만 받고, 적재·대역 이름은 그 멤버가 바로 부르는 callee일 때만 받는다. 값을 쓰지 않는 형 질의·선언 이름·import
+ * 이름은 건너뛴다. 나머지 모양(별칭, 구조 분해, 형 단언으로 감쌈, 계산한 이름, 값으로 넘김)은 그 자리의 적재를 볼 수 없다.
  */
 const viReferenceRefusal = (node: Node): string | undefined => {
   const parent = field(node, "parent");

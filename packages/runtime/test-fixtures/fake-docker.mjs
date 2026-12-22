@@ -341,7 +341,7 @@ if (request.kind === "run") {
   }
   if (request.kind === "image inspect") {
     record({ args });
-    process.stdout.write(await stored("runner-version", "2"));
+    process.stdout.write((await stored("runner-version", "2")) + "\n");
     process.exit(await afterOutput(0));
   }
   // `ps` is a list that finds nothing here; only this named shape answers empty.

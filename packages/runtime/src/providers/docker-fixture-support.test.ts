@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { runnerVersion } from "./container.ts";
+import { stderrJsonLines } from "./test-support.ts";
 import {
   DockerFixtureFailure,
   fixtureRecipe,
@@ -373,17 +374,6 @@ async function fakeDocker(programs: Record<string, string[]> = {}) {
       { cancel: { endMs: stageTierMs.step } }
     );
   return { root, run };
-}
-
-/** 표준 오류의 빈 줄이 아닌 줄을 JSON으로 읽는다. JSON이 아닌 줄이 있으면 던진다. */
-function stderrJsonLines(stderr: string): unknown[] {
-  return stderr
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => {
-      const parsed: unknown = JSON.parse(line);
-      return parsed;
-    });
 }
 
 it.each([
