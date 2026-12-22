@@ -96,7 +96,7 @@ it("launches a container once", async () => {
   await ended(() => lease.end());
 });
 
-it("removes a launched container only after its creation command has closed, once for every caller", async () => {
+it("removes a launched container once when several callers end it, and gives them the same promise", async () => {
   const { settings, calls } = await fakeEngine();
   const lease = reserveContainer(settings);
   const creation = folders.gate();
@@ -192,10 +192,10 @@ it.each([
   }
 );
 
-it("waits for the creation command's close when its end is asked while it is being made", async () => {
+it("fails the end with CREATION_UNCONFIRMED when it is asked while the container is being made and the creation close is rejected", async () => {
   const { settings, calls } = await fakeEngine();
   const lease = reserveContainer(settings);
-  const creation = folders.gate();
+  const unconfirmed = new Error("the docker client was not confirmed stopped");
   const endAsked = () =>
     folders.acquire(
       () => lease.end(),
@@ -208,13 +208,14 @@ it("waits for the creation command's close when its end is asked while it is bei
       asked = endAsked();
       return "creating";
     },
-    () => creation.wait(neverAborted)
+    () => Promise.reject(unconfirmed)
+  );
+  const failure = await folders.rejection(asked!, "CONTAINER_LEASE_END");
+  expect(failure).toEqual(
+    failureOf(ContainerLeaseFailure, {
+      detail: { code: "CREATION_UNCONFIRMED", container: lease.name },
+      cause: sameAs(unconfirmed),
+    })
   );
   expect(await calls()).toEqual([]);
-  creation.open();
-  await folders.within(asked!, "CONTAINER_LEASE_END");
-  expect(await calls()).toEqual([
-    ["rm", "-f", lease.name],
-    ["container", "inspect", lease.name],
-  ]);
 });
