@@ -7,7 +7,11 @@ import {
   type TieredArmingOwner,
 } from "@babojubot/process/call-arming";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
-import { loggedCauses, loggedCodes } from "@babojubot/process/test-support";
+import {
+  entryState,
+  loggedCauses,
+  loggedCodes,
+} from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { EmbeddedPostgresFailure, ephemeralCluster } from "./embedded.ts";
 import { acquireEmbeddedCluster } from "./testing.ts";
@@ -323,9 +327,9 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
     expect(ownerReadFails.failedAt).toEqual([path.join(owners, "1")]);
     expect(
       await owner.step("OWNER_RECORD_IO", async () =>
-        fs.existsSync(options.dataDir)
+        entryState(options.dataDir)
       )
-    ).toBe(true);
+    ).toBe("present");
     expect(
       await owner.step("OWNER_RECORD_IO", async () => fs.readdirSync(owners))
     ).toEqual(["1"]);

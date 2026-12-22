@@ -11,7 +11,6 @@ import {
 } from "node:fs/promises";
 import {
   copyFileSync,
-  existsSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -76,6 +75,7 @@ import {
   ownedTreeRun,
 } from "@babojubot/process/test-cleanup";
 import {
+  entryState,
   insideFolder,
   manualClock,
   outerMarginMs,
@@ -2744,10 +2744,10 @@ describe.skipIf(process.platform === "win32")(
       await folders.step(
         "CONTAINER_IO",
         (signal) =>
-          pollUntilStopped(() => existsSync(`${hold}.reached`) || undefined, {
-            intervalMs: 10,
-            signal,
-          }),
+          pollUntilStopped(
+            () => entryState(`${hold}.reached`) === "present" || undefined,
+            { intervalMs: 10, signal }
+          ),
         { cancel: { endMs: outerMarginMs } }
       );
       // 옮기기가 끝나지 않은 동안 같은 조직의 격리 실행이 시작해, 옮기기를 기다린다고 알린 자리에서 멈춘다.

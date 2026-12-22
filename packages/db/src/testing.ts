@@ -14,7 +14,10 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { getBinaries } from "embedded-postgres";
 import { folderMakeMs, isTieredCall } from "@babojubot/process/test-cleanup";
-import { acquireRunFolder } from "@babojubot/process/run-folder";
+import {
+  acquireRunFolder,
+  refuseRealUserInRunFolder,
+} from "@babojubot/process/run-folder";
 import { runSuiteSetup } from "@babojubot/process/testing";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
@@ -354,6 +357,9 @@ export function acquireEmbeddedCluster(
     start = () => startEmbeddedCluster(options),
     what = "an embedded cluster",
   } = choices;
+  // 실제 Postgres를 띄울 때만 본다: 대역 시작은 실행 단위 폴더 아래 폴더를 써도 된다.
+  if (choices.start === undefined)
+    refuseRealUserInRunFolder(options.dataDir, what);
   // 정지는 이 획득의 놓기만 부른다: 시작이 돌려준 cluster는 이 클로저가 쥐고, 본문에는 정지를 뺀 새 값을 돌려준다.
   let started: EmbeddedCluster | undefined;
   const begin = async (): Promise<Omit<EmbeddedCluster, "stop">> => {
@@ -420,6 +426,8 @@ export function acquireEmbeddedDatabase(
     start = () => openDatabase({ embedded }),
     what = "an embedded database",
   } = choices;
+  if (choices.start === undefined)
+    refuseRealUserInRunFolder(embedded.dataDir, what);
   const opening = ownedOpening(start, "the database to close");
   if (isTieredCall(args))
     return tieredEmbedded(args[0], embedded, args[2] ?? {}, what, {

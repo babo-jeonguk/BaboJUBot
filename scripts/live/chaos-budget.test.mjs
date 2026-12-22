@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -16,7 +15,11 @@ import {
   writeBudget,
   writeSecretFile,
 } from "./chaos-budget.mjs";
-import { permissionDenial, stageTierMs } from "@babojubot/process/test-support";
+import {
+  entryState,
+  permissionDenial,
+  stageTierMs,
+} from "@babojubot/process/test-support";
 import { failureCode } from "@babojubot/contracts";
 
 // CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로 권한 거부 시험을 필수로 정한다.
@@ -56,7 +59,7 @@ async function withGate(owner, prepare, check, readiness) {
   // 권한을 뺀 파일도 정리 때 지울 수 있게 되돌린다(폴더 권한은 그대로라 지우기는 된다). 소유자는 이 단계를 돈 뒤에 폴더를 지운다.
   owner.own(async () => {
     for (const file of [files.budgetFile, files.controlFile])
-      if (existsSync(file)) chmodSync(file, 0o600);
+      if (entryState(file) === "present") chmodSync(file, 0o600);
   }, "restoring the budget files' permissions");
   writeBudget(files.budgetFile, budget);
   prepare(files);
@@ -111,7 +114,7 @@ ownedTest(
       async ({ refusal, executed, tokenFile }) => {
         assert.ok((await refusal()) instanceof SyntaxError);
         assert.deepEqual(executed, []);
-        assert.equal(existsSync(tokenFile), false);
+        assert.equal(entryState(tokenFile), "absent");
       }
     );
   }
@@ -127,7 +130,7 @@ ownedTest(
       async ({ refusal, executed, tokenFile }) => {
         assert.equal(failureCode(await refusal()), "EISDIR");
         assert.deepEqual(executed, []);
-        assert.equal(existsSync(tokenFile), false);
+        assert.equal(entryState(tokenFile), "absent");
       }
     );
   }
@@ -146,7 +149,7 @@ ownedTest(
       async ({ refusal, executed, tokenFile }) => {
         assert.equal(failureCode(await refusal()), "EACCES");
         assert.deepEqual(executed, []);
-        assert.equal(existsSync(tokenFile), false);
+        assert.equal(entryState(tokenFile), "absent");
       }
     );
   },

@@ -2187,6 +2187,41 @@ const noTickWait = {
   },
 };
 
+const noExistsSync = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "judge whether an entry is there by its lookup failure code, not by existsSync",
+    },
+    schema: [],
+    messages: {
+      existsSync:
+        '`existsSync`는 권한 거절 같은 조회 실패도 false로 접어, 항목이 없다는 단언이 다른 실패에도 통과합니다. `entryState`(@babojubot/process/test-support)로 "present"·"absent"를 보세요. ENOENT만 없음이고 다른 조회 실패는 던집니다.',
+    },
+  },
+  create(context) {
+    const report = (node) => context.report({ node, messageId: "existsSync" });
+    return {
+      ImportSpecifier(node) {
+        const source = node.parent.source.value;
+        if (
+          (source === "fs" || source === "node:fs") &&
+          node.imported.type === "Identifier" &&
+          node.imported.name === "existsSync"
+        )
+          report(node);
+      },
+      "MemberExpression[property.type='Identifier'][property.name='existsSync']"(
+        node
+      ) {
+        report(node);
+      },
+    };
+  },
+};
+
 const noStateBetweenTests = {
   meta: {
     /** @type {"problem"} */
@@ -5267,5 +5302,6 @@ export default {
     "launch-through-own-child": launchThroughOwnChild,
     "owned-test-shape": ownedTestShape,
     "no-tick-wait": noTickWait,
+    "no-exists-sync": noExistsSync,
   },
 };

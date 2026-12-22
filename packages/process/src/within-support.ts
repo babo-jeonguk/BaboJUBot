@@ -221,6 +221,8 @@ export interface StageCodes {
   SUITE_PREPARE: Record<string, never>;
   /** 테스트 실행 단위 폴더를 만드는 단계(`acquireRunFolder`). */
   RUN_FOLDER: Record<string, never>;
+  /** 실행 단위 폴더가 지워졌는지 보는 단계. */
+  RUN_FOLDER_CHECK: Record<string, never>;
   /** 생명선의 프로그램이 이름을 알리며 연결하기까지. */
   LIFELINE_CONNECT: Record<string, never>;
   /** 생명선의 연결이 닫히기까지(그 프로그램이 끝나기까지). */

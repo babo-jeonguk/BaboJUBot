@@ -1,5 +1,4 @@
 import { once } from "node:events";
-import { existsSync } from "node:fs";
 import { detailOf, expect } from "./failure-of.ts";
 import {
   awaitedLater,
@@ -7,7 +6,11 @@ import {
   ownedStep,
   withOwner,
 } from "@babojubot/process/test-cleanup";
-import { outerMarginMs, within } from "@babojubot/process/test-support";
+import {
+  entryState,
+  outerMarginMs,
+  within,
+} from "@babojubot/process/test-support";
 import { ClockSetFailure, startIsolatedServer } from "./isolated-server.ts";
 import { goalInput, leadRun } from "./organization.ts";
 import { test } from "./owner.ts";
@@ -44,7 +47,7 @@ test("stopping a server that is still running succeeds after it stops its Postgr
       ),
     serverScopeMs
   );
-  expect(existsSync(stopped.folder)).toBe(false);
+  expect(entryState(stopped.folder)).toBe("absent");
 });
 
 const selfEndScopeMs = serverScopeMs + exitWaitMs;
@@ -92,7 +95,7 @@ test("a server that ended on its own during the test fails the teardown, even wi
       ),
     selfEndScopeMs
   );
-  expect(existsSync(ended.folder)).toBe(false);
+  expect(entryState(ended.folder)).toBe("absent");
 });
 
 test("a clock server records and cuts days by the time the test sets, not the wall clock", async ({

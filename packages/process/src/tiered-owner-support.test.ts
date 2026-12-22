@@ -1,7 +1,7 @@
 import { ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { assert, expect, expectTypeOf, it, vi } from "vitest";
@@ -14,7 +14,7 @@ import {
 import { StageTimeout, stagesOf } from "./stage-timeout.ts";
 import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
-import { manualClock } from "./test-support.ts";
+import { entryState, manualClock } from "./test-support.ts";
 import { outerMarginMs, stageTierMs, type TierName } from "./test-tiers.ts";
 import {
   testedRoundsOn,
@@ -862,7 +862,10 @@ it("removes the folders an acquisition names together, and keeps every folder wh
     "TIERED_ACQUIRED"
   );
   await removing.finish("passed");
-  expect(pair.map((folder) => existsSync(folder))).toEqual([false, false]);
+  expect(pair.map((folder) => entryState(folder))).toEqual([
+    "absent",
+    "absent",
+  ]);
 
   const keeping = opened();
   keeping.owner.adopt(kept);
@@ -880,7 +883,7 @@ it("removes the folders an acquisition names together, and keeps every folder wh
   await expect(cleaning).rejects.toEqual(
     failureOf(StageTimeout, { stage: "ACQUISITION_END" })
   );
-  expect(existsSync(kept)).toBe(true);
+  expect(entryState(kept)).toBe("present");
   stuck.resolve();
   await stuckStart;
 });
@@ -1876,9 +1879,9 @@ it("closes a round under test at the outer cleanup when the body ended without c
   await outerRounds.finish("failed");
   expect({
     released,
-    left: existsSync(folder),
+    left: entryState(folder),
     failures: tested.ended().failures,
-  }).toEqual({ released: ["held"], left: false, failures: [] });
+  }).toEqual({ released: ["held"], left: "absent", failures: [] });
 });
 
 // 정리를 맡길 수 없으면 회차를 열지 않는다: 열린 회차(본문 기한의 타이머)가 닫을 이 없이 남지 않는다.
@@ -2241,7 +2244,7 @@ it("waits for an arrival whose end a later release decides without owning it, an
   );
   await finish("failed");
   expect(ended().failures).toEqual([]);
-  expect(existsSync(folder)).toBe(false);
+  expect(entryState(folder)).toBe("absent");
 });
 
 it("gives the rejection of an observed arrival to its wait, and the cleanup does not report it again", async () => {

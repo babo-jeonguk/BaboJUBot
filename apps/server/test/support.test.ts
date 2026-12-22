@@ -1,5 +1,4 @@
-import { DeadlineFailure } from "@babojubot/process/test-support";
-import { existsSync } from "node:fs";
+import { DeadlineFailure, entryState } from "@babojubot/process/test-support";
 import fsp from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
@@ -172,7 +171,7 @@ describe("a product call that runs a tree", () => {
           cause: sameAs(unconfirmed),
         })
       );
-      expect(existsSync(dataDir)).toBe(true);
+      expect(entryState(dataDir)).toBe("present");
     }
   );
 
@@ -201,7 +200,7 @@ describe("a product call that runs a tree", () => {
         cause: sameAs(unconfirmed),
       })
     );
-    expect(existsSync(dataDir)).toBe(true);
+    expect(entryState(dataDir)).toBe("present");
   });
 
   it("removes the folder when the failure it took came after the tree ended", async () => {
@@ -217,7 +216,7 @@ describe("a product call that runs a tree", () => {
       await driven.rejection(call, eventuallyMs, "the read did not fail")
     ).toBe(refused);
     await driven.cleanup();
-    expect(existsSync(dataDir)).toBe(false);
+    expect(entryState(dataDir)).toBe("absent");
   });
 
   it("reports a failure the test did not take, though the tree ended", async () => {
@@ -252,7 +251,7 @@ describe("a product call that runs a tree", () => {
         }),
       })
     );
-    expect(existsSync(dataDir)).toBe(true);
+    expect(entryState(dataDir)).toBe("present");
   });
 
   // 시한 안에 끝나지 않는 호출은 획득 확인이 그 시한(`ms`)으로 한 번 기다려 알린다. 끝 확인 단계는 그 결과를 이어받고 다시 기다리지 않는다.
@@ -275,7 +274,7 @@ describe("a product call that runs a tree", () => {
         },
       })
     );
-    expect(existsSync(dataDir)).toBe(true);
+    expect(entryState(dataDir)).toBe("present");
     late.resolve("ended after the cleanup");
     expect(await call).toBe("ended after the cleanup");
   });
@@ -321,7 +320,7 @@ describe("a product call that runs a tree", () => {
         ],
       })
     );
-    expect(existsSync(dataDir)).toBe(true);
+    expect(entryState(dataDir)).toBe("present");
   });
 });
 
@@ -337,7 +336,7 @@ it(
     await driven.cleanup();
     // 끝은 서버의 자기 보고가 아니라 들었던 주소의 연결 거부로 본다(정리가 끝난 소유자 대신 파일 소유자가 확인 소켓을 맡는다).
     await confirmPortRefuses(owner, served.baseUrl, "the cleaned up server");
-    expect(existsSync(served.dataDir)).toBe(false);
+    expect(entryState(served.dataDir)).toBe("absent");
     expect(() =>
       acquireServer(driven, { db: served.db, dataDir: served.dataDir })
     ).toThrow(failureOf(TestResourceFailure, { code: "CLOSED" }));
@@ -359,7 +358,7 @@ it(
     await served.stopServer();
     await driven.cleanup();
     expect(channel.closes).toBe(1);
-    expect(existsSync(served.dataDir)).toBe(false);
+    expect(entryState(served.dataDir)).toBe("absent");
   },
   // 끝을 보는 단계 하나(`confirmPortRefuses`, `eventuallyMs`)를 더한다.
   servedTestMs + eventuallyMs
@@ -401,7 +400,7 @@ it(
         }),
       })
     );
-    expect(existsSync(dataDir)).toBe(true);
+    expect(entryState(dataDir)).toBe("present");
   },
   failingServedTestMs
 );
@@ -425,7 +424,7 @@ it(
       })
     ).rejects.toBe(refusal);
     await driven.cleanup();
-    expect(existsSync(dataDir)).toBe(false);
+    expect(entryState(dataDir)).toBe("absent");
   },
   failingServedTestMs
 );
@@ -460,7 +459,7 @@ it(
         }),
       })
     );
-    expect(existsSync(dataDir)).toBe(true);
+    expect(entryState(dataDir)).toBe("present");
   },
   servedTestMs
 );
@@ -500,7 +499,7 @@ it(
       })
     );
     await driven.cleanup();
-    expect(existsSync(dataDir)).toBe(false);
+    expect(entryState(dataDir)).toBe("absent");
   },
   servedTestMs
 );
@@ -523,7 +522,7 @@ it(
     await serveTest(driven, { dataDir });
     await driven.cleanup();
     owner.adopt(dataDir);
-    expect(existsSync(dataDir)).toBe(true);
+    expect(entryState(dataDir)).toBe("present");
   },
   servedTestMs
 );
@@ -555,7 +554,7 @@ it(
     });
     await expect(served.stopServer()).rejects.toBe(refused);
     await expect(driven.cleanup()).rejects.toBe(refused);
-    expect(existsSync(dataDir)).toBe(true);
+    expect(entryState(dataDir)).toBe("present");
   },
   servedTestMs
 );

@@ -1,5 +1,7 @@
+import path from "node:path";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
+import { TestResourceMisuse } from "./resource-owner-failure.ts";
 import { runSuiteSetup } from "./runner-adapter-support.ts";
 import { separateCleanup, type TieredOwner } from "./tiered-owner-support.ts";
 
@@ -31,8 +33,9 @@ export function setup(
 }
 
 /**
- * 테스트 실행 단위 폴더. 끝을 일부러 확인할 수 없게 한 시험은 그 폴더를 이 아래에 만든다(`make(prefix, testRunFolder())`):
- * 소유자가 확인하지 못해 남긴 폴더는 실행이 끝날 때 이 폴더와 함께 지워진다.
+ * 테스트 실행 단위 폴더. 대역만 쓰는 폴더의 끝을 일부러 확인할 수 없게 한 시험은 그 폴더를 이 아래에 만든다
+ * (`make(prefix, testRunFolder())`): 소유자가 남긴 폴더는 실행이 끝날 때 이 폴더와 함께 지워진다. 실제 프로세스가 쓰는 폴더는
+ * 두지 않는다(`refuseRealUserInRunFolder`).
  */
 export function testRunFolder(): string {
   const folder = inject("testRunFolder");
@@ -41,4 +44,26 @@ export function testRunFolder(): string {
       "테스트 실행 폴더가 없습니다. vitest 설정의 globalSetup에 @babojubot/process/run-folder(db는 @babojubot/db/test-cluster)를 넣으세요."
     );
   return folder;
+}
+
+/**
+ * 실제 프로세스가 쓸 폴더가 실행 단위 폴더 아래면 시작 전에 거절한다. 실행 단위 폴더는 끝을 확인하지 않고 통째로 지우므로 대역만
+ * 쓰는 폴더만 담는다. 실제 프로세스가 쓰는 폴더는 그 프로세스를 맡은 소유자의 폴더 단계가 지우고, 끝을 확인하지 못하면 남긴다.
+ */
+export function refuseRealUserInRunFolder(
+  folder: string,
+  what: string,
+  runFolder = testRunFolder()
+): void {
+  const relative = path.relative(runFolder, folder);
+  const outside =
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative);
+  if (!outside)
+    throw new TestResourceMisuse({
+      code: "RUN_FOLDER_REAL_USER",
+      what,
+      folder,
+    });
 }

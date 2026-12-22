@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import {
   TestResourceFailure,
@@ -26,6 +25,7 @@ import { callUsers, recordCallUsers, recordRunUsers } from "./users-ended.ts";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import {
   StageTimeout,
+  entryState,
   manualClock,
   outerMarginMs,
   stageTierMs,
@@ -73,7 +73,9 @@ function heldProvider(
   { stuck = false }: { stuck?: boolean } = {}
 ) {
   const end = (): RunResult => {
-    order.push(existsSync(root) ? "run ended with folder" : "folder gone");
+    order.push(
+      entryState(root) === "present" ? "run ended with folder" : "folder gone"
+    );
     return cancelledResult;
   };
   // 시험이 풀기 전에 실패해도 이 파일 소유자의 정리가 첫 동기 단계에서 gate를 연다.
@@ -116,7 +118,7 @@ it("stops a provider run a failed test left in progress and removes the folder o
   const run = awaitedLater(provider.adapter.execute(request(), runOptions()));
   expect(await rounds.settle()).toEqual([]);
   expect(order).toEqual(["run ended with folder"]);
-  expect(existsSync(root)).toBe(false);
+  expect(entryState(root)).toBe("absent");
   expect(await run).toEqual(cancelledResult);
 });
 
@@ -165,7 +167,7 @@ it("keeps the folder and fails by name when a provider run does not end after th
     waiting: [],
     inProgress: [{ kind: "acquisition", stage: undefined, cancelled: true }],
   });
-  expect(existsSync(root)).toBe(true);
+  expect(entryState(root)).toBe("present");
   made.letGo();
   expect(await run).toEqual(cancelledResult);
   expect(order).toEqual(["run ended with folder"]);
@@ -242,7 +244,7 @@ it("owns the runs of providers made by a factory passed around as a value", asyn
   );
   expect(await rounds.settle()).toEqual([]);
   expect(order).toEqual(["run ended with folder"]);
-  expect(existsSync(root)).toBe(false);
+  expect(entryState(root)).toBe("absent");
   for (const result of await runs) expect(result).toEqual(cancelledResult);
 });
 
@@ -440,7 +442,7 @@ it("keeps the folder and fails by name when a provider steer does not end", asyn
     waiting: [],
     inProgress: [{ kind: "acquisition", stage: undefined, cancelled: false }],
   });
-  expect(existsSync(root)).toBe(true);
+  expect(entryState(root)).toBe("present");
   gate.open();
   await expect(steered).resolves.toBe("accepted");
 });
@@ -476,7 +478,7 @@ it.each([
       ]);
     else expect(failures).toEqual([]);
     expect(ended).toEqual(["end"]);
-    expect(existsSync(root)).toBe(left);
+    expect(entryState(root)).toBe(left ? "present" : "absent");
   }
 );
 
@@ -707,7 +709,7 @@ it.each([
     if (kept) expect(failures).toEqual([sameAs(stopFailure)]);
     else expect(failures).toEqual([]);
     expect(stops).toEqual(["real stop"]);
-    expect(existsSync(root)).toBe(kept);
+    expect(entryState(root)).toBe(kept ? "present" : "absent");
   }
 );
 

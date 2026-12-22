@@ -1,9 +1,9 @@
-import { existsSync } from "node:fs";
 import { copyFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { prepareSupervisor, preparingProcessMs } from "@babojubot/process";
 import { testFolders } from "@babojubot/process/testing";
+import { entryState } from "@babojubot/process/test-support";
 import { runEndMs, startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
 import {
@@ -129,8 +129,8 @@ describe.runIf(windows)("startProcess start failures on Windows", () => {
     expect(frames).toEqual([]);
     expect(
       await owner.step("PROCESS_WINDOWS_START_MARKER", async () =>
-        existsSync(ran.file)
+        entryState(ran.file)
       )
-    ).toBe(false);
+    ).toBe("absent");
   });
 });

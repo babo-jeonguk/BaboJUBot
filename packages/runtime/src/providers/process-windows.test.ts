@@ -1,6 +1,5 @@
 import type net from "node:net";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import crossSpawn from "cross-spawn";
@@ -16,6 +15,7 @@ import {
 } from "@babojubot/process/lifelines";
 import {
   OutputLines,
+  entryState,
   lineMatching,
   stageTierMs,
 } from "@babojubot/process/test-support";
@@ -219,8 +219,8 @@ async function expectRefusedRun(
     })
   );
   expect(
-    await owner.step("PROCESS_WINDOWS_MARKER", async () => existsSync(ran.file))
-  ).toBe(false);
+    await owner.step("PROCESS_WINDOWS_MARKER", async () => entryState(ran.file))
+  ).toBe("absent");
 }
 
 // 자식이 연결을 쥐었다는 답(넷째 핸들)을 받은 뒤에 그 이름을 알리고 `then`을 한다.

@@ -2,7 +2,7 @@
 // 실행 허용 차단, 예산 제한, 결과 판정, 증거 검사, 그리고 가짜 연결·임시 홈·임시 DB로 강제 종료·시간 초과·중단 뒤 정리를 본다.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -55,7 +55,11 @@ import {
   failureOf,
   testFolders,
 } from "@babojubot/process/testing";
-import { outerMarginMs, within } from "@babojubot/process/test-support";
+import {
+  entryState,
+  outerMarginMs,
+  within,
+} from "@babojubot/process/test-support";
 import {
   awaitedLater,
   folderRemoveMs,
@@ -183,7 +187,7 @@ function acquireSceneServer(
         () => {
           if (!folderOutcome(end).removed)
             throw new SceneHomeFailure({ code: "HOME_NOT_REMOVED", home, end });
-          if (existsSync(home))
+          if (entryState(home) === "present")
             throw new SceneHomeFailure({ code: "HOME_STILL_THERE", home });
         },
         () => confirmHomePostgresEnded(home),
@@ -343,7 +347,7 @@ describe("chaos harness budget gate", () => {
       "completed",
       "failed",
     ]);
-    expect(existsSync(path.join(g.dir, "run-1.token"))).toBe(false);
+    expect(entryState(path.join(g.dir, "run-1.token"))).toBe("absent");
     expect(g.ledger.read().map((e) => [e.kind, e.reason ?? null])).toEqual([
       ["claim", null],
       ["end", null],
@@ -854,7 +858,7 @@ describe("chaos harness on a fake connection", () => {
         problems: 0,
       });
       confirmHomePostgresEnded(home);
-      expect(existsSync(home)).toBe(false);
+      expect(entryState(home)).toBe("absent");
     },
     hangRun.runnerMs + pgrepLimitMs
   );
@@ -1373,10 +1377,10 @@ describe("chaos harness on a fake connection", () => {
       });
       // 사람이 정리할 수 있게 기록을 지우지 않는다.
       expect(
-        existsSync(
+        entryState(
           path.join(home, "providers/opencode/processes", `${group}.json`)
         )
-      ).toBe(true);
+      ).toBe("present");
       // 러너 시한: 장면 하나의 몫에 본문 앞 단계(대표의 끝, 구성원의 연결)와 홈의 Postgres 확인을 더한다.
     },
     chaosRun.runnerMs + leaderEndMs + memberConnectMs + pgrepLimitMs
@@ -1468,7 +1472,7 @@ describe("scene server cleanup", () => {
         detail: { code: "HOME_NOT_REMOVED", home, end: "unconfirmed" },
       })
     );
-    expect(existsSync(harnessDir)).toBe(true);
+    expect(entryState(harnessDir)).toBe("present");
   });
 
   it("fails the cleanup with the dispose failure and keeps the folders when dispose itself fails", async () => {
@@ -1483,7 +1487,7 @@ describe("scene server cleanup", () => {
       fakeDisposeReleaseMs
     );
     await expect(driven.cleanup()).rejects.toBe(disposeFailure);
-    expect(existsSync(harnessDir)).toBe(true);
+    expect(entryState(harnessDir)).toBe("present");
   });
 
   it("removes the folders once the scene server removed its home", async () => {
@@ -1500,6 +1504,6 @@ describe("scene server cleanup", () => {
       fakeDisposeReleaseMs
     );
     await driven.cleanup();
-    expect(existsSync(harnessDir)).toBe(false);
+    expect(entryState(harnessDir)).toBe("absent");
   });
 });

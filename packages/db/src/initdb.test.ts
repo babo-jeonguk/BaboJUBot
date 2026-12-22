@@ -6,6 +6,7 @@ import {
   type TieredArmingOwner,
 } from "@babojubot/process/call-arming";
 import { failureOf, testFolders } from "@babojubot/process/testing";
+import { entryState } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
 import { initdbLimitMs, initialiseDataDir, stagePrefix } from "./initdb.ts";
@@ -83,7 +84,7 @@ const onlyStage = (parent: string) =>
     return path.join(parent, stages[0]!);
   });
 const exists = (file: string) =>
-  owner.step("INITDB_FS", async () => fs.existsSync(file));
+  owner.step("INITDB_FS", async () => entryState(file));
 
 const exited = (code: number): BoundedRun => ({
   code,
@@ -112,11 +113,11 @@ describe("creating a cluster beside its folder", () => {
     async ({ prepare }) => {
       const { parent, dataDir } = await place();
       await owner.step("INITDB_FS", async () => prepare(dataDir));
-      const atEnd: { placed?: boolean; staged?: string[] } = {};
+      const atEnd: { placed?: string; staged?: string[] } = {};
       const arming: TreeArming = {
         ran: [],
         afterRun: () => {
-          atEnd.placed = fs.existsSync(path.join(dataDir, "PG_VERSION"));
+          atEnd.placed = entryState(path.join(dataDir, "PG_VERSION"));
           atEnd.staged = fs
             .readdirSync(parent)
             .filter((name) => name.startsWith(stagePrefix));
@@ -124,9 +125,9 @@ describe("creating a cluster beside its folder", () => {
       };
       await create(arming, dataDir);
       // initdb가 끝난 때 자리에는 아직 cluster가 없고 옆 폴더 하나에서 만들어졌다.
-      expect(atEnd).toEqual({ placed: false, staged: [expect.any(String)] });
+      expect(atEnd).toEqual({ placed: "absent", staged: [expect.any(String)] });
       expect(arming.ran).toHaveLength(1);
-      expect(await exists(path.join(dataDir, "PG_VERSION"))).toBe(true);
+      expect(await exists(path.join(dataDir, "PG_VERSION"))).toBe("present");
       expect(await listing(parent)).toEqual(["data"]);
     }
   );
@@ -175,7 +176,9 @@ describe("creating a cluster beside its folder", () => {
         },
       })
     );
-    expect(await exists(path.join(stage, "data", "PG_VERSION"))).toBe(true);
+    expect(await exists(path.join(stage, "data", "PG_VERSION"))).toBe(
+      "present"
+    );
     expect(await listing(dataDir)).toEqual(["unrelated"]);
   });
 
@@ -210,8 +213,8 @@ describe("creating a cluster beside its folder", () => {
           },
         })
       );
-      expect(await exists(stage)).toBe(true);
-      expect(await exists(dataDir)).toBe(false);
+      expect(await exists(stage)).toBe("present");
+      expect(await exists(dataDir)).toBe("absent");
     }
   );
 

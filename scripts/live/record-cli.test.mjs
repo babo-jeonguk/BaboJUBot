@@ -2,13 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -21,6 +15,7 @@ import {
   awaitedLater,
 } from "@babojubot/process/test-cleanup";
 import {
+  entryState,
   lineMatching,
   OutputLines,
   pollUntilStopped,
@@ -743,7 +738,7 @@ ownedTest(
   async (owner) => {
     const { dir, recordings } = await folders(owner);
     const missing = path.join(dir, "missing-program");
-    assert.equal(existsSync(missing), false);
+    assert.equal(entryState(missing), "absent");
     const run = recordCli(owner, [recordings, missing]);
     run.child.stdin.end();
     assert.deepEqual(

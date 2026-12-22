@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormats, isTestFile } from "./test-files.mjs";
 import {
@@ -262,7 +262,11 @@ function lintSettingModules() {
     )) {
       if (!specifier.startsWith(".")) continue;
       const module = path.posix.join(path.posix.dirname(file), specifier);
-      assert.ok(fs.existsSync(path.join(repositoryRoot, module)), module);
+      assert.equal(
+        entryState(path.join(repositoryRoot, module)),
+        "present",
+        module
+      );
       if (found.has(module)) continue;
       found.add(module);
       pending.push(module);

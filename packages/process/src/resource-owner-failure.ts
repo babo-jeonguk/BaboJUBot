@@ -175,6 +175,7 @@ type TestResourceMisuseDetail =
   | { code: "JUDGED_INDEPENDENT_START"; what: string }
   | { code: "CROSS_CHAIN"; what: string; chain: string; from: string }
   | { code: "SHARED_AFTER_SEPARATE"; what: string }
+  | { code: "RUN_FOLDER_REAL_USER"; what: string; folder: string }
   | { code: "RESTORE_IN_SEPARATE"; what: string }
   | { code: "SEPARATE_IN_SEPARATE"; what: string }
   | { code: "USERS_OVER_END"; what: string; usersMs: number; endMs: number }
@@ -283,6 +284,8 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return `${detail.what}: a start judged on its refusal is released in the ordered releases, since its judgement runs after them`;
     case "CROSS_CHAIN":
       return `${detail.what} is cleaned with ${detail.chain}, beside ${detail.from}: a chain cleaned beside another cannot use what the other releases`;
+    case "RUN_FOLDER_REAL_USER":
+      return `${detail.what}: ${detail.folder} is under the test run folder, which is removed whole without confirming the end of what uses it; only doubles may use folders there`;
     case "SHARED_AFTER_SEPARATE":
       return `${detail.what}: what the test acquires after a chain cleaned on its own is released after every chain, so it cannot come later than them`;
     case "RESTORE_IN_SEPARATE":

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type APIRequestContext } from "@playwright/test";
@@ -6,7 +6,7 @@ import {
   folderMakeMs,
   type ResourceOwner,
 } from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
+import { entryState, outerMarginMs } from "@babojubot/process/test-support";
 import { test } from "./owner.ts";
 import { sharedFakeProviders } from "../global-setup.ts";
 import {
@@ -73,7 +73,7 @@ async function runCheck(owner: ResourceOwner, file: string, baseURL: string) {
       SHARED_SETTINGS_RUN_OUTPUT: path.join(dir, "results"),
     },
   });
-  expect(existsSync(reportFile), output).toBe(true);
+  expect(entryState(reportFile), output).toBe("present");
   const report = readReport(reportFile);
   expect(report.errors, output).toEqual([]);
   const tests = resultsOf(report.suites);
@@ -82,12 +82,13 @@ async function runCheck(owner: ResourceOwner, file: string, baseURL: string) {
     tests.map((t) => t.results.length),
     output
   ).toEqual([1]);
-  const log = existsSync(logFile)
-    ? readFileSync(logFile, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line) as Entry)
-    : [];
+  const log =
+    entryState(logFile) === "present"
+      ? readFileSync(logFile, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as Entry)
+      : [];
   return { code, output, result: tests[0]!.results[0]!, log };
 }
 

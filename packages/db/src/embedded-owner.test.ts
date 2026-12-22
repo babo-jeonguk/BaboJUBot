@@ -16,6 +16,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import {
   OutputLines,
+  entryState,
   lineMatching,
   loggedCauses,
 } from "@babojubot/process/test-support";
@@ -471,8 +472,8 @@ describe.runIf(posix)(
       await owner.wait(peer.connected, "OWNER_PEER_CONNECTED");
       await stop();
       expect(
-        await owner.step("OWNER_RECORD_IO", async () => fs.existsSync(handle))
-      ).toBe(false);
+        await owner.step("OWNER_RECORD_IO", async () => entryState(handle))
+      ).toBe("absent");
       expect(peer.socket.destroyed).toBe(false);
       expect(peerFailure).toBeUndefined();
     });

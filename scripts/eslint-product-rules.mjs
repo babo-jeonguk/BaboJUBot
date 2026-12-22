@@ -710,6 +710,8 @@ export const processNonLaunchers = [
   "testedRoundsOn",
   "runSuiteSetup",
   "acquireRunFolder",
+  "refuseRealUserInRunFolder",
+  "entryState",
   "setup",
   "testRunFolder",
   "withOwner",

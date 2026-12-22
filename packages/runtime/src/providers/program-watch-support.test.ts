@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import {
@@ -13,7 +12,11 @@ import {
   watchProcessPackage,
 } from "./program-watch-support.ts";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
-import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
+import {
+  entryState,
+  manualClock,
+  testedRoundsOn,
+} from "@babojubot/process/test-support";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
@@ -448,7 +451,7 @@ describe("judging a run at its owner's cleanup", () => {
     expect(await rounds.settle()).toEqual([
       notEndedAtCleanup("the check of the run after it returned"),
     ]);
-    expect(existsSync(folder)).toBe(true);
+    expect(entryState(folder)).toBe("present");
     fake.close();
   });
 
@@ -472,7 +475,7 @@ describe("judging a run at its owner's cleanup", () => {
     expect(await rounds.settle()).toEqual([
       notEndedAtCleanup("the check of the readiness check after it returned"),
     ]);
-    expect(existsSync(folder)).toBe(true);
+    expect(entryState(folder)).toBe("present");
     expect(await command).toEqual({ started: true });
   });
 });

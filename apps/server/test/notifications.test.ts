@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { entryState } from "@babojubot/process/test-support";
 import {
   type ChannelInlet,
   type NotificationChannel,
@@ -1001,7 +1001,7 @@ describe("channel replies", () => {
           },
         })
       );
-      expect(existsSync(dataDir)).toBe(true);
+      expect(entryState(dataDir)).toBe("present");
     },
     serverTestMs(0) + serverStopMs + servedReleaseMs
   );
@@ -1147,7 +1147,7 @@ describe("channel replies", () => {
           }),
         })
       );
-      expect(existsSync(dataDir)).toBe(true);
+      expect(entryState(dataDir)).toBe("present");
     },
     serverTestMs(1) + serverStopMs + servedReleaseMs
   );

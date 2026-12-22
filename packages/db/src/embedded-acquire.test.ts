@@ -1,14 +1,18 @@
-import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import {
   TestResourceFailure,
+  TestResourceMisuse,
   failureOf,
   sameAs,
   testFolders,
 } from "@babojubot/process/testing";
 import { testRunFolder } from "@babojubot/process/run-folder";
-import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
+import {
+  entryState,
+  manualClock,
+  testedRoundsOn,
+} from "@babojubot/process/test-support";
 import { expect, it } from "vitest";
 import { EmbeddedPostgresFailure } from "./embedded.ts";
 import {
@@ -29,15 +33,35 @@ declare module "@babojubot/process/test-support" {
 
 const outer = testFolders({ tier: "process" });
 
-const sharedClusterFolder = () =>
-  outer.within(
-    outer.acquire(
-      () => fsp.mkdtemp(path.join(testRunFolder(), "babojubot-pg-")),
-      "ends by itself",
-      "a cluster folder both owners use"
-    ),
-    "CLUSTER_FOLDER"
+// 두 소유자가 쓰는 폴더는 그 안의 Postgres를 맡은 파일 소유자의 폴더 단계가 지운다: 그 Postgres의 끝을 확인하지 못하면 남는다.
+const sharedClusterFolder = () => acquireClusterFolder(outer);
+
+// 실행 단위 폴더는 끝을 확인하지 않고 통째로 지우므로 실제 Postgres의 폴더는 그 아래에 둘 수 없다. 거절은 시작하기 전이다.
+it("refuses to start a real Postgres in a folder under the run folder", () => {
+  const dataDir = path.join(testRunFolder(), "babojubot-pg-refused");
+  expect(() =>
+    acquireEmbeddedCluster(outer, { dataDir, persistent: true })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "RUN_FOLDER_REAL_USER",
+        what: "an embedded cluster",
+        folder: dataDir,
+      },
+    })
   );
+  expect(() =>
+    acquireEmbeddedDatabase(outer, { dataDir, persistent: true })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "RUN_FOLDER_REAL_USER",
+        what: "an embedded database",
+        folder: dataDir,
+      },
+    })
+  );
+});
 
 it("keeps the folder and reports a refused start while Postgres still runs in it", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "process");
@@ -72,13 +96,8 @@ it("keeps the folder and reports a refused start while Postgres still runs in it
     })
   );
   expect(
-    await outer.step("EMBEDDED_ACQUIRE_EXISTS", async () =>
-      fs.existsSync(dataDir)
-    )
-  ).toBe(true);
-  // 지우기는 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 맡긴다. 본문이 그 전에 실패하면 실행 단위 폴더의 제거에 맡긴다.
-  outer.adopt(dataDir);
-  outer.adopt(`${dataDir}.owner`);
+    await outer.step("EMBEDDED_ACQUIRE_EXISTS", async () => entryState(dataDir))
+  ).toBe("present");
 });
 
 it("keeps the folder and reports a refused database open while Postgres still runs in it", async () => {
@@ -113,13 +132,8 @@ it("keeps the folder and reports a refused database open while Postgres still ru
     })
   );
   expect(
-    await outer.step("EMBEDDED_ACQUIRE_EXISTS", async () =>
-      fs.existsSync(dataDir)
-    )
-  ).toBe(true);
-  // 지우기는 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 맡긴다. 본문이 그 전에 실패하면 실행 단위 폴더의 제거에 맡긴다.
-  outer.adopt(dataDir);
-  outer.adopt(`${dataDir}.owner`);
+    await outer.step("EMBEDDED_ACQUIRE_EXISTS", async () => entryState(dataDir))
+  ).toBe("present");
 });
 
 it("removes the folder of a refused start after confirming no Postgres runs in it", async () => {
@@ -145,10 +159,8 @@ it("removes the folder of a refused start after confirming no Postgres runs in i
   );
   await rounds.finish("passed");
   expect(
-    await outer.step("EMBEDDED_ACQUIRE_EXISTS", async () =>
-      fs.existsSync(dataDir)
-    )
-  ).toBe(false);
+    await outer.step("EMBEDDED_ACQUIRE_EXISTS", async () => entryState(dataDir))
+  ).toBe("absent");
 });
 
 // 내장 cluster 입구가 돌려주는 값은 정지를 뺀 새 값이다: 정지는 소유자의 놓기만 한다.

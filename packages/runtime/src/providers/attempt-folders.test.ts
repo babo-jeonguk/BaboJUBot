@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { readdir, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,7 +7,7 @@ import {
   type TieredArmingOwner,
 } from "@babojubot/process/call-arming";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { loggedCauses } from "@babojubot/process/test-support";
+import { entryState, loggedCauses } from "@babojubot/process/test-support";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
@@ -179,7 +179,7 @@ function expectLeftFolder(
 ) {
   expect(fault.made).toHaveLength(1);
   expect([...new Set(fault.failedAt)]).toEqual(fault.made);
-  expect(fault.made.map((folder) => existsSync(folder))).toEqual([true]);
+  expect(fault.made.map((folder) => entryState(folder))).toEqual(["present"]);
   expect(
     loggedCauses(calls).map(({ line, code }) => ({
       code,

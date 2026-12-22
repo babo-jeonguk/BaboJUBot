@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import {
   ReportCheckRefused,
   intendedExclusions,
@@ -1160,7 +1160,7 @@ ownedTest(
       { status: local.status, signal: local.signal, stderr: local.stderr },
       { status: 0, signal: null, stderr: "" }
     );
-    assert.equal(existsSync(path.join(dir, "fixture-local.json")), false);
+    assert.equal(entryState(path.join(dir, "fixture-local.json")), "absent");
   }
 );
 

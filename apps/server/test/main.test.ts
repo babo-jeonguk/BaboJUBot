@@ -1,11 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
@@ -31,6 +25,7 @@ import {
 } from "./support.ts";
 import { psField, TimeoutFailure } from "@babojubot/process";
 import {
+  entryState,
   outerMarginMs,
   reportedPid,
   within,
@@ -228,7 +223,7 @@ it.each(stopRequests)(
     expect(code, child.stderrText()).toBe(0);
     expect(child.stdoutText()).not.toContain("BaboJUBot server on");
     await expectGone(postgres);
-    expect(existsSync(pidFile)).toBe(false);
+    expect(entryState(pidFile)).toBe("absent");
   },
   embeddedStartObservedMs +
     psWaitMs +
@@ -724,7 +719,7 @@ class PathWaitFailure extends Error {
 async function waitForPath(child: MainProcess, target: string) {
   await pollUntil(
     () => {
-      if (existsSync(target)) return true;
+      if (entryState(target) === "present") return true;
       if (child.exitCode !== null || child.signalCode !== null)
         throw new PathWaitFailure({
           code: "SERVER_ENDED",

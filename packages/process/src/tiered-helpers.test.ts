@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { existsSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -28,7 +27,7 @@ import {
 import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
 import { ownedConnect } from "./test-connect.ts";
 import { testFolders } from "./test-folders.ts";
-import { manualClock } from "./test-support.ts";
+import { entryState, manualClock } from "./test-support.ts";
 import { bodyTierMs, stageTierMs } from "./test-tiers.ts";
 import type { TreeLaunch } from "./supervised.ts";
 import { testedRoundsOn, tieredRoundsOn } from "./tiered-owner-support.ts";
@@ -306,7 +305,7 @@ it("refuses a tiered tree run in the quick tier before launching it", async () =
     })
   );
   await rounds.finish("failed");
-  expect(existsSync(marker)).toBe(false);
+  expect(entryState(marker)).toBe("absent");
 });
 
 it("connects through a tiered owner and fails an unanswered CONNECT with its stage code", async () => {

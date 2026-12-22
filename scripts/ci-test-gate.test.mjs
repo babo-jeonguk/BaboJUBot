@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   appendFileSync,
-  existsSync,
   globSync,
   mkdirSync,
   readFileSync,
@@ -15,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { isAlias, isSeq, parse, parseDocument } from "yaml";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import {
   ciStepMs,
   runnerTestMs,
@@ -2465,7 +2464,7 @@ function repositoryFile(base, word) {
   const file = path.posix.normalize(word.replace(/^\.\//, ""));
   return !file.startsWith("../") &&
     codeFile.test(file) &&
-    existsSync(path.join(base, file))
+    entryState(path.join(base, file)) === "present"
     ? file
     : undefined;
 }

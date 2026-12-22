@@ -379,6 +379,7 @@ export default defineConfig([
       "tests/no-process-env-change": "error",
       "tests/no-skipped-cleanup": "error",
       "tests/no-state-between-tests": "error",
+      "tests/no-exists-sync": "error",
       "no-restricted-syntax": [
         "error",
         ...Object.values(restrictedSyntax.testFolders),

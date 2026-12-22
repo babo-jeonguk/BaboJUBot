@@ -2,11 +2,10 @@
 // PATH를 비워 어떤 프로바이더 CLI도 띄울 수 없게 한다(실제 모델은 부르지 않는다).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { entryState, stageTierMs } from "@babojubot/process/test-support";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const scripts = [
@@ -65,6 +64,6 @@ for (const { script, args, stderr: expected } of scripts)
         assert.equal(result.stdout, "");
         // 최상위 스크립트는 렌더 함수가 없어 사람이 읽는 사용법 글을 stderr 전체로 비교한다.
         assert.equal(result.stderr, expected);
-        assert.equal(existsSync(path.join(folder, "fixture.json")), false);
+        assert.equal(entryState(path.join(folder, "fixture.json")), "absent");
       }
     );

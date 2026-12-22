@@ -6,6 +6,7 @@ import {
 } from "@babojubot/process/call-arming";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { failureOf, testFolders } from "@babojubot/process/testing";
+import { entryState } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { withClient } from "./client.ts";
 import {
@@ -134,8 +135,8 @@ describe("embedded Postgres port", () => {
     );
     expect(arming.picked).toEqual([]);
     expect(
-      await owner.step("EMBEDDED_PORT_FS", async () => fs.existsSync(dataDir))
-    ).toBe(false);
+      await owner.step("EMBEDDED_PORT_FS", async () => entryState(dataDir))
+    ).toBe("absent");
   });
 
   it("gives up after a few taken free ports", async () => {

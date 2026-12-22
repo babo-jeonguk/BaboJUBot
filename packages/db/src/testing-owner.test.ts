@@ -7,6 +7,7 @@ import {
   testFolders,
 } from "@babojubot/process/testing";
 import {
+  entryState,
   manualClock,
   outerMarginMs,
   stageTierMs,
@@ -136,8 +137,8 @@ it("receives a refused start and removes its folder only after judging no Postgr
   const settling = awaitedLater(rounds.settle());
   await owner.wait(judging.arrived, "TESTING_OWNER_JUDGING");
   expect(
-    await owner.step("TESTING_OWNER_FOLDER", async () => fs.existsSync(dataDir))
-  ).toBe(true);
+    await owner.step("TESTING_OWNER_FOLDER", async () => entryState(dataDir))
+  ).toBe("present");
   judging.open();
   expect(await settling).toEqual([]);
   expect(judged).toHaveBeenCalledTimes(1);
@@ -246,5 +247,5 @@ it("keeps the folder of a refused start and reports the judgement that could not
       }),
     }),
   ]);
-  expect(fs.existsSync(dataDir)).toBe(true);
+  expect(entryState(dataDir)).toBe("present");
 });

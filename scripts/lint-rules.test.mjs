@@ -4836,6 +4836,50 @@ test("the repository config applies the owned test shapes to the moved packages 
   );
 });
 
+// 항목이 있는지는 조회 실패 코드로 본다: existsSync는 다른 조회 실패도 "없음"으로 접는다.
+const existsRule = ["tests/no-exists-sync"];
+const existsCall = diagnostic("tests/no-exists-sync", "existsSync");
+/** @type {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const existsShapes = {
+  "a named import from node:fs": [
+    `import { existsSync } from "node:fs";\nexport const gone = (file) => !existsSync(file);\n`,
+    [existsCall],
+  ],
+  "a renamed import from fs": [
+    `import { existsSync as exists } from "fs";\nexport const there = (file) => exists(file);\n`,
+    [existsCall],
+  ],
+  "a call through the module namespace": [
+    `import fs from "node:fs";\nexport const there = (file) => fs.existsSync(file);\n`,
+    [existsCall],
+  ],
+  "a lookup by failure code": [
+    `import { lstatSync } from "node:fs";\nexport const there = (file) => lstatSync(file);\n`,
+    [],
+  ],
+  "a child program's source in a string": [
+    `export const source = 'require("node:fs").existsSync(process.argv[1])';\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(existsShapes))
+  test(`the existsSync rule judges ${shape}`, async () => {
+    await reportedAs(code, ownedShapePlace, existsRule, expected, shape);
+  });
+
+test("the repository config applies the existsSync rule to every test file", async () => {
+  const [code] = existsShapes["a named import from node:fs"];
+  for (const place of [
+    "packages/process/src/test-folders.test.ts",
+    "apps/server/test/support.test.ts",
+    "apps/web/e2e/support/server-process.spec.ts",
+    "scripts/live/chaos-run.test.mjs",
+    ".agents/scripts/run-worker.test.ts",
+  ])
+    await reportedAs(code, place, existsRule, [existsCall], place);
+});
+
 // 시험 조건은 호출 경계에서 대역으로 준다: 전역·가져온 값의 속성, 실제 객체의 메서드를 사후에 바꾸면 다른 시험과 제품이 같은 객체를 본다.
 const patchRules = ["tests/no-monkey-patch"];
 const patchPlace = "packages/process/src/tiered-helpers.test.ts";

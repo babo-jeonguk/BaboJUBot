@@ -1,6 +1,5 @@
 import { TestResourceFailure } from "./resource-owner-failure.ts";
 import { failureOf } from "./failure-of-support.ts";
-import { existsSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
   ownedSpy,
@@ -9,6 +8,7 @@ import {
 } from "./resource-owner-support.ts";
 import { folderMakeMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
+import { entryState } from "./test-support.ts";
 
 const folders = testFolders();
 
@@ -32,7 +32,7 @@ describe("withOwner", () => {
     });
     expect(value).toBe("result");
     expect(ran).toEqual(["second", "first"]);
-    expect(existsSync(folder)).toBe(false);
+    expect(entryState(folder)).toBe("absent");
   });
 
   it("rethrows the body's failure as it is once the cleanup succeeded", async () => {
@@ -83,7 +83,7 @@ describe("withOwner", () => {
       });
     });
     await expect(outcome).rejects.toBe(server);
-    expect(existsSync(folder)).toBe(true);
+    expect(entryState(folder)).toBe("present");
   });
 
   it("keeps a body failure that is not an Error", async () => {
