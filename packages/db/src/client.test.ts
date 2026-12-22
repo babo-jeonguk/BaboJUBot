@@ -39,7 +39,12 @@ import {
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
-import { reportedPid, stageTierMs } from "@babojubot/process/test-support";
+import {
+  entryState,
+  reportedPid,
+  stageTierMs,
+  testedRoundsOn,
+} from "@babojubot/process/test-support";
 import {
   failureOf,
   neverAborted,
@@ -190,23 +195,6 @@ const deadlineStatus = <T>(
 const deadlineStop = <T>(deadline: StageDeadline, work: () => T | Promise<T>) =>
   deadline.within(Promise.resolve().then(work), "LEFTOVER_POSTGRES_STOP");
 
-/** 대상이 없음(ENOENT)만 부재이고, 있으면 종류를, 접근 거부 같은 다른 실패는 그대로 던진다. */
-function absenceOf(target: string) {
-  try {
-    const stat = fs.lstatSync(target);
-    return {
-      present: stat.isDirectory()
-        ? ("directory" as const)
-        : stat.isFile()
-          ? ("file" as const)
-          : ("other" as const),
-    };
-  } catch (error) {
-    if (hasErrorCode("ENOENT")(error)) return { absent: true as const };
-    throw error;
-  }
-}
-
 /** `release`는 여러 번 불러도 된다. 소유자 gate는 정리 첫 단계에서 열리므로 시험이 실패해도 풀린다. */
 function holdNext(step: "stop" | "remove", target: string) {
   const reached = owner.signal();
@@ -345,7 +333,7 @@ describe("embedded Postgres lifetime", () => {
     );
 
     await owner.end(handle);
-    expect(await fixture(() => absenceOf(dataDir))).toEqual({ absent: true });
+    expect(await fixture(() => entryState(dataDir))).toBe("absent");
   });
 
   it("lets the process exit promptly when Postgres fails to start", async () => {
@@ -652,8 +640,8 @@ describe("a Postgres left by a killed process", () => {
     expect(log).not.toContain("not properly shut down");
     await owner.end(handle);
     expect(
-      await fixture(() => absenceOf(path.join(dataDir, "postmaster.pid")))
-    ).toEqual({ absent: true });
+      await fixture(() => entryState(path.join(dataDir, "postmaster.pid")))
+    ).toBe("absent");
   });
 
   it("is left alone while the process that opened it still runs", async () => {
@@ -710,7 +698,8 @@ describe("a Postgres left by a killed process", () => {
     expect(await status(() => stateOf(started))).toBe("ended");
   });
 
-  // Postgres가 이미 죽고 잠금 파일만 남은 뒤 그 번호를 무관한 프로그램이 받았으면, 정리는 그 번호로 신호하지 않고 확인하지 못한 이유로 실패한다.
+  // Postgres가 이미 죽고 잠금 파일만 남은 뒤 그 번호를 무관한 프로그램이 받았으면, 실제 정리 경로는
+  // 그 번호로 신호하지 않고 확인하지 못한 이유로 실패한다.
   it("does not signal the pid of a lock file left behind when an unrelated program has that pid", async () => {
     const dataDir = await acquireClusterFolder(owner);
     const unrelated = owner.ownChild(() =>
@@ -734,28 +723,27 @@ describe("a Postgres left by a killed process", () => {
     owner.atClose(() => {
       signals.heard = undefined;
     });
-    // 정리 도움의 멈추기는 조회·신호를 보내는 실제 일이라 소유자가 스스로 끝나는 획득으로 얻고, 기대한 거절을 같은 상한으로 받는다
-    // (`rejection`: 거절하지 않고 끝나거나 상한을 넘기면 그 이유로 거절한다). 상한을 넘겨도 정리가 그 끝을 확인한 뒤에만 폴더를 지운다.
-    const stopping = await owner.rejection(
-      owner.acquire(
-        async () => {
-          await inspectPostgresIn(dataDir);
-        },
-        "ends by itself",
-        "the leftover Postgres being stopped"
-      ),
-      "LEFTOVER_POSTGRES_STOP"
+    const rounds = testedRoundsOn(owner, realClock, "process");
+    rounds.owner.own(
+      async (deadline) =>
+        deadline.within(
+          stopPostgres(
+            deadline,
+            await postgresIn(deadline, dataDir, undefined)
+          ),
+          "LEFTOVER_POSTGRES_STOP"
+        ),
+      "the leftover Postgres being stopped"
     );
     // 정리 도움이 보내는 신호는 이 대역이 듣는다(같은 파일 "signals every leftover Postgres…"가 그 목록을 정확히 단언한다).
+    const failures = await rounds.settle();
     expect(sentToUnrelated).toEqual([]);
-    expect(stopping).toEqual(failureOf(PostgresUnconfirmed, { dataDir }));
-    if (!(stopping instanceof PostgresUnconfirmed))
-      throw new Error("the leftover Postgres stop did not fail unconfirmed");
-    expect(
-      stopping.cause instanceof Error && "code" in stopping.cause
-        ? { code: stopping.cause.code }
-        : stopping.cause
-    ).toEqual({ code: "ECONNREFUSED" });
+    expect(failures).toEqual([
+      failureOf(PostgresUnconfirmed, {
+        dataDir,
+        cause: expect.objectContaining({ code: "ECONNREFUSED" }),
+      }),
+    ]);
   });
 
   // 주인이 살아 있는지는 기록한 번호가 아니라 주인이 쥔 연결로 본다. 기록한 번호의 프로그램이 돌아도 연결이 없으면 주인이 죽은 것이다.
@@ -1042,10 +1030,8 @@ describe("a Postgres left by a killed process", () => {
       "CLUSTER_FOLDER"
     );
     expect(await status(() => isAlive(postmaster))).toBe(false);
-    expect(await fixture(() => absenceOf(dataDir))).toEqual({ absent: true });
-    expect(await fixture(() => absenceOf(`${dataDir}.owner`))).toEqual({
-      absent: true,
-    });
+    expect(await fixture(() => entryState(dataDir))).toBe("absent");
+    expect(await fixture(() => entryState(`${dataDir}.owner`))).toBe("absent");
   });
 
   // 같은 dataDir에 여러 프로세스가 동시에 시작하면 하나만 쓴다. 죽은 주인의 기록을 여럿이 동시에 넘겨받으려 해도 마찬가지다.
@@ -1258,12 +1244,10 @@ describe("a Postgres left by a killed process", () => {
       target: "nonempty",
       stage: "not-created",
     });
-    expect(await fixture(() => absenceOf(options.dataDir))).toEqual({
-      absent: true,
-    });
-    expect(await fixture(() => absenceOf(`${options.dataDir}.owner`))).toEqual({
-      absent: true,
-    });
+    expect(await fixture(() => entryState(options.dataDir))).toBe("absent");
+    expect(await fixture(() => entryState(`${options.dataDir}.owner`))).toBe(
+      "absent"
+    );
   });
 
   it("removes a temporary owner record left without its folder", async () => {
@@ -1297,9 +1281,7 @@ describe("a Postgres left by a killed process", () => {
       ),
       "CLUSTER_FOLDER"
     );
-    expect(await fixture(() => absenceOf(`${dataDir}.owner`))).toEqual({
-      absent: true,
-    });
+    expect(await fixture(() => entryState(`${dataDir}.owner`))).toBe("absent");
   });
 
   // tmp는 다른 프로그램도 쓴다. 임시 주인 기록 이름을 한 링크가 tmp 밖 폴더를 가리켜도 그 폴더를 건드리면 안 된다.
@@ -1480,44 +1462,6 @@ async function runningPostgresIn(
         if (!(parent > 1))
           throw new Error(`the parent of backend ${pid} could not be read`);
         return await deadlineStatus(deadline, () => identified(parent));
-      }
-    );
-  } catch (error) {
-    throw new PostgresUnconfirmed(dataDir, { cause: error });
-  }
-}
-
-/** `runningPostgresIn`의 본문 쪽 입구: 실제 파일 읽기와 질의를 소유한 단계로 한다. */
-async function inspectPostgresIn(
-  dataDir: string
-): Promise<Postgres | undefined> {
-  const lock = await fixture(() =>
-    orIfMissing(
-      () => fs.readFileSync(path.join(dataDir, "postmaster.pid"), "utf8"),
-      hasErrorCode("ENOENT"),
-      undefined
-    )
-  );
-  if (lock === undefined) return undefined;
-  const [, , , port] = lock.split("\n");
-  try {
-    return await askOverConnection(
-      clusterUrl(Number(port), "postgres"),
-      async (client) => {
-        const { rows } = await client.query<{ dir: string; pid: number }>(
-          "select current_setting('data_directory') as dir, pg_backend_pid() as pid"
-        );
-        const { dir, pid } = rows[0]!;
-        const same = await fixture(
-          () => fs.realpathSync(dir) === fs.realpathSync(dataDir)
-        );
-        if (!same) throw new Error(`the server on port ${port} serves ${dir}`);
-        const parent = Number(
-          await status(() => psField(pid, "ppid", stageTierMs.step))
-        );
-        if (!(parent > 1))
-          throw new Error(`the parent of backend ${pid} could not be read`);
-        return await status(() => identified(parent));
       }
     );
   } catch (error) {
