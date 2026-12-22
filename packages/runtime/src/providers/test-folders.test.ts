@@ -25,6 +25,7 @@ import {
   callUsers,
   recordProcessUsers,
   trackProbeUsers,
+  usersEndedOf,
 } from "./users-ended.ts";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
@@ -590,9 +591,10 @@ it("fails a run attempt registered in stages by name when it reports broken", as
 function recordedCall(records: boolean) {
   const users = outer.gate();
   const whole = outer.gate();
-  const call = () =>
-    trackProbeUsers((opened) => {
-      if (records) {
+  let running!: Promise<string>;
+  const call = () => {
+    if (records) {
+      running = trackProbeUsers((opened) => {
         const relay = relayHub.open({
           identity: { organizationId: "organization", agentId: "agent" },
           required: [],
@@ -607,10 +609,20 @@ function recordedCall(records: boolean) {
         return closing
           .then(() => whole.wait(neverAborted))
           .then(() => "probed");
-      }
-      return whole.wait(neverAborted).then(() => "probed");
-    });
-  return { call, users, whole };
+      });
+    } else {
+      running = whole.wait(neverAborted).then(() => "probed");
+    }
+    return running;
+  };
+  return {
+    call,
+    users,
+    whole,
+    get running(): Promise<string> {
+      return running;
+    },
+  };
 }
 
 /** 맡긴 호출의 쓰는 쪽 끝을 단계로 기다리는 장면. 정리의 놓기는 `ends` 쪽 끝이 와야 시작한다. */
@@ -636,6 +648,8 @@ async function callInStages(records: boolean, ends: "users" | "whole") {
   await outer.step("TEST_FOLDERS_SCHEDULED", () =>
     clock.whenScheduled(stagedRunLimits.usersMs)
   );
+  if (records) expect(usersEndedOf(made.running)).toBeDefined();
+  else expect(usersEndedOf(made.running)).toBeUndefined();
   expect(order).toEqual([]);
   made[ends].open();
   await outer.wait(released.arrived, "TEST_FOLDERS_RELEASE");

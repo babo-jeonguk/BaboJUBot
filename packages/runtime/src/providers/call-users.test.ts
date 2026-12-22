@@ -183,3 +183,26 @@ it.skipIf(process.platform === "win32")(
     );
   }
 );
+
+it("a probe that never published its relay ends its users with the probe's end", async () => {
+  const gate = folders.gate();
+  const order: string[] = [];
+  const running = trackProbeUsers(() =>
+    gate.wait(neverAborted).then(() => "probed")
+  );
+  const callEnded = running.then(() => {
+    order.push("call");
+  });
+  const ended = usersEndedOf(running);
+  assert(ended, "the probe has no users' record");
+  const usersEnded = ended.then(() => {
+    order.push("users");
+  });
+  const observed = folders.observe(
+    Promise.all([callEnded, usersEnded]),
+    "the probe's users ending"
+  );
+  gate.open();
+  await folders.wait(observed, "CALL_USERS_PROBE_END");
+  expect(order).toEqual(["call", "users"]);
+});
