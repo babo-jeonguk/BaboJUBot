@@ -894,13 +894,12 @@ export function createRelayHub({
         },
         close: () => relay.close(),
       };
-      // 닫기가 끝나면 새 조회·도구 요청은 시작되지 않으므로, 그때 남은 일만 기다리면 된다.
+      // 닫기가 실패해도 시작된 일이 남을 수 있어, 닫힘 결과와 상관없이 그 일의 끝을 기다린다.
       recordRelayDrained(
         opened,
         closedAll.promise.then(async (closed): Promise<RelayEnd> => {
-          if (!closed) return "unknown";
           await Promise.all(working);
-          return endUnknown ? "unknown" : "drained";
+          return closed && !endUnknown ? "drained" : "unknown";
         })
       );
       return opened;

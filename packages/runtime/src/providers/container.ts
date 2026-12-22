@@ -1050,14 +1050,20 @@ export function createDockerEnvironment(
         );
     },
     probe(input, signal) {
-      const relayEnd = Promise.withResolvers<RelayEnd>();
-      const running = probeIsolation(settings, input, signal, relayEnd.resolve);
-      // 중계가 쓴 쪽의 끝을 모르면 검사가 끝날 때까지 쓰는 쪽이 남았다고 본다.
+      const ends = Promise.withResolvers<ProbeUsers | undefined>();
+      const running = probeIsolation(settings, input, signal, ends.resolve);
+      // 중계의 끝을 모르거나 docker 클라이언트가 확인된 끝이 아니면, 검사가 끝날 때까지 쓰는 쪽이 남았다고 본다.
       recordCallUsers(
         running,
-        relayEnd.promise.then((end) =>
-          end === "drained" ? undefined : settled(running)
-        )
+        ends.promise.then(async (users) => {
+          if (!users) return settled(running);
+          const [relay, stopped] = await Promise.all([
+            users.relay,
+            users.clientStopped,
+          ]);
+          if (relay === "drained" && stopped) return;
+          await settled(running);
+        })
       );
       return running;
     },
@@ -1088,13 +1094,19 @@ export function createDockerEnvironment(
   };
 }
 
-/** 검사 하나. 중계를 열기 전에 끝나는 길에서도 쓰는 쪽의 끝이 나오게 마지막에 "모름"으로 닫는다(먼저 온 값이 남는다). */
+type ProbeUsers = {
+  relay: Promise<RelayEnd>;
+  clientStopped: Promise<boolean>;
+};
+
+/** 검사 하나. 중계는 열렸으면 그 끝을 항상 기다리고, 쓰는 쪽이 일찍 끝나는 것은 중계가 다 비고 docker 클라이언트가 확인된 끝일 때뿐이다. */
 async function probeIsolation(
   settings: ContainerSettings,
   input: IsolationProbe,
   signal: AbortSignal,
-  relayEnded: (end: RelayEnd) => void
+  users: (ends: ProbeUsers | undefined) => void
 ): Promise<IsolationProbeResult> {
+  let clientStopped: PromiseWithResolvers<boolean> | undefined;
   try {
     const lease = reserveContainer(settings, "babojubot-probe");
     const relay = settings.relay.open({
@@ -1105,8 +1117,9 @@ async function probeIsolation(
         port: target.port,
       })),
     });
-    // 검사 컨테이너 실행이 끝난 뒤에야 중계를 닫으므로, 중계가 다 비면 지우기만 남는다.
-    void relayDrained(relay).then(relayEnded);
+    const stopped = Promise.withResolvers<boolean>();
+    clientStopped = stopped;
+    users({ relay: relayDrained(relay), clientStopped: stopped.promise });
     let output: string | undefined;
     // 중계를 먼저 닫아, 컨테이너가 늦게 지워지거나 못 지워져도 그 사이 밖에 닿지 못하게 한다.
     await attemptAll(
@@ -1149,9 +1162,7 @@ async function probeIsolation(
                   );
               })
           );
-          // 끄기를 확인하지 못한 docker 클라이언트는 아직 설비를 쓸 수 있어, 중계가 다 비어도 쓰는 쪽의 끝은 검사의 끝으로 알린다.
-          if (finished.failure === "not-confirmed-stopped")
-            relayEnded("unknown");
+          stopped.resolve(finished.failure !== "not-confirmed-stopped");
           // 정리 단계가 먼저 던지면 이 실패의 끝남 코드·오류 출력이 사라진다. 본문에서 바로 검사한다.
           if (finished.code !== 0)
             throw new DockerCommandFailure(
@@ -1209,7 +1220,8 @@ async function probeIsolation(
       unverified: [...new Set(failures.map((failure) => failure.probe))],
     };
   } finally {
-    relayEnded("unknown");
+    if (clientStopped) clientStopped.resolve(false);
+    else users(undefined);
   }
 }
 

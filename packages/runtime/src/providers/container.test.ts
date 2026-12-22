@@ -69,6 +69,7 @@ import {
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
 import {
+  type Acquiring,
   acquireListener,
   awaitedLater,
   lifelineHolder,
@@ -3930,6 +3931,9 @@ describe("docker failures during container cleanup", () => {
 
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행). 확인이 여는 중계의 파일 소켓은 Linux·macOS에서 본다.
 describe.skipIf(process.platform === "win32")("the isolation probe", () => {
+  type ProbeRun = ReturnType<
+    ReturnType<typeof createDockerEnvironment>["probe"]
+  >;
   const probe = (
     environment: ReturnType<typeof createDockerEnvironment>,
     input: Parameters<ReturnType<typeof createDockerEnvironment>["probe"]>[0]
@@ -3940,7 +3944,10 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       isolationProbeMs
     );
   /** 중계의 도구 경로에 한 번 묻고 나서 모두 막힌 결과를 내는 검사 프로그램. 지우기는 시험이 놓아 줄 때까지 붙잡힌다. */
-  async function probeScene(hub: RelayHub) {
+  async function probeScene(
+    hub: RelayHub,
+    call?: (start: () => ProbeRun) => Acquiring<Awaited<ProbeRun>>
+  ) {
     const root = await folders.within(
       folders.make("babojubot-probe-users-"),
       "CONTAINER_FOLDER"
@@ -3989,19 +3996,32 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     // 정리에서 호출을 기다리기 전에 붙잡힌 지우기를 놓아야 호출이 멈출 수 있다. 실패는 정리 실패로 소유자에게 전달된다.
     folders.atClose(() => writeFileSync(released, ""));
     const seen = { done: false };
-    let running!: ReturnType<typeof environment.probe>;
-    const finished = folders.acquire(
-      (stop) => {
-        running = environment.probe({ blocked: [], forbidden: [] }, stop);
-        return running.then((result) => {
-          seen.done = true;
-          return result;
-        });
-      },
-      "ends by itself",
-      "an isolation probe",
-      { cancel: { endMs: isolationProbeMs } }
-    );
+    let running!: ProbeRun;
+    let finished!: Acquiring<Awaited<ProbeRun>>;
+    if (call) {
+      const stop = new AbortController();
+      folders.atClose(() => stop.abort());
+      finished = call(() => {
+        running = environment.probe(
+          { blocked: [], forbidden: [] },
+          stop.signal
+        );
+        return running;
+      });
+    } else {
+      finished = folders.acquire(
+        (stop): ProbeRun => {
+          running = environment.probe({ blocked: [], forbidden: [] }, stop);
+          return running.then((result) => {
+            seen.done = true;
+            return result;
+          });
+        },
+        "ends by itself",
+        "an isolation probe",
+        { cancel: { endMs: isolationProbeMs } }
+      );
+    }
     const users = usersEndedOf(running)!;
     const seenUsers = { ended: false };
     const usersEnd = folders.observe(
@@ -4102,6 +4122,143 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     );
     await folders.wait(users, "CONTAINER_USERS_ENDED");
     expect(seen.endedAfterSettled).toBe(true);
+  });
+
+  it("waits for the relay's held tools work before telling the isolation probe's users ended, when the relay closed", async () => {
+    const tools = folders.gate();
+    const hub = attachedRelayHub(folders, { held: tools.wait(neverAborted) });
+    const scene = await probeScene(hub);
+    const seen = { toolsOpened: false, usersAfterTools: false };
+    const users = folders.observe(
+      scene.users()!.then(() => {
+        seen.usersAfterTools = seen.toolsOpened;
+      }),
+      "the probe's users ended"
+    );
+    await folders.wait(scene.runStarted, "CONTAINER_USERS_START");
+    expect(scene.seenUsers.ended).toBe(false);
+    await folders.wait(scene.removalAsked, "CONTAINER_USERS_REMOVAL");
+    expect(scene.users()).toBeDefined();
+    await scene.releaseRemoval();
+    await folders.within(scene.finished, "CONTAINER_PROBE");
+    seen.toolsOpened = true;
+    tools.open();
+    await folders.wait(users, "CONTAINER_USERS_ENDED");
+    expect(seen.usersAfterTools).toBe(true);
+  });
+
+  it("waits for the relay's held tools work before telling the isolation probe's users ended, when the relay did not close", async () => {
+    const tools = folders.gate();
+    const hub = attachedRelayHub(folders, { held: tools.wait(neverAborted) });
+    const scene = await probeScene(
+      hub,
+      (start) =>
+        failingRelayClosesDuring(
+          folders,
+          (address) => path.basename(address) === relaySockets.egress,
+          start
+        ).result
+    );
+    const seen = { toolsOpened: false, usersAfterTools: false };
+    const users = folders.observe(
+      scene.users()!.then(() => {
+        seen.usersAfterTools = seen.toolsOpened;
+      }),
+      "the probe's users ended"
+    );
+    await folders.wait(scene.runStarted, "CONTAINER_USERS_START");
+    expect(scene.seenUsers.ended).toBe(false);
+    await folders.wait(scene.removalAsked, "CONTAINER_USERS_REMOVAL");
+    expect(scene.users()).toBeDefined();
+    await scene.releaseRemoval();
+    expect(
+      await folders.rejection(scene.finished, "CONTAINER_PROBE")
+    ).toMatchObject({ code: "relay_folder_kept" });
+    seen.toolsOpened = true;
+    tools.open();
+    await folders.wait(users, "CONTAINER_USERS_ENDED");
+    expect(seen.usersAfterTools).toBe(true);
+  });
+
+  it("waits for the relay's held tools work before telling the isolation probe's users ended, when its docker client was not confirmed stopped", async () => {
+    const tools = folders.gate();
+    const hub = attachedRelayHub(folders, { held: tools.wait(neverAborted) });
+    const stub: TreeStub = {
+      ran: [],
+      result: async () => {
+        const recorded = stub.ran.at(-1)?.[0];
+        if (
+          typeof recorded !== "object" ||
+          recorded === null ||
+          !("args" in recorded) ||
+          !Array.isArray(recorded.args)
+        )
+          throw new Error("the probe command was not recorded");
+        const args = recorded.args.filter(
+          (arg): arg is string => typeof arg === "string"
+        );
+        const mount = valuesOf(args, "--mount").find((value) =>
+          value.includes(",target=/run/babojubot")
+        );
+        const source = mount && /source=([^,]+)/.exec(mount)?.[1];
+        if (!source)
+          throw new Error("the probe command did not mount its relay");
+        await folders.step(
+          "CONTAINER_IO",
+          () =>
+            new Promise<void>((resolve, reject) => {
+              const request = http.get(
+                {
+                  socketPath: path.join(source, "tools.sock"),
+                  path: "/api/tools/mcp",
+                },
+                (answer) => {
+                  answer.once("error", reject);
+                  answer.once("end", () => resolve());
+                  answer.resume();
+                }
+              );
+              request.once("error", reject);
+            })
+        );
+        throw new Error("the docker client was left");
+      },
+    };
+    const environment = createDockerEnvironment({
+      docker: ["docker"],
+      image,
+      owner: "owner-test",
+      relay: hub,
+    });
+    const seen = { toolsOpened: false, usersAfterTools: false };
+    let running!: ProbeRun;
+    const probed = providers.ownCall(
+      neverAborted,
+      (signal) =>
+        treeCalls.run(
+          stub,
+          () => {
+            running = environment.probe({ blocked: [], forbidden: [] }, signal);
+            return running;
+          },
+          folders
+        ),
+      isolationProbeMs
+    );
+    const users = folders.observe(
+      usersEndedOf(running)!.then(() => {
+        seen.usersAfterTools = seen.toolsOpened;
+      }),
+      "the probe's users ended"
+    );
+    expect(usersEndedOf(running)).toBeDefined();
+    expect(await folders.rejection(probed, "CONTAINER_PROBE")).toEqual(
+      failureOf(AggregateError, {})
+    );
+    seen.toolsOpened = true;
+    tools.open();
+    await folders.wait(users, "CONTAINER_USERS_ENDED");
+    expect(seen.usersAfterTools).toBe(true);
   });
 
   // 확인하지 못한 검사는 "막혔다"가 아니다. 결과를 모를 때 안전한 쪽은 확인 불가다.
