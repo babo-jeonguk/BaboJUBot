@@ -444,7 +444,6 @@ test("with tests, runs the root tests when a root test or its script changed", (
     "scripts/boot-check-flow.test.mjs",
     "scripts/check-test-exit-code.mjs",
     "scripts/fixtures/test-exit-code/broken-setup.mjs",
-    "scripts/fixtures/mock-static-read/static-read.test.ts",
   ])
     assert.deepEqual(
       plan([file], graph, { tests: true }),

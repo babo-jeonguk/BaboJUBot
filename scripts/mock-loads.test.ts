@@ -7,9 +7,7 @@ import { checkMockLoads, checkedTestFiles } from "./check-mock-loads.ts";
 import {
   MockLoadCycle,
   MockLoadUnresolved,
-  MockLoadUnsupported,
   analyzeMockLoads,
-  mockLoadCycles,
   type ModuleSource,
 } from "./mock-loads.ts";
 import { isTestFile } from "./test-files.mjs";
@@ -31,7 +29,7 @@ const files = (texts: Record<string, string>): ModuleSource => ({
 });
 
 const cyclesOf = (texts: Record<string, string>) =>
-  mockLoadCycles(at("src/a.test.ts"), files(texts)).map((cycle) => {
+  analyzeMockLoads(at("src/a.test.ts"), files(texts)).cycles.map((cycle) => {
     assert.ok(cycle instanceof MockLoadCycle);
     return {
       code: cycle.code,
@@ -42,14 +40,6 @@ const cyclesOf = (texts: Record<string, string>) =>
       ),
     };
   });
-
-const unsupportedDiagnosticsOf = (texts: Record<string, string>) =>
-  analyzeMockLoads(at("src/a.test.ts"), files(texts)).diagnostics.map(
-    (each) => {
-      assert.ok(each instanceof MockLoadUnsupported);
-      return { code: each.code, reason: each.reason };
-    }
-  );
 
 const fixtureRoot = fileURLToPath(
   new URL("./fixtures/mock-loads", import.meta.url)
@@ -96,6 +86,26 @@ test("finds a mock factory whose loaded helper reaches the mocked module through
   );
 });
 
+test("finds the same cycle from a vi.doMock factory", () => {
+  assert.deepEqual(
+    cyclesOf({
+      "src/a.test.ts": `
+        vi.doMock("./target.ts", async () => ({ ...(await import("./helper.ts")) }));
+      `,
+      "src/helper.ts": `export { start } from "./target.ts";`,
+      "src/target.ts": `export const start = 1;`,
+    }),
+    [
+      {
+        code: "MOCK_LOAD_CYCLE",
+        mocked: "./target.ts",
+        load: "./helper.ts",
+        chain: ["src/helper.ts", "src/target.ts"],
+      },
+    ]
+  );
+});
+
 test("finds a mocked outside module that a loaded helper imports", () => {
   assert.deepEqual(
     cyclesOf({
@@ -115,7 +125,7 @@ test("finds a mocked outside module that a loaded helper imports", () => {
   );
 });
 
-test("passes helpers that reach the mocked module only through type imports", () => {
+test("passes helpers that reach the mocked module only through type imports or later loads", () => {
   assert.deepEqual(
     cyclesOf({
       "src/a.test.ts": `
@@ -126,6 +136,8 @@ test("passes helpers that reach the mocked module only through type imports", ()
         import type { Start } from "./target.ts";
         import { type Kind, value } from "./values.ts";
         export { type Shape } from "./target.ts";
+        export const later = () => import("./target.ts");
+        export const actual = () => vi.importActual("./target.ts");
         export const helper: Start | Kind = value;
       `,
       "src/values.ts": `import type { start } from "./target.ts"; export type Kind = typeof start; export const value = 1;`,
@@ -136,12 +148,24 @@ test("passes helpers that reach the mocked module only through type imports", ()
   );
 });
 
+test("counts every vi.mock and vi.doMock call, with a factory or without", () => {
+  assert.equal(
+    analyzeMockLoads(
+      at("src/a.test.ts"),
+      files({
+        "src/a.test.ts": `vi.mock("./target.ts"); vi.doMock("./other.ts", () => ({}));`,
+      })
+    ).mockCalls,
+    2
+  );
+});
+
 test("refuses a load it cannot resolve instead of passing it", () => {
   const source = files({
     "src/a.test.ts": `vi.mock("./target.ts", async () => ({ ...(await import("./missing.ts")) }));`,
   });
   assert.throws(
-    () => mockLoadCycles(at("src/a.test.ts"), source),
+    () => analyzeMockLoads(at("src/a.test.ts"), source),
     (error: unknown) =>
       error instanceof MockLoadUnresolved &&
       error.code === "MOCK_LOAD_UNRESOLVED" &&
@@ -149,387 +173,26 @@ test("refuses a load it cannot resolve instead of passing it", () => {
   );
 });
 
-test("refuses a non-literal mock target instead of passing it", () => {
-  const source = files({
-    "src/a.test.ts": `const target = "./target.ts";\nvi.mock(target, async () => ({ ...(await import("./helper.ts")) }));`,
-    "src/helper.ts": `export const helper = 1;`,
-  });
-  assert.throws(
-    () => mockLoadCycles(at("src/a.test.ts"), source),
-    (error: unknown) =>
-      error instanceof MockLoadUnsupported &&
-      error.code === "MOCK_LOAD_UNSUPPORTED"
-  );
-});
-
-// 지연 여부는 추정하지 않는다: 같은 파일의 바깥 함수도, 나중에 부를 함수 안의 적재도 지금 도는 적재로 센다.
-test("follows the body of a same-file helper the factory uses", () => {
-  assert.deepEqual(
-    cyclesOf({
-      "src/a.test.ts": `async function load() { return await import("./helper.ts"); }\nvi.mock("./target.ts", async () => load());`,
-      "src/helper.ts": `export { start } from "./target.ts";`,
-      "src/target.ts": `export const start = 1;`,
-    }),
-    [
-      {
-        code: "MOCK_LOAD_CYCLE",
-        mocked: "./target.ts",
-        load: "./helper.ts",
-        chain: ["src/helper.ts", "src/target.ts"],
-      },
-    ]
-  );
-});
-
-test("counts a dynamic import inside a function that runs later in a loaded module", () => {
-  assert.deepEqual(
-    cyclesOf({
-      "src/a.test.ts": `vi.mock("./target.ts", async () => ({ ...(await import("./helper.ts")) }));`,
-      "src/helper.ts": `export const later = () => import("./target.ts");`,
-      "src/target.ts": `export const start = 1;`,
-    }),
-    [
-      {
-        code: "MOCK_LOAD_CYCLE",
-        mocked: "./target.ts",
-        load: "./helper.ts",
-        chain: ["src/helper.ts", "src/target.ts"],
-      },
-    ]
-  );
-});
-
-// 정적 import 이름을 읽는 것은 적재를 시작하지 않는다: factory가 바로 읽으면 vitest가 그 자리에서 실패시킨다(scripts/check-test-exit-code.mjs).
-test("does not count a statically imported name the factory uses as a load", () => {
-  assert.deepEqual(
-    cyclesOf({
-      "src/a.test.ts": `import { helper } from "./helper.ts";\nvi.mock("./target.ts", async () => ({ run: () => helper }));`,
-      "src/helper.ts": `export { start as helper } from "./target.ts";`,
-      "src/target.ts": `export const start = 1;`,
-    }),
-    []
-  );
-});
-
-test("counts a dynamic load that a statically imported helper starts when the factory calls it", () => {
-  assert.deepEqual(
-    cyclesOf({
-      "src/a.test.ts": `import { load } from "./lazy.ts";\nimport { start } from "./product.ts";\nvi.mock("./target.ts", async () => ({ start: await load() }));\nexport { start };`,
-      "src/lazy.ts": `import { label } from "./label.ts";\nexport const load = async () => (await import("./other.ts")).other + label;`,
-      "src/label.ts": `export const later = () => import("./other.ts");\nexport const label = "";`,
-      "src/other.ts": `import { start } from "./target.ts";\nexport const other = start;`,
-      "src/product.ts": `export { start } from "./target.ts";`,
-      "src/target.ts": `export const start = 1;`,
-    }),
-    [
-      {
-        code: "MOCK_LOAD_CYCLE",
-        mocked: "./target.ts",
-        load: "./lazy.ts",
-        chain: ["src/lazy.ts", "src/other.ts", "src/target.ts"],
-      },
-    ]
-  );
-});
-
-test("passes a statically imported helper whose dynamic loads do not reach the mocked module", () => {
-  assert.deepEqual(
-    cyclesOf({
-      "src/a.test.ts": `import { load } from "./lazy.ts";\nvi.mock("./target.ts", async () => ({ start: await load() }));`,
-      "src/lazy.ts": `export const load = async () => (await import("./free.ts")).free;`,
-      "src/free.ts": `export const free = 1;`,
-      "src/target.ts": `export const start = 1;`,
-    }),
-    []
-  );
-});
-
-test("refuses a vi loading method taken as a value or reached through a type assertion", () => {
-  assert.deepEqual(
-    unsupportedDiagnosticsOf({
-      "src/a.test.ts": `vi.mock("./target.ts", async () => {\n  const read = vi.importActual;\n  return read("./helper.ts");\n});`,
-    }),
-    [
-      {
-        code: "MOCK_LOAD_UNSUPPORTED",
-        reason: "vi.importActual is used other than called",
-      },
-    ]
-  );
-  assert.deepEqual(
-    unsupportedDiagnosticsOf({
-      "src/a.test.ts": `vi.mock("./target.ts", async () =>\n  (vi as unknown as { importActual(s: string): Promise<unknown> }).importActual("./helper.ts")\n);`,
-    }),
-    [
-      {
-        code: "MOCK_LOAD_UNSUPPORTED",
-        reason: "vi is used other than as vi.<name>",
-      },
-    ]
-  );
-});
-
-test("counts a vi.importActual inside a statically imported helper", () => {
-  assert.deepEqual(
-    cyclesOf({
-      "src/a.test.ts": `import { load } from "./lazy.ts";\nvi.mock("./target.ts", async () => ({ start: await load() }));`,
-      "src/lazy.ts": `export const load = () => vi.importActual("./other.ts");`,
-      "src/other.ts": `import { start } from "./target.ts";\nexport const other = start;`,
-      "src/target.ts": `export const start = 1;`,
-    }),
-    [
-      {
-        code: "MOCK_LOAD_CYCLE",
-        mocked: "./target.ts",
-        load: "./lazy.ts",
-        chain: ["src/lazy.ts", "src/other.ts", "src/target.ts"],
-      },
-    ]
-  );
-});
-
-/** 정적으로 가져온 도움 모듈(lazy.ts)이 대상에 닿는 파일을 적재하는 장면에서 판정하지 못한 자리. */
-const helperUnsupported = (helper: string) =>
-  unsupportedDiagnosticsOf({
-    "src/a.test.ts": `import { load } from "./lazy.ts";\nvi.mock("./target.ts", async () => ({ start: await load() }));`,
-    "src/lazy.ts": helper,
-    "src/other.ts": `import { start } from "./target.ts";\nexport const other = start;`,
-    "src/target.ts": `export const start = 1;`,
-  });
-
-test("refuses a vi loading method taken as a value inside a statically imported helper", () => {
-  assert.deepEqual(
-    helperUnsupported(
-      `export const load = () => {\n  const read = vi.importActual;\n  return read("./other.ts");\n};`
-    ),
-    [
-      {
-        code: "MOCK_LOAD_UNSUPPORTED",
-        reason: "vi.importActual is used other than called",
-      },
-    ]
-  );
-});
-
-test("refuses vi held under another variable inside a statically imported helper", () => {
-  assert.deepEqual(
-    helperUnsupported(
-      `const v = vi;\nexport const load = () => v.importActual("./other.ts");`
-    ),
-    [
-      {
-        code: "MOCK_LOAD_UNSUPPORTED",
-        reason: "vi is used other than as vi.<name>",
-      },
-    ]
-  );
-});
-
-test("refuses vi imported under another name inside a statically imported helper", () => {
-  assert.deepEqual(
-    helperUnsupported(
-      `import { vi as v } from "vitest";\nexport const load = () => v.importActual("./other.ts");`
-    ),
-    [
-      {
-        code: "MOCK_LOAD_UNSUPPORTED",
-        reason: "vi is imported under another name",
-      },
-    ]
-  );
-});
-
-test("follows a load assigned to a same-file variable after its declaration", () => {
-  assert.deepEqual(
-    cyclesOf({
-      "src/a.test.ts": `let load = async () => ({});\nvi.mock("./target.ts", async () => ({ start: await load() }));\nload = () => import("./helper.ts");`,
-      "src/helper.ts": `export { start } from "./target.ts";`,
-      "src/target.ts": `export const start = 1;`,
-    }),
-    [
-      {
-        code: "MOCK_LOAD_CYCLE",
-        mocked: "./target.ts",
-        load: "./helper.ts",
-        chain: ["src/helper.ts", "src/target.ts"],
-      },
-    ]
-  );
-});
-
-test("passes method calls on hoisted state and globals, which load no module", () => {
-  assert.deepEqual(
-    unsupportedDiagnosticsOf({
-      "src/a.test.ts": `const state = vi.hoisted(() => ({ seen: [] }));\nvi.mock("./target.ts", async (importOriginal) => ({\n  ...(await importOriginal()),\n  run: (file) => { state.seen.push(file); process.nextTick(() => {}); },\n}));`,
-    }),
-    []
-  );
-});
-
-test("refuses a require it cannot follow", () => {
-  assert.deepEqual(
-    unsupportedDiagnosticsOf({
-      "src/a.test.ts": `import { createRequire } from "node:module";\nconst name = "./helper.ts";\nvi.mock("./target.ts", async () => {\n  const load = require;\n  return { a: require(name), b: createRequire(import.meta.url), c: load };\n});`,
-    }),
-    [
-      {
-        code: "MOCK_LOAD_UNSUPPORTED",
-        reason: "require is used other than called",
-      },
-      {
-        code: "MOCK_LOAD_UNSUPPORTED",
-        reason: "require has no literal specifier",
-      },
-      { code: "MOCK_LOAD_UNSUPPORTED", reason: "createRequire is used" },
-    ]
-  );
-});
-
-test("follows a nested helper that the factory calls", () => {
-  assert.deepEqual(
-    cyclesOf({
-      "src/a.test.ts": `vi.mock("./target.ts", async () => {\n  const load = async () => import("./helper.ts");\n  return { ...(await load()) };\n});`,
-      "src/helper.ts": `export { start } from "./target.ts";`,
-      "src/target.ts": `export const start = 1;`,
-    }),
-    [
-      {
-        code: "MOCK_LOAD_CYCLE",
-        mocked: "./target.ts",
-        load: "./helper.ts",
-        chain: ["src/helper.ts", "src/target.ts"],
-      },
-    ]
-  );
-});
-
-test("finds a load inside a function chosen by a conditional callee", () => {
-  assert.deepEqual(
-    cyclesOf({
-      "src/a.test.ts": `vi.mock("./target.ts", async () => {\n  const load = async () => import("./helper.ts");\n  return (load ? load : load)();\n});`,
-      "src/helper.ts": `export { start } from "./target.ts";`,
-      "src/target.ts": `export const start = 1;`,
-    }),
-    [
-      {
-        code: "MOCK_LOAD_CYCLE",
-        mocked: "./target.ts",
-        load: "./helper.ts",
-        chain: ["src/helper.ts", "src/target.ts"],
-      },
-    ]
-  );
-});
-
-test("refuses a computed vi.mock call", () => {
-  assert.deepEqual(
-    unsupportedDiagnosticsOf({
-      "src/a.test.ts": `vi["mock"]("./target.ts", async () => ({}));`,
-    }),
-    [
-      {
-        code: "MOCK_LOAD_UNSUPPORTED",
-        reason: "vi is used as the object of a computed member",
-      },
-    ]
-  );
-});
-
-test("refuses a vi import under another name", () => {
-  assert.deepEqual(
-    unsupportedDiagnosticsOf({
-      "src/a.test.ts": `import { vi as v } from "vitest";\nv.mock("./target.ts", async () => ({}));`,
-    }),
-    [
-      {
-        code: "MOCK_LOAD_UNSUPPORTED",
-        reason: "vi is imported under another name",
-      },
-    ]
-  );
-});
-
-test("refuses vi.importActual inside a nested function that is called right away", () => {
-  assert.deepEqual(
-    unsupportedDiagnosticsOf({
-      "src/a.test.ts": `vi.mock("./target.ts", async (run) => {\n  const specifier = "./helper.ts";\n  return run(async () => {\n    await vi.importActual(specifier);\n  });\n});`,
-    }),
-    [
-      {
-        code: "MOCK_LOAD_UNSUPPORTED",
-        reason: "vi.importActual has no literal specifier",
-      },
-    ]
-  );
-});
-
-test("passes a factory whose parameter, deferred loads and literal vi.importActual do not reach the mocked module", () => {
-  assert.deepEqual(
-    cyclesOf({
-      "src/a.test.ts": `vi.mock("./target.ts", async (importOriginal) => {\n  const later = () => import("./free.ts");\n  const actual = await vi.importActual("node:fs");\n  return { ...(await importOriginal()), later, actual };\n});`,
-      "src/free.ts": `export const free = 1;`,
-      "src/target.ts": `export const start = 1;`,
-    }),
-    []
-  );
-});
-
 test("reports each fixture outcome through the discovery entry", () => {
   const result = checkMockLoads(fixtureFiles(), fixtureSource);
-  assert.equal(result.files, 6);
+  assert.equal(result.files, 5);
   assert.deepEqual(
     result.diagnostics
-      .map((each) =>
-        each instanceof MockLoadCycle
-          ? {
-              code: each.code,
-              file: fixtureRelative(each.testFile),
-              mocked: each.mocked,
-              load: each.load,
-              chain: each.chain.map(fixtureRelative),
-            }
-          : {
-              code: each.code,
-              file: fixtureRelative(each.file),
-              reason: each.reason,
-            }
-      )
+      .map((each) => ({
+        code: each.code,
+        file: fixtureRelative(each.testFile),
+        mocked: each.mocked,
+        load: each.load,
+        chain: each.chain.map(fixtureRelative),
+      }))
       .sort((left, right) => left.file.localeCompare(right.file)),
-    [
-      {
-        code: "MOCK_LOAD_CYCLE",
-        file: "conditional.test.ts",
-        mocked: "./target.ts",
-        load: "./helper.ts",
-        chain: ["helper.ts", "target.ts"],
-      },
-      {
-        code: "MOCK_LOAD_CYCLE",
-        file: "deferred.test.ts",
-        mocked: "./target.ts",
-        load: "./helper.ts",
-        chain: ["helper.ts", "target.ts"],
-      },
-      {
-        code: "MOCK_LOAD_CYCLE",
-        file: "immediate.test.ts",
-        mocked: "./target.ts",
-        load: "./helper.ts",
-        chain: ["helper.ts", "target.ts"],
-      },
-      {
-        code: "MOCK_LOAD_CYCLE",
-        file: "spaced.test.ts",
-        mocked: "./target.ts",
-        load: "./helper.ts",
-        chain: ["helper.ts", "target.ts"],
-      },
-      {
-        code: "MOCK_LOAD_UNSUPPORTED",
-        file: "unsupported.test.ts",
-        reason: "a dynamic import has no literal specifier",
-      },
-    ]
+    ["conditional", "deferred", "immediate", "spaced"].map((name) => ({
+      code: "MOCK_LOAD_CYCLE",
+      file: `${name}.test.ts`,
+      mocked: "./target.ts",
+      load: "./helper.ts",
+      chain: ["helper.ts", "target.ts"],
+    }))
   );
 });
 

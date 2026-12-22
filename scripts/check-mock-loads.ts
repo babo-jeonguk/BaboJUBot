@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   analyzeMockLoads,
-  type MockLoadFinding,
+  type MockLoadCycle,
   type ModuleSource,
 } from "./mock-loads.ts";
 import { resolvePackageEntries } from "./package-exports.ts";
@@ -34,20 +34,20 @@ class EntryRefused extends Error {
 
 export type MockLoadCheck = {
   files: number;
-  diagnostics: MockLoadFinding[];
+  diagnostics: MockLoadCycle[];
 };
 
-/** 시험 파일마다 AST에서 `vi.mock` 부름을 찾아 factory 진단을 모은다. */
+/** 시험 파일마다 AST에서 `vi.mock`·`vi.doMock` 부름을 찾아 factory의 고리를 모은다. */
 export function checkMockLoads(
   testFiles: readonly string[],
   source: ModuleSource
 ): MockLoadCheck {
   let files = 0;
-  const diagnostics: MockLoadFinding[] = [];
+  const diagnostics: MockLoadCycle[] = [];
   for (const file of testFiles) {
     const analysis = analyzeMockLoads(file, source);
     if (analysis.mockCalls > 0) files += 1;
-    diagnostics.push(...analysis.diagnostics);
+    diagnostics.push(...analysis.cycles);
   }
   return { files, diagnostics };
 }
