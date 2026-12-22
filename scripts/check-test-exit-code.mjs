@@ -75,7 +75,7 @@ const staticRead = {
   workspace: "packages/contracts",
   config: path.join(
     root,
-    "scripts/fixtures/mock-static-read/static-read.config.mjs"
+    "scripts/fixtures/mock-static-read/static-read.config.ts"
   ),
 };
 {

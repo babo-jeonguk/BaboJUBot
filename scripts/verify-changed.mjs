@@ -51,7 +51,7 @@ function isShared(file) {
 
 /** 뿌리 시험(pnpm test:root: boot-check, 시험 실패 종료 코드 확인)이 보는 파일. */
 function isRootTestFile(file) {
-  return /^scripts\/(boot-check|check-test-exit-code|fixtures\/test-exit-code\/)/.test(
+  return /^scripts\/(boot-check|check-test-exit-code|fixtures\/(test-exit-code|mock-static-read)\/)/.test(
     file
   );
 }
