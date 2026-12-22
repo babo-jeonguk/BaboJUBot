@@ -65,7 +65,7 @@ Phase 1 Memory Port consists of a `core` interface and a minimal `db` implementa
 - **Layer import scoping (`product/package-import-scope`):** Restricts which entry points each layer may import, evaluated by resolved target file. A package's own product code importing its entry file by package name or relative path follows the same allowlist, while relative imports of internal modules re-exported by the entry point remain allowed.
 - **Lightweight failure entry point:** `@babojubot/contracts/failure` exports only failure-classification helpers so lightweight spawned test scripts avoid loading Zod schemas.
 - **DB entry points:** `@babojubot/db` (product code), `/testing` and `/test-cluster` (tests), and `/admin` (`withClient`, `agentSessions` for incident reproduction and live-model test scripts, and the embedded Postgres stop/start limits such as `stopClusterMs` and `pgCtlStartMs` for tools that wait on that Postgres). Product code may import only `@babojubot/db`.
-- **Runtime entry points:** `@babojubot/runtime` (product code) plus `/testing` and `/runtime-contract` (tests). `@babojubot/db` never imports `@babojubot/runtime`, even in tests.
+- **Runtime entry points:** `@babojubot/runtime` (product code), `/testing` and `/runtime-contract` (tests), and `/docker-fixture` (the script that prepares the Docker test image). `@babojubot/db` never imports `@babojubot/runtime`, even in tests.
 
 ### Process and Files Dependency Direction
 
@@ -92,6 +92,8 @@ apps/server ──> @babojubot/db ─────────┐
 | `/test-runner-adapter` | Opening and closing tiered owner rounds (`tieredRounds`, `roundRecord`, `runnerTimeoutRefused`) | Runner adapter modules only (Vitest `testFolders({ tier })`, `ownedTest`, the web Playwright owner fixture) |
 | `/lifelines`, `/testing`, `/test-support`, `/launcher-setup` | Connection-bound process termination, Vitest helpers (`testFolders`, `killAndWait`, etc.), non-Vitest environment/clock helpers (`probeEnvironment`, `permissionDenial`, `commandFailure`, `manualClock`), test deadline tiers and stage timeout failures (`StageTimeout`, `stagesOf`, `testBudgetOf`), per-test-file Supervisor setup | Tests |
 | `/call-arming`, `/fs-swap` | Product-call fault injection and Run attribution: `callArming` (scoped to test cleanup), `callAttribution` (unbounded), `armSwap` (scoped to test cleanup), `swapAfter` | Tests |
+| `/run-folder` | The test run folder for folders a test keeps on purpose (`acquireRunFolder`, `testRunFolder`, `refuseRealUserInRunFolder`) and the Vitest globalSetup `setup` that creates and removes it | Tests |
+| `/separate-cleanup`, `/staged-call` | A cleanup chain kept apart from the round's other resources (`separateCleanup`), and a stoppable call whose cleanup releases other resources once the call stops using them and then confirms the call's end (`stagedCall`) | Test helper files that own one run's resources (test files outside `db` and `process` cannot import them) |
 | `/recovery` | Supervisor cleanup (`cleanThroughSupervisor` for tagged processes and recorded PIDs), non-signaling identity and liveness checks for recorded processes and groups | Runtime restart recovery (`providers/recovery.ts`) and tests only |
 
 All other callers terminate spawned process trees solely through the `stop()` handle returned at launch.
