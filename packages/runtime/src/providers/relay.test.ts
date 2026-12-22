@@ -123,12 +123,6 @@ declare module "@babojubot/process/test-support" {
     RELAY_CONNECTION_CLOSED: Record<string, never>;
     /** 닫힌 중계 소켓에 다시 붙는 연결이 거절되기까지. */
     RELAY_CONNECT_MISSING: Record<string, never>;
-    /** 중계 닫기 결함이 무장한 호출의 거절을 받는 바깥 단계. */
-    RELAY_CALL_REFUSAL: Record<string, never>;
-    /** 시험 대상 회차에서 중계 기반 폴더가 만들어지기까지. */
-    RELAY_BASE_FOLDER: Record<string, never>;
-    /** 실제 중계의 닫기를 기다리는 바깥 단계. */
-    RELAY_CLOSE_DONE: Record<string, never>;
   }
 }
 
@@ -1297,15 +1291,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         throw failure;
       }
     );
-    expect(
-      await folders.wait(
-        folders.observe(
-          owner.rejection(result, "RELAY_HOOK"),
-          "the armed call's rejection"
-        ),
-        "RELAY_CALL_REFUSAL"
-      )
-    ).toBe(failure);
+    expect(await owner.rejection(result, "RELAY_HOOK")).toBe(failure);
     expect(await rounds.settle()).toEqual([failure]);
     expect(failedAt).toEqual([]);
   });
@@ -1405,13 +1391,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     const rounds = testedRoundsOn(folders, manualClock(), "quick");
     const owner = rounds.owner;
     // 중계 폴더는 시험 회차의 폴더 아래에 만든다: 그 회차는 다른 놓기가 실패해 폴더를 남긴다.
-    const base = await folders.wait(
-      folders.observe(
-        owner.within(owner.make("kept-"), "RELAY_KEPT_BASE"),
-        "the kept relay base folder being made"
-      ),
-      "RELAY_BASE_FOLDER"
-    );
+    const base = await owner.within(owner.make("kept-"), "RELAY_KEPT_BASE");
     const { relays } = hub({}, owner, base);
     const { failedAt, result: relay } = failingRelayCloses(
       owner,
@@ -1431,19 +1411,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       },
       "a release that fails"
     );
-    const closing = await folders.wait(
-      folders.observe(
-        owner.rejection(
-          owner.acquire(
-            () => relay.close(),
-            "ends by itself",
-            "the relay's close"
-          ),
-          "RELAY_CLOSE"
-        ),
-        "the real relay closing"
-      ),
-      "RELAY_CLOSE_DONE"
+    const closing = await owner.rejection(
+      owner.acquire(() => relay.close(), "ends by itself", "the relay's close"),
+      "RELAY_CLOSE"
     );
     const cleaned = await rounds.settle();
     expect(cleaned).toEqual([other]);

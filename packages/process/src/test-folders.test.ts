@@ -38,8 +38,6 @@ declare module "./within-support.ts" {
     TEST_FOLDERS_LATE_REPORT: Record<string, never>;
     /** 일이 gate에 닿기까지. */
     TEST_FOLDERS_GATE_REACHED: Record<string, never>;
-    /** 시험 대상 회차에서 실제 시험 폴더가 만들어지기까지. */
-    TEST_FOLDERS_FOLDER_READY: Record<string, never>;
     /** 정리가 맡긴 호출의 끝 확인 상한을 걸기까지. */
     TEST_FOLDERS_CALL_LIMIT_SET: Record<string, never>;
   }
@@ -293,13 +291,7 @@ it("waits for an acquisition that ends by itself before removing the folders", a
     },
   });
   const owner = rounds.owner;
-  await outer.wait(
-    outer.observe(
-      owner.within(owner.make("test-folders-"), "TEST_FOLDERS_FOLDER_MADE"),
-      "the test folder being made"
-    ),
-    "TEST_FOLDERS_FOLDER_READY"
-  );
+  await owner.within(owner.make("test-folders-"), "TEST_FOLDERS_FOLDER_MADE");
   const calling = awaitedLater(
     owner.acquire(() => call.promise, "ends by itself")
   );

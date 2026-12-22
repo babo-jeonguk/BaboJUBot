@@ -22,8 +22,6 @@ declare module "./within-support.ts" {
     STAGED_RELEASE: Record<string, never>;
     /** 시험 대상 호출이 끝나기까지. */
     STAGED_CALL_END: Record<string, never>;
-    /** 시험 대상 호출의 끝을 실제 시계로 기다리는 바깥 단계. */
-    STAGED_CALL_DONE: Record<string, never>;
     /** 시험 대상 호출의 쓰는 쪽 끝을 기다리는 바깥 단계. */
     STAGED_USERS_ENDED: Record<string, never>;
   }
@@ -122,13 +120,7 @@ it("counts a staged call by its users' end before the releases and its whole end
   );
   users.open();
   whole.open();
-  await outer.wait(
-    outer.observe(
-      owner.within(call, "STAGED_RELEASE"),
-      "the staged call ending"
-    ),
-    "STAGED_CALL_DONE"
-  );
+  await owner.within(call, "STAGED_RELEASE");
   await finish("passed");
 });
 
@@ -155,13 +147,7 @@ it("counts the judgement of a start still starting after a staged call's whole e
   whole.open();
   await Promise.all([
     owner.within(judged, "STAGED_RELEASE"),
-    outer.wait(
-      outer.observe(
-        owner.within(call, "STAGED_RELEASE"),
-        "the staged call ending"
-      ),
-      "STAGED_CALL_DONE"
-    ),
+    owner.within(call, "STAGED_RELEASE"),
   ]);
   await finish("passed");
 });
@@ -215,13 +201,7 @@ it("does not take a staged call's own end as the users' signal and fails keeping
   );
   const { call, whole } = heldCall(owner);
   whole.open();
-  await outer.wait(
-    outer.observe(
-      owner.within(call, "STAGED_CALL_END"),
-      "the staged call ending"
-    ),
-    "STAGED_CALL_DONE"
-  );
+  await owner.within(call, "STAGED_CALL_END");
   const cleaning = awaitedLater(finish("passed"));
   await outer.step("STAGED_SCHEDULED", () =>
     clock.whenScheduled(runLimits.usersMs)
@@ -260,13 +240,7 @@ it("releases what a staged call held once its users' signal comes after the call
   );
   const { call, users, whole } = heldCall(owner);
   whole.open();
-  await outer.wait(
-    outer.observe(
-      owner.within(call, "STAGED_CALL_END"),
-      "the staged call ending"
-    ),
-    "STAGED_CALL_DONE"
-  );
+  await owner.within(call, "STAGED_CALL_END");
   const cleaning = awaitedLater(finish("passed"));
   users.open();
   await outer.wait(released.arrived, "STAGED_RELEASE");
@@ -294,13 +268,7 @@ it("keeps counting a staged call's users' end once the call itself ended, until 
   );
   const { call, users, whole } = heldCall(owner);
   whole.open();
-  await outer.wait(
-    outer.observe(
-      owner.within(call, "STAGED_CALL_END"),
-      "the staged call ending"
-    ),
-    "STAGED_CALL_DONE"
-  );
+  await owner.within(call, "STAGED_CALL_END");
   expect(cleanupMs()).toBe(79_000 + 60_000);
   // 170,000은 놓기 둘만 세면 한도 안이고, 쓰는 쪽의 끝을 더하면 한도를 넘는 값이다.
   expect(() =>

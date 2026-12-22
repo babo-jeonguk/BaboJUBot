@@ -29,8 +29,6 @@ declare module "@babojubot/process/test-support" {
     LEFTOVER_TEST_LIST: Record<string, never>;
     /** 남은 컨테이너 대역 docker를 직접 부르는 단계. */
     LEFTOVER_TEST_ARGUMENTS: Record<string, never>;
-    /** 수동 시계 회차가 남은 컨테이너의 시작 결과를 받기까지(실제 시계). */
-    LEFTOVER_TEST_STARTED: Record<string, never>;
   }
 }
 
@@ -91,13 +89,7 @@ it("starts two leftover containers in one test within one cleanup's length and r
   );
   for (const container of started)
     expect(
-      await folders.wait(
-        folders.observe(
-          rounds.owner.within(container, "LEFTOVER_TEST_CONTAINER"),
-          "the leftover container's start"
-        ),
-        "LEFTOVER_TEST_STARTED"
-      )
+      await rounds.owner.within(container, "LEFTOVER_TEST_CONTAINER")
     ).toBe("started");
   expect(await rounds.settle()).toEqual([]);
   // 두 사슬의 정리는 함께 돌아 명령의 차례가 정해지지 않는다.
@@ -124,13 +116,7 @@ it("removes a leftover container by its name when its start failed", async () =>
     "another folder"
   );
   expect(
-    await folders.wait(
-      folders.observe(
-        rounds.owner.rejection(failing, "LEFTOVER_TEST_CONTAINER"),
-        "the leftover container's refused start"
-      ),
-      "LEFTOVER_TEST_STARTED"
-    )
+    await rounds.owner.rejection(failing, "LEFTOVER_TEST_CONTAINER")
   ).toEqual(
     failureOf(LeftoverContainerFailure, {
       code: "NOT_STARTED",
@@ -157,13 +143,7 @@ it("keeps the docker result of a start that failed", async () => {
     "another folder"
   );
   expect(
-    await folders.wait(
-      folders.observe(
-        rounds.owner.rejection(failing, "LEFTOVER_TEST_CONTAINER"),
-        "the leftover container's refused start"
-      ),
-      "LEFTOVER_TEST_STARTED"
-    )
+    await rounds.owner.rejection(failing, "LEFTOVER_TEST_CONTAINER")
   ).toEqual(
     failureOf(LeftoverContainerFailure, {
       code: "NOT_STARTED",

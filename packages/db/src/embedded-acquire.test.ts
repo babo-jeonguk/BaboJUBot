@@ -33,8 +33,6 @@ declare module "@babojubot/process/test-support" {
     EMBEDDED_ACQUIRE_START: Record<string, never>;
     /** 시험 대상 회차에서 실제 cluster 폴더가 만들어지기까지. */
     EMBEDDED_ACQUIRE_FOLDER: Record<string, never>;
-    /** 시험 대상 회차에서 실제 파일 쓰기가 끝나기까지. */
-    EMBEDDED_ACQUIRE_WRITE: Record<string, never>;
   }
 }
 
@@ -159,14 +157,8 @@ it("removes the folder of a refused start after confirming no Postgres runs in i
     "EMBEDDED_ACQUIRE_FOLDER"
   );
   // PG_VERSION이 있어 initdb를 건너뛰지만 cluster가 아니므로 Postgres가 준비 전에 끝난다.
-  await outer.wait(
-    outer.observe(
-      test.step("EMBEDDED_ACQUIRE_VERSION", () =>
-        fsp.writeFile(path.join(dataDir, "PG_VERSION"), "0\n")),
-      "the PG_VERSION file being written"
-    ),
-    "EMBEDDED_ACQUIRE_WRITE"
-  );
+  await test.step("EMBEDDED_ACQUIRE_VERSION", () =>
+    fsp.writeFile(path.join(dataDir, "PG_VERSION"), "0\n"));
   const refusal = await outer.wait(
     outer.observe(
       acquireEmbeddedCluster(

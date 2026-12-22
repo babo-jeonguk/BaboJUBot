@@ -47,10 +47,6 @@ declare module "@babojubot/process/test-support" {
     TEST_DATABASE_HELD_ENDED: Record<string, never>;
     /** 시험 대상 회차에서 시험 DB가 열리기를 기다리는 바깥 단계. */
     TEST_DATABASE_READY: Record<string, never>;
-    /** 시험 DB에 실제 질의하거나 그 질의의 거절을 받기를 기다리는 바깥 단계. */
-    TEST_DATABASE_QUERY_DONE: Record<string, never>;
-    /** 시험 대상 회차에서 시험 DB를 시험 중간에 닫기까지 기다리는 바깥 단계. */
-    TEST_DATABASE_CLOSED: Record<string, never>;
     /** 시험 대상 회차에서 곁 DB의 준비와 마이그레이션이 끝나기를 기다리는 바깥 단계. */
     TEST_DATABASE_SIDE_READY: Record<string, never>;
   }
@@ -89,14 +85,8 @@ it("drops the test database only after its connections closed", async () => {
   );
   const name = nameOf(database.url);
   // 시험 DB에 닿는 것은 그 풀의 질의(획득의 사용)로 쓴다: 그 끝은 풀 닫기가 확인한다.
-  await outer.wait(
-    outer.observe(
-      test.step("DATABASE_QUERY", async () =>
-        database.db.execute(sql`select 1`)),
-      "the test database query ending"
-    ),
-    "TEST_DATABASE_QUERY_DONE"
-  );
+  await test.step("DATABASE_QUERY", async () =>
+    database.db.execute(sql`select 1`));
   expect(await exists(name)).toBe(true);
   await rounds.finish("passed");
   expect(await exists(name)).toBe(false);
@@ -237,32 +227,17 @@ it("closes the test database mid-test through its owner and drops it at the clea
     { cap: stageTierMs.boot }
   );
   const name = nameOf(database.url);
-  await outer.wait(
-    outer.observe(
-      test.step("DATABASE_QUERY", async () =>
-        database.db.execute(sql`select 1`)),
-      "the test database query ending"
-    ),
-    "TEST_DATABASE_QUERY_DONE"
-  );
-  await outer.wait(
-    outer.observe(test.end(database), "the test database closing mid-test"),
-    "TEST_DATABASE_CLOSED"
-  );
+  await test.step("DATABASE_QUERY", async () =>
+    database.db.execute(sql`select 1`));
+  await test.end(database);
   // 닫힌 풀은 질의를 받지 않는다. DB는 정리가 지운다(확인 뒤 놓기).
-  const failed = await outer.wait(
-    outer.observe(
-      test.rejection(
-        test.acquire(
-          async () => database.db.execute(sql`select 1`),
-          "ends by itself",
-          "the query on the closed test database"
-        ),
-        "DATABASE_QUERY"
-      ),
-      "the closed database query's rejection"
+  const failed = await test.rejection(
+    test.acquire(
+      async () => database.db.execute(sql`select 1`),
+      "ends by itself",
+      "the query on the closed test database"
     ),
-    "TEST_DATABASE_QUERY_DONE"
+    "DATABASE_QUERY"
   );
   expect(failed).toEqual(
     failureOf(DrizzleQueryError, {

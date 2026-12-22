@@ -20,8 +20,6 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 가짜 peer가 세션에 들어가 프롬프트를 받기까지. */
     ACP_PEER_ENTERED: Record<string, never>;
-    /** 시험 대상 회차에서 실제 폴더가 만들어지기까지. */
-    ACP_FOLDER_READY: Record<string, never>;
     /** 실제 ACP 세션 입구 서버가 듣기 시작하기까지. */
     ACP_LISTENER_READY: Record<string, never>;
     /** 실제 ACP peer 파일이 쓰이기까지. */
@@ -50,15 +48,9 @@ it("closes the relay hub the tiered face acquired before the round ends", async 
 
 it("stops an ACP session left running and confirms its end before the round closes", async () => {
   const rounds = testedRoundsOn(owner, manualClock(), "process");
-  const root = await owner.wait(
-    owner.observe(
-      rounds.owner.within(
-        rounds.owner.make("runtime-helpers-owner-"),
-        "ACP_FOLDER"
-      ),
-      "the session folder being made"
-    ),
-    "ACP_FOLDER_READY"
+  const root = await rounds.owner.within(
+    rounds.owner.make("runtime-helpers-owner-"),
+    "ACP_FOLDER"
   );
   const entered = owner.signal();
   const entry = await owner.wait(
@@ -123,15 +115,9 @@ it("stops an ACP session left running and confirms its end before the round clos
 
 it("fails waiting for the peer by name when the session ends before the peer enters", async () => {
   const rounds = testedRoundsOn(owner, manualClock(), "process");
-  const root = await owner.wait(
-    owner.observe(
-      rounds.owner.within(
-        rounds.owner.make("runtime-helpers-owner-"),
-        "ACP_FOLDER"
-      ),
-      "the session folder being made"
-    ),
-    "ACP_FOLDER_READY"
+  const root = await rounds.owner.within(
+    rounds.owner.make("runtime-helpers-owner-"),
+    "ACP_FOLDER"
   );
   const entered = owner.signal();
   const { script } = await owner.wait(
