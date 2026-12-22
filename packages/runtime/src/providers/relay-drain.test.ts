@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import { ownedSocket, testFolders } from "@babojubot/process/testing";
 import { createRelayHub, type OpenRelay, type RelayHooks } from "./relay.ts";
 import { relayDrained, type RelayEnd } from "./users-ended.ts";
 
@@ -154,27 +154,21 @@ describe.skipIf(process.platform === "win32")(
         })
       );
       const end = endOf(relay);
-      const connection = awaitedLater(
-        folders.acquire(
-          () => {
-            const socket = net.connect(
-              path.join(relay.directory, "egress.sock")
-            );
-            socket.on("error", () => {});
-            socket.write(
-              "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
-            );
-            return new Promise<void>((resolve) =>
-              socket.once("close", () => resolve())
-            );
-          },
-          "ends by itself",
-          "the CONNECT connection"
-        )
+      const connection = ownedSocket(
+        folders,
+        () => net.connect(path.join(relay.directory, "egress.sock")),
+        "the CONNECT connection"
+      );
+      await connection.connected();
+      await connection.send(
+        "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
       );
       await folders.wait(started.arrived, "RELAY_DRAIN_LOOKUP_START");
       await closed(relay);
-      await folders.within(connection, "RELAY_DRAIN_CONNECTION_END");
+      await folders.wait(
+        folders.observe(connection.closed, "the CONNECT connection's end"),
+        "RELAY_DRAIN_CONNECTION_END"
+      );
       expect(end.now()).toBeUndefined();
       lookup.open();
       expect(await end.wait()).toBe("drained");

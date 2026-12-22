@@ -30,6 +30,7 @@ import {
   attemptEach,
   combinedFailure,
   hasErrorCode,
+  isDisconnect,
 } from "@babojubot/contracts";
 
 // `credential-relay.ts`가 상류로 여는 연결을 시험이 정한 오류로 실패시킬 수 있게 한다.
@@ -245,6 +246,7 @@ async function holdingTransport(target: string, parkedTag: string) {
   const to = new URL(target);
   // 이 구간의 연결과, 연결을 얻은 순간부터 들은 닫힘. 닫히면 뺀다.
   const sockets = new Map<net.Socket, Promise<void>>();
+  let failure: unknown;
   const track = (socket: net.Socket) => {
     sockets.set(
       socket,
@@ -255,7 +257,10 @@ async function holdingTransport(target: string, parkedTag: string) {
         })
       )
     );
-    socket.on("error", () => {});
+    // 중계가 이 연결을 끊는 것은 기대한 일이다. 끊김이 아닌 오류만 남겨 정리 끝에 실패로 알린다.
+    socket.on("error", (error) => {
+      if (!isDisconnect(error)) failure ??= error;
+    });
     return socket;
   };
   const connect = () => track(net.connect(Number(to.port), to.hostname));
@@ -272,6 +277,7 @@ async function holdingTransport(target: string, parkedTag: string) {
       Promise.all(closing),
       "CREDENTIAL_RELAY_TRANSPORT_CLOSE"
     );
+    if (failure !== undefined) throw failure;
   }, "the holding transport's upstream connections");
   const server = await acquireListener(
     owner,
