@@ -1,12 +1,13 @@
-import { watch, type FSWatcher } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { neverAborted } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { containerRunEndMs, startProcess } from "./process.ts";
 import { usersEnded } from "./users-ended.ts";
 import type { RelayHub } from "./relay.ts";
+import { watchedFolder } from "./test-support.ts";
 import {
   sharedRelayHub,
   sharedRelayHubWithHeldTools,
@@ -57,13 +58,8 @@ async function containerScene(relay: RelayHub) {
   );
   const hold = path.join(root, "rm-hold");
   await folders.step("PROCESS_USERS_IO", () => mkdir(hold));
-  // 감시를 닫는 일은 기다림이 없어 복원으로 맡긴다. 이 폴더에 처음 생기는 것은 지우기가 쓰는 `asked`다.
-  const watching: { watcher?: FSWatcher } = {};
-  folders.restore(() => {
-    watching.watcher?.close();
-  }, "the removal watch");
-  watching.watcher = watch(hold);
-  const removalAsked = folders.observe(watching.watcher, "change");
+  // 지우기가 시작했다는 증거는 가짜 docker의 `rm`이 쓰는 `asked`다.
+  const holdWatch = watchedFolder(folders, hold, "the removal watch");
   const frameGate = folders.gate();
   const handled = folders.signal();
   const frames: unknown[] = [];
@@ -133,7 +129,21 @@ async function containerScene(relay: RelayHub) {
     frames,
     seen,
     users,
-    removalAsked,
+    removalAsked: () =>
+      holdWatch.until(
+        () =>
+          folders.step("PROCESS_USERS_IO", () =>
+            orIfMissing(
+              async () => {
+                await stat(path.join(hold, "asked"));
+                return true;
+              },
+              hasErrorCode("ENOENT"),
+              false
+            )
+          ),
+        "PROCESS_USERS_REMOVAL"
+      ),
     finished,
     openFrames: () => frameGate.open(),
     handled: () => folders.wait(handled.arrived, "PROCESS_USERS_FRAME"),
@@ -155,7 +165,7 @@ it.skipIf(process.platform === "win32")(
     const [done] = await Promise.all([
       folders.within(scene.finished, "PROCESS_USERS_DONE"),
       (async () => {
-        await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
+        await scene.removalAsked();
         // 지우기는 시작했지만 프레임 처리가 아직 돈다. 알림이 처리 끝을 기다렸는지는 알림 쪽 기록(handledAtNotice)이 보인다.
         expect(scene.frames).toEqual([{ n: 1 }]);
         scene.openFrames();
@@ -178,7 +188,7 @@ it.skipIf(process.platform === "win32")(
     const [done] = await Promise.all([
       folders.within(scene.finished, "PROCESS_USERS_DONE"),
       (async () => {
-        await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
+        await scene.removalAsked();
         scene.openFrames();
         await scene.handled();
         scene.markToolsReleased();
@@ -210,7 +220,7 @@ it.skipIf(process.platform === "win32")(
     const [done] = await Promise.all([
       folders.within(scene.finished, "PROCESS_USERS_DONE"),
       (async () => {
-        await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
+        await scene.removalAsked();
         scene.openFrames();
         await scene.handled();
         await scene.releaseRemoval();

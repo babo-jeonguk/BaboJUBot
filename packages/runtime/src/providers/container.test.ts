@@ -14,9 +14,7 @@ import {
   renameSync,
   statSync,
   unlinkSync,
-  watch,
   writeFileSync,
-  type FSWatcher,
 } from "node:fs";
 import { folderHolds, reportAfter, runCommand } from "@babojubot/process";
 import { DatabaseSync } from "node:sqlite";
@@ -90,6 +88,7 @@ import {
   required,
   attachedRelayHub,
   request,
+  watchedFolder,
   antigravityCallLimits,
   claudeCallLimits,
   codexCallLimits,
@@ -497,6 +496,17 @@ const valuesOf = (args: string[], flag: string) =>
 const nameOf = (call: Call) => valuesOf(call.args, "--name")[0]!;
 const removed = (calls: Call[], name: string) =>
   calls.some((c) => c.args.includes("rm") && c.args.includes(name));
+const removalStarted = (hold: string) =>
+  folders.step("CONTAINER_IO", () =>
+    orIfMissing(
+      async () => {
+        await stat(path.join(hold, "asked"));
+        return true;
+      },
+      hasErrorCode("ENOENT"),
+      false
+    )
+  );
 const control = (signal = new AbortController().signal) => ({
   signal,
   emit: async () => {},
@@ -563,19 +573,9 @@ describe.skipIf(process.platform === "win32")("a call's users", () => {
       const env = await setup(programs);
       const hold = path.join(env.state, "rm-hold");
       await folders.step("CONTAINER_IO", () => mkdir(hold));
-      // 감시를 닫는 일은 기다림이 없어 복원으로 맡긴다. 이 폴더에 처음 생기는 것은 지우기가 쓰는 `asked`다.
-      const watching: { watcher?: FSWatcher } = {};
-      folders.restore(() => {
-        watching.watcher?.close();
-      }, "the removal watch");
-      watching.watcher = watch(hold);
-      const removalAsked = folders.observe(watching.watcher, "change");
-      const stateWatching: { watcher?: FSWatcher } = {};
-      folders.restore(() => {
-        stateWatching.watcher?.close();
-      }, "the run watch");
-      stateWatching.watcher = watch(env.state);
-      const runStarted = folders.observe(stateWatching.watcher, "change");
+      // 지우기가 시작했다는 증거는 `rm`이 쓰는 `asked`, 실행이 시작했다는 증거는 가짜 docker가 남긴 `run` 기록이다.
+      const holdWatch = watchedFolder(folders, hold, "the removal watch");
+      const stateWatch = watchedFolder(folders, env.state, "the run watch");
       const provider = create({ dataDir: env.root, container: env.container });
       const released = path.join(hold, "released");
       // 정리에서 호출을 기다리기 전에 붙잡힌 지우기를 놓아야 호출이 멈출 수 있다. 실패는 정리 실패로 소유자에게 전달된다.
@@ -609,9 +609,16 @@ describe.skipIf(process.platform === "win32")("a call's users", () => {
       await Promise.all([
         folders.within(call, "PROVIDER_EXECUTE"),
         (async () => {
-          await folders.wait(runStarted, "CONTAINER_USERS_START");
+          await stateWatch.until(
+            async () =>
+              (await env.calls()).some((call) => call.args[0] === "run"),
+            "CONTAINER_USERS_START"
+          );
           expect(usersEnded).toBe(false);
-          await folders.wait(removalAsked, "CONTAINER_USERS_REMOVAL");
+          await holdWatch.until(
+            () => removalStarted(hold),
+            "CONTAINER_USERS_REMOVAL"
+          );
           expect(callUsersEnded(callControl)).toBeDefined();
           // 정리가 하듯 호출을 멈춘다. 붙잡힌 지우기는 아직 끝나지 않았다.
           cancel.abort();
@@ -3968,19 +3975,9 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
         ].join("\n")
       );
     });
-    // 감시를 닫는 일은 기다림이 없어 복원으로 맡긴다. 이 폴더에 처음 생기는 것은 지우기가 쓰는 `asked`다.
-    const watching: { watcher?: FSWatcher } = {};
-    folders.restore(() => {
-      watching.watcher?.close();
-    }, "the removal watch");
-    watching.watcher = watch(hold);
-    const removalAsked = folders.observe(watching.watcher, "change");
-    const stateWatching: { watcher?: FSWatcher } = {};
-    folders.restore(() => {
-      stateWatching.watcher?.close();
-    }, "the run watch");
-    stateWatching.watcher = watch(root);
-    const runStarted = folders.observe(stateWatching.watcher, "change");
+    // 지우기가 시작했다는 증거는 `rm`이 쓰는 `asked`, 실행이 시작했다는 증거는 가짜 docker가 남긴 `run` 기록이다.
+    const holdWatch = watchedFolder(folders, hold, "the removal watch");
+    const stateWatch = watchedFolder(folders, root, "the run watch");
     const environment = createDockerEnvironment({
       docker: [
         process.execPath,
@@ -4034,8 +4031,25 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       seen,
       seenUsers,
       finished,
-      runStarted,
-      removalAsked,
+      runStarted: () =>
+        stateWatch.until(
+          () =>
+            folders.step("CONTAINER_IO", async () =>
+              (
+                await orIfMissing(
+                  () => readFile(path.join(root, "calls.jsonl"), "utf8"),
+                  hasErrorCode("ENOENT"),
+                  ""
+                )
+              )
+                .split("\n")
+                .filter(Boolean)
+                .some((line) => (JSON.parse(line) as Call).args[0] === "run")
+            ),
+          "CONTAINER_USERS_START"
+        ),
+      removalAsked: () =>
+        holdWatch.until(() => removalStarted(hold), "CONTAINER_USERS_REMOVAL"),
       users: () => users,
       usersEnd,
       releaseRemoval: () =>
@@ -4048,9 +4062,9 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     await Promise.all([
       folders.within(scene.finished, "CONTAINER_PROBE"),
       (async () => {
-        await folders.wait(scene.runStarted, "CONTAINER_USERS_START");
+        await scene.runStarted();
         expect(scene.seenUsers.ended).toBe(false);
-        await folders.wait(scene.removalAsked, "CONTAINER_USERS_REMOVAL");
+        await scene.removalAsked();
         expect(scene.users()).toBeDefined();
         await folders.wait(scene.usersEnd, "CONTAINER_USERS_ENDED");
         expect(scene.seen.done).toBe(false);
@@ -4065,7 +4079,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     await Promise.all([
       folders.within(scene.finished, "CONTAINER_PROBE"),
       (async () => {
-        await folders.wait(scene.removalAsked, "CONTAINER_USERS_REMOVAL");
+        await scene.removalAsked();
         expect(scene.users()).toBeDefined();
         const users = folders.observe(
           scene.users()!.then(() => {
@@ -4135,9 +4149,9 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       }),
       "the probe's users ended"
     );
-    await folders.wait(scene.runStarted, "CONTAINER_USERS_START");
+    await scene.runStarted();
     expect(scene.seenUsers.ended).toBe(false);
-    await folders.wait(scene.removalAsked, "CONTAINER_USERS_REMOVAL");
+    await scene.removalAsked();
     expect(scene.users()).toBeDefined();
     await scene.releaseRemoval();
     await folders.within(scene.finished, "CONTAINER_PROBE");
@@ -4166,9 +4180,9 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       }),
       "the probe's users ended"
     );
-    await folders.wait(scene.runStarted, "CONTAINER_USERS_START");
+    await scene.runStarted();
     expect(scene.seenUsers.ended).toBe(false);
-    await folders.wait(scene.removalAsked, "CONTAINER_USERS_REMOVAL");
+    await scene.removalAsked();
     expect(scene.users()).toBeDefined();
     await scene.releaseRemoval();
     expect(

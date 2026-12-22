@@ -1,4 +1,5 @@
 import type http from "node:http";
+import { watch, type FSWatcher } from "node:fs";
 import {
   defaultApprovalPolicy,
   type Destination,
@@ -202,6 +203,48 @@ export function attachedRelayHub(
   toolsEnd?: FixedToolsEnd
 ): RelayHub {
   return fixedPolicyRelayHub(owner, { toolsEnd });
+}
+
+/**
+ * 폴더 감시의 알림은 깨우기만 한다. macOS는 감시를 켜기 전의 변화도 뒤늦게 알리므로 증거는 `seen`이 참인 것이다.
+ * 감시를 먼저 켜고 처음 한 번 본 뒤 알림마다 다시 본다. 감시의 오류는 기다림이, 기다리지 않을 때는 정리가 실패로 알린다.
+ */
+export function watchedFolder(
+  owner: Pick<TieredOwner, "restore" | "observe" | "wait" | "signal">,
+  folder: string,
+  what: string
+) {
+  let changed: (() => void) | undefined;
+  const broken = Promise.withResolvers<never>();
+  const watching: { watcher?: FSWatcher } = {};
+  // 감시를 닫는 일은 기다림이 없어 복원으로 맡긴다.
+  owner.restore(() => {
+    watching.watcher?.close();
+  }, what);
+  const watcher = watch(folder, { persistent: false }, () => {
+    changed?.();
+  });
+  watcher.once("error", broken.reject);
+  watching.watcher = watcher;
+  const failed = owner.observe(broken.promise, `${what} failed`);
+  return {
+    /** `seen`이 참이 될 때까지 기다린다. */
+    until: async (
+      seen: () => Promise<boolean>,
+      stage: Parameters<TieredOwner["wait"]>[1]
+    ): Promise<void> => {
+      for (;;) {
+        const fired = owner.signal();
+        changed = fired.fire;
+        try {
+          if (await seen()) return;
+          await owner.wait(fired.arrived, stage, { unless: failed });
+        } finally {
+          changed = undefined;
+        }
+      }
+    },
+  };
 }
 
 export function request(): RunRequest {
