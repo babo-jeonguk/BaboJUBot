@@ -25,7 +25,7 @@ export type FixturePoints = {
     options?: { count?: number; endsWith?: Acquiring<unknown> }
   ): Promise<void>;
   /** 이 장면의 gate를 연다: 지금 붙든 응답과 앞으로 올 같은 gate 응답 모두 곧바로 go. */
-  release(gate: string): void;
+  release(gate: string): number;
 };
 
 type SceneState = "open" | "draining" | "ended";
@@ -215,9 +215,10 @@ export function fixturePointsShare(): {
         release(gate) {
           scene.released.add(gate);
           const responses = scene.held.get(gate);
-          if (responses === undefined) return;
+          if (responses === undefined) return 0;
           scene.held.delete(gate);
           for (const response of responses) response.end("go\n");
+          return responses.size;
         },
       };
     },

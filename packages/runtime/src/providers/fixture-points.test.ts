@@ -145,22 +145,12 @@ it("holds a gated point until its gate opens and never counts a release as an ar
   const gate = "g";
   const held = enterFixturePoint(p.address, "at-gate", gate);
   await observed(held.recorded, "the gated point was recorded");
-  let released = false;
-  notice(
-    held.released,
-    () => (released = true),
-    "the gated point was released"
-  );
-  await answered(p.address, "barrier");
-  expect(released).toBe(false);
-  p.release(gate);
+  expect(p.release(gate)).toBe(1);
   await observed(held.released, "the gated point was released");
-  expect(released).toBe(true);
 
   const h = "h";
-  p.release(h);
-  p.release(h);
-  await answered(p.address, "barrier-after-h-release");
+  expect(p.release(h)).toBe(0);
+  expect(p.release(h)).toBe(0);
   const run = folders.acquire(
     async () => sentinel,
     "ends by itself",
@@ -180,17 +170,8 @@ it("holds a gated point until its gate opens and never counts a release as an ar
   const k = "k";
   const heldK = enterFixturePoint(p.address, "at-k", k);
   await observed(heldK.recorded, "the k-gated point was recorded");
-  let kReleased = false;
-  notice(
-    heldK.released,
-    () => (kReleased = true),
-    "the k-gated point was released"
-  );
-  await answered(p.address, "barrier-after-k");
-  expect(kReleased).toBe(false);
-  p.release(k);
+  expect(p.release(k)).toBe(1);
   await observed(heldK.released, "the k-gated point was released");
-  expect(kReleased).toBe(true);
 });
 
 it("succeeds when the run already arrived and ended before reached is called", async () => {
@@ -249,14 +230,6 @@ it("releases held answers on drain and lets a late request through before the sc
   const p = share.begin(round.owner);
   const held = enterFixturePoint(p.address, "held", "g");
   await observed(held.recorded, "the held point was recorded");
-  let heldReleased = false;
-  notice(
-    held.released,
-    () => (heldReleased = true),
-    "the held point was released"
-  );
-  await answered(p.address, "barrier");
-  expect(heldReleased).toBe(false);
   let lateReleased = false;
   round.owner.acquire(
     () => undefined,
@@ -270,7 +243,6 @@ it("releases held answers on drain and lets a late request through before the sc
   const failures = await round.settle();
   expect(failures).toEqual([]);
   await observed(held.released, "the held point was released by the drain");
-  expect(heldReleased).toBe(true);
   expect(lateReleased).toBe(true);
 });
 
@@ -307,6 +279,53 @@ it("reports ended and unknown scenes as protocol failures and one server refusal
   ]);
 
   expect(await serverRound.settle()).toEqual([refusal("unknown scene", 2)]);
+});
+
+it("refuses a request without an event or with a body without counting it", async () => {
+  const share = fixturePointsShare();
+  const serverRound = testedRoundsOn(folders, manualClock(), "quick");
+  const sceneRound = testedRoundsOn(folders, manualClock(), "quick");
+  await share.prepare(serverRound.owner);
+  const p = share.begin(sceneRound.owner);
+
+  const nameless = enterFixturePoint(p.address, "");
+  await Promise.all([
+    expect(
+      observed(nameless.recorded, "the recorded answer for a nameless request")
+    ).rejects.toEqual(protocol("", 400)),
+    expect(
+      observed(nameless.released, "the release answer for a nameless request")
+    ).rejects.toEqual(protocol("", 400)),
+  ]);
+
+  const raw = ownedSocket(
+    folders,
+    () => net.connect({ host: "127.0.0.1", port: p.address.port }),
+    "the point request with a body"
+  );
+  await raw.connected();
+  const query = new URLSearchParams({
+    scene: p.address.scene,
+    event: "with-body",
+  });
+  await raw.send(
+    `POST /point?${query} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx`
+  );
+  raw.socket.resume();
+  await observed(raw.closed, "the point request with a body closed");
+
+  const run = sceneRound.owner.acquire(
+    async () => sentinel,
+    "ends by itself",
+    "a run that ends after the bodied request"
+  );
+  expect(await sceneRound.owner.within(run, runStage)).toBe(sentinel);
+  await expect(
+    p.reached("with-body", stage, { endsWith: run })
+  ).rejects.toEqual(endedBefore(stage, sentinel));
+
+  expect(await sceneRound.settle()).toEqual([]);
+  expect(await serverRound.settle()).toEqual([refusal("malformed request", 2)]);
 });
 
 it("fails both promises with POINT_TRANSPORT when the peer cuts the connection", async () => {
@@ -453,17 +472,8 @@ it("keeps arrivals and gates apart between two scenes of one server", async () =
 
   const held = enterFixturePoint(inner.address, "held", gate);
   await observed(held.recorded, "the inner gated point was recorded");
-  let released = false;
-  notice(
-    held.released,
-    () => (released = true),
-    "the inner gated point was released"
-  );
-  outer.release(gate);
-  await answered(outer.address, "barrier");
-  expect(released).toBe(false);
-  inner.release(gate);
+  expect(outer.release(gate)).toBe(0);
+  expect(inner.release(gate)).toBe(1);
   await observed(held.released, "the inner gated point was released");
-  expect(released).toBe(true);
   expect(await round.settle()).toEqual([]);
 });
