@@ -773,26 +773,33 @@ export function tieredRoundsOn(
         (error: unknown) => usersSettle({ ended: false, error })
       );
     };
-    const acquiring = core.acquire(
-      (signal) => start(signal, handOver),
-      "ends by itself",
-      what,
-      {
-        startMs: cap,
-        confirmMs: endMs,
-        releaseMs: stageTierMs.step,
-        judgementMs: stageTierMs.step,
-        cancellable: true,
-        independent: false,
-        staged,
-      }
-    );
     // 신호를 넘기지 않고 끝난 호출은 쓰는 쪽도 끝났다. 신호를 넘긴 호출은 먼저 끝나도 그 신호만 본다.
     const endedItself = () => {
       if (given) return;
       given = true;
       usersSettle({ ended: true });
     };
+    let acquiring: Promise<T>;
+    try {
+      acquiring = core.acquire(
+        (signal) => start(signal, handOver),
+        "ends by itself",
+        what,
+        {
+          startMs: cap,
+          confirmMs: endMs,
+          releaseMs: stageTierMs.step,
+          judgementMs: stageTierMs.step,
+          cancellable: true,
+          independent: false,
+          staged,
+        }
+      );
+    } catch (error) {
+      // 그 자리에서 던진 시작도 끝난 호출이다: 기다릴 Promise가 없어 여기서 정한다.
+      endedItself();
+      throw error;
+    }
     void acquiring.then(endedItself, endedItself);
     return acquiring;
   }

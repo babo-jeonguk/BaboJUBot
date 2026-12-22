@@ -1090,3 +1090,89 @@ it("does not hold a release that failed when the test ended it before the users'
   expect(release).toHaveBeenCalledOnce();
   expect(order).toEqual(["listener released"]);
 });
+
+it("ends the users of a staged call whose start threw before handing over a signal", async () => {
+  const { owner, finish, open, held } = opened();
+  const order: string[] = [];
+  const listenerReleased = outer.signal();
+  owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+      listenerReleased.fire();
+    },
+    "a listener"
+  );
+  const startFailure = new Error("start failed");
+  expect(() =>
+    stagedCall(
+      owner,
+      () => {
+        throw startFailure;
+      },
+      "a provider run",
+      runLimits
+    )
+  ).toThrow(sameAs(startFailure));
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.wait(listenerReleased.arrived, "STAGED_RELEASE");
+  await cleaning;
+  expect(order).toEqual(["listener released"]);
+  expect(held()).toEqual([]);
+  open();
+  await finish("passed");
+});
+
+it("takes only the handed signal of a staged call whose start threw after handing it over", async () => {
+  const { clock, owner, finish, open, held } = opened();
+  const order: string[] = [];
+  const listenerReleased = outer.signal();
+  owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+      listenerReleased.fire();
+    },
+    "a listener"
+  );
+  const users = outer.gate();
+  const startFailure = new Error("start failed");
+  expect(() =>
+    stagedCall(
+      owner,
+      (_signal, handOver) => {
+        handOver(users.wait(neverAborted));
+        throw startFailure;
+      },
+      "a provider run",
+      runLimits
+    )
+  ).toThrow(sameAs(startFailure));
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.step("STAGED_SCHEDULED", () =>
+    clock.whenScheduled(runLimits.usersMs)
+  );
+  clock.advance(runLimits.usersMs);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "USERS_UNCONFIRMED",
+        what: "a provider run",
+        held: ["a listener"],
+      },
+      cause: failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "ACQUISITION_USERS_END",
+        ms: runLimits.usersMs,
+      }),
+    })
+  );
+  expect(order).toEqual([]);
+  refusedWhileHeld(open);
+  await finish("failed");
+  users.open();
+  await outer.wait(listenerReleased.arrived, "STAGED_RELEASE");
+  await heldReleased(held);
+  open();
+  await finish("passed");
+});
