@@ -8,7 +8,7 @@ import {
 } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import { loggedCodes, manualClock } from "@babojubot/process/test-support";
-import { recordProcess } from "./recovery.ts";
+import { recordProcess, startSaveTries } from "./recovery.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -105,14 +105,17 @@ beforeEach(() => {
     rename.removal = undefined;
   }, "the recovery save double reset");
 });
-/** 다시 쓰기 타이머를 걸린 차례대로 모두 돌린다(돌다가 건 타이머도). */
+/**
+ * 다시 쓰기 타이머를 걸린 차례대로 돌린다(돌다가 건 타이머도). 제품이 약속한 시도 수까지만 돌리고 남은 예약이 없음을 본다:
+ * 다시 쓰기가 멈추지 않으면 시험이 멈추지 않고 그 자리에서 실패한다.
+ */
 function runEveryTimer(clock: ReturnType<typeof manualClock>) {
-  for (
-    let next = clock.untilNext();
-    next !== undefined;
-    next = clock.untilNext()
-  )
+  for (let turn = 0; turn < startSaveTries; turn++) {
+    const next = clock.untilNext();
+    if (next === undefined) return;
     clock.advance(next);
+  }
+  expect(clock.untilNext()).toBeUndefined();
 }
 async function running() {
   const home = await folders.within(

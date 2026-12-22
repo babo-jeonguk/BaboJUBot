@@ -33,7 +33,7 @@ const boot = () =>
   readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 // Windows는 다른 프로그램이 파일을 열어 둔 동안 덮어쓰기를 거절한다. 잠깐이므로 약 5초 동안 다시 시도한다.
-const startSaveTries = 20;
+export const startSaveTries = 20;
 const startSaveRetryMs = 250;
 export function recordProcess(
   home: string,
