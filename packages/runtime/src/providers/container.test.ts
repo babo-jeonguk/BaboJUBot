@@ -76,10 +76,8 @@ import {
   ownedTreeRun,
 } from "@babojubot/process/test-cleanup";
 import {
-  entryState,
   insideFolder,
   manualClock,
-  pollUntilStopped,
   probeEnvironment,
   realPlace,
   stageTierMs,
@@ -305,6 +303,8 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_USERS_START: Record<string, never>;
     /** 호출이 설비를 더 쓰지 않게 되기까지. */
     CONTAINER_USERS_ENDED: Record<string, never>;
+    /** 이 컴퓨터의 실행이 조직 폴더에 로그인을 쓰는 자리에 닿기까지. */
+    CONTAINER_LOGIN_COPY_HELD: Record<string, never>;
     /** 맡긴 컨테이너 실행 시도가 끝나기까지. */
     CONTAINER_RUN_END: Record<string, never>;
     /** 모의 상류가 요청을 받거나 붙잡은 요청이 끊기기까지. */
@@ -2765,11 +2765,14 @@ describe.skipIf(process.platform === "win32")(
           },
         ])
       );
-      // 이 컴퓨터의 실행이 조직 폴더에 로그인을 쓰는 순간을 붙잡아 둔다.
+      // 이 컴퓨터의 실행이 조직 폴더에 로그인을 쓰는 지점에서 기다리게 한다.
       const data = path.join(t.organization, "data");
       await mkdir(data, { recursive: true });
-      const hold = path.join(data, "hold-credential");
-      await writeFile(hold, "");
+      const p = fixturePoints.scene();
+      await writeFile(
+        path.join(data, "fixture-points.json"),
+        JSON.stringify(p.address)
+      );
       const base = t.input();
       const host = awaitedLater(
         t.provider().adapter.execute(
@@ -2781,16 +2784,9 @@ describe.skipIf(process.platform === "win32")(
           control()
         )
       );
-      // 프로그램이 붙잡힌 자리에 닿았다고 남기는 파일은 사건이 없어 단계 안에서 묻는다.
-      await folders.step(
-        "CONTAINER_IO",
-        (signal) =>
-          pollUntilStopped(
-            () => entryState(`${hold}.reached`) === "present" || undefined,
-            { intervalMs: 10, signal }
-          ),
-        { cancel: { endMs: stageTierMs.step } }
-      );
+      await p.reached("opencode:credential", "CONTAINER_LOGIN_COPY_HELD", {
+        endsWith: host,
+      });
       // 옮기기가 끝나지 않은 동안 같은 조직의 격리 실행이 시작해, 옮기기를 기다린다고 알린 자리에서 멈춘다.
       // 처음 알린 진행 문구만 담고 신호를 낸다.
       const waitingForCopy = folders.signal();
@@ -2817,7 +2813,7 @@ describe.skipIf(process.platform === "win32")(
       expect(
         (await t.env.calls()).some((call) => call.args.includes("run"))
       ).toBe(false);
-      await rm(hold);
+      p.release("credential");
       expect((await folders.within(host, "PROVIDER_EXECUTE")).stopReason).toBe(
         "completed"
       );
