@@ -394,6 +394,19 @@ const viReferenceRefusal = (node: Node): string | undefined => {
     : `vi.${name} is used other than called`;
 };
 
+/** `vi`와 vitest 이름을 적재를 볼 수 있는 모양으로만 쓰는지 본다. 시험 파일과 도움 모듈이 같은 판정을 쓴다. */
+const viUseVisitor = (refuse: (reason: string) => void) => ({
+  ImportNamespaceSpecifier(node: Node & { type: "ImportNamespaceSpecifier" }) {
+    if (stringLiteral(field(field(node, "parent"), "source")) === "vitest")
+      refuse("vitest is imported as a namespace");
+  },
+  Identifier(node: Node & { type: "Identifier" }) {
+    if (field(node, "name") !== "vi") return;
+    const refusal = viReferenceRefusal(node);
+    if (refusal !== undefined) refuse(refusal);
+  },
+});
+
 /** factory마다 그 대상 이름과 factory가 부르는 적재, 판정하지 못한 자리. */
 function mockFactories(file: string, text: string) {
   const factories: { mocked: string; loads: string[]; helpers: string[] }[] =
@@ -401,25 +414,7 @@ function mockFactories(file: string, text: string) {
   const reasons = new Set<string>();
   let mockCalls = 0;
   scan(file, text, (context) => ({
-    ImportSpecifier(node: Node & { type: "ImportSpecifier" }) {
-      const imported = field(node, "imported");
-      if (
-        field(imported, "name") === "vi" &&
-        field(field(node, "local"), "name") !== "vi"
-      )
-        reasons.add("vi is imported under another name");
-    },
-    ImportNamespaceSpecifier(
-      node: Node & { type: "ImportNamespaceSpecifier" }
-    ) {
-      if (stringLiteral(field(field(node, "parent"), "source")) === "vitest")
-        reasons.add("vitest is imported as a namespace");
-    },
-    Identifier(node: Node & { type: "Identifier" }) {
-      if (field(node, "name") !== "vi") return;
-      const refusal = viReferenceRefusal(node);
-      if (refusal !== undefined) reasons.add(refusal);
-    },
+    ...viUseVisitor((reason) => reasons.add(reason)),
     CallExpression(node: Node & { type: "CallExpression" }) {
       const args = viMockArguments(node);
       if (args === undefined) return;
@@ -457,7 +452,7 @@ function mockFactories(file: string, text: string) {
 function valueLoads(file: string, text: string) {
   const statics: string[] = [];
   const dynamics: string[] = [];
-  const unsupported: MockLoadUnsupported[] = [];
+  const reasons = new Set<string>();
   scan(file, text, (context) => {
     const sites = importSites(context, (site) => {
       if (site.kind === "dynamic" || site.kind === "resolve") return;
@@ -478,7 +473,7 @@ function valueLoads(file: string, text: string) {
       const load = loadCall(node);
       if (load === undefined) return;
       if ("refusal" in load) {
-        unsupported.push(new MockLoadUnsupported(file, load.refusal));
+        reasons.add(load.refusal);
         return;
       }
       switch (load.by) {
@@ -490,11 +485,15 @@ function valueLoads(file: string, text: string) {
           return;
       }
     };
-    return combineVisitors(sites, {
-      ImportExpression: counted,
-      CallExpression: counted,
-    });
+    return combineVisitors(
+      sites,
+      viUseVisitor((reason) => reasons.add(reason)),
+      { ImportExpression: counted, CallExpression: counted }
+    );
   });
+  const unsupported = [...reasons].map(
+    (reason) => new MockLoadUnsupported(file, reason)
+  );
   return { statics, dynamics, unsupported };
 }
 

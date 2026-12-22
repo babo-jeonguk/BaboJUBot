@@ -288,6 +288,57 @@ test("counts a vi.importActual inside a statically imported helper", () => {
   );
 });
 
+/** 정적으로 가져온 도움 모듈(lazy.ts)이 대상에 닿는 파일을 적재하는 장면에서 판정하지 못한 자리. */
+const helperUnsupported = (helper: string) =>
+  unsupportedDiagnosticsOf({
+    "src/a.test.ts": `import { load } from "./lazy.ts";\nvi.mock("./target.ts", async () => ({ start: await load() }));`,
+    "src/lazy.ts": helper,
+    "src/other.ts": `import { start } from "./target.ts";\nexport const other = start;`,
+    "src/target.ts": `export const start = 1;`,
+  });
+
+test("refuses a vi loading method taken as a value inside a statically imported helper", () => {
+  assert.deepEqual(
+    helperUnsupported(
+      `export const load = () => {\n  const read = vi.importActual;\n  return read("./other.ts");\n};`
+    ),
+    [
+      {
+        code: "MOCK_LOAD_UNSUPPORTED",
+        reason: "vi.importActual is used other than called",
+      },
+    ]
+  );
+});
+
+test("refuses vi held under another variable inside a statically imported helper", () => {
+  assert.deepEqual(
+    helperUnsupported(
+      `const v = vi;\nexport const load = () => v.importActual("./other.ts");`
+    ),
+    [
+      {
+        code: "MOCK_LOAD_UNSUPPORTED",
+        reason: "vi is used other than as vi.<name>",
+      },
+    ]
+  );
+});
+
+test("refuses vi imported under another name inside a statically imported helper", () => {
+  assert.deepEqual(
+    helperUnsupported(
+      `import { vi as v } from "vitest";\nexport const load = () => v.importActual("./other.ts");`
+    ),
+    [
+      {
+        code: "MOCK_LOAD_UNSUPPORTED",
+        reason: "vi is imported under another name",
+      },
+    ]
+  );
+});
+
 test("follows a load assigned to a same-file variable after its declaration", () => {
   assert.deepEqual(
     cyclesOf({
