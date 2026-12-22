@@ -71,7 +71,7 @@ for (const { name, workspace, args, expected } of cases) {
   );
 }
 // 대역 factory가 정적 import 이름을 바로 읽으면 vitest는 그 자리에서 실패시킨다(멈추지 않는다). scripts/mock-loads.ts가 정적 import
-// 이름을 고리로 세지 않는 근거라 실제 vitest로 고정한다. 같은 가져오기의 대조 시험이 통과해야 그 실패가 경로·설정 탓이 아님을 보인다.
+// 이름을 고리로 세지 않는 근거라 실제 vitest로 고정한다. 실패가 그 읽기에서 났음은 factory가 남기는 표식 파일로 본다.
 const staticRead = {
   name: "정적 import 이름을 바로 읽는 대역",
   workspace: "packages/contracts",
@@ -79,12 +79,23 @@ const staticRead = {
     root,
     "scripts/fixtures/mock-static-read/static-read.config.ts"
   ),
+  file: "static-read.test.ts",
+  marked: "MOCK_STATIC_READ_REFERENCE_ERROR",
 };
-/** 그 폴더의 시험 파일 하나를 vitest로 돌려 종료와 JSON 보고를 돌려준다. 보고는 실행마다 새 임시 폴더에 쓰고 지운다. */
-async function runStaticRead(file) {
+/** 장면을 vitest로 돌려 종료, JSON 보고, factory의 표식을 돌려준다. 보고와 표식은 새 임시 폴더에 쓰고 지운다. */
+async function runStaticRead() {
   const cwd = path.join(root, staticRead.workspace);
   const folder = mkdtempSync(path.join(tmpdir(), "mock-static-read-"));
   const report = path.join(folder, "report.json");
+  const marker = path.join(folder, "marker.json");
+  /** 파일 하나를 JSON으로 읽는다. 읽지 못하면 그 원인을 돌려준다. */
+  const readJson = (file) => {
+    try {
+      return { value: JSON.parse(readFileSync(file, "utf8")) };
+    } catch (cause) {
+      return { cause };
+    }
+  };
   try {
     const run = spawnSync(
       process.execPath,
@@ -95,28 +106,28 @@ async function runStaticRead(file) {
         staticRead.config,
         "--reporter=json",
         `--outputFile.json=${report}`,
-        file,
+        staticRead.file,
       ],
       {
         cwd,
         encoding: "utf8",
         timeout: 300_000,
         killSignal: "SIGKILL",
-        env: { ...inherited, NO_COLOR: "1", FORCE_COLOR: "0" },
+        env: {
+          ...inherited,
+          NO_COLOR: "1",
+          FORCE_COLOR: "0",
+          MOCK_STATIC_READ_MARKER: marker,
+        },
       }
     );
     // vitest가 보고를 쓰기 전에 끝났으면 보고를 읽지 못한 것도 이 장면의 실패로, 그 원인과 출력을 함께 알린다.
-    /** @type {unknown} */
-    let judged;
-    /** @type {unknown} */
-    let unread;
-    if (!run.error && !run.signal)
-      try {
-        judged = JSON.parse(readFileSync(report, "utf8"));
-      } catch (cause) {
-        unread = cause;
-      }
-    return { ...run, judged, unread };
+    const ran = !run.error && !run.signal;
+    return {
+      ...run,
+      judged: ran ? readJson(report) : undefined,
+      mark: ran ? readJson(marker) : undefined,
+    };
   } finally {
     await removeFolderWithin(folder);
   }
@@ -130,31 +141,25 @@ const countOf = (judged, key) =>
     ? judged[key]
     : undefined;
 {
-  const reading = await runStaticRead("static-read.test.ts");
-  const control = await runStaticRead("control.test.ts");
-  // 대역을 읽는 쪽은 시험 하나도 돌지 못하고 그 파일만 실패해야 하고, 대조는 시험 하나가 통과해야 한다.
-  const endedAtMock =
+  const reading = await runStaticRead();
+  // 시험이 하나도 돌지 못하고 실패로 끝나며, 그 실패가 factory의 읽기에서 난 것이어야 한다.
+  const mark = reading.mark?.value;
+  const endedAtRead =
     reading.status !== 0 &&
-    countOf(reading.judged, "numTotalTests") === 0 &&
-    countOf(reading.judged, "numFailedTestSuites") === 1;
-  const controlPassed =
-    control.status === 0 &&
-    countOf(control.judged, "numPassedTests") === 1 &&
-    countOf(control.judged, "numFailedTests") === 0 &&
-    countOf(control.judged, "numFailedTestSuites") === 0;
-  if (endedAtMock && controlPassed)
+    countOf(reading.judged?.value, "numTotalTests") === 0 &&
+    typeof mark === "object" &&
+    mark !== null &&
+    Object.hasOwn(mark, "code") &&
+    mark.code === staticRead.marked;
+  if (endedAtRead)
     console.log(
-      `확인: ${staticRead.name} → 종료 코드 ${reading.status}, 대조는 통과`
+      `확인: ${staticRead.name} → 종료 코드 ${reading.status}, 그 읽기에서 실패`
     );
   else {
     failed = true;
-    for (const { what, run } of [
-      { what: "대역을 읽는 시험", run: reading },
-      { what: "대조 시험", run: control },
-    ])
-      console.error(
-        `실패: ${staticRead.name}(${what}). 대역을 읽는 시험은 시험 없이 그 파일만 실패하고 대조는 통과해야 합니다. 종료 코드 ${run.status}, 신호 ${run.signal}, 오류 ${run.error?.message}, 보고 읽기 실패 ${run.unread === undefined ? "없음" : String(run.unread)}\n${run.stdout}\n${run.stderr}`
-      );
+    console.error(
+      `실패: ${staticRead.name}. 시험 없이 실패로 끝나고 factory의 읽기 표식이 남아야 합니다. 종료 코드 ${reading.status}, 신호 ${reading.signal}, 오류 ${reading.error?.message}, 보고 읽기 실패 ${String(reading.judged?.cause ?? "없음")}, 표식 읽기 실패 ${String(reading.mark?.cause ?? "없음")}\n${reading.stdout}\n${reading.stderr}`
+    );
   }
 }
 if (failed) process.exit(await afterOutput(1));
