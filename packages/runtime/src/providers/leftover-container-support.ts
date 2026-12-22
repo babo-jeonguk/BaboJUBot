@@ -159,7 +159,7 @@ export async function leftoverContainers(
   settings: ContainerSettings
 ) {
   const named = (side: string) =>
-    `babojubot-leftover-${crypto.randomUUID().slice(0, 8)}-${side}`;
+    `babojubot-leftover-${crypto.randomUUID()}-${side}`;
   const ours = leftoverContainer(
     folders,
     settings,
