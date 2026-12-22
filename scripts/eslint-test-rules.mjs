@@ -2330,6 +2330,51 @@ const noExistsSync = {
   },
 };
 
+// 폴더 감시는 감시가 시작되기 전의 변화를 놓칠 수 있다(macOS는 감시를 다른 스레드에서 늦게 시작한다).
+const fileWatchModules = new Set([
+  "fs",
+  "node:fs",
+  "fs/promises",
+  "node:fs/promises",
+]);
+const fileWatches = new Set([
+  "module:fs:watch",
+  "module:fs:watchFile",
+  "module:fs/promises:watch",
+]);
+const noFileWatch = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow file watchers in tests and fixture programs; synchronize through a connection or an explicit signal",
+    },
+    schema: [],
+    messages: {
+      watch:
+        "폴더 감시(`watch`·`watchFile`)는 감시가 시작되기 전의 변화를 놓쳐 기다림이 멈출 수 있습니다. 가짜 프로그램과는 지점 연결(`fixture-points-support.ts`의 `reached`·`release`, 프로그램 쪽 `enterFixturePoint`)이나 명시적 신호로 맞추세요.",
+    },
+  },
+  create(context) {
+    const report = (node) => context.report({ node, messageId: "watch" });
+    return {
+      ImportSpecifier(node) {
+        if (
+          fileWatchModules.has(node.parent.source.value) &&
+          node.imported.type === "Identifier" &&
+          (node.imported.name === "watch" || node.imported.name === "watchFile")
+        )
+          report(node);
+      },
+      MemberExpression(node) {
+        if (fileWatches.has(originName(context.sourceCode, node) ?? ""))
+          report(node);
+      },
+    };
+  },
+};
+
 const noStateBetweenTests = {
   meta: {
     /** @type {"problem"} */
@@ -5411,6 +5456,7 @@ export default {
     "owned-test-shape": ownedTestShape,
     "no-tick-wait": noTickWait,
     "no-exists-sync": noExistsSync,
+    "no-file-watch": noFileWatch,
     "no-margin-import": noMarginImport,
     "no-unsignalled-fetch": noUnsignalledFetch,
     "no-bare-schedule-wait": noBareScheduleWait,

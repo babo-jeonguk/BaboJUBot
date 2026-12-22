@@ -87,6 +87,7 @@ Tests that race with product code fail intermittently.
 - **Target newly created artifacts, not recycled text:** Wait on state or identifiers created by the current action rather than text that may already be on screen.
 - **Synchronize views before editing:** Wait for a view to reflect an upstream change before typing into it, and confirm saves via the server response payload rather than click completion or button disabled state.
 - **Test races deterministically with gates:** Use one deterministic gate-controlled race test plus one real integration test instead of stress loops. Release gates, cancel, or send input only after observing an explicit arrival signal (prompt, received request, progress message). *Review check:* ensure fake programs, child code strings, and input-sending timers do not use wall-clock `setTimeout` as an ordering signal.
+- **Synchronize with spawned fixtures through a connection:** Synchronize tests with spawned fixtures through an acknowledged connection or an explicit signal, never by watching or re-reading marker files, because a folder watch can miss changes made before it starts (lint: `tests/no-file-watch` catches `fs.watch` and `watchFile` only).
 - **Trigger gated requests explicitly:** Trigger a deterministic action or no-wake event directly from the test to produce the request you want to hold, rather than waiting on incidental background refreshes.
 
 ---
