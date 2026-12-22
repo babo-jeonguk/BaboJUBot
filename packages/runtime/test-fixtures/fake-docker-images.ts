@@ -4,7 +4,10 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import {
+  refuseUnreadableState,
+  refuseUnsupported,
+} from "./fake-docker-diagnostics.ts";
 
 type Labels = Record<string, string>;
 type State = {
@@ -27,12 +30,9 @@ state.calls.push(args);
 const save = () => writeFileSync(stateFile, JSON.stringify(state, null, 2));
 const command = args[0] === "image" ? `image ${args[1]}` : args[0];
 const failure = state.fail?.[command];
-const unsupported = async (): Promise<never> => {
+const unsupported = (): Promise<never> => {
   save();
-  process.stderr.write(
-    JSON.stringify({ code: "FAKE_DOCKER_UNSUPPORTED", args }) + "\n"
-  );
-  process.exit(await afterOutput(64));
+  return refuseUnsupported(args);
 };
 const missing = (): never => {
   save();
@@ -164,7 +164,8 @@ switch (command) {
       // Dockerfile이 없는 컨텍스트만 잘못된 요청이고, 그 밖의 읽기 실패는 대역 엔진 고장이다.
       if (error instanceof Error && "code" in error && error.code === "ENOENT")
         await unsupported();
-      throw error;
+      save();
+      await refuseUnreadableState("Dockerfile", error);
     }
     if (typeof state.dockerfile !== "string" || dockerfile !== state.dockerfile)
       await unsupported();

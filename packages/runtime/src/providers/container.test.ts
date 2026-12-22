@@ -387,6 +387,16 @@ function expectUnverified(
   expect(error).not.toContain(leftLogin);
 }
 const fixture = (name: string) => path.resolve("test-fixtures", name);
+/** 표준 오류의 빈 줄이 아닌 줄을 JSON으로 읽는다. JSON이 아닌 줄이 있으면 던진다. */
+function stderrJsonLines(stderr: string): unknown[] {
+  return stderr
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const parsed: unknown = JSON.parse(line);
+      return parsed;
+    });
+}
 
 async function setup(programs: Record<string, string[]>, base = tmpdir()) {
   // 임시 폴더가 링크 뒤에 있으면(macOS) 그 실제 경로로 둔다. 링크 뒤 데이터 폴더는 container-mounts 시험이 본다.
@@ -4889,24 +4899,35 @@ describe("the Docker engine check", () => {
       owner: "owner-test",
       relay: relayHub,
     });
-    expect(
-      await folders.rejection(
-        providers.ownCall(
-          neverAborted,
-          (signal) => environment.checkDaemon(signal),
-          daemonCheckMs
-        ),
-        "CONTAINER_PROBE"
-      )
-    ).toEqual(
+    const failure = await folders.rejection(
+      providers.ownCall(
+        neverAborted,
+        (signal) => environment.checkDaemon(signal),
+        daemonCheckMs
+      ),
+      "CONTAINER_PROBE"
+    );
+    expect(failure).toEqual(
       failureOf(DockerEngineRefusal, {
         code: "DOCKER_UNAVAILABLE",
         cause: failureOf(DockerCommandFailure, {
           code: "DAEMON_COMMAND_FAILED",
-          exitCode: 1,
+          exitCode: 65,
         }),
       })
     );
+    if (
+      !(failure instanceof DockerEngineRefusal) ||
+      !(failure.cause instanceof DockerCommandFailure)
+    )
+      throw new Error("expected the docker command failure");
+    expect(stderrJsonLines(failure.cause.stderr)).toEqual([
+      {
+        code: "FAKE_DOCKER_STATE_UNREADABLE",
+        entry: "info.json",
+        cause: "EISDIR",
+      },
+    ]);
   });
 
   it("fails the fake's removal instead of recording it when its relay state is a folder", async () => {
@@ -4935,7 +4956,14 @@ describe("the Docker engine check", () => {
         ),
       { cancel: { endMs: stageTierMs.step } }
     );
-    expect(run.code).toBe(1);
+    expect(run.code).toBe(65);
+    expect(stderrJsonLines(run.stderr)).toEqual([
+      {
+        code: "FAKE_DOCKER_STATE_UNREADABLE",
+        entry: "relay-dir",
+        cause: "EISDIR",
+      },
+    ]);
     expect(
       await folders.step("CONTAINER_IO", () =>
         readFile(path.join(root, "calls.jsonl"), "utf8")

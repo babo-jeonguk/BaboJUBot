@@ -174,12 +174,40 @@ it("keeps the docker result of a start that failed", async () => {
 
 it("keeps the docker result of a listing that failed", async () => {
   const script = `const args = process.argv.slice(1);
-if (args[0] === "ps" && args.some((arg) => arg.endsWith("-other"))) {
-  process.stderr.write("Error response from daemon: cannot list\\n", () => process.exit(31));
-} else if (args[0] === "container" && args[1] === "inspect") {
+if (
+  args[0] === "ps" &&
+  args.length === 4 &&
+  args[1] === "-aq" &&
+  args[2] === "--filter" &&
+  args[3].startsWith("label=babojubot.owner=")
+) {
+  if (args[3].endsWith("-other")) {
+    process.stderr.write("Error response from daemon: cannot list\\n", () => process.exit(31));
+  } else {
+    process.exit(0);
+  }
+} else if (
+  args[0] === "run" &&
+  args.length === 12 &&
+  args[1] === "-d" &&
+  args[2] === "--name" &&
+  args[4] === "--network" &&
+  args[5] === "none" &&
+  args[6] === "--entrypoint" &&
+  args[7] === "sleep" &&
+  args[8] === "--label" &&
+  args[9].startsWith("babojubot.owner=") &&
+  args[10] === "babojubot-runner-test" &&
+  args[11] === "300"
+) {
+  process.exit(0);
+} else if (args[0] === "rm" && args.length === 3 && args[1] === "-f") {
+  process.exit(0);
+} else if (args[0] === "container" && args.length === 3 && args[1] === "inspect") {
   process.stderr.write("Error: No such container: gone\\n", () => process.exit(1));
 } else {
-  process.exit(0);
+  process.stderr.write(JSON.stringify({ code: "FAKE_DOCKER_UNSUPPORTED", args }) + "\\n");
+  process.exit(64);
 }`;
   const settings: ContainerSettings = {
     docker: [process.execPath, "-e", script],

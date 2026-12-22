@@ -12,6 +12,10 @@ import {
 import net from "node:net";
 import path from "node:path";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import {
+  refuseUnreadableState,
+  refuseUnsupported,
+} from "./fake-docker-diagnostics.ts";
 
 const [stateDir, programsJson, ...args] = process.argv.slice(2);
 if (stateDir === undefined || programsJson === undefined)
@@ -24,14 +28,14 @@ const missing = (error) =>
   typeof error === "object" &&
   "code" in error &&
   error.code === "ENOENT";
-/** 그 자리에 파일·폴더·링크가 있는지 본다. 없는 것만 false이고, 다른 실패는 던진다. */
-const present = (file) => {
+/** 그 자리에 파일·폴더·링크가 있는지 본다. 없는 것만 false이고, 다른 실패는 던지지 않고 상태 읽기 실패로 알린다. */
+const present = async (file, entry) => {
   try {
     lstatSync(file);
     return true;
   } catch (error) {
     if (missing(error)) return false;
-    throw error;
+    await refuseUnreadableState(entry, error);
   }
 };
 const record = (entry) =>
@@ -39,50 +43,51 @@ const record = (entry) =>
     path.join(stateDir, "calls.jsonl"),
     JSON.stringify(entry) + "\n"
   );
-const flagsWithValue = new Set([
+// 제품의 dockerRunArgs와 leftoverContainer가 실제로 보내는 run 인수만 받는다.
+const runValueFlags = new Set([
+  "--pull",
   "--name",
+  "--label",
   "--user",
-  "-u",
+  "--cap-drop",
+  "--security-opt",
   "--network",
   "--mount",
   "--workdir",
-  "-w",
-  "--env",
   "-e",
-  "--label",
-  "-l",
-  "--cap-drop",
-  "--security-opt",
-  "--pull",
-  "--publish",
-  "-p",
-  "--add-host",
-  "--memory",
-  "--pids-limit",
   "--entrypoint",
 ]);
+const runBooleanFlags = new Set(["-i", "--rm", "--init", "-d"]);
+/** @import { FakeDockerRequest } from "./fake-docker-requests.ts" */
 
-const verb = args[0] === "container" ? args[1] : args[0];
-// It passes stdin and stdout through and forwards SIGINT and SIGTERM to the program.
-if (verb === "run") {
-  const rest = args.slice(args.indexOf("run") + 1);
-  /** @type {Map<string, string[]>} */
-  const options = new Map();
-  // 변수 이름은 docker 인수(`-e NAME=value`)에서 온다. 대입한 `__proto__`는 속성이 되지 않으므로 Map에 모은다.
-  /** @type {Map<string, string>} */
-  const variables = new Map();
-  let i = 0;
-  for (
-    let arg = rest[i];
-    arg !== undefined && arg.startsWith("-");
-    arg = rest[++i]
-  ) {
-    if (flagsWithValue.has(arg)) {
-      const value = rest[++i];
-      if (value === undefined)
-        throw new Error(`fake docker: ${arg} has no value`);
+/**
+ * 제품이 실제로 보내는 요청 모양 하나로 분류한다. 그 밖은 undefined다.
+ * @returns {FakeDockerRequest | undefined}
+ */
+const classifyRequest = () => {
+  const [first, second] = args;
+  if (first === "run") {
+    const rest = args.slice(1);
+    /** @type {Map<string, string[]>} */
+    const options = new Map();
+    // 변수 이름은 docker 인수(`-e NAME=value`)에서 온다. 대입한 `__proto__`는 속성이 되지 않으므로 Map에 모은다.
+    /** @type {Map<string, string>} */
+    const variables = new Map();
+    let i = 0;
+    for (
+      let arg = rest[i];
+      arg !== undefined && arg.startsWith("-");
+      arg = rest[i]
+    ) {
+      if (runBooleanFlags.has(arg)) {
+        i += 1;
+        continue;
+      }
+      if (!runValueFlags.has(arg)) return undefined;
+      const value = rest[i + 1];
+      if (value === undefined) return undefined;
       options.set(arg, [...(options.get(arg) ?? []), value]);
-      if (arg === "-e" || arg === "--env") {
+      if (arg === "-e") {
         const at = value.indexOf("=");
         // process.env도 물려받은 이름(constructor)에 함수를 돌려주므로 가진 변수인지 본다.
         const inherited =
@@ -92,9 +97,75 @@ if (verb === "run") {
         if (at >= 0) variables.set(value.slice(0, at), value.slice(at + 1));
         else if (inherited !== undefined) variables.set(value, inherited);
       }
+      i += 2;
     }
+    const image = rest[i];
+    const program = rest[i + 1];
+    if (
+      image === undefined ||
+      image === "" ||
+      program === undefined ||
+      program === ""
+    )
+      return undefined;
+    return {
+      kind: "run",
+      options,
+      variables,
+      program,
+      programArgs: rest.slice(i + 2),
+    };
   }
-  const [, program, ...programArgs] = rest.slice(i);
+  if (first === "rm" && args.length === 3 && second === "-f") {
+    const name = args[2];
+    if (name !== undefined && name !== "") return { kind: "rm", name };
+  }
+  if (first === "container" && second === "inspect" && args.length === 3) {
+    const name = args[2];
+    if (name !== undefined && name !== "")
+      return { kind: "container inspect", name };
+  }
+  if (
+    first === "context" &&
+    second === "inspect" &&
+    args.length === 4 &&
+    args[2] === "--format" &&
+    args[3] === "{{.Endpoints.docker.Host}}"
+  )
+    return { kind: "context inspect" };
+  if (
+    first === "info" &&
+    args.length === 3 &&
+    second === "--format" &&
+    args[2] === "{{json .}}"
+  )
+    return { kind: "info" };
+  if (
+    first === "image" &&
+    second === "inspect" &&
+    args.length === 5 &&
+    args[2] === "--format" &&
+    args[3] === '{{ index .Config.Labels "babojubot.runner" }}' &&
+    args[4] !== ""
+  )
+    return { kind: "image inspect" };
+  if (
+    first === "ps" &&
+    args.length === 4 &&
+    second === "-aq" &&
+    args[2] === "--filter" &&
+    args[3]?.startsWith("label=babojubot.owner=") &&
+    args[3].length > "label=babojubot.owner=".length
+  )
+    return { kind: "ps" };
+  return undefined;
+};
+
+const request = classifyRequest() ?? (await refuseUnsupported(args));
+
+// It passes stdin and stdout through and forwards SIGINT and SIGTERM to the program.
+if (request.kind === "run") {
+  const { options, variables, program, programArgs } = request;
   const env = Object.fromEntries(variables);
   record({ args, env });
   const mounts = (options.get("--mount") ?? []).map((spec) =>
@@ -133,17 +204,19 @@ if (verb === "run") {
   };
   // With <stateDir>/pass-output the program shares this program's output directly, and this program ends when the program ends,
   // even if a child it left keeps that output open.
-  const passOutput = present(path.join(stateDir, "pass-output"));
-  const mapped =
-    program === undefined || !Object.hasOwn(programs, program)
-      ? undefined
-      : programs[program];
+  const passOutput = await present(
+    path.join(stateDir, "pass-output"),
+    "pass-output"
+  );
+  const mapped = Object.hasOwn(programs, program)
+    ? programs[program]
+    : undefined;
   if (!mapped) {
     process.stderr.write(`fake docker: unknown program ${program}\n`);
     process.exit(await afterOutput(127));
   }
   const child = spawn(mapped[0], [...mapped.slice(1), ...programArgs], {
-    cwd: options.get("--workdir")?.[0] ?? options.get("-w")?.[0],
+    cwd: options.get("--workdir")?.[0],
     // The program runs on this machine, so the container's mounts are not applied. A program that must see a file mounted
     // over another path (a per-attempt file) reads FAKE_DOCKER_MOUNTS.
     env: {
@@ -188,38 +261,40 @@ if (verb === "run") {
     process.exit(await afterOutput(code ?? (signal ? 137 : 1)))
   );
 } else {
-  const stored = (file, fallback) => {
+  const stored = async (file, fallback) => {
     try {
       return readFileSync(path.join(stateDir, file), "utf8").trim();
     } catch (error) {
       if (missing(error)) return fallback;
-      throw error;
+      await refuseUnreadableState(file, error);
     }
   };
   // `rm` records whether the last run's relay socket (egress.sock) still existed. With <stateDir>/rm-fails it fails and the container stays,
   // so `inspect` finds it; otherwise `inspect` answers "No such container".
-  const failing = present(path.join(stateDir, "rm-fails"));
-  if (verb === "rm") {
+  if (request.kind === "rm") {
+    const failing = await present(path.join(stateDir, "rm-fails"), "rm-fails");
     // With a <stateDir>/rm-hold folder, `rm` writes `asked` there and waits until the test writes `released`.
     const hold = path.join(stateDir, "rm-hold");
-    if (present(hold)) {
+    if (await present(hold, "rm-hold")) {
       const released = path.join(hold, "released");
       writeFileSync(path.join(hold, "asked"), "");
       await new Promise((resolve) => {
-        const watcher = watch(hold, () => {
-          if (!present(released)) return;
+        let watcher;
+        const checkReleased = async () => {
+          if (!(await present(released, "rm-hold/released"))) return;
           watcher.close();
           resolve(undefined);
+        };
+        watcher = watch(hold, () => {
+          void checkReleased();
         });
-        if (present(released)) {
-          watcher.close();
-          resolve(undefined);
-        }
+        void checkReleased();
       });
     }
-    const relay = stored("relay-dir", undefined);
+    const relay = await stored("relay-dir", undefined);
     const relayOpen =
-      relay !== undefined && present(path.join(relay, "egress.sock"));
+      relay !== undefined &&
+      (await present(path.join(relay, "egress.sock"), "egress.sock"));
     record({ args, relayOpen });
     if (failing) {
       process.stderr.write("Error response from daemon: cannot remove\n");
@@ -227,40 +302,49 @@ if (verb === "run") {
     }
     process.exit(await afterOutput(0));
   }
-  record({ args });
-  if (verb === "inspect" && failing) {
-    process.stdout.write("[{}]\n");
-    process.exit(await afterOutput(0));
-  }
-  if (verb === "inspect") {
-    process.stderr.write(`Error: No such container: ${args.at(-1)}\n`);
+  if (request.kind === "container inspect") {
+    const failing = await present(path.join(stateDir, "rm-fails"), "rm-fails");
+    record({ args });
+    if (failing) {
+      process.stdout.write("[{}]\n");
+      process.exit(await afterOutput(0));
+    }
+    process.stderr.write(`Error: No such container: ${request.name}\n`);
     process.exit(await afterOutput(1));
   }
-  // With <stateDir>/info-fails, `info` fails with that file as its error output.
-  const infoFailure =
-    verb === "info" ? stored("info-fails", undefined) : undefined;
-  if (verb === "info" && infoFailure !== undefined) {
-    process.stderr.write(infoFailure + "\n");
-    process.exit(await afterOutput(1));
-  }
-  // `info`, `context inspect` and `image inspect` print <stateDir>/info.json, context-host and runner-version, or a local Linux engine,
-  // the local socket and "2".
-  if (verb === "info")
+  if (request.kind === "info") {
+    record({ args });
+    // With <stateDir>/info-fails, `info` fails with that file as its error output.
+    const infoFailure = await stored("info-fails", undefined);
+    if (infoFailure !== undefined) {
+      process.stderr.write(infoFailure + "\n");
+      process.exit(await afterOutput(1));
+    }
     process.stdout.write(
-      stored(
+      (await stored(
         "info.json",
         JSON.stringify({
           OSType: "linux",
           OperatingSystem: "Ubuntu 24.04",
           SecurityOptions: ["name=seccomp"],
         })
-      ) + "\n"
+      )) + "\n"
     );
-  if (args[0] === "context" && args[1] === "inspect")
+    process.exit(await afterOutput(0));
+  }
+  if (request.kind === "context inspect") {
+    record({ args });
     process.stdout.write(
-      stored("context-host", "unix:///var/run/docker.sock") + "\n"
+      (await stored("context-host", "unix:///var/run/docker.sock")) + "\n"
     );
-  if (args[0] === "image" && args[1] === "inspect")
-    process.stdout.write(stored("runner-version", "2") + "\n");
+    process.exit(await afterOutput(0));
+  }
+  if (request.kind === "image inspect") {
+    record({ args });
+    process.stdout.write(await stored("runner-version", "2"));
+    process.exit(await afterOutput(0));
+  }
+  // `ps` is a list that finds nothing here; only this named shape answers empty.
+  record({ args });
   process.exit(await afterOutput(0));
 }

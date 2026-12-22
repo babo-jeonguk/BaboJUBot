@@ -23,6 +23,8 @@ declare module "@babojubot/process/test-support" {
     DOCKER_FIXTURE_FILE: Record<string, never>;
     /** 대역 이미지 엔진이 미지원 요청을 거절하는지 직접 부르는 단계. */
     DOCKER_FIXTURE_ARGUMENTS: Record<string, never>;
+    /** 가짜 docker가 지원하지 않는 요청을 거절하는지 직접 부르는 단계. */
+    FAKE_DOCKER_ARGUMENTS: Record<string, never>;
   }
 }
 
@@ -345,6 +347,73 @@ async function runFake(engine: Engine, args: string[]) {
   );
 }
 
+async function fakeDocker(programs: Record<string, string[]> = {}) {
+  const root = await folders.within(
+    folders.make("babojubot-fake-docker-"),
+    "DOCKER_FIXTURE_FILE"
+  );
+  const run = (args: string[]) =>
+    folders.step(
+      "FAKE_DOCKER_ARGUMENTS",
+      (signal) =>
+        runCommand(
+          process.execPath,
+          [
+            path.resolve("test-fixtures", "fake-docker.mjs"),
+            root,
+            JSON.stringify(programs),
+            ...args,
+          ],
+          {
+            limitMs: stageTierMs.step,
+            maxOutputBytes: 64 * 1024,
+            signal,
+          }
+        ),
+      { cancel: { endMs: stageTierMs.step } }
+    );
+  return { root, run };
+}
+
+/** 표준 오류의 빈 줄이 아닌 줄을 JSON으로 읽는다. JSON이 아닌 줄이 있으면 던진다. */
+function stderrJsonLines(stderr: string): unknown[] {
+  return stderr
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const parsed: unknown = JSON.parse(line);
+      return parsed;
+    });
+}
+
+it.each([
+  ["an unknown verb", ["version"]],
+  [
+    "an info request with an extra argument",
+    ["info", "--format", "{{json .}}", "--debug"],
+  ],
+  [
+    "a run request with an unknown flag",
+    ["run", "-i", "--rm", "--privileged", "babojubot-runner", "node"],
+  ],
+] as const)(
+  "refuses %s with its own diagnostic from the fake docker",
+  async (_what, args) => {
+    const docker = await fakeDocker({
+      node: [process.execPath, "-e", ""],
+    });
+    const command = [...args];
+    const run = await docker.run(command);
+    expect(run.code).toBe(64);
+    expect(stderrJsonLines(run.stderr)).toEqual([
+      {
+        code: "FAKE_DOCKER_UNSUPPORTED",
+        args: command,
+      },
+    ]);
+  }
+);
+
 it.each([
   [
     "an unsupported option",
@@ -445,16 +514,12 @@ it("fails a build whose Dockerfile cannot be read as a failed command, not an un
     engine.folder,
   ];
   const run = await runFake(engine, command);
-  // 잡지 않은 실패로 끝난 node는 1로 끝난다(지원하지 않는 요청의 64와 다르다).
-  expect(run.code).toBe(1);
-  for (const line of run.stderr.split("\n")) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
-      continue;
-    }
-    expect(parsed).not.toMatchObject({ code: "FAKE_DOCKER_UNSUPPORTED" });
-  }
+  expect(run.code).toBe(65);
+  expect(stderrJsonLines(run.stderr)).toEqual([
+    {
+      code: "FAKE_DOCKER_STATE_UNREADABLE",
+      entry: "Dockerfile",
+      cause: "EISDIR",
+    },
+  ]);
 });
