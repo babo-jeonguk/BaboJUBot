@@ -244,6 +244,68 @@ test("passes a statically imported helper whose dynamic loads do not reach the m
   );
 });
 
+test("refuses a vi loading method taken as a value or reached through a type assertion", () => {
+  assert.deepEqual(
+    unsupportedDiagnosticsOf({
+      "src/a.test.ts": `vi.mock("./target.ts", async () => {\n  const read = vi.importActual;\n  return read("./helper.ts");\n});`,
+    }),
+    [
+      {
+        code: "MOCK_LOAD_UNSUPPORTED",
+        reason: "vi.importActual is used other than called",
+      },
+    ]
+  );
+  assert.deepEqual(
+    unsupportedDiagnosticsOf({
+      "src/a.test.ts": `vi.mock("./target.ts", async () =>\n  (vi as unknown as { importActual(s: string): Promise<unknown> }).importActual("./helper.ts")\n);`,
+    }),
+    [
+      {
+        code: "MOCK_LOAD_UNSUPPORTED",
+        reason: "vi is used other than as vi.<name>",
+      },
+    ]
+  );
+});
+
+test("counts a vi.importActual inside a statically imported helper", () => {
+  assert.deepEqual(
+    cyclesOf({
+      "src/a.test.ts": `import { load } from "./lazy.ts";\nvi.mock("./target.ts", async () => ({ start: await load() }));`,
+      "src/lazy.ts": `export const load = () => vi.importActual("./other.ts");`,
+      "src/other.ts": `import { start } from "./target.ts";\nexport const other = start;`,
+      "src/target.ts": `export const start = 1;`,
+    }),
+    [
+      {
+        code: "MOCK_LOAD_CYCLE",
+        mocked: "./target.ts",
+        load: "./lazy.ts",
+        chain: ["src/lazy.ts", "src/other.ts", "src/target.ts"],
+      },
+    ]
+  );
+});
+
+test("follows a load assigned to a same-file variable after its declaration", () => {
+  assert.deepEqual(
+    cyclesOf({
+      "src/a.test.ts": `let load = async () => ({});\nvi.mock("./target.ts", async () => ({ start: await load() }));\nload = () => import("./helper.ts");`,
+      "src/helper.ts": `export { start } from "./target.ts";`,
+      "src/target.ts": `export const start = 1;`,
+    }),
+    [
+      {
+        code: "MOCK_LOAD_CYCLE",
+        mocked: "./target.ts",
+        load: "./helper.ts",
+        chain: ["src/helper.ts", "src/target.ts"],
+      },
+    ]
+  );
+});
+
 test("passes method calls on hoisted state and globals, which load no module", () => {
   assert.deepEqual(
     unsupportedDiagnosticsOf({

@@ -5,7 +5,7 @@ import { isBuiltin } from "node:module";
 import { extname } from "node:path";
 import { Linter, type Rule } from "eslint";
 import tseslint from "typescript-eslint";
-import { importSites } from "./eslint-imports.mjs";
+import { combineVisitors, importSites } from "./eslint-imports.mjs";
 import { codeFormatNames } from "./test-files.mjs";
 
 /** 저장소 파일의 글과 이름 풀기. 바깥 이름(내장 모듈, 저장소 밖 패키지)은 따라가지 않고 그 이름으로 견준다. */
@@ -198,6 +198,45 @@ const typeOnlyNode = (type: string) =>
 /** `loads`: factory가 바로 부르는 적재. `helpers`: factory가 쓰는 값 이름을 정적으로 가져온 곳. */
 type Loads = { loads: string[]; helpers: string[]; reasons: Set<string> };
 
+type LoadCall =
+  | { by: "import()" | "require" | "vi"; source: string }
+  | { by: "import()" | "require" | "vi"; refusal: string };
+
+/** 적재 부름의 분류(factory와 따라간 모듈이 함께 쓴다): `import("이름")`, `require("이름")`, `vi.importActual/importMock("이름")`. */
+function loadCall(node: unknown): LoadCall | undefined {
+  const literalArgument = () =>
+    stringLiteral(field(field(node, "arguments"), "0"));
+  const type = field(node, "type");
+  if (type === "ImportExpression") {
+    const source = stringLiteral(field(node, "source"));
+    return source === undefined
+      ? { by: "import()", refusal: "a dynamic import has no literal specifier" }
+      : { by: "import()", source };
+  }
+  if (type !== "CallExpression") return undefined;
+  const callee = field(node, "callee");
+  const calleeType = field(callee, "type");
+  if (calleeType === "Identifier" && field(callee, "name") === "require") {
+    const source = literalArgument();
+    return source === undefined
+      ? { by: "require", refusal: "require has no literal specifier" }
+      : { by: "require", source };
+  }
+  if (
+    calleeType !== "MemberExpression" ||
+    field(callee, "computed") !== false ||
+    field(field(callee, "object"), "type") !== "Identifier" ||
+    field(field(callee, "object"), "name") !== "vi"
+  )
+    return undefined;
+  const method = field(field(callee, "property"), "name");
+  if (method !== "importActual" && method !== "importMock") return undefined;
+  const source = literalArgument();
+  return source === undefined
+    ? { by: "vi", refusal: `vi.${method} has no literal specifier` }
+    : { by: "vi", source };
+}
+
 /**
  * `root` 아래의 모든 식을 지연 여부와 상관없이 지금 도는 것으로 보고 적재 부름을 모은다. 적재 수단은 바로 부르는 모양만 받는다:
  * `import("이름")`, `vi.importActual/importMock("이름")`, `require("이름")`. 같은 파일의 바깥 선언을 쓰면 그 선언(함수 본문이나
@@ -215,8 +254,6 @@ function collectLoads(
     followed.add(declaration);
     collectLoads(context, declaration, found, followed);
   };
-  const literalArgument = (call: unknown) =>
-    stringLiteral(field(field(call, "arguments"), "0"));
   const reference = (node: Node, name: string) => {
     if (name === "createRequire") {
       refuse("createRequire is used");
@@ -231,7 +268,9 @@ function collectLoads(
         follow(definition.node);
         return;
       case "Variable":
-        follow(field(definition.node, "init"));
+        // 선언식뿐 아니라 이름에 대입하는 모든 식을 따라간다(대상을 본문에서 나중에 불러오면 대입이 끝난 뒤일 수 있다).
+        for (const each of variable?.references ?? [])
+          if (each.writeExpr) follow(each.writeExpr);
         return;
       case "ImportBinding": {
         const declaration = field(definition.node, "parent");
@@ -256,36 +295,19 @@ function collectLoads(
     const type = field(value, "type");
     if (typeof type !== "string" || !isRuleNode(value)) return;
     if (typeOnlyNode(type)) return;
-    if (type === "ImportExpression") {
-      const source = stringLiteral(field(value, "source"));
-      if (source === undefined)
-        refuse("a dynamic import has no literal specifier");
-      else found.loads.push(source);
-    }
-    if (type === "CallExpression") {
-      const callee = field(value, "callee");
-      const calleeType = field(callee, "type");
-      if (calleeType === "Identifier" && field(callee, "name") === "require") {
-        const source = literalArgument(value);
-        if (source === undefined) refuse("require has no literal specifier");
-        else found.loads.push(source);
-        for (const [key, child] of childEntries(value))
-          if (key !== "callee") visit(child, value);
-        return;
-      }
-      if (
-        calleeType === "MemberExpression" &&
-        field(callee, "computed") === false &&
-        field(field(callee, "object"), "type") === "Identifier" &&
-        field(field(callee, "object"), "name") === "vi"
-      ) {
-        const method = field(field(callee, "property"), "name");
-        if (method === "importActual" || method === "importMock") {
-          const source = literalArgument(value);
-          if (source === undefined)
-            refuse(`vi.${String(method)} has no literal specifier`);
-          else found.loads.push(source);
-        }
+    const load = loadCall(value);
+    if (load !== undefined) {
+      if ("refusal" in load) refuse(load.refusal);
+      else found.loads.push(load.source);
+      switch (load.by) {
+        case "require":
+          // callee의 `require`는 부름이므로 "부르지 않고 씀"으로 세지 않는다.
+          for (const [key, child] of childEntries(value))
+            if (key !== "callee") visit(child, value);
+          return;
+        case "import()":
+        case "vi":
+          break;
       }
     }
     if (type === "Identifier" && !namePosition(value, parent)) {
@@ -334,20 +356,43 @@ const addFactoryLoads = (
 };
 
 /** `vi`를 `vi.이름` 말고 다른 모양(별칭, 구조 분해, 계산한 이름, 값으로 넘김)으로 쓰면 그 자리의 적재를 볼 수 없다. */
+/** 바로 불러야만 적재·대역을 볼 수 있는 `vi`의 이름. 값으로 넘기거나 담으면 그 부름을 따라갈 수 없다. */
+const viLoadingNames = new Set([
+  "mock",
+  "doMock",
+  "importActual",
+  "importMock",
+]);
+
+/**
+ * `vi`는 `vi.이름` 멤버로만 받고, 적재·대역 이름은 그 멤버가 바로 부르는 callee일 때만 받는다. 형 질의(`typeof vi`)만 형 자리로
+ * 건너뛴다. 나머지 모양(별칭, 형 단언으로 감쌈, 계산한 이름, 값으로 넘김)은 그 자리의 적재를 볼 수 없다.
+ */
 const viReferenceRefusal = (node: Node): string | undefined => {
   const parent = field(node, "parent");
   const type = field(parent, "type");
-  if (type === "MemberExpression" && field(parent, "object") === node)
-    return field(parent, "computed") === true
-      ? "vi is used as the object of a computed member"
-      : undefined;
+  // 형 질의(`typeof vi`, `typeof vi.이름`)는 값을 쓰지 않는다.
+  let query: unknown = parent;
+  while (field(query, "type") === "TSQualifiedName")
+    query = field(query, "parent");
+  if (field(query, "type") === "TSTypeQuery") return undefined;
+  if (type === "VariableDeclarator" && field(parent, "id") === node)
+    return undefined;
   if (type === "ImportSpecifier")
     return field(field(parent, "local"), "name") === "vi"
       ? undefined
       : "vi is imported under another name";
-  if (type === "VariableDeclarator" && field(parent, "id") === node)
-    return undefined;
-  return "vi is used other than as vi.<name>";
+  if (type !== "MemberExpression" || field(parent, "object") !== node)
+    return "vi is used other than as vi.<name>";
+  if (field(parent, "computed") === true)
+    return "vi is used as the object of a computed member";
+  const name = field(field(parent, "property"), "name");
+  if (typeof name !== "string" || !viLoadingNames.has(name)) return undefined;
+  const call = field(parent, "parent");
+  return field(call, "type") === "CallExpression" &&
+    field(call, "callee") === parent
+    ? undefined
+    : `vi.${name} is used other than called`;
 };
 
 /** factory마다 그 대상 이름과 factory가 부르는 적재, 판정하지 못한 자리. */
@@ -373,10 +418,6 @@ function mockFactories(file: string, text: string) {
     },
     Identifier(node: Node & { type: "Identifier" }) {
       if (field(node, "name") !== "vi") return;
-      const parent = field(node, "parent");
-      // 형 자리의 vi(예: `typeof vi`)는 값을 불러오지 않는다.
-      const parentType = field(parent, "type");
-      if (typeof parentType === "string" && parentType.startsWith("TS")) return;
       const refusal = viReferenceRefusal(node);
       if (refusal !== undefined) reasons.add(refusal);
     },
@@ -421,6 +462,8 @@ function valueLoads(file: string, text: string) {
   scan(file, text, (context) => {
     const sites = importSites(context, (site) => {
       if (site.kind === "dynamic" || site.kind === "resolve") return;
+      // vi.importActual·importMock은 불릴 때 시작하는 적재라 아래 분류가 센다.
+      if (site.loader.startsWith("vi.")) return;
       if (site.typeOnly) return;
       if (
         site.names.length > 0 &&
@@ -431,22 +474,27 @@ function valueLoads(file: string, text: string) {
       if (site.kind === "require" && site.loader !== "import =")
         dynamics.push(site.source);
     });
-    return {
-      ...sites,
-      ImportExpression(node: Node & { type: "ImportExpression" }) {
-        const source = stringLiteral(field(node, "source"));
-        if (source === undefined) {
-          unsupported.push(
-            new MockLoadUnsupported(
-              file,
-              "a dynamic import has no literal specifier"
-            )
-          );
+    // 정적 가져오기와 require는 importSites가 이름 풀기까지 본다. 그 밖의 적재 부름은 factory와 같은 분류로 센다.
+    const counted = (node: unknown) => {
+      const load = loadCall(node);
+      if (load === undefined) return;
+      if ("refusal" in load) {
+        unsupported.push(new MockLoadUnsupported(file, load.refusal));
+        return;
+      }
+      switch (load.by) {
+        case "require":
           return;
-        }
-        dynamics.push(source);
-      },
+        case "import()":
+        case "vi":
+          dynamics.push(load.source);
+          return;
+      }
     };
+    return combineVisitors(sites, {
+      ImportExpression: counted,
+      CallExpression: counted,
+    });
   });
   return { statics, dynamics, unsupported };
 }
