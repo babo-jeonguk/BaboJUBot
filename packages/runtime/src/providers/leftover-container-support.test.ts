@@ -173,15 +173,16 @@ it("keeps the docker result of a start that failed", async () => {
 });
 
 it("keeps the docker result of a listing that failed", async () => {
+  const owner = "leftover-list-owner";
   const script = `const args = process.argv.slice(1);
 if (
   args[0] === "ps" &&
   args.length === 4 &&
   args[1] === "-aq" &&
   args[2] === "--filter" &&
-  args[3].startsWith("label=babojubot.owner=")
+  (args[3] === "label=babojubot.owner=${owner}" || args[3] === "label=babojubot.owner=${owner}-other")
 ) {
-  if (args[3].endsWith("-other")) {
+  if (args[3] === "label=babojubot.owner=${owner}-other") {
     process.stderr.write("Error response from daemon: cannot list\\n", () => process.exit(31));
   } else {
     process.exit(0);
@@ -196,7 +197,7 @@ if (
   args[6] === "--entrypoint" &&
   args[7] === "sleep" &&
   args[8] === "--label" &&
-  args[9].startsWith("babojubot.owner=") &&
+  (args[9] === "babojubot.owner=${owner}" || args[9] === "babojubot.owner=${owner}-other") &&
   args[10] === "babojubot-runner-test" &&
   args[11] === "300"
 ) {
@@ -206,13 +207,12 @@ if (
 } else if (args[0] === "container" && args.length === 3 && args[1] === "inspect") {
   process.stderr.write("Error: No such container: gone\\n", () => process.exit(1));
 } else {
-  process.stderr.write(JSON.stringify({ code: "FAKE_DOCKER_UNSUPPORTED", args }) + "\\n");
-  process.exit(64);
+  process.stderr.write(JSON.stringify({ code: "FAKE_DOCKER_UNSUPPORTED", args }) + "\\n", () => process.exit(64));
 }`;
   const settings: ContainerSettings = {
     docker: [process.execPath, "-e", script],
     image: "babojubot-runner-test",
-    owner: "leftover-list-owner",
+    owner,
     relay,
   };
   const leftovers = await leftoverContainers(folders, settings);
