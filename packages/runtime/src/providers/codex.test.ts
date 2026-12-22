@@ -1,6 +1,7 @@
 import { watch } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import {
   createCodexProvider as unownedCodexProvider,
@@ -47,6 +48,8 @@ declare module "@babojubot/process/test-support" {
     CODEX_PEER_RELEASE: Record<string, never>;
     /** 가짜 peer가 요청을 받기까지. */
     CODEX_PEER_ARRIVED: Record<string, never>;
+    /** 제품이 턴의 답을 받아 턴이 시작되었다고 알리기까지. */
+    CODEX_TURN_STARTED: Record<string, never>;
   }
 }
 
@@ -798,7 +801,7 @@ describe("one app-server connection per call", () => {
       };
       return input;
     };
-    const watch = () => {
+    const watch = (extra?: (activity: unknown) => void) => {
       const progress: string[] = [];
       let returned = false,
         late = 0;
@@ -810,6 +813,7 @@ describe("one app-server connection per call", () => {
             if (returned) late++;
             const { type, text } = activity as { type: string; text?: string };
             if (type === "progress") progress.push(text!);
+            extra?.(activity);
           },
         }),
         returned: () => {
@@ -1273,12 +1277,25 @@ describe("one app-server connection per call", () => {
         "turn/start": [{ result: { turn: { id: "turn-one" } } }],
         "turn/interrupt": [{ silent: true }],
       });
-      const w = watch();
+      const turnStarted = folders.signal();
+      const w = watch((activity) => {
+        if (
+          isDeepStrictEqual(activity, {
+            type: "progress",
+            text: "프로바이더가 작업을 시작했습니다.",
+          })
+        )
+          turnStarted.fire();
+      });
       const cancel = new AbortController();
       const running = awaitedLater(
         t.provider.adapter.execute(resumed(), w.control(cancel.signal))
       );
       await t.arrived("turn/start", 1, { run: running });
+      // 중단 요청에는 턴 id가 필요하고, 요청이 프로그램에 닿은 것만으로는 제품이 그 id를 알지 못한다.
+      await folders.wait(turnStarted.arrived, "CODEX_TURN_STARTED", {
+        unless: running,
+      });
       cancel.abort();
       const result = await folders.within(running, "PROVIDER_EXECUTE");
       w.returned();
