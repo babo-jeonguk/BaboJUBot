@@ -53,16 +53,11 @@ async function startupPoint(file) {
 }
 /** @param {string} file */
 async function optionalPointAddress(file) {
-  const text = await orIfMissing(
-    () => readFile(file, "utf8"),
+  return orIfMissing(
+    () => pointAddress(file),
     hasErrorCode("ENOENT"),
     undefined
   );
-  if (text === undefined) return undefined;
-  const value = JSON.parse(text);
-  if (!isPointAddress(value))
-    throw new Error("synthetic: the fixture point address is malformed");
-  return value;
 }
 // --recording이면 응답과 이벤트는 실제 출력의 정제본(opencode-recorded.json)을 쓰고, 동작만 이 파일이 연기한다.
 const recordingFile = optionValue("--recording");

@@ -90,7 +90,7 @@ const transport = (event: string, gate?: string) =>
   });
 
 const refusal = (
-  reason: "malformed request" | "unknown scene" | "outside a test",
+  reason: "malformed request" | "unknown scene",
   refused: number
 ) =>
   failureOf(FixturePointFailure, {

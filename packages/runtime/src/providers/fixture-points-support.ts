@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { afterAll, beforeAll, beforeEach } from "vitest";
-import { combinedFailure } from "@babojubot/contracts/failure";
 import {
   acquireListener,
   type Acquiring,
@@ -49,7 +48,6 @@ export function fixturePointsShare(): {
 } {
   const scenes = new Map<string, Scene>();
   let refusal: { reason: RefusalReason; refused: number } | undefined;
-  let serverErrors: unknown[] = [];
   let port: number | undefined;
 
   const refuse = (reason: RefusalReason, response: ServerResponse) => {
@@ -137,20 +135,13 @@ export function fixturePointsShare(): {
   return {
     async prepare(owner) {
       const report = (): undefined => {
-        const failures: unknown[] = [];
-        if (refusal !== undefined) {
-          failures.push(
-            new FixturePointFailure({
-              code: "POINT_REFUSED",
-              reason: refusal.reason,
-              refused: refusal.refused,
-            })
-          );
-        }
-        failures.push(...serverErrors);
-        if (failures.length === 0) return undefined;
-        if (failures.length === 1) throw failures[0];
-        throw combinedFailure(failures, "the fixture points server failed");
+        if (refusal !== undefined)
+          throw new FixturePointFailure({
+            code: "POINT_REFUSED",
+            reason: refusal.reason,
+            refused: refusal.refused,
+          });
+        return undefined;
       };
       owner.restore(report, "the fixture points check");
       const server = await acquireListener(
@@ -159,9 +150,6 @@ export function fixturePointsShare(): {
         { host: "127.0.0.1", port: 0 },
         "the fixture points listener"
       );
-      server.on("error", (error) => {
-        serverErrors = [...serverErrors, error];
-      });
       const address = server.address();
       if (address === null || typeof address === "string")
         throw new Error("the fixture points listener did not bind a TCP port");
@@ -258,11 +246,7 @@ export function sharedFixturePoints(folders: SceneOwner): {
   return {
     scene() {
       if (current === undefined)
-        throw new FixturePointFailure({
-          code: "POINT_REFUSED",
-          reason: "outside a test",
-          refused: 0,
-        });
+        throw new Error("the fixture points scene is used outside a test");
       return current;
     },
   };

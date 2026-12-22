@@ -27,7 +27,7 @@ export type FixturePointDetail =
     }
   | {
       code: "POINT_REFUSED";
-      reason: "malformed request" | "unknown scene" | "outside a test";
+      reason: "malformed request" | "unknown scene";
       refused: number;
     };
 
