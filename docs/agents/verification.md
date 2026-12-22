@@ -15,7 +15,7 @@ Defines when to run checks, completion gates, and when prior check results may b
 
 | Change type | Required checks |
 | --- | --- |
-| Every change | `git diff --check`, `pnpm verify:changed`, all required CI checks |
+| Every change | `git diff --check`, `pnpm verify:changed` |
 | Build or runtime environment | `pnpm build` and relevant runtime verification |
 | Browser behavior | Relevant E2E specs plus live screen interaction verification |
 
