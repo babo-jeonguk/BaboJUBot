@@ -5,7 +5,6 @@ import {
   attemptAll,
   failureCode,
   hasErrorCode,
-  settled,
   type Destination,
   type RunRequest,
 } from "@babojubot/contracts";
@@ -17,8 +16,8 @@ import {
   TreeLaunchRefused,
   type TreeRun,
 } from "@babojubot/process";
-import type { RelayHub, RelayIdentity } from "./relay.ts";
-import { recordCallUsers, relayDrained, type RelayEnd } from "./users-ended.ts";
+import type { OpenRelay, RelayHub, RelayIdentity } from "./relay.ts";
+import { trackProbeUsers } from "./users-ended.ts";
 
 export type ContainerSettings = {
   docker: readonly [string, ...string[]];
@@ -1049,23 +1048,11 @@ export function createDockerEnvironment(
           "runner image is outdated; rebuild it with pnpm runner:build"
         );
     },
+    /** 격리 검사 하나. 중계와 docker 클라이언트의 확인된 끝이 모두 나오면 검사가 끝나기 전에 쓰는 쪽 끝을 알린다. */
     probe(input, signal) {
-      const ends = Promise.withResolvers<ProbeUsers | undefined>();
-      const running = probeIsolation(settings, input, signal, ends.resolve);
-      // 중계의 끝을 모르거나 docker 클라이언트가 확인된 끝이 아니면, 검사가 끝날 때까지 쓰는 쪽이 남았다고 본다.
-      recordCallUsers(
-        running,
-        ends.promise.then(async (users) => {
-          if (!users) return settled(running);
-          const [relay, stopped] = await Promise.all([
-            users.relay,
-            users.clientStopped,
-          ]);
-          if (relay === "drained" && stopped) return;
-          await settled(running);
-        })
+      return trackProbeUsers((opened) =>
+        probeIsolation(settings, input, signal, opened)
       );
-      return running;
     },
     async removeOrphans() {
       const listed = await runDocker(settings, [
@@ -1094,17 +1081,12 @@ export function createDockerEnvironment(
   };
 }
 
-type ProbeUsers = {
-  relay: Promise<RelayEnd>;
-  clientStopped: Promise<boolean>;
-};
-
-/** 검사 하나. 중계는 열렸으면 그 끝을 항상 기다리고, 쓰는 쪽이 일찍 끝나는 것은 중계가 다 비고 docker 클라이언트가 확인된 끝일 때뿐이다. */
+/** 검사 하나. 중계의 끝과 docker 클라이언트의 끝은 따로 같은 자리에서 알린다. */
 async function probeIsolation(
   settings: ContainerSettings,
   input: IsolationProbe,
   signal: AbortSignal,
-  users: (ends: ProbeUsers | undefined) => void
+  opened: (relay: OpenRelay, clientStopped: Promise<boolean>) => void
 ): Promise<IsolationProbeResult> {
   let clientStopped: PromiseWithResolvers<boolean> | undefined;
   try {
@@ -1119,7 +1101,7 @@ async function probeIsolation(
     });
     const stopped = Promise.withResolvers<boolean>();
     clientStopped = stopped;
-    users({ relay: relayDrained(relay), clientStopped: stopped.promise });
+    opened(relay, stopped.promise);
     let output: string | undefined;
     // 중계를 먼저 닫아, 컨테이너가 늦게 지워지거나 못 지워져도 그 사이 밖에 닿지 못하게 한다.
     await attemptAll(
@@ -1220,8 +1202,7 @@ async function probeIsolation(
       unverified: [...new Set(failures.map((failure) => failure.probe))],
     };
   } finally {
-    if (clientStopped) clientStopped.resolve(false);
-    else users(undefined);
+    clientStopped?.resolve(false);
   }
 }
 

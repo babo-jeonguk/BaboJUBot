@@ -1,3 +1,4 @@
+import { settled } from "@babojubot/contracts";
 import type { RelayGrant } from "./credential-relay.ts";
 import type { OpenRelay } from "./relay.ts";
 
@@ -5,6 +6,52 @@ import type { OpenRelay } from "./relay.ts";
 const grants = new WeakMap<RelayGrant, Promise<void>>();
 const relays = new WeakMap<OpenRelay, Promise<RelayEnd>>();
 const runs = new WeakMap<object, Promise<void>>();
+
+type Evidence = "confirmed" | "unknown";
+
+/** 증거를 모두 받은 뒤, 하나라도 모르면 전체의 끝까지 기다린다. 전체의 실패는 원래 읽는 쪽이 받으므로 여기서는 끝만 본다. */
+function endFromEvidence(
+  whole: Promise<unknown>,
+  proofs: readonly Promise<Evidence>[]
+): Promise<void> {
+  return Promise.all(proofs).then(async (results) => {
+    if (results.every((each) => each === "confirmed")) return;
+    await settled(whole);
+  });
+}
+
+const relayEvidence = (relay: OpenRelay | undefined): Promise<Evidence> =>
+  relay === undefined
+    ? Promise.resolve("confirmed")
+    : relayDrained(relay).then((end) =>
+        end === "drained" ? "confirmed" : "unknown"
+      );
+
+export type ProcessUse = {
+  stopped: boolean;
+  outputClosed: boolean;
+  frames: Promise<unknown>;
+};
+
+/**
+ * 실행 시도 하나의 쓰는 쪽 끝을 단다. `finishing`은 끝맺음이 정한 증거다(트리 끄기·출력 닫힘·마지막 프레임 차례).
+ * 전체(`run.done`)가 끝날 때까지 증거가 없으면 그 자리만 모름으로 본다. 중계의 증거는 따로 끝까지 본다.
+ */
+export function recordProcessUsers(
+  run: { done: Promise<unknown> },
+  relay: OpenRelay | undefined,
+  finishing: Promise<ProcessUse>
+): void {
+  const local = Promise.race([
+    finishing,
+    settled(run.done).then(() => undefined),
+  ]).then(async (use): Promise<Evidence> => {
+    if (use === undefined) return "unknown";
+    await settled(use.frames);
+    return use.stopped && use.outputClosed ? "confirmed" : "unknown";
+  });
+  runs.set(run, endFromEvidence(run.done, [relayEvidence(relay), local]));
+}
 
 export function recordRunUsers(run: object, ended: Promise<void>) {
   runs.set(run, ended);
@@ -114,6 +161,50 @@ export function callUsersEnded(control: object): Promise<void> | undefined {
 }
 
 const callEnds = new WeakMap<Promise<unknown>, Promise<void>>();
+
+/**
+ * 격리 검사 하나를 시작하고 그 쓰는 쪽 끝을 돌려받은 Promise에 단다. `opened`는 중계를 연 자리에서 한 번만 부른다.
+ * 부르기 전에 검사가 끝났으면 검사의 끝만 본다. 두 번 부르거나 끝난 뒤 부르면 오용이다.
+ */
+export function trackProbeUsers<T>(
+  start: (
+    opened: (relay: OpenRelay, clientStopped: Promise<boolean>) => void
+  ) => Promise<T>
+): Promise<T> {
+  const slot = Promise.withResolvers<
+    { relay: OpenRelay; clientStopped: Promise<boolean> } | undefined
+  >();
+  let state: "open" | "published" | "sealed" = "open";
+  const opened = (relay: OpenRelay, clientStopped: Promise<boolean>) => {
+    if (state !== "open")
+      throw new TypeError(
+        "the probe's relay was published twice or after the probe ended"
+      );
+    state = "published";
+    slot.resolve({ relay, clientStopped });
+  };
+  const running = start(opened);
+  void settled(running).then(() => {
+    if (state === "open") {
+      state = "sealed";
+      slot.resolve(undefined);
+    }
+  });
+  callEnds.set(
+    running,
+    slot.promise.then((use) =>
+      use === undefined
+        ? settled(running)
+        : endFromEvidence(running, [
+            relayEvidence(use.relay),
+            use.clientStopped.then((stopped): Evidence =>
+              stopped ? "confirmed" : "unknown"
+            ),
+          ])
+    )
+  );
+  return running;
+}
 
 /** 제품 쪽: 제어 객체가 없는 호출은 그 호출이 돌려준 Promise에 쓰는 쪽의 끝을 단다. */
 export function recordCallUsers(

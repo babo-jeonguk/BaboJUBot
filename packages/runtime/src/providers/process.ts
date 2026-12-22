@@ -28,7 +28,7 @@ import {
   withContainerRemoval,
 } from "./container.ts";
 import { recordProcess } from "./recovery.ts";
-import { recordRunUsers, relayDrained, type RelayEnd } from "./users-ended.ts";
+import { recordProcessUsers, type ProcessUse } from "./users-ended.ts";
 
 /** 바쁜 컴퓨터에서도 넘지 않을 만큼 넉넉하게 둔다. */
 export const probeTimeoutMs = 15_000;
@@ -225,16 +225,13 @@ export function startProcess(options: {
   const lease = container ? reserveContainer(container.settings) : undefined;
   /** 컨테이너를 만드는 docker 명령은 트리 끄기를 확인한 뒤에는 더는 컨테이너를 만들 수 없다. 확인하지 못하면 그 원인으로 거절한다. */
   const creationClosed = Promise.withResolvers<void>();
-  const users = Promise.withResolvers<void>();
+  const finishing = Promise.withResolvers<ProcessUse>();
   requireSupervisor();
   const relay = options.container?.settings.relay.open({
     identity: options.container.relay.identity,
     required: options.container.relay.required,
     inbound: options.container.relay.inbound !== undefined,
   });
-  const relayEnd: Promise<RelayEnd> = relay
-    ? relayDrained(relay)
-    : Promise.resolve("drained");
   const tree =
     container && lease
       ? lease.launch(
@@ -495,11 +492,8 @@ export function startProcess(options: {
             deliverRest();
             finished = true;
             void queue.then(reportExit);
-            // 트리를 끄지 못했거나 출력이 닫히지 않았으면 아직 설비를 쓸 수 있어 앞당기지 않는다.
-            const confirmed = stopped && outputClosed;
-            void Promise.all([relayEnd, settled(queue)]).then(([end]) => {
-              if (end === "drained" && confirmed) users.resolve();
-            });
+            // 컨테이너 지우기 전에 증거를 여기서 정한다.
+            finishing.resolve({ stopped, outputClosed, frames: queue });
           },
           // docker 프로그램이 끝나도 컨테이너는 남을 수 있으므로 지우고 없어졌는지 확인한다. 만드는 명령의 닫힘을 확인하지 못했으면
           // 지우지 않는다. 어느 쪽이든 실패의 code(`ContainerLeaseFailure`)가 까닭을 가른다.
@@ -539,9 +533,6 @@ export function startProcess(options: {
           ...(startProblem !== undefined && { startProblem }),
           stderr,
         });
-        // 앞당겨 알리지 못한 끝은 실행 시도의 끝 뒤, 중계의 끝이 정해진 때 알린다. 끝을 모르는 중계(`unknown`)는 실행 시도의 끝과
-        // 같고, 끝나지 않은 hook의 일이 남았으면 그 끝까지 알리지 않는다.
-        void relayEnd.then(() => users.resolve());
       })();
     };
     finishWithoutLeader = () => finish(null, null);
@@ -568,6 +559,6 @@ export function startProcess(options: {
       return closed;
     },
   };
-  recordRunUsers(run, users.promise);
+  recordProcessUsers(run, relay, finishing.promise);
   return run;
 }
