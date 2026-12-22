@@ -47,6 +47,9 @@ const labels = {
   runner: "babojubot.runner",
 } as const;
 
+/** 실패한 docker 명령의 오류 출력에서 남길 끝부분 글자 수. 공개 기반 이미지와 저장소 파일로 빌드해 비밀이 없다. */
+const commandStderrTailChars = 2_000;
+
 /** 이미지 ID와 지문의 꼴. 스키마는 부를 때 만든다(모듈 칸에 두지 않는다). */
 const imageIdSchema = () => z.string().regex(/^sha256:[0-9a-f]{64}$/);
 const handoffSchema = () =>
@@ -83,6 +86,7 @@ export type DockerFixtureDetail =
       exitCode: number | null;
       signal: NodeJS.Signals | null;
       killed: boolean;
+      stderrTail: string;
     }
   | { code: "OUTPUT_INVALID"; operation: DockerFixtureOperation }
   | { code: "BASE_MOVED"; base: string; before: string; after: string }
@@ -99,7 +103,7 @@ export type DockerFixtureDetail =
 function fixtureMessage(detail: DockerFixtureDetail) {
   switch (detail.code) {
     case "COMMAND_FAILED":
-      return `docker ${detail.operation} failed (exit ${detail.exitCode}, signal ${detail.signal}${detail.killed ? ", killed" : ""})`;
+      return `docker ${detail.operation} failed (exit ${detail.exitCode}, signal ${detail.signal}${detail.killed ? ", killed" : ""}): ${detail.stderrTail}`;
     case "OUTPUT_INVALID":
       return `docker ${detail.operation} printed what the fixture cannot read`;
     case "BASE_MOVED":
@@ -115,7 +119,10 @@ function fixtureMessage(detail: DockerFixtureDetail) {
   }
 }
 
-/** 시험 이미지 준비·대조·회수의 실패. 원래 오류(파서·파일)는 `cause`에 남는다. docker 출력 원문은 담지 않는다. */
+/**
+ * 시험 이미지 준비·대조·회수의 실패. 원래 오류(파서·파일)는 `cause`에 남긴다.
+ * 실패한 docker 명령의 오류 출력은 끝부분만 남긴다: 공개 기반 이미지와 저장소 파일로 빌드해 비밀이 없다.
+ */
 export class DockerFixtureFailure extends Error {
   override readonly name = "DockerFixtureFailure";
   readonly code: DockerFixtureDetail["code"];
@@ -185,6 +192,7 @@ async function docker(
       exitCode: run.code,
       signal: run.signal,
       killed: run.killed,
+      stderrTail: run.stderr.slice(-commandStderrTailChars),
     });
   return run;
 }

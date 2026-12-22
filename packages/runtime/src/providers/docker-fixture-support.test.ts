@@ -215,10 +215,36 @@ it("fails a build the engine refuses by its operation and hands over nothing", a
         exitCode: 1,
         signal: null,
         killed: false,
+        stderrTail: "",
       },
     })
   );
   expect(await handedOver(engine)).toBe(false);
+});
+
+it("keeps the end of the engine's error output in a failed build's detail", async () => {
+  const engine = await fakeEngine({ dockerfile: "FROM other\n" });
+  const failure = await refusal(preparing(engine), "the fixture preparation");
+  expect(failure).toEqual(
+    failureOf(DockerFixtureFailure, {
+      detail: {
+        code: "COMMAND_FAILED",
+        operation: "build",
+        exitCode: 64,
+        signal: null,
+        killed: false,
+        stderrTail: expect.any(String),
+      },
+    })
+  );
+  if (
+    !(failure instanceof DockerFixtureFailure) ||
+    failure.detail.code !== "COMMAND_FAILED"
+  )
+    throw new Error("expected the docker build command failure");
+  const tail = stderrJsonLines(failure.detail.stderrTail);
+  expect(tail).toHaveLength(1);
+  expect(tail[0]).toMatchObject({ code: "FAKE_DOCKER_UNSUPPORTED" });
 });
 
 const mismatch = (
@@ -278,6 +304,7 @@ it("refuses a handed over image whose labels are not of that preparation, or tha
         exitCode: 1,
         signal: null,
         killed: false,
+        stderrTail: "",
       },
     })
   );
