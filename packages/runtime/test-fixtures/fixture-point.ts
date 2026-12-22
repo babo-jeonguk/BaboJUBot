@@ -3,6 +3,19 @@ import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 export type PointAddress = { port: number; scene: string };
 
+export function isPointAddress(value: unknown): value is PointAddress {
+  if (typeof value !== "object" || value === null) return false;
+  const { port, scene } = value as { port?: unknown; scene?: unknown };
+  return (
+    typeof port === "number" &&
+    Number.isInteger(port) &&
+    port >= 1 &&
+    port <= 65535 &&
+    typeof scene === "string" &&
+    scene !== ""
+  );
+}
+
 export type FixturePointDetail =
   | { code: "POINT_TRANSPORT"; event: string; gate?: string }
   | {
