@@ -748,7 +748,8 @@ export function reserveContainer(
         end.resolve({ closed: true });
         throw error;
       }
-      closed(made).then(
+      // 약속을 주기 전에 던져도 거절과 같은 길: 닫힘 미확인으로 정해 끝이 기다리다 멈추지 않게 한다.
+      new Promise<unknown>((resolve) => resolve(closed(made))).then(
         () => end.resolve({ closed: true }),
         (cause: unknown) => end.resolve({ closed: false, cause })
       );

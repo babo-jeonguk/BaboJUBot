@@ -174,26 +174,37 @@ it("fails with the container's name when its removal is not confirmed, and gives
   await expect(lease.end()).rejects.toBe(failure);
 });
 
-it("does not remove a container whose creation command was not confirmed closed, and fails with that cause", async () => {
-  const { settings, calls } = await fakeEngine();
-  const lease = reserveContainer(settings);
-  const unconfirmed = new Error("the docker client was not confirmed stopped");
-  lease.launch(
-    () => "created",
-    () => Promise.reject(unconfirmed)
-  );
-  const failure = await folders.rejection(
-    ending(() => lease.end()),
-    "CONTAINER_LEASE_END"
-  );
-  expect(failure).toEqual(
-    failureOf(ContainerLeaseFailure, {
-      detail: { code: "CREATION_UNCONFIRMED", container: lease.name },
-      cause: sameAs(unconfirmed),
-    })
-  );
-  expect(await calls()).toEqual([]);
-});
+// 닫힘 확인이 약속을 주기 전에 던져도 거절과 같은 길로 간다: 그렇지 않으면 끝이 닫힘을 영영 기다린다.
+it.each([
+  ["rejects", (cause: Error) => () => Promise.reject(cause)],
+  [
+    "throws before giving its promise",
+    (cause: Error) => (): Promise<void> => {
+      throw cause;
+    },
+  ],
+])(
+  "does not remove a container whose creation close check %s, and fails with that cause",
+  async (_, closedBy) => {
+    const { settings, calls } = await fakeEngine();
+    const lease = reserveContainer(settings);
+    const unconfirmed = new Error(
+      "the docker client was not confirmed stopped"
+    );
+    lease.launch(() => "created", closedBy(unconfirmed));
+    const failure = await folders.rejection(
+      ending(() => lease.end()),
+      "CONTAINER_LEASE_END"
+    );
+    expect(failure).toEqual(
+      failureOf(ContainerLeaseFailure, {
+        detail: { code: "CREATION_UNCONFIRMED", container: lease.name },
+        cause: sameAs(unconfirmed),
+      })
+    );
+    expect(await calls()).toEqual([]);
+  }
+);
 
 it("waits for the creation command's close when its end is asked while it is being made", async () => {
   const { settings, calls } = await fakeEngine();
