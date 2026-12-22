@@ -305,7 +305,7 @@ it("refuses a request without an event or with a body without counting it", asyn
   const run = sceneRound.owner.acquire(
     async () => sentinel,
     "ends by itself",
-    "a run that ends after the malformed requests"
+    "an already ended run that no malformed request is counted before"
   );
   expect(await sceneRound.owner.within(run, runStage)).toBe(sentinel);
   await expect(p.reached("", stage, { endsWith: run })).rejects.toEqual(
