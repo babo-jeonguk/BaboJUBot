@@ -18,7 +18,7 @@ import {
   writeFileSync,
   type FSWatcher,
 } from "node:fs";
-import { folderHolds, reportAfter } from "@babojubot/process";
+import { folderHolds, reportAfter, runCommand } from "@babojubot/process";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import http from "node:http";
@@ -4053,7 +4053,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
           }),
           "the probe's users ended"
         );
-        // 지우기를 놓는 쓰기가 끝나기 전에, 앞당긴 신호라면 이미 왔다.
+        // users 끝을 본 쪽이 그 순간 실행이 끝났는지 함께 기록한다. 그 기록이 실행 종료와 설비 사용 종료의 순서를 보인다.
         await scene.releaseRemoval();
         await folders.wait(users, "CONTAINER_USERS_ENDED");
       })(),
@@ -4471,7 +4471,7 @@ describe.skipIf(process.platform === "win32")(
         await folders.step("CONTAINER_IO", () =>
           writeFile(
             printer,
-            `process.stdout.write(${JSON.stringify(line + "\n")}); process.exit(0);\n`
+            `await new Promise((resolve) => process.stdout.write(${JSON.stringify(line + "\n")}, resolve)); process.exit(0);\n`
           )
         );
         const environment = createDockerEnvironment({
@@ -4873,6 +4873,74 @@ describe("the Docker engine check", () => {
         }),
       })
     );
+  });
+
+  it("fails instead of answering the default engine when its info state is a folder", async () => {
+    const root = await folders.within(
+      folders.make("babojubot-engine-"),
+      "CONTAINER_FOLDER"
+    );
+    await folders.step("CONTAINER_IO", () =>
+      mkdir(path.join(root, "info.json"))
+    );
+    const environment = createDockerEnvironment({
+      docker: [process.execPath, fixture("fake-docker.mjs"), root, "{}"],
+      image,
+      owner: "owner-test",
+      relay: relayHub,
+    });
+    expect(
+      await folders.rejection(
+        providers.ownCall(
+          neverAborted,
+          (signal) => environment.checkDaemon(signal),
+          daemonCheckMs
+        ),
+        "CONTAINER_PROBE"
+      )
+    ).toEqual(
+      failureOf(DockerEngineRefusal, {
+        code: "DOCKER_UNAVAILABLE",
+        cause: failureOf(DockerCommandFailure, {
+          code: "DAEMON_COMMAND_FAILED",
+          exitCode: 1,
+        }),
+      })
+    );
+  });
+
+  it("fails the fake's removal instead of recording it when its relay state is a folder", async () => {
+    const root = await folders.within(
+      folders.make("babojubot-engine-"),
+      "CONTAINER_FOLDER"
+    );
+    await folders.step("CONTAINER_IO", async () => {
+      await mkdir(path.join(root, "relay-dir"));
+      await writeFile(path.join(root, "calls.jsonl"), "");
+    });
+    const run = await folders.step(
+      "CONTAINER_DOCKER",
+      (signal) =>
+        runCommand(
+          process.execPath,
+          [
+            fixture("fake-docker.mjs"),
+            root,
+            "{}",
+            "rm",
+            "-f",
+            "babojubot-test",
+          ],
+          { limitMs: stageTierMs.step, maxOutputBytes: 64 * 1024, signal }
+        ),
+      { cancel: { endMs: stageTierMs.step } }
+    );
+    expect(run.code).toBe(1);
+    expect(
+      await folders.step("CONTAINER_IO", () =>
+        readFile(path.join(root, "calls.jsonl"), "utf8")
+      )
+    ).toBe("");
   });
 
   it("refuses a daemon on another computer, whose folders this computer cannot check", async () => {

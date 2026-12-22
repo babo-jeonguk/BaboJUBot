@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import {
   appendFileSync,
-  existsSync,
+  lstatSync,
   readFileSync,
   watch,
   writeFileSync,
@@ -19,6 +19,21 @@ if (stateDir === undefined || programsJson === undefined)
     "usage: fake-docker <stateDir> <programs JSON> <docker args...>"
   );
 const programs = JSON.parse(programsJson);
+const missing = (error) =>
+  error !== null &&
+  typeof error === "object" &&
+  "code" in error &&
+  error.code === "ENOENT";
+/** 그 자리에 파일·폴더·링크가 있는지 본다. 없는 것만 false이고, 다른 실패는 던진다. */
+const present = (file) => {
+  try {
+    lstatSync(file);
+    return true;
+  } catch (error) {
+    if (missing(error)) return false;
+    throw error;
+  }
+};
 const record = (entry) =>
   appendFileSync(
     path.join(stateDir, "calls.jsonl"),
@@ -118,7 +133,7 @@ if (verb === "run") {
   };
   // With <stateDir>/pass-output the program shares this program's output directly, and this program ends when the program ends,
   // even if a child it left keeps that output open.
-  const passOutput = existsSync(path.join(stateDir, "pass-output"));
+  const passOutput = present(path.join(stateDir, "pass-output"));
   const mapped =
     program === undefined || !Object.hasOwn(programs, program)
       ? undefined
@@ -147,13 +162,23 @@ if (verb === "run") {
     for (let n; (n = buffer.indexOf("\n")) >= 0;) {
       const line = buffer.slice(0, n);
       buffer = buffer.slice(n + 1);
+      let frame;
       try {
-        const url = JSON.parse(line).url;
-        if (typeof url === "string" && inbound && relay)
-          for (let k = 0; k < 4; k++) offer(relay, Number(new URL(url).port));
-      } catch {
-        /* not a frame */
+        frame = JSON.parse(line);
+      } catch (error) {
+        if (error instanceof SyntaxError) continue;
+        throw error;
       }
+      if (
+        frame === null ||
+        typeof frame !== "object" ||
+        !("url" in frame) ||
+        typeof frame.url !== "string"
+      )
+        continue;
+      if (inbound && relay)
+        for (let k = 0; k < 4; k++)
+          offer(relay, Number(new URL(frame.url).port));
     }
   });
   /** @type {NodeJS.Signals[]} */
@@ -163,34 +188,38 @@ if (verb === "run") {
     process.exit(await afterOutput(code ?? (signal ? 137 : 1)))
   );
 } else {
+  const stored = (file, fallback) => {
+    try {
+      return readFileSync(path.join(stateDir, file), "utf8").trim();
+    } catch (error) {
+      if (missing(error)) return fallback;
+      throw error;
+    }
+  };
   // `rm` records whether the last run's relay socket (egress.sock) still existed. With <stateDir>/rm-fails it fails and the container stays,
   // so `inspect` finds it; otherwise `inspect` answers "No such container".
-  const failing = existsSync(path.join(stateDir, "rm-fails"));
+  const failing = present(path.join(stateDir, "rm-fails"));
   if (verb === "rm") {
     // With a <stateDir>/rm-hold folder, `rm` writes `asked` there and waits until the test writes `released`.
     const hold = path.join(stateDir, "rm-hold");
-    if (existsSync(hold)) {
+    if (present(hold)) {
       const released = path.join(hold, "released");
       writeFileSync(path.join(hold, "asked"), "");
       await new Promise((resolve) => {
         const watcher = watch(hold, () => {
-          if (!existsSync(released)) return;
+          if (!present(released)) return;
           watcher.close();
           resolve(undefined);
         });
-        if (existsSync(released)) {
+        if (present(released)) {
           watcher.close();
           resolve(undefined);
         }
       });
     }
-    let relayOpen = false;
-    try {
-      const relay = readFileSync(path.join(stateDir, "relay-dir"), "utf8");
-      relayOpen = existsSync(path.join(relay, "egress.sock"));
-    } catch {
-      /* no run yet */
-    }
+    const relay = stored("relay-dir", undefined);
+    const relayOpen =
+      relay !== undefined && present(path.join(relay, "egress.sock"));
     record({ args, relayOpen });
     if (failing) {
       process.stderr.write("Error response from daemon: cannot remove\n");
@@ -207,21 +236,15 @@ if (verb === "run") {
     process.stderr.write(`Error: No such container: ${args.at(-1)}\n`);
     process.exit(await afterOutput(1));
   }
-  // `info`, `context inspect` and `image inspect` print <stateDir>/info.json, context-host and runner-version, or a local Linux engine,
-  // the local socket and "2".
-  const stored = (file, fallback) => {
-    try {
-      return readFileSync(path.join(stateDir, file), "utf8").trim();
-    } catch {
-      return fallback;
-    }
-  };
   // With <stateDir>/info-fails, `info` fails with that file as its error output.
-  const infoFailure = stored("info-fails", undefined);
+  const infoFailure =
+    verb === "info" ? stored("info-fails", undefined) : undefined;
   if (verb === "info" && infoFailure !== undefined) {
     process.stderr.write(infoFailure + "\n");
     process.exit(await afterOutput(1));
   }
+  // `info`, `context inspect` and `image inspect` print <stateDir>/info.json, context-host and runner-version, or a local Linux engine,
+  // the local socket and "2".
   if (verb === "info")
     process.stdout.write(
       stored(

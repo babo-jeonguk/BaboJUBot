@@ -1,5 +1,5 @@
 import { runCommand } from "@babojubot/process";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { failureOf, testFolders } from "@babojubot/process/testing";
@@ -336,7 +336,8 @@ async function runFake(engine: Engine, args: string[]) {
     "DOCKER_FIXTURE_ARGUMENTS",
     (signal) =>
       runCommand(engine.docker[0]!, [...engine.docker.slice(1), ...args], {
-        limitMs: 10_000,
+        // 가짜 엔진 부르기는 짧은 한 단계라 그 단계 상한으로 묶는다.
+        limitMs: stageTierMs.step,
         maxOutputBytes: 64 * 1024,
         signal,
       }),
@@ -375,3 +376,71 @@ it.each([
     });
   }
 );
+
+it("refuses a wrong request with its own diagnostic even when the engine would fail that command", async () => {
+  const engine = await fakeEngine({ fail: { info: 7 } });
+  const command = [
+    "info",
+    "--format",
+    "[{{json .ID}},{{json .Name}},{{json .OSType}},{{json .Architecture}}]",
+    "--debug",
+  ];
+  const run = await runFake(engine, command);
+  expect(run.code).toBe(64);
+  const lines = run.stderr.trim().split("\n");
+  expect(lines).toHaveLength(1);
+  expect(JSON.parse(lines[0]!)).toEqual({
+    code: "FAKE_DOCKER_UNSUPPORTED",
+    args: command,
+  });
+});
+
+it("refuses an invocation filter with no value", async () => {
+  const engine = await fakeEngine();
+  const command = [
+    "image",
+    "ls",
+    "-q",
+    "--no-trunc",
+    "--filter",
+    "label=babojubot.fixture.invocation=",
+  ];
+  const run = await runFake(engine, command);
+  expect(run.code).toBe(64);
+  const lines = run.stderr.trim().split("\n");
+  expect(lines).toHaveLength(1);
+  expect(JSON.parse(lines[0]!)).toEqual({
+    code: "FAKE_DOCKER_UNSUPPORTED",
+    args: command,
+  });
+});
+
+it("fails a build whose Dockerfile cannot be read as a failed command, not an unsupported request", async () => {
+  const engine = await fakeEngine();
+  // 컨텍스트의 Dockerfile 자리에 폴더를 두어 읽기가 ENOENT가 아닌 실패를 내게 한다.
+  await folders.step("DOCKER_FIXTURE_FILE", () =>
+    mkdir(path.join(engine.folder, "Dockerfile"))
+  );
+  const command = [
+    "build",
+    "-q",
+    "--label",
+    "babojubot.fixture.recipe=test-recipe",
+    "--label",
+    "babojubot.fixture.invocation=test-invocation",
+    engine.folder,
+  ];
+  const run = await runFake(engine, command);
+  // 잡지 않은 실패로 끝난 node는 1로 끝난다(지원하지 않는 요청의 64와 다르다).
+  expect(run.code).toBe(1);
+  for (const line of run.stderr.split("\n")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      continue;
+    }
+    expect(parsed).not.toMatchObject({ code: "FAKE_DOCKER_UNSUPPORTED" });
+  }
+});

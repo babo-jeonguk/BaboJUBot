@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { afterOutput } from "../../../scripts/exit-after-output.ts";
 
 type Labels = Record<string, string>;
 type State = {
@@ -26,20 +27,20 @@ state.calls.push(args);
 const save = () => writeFileSync(stateFile, JSON.stringify(state, null, 2));
 const command = args[0] === "image" ? `image ${args[1]}` : args[0];
 const failure = state.fail?.[command];
-if (failure !== undefined) {
-  save();
-  process.exit(failure);
-}
-const unsupported = (): never => {
+const unsupported = async (): Promise<never> => {
   save();
   process.stderr.write(
     JSON.stringify({ code: "FAKE_DOCKER_UNSUPPORTED", args }) + "\n"
   );
-  process.exit(64);
+  process.exit(await afterOutput(64));
 };
 const missing = (): never => {
   save();
   process.exit(1);
+};
+const endWithFailure = (code: number): never => {
+  save();
+  process.exit(code);
 };
 const labelled = (filter: string) => {
   const [key = "", value] = filter.slice("label=".length).split(/=(.*)/s);
@@ -63,7 +64,8 @@ switch (command) {
       args[2] !==
         "[{{json .ID}},{{json .Name}},{{json .OSType}},{{json .Architecture}}]"
     )
-      unsupported();
+      await unsupported();
+    if (failure !== undefined) endWithFailure(failure);
     console.log(JSON.stringify(state.engine));
     break;
   }
@@ -76,6 +78,7 @@ switch (command) {
       ref !== undefined &&
       (idOf(ref) !== undefined || Object.hasOwn(state.pull, ref))
     ) {
+      if (failure !== undefined) endWithFailure(failure);
       const id = idOf(ref);
       if (id !== undefined) console.log(id);
       break;
@@ -87,12 +90,14 @@ switch (command) {
       args[3] === "--no-trunc" &&
       args[4] === "--filter" &&
       filter !== undefined &&
-      filter.startsWith(invocationFilter)
+      filter.startsWith(invocationFilter) &&
+      filter.length > invocationFilter.length
     ) {
+      if (failure !== undefined) endWithFailure(failure);
       for (const id of labelled(filter)) console.log(id);
       break;
     }
-    unsupported();
+    await unsupported();
     break;
   }
   case "pull": {
@@ -103,7 +108,8 @@ switch (command) {
       !Object.hasOwn(state.pull, name) ||
       typeof state.pull[name] !== "string"
     )
-      unsupported();
+      await unsupported();
+    if (failure !== undefined) endWithFailure(failure);
     const id = state.pull[name]!;
     state.tags[name] = id;
     state.images[id] ??= { labels: {} };
@@ -118,10 +124,11 @@ switch (command) {
       format === undefined ||
       ref === undefined
     )
-      unsupported();
+      await unsupported();
     if (format === "{{.Id}}") {
       const id = idOf(ref);
       if (id === undefined) missing();
+      if (failure !== undefined) endWithFailure(failure);
       console.log(id);
       break;
     }
@@ -129,10 +136,11 @@ switch (command) {
       const id = idOf(ref);
       const image = id === undefined ? undefined : state.images[id];
       if (id === undefined || image === undefined) missing();
+      if (failure !== undefined) endWithFailure(failure);
       console.log(JSON.stringify([id, image.labels]));
       break;
     }
-    unsupported();
+    await unsupported();
     break;
   }
   case "build": {
@@ -152,15 +160,19 @@ switch (command) {
       !invocation.startsWith(invocationLabel) ||
       invocation.length === invocationLabel.length
     )
-      unsupported();
+      await unsupported();
     let dockerfile: string;
     try {
       dockerfile = readFileSync(path.join(context, "Dockerfile"), "utf8");
-    } catch {
-      unsupported();
+    } catch (error) {
+      // Dockerfile이 없는 컨텍스트만 잘못된 요청이고, 그 밖의 읽기 실패는 대역 엔진 고장이다.
+      if (error instanceof Error && "code" in error && error.code === "ENOENT")
+        await unsupported();
+      throw error;
     }
     if (typeof state.dockerfile !== "string" || dockerfile !== state.dockerfile)
-      unsupported();
+      await unsupported();
+    if (failure !== undefined) endWithFailure(failure);
     const labels: Labels = {};
     for (const flag of [recipe, invocation]) {
       const [key = "", value = ""] = flag.split(/=(.*)/s);
@@ -185,11 +197,12 @@ switch (command) {
   case "image rm": {
     const ids = args.slice(2);
     if (ids.length === 0 || !ids.every((id) => Object.hasOwn(state.images, id)))
-      unsupported();
+      await unsupported();
+    if (failure !== undefined) endWithFailure(failure);
     if (!state.keepOnRemove) for (const id of ids) delete state.images[id];
     break;
   }
   default:
-    unsupported();
+    await unsupported();
 }
 save();
