@@ -17,7 +17,10 @@ import {
   testDatabaseStartMs,
   type TestDatabase,
 } from "@babojubot/db/testing";
-import { testRunFolder } from "@babojubot/process/run-folder";
+import {
+  refuseRealUserInRunFolder,
+  testRunFolder,
+} from "@babojubot/process/run-folder";
 import { drivenTestFolders, ownedStep } from "@babojubot/process/testing";
 import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import { vi } from "vitest";
@@ -427,8 +430,8 @@ type ServerOwner = Pick<
 
 /**
  * 정리를 직접 부르는 소유자(`drivenTestFolders`)와 그 소유자가 만든 작업 폴더(`prefix`). 폴더 지우기는 작업 폴더 상한 안에서 기다린다
- * (`servedReleaseMs`가 담는 값). `kept`면 폴더를 실행 단위 폴더(`testRunFolder()`) 아래에 만든다: 끝을 일부러 확인할 수 없게 한 시험이
- * 남긴 폴더를 모든 worker가 끝난 뒤 시험 cluster의 정리가 지운다.
+ * (`servedReleaseMs`가 담는 값). `kept`면 폴더를 실행 단위 폴더(`testRunFolder()`) 아래에 만든다: 대역만 쓰는 폴더의 끝을 일부러
+ * 확인할 수 없게 한 시험의 폴더를 실행이 끝날 때 지운다. 실제 서버가 쓰는 폴더는 두지 않는다(`acquireServer`가 거절한다).
  */
 export async function drivenWorkspace(
   prefix: string,
@@ -712,6 +715,9 @@ export function acquireServer(
   }: ServerAcquireOptions = {}
 ) {
   const releaseMs = serverStopMs + checkedHeldMs(heldMs);
+  // 실제 서버가 쓸 폴더(없으면 제품 기본 폴더)는 끝을 확인하지 않고 지우는 실행 단위 폴더 아래에 두지 않는다.
+  const home = dataDir ?? process.env.BABOJUBOT_HOME;
+  if (home !== undefined) refuseRealUserInRunFolder(home, what);
   let heard: string | undefined;
   let close: (() => Promise<void>) | undefined;
   return owner.acquire(

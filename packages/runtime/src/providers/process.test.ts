@@ -9,6 +9,7 @@ import {
   startProcess,
 } from "./process.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
+import type { Clock } from "@babojubot/process";
 import {
   awaitedLater,
   lifelineHolder,
@@ -264,7 +265,8 @@ describe("runProbe", () => {
   const probe = (
     script: string,
     timeout = probeArgTimeoutMs,
-    signal = neverAborted
+    signal = neverAborted,
+    clock?: Clock
   ) =>
     runProbe([process.execPath, "-e", script], [], {
       env: { PATH: process.env.PATH },
@@ -272,6 +274,7 @@ describe("runProbe", () => {
       signal,
       timeout,
       maxBuffer: 1024 * 1024,
+      ...(clock ? { clock } : {}),
     });
   const probeCall = (script: string, timeout = probeArgTimeoutMs) =>
     providers.ownCall(
@@ -509,21 +512,19 @@ describe("runProbe", () => {
     );
     folders.own(held.end, "the program holding the output");
     const holder = `${held.code} setInterval(() => {}, 1000);`;
-    // 본문이 어디서 실패해도 정리의 첫 동기 단계가 실제 시계로 되돌린다. 본문은 probe를 받은 바로 뒤에 되돌린다.
-    folders.atClose(() => vi.useRealTimers());
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // 실행 상한은 옮기지 않는 주입 시계 위에 있어 지나지 않는다.
+    const clock = manualClock();
     const result = await folders.step(
       "PROVIDER_EXECUTE",
       (signal) =>
         probe(
           `const holder = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(holder)}], { stdio: ["ignore", "inherit", "inherit", "pipe"] }); holder.stdio[3].once("data", () => { holder.stdio[3].destroy(); holder.unref(); console.log("done"); });`,
-          // 가짜 시계 위의 실행 상한이라 지나지 않는다.
           probeArgTimeoutMs,
-          signal
+          signal,
+          clock
         ),
       { cap: probeEndMs, cancel: { endMs: probeEndMs } }
     );
-    vi.useRealTimers();
     expect(result.stdout).toBe("done\n");
     await lifelines.closed("holder");
   });

@@ -982,8 +982,7 @@ describe("channel replies", () => {
       });
       // 듣기 전 실패라 정리는 끝을 확인하지 못하고 폴더를 남긴다(fail closed).
       const { driven, dataDir } = await drivenWorkspace(
-        "babojubot-workspaces-",
-        { kept: true }
+        "babojubot-workspaces-"
       );
       await expect(
         serveTest(driven, {
@@ -1001,6 +1000,8 @@ describe("channel replies", () => {
           },
         })
       );
+      // 정리의 실패가 일부러 낸 것뿐임을 확인했으니 남은 폴더를 이 파일의 소유자에 맡긴다.
+      owner.adopt(dataDir);
       expect(entryState(dataDir)).toBe("present");
     },
     serverTestMs(0) + serverStopMs + servedReleaseMs
@@ -1084,8 +1085,7 @@ describe("channel replies", () => {
     "still frees the port and reports the start error when closing the failed channel also throws",
     async () => {
       const { driven, dataDir } = await drivenWorkspace(
-        "babojubot-workspaces-",
-        { kept: true }
+        "babojubot-workspaces-"
       );
       const database = await acquireTestDatabase(driven);
       const refused = Object.assign(new Error("끊기 실패"), {
@@ -1147,6 +1147,8 @@ describe("channel replies", () => {
           }),
         })
       );
+      // 정리의 실패가 일부러 낸 것뿐임을 확인했으니 남은 폴더를 이 파일의 소유자에 맡긴다.
+      owner.adopt(dataDir);
       expect(entryState(dataDir)).toBe("present");
     },
     serverTestMs(1) + serverStopMs + servedReleaseMs

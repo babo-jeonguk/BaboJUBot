@@ -142,6 +142,8 @@ export async function runProbe(
     signal: AbortSignal;
     timeout: number;
     maxBuffer: number;
+    /** 실행 상한을 재는 시계(기본 실제 시계). */
+    clock?: Clock;
   }
 ): Promise<{ stdout: string; stderr: string }> {
   const failed = (error: Error, fields: object) =>
@@ -157,6 +159,7 @@ export async function runProbe(
       signal: options.signal,
       maxOutputBytes: options.maxBuffer,
       overflow: "truncate",
+      ...(options.clock ? { clock: options.clock } : {}),
     });
   } catch (error) {
     if (error instanceof TreeLaunchRefused) throw failed(error, {});
@@ -291,11 +294,15 @@ export function startProcess(options: {
   let forget = () => {};
   if (options.stateDir && tree.pid)
     try {
-      forget = recordProcess(options.stateDir, {
-        pid: tree.pid,
-        lease: tree.lease,
-        supervisorStart: tree.supervisorStart,
-      });
+      forget = recordProcess(
+        options.stateDir,
+        {
+          pid: tree.pid,
+          lease: tree.lease,
+          supervisorStart: tree.supervisorStart,
+        },
+        { clock }
+      );
     } catch (error) {
       console.error(
         `[provider] the process record could not be saved; stopping the program (${failureCode(error)})`

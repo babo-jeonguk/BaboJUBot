@@ -17,8 +17,10 @@ import {
 import {
   cleanupAnswerMs,
   endLimitMs,
+  realClock,
   reportAfter,
   treeStopMs,
+  type Clock,
 } from "@babojubot/process";
 import {
   groupAlive,
@@ -40,7 +42,10 @@ export function recordProcess(
     lease: string;
     supervisorStart: Promise<string | undefined>;
   },
-  { platform = process.platform }: { platform?: NodeJS.Platform } = {}
+  {
+    platform = process.platform,
+    clock = realClock,
+  }: { platform?: NodeJS.Platform; clock?: Clock } = {}
 ) {
   const { pid, lease } = tree;
   const directory = path.join(home, "processes");
@@ -80,7 +85,9 @@ export function recordProcess(
         );
         return;
       }
-      setTimeout(() => saveStart(start, tries - 1), startSaveRetryMs).unref();
+      clock.setTimeout(() => saveStart(start, tries - 1), startSaveRetryMs, {
+        holdsProcess: false,
+      });
     }
   };
   void tree.supervisorStart.then((start) => {

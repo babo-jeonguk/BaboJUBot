@@ -9,7 +9,7 @@ import {
   type TreeLaunch,
 } from "./supervised.ts";
 import { ForeignMarker } from "./lease.ts";
-import { realClock } from "./clock.ts";
+import { realClock, type Clock } from "./clock.ts";
 import { TimeoutFailure, withinOn } from "./within.ts";
 import {
   supervisorLaunch,
@@ -144,9 +144,12 @@ export async function runTree(
     signal?: AbortSignal;
     maxOutputBytes: number;
     overflow: "stop" | "truncate";
+    /** 상한을 재는 시계(기본 실제 시계). */
+    clock?: Clock;
   }
 ): Promise<TreeRun> {
-  const tree = launchTree({ ...options, stdio: ["ignore", "pipe", "pipe"] });
+  const { clock = realClock, ...launch } = options;
+  const tree = launchTree({ ...launch, stdio: ["ignore", "pipe", "pipe"] });
   let stopped: "limit" | "aborted" | "output" | undefined;
   let requestStop!: () => void;
   const stopRequested = new Promise<void>((resolve) => {
@@ -180,13 +183,13 @@ export async function runTree(
   };
   const stdout = collect(tree.stdout!);
   const stderr = collect(tree.stderr!);
-  const timer = setTimeout(() => stopFor("limit"), options.limitMs);
+  const timer = clock.setTimeout(() => stopFor("limit"), options.limitMs);
   const abort = () => stopFor("aborted");
   options.signal?.addEventListener("abort", abort, { once: true });
   if (options.signal?.aborted) abort();
   try {
     await Promise.race([tree.exited, stopRequested]);
-    clearTimeout(timer);
+    clock.clearTimeout(timer);
     await tree.stop();
     // 끄기가 끝났으면 시작 결과와 대표의 끝은 이미 알려졌다.
     const start = await tree.started;
@@ -215,7 +218,7 @@ export async function runTree(
       ...(stopped ? { stopped } : {}),
     };
   } finally {
-    clearTimeout(timer);
+    clock.clearTimeout(timer);
     options.signal?.removeEventListener("abort", abort);
   }
 }

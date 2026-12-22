@@ -84,11 +84,12 @@ async function failingStart(
   return { refused, dataDir: folder };
 }
 
-/** 끝을 확인할 수 없는 시험의 소유자와, 실행 단위 폴더 아래에 만든 작업 폴더 위의 실패할 시작. */
+/**
+ * 끝을 확인할 수 없는 시험의 소유자와 그 소유자가 만든 작업 폴더 위의 실패할 시작. 정리는 폴더를 남기고, 시험은 그 실패가 일부러 낸
+ * 것뿐임을 확인한 뒤에만 폴더를 이 파일의 소유자에 맡긴다(`owner.adopt`).
+ */
 async function keptFailingStart(options: Parameters<typeof failingStart>[0]) {
-  const { driven, dataDir } = await drivenWorkspace("babojubot-failed-start-", {
-    kept: true,
-  });
+  const { driven, dataDir } = await drivenWorkspace("babojubot-failed-start-");
   return {
     driven,
     dataDir,
@@ -142,6 +143,7 @@ it(
         ],
       },
     });
+    owner.adopt(dataDir);
     expect(entryState(dataDir)).toBe("present");
   },
   keptFailedStartTestMs
@@ -169,6 +171,7 @@ it(
         ],
       },
     });
+    owner.adopt(dataDir);
     expect(entryState(dataDir)).toBe("present");
   },
   keptFailedStartTestMs

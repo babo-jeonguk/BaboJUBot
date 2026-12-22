@@ -68,11 +68,6 @@ const withVisibleName = ({ id, label }: ModelOption): ModelOption => ({
   label: label.trim() || id,
 });
 
-const unrefable = (handle: unknown): handle is { unref(): unknown } =>
-  handle instanceof Object &&
-  "unref" in handle &&
-  typeof handle.unref === "function";
-
 async function refreshModels(
   connection: ProviderConnection,
   state: ModelListState,
@@ -85,12 +80,15 @@ async function refreshModels(
     const fetched = await Promise.race([
       connection.listModels!(controller.signal),
       new Promise<never>((_, reject) => {
-        timer = clock.setTimeout(() => {
-          reject(new Error("model list timed out"));
-          controller.abort();
-        }, fetchLimitMs);
-        // 뒤에서 받는 목록의 시한이 서버가 끝나는 것을 붙잡지 않게 한다(실제 타이머에만 있는 기능).
-        if (unrefable(timer)) timer.unref();
+        // 뒤에서 받는 목록의 시한이 서버가 끝나는 것을 붙잡지 않게 한다.
+        timer = clock.setTimeout(
+          () => {
+            reject(new Error("model list timed out"));
+            controller.abort();
+          },
+          fetchLimitMs,
+          { holdsProcess: false }
+        );
       }),
     ]);
     if (fetched.length) {

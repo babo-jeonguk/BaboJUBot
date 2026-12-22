@@ -7,7 +7,7 @@ import {
   testFolders,
 } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
-import { loggedCodes } from "@babojubot/process/test-support";
+import { loggedCodes, manualClock } from "@babojubot/process/test-support";
 import { recordProcess } from "./recovery.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -101,11 +101,19 @@ const withoutProc = process.platform === "linux" ? "darwin" : process.platform;
 const folders = testFolders({ tier: "process" });
 beforeEach(() => {
   folders.restore(() => {
-    vi.useRealTimers();
     rename.blocked = undefined;
     rename.removal = undefined;
   }, "the recovery save double reset");
 });
+/** 다시 쓰기 타이머를 걸린 차례대로 모두 돌린다(돌다가 건 타이머도). */
+function runEveryTimer(clock: ReturnType<typeof manualClock>) {
+  for (
+    let next = clock.untilNext();
+    next !== undefined;
+    next = clock.untilNext()
+  )
+    clock.advance(next);
+}
 async function running() {
   const home = await folders.within(
     folders.make("babojubot-save-"),
@@ -131,19 +139,19 @@ it("saves the start time once the record stops being held", async () => {
     vi.spyOn(console, "warn")
   ).mockImplementation(() => {});
   const { home, pid, file, directory } = await running();
-  // 막힌 세 번의 다시 시도가 가짜 타이머로 그 자리에서 돌고 네 번째가 쓴다.
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  // 막힌 세 번의 다시 시도가 주입한 시계로 그 자리에서 돌고 네 번째가 쓴다.
+  const clock = manualClock();
   const start = startLater();
   await folders.step("RECOVERY_SAVE_RECORD", async () => {
     recordProcess(
       home,
       { pid, lease: "lease", supervisorStart: start.supervisorStart },
-      { platform: withoutProc }
+      { platform: withoutProc, clock }
     );
   });
   const blocked = blockRenames(directory, 3);
   await start.tell("1700000000123456");
-  vi.runAllTimers();
+  runEveryTimer(clock);
   const [saved, names] = await folders.step("RECOVERY_SAVE_READ", async () => [
     JSON.parse(await readFile(file, "utf8")),
     await readdir(directory),
@@ -162,12 +170,12 @@ it("does not save the start time after forgetting a held record", async () => {
   const { home, pid, file, directory } = await running();
   // 시작 시각 알림과 다시 쓰기 타이머가 둘 다 그 자리에서 끝나므로 돌린 직후에 본다.
   const start = startLater();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const clock = manualClock();
   const forget = await folders.step("RECOVERY_SAVE_RECORD", async () =>
     recordProcess(
       home,
       { pid, lease: "lease", supervisorStart: start.supervisorStart },
-      { platform: withoutProc }
+      { platform: withoutProc, clock }
     )
   );
   // 기록은 내내 막혀 있다. 잊은 뒤 다시 쓰기를 시도했다면 그것도 막혀 기록에 남는다.
@@ -177,7 +185,7 @@ it("does not save the start time after forgetting a held record", async () => {
   await folders.step("RECOVERY_SAVE_FORGET", async () => {
     forget();
   });
-  vi.runOnlyPendingTimers();
+  runEveryTimer(clock);
   expect(blockedPlaces(blocked)).toEqual([file]);
   expect(
     await folders.step("RECOVERY_SAVE_READ", () => readdir(directory))
@@ -212,18 +220,18 @@ it("warns and keeps the first record when the file stays held", async () => {
     vi.spyOn(console, "warn")
   ).mockImplementation(() => {});
   const { home, pid, file, directory } = await running();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const clock = manualClock();
   const start = startLater();
   await folders.step("RECOVERY_SAVE_RECORD", async () => {
     recordProcess(
       home,
       { pid, lease: "lease", supervisorStart: start.supervisorStart },
-      { platform: withoutProc }
+      { platform: withoutProc, clock }
     );
   });
   const blocked = blockRenames(directory, Number.POSITIVE_INFINITY);
   await start.tell("1700000000123456");
-  vi.runAllTimers();
+  runEveryTimer(clock);
   expect(warn).toHaveBeenCalled();
   expect(warn.mock.calls).toEqual([
     ["[provider] could not save a process start time (EPERM)"],

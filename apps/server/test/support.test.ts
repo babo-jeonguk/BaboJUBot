@@ -2,6 +2,7 @@ import { DeadlineFailure, entryState } from "@babojubot/process/test-support";
 import fsp from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import type {
   Event,
@@ -13,6 +14,7 @@ import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   TestAcquireFailure,
   TestResourceFailure,
+  TestResourceMisuse,
   failureOf,
   drivenTestFolders,
   sameAs,
@@ -368,8 +370,7 @@ it(
   "rejects with the start error and keeps the folder when a start that may fail fails before listening",
   async () => {
     const { driven, dataDir } = await drivenWorkspace(
-      "babojubot-support-kept-",
-      { kept: true }
+      "babojubot-support-kept-"
     );
     // 알림 채널이 하나가 아니면 서버는 아무것도 띄우기 전에 거절한다.
     await expect(
@@ -400,6 +401,8 @@ it(
         }),
       })
     );
+    // 정리의 실패가 일부러 낸 것뿐임을 확인했으니 남은 폴더를 이 파일의 소유자에 맡긴다.
+    owner.adopt(dataDir);
     expect(entryState(dataDir)).toBe("present");
   },
   failingServedTestMs
@@ -433,8 +436,7 @@ it(
   "keeps the folder and fails the cleanup when a start that was not expected to fail fails",
   async () => {
     const { driven, dataDir } = await drivenWorkspace(
-      "babojubot-support-kept-",
-      { kept: true }
+      "babojubot-support-kept-"
     );
     await expect(
       serveTest(driven, { dataDir, notificationChannels: [] })
@@ -459,6 +461,8 @@ it(
         }),
       })
     );
+    // 정리의 실패가 일부러 낸 것뿐임을 확인했으니 남은 폴더를 이 파일의 소유자에 맡긴다.
+    owner.adopt(dataDir);
     expect(entryState(dataDir)).toBe("present");
   },
   servedTestMs
@@ -504,14 +508,35 @@ it(
   servedTestMs
 );
 
+// 실행 단위 폴더는 끝을 확인하지 않고 통째로 지우므로 실제 서버가 쓸 폴더는 그 아래에 두지 않는다. 거절은 서버를 띄우기 전에 온다.
+it(
+  "refuses to start a real server on a folder under the test run folder",
+  async () => {
+    const dataDir = path.join(testRunFolder(), "babojubot-real-server");
+    const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
+    await expect(serveTest(driven, { dataDir })).rejects.toEqual(
+      failureOf(TestResourceMisuse, {
+        detail: {
+          code: "RUN_FOLDER_REAL_USER",
+          what: "the test server",
+          folder: dataDir,
+        },
+      })
+    );
+    await driven.cleanup();
+    expect(entryState(dataDir)).toBe("absent");
+  },
+  servedTestMs
+);
+
 // 다른 소유자가 만든 폴더를 여러 서버가 차례로 쓰므로 시험 서버의 소유자는 그 폴더를 지우지 않는다.
-// 이 파일의 소유자는 그 정리가 끝을 확인한 뒤에만 폴더를 넘겨받는다(`owner.adopt`). 그 전에 실패하면 폴더는 실행 단위 폴더 아래에 남고 시험 실행의 정리가 지운다.
+// 이 파일의 소유자는 그 정리가 끝을 확인한 뒤에만 폴더를 넘겨받는다(`owner.adopt`). 그 전에 실패하면 실제 서버가 쓴 폴더라 지우지 않고 남긴다.
 it(
   "leaves a data folder it was given to the owner that made it",
   async () => {
     const dataDir = await owner.within(
       owner.acquire(
-        () => fsp.mkdtemp(path.join(testRunFolder(), "babojubot-given-")),
+        () => fsp.mkdtemp(path.join(tmpdir(), "babojubot-given-")),
         "ends by itself",
         "the given folder"
       ),
@@ -545,8 +570,7 @@ it(
   async () => {
     const refused = new Error("the notification channel did not close");
     const { driven, dataDir } = await drivenWorkspace(
-      "babojubot-support-kept-",
-      { kept: true }
+      "babojubot-support-kept-"
     );
     const served = await serveTest(driven, {
       dataDir,
@@ -554,6 +578,8 @@ it(
     });
     await expect(served.stopServer()).rejects.toBe(refused);
     await expect(driven.cleanup()).rejects.toBe(refused);
+    // 정리의 실패가 일부러 낸 것뿐임을 확인했으니 남은 폴더를 이 파일의 소유자에 맡긴다.
+    owner.adopt(dataDir);
     expect(entryState(dataDir)).toBe("present");
   },
   servedTestMs

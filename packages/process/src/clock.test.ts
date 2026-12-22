@@ -1,0 +1,22 @@
+import { assert, expect, it } from "vitest";
+import { realClock } from "./clock.ts";
+import { realMonotonicClock } from "./within-support.ts";
+
+// 실제 시계는 타이머가 프로세스를 붙잡을지를 받는다: 붙잡지 않는 타이머만 남으면 프로세스가 끝날 수 있다.
+it.each([
+  ["the real clock", realClock],
+  ["the real monotonic clock", realMonotonicClock],
+])("%s holds the process with a timer unless told not to", (_name, clock) => {
+  const held = clock.setTimeout(() => {}, 60_000);
+  const unheld = clock.setTimeout(() => {}, 60_000, {
+    holdsProcess: false,
+  });
+  const shown = [held, unheld].map((handle) => {
+    assert(handle instanceof Object && "hasRef" in handle);
+    assert(typeof handle.hasRef === "function");
+    return handle.hasRef();
+  });
+  clock.clearTimeout(held);
+  clock.clearTimeout(unheld);
+  expect(shown).toEqual([true, false]);
+});

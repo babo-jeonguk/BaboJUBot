@@ -12,7 +12,8 @@ import path from "node:path";
 import { assert, expect, it } from "vitest";
 import { removeFolder } from "./remove-folder.ts";
 import { testFolders } from "./test-folders.ts";
-import { entryState } from "./test-support.ts";
+import { entryState, manualClock } from "./test-support.ts";
+import { stageTierMs } from "./test-tiers.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { testedRoundsOn, tieredRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock } from "./within-support.ts";
@@ -268,26 +269,36 @@ it("hands back what a synchronous start returned, releases it, and throws what a
 
 // 놓을 것 없이 끝나기만 하면 되는 것(제품 호출)은 `"ends by itself"`로 맡긴다: 정리는 그 끝을 확인한 뒤에만 폴더를 지운다.
 it("waits for an acquisition that ends by itself before removing the folders", async () => {
-  // 지우기가 불린 때 호출이 이미 끝났는지를 지우기 자리에서 적는다: 정리가 호출의 끝을 기다리지 않으면 false가 남는다.
+  // 정리가 호출의 끝을 기다리기 시작한 것(그 확인 상한 타이머)을 본 뒤에야 호출을 끝낸다. 기다리지 않는 정리는 그 전에 폴더를
+  // 지우고, 그때 호출은 아직 끝나지 않았다. 기록은 호출이 실제로 끝난 때 적는다.
+  const clock = manualClock();
+  const call = Promise.withResolvers<string>();
   let answered = false;
+  const settled = awaitedLater(
+    call.promise.then(() => {
+      answered = true;
+    })
+  );
+  const removing = Promise.withResolvers<void>();
   const removedAfterAnswer: boolean[] = [];
-  const rounds = opened({
+  const rounds = testedRoundsOn(outer, clock, "process", {
     removeFolder: async (folder: string) => {
       removedAfterAnswer.push(answered);
+      removing.resolve();
       await removeFolder(folder);
     },
   });
   const owner = rounds.owner;
   await owner.within(owner.make("test-folders-"), "TEST_FOLDERS_FOLDER_MADE");
-  const call = Promise.withResolvers<string>();
   const calling = awaitedLater(
     owner.acquire(() => call.promise, "ends by itself")
   );
   const cleaning = awaitedLater(rounds.finish("passed"));
-  answered = true;
+  await Promise.race([clock.whenScheduled(stageTierMs.step), removing.promise]);
   call.resolve("answered");
   expect(await calling).toBe("answered");
   await cleaning;
+  await settled;
   expect(removedAfterAnswer).toEqual([true]);
 });
 

@@ -5,7 +5,7 @@ import {
   type Synchronous,
 } from "@babojubot/contracts/failure";
 import type { NotAcquiring } from "./acquire-types.ts";
-import type { Clock } from "./clock.ts";
+import { realTimer, type Clock, type TimerUse } from "./clock.ts";
 import { TimeoutFailure, withinOn, type Timers } from "./within.ts";
 
 // 시험이 가짜 시계를 켜도 상한은 실제 시간으로 잰다. Node `setTimeout`의 이름공간 값은 바꿀 수 있는 속성이라 함수 형으로만 받는다.
@@ -331,7 +331,8 @@ export function withinDeadline<T>(
 /** 실제 단조 시계: 시험이 가짜 시계나 가짜 시각을 켜도 실제 시간으로 잰다. 패키지 exports에 넣지 않는다. */
 export const realMonotonicClock = {
   now: realNow,
-  setTimeout: realSetTimeout,
+  setTimeout: (callback: () => void, ms: number, use?: TimerUse) =>
+    realTimer(realSetTimeout, callback, ms, use),
   clearTimeout: (handle: unknown) =>
     realClearTimeout(handle as ReturnType<typeof setTimeout>),
 } as const satisfies Clock;
