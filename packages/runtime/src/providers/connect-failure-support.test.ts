@@ -1,4 +1,5 @@
 import net from "node:net";
+import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -45,13 +46,21 @@ vi.mock("node:net", async (importOriginal) =>
 );
 
 it("binds a relay close plan to the servers made in its call across overlapping closes", async () => {
-  const root = await folders.within(
-    folders.make("close-plan-"),
-    "CONNECT_FAILURE_FOLDER"
-  );
-  const atFirst = path.join(root, "first.sock");
-  const atOther = path.join(root, "other.sock");
-  const atSecond = path.join(root, "second.sock");
+  const id = randomUUID();
+  let root: string | undefined;
+  const socketPath = async (name: string) => {
+    if (process.platform === "win32") {
+      return `\\\\.\\pipe\\close-plan-${id}-${name}`;
+    }
+    root ??= await folders.within(
+      folders.make("close-plan-"),
+      "CONNECT_FAILURE_FOLDER"
+    );
+    return path.join(root, `${name}.sock`);
+  };
+  const atFirst = await socketPath("first");
+  const atOther = await socketPath("other");
+  const atSecond = await socketPath("second");
   const holding = holdsOwner(folders);
   const hold = holding.holds.gate();
   const first = withRelayClosePlan(

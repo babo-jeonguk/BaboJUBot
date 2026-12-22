@@ -147,71 +147,89 @@ async function containerScene(relay: RelayHub) {
   };
 }
 
-it("tells that a container run's users ended after its frames are handled, without waiting for the container's removal", async () => {
-  const scene = await containerScene(relayHub);
-  const [done] = await Promise.all([
-    folders.within(scene.finished, "PROCESS_USERS_DONE"),
-    (async () => {
-      await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
-      // 지우기는 시작했지만 프레임 처리가 아직 돈다. 알림이 처리 끝을 기다렸는지는 알림 쪽 기록(handledAtNotice)이 보인다.
-      expect(scene.frames).toEqual([{ n: 1 }]);
-      scene.openFrames();
-      await folders.wait(scene.users, "PROCESS_USERS_ENDED");
-      expect(scene.seen.handledAtNotice).toBe(true);
-      await scene.releaseRemoval();
-    })(),
-  ]);
-  expect(done).toEqual(expect.objectContaining({ broken: false, ended: true }));
-});
+// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
+it.skipIf(process.platform === "win32")(
+  "tells that a container run's users ended after its frames are handled, without waiting for the container's removal",
+  async () => {
+    const scene = await containerScene(relayHub);
+    const [done] = await Promise.all([
+      folders.within(scene.finished, "PROCESS_USERS_DONE"),
+      (async () => {
+        await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
+        // 지우기는 시작했지만 프레임 처리가 아직 돈다. 알림이 처리 끝을 기다렸는지는 알림 쪽 기록(handledAtNotice)이 보인다.
+        expect(scene.frames).toEqual([{ n: 1 }]);
+        scene.openFrames();
+        await folders.wait(scene.users, "PROCESS_USERS_ENDED");
+        expect(scene.seen.handledAtNotice).toBe(true);
+        await scene.releaseRemoval();
+      })(),
+    ]);
+    expect(done).toEqual(
+      expect.objectContaining({ broken: false, ended: true })
+    );
+  }
+);
 
-it("tells that a container run's users ended only with the run's end when its relay's tools hook returns no promise", async () => {
-  const scene = await containerScene(relayHubWithoutToolsEnd);
-  const [done] = await Promise.all([
-    folders.within(scene.finished, "PROCESS_USERS_DONE"),
-    (async () => {
-      await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
-      scene.openFrames();
-      await scene.handled();
-      scene.markToolsReleased();
-      await scene.releaseRemoval();
-    })(),
-  ]);
-  await folders.wait(scene.users, "PROCESS_USERS_ENDED");
-  expect(scene.seen).toEqual({
-    done: true,
-    ended: true,
-    endedAfterDone: true,
-    toolsReleased: true,
-    toolsReleasedAtNotice: true,
-    handled: true,
-    handledAtNotice: true,
-  });
-  expect(done).toEqual(expect.objectContaining({ broken: false, ended: true }));
-});
+// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
+it.skipIf(process.platform === "win32")(
+  "tells that a container run's users ended only with the run's end when its relay's tools hook returns no promise",
+  async () => {
+    const scene = await containerScene(relayHubWithoutToolsEnd);
+    const [done] = await Promise.all([
+      folders.within(scene.finished, "PROCESS_USERS_DONE"),
+      (async () => {
+        await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
+        scene.openFrames();
+        await scene.handled();
+        scene.markToolsReleased();
+        await scene.releaseRemoval();
+      })(),
+    ]);
+    await folders.wait(scene.users, "PROCESS_USERS_ENDED");
+    expect(scene.seen).toEqual({
+      done: true,
+      ended: true,
+      endedAfterDone: true,
+      toolsReleased: true,
+      toolsReleasedAtNotice: true,
+      handled: true,
+      handledAtNotice: true,
+    });
+    expect(done).toEqual(
+      expect.objectContaining({ broken: false, ended: true })
+    );
+  }
+);
 
+// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
 // 도구 hook이 돌려준 일이 끝나지 않았으면 중계를 쓴 일이 남았다: 실행 시도가 끝나도 쓰는 쪽의 끝을 알리지 않는다.
-it("does not tell that a container run's users ended while a tools request it started is still running", async () => {
-  const scene = await containerScene(heldTools.hub);
-  const [done] = await Promise.all([
-    folders.within(scene.finished, "PROCESS_USERS_DONE"),
-    (async () => {
-      await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
-      scene.openFrames();
-      await scene.handled();
-      await scene.releaseRemoval();
-    })(),
-  ]);
-  scene.markToolsReleased();
-  heldTools.openTools();
-  await folders.wait(scene.users, "PROCESS_USERS_ENDED");
-  expect(scene.seen).toEqual({
-    done: true,
-    ended: true,
-    endedAfterDone: true,
-    toolsReleased: true,
-    toolsReleasedAtNotice: true,
-    handled: true,
-    handledAtNotice: true,
-  });
-  expect(done).toEqual(expect.objectContaining({ broken: false, ended: true }));
-});
+it.skipIf(process.platform === "win32")(
+  "does not tell that a container run's users ended while a tools request it started is still running",
+  async () => {
+    const scene = await containerScene(heldTools.hub);
+    const [done] = await Promise.all([
+      folders.within(scene.finished, "PROCESS_USERS_DONE"),
+      (async () => {
+        await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
+        scene.openFrames();
+        await scene.handled();
+        await scene.releaseRemoval();
+      })(),
+    ]);
+    scene.markToolsReleased();
+    heldTools.openTools();
+    await folders.wait(scene.users, "PROCESS_USERS_ENDED");
+    expect(scene.seen).toEqual({
+      done: true,
+      ended: true,
+      endedAfterDone: true,
+      toolsReleased: true,
+      toolsReleasedAtNotice: true,
+      handled: true,
+      handledAtNotice: true,
+    });
+    expect(done).toEqual(
+      expect.objectContaining({ broken: false, ended: true })
+    );
+  }
+);
