@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { removeFolderWithin } from "@babojubot/process/test-cleanup";
+import { bodyTierMs } from "@babojubot/process/test-tiers";
 import { afterOutput } from "./exit-after-output.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -111,7 +112,8 @@ async function runStaticRead() {
       {
         cwd,
         encoding: "utf8",
-        timeout: 300_000,
+        // 멈추면 CI step 시한보다 먼저 끊어 이 장면의 진단이 남게 한다.
+        timeout: bodyTierMs.quick,
         killSignal: "SIGKILL",
         env: {
           ...inherited,
