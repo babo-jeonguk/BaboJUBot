@@ -204,7 +204,7 @@ setInterval(() => {}, 1000);
                 "-e",
                 `
 ${leader.code}
-process.stdin.once("data", () => process.exit(0));
+process.stdin.once("data", () => process.stdout.write("", () => process.exit(0)));
 setInterval(() => {}, 1000);
 `,
               ],

@@ -41,7 +41,7 @@ async function fakeDocker(
           "300": [
             process.execPath,
             "-e",
-            `process.stderr.write(${JSON.stringify(starts.stderr)}); process.exit(${starts.exitCode})`,
+            `process.stderr.write(${JSON.stringify(starts.stderr)}, () => process.exit(${starts.exitCode}))`,
           ],
         }
       : starts
@@ -155,14 +155,12 @@ it("keeps the docker result of a start that failed", async () => {
 it("keeps the docker result of a listing that failed", async () => {
   const script = `const args = process.argv.slice(1);
 if (args[0] === "ps" && args.some((arg) => arg.endsWith("-other"))) {
-  process.stderr.write("Error response from daemon: cannot list\\n");
-  process.exit(31);
-}
-if (args[0] === "container" && args[1] === "inspect") {
-  process.stderr.write("Error: No such container: gone\\n");
-  process.exit(1);
-}
-process.exit(0);`;
+  process.stderr.write("Error response from daemon: cannot list\\n", () => process.exit(31));
+} else if (args[0] === "container" && args[1] === "inspect") {
+  process.stderr.write("Error: No such container: gone\\n", () => process.exit(1));
+} else {
+  process.exit(0);
+}`;
   const settings: ContainerSettings = {
     docker: [process.execPath, "-e", script],
     image: "babojubot-runner-test",

@@ -422,7 +422,7 @@ describe("embedded Postgres lifetime", () => {
         "process.exit": `process.stdout.write("started\\n", () => process.exit(7));`,
         // 종료 신호는 프로그램(서버 진입점 등)이 받는다. 프로그램이 어떻게 끝나든 Postgres는 멈춘다.
         // 신호 handler를 먼저 설치한 뒤 알리므로, 준비를 본 쪽이 보내는 신호를 놓치지 않는다.
-        "a stop signal its program handles": `process.once("SIGHUP", () => process.exit(129)); console.log("started"); setInterval(() => {}, 1000);`,
+        "a stop signal its program handles": `process.once("SIGHUP", async () => { await new Promise((resolve) => process.stdout.write("", resolve)); process.exit(129); }); console.log("started"); setInterval(() => {}, 1000);`,
       }[end];
       // Postgres 번호와 그 신원은 자식이 알린다(그때 Postgres는 자식이 쥐고 있어 살아 있다). 자식은 알린 직후 끝나며 Postgres를
       // 멈추므로, 시험이 그 뒤에 잠금 파일을 읽거나 신원을 보면 이미 없을 수 있다.
@@ -514,7 +514,7 @@ describe("embedded Postgres lifetime", () => {
           while (!handle.progress().startsWith(${JSON.stringify(stage)}))
             await new Promise((resolve) => setImmediate(resolve));
           console.log(handle.progress());
-          process.stdin.once("data", () => process.exit(1));
+          process.stdin.once("data", () => process.stdout.write("", () => process.exit(1)));
         });
       `;
       const seen: { postmaster?: Postgres; backend?: Postgres } = {};
@@ -1076,18 +1076,19 @@ describe("a Postgres left by a killed process", () => {
     const script = `
       const db = await import(${JSON.stringify(clientModule)});
       const { EmbeddedPostgresFailure } = await import(${JSON.stringify(embeddedModule)});
+      const writeLine = (value) => new Promise((resolve) => process.stdout.write(JSON.stringify(value) + "\\n", resolve));
       let handle;
       try {
         handle = await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } });
       } catch (error) {
         if (!(error instanceof EmbeddedPostgresFailure)) throw error;
-        console.log(JSON.stringify({ failure: error.detail }));
+        await writeLine({ failure: error.detail });
         process.exit(0);
       }
-      console.log(JSON.stringify({ opened: true }));
+      await writeLine({ opened: true });
       process.stdin.once("data", async () => {
         const { rows } = await handle.db.$client.query("select 1 as one");
-        console.log(JSON.stringify({ query: rows[0].one }));
+        await writeLine({ query: rows[0].one });
         await handle.close();
         process.exit(0);
       });
@@ -1158,7 +1159,7 @@ describe("a Postgres left by a killed process", () => {
       const db = await import(${JSON.stringify(clientModule)});
       await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } });
       console.log("ready");
-      process.stdin.once("data", () => process.exit(1));
+      process.stdin.once("data", () => process.stdout.write("", () => process.exit(1)));
     `;
     const child = owner.ownChild(() =>
       spawn(process.execPath, ["--input-type=module", "-e", script], {

@@ -235,7 +235,7 @@ describe.runIf(windows)("startProcess on Windows", () => {
       lifelines,
       unique,
       `["ignore", "ignore", "ignore"]`,
-      "process.exit(0);"
+      'process.stdout.write("", () => process.exit(0));'
     );
     const { attempt, child } = run(left.script, { descendants });
     const name = await child();
@@ -268,8 +268,7 @@ describe.runIf(windows)("startProcess on Windows", () => {
     const { attempt, frames } = run(
       `process.stderr.write("program error line\\n");
        require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
-         console.log(JSON.stringify({ got: JSON.parse(line) }));
-         process.exit(0);
+         process.stdout.write(JSON.stringify({ got: JSON.parse(line) }) + "\\n", () => process.exit(0));
        });`
     );
     expect(attempt.write({ hello: "입력" })).toBe(true);
@@ -306,7 +305,7 @@ describe.runIf(windows)("startProcess on Windows", () => {
       lifelines,
       unique,
       `["ignore", "ignore", "ignore"]`,
-      "process.exit(0);"
+      'process.stdout.write("", () => process.exit(0));'
     );
     const { attempt, child } = run(left.script, { descendants });
     const name = await child();
