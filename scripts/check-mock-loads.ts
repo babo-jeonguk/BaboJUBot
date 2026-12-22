@@ -121,7 +121,7 @@ function main() {
   for (const each of diagnostics)
     console.error(`${each.code}: ${each.message}`);
   console.log(
-    `checked the vi.mock factories of ${files} test files: ${diagnostics.length} finding(s)`
+    `checked the mock factories of ${files} test files: ${diagnostics.length} finding(s)`
   );
   if (files === 0 || diagnostics.length > 0) process.exitCode = 1;
 }

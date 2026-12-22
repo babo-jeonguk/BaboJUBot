@@ -32,7 +32,7 @@ export class MockLoadCycle extends Error {
     chain: readonly string[]
   ) {
     super(
-      `${testFile}: the vi.mock("${mocked}") factory loads "${load}", which reaches the mocked module by value imports (${chain.join(" -> ")}); import its types only, or load what the factory needs from a module that does not reach it`
+      `${testFile}: the mock factory for "${mocked}" loads "${load}", which reaches the mocked module by value imports (${chain.join(" -> ")}); import its types only, or load what the factory needs from a module that does not reach it`
     );
     this.testFile = testFile;
     this.mocked = mocked;
