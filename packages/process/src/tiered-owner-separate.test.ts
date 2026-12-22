@@ -326,8 +326,9 @@ it("refuses resources outside the chains once a chain started, and a restore, a 
       })
     );
     // 호출의 쓰는 쪽 끝은 같은 묶음의 놓기만 기다리므로, 사슬 밖에서 쓰는 것은 그 호출 아래에서 놓이게 된다.
+    const start = vi.fn(async () => "result");
     expect(() =>
-      stagedCall(owner, async () => "result", "a provider run", {
+      stagedCall(owner, start, "a provider run", {
         endMs: 60_000,
         usersMs: 30_000,
       })
@@ -336,6 +337,7 @@ it("refuses resources outside the chains once a chain started, and a restore, a 
         detail: { code: "STAGED_IN_SEPARATE", what: "a provider run" },
       })
     );
+    expect(start).not.toHaveBeenCalled();
     expect(() =>
       separateCleanup(owner, "a run inside", () => undefined)
     ).toThrow(
