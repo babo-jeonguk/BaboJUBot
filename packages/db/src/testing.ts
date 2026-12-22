@@ -1043,8 +1043,8 @@ export async function whileHoldingRun(
 }
 
 /**
- * 시험이 DB의 상태(잠금 대기·연결 목록)가 보일 때까지 묻는 질의 하나. 서버가 catalog 질의 상한에서 끊어, 단계가 멈춘 뒤에도
- * 돌던 물음이 `stateAskEndMs` 안에 끝난다.
+ * 시험이 DB의 상태(잠금 대기·연결 목록)가 보일 때까지 묻는 질의 하나. `statement_timeout`은 질의 문장만 끊는다:
+ * 풀 연결을 기다리거나 BEGIN·COMMIT을 하는 시간은 그 상한 밖이다.
  */
 export function stateAsk<R extends Record<string, unknown>>(
   db: Database,

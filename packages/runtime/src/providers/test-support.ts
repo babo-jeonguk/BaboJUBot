@@ -103,19 +103,35 @@ export type FixedRelayPolicy = {
   toolsEnd?: FixedToolsEnd;
 };
 
+const toolsHook = (toolsEnd: FixedToolsEnd): RelayHooks["tools"] => {
+  const end =
+    typeof toolsEnd === "object"
+      ? ({ kind: "held", held: toolsEnd.held } as const)
+      : ({ kind: toolsEnd } as const);
+  switch (end.kind) {
+    case "promise":
+      return async (_req, res) => {
+        answerNotFound(res);
+      };
+    case "none":
+      return (_req, res) => answerNotFound(res);
+    case "held":
+      return async (_req, res) => {
+        answerNotFound(res);
+        await end.held;
+      };
+    default:
+      return end satisfies never;
+  }
+};
+
 const fixedHooks = ({
   research = [],
   protectedPorts = [],
   toolsEnd = "promise",
 }: FixedRelayPolicy): RelayHooks => ({
   research: async () => research,
-  tools:
-    toolsEnd === "none"
-      ? (_req, res) => answerNotFound(res)
-      : async (_req, res) => {
-          answerNotFound(res);
-          if (toolsEnd !== "promise") await toolsEnd.held;
-        },
+  tools: toolsHook(toolsEnd),
   protectedPorts: () => [...protectedPorts],
 });
 

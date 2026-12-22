@@ -21,16 +21,19 @@ type RegularFileStage =
   | "REGULAR_FILE_FIFO_CLOSE"
   | "REGULAR_FILE_FIFO_READ";
 
-type OpeningCodes = {
-  open: FolderStage | RegularFileStage;
-  close: FolderStage | RegularFileStage;
-  read: FolderStage | RegularFileStage;
+type OpeningCodes<C extends FolderStage | RegularFileStage> = {
+  open: C;
+  close: C;
+  read: C;
 };
 
-type FolderCodes = OpeningCodes & { reach: FolderStage };
-type RegularFileCodes = OpeningCodes;
+type FolderCodes = OpeningCodes<FolderStage> & { reach: FolderStage };
+type RegularFileCodes = OpeningCodes<RegularFileStage>;
 
-function fileOpening(owner: TieredOwner, codes: OpeningCodes) {
+function fileOpening<C extends FolderStage | RegularFileStage>(
+  owner: TieredOwner,
+  codes: OpeningCodes<C>
+) {
   const openForTest = (file: string) =>
     owner.acquire(
       () => openRegularFile(file),

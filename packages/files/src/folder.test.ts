@@ -206,6 +206,18 @@ describe("reaching a name inside folders others can change", () => {
   );
 });
 
+it("takes only folder stages for its folder entrance", () => {
+  expect(() =>
+    folderOpening(owner, {
+      reach: "FOLDER_REACH",
+      // @ts-expect-error -- 폴더 입구에는 폴더 단계만 준다.
+      open: "REGULAR_FILE_OPEN",
+      close: "FOLDER_FILE_CLOSE",
+      read: "FOLDER_FILE_READ",
+    })
+  ).not.toThrow();
+});
+
 /** 한 이름이 아니라서 거절된 단계. 일이 성공하거나 다른 실패면 던진다. */
 async function stepRefusal(work: () => Promise<unknown>) {
   const failed = await owner.rejection(

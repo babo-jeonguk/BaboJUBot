@@ -216,6 +216,7 @@ it("deletes the very folders it compared with the other chains", async () => {
     owner.adopt("apart");
   });
   await finish("passed");
+  expect(asked).toBe(1);
   expect(removed.toSorted()).toEqual(["apart", "listed-1"]);
 });
 
