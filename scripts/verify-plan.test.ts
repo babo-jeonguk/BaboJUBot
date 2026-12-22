@@ -584,13 +584,17 @@ test("the CI workflow URL selects the check-scripts tests that read it", () => {
   });
 });
 
-test("the worker agent document URL selects its check-agents test", () => {
+test("the worker agent document URL selects its check-agents tests", () => {
   const file = ".opencode/agents/dev-worker.md";
   assert.deepEqual(plan([file], realRepository()), {
     commands: [
       docs,
       comments,
-      node("check-agents", ".agents/scripts/check-worker-change.test.ts"),
+      node(
+        "check-agents",
+        ".agents/scripts/check-worker-change.test.ts",
+        ".agents/scripts/worker-permissions.test.ts"
+      ),
     ],
     deferred: { suites: suiteNames, files: [] },
   });
