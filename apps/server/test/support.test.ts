@@ -44,6 +44,7 @@ import {
   workspaceFolderMs,
   within,
 } from "./support.ts";
+import { ServerStartRefused } from "../src/index.ts";
 
 // 정리 순서를 보는 시험은 정리를 직접 부르는 소유자(`drivenTestFolders`) 하나에 모든 자원을 맡긴다.
 // 파일 소유자(`owner`)는 이 시험의 로컬 서버와, 다른 소유자의 결과를 받은 뒤 넘겨받는 폴더만 맡는다.
@@ -379,8 +380,12 @@ it(
         notificationChannels: [],
         startMayFail: true,
       })
-    ).rejects.toThrow("exactly one notification channel is supported, got 0");
-    // 이 파일의 거절 단언: 거절은 오류 인스턴스라(stack·형) 값 전체를 견줄 수 없어 문구와 담긴 원인만 본다. 원인 목록(`errors`)은 길이까지 견준다.
+    ).rejects.toEqual(
+      failureOf(ServerStartRefused, {
+        detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 0 },
+      })
+    );
+    // 이 파일의 거절 단언: 거절은 오류 인스턴스라(stack·형) 값 전체를 견줄 수 없어 형·code와 담긴 원인만 본다. 원인 목록(`errors`)은 길이까지 견준다.
     const cleaning = driven.cleanup();
     await expect(cleaning).rejects.toEqual(
       failureOf(TestResourceFailure, {
@@ -391,8 +396,8 @@ it(
         },
         cause: failureOf(AggregateError, {
           errors: [
-            expect.objectContaining({
-              message: "exactly one notification channel is supported, got 0",
+            failureOf(ServerStartRefused, {
+              detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 0 },
             }),
             failureOf(FailedStartEndFailure, {
               detail: { code: "NOT_LISTENED", what: "the test server" },
@@ -440,7 +445,11 @@ it(
     );
     await expect(
       serveTest(driven, { dataDir, notificationChannels: [] })
-    ).rejects.toThrow("exactly one notification channel is supported, got 0");
+    ).rejects.toEqual(
+      failureOf(ServerStartRefused, {
+        detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 0 },
+      })
+    );
     const cleaning = driven.cleanup();
     await expect(cleaning).rejects.toEqual(
       failureOf(TestResourceFailure, {
@@ -451,8 +460,8 @@ it(
         },
         cause: failureOf(AggregateError, {
           errors: [
-            expect.objectContaining({
-              message: "exactly one notification channel is supported, got 0",
+            failureOf(ServerStartRefused, {
+              detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 0 },
             }),
             failureOf(FailedStartEndFailure, {
               detail: { code: "NOT_EXPECTED", what: "the test server" },

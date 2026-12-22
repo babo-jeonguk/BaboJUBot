@@ -182,26 +182,34 @@ export async function runChaos({
             optional: !!scene.optional,
           };
           const claims = () => ledger.read().filter((e) => e.kind === "claim");
-          const skip = (reason) => {
-            results.push({ ...base, outcome: "not_run", reason, checks: [] });
+          const skip = (reason, code) => {
+            results.push({
+              ...base,
+              outcome: "not_run",
+              code,
+              what: null,
+              reason,
+              checks: [],
+            });
             log(`${scene.id} ${scene.title}: 미실행 (${reason})`);
           };
           if (!launch.scenes.includes(scene.id)) {
-            skip("선택하지 않음");
+            skip("선택하지 않음", "NOT_SELECTED");
             continue;
           }
           if (signal.aborted) {
-            skip("사용자 중단");
+            skip("사용자 중단", "USER_STOPPED");
             continue;
           }
           if (deadlineAt - Date.now() < run.minSceneMs) {
-            skip("전체 시간 한도");
+            skip("전체 시간 한도", "RUN_TIME_LIMIT");
             continue;
           }
           const remainingRuns = launch.maxLiveRuns - claims().length;
           if (remainingRuns < scene.minLiveRuns) {
             skip(
-              `남은 실제 실행 예산 부족(${remainingRuns}회 남음, ${scene.minLiveRuns}회 필요)`
+              `남은 실제 실행 예산 부족(${remainingRuns}회 남음, ${scene.minLiveRuns}회 필요)`,
+              "BUDGET_SHORT"
             );
             continue;
           }
@@ -394,13 +402,17 @@ async function runScene({
         .read()
         .find((e) => e.kind === "refused" && e.scene === scene.id);
       if (refused)
-        throw new NotRun(
-          refused.reason === "time_limit"
-            ? "시간 한도에 닿아 새 실제 실행을 막음"
-            : refused.reason === "no_free_model"
-              ? "무료 모델을 확인하지 못해 새 실제 실행을 막음"
-              : "실제 실행 예산에 닿아 새 실제 실행을 막음"
-        );
+        throw refused.reason === "time_limit"
+          ? new NotRun("시간 한도에 닿아 새 실제 실행을 막음", {
+              code: "TIME_LIMIT_REFUSED",
+            })
+          : refused.reason === "no_free_model"
+            ? new NotRun("무료 모델을 확인하지 못해 새 실제 실행을 막음", {
+                code: "NO_FREE_MODEL_REFUSED",
+              })
+            : new NotRun("실제 실행 예산에 닿아 새 실제 실행을 막음", {
+                code: "BUDGET_REFUSED",
+              });
     },
   };
   const sceneWork = async () => {
@@ -417,6 +429,8 @@ async function runScene({
     return /** @type {Awaited<ReturnType<typeof scene.run>>} */ (result);
   };
   let outcome,
+    code = null,
+    what = null,
     reason = null,
     checks = [],
     observations = {},
@@ -433,6 +447,8 @@ async function runScene({
       wholeRunCap: sceneDeadlineAt >= globalDeadlineAt,
     });
     outcome = failed.outcome;
+    code = failed.code;
+    what = failed.what;
     reason = failed.reason;
     failures = failed.failures;
   }
@@ -444,6 +460,7 @@ async function runScene({
       check("cleanup_complete", false, { source: fake ? "fake" : "live" }),
     ];
     outcome = "failed";
+    code ??= "CLEANUP_UNCONFIRMED";
     reason ??= "장면 정리가 끝나지 않음";
   }
   const sceneEntries = ledger.read().filter((e) => e.scene === scene.id);
@@ -451,6 +468,8 @@ async function runScene({
   return {
     ...base,
     outcome,
+    code,
+    what,
     reason,
     failures,
     seconds: (Date.now() - at) / 1000,
@@ -476,7 +495,7 @@ function sceneCleanedUp(cleanup) {
 }
 
 /**
- * 장면의 실패를 판정·이유·실패 부분으로 나눈다. 실패 부분은 원인 코드와 구조만 남기고 메시지·출력 꼬리는 담지 않는다.
+ * 장면의 실패를 판정·까닭(`code`, 기다린 것 `what`)·사람이 읽는 이유·실패 부분으로 나눈다. 실패 부분은 원인 코드와 구조만 남기고 메시지·출력 꼬리는 담지 않는다.
  * @param {unknown} error
  * @param {{ userStopped: boolean, sceneTimedOut: boolean, wholeRunCap: boolean }} state
  */
@@ -485,20 +504,42 @@ export function sceneFailure(
   { userStopped, sceneTimedOut, wholeRunCap }
 ) {
   if (error instanceof NotRun)
-    return { outcome: "not_run", reason: error.message, failures: [] };
+    return {
+      outcome: "not_run",
+      code: error.code,
+      what: error.what,
+      reason: error.message,
+      failures: [],
+    };
   if (error instanceof InvariantBroken)
-    return { outcome: "failed", reason: error.message, failures: [] };
+    return {
+      outcome: "failed",
+      code: error.code,
+      what: error.what,
+      reason: error.message,
+      failures: [],
+    };
   const failures = combinedParts(error).map(failurePart);
   if (userStopped)
-    return { outcome: "not_run", reason: "사용자 중단", failures };
+    return {
+      outcome: "not_run",
+      code: "USER_STOPPED",
+      what: null,
+      reason: "사용자 중단",
+      failures,
+    };
   if (sceneTimedOut)
     return {
       outcome: "failed",
+      code: wholeRunCap ? "RUN_TIME_LIMIT" : "SCENE_TIME_LIMIT",
+      what: null,
       reason: wholeRunCap ? "전체 시간 한도로 장면을 멈춤" : "장면 시간 초과",
       failures,
     };
   return {
     outcome: "failed",
+    code: "SCENE_ERROR",
+    what: null,
     reason:
       `오류: ${error instanceof Error ? error.message : String(error)}`.slice(
         0,

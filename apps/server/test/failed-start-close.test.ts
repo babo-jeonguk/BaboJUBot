@@ -6,7 +6,7 @@ import {
 import { entryState, outerMarginMs } from "@babojubot/process/test-support";
 import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
-import { FailedStartCleanup } from "../src/index.ts";
+import { FailedStartCleanup, ServerStartRefused } from "../src/index.ts";
 import {
   acquireServer,
   drivenWorkspace,
@@ -156,12 +156,16 @@ it(
       notificationChannels: [refusingChannel(), refusingChannel()],
     });
     expect(await refused).toEqual(
-      new Error("exactly one notification channel is supported, got 2")
+      failureOf(ServerStartRefused, {
+        detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 2 },
+      })
     );
     await expect(driven.cleanup()).rejects.toMatchObject({
       cause: {
         errors: [
-          { message: "exactly one notification channel is supported, got 2" },
+          failureOf(ServerStartRefused, {
+            detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 2 },
+          }),
           failureOf(FailedStartEndFailure, {
             detail: {
               code: "NOT_LISTENED",

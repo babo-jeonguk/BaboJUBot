@@ -4719,7 +4719,7 @@ const ownedShapeRule = ["tests/owned-test-shape"];
 const ownedShapePlace = "packages/runtime/src/providers/codex.test.ts";
 const ownedShape = (id) => diagnostic("tests/owned-test-shape", id);
 const vitestHead = `import { afterEach, assert, beforeEach, it } from "vitest";\n`;
-/** @type {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
 const ownedShapes = {
   "a double reset in afterEach": [
     `${vitestHead}const double = { fault: 1 };\nafterEach(() => {\n  double.fault = undefined;\n});\n`,
@@ -4775,7 +4775,7 @@ for (const [shape, [code, expected]] of Object.entries(ownedShapes))
 // 옮긴 패키지의 시험은 틱 수를 세지 않고 기다리는 사건을 본다.
 const tickRule = ["tests/no-tick-wait"];
 const tick = diagnostic("tests/no-tick-wait", "tick");
-/** @type {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
 const tickShapes = {
   "a resolved promise awaited as a step": [
     `await Promise.resolve();\n`,
@@ -4839,7 +4839,7 @@ test("the repository config applies the owned test shapes to the moved packages 
 // 항목이 있는지는 조회 실패 코드로 본다: existsSync는 다른 조회 실패도 "없음"으로 접는다.
 const existsRule = ["tests/no-exists-sync"];
 const existsCall = diagnostic("tests/no-exists-sync", "existsSync");
-/** @type {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
 const existsShapes = {
   "a named import from node:fs": [
     `import { existsSync } from "node:fs";\nexport const gone = (file) => !existsSync(file);\n`,

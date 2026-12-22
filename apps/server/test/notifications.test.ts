@@ -42,7 +42,7 @@ import {
   confirmPortRefuses,
   type ServedTest,
 } from "./support.ts";
-import { FailedStartCleanup } from "../src/index.ts";
+import { FailedStartCleanup, ServerStartRefused } from "../src/index.ts";
 import {
   TestResourceFailure,
   failureOf,
@@ -990,7 +990,11 @@ describe("channel replies", () => {
           notificationChannels: [quiet("a"), quiet("b")],
           startMayFail: true,
         })
-      ).rejects.toThrow("exactly one notification channel");
+      ).rejects.toEqual(
+        failureOf(ServerStartRefused, {
+          detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 2 },
+        })
+      );
       await expect(driven.cleanup()).rejects.toEqual(
         failureOf(TestResourceFailure, {
           detail: {

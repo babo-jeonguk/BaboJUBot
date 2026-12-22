@@ -922,7 +922,7 @@ describe("runTree", () => {
             signal,
             maxOutputBytes: 1024,
             overflow: "stop",
-            ...(clock ? { clock } : {}),
+            clock,
           }),
         "a tree run",
         { cap: limitMs + treeRunEndCapMs, endMs: treeRunEndCapMs }

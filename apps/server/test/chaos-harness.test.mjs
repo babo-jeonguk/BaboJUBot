@@ -848,7 +848,7 @@ describe("chaos harness on a fake connection", () => {
       const [scene] = summary.scenes;
       expect(scene).toMatchObject({
         outcome: "failed",
-        reason: "장면 시간 초과",
+        code: "SCENE_TIME_LIMIT",
         liveRuns: 1,
       });
       expect(scene.cleanup).toMatchObject({
@@ -894,9 +894,11 @@ describe("chaos harness on a fake connection", () => {
         liveRuns: 1,
         refusedRuns: 1,
       });
-      expect(first.reason).toMatch(/예산/);
-      expect(second).toMatchObject({ outcome: "not_run" });
-      expect(second.reason).toMatch(/예산 부족/);
+      expect(first.code).toBe("BUDGET_REFUSED");
+      expect(second).toMatchObject({
+        outcome: "not_run",
+        code: "BUDGET_SHORT",
+      });
       expect(summary.outcome).toBe("incomplete");
       expect(first.cleanup).toMatchObject({
         serverStopped: true,
@@ -930,9 +932,9 @@ describe("chaos harness on a fake connection", () => {
         signal: stop.signal,
         limits: chaosRun.limits,
       });
-      expect(summary.scenes.map((s) => [s.outcome, s.reason])).toEqual([
-        ["not_run", "사용자 중단"],
-        ["not_run", "사용자 중단"],
+      expect(summary.scenes.map((s) => [s.outcome, s.code])).toEqual([
+        ["not_run", "USER_STOPPED"],
+        ["not_run", "USER_STOPPED"],
       ]);
       expect(summary.scenes[0].cleanup).toMatchObject({
         serverStopped: true,
@@ -988,7 +990,7 @@ describe("chaos harness on a fake connection", () => {
       const [scene] = summary.scenes;
       expect(scene).toMatchObject({
         outcome: "not_run",
-        reason: "사용자 중단",
+        code: "USER_STOPPED",
       });
       expect(scene.failures).toEqual([
         { code: "USER_STOPPED" },
@@ -1257,8 +1259,8 @@ describe("chaos harness on a fake connection", () => {
         ],
         limits: chaosRun.limits,
       });
-      expect(summary.scenes.map((s) => [s.outcome, s.reason])).toEqual([
-        ["failed", "불변 조건 위반: 복구된 깨우기가 실행됨"],
+      expect(summary.scenes.map((s) => [s.outcome, s.code, s.what])).toEqual([
+        ["failed", "INVARIANT_BROKEN", "복구된 깨우기가 실행됨"],
       ]);
     },
     chaosRun.runnerMs
@@ -1279,8 +1281,8 @@ describe("chaos harness on a fake connection", () => {
         ],
         limits: chaosRun.limits,
       });
-      expect(summary.scenes.map((s) => [s.outcome, s.reason])).toEqual([
-        ["not_run", "모델이 명령을 시작함: 제한 시간 안에 관찰하지 못함"],
+      expect(summary.scenes.map((s) => [s.outcome, s.code, s.what])).toEqual([
+        ["not_run", "WAIT_TIMEOUT", "모델이 명령을 시작함"],
       ]);
     },
     chaosRun.runnerMs

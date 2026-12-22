@@ -159,7 +159,7 @@ export async function runProbe(
       signal: options.signal,
       maxOutputBytes: options.maxBuffer,
       overflow: "truncate",
-      ...(options.clock ? { clock: options.clock } : {}),
+      clock: options.clock,
     });
   } catch (error) {
     if (error instanceof TreeLaunchRefused) throw failed(error, {});

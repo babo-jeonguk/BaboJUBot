@@ -477,6 +477,13 @@ ownedTest(
   }
 );
 
+/** 장면 판정에서 사람이 읽는 이유(`reason`)를 뺀 구조. 판정은 `code`·`what`·실패 부분으로 가린다. */
+const verdictOf = (/** @type {ReturnType<typeof sceneFailure>} */ result) => {
+  const { reason, ...verdict } = result;
+  assert.equal(typeof reason, "string");
+  return verdict;
+};
+
 ownedTest(
   "records every part of a scene failure with its code and fields but not the output tail",
   "quick",
@@ -507,14 +514,17 @@ ownedTest(
       "<msg>"
     );
     assert.deepStrictEqual(
-      sceneFailure(error, {
-        userStopped: true,
-        sceneTimedOut: false,
-        wholeRunCap: false,
-      }),
+      verdictOf(
+        sceneFailure(error, {
+          userStopped: true,
+          sceneTimedOut: false,
+          wholeRunCap: false,
+        })
+      ),
       {
         outcome: "not_run",
-        reason: "사용자 중단",
+        code: "USER_STOPPED",
+        what: null,
         failures: [
           {
             code: "NOT_STARTED",
@@ -542,20 +552,29 @@ ownedTest(
   "quick",
   async () => {
     assert.deepStrictEqual(
-      sceneFailure(new NotRun("준비되지 않음"), {
-        userStopped: true,
-        sceneTimedOut: true,
-        wholeRunCap: true,
-      }),
-      { outcome: "not_run", reason: "준비되지 않음", failures: [] }
+      verdictOf(
+        sceneFailure(new NotRun("준비되지 않음", { code: "BUDGET_REFUSED" }), {
+          userStopped: true,
+          sceneTimedOut: true,
+          wholeRunCap: true,
+        })
+      ),
+      { outcome: "not_run", code: "BUDGET_REFUSED", what: null, failures: [] }
     );
     assert.deepStrictEqual(
-      sceneFailure(new InvariantBroken("깨진 조건"), {
-        userStopped: true,
-        sceneTimedOut: true,
-        wholeRunCap: true,
-      }),
-      { outcome: "failed", reason: "깨진 조건", failures: [] }
+      verdictOf(
+        sceneFailure(new InvariantBroken("깨진 조건"), {
+          userStopped: true,
+          sceneTimedOut: true,
+          wholeRunCap: true,
+        })
+      ),
+      {
+        outcome: "failed",
+        code: "INVARIANT_BROKEN",
+        what: "깨진 조건",
+        failures: [],
+      }
     );
   }
 );
@@ -569,49 +588,59 @@ ownedTest(
       ms: 5000,
     });
     assert.deepStrictEqual(
-      sceneFailure(timeout, {
-        userStopped: false,
-        sceneTimedOut: true,
-        wholeRunCap: false,
-      }),
+      verdictOf(
+        sceneFailure(timeout, {
+          userStopped: false,
+          sceneTimedOut: true,
+          wholeRunCap: false,
+        })
+      ),
       {
         outcome: "failed",
-        reason: "장면 시간 초과",
+        code: "SCENE_TIME_LIMIT",
+        what: null,
         failures: [{ code: "NOT_READY_IN_TIME", detail: { ms: 5000 } }],
       }
     );
     assert.deepStrictEqual(
-      sceneFailure(timeout, {
-        userStopped: false,
-        sceneTimedOut: true,
-        wholeRunCap: true,
-      }),
+      verdictOf(
+        sceneFailure(timeout, {
+          userStopped: false,
+          sceneTimedOut: true,
+          wholeRunCap: true,
+        })
+      ),
       {
         outcome: "failed",
-        reason: "전체 시간 한도로 장면을 멈춤",
+        code: "RUN_TIME_LIMIT",
+        what: null,
         failures: [{ code: "NOT_READY_IN_TIME", detail: { ms: 5000 } }],
       }
     );
     assert.deepStrictEqual(
-      sceneFailure(new Error("boom"), {
-        userStopped: false,
-        sceneTimedOut: false,
-        wholeRunCap: false,
-      }),
+      verdictOf(
+        sceneFailure(new Error("boom"), {
+          userStopped: false,
+          sceneTimedOut: false,
+          wholeRunCap: false,
+        })
+      ),
       {
         outcome: "failed",
-        reason: "오류: boom",
+        code: "SCENE_ERROR",
+        what: null,
         failures: [{ code: "Error" }],
       }
     );
+    // 사람이 읽는 이유는 300자에서 자른다.
     const long = new Error("x".repeat(400));
     assert.equal(
       sceneFailure(long, {
         userStopped: false,
         sceneTimedOut: false,
         wholeRunCap: false,
-      }).reason,
-      `오류: ${long.message}`.slice(0, 300)
+      }).reason.length,
+      300
     );
   }
 );
@@ -648,9 +677,11 @@ ownedTest(
     assert.equal(refused, stopped);
     const made = readdirSync(root);
     assert.equal(made.length, 1);
-    assert.ok(made[0].startsWith("babojubot-chaos-run-"));
+    const [folder] = made;
+    assert.ok(folder !== undefined);
+    assert.ok(folder.startsWith("babojubot-chaos-run-"));
     assert.deepEqual(reports, [
-      { folder: path.join(root, made[0]), reason: "stopped", scenes: [] },
+      { folder: path.join(root, folder), reason: "stopped", scenes: [] },
     ]);
   }
 );

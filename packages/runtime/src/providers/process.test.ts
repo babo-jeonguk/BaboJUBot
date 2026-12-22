@@ -274,7 +274,7 @@ describe("runProbe", () => {
       signal,
       timeout,
       maxBuffer: 1024 * 1024,
-      ...(clock ? { clock } : {}),
+      clock,
     });
   const probeCall = (script: string, timeout = probeArgTimeoutMs) =>
     providers.ownCall(
