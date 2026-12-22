@@ -61,7 +61,6 @@ await answerFakeDocker(
       },
       reply() {
         console.log(JSON.stringify(state.engine));
-        save();
         return 0;
       },
     },
@@ -84,7 +83,6 @@ await answerFakeDocker(
       reply(request: { ref: string }) {
         const id = idOf(request.ref);
         if (id !== undefined) console.log(id);
-        save();
         return 0;
       },
     },
@@ -108,7 +106,6 @@ await answerFakeDocker(
       },
       reply(request: { filter: string }) {
         for (const id of labelled(request.filter)) console.log(id);
-        save();
         return 0;
       },
     },
@@ -155,21 +152,13 @@ await answerFakeDocker(
       reply(request: { format: string; ref: string }) {
         const id = idOf(request.ref);
         if (request.format === "{{.Id}}") {
-          if (id === undefined) {
-            save();
-            return 1;
-          }
+          if (id === undefined) return 1;
           console.log(id);
-          save();
           return 0;
         }
         const image = id === undefined ? undefined : state.images[id];
-        if (id === undefined || image === undefined) {
-          save();
-          return 1;
-        }
+        if (id === undefined || image === undefined) return 1;
         console.log(JSON.stringify([id, image.labels]));
-        save();
         return 0;
       },
     },
