@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
-import { importedSpecifiers, urlTargets } from "./module-imports.ts";
+import { importedSpecifiers, moduleLoads } from "./module-imports.ts";
 import { testSuites } from "./test-suites.ts";
 import { codeFormatNames } from "./test-files.mjs";
 import {
@@ -82,7 +82,7 @@ const realRepository = () => {
   return cachedRealRepository;
 };
 
-test("urlTargets reads literal and expression-free template targets for import.meta.url", () => {
+test("moduleLoads reads literal and expression-free template URL targets for import.meta.url", () => {
   const text = [
     'export const literal = new URL("./literal.ts", import.meta.url);',
     "export const template = new URL(`./template.ts`, import.meta.url);",
@@ -91,7 +91,7 @@ test("urlTargets reads literal and expression-free template targets for import.m
     'export const base = new URL("./base.ts", baseUrl);',
     'export const last = new URL("./last.ts", import.meta.url);',
   ].join("\n");
-  assert.deepEqual(urlTargets("scripts/url-targets.ts", text), [
+  assert.deepEqual(moduleLoads("scripts/url-targets.ts", text).urls, [
     "./literal.ts",
     "./template.ts",
     "./last.ts",

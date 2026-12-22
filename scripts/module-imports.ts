@@ -137,7 +137,7 @@ function urlTargetsListener(found: string[]): Rule.RuleListener {
   };
 }
 
-/** The specifiers a file loads by string literal, and why each other load (one whose target is computed) cannot be followed. */
+/** The specifiers a file loads by string literal, why each other load (one whose target is computed) cannot be followed, and the literal targets of `new URL(…, import.meta.url)`. */
 export function moduleLoads(
   file: string,
   text: string
@@ -253,33 +253,6 @@ export function moduleLoads(
       };
     },
   };
-  lintModule(file, text, collect);
-  return {
-    specifiers: found,
-    unfollowable: refusals
-      .sort((a, b) => a.at - b.at || a.length - b.length)
-      .map(({ detail }) => detail),
-    urls,
-  };
-}
-
-/** `new URL("<literal>", import.meta.url)`의 글자 대상(풀지 않은 그대로). */
-export function urlTargets(file: string, text: string): string[] {
-  const found: string[] = [];
-  const collect: Rule.RuleModule = {
-    create() {
-      return urlTargetsListener(found);
-    },
-  };
-  lintModule(file, text, collect);
-  return found;
-}
-
-function lintModule(
-  file: string,
-  text: string,
-  collect: Rule.RuleModule
-): void {
   const format = path.extname(file).slice(1);
   const linter = new Linter({ configType: "flat" });
   const messages = linter.verify(
@@ -303,6 +276,13 @@ function lintModule(
   // The rule reports nothing, so any message (a parse error, no matching configuration) means the file was not read.
   const [unread] = messages;
   if (unread) throw new ModuleUnread(file, unread);
+  return {
+    specifiers: found,
+    unfollowable: refusals
+      .sort((a, b) => a.at - b.at || a.length - b.length)
+      .map(({ detail }) => detail),
+    urls,
+  };
 }
 
 /** Every module a file can load, or an error at the first load whose target cannot be followed. */

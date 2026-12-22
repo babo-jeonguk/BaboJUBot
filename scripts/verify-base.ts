@@ -5,7 +5,8 @@ export const verifiedRef = "refs/worktree/babojubot/verified";
 
 export type GitPlace = { root: string; env: NodeJS.ProcessEnv };
 
-// git을 부르는 감싸기 함수는 이 파일 안에만 두고 이름으로 부른다.
+// 감싸기를 내보내거나 값으로 넘기면 lint가 경로 목록을 -z(NUL 구분)로 읽는지 판정하지 못해 막는다.
+// 줄 단위로 읽으면 따옴표·줄바꿈이 든 경로가 깨지므로, 이 파일 안에서 이름으로만 부른다.
 function git(place: GitPlace, ...args: string[]): string {
   return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
     cwd: place.root,
