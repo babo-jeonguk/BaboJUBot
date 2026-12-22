@@ -7,6 +7,7 @@ import type { ContainerSettings } from "./container.ts";
 import {
   LeftoverContainerFailure,
   leftoverContainer,
+  leftoverContainers,
 } from "./leftover-container-support.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 
@@ -18,6 +19,8 @@ declare module "@babojubot/process/test-support" {
     LEFTOVER_TEST_IO: Record<string, never>;
     /** 남은 컨테이너가 서거나 서지 못하기까지. */
     LEFTOVER_TEST_CONTAINER: Record<string, never>;
+    /** 남은 컨테이너 목록 확인의 실패를 받는 단계. */
+    LEFTOVER_TEST_LIST: Record<string, never>;
   }
 }
 
@@ -25,21 +28,31 @@ const folders = testFolders({ tier: "process" });
 const relay = sharedRelayHub(folders);
 
 /** 가짜 docker는 `run`의 마지막 인수(`sleep`의 `300`)를 프로그램 이름으로 받는다. 그 이름이 없으면 띄우지 못한다. */
-async function fakeDocker(starts: boolean) {
+async function fakeDocker(
+  starts: boolean | { exitCode: number; stderr: string }
+) {
   const state = await folders.within(
     folders.make("babojubot-leftover-"),
     "LEFTOVER_TEST_FOLDER"
   );
+  const programs =
+    typeof starts === "object"
+      ? {
+          "300": [
+            process.execPath,
+            "-e",
+            `process.stderr.write(${JSON.stringify(starts.stderr)}); process.exit(${starts.exitCode})`,
+          ],
+        }
+      : starts
+        ? { "300": [process.execPath, "-e", 'console.log("started")'] }
+        : {};
   const settings: ContainerSettings = {
     docker: [
       process.execPath,
       path.resolve("test-fixtures/fake-docker.mjs"),
       state,
-      JSON.stringify(
-        starts
-          ? { "300": [process.execPath, "-e", 'console.log("started")'] }
-          : {}
-      ),
+      JSON.stringify(programs),
     ],
     image: "babojubot-runner-test",
     owner: "owner-test",
@@ -107,4 +120,76 @@ it("removes a leftover container by its name when its start failed", async () =>
     ["rm", "-f", "leftover-unstarted"],
     ["container", "inspect", "leftover-unstarted"],
   ]);
+});
+
+it("keeps the docker result of a start that failed", async () => {
+  const docker = await fakeDocker({
+    exitCode: 23,
+    stderr: "Error response from daemon: no such image\n",
+  });
+  const rounds = testedRoundsOn(folders, manualClock(), "process");
+  const failing = leftoverContainer(
+    rounds.owner,
+    docker.settings,
+    "leftover-failed-start",
+    "another folder"
+  );
+  expect(
+    await rounds.owner.rejection(failing, "LEFTOVER_TEST_CONTAINER")
+  ).toEqual(
+    failureOf(LeftoverContainerFailure, {
+      code: "NOT_STARTED",
+      container: "leftover-failed-start",
+      detail: {
+        code: "NOT_STARTED",
+        container: "leftover-failed-start",
+        exitCode: 23,
+        signal: null,
+        stderr: "Error response from daemon: no such image\n",
+      },
+    })
+  );
+  expect(await rounds.settle()).toEqual([]);
+});
+
+it("keeps the docker result of a listing that failed", async () => {
+  const script = `const args = process.argv.slice(1);
+if (args[0] === "ps" && args.some((arg) => arg.endsWith("-other"))) {
+  process.stderr.write("Error response from daemon: cannot list\\n");
+  process.exit(31);
+}
+if (args[0] === "container" && args[1] === "inspect") {
+  process.stderr.write("Error: No such container: gone\\n");
+  process.exit(1);
+}
+process.exit(0);`;
+  const settings: ContainerSettings = {
+    docker: [process.execPath, "-e", script],
+    image: "babojubot-runner-test",
+    owner: "leftover-list-owner",
+    relay,
+  };
+  const leftovers = await leftoverContainers(folders, settings);
+  const listed = await folders
+    .wait(
+      folders.observe(leftovers.others(), "the other leftover list"),
+      "LEFTOVER_TEST_LIST"
+    )
+    .then(
+      () => undefined,
+      (failure: unknown) => failure
+    );
+  expect(listed).toEqual(
+    failureOf(LeftoverContainerFailure, {
+      code: "NOT_LISTED",
+      container: "leftover-list-owner-other",
+      detail: {
+        code: "NOT_LISTED",
+        container: "leftover-list-owner-other",
+        exitCode: 31,
+        signal: null,
+        stderr: "Error response from daemon: cannot list\n",
+      },
+    })
+  );
 });

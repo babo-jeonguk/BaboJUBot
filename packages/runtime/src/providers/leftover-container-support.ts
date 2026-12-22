@@ -26,34 +26,56 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
-type LeftoverContainerCode = "NOT_STARTED" | "NOT_REMOVED" | "NOT_LISTED";
+type LeftoverContainerDetail =
+  | {
+      code: "NOT_STARTED";
+      container: string;
+      exitCode: number | null;
+      signal: string | null;
+      stderr: string;
+    }
+  | {
+      code: "NOT_LISTED";
+      container: string;
+      exitCode: number | null;
+      signal: string | null;
+      stderr: string;
+    }
+  | { code: "NOT_REMOVED"; container: string };
 
-function leftoverMessage(code: LeftoverContainerCode, container: string) {
-  switch (code) {
+type LeftoverContainerCode = LeftoverContainerDetail["code"];
+
+function leftoverMessage(detail: LeftoverContainerDetail) {
+  switch (detail.code) {
     case "NOT_STARTED":
-      return `the container ${container} did not start`;
+      return `the container ${detail.container} did not start`;
     case "NOT_REMOVED":
-      return `the container ${container} was still there after removing it`;
+      return `the container ${detail.container} was still there after removing it`;
     case "NOT_LISTED":
-      return `the containers labelled ${container} could not be listed`;
+      return `the containers labelled ${detail.container} could not be listed`;
   }
 }
 
 export class LeftoverContainerFailure extends Error {
+  override readonly name = "LeftoverContainerFailure";
   readonly code: LeftoverContainerCode;
   readonly container: string;
-  constructor(code: LeftoverContainerCode, container: string) {
-    super(leftoverMessage(code, container));
-    this.name = "LeftoverContainerFailure";
-    this.code = code;
-    this.container = container;
+  readonly detail: LeftoverContainerDetail;
+  constructor(detail: LeftoverContainerDetail) {
+    super(leftoverMessage(detail));
+    this.code = detail.code;
+    this.container = detail.container;
+    this.detail = detail;
   }
 }
 
 /** 이미 없으면 지운 것으로 끝난다. */
 async function removedByName(settings: ContainerSettings, name: string) {
   if (!(await removeContainer(settings, name)))
-    throw new LeftoverContainerFailure("NOT_REMOVED", name);
+    throw new LeftoverContainerFailure({
+      code: "NOT_REMOVED",
+      container: name,
+    });
 }
 
 /**
@@ -92,7 +114,13 @@ export function leftoverContainer(
           signal
         );
         if (started.code !== 0)
-          throw new LeftoverContainerFailure("NOT_STARTED", name);
+          throw new LeftoverContainerFailure({
+            code: "NOT_STARTED",
+            container: name,
+            exitCode: started.code,
+            signal: started.signal ?? null,
+            stderr: started.stderr,
+          });
         return started.stdout.trim();
       },
       (_id, deadline) =>
@@ -161,7 +189,13 @@ export async function leftoverContainers(
         "LEFTOVER_CONTAINER_LIST"
       );
       if (result.code !== 0)
-        throw new LeftoverContainerFailure("NOT_LISTED", owner);
+        throw new LeftoverContainerFailure({
+          code: "NOT_LISTED",
+          container: owner,
+          exitCode: result.code,
+          signal: result.signal ?? null,
+          stderr: result.stderr,
+        });
       return result.stdout.trim();
     });
   return {
