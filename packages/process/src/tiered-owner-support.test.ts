@@ -15,7 +15,12 @@ import { StageTimeout, stagesOf } from "./stage-timeout.ts";
 import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { entryState, manualClock } from "./test-support.ts";
-import { outerMarginMs, stageTierMs, type TierName } from "./test-tiers.ts";
+import {
+  bodyTierMs,
+  outerMarginMs,
+  stageTierMs,
+  type TierName,
+} from "./test-tiers.ts";
 import {
   testedRoundsOn,
   tieredRoundsOn,
@@ -43,8 +48,8 @@ declare module "./within-support.ts" {
     TIERED_NESTED_STARTED: Record<string, never>;
     /** 본문이 청한 놓기가 시작되기까지. */
     TIERED_RELEASE_STARTED: Record<string, never>;
-    /** 띄운 프로그램의 끝이나 실패를 기다리는 바깥 단계. */
-    TIERED_PROGRAM_END: Record<string, never>;
+    /** 맡긴 회차의 기다림을 지켜보는 타이머가 걸리기까지. */
+    TIERED_GUARD_SCHEDULED: Record<string, never>;
   }
 }
 
@@ -411,16 +416,10 @@ it("keeps a program's failure to start as a failure of the round when its output
   const { child, failure } = unstarted(owner);
   const lines = new OutputLines(child);
   await expect(
-    outer.wait(
-      outer.observe(
-        owner.wait(
-          owner.observe(lines, "line", { until: lineMatching("ready") }),
-          "TIERED_ARRIVAL",
-          { unless: owner.observe(lines, "end") }
-        ),
-        "the missing program's output"
-      ),
-      "TIERED_PROGRAM_END"
+    owner.wait(
+      owner.observe(lines, "line", { until: lineMatching("ready") }),
+      "TIERED_ARRIVAL",
+      { unless: owner.observe(lines, "end") }
     )
   ).rejects.toEqual(
     failureOf(TestResourceFailure, {
@@ -434,13 +433,7 @@ it("keeps a program's failure to start as a failure of the round when its output
 it("keeps a program's failure to start as a failure of the round when the wait for its close ends", async () => {
   const { owner, finish, ended } = opened();
   const { child, failure } = unstarted(owner);
-  await outer.wait(
-    outer.observe(
-      owner.wait(owner.observe(child, "close"), "TIERED_ARRIVAL"),
-      "the unstarted program's close"
-    ),
-    "TIERED_PROGRAM_END"
-  );
+  await owner.wait(owner.observe(child, "close"), "TIERED_ARRIVAL");
   await expect(finish("passed")).rejects.toEqual(failure);
   expect(ended().failures).toEqual([failure]);
 });
@@ -452,26 +445,12 @@ it("keeps an error of a started program as a failure of the round", async () => 
       stdio: ["ignore", "ignore", "ignore", "ipc"],
     })
   );
-  await outer.wait(
-    outer.observe(
-      owner.wait(owner.observe(child, "close"), "TIERED_ARRIVAL"),
-      "the started program's close"
-    ),
-    "TIERED_PROGRAM_END"
-  );
+  await owner.wait(owner.observe(child, "close"), "TIERED_ARRIVAL");
   const failed = owner.observe(child, "error");
   // 닫힌 통로로 보내면 Node는 그 실패를 다음 차례에 프로그램의 error로 낸다.
   child.send("after its end");
   const failure = expect.objectContaining({ code: "ERR_IPC_CHANNEL_CLOSED" });
-  expect(
-    await outer.wait(
-      outer.observe(
-        owner.wait(failed, "TIERED_ARRIVAL"),
-        "the closed program's error"
-      ),
-      "TIERED_PROGRAM_END"
-    )
-  ).toEqual([failure]);
+  expect(await owner.wait(failed, "TIERED_ARRIVAL")).toEqual([failure]);
   await expect(finish("passed")).rejects.toEqual(failure);
   expect(ended().failures).toEqual([failure]);
   expect(child.listenerCount("error")).toBe(0);
@@ -2247,6 +2226,132 @@ it("stops a round under test on a fake clock by real time at the cleanup it coun
     ],
   });
   gate.resolve();
+});
+
+/** 수동 시계의 바깥 회차와 그것이 맡긴 수동 시계 회차. 감시 시계가 바깥 시계와 같은지(`sameClock`)를 시험이 고른다. */
+const guardedRounds = (sameClock: boolean) => {
+  const outerClock = manualClock();
+  const guardClock = sameClock ? outerClock : manualClock();
+  const outerRounds = tieredRoundsOn(outerClock, "quick", { guardClock });
+  outerRounds.open();
+  const innerClock = manualClock();
+  const tested = testedRoundsOn(outerRounds.owner, innerClock, "quick");
+  const never = () =>
+    tested.owner.observe(
+      new Promise<never>(() => {}),
+      "an arrival that never comes"
+    );
+  return { outerClock, guardClock, outerRounds, tested, innerClock, never };
+};
+
+it("stops a wait of a round under test by the real guard of a fake-clock outer round, however little the outer body has left", async () => {
+  const { outerClock, guardClock, outerRounds, tested, never } =
+    guardedRounds(false);
+  outerClock.advance(bodyTierMs.quick - 1);
+  const waiting = awaitedLater(tested.owner.wait(never(), "TIERED_ARRIVAL"));
+  await outer.step("TIERED_GUARD_SCHEDULED", () =>
+    guardClock.whenScheduled(stageTierMs.step)
+  );
+  // 바깥 시계에는 본문 기한 말고 걸린 것이 없다: 수동 시계가 보는 예약은 그대로다.
+  await outer.step("TIERED_GUARD_SCHEDULED", () =>
+    outerClock.whenOnlyScheduled(bodyTierMs.quick)
+  );
+  guardClock.advance(stageTierMs.step);
+  await expect(waiting).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TESTED_ROUND_WAIT",
+      ms: stageTierMs.step,
+      waiting: [{ code: "TIERED_ARRIVAL" }],
+    })
+  );
+  await outerRounds.finish("failed");
+});
+
+it("guards a wait of a round under test on the outer clock only while the outer body has longer left than the guard", async () => {
+  const { outerClock, outerRounds, tested, never } = guardedRounds(true);
+  const guarded = awaitedLater(tested.owner.wait(never(), "TIERED_ARRIVAL"));
+  await outer.step("TIERED_GUARD_SCHEDULED", () =>
+    outerClock.whenScheduled(stageTierMs.step)
+  );
+  outerClock.advance(stageTierMs.step);
+  await expect(guarded).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TESTED_ROUND_WAIT",
+      waiting: [{ code: "TIERED_ARRIVAL" }],
+    })
+  );
+  outerClock.advance(bodyTierMs.quick - stageTierMs.step - 1_000);
+  const bounded = awaitedLater(
+    tested.owner.wait(never(), "TIERED_ARRIVAL", { cap: 500 })
+  );
+  // 본문 기한이 감시보다 먼저 오므로 같은 시계에 감시를 하나 더 걸지 않는다.
+  await outer.step("TIERED_GUARD_SCHEDULED", () =>
+    outerClock.whenOnlyScheduled(bodyTierMs.quick)
+  );
+  outerClock.advance(1_000);
+  await expect(bounded).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "test",
+      tier: "quick",
+      waiting: [{ code: "TESTED_ROUND_WAIT", what: "TIERED_ARRIVAL" }],
+    })
+  );
+  await outerRounds.finish("failed");
+});
+
+it("gives a wait of a round under test its own failure and value, and starts its work once", async () => {
+  const { innerClock, outerRounds, tested, never } = guardedRounds(false);
+  const reason = new Error("the arrival failed");
+  await expect(
+    tested.owner.wait(
+      tested.owner.observe(Promise.reject(reason), "an arrival that fails"),
+      "TIERED_ARRIVAL"
+    )
+  ).rejects.toBe(reason);
+  const own = awaitedLater(
+    tested.owner.wait(never(), "TIERED_ARRIVAL", { cap: 10 })
+  );
+  await outer.step("TIERED_GUARD_SCHEDULED", () =>
+    innerClock.whenScheduled(10)
+  );
+  innerClock.advance(10);
+  await expect(own).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TIERED_ARRIVAL",
+      ms: 10,
+    })
+  );
+  let started = 0;
+  expect(
+    await tested.owner.step("TIERED_STEP", async () => {
+      started += 1;
+      return "done";
+    })
+  ).toBe("done");
+  expect(started).toBe(1);
+  await outerRounds.finish("failed");
+});
+
+it("guards a release that a round under test asked for by the release's own longer limit", async () => {
+  const { guardClock, outerRounds, tested } = guardedRounds(false);
+  const gate = Promise.withResolvers<void>();
+  const gateOpened = awaitedLater(gate.promise);
+  const acquired = tested.owner.acquire(
+    () => ({ held: true }),
+    () => gateOpened,
+    "a resource that ends late",
+    { releaseCap: 40_000 }
+  );
+  const ending = awaitedLater(tested.owner.end(acquired));
+  await outer.step("TIERED_GUARD_SCHEDULED", () =>
+    guardClock.whenScheduled(40_000)
+  );
+  gate.resolve();
+  await ending;
+  await outerRounds.finish("passed");
 });
 
 // 끝이 뒤의 놓기에 달린 promise(트리의 끝 등)는 갖지 않고 그 도착만 본다: 정리는 그 끝을 기다리지 않고, 거절은 잃지 않는다.

@@ -203,6 +203,8 @@ export interface StageCodes {
   ACQUISITION_BEFORE_END: Record<string, never>;
   /** 주입한 시계로 재는 소유자의 정리 전체를 실제 시간으로 끊는 백스톱. */
   CLEANUP_REAL_BACKSTOP: Record<string, never>;
+  /** 바깥 소유자가 맡긴 회차의 본문 기다림 하나를 지켜보는 단계. 기다린 안쪽 단계는 `waiting`에 있다. */
+  TESTED_ROUND_WAIT: Record<string, never>;
   /** 얻은 자원의 놓기. */
   RELEASE: Record<string, never>;
   /** 시작이 거절된 획득의 끝을 판정하는 단계. */

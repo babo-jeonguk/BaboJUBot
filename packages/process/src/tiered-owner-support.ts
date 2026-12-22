@@ -256,6 +256,19 @@ export type RoundEnd = { budget?: StageTimeout; failures: unknown[] };
 /** 회차를 닫으며 낸 것: 다시 던질 본문 기한의 실패와 회차의 실패. */
 type Closed = { rethrown: StageTimeout[]; failures: unknown[] };
 
+/** 바깥 회차가 맡긴 회차의 본문 기다림 하나(`begin`, 곧바로 한 번 시작)를 지켜본다. `ms`는 그 기다림이 선언한 상한이다. */
+type TestedWait = <T>(
+  at: { code: BareStageCode; what: string | undefined; ms: number },
+  begin: () => Promise<T>
+) => Promise<T>;
+
+/** 기다린 일의 끝을 값으로 바꾼다: 기한이 일의 실패와 자기 실패를 가르고, 늦은 끝은 그 일을 쥔 정리가 확인한다. */
+const outcomeOf = <T>(work: Promise<T>) =>
+  work.then(
+    (value) => ({ ended: true as const, value }),
+    (failure: unknown) => ({ ended: false as const, failure })
+  );
+
 /**
  * 패키지 안 seam: 티어 하나의 소유자를 받은 시계로 만든다. 러너 어댑터가 시험마다 회차를 열고(`open`) 본문의 끝 값으로 닫는다(`finish`).
  * 소유자 시계가 실제 단조 시계가 아니면 정리 전체를 실제 시간 `cleanupLimitMs`로도 끊는다.
@@ -268,6 +281,8 @@ export function tieredRoundsOn(
     removeFolder: remove = removeFolder,
     sharedMs,
     backstop = realWithin,
+    guardClock = realMonotonicClock,
+    testedWait,
   }: {
     lateFailure?: (failure: Error) => void;
     /** 폴더 하나를 지우는 일. 시험은 그 끝을 쥐는 대역을 넘긴다. */
@@ -280,6 +295,10 @@ export function tieredRoundsOn(
       ms: number,
       expired: () => StageTimeout
     ) => Promise<unknown[]>;
+    /** 맡긴 회차의 본문 기다림을 지켜보는 실제 시계. 시험은 그 발화를 쥐는 시계를 넘긴다. */
+    guardClock?: Clock;
+    /** 바깥 회차가 맡긴 회차일 때, 본문 기다림마다 바깥이 지켜보는 일. */
+    testedWait?: TestedWait;
   } = {}
 ) {
   if (!Object.hasOwn(bodyTierMs, tier))
@@ -576,25 +595,54 @@ export function tieredRoundsOn(
     stage: BareStageCode,
     capMs: number | undefined,
     what: string | undefined,
-    work: () => Promise<T>
+    work: () => Promise<T>,
+    ownMs?: number
   ): Promise<T> {
     if (capMs !== undefined) refuseCap(stage, capMs);
     const owning = core.open();
     const body = liveBody(owning);
     const named = what === undefined ? {} : { what };
-    const outcome = () =>
-      work().then(
-        (value) => ({ ended: true as const, value }),
-        (failure: unknown) => ({ ended: false as const, failure })
+    const waited = async () => {
+      const ended = await body.deadline.within(
+        capMs !== undefined && capMs < body.deadline.remainingMs()
+          ? withinOn(clock, outcomeOf(work()), capMs, () =>
+              stageTimeout(stage, capMs, what, owning)
+            )
+          : outcomeOf(work()),
+        stage,
+        named
       );
+      if (!ended.ended) throw ended.failure;
+      return ended.value;
+    };
+    // 맡긴 회차면 바깥이 이 기다림 전체를 지켜본다: 수동 시계의 기다림이 실제 일에 멈춰도 바깥 시한으로 끝난다.
+    return testedWait
+      ? testedWait({ code: stage, what, ms: capMs ?? ownMs ?? 0 }, waited)
+      : waited();
+  }
+  /**
+   * 맡긴 회차의 본문 기다림 하나를 이 회차의 본문 기한 안에서 지켜본다. 감시 상한은 `max(step, 선언한 상한)`이고 늘 `guardClock`으로
+   * 잰다: 이 회차도 그 시계면 본문 기한보다 짧을 때만 걸고, 다른 시계(수동 시계 회차)면 본문 기한이 스스로 오지 않으므로 늘 건다.
+   */
+  async function watchTested<T>(
+    owning: OwnerRound,
+    at: Parameters<TestedWait>[0],
+    begin: () => Promise<T>
+  ): Promise<T> {
+    const body = liveBody(owning);
+    const ms = Math.max(stageTierMs.step, at.ms);
+    const waiting =
+      at.what === undefined
+        ? { code: at.code }
+        : { code: at.code, what: at.what };
     const ended = await body.deadline.within(
-      capMs !== undefined && capMs < body.deadline.remainingMs()
-        ? withinOn(clock, outcome(), capMs, () =>
-            stageTimeout(stage, capMs, what, owning)
+      clock !== guardClock || ms < body.deadline.remainingMs()
+        ? withinOn(guardClock, outcomeOf(begin()), ms, () =>
+            stageTimeout("TESTED_ROUND_WAIT", ms, undefined, owning, [waiting])
           )
-        : outcome(),
-      stage,
-      named
+        : outcomeOf(begin()),
+      "TESTED_ROUND_WAIT",
+      { what: at.what === undefined ? at.code : `${at.code}: ${at.what}` }
     );
     if (!ended.ended) throw ended.failure;
     return ended.value;
@@ -982,8 +1030,12 @@ export function tieredRoundsOn(
               () => acquired
             )
           : acquired;
-      const ended = await bodyWait("RELEASE", undefined, entry.what, () =>
-        core.releaseOnce(entry, value)
+      const ended = await bodyWait(
+        "RELEASE",
+        undefined,
+        entry.what,
+        () => core.releaseOnce(entry, value),
+        entry.releaseMs
       );
       // 판정이 끝을 확인한 놓기의 실패도 본문은 그대로 받는다.
       if (ended) throw ended.judged;
@@ -1055,7 +1107,9 @@ export function tieredRoundsOn(
      * 시험 대상 회차를 이 회차의 정리에 맡긴다. 정리는 무엇을 놓기 전에 그 회차를 단계 시한 없이 닫는다: 그 끝은 그 회차의 단계
      * 시한과 백스톱이 보장한다. `make`가 받는 길이는 그 회차 몫을 뺀 이 정리의 길이다.
      */
-    nest: <N extends NestedRound>(make: (sharedMs: () => number) => N): N => {
+    nest: <N extends NestedRound>(
+      make: (sharedMs: () => number, watch: TestedWait) => N
+    ): N => {
       if (sharedMs !== undefined)
         throw new TestResourceMisuse({ code: "NESTED_TWICE" });
       const owning = liveRound();
@@ -1073,7 +1127,8 @@ export function tieredRoundsOn(
       );
       const slot = owning.nested.length;
       const made = make(
-        () => cleanupChain(owning.entries).ms + sum(nestedTerms(owning, slot))
+        () => cleanupChain(owning.entries).ms + sum(nestedTerms(owning, slot)),
+        (at, begin) => watchTested(owning, at, begin)
       );
       owning.nested.push(made);
       return made;
@@ -1304,11 +1359,15 @@ export function testedRoundsOn(
   tier: TierName,
   options: Omit<
     NonNullable<Parameters<typeof tieredRoundsOn>[2]>,
-    "sharedMs"
+    "sharedMs" | "testedWait" | "guardClock"
   > = {}
 ) {
-  const { rounds } = outer.nest((sharedMs) => {
-    const made = tieredRoundsOn(clock, tier, { ...options, sharedMs });
+  const { rounds } = outer.nest((sharedMs, testedWait) => {
+    const made = tieredRoundsOn(clock, tier, {
+      ...options,
+      sharedMs,
+      testedWait,
+    });
     return { rounds: made, cleanupMs: made.cleanupMs, close: made.settle };
   });
   rounds.open();
