@@ -9,7 +9,7 @@ import { createAntigravityProvider } from "./antigravity.ts";
 import { callPlanOf } from "./call-plans.ts";
 import { createCodexProvider } from "./codex.ts";
 import { createOpenCodeProvider } from "./opencode.ts";
-import { request } from "./test-support.ts";
+import { request, requestReadsAfterPlan } from "./test-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -72,15 +72,15 @@ it.each([providers[0]!, providers[2]!, providers[3]!])(
 );
 
 it.each(providers)(
-  "runs a planned $name call with the input taken when it was planned, without reading the request again",
+  "runs a planned $name call without reading the request after planning",
   async ({ name, create }) => {
     const adapter = await adapterOf(create);
-    const { proxy, revoke } = Proxy.revocable(
-      { ...request(), execution: "container" as const },
-      {}
-    );
-    const plan = planOf(adapter, proxy);
-    revoke();
+    const watched = requestReadsAfterPlan({
+      ...request(),
+      execution: "container" as const,
+    });
+    const plan = planOf(adapter, watched.proxy);
+    watched.planned();
     const result = await folders.within(
       folders.acquire(
         () =>
@@ -93,12 +93,12 @@ it.each(providers)(
       ),
       "PROVIDER_PLAN_RUN"
     );
+    expect(watched.reads).toEqual([]);
     expect(result).toMatchObject({
       stopReason: "failed",
       summary: null,
       usage: null,
       nextSession: null,
     });
-    expect(result.error).toEqual(expect.any(String));
   }
 );

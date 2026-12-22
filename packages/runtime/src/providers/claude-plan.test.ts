@@ -3,7 +3,7 @@ import type { RunRequest, SessionState } from "@babojubot/contracts";
 import { testFolders } from "@babojubot/process/testing";
 import { callPlanOf } from "./call-plans.ts";
 import { createClaudeProvider } from "./claude.ts";
-import { request } from "./test-support.ts";
+import { request, requestReadsAfterPlan } from "./test-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -44,20 +44,31 @@ it("plans no follow-up attempt only for a request without a previous session, ju
     );
 });
 
-it("runs a planned call with the input taken when it was planned, without reading the request again", async () => {
+it("runs a planned call without reading the request after planning", async () => {
   const adapter = await claude();
-  const { proxy, revoke } = Proxy.revocable(request(), {});
-  const plan = planOf(adapter, proxy);
-  revoke();
-  const cancelled = new AbortController();
-  cancelled.abort();
+  const watched = requestReadsAfterPlan({
+    ...request(),
+    execution: "container" as const,
+  });
+  const plan = planOf(adapter, watched.proxy);
+  watched.planned();
   const result = await folders.within(
     folders.acquire(
-      () => plan.run({ signal: cancelled.signal, emit: async () => {} }),
+      () =>
+        plan.run({
+          signal: new AbortController().signal,
+          emit: async () => {},
+        }),
       "ends by itself",
       "a planned Claude call"
     ),
     "CLAUDE_PLAN_RUN"
   );
-  expect(result.stopReason).toBe("cancelled");
+  expect(watched.reads).toEqual([]);
+  expect(result).toMatchObject({
+    stopReason: "failed",
+    summary: null,
+    usage: null,
+    nextSession: null,
+  });
 });

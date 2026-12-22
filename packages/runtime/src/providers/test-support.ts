@@ -44,6 +44,40 @@ export const required = <T extends object, K extends keyof T>(
   return value;
 };
 
+/** 계획 뒤의 요청 읽기를 적는다: 계획은 요청을 읽지만, 실행은 계획 때 받은 값만 써야 한다. */
+export function requestReadsAfterPlan<T extends object>(value: T) {
+  const reads: PropertyKey[] = [];
+  let planned = false;
+  const seen = (key: PropertyKey) => {
+    if (planned) reads.push(key);
+  };
+  const proxy = new Proxy(value, {
+    get: (target, key, receiver) => {
+      seen(key);
+      return Reflect.get(target, key, receiver);
+    },
+    has: (target, key) => {
+      seen(key);
+      return Reflect.has(target, key);
+    },
+    ownKeys: (target) => {
+      seen("ownKeys");
+      return Reflect.ownKeys(target);
+    },
+    getOwnPropertyDescriptor: (target, key) => {
+      seen(key);
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+  });
+  return {
+    proxy,
+    planned: () => {
+      planned = true;
+    },
+    reads,
+  };
+}
+
 /** Claude의 끼워 넣기: 돌고 있는 프로그램의 입력에 한 줄을 쓰고 곧 답한다(기다림 없음). 여유 몫만 준다. */
 export const claudeSteerMs = outerMarginMs;
 
