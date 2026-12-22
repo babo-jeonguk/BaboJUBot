@@ -6,7 +6,8 @@ Defines when to run checks, completion gates, and when prior check results may b
 
 - **During implementation and review fixes:** Run targeted tests and affected package typechecks (`typecheck:test` for test code, `typecheck:src` for product code, `typecheck` for both). Include callers for shared changes, widen scope when impact is unclear, or run `pnpm verify:changed` to select scope automatically.
 - **Worker handoff:** The worker passes its brief's test, typecheck, and lint commands and runs `pnpm verify:changed --base <test-commit>` immediately before reporting. At acceptance, the parent re-runs the slice's core tests and `pnpm verify:changed --base <test-commit>` (typecheck may be reused if run after the last code edit). Expand parent verification whenever evidence is thin or changes touch permissions, state transitions, or shared contracts.
-- **Before review:** Pass `pnpm verify:changed` (auto-selects lint, typecheck, and `pnpm check` scopes from files changed since `origin/main`, including uncommitted edits).
+- **Before push:** Pass `pnpm verify:changed`. It checks what changed since the last commit it fully passed in this worktree (or since the merge-base with `origin/main`), runs only the tests related to those changes inside their own packages, and names the suites and files it leaves to CI.
+- **After push:** CI and the external review run at the same time. Merge only after every required CI check passes and the review approves.
 - **After local review convergence:** Confirm formatting with only commit-intended changes present, then run [Completion Checks](#completion-checks).
 - **E2E concurrency:** Playwright E2E uses fixed ports (`3199`/`5199`), so run E2E in one worktree at a time.
 
@@ -14,11 +15,11 @@ Defines when to run checks, completion gates, and when prior check results may b
 
 | Change type | Required checks |
 | --- | --- |
-| Every change | `git diff --check`, `pnpm verify:changed --tests` |
+| Every change | `git diff --check`, `pnpm verify:changed`, all required CI checks |
 | Build or runtime environment | `pnpm build` and relevant runtime verification |
 | Browser behavior | Relevant E2E specs plus live screen interaction verification |
 
-Apply every matching row. `--tests` adds tests for changed packages and their dependents (and runs full `pnpm lint`, `pnpm typecheck`, `pnpm check`, and `pnpm test` when shared config changes). Rely on CI for full per-package sweeps on every push unless local impact is unclear. Changes to organization lifecycle, approval, or isolation contracts also require verifying their core scenarios. Resolve the root cause of every failure.
+Apply every matching row. When shared config changes, `pnpm verify:changed` runs the full `pnpm lint`, `pnpm typecheck`, and `pnpm check` and leaves the tests to CI. CI runs every suite on every push and is the merge evidence; a local pass never replaces it. Changes to organization lifecycle, approval, or isolation contracts also require verifying their core scenarios. Resolve the root cause of every failure.
 
 ## Reusing Results
 
