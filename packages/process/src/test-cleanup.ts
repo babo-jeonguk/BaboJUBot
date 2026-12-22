@@ -233,6 +233,22 @@ export function lifelineHolder(
   };
 }
 
+/**
+ * 티어 감시에서 이름의 연결이 닫히기를 정리 안에서 기다린다(연결이 온 적이 없으면 그것부터). 본문의 `closed`는 소유자의 관찰이라
+ * 닫힌 소유자에서 거절되므로, 정리는 이것으로 정리 기한의 `LIFELINE_CLOSE` 단계에서 잰다.
+ */
+export function lifelineClosed(
+  lifelines: TieredHolderLifelines,
+  name: string,
+  deadline: StageDeadline
+): Promise<void> {
+  const arrived = arrivalsOf(lifelines);
+  if (!arrived) throw new TestResourceMisuse({ code: "HOLDER_MISMATCH", name });
+  return deadline.within(arrived.closed(name), "LIFELINE_CLOSE", {
+    what: name,
+  });
+}
+
 type Closable = {
   destroy(): unknown;
   once(event: "close", listener: () => void): unknown;

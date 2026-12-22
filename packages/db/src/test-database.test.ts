@@ -17,7 +17,7 @@ import {
   stagesOf,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { clusterUrl, withClient } from "./client.ts";
 import {
   acquireTestDatabase,
@@ -118,7 +118,8 @@ it("keeps the test database and reports why when its connections do not close", 
       "the query waiting for the lock"
     )
   );
-  let failure: unknown;
+  // 본문의 실패는 감싸 둔다: 던진 값이 무엇이든(undefined 포함) 본문이 실패했다는 사실을 잃지 않는다.
+  let failure: { error: unknown } | undefined;
   try {
     await outer.wait(locked.arrived, "TEST_DATABASE_LOCK_TAKEN", {
       unless: holding,
@@ -156,11 +157,11 @@ it("keeps the test database and reports why when its connections do not close", 
     );
     await clock.whenScheduled(stageTierMs.step);
     clock.advance(stageTierMs.step);
+    // 정리가 정상으로 끝나면 거절이 아니므로 아래 비교가 실패한다.
     const ended = await cleaning.then(
-      () => undefined,
+      () => "returned" as const,
       (error: unknown) => error
     );
-    if (!(ended instanceof StageTimeout)) throw ended;
     expect(ended).toEqual(
       failureOf(StageTimeout, {
         budget: "stage",
@@ -169,30 +170,32 @@ it("keeps the test database and reports why when its connections do not close", 
         ms: stageTierMs.step,
       })
     );
+    assert(ended instanceof StageTimeout);
     expect(stagesOf(ended)).toEqual({
       waiting: [{ code: "DATABASE_CLOSE", progress: "read" }],
       inProgress: [{ kind: "release", stage: "RELEASE", cancelled: false }],
     });
   } catch (error) {
-    failure = error;
+    failure = { error };
+  } finally {
+    // 정상 길은 정리가 거절된 것을 본 뒤, 실패 길은 그 자리에서 잠금을 푼다: 트랜잭션이 끝나 빌린 연결이 돌아오고, 붙잡은 질의가 끝난다.
+    // 정상 길에서는 기한이 지난 풀 닫기가 그 뒤에 끝난다.
+    unlock.open();
+    heldStart.open();
   }
-  // 정상 길은 정리가 거절된 것을 본 뒤, 실패 길은 그 자리에서 잠금을 푼다: 트랜잭션이 끝나 빌린 연결이 돌아오고, 붙잡은 질의가 끝난다.
-  // 정상 길에서는 기한이 지난 풀 닫기가 그 뒤에 끝난다.
-  unlock.open();
-  heldStart.open();
-  let cleanupFailure: unknown;
+  let cleanupFailure: { error: unknown } | undefined;
   try {
     await outer.within(holding, "TEST_DATABASE_LOCK_RELEASED");
     await holding;
     await outer.within(held, "TEST_DATABASE_HELD_ENDED");
     await held;
   } catch (error) {
-    cleanupFailure = error;
+    cleanupFailure = { error };
   }
   // 관리 질의는 잠금을 푼 뒤에 묻는다(잠금 해제의 선행 조건에서 뺀다).
   const present = await exists(name);
-  if (failure !== undefined) throw failure;
-  if (cleanupFailure !== undefined) throw cleanupFailure;
+  if (failure) throw failure.error;
+  if (cleanupFailure) throw cleanupFailure.error;
   expect(present).toBe(true);
 });
 
@@ -219,7 +222,7 @@ it("closes the test database mid-test through its owner and drops it at the clea
       params: [],
     })
   );
-  if (!(failed instanceof DrizzleQueryError)) throw failed;
+  assert(failed instanceof DrizzleQueryError);
   expect(failed.cause).toEqual(failureOf(Error, {}));
   expect(await exists(name)).toBe(true);
   await rounds.finish("passed");

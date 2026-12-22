@@ -4714,6 +4714,128 @@ test("the repository config refuses unowned child launches in script and agent t
     await reportedAs(code, place, ownedLaunchRule, [unowned], place);
 });
 
+// 소유자로 옮긴 시험: 대역 되돌리기는 afterEach가 아니라 소유자에 먼저 맡기고, 획득의 시작은 실제 일을 바로 두고, 형 확인은 assert로 한다.
+const ownedShapeRule = ["tests/owned-test-shape"];
+const ownedShapePlace = "packages/runtime/src/providers/codex.test.ts";
+const ownedShape = (id) => diagnostic("tests/owned-test-shape", id);
+const vitestHead = `import { afterEach, assert, beforeEach, it } from "vitest";\n`;
+/** @type {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const ownedShapes = {
+  "a double reset in afterEach": [
+    `${vitestHead}const double = { fault: 1 };\nafterEach(() => {\n  double.fault = undefined;\n});\n`,
+    [ownedShape("afterEach")],
+  ],
+  "afterEach under another name": [
+    `import { afterEach as after } from "vitest";\nafter(() => {});\n`,
+    [ownedShape("afterEach")],
+  ],
+  "an owner step wrapped by an acquisition start": [
+    `export const arm = (owner, work) =>\n  owner.acquire(() => owner.step("X", work), "ends by itself", "the fault");\n`,
+    [ownedShape("stepInAcquire")],
+  ],
+  "an owner step in a block body of an acquisition start": [
+    `export const arm = (owner, work) =>\n  owner.acquire(async () => {\n    return await owner.step("X", work);\n  }, "ends by itself", "the fault");\n`,
+    [ownedShape("stepInAcquire")],
+  ],
+  "a captured outcome rethrown as a type check": [
+    `export const refusal = async (waiting) => {\n  const failure = await waiting.then(() => undefined, (error) => error);\n  if (!(failure instanceof TypeError)) throw failure;\n  return failure;\n};\n`,
+    [ownedShape("rethrow")],
+  ],
+  "a rethrow as a type check in a block": [
+    `export const check = (failure) => {\n  if (!(failure instanceof TypeError)) {\n    throw failure;\n  }\n};\n`,
+    [ownedShape("rethrow")],
+  ],
+  "a reset registered first in the owner": [
+    `${vitestHead}const double = { fault: 1 };\nexport const use = (owner) =>\n  beforeEach(() => {\n    owner.restore(() => {\n      double.fault = undefined;\n    }, "the double reset");\n  });\n`,
+    [],
+  ],
+  "an owner step after the acquisition, and real work in the start": [
+    `export const arm = (owner, work) =>\n  owner.within(owner.acquire(() => work(), "ends by itself", "the fault"), "X");\nexport const read = (owner) => owner.step("Y", async () => 1);\n`,
+    [],
+  ],
+  "a type check with assert": [
+    `${vitestHead}export const check = (failure) => {\n  assert(failure instanceof TypeError);\n};\n`,
+    [],
+  ],
+  "a rethrow of other failures in a catch clause": [
+    `export const parse = (text) => {\n  try {\n    return JSON.parse(text);\n  } catch (error) {\n    if (!(error instanceof SyntaxError)) throw error;\n    return undefined;\n  }\n};\n`,
+    [],
+  ],
+  "a rethrow of other failures in a rejection handler": [
+    `export const read = (reading) =>\n  reading.catch((failure) => {\n    if (!(failure instanceof RangeError)) throw failure;\n    return 0;\n  });\nexport const readThen = (reading) =>\n  reading.then(\n    (value) => value,\n    (failure) => {\n      if (!(failure instanceof RangeError)) throw failure;\n      return 0;\n    }\n  );\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(ownedShapes))
+  test(`the owned test shape rule judges ${shape}`, async () => {
+    await reportedAs(code, ownedShapePlace, ownedShapeRule, expected, shape);
+  });
+
+// 옮긴 패키지의 시험은 틱 수를 세지 않고 기다리는 사건을 본다.
+const tickRule = ["tests/no-tick-wait"];
+const tick = diagnostic("tests/no-tick-wait", "tick");
+/** @type {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const tickShapes = {
+  "a resolved promise awaited as a step": [
+    `await Promise.resolve();\n`,
+    [tick],
+  ],
+  "null awaited as a step": [`await null;\n`, [tick]],
+  "a promise resolved on the next turn": [
+    `await new Promise((resolve) => setImmediate(resolve));\n`,
+    [tick],
+  ],
+  "a promise resolved on the next tick in a block": [
+    `await new Promise((resolve) => {\n  process.nextTick(resolve);\n});\n`,
+    [tick],
+  ],
+  "an awaited value that is used": [
+    `export const value = await Promise.resolve(1);\n`,
+    [],
+  ],
+  "an awaited event": [
+    `export const wait = async (clock) => {\n  await clock.whenOnlyScheduled(60);\n};\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(tickShapes))
+  test(`the tick wait rule judges ${shape}`, async () => {
+    await reportedAs(code, ownedShapePlace, tickRule, expected, shape);
+  });
+
+test("the repository config applies the owned test shapes to the moved packages and the engine, and the tick rule to the moved packages", async () => {
+  const [shapeCode] = ownedShapes["a double reset in afterEach"];
+  for (const place of [
+    "packages/db/src/runs.test.ts",
+    "packages/files/src/folder.test.ts",
+    "packages/runtime/src/providers/codex.test.ts",
+    "packages/process/src/test-folders.test.ts",
+  ])
+    await reportedAs(
+      shapeCode,
+      place,
+      ownedShapeRule,
+      [ownedShape("afterEach")],
+      place
+    );
+  const [tickCode] = tickShapes["a resolved promise awaited as a step"];
+  for (const place of [
+    "packages/db/src/runs.test.ts",
+    "packages/files/src/folder.test.ts",
+    "packages/runtime/src/providers/codex.test.ts",
+  ])
+    await reportedAs(tickCode, place, tickRule, [tick], place);
+  await reportedAs(
+    tickCode,
+    "packages/process/src/script-wait.test.ts",
+    tickRule,
+    [],
+    "the engine's own tests"
+  );
+});
+
 // 시험 조건은 호출 경계에서 대역으로 준다: 전역·가져온 값의 속성, 실제 객체의 메서드를 사후에 바꾸면 다른 시험과 제품이 같은 객체를 본다.
 const patchRules = ["tests/no-monkey-patch"];
 const patchPlace = "packages/process/src/tiered-helpers.test.ts";

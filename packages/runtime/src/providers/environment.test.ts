@@ -1,14 +1,49 @@
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
-import { commandFor, providerEnvironment, sharedVariables } from "./process.ts";
+import { testFolders } from "@babojubot/process/testing";
+import { beforeEach, expect, it, vi } from "vitest";
+import { commandFor, providerEnvironment } from "./process.ts";
 
-afterEach(() => {
-  vi.unstubAllEnvs();
+const folders = testFolders({ tier: "quick" });
+beforeEach(() => {
+  folders.restore(() => {
+    vi.unstubAllEnvs();
+  }, "the environment reset");
 });
+
+/** 제품 계약이 환경에서 골라 넘기기로 한 이름들. */
+const allowedVariables = [
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "SystemRoot",
+  "ComSpec",
+  "PATHEXT",
+  "windir",
+  "ProgramData",
+  "ProgramFiles",
+  "ProgramFiles(x86)",
+];
 
 const expectedEnv = (own: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
   const picked: NodeJS.ProcessEnv = {};
-  for (const name of sharedVariables) {
+  for (const name of allowedVariables) {
     const value = Object.hasOwn(process.env, name)
       ? process.env[name]
       : undefined;
@@ -51,10 +86,12 @@ it("passes only the variables named for that connection", () => {
   vi.stubEnv("ANTHROPIC_API_KEY", "chosen");
   vi.stubEnv("OPENAI_API_KEY", "other");
   vi.stubEnv("BABOJUBOT_CLAUDE_WORK_PASS_ENV", "ANTHROPIC_API_KEY, MISSING");
-  expect(providerEnvironment("claude-work", "/product", {})).toEqual(
-    expectedEnv({ ANTHROPIC_API_KEY: "chosen" })
-  );
-  expect(providerEnvironment("codex", "/product", {})).toEqual(expectedEnv({}));
+  const chosen = providerEnvironment("claude-work", "/product", {});
+  expect(chosen).toEqual(expectedEnv({ ANTHROPIC_API_KEY: "chosen" }));
+  expect(chosen.OPENAI_API_KEY).toBeUndefined();
+  const codex = providerEnvironment("codex", "/product", {});
+  expect(codex).toEqual(expectedEnv({}));
+  expect(codex.OPENAI_API_KEY).toBeUndefined();
 });
 
 // 이름은 사용자 설정에서 온다. process.env도 물려받은 이름(constructor·toString)에 함수를 돌려주므로 그 이름은 환경에 없는 변수다.

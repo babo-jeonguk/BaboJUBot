@@ -1,7 +1,8 @@
-import { describe, expect, it, vi, afterEach } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createFakeProviders, listProviderModels } from "./providers.ts";
 import { testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { manualClock } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -16,9 +17,6 @@ declare module "@babojubot/process/test-support" {
 
 // 시험이 붙잡은 목록 받기(gate)와 기다리는 신호는 시험마다의 소유자가 맡는다: 본문이 풀지 못하고 실패해도 정리의 첫 동기 단계가 연다.
 const owner = testFolders({ tier: "quick" });
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 const fetchModels = (connection: Parameters<typeof listProviderModels>[0]) =>
   owner.step("PROVIDER_MODELS", () => listProviderModels(connection));
@@ -112,15 +110,24 @@ describe("listProviderModels", () => {
         return fetched;
       },
     };
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const clock = manualClock();
+    const limits = { clock, timeoutMs: 100, fetchLimitMs: 1_000 };
     const first = awaitedLater(
-      owner.step("PROVIDER_MODELS", () => listProviderModels(connection))
+      owner.step("PROVIDER_MODELS", () =>
+        listProviderModels(connection, limits)
+      )
     );
-    await vi.advanceTimersToNextTimerAsync();
+    await clock.whenScheduled(100);
+    clock.advance(100);
     expect(await first).toEqual(fixed);
     late.open();
-    expect(await fetchModels(connection)).toEqual(fetched);
-    expect(await fetchModels(connection)).toEqual(fetched);
+    // 받은 목록의 신선함도 같은 시계로 잰다.
+    const later = () =>
+      owner.step("PROVIDER_MODELS", () =>
+        listProviderModels(connection, limits)
+      );
+    expect(await later()).toEqual(fetched);
+    expect(await later()).toEqual(fetched);
     expect(calls).toBe(1);
   });
 
@@ -203,7 +210,7 @@ describe("listProviderModels", () => {
   });
 
   it("stops a fetch that outlives its limit", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const clock = manualClock();
     const aborted = owner.signal();
     let started = false;
     const connection = {
@@ -219,12 +226,20 @@ describe("listProviderModels", () => {
       },
     };
     const listing = awaitedLater(
-      owner.step("PROVIDER_MODELS", () => listProviderModels(connection))
+      owner.step("PROVIDER_MODELS", () =>
+        listProviderModels(connection, {
+          clock,
+          timeoutMs: 100,
+          fetchLimitMs: 1_000,
+        })
+      )
     );
     expect(started).toBe(true);
-    await vi.advanceTimersToNextTimerAsync();
+    // 답을 기다리는 시한이 먼저 지나 고정 목록으로 답하고, 받기는 제 시한까지 돈다.
+    await clock.whenOnlyScheduled(1_000, 100);
+    clock.advance(100);
     expect(await listing).toEqual(fixed);
-    await vi.advanceTimersToNextTimerAsync();
+    clock.advance(900);
     await owner.wait(aborted.arrived, "PROVIDER_MODELS_ABORTED");
   });
 });

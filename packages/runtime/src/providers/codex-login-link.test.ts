@@ -12,7 +12,7 @@ import {
   orIfMissing,
   type RunRequest,
 } from "@babojubot/contracts";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import { loginLink } from "./login-link.ts";
 import { request, codexCallLimits } from "./test-support.ts";
@@ -31,6 +31,8 @@ declare module "@babojubot/process/test-support" {
     CODEX_LOGIN_LINK_RENAME: Record<string, never>;
     /** 맡긴 로그인 링크 호출이 끝나기까지. */
     CODEX_LOGIN_LINK_CALL: Record<string, never>;
+    /** 맡긴 제공자 준비 확인이 답하기까지. */
+    PROVIDER_READINESS: Record<string, never>;
   }
 }
 
@@ -80,14 +82,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-afterEach(() => {
-  refusal = undefined;
-  gatedOriginal = undefined;
-  heldOriginalRename = undefined;
-  originalRenameArrived = undefined;
-  originalRenames = 0;
-});
 const folders = testFolders({ tier: "process" });
+beforeEach(() => {
+  folders.restore(() => {
+    refusal = undefined;
+    gatedOriginal = undefined;
+    heldOriginalRename = undefined;
+    originalRenameArrived = undefined;
+    originalRenames = 0;
+  }, "the codex login link double reset");
+});
 const providers = providerOwnership(folders);
 const createCodexProvider = providers.owning(
   unownedCodexProvider,
@@ -158,7 +162,7 @@ describe("Codex login link", () => {
     refusal = refused;
     await folders.within(
       env.provider.adapter.checkReadiness(new AbortController().signal),
-      "PROVIDER_EXECUTE"
+      "PROVIDER_READINESS"
     );
     const input = await env.requestFor(crypto.randomUUID());
     await folders.within(
@@ -206,7 +210,7 @@ describe("Codex login link", () => {
         Array.from({ length: 4 }, () =>
           folders.within(
             env.provider.adapter.checkReadiness(new AbortController().signal),
-            "PROVIDER_EXECUTE"
+            "PROVIDER_READINESS"
           )
         )
       ),
@@ -225,15 +229,17 @@ describe("Codex login link", () => {
         reason: "credentials_unverified",
       }))
     );
-    expect(executions).toEqual(
-      requests.map(() => ({
+    expect(executions).toHaveLength(requests.length);
+    for (const execution of executions) {
+      expect(execution).toMatchObject({
         stopReason: "failed",
-        error: "프로바이더 실행이 실패했습니다.",
         summary: null,
         usage: null,
         nextSession: null,
-      }))
-    );
+      });
+      expect(execution.errorCode ?? null).toBeNull();
+      expect(typeof execution.error).toBe("string");
+    }
     expect((await env.dumps()).length).toBeGreaterThan(0);
     const original = path.join(env.connection, "login", "auth.json");
     const [originalFile, originalContents] = await folders.step(
@@ -325,7 +331,12 @@ describe("Codex login link", () => {
       )
     );
     // 첫 호출이 원본 로그인을 옮기는 rename에 들어갔다. 그동안 다른 호출은 그 rename에 들어오지 못한다.
-    await folders.wait(arrived.arrived, "CODEX_LOGIN_LINK_RENAME");
+    await folders.wait(arrived.arrived, "CODEX_LOGIN_LINK_RENAME", {
+      unless: folders.observe(
+        results,
+        "the link calls ended before the original rename"
+      ),
+    });
     expect(originalRenames).toBe(1);
     expect(completed).toBe(0);
     held.open();

@@ -8,7 +8,7 @@ import {
 } from "@babojubot/process/call-arming";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { loggedCauses } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { attemptFolder } from "./attempt-folder.ts";
@@ -28,6 +28,10 @@ declare module "@babojubot/process/test-support" {
     ATTEMPT_FOLDERS_FOLDER: Record<string, never>;
     /** 실행 시도 시험의 파일 읽기·쓰기·목록. */
     ATTEMPT_FOLDERS_IO: Record<string, never>;
+    /** 실행 시도 폴더의 자격 증명 사본 쓰기가 끝나기까지. */
+    ATTEMPT_FOLDERS_CREDENTIAL: Record<string, never>;
+    /** 실행 시도 폴더 지우기가 끝나기까지. */
+    ATTEMPT_FOLDERS_REMOVE: Record<string, never>;
   }
 }
 
@@ -476,10 +480,8 @@ describe("an attempt whose programs were not confirmed ended", () => {
 // 얻은 뒤에 정리에 등록받으면 지우기가 시작된 뒤의 등록이 정리 밖에 남으므로, 실행 시도 폴더가 프로그램 띄우기와 자격 증명 사본 쓰기를 스스로 한다.
 describe("an attempt folder being removed", () => {
   const expectRemovingError = (reason: unknown) => {
-    expect(reason).toBeInstanceOf(Error);
-    expect((reason as object).constructor).toBe(Error);
-    expect(Object.keys(reason as object)).toEqual(["code"]);
-    expect((reason as { code?: unknown }).code).toBe("attempt_folder_removing");
+    expect(reason).toEqual(failureOf(Error));
+    expect(reason).toMatchObject({ code: "attempt_folder_removing" });
   };
   /** 끝을 확인한 프로그램 하나(지우기가 폴더를 통째로 지우는 길). */
   const endedProgram = () => ({
@@ -502,7 +504,10 @@ describe("an attempt folder being removed", () => {
 
   it("starts no program and writes no credential copy once its removal began", async () => {
     const { folder, attempt } = await made();
-    const removing = awaitedLater(attempt.remove());
+    let first!: Promise<void>;
+    const removing = awaitedLater(
+      folders.step("ATTEMPT_FOLDERS_REMOVE", () => (first = attempt.remove()))
+    );
     const start = vi.fn(endedProgram);
     let thrown: unknown;
     try {
@@ -512,12 +517,16 @@ describe("an attempt folder being removed", () => {
     }
     expectRemovingError(thrown);
     expect(start).not.toHaveBeenCalled();
-    const refused = await attempt.credential("auth.json", "secret").then(
-      () => undefined,
-      (error: unknown) => error
+    const refused = await folders.rejection(
+      folders.acquire(
+        () => attempt.credential("auth.json", "secret"),
+        "ends by itself",
+        "the refused credential copy"
+      ),
+      "ATTEMPT_FOLDERS_CREDENTIAL"
     );
     expectRemovingError(refused);
-    expect(attempt.remove()).toBe(removing);
+    expect(attempt.remove()).toBe(first);
     await removing;
     expect(inject.written).toEqual([]);
     expect(
@@ -530,22 +539,26 @@ describe("an attempt folder being removed", () => {
   it("removes the folder only after a credential copy being written has been written", async () => {
     const { folder, attempt } = await made();
     attempt.usedBy(endedProgram);
-    // 결과를 만들 때 바로 값으로 받는다(거절을 처리하지 않은 채 두지 않는다).
+    // 결과를 만들 때 바로 맡겨 두고 거절은 지우기가 끝난 뒤에 받는다(거절을 처리하지 않은 채 두지 않는다).
     const writing = awaitedLater(
-      attempt.credential("auth.json", "secret").then(
-        (at) => ({ at }),
-        (error: unknown) => ({ error })
+      folders.rejection(
+        folders.acquire(
+          () => attempt.credential("auth.json", "secret"),
+          "ends by itself",
+          "the credential copy being written"
+        ),
+        "ATTEMPT_FOLDERS_CREDENTIAL"
       )
     );
-    const removing = attempt.remove();
+    const removing = folders.step("ATTEMPT_FOLDERS_REMOVE", () =>
+      attempt.remove()
+    );
     await removing;
     const removals = inject.removed.mock.calls.filter(
       ([target]) => target === folder
     );
     expect(removals[0]).toEqual([folder, ["auth.json"]]);
-    const outcome = await writing;
-    if (!("error" in outcome)) throw new Error("the write did not fail");
-    expectRemovingError(outcome.error);
+    expectRemovingError(await writing);
     expect(
       await folders.step("ATTEMPT_FOLDERS_IO", () =>
         readdir(path.dirname(folder))

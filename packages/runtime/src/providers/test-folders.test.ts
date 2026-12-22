@@ -137,8 +137,7 @@ it("keeps the folder and fails by name when a provider run does not end after th
     (held.run = provider.adapter.execute(request(), runOptions()))
   );
   const settling = awaitedLater(rounds.settle());
-  await clock.whenScheduled(stageTierMs.step);
-  await Promise.resolve();
+  await clock.whenOnlyScheduled(stageTierMs.step);
   clock.advance(stageTierMs.step);
   const failures = await settling;
   expect(failures).toEqual([
@@ -264,8 +263,7 @@ it("owns a provider once even when it is handed to cleanup twice", async () => {
     (held.run = provider.adapter.execute(request(), runOptions()))
   );
   const settling = awaitedLater(rounds.settle());
-  await clock.whenScheduled(stageTierMs.step);
-  await Promise.resolve();
+  await clock.whenOnlyScheduled(stageTierMs.step);
   clock.advance(stageTierMs.step);
   const failures = await settling;
   expect(failures).toEqual([
@@ -424,8 +422,7 @@ it("keeps the folder and fails by name when a provider steer does not end", asyn
     })
   );
   const settling = awaitedLater(rounds.settle());
-  await clock.whenScheduled(stageTierMs.step);
-  await Promise.resolve();
+  await clock.whenOnlyScheduled(stageTierMs.step);
   clock.advance(stageTierMs.step);
   const failures = await settling;
   expect(failures).toEqual([

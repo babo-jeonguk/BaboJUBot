@@ -25,6 +25,14 @@ declare module "@babojubot/process/test-support" {
     CODEX_CONNECTION_READY: Record<string, never>;
     /** 프로그램이 자식을 알리기까지. */
     CODEX_CONNECTION_CHILD: Record<string, never>;
+    /** 연결에 보낸 요청의 답을 기다리기까지. */
+    CODEX_CONNECTION_REQUEST: Record<string, never>;
+    /** 연결의 initialize가 답하기까지. */
+    CODEX_CONNECTION_INITIALIZE: Record<string, never>;
+    /** 연결의 프로그램이 끝나기까지. */
+    CODEX_CONNECTION_END: Record<string, never>;
+    /** 둘째 요청의 답을 지난 peer의 알림이 오기까지. */
+    CODEX_CONNECTION_ANSWER_SEEN: Record<string, never>;
   }
 }
 
@@ -47,6 +55,44 @@ function openOwned(
     const connection = openCodexConnection(options);
     return { connection, end: () => connection.close(), done: connection.done };
   }, runEndMs).connection;
+}
+type Connection = ReturnType<typeof openOwned>;
+/** 기다림은 모두 소유 단계가 맡고, 실패는 그 단계 이름으로 드러난다. */
+function answered(
+  connection: Connection,
+  method: string,
+  params: unknown = {},
+  options: { timeoutMs: number } = { timeoutMs: defaultTimeouts.request }
+) {
+  return owner.step("CODEX_CONNECTION_REQUEST", () =>
+    connection.request(method, params, options)
+  );
+}
+function refused(
+  connection: Connection,
+  method: string,
+  params: unknown = {},
+  options: { timeoutMs: number } = { timeoutMs: defaultTimeouts.request }
+) {
+  return owner.rejection(
+    owner.acquire(
+      () => connection.request(method, params, options),
+      "ends by itself",
+      `the ${method} request`
+    ),
+    "CODEX_CONNECTION_REQUEST"
+  );
+}
+function initialized(
+  connection: Connection,
+  options: { timeoutMs: number } = { timeoutMs: defaultTimeouts.request }
+) {
+  return owner.step("CODEX_CONNECTION_INITIALIZE", () =>
+    connection.initialize(options)
+  );
+}
+function ended(connection: Connection) {
+  return owner.step("CODEX_CONNECTION_END", () => connection.done);
 }
 // 프로그램이 남긴 자식은 연결을 쥐고 돈다. 끝은 번호가 아니라 연결의 닫힘으로 보고, 시험이 끄지 못한 것은 정리가 연결이 열려 있음을
 // 본 직후에만 그 번호로 끈다(`lifelineHolder`). 끝난 번호는 다른 프로그램에 다시 쓰일 수 있다.
@@ -72,7 +118,11 @@ function leftChild(
     end: held.end,
   };
 }
-async function peer(steps: unknown[], clock?: ReturnType<typeof manualClock>) {
+async function peer(
+  steps: unknown[],
+  clock?: ReturnType<typeof manualClock>,
+  onNotification?: (frame: Record<string, unknown>) => void
+) {
   const root = await owner.within(
     owner.make("codex-connection-"),
     "CODEX_CONNECTION_FOLDER"
@@ -87,6 +137,7 @@ async function peer(steps: unknown[], clock?: ReturnType<typeof manualClock>) {
     cwd: root,
     env: { PATH: process.env.PATH },
     ...(clock ? { clock } : {}),
+    ...(onNotification ? { onNotification } : {}),
   });
 }
 
@@ -102,25 +153,13 @@ describe("a Codex app-server connection", () => {
       { input: { id: 3, method: "third" } },
       { frame: { id: 3, result: { which: "third" } } },
     ]);
-    const first = awaitedLater(
-      connection.request("first", {}, { timeoutMs: defaultTimeouts.request })
-    );
-    const second = connection.request(
-      "second",
-      {},
-      { timeoutMs: defaultTimeouts.request }
-    );
+    const first = awaitedLater(answered(connection, "first"));
+    const second = answered(connection, "second");
     expect(await second).toEqual({ which: "second" });
     expect(await first).toEqual({ which: "first" });
-    expect(
-      await connection.request(
-        "third",
-        {},
-        { timeoutMs: defaultTimeouts.request }
-      )
-    ).toEqual({ which: "third" });
+    expect(await answered(connection, "third")).toEqual({ which: "third" });
     connection.close();
-    await connection.done;
+    await ended(connection);
   });
 
   it("passes an explicit error as a rejection and keeps the connection open", async () => {
@@ -130,19 +169,13 @@ describe("a Codex app-server connection", () => {
       { input: { id: 2, method: "next" } },
       { frame: { id: 2, result: {} } },
     ]);
-    await expect(
-      connection.request("refused", {}, { timeoutMs: defaultTimeouts.request })
-    ).rejects.toBeInstanceOf(ProtocolRejection);
+    expect(await refused(connection, "refused")).toBeInstanceOf(
+      ProtocolRejection
+    );
     expect(connection.closed).toBe(false);
-    expect(
-      await connection.request(
-        "next",
-        {},
-        { timeoutMs: defaultTimeouts.request }
-      )
-    ).toEqual({});
+    expect(await answered(connection, "next")).toEqual({});
     connection.close();
-    await connection.done;
+    await ended(connection);
   });
 
   it("fails a request it cannot write with that error and keeps the connection open", async () => {
@@ -151,55 +184,40 @@ describe("a Codex app-server connection", () => {
       { input: { id: 2, method: "next" } },
       { frame: { id: 2, result: {} } },
     ]);
-    await expect(
-      connection.request(
-        "unwritable",
-        { size: 1n },
-        { timeoutMs: defaultTimeouts.request }
-      )
-    ).rejects.toBeInstanceOf(TypeError);
-    expect(connection.closed).toBe(false);
     expect(
-      await connection.request(
-        "next",
-        {},
-        { timeoutMs: defaultTimeouts.request }
-      )
-    ).toEqual({});
+      await refused(connection, "unwritable", { size: 1n })
+    ).toBeInstanceOf(TypeError);
+    expect(connection.closed).toBe(false);
+    expect(await answered(connection, "next")).toEqual({});
     connection.close();
-    await connection.done;
+    await ended(connection);
   });
 
   it("times a request out without closing, and a late answer does not complete the next request", async () => {
     const clock = manualClock();
+    const nextAnswered = owner.signal();
     const connection = await peer(
       [
         { input: { id: 1, method: "slow" } },
         { input: { id: 2, method: "next" } },
         { frame: { id: 1, result: { which: "late" } } },
-        { sleepMs: 100 },
         { frame: { id: 2, result: { which: "next" } } },
+        { frame: { method: "next-answered", params: {} } },
       ],
-      clock
+      clock,
+      () => nextAnswered.fire()
     );
-    const slow = awaitedLater(
-      connection.request("slow", {}, { timeoutMs: defaultTimeouts.request })
-    );
+    const slow = awaitedLater(refused(connection, "slow"));
     await clock.whenScheduled(defaultTimeouts.request);
     clock.advance(defaultTimeouts.request);
-    await expect(slow).rejects.toBeInstanceOf(ProtocolTimeout);
+    expect(await slow).toBeInstanceOf(ProtocolTimeout);
     expect(connection.closed).toBe(false);
-    expect(
-      await connection.request(
-        "next",
-        {},
-        {
-          timeoutMs: defaultTimeouts.request,
-        }
-      )
-    ).toEqual({ which: "next" });
+    const next = awaitedLater(answered(connection, "next"));
+    await owner.wait(nextAnswered.arrived, "CODEX_CONNECTION_ANSWER_SEEN");
+    clock.advance(defaultTimeouts.request);
+    expect(await next).toEqual({ which: "next" });
     connection.close();
-    await connection.done;
+    await ended(connection);
   });
 
   it("does not send a request whose time is already up", async () => {
@@ -208,36 +226,23 @@ describe("a Codex app-server connection", () => {
       { input: { id: 1, method: "sent" } },
       { frame: { id: 1, result: {} } },
     ]);
-    await expect(
-      connection.request("never", {}, { timeoutMs: 0 })
-    ).rejects.toBeInstanceOf(ProtocolTimeout);
     expect(
-      await connection.request(
-        "sent",
-        {},
-        { timeoutMs: defaultTimeouts.request }
-      )
-    ).toEqual({});
+      await refused(connection, "never", {}, { timeoutMs: 0 })
+    ).toBeInstanceOf(ProtocolTimeout);
+    expect(await answered(connection, "sent")).toEqual({});
     connection.close();
-    expect((await connection.done).code).toBe(0);
+    expect((await ended(connection)).code).toBe(0);
   });
 
   it("on close, fails every waiting request at once, refuses new ones and ends the process", async () => {
     const connection = await peer([{ input: { id: 1, method: "waiting" } }]);
-    const waiting = connection.request(
-      "waiting",
-      {},
-      { timeoutMs: defaultTimeouts.request }
-    );
-    const failure = expect(waiting).rejects.toBeInstanceOf(ProtocolClosed);
+    const waiting = refused(connection, "waiting");
     connection.close();
-    await failure;
+    expect(await waiting).toBeInstanceOf(ProtocolClosed);
     expect(connection.closed).toBe(true);
-    await expect(
-      connection.request("after", {}, { timeoutMs: defaultTimeouts.request })
-    ).rejects.toBeInstanceOf(ProtocolClosed);
+    expect(await refused(connection, "after")).toBeInstanceOf(ProtocolClosed);
     expect(connection.notify("after")).toBe(false);
-    await connection.done;
+    await ended(connection);
   });
 
   it("fails waiting requests as soon as the process dies, before its cleanup finishes", async () => {
@@ -246,23 +251,19 @@ describe("a Codex app-server connection", () => {
       { exit: 3 },
     ]);
     const order: string[] = [];
-    const waiting = connection
-      .request("waiting", {}, { timeoutMs: defaultTimeouts.request })
-      .catch((error: unknown) => {
-        order.push("request");
-        return error;
-      });
+    const waiting = refused(connection, "waiting").then((error) => {
+      order.push("request");
+      return error;
+    });
     const cleaned = awaitedLater(
-      connection.done.then((exit) => {
+      ended(connection).then((exit) => {
         order.push("cleanup");
         return exit;
       })
     );
     expect(await waiting).toBeInstanceOf(ProtocolClosed);
     expect(connection.closed).toBe(true);
-    await expect(
-      connection.request("after", {}, { timeoutMs: defaultTimeouts.request })
-    ).rejects.toBeInstanceOf(ProtocolClosed);
+    expect(await refused(connection, "after")).toBeInstanceOf(ProtocolClosed);
     expect((await cleaned).code).toBe(3);
     expect(order).toEqual(["request", "cleanup"]);
   });
@@ -306,16 +307,12 @@ describe("a Codex app-server connection", () => {
       );
       await owner.wait(closedInput.arrived, "CODEX_CONNECTION_READY");
       // 요청 상한은 보고하는 기다림이다: 쓰기 실패가 요청을 끝내지 않는 회귀는 이 상한에 ProtocolTimeout으로 드러난다.
-      await expect(
-        connection.request("lost", {}, { timeoutMs: defaultTimeouts.request })
-      ).rejects.toBeInstanceOf(ProtocolClosed);
+      expect(await refused(connection, "lost")).toBeInstanceOf(ProtocolClosed);
       // The failed write ends the wait at once, not when the program has been stopped about two seconds later.
       expect(lifelines.open(name)).toBe(true);
       expect(connection.closed).toBe(true);
-      await expect(
-        connection.request("after", {}, { timeoutMs: defaultTimeouts.request })
-      ).rejects.toBeInstanceOf(ProtocolClosed);
-      await connection.done;
+      expect(await refused(connection, "after")).toBeInstanceOf(ProtocolClosed);
+      await ended(connection);
     }
   );
 
@@ -352,25 +349,12 @@ describe("a Codex app-server connection", () => {
       }, "the child the program left");
 
       await owner.wait(childStarted.arrived, "CODEX_CONNECTION_CHILD");
-      const waiting = connection.request(
-        "waiting",
-        {},
-        { timeoutMs: defaultTimeouts.request }
-      );
-      const failure = awaitedLater(
-        expect(waiting).rejects.toBeInstanceOf(ProtocolClosed)
-      );
-      expect(
-        await connection.request(
-          "answered",
-          {},
-          {
-            timeoutMs: defaultTimeouts.request,
-          }
-        )
-      ).toEqual({ which: "answered" });
-      await failure;
-      expect((await connection.done).code).toBe(3);
+      const waiting = awaitedLater(refused(connection, "waiting"));
+      expect(await answered(connection, "answered")).toEqual({
+        which: "answered",
+      });
+      expect(await waiting).toBeInstanceOf(ProtocolClosed);
+      expect((await ended(connection)).code).toBe(3);
       // 프로그램과 함께 꺼진다. 끝은 자식이 쥔 연결의 닫힘으로 본다.
       await lifelines.closed(left.name);
     }
@@ -408,25 +392,12 @@ describe("a Codex app-server connection", () => {
     }, "the child the program left");
 
     await owner.wait(childStarted.arrived, "CODEX_CONNECTION_CHILD");
-    const waiting = connection.request(
-      "waiting",
-      {},
-      { timeoutMs: defaultTimeouts.request }
-    );
-    const failure = awaitedLater(
-      expect(waiting).rejects.toBeInstanceOf(ProtocolClosed)
-    );
-    expect(
-      await connection.request(
-        "answered",
-        {},
-        {
-          timeoutMs: defaultTimeouts.request,
-        }
-      )
-    ).toEqual({ which: "answered" });
-    await failure;
-    expect((await connection.done).code).toBe(3);
+    const waiting = awaitedLater(refused(connection, "waiting"));
+    expect(await answered(connection, "answered")).toEqual({
+      which: "answered",
+    });
+    expect(await waiting).toBeInstanceOf(ProtocolClosed);
+    expect((await ended(connection)).code).toBe(3);
   });
 
   it("delivers a response the process wrote right before it exited", async () => {
@@ -435,16 +406,10 @@ describe("a Codex app-server connection", () => {
       { frame: { id: 1, result: { which: "last" } } },
       { exit: 0 },
     ]);
-    expect(
-      await connection.request(
-        "last",
-        {},
-        { timeoutMs: defaultTimeouts.request }
-      )
-    ).toEqual({
+    expect(await answered(connection, "last")).toEqual({
       which: "last",
     });
-    await connection.done;
+    await ended(connection);
   });
 
   it("hands notifications to the caller in order, and runs the handshake", async () => {
@@ -479,12 +444,10 @@ describe("a Codex app-server connection", () => {
         seen.push(frame.params);
       },
     });
-    expect(
-      await connection.initialize({ timeoutMs: defaultTimeouts.request })
-    ).toEqual({
+    expect(await initialized(connection)).toEqual({
       ready: true,
     });
-    expect((await connection.done).code).toBe(0);
+    expect((await ended(connection)).code).toBe(0);
     expect(seen).toEqual([{ n: 1 }, { n: 2 }]);
   });
 });

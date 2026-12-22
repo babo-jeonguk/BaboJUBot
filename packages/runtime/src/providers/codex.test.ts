@@ -1,6 +1,5 @@
 import { watch } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import type net from "node:net";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -23,6 +22,7 @@ import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
   awaitedLater,
   killUnlessGone,
+  lifelineClosed,
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
 import { providerOwnership } from "./test-folders.ts";
@@ -47,8 +47,6 @@ declare module "@babojubot/process/test-support" {
     CODEX_PEER_RELEASE: Record<string, never>;
     /** 가짜 peer가 요청을 받기까지. */
     CODEX_PEER_ARRIVED: Record<string, never>;
-    /** 시험이 쥔 프로그램의 연결이 닫히기까지. */
-    CODEX_PROGRAM_CLOSE: Record<string, never>;
   }
 }
 
@@ -515,7 +513,6 @@ describe("one app-server connection per call", () => {
   type Step = {
     /** Answer only once the test calls `release` with this name. */
     holdUntil?: string;
-    delayMs?: number;
     result?: unknown;
     error?: unknown;
     silent?: boolean;
@@ -572,25 +569,6 @@ describe("one app-server connection per call", () => {
     const sent = async () =>
       (await lines()).filter((line) => line.pid === undefined);
     const methods = async () => (await sent()).map((line) => line.method);
-    /**
-     * 프로그램은 시작하자마자 연결을 쥐고 그 뒤에 요청 기록에 번호를 남기므로, 소유는 기록이 아니라 연결로 정한다.
-     * 살아 있음·끝남은 이 연결로 보고, 이름의 번호는 정리의 신호를 보낼 곳으로만 쓴다.
-     */
-    const programEnds = new Map<string, Promise<void>>();
-    lifelines.server.on("connection", (socket: net.Socket) => {
-      let buffer = "";
-      const read = (chunk: Buffer) => {
-        buffer += chunk.toString();
-        const newline = buffer.indexOf("\n");
-        if (newline < 0) return;
-        socket.off("data", read);
-        const name = buffer.slice(0, newline);
-        const ended = Promise.withResolvers<void>();
-        programEnds.set(name, ended.promise);
-        socket.once("close", () => ended.resolve());
-      };
-      socket.on("data", read);
-    });
     const programs = () =>
       lifelines.names().filter((name) => name.startsWith(prefix));
     const allEnded = async () => {
@@ -650,19 +628,8 @@ describe("one app-server connection per call", () => {
         )
       );
       const mine = programs();
-      const closeOf = (name: string) => {
-        const ended = programEnds.get(name);
-        if (ended === undefined)
-          throw new Error(`no lifeline connection was seen for ${name}`);
-        return ended;
-      };
       const late = await attemptEach(
-        mine.map(
-          (name) => () =>
-            deadline.within(closeOf(name), "CODEX_PROGRAM_CLOSE", {
-              what: `lifeline ${name} to close`,
-            })
-        )
+        mine.map((name) => () => lifelineClosed(lifelines, name, deadline))
       );
       if (late.length === 0) {
         if (unreleased.length > 0)
@@ -681,12 +648,7 @@ describe("one app-server connection per call", () => {
         })
       );
       const unclosed = await attemptEach(
-        left.map(
-          (name) => () =>
-            deadline.within(closeOf(name), "CODEX_PROGRAM_CLOSE", {
-              what: `lifeline ${name} to close`,
-            })
-        )
+        left.map((name) => () => lifelineClosed(lifelines, name, deadline))
       );
       throw combinedFailure(
         [...unreleased, ...late, ...stopping, ...unclosed],
@@ -1027,15 +989,24 @@ describe("one app-server connection per call", () => {
       }
 
       /**
-       * The record answers 350 ms late in real time, past the 300 ms record limit.
-       * The limit runs on the test clock, so a slow answer is still read, not taken for none.
+       * 기록 응답은 요청이 도착한 것을 확인한 뒤 시험이 놓아 줄 때까지 붙잡혀 있다.
+       * 기록 제한은 시험 시계 위라 아직 지나지 않았으므로 그 답은 읽힌다.
        */
-      const slowRead = (step: Step): Step => ({ ...step, delayMs: 350 });
+      const heldRead = (step: Step): Step => ({
+        ...step,
+        holdUntil: "record",
+      });
+      /** 기록 요청이 도착하자마자 붙잡아 둔 답을 놓는다. */
+      const releaseRead = async (t: Awaited<ReturnType<typeof steerOnce>>) => {
+        await t.arrived("thread/read", 1, { run: t.run });
+        await t.release("record");
+      };
 
       it("takes the steer as accepted when the conversation record holds its message number", async () => {
         const t = await steerOnce({
-          read: thenCompletes(slowRead(recordWith(null, messageId))),
+          read: thenCompletes(heldRead(recordWith(null, messageId))),
         });
+        await releaseRead(t);
         expect(await folders.within(t.steered(), "CODEX_STEER")).toBe(
           "accepted"
         );
@@ -1075,8 +1046,9 @@ describe("one app-server connection per call", () => {
       it.each(unknownCases)(
         "keeps the delivery unknown when the record %s",
         async (_case, read) => {
-          // Late too, so the delivery stays unknown for what the record says, not because its limit ran out.
-          const t = await steerOnce({ read: thenCompletes(slowRead(read)) });
+          // 기록 답도 요청이 도착한 뒤에야 놓아, 기록 제한이 다 되어 답을 읽지 못한 것이 아니다.
+          const t = await steerOnce({ read: thenCompletes(heldRead(read)) });
+          await releaseRead(t);
           expect(await folders.rejection(t.steered(), "CODEX_STEER")).toEqual(
             failureOf(ProtocolTimeout)
           );
@@ -1092,9 +1064,10 @@ describe("one app-server connection per call", () => {
         ).mockImplementation(() => {});
         const t = await steerOnce({
           read: thenCompletes(
-            slowRead({ error: { code: -32600, message: "no" } })
+            heldRead({ error: { code: -32600, message: "no" } })
           ),
         });
+        await releaseRead(t);
         expect(await folders.rejection(t.steered(), "CODEX_STEER")).toEqual(
           failureOf(ProtocolTimeout)
         );

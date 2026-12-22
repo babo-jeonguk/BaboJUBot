@@ -113,8 +113,7 @@ const fixedHooks = ({
   protectedPorts: () => [...protectedPorts],
 });
 
-/** 시험이 정한 고정 정책의 hub. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
-export function fixedPolicyRelayHub(
+function relayHubOn(
   owner: Pick<TieredOwner, "acquire" | "within">,
   policy: FixedRelayPolicy
 ): RelayHub {
@@ -129,12 +128,20 @@ export function fixedPolicyRelayHub(
   );
 }
 
+/** 시험이 정한 고정 정책의 hub. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
+export function fixedPolicyRelayHub(
+  owner: Pick<TieredOwner, "acquire" | "within">,
+  policy: FixedRelayPolicy
+): RelayHub {
+  return relayHubOn(owner, policy);
+}
+
 /** 고정 정책(`fixedHooks`)의 hub. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
 export function attachedRelayHub(
   owner: Pick<TieredOwner, "acquire" | "within">,
   toolsEnd?: FixedToolsEnd
 ): RelayHub {
-  return fixedPolicyRelayHub(owner, { toolsEnd });
+  return relayHubOn(owner, { toolsEnd });
 }
 
 export function request(): RunRequest {

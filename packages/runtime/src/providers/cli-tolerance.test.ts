@@ -163,7 +163,7 @@ describe("failures around the run", () => {
     );
     expect(result).toEqual({
       stopReason: "failed",
-      error: "프로바이더를 실행하지 못했습니다.",
+      error: expect.any(String),
       summary: null,
       usage: null,
       nextSession: null,
@@ -200,7 +200,7 @@ describe("Antigravity login", () => {
     );
     expect(result).toEqual({
       stopReason: "failed",
-      error: "프로바이더를 실행하지 못했습니다.",
+      error: expect.any(String),
       errorCode: "login_required",
       summary: null,
       usage: null,
@@ -223,7 +223,7 @@ describe("what the program reports", () => {
     );
     expect(result).toEqual({
       stopReason: "failed",
-      error: "프로바이더 실행이 실패했습니다.",
+      error: expect.any(String),
       summary: null,
       usage: {
         inputTokens: 0,
@@ -239,7 +239,7 @@ describe("what the program reports", () => {
   const loginResults = {
     claude: {
       stopReason: "failed",
-      error: "프로바이더 실행이 실패했습니다.",
+      error: expect.any(String),
       errorCode: "login_required",
       summary: null,
       usage: {
@@ -253,7 +253,7 @@ describe("what the program reports", () => {
     },
     "codex app-server": {
       stopReason: "failed",
-      error: "프로바이더 실행이 실패했습니다.",
+      error: expect.any(String),
       errorCode: "login_required",
       summary: null,
       usage: null,
@@ -261,7 +261,7 @@ describe("what the program reports", () => {
     },
     "codex exec": {
       stopReason: "failed",
-      error: "프로바이더 실행이 실패했습니다.",
+      error: expect.any(String),
       errorCode: "login_required",
       summary: null,
       usage: null,

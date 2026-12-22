@@ -1,7 +1,7 @@
 import { closeSync, constants, openSync } from "node:fs";
 import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { hasErrorCode } from "@babojubot/contracts";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import {
@@ -42,11 +42,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
   return { ...real, open, default: { ...real, open } };
 });
-afterEach(() => {
-  missing = undefined;
-});
-
 const folders = testFolders({ tier: "process" });
+beforeEach(() => {
+  folders.restore(() => {
+    missing = undefined;
+  }, "the missing transcript double reset");
+});
 const windows = process.platform === "win32";
 const session = "3f8a2c1e-0000-4000-8000-000000000001";
 const transcript = [

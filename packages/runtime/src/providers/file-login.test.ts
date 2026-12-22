@@ -15,9 +15,14 @@ import {
   orIfMissing,
 } from "@babojubot/contracts";
 import { fileLinks } from "@babojubot/process/test-support";
-import { awaitedLater, type Acquiring } from "@babojubot/process/test-cleanup";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
+import {
+  failureOf,
+  neverAborted,
+  ownedSpy,
+  testFolders,
+} from "@babojubot/process/testing";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fileLogin,
   LoginPlaceRefusal,
@@ -38,6 +43,8 @@ declare module "@babojubot/process/test-support" {
     FILE_LOGIN_PLACE: Record<string, never>;
     /** 둘째 로그인 시도가 자리에 닿기까지 기다리는 단계. */
     FILE_LOGIN_ARRIVED: Record<string, never>;
+    /** 첫 로그인 쓰기가 붙잡히기까지 기다리는 단계. */
+    FILE_LOGIN_HELD: Record<string, never>;
   }
 }
 
@@ -137,12 +144,14 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 const folders = testFolders({ tier: "quick" });
-afterEach(() => {
-  race.holdFirstWrite = undefined;
-  race.onOpen = undefined;
-  race.failAfterCreate = undefined;
-  race.published = undefined;
-  race.turnRequested = undefined;
+beforeEach(() => {
+  folders.restore(() => {
+    race.holdFirstWrite = undefined;
+    race.onOpen = undefined;
+    race.failAfterCreate = undefined;
+    race.published = undefined;
+    race.turnRequested = undefined;
+  }, "the file login double reset");
 });
 const windows = process.platform === "win32";
 const organizationId = "0b7f3c1e-0000-4000-8000-000000000002";
@@ -335,45 +344,15 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       folders.make("babojubot-attempt-"),
       "FILE_LOGIN_FOLDER"
     );
-    const secondAttempt: {
-      done?: Acquiring<Awaited<ReturnType<typeof attemptLogin>>>;
-    } = {};
     let checkedWhilePlacing = false;
-    let turnsWhileHeld: string[] = [];
     const opened: string[] = [];
-    let releaseFirst: (() => void) | undefined;
-    folders.atClose(() => releaseFirst?.());
+    const firstWriting = folders.signal();
+    const releaseFirst = folders.gate();
     race.holdFirstWrite = {
       in: placeFolder,
       hold: async (write) => {
-        // 둘째 시도가 그 자리의 차례를 청하거나(`oneAtATime`) 자리 표시가 없다고 보면 신호가 난다.
-        const secondArrived = folders.signal();
-        race.turnRequested = {
-          at: place,
-          requested: [] as string[],
-          arrived: secondArrived.fire,
-        };
-        const turn = race.turnRequested;
-        race.onOpen = {
-          in: placeFolder,
-          missing: async () => {
-            checkedWhilePlacing = true;
-            secondArrived.fire();
-          },
-          opened,
-        };
-        // 본문은 첫 시도가 끝난 뒤에 둘째 시도의 결과를 받는다.
-        const secondRun = folders.acquire(
-          () => attemptLogin(attemptAt(second), "grant-two"),
-          "ends by itself",
-          "the second login attempt"
-        );
-        secondAttempt.done = awaitedLater(secondRun);
-        releaseFirst = () => secondArrived.fire();
-        await folders.wait(secondArrived.arrived, "FILE_LOGIN_ARRIVED", {
-          unless: secondRun,
-        });
-        turnsWhileHeld = [...turn.requested];
+        firstWriting.fire();
+        await releaseFirst.wait(neverAborted);
         await write();
       },
     };
@@ -383,11 +362,44 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       "ends by itself",
       "the first login attempt"
     );
-    const placed = await folders.within(firstAttempt, "FILE_LOGIN_PLACE");
-    if (!secondAttempt.done)
-      throw new Error("the second login attempt was not started");
-    const other = await folders.within(secondAttempt.done, "FILE_LOGIN_PLACE");
-    await secondAttempt.done;
+    const placedWork = awaitedLater(
+      folders.within(firstAttempt, "FILE_LOGIN_PLACE")
+    );
+    await folders.wait(firstWriting.arrived, "FILE_LOGIN_HELD", {
+      unless: firstAttempt,
+    });
+    // 둘째 시도가 그 자리의 차례를 청하거나(`oneAtATime`) 자리 표시가 없다고 보면 신호가 난다.
+    const secondArrived = folders.signal();
+    race.turnRequested = {
+      at: place,
+      requested: [] as string[],
+      arrived: secondArrived.fire,
+    };
+    const turn = race.turnRequested;
+    race.onOpen = {
+      in: placeFolder,
+      missing: async () => {
+        checkedWhilePlacing = true;
+        secondArrived.fire();
+      },
+      opened,
+    };
+    const secondRun = folders.acquire(
+      () => attemptLogin(attemptAt(second), "grant-two"),
+      "ends by itself",
+      "the second login attempt"
+    );
+    const otherWork = awaitedLater(
+      folders.within(secondRun, "FILE_LOGIN_PLACE")
+    );
+    await folders.wait(secondArrived.arrived, "FILE_LOGIN_ARRIVED", {
+      unless: secondRun,
+    });
+    const turnsWhileHeld = [...turn.requested];
+    releaseFirst.open();
+    const placed = await placedWork;
+    const other = await otherWork;
+    await secondRun;
     expect(checkedWhilePlacing).toBe(false);
     // 첫 쓰기를 붙잡은 동안 둘째 시도가 그 자리의 차례를 청해 기다렸다(붙잡기가 실제로 그 사이를 만들었다).
     expect(turnsWhileHeld).toEqual([place]);

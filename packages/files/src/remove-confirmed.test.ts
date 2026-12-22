@@ -1,7 +1,7 @@
 import { readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmFailed, removeConfirmed } from "./remove-confirmed.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -44,8 +44,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const owner = testFolders({ tier: "quick" });
-afterEach(() => {
-  disk.linkFails = undefined;
+beforeEach(() => {
+  owner.restore(() => {
+    disk.linkFails = undefined;
+  }, "the remove confirmed double reset");
 });
 
 describe("removing a file in a place others can change, only the one confirmed", () => {
@@ -125,7 +127,7 @@ describe("removing a file in a place others can change, only the one confirmed",
       owner.acquire(work, "ends by itself", "the confirmed removal"),
       "REMOVE_CONFIRMED_REFUSED"
     );
-    if (!(failed instanceof ConfirmFailed)) throw failed;
+    assert(failed instanceof ConfirmFailed);
     return failed;
   };
   it.each([

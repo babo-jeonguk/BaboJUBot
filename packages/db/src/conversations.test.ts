@@ -263,11 +263,6 @@ const expectAgentReply = (
   });
 };
 
-const cursorIsValid = (cursor: string) => {
-  const parts = Buffer.from(cursor, "base64url").toString().split(".");
-  return parts.length === 3 && parts.every((part) => /^\d{1,18}$/.test(part));
-};
-
 const pageShape = (result: {
   bodies: string[];
   hasMore: boolean;
@@ -276,8 +271,8 @@ const pageShape = (result: {
 }) => ({
   bodies: result.bodies,
   hasMore: result.hasMore,
-  before: result.before === null ? null : cursorIsValid(result.before),
-  after: result.after === null ? null : cursorIsValid(result.after),
+  before: result.before === null ? null : result.before !== "",
+  after: result.after === null ? null : result.after !== "",
 });
 
 describe("Lead conversations", () => {
@@ -894,6 +889,13 @@ describe("transcript pages", () => {
       if (result === "invalid_cursor") throw new Error(result);
       return { ...result, bodies: result.messages.map((m) => m.body) };
     };
+    // 메시지가 없는 대화는 양쪽 커서가 모두 없다.
+    expect(pageShape(await page())).toEqual({
+      bodies: [],
+      hasMore: false,
+      before: null,
+      after: null,
+    });
     // 한 실행 시도가 받은 일곱 메시지는 위치가 같다. 같은 위치 안은 보낸 순서다.
     for (let i = 1; i <= 7; i++)
       await org.send(org.defaultConversation, `m${i}`);

@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import {
   cleanupAntigravityWorkspaces,
   createAntigravityProvider as unownedAntigravityProvider,
@@ -72,8 +72,10 @@ const stoppedBySignal = () => ({
   stopped: "limit",
 });
 const folders = testFolders({ tier: "process" });
-afterEach(() => {
-  tree = undefined;
+beforeEach(() => {
+  folders.restore(() => {
+    tree = undefined;
+  }, "the runTree double reset");
 });
 const providers = providerOwnership(folders);
 const createAntigravityProvider = providers.owning(

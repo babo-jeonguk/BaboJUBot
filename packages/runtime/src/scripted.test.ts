@@ -14,7 +14,6 @@ import {
   createScriptedRuntime,
   defaultFakeUsage,
   defaultScriptSelector,
-  demoCompletionCriteria,
   demoLeadScript,
   demoWorkerScript,
   leadReplyScript,
@@ -358,6 +357,8 @@ describe("demo Lead scenario", () => {
     "",
     "(가짜 프로바이더가 만든 예시입니다.)",
   ].join("\n");
+  const proposedCriteria =
+    "“오류 절반”을 달성했음을 보여 주는 결과 요약과 근거 산출물이 있다. (가짜 프로바이더가 목표에서 만든 예시 기준입니다.)";
   const expectedProposal = (
     goal: string,
     completionCriteria: string | null,
@@ -365,7 +366,7 @@ describe("demo Lead scenario", () => {
   ) => ({
     plan: proposalPlan(goal, feedback),
     ...(completionCriteria === null
-      ? { completionCriteria: demoCompletionCriteria(goal) }
+      ? { completionCriteria: proposedCriteria }
       : {}),
     environment: proposalEnvironment,
     template: "basic-research",
@@ -397,6 +398,7 @@ describe("demo Lead scenario", () => {
     );
     expect(calls(without)).toEqual(["request_initial_approval"]);
     expect(inputOf(without)).toEqual(expectedProposal("오류 절반", null));
+    expect(inputOf(without).completionCriteria).toContain("오류 절반");
     expect(
       without.steps.some(
         (s) =>
@@ -451,6 +453,7 @@ describe("demo Lead scenario", () => {
     expect(inputOf(resubmit)).toEqual(
       expectedProposal("오류 절반", null, "기준을 구체적으로")
     );
+    expect(inputOf(resubmit).completionCriteria).toContain("오류 절반");
   });
 
   it("reads a goal only from both `목표:` and `완료 기준:` lines", () => {

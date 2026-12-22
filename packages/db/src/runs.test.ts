@@ -1105,7 +1105,7 @@ async function failingRunFinishedEvents(
   // 걷기는 소유자의 `end`로 한 번만 한다(정리는 그 결과를 받는다).
   const fault = await owner.within(
     owner.acquire(
-      () => owner.step("DATABASE_QUERY", () => failRunEnd(t.db, runId)),
+      () => failRunEnd(t.db, runId),
       (made, deadline) => deadline.within(made.remove(), "RUNS_FAULT_REMOVE"),
       "the run end fault"
     ),

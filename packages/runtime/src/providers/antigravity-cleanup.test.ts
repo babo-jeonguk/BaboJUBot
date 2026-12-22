@@ -1,7 +1,7 @@
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { cleanupAntigravityWorkspaces } from "./antigravity.ts";
 import { ownerMark } from "./antigravity-config.ts";
 
@@ -29,8 +29,10 @@ vi.mock("./antigravity-config.ts", async (original) => {
 });
 
 const folders = testFolders({ tier: "process" });
-afterEach(async () => {
-  helper.clears = 0;
+beforeEach(() => {
+  folders.restore(() => {
+    helper.clears = 0;
+  }, "the antigravity cleanup double reset");
 });
 // 서버 시작 정리는 조직마다 별도 프로세스를 띄운다. 설정 폴더가 없는 조직까지 띄우면 조직 수만큼 시작이 느려진다.
 it("checks at server start only the organizations that have a configuration folder", async () => {

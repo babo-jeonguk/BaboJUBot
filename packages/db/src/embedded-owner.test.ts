@@ -43,12 +43,8 @@ declare module "@babojubot/process/test-support" {
     EPHEMERAL_OPTIONS: Record<string, never>;
     /** 주인 기록 폴더·파일을 쓰고 읽고 그 자리를 보는 단계. */
     OWNER_RECORD_IO: Record<string, never>;
-    /** 주인 연결에 연결하는 실제 일. */
-    OWNER_CONNECTION_CONNECT: Record<string, never>;
     /** 주인 연결 하나가 연결에 답하거나 닫히기를 기다리는 단계. */
     OWNER_CONNECTION_STATE: Record<string, never>;
-    /** 주인 연결을 실제로 끊는 일. */
-    OWNER_CONNECTION_DESTROY: Record<string, never>;
     /** 주인 연결의 닫힘을 기다리는 단계. */
     OWNER_CONNECTION_CLOSE: Record<string, never>;
     /** 다른 쪽 연결이 주인 연결에 연결되기를 기다리는 단계. */
@@ -237,29 +233,33 @@ const connectionState = (client: net.Socket) =>
 
 /**
  * 연결되면 "open", 자리가 없거나(ENOENT) 듣는 쪽이 없으면(ECONNREFUSED) "closed"다. 그 밖의 오류나 상한 초과는 확인하지 못한 것이라 시험을 실패시킨다.
- * 연결은 답을 받았든 못 받았든 끊고 그 닫힘을 같은 기다림으로 확인하며, 자리마다의 확인을 모두 끝까지 받아 실패를 함께 알린다.
- * 소유자가 이미 닫힌 정리 판정(`ownerConnectionsClosed`)도 이것으로 보므로 소유자에 맡기지 않는다.
+ * 연결은 획득으로 등록해 놓기가 끊고 닫힘을 확인하므로, 상태를 읽기 전에 실패해도 정리가 소켓을 놓는다. 자리마다의 확인을 모두 받아 실패를 함께 알린다.
  */
 async function listenedStates(): Promise<("open" | "closed")[]> {
   const checks = inject.listened.map(async (handle) => {
     const what = `the owner connection ${handle}`;
-    const { client, closed } = await owner.step(
-      "OWNER_CONNECTION_CONNECT",
-      async () => {
+    const connection = owner.acquire(
+      () => {
         const client = net.connect(handle);
-        const closed = owner.observe(client, "close");
+        const closed = new Promise<void>((resolve) =>
+          client.once("close", () => resolve())
+        );
         return { client, closed };
-      }
+      },
+      ({ client, closed }, deadline) => {
+        client.destroy();
+        return deadline.within(closed, "OWNER_CONNECTION_CLOSE");
+      },
+      what
     );
     const state = awaitedLater(
-      owner.step("OWNER_CONNECTION_STATE", () => connectionState(client))
+      owner.step("OWNER_CONNECTION_STATE", () =>
+        connectionState(connection.client)
+      )
     );
     await Promise.allSettled([state]);
-    await owner.step("OWNER_CONNECTION_DESTROY", async () => {
-      client.destroy();
-    });
     await attemptAll(
-      [() => state, () => owner.wait(closed, "OWNER_CONNECTION_CLOSE")],
+      [() => state, () => owner.end(connection)],
       `${what} was not checked`
     );
     return state;
@@ -316,7 +316,7 @@ async function collectStates(
 /** 시험 본문이 주인 연결의 상태를 본다(`listenedStates`). */
 const ownedStates = () => listenedStates();
 
-/** 제품이 들었던 주인 연결이 모두 닫혔는지 판정한다(`listenedStates`). 하나라도 열려 있으면 끝을 확인하지 못한 것이다. */
+/** 제품이 들었던 주인 연결이 모두 닫혔는지 판정한다(`listenedStatesUnder`). 하나라도 열려 있으면 끝을 확인하지 못한 것이다. */
 async function ownerConnectionsClosed(deadline: StageDeadline) {
   const states = await listenedStatesUnder(deadline);
   if (states.some((state) => state !== "closed"))

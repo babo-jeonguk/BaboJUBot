@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { gzipSync } from "node:zlib";
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import {
   createCredentialRelay,
   credentialResidue,
@@ -18,8 +18,13 @@ import {
   acquireListener,
   awaitedLater,
   neverAborted,
+  type Acquiring,
 } from "@babojubot/process/test-cleanup";
-import { loggedCodes, permissionDenial } from "@babojubot/process/test-support";
+import {
+  loggedCodes,
+  permissionDenial,
+  stageTierMs,
+} from "@babojubot/process/test-support";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { hasErrorCode } from "@babojubot/contracts";
 
@@ -50,6 +55,8 @@ declare module "@babojubot/process/test-support" {
     CREDENTIAL_RELAY_CONNECTIONS_CLOSED: Record<string, never>;
     /** 거둔 권한의 요청 일이 다 끝나기까지. */
     CREDENTIAL_RELAY_GRANT_DRAINED: Record<string, never>;
+    /** 붙잡아 둔 상류 스트림의 끝이 나가기까지. */
+    CREDENTIAL_RELAY_ECHO_END: Record<string, never>;
   }
 }
 // 연결 실패 무장은 이 파일의 시험 자원 소유자가 맡아, 시험마다 그 정리의 첫 동기 단계에서 끝낸다.
@@ -90,6 +97,9 @@ async function upstream() {
   const streams: http.ServerResponse[] = [];
   const seenChanged = new EventEmitter();
   const closedChanged = new EventEmitter();
+  const echoRead = owner.gate();
+  // 붙잡은 스트림의 끝은 상류가 얻은 일이다: 시험 본문이 그 끝을 단계로 확인한다.
+  const echoEnds: Acquiring<unknown>[] = [];
   const { url, server } = await listen((req, res) => {
     seen.push({ method: req.method!, url: req.url!, headers: req.headers });
     seenChanged.emit("seen");
@@ -131,7 +141,17 @@ async function upstream() {
       // 원본이 두 조각에 걸쳐 온다.
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write(`data: got ${echoed.slice(0, 6)}`);
-      setTimeout(() => res.end(`${echoed.slice(6)} end\n\n`), 50);
+      echoEnds.push(
+        owner.acquire(
+          (signal) =>
+            echoRead.wait(signal).then(() => {
+              if (!res.destroyed) res.end(`${echoed.slice(6)} end\n\n`);
+            }),
+          "ends by itself",
+          "the echo stream end",
+          { cancel: { endMs: stageTierMs.step } }
+        )
+      );
       return;
     }
     if (req.url?.startsWith("/base/v1/compressed")) {
@@ -168,6 +188,12 @@ async function upstream() {
     streams,
     server,
     opened: () => opened,
+    finishEchoStream: () => echoRead.open(),
+    echoStreamEnded: async () => {
+      const ending = echoEnds.shift();
+      assert(ending, "the echo stream was not requested");
+      await owner.within(ending, "CREDENTIAL_RELAY_ECHO_END");
+    },
     whenClosed: async (count: number) => {
       while (closed.length < count) {
         const observed = owner.observe(closedChanged, "closed");
@@ -347,15 +373,20 @@ const scope = (signal = new AbortController().signal) => ({ signal });
 const cutBySocket = (error: unknown) =>
   error instanceof TypeError && hasErrorCode("UND_ERR_SOCKET")(error.cause);
 
-async function received(response: Response) {
+async function received(response: Response, onFirstChunk?: () => void) {
   const decoder = new TextDecoder();
   const reader = response.body!.getReader();
   let text = "";
+  let first = true;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) return { text, cut: false };
       text += decoder.decode(value, { stream: true });
+      if (first) {
+        first = false;
+        onFirstChunk?.();
+      }
     }
   } catch (error) {
     if (cutBySocket(error)) return { text, cut: true };
@@ -686,8 +717,10 @@ describe("the credential relay", () => {
     expect(error.cut).toBe(true);
     // 원본의 앞부분이 한 조각 끝에 오면, 원본인지 알 수 있을 때까지 그 부분을 내보내지 않는다.
     const stream = await received(
-      await send(url, grant.token, "/v1/echo-stream")
+      await send(url, grant.token, "/v1/echo-stream"),
+      () => up.finishEchoStream()
     );
+    await up.echoStreamEnded();
     expect(stream.text).not.toContain("real-a");
     expect(stream.cut).toBe(true);
     // 본문에서 찾은 반향마다 거르개가 멈춘 까닭을 한 번 남긴다(머리의 반향은 본문을 넘기기 전에 거부한다).
@@ -946,7 +979,7 @@ describe("the credential relay's per-connection differences", () => {
   });
 
   it("never returns an injected secret taken from a credential document, in a header, an error body or across stream chunks", async () => {
-    const { relay, url } = await setup({
+    const { up, relay, url } = await setup({
       profile: documentProfile,
       credential: async () => document(),
     });
@@ -959,8 +992,10 @@ describe("the credential relay's per-connection differences", () => {
     );
     expect(error.text).not.toContain("real-access-token");
     const stream = await received(
-      await send(url, grant.token, "/v1/echo-stream")
+      await send(url, grant.token, "/v1/echo-stream"),
+      () => up.finishEchoStream()
     );
+    await up.echoStreamEnded();
     expect(stream.text).not.toContain("real-access-token");
     expect(stream.text).not.toContain("access-token");
     expect(stream.cut).toBe(true);

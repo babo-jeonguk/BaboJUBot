@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileLinks, loggedCodes } from "@babojubot/process/test-support";
 import { ownedSpy, sameAs, testFolders } from "@babojubot/process/testing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { publishFile } from "./index.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -56,10 +56,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const owner = testFolders({ tier: "quick" });
-afterEach(() => {
-  failing.writeAfterCreate = undefined;
-  failing.rename = undefined;
-  failing.rm = undefined;
+beforeEach(() => {
+  owner.restore(() => {
+    failing.writeAfterCreate = undefined;
+    failing.rename = undefined;
+    failing.rm = undefined;
+  }, "the publish failure double reset");
 });
 const code = (value: string) =>
   Object.assign(new Error(`failed with ${value}`), { code: value });

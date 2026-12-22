@@ -12,8 +12,10 @@ import {
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
 import {
+  lineMatching,
   loggedCodes,
   manualClock,
+  OutputLines,
   ReadyLineFailure,
 } from "@babojubot/process/test-support";
 import {
@@ -26,8 +28,8 @@ import {
 import {
   failureOf,
   ownedSpy,
-  readyLine,
   testFolders,
+  TestResourceFailure,
 } from "@babojubot/process/testing";
 import {
   activationPauseMs,
@@ -74,6 +76,8 @@ declare module "@babojubot/process/test-support" {
     OPENCODE_RUN_BEGAN: Record<string, never>;
     /** 완료한 요청의 타이머가 시계에 남았는지 보는 단계. */
     OPENCODE_TIMER_SCHEDULED: Record<string, never>;
+    /** 시뮬레이터가 주소 줄을 알리기까지. */
+    OPENCODE_SIMULATOR_ADDRESS: Record<string, never>;
     /** 가짜 서버의 요청 계약 확인 HTTP 요청. */
     OPENCODE_SIMULATOR_REQUEST: Record<string, never>;
     /** 다른 실행이 끝나기 전에 경합 도착 신호를 기다리는 단계. */
@@ -1451,7 +1455,30 @@ describe("the OpenCode simulator's request contract", () => {
         }
       )
     );
-    const line = await readyLine(child, addressLine);
+    const lines = new OutputLines(child);
+    const line = await folders
+      .wait(
+        folders.observe(lines, "line", { until: lineMatching(addressLine) }),
+        "OPENCODE_SIMULATOR_ADDRESS",
+        { unless: folders.observe(lines, "end") }
+      )
+      .then(
+        ([line]) => line,
+        (failure: unknown) => {
+          if (
+            failure instanceof TestResourceFailure &&
+            failure.detail.code === "ENDED_BEFORE_ARRIVAL"
+          )
+            throw new ReadyLineFailure({
+              code: "EXITED",
+              shown: String(addressLine),
+            });
+          throw failure;
+        }
+      )
+      .finally(() => {
+        lines.close();
+      });
     const printed = orIfUnreadable(
       () => JSON.parse(line) as unknown,
       undefined

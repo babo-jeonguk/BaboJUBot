@@ -190,8 +190,7 @@ it.skipIf(process.platform === "win32")(
     await listening;
     const settling = awaitedLater(rounds.settle());
     await folders.wait(caught.arrived, "CLOSABLE_CLOSE");
-    await clock.whenScheduled(stageTierMs.step);
-    await Promise.resolve();
+    await clock.whenOnlyScheduled(stageTierMs.step);
     clock.advance(stageTierMs.step);
     const errors = await settling;
     expect(errors).toEqual([

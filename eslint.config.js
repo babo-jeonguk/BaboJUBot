@@ -415,6 +415,7 @@ export default defineConfig([
     rules: {
       "tests/no-monkey-patch": "error",
       "tests/no-untiered-entry": "error",
+      "tests/owned-test-shape": "error",
     },
   },
   {
@@ -427,6 +428,8 @@ export default defineConfig([
     rules: {
       "tests/launch-through-own-child": "error",
       "tests/no-untiered-entry": "error",
+      "tests/owned-test-shape": "error",
+      "tests/no-tick-wait": "error",
     },
   },
   {

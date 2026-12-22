@@ -6,7 +6,7 @@ import {
   ownedSpy,
   testFolders,
 } from "@babojubot/process/testing";
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { loggedCodes } from "@babojubot/process/test-support";
 import { recordProcess } from "./recovery.ts";
 
@@ -99,10 +99,12 @@ function startLater() {
 
 const withoutProc = process.platform === "linux" ? "darwin" : process.platform;
 const folders = testFolders({ tier: "process" });
-afterEach(async () => {
-  vi.useRealTimers();
-  rename.blocked = undefined;
-  rename.removal = undefined;
+beforeEach(() => {
+  folders.restore(() => {
+    vi.useRealTimers();
+    rename.blocked = undefined;
+    rename.removal = undefined;
+  }, "the recovery save double reset");
 });
 async function running() {
   const home = await folders.within(

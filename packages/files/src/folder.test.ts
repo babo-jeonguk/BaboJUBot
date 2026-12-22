@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { failureOf, testFolders } from "@babojubot/process/testing";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { FolderStepRefused, inFolder } from "./index.ts";
 import { folderOpening } from "./fifo-test-support.ts";
 
@@ -212,6 +212,6 @@ async function stepRefusal(work: () => Promise<unknown>) {
     owner.acquire(work, "ends by itself", "the folder step"),
     "FOLDER_REACH"
   );
-  if (!(failed instanceof FolderStepRefused)) throw failed;
+  assert(failed instanceof FolderStepRefused);
   return failed;
 }

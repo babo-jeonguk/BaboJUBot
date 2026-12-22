@@ -1,5 +1,6 @@
+import http from "node:http";
 import { hasErrorCode } from "@babojubot/contracts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
@@ -10,6 +11,13 @@ import {
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
 import { attachedRelayHub, request } from "./test-support.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 가짜 peer가 세션에 들어가 프롬프트를 받기까지. */
+    ACP_PEER_ENTERED: Record<string, never>;
+  }
+}
 
 const owner = testFolders({ tier: "process" });
 
@@ -36,21 +44,43 @@ it("stops an ACP session left running and confirms its end before the round clos
     rounds.owner.make("runtime-helpers-owner-"),
     "ACP_FOLDER"
   );
+  const entered = rounds.owner.signal();
+  const entry = await acquireListener(
+    rounds.owner,
+    () =>
+      http.createServer((_req, res) => {
+        entered.fire();
+        res.writeHead(200);
+        res.end("ok");
+      }),
+    { port: 0, host: "127.0.0.1" },
+    "the ACP session entry"
+  );
+  const address = entry.address();
+  if (!address || typeof address === "string")
+    throw new Error("the ACP session entry has no port");
   const { script } = await writeRecordingAcpPeer(rounds.owner, root, {
     expectedArgs: ["acp"],
     body: [
       "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
       "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 's-running' } });",
+      `  else if (msg.method === 'session/prompt') await fetch(${JSON.stringify(`http://127.0.0.1:${address.port}/`)});`,
     ].join("\n"),
   });
+  let ended = false;
   const run = awaitedLater(
     runOwnedAcpSession(
       rounds.owner,
       testAcpSessionOptions(root, [process.execPath, script]),
       { ...request(), workspace: acpWorkspace(root) }
-    )
+    ).then((value) => {
+      ended = true;
+      return value;
+    })
   );
+  await rounds.owner.wait(entered.arrived, "ACP_PEER_ENTERED");
   expect(await rounds.settle()).toEqual([]);
+  expect(ended).toBe(true);
   const { result } = await run;
   expect(result).toEqual({
     stopReason: "cancelled",

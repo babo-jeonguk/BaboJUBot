@@ -2022,6 +2022,171 @@ function knownUnchanged(identifier, kind) {
  * 시험 밖에 정의한 도움 함수의 대입·읽기, 함수에 넘기거나 다른 이름에 담은 그릇, 함수가 돌려준 값(소유자·도움 객체)의 상태는
  * 따라가지 않는다.
  */
+const afterEachNames = new Set(["afterEach"]);
+const promiseRejectionHandler = (fn) => {
+  const call = fn.parent;
+  if (
+    call?.type !== "CallExpression" ||
+    call.callee.type !== "MemberExpression"
+  )
+    return false;
+  const method = call.callee.property;
+  if (method.type !== "Identifier") return false;
+  return (
+    (method.name === "catch" && call.arguments[0] === fn) ||
+    (method.name === "then" && call.arguments[1] === fn)
+  );
+};
+const insideFailureHandler = (node) => {
+  for (let at = node.parent; at; at = at.parent) {
+    if (at.type === "CatchClause") return true;
+    if (isFunction(at)) return promiseRejectionHandler(at);
+  }
+  return false;
+};
+const tickSchedulers = new Set(["setImmediate", "nextTick", "queueMicrotask"]);
+/** `new Promise((resolve) => setImmediate(resolve))`처럼 다음 틱에 풀리기만 하는 Promise. */
+const tickPromise = (argument) => {
+  if (
+    argument.type !== "NewExpression" ||
+    argument.callee.type !== "Identifier" ||
+    argument.callee.name !== "Promise"
+  )
+    return false;
+  const [executor] = argument.arguments;
+  if (!executor || !isFunction(executor)) return false;
+  const body =
+    executor.body.type === "BlockStatement" && executor.body.body.length === 1
+      ? executor.body.body[0].type === "ExpressionStatement"
+        ? executor.body.body[0].expression
+        : undefined
+      : executor.body;
+  if (body?.type !== "CallExpression") return false;
+  const { callee } = body;
+  const name =
+    callee.type === "Identifier"
+      ? callee.name
+      : callee.type === "MemberExpression" &&
+          callee.property.type === "Identifier"
+        ? callee.property.name
+        : undefined;
+  return name !== undefined && tickSchedulers.has(name);
+};
+const isTick = (argument) =>
+  (argument.type === "Literal" && argument.value === null) ||
+  (argument.type === "Identifier" && argument.name === "undefined") ||
+  (argument.type === "CallExpression" &&
+    argument.callee.type === "MemberExpression" &&
+    argument.callee.object.type === "Identifier" &&
+    argument.callee.object.name === "Promise" &&
+    argument.callee.property.type === "Identifier" &&
+    argument.callee.property.name === "resolve" &&
+    argument.arguments.length === 0) ||
+  tickPromise(argument);
+
+/** 소유자 엔진으로 옮긴 시험에서 리뷰가 거듭 잡은 모양을 막는다. */
+const ownedTestShape = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "keep tests on the owner: no afterEach resets, no owner step inside an acquisition start, and no rethrow used as a type check",
+    },
+    schema: [],
+    messages: {
+      afterEach:
+        'afterEach는 소유자의 정리보다 먼저 돌아, 정리가 아직 쓰는 대역·결함·환경을 먼저 되돌릴 수 있습니다. 되돌리기는 beforeEach에서 소유자에 맨 먼저 맡기세요(`beforeEach(() => owner.restore(() => { … }, "…"))`, 맨 나중에 돕니다).',
+      stepInAcquire:
+        "획득의 시작이 소유자 단계를 감싸면 획득은 단계의 Promise를 받고, 단계가 먼저 시한에 닿으면 늦게 끝난 실제 일의 놓기를 아무도 맡지 않습니다. 실제 일을 획득의 시작에 바로 두고 기다림은 `owner.within(acquisition, CODE)`로 하세요.",
+      rethrow:
+        "`if (!(x instanceof C)) throw x`는 x가 undefined(정상으로 끝남)일 때 undefined를 던져, 그것을 받는 쪽이 실패를 잃을 수 있습니다. 형 확인은 `assert(x instanceof C)`로 하세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    return {
+      CallExpression(node) {
+        if (
+          hookOf(
+            originOf(sourceCode.getScope(node.callee), node.callee),
+            afterEachNames
+          ) !== undefined
+        )
+          context.report({ node, messageId: "afterEach" });
+        if (
+          node.callee.type === "MemberExpression" &&
+          node.callee.property.type === "Identifier" &&
+          node.callee.property.name === "step"
+        ) {
+          for (let at = node.parent; at; at = at.parent) {
+            if (!isFunction(at)) continue;
+            const call = at.parent;
+            if (
+              call?.type === "CallExpression" &&
+              call.arguments[0] === at &&
+              call.callee.type === "MemberExpression" &&
+              call.callee.property.type === "Identifier" &&
+              call.callee.property.name === "acquire"
+            )
+              context.report({ node, messageId: "stepInAcquire" });
+            break;
+          }
+        }
+      },
+      IfStatement(node) {
+        const { test } = node;
+        if (
+          test.type !== "UnaryExpression" ||
+          test.operator !== "!" ||
+          test.argument.type !== "BinaryExpression" ||
+          test.argument.operator !== "instanceof" ||
+          test.argument.left.type !== "Identifier"
+        )
+          return;
+        const thrown =
+          node.consequent.type === "ThrowStatement"
+            ? node.consequent
+            : node.consequent.type === "BlockStatement" &&
+                node.consequent.body.length === 1 &&
+                node.consequent.body[0].type === "ThrowStatement"
+              ? node.consequent.body[0]
+              : undefined;
+        if (
+          thrown?.argument?.type !== "Identifier" ||
+          thrown.argument.name !== test.argument.left.name ||
+          insideFailureHandler(node)
+        )
+          return;
+        context.report({ node, messageId: "rethrow" });
+      },
+    };
+  },
+};
+
+/** 사건 대신 틱 수를 세는 기다림. 소유자 엔진 자체의 "아직 끝나지 않음" 시험처럼 기다릴 사건이 없는 곳에는 켜지 않는다. */
+const noTickWait = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "wait for the event a test needs instead of counting microtasks or ticks",
+    },
+    schema: [],
+    messages: {
+      tick: "마이크로태스크·틱 수를 세는 기다림은 기다리는 사건을 보지 않습니다. 그 사건(신호·gate 도착, `whenScheduled`·`whenOnlyScheduled`, 소유자의 관찰)을 기다리세요.",
+    },
+  },
+  create(context) {
+    return {
+      "ExpressionStatement > AwaitExpression"(node) {
+        if (isTick(node.argument)) context.report({ node, messageId: "tick" });
+      },
+    };
+  },
+};
+
 const noStateBetweenTests = {
   meta: {
     /** @type {"problem"} */
@@ -5100,5 +5265,7 @@ export default {
     "no-static-import-in-setup": noStaticImportInSetup,
     "no-untiered-entry": noUntieredEntry,
     "launch-through-own-child": launchThroughOwnChild,
+    "owned-test-shape": ownedTestShape,
+    "no-tick-wait": noTickWait,
   },
 };

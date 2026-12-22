@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { claudeModels, claudeModelsFor } from "./claude-models.ts";
 import { request, claudeCallLimits } from "./test-support.ts";
@@ -23,8 +23,10 @@ const createClaudeProvider = providers.owning(
   claudeCallLimits
 );
 
-afterEach(() => {
-  vi.unstubAllEnvs();
+beforeEach(() => {
+  folders.restore(() => {
+    vi.unstubAllEnvs();
+  }, "the environment reset");
 });
 const additional = "BABOJUBOT_CLAUDE_ADDITIONAL_MODELS";
 

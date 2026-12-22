@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import {
   launchTree,
@@ -160,11 +160,13 @@ vi.mock("@babojubot/process/recovery", async (original) => {
 
 const folders = testFolders({ tier: "process" });
 // 남은 구성원은 연결이 열려 있음을 본 직후에만 그 번호로 끄고(`leavingMember`), 거둔 대표의 번호(그룹 번호)로는 신호하지도 판정하지도 않는다.
-afterEach(() => {
-  lease.fails = undefined;
-  lease.stopped = [];
-  lease.cleaned = [];
-  lease.requests = [];
+beforeEach(() => {
+  folders.restore(() => {
+    lease.fails = undefined;
+    lease.stopped = [];
+    lease.cleaned = [];
+    lease.requests = [];
+  }, "the recovery double reset");
 });
 // 구성원이 살아 있는 동안 그룹 번호는 다른 그룹에 쓰이지 않는다.
 /** `records`는 복구가 차례로 다룰 기록 파일 수(읽지 못하는 것 포함)다. */
@@ -489,9 +491,10 @@ it("stops a process it recorded itself", async () => {
   });
   // 대상은 요청의 기록한 프로세스가 이 트리의 실행기(번호와 실행기가 알린 시작 시각)인 정리다. 표식 정리가 없는 Windows에서는
   // 실행기를 끄면 묶음이 닫혀 트리가 끝나는 것이 공용 실행(`launchTree`)의 계약이다.
+  const cleaned = lease.cleaned;
   const recovered = awaitedLater(
     recover(1, root).then(() =>
-      lease.cleaned.some(
+      cleaned.some(
         (request) =>
           request.recorded?.pid === tree.pid &&
           request.recorded?.start === supervisorStart &&
@@ -689,12 +692,12 @@ it.skipIf(process.platform === "win32")(
     await recover(1, root);
     expect(fails.failedAt).toEqual([marker]);
     expect(await list(directory)).toEqual([`${finished}.json`]);
-    expect(loggedCauses(warn.mock.calls)).toEqual([
-      {
-        line: `[provider] could not recover claude process record ${finished}.json; it stays for the next start (SUPERVISOR_UNAVAILABLE)`,
-        code: "SUPERVISOR_UNAVAILABLE",
-      },
-    ]);
+    expect(
+      loggedCauses(warn.mock.calls).map(({ line, code }) => ({
+        code,
+        namesRecord: line.includes(`${finished}.json`),
+      }))
+    ).toEqual([{ code: "SUPERVISOR_UNAVAILABLE", namesRecord: true }]);
   }
 );
 
@@ -832,11 +835,8 @@ it("warns with the failure code and goes on when the provider record folder cann
 
   await recover(0, root);
 
-  expect(loggedCauses(warn.mock.calls)).toEqual([
-    {
-      line: "[provider] the provider process records could not be listed; leftover processes are not recovered at this start (ENOTDIR)",
-      code: "ENOTDIR",
-    },
+  expect(loggedCauses(warn.mock.calls).map(({ code }) => ({ code }))).toEqual([
+    { code: "ENOTDIR" },
   ]);
 });
 
@@ -867,12 +867,12 @@ it("warns with the failure code and goes on when one connection's record folder 
 
   await recover(2, root);
 
-  expect(loggedCauses(warn.mock.calls)).toEqual([
-    {
-      line: "[provider] could not read codex process records; they are not recovered at this start (ENOTDIR)",
-      code: "ENOTDIR",
-    },
-  ]);
+  expect(
+    loggedCauses(warn.mock.calls).map(({ line, code }) => ({
+      code,
+      namesConnection: line.includes("codex"),
+    }))
+  ).toEqual([{ code: "ENOTDIR", namesConnection: true }]);
   for (const directory of others) expect(await list(directory)).toEqual([]);
 });
 

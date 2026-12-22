@@ -7,6 +7,7 @@ import {
   createScriptedRuntime,
   type FakeProviderSettings,
 } from "./scripted.ts";
+import { realClock, type Clock } from "@babojubot/process";
 
 /** DB migration 0021이 이 열 전에 생긴 에이전트·실행에 넣은 값이라 바꾸지 않는다. */
 export const fakeProviderId = "fake";
@@ -67,32 +68,39 @@ const withVisibleName = ({ id, label }: ModelOption): ModelOption => ({
   label: label.trim() || id,
 });
 
+const unrefable = (handle: unknown): handle is { unref(): unknown } =>
+  handle instanceof Object &&
+  "unref" in handle &&
+  typeof handle.unref === "function";
+
 async function refreshModels(
   connection: ProviderConnection,
   state: ModelListState,
-  fetchLimitMs: number
+  fetchLimitMs: number,
+  clock: Clock
 ) {
   const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: unknown;
   try {
     const fetched = await Promise.race([
       connection.listModels!(controller.signal),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
+        timer = clock.setTimeout(() => {
           reject(new Error("model list timed out"));
           controller.abort();
         }, fetchLimitMs);
-        timer.unref();
+        // 뒤에서 받는 목록의 시한이 서버가 끝나는 것을 붙잡지 않게 한다(실제 타이머에만 있는 기능).
+        if (unrefable(timer)) timer.unref();
       }),
     ]);
     if (fetched.length) {
       state.models = fetched.map(withVisibleName);
-      state.fetchedAt = Date.now();
+      state.fetchedAt = clock.now();
     }
   } catch (error) {
     console.warn(`[providers] ${connection.id} model list unavailable`, error);
   } finally {
-    clearTimeout(timer);
+    clock.clearTimeout(timer);
   }
 }
 
@@ -104,11 +112,13 @@ export async function listProviderModels(
     maxAgeMs = 5 * 60 * 1000,
     fetchLimitMs = 60_000,
     fresh = false,
+    clock = realClock,
   }: {
     timeoutMs?: number;
     maxAgeMs?: number;
     fetchLimitMs?: number;
     fresh?: boolean;
+    clock?: Clock;
   } = {}
 ): Promise<ModelOption[]> {
   const fixed = [...connection.models];
@@ -123,7 +133,7 @@ export async function listProviderModels(
     !fresh &&
     current.models &&
     current.fetchedAt !== undefined &&
-    Date.now() - current.fetchedAt < maxAgeMs &&
+    clock.now() - current.fetchedAt < maxAgeMs &&
     maxAgeMs > 0
   )
     return current.models;
@@ -131,18 +141,19 @@ export async function listProviderModels(
   current.refreshing ??= refreshModels(
     connection,
     current,
-    fetchLimitMs
+    fetchLimitMs,
+    clock
   ).finally(() => {
     current.refreshing = undefined;
   });
   if (answer) return answer;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: unknown;
   await Promise.race([
     current.refreshing,
     new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, timeoutMs);
+      timer = clock.setTimeout(resolve, timeoutMs);
     }),
   ]);
-  clearTimeout(timer);
+  clock.clearTimeout(timer);
   return current.models ?? fixed;
 }

@@ -1414,7 +1414,7 @@ it("names what the test was waiting for and every acquisition still in progress 
     () => undefined,
     (error: unknown) => error
   );
-  if (!(failure instanceof StageTimeout)) throw failure;
+  assert(failure instanceof StageTimeout);
   expect(stagesOf(failure)).toEqual({
     waiting: [{ code: "TIERED_ACQUIRED", progress: "none" }],
     inProgress: [

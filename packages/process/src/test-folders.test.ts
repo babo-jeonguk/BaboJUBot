@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { EventEmitter, once } from "node:events";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { removeFolder } from "./remove-folder.ts";
 import { testFolders } from "./test-folders.ts";
 import { awaitedLater } from "./test-cleanup.ts";
@@ -266,28 +266,27 @@ it("hands back what a synchronous start returned, releases it, and throws what a
 
 // 놓을 것 없이 끝나기만 하면 되는 것(제품 호출)은 `"ends by itself"`로 맡긴다: 정리는 그 끝을 확인한 뒤에만 폴더를 지운다.
 it("waits for an acquisition that ends by itself before removing the folders", async () => {
-  const rounds = opened();
+  // 지우기가 불린 때 호출이 이미 끝났는지를 지우기 자리에서 적는다: 정리가 호출의 끝을 기다리지 않으면 false가 남는다.
+  let answered = false;
+  const removedAfterAnswer: boolean[] = [];
+  const rounds = opened({
+    removeFolder: async (folder: string) => {
+      removedAfterAnswer.push(answered);
+      await removeFolder(folder);
+    },
+  });
   const owner = rounds.owner;
-  const root = await owner.within(
-    owner.make("test-folders-"),
-    "TEST_FOLDERS_FOLDER_MADE"
-  );
+  await owner.within(owner.make("test-folders-"), "TEST_FOLDERS_FOLDER_MADE");
   const call = Promise.withResolvers<string>();
-  const order: string[] = [];
   const calling = awaitedLater(
     owner.acquire(() => call.promise, "ends by itself")
   );
-  const cleaning = awaitedLater(
-    rounds.finish("passed").then(() => {
-      order.push(existsSync(root) ? "cleaned with folder" : "cleaned");
-    })
-  );
-  await Promise.resolve();
-  expect(existsSync(root)).toBe(true);
+  const cleaning = awaitedLater(rounds.finish("passed"));
+  answered = true;
   call.resolve("answered");
   expect(await calling).toBe("answered");
   await cleaning;
-  expect(order).toEqual(["cleaned"]);
+  expect(removedAfterAnswer).toEqual([true]);
 });
 
 // 획득이 시작한 일은 그 획득의 회차에 묶인다. 앞 시험의 획득이 남긴 늦은 일이 다음 시험이 새로 연 회차에 등록되면, 끝난 시험의 것이
@@ -980,7 +979,7 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
         ms: 50,
       })
     );
-    if (!(timedOut instanceof StageTimeout)) throw timedOut;
+    assert(timedOut instanceof StageTimeout);
     // 시한이 그 시작의 끝 확인에서 났는지는 진행 중 등록부의 이름으로 가린다.
     expect(
       timedOut.inProgress.map(({ kind, what }) => ({

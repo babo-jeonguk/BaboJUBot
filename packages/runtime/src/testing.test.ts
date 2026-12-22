@@ -6,6 +6,7 @@ import {
   stageTierMs,
 } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { expect, it } from "vitest";
 
 declare module "@babojubot/process/test-support" {
@@ -80,6 +81,9 @@ const monitorEvents = (stderr: string) =>
     .split("\n")
     .filter((line) => line.startsWith("@failure "))
     .map((line) => JSON.parse(line.slice("@failure ".length)) as unknown);
+const processingFailurePrefix = "Error: 가짜 HTTP 서버가";
+const processingFailureLines = (stderr: string) =>
+  stderr.split("\n").filter((line) => line.startsWith(processingFailurePrefix));
 
 /**
  * `line(text)`는 자식이 끝난 뒤에도 출력이 끝날 때까지 읽는다(`OutputLines`).
@@ -104,7 +108,10 @@ async function startFake() {
       until: lineMatching("listening"),
     }),
     "TESTING_SERVER_READY",
-    { cap: stageTierMs.boot }
+    {
+      cap: stageTierMs.boot,
+      unless: programs.observe(outLines, "end"),
+    }
   );
   const line = (text: string) =>
     programs
@@ -112,14 +119,10 @@ async function startFake() {
         programs.observe(outLines, "line", {
           until: lineMatching(text),
         }),
-        "TESTING_SERVER_LINE"
+        "TESTING_SERVER_LINE",
+        { unless: programs.observe(outLines, "end") }
       )
-      .then(() => text)
-      .catch((error: unknown) => {
-        throw new Error(`fake server did not print "${text}": ${stderr}`, {
-          cause: error,
-        });
-      });
+      .then(() => text);
   return {
     port: Number(stdout.split("\n")[0]),
     ended: async () =>
@@ -131,23 +134,30 @@ async function startFake() {
 }
 
 async function rawRequest(port: number, text: string) {
-  const connection = programs.acquire(
-    () => {
-      const socket = net.connect(port, "127.0.0.1");
-      // 소켓을 만들자마자 닫힘을 듣는다: 정리가 끊은 소켓의 닫힘을 놓치지 않는다.
-      const closed = new Promise<void>((resolve) =>
-        socket.once("close", () => resolve())
-      );
-      return { socket, closed };
-    },
-    async ({ socket, closed }, deadline) => {
-      socket.destroy();
-      await deadline.within(closed, "TESTING_SOCKET_CLOSE");
-    },
-    "the raw request socket"
-  );
-  await programs.wait(
-    programs.observe(connection.socket, "connect"),
+  const connection = await programs.within(
+    programs.acquire(
+      () =>
+        new Promise<{ socket: net.Socket; closed: Promise<void> }>(
+          (resolve, reject) => {
+            const socket = net.connect(port, "127.0.0.1");
+            // 소켓을 만들자마자 닫힘을 듣는다: 정리가 끊은 소켓의 닫힘을 놓치지 않는다.
+            const closed = new Promise<void>((resolveClosed) =>
+              socket.once("close", () => resolveClosed())
+            );
+            const failed = (error: Error) => reject(error);
+            socket.once("connect", () => {
+              socket.off("error", failed);
+              resolve({ socket, closed });
+            });
+            socket.once("error", failed);
+          }
+        ),
+      async ({ socket, closed }, deadline) => {
+        socket.destroy();
+        await deadline.within(closed, "TESTING_SOCKET_CLOSE");
+      },
+      "the raw request socket"
+    ),
     "TESTING_SOCKET_CONNECT"
   );
   await programs.step("TESTING_REQUEST", async () => {
@@ -195,11 +205,12 @@ it("answers a failed fake-server handler with a 500 and reports the failure as a
 
 it("still reports a handler failure that comes after the client left before the reply", async () => {
   const fake = await startFake();
+  const arrived = awaitedLater(fake.line("arrived"));
   const socket = await rawRequest(
     fake.port,
     "GET /fail-after-leave HTTP/1.1\r\nHost: x\r\n\r\n"
   );
-  await fake.line("arrived");
+  await arrived;
   await programs.step("TESTING_REQUEST", async () => {
     socket.destroy();
   });
@@ -218,16 +229,18 @@ it("still reports a handler failure that comes after the client left before the 
 
 it("does not report the client's own cancellation while the handler reads the request", async () => {
   const fake = await startFake();
+  const reading = awaitedLater(fake.line("reading"));
   const socket = await rawRequest(
     fake.port,
     "POST /read-body HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\npartial"
   );
-  await fake.line("reading");
+  await reading;
+  const requestClosed = awaitedLater(fake.line("request closed"));
   await programs.step("TESTING_REQUEST", async () => {
     socket.destroy();
   });
   // 서버가 끊긴 요청을 처리한 뒤에 끝내라고 한다. 그 사이 실패를 알렸다면 자식은 그 오류로 먼저 끝난다.
-  await fake.line("request closed");
+  await requestClosed;
   const bye = await programs.step("TESTING_REQUEST", () =>
     fetch(`http://127.0.0.1:${fake.port}/exit`)
   );
@@ -235,4 +248,5 @@ it("does not report the client's own cancellation while the handler reads the re
   expect(body).toBe("bye");
   expect(await fake.ended()).toBe(0);
   expect(monitorEvents(fake.stderr())).toEqual([]);
+  expect(processingFailureLines(fake.stderr())).toEqual([]);
 });
