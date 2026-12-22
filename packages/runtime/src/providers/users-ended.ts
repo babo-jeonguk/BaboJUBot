@@ -53,10 +53,6 @@ export function recordProcessUsers(
   runs.set(run, endFromEvidence(run.done, [relayEvidence(relay), local]));
 }
 
-export function recordRunUsers(run: object, ended: Promise<void>) {
-  runs.set(run, ended);
-}
-
 /**
  * 내부 전용: 실행 시도가 설비를 더 쓰지 않게 된 때. 중계를 닫고 그 중계가 시작한 일이 끝나고, 트리 끄기 시도가 끝나고, 출력이
  * 닫히고, 받은 프레임의 처리가 다 끝난 뒤다. 컨테이너 지우기는 기다리지 않는다. 중계의 끝을 모르면 실행 시도의 끝(`done`)과 같다.
@@ -204,14 +200,6 @@ export function trackProbeUsers<T>(
     )
   );
   return running;
-}
-
-/** 제품 쪽: 제어 객체가 없는 호출은 그 호출이 돌려준 Promise에 쓰는 쪽의 끝을 단다. */
-export function recordCallUsers(
-  call: Promise<unknown>,
-  ended: Promise<void>
-): void {
-  callEnds.set(call, ended);
 }
 
 /** 도움 쪽: 호출이 돌려준 Promise에 단 쓰는 쪽의 끝. 달지 않았으면 없다. */

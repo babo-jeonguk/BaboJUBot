@@ -21,8 +21,13 @@ import { TreeStopFailure, reportAfter, treeStopMs } from "@babojubot/process";
 import { fakeDeclarations } from "../testing.ts";
 import { request } from "./test-support.ts";
 import { publishCallPlans } from "./call-plans.ts";
-import { callUsers, recordCallUsers, recordRunUsers } from "./users-ended.ts";
+import {
+  callUsers,
+  recordProcessUsers,
+  trackProbeUsers,
+} from "./users-ended.ts";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
+import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import {
   StageTimeout,
   entryState,
@@ -49,11 +54,14 @@ declare module "@babojubot/process/test-support" {
     TEST_FOLDERS_FOLDER_READY: Record<string, never>;
     /** 맡긴 제공자 호출의 거절을 받는 바깥 단계. */
     TEST_FOLDERS_CALL_REFUSED: Record<string, never>;
+    /** 시험 호출의 중계를 닫기까지. */
+    TEST_FOLDERS_RELAY_CLOSE: Record<string, never>;
   }
 }
 
 // 폴더·프로그램 정리 자체의 시험은 @babojubot/process의 test-folders.test.ts에 있고, 여기는 프로바이더 연결 맡기기만 본다.
 const outer = testFolders({ tier: "quick" });
+const relayHub = sharedRelayHub(outer);
 /**
  * 가짜 실행은 멈춤 신호를 받으면 곧 끝나고, 그 밖의 가짜 호출·실행 시도·끼워 넣기는 바로 끝난다.
  * 단계·호출의 선언 상한은 그 단계 티어 하나다.
@@ -546,7 +554,16 @@ function stagedRun(broken: boolean, recorded = true) {
     done: whole.wait(neverAborted).then(() => ({ broken })),
   };
   // 제품의 실행 시도처럼 쓰는 쪽의 끝을 같은 기록에 단다.
-  if (recorded) recordRunUsers(run, users.wait(neverAborted));
+  if (recorded)
+    recordProcessUsers(
+      run,
+      undefined,
+      Promise.resolve({
+        stopped: true,
+        outputClosed: true,
+        frames: users.wait(neverAborted),
+      })
+    );
   return { run, users, whole, ended };
 }
 const stagedRunLimits = { endMs: 200_000, usersMs: 79_000 };
@@ -621,50 +638,69 @@ it("fails a run attempt registered in stages by name when it reports broken", as
 function recordedCall(records: boolean) {
   const users = outer.gate();
   const whole = outer.gate();
-  const call = () => {
-    const running = whole.wait(neverAborted).then(() => "probed");
-    if (records) recordCallUsers(running, users.wait(neverAborted));
-    return running;
-  };
+  const call = () =>
+    trackProbeUsers((opened) => {
+      if (records) {
+        const relay = relayHub.open({
+          identity: { organizationId: "organization", agentId: "agent" },
+          required: [],
+        });
+        const closing = outer.step("TEST_FOLDERS_RELAY_CLOSE", () =>
+          relay.close()
+        );
+        opened(
+          relay,
+          users.wait(neverAborted).then(() => true)
+        );
+        return closing
+          .then(() => whole.wait(neverAborted))
+          .then(() => "probed");
+      }
+      return whole.wait(neverAborted).then(() => "probed");
+    });
   return { call, users, whole };
 }
 
-it.each([
-  { records: true, ends: "users" as const },
-  { records: false, ends: "whole" as const },
-])(
-  "registers a call that returns its users' end in stages, so the releases wait for the $ends end (records: $records)",
-  async ({ records, ends }) => {
-    const clock = manualClock();
-    const rounds = testedRoundsOn(outer, clock, "process");
-    const owned = providerOwnership(rounds.owner);
-    const order: string[] = [];
-    const released = outer.signal();
-    rounds.owner.acquire(
-      () => "listener",
-      async () => {
-        order.push("listener released");
-        released.fire();
-      },
-      "a listener"
-    );
-    const made = recordedCall(records);
-    const called = awaitedLater(
-      owned.ownCallInStages(neverAborted, made.call, stagedRunLimits)
-    );
-    const settling = awaitedLater(rounds.settle());
-    await outer.step("TEST_FOLDERS_SCHEDULED", () =>
-      clock.whenScheduled(stagedRunLimits.usersMs)
-    );
-    expect(order).toEqual([]);
-    made[ends].open();
-    await outer.wait(released.arrived, "TEST_FOLDERS_RELEASE");
-    made.users.open();
-    made.whole.open();
-    expect(await called).toBe("probed");
-    expect(await settling).toEqual([]);
-  }
+/** 맡긴 호출의 쓰는 쪽 끝을 단계로 기다리는 장면. 정리의 놓기는 `ends` 쪽 끝이 와야 시작한다. */
+async function callInStages(records: boolean, ends: "users" | "whole") {
+  const clock = manualClock();
+  const rounds = testedRoundsOn(outer, clock, "process");
+  const owned = providerOwnership(rounds.owner);
+  const order: string[] = [];
+  const released = outer.signal();
+  rounds.owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+      released.fire();
+    },
+    "a listener"
+  );
+  const made = recordedCall(records);
+  const called = awaitedLater(
+    owned.ownCallInStages(neverAborted, made.call, stagedRunLimits)
+  );
+  const settling = awaitedLater(rounds.settle());
+  await outer.step("TEST_FOLDERS_SCHEDULED", () =>
+    clock.whenScheduled(stagedRunLimits.usersMs)
+  );
+  expect(order).toEqual([]);
+  made[ends].open();
+  await outer.wait(released.arrived, "TEST_FOLDERS_RELEASE");
+  made.users.open();
+  made.whole.open();
+  expect(await called).toBe("probed");
+  expect(await settling).toEqual([]);
+}
+
+// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행): 격리 검사와 그 중계는 Linux·macOS에서만 연다.
+it.skipIf(process.platform === "win32")(
+  "registers a call that returns its users' end in stages, so the releases wait for the users' end",
+  () => callInStages(true, "users")
 );
+
+it("registers a call that returns no users' end in stages, so the releases wait for the whole end", () =>
+  callInStages(false, "whole"));
 
 const treeStopLimitMs = reportAfter(treeStopMs);
 const treeStop = { stopMs: treeStopLimitMs, TreeStopFailure };
