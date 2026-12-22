@@ -49,6 +49,8 @@ declare module "@babojubot/process/test-support" {
     TEST_DATABASE_READY: Record<string, never>;
     /** 시험 DB에 실제 질의하거나 그 질의의 거절을 받기를 기다리는 바깥 단계. */
     TEST_DATABASE_QUERY_DONE: Record<string, never>;
+    /** 시험 대상 회차에서 시험 DB를 시험 중간에 닫기까지 기다리는 바깥 단계. */
+    TEST_DATABASE_CLOSED: Record<string, never>;
     /** 시험 대상 회차에서 곁 DB의 준비와 마이그레이션이 끝나기를 기다리는 바깥 단계. */
     TEST_DATABASE_SIDE_READY: Record<string, never>;
   }
@@ -243,7 +245,10 @@ it("closes the test database mid-test through its owner and drops it at the clea
     ),
     "TEST_DATABASE_QUERY_DONE"
   );
-  await test.end(database);
+  await outer.wait(
+    outer.observe(test.end(database), "the test database closing mid-test"),
+    "TEST_DATABASE_CLOSED"
+  );
   // 닫힌 풀은 질의를 받지 않는다. DB는 정리가 지운다(확인 뒤 놓기).
   const failed = await outer.wait(
     outer.observe(
