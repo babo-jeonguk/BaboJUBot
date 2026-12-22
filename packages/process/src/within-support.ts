@@ -217,6 +217,10 @@ export interface StageCodes {
   TREE_RUN_END: Record<string, never>;
   /** `ownedConnect`의 CONNECT가 답을 받기까지. */
   CONNECT_ANSWER: Record<string, never>;
+  /** 시험이 연 소켓이 연결되기까지. */
+  SOCKET_CONNECT: Record<string, never>;
+  /** 시험이 연 소켓에 쓴 것이 다 나가기까지. */
+  SOCKET_SEND: Record<string, never>;
   /** 스위트 전체가 쓰는 자원을 준비하기까지(`runSuiteSetup`). */
   SUITE_PREPARE: Record<string, never>;
   /** 테스트 실행 단위 폴더를 만드는 단계(`acquireRunFolder`). */

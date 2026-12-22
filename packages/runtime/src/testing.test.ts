@@ -5,7 +5,7 @@ import {
   OutputLines,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import { ownedSocket, testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { expect, it } from "vitest";
 
@@ -19,10 +19,6 @@ declare module "@babojubot/process/test-support" {
     TESTING_SERVER_LINE: Record<string, never>;
     /** 가짜 HTTP 서버가 종료하고 출력이 닫히기까지. */
     TESTING_SERVER_END: Record<string, never>;
-    /** 원시 요청 소켓이 연결되기까지. */
-    TESTING_SOCKET_CONNECT: Record<string, never>;
-    /** 원시 요청 소켓이 닫히기까지. */
-    TESTING_SOCKET_CLOSE: Record<string, never>;
     /** 실제 HTTP 요청·본문. */
     TESTING_REQUEST: Record<string, never>;
     /** 응답 본문 읽기. */
@@ -134,35 +130,13 @@ async function startFake() {
 }
 
 async function rawRequest(port: number, text: string) {
-  const connection = await programs.within(
-    programs.acquire(
-      () =>
-        new Promise<{ socket: net.Socket; closed: Promise<void> }>(
-          (resolve, reject) => {
-            const socket = net.connect(port, "127.0.0.1");
-            // 소켓을 만들자마자 닫힘을 듣는다: 정리가 끊은 소켓의 닫힘을 놓치지 않는다.
-            const closed = new Promise<void>((resolveClosed) =>
-              socket.once("close", () => resolveClosed())
-            );
-            const failed = (error: Error) => reject(error);
-            socket.once("connect", () => {
-              socket.off("error", failed);
-              resolve({ socket, closed });
-            });
-            socket.once("error", failed);
-          }
-        ),
-      async ({ socket, closed }, deadline) => {
-        socket.destroy();
-        await deadline.within(closed, "TESTING_SOCKET_CLOSE");
-      },
-      "the raw request socket"
-    ),
-    "TESTING_SOCKET_CONNECT"
+  const connection = ownedSocket(
+    programs,
+    () => net.connect(port, "127.0.0.1"),
+    "the raw request socket"
   );
-  await programs.step("TESTING_REQUEST", async () => {
-    connection.socket.write(text);
-  });
+  await connection.connected();
+  await connection.send(text);
   return connection.socket;
 }
 

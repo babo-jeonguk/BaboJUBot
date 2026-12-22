@@ -2,7 +2,12 @@ import net from "node:net";
 import { isDisconnect } from "@babojubot/contracts";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
-import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  ownedSocket,
+  sameAs,
+  testFolders,
+} from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
 import {
@@ -16,16 +21,12 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 대역 Postgres에 묻는 제품 호출 하나(제품 상한은 시험 시계로 지난다). */
     LOCAL_SQL_CALL: Record<string, never>;
-    /** 대역 Postgres에 시험 소켓으로 프레임을 보내는 단계. */
-    LOCAL_SQL_FAKE_SEND: Record<string, never>;
     /** 대역 Postgres가 예상하지 않은 프레임을 거절하기까지. */
     LOCAL_SQL_FAKE_WAIT: Record<string, never>;
     /** 대역 Postgres가 시작 메시지를 받기까지. */
     LOCAL_SQL_FAKE_STARTUP: Record<string, never>;
     /** 대역 Postgres의 소켓 오류가 실패로 알려지기까지. */
     LOCAL_SQL_FAKE_SOCKET_WAIT: Record<string, never>;
-    /** 대역 Postgres에 붙은 시험 소켓이 닫히기를 기다리는 단계. */
-    LOCAL_SQL_FAKE_CLOSE: Record<string, never>;
   }
 }
 
@@ -250,13 +251,17 @@ async function fakePostgres(script: Script) {
   );
   const { port } = server.address() as net.AddressInfo;
   const failed = Promise.withResolvers<never>();
+  const recordedFailure = owner.observe(
+    failed.promise,
+    "the fake Postgres failure"
+  );
   rejectFailure = (detail, cause) =>
     failed.reject(new FakePostgresFailure(detail, cause));
   return {
     url: `postgres://postgres:postgres@127.0.0.1:${port}/postgres`,
     seen,
     received: (event: string) => arrival(event).promise,
-    failed: failed.promise,
+    failed: recordedFailure,
     failSocket: (error: Error) => {
       if (!accepted) throw new Error("the fake Postgres has no client socket");
       accepted.destroy(error);
@@ -281,42 +286,25 @@ async function fakeFrameFailure(frames: Buffer) {
     terminate: "close",
   });
   const port = Number(new URL(fake.url).port);
-  const failed = owner.observe(fake.failed, "a frame of the fake Postgres");
+  const failed = fake.failed;
   const terminated = owner.observe(
     fake.received("terminate"),
     "the fake Postgres terminate"
   );
-  const client = owner.acquire(
-    () => {
-      const socket = net.connect(port, "127.0.0.1");
-      const closed = Promise.withResolvers<void>();
-      socket.once("close", () => closed.resolve());
-      return { socket, closed: closed.promise };
-    },
-    ({ socket, closed }, deadline) => {
-      socket.destroy();
-      return deadline.within(closed, "LOCAL_SQL_FAKE_CLOSE");
-    },
+  const client = ownedSocket(
+    owner,
+    () => net.connect(port, "127.0.0.1"),
     "the raw Postgres client"
   );
-  await owner.step(
-    "LOCAL_SQL_FAKE_SEND",
-    () =>
-      new Promise<void>((resolve, reject) => {
-        client.socket.once("error", reject);
-        client.socket.write(frames, (error) => {
-          if (error) reject(error);
-          else resolve();
-        });
-      })
-  );
+  await client.connected();
+  await client.send(frames);
   const failure = await owner
     .wait(failed, "LOCAL_SQL_FAKE_WAIT", { unless: terminated })
     .then(
       () => undefined,
       (error: unknown) => error
     );
-  await owner.end(client);
+  await owner.end(client.socket);
   return failure;
 }
 
@@ -542,35 +530,18 @@ describe("local SQL on the embedded cluster", () => {
       terminate: "close",
     });
     const port = Number(new URL(fake.url).port);
-    const failed = owner.observe(fake.failed, "the fake Postgres socket");
+    const failed = fake.failed;
     const started = owner.observe(
       fake.received("startup"),
       "the fake Postgres startup"
     );
-    const client = owner.acquire(
-      () => {
-        const socket = net.connect(port, "127.0.0.1");
-        const closed = Promise.withResolvers<void>();
-        socket.once("close", () => closed.resolve());
-        return { socket, closed: closed.promise };
-      },
-      ({ socket, closed }, deadline) => {
-        socket.destroy();
-        return deadline.within(closed, "LOCAL_SQL_FAKE_CLOSE");
-      },
+    const client = ownedSocket(
+      owner,
+      () => net.connect(port, "127.0.0.1"),
       "the raw Postgres client"
     );
-    await owner.step(
-      "LOCAL_SQL_FAKE_SEND",
-      () =>
-        new Promise<void>((resolve, reject) => {
-          client.socket.once("error", reject);
-          client.socket.write(startup(196608), (error) => {
-            if (error) reject(error);
-            else resolve();
-          });
-        })
-    );
+    await client.connected();
+    await client.send(startup(196608));
     await owner.wait(started, "LOCAL_SQL_FAKE_STARTUP");
     const socketError = Object.assign(new Error("the fake's socket broke"), {
       code: "EIO",
@@ -580,7 +551,7 @@ describe("local SQL on the embedded cluster", () => {
       () => undefined,
       (error: unknown) => error
     );
-    await owner.end(client);
+    await owner.end(client.socket);
     expect(failure).toEqual(
       failureOf(FakePostgresFailure, {
         code: "SOCKET_ERROR",

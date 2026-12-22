@@ -5,7 +5,7 @@ export {
   ownedStep,
   testFolders,
 } from "./test-folders.ts";
-export { ownedConnect } from "./test-connect.ts";
+export { ownedConnect, ownedSocket } from "./test-connect.ts";
 export { runSuiteSetup } from "./runner-adapter-support.ts";
 export { failureOf, sameAs } from "./failure-of-support.ts";
 export { pollUntil, pollWithin } from "./within-support.ts";

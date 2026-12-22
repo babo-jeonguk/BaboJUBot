@@ -7,7 +7,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   attemptAll,
   destinationSchema,
-  isDisconnect,
   egressRefusalMessages,
   type Destination,
   type EgressRefusal,
@@ -22,6 +21,7 @@ import {
 import {
   failureOf,
   ownedConnect,
+  ownedSocket,
   ownedSpy,
   TestAcquireFailure,
   TestResourceFailure,
@@ -129,28 +129,7 @@ declare module "@babojubot/process/test-support" {
 // 대역이 붙잡는 것(gate·콜백 안 기다림)을 쓰는 시험은 `holdsTest`로 둔다: 정리의 첫 동기 단계가 그것을 풀어야 hub 닫기가 걸리지 않는다.
 const folders = testFolders({ tier: "quick" });
 function connected(connect: () => net.Socket, what: string) {
-  return folders.acquire(
-    () => {
-      const socket = connect();
-      // 끊김이 아닌 오류는 닫힘의 실패로 남겨, 그 닫힘을 기다리는 단계나 정리가 받는다.
-      let broke: { error: unknown } | undefined;
-      socket.on("error", (error) => {
-        if (!isDisconnect(error)) broke ??= { error };
-      });
-      const closed = new Promise<void>((resolve, reject) =>
-        socket.once("close", () => {
-          if (broke === undefined) resolve();
-          else reject(broke.error);
-        })
-      );
-      return { socket, closed };
-    },
-    async ({ socket, closed }, deadline) => {
-      socket.destroy();
-      await deadline.within(closed, "CLOSABLE_CLOSE");
-    },
-    what
-  );
+  return ownedSocket(folders, connect, what);
 }
 const holdsTest = holdingTest(folders);
 
@@ -1595,16 +1574,18 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     // 중계는 받은 역방향 연결을 이 컴퓨터의 연결 하나에 하나씩 쓰고 요청은 `agent: false`라 요청마다 새 연결이므로 짝 둘을 연다.
     // 처리기 안에서 소켓을 얻지 않는다: 정리가 시작된 뒤 새 소켓을 얻는 길을 없앤다.
     for (const pair of ["first", "second"]) {
-      const reverse = acquireClosable(
+      const reverseConnection = ownedSocket(
         folders,
         () => net.connect(path.join(relay.directory, "inbound.sock")),
         `the ${pair} reverse connection from the container side`
       );
-      const local = acquireClosable(
+      const localConnection = ownedSocket(
         folders,
         () => net.connect(service.port, "127.0.0.1"),
         `the ${pair} connection to the server inside the container`
       );
+      const reverse = reverseConnection.socket;
+      const local = localConnection.socket;
       reverse.pipe(local).pipe(reverse);
     }
     const origin = await folders.within(originOf(relay), "RELAY_ORIGIN");
