@@ -168,10 +168,14 @@ it("holds a gated point until its gate opens and never counts a release as an ar
   await observed(secondH.released, "the second h request passed");
 
   const k = "k";
-  const heldK = enterFixturePoint(p.address, "at-k", k);
-  await observed(heldK.recorded, "the k-gated point was recorded");
-  expect(p.release(k)).toBe(1);
-  await observed(heldK.released, "the k-gated point was released");
+  const firstK = enterFixturePoint(p.address, "at-k", k);
+  const secondK = enterFixturePoint(p.address, "at-k", k);
+  await observed(firstK.recorded, "the first k-gated point was recorded");
+  await observed(secondK.recorded, "the second k-gated point was recorded");
+  expect(p.release(k)).toBe(2);
+  await observed(firstK.released, "the first k-gated point was released");
+  await observed(secondK.released, "the second k-gated point was released");
+  expect(p.release(k)).toBe(0);
 });
 
 it("succeeds when the run already arrived and ended before reached is called", async () => {
@@ -298,6 +302,16 @@ it("refuses a request without an event or with a body without counting it", asyn
     ).rejects.toEqual(protocol("", 400)),
   ]);
 
+  const run = sceneRound.owner.acquire(
+    async () => sentinel,
+    "ends by itself",
+    "a run that ends after the malformed requests"
+  );
+  expect(await sceneRound.owner.within(run, runStage)).toBe(sentinel);
+  await expect(p.reached("", stage, { endsWith: run })).rejects.toEqual(
+    endedBefore(stage, sentinel)
+  );
+
   const raw = ownedSocket(
     folders,
     () => net.connect({ host: "127.0.0.1", port: p.address.port }),
@@ -308,18 +322,29 @@ it("refuses a request without an event or with a body without counting it", asyn
     scene: p.address.scene,
     event: "with-body",
   });
-  await raw.send(
-    `POST /point?${query} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx`
+  const status = await folders.step(
+    "FIXTURE_POINT_PASS",
+    () =>
+      new Promise<number | undefined>((resolve, reject) => {
+        const request = http.request(
+          {
+            method: "POST",
+            path: `/point?${query}`,
+            headers: { connection: "close", "content-length": "1" },
+            createConnection: () => raw.socket,
+          },
+          (response) => {
+            response.resume();
+            resolve(response.statusCode);
+          }
+        );
+        request.on("error", reject);
+        request.end("x");
+      })
   );
-  raw.socket.resume();
+  expect(status).toBe(400);
   await observed(raw.closed, "the point request with a body closed");
 
-  const run = sceneRound.owner.acquire(
-    async () => sentinel,
-    "ends by itself",
-    "a run that ends after the bodied request"
-  );
-  expect(await sceneRound.owner.within(run, runStage)).toBe(sentinel);
   await expect(
     p.reached("with-body", stage, { endsWith: run })
   ).rejects.toEqual(endedBefore(stage, sentinel));
