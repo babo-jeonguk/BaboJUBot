@@ -60,7 +60,7 @@ pnpm dev
 | `pnpm check:rules` | lint 규칙 회귀(`scripts/*lint-rules.test.mjs`, `scripts/eslint-imports.test.mjs`)와 접근 모양 생성기 시험(`scripts/lint-access-shapes.test.mjs`). 규칙이 필요할 때만 타입 정보를 생성합니다(`scripts/lint-rule-testing.mjs`). |
 | `pnpm check:agents` | worker 실행 시간 한도·종료, 시도·멈춤 판정, 변경 인수 검사(`.agents/scripts/*.test.ts`)를 실행합니다. |
 | `pnpm check:scripts` | CI·보고 회귀 검사(테스트 집계, 실패 이유 분류, 미배정 macOS 재시도·건너뛰기, 내려받기 재시도, 실행 판정, 파일 경계 결과표, E2E 결과 판정, 묶음 실행·통과 수 판정, 바뀐 파일 범위, 게시문 검사)와 실제 프로바이더·장애 검사 도구 시험(`scripts/live/*.test.mjs`)을 실행합니다. |
-| `pnpm verify:changed` | 새로 추가된 JS 파일이 있으면 이름을 알리고 실패합니다(새 스크립트·시험은 TypeScript로 작성; `scripts/javascript-files.ts`). 이 작업 폴더에서 마지막으로 모두 통과한 커밋(없으면 `origin/main`과의 merge-base) 뒤로 바뀐 것을 봅니다: 바뀐 파일을 lint하고, `pnpm typecheck`와 필요한 `pnpm check` 부분을 돌리고, 바뀐 패키지 안에서 관련된 시험만 돌립니다. CI에 맡긴 묶음과 파일 이름을 출력합니다. 공용 설정이 바뀌면 시험 없이 `pnpm lint`·`pnpm typecheck`·`pnpm check` 전체를 돌립니다. `--base <ref>`는 그 ref와 비교하고, `--dry-run`은 계획만 출력합니다. |
+| `pnpm verify:changed` | 새로 추가된 JS 파일이 있으면 이름을 알리고 실패합니다(새 스크립트·시험은 TypeScript로 작성; `scripts/javascript-files.ts`). 이 작업 폴더에서 마지막으로 모두 통과한 커밋(없으면 `origin/main`과의 merge-base) 뒤로 바뀐 것을 봅니다: 바뀐 파일을 lint하고, `pnpm typecheck`와 필요한 `pnpm check` 부분을 돌리고, 바뀐 패키지 안에서 관련된 시험만 돌립니다. CI에 맡긴 묶음과 파일 이름을 출력합니다. 공용 설정이 바뀌면 `pnpm lint`·`pnpm typecheck`·`pnpm check` 전체를 돌리고 패키지 시험과 나머지 묶음은 CI에 맡깁니다. `--base <ref>`는 HEAD와 그 ref의 merge-base와 비교하며 마지막으로 통과한 커밋을 옮기지 않고, `--dry-run`은 계획만 출력합니다. |
 
 **`pnpm install` 주의사항:** `pnpm-workspace.yaml`의 `onlyBuiltDependencies`로 `@embedded-postgres/*`의 postinstall만 실행합니다. 이 스크립트가 Postgres native library의 심볼릭 링크를 생성하므로 `--ignore-scripts`로 설치하면 embedded Postgres가 뜨지 않습니다. 내장 Postgres는 묶여 온 `pg_ctl`로 켜고 끄므로 Windows 관리자 계정에서도 동작합니다.
 

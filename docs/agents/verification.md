@@ -19,7 +19,7 @@ Defines when to run checks, completion gates, and when prior check results may b
 | Build or runtime environment | `pnpm build` and relevant runtime verification |
 | Browser behavior | Relevant E2E specs plus live screen interaction verification |
 
-Apply every matching row. When shared config changes, `pnpm verify:changed` runs the full `pnpm lint`, `pnpm typecheck`, and `pnpm check` and leaves the tests to CI. CI runs every suite on every push and is the merge evidence; a local pass never replaces it. Changes to organization lifecycle, approval, or isolation contracts also require verifying their core scenarios. Resolve the root cause of every failure.
+Apply every matching row. When shared config changes, `pnpm verify:changed` runs the full `pnpm lint`, `pnpm typecheck`, and `pnpm check` (including the script and agent tool tests) and leaves the package tests and the other suites to CI. CI runs every suite on every push and is the merge evidence; a local pass never replaces it. Changes to organization lifecycle, approval, or isolation contracts also require verifying their core scenarios. Resolve the root cause of every failure.
 
 ## Reusing Results
 
