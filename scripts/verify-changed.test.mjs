@@ -7,10 +7,10 @@ import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import { testSuites } from "./test-suites.ts";
 import { isTestFile } from "./test-files.mjs";
-import { renderAdvance, verifiedRef } from "./verify-base.ts";
+import { renderAdvance, renderBase, verifiedRef } from "./verify-base.ts";
 import {
   VerifyUsage,
   failureText,
@@ -110,6 +110,39 @@ test("renders each verify failure and the outcome as its exact text", () => {
   assert.equal(
     renderOutcome(["pnpm lint", "pnpm test"]),
     "실패한 명령:\npnpm lint\npnpm test\n"
+  );
+});
+
+test("renders the plan, base and advance as their exact text", () => {
+  assert.equal(
+    renderPlan({ commit: "abc1234", source: "ref" }, 2, {
+      commands: ["pnpm check:docs"],
+      deferred: {
+        suites: ["server"],
+        files: ["docker/runner/Dockerfile"],
+      },
+    }),
+    "기준: abc1234 (마지막 검증 기준)\n바뀐 파일 2개 → 명령 1개\npnpm check:docs\nCI에 맡긴 묶음: server\nCI에 맡긴 파일: docker/runner/Dockerfile\n"
+  );
+  assert.equal(
+    renderAdvance({ code: "HELD", reason: "FAILED" }),
+    "검증 기준 유지: FAILED\n"
+  );
+  assert.equal(
+    renderAdvance({ code: "ADVANCED", commit: "abc1234" }),
+    "검증 기준 갱신: abc1234\n"
+  );
+  assert.equal(
+    renderBase({ commit: "abc1234", source: "ref" }),
+    "기준: abc1234 (마지막 검증 기준)\n"
+  );
+  assert.equal(
+    renderBase({ commit: "abc1234", source: "option" }),
+    "기준: abc1234 (--base 옵션)\n"
+  );
+  assert.equal(
+    renderBase({ commit: "abc1234", source: "merge-base" }),
+    "기준: abc1234 (origin/main 공통 조상)\n"
   );
 });
 
@@ -469,11 +502,29 @@ ownedTest(
 
     const failing = await docsRepository(owner, {
       checkDocs: 'node -e "process.exit(1)"',
-      checkComments: "node -e 0",
+      checkComments: `node -e "require('node:fs').writeFileSync('.git/comments-ran', '')"`,
     });
     const failed = await run(owner, failing.cwd, []);
     assert.equal(failed.status, 1);
     assert.equal(verified(failing.cwd), "");
+    assert.equal(
+      entryState(path.join(failing.cwd, ".git/comments-ran")),
+      "present"
+    );
+    // 사이에는 pnpm이 자식 명령의 머리말을 같은 stdout에 쓰므로 앞·끝만 exact로 본다.
+    const start = renderPlan(
+      { commit: failing.base, source: "merge-base" },
+      1,
+      {
+        commands: [docs, comments],
+        deferred: { suites: suiteNames, files: [] },
+      }
+    );
+    const end =
+      renderOutcome(["pnpm check:docs"]) +
+      renderAdvance({ code: "HELD", reason: "FAILED" });
+    assert.equal(failed.stdout.slice(0, start.length), start);
+    assert.equal(failed.stdout.slice(-end.length), end);
 
     const moving = await docsRepository(owner, {
       checkDocs: "node -e 0",
