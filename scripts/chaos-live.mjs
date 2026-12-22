@@ -161,6 +161,8 @@ if (checked.problem) {
       title: s.title,
       optional: !!s.optional,
       outcome: "not_run",
+      code: "PREFLIGHT_UNREADY",
+      what: null,
       reason: checked.problem,
       checks: [],
     })),

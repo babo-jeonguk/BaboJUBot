@@ -1,13 +1,32 @@
-import { callArming } from "@babojubot/process/call-arming";
-import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
-import { loggedCodes, type Deadline } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import {
+  callArming,
+  type TieredArmingOwner,
+} from "@babojubot/process/call-arming";
+import {
+  acquireListener,
+  awaitedLater,
+  type StageDeadline,
+} from "@babojubot/process/test-cleanup";
+import { loggedCodes } from "@babojubot/process/test-support";
+import {
+  failureOf,
+  ownedSpy,
+  sameAs,
+  testFolders,
+} from "@babojubot/process/testing";
 import net from "node:net";
 import type pg from "pg";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openDatabase, withClient } from "./client.ts";
 import { clusterUrl, type EmbeddedCluster } from "./embedded.ts";
-import { testClusterPort, testDatabaseStartMs } from "./testing.ts";
+import { testClusterPort } from "./testing.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 한 번만 쓰는 연결이 맡은 일을 끝내기까지. */
+    OPEN_FAILURES_CLIENT: Record<string, never>;
+  }
+}
 
 // DB를 여는 단계(cluster 시작 → DB 연결 → migration)와 닫는 단계에서 실패를 일부러 일으킨다. cluster는 시험 실행이 띄운
 // 공용 cluster(globalSetup)를 가리키는 가짜로 바꿔 정지 횟수와 정지 실패를 시험이 정한다.
@@ -24,13 +43,8 @@ type Fault = {
   clientEndFails?: Error;
   failedAt: unknown[];
 };
-const faultCalls = callArming<Fault>();
-const owner = testFolders();
-beforeEach(() => {
-  owner.own(async () => {
-    vi.restoreAllMocks();
-  }, "restoring the console doubles");
-});
+const faultCalls = callArming<Fault, TieredArmingOwner>();
+const owner = testFolders({ tier: "process" });
 
 vi.mock("./embedded.ts", async (importOriginal) => {
   const real = await importOriginal<typeof import("./embedded.ts")>();
@@ -140,43 +154,46 @@ type Opened = Awaited<ReturnType<typeof openDatabase>>;
 function opened(
   fault: Fault,
   {
-    release = (handle, deadline) =>
-      deadline.within(handle.close(), "the database to close", {
-        progress: handle.progress,
-      }),
     failedRelease,
   }: {
-    release?: (handle: Opened, deadline: Deadline) => Promise<unknown>;
     failedRelease?: (
       failure: unknown,
       handle: Opened,
-      deadline: Deadline
+      deadline: StageDeadline
     ) => Promise<unknown>;
   } = {}
 ) {
   return owner.acquire(
     () => faultCalls.run(fault, () => openDatabase(embedded), owner),
-    release,
+    (handle, deadline) =>
+      deadline.within(handle.close(), "DATABASE_CLOSE", {
+        progress: handle.progress,
+      }),
     "the opened database",
-    // 끝 확인 시한은 본문이 열기를 기다리는 상한(`testDatabaseStartMs`)과 같은 이름이다.
-    { failedRelease, startMs: testDatabaseStartMs }
+    { failedRelease }
   );
 }
 
-/** 기대한 거절이라 정리는 다시 알리지 않는다. 상한은 시험 cluster에서 DB를 여는 상한(`testDatabaseStartMs`)이다. */
+/** 기대한 거절이라 정리는 다시 알리지 않는다. */
 function refusedOpen(fault: Fault) {
-  return owner.rejection(
-    opened(fault),
-    testDatabaseStartMs,
-    "the database opened despite the injected failure"
-  );
+  return owner.rejection(opened(fault), "DATABASE_OPEN");
 }
 
 /** console.error·warn으로 남긴 값들. 정리 실패가 원래 오류와 따로 기록됐는지 본다. */
 function logged() {
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = ownedSpy(owner, () =>
+    vi.spyOn(console, "error").mockImplementation(() => {})
+  );
+  const warn = ownedSpy(owner, () =>
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+  );
   return () => [...error.mock.calls, ...warn.mock.calls];
+}
+
+/** 실제 오류의 원인 코드. 오류가 아니거나 코드가 없는 실패는 그대로 던진다. */
+function errorCodeOf(failure: unknown) {
+  if (!(failure instanceof Error) || !("code" in failure)) throw failure;
+  return { code: failure.code };
 }
 
 const embedded = { embedded: { dataDir: "unused", persistent: true } };
@@ -186,7 +203,7 @@ describe("opening a database that fails", () => {
     const startError = new Error("injected: Postgres did not start");
     const fault: Fault = { start: startError, failedAt: [] };
 
-    expect(await refusedOpen(fault)).toBe(startError);
+    expect(await refusedOpen(fault)).toEqual(sameAs(startError));
     expect(fault.failedAt).toEqual([`start ${embedded.embedded.dataDir}`]);
   });
 
@@ -195,9 +212,9 @@ describe("opening a database that fails", () => {
     const listener = await droppingListener();
     const cluster = fakeCluster(failedAt, listener.port);
 
-    expect(await refusedOpen({ start: cluster, failedAt })).toMatchObject({
-      code: "ECONNRESET",
-    });
+    expect(
+      errorCodeOf(await refusedOpen({ start: cluster, failedAt }))
+    ).toEqual({ code: "ECONNRESET" });
     expect(listener.dropped).toEqual([listener.port]);
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual([]);
@@ -213,9 +230,9 @@ describe("opening a database that fails", () => {
     const cluster = fakeCluster(failedAt, listener.port, stopError);
     const logs = logged();
 
-    expect(await refusedOpen({ start: cluster, failedAt })).toMatchObject({
-      code: "ECONNRESET",
-    });
+    expect(
+      errorCodeOf(await refusedOpen({ start: cluster, failedAt }))
+    ).toEqual({ code: "ECONNRESET" });
     expect(listener.dropped).toEqual([listener.port]);
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual([`stop ${cluster.port}`]);
@@ -229,7 +246,7 @@ describe("opening a database that fails", () => {
 
     expect(
       await refusedOpen({ start: cluster, migration: migrationError, failedAt })
-    ).toBe(migrationError);
+    ).toEqual(sameAs(migrationError));
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual(["migrate"]);
   });
@@ -246,7 +263,7 @@ describe("opening a database that fails", () => {
 
     expect(
       await refusedOpen({ start: cluster, migration: migrationError, failedAt })
-    ).toBe(migrationError);
+    ).toEqual(sameAs(migrationError));
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual(["migrate", `stop ${cluster.port}`]);
     expect(loggedCodes(logs())).toEqual(["EMBEDDED_STOP_TIMEOUT"]);
@@ -272,24 +289,23 @@ describe("closing a database that fails", () => {
     // 뒤에 남는 기록(`pool end …`, 대역은 실제 닫기가 끝난 뒤에 실패한다)이 있고 가짜 cluster의 정지를 한 번 불렀다(실패의 종류는
     // 보지 않는다).
     const handle = await opened(fault, {
-      failedRelease: async (_failure, closed) => {
+      failedRelease: async (failure, closed) => {
         if (
           !failedAt.includes(`pool end ${closed.url}`) ||
           cluster.stop.mock.calls.length !== 1
         )
-          throw new Error(
-            "the database did not close its pool and stop its cluster"
-          );
+          throw failure;
       },
     });
     const closing = awaitedLater(
       faultCalls.run(fault, () => owner.end(handle), owner)
     );
 
-    await expect(closing).rejects.toBeInstanceOf(AggregateError);
-    await expect(closing).rejects.toMatchObject({
-      errors: [poolError, stopError],
-    });
+    await expect(closing).rejects.toEqual(
+      failureOf(AggregateError, {
+        errors: [sameAs(poolError), sameAs(stopError)],
+      })
+    );
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual([
       `pool end ${handle.url}`,
@@ -309,22 +325,28 @@ describe("a one-off connection that fails", () => {
     const used: pg.Client[] = [];
     const logs = logged();
 
-    await expect(
-      faultCalls.run(
-        fault,
-        () =>
-          withClient(
-            clusterUrl(testClusterPort(), "postgres"),
-            async (client) => {
-              used.push(client);
-              throw workError;
-            }
-          ),
-        owner
-      )
-    ).rejects.toBe(workError);
-    expect(fault.failedAt).toEqual(used);
+    const failed = await owner.step("OPEN_FAILURES_CLIENT", () =>
+      faultCalls
+        .run(
+          fault,
+          () =>
+            withClient(
+              clusterUrl(testClusterPort(), "postgres"),
+              async (client) => {
+                used.push(client);
+                throw workError;
+              }
+            ),
+          owner
+        )
+        .then(
+          () => new Error("the one-off connection's work did not fail"),
+          (failure: unknown) => failure
+        )
+    );
+    expect(failed).toEqual(sameAs(workError));
     expect(used).toHaveLength(1);
+    expect(fault.failedAt).toEqual([sameAs(used[0])]);
     expect(loggedCodes(logs())).toEqual(["ECONNRESET"]);
   });
 });

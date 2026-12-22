@@ -1,14 +1,12 @@
 import { EventEmitter, once } from "node:events";
-import { existsSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { finished } from "node:stream/promises";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   attemptAll,
   destinationSchema,
-  isDisconnect,
   egressRefusalMessages,
   type Destination,
   type EgressRefusal,
@@ -18,19 +16,23 @@ import {
   acquireClosable,
   acquireListener,
   awaitedLater,
-  ownedStep,
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
 import {
-  drivenTestFolders,
   failureOf,
   ownedConnect,
+  ownedSocket,
   ownedSpy,
   TestAcquireFailure,
   TestResourceFailure,
   testFolders,
 } from "@babojubot/process/testing";
-import { outerMarginMs, within } from "@babojubot/process/test-support";
+import {
+  entryState,
+  manualClock,
+  stageTierMs,
+  testedRoundsOn,
+} from "@babojubot/process/test-support";
 import {
   answeringNamesDuring,
   failingConnectsDuring,
@@ -42,13 +44,18 @@ import {
   HoldsFailure,
   holdsOwner,
   holdingConnectsDuring,
-  resetServerFaults,
-  serverFaults,
   watchingListensDuring,
+  withRelayClosePlan,
   type Holds,
 } from "./connect-failure-support.ts";
 import { failingInterfacesDuring } from "./os-failure-support.ts";
-import { createRelayHub, relaySockets, type RelayHooks } from "./relay.ts";
+import {
+  createRelayHub,
+  relaySockets,
+  type OpenRelay,
+  type RelayHooks,
+} from "./relay.ts";
+import { relayDrained } from "./users-ended.ts";
 
 // 대역은 시험이 무장한 목적지 연결과 중계 서버의 듣기·닫기에만 끼어들고(실패·붙잡기), 나머지는 실제 모듈로 넘긴다.
 vi.mock("node:net", async (importOriginal) =>
@@ -72,34 +79,59 @@ vi.mock("node:dns/promises", async (importOriginal) =>
 vi.mock("node:os", async (importOriginal) =>
   (await import("./os-failure-support.ts")).failingOs(await importOriginal())
 );
-// 대역이 붙잡는 것(gate·콜백 안 기다림)을 쓰는 시험은 `holdsTest`로 둔다: 정리의 첫 동기 단계가 그것을 풀어야 hub 닫기가 걸리지 않는다.
-const folders = testFolders();
-/**
- * 중계를 거친 로컬 단계 하나(듣기 시작, 답, 되돌려 보냄, 다시 보기, 닫힘)의 상한.
- * 제품 중계에는 닫기·답의 상한이 없어 시험이 둔다: 모두 이 컴퓨터 안의 loopback·파일 소켓과 중계 폴더 지우기다.
- */
-const relayStepMs = 5_000;
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 닫기 결함이 남길 중계 폴더를 둘 폴더가 만들어지기까지. */
+    RELAY_KEPT_BASE: Record<string, never>;
+    /** 중계가 듣기 시작해 준비되기까지. */
+    RELAY_READY: Record<string, never>;
+    /** 중계가 답을 보내기까지. */
+    RELAY_ANSWER: Record<string, never>;
+    /** 중계의 답이 끝나기까지. */
+    RELAY_ANSWER_END: Record<string, never>;
+    /** 터널이 되돌려 보낸 바이트가 오기까지. */
+    RELAY_ROUND_TRIP: Record<string, never>;
+    /** 터널이 닫히기까지. */
+    RELAY_TUNNEL_CLOSED: Record<string, never>;
+    /** 중계의 닫기가 끝나기까지. */
+    RELAY_CLOSE: Record<string, never>;
+    /** 중계를 쓴 쪽이 끝났는지 정해지기까지. */
+    RELAY_USERS_END: Record<string, never>;
+    /** 중계의 역방향 주소를 얻기까지. */
+    RELAY_ORIGIN: Record<string, never>;
+    /** 정책 다시 보기가 끝나기까지. */
+    RELAY_REVALIDATE: Record<string, never>;
+    /** hook이 시작한 일이나 그 기다림이 끝나기까지. */
+    RELAY_HOOK: Record<string, never>;
+    /** 중계가 정책을 조회하기까지. */
+    RELAY_POLICY: Record<string, never>;
+    /** 요청자가 떠난 뒤 목적지 쪽 연결이 닫히기까지. */
+    RELAY_DESTINATION_CLOSED: Record<string, never>;
+    /** 요청의 본문이 목적지에 닿기까지. */
+    RELAY_BODY_ARRIVED: Record<string, never>;
+    /** 요청 연결이 끝나기까지. */
+    RELAY_REQUEST_ENDED: Record<string, never>;
+    /** 역방향 서버가 듣기 시작하기까지. */
+    RELAY_INBOUND_LISTENED: Record<string, never>;
+    /** 중계가 늦은 연결을 받기까지. */
+    RELAY_CONNECTION_ACCEPTED: Record<string, never>;
+    /** 붙잡은 중계 닫기가 시작되기까지. */
+    RELAY_CLOSE_HELD: Record<string, never>;
+    /** 중계가 목적지로 연결을 만들기까지. */
+    RELAY_CONNECTION: Record<string, never>;
+    /** 연결이 닫히기까지. */
+    RELAY_CONNECTION_CLOSED: Record<string, never>;
+    /** 닫힌 중계 소켓에 다시 붙는 연결이 거절되기까지. */
+    RELAY_CONNECT_MISSING: Record<string, never>;
+  }
+}
 
+// 대역이 붙잡는 것(gate·콜백 안 기다림)을 쓰는 시험은 `holdsTest`로 둔다: 정리의 첫 동기 단계가 그것을 풀어야 hub 닫기가 걸리지 않는다.
+const folders = testFolders({ tier: "quick" });
 function connected(connect: () => net.Socket, what: string) {
-  return folders.acquire(
-    () => {
-      const socket = connect();
-      const closed = new Promise<void>((resolve) =>
-        socket.once("close", () => resolve())
-      );
-      return { socket, closed };
-    },
-    async ({ socket, closed }, deadline) => {
-      socket.destroy();
-      await deadline.within(closed, `${what} to close`);
-    },
-    what
-  );
+  return ownedSocket(folders, connect, what);
 }
 const holdsTest = holdingTest(folders);
-beforeEach(() => {
-  folders.own(async () => resetServerFaults(), "the server faults' reset");
-});
 
 const destination = (value: unknown): Destination =>
   destinationSchema.parse(value);
@@ -132,27 +164,28 @@ async function fixture(kind: "echo" | "http") {
 
 function hub(
   overrides: Partial<RelayHooks> = {},
-  owner: Pick<typeof folders, "acquire"> = folders
+  owner: Pick<typeof folders, "acquire"> = folders,
+  folderBase?: string
 ) {
   const refused: { host: string; port: number; reason: string }[] = [];
   let research: Destination[] = [];
   // hub 닫기는 연 중계들의 닫기를 함께 기다리므로 놓기 기한은 중계 닫기 하나의 상한이다.
   const relays = owner.acquire(
-    () => createRelayHub(),
-    (made, deadline) => deadline.within(made.close(), "the hub to close"),
-    "the relay hub",
-    { releaseMs: relayStepMs }
+    () => createRelayHub({ folderBase }),
+    (made, deadline) => deadline.within(made.close(), "RELAY_HUB_CLOSE"),
+    "the relay hub"
   );
   relays.attach({
     research: async () => research,
-    tools: (req, res) =>
+    tools: (req, res) => {
       res.end(
         JSON.stringify({
           url: req.url,
           run: req.headers["x-babojubot-relay-run"],
           organization: req.headers["x-babojubot-relay-organization"],
         })
-      ),
+      );
+    },
     protectedPorts: () => [],
     refused: (_identity, detail) => refused.push(detail),
     ...overrides,
@@ -194,7 +227,10 @@ function expectEstablished(tunnel: Awaited<ReturnType<typeof openTunnel>>) {
 }
 
 const tunnelClosed = (tunnel: Awaited<ReturnType<typeof openTunnel>>) =>
-  within(tunnel.closed, relayStepMs, "the tunnel did not close");
+  folders.wait(
+    folders.observe(tunnel.closed, "the tunnel did not close"),
+    "RELAY_TUNNEL_CLOSED"
+  );
 
 /** 본문은 부르는 쪽이 읽거나 버린다. */
 function answerTo(options: http.RequestOptions) {
@@ -205,14 +241,18 @@ function answerTo(options: http.RequestOptions) {
     () => http.request({ ...options, agent: false }),
     "the request through the relay"
   );
-  return within(
-    new Promise<http.IncomingMessage>((resolve, reject) => {
-      request.once("response", resolve);
-      request.once("error", reject);
-      request.end();
-    }),
-    relayStepMs,
-    "the relay did not answer"
+  return folders.step(
+    "RELAY_ANSWER",
+    (signal) =>
+      new Promise<http.IncomingMessage>((resolve, reject) => {
+        signal.addEventListener("abort", () => request.destroy(signal.reason), {
+          once: true,
+        });
+        request.once("response", resolve);
+        request.once("error", reject);
+        request.end();
+      }),
+    { cancel: { endMs: stageTierMs.step } }
   );
 }
 
@@ -231,13 +271,11 @@ async function answerEnding(
     chunks += 1;
     if (chunks === 1) onFirstChunk?.();
   });
-  return within(
+  return folders.step("RELAY_ANSWER_END", () =>
     finished(answer).then(
       () => ({ body, ending: "ended" as const }),
       (cause: unknown) => ({ body, ending: "broken" as const, cause })
-    ),
-    relayStepMs,
-    "the relay's answer did not end"
+    )
   );
 }
 
@@ -251,48 +289,42 @@ async function answerBody(options: http.RequestOptions) {
 }
 
 const revalidated = (revalidate: () => Promise<void>) =>
-  ownedStep(folders, "the revalidation", revalidate, relayStepMs);
+  folders.step("RELAY_REVALIDATE", revalidate);
 
 /**
  * 본문은 답을 단언하기 전에 이것부터 받아, 콜백 안 기다림의 실패가 그 까닭으로 드러나게 한다.
  * 콜백이 시작한 일(다시 보기·닫기)은 사건이 아니라 소유자의 획득이라 `workFromHook`으로 받는다.
  */
-const fromHook = <T>(held: Promise<T> | undefined, what: string) =>
-  within(
-    held ?? Promise.reject(new Error(`the hook did not start ${what}`)),
-    relayStepMs,
-    `${what} in the hook did not end`
-  );
+const fromHook = async <T>(held: Promise<T> | undefined, what: string) => {
+  if (!held) throw new Error(`the hook did not start ${what}`);
+  const observed = folders.observe(held, what);
+  const [value] = await Promise.all([
+    held,
+    folders.wait(observed, "RELAY_HOOK"),
+  ]);
+  return value;
+};
 
 async function workFromHook<T>(
   started: Acquiring<T> | undefined,
   what: string
 ) {
   if (!started) throw new Error(`the hook did not start ${what}`);
-  return folders.within(
-    started,
-    relayStepMs,
-    `${what} in the hook did not end`
-  );
+  return folders.within(started, "RELAY_HOOK");
 }
 
 const revalidationOf = (revalidate: () => Promise<void>) =>
-  folders.acquire(revalidate, "ends by itself", "the revalidation", {
-    startMs: relayStepMs,
-  });
+  folders.acquire(revalidate, "ends by itself", "the revalidation");
 
 /** 닫기는 동기로 시작한다: 닫기가 곧바로 한 일을 본문이 이어서 본다. */
 const closingOf = (closable: { close(): Promise<void> }, what: string) =>
-  folders.acquire(() => closable.close(), "ends by itself", what, {
-    startMs: relayStepMs,
-  });
+  folders.acquire(() => closable.close(), "ends by itself", what);
 
 const originOf = (relay: { inboundOrigin(): Promise<string> }) =>
   folders.acquire(
     () => relay.inboundOrigin(),
     "ends by itself",
-    "the inbound origin",
-    { startMs: relayStepMs }
+    "the inbound origin"
   );
 
 async function headVia(
@@ -327,11 +359,17 @@ function watchDials() {
 }
 
 const ready = (...relays: { ready: Promise<void> }[]) =>
-  within(
-    Promise.all(relays.map((relay) => relay.ready)),
-    relayStepMs,
-    "the relay did not become ready"
+  folders.step("RELAY_READY", () =>
+    Promise.all(relays.map((relay) => relay.ready)).then(() => {})
   );
+
+const connectionClosed = async (closed: Promise<void>) => {
+  const observed = folders.observe(closed, "the connection did not close");
+  await Promise.all([
+    closed,
+    folders.wait(observed, "RELAY_CONNECTION_CLOSED"),
+  ]);
+};
 
 function answerVia(directory: string, target: string) {
   const socket = acquireClosable(
@@ -344,13 +382,15 @@ function answerVia(directory: string, target: string) {
   socket.on("connect", () =>
     socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`)
   );
-  return within(
-    new Promise<string>((resolve, reject) => {
-      socket.once("error", reject);
-      socket.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    }),
-    relayStepMs,
-    `the relay did not end its answer to CONNECT ${target}`
+  return folders.step(
+    "RELAY_ANSWER",
+    () =>
+      new Promise<string>((resolve, reject) => {
+        socket.once("error", reject);
+        socket.once("end", () =>
+          resolve(Buffer.concat(chunks).toString("utf8"))
+        );
+      })
   );
 }
 
@@ -367,23 +407,23 @@ function refusal(reason: EgressRefusal) {
 }
 
 const roundTrip = (socket: net.Socket, text: string) =>
-  within(
-    new Promise<string>((resolve) => {
-      const expected = Buffer.byteLength(text);
-      const chunks: Buffer[] = [];
-      let size = 0;
-      const read = (chunk: Buffer) => {
-        chunks.push(chunk);
-        size += chunk.length;
-        if (size < expected) return;
-        socket.off("data", read);
-        resolve(Buffer.concat(chunks).toString());
-      };
-      socket.on("data", read);
-      socket.write(text);
-    }),
-    relayStepMs,
-    "the tunnel did not send back what it was given"
+  folders.step(
+    "RELAY_ROUND_TRIP",
+    () =>
+      new Promise<string>((resolve) => {
+        const expected = Buffer.byteLength(text);
+        const chunks: Buffer[] = [];
+        let size = 0;
+        const read = (chunk: Buffer) => {
+          chunks.push(chunk);
+          size += chunk.length;
+          if (size < expected) return;
+          socket.off("data", read);
+          resolve(Buffer.concat(chunks).toString());
+        };
+        socket.on("data", read);
+        socket.write(text);
+      })
   );
 
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
@@ -988,10 +1028,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     });
     const { body, ending } = await answerEnding(answer, () => answer.destroy());
     expect({ body, ending }).toEqual({ body: "part", ending: "broken" });
-    await destinationClosed.arrived(
-      relayStepMs,
-      "the destination side did not close"
-    );
+    await folders.wait(destinationClosed.arrived, "RELAY_DESTINATION_CLOSED");
     expect(ended).toEqual(["closed"]);
     setResearch([]);
     await revalidated(() => relays.revalidate(identity.organizationId));
@@ -1052,18 +1089,12 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       )
     );
     req.write("part");
-    await bodyArrived.arrived(
-      relayStepMs,
-      "the destination did not get the body"
-    );
+    await folders.wait(bodyArrived.arrived, "RELAY_BODY_ARRIVED");
     req.destroy();
-    expect(
-      await within(hungUp, relayStepMs, "the request did not end after it left")
-    ).toBe("ECONNRESET");
-    await destinationClosed.arrived(
-      relayStepMs,
-      "the destination side did not close"
+    expect(await folders.step("RELAY_REQUEST_ENDED", () => hungUp)).toBe(
+      "ECONNRESET"
     );
+    await folders.wait(destinationClosed.arrived, "RELAY_DESTINATION_CLOSED");
     expect(ended).toEqual(["closed"]);
     setResearch([]);
     await revalidated(() => relays.revalidate(identity.organizationId));
@@ -1155,7 +1186,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     const answer = awaitedLater(
       answerVia(relay.directory, `localhost:${target.port}`)
     );
-    await asked.arrived(relayStepMs, "the relay did not look up its policy");
+    await folders.wait(asked.arrived, "RELAY_POLICY");
     owner.giveUp();
     await expect(
       fromHook(hooked.wait, "the wait for the event that never comes")
@@ -1186,13 +1217,15 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     const owner = holdsOwner(folders);
     owner.giveUp();
     await expect(
-      within(
-        owner.holds.until(
-          new Promise<never>(() => {}),
-          "a wait begun after the reset"
+      folders.wait(
+        folders.observe(
+          owner.holds.until(
+            new Promise<never>(() => {}),
+            "a wait begun after the reset"
+          ),
+          "the wait begun after the reset was not refused"
         ),
-        relayStepMs,
-        "the wait begun after the reset was not refused"
+        "RELAY_HOOK"
       )
     ).rejects.toEqual(
       failureOf(HoldsFailure, {
@@ -1204,13 +1237,15 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     );
     // 사건이 이미 왔어도 reset 뒤의 기다림은 거절한다(사건이 이기면 끝난 시험의 hook이 이어 돈다).
     await expect(
-      within(
-        owner.holds.until(
-          Promise.resolve("came"),
-          "a wait whose event already came"
+      folders.wait(
+        folders.observe(
+          owner.holds.until(
+            Promise.resolve("came"),
+            "a wait whose event already came"
+          ),
+          "the wait whose event already came did not end"
         ),
-        relayStepMs,
-        "the wait whose event already came did not end"
+        "RELAY_HOOK"
       )
     ).rejects.toEqual(
       failureOf(HoldsFailure, {
@@ -1222,10 +1257,12 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     );
     const lateGate = owner.holds.gate();
     expect(
-      await within(
-        lateGate.until,
-        relayStepMs,
-        "the gate made after the reset was not released"
+      await folders.wait(
+        folders.observe(
+          lateGate.until,
+          "the gate made after the reset was not released"
+        ),
+        "RELAY_HOOK"
       )
     ).toBe("reset");
     expect(() => owner.end()).toThrow(
@@ -1244,65 +1281,57 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
   });
 
   it("leaves only the call's own failure when the call given to the relay close fault throws before it returns", async () => {
-    // 이 시험의 정리 대신, 시험이 직접 부르는 정리를 가진 소유자를 넘긴다(본문이 부르기 전에 실패해도 같은 정리가 시험 끝에 돈다).
-    const owner = drivenTestFolders();
+    const rounds = testedRoundsOn(folders, manualClock(), "quick");
+    const owner = rounds.owner;
     const failure = new Error("the call failed before it returned");
     const { result, failedAt } = failingRelayClosesDuring(
       owner,
       () => true,
       () => {
         throw failure;
-      },
-      outerMarginMs
+      }
     );
-    // 호출이 곧바로 던지므로 상한은 여유(`outerMarginMs`)뿐이다.
-    expect(
-      await owner.rejection(result, outerMarginMs, "the call did not fail")
-    ).toBe(failure);
-    await expect(owner.cleanup()).rejects.toBe(failure);
+    expect(await owner.rejection(result, "RELAY_HOOK")).toBe(failure);
+    expect(await rounds.settle()).toEqual([failure]);
     expect(failedAt).toEqual([]);
   });
 
   // 시험이 받지 않은 호출의 거절은 끝을 확인해도 정리가 그 거절과 판정의 까닭을 함께 알린다(`acquireRun`의 규칙).
   it("reports the call's failure with why it was judged when the test did not take it", async () => {
-    const owner = drivenTestFolders();
+    const rounds = testedRoundsOn(folders, manualClock(), "quick");
+    const owner = rounds.owner;
     const failure = new Error("the call failed before it returned");
     const { result } = failingRelayClosesDuring(
       owner,
       () => true,
       () => {
         throw failure;
-      },
-      outerMarginMs
+      }
     );
     // 본문은 호출의 결과를 정리가 끝난 뒤에야 받는다.
     const late = awaitedLater(result);
     // 중계 폴더 단계는 대역이 아무것도 실패시키지 않았으니 호출의 거절을 그대로 다시 던진다.
-    await expect(owner.cleanup()).rejects.toEqual(
-      failureOf(AggregateError, {
-        errors: [
-          failure,
-          failureOf(TestResourceFailure, {
-            detail: {
-              code: "END_UNCONFIRMED",
-              what: "the call a relay close fault arms",
-              after: "start",
-            },
-            cause: failureOf(AggregateError, {
-              errors: [
-                failure,
-                failureOf(TestAcquireFailure, {
-                  detail: {
-                    code: "RUN_FAILURE_UNTAKEN",
-                    what: "the call a relay close fault arms",
-                  },
-                }),
-              ],
+    expect(await rounds.settle()).toEqual([
+      failure,
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "END_UNCONFIRMED",
+          what: "the call a relay close fault arms",
+          after: "start",
+        },
+        cause: failureOf(AggregateError, {
+          errors: [
+            failure,
+            failureOf(TestAcquireFailure, {
+              detail: {
+                code: "RUN_FAILURE_UNTAKEN",
+                what: "the call a relay close fault arms",
+              },
             }),
-          }),
-        ],
-      })
-    );
+          ],
+        }),
+      }),
+    ]);
     await expect(late).rejects.toBe(failure);
   });
 
@@ -1315,16 +1344,6 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
 
   const socketOf = (relay: { directory: string }, name: string) =>
     path.join(relay.directory, name);
-  /** 닫기가 EBUSY로 실패를 알려도 서버는 실제로 닫힌다. 그로 남은 폴더는 정리가 맡는다. */
-  const failCloses = (
-    closing: () => Promise<unknown>,
-    ...addresses: string[]
-  ) =>
-    failingRelayCloses(
-      folders,
-      (address) => addresses.includes(address),
-      closing
-    );
   const keptFolder = (relay: { directory: string }, code: string) => ({
     message: `the relay could not be closed; its folder ${relay.directory} is kept`,
     code: "relay_folder_kept",
@@ -1339,37 +1358,51 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
   it("fails its close with the cause when a relay server does not close, and keeps its folder", async () => {
     const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
     const { relays } = hub();
-    const relay = relays.open({ identity, required: [] });
-    await ready(relay);
-    const { failedAt } = failCloses(
-      () => relay.close(),
-      socketOf(relay, relaySockets.egress)
+    const { failedAt, result: relay } = failingRelayCloses(
+      folders,
+      {
+        matches: (address) => path.basename(address) === relaySockets.egress,
+        failure: { code: "EBUSY" },
+      },
+      () => relays.open({ identity, required: [] }),
+      (relay) => relay.close()
     );
+    await ready(relay);
     expect(
       await folders.rejection(
         closingOf(relay, "the relay's close"),
-        relayStepMs,
-        "the relay's close did not fail"
+        "RELAY_CLOSE"
       )
     ).toMatchObject(keptFolder(relay, "EBUSY"));
     expect(failedAt).toEqual([socketOf(relay, relaySockets.egress)]);
-    expect(existsSync(relay.directory)).toBe(true);
+    expect(entryState(relay.directory)).toBe("present");
     expect(warned.mock.calls).toEqual([[keptWarning(relay, "EBUSY")]]);
+    // 닫히지 않은 서버가 남았으니 이 중계를 쓴 쪽이 끝났다고 앞당겨 알리지 않는다.
+    expect(
+      await folders.wait(
+        folders.observe(relayDrained(relay), "the relay's users ending"),
+        "RELAY_USERS_END"
+      )
+    ).toBe("unknown");
   });
 
   // 남긴 폴더는 소유자의 마지막 단계가 모든 놓기·판정이 실패 없이 끝났을 때만 지운다.
   it("keeps the folders a relay close fault named when another release of the same owner fails", async () => {
-    // 이 시험의 정리 대신, 시험이 직접 부르는 정리를 가진 소유자에 hub·결함·실패하는 놓기를 맡긴다(본문이 부르기 전에 실패해도 같은
-    // 정리가 시험 끝에 돈다).
-    const owner = drivenTestFolders();
-    const { relays } = hub({}, owner);
-    const relay = relays.open({ identity, required: [] });
-    await ready(relay);
-    const { failedAt } = failingRelayCloses(
+    const rounds = testedRoundsOn(folders, manualClock(), "quick");
+    const owner = rounds.owner;
+    // 중계 폴더는 시험 회차의 폴더 아래에 만든다: 그 회차는 다른 놓기가 실패해 폴더를 남긴다.
+    const base = await owner.within(owner.make("kept-"), "RELAY_KEPT_BASE");
+    const { relays } = hub({}, owner, base);
+    const { failedAt, result: relay } = failingRelayCloses(
       owner,
-      (address) => address === socketOf(relay, relaySockets.egress),
-      () => relay.close()
+      {
+        matches: (address) => path.basename(address) === relaySockets.egress,
+        failure: { code: "EBUSY" },
+      },
+      () => relays.open({ identity, required: [] }),
+      (relay) => relay.close()
     );
+    await ready(relay);
     const other = new Error("another release of the test failed");
     owner.acquire(
       () => undefined,
@@ -1379,25 +1412,14 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       "a release that fails"
     );
     const closing = await owner.rejection(
-      owner.acquire(
-        () => relay.close(),
-        "ends by itself",
-        "the relay's close",
-        {
-          startMs: relayStepMs,
-        }
-      ),
-      relayStepMs,
-      "the relay's close did not fail"
+      owner.acquire(() => relay.close(), "ends by itself", "the relay's close"),
+      "RELAY_CLOSE"
     );
-    const cleaned = await owner.cleanup().then(
-      () => undefined,
-      (failure: unknown) => failure
-    );
-    // 남은 폴더는 두 단언이 지난 뒤에만 이 파일의 소유자에 맡긴다: 단언이 실패하면 확인하지 못한 폴더라 남긴다.
-    expect(cleaned).toBe(other);
-    expect(existsSync(relay.directory)).toBe(true);
-    folders.adopt(relay.directory);
+    const cleaned = await rounds.settle();
+    expect(cleaned).toEqual([other]);
+    // 정리의 실패가 그 하나뿐이면 판정이 실제 중계의 닫힘을 확인한 것이다: 그 뒤에만 남은 폴더를 이 파일의 소유자에 맡긴다.
+    folders.adopt(base);
+    expect(entryState(relay.directory)).toBe("present");
     expect(closing).toMatchObject(keptFolder(relay, "EBUSY"));
     expect(failedAt).toEqual([socketOf(relay, relaySockets.egress)]);
   });
@@ -1413,22 +1435,35 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
     const { relays } = hub();
     // 중계 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 가를 수 없으므로, 듣기 결함을 이 시험이 부른 열기에 묶는다.
-    const { refused, result: relay } = failingListensDuring(
+    const opened = failingRelayCloses(
       folders,
-      (address) => path.basename(address) === relaySockets.egress,
-      () => relays.open({ identity, required: [] })
+      {
+        matches: (address) => path.basename(address) === relaySockets.tools,
+        failure: { code: "EBUSY" },
+      },
+      () =>
+        failingListensDuring(
+          folders,
+          (address) => path.basename(address) === relaySockets.egress,
+          () => relays.open({ identity, required: [] })
+        ),
+      (opened) => opened.result.close()
     );
-    const { failedAt } = failCloses(
-      () => relay.close(),
-      socketOf(relay, relaySockets.tools)
+    const { failedAt } = opened;
+    const { refused, result: relay } = opened.result;
+    const readiness = folders.acquire(
+      () => relay.ready,
+      "ends by itself",
+      "the relay readiness"
     );
-    await expect(ready(relay)).rejects.toSatisfy(hasErrorCode("EACCES"));
+    expect(await folders.rejection(readiness, "RELAY_READY")).toSatisfy(
+      hasErrorCode("EACCES")
+    );
     expect(refused).toEqual([socketOf(relay, relaySockets.egress)]);
     expect(
       await folders.rejection(
         closingOf(relay, "the relay's close"),
-        relayStepMs,
-        "the relay's close did not fail"
+        "RELAY_CLOSE"
       )
     ).toMatchObject(keptFolder(relay, "EBUSY"));
     expect(failedAt).toEqual([socketOf(relay, relaySockets.tools)]);
@@ -1437,26 +1472,31 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       [keptWarning(relay, "EBUSY")],
     ]);
     expect(unhandled).not.toHaveBeenCalled();
-    expect(existsSync(relay.directory)).toBe(true);
+    expect(entryState(relay.directory)).toBe("present");
   });
 
   it("closes every relay when the hub closes and fails with each relay's failure, not only the first", async () => {
     const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
     const { relays } = hub();
-    const first = relays.open({ identity, required: [] });
-    const second = relays.open({ identity, required: [] });
-    await ready(first, second);
     // hub의 닫기는 남은 중계만 닫으므로, 정리에는 시험이 부른 그 닫기를 넘긴다(부르기 전에 실패했으면 정리가 처음 부른다).
     let hubClosing: Promise<void> | undefined;
-    const { failedAt } = failCloses(
-      () => (hubClosing ??= relays.close()),
-      socketOf(first, relaySockets.egress),
-      socketOf(second, relaySockets.egress)
+    const { failedAt, result } = failingRelayCloses(
+      folders,
+      {
+        matches: (address) => path.basename(address) === relaySockets.egress,
+        failure: { code: "EBUSY" },
+      },
+      () => ({
+        first: relays.open({ identity, required: [] }),
+        second: relays.open({ identity, required: [] }),
+      }),
+      () => (hubClosing ??= relays.close())
     );
+    const { first, second } = result;
+    await ready(first, second);
     const failure = await folders.rejection(
       (hubClosing = closingOf(relays, "the hub's close")),
-      relayStepMs,
-      "the hub's close did not fail"
+      "RELAY_HUB_CLOSE"
     );
     expect(failure).toBeInstanceOf(AggregateError);
     expect(failure).toMatchObject({
@@ -1471,8 +1511,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       socketOf(first, relaySockets.egress),
       socketOf(second, relaySockets.egress),
     ]);
-    expect(existsSync(first.directory)).toBe(true);
-    expect(existsSync(second.directory)).toBe(true);
+    expect(entryState(first.directory)).toBe("present");
+    expect(entryState(second.directory)).toBe("present");
   });
 
   it("closes its tunnels and sockets when the run ends, so nothing can reuse them", async () => {
@@ -1491,16 +1531,23 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     await ready(relay);
     const open = await openTunnel(relay.directory, `localhost:${target.port}`);
     expectEstablished(open);
-    await folders.within(
-      closingOf(relay, "the relay's close"),
-      relayStepMs,
-      "the relay did not close"
-    );
+    await folders.within(closingOf(relay, "the relay's close"), "RELAY_CLOSE");
     await tunnelClosed(open);
-    expect(existsSync(path.join(relay.directory, "egress.sock"))).toBe(false);
-    await expect(
-      openTunnel(relay.directory, `localhost:${target.port}`)
-    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(entryState(path.join(relay.directory, "egress.sock"))).toBe(
+      "absent"
+    );
+    const reused = folders.acquire(
+      () =>
+        new Promise<never>((_, reject) => {
+          const socket = net.connect(path.join(relay.directory, "egress.sock"));
+          socket.once("error", reject);
+        }),
+      "ends by itself",
+      "the connection to the closed relay"
+    );
+    expect(
+      await folders.rejection(reused, "RELAY_CONNECT_MISSING")
+    ).toMatchObject({ code: "ENOENT" });
   });
 
   it("passes organization tool requests to the tools handler with this run's identity, overriding what the container claims", async () => {
@@ -1527,23 +1574,21 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     // 중계는 받은 역방향 연결을 이 컴퓨터의 연결 하나에 하나씩 쓰고 요청은 `agent: false`라 요청마다 새 연결이므로 짝 둘을 연다.
     // 처리기 안에서 소켓을 얻지 않는다: 정리가 시작된 뒤 새 소켓을 얻는 길을 없앤다.
     for (const pair of ["first", "second"]) {
-      const reverse = acquireClosable(
+      const reverseConnection = ownedSocket(
         folders,
         () => net.connect(path.join(relay.directory, "inbound.sock")),
         `the ${pair} reverse connection from the container side`
       );
-      const local = acquireClosable(
+      const localConnection = ownedSocket(
         folders,
         () => net.connect(service.port, "127.0.0.1"),
         `the ${pair} connection to the server inside the container`
       );
+      const reverse = reverseConnection.socket;
+      const local = localConnection.socket;
       reverse.pipe(local).pipe(reverse);
     }
-    const origin = await folders.within(
-      originOf(relay),
-      relayStepMs,
-      "the inbound origin did not end"
-    );
+    const origin = await folders.within(originOf(relay), "RELAY_ORIGIN");
     const { hostname, port, host } = new URL(origin);
     const ask = async (where: string) =>
       JSON.parse(await answerBody({ host: hostname, port, path: where }));
@@ -1563,7 +1608,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     const loopbacks: { server: net.Server; sockets: Set<net.Socket> }[] = [];
     folders.own(async (deadline) => {
       // 닫는 중인 중계의 서버를 남은 것으로 보지 않게, hub가 연 중계를 모두 닫은 뒤에 판정한다(닫은 hub를 다시 닫으면 남은 중계만 닫는다).
-      await deadline.within(relays.close(), "the hub did not close");
+      await deadline.within(relays.close(), "RELAY_HUB_CLOSE");
       const left = loopbacks.filter(({ server }) => server.listening);
       return attemptAll(
         [
@@ -1573,7 +1618,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
               new Promise<void>((resolve, reject) =>
                 server.close((error) => (error ? reject(error) : resolve()))
               ),
-              "a loopback server the relay left did not close"
+              "RELAY_CLOSE"
             );
           }),
           () => {
@@ -1621,16 +1666,12 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const closing = awaitedLater(closingOf(relay, "the relay's close"));
       const watched = early ?? watchLoopback(relays, () => originOf(relay));
       const { servers: loopbacks, result: origin } = watched;
-      expect(
-        await folders.rejection(
-          origin,
-          relayStepMs,
-          "the inbound origin was not refused"
-        )
-      ).toMatchObject(relayClosed);
-      await folders.within(closing, relayStepMs, "the relay did not close");
+      expect(await folders.rejection(origin, "RELAY_ORIGIN")).toMatchObject(
+        relayClosed
+      );
+      await folders.within(closing, "RELAY_CLOSE");
       expect(loopbacks).toEqual([]);
-      expect(existsSync(relay.directory)).toBe(false);
+      expect(entryState(relay.directory)).toBe("absent");
     }
   );
 
@@ -1652,17 +1693,13 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     );
     const loopbacks = watched.servers;
     const origin = awaitedLater(watched.result);
-    await began.arrived(relayStepMs, "the inbound server did not listen");
+    await folders.wait(began.arrived, "RELAY_INBOUND_LISTENED");
     await workFromHook(started.closing, "the relay's close");
-    expect(
-      await folders.rejection(
-        origin,
-        relayStepMs,
-        "the inbound origin was not refused"
-      )
-    ).toMatchObject(relayClosed);
+    expect(await folders.rejection(origin, "RELAY_ORIGIN")).toMatchObject(
+      relayClosed
+    );
     expect(loopbacks.map((server) => server.listening)).toEqual([false]);
-    expect(existsSync(relay.directory)).toBe(false);
+    expect(entryState(relay.directory)).toBe("absent");
   });
 
   // 서버는 차례로 닫혀 앞 서버를 닫는 동안 뒤 서버가 연결을 받을 수 있고, net 서버의 닫기는 받은 연결이 모두 끝나야 끝난다.
@@ -1672,39 +1709,38 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     async ({ holds }) => {
       const { relays } = hub();
       const accepted = folders.signal();
-      const relay = watchingListensDuring(
-        folders,
-        (address, server) => {
-          if (
-            typeof address === "string" &&
-            path.basename(address) === relaySockets.inbound
-          )
-            // 중계의 처리기(만들 때와 듣기 전에 단 것) 뒤에 불린다.
-            server.on("connection", () => accepted.fire());
-        },
-        () => relays.open({ identity, required: [], inbound: true })
-      );
       const release = holds.gate();
-      serverFaults.holdClose = {
-        at: (address) => address === socketOf(relay, relaySockets.egress),
-        held: release,
-      };
+      const { result: relay, heldAt } = withRelayClosePlan(
+        folders,
+        {
+          matches: (address) => path.basename(address) === relaySockets.egress,
+          hold: release,
+        },
+        () =>
+          watchingListensDuring(
+            folders,
+            (address, server) => {
+              if (
+                typeof address === "string" &&
+                path.basename(address) === relaySockets.inbound
+              )
+                // 중계의 처리기(만들 때와 듣기 전에 단 것) 뒤에 불린다.
+                server.on("connection", () => accepted.fire());
+            },
+            () => relays.open({ identity, required: [], inbound: true })
+          )
+      );
       await ready(relay);
       const closing = awaitedLater(closingOf(relay, "the relay's close"));
       connected(
         () => net.connect(socketOf(relay, relaySockets.inbound)),
         "a late inbound connection"
       );
-      await accepted.arrived(
-        relayStepMs,
-        "the relay did not accept the late connection"
-      );
-      expect(serverFaults.heldClose.mock.calls).toEqual([
-        [socketOf(relay, relaySockets.egress)],
-      ]);
+      await folders.wait(accepted.arrived, "RELAY_CONNECTION_ACCEPTED");
+      expect(heldAt).toEqual([socketOf(relay, relaySockets.egress)]);
       release.open();
-      await folders.within(closing, relayStepMs, "the relay did not close");
-      expect(existsSync(relay.directory)).toBe(false);
+      await folders.within(closing, "RELAY_CLOSE");
+      expect(entryState(relay.directory)).toBe("absent");
     }
   );
 
@@ -1719,24 +1755,28 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         expect(holds.state).toBe("givenUp");
         if (!opened.closing)
           throw new Error("the body did not close the relay");
-        await deadline.within(opened.closing, "the relay's close");
+        await deadline.within(opened.closing, "RELAY_CLOSE");
         expect(
-          opened.directory !== undefined && existsSync(opened.directory)
+          opened.directory !== undefined &&
+            entryState(opened.directory) === "present"
         ).toBe(false);
       }, "the check after the hub closed");
       const { relays } = hub();
-      const relay = relays.open({ identity, required: [] });
-      opened.directory = relay.directory;
       const held = holds.gate();
       const caught = folders.signal();
-      serverFaults.heldClose.mockImplementation(() => caught.fire());
-      serverFaults.holdClose = {
-        at: (address) => address === socketOf(relay, relaySockets.egress),
-        held,
-      };
+      const { result: relay } = withRelayClosePlan(
+        folders,
+        {
+          matches: (address) => path.basename(address) === relaySockets.egress,
+          hold: held,
+          onHeld: () => caught.fire(),
+        },
+        () => relays.open({ identity, required: [] })
+      );
+      opened.directory = relay.directory;
       await ready(relay);
       opened.closing = closingOf(relay, "the relay's close");
-      await caught.arrived(relayStepMs, "the relay's close was not held");
+      await folders.wait(caught.arrived, "RELAY_CLOSE_HELD");
     }
   );
 
@@ -1763,9 +1803,6 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       () => net.connect(socketOf(relay, relaySockets.egress)),
       `the ${kind} request to the relay`
     );
-    socket.on("error", (error) => {
-      if (!isDisconnect(error)) throw error;
-    });
     socket.on("connect", () =>
       socket.write(
         kind === "CONNECT"
@@ -1794,8 +1831,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     return {
       relays,
       lookup,
-      asked: () =>
-        asked.arrived(relayStepMs, "the relay did not look up its policy"),
+      asked: () => folders.wait(asked.arrived, "RELAY_POLICY"),
     };
   };
   /** 도착이 소켓을 넘기므로 값이 없는 소유자 신호(`signal`) 대신 그 사건을 그대로 기다린다. */
@@ -1811,12 +1847,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         sockets.push(socket);
         arrivals.emit("held");
       },
-      connection: (n: number) =>
-        within(
-          nth(n),
-          relayStepMs,
-          `the relay did not make connection ${n} to the destination`
-        ),
+      connection: (n: number) => folders.step("RELAY_CONNECTION", () => nth(n)),
     };
   };
 
@@ -1837,7 +1868,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       await asked();
       const closing = closingOf(relay, "the relay's close");
       lookup.open();
-      await folders.within(closing, relayStepMs, "the relay did not close");
+      await folders.within(closing, "RELAY_CLOSE");
       expect(held).toEqual([]);
     }
   );
@@ -1859,10 +1890,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       await asked();
       await folders.within(
         closingOf(relay, "the relay's close"),
-        relayStepMs,
-        "the relay did not close"
+        "RELAY_CLOSE"
       );
-      expect(existsSync(relay.directory)).toBe(false);
+      expect(entryState(relay.directory)).toBe("absent");
       expect(held).toEqual([]);
     }
   );
@@ -1888,7 +1918,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const socket = await connection(1);
       const closing = closingOf(relay, "the relay's close");
       expect(socket.destroyed).toBe(true);
-      await folders.within(closing, relayStepMs, "the relay did not close");
+      await folders.within(closing, "RELAY_CLOSE");
       expect(held).toEqual([socket]);
       expect(warned).not.toHaveBeenCalled();
     }
@@ -1939,7 +1969,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     const second = await connection(2);
     const closing = closingOf(relay, "the relay's close");
     expect(second.destroyed).toBe(true);
-    await folders.within(closing, relayStepMs, "the relay did not close");
+    await folders.within(closing, "RELAY_CLOSE");
     expect(held).toEqual([first, second]);
     expect(looked).toEqual([
       ["relay-retry.test", { all: true, verbatim: true }],
@@ -1972,7 +2002,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       await asked();
       const closing = closingOf(relay, "the relay's close");
       lookup.open();
-      await folders.within(closing, relayStepMs, "the relay did not close");
+      await folders.within(closing, "RELAY_CLOSE");
       expect(looked).toEqual([]);
       expect(held).toEqual([]);
     }
@@ -1980,18 +2010,22 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
 
   // 정책을 먼저 떼면 앞 중계를 닫는 사이 뒤 중계가 받은 요청이 떼어진 정책을 만난다.
   // 앞 중계의 닫기를 붙잡아 그 순간을 상태로 만든다.
-  const holdFirstClose = (holds: Holds, first: { directory: string }) => {
+  const holdFirstClose = (holds: Holds, open: () => OpenRelay) => {
     const held = holds.gate();
     const caught = folders.signal();
-    serverFaults.heldClose.mockImplementation(() => caught.fire());
-    serverFaults.holdClose = {
-      at: (address) => address === socketOf(first, relaySockets.egress),
-      held,
-    };
+    const first = withRelayClosePlan(
+      folders,
+      {
+        matches: (address) => path.basename(address) === relaySockets.egress,
+        hold: held,
+        onHeld: () => caught.fire(),
+      },
+      open
+    ).result;
     return {
+      first,
       held,
-      caught: () =>
-        caught.arrived(relayStepMs, "the first relay's close was not held"),
+      caught: () => folders.wait(caught.arrived, "RELAY_CLOSE_HELD"),
     };
   };
 
@@ -1999,7 +2033,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     "starts every relay's close before it detaches the policy, so a tools request meets no detached policy",
     async ({ holds }) => {
       const { relays } = hub();
-      const first = relays.open({ identity, required: [] });
+      const { first, held, caught } = holdFirstClose(holds, () =>
+        relays.open({ identity, required: [] })
+      );
       const second = relays.open({ identity, required: [] });
       await ready(first, second);
       const connection = connected(
@@ -2008,28 +2044,22 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       );
       const tools = connection.socket;
       const closed = awaitedLater(connection.closed);
-      tools.on("error", (error) => {
-        if (!isDisconnect(error)) throw error;
-      });
       const received = vi.fn();
       tools.on("data", received);
-      await within(
-        new Promise<void>((resolve) => tools.once("connect", () => resolve())),
-        relayStepMs,
-        "the tools connection did not connect"
+      await folders.step(
+        "RELAY_CONNECTION",
+        () =>
+          new Promise<void>((resolve) => tools.once("connect", () => resolve()))
       );
-      const { held, caught } = holdFirstClose(holds, first);
       const closing = awaitedLater(closingOf(relays, "the hub's close"));
       await caught();
       tools.write("GET /api/tools/mcp HTTP/1.1\r\nHost: tools\r\n\r\n");
-      await within(
-        closed,
-        relayStepMs,
-        "the second relay did not drop its tools connection"
+      await folders.step("RELAY_CONNECTION_CLOSED", () =>
+        Promise.all([closed])
       );
       expect(received).not.toHaveBeenCalled();
       held.open();
-      await folders.within(closing, relayStepMs, "the hub did not close");
+      await folders.within(closing, "RELAY_HUB_CLOSE");
     }
   );
 
@@ -2043,7 +2073,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         [destination({ host: "127.0.0.1", port, addresses: ["127.0.0.1"] })],
         () => [port]
       );
-      const first = relays.open({ identity, required: [] });
+      const { first, held, caught } = holdFirstClose(holds, () =>
+        relays.open({ identity, required: [] })
+      );
       // 목적지 연결이 붙잡혔다는 사건. 본문은 이것과 CONNECT 연결의 닫힘(사건) 가운데 먼저 온 것을 받는다: 소유자 신호의 도착은 획득만
       // 함께 기다리므로(`arrived(…, unless)`) 사건끼리의 race는 그 사건을 그대로 넘긴다.
       const dial = new EventEmitter();
@@ -2058,29 +2090,26 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const received = vi.fn();
       socket.on("data", received);
       await asked();
-      const { held, caught } = holdFirstClose(holds, first);
       const closing = awaitedLater(closingOf(relays, "the hub's close"));
       await caught();
       lookup.open();
       expect(
-        await within(
+        await folders.step("RELAY_CONNECTION_CLOSED", () =>
           Promise.race([
             (async () => {
               while (reached.length === 0) await once(dial, "dialed");
               return "reached the destination" as const;
             })(),
             closed.then(() => "closed" as const),
-          ]),
-          relayStepMs,
-          "the CONNECT neither reached the destination nor closed"
+          ])
         )
       ).toBe("closed");
       expect(reached).toEqual([]);
-      await within(closed, relayStepMs, "the CONNECT did not close");
+      await connectionClosed(closed);
       // 거부의 답도 없다: 판정 전에 hub 닫기가 그 중계를 끊었다.
       expect(received).not.toHaveBeenCalled();
       held.open();
-      await folders.within(closing, relayStepMs, "the hub did not close");
+      await folders.within(closing, "RELAY_HUB_CLOSE");
     }
   );
 
@@ -2267,11 +2296,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         return revalidationOf(() => relays.revalidate(identity.organizationId));
       }
     );
-    await folders.within(
-      revalidating,
-      relayStepMs,
-      "the revalidation did not end"
-    );
+    await folders.within(revalidating, "RELAY_REVALIDATE");
     await tunnelClosed(tunnel);
     expect(fault.failed).toBe(1);
     expect(refused).toEqual([

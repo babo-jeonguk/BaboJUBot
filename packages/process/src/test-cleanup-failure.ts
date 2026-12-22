@@ -71,6 +71,7 @@ export class TreeRunFailure extends Error {
 type TestAcquireDetail =
   | { code: "LISTEN_TIMEOUT"; what: string; ms: number }
   | { code: "RELEASED_BEFORE_CLOSE"; what: string }
+  | { code: "CLOSED_BEFORE_CONNECT"; what: string }
   | { code: "RUN_FAILURE_UNTAKEN"; what: string }
   | { code: "RUN_NO_END_STEP"; what: string };
 
@@ -80,6 +81,8 @@ function testAcquireMessage(detail: TestAcquireDetail) {
       return `${detail.what} did not start listening within ${detail.ms} ms`;
     case "RELEASED_BEFORE_CLOSE":
       return `${detail.what} was released before its close was heard`;
+    case "CLOSED_BEFORE_CONNECT":
+      return `${detail.what} closed before it connected`;
     case "RUN_FAILURE_UNTAKEN":
       return `${detail.what} failed and the test did not take its failure`;
     case "RUN_NO_END_STEP":
@@ -92,8 +95,8 @@ export class TestAcquireFailure extends Error {
   override readonly name = "TestAcquireFailure";
   readonly code: TestAcquireDetail["code"];
   readonly detail: TestAcquireDetail;
-  constructor(detail: TestAcquireDetail) {
-    super(testAcquireMessage(detail));
+  constructor(detail: TestAcquireDetail, options?: ErrorOptions) {
+    super(testAcquireMessage(detail), options);
     this.code = detail.code;
     this.detail = detail;
   }

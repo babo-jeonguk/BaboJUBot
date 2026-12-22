@@ -21,6 +21,7 @@ import {
   probeErrorFields,
 } from "./host-cli.ts";
 import { runAcpSession } from "./acp-session.ts";
+import { ModelListFailure } from "./model-list-failure.ts";
 
 const rejectedFormatFlag = (error: unknown): boolean => {
   const detail = probeErrorFields(error);
@@ -213,7 +214,11 @@ export function createKiroProvider(options: {
         signal
       );
       const parsed = parseCliModels(stdout);
-      if (parsed.length === 0) throw new Error("Kiro returned no models");
+      if (parsed.length === 0)
+        throw new ModelListFailure(
+          { code: "NO_MODELS" },
+          "Kiro returned no models"
+        );
       return parsed;
     },
   };

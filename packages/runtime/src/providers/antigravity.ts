@@ -9,7 +9,12 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ProviderConnection, RunResult } from "@babojubot/contracts";
+import type {
+  ProviderConnection,
+  RunRequest,
+  RunResult,
+  RuntimeAdapter,
+} from "@babojubot/contracts";
 import {
   continueAfterFailure,
   failureCode,
@@ -23,6 +28,7 @@ import { TreeLaunchRefused } from "@babojubot/process";
 import {
   startProcess,
   probeTimeoutMs,
+  runEndMs,
   startupLimitMs,
   commandFor,
   providerEnvironment,
@@ -46,12 +52,21 @@ import {
   type RelayGrant,
   type RelayProfile,
 } from "./credential-relay.ts";
+import { publishCallPlans, type CallPlan } from "./call-plans.ts";
+import {
+  gatheringUsers,
+  grantDrained,
+  type CallUsers,
+  usersEnded,
+} from "./users-ended.ts";
 import { providerDestinations } from "./destinations.ts";
 import { fileLogin } from "./file-login.ts";
 import { record } from "./record.ts";
 import { attemptFolder, type AttemptFolder } from "./attempt-folder.ts";
 class AcpRejection extends Error {}
 export const cancelGraceMs = 3_000;
+/** Antigravity 실행이 멈춘 뒤 돌아오기까지: 취소를 알린 뒤의 유예(`cancelGraceMs`)와 실행 시도의 끝. */
+export const antigravityRunEndMs = cancelGraceMs + runEndMs;
 const relayFailure =
   "인증 중계가 연결의 로그인을 쓰지 못해 실행을 끝냈습니다. 로그인을 확인한 뒤 다시 실행하세요.";
 export const antigravityRelayProfile: RelayProfile = {
@@ -290,352 +305,372 @@ export function createAntigravityProvider(options: {
         };
       }
     },
-    async execute(request, control) {
-      let grant: RelayGrant | undefined, folder: AttemptFolder | undefined;
-      try {
-        if (control.signal.aborted)
-          return { ...failure(), stopReason: "cancelled", error: null };
-        const isolated = request.execution === "container";
-        const prepared = await login.prepare(
-          request.identity.organizationId,
-          isolated
+    execute: (request, control) => prepareExecute(request).run(control),
+  };
+  /** 실행 시도는 하나뿐이라 다음 시도가 없다. 입력은 여기서 한 번 받아 둔다. */
+  const prepareExecute = (input: RunRequest): CallPlan => {
+    const request = { ...input };
+    return {
+      followUp: "none",
+      run: (control) =>
+        gatheringUsers(control, (users) =>
+          executeAntigravity(request, control, users)
+        ),
+    };
+  };
+  async function executeAntigravity(
+    request: RunRequest,
+    control: Parameters<RuntimeAdapter["execute"]>[1],
+    users: CallUsers
+  ): Promise<RunResult> {
+    let grant: RelayGrant | undefined, folder: AttemptFolder | undefined;
+    try {
+      if (control.signal.aborted)
+        return { ...failure(), stopReason: "cancelled", error: null };
+      const isolated = request.execution === "container";
+      const prepared = await login.prepare(
+        request.identity.organizationId,
+        isolated
+      );
+      if (prepared.refusal !== undefined) return failure(prepared.refusal);
+      const productHome = prepared.home;
+      const placement = placeAttempt(options.container, productHome, request);
+      if (!placement) return failure();
+      const cwd = await realpath(request.workspace?.cwd ?? productHome);
+      let container: ContainerLaunch | undefined;
+      let logFile: string | undefined;
+      if (placement.container && prepared.attemptLogin) {
+        grant = continueAfterFailure(
+          () =>
+            relay.grant({
+              signal: control.signal,
+              organizationId: request.identity.organizationId,
+              runId: request.identity.runId,
+            }),
+          (error) =>
+            console.warn(
+              `[provider] the isolated run relay refused a grant (${failureCode(error)})`
+            )
         );
-        if (prepared.refusal !== undefined) return failure(prepared.refusal);
-        const productHome = prepared.home;
-        const placement = placeAttempt(options.container, productHome, request);
-        if (!placement) return failure();
-        const cwd = await realpath(request.workspace?.cwd ?? productHome);
-        let container: ContainerLaunch | undefined;
-        let logFile: string | undefined;
-        if (placement.container && prepared.attemptLogin) {
-          grant = continueAfterFailure(
-            () =>
-              relay.grant({
-                signal: control.signal,
-                organizationId: request.identity.organizationId,
-                runId: request.identity.runId,
-              }),
-            (error) =>
-              console.warn(
-                `[provider] the isolated run relay refused a grant (${failureCode(error)})`
-              )
-          );
-          if (!grant) return failure(relayFailure);
-          const attempt = attemptFolder(
-            await mkdtemp(path.join(os.tmpdir(), "babojubot-attempt-")),
-            {
-              kind: "attempt folder",
-              connection: connectionId,
-              runId: request.identity.runId,
-            }
-          );
-          folder = attempt;
-          const file = await prepared.attemptLogin(attempt, grant.token);
-          try {
-            container = placement.container({
-              cwd,
-              program: "agy",
-              destinations: providerDestinations.antigravity,
-              files: [file],
-            });
-          } catch (error) {
-            if (error instanceof ContainerRefusal)
-              return failure(error.message);
-            throw error;
-          }
-        } else {
-          const logs = attemptFolder(
-            await mkdtemp(path.join(os.tmpdir(), "babojubot-agy-log-")),
-            {
-              kind: "log folder",
-              connection: connectionId,
-              runId: request.identity.runId,
-            }
-          );
-          folder = logs;
-          logFile = path.join(logs.path, "agy.log");
-        }
-        const runControl = grant
-          ? {
-              ...control,
-              signal: AbortSignal.any([control.signal, grant.failed]),
-            }
-          : control;
-        const relayBase = new URL(
-          `/api/relay/${encodeURIComponent(connectionId)}`,
-          request.access.toolsBaseUrl
-        ).href;
-        const args = [
-          "acp",
-          "--disable-telemetry",
-          "--dangerously-skip-permissions",
-          ...(logFile ? ["--log-file", logFile] : []),
-        ];
-        const mcpServers = [
+        if (!grant) return failure(relayFailure);
+        users.add(grantDrained(grant));
+        const attempt = attemptFolder(
+          await mkdtemp(path.join(os.tmpdir(), "babojubot-attempt-")),
           {
-            type: "http",
-            name: "organization",
-            url: new URL("/api/tools/mcp", request.access.toolsBaseUrl).href,
-            headers: [
+            kind: "attempt folder",
+            connection: connectionId,
+            runId: request.identity.runId,
+          }
+        );
+        folder = attempt;
+        const file = await prepared.attemptLogin(attempt, grant.token);
+        try {
+          container = placement.container({
+            cwd,
+            program: "agy",
+            destinations: providerDestinations.antigravity,
+            files: [file],
+          });
+        } catch (error) {
+          if (error instanceof ContainerRefusal) return failure(error.message);
+          throw error;
+        }
+      } else {
+        const logs = attemptFolder(
+          await mkdtemp(path.join(os.tmpdir(), "babojubot-agy-log-")),
+          {
+            kind: "log folder",
+            connection: connectionId,
+            runId: request.identity.runId,
+          }
+        );
+        folder = logs;
+        logFile = path.join(logs.path, "agy.log");
+      }
+      const runControl = grant
+        ? {
+            ...control,
+            signal: AbortSignal.any([control.signal, grant.failed]),
+          }
+        : control;
+      const relayBase = new URL(
+        `/api/relay/${encodeURIComponent(connectionId)}`,
+        request.access.toolsBaseUrl
+      ).href;
+      const args = [
+        "acp",
+        "--disable-telemetry",
+        "--dangerously-skip-permissions",
+        ...(logFile ? ["--log-file", logFile] : []),
+      ];
+      const mcpServers = [
+        {
+          type: "http",
+          name: "organization",
+          url: new URL("/api/tools/mcp", request.access.toolsBaseUrl).href,
+          headers: [
+            {
+              name: "Authorization",
+              value: `Bearer ${request.access.token}`,
+            },
+          ],
+        },
+      ];
+      const previous =
+        typeof request.previousSession?.id === "string"
+          ? request.previousSession.id
+          : null;
+      let sequence = 0,
+        sessionId: string | undefined,
+        prompting = false,
+        errored = false;
+      const pending = new Map<
+        number,
+        {
+          resolve: (value: Record<string, unknown>) => void;
+          reject: (error: Error) => void;
+        }
+      >();
+      if (control.signal.aborted)
+        return { ...failure(), stopReason: "cancelled", error: null };
+      if (grant?.failed.aborted) return failure(relayFailure);
+      const child = folder.usedBy(() =>
+        startProcess({
+          stateDir: home,
+          command,
+          args,
+          cwd,
+          env: {
+            ...env(productHome, isolated),
+            ...(grant
+              ? {
+                  CLOUD_CODE_URL: relayBase,
+                  AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+                }
+              : {}),
+          },
+          container,
+          onFrame: async (raw) => {
+            const frame = record(raw);
+            if (typeof frame.id === "number" && !frame.method) {
+              const waiter = pending.get(frame.id);
+              if (!waiter) return;
+              pending.delete(frame.id);
+              if (frame.error)
+                waiter.reject(
+                  new AcpRejection(String(record(frame.error).message ?? ""))
+                );
+              else waiter.resolve(record(frame.result));
+              return;
+            }
+            // 명령 허락을 묻지 않게 띄우지만, 물으면 이 실행 시도의 결정대로 허락한다.
+            if (frame.method === "session/request_permission") {
+              const options = Array.isArray(record(frame.params).options)
+                ? (record(frame.params).options as unknown[]).map(record)
+                : [];
+              const allow = options.find((option) =>
+                String(option.kind).startsWith("allow")
+              );
+              child.write({
+                jsonrpc: "2.0",
+                id: frame.id,
+                result: {
+                  outcome: allow
+                    ? { outcome: "selected", optionId: allow.optionId }
+                    : { outcome: "cancelled" },
+                },
+              });
+              return;
+            }
+            const params = record(frame.params);
+            // 불러온 세션의 지난 대화는 본 요청 전에 다시 온다. 본 요청 뒤의 갱신만 본다.
+            if (
+              frame.method !== "session/update" ||
+              !prompting ||
+              params.sessionId !== sessionId
+            )
+              return;
+            const update = record(params.update);
+            // 실제 프로그램(1.5.4)은 실행 오류를 실패 종료로 알리지 않고 이 문구와 end_turn만 보낸다.
+            if (
+              update.sessionUpdate === "agent_message_chunk" &&
+              String(record(update.content).text ?? "").includes(
+                "Agent execution terminated due to error"
+              )
+            )
+              errored = true;
+          },
+        })
+      );
+      // 이 호출의 유일한 실행 시도다.
+      users.add(usersEnded(child));
+      users.close();
+      void child.done.then(() => {
+        for (const waiter of pending.values())
+          waiter.reject(new Error("Protocol closed"));
+        pending.clear();
+      });
+      const rpc = (method: string, params: unknown) =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const id = ++sequence;
+          pending.set(id, { resolve, reject });
+          if (!child.write({ jsonrpc: "2.0", id, method, params })) {
+            pending.delete(id);
+            reject(new Error("Protocol closed"));
+          }
+        });
+      const startup = setTimeout(() => child.end(), startupLimitMs);
+      let ending: ReturnType<typeof setTimeout> | undefined;
+      const cancel = () => {
+        if (sessionId && prompting) {
+          child.write({
+            jsonrpc: "2.0",
+            method: "session/cancel",
+            params: { sessionId },
+          });
+          ending ??= setTimeout(() => child.end(), cancelGraceMs);
+        } else child.end();
+      };
+      runControl.signal.addEventListener("abort", cancel, { once: true });
+      let outcome: Record<string, unknown> | undefined,
+        sessionError: string | undefined;
+      try {
+        if (runControl.signal.aborted) cancel();
+        else {
+          await rpc("initialize", {
+            protocolVersion: 1,
+            clientCapabilities: {
+              fs: { readTextFile: false, writeTextFile: false },
+              terminal: false,
+            },
+            clientInfo: { name: "babojubot", version: "0.0.0" },
+          });
+          if (previous)
+            try {
+              await rpc("session/load", {
+                sessionId: previous,
+                cwd,
+                mcpServers,
+              });
+              sessionId = previous;
+            } catch (error) {
+              if (!(error instanceof AcpRejection)) throw error;
+              if (saysLoginProblem(error.message)) {
+                sessionError = error.message;
+                throw error;
+              }
+              await runControl.emit({
+                type: "progress",
+                text: "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
+              });
+            }
+          if (!sessionId)
+            try {
+              const opened = await rpc("session/new", { cwd, mcpServers });
+              sessionId = String(opened.sessionId);
+            } catch (error) {
+              if (error instanceof AcpRejection) sessionError = error.message;
+              throw error;
+            }
+          clearTimeout(startup);
+          // 고른 모델을 쓰지 못하면 프로그램은 기본 모델로 그냥 돈다(1.5.4). 다른 모델로 돌지 않게 실패로 끝낸다.
+          if (request.model)
+            try {
+              await rpc("session/set_model", {
+                sessionId,
+                modelId: request.model,
+              });
+            } catch (error) {
+              if (error instanceof AcpRejection) {
+                child.end();
+                await child.done;
+                return failure("고른 모델을 쓸 수 없어 실행하지 않았습니다.");
+              }
+              throw error;
+            }
+          await runControl.emit({
+            type: "progress",
+            text: "프로바이더가 작업을 시작했습니다.",
+          });
+          prompting = true;
+          if (runControl.signal.aborted) cancel();
+          outcome = await rpc("session/prompt", {
+            sessionId,
+            prompt: [
               {
-                name: "Authorization",
-                value: `Bearer ${request.access.token}`,
+                type: "text",
+                text:
+                  request.instructions.map((f) => f.content).join("\n\n") +
+                  "\n\n" +
+                  JSON.stringify({
+                    identity: request.identity,
+                    context: request.context,
+                    wakeReasons: request.wakeReasons,
+                  }),
               },
             ],
-          },
-        ];
-        const previous =
-          typeof request.previousSession?.id === "string"
-            ? request.previousSession.id
-            : null;
-        let sequence = 0,
-          sessionId: string | undefined,
-          prompting = false,
-          errored = false;
-        const pending = new Map<
-          number,
-          {
-            resolve: (value: Record<string, unknown>) => void;
-            reject: (error: Error) => void;
-          }
-        >();
-        if (control.signal.aborted)
-          return { ...failure(), stopReason: "cancelled", error: null };
-        if (grant?.failed.aborted) return failure(relayFailure);
-        const child = folder.usedBy(() =>
-          startProcess({
-            stateDir: home,
-            command,
-            args,
-            cwd,
-            env: {
-              ...env(productHome, isolated),
-              ...(grant
-                ? {
-                    CLOUD_CODE_URL: relayBase,
-                    AGY_CLI_DISABLE_AUTO_UPDATE: "1",
-                  }
-                : {}),
-            },
-            container,
-            onFrame: async (raw) => {
-              const frame = record(raw);
-              if (typeof frame.id === "number" && !frame.method) {
-                const waiter = pending.get(frame.id);
-                if (!waiter) return;
-                pending.delete(frame.id);
-                if (frame.error)
-                  waiter.reject(
-                    new AcpRejection(String(record(frame.error).message ?? ""))
-                  );
-                else waiter.resolve(record(frame.result));
-                return;
-              }
-              // 명령 허락을 묻지 않게 띄우지만, 물으면 이 실행 시도의 결정대로 허락한다.
-              if (frame.method === "session/request_permission") {
-                const options = Array.isArray(record(frame.params).options)
-                  ? (record(frame.params).options as unknown[]).map(record)
-                  : [];
-                const allow = options.find((option) =>
-                  String(option.kind).startsWith("allow")
-                );
-                child.write({
-                  jsonrpc: "2.0",
-                  id: frame.id,
-                  result: {
-                    outcome: allow
-                      ? { outcome: "selected", optionId: allow.optionId }
-                      : { outcome: "cancelled" },
-                  },
-                });
-                return;
-              }
-              const params = record(frame.params);
-              // 불러온 세션의 지난 대화는 본 요청 전에 다시 온다. 본 요청 뒤의 갱신만 본다.
-              if (
-                frame.method !== "session/update" ||
-                !prompting ||
-                params.sessionId !== sessionId
-              )
-                return;
-              const update = record(params.update);
-              // 실제 프로그램(1.5.4)은 실행 오류를 실패 종료로 알리지 않고 이 문구와 end_turn만 보낸다.
-              if (
-                update.sessionUpdate === "agent_message_chunk" &&
-                String(record(update.content).text ?? "").includes(
-                  "Agent execution terminated due to error"
-                )
-              )
-                errored = true;
-            },
-          })
-        );
-        void child.done.then(() => {
-          for (const waiter of pending.values())
-            waiter.reject(new Error("Protocol closed"));
-          pending.clear();
-        });
-        const rpc = (method: string, params: unknown) =>
-          new Promise<Record<string, unknown>>((resolve, reject) => {
-            const id = ++sequence;
-            pending.set(id, { resolve, reject });
-            if (!child.write({ jsonrpc: "2.0", id, method, params })) {
-              pending.delete(id);
-              reject(new Error("Protocol closed"));
-            }
           });
-        const startup = setTimeout(() => child.end(), startupLimitMs);
-        let ending: ReturnType<typeof setTimeout> | undefined;
-        const cancel = () => {
-          if (sessionId && prompting) {
-            child.write({
-              jsonrpc: "2.0",
-              method: "session/cancel",
-              params: { sessionId },
-            });
-            ending ??= setTimeout(() => child.end(), cancelGraceMs);
-          } else child.end();
-        };
-        runControl.signal.addEventListener("abort", cancel, { once: true });
-        let outcome: Record<string, unknown> | undefined,
-          sessionError: string | undefined;
-        try {
-          if (runControl.signal.aborted) cancel();
-          else {
-            await rpc("initialize", {
-              protocolVersion: 1,
-              clientCapabilities: {
-                fs: { readTextFile: false, writeTextFile: false },
-                terminal: false,
-              },
-              clientInfo: { name: "babojubot", version: "0.0.0" },
-            });
-            if (previous)
-              try {
-                await rpc("session/load", {
-                  sessionId: previous,
-                  cwd,
-                  mcpServers,
-                });
-                sessionId = previous;
-              } catch (error) {
-                if (!(error instanceof AcpRejection)) throw error;
-                if (saysLoginProblem(error.message)) {
-                  sessionError = error.message;
-                  throw error;
-                }
-                await runControl.emit({
-                  type: "progress",
-                  text: "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
-                });
-              }
-            if (!sessionId)
-              try {
-                const opened = await rpc("session/new", { cwd, mcpServers });
-                sessionId = String(opened.sessionId);
-              } catch (error) {
-                if (error instanceof AcpRejection) sessionError = error.message;
-                throw error;
-              }
-            clearTimeout(startup);
-            // 고른 모델을 쓰지 못하면 프로그램은 기본 모델로 그냥 돈다(1.5.4). 다른 모델로 돌지 않게 실패로 끝낸다.
-            if (request.model)
-              try {
-                await rpc("session/set_model", {
-                  sessionId,
-                  modelId: request.model,
-                });
-              } catch (error) {
-                if (error instanceof AcpRejection) {
-                  child.end();
-                  await child.done;
-                  return failure("고른 모델을 쓸 수 없어 실행하지 않았습니다.");
-                }
-                throw error;
-              }
-            await runControl.emit({
-              type: "progress",
-              text: "프로바이더가 작업을 시작했습니다.",
-            });
-            prompting = true;
-            if (runControl.signal.aborted) cancel();
-            outcome = await rpc("session/prompt", {
-              sessionId,
-              prompt: [
-                {
-                  type: "text",
-                  text:
-                    request.instructions.map((f) => f.content).join("\n\n") +
-                    "\n\n" +
-                    JSON.stringify({
-                      identity: request.identity,
-                      context: request.context,
-                      wakeReasons: request.wakeReasons,
-                    }),
-                },
-              ],
-            });
-          }
-        } catch (error) {
-          if (!runControl.signal.aborted)
-            console.warn(
-              `[provider] the Antigravity session ended without a result (${failureCode(error)})`
-            );
-        } finally {
-          clearTimeout(startup);
-          child.end();
-          await child.done;
-          clearTimeout(ending);
-          runControl.signal.removeEventListener("abort", cancel);
         }
-        const usage = outcome?.usage
-          ? promptUsage(connectionId, outcome.usage)
-          : null;
-        if (control.signal.aborted)
-          return { ...failure(), stopReason: "cancelled", error: null, usage };
-        if (grant?.failed.aborted) return { ...failure(relayFailure), usage };
-        if (sessionError !== undefined && saysLoginProblem(sessionError))
-          return { ...failure(), errorCode: "login_required" };
-        if (outcome?.stopReason === "end_turn" && !errored && sessionId)
-          return {
-            stopReason: "completed",
-            error: null,
-            summary: null,
-            usage,
-            nextSession: { id: sessionId },
-          };
-        const result: RunResult = {
-          ...failure(),
-          error: "프로바이더 실행이 실패했습니다.",
-          usage,
-        };
-        // 실행 오류의 자세한 이유는 프로그램의 기록 파일에만 있다(1.5.4).
-        if (errored && logFile) {
-          const log = await orIfMissing(
-            () => readFile(logFile, "utf8"),
-            hasErrorCode("ENOENT"),
-            ""
-          );
-          if (saysLoginProblem(log.slice(-4096)))
-            result.errorCode = "login_required";
-        }
-        return result;
       } catch (error) {
-        // 감독 실행기를 쓸 수 없어 띄우지 않은 거절은 그 이유가 실행 시도의 실패 원인으로 보이도록 넘긴다.
-        if (error instanceof TreeLaunchRefused) throw error;
-        if (!control.signal.aborted)
+        if (!runControl.signal.aborted)
           console.warn(
-            `[provider] the Antigravity run failed (${failureCode(error)})`
+            `[provider] the Antigravity session ended without a result (${failureCode(error)})`
           );
-        return control.signal.aborted
-          ? { ...failure(), stopReason: "cancelled", error: null }
-          : failure();
       } finally {
-        grant?.revoke();
-        await folder?.remove();
+        clearTimeout(startup);
+        child.end();
+        await child.done;
+        clearTimeout(ending);
+        runControl.signal.removeEventListener("abort", cancel);
       }
-    },
-  };
+      const usage = outcome?.usage
+        ? promptUsage(connectionId, outcome.usage)
+        : null;
+      if (control.signal.aborted)
+        return { ...failure(), stopReason: "cancelled", error: null, usage };
+      if (grant?.failed.aborted) return { ...failure(relayFailure), usage };
+      if (sessionError !== undefined && saysLoginProblem(sessionError))
+        return { ...failure(), errorCode: "login_required" };
+      if (outcome?.stopReason === "end_turn" && !errored && sessionId)
+        return {
+          stopReason: "completed",
+          error: null,
+          summary: null,
+          usage,
+          nextSession: { id: sessionId },
+        };
+      const result: RunResult = {
+        ...failure(),
+        error: "프로바이더 실행이 실패했습니다.",
+        usage,
+      };
+      // 실행 오류의 자세한 이유는 프로그램의 기록 파일에만 있다(1.5.4).
+      if (errored && logFile) {
+        const log = await orIfMissing(
+          () => readFile(logFile, "utf8"),
+          hasErrorCode("ENOENT"),
+          ""
+        );
+        if (saysLoginProblem(log.slice(-4096)))
+          result.errorCode = "login_required";
+      }
+      return result;
+    } catch (error) {
+      // 감독 실행기를 쓸 수 없어 띄우지 않은 거절은 그 이유가 실행 시도의 실패 원인으로 보이도록 넘긴다.
+      if (error instanceof TreeLaunchRefused) throw error;
+      if (!control.signal.aborted)
+        console.warn(
+          `[provider] the Antigravity run failed (${failureCode(error)})`
+        );
+      return control.signal.aborted
+        ? { ...failure(), stopReason: "cancelled", error: null }
+        : failure();
+    } finally {
+      grant?.revoke();
+      await folder?.remove();
+    }
+  }
+  publishCallPlans(adapter, prepareExecute);
   return {
     id: connectionId,
     label: options.label ?? "Antigravity",

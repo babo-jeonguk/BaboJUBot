@@ -5,8 +5,7 @@ import fsp from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import EmbeddedPostgres, { getBinaries } from "embedded-postgres";
-import pg from "pg";
+import { getBinaries } from "embedded-postgres";
 import {
   attemptAll,
   attemptEach,
@@ -19,7 +18,10 @@ import {
   orIfProbeFailed,
   orIfUnreadable,
 } from "@babojubot/contracts";
-import { psField, runCommand } from "@babojubot/process";
+import { psField, reportAfter, runCommand } from "@babojubot/process";
+import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
+import { initialiseDataDir } from "./initdb.ts";
+import { showDataDirectory } from "./local-sql.ts";
 import { candidatePort } from "./ports.ts";
 
 /** `persistent: false`면 디스크 확정 기록 없이 띄우고 정지 때 dataDir를 지운다. */
@@ -35,55 +37,11 @@ export type EmbeddedOptions = {
 export const clusterUrl = (port: number, database: string) =>
   `postgres://postgres:postgres@127.0.0.1:${port}/${database}`;
 
-/** 진단은 문구 대신 이 code로 남기고(`failureCode`), 문구는 사용자가 읽고 고치도록 그대로 둔다. */
-export type EmbeddedFailureCode =
-  | "EMBEDDED_SETTING_UNSUPPORTED"
-  | "EMBEDDED_EXITED_BEFORE_READY"
-  | "EMBEDDED_CREATE_FAILED"
-  | "EMBEDDED_POSTGRES_UNKNOWN"
-  | "EMBEDDED_POSTGRES_UNCONFIRMED"
-  | "EMBEDDED_STOP_TIMEOUT"
-  | "EMBEDDED_STATUS_UNKNOWN"
-  | "EMBEDDED_PG_CTL_TIMEOUT"
-  | "EMBEDDED_SOCKET_PATH_TOO_LONG"
-  | "EMBEDDED_FOLDER_NOT_PRIVATE"
-  | "EMBEDDED_NO_OWNER_FOLDER"
-  | "EMBEDDED_OWNER_NO_ANSWER"
-  | "EMBEDDED_OWNER_UNCHECKED"
-  | "EMBEDDED_IN_USE"
-  | "EMBEDDED_OWNER_CLOSE_FAILED"
-  | "EMBEDDED_OWNERSHIP_CONTESTED";
-/** code마다 문구에 든 값 가운데 부르는 쪽이 가르는 것을 함께 싣는다. code로 좁히면 그 값이 정해진다. */
-export type EmbeddedFailureDetail =
-  | { code: "EMBEDDED_IN_USE"; ownerPid: number }
-  | {
-      code: "EMBEDDED_POSTGRES_UNKNOWN" | "EMBEDDED_POSTGRES_UNCONFIRMED";
-      postgresPid: number;
-    }
-  | { code: "EMBEDDED_STOP_TIMEOUT"; stopSeconds: number }
-  | {
-      code: Exclude<
-        EmbeddedFailureCode,
-        | "EMBEDDED_IN_USE"
-        | "EMBEDDED_POSTGRES_UNKNOWN"
-        | "EMBEDDED_POSTGRES_UNCONFIRMED"
-        | "EMBEDDED_STOP_TIMEOUT"
-      >;
-    };
-export class EmbeddedPostgresFailure extends Error {
-  override readonly name = "EmbeddedPostgresFailure";
-  readonly code: EmbeddedFailureCode;
-  readonly detail: EmbeddedFailureDetail;
-  constructor(
-    detail: EmbeddedFailureDetail,
-    message: string,
-    options?: ErrorOptions
-  ) {
-    super(message, options);
-    this.code = detail.code;
-    this.detail = detail;
-  }
-}
+export {
+  EmbeddedPostgresFailure,
+  type EmbeddedFailureCode,
+  type EmbeddedFailureDetail,
+} from "./embedded-failure.ts";
 
 /**
  * 멈출 때 지우는 데이터라 디스크 확정 기록을 끈다(PostgreSQL 문서 "Non-Durable Settings").
@@ -138,7 +96,7 @@ export async function startEmbeddedCluster(
   const lease = await acquireOwner(dataDir, persistent);
   try {
     if (!fs.existsSync(path.join(dataDir, "PG_VERSION")))
-      await initialise(dataDir);
+      await initialiseDataDir(dataDir);
     await stopLeftover(pgCtl, dataDir, persistent, lease.previous);
   } catch (error) {
     // 켜기 전이다. 영구 DB이거나 확인하지 못한 postgres가 있으면 지우지 않고, 다음 시작이 같은 판단을 하도록 치운 죽은 주인을 되돌린다.
@@ -205,7 +163,7 @@ export async function startEmbeddedCluster(
           (setting) => ["-c", setting]
         ),
       ];
-      const code = await run(
+      const code = await answer(
         pgCtl,
         [
           "start",
@@ -240,7 +198,11 @@ export async function startEmbeddedCluster(
       )
         continue;
       throw new EmbeddedPostgresFailure(
-        { code: "EMBEDDED_EXITED_BEFORE_READY" },
+        {
+          code: "EMBEDDED_EXITED_BEFORE_READY",
+          reason: couldNotBindPort(tail) ? "port_taken" : "unclassified",
+          logTail: tail,
+        },
         `embedded Postgres exited before it was ready: ${tail}`
       );
     }
@@ -252,30 +214,6 @@ export async function startEmbeddedCluster(
       )
     );
     throw error;
-  }
-}
-
-async function initialise(dataDir: string) {
-  let log = "";
-  const cluster = new EmbeddedPostgres({
-    databaseDir: dataDir,
-    user: "postgres",
-    password: "postgres",
-    persistent: true,
-    initdbFlags: ["--encoding=UTF8", "--locale=C"],
-    onLog: (message) => {
-      log = (log + String(message)).slice(-1000);
-    },
-    onError: (error) => console.error("[embedded-postgres]", error),
-  });
-  try {
-    await cluster.initialise();
-  } catch (error) {
-    throw new EmbeddedPostgresFailure(
-      { code: "EMBEDDED_CREATE_FAILED" },
-      `could not create embedded Postgres in ${dataDir}: ${log.trim()}`,
-      { cause: error }
-    );
   }
 }
 
@@ -297,10 +235,12 @@ async function stopLeftover(
       { code: "EMBEDDED_POSTGRES_UNKNOWN", postgresPid: running.pid },
       `Postgres (pid ${running.pid}) is already running in ${dataDir} and BaboJUBot has no record of starting it. ${manual}`
     );
-  if (!(await servesDataDir(running.port, dataDir)))
+  const check = await servesDataDir(running.port, dataDir);
+  if (!check.serves)
     throw new EmbeddedPostgresFailure(
       { code: "EMBEDDED_POSTGRES_UNCONFIRMED", postgresPid: running.pid },
-      `Postgres (pid ${running.pid}) holds ${dataDir} but could not be confirmed as its server. ${manual}`
+      `Postgres (pid ${running.pid}) holds ${dataDir} but could not be confirmed as its server. ${manual}`,
+      { cause: check.cause }
     );
   console.warn(
     `[db] stopping embedded Postgres left running in ${dataDir} by an earlier process (pid ${previous.pid})`
@@ -318,6 +258,7 @@ async function stopCluster(
   for (const mode of escalate ? ["fast", "immediate"] : ["fast"]) {
     if (!(await isRunning(pgCtl, dataDir))) return;
     onMode(mode);
+    // 멈춤은 다음 상태 묻기로 확인하므로 stop의 종료 결과는 읽지 않는다.
     await run(
       pgCtl,
       ["stop", "-D", dataDir, "-m", mode, "-w", "-t", String(seconds)],
@@ -399,7 +340,7 @@ export function processIdentity(
 }
 
 export async function isRunning(pgCtl: string, dataDir: string) {
-  const code = await run(pgCtl, ["status", "-D", dataDir], pgCtlQuickMs);
+  const code = await answer(pgCtl, ["status", "-D", dataDir], pgCtlQuickMs);
   if (code === 0) return true;
   if (code === 3 || code === 4) return false;
   throw new EmbeddedPostgresFailure(
@@ -408,42 +349,24 @@ export async function isRunning(pgCtl: string, dataDir: string) {
   );
 }
 
-/** 접속하지 못하면 확인하지 못한 것이다. */
-async function servesDataDir(port: number, dataDir: string) {
-  const client = new pg.Client({
-    connectionString: clusterUrl(port, "postgres"),
-    connectionTimeoutMillis: 5_000,
-  });
-  // 접속한 뒤 끊기는 오류도 이 확인의 실패다. 원인을 남긴다(접속·질의의 실패는 아래 확인이 남긴다).
-  client.on("error", (error) =>
-    console.warn(
-      `[db] the data directory check connection failed (${failureCode(error)})`
-    )
+/** 묻지 못했거나(그 원인이 `cause`) 다른 폴더를 쓰면 확인하지 못한 것이다. */
+async function servesDataDir(
+  port: number,
+  dataDir: string
+): Promise<{ serves: boolean; cause?: unknown }> {
+  let cause: unknown;
+  const serves = await orIfProbeFailed(
+    async () =>
+      samePath(await showDataDirectory(clusterUrl(port, "postgres")), dataDir),
+    false,
+    (error) => {
+      cause = error;
+      console.warn(
+        `[db] could not ask Postgres on port ${port} which data directory it serves (${failureCode(error)})`
+      );
+    }
   );
-  try {
-    return await orIfProbeFailed(
-      async () => {
-        await client.connect();
-        const { rows } = await client.query<{ data_directory: string }>(
-          "show data_directory"
-        );
-        return samePath(rows[0]!.data_directory, dataDir);
-      },
-      false,
-      (error) =>
-        console.warn(
-          `[db] could not ask Postgres on port ${port} which data directory it serves (${failureCode(error)})`
-        )
-    );
-  } finally {
-    await continueAfterFailure(
-      () => client.end(),
-      (error) =>
-        console.error(
-          `[db] closing the data directory check connection failed (${failureCode(error)})`
-        )
-    );
-  }
+  return { serves, cause };
 }
 
 function samePath(a: string, b: string) {
@@ -466,6 +389,9 @@ export const stopClusterMs = ({
 }) =>
   (escalate ? 2 : 1) * (pgCtlQuickMs + seconds * 1_000 + pgCtlMarginMs) +
   pgCtlQuickMs;
+/** 시험이 내장 Postgres를 놓는 상한: 정지의 상한 합에 보고 여유를 더한다. 앞뒤의 연결 닫기·주인 기록 정리·폴더 지우기는 제품 상한이 없어 들지 않는다. */
+export const embeddedReleaseMs = (persistent: boolean) =>
+  reportAfter(stopClusterMs({ seconds: stopSeconds, escalate: !persistent }));
 /** `pg_ctl start` 한 번의 상한(`-t startSeconds`에 `pgCtlMarginMs`). */
 export const pgCtlStartMs = startSeconds * 1_000 + pgCtlMarginMs;
 
@@ -474,14 +400,37 @@ export const pgCtlStartMs = startSeconds * 1_000 + pgCtlMarginMs;
  * pg_ctl은 띄운 데몬이 자기보다 오래 살아야 해서 공용 트리 끄기 대신 시한에 pg_ctl만 SIGKILL로 끝낸다.
  * Windows에서 출력 통로를 주면 Postgres가 물려받아 닫히지 않으므로 출력은 버리고 실패 이유는 Postgres 로그에서 읽는다.
  */
-async function run(file: string, args: string[], limitMs: number) {
+async function run(
+  file: string,
+  args: readonly [string, ...string[]],
+  limitMs: number
+) {
   const result = await runCommand(file, args, { limitMs, maxOutputBytes: 0 });
   if (result.killed)
     throw new EmbeddedPostgresFailure(
       { code: "EMBEDDED_PG_CTL_TIMEOUT" },
       `pg_ctl ${args[0]} did not finish within ${limitMs / 1000}s and was ended`
     );
-  return result.code ?? 1;
+  return result;
+}
+
+/** 답(종료 code)을 읽는 명령: 신호로 끝났거나 끝난 모양을 모르면 답한 것이 아니다. */
+async function answer(
+  file: string,
+  args: readonly [string, ...string[]],
+  limitMs: number
+) {
+  const result = await run(file, args, limitMs);
+  if (result.code === null || result.signal !== null)
+    throw new EmbeddedPostgresFailure(
+      {
+        code: "EMBEDDED_PG_CTL_NO_EXIT",
+        command: args[0],
+        signal: result.signal,
+      },
+      `pg_ctl ${args[0]} ended by ${result.signal ?? "an unknown end"} without an exit code`
+    );
+  return result.code;
 }
 
 async function logTail(log: string) {
@@ -1012,7 +961,7 @@ async function removeTemporaryLeftovers() {
       const { pg_ctl: pgCtl } = await getBinaries();
       const running = readPidFile(dataDir);
       if (running && (await isRunning(pgCtl, dataDir))) {
-        if (!(await servesDataDir(running.port, dataDir))) {
+        if (!(await servesDataDir(running.port, dataDir)).serves) {
           console.warn(
             `[db] left temporary Postgres in ${dataDir}: could not confirm it serves that folder`
           );

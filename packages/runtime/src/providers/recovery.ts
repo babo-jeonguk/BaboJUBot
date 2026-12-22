@@ -15,6 +15,14 @@ import {
   orIfMissing,
 } from "@babojubot/contracts";
 import {
+  cleanupAnswerMs,
+  endLimitMs,
+  realClock,
+  reportAfter,
+  treeStopMs,
+  type Clock,
+} from "@babojubot/process";
+import {
   groupAlive,
   holdsLease,
   identity,
@@ -25,7 +33,7 @@ const boot = () =>
   readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 // Windows는 다른 프로그램이 파일을 열어 둔 동안 덮어쓰기를 거절한다. 잠깐이므로 약 5초 동안 다시 시도한다.
-const startSaveTries = 20;
+export const startSaveTries = 20;
 const startSaveRetryMs = 250;
 export function recordProcess(
   home: string,
@@ -34,7 +42,10 @@ export function recordProcess(
     lease: string;
     supervisorStart: Promise<string | undefined>;
   },
-  { platform = process.platform }: { platform?: NodeJS.Platform } = {}
+  {
+    platform = process.platform,
+    clock = realClock,
+  }: { platform?: NodeJS.Platform; clock?: Clock } = {}
 ) {
   const { pid, lease } = tree;
   const directory = path.join(home, "processes");
@@ -74,7 +85,9 @@ export function recordProcess(
         );
         return;
       }
-      setTimeout(() => saveStart(start, tries - 1), startSaveRetryMs).unref();
+      clock.setTimeout(() => saveStart(start, tries - 1), startSaveRetryMs, {
+        holdsProcess: false,
+      });
     }
   };
   void tree.supervisorStart.then((start) => {
@@ -101,6 +114,20 @@ type Recorded = {
 const nothingLeft: Recorded = { settle: async () => {} };
 /** 살아 있는 실행기의 끄기(유예 2초, 마지막 확인 10초, 확인하지 못한 것 2초)보다 길다. */
 export const recordedEndLimitMs = 20_000;
+/** 기록 하나를 복구하는 정리: 실행기 정리의 답과 기록한 프로세스의 끝. */
+export const recordRecoveryMs = cleanupAnswerMs + recordedEndLimitMs;
+/** 복구 정리를 기다리는 시험의 기록 하나: 위 길에 실행기의 끝을 더한다. */
+export const recoveryRecordMs = recordRecoveryMs + endLimitMs;
+export const recoveryMs = (records: number) =>
+  reportAfter(records * recoveryRecordMs);
+/** 기록한 트리의 정리: 그 기록들의 복구를 기다린 뒤 그 트리를 끈다. 보고 여유는 그 합에 한 번만 붙는다. */
+export const recordedTreeCleanupMs = (records: number) => {
+  if (!Number.isSafeInteger(records) || records < 0)
+    throw new RangeError(
+      `records must be a whole number of 0 or more, got ${records}`
+    );
+  return reportAfter(records * recoveryRecordMs + treeStopMs);
+};
 const untilEnded = (
   running: () => boolean,
   what: string,

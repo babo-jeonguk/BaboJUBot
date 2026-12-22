@@ -5,14 +5,15 @@ import {
 } from "./resource-owner-failure.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { EventEmitter, once } from "node:events";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { removeFolder } from "./remove-folder.ts";
 import { testFolders } from "./test-folders.ts";
+import { entryState, manualClock } from "./test-support.ts";
+import { stageTierMs } from "./test-tiers.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { testedRoundsOn, tieredRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock } from "./within-support.ts";
@@ -37,6 +38,8 @@ declare module "./within-support.ts" {
     TEST_FOLDERS_LATE_REPORT: Record<string, never>;
     /** 일이 gate에 닿기까지. */
     TEST_FOLDERS_GATE_REACHED: Record<string, never>;
+    /** 정리가 맡긴 호출의 끝 확인 상한을 걸기까지. */
+    TEST_FOLDERS_CALL_LIMIT_SET: Record<string, never>;
   }
 }
 
@@ -70,7 +73,9 @@ it("waits for what uses the folder to finish before removing it", async () => {
   owner.own(async () => {
     stopping.fire();
     await finished;
-    order.push(existsSync(root) ? "stopped with folder" : "folder gone");
+    order.push(
+      entryState(root) === "present" ? "stopped with folder" : "folder gone"
+    );
   });
   const cleaning = awaitedLater(rounds.finish("passed"));
   await outer.wait(stopping.arrived, "TEST_FOLDERS_STOP_ARRIVED");
@@ -80,7 +85,7 @@ it("waits for what uses the folder to finish before removing it", async () => {
   await cleaning;
   expect(order).toEqual(["stopped with folder"]);
   expect(removals).toEqual([root]);
-  expect(existsSync(root)).toBe(false);
+  expect(entryState(root)).toBe("absent");
 });
 
 it("keeps the folder and reports the failure when something using it does not stop", async () => {
@@ -97,7 +102,7 @@ it("keeps the folder and reports the failure when something using it does not st
   await expect(rounds.finish("passed")).rejects.toBe(failure);
   // 시험 소유자가 남긴 폴더는 그 정리 결과를 받은 뒤에 파일 소유자가 넘겨받는다(러너의 정리 차례에 기대지 않는다).
   outer.adopt(root);
-  expect(existsSync(root)).toBe(true);
+  expect(entryState(root)).toBe("present");
 });
 
 it("stops a program still running in the folder and waits until it has ended and closed its output", async () => {
@@ -121,7 +126,7 @@ it("stops a program still running in the folder and waits until it has ended and
   await rounds.finish("passed");
   expect(child.signalCode ?? child.exitCode).not.toBeNull();
   expect(child.stdout!.destroyed && child.stderr!.destroyed).toBe(true);
-  expect(existsSync(root)).toBe(false);
+  expect(entryState(root)).toBe("absent");
 });
 
 it("counts a program that already ended as stopped", async () => {
@@ -137,7 +142,7 @@ it("counts a program that already ended as stopped", async () => {
   const closedEvent = owner.observe(child, "close");
   await owner.wait(closedEvent, "TEST_FOLDERS_PROGRAM_CLOSE");
   await rounds.finish("passed");
-  expect(existsSync(root)).toBe(false);
+  expect(entryState(root)).toBe("absent");
 });
 
 // 정리의 첫 동기 단계는 자기를 닫고 맡은 호출 무장을 끝내는 것이다(시험 자원의 공용 소유 계약). 무장의 끝 표시는 정리가 무엇을
@@ -266,28 +271,43 @@ it("hands back what a synchronous start returned, releases it, and throws what a
 
 // 놓을 것 없이 끝나기만 하면 되는 것(제품 호출)은 `"ends by itself"`로 맡긴다: 정리는 그 끝을 확인한 뒤에만 폴더를 지운다.
 it("waits for an acquisition that ends by itself before removing the folders", async () => {
-  const rounds = opened();
-  const owner = rounds.owner;
-  const root = await owner.within(
-    owner.make("test-folders-"),
-    "TEST_FOLDERS_FOLDER_MADE"
-  );
+  // 정리가 호출의 끝을 기다리기 시작한 것(그 확인 상한 타이머)을 본 뒤에야 호출을 끝낸다. 기다리지 않는 정리는 그 전에 폴더를
+  // 지우고, 그때 호출은 아직 끝나지 않았다. 기록은 호출이 실제로 끝난 때 적는다.
+  const clock = manualClock();
   const call = Promise.withResolvers<string>();
-  const order: string[] = [];
+  let answered = false;
+  const settled = awaitedLater(
+    call.promise.then(() => {
+      answered = true;
+    })
+  );
+  const removing = Promise.withResolvers<void>();
+  const removedAfterAnswer: boolean[] = [];
+  const rounds = testedRoundsOn(outer, clock, "process", {
+    removeFolder: async (folder: string) => {
+      removedAfterAnswer.push(answered);
+      removing.resolve();
+      await removeFolder(folder);
+    },
+  });
+  const owner = rounds.owner;
+  await owner.within(owner.make("test-folders-"), "TEST_FOLDERS_FOLDER_MADE");
   const calling = awaitedLater(
     owner.acquire(() => call.promise, "ends by itself")
   );
-  const cleaning = awaitedLater(
-    rounds.finish("passed").then(() => {
-      order.push(existsSync(root) ? "cleaned with folder" : "cleaned");
-    })
+  const cleaning = awaitedLater(rounds.finish("passed"));
+  await outer.wait(
+    outer.observe(
+      Promise.race([clock.whenScheduled(stageTierMs.step), removing.promise]),
+      "the cleanup scheduling its step limit or removing the folder"
+    ),
+    "TEST_FOLDERS_CALL_LIMIT_SET"
   );
-  await Promise.resolve();
-  expect(existsSync(root)).toBe(true);
   call.resolve("answered");
   expect(await calling).toBe("answered");
   await cleaning;
-  expect(order).toEqual(["cleaned"]);
+  await settled;
+  expect(removedAfterAnswer).toEqual([true]);
 });
 
 // 획득이 시작한 일은 그 획득의 회차에 묶인다. 앞 시험의 획득이 남긴 늦은 일이 다음 시험이 새로 연 회차에 등록되면, 끝난 시험의 것이
@@ -348,7 +368,7 @@ it("keeps cleaning when an end called at close throws, then fails with it and ke
   outer.adopt(root);
   expect(ended).toEqual(["second end"]);
   expect(released).toEqual(["server"]);
-  expect(existsSync(root)).toBe(true);
+  expect(entryState(root)).toBe("present");
 });
 
 // 얻은 값이 폴더가 아니어도(임시 cluster의 설정처럼 폴더 여럿을 담은 값) 그 폴더들은 `removeFolders`로 맡긴다: 정리는 쓰는 것을 모두
@@ -369,13 +389,15 @@ it("removes the folders an acquisition names only after everything it owns ended
   );
   owner.own(async () => {
     order.push(
-      existsSync(cluster.dataDir) ? "stopped with folders" : "folders gone"
+      entryState(cluster.dataDir) === "present"
+        ? "stopped with folders"
+        : "folders gone"
     );
   });
   await rounds.finish("passed");
   expect(order).toEqual(["stopped with folders"]);
-  expect(existsSync(cluster.dataDir)).toBe(false);
-  expect(existsSync(`${cluster.dataDir}.owner`)).toBe(false);
+  expect(entryState(cluster.dataDir)).toBe("absent");
+  expect(entryState(`${cluster.dataDir}.owner`)).toBe("absent");
 });
 
 it("releases what uses the folders before removing them, and keeps the folders when a release fails", async () => {
@@ -403,7 +425,7 @@ it("releases what uses the folders before removing them, and keeps the folders w
   await expect(rounds.finish("passed")).rejects.toBe(failure);
   outer.adopt(root);
   expect(order).toEqual(["second release failed", "first released"]);
-  expect(existsSync(root)).toBe(true);
+  expect(entryState(root)).toBe("present");
 });
 
 // "remove folder"는 폴더 경로를 얻는 획득만 받는다. 다른 값을 문자열로 바꿔 지우지 않는다.
@@ -694,7 +716,7 @@ it("runs a release after the end only once every release confirmed its end, late
   await owner.acquire(async () => "the first database", {
     whenEnded: async (name) => {
       order.push(
-        `${name} dropped, folder ${existsSync(root) ? "kept" : "gone"}`
+        `${name} dropped, folder ${entryState(root) === "present" ? "kept" : "gone"}`
       );
     },
   });
@@ -715,7 +737,7 @@ it("runs a release after the end only once every release confirmed its end, late
     "the second database dropped",
     "the first database dropped, folder kept",
   ]);
-  expect(existsSync(root)).toBe(false);
+  expect(entryState(root)).toBe("absent");
 });
 
 it("keeps what a release after the end would remove, and the folders, when a release did not confirm its end", async () => {
@@ -741,7 +763,7 @@ it("keeps what a release after the end would remove, and the folders, when a rel
   await expect(rounds.finish("passed")).rejects.toBe(failure);
   outer.adopt(root);
   expect(dropped).toEqual([]);
-  expect(existsSync(root)).toBe(true);
+  expect(entryState(root)).toBe("present");
 });
 
 it("tries every release after the end and the folder removals even when one fails, and reports each failure", async () => {
@@ -765,7 +787,7 @@ it("tries every release after the end and the folder removals even when one fail
   });
   await expect(rounds.finish("passed")).rejects.toBe(failure);
   expect(dropped).toEqual(["the first database"]);
-  expect(existsSync(root)).toBe(false);
+  expect(entryState(root)).toBe("absent");
 });
 
 it("runs no release after the end for a start that failed, since nothing was acquired", async () => {
@@ -828,7 +850,7 @@ it("confirms the end of a failed start another way, then cleans up as usual", as
   ).rejects.toBe(failure);
   await rounds.finish("passed");
   expect(judged).toEqual([failure]);
-  expect(existsSync(root)).toBe(false);
+  expect(entryState(root)).toBe("absent");
 });
 
 // 시험이 기대한 거절을 `rejection`으로 받아도 판정은 건너뛰지 않는다: 받은 거절은 끝을 확인한 것이 아니다. 판정이 끝을 확인하지
@@ -865,7 +887,7 @@ it("still judges the end of a failed start the test took as expected, and keeps 
     })
   );
   outer.adopt(root);
-  expect(existsSync(root)).toBe(true);
+  expect(entryState(root)).toBe("present");
 });
 
 it("keeps the folders and reports both failures when the end of a failed start is not confirmed", async () => {
@@ -904,7 +926,7 @@ it("keeps the folders and reports both failures when the end of a failed start i
   );
   outer.adopt(root);
   expect(dropped).toEqual([]);
-  expect(existsSync(root)).toBe(true);
+  expect(entryState(root)).toBe("present");
 });
 
 // 판정은 그 폴더를 먼저 쓰던 것(앞서 얻은 서버·프로그램)이 놓인 뒤에 돈다. 시작이 거절된 자리에서 돌면 앞서 얻어 아직 도는 것을
@@ -980,7 +1002,7 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
         ms: 50,
       })
     );
-    if (!(timedOut instanceof StageTimeout)) throw timedOut;
+    assert(timedOut instanceof StageTimeout);
     // 시한이 그 시작의 끝 확인에서 났는지는 진행 중 등록부의 이름으로 가린다.
     expect(
       timedOut.inProgress.map(({ kind, what }) => ({
@@ -1039,7 +1061,7 @@ it("takes a failed release as ended when its end is confirmed another way, while
   await rounds.finish("passed");
   expect(judged).toEqual([[failure, "the cluster"]]);
   expect(dropped).toEqual(["the database"]);
-  expect(existsSync(root)).toBe(false);
+  expect(entryState(root)).toBe("absent");
 });
 
 it("keeps the folders and reports both failures when the end of a failed release is not confirmed", async () => {
@@ -1075,7 +1097,7 @@ it("keeps the folders and reports both failures when the end of a failed release
     })
   );
   outer.adopt(root);
-  expect(existsSync(root)).toBe(true);
+  expect(entryState(root)).toBe("present");
 });
 
 // 시험이 연 gate·신호는 소유자가 만든다. gate는 제품 콜백이 기다리는 문이라 만드는 순간 정리 첫 동기 단계에 열기를 맡기고

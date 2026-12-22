@@ -12,6 +12,7 @@ import {
   type EmbeddedOptions,
 } from "./embedded.ts";
 import { attemptAll } from "@babojubot/contracts";
+import { applicationDatabase, ensureApplicationDatabase } from "./local-sql.ts";
 
 export {
   clusterUrl,
@@ -42,7 +43,6 @@ const migrationsFolder = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../migrations"
 );
-const databaseName = "babojubot";
 
 export async function migrateDatabase(db: Database): Promise<void> {
   await migrate(db, { migrationsFolder });
@@ -56,7 +56,7 @@ export async function openDatabase(
   const { port, stop, stopping } = await startEmbeddedCluster(options.embedded);
   // `connect`가 불린 뒤에는 그 handle의 `close`가 정지를 맡는다. 여기서 멈추면 같은 cluster를 두 번 멈추게 된다.
   try {
-    await ensureDatabase(clusterUrl(port, "postgres"));
+    await ensureApplicationDatabase(clusterUrl(port, "postgres"));
   } catch (error) {
     await stop().catch((stopError: unknown) =>
       console.error(
@@ -65,17 +65,7 @@ export async function openDatabase(
     );
     throw error;
   }
-  return connect(clusterUrl(port, databaseName), stop, stopping);
-}
-
-async function ensureDatabase(url: string) {
-  await withClient(url, async (client) => {
-    const { rowCount } = await client.query(
-      "select 1 from pg_database where datname = $1",
-      [databaseName]
-    );
-    if (!rowCount) await client.query(`create database ${databaseName}`);
-  });
+  return connect(clusterUrl(port, applicationDatabase), stop, stopping);
 }
 
 export async function withClient<T>(

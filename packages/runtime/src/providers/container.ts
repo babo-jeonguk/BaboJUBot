@@ -4,11 +4,20 @@ import path from "node:path";
 import {
   attemptAll,
   failureCode,
+  hasErrorCode,
   type Destination,
   type RunRequest,
 } from "@babojubot/contracts";
-import { runTree, TreeLaunchRefused, type TreeRun } from "@babojubot/process";
-import type { RelayHub, RelayIdentity } from "./relay.ts";
+import {
+  folderHolds,
+  reportAfter,
+  runTree,
+  treeRunEndMs,
+  TreeLaunchRefused,
+  type TreeRun,
+} from "@babojubot/process";
+import type { OpenRelay, RelayHub, RelayIdentity } from "./relay.ts";
+import { trackProbeUsers } from "./users-ended.ts";
 
 export type ContainerSettings = {
   docker: readonly [string, ...string[]];
@@ -112,15 +121,30 @@ export type ContainerRefusalCode =
   | "mount_outside"
   | "mount_overlap"
   | "mount_attempt"
+  | "mount_unreadable"
   | "cwd_outside";
 
 export class ContainerRefusal extends Error {
   readonly code: ContainerRefusalCode;
-  constructor(code: ContainerRefusalCode) {
+  constructor(code: ContainerRefusalCode, options?: ErrorOptions) {
     super(
-      `격리 실행에 넣을 폴더가 권한과 맞지 않아 프로바이더를 시작하지 않았습니다(${code}).`
+      `격리 실행에 넣을 폴더가 권한과 맞지 않아 프로바이더를 시작하지 않았습니다(${code}).`,
+      options
     );
     this.code = code;
+  }
+}
+
+const notThere = hasErrorCode("ENOENT", "ENOTDIR");
+
+/** 없는 것만 `missing` 거절이고, 있지만 읽지 못한 것(권한 등)은 `mount_unreadable`로 원인과 함께 거절한다. */
+function readOrRefuse<T>(missing: ContainerRefusalCode, read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    throw new ContainerRefusal(notThere(error) ? missing : "mount_unreadable", {
+      cause: error,
+    });
   }
 }
 
@@ -159,13 +183,6 @@ export function placeAttempt(
 }
 
 const names = (value: string) => value.split(path.sep).filter(Boolean);
-const inside = (parent: string, child: string) => {
-  const relative = path.relative(parent, child);
-  return (
-    relative === "" ||
-    (!relative.startsWith("..") && !path.isAbsolute(relative))
-  );
-};
 
 /**
  * `tail` 위(서버가 만든 부모, `anchor`)는 실제 경로로 풀고 `tail`의 칸마다 링크가 아닌 폴더인지 본다.
@@ -186,20 +203,10 @@ function slot(
     path.sep,
     ...parts.slice(0, parts.length - tail.length)
   );
-  let current: string;
-  try {
-    current = realpathSync(anchor);
-  } catch {
-    throw new ContainerRefusal("mount_missing");
-  }
+  let current = readOrRefuse("mount_missing", () => realpathSync(anchor));
   for (const name of tail) {
     current = path.join(current, name);
-    let info;
-    try {
-      info = lstatSync(current);
-    } catch {
-      throw new ContainerRefusal("mount_missing");
-    }
+    const info = readOrRefuse("mount_missing", () => lstatSync(current));
     if (info.isSymbolicLink()) throw new ContainerRefusal("mount_link");
     if (!info.isDirectory()) throw new ContainerRefusal("mount_type");
   }
@@ -208,29 +215,15 @@ function slot(
 
 function attemptFolder(logical: string): string {
   const target = path.resolve(logical);
-  let base: string;
-  try {
-    base = realpathSync(os.tmpdir());
-  } catch {
-    throw new ContainerRefusal("mount_attempt");
-  }
-  const parent = (() => {
-    try {
-      return realpathSync(path.dirname(target));
-    } catch {
-      throw new ContainerRefusal("mount_attempt");
-    }
-  })();
+  const base = readOrRefuse("mount_attempt", () => realpathSync(os.tmpdir()));
+  const parent = readOrRefuse("mount_attempt", () =>
+    realpathSync(path.dirname(target))
+  );
   const name = path.basename(target);
   if (parent !== base || !name.startsWith("babojubot-attempt-"))
     throw new ContainerRefusal("mount_attempt");
   const source = path.join(base, name);
-  let info;
-  try {
-    info = lstatSync(source);
-  } catch {
-    throw new ContainerRefusal("mount_missing");
-  }
+  const info = readOrRefuse("mount_missing", () => lstatSync(source));
   if (
     info.isSymbolicLink() ||
     !info.isDirectory() ||
@@ -290,7 +283,7 @@ function containerLaunch(
       seen.add(peer.agentId);
       grant(member(peer.path, peer.agentId), false);
     }
-  } else if (!inside(product.target, options.cwd)) {
+  } else if (!folderHolds(product.target, options.cwd)) {
     // 세션 정비처럼 workspace가 없으면 작업 폴더가 그 조직 폴더일 때만 읽기로 넣는다.
     grant(
       slot(options.cwd, ["organizations", organizationId, "shared"]),
@@ -307,18 +300,18 @@ function containerLaunch(
   for (let i = 0; i < mounts.length; i++)
     for (let j = i + 1; j < mounts.length; j++)
       if (
-        inside(mounts[i]!.source, mounts[j]!.source) ||
-        inside(mounts[j]!.source, mounts[i]!.source) ||
+        folderHolds(mounts[i]!.source, mounts[j]!.source) ||
+        folderHolds(mounts[j]!.source, mounts[i]!.source) ||
         mounts[i]!.path === mounts[j]!.path
       )
         throw new ContainerRefusal("mount_overlap");
   const folders = [...mounts];
   const within = (target: string) =>
-    folders.some((mount) => inside(mount.path, target));
+    folders.some((mount) => folderHolds(mount.path, target));
   // 작업 폴더는 넣은 폴더 안이어야 한다. 프로그램이 실제 경로(realpath)로 연 작업 폴더면 같은 확인한 폴더를 그 경로에도 넣는다.
   const cwd = path.resolve(options.cwd);
   if (!within(cwd)) {
-    const owner = folders.find((mount) => inside(mount.source, cwd));
+    const owner = folders.find((mount) => folderHolds(mount.source, cwd));
     if (!owner) throw new ContainerRefusal("cwd_outside");
     const alias = {
       source: owner.source,
@@ -332,12 +325,7 @@ function containerLaunch(
   for (const file of options.files ?? []) {
     const directory = attemptFolder(path.dirname(file.source));
     const source = path.join(directory, path.basename(file.source));
-    let info;
-    try {
-      info = lstatSync(source);
-    } catch {
-      throw new ContainerRefusal("mount_missing");
-    }
+    const info = readOrRefuse("mount_missing", () => lstatSync(source));
     if (info.isSymbolicLink()) throw new ContainerRefusal("mount_link");
     if (!info.isFile() || info.nlink !== 1)
       throw new ContainerRefusal("mount_type");
@@ -555,9 +543,100 @@ function dockerEnding(
   return `${ending}${reported ? `: ${reported}` : ""}`;
 }
 
+export type DockerCommandFailureCode =
+  | "LEFTOVER_LIST_FAILED"
+  | "PROBE_CONTAINER_FAILED"
+  | "CLIENT_NOT_CONFIRMED_STOPPED"
+  | "DAEMON_COMMAND_FAILED";
+
+export class DockerCommandFailure extends Error {
+  override readonly name = "DockerCommandFailure";
+  readonly code: DockerCommandFailureCode;
+  readonly exitCode: number | null;
+  readonly stopped: DockerResult["stopped"];
+  readonly signal: DockerResult["signal"];
+  readonly failure: DockerResult["failure"];
+  readonly stderr: string;
+  constructor(
+    code: DockerCommandFailureCode,
+    message: string,
+    result: Pick<
+      DockerResult,
+      "code" | "stderr" | "stopped" | "signal" | "failure"
+    >,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
+    this.code = code;
+    this.exitCode = result.code;
+    this.stopped = result.stopped;
+    this.signal = result.signal;
+    this.failure = result.failure;
+    this.stderr = result.stderr.trim().slice(-300);
+  }
+}
+
+/** 격리 검사의 마지막 줄을 결과로 읽지 못함: JSON이 아니거나(`json`, 원인은 구문 오류) 결과의 모양이 아니다(`shape`). */
+export class IsolationProbeUnreadable extends Error {
+  override readonly name = "IsolationProbeUnreadable";
+  readonly code = "PROBE_RESULT_UNREADABLE";
+  readonly part: "json" | "shape";
+  constructor(part: "json" | "shape", options?: ErrorOptions) {
+    super(`isolation probe returned an invalid result (${part})`, options);
+    this.part = part;
+  }
+}
+
+export type DockerEngineRefusalCode =
+  | "CONTEXT_UNREADABLE"
+  | "NOT_LOCAL"
+  | "DOCKER_UNAVAILABLE"
+  | "INFO_UNREADABLE"
+  | "NOT_LINUX"
+  | "DOCKER_DESKTOP"
+  | "ROOTLESS"
+  | "IMAGE_MISSING"
+  | "RUNNER_OUTDATED";
+
+export class DockerEngineRefusal extends Error {
+  override readonly name = "DockerEngineRefusal";
+  readonly code: DockerEngineRefusalCode;
+  constructor(
+    code: DockerEngineRefusalCode,
+    message: string,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
+    this.code = code;
+  }
+}
+
 /** 시도마다 지우기와 조회 두 명령을 낸다(각 `dockerCommandLimitMs`). */
 export const removeContainerAttempts = 3;
 export const removeContainerPauseMs = 1000;
+
+/** 시도마다 docker 명령 둘과 쉼을 시도 수만큼 더한다. `--rm` 자동 지우기와 겹치면 지운 뒤에도 잠시 보여 다시 시도가 그것을 성공으로 끝내므로 정상 길이다. */
+export const containerRemoveMs =
+  removeContainerAttempts * (2 * dockerCommandLimitMs + removeContainerPauseMs);
+/** 컨테이너로 도는 실행의 끝에 컨테이너 지우기가 더해진다. */
+export const withContainerRemoval = (endMs: number) =>
+  endMs + containerRemoveMs;
+/** 명령 셋(DOCKER_HOST가 없을 때의 context inspect, info, image inspect)이 저마다 `daemonCommandLimitMs` 안에 끝나는 길이다. 멈춤 신호로 명령 하나를 끄는 길은 이보다 짧다. */
+export const daemonCheckMs = reportAfter(3 * daemonCommandLimitMs);
+/**
+ * 검사 컨테이너 실행의 끝과 멈춤 신호로 끄는 길 가운데 긴 쪽에 컨테이너 지우기와 여유를 더한다.
+ * 중계 열기·닫기는 제품 상한이 없어 여유 몫에 든다.
+ */
+export const isolationProbeMs = reportAfter(
+  Math.max(probeRunLimitMs, treeRunEndMs) + containerRemoveMs
+);
+/** 검사 컨테이너 실행이 끝나고 중계가 빌 때까지. 그 뒤에는 컨테이너 지우기만 남는다. */
+export const isolationProbeUsersMs = reportAfter(
+  Math.max(probeRunLimitMs, treeRunEndMs)
+);
+/** 목록 명령 하나와 남은 컨테이너 `containers`개를 차례로 지우는 길이다. `containers`는 그 시험 파일이 띄우는 컨테이너 실행 수다. */
+export const orphansRemoveMs = (containers: number) =>
+  reportAfter(dockerCommandLimitMs + containers * containerRemoveMs);
 
 export async function removeContainer(
   settings: ContainerSettings,
@@ -587,6 +666,106 @@ export async function removeContainer(
       `[provider] container ${name} could not be removed (${dockerEnding(reported)})`
     );
   return false;
+}
+
+export type ContainerLeaseDetail = {
+  code:
+    | "LEASE_ENDED"
+    | "LEASE_LAUNCHED"
+    | "CREATION_UNCONFIRMED"
+    | "REMOVE_UNCONFIRMED";
+  container: string;
+};
+
+const leaseMessages: Record<ContainerLeaseDetail["code"], string> = {
+  LEASE_ENDED: "it has ended and cannot be launched",
+  LEASE_LAUNCHED: "it was already launched",
+  CREATION_UNCONFIRMED:
+    "its creating command was not confirmed closed, so it was not removed; it is removed at the next server start",
+  REMOVE_UNCONFIRMED:
+    "it could not be removed; it is removed at the next server start",
+};
+
+export class ContainerLeaseFailure extends Error {
+  readonly code: ContainerLeaseDetail["code"];
+  readonly detail: ContainerLeaseDetail;
+  constructor(detail: ContainerLeaseDetail, options?: ErrorOptions) {
+    super(
+      `the container ${detail.container}: ${leaseMessages[detail.code]}`,
+      options
+    );
+    this.name = "ContainerLeaseFailure";
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+/**
+ * 컨테이너 하나의 만들기와 끝을 한 곳이 맡는다. 이름은 만드는 명령보다 먼저 정하고, 끝은 몇 번 불러도 같은 하나다. 만드는 명령이
+ * 닫힌 뒤에만 지운다: 닫힘을 확인하지 못하면(그 뒤에 만들어질 수 있다) 지우지 않고, 지우기를 확인하지 못해도 code로 실패한다.
+ * 남은 것은 다음 서버 시작의 남은 컨테이너 지우기가 회수한다.
+ */
+export type ContainerLease = {
+  readonly name: string;
+  /**
+   * `closed`는 만드는 명령이 더는 컨테이너를 만들 수 없게 된 때(그 명령의 끝이나 확인된 끄기의 끝)에 이행하고, 그것을 확인하지
+   * 못하면 그 원인으로 거절한다.
+   */
+  launch<T>(
+    create: (name: string) => T,
+    closed: (made: T) => Promise<unknown>
+  ): T;
+  end(): Promise<void>;
+};
+
+type CreationEnd = { closed: true } | { closed: false; cause: unknown };
+
+export function reserveContainer(
+  settings: ContainerSettings,
+  prefix = "babojubot"
+): ContainerLease {
+  const name = `${prefix}-${crypto.randomUUID()}`;
+  /**
+   * 만드는 명령의 닫힘. 내지 않았으면 비어 있고, 내는 동안(만들기 안에서 끝을 부름)에도 닫힘이 정해질 때까지 기다린다. 내다가
+   * 던졌으면 그 뒤에 만들 명령은 없지만 만들어졌을 수 있어 닫힌 것으로 둔다.
+   */
+  let creation: Promise<CreationEnd> | undefined;
+  let ending: Promise<void> | undefined;
+  const refuse = (code: ContainerLeaseDetail["code"], options?: ErrorOptions) =>
+    new ContainerLeaseFailure({ code, container: name }, options);
+  return {
+    name,
+    launch(create, closed) {
+      if (ending) throw refuse("LEASE_ENDED");
+      if (creation) throw refuse("LEASE_LAUNCHED");
+      const end = Promise.withResolvers<CreationEnd>();
+      creation = end.promise;
+      let made: ReturnType<typeof create>;
+      try {
+        made = create(name);
+      } catch (error) {
+        end.resolve({ closed: true });
+        throw error;
+      }
+      // 약속을 주기 전에 던져도 거절과 같은 길: 닫힘 미확인으로 정해 끝이 기다리다 멈추지 않게 한다.
+      new Promise<unknown>((resolve) => resolve(closed(made))).then(
+        () => end.resolve({ closed: true }),
+        (cause: unknown) => end.resolve({ closed: false, cause })
+      );
+      return made;
+    },
+    end() {
+      ending ??= (async () => {
+        if (!creation) return;
+        const created = await creation;
+        if (!created.closed)
+          throw refuse("CREATION_UNCONFIRMED", { cause: created.cause });
+        if (!(await removeContainer(settings, name)))
+          throw refuse("REMOVE_UNCONFIRMED");
+      })();
+      return ending;
+    },
+  };
 }
 
 // 막힘으로 세는 답은 직접 연결의 거부(연결 거부·경로 없음·권한 거부)와 중계의 주소 거부(403 address_not_allowed)뿐이다.
@@ -762,13 +941,24 @@ export function createDockerEnvironment(
         );
         signal.throwIfAborted();
         if (context.code !== 0)
-          throw new Error("docker context could not be inspected", {
-            cause: new Error(dockerEnding(context)),
-          });
+          throw new DockerEngineRefusal(
+            "CONTEXT_UNREADABLE",
+            "docker context could not be inspected",
+            {
+              cause: new DockerCommandFailure(
+                "DAEMON_COMMAND_FAILED",
+                dockerEnding(context),
+                context
+              ),
+            }
+          );
         host = context.stdout.trim();
       }
       if (!host.startsWith("unix://"))
-        throw new Error("docker daemon is not on this computer");
+        throw new DockerEngineRefusal(
+          "NOT_LOCAL",
+          "docker daemon is not on this computer"
+        );
       const info = await runDocker(
         settings,
         ["info", "--format", "{{json .}}"],
@@ -777,32 +967,56 @@ export function createDockerEnvironment(
       );
       signal.throwIfAborted();
       if (info.code !== 0)
-        throw new Error("docker is not available", {
-          cause: new Error(dockerEnding(info)),
-        });
+        throw new DockerEngineRefusal(
+          "DOCKER_UNAVAILABLE",
+          "docker is not available",
+          {
+            cause: new DockerCommandFailure(
+              "DAEMON_COMMAND_FAILED",
+              dockerEnding(info),
+              info
+            ),
+          }
+        );
       let value: unknown;
       try {
         value = JSON.parse(info.stdout);
-      } catch {
-        throw new Error("docker info could not be read");
+      } catch (unreadable) {
+        throw new DockerEngineRefusal(
+          "INFO_UNREADABLE",
+          "docker info could not be read",
+          { cause: unreadable }
+        );
       }
       if (typeof value !== "object" || value === null || Array.isArray(value))
-        throw new Error("docker info could not be read");
+        throw new DockerEngineRefusal(
+          "INFO_UNREADABLE",
+          "docker info could not be read"
+        );
       const parsed = value as Record<string, unknown>;
       if (parsed.OSType !== "linux")
-        throw new Error("docker daemon is not a Linux engine");
+        throw new DockerEngineRefusal(
+          "NOT_LINUX",
+          "docker daemon is not a Linux engine"
+        );
       if (
         typeof parsed.OperatingSystem === "string" &&
         /docker desktop/i.test(parsed.OperatingSystem)
       )
-        throw new Error("Docker Desktop is not supported for isolated runs");
+        throw new DockerEngineRefusal(
+          "DOCKER_DESKTOP",
+          "Docker Desktop is not supported for isolated runs"
+        );
       if (
         Array.isArray(parsed.SecurityOptions) &&
         parsed.SecurityOptions.some(
           (option) => typeof option === "string" && /rootless/.test(option)
         )
       )
-        throw new Error("rootless Docker is not supported for isolated runs");
+        throw new DockerEngineRefusal(
+          "ROOTLESS",
+          "rootless Docker is not supported for isolated runs"
+        );
       const image = await runDocker(
         settings,
         [
@@ -817,113 +1031,28 @@ export function createDockerEnvironment(
       );
       signal.throwIfAborted();
       if (image.code !== 0)
-        throw new Error("runner image is missing", {
-          cause: new Error(dockerEnding(image)),
-        });
+        throw new DockerEngineRefusal(
+          "IMAGE_MISSING",
+          "runner image is missing",
+          {
+            cause: new DockerCommandFailure(
+              "DAEMON_COMMAND_FAILED",
+              dockerEnding(image),
+              image
+            ),
+          }
+        );
       if (image.stdout.trim() !== runnerVersion)
-        throw new Error(
+        throw new DockerEngineRefusal(
+          "RUNNER_OUTDATED",
           "runner image is outdated; rebuild it with pnpm runner:build"
         );
     },
-    async probe(input, signal) {
-      const name = `babojubot-probe-${crypto.randomUUID()}`;
-      const relay = settings.relay.open({
-        identity: { organizationId: "isolation-probe" },
-        // 금지 목적지를 목록에 올려 두고도 주소 확인이 막는지 본다.
-        required: input.forbidden.map((target) => ({
-          host: target.host,
-          port: target.port,
-        })),
-      });
-      let output: string | undefined;
-      // 중계를 먼저 닫아, 컨테이너가 늦게 지워지거나 못 지워져도 그 사이 밖에 닿지 못하게 한다.
-      await attemptAll(
-        [
-          async () => {
-            await relay.ready;
-            const launch: ContainerLaunch = {
-              settings,
-              mounts: [],
-              labels: { probe: "1" },
-              program: "node",
-              env: {},
-              relay: {
-                identity: { organizationId: "isolation-probe" },
-                required: [],
-              },
-            };
-            const args = dockerRunArgs(launch, {
-              name,
-              cwd: "/",
-              env: {},
-              args: ["-e", probeScript, JSON.stringify(input)],
-              relay: relay.directory,
-            });
-            const finished = await runDocker(
-              settings,
-              args,
-              probeRunLimitMs,
-              signal
-            );
-            // 정리 단계가 먼저 던지면 이 실패의 끝남 코드·오류 출력이 사라진다. 본문에서 바로 검사한다.
-            if (finished.code !== 0)
-              throw new Error("isolation probe container failed", {
-                cause: new Error(dockerEnding(finished)),
-              });
-            output = finished.stdout;
-          },
-          () => relay.close(),
-          async () => {
-            if (!(await removeContainer(settings, name)))
-              throw new Error(
-                `the isolation probe container ${name} could not be removed`
-              );
-          },
-        ],
-        "the isolation probe could not finish"
+    /** 격리 검사 하나. 중계와 docker 클라이언트의 확인된 끝이 모두 나오면 검사가 끝나기 전에 쓰는 쪽 끝을 알린다. */
+    probe(input, signal) {
+      return trackProbeUsers((opened) =>
+        probeIsolation(settings, input, signal, opened)
       );
-      if (output === undefined)
-        throw new Error("the isolation probe container did not run");
-      const line = output
-        .split("\n")
-        .map((value) => value.trim())
-        .filter(Boolean)
-        .at(-1);
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line ?? "");
-      } catch {
-        throw new Error("isolation probe returned an invalid result");
-      }
-      const value = (
-        typeof parsed === "object" && parsed !== null ? parsed : {}
-      ) as Record<string, unknown>;
-      if (
-        !Array.isArray(value.interfaces) ||
-        !value.interfaces.every((entry) => typeof entry === "string") ||
-        !Array.isArray(value.reached) ||
-        !value.reached.every(isTarget) ||
-        !Array.isArray(value.proxied) ||
-        !value.proxied.every(isTarget) ||
-        typeof value.toolsReached !== "boolean" ||
-        !Array.isArray(value.failures) ||
-        !value.failures.every(isProbeFailure) ||
-        typeof value.proxyEnv !== "boolean"
-      )
-        throw new Error("isolation probe returned an invalid result");
-      // 컨테이너 안의 오류를 같은 모양으로 되살려 이름 붙이기를 failureCode 한 곳에 맡긴다. 다른 갈래는 상태·닫힘·기다린 시간을 그대로 적는다.
-      const failures = value.failures as ProbeFailure[];
-      for (const failure of failures)
-        console.warn(
-          `[provider] the isolation probe's ${failure.probe} check failed (${probeFailureText(failure)})`
-        );
-      return {
-        interfaces: value.interfaces as string[],
-        reached: value.reached as { host: string; port: number }[],
-        proxied: value.proxied as { host: string; port: number }[],
-        toolsReached: value.toolsReached && value.proxyEnv,
-        unverified: [...new Set(failures.map((failure) => failure.probe))],
-      };
     },
     async removeOrphans() {
       const listed = await runDocker(settings, [
@@ -933,8 +1062,10 @@ export function createDockerEnvironment(
         `label=babojubot.owner=${settings.owner}`,
       ]);
       if (listed.code !== 0)
-        throw new Error(
-          `leftover containers could not be listed (${dockerEnding(listed)})`
+        throw new DockerCommandFailure(
+          "LEFTOVER_LIST_FAILED",
+          `leftover containers could not be listed (${dockerEnding(listed)})`,
+          listed
         );
       const failed: string[] = [];
       for (const id of listed.stdout
@@ -948,6 +1079,131 @@ export function createDockerEnvironment(
         );
     },
   };
+}
+
+/** 검사 하나. 중계의 끝과 docker 클라이언트의 끝은 따로 같은 자리에서 알린다. */
+async function probeIsolation(
+  settings: ContainerSettings,
+  input: IsolationProbe,
+  signal: AbortSignal,
+  opened: (relay: OpenRelay, clientStopped: Promise<boolean>) => void
+): Promise<IsolationProbeResult> {
+  let clientStopped: PromiseWithResolvers<boolean> | undefined;
+  try {
+    const lease = reserveContainer(settings, "babojubot-probe");
+    const relay = settings.relay.open({
+      identity: { organizationId: "isolation-probe" },
+      // 금지 목적지를 목록에 올려 두고도 주소 확인이 막는지 본다.
+      required: input.forbidden.map((target) => ({
+        host: target.host,
+        port: target.port,
+      })),
+    });
+    const stopped = Promise.withResolvers<boolean>();
+    clientStopped = stopped;
+    opened(relay, stopped.promise);
+    let output: string | undefined;
+    // 중계를 먼저 닫아, 컨테이너가 늦게 지워지거나 못 지워져도 그 사이 밖에 닿지 못하게 한다.
+    await attemptAll(
+      [
+        async () => {
+          await relay.ready;
+          const launch: ContainerLaunch = {
+            settings,
+            mounts: [],
+            labels: { probe: "1" },
+            program: "node",
+            env: {},
+            relay: {
+              identity: { organizationId: "isolation-probe" },
+              required: [],
+            },
+          };
+          const finished = await lease.launch(
+            (name) =>
+              runDocker(
+                settings,
+                dockerRunArgs(launch, {
+                  name,
+                  cwd: "/",
+                  env: {},
+                  args: ["-e", probeScript, JSON.stringify(input)],
+                  relay: relay.directory,
+                }),
+                probeRunLimitMs,
+                signal
+              ),
+            // 끄기를 확인하지 못한 docker 클라이언트는 아직 컨테이너를 만들 수 있다: 닫힘을 확인하지 못한 것이다.
+            (running) =>
+              running.then((ended) => {
+                if (ended.failure === "not-confirmed-stopped")
+                  throw new DockerCommandFailure(
+                    "CLIENT_NOT_CONFIRMED_STOPPED",
+                    "the isolation probe's docker client was not confirmed stopped",
+                    ended
+                  );
+              })
+          );
+          stopped.resolve(finished.failure !== "not-confirmed-stopped");
+          // 정리 단계가 먼저 던지면 이 실패의 끝남 코드·오류 출력이 사라진다. 본문에서 바로 검사한다.
+          if (finished.code !== 0)
+            throw new DockerCommandFailure(
+              "PROBE_CONTAINER_FAILED",
+              `isolation probe container failed (${dockerEnding(finished)})`,
+              finished
+            );
+          output = finished.stdout;
+        },
+        () => relay.close(),
+        () => lease.end(),
+      ],
+      "the isolation probe could not finish"
+    );
+    if (output === undefined)
+      throw new Error("the isolation probe container did not run");
+    const line = output
+      .split("\n")
+      .map((value) => value.trim())
+      .filter(Boolean)
+      .at(-1);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line ?? "");
+    } catch (unreadable) {
+      throw new IsolationProbeUnreadable("json", { cause: unreadable });
+    }
+    const value = (
+      typeof parsed === "object" && parsed !== null ? parsed : {}
+    ) as Record<string, unknown>;
+    if (
+      !Array.isArray(value.interfaces) ||
+      !value.interfaces.every((entry) => typeof entry === "string") ||
+      !Array.isArray(value.reached) ||
+      !value.reached.every(isTarget) ||
+      !Array.isArray(value.proxied) ||
+      !value.proxied.every(isTarget) ||
+      typeof value.toolsReached !== "boolean" ||
+      !Array.isArray(value.failures) ||
+      !value.failures.every(isProbeFailure) ||
+      typeof value.proxyEnv !== "boolean"
+    )
+      throw new IsolationProbeUnreadable("shape");
+    // 컨테이너 안의 오류를 같은 모양으로 되살려 이름 붙이기를 failureCode 한 곳에 맡긴다. 다른 갈래는 상태·닫힘·기다린 시간을 그대로 적는다.
+    const failures = value.failures as ProbeFailure[];
+    for (const failure of failures)
+      console.warn(
+        `[provider] the isolation probe's ${failure.probe} check failed (${probeFailureText(failure)})`
+      );
+    return {
+      interfaces: value.interfaces as string[],
+      reached: value.reached as { host: string; port: number }[],
+      proxied: value.proxied as { host: string; port: number }[],
+      toolsReached: value.toolsReached && value.proxyEnv,
+      unverified: [...new Set(failures.map((failure) => failure.probe))],
+    };
+  } finally {
+    clientStopped?.resolve(false);
+  }
 }
 
 export type IsolationProbe = {

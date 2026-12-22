@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync } from "node:fs";
+import { chmodSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
@@ -12,6 +12,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { TimeoutFailure } from "@babojubot/process";
 import {
+  entryState,
   failureNodes,
   outerMarginMs,
   within,
@@ -101,7 +102,7 @@ async function misbehaving(
   owner.acquire(
     () => file,
     async (stateFile, deadline) => {
-      if (!existsSync(stateFile)) return;
+      if (entryState(stateFile) === "absent") return;
       const { postgresPid, temp } = state();
       killUnlessGone(postgresPid);
       if (
@@ -116,7 +117,7 @@ async function misbehaving(
           `가짜 Postgres(pid ${postgresPid})가 ${killWaitMs}ms 안에 끝나지 않아 폴더를 남겼다: ${temp}`
         );
       const undeletable = path.join(temp, "undeletable");
-      if (existsSync(undeletable)) chmodSync(undeletable, 0o700);
+      if (entryState(undeletable) === "present") chmodSync(undeletable, 0o700);
     },
     "the misbehaving server's leftovers",
     { releaseMs: leftoversReleaseMs }
@@ -132,7 +133,7 @@ async function misbehaving(
       }),
     leftover: () => {
       const folder = path.dirname(state().temp);
-      if (existsSync(folder)) owner.adopt(folder);
+      if (entryState(folder) === "present") owner.adopt(folder);
       return folder;
     },
   };
@@ -153,7 +154,7 @@ test("a server that ends before it is ready leaves behind no Postgres it started
     },
   });
   expect(alive(fake.state().postgresPid)).toBe(false);
-  expect(existsSync(folder)).toBe(false);
+  expect(entryState(folder)).toBe("absent");
 });
 
 test("a server that ends before it is ready while a descendant holds its output reports its exit code", async ({
@@ -171,7 +172,7 @@ test("a server that ends before it is ready while a descendant holds its output 
     },
   });
   expect(alive(fake.state().postgresPid)).toBe(false);
-  expect(existsSync(folder)).toBe(false);
+  expect(entryState(folder)).toBe("absent");
 });
 
 test("a server that stopped answering is killed with its Postgres within the deadline, even when the stop request cannot be written", async ({
@@ -206,7 +207,7 @@ test("a server that stopped answering is killed with its Postgres within the dea
     }),
     serverScopeMs
   );
-  expect(existsSync(ended.folder)).toBe(false);
+  expect(entryState(ended.folder)).toBe("absent");
 });
 
 test("a server that closed its channel is reported and killed with its Postgres", async ({
@@ -249,7 +250,7 @@ test("a server that closed its channel is reported and killed with its Postgres"
     }),
     serverScopeMs + disconnectMs
   );
-  expect(existsSync(ended.folder)).toBe(false);
+  expect(entryState(ended.folder)).toBe("absent");
 });
 
 test("a Postgres that outlives its removed lock file is not killed and keeps the folder, and the failure names it", async ({
@@ -294,7 +295,7 @@ test("a Postgres that outlives its removed lock file is not killed and keeps the
   // 범위의 정리도 같은 끝의 실패를 받는다(놓기는 한 번이다).
   expect(failureNodes(failure)).toContain(seen.error);
   expect(alive(postgresPid)).toBe(true);
-  expect(existsSync(folder)).toBe(true);
+  expect(entryState(folder)).toBe("present");
 });
 
 test("a server that ends before it is ready and whose folder cannot be removed reports both failures", async ({
@@ -349,7 +350,7 @@ test("a cleanup step that fails does not hide the start failure, and an unchecke
       reason: { kind: "postgres_unchecked" },
     },
   });
-  expect(existsSync(folder)).toBe(true);
+  expect(entryState(folder)).toBe("present");
 });
 
 test("a lock file that cannot be read is reported with its path, and the folder is kept", async ({
@@ -379,7 +380,7 @@ test("a lock file that cannot be read is reported with its path, and the folder 
       reason: { kind: "postgres_unchecked" },
     },
   });
-  expect(existsSync(folder)).toBe(true);
+  expect(entryState(folder)).toBe("present");
 });
 
 test("reports both the stop request deadline and the end check after SIGKILL when neither ends", async () => {

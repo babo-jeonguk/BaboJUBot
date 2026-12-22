@@ -5,6 +5,7 @@ import { isDisconnect } from "@babojubot/contracts";
 import type { Acquire, AcquiredWithin } from "./acquire-types.ts";
 import { isTieredCall } from "./owner-within.ts";
 import { acquireClosable, awaitedLater } from "./test-cleanup.ts";
+import { TestAcquireFailure } from "./test-cleanup-failure.ts";
 import { within } from "./test-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
@@ -103,4 +104,96 @@ export async function ownedConnect(
         `${what} was not answered`
       );
   return { ...answer, closed };
+}
+
+type SocketOwner = Pick<TieredOwner, "acquire" | "step">;
+
+/**
+ * 시험이 연 소켓 하나를 소유자가 맡는다: 만든 순간부터 오류와 닫힘을 듣고, 연결 뒤의 오류도 닫힘에 담아 기다림이나 정리가 그 원인으로 실패한다.
+ */
+export function ownedSocket(
+  owner: SocketOwner,
+  create: () => net.Socket,
+  what: string
+) {
+  const closed = Promise.withResolvers<void>();
+  const closedHandled = awaitedLater(closed.promise);
+  const connectedReady = Promise.withResolvers<void>();
+  const connectedHandled = awaitedLater(connectedReady.promise);
+  let recorded: { error: unknown } | undefined;
+  let disconnect: { error: unknown } | undefined;
+  let didConnect = false;
+  const socket = owner.acquire(
+    () => {
+      const created = create();
+      const onError = (error: unknown) => {
+        if (isDisconnect(error)) {
+          if (!didConnect) disconnect ??= { error };
+          return;
+        }
+        recorded ??= { error };
+        connectedReady.reject(recorded.error);
+      };
+      created.once("connect", () => {
+        didConnect = true;
+        connectedReady.resolve();
+      });
+      created.on("error", onError);
+      created.once("close", () => {
+        created.off("error", onError);
+        if (recorded === undefined) {
+          closed.resolve();
+          connectedReady.reject(
+            new TestAcquireFailure(
+              { code: "CLOSED_BEFORE_CONNECT", what },
+              disconnect === undefined ? undefined : { cause: disconnect.error }
+            )
+          );
+        } else {
+          closed.reject(recorded.error);
+        }
+      });
+      return created;
+    },
+    (created, deadline) => {
+      created.destroy();
+      return deadline.within(closedHandled, "CLOSABLE_CLOSE");
+    },
+    what
+  );
+  const connected = () =>
+    owner.step(
+      "SOCKET_CONNECT",
+      async (signal) => {
+        const abort = () => {
+          socket.destroy();
+          connectedReady.reject(signal.reason);
+        };
+        if (signal.aborted) abort();
+        else signal.addEventListener("abort", abort, { once: true });
+        try {
+          await connectedHandled;
+        } finally {
+          signal.removeEventListener("abort", abort);
+        }
+      },
+      { cancel: { endMs: stageTierMs.step } }
+    );
+  const send = (data: string | Uint8Array) =>
+    owner.step(
+      "SOCKET_SEND",
+      () =>
+        new Promise<void>((resolve, reject) => {
+          if (recorded !== undefined) {
+            reject(recorded.error);
+            return;
+          }
+          socket.write(data, (error) => {
+            if (recorded !== undefined) reject(recorded.error);
+            else if (error) reject(error);
+            else resolve();
+          });
+        })
+    );
+  return { socket, connected, send, closed: closedHandled };
 }

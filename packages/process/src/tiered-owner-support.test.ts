@@ -1,7 +1,7 @@
 import { ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { assert, expect, expectTypeOf, it, vi } from "vitest";
@@ -14,8 +14,13 @@ import {
 import { StageTimeout, stagesOf } from "./stage-timeout.ts";
 import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
-import { manualClock } from "./test-support.ts";
-import { outerMarginMs, stageTierMs, type TierName } from "./test-tiers.ts";
+import { entryState, manualClock } from "./test-support.ts";
+import {
+  bodyTierMs,
+  outerMarginMs,
+  stageTierMs,
+  type TierName,
+} from "./test-tiers.ts";
 import {
   testedRoundsOn,
   tieredRoundsOn,
@@ -43,6 +48,8 @@ declare module "./within-support.ts" {
     TIERED_NESTED_STARTED: Record<string, never>;
     /** 본문이 청한 놓기가 시작되기까지. */
     TIERED_RELEASE_STARTED: Record<string, never>;
+    /** 맡긴 회차의 기다림을 지켜보는 타이머가 걸리기까지. */
+    TIERED_GUARD_SCHEDULED: Record<string, never>;
   }
 }
 
@@ -186,6 +193,41 @@ it.each([
     await finish("failed");
   }
 );
+
+/** 질의 builder처럼 `then`을 부를 때마다 일을 다시 하는 Promise 형의 값(Promise 인스턴스는 아니다). */
+class RerunningWork implements Promise<number> {
+  readonly ran: { runs: number };
+  constructor(ran: { runs: number }) {
+    this.ran = ran;
+  }
+  readonly [Symbol.toStringTag] = "RerunningWork";
+  then<T = number, E = never>(
+    onFulfilled?: ((value: number) => T | PromiseLike<T>) | null,
+    onRejected?: ((reason: unknown) => E | PromiseLike<E>) | null
+  ): Promise<T | E> {
+    this.ran.runs += 1;
+    return Promise.resolve(this.ran.runs).then(onFulfilled, onRejected);
+  }
+  catch<E = never>(
+    onRejected?: ((reason: unknown) => E | PromiseLike<E>) | null
+  ): Promise<number | E> {
+    return this.then(undefined, onRejected);
+  }
+  finally(onFinally?: (() => void) | null): Promise<number> {
+    return this.then((value) => {
+      onFinally?.();
+      return value;
+    });
+  }
+}
+
+it("runs a step whose work gives back a re-running thenable only once", async () => {
+  const { owner, finish } = opened();
+  const counted = { runs: 0 };
+  const ran = await owner.step("TIERED_STEP", () => new RerunningWork(counted));
+  expect({ ran, runs: counted.runs }).toEqual({ ran: 1, runs: 1 });
+  await finish("passed");
+});
 
 it("gives a step's value back and fails a step and an arrival wait at their caps", async () => {
   const { clock, owner, finish } = opened();
@@ -688,6 +730,132 @@ it("releases in reverse order one after another, and runs an independent release
   expect(order).toEqual(["beside", "second", "first"]);
 });
 
+it("runs a restore in its place of the reverse release order without counting it in the cleanup", async () => {
+  const { owner, finish } = opened();
+  const order: string[] = [];
+  const release = (name: string) => async () => {
+    order.push(name);
+  };
+  owner.acquire(() => "first", release("first"), "the first", {
+    releaseCap: 120_000,
+  });
+  owner.restore(() => {
+    order.push("restore");
+  }, "restoring a value");
+  owner.acquire(() => "second", release("second"), "the second", {
+    releaseCap: 120_000,
+  });
+  const start = vi.fn(() => "third");
+  expect(() =>
+    owner.acquire(start, release("third"), "the third", {
+      releaseCap: 40_000,
+    })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "the third",
+        wMs: 310_000 + reserveMs,
+        chain: [
+          { what: "the third", term: "end confirmation", ms: 30_000 },
+          { what: "the third", term: "release", ms: 40_000 },
+          { what: "the second", term: "release", ms: 120_000 },
+          { what: "the first", term: "release", ms: 120_000 },
+          aroundOpened,
+        ],
+      },
+    })
+  );
+  owner.acquire(() => "third", release("third"), "the third", {
+    releaseCap: 20_000,
+  });
+  await finish("passed");
+  expect(order).toEqual(["third", "second", "restore", "first"]);
+});
+
+it("restores once when the body ends a restore, and not again at the cleanup", async () => {
+  const { owner, finish } = opened();
+  const undo = vi.fn(() => undefined);
+  const restoring = owner.restore(undo, "restoring a value");
+  await owner.end(restoring);
+  expect(undo).toHaveBeenCalledOnce();
+  await finish("passed");
+  expect(undo).toHaveBeenCalledOnce();
+});
+
+it("keeps a restore's failure as a failure of the round and still runs the earlier releases", async () => {
+  const { owner, finish } = opened();
+  const released = vi.fn<() => void>();
+  owner.acquire(
+    () => "first",
+    async () => {
+      released();
+    },
+    "the first"
+  );
+  const failed = new Error("the value could not be restored");
+  owner.restore(() => {
+    throw failed;
+  }, "restoring a value");
+  await expect(finish("passed")).rejects.toEqual(sameAs(failed));
+  expect(released).toHaveBeenCalledOnce();
+});
+
+it("refuses a restore that gives back a value or a promise, and reports the promise's later failure", async () => {
+  const { owner, finish, late } = opened();
+  // @ts-expect-error 기다림이 있는 되돌리기는 형이 막는다.
+  owner.restore(async () => undefined, "an awaited restore");
+  // 형을 좁혀 단언하면 형이 막지 못한다: 실행 때 거절한다.
+  const valued = (): unknown => 1;
+  owner.restore(valued as () => undefined, "a restore giving a value");
+  const rejected = Promise.withResolvers<void>();
+  const given = awaitedLater(rejected.promise);
+  const awaited = (): unknown => given;
+  owner.restore(awaited as () => undefined, "a restore giving a promise");
+  const cleaning = awaitedLater(finish("passed"));
+  await expect(cleaning).rejects.toEqual(
+    failureOf(AggregateError, {
+      errors: [
+        failureOf(TestResourceMisuse, {
+          detail: {
+            code: "INVALID_SYNC_RESTORE_RESULT",
+            what: "a restore giving a promise",
+            kind: "thenable",
+          },
+        }),
+        failureOf(TestResourceMisuse, {
+          detail: {
+            code: "INVALID_SYNC_RESTORE_RESULT",
+            what: "a restore giving a value",
+            kind: "number",
+          },
+        }),
+        failureOf(TestResourceMisuse, {
+          detail: {
+            code: "INVALID_SYNC_RESTORE_RESULT",
+            what: "an awaited restore",
+            kind: "thenable",
+          },
+        }),
+      ],
+    })
+  );
+  const failure = new Error("the restore failed after it returned");
+  rejected.reject(failure);
+  await Promise.allSettled([given]);
+  expect(late.mock.calls).toEqual([
+    [
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "FAILED_AFTER_CLEANUP",
+          what: "a restore giving a promise",
+        },
+        cause: sameAs(failure),
+      }),
+    ],
+  ]);
+});
+
 it("removes the folders an acquisition names together, and keeps every folder when an end is not confirmed", async () => {
   const pair = [await made(), await made()] as const;
   const kept = await made();
@@ -701,7 +869,10 @@ it("removes the folders an acquisition names together, and keeps every folder wh
     "TIERED_ACQUIRED"
   );
   await removing.finish("passed");
-  expect(pair.map((folder) => existsSync(folder))).toEqual([false, false]);
+  expect(pair.map((folder) => entryState(folder))).toEqual([
+    "absent",
+    "absent",
+  ]);
 
   const keeping = opened();
   keeping.owner.adopt(kept);
@@ -719,7 +890,7 @@ it("removes the folders an acquisition names together, and keeps every folder wh
   await expect(cleaning).rejects.toEqual(
     failureOf(StageTimeout, { stage: "ACQUISITION_END" })
   );
-  expect(existsSync(kept)).toBe(true);
+  expect(entryState(kept)).toBe("present");
   stuck.resolve();
   await stuckStart;
 });
@@ -736,6 +907,23 @@ it("refuses at registration a cap above the boot stage that cannot be cancelled"
         what: "a long start",
         capMs: 120_001,
       },
+    })
+  );
+  expect(start).not.toHaveBeenCalled();
+  await finish("passed");
+});
+
+it("refuses at registration a start judged on refusal that is also released beside the ordered releases", async () => {
+  const { owner, finish } = opened("process");
+  const start = vi.fn(() => "server");
+  expect(() =>
+    owner.acquire(start, async () => undefined, "a judged server", {
+      independent: true,
+      failedStart: async () => undefined,
+    })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "JUDGED_INDEPENDENT_START", what: "a judged server" },
     })
   );
   expect(start).not.toHaveBeenCalled();
@@ -868,6 +1056,121 @@ it("counts the release of an acquisition still being released", async () => {
   gate.resolve();
   await ending;
   await finish("passed");
+});
+
+it("counts one release or judgement for a start still starting that has both, since only one of them runs", async () => {
+  const { owner, finish } = opened("process");
+  const starting = Promise.withResolvers<string>();
+  const release = async () => undefined;
+  const judged = owner.acquire(
+    () => starting.promise,
+    release,
+    "a start still starting",
+    {
+      cap: stageTierMs.boot,
+      releaseCap: 140_000,
+      failedStart: async () => undefined,
+    }
+  );
+  owner.acquire(() => "server", release, "a server", { releaseCap: 20_000 });
+  const start = vi.fn(() => "client");
+  expect(() =>
+    owner.acquire(start, release, "a client", { releaseCap: 40_000 })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "a client",
+        wMs: 320_000 + reserveMs,
+        chain: [
+          {
+            what: "a start still starting",
+            term: "end confirmation",
+            ms: stageTierMs.boot,
+          },
+          { what: "a client", term: "release", ms: 40_000 },
+          { what: "a server", term: "release", ms: 20_000 },
+          {
+            what: "a start still starting",
+            term: "release or judgement",
+            ms: 140_000,
+          },
+          aroundOpened,
+        ],
+      },
+    })
+  );
+  expect(start).not.toHaveBeenCalled();
+  starting.resolve("started");
+  expect(await owner.within(judged, "TIERED_ACQUIRED")).toBe("started");
+  await finish("passed");
+});
+
+// 거절된 시작의 판정은 곁 놓기까지 다 끝난 뒤에 돈다: 곁 놓기가 더 긴 길이어도 그 판정을 뒤에 센다.
+it("counts the judgement of a start still starting after an independent release that is longer than the ordered ones", async () => {
+  const rounds = testedRoundsOn(outer, manualClock(), "process", {
+    lateFailure: vi.fn<(failure: Error) => void>(),
+  });
+  const { owner } = rounds;
+  const starting = Promise.withResolvers<string>();
+  const release = async () => undefined;
+  const judged = owner.acquire(
+    () => starting.promise,
+    release,
+    "a start still starting",
+    {
+      cap: stageTierMs.boot,
+      releaseCap: 10_000,
+      judgementCap: 30_000,
+      failedStart: async () => undefined,
+    }
+  );
+  owner.acquire(() => "server", release, "a server", {
+    releaseCap: 100_000,
+    independent: true,
+  });
+  // 차례 놓기(max(10,000, 30,000))보다 곁 놓기가 길어, 길은 확인 뒤 곁 놓기와 거절됐을 때의 판정이다.
+  expect(rounds.cleanupMs()).toBe(stageTierMs.boot + 100_000 + 30_000);
+  starting.resolve("started");
+  expect(await owner.within(judged, "TIERED_ACQUIRED")).toBe("started");
+  await rounds.finish("passed");
+});
+
+it("runs only the judgement of a refused start and only the release of an acquired one", async () => {
+  const { owner, finish } = opened();
+  const calls: string[] = [];
+  const declared = (name: string) => ({
+    failedStart: async () => {
+      calls.push(`judge the ${name}`);
+    },
+  });
+  const refused = owner.acquire(
+    async () => {
+      throw new Error("did not start");
+    },
+    async () => {
+      calls.push("release the refused start");
+    },
+    "a refused start",
+    declared("refused start")
+  );
+  await owner.rejection(refused, "TIERED_ACQUIRED");
+  await owner.within(
+    owner.acquire(
+      async () => "acquired",
+      async () => {
+        calls.push("release the acquired start");
+      },
+      "an acquired start",
+      declared("acquired start")
+    ),
+    "TIERED_ACQUIRED"
+  );
+  await finish("passed");
+  expect(calls).toEqual([
+    "release the acquired start",
+    "judge the refused start",
+  ]);
 });
 
 it("counts the judgement of a start that is still starting or was refused", async () => {
@@ -1121,7 +1424,7 @@ it("names what the test was waiting for and every acquisition still in progress 
     () => undefined,
     (error: unknown) => error
   );
-  if (!(failure instanceof StageTimeout)) throw failure;
+  assert(failure instanceof StageTimeout);
   expect(stagesOf(failure)).toEqual({
     waiting: [{ code: "TIERED_ACQUIRED", progress: "none" }],
     inProgress: [
@@ -1390,6 +1693,110 @@ it("fails a release after the end that does not end within its release cap", asy
   );
 });
 
+it("counts a refused start's judgement by its own cap and a start still starting by the longer of its release and judgement", async () => {
+  const { owner, finish } = opened("process");
+  const release = async () => undefined;
+  const refused = owner.acquire(
+    async () => {
+      throw new Error("did not start");
+    },
+    release,
+    "a refused start",
+    {
+      releaseCap: 80_000,
+      judgementCap: 30_000,
+      failedStart: async () => undefined,
+    }
+  );
+  await owner.rejection(refused, "TIERED_ACQUIRED");
+  const starting = Promise.withResolvers<string>();
+  const pending = owner.acquire(
+    () => starting.promise,
+    release,
+    "a start still starting",
+    {
+      cap: stageTierMs.boot,
+      releaseCap: 20_000,
+      judgementCap: 60_000,
+      failedStart: async () => undefined,
+    }
+  );
+  const start = vi.fn(() => "client");
+  expect(() =>
+    owner.acquire(start, release, "a client", { releaseCap: 100_000 })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "a client",
+        wMs: 310_000 + reserveMs,
+        chain: [
+          {
+            what: "a start still starting",
+            term: "end confirmation",
+            ms: stageTierMs.boot,
+          },
+          { what: "a client", term: "release", ms: 100_000 },
+          {
+            what: "a start still starting",
+            term: "release or judgement",
+            ms: 60_000,
+          },
+          { what: "a refused start", term: "judgement", ms: 30_000 },
+          aroundOpened,
+        ],
+      },
+    })
+  );
+  starting.resolve("started");
+  expect(await owner.within(pending, "TIERED_ACQUIRED")).toBe("started");
+  await finish("passed");
+});
+
+it("fails a judgement of a failed start that does not end within its judgement cap", async () => {
+  const { clock, owner, finish } = opened();
+  const judging = Promise.withResolvers<void>();
+  const startFailure = new Error("did not start");
+  const refused = owner.acquire(
+    async () => {
+      throw startFailure;
+    },
+    async () => undefined,
+    "a refused start",
+    {
+      releaseCap: 5_000,
+      judgementCap: 1_000,
+      failedStart: async () => {
+        judging.resolve();
+        await new Promise(() => {});
+      },
+    }
+  );
+  await owner.rejection(refused, "TIERED_ACQUIRED");
+  const cleaning = awaitedLater(finish("passed"));
+  await judging.promise;
+  clock.advance(1_000);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "a refused start",
+        after: "start",
+      },
+      cause: failureOf(AggregateError, {
+        errors: [
+          sameAs(startFailure),
+          failureOf(StageTimeout, {
+            budget: "stage",
+            stage: "JUDGEMENT",
+            ms: 1_000,
+          }),
+        ],
+      }),
+    })
+  );
+});
+
 it("fails a judgement of a failed start that does not end within its release cap", async () => {
   const { clock, owner, finish } = opened();
   const judging = Promise.withResolvers<void>();
@@ -1479,9 +1886,9 @@ it("closes a round under test at the outer cleanup when the body ended without c
   await outerRounds.finish("failed");
   expect({
     released,
-    left: existsSync(folder),
+    left: entryState(folder),
     failures: tested.ended().failures,
-  }).toEqual({ released: ["held"], left: false, failures: [] });
+  }).toEqual({ released: ["held"], left: "absent", failures: [] });
 });
 
 // 정리를 맡길 수 없으면 회차를 열지 않는다: 열린 회차(본문 기한의 타이머)가 닫을 이 없이 남지 않는다.
@@ -1821,6 +2228,132 @@ it("stops a round under test on a fake clock by real time at the cleanup it coun
   gate.resolve();
 });
 
+/** 수동 시계의 바깥 회차와 그것이 맡긴 수동 시계 회차. 감시 시계가 바깥 시계와 같은지(`sameClock`)를 시험이 고른다. */
+const guardedRounds = (sameClock: boolean) => {
+  const outerClock = manualClock();
+  const guardClock = sameClock ? outerClock : manualClock();
+  const outerRounds = tieredRoundsOn(outerClock, "quick", { guardClock });
+  outerRounds.open();
+  const innerClock = manualClock();
+  const tested = testedRoundsOn(outerRounds.owner, innerClock, "quick");
+  const never = () =>
+    tested.owner.observe(
+      new Promise<never>(() => {}),
+      "an arrival that never comes"
+    );
+  return { outerClock, guardClock, outerRounds, tested, innerClock, never };
+};
+
+it("stops a wait of a round under test by the real guard of a fake-clock outer round, however little the outer body has left", async () => {
+  const { outerClock, guardClock, outerRounds, tested, never } =
+    guardedRounds(false);
+  outerClock.advance(bodyTierMs.quick - 1);
+  const waiting = awaitedLater(tested.owner.wait(never(), "TIERED_ARRIVAL"));
+  await outer.step("TIERED_GUARD_SCHEDULED", () =>
+    guardClock.whenScheduled(stageTierMs.step)
+  );
+  // 바깥 시계에는 본문 기한 말고 걸린 것이 없다: 수동 시계가 보는 예약은 그대로다.
+  await outer.step("TIERED_GUARD_SCHEDULED", () =>
+    outerClock.whenOnlyScheduled(bodyTierMs.quick)
+  );
+  guardClock.advance(stageTierMs.step);
+  await expect(waiting).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TESTED_ROUND_WAIT",
+      ms: stageTierMs.step,
+      waiting: [{ code: "TIERED_ARRIVAL" }],
+    })
+  );
+  await outerRounds.finish("failed");
+});
+
+it("guards a wait of a round under test on the outer clock only while the outer body has longer left than the guard", async () => {
+  const { outerClock, outerRounds, tested, never } = guardedRounds(true);
+  const guarded = awaitedLater(tested.owner.wait(never(), "TIERED_ARRIVAL"));
+  await outer.step("TIERED_GUARD_SCHEDULED", () =>
+    outerClock.whenScheduled(stageTierMs.step)
+  );
+  outerClock.advance(stageTierMs.step);
+  await expect(guarded).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TESTED_ROUND_WAIT",
+      waiting: [{ code: "TIERED_ARRIVAL" }],
+    })
+  );
+  outerClock.advance(bodyTierMs.quick - stageTierMs.step - 1_000);
+  const bounded = awaitedLater(
+    tested.owner.wait(never(), "TIERED_ARRIVAL", { cap: 500 })
+  );
+  // 본문 기한이 감시보다 먼저 오므로 같은 시계에 감시를 하나 더 걸지 않는다.
+  await outer.step("TIERED_GUARD_SCHEDULED", () =>
+    outerClock.whenOnlyScheduled(bodyTierMs.quick)
+  );
+  outerClock.advance(1_000);
+  await expect(bounded).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "test",
+      tier: "quick",
+      waiting: [{ code: "TESTED_ROUND_WAIT", what: "TIERED_ARRIVAL" }],
+    })
+  );
+  await outerRounds.finish("failed");
+});
+
+it("gives a wait of a round under test its own failure and value, and starts its work once", async () => {
+  const { innerClock, outerRounds, tested, never } = guardedRounds(false);
+  const reason = new Error("the arrival failed");
+  await expect(
+    tested.owner.wait(
+      tested.owner.observe(Promise.reject(reason), "an arrival that fails"),
+      "TIERED_ARRIVAL"
+    )
+  ).rejects.toBe(reason);
+  const own = awaitedLater(
+    tested.owner.wait(never(), "TIERED_ARRIVAL", { cap: 10 })
+  );
+  await outer.step("TIERED_GUARD_SCHEDULED", () =>
+    innerClock.whenScheduled(10)
+  );
+  innerClock.advance(10);
+  await expect(own).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TIERED_ARRIVAL",
+      ms: 10,
+    })
+  );
+  let started = 0;
+  expect(
+    await tested.owner.step("TIERED_STEP", async () => {
+      started += 1;
+      return "done";
+    })
+  ).toBe("done");
+  expect(started).toBe(1);
+  await outerRounds.finish("failed");
+});
+
+it("guards a release that a round under test asked for by the release's own longer limit", async () => {
+  const { guardClock, outerRounds, tested } = guardedRounds(false);
+  const gate = Promise.withResolvers<void>();
+  const gateOpened = awaitedLater(gate.promise);
+  const acquired = tested.owner.acquire(
+    () => ({ held: true }),
+    () => gateOpened,
+    "a resource that ends late",
+    { releaseCap: 40_000 }
+  );
+  const ending = awaitedLater(tested.owner.end(acquired));
+  await outer.step("TIERED_GUARD_SCHEDULED", () =>
+    guardClock.whenScheduled(40_000)
+  );
+  gate.resolve();
+  await ending;
+  await outerRounds.finish("passed");
+});
+
 // 끝이 뒤의 놓기에 달린 promise(트리의 끝 등)는 갖지 않고 그 도착만 본다: 정리는 그 끝을 기다리지 않고, 거절은 잃지 않는다.
 it("waits for an arrival whose end a later release decides without owning it, and still removes the folders after the wait failed", async () => {
   const folder = await made();
@@ -1844,7 +2377,7 @@ it("waits for an arrival whose end a later release decides without owning it, an
   );
   await finish("failed");
   expect(ended().failures).toEqual([]);
-  expect(existsSync(folder)).toBe(false);
+  expect(entryState(folder)).toBe("absent");
 });
 
 it("gives the rejection of an observed arrival to its wait, and the cleanup does not report it again", async () => {

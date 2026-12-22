@@ -10,7 +10,7 @@ import {
   ownedTreeRun,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import {
   renderOk,
   renderProblems,
@@ -430,7 +430,7 @@ ownedTest(
         reason: { code: "TEST_FILE" },
       },
     ]);
-    assert.equal(fs.existsSync(marker), false);
+    assert.equal(entryState(marker), "absent");
   }
 );
 

@@ -5,15 +5,28 @@ import type {
   RunRequest,
   RunResult,
 } from "@babojubot/contracts";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
-  folderMakeMs,
-  ownedStep,
-  type ResourceOwner,
-} from "@babojubot/process/test-cleanup";
-import { runAcpSession, type AcpSessionOptions } from "./acp-session.ts";
+  acpRunEndMs,
+  runAcpSession,
+  type AcpSessionOptions,
+} from "./acp-session.ts";
 import { record } from "./record.ts";
-import { acpRunEndMs, request } from "./test-support.ts";
-import type { CallLimits, OwnedProvider } from "./test-folders.ts";
+import { request } from "./test-support.ts";
+import type { OwnedProvider } from "./test-folders.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 맡긴 ACP 세션 실행이 멈춤 신호 뒤 끝나기까지. */
+    ACP_RUN: Record<string, never>;
+    /** ACP 시험 폴더가 만들어지기까지. */
+    ACP_FOLDER: Record<string, never>;
+    /** ACP 시험의 파일 쓰기·읽기·실제 경로 확인. */
+    ACP_FILE_IO: Record<string, never>;
+    /** 맡긴 제공자 실행 하나가 끝나기까지. */
+    PROVIDER_EXECUTE: Record<string, never>;
+  }
+}
 
 export const acpRpc = (id: number, body: Record<string, unknown>) => ({
   frame: { jsonrpc: "2.0", id, ...body },
@@ -59,44 +72,41 @@ export const testAcpSessionOptions = (
   env: { ...process.env },
 });
 
-/** 정리는 첫 동기 단계에서 멈춤 신호를 보내고, 실행이 돌아온 것을 `acpRunEndMs` 안에서 확인한 뒤에만 임시 폴더를 지운다. 본문도 같은 상한으로 기다린다. */
+type AcpSessionRun = { result: RunResult; activity: unknown[] };
+
+/** 실행은 `ACP_RUN` 단계가 맡고, 정리는 그 단계의 멈춤 신호로 실행을 끝낸 것을 `acpRunEndMs` 안에서 확인한다. */
 export async function runOwnedAcpSession(
-  folders: ResourceOwner,
+  owner: Pick<TieredOwner, "step" | "within">,
   options: AcpSessionOptions,
   runRequest: RunRequest,
   controller?: AbortController
-): Promise<{ result: RunResult; activity: unknown[] }> {
+): Promise<AcpSessionRun> {
   const activity: unknown[] = [];
-  const stop = new AbortController();
-  folders.atClose(() => stop.abort());
-  const signal = controller
-    ? AbortSignal.any([controller.signal, stop.signal])
-    : stop.signal;
-  const result = await ownedStep(
-    folders,
-    "an ACP session run",
-    () =>
+  const emit = async (item: unknown) => {
+    activity.push(item);
+  };
+  const result = await owner.step(
+    "ACP_RUN",
+    (signal) =>
       runAcpSession(options, runRequest, {
-        signal,
-        emit: async (item) => {
-          activity.push(item);
-        },
+        signal: controller
+          ? AbortSignal.any([controller.signal, signal])
+          : signal,
+        emit,
       }),
-    acpRunEndMs
+    { cancel: { endMs: acpRunEndMs } }
   );
   return { result, activity };
 }
 
-/** 실패·취소 경로에서도 peer가 실제로 받은 메서드와 응답을 직접 단언하게 한다. */
-export async function writeRecordingAcpPeer(
-  root: string,
-  options: {
-    expectedArgs?: readonly string[];
-    body: string;
-    /** `stdin`이 닫혀 입력 루프가 끝난 뒤 실행할 코드(정리 중 신호·게이트 동기화용). */
-    afterClose?: string;
-  }
-): Promise<{ script: string; logFile: string }> {
+type RecordingAcpPeerOptions = {
+  expectedArgs?: readonly string[];
+  body: string;
+  /** `stdin`이 닫혀 입력 루프가 끝난 뒤 실행할 코드(정리 중 신호·게이트 동기화용). */
+  afterClose?: string;
+};
+
+function recordingAcpPeerFiles(root: string, options: RecordingAcpPeerOptions) {
   const script = path.join(root, "recording-acp-peer.mjs");
   const logFile = path.join(root, "received-frames.jsonl");
   const argCheck = options.expectedArgs
@@ -107,64 +117,94 @@ export async function writeRecordingAcpPeer(
         "}",
       ]
     : [];
-  await writeFile(
-    script,
-    [
-      "import { appendFileSync } from 'node:fs';",
-      "import { createInterface } from 'node:readline';",
-      ...argCheck,
-      `const logFile = ${JSON.stringify(logFile)};`,
-      "const out = (v) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n');",
-      "let promptId;",
-      "for await (const line of createInterface({ input: process.stdin })) {",
-      "  if (!line.trim()) continue;",
-      "  appendFileSync(logFile, line + '\\n');",
-      "  const msg = JSON.parse(line);",
-      options.body,
-      "}",
-      ...(options.afterClose ? [options.afterClose] : []),
-      "",
-    ].join("\n")
-  );
-  return { script, logFile };
+  const source = [
+    "import { appendFileSync } from 'node:fs';",
+    "import { createInterface } from 'node:readline';",
+    ...argCheck,
+    `const logFile = ${JSON.stringify(logFile)};`,
+    "const out = (v) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n');",
+    "let promptId;",
+    "for await (const line of createInterface({ input: process.stdin })) {",
+    "  if (!line.trim()) continue;",
+    "  appendFileSync(logFile, line + '\\n');",
+    "  const msg = JSON.parse(line);",
+    options.body,
+    "}",
+    ...(options.afterClose ? [options.afterClose] : []),
+    "",
+  ].join("\n");
+  return { script, logFile, source };
 }
 
-export async function readRecordedFrames(
-  logFile: string
-): Promise<Record<string, unknown>[]> {
-  const text = await readFile(logFile, "utf8");
+function recordedFrames(text: string): Record<string, unknown>[] {
   return text
     .split("\n")
     .filter((line) => line.trim().length > 0)
     .map((line) => record(JSON.parse(line)));
 }
 
-export async function runAcpSessionReplay(
-  folders: ResourceOwner,
-  options: {
-    prefix: string;
-    steps:
-      | Record<string, unknown>[]
-      | ((context: {
-          root: string;
-          realRoot: string;
-          runRequest: RunRequest;
-        }) => Record<string, unknown>[]);
-    patch?: Partial<RunRequest>;
-  }
-): Promise<{
+type TieredAcpFileOwner = Pick<TieredOwner, "step" | "within">;
+
+/** 실패·취소 경로에서도 peer가 실제로 받은 메서드와 응답을 직접 단언하게 한다. 파일 쓰기는 `ACP_FILE_IO` 단계가 맡는다. */
+export async function writeRecordingAcpPeer(
+  owner: TieredAcpFileOwner,
+  root: string,
+  options: RecordingAcpPeerOptions
+): Promise<{ script: string; logFile: string }> {
+  const { script, logFile, source } = recordingAcpPeerFiles(root, options);
+  await owner.step("ACP_FILE_IO", () => writeFile(script, source));
+  return { script, logFile };
+}
+
+/** 파일 읽기는 `ACP_FILE_IO` 단계가 맡는다. */
+export async function readRecordedFrames(
+  owner: TieredAcpFileOwner,
+  logFile: string
+): Promise<Record<string, unknown>[]> {
+  return recordedFrames(
+    await owner.step("ACP_FILE_IO", () => readFile(logFile, "utf8"))
+  );
+}
+
+type AcpReplayOptions = {
+  prefix: string;
+  steps:
+    | Record<string, unknown>[]
+    | ((context: {
+        root: string;
+        realRoot: string;
+        runRequest: RunRequest;
+      }) => Record<string, unknown>[]);
+  patch?: Partial<RunRequest>;
+};
+
+type AcpReplayResult = {
   result: RunResult;
   activity: unknown[];
   root: string;
   realRoot: string;
   runRequest: RunRequest;
-}> {
-  const root = await folders.within(
-    folders.make(options.prefix),
-    folderMakeMs,
-    "the ACP replay folder was not made"
-  );
-  const realRoot = await realpath(root);
+};
+
+type ProviderCreator = (options: {
+  dataDir: string;
+  command?: readonly [string, ...string[]];
+}) => OwnedProvider<ProviderConnection>;
+
+type ProviderAcpReplayOptions = {
+  prefix: string;
+  argv: Record<string, unknown>;
+  steps: Record<string, unknown>[];
+  patch?: Partial<RunRequest>;
+};
+
+/** 폴더는 `ACP_FOLDER`, 파일 쓰기·실제 경로 확인은 `ACP_FILE_IO` 단계가 맡는다. */
+export async function runAcpSessionReplay(
+  owner: Pick<TieredOwner, "make" | "step" | "within">,
+  options: AcpReplayOptions
+): Promise<AcpReplayResult> {
+  const root = await owner.within(owner.make(options.prefix), "ACP_FOLDER");
+  const realRoot = await owner.step("ACP_FILE_IO", () => realpath(root));
   const runRequest: RunRequest = {
     ...request(),
     workspace: acpWorkspace(root),
@@ -175,9 +215,11 @@ export async function runAcpSessionReplay(
       ? options.steps({ root, realRoot, runRequest })
       : options.steps;
   const fixture = path.join(root, "fixture.json");
-  await writeFile(fixture, JSON.stringify({ argv: { acp: true }, steps }));
+  await owner.step("ACP_FILE_IO", () =>
+    writeFile(fixture, JSON.stringify({ argv: { acp: true }, steps }))
+  );
   const { result, activity } = await runOwnedAcpSession(
-    folders,
+    owner,
     testAcpSessionOptions(root, [
       process.execPath,
       path.resolve("test-fixtures/replay.mjs"),
@@ -188,32 +230,22 @@ export async function runAcpSessionReplay(
   return { result, activity, root, realRoot, runRequest };
 }
 
+/** 폴더는 `ACP_FOLDER`, 파일 쓰기는 `ACP_FILE_IO`, 맡긴 제공자 실행은 `PROVIDER_EXECUTE` 단계가 맡는다. */
 export async function runProviderAcpReplay(
-  folders: ResourceOwner,
-  createProvider: (options: {
-    dataDir: string;
-    command?: readonly [string, ...string[]];
-  }) => OwnedProvider<ProviderConnection>,
-  limits: CallLimits,
-  options: {
-    prefix: string;
-    argv: Record<string, unknown>;
-    steps: Record<string, unknown>[];
-    patch?: Partial<RunRequest>;
-  }
-): Promise<{ result: RunResult; activity: unknown[] }> {
-  const root = await folders.within(
-    folders.make(options.prefix),
-    folderMakeMs,
-    "the ACP replay folder was not made"
-  );
+  owner: Pick<TieredOwner, "make" | "step" | "within">,
+  createProvider: ProviderCreator,
+  options: ProviderAcpReplayOptions
+): Promise<AcpSessionRun> {
+  const root = await owner.within(owner.make(options.prefix), "ACP_FOLDER");
   const fixture = path.join(root, "fixture.json");
-  await writeFile(
-    fixture,
-    JSON.stringify({ argv: options.argv, steps: options.steps })
+  await owner.step("ACP_FILE_IO", () =>
+    writeFile(
+      fixture,
+      JSON.stringify({ argv: options.argv, steps: options.steps })
+    )
   );
   const activity: unknown[] = [];
-  const result = await folders.within(
+  const result = await owner.within(
     createProvider({
       dataDir: root,
       command: [
@@ -234,8 +266,7 @@ export async function runProviderAcpReplay(
         },
       }
     ),
-    limits.execute,
-    "the run did not end"
+    "PROVIDER_EXECUTE"
   );
   return { result, activity };
 }

@@ -1,28 +1,13 @@
 // node:net·node:http는 값으로 불러오지 않는다(runtime `connect-failure-support.ts` 머리의 대역 경로 제약).
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readlinkSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
+import { symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { hasErrorCode } from "@babojubot/contracts";
 
-/** 제품은 확인한 폴더 handle을 거친 경로(`/proc/self/fd/<n>/…`)로도 다루므로 그 경로는 handle이 붙든 폴더의 경로로 바꿔 본다. `folder`는 `realpath`로 준다. */
-export function insideFolder(folder: string, file: string): boolean {
-  const handle = /^\/proc\/self\/fd\/(\d+)(\/.*)?$/.exec(file);
-  const spelled = handle
-    ? readlinkSync(`/proc/self/fd/${handle[1]}`) + (handle[2] ?? "")
-    : file;
-  const relative = path.relative(folder, spelled);
-  return (
-    relative === "" ||
-    (!relative.startsWith("..") && !path.isAbsolute(relative))
-  );
-}
-
-/** 대역이 받은 경로가 handle을 거친 경로나 링크 뒤 임시 폴더(macOS `/var` → `/private/var`)여도 handle이 닫힌 뒤 시험의 폴더와 견줄 수 있게 남긴다. 폴더가 있어야 한다. */
-export function realPlace(file: string): string {
-  return path.join(realpathSync(path.dirname(file)), path.basename(file));
-}
+export { entryState } from "./entry-state-support.ts";
+export { insideFolder, realPlace } from "./inside-folder.ts";
 
 // 시험의 대기 상한(`within`)은 node 기본 모듈을 불러오지 않는 파일 하나에 둔다(모듈 대역의 factory가 불러오는 지원 파일도 쓴다).
 export {
@@ -49,6 +34,7 @@ export {
   bodyTierMs,
   cleanupLimitMs,
   diagnosticLimits,
+  nestedReserveMs,
   nodeTestMs,
   ownerCleanupMs,
   runnerTestMs,
@@ -65,12 +51,6 @@ export {
   type FailureKind,
 } from "./failure-match.ts";
 
-// 서버 시작은 `trialLimitMs`가 아니라 `preparingProcessMs`로 센다: 시험 실행이 시한을 넘겨도 준비가 실행기를 끄고 답하며 서버는 정상으로 뜨므로 그 대체 길도 정상 길이다.
-export {
-  preparingProcessMs,
-  treeRunEndMs,
-  treeStopMs,
-} from "./tree-limits-support.ts";
 export { cleanupAnswerMs } from "./supervisor.ts";
 export { endLimitMs } from "./supervised.ts";
 export {
@@ -80,6 +60,8 @@ export {
   ReadyLineFailure,
   type ReadySource,
 } from "./ready-line-support.ts";
+// 시험 대상 회차를 바깥 티어 소유자에 맡겨 연다: 도움이 정리에서 내는 실패를 본문이 직접 닫아 받는다. 시계는 부른 쪽이 준다.
+export { testedRoundsOn } from "./tiered-owner-support.ts";
 
 export function manualClock() {
   let now = 0,
@@ -89,6 +71,21 @@ export function manualClock() {
     { at: number; setAt: number; callback: () => void }
   >();
   const waiters: { ms: number; arrived: () => void }[] = [];
+  const onlyWaiters: { ms: number[]; arrived: () => void }[] = [];
+  const scheduled = () =>
+    [...timers.values()].map((timer) => timer.at - timer.setAt);
+  const sameTimers = (ms: number[]) => {
+    const set = scheduled().sort((a, b) => a - b);
+    return (
+      set.length === ms.length &&
+      [...ms].sort((a, b) => a - b).every((m, i) => m === set[i])
+    );
+  };
+  const settleOnly = () => {
+    for (const waiter of onlyWaiters.splice(0))
+      if (sameTimers(waiter.ms)) waiter.arrived();
+      else onlyWaiters.push(waiter);
+  };
   return {
     now: () => now,
     setTimeout: (callback: () => void, ms: number) => {
@@ -96,6 +93,7 @@ export function manualClock() {
       for (const waiter of waiters.splice(0))
         if (waiter.ms === ms) waiter.arrived();
         else waiters.push(waiter);
+      settleOnly();
       return sequence;
     },
     /** `ms` 타이머가 걸리면(이미 걸려 있으면 곧) 이행한다: 기다림이 타이머에 닿은 때를 시험이 사건으로 받는다. */
@@ -105,11 +103,17 @@ export function manualClock() {
           arrived();
         else waiters.push({ ms, arrived });
       }),
+    /** 걸린 타이머가 정확히 이 `ms`들뿐이 되면(이미 그렇다면 곧) 이행한다: 다른 타이머가 지워지거나 돌 때까지 기다린다. */
+    whenOnlyScheduled: (...ms: number[]) =>
+      new Promise<void>((arrived) => {
+        if (sameTimers(ms)) arrived();
+        else onlyWaiters.push({ ms, arrived });
+      }),
     clearTimeout: (handle: unknown) => {
       timers.delete(handle as number);
+      settleOnly();
     },
-    scheduled: () =>
-      [...timers.values()].map((timer) => timer.at - timer.setAt),
+    scheduled,
     untilNext: () =>
       timers.size
         ? Math.min(...[...timers.values()].map((timer) => timer.at)) - now
@@ -126,6 +130,7 @@ export function manualClock() {
         timers.delete(handle);
         now = timer.at;
         timer.callback();
+        settleOnly();
       }
       now = until;
     },

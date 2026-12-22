@@ -698,12 +698,6 @@ permissions:
     resource: "*/apps/web/e2e/support/shared-settings-run/limits.ts"
     effect: deny
   - action: edit
-    resource: "packages/db/src/testing.ts"
-    effect: deny
-  - action: edit
-    resource: "*/packages/db/src/testing.ts"
-    effect: deny
-  - action: edit
     resource: "packages/process/src/call-arming-support.ts"
     effect: deny
   - action: edit
@@ -714,6 +708,12 @@ permissions:
     effect: deny
   - action: edit
     resource: "*/packages/process/src/driven-end-run/limits.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/entry-state-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/entry-state-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/failure-of-support.ts"
@@ -798,12 +798,6 @@ permissions:
     effect: deny
   - action: edit
     resource: "*/packages/process/src/tiered-owner-support.ts"
-    effect: deny
-  - action: edit
-    resource: "packages/process/src/tree-limits-support.ts"
-    effect: deny
-  - action: edit
-    resource: "*/packages/process/src/tree-limits-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/vitest-adapter-run/stage-lines.ts"

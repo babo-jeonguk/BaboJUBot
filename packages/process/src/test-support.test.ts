@@ -32,6 +32,8 @@ declare module "./within-support.ts" {
     TEST_SUPPORT_SECOND_STAGE: Record<string, never>;
     /** 늦은 실패가 보고되기를 기다리는 단계. */
     TEST_SUPPORT_LATE_FAILURE: Record<string, never>;
+    /** 수동 시계에 기다리던 타이머가 걸리기까지. */
+    TEST_SUPPORT_SCHEDULED: Record<string, never>;
   }
 }
 
@@ -129,14 +131,39 @@ describe("manualClock whenScheduled", () => {
   it("resolves at once when a timer of that ms is already set", async () => {
     const clock = manualClock();
     clock.setTimeout(() => {}, 20);
-    await clock.whenScheduled(20);
+    await owner.step("TEST_SUPPORT_SCHEDULED", () => clock.whenScheduled(20));
   });
 
   it("counts the ms from when the timer was set", async () => {
     const clock = manualClock();
     clock.advance(10);
     clock.setTimeout(() => {}, 20);
-    await clock.whenScheduled(20);
+    await owner.step("TEST_SUPPORT_SCHEDULED", () => clock.whenScheduled(20));
+  });
+});
+
+describe("manualClock whenOnlyScheduled", () => {
+  it("resolves once the set timers are exactly those ms, not while another is still set", async () => {
+    const clock = manualClock();
+    clock.setTimeout(() => {}, 60);
+    const request = clock.setTimeout(() => {}, 60);
+    clock.setTimeout(() => {}, 5);
+    const seen = awaitedLater(
+      clock.whenOnlyScheduled(60).then(() => clock.scheduled())
+    );
+    clock.advance(5);
+    // 이르게 이행했으면 이 차례에 닿아 그때 걸린 타이머를 본다.
+    await new Promise((turned) => setImmediate(turned));
+    clock.clearTimeout(request);
+    expect(await seen).toEqual([60]);
+  });
+
+  it("resolves at once when only those timers are set", async () => {
+    const clock = manualClock();
+    clock.setTimeout(() => {}, 60);
+    await owner.step("TEST_SUPPORT_SCHEDULED", () =>
+      clock.whenOnlyScheduled(60)
+    );
   });
 });
 

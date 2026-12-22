@@ -37,11 +37,14 @@ export function ownedTestOn(
     return;
   }
   test(name, { timeout: runnerMs, skip }, async (context) => {
-    rounds.open();
-    const ended = await rounds
-      .bounded(async () => {
-        await body(rounds.owner);
-      })
+    // 열기가 거절해도 회차는 열려 있어, 본문 없이 닫는다.
+    const ended = await Promise.resolve()
+      .then(() => rounds.open())
+      .then(() =>
+        rounds.bounded(async () => {
+          await body(rounds.owner);
+        })
+      )
       .then(
         () => ({ status: "passed" as const }),
         (failure: unknown) => ({ status: "failed" as const, failure })

@@ -4,7 +4,6 @@ import {
   TestResourceMisuse,
 } from "./resource-owner-failure.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
-import { existsSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -21,7 +20,7 @@ import {
 } from "./test-cleanup.ts";
 import { GatedListen } from "./gated-listen-support.ts";
 import { drivenTestFolders, testFolders } from "./test-folders.ts";
-import { outerMarginMs, within } from "./test-support.ts";
+import { entryState, outerMarginMs, within } from "./test-support.ts";
 import { isDisconnect } from "@babojubot/contracts";
 import { ownedConnect } from "./test-connect.ts";
 import { ownerStartWithin } from "./owner-within.ts";
@@ -423,7 +422,7 @@ describe("acquireRun", () => {
     await expectUnconfirmedRun(folders.cleanup(), failure, "RUN_NO_END_STEP");
     // 시험 소유자가 남긴 폴더는 그 정리 결과를 받은 뒤에 파일 소유자가 넘겨받는다(러너의 정리 차례에 기대지 않는다).
     programs.adopt(root);
-    expect(existsSync(root)).toBe(true);
+    expect(entryState(root)).toBe("present");
     await expect(run).rejects.toBe(failure);
   });
 
@@ -446,7 +445,7 @@ describe("acquireRun", () => {
     ).rejects.toBe(failure);
     await expectUnconfirmedRun(folders.cleanup(), failure, "RUN_NO_END_STEP");
     programs.adopt(root);
-    expect(existsSync(root)).toBe(true);
+    expect(entryState(root)).toBe("present");
   });
 
   it("lets the step the test names confirm the end of a run that failed as the test expected, and reports the failure once", async () => {
@@ -480,7 +479,7 @@ describe("acquireRun", () => {
     await folders.cleanup();
     programs.adopt(root);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
-    expect(existsSync(root)).toBe(false);
+    expect(entryState(root)).toBe("absent");
   });
 
   it("reports the failure of a run with a step that confirms its end when the test did not take it", async () => {
@@ -507,7 +506,7 @@ describe("acquireRun", () => {
     );
     programs.adopt(root);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
-    expect(existsSync(root)).toBe(true);
+    expect(entryState(root)).toBe("present");
     await expect(run).rejects.toBe(failure);
   });
 
@@ -572,7 +571,7 @@ describe("acquireRun", () => {
     // 정리의 실패는 그 단계의 실패 하나다: 시험이 받은 실행의 거절은 그 단계가 끝을 정하므로 따로 알리지 않는다(판정이 맡는다).
     await expect(folders.cleanup()).rejects.toBe(unended);
     programs.adopt(root);
-    expect(existsSync(root)).toBe(true);
+    expect(entryState(root)).toBe("present");
   });
 
   it("gives the run's result to the test and leaves nothing for the cleanup to stop", async () => {
@@ -614,7 +613,7 @@ describe("acquireRun", () => {
       })
     );
     programs.adopt(root);
-    expect(existsSync(root)).toBe(true);
+    expect(entryState(root)).toBe("present");
     finish.resolve("ended");
     expect(await run).toBe("ended");
   });
@@ -665,7 +664,7 @@ describe("acquireRun", () => {
         cause: failure,
       })
     );
-    expect(existsSync(root)).toBe(true);
+    expect(entryState(root)).toBe("present");
   });
 
   it("gives the run's result to the test through the owner's bounded wait", async () => {
@@ -699,7 +698,7 @@ describe("acquireRun", () => {
     ).toBe(failure);
     await expectUnconfirmedRun(folders.cleanup(), failure, "RUN_NO_END_STEP");
     programs.adopt(root);
-    expect(existsSync(root)).toBe(true);
+    expect(entryState(root)).toBe("present");
   });
 
   // 실행이 동기로 던지면 시험이 그 던짐을 곧바로 받는다(소유자가 받음으로 표시한다): 끝을 확인하는 단계를 넘겼으면 그 단계가 끝을 정한다.

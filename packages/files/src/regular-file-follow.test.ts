@@ -1,10 +1,28 @@
 import { constants } from "node:fs";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import { openRegularFile } from "./regular-file.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 시험 폴더를 만드는 단계. */
+    FILES_FOLLOW_FOLDER: Record<string, never>;
+    /** 시험 장면의 폴더를 만드는 단계. */
+    FILES_FOLLOW_MKDIR: Record<string, never>;
+    /** 시험 장면의 파일을 쓰는 단계. */
+    FILES_FOLLOW_WRITE: Record<string, never>;
+    /** 시험 장면의 링크를 만드는 단계. */
+    FILES_FOLLOW_LINK: Record<string, never>;
+    /** 연 파일 handle을 여는 단계. */
+    FILES_FOLLOW_OPEN: Record<string, never>;
+    /** 연 파일 handle을 닫는 단계. */
+    FILES_FOLLOW_CLOSE: Record<string, never>;
+    /** 연 파일 handle을 읽는 단계. */
+    FILES_FOLLOW_READ: Record<string, never>;
+  }
+}
 
 // Windows에는 `O_NOFOLLOW`·`O_NONBLOCK`이 없다. 두 값을 지운 node:fs로 그 길을 POSIX에서도 돌린다.
 vi.mock("node:fs", async (importOriginal) => {
@@ -26,33 +44,34 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...real, open, default: { ...real, open } };
 });
 
-const folders = testFolders();
-/** 폴더 만들기와 같은 로컬 파일 시스템 한 단계다. */
-const fileOpenMs = folderMakeMs;
+const owner = testFolders({ tier: "quick" });
 
 // 위 대역이 그 열기에서 실제로 났다는 단언: 열기의 flags가 읽기 전용 하나뿐이다(`O_NOFOLLOW`·`O_NONBLOCK`이 붙지 않았다).
 const readOnly = constants.O_RDONLY;
 
 async function opened(file: string) {
   const flags: unknown[] = [];
-  folders.own(async () => {
+  owner.own(async () => {
     opens.flags.delete(file);
   }, "restoring the open flags table");
   opens.flags.set(file, flags);
-  const result = await folders.within(
-    folders.acquire(
+  const opened = await owner.within(
+    owner.acquire(
       () => openRegularFile(file),
-      async (opened) => {
-        if (typeof opened !== "string") await opened.handle.close();
-      },
-      "an opened regular file",
-      { startMs: fileOpenMs, releaseMs: fileOpenMs }
+      (opened, deadline) =>
+        typeof opened === "string"
+          ? Promise.resolve()
+          : deadline.within(opened.handle.close(), "FILES_FOLLOW_CLOSE"),
+      "an opened regular file"
     ),
-    fileOpenMs,
-    "the regular file was not opened"
+    "FILES_FOLLOW_OPEN"
   );
-  if (typeof result === "string") return { result, flags };
-  return { result: await result.handle.readFile("utf8"), flags };
+  if (typeof opened === "string") return { result: opened, flags };
+  const content = await owner.step("FILES_FOLLOW_READ", () =>
+    opened.handle.readFile("utf8")
+  );
+  await owner.end(opened);
+  return { result: content, flags };
 }
 
 // Windows는 권한 없이 파일 링크를 만들 수 없어, 그 실제 길은 권한이 있을 때 regular-file.test.ts가 본다.
@@ -60,13 +79,12 @@ describe.skipIf(process.platform === "win32")(
   "opening only a regular file where opening follows links, as on Windows",
   () => {
     it("opens a regular file", async () => {
-      const root = await folders.within(
-        folders.make("babojubot-files-"),
-        folderMakeMs,
-        "the files folder was not made"
+      const root = await owner.within(
+        owner.make("babojubot-files-"),
+        "FILES_FOLLOW_FOLDER"
       );
       const file = path.join(root, "mark.json");
-      await writeFile(file, "content");
+      await owner.step("FILES_FOLLOW_WRITE", () => writeFile(file, "content"));
       expect(await opened(file)).toEqual({
         result: "content",
         flags: [readOnly],
@@ -74,10 +92,9 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("calls a missing path missing", async () => {
-      const root = await folders.within(
-        folders.make("babojubot-files-"),
-        folderMakeMs,
-        "the files folder was not made"
+      const root = await owner.within(
+        owner.make("babojubot-files-"),
+        "FILES_FOLLOW_FOLDER"
       );
       expect(await opened(path.join(root, "missing"))).toEqual({
         result: "missing",
@@ -86,12 +103,13 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("calls a folder not a regular file", async () => {
-      const root = await folders.within(
-        folders.make("babojubot-files-"),
-        folderMakeMs,
-        "the files folder was not made"
+      const root = await owner.within(
+        owner.make("babojubot-files-"),
+        "FILES_FOLLOW_FOLDER"
       );
-      await mkdir(path.join(root, "folder"));
+      await owner.step("FILES_FOLLOW_MKDIR", () =>
+        mkdir(path.join(root, "folder"))
+      );
       expect(await opened(path.join(root, "folder"))).toEqual({
         result: "not-regular",
         flags: [readOnly],
@@ -99,14 +117,17 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("calls a link to a regular file not a regular file", async () => {
-      const root = await folders.within(
-        folders.make("babojubot-files-"),
-        folderMakeMs,
-        "the files folder was not made"
+      const root = await owner.within(
+        owner.make("babojubot-files-"),
+        "FILES_FOLLOW_FOLDER"
       );
       const target = path.join(root, "target.json");
-      await writeFile(target, "content");
-      await symlink(target, path.join(root, "link.json"));
+      await owner.step("FILES_FOLLOW_WRITE", () =>
+        writeFile(target, "content")
+      );
+      await owner.step("FILES_FOLLOW_LINK", () =>
+        symlink(target, path.join(root, "link.json"))
+      );
       expect(await opened(path.join(root, "link.json"))).toEqual({
         result: "not-regular",
         flags: [readOnly],
@@ -114,14 +135,12 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("calls a link whose target is missing not a regular file, not missing", async () => {
-      const root = await folders.within(
-        folders.make("babojubot-files-"),
-        folderMakeMs,
-        "the files folder was not made"
+      const root = await owner.within(
+        owner.make("babojubot-files-"),
+        "FILES_FOLLOW_FOLDER"
       );
-      await symlink(
-        path.join(root, "missing.json"),
-        path.join(root, "link.json")
+      await owner.step("FILES_FOLLOW_LINK", () =>
+        symlink(path.join(root, "missing.json"), path.join(root, "link.json"))
       );
       expect(await opened(path.join(root, "link.json"))).toEqual({
         result: "not-regular",

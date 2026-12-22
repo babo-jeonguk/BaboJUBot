@@ -86,6 +86,8 @@ jobs:
         run: pnpm run check:docs
       - name: Check comments
         run: pnpm run check:comments
+      - name: Check mock factory loads
+        run: pnpm run check:mock-loads
       - name: Run check tests
         timeout-minutes: 13
         env:
@@ -200,7 +202,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 85
+    timeout-minutes: 65
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       BABOJUBOT_REQUIRE_DOCKER: "1"
@@ -238,21 +240,30 @@ jobs:
       - name: Run process tests
         timeout-minutes: 12
         run: pnpm --filter @babojubot/process run test
+      - name: Prepare the runtime Docker fixture
+        timeout-minutes: 14
+        run: |
+          out="$RUNNER_TEMP/docker-fixture.json"
+          node scripts/prepare-runtime-docker-fixture.ts prepare --invocation "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --out "$out"
+          echo "BABOJUBOT_DOCKER_FIXTURE=$out" >> "$GITHUB_ENV"
+      # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 217 s는 8b8585f1의 main run 1046 attempt 1·2·3
+      # (217·196·212 s)의 최댓값이다.
       - name: Run runtime tests
-        # 보고 없이 끊는 시한이라 가장 긴 길(container.docker.test.ts)을 덮는다: 파일 준비 러너 시한 675 s + 가장 긴 시험
-        # "shows an attempt's own file over the organization folder's file only inside that attempt's container"의
-        # 러너 시한과 그 소유자의 정리 1098 s + 파일 소유자의 놓기 1762 s + 평소 300 s + vitest 정리 10 s = 3845 s → 65분.
-        timeout-minutes: 65
+        timeout-minutes: 29
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime run test
       - name: Check test counts
         if: ${{ !cancelled() }}
         run: node scripts/check-test-reports.mjs --expect process,process-alone,files,runtime,runtime-alone
+      - name: Remove the runtime Docker fixture
+        if: ${{ always() }}
+        timeout-minutes: 2
+        run: node scripts/prepare-runtime-docker-fixture.ts remove --invocation "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
   test-db:
     name: tests / db
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 46
+    timeout-minutes: 36
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -268,10 +279,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
-      # 보고 없이 끊는 시한이라 가장 긴 러너 시한(packages/db/src/client.test.ts 넘겨받기 시험, 18분)과 그 시험 소유자의 정리
-      # (약 4분), 평소 묶음 시간(2분 안쪽)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다.
       - name: Run DB tests
-        timeout-minutes: 27
+        timeout-minutes: 17
         run: pnpm --filter @babojubot/db run test
       - name: Check test exit codes
         timeout-minutes: 3
@@ -288,7 +297,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     # 단계 시한 합에 보고 단계 몫 5분과 준비·빌드 몫(평소 2분 안쪽)을 더한다.
-    timeout-minutes: 111
+    timeout-minutes: 118
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -306,17 +315,17 @@ jobs:
         run: pnpm --filter @babojubot/process run build
       - name: Run server tests
         # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/control.test.ts 실행 중 목록 시험, 1977 s), 그 시험 소유자의
-        # 정리(`servedReleaseMs`, 60 s), 평소 묶음 시간(최근 4.4분이라 300 s로 셈)과 시험 cluster의 정리(`testRunTeardownMs`, 150 s)를
-        # 덮는다: 2487 s → 42분.
-        timeout-minutes: 42
+        # 정리(`servedReleaseMs`, 60 s), 평소 묶음 시간(main 최근 3회 최댓값 208 s)과 스위트 정리(`vitestTeardownMs`, 305 s)를
+        # 덮는다: 2550 s → 43분.
+        timeout-minutes: 43
         env:
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
         run: pnpm --filter @babojubot/server exec vitest run
-      # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/chaos-harness.test.mjs 남은 프로세스 시험, 약 54.7분),
-      # 평소 묶음 시간(4분 안쪽)과 시험 cluster의 정리(2.5분)를 덮는다.
+      # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/chaos-harness.test.mjs 프로바이더 기록 복구 실패 시험, 3670 s),
+      # 평소 묶음 시간(main 최근 3회 최댓값 97 s)과 스위트 정리(`vitestTeardownMs`, 305 s)를 덮는다: 4072 s → 68분.
       - name: Run chaos harness tests
         if: ${{ !cancelled() }}
-        timeout-minutes: 62
+        timeout-minutes: 68
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.chaos.config.ts
       - name: Check test counts
         if: ${{ !cancelled() }}
@@ -327,7 +336,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 34
+    timeout-minutes: 36
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       OPENCODE_VERSION: "2.2.6"
@@ -357,10 +366,10 @@ jobs:
           "$RUNNER_TEMP/opencode/opencode" --version
           echo "BABOJUBOT_TEST_OPENCODE=$RUNNER_TEMP/opencode/opencode" >> "$GITHUB_ENV"
       # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/opencode-real-cli.test.ts 첫 시험, 802 s), 그 시험 소유자의
-      # 정리 70 s, 평소 묶음 시간(최근 최대 51초라 60 s로 셈)과 시험 cluster의 정리(`testRunTeardownMs`, 150 s, 서버 시험 설정을
-      # 펼쳐 받아 이 단계에서 돈다)를 덮는다: 1082 s → 19분.
+      # 정리 70 s, 평소 묶음 시간(두 판 job의 main 최근 3회 최댓값 47 s)과 스위트 정리(`vitestTeardownMs`, 305 s, 서버 시험 설정을
+      # 펼쳐 받아 이 단계에서 돈다)를 덮는다: 1224 s → 21분.
       - name: Run real OpenCode CLI tests
-        timeout-minutes: 19
+        timeout-minutes: 21
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.opencode.config.ts
       - name: Check test counts
         if: ${{ !cancelled() }}
@@ -370,7 +379,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 34
+    timeout-minutes: 36
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       OPENCODE_VERSION: "2.4.2"
@@ -438,7 +447,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
-    timeout-minutes: 114
+    timeout-minutes: 92
     # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -468,10 +477,10 @@ jobs:
       - name: Run process tests
         timeout-minutes: 13
         run: pnpm --filter @babojubot/process run test
-      # 단계 시한: 가장 긴 길 packages/runtime/src/providers/container.test.ts "keeps one $name login while links become
-      # impossible and possible again …"의 러너 시한 2435 s + 그 소유자의 정리 310 s + 평소 360 s + vitest 정리 10 s = 3115 s → 52분.
+      # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 284 s는 main run 1025(281 s), 1046(253 s),
+      # 1046 attempt 4(284 s)의 최댓값이다.
       - name: Run files and runtime tests
-        timeout-minutes: 52
+        timeout-minutes: 30
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime test
       # 단계 시한: files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)`) 505 s + 그 시험 소유자의 정리
       # 140 s + 평소(main 최근 3회 최대 167 s) + teardown(vitest 기본값 10 s) = 822 s → 14분.
@@ -492,7 +501,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 113
+    timeout-minutes: 90
     # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -522,10 +531,10 @@ jobs:
       - name: Run process tests
         timeout-minutes: 12
         run: pnpm --filter @babojubot/process run test
-      # 단계 시한: 가장 긴 길 packages/runtime/src/providers/container.test.ts "keeps one $name login while links become
-      # impossible and possible again …"의 러너 시한 2435 s + 그 소유자의 정리 310 s + 평소 360 s + vitest 정리 10 s = 3115 s → 52분.
+      # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 171 s는 main run 1025(171 s), 1046(168 s),
+      # 1046 attempt 5(167 s)의 최댓값이다.
       - name: Run files and runtime tests
-        timeout-minutes: 52
+        timeout-minutes: 29
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime test
       # 단계 시한: files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)`) 505 s + 그 시험 소유자의 정리
       # 140 s + 평소(main 최근 3회 최대 167 s) + teardown(vitest 기본값 10 s) = 822 s → 14분.
@@ -548,7 +557,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 51
+    timeout-minutes: 53
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -564,11 +573,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
-      # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/main.test.ts의 멈춤 요청이 아닌 메시지 시험, 약 10.6분), 그 시험
-      # 소유자의 정리(약 0.5분), 평소 묶음 시간(최근 62초라 1분으로 셈)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분, 서버 시험
-      # 설정을 펼쳐 받아 이 단계에서 돈다)를 덮는다.
+      # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/main.test.ts의 멈춤 요청이 아닌 메시지 시험, 637 s), 그 시험
+      # 소유자의 정리(약 30 s), 평소 묶음 시간(main 최근 3회 최댓값 62 s)과 스위트 정리(`vitestTeardownMs`, 305 s, 서버 시험 설정을
+      # 펼쳐 받아 이 단계에서 돈다)를 덮는다: 1034 s → 18분.
       - name: Check server stop on this system
-        timeout-minutes: 16
+        timeout-minutes: 18
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.stop.config.ts
       - name: Check server stop test counts
         if: ${{ !cancelled() }}

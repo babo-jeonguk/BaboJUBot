@@ -12,10 +12,36 @@ import { matchingPids } from "./processes.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const busyScript = path.join(here, "busy.mjs");
 
-/** 모델이 지시를 따르지 않거나 예산·시간이 모자라 불변 조건을 확인하지 못했다. */
-export class NotRun extends Error {}
-class WaitTimeout extends NotRun {}
-export class InvariantBroken extends Error {}
+/** 모델이 지시를 따르지 않거나 예산·시간이 모자라 불변 조건을 확인하지 못했다. `code`는 그 까닭, `what`은 기다린 것이다. */
+export class NotRun extends Error {
+  /**
+   * @param {string} message
+   * @param {{ code: string, what?: string | null }} detail
+   */
+  constructor(message, { code, what = null }) {
+    super(message);
+    this.code = code;
+    this.what = what;
+  }
+}
+class WaitTimeout extends NotRun {
+  /** @param {string} what */
+  constructor(what) {
+    super(`${what}: 제한 시간 안에 관찰하지 못함`, {
+      code: "WAIT_TIMEOUT",
+      what,
+    });
+  }
+}
+/** 제품이 지켜야 할 일(`what`)이 오지 않았다. */
+export class InvariantBroken extends Error {
+  code = "INVARIANT_BROKEN";
+  /** @param {string} what */
+  constructor(what) {
+    super(`불변 조건 위반: ${what}`);
+    this.what = what;
+  }
+}
 /** 기다린 일이 오지 않은 것만 `fallback`으로 바꾼다. 중단·예산 소진은 그대로 던진다. */
 const unlessTimeout = (fallback) => (error) => {
   if (error instanceof WaitTimeout) return fallback;
@@ -191,15 +217,10 @@ async function poll(
 }
 /** 전제(모델이 지시를 따름 등)를 기다린다. 오지 않으면 미실행이다. */
 const waitFor = (ctx, what, fn, options) =>
-  poll(
-    ctx,
-    fn,
-    options,
-    () => new WaitTimeout(`${what}: 제한 시간 안에 관찰하지 못함`)
-  );
+  poll(ctx, fn, options, () => new WaitTimeout(what));
 /** 제품이 지켜야 할 일을 기다린다. 오지 않으면 실패다. */
 const expectWithin = (ctx, what, fn, options) =>
-  poll(ctx, fn, options, () => new InvariantBroken(`불변 조건 위반: ${what}`));
+  poll(ctx, fn, options, () => new InvariantBroken(what));
 const unlessBroken = (fallback) => (error) => {
   if (error instanceof InvariantBroken) return fallback;
   throw error;

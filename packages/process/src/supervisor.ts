@@ -9,6 +9,7 @@ import {
   stopGraceMs,
   supervisorStopLimitMs,
   stopProblemOf,
+  trialLimitMs,
   TreeStopFailure,
   windowsLaunch,
   type StartFailure,
@@ -19,7 +20,6 @@ import {
 
 export { supervisorProtocol } from "./supervised.ts";
 
-export const trialLimitMs = 15_000;
 const windows = () => process.platform === "win32";
 
 type System = { platform: string; arch: string };

@@ -1,13 +1,12 @@
 import type { NotificationChannel } from "@babojubot/contracts";
-import { existsSync } from "node:fs";
 import {
   acquireTestDatabase,
   testDatabaseStartMs,
 } from "@babojubot/db/testing";
-import { outerMarginMs } from "@babojubot/process/test-support";
+import { entryState, outerMarginMs } from "@babojubot/process/test-support";
 import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
-import { FailedStartCleanup } from "../src/index.ts";
+import { FailedStartCleanup, ServerStartRefused } from "../src/index.ts";
 import {
   acquireServer,
   drivenWorkspace,
@@ -85,11 +84,12 @@ async function failingStart(
   return { refused, dataDir: folder };
 }
 
-/** 끝을 확인할 수 없는 시험의 소유자와, 실행 단위 폴더 아래에 만든 작업 폴더 위의 실패할 시작. */
+/**
+ * 끝을 확인할 수 없는 시험의 소유자와 그 소유자가 만든 작업 폴더 위의 실패할 시작. 정리는 폴더를 남기고, 시험은 그 실패가 일부러 낸
+ * 것뿐임을 확인한 뒤에만 폴더를 이 파일의 소유자에 맡긴다(`owner.adopt`).
+ */
 async function keptFailingStart(options: Parameters<typeof failingStart>[0]) {
-  const { driven, dataDir } = await drivenWorkspace("babojubot-failed-start-", {
-    kept: true,
-  });
+  const { driven, dataDir } = await drivenWorkspace("babojubot-failed-start-");
   return {
     driven,
     dataDir,
@@ -143,7 +143,8 @@ it(
         ],
       },
     });
-    expect(existsSync(dataDir)).toBe(true);
+    owner.adopt(dataDir);
+    expect(entryState(dataDir)).toBe("present");
   },
   keptFailedStartTestMs
 );
@@ -155,12 +156,16 @@ it(
       notificationChannels: [refusingChannel(), refusingChannel()],
     });
     expect(await refused).toEqual(
-      new Error("exactly one notification channel is supported, got 2")
+      failureOf(ServerStartRefused, {
+        detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 2 },
+      })
     );
     await expect(driven.cleanup()).rejects.toMatchObject({
       cause: {
         errors: [
-          { message: "exactly one notification channel is supported, got 2" },
+          failureOf(ServerStartRefused, {
+            detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 2 },
+          }),
           failureOf(FailedStartEndFailure, {
             detail: {
               code: "NOT_LISTENED",
@@ -170,7 +175,8 @@ it(
         ],
       },
     });
-    expect(existsSync(dataDir)).toBe(true);
+    owner.adopt(dataDir);
+    expect(entryState(dataDir)).toBe("present");
   },
   keptFailedStartTestMs
 );

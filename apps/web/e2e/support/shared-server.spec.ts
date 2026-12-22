@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
@@ -6,7 +5,7 @@ import {
   folderMakeMs,
   type ResourceOwner,
 } from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
+import { entryState, outerMarginMs } from "@babojubot/process/test-support";
 import { test } from "./owner.ts";
 import {
   playwrightStartMs,
@@ -56,7 +55,8 @@ async function runShared(
       ...(failure === "setup" && { SHARED_SERVER_RUN_FAIL_SETUP: "1" }),
     },
   });
-  const state = existsSync(stateFile) ? readState(stateFile) : undefined;
+  const state =
+    entryState(stateFile) === "present" ? readState(stateFile) : undefined;
   return { code, output, state, reportFile };
 }
 
@@ -70,7 +70,7 @@ function expectNothingLeft(state: SharedRunState | undefined, output: string) {
   expect(state, output).toBeDefined();
   expect(alive(state!.pid), output).toBe(false);
   expect(alive(state!.postgresPid), output).toBe(false);
-  expect(existsSync(state!.folder), output).toBe(false);
+  expect(entryState(state!.folder), output).toBe("absent");
 }
 
 test("the shared server finishes its cleanup when the run passes", async ({

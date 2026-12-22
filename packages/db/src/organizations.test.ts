@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { defaultAgentAppearance, faceColors } from "@babojubot/contracts";
-import { planOrganizationCreation } from "@babojubot/core";
-import { testFolders } from "@babojubot/process/testing";
+import {
+  defaultAgentAppearance,
+  defaultHeartbeatMinutes,
+  faceColors,
+} from "@babojubot/contracts";
+import {
+  instructionsBundleVersion,
+  planOrganizationCreation,
+} from "@babojubot/core";
+import { realClock } from "@babojubot/process";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -17,21 +25,40 @@ import { findAgentInstructions } from "./harness.ts";
 import {
   acquireTestDatabase,
   databaseBefore,
-  databaseTestTimeoutMs,
   type OwnedTestDatabase,
   databaseRefusal,
+  stateAsk,
+  stateAskEndMs,
+  settledSteps,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 import { listAgentsWithPendingWakes } from "./runs.ts";
 import { agents, organizations, wakes } from "./schema.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { awaitedLater, pollFor } from "@babojubot/process/test-cleanup";
 
-const owner = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 시험 DB에 질의하는 단계. */
+    DATABASE_QUERY: Record<string, never>;
+    /** 조직 잠금 밖의 연결을 여는 단계. */
+    ORGANIZATIONS_CLIENT_OPEN: Record<string, never>;
+    /** 조직 잠금 밖의 연결을 닫는 단계. */
+    ORGANIZATIONS_CLIENT_CLOSE: Record<string, never>;
+    /** 조직 잠금 밖의 연결이 이름을 먼저 잡기까지. */
+    ORGANIZATIONS_LOCK_HELD: Record<string, never>;
+    /** 잠금을 기다리는 이름 변경의 도착을 기다리는 단계. */
+    ORGANIZATIONS_LOCK_WAIT: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "process" });
 let t: OwnedTestDatabase;
 beforeEach(async () => {
   t = await acquireTestDatabase(owner);
   // 한 검사가 진행 중인 실행 시도를 여럿 남긴다. 가짜 연결의 동시 실행 상한을 풀어 서로 막지 않게 한다.
-  await updateProviderLimit(t.db, "fake", 0);
+  await owner.step("DATABASE_QUERY", () =>
+    updateProviderLimit(t.db, "fake", 0)
+  );
 });
 
 const plan = (name: string, completionCriteria?: string) =>
@@ -55,60 +82,147 @@ const leadFiles = ["AGENTS.md", "SOUL.md"].map((path) => ({
   sourceDigest: "d",
 }));
 
+const agentOf = (
+  creation: ReturnType<typeof plan>,
+  overrides: {
+    name?: string;
+    appearance?: ReturnType<typeof defaultAgentAppearance>;
+  } = {}
+) => {
+  const lead = creation.agents[0]!;
+  return {
+    id: lead.id,
+    organizationId: lead.organizationId,
+    role: lead.role,
+    name: overrides.name ?? lead.name,
+    appearance: overrides.appearance ?? defaultAgentAppearance(lead.id),
+    provider: lead.provider,
+    model: lead.model,
+    createdAt: lead.createdAt,
+  };
+};
+
+const organizationDetailOf = (
+  creation: ReturnType<typeof plan>,
+  overrides: {
+    name?: string;
+    appearance?: ReturnType<typeof defaultAgentAppearance>;
+  } = {}
+) => ({
+  ...creation.organization,
+  agents: [agentOf(creation, overrides)],
+});
+
+const agentDetailOf = (
+  creation: ReturnType<typeof plan>,
+  overrides: {
+    name?: string;
+    appearance?: ReturnType<typeof defaultAgentAppearance>;
+  } = {}
+) => {
+  const lead = creation.agents[0]!;
+  return {
+    id: lead.id,
+    organizationId: lead.organizationId,
+    role: lead.role,
+    name: overrides.name ?? lead.name,
+    appearance: overrides.appearance ?? defaultAgentAppearance(lead.id),
+    provider: lead.provider,
+    model: lead.model,
+    createdAt: lead.createdAt,
+    status: "idle" as const,
+    paused: false,
+    instructionsBundleVersion: instructionsBundleVersion(
+      creation.instructionCopies
+    ),
+    heartbeat: {
+      enabled: false,
+      intervalMinutes: defaultHeartbeatMinutes,
+      roleDefaultMinutes: defaultHeartbeatMinutes,
+      nextAt: null,
+    },
+    recentRuns: [],
+    queuedMessageCount: 0,
+    recovery: null,
+  };
+};
+
+const instructionsOf = (creation: ReturnType<typeof plan>) => ({
+  agentId: creation.agents[0]!.id,
+  bundleVersion: instructionsBundleVersion(creation.instructionCopies),
+  copies: [...creation.instructionCopies].sort((a, b) =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : 0
+  ),
+});
+
 describe("organization records", () => {
   it("re-running migrations is a no-op", async () => {
-    await expect(migrateDatabase(t.db)).resolves.toBeUndefined();
+    await expect(
+      owner.step("DATABASE_QUERY", () => migrateDatabase(t.db))
+    ).resolves.toBeUndefined();
   });
 
   it("stores the organization, its Lead and the Event together", async () => {
     const creation = plan("조직 A");
-    const created = await insertOrganizationCreation(t.db, creation);
+    const created = await owner.step("DATABASE_QUERY", () =>
+      insertOrganizationCreation(t.db, creation)
+    );
     if (created.kind !== "ok") throw new Error(created.reason);
-    expect(created.value).toMatchObject({
-      id: creation.organization.id,
-      agents: [{ role: "lead" }],
-    });
+    expect(created.value).toEqual(organizationDetailOf(creation));
     expect(created.after.woken).toEqual([creation.wake.agentId]);
     const [event] = created.after.events;
 
-    expect(event).toMatchObject({
+    expect({
+      organizationId: event!.organizationId,
+      type: event!.type,
+      payload: event!.payload,
+    }).toEqual({
       organizationId: creation.organization.id,
       type: "organization.created",
+      payload: creation.event.payload,
     });
     expect(event!.id).toBeGreaterThan(0);
-    const detail = await findOrganization(t.db, creation.organization.id);
-    expect(detail).toMatchObject({
-      id: creation.organization.id,
-      name: "조직 A",
-      stage: "planning",
-      goal: "조직 A의 목표",
-      completionCriteria: null,
-    });
+    const detail = await owner.step("DATABASE_QUERY", () =>
+      findOrganization(t.db, creation.organization.id)
+    );
+    expect(detail).toEqual(organizationDetailOf(creation));
     expect(detail?.agents.map((a) => a.role)).toEqual(["lead"]);
     expect(
-      await listOrganizationEvents(t.db, creation.organization.id)
+      await owner.step("DATABASE_QUERY", () =>
+        listOrganizationEvents(t.db, creation.organization.id)
+      )
     ).toEqual([event]);
-    expect((await listOrganizations(t.db)).map((o) => o.id)).toContain(
-      creation.organization.id
-    );
+    expect(
+      (await owner.step("DATABASE_QUERY", () => listOrganizations(t.db))).map(
+        (o) => o.id
+      )
+    ).toEqual([creation.organization.id]);
   });
 
   it("stores the owner's criteria and queues one creation wake for the Lead", async () => {
     const creation = plan("조직 깨우기", "WER 10% 이하");
-    await insertOrganizationCreation(t.db, creation);
+    await owner.step("DATABASE_QUERY", () =>
+      insertOrganizationCreation(t.db, creation)
+    );
     expect(
-      await findOrganization(t.db, creation.organization.id)
-    ).toMatchObject({ completionCriteria: "WER 10% 이하" });
+      await owner.step("DATABASE_QUERY", () =>
+        findOrganization(t.db, creation.organization.id)
+      )
+    ).toEqual(organizationDetailOf(creation));
     const lead = creation.agents[0]!;
-    expect(await listAgentsWithPendingWakes(t.db)).toContain(lead.id);
+    expect(
+      await owner.step("DATABASE_QUERY", () => listAgentsWithPendingWakes(t.db))
+    ).toEqual([lead.id]);
     // 조직 생성은 깨우기 하나만 만든다.
     expect(
-      await databaseRefusal(
-        t.db.insert(wakes).values({
-          ...creation.wake,
-          id: randomUUID(),
-          createdAt: new Date(),
-        })
+      await owner.step("DATABASE_QUERY", () =>
+        databaseRefusal(
+          t.db.insert(wakes).values({
+            ...creation.wake,
+            id: randomUUID(),
+            createdAt: new Date(),
+          })
+        )
       )
     ).toEqual({
       code: "23505",
@@ -128,7 +242,9 @@ describe("organization records", () => {
     };
 
     expect(
-      await databaseRefusal(insertOrganizationCreation(t.db, broken))
+      await owner.step("DATABASE_QUERY", () =>
+        databaseRefusal(insertOrganizationCreation(t.db, broken))
+      )
     ).toEqual({
       code: "23505",
       constraint: "agents_one_lead_per_organization",
@@ -136,10 +252,14 @@ describe("organization records", () => {
       column: undefined,
     });
     expect(
-      await findOrganization(t.db, creation.organization.id)
+      await owner.step("DATABASE_QUERY", () =>
+        findOrganization(t.db, creation.organization.id)
+      )
     ).toBeUndefined();
     expect(
-      await listOrganizationEvents(t.db, creation.organization.id)
+      await owner.step("DATABASE_QUERY", () =>
+        listOrganizationEvents(t.db, creation.organization.id)
+      )
     ).toEqual([]);
   });
 
@@ -152,7 +272,9 @@ describe("organization records", () => {
       instructionCopies: [role!, { ...role!, id: randomUUID() }],
     };
     expect(
-      await databaseRefusal(insertOrganizationCreation(t.db, broken))
+      await owner.step("DATABASE_QUERY", () =>
+        databaseRefusal(insertOrganizationCreation(t.db, broken))
+      )
     ).toEqual({
       code: "23505",
       constraint: "instruction_copies_agent_path_unique",
@@ -160,35 +282,38 @@ describe("organization records", () => {
       column: undefined,
     });
     expect(
-      await findOrganization(t.db, creation.organization.id)
+      await owner.step("DATABASE_QUERY", () =>
+        findOrganization(t.db, creation.organization.id)
+      )
     ).toBeUndefined();
 
-    await insertOrganizationCreation(t.db, creation);
+    await owner.step("DATABASE_QUERY", () =>
+      insertOrganizationCreation(t.db, creation)
+    );
     const lead = creation.agents[0]!;
     expect(
-      await findAgentInstructions(t.db, creation.organization.id, lead.id)
-    ).toMatchObject({
-      agentId: lead.id,
-      bundleVersion: expect.stringMatching(/^sha256:/),
-      copies: [
-        { path: "AGENTS.md", kind: "role", source: "roles/lead/AGENTS.md" },
-        { path: "SOUL.md", kind: "soul" },
-      ],
-    });
+      await owner.step("DATABASE_QUERY", () =>
+        findAgentInstructions(t.db, creation.organization.id, lead.id)
+      )
+    ).toEqual(instructionsOf(creation));
   });
 
   it("refuses a second Lead for an existing organization", async () => {
     const creation = plan("조직 C");
-    await insertOrganizationCreation(t.db, creation);
+    await owner.step("DATABASE_QUERY", () =>
+      insertOrganizationCreation(t.db, creation)
+    );
     const lead = creation.agents[0]!;
     expect(
-      await databaseRefusal(
-        t.db.insert(agents).values({
-          ...lead,
-          id: randomUUID(),
-          name: "두 번째 Lead",
-          createdAt: new Date(),
-        })
+      await owner.step("DATABASE_QUERY", () =>
+        databaseRefusal(
+          t.db.insert(agents).values({
+            ...lead,
+            id: randomUUID(),
+            name: "두 번째 Lead",
+            createdAt: new Date(),
+          })
+        )
       )
     ).toEqual({
       code: "23505",
@@ -201,12 +326,14 @@ describe("organization records", () => {
   it("rejects a stage outside the lifecycle", async () => {
     const { organization } = plan("조직 D");
     expect(
-      await databaseRefusal(
-        t.db.insert(organizations).values({
-          ...organization,
-          stage: "unknown" as "planning",
-          createdAt: new Date(),
-        })
+      await owner.step("DATABASE_QUERY", () =>
+        databaseRefusal(
+          t.db.insert(organizations).values({
+            ...organization,
+            stage: "unknown" as "planning",
+            createdAt: new Date(),
+          })
+        )
       )
     ).toEqual({
       code: "23514",
@@ -217,14 +344,22 @@ describe("organization records", () => {
   });
 
   it("treats a malformed organization ID as not found", async () => {
-    expect(await findOrganization(t.db, "not-a-uuid")).toBeUndefined();
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        findOrganization(t.db, "not-a-uuid")
+      )
+    ).toBeUndefined();
   });
 
   it("changes an agent's name and face inside its own organization only", async () => {
     const a = plan("이름 조직 A");
     const b = plan("이름 조직 B");
-    await insertOrganizationCreation(t.db, a);
-    await insertOrganizationCreation(t.db, b);
+    await owner.step("DATABASE_QUERY", () =>
+      insertOrganizationCreation(t.db, a)
+    );
+    await owner.step("DATABASE_QUERY", () =>
+      insertOrganizationCreation(t.db, b)
+    );
     const leadA = a.agents[0]!;
     const leadB = b.agents[0]!;
     const orgA = a.organization.id;
@@ -238,59 +373,87 @@ describe("organization records", () => {
 
     // 다른 조직의 에이전트는 없는 에이전트와 같다.
     expect(
-      await updateAgentProfile(t.db, orgA, leadB.id, { name: "가로채기" })
+      await owner.step("DATABASE_QUERY", () =>
+        updateAgentProfile(t.db, orgA, leadB.id, { name: "가로채기" })
+      )
     ).toEqual({ kind: "refused", reason: "not_found" });
-    const changed = await updateAgentProfile(t.db, orgA, leadA.id, {
-      name: "총괄",
-      appearance: face,
-    });
-    expect(changed).toMatchObject({
+    const changed = await owner.step("DATABASE_QUERY", () =>
+      updateAgentProfile(t.db, orgA, leadA.id, {
+        name: "총괄",
+        appearance: face,
+      })
+    );
+    if (changed.kind !== "ok") throw new Error(changed.reason);
+    expect({
+      kind: changed.kind,
+      value: changed.value,
+      events: changed.after.events.map((event) => {
+        switch (event.type) {
+          case "agent.profile_changed":
+            return {
+              organizationId: event.organizationId,
+              type: event.type,
+              payload: event.payload,
+            };
+          default:
+            throw new Error(`unexpected event ${event.type}`);
+        }
+      }),
+    }).toEqual({
       kind: "ok",
-      value: { id: leadA.id, name: "총괄", appearance: face },
-      after: {
-        events: [
-          {
-            organizationId: orgA,
-            type: "agent.profile_changed",
-            payload: {
-              agentId: leadA.id,
-              name: { from: leadA.name, to: "총괄" },
-              appearance: face,
-            },
+      value: agentDetailOf(a, { name: "총괄", appearance: face }),
+      events: [
+        {
+          organizationId: orgA,
+          type: "agent.profile_changed",
+          payload: {
+            by: "owner",
+            agentId: leadA.id,
+            name: { from: leadA.name, to: "총괄" },
+            appearance: face,
           },
-        ],
-      },
+        },
+      ],
     });
-    expect(
-      await updateAgentProfile(t.db, orgA, leadA.id, { appearance: face })
-    ).toMatchObject({
+    const unchanged = await owner.step("DATABASE_QUERY", () =>
+      updateAgentProfile(t.db, orgA, leadA.id, { appearance: face })
+    );
+    expect(unchanged).toEqual({
       kind: "ok",
-      value: { name: "총괄" },
+      value: agentDetailOf(a, { name: "총괄", appearance: face }),
       after: { events: [] },
     });
-    expect((await findOrganization(t.db, orgA))?.agents[0]).toMatchObject({
-      name: "총괄",
-      appearance: face,
-    });
     expect(
-      (await findOrganization(t.db, b.organization.id))?.agents[0]
-    ).toMatchObject({
-      name: leadB.name,
-      appearance: defaultAgentAppearance(leadB.id),
-    });
+      (await owner.step("DATABASE_QUERY", () => findOrganization(t.db, orgA)))
+        ?.agents
+    ).toEqual([agentOf(a, { name: "총괄", appearance: face })]);
+    expect(
+      (
+        await owner.step("DATABASE_QUERY", () =>
+          findOrganization(t.db, b.organization.id)
+        )
+      )?.agents
+    ).toEqual([agentOf(b)]);
   });
 
   it("shows the default face when the stored face is not a current preset", async () => {
     const creation = plan("옛 얼굴 조직");
-    await insertOrganizationCreation(t.db, creation);
+    await owner.step("DATABASE_QUERY", () =>
+      insertOrganizationCreation(t.db, creation)
+    );
     const lead = creation.agents[0]!;
     // 옛 얼굴은 지금 타입으로는 만들 수 없으므로, 저장된 그대로 SQL로 넣는다.
-    await t.db.execute(
-      sql`update agents set appearance = ${JSON.stringify({ color: "neon" })}::jsonb where id = ${lead.id}`
+    await owner.step("DATABASE_QUERY", () =>
+      t.db.execute(
+        sql`update agents set appearance = ${JSON.stringify({ color: "neon" })}::jsonb where id = ${lead.id}`
+      )
     );
     expect(
-      (await findOrganization(t.db, creation.organization.id))?.agents[0]
-        ?.appearance
+      (
+        await owner.step("DATABASE_QUERY", () =>
+          findOrganization(t.db, creation.organization.id)
+        )
+      )?.agents[0]?.appearance
     ).toEqual(defaultAgentAppearance(lead.id));
   });
 });
@@ -298,7 +461,9 @@ describe("organization records", () => {
 describe("agent names", () => {
   const withWorker = async (name: string, workerName: string) => {
     const creation = plan(name);
-    await insertOrganizationCreation(t.db, creation);
+    await owner.step("DATABASE_QUERY", () =>
+      insertOrganizationCreation(t.db, creation)
+    );
     const worker = {
       id: randomUUID(),
       organizationId: creation.organization.id,
@@ -307,7 +472,9 @@ describe("agent names", () => {
       provider: "fake",
       createdAt: new Date(),
     };
-    await t.db.insert(agents).values(worker);
+    await owner.step("DATABASE_QUERY", () =>
+      t.db.insert(agents).values(worker)
+    );
     return {
       orgId: creation.organization.id,
       lead: creation.agents[0]!,
@@ -315,20 +482,24 @@ describe("agent names", () => {
     };
   };
   const namesOf = async (orgId: string) =>
-    (await findOrganization(t.db, orgId))?.agents.map((a) => a.name);
+    (
+      await owner.step("DATABASE_QUERY", () => findOrganization(t.db, orgId))
+    )?.agents.map((a) => a.name);
 
   it("refuses a second agent whose name differs only in case, but not in another organization", async () => {
     const { orgId } = await withWorker("이름 index 조직", "Analyst 1");
     expect(
-      await databaseRefusal(
-        t.db.insert(agents).values({
-          id: randomUUID(),
-          organizationId: orgId,
-          role: "worker",
-          name: "analyst 1",
-          provider: "fake",
-          createdAt: new Date(),
-        })
+      await owner.step("DATABASE_QUERY", () =>
+        databaseRefusal(
+          t.db.insert(agents).values({
+            id: randomUUID(),
+            organizationId: orgId,
+            role: "worker",
+            name: "analyst 1",
+            provider: "fake",
+            createdAt: new Date(),
+          })
+        )
       )
     ).toEqual({
       code: "23505",
@@ -345,9 +516,13 @@ describe("agent names", () => {
       "이름 경합 조직",
       "Analyst 1"
     );
-    const results = await Promise.all([
-      updateAgentProfile(t.db, orgId, lead.id, { name: "Analyst 2" }),
-      updateAgentProfile(t.db, orgId, worker.id, { name: "analyst 2" }),
+    const results = await settledSteps([
+      owner.step("DATABASE_QUERY", () =>
+        updateAgentProfile(t.db, orgId, lead.id, { name: "Analyst 2" })
+      ),
+      owner.step("DATABASE_QUERY", () =>
+        updateAgentProfile(t.db, orgId, worker.id, { name: "analyst 2" })
+      ),
     ]);
     expect(
       results.map((r) => (r.kind === "ok" ? r.kind : r.reason)).sort()
@@ -363,112 +538,157 @@ describe("agent names", () => {
     );
     // 조직 행을 잠그지 않는 쓰기가 같은 이름을 먼저 잡고 아직 commit하지 않았다. 이름 변경은 그 이름을 보지 못한 채
     // 저장하다 unique index에서 기다리고, 그 쓰기가 commit하면 index 위반을 같은 name_taken으로 돌려준다.
-    const other = await owner.acquire(
-      async () => {
-        const client = new pg.Client({ connectionString: t.url });
-        await client.connect();
-        return client;
-      },
-      (client, deadline) =>
-        deadline.within(
-          client.end(),
-          "the connection writing outside the lock to close"
-        ),
-      "the connection writing outside the organization lock"
+    const other = await owner.within(
+      owner.acquire(
+        async () => {
+          const client = new pg.Client({ connectionString: t.url });
+          await client.connect();
+          return client;
+        },
+        (client, deadline) =>
+          deadline.within(client.end(), "ORGANIZATIONS_CLIENT_CLOSE"),
+        "the connection writing outside the organization lock"
+      ),
+      "ORGANIZATIONS_CLIENT_OPEN"
     );
-    await other.query("begin");
-    await other.query("update agents set name = $1 where id = $2", [
-      "Statistician",
-      worker.id,
-    ]);
-    const renaming = awaitedLater(
-      updateAgentProfile(t.db, orgId, lead.id, {
-        name: "statistician",
+    const otherPid = (
+      await owner.step("DATABASE_QUERY", () =>
+        other.query<{ pid: number }>("select pg_backend_pid() as pid")
+      )
+    ).rows[0]!.pid;
+    let commit = false;
+    const release = owner.gate();
+    const updated = owner.signal();
+    const holding = awaitedLater(
+      owner.step("DATABASE_QUERY", async () => {
+        await other.query("begin");
+        await other.query("update agents set name = $1 where id = $2", [
+          "Statistician",
+          worker.id,
+        ]);
+        updated.fire();
+        await release.wait(neverAborted);
+        await other.query(commit ? "commit" : "rollback");
       })
     );
-    // 이름 변경이 unique index에서 기다리기 시작할 때까지. 상한은 느린 실행기에서 질의가 잠금에 닿기까지를 감당한다.
-    await expect
-      .poll(
-        async () =>
-          (
-            await t.db.execute<{ waiting: number }>(
-              sql`select count(*)::int as waiting from pg_stat_activity
-                where wait_event_type = 'Lock' and query like 'update "agents"%'`
-            )
-          ).rows[0]!.waiting,
-        { timeout: 15_000, interval: 20 }
+    await owner.wait(updated.arrived, "ORGANIZATIONS_LOCK_HELD", {
+      unless: owner.observe(holding, "the connection holding the lock"),
+    });
+    const renaming = awaitedLater(
+      owner.step("DATABASE_QUERY", () =>
+        updateAgentProfile(t.db, orgId, lead.id, {
+          name: "statistician",
+        })
       )
-      .toBeGreaterThan(0);
-    await other.query("commit");
-    expect(await renaming).toEqual({ kind: "refused", reason: "name_taken" });
+    );
+    // 이름 변경이 unique index에서 기다리기 시작할 때까지. 상한은 느린 실행기에서 질의가 잠금에 닿기까지를 감당한다.
+    const waiter = await owner.step(
+      "ORGANIZATIONS_LOCK_WAIT",
+      (signal) =>
+        pollFor(
+          async () => {
+            const waiting = await stateAsk<{ waiting: number }>(
+              t.db,
+              sql`select count(*)::int as waiting from pg_stat_activity
+                  where datname = current_database()
+                    and wait_event_type = 'Lock'
+                    and query like 'update "agents"%'
+                    and ${otherPid} = any(pg_blocking_pids(pid))`
+            );
+            const v = waiting.rows[0]!.waiting;
+            return v > 0 ? v : undefined;
+          },
+          { intervalMs: 20, signal, timers: realClock }
+        ),
+      { cancel: { endMs: stateAskEndMs } }
+    );
+    expect(waiter).toBe(1);
+    commit = true;
+    release.open();
+    await holding;
+    expect(await renaming).toEqual({
+      kind: "refused",
+      reason: "name_taken",
+    });
     expect(await namesOf(orgId)).toEqual(["Research Lead", "Statistician"]);
   });
 
-  it(
-    "migration 0017 renames existing case-insensitive duplicates, keeping the oldest name",
-    async () => {
-      // 0017 직전까지만 적용한 DB를 같은 cluster에 따로 만들어, 옛 모양의 행을 넣고 끝까지 올린다.
-      const { pool, migrateAll } = await databaseBefore(
-        owner,
-        "0017_agent_name_unique"
-      );
-      const orgA = randomUUID();
-      const orgB = randomUUID();
-      await pool.query(
+  it("migration 0017 renames existing case-insensitive duplicates, keeping the oldest name", async () => {
+    // 0017 직전까지만 적용한 DB를 같은 cluster에 따로 만들어, 옛 모양의 행을 넣고 끝까지 올린다.
+    const { pool, migrateAll } = await databaseBefore(
+      owner,
+      "0017_agent_name_unique"
+    );
+    const orgA = randomUUID();
+    const orgB = randomUUID();
+    await owner.step("DATABASE_QUERY", () =>
+      pool.query(
         `insert into organizations (id, name, goal, stage, created_at) values
       ($1, 'A', '목표', 'researching', now()), ($2, 'B', '목표', 'researching', now())`,
         [orgA, orgB]
-      );
-      // A: Lead를 "연구원 1"로 바꾼 뒤 팀을 승인해 겹친 이름, 대소문자만 다른 이름, 붙일 이름 " 2"를 이미 쓰는 이름.
-      // B: 다른 조직의 같은 이름은 그대로다.
-      const agentsOf = [
-        [orgA, "lead", "연구원 1", "2026-01-01T00:00:00Z"],
-        [orgA, "worker", "연구원 1", "2026-01-02T00:00:00Z"],
-        [orgA, "worker", "연구원 2", "2026-01-02T00:00:00.001Z"],
-        [orgA, "worker", "Analyst", "2026-01-03T00:00:00Z"],
-        [orgA, "worker", "analyst", "2026-01-04T00:00:00Z"],
-        [orgA, "worker", "ANALYST", "2026-01-05T00:00:00Z"],
-        [orgA, "worker", "analyst 2", "2026-01-06T00:00:00Z"],
-        [orgB, "lead", "연구원 1", "2026-01-01T00:00:00Z"],
-      ] as const;
-      for (const [org, role, agentName, at] of agentsOf)
-        await pool.query(
+      )
+    );
+    // A: Lead를 "연구원 1"로 바꾼 뒤 팀을 승인해 겹친 이름, 대소문자만 다른 이름, 붙일 이름 " 2"를 이미 쓰는 이름.
+    // B: 다른 조직의 같은 이름은 그대로다.
+    const agentsOf = [
+      [orgA, "lead", "연구원 1", "2026-01-01T00:00:00Z"],
+      [orgA, "worker", "연구원 1", "2026-01-02T00:00:00Z"],
+      [orgA, "worker", "연구원 2", "2026-01-02T00:00:00.001Z"],
+      [orgA, "worker", "Analyst", "2026-01-03T00:00:00Z"],
+      [orgA, "worker", "analyst", "2026-01-04T00:00:00Z"],
+      [orgA, "worker", "ANALYST", "2026-01-05T00:00:00Z"],
+      [orgA, "worker", "analyst 2", "2026-01-06T00:00:00Z"],
+      [orgB, "lead", "연구원 1", "2026-01-01T00:00:00Z"],
+    ] as const;
+    for (const [org, role, agentName, at] of agentsOf)
+      await owner.step("DATABASE_QUERY", () =>
+        pool.query(
           `insert into agents (id, organization_id, role, name, created_at) values ($1, $2, $3, $4, $5)`,
           [randomUUID(), org, role, agentName, at]
-        );
+        )
+      );
 
-      await migrateAll();
+    await migrateAll();
 
-      const { rows } = await pool.query<{
+    const { rows } = await owner.step("DATABASE_QUERY", () =>
+      pool.query<{
         organization_id: string;
         name: string;
       }>(
         `select organization_id, name from agents order by organization_id = $1 desc, created_at`,
         [orgA]
-      );
-      expect(rows.map((r) => r.name)).toEqual([
-        "연구원 1",
-        "연구원 1 2",
-        "연구원 2",
-        "Analyst",
-        "analyst 3",
-        "ANALYST 4",
-        "analyst 2",
-        "연구원 1",
-      ]);
-      // migration 0021: 프로바이더 열 전에 생긴 에이전트는 가짜 프로바이더·기본 모델로 채워진다.
-      const { rows: providers } = await pool.query(
-        `select distinct provider, model from agents`
-      );
-      expect(providers).toEqual([{ provider: "fake", model: null }]);
-      // index가 생겨 이제 겹치는 이름을 받지 않는다.
-      await expect(
-        pool.query(
-          `insert into agents (id, organization_id, role, name, provider, created_at) values ($1, $2, 'worker', 'ANALYST', 'fake', now())`,
-          [randomUUID(), orgA]
+      )
+    );
+    expect(rows.map((r) => r.name)).toEqual([
+      "연구원 1",
+      "연구원 1 2",
+      "연구원 2",
+      "Analyst",
+      "analyst 3",
+      "ANALYST 4",
+      "analyst 2",
+      "연구원 1",
+    ]);
+    // migration 0021: 프로바이더 열 전에 생긴 에이전트는 가짜 프로바이더·기본 모델로 채워진다.
+    const { rows: providers } = await owner.step("DATABASE_QUERY", () =>
+      pool.query(`select distinct provider, model from agents`)
+    );
+    expect(providers).toEqual([{ provider: "fake", model: null }]);
+    // index가 생겨 이제 겹치는 이름을 받지 않는다.
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        databaseRefusal(
+          pool.query(
+            `insert into agents (id, organization_id, role, name, provider, created_at) values ($1, $2, 'worker', 'ANALYST', 'fake', now())`,
+            [randomUUID(), orgA]
+          )
         )
-      ).rejects.toMatchObject({ code: "23505" });
-    },
-    databaseTestTimeoutMs
-  );
+      )
+    ).toEqual({
+      code: "23505",
+      constraint: "agents_organization_name_unique",
+      table: "agents",
+      column: undefined,
+    });
+  });
 });

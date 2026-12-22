@@ -5,7 +5,7 @@ import {
   type Synchronous,
 } from "@babojubot/contracts/failure";
 import type { NotAcquiring } from "./acquire-types.ts";
-import type { Clock } from "./clock.ts";
+import { realTimer, type Clock, type TimerUse } from "./clock.ts";
 import { TimeoutFailure, withinOn, type Timers } from "./within.ts";
 
 // 시험이 가짜 시계를 켜도 상한은 실제 시간으로 잰다. Node `setTimeout`의 이름공간 값은 바꿀 수 있는 속성이라 함수 형으로만 받는다.
@@ -197,10 +197,14 @@ export interface StageCodes {
   CLOSABLE_CLOSE: Record<string, never>;
   /** 정리가 진행 중인 획득의 끝을 확인하는 단계. */
   ACQUISITION_END: Record<string, never>;
+  /** 정리가 멈춘 호출이 설비를 더 쓰지 않게 되기까지. 그 뒤에 다른 것을 놓는다. */
+  ACQUISITION_USERS_END: Record<string, never>;
   /** 본문이 끝을 청한 획득이 먼저 얻어지기를 기다리는 단계. */
   ACQUISITION_BEFORE_END: Record<string, never>;
   /** 주입한 시계로 재는 소유자의 정리 전체를 실제 시간으로 끊는 백스톱. */
   CLEANUP_REAL_BACKSTOP: Record<string, never>;
+  /** 바깥 소유자가 맡긴 회차의 본문 기다림 하나를 지켜보는 단계. 기다린 안쪽 단계는 `waiting`에 있다. */
+  TESTED_ROUND_WAIT: Record<string, never>;
   /** 얻은 자원의 놓기. */
   RELEASE: Record<string, never>;
   /** 시작이 거절된 획득의 끝을 판정하는 단계. */
@@ -215,6 +219,16 @@ export interface StageCodes {
   TREE_RUN_END: Record<string, never>;
   /** `ownedConnect`의 CONNECT가 답을 받기까지. */
   CONNECT_ANSWER: Record<string, never>;
+  /** 시험이 연 소켓이 연결되기까지. */
+  SOCKET_CONNECT: Record<string, never>;
+  /** 시험이 연 소켓에 쓴 것이 다 나가기까지. */
+  SOCKET_SEND: Record<string, never>;
+  /** 스위트 전체가 쓰는 자원을 준비하기까지(`runSuiteSetup`). */
+  SUITE_PREPARE: Record<string, never>;
+  /** 테스트 실행 단위 폴더를 만드는 단계(`acquireRunFolder`). */
+  RUN_FOLDER: Record<string, never>;
+  /** 실행 단위 폴더가 지워졌는지 보는 단계. */
+  RUN_FOLDER_CHECK: Record<string, never>;
   /** 생명선의 프로그램이 이름을 알리며 연결하기까지. */
   LIFELINE_CONNECT: Record<string, never>;
   /** 생명선의 연결이 닫히기까지(그 프로그램이 끝나기까지). */
@@ -323,7 +337,8 @@ export function withinDeadline<T>(
 /** 실제 단조 시계: 시험이 가짜 시계나 가짜 시각을 켜도 실제 시간으로 잰다. 패키지 exports에 넣지 않는다. */
 export const realMonotonicClock = {
   now: realNow,
-  setTimeout: realSetTimeout,
+  setTimeout: (callback: () => void, ms: number, use?: TimerUse) =>
+    realTimer(realSetTimeout, callback, ms, use),
   clearTimeout: (handle: unknown) =>
     realClearTimeout(handle as ReturnType<typeof setTimeout>),
 } as const satisfies Clock;

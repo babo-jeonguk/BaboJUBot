@@ -6,7 +6,6 @@ import {
 import { TimeoutFailure } from "./within.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { EventEmitter, once } from "node:events";
 import { createRequire } from "node:module";
@@ -20,7 +19,7 @@ import {
   ownedStep,
   testFolders,
 } from "./test-folders.ts";
-import { manualClock, within } from "./test-support.ts";
+import { entryState, manualClock, within } from "./test-support.ts";
 import {
   awaitedLater,
   childCommandMs,
@@ -29,7 +28,7 @@ import {
   ownedTreeRunMs,
   ownedTreeRunOwner,
 } from "./test-cleanup.ts";
-import { outerMarginMs } from "./tree-limits-support.ts";
+import { outerMarginMs } from "./test-tiers.ts";
 import {
   drivenHookMs,
   drivenTeardownMs,
@@ -221,7 +220,7 @@ it("keeps every folder, releases nothing it did not see acquired, and fails when
   outer.adopt(root);
   gate.resolve("late");
   expect(await acquiring).toBe("late");
-  expect(existsSync(root)).toBe(true);
+  expect(entryState(root)).toBe("present");
   expect(released).toEqual([]);
 });
 
@@ -253,7 +252,7 @@ it("gives each release one deadline that its stages share, and names the stage s
   );
   outer.adopt(root);
   expect(stages).toEqual(["first ended"]);
-  expect(existsSync(root)).toBe(true);
+  expect(entryState(root)).toBe("present");
 });
 
 // 만들기의 끝을 정리가 시한 안에 확인하지 못하면 그 정리는 이미 실패를 알렸다. 그 뒤에 끝난 폴더는 어느 정리도 가져가지 않고 남긴다
@@ -294,7 +293,7 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
   const before = removals.length;
   await test.cleanup();
   expect(removals.slice(before)).toEqual([]);
-  expect(existsSync(late)).toBe(true);
+  expect(entryState(late)).toBe("present");
 });
 
 // 이 소유자가 얻지 않은 Promise는 기다리지 않고 거절한다(표시할 획득이 없으면 상한 뒤의 실패를 알릴 곳이 없다).
@@ -454,7 +453,7 @@ it("confirms each acquisition in progress within its own start limit and names t
     })
   );
   outer.adopt(root);
-  expect(existsSync(root)).toBe(true);
+  expect(entryState(root)).toBe("present");
 }, 5_000);
 
 it("gives a release its own deadline instead of the owner's", async () => {

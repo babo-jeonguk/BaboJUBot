@@ -1,3 +1,4 @@
+import { testFolders } from "@babojubot/process/testing";
 import { saying, codexCallLimits } from "./providers/test-support.ts";
 import { describeRuntimeContract } from "./runtime-contract.ts";
 import { createCodexProvider } from "./providers/codex.ts";
@@ -16,6 +17,7 @@ vi.mock("@babojubot/process", async (importOriginal) =>
     await importOriginal()
   )
 );
+const resources = testFolders({ tier: "process" });
 for (const [mode, recorded] of [
   ["app-server", false],
   ["exec", false],
@@ -23,6 +25,7 @@ for (const [mode, recorded] of [
   ["exec", true],
 ] as const)
   describeRuntimeContract(
+    resources,
     recorded
       ? `Codex ${mode} with recorded protocol output (reviewed real frames, scripted behaviour)`
       : `Codex ${mode} synthetic process (not recorded model evidence)`,

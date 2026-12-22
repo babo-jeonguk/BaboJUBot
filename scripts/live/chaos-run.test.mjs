@@ -2,12 +2,21 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { attemptAll, combinedFailure } from "@babojubot/contracts";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { awaitedLater, folderRemoveMs } from "@babojubot/process/test-cleanup";
-import { outerMarginMs, StageTimeout } from "@babojubot/process/test-support";
+import {
+  entryState,
+  outerMarginMs,
+  StageTimeout,
+} from "@babojubot/process/test-support";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { cleanupScene, prepareScene, sceneFailure } from "./chaos-run.mjs";
+import {
+  cleanupScene,
+  prepareScene,
+  runChaos,
+  sceneFailure,
+} from "./chaos-run.mjs";
 import { busyScript, InvariantBroken, NotRun } from "./chaos-scenes.mjs";
 import { ChaosServerFailure, removeEndedFolder } from "./chaos-server.mjs";
 
@@ -127,7 +136,7 @@ ownedTest(
         code: "EBUSY",
       });
     });
-    assert.equal(existsSync(harnessDir), true);
+    assert.equal(entryState(harnessDir), "present");
     assert.equal(cleanup.harness, "kept");
     assert.equal(cleanup.home, "kept");
     assert.equal(cleanup.problems, 1);
@@ -214,7 +223,7 @@ ownedTest(
         failures: [{ step: "home removal", code: "EACCES" }],
       }
     );
-    assert.equal(existsSync(harnessDir), false);
+    assert.equal(entryState(harnessDir), "absent");
   }
 );
 
@@ -329,7 +338,7 @@ ownedTest(
         signalled: ["SIGKILL", "SIGKILL"],
       }
     );
-    assert.equal(existsSync(harnessDir), false);
+    assert.equal(entryState(harnessDir), "absent");
   },
   { skip: noPgrep }
 );
@@ -370,7 +379,7 @@ ownedTest(
     const [failedReport] = await Promise.all([failed.reported, failed.ended]);
     assert.deepEqual(failedReport, { end: "unconfirmed", failure: refused });
     assert.deepEqual(received, [[folder, { recursive: true, force: true }]]);
-    assert.equal(existsSync(folder), true);
+    assert.equal(entryState(folder), "present");
     assert.deepEqual(
       // 지우기는 자기 상한(`folderRemoveMs`) 안에서 보고한다: 단계는 그 상한을 감싸 보고와 진짜 끝을 기다린다.
       await owner.step(
@@ -387,7 +396,7 @@ ownedTest(
       ),
       { end: "removed" }
     );
-    assert.equal(existsSync(folder), false);
+    assert.equal(entryState(folder), "absent");
   }
 );
 
@@ -468,6 +477,13 @@ ownedTest(
   }
 );
 
+/** 장면 판정에서 사람이 읽는 이유(`reason`)를 뺀 구조. 판정은 `code`·`what`·실패 부분으로 가린다. */
+const verdictOf = (/** @type {ReturnType<typeof sceneFailure>} */ result) => {
+  const { reason, ...verdict } = result;
+  assert.equal(typeof reason, "string");
+  return verdict;
+};
+
 ownedTest(
   "records every part of a scene failure with its code and fields but not the output tail",
   "quick",
@@ -498,14 +514,17 @@ ownedTest(
       "<msg>"
     );
     assert.deepStrictEqual(
-      sceneFailure(error, {
-        userStopped: true,
-        sceneTimedOut: false,
-        wholeRunCap: false,
-      }),
+      verdictOf(
+        sceneFailure(error, {
+          userStopped: true,
+          sceneTimedOut: false,
+          wholeRunCap: false,
+        })
+      ),
       {
         outcome: "not_run",
-        reason: "사용자 중단",
+        code: "USER_STOPPED",
+        what: null,
         failures: [
           {
             code: "NOT_STARTED",
@@ -533,20 +552,29 @@ ownedTest(
   "quick",
   async () => {
     assert.deepStrictEqual(
-      sceneFailure(new NotRun("준비되지 않음"), {
-        userStopped: true,
-        sceneTimedOut: true,
-        wholeRunCap: true,
-      }),
-      { outcome: "not_run", reason: "준비되지 않음", failures: [] }
+      verdictOf(
+        sceneFailure(new NotRun("준비되지 않음", { code: "BUDGET_REFUSED" }), {
+          userStopped: true,
+          sceneTimedOut: true,
+          wholeRunCap: true,
+        })
+      ),
+      { outcome: "not_run", code: "BUDGET_REFUSED", what: null, failures: [] }
     );
     assert.deepStrictEqual(
-      sceneFailure(new InvariantBroken("깨진 조건"), {
-        userStopped: true,
-        sceneTimedOut: true,
-        wholeRunCap: true,
-      }),
-      { outcome: "failed", reason: "깨진 조건", failures: [] }
+      verdictOf(
+        sceneFailure(new InvariantBroken("깨진 조건"), {
+          userStopped: true,
+          sceneTimedOut: true,
+          wholeRunCap: true,
+        })
+      ),
+      {
+        outcome: "failed",
+        code: "INVARIANT_BROKEN",
+        what: "깨진 조건",
+        failures: [],
+      }
     );
   }
 );
@@ -560,49 +588,100 @@ ownedTest(
       ms: 5000,
     });
     assert.deepStrictEqual(
-      sceneFailure(timeout, {
-        userStopped: false,
-        sceneTimedOut: true,
-        wholeRunCap: false,
-      }),
+      verdictOf(
+        sceneFailure(timeout, {
+          userStopped: false,
+          sceneTimedOut: true,
+          wholeRunCap: false,
+        })
+      ),
       {
         outcome: "failed",
-        reason: "장면 시간 초과",
+        code: "SCENE_TIME_LIMIT",
+        what: null,
         failures: [{ code: "NOT_READY_IN_TIME", detail: { ms: 5000 } }],
       }
     );
     assert.deepStrictEqual(
-      sceneFailure(timeout, {
-        userStopped: false,
-        sceneTimedOut: true,
-        wholeRunCap: true,
-      }),
+      verdictOf(
+        sceneFailure(timeout, {
+          userStopped: false,
+          sceneTimedOut: true,
+          wholeRunCap: true,
+        })
+      ),
       {
         outcome: "failed",
-        reason: "전체 시간 한도로 장면을 멈춤",
+        code: "RUN_TIME_LIMIT",
+        what: null,
         failures: [{ code: "NOT_READY_IN_TIME", detail: { ms: 5000 } }],
       }
     );
     assert.deepStrictEqual(
-      sceneFailure(new Error("boom"), {
-        userStopped: false,
-        sceneTimedOut: false,
-        wholeRunCap: false,
-      }),
+      verdictOf(
+        sceneFailure(new Error("boom"), {
+          userStopped: false,
+          sceneTimedOut: false,
+          wholeRunCap: false,
+        })
+      ),
       {
         outcome: "failed",
-        reason: "오류: boom",
+        code: "SCENE_ERROR",
+        what: null,
         failures: [{ code: "Error" }],
       }
     );
+    // 사람이 읽는 이유는 300자에서 자른다.
     const long = new Error("x".repeat(400));
     assert.equal(
       sceneFailure(long, {
         userStopped: false,
         sceneTimedOut: false,
         wholeRunCap: false,
-      }).reason,
-      `오류: ${long.message}`.slice(0, 300)
+      }).reason.length,
+      300
     );
+  }
+);
+
+// 본문이 던지면 장면들의 정리를 확인하지 못한 것이라 실행 폴더를 남기고 그 자리와 사유를 알린다. 실패는 그대로 던진다.
+ownedTest(
+  "keeps the run folder and reports where and why when the run stops with a failure",
+  "quick",
+  async (owner) => {
+    const root = await owner.within(
+      owner.make("babojubot-chaos-root-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    const stopped = new Error("the progress line could not be written");
+    const reports = [];
+    const refused = await owner.rejection(
+      owner.acquire(
+        () =>
+          runChaos({
+            launch: { scenes: [], maxLiveRuns: 0 },
+            connection: "fake",
+            scenes: [{ id: "C1", title: "a scene not chosen" }],
+            log: () => {
+              throw stopped;
+            },
+            root,
+            kept: (report) => reports.push(report),
+          }),
+        "ends by itself",
+        "the chaos run"
+      ),
+      "CHAOS_GATE_RUN"
+    );
+    assert.equal(refused, stopped);
+    const made = readdirSync(root);
+    assert.equal(made.length, 1);
+    const [folder] = made;
+    assert.ok(folder !== undefined);
+    assert.ok(folder.startsWith("babojubot-chaos-run-"));
+    assert.deepEqual(reports, [
+      { folder: path.join(root, folder), reason: "stopped", scenes: [] },
+    ]);
   }
 );

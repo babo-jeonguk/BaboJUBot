@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import {
   ReportCheckRefused,
   intendedExclusions,
@@ -63,6 +63,8 @@ const filesIn = (entries) =>
     )
   );
 const jobObject = "packages/runtime/src/providers/process-windows.test.ts";
+const jobObjectStart =
+  "packages/runtime/src/providers/process-windows-start.test.ts";
 const docker = "packages/runtime/src/providers/container.docker.test.ts";
 
 test("accepts reports where every test file passed a test, skips beside passes included", () => {
@@ -119,6 +121,7 @@ test("accepts a test file skipped on purpose on a system listed with its reason"
   const onLinux = {
     runtime: report({
       [jobObject]: ["skipped", "skipped"],
+      [jobObjectStart]: ["skipped"],
       "packages/runtime/src/a.test.ts": ["passed"],
     }),
   };
@@ -130,7 +133,7 @@ test("accepts a test file skipped on purpose on a system listed with its reason"
     }),
     {
       lines: [
-        "runtime: 2 files, 3 tests, 1 passed, 2 skipped, 0 todo, 0 failed",
+        "runtime: 3 files, 4 tests, 1 passed, 3 skipped, 0 todo, 0 failed",
       ],
       problems: [],
     }
@@ -138,6 +141,7 @@ test("accepts a test file skipped on purpose on a system listed with its reason"
   const onMacos = {
     runtime: report({
       [jobObject]: ["skipped"],
+      [jobObjectStart]: ["skipped"],
       [docker]: ["skipped"],
       "packages/runtime/src/a.test.ts": ["passed"],
     }),
@@ -150,7 +154,7 @@ test("accepts a test file skipped on purpose on a system listed with its reason"
     }),
     {
       lines: [
-        "runtime: 3 files, 3 tests, 1 passed, 2 skipped, 0 todo, 0 failed",
+        "runtime: 4 files, 4 tests, 1 passed, 3 skipped, 0 todo, 0 failed",
       ],
       problems: [],
     }
@@ -526,6 +530,8 @@ test("rejects an intended exclusion that ran no test at all", () => {
       )
       .map((e) => [e.file, ["skipped"]])
   );
+  const skipped = Object.keys(skippedOnWindows).length;
+  // 이 장면은 모든 Windows 제외 목록을 나열해야 하므로 목록의 크기는 검사 대상이 아니다.
   const runtime = {
     "packages/runtime/src/a.test.ts": ["passed"],
     [jobObject]: ["passed"],
@@ -533,6 +539,7 @@ test("rejects an intended exclusion that ran no test at all", () => {
     [relay]: [],
   };
   const files = Object.keys(runtime);
+  assert.ok(skipped > 0);
   assert.deepEqual(
     judgeReports(reportsOf({ runtime: report(runtime) }), {
       os: "windows",
@@ -541,7 +548,7 @@ test("rejects an intended exclusion that ran no test at all", () => {
     }),
     {
       lines: [
-        "runtime: 6 files, 5 tests, 2 passed, 3 skipped, 0 todo, 0 failed",
+        `runtime: ${skipped + 3} files, ${skipped + 2} tests, 2 passed, ${skipped} skipped, 0 todo, 0 failed`,
       ],
       problems: [
         {
@@ -1156,7 +1163,7 @@ ownedTest(
       { status: local.status, signal: local.signal, stderr: local.stderr },
       { status: 0, signal: null, stderr: "" }
     );
-    assert.equal(existsSync(path.join(dir, "fixture-local.json")), false);
+    assert.equal(entryState(path.join(dir, "fixture-local.json")), "absent");
   }
 );
 

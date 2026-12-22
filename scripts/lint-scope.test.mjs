@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import {
   copyFileSync,
-  existsSync,
   globSync,
   mkdirSync,
   readFileSync,
@@ -14,7 +13,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import { ESLint } from "eslint";
 import { parseDocument } from "yaml";
 import { codeFormats, isTestFile } from "./test-files.mjs";
@@ -228,7 +227,7 @@ test("a file gets the same rules in every format", async () => {
 function nearestConfig(relative) {
   for (let dir = path.dirname(relative); ; dir = path.dirname(dir)) {
     const config = path.join(dir, "tsconfig.json");
-    if (existsSync(path.join(repository, config))) return config;
+    if (entryState(path.join(repository, config)) === "present") return config;
     if (dir === ".") throw new Error(`no tsconfig.json above ${relative}`);
   }
 }
@@ -253,8 +252,8 @@ async function mirrorOf(owner, samples) {
     copyFileSync(path.join(repository, config), path.join(mirror, config));
     const modules = path.join(path.dirname(config), "node_modules");
     if (
-      existsSync(path.join(repository, modules)) &&
-      !existsSync(path.join(mirror, modules))
+      entryState(path.join(repository, modules)) === "present" &&
+      entryState(path.join(mirror, modules)) === "absent"
     )
       symlinkSync(
         path.join(repository, modules),
@@ -391,7 +390,7 @@ function splitGaps(root, packages, files) {
   const configs = ["tsconfig.json", "tsconfig.src.json", "tsconfig.test.json"];
   for (const folder of packages) {
     const missing = configs.filter(
-      (config) => !existsSync(path.join(root, folder, config))
+      (config) => entryState(path.join(root, folder, config)) === "absent"
     );
     if (missing.length > 0) {
       gaps.push({ code: "CONFIG_MISSING", folder, configs: missing });

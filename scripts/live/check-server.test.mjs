@@ -1,11 +1,12 @@
 // 실제 확인은 자격 증명이 들어 CI에서 돌리지 않으므로 자원을 여닫는 부분을 가짜 DB·서버로 확인한다.
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { TestResourceFailure } from "@babojubot/process/test-cleanup";
+import { entryState } from "@babojubot/process/test-support";
 import { withCheckServer } from "./check-server.mjs";
 
 /** `owner`가 있으면 서버가 제품 폴더를 받는 순간 그 폴더의 지우기를 시험의 소유자에게 맡긴다(닫기가 실패해 폴더가 남는 시험). */
@@ -38,12 +39,12 @@ function resources(failing = [], owner) {
 test("a finished check closes the server and the database and removes the folder", async () => {
   const { closed, opened, options } = resources();
   const result = await withCheckServer(options, ({ workspace }) => {
-    assert.ok(existsSync(workspace));
+    assert.equal(entryState(workspace), "present");
     return "checked";
   });
   assert.equal(result, "checked");
   assert.deepEqual(closed, ["server", "database"]);
-  assert.equal(existsSync(opened.workspace), false);
+  assert.equal(entryState(opened.workspace), "absent");
 });
 
 ownedTest(
@@ -69,7 +70,7 @@ ownedTest(
       }
     );
     assert.deepEqual(closed, ["server", "database"]);
-    assert.equal(existsSync(opened.workspace), true);
+    assert.equal(entryState(opened.workspace), "present");
   }
 );
 
@@ -89,7 +90,7 @@ ownedTest(
       }
     );
     assert.deepEqual(closed, ["server", "database"]);
-    assert.equal(existsSync(opened.workspace), true);
+    assert.equal(entryState(opened.workspace), "present");
   }
 );
 
@@ -115,7 +116,7 @@ ownedTest(
     );
     assert.deepEqual(closed, ["database"]);
     assert.ok(opened.workspace, "the server was not started with a workspace");
-    assert.equal(existsSync(opened.workspace), true);
+    assert.equal(entryState(opened.workspace), "present");
   }
 );
 

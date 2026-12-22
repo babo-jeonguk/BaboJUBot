@@ -1,21 +1,25 @@
 import { realClock, type Clock } from "@babojubot/process";
 import { startProcess } from "./process.ts";
+import { usersEnded } from "./users-ended.ts";
 import { record } from "./record.ts";
 
 // 이 연결은 결과를 모르는 요청을 다시 보내거나 새 세션을 고르지 않는다. 그런 판단과 시한은 부르는 쪽이 정한다.
 
 export class ProtocolRejection extends Error {
+  override readonly name = "ProtocolRejection";
   constructor() {
     super("Protocol request rejected");
   }
 }
 /** 거절도 성공도 아니다. 연결은 그대로이며 닫을지는 부르는 쪽이 정한다. */
 export class ProtocolTimeout extends Error {
+  override readonly name = "ProtocolTimeout";
   constructor() {
     super("Protocol response timed out");
   }
 }
 export class ProtocolClosed extends Error {
+  override readonly name = "ProtocolClosed";
   constructor() {
     super("Protocol closed");
   }
@@ -148,5 +152,7 @@ export function openCodexConnection(
       return closed;
     },
     done: child.done,
+    /** 실행 시도가 설비를 더 쓰지 않게 된 때(`usersEnded`). */
+    usersEnded: usersEnded(child),
   };
 }

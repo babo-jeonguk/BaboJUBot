@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { entryState } from "@babojubot/process/test-support";
 import {
   type ChannelInlet,
   type NotificationChannel,
@@ -23,6 +23,7 @@ import {
   calls,
   createSteps,
   goal,
+  idle,
   proposeScript,
   researchingSteps,
   scriptedAgents,
@@ -42,7 +43,7 @@ import {
   confirmPortRefuses,
   type ServedTest,
 } from "./support.ts";
-import { FailedStartCleanup } from "../src/index.ts";
+import { FailedStartCleanup, ServerStartRefused } from "../src/index.ts";
 import {
   TestResourceFailure,
   failureOf,
@@ -762,6 +763,8 @@ describe("channel replies", () => {
           `/api/organizations/${org.id}/results/${message.sourceId}/decision`,
           body
         );
+      // 변경 요청이 이기면 다음 실행이 스스로 결과를 다시 내지 않도록 맥락만 읽게 한다.
+      agents.queue(org.lead.id, idle);
       const leadRuns = agents.of(org.lead.id).length;
 
       const results = await Promise.all([
@@ -982,8 +985,7 @@ describe("channel replies", () => {
       });
       // 듣기 전 실패라 정리는 끝을 확인하지 못하고 폴더를 남긴다(fail closed).
       const { driven, dataDir } = await drivenWorkspace(
-        "babojubot-workspaces-",
-        { kept: true }
+        "babojubot-workspaces-"
       );
       await expect(
         serveTest(driven, {
@@ -991,7 +993,11 @@ describe("channel replies", () => {
           notificationChannels: [quiet("a"), quiet("b")],
           startMayFail: true,
         })
-      ).rejects.toThrow("exactly one notification channel");
+      ).rejects.toEqual(
+        failureOf(ServerStartRefused, {
+          detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 2 },
+        })
+      );
       await expect(driven.cleanup()).rejects.toEqual(
         failureOf(TestResourceFailure, {
           detail: {
@@ -1001,7 +1007,9 @@ describe("channel replies", () => {
           },
         })
       );
-      expect(existsSync(dataDir)).toBe(true);
+      // 정리의 실패가 일부러 낸 것뿐임을 확인했으니 남은 폴더를 이 파일의 소유자에 맡긴다.
+      owner.adopt(dataDir);
+      expect(entryState(dataDir)).toBe("present");
     },
     serverTestMs(0) + serverStopMs + servedReleaseMs
   );
@@ -1084,8 +1092,7 @@ describe("channel replies", () => {
     "still frees the port and reports the start error when closing the failed channel also throws",
     async () => {
       const { driven, dataDir } = await drivenWorkspace(
-        "babojubot-workspaces-",
-        { kept: true }
+        "babojubot-workspaces-"
       );
       const database = await acquireTestDatabase(driven);
       const refused = Object.assign(new Error("끊기 실패"), {
@@ -1147,7 +1154,9 @@ describe("channel replies", () => {
           }),
         })
       );
-      expect(existsSync(dataDir)).toBe(true);
+      // 정리의 실패가 일부러 낸 것뿐임을 확인했으니 남은 폴더를 이 파일의 소유자에 맡긴다.
+      owner.adopt(dataDir);
+      expect(entryState(dataDir)).toBe("present");
     },
     serverTestMs(1) + serverStopMs + servedReleaseMs
   );

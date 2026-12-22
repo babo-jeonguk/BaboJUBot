@@ -190,6 +190,27 @@ export class FailedStartCleanup extends Error {
   }
 }
 
+/** 시작 선택의 모양이 받을 수 없어 아무것도 열기 전에 거절한 까닭. */
+export type ServerStartRefusal =
+  | { code: "NOTIFICATION_CHANNEL_COUNT"; count: number }
+  | { code: "PROVIDERS_AND_RUNTIME" };
+
+const startRefusalMessage = (detail: ServerStartRefusal) =>
+  detail.code === "NOTIFICATION_CHANNEL_COUNT"
+    ? `exactly one notification channel is supported, got ${detail.count}`
+    : "pass either providers or runtime, not both";
+
+export class ServerStartRefused extends Error {
+  override readonly name = "ServerStartRefused";
+  readonly code: ServerStartRefusal["code"];
+  readonly detail: ServerStartRefusal;
+  constructor(detail: ServerStartRefusal) {
+    super(startRefusalMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 export type RunningServer = {
   url: string;
   drain: () => Promise<void>;
@@ -244,12 +265,13 @@ export async function startServer({
   onListening,
 }: ServerOptions): Promise<RunningServer> {
   if (notificationChannels.length !== 1)
-    throw new Error(
-      `exactly one notification channel is supported, got ${notificationChannels.length}`
-    );
+    throw new ServerStartRefused({
+      code: "NOTIFICATION_CHANNEL_COUNT",
+      count: notificationChannels.length,
+    });
   const channel = notificationChannels[0]!;
   if (providers && runtime)
-    throw new Error("pass either providers or runtime, not both");
+    throw new ServerStartRefused({ code: "PROVIDERS_AND_RUNTIME" });
   const connections: ProviderConnection[] = providers ?? [
     createFakeProvider({ adapter: runtime }),
   ];

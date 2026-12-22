@@ -1,7 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OrgToolName, RuntimeAdapter } from "@babojubot/contracts";
-import { cleanupAnswerMs } from "@babojubot/process/test-support";
-import { recordedEndLimitMs } from "./providers/recovery.ts";
 import {
   createScriptedRuntime,
   type FakeProviderSettings,
@@ -88,5 +86,4 @@ export function answering(
   };
 }
 
-/** 기록을 복구하는 정리를 기다리는 시험이 기록 수만큼 센다. */
-export const recordRecoveryMs = cleanupAnswerMs + recordedEndLimitMs;
+export { recordRecoveryMs } from "./providers/recovery.ts";

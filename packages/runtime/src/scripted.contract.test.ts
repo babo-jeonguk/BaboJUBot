@@ -9,8 +9,11 @@ import {
   type RuntimeContractScene,
 } from "./runtime-contract.ts";
 import { createScriptedRuntime, expiredFakeSession } from "./scripted.ts";
-import { waitMs } from "./providers/test-support.ts";
+import { stageTierMs } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
 import { type CallLimits } from "./providers/test-folders.ts";
+// 계약 검사가 실행 시도가 띄운 프로그램을 보도록 경계 대역을 먼저 읽는다(scripted는 스스로 ./providers/process.ts를 읽지 않는다).
+import "./providers/process.ts";
 
 // 실행 시도가 띄운 프로그램의 끝을 계약 시험이 신호로 본다(runtime-contract.ts 약속 2). 실행 시도의 프로그램(`startProcess`)과
 // 공용 실행(`launchTree`·`runTree`)을 모두 본다.
@@ -24,6 +27,7 @@ vi.mock("@babojubot/process", async (importOriginal) =>
     await importOriginal()
   )
 );
+const resources = testFolders({ tier: "quick" });
 
 function leadRequest(
   access: RunRequest["access"],
@@ -87,16 +91,16 @@ const scenes = {
   worksUntilCancelled: saying("실행 유지 연습"),
 };
 
-/** 프로그램을 띄우지 않고 취소를 받으면 곧 돌아와 제품 상한이 없는 일이라, 시험의 보고하는 기다림 하나(`waitMs`)를 준다. */
+/** 프로그램을 띄우지 않고 취소를 받으면 곧 돌아와 제품 상한이 없는 일이라, 단계 티어 상한을 준다. */
 const scriptedCallLimits = {
-  execute: waitMs,
-  checkReadiness: waitMs,
+  execute: stageTierMs.step,
+  checkReadiness: stageTierMs.step,
   // 가짜 프로바이더의 끼워 넣기는 같은 프로세스 안에서 곧 답한다.
-  steer: waitMs,
+  steer: stageTierMs.step,
 } satisfies CallLimits;
 
 // 가짜 프로바이더도 실제 HTTP로 가짜 도구 서버에 붙는다.
-describeRuntimeContract("scripted runtime", {
+describeRuntimeContract(resources, "scripted runtime", {
   launches: "nothing",
   callLimits: scriptedCallLimits,
   provider: () => createScriptedRuntime(),
@@ -115,23 +119,27 @@ describeRuntimeContract("scripted runtime", {
   },
 });
 
-describeRuntimeContract("scripted runtime supporting nothing optional", {
-  launches: "nothing",
-  callLimits: scriptedCallLimits,
-  provider: () =>
-    createScriptedRuntime({
-      settings: {
-        capabilities: {
-          steer: false,
-          resume: false,
-          reinjectInstructionsOnResume: false,
-          usageTokens: false,
-          usageCost: false,
-          precompact: false,
+describeRuntimeContract(
+  resources,
+  "scripted runtime supporting nothing optional",
+  {
+    launches: "nothing",
+    callLimits: scriptedCallLimits,
+    provider: () =>
+      createScriptedRuntime({
+        settings: {
+          capabilities: {
+            steer: false,
+            resume: false,
+            reinjectInstructionsOnResume: false,
+            usageTokens: false,
+            usageCost: false,
+            precompact: false,
+          },
+          readiness: { status: "not_ready", reason: "product_login_missing" },
+          loginCommand: null,
         },
-        readiness: { status: "not_ready", reason: "product_login_missing" },
-        loginCommand: null,
-      },
-    }),
-  ...scenes,
-});
+      }),
+    ...scenes,
+  }
+);

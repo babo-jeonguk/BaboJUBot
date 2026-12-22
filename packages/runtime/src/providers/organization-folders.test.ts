@@ -16,7 +16,7 @@ import {
   type RunRequest,
 } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { folderMakeMs } from "@babojubot/process/test-cleanup";
+import { folderHolds } from "@babojubot/process";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
@@ -30,9 +30,7 @@ import {
 } from "@babojubot/process/test-support";
 import {
   required,
-  attachedRelayHub,
   request,
-  runnerMs,
   antigravityCallLimits,
   claudeCallLimits,
   codexCallLimits,
@@ -44,6 +42,16 @@ import {
   type CallLimits,
   type OwnedProvider,
 } from "./test-folders.ts";
+import { sharedRelayHub } from "./shared-relay-hub-support.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 조직 폴더 시험 폴더가 만들어지기까지. */
+    ORGANIZATION_FOLDERS_FOLDER: Record<string, never>;
+    /** 조직 폴더 시험의 파일 읽기·쓰기·경로 확인과 dump 읽기. */
+    ORGANIZATION_FOLDERS_IO: Record<string, never>;
+  }
+}
 
 /**
  * 로그인 자리(`at`)의 폴더에서 제품이 자리 파일 말고 읽는 것은 지우려고 옮겨 둔 그 파일뿐이라, 그 폴더의 다른 파일 읽기를 실패시킨다.
@@ -76,12 +84,17 @@ vi.mock("./regular-file.ts", async (importOriginal) => {
 
 // 한 조직이 써 둔 설정을 다른 조직의 프로그램이 읽어 그 조직의 실행 시도 토큰을 내보내지 못하게 조직마다 제품 폴더를 따로 쓴다.
 
-const folders = testFolders();
+const folders = testFolders({ tier: "process" });
+const relayHub = sharedRelayHub(folders);
 const providers = providerOwnership(folders);
-const claudeLimits = containerCallLimits(claudeCallLimits);
-const codexLimits = containerCallLimits(codexCallLimits);
-const openCodeLimits = containerCallLimits(openCodeCallLimits);
-const antigravityLimits = containerCallLimits(antigravityCallLimits);
+const claudeLimits = claudeCallLimits;
+const codexLimits = codexCallLimits;
+const openCodeLimits = openCodeCallLimits;
+const antigravityLimits = antigravityCallLimits;
+const containerClaudeLimits = containerCallLimits(claudeLimits);
+const containerCodexLimits = containerCallLimits(codexLimits);
+const containerOpenCodeLimits = containerCallLimits(openCodeLimits);
+const containerAntigravityLimits = containerCallLimits(antigravityLimits);
 const createClaudeProvider = providers.owning(
   unownedClaudeProvider,
   claudeLimits
@@ -105,45 +118,76 @@ type Create = (options: {
   command?: readonly [string, ...string[]];
   container?: ContainerSettings;
 }) => OwnedProvider<ProviderConnection>;
-const connections: [string, Create, string, string, CallLimits][] = [
-  ["Claude", createClaudeProvider, "claude", "CLAUDE_CONFIG_DIR", claudeLimits],
-  ["Codex", createCodexProvider, "codex", "CODEX_HOME", codexLimits],
+type Source = (options: Parameters<Create>[0]) => ProviderConnection;
+const connections: [
+  string,
+  Create,
+  Source,
+  string,
+  string,
+  CallLimits,
+  CallLimits,
+][] = [
+  [
+    "Claude",
+    createClaudeProvider,
+    unownedClaudeProvider,
+    "claude",
+    "CLAUDE_CONFIG_DIR",
+    claudeLimits,
+    containerClaudeLimits,
+  ],
+  [
+    "Codex",
+    createCodexProvider,
+    unownedCodexProvider,
+    "codex",
+    "CODEX_HOME",
+    codexLimits,
+    containerCodexLimits,
+  ],
   [
     "OpenCode",
     createOpenCodeProvider,
+    unownedOpenCodeProvider,
     "opencode",
     "XDG_DATA_HOME",
     openCodeLimits,
+    containerOpenCodeLimits,
   ],
   [
     "Antigravity",
     createAntigravityProvider,
+    unownedAntigravityProvider,
     "antigravity",
     "XDG_CONFIG_HOME",
     antigravityLimits,
+    containerAntigravityLimits,
   ],
 ];
 
 async function setup() {
   // 임시 폴더가 링크 뒤에 있으면(macOS /var → /private/var) 그 실제 경로로 둔다. 링크 뒤 데이터 폴더는 container-mounts 시험이 본다.
-  const root = await realpath(
-    await folders.within(
-      folders.make("babojubot-org-folders-"),
-      folderMakeMs,
-      "the organization folders folder was not made"
-    )
+  const created = await folders.within(
+    folders.make("babojubot-org-folders-"),
+    "ORGANIZATION_FOLDERS_FOLDER"
+  );
+  const root = await folders.step("ORGANIZATION_FOLDERS_IO", () =>
+    realpath(created)
   );
   const dump = path.join(root, "env.jsonl");
   // 받은 환경을 한 줄로 남기고 끝나는 프로그램이라 프로바이더 실행은 실패하지만 어느 폴더로 띄웠는지는 남는다.
   // `node -e`이면 프로바이더가 붙이는 `--print` 같은 인자를 node가 자기 옵션으로 읽으므로 스크립트 파일로 둔다.
   const script = path.join(root, "dump-env.cjs");
-  await writeFile(
-    script,
-    `require("node:fs").appendFileSync(${JSON.stringify(dump)}, JSON.stringify(process.env) + "\\n");`
-  );
-  const dumper: [string, ...string[]] = [process.execPath, script];
   const state = path.join(root, "docker-state");
-  await mkdir(state);
+  await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
+    await writeFile(
+      script,
+      `require("node:fs").appendFileSync(${JSON.stringify(dump)}, JSON.stringify(process.env) + "\\n");`
+    );
+    await mkdir(state);
+  });
+  const dumper: [string, ...string[]] = [process.execPath, script];
   const container: ContainerSettings = {
     docker: [
       process.execPath,
@@ -158,7 +202,7 @@ async function setup() {
     ],
     image: "babojubot-runner-test",
     owner: "owner-test",
-    relay: attachedRelayHub(folders),
+    relay: relayHub,
   };
   const requestFor = async (
     organizationId: string,
@@ -168,95 +212,106 @@ async function setup() {
     input.identity.organizationId = organizationId;
     input.context.organization.id = organizationId;
     const shared = path.join(root, "organizations", organizationId, "shared");
-    await mkdir(shared, { recursive: true });
+    await folders.step("ORGANIZATION_FOLDERS_IO", () =>
+      mkdir(shared, { recursive: true })
+    );
     return {
       ...input,
       ...(execution ? { execution } : {}),
       workspace: { cwd: shared, organization: shared },
     };
   };
-  const dumps = async (): Promise<NodeJS.ProcessEnv[]> => {
-    try {
-      return (await readFile(dump, "utf8"))
+  const dumps = async (): Promise<NodeJS.ProcessEnv[]> =>
+    folders.step("ORGANIZATION_FOLDERS_IO", async () => {
+      try {
+        return (await readFile(dump, "utf8"))
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as NodeJS.ProcessEnv);
+      } catch (error) {
+        if (hasErrorCode("ENOENT")(error)) return [];
+        throw error;
+      }
+    });
+  const runMounts = async () =>
+    folders.step("ORGANIZATION_FOLDERS_IO", async () =>
+      (await readFile(path.join(state, "calls.jsonl"), "utf8"))
         .trim()
         .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as NodeJS.ProcessEnv);
-    } catch (error) {
-      if (hasErrorCode("ENOENT")(error)) return [];
-      throw error;
-    }
-  };
-  const runMounts = async () =>
-    (await readFile(path.join(state, "calls.jsonl"), "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as { args: string[] })
-      .filter((call) => call.args.includes("run"))
-      .map((call) =>
-        call.args.flatMap((arg, i) =>
-          arg === "--mount" ? [call.args[i + 1]!] : []
+        .map((line) => JSON.parse(line) as { args: string[] })
+        .filter((call) => call.args.includes("run"))
+        .map((call) =>
+          call.args.flatMap((arg, i) =>
+            arg === "--mount" ? [call.args[i + 1]!] : []
+          )
         )
-      );
+    );
   return { root, dumper, container, requestFor, dumps, runMounts };
 }
 
-const inside = (folder: string, file: string | undefined) => {
-  if (!file) return false;
-  const relative = path.relative(folder, file);
-  return (
-    relative === "" ||
-    (!relative.startsWith("..") && !path.isAbsolute(relative))
-  );
-};
+const inside = (folder: string, file: string | undefined) =>
+  file !== undefined && file !== "" && folderHolds(folder, file);
 
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행). 중계의 파일 소켓·폴더 자리 확인은 Linux·macOS에서 본다.
 const noIsolation = process.platform === "win32";
 
+async function missingAt(read: () => Promise<unknown>) {
+  return read().then(
+    () => undefined,
+    (error: NodeJS.ErrnoException) => ({
+      code: error.code,
+      path: error.path,
+      syscall: error.syscall,
+    })
+  );
+}
+
 describe.each(connections)(
   "%s",
-  (_name, create, id, configVariable, limits) => {
-    it(
-      "runs each organization with its own product folder of the connection on this machine",
-      async () => {
-        const env = await setup();
-        const provider = create({ dataDir: env.root, command: env.dumper });
-        const a = crypto.randomUUID(),
-          b = crypto.randomUUID();
-        await folders.within(
-          provider.adapter.execute(await env.requestFor(a), control()),
-          limits.execute,
-          "the run did not end"
-        );
-        await folders.within(
-          provider.adapter.execute(await env.requestFor(b), control()),
-          limits.execute,
-          "the run did not end"
-        );
-        const connection = path.join(env.root, "providers", id);
-        const [first, second] = (await env.dumps()).slice(-2);
-        const homeA = path.join(connection, "organizations", a);
-        const homeB = path.join(connection, "organizations", b);
-        expect(first?.HOME).toBe(homeA);
-        expect(inside(homeA, first?.[configVariable])).toBe(true);
-        expect(second?.HOME).toBe(homeB);
-        expect(inside(homeB, second?.[configVariable])).toBe(true);
-        // 프로세스 기록은 에이전트가 고칠 수 있는 조직 폴더가 아니라 연결 폴더에 둔다.
-        await expect(
-          stat(path.join(connection, "processes"))
-        ).resolves.toBeTruthy();
-        await expect(stat(path.join(homeA, "processes"))).rejects.toSatisfy(
-          hasErrorCode("ENOENT")
-        );
-      },
-      runnerMs([folderMakeMs, limits.execute, limits.execute])
-    );
+  (_name, create, source, id, configVariable, _limits, containerLimits) => {
+    const containerProvider = providers.owning(source, containerLimits);
+    it("runs each organization with its own product folder of the connection on this machine", async () => {
+      const env = await setup();
+      const provider = create({ dataDir: env.root, command: env.dumper });
+      const a = crypto.randomUUID(),
+        b = crypto.randomUUID();
+      await folders.within(
+        provider.adapter.execute(await env.requestFor(a), control()),
+        "PROVIDER_EXECUTE"
+      );
+      await folders.within(
+        provider.adapter.execute(await env.requestFor(b), control()),
+        "PROVIDER_EXECUTE"
+      );
+      const connection = path.join(env.root, "providers", id);
+      const [first, second] = (await env.dumps()).slice(-2);
+      const homeA = path.join(connection, "organizations", a);
+      const homeB = path.join(connection, "organizations", b);
+      expect(first?.HOME).toBe(homeA);
+      expect(inside(homeA, first?.[configVariable])).toBe(true);
+      expect(second?.HOME).toBe(homeB);
+      expect(inside(homeB, second?.[configVariable])).toBe(true);
+      // 프로세스 기록은 에이전트가 고칠 수 있는 조직 폴더가 아니라 연결 폴더에 둔다.
+      const processes = await folders.step("ORGANIZATION_FOLDERS_IO", () =>
+        stat(path.join(connection, "processes"))
+      );
+      expect(processes.isDirectory()).toBe(true);
+      const missing = await folders.step("ORGANIZATION_FOLDERS_IO", () =>
+        missingAt(() => stat(path.join(homeA, "processes")))
+      );
+      expect(missing).toEqual({
+        code: "ENOENT",
+        path: path.join(homeA, "processes"),
+        syscall: "stat",
+      });
+    });
 
     it.skipIf(noIsolation)(
       "puts only that organization's product folder into its container, never the connection folder",
       async () => {
         const env = await setup();
-        const provider = create({
+        const provider = containerProvider({
           dataDir: env.root,
           command: env.dumper,
           container: env.container,
@@ -268,16 +323,14 @@ describe.each(connections)(
             await env.requestFor(a, "container"),
             control()
           ),
-          limits.execute,
-          "the run did not end"
+          "PROVIDER_EXECUTE"
         );
         await folders.within(
           provider.adapter.execute(
             await env.requestFor(b, "container"),
             control()
           ),
-          limits.execute,
-          "the run did not end"
+          "PROVIDER_EXECUTE"
         );
         const connection = path.join(env.root, "providers", id);
         const [mountsA, mountsB] = await env.runMounts();
@@ -293,16 +346,15 @@ describe.each(connections)(
         expect(mountsA).toContain(`type=bind,source=${homeA},target=${homeA}`);
         const [first] = await env.dumps();
         expect(first?.HOME).toBe(homeA);
-      },
-      runnerMs([folderMakeMs, limits.execute, limits.execute])
+      }
     );
 
     it.skipIf(noIsolation)(
       "passes the variables named for the connection to its program on this machine but never into a container",
       async () => {
-        folders.own(async () => {
+        folders.restore(() => {
           vi.unstubAllEnvs();
-        }, "restoring the stubbed variables");
+        }, "restoring the environment");
         const env = await setup();
         const setting = `BABOJUBOT_${id.toUpperCase()}_PASS_ENV`;
         // 사용자가 그 연결에 적어 둔 다른 로그인(API 키·클라우드 키 같은 것). 컨테이너 전체가 장악돼도 나가면 안 된다.
@@ -310,22 +362,25 @@ describe.each(connections)(
         vi.stubEnv(setting, "ORG_FOLDERS_NAMED_SECRET");
         const a = crypto.randomUUID(),
           b = crypto.randomUUID();
+        const host = create({
+          dataDir: env.root,
+          command: env.dumper,
+        });
+        const containerized = containerProvider({
+          dataDir: env.root,
+          command: env.dumper,
+          container: env.container,
+        });
         await folders.within(
-          create({
-            dataDir: env.root,
-            command: env.dumper,
-          }).adapter.execute(await env.requestFor(a), control()),
-          limits.execute,
-          "the run did not end"
+          host.adapter.execute(await env.requestFor(a), control()),
+          "PROVIDER_EXECUTE"
         );
         await folders.within(
-          create({
-            dataDir: env.root,
-            command: env.dumper,
-            container: env.container,
-          }).adapter.execute(await env.requestFor(b, "container"), control()),
-          limits.execute,
-          "the run did not end"
+          containerized.adapter.execute(
+            await env.requestFor(b, "container"),
+            control()
+          ),
+          "PROVIDER_EXECUTE"
         );
         const connection = path.join(env.root, "providers", id);
         const dumped = await env.dumps();
@@ -341,172 +396,180 @@ describe.each(connections)(
           expect(one.ORG_FOLDERS_NAMED_SECRET).toBe("named-secret");
         for (const one of inContainer)
           expect(one).not.toHaveProperty("ORG_FOLDERS_NAMED_SECRET");
-      },
-      runnerMs([folderMakeMs, limits.execute, limits.execute])
+      }
     );
 
-    it(
-      "keeps readiness on the connection folder that no container sees",
-      async () => {
-        const env = await setup();
-        const provider = create({ dataDir: env.root, command: env.dumper });
-        await folders.within(
-          provider.adapter.checkReadiness(new AbortController().signal),
-          limits.checkReadiness,
-          "the readiness check did not end"
-        );
-        const connection = path.join(env.root, "providers", id);
-        const dumped = await env.dumps();
-        expect(dumped.length).toBeGreaterThan(0);
-        for (const one of dumped) expect(one.HOME).toBe(connection);
-      },
-      runnerMs([folderMakeMs, limits.checkReadiness])
-    );
+    it("keeps readiness on the connection folder that no container sees", async () => {
+      const env = await setup();
+      const provider = create({ dataDir: env.root, command: env.dumper });
+      await folders.within(
+        provider.adapter.checkReadiness(new AbortController().signal),
+        "PROVIDER_EXECUTE"
+      );
+      const connection = path.join(env.root, "providers", id);
+      const dumped = await env.dumps();
+      expect(dumped.length).toBeGreaterThan(0);
+      for (const one of dumped) expect(one.HOME).toBe(connection);
+    });
   }
 );
 
 describe("Claude", () => {
-  it(
-    "compacts a session in its organization's product folder",
-    async () => {
-      const env = await setup();
-      const provider = createClaudeProvider({
-        dataDir: env.root,
-        command: env.dumper,
-      });
-      const organizationId = crypto.randomUUID();
-      await folders.within(
-        required(provider.adapter, "precompact")(
-          {
-            session: {
-              id: "session-one",
-              launch: { instructions: "saved", cwd: env.root, model: null },
-            },
-            access: request().access,
-            organizationId,
+  it("compacts a session in its organization's product folder", async () => {
+    const env = await setup();
+    const provider = createClaudeProvider({
+      dataDir: env.root,
+      command: env.dumper,
+    });
+    const organizationId = crypto.randomUUID();
+    await folders.within(
+      required(provider.adapter, "precompact")(
+        {
+          session: {
+            id: "session-one",
+            launch: { instructions: "saved", cwd: env.root, model: null },
           },
-          new AbortController().signal
-        ),
-        claudeLimits.precompact,
-        "the precompact did not end"
-      );
-      const home = path.join(
-        env.root,
-        "providers/claude/organizations",
-        organizationId
-      );
-      const [dumped] = await env.dumps();
-      expect(dumped?.HOME).toBe(home);
-      expect(dumped?.CLAUDE_CONFIG_DIR).toBe(path.join(home, "config"));
-    },
-    runnerMs([folderMakeMs, claudeLimits.precompact])
-  );
+          access: request().access,
+          organizationId,
+        },
+        new AbortController().signal
+      ),
+      "PROVIDER_EXECUTE"
+    );
+    const home = path.join(
+      env.root,
+      "providers/claude/organizations",
+      organizationId
+    );
+    const [dumped] = await env.dumps();
+    expect(dumped?.HOME).toBe(home);
+    expect(dumped?.CLAUDE_CONFIG_DIR).toBe(path.join(home, "config"));
+  });
 
-  it(
-    "gives every organization the connection's one login",
-    async () => {
-      const env = await setup();
+  it("gives every organization the connection's one login", async () => {
+    const env = await setup();
+    await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
       await mkdir(path.join(env.root, "providers/claude"), { recursive: true });
       await writeFile(
         path.join(env.root, "providers/claude/setup-token"),
         "synthetic-login"
       );
-      const provider = createClaudeProvider({
-        dataDir: env.root,
-        command: env.dumper,
-      });
-      await folders.within(
-        provider.adapter.execute(
-          await env.requestFor(crypto.randomUUID()),
-          control()
-        ),
-        claudeLimits.execute,
-        "the run did not end"
-      );
-      const [dumped] = await env.dumps();
-      expect(dumped?.CLAUDE_CODE_OAUTH_TOKEN).toBe("synthetic-login");
-    },
-    runnerMs([folderMakeMs, claudeLimits.execute])
-  );
+    });
+    const provider = createClaudeProvider({
+      dataDir: env.root,
+      command: env.dumper,
+    });
+    await folders.within(
+      provider.adapter.execute(
+        await env.requestFor(crypto.randomUUID()),
+        control()
+      ),
+      "PROVIDER_EXECUTE"
+    );
+    const [dumped] = await env.dumps();
+    expect(dumped?.CLAUDE_CODE_OAUTH_TOKEN).toBe("synthetic-login");
+  });
 });
 
 describe("Codex", () => {
-  it(
-    "links every organization's login file to the connection's one login and moves an older login there",
-    async () => {
-      const env = await setup();
-      const connection = path.join(env.root, "providers/codex");
+  it("links every organization's login file to the connection's one login and moves an older login there", async () => {
+    const env = await setup();
+    const connection = path.join(env.root, "providers/codex");
+    await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
       await mkdir(connection, { recursive: true });
       await writeFile(path.join(connection, "auth.json"), '{"synthetic":1}');
-      const provider = createCodexProvider({
-        dataDir: env.root,
-        command: env.dumper,
-      });
-      const organizationId = crypto.randomUUID();
-      await folders.within(
-        provider.adapter.execute(
-          await env.requestFor(organizationId),
-          control()
-        ),
-        codexLimits.execute,
-        "the run did not end"
-      );
-      const original = path.join(connection, "login", "auth.json");
-      expect(await readFile(original, "utf8")).toBe('{"synthetic":1}');
-      // 로그인 명령·준비 확인은 연결 폴더로 돌므로 그 자리도 원본을 가리킨다.
-      expect(
-        (await lstat(path.join(connection, "auth.json"))).isSymbolicLink()
-      ).toBe(true);
-      expect(await readlink(path.join(connection, "auth.json"))).toBe(original);
-      const linked = path.join(
-        connection,
-        "organizations",
-        organizationId,
-        "auth.json"
-      );
-      expect((await lstat(linked)).isSymbolicLink()).toBe(true);
-      expect(await readlink(linked)).toBe(original);
-      expect(await readFile(linked, "utf8")).toBe('{"synthetic":1}');
-    },
-    runnerMs([folderMakeMs, codexLimits.execute])
-  );
+    });
+    const provider = createCodexProvider({
+      dataDir: env.root,
+      command: env.dumper,
+    });
+    const organizationId = crypto.randomUUID();
+    await folders.within(
+      provider.adapter.execute(await env.requestFor(organizationId), control()),
+      "PROVIDER_EXECUTE"
+    );
+    const original = path.join(connection, "login", "auth.json");
+    expect(
+      await folders.step("ORGANIZATION_FOLDERS_IO", () =>
+        readFile(original, "utf8")
+      )
+    ).toBe('{"synthetic":1}');
+    // 로그인 명령·준비 확인은 연결 폴더로 돌므로 그 자리도 원본을 가리킨다.
+    const connectionLink = path.join(connection, "auth.json");
+    const [connectionIsLink, connectionTarget] = await folders.step(
+      "ORGANIZATION_FOLDERS_IO",
+      async () => [
+        (await lstat(connectionLink)).isSymbolicLink(),
+        await readlink(connectionLink),
+      ]
+    );
+    expect(connectionIsLink).toBe(true);
+    expect(connectionTarget).toBe(original);
+    const linked = path.join(
+      connection,
+      "organizations",
+      organizationId,
+      "auth.json"
+    );
+    const [linkedIsLink, linkedTarget, linkedContent] = await folders.step(
+      "ORGANIZATION_FOLDERS_IO",
+      async () => [
+        (await lstat(linked)).isSymbolicLink(),
+        await readlink(linked),
+        await readFile(linked, "utf8"),
+      ]
+    );
+    expect(linkedIsLink).toBe(true);
+    expect(linkedTarget).toBe(original);
+    expect(linkedContent).toBe('{"synthetic":1}');
+  });
 
-  it(
-    "drops a link that a container left in place of the shared login, before this machine's Codex can write through it",
-    async () => {
-      const env = await setup();
-      const connection = path.join(env.root, "providers/codex");
-      // 로그인 전용 폴더는 모든 조직 컨테이너에 쓰기로 들어간다. 에이전트가 원본 자리를 이 컴퓨터의 다른 파일을 가리키는 링크로 바꿔 둔 장면이다.
-      // 남겨 두면 이 컴퓨터에서 도는 Codex(준비 확인·모델 목록)가 로그인을 갱신할 때 링크를 따라 그 파일을 덮어쓴다.
-      const victim = path.join(env.root, "outside-file");
+  it("drops a link that a container left in place of the shared login, before this machine's Codex can write through it", async () => {
+    const env = await setup();
+    const connection = path.join(env.root, "providers/codex");
+    // 로그인 전용 폴더는 모든 조직 컨테이너에 쓰기로 들어간다. 에이전트가 원본 자리를 이 컴퓨터의 다른 파일을 가리키는 링크로 바꿔 둔 장면이다.
+    // 남겨 두면 이 컴퓨터에서 도는 Codex(준비 확인·모델 목록)가 로그인을 갱신할 때 링크를 따라 그 파일을 덮어쓴다.
+    const victim = path.join(env.root, "outside-file");
+    const original = path.join(connection, "login", "auth.json");
+    await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
       await writeFile(victim, "keep me");
       await mkdir(path.join(connection, "login"), { recursive: true });
-      await symlink(victim, path.join(connection, "login", "auth.json"));
-      const provider = createCodexProvider({
-        dataDir: env.root,
-        command: env.dumper,
-      });
-      await folders.within(
-        provider.adapter.checkReadiness(new AbortController().signal),
-        codexLimits.checkReadiness,
-        "the readiness check did not end"
-      );
-      const original = path.join(connection, "login", "auth.json");
-      await expect(lstat(original)).rejects.toSatisfy(hasErrorCode("ENOENT"));
       await symlink(victim, original);
-      await folders.within(
-        provider.adapter.execute(
-          await env.requestFor(crypto.randomUUID()),
-          control()
-        ),
-        codexLimits.execute,
-        "the run did not end"
-      );
-      await expect(lstat(original)).rejects.toSatisfy(hasErrorCode("ENOENT"));
-      expect(await readFile(victim, "utf8")).toBe("keep me");
-    },
-    runnerMs([folderMakeMs, codexLimits.checkReadiness, codexLimits.execute])
-  );
+    });
+    const provider = createCodexProvider({
+      dataDir: env.root,
+      command: env.dumper,
+    });
+    await folders.within(
+      provider.adapter.checkReadiness(new AbortController().signal),
+      "PROVIDER_EXECUTE"
+    );
+    expect(
+      await folders.step("ORGANIZATION_FOLDERS_IO", () =>
+        missingAt(() => lstat(original))
+      )
+    ).toEqual({ code: "ENOENT", path: original, syscall: "lstat" });
+    await folders.step("ORGANIZATION_FOLDERS_IO", () =>
+      symlink(victim, original)
+    );
+    await folders.within(
+      provider.adapter.execute(
+        await env.requestFor(crypto.randomUUID()),
+        control()
+      ),
+      "PROVIDER_EXECUTE"
+    );
+    expect(
+      await folders.step("ORGANIZATION_FOLDERS_IO", () =>
+        missingAt(() => lstat(original))
+      )
+    ).toEqual({ code: "ENOENT", path: original, syscall: "lstat" });
+    expect(
+      await folders.step("ORGANIZATION_FOLDERS_IO", () =>
+        readFile(victim, "utf8")
+      )
+    ).toBe("keep me");
+  });
 });
 
 describe("OpenCode", () => {
@@ -517,97 +580,85 @@ describe("OpenCode", () => {
     active: true,
     value: { type: "key", key: "synthetic-key" },
   };
-  it(
-    "copies the connection's login into an organization's product folder that has none, but not its sessions",
-    async () => {
-      const env = await setup();
-      const connection = path.join(env.root, "providers/opencode");
+  it("copies the connection's login into an organization's product folder that has none, but not its sessions", async () => {
+    const env = await setup();
+    const connection = path.join(env.root, "providers/opencode");
+    const organizationId = crypto.randomUUID();
+    const data = path.join(connection, "organizations", organizationId, "data");
+    await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
       await mkdir(path.join(connection, "data"), { recursive: true });
       await writeFile(
         path.join(connection, "data", "synthetic-credentials.json"),
         JSON.stringify([login])
       );
       await writeFile(path.join(connection, "data", "ses_old.note"), "old");
-      const provider = createOpenCodeProvider({
-        dataDir: env.root,
-        command: [process.execPath, fixture("opencode-simulator.mjs")],
-      });
-      const organizationId = crypto.randomUUID();
-      const result = await folders.within(
-        provider.adapter.execute(
-          await env.requestFor(organizationId),
-          control()
-        ),
-        openCodeLimits.execute,
-        "the run did not end"
-      );
-      expect(result.stopReason).toBe("completed");
-      const data = path.join(
-        connection,
-        "organizations",
-        organizationId,
-        "data"
-      );
-      expect(
+    });
+    const provider = createOpenCodeProvider({
+      dataDir: env.root,
+      command: [process.execPath, fixture("opencode-simulator.mjs")],
+    });
+    const result = await folders.within(
+      provider.adapter.execute(await env.requestFor(organizationId), control()),
+      "PROVIDER_EXECUTE"
+    );
+    expect(result.stopReason).toBe("completed");
+    expect(
+      await folders.step("ORGANIZATION_FOLDERS_IO", async () =>
         JSON.parse(
           await readFile(path.join(data, "synthetic-credentials.json"), "utf8")
         )
-      ).toEqual([login]);
-      await expect(stat(path.join(data, "ses_old.note"))).rejects.toSatisfy(
-        hasErrorCode("ENOENT")
-      );
-    },
-    runnerMs([folderMakeMs, openCodeLimits.execute])
-  );
+      )
+    ).toEqual([login]);
+    expect(
+      await folders.step("ORGANIZATION_FOLDERS_IO", () =>
+        missingAt(() => stat(path.join(data, "ses_old.note")))
+      )
+    ).toEqual({
+      code: "ENOENT",
+      path: path.join(data, "ses_old.note"),
+      syscall: "stat",
+    });
+  });
 
-  it(
-    "leaves an organization's own login as it is",
-    async () => {
-      const env = await setup();
-      const connection = path.join(env.root, "providers/opencode");
-      const organizationId = crypto.randomUUID();
-      const data = path.join(
-        connection,
-        "organizations",
-        organizationId,
-        "data"
-      );
+  it("leaves an organization's own login as it is", async () => {
+    const env = await setup();
+    const connection = path.join(env.root, "providers/opencode");
+    const organizationId = crypto.randomUUID();
+    const data = path.join(connection, "organizations", organizationId, "data");
+    const own = {
+      ...login,
+      id: "cred_own",
+      value: { type: "key", key: "own" },
+    };
+    await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
       await mkdir(path.join(connection, "data"), { recursive: true });
       await mkdir(data, { recursive: true });
       await writeFile(
         path.join(connection, "data", "synthetic-credentials.json"),
         JSON.stringify([login])
       );
-      const own = {
-        ...login,
-        id: "cred_own",
-        value: { type: "key", key: "own" },
-      };
       await writeFile(
         path.join(data, "synthetic-credentials.json"),
         JSON.stringify([own])
       );
-      const provider = createOpenCodeProvider({
-        dataDir: env.root,
-        command: [process.execPath, fixture("opencode-simulator.mjs")],
-      });
-      const result = await folders.within(
-        provider.adapter.execute(
-          await env.requestFor(organizationId),
-          control()
-        ),
-        openCodeLimits.execute,
-        "the run did not end"
-      );
-      expect(result.stopReason).toBe("completed");
-      expect(
+    });
+    const provider = createOpenCodeProvider({
+      dataDir: env.root,
+      command: [process.execPath, fixture("opencode-simulator.mjs")],
+    });
+    const result = await folders.within(
+      provider.adapter.execute(await env.requestFor(organizationId), control()),
+      "PROVIDER_EXECUTE"
+    );
+    expect(result.stopReason).toBe("completed");
+    expect(
+      await folders.step("ORGANIZATION_FOLDERS_IO", async () =>
         JSON.parse(
           await readFile(path.join(data, "synthetic-credentials.json"), "utf8")
         )
-      ).toEqual([own]);
-    },
-    runnerMs([folderMakeMs, openCodeLimits.execute])
-  );
+      )
+    ).toEqual([own]);
+  });
 
   it.skipIf(noIsolation)(
     "still runs in a container when the connection's login cannot be read on this machine",
@@ -621,7 +672,10 @@ describe("OpenCode", () => {
           opencode: [process.execPath, fixture("opencode-simulator.mjs")],
         }),
       ];
-      const provider = createOpenCodeProvider({
+      const provider = providers.owning(
+        unownedOpenCodeProvider,
+        containerOpenCodeLimits
+      )({
         dataDir: env.root,
         command: [path.join(env.root, "missing-opencode")],
         container: env.container,
@@ -631,12 +685,10 @@ describe("OpenCode", () => {
           await env.requestFor(crypto.randomUUID(), "container"),
           control()
         ),
-        openCodeLimits.execute,
-        "the run did not end"
+        "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
-    },
-    runnerMs([folderMakeMs, openCodeLimits.execute])
+    }
   );
 });
 
@@ -650,109 +702,116 @@ describe("Antigravity", () => {
       command: [process.execPath, fixture("antigravity-simulator.mjs")],
     });
 
-  it(
-    "links every organization's login file to the connection's one login and moves an older login there",
-    async () => {
-      const env = await setup();
-      const connection = path.join(env.root, "providers/antigravity");
-      // `pnpm provider:login antigravity`가 연결 폴더에 남긴 로그인.
+  it("links every organization's login file to the connection's one login and moves an older login there", async () => {
+    const env = await setup();
+    const connection = path.join(env.root, "providers/antigravity");
+    // `pnpm provider:login antigravity`가 연결 폴더에 남긴 로그인.
+    await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
       await mkdir(path.dirname(tokenAt(connection)), { recursive: true });
       await writeFile(tokenAt(connection), '{"synthetic":1}');
-      const organizationId = crypto.randomUUID();
-      const result = await folders.within(
-        simulator(env.root).adapter.execute(
-          await env.requestFor(organizationId),
-          control()
-        ),
-        antigravityLimits.execute,
-        "the run did not end"
-      );
-      // 이 시험의 도구 주소는 닿지 않아 실행은 실패하지만, 로그인은 보여야 한다.
-      expect(result.errorCode).toBeUndefined();
-      const original = path.join(
-        connection,
-        "login",
-        "antigravity-oauth-token"
-      );
-      expect(await readFile(original, "utf8")).toBe('{"synthetic":1}');
-      // 로그인 명령·준비 확인은 연결 폴더로 돌므로 그 자리도 원본을 가리킨다.
-      expect((await lstat(tokenAt(connection))).isSymbolicLink()).toBe(true);
-      expect(await readlink(tokenAt(connection))).toBe(original);
-      const linked = tokenAt(
-        path.join(connection, "organizations", organizationId)
-      );
-      expect((await lstat(linked)).isSymbolicLink()).toBe(true);
-      expect(await readlink(linked)).toBe(original);
-    },
-    runnerMs([folderMakeMs, antigravityLimits.execute])
-  );
+    });
+    const organizationId = crypto.randomUUID();
+    const result = await folders.within(
+      simulator(env.root).adapter.execute(
+        await env.requestFor(organizationId),
+        control()
+      ),
+      "PROVIDER_EXECUTE"
+    );
+    // 이 시험의 도구 주소는 닿지 않아 실행은 실패하지만, 로그인은 보여야 한다.
+    expect(result.errorCode).toBeUndefined();
+    const original = path.join(connection, "login", "antigravity-oauth-token");
+    expect(
+      await folders.step("ORGANIZATION_FOLDERS_IO", () =>
+        readFile(original, "utf8")
+      )
+    ).toBe('{"synthetic":1}');
+    // 로그인 명령·준비 확인은 연결 폴더로 돌므로 그 자리도 원본을 가리킨다.
+    const [connectionIsLink, connectionTarget] = await folders.step(
+      "ORGANIZATION_FOLDERS_IO",
+      async () => [
+        (await lstat(tokenAt(connection))).isSymbolicLink(),
+        await readlink(tokenAt(connection)),
+      ]
+    );
+    expect(connectionIsLink).toBe(true);
+    expect(connectionTarget).toBe(original);
+    const linked = tokenAt(
+      path.join(connection, "organizations", organizationId)
+    );
+    const [linkedIsLink, linkedTarget] = await folders.step(
+      "ORGANIZATION_FOLDERS_IO",
+      async () => [
+        (await lstat(linked)).isSymbolicLink(),
+        await readlink(linked),
+      ]
+    );
+    expect(linkedIsLink).toBe(true);
+    expect(linkedTarget).toBe(original);
+  });
 
-  it(
-    "lets the next organization use a login that another organization's run refreshed",
-    async () => {
-      const env = await setup();
-      const connection = path.join(env.root, "providers/antigravity");
+  it("lets the next organization use a login that another organization's run refreshed", async () => {
+    const env = await setup();
+    const connection = path.join(env.root, "providers/antigravity");
+    await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
       await mkdir(path.dirname(tokenAt(connection)), { recursive: true });
       await writeFile(tokenAt(connection), '{"expired":true}');
-      const provider = simulator(env.root);
-      const a = crypto.randomUUID(),
-        b = crypto.randomUUID();
-      await folders.within(
-        provider.adapter.execute(await env.requestFor(a), control()),
-        antigravityLimits.execute,
-        "the run did not end"
-      );
-      const original = path.join(
-        connection,
-        "login",
-        "antigravity-oauth-token"
-      );
-      // 갱신은 링크를 따라 원본 자리에 쓰인다. 원본이 낡지 않는다.
-      expect(JSON.parse(await readFile(original, "utf8"))).toEqual({
-        expired: false,
-        refreshed: 1,
-      });
-      const result = await folders.within(
-        provider.adapter.execute(await env.requestFor(b), control()),
-        antigravityLimits.execute,
-        "the run did not end"
-      );
-      expect(result.errorCode).toBeUndefined();
-      // 다음 조직은 갱신된 로그인을 읽으므로 다시 갱신하지 않는다.
-      expect(JSON.parse(await readFile(original, "utf8"))).toEqual({
-        expired: false,
-        refreshed: 1,
-      });
-      for (const home of [
-        connection,
-        path.join(connection, "organizations", a),
-      ])
-        expect((await lstat(tokenAt(home))).isSymbolicLink()).toBe(true);
-    },
-    runnerMs([
-      folderMakeMs,
-      antigravityLimits.execute,
-      antigravityLimits.execute,
-    ])
-  );
+    });
+    const provider = simulator(env.root);
+    const a = crypto.randomUUID(),
+      b = crypto.randomUUID();
+    await folders.within(
+      provider.adapter.execute(await env.requestFor(a), control()),
+      "PROVIDER_EXECUTE"
+    );
+    const original = path.join(connection, "login", "antigravity-oauth-token");
+    // 갱신은 링크를 따라 원본 자리에 쓰인다. 원본이 낡지 않는다.
+    expect(
+      await folders.step("ORGANIZATION_FOLDERS_IO", async () =>
+        JSON.parse(await readFile(original, "utf8"))
+      )
+    ).toEqual({
+      expired: false,
+      refreshed: 1,
+    });
+    const result = await folders.within(
+      provider.adapter.execute(await env.requestFor(b), control()),
+      "PROVIDER_EXECUTE"
+    );
+    expect(result.errorCode).toBeUndefined();
+    // 다음 조직은 갱신된 로그인을 읽으므로 다시 갱신하지 않는다.
+    expect(
+      await folders.step("ORGANIZATION_FOLDERS_IO", async () =>
+        JSON.parse(await readFile(original, "utf8"))
+      )
+    ).toEqual({
+      expired: false,
+      refreshed: 1,
+    });
+    for (const home of [
+      connection,
+      path.join(connection, "organizations", a),
+    ]) {
+      expect(
+        await folders.step("ORGANIZATION_FOLDERS_IO", async () =>
+          (await lstat(tokenAt(home))).isSymbolicLink()
+        )
+      ).toBe(true);
+    }
+  });
 
   // 격리를 끈 실행은 조직 자리의 자리 표시를 확인해 지운다.
   // 옮긴 자리 표시를 다시 읽지 못해(EIO) 확인이 실패하면 실행은 실패하고, 기록에는 감싼 오류의 이름이 아니라 원인 코드가 남는다.
-  it(
-    "leaves the code of a failed stand-in confirmation in the run's record",
-    async () => {
-      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-      const env = await setup();
-      const organizationId = crypto.randomUUID();
-      const place = tokenAt(
-        path.join(
-          env.root,
-          "providers/antigravity/organizations",
-          organizationId
-        )
-      );
+  it("leaves the code of a failed stand-in confirmation in the run's record", async () => {
+    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const env = await setup();
+    const organizationId = crypto.randomUUID();
+    const place = tokenAt(
+      path.join(env.root, "providers/antigravity/organizations", organizationId)
+    );
+    // 격리 실행이 조직 자리에 두는 자리 표시(권한이 빈 가짜 로그인).
+    await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
       await mkdir(path.dirname(place), { recursive: true });
-      // 격리 실행이 조직 자리에 두는 자리 표시(권한이 빈 가짜 로그인).
       await writeFile(
         place,
         JSON.stringify({
@@ -764,98 +823,87 @@ describe("Antigravity", () => {
           auth_method: "consumer",
         })
       );
-      const failing = {
-        at: place,
-        code: "EIO",
-        failedAt: [] as string[],
-      };
-      folders.own(async () => {
-        reading = undefined;
-      }, "restoring the reading fault");
-      reading = failing;
-      warned.mockClear().mockImplementation(() => {});
-      const result = await folders.within(
-        simulator(env.root).adapter.execute(
-          await env.requestFor(organizationId),
-          control()
-        ),
-        antigravityLimits.execute,
-        "the run did not end"
-      );
-      expect(result.stopReason).toBe("failed");
-      expect(warned.mock.calls.map(([line]) => String(line))).toContain(
-        "[provider] the Antigravity run failed (EIO)"
-      );
-      const failedAt = [...new Set(failing.failedAt)];
-      expect(failedAt.map(path.dirname)).toEqual([path.dirname(place)]);
-      expect(failedAt).not.toContain(place);
-    },
-    runnerMs([folderMakeMs, antigravityLimits.execute])
-  );
+    });
+    const failing = {
+      at: place,
+      code: "EIO",
+      failedAt: [] as string[],
+    };
+    folders.own(async () => {
+      reading = undefined;
+    }, "restoring the reading fault");
+    reading = failing;
+    warned.mockClear().mockImplementation(() => {});
+    const result = await folders.within(
+      simulator(env.root).adapter.execute(
+        await env.requestFor(organizationId),
+        control()
+      ),
+      "PROVIDER_EXECUTE"
+    );
+    expect(result.stopReason).toBe("failed");
+    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
+      "[provider] the Antigravity run failed (EIO)",
+    ]);
+    const failedAt = [...new Set(failing.failedAt)];
+    expect(failedAt.map(path.dirname)).toEqual([path.dirname(place)]);
+    expect(failedAt).not.toContain(place);
+  });
 
-  it(
-    "reports a run without the connection's login as needing one",
-    async () => {
-      const env = await setup();
-      // 실제 프로그램은 로그인이 없으면 결과를 내지 않고 오류 문구만 남긴 채 끝난다.
-      const result = await folders.within(
-        simulator(env.root).adapter.execute(
-          await env.requestFor(crypto.randomUUID()),
-          control()
-        ),
-        antigravityLimits.execute,
-        "the run did not end"
-      );
-      expect(result).toMatchObject({
-        stopReason: "failed",
-        errorCode: "login_required",
-      });
-    },
-    runnerMs([folderMakeMs, antigravityLimits.execute])
-  );
+  it("reports a run without the connection's login as needing one", async () => {
+    const env = await setup();
+    // 실제 프로그램은 로그인이 없으면 결과를 내지 않고 오류 문구만 남긴 채 끝난다.
+    const result = await folders.within(
+      simulator(env.root).adapter.execute(
+        await env.requestFor(crypto.randomUUID()),
+        control()
+      ),
+      "PROVIDER_EXECUTE"
+    );
+    expect(result).toEqual({
+      stopReason: "failed",
+      error: "프로바이더를 실행하지 못했습니다.",
+      errorCode: "login_required",
+      summary: null,
+      usage: null,
+      nextSession: null,
+    });
+  });
 
-  it(
-    "judges readiness by the login that organization runs read",
-    async () => {
-      const env = await setup();
-      const provider = simulator(env.root);
-      const signal = new AbortController().signal;
-      expect(
-        await folders.within(
-          provider.adapter.checkReadiness(signal),
-          antigravityLimits.checkReadiness,
-          "the readiness check did not end"
-        )
-      ).toEqual({
-        status: "not_ready",
-        reason: "product_login_missing",
-      });
-      const connection = path.join(env.root, "providers/antigravity");
-      const original = path.join(
-        connection,
-        "login",
-        "antigravity-oauth-token"
-      );
+  it("judges readiness by the login that organization runs read", async () => {
+    const env = await setup();
+    const provider = simulator(env.root);
+    const signal = new AbortController().signal;
+    expect(
+      await folders.within(
+        provider.adapter.checkReadiness(signal),
+        "PROVIDER_EXECUTE"
+      )
+    ).toEqual({
+      status: "not_ready",
+      reason: "product_login_missing",
+    });
+    const connection = path.join(env.root, "providers/antigravity");
+    const original = path.join(connection, "login", "antigravity-oauth-token");
+    await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
       await mkdir(path.dirname(original), { recursive: true });
       await writeFile(original, '{"synthetic":1}');
-      expect(
-        await folders.within(
-          provider.adapter.checkReadiness(signal),
-          antigravityLimits.checkReadiness,
-          "the readiness check did not end"
-        )
-      ).toEqual({
-        status: "ready",
-        reason: null,
-      });
-      expect(await readlink(tokenAt(connection))).toBe(original);
-    },
-    runnerMs([
-      folderMakeMs,
-      antigravityLimits.checkReadiness,
-      antigravityLimits.checkReadiness,
-    ])
-  );
+    });
+    expect(
+      await folders.within(
+        provider.adapter.checkReadiness(signal),
+        "PROVIDER_EXECUTE"
+      )
+    ).toEqual({
+      status: "ready",
+      reason: null,
+    });
+    expect(
+      await folders.step("ORGANIZATION_FOLDERS_IO", () =>
+        readlink(tokenAt(connection))
+      )
+    ).toBe(original);
+  });
 
   it.skipIf(!permissionDenial())(
     "is not ready when the connection's login cannot be rewritten",
@@ -867,20 +915,20 @@ describe("Antigravity", () => {
         "login",
         "antigravity-oauth-token"
       );
-      await mkdir(path.dirname(original), { recursive: true });
-      await writeFile(original, '{"synthetic":1}');
-      // 갱신한 로그인을 원본에 다시 쓰지 못하면 조직 실행이 낡은 로그인을 읽는다.
-      await chmod(original, 0o400);
+      await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
+        await mkdir(path.dirname(original), { recursive: true });
+        await writeFile(original, '{"synthetic":1}');
+        // 갱신한 로그인을 원본에 다시 쓰지 못하면 조직 실행이 낡은 로그인을 읽는다.
+        await chmod(original, 0o400);
+      });
       expect(
         await folders.within(
           simulator(env.root).adapter.checkReadiness(
             new AbortController().signal
           ),
-          antigravityLimits.checkReadiness,
-          "the readiness check did not end"
+          "PROVIDER_EXECUTE"
         )
       ).toEqual({ status: "not_ready", reason: "check_failed" });
-    },
-    runnerMs([folderMakeMs, antigravityLimits.checkReadiness])
+    }
   );
 });

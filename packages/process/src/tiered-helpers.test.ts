@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { existsSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -28,7 +27,7 @@ import {
 import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
 import { ownedConnect } from "./test-connect.ts";
 import { testFolders } from "./test-folders.ts";
-import { manualClock } from "./test-support.ts";
+import { entryState, manualClock } from "./test-support.ts";
 import { bodyTierMs, stageTierMs } from "./test-tiers.ts";
 import type { TreeLaunch } from "./supervised.ts";
 import { testedRoundsOn, tieredRoundsOn } from "./tiered-owner-support.ts";
@@ -50,6 +49,12 @@ declare module "./within-support.ts" {
     TIERED_HELPERS_RUN_REFUSED: Record<string, never>;
     /** 실행이 본문 몰래 거절했다는 신호를 기다리는 단계. */
     TIERED_HELPERS_RUN_THROWN: Record<string, never>;
+    /** 실제 생명선 서버가 듣기 시작하기까지. */
+    TIERED_HELPERS_LIFELINES_READY: Record<string, never>;
+    /** 실제 생명선 프로그램이 연결하기까지. */
+    TIERED_HELPERS_LIFELINE_CONNECTED: Record<string, never>;
+    /** 실제 생명선 프로그램의 연결이 닫히기까지. */
+    TIERED_HELPERS_LIFELINE_CLOSED: Record<string, never>;
   }
 }
 
@@ -193,6 +198,41 @@ it("fails the cleanup of a tiered run whose failure no step took", async () => {
   ]);
 });
 
+it("owns a call that takes no signal without a cancel, and fails the cleanup of its failure that no step took", async () => {
+  const rounds = opened(realMonotonicClock);
+  const failure = new Error("the call failed");
+  const failed = acquireRun(
+    rounds.owner,
+    async () => {
+      throw failure;
+    },
+    "a call without a signal",
+    {}
+  );
+  await Promise.allSettled([failed]);
+  await expect(rounds.finish("passed")).rejects.toBeDefined();
+  expect(rounds.ended().failures).toEqual([
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "a call without a signal",
+        after: "start",
+      },
+      cause: failureOf(AggregateError, {
+        errors: [
+          sameAs(failure),
+          failureOf(TestAcquireFailure, {
+            detail: {
+              code: "RUN_NO_END_STEP",
+              what: "a call without a signal",
+            },
+          }),
+        ],
+      }),
+    }),
+  ]);
+});
+
 it("runs a program tree through a tiered owner and returns what it printed", async () => {
   const rounds = opened(realMonotonicClock);
   const run = await ownedTreeRun(
@@ -271,7 +311,7 @@ it("refuses a tiered tree run in the quick tier before launching it", async () =
     })
   );
   await rounds.finish("failed");
-  expect(existsSync(marker)).toBe(false);
+  expect(entryState(marker)).toBe("absent");
 });
 
 it("connects through a tiered owner and fails an unanswered CONNECT with its stage code", async () => {
@@ -317,16 +357,34 @@ it("connects through a tiered owner and fails an unanswered CONNECT with its sta
 it("waits for a tiered lifeline to connect and close, and fails one that never connects with its stage code", async () => {
   const clock = manualClock();
   const rounds = opened(clock);
-  const lifelines = await acquireLifelines(rounds.owner);
+  const lifelines = await outer.wait(
+    outer.observe(
+      acquireLifelines(rounds.owner),
+      "the lifeline server listening"
+    ),
+    "TIERED_HELPERS_LIFELINES_READY"
+  );
   const child = rounds.owner.ownChild(() =>
     spawn(process.execPath, ["-e", lifelines.hold("a held program")], {
       stdio: "ignore",
     })
   );
-  await lifelines.connected("a held program");
+  await outer.wait(
+    outer.observe(
+      lifelines.connected("a held program"),
+      "the held lifeline program connecting"
+    ),
+    "TIERED_HELPERS_LIFELINE_CONNECTED"
+  );
   expect(lifelines.open("a held program")).toBe(true);
   child.kill();
-  await lifelines.closed("a held program");
+  await outer.wait(
+    outer.observe(
+      lifelines.closed("a held program"),
+      "the held lifeline program's connection closing"
+    ),
+    "TIERED_HELPERS_LIFELINE_CLOSED"
+  );
   const never = lifelines.connected("a program never started");
   clock.advance(stageTierMs.step);
   await expect(never).rejects.toEqual(stageTimeout("LIFELINE_CONNECT"));

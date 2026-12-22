@@ -1,5 +1,4 @@
 import { failureOf } from "./failure-of-support.ts";
-import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +10,8 @@ import { launchTree, OutputOpenAfterEnd, runTree } from "./launch.ts";
 import {
   endLimitMs,
   TreeStopFailure,
+  treeRunEndMs,
+  treeStopMs,
   type TreeLaunch,
   type TreeStopCode,
 } from "./supervised.ts";
@@ -19,11 +20,8 @@ import {
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
-import {
-  outerMarginMs,
-  treeRunEndMs,
-  treeStopMs,
-} from "./tree-limits-support.ts";
+import { outerMarginMs } from "./test-tiers.ts";
+import { entryState } from "./test-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -274,7 +272,7 @@ describe.skipIf(process.platform === "win32")(
         })
       );
       expect(fault.replaced).toEqual([command]);
-      expect(existsSync(termLog)).toBe(false);
+      expect(entryState(termLog)).toBe("absent");
     });
 
     // 끝 답이 프로그램의 끝보다 먼저 오거나, 읽지 못하는 답(모르는 이유)이 오면 끝을 확인하지 않는다.

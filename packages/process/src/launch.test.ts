@@ -11,21 +11,18 @@ import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
-import {
-  supervisorProtocol,
-  trialLimitMs,
-  type SupervisorProblem,
-} from "./supervisor.ts";
-import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
+import { supervisorProtocol, type SupervisorProblem } from "./supervisor.ts";
+import { acquireRun, awaitedLater, lifelineHolder } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
-import { stageTierMs } from "./test-tiers.ts";
+import { stageTierMs, outerMarginMs } from "./test-tiers.ts";
 import {
-  outerMarginMs,
   preparingProcessMs,
   treeRunEndMs,
   treeStopMs,
-} from "./tree-limits-support.ts";
-import { reportedPid } from "./test-support.ts";
+  trialLimitMs,
+} from "./supervised.ts";
+import { manualClock, reportedPid } from "./test-support.ts";
+import type { Clock } from "./clock.ts";
 import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
 
 declare module "./within-support.ts" {
@@ -58,6 +55,8 @@ declare module "./within-support.ts" {
     LAUNCH_SUPERVISOR_CONFIRM: Record<string, never>;
     /** runTree 실행이 끝나기를 기다리는 단계. */
     LAUNCH_TREE_RUN_END: Record<string, never>;
+    /** runTree가 받은 시계에 상한 타이머를 걸기까지. */
+    LAUNCH_TREE_LIMIT_SET: Record<string, never>;
   }
 }
 
@@ -909,7 +908,7 @@ describe("launchTree without a supervisor", () => {
 describe("runTree", () => {
   // 실행은 시험의 소유자가 얻고, 본문은 실행의 상한과 그 뒤 끝(`treeRunEndCapMs`)을 더한 만큼 기다린다. 본문이 먼저 실패하면 정리가 실행을 끄고
   // 그 끝을 확인한다. runTree 자신의 계약 시험이라 `ownedTreeRun`(실패를 던지는 공용 입구) 대신 원시 입구로 날 결과(`stopped` 등)를 본다.
-  const run = (script: string, limitMs = treeRunLimitMs) =>
+  const run = (script: string, limitMs = treeRunLimitMs, clock?: Clock) =>
     owner.within(
       acquireRun(
         owner,
@@ -923,6 +922,7 @@ describe("runTree", () => {
             signal,
             maxOutputBytes: 1024,
             overflow: "stop",
+            clock,
           }),
         "a tree run",
         { cap: limitMs + treeRunEndCapMs, endMs: treeRunEndCapMs }
@@ -935,21 +935,38 @@ describe("runTree", () => {
     const left = unique("left");
     const held = `${lifelines.hold(left, 'process.stdout.write("held\\n");')} ${keep}`;
     const result = await run(
-      `const c = process.getBuiltinModule("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(held)}], { stdio: ["ignore", "pipe", "ignore"] }); c.stdout.once("data", () => process.stdout.write("done", () => process.exit(4)));`
+      `const c = process.getBuiltinModule("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(held)}], { stdio: ["ignore", "pipe", "ignore"] });
+const lines = require("node:readline").createInterface({ input: c.stdout });
+lines.on("line", (line) => {
+  if (line !== "held") process.exit(23);
+  lines.close();
+  process.stdout.write("done", () => process.exit(4));
+});`
     );
     expect(result).toMatchObject({ started: true, code: 4 });
     expect(result.started && result.stdout.toString()).toBe("done");
     await lifelines.closed(left);
   });
 
+  // 상한은 받은 시계로 잰다: 트리가 돌고 있음을 본 뒤 시계를 상한만큼 옮긴다.
   it("stops the tree at its limit", async () => {
     const leader = unique("leader");
     const stubborn = unique("stubborn");
-    const result = await run(
-      `${lifelines.hold(leader)} ${child(stubborn, '{ stdio: "ignore", detached: true }', ignoreTerm)} ${ignoreTerm} ${keep}`,
-      2_000
+    const clock = manualClock();
+    const running = awaitedLater(
+      run(
+        `${lifelines.hold(leader)} ${child(stubborn, '{ stdio: "ignore", detached: true }', ignoreTerm)} ${ignoreTerm} ${keep}`,
+        treeRunLimitMs,
+        clock
+      )
     );
-    expect(result).toMatchObject({ started: true, stopped: "limit" });
+    await lifelines.connected(leader);
+    await lifelines.connected(stubborn);
+    await owner.step("LAUNCH_TREE_LIMIT_SET", () =>
+      clock.whenScheduled(treeRunLimitMs)
+    );
+    clock.advance(treeRunLimitMs);
+    expect(await running).toMatchObject({ started: true, stopped: "limit" });
     await lifelines.closed(leader);
     await lifelines.closed(stubborn);
   });

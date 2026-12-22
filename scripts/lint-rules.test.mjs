@@ -86,6 +86,36 @@ test("test code may not import a remover from fs under another name", async () =
     );
 });
 
+const releaseRemovals = {
+  "removeFolder in an acquire release": `import { removeFolder } from "@babojubot/process/remove-folder";\nowner.acquire(\n  () => make(),\n  (folder, deadline) => deadline.within(removeFolder(folder), "FOLDER"),\n  "a folder"\n);\n`,
+  "removeFolderWithin in an acquire release": `import { removeFolderWithin } from "@babojubot/process/test-cleanup";\nowner.acquire(\n  () => make(),\n  async (folder) => {\n    await removeFolderWithin(folder, { retries: 5 });\n  },\n  "a folder"\n);\n`,
+  "removeFolder in an own cleanup": `import { removeFolder } from "@babojubot/process/remove-folder";\nowner.own(async () => {\n  await removeFolder(dir);\n}, "a folder");\n`,
+};
+
+for (const [shape, code] of Object.entries(releaseRemovals))
+  test(`test code may not remove a folder by ${shape}`, async () => {
+    for (const place of testPlaces)
+      await reportedAs(
+        code,
+        place,
+        removalRules,
+        [restricted(restrictedSyntax.testFolders.inRelease)],
+        place
+      );
+  });
+
+test("test code may name folders for the owner's folder stage and remove a folder as a step of the scene", async () => {
+  const allowed = [
+    `owner.acquire(() => make(), "remove folder", "a folder");\n`,
+    `owner.acquire(() => make(), { removeFolders: (made) => [made] }, "folders");\n`,
+    `import { removeFolder } from "@babojubot/process/remove-folder";\nawait owner.step("SCENE", () => removeFolder(dir));\n`,
+    `import { removeFolder } from "@babojubot/process/remove-folder";\nowner.acquire(async () => {\n  await removeFolder(dir);\n  return make();\n}, "remove folder", "a folder");\n`,
+  ];
+  for (const code of allowed)
+    for (const place of testPlaces)
+      assert.deepEqual(await lint(code, place, removalRules), [], code);
+});
+
 test("test code may remove files, use recursive elsewhere and call removeFolder", async () => {
   const allowed = [
     // 파일 하나 지우기는 폴더 잠김과 다른 일이다.
@@ -232,6 +262,17 @@ test("a script may not import a remover from fs under another name", async () =>
       place,
       removalRules,
       [restricted(restrictedSyntax.scriptFolders.renamedImport)],
+      place
+    );
+});
+
+test("a script may not remove a folder inside an owner's release", async () => {
+  for (const place of scriptPlaces)
+    await reportedAs(
+      releaseRemovals["removeFolderWithin in an acquire release"],
+      place,
+      removalRules,
+      [restricted(restrictedSyntax.scriptFolders.inRelease)],
       place
     );
 });
@@ -528,6 +569,40 @@ test("the shapes the separator share cannot tell apart are caught or passed as t
       assert.deepEqual(
         await idsOf(`${comment}\nexport const a = 1;\n`, place, commentRules),
         caught ? [diagnostic("product/no-separator-comment", "separator")] : [],
+        `${place}: ${shape}`
+      );
+});
+
+const dotDotRule = ["product/no-dot-dot-prefix"];
+const dotDotPrefixes = {
+  "a string": `export const outside = (relative) => relative.startsWith("..");\n`,
+  "a template":
+    "export const outside = (relative) => relative.startsWith(`..`);\n",
+};
+const otherPrefixes = {
+  "a climb with its separator":
+    'import path from "node:path";\nexport const outside = (relative) => relative === ".." || relative.startsWith(`..${path.sep}`);\n',
+  "a local mark": `export const local = (name) => name.startsWith("./");\n`,
+};
+
+for (const [shape, code] of Object.entries(dotDotPrefixes))
+  test(`a place outside a folder is not told by a \`..\` prefix in ${shape}`, async () => {
+    for (const place of commentPlaces)
+      await reportedAs(
+        code,
+        place,
+        dotDotRule,
+        [diagnostic("product/no-dot-dot-prefix", "prefix")],
+        place
+      );
+  });
+
+test("a climb with its separator and other prefixes pass", async () => {
+  for (const place of commentPlaces)
+    for (const [shape, code] of Object.entries(otherPrefixes))
+      assert.deepEqual(
+        await idsOf(code, place, dotDotRule),
+        [],
         `${place}: ${shape}`
       );
 });
@@ -4671,6 +4746,322 @@ test("the repository config refuses unowned child launches in script and agent t
     ".agents/scripts/run-worker.test.ts",
   ])
     await reportedAs(code, place, ownedLaunchRule, [unowned], place);
+});
+
+// 소유자로 옮긴 시험: 대역 되돌리기는 afterEach가 아니라 소유자에 먼저 맡기고, 획득의 시작은 실제 일을 바로 두고, 형 확인은 assert로 한다.
+const ownedShapeRule = ["tests/owned-test-shape"];
+const ownedShapePlace = "packages/runtime/src/providers/codex.test.ts";
+const ownedShape = (id) => diagnostic("tests/owned-test-shape", id);
+const vitestHead = `import { afterEach, assert, beforeEach, it } from "vitest";\n`;
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const ownedShapes = {
+  "a double reset in afterEach": [
+    `${vitestHead}const double = { fault: 1 };\nafterEach(() => {\n  double.fault = undefined;\n});\n`,
+    [ownedShape("afterEach")],
+  ],
+  "afterEach under another name": [
+    `import { afterEach as after } from "vitest";\nafter(() => {});\n`,
+    [ownedShape("afterEach")],
+  ],
+  "an owner step wrapped by an acquisition start": [
+    `export const arm = (owner, work) =>\n  owner.acquire(() => owner.step("X", work), "ends by itself", "the fault");\n`,
+    [ownedShape("stepInAcquire")],
+  ],
+  "an owner step in a block body of an acquisition start": [
+    `export const arm = (owner, work) =>\n  owner.acquire(async () => {\n    return await owner.step("X", work);\n  }, "ends by itself", "the fault");\n`,
+    [ownedShape("stepInAcquire")],
+  ],
+  "a captured outcome rethrown as a type check": [
+    `export const refusal = async (waiting) => {\n  const failure = await waiting.then(() => undefined, (error) => error);\n  if (!(failure instanceof TypeError)) throw failure;\n  return failure;\n};\n`,
+    [ownedShape("rethrow")],
+  ],
+  "a rethrow as a type check in a block": [
+    `export const check = (failure) => {\n  if (!(failure instanceof TypeError)) {\n    throw failure;\n  }\n};\n`,
+    [ownedShape("rethrow")],
+  ],
+  "a reset registered first in the owner": [
+    `${vitestHead}const double = { fault: 1 };\nexport const use = (owner) =>\n  beforeEach(() => {\n    owner.restore(() => {\n      double.fault = undefined;\n    }, "the double reset");\n  });\n`,
+    [],
+  ],
+  "an owner step after the acquisition, and real work in the start": [
+    `export const arm = (owner, work) =>\n  owner.within(owner.acquire(() => work(), "ends by itself", "the fault"), "X");\nexport const read = (owner) => owner.step("Y", async () => 1);\n`,
+    [],
+  ],
+  "a type check with assert": [
+    `${vitestHead}export const check = (failure) => {\n  assert(failure instanceof TypeError);\n};\n`,
+    [],
+  ],
+  "a rethrow of other failures in a catch clause": [
+    `export const parse = (text) => {\n  try {\n    return JSON.parse(text);\n  } catch (error) {\n    if (!(error instanceof SyntaxError)) throw error;\n    return undefined;\n  }\n};\n`,
+    [],
+  ],
+  "a rethrow of other failures in a rejection handler": [
+    `export const read = (reading) =>\n  reading.catch((failure) => {\n    if (!(failure instanceof RangeError)) throw failure;\n    return 0;\n  });\nexport const readThen = (reading) =>\n  reading.then(\n    (value) => value,\n    (failure) => {\n      if (!(failure instanceof RangeError)) throw failure;\n      return 0;\n    }\n  );\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(ownedShapes))
+  test(`the owned test shape rule judges ${shape}`, async () => {
+    await reportedAs(code, ownedShapePlace, ownedShapeRule, expected, shape);
+  });
+
+// 옮긴 패키지의 시험은 틱 수를 세지 않고 기다리는 사건을 본다.
+const tickRule = ["tests/no-tick-wait"];
+const tick = diagnostic("tests/no-tick-wait", "tick");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const tickShapes = {
+  "a resolved promise awaited as a step": [
+    `await Promise.resolve();\n`,
+    [tick],
+  ],
+  "null awaited as a step": [`await null;\n`, [tick]],
+  "a promise resolved on the next turn": [
+    `await new Promise((resolve) => setImmediate(resolve));\n`,
+    [tick],
+  ],
+  "a promise resolved on the next tick in a block": [
+    `await new Promise((resolve) => {\n  process.nextTick(resolve);\n});\n`,
+    [tick],
+  ],
+  "an awaited value that is used": [
+    `export const value = await Promise.resolve(1);\n`,
+    [],
+  ],
+  "an awaited event": [
+    `export const wait = async (clock) => {\n  await clock.whenOnlyScheduled(60);\n};\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(tickShapes))
+  test(`the tick wait rule judges ${shape}`, async () => {
+    await reportedAs(code, ownedShapePlace, tickRule, expected, shape);
+  });
+
+test("the repository config applies the owned test shapes to the moved packages and the engine, and the tick rule to the moved packages", async () => {
+  const [shapeCode] = ownedShapes["a double reset in afterEach"];
+  for (const place of [
+    "packages/db/src/runs.test.ts",
+    "packages/files/src/folder.test.ts",
+    "packages/runtime/src/providers/codex.test.ts",
+    "packages/process/src/test-folders.test.ts",
+  ])
+    await reportedAs(
+      shapeCode,
+      place,
+      ownedShapeRule,
+      [ownedShape("afterEach")],
+      place
+    );
+  const [tickCode] = tickShapes["a resolved promise awaited as a step"];
+  for (const place of [
+    "packages/db/src/runs.test.ts",
+    "packages/files/src/folder.test.ts",
+    "packages/runtime/src/providers/codex.test.ts",
+  ])
+    await reportedAs(tickCode, place, tickRule, [tick], place);
+  await reportedAs(
+    tickCode,
+    "packages/process/src/script-wait.test.ts",
+    tickRule,
+    [],
+    "the engine's own tests"
+  );
+});
+
+// 옮긴 패키지의 시험은 보고 여유를 더하지 않고 단계·지원 모듈이 정한 시한을 쓴다.
+const marginRule = ["tests/no-margin-import"];
+const margin = diagnostic("tests/no-margin-import", "margin");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const marginShapes = {
+  "a named import of the margin": [
+    `import { outerMarginMs } from "@babojubot/process/test-support";\nexport const endMs = 2 * outerMarginMs;\n`,
+    [margin],
+  ],
+  "a renamed import of the margin": [
+    `import { outerMarginMs as slack } from "@babojubot/process/test-support";\nexport const endMs = slack;\n`,
+    [margin],
+  ],
+  "the margin read from a namespace": [
+    `import * as tiers from "@babojubot/process/test-support";\nexport const endMs = tiers.outerMarginMs;\n`,
+    [margin],
+  ],
+  "a time the tier module gives": [
+    `import { nestedReserveMs, stageTierMs } from "@babojubot/process/test-support";\nexport const endMs = [stageTierMs.step, nestedReserveMs];\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(marginShapes))
+  test(`the margin import rule judges ${shape}`, async () => {
+    for (const place of [
+      "packages/db/src/runs.test.ts",
+      "packages/files/src/folder.test.ts",
+      "packages/runtime/src/providers/codex.test.ts",
+    ])
+      await reportedAs(code, place, marginRule, expected, `${place}: ${shape}`);
+  });
+
+test("the margin import rule leaves the engine's own tests and the support modules alone", async () => {
+  const [code] = marginShapes["a named import of the margin"];
+  for (const place of [
+    "packages/process/src/script-wait.test.ts",
+    "packages/runtime/src/providers/test-support.ts",
+  ])
+    await reportedAs(code, place, marginRule, [], place);
+});
+
+// 옮긴 패키지의 시험은 네트워크 답을 소유 단계 안에서 기다려, 단계가 끝낼 때 요청도 끊긴다.
+const fetchRule = ["tests/no-unsignalled-fetch"];
+const unsignalled = diagnostic("tests/no-unsignalled-fetch", "unsignalled");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const fetchShapes = {
+  "a fetch with only a URL": [
+    `export const answer = await fetch("http://127.0.0.1:1/");\n`,
+    [unsignalled],
+  ],
+  "a fetch whose options leave out the signal": [
+    `export const answer = await fetch("http://127.0.0.1:1/", { method: "POST" });\n`,
+    [unsignalled],
+  ],
+  "a fetch whose options come from elsewhere": [
+    `const init = { method: "POST" };\nexport const answer = await fetch("http://127.0.0.1:1/", init);\n`,
+    [unsignalled],
+  ],
+  "a fetch read from globalThis without a signal": [
+    `export const answer = await globalThis.fetch("http://127.0.0.1:1/");\n`,
+    [unsignalled],
+  ],
+  "a fetch given the step's signal": [
+    `export const answer = (url, init) => owner.step("STAGE", (signal) => fetch(url, { ...init, signal }), { cancel: { endMs: 1 } });\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(fetchShapes))
+  test(`the unsignalled fetch rule judges ${shape}`, async () => {
+    for (const place of [
+      "packages/db/src/runs.test.ts",
+      "packages/files/src/folder.test.ts",
+      "packages/runtime/src/providers/codex.test.ts",
+    ])
+      await reportedAs(code, place, fetchRule, expected, `${place}: ${shape}`);
+  });
+
+// 수동 시계의 예약은 바깥 소유자의 단계 안에서 기다려, 예약이 생기지 않으면 단계 code로 실패한다.
+const scheduleRule = ["tests/no-bare-schedule-wait"];
+const bareSchedule = diagnostic("tests/no-bare-schedule-wait", "bare");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const scheduleShapes = {
+  "an awaited whenScheduled": [
+    `export const set = async (clock) => {\n  await clock.whenScheduled(100);\n};\n`,
+    [bareSchedule],
+  ],
+  "an awaited whenOnlyScheduled": [
+    `export const set = async (clock) => {\n  await clock.whenOnlyScheduled(100, 200);\n};\n`,
+    [bareSchedule],
+  ],
+  "a returned whenScheduled": [
+    `export const set = (clock) => {\n  return clock.whenScheduled(100);\n};\n`,
+    [bareSchedule],
+  ],
+  "a whenScheduled kept and awaited later": [
+    `export const set = async (clock) => {\n  const scheduled = clock.whenScheduled(100);\n  await scheduled;\n};\n`,
+    [bareSchedule],
+  ],
+  "a whenScheduled raced": [
+    `export const set = (clock, other) => Promise.race([clock.whenScheduled(100), other]);\n`,
+    [bareSchedule],
+  ],
+  "a whenScheduled followed by then": [
+    `export const set = (clock, after) => clock.whenScheduled(100).then(after);\n`,
+    [bareSchedule],
+  ],
+  "a whenScheduled named by a computed member": [
+    `export const set = async (clock) => {\n  await clock["whenScheduled"](100);\n};\n`,
+    [bareSchedule],
+  ],
+  "a whenScheduled in a function nested inside an owner step": [
+    `export const set = (owner, clock, later) => owner.step("LIMIT_SET", () => later(() => clock.whenScheduled(100)));\n`,
+    [bareSchedule],
+  ],
+  "a whenScheduled observed but not waited by the owner": [
+    `export const set = (owner, clock) => owner.observe(clock.whenScheduled(100), "the timer");\n`,
+    [bareSchedule],
+  ],
+  "a schedule wait the owner waits for by its code": [
+    `export const set = (owner, clock, running) =>\n  owner.wait(owner.observe(clock.whenOnlyScheduled(100), "the timer"), "LIMIT_SET", { unless: running });\n`,
+    [],
+  ],
+  "a schedule wait inside an owner step": [
+    `export const set = (owner, clock) => owner.step("LIMIT_SET", () => clock.whenScheduled(100));\n`,
+    [],
+  ],
+  "a kept schedule wait inside an owner step": [
+    `export const set = (owner, clock) =>\n  owner.step("LIMIT_SET", async () => {\n    const scheduled = clock.whenOnlyScheduled(100, 200);\n    await scheduled;\n  });\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(scheduleShapes))
+  test(`the bare schedule wait rule judges ${shape}`, async () => {
+    for (const place of [
+      "packages/db/src/runs.test.ts",
+      "packages/files/src/folder.test.ts",
+      "packages/runtime/src/providers/codex.test.ts",
+    ])
+      await reportedAs(
+        code,
+        place,
+        scheduleRule,
+        expected,
+        `${place}: ${shape}`
+      );
+  });
+
+// 항목이 있는지는 조회 실패 코드로 본다: existsSync는 다른 조회 실패도 "없음"으로 접는다.
+const existsRule = ["tests/no-exists-sync"];
+const existsCall = diagnostic("tests/no-exists-sync", "existsSync");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const existsShapes = {
+  "a named import from node:fs": [
+    `import { existsSync } from "node:fs";\nexport const gone = (file) => !existsSync(file);\n`,
+    [existsCall],
+  ],
+  "a renamed import from fs": [
+    `import { existsSync as exists } from "fs";\nexport const there = (file) => exists(file);\n`,
+    [existsCall],
+  ],
+  "a call through the module namespace": [
+    `import fs from "node:fs";\nexport const there = (file) => fs.existsSync(file);\n`,
+    [existsCall],
+  ],
+  "a lookup by failure code": [
+    `import { lstatSync } from "node:fs";\nexport const there = (file) => lstatSync(file);\n`,
+    [],
+  ],
+  "a child program's source in a string": [
+    `export const source = 'require("node:fs").existsSync(process.argv[1])';\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(existsShapes))
+  test(`the existsSync rule judges ${shape}`, async () => {
+    await reportedAs(code, ownedShapePlace, existsRule, expected, shape);
+  });
+
+test("the repository config applies the existsSync rule to every test file", async () => {
+  const [code] = existsShapes["a named import from node:fs"];
+  for (const place of [
+    "packages/process/src/test-folders.test.ts",
+    "apps/server/test/support.test.ts",
+    "apps/web/e2e/support/server-process.spec.ts",
+    "scripts/live/chaos-run.test.mjs",
+    ".agents/scripts/run-worker.test.ts",
+  ])
+    await reportedAs(code, place, existsRule, [existsCall], place);
 });
 
 // 시험 조건은 호출 경계에서 대역으로 준다: 전역·가져온 값의 속성, 실제 객체의 메서드를 사후에 바꾸면 다른 시험과 제품이 같은 객체를 본다.

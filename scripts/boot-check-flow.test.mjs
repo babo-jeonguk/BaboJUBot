@@ -3,14 +3,17 @@ import assert from "node:assert/strict";
 import { inspect } from "node:util";
 import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
+import { treeStopMs } from "@babojubot/process";
 import {
   awaitedLater,
   folderRemoveMs,
   neverAborted,
-  treeStopMs,
 } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import {
+  dataDirProbeMs,
+  ensureDatabaseMs,
+  initdbLimitMs,
   leftoverStopSeconds,
   pgCtlMarginMs,
   pgCtlQuickMs,
@@ -76,9 +79,14 @@ ownedTest(
       open: async () => {
         await opening.wait(neverAborted);
         clock.advance(
-          pgCtlQuickMs +
-            stopClusterMs({ seconds: leftoverStopSeconds, escalate: false }) +
-            pgCtlStartMs
+          Math.max(
+            initdbLimitMs,
+            pgCtlQuickMs +
+              dataDirProbeMs +
+              stopClusterMs({ seconds: leftoverStopSeconds, escalate: false })
+          ) +
+            pgCtlStartMs +
+            ensureDatabaseMs
         );
         return "handle";
       },

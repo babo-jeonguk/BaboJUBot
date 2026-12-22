@@ -1,0 +1,131 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import {
+  acquireLifelines,
+  type TieredLifelineWatch,
+} from "@babojubot/process/lifelines";
+import { separateCleanup } from "@babojubot/process/separate-cleanup";
+import {
+  lifelineHolder,
+  type TieredOwner,
+} from "@babojubot/process/test-cleanup";
+import { runEndMs, startProcess } from "./process.ts";
+import { providerOwnership } from "./test-folders.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 남긴 프로그램이 자기 번호를 알릴 폴더를 만드는 단계. */
+    PROCESS_LEFTOVERS_FOLDER: Record<string, never>;
+    /** 남긴 프로그램들이 번호를 알리기까지. */
+    PROCESS_LEFTOVERS_REPORTED: Record<string, never>;
+  }
+}
+
+const keep = "setInterval(() => {}, 1000)";
+
+/**
+ * 다른 세션에 프로그램을 남기는 실행 시도들. 실행 하나의 폴더·연결 서버·실행 시도·남긴 자식과 손자는 따로 정리하는 사슬 하나라,
+ * 두 실행을 함께 띄운 시험의 정리도 실행 하나의 길이로 끝난다. 무관한 프로그램도 자기 사슬이다.
+ */
+export function leftoverRuns(folders: TieredOwner) {
+  const providers = providerOwnership(folders);
+  /** 새 세션의 자식이 다시 새 세션의 손자를 띄우고, 둘 다 연결을 쥔 뒤 둘의 번호를 프레임으로 알리고 `then`을 한다. */
+  const start = (then: string) => {
+    const id = randomUUID();
+    return separateCleanup(folders, `the leftovers run ${id}`, async () => {
+      const lifelines = await acquireLifelines(folders);
+      const folder = await folders.within(
+        folders.make("babojubot-leftovers-"),
+        "PROCESS_LEFTOVERS_FOLDER"
+      );
+      const names = { child: `child-${id}`, grandchild: `grandchild-${id}` };
+      // 손자는 연결을 쥔 뒤 자식에게 알리고, 자식은 그 뒤 자기 연결을 쥔 다음에 손자의 번호를 알린다. 그래서 번호가 알려지면 둘 다
+      // 연결을 쥐고 있다(대표가 그 직후 끝나 실행 시도가 둘을 꺼도 그 끝은 연결 닫힘으로 보인다).
+      const grandchild = lifelineHolder(
+        lifelines,
+        names.grandchild,
+        path.join(folder, "grandchild"),
+        'process.stdout.write("connected\\n");'
+      );
+      const child = lifelineHolder(
+        lifelines,
+        names.child,
+        path.join(folder, "child"),
+        'process.stdout.write(grandchild.pid + "\\n");'
+      );
+      const program = `
+const { spawn } = require("node:child_process");
+const child = spawn(process.execPath, ["-e", ${JSON.stringify(`
+  const { spawn } = require("node:child_process");
+  const grandchild = spawn(process.execPath, ["-e", ${JSON.stringify(`${grandchild.code} ${keep}`)}], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  const lines = require("node:readline").createInterface({ input: grandchild.stdout });
+  lines.on("line", (line) => {
+    if (line !== "connected") process.exit(21);
+    lines.close();
+    ${child.code}
+  });
+  ${keep};
+`)}], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+const lines = require("node:readline").createInterface({ input: child.stdout });
+lines.on("line", (line) => {
+  if (!/^[1-9]\\d*$/.test(line)) process.exit(22);
+  lines.close();
+  process.stdout.write(JSON.stringify({ child: child.pid, grandchild: Number(line) }) + "\\n", () => {
+    ${then};
+  });
+});
+${keep};
+`;
+      const reported = folders.signal();
+      // 정리는 늦게 맡긴 것부터 하므로 자식·손자를 실행 시도 뒤에 맡겨 먼저 끈다. 그래야 실행 시도의 정리가 그것에 매이지 않는다.
+      const run = providers.ownRun(
+        () =>
+          startProcess({
+            command: [process.execPath, "-e", program],
+            args: [],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH },
+            onFrame: async () => {
+              reported.fire();
+            },
+          }),
+        runEndMs
+      );
+      folders.own(child.end, names.child);
+      folders.own(grandchild.end, names.grandchild);
+      const left = folders.wait(
+        reported.arrived,
+        "PROCESS_LEFTOVERS_REPORTED",
+        {
+          unless: folders.observe(
+            run.exited,
+            "the program exited before reporting the processes it left"
+          ),
+        }
+      );
+      return { run, left, names, lifelines };
+    });
+  };
+  return {
+    start,
+    /** 어느 실행 시도와도 무관한 새 세션의 프로그램. */
+    unrelated: () =>
+      separateCleanup(folders, "an unrelated program", () =>
+        folders.ownChild(() =>
+          spawn(process.execPath, ["-e", keep], {
+            detached: true,
+            stdio: "ignore",
+          })
+        )
+      ),
+    finished: (run: ReturnType<typeof startProcess>) =>
+      folders.wait(
+        folders.observe(run.done, "the run did not finish"),
+        "PROVIDER_RUN_DONE"
+      ),
+    stopped: async (lifelines: TieredLifelineWatch, ...names: string[]) => {
+      for (const name of names) await lifelines.closed(name);
+    },
+  };
+}

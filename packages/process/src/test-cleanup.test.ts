@@ -7,6 +7,7 @@ import {
   awaitedLater,
   folderRemoval,
   killUnlessGone,
+  lifelineClosed,
   lifelineHolder,
   processAlive,
   removeFolderWithin,
@@ -15,6 +16,7 @@ import { acquireLifelines } from "./lifeline-support.ts";
 import { arrivalsOf, registerArrivals } from "./lifeline-arrivals.ts";
 import { testFolders } from "./test-folders.ts";
 import { StageTimeout } from "./stage-timeout.ts";
+import { TestResourceMisuse } from "./resource-owner-failure.ts";
 import { attemptAll } from "@babojubot/contracts";
 import { testedRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock, type StageDeadline } from "./within-support.ts";
@@ -252,6 +254,46 @@ describe("lifelineHolder", () => {
     await rounds.finish("passed");
 
     expect(sentToProgram).toEqual([[program.pid, "SIGKILL", true]]);
+  });
+});
+
+// 본문의 `closed`는 소유자의 관찰이라 닫힌 소유자에서 쓸 수 없다. 정리는 정리 기한의 단계로 닫힘을 기다린다.
+describe("lifelineClosed", () => {
+  it("waits in a release for the program's lifeline to close under the release deadline", async () => {
+    const rounds = testedRoundsOn(owner, realMonotonicClock, "process");
+    const lifelines = await acquireLifelines(rounds.owner);
+    rounds.owner.ownChild(() =>
+      spawn(
+        process.execPath,
+        ["-e", lifelines.hold("program", "process.exit(0)")],
+        { stdio: "ignore" }
+      )
+    );
+    const seen: boolean[] = [];
+    rounds.owner.own(async (deadline) => {
+      await lifelineClosed(lifelines, "program", deadline);
+      seen.push(lifelines.open("program"));
+    }, "the program's lifeline");
+    await rounds.finish("passed");
+    expect(seen).toEqual([false]);
+  });
+
+  it("refuses a copy of the watch that was not registered as one", async () => {
+    const lifelines = await acquireLifelines(owner);
+    const rounds = testedRoundsOn(owner, realMonotonicClock, "quick");
+    const checked: string[] = [];
+    rounds.owner.own(async (deadline) => {
+      expect(() =>
+        lifelineClosed({ ...lifelines }, "program", deadline)
+      ).toThrow(
+        failureOf(TestResourceMisuse, {
+          detail: { code: "HOLDER_MISMATCH", name: "program" },
+        })
+      );
+      checked.push("refused");
+    }, "the copied watch");
+    await rounds.finish("passed");
+    expect(checked).toEqual(["refused"]);
   });
 });
 

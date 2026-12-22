@@ -16,6 +16,7 @@ import {
   readTestMs,
   workspaceFolderMs,
 } from "./support.ts";
+import { folderHolds } from "@babojubot/process";
 import { testFolders } from "@babojubot/process/testing";
 
 // 서버 프로세스가 경로를 풀면서 본 위치를 남기고, 본 바로 뒤에 바꿔치기를 넣는다.
@@ -89,10 +90,7 @@ async function read(root: string, requested: string) {
     pinnedReadMs
   );
   const organization = path.join(root, "organizations", org);
-  const looked = probe.seen.filter((seen) => {
-    const relative = path.relative(organization, seen);
-    return !relative.startsWith("..") && !path.isAbsolute(relative);
-  });
+  const looked = probe.seen.filter((seen) => folderHolds(organization, seen));
   return {
     answer: result.ok ? result.snapshot.content : result.refusal,
     looked,

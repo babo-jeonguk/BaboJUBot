@@ -1,5 +1,6 @@
 export {
   FailedStartCleanup,
+  ServerStartRefused,
   startServer,
   type RunningServer,
   type ServerOptions,

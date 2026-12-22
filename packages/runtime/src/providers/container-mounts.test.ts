@@ -1,16 +1,18 @@
+import { chmodSync } from "node:fs";
 import {
   chmod,
   mkdir,
   realpath,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { RunRequest } from "@babojubot/contracts";
-import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
+import { permissionDenial } from "@babojubot/process/test-support";
 import {
   ContainerRefusal,
   dockerRunArgs,
@@ -18,8 +20,21 @@ import {
   type ContainerLaunch,
   type ContainerSettings,
 } from "./container.ts";
-import { createRelayHub } from "./relay.ts";
+import { attachedRelayHub } from "./test-support.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 마운트 시험 폴더를 만드는 단계. */
+    CONTAINER_MOUNTS_FOLDER: Record<string, never>;
+    /** 마운트 시험의 파일·권한·경로를 다루는 단계. */
+    CONTAINER_MOUNTS_FILES: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "quick" });
+const fs = <T>(work: () => Promise<T>) =>
+  owner.step("CONTAINER_MOUNTS_FILES", work);
 
 const org = "00000000-0000-4000-8000-00000000000a";
 const otherOrg = "00000000-0000-4000-8000-0000000000ff";
@@ -30,42 +45,43 @@ const identity = {
   agentId: agent,
   runId: "00000000-0000-4000-8000-00000000000d",
 };
-const settings: ContainerSettings = {
-  docker: ["docker"],
-  image: "babojubot-runner",
-  owner: "test",
-  relay: createRelayHub(),
-};
+let settings: ContainerSettings;
 
 let root: string;
 let data: string;
 let home: string;
 let login: string;
 
-const folders = testFolders();
-
 beforeEach(async () => {
-  root = await realpath(
-    await folders.within(
-      folders.make("babojubot-mounts-"),
-      folderMakeMs,
-      "the mounts folder was not made"
-    )
+  settings = {
+    docker: ["docker"],
+    image: "babojubot-runner",
+    owner: "test",
+    relay: attachedRelayHub(owner),
+  };
+  const made = await owner.within(
+    owner.make("babojubot-mounts-"),
+    "CONTAINER_MOUNTS_FOLDER"
   );
+  root = await fs(() => realpath(made));
   data = path.join(root, "data");
   for (const id of [org, otherOrg]) {
-    await mkdir(path.join(data, "organizations", id, "shared"), {
-      recursive: true,
-    });
-    for (const a of [agent, peer])
-      await mkdir(path.join(data, "organizations", id, "agents", a), {
+    await fs(() =>
+      mkdir(path.join(data, "organizations", id, "shared"), {
         recursive: true,
-      });
+      })
+    );
+    for (const a of [agent, peer])
+      await fs(() =>
+        mkdir(path.join(data, "organizations", id, "agents", a), {
+          recursive: true,
+        })
+      );
   }
   home = path.join(data, "providers", "claude", "organizations", org);
   login = path.join(data, "providers", "claude", "login");
-  await mkdir(home, { recursive: true });
-  await mkdir(login, { recursive: true });
+  await fs(() => mkdir(home, { recursive: true }));
+  await fs(() => mkdir(login, { recursive: true }));
 });
 
 const workspace = (
@@ -111,23 +127,20 @@ const refusal = (run: () => unknown) => {
   try {
     run();
   } catch (error) {
-    expect(error).toBeInstanceOf(ContainerRefusal);
-    expect((error as Error).message).not.toContain(root);
-    return (error as ContainerRefusal).code;
+    if (!(error instanceof ContainerRefusal)) throw error;
+    expect(error.message).not.toContain(root);
+    return error.code;
   }
   throw new Error("expected a refusal");
 };
 
 async function attemptDir() {
   // 임시 폴더가 링크 뒤에 있어도(macOS) mount 원본과 같도록 실제 경로로 받는다.
-  const dir = await realpath(
-    await folders.within(
-      folders.make("babojubot-attempt-"),
-      folderMakeMs,
-      "the attempt folder was not made"
-    )
+  const made = await owner.within(
+    owner.make("babojubot-attempt-"),
+    "CONTAINER_MOUNTS_FOLDER"
   );
-  return dir;
+  return await fs(() => realpath(made));
 }
 
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
@@ -136,39 +149,49 @@ describe.skipIf(process.platform === "win32")("container mount grants", () => {
     // 연결의 로그인 원본 폴더는 제품 폴더 옆에 있어도 넣지 않는다.
     const { mounts } = launch();
     const base = path.join(data, "organizations", org);
-    expect(
-      mounts
-        .map(({ path: target, writable }) => ({ target, writable }))
-        .sort((a, b) => a.target.localeCompare(b.target))
-    ).toEqual(
+    expect([...mounts].sort((a, b) => a.path.localeCompare(b.path))).toEqual(
       [
-        { target: path.join(base, "agents", agent), writable: true },
-        { target: path.join(base, "agents", peer), writable: false },
-        { target: path.join(base, "shared"), writable: true },
-        { target: home, writable: true },
-      ].sort((a, b) => a.target.localeCompare(b.target))
+        {
+          source: path.join(base, "agents", agent),
+          path: path.join(base, "agents", agent),
+          writable: true,
+        },
+        {
+          source: path.join(base, "agents", peer),
+          path: path.join(base, "agents", peer),
+          writable: false,
+        },
+        {
+          source: path.join(base, "shared"),
+          path: path.join(base, "shared"),
+          writable: true,
+        },
+        { source: home, path: home, writable: true },
+      ].sort((a, b) => a.path.localeCompare(b.path))
     );
     expect(mounts.map((mount) => mount.source)).not.toContain(login);
   });
 
   it("refuses a pre-planted link in place of a mount source or one of its folders", async () => {
     const shared = path.join(data, "organizations", org, "shared");
-    await removeFolder(shared);
-    await symlink(path.join(data, "organizations", otherOrg, "shared"), shared);
+    await fs(() => removeFolder(shared));
+    await fs(() =>
+      symlink(path.join(data, "organizations", otherOrg, "shared"), shared)
+    );
     expect(refusal(() => launch())).toBe("mount_link");
 
-    await rm(shared);
-    await mkdir(shared);
+    await fs(() => rm(shared));
+    await fs(() => mkdir(shared));
     const personal = path.join(data, "organizations", org, "agents", agent);
-    await removeFolder(personal);
-    await symlink(root, personal);
+    await fs(() => removeFolder(personal));
+    await fs(() => symlink(root, personal));
     expect(refusal(() => launch())).toBe("mount_link");
   });
 
   it("refuses when the organization's own folder is replaced by a link to another organization", async () => {
     const own = path.join(data, "organizations", org);
-    await removeFolder(own);
-    await symlink(path.join(data, "organizations", otherOrg), own);
+    await fs(() => removeFolder(own));
+    await fs(() => symlink(path.join(data, "organizations", otherOrg), own));
     expect(refusal(() => launch())).toBe("mount_link");
   });
 
@@ -202,15 +225,29 @@ describe.skipIf(process.platform === "win32")("container mount grants", () => {
 
   it("refuses missing folders and files where folders belong", async () => {
     const personal = path.join(data, "organizations", org, "agents", agent);
-    await removeFolder(personal);
+    await fs(() => removeFolder(personal));
     expect(refusal(() => launch())).toBe("mount_missing");
-    await writeFile(personal, "not a folder");
+    await fs(() => writeFile(personal, "not a folder"));
     expect(refusal(() => launch())).toBe("mount_type");
   });
 
+  // 없는 폴더와 읽지 못하는 폴더(권한)를 가른다: 읽지 못한 것을 없는 것으로 접지 않는다.
+  it.skipIf(!permissionDenial())(
+    "refuses a folder it may not read apart from a missing one",
+    async () => {
+      const agents = path.join(data, "organizations", org, "agents");
+      const { mode } = await fs(() => stat(agents));
+      owner.restore(() => {
+        chmodSync(agents, mode);
+      }, "the agents folder's mode");
+      await fs(() => chmod(agents, 0o000));
+      expect(refusal(() => launch())).toBe("mount_unreadable");
+    }
+  );
+
   it("accepts only private attempt folders and plain files inside them", async () => {
     const attempt = await attemptDir();
-    await writeFile(path.join(attempt, "mcp.json"), "{}");
+    await fs(() => writeFile(path.join(attempt, "mcp.json"), "{}"));
     const ok = launch({
       attempt,
       files: [
@@ -222,12 +259,12 @@ describe.skipIf(process.platform === "win32")("container mount grants", () => {
     });
     expect(ok.mounts.some((m) => m.path === attempt && !m.writable)).toBe(true);
 
-    await chmod(attempt, 0o755);
+    await fs(() => chmod(attempt, 0o755));
     expect(refusal(() => launch({ attempt }))).toBe("mount_attempt");
-    await chmod(attempt, 0o700);
+    await fs(() => chmod(attempt, 0o700));
     expect(refusal(() => launch({ attempt: root }))).toBe("mount_attempt");
 
-    await symlink("/etc/passwd", path.join(attempt, "link.json"));
+    await fs(() => symlink("/etc/passwd", path.join(attempt, "link.json")));
     expect(
       refusal(() =>
         launch({
@@ -244,7 +281,7 @@ describe.skipIf(process.platform === "win32")("container mount grants", () => {
 
   it("follows links above the data folder (server-owned) and mounts the real folder at the path the program uses", async () => {
     const alias = path.join(root, "alias");
-    await symlink(data, alias);
+    await fs(() => symlink(data, alias));
     const { mounts } = launch({
       workspace: workspace(org, alias),
       home: path.join(alias, "providers", "claude", "organizations", org),
@@ -263,9 +300,9 @@ describe.skipIf(process.platform === "win32")(
   () => {
     it("accepts a working folder opened by its real path and an attempt file placed there (Antigravity)", async () => {
       const alias = path.join(root, "alias");
-      await symlink(data, alias);
+      await fs(() => symlink(data, alias));
       const attempt = await attemptDir();
-      await writeFile(path.join(attempt, "mcp_config.json"), "{}");
+      await fs(() => writeFile(path.join(attempt, "mcp_config.json"), "{}"));
       const real = path.join(data, "organizations", org, "shared");
       const { mounts } = launch({
         workspace: workspace(org, alias),
@@ -278,16 +315,50 @@ describe.skipIf(process.platform === "win32")(
           },
         ],
       });
-      expect(mounts).toContainEqual({
-        source: real,
-        path: real,
-        writable: true,
-      });
-      expect(mounts).toContainEqual({
-        source: path.join(attempt, "mcp_config.json"),
-        path: path.join(real, ".agents", "mcp_config.json"),
-        writable: false,
-      });
+      const base = path.join(data, "organizations", org);
+      const product = path.join(
+        data,
+        "providers",
+        "claude",
+        "organizations",
+        org
+      );
+      const targetHome = path.join(
+        alias,
+        "providers",
+        "claude",
+        "organizations",
+        org
+      );
+      const targetShared = path.join(alias, "organizations", org, "shared");
+      const targetPersonal = path.join(
+        alias,
+        "organizations",
+        org,
+        "agents",
+        agent
+      );
+      const targetPeer = path.join(alias, "organizations", org, "agents", peer);
+      expect(mounts).toEqual([
+        { source: product, path: targetHome, writable: true },
+        { source: real, path: targetShared, writable: true },
+        {
+          source: path.join(base, "agents", agent),
+          path: targetPersonal,
+          writable: true,
+        },
+        {
+          source: path.join(base, "agents", peer),
+          path: targetPeer,
+          writable: false,
+        },
+        { source: real, path: real, writable: true },
+        {
+          source: path.join(attempt, "mcp_config.json"),
+          path: path.join(real, ".agents", "mcp_config.json"),
+          writable: false,
+        },
+      ]);
     });
   }
 );
@@ -303,14 +374,9 @@ describe.skipIf(process.platform === "win32")(
 
     it("mounts the product folder and the organization's own folder read-only as the working folder", () => {
       const shared = path.join(data, "organizations", org, "shared");
-      expect(
-        maintain(shared).mounts.map(({ path: target, writable }) => ({
-          target,
-          writable,
-        }))
-      ).toEqual([
-        { target: home, writable: true },
-        { target: shared, writable: false },
+      expect(maintain(shared).mounts).toEqual([
+        { source: home, path: home, writable: true },
+        { source: shared, path: shared, writable: false },
       ]);
     });
 
@@ -333,6 +399,65 @@ describe.skipIf(process.platform === "win32")("container command", () => {
       args: ["-p", "hi"],
       relay: "/tmp/babojubot-relay-x",
     });
+  const envNames = (argv: string[]) =>
+    argv.flatMap((token, i) => (argv[i - 1] === "-e" ? [token] : []));
+  const mount = (source: string, target: string, writable: boolean) =>
+    `type=bind,source=${source},target=${target}${writable ? "" : ",readonly"}`;
+  const expectedArgv = (environment: string[]) => {
+    const base = path.join(data, "organizations", org);
+    const product = path.join(
+      data,
+      "providers",
+      "claude",
+      "organizations",
+      org
+    );
+    const shared = path.join(base, "shared");
+    const personal = path.join(base, "agents", agent);
+    const peerPath = path.join(base, "agents", peer);
+    return [
+      "run",
+      "-i",
+      "--rm",
+      "--init",
+      "--pull",
+      "never",
+      "--name",
+      "babojubot-x",
+      "--label",
+      "babojubot.owner=test",
+      "--label",
+      `babojubot.run=${identity.runId}`,
+      "--label",
+      `babojubot.organization=${identity.organizationId}`,
+      ...(process.getuid && process.getgid
+        ? ["--user", `${process.getuid()}:${process.getgid()}`]
+        : []),
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--network",
+      "none",
+      "--mount",
+      mount(product, home, true),
+      "--mount",
+      mount(shared, shared, true),
+      "--mount",
+      mount(personal, personal, true),
+      "--mount",
+      mount(peerPath, peerPath, false),
+      "--mount",
+      mount("/tmp/babojubot-relay-x", "/run/babojubot", false),
+      "--workdir",
+      shared,
+      ...environment.flatMap((name) => ["-e", name]),
+      "babojubot-runner",
+      "claude",
+      "-p",
+      "hi",
+    ];
+  };
 
   it("starts with no network, only the relay folder, and no published ports or host aliases", () => {
     const value = args();
@@ -344,6 +469,8 @@ describe.skipIf(process.platform === "win32")("container command", () => {
     expect(value).toContain(
       "type=bind,source=/tmp/babojubot-relay-x,target=/run/babojubot,readonly"
     );
+    expect(envNames(value)).toEqual(["BABOJUBOT_PERSONAL"]);
+    expect(value).toEqual(expectedArgv(["BABOJUBOT_PERSONAL"]));
   });
 
   it("does not activate a shared environment or pass loader settings into the container", () => {
@@ -359,5 +486,7 @@ describe.skipIf(process.platform === "win32")("container command", () => {
     );
     expect(value).toContain("HOME");
     expect(value).toContain("BABOJUBOT_PERSONAL");
+    expect(envNames(value)).toEqual(["HOME", "BABOJUBOT_PERSONAL"]);
+    expect(value).toEqual(expectedArgv(["HOME", "BABOJUBOT_PERSONAL"]));
   });
 });

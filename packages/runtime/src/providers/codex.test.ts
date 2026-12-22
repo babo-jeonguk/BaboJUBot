@@ -1,252 +1,235 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createCodexProvider as unownedCodexProvider,
+  threadRecordUnreadWarning,
   type CodexOptions,
 } from "./codex.ts";
 import { ProtocolTimeout } from "./codex-connection.ts";
 import type { Clock } from "@babojubot/process";
-import { manualClock } from "@babojubot/process/test-support";
+import { manualClock, reportedPid } from "@babojubot/process/test-support";
 import {
   required,
   request,
-  runnerMs,
+  watchedFolder,
   codexCallLimits,
 } from "./test-support.ts";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import {
   attemptEach,
   combinedFailure,
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
-import {
-  acquireLifelines,
-  type LifelineWatch,
-} from "@babojubot/process/lifelines";
+import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
   awaitedLater,
-  folderMakeMs,
   killUnlessGone,
-  listenerListenMs,
+  lifelineClosed,
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
-import { outerMarginMs, reportedPid } from "@babojubot/process/test-support";
-import { providerOwnership, type CallLimits } from "./test-folders.ts";
-const folders = testFolders();
+import { providerOwnership } from "./test-folders.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** Codex 시험 폴더가 만들어지기까지. */
+    CODEX_FOLDER: Record<string, never>;
+    /** Codex 시험의 fixture 읽기. */
+    CODEX_FIXTURE_READ: Record<string, never>;
+    /** Codex 시험의 fixture·script 쓰기. */
+    CODEX_FIXTURE_WRITE: Record<string, never>;
+    /** 맡긴 Codex 준비 확인이 끝나기까지. */
+    CODEX_READINESS: Record<string, never>;
+    /** 맡긴 Codex 모델 목록 조회가 끝나기까지. */
+    CODEX_LIST_MODELS: Record<string, never>;
+    /** 맡긴 Codex 끼워 넣기가 끝나기까지. */
+    CODEX_STEER: Record<string, never>;
+    /** 가짜 peer의 요청 기록 읽기. */
+    CODEX_PEER_LOG_READ: Record<string, never>;
+    /** 가짜 peer에 붙잡아 둔 답을 놓아 주는 파일 쓰기. */
+    CODEX_PEER_RELEASE: Record<string, never>;
+    /** 가짜 peer가 요청을 받기까지. */
+    CODEX_PEER_ARRIVED: Record<string, never>;
+    /** 제품이 턴의 답을 받아 턴이 시작되었다고 알리기까지. */
+    CODEX_TURN_STARTED: Record<string, never>;
+  }
+}
+
+const folders = testFolders({ tier: "process" });
 const providers = providerOwnership(folders);
 const createCodexProvider = providers.owning(
   unownedCodexProvider,
   codexCallLimits
 );
-it(
-  "initializes an app-server, runs a turn, and keeps unreported usage null",
-  async () => {
-    const dataDir = await folders.within(
-      folders.make("codex-test-"),
-      folderMakeMs,
-      "the test folder was not made"
-    );
-    const provider = createCodexProvider({
-      dataDir,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/replay.mjs"),
-        path.resolve("test-fixtures/codex-finish.synthetic.json"),
-      ],
-    });
-    const result = await folders.within(
-      provider.adapter.execute(request(), {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      }),
-      codexCallLimits.execute,
-      "the run did not end"
-    );
-    expect(result.stopReason).toBe("completed");
-    expect(result.nextSession?.id).toBe("thread-one");
-    expect(result.usage).toEqual({
-      inputTokens: 9,
-      outputTokens: 5,
-      cacheReadTokens: 3,
-      cacheWriteTokens: null,
-      costUsd: null,
-    });
-  },
-  runnerMs([folderMakeMs, codexCallLimits.execute])
-);
-it(
-  "accepts steering only after the expected turn acknowledgment",
-  async () => {
-    const dataDir = await folders.within(
-      folders.make("codex-steer-"),
-      folderMakeMs,
-      "the steer folder was not made"
-    );
-    const provider = createCodexProvider({
-      dataDir,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/replay.mjs"),
-        path.resolve("test-fixtures/codex-steer.synthetic.json"),
-      ],
-    });
-    const input = request();
-    const message = {
-      runId: input.identity.runId,
-      messageId: crypto.randomUUID(),
-      conversationId: crypto.randomUUID(),
-      body: "추가 검증",
-    };
-    expect(provider.adapter.capabilities.steer).toBe(true);
-    const result = await folders.within(
-      provider.adapter.execute(input, {
-        signal: new AbortController().signal,
-        emit: async () => {
-          expect(
-            await folders.within(
-              required(provider.adapter, "steer")(message),
-              codexCallLimits.steer,
-              "the steer did not end"
-            )
-          ).toBe("accepted");
-        },
-      }),
-      codexCallLimits.execute,
-      "the run did not end"
-    );
-    expect(result.stopReason).toBe("completed");
-    expect(
-      await folders.within(
-        required(provider.adapter, "steer")(message),
-        codexCallLimits.steer,
-        "the steer did not end"
-      )
-    ).toBe("rejected");
-  },
-  runnerMs([
-    folderMakeMs,
-    codexCallLimits.execute,
-    codexCallLimits.steer,
-    codexCallLimits.steer,
-  ])
-);
-it(
-  "resumes the requested thread and reports only this attempt usage",
-  async () => {
-    const dataDir = await folders.within(
-      folders.make("codex-resume-"),
-      folderMakeMs,
-      "the resume folder was not made"
-    );
-    const provider = createCodexProvider({
-      dataDir,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/replay.mjs"),
-        path.resolve("test-fixtures/codex-resume.synthetic.json"),
-      ],
-    });
-    const input = request();
-    input.previousSession = {
-      id: "thread-one",
-      tokens: { inputTokens: 8, outputTokens: 1, cachedInputTokens: 2 },
-    };
-    const result = await folders.within(
-      provider.adapter.execute(input, {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      }),
-      codexCallLimits.execute,
-      "the run did not end"
-    );
-    expect(result.stopReason).toBe("completed");
-    expect(result.usage).toEqual({
-      inputTokens: 3,
-      outputTokens: 4,
-      cacheReadTokens: 1,
-      cacheWriteTokens: null,
-      costUsd: null,
-    });
-  },
-  runnerMs([folderMakeMs, codexCallLimits.execute])
-);
-it(
-  "checks version and product login without starting a model turn",
-  async () => {
-    const dataDir = await folders.within(
-      folders.make("codex-readiness-"),
-      folderMakeMs,
-      "the readiness folder was not made"
-    );
-    const provider = createCodexProvider({
-      dataDir,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/replay.mjs"),
-        path.resolve("test-fixtures/codex-finish.synthetic.json"),
-      ],
-    });
-    expect(
-      await folders.within(
-        provider.adapter.checkReadiness(new AbortController().signal),
-        codexCallLimits.checkReadiness,
-        "the readiness check did not end"
-      )
-    ).toEqual({ status: "unknown", reason: "credentials_unverified" });
-  },
-  runnerMs([folderMakeMs, codexCallLimits.checkReadiness])
-);
-it(
-  "runs the exec alternative with steering explicitly unsupported",
-  async () => {
-    const dataDir = await folders.within(
-      folders.make("codex-exec-"),
-      folderMakeMs,
-      "the exec folder was not made"
-    );
-    const provider = createCodexProvider({
-      dataDir,
-      mode: "exec",
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/replay.mjs"),
-        path.resolve("test-fixtures/codex-exec.synthetic.json"),
-      ],
-    });
-    expect(provider.adapter.capabilities.steer).toBe(false);
-    expect(provider.adapter.steer).toBeUndefined();
-    const result = await folders.within(
-      provider.adapter.execute(request(), {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      }),
-      codexCallLimits.execute,
-      "the run did not end"
-    );
-    expect(result.stopReason).toBe("completed");
-    expect(result.nextSession?.id).toBe("exec-thread");
-    expect(result.usage).toEqual({
-      inputTokens: 9,
-      outputTokens: 5,
-      cacheReadTokens: 3,
-      cacheWriteTokens: null,
-      costUsd: null,
-    });
-  },
-  runnerMs([folderMakeMs, codexCallLimits.execute])
-);
-it(
-  "reads the app-server model catalog without starting a model turn",
-  async () => {
-    const root = await folders.within(
-      folders.make("codex-catalog-"),
-      folderMakeMs,
-      "the catalog folder was not made"
-    );
-    const fixture = path.join(root, "catalog.json");
-    await writeFile(
+it("initializes an app-server, runs a turn, and keeps unreported usage null", async () => {
+  const dataDir = await folders.within(
+    folders.make("codex-test-"),
+    "CODEX_FOLDER"
+  );
+  const provider = createCodexProvider({
+    dataDir,
+    command: [
+      process.execPath,
+      path.resolve("test-fixtures/replay.mjs"),
+      path.resolve("test-fixtures/codex-finish.synthetic.json"),
+    ],
+  });
+  const result = await folders.within(
+    provider.adapter.execute(request(), {
+      signal: new AbortController().signal,
+      emit: async () => {},
+    }),
+    "PROVIDER_EXECUTE"
+  );
+  expect(result.stopReason).toBe("completed");
+  expect(result.nextSession?.id).toBe("thread-one");
+  expect(result.usage).toEqual({
+    inputTokens: 9,
+    outputTokens: 5,
+    cacheReadTokens: 3,
+    cacheWriteTokens: null,
+    costUsd: null,
+  });
+});
+it("accepts steering only after the expected turn acknowledgment", async () => {
+  const dataDir = await folders.within(
+    folders.make("codex-steer-"),
+    "CODEX_FOLDER"
+  );
+  const provider = createCodexProvider({
+    dataDir,
+    command: [
+      process.execPath,
+      path.resolve("test-fixtures/replay.mjs"),
+      path.resolve("test-fixtures/codex-steer.synthetic.json"),
+    ],
+  });
+  const input = request();
+  const message = {
+    runId: input.identity.runId,
+    messageId: crypto.randomUUID(),
+    conversationId: crypto.randomUUID(),
+    body: "추가 검증",
+  };
+  expect(provider.adapter.capabilities.steer).toBe(true);
+  const result = await folders.within(
+    provider.adapter.execute(input, {
+      signal: new AbortController().signal,
+      emit: async () => {
+        expect(
+          await folders.within(
+            required(provider.adapter, "steer")(message),
+            "CODEX_STEER"
+          )
+        ).toBe("accepted");
+      },
+    }),
+    "PROVIDER_EXECUTE"
+  );
+  expect(result.stopReason).toBe("completed");
+  expect(
+    await folders.within(
+      required(provider.adapter, "steer")(message),
+      "CODEX_STEER"
+    )
+  ).toBe("rejected");
+});
+it("resumes the requested thread and reports only this attempt usage", async () => {
+  const dataDir = await folders.within(
+    folders.make("codex-resume-"),
+    "CODEX_FOLDER"
+  );
+  const provider = createCodexProvider({
+    dataDir,
+    command: [
+      process.execPath,
+      path.resolve("test-fixtures/replay.mjs"),
+      path.resolve("test-fixtures/codex-resume.synthetic.json"),
+    ],
+  });
+  const input = request();
+  input.previousSession = {
+    id: "thread-one",
+    tokens: { inputTokens: 8, outputTokens: 1, cachedInputTokens: 2 },
+  };
+  const result = await folders.within(
+    provider.adapter.execute(input, {
+      signal: new AbortController().signal,
+      emit: async () => {},
+    }),
+    "PROVIDER_EXECUTE"
+  );
+  expect(result.stopReason).toBe("completed");
+  expect(result.usage).toEqual({
+    inputTokens: 3,
+    outputTokens: 4,
+    cacheReadTokens: 1,
+    cacheWriteTokens: null,
+    costUsd: null,
+  });
+});
+it("checks version and product login without starting a model turn", async () => {
+  const dataDir = await folders.within(
+    folders.make("codex-readiness-"),
+    "CODEX_FOLDER"
+  );
+  const provider = createCodexProvider({
+    dataDir,
+    command: [
+      process.execPath,
+      path.resolve("test-fixtures/replay.mjs"),
+      path.resolve("test-fixtures/codex-finish.synthetic.json"),
+    ],
+  });
+  expect(
+    await folders.within(
+      provider.adapter.checkReadiness(new AbortController().signal),
+      "CODEX_READINESS"
+    )
+  ).toEqual({ status: "unknown", reason: "credentials_unverified" });
+});
+it("runs the exec alternative with steering explicitly unsupported", async () => {
+  const dataDir = await folders.within(
+    folders.make("codex-exec-"),
+    "CODEX_FOLDER"
+  );
+  const provider = createCodexProvider({
+    dataDir,
+    mode: "exec",
+    command: [
+      process.execPath,
+      path.resolve("test-fixtures/replay.mjs"),
+      path.resolve("test-fixtures/codex-exec.synthetic.json"),
+    ],
+  });
+  expect(provider.adapter.capabilities.steer).toBe(false);
+  expect(provider.adapter.steer).toBeUndefined();
+  const result = await folders.within(
+    provider.adapter.execute(request(), {
+      signal: new AbortController().signal,
+      emit: async () => {},
+    }),
+    "PROVIDER_EXECUTE"
+  );
+  expect(result.stopReason).toBe("completed");
+  expect(result.nextSession?.id).toBe("exec-thread");
+  expect(result.usage).toEqual({
+    inputTokens: 9,
+    outputTokens: 5,
+    cacheReadTokens: 3,
+    cacheWriteTokens: null,
+    costUsd: null,
+  });
+});
+it("reads the app-server model catalog without starting a model turn", async () => {
+  const root = await folders.within(
+    folders.make("codex-catalog-"),
+    "CODEX_FOLDER"
+  );
+  const fixture = path.join(root, "catalog.json");
+  await folders.step("CODEX_FIXTURE_WRITE", () =>
+    writeFile(
       fixture,
       JSON.stringify({
         version: "codex-cli 9.9.9",
@@ -273,25 +256,23 @@ it(
           { exit: 0 },
         ],
       })
-    );
-    const provider = createCodexProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/replay.mjs"),
-        fixture,
-      ],
-    });
-    expect(
-      await folders.within(
-        required(provider, "listModels")(new AbortController().signal),
-        codexCallLimits.listModels,
-        "the model list did not end"
-      )
-    ).toEqual([{ id: "model-one", label: "Model One" }]);
-  },
-  runnerMs([folderMakeMs, codexCallLimits.listModels])
-);
+    )
+  );
+  const provider = createCodexProvider({
+    dataDir: root,
+    command: [
+      process.execPath,
+      path.resolve("test-fixtures/replay.mjs"),
+      fixture,
+    ],
+  });
+  expect(
+    await folders.within(
+      required(provider, "listModels")(new AbortController().signal),
+      "CODEX_LIST_MODELS"
+    )
+  ).toEqual([{ id: "model-one", label: "Model One" }]);
+});
 
 type Saved = Record<string, number | string | null>;
 describe("usage numbers outside the contract", () => {
@@ -303,22 +284,25 @@ describe("usage numbers outside the contract", () => {
   ) {
     const root = await folders.within(
       folders.make("codex-usage-"),
-      folderMakeMs,
-      "the usage folder was not made"
+      "CODEX_FOLDER"
     );
     const source = path.resolve(
       mode === "exec"
         ? "test-fixtures/codex-exec.synthetic.json"
         : "test-fixtures/codex-resume.synthetic.json"
     );
-    const fixture = JSON.parse(await readFile(source, "utf8"));
+    const fixture = JSON.parse(
+      await folders.step("CODEX_FIXTURE_READ", () => readFile(source, "utf8"))
+    );
     for (const step of fixture.steps) {
       if (step.frame?.method === "thread/tokenUsage/updated")
         step.frame.params.tokenUsage.total = totals;
       if (step.frame?.type === "turn.completed") step.frame.usage = totals;
     }
     const file = path.join(root, "fixture.json");
-    await writeFile(file, JSON.stringify(fixture));
+    await folders.step("CODEX_FIXTURE_WRITE", () =>
+      writeFile(file, JSON.stringify(fixture))
+    );
     const input = request();
     input.previousSession = { id: "thread-one", tokens: saved };
     return folders.within(
@@ -334,131 +318,110 @@ describe("usage numbers outside the contract", () => {
         signal: new AbortController().signal,
         emit: async () => {},
       }),
-      codexCallLimits.execute,
-      "the run did not end"
+      "PROVIDER_EXECUTE"
     );
   }
   const warnings = () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warn = ownedSpy(folders, () =>
+      vi.spyOn(console, "warn")
+    ).mockImplementation(() => {});
     return {
       lines: () => warn.mock.calls.map((call) => call.join(" ")),
-      [Symbol.dispose]: () => warn.mockRestore(),
     };
   };
 
-  it(
-    "does not take a decreased total as zero and keeps a cache larger than the input",
-    async () => {
-      using warn = warnings();
-      const result = await run(
-        "app-server",
-        { inputTokens: 100, outputTokens: 90, cachedInputTokens: 120 },
-        { outputTokens: 100 }
-      );
-      expect(result.stopReason).toBe("completed");
-      expect(result.nextSession?.id).toBe("thread-one");
-      expect(result.usage).toEqual({
-        inputTokens: null,
-        outputTokens: null,
-        cacheReadTokens: 120,
-        cacheWriteTokens: null,
-        costUsd: null,
-      });
-      expect(warn.lines()).toEqual([
-        expect.stringMatching(/inputTokens.*negative_result/),
-        expect.stringMatching(/outputTokens.*negative_result/),
-      ]);
-    },
-    runnerMs([folderMakeMs, codexCallLimits.execute])
-  );
+  it("does not take a decreased total as zero and keeps a cache larger than the input", async () => {
+    const warn = warnings();
+    const result = await run(
+      "app-server",
+      { inputTokens: 100, outputTokens: 90, cachedInputTokens: 120 },
+      { outputTokens: 100 }
+    );
+    expect(result.stopReason).toBe("completed");
+    expect(result.nextSession?.id).toBe("thread-one");
+    expect(result.usage).toEqual({
+      inputTokens: null,
+      outputTokens: null,
+      cacheReadTokens: 120,
+      cacheWriteTokens: null,
+      costUsd: null,
+    });
+    expect(warn.lines()).toEqual([
+      expect.stringMatching(/inputTokens.*negative_result/),
+      expect.stringMatching(/outputTokens.*negative_result/),
+    ]);
+  });
 
-  it(
-    "leaves a bad cache and the input that needs it unreported, and the next run does not read the bad total as unreported",
-    async () => {
-      using warn = warnings();
-      const first = await run(
-        "app-server",
-        { inputTokens: 10, outputTokens: 4, cachedInputTokens: 1.5 },
-        {}
-      );
-      expect(first.stopReason).toBe("completed");
-      expect(first.usage).toEqual({
-        inputTokens: null,
-        outputTokens: 4,
-        cacheReadTokens: null,
-        cacheWriteTokens: null,
-        costUsd: null,
-      });
-      expect(warn.lines()).toEqual([
-        expect.stringMatching(/inputTokens.*invalid_operand/),
-        expect.stringMatching(/cacheReadTokens.*invalid_value/),
-      ]);
-      const second = await run(
-        "app-server",
-        { inputTokens: 20, outputTokens: 9, cachedInputTokens: 6 },
-        first.nextSession!.tokens as Saved
-      );
-      expect(second.usage).toEqual({
-        inputTokens: null,
-        outputTokens: 5,
-        cacheReadTokens: null,
-        cacheWriteTokens: null,
-        costUsd: null,
-      });
-    },
-    runnerMs([
-      folderMakeMs,
-      codexCallLimits.execute,
-      folderMakeMs,
-      codexCallLimits.execute,
-    ])
-  );
+  it("leaves a bad cache and the input that needs it unreported, and the next run does not read the bad total as unreported", async () => {
+    const warn = warnings();
+    const first = await run(
+      "app-server",
+      { inputTokens: 10, outputTokens: 4, cachedInputTokens: 1.5 },
+      {}
+    );
+    expect(first.stopReason).toBe("completed");
+    expect(first.usage).toEqual({
+      inputTokens: null,
+      outputTokens: 4,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      costUsd: null,
+    });
+    expect(warn.lines()).toEqual([
+      expect.stringMatching(/inputTokens.*invalid_operand/),
+      expect.stringMatching(/cacheReadTokens.*invalid_value/),
+    ]);
+    const second = await run(
+      "app-server",
+      { inputTokens: 20, outputTokens: 9, cachedInputTokens: 6 },
+      first.nextSession!.tokens as Saved
+    );
+    expect(second.usage).toEqual({
+      inputTokens: null,
+      outputTokens: 5,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      costUsd: null,
+    });
+  });
 
-  it(
-    "keeps reading an unreported baseline as zero, and a total as unreported when it was not reported",
-    async () => {
-      const result = await run(
-        "app-server",
-        { inputTokens: 12, outputTokens: 5 },
-        { inputTokens: 2, outputTokens: null }
-      );
-      expect(result.usage).toEqual({
-        inputTokens: 10,
-        outputTokens: 5,
-        cacheReadTokens: null,
-        cacheWriteTokens: null,
-        costUsd: null,
-      });
-    },
-    runnerMs([folderMakeMs, codexCallLimits.execute])
-  );
+  it("keeps reading an unreported baseline as zero, and a total as unreported when it was not reported", async () => {
+    const result = await run(
+      "app-server",
+      { inputTokens: 12, outputTokens: 5 },
+      { inputTokens: 2, outputTokens: null }
+    );
+    expect(result.usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      costUsd: null,
+    });
+  });
 
-  it(
-    "applies the same rules to the exec alternative",
-    async () => {
-      using _ = warnings();
-      const result = await run(
-        "exec",
-        {
-          input_tokens: 100,
-          cached_input_tokens: 120,
-          output_tokens: Number.MAX_SAFE_INTEGER + 1,
-          cache_write_input_tokens: 3,
-        },
-        { input_tokens: 0, cache_write_input_tokens: 5 }
-      );
-      expect(result.stopReason).toBe("completed");
-      expect(result.nextSession?.id).toBe("exec-thread");
-      expect(result.usage).toEqual({
-        inputTokens: null,
-        outputTokens: null,
-        cacheReadTokens: 120,
-        cacheWriteTokens: null,
-        costUsd: null,
-      });
-    },
-    runnerMs([folderMakeMs, codexCallLimits.execute])
-  );
+  it("applies the same rules to the exec alternative", async () => {
+    warnings();
+    const result = await run(
+      "exec",
+      {
+        input_tokens: 100,
+        cached_input_tokens: 120,
+        output_tokens: Number.MAX_SAFE_INTEGER + 1,
+        cache_write_input_tokens: 3,
+      },
+      { input_tokens: 0, cache_write_input_tokens: 5 }
+    );
+    expect(result.stopReason).toBe("completed");
+    expect(result.nextSession?.id).toBe("exec-thread");
+    expect(result.usage).toEqual({
+      inputTokens: null,
+      outputTokens: null,
+      cacheReadTokens: 120,
+      cacheWriteTokens: null,
+      costUsd: null,
+    });
+  });
 
   /** The resumed exchange that reports a total and then stops before the turn completes. */
   async function unfinished(
@@ -467,13 +430,14 @@ describe("usage numbers outside the contract", () => {
   ) {
     const root = await folders.within(
       folders.make("codex-usage-"),
-      folderMakeMs,
-      "the usage folder was not made"
+      "CODEX_FOLDER"
     );
     const fixture = JSON.parse(
-      await readFile(
-        path.resolve("test-fixtures/codex-resume.synthetic.json"),
-        "utf8"
+      await folders.step("CODEX_FIXTURE_READ", () =>
+        readFile(
+          path.resolve("test-fixtures/codex-resume.synthetic.json"),
+          "utf8"
+        )
       )
     );
     const steps: Record<string, any>[] = fixture.steps;
@@ -492,7 +456,9 @@ describe("usage numbers outside the contract", () => {
     );
     if (ending === "exit") fixture.steps.push({ exit: 1 });
     const file = path.join(root, "fixture.json");
-    await writeFile(file, JSON.stringify(fixture));
+    await folders.step("CODEX_FIXTURE_WRITE", () =>
+      writeFile(file, JSON.stringify(fixture))
+    );
     const input = request();
     input.previousSession = { id: "thread-one", tokens: { inputTokens: 2 } };
     const controller = new AbortController();
@@ -510,69 +476,49 @@ describe("usage numbers outside the contract", () => {
           if (ending === "cancel") controller.abort();
         },
       }),
-      codexCallLimits.execute,
-      "the run did not end"
+      "PROVIDER_EXECUTE"
     );
   }
 
-  it(
-    "keeps the total already reported when the run is cancelled before the turn completes",
-    async () => {
-      using _ = warnings();
-      const result = await unfinished("cancel", {
-        inputTokens: 12,
-        outputTokens: 5,
-        cachedInputTokens: 0.5,
-      });
-      expect(result.stopReason).toBe("cancelled");
-      expect(result.usage).toEqual({
-        inputTokens: null,
-        outputTokens: 5,
-        cacheReadTokens: null,
-        cacheWriteTokens: null,
-        costUsd: null,
-      });
-    },
-    runnerMs([folderMakeMs, codexCallLimits.execute])
-  );
+  it("keeps the total already reported when the run is cancelled before the turn completes", async () => {
+    warnings();
+    const result = await unfinished("cancel", {
+      inputTokens: 12,
+      outputTokens: 5,
+      cachedInputTokens: 0.5,
+    });
+    expect(result.stopReason).toBe("cancelled");
+    expect(result.usage).toEqual({
+      inputTokens: null,
+      outputTokens: 5,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      costUsd: null,
+    });
+  });
 
-  it(
-    "keeps the total already reported when the program ends without completing the turn",
-    async () => {
-      const result = await unfinished("exit", {
-        inputTokens: 12,
-        outputTokens: 5,
-        cachedInputTokens: 3,
-      });
-      expect(result.stopReason).toBe("failed");
-      expect(result.usage).toEqual({
-        inputTokens: 7,
-        outputTokens: 5,
-        cacheReadTokens: 3,
-        cacheWriteTokens: null,
-        costUsd: null,
-      });
-    },
-    runnerMs([folderMakeMs, codexCallLimits.execute])
-  );
+  it("keeps the total already reported when the program ends without completing the turn", async () => {
+    const result = await unfinished("exit", {
+      inputTokens: 12,
+      outputTokens: 5,
+      cachedInputTokens: 3,
+    });
+    expect(result.stopReason).toBe("failed");
+    expect(result.usage).toEqual({
+      inputTokens: 7,
+      outputTokens: 5,
+      cacheReadTokens: 3,
+      cacheWriteTokens: null,
+      costUsd: null,
+    });
+  });
 });
 
 describe("one app-server connection per call", () => {
-  // 가짜 app-server는 연결을 쥐고 돈다. 정리가 끄지 못한 프로그램은 연결이 열려 있음을 본 직후에만 그 번호로 끈다. 끝난 번호는 다른
-  // 프로그램에 다시 쓰일 수 있다.
-  /** 이 파일 수명의 소유자: 자손이 쥐는 연결의 서버(lifelines). 시험마다의 정리 뒤에도 살아 있어야 해 파일 끝에 닫는다. */
-  const suite = testFolders(afterAll);
-  let lifelines: LifelineWatch;
-  beforeAll(async () => {
-    lifelines = await acquireLifelines(suite);
-  }, listenerListenMs + outerMarginMs);
   let setups = 0;
-  /** 정리가 끝나는 중인 프로그램의 연결 닫힘을 기다리는 시간. 그 뒤 끈 프로그램의 닫힘은 정리 단계의 남은 기한 안에서 기다린다. */
-  const endingMs = 3_000;
   type Step = {
     /** Answer only once the test calls `release` with this name. */
     holdUntil?: string;
-    delayMs?: number;
     result?: unknown;
     error?: unknown;
     silent?: boolean;
@@ -580,28 +526,28 @@ describe("one app-server connection per call", () => {
     exit?: number;
   };
   /** With a `clock`, the request limits run on it instead of real time. */
-  /** 시험이 제품 기본값과 다른 시한(`timeouts`)을 주면 `callLimits`는 그 시한에서 센 객체이고, 본문도 같은 객체의 칸으로 기다린다. */
   async function scripted(
     steps: Record<string, Step[]>,
     timeouts?: CodexOptions["timeouts"],
-    clock?: Clock,
-    callLimits: CallLimits = codexCallLimits
+    clock?: Clock
   ) {
+    const lifelines = await acquireLifelines(folders);
     const root = await folders.within(
       folders.make("codex-lifetime-"),
-      folderMakeMs,
-      "the lifetime folder was not made"
+      "CODEX_FOLDER"
     );
     const log = path.join(root, "received.jsonl");
     const script = path.join(root, "script.json");
     const prefix = `codex-peer-${++setups}-`;
-    await writeFile(
-      script,
-      JSON.stringify({
-        log,
-        steps,
-        lifeline: { module: lifelines.module, port: lifelines.port, prefix },
-      })
+    await folders.step("CODEX_FIXTURE_WRITE", () =>
+      writeFile(
+        script,
+        JSON.stringify({
+          log,
+          steps,
+          lifeline: { module: lifelines.module, port: lifelines.port, prefix },
+        })
+      )
     );
     const provider = providers.ownProvider(
       unownedCodexProvider({
@@ -614,15 +560,13 @@ describe("one app-server connection per call", () => {
         ...(timeouts ? { timeouts } : {}),
         ...(clock ? { clock } : {}),
       }),
-      callLimits
+      codexCallLimits
     );
     // 프로그램이 뜨기 전에는 기록이 없다.
     const lines = async () =>
       (
-        await orIfMissing(
-          () => readFile(log, "utf8"),
-          hasErrorCode("ENOENT"),
-          ""
+        await folders.step("CODEX_PEER_LOG_READ", () =>
+          orIfMissing(() => readFile(log, "utf8"), hasErrorCode("ENOENT"), "")
         )
       )
         .split("\n")
@@ -631,54 +575,45 @@ describe("one app-server connection per call", () => {
     const sent = async () =>
       (await lines()).filter((line) => line.pid === undefined);
     const methods = async () => (await sent()).map((line) => line.method);
-    /**
-     * 프로그램은 시작하자마자 연결을 쥐고 그 뒤에 요청 기록에 번호를 남기므로, 소유는 기록이 아니라 연결로 정한다.
-     * 살아 있음·끝남은 이 연결로 보고, 이름의 번호는 정리의 신호를 보낼 곳으로만 쓴다.
-     */
     const programs = () =>
       lifelines.names().filter((name) => name.startsWith(prefix));
     const allEnded = async () => {
       for (const name of programs()) await lifelines.closed(name);
     };
-    /**
-     * Waits until the program has received `count` requests of `method`. The bound covers starting the program on a slow machine;
-     * a handshake that never finishes fails here, not as the limit under test.
-     */
-    const arrived = async (method: string, count = 1) =>
-      expect
-        .poll(
-          async () =>
-            (await methods()).filter((m) => m === method).length >= count,
-          { timeout: 30_000, message: `${method} ×${count} never arrived` }
-        )
-        .toBe(true);
+    const peerLog = watchedFolder(folders, root, "the peer log watcher");
+    /** Waits until the program has received `count` requests of `method`. */
+    const arrived = (
+      method: string,
+      count: number,
+      stop: { run: Acquiring<unknown> }
+    ) =>
+      peerLog.until(
+        async () =>
+          (await methods()).filter((m) => m === method).length >= count,
+        "CODEX_PEER_ARRIVED",
+        { endsWith: stop.run }
+      );
     /** Lets the program answer the steps held with `holdUntil: name`. */
-    const release = (name: string) => writeFile(path.join(root, name), "");
+    const releaseFile = (name: string) => writeFile(path.join(root, name), "");
+    const release = (name: string) =>
+      folders.step("CODEX_PEER_RELEASE", () => releaseFile(name));
     // However the test ends, let every held answer go and see the programs end before the folder is removed.
     // Provider calls, registered later, stop first; a program still running is stopped and reported as a cleanup failure.
-    // The two waits share this step's deadline: programs already ending get at most `endingMs`, the stopped ones the rest.
     const held = Object.values(steps)
       .flat()
       .flatMap((step) => (step.holdUntil ? [step.holdUntil] : []));
     folders.own(async (deadline) => {
-      // 풀기 하나가 실패해도 나머지를 풀고 프로그램 확인으로 넘어가며, 그 실패는 마지막에 함께 알린다.
-      // 풀기마다 이 단계의 기한 안에서 기다려, 그 뒤 기한이 지나도 이미 난 풀기 실패가 기한 실패와 함께 드러난다.
       const unreleased = await attemptEach(
         held.map(
           (name) => () =>
-            deadline.within(release(name), `held answer ${name} to be let go`)
+            deadline.within(releaseFile(name), "CODEX_PEER_RELEASE", {
+              what: `held answer ${name} to be let go`,
+            })
         )
       );
       const mine = programs();
-      // 한 차례의 대기들은 끝 하나(`limit`: 기한의 몫이나 기한 그 자체)를 나눠 쓰고, 그 끝은 정리 단계의 기한을 넘지 않는다.
-      const closedBy =
-        (limit: { remainingMs(): number }) => (name: string) => () =>
-          deadline.within(
-            lifelines.closed(name, Math.max(1, limit.remainingMs())),
-            `lifeline ${name} to close`
-          );
       const late = await attemptEach(
-        mine.map(closedBy(deadline.part(endingMs)))
+        mine.map((name) => () => lifelineClosed(lifelines, name, deadline))
       );
       if (late.length === 0) {
         if (unreleased.length > 0)
@@ -696,7 +631,9 @@ describe("one app-server connection per call", () => {
             );
         })
       );
-      const unclosed = await attemptEach(left.map(closedBy(deadline)));
+      const unclosed = await attemptEach(
+        left.map((name) => () => lifelineClosed(lifelines, name, deadline))
+      );
       throw combinedFailure(
         [...unreleased, ...late, ...stopping, ...unclosed],
         `scripted programs ${left.join(", ")} still ran after the provider's calls ended; stopped them`
@@ -704,17 +641,8 @@ describe("one app-server connection per call", () => {
     }, "scripted programs");
     return { provider, sent, methods, allEnded, arrived, release };
   }
-  /**
-   * Whether `promise` has settled by now. A rejection fails `settled` with its own cause (the `race` takes late rejections
-   * too). Settling is a step the test can see; time passing is not.
-   */
-  const settled = async (promise: Promise<unknown>) =>
-    Promise.race([
-      promise.then(() => true),
-      new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
-    ]);
-  /** Starting the program and answering the handshake take longer than the request limit under test. */
-  const slowHandshake = { initialize: [{ delayMs: 2_500 }] };
+  /** Handshake the test releases after it has started a call. */
+  const slowHandshake = { initialize: [{ holdUntil: "handshake" }] };
   const page = (models: string[], nextCursor: string | null) => ({
     result: {
       data: models.map((model) => ({
@@ -726,34 +654,29 @@ describe("one app-server connection per call", () => {
   });
 
   describe("the model list", () => {
-    it(
-      "follows every page and starts no model turn",
-      async () => {
-        const t = await scripted({
-          "model/list": [page(["one"], "next"), page(["two"], null)],
-        });
-        expect(
-          await folders.within(
-            required(t.provider, "listModels")(new AbortController().signal),
-            codexCallLimits.listModels,
-            "the model list did not end"
-          )
-        ).toEqual([
-          { id: "one", label: "ONE" },
-          { id: "two", label: "TWO" },
-        ]);
-        const sent = await t.sent();
-        expect(sent.map((frame) => frame.method)).toEqual([
-          "initialize",
-          "initialized",
-          "model/list",
-          "model/list",
-        ]);
-        expect(sent[3]!.params.cursor).toBe("next");
-        await t.allEnded();
-      },
-      runnerMs([folderMakeMs, codexCallLimits.listModels])
-    );
+    it("follows every page and starts no model turn", async () => {
+      const t = await scripted({
+        "model/list": [page(["one"], "next"), page(["two"], null)],
+      });
+      expect(
+        await folders.within(
+          required(t.provider, "listModels")(new AbortController().signal),
+          "CODEX_LIST_MODELS"
+        )
+      ).toEqual([
+        { id: "one", label: "ONE" },
+        { id: "two", label: "TWO" },
+      ]);
+      const sent = await t.sent();
+      expect(sent.map((frame) => frame.method)).toEqual([
+        "initialize",
+        "initialized",
+        "model/list",
+        "model/list",
+      ]);
+      expect(sent[3]!.params.cursor).toBe("next");
+      await t.allEnded();
+    });
 
     it.each([
       ["an error", { error: { code: -32000, message: "no" } }],
@@ -767,8 +690,7 @@ describe("one app-server connection per call", () => {
         expect(
           await folders.within(
             required(t.provider, "listModels")(new AbortController().signal),
-            codexCallLimits.listModels,
-            "the model list did not end"
+            "CODEX_LIST_MODELS"
           )
         ).toEqual([]);
         expect(await t.methods()).toEqual([
@@ -778,79 +700,60 @@ describe("one app-server connection per call", () => {
           "model/list",
         ]);
         await t.allEnded();
-      },
-      runnerMs([folderMakeMs, codexCallLimits.listModels])
+      }
     );
 
-    it(
-      "keeps one deadline for the whole list instead of starting it again for each page",
-      async () => {
-        // Each page takes 2.5 s on the test clock, well within the 4 s deadline, but the two together do not. The slow handshake
-        // takes no time on that clock, so the deadline ends at the second page, not at the start.
-        const clock = manualClock();
-        const t = await scripted(
-          {
-            ...slowHandshake,
-            "model/list": [
-              { ...page(["one"], "next"), holdUntil: "first" },
-              { ...page(["two"], null), holdUntil: "second" },
-            ],
-          },
-          { modelList: 4_000 },
-          clock
-        );
-        const listed = awaitedLater(
-          required(t.provider, "listModels")(new AbortController().signal)
-        );
-        await t.arrived("model/list", 1);
-        clock.advance(2_500);
-        await t.release("first");
-        await t.arrived("model/list", 2);
-        clock.advance(2_500);
-        // A deadline started again for the second page would still have 1.5 s left and take this answer.
-        await t.release("second");
-        expect(
-          await folders.within(
-            listed,
-            codexCallLimits.listModels,
-            "the model list did not end"
-          )
-        ).toEqual([]);
-        expect(await t.methods()).toEqual([
-          "initialize",
-          "initialized",
-          "model/list",
-          "model/list",
-        ]);
-        await t.allEnded();
-      },
-      runnerMs([folderMakeMs, codexCallLimits.listModels])
-    );
+    it("keeps one deadline for the whole list instead of starting it again for each page", async () => {
+      // Each page takes 2.5 s on the test clock, well within the 4 s deadline, but the two together do not. The slow handshake
+      // takes no time on that clock, so the deadline ends at the second page, not at the start.
+      const clock = manualClock();
+      const t = await scripted(
+        {
+          ...slowHandshake,
+          "model/list": [
+            { ...page(["one"], "next"), holdUntil: "first" },
+            { ...page(["two"], null), holdUntil: "second" },
+          ],
+        },
+        { modelList: 4_000 },
+        clock
+      );
+      const listed = awaitedLater(
+        required(t.provider, "listModels")(new AbortController().signal)
+      );
+      await t.arrived("initialize", 1, { run: listed });
+      await t.release("handshake");
+      await t.arrived("model/list", 1, { run: listed });
+      clock.advance(2_500);
+      await t.release("first");
+      await t.arrived("model/list", 2, { run: listed });
+      clock.advance(2_500);
+      // A deadline started again for the second page would still have 1.5 s left and take this answer.
+      await t.release("second");
+      expect(await folders.within(listed, "CODEX_LIST_MODELS")).toEqual([]);
+      expect(await t.methods()).toEqual([
+        "initialize",
+        "initialized",
+        "model/list",
+        "model/list",
+      ]);
+      await t.allEnded();
+    });
 
-    it(
-      "stops at once when cancelled while waiting for a page",
-      async () => {
-        const t = await scripted({
-          "model/list": [page(["one"], "next"), { silent: true }],
-        });
-        const cancel = new AbortController();
-        const listed = awaitedLater(
-          required(t.provider, "listModels")(cancel.signal)
-        );
-        await t.arrived("model/list", 2);
-        cancel.abort();
-        // The default limit (60 s) is past the test limit, so returning at all is returning at once.
-        expect(
-          await folders.within(
-            listed,
-            codexCallLimits.listModels,
-            "the model list did not end"
-          )
-        ).toEqual([]);
-        await t.allEnded();
-      },
-      runnerMs([folderMakeMs, codexCallLimits.listModels])
-    );
+    it("stops at once when cancelled while waiting for a page", async () => {
+      const t = await scripted({
+        "model/list": [page(["one"], "next"), { silent: true }],
+      });
+      const cancel = new AbortController();
+      const listed = awaitedLater(
+        required(t.provider, "listModels")(cancel.signal)
+      );
+      await t.arrived("model/list", 2, { run: listed });
+      cancel.abort();
+      // The default limit (60 s) is past the test limit, so returning at all is returning at once.
+      expect(await folders.within(listed, "CODEX_LIST_MODELS")).toEqual([]);
+      await t.allEnded();
+    });
   });
 
   describe("a run", () => {
@@ -879,7 +782,7 @@ describe("one app-server connection per call", () => {
       };
       return input;
     };
-    const watch = () => {
+    const watch = (extra?: (activity: unknown) => void) => {
       const progress: string[] = [];
       let returned = false,
         late = 0;
@@ -891,6 +794,7 @@ describe("one app-server connection per call", () => {
             if (returned) late++;
             const { type, text } = activity as { type: string; text?: string };
             if (type === "progress") progress.push(text!);
+            extra?.(activity);
           },
         }),
         returned: () => {
@@ -900,116 +804,96 @@ describe("one app-server connection per call", () => {
       };
     };
 
-    it(
-      "fails when an ordinary request goes unanswered, without sending it again",
-      async () => {
-        const clock = manualClock();
-        const t = await scripted(
-          { ...slowHandshake, "thread/start": [{ silent: true }] },
-          { request: 2_000 },
-          clock
-        );
-        const running = awaitedLater(
-          t.provider.adapter.execute(request(), {
-            signal: new AbortController().signal,
-            emit: async () => {},
-          })
-        );
-        await t.arrived("thread/start");
-        // The run waits on the unanswered request until its limit runs out, and fails only then.
-        clock.advance(1_999);
-        expect(await settled(running)).toBe(false);
-        clock.advance(1);
-        const result = await folders.within(
-          running,
-          codexCallLimits.execute,
-          "the run did not end"
-        );
-        expect(result.stopReason).toBe("failed");
-        expect(await t.methods()).toEqual([
-          "initialize",
-          "initialized",
-          "thread/start",
-        ]);
-        await t.allEnded();
-      },
-      runnerMs([folderMakeMs, codexCallLimits.execute])
-    );
+    it("fails when an ordinary request goes unanswered, without sending it again", async () => {
+      const clock = manualClock();
+      const t = await scripted(
+        { ...slowHandshake, "thread/start": [{ silent: true }] },
+        { request: 2_000 },
+        clock
+      );
+      const running = awaitedLater(
+        t.provider.adapter.execute(request(), {
+          signal: new AbortController().signal,
+          emit: async () => {},
+        })
+      );
+      await t.arrived("initialize", 1, { run: running });
+      await t.release("handshake");
+      await t.arrived("thread/start", 1, { run: running });
+      // The run waits on the unanswered request until its limit runs out, and fails only then.
+      clock.advance(1_999);
+      expect(clock.scheduled()).toEqual([2_000]);
+      clock.advance(1);
+      const result = await folders.within(running, "PROVIDER_EXECUTE");
+      expect(result.stopReason).toBe("failed");
+      expect(await t.methods()).toEqual([
+        "initialize",
+        "initialized",
+        "thread/start",
+      ]);
+      await t.allEnded();
+    });
 
-    it(
-      "fails at once, not after the request limit, when the program dies while a request waits",
-      async () => {
-        const t = await scripted({
-          "thread/start": [{ silent: true, exit: 1 }],
-        });
-        const result = await folders.within(
-          t.provider.adapter.execute(request(), {
-            signal: new AbortController().signal,
-            emit: async () => {},
-          }),
-          codexCallLimits.execute,
-          "the run did not end"
-        );
-        expect(result.stopReason).toBe("failed");
-        await t.allEnded();
-      },
-      runnerMs([folderMakeMs, codexCallLimits.execute])
-    );
+    it("fails at once, not after the request limit, when the program dies while a request waits", async () => {
+      const t = await scripted({
+        "thread/start": [{ silent: true, exit: 1 }],
+      });
+      const result = await folders.within(
+        t.provider.adapter.execute(request(), {
+          signal: new AbortController().signal,
+          emit: async () => {},
+        }),
+        "PROVIDER_EXECUTE"
+      );
+      expect(result.stopReason).toBe("failed");
+      await t.allEnded();
+    });
 
-    it(
-      "keeps the run when a steer goes unanswered, and does not send the steer again",
-      async () => {
-        // The one steer case on the real clock: the steer limit really runs out. The turn ends only after the record is read,
-        // which happens only after that limit, so the order does not depend on how fast the machine is.
-        const t = await scripted(
-          {
-            "thread/start": [thread],
-            "turn/start": [{ result: { turn: { id: "turn-one" } } }],
-            "turn/steer": [{ silent: true }],
-            "thread/read": [
-              {
-                result: { thread: { id: "thread-new", turns: [] } },
-                frames: turnThatCompletes("thread-new").frames,
-              },
-            ],
-          },
-          { steer: 200 }
-        );
-        const input = request();
-        let steered: Acquiring<unknown> | undefined;
-        const result = await folders.within(
-          t.provider.adapter.execute(input, {
-            signal: new AbortController().signal,
-            emit: async () => {
-              steered ??= required(
-                t.provider.adapter,
-                "steer"
-              )({
-                runId: input.identity.runId,
-                messageId: crypto.randomUUID(),
-                conversationId: crypto.randomUUID(),
-                body: "추가",
-              });
+    it("keeps the run when a steer goes unanswered, and does not send the steer again", async () => {
+      // The one steer case on the real clock: the steer limit really runs out. The turn ends only after the record is read,
+      // which happens only after that limit, so the order does not depend on how fast the machine is.
+      const t = await scripted(
+        {
+          "thread/start": [thread],
+          "turn/start": [{ result: { turn: { id: "turn-one" } } }],
+          "turn/steer": [{ silent: true }],
+          "thread/read": [
+            {
+              result: { thread: { id: "thread-new", turns: [] } },
+              frames: turnThatCompletes("thread-new").frames,
             },
-          }),
-          codexCallLimits.execute,
-          "the run did not end"
-        );
-        // Not answered is neither accepted nor refused: the delivery is unknown.
-        expect({
-          error: await folders.rejection(
-            steered!,
-            codexCallLimits.steer,
-            "the steer was not refused"
-          ),
-        }).toEqual({ error: failureOf(ProtocolTimeout) });
-        expect(result.stopReason).toBe("completed");
-        expect(
-          (await t.methods()).filter((m) => m === "turn/steer")
-        ).toHaveLength(1);
-      },
-      runnerMs([folderMakeMs, codexCallLimits.execute, codexCallLimits.steer])
-    );
+          ],
+        },
+        { steer: 200 }
+      );
+      const input = request();
+      let steered: Acquiring<unknown> | undefined;
+      const result = await folders.within(
+        t.provider.adapter.execute(input, {
+          signal: new AbortController().signal,
+          emit: async () => {
+            steered ??= required(
+              t.provider.adapter,
+              "steer"
+            )({
+              runId: input.identity.runId,
+              messageId: crypto.randomUUID(),
+              conversationId: crypto.randomUUID(),
+              body: "추가",
+            });
+          },
+        }),
+        "PROVIDER_EXECUTE"
+      );
+      // Not answered is neither accepted nor refused: the delivery is unknown.
+      expect({
+        error: await folders.rejection(steered!, "CODEX_STEER"),
+      }).toEqual({ error: failureOf(ProtocolTimeout) });
+      expect(result.stopReason).toBe("completed");
+      expect(
+        (await t.methods()).filter((m) => m === "turn/steer")
+      ).toHaveLength(1);
+    });
 
     describe("when a steer goes unanswered", () => {
       const messageId = "message-206";
@@ -1041,10 +925,6 @@ describe("one app-server connection per call", () => {
         frames: turnThatCompletes("thread-new").frames,
       });
       const limits = { steer: 200, steerRecord: 300 };
-      const steerLimits = {
-        ...codexCallLimits,
-        steer: limits.steer + limits.steerRecord + outerMarginMs,
-      } satisfies CallLimits;
       /**
        * By default the steer is never answered: its limit runs out once the program has it, and the record read decides.
        * The record limit runs out only when a test moves the clock on, so a slow answer is never taken for no answer.
@@ -1068,8 +948,7 @@ describe("one app-server connection per call", () => {
             ...(read ? { "thread/read": [read] } : {}),
           },
           limits,
-          clock,
-          steerLimits
+          clock
         );
         const input = request();
         let steered: Acquiring<unknown> | undefined;
@@ -1089,78 +968,59 @@ describe("one app-server connection per call", () => {
             },
           })
         );
-        await t.arrived("turn/steer");
+        await t.arrived("turn/steer", 1, { run });
         if (steer.silent) clock.advance(limits.steer);
         return { ...t, clock, run, steered: () => steered! };
       }
 
       /**
-       * The record answers 350 ms late in real time, past the 300 ms record limit.
-       * The limit runs on the test clock, so a slow answer is still read, not taken for none.
+       * 기록 응답은 요청이 도착한 것을 확인한 뒤 시험이 놓아 줄 때까지 붙잡혀 있다.
+       * 기록 제한은 시험 시계 위라 아직 지나지 않았으므로 그 답은 읽힌다.
        */
-      const slowRead = (step: Step): Step => ({ ...step, delayMs: 350 });
+      const heldRead = (step: Step): Step => ({
+        ...step,
+        holdUntil: "record",
+      });
+      /** 기록 요청이 도착하자마자 붙잡아 둔 답을 놓는다. */
+      const releaseRead = async (t: Awaited<ReturnType<typeof steerOnce>>) => {
+        await t.arrived("thread/read", 1, { run: t.run });
+        await t.release("record");
+      };
 
-      it(
-        "takes the steer as accepted when the conversation record holds its message number",
-        async () => {
-          const t = await steerOnce({
-            read: thenCompletes(slowRead(recordWith(null, messageId))),
-          });
-          expect(
-            await folders.within(
-              t.steered(),
-              steerLimits.steer,
-              "the steer did not end"
-            )
-          ).toBe("accepted");
-          expect(
-            (
-              await folders.within(
-                t.run,
-                steerLimits.execute,
-                "the run did not end"
-              )
-            ).stopReason
-          ).toBe("completed");
-          const methods = await t.methods();
-          expect(methods.filter((m) => m === "turn/steer")).toHaveLength(1);
-          expect(methods.filter((m) => m === "thread/read")).toHaveLength(1);
-          // Checking the record starts no model turn.
-          expect(methods.filter((m) => m === "turn/start")).toHaveLength(1);
-          const read = (await t.sent()).find((f) => f.method === "thread/read");
-          expect(read!.params).toEqual({
-            threadId: "thread-new",
-            includeTurns: true,
-          });
-        },
-        runnerMs([folderMakeMs, steerLimits.execute, steerLimits.steer])
-      );
+      it("takes the steer as accepted when the conversation record holds its message number", async () => {
+        const t = await steerOnce({
+          read: thenCompletes(heldRead(recordWith(null, messageId))),
+        });
+        await releaseRead(t);
+        expect(await folders.within(t.steered(), "CODEX_STEER")).toBe(
+          "accepted"
+        );
+        expect(
+          (await folders.within(t.run, "PROVIDER_EXECUTE")).stopReason
+        ).toBe("completed");
+        const methods = await t.methods();
+        expect(methods.filter((m) => m === "turn/steer")).toHaveLength(1);
+        expect(methods.filter((m) => m === "thread/read")).toHaveLength(1);
+        // Checking the record starts no model turn.
+        expect(methods.filter((m) => m === "turn/start")).toHaveLength(1);
+        const read = (await t.sent()).find((f) => f.method === "thread/read");
+        expect(read!.params).toEqual({
+          threadId: "thread-new",
+          includeTurns: true,
+        });
+      });
 
-      it(
-        "takes it as accepted when the number appears more than once",
-        async () => {
-          const t = await steerOnce({
-            read: thenCompletes(recordWith(messageId, messageId)),
-          });
-          expect(
-            await folders.within(
-              t.steered(),
-              steerLimits.steer,
-              "the steer did not end"
-            )
-          ).toBe("accepted");
-          expect(
-            (
-              await folders.within(
-                t.run,
-                steerLimits.execute,
-                "the run did not end"
-              )
-            ).stopReason
-          ).toBe("completed");
-        },
-        runnerMs([folderMakeMs, steerLimits.execute, steerLimits.steer])
-      );
+      it("takes it as accepted when the number appears more than once", async () => {
+        const t = await steerOnce({
+          read: thenCompletes(recordWith(messageId, messageId)),
+        });
+        expect(await folders.within(t.steered(), "CODEX_STEER")).toBe(
+          "accepted"
+        );
+        expect(
+          (await folders.within(t.run, "PROVIDER_EXECUTE")).stopReason
+        ).toBe("completed");
+      });
 
       const unknownCases: [string, Step][] = [
         ["holds no such message", recordWith(null)],
@@ -1171,122 +1031,69 @@ describe("one app-server connection per call", () => {
       it.each(unknownCases)(
         "keeps the delivery unknown when the record %s",
         async (_case, read) => {
-          // Late too, so the delivery stays unknown for what the record says, not because its limit ran out.
-          const t = await steerOnce({ read: thenCompletes(slowRead(read)) });
+          // 기록 답도 요청이 도착한 뒤에야 놓아, 기록 제한이 다 되어 답을 읽지 못한 것이 아니다.
+          const t = await steerOnce({ read: thenCompletes(heldRead(read)) });
+          await releaseRead(t);
+          expect(await folders.rejection(t.steered(), "CODEX_STEER")).toEqual(
+            failureOf(ProtocolTimeout)
+          );
           expect(
-            await folders.rejection(
-              t.steered(),
-              steerLimits.steer,
-              "the steer was not refused"
-            )
-          ).toEqual(failureOf(ProtocolTimeout));
-          expect(
-            (
-              await folders.within(
-                t.run,
-                steerLimits.execute,
-                "the run did not end"
-              )
-            ).stopReason
+            (await folders.within(t.run, "PROVIDER_EXECUTE")).stopReason
           ).toBe("completed");
-        },
-        runnerMs([folderMakeMs, steerLimits.execute, steerLimits.steer])
+        }
       );
 
-      it(
-        "leaves why the record could not be read when the delivery stays unknown",
-        async () => {
-          const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-          try {
-            const t = await steerOnce({
-              read: thenCompletes(
-                slowRead({ error: { code: -32600, message: "no" } })
-              ),
-            });
-            expect(
-              await folders.rejection(
-                t.steered(),
-                steerLimits.steer,
-                "the steer was not refused"
-              )
-            ).toEqual(failureOf(ProtocolTimeout));
-            expect(
-              (
-                await folders.within(
-                  t.run,
-                  steerLimits.execute,
-                  "the run did not end"
-                )
-              ).stopReason
-            ).toBe("completed");
-            expect(warned).toHaveBeenCalledWith(
-              expect.stringContaining("Codex thread record could not be read")
-            );
-          } finally {
-            warned.mockRestore();
-          }
-        },
-        runnerMs([folderMakeMs, steerLimits.execute, steerLimits.steer])
-      );
+      it("leaves why the record could not be read when the delivery stays unknown", async () => {
+        const warned = ownedSpy(folders, () =>
+          vi.spyOn(console, "warn")
+        ).mockImplementation(() => {});
+        const t = await steerOnce({
+          read: thenCompletes(
+            heldRead({ error: { code: -32600, message: "no" } })
+          ),
+        });
+        await releaseRead(t);
+        expect(await folders.rejection(t.steered(), "CODEX_STEER")).toEqual(
+          failureOf(ProtocolTimeout)
+        );
+        expect(
+          (await folders.within(t.run, "PROVIDER_EXECUTE")).stopReason
+        ).toBe("completed");
+        expect(warned).toHaveBeenCalledWith(
+          `${threadRecordUnreadWarning} (ProtocolRejection)`
+        );
+      });
 
-      it(
-        "keeps the delivery unknown, within both limits, when the record read goes unanswered",
-        async () => {
-          // The turn only ends once the test lets the read go, after both limits.
-          const t = await steerOnce({
-            read: thenCompletes({ silent: true, holdUntil: "turn-ends" }),
-          });
-          await t.arrived("thread/read");
-          // The steer limit has run out; the record limit runs out now. Nothing else moves the clock, so settling here is
-          // settling within the two limits.
-          t.clock.advance(limits.steerRecord);
-          expect(
-            await folders.rejection(
-              t.steered(),
-              steerLimits.steer,
-              "the steer was not refused"
-            )
-          ).toEqual(failureOf(ProtocolTimeout));
-          await t.release("turn-ends");
-          expect(
-            (
-              await folders.within(
-                t.run,
-                steerLimits.execute,
-                "the run did not end"
-              )
-            ).stopReason
-          ).toBe("completed");
-        },
-        runnerMs([folderMakeMs, steerLimits.execute, steerLimits.steer])
-      );
+      it("keeps the delivery unknown, within both limits, when the record read goes unanswered", async () => {
+        // The turn only ends once the test lets the read go, after both limits.
+        const t = await steerOnce({
+          read: thenCompletes({ silent: true, holdUntil: "turn-ends" }),
+        });
+        await t.arrived("thread/read", 1, { run: t.run });
+        // The steer limit has run out; the record limit runs out now. Nothing else moves the clock, so settling here is
+        // settling within the two limits.
+        t.clock.advance(limits.steerRecord);
+        expect(await folders.rejection(t.steered(), "CODEX_STEER")).toEqual(
+          failureOf(ProtocolTimeout)
+        );
+        await t.release("turn-ends");
+        expect(
+          (await folders.within(t.run, "PROVIDER_EXECUTE")).stopReason
+        ).toBe("completed");
+      });
 
-      it(
-        "does not read the record when the program refuses the steer",
-        async () => {
-          const t = await steerOnce({
-            steer: thenCompletes({ error: { code: -32600, message: "no" } }),
-          });
-          expect(
-            await folders.within(
-              t.steered(),
-              steerLimits.steer,
-              "the steer did not end"
-            )
-          ).toBe("rejected");
-          expect(
-            (
-              await folders.within(
-                t.run,
-                steerLimits.execute,
-                "the run did not end"
-              )
-            ).stopReason
-          ).toBe("completed");
-          expect(await t.methods()).not.toContain("thread/read");
-        },
-        runnerMs([folderMakeMs, steerLimits.execute, steerLimits.steer])
-      );
+      it("does not read the record when the program refuses the steer", async () => {
+        const t = await steerOnce({
+          steer: thenCompletes({ error: { code: -32600, message: "no" } }),
+        });
+        expect(await folders.within(t.steered(), "CODEX_STEER")).toBe(
+          "rejected"
+        );
+        expect(
+          (await folders.within(t.run, "PROVIDER_EXECUTE")).stopReason
+        ).toBe("completed");
+        expect(await t.methods()).not.toContain("thread/read");
+      });
 
       it.each([
         ["the run is cancelled", "cancel"],
@@ -1306,89 +1113,77 @@ describe("one app-server connection per call", () => {
                   }),
             cancel,
           });
-          await t.arrived("thread/read");
+          await t.arrived("thread/read", 1, { run: t.run });
           if (ending === "cancel") cancel.abort();
           // The record limit never runs out on the test clock, so settling at all is stopping at once.
-          expect(
-            await folders.rejection(
-              t.steered(),
-              steerLimits.steer,
-              "the steer was not refused"
-            )
-          ).toEqual(failureOf(ProtocolTimeout));
-          if (ending === "cancel") await t.release("after-cancel");
-          const result = await folders.within(
-            t.run,
-            steerLimits.execute,
-            "the run did not end"
+          expect(await folders.rejection(t.steered(), "CODEX_STEER")).toEqual(
+            failureOf(ProtocolTimeout)
           );
+          if (ending === "cancel") await t.release("after-cancel");
+          const result = await folders.within(t.run, "PROVIDER_EXECUTE");
           expect(result.stopReason).toBe(
             ending === "cancel" ? "cancelled" : "failed"
           );
           await t.allEnded();
-        },
-        runnerMs([folderMakeMs, steerLimits.execute, steerLimits.steer])
+        }
       );
     });
 
-    it(
-      "starts one new thread only when the program refuses the old one, with the usage counted from zero",
-      async () => {
-        const t = await scripted({
-          "thread/resume": [{ error: { code: -32600, message: "not found" } }],
-          "thread/start": [thread],
-          "turn/start": [turnThatCompletes("thread-new")],
-        });
-        const w = watch();
-        const result = await folders.within(
-          t.provider.adapter.execute(resumed(), w.control()),
-          codexCallLimits.execute,
-          "the run did not end"
-        );
-        expect(result.stopReason).toBe("completed");
-        expect(result.nextSession?.id).toBe("thread-new");
-        expect(result.usage).toMatchObject({ inputTokens: 4, outputTokens: 2 });
-        expect(
-          w.progress.filter((text) => text.includes("새 세션"))
-        ).toHaveLength(1);
-        expect(await t.methods()).toEqual([
-          "initialize",
-          "initialized",
-          "thread/resume",
-          "thread/start",
-          "turn/start",
-        ]);
-      },
-      runnerMs([folderMakeMs, codexCallLimits.execute])
-    );
+    it("starts one new thread only when the program refuses the old one, with the usage counted from zero", async () => {
+      const t = await scripted({
+        "thread/resume": [{ error: { code: -32600, message: "not found" } }],
+        "thread/start": [thread],
+        "turn/start": [turnThatCompletes("thread-new")],
+      });
+      const w = watch();
+      const result = await folders.within(
+        t.provider.adapter.execute(resumed(), w.control()),
+        "PROVIDER_EXECUTE"
+      );
+      expect(result.stopReason).toBe("completed");
+      expect(result.nextSession?.id).toBe("thread-new");
+      expect(result.usage).toEqual({
+        inputTokens: 4,
+        outputTokens: 2,
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
+        costUsd: null,
+      });
+      expect(w.progress).toEqual([
+        "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
+        "프로바이더가 작업을 시작했습니다.",
+      ]);
+      expect(await t.methods()).toEqual([
+        "initialize",
+        "initialized",
+        "thread/resume",
+        "thread/start",
+        "turn/start",
+      ]);
+    });
 
-    it(
-      "tries the new thread only once when it is refused too",
-      async () => {
-        const refused = { error: { code: -32600, message: "no" } };
-        const t = await scripted({
-          "thread/resume": [refused],
-          "thread/start": [refused],
-        });
-        const w = watch();
-        const result = await folders.within(
-          t.provider.adapter.execute(resumed(), w.control()),
-          codexCallLimits.execute,
-          "the run did not end"
-        );
-        expect(result.stopReason).toBe("failed");
-        expect(await t.methods()).toEqual([
-          "initialize",
-          "initialized",
-          "thread/resume",
-          "thread/start",
-        ]);
-        expect(
-          w.progress.filter((text) => text.includes("새 세션"))
-        ).toHaveLength(1);
-      },
-      runnerMs([folderMakeMs, codexCallLimits.execute])
-    );
+    it("tries the new thread only once when it is refused too", async () => {
+      const refused = { error: { code: -32600, message: "no" } };
+      const t = await scripted({
+        "thread/resume": [refused],
+        "thread/start": [refused],
+      });
+      const w = watch();
+      const result = await folders.within(
+        t.provider.adapter.execute(resumed(), w.control()),
+        "PROVIDER_EXECUTE"
+      );
+      expect(result.stopReason).toBe("failed");
+      expect(await t.methods()).toEqual([
+        "initialize",
+        "initialized",
+        "thread/resume",
+        "thread/start",
+      ]);
+      expect(w.progress).toEqual([
+        "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
+      ]);
+    });
 
     it.each([
       ["goes unanswered", { silent: true }],
@@ -1406,19 +1201,17 @@ describe("one app-server connection per call", () => {
         const running = awaitedLater(
           t.provider.adapter.execute(resumed(), w.control())
         );
-        await t.arrived("thread/resume");
+        await t.arrived("initialize", 1, { run: running });
+        await t.release("handshake");
+        await t.arrived("thread/resume", 1, { run: running });
         // Only the unanswered resume runs out its limit, and fails only then. The one that ends with the program must fail
         // without it.
         if (!("exit" in step)) {
           clock.advance(1_999);
-          expect(await settled(running)).toBe(false);
+          expect(clock.scheduled()).toEqual([2_000]);
           clock.advance(1);
         }
-        const result = await folders.within(
-          running,
-          codexCallLimits.execute,
-          "the run did not end"
-        );
+        const result = await folders.within(running, "PROVIDER_EXECUTE");
         w.returned();
         expect(result.stopReason).toBe("failed");
         expect(await t.methods()).toEqual([
@@ -1428,8 +1221,7 @@ describe("one app-server connection per call", () => {
         ]);
         expect(w.progress).toEqual([]);
         await t.allEnded();
-      },
-      runnerMs([folderMakeMs, codexCallLimits.execute])
+      }
     );
 
     it.each([
@@ -1444,13 +1236,9 @@ describe("one app-server connection per call", () => {
         const running = awaitedLater(
           t.provider.adapter.execute(resumed(), w.control(cancel.signal))
         );
-        await t.arrived(method);
+        await t.arrived(method, 1, { run: running });
         cancel.abort();
-        const result = await folders.within(
-          running,
-          codexCallLimits.execute,
-          "the run did not end"
-        );
+        const result = await folders.within(running, "PROVIDER_EXECUTE");
         w.returned();
         expect(result.stopReason).toBe("cancelled");
         const methods = await t.methods();
@@ -1460,40 +1248,42 @@ describe("one app-server connection per call", () => {
         expect(w.progress).toEqual([]);
         await t.allEnded();
         expect(w.late()).toBe(0);
-      },
-      runnerMs([folderMakeMs, codexCallLimits.execute])
+      }
     );
 
     // 취소하면 곧 연결을 닫으므로 그 중단 요청의 답은 받을 수 없다.
-    it(
-      "sends the running turn an interrupt when cancelled and ends without waiting for its answer",
-      async () => {
-        const t = await scripted({
-          "thread/resume": [{ result: { thread: { id: "thread-old" } } }],
-          "turn/start": [{ result: { turn: { id: "turn-one" } } }],
-          "turn/interrupt": [{ silent: true }],
-        });
-        const w = watch();
-        const cancel = new AbortController();
-        const running = awaitedLater(
-          t.provider.adapter.execute(resumed(), w.control(cancel.signal))
-        );
-        await t.arrived("turn/start");
-        cancel.abort();
-        const result = await folders.within(
-          running,
-          codexCallLimits.execute,
-          "the run did not end"
-        );
-        w.returned();
-        expect(result.stopReason).toBe("cancelled");
-        await t.allEnded();
-        expect((await t.sent()).at(-1)).toMatchObject({
-          method: "turn/interrupt",
-          params: { threadId: "thread-old", turnId: "turn-one" },
-        });
-      },
-      runnerMs([folderMakeMs, codexCallLimits.execute])
-    );
+    it("sends the running turn an interrupt when cancelled and ends without waiting for its answer", async () => {
+      const t = await scripted({
+        "thread/resume": [{ result: { thread: { id: "thread-old" } } }],
+        "turn/start": [{ result: { turn: { id: "turn-one" } } }],
+        "turn/interrupt": [{ silent: true }],
+      });
+      const turnStarted = folders.signal();
+      const w = watch((activity) => {
+        // 이 장면은 이전 스레드를 이어 가므로 제품의 첫 progress는 턴의 답을 받은 뒤에 온다.
+        // 새 세션으로 시작합니다 안내는 이어 가기가 실패할 때만 나온다.
+        const { type } = activity as { type: string };
+        if (type === "progress") turnStarted.fire();
+      });
+      const cancel = new AbortController();
+      const running = awaitedLater(
+        t.provider.adapter.execute(resumed(), w.control(cancel.signal))
+      );
+      await t.arrived("turn/start", 1, { run: running });
+      // 중단 요청에는 턴 id가 필요하고, 요청이 프로그램에 닿은 것만으로는 제품이 그 id를 알지 못한다.
+      await folders.wait(turnStarted.arrived, "CODEX_TURN_STARTED", {
+        unless: running,
+      });
+      cancel.abort();
+      const result = await folders.within(running, "PROVIDER_EXECUTE");
+      w.returned();
+      expect(result.stopReason).toBe("cancelled");
+      await t.allEnded();
+      expect((await t.sent()).at(-1)).toEqual({
+        id: 4,
+        method: "turn/interrupt",
+        params: { threadId: "thread-old", turnId: "turn-one" },
+      });
+    });
   });
 });

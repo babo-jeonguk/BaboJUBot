@@ -2,7 +2,7 @@
 // 시험은 worker의 준비(시험의 연결)를 본 뒤에만 시계를 옮긴다. 실제 시계로는 느린 실행기에서 worker가 준비되기 전에 한도가 와 다른 장면을 본다.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -14,7 +14,7 @@ import {
   lifelineHolder,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import type { Outcome } from "./worker-run.ts";
 import {
   WorkerUsage,
@@ -292,7 +292,7 @@ ownedTest(
         { status: 1, signal: null, stdout: "", stderr: renderUsage(detail) },
         shape
       );
-      assert.equal(existsSync(out), false, `${shape}: started a worker`);
+      assert.equal(entryState(out), "absent", `${shape}: started a worker`);
     }
   }
 );

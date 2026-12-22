@@ -1,9 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  folderMakeMs,
-  type ResourceOwner,
-} from "@babojubot/process/test-cleanup";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider } from "./claude.ts";
 import { createCodexProvider } from "./codex.ts";
@@ -13,6 +10,15 @@ import {
   claudeCallLimits,
   codexCallLimits,
 } from "./test-support.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** CLI 홈 폴더가 만들어지기까지. */
+    CLI_HOME_FOLDER: Record<string, never>;
+    /** CLI 홈 폴더에 프로바이더 설정을 쓰기까지. */
+    CLI_HOME_WRITE: Record<string, never>;
+  }
+}
 
 export const quirky = (kind: string, variant: string) =>
   [
@@ -63,14 +69,15 @@ export const cliAdapters = (
 
 /** 폴더 정리(`make`)가 만들기를 시작 순간 맡으므로, 시험이 만들기 도중 끝나도 정리가 그 끝을 확인한 뒤 지운다. */
 export async function createCliHome(
-  folders: Pick<ResourceOwner, "make" | "within">
+  folders: Pick<TieredOwner, "make" | "step" | "within">
 ): Promise<string> {
   const root = await folders.within(
     folders.make("babojubot-tolerance-"),
-    folderMakeMs,
-    "the CLI home folder was not made"
+    "CLI_HOME_FOLDER"
   );
-  await mkdir(path.join(root, "providers/claude"), { recursive: true });
-  await writeFile(path.join(root, "providers/claude/setup-token"), "login");
+  await folders.step("CLI_HOME_WRITE", async () => {
+    await mkdir(path.join(root, "providers/claude"), { recursive: true });
+    await writeFile(path.join(root, "providers/claude/setup-token"), "login");
+  });
   return root;
 }

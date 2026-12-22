@@ -33,8 +33,8 @@ import {
   TestAcquireFailure,
   TreeRunFailure,
 } from "./test-cleanup-failure.ts";
-import type { TreeLaunch } from "./supervised.ts";
-import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
+import { treeRunEndMs, type TreeLaunch } from "./supervised.ts";
+import { outerMarginMs, reportAfter } from "./test-tiers.ts";
 
 export {
   defaultStopTimeoutMs,
@@ -46,6 +46,9 @@ export {
 } from "./resource-owner-support.ts";
 export type { Acquiring, Observation } from "./acquire-types.ts";
 export type { TieredOwner } from "./tiered-owner-support.ts";
+export type { StageDeadline } from "./within-support.ts";
+// 다른 패키지의 두 얼굴 도움이 소유자의 출처를 같은 판정으로 가른다.
+export { isTieredCall } from "./owner-within.ts";
 export { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 // 도구 스크립트의 기다림: 남이 끝을 소유한 약속은 상한까지만 보고(`observeWithin`), 소유한 일은 상한·멈춤 뒤 끝까지 기다린다(`boundedBy`·`pollFor`).
 // 모두 주입 시계로 재고, 제품 트리·명령의 끝 상한으로 기다림의 몫을 센다.
@@ -53,7 +56,6 @@ export { boundedBy, ownedUntil, pollFor } from "./script-wait.ts";
 export { withinOn as observeWithin } from "./within.ts";
 export { commandEndMs } from "./bounded-command.ts";
 export { endLimitMs, supervisorStartLimitMs } from "./supervised.ts";
-export { treeStopMs } from "./tree-limits-support.ts";
 // 소유자(`withOwner`)의 실패. vitest 밖(Playwright e2e)에서도 그 class로 견준다.
 export { TestResourceFailure } from "./resource-owner-failure.ts";
 
@@ -229,6 +231,22 @@ export function lifelineHolder(
       );
     },
   };
+}
+
+/**
+ * 티어 감시에서 이름의 연결이 닫히기를 정리 안에서 기다린다(연결이 온 적이 없으면 그것부터). 본문의 `closed`는 소유자의 관찰이라
+ * 닫힌 소유자에서 거절되므로, 정리는 이것으로 정리 기한의 `LIFELINE_CLOSE` 단계에서 잰다.
+ */
+export function lifelineClosed(
+  lifelines: TieredHolderLifelines,
+  name: string,
+  deadline: StageDeadline
+): Promise<void> {
+  const arrived = arrivalsOf(lifelines);
+  if (!arrived) throw new TestResourceMisuse({ code: "HOLDER_MISMATCH", name });
+  return deadline.within(arrived.closed(name), "LIFELINE_CLOSE", {
+    what: name,
+  });
 }
 
 type Closable = {
@@ -412,6 +430,23 @@ type TieredRunOptions = {
   endMs: number;
   endConfirmedBy?: (deadline: StageDeadline) => Promise<unknown>;
 };
+/** 신호를 받지 않는 호출: 멈출 것이 없어 취소를 선언하지 않는다. */
+type TieredCallOptions = {
+  cap?: number;
+  endConfirmedBy?: (deadline: StageDeadline) => Promise<unknown>;
+};
+type TieredRunArgs<T> = readonly [
+  owner: TieredRunOwner,
+  run: (signal: AbortSignal) => Promise<T>,
+  what: string,
+  options: TieredRunOptions,
+];
+type TieredCallArgs<T> = readonly [
+  owner: TieredRunOwner,
+  run: () => Promise<T>,
+  what: string,
+  options: TieredCallOptions,
+];
 type RunArgs<T> =
   | readonly [
       owner: UntieredRunOwner,
@@ -419,12 +454,13 @@ type RunArgs<T> =
       what: string,
       options?: UntieredRunOptions,
     ]
-  | readonly [
-      owner: TieredRunOwner,
-      run: (signal: AbortSignal) => Promise<T>,
-      what: string,
-      options: TieredRunOptions,
-    ];
+  | TieredRunArgs<T>
+  | TieredCallArgs<T>;
+
+/** 취소의 끝 상한을 준 실행만 신호를 받는다. */
+const cancellableRun = <T>(
+  args: TieredRunArgs<T> | TieredCallArgs<T>
+): args is TieredRunArgs<T> => "endMs" in args[3];
 
 /** 실행의 거절을 받은 끝 확인 단계가 없으면 정리가 그 끝을 확인하지 못한 것으로 정한다. 두 얼굴이 함께 쓰는 판정이다. */
 const runStartJudgement =
@@ -462,15 +498,31 @@ export function acquireRun<T>(
   what: string,
   options: TieredRunOptions
 ): Acquiring<T>;
+/** 티어 소유자의 신호를 받지 않는 호출: 취소 없이 `cap` 안에 끝을 확인한다. 거절의 판정은 같다. */
+export function acquireRun<T>(
+  owner: TieredRunOwner,
+  run: () => Promise<T>,
+  what: string,
+  options: TieredCallOptions
+): Acquiring<T>;
 export function acquireRun<T>(...args: RunArgs<T>): Acquiring<T> {
   if (isTieredCall(args)) {
-    const [owner, run, what, { cap, endMs, endConfirmedBy }] = args;
+    const [owner, , what, { cap, endConfirmedBy }] = args;
     // 끝을 확인하는 단계는 실행보다 먼저 같은 소유자에 맡긴다: 정리의 첫 단계가 실행의 끝을 확인한 뒤에 돈다.
     if (endConfirmedBy) owner.own(endConfirmedBy, `the end of ${what}`);
-    return owner.acquire(run, "ends by itself", what, {
+    const failedStart = runStartJudgement(what, endConfirmedBy !== undefined);
+    if (cancellableRun(args)) {
+      const [, run, , { endMs }] = args;
+      return owner.acquire(run, "ends by itself", what, {
+        cap,
+        cancel: { endMs },
+        failedStart,
+      });
+    }
+    const [, call] = args;
+    return owner.acquire(() => call(), "ends by itself", what, {
       cap,
-      cancel: { endMs },
-      failedStart: runStartJudgement(what, endConfirmedBy !== undefined),
+      failedStart,
     });
   }
   const [owner, run, what, { endConfirmedBy, startMs } = {}] = args;
@@ -543,7 +595,7 @@ export async function ownedTreeRun(
     ? await args[0].within(
         acquireRun(args[0], runTreeWith, what, {
           cap: ownedTreeRunCapMs(launch.limitMs),
-          endMs: treeRunEndMs + outerMarginMs,
+          endMs: reportAfter(treeRunEndMs),
         }),
         "TREE_RUN_END"
       )

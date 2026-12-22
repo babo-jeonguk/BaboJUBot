@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { test } from "node:test";
@@ -9,6 +9,7 @@ import { ownedTest } from "@babojubot/process/owned-test";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import {
   commandFailure,
+  entryState,
   probeEnvironment,
   stageTierMs,
 } from "@babojubot/process/test-support";
@@ -137,7 +138,7 @@ ownedTest(
     const result = await download(server.url, owner);
     assert.equal(result.status, 22, result.stderr);
     assert.deepEqual(server.requests, ["/opencode.tar.gz"]);
-    assert.equal(existsSync(result.file), false);
+    assert.equal(entryState(result.file), "absent");
   },
   { skip: noCurl }
 );

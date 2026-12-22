@@ -1,43 +1,38 @@
-import { defaultApprovalPolicy, type RunRequest } from "@babojubot/contracts";
-import type { ResourceOwner } from "@babojubot/process/test-cleanup";
+import type http from "node:http";
+import { watch, type FSWatcher } from "node:fs";
 import {
-  cleanupAnswerMs,
-  endLimitMs,
-  outerMarginMs,
-  treeRunEndMs,
-  treeStopMs,
-} from "@babojubot/process/test-support";
-import { cancelGraceMs as acpCancelGraceMs } from "./acp-session.ts";
-import { cancelGraceMs as antigravityCancelGraceMs } from "./antigravity.ts";
-import {
-  daemonCommandLimitMs,
-  dockerCommandLimitMs,
-  probeRunLimitMs,
-  removeContainerAttempts,
-  removeContainerPauseMs,
-} from "./container.ts";
-import { defaultTimeouts as codexTimeouts } from "./codex.ts";
-import {
-  interruptRequestMs,
-  steerTimeoutMs as openCodeSteerTimeoutMs,
-} from "./opencode.ts";
-import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
-import { recordedEndLimitMs } from "./recovery.ts";
+  defaultApprovalPolicy,
+  type Destination,
+  type RunRequest,
+} from "@babojubot/contracts";
+import type { Acquiring, TieredOwner } from "@babojubot/process/test-cleanup";
+import { outerMarginMs } from "@babojubot/process/test-support";
+import { acpRunEndMs } from "./acp-session.ts";
+import { antigravityRunEndMs } from "./antigravity.ts";
+import { withContainerRemoval } from "./container.ts";
+import { codexSteerMs } from "./codex.ts";
+import { openCodeRunEndMs, openCodeSteerMs } from "./opencode.ts";
+import { probeEndMs, runEndMs } from "./process.ts";
 import type { CallLimits } from "./test-folders.ts";
-import { createRelayHub } from "./relay.ts";
+import { createRelayHub, type RelayHooks, type RelayHub } from "./relay.ts";
 
-/** 시험 안의 보고하는 기다림 하나의 상한. 느린 실행기를 감당하게 잡는다. */
-export const waitMs = 10_000;
-/** 시험 폴더·가짜 프로그램 시작, 보고하는 기다림으로 감싸지 않은 실행 하나의 몫이다. 바쁜 기기에서는 평소 1초 안쪽인 실행이 6.6초까지 걸렸다. */
-export const unreportedRunMs = 15_000;
-/**
- * 러너가 끊기 전에 보고하는 기다림이 무엇을 기다렸는지 먼저 알리도록, 차례로 도는 기다림의 상한을 모두 더하고 보고하지 않는 몫과 여유를 더한다.
- * 함께 기다린 묶음은 한 칸이다.
- */
-export const runnerMs = (waits: readonly number[] = [], runs = 1) =>
-  waits.reduce((sum, ms) => sum + ms, 0) +
-  runs * unreportedRunMs +
-  outerMarginMs;
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 맡긴 중계 허브를 닫기까지. */
+    RELAY_HUB_CLOSE: Record<string, never>;
+  }
+}
+
+/** 표준 오류의 빈 줄이 아닌 줄을 JSON으로 읽는다. JSON이 아닌 줄이 있으면 던진다. */
+export function stderrJsonLines(stderr: string): unknown[] {
+  return stderr
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const parsed: unknown = JSON.parse(line);
+      return parsed;
+    });
+}
 
 /** 없는 칸은 그 이름과 함께 던진다. `!`로 감추면 이름 없는 TypeError가 되어 까닭이 흐려진다. */
 export const required = <T extends object, K extends keyof T>(
@@ -50,48 +45,42 @@ export const required = <T extends object, K extends keyof T>(
   return value;
 };
 
-/** 입력을 닫은 뒤의 유예, 트리 끄기, 출력 닫힘, 여유의 합이다. 컨테이너로 돌지 않는 실행 시도의 길이다. */
-export const runEndMs =
-  inputCloseGraceMs + treeStopMs + outputCloseLimitMs + outerMarginMs;
+/** 계획 뒤의 요청 읽기를 적는다: 계획은 요청을 읽지만, 실행은 계획 때 받은 값만 써야 한다. */
+export function requestReadsAfterPlan<T extends object>(value: T) {
+  const reads: PropertyKey[] = [];
+  let planned = false;
+  const seen = (key: PropertyKey) => {
+    if (planned) reads.push(key);
+  };
+  const proxy = new Proxy(value, {
+    get: (target, key, receiver) => {
+      seen(key);
+      return Reflect.get(target, key, receiver);
+    },
+    has: (target, key) => {
+      seen(key);
+      return Reflect.has(target, key);
+    },
+    ownKeys: (target) => {
+      seen("ownKeys");
+      return Reflect.ownKeys(target);
+    },
+    getOwnPropertyDescriptor: (target, key) => {
+      seen(key);
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+  });
+  return {
+    proxy,
+    planned: () => {
+      planned = true;
+    },
+    reads,
+  };
+}
 
-// 아래는 멈춤을 받은 뒤 돌아오기까지의 정상 길 상한(제품 단계 상한의 이름 합)이며, 정리와 본문이 같은 값으로 기다린다.
-// 명령이 상한에 닿은 뒤의 트리 끄기는 실패 길이라 넣지 않는다: 그때 정리는 실패로 알리고 폴더를 남긴다.
-
-/** 짧은 확인 명령 하나(`runProbe`·`runTree`)가 멈춘 뒤 돌아오기까지: 트리 끄기와 출력 닫힘(`treeRunEndMs`), 여유. */
-export const probeEndMs = treeRunEndMs + outerMarginMs;
-/** 시도마다 docker 명령 둘과 쉼을 시도 수만큼 더한다. `--rm` 자동 지우기와 겹치면 지운 뒤에도 잠시 보여 다시 시도가 그것을 성공으로 끝내므로 정상 길이다. */
-export const containerRemoveMs =
-  removeContainerAttempts * (2 * dockerCommandLimitMs + removeContainerPauseMs);
-/** 지우기 실패를 일부러 만드는 시험의 길이다(`removeContainer`가 `false`를 돌려줌). */
-export const containerRemoveFailingMs = containerRemoveMs + outerMarginMs;
-/** docker 명령 하나(`runDocker`, 공용 `runTree`)가 상한 `limitMs` 안에 끝나거나 그 상한에 닿아 멈춘 뒤 돌아오기까지. */
-export const dockerCommandEndMs = (limitMs: number = dockerCommandLimitMs) =>
-  limitMs + probeEndMs;
-/** 실행 시도의 끝과 컨테이너 지우기의 합이다. 그 사이 중계 닫기는 제품 상한이 없어 `runEndMs`의 여유 몫에 든다. */
-export const containerRunEndMs = runEndMs + containerRemoveMs;
-/** 명령 셋(DOCKER_HOST가 없을 때의 context inspect, info, image inspect)이 저마다 `daemonCommandLimitMs` 안에 끝나는 길이다. 멈춤 신호로 명령 하나를 끄는 길은 이보다 짧다. */
-export const daemonCheckMs = 3 * daemonCommandLimitMs + outerMarginMs;
-/**
- * 검사 컨테이너 실행의 끝과 멈춤 신호로 끄는 길 가운데 긴 쪽에 컨테이너 지우기와 여유를 더한다.
- * 중계 열기·닫기는 제품 상한이 없어 여유 몫에 든다.
- */
-export const isolationProbeMs =
-  Math.max(probeRunLimitMs, treeRunEndMs) + containerRemoveMs + outerMarginMs;
-/** 목록 명령 하나와 남은 컨테이너 `containers`개를 차례로 지우는 길이다. `containers`는 그 시험 파일이 띄우는 컨테이너 실행 수다. */
-export const orphansRemoveMs = (containers: number) =>
-  dockerCommandLimitMs + containers * containerRemoveMs + outerMarginMs;
-/** ACP 프로그램(cursor·kiro·grok) 실행이 멈춘 뒤 돌아오기까지: 취소를 알린 뒤의 유예(acp-session.ts `cancelGraceMs`)와 실행 시도의 끝. */
-export const acpRunEndMs = acpCancelGraceMs + runEndMs;
-/** Antigravity 실행이 멈춘 뒤 돌아오기까지: 취소를 알린 뒤의 유예(antigravity.ts `cancelGraceMs`)와 실행 시도의 끝. */
-export const antigravityRunEndMs = antigravityCancelGraceMs + runEndMs;
-/** OpenCode 실행이 멈춘 뒤 돌아오기까지: 서버에 보내는 중단 요청(`interruptRequestMs`)과 서버 실행 시도의 끝. */
-export const openCodeRunEndMs = interruptRequestMs + runEndMs;
 /** Claude의 끼워 넣기: 돌고 있는 프로그램의 입력에 한 줄을 쓰고 곧 답한다(기다림 없음). 여유 몫만 준다. */
 export const claudeSteerMs = outerMarginMs;
-/** Codex의 끼워 넣기: 응답 제한(`steer`)과 응답이 없을 때 대화 기록 한 번 읽기(`steerRecord`), 여유. */
-export const codexSteerMs =
-  codexTimeouts.steer + codexTimeouts.steerRecord + outerMarginMs;
-export const openCodeSteerMs = openCodeSteerTimeoutMs + outerMarginMs;
 
 /**
  * 시험 본문은 호출 결과를 같은 객체의 칸으로 기다린다(`owner.within(call, claudeCallLimits.execute, …)`).
@@ -131,45 +120,164 @@ export const kiroCallLimits = {
   listModels: probeEndMs,
 } satisfies CallLimits;
 export const grokCallLimits = kiroCallLimits;
-/** 실행·압축이 컨테이너로 돌면 그 끝에 컨테이너 지우기가 더해진다. */
+/** 실행·압축이 컨테이너로 돌면 그 끝에 컨테이너 지우기가 더해진다. 실행이 설비를 쓰는 것은 지우기 전까지다. */
 export const containerCallLimits = <L extends CallLimits>(limits: L) =>
   ({
     ...limits,
-    execute: limits.execute + containerRemoveMs,
+    execute: withContainerRemoval(limits.execute),
+    executeUsers: limits.execute,
     ...(limits.precompact !== undefined && {
-      precompact: limits.precompact + containerRemoveMs,
+      precompact: withContainerRemoval(limits.precompact),
     }),
   }) satisfies CallLimits;
 
-/** 실행기 정리의 답과 실행기의 끝, 기록한 프로세스의 끝을 차례로 기다리는 길이다. */
-export const recoveryRecordMs =
-  cleanupAnswerMs + endLimitMs + recordedEndLimitMs;
-export const recoveryMs = (records: number) =>
-  records * recoveryRecordMs + outerMarginMs;
+/**
+ * `"none"`은 서버의 express 앱처럼 Promise를 돌려주지 않는 도구 hook이라, 그 hub의 중계는 쓴 쪽의 끝을 알리지 않는다.
+ * `held`면 hook은 답한 뒤 그 Promise가 끝날 때 끝난다(중계를 쓴 일이 남은 동안을 볼 때).
+ */
+export type FixedToolsEnd = "promise" | "none" | { held: Promise<void> };
 
-/** 닫기(relay.ts `close`)는 제품 상한이 없어 여유 몫만 준다. 시험마다의 실행 시도는 자기 중계를 이미 닫는다. */
-export const relayHubCloseMs = outerMarginMs;
+const answerNotFound = (res: http.ServerResponse) => {
+  res.statusCode = 404;
+  res.end();
+};
 
-/** 연구 목적지는 없고 조직 도구는 404로 답한다. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
-export function attachedRelayHub(owner: Pick<ResourceOwner, "acquire">) {
+/** 만들 때 한 번 정해 바꾸지 않는 정책. 정하지 않으면 연구 목적지·보호 포트가 없다. 조직 도구는 404로 답한다. */
+export type FixedRelayPolicy = {
+  research?: readonly Destination[];
+  protectedPorts?: readonly number[];
+  toolsEnd?: FixedToolsEnd;
+};
+
+const toolsHook = (toolsEnd: FixedToolsEnd): RelayHooks["tools"] => {
+  const end =
+    typeof toolsEnd === "object"
+      ? ({ kind: "held", held: toolsEnd.held } as const)
+      : ({ kind: toolsEnd } as const);
+  switch (end.kind) {
+    case "promise":
+      return async (_req, res) => {
+        answerNotFound(res);
+      };
+    case "none":
+      return (_req, res) => answerNotFound(res);
+    case "held":
+      return async (_req, res) => {
+        answerNotFound(res);
+        await end.held;
+      };
+    default:
+      return end satisfies never;
+  }
+};
+
+const fixedHooks = ({
+  research = [],
+  protectedPorts = [],
+  toolsEnd = "promise",
+}: FixedRelayPolicy): RelayHooks => ({
+  research: async () => research,
+  tools: toolsHook(toolsEnd),
+  protectedPorts: () => [...protectedPorts],
+});
+
+/** 시험이 정한 고정 정책의 hub. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
+export function fixedPolicyRelayHub(
+  owner: Pick<TieredOwner, "acquire" | "within">,
+  policy: FixedRelayPolicy
+): RelayHub {
   return owner.acquire(
     () => {
       const hub = createRelayHub();
-      hub.attach({
-        research: async () => [],
-        tools: (_req, res) => {
-          res.statusCode = 404;
-          res.end();
-        },
-        protectedPorts: () => [],
-      });
+      hub.attach(fixedHooks(policy));
       return hub;
     },
-    (hub, deadline) => deadline.within(hub.close(), "the relay hub to close"),
-    "the relay hub",
-    { releaseMs: relayHubCloseMs }
+    (hub, deadline) => deadline.within(hub.close(), "RELAY_HUB_CLOSE"),
+    "the relay hub"
   );
 }
+
+/** 고정 정책(`fixedHooks`)의 hub. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
+export function attachedRelayHub(
+  owner: Pick<TieredOwner, "acquire" | "within">,
+  toolsEnd?: FixedToolsEnd
+): RelayHub {
+  return fixedPolicyRelayHub(owner, { toolsEnd });
+}
+
+/**
+ * 폴더 감시의 알림은 깨우기만 한다. macOS는 감시를 켜기 전의 변화도 뒤늦게 알리므로 증거는 `seen`이 참인 것이다.
+ * 감시를 먼저 켜고 처음 한 번 본 뒤 알림마다 다시 본다. 감시의 오류는 기다림이, 기다리지 않을 때는 정리가 실패로 알린다.
+ * `endsWith`(실행의 끝 등)와 오류는 깨우기만 하며, 판정은 늘 증거로 한다.
+ */
+export function watchedFolder(
+  owner: Pick<TieredOwner, "restore" | "observe" | "wait" | "signal">,
+  folder: string,
+  what: string
+) {
+  let changed: (() => void) | undefined;
+  let broke = false;
+  const broken = Promise.withResolvers<never>();
+  const watching: { watcher?: FSWatcher } = {};
+  // 감시를 닫는 일은 기다림이 없어 복원으로 맡긴다.
+  owner.restore(() => {
+    watching.watcher?.close();
+  }, what);
+  const watcher = watch(folder, { persistent: false }, () => {
+    changed?.();
+  });
+  // 오류는 기다림을 깨워 그 오류를 받게 한다. 다음 오류도 처리되지 않은 사건이 되지 않게 계속 듣는다.
+  watcher.on("error", (error) => {
+    broke = true;
+    broken.reject(error);
+    changed?.();
+  });
+  watching.watcher = watcher;
+  const failed = owner.observe(broken.promise, `${what} failed`);
+  return {
+    /** `seen`이 참이 될 때까지 기다린다. `endsWith`가 끝나거나 감시가 깨지면 증거를 한 번 더 본 뒤 그래도 없으면 그 끝·오류로 실패한다. */
+    until: async (
+      seen: () => Promise<boolean>,
+      stage: Parameters<TieredOwner["wait"]>[1],
+      { endsWith }: { endsWith?: Acquiring<unknown> } = {}
+    ): Promise<void> => {
+      let ended = false;
+      for (;;) {
+        const woke = Promise.withResolvers<void>();
+        changed = woke.resolve;
+        try {
+          // 끝·오류를 본 뒤에 증거를 한 번 더 본다. 그래도 없으면 그 끝·오류로 실패한다.
+          const endedBefore = ended;
+          const brokeBefore = broke;
+          if (await seen()) return;
+          if (brokeBefore) await owner.wait(failed, stage);
+          if (endedBefore)
+            await owner.wait(owner.signal().arrived, stage, {
+              unless: endsWith,
+            });
+          // 끝도 알림처럼 깨우기만 한다. 끝의 실패는 위의 기다림이 그대로 낸다.
+          await owner.wait(
+            owner.observe(
+              endsWith
+                ? Promise.race([
+                    woke.promise,
+                    Promise.allSettled([endsWith]).then(() => {
+                      ended = true;
+                    }),
+                  ])
+                : woke.promise,
+              `${what}: a notice`
+            ),
+            stage
+          );
+        } finally {
+          changed = undefined;
+        }
+      }
+    },
+  };
+}
+
 export function request(): RunRequest {
   const organizationId = crypto.randomUUID(),
     agentId = crypto.randomUUID();

@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import {
@@ -12,16 +11,22 @@ import {
   watchPrograms,
   watchProcessPackage,
 } from "./program-watch-support.ts";
+import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import {
-  awaitedLater,
-  folderMakeMs,
-  neverAborted,
-} from "@babojubot/process/test-cleanup";
-import {
-  drivenTestFolders,
-  failureOf,
-  testFolders,
-} from "@babojubot/process/testing";
+  entryState,
+  manualClock,
+  testedRoundsOn,
+} from "@babojubot/process/test-support";
+import { failureOf, testFolders } from "@babojubot/process/testing";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 판정하는 소유자가 일부러 남길 시험 폴더를 만드는 단계. */
+    PROGRAM_WATCH_FOLDER: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "quick" });
 
 // 계약 시험(runtime-contract.ts)의 반환 뒤 판정을 그 밖의 작은 단위로 떼어, 결함 사례가 정확한 이유로 걸리는지 본다.
 
@@ -406,8 +411,6 @@ describe("the activity log of a run", () => {
 });
 
 describe("judging a run at its owner's cleanup", () => {
-  /** 판정하는 소유자가 일부러 남긴 폴더와 붙잡은 확인 명령을 맡는다. */
-  const leftovers = testFolders();
   /** 돌아올 때 끝나지 않은 하나(끝 신호가 거절하지 않아 원인은 없다)를 판정이 알린 정리 실패. */
   const notEndedAtCleanup = (what: string) =>
     failureOf(ProgramWatchFailure, {
@@ -421,54 +424,58 @@ describe("judging a run at its owner's cleanup", () => {
     });
 
   async function judging() {
-    const owner = drivenTestFolders();
-    const folder = await owner.within(
-      owner.make("program-watch-"),
-      folderMakeMs,
-      "the judged folder was not made"
+    const rounds = testedRoundsOn(owner, manualClock(), "quick");
+    const folder = await rounds.owner.within(
+      rounds.owner.make("program-watch-"),
+      "PROGRAM_WATCH_FOLDER"
     );
-    leftovers.adopt(folder);
-    return { owner, folder };
+    owner.adopt(folder);
+    return { rounds, folder };
   }
 
   it("fails the cleanup and keeps the folder when the run returned before its program ended, though the body failed before judging", async () => {
-    const { owner: resources, folder } = await judging();
-    const owner = newOwner("adapter");
-    judgeAtCleanup(resources, owner, "the check of the run after it returned");
+    const { rounds, folder } = await judging();
+    const product = newOwner("adapter");
+    judgeAtCleanup(
+      rounds.owner,
+      product,
+      "the check of the run after it returned"
+    );
     const fake = fakeTree(Promise.resolve({ kind: "running" }));
+    rounds.owner.atClose(() => fake.close());
     const watched = processPackage(() => fake.tree);
-    const tree = runAs(owner, () => watched.launchTree());
+    const tree = runAs(product, () => watched.launchTree());
     await tree.started;
     // 본문이 판정 전에 실패한 자리라 여기서는 판정을 부르지 않는다.
-    owner.markReturned();
-    await expect(resources.cleanup()).rejects.toEqual(
-      notEndedAtCleanup("the check of the run after it returned")
-    );
-    expect(existsSync(folder)).toBe(true);
+    product.markReturned();
+    expect(await rounds.settle()).toEqual([
+      notEndedAtCleanup("the check of the run after it returned"),
+    ]);
+    expect(entryState(folder)).toBe("present");
     fake.close();
   });
 
   it("fails the cleanup and keeps the folder when the readiness check returned before its check command ended", async () => {
-    const { owner: resources, folder } = await judging();
-    const owner = newOwner("adapter readiness check");
+    const { rounds, folder } = await judging();
+    const product = newOwner("adapter readiness check");
     judgeAtCleanup(
-      resources,
-      owner,
+      rounds.owner,
+      product,
       "the check of the readiness check after it returned"
     );
     // 확인 명령은 이 묶음 소유자의 문을 기다린다: 그 정리의 첫 동기 단계가 열어 명령이 끝난다.
-    const held = leftovers.gate();
+    const held = rounds.owner.gate();
+    rounds.owner.atClose(() => held.open());
     const watched = processPackage(
       () => fakeTree(Promise.resolve({ kind: "running" })).tree,
       () => held.wait(neverAborted).then(() => ({ started: true }))
     );
-    const command = awaitedLater(runAs(owner, () => watched.runTree()));
-    owner.markReturned();
-    await expect(resources.cleanup()).rejects.toEqual(
-      notEndedAtCleanup("the check of the readiness check after it returned")
-    );
-    expect(existsSync(folder)).toBe(true);
-    held.open();
+    const command = awaitedLater(runAs(product, () => watched.runTree()));
+    product.markReturned();
+    expect(await rounds.settle()).toEqual([
+      notEndedAtCleanup("the check of the readiness check after it returned"),
+    ]);
+    expect(entryState(folder)).toBe("present");
     expect(await command).toEqual({ started: true });
   });
 });

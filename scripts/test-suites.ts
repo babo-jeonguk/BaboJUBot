@@ -42,20 +42,40 @@ const aloneTests = `src/**/*.alone.test.${codeFormats}`;
 /**
  * 따로 도는 묶음을 둔 패키지와 그 두 묶음의 시한. process의 스위트 범위 준비(감독자 빌드 확인)는 소유자 없이 `suiteSetupMs`로 돈다.
  */
-const alonePairs: [string, SuiteLimits][] = [
-  ["process", { tier: "process", owner: { test: true, suite: false } }],
-  ["runtime", {}],
+const alonePairs: [string, SuiteLimits, SuiteLimits][] = [
+  [
+    "process",
+    { tier: "process", owner: { test: true, suite: false } },
+    { tier: "process", owner: { test: true, suite: false } },
+  ],
+  [
+    "runtime",
+    { tier: "system", owner: { test: true, suite: true } },
+    { tier: "process", owner: { test: true, suite: true } },
+  ],
+];
+
+/**
+ * 스위트 범위 준비가 있는 묶음만 스위트 소유자를 둔다: db는 시험 cluster 하나와 실행 단위 폴더를, runtime 두 묶음은 실행 단위 폴더를
+ * (기본 묶음은 파일마다 고정 정책의 relay hub 하나도) 함께 쓴다.
+ */
+const packageSuites: [string, SuiteLimits][] = [
+  ["contracts", {}],
+  ["core", {}],
+  ["db", { tier: "process", owner: { test: true, suite: true } }],
+  ["files", { tier: "process", owner: { test: true, suite: false } }],
 ];
 
 export const testSuites: TestSuite[] = [
-  ...["contracts", "core", "db", "files"].map((name): VitestSuite => ({
+  ...packageSuites.map(([name, limits]): VitestSuite => ({
     name,
     runner: "vitest",
     folder: `packages/${name}`,
     config: "vitest.config.ts",
     include: [allTests],
+    ...limits,
   })),
-  ...alonePairs.flatMap(([name, limits]): VitestSuite[] => [
+  ...alonePairs.flatMap(([name, limits, aloneLimits]): VitestSuite[] => [
     {
       name,
       runner: "vitest",
@@ -71,7 +91,7 @@ export const testSuites: TestSuite[] = [
       folder: `packages/${name}`,
       config: "vitest.alone.config.ts",
       include: [aloneTests],
-      ...limits,
+      ...aloneLimits,
     },
   ]),
   {
@@ -188,6 +208,7 @@ export const testSuites: TestSuite[] = [
       "scripts/typecheck-js.test.mjs",
       "scripts/javascript-files.test.ts",
       "scripts/check-comments.test.ts",
+      "scripts/mock-loads.test.ts",
       "scripts/check-e2e-report.test.mjs",
       "scripts/verify-changed.test.mjs",
       "scripts/live/check-server.test.mjs",

@@ -10,18 +10,25 @@ import {
 import {
   launchTree,
   realClock,
+  reportAfter,
   requireSupervisor,
   runTree,
+  treeRunEndMs,
+  treeStopMs,
   TreeLaunchRefused,
   type Clock,
+  type StartFailure,
 } from "@babojubot/process";
 import type { ContainerLaunch } from "./container.ts";
 import {
   dockerClientEnv,
+  dockerCommandLimitMs,
   dockerRunArgs,
-  removeContainer,
+  reserveContainer,
+  withContainerRemoval,
 } from "./container.ts";
 import { recordProcess } from "./recovery.ts";
+import { recordProcessUsers, type ProcessUse } from "./users-ended.ts";
 
 /** 바쁜 컴퓨터에서도 넘지 않을 만큼 넉넉하게 둔다. */
 export const probeTimeoutMs = 15_000;
@@ -33,6 +40,16 @@ const unreadable = Symbol("unreadable");
 /** 트리가 끝났으면 출력을 쥔 프로그램이 없어 곧 닫힌다. 넘기면 트리 밖의 누군가가 출력을 쥔 것이다. */
 export const outputCloseLimitMs = 10_000;
 export const inputCloseGraceMs = 2000;
+
+/** 멈춤을 받은 실행 시도가 돌아오기까지: 입력 닫기 유예, 트리 끄기, 출력 닫힘. */
+export const runEndMs = reportAfter(
+  inputCloseGraceMs + treeStopMs + outputCloseLimitMs
+);
+/** 짧은 확인 명령 하나(`runProbe`·`runTree`)가 멈춘 뒤 돌아오기까지. */
+export const probeEndMs = reportAfter(treeRunEndMs);
+export const dockerCommandEndMs = (limitMs: number = dockerCommandLimitMs) =>
+  limitMs + probeEndMs;
+export const containerRunEndMs = withContainerRemoval(runEndMs);
 
 /** 공개 기록에 옮기지 않고 판단에만 쓴다. */
 export const saysLoginProblem = (text: unknown) =>
@@ -125,6 +142,8 @@ export async function runProbe(
     signal: AbortSignal;
     timeout: number;
     maxBuffer: number;
+    /** 실행 상한을 재는 시계(기본 실제 시계). */
+    clock?: Clock;
   }
 ): Promise<{ stdout: string; stderr: string }> {
   const failed = (error: Error, fields: object) =>
@@ -140,6 +159,7 @@ export async function runProbe(
       signal: options.signal,
       maxOutputBytes: options.maxBuffer,
       overflow: "truncate",
+      clock: options.clock,
     });
   } catch (error) {
     if (error instanceof TreeLaunchRefused) throw failed(error, {});
@@ -201,32 +221,43 @@ export function startProcess(options: {
 }) {
   const clock = options.clock ?? realClock;
   const maxLineLength = options.maxLineLength ?? defaultMaxLineLength;
-  const name = options.container
-    ? `babojubot-${crypto.randomUUID()}`
-    : undefined;
+  const container = options.container;
+  const lease = container ? reserveContainer(container.settings) : undefined;
+  /** 컨테이너를 만드는 docker 명령은 트리 끄기를 확인한 뒤에는 더는 컨테이너를 만들 수 없다. 확인하지 못하면 그 원인으로 거절한다. */
+  const creationClosed = Promise.withResolvers<void>();
+  const finishing = Promise.withResolvers<ProcessUse>();
   requireSupervisor();
   const relay = options.container?.settings.relay.open({
     identity: options.container.relay.identity,
     required: options.container.relay.required,
     inbound: options.container.relay.inbound !== undefined,
   });
-  const tree = launchTree({
-    ...(options.container
-      ? {
-          command: options.container.settings.docker,
-          args: dockerRunArgs(options.container, {
-            name: name!,
-            cwd: options.cwd,
-            env: { ...options.env, ...options.container.env },
-            args: options.args,
-            relay: relay!.directory,
-          }),
-          env: dockerClientEnv({ ...options.env, ...options.container.env }),
-        }
-      : { command: options.command, args: options.args, env: options.env }),
-    cwd: options.cwd,
-    stdio: "pipe",
-  });
+  const tree =
+    container && lease
+      ? lease.launch(
+          (name) =>
+            launchTree({
+              command: container.settings.docker,
+              args: dockerRunArgs(container, {
+                name,
+                cwd: options.cwd,
+                env: { ...options.env, ...container.env },
+                args: options.args,
+                relay: relay!.directory,
+              }),
+              env: dockerClientEnv({ ...options.env, ...container.env }),
+              cwd: options.cwd,
+              stdio: "pipe",
+            }),
+          () => creationClosed.promise
+        )
+      : launchTree({
+          command: options.command,
+          args: options.args,
+          env: options.env,
+          cwd: options.cwd,
+          stdio: "pipe",
+        });
   let finishWithoutLeader = () => {};
   /** 대표가 SIGKILL 뒤에도 끝나지 않아 끄기가 실패하면 대표의 끝을 기다리지 않고 그 실패로 정리한다. */
   const stopTree = () =>
@@ -236,9 +267,11 @@ export function startProcess(options: {
   let broken = false,
     leaderExited = false;
   let startFailure: string | undefined, inputFailure: string | undefined;
+  let startProblem: StartFailure | undefined;
   void tree.started.then((start) => {
     if (start.kind === "failed") {
       broken = true;
+      startProblem = start.failure;
       startFailure =
         start.error === undefined ? "start_failed" : failureCode(start.error);
       // 시작 오류(ENOENT 등)는 경로·로그인 내용이 섞일 수 있어 문구 대신 짧은 이름만 남긴다.
@@ -258,11 +291,15 @@ export function startProcess(options: {
   let forget = () => {};
   if (options.stateDir && tree.pid)
     try {
-      forget = recordProcess(options.stateDir, {
-        pid: tree.pid,
-        lease: tree.lease,
-        supervisorStart: tree.supervisorStart,
-      });
+      forget = recordProcess(
+        options.stateDir,
+        {
+          pid: tree.pid,
+          lease: tree.lease,
+          supervisorStart: tree.supervisorStart,
+        },
+        { clock }
+      );
     } catch (error) {
       console.error(
         `[provider] the process record could not be saved; stopping the program (${failureCode(error)})`
@@ -367,6 +404,8 @@ export function startProcess(options: {
     /** 시작 실패·입력 실패처럼 끝을 확인한 뒤의 `broken`과 다르다. 실행 시도 폴더는 이 값으로 지울지 정한다. */
     ended: boolean;
     causes: readonly string[];
+    /** 시작하지 못한 까닭. `causes`의 짧은 이름은 여러 까닭을 하나로 합친다. */
+    startProblem?: StartFailure;
     stderr: string;
   }>((resolve) => {
     /** 남긴 자식이 출력을 쥐고 있어도 출력이 닫히기를 시간으로 기다리지 않는다: 중계를 닫고 트리를 끈 뒤 닫힌 출력을 끝까지 읽는다. */
@@ -403,8 +442,15 @@ export function startProcess(options: {
             (error) =>
               `programs this run started could not all be stopped; releasing the run and keeping its recovery record (${failureCode(error)})`,
             async () => {
-              await tree.stop();
+              try {
+                await tree.stop();
+              } catch (error) {
+                // 끄기를 확인하지 못한 만드는 명령은 아직 컨테이너를 만들 수 있다: 컨테이너는 지우지 않고 다음 서버 시작에 맡긴다.
+                if (lease) creationClosed.reject(error);
+                throw error;
+              }
               stopped = true;
+              creationClosed.resolve();
             }
           ),
           // 닫히지 않으면(트리를 끄지 못함, 트리 밖의 누군가가 쥠) 상한 뒤 이쪽 끝을 닫고 실패로 남긴다.
@@ -446,20 +492,17 @@ export function startProcess(options: {
             deliverRest();
             finished = true;
             void queue.then(reportExit);
+            // 컨테이너 지우기 전에 증거를 여기서 정한다.
+            finishing.resolve({ stopped, outputClosed, frames: queue });
           },
-          // docker 프로그램이 끝나도 컨테이너는 남을 수 있으므로 지우고 없어졌는지 확인한다.
+          // docker 프로그램이 끝나도 컨테이너는 남을 수 있으므로 지우고 없어졌는지 확인한다. 만드는 명령의 닫힘을 확인하지 못했으면
+          // 지우지 않는다. 어느 쪽이든 실패의 code(`ContainerLeaseFailure`)가 까닭을 가른다.
           reported(
             (error) =>
               `a container could not be removed; it is removed at the next server start (${failureCode(error)})`,
             async () => {
-              if (
-                options.container &&
-                !(await removeContainer(options.container.settings, name!))
-              )
-                throw Object.assign(
-                  new Error("it was still there after removing it"),
-                  { code: "container_left" }
-                );
+              if (!lease) return;
+              await lease.end();
               containerGone = true;
             }
           ),
@@ -487,6 +530,7 @@ export function startProcess(options: {
           broken,
           ended: stopped && outputClosed && containerGone,
           causes,
+          ...(startProblem !== undefined && { startProblem }),
           stderr,
         });
       })();
@@ -497,7 +541,7 @@ export function startProcess(options: {
       finish(code, signal);
     });
   });
-  return {
+  const run = {
     write,
     end,
     /** 컨테이너·기록 정리는 기다리지 않는다(정리 완료는 `done`). */
@@ -515,4 +559,6 @@ export function startProcess(options: {
       return closed;
     },
   };
+  recordProcessUsers(run, relay, finishing.promise);
+  return run;
 }

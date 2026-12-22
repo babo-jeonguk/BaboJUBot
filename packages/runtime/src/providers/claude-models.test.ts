@@ -1,22 +1,32 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { claudeModels, claudeModelsFor } from "./claude-models.ts";
-import { request, runnerMs, claudeCallLimits } from "./test-support.ts";
+import { request, claudeCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
-const folders = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** Claude 모델 시험 폴더가 만들어지기까지. */
+    CLAUDE_MODELS_FOLDER: Record<string, never>;
+    /** Claude 모델 시험의 fixture 파일 쓰기. */
+    CLAUDE_MODELS_IO: Record<string, never>;
+  }
+}
+
+const folders = testFolders({ tier: "process" });
 const providers = providerOwnership(folders);
 const createClaudeProvider = providers.owning(
   unownedClaudeProvider,
   claudeCallLimits
 );
 
-afterEach(() => {
-  vi.unstubAllEnvs();
+beforeEach(() => {
+  folders.restore(() => {
+    vi.unstubAllEnvs();
+  }, "the environment reset");
 });
 const additional = "BABOJUBOT_CLAUDE_ADDITIONAL_MODELS";
 
@@ -110,16 +120,14 @@ it("reads the setting of that connection only", () => {
   expect(claudeModelsFor("claude-work").at(-1)?.id).toBe("work-only");
 });
 
-it(
-  "hands the chosen ID to Claude unchanged, including a context suffix",
-  async () => {
-    const root = await folders.within(
-      folders.make("babojubot-claude-models-"),
-      folderMakeMs,
-      "the Claude models folder was not made"
-    );
-    const fixture = path.join(root, "model.json");
-    await writeFile(
+it("hands the chosen ID to Claude unchanged, including a context suffix", async () => {
+  const root = await folders.within(
+    folders.make("babojubot-claude-models-"),
+    "CLAUDE_MODELS_FOLDER"
+  );
+  const fixture = path.join(root, "model.json");
+  await folders.step("CLAUDE_MODELS_IO", () =>
+    writeFile(
       fixture,
       JSON.stringify({
         // 인수가 다르면 재생 프로그램이 실패로 끝나 실행 시도도 실패한다.
@@ -139,24 +147,22 @@ it(
           { exit: 0 },
         ],
       })
-    );
-    const provider = createClaudeProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/replay.mjs"),
-        fixture,
-      ],
-    });
-    const result = await folders.within(
-      provider.adapter.execute(
-        { ...request(), model: "claude-opus-4-8[1m]" },
-        { signal: new AbortController().signal, emit: async () => {} }
-      ),
-      claudeCallLimits.execute,
-      "the run did not end"
-    );
-    expect(result.stopReason).toBe("completed");
-  },
-  runnerMs([folderMakeMs, claudeCallLimits.execute])
-);
+    )
+  );
+  const provider = createClaudeProvider({
+    dataDir: root,
+    command: [
+      process.execPath,
+      path.resolve("test-fixtures/replay.mjs"),
+      fixture,
+    ],
+  });
+  const result = await folders.within(
+    provider.adapter.execute(
+      { ...request(), model: "claude-opus-4-8[1m]" },
+      { signal: new AbortController().signal, emit: async () => {} }
+    ),
+    "PROVIDER_EXECUTE"
+  );
+  expect(result.stopReason).toBe("completed");
+});

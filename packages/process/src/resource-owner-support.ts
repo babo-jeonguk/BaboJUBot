@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { attemptEach, combinedFailure, settled } from "@babojubot/contracts";
 import { callAttribution } from "./call-arming-support.ts";
+import { folderHolds } from "./folder-holds.ts";
 import { folderMakeMs, folderRemoval } from "./test-cleanup.ts";
 import type { Clock } from "./clock.ts";
 import type { InProgress } from "./stage-timeout.ts";
@@ -19,7 +20,11 @@ import {
   type WaitingStage,
 } from "./within-support.ts";
 import { TimeoutFailure } from "./within.ts";
-import { ownerWithin, ownerWithinFailing } from "./owner-within.ts";
+import {
+  isTieredCall,
+  ownerWithin,
+  ownerWithinFailing,
+} from "./owner-within.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
@@ -74,11 +79,27 @@ export const uncaughtLate: LateFailure = (failure) =>
     throw failure;
   });
 
+const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  (typeof value === "object" || typeof value === "function") &&
+  value !== null &&
+  typeof (value as { then?: unknown }).then === "function";
+
+/**
+ * 질의 builder처럼 `then`을 부를 때마다 일을 다시 하는 값은 여기서 한 번만 따라 Promise로 바꾼다. 소유자와 부른 쪽이 각자
+ * 기다려도 일은 한 번만 돈다.
+ */
+const adoptedOnce = <R>(started: R): R =>
+  isThenable(started) && !(started instanceof Promise)
+    ? (Promise.resolve(started) as R)
+    : started;
+
 type AnyDeadline = Deadline | StageDeadline;
 type ReleaseFunction = (
   acquired: unknown,
   deadline: AnyDeadline
 ) => Promise<unknown>;
+/** 기다림 없이 그 자리에서 끝나는 되돌리기(환경 값, 엿본 메서드, 주입한 실패). 돌려주는 값이 없다. */
+export type SyncRestore = () => undefined;
 /** 놓기가 거절됐지만 판정(`failedRelease`)이 끝을 확인했으면 그 거절이 `judged`에 있고, 본문의 `end`가 그것을 받는다. */
 type Ending = { judged: unknown } | undefined;
 
@@ -106,11 +127,16 @@ export type OwnerEntry = {
     | "remove folder"
     | "ends by itself"
     | { removeFolders: (acquired: unknown) => readonly string[] }
-    | { whenEnded: ReleaseFunction };
+    | { whenEnded: ReleaseFunction }
+    | { restore: SyncRestore };
   what: string;
+  /** 지울 폴더 목록(`removedFolders`가 처음 물을 때 정한다). */
+  listedFolders?: ListedFolders;
   startMs: number;
   confirmMs: number;
   releaseMs: number;
+  /** 거절된 시작의 판정 상한. */
+  judgementMs: number;
   independent: boolean;
   /** `start`가 받는 신호. 취소를 선언한 획득(`cancellable`)만 정리의 첫 동기 단계에서 회차의 취소 사유로 멈춘다. */
   controller: AbortController;
@@ -133,7 +159,68 @@ export type OwnerEntry = {
   released?: true;
   /** 이 획득의 놓기 실행(한 번만). 시험이 중간에 끝을 청했으면(`end`) 그때 시작하고, 정리는 같은 실행의 결과를 받는다. */
   ending?: Promise<Ending>;
+  /** 이 획득을 맡긴 따로 정리하는 사슬. 없으면 모든 사슬 뒤에 정리한다. */
+  chain?: SeparateChain;
+  /** 단계 호출(`stagedCall`): 놓기 앞에서는 쓰는 쪽의 끝만, 호출 전체의 끝은 놓기 곁에서 확인한다. */
+  staged?: StagedEnd;
 };
+
+/** 쓰는 쪽의 끝. `users`는 거절하지 않고, 제품의 신호가 거절되면 그 원인을 싣는다. */
+export type StagedEnd = {
+  usersMs: number;
+  users: Promise<{ ended: true } | { ended: false; error: unknown }>;
+  /** `users`가 정해진 때 그 자리에서 단다. 정리 길이의 셈이 아직 기다릴 항인지 동기로 본다. */
+  usersEnded?: true;
+};
+
+/**
+ * 놓기 앞에서 기다리는 끝: 단계 호출은 쓰는 쪽의 끝(`users`)이고 그 전체 끝은 놓기 곁에서 확인한다. 나머지는 끝(`end`) 그대로다.
+ * `usedBy`는 그 획득을 아직 쓸 수 있는 단계 호출(그보다 뒤에 맡긴 것)이고, `…Pending`은 아직 정해지지 않아 기다릴 수 있는 끝이다.
+ * 정리 길이의 셈과 정리 실행이 함께 쓴다: 두 끝은 따로 정해지므로 셈은 정해지지 않은 끝의 항만 센다.
+ */
+export function confirmationPhases(entries: readonly OwnerEntry[]) {
+  return entries.map((entry, index) => {
+    const usedBy = entries
+      .slice(index + 1)
+      .filter((later) => later.staged !== undefined);
+    const endPending = entry.outcome === undefined;
+    return entry.staged === undefined
+      ? { entry, usedBy, phase: "end" as const, pending: endPending }
+      : {
+          entry,
+          usedBy,
+          phase: "users" as const,
+          staged: entry.staged,
+          usersPending: entry.staged.usersEnded !== true,
+          wholePending: endPending,
+        };
+  });
+}
+
+/** 다른 사슬과 함께 정리되는 사슬 하나. 정리 계획과 실행은 같은 묶음(`cleanupGroups`)을 쓴다. */
+export type SeparateChain = { readonly what: string };
+
+/**
+ * 정리의 그래프: 따로 정리하는 사슬마다의 획득(처음 맡긴 차례)과 사슬 밖의 획득. 정리 길이의 셈과 정리 실행이 함께 쓴다.
+ */
+export function cleanupGroups(entries: readonly OwnerEntry[]) {
+  const separate = new Map<SeparateChain, OwnerEntry[]>();
+  const shared: OwnerEntry[] = [];
+  for (const entry of entries) {
+    if (entry.chain === undefined) {
+      shared.push(entry);
+      continue;
+    }
+    const group = separate.get(entry.chain) ?? [];
+    group.push(entry);
+    separate.set(entry.chain, group);
+  }
+  return { separate: [...separate.values()], chains: [...separate], shared };
+}
+
+/** 정리의 차례 사슬에서 놓는 것: 함수 놓기를 가진 획득과 되돌리기. */
+type Releasable = OwnerEntry &
+  ({ release: ReleaseFunction } | { release: { restore: SyncRestore } });
 
 /** 소유자에 맡긴 시험 대상 회차: 남은 정리의 길이(닫을 것이 없으면 없음)와, 그 회차를 닫거나 닫는 중이면 기다려 낸 실패들. */
 export type NestedRound = {
@@ -158,6 +245,8 @@ export type CleanupTiming = {
   /** 등록하기 전의 판정. 던지면 등록하지 않고 `start`도 부르지 않는다. */
   admit?: (entry: OwnerEntry, owning: OwnerRound) => void;
   confirm: (entry: OwnerEntry) => Promise<unknown>;
+  /** 단계 호출의 쓰는 쪽 끝. 단계 호출을 받지 않는 소유자는 두지 않는다. */
+  confirmUsers?: (entry: OwnerEntry) => Promise<unknown>;
   /** 끝을 확인하지 못한 획득의 실패. `failure`는 확인이 실패한 원인이다. */
   unconfirmed: (entry: OwnerEntry, failure: unknown) => unknown;
   stage: <T>(
@@ -178,11 +267,13 @@ export type EntryOptions<R> = {
   startMs: number;
   confirmMs?: number;
   releaseMs: number;
+  judgementMs?: number;
   cancellable?: boolean;
   independent?: boolean;
   kind?: "step";
   /** 그 획득을 기다리는 단계가 늘 같으면(`step`) 그 code. 진단에 적는다. */
   stage?: StageCode;
+  staged?: StagedEnd;
   failedStart?:
     AcquireOptions<R>["failedStart"] | AcquireDeclared<R>["failedStart"];
   failedRelease?:
@@ -200,10 +291,104 @@ export function folderPath(folder: unknown, what: string): string {
   return folder;
 }
 
+type ListedFolders = { folders: readonly string[] } | { failure: unknown };
+
+/**
+ * 폴더를 지우는 획득이 그 값으로 지울 폴더들. 목록을 얻지 못하면 그 실패다(그 획득의 지우기도 같은 실패로 남는다).
+ * 획득마다 한 번만 물어, 사슬끼리 견준 목록과 실제로 지우는 목록이 같다.
+ */
+export function removedFolders(
+  entry: OwnerEntry,
+  value: unknown
+): ListedFolders {
+  entry.listedFolders ??= listFolders(entry, value);
+  return entry.listedFolders;
+}
+
+function listFolders(entry: OwnerEntry, value: unknown): ListedFolders {
+  const { release } = entry;
+  try {
+    if (release === "remove folder")
+      return { folders: [folderPath(value, entry.what)] };
+    if (typeof release === "object" && "removeFolders" in release)
+      return {
+        folders: release
+          .removeFolders(value)
+          .map((folder) => folderPath(folder, entry.what)),
+      };
+    return { folders: [] };
+  } catch (failure) {
+    return { failure };
+  }
+}
+
+const removesFolders = (entry: OwnerEntry) =>
+  entry.release === "remove folder" ||
+  (typeof entry.release === "object" && "removeFolders" in entry.release);
+
+/**
+ * 함께 지우는 사슬들의 폴더가 서로 겹치면 지우지 않는다: 한 사슬이 다른 사슬이 아직 쓰거나 지우는 폴더를 지운다. 다른 사슬의 폴더를
+ * 아직 모르면(끝을 확인하지 못한 획득, 목록 실패) 겹치지 않음을 확인하지 못한 것이라 역시 남긴다.
+ */
+function chainFolderRefusals(
+  chain: SeparateChain,
+  taken: readonly { entry: OwnerEntry; value: unknown }[],
+  others: readonly (readonly [SeparateChain, readonly OwnerEntry[]])[]
+): TestResourceFailure[] {
+  const own = taken.flatMap(({ entry, value }) => {
+    const listed = removedFolders(entry, value);
+    return "folders" in listed ? listed.folders : [];
+  });
+  return own.flatMap((folder) =>
+    others.flatMap(([other, entries]) =>
+      entries.filter(removesFolders).flatMap((entry) => {
+        const { outcome } = entry;
+        if (outcome?.acquired === false) return [];
+        const listed =
+          outcome === undefined
+            ? { failure: undefined }
+            : removedFolders(entry, outcome.value);
+        if (!("folders" in listed))
+          return [
+            new TestResourceFailure(
+              {
+                code: "CHAIN_FOLDER_UNCHECKED",
+                chain: chain.what,
+                folder,
+                other: other.what,
+                otherWhat: entry.what,
+              },
+              { cause: listed.failure }
+            ),
+          ];
+        return listed.folders
+          .filter(
+            (otherFolder) =>
+              folderHolds(otherFolder, folder) ||
+              folderHolds(folder, otherFolder)
+          )
+          .map(
+            (otherFolder) =>
+              new TestResourceFailure({
+                code: "CHAIN_FOLDERS_CROSS",
+                chain: chain.what,
+                folder,
+                other: other.what,
+                otherFolder,
+              })
+          );
+      })
+    )
+  );
+}
+
 /**
  * 두 소유자(옛 소유자, 티어 소유자)가 함께 쓰는 등록부와 정리 차례. 단계의 시한은 `timing`이 잰다.
  * 끝 확인 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 폴더와 함께 남긴다: 언제 끝날지 모르는 획득을 놓을 정리가 없고, 그 실패는 이미 알렸다.
  */
+/** 쓰는 쪽의 끝을 확인하지 못한 호출(`cause`의 실패)이 끝날 때까지 붙든 놓기. */
+export type HeldRelease = { what: string; cause: unknown };
+
 export function ownerCore(
   timing: CleanupTiming,
   clock: Clock,
@@ -214,6 +399,13 @@ export function ownerCore(
     entry: OwnerEntry
   ): entry is OwnerEntry & { release: ReleaseFunction } =>
     typeof entry.release === "function";
+  const isRestore = (
+    entry: OwnerEntry
+  ): entry is OwnerEntry & { release: { restore: SyncRestore } } =>
+    typeof entry.release === "object" && "restore" in entry.release;
+  /** 정리의 차례 사슬에 서는 것: 함수 놓기와 되돌리기. */
+  const releasesInOrder = (entry: OwnerEntry): entry is Releasable =>
+    hasReleaseFunction(entry) || isRestore(entry);
   const opened = (): OwnerRound => ({
     closed: false,
     entries: [],
@@ -223,6 +415,10 @@ export function ownerCore(
     cancelReason: new TestResourceFailure({ code: "CLOSED" }),
   });
   let round = opened();
+  // 쓰는 쪽의 끝을 확인하지 못한 호출이 붙든 놓기: 놓기가 끝날 때까지 남고, 그동안 다음 회차는 시작하지 않는다.
+  const heldReleases = new Set<HeldRelease>();
+  // 따로 정리하는 사슬 안에서 맡긴 것(그 안에서 시작한 늦은 일이 맡긴 것까지)은 그 사슬에 든다.
+  const chains = callAttribution<SeparateChain>();
   // 획득의 시작은 그 회차의 문맥에서 돈다(`rounds`). 그 시작이 일으킨 늦은 일(제품이 늦게 띄운 트리 등)은 다음 회차가 열렸어도 자기
   // 회차를 찾아, 닫혔으면 시작하지 않고 던진다. 문맥 밖(시험 본문)은 지금 회차다.
   const open = () => {
@@ -235,7 +431,7 @@ export function ownerCore(
     if (round.closed) round = opened();
   };
   const register = <R>(
-    release: Release<R> | StagedRelease<R>,
+    release: Release<R> | StagedRelease<R> | { restore: SyncRestore },
     what: string,
     options: EntryOptions<R>
   ) => {
@@ -258,6 +454,7 @@ export function ownerCore(
       startMs: options.startMs,
       confirmMs: options.confirmMs ?? options.startMs,
       releaseMs: options.releaseMs,
+      judgementMs: options.judgementMs ?? options.releaseMs,
       independent: options.independent ?? false,
       controller,
       cancellable: options.cancellable ?? false,
@@ -265,6 +462,8 @@ export function ownerCore(
       // 획득마다 값의 형이 다르다. 등록할 때 형이 맞춘 판정을 값의 형을 지우고 담는다.
       failedStart: options.failedStart as OwnerEntry["failedStart"],
       failedRelease: options.failedRelease as OwnerEntry["failedRelease"],
+      chain: chains.current(),
+      staged: options.staged,
     };
     timing.admit?.(entry, owning);
     owning.progress.add(progress);
@@ -283,10 +482,8 @@ export function ownerCore(
   const byStarted = new WeakMap<Promise<unknown>, OwnerEntry>();
   const byValue = new WeakMap<object, OwnerEntry>();
   /** 판정의 거절은 기한 안에서 그대로 던진다: 기한이 지나 난 거절은 기한이 자기 실패로 알아보고 늦은 실패로 다시 알리지 않는다. */
-  const releaseOnce = (
-    entry: OwnerEntry & { release: ReleaseFunction },
-    value: unknown
-  ) => {
+  const releaseOnce = (entry: Releasable, value: unknown) => {
+    if (isRestore(entry)) return restoreOnce(entry);
     let released: { failure: unknown } | undefined;
     return (entry.ending ??= timing
       .stage("release", entry, async (deadline): Promise<Ending> => {
@@ -310,6 +507,36 @@ export function ownerCore(
         entry.released = true;
       }));
   };
+  /**
+   * 되돌리기는 시한 없이 그 자리에서 한 번 돈다. 값을 돌려주면 기다림이 숨은 것이라 거절하고, 그것이 Promise면 늦은 거절도
+   * 잃지 않게 늦은 실패로 알린다(이미 시작한 일을 멈췄다고 하지 않는다).
+   */
+  const restoreOnce = (
+    entry: OwnerEntry & { release: { restore: SyncRestore } }
+  ): Promise<Ending> =>
+    (entry.ending ??= (async () => {
+      try {
+        const result: unknown = entry.release.restore();
+        if (result === undefined) return undefined;
+        const thenable = isThenable(result);
+        if (thenable)
+          result.then(undefined, (late: unknown) => {
+            lateFailure(
+              new TestResourceFailure(
+                { code: "FAILED_AFTER_CLEANUP", what: entry.what },
+                { cause: late }
+              )
+            );
+          });
+        throw new TestResourceMisuse({
+          code: "INVALID_SYNC_RESTORE_RESULT",
+          what: entry.what,
+          kind: thenable ? "thenable" : typeof result,
+        });
+      } finally {
+        entry.released = true;
+      }
+    })());
   const unconfirmedEnd = (
     what: string,
     after: "start" | "release",
@@ -327,7 +554,10 @@ export function ownerCore(
   };
   function acquire<R>(
     start: (signal: AbortSignal) => R,
-    release: Release<Awaited<R>> | StagedRelease<Awaited<R>>,
+    release:
+      | Release<Awaited<R>>
+      | StagedRelease<Awaited<R>>
+      | { restore: SyncRestore },
     what: string,
     options: EntryOptions<Awaited<R>>
   ): R {
@@ -338,7 +568,9 @@ export function ownerCore(
     );
     let started: R;
     try {
-      started = rounds.run(owning, () => start(entry.controller.signal));
+      started = adoptedOnce(
+        rounds.run(owning, () => start(entry.controller.signal))
+      );
     } catch (error) {
       // 동기로 던진 시작은 부른 쪽이 그 자리에서 받는다(묶거나 버릴 Promise가 없다). 결과도 그 자리에서 단다.
       entry.received = true;
@@ -373,7 +605,7 @@ export function ownerCore(
         ? byStarted.get(acquired)
         : byValue.get(acquired);
     if (!entry) throw new TestResourceMisuse({ code: "END_NOT_ACQUISITION" });
-    if (!hasReleaseFunction(entry))
+    if (!releasesInOrder(entry))
       throw new TestResourceMisuse({ code: "NO_RELEASE", what: entry.what });
     return entry;
   };
@@ -412,34 +644,266 @@ export function ownerCore(
           (failure: unknown) => [failure]
         ))
       );
-    const entries = ending.entries.splice(0);
-    const confirmations = await Promise.all(
-      entries.map(async (entry) => {
-        try {
-          // 끝남만 본다. 획득의 결과와 실패는 등록이 받아 둔다(`outcome`, 등록이 먼저 단 반응이라 이 확인보다 먼저 선다).
-          await timing.confirm(entry);
-          const { outcome } = entry;
-          // 등록이 결과를 받지 못했으면 끝을 확인하지 못한 것이다(지우지 않는다).
-          if (outcome === undefined)
-            throw new TestResourceFailure({
-              code: "NO_OUTCOME",
-              what: entry.what,
-            });
-          return { entry, confirmed: true as const, outcome };
-        } catch (failure) {
-          return {
-            entry,
-            confirmed: false as const,
-            failure: timing.unconfirmed(entry, failure),
-          };
-        }
+    // 사슬들은 함께 정리하고, 사슬 밖의 것은 모든 사슬이 끝난 뒤에 정리한다. 한 사슬의 실패는 다른 사슬을 멈추지 않지만, 실패가 있으면
+    // 사슬 밖의 폴더는 남긴다(사슬이 남긴 것이 그 안에 있을 수 있다).
+    const { chains, shared } = cleanupGroups(ending.entries.splice(0));
+    const held = endFailures.length > 0 || nestedFailures.length > 0;
+    // 사슬이 없으면 기다리지 않는다: 끝 확인의 기한이 정리를 시작한 그 차례에 선다.
+    const apart =
+      chains.length === 0
+        ? []
+        : (
+            await Promise.all(
+              chains.map(([chain, entries]) =>
+                cleanGroup(ending, entries, held, {
+                  chain,
+                  others: chains.filter(([other]) => other !== chain),
+                })
+              )
+            )
+          ).flat();
+    return [
+      ...endFailures,
+      ...nestedFailures,
+      ...apart,
+      ...(await cleanGroup(ending, shared, held || apart.length > 0)),
+    ];
+  }
+  /**
+   * 묶음 하나의 놓기는 모두 여기서 시작한다. 차례 사슬은 늦게 얻은 것부터 앞의 놓기가 끝난 뒤(실패나 시한도 끝이다) 하나씩 놓고,
+   * 서로 기대지 않는 놓기(`independent`)는 사슬을 기다리지 않는다. 시험이 이미 시작한 놓기(`end`)는 붙들지 않고 그 결과만 받는다.
+   * `missed`는 쓰는 쪽의 끝을 확인하지 못한 호출과 그 원인이다. 정리는 붙들지 않은 놓기의 실패(`ordered`, `beside`)만 기다린다.
+   */
+  function releaseGroup(
+    releases: readonly {
+      entry: Releasable;
+      value: unknown;
+      holders: readonly OwnerEntry[];
+    }[],
+    missed: ReadonlyMap<OwnerEntry, unknown>
+  ) {
+    type Step = (typeof releases)[number] & { waits: readonly OwnerEntry[] };
+    // 붙든 놓기는 그것을 쓸 수 있는 호출들(`waits`)을 기다린다. 사슬에서는 앞을 붙잡은 호출까지 쌓여, 앞을 놓지 못하면 뒤도 놓지 않는다.
+    const steps: Step[] = [];
+    let chainHolders: readonly OwnerEntry[] = [];
+    for (const release of [
+      ...releases.filter(({ entry }) => !entry.independent).reverse(),
+      ...releases.filter(({ entry }) => entry.independent).reverse(),
+    ]) {
+      const { entry, holders } = release;
+      if (entry.ending !== undefined) steps.push({ ...release, waits: [] });
+      else if (entry.independent) steps.push({ ...release, waits: holders });
+      else {
+        chainHolders = [...new Set([...chainHolders, ...holders])];
+        steps.push({ ...release, waits: chainHolders });
+      }
+    }
+    const usersFailures = new Map(
+      [...missed].map(([entry, cause]) => {
+        const held = steps
+          .filter(({ waits }) => waits.includes(entry))
+          .map((step) => step.entry.what);
+        return [
+          entry,
+          new TestResourceFailure(
+            { code: "USERS_UNCONFIRMED", what: entry.what, held },
+            { cause }
+          ),
+        ] as const;
       })
     );
+    const holds = new Map(
+      steps.flatMap((step) => {
+        if (step.waits.length === 0) return [];
+        const causes = step.waits.flatMap((holder) => {
+          const failure = usersFailures.get(holder);
+          return failure === undefined ? [] : [failure];
+        });
+        const hold: HeldRelease = {
+          what: step.entry.what,
+          cause:
+            causes.length === 1
+              ? causes[0]
+              : combinedFailure(
+                  causes,
+                  "calls did not confirm their users' end"
+                ),
+        };
+        heldReleases.add(hold);
+        return [[step, hold] as const];
+      })
+    );
+    const releaseNow = async (
+      { entry, value }: Step,
+      after: Promise<unknown> | undefined
+    ): Promise<unknown[]> => {
+      await after;
+      return releaseOnce(entry, value).then(
+        () => [],
+        (failure: unknown) => [failure]
+      );
+    };
+    // 놓아도 된다는 증거는 쓰는 쪽의 끝(`ended: true`) 하나다: 호출 전체의 끝은 그 증거가 아니다. 신호가 거절되면 끝을 영영 모르므로
+    // 놓지 않고 붙든 채 둔다(다음 회차가 거절된다). 그 실패는 이미 `USERS_UNCONFIRMED`로 알렸다.
+    const releaseHeld = async (
+      { entry, value, waits }: Step,
+      hold: HeldRelease,
+      after: Promise<unknown> | undefined
+    ) => {
+      await after;
+      const ends = await Promise.all(
+        waits.map((holder) => holder.staged?.users)
+      );
+      if (!ends.every((end) => end?.ended === true)) return;
+      try {
+        await releaseOnce(entry, value);
+      } catch (failure) {
+        lateFailure(
+          new TestResourceFailure(
+            { code: "FAILED_AFTER_CLEANUP", what: entry.what },
+            { cause: failure }
+          )
+        );
+      } finally {
+        heldReleases.delete(hold);
+      }
+    };
+    // 사슬의 다음 놓기는 앞의 놓기가 끝난 뒤에 시작한다. 이미 시작한 놓기는 기다리지 않고 돌지만 그 뒤의 것은 그 끝도 기다린다.
+    let after: Promise<unknown> | undefined;
+    const ordered: Promise<unknown[]>[] = [];
+    const beside: Promise<unknown[]>[] = [];
+    for (const step of steps) {
+      const { entry } = step;
+      const joined = entry.ending !== undefined;
+      const prior = entry.independent || joined ? undefined : after;
+      const hold = holds.get(step);
+      if (hold !== undefined) {
+        const late = releaseHeld(step, hold, prior);
+        if (!entry.independent) after = late;
+        continue;
+      }
+      const now = releaseNow(step, prior);
+      (entry.independent ? beside : ordered).push(now);
+      if (!entry.independent) after = joined ? Promise.all([after, now]) : now;
+    }
+    return { usersFailures, ordered, beside };
+  }
+  /** 획득 묶음 하나의 정리: 끝 확인, 놓기, 판정, 끝난 뒤 놓기, 폴더 지우기 차례다. `held`면 실패가 이미 있어 폴더를 남긴다. */
+  async function cleanGroup(
+    ending: OwnerRound,
+    entries: readonly OwnerEntry[],
+    held: boolean,
+    apart?: {
+      chain: SeparateChain;
+      others: readonly (readonly [SeparateChain, readonly OwnerEntry[]])[];
+    }
+  ): Promise<unknown[]> {
+    type Confirmation =
+      | {
+          entry: OwnerEntry;
+          confirmed: true;
+          outcome: NonNullable<OwnerEntry["outcome"]>;
+        }
+      | { entry: OwnerEntry; confirmed: false; failures: unknown[] };
+    const confirmationOf = async (entry: OwnerEntry): Promise<Confirmation> => {
+      try {
+        // 끝남만 본다. 획득의 결과와 실패는 등록이 받아 둔다(`outcome`, 등록이 먼저 단 반응이라 이 확인보다 먼저 선다).
+        await timing.confirm(entry);
+        const { outcome } = entry;
+        // 등록이 결과를 받지 못했으면 끝을 확인하지 못한 것이다(지우지 않는다).
+        if (outcome === undefined)
+          throw new TestResourceFailure({
+            code: "NO_OUTCOME",
+            what: entry.what,
+          });
+        return { entry, confirmed: true, outcome };
+      } catch (failure) {
+        return {
+          entry,
+          confirmed: false,
+          failures: [timing.unconfirmed(entry, failure)],
+        };
+      }
+    };
+    const usersEndOf = async (entry: OwnerEntry) => {
+      try {
+        await (timing.confirmUsers ?? timing.confirm)(entry);
+        return undefined;
+      } catch (failure) {
+        return { failure };
+      }
+    };
+    // 단계 호출의 전체 끝도 정리를 시작한 그 차례에 상한을 건다: 셈은 그 상한을 놓기 곁의 한 갈래로 센다. 확인은 거절하지 않는다.
+    const started = confirmationPhases(entries).map((phased) =>
+      phased.phase === "end"
+        ? { ...phased, confirmation: confirmationOf(phased.entry) }
+        : {
+            ...phased,
+            users: usersEndOf(phased.entry),
+            whole: confirmationOf(phased.entry),
+          }
+    );
+    // 놓기는 놓기 앞의 끝을 모두 본 뒤에 시작한다. 놓기는 단계 호출이 아닌 획득에만 있다(단계 호출은 스스로 끝난다).
+    const firsts = await Promise.all(
+      started.map((phased) =>
+        phased.phase === "end" ? phased.confirmation : undefined
+      )
+    );
+    const usersEnds = await Promise.all(
+      started.map((phased) =>
+        phased.phase === "users" ? phased.users : undefined
+      )
+    );
+    // 쓰는 쪽의 끝을 확인하지 못한 호출이 아직 쓸 수 있는 것은 놓지 않고, 그 호출의 쓰는 쪽 끝이 늦게라도 정해지면 그때 놓는다.
+    const missed = new Map(
+      started.flatMap((phased, index) => {
+        const users = usersEnds[index];
+        return users === undefined
+          ? []
+          : [[phased.entry, users.failure] as const];
+      })
+    );
+    const releasable = started.flatMap((phased, index) => {
+      const confirmation = firsts[index];
+      return confirmation?.confirmed &&
+        confirmation.outcome.acquired &&
+        releasesInOrder(confirmation.entry)
+        ? [
+            {
+              entry: confirmation.entry,
+              value: confirmation.outcome.value,
+              holders: phased.usedBy.filter((user) => missed.has(user)),
+            },
+          ]
+        : [];
+    });
+    const { usersFailures, ordered, beside } = releaseGroup(releasable, missed);
+    // 서로 기대지 않는 놓기(`independent`)는 차례 사슬과 함께 돌고, 단계 호출의 전체 끝은 그 곁에서 확인해 판정 전에 합친다.
+    const [[orderedFailures, besideFailures], confirmations] =
+      await Promise.all([
+        Promise.all([Promise.all(ordered), Promise.all(beside)]),
+        Promise.all(
+          started.map(async (phased): Promise<Confirmation> => {
+            if (phased.phase === "end") return phased.confirmation;
+            const whole = await phased.whole;
+            const failure = usersFailures.get(phased.entry);
+            if (failure === undefined) return whole;
+            // 두 끝을 모두 확인하지 못했으면 둘 다 알린다(쓰는 쪽의 끝이 먼저).
+            return {
+              entry: phased.entry,
+              confirmed: false,
+              failures: whole.confirmed
+                ? [failure]
+                : [failure, ...whole.failures],
+            };
+          })
+        ),
+      ]);
     const confirmed = confirmations.flatMap((confirmation) =>
       confirmation.confirmed ? [confirmation] : []
     );
     const unconfirmedFailures = confirmations.flatMap((confirmation) =>
-      confirmation.confirmed ? [] : [confirmation.failure]
+      confirmation.confirmed ? [] : confirmation.failures
     );
     // 회차가 멈춘 획득이 그 사유로 거절한 것은 정상 끝이다.
     const reported = (failure: unknown) => failure !== ending.cancelReason;
@@ -474,14 +938,6 @@ export function ownerCore(
     const taken = confirmed.flatMap(({ entry, outcome }) =>
       outcome.acquired ? [{ entry, value: outcome.value }] : []
     );
-    const releasing = (independent: boolean) =>
-      taken
-        .flatMap(({ entry, value }) =>
-          hasReleaseFunction(entry) && entry.independent === independent
-            ? [() => releaseOnce(entry, value)]
-            : []
-        )
-        .reverse();
     // 판정은 놓기를 모두 한 뒤에 돈다: 그 시작보다 먼저 얻어 같은 것을 쓰던 것(폴더의 Postgres를 쥔 프로그램 등)이 놓여야 거절된 시작이 남긴 것을 가를 수 있다.
     const judgements = confirmed
       .flatMap(({ entry, outcome }) => {
@@ -506,23 +962,14 @@ export function ownerCore(
         ];
       })
       .reverse();
-    // 서로 기대지 않는 놓기(`independent`)는 차례 사슬과 함께 돈다.
-    const [ordered, beside] = await Promise.all([
-      attemptEach(releasing(false)),
-      Promise.allSettled(releasing(true).map((release) => release())),
-    ]);
     const failures = [
-      ...endFailures,
-      ...nestedFailures,
       ...unconfirmedFailures,
       ...failedAcquisitions,
-      ...ordered,
-      ...beside.flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : []
-      ),
+      ...orderedFailures.flat(),
+      ...besideFailures.flat(),
       ...(await attemptEach(judgements)),
     ];
-    if (failures.length) return failures;
+    if (held || failures.length) return failures;
     const afterEnd = await attemptEach(
       taken
         .flatMap(({ entry, value }) => {
@@ -538,18 +985,21 @@ export function ownerCore(
         })
         .reverse()
     );
+    const crossing =
+      apart === undefined
+        ? []
+        : chainFolderRefusals(apart.chain, taken, apart.others);
+    if (crossing.length > 0) return [...afterEnd, ...crossing];
     // 폴더도 정리 계획과 같은 차례(늦게 얻은 것부터)로 지운다. 폴더 목록을 얻는 일도 그 그룹의 단계라, 실패하면 그 그룹의 실패
     // 하나가 되고 다음 그룹은 계속 돈다. 실패는 묶지 않고 하나씩 회차의 실패로 둔다.
-    const removals = [...taken].reverse().flatMap(({ entry, value }) => {
-      const { release } = entry;
-      if (release === "remove folder")
-        return [() => timing.removeFolders(entry, [value])];
-      if (typeof release === "object" && "removeFolders" in release)
-        return [
-          async () => timing.removeFolders(entry, release.removeFolders(value)),
-        ];
-      return [];
-    });
+    const removals = [...taken]
+      .reverse()
+      .filter(({ entry }) => removesFolders(entry))
+      .map(({ entry, value }) => async () => {
+        const listed = removedFolders(entry, value);
+        if (!("folders" in listed)) throw listed.failure;
+        return timing.removeFolders(entry, listed.folders);
+      });
     const unremoved: unknown[] = [];
     for (const removal of removals)
       unremoved.push(
@@ -562,11 +1012,20 @@ export function ownerCore(
   }
   return {
     acquire,
+    /** `work` 안에서 맡긴 것을 따로 정리하는 사슬 하나로 묶는다. 사슬 안의 사슬은 셈과 실행이 한 겹이라 거절한다. */
+    separately: <T>(what: string, work: () => T): T => {
+      if (chains.current() !== undefined)
+        throw new TestResourceMisuse({ code: "SEPARATE_IN_SEPARATE", what });
+      return chains.run({ what }, work);
+    },
+    chainOf: () => chains.current(),
     open,
     reopen,
     close,
     cleanUp,
     current: () => round,
+    /** 앞선 정리가 붙든 채 아직 끝나지 않은 놓기들. */
+    held: (): readonly HeldRelease[] => [...heldReleases],
     byStarted,
     releaseOnce,
     endable,
@@ -992,22 +1451,28 @@ export async function ownedStep<T>(
  * @untiered
  */
 export function ownedSpy<S extends { mockRestore(): void }>(
-  owner: Pick<ResourceOwner, "own">,
+  owner: Pick<ResourceOwner, "own" | "within">,
   spy: () => S
 ): S;
 export function ownedSpy<S extends { mockRestore(): void }>(
-  owner: Pick<TieredOwner, "own">,
+  owner: Pick<TieredOwner, "restore" | "within">,
   spy: () => S
 ): S;
 export function ownedSpy<S extends { mockRestore(): void }>(
-  owner: Pick<ResourceOwner, "own"> | Pick<TieredOwner, "own">,
-  spy: () => S
+  ...args:
+    | readonly [owner: Pick<ResourceOwner, "own" | "within">, spy: () => S]
+    | readonly [owner: Pick<TieredOwner, "restore" | "within">, spy: () => S]
 ): S {
   // 되돌리기는 엿보기를 만들기 전에 맡긴다. 만들기가 던지면 되돌릴 것이 없다.
   const made: { spy?: S } = {};
-  owner.own(async () => {
+  const undo: SyncRestore = () => {
     made.spy?.mockRestore();
-  }, "restoring a spied method");
-  made.spy = spy();
+  };
+  if (isTieredCall(args)) args[0].restore(undo, "restoring a spied method");
+  else
+    args[0].own(async () => {
+      undo();
+    }, "restoring a spied method");
+  made.spy = args[1]();
   return made.spy;
 }

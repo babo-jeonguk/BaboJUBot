@@ -1,11 +1,10 @@
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { organizationDetailSchema } from "@babojubot/contracts";
 import {
   acquireTestDatabase,
   testDatabaseStartMs,
 } from "@babojubot/db/testing";
-import { outerMarginMs } from "@babojubot/process/test-support";
+import { entryState, outerMarginMs } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
 import { goal } from "./scenarios.ts";
@@ -47,7 +46,9 @@ it(
       { name: "임시 폴더 조직", ...goal }
     );
     const org = organizationDetailSchema.parse(body);
-    expect(existsSync(path.join(home, "organizations", org.id))).toBe(true);
+    expect(entryState(path.join(home, "organizations", org.id))).toBe(
+      "present"
+    );
   },
   workspaceFolderMs +
     testDatabaseStartMs +

@@ -2,7 +2,7 @@
 // 실행 허용 차단, 예산 제한, 결과 판정, 증거 검사, 그리고 가짜 연결·임시 홈·임시 DB로 강제 종료·시간 초과·중단 뒤 정리를 본다.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -42,7 +42,13 @@ import {
   pgrepLimitMs,
 } from "../../../scripts/live/processes.mjs";
 import { attemptAll, settled } from "@babojubot/contracts";
-import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
+import {
+  launchTree,
+  prepareSupervisor,
+  preparingProcessMs,
+  realClock,
+  treeStopMs,
+} from "@babojubot/process";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
   drivenTestFolders,
@@ -50,9 +56,8 @@ import {
   testFolders,
 } from "@babojubot/process/testing";
 import {
+  entryState,
   outerMarginMs,
-  preparingProcessMs,
-  treeStopMs,
   within,
 } from "@babojubot/process/test-support";
 import {
@@ -61,12 +66,12 @@ import {
   lifelineHolder,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
+import { embeddedReleaseMs } from "@babojubot/db/admin";
 import {
-  embeddedReleaseMs,
   embeddedStartWaitMs,
   ephemeralClusterWaitMs,
-  testRunFolder,
 } from "@babojubot/db/testing";
+import { testRunFolder } from "@babojubot/process/run-folder";
 import { recordRecoveryMs } from "@babojubot/runtime/testing";
 import {
   childServerReadyMs,
@@ -182,7 +187,7 @@ function acquireSceneServer(
         () => {
           if (!folderOutcome(end).removed)
             throw new SceneHomeFailure({ code: "HOME_NOT_REMOVED", home, end });
-          if (existsSync(home))
+          if (entryState(home) === "present")
             throw new SceneHomeFailure({ code: "HOME_STILL_THERE", home });
         },
         () => confirmHomePostgresEnded(home),
@@ -342,7 +347,7 @@ describe("chaos harness budget gate", () => {
       "completed",
       "failed",
     ]);
-    expect(existsSync(path.join(g.dir, "run-1.token"))).toBe(false);
+    expect(entryState(path.join(g.dir, "run-1.token"))).toBe("absent");
     expect(g.ledger.read().map((e) => [e.kind, e.reason ?? null])).toEqual([
       ["claim", null],
       ["end", null],
@@ -843,7 +848,7 @@ describe("chaos harness on a fake connection", () => {
       const [scene] = summary.scenes;
       expect(scene).toMatchObject({
         outcome: "failed",
-        reason: "장면 시간 초과",
+        code: "SCENE_TIME_LIMIT",
         liveRuns: 1,
       });
       expect(scene.cleanup).toMatchObject({
@@ -853,7 +858,7 @@ describe("chaos harness on a fake connection", () => {
         problems: 0,
       });
       confirmHomePostgresEnded(home);
-      expect(existsSync(home)).toBe(false);
+      expect(entryState(home)).toBe("absent");
     },
     hangRun.runnerMs + pgrepLimitMs
   );
@@ -889,9 +894,11 @@ describe("chaos harness on a fake connection", () => {
         liveRuns: 1,
         refusedRuns: 1,
       });
-      expect(first.reason).toMatch(/예산/);
-      expect(second).toMatchObject({ outcome: "not_run" });
-      expect(second.reason).toMatch(/예산 부족/);
+      expect(first.code).toBe("BUDGET_REFUSED");
+      expect(second).toMatchObject({
+        outcome: "not_run",
+        code: "BUDGET_SHORT",
+      });
       expect(summary.outcome).toBe("incomplete");
       expect(first.cleanup).toMatchObject({
         serverStopped: true,
@@ -925,9 +932,9 @@ describe("chaos harness on a fake connection", () => {
         signal: stop.signal,
         limits: chaosRun.limits,
       });
-      expect(summary.scenes.map((s) => [s.outcome, s.reason])).toEqual([
-        ["not_run", "사용자 중단"],
-        ["not_run", "사용자 중단"],
+      expect(summary.scenes.map((s) => [s.outcome, s.code])).toEqual([
+        ["not_run", "USER_STOPPED"],
+        ["not_run", "USER_STOPPED"],
       ]);
       expect(summary.scenes[0].cleanup).toMatchObject({
         serverStopped: true,
@@ -983,7 +990,7 @@ describe("chaos harness on a fake connection", () => {
       const [scene] = summary.scenes;
       expect(scene).toMatchObject({
         outcome: "not_run",
-        reason: "사용자 중단",
+        code: "USER_STOPPED",
       });
       expect(scene.failures).toEqual([
         { code: "USER_STOPPED" },
@@ -1252,8 +1259,8 @@ describe("chaos harness on a fake connection", () => {
         ],
         limits: chaosRun.limits,
       });
-      expect(summary.scenes.map((s) => [s.outcome, s.reason])).toEqual([
-        ["failed", "불변 조건 위반: 복구된 깨우기가 실행됨"],
+      expect(summary.scenes.map((s) => [s.outcome, s.code, s.what])).toEqual([
+        ["failed", "INVARIANT_BROKEN", "복구된 깨우기가 실행됨"],
       ]);
     },
     chaosRun.runnerMs
@@ -1274,8 +1281,8 @@ describe("chaos harness on a fake connection", () => {
         ],
         limits: chaosRun.limits,
       });
-      expect(summary.scenes.map((s) => [s.outcome, s.reason])).toEqual([
-        ["not_run", "모델이 명령을 시작함: 제한 시간 안에 관찰하지 못함"],
+      expect(summary.scenes.map((s) => [s.outcome, s.code, s.what])).toEqual([
+        ["not_run", "WAIT_TIMEOUT", "모델이 명령을 시작함"],
       ]);
     },
     chaosRun.runnerMs
@@ -1372,10 +1379,10 @@ describe("chaos harness on a fake connection", () => {
       });
       // 사람이 정리할 수 있게 기록을 지우지 않는다.
       expect(
-        existsSync(
+        entryState(
           path.join(home, "providers/opencode/processes", `${group}.json`)
         )
-      ).toBe(true);
+      ).toBe("present");
       // 러너 시한: 장면 하나의 몫에 본문 앞 단계(대표의 끝, 구성원의 연결)와 홈의 Postgres 확인을 더한다.
     },
     chaosRun.runnerMs + leaderEndMs + memberConnectMs + pgrepLimitMs
@@ -1467,7 +1474,7 @@ describe("scene server cleanup", () => {
         detail: { code: "HOME_NOT_REMOVED", home, end: "unconfirmed" },
       })
     );
-    expect(existsSync(harnessDir)).toBe(true);
+    expect(entryState(harnessDir)).toBe("present");
   });
 
   it("fails the cleanup with the dispose failure and keeps the folders when dispose itself fails", async () => {
@@ -1482,7 +1489,7 @@ describe("scene server cleanup", () => {
       fakeDisposeReleaseMs
     );
     await expect(driven.cleanup()).rejects.toBe(disposeFailure);
-    expect(existsSync(harnessDir)).toBe(true);
+    expect(entryState(harnessDir)).toBe("present");
   });
 
   it("removes the folders once the scene server removed its home", async () => {
@@ -1499,6 +1506,6 @@ describe("scene server cleanup", () => {
       fakeDisposeReleaseMs
     );
     await driven.cleanup();
-    expect(existsSync(harnessDir)).toBe(false);
+    expect(entryState(harnessDir)).toBe("absent");
   });
 });

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   appendFileSync,
-  existsSync,
   globSync,
   mkdirSync,
   readFileSync,
@@ -15,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { isAlias, isSeq, parse, parseDocument } from "yaml";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import {
   ciStepMs,
   runnerTestMs,
@@ -32,6 +31,10 @@ import {
   renderReport,
   retryError,
 } from "./ci-job-failures.mjs";
+import {
+  fixturePrepareMs,
+  fixtureRemoveMs,
+} from "@babojubot/runtime/docker-fixture";
 import { UnfollowableLoad, importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
 import { testSuites } from "./test-suites.ts";
@@ -1065,6 +1068,7 @@ const timedJobs = Object.freeze([
     id: "test-db",
     reserveMinutes: 5,
     steps: [
+      { name: "Run DB tests", suites: ["db"], usualMs: 93_000 },
       {
         name: "Check boot script isolation",
         suites: ["boot-check"],
@@ -1081,6 +1085,11 @@ const timedJobs = Object.freeze([
         suites: ["process", "process-alone"],
         usualMs: 83_000,
       },
+      {
+        name: "Run runtime tests",
+        suites: ["files", "runtime", "runtime-alone"],
+        usualMs: 217_000,
+      },
     ],
   },
   ...[
@@ -1091,6 +1100,7 @@ const timedJobs = Object.freeze([
         ciGate: 21_200,
         boot: 33_100,
         worker: 17_500,
+        filesRuntime: 284_000,
       },
     },
     {
@@ -1100,6 +1110,7 @@ const timedJobs = Object.freeze([
         ciGate: 22_000,
         boot: 17_900,
         worker: 11_500,
+        filesRuntime: 171_000,
       },
     },
   ].map(({ id, usualMs }) => ({
@@ -1117,6 +1128,11 @@ const timedJobs = Object.freeze([
         usualMs: usualMs.process,
       },
       {
+        name: "Run files and runtime tests",
+        suites: ["files", "runtime", "runtime-alone"],
+        usualMs: usualMs.filesRuntime,
+      },
+      {
         name: "Check boot script on this system",
         suites: ["boot-check"],
         usualMs: usualMs.boot,
@@ -1129,6 +1145,33 @@ const timedJobs = Object.freeze([
     ],
   })),
 ]);
+
+// 준비·회수 스크립트는 제 명령마다 상한을 두므로 단계 시한은 그 가장 긴 길이다. 회수는 앞 단계가 실패하거나 취소돼도 돈다.
+test("prepares the runtime Docker fixture before the runtime tests and removes it after them, within the script's longest path", () => {
+  const steps = workflow.jobs["test-runtime"].steps;
+  const at = (name) => steps.findIndex((each) => each.name === name);
+  const prepare = steps[at("Prepare the runtime Docker fixture")];
+  const remove = steps[at("Remove the runtime Docker fixture")];
+  const invocation = '--invocation "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"';
+  const script = "node scripts/prepare-runtime-docker-fixture.ts";
+  assert.equal(
+    prepare.run,
+    [
+      'out="$RUNNER_TEMP/docker-fixture.json"',
+      `${script} prepare ${invocation} --out "$out"`,
+      'echo "BABOJUBOT_DOCKER_FIXTURE=$out" >> "$GITHUB_ENV"',
+      "",
+    ].join("\n")
+  );
+  assert.equal(remove.run, `${script} remove ${invocation}`);
+  assert.equal(remove.if, "${{ always() }}");
+  assert.deepEqual(
+    [prepare["timeout-minutes"], remove["timeout-minutes"]],
+    [fixturePrepareMs, fixtureRemoveMs].map((ms) => Math.ceil(ms / minuteMs))
+  );
+  assert.ok(at("Prepare the runtime Docker fixture") < at("Run runtime tests"));
+  assert.equal(at("Remove the runtime Docker fixture"), steps.length - 1);
+});
 
 test("sets the time limit of every step that runs a suite with a declared tier from the tier formula", () => {
   assert.deepEqual(
@@ -2421,7 +2464,7 @@ function repositoryFile(base, word) {
   const file = path.posix.normalize(word.replace(/^\.\//, ""));
   return !file.startsWith("../") &&
     codeFile.test(file) &&
-    existsSync(path.join(base, file))
+    entryState(path.join(base, file)) === "present"
     ? file
     : undefined;
 }

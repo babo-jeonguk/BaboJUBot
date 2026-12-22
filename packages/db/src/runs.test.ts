@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
-import type { RunResult, Usage, WakeReason } from "@babojubot/contracts";
+import {
+  type Event,
+  type RunResult,
+  type Usage,
+  type WakeReason,
+} from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
 import { eq, sql } from "drizzle-orm";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   insertOwnerMessage,
   listConversationMessages,
@@ -31,23 +36,77 @@ import { toolWrite } from "./tool-calls.ts";
 import {
   acquireTestDatabase,
   failRunEnd,
+  lockWaiters,
   type OwnedTestDatabase,
   databaseRefusal,
+  settledSteps,
+  stateAskEndMs,
 } from "./testing.ts";
-import { testFolders } from "@babojubot/process/testing";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { realClock } from "@babojubot/process";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
+import { awaitedLater, pollFor } from "@babojubot/process/test-cleanup";
 
-const owner = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 시험 DB에 질의하는 단계. */
+    DATABASE_QUERY: Record<string, never>;
+    /** 다른 연결이 잠금을 기다리기 시작하기까지. */
+    RUNS_LOCK_WAIT: Record<string, never>;
+    /** 조직 행을 잠근 채 단계 전이가 시작되기까지. */
+    RUNS_ORGANIZATION_LOCKED: Record<string, never>;
+    /** 실행 시도 종료 결함을 거는 단계. */
+    RUNS_FAULT_ARM: Record<string, never>;
+    /** 실행 시도 종료 결함을 걷는 단계. */
+    RUNS_FAULT_REMOVE: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "process" });
 let t: OwnedTestDatabase;
 beforeEach(async () => {
   t = await acquireTestDatabase(owner);
   // 한 검사가 진행 중인 실행 시도를 여럿 남긴다. 가짜 연결의 동시 실행 상한을 풀어 서로 막지 않게 한다.
-  await updateProviderLimit(t.db, "fake", 0);
+  await owner.step("DATABASE_QUERY", () =>
+    updateProviderLimit(t.db, "fake", 0)
+  );
 });
 
 /** 정리가 끝을 확인하는 제품 호출. 소유자에 등록한 뒤 시작한다. 끝나면 쓰던 연결을 스스로 돌려주므로 놓을 것은 없다. */
-const ownedCall = <T>(call: () => Promise<T>, what: string) =>
-  owner.acquire(call, "ends by itself", what);
+const ownedCall = <T>(call: () => Promise<T>) =>
+  owner.step("DATABASE_QUERY", call);
+
+const runFinishedEventView = (event: Event) => {
+  switch (event.type) {
+    case "run.finished": {
+      const { runId, agentId, stopReason, summary, requeuedWakeIds, error } =
+        event.payload;
+      return {
+        type: event.type,
+        payload: {
+          runId,
+          agentId,
+          stopReason,
+          summary,
+          requeuedWakeIds,
+          errorRecorded: error !== null,
+        },
+      };
+    }
+    default:
+      throw new Error(`unexpected event ${event.type}`);
+  }
+};
+
+const finishResultView = (result: Awaited<ReturnType<typeof finishRun>>) =>
+  result.kind === "ok"
+    ? {
+        kind: result.kind,
+        value: result.value,
+        events: result.after.events.map(runFinishedEventView),
+        woken: result.after.woken,
+        providersFreed: result.after.providersFreed,
+      }
+    : result;
 
 const source = { newId: randomUUID, now: () => new Date() };
 const completed: RunResult = {
@@ -72,18 +131,24 @@ async function organization(
     { files: [] },
     source
   );
-  await insertOrganizationCreation(t.db, creation);
+  await owner.step("DATABASE_QUERY", () =>
+    insertOrganizationCreation(t.db, creation)
+  );
   const lead = creation.agents[0]!;
   const defaultConversation = creation.defaultConversation;
   // 생성 깨우기는 첫 실행 시도가 받는다. 아래 검사는 그 실행 시도가 끝난 뒤의 대기열에서 시작한다.
-  const created = await claimNextRun(t.db, lead.id, {
-    tokenDigest: randomUUID(),
-    source,
-  });
+  const created = await owner.step("DATABASE_QUERY", () =>
+    claimNextRun(t.db, lead.id, {
+      tokenDigest: randomUUID(),
+      source,
+    })
+  );
   expect(created?.wakeReasons.map((r) => r.kind)).toEqual([
     "organization_created",
   ]);
-  await finishRun(t.db, created!.run.id, completed, source);
+  await owner.step("DATABASE_QUERY", () =>
+    finishRun(t.db, created!.run.id, completed, source)
+  );
   const send = async (body: string) => {
     const plan = planOwnerMessage(
       { organizationId: lead.organizationId, agents: creation.agents },
@@ -91,16 +156,24 @@ async function organization(
       { body, delivery: "next_run" },
       source
     );
-    await insertOwnerMessage(t.db, plan);
+    await owner.step("DATABASE_QUERY", () => insertOwnerMessage(t.db, plan));
     return plan.message;
   };
   const listConversation = () =>
-    listConversationMessages(t.db, lead.organizationId, defaultConversation.id);
+    owner.step("DATABASE_QUERY", () =>
+      listConversationMessages(
+        t.db,
+        lead.organizationId,
+        defaultConversation.id
+      )
+    );
   const claim = (tokenDigest = randomUUID()) =>
-    claimNextRun(t.db, lead.id, {
-      tokenDigest,
-      source,
-    });
+    owner.step("DATABASE_QUERY", () =>
+      claimNextRun(t.db, lead.id, {
+        tokenDigest,
+        source,
+      })
+    );
   return { lead, send, claim, listConversation };
 }
 
@@ -116,8 +189,12 @@ describe("provider connection admission", () => {
   it("starts no more runs on a connection than its cap across organizations, while other connections run independently", async () => {
     const shared = connection();
     const other = connection();
-    await updateProviderLimit(t.db, shared, 1);
-    await updateProviderLimit(t.db, other, 1);
+    await owner.step("DATABASE_QUERY", () =>
+      updateProviderLimit(t.db, shared, 1)
+    );
+    await owner.step("DATABASE_QUERY", () =>
+      updateProviderLimit(t.db, other, 1)
+    );
     const orgs = [
       await waiting(shared),
       await waiting(shared),
@@ -125,10 +202,22 @@ describe("provider connection admission", () => {
     ];
     const elsewhere = await waiting(other);
 
-    const claims = await Promise.all(orgs.map((o) => o.claim()));
+    const claims = await settledSteps(orgs.map((o) => o.claim()));
     const started = claims.filter((c) => c !== undefined);
     expect(started).toHaveLength(1);
-    expect(started[0]!.run).toMatchObject({ provider: shared, model: null });
+    const claimedOrg = orgs.find((o) => o.lead.id === started[0]!.run.agentId)!;
+    expect({ ...started[0]!.run }).toEqual({
+      id: started[0]!.run.id,
+      organizationId: claimedOrg.lead.organizationId,
+      agentId: claimedOrg.lead.id,
+      provider: shared,
+      model: null,
+      instructionsBundleVersion: null,
+      sessionBefore: null,
+      sessionTaskId: null,
+      sessionGeneration: 0,
+      startedAt: started[0]!.run.startedAt,
+    });
     // 다른 연결은 그 연결의 상한만 따른다.
     expect(await elsewhere.claim()).toBeDefined();
 
@@ -137,11 +226,15 @@ describe("provider connection admission", () => {
       .filter((_, i) => claims[i] === undefined)
       .map((o) => o.lead.id);
     expect(
-      await listAgentsWithPendingWakes(t.db, { provider: shared })
+      await owner.step("DATABASE_QUERY", () =>
+        listAgentsWithPendingWakes(t.db, { provider: shared })
+      )
     ).toEqual(waiters);
 
-    await finishRun(t.db, started[0]!.run.id, completed, source);
-    const next = await Promise.all(
+    await owner.step("DATABASE_QUERY", () =>
+      finishRun(t.db, started[0]!.run.id, completed, source)
+    );
+    const next = await settledSteps(
       orgs.filter((_, i) => claims[i] === undefined).map((o) => o.claim())
     );
     expect(next.filter((c) => c !== undefined)).toHaveLength(1);
@@ -159,22 +252,32 @@ describe("provider connection admission", () => {
     expect(runA && runB).toBeDefined();
     expect(await c.claim()).toBeUndefined();
 
-    await updateProviderLimit(t.db, provider, 1);
+    await owner.step("DATABASE_QUERY", () =>
+      updateProviderLimit(t.db, provider, 1)
+    );
     // 줄여도 진행 중인 실행 시도는 끊지 않는다.
-    const [stillRunning] = await t.db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(runs)
-      .where(
-        sql`${runs.provider} = ${provider} and ${runs.status} = 'running'`
-      );
+    const [stillRunning] = await owner.step("DATABASE_QUERY", () =>
+      t.db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(runs)
+        .where(
+          sql`${runs.provider} = ${provider} and ${runs.status} = 'running'`
+        )
+    );
     expect(stillRunning!.n).toBe(2);
-    await finishRun(t.db, runA!.run.id, completed, source);
+    await owner.step("DATABASE_QUERY", () =>
+      finishRun(t.db, runA!.run.id, completed, source)
+    );
     expect(await c.claim()).toBeUndefined();
-    await finishRun(t.db, runB!.run.id, completed, source);
+    await owner.step("DATABASE_QUERY", () =>
+      finishRun(t.db, runB!.run.id, completed, source)
+    );
     const runC = await c.claim();
     expect(runC).toBeDefined();
 
-    await updateProviderLimit(t.db, provider, 0);
+    await owner.step("DATABASE_QUERY", () =>
+      updateProviderLimit(t.db, provider, 0)
+    );
     await a.send("둘");
     await b.send("둘");
     expect(await a.claim()).toBeDefined();
@@ -189,12 +292,25 @@ describe("provider connection admission", () => {
     });
     await send("하나");
     const first = await claim();
-    expect(first?.run).toMatchObject({ provider, model: "m1" });
-    await finishRun(
-      t.db,
-      first!.run.id,
-      { ...completed, nextSession: { turn: 1 } },
-      source
+    expect({ ...first!.run }).toEqual({
+      id: first!.run.id,
+      organizationId: lead.organizationId,
+      agentId: lead.id,
+      provider,
+      model: "m1",
+      instructionsBundleVersion: null,
+      sessionBefore: null,
+      sessionTaskId: null,
+      sessionGeneration: 0,
+      startedAt: first!.run.startedAt,
+    });
+    await owner.step("DATABASE_QUERY", () =>
+      finishRun(
+        t.db,
+        first!.run.id,
+        { ...completed, nextSession: { turn: 1 } },
+        source
+      )
     );
 
     // 실행 중에 바꿔도 그 실행 시도는 고정한 값으로 끝나고, 다음 실행 시도가 새 값이다.
@@ -204,51 +320,93 @@ describe("provider connection admission", () => {
     const other = connection();
     expect(
       (
-        await updateAgentProvider(t.db, lead.organizationId, lead.id, {
-          provider: other,
-          model: null,
-        })
+        await owner.step("DATABASE_QUERY", () =>
+          updateAgentProvider(t.db, lead.organizationId, lead.id, {
+            provider: other,
+            model: null,
+          })
+        )
       ).kind
     ).toBe("ok");
-    const [pinned] = await listRuns(t.db, lead.organizationId, {
+    const [pinned] = await owner.step("DATABASE_QUERY", () =>
+      listRuns(t.db, lead.organizationId, {
+        agentId: lead.id,
+        limit: 1,
+      })
+    );
+    expect(pinned).toEqual({
+      id: second!.run.id,
+      organizationId: lead.organizationId,
       agentId: lead.id,
-      limit: 1,
+      status: "running",
+      provider,
+      model: "m1",
+      cancelReason: null,
+      summary: null,
+      error: null,
+      startedAt: second!.run.startedAt,
+      finishedAt: null,
+      wakeCount: 1,
     });
-    expect(pinned).toMatchObject({ provider, model: "m1" });
-    await finishRun(
-      t.db,
-      second!.run.id,
-      { ...completed, nextSession: { turn: 2 } },
-      source
+    await owner.step("DATABASE_QUERY", () =>
+      finishRun(
+        t.db,
+        second!.run.id,
+        { ...completed, nextSession: { turn: 2 } },
+        source
+      )
     );
     await send("셋");
     const third = await claim();
-    expect(third?.run).toMatchObject({
+    expect({ ...third!.run }).toEqual({
+      id: third!.run.id,
+      organizationId: lead.organizationId,
+      agentId: lead.id,
       provider: other,
       model: null,
+      instructionsBundleVersion: null,
       sessionBefore: null,
+      sessionTaskId: null,
+      sessionGeneration: 1,
+      startedAt: third!.run.startedAt,
     });
   });
 });
 
 describe("wake queue admission", () => {
   it("bundles every pending wake into one run and holds later wakes for the next run", async () => {
-    const { send, claim, listConversation } = await organization();
+    const { lead, send, claim, listConversation } = await organization();
     const first = await send("하나");
     const second = await send("둘");
 
     const run1 = await claim();
     expect(run1?.wakeReasons.map(messageIdOf)).toEqual([first.id, second.id]);
-    expect(run1?.event).toMatchObject({
+    expect({
+      type: run1!.event.type,
+      payload:
+        run1!.event.type === "run.started"
+          ? {
+              runId: run1!.event.payload.runId,
+              agentId: run1!.event.payload.agentId,
+              wakeIds: run1!.event.payload.wakeIds,
+            }
+          : null,
+    }).toEqual({
       type: "run.started",
-      payload: { runId: run1?.run.id },
+      payload: {
+        runId: run1!.run.id,
+        agentId: lead.id,
+        wakeIds: run1!.wakeReasons.map((reason) => reason.wakeId),
+      },
     });
 
     const third = await send("셋");
     expect(await claim()).toBeUndefined();
 
     // 실행 중 도착한 메시지는 지금 실행 시도의 맥락에 섞이지 않는다.
-    const context = await loadRunContext(t.db, run1!.run.id);
+    const context = await owner.step("DATABASE_QUERY", () =>
+      loadRunContext(t.db, run1!.run.id)
+    );
     expect(context?.wakeReasons.map(messageIdOf)).toEqual([
       first.id,
       second.id,
@@ -259,8 +417,30 @@ describe("wake queue admission", () => {
     ]);
 
     expect(
-      await finishRun(t.db, run1!.run.id, completed, source)
-    ).toMatchObject({ after: { events: [{ type: "run.finished" }] } });
+      finishResultView(
+        await owner.step("DATABASE_QUERY", () =>
+          finishRun(t.db, run1!.run.id, completed, source)
+        )
+      )
+    ).toEqual({
+      kind: "ok",
+      value: "ended",
+      events: [
+        {
+          type: "run.finished",
+          payload: {
+            runId: run1!.run.id,
+            agentId: lead.id,
+            stopReason: "completed",
+            summary: "끝",
+            requeuedWakeIds: undefined,
+            errorRecorded: false,
+          },
+        },
+      ],
+      woken: [],
+      providersFreed: ["fake"],
+    });
     const run2 = await claim();
     expect(run2?.wakeReasons.map(messageIdOf)).toEqual([third.id]);
 
@@ -277,7 +457,7 @@ describe("wake queue admission", () => {
     const sent = [];
     for (const body of ["a", "b", "c"]) sent.push(await send(body));
 
-    const claims = await Promise.all(Array.from({ length: 6 }, () => claim()));
+    const claims = await settledSteps(Array.from({ length: 6 }, () => claim()));
 
     const started = claims.filter((c) => c !== undefined);
     expect(started).toHaveLength(1);
@@ -285,9 +465,11 @@ describe("wake queue admission", () => {
     expect(started[0]!.wakeReasons.map(messageIdOf)).toEqual(
       sent.map((message) => message.id)
     );
-    const runs = await listRuns(t.db, lead.organizationId, {
-      agentId: lead.id,
-    });
+    const runs = await owner.step("DATABASE_QUERY", () =>
+      listRuns(t.db, lead.organizationId, {
+        agentId: lead.id,
+      })
+    );
     // 생성 깨우기를 받은 첫 실행 시도는 이미 끝났다.
     expect(runs.map((r) => r.status).sort()).toEqual(["completed", "running"]);
   });
@@ -298,77 +480,74 @@ describe("wake queue admission", () => {
     await a.send("a");
     await b.send("b");
 
-    const [runA, runB] = await Promise.all([a.claim(), b.claim()]);
+    const [runA, runB] = await settledSteps([a.claim(), b.claim()]);
 
     expect(runA).toBeDefined();
     expect(runB).toBeDefined();
   });
 });
 
-/** 다른 연결이 행 잠금을 기다리기 시작할 때까지. 상한은 느린 실행기에서 다른 연결의 질의가 잠금에 닿기까지를 감당하며, 잠금 대기가 보이면 바로 끝난다. */
-const someoneWaitsForALock = () =>
-  vi
-    .waitUntil(
-      async () =>
-        (
-          await t.db.execute(
-            sql`select 1 from pg_stat_activity where wait_event_type = 'Lock'`
-          )
-        ).rows.length > 0,
-      { timeout: 15_000, interval: 10 }
-    )
-    .catch(() => {
-      throw new Error("no connection waited for a lock in 15s");
-    });
+/** 다른 연결이 행 잠금을 기다리기 시작할 때까지. 잠금 대기가 보이면 바로 끝난다. */
+const someoneWaitsForALock = async () => {
+  await owner.step(
+    "RUNS_LOCK_WAIT",
+    (signal) =>
+      pollFor(
+        async () => {
+          const v = await lockWaiters(t.db);
+          return v > 0 ? v : undefined;
+        },
+        { intervalMs: 20, signal, timers: realClock }
+      ),
+    { cancel: { endMs: stateAskEndMs } }
+  );
+};
 
 describe("admission and organization stage", () => {
   it("serializes a claim behind a stage transition that wakes the same agent, and refuses it once the organization is completed", async () => {
     const { lead, send, claim } = await organization();
     await send("완료 직전 메시지");
-    const gate = Promise.withResolvers<void>();
-    // 해제는 거는 순간 정리의 첫 동기 단계에 맡긴다(시험이 놓기 전에 실패해도 정리가 놓는다).
-    owner.atClose(() => gate.resolve());
-    let markLocked!: () => void;
-    const locked = new Promise<void>((r) => (markLocked = r));
+    const gate = owner.gate();
+    const locked = owner.signal();
     // 단계 전이처럼 조직 행을 잠근 채, 같은 에이전트를 가리키는 기록(FK로 에이전트 행 KEY SHARE)을 남기고 완료로 넘긴다.
     const transition = awaitedLater(
-      ownedCall(
-        () =>
-          t.db.transaction(async (tx) => {
-            await lockOrganization(tx, lead.organizationId);
-            markLocked();
-            await gate.promise;
-            await insertEvent(tx, {
-              organizationId: lead.organizationId,
-              type: "message.created",
-              payload: {
-                messageId: randomUUID(),
-                agentId: lead.id,
-                conversationId: randomUUID(),
-                author: "owner",
-                runId: null,
-              },
-            });
-            await tx
-              .update(organizations)
-              .set({ stage: "completed" })
-              .where(eq(organizations.id, lead.organizationId));
-          }),
-        "a stage transition holding the organization"
+      ownedCall(() =>
+        t.db.transaction(async (tx) => {
+          await lockOrganization(tx, lead.organizationId);
+          locked.fire();
+          await gate.wait(neverAborted);
+          await insertEvent(tx, {
+            organizationId: lead.organizationId,
+            type: "message.created",
+            payload: {
+              messageId: randomUUID(),
+              agentId: lead.id,
+              conversationId: randomUUID(),
+              author: "owner",
+              runId: null,
+            },
+          });
+          await tx
+            .update(organizations)
+            .set({ stage: "completed" })
+            .where(eq(organizations.id, lead.organizationId));
+        })
       )
     );
-    await locked;
-    const claiming = awaitedLater(
-      ownedCall(claim, "a claim waiting behind the lock")
-    );
+    await owner.wait(locked.arrived, "RUNS_ORGANIZATION_LOCKED", {
+      unless: owner.observe(transition, "the stage transition"),
+    });
+    const claiming = awaitedLater(claim());
     await someoneWaitsForALock();
-    gate.resolve();
+    gate.open();
 
     // 에이전트 행을 먼저 잠그는 admission이면 여기서 교착(40P01)한다.
     await transition;
     expect(await claiming).toBeUndefined();
     expect(await claim()).toBeUndefined();
-    expect(await listAgentsWithPendingWakes(t.db)).not.toContain(lead.id);
+    expect(
+      await owner.step("DATABASE_QUERY", () => listAgentsWithPendingWakes(t.db))
+    ).toEqual([]);
   });
 
   it("lets a stage transition wait for a claim that already holds the organization", async () => {
@@ -377,12 +556,18 @@ describe("admission and organization stage", () => {
     const run = await claim();
     expect(run).toBeDefined();
     await send("실행 중 메시지");
-    await t.db
-      .update(organizations)
-      .set({ stage: "completed" })
-      .where(eq(organizations.id, lead.organizationId));
+    await owner.step("DATABASE_QUERY", () =>
+      t.db
+        .update(organizations)
+        .set({ stage: "completed" })
+        .where(eq(organizations.id, lead.organizationId))
+    );
     // 이미 시작한 실행 시도는 그대로이고, 남은 깨우기는 끝난 뒤 실행 시도가 되지 않는다.
-    expect(await finishRun(t.db, run!.run.id, completed, source)).toBeDefined();
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        finishRun(t.db, run!.run.id, completed, source)
+      )
+    ).toBeDefined();
     expect(await claim()).toBeUndefined();
   });
 });
@@ -392,116 +577,144 @@ describe("control commands", () => {
     const { lead, send, claim } = await organization();
     await send("x");
     const digest = randomUUID();
-    const runId = (await claim(digest))!.run.id;
-    const gate = Promise.withResolvers<void>();
-    owner.atClose(() => gate.resolve());
-    let markLocked!: () => void;
-    const locked = new Promise<void>((r) => (markLocked = r));
+    const claimed = (await claim(digest))!;
+    const runId = claimed.run.id;
+    const gate = owner.gate();
+    const locked = owner.signal();
     // 제어 명령처럼 조직 행을 잠근 채, 도구 쓰기가 기다리기 시작한 뒤 실행 시도 행에 취소를 요청한다.
     const cancelling = awaitedLater(
-      ownedCall(
-        () =>
-          t.db.transaction(async (tx) => {
-            await lockOrganization(tx, lead.organizationId);
-            markLocked();
-            await gate.promise;
-            await tx
-              .update(runs)
-              .set({ cancelReason: "organization_paused" })
-              .where(eq(runs.id, runId));
-          }),
-        "a cancellation holding the organization"
+      ownedCall(() =>
+        t.db.transaction(async (tx) => {
+          await lockOrganization(tx, lead.organizationId);
+          locked.fire();
+          await gate.wait(neverAborted);
+          await tx
+            .update(runs)
+            .set({ cancelReason: "organization_paused" })
+            .where(eq(runs.id, runId));
+        })
       )
     );
-    await locked;
+    await owner.wait(locked.arrived, "RUNS_ORGANIZATION_LOCKED", {
+      unless: owner.observe(
+        cancelling,
+        "the cancellation holding the organization"
+      ),
+    });
     let wrote = false;
     const writing = awaitedLater(
-      ownedCall(
-        () =>
-          toolWrite(
-            t.db,
-            { id: runId, agentRole: "lead" },
-            "record_goal",
-            {
+      ownedCall(() =>
+        toolWrite(
+          t.db,
+          { id: runId, agentRole: "lead" },
+          "record_goal",
+          {
+            activity: {
+              source: "control_plane",
               activity: {
-                source: "control_plane",
-                activity: {
-                  type: "org_tool",
-                  tool: "record_goal",
-                  summary: "x",
-                },
+                type: "org_tool",
+                tool: "record_goal",
+                summary: "x",
               },
             },
-            async () => {
-              wrote = true;
-              return { kind: "ok", value: null, events: [] };
-            }
-          ),
-        "a tool write waiting behind the lock"
+          },
+          async () => {
+            wrote = true;
+            return { kind: "ok", value: null, events: [] };
+          }
+        )
       )
     );
     await someoneWaitsForALock();
-    gate.resolve();
+    gate.open();
 
     // 실행 시도 행을 먼저 잠그는 도구 쓰기면 여기서 교착(40P01)한다.
     await cancelling;
     expect(await writing).toEqual({ kind: "run_finished" });
     expect(wrote).toBe(false);
-    expect(await authenticateRun(t.db, digest)).toBeUndefined();
+    expect(
+      await owner.step("DATABASE_QUERY", () => authenticateRun(t.db, digest))
+    ).toBeUndefined();
     // 프로바이더가 돌려준 결과와 상관없이 취소로 끝나고, 그 뒤에야 다음 실행 시도가 생긴다.
     await send("y");
     expect(await claim()).toBeUndefined();
-    await finishRun(t.db, runId, completed, source);
-    expect(
-      (await listRuns(t.db, lead.organizationId)).find((r) => r.id === runId)
-    ).toMatchObject({
+    await owner.step("DATABASE_QUERY", () =>
+      finishRun(t.db, runId, completed, source)
+    );
+    const found = (
+      await owner.step("DATABASE_QUERY", () =>
+        listRuns(t.db, lead.organizationId)
+      )
+    ).find((r) => r.id === runId);
+    expect(found).toEqual({
       id: runId,
+      organizationId: lead.organizationId,
+      agentId: lead.id,
       status: "cancelled",
+      provider: "fake",
+      model: null,
       cancelReason: "organization_paused",
+      summary: "끝",
+      error: null,
+      startedAt: claimed.run.startedAt,
+      finishedAt: found!.finishedAt,
+      wakeCount: 1,
     });
+    expect(found!.finishedAt).not.toBeNull();
     expect(await claim()).toBeDefined();
   });
 });
 
 describe("run termination", () => {
   it("finishes a run once and then closes its token", async () => {
-    const { send, claim } = await organization();
+    const { lead, send, claim } = await organization();
     await send("x");
     const digest = randomUUID();
     const runId = (await claim(digest))!.run.id;
 
-    expect(await authenticateRun(t.db, digest)).toMatchObject({ id: runId });
-    const first = await finishRun(
-      t.db,
-      runId,
-      { ...completed, usage: usage(10) },
-      source
+    expect(
+      await owner.step("DATABASE_QUERY", () => authenticateRun(t.db, digest))
+    ).toEqual({
+      id: runId,
+      organizationId: lead.organizationId,
+      agentId: lead.id,
+      agentRole: "lead",
+    });
+    const first = finishResultView(
+      await owner.step("DATABASE_QUERY", () =>
+        finishRun(t.db, runId, { ...completed, usage: usage(10) }, source)
+      )
     );
-    expect(first).toMatchObject({
+    expect(first).toEqual({
       kind: "ok",
       value: "ended",
-      after: {
-        events: [
-          {
-            type: "run.finished",
-            payload: expect.objectContaining({
-              runId,
-              stopReason: "completed",
-            }),
+      events: [
+        {
+          type: "run.finished",
+          payload: {
+            runId,
+            agentId: lead.id,
+            stopReason: "completed",
+            summary: "끝",
+            requeuedWakeIds: undefined,
+            errorRecorded: false,
           },
-        ],
-        providersFreed: ["fake"],
-      },
+        },
+      ],
+      woken: [],
+      providersFreed: ["fake"],
     });
 
     // 같은 종료를 다시 저장해도(commit 응답을 잃은 재시도) 상태·사용량·Event는 그대로이고 자리를 기다리는 에이전트는 다시 촉진한다.
     const eventsBefore = await runEventCount(runId);
     expect(
-      await finishRun(
-        t.db,
-        runId,
-        { ...completed, stopReason: "failed", usage: usage(99) },
-        source
+      await owner.step("DATABASE_QUERY", () =>
+        finishRun(
+          t.db,
+          runId,
+          { ...completed, stopReason: "failed", usage: usage(99) },
+          source
+        )
       )
     ).toEqual({
       kind: "ok",
@@ -509,27 +722,41 @@ describe("run termination", () => {
       after: { events: [], providersFreed: ["fake"] },
     });
     expect(await runEventCount(runId)).toBe(eventsBefore);
-    const [row] = await t.db
-      .select({ status: runs.status, usage: runs.usage })
-      .from(runs)
-      .where(eq(runs.id, runId));
+    const [row] = await owner.step("DATABASE_QUERY", () =>
+      t.db
+        .select({ status: runs.status, usage: runs.usage })
+        .from(runs)
+        .where(eq(runs.id, runId))
+    );
     expect(row).toEqual({ status: "completed", usage: usage(10) });
-    expect(await authenticateRun(t.db, digest)).toBeUndefined();
     expect(
-      await appendRunActivity(t.db, runId, {
-        source: "runtime",
-        activity: { type: "progress", text: "늦은 활동" },
-      })
+      await owner.step("DATABASE_QUERY", () => authenticateRun(t.db, digest))
+    ).toBeUndefined();
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        appendRunActivity(t.db, runId, {
+          source: "runtime",
+          activity: { type: "progress", text: "늦은 활동" },
+        })
+      )
     ).toBeUndefined();
   });
 
   it("frees no provider slot for a run that does not exist", async () => {
     const result = { ...completed };
-    expect(await finishRun(t.db, randomUUID(), result, source)).toEqual({
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        finishRun(t.db, randomUUID(), result, source)
+      )
+    ).toEqual({
       kind: "refused",
       reason: "not_found",
     });
-    expect(await interruptRun(t.db, randomUUID(), source)).toEqual({
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        interruptRun(t.db, randomUUID(), source)
+      )
+    ).toEqual({
       kind: "refused",
       reason: "not_found",
     });
@@ -541,20 +768,44 @@ describe("run termination", () => {
     const runId = (await claim())!.run.id;
     expect(
       (
-        await updateAgentProvider(t.db, lead.organizationId, lead.id, {
-          provider: "fake-2",
-          model: null,
-        })
+        await owner.step("DATABASE_QUERY", () =>
+          updateAgentProvider(t.db, lead.organizationId, lead.id, {
+            provider: "fake-2",
+            model: null,
+          })
+        )
       ).kind
     ).toBe("ok");
 
-    expect(await finishRun(t.db, runId, completed, source)).toMatchObject({
-      after: { providersFreed: ["fake"] },
+    expect(
+      finishResultView(
+        await owner.step("DATABASE_QUERY", () =>
+          finishRun(t.db, runId, completed, source)
+        )
+      )
+    ).toEqual({
+      kind: "ok",
+      value: "ended",
+      events: [
+        {
+          type: "run.finished",
+          payload: {
+            runId,
+            agentId: lead.id,
+            stopReason: "completed",
+            summary: "끝",
+            requeuedWakeIds: undefined,
+            errorRecorded: false,
+          },
+        },
+      ],
+      woken: [],
+      providersFreed: ["fake"],
     });
   });
 
   it("leaves the run, its usage, its session, and its Events untouched when the end cannot be saved, and saves the same end on retry", async () => {
-    const { send, claim } = await organization();
+    const { lead, send, claim } = await organization();
     await send("x");
     const runId = (await claim())!.run.id;
     const ending: RunResult = {
@@ -567,7 +818,9 @@ describe("run termination", () => {
     expect(
       await failingRunFinishedEvents(runId, async () => {
         expect(
-          await databaseRefusal(finishRun(t.db, runId, ending, source))
+          await owner.step("DATABASE_QUERY", () =>
+            databaseRefusal(finishRun(t.db, runId, ending, source))
+          )
         ).toEqual({
           code: "P0001",
           constraint: undefined,
@@ -576,14 +829,16 @@ describe("run termination", () => {
         });
       })
     ).toBe(1);
-    const [kept] = await t.db
-      .select({
-        status: runs.status,
-        usage: runs.usage,
-        sessionAfter: runs.sessionAfter,
-      })
-      .from(runs)
-      .where(eq(runs.id, runId));
+    const [kept] = await owner.step("DATABASE_QUERY", () =>
+      t.db
+        .select({
+          status: runs.status,
+          usage: runs.usage,
+          sessionAfter: runs.sessionAfter,
+        })
+        .from(runs)
+        .where(eq(runs.id, runId))
+    );
     expect(kept).toEqual({
       status: "running",
       usage: null,
@@ -591,13 +846,37 @@ describe("run termination", () => {
     });
     expect(await runEventCount(runId)).toBe(eventsBefore);
 
-    expect(await finishRun(t.db, runId, ending, source)).toMatchObject({
+    expect(
+      finishResultView(
+        await owner.step("DATABASE_QUERY", () =>
+          finishRun(t.db, runId, ending, source)
+        )
+      )
+    ).toEqual({
+      kind: "ok",
       value: "ended",
+      events: [
+        {
+          type: "run.finished",
+          payload: {
+            runId,
+            agentId: lead.id,
+            stopReason: "completed",
+            summary: "끝",
+            requeuedWakeIds: undefined,
+            errorRecorded: false,
+          },
+        },
+      ],
+      woken: [],
+      providersFreed: ["fake"],
     });
-    const [saved] = await t.db
-      .select({ status: runs.status, usage: runs.usage })
-      .from(runs)
-      .where(eq(runs.id, runId));
+    const [saved] = await owner.step("DATABASE_QUERY", () =>
+      t.db
+        .select({ status: runs.status, usage: runs.usage })
+        .from(runs)
+        .where(eq(runs.id, runId))
+    );
     expect(saved).toEqual({ status: "completed", usage: usage(7) });
     expect(await runEventCount(runId)).toBe(eventsBefore + 1);
   });
@@ -608,40 +887,81 @@ describe("run termination", () => {
     const digest = randomUUID();
     const interrupted = await claim(digest);
 
-    const after = await recoverInterruptedRuns(t.db, source);
-
-    // 같은 DB를 쓰는 앞 테스트가 실행 중으로 남긴 실행 시도도 함께 끝난다.
-    expect(after.events).toContainEqual(
-      expect.objectContaining({
-        type: "run.finished",
-        payload: expect.objectContaining({
-          runId: interrupted!.run.id,
-          stopReason: "server_restart",
-          requeuedWakeIds: [interrupted!.wakeReasons[0]!.wakeId],
-        }),
-      })
+    const after = await owner.step("DATABASE_QUERY", () =>
+      recoverInterruptedRuns(t.db, source)
     );
-    expect(after.woken).toContain(lead.id);
-    expect(after.providersFreed).toContain("fake");
-    expect(await authenticateRun(t.db, digest)).toBeUndefined();
+
+    // 이 시험의 DB에서 실행 중으로 남은 실행 시도 하나가 끝난다.
+    expect({
+      events: after.events.map(runFinishedEventView),
+      woken: after.woken,
+      providersFreed: after.providersFreed,
+    }).toEqual({
+      events: [
+        {
+          type: "run.finished",
+          payload: {
+            runId: interrupted!.run.id,
+            agentId: lead.id,
+            stopReason: "server_restart",
+            summary: null,
+            requeuedWakeIds: [interrupted!.wakeReasons[0]!.wakeId],
+            errorRecorded: true,
+          },
+        },
+      ],
+      woken: [lead.id],
+      providersFreed: ["fake"],
+    });
+    expect(
+      await owner.step("DATABASE_QUERY", () => authenticateRun(t.db, digest))
+    ).toBeUndefined();
     // 다시 불러도 이미 끝난 실행 시도는 그대로다.
-    expect(await recoverInterruptedRuns(t.db, source)).toEqual({
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        recoverInterruptedRuns(t.db, source)
+      )
+    ).toEqual({
       events: [],
       woken: [],
       providersFreed: [],
     });
-    expect(await listAgentsWithPendingWakes(t.db)).toContain(lead.id);
+    expect(
+      await owner.step("DATABASE_QUERY", () => listAgentsWithPendingWakes(t.db))
+    ).toEqual([lead.id]);
 
     const next = await claim();
     expect(next?.run.id).not.toBe(interrupted!.run.id);
     expect(next?.wakeReasons.map(messageIdOf)).toEqual([message.id]);
     // 옛 실행 시도의 기록은 받았던 깨우기를 그대로 보여 준다.
-    const old = await findRunDetail(
-      t.db,
-      lead.organizationId,
-      interrupted!.run.id
+    const old = await owner.step("DATABASE_QUERY", () =>
+      findRunDetail(t.db, lead.organizationId, interrupted!.run.id)
     );
-    expect(old).toMatchObject({ status: "server_restart", wakeCount: 1 });
+    expect({
+      id: old!.id,
+      organizationId: old!.organizationId,
+      agentId: old!.agentId,
+      status: old!.status,
+      provider: old!.provider,
+      model: old!.model,
+      cancelReason: old!.cancelReason,
+      summary: old!.summary,
+      errorRecorded: old!.error !== null,
+      wakeCount: old!.wakeCount,
+      startedAt: old!.startedAt,
+    }).toEqual({
+      id: interrupted!.run.id,
+      organizationId: lead.organizationId,
+      agentId: lead.id,
+      status: "server_restart",
+      provider: "fake",
+      model: null,
+      cancelReason: null,
+      summary: null,
+      errorRecorded: true,
+      wakeCount: 1,
+      startedAt: interrupted!.run.startedAt,
+    });
     expect(old?.wakeReasons.map(messageIdOf)).toEqual([message.id]);
     expect((await listConversation()).map((m) => m.deliveredToRunId)).toEqual([
       next!.run.id,
@@ -652,36 +972,71 @@ describe("run termination", () => {
     const { lead, send, claim } = await organization();
     await send("x");
     const claimed = await claim();
-    await t.db.transaction(async (tx) => {
-      await lockRunningRun(tx, claimed!.run.id);
-      await requestCancellation(tx, {
-        reason: "owner_interrupt",
-        runIds: [claimed!.run.id],
-      });
+    await owner.step("DATABASE_QUERY", () =>
+      t.db.transaction(async (tx) => {
+        await lockRunningRun(tx, claimed!.run.id);
+        await requestCancellation(tx, {
+          reason: "owner_interrupt",
+          runIds: [claimed!.run.id],
+        });
+      })
+    );
+
+    await owner.step("DATABASE_QUERY", () =>
+      recoverInterruptedRuns(t.db, source)
+    );
+
+    const detail = await owner.step("DATABASE_QUERY", () =>
+      findRunDetail(t.db, lead.organizationId, claimed!.run.id)
+    );
+    expect({
+      id: detail!.id,
+      organizationId: detail!.organizationId,
+      agentId: detail!.agentId,
+      status: detail!.status,
+      provider: detail!.provider,
+      model: detail!.model,
+      cancelReason: detail!.cancelReason,
+      summary: detail!.summary,
+      errorRecorded: detail!.error !== null,
+      wakeCount: detail!.wakeCount,
+      startedAt: detail!.startedAt,
+    }).toEqual({
+      id: claimed!.run.id,
+      organizationId: lead.organizationId,
+      agentId: lead.id,
+      status: "cancelled",
+      provider: "fake",
+      model: null,
+      cancelReason: "owner_interrupt",
+      summary: null,
+      errorRecorded: false,
+      wakeCount: 1,
+      startedAt: claimed!.run.startedAt,
     });
-
-    await recoverInterruptedRuns(t.db, source);
-
-    expect(
-      await findRunDetail(t.db, lead.organizationId, claimed!.run.id)
-    ).toMatchObject({ status: "cancelled", cancelReason: "owner_interrupt" });
+    expect(detail!.finishedAt).not.toBeNull();
     expect(await claim()).toBeUndefined();
   });
 
   it("keeps the runs it already ended when a later recovery fails, and ends only the rest on the next start", async () => {
-    // 앞 테스트가 남긴 실행 시도를 먼저 정리한다.
-    await recoverInterruptedRuns(t.db, source);
+    await owner.step("DATABASE_QUERY", () =>
+      recoverInterruptedRuns(t.db, source)
+    );
     const first = await organization();
     const second = await organization();
     await first.send("x");
     await second.send("y");
-    const early = (await first.claim())!.run.id;
-    const late = (await second.claim())!.run.id;
+    const earlyClaim = (await first.claim())!;
+    const lateClaim = (await second.claim())!;
+    const early = earlyClaim.run.id;
+    const late = lateClaim.run.id;
 
     expect(
       await failingRunFinishedEvents(late, async () => {
         expect(
-          await databaseRefusal(recoverInterruptedRuns(t.db, source))
+          await owner.step("DATABASE_QUERY", () =>
+            databaseRefusal(recoverInterruptedRuns(t.db, source))
+          )
         ).toEqual({
           code: "P0001",
           constraint: undefined,
@@ -692,28 +1047,51 @@ describe("run termination", () => {
     ).toBe(1);
     const status = async (runId: string) =>
       (
-        await t.db
-          .select({ status: runs.status })
-          .from(runs)
-          .where(eq(runs.id, runId))
+        await owner.step("DATABASE_QUERY", () =>
+          t.db
+            .select({ status: runs.status })
+            .from(runs)
+            .where(eq(runs.id, runId))
+        )
       )[0]!.status;
     expect(await status(early)).toBe("server_restart");
     expect(await status(late)).toBe("running");
     const earlyEvents = await runEventCount(early);
 
-    const after = await recoverInterruptedRuns(t.db, source);
-    expect(after.events.map((e) => e.payload)).toEqual([
-      expect.objectContaining({ runId: late, stopReason: "server_restart" }),
-    ]);
-    expect(after.woken).toEqual([second.lead.id]);
+    const after = await owner.step("DATABASE_QUERY", () =>
+      recoverInterruptedRuns(t.db, source)
+    );
+    expect({
+      events: after.events.map(runFinishedEventView),
+      woken: after.woken,
+      providersFreed: after.providersFreed,
+    }).toEqual({
+      events: [
+        {
+          type: "run.finished",
+          payload: {
+            runId: late,
+            agentId: second.lead.id,
+            stopReason: "server_restart",
+            summary: null,
+            requeuedWakeIds: [lateClaim.wakeReasons[0]!.wakeId],
+            errorRecorded: true,
+          },
+        },
+      ],
+      woken: [second.lead.id],
+      providersFreed: ["fake"],
+    });
     expect(await status(late)).toBe("server_restart");
     expect(await runEventCount(early)).toBe(earlyEvents);
   });
 });
 
 async function runEventCount(runId: string) {
-  const { rows } = await t.db.execute<{ count: number }>(
-    sql`select count(*)::int as count from events where payload->>'runId' = ${runId}`
+  const { rows } = await owner.step("DATABASE_QUERY", () =>
+    t.db.execute<{ count: number }>(
+      sql`select count(*)::int as count from events where payload->>'runId' = ${runId}`
+    )
   );
   return rows[0]!.count;
 }
@@ -725,13 +1103,16 @@ async function failingRunFinishedEvents(
 ): Promise<number> {
   // 결함은 소유자에 등록한 뒤 건다. 시험은 `during` 뒤 곧바로 걷고(뒤의 저장은 결함 없이 돈다), 시험이 그 전에 실패하면 정리가 걷는다.
   // 걷기는 소유자의 `end`로 한 번만 한다(정리는 그 결과를 받는다).
-  const fault = await owner.acquire(
-    () => failRunEnd(t.db, runId),
-    (made) => made.remove(),
-    "the run end fault"
+  const fault = await owner.within(
+    owner.acquire(
+      () => failRunEnd(t.db, runId),
+      (made, deadline) => deadline.within(made.remove(), "RUNS_FAULT_REMOVE"),
+      "the run end fault"
+    ),
+    "RUNS_FAULT_ARM"
   );
   await during();
-  const failed = await fault.failed();
+  const failed = await owner.step("DATABASE_QUERY", () => fault.failed());
   await owner.end(fault);
   return failed;
 }
