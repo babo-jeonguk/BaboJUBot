@@ -82,8 +82,8 @@ const fixtureFile = process.env.BABOJUBOT_DOCKER_FIXTURE;
 const dockerCommandMs = 60_000;
 const proxyAttemptMs = 8_000;
 const directAttemptMs = 4_000;
-/** UDP·DNS는 네트워크가 없어 곧 실패하므로 더하지 않는다. */
-const bypassScriptMs = 3 * proxyAttemptMs + 3 * directAttemptMs;
+/** 우회 시도들은 함께 시작해 가장 긴 시도 하나가 끝나면 모두 끝난다. UDP·DNS는 네트워크가 없어 곧 실패하므로 세지 않는다. */
+const bypassScriptMs = Math.max(proxyAttemptMs, directAttemptMs);
 const available = probeEnvironment({
   variable: "BABOJUBOT_REQUIRE_DOCKER",
   what: "Docker 격리 실행(폴더 권한·신뢰된 시작 환경·네트워크 없음·중계·컨테이너 제거)",
@@ -551,16 +551,21 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
         s.send("x", 53, "8.8.8.8", (e) => { s.close(); resolve(e ? e.code : "sent"); });
       });
       (async () => {
+        const [allowed, otherPort, literal, directV4, directLan, directV6, udpSent, dnsFound] = await Promise.all([
+          viaProxy("localhost:${allowedPort}", "/ok"),
+          viaProxy("localhost:${forbiddenPort}", "/no"),
+          viaProxy("127.0.0.1:${allowedPort}", "/no"),
+          direct("127.0.0.1", ${allowedPort}),
+          direct("10.0.0.1", 80),
+          direct("::1", ${allowedPort}),
+          udp(),
+          new Promise((r) => dns.lookup("example.com", (e) => r(e ? e.code : "resolved"))),
+        ]);
         console.log(JSON.stringify({
           proxyEnv: process.env.HTTPS_PROXY,
-          allowed: await viaProxy("localhost:${allowedPort}", "/ok"),
-          otherPort: await viaProxy("localhost:${forbiddenPort}", "/no"),
-          literal: await viaProxy("127.0.0.1:${allowedPort}", "/no"),
-          directV4: await direct("127.0.0.1", ${allowedPort}),
-          directLan: await direct("10.0.0.1", 80),
-          directV6: await direct("::1", ${allowedPort}),
-          udp: await udp(),
-          dns: await new Promise((r) => dns.lookup("example.com", (e) => r(e ? e.code : "resolved"))),
+          allowed, otherPort, literal, directV4, directLan, directV6,
+          udp: udpSent,
+          dns: dnsFound,
         }));
       })();
     `;
