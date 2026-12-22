@@ -163,7 +163,7 @@ export async function startEmbeddedCluster(
           (setting) => ["-c", setting]
         ),
       ];
-      const code = await run(
+      const code = await answer(
         pgCtl,
         [
           "start",
@@ -258,6 +258,7 @@ async function stopCluster(
   for (const mode of escalate ? ["fast", "immediate"] : ["fast"]) {
     if (!(await isRunning(pgCtl, dataDir))) return;
     onMode(mode);
+    // 멈춤은 다음 상태 묻기로 확인하므로 stop의 종료 결과는 읽지 않는다.
     await run(
       pgCtl,
       ["stop", "-D", dataDir, "-m", mode, "-w", "-t", String(seconds)],
@@ -339,7 +340,7 @@ export function processIdentity(
 }
 
 export async function isRunning(pgCtl: string, dataDir: string) {
-  const code = await run(pgCtl, ["status", "-D", dataDir], pgCtlQuickMs);
+  const code = await answer(pgCtl, ["status", "-D", dataDir], pgCtlQuickMs);
   if (code === 0) return true;
   if (code === 3 || code === 4) return false;
   throw new EmbeddedPostgresFailure(
@@ -399,14 +400,37 @@ export const pgCtlStartMs = startSeconds * 1_000 + pgCtlMarginMs;
  * pg_ctl은 띄운 데몬이 자기보다 오래 살아야 해서 공용 트리 끄기 대신 시한에 pg_ctl만 SIGKILL로 끝낸다.
  * Windows에서 출력 통로를 주면 Postgres가 물려받아 닫히지 않으므로 출력은 버리고 실패 이유는 Postgres 로그에서 읽는다.
  */
-async function run(file: string, args: string[], limitMs: number) {
+async function run(
+  file: string,
+  args: readonly [string, ...string[]],
+  limitMs: number
+) {
   const result = await runCommand(file, args, { limitMs, maxOutputBytes: 0 });
   if (result.killed)
     throw new EmbeddedPostgresFailure(
       { code: "EMBEDDED_PG_CTL_TIMEOUT" },
       `pg_ctl ${args[0]} did not finish within ${limitMs / 1000}s and was ended`
     );
-  return result.code ?? 1;
+  return result;
+}
+
+/** 답(종료 code)을 읽는 명령: 신호로 끝났거나 끝난 모양을 모르면 답한 것이 아니다. */
+async function answer(
+  file: string,
+  args: readonly [string, ...string[]],
+  limitMs: number
+) {
+  const result = await run(file, args, limitMs);
+  if (result.code === null || result.signal !== null)
+    throw new EmbeddedPostgresFailure(
+      {
+        code: "EMBEDDED_PG_CTL_NO_EXIT",
+        command: args[0],
+        signal: result.signal,
+      },
+      `pg_ctl ${args[0]} ended by ${result.signal ?? "an unknown end"} without an exit code`
+    );
+  return result.code;
 }
 
 async function logTail(log: string) {

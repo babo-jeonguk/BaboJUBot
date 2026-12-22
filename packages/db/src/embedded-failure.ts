@@ -8,6 +8,7 @@ export type EmbeddedFailureCode =
   | "EMBEDDED_STOP_TIMEOUT"
   | "EMBEDDED_STATUS_UNKNOWN"
   | "EMBEDDED_PG_CTL_TIMEOUT"
+  | "EMBEDDED_PG_CTL_NO_EXIT"
   | "EMBEDDED_SOCKET_PATH_TOO_LONG"
   | "EMBEDDED_FOLDER_NOT_PRIVATE"
   | "EMBEDDED_NO_OWNER_FOLDER"
@@ -18,6 +19,7 @@ export type EmbeddedFailureCode =
   | "EMBEDDED_OWNERSHIP_CONTESTED"
   | "EMBEDDED_LOCAL_SQL_TIMEOUT"
   | "EMBEDDED_INIT_TIMEOUT"
+  | "EMBEDDED_INIT_END_UNCONFIRMED"
   | "EMBEDDED_INIT_TARGET_CONFLICT"
   | "EMBEDDED_INIT_PUBLISH_FAILED";
 
@@ -39,6 +41,13 @@ export type EmbeddedFailureDetail =
       postgresPid: number;
     }
   | { code: "EMBEDDED_STOP_TIMEOUT"; stopSeconds: number }
+  | {
+      code: "EMBEDDED_PG_CTL_NO_EXIT";
+      /** pg_ctl의 첫 인수(`start`·`status`·`stop`). */
+      command: string;
+      /** 끝낸 신호(`null`이면 끝난 모양을 모름). 종료 code가 없어 답으로 읽지 않는다. */
+      signal: string | null;
+    }
   | ({
       code: "EMBEDDED_CREATE_FAILED";
       /** initdb가 스스로 끝났다. initdb는 띄운 postgres를 기다린 뒤 끝난다. */
@@ -48,6 +57,14 @@ export type EmbeddedFailureDetail =
       code: "EMBEDDED_INIT_TIMEOUT";
       limitMs: number;
       /** 시한에 initdb만 끊어 그것이 띄운 postgres가 남았을 수 있다. 그래서 옆 폴더를 남긴다. */
+      treeEnd: "unconfirmed";
+      stage: "kept";
+      stagePath: string;
+    }
+  | {
+      code: "EMBEDDED_INIT_END_UNCONFIRMED";
+      /** 시한이 아닌 신호(`null`이면 끝난 모양을 모름). initdb가 띄운 postgres를 기다렸는지 몰라 옆 폴더를 남긴다. */
+      signal: string | null;
       treeEnd: "unconfirmed";
       stage: "kept";
       stagePath: string;
@@ -86,10 +103,12 @@ export type EmbeddedFailureDetail =
         | "EMBEDDED_POSTGRES_UNKNOWN"
         | "EMBEDDED_POSTGRES_UNCONFIRMED"
         | "EMBEDDED_STOP_TIMEOUT"
+        | "EMBEDDED_PG_CTL_NO_EXIT"
         | "EMBEDDED_EXITED_BEFORE_READY"
         | "EMBEDDED_LOCAL_SQL_TIMEOUT"
         | "EMBEDDED_CREATE_FAILED"
         | "EMBEDDED_INIT_TIMEOUT"
+        | "EMBEDDED_INIT_END_UNCONFIRMED"
         | "EMBEDDED_INIT_TARGET_CONFLICT"
         | "EMBEDDED_INIT_PUBLISH_FAILED"
       >;

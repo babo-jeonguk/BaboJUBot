@@ -120,6 +120,9 @@ async function create(target: string) {
   }
   // 시한에 끊으면 initdb가 띄운 postgres가 남아 옆 폴더에 쓰고 있을 수 있다.
   if (run.killed) throw timedOut(target, stage);
+  // 스스로 낸 종료 code만 initdb가 띄운 postgres를 기다리고 끝났다는 근거다. 다른 끝은 옆 폴더를 남긴다.
+  if (run.code === null || run.signal !== null)
+    throw endUnconfirmed(target, stage, run.signal);
   if (run.code !== 0)
     throw await failedIn(
       stage,
@@ -147,6 +150,18 @@ const timedOut = (target: string, stage: string, cause?: unknown) =>
     },
     `initdb for ${target} did not finish within ${initdbLimitMs / 1000}s and was ended; its folder ${stage} was left`,
     cause === undefined ? undefined : { cause }
+  );
+
+const endUnconfirmed = (target: string, stage: string, signal: string | null) =>
+  new EmbeddedPostgresFailure(
+    {
+      code: "EMBEDDED_INIT_END_UNCONFIRMED",
+      signal,
+      treeEnd: "unconfirmed",
+      stage: "kept",
+      stagePath: stage,
+    },
+    `initdb for ${target} ended by ${signal ?? "an unknown end"} instead of exiting by itself; its folder ${stage} was left`
   );
 
 function outputTail(run: BoundedRun) {

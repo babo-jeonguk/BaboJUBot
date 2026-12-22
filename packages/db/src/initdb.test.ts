@@ -218,6 +218,42 @@ describe("creating a cluster beside its folder", () => {
     }
   );
 
+  // 시한이 아닌 신호로 끝났거나 끝난 모양을 모르는 initdb는 띄운 postgres를 기다리고 끝났다는 근거가 없다.
+  it.each<{ case: string; signal: NodeJS.Signals | null }>([
+    { case: "a signal it did not get from the limit", signal: "SIGTERM" },
+    { case: "neither an exit code nor a signal", signal: null },
+  ])(
+    "keeps its folder and leaves the place alone when initdb ended by $case",
+    async ({ signal }) => {
+      const { parent, dataDir } = await place();
+      const ended: BoundedRun = {
+        code: null,
+        signal,
+        killed: false,
+        stdout: "",
+        stderr: "",
+      };
+      const refused = await refusal(
+        { ran: [], result: async () => ended },
+        dataDir
+      );
+      const stage = await onlyStage(parent);
+      expect(refused).toEqual(
+        failureOf(EmbeddedPostgresFailure, {
+          detail: {
+            code: "EMBEDDED_INIT_END_UNCONFIRMED",
+            signal,
+            treeEnd: "unconfirmed",
+            stage: "kept",
+            stagePath: stage,
+          },
+        })
+      );
+      expect(await exists(stage)).toBe("present");
+      expect(await exists(dataDir)).toBe("absent");
+    }
+  );
+
   it("removes its folder when initdb fails", async () => {
     const { parent, dataDir } = await place();
     const arming: TreeArming = { ran: [], result: async () => exited(1) };
