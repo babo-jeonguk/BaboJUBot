@@ -1,8 +1,10 @@
+import { chmodSync } from "node:fs";
 import {
   chmod,
   mkdir,
   realpath,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -226,6 +228,17 @@ describe.skipIf(process.platform === "win32")("container mount grants", () => {
     expect(refusal(() => launch())).toBe("mount_missing");
     await fs(() => writeFile(personal, "not a folder"));
     expect(refusal(() => launch())).toBe("mount_type");
+  });
+
+  // 없는 폴더와 읽지 못하는 폴더(권한)를 가른다: 읽지 못한 것을 없는 것으로 접지 않는다.
+  it("refuses a folder it may not read apart from a missing one", async () => {
+    const agents = path.join(data, "organizations", org, "agents");
+    const { mode } = await fs(() => stat(agents));
+    owner.restore(() => {
+      chmodSync(agents, mode);
+    }, "the agents folder's mode");
+    await fs(() => chmod(agents, 0o000));
+    expect(refusal(() => launch())).toBe("mount_unreadable");
   });
 
   it("accepts only private attempt folders and plain files inside them", async () => {

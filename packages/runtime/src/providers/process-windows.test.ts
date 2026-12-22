@@ -1,18 +1,20 @@
-import type net from "node:net";
 import { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import crossSpawn from "cross-spawn";
 import { describe, expect, it } from "vitest";
+import { combinedFailure } from "@babojubot/contracts";
 import {
   prepareSupervisor,
   preparingProcessMs,
+  reportAfter,
   TreeLaunchRefused,
 } from "@babojubot/process";
 import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
+import { lifelineClosed } from "@babojubot/process/test-cleanup";
 import {
   OutputLines,
   entryState,
@@ -67,58 +69,24 @@ const {
   preparingProcessMs,
 });
 
-/**
- * 끝마다 이 이름의 연결이 닫혔는지로 그 프로세스의 끝을 본다.
- * 번호로 나중에 다시 보면 그사이 Windows가 그 번호를 다른 프로세스에 다시 줘 "살아 있음"으로 잘못 볼 수 있다.
- */
-function lifelineClosures(watch: TieredLifelineWatch) {
-  const closers = new Map<
-    string,
-    { promise: Promise<void>; resolve: () => void }
-  >();
-  const closerOf = (name: string) => {
-    const existing = closers.get(name);
-    if (existing) return existing;
-    const deferred = Promise.withResolvers<void>();
-    const closer = {
-      promise: deferred.promise,
-      resolve: () => deferred.resolve(),
-    };
-    closers.set(name, closer);
-    return closer;
-  };
-  watch.server.on("connection", (socket: net.Socket) => {
-    let buffer = "";
-    const read = (chunk: Buffer) => {
-      buffer += chunk.toString();
-      const newline = buffer.indexOf("\n");
-      if (newline < 0) return;
-      socket.off("data", read);
-      const closer = closerOf(buffer.slice(0, newline));
-      socket.once("close", () => closer.resolve());
-    };
-    socket.on("data", read);
-  });
-  return (name: string) => closerOf(name).promise;
-}
-
 /** 자손 관찰이 필요한 회차: listener를 먼저 얻고 마지막 자손 판정을 맡긴다. */
 async function observedScene() {
   const lifelines = await acquireLifelines(owner);
-  const closureOf = lifelineClosures(lifelines);
   const descendants: string[] = [];
   owner.own(async (deadline) => {
-    const results = await Promise.allSettled(
-      descendants.map((name) =>
-        deadline.within(closureOf(name), "LIFELINE_CLOSE", { what: name })
+    const failures = (
+      await Promise.allSettled(
+        descendants.map(async (name) =>
+          lifelineClosed(lifelines, name, deadline)
+        )
       )
+    ).flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : []
     );
-    const left = descendants.filter(
-      (_, index) => results[index]!.status === "rejected"
-    );
-    if (left.length)
-      throw new Error(
-        `processes a run started are still running at the end of the cleanup step: ${left.join(", ")}`
+    if (failures.length)
+      throw combinedFailure(
+        failures,
+        "processes a run started are still running at the end of the cleanup step"
       );
   }, "the processes the runs started");
   let count = 0;
@@ -476,7 +444,7 @@ describe.runIf(windows)("startProcess on Windows", () => {
         changed.prepare = prepareSupervisor({ file: missing });
         return changed.prepare;
       },
-      { cap: preparingProcessMs }
+      { cap: reportAfter(preparingProcessMs) }
     );
     if (prepared.ok) throw prepared;
     expect(prepared).toEqual({

@@ -46,25 +46,34 @@ export function leftoverRuns(folders: TieredOwner) {
         lifelines,
         names.grandchild,
         path.join(folder, "grandchild"),
-        'console.log("connected");'
+        'process.stdout.write("connected\\n");'
       );
       const child = lifelineHolder(
         lifelines,
         names.child,
         path.join(folder, "child"),
-        "console.log(grandchild.pid);"
+        'process.stdout.write(grandchild.pid + "\\n");'
       );
       const program = `
 const { spawn } = require("node:child_process");
 const child = spawn(process.execPath, ["-e", ${JSON.stringify(`
   const { spawn } = require("node:child_process");
   const grandchild = spawn(process.execPath, ["-e", ${JSON.stringify(`${grandchild.code} ${keep}`)}], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
-  grandchild.stdout.once("data", () => { ${child.code} });
+  const lines = require("node:readline").createInterface({ input: grandchild.stdout });
+  lines.on("line", (line) => {
+    if (line !== "connected") process.exit(21);
+    lines.close();
+    ${child.code}
+  });
   ${keep};
 `)}], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
-child.stdout.once("data", (data) => {
-  console.log(JSON.stringify({ child: child.pid, grandchild: Number(String(data).trim()) }));
-  ${then};
+const lines = require("node:readline").createInterface({ input: child.stdout });
+lines.on("line", (line) => {
+  if (!/^[1-9]\\d*$/.test(line)) process.exit(22);
+  lines.close();
+  process.stdout.write(JSON.stringify({ child: child.pid, grandchild: Number(line) }) + "\\n", () => {
+    ${then};
+  });
 });
 ${keep};
 `;

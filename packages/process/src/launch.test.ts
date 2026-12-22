@@ -935,7 +935,13 @@ describe("runTree", () => {
     const left = unique("left");
     const held = `${lifelines.hold(left, 'process.stdout.write("held\\n");')} ${keep}`;
     const result = await run(
-      `const c = process.getBuiltinModule("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(held)}], { stdio: ["ignore", "pipe", "ignore"] }); c.stdout.once("data", () => process.stdout.write("done", () => process.exit(4)));`
+      `const c = process.getBuiltinModule("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(held)}], { stdio: ["ignore", "pipe", "ignore"] });
+const lines = require("node:readline").createInterface({ input: c.stdout });
+lines.on("line", (line) => {
+  if (line !== "held") process.exit(23);
+  lines.close();
+  process.stdout.write("done", () => process.exit(4));
+});`
     );
     expect(result).toMatchObject({ started: true, code: 4 });
     expect(result.started && result.stdout.toString()).toBe("done");

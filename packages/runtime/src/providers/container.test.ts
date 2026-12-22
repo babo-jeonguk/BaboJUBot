@@ -18,7 +18,7 @@ import {
   writeFileSync,
   type FSWatcher,
 } from "node:fs";
-import { reportAfter } from "@babojubot/process";
+import { folderHolds, reportAfter } from "@babojubot/process";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import http from "node:http";
@@ -50,6 +50,7 @@ import {
   ContainerLeaseFailure,
   DockerCommandFailure,
   DockerEngineRefusal,
+  IsolationProbeUnreadable,
   containerRemoveMs,
   createDockerEnvironment,
   daemonCheckMs,
@@ -78,7 +79,6 @@ import {
   entryState,
   insideFolder,
   manualClock,
-  outerMarginMs,
   pollUntilStopped,
   probeEnvironment,
   realPlace,
@@ -296,6 +296,8 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_CLOCK: Record<string, never>;
     /** 가짜 docker의 지우기가 시험에 닿기까지. */
     CONTAINER_USERS_REMOVAL: Record<string, never>;
+    /** 가짜 docker의 실행이 시작되기까지. */
+    CONTAINER_USERS_START: Record<string, never>;
     /** 호출이 설비를 더 쓰지 않게 되기까지. */
     CONTAINER_USERS_ENDED: Record<string, never>;
     /** 맡긴 컨테이너 실행 시도가 끝나기까지. */
@@ -565,18 +567,25 @@ describe.skipIf(process.platform === "win32")("a call's users", () => {
       }, "the removal watch");
       watching.watcher = watch(hold);
       const removalAsked = folders.observe(watching.watcher, "change");
+      const stateWatching: { watcher?: FSWatcher } = {};
+      folders.restore(() => {
+        stateWatching.watcher?.close();
+      }, "the run watch");
+      stateWatching.watcher = watch(env.state);
+      const runStarted = folders.observe(stateWatching.watcher, "change");
       const provider = create({ dataDir: env.root, container: env.container });
       const released = path.join(hold, "released");
+      // 정리에서 호출을 기다리기 전에 붙잡힌 지우기를 놓아야 호출이 멈출 수 있다. 실패는 정리 실패로 소유자에게 전달된다.
+      folders.atClose(() => writeFileSync(released, ""));
       const cancel = new AbortController();
       const callControl = control(cancel.signal);
       const call = folders.acquire(
         (stop) => {
-          // 시험이 중간에 실패해도 정리가 붙잡힌 지우기를 놓아 호출이 끝난다.
+          // 시험이 중간에 실패해도 정리가 호출을 멈춘다.
           stop.addEventListener(
             "abort",
             () => {
               cancel.abort();
-              writeFileSync(released, "");
             },
             { once: true }
           );
@@ -586,20 +595,24 @@ describe.skipIf(process.platform === "win32")("a call's users", () => {
         "a provider call",
         { cancel: { endMs: limits.execute } }
       );
+      const users = callUsersEnded(callControl)!;
+      let usersEnded = false;
+      const usersEnding = folders.observe(
+        users.then(() => {
+          usersEnded = true;
+        }),
+        "the call's users ended"
+      );
       await Promise.all([
         folders.within(call, "PROVIDER_EXECUTE"),
         (async () => {
+          await folders.wait(runStarted, "CONTAINER_USERS_START");
+          expect(usersEnded).toBe(false);
           await folders.wait(removalAsked, "CONTAINER_USERS_REMOVAL");
+          expect(callUsersEnded(callControl)).toBeDefined();
           // 정리가 하듯 호출을 멈춘다. 붙잡힌 지우기는 아직 끝나지 않았다.
           cancel.abort();
-          expect(callUsersEnded(callControl)).toBeDefined();
-          await folders.wait(
-            folders.observe(
-              callUsersEnded(callControl)!,
-              "the call's users ended"
-            ),
-            "CONTAINER_USERS_ENDED"
-          );
+          await folders.wait(usersEnding, "CONTAINER_USERS_ENDED");
           await folders.step("CONTAINER_IO", () => writeFile(released, ""));
         })(),
       ]);
@@ -742,7 +755,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
     const run = runCall(await env.calls());
     const home = path.join(env.root, "providers/claude");
     const config = valuesOf(run.args, "--mcp-config")[0]!;
-    expect(path.relative(home, config).startsWith("..")).toBe(true);
+    expect(folderHolds(home, config)).toBe(false);
     const attempt = path.dirname(config);
     expect(valuesOf(run.args, "--mount")).toContain(
       `type=bind,source=${realPlace(attempt)},target=${attempt},readonly`
@@ -2748,7 +2761,7 @@ describe.skipIf(process.platform === "win32")(
             () => entryState(`${hold}.reached`) === "present" || undefined,
             { intervalMs: 10, signal }
           ),
-        { cancel: { endMs: outerMarginMs } }
+        { cancel: { endMs: stageTierMs.step } }
       );
       // 옮기기가 끝나지 않은 동안 같은 조직의 격리 실행이 시작해, 옮기기를 기다린다고 알린 자리에서 멈춘다.
       // 처음 알린 진행 문구만 담고 신호를 낸다.
@@ -3412,9 +3425,7 @@ describe.skipIf(process.platform === "win32")(
               t.env.org
             );
             expect(
-              sources.filter(
-                (source) => !path.relative(t.folder, source).startsWith("..")
-              )
+              sources.filter((source) => folderHolds(t.folder, source))
             ).toEqual([organization]);
             expect(JSON.stringify(run)).not.toContain("real-access");
             // 로그인은 연결 폴더 자리 하나에만 있다. 조직 폴더에도 없다.
@@ -3942,6 +3953,12 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     }, "the removal watch");
     watching.watcher = watch(hold);
     const removalAsked = folders.observe(watching.watcher, "change");
+    const stateWatching: { watcher?: FSWatcher } = {};
+    folders.restore(() => {
+      stateWatching.watcher?.close();
+    }, "the run watch");
+    stateWatching.watcher = watch(root);
+    const runStarted = folders.observe(stateWatching.watcher, "change");
     const environment = createDockerEnvironment({
       docker: [
         process.execPath,
@@ -3954,14 +3971,12 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       relay: hub,
     });
     const released = path.join(hold, "released");
+    // 정리에서 호출을 기다리기 전에 붙잡힌 지우기를 놓아야 호출이 멈출 수 있다. 실패는 정리 실패로 소유자에게 전달된다.
+    folders.atClose(() => writeFileSync(released, ""));
     const seen = { done: false };
     let running!: ReturnType<typeof environment.probe>;
     const finished = folders.acquire(
       (stop) => {
-        // 시험이 중간에 실패해도 정리가 붙잡힌 지우기를 놓아 검사가 끝난다.
-        stop.addEventListener("abort", () => writeFileSync(released, ""), {
-          once: true,
-        });
         running = environment.probe({ blocked: [], forbidden: [] }, stop);
         return running.then((result) => {
           seen.done = true;
@@ -3972,11 +3987,22 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       "an isolation probe",
       { cancel: { endMs: isolationProbeMs } }
     );
+    const users = usersEndedOf(running)!;
+    const seenUsers = { ended: false };
+    const usersEnd = folders.observe(
+      users.then(() => {
+        seenUsers.ended = true;
+      }),
+      "the probe's users ended"
+    );
     return {
       seen,
+      seenUsers,
       finished,
+      runStarted,
       removalAsked,
-      users: () => usersEndedOf(running),
+      users: () => users,
+      usersEnd,
       releaseRemoval: () =>
         folders.step("CONTAINER_IO", () => writeFile(released, "")),
     };
@@ -3987,12 +4013,11 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     await Promise.all([
       folders.within(scene.finished, "CONTAINER_PROBE"),
       (async () => {
+        await folders.wait(scene.runStarted, "CONTAINER_USERS_START");
+        expect(scene.seenUsers.ended).toBe(false);
         await folders.wait(scene.removalAsked, "CONTAINER_USERS_REMOVAL");
         expect(scene.users()).toBeDefined();
-        await folders.wait(
-          folders.observe(scene.users()!, "the probe's users ended"),
-          "CONTAINER_USERS_ENDED"
-        );
+        await folders.wait(scene.usersEnd, "CONTAINER_USERS_ENDED");
         expect(scene.seen.done).toBe(false);
         await scene.releaseRemoval();
       })(),
@@ -4408,6 +4433,57 @@ describe.skipIf(process.platform === "win32")(
       return { root, environment };
     }
 
+    // 결과 줄을 읽지 못한 검사는 그 이유(구문 오류, 모양)를 구조로 남긴 실패다.
+    it.each([
+      [
+        "a line that is not JSON",
+        "not a result",
+        { part: "json", cause: failureOf(SyntaxError, {}) },
+      ],
+      [
+        "JSON that is not a result",
+        JSON.stringify({ interfaces: 1 }),
+        { part: "shape" },
+      ],
+    ] as const)(
+      "refuses an isolation probe that printed %s",
+      async (_case, line, fields) => {
+        const root = await folders.within(
+          folders.make("babojubot-probe-"),
+          "CONTAINER_FOLDER"
+        );
+        const printer = path.join(root, "printer.mjs");
+        await folders.step("CONTAINER_IO", () =>
+          writeFile(
+            printer,
+            `process.stdout.write(${JSON.stringify(line + "\n")}); process.exit(0);\n`
+          )
+        );
+        const environment = createDockerEnvironment({
+          docker: [
+            process.execPath,
+            fixture("fake-docker.mjs"),
+            root,
+            JSON.stringify({ node: [process.execPath, "--import", printer] }),
+          ],
+          image,
+          owner: "owner-test",
+          relay: relayHub,
+        });
+        expect(
+          await folders.rejection(
+            probe(environment, { blocked: [], forbidden: [] }),
+            "CONTAINER_PROBE"
+          )
+        ).toEqual(
+          failureOf(IsolationProbeUnreadable, {
+            code: "PROBE_RESULT_UNREADABLE",
+            ...fields,
+          })
+        );
+      }
+    );
+
     /** 아무도 열지 않은 포트라 그 시험만의 자원이 아니다. 닫은 포트에 실제로 붙으면 그 사이 다른 프로그램이 번호를 잡을 때 결함 없이 실패한다. */
     const forbiddenTarget = () => ({ host: "127.0.0.1", port: 40_125 });
     /**
@@ -4736,6 +4812,51 @@ describe("the Docker engine check", () => {
     // 거절은 그 시험 폴더의 파일로 답한 가짜 docker 호출 바로 뒤에 났다(그 뒤로 묻지 않았다).
     expect((await calls()).at(-1)?.slice(0, answeredBy.length)).toEqual(
       answeredBy
+    );
+  });
+
+  // 거절은 그 원인(읽지 못한 이유, docker 명령의 끝남 코드와 오류 출력)을 구조로 남긴다.
+  it("keeps why docker info could not be read", async () => {
+    const { environment } = await engine({ "info.json": "not json" });
+    expect(
+      await folders.rejection(
+        providers.ownCall(
+          neverAborted,
+          (signal) => environment.checkDaemon(signal),
+          daemonCheckMs
+        ),
+        "CONTAINER_PROBE"
+      )
+    ).toEqual(
+      failureOf(DockerEngineRefusal, {
+        code: "INFO_UNREADABLE",
+        cause: failureOf(SyntaxError, {}),
+      })
+    );
+  });
+
+  it("keeps the ending of a docker command that could not answer", async () => {
+    const { environment } = await engine({
+      "info-fails": "Cannot connect to the Docker daemon",
+    });
+    expect(
+      await folders.rejection(
+        providers.ownCall(
+          neverAborted,
+          (signal) => environment.checkDaemon(signal),
+          daemonCheckMs
+        ),
+        "CONTAINER_PROBE"
+      )
+    ).toEqual(
+      failureOf(DockerEngineRefusal, {
+        code: "DOCKER_UNAVAILABLE",
+        cause: failureOf(DockerCommandFailure, {
+          code: "DAEMON_COMMAND_FAILED",
+          exitCode: 1,
+          stderr: "Cannot connect to the Docker daemon",
+        }),
+      })
     );
   });
 

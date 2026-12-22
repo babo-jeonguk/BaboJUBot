@@ -216,6 +216,12 @@ if (verb === "run") {
       return fallback;
     }
   };
+  // With <stateDir>/info-fails, `info` fails with that file as its error output.
+  const infoFailure = stored("info-fails", undefined);
+  if (verb === "info" && infoFailure !== undefined) {
+    process.stderr.write(infoFailure + "\n");
+    process.exit(await afterOutput(1));
+  }
   if (verb === "info")
     process.stdout.write(
       stored(

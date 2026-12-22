@@ -2,6 +2,7 @@ import path from "node:path";
 import { expect } from "vitest";
 import type * as processModule from "@babojubot/process";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import { StageTimeout } from "@babojubot/process/test-support";
 import type { startProcess } from "./process.ts";
 
 // `vi.mock("@babojubot/process")` factory가 이 파일을 불러올 수 있으므로 그 뿌리와 `node:fs/promises`를 값으로 불러오지 않는다.
@@ -34,6 +35,11 @@ export function windowsSupervisorHelpers(
   }
 ) {
   let supervisorRestoreUnconfirmed = false;
+  /** 복원 호출이 끝났는지 확인하지 못한 기한 실패만 다음 준비를 막는다. */
+  const restoreFailure = (error: unknown): never => {
+    if (error instanceof StageTimeout) supervisorRestoreUnconfirmed = true;
+    throw error;
+  };
 
   const temp = (name: string) =>
     owner.within(owner.make(name), options.folderStage);
@@ -73,17 +79,20 @@ export function windowsSupervisorHelpers(
               what: "the changed supervisor preparation to settle",
             });
           } catch (error) {
-            supervisorRestoreUnconfirmed = true;
-            throw error;
+            restoreFailure(error);
           }
         }
-        await deadline.within(
-          options.prepareSupervisor({ file }).then((prepared) => {
-            expectExactSupervisor(prepared, file);
-            return prepared;
-          }),
-          "SUPERVISOR_RESTORE"
-        );
+        try {
+          await deadline.within(
+            options.prepareSupervisor({ file }).then((prepared) => {
+              expectExactSupervisor(prepared, file);
+              return prepared;
+            }),
+            "SUPERVISOR_RESTORE"
+          );
+        } catch (error) {
+          restoreFailure(error);
+        }
       },
       "restoring the prepared supervisor",
       { releaseCap: options.preparingProcessMs }

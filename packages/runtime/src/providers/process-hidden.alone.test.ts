@@ -109,7 +109,10 @@ describe.runIf(process.platform === "linux")(
               `
 const { spawn } = require("node:child_process");
 const hidden = spawn("python3", ["-c", ${JSON.stringify(hide)}], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
-hidden.stdout.once("data", () => {
+const lines = require("node:readline").createInterface({ input: hidden.stdout });
+lines.on("line", (line) => {
+  if (line !== "ready") process.exit(24);
+  lines.close();
   console.log(JSON.stringify({ hidden: hidden.pid }));
   process.stdin.once("data", () => process.kill(process.pid, "SIGKILL"));
 });
