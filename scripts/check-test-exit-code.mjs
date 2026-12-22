@@ -101,10 +101,17 @@ const staticRead = {
       env: { ...inherited, NO_COLOR: "1", FORCE_COLOR: "0" },
     }
   );
-  const judged =
-    !error && !signal && status
-      ? /** @type {unknown} */ (JSON.parse(readFileSync(report, "utf8")))
-      : undefined;
+  // vitest가 보고를 쓰기 전에 끝났으면 보고를 읽지 못한 것도 이 장면의 실패로, 그 원인과 출력을 함께 알린다.
+  /** @type {unknown} */
+  let judged;
+  /** @type {unknown} */
+  let unread;
+  if (!error && !signal && status)
+    try {
+      judged = JSON.parse(readFileSync(report, "utf8"));
+    } catch (cause) {
+      unread = cause;
+    }
   // 시험 하나도 돌지 못하고 그 파일만 실패해야 한다: 대역을 읽는 자리에서 끝났다는 뜻이다.
   const endedAtMock =
     typeof judged === "object" &&
@@ -118,7 +125,7 @@ const staticRead = {
   else {
     failed = true;
     console.error(
-      `실패: ${staticRead.name}. 시험이 돌기 전에 그 파일만 실패한 보고와 실패 코드가 함께 나와야 합니다. 종료 코드 ${status}, 신호 ${signal}, 오류 ${error?.message}\n${stdout}\n${stderr}`
+      `실패: ${staticRead.name}. 시험이 돌기 전에 그 파일만 실패한 보고와 실패 코드가 함께 나와야 합니다. 종료 코드 ${status}, 신호 ${signal}, 오류 ${error?.message}, 보고 읽기 실패 ${unread === undefined ? "없음" : String(unread)}\n${stdout}\n${stderr}`
     );
   }
 }
