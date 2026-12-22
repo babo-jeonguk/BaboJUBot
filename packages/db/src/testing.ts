@@ -148,18 +148,6 @@ const sideDatabaseStepMs = 10_000;
 export const testDatabaseReleaseMs = sideDatabaseStepMs;
 /** 제품 쪽 상한이 없어 시험이 정한 값이다. 덮는 것: 마이그레이션 파일 수십 개 복사와 journal 하나 고쳐 쓰기를 시험 파일들이 함께 도는 부하에서. */
 const migrationsFolderPrepMs = 10_000;
-/**
- * 시험 DB 입구 하나의 보고하는 시한(마이그레이션 폴더 준비, 열기·만들기, 연결 닫기와 DB 지우기)과 본문의 짧은 질의 하나를 두 번 담는다.
- * 이것을 쓰는 시험은 본문의 보고하는 시한 합이 이 값 안에 들어야 한다.
- */
-export const databaseTestTimeoutMs =
-  2 *
-    (migrationsFolderPrepMs +
-      testDatabaseStartMs +
-      2 * testDatabaseReleaseMs +
-      sideDatabaseStepMs) +
-  outerMarginMs;
-
 // 시작을 기다리는 시한은 정리가 끊고 보고하는 시한이라, 아래 합은 시작의 정상 길(제품의 대체 길 포함)만 센다. initdb·로컬 질의는 제품 상한을 쓴다.
 // 정상 길: 새 폴더의 initdb나 남은 Postgres 정지, `pg_ctl start` 한 번, 시험이 일부러 만드는 port 충돌의 다시 켜기.
 // 시작이 실패로 끝나는 고장 길(실패 뒤 정지, 영구 cluster의 정상 정지 시한 초과, 매번 시한까지 걸리는 다시 켜기)은 세지 않는다.
@@ -204,10 +192,6 @@ export const embeddedStartWaitMs =
  */
 export const ephemeralClusterWaitMs =
   2 * ownerCheckAllowanceMs + leftoverStopMs + outerMarginMs;
-
-/** 시작 대기와 임시 cluster 놓기 기한을 두 번 담는다. 이것을 쓰는 시험은 본문이 차례로 기다리는 보고하는 시한의 합이 이 값 안에 들어야 한다. */
-export const embeddedTestTimeoutMs =
-  2 * (embeddedStartWaitMs + embeddedReleaseMs(false)) + outerMarginMs;
 
 /** 시작이나 놓기가 실패한 뒤에도 `dataDir`에서 Postgres가 돈다. */
 export class PostgresStillRuns extends Error {
