@@ -40,9 +40,9 @@ import {
   type OwnedTestDatabase,
   databaseRefusal,
   settledSteps,
+  stateAskEndMs,
 } from "./testing.ts";
 import { realClock } from "@babojubot/process";
-import { outerMarginMs } from "@babojubot/process/test-support";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { awaitedLater, pollFor } from "@babojubot/process/test-cleanup";
 
@@ -499,7 +499,7 @@ const someoneWaitsForALock = async () => {
         },
         { intervalMs: 20, signal, timers: realClock }
       ),
-    { cancel: { endMs: outerMarginMs } }
+    { cancel: { endMs: stateAskEndMs } }
   );
 };
 

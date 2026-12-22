@@ -3,6 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
+import { stageTierMs } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { createRelayHub, type OpenRelay, type RelayHooks } from "./relay.ts";
 import { relayDrained, type RelayEnd } from "./users-ended.ts";
@@ -89,12 +90,13 @@ const closed = (relay: OpenRelay) =>
 function toolsAnswer(relay: OpenRelay) {
   return folders.step(
     "RELAY_DRAIN_TOOLS_ANSWER",
-    () =>
+    (signal) =>
       new Promise<number | undefined>((resolve, reject) => {
         const request = http.request({
           socketPath: path.join(relay.directory, "tools.sock"),
           path: "/api/tools/mcp",
           agent: false,
+          signal,
         });
         request.once("error", reject);
         request.once("response", (answer) => {
@@ -102,7 +104,8 @@ function toolsAnswer(relay: OpenRelay) {
           answer.once("end", () => resolve(answer.statusCode));
         });
         request.end();
-      })
+      }),
+    { cancel: { endMs: stageTierMs.step } }
   );
 }
 

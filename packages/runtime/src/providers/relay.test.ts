@@ -30,6 +30,7 @@ import {
 import {
   entryState,
   manualClock,
+  stageTierMs,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
 import {
@@ -131,8 +132,16 @@ function connected(connect: () => net.Socket, what: string) {
   return folders.acquire(
     () => {
       const socket = connect();
-      const closed = new Promise<void>((resolve) =>
-        socket.once("close", () => resolve())
+      // 끊김이 아닌 오류는 닫힘의 실패로 남겨, 그 닫힘을 기다리는 단계나 정리가 받는다.
+      let broke: { error: unknown } | undefined;
+      socket.on("error", (error) => {
+        if (!isDisconnect(error)) broke ??= { error };
+      });
+      const closed = new Promise<void>((resolve, reject) =>
+        socket.once("close", () => {
+          if (broke === undefined) resolve();
+          else reject(broke.error);
+        })
       );
       return { socket, closed };
     },
@@ -255,12 +264,16 @@ function answerTo(options: http.RequestOptions) {
   );
   return folders.step(
     "RELAY_ANSWER",
-    () =>
+    (signal) =>
       new Promise<http.IncomingMessage>((resolve, reject) => {
+        signal.addEventListener("abort", () => request.destroy(signal.reason), {
+          once: true,
+        });
         request.once("response", resolve);
         request.once("error", reject);
         request.end();
-      })
+      }),
+    { cancel: { endMs: stageTierMs.step } }
   );
 }
 
@@ -1809,9 +1822,6 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       () => net.connect(socketOf(relay, relaySockets.egress)),
       `the ${kind} request to the relay`
     );
-    socket.on("error", (error) => {
-      if (!isDisconnect(error)) throw error;
-    });
     socket.on("connect", () =>
       socket.write(
         kind === "CONNECT"
@@ -2053,9 +2063,6 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       );
       const tools = connection.socket;
       const closed = awaitedLater(connection.closed);
-      tools.on("error", (error) => {
-        if (!isDisconnect(error)) throw error;
-      });
       const received = vi.fn();
       tools.on("data", received);
       await folders.step(

@@ -27,7 +27,7 @@ import {
   StageTimeout,
   entryState,
   manualClock,
-  outerMarginMs,
+  nestedReserveMs,
   stageTierMs,
   stagesOf,
   testedRoundsOn,
@@ -357,13 +357,13 @@ it("refuses before it starts a call that may open a second attempt when two atte
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "provider run",
-        wMs: 2 * 160_000 + 2 * outerMarginMs,
+        wMs: 2 * 160_000 + nestedReserveMs,
         chain: [
           { what: "provider run", term: "end confirmation", ms: 320_000 },
           {
             what: "the owner around this round",
             term: "outer cleanup",
-            ms: 2 * outerMarginMs,
+            ms: nestedReserveMs,
           },
         ],
       },

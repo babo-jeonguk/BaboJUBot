@@ -75,19 +75,30 @@ it.each(providers)(
   "runs a planned $name call with the input taken when it was planned, without reading the request again",
   async ({ name, create }) => {
     const adapter = await adapterOf(create);
-    const { proxy, revoke } = Proxy.revocable(request(), {});
+    const { proxy, revoke } = Proxy.revocable(
+      { ...request(), execution: "container" as const },
+      {}
+    );
     const plan = planOf(adapter, proxy);
     revoke();
-    const cancelled = new AbortController();
-    cancelled.abort();
     const result = await folders.within(
       folders.acquire(
-        () => plan.run({ signal: cancelled.signal, emit: async () => {} }),
+        () =>
+          plan.run({
+            signal: new AbortController().signal,
+            emit: async () => {},
+          }),
         "ends by itself",
         `a planned ${name} call`
       ),
       "PROVIDER_PLAN_RUN"
     );
-    expect(result.stopReason).toBe("cancelled");
+    expect(result).toMatchObject({
+      stopReason: "failed",
+      summary: null,
+      usage: null,
+      nextSession: null,
+    });
+    expect(result.error).toEqual(expect.any(String));
   }
 );

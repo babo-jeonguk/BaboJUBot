@@ -10,7 +10,7 @@ import { StageTimeout } from "./stage-timeout.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
-import { outerMarginMs, stageTierMs, type TierName } from "./test-tiers.ts";
+import { nestedReserveMs, stageTierMs, type TierName } from "./test-tiers.ts";
 import { separateCleanup, testedRoundsOn } from "./tiered-owner-support.ts";
 
 declare module "./within-support.ts" {
@@ -44,7 +44,7 @@ const opened = (tier: TierName = "quick") => {
 const aroundOpened = {
   what: "the owner around this round",
   term: "outer cleanup",
-  ms: 2 * outerMarginMs,
+  ms: nestedReserveMs,
 } as const;
 
 const release = async () => undefined;
@@ -198,6 +198,25 @@ it("keeps the folders of separate chains whose folders lie one inside the other,
     }),
   ]);
   expect(removed).toEqual(["apart"]);
+});
+
+it("deletes the very folders it compared with the other chains", async () => {
+  const { owner, finish, removed } = opened();
+  // 물을 때마다 다른 목록을 내는 값: 견준 목록과 지운 목록이 갈리면 드러난다.
+  let asked = 0;
+  const first = separateCleanup(owner, "the first run", () =>
+    owner.acquire(
+      async () => "made",
+      { removeFolders: () => [`listed-${++asked}`] },
+      "the first run's folders"
+    )
+  );
+  await owner.within(first, "SEPARATE_ACQUIRED");
+  separateCleanup(owner, "the second run", () => {
+    owner.adopt("apart");
+  });
+  await finish("passed");
+  expect(removed.toSorted()).toEqual(["apart", "listed-1"]);
 });
 
 it("keeps a separate chain's folders while another chain's folder is not known", async () => {

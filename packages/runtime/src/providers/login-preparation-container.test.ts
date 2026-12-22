@@ -21,7 +21,7 @@ import {
 } from "@babojubot/process/call-arming";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { insideFolder } from "@babojubot/process/test-support";
+import { insideFolder, stageTierMs } from "@babojubot/process/test-support";
 import { providerOwnership } from "./test-folders.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import {
@@ -242,13 +242,17 @@ async function relayedSetup(connection: (typeof connections)[number]) {
   const relayStatus = async (token: string) =>
     folders.step(
       "LOGIN_PREP_CONTAINER_IO",
-      async () =>
-        (
-          await fetch(`${relayUrl}/not-a-route`, {
-            method: "POST",
-            headers: { authorization: `Bearer ${token}` },
-          })
-        ).status
+      async (signal) => {
+        const response = await fetch(`${relayUrl}/not-a-route`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}` },
+          signal,
+        });
+        const { status } = response;
+        await response.body?.cancel();
+        return status;
+      },
+      { cancel: { endMs: stageTierMs.step } }
     );
   return {
     ...env,

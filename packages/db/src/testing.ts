@@ -19,6 +19,7 @@ import {
   refuseRealUserInRunFolder,
 } from "@babojubot/process/run-folder";
 import { runSuiteSetup } from "@babojubot/process/testing";
+import { reportAfter } from "@babojubot/process";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
 import {
@@ -49,7 +50,11 @@ import {
 } from "./embedded.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import { initdbLimitMs } from "./initdb.ts";
-import { dataDirProbeMs, ensureDatabaseMs } from "./local-sql.ts";
+import {
+  databaseLimits,
+  dataDirProbeMs,
+  ensureDatabaseMs,
+} from "./local-sql.ts";
 import { conversationRow } from "./conversations.ts";
 import {
   agentRow,
@@ -57,7 +62,7 @@ import {
   organizationRow,
   type Executor,
 } from "./rows.ts";
-import { and, asc, DrizzleQueryError, eq, sql } from "drizzle-orm";
+import { and, asc, DrizzleQueryError, eq, sql, type SQL } from "drizzle-orm";
 import {
   agents,
   conversations,
@@ -1037,12 +1042,32 @@ export async function whileHoldingRun(
   });
 }
 
-/** 이 DB에서 잠금을 기다리는 연결 수. */
+/**
+ * 시험이 DB의 상태(잠금 대기·연결 목록)가 보일 때까지 묻는 질의 하나. 서버가 catalog 질의 상한에서 끊어, 단계가 멈춘 뒤에도
+ * 돌던 물음이 `stateAskEndMs` 안에 끝난다.
+ */
+export function stateAsk<R extends Record<string, unknown>>(
+  db: Database,
+  query: SQL
+) {
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql.raw(`set local statement_timeout = ${databaseLimits.catalog}`)
+    );
+    return tx.execute<R>(query);
+  });
+}
+
+/** 멈춘 단계에서 돌던 `stateAsk` 하나가 끝나기까지의 보고 시한. */
+export const stateAskEndMs = reportAfter(databaseLimits.catalog);
+
+/** 이 DB에서 잠금을 기다리는 연결 수(`stateAsk`). */
 export async function lockWaiters(db: Database) {
-  const result = await db.execute(
+  const { rows } = await stateAsk<{ n: number }>(
+    db,
     sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`
   );
-  return (result.rows[0] as { n: number }).n;
+  return rows[0]!.n;
 }
 
 /** 정산이 끝난(`completed`) 실행 의도 하나를 그대로 남긴다. 다른 요청이 먼저 수락·정산한 상태를 만드는 테스트 전용 조작이다. */

@@ -2,7 +2,7 @@ import net from "node:net";
 import { isDisconnect } from "@babojubot/contracts";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
 import {
@@ -16,6 +16,16 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 대역 Postgres에 묻는 제품 호출 하나(제품 상한은 시험 시계로 지난다). */
     LOCAL_SQL_CALL: Record<string, never>;
+    /** 대역 Postgres에 시험 소켓으로 프레임을 보내는 단계. */
+    LOCAL_SQL_FAKE_SEND: Record<string, never>;
+    /** 대역 Postgres가 예상하지 않은 프레임을 거절하기까지. */
+    LOCAL_SQL_FAKE_WAIT: Record<string, never>;
+    /** 대역 Postgres가 시작 메시지를 받기까지. */
+    LOCAL_SQL_FAKE_STARTUP: Record<string, never>;
+    /** 대역 Postgres의 소켓 오류가 실패로 알려지기까지. */
+    LOCAL_SQL_FAKE_SOCKET_WAIT: Record<string, never>;
+    /** 대역 Postgres에 붙은 시험 소켓이 닫히기를 기다리는 단계. */
+    LOCAL_SQL_FAKE_CLOSE: Record<string, never>;
   }
 }
 
@@ -44,8 +54,47 @@ const int16 = (value: number) => {
   buffer.writeInt16BE(value);
   return buffer;
 };
+const startup = (protocol: number) => {
+  const body = Buffer.concat([
+    int32(protocol),
+    Buffer.from("user\0tester\0\0"),
+  ]);
+  return Buffer.concat([int32(body.length + 4), body]);
+};
 const text = (value: string) => Buffer.from(`${value}\0`);
 const ready = frame("Z", Buffer.from("I"));
+
+type FakePostgresDetail =
+  | { code: "FAKE_PG_UNEXPECTED_STARTUP"; protocol: number | null }
+  | { code: "FAKE_PG_UNEXPECTED_FRAME"; type: string }
+  | { code: "SOCKET_ERROR"; errorCode: string | null };
+
+const detailMessage = (detail: FakePostgresDetail) => {
+  switch (detail.code) {
+    case "FAKE_PG_UNEXPECTED_STARTUP":
+      return `the fake Postgres expected startup protocol 3.0 but got ${String(detail.protocol)}`;
+    case "FAKE_PG_UNEXPECTED_FRAME":
+      return `the fake Postgres did not expect a ${JSON.stringify(detail.type)} frame`;
+    case "SOCKET_ERROR":
+      return `the fake Postgres socket failed with ${detail.errorCode ?? "no code"}`;
+  }
+};
+
+const errorCodeOf = (error: unknown) =>
+  error instanceof Error && "code" in error && typeof error.code === "string"
+    ? error.code
+    : null;
+
+class FakePostgresFailure extends Error {
+  override readonly name = "FakePostgresFailure";
+  readonly code: FakePostgresDetail["code"];
+  readonly detail: FakePostgresDetail;
+  constructor(detail: FakePostgresDetail, cause?: unknown) {
+    super(detailMessage(detail), cause === undefined ? undefined : { cause });
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
 
 function answer({ column, rows, tag }: Answer) {
   const description = frame(
@@ -88,21 +137,65 @@ async function fakePostgres(script: Script) {
     if (!arrived.has(event)) arrived.set(event, Promise.withResolvers());
     return arrived.get(event)!;
   };
+  let refused = false;
+  let accepted: net.Socket | undefined;
+  let rejectFailure: (
+    detail: FakePostgresDetail,
+    cause?: unknown
+  ) => void = () => {};
+  const refuseFrame = (socket: net.Socket, detail: FakePostgresDetail) => {
+    if (!refused) {
+      refused = true;
+      rejectFailure(detail);
+    }
+    socket.destroy();
+  };
   const serve = (socket: net.Socket) => {
+    accepted = socket;
+    if (refused) {
+      socket.destroy();
+      return;
+    }
     let buffer = Buffer.alloc(0);
     let started = false;
-    // 제품이 끊은 연결의 오류만 넘긴다. 그 밖의 오류는 시험을 실패시킨다.
+    // 제품이 끊은 연결의 오류는 답이므로 넘기고, 그 밖의 오류는 소켓 오류로 시험에 알린다.
     socket.on("error", (error) => {
-      if (!isDisconnect(error)) throw error;
+      if (!isDisconnect(error))
+        rejectFailure(
+          { code: "SOCKET_ERROR", errorCode: errorCodeOf(error) },
+          error
+        );
     });
     socket.on("data", (chunk) => {
       buffer = Buffer.concat([buffer, chunk]);
       for (;;) {
         if (!started) {
-          if (buffer.length < 4 || buffer.length < buffer.readInt32BE(0))
-            return;
+          if (buffer.length < 4) return;
+          // 시작 메시지 길이는 이 정도 상한 안이라 첫 바이트가 0이 아니면 다른 메시지의 형식 바이트다.
+          if (buffer[0] !== 0)
+            return refuseFrame(socket, {
+              code: "FAKE_PG_UNEXPECTED_FRAME",
+              type: String.fromCharCode(buffer[0]!),
+            });
           const length = buffer.readInt32BE(0);
-          seen.startup = startupParameters(buffer.subarray(8, length));
+          if (length < 8)
+            return refuseFrame(socket, {
+              code: "FAKE_PG_UNEXPECTED_STARTUP",
+              protocol: null,
+            });
+          if (buffer.length < length) return;
+          const protocol = buffer.readInt32BE(4);
+          const body = buffer.subarray(8, length);
+          if (
+            protocol !== 196608 ||
+            body.length === 0 ||
+            body[body.length - 1] !== 0
+          )
+            return refuseFrame(socket, {
+              code: "FAKE_PG_UNEXPECTED_STARTUP",
+              protocol,
+            });
+          seen.startup = startupParameters(body);
           buffer = buffer.subarray(length);
           started = true;
           arrival("startup").resolve();
@@ -110,18 +203,39 @@ async function fakePostgres(script: Script) {
             socket.write(Buffer.concat([frame("R", int32(0)), ready]));
           continue;
         }
-        if (buffer.length < 5 || buffer.length < 1 + buffer.readInt32BE(1))
-          return;
+        if (buffer.length === 0) return;
         const type = String.fromCharCode(buffer[0]!);
+        if (type !== "Q" && type !== "X")
+          return refuseFrame(socket, {
+            code: "FAKE_PG_UNEXPECTED_FRAME",
+            type,
+          });
+        if (buffer.length < 5) return;
         const length = buffer.readInt32BE(1);
+        if (length < 4)
+          return refuseFrame(socket, {
+            code: "FAKE_PG_UNEXPECTED_FRAME",
+            type,
+          });
+        if (buffer.length < 1 + length) return;
         const body = buffer.subarray(5, 1 + length);
         buffer = buffer.subarray(1 + length);
         if (type === "Q") {
+          if (body.length === 0 || body[body.length - 1] !== 0)
+            return refuseFrame(socket, {
+              code: "FAKE_PG_UNEXPECTED_FRAME",
+              type,
+            });
           seen.queries.push(body.subarray(0, -1).toString());
           arrival(`query ${seen.queries.length}`).resolve();
           const reply = script.queries[seen.queries.length - 1] ?? "silent";
           if (reply !== "silent") socket.write(answer(reply));
-        } else if (type === "X") {
+        } else {
+          if (body.length !== 0)
+            return refuseFrame(socket, {
+              code: "FAKE_PG_UNEXPECTED_FRAME",
+              type,
+            });
           arrival("terminate").resolve();
           if (script.terminate === "close") socket.end();
         }
@@ -135,10 +249,18 @@ async function fakePostgres(script: Script) {
     "the fake Postgres"
   );
   const { port } = server.address() as net.AddressInfo;
+  const failed = Promise.withResolvers<never>();
+  rejectFailure = (detail, cause) =>
+    failed.reject(new FakePostgresFailure(detail, cause));
   return {
     url: `postgres://postgres:postgres@127.0.0.1:${port}/postgres`,
     seen,
     received: (event: string) => arrival(event).promise,
+    failed: failed.promise,
+    failSocket: (error: Error) => {
+      if (!accepted) throw new Error("the fake Postgres has no client socket");
+      accepted.destroy(error);
+    },
   };
 }
 
@@ -150,6 +272,52 @@ async function passing(
 ) {
   await received;
   clock.advance(limitMs);
+}
+
+async function fakeFrameFailure(frames: Buffer) {
+  const fake = await fakePostgres({
+    startup: "answer",
+    queries: [],
+    terminate: "close",
+  });
+  const port = Number(new URL(fake.url).port);
+  const failed = owner.observe(fake.failed, "a frame of the fake Postgres");
+  const terminated = owner.observe(
+    fake.received("terminate"),
+    "the fake Postgres terminate"
+  );
+  const client = owner.acquire(
+    () => {
+      const socket = net.connect(port, "127.0.0.1");
+      const closed = Promise.withResolvers<void>();
+      socket.once("close", () => closed.resolve());
+      return { socket, closed: closed.promise };
+    },
+    ({ socket, closed }, deadline) => {
+      socket.destroy();
+      return deadline.within(closed, "LOCAL_SQL_FAKE_CLOSE");
+    },
+    "the raw Postgres client"
+  );
+  await owner.step(
+    "LOCAL_SQL_FAKE_SEND",
+    () =>
+      new Promise<void>((resolve, reject) => {
+        client.socket.once("error", reject);
+        client.socket.write(frames, (error) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      })
+  );
+  const failure = await owner
+    .wait(failed, "LOCAL_SQL_FAKE_WAIT", { unless: terminated })
+    .then(
+      () => undefined,
+      (error: unknown) => error
+    );
+  await owner.end(client);
+  return failure;
 }
 
 const dataDirectory: Answer = {
@@ -328,4 +496,97 @@ describe("local SQL on the embedded cluster", () => {
       expect(seen.queries).toEqual(sent);
     }
   );
+
+  it("refuses a frame it does not expect after startup", async () => {
+    const failure = await fakeFrameFailure(
+      Buffer.concat([
+        startup(196608),
+        frame("S", Buffer.alloc(0)),
+        frame("X", Buffer.alloc(0)),
+      ])
+    );
+    expect(failure).toEqual(
+      failureOf(FakePostgresFailure, {
+        code: "FAKE_PG_UNEXPECTED_FRAME",
+        detail: { code: "FAKE_PG_UNEXPECTED_FRAME", type: "S" },
+      })
+    );
+  });
+
+  it("refuses a startup message that is not protocol 3.0", async () => {
+    const failure = await fakeFrameFailure(
+      Buffer.concat([startup(131072), frame("X", Buffer.alloc(0))])
+    );
+    expect(failure).toEqual(
+      failureOf(FakePostgresFailure, {
+        code: "FAKE_PG_UNEXPECTED_STARTUP",
+        detail: { code: "FAKE_PG_UNEXPECTED_STARTUP", protocol: 131072 },
+      })
+    );
+  });
+
+  it("refuses a message before the startup message", async () => {
+    const failure = await fakeFrameFailure(frame("Q", text("select 1")));
+    expect(failure).toEqual(
+      failureOf(FakePostgresFailure, {
+        code: "FAKE_PG_UNEXPECTED_FRAME",
+        detail: { code: "FAKE_PG_UNEXPECTED_FRAME", type: "Q" },
+      })
+    );
+  });
+
+  it("reports a socket error that is not a disconnect as the fake's failure", async () => {
+    const fake = await fakePostgres({
+      startup: "answer",
+      queries: [],
+      terminate: "close",
+    });
+    const port = Number(new URL(fake.url).port);
+    const failed = owner.observe(fake.failed, "the fake Postgres socket");
+    const started = owner.observe(
+      fake.received("startup"),
+      "the fake Postgres startup"
+    );
+    const client = owner.acquire(
+      () => {
+        const socket = net.connect(port, "127.0.0.1");
+        const closed = Promise.withResolvers<void>();
+        socket.once("close", () => closed.resolve());
+        return { socket, closed: closed.promise };
+      },
+      ({ socket, closed }, deadline) => {
+        socket.destroy();
+        return deadline.within(closed, "LOCAL_SQL_FAKE_CLOSE");
+      },
+      "the raw Postgres client"
+    );
+    await owner.step(
+      "LOCAL_SQL_FAKE_SEND",
+      () =>
+        new Promise<void>((resolve, reject) => {
+          client.socket.once("error", reject);
+          client.socket.write(startup(196608), (error) => {
+            if (error) reject(error);
+            else resolve();
+          });
+        })
+    );
+    await owner.wait(started, "LOCAL_SQL_FAKE_STARTUP");
+    const socketError = Object.assign(new Error("the fake's socket broke"), {
+      code: "EIO",
+    });
+    fake.failSocket(socketError);
+    const failure = await owner.wait(failed, "LOCAL_SQL_FAKE_SOCKET_WAIT").then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    await owner.end(client);
+    expect(failure).toEqual(
+      failureOf(FakePostgresFailure, {
+        code: "SOCKET_ERROR",
+        detail: { code: "SOCKET_ERROR", errorCode: "EIO" },
+        cause: sameAs(socketError),
+      })
+    );
+  });
 });

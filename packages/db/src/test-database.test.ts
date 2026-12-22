@@ -12,7 +12,6 @@ import { awaitedLater, pollFor } from "@babojubot/process/test-cleanup";
 import {
   StageTimeout,
   manualClock,
-  outerMarginMs,
   stageTierMs,
   stagesOf,
   testedRoundsOn,
@@ -22,6 +21,8 @@ import { clusterUrl, withClient } from "./client.ts";
 import {
   acquireTestDatabase,
   databaseBefore,
+  stateAsk,
+  stateAskEndMs,
   testClusterPort,
 } from "./testing.ts";
 
@@ -131,7 +132,8 @@ it("keeps the test database and reports why when its connections do not close", 
         (signal) =>
           pollFor(
             async () => {
-              const { rows } = await database.db.execute<{ n: number }>(
+              const { rows } = await stateAsk<{ n: number }>(
+                database.db,
                 sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`
               );
               const v = rows[0]!.n;
@@ -139,7 +141,7 @@ it("keeps the test database and reports why when its connections do not close", 
             },
             { intervalMs: 20, signal, timers: realClock }
           ),
-        { cancel: { endMs: outerMarginMs } }
+        { cancel: { endMs: stateAskEndMs } }
       )
     ).toBe(1);
     const cleaning = awaitedLater(rounds.finish("passed"));
@@ -153,7 +155,7 @@ it("keeps the test database and reports why when its connections do not close", 
               : undefined,
           { intervalMs: 20, signal, timers: realClock }
         ),
-      { cancel: { endMs: outerMarginMs } }
+      { cancel: { endMs: stageTierMs.step } }
     );
     await clock.whenScheduled(stageTierMs.step);
     clock.advance(stageTierMs.step);

@@ -17,6 +17,7 @@ import {
   manualClock,
   OutputLines,
   ReadyLineFailure,
+  stageTierMs,
 } from "@babojubot/process/test-support";
 import {
   attemptEach,
@@ -1495,17 +1496,23 @@ describe("the OpenCode simulator's request contract", () => {
         `the simulator printed an address line without an http address: ${line}`
       );
     return (method: string, route: string) =>
-      folders.step("OPENCODE_SIMULATOR_REQUEST", async () => {
-        const response = await fetch(url + route, {
-          method,
-          headers: {
-            authorization:
-              "Basic " + Buffer.from("opencode:" + password).toString("base64"),
-          },
-        });
-        await response.body?.cancel();
-        return response.status;
-      });
+      folders.step(
+        "OPENCODE_SIMULATOR_REQUEST",
+        async (signal) => {
+          const response = await fetch(url + route, {
+            method,
+            headers: {
+              authorization:
+                "Basic " +
+                Buffer.from("opencode:" + password).toString("base64"),
+            },
+            signal,
+          });
+          await response.body?.cancel();
+          return response.status;
+        },
+        { cancel: { endMs: stageTierMs.step } }
+      );
   }
 
   const wrong = [

@@ -168,8 +168,10 @@ async function rawRequest(port: number, text: string) {
 
 it("answers a failed fake-server handler with a 500 and reports the failure as an uncaught error", async () => {
   const fake = await startFake();
-  const response = await programs.step("TESTING_REQUEST", () =>
-    fetch(`http://127.0.0.1:${fake.port}/fail`)
+  const response = await programs.step(
+    "TESTING_REQUEST",
+    (signal) => fetch(`http://127.0.0.1:${fake.port}/fail`, { signal }),
+    { cancel: { endMs: stageTierMs.step } }
   );
   const body = await programs.step("TESTING_RESPONSE_BODY", () =>
     response.text()
@@ -241,8 +243,10 @@ it("does not report the client's own cancellation while the handler reads the re
   });
   // 서버가 끊긴 요청을 처리한 뒤에 끝내라고 한다. 그 사이 실패를 알렸다면 자식은 그 오류로 먼저 끝난다.
   await requestClosed;
-  const bye = await programs.step("TESTING_REQUEST", () =>
-    fetch(`http://127.0.0.1:${fake.port}/exit`)
+  const bye = await programs.step(
+    "TESTING_REQUEST",
+    (signal) => fetch(`http://127.0.0.1:${fake.port}/exit`, { signal }),
+    { cancel: { endMs: stageTierMs.step } }
   );
   const body = await programs.step("TESTING_RESPONSE_BODY", () => bye.text());
   expect(body).toBe("bye");

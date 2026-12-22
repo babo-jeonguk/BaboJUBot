@@ -9,7 +9,7 @@ import {
 import {
   entryState,
   manualClock,
-  outerMarginMs,
+  nestedReserveMs,
   stageTierMs,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
@@ -188,7 +188,7 @@ it("counts the judgement left by a refused start as one step, not as its stop", 
     {
       what: "the owner around this round",
       term: "outer cleanup",
-      ms: 2 * outerMarginMs,
+      ms: nestedReserveMs,
     },
   ] as const;
   expect(() =>

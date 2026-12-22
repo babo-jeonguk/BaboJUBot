@@ -39,11 +39,7 @@ import {
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
-import {
-  outerMarginMs,
-  reportedPid,
-  stageTierMs,
-} from "@babojubot/process/test-support";
+import { reportedPid, stageTierMs } from "@babojubot/process/test-support";
 import {
   failureOf,
   neverAborted,
@@ -173,7 +169,7 @@ const asked = <T>(
     | "CLIENT_CLOSING_CONNECTIONS"
     | "CLIENT_NEXT_SECOND",
   check: () => T | undefined | Promise<T | undefined>,
-  { intervalMs = 20, endMs = outerMarginMs } = {}
+  { intervalMs = 20, endMs = stageTierMs.step } = {}
 ) =>
   owner.step(
     stage,

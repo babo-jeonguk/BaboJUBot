@@ -9,7 +9,6 @@ import {
   planOrganizationCreation,
 } from "@babojubot/core";
 import { realClock } from "@babojubot/process";
-import { outerMarginMs } from "@babojubot/process/test-support";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { sql } from "drizzle-orm";
 import pg from "pg";
@@ -28,6 +27,8 @@ import {
   databaseBefore,
   type OwnedTestDatabase,
   databaseRefusal,
+  stateAsk,
+  stateAskEndMs,
   settledSteps,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
@@ -586,7 +587,8 @@ describe("agent names", () => {
       (signal) =>
         pollFor(
           async () => {
-            const waiting = await t.db.execute<{ waiting: number }>(
+            const waiting = await stateAsk<{ waiting: number }>(
+              t.db,
               sql`select count(*)::int as waiting from pg_stat_activity
                   where datname = current_database()
                     and wait_event_type = 'Lock'
@@ -598,7 +600,7 @@ describe("agent names", () => {
           },
           { intervalMs: 20, signal, timers: realClock }
         ),
-      { cancel: { endMs: outerMarginMs } }
+      { cancel: { endMs: stateAskEndMs } }
     );
     expect(waiter).toBe(1);
     commit = true;
