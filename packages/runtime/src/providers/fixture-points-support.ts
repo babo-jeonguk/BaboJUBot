@@ -24,7 +24,7 @@ export type FixturePoints = {
     stage: PointStage,
     options?: { count?: number; endsWith?: Acquiring<unknown> }
   ): Promise<void>;
-  /** 이 장면의 gate를 연다: 지금 붙든 응답과 앞으로 올 같은 gate 응답 모두 곧바로 go. */
+  /** 이 장면의 gate를 연다: 지금 붙든 응답과 앞으로 올 같은 gate 응답 모두 곧바로 go. 이번에 풀어 준 붙든 응답의 수를 돌려준다. */
   release(gate: string): number;
 };
 
