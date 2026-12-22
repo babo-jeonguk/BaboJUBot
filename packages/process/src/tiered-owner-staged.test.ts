@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { expect, it, vi } from "vitest";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import {
@@ -33,13 +34,14 @@ const outer = testFolders({ tier: "quick" });
 const opened = () => {
   const clock = manualClock();
   const removed: string[] = [];
+  const lateFailure = vi.fn<(failure: Error) => void>();
   const rounds = testedRoundsOn(outer, clock, "process", {
-    lateFailure: vi.fn<(failure: Error) => void>(),
+    lateFailure,
     removeFolder: async (folder: string) => {
       removed.push(folder);
     },
   });
-  return { clock, removed, ...rounds };
+  return { clock, removed, lateFailure, ...rounds };
 };
 
 const aroundOpened = {
@@ -52,7 +54,10 @@ const aroundOpened = {
 const runLimits = { endMs: 200_000, usersMs: 79_000 };
 
 /** 끝을 시험이 정하는 호출: `users`를 열면 쓰는 쪽이 끝났다고 알리고, `whole`을 열면 호출이 끝난다. */
-function heldCall(owner: ReturnType<typeof opened>["owner"]) {
+function heldCall(
+  owner: ReturnType<typeof opened>["owner"],
+  what = "a provider run"
+) {
   const users = outer.gate();
   const whole = outer.gate();
   const call = stagedCall(
@@ -62,14 +67,17 @@ function heldCall(owner: ReturnType<typeof opened>["owner"]) {
       await whole.wait(neverAborted);
       return "result";
     },
-    "a provider run",
+    what,
     runLimits
   );
   return { call, users, whole };
 }
 
 /** 쓰는 쪽의 신호를 시험이 거절하는 호출: `users.reject`로 신호가 거절되고 `whole`을 열면 호출이 끝난다. */
-function heldCallWithRefusedUsers(owner: ReturnType<typeof opened>["owner"]) {
+function heldCallWithRefusedUsers(
+  owner: ReturnType<typeof opened>["owner"],
+  what = "a provider run"
+) {
   const users = Promise.withResolvers<never>();
   const usersEnded = awaitedLater(users.promise);
   const whole = outer.gate();
@@ -80,7 +88,7 @@ function heldCallWithRefusedUsers(owner: ReturnType<typeof opened>["owner"]) {
       await whole.wait(neverAborted);
       return "result";
     },
-    "a provider run",
+    what,
     runLimits
   );
   return { call, users, usersEnded, whole };
@@ -101,18 +109,24 @@ const refusedWhileHeld = (open: () => void) =>
     })
   );
 
-/** 붙든 놓기가 모두 끝나 다음 회차를 열 수 있게 되기까지. 놓기 신호 뒤 붙듦을 푸는 차례는 사건이 없어 묻는다. */
-const heldReleased = (held: () => readonly string[]) =>
+/** 붙든 놓기가 기대한 이름들이 되기까지. 놓기 신호 뒤 붙듦을 푸는 차례는 사건이 없어 묻는다. */
+const heldUntil = (
+  held: () => readonly string[],
+  expected: readonly string[]
+) =>
   outer.step(
     "STAGED_RELEASE",
     (signal) =>
-      pollFor(() => (held().length === 0 ? true : undefined), {
+      pollFor(() => (isDeepStrictEqual(held(), expected) ? true : undefined), {
         intervalMs: 1,
         signal,
         timers: realClock,
       }),
     { cancel: { endMs: stageTierMs.step } }
   );
+
+/** 붙든 놓기가 모두 끝나 다음 회차를 열 수 있게 되기까지. 놓기 신호 뒤 붙듦을 푸는 차례는 사건이 없어 묻는다. */
+const heldReleased = (held: () => readonly string[]) => heldUntil(held, []);
 
 it("counts a staged call by its users' end before the releases and its whole end beside them", async () => {
   const { owner, finish, cleanupMs } = opened();
@@ -702,4 +716,377 @@ it("refuses a staged call whose users' limit is longer than its end limit", asyn
     })
   );
   await finish("passed");
+});
+
+it("starts a held release only after the release before it in the order ended, while an independent release goes on beside them", async () => {
+  const { clock, owner, finish, open, removed, held } = opened();
+  const order: string[] = [];
+  const listenerReleased = outer.signal();
+  const independentReleased = outer.signal();
+  const laterReleasing = outer.signal();
+  const laterEnds = outer.gate();
+  owner.adopt("a folder");
+  owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+      listenerReleased.fire();
+    },
+    "a listener"
+  );
+  owner.restore(() => {
+    order.push("value restored");
+  }, "an environment value");
+  owner.acquire(
+    () => "independent",
+    async () => {
+      order.push("independent released");
+      independentReleased.fire();
+    },
+    "an independent listener",
+    { independent: true }
+  );
+  const { users, whole } = heldCall(owner);
+  owner.acquire(
+    () => "later",
+    async () => {
+      order.push("later releasing");
+      laterReleasing.fire();
+      await laterEnds.wait(neverAborted);
+      order.push("later released");
+    },
+    "a later resource",
+    { releaseCap: 30_000 }
+  );
+  whole.open();
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.step("STAGED_SCHEDULED", () =>
+    clock.whenScheduled(runLimits.usersMs)
+  );
+  clock.advance(runLimits.usersMs);
+  await outer.wait(laterReleasing.arrived, "STAGED_RELEASE");
+  users.open();
+  await outer.wait(independentReleased.arrived, "STAGED_RELEASE");
+  laterEnds.open();
+  await outer.wait(listenerReleased.arrived, "STAGED_RELEASE");
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "USERS_UNCONFIRMED",
+        what: "a provider run",
+        held: ["an environment value", "a listener", "an independent listener"],
+      },
+      cause: failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "ACQUISITION_USERS_END",
+        ms: runLimits.usersMs,
+      }),
+    })
+  );
+  expect(order.filter((event) => event !== "independent released")).toEqual([
+    "later releasing",
+    "later released",
+    "value restored",
+    "listener released",
+  ]);
+  expect(order.indexOf("independent released")).toBeLessThan(
+    order.indexOf("later released")
+  );
+  expect(order).toHaveLength(5);
+  expect(removed).toEqual([]);
+  await heldUntil(held, []);
+  open();
+  await finish("passed");
+});
+
+const afterLaterEnds = async (ending: "fails" | "passes its limit") => {
+  const { clock, owner, finish, open, held } = opened();
+  const order: string[] = [];
+  const listenerReleased = outer.signal();
+  const independentReleased = outer.signal();
+  const laterReleasing = outer.signal();
+  const laterEnds = outer.gate();
+  const laterFailure = new Error("later release failed");
+  owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+      listenerReleased.fire();
+    },
+    "a listener"
+  );
+  owner.acquire(
+    () => "independent",
+    async () => {
+      order.push("independent released");
+      independentReleased.fire();
+    },
+    "an independent listener",
+    { independent: true }
+  );
+  const { users, whole } = heldCall(owner);
+  owner.acquire(
+    () => "later",
+    async () => {
+      order.push("later releasing");
+      laterReleasing.fire();
+      await laterEnds.wait(neverAborted);
+      if (ending === "fails") {
+        order.push("later failed");
+        throw laterFailure;
+      }
+    },
+    "a later resource",
+    { releaseCap: 30_000 }
+  );
+  whole.open();
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.step("STAGED_SCHEDULED", () =>
+    clock.whenScheduled(runLimits.usersMs)
+  );
+  clock.advance(runLimits.usersMs);
+  await outer.wait(laterReleasing.arrived, "STAGED_RELEASE");
+  users.open();
+  await outer.wait(independentReleased.arrived, "STAGED_RELEASE");
+  if (ending === "fails") {
+    laterEnds.open();
+    await outer.wait(listenerReleased.arrived, "STAGED_RELEASE");
+    expect(order.filter((event) => event !== "independent released")).toEqual([
+      "later releasing",
+      "later failed",
+      "listener released",
+    ]);
+    await expect(cleaning).rejects.toEqual(
+      failureOf(AggregateError, {
+        errors: [
+          failureOf(TestResourceFailure, {
+            detail: {
+              code: "USERS_UNCONFIRMED",
+              what: "a provider run",
+              held: ["a listener", "an independent listener"],
+            },
+            cause: failureOf(StageTimeout, {
+              budget: "stage",
+              stage: "ACQUISITION_USERS_END",
+              ms: runLimits.usersMs,
+            }),
+          }),
+          sameAs(laterFailure),
+        ],
+      })
+    );
+  } else {
+    await outer.step("STAGED_SCHEDULED", () => clock.whenScheduled(30_000));
+    order.push("later limit passed");
+    clock.advance(30_000);
+    await outer.wait(listenerReleased.arrived, "STAGED_RELEASE");
+    expect(order.filter((event) => event !== "independent released")).toEqual([
+      "later releasing",
+      "later limit passed",
+      "listener released",
+    ]);
+    await expect(cleaning).rejects.toEqual(
+      failureOf(AggregateError, {
+        errors: [
+          failureOf(TestResourceFailure, {
+            detail: {
+              code: "USERS_UNCONFIRMED",
+              what: "a provider run",
+              held: ["a listener", "an independent listener"],
+            },
+            cause: failureOf(StageTimeout, {
+              budget: "stage",
+              stage: "ACQUISITION_USERS_END",
+              ms: runLimits.usersMs,
+            }),
+          }),
+          failureOf(StageTimeout, {
+            budget: "stage",
+            stage: "RELEASE",
+            ms: 30_000,
+          }),
+        ],
+      })
+    );
+    laterEnds.open();
+  }
+  await heldUntil(held, []);
+  open();
+  await finish("passed");
+};
+
+it("lets a held release go on after the release before it fails, and reports its failure once", () =>
+  afterLaterEnds("fails"));
+
+it("lets a held release go on after the release before it passes its limit, and reports the release timeout", () =>
+  afterLaterEnds("passes its limit"));
+
+it("releases what two unconfirmed calls held only once each call that may use it signalled, and reports a late release failure once", async () => {
+  const { clock, owner, finish, open, held, lateFailure } = opened();
+  const order: string[] = [];
+  const earlierReleased = outer.signal();
+  const laterFailure = new Error("later release failed");
+  owner.acquire(
+    () => "earlier",
+    async () => {
+      order.push("earlier released");
+      earlierReleased.fire();
+    },
+    "an earlier resource"
+  );
+  const first = heldCall(owner, "the first run");
+  owner.acquire(
+    () => "later",
+    async () => {
+      order.push("later failed");
+      throw laterFailure;
+    },
+    "a later resource"
+  );
+  const second = heldCall(owner, "the second run");
+  owner.acquire(
+    () => "last",
+    async () => {
+      order.push("last released");
+    },
+    "the last resource"
+  );
+  first.whole.open();
+  second.whole.open();
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.step("STAGED_SCHEDULED", () =>
+    clock.whenScheduled(runLimits.usersMs)
+  );
+  clock.advance(runLimits.usersMs);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(AggregateError, {
+      errors: [
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "USERS_UNCONFIRMED",
+            what: "the first run",
+            held: ["an earlier resource"],
+          },
+          cause: failureOf(StageTimeout, {
+            budget: "stage",
+            stage: "ACQUISITION_USERS_END",
+            ms: runLimits.usersMs,
+          }),
+        }),
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "USERS_UNCONFIRMED",
+            what: "the second run",
+            held: ["a later resource", "an earlier resource"],
+          },
+          cause: failureOf(StageTimeout, {
+            budget: "stage",
+            stage: "ACQUISITION_USERS_END",
+            ms: runLimits.usersMs,
+          }),
+        }),
+      ],
+    })
+  );
+  expect(order).toEqual(["last released"]);
+  expect(() => open()).toThrow(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "EARLIER_ROUND_HELD",
+        held: ["a later resource", "an earlier resource"],
+      },
+    })
+  );
+  await finish("failed");
+  second.users.open();
+  await heldUntil(held, ["an earlier resource"]);
+  expect(lateFailure.mock.calls).toEqual([
+    [
+      failureOf(TestResourceFailure, {
+        detail: { code: "FAILED_AFTER_CLEANUP", what: "a later resource" },
+        cause: sameAs(laterFailure),
+      }),
+    ],
+  ]);
+  expect(lateFailure).toHaveBeenCalledOnce();
+  expect(order).toEqual(["last released", "later failed"]);
+  first.users.open();
+  await outer.wait(earlierReleased.arrived, "STAGED_RELEASE");
+  expect(order).toEqual(["last released", "later failed", "earlier released"]);
+  expect(lateFailure).toHaveBeenCalledOnce();
+  await heldUntil(held, []);
+  open();
+  await finish("passed");
+});
+
+it("does not hold what the test already ended when a call's users' end is not confirmed, and opens the next round", async () => {
+  const { owner, finish, open, held } = opened();
+  const order: string[] = [];
+  const listener = owner.acquire(
+    () => ({ name: "listener" }),
+    async () => {
+      order.push("listener released");
+    },
+    "a listener"
+  );
+  await owner.end(listener);
+  const { users, whole } = heldCallWithRefusedUsers(owner);
+  const reason = new Error("users unknown");
+  users.reject(reason);
+  whole.open();
+  await expect(finish("passed")).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "USERS_UNCONFIRMED",
+        what: "a provider run",
+        held: [],
+      },
+      cause: sameAs(reason),
+    })
+  );
+  expect(held()).toEqual([]);
+  open();
+  await finish("passed");
+  expect(order).toEqual(["listener released"]);
+});
+
+it("does not hold a release that failed when the test ended it before the users' end was unconfirmed, and reports that failure once", async () => {
+  const { owner, finish, open, held, lateFailure } = opened();
+  const order: string[] = [];
+  const endFailure = new Error("listener release failed");
+  const release = vi.fn(async () => {
+    order.push("listener released");
+    throw endFailure;
+  });
+  const listener = owner.acquire(
+    () => ({ name: "listener" }),
+    release,
+    "a listener"
+  );
+  await expect(owner.end(listener)).rejects.toBe(endFailure);
+  const { users, whole } = heldCallWithRefusedUsers(owner);
+  const reason = new Error("users unknown");
+  users.reject(reason);
+  whole.open();
+  await expect(finish("passed")).rejects.toEqual(
+    failureOf(AggregateError, {
+      errors: [
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "USERS_UNCONFIRMED",
+            what: "a provider run",
+            held: [],
+          },
+          cause: sameAs(reason),
+        }),
+        sameAs(endFailure),
+      ],
+    })
+  );
+  expect(held()).toEqual([]);
+  expect(lateFailure).not.toHaveBeenCalled();
+  open();
+  await finish("passed");
+  expect(release).toHaveBeenCalledOnce();
+  expect(order).toEqual(["listener released"]);
 });

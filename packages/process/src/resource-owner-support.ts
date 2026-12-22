@@ -669,6 +669,125 @@ export function ownerCore(
       ...(await cleanGroup(ending, shared, held || apart.length > 0)),
     ];
   }
+  /**
+   * 묶음 하나의 놓기는 모두 여기서 시작한다. 차례 사슬은 늦게 얻은 것부터 앞의 놓기가 끝난 뒤(실패나 시한도 끝이다) 하나씩 놓고,
+   * 서로 기대지 않는 놓기(`independent`)는 사슬을 기다리지 않는다. 시험이 이미 시작한 놓기(`end`)는 붙들지 않고 그 결과만 받는다.
+   * `missed`는 쓰는 쪽의 끝을 확인하지 못한 호출과 그 원인이다. 정리는 붙들지 않은 놓기의 실패(`ordered`, `beside`)만 기다린다.
+   */
+  function releaseGroup(
+    releases: readonly {
+      entry: Releasable;
+      value: unknown;
+      holders: readonly OwnerEntry[];
+    }[],
+    missed: ReadonlyMap<OwnerEntry, unknown>
+  ) {
+    type Step = (typeof releases)[number] & { waits: readonly OwnerEntry[] };
+    // 붙든 놓기는 그것을 쓸 수 있는 호출들(`waits`)을 기다린다. 사슬에서는 앞을 붙잡은 호출까지 쌓여, 앞을 놓지 못하면 뒤도 놓지 않는다.
+    const steps: Step[] = [];
+    let chainHolders: readonly OwnerEntry[] = [];
+    for (const release of [
+      ...releases.filter(({ entry }) => !entry.independent).reverse(),
+      ...releases.filter(({ entry }) => entry.independent).reverse(),
+    ]) {
+      const { entry, holders } = release;
+      if (entry.ending !== undefined) steps.push({ ...release, waits: [] });
+      else if (entry.independent) steps.push({ ...release, waits: holders });
+      else {
+        chainHolders = [...new Set([...chainHolders, ...holders])];
+        steps.push({ ...release, waits: chainHolders });
+      }
+    }
+    const usersFailures = new Map(
+      [...missed].map(([entry, cause]) => {
+        const held = steps
+          .filter(({ waits }) => waits.includes(entry))
+          .map((step) => step.entry.what);
+        return [
+          entry,
+          new TestResourceFailure(
+            { code: "USERS_UNCONFIRMED", what: entry.what, held },
+            { cause }
+          ),
+        ] as const;
+      })
+    );
+    const holds = new Map(
+      steps.flatMap((step) => {
+        if (step.waits.length === 0) return [];
+        const causes = step.waits.flatMap((holder) => {
+          const failure = usersFailures.get(holder);
+          return failure === undefined ? [] : [failure];
+        });
+        const hold: HeldRelease = {
+          what: step.entry.what,
+          cause:
+            causes.length === 1
+              ? causes[0]
+              : combinedFailure(
+                  causes,
+                  "calls did not confirm their users' end"
+                ),
+        };
+        heldReleases.add(hold);
+        return [[step, hold] as const];
+      })
+    );
+    const releaseNow = async (
+      { entry, value }: Step,
+      after: Promise<unknown> | undefined
+    ): Promise<unknown[]> => {
+      await after;
+      return releaseOnce(entry, value).then(
+        () => [],
+        (failure: unknown) => [failure]
+      );
+    };
+    // 놓아도 된다는 증거는 쓰는 쪽의 끝(`ended: true`) 하나다: 호출 전체의 끝은 그 증거가 아니다. 신호가 거절되면 끝을 영영 모르므로
+    // 놓지 않고 붙든 채 둔다(다음 회차가 거절된다). 그 실패는 이미 `USERS_UNCONFIRMED`로 알렸다.
+    const releaseHeld = async (
+      { entry, value, waits }: Step,
+      hold: HeldRelease,
+      after: Promise<unknown> | undefined
+    ) => {
+      await after;
+      const ends = await Promise.all(
+        waits.map((holder) => holder.staged?.users)
+      );
+      if (!ends.every((end) => end?.ended === true)) return;
+      try {
+        await releaseOnce(entry, value);
+      } catch (failure) {
+        lateFailure(
+          new TestResourceFailure(
+            { code: "FAILED_AFTER_CLEANUP", what: entry.what },
+            { cause: failure }
+          )
+        );
+      } finally {
+        heldReleases.delete(hold);
+      }
+    };
+    // 사슬의 다음 놓기는 앞의 놓기가 끝난 뒤에 시작한다. 이미 시작한 놓기는 기다리지 않고 돌지만 그 뒤의 것은 그 끝도 기다린다.
+    let after: Promise<unknown> | undefined;
+    const ordered: Promise<unknown[]>[] = [];
+    const beside: Promise<unknown[]>[] = [];
+    for (const step of steps) {
+      const { entry } = step;
+      const joined = entry.ending !== undefined;
+      const prior = entry.independent || joined ? undefined : after;
+      const hold = holds.get(step);
+      if (hold !== undefined) {
+        const late = releaseHeld(step, hold, prior);
+        if (!entry.independent) after = late;
+        continue;
+      }
+      const now = releaseNow(step, prior);
+      (entry.independent ? beside : ordered).push(now);
+      if (!entry.independent) after = joined ? Promise.all([after, now]) : now;
+    }
+    return { usersFailures, ordered, beside };
+  }
   /** 획득 묶음 하나의 정리: 끝 확인, 놓기, 판정, 끝난 뒤 놓기, 폴더 지우기 차례다. `held`면 실패가 이미 있어 폴더를 남긴다. */
   async function cleanGroup(
     ending: OwnerRound,
@@ -736,164 +855,50 @@ export function ownerCore(
       )
     );
     // 쓰는 쪽의 끝을 확인하지 못한 호출이 아직 쓸 수 있는 것은 놓지 않고, 그 호출의 쓰는 쪽 끝이 늦게라도 정해지면 그때 놓는다.
-    const unconfirmedUsers = new Set(
-      started.flatMap((phased, index) =>
-        usersEnds[index] === undefined ? [] : [phased.entry]
-      )
+    const missed = new Map(
+      started.flatMap((phased, index) => {
+        const users = usersEnds[index];
+        return users === undefined
+          ? []
+          : [[phased.entry, users.failure] as const];
+      })
     );
     const releasable = started.flatMap((phased, index) => {
       const confirmation = firsts[index];
-      return confirmation?.confirmed && confirmation.outcome.acquired
+      return confirmation?.confirmed &&
+        confirmation.outcome.acquired &&
+        releasesInOrder(confirmation.entry)
         ? [
             {
               entry: confirmation.entry,
               value: confirmation.outcome.value,
-              holders: phased.usedBy.filter((user) =>
-                unconfirmedUsers.has(user)
-              ),
+              holders: phased.usedBy.filter((user) => missed.has(user)),
             },
           ]
         : [];
     });
-    // 차례 사슬은 늦게 얻은 것부터 놓는다. 붙잡은 것이 있으면 그것과 그보다 먼저 얻은 것은 모두 그 뒤로 미뤄, 붙잡은 호출이 끝난 뒤
-    // 같은 차례로 하나씩 놓는다(늦게 얻은 것이 먼저 얻은 것에 기댈 수 있다). 서로 기대지 않는 놓기는 제 쓰는 쪽만 기다린다.
-    const releases = releasable.flatMap(({ entry, value, holders }) =>
-      releasesInOrder(entry) ? [{ entry, value, holders }] : []
-    );
-    const inOrder = releases
-      .filter(({ entry }) => !entry.independent)
-      .reverse();
-    const firstHeld = inOrder.findIndex(({ holders }) => holders.length > 0);
-    const nowInOrder = firstHeld < 0 ? inOrder : inOrder.slice(0, firstHeld);
-    const lateChain = firstHeld < 0 ? [] : inOrder.slice(firstHeld);
-    const besideNow = releases
-      .filter(({ entry, holders }) => entry.independent && holders.length === 0)
-      .reverse();
-    const lateBeside = releases
-      .filter(({ entry, holders }) => entry.independent && holders.length > 0)
-      .reverse();
-    // 미룬 것마다 기다리는 호출들: 사슬에서는 앞(늦게 얻은 것)을 붙잡은 호출까지 쌓인다.
-    const chainWaits = lateChain.reduce<
-      { late: (typeof lateChain)[number]; waits: OwnerEntry[] }[]
-    >((before, late) => {
-      const earlier = before.at(-1)?.waits ?? [];
-      return [
-        ...before,
-        { late, waits: [...new Set([...earlier, ...late.holders])] },
-      ];
-    }, []);
-    const kept = [
-      ...chainWaits,
-      ...lateBeside.map((late) => ({ late, waits: late.holders })),
-    ];
-    const usersFailures = new Map(
-      started.flatMap((phased, index) => {
-        const users = usersEnds[index];
-        if (users === undefined) return [];
-        const held = kept
-          .filter(({ waits }) => waits.includes(phased.entry))
-          .map(({ late }) => late.entry.what);
-        return [
-          [
-            phased.entry,
-            new TestResourceFailure(
-              {
-                code: "USERS_UNCONFIRMED",
-                what: phased.entry.what,
-                held,
-              },
-              { cause: users.failure }
-            ),
-          ] as const,
-        ];
-      })
-    );
-    const holds = kept.map(({ late, waits }) => {
-      const causes = waits.flatMap((holder) => {
-        const failure = usersFailures.get(holder);
-        return failure === undefined ? [] : [failure];
-      });
-      const hold: HeldRelease = {
-        what: late.entry.what,
-        cause:
-          causes.length === 1
-            ? causes[0]
-            : combinedFailure(causes, "calls did not confirm their users' end"),
-      };
-      heldReleases.add(hold);
-      return { late, hold };
-    });
-    // 놓아도 된다는 증거는 쓰는 쪽의 끝(`ended: true`) 하나다: 호출 전체의 끝은 그 증거가 아니다. 신호가 거절되면 끝을 영영 모르므로
-    // 놓지 않고 붙든 채 둔다(다음 회차가 거절된다). 그 실패는 이미 `USERS_UNCONFIRMED`로 알렸다.
-    const releaseLate = async ({
-      late: { entry, value, holders },
-      hold,
-    }: (typeof holds)[number]): Promise<boolean> => {
-      const ends = await Promise.all(
-        holders.map((holder) => holder.staged?.users)
-      );
-      if (!ends.every((end) => end?.ended === true)) return false;
-      try {
-        await releaseOnce(entry, value);
-      } finally {
-        heldReleases.delete(hold);
-      }
-      return true;
-    };
-    const failedLate =
-      ({ late }: (typeof holds)[number]) =>
-      (failure: unknown) =>
-        lateFailure(
-          new TestResourceFailure(
-            { code: "FAILED_AFTER_CLEANUP", what: late.entry.what },
-            { cause: failure }
-          )
-        );
-    // 사슬은 앞의 놓기가 끝난 뒤(실패해도) 다음을 놓는다. 앞을 놓지 않으면 그보다 먼저 얻은 것도 놓지 않는다.
-    const releaseChain = ([first, ...after]: typeof holds): void => {
-      if (first === undefined) return;
-      releaseLate(first).then(
-        (released) => {
-          if (released) releaseChain(after);
-        },
-        (failure: unknown) => {
-          failedLate(first)(failure);
-          releaseChain(after);
-        }
-      );
-    };
-    releaseChain(holds.slice(0, chainWaits.length));
-    for (const late of holds.slice(chainWaits.length))
-      releaseLate(late).then(undefined, failedLate(late));
-    const releasing = (independent: boolean) =>
-      (independent ? besideNow : nowInOrder).map(
-        ({ entry, value }) =>
-          () =>
-            releaseOnce(entry, value)
-      );
+    const { usersFailures, ordered, beside } = releaseGroup(releasable, missed);
     // 서로 기대지 않는 놓기(`independent`)는 차례 사슬과 함께 돌고, 단계 호출의 전체 끝은 그 곁에서 확인해 판정 전에 합친다.
-    const [[ordered, beside], confirmations] = await Promise.all([
-      Promise.all([
-        attemptEach(releasing(false)),
-        Promise.allSettled(releasing(true).map((release) => release())),
-      ]),
-      Promise.all(
-        started.map(async (phased): Promise<Confirmation> => {
-          if (phased.phase === "end") return phased.confirmation;
-          const whole = await phased.whole;
-          const failure = usersFailures.get(phased.entry);
-          if (failure === undefined) return whole;
-          // 두 끝을 모두 확인하지 못했으면 둘 다 알린다(쓰는 쪽의 끝이 먼저).
-          return {
-            entry: phased.entry,
-            confirmed: false,
-            failures: whole.confirmed
-              ? [failure]
-              : [failure, ...whole.failures],
-          };
-        })
-      ),
-    ]);
+    const [[orderedFailures, besideFailures], confirmations] =
+      await Promise.all([
+        Promise.all([Promise.all(ordered), Promise.all(beside)]),
+        Promise.all(
+          started.map(async (phased): Promise<Confirmation> => {
+            if (phased.phase === "end") return phased.confirmation;
+            const whole = await phased.whole;
+            const failure = usersFailures.get(phased.entry);
+            if (failure === undefined) return whole;
+            // 두 끝을 모두 확인하지 못했으면 둘 다 알린다(쓰는 쪽의 끝이 먼저).
+            return {
+              entry: phased.entry,
+              confirmed: false,
+              failures: whole.confirmed
+                ? [failure]
+                : [failure, ...whole.failures],
+            };
+          })
+        ),
+      ]);
     const confirmed = confirmations.flatMap((confirmation) =>
       confirmation.confirmed ? [confirmation] : []
     );
@@ -960,10 +965,8 @@ export function ownerCore(
     const failures = [
       ...unconfirmedFailures,
       ...failedAcquisitions,
-      ...ordered,
-      ...beside.flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : []
-      ),
+      ...orderedFailures.flat(),
+      ...besideFailures.flat(),
       ...(await attemptEach(judgements)),
     ];
     if (held || failures.length) return failures;
