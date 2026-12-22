@@ -121,22 +121,33 @@ export function ownedSocket(
   const connectedReady = Promise.withResolvers<void>();
   const connectedHandled = awaitedLater(connectedReady.promise);
   let recorded: { error: unknown } | undefined;
+  let disconnect: { error: unknown } | undefined;
+  let didConnect = false;
   const socket = owner.acquire(
     () => {
       const created = create();
       const onError = (error: unknown) => {
-        if (isDisconnect(error)) return;
+        if (isDisconnect(error)) {
+          if (!didConnect) disconnect ??= { error };
+          return;
+        }
         recorded ??= { error };
         connectedReady.reject(recorded.error);
       };
-      created.once("connect", () => connectedReady.resolve());
+      created.once("connect", () => {
+        didConnect = true;
+        connectedReady.resolve();
+      });
       created.on("error", onError);
       created.once("close", () => {
         created.off("error", onError);
         if (recorded === undefined) {
           closed.resolve();
           connectedReady.reject(
-            new TestAcquireFailure({ code: "CLOSED_BEFORE_CONNECT", what })
+            new TestAcquireFailure(
+              { code: "CLOSED_BEFORE_CONNECT", what },
+              disconnect === undefined ? undefined : { cause: disconnect.error }
+            )
           );
         } else {
           closed.reject(recorded.error);

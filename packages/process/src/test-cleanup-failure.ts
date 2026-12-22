@@ -95,8 +95,8 @@ export class TestAcquireFailure extends Error {
   override readonly name = "TestAcquireFailure";
   readonly code: TestAcquireDetail["code"];
   readonly detail: TestAcquireDetail;
-  constructor(detail: TestAcquireDetail) {
-    super(testAcquireMessage(detail));
+  constructor(detail: TestAcquireDetail, options?: ErrorOptions) {
+    super(testAcquireMessage(detail), options);
     this.code = detail.code;
     this.detail = detail;
   }
