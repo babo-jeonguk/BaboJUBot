@@ -2260,10 +2260,35 @@ const noBareScheduleWait = {
     },
   },
   create(context) {
+    /** `<무엇>.<name>(…)` 부름이면 그 부름을, 아니면 없음을 돌려준다. */
+    const memberCall = (node, name) =>
+      node?.type === "CallExpression" &&
+      node.callee.type === "MemberExpression" &&
+      propertyName(node.callee) === name
+        ? node
+        : undefined;
+    const scheduleWait = /^when(Only)?Scheduled$/;
     return {
-      "AwaitExpression > CallExpression.argument[callee.type='MemberExpression'][callee.property.name=/^when(Only)?Scheduled$/]"(
-        node
-      ) {
+      CallExpression(node) {
+        if (node.callee.type !== "MemberExpression") return;
+        const name = propertyName(node.callee);
+        if (name === undefined || !scheduleWait.test(name)) return;
+        // 소유자 단계 안에서만 받는다: `….wait(….observe(이 부름, …), code, …)`이거나, 가장 가까운 함수가
+        // `….step(code, 함수)`의 그 함수일 때. 담아 두기·race·then·return 모두 이 밖이면 막는다.
+        const observed = memberCall(node.parent, "observe");
+        if (
+          observed?.arguments[0] === node &&
+          memberCall(observed.parent, "wait")?.arguments[0] === observed
+        )
+          return;
+        const around = context.sourceCode
+          .getAncestors(node)
+          .findLast((ancestor) => functionTypes.has(ancestor.type));
+        if (
+          around !== undefined &&
+          memberCall(around.parent, "step")?.arguments[1] === around
+        )
+          return;
         context.report({ node, messageId: "bare" });
       },
     };

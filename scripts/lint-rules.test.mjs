@@ -4962,8 +4962,44 @@ const scheduleShapes = {
     `export const set = async (clock) => {\n  await clock.whenOnlyScheduled(100, 200);\n};\n`,
     [bareSchedule],
   ],
+  "a returned whenScheduled": [
+    `export const set = (clock) => {\n  return clock.whenScheduled(100);\n};\n`,
+    [bareSchedule],
+  ],
+  "a whenScheduled kept and awaited later": [
+    `export const set = async (clock) => {\n  const scheduled = clock.whenScheduled(100);\n  await scheduled;\n};\n`,
+    [bareSchedule],
+  ],
+  "a whenScheduled raced": [
+    `export const set = (clock, other) => Promise.race([clock.whenScheduled(100), other]);\n`,
+    [bareSchedule],
+  ],
+  "a whenScheduled followed by then": [
+    `export const set = (clock, after) => clock.whenScheduled(100).then(after);\n`,
+    [bareSchedule],
+  ],
+  "a whenScheduled named by a computed member": [
+    `export const set = async (clock) => {\n  await clock["whenScheduled"](100);\n};\n`,
+    [bareSchedule],
+  ],
+  "a whenScheduled in a function nested inside an owner step": [
+    `export const set = (owner, clock, later) => owner.step("LIMIT_SET", () => later(() => clock.whenScheduled(100)));\n`,
+    [bareSchedule],
+  ],
+  "a whenScheduled observed but not waited by the owner": [
+    `export const set = (owner, clock) => owner.observe(clock.whenScheduled(100), "the timer");\n`,
+    [bareSchedule],
+  ],
+  "a schedule wait the owner waits for by its code": [
+    `export const set = (owner, clock, running) =>\n  owner.wait(owner.observe(clock.whenOnlyScheduled(100), "the timer"), "LIMIT_SET", { unless: running });\n`,
+    [],
+  ],
   "a schedule wait inside an owner step": [
     `export const set = (owner, clock) => owner.step("LIMIT_SET", () => clock.whenScheduled(100));\n`,
+    [],
+  ],
+  "a kept schedule wait inside an owner step": [
+    `export const set = (owner, clock) =>\n  owner.step("LIMIT_SET", async () => {\n    const scheduled = clock.whenOnlyScheduled(100, 200);\n    await scheduled;\n  });\n`,
     [],
   ],
 };
