@@ -210,6 +210,8 @@ export const testSuites: TestSuite[] = [
       "scripts/check-comments.test.ts",
       "scripts/mock-loads.test.ts",
       "scripts/check-e2e-report.test.mjs",
+      "scripts/verify-plan.test.ts",
+      "scripts/verify-base.test.ts",
       "scripts/verify-changed.test.mjs",
       "scripts/live/check-server.test.mjs",
       "scripts/live/processes.test.mjs",
