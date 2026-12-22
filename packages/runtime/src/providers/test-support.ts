@@ -85,8 +85,11 @@ export const containerCallLimits = <L extends CallLimits>(limits: L) =>
     }),
   }) satisfies CallLimits;
 
-/** `"none"`은 서버의 express 앱처럼 Promise를 돌려주지 않는 도구 hook이라, 그 hub의 중계는 쓴 쪽의 끝을 알리지 않는다. */
-export type FixedToolsEnd = "promise" | "none";
+/**
+ * `"none"`은 서버의 express 앱처럼 Promise를 돌려주지 않는 도구 hook이라, 그 hub의 중계는 쓴 쪽의 끝을 알리지 않는다.
+ * `held`면 hook은 답한 뒤 그 Promise가 끝날 때 끝난다(중계를 쓴 일이 남은 동안을 볼 때).
+ */
+export type FixedToolsEnd = "promise" | "none" | { held: Promise<void> };
 
 const answerNotFound = (res: http.ServerResponse) => {
   res.statusCode = 404;
@@ -107,9 +110,12 @@ const fixedHooks = ({
 }: FixedRelayPolicy): RelayHooks => ({
   research: async () => research,
   tools:
-    toolsEnd === "promise"
-      ? async (_req, res) => answerNotFound(res)
-      : (_req, res) => answerNotFound(res),
+    toolsEnd === "none"
+      ? (_req, res) => answerNotFound(res)
+      : async (_req, res) => {
+          answerNotFound(res);
+          if (toolsEnd !== "promise") await toolsEnd.held;
+        },
   protectedPorts: () => [...protectedPorts],
 });
 

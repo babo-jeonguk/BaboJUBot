@@ -9,6 +9,7 @@ import { usersEnded } from "./users-ended.ts";
 import type { RelayHub } from "./relay.ts";
 import {
   sharedRelayHub,
+  sharedRelayHubWithHeldTools,
   sharedRelayHubWithoutToolsEnd,
 } from "./shared-relay-hub-support.ts";
 
@@ -32,6 +33,7 @@ declare module "@babojubot/process/test-support" {
 const folders = testFolders({ tier: "process" });
 const relayHub = sharedRelayHub(folders);
 const relayHubWithoutToolsEnd = sharedRelayHubWithoutToolsEnd(folders);
+const heldTools = sharedRelayHubWithHeldTools(folders);
 const fakeDocker = path.resolve("test-fixtures", "fake-docker.mjs");
 
 // 프로그램은 중계의 도구 경로에 한 번 묻고 나서 프레임을 낸다.
@@ -160,6 +162,31 @@ it("tells that a container run's users ended only with the run's end when its re
       await scene.releaseRemoval();
     })(),
   ]);
+  await folders.wait(scene.users, "PROCESS_USERS_ENDED");
+  expect(scene.seen.endedAfterDone).toBe(true);
+  expect(done).toEqual(expect.objectContaining({ broken: false, ended: true }));
+});
+
+// 도구 hook이 돌려준 일이 끝나지 않았으면 중계를 쓴 일이 남았다: 실행 시도가 끝나도 쓰는 쪽의 끝을 알리지 않는다.
+it("does not tell that a container run's users ended while a tools request it started is still running", async () => {
+  const scene = await containerScene(heldTools.hub);
+  const [done] = await Promise.all([
+    folders.within(scene.finished, "PROCESS_USERS_DONE"),
+    (async () => {
+      await folders.wait(scene.removalAsked, "PROCESS_USERS_REMOVAL");
+      scene.openFrames();
+      await scene.handled();
+      await scene.releaseRemoval();
+    })(),
+  ]);
+  // 파일 쓰기 한 번은 실행 시도의 끝 뒤에 이어 온 일(앞당긴 신호)이 다 돈 뒤다.
+  await scene.releaseRemoval();
+  expect(scene.seen).toEqual({
+    done: true,
+    ended: false,
+    endedAfterDone: false,
+  });
+  heldTools.openTools();
   await folders.wait(scene.users, "PROCESS_USERS_ENDED");
   expect(scene.seen.endedAfterDone).toBe(true);
   expect(done).toEqual(expect.objectContaining({ broken: false, ended: true }));

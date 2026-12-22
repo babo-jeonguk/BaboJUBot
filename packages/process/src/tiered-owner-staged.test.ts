@@ -1,3 +1,5 @@
+import { readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
 import { failureOf } from "./failure-of-support.ts";
 import {
@@ -10,7 +12,7 @@ import { realClock } from "./clock.ts";
 import { awaitedLater, pollFor } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
-import { outerMarginMs } from "./test-tiers.ts";
+import { nestedReserveMs, stageTierMs } from "./test-tiers.ts";
 import { testedRoundsOn } from "./tiered-owner-support.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 
@@ -41,7 +43,7 @@ const opened = () => {
 const aroundOpened = {
   what: "the owner around this round",
   term: "outer cleanup",
-  ms: 2 * outerMarginMs,
+  ms: nestedReserveMs,
 } as const;
 
 // 바깥 소유자의 단계가 이 회차의 정리 길이 위에 서므로 실제 실행 상한보다 짧게 둔다.
@@ -181,6 +183,31 @@ it("starts the releases once a staged call's users ended and joins its whole end
   expect(removed).toEqual(["a folder"]);
 });
 
+// 제품이 쓰는 쪽의 끝을 알리는 호출은 그 신호로만 놓기를 시작한다: 호출이 먼저 끝나도 그 신호가 오기 전에는 놓지 않는다.
+it("waits for the users' signal a staged call handed over even when the call itself ends first", async () => {
+  const { owner, finish } = opened();
+  const order: string[] = [];
+  const released = outer.signal();
+  owner.acquire(
+    () => "listener",
+    async () => {
+      order.push("listener released");
+      released.fire();
+    },
+    "a listener"
+  );
+  const { users, whole } = heldCall(owner);
+  const cleaning = awaitedLater(finish("passed"));
+  whole.open();
+  // 파일 시스템 한 번 다녀오는 사이에 호출의 끝 뒤로 이어지는 일은 모두 돈다.
+  await outer.step("STAGED_RELEASE", () => readdir(tmpdir()));
+  expect(order).toEqual([]);
+  users.open();
+  await outer.wait(released.arrived, "STAGED_RELEASE");
+  await cleaning;
+  expect(order).toEqual(["listener released"]);
+});
+
 it("keeps what a staged call may still use when its users' end does not come in time, releases the rest and fails keeping the folders", async () => {
   const { clock, owner, finish, removed } = opened();
   const order: string[] = [];
@@ -233,6 +260,59 @@ it("keeps what a staged call may still use when its users' end does not come in 
   await outer.wait(listenerReleased.arrived, "STAGED_RELEASE");
   expect(order).toEqual(["later released", "listener released"]);
   expect(removed).toEqual([]);
+});
+
+// 늦게 얻은 것은 먼저 얻은 것에 기댈 수 있다: 붙잡았다가 늦게 놓는 것들도 늦게 얻은 것부터 하나씩 놓는다.
+it("releases what an unconfirmed call held in reverse order, one after the other, once the call ends", async () => {
+  const { clock, owner, finish } = opened();
+  const order: string[] = [];
+  const laterReleasing = outer.signal();
+  const laterEnds = outer.gate();
+  const earlierReleased = outer.signal();
+  owner.acquire(
+    () => "earlier",
+    async () => {
+      order.push("earlier released");
+      earlierReleased.fire();
+    },
+    "an earlier resource"
+  );
+  owner.acquire(
+    () => "later",
+    async () => {
+      order.push("later releasing");
+      laterReleasing.fire();
+      await laterEnds.wait(neverAborted);
+      order.push("later released");
+    },
+    "a later resource"
+  );
+  const { whole } = heldCall(owner);
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.step("STAGED_SCHEDULED", () =>
+    clock.whenScheduled(runLimits.usersMs)
+  );
+  clock.advance(runLimits.endMs);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "USERS_UNCONFIRMED",
+        what: "a provider run",
+        held: ["a later resource", "an earlier resource"],
+      },
+    })
+  );
+  whole.open();
+  await outer.wait(laterReleasing.arrived, "STAGED_RELEASE");
+  // 늦게 얻은 것의 놓기가 붙잡힌 동안 먼저 얻은 것은 놓기를 시작하지 않는다(놓기 신호는 다음 차례에만 온다).
+  expect(order).toEqual(["later releasing"]);
+  laterEnds.open();
+  await outer.wait(earlierReleased.arrived, "STAGED_RELEASE");
+  expect(order).toEqual([
+    "later releasing",
+    "later released",
+    "earlier released",
+  ]);
 });
 
 it("does not start the next round while an earlier round still holds what an unconfirmed call may use, and starts rounds again once it is released", async () => {
@@ -292,7 +372,7 @@ it("does not start the next round while an earlier round still holds what an unc
         signal,
         timers: realClock,
       }),
-    { cancel: { endMs: outerMarginMs } }
+    { cancel: { endMs: stageTierMs.step } }
   );
   open();
   owner.adopt("a later folder");
