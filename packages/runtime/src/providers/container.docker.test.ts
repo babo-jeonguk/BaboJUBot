@@ -43,6 +43,7 @@ import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   commandFailure,
   probeEnvironment,
+  stageTierMs,
 } from "@babojubot/process/test-support";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { acquireListener, neverAborted } from "@babojubot/process/test-cleanup";
@@ -603,7 +604,14 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
           onFrame: async () => {
             try {
               const origin = await child.inboundOrigin();
-              results.push(await (await fetch(`${origin}/hello`)).text());
+              results.push(
+                await folders.step(
+                  "REAL_DOCKER_IO",
+                  async (signal) =>
+                    (await fetch(`${origin}/hello`, { signal })).text(),
+                  { cancel: { endMs: stageTierMs.step } }
+                )
+              );
             } finally {
               child.end();
             }

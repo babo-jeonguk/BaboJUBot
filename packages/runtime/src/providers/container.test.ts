@@ -304,6 +304,8 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_RUN_END: Record<string, never>;
     /** 모의 상류가 요청을 받거나 붙잡은 요청이 끊기기까지. */
     CONTAINER_UPSTREAM: Record<string, never>;
+    /** 시험이 중계에 보낸 요청의 답 상태를 기다리기까지. */
+    CONTAINER_RELAY_REQUEST: Record<string, never>;
   }
 }
 
@@ -1660,6 +1662,18 @@ async function relayed(
   };
 }
 
+/** 시험이 중계에 직접 보낸 요청의 답 상태만 보고 본문은 버린다. */
+const relayAnswer = (url: string, init: RequestInit) =>
+  folders.step(
+    "CONTAINER_RELAY_REQUEST",
+    async (signal) => {
+      const response = await fetch(url, { ...init, signal });
+      await response.body?.cancel();
+      return response.status;
+    },
+    { cancel: { endMs: stageTierMs.step } }
+  );
+
 describe.skipIf(process.platform === "win32")(
   "an isolated Claude attempt through the credential relay",
   () => {
@@ -1705,16 +1719,14 @@ describe.skipIf(process.platform === "win32")(
       expect(JSON.stringify(run)).not.toMatch(/synthetic-login|api-key-secret/);
       expect(run.env).not.toHaveProperty("ANTHROPIC_API_KEY");
       // 실행 시도가 끝나면 그 권한은 거둬진다.
-      const after = await fetch(
-        `${network.tools}/api/relay/claude/v1/messages`,
-        {
+      expect(
+        await relayAnswer(`${network.tools}/api/relay/claude/v1/messages`, {
           method: "POST",
           headers: {
             authorization: `Bearer ${run.env!.CLAUDE_CODE_OAUTH_TOKEN}`,
           },
-        }
-      );
-      expect(after.status).toBe(401);
+        })
+      ).toBe(401);
       expect(network.seen).toHaveLength(1);
     });
 
@@ -1943,11 +1955,12 @@ describe.skipIf(process.platform === "win32")(
       await expect(stat(source)).rejects.toSatisfy(hasErrorCode("ENOENT"));
       expect(await readFile(loginAt, "utf8")).not.toContain(grant);
       // 실행 시도가 끝나면 권한을 거둔다.
-      const after = await fetch(`${relayBase}/responses`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${grant}` },
-      });
-      expect(after.status).toBe(401);
+      expect(
+        await relayAnswer(`${relayBase}/responses`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${grant}` },
+        })
+      ).toBe(401);
       expect(t.network.urls).toHaveLength(1);
     });
 
@@ -1978,11 +1991,12 @@ describe.skipIf(process.platform === "win32")(
           stat(/source=([^,]+)/.exec(mount!)![1]!)
         ).rejects.toSatisfy(hasErrorCode("ENOENT"));
         const grant = (await t.seen()).login.tokens.access_token!;
-        const after = await fetch(
-          `${t.network.tools}/api/relay/codex/responses`,
-          { method: "POST", headers: { authorization: `Bearer ${grant}` } }
-        );
-        expect(after.status).toBe(401);
+        expect(
+          await relayAnswer(`${t.network.tools}/api/relay/codex/responses`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${grant}` },
+          })
+        ).toBe(401);
         expect(t.network.urls).toHaveLength(0);
       }
     );
@@ -3112,11 +3126,12 @@ describe.skipIf(process.platform === "win32")(
         expect(network.urls).toHaveLength(1);
         cancel.abort();
         // 중단이 효력을 갖는 순간부터 그 권한의 새 요청은 상류에 닿지 않는다.
-        const after = await fetch(`${network.tools}/api/relay/${id}/any`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${grants()[0]}` },
-        });
-        expect(after.status).toBe(401);
+        expect(
+          await relayAnswer(`${network.tools}/api/relay/${id}/any`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${grants()[0]}` },
+          })
+        ).toBe(401);
         await folders.wait(network.abandoned, "CONTAINER_UPSTREAM");
         expect(network.closed).toHaveLength(1);
         const result = await folders.within(running, "PROVIDER_EXECUTE");
