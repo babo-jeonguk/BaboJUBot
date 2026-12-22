@@ -600,6 +600,14 @@ test("the worker agent document URL selects its check-agents tests", () => {
   });
 });
 
+test("boot-check URL edge selects the boot-check test for the boot-check script", () => {
+  const result = plan(["scripts/boot-check.mjs"], realRepository());
+  assert.ok(
+    result.commands.includes(node("boot-check", "scripts/boot-check.test.mjs")),
+    result.commands.join("\n")
+  );
+});
+
 for (const suite of testSuites) {
   if (suite.runner !== "node" || ciOnlySuites.has(suite.name)) continue;
   for (const file of suite.files)
