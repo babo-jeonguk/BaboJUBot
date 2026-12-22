@@ -1,6 +1,7 @@
 import { randomInt } from "node:crypto";
 import { DrizzleQueryError, sql } from "drizzle-orm";
 import type pg from "pg";
+import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import {
   TestResourceFailure,
   failureOf,
@@ -36,6 +37,8 @@ declare module "@babojubot/process/test-support" {
     TEST_DATABASE_LOCK_TAKEN: Record<string, never>;
     /** 잠금을 기다리는 질의가 생겼는지 묻는 단계. */
     TEST_DATABASE_LOCK_WAITED: Record<string, never>;
+    /** 시험 DB 닫기 정리가 단계 상한을 걸기까지. */
+    TEST_DATABASE_CLOSE_LIMIT_SET: Record<string, never>;
     /** 시험 DB 닫기가 연결 정리에 들어갔음을 확인하는 단계. */
     TEST_DATABASE_CLOSE_WAITING: Record<string, never>;
     /** 잠금을 쥔 트랜잭션의 끝을 확인하는 단계. */
@@ -119,86 +122,97 @@ it("keeps the test database and reports why when its connections do not close", 
       "the query waiting for the lock"
     )
   );
-  // 본문의 실패는 감싸 둔다: 던진 값이 무엇이든(undefined 포함) 본문이 실패했다는 사실을 잃지 않는다.
-  let failure: { error: unknown } | undefined;
-  try {
-    await outer.wait(locked.arrived, "TEST_DATABASE_LOCK_TAKEN", {
-      unless: holding,
-    });
-    heldStart.open();
-    expect(
-      await outer.step(
-        "TEST_DATABASE_LOCK_WAITED",
-        (signal) =>
-          pollFor(
-            async () => {
-              const { rows } = await stateAsk<{ n: number }>(
-                database.db,
-                sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`
-              );
-              const v = rows[0]!.n;
-              return v > 0 ? v : undefined;
-            },
-            { intervalMs: 20, signal, timers: realClock }
-          ),
-        { cancel: { endMs: stateAskEndMs } }
-      )
-    ).toBe(1);
-    const cleaning = awaitedLater(rounds.finish("passed"));
-    await outer.step(
-      "TEST_DATABASE_CLOSE_WAITING",
-      (signal) =>
-        pollFor(
-          () =>
-            database.progress() === "closing connections"
-              ? database.progress()
-              : undefined,
-          { intervalMs: 20, signal, timers: realClock }
-        ),
-      { cancel: { endMs: stageTierMs.step } }
-    );
-    await clock.whenScheduled(stageTierMs.step);
-    clock.advance(stageTierMs.step);
-    // 정리가 정상으로 끝나면 거절이 아니므로 아래 비교가 실패한다.
-    const ended = await cleaning.then(
-      () => "returned" as const,
-      (error: unknown) => error
-    );
-    expect(ended).toEqual(
-      failureOf(StageTimeout, {
-        budget: "stage",
-        stage: "RELEASE",
-        subject: {},
-        ms: stageTierMs.step,
-      })
-    );
-    assert(ended instanceof StageTimeout);
-    expect(stagesOf(ended)).toEqual({
-      waiting: [{ code: "DATABASE_CLOSE", progress: "read" }],
-      inProgress: [{ kind: "release", stage: "RELEASE", cancelled: false }],
-    });
-  } catch (error) {
-    failure = { error };
-  } finally {
-    // 정상 길은 정리가 거절된 것을 본 뒤, 실패 길은 그 자리에서 잠금을 푼다: 트랜잭션이 끝나 빌린 연결이 돌아오고, 붙잡은 질의가 끝난다.
-    // 정상 길에서는 기한이 지난 풀 닫기가 그 뒤에 끝난다.
-    unlock.open();
-    heldStart.open();
-  }
-  let cleanupFailure: { error: unknown } | undefined;
-  try {
-    await outer.within(holding, "TEST_DATABASE_LOCK_RELEASED");
-    await holding;
-    await outer.within(held, "TEST_DATABASE_HELD_ENDED");
-    await held;
-  } catch (error) {
-    cleanupFailure = { error };
-  }
+  // 본문의 실패는 던진 값이 무엇이든 모아, gate를 연 뒤의 확인들과 함께 묶어 던진다.
+  const failures = await (async () => {
+    try {
+      return await attemptEach([
+        async () => {
+          await outer.wait(locked.arrived, "TEST_DATABASE_LOCK_TAKEN", {
+            unless: holding,
+          });
+          heldStart.open();
+          expect(
+            await outer.step(
+              "TEST_DATABASE_LOCK_WAITED",
+              (signal) =>
+                pollFor(
+                  async () => {
+                    const { rows } = await stateAsk<{ n: number }>(
+                      database.db,
+                      sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`
+                    );
+                    const v = rows[0]!.n;
+                    return v > 0 ? v : undefined;
+                  },
+                  { intervalMs: 20, signal, timers: realClock }
+                ),
+              { cancel: { endMs: stateAskEndMs } }
+            )
+          ).toBe(1);
+          const cleaning = awaitedLater(rounds.finish("passed"));
+          await outer.step(
+            "TEST_DATABASE_CLOSE_WAITING",
+            (signal) =>
+              pollFor(
+                () =>
+                  database.progress() === "closing connections"
+                    ? database.progress()
+                    : undefined,
+                { intervalMs: 20, signal, timers: realClock }
+              ),
+            { cancel: { endMs: stageTierMs.step } }
+          );
+          await outer.step("TEST_DATABASE_CLOSE_LIMIT_SET", () =>
+            clock.whenScheduled(stageTierMs.step)
+          );
+          clock.advance(stageTierMs.step);
+          // 정리가 정상으로 끝나면 거절이 아니므로 아래 비교가 실패한다.
+          const ended = await cleaning.then(
+            () => "returned" as const,
+            (error: unknown) => error
+          );
+          expect(ended).toEqual(
+            failureOf(StageTimeout, {
+              budget: "stage",
+              stage: "RELEASE",
+              subject: {},
+              ms: stageTierMs.step,
+            })
+          );
+          assert(ended instanceof StageTimeout);
+          expect(stagesOf(ended)).toEqual({
+            waiting: [{ code: "DATABASE_CLOSE", progress: "read" }],
+            inProgress: [
+              { kind: "release", stage: "RELEASE", cancelled: false },
+            ],
+          });
+        },
+      ]);
+    } finally {
+      // 정상 길은 정리가 거절된 것을 본 뒤, 실패 길은 그 자리에서 잠금을 푼다: 트랜잭션이 끝나 빌린 연결이 돌아오고, 붙잡은 질의가 끝난다.
+      // 정상 길에서는 기한이 지난 풀 닫기가 그 뒤에 끝난다.
+      unlock.open();
+      heldStart.open();
+    }
+  })();
   // 관리 질의는 잠금을 푼 뒤에 묻는다(잠금 해제의 선행 조건에서 뺀다).
-  const present = await exists(name);
-  if (failure) throw failure.error;
-  if (cleanupFailure) throw cleanupFailure.error;
-  expect(present).toBe(true);
+  failures.push(
+    ...(await attemptEach([
+      async () => {
+        await outer.within(holding, "TEST_DATABASE_LOCK_RELEASED");
+        await holding;
+      },
+      async () => {
+        await outer.within(held, "TEST_DATABASE_HELD_ENDED");
+        await held;
+      },
+      async () => {
+        expect(await exists(name)).toBe(true);
+      },
+    ]))
+  );
+  if (failures.length)
+    throw combinedFailure(failures, "the test or its cleanup failed");
 });
 
 it("closes the test database mid-test through its owner and drops it at the cleanup", async () => {
