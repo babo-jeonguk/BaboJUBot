@@ -159,6 +159,16 @@ test("pnpm check runs every group", () => {
   );
 });
 
+test("pnpm test runs every package's tests and then the root tests", () => {
+  const { scripts: commands } = JSON.parse(
+    fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")
+  );
+  assert.equal(
+    commands.test,
+    "pnpm -r --if-present run test && pnpm run test:root"
+  );
+});
+
 for (const file of [
   "apps/web/src/markdown.test.tsx",
   "apps/web/e2e/support/organization.ts",
