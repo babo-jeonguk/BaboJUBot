@@ -1,8 +1,13 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { runCommand } from "@babojubot/process";
 import { failureOf, testFolders } from "@babojubot/process/testing";
-import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
+import {
+  manualClock,
+  stageTierMs,
+  testedRoundsOn,
+} from "@babojubot/process/test-support";
 import type { ContainerSettings } from "./container.ts";
 import {
   LeftoverContainerFailure,
@@ -10,6 +15,7 @@ import {
   leftoverContainers,
 } from "./leftover-container-support.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
+import { stderrJsonLines } from "./test-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -21,6 +27,8 @@ declare module "@babojubot/process/test-support" {
     LEFTOVER_TEST_CONTAINER: Record<string, never>;
     /** 남은 컨테이너 목록 확인의 실패를 받는 단계. */
     LEFTOVER_TEST_LIST: Record<string, never>;
+    /** 남은 컨테이너 대역 docker를 직접 부르는 단계. */
+    LEFTOVER_TEST_ARGUMENTS: Record<string, never>;
     /** 수동 시계 회차가 남은 컨테이너의 시작 결과를 받기까지(실제 시계). */
     LEFTOVER_TEST_STARTED: Record<string, never>;
   }
@@ -174,43 +182,12 @@ it("keeps the docker result of a start that failed", async () => {
 
 it("keeps the docker result of a listing that failed", async () => {
   const owner = "leftover-list-owner";
-  const script = `const args = process.argv.slice(1);
-if (
-  args[0] === "ps" &&
-  args.length === 4 &&
-  args[1] === "-aq" &&
-  args[2] === "--filter" &&
-  (args[3] === "label=babojubot.owner=${owner}" || args[3] === "label=babojubot.owner=${owner}-other")
-) {
-  if (args[3] === "label=babojubot.owner=${owner}-other") {
-    process.stderr.write("Error response from daemon: cannot list\\n", () => process.exit(31));
-  } else {
-    process.exit(0);
-  }
-} else if (
-  args[0] === "run" &&
-  args.length === 12 &&
-  args[1] === "-d" &&
-  args[2] === "--name" &&
-  args[4] === "--network" &&
-  args[5] === "none" &&
-  args[6] === "--entrypoint" &&
-  args[7] === "sleep" &&
-  args[8] === "--label" &&
-  (args[9] === "babojubot.owner=${owner}" || args[9] === "babojubot.owner=${owner}-other") &&
-  args[10] === "babojubot-runner-test" &&
-  args[11] === "300"
-) {
-  process.exit(0);
-} else if (args[0] === "rm" && args.length === 3 && args[1] === "-f") {
-  process.exit(0);
-} else if (args[0] === "container" && args.length === 3 && args[1] === "inspect") {
-  process.stderr.write("Error: No such container: gone\\n", () => process.exit(1));
-} else {
-  process.stderr.write(JSON.stringify({ code: "FAKE_DOCKER_UNSUPPORTED", args }) + "\\n", () => process.exit(64));
-}`;
   const settings: ContainerSettings = {
-    docker: [process.execPath, "-e", script],
+    docker: [
+      process.execPath,
+      path.resolve("test-fixtures/fake-docker-leftover.ts"),
+      owner,
+    ],
     image: "babojubot-runner-test",
     owner,
     relay,
@@ -238,4 +215,35 @@ if (
       },
     })
   );
+});
+
+it("refuses a leftover list of another owner as an unsupported request", async () => {
+  const command = [
+    "ps",
+    "-aq",
+    "--filter",
+    "label=babojubot.owner=another-owner",
+  ];
+  const run = await folders.step(
+    "LEFTOVER_TEST_ARGUMENTS",
+    (signal) =>
+      runCommand(
+        process.execPath,
+        [
+          path.resolve("test-fixtures/fake-docker-leftover.ts"),
+          "leftover-list-owner",
+          ...command,
+        ],
+        {
+          limitMs: stageTierMs.step,
+          maxOutputBytes: 64 * 1024,
+          signal,
+        }
+      ),
+    { cancel: { endMs: stageTierMs.step } }
+  );
+  expect(run.code).toBe(64);
+  expect(stderrJsonLines(run.stderr)).toEqual([
+    { code: "FAKE_DOCKER_UNSUPPORTED", args: command },
+  ]);
 });

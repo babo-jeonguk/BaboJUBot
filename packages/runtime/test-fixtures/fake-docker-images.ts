@@ -5,9 +5,9 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
-  refuseUnreadableState,
-  refuseUnsupported,
-} from "./fake-docker-diagnostics.ts";
+  answerFakeDocker,
+  FakeDockerStateUnreadable,
+} from "./fake-docker-requests.ts";
 
 type Labels = Record<string, string>;
 type State = {
@@ -26,22 +26,9 @@ const [stateFile, ...args] = process.argv.slice(2);
 if (stateFile === undefined)
   throw new Error("usage: fake-docker-images <state.json> <docker args...>");
 const state = JSON.parse(readFileSync(stateFile, "utf8")) as State;
-state.calls.push(args);
 const save = () => writeFileSync(stateFile, JSON.stringify(state, null, 2));
-const command = args[0] === "image" ? `image ${args[1]}` : args[0];
-const failure = state.fail?.[command];
-const unsupported = (): Promise<never> => {
-  save();
-  return refuseUnsupported(args);
-};
-const missing = (): never => {
-  save();
-  process.exit(1);
-};
-const endWithFailure = (code: number): never => {
-  save();
-  process.exit(code);
-};
+state.calls.push(args);
+save();
 const labelled = (filter: string) => {
   const [key = "", value] = filter.slice("label=".length).split(/=(.*)/s);
   return Object.entries(state.images)
@@ -56,150 +43,225 @@ const recipeLabel = "babojubot.fixture.recipe=";
 const invocationLabel = "babojubot.fixture.invocation=";
 const invocationFilter = `label=${invocationLabel}`;
 
-switch (command) {
-  case "info": {
-    if (
-      args.length !== 3 ||
-      args[1] !== "--format" ||
-      args[2] !==
-        "[{{json .ID}},{{json .Name}},{{json .OSType}},{{json .Architecture}}]"
-    )
-      await unsupported();
-    if (failure !== undefined) endWithFailure(failure);
-    console.log(JSON.stringify(state.engine));
-    break;
-  }
-  case "image ls": {
-    const ref = args[4];
-    if (
-      args.length === 5 &&
-      args[2] === "-q" &&
-      args[3] === "--no-trunc" &&
-      ref !== undefined &&
-      (idOf(ref) !== undefined || Object.hasOwn(state.pull, ref))
-    ) {
-      if (failure !== undefined) endWithFailure(failure);
-      const id = idOf(ref);
-      if (id !== undefined) console.log(id);
-      break;
-    }
-    const filter = args[5];
-    if (
-      args.length === 6 &&
-      args[2] === "-q" &&
-      args[3] === "--no-trunc" &&
-      args[4] === "--filter" &&
-      filter !== undefined &&
-      filter.startsWith(invocationFilter) &&
-      filter.length > invocationFilter.length
-    ) {
-      if (failure !== undefined) endWithFailure(failure);
-      for (const id of labelled(filter)) console.log(id);
-      break;
-    }
-    await unsupported();
-    break;
-  }
-  case "pull": {
-    const name = args[1];
-    if (
-      args.length !== 2 ||
-      name === undefined ||
-      !Object.hasOwn(state.pull, name) ||
-      typeof state.pull[name] !== "string"
-    )
-      await unsupported();
-    if (failure !== undefined) endWithFailure(failure);
-    const id = state.pull[name]!;
-    state.tags[name] = id;
-    state.images[id] ??= { labels: {} };
-    break;
-  }
-  case "image inspect": {
-    const format = args[3];
-    const ref = args[4];
-    if (
-      args.length !== 5 ||
-      args[2] !== "--format" ||
-      format === undefined ||
-      ref === undefined ||
-      (format !== "{{.Id}}" &&
-        format !== "[{{json .Id}},{{json .Config.Labels}}]")
-    )
-      await unsupported();
-    if (failure !== undefined) endWithFailure(failure);
-    const id = idOf(ref);
-    if (format === "{{.Id}}") {
-      if (id === undefined) missing();
-      console.log(id);
-      break;
-    }
-    const image = id === undefined ? undefined : state.images[id];
-    if (id === undefined || image === undefined) missing();
-    console.log(JSON.stringify([id, image.labels]));
-    break;
-  }
-  case "build": {
-    const context = args[6];
-    const recipe = args[3];
-    const invocation = args[5];
-    if (
-      args.length !== 7 ||
-      args[1] !== "-q" ||
-      args[2] !== "--label" ||
-      args[4] !== "--label" ||
-      context === undefined ||
-      recipe === undefined ||
-      invocation === undefined ||
-      !recipe.startsWith(recipeLabel) ||
-      recipe.length === recipeLabel.length ||
-      !invocation.startsWith(invocationLabel) ||
-      invocation.length === invocationLabel.length
-    )
-      await unsupported();
-    let dockerfile: string;
-    try {
-      dockerfile = readFileSync(path.join(context, "Dockerfile"), "utf8");
-    } catch (error) {
-      // Dockerfile이 없는 컨텍스트만 잘못된 요청이고, 그 밖의 읽기 실패는 대역 엔진 고장이다.
-      if (error instanceof Error && "code" in error && error.code === "ENOENT")
-        await unsupported();
-      save();
-      await refuseUnreadableState("Dockerfile", error);
-    }
-    if (typeof state.dockerfile !== "string" || dockerfile !== state.dockerfile)
-      await unsupported();
-    if (failure !== undefined) endWithFailure(failure);
-    const labels: Labels = {};
-    for (const flag of [recipe, invocation]) {
-      const [key = "", value = ""] = flag.split(/=(.*)/s);
-      labels[key] = value;
-    }
-    for (const [, key, value] of dockerfile.matchAll(
-      /^LABEL ([^=]+)="([^"]*)"$/gm
-    ))
-      labels[key!] = value!;
-    const id = `sha256:${createHash("sha256")
-      .update(dockerfile + JSON.stringify(labels))
-      .digest("hex")}`;
-    state.images[id] = { labels };
-    const base = /^FROM (.+)$/m.exec(dockerfile)![1]!;
-    if (state.moveBaseOnBuild !== undefined) {
-      state.tags[base] = state.moveBaseOnBuild;
-      state.images[state.moveBaseOnBuild] ??= { labels: {} };
-    }
-    console.log(id);
-    break;
-  }
-  case "image rm": {
-    const ids = args.slice(2);
-    if (ids.length === 0 || !ids.every((id) => Object.hasOwn(state.images, id)))
-      await unsupported();
-    if (failure !== undefined) endWithFailure(failure);
-    if (!state.keepOnRemove) for (const id of ids) delete state.images[id];
-    break;
-  }
-  default:
-    await unsupported();
-}
-save();
+await answerFakeDocker(
+  args,
+  [
+    {
+      kind: "info",
+      read(args) {
+        if (
+          args[0] !== "info" ||
+          args.length !== 3 ||
+          args[1] !== "--format" ||
+          args[2] !==
+            "[{{json .ID}},{{json .Name}},{{json .OSType}},{{json .Architecture}}]"
+        )
+          return undefined;
+        return {};
+      },
+      reply() {
+        console.log(JSON.stringify(state.engine));
+        save();
+        return 0;
+      },
+    },
+    {
+      kind: "image ls",
+      read(args) {
+        const ref = args[4];
+        if (
+          args[0] !== "image" ||
+          args[1] !== "ls" ||
+          args.length !== 5 ||
+          args[2] !== "-q" ||
+          args[3] !== "--no-trunc" ||
+          ref === undefined ||
+          (idOf(ref) === undefined && !Object.hasOwn(state.pull, ref))
+        )
+          return undefined;
+        return { ref };
+      },
+      reply(request: { ref: string }) {
+        const id = idOf(request.ref);
+        if (id !== undefined) console.log(id);
+        save();
+        return 0;
+      },
+    },
+    {
+      kind: "image ls",
+      read(args) {
+        const filter = args[5];
+        if (
+          args[0] !== "image" ||
+          args[1] !== "ls" ||
+          args.length !== 6 ||
+          args[2] !== "-q" ||
+          args[3] !== "--no-trunc" ||
+          args[4] !== "--filter" ||
+          filter === undefined ||
+          !filter.startsWith(invocationFilter) ||
+          filter.length <= invocationFilter.length
+        )
+          return undefined;
+        return { filter };
+      },
+      reply(request: { filter: string }) {
+        for (const id of labelled(request.filter)) console.log(id);
+        save();
+        return 0;
+      },
+    },
+    {
+      kind: "pull",
+      read(args) {
+        const name = args[1];
+        if (
+          args[0] !== "pull" ||
+          args.length !== 2 ||
+          name === undefined ||
+          !Object.hasOwn(state.pull, name) ||
+          typeof state.pull[name] !== "string"
+        )
+          return undefined;
+        return { name };
+      },
+      reply(request: { name: string }) {
+        const id = state.pull[request.name]!;
+        state.tags[request.name] = id;
+        state.images[id] ??= { labels: {} };
+        save();
+        return 0;
+      },
+    },
+    {
+      kind: "image inspect",
+      read(args) {
+        const format = args[3];
+        const ref = args[4];
+        if (
+          args[0] !== "image" ||
+          args[1] !== "inspect" ||
+          args.length !== 5 ||
+          args[2] !== "--format" ||
+          format === undefined ||
+          ref === undefined ||
+          (format !== "{{.Id}}" &&
+            format !== "[{{json .Id}},{{json .Config.Labels}}]")
+        )
+          return undefined;
+        return { format, ref };
+      },
+      reply(request: { format: string; ref: string }) {
+        const id = idOf(request.ref);
+        if (request.format === "{{.Id}}") {
+          if (id === undefined) {
+            save();
+            return 1;
+          }
+          console.log(id);
+          save();
+          return 0;
+        }
+        const image = id === undefined ? undefined : state.images[id];
+        if (id === undefined || image === undefined) {
+          save();
+          return 1;
+        }
+        console.log(JSON.stringify([id, image.labels]));
+        save();
+        return 0;
+      },
+    },
+    {
+      kind: "build",
+      read(args) {
+        const context = args[6];
+        const recipe = args[3];
+        const invocation = args[5];
+        if (
+          args[0] !== "build" ||
+          args.length !== 7 ||
+          args[1] !== "-q" ||
+          args[2] !== "--label" ||
+          args[4] !== "--label" ||
+          context === undefined ||
+          recipe === undefined ||
+          invocation === undefined ||
+          !recipe.startsWith(recipeLabel) ||
+          recipe.length === recipeLabel.length ||
+          !invocation.startsWith(invocationLabel) ||
+          invocation.length === invocationLabel.length
+        )
+          return undefined;
+        let dockerfile: string;
+        try {
+          dockerfile = readFileSync(path.join(context, "Dockerfile"), "utf8");
+        } catch (error) {
+          // Dockerfile이 없는 컨텍스트만 잘못된 요청이고, 그 밖의 읽기 실패는 대역 엔진 고장이다.
+          if (
+            error instanceof Error &&
+            "code" in error &&
+            error.code === "ENOENT"
+          )
+            return undefined;
+          throw new FakeDockerStateUnreadable("Dockerfile", error);
+        }
+        if (
+          typeof state.dockerfile !== "string" ||
+          dockerfile !== state.dockerfile
+        )
+          return undefined;
+        return { recipe, invocation, dockerfile };
+      },
+      reply(request: {
+        recipe: string;
+        invocation: string;
+        dockerfile: string;
+      }) {
+        const labels: Labels = {};
+        for (const flag of [request.recipe, request.invocation]) {
+          const [key = "", value = ""] = flag.split(/=(.*)/s);
+          labels[key] = value;
+        }
+        for (const [, key, value] of request.dockerfile.matchAll(
+          /^LABEL ([^=]+)="([^"]*)"$/gm
+        ))
+          labels[key!] = value!;
+        const id = `sha256:${createHash("sha256")
+          .update(request.dockerfile + JSON.stringify(labels))
+          .digest("hex")}`;
+        state.images[id] = { labels };
+        const base = /^FROM (.+)$/m.exec(request.dockerfile)![1]!;
+        if (state.moveBaseOnBuild !== undefined) {
+          state.tags[base] = state.moveBaseOnBuild;
+          state.images[state.moveBaseOnBuild] ??= { labels: {} };
+        }
+        console.log(id);
+        save();
+        return 0;
+      },
+    },
+    {
+      kind: "image rm",
+      read(args) {
+        const ids = args.slice(2);
+        if (
+          args[0] !== "image" ||
+          args[1] !== "rm" ||
+          ids.length === 0 ||
+          !ids.every((id) => Object.hasOwn(state.images, id))
+        )
+          return undefined;
+        return { ids };
+      },
+      reply(request: { ids: string[] }) {
+        if (!state.keepOnRemove)
+          for (const id of request.ids) delete state.images[id];
+        save();
+        return 0;
+      },
+    },
+  ],
+  (kind) => state.fail?.[kind]
+);

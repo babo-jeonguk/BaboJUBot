@@ -11,11 +11,10 @@ import {
 } from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { afterOutput } from "../../../scripts/exit-after-output.ts";
 import {
-  refuseUnreadableState,
-  refuseUnsupported,
-} from "./fake-docker-diagnostics.ts";
+  answerFakeDocker,
+  FakeDockerStateUnreadable,
+} from "./fake-docker-requests.ts";
 
 const [stateDir, programsJson, ...args] = process.argv.slice(2);
 if (stateDir === undefined || programsJson === undefined)
@@ -28,14 +27,22 @@ const missing = (error) =>
   typeof error === "object" &&
   "code" in error &&
   error.code === "ENOENT";
-/** 그 자리에 파일·폴더·링크가 있는지 본다. 없는 것만 false이고, 다른 실패는 던지지 않고 상태 읽기 실패로 알린다. */
+/** 그 자리에 파일·폴더·링크가 있는지 본다. 없는 것만 false이고, 다른 실패는 상태 읽기 실패로 알린다. */
 const present = async (file, entry) => {
   try {
     lstatSync(file);
     return true;
   } catch (error) {
     if (missing(error)) return false;
-    await refuseUnreadableState(entry, error);
+    throw new FakeDockerStateUnreadable(entry, error);
+  }
+};
+const stored = async (file, fallback) => {
+  try {
+    return readFileSync(path.join(stateDir, file), "utf8").trim();
+  } catch (error) {
+    if (missing(error)) return fallback;
+    throw new FakeDockerStateUnreadable(file, error);
   }
 };
 const record = (entry) =>
@@ -58,15 +65,13 @@ const runValueFlags = new Set([
   "--entrypoint",
 ]);
 const runBooleanFlags = new Set(["-i", "--rm", "--init", "-d"]);
-/** @import { FakeDockerRequest } from "./fake-docker-requests.ts" */
 
-/**
- * 제품이 실제로 보내는 요청 모양 하나로 분류한다. 그 밖은 undefined다.
- * @returns {FakeDockerRequest | undefined}
- */
-const classifyRequest = () => {
-  const [first, second] = args;
-  if (first === "run") {
+/** @type {import("./fake-docker-requests.ts").FakeDockerCase<{ kind: "run"; options: Map<string, string[]>; variables: Map<string, string>; program: string; programArgs: string[] }>} */
+const runCase = {
+  kind: "run",
+  read: (args) => {
+    const [first] = args;
+    if (first !== "run") return undefined;
     const rest = args.slice(1);
     /** @type {Map<string, string[]>} */
     const options = new Map();
@@ -115,173 +120,139 @@ const classifyRequest = () => {
       program,
       programArgs: rest.slice(i + 2),
     };
-  }
-  if (first === "rm" && args.length === 3 && second === "-f") {
-    const name = args[2];
-    if (name !== undefined && name !== "") return { kind: "rm", name };
-  }
-  if (first === "container" && second === "inspect" && args.length === 3) {
-    const name = args[2];
-    if (name !== undefined && name !== "")
-      return { kind: "container inspect", name };
-  }
-  if (
-    first === "context" &&
-    second === "inspect" &&
-    args.length === 4 &&
-    args[2] === "--format" &&
-    args[3] === "{{.Endpoints.docker.Host}}"
-  )
-    return { kind: "context inspect" };
-  if (
-    first === "info" &&
-    args.length === 3 &&
-    second === "--format" &&
-    args[2] === "{{json .}}"
-  )
-    return { kind: "info" };
-  if (
-    first === "image" &&
-    second === "inspect" &&
-    args.length === 5 &&
-    args[2] === "--format" &&
-    args[3] === '{{ index .Config.Labels "babojubot.runner" }}' &&
-    args[4] !== ""
-  )
-    return { kind: "image inspect" };
-  if (
-    first === "ps" &&
-    args.length === 4 &&
-    second === "-aq" &&
-    args[2] === "--filter" &&
-    args[3]?.startsWith("label=babojubot.owner=") &&
-    args[3].length > "label=babojubot.owner=".length
-  )
-    return { kind: "ps" };
-  return undefined;
+  },
+  reply: async (request) => {
+    const { options, variables, program, programArgs } = request;
+    const env = Object.fromEntries(variables);
+    record({ args, env });
+    const mounts = (options.get("--mount") ?? []).map((spec) =>
+      Object.fromEntries(spec.split(",").map((part) => part.split("=")))
+    );
+    const relay = mounts.find(
+      (mount) => mount.target === "/run/babojubot"
+    )?.source;
+    if (relay) writeFileSync(path.join(stateDir, "relay-dir"), relay);
+    // With BABOJUBOT_INBOUND_PORT it stands in for the image's relay.mjs: once the program prints a `{"url":"http://127.0.0.1:N"}` frame,
+    // it keeps connections open to the relay folder's inbound.sock and joins each to port N on its first byte.
+    const inbound = Boolean(env.BABOJUBOT_INBOUND_PORT);
+    /**
+     * @param {string} folder the relay folder (the `/run/babojubot` mount source)
+     * @param {number} port
+     */
+    const offer = (folder, port) => {
+      const reverse = net.connect(path.join(folder, "inbound.sock"));
+      let used = false;
+      reverse.once("data", (first) => {
+        used = true;
+        reverse.pause();
+        offer(folder, port);
+        const local = net.connect(port, "127.0.0.1", () => {
+          local.write(first);
+          reverse.pipe(local).pipe(reverse);
+          reverse.resume();
+        });
+        local.on("error", () => reverse.destroy());
+        reverse.on("close", () => local.destroy());
+      });
+      reverse.on("error", () => reverse.destroy());
+      reverse.on("close", () => {
+        if (!used) setTimeout(() => offer(folder, port), 100).unref();
+      });
+    };
+    // With <stateDir>/pass-output the program shares this program's output directly, and this program ends when the program ends,
+    // even if a child it left keeps that output open.
+    const passOutput = await present(
+      path.join(stateDir, "pass-output"),
+      "pass-output"
+    );
+    const mapped = Object.hasOwn(programs, program)
+      ? programs[program]
+      : undefined;
+    if (!mapped) {
+      process.stderr.write(`fake docker: unknown program ${program}\n`);
+      return 127;
+    }
+    const child = spawn(mapped[0], [...mapped.slice(1), ...programArgs], {
+      cwd: options.get("--workdir")?.[0],
+      // The program runs on this machine, so the container's mounts are not applied. A program that must see a file mounted
+      // over another path (a per-attempt file) reads FAKE_DOCKER_MOUNTS.
+      env: {
+        PATH: process.env.PATH,
+        ...env,
+        FAKE_DOCKER_MOUNTS: JSON.stringify(
+          mounts.map(({ source, target }) => ({ source, target }))
+        ),
+      },
+      stdio: passOutput ? "inherit" : ["inherit", "pipe", "inherit"],
+    });
+    let buffer = "";
+    child.stdout?.on("data", (chunk) => {
+      process.stdout.write(chunk);
+      buffer += chunk.toString();
+      for (let n; (n = buffer.indexOf("\n")) >= 0;) {
+        const line = buffer.slice(0, n);
+        buffer = buffer.slice(n + 1);
+        let frame;
+        try {
+          frame = JSON.parse(line);
+        } catch (error) {
+          if (error instanceof SyntaxError) continue;
+          throw error;
+        }
+        if (
+          frame === null ||
+          typeof frame !== "object" ||
+          !("url" in frame) ||
+          typeof frame.url !== "string"
+        )
+          continue;
+        if (inbound && relay)
+          for (let k = 0; k < 4; k++)
+            offer(relay, Number(new URL(frame.url).port));
+      }
+    });
+    /** @type {NodeJS.Signals[]} */
+    const forwarded = ["SIGINT", "SIGTERM"];
+    for (const signal of forwarded)
+      process.on(signal, () => child.kill(signal));
+    return await new Promise((resolve) => {
+      child.on(passOutput ? "exit" : "close", (code, signal) =>
+        resolve(code ?? (signal ? 137 : 1))
+      );
+    });
+  },
 };
 
-const request = classifyRequest() ?? (await refuseUnsupported(args));
-
-// It passes stdin and stdout through and forwards SIGINT and SIGTERM to the program.
-if (request.kind === "run") {
-  const { options, variables, program, programArgs } = request;
-  const env = Object.fromEntries(variables);
-  record({ args, env });
-  const mounts = (options.get("--mount") ?? []).map((spec) =>
-    Object.fromEntries(spec.split(",").map((part) => part.split("=")))
-  );
-  const relay = mounts.find(
-    (mount) => mount.target === "/run/babojubot"
-  )?.source;
-  if (relay) writeFileSync(path.join(stateDir, "relay-dir"), relay);
-  // With BABOJUBOT_INBOUND_PORT it stands in for the image's relay.mjs: once the program prints a `{"url":"http://127.0.0.1:N"}` frame,
-  // it keeps connections open to the relay folder's inbound.sock and joins each to port N on its first byte.
-  const inbound = Boolean(env.BABOJUBOT_INBOUND_PORT);
-  /**
-   * @param {string} folder the relay folder (the `/run/babojubot` mount source)
-   * @param {number} port
-   */
-  const offer = (folder, port) => {
-    const reverse = net.connect(path.join(folder, "inbound.sock"));
-    let used = false;
-    reverse.once("data", (first) => {
-      used = true;
-      reverse.pause();
-      offer(folder, port);
-      const local = net.connect(port, "127.0.0.1", () => {
-        local.write(first);
-        reverse.pipe(local).pipe(reverse);
-        reverse.resume();
-      });
-      local.on("error", () => reverse.destroy());
-      reverse.on("close", () => local.destroy());
-    });
-    reverse.on("error", () => reverse.destroy());
-    reverse.on("close", () => {
-      if (!used) setTimeout(() => offer(folder, port), 100).unref();
-    });
-  };
-  // With <stateDir>/pass-output the program shares this program's output directly, and this program ends when the program ends,
-  // even if a child it left keeps that output open.
-  const passOutput = await present(
-    path.join(stateDir, "pass-output"),
-    "pass-output"
-  );
-  const mapped = Object.hasOwn(programs, program)
-    ? programs[program]
-    : undefined;
-  if (!mapped) {
-    process.stderr.write(`fake docker: unknown program ${program}\n`);
-    process.exit(await afterOutput(127));
-  }
-  const child = spawn(mapped[0], [...mapped.slice(1), ...programArgs], {
-    cwd: options.get("--workdir")?.[0],
-    // The program runs on this machine, so the container's mounts are not applied. A program that must see a file mounted
-    // over another path (a per-attempt file) reads FAKE_DOCKER_MOUNTS.
-    env: {
-      PATH: process.env.PATH,
-      ...env,
-      FAKE_DOCKER_MOUNTS: JSON.stringify(
-        mounts.map(({ source, target }) => ({ source, target }))
-      ),
-    },
-    stdio: passOutput ? "inherit" : ["inherit", "pipe", "inherit"],
-  });
-  let buffer = "";
-  child.stdout?.on("data", (chunk) => {
-    process.stdout.write(chunk);
-    buffer += chunk.toString();
-    for (let n; (n = buffer.indexOf("\n")) >= 0;) {
-      const line = buffer.slice(0, n);
-      buffer = buffer.slice(n + 1);
-      let frame;
-      try {
-        frame = JSON.parse(line);
-      } catch (error) {
-        if (error instanceof SyntaxError) continue;
-        throw error;
-      }
-      if (
-        frame === null ||
-        typeof frame !== "object" ||
-        !("url" in frame) ||
-        typeof frame.url !== "string"
-      )
-        continue;
-      if (inbound && relay)
-        for (let k = 0; k < 4; k++)
-          offer(relay, Number(new URL(frame.url).port));
+/** @type {import("./fake-docker-requests.ts").FakeDockerCase<{ kind: "rm"; name: string }>} */
+const rmCase = {
+  kind: "rm",
+  read: (args) => {
+    const [first, second] = args;
+    if (first === "rm" && args.length === 3 && second === "-f") {
+      const name = args[2];
+      if (name !== undefined && name !== "") return { kind: "rm", name };
     }
-  });
-  /** @type {NodeJS.Signals[]} */
-  const forwarded = ["SIGINT", "SIGTERM"];
-  for (const signal of forwarded) process.on(signal, () => child.kill(signal));
-  child.on(passOutput ? "exit" : "close", async (code, signal) =>
-    process.exit(await afterOutput(code ?? (signal ? 137 : 1)))
-  );
-} else {
-  const stored = async (file, fallback) => {
-    try {
-      return readFileSync(path.join(stateDir, file), "utf8").trim();
-    } catch (error) {
-      if (missing(error)) return fallback;
-      await refuseUnreadableState(file, error);
-    }
-  };
-  // `rm` records whether the last run's relay socket (egress.sock) still existed. With <stateDir>/rm-fails it fails and the container stays,
-  // so `inspect` finds it; otherwise `inspect` answers "No such container".
-  if (request.kind === "rm") {
+    return undefined;
+  },
+  reply: async () => {
+    // `rm` records whether the last run's relay socket (egress.sock) still existed. With <stateDir>/rm-fails it fails and the container stays,
+    // so `inspect` finds it; otherwise `inspect` answers "No such container".
     const failing = await present(path.join(stateDir, "rm-fails"), "rm-fails");
     // With a <stateDir>/rm-hold folder, `rm` writes `asked` there and waits until the test writes `released`.
     const hold = path.join(stateDir, "rm-hold");
     if (await present(hold, "rm-hold")) {
       const released = path.join(hold, "released");
       writeFileSync(path.join(hold, "asked"), "");
-      await new Promise((resolve) => {
+      await new Promise((resolve, reject) => {
         let watcher;
         const checkReleased = async () => {
-          if (!(await present(released, "rm-hold/released"))) return;
+          try {
+            if (!(await present(released, "rm-hold/released"))) return;
+          } catch (error) {
+            watcher.close();
+            reject(error);
+            return;
+          }
           watcher.close();
           resolve(undefined);
         };
@@ -298,27 +269,81 @@ if (request.kind === "run") {
     record({ args, relayOpen });
     if (failing) {
       process.stderr.write("Error response from daemon: cannot remove\n");
-      process.exit(await afterOutput(1));
+      return 1;
     }
-    process.exit(await afterOutput(0));
-  }
-  if (request.kind === "container inspect") {
+    return 0;
+  },
+};
+
+/** @type {import("./fake-docker-requests.ts").FakeDockerCase<{ kind: "container inspect"; name: string }>} */
+const containerInspectCase = {
+  kind: "container inspect",
+  read: (args) => {
+    const [first, second] = args;
+    if (first === "container" && second === "inspect" && args.length === 3) {
+      const name = args[2];
+      if (name !== undefined && name !== "")
+        return { kind: "container inspect", name };
+    }
+    return undefined;
+  },
+  reply: async (request) => {
     const failing = await present(path.join(stateDir, "rm-fails"), "rm-fails");
     record({ args });
     if (failing) {
       process.stdout.write("[{}]\n");
-      process.exit(await afterOutput(0));
+      return 0;
     }
     process.stderr.write(`Error: No such container: ${request.name}\n`);
-    process.exit(await afterOutput(1));
-  }
-  if (request.kind === "info") {
+    return 1;
+  },
+};
+
+/** @type {import("./fake-docker-requests.ts").FakeDockerCase<{ kind: "context inspect" }>} */
+const contextInspectCase = {
+  kind: "context inspect",
+  read: (args) => {
+    const [first, second] = args;
+    if (
+      first === "context" &&
+      second === "inspect" &&
+      args.length === 4 &&
+      args[2] === "--format" &&
+      args[3] === "{{.Endpoints.docker.Host}}"
+    )
+      return { kind: "context inspect" };
+    return undefined;
+  },
+  reply: async () => {
+    record({ args });
+    process.stdout.write(
+      (await stored("context-host", "unix:///var/run/docker.sock")) + "\n"
+    );
+    return 0;
+  },
+};
+
+/** @type {import("./fake-docker-requests.ts").FakeDockerCase<{ kind: "info" }>} */
+const infoCase = {
+  kind: "info",
+  read: (args) => {
+    const [first, second] = args;
+    if (
+      first === "info" &&
+      args.length === 3 &&
+      second === "--format" &&
+      args[2] === "{{json .}}"
+    )
+      return { kind: "info" };
+    return undefined;
+  },
+  reply: async () => {
     record({ args });
     // With <stateDir>/info-fails, `info` fails with that file as its error output.
     const infoFailure = await stored("info-fails", undefined);
     if (infoFailure !== undefined) {
       process.stderr.write(infoFailure + "\n");
-      process.exit(await afterOutput(1));
+      return 1;
     }
     process.stdout.write(
       (await stored(
@@ -330,21 +355,61 @@ if (request.kind === "run") {
         })
       )) + "\n"
     );
-    process.exit(await afterOutput(0));
-  }
-  if (request.kind === "context inspect") {
-    record({ args });
-    process.stdout.write(
-      (await stored("context-host", "unix:///var/run/docker.sock")) + "\n"
-    );
-    process.exit(await afterOutput(0));
-  }
-  if (request.kind === "image inspect") {
+    return 0;
+  },
+};
+
+/** @type {import("./fake-docker-requests.ts").FakeDockerCase<{ kind: "image inspect" }>} */
+const imageInspectCase = {
+  kind: "image inspect",
+  read: (args) => {
+    const [first, second] = args;
+    if (
+      first === "image" &&
+      second === "inspect" &&
+      args.length === 5 &&
+      args[2] === "--format" &&
+      args[3] === '{{ index .Config.Labels "babojubot.runner" }}' &&
+      args[4] !== ""
+    )
+      return { kind: "image inspect" };
+    return undefined;
+  },
+  reply: async () => {
     record({ args });
     process.stdout.write((await stored("runner-version", "2")) + "\n");
-    process.exit(await afterOutput(0));
-  }
-  // `ps` is a list that finds nothing here; only this named shape answers empty.
-  record({ args });
-  process.exit(await afterOutput(0));
-}
+    return 0;
+  },
+};
+
+/** @type {import("./fake-docker-requests.ts").FakeDockerCase<{ kind: "ps" }>} */
+const psCase = {
+  kind: "ps",
+  read: (args) => {
+    const [first, second] = args;
+    if (
+      first === "ps" &&
+      args.length === 4 &&
+      second === "-aq" &&
+      args[2] === "--filter" &&
+      args[3]?.startsWith("label=babojubot.owner=") &&
+      args[3].length > "label=babojubot.owner=".length
+    )
+      return { kind: "ps" };
+    return undefined;
+  },
+  reply: () => {
+    record({ args });
+    return 0;
+  },
+};
+
+await answerFakeDocker(args, [
+  runCase,
+  rmCase,
+  containerInspectCase,
+  contextInspectCase,
+  infoCase,
+  imageInspectCase,
+  psCase,
+]);
