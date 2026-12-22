@@ -530,6 +530,8 @@ test("rejects an intended exclusion that ran no test at all", () => {
       )
       .map((e) => [e.file, ["skipped"]])
   );
+  const skipped = Object.keys(skippedOnWindows).length;
+  // 이 장면은 모든 Windows 제외 목록을 나열해야 하므로 목록의 크기는 검사 대상이 아니다.
   const runtime = {
     "packages/runtime/src/a.test.ts": ["passed"],
     [jobObject]: ["passed"],
@@ -537,6 +539,7 @@ test("rejects an intended exclusion that ran no test at all", () => {
     [relay]: [],
   };
   const files = Object.keys(runtime);
+  assert.ok(skipped > 0);
   assert.deepEqual(
     judgeReports(reportsOf({ runtime: report(runtime) }), {
       os: "windows",
@@ -545,7 +548,7 @@ test("rejects an intended exclusion that ran no test at all", () => {
     }),
     {
       lines: [
-        "runtime: 7 files, 6 tests, 2 passed, 4 skipped, 0 todo, 0 failed",
+        `runtime: ${skipped + 3} files, ${skipped + 2} tests, 2 passed, ${skipped} skipped, 0 todo, 0 failed`,
       ],
       problems: [
         {

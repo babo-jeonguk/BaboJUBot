@@ -95,6 +95,41 @@ export const intendedExclusions = [
       "Windows에는 새 세션으로 나가는 명령이 없다(남은 프로그램은 process-windows.test.ts가 본다)",
   },
   {
+    report: "runtime",
+    file: "packages/runtime/src/providers/relay-drain.test.ts",
+    systems: ["windows"],
+    reason:
+      "격리 실행의 중계가 쓰는 쪽의 끝을 알리는 시험이라, Docker 격리를 지원하지 않는 Windows에서는 쓰지 않는다",
+  },
+  {
+    report: "runtime",
+    file: "packages/runtime/src/providers/process-users.test.ts",
+    systems: ["windows"],
+    reason:
+      "컨테이너 실행의 쓰는 쪽의 끝을 보는 시험이라, Docker 격리를 지원하지 않는 Windows에서는 쓰지 않는다",
+  },
+  {
+    report: "runtime",
+    file: "packages/runtime/src/providers/login-preparation-container.test.ts",
+    systems: ["windows"],
+    reason:
+      "격리 실행의 로그인 준비만 모은 파일이라, Docker 격리를 지원하지 않는 Windows에서는 쓰지 않는다(나머지는 login-preparation.test.ts가 본다)",
+  },
+  {
+    report: "files",
+    file: "packages/files/src/folder-fifo.test.ts",
+    systems: ["windows"],
+    reason:
+      "FIFO 장면만 모은 파일이라 FIFO가 없는 Windows에서는 돌지 않는다(나머지 길은 folder.test.ts가 본다)",
+  },
+  {
+    report: "files",
+    file: "packages/files/src/regular-file-fifo.test.ts",
+    systems: ["windows"],
+    reason:
+      "FIFO 장면만 모은 파일이라 FIFO가 없는 Windows에서는 돌지 않는다(나머지 길은 regular-file.test.ts가 본다)",
+  },
+  {
     report: "files",
     file: "packages/files/src/regular-file-follow.test.ts",
     systems: ["windows"],
