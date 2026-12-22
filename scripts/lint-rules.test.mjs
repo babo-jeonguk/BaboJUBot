@@ -4912,6 +4912,43 @@ test("the margin import rule leaves the engine's own tests and the support modul
     await reportedAs(code, place, marginRule, [], place);
 });
 
+// 옮긴 패키지의 시험은 네트워크 답을 소유 단계 안에서 기다려, 단계가 끝낼 때 요청도 끊긴다.
+const fetchRule = ["tests/no-unsignalled-fetch"];
+const unsignalled = diagnostic("tests/no-unsignalled-fetch", "unsignalled");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const fetchShapes = {
+  "a fetch with only a URL": [
+    `export const answer = await fetch("http://127.0.0.1:1/");\n`,
+    [unsignalled],
+  ],
+  "a fetch whose options leave out the signal": [
+    `export const answer = await fetch("http://127.0.0.1:1/", { method: "POST" });\n`,
+    [unsignalled],
+  ],
+  "a fetch whose options come from elsewhere": [
+    `const init = { method: "POST" };\nexport const answer = await fetch("http://127.0.0.1:1/", init);\n`,
+    [unsignalled],
+  ],
+  "a fetch read from globalThis without a signal": [
+    `export const answer = await globalThis.fetch("http://127.0.0.1:1/");\n`,
+    [unsignalled],
+  ],
+  "a fetch given the step's signal": [
+    `export const answer = (url, init) => owner.step("STAGE", (signal) => fetch(url, { ...init, signal }), { cancel: { endMs: 1 } });\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(fetchShapes))
+  test(`the unsignalled fetch rule judges ${shape}`, async () => {
+    for (const place of [
+      "packages/db/src/runs.test.ts",
+      "packages/files/src/folder.test.ts",
+      "packages/runtime/src/providers/codex.test.ts",
+    ])
+      await reportedAs(code, place, fetchRule, expected, `${place}: ${shape}`);
+  });
+
 // 항목이 있는지는 조회 실패 코드로 본다: existsSync는 다른 조회 실패도 "없음"으로 접는다.
 const existsRule = ["tests/no-exists-sync"];
 const existsCall = diagnostic("tests/no-exists-sync", "existsSync");

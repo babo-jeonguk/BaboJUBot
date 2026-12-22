@@ -433,6 +433,7 @@ export default defineConfig([
       "tests/owned-test-shape": "error",
       "tests/no-tick-wait": "error",
       "tests/no-margin-import": "error",
+      "tests/no-unsignalled-fetch": "error",
     },
   },
   {

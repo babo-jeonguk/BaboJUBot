@@ -2210,6 +2210,42 @@ const noMarginImport = {
   },
 };
 
+const noUnsignalledFetch = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "wait for a network answer inside an owner entry by handing fetch that entry's signal",
+    },
+    schema: [],
+    messages: {
+      unsignalled:
+        "신호 없는 `fetch`는 단계가 끝나도 요청을 끊지 못해, 답이 오지 않으면 시험이 상한 너머까지 남습니다. 소유자의 단계·획득 안에서 그 신호를 옵션 객체에 `signal`로 직접 넘기세요.",
+    },
+  },
+  create(context) {
+    /** 옵션이 다른 곳에서 오면 신호가 있는지 볼 수 없어 막는다. */
+    const signalled = (options) =>
+      options?.type === "ObjectExpression" &&
+      options.properties.some(
+        (property) =>
+          property.type === "Property" &&
+          !property.computed &&
+          property.key.type === "Identifier" &&
+          property.key.name === "signal"
+      );
+    return {
+      "CallExpression[callee.name='fetch'], CallExpression[callee.object.name='globalThis'][callee.property.name='fetch']"(
+        node
+      ) {
+        if (!signalled(node.arguments[1]))
+          context.report({ node, messageId: "unsignalled" });
+      },
+    };
+  },
+};
+
 const noExistsSync = {
   meta: {
     /** @type {"problem"} */
@@ -5327,5 +5363,6 @@ export default {
     "no-tick-wait": noTickWait,
     "no-exists-sync": noExistsSync,
     "no-margin-import": noMarginImport,
+    "no-unsignalled-fetch": noUnsignalledFetch,
   },
 };
