@@ -66,6 +66,8 @@ declare module "@babojubot/process/test-support" {
     ISOLATION_RELAY_CLOSE: Record<string, never>;
     /** 본문의 CONNECT가 답을 받기까지. */
     ISOLATION_CONNECT: Record<string, never>;
+    /** 이 조직의 터널이 열린 동안 다른 조직의 세션을 열어 요청하고 닫기까지. */
+    ISOLATION_OTHER_ORGANIZATION: Record<string, never>;
     /** 본문이 끊은 터널이 닫히기까지. */
     ISOLATION_TUNNEL_CLOSE: Record<string, never>;
     /** 중계가 터널을 스스로 끊기까지. */
@@ -1280,17 +1282,34 @@ describe("organization network allow list", () => {
       destinations: [entry],
     });
     const relay = await relayFor(org.id, org.lead.id);
-    // 다른 조직의 목록은 이 조직의 목적지를 열지 않는다.
-    const other = await relayFor(planning.id, planning.agents[0]!.id);
-    expect(await answeredOver(other.directory, destination)).toEqual({
-      status: 403,
-      refusal: "destination_not_allowed",
-    });
-    await owner.end(other);
     const openTunnel = connecting(relay.directory, destination);
     const open = await owner.within(openTunnel, "ISOLATION_CONNECT");
     expect(open.status).toBe(200);
-
+    // 이 조직의 터널이 열린 동안 다른 조직의 목록은 이 목적지를 열지 않고, 열린 터널도 그대로다. 다른 조직의 세션과 요청은 본문 단계
+    // 하나 안에서 열고 닫는다(정리에 남지 않는다).
+    expect(
+      await owner.step(
+        "ISOLATION_OTHER_ORGANIZATION",
+        (signal) =>
+          inRelaySessions(
+            parts.hub,
+            [
+              {
+                identity: {
+                  organizationId: planning.id,
+                  agentId: planning.agents[0]!.id,
+                  runId: crypto.randomUUID(),
+                },
+                required: [],
+              },
+            ],
+            signal,
+            ([session]) => answerOver(session!.directory, destination, signal),
+            "another organization's relay work failed"
+          ),
+        { cancel: { endMs: stageTierMs.step } }
+      )
+    ).toEqual({ status: 403, refusal: "destination_not_allowed" });
     expect(open.tunnel.socket.closed).toBe(false);
     const removedClose = owner.observe(
       open.tunnel.closed,
