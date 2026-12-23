@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type {
@@ -9,11 +9,34 @@ import type {
   JSONReportTestResult,
 } from "@playwright/test/reporter";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
-import type { ResourceOwner } from "@babojubot/process/test-cleanup";
-import { within } from "@babojubot/process/test-support";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import {
+  cleanupLimitMs,
+  lineMatching,
+  OutputLines,
+  stageTierMs,
+  within,
+} from "@babojubot/process/test-support";
+import { runEndedLine, testBeganLine } from "./playwright-stage-lines.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 안쪽 실행이 보고서를 쓸 폴더를 만드는 단계. */
+    PLAYWRIGHT_CHILD_FOLDER: Record<string, never>;
+    /** 안쪽 실행이 시험을 시작하거나, 시험 없이(준비 실패) 끝나기까지. */
+    PLAYWRIGHT_CHILD_READY: Record<string, never>;
+    /** 안쪽 실행이 정리까지 끝나기까지. 안쪽의 시험 칸과 소유자 칸이 이 안에서 선다. */
+    PLAYWRIGHT_CHILD_TEST: Record<string, never>;
+    /** 안쪽 실행의 종료와 출력의 끝. */
+    PLAYWRIGHT_CHILD_EXIT: Record<string, never>;
+    /** 안쪽 실행이 쓴 보고서를 읽는 단계. */
+    PLAYWRIGHT_CHILD_REPORT: Record<string, never>;
+  }
+}
 
 // 시험 하나 안에서 Playwright 실행을 따로 띄운다. 안쪽 실행이 끝난 뒤에야 보이는 것(fixture·globalSetup 정리 뒤의 상태, 종료 코드,
-// 실패 문구)을 바깥 시험이 확인할 때 쓴다(공용 서버 수명 shared-server.spec.ts, 전역 설정 정리 shared-settings.spec.ts).
+// 실패의 기록)을 바깥 시험이 확인할 때 쓴다(공용 서버 수명 shared-server.spec.ts, 전역 설정 정리 shared-settings.spec.ts, 티어 회차
+// tiered-owner.spec.ts).
 
 const cli = createRequire(import.meta.url).resolve("@playwright/test/cli");
 
@@ -42,33 +65,72 @@ export function runEnv(prefix: string, env: Record<string, string>) {
   return { ...inherited, ...env };
 }
 
+/**
+ * 안쪽 실행을 준비 → 시험 → 종료로 나눠 기다리고 그 보고서를 읽는다. 설정은 `./playwright-stage-lines.ts` 보고와 JSON 보고
+ * (`<prefix>REPORT`)를 두고, 결과 폴더는 `<prefix>OUTPUT`으로 받는다. 끝까지 돌지 못하면 그때까지의 출력과 함께 원인으로 실패한다.
+ */
 export async function runPlaywright(
-  owner: Pick<ResourceOwner, "ownChild">,
+  owner: TieredOwner,
   options: {
     config: string;
     prefix: string;
-    env: Record<string, string>;
-    timeoutMs: number;
+    /** 이 실행의 폴더(`folder`) 안의 자리를 넘길 때 함수로 준다. */
+    env?: (folder: string) => Record<string, string>;
     args?: string[];
   }
 ) {
-  const { config, prefix, env, timeoutMs, args = [] } = options;
+  const { config, prefix, env = () => ({}), args = [] } = options;
+  const folder = await owner.within(
+    owner.make("babojubot-inner-run-"),
+    "PLAYWRIGHT_CHILD_FOLDER"
+  );
+  const reportFile = path.join(folder, "report.json");
   const child = owner.ownChild(() =>
     spawn(process.execPath, [cli, "test", "--config", config, ...args], {
       cwd: path.dirname(config),
-      env: runEnv(prefix, env),
+      env: runEnv(prefix, {
+        ...env(folder),
+        [`${prefix}REPORT`]: reportFile,
+        [`${prefix}OUTPUT`]: path.join(folder, "results"),
+      }),
       stdio: ["ignore", "pipe", "pipe"],
     })
   );
-  return runToEnd(child, {
-    timeoutMs,
-    what: "안쪽 Playwright 실행",
+  let output = "";
+  for (const stream of [child.stdout, child.stderr])
+    stream.on("data", (chunk: Buffer) => (output += String(chunk)));
+  const lines = new OutputLines(child);
+  const began = lineMatching(testBeganLine);
+  const ended = lineMatching(runEndedLine);
+  // 단계마다 자기 관찰을 쓴다: 기다림이 끝나면 그 관찰의 듣기를 떼므로 다음 단계가 다시 쓰지 못한다.
+  const closed = () => owner.observe(child, "close");
+  const started = owner.observe(lines, "line", {
+    until: (args) => began(args) || ended(args),
   });
-}
-
-/** 안쪽 실행이 JSON 보고서(설정의 `json` reporter)로 남긴 결과. */
-export function readReport(file: string) {
-  return JSON.parse(readFileSync(file, "utf8")) as JSONReport;
+  const finished = owner.observe(lines, "line", { until: ended });
+  const closes = [closed(), closed(), closed()] as const;
+  try {
+    await owner.wait(started, "PLAYWRIGHT_CHILD_READY", {
+      cap: stageTierMs.boot,
+      unless: closes[0],
+    });
+    await owner.wait(finished, "PLAYWRIGHT_CHILD_TEST", {
+      cap: cleanupLimitMs,
+      unless: closes[1],
+    });
+    const [code] = await owner.wait(closes[2], "PLAYWRIGHT_CHILD_EXIT");
+    const report = JSON.parse(
+      await owner.step("PLAYWRIGHT_CHILD_REPORT", () =>
+        readFile(reportFile, "utf8")
+      )
+    ) as JSONReport;
+    return { code, output, folder, report };
+  } catch (failure) {
+    throw new Error(
+      `the inner Playwright run did not run to its end. Output so far:\n${output}`,
+      { cause: failure }
+    );
+  }
 }
 
 /** 보고서의 시험마다 제목과 실행 결과. */
@@ -83,12 +145,6 @@ export function resultsOf(suites: JSONReportSuite[] | undefined): {
     ...resultsOf(suite.suites),
   ]);
 }
-
-/**
- * 안쪽 Playwright 실행이 설정과 시험 파일을 읽고 worker(와 쓰는 시험이면 브라우저)를 띄워 첫 시험에 닿기까지의 몫. 셀 수 없는 몫이라
- * 시험이 정한 값이다. 안쪽 실행의 시한을 셈하는 시험이 이 이름을 더한다.
- */
-export const playwrightStartMs = 30_000;
 
 /**
  * `runToEnd`가 끝까지 돌지 못한 자식을 끈 뒤 그 종료와 출력 닫힘을 각각 확인하는 상한. 부르는 시험의 시한은 최악의 길(`timeoutMs` +

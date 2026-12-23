@@ -12,6 +12,7 @@ export default defineConfig({
   workers: 1,
   reporter: [
     ["line"],
+    ["../playwright-stage-lines.ts"],
     ["json", { outputFile: process.env.SHARED_SETTINGS_RUN_REPORT }],
   ],
   outputDir: process.env.SHARED_SETTINGS_RUN_OUTPUT,

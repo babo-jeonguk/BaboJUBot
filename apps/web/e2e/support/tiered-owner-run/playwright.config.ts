@@ -11,7 +11,7 @@ export default defineConfig({
   workers: 1,
   reporter: [
     ["json", { outputFile: process.env.TIERED_OWNER_RUN_REPORT }],
-    ["./stage-lines.ts"],
+    ["../playwright-stage-lines.ts"],
   ],
   outputDir: process.env.TIERED_OWNER_RUN_OUTPUT,
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],

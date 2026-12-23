@@ -2,79 +2,34 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type APIRequestContext } from "@playwright/test";
-import {
-  folderMakeMs,
-  type ResourceOwner,
-} from "@babojubot/process/test-cleanup";
-import { entryState, outerMarginMs } from "@babojubot/process/test-support";
-import { test } from "./owner.ts";
-import { sharedFakeProviders } from "../global-setup.ts";
-import {
-  playwrightStartMs,
-  readReport,
-  resultsOf,
-  runPlaywright,
-  runToEndStopMs,
-} from "./playwright-run.ts";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import { entryState } from "@babojubot/process/test-support";
+import { tieredTest } from "./owner.ts";
+import { resultsOf, runPlaywright } from "./playwright-run.ts";
 import type { Entry } from "./shared-settings-run/fixture.ts";
-import {
-  checkTimeoutMs,
-  lateSaveFixtureMs,
-} from "./shared-settings-run/limits.ts";
-import { cleanupMs, readSettings, settleMs } from "./shared-settings.ts";
+import { readSettings, settleMs } from "./shared-settings.ts";
+
+const test = tieredTest("process");
 
 // fixture 정리는 테스트가 끝난 뒤에 돌므로, `sharedSettings`를 쓰는 테스트 하나를 안쪽 Playwright 실행(shared-settings-run/)으로 띄우고 바깥 테스트가 결과·기록과 정리 뒤 설정을 본다.
 // 안쪽 실행은 이 E2E의 화면·API 서버를 같이 쓰고, 바깥 E2E는 테스트 하나씩 돌므로(playwright.config.ts `workers`) 그동안 전역 설정이 바뀌지 않는다.
-
-/**
- * 안쪽 실행 하나의 시한: Playwright·브라우저 시작, 시한 없는 fixture가 시험 시한 밖에서 쓰는 몫(전역 설정 fixture의 시작 값 읽기
- * `settleMs`와 정리 `cleanupMs`, 공용 서버의 연결 수만큼 되돌림; 가장 긴 check fixture `lateSaveFixtureMs`), 안쪽 시험 하나
- * (`checkTimeoutMs`), 여유.
- */
-const runTimeoutMs =
-  playwrightStartMs +
-  settleMs +
-  checkTimeoutMs +
-  cleanupMs(sharedFakeProviders) +
-  lateSaveFixtureMs +
-  outerMarginMs;
-// 바깥 시한은 본문이 앞뒤로 설정을 읽는 두 번(`readSettings`, 각 `settleMs`), 보고 폴더 만들기와 안쪽 실행의 최악의 길(시한 + 끈 뒤
-// 종료·출력 닫힘 확인 둘, 각 `runToEndStopMs`)에 여유를 더한다. 그 길에서도 runPlaywright가 모은 원인이 바깥 시한보다 먼저 보고된다.
-test.describe.configure({
-  timeout:
-    2 * settleMs +
-    folderMakeMs +
-    runTimeoutMs +
-    2 * runToEndStopMs +
-    outerMarginMs,
-});
 
 const config = fileURLToPath(
   new URL("./shared-settings-run/playwright.config.ts", import.meta.url)
 );
 
-async function runCheck(owner: ResourceOwner, file: string, baseURL: string) {
-  const dir = await owner.within(
-    owner.make("babojubot-settings-run-"),
-    folderMakeMs,
-    "the inner run folder was not made"
-  );
-  const reportFile = path.join(dir, "report.json");
-  const logFile = path.join(dir, "log.jsonl");
-  const { code, output } = await runPlaywright(owner, {
+async function runCheck(owner: TieredOwner, file: string, baseURL: string) {
+  const logIn = (dir: string) => path.join(dir, "log.jsonl");
+  const { code, output, folder, report } = await runPlaywright(owner, {
     config,
-    timeoutMs: runTimeoutMs,
     prefix: "SHARED_SETTINGS_RUN_",
     args: [file],
-    env: {
+    env: (dir) => ({
       SHARED_SETTINGS_RUN_URL: baseURL,
-      SHARED_SETTINGS_RUN_REPORT: reportFile,
-      SHARED_SETTINGS_RUN_LOG: logFile,
-      SHARED_SETTINGS_RUN_OUTPUT: path.join(dir, "results"),
-    },
+      SHARED_SETTINGS_RUN_LOG: logIn(dir),
+    }),
   });
-  expect(entryState(reportFile), output).toBe("present");
-  const report = readReport(reportFile);
+  const logFile = logIn(folder);
   expect(report.errors, output).toEqual([]);
   const tests = resultsOf(report.suites);
   // 안쪽 실행은 다시 시도하지 않으므로 테스트 하나에 결과 하나다.
