@@ -373,6 +373,9 @@ const handPolls = {
   "a Date.now deadline checked in a loop body that throws": `const deadline = Date.now() + 1000;\nfor (;;) {\n  if (await ready()) return;\n  if (Date.now() > deadline) throw new Error("late");\n  await pause();\n}\n`,
   "a performance.now deadline checked in a loop body that breaks": `const end = performance.now() + 1000;\nwhile (!done()) {\n  if (performance.now() >= end) {\n    stop();\n    break;\n  }\n  await next();\n}\n`,
   "a Date.now deadline checked in a loop body that returns": `async function wait(deadline) {\n  do {\n    if (Date.now() > deadline) return false;\n  } while (!(await ready()));\n  return true;\n}\n`,
+  "a Date.now deadline whose else branch throws in a loop body": `for (;;) {\n  if (Date.now() < deadline) await next();\n  else throw new Error("late");\n}\n`,
+  "a performance.now deadline whose else block breaks in a loop body": `while (!done()) {\n  if (performance.now() < end) {\n    await next();\n  } else {\n    break;\n  }\n}\n`,
+  "a Date.now check whose else branch only records in a loop body": `while (!done()) {\n  if (Date.now() < late) await next();\n  else slow.push(item);\n}\n`,
   "a Date.now read in a loop body": `while (!done()) {\n  stamps.push(Date.now());\n  await next();\n}\n`,
   "a Date.now check in a loop body that only records": `while (!done()) {\n  if (Date.now() > late) slow.push(item);\n  await next();\n}\n`,
   "a Date.now check that exits a callback inside a loop": `while (!done()) {\n  items.forEach((item) => {\n    if (Date.now() > late) return;\n    item();\n  });\n  await next();\n}\n`,
@@ -446,6 +449,13 @@ const handPollReports = {
   "a Date.now deadline checked in a loop body that returns": [
     diagnostic("product/no-hand-poll", "deadline"),
   ],
+  "a Date.now deadline whose else branch throws in a loop body": [
+    diagnostic("product/no-hand-poll", "deadline"),
+  ],
+  "a performance.now deadline whose else block breaks in a loop body": [
+    diagnostic("product/no-hand-poll", "deadline"),
+  ],
+  "a Date.now check whose else branch only records in a loop body": [],
   "a Date.now read in a loop body": [],
   "a Date.now check in a loop body that only records": [],
   "a Date.now check that exits a callback inside a loop": [],

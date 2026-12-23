@@ -2400,7 +2400,7 @@ const noHandPoll = {
         if (
           loopAround(node) &&
           readsClock(sourceCode, node.test) &&
-          exitsLoop(node.consequent)
+          (exitsLoop(node.consequent) || exitsLoop(node.alternate))
         )
           context.report({ node: node.test, messageId: "deadline" });
       },
