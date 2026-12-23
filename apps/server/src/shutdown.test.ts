@@ -1,6 +1,6 @@
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { closeStarted, type Started } from "./shutdown.ts";
+import { closeStarted, type FailedStep, type Started } from "./shutdown.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { eventuallyMs, neverAborted } from "../test/support.ts";
 
@@ -17,11 +17,11 @@ function resource(name: string, calls: string[], error?: Error) {
   };
 }
 function reporter() {
-  const reports: [string, unknown][] = [];
+  const reports: [FailedStep, unknown][] = [];
   return {
     reports,
-    report: (message: string, error: unknown) =>
-      void reports.push([message, error]),
+    report: (step: FailedStep, error: unknown) =>
+      void reports.push([step, error]),
   };
 }
 
@@ -66,7 +66,7 @@ describe("closeStarted", () => {
     );
     expect(ok).toBe(false);
     expect(calls).toEqual(["server", "database"]);
-    expect(reports).toEqual([["[server] closing the server failed", error]]);
+    expect(reports).toEqual([[{ stage: "close", resource: "server" }, error]]);
   });
 
   it("reports a database that fails to close", async () => {
@@ -82,7 +82,9 @@ describe("closeStarted", () => {
     );
     expect(ok).toBe(false);
     expect(calls).toEqual(["server", "database"]);
-    expect(reports).toEqual([["[server] closing the database failed", error]]);
+    expect(reports).toEqual([
+      [{ stage: "close", resource: "database" }, error],
+    ]);
   });
 
   it("reports both failures when the server and the database fail to close", async () => {
@@ -99,10 +101,10 @@ describe("closeStarted", () => {
     );
     expect(ok).toBe(false);
     expect(calls).toEqual(["server", "database"]);
-    // 진단은 원인 코드만 남기므로(main.ts) 어느 닫기가 실패했는지는 문구가 가른다. 같은 코드여도 둘을 구분한다.
+    // 진단은 원인 코드만 남기므로(main.ts) 어느 닫기가 실패했는지는 보고한 단계가 가른다. 같은 코드여도 둘을 구분한다.
     expect(reports).toEqual([
-      ["[server] closing the server failed", serverError],
-      ["[server] closing the database failed", databaseError],
+      [{ stage: "close", resource: "server" }, serverError],
+      [{ stage: "close", resource: "database" }, databaseError],
     ]);
   });
 
@@ -154,6 +156,6 @@ describe("closeStarted", () => {
     const error = new Error("start failed");
     const ok = await closeStarted(Promise.reject(error), report);
     expect(ok).toBe(false);
-    expect(reports).toEqual([["[server] start failed", error]]);
+    expect(reports).toEqual([[{ stage: "start" }, error]]);
   });
 });
