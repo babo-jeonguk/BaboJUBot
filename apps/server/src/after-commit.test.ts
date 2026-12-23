@@ -7,7 +7,16 @@ import { describe, expect, it, vi } from "vitest";
 import { applyAfterCommit, completeStored } from "./after-commit.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-const owner = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 커밋 뒤 할 일 적용(`applyAfterCommit`)이 끝나기까지. */
+    AFTER_COMMIT_APPLY: Record<string, never>;
+    /** 저장된 결과를 적용하고 값으로 마무리(`completeStored`)하기까지. */
+    AFTER_COMMIT_COMPLETE: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "quick" });
 
 const event = (id: number): Event => ({
   id,
@@ -56,14 +65,16 @@ describe("applyAfterCommit", () => {
     const errors = ownedSpy(owner, () =>
       vi.spyOn(console, "error").mockImplementation(() => {})
     );
-    const result = await completeStored(
-      {
-        ...f.deps,
-        ensureWorkspace: async () => {
-          throw new Error("disk unavailable");
+    const result = await owner.step("AFTER_COMMIT_COMPLETE", () =>
+      completeStored(
+        {
+          ...f.deps,
+          ensureWorkspace: async () => {
+            throw new Error("disk unavailable");
+          },
         },
-      },
-      stored({ id: "saved" }, { events: [event(1)], woken: ["lead"] })
+        stored({ id: "saved" }, { events: [event(1)], woken: ["lead"] })
+      )
     );
     expect(result).toEqual({ kind: "ok", value: { id: "saved" } });
     expect(f.calls).toEqual(["publish 1", "kick lead"]);
@@ -78,12 +89,14 @@ describe("applyAfterCommit", () => {
     fakeClock(owner);
     const f = fakes();
     const applied = awaitedLater(
-      applyAfterCommit(f.deps, {
-        events: [event(1), event(2)],
-        cancellation: { reason: "owner_interrupt", runIds: ["r1"] },
-        resumedOrganizationId: "A",
-        woken: ["lead", "worker"],
-      })
+      owner.step("AFTER_COMMIT_APPLY", () =>
+        applyAfterCommit(f.deps, {
+          events: [event(1), event(2)],
+          cancellation: { reason: "owner_interrupt", runIds: ["r1"] },
+          resumedOrganizationId: "A",
+          woken: ["lead", "worker"],
+        })
+      )
     );
     // 재개 처리를 풀기 전에 가짜 시계의 타이머와 microtask를 다 돌린다. 재개를 기다리지 않고 microtask나 가짜 시계의 타이머로 촉진하는
     // 틀린 구현이면 이때 이미 촉진이 있다. 실제 시계나 입출력으로 미루는 틀린 구현은 이 판정이 잡지 못한다.
@@ -104,12 +117,14 @@ describe("applyAfterCommit", () => {
 
   it("signals a settings change first and kicks agents waiting for a freed provider last", async () => {
     const f = fakes();
-    await applyAfterCommit(f.deps, {
-      events: [],
-      woken: ["lead"],
-      settingsChanged: true,
-      providersFreed: ["fake-2"],
-    });
+    await owner.step("AFTER_COMMIT_APPLY", () =>
+      applyAfterCommit(f.deps, {
+        events: [],
+        woken: ["lead"],
+        settingsChanged: true,
+        providersFreed: ["fake-2"],
+      })
+    );
     expect(f.calls).toEqual([
       "settings changed",
       "kick lead",
@@ -119,7 +134,9 @@ describe("applyAfterCommit", () => {
 
   it("does only what the stored result asks for", async () => {
     const f = fakes();
-    await applyAfterCommit(f.deps, { events: [event(3)], woken: ["lead"] });
+    await owner.step("AFTER_COMMIT_APPLY", () =>
+      applyAfterCommit(f.deps, { events: [event(3)], woken: ["lead"] })
+    );
     expect(f.calls).toEqual(["publish 3", "kick lead"]);
   });
 });
@@ -187,7 +204,9 @@ describe("applyAfterCommit when an effect fails", () => {
       };
 
       expect(
-        await completeStored(deps, stored({ id: "saved" }, { ...everything }))
+        await owner.step("AFTER_COMMIT_COMPLETE", () =>
+          completeStored(deps, stored({ id: "saved" }, { ...everything }))
+        )
       ).toEqual({ kind: "ok", value: { id: "saved" } });
       expect(f.calls).toEqual(all);
       // 진단에는 오류 문구 대신 원인 코드를 남긴다(CODING_STANDARDS.md#제품-코드).
@@ -203,17 +222,19 @@ describe("applyAfterCommit when an effect fails", () => {
     ownedSpy(owner, () => vi.spyOn(console, "error")).mockImplementation(() => {
       throw new Error("log sink unavailable");
     });
-    await applyAfterCommit(
-      {
-        ...f.deps,
-        hub: {
-          ...f.deps.hub,
-          publish: () => {
-            throw new Error("hub down");
+    await owner.step("AFTER_COMMIT_APPLY", () =>
+      applyAfterCommit(
+        {
+          ...f.deps,
+          hub: {
+            ...f.deps.hub,
+            publish: () => {
+              throw new Error("hub down");
+            },
           },
         },
-      },
-      { ...everything }
+        { ...everything }
+      )
     );
     expect(f.calls).toEqual(all.slice(1));
   });
@@ -223,14 +244,20 @@ describe("completeStored", () => {
   it("applies what comes after a successful save and returns only the value", async () => {
     const f = fakes();
     expect(
-      await completeStored(f.deps, stored({ id: "x" }, { events: [event(4)] }))
+      await owner.step("AFTER_COMMIT_COMPLETE", () =>
+        completeStored(f.deps, stored({ id: "x" }, { events: [event(4)] }))
+      )
     ).toEqual({ kind: "ok", value: { id: "x" } });
     expect(f.calls).toEqual(["publish 4"]);
   });
 
   it("applies nothing for a refusal", async () => {
     const f = fakes();
-    expect(await completeStored(f.deps, refused("not_found"))).toEqual({
+    expect(
+      await owner.step("AFTER_COMMIT_COMPLETE", () =>
+        completeStored(f.deps, refused("not_found"))
+      )
+    ).toEqual({
       kind: "refused",
       reason: "not_found",
     });

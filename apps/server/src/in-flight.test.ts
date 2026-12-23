@@ -8,15 +8,28 @@ import {
   awaitedLater,
 } from "@babojubot/process/test-cleanup";
 import { describe, expect, it, vi } from "vitest";
-import {
-  eventuallyMs,
-  fakeClock,
-  neverAborted,
-  ownedStep,
-} from "../test/support.ts";
+import { stageTierMs } from "@babojubot/process/test-support";
+import { fakeClock, neverAborted } from "../test/support.ts";
 import { InFlight, trackHandlers } from "./in-flight.ts";
 
-const owner = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 요청 하나를 보내고 응답 본문을 다 읽기까지. */
+    IN_FLIGHT_REQUEST: Record<string, never>;
+    /** 붙잡은 처리기가 요청에 닿기까지. */
+    IN_FLIGHT_HANDLER_ENTERED: Record<string, never>;
+    /** 보낸 요청의 답이 도착하기까지. */
+    IN_FLIGHT_REQUEST_ENDED: Record<string, never>;
+    /** 센 요청이 모두 빠지기를 기다리기까지. */
+    IN_FLIGHT_IDLE: Record<string, never>;
+    /** 센 요청이 모두 빠진 뒤 남은 연결을 닫기까지. */
+    IN_FLIGHT_CLOSE: Record<string, never>;
+    /** 큰 응답을 쓰는 처리기가 응답을 쓰기 시작하기까지. */
+    IN_FLIGHT_RESPONSE_SENT: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "process" });
 
 async function serve(app: express.Express) {
   const server = await acquireListener(
@@ -57,29 +70,22 @@ describe("trackHandlers", () => {
     );
     const url = await serve(app);
     // 요청은 서버보다 늦게 얻어 서버보다 먼저 놓인다.
-    const answered = owner.acquire(
-      async () => (await fetch(url + path)).text(),
-      "ends by itself",
-      `GET ${path}`,
-      { startMs: eventuallyMs }
+    const answered = awaitedLater(
+      owner.acquire(
+        async (signal) => (await fetch(url + path, { signal })).text(),
+        "ends by itself",
+        `GET ${path}`,
+        { cancel: { endMs: stageTierMs.step } }
+      )
     );
-    await held.entered.arrived(
-      eventuallyMs,
-      "the handler was not entered",
-      answered
-    );
+    await owner.wait(held.entered.arrived, "IN_FLIGHT_HANDLER_ENTERED", {
+      unless: answered,
+    });
     expect(inFlight.pending()).toEqual([`GET ${path}`]);
     held.release();
     // 응답의 끝은 받는 쪽이 본문을 받은 뒤에 서버에 알려질 수 있어, 답을 받은 뒤에도 요청이 빠지기를 기다린다.
-    expect(
-      await owner.within(answered, eventuallyMs, `GET ${path} did not end`)
-    ).toBe("ok");
-    await ownedStep(
-      owner,
-      "the request to stop being counted",
-      () => inFlight.idle(),
-      eventuallyMs
-    );
+    expect(await owner.within(answered, "IN_FLIGHT_REQUEST_ENDED")).toBe("ok");
+    await owner.step("IN_FLIGHT_IDLE", () => inFlight.idle());
     expect(inFlight.pending()).toEqual([]);
   });
 
@@ -101,14 +107,13 @@ describe("trackHandlers", () => {
     const url = await serve(app);
     for (const path of ["before", "after"])
       expect(
-        await ownedStep(
-          owner,
-          `GET /${path}`,
-          async () => (await fetch(`${url}/${path}`)).json(),
-          eventuallyMs
+        await owner.step(
+          "IN_FLIGHT_REQUEST",
+          async (signal) => (await fetch(`${url}/${path}`, { signal })).json(),
+          { cancel: { endMs: stageTierMs.step } }
         )
       ).toEqual({ caught: path });
-    await inFlight.idle();
+    await owner.step("IN_FLIGHT_IDLE", () => inFlight.idle());
   });
 });
 
@@ -137,30 +142,25 @@ describe("stopping while a request fails", () => {
       "the test HTTP server"
     );
     const url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
-    const answered = owner.acquire(
-      async () => (await fetch(url + "/fails")).status,
-      "ends by itself",
-      "GET /fails",
-      { startMs: eventuallyMs }
+    const answered = awaitedLater(
+      owner.acquire(
+        async (signal) => (await fetch(url + "/fails", { signal })).status,
+        "ends by itself",
+        "GET /fails",
+        { cancel: { endMs: stageTierMs.step } }
+      )
     );
-    await entered.arrived(
-      eventuallyMs,
-      "the handler was not entered",
-      answered
-    );
+    await owner.wait(entered.arrived, "IN_FLIGHT_HANDLER_ENTERED", {
+      unless: answered,
+    });
     // 끄기처럼: 센 일이 모두 끝나면 곧 남은 연결을 모두 닫는다.
     const closed = awaitedLater(
-      ownedStep(
-        owner,
-        "idle, then closing the connections",
-        () => inFlight.idle().then(() => server.closeAllConnections()),
-        eventuallyMs
+      owner.step("IN_FLIGHT_CLOSE", () =>
+        inFlight.idle().then(() => server.closeAllConnections())
       )
     );
     fail.open();
-    expect(
-      await owner.within(answered, eventuallyMs, "GET /fails did not end")
-    ).toBe(500);
+    expect(await owner.within(answered, "IN_FLIGHT_REQUEST_ENDED")).toBe(500);
     await closed;
   });
 
@@ -183,17 +183,12 @@ describe("stopping while a request fails", () => {
     );
     client.pause();
     client.write(`GET /large HTTP/1.1\r\nHost: ${url.host}\r\n\r\n`);
-    await sent.arrived(eventuallyMs, "the handler did not send the response");
+    await owner.wait(sent.arrived, "IN_FLIGHT_RESPONSE_SENT");
 
     // 처리기는 끝났지만 응답이 닫히지 않았으므로 그 요청은 이름으로 남는다.
     expect(inFlight.pending()).toEqual(["GET /large"]);
     client.destroy();
-    await ownedStep(
-      owner,
-      "the request to stop being counted after the client left",
-      () => inFlight.idle(),
-      eventuallyMs
-    );
+    await owner.step("IN_FLIGHT_IDLE", () => inFlight.idle());
   });
 });
 
@@ -244,9 +239,10 @@ describe("counting tracked work", () => {
     const flight = new InFlight();
     await flight.track(() => Promise.resolve(), "done");
     expect(flight.pending()).toEqual([]);
-    await flight
-      .track(() => Promise.reject(new Error("failed")), "failed")
-      .catch((error: unknown) => error);
+    const failed = new Error("failed");
+    await expect(
+      flight.track(() => Promise.reject(failed), "failed")
+    ).rejects.toBe(failed);
     expect(flight.pending()).toEqual([]);
   });
 });
