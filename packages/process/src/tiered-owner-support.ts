@@ -247,6 +247,8 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
 /** `taken`: 기다림이 본문에 넘긴 실패를 받는다. 그 실패가 도착의 거절이면 정리는 다시 알리지 않는다. */
 type Observing = {
   arrived: Promise<unknown>;
+  /** 부른 쪽이 이름을 준 도착(promise 관찰)의 이름. 그 도착을 기다린 단계의 시한 실패가 `waiting`에 싣는다. */
+  what?: string;
   detach?: () => void;
   taken?: (failure: unknown) => void;
 };
@@ -633,24 +635,27 @@ export function tieredRoundsOn(
   /**
    * 본문의 기다림 하나: 상한은 `min(cap, 남은 예산)`이다. 단계 시한은 `cap`이 남은 예산보다 짧을 때만 걸고, 아니면 본문 기한이 낸다.
    * `capMs`가 없으면 기다리는 일이 자기 시한을 가진다. 일(`work`)은 판정을 모두 지난 뒤에 시작한다. 기다린 일의 늦은 끝은 정리가
-   * 확인하므로 기한은 그 결과만 받는다.
+   * 확인하므로 기한은 그 결과만 받는다. 이름 있는 도착을 기다리면(`awaited`) 단계 시한의 실패도 그것을 기다렸다고 `waiting`에 적는다.
    */
   async function bodyWait<T>(
     stage: BareStageCode,
     capMs: number | undefined,
-    what: string | undefined,
+    naming: string | { awaited: string } | undefined,
     work: () => Promise<T>,
     ownMs?: number
   ): Promise<T> {
     if (capMs !== undefined) refuseCap(stage, capMs);
     const owning = core.open();
     const body = liveBody(owning);
+    const what = typeof naming === "object" ? naming.awaited : naming;
     const named = what === undefined ? {} : { what };
+    const stageWaiting =
+      typeof naming === "object" ? [{ code: stage, what: naming.awaited }] : [];
     const waited = async () => {
       const ended = await body.deadline.within(
         capMs !== undefined && capMs < body.deadline.remainingMs()
           ? withinOn(clock, outcomeOf(work()), capMs, () =>
-              stageTimeout(stage, capMs, what, owning)
+              stageTimeout(stage, capMs, what, owning, stageWaiting)
             )
           : outcomeOf(work()),
         stage,
@@ -875,6 +880,7 @@ export function tieredRoundsOn(
       );
     });
     return observation(arrival, {
+      what,
       taken: (failure) => {
         if (refused && failure === refused.reason) taken = true;
       },
@@ -1043,7 +1049,9 @@ export function tieredRoundsOn(
       const parts = ending?.observing
         ? [observing, ending.observing]
         : [observing];
-      return bodyWait(stage, cap, undefined, () =>
+      const naming =
+        observing.what === undefined ? undefined : { awaited: observing.what };
+      return bodyWait(stage, cap, naming, () =>
         Promise.race([
           // 관찰의 형 인수는 그 관찰을 만든 입구가 정했다.
           observing.arrived as Promise<T>,

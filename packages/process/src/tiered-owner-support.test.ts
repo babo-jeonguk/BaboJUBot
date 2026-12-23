@@ -262,6 +262,68 @@ it("gives a step's value back and fails a step and an arrival wait at their caps
   await finish("failed");
 });
 
+// 이름은 기다린 도착의 것이다: 함께 지켜본 끝(`unless`)은 기다린 것이 아니다.
+it("names the awaited arrival, not the end it watches, when a wait for a named arrival fails at its cap", async () => {
+  const { clock, owner, finish } = opened();
+  const arriving = awaitedLater(
+    owner.wait(
+      owner.observe(
+        new Promise<never>(() => {}),
+        "an arrival that never comes"
+      ),
+      "TIERED_ARRIVAL",
+      {
+        cap: 2_000,
+        unless: owner.observe(
+          new Promise<never>(() => {}),
+          "an end that never comes"
+        ),
+      }
+    )
+  );
+  clock.advance(2_000);
+  await expect(arriving).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TIERED_ARRIVAL",
+      subject: {},
+      ms: 2_000,
+      waiting: [
+        { code: "TIERED_ARRIVAL", what: "an arrival that never comes" },
+      ],
+      inProgress: [],
+    })
+  );
+  await finish("failed");
+});
+
+it("names the awaited arrival when the test's budget ends a wait for a named arrival before its cap", async () => {
+  const { clock, owner, finish } = opened();
+  clock.advance(bodyTierMs.quick - 10_000);
+  const arriving = awaitedLater(
+    owner.wait(
+      owner.observe(
+        new Promise<never>(() => {}),
+        "an arrival that never comes"
+      ),
+      "TIERED_ARRIVAL"
+    )
+  );
+  clock.advance(10_000);
+  await expect(arriving).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "test",
+      tier: "quick",
+      ms: bodyTierMs.quick,
+      waiting: [
+        { code: "TIERED_ARRIVAL", what: "an arrival that never comes" },
+      ],
+      inProgress: [],
+    })
+  );
+  await finish("failed");
+});
+
 it("reports the failure of a step's work that fails after its cap ended the wait", async () => {
   const { clock, owner, finish } = opened();
   let failWork!: (failure: Error) => void;
@@ -2264,7 +2326,9 @@ it("stops a wait of a round under test by the real guard of a fake-clock outer r
       budget: "stage",
       stage: "TESTED_ROUND_WAIT",
       ms: stageTierMs.step,
-      waiting: [{ code: "TIERED_ARRIVAL" }],
+      waiting: [
+        { code: "TIERED_ARRIVAL", what: "an arrival that never comes" },
+      ],
     })
   );
   await outerRounds.finish("failed");
@@ -2281,7 +2345,9 @@ it("guards a wait of a round under test on the outer clock only while the outer 
     failureOf(StageTimeout, {
       budget: "stage",
       stage: "TESTED_ROUND_WAIT",
-      waiting: [{ code: "TIERED_ARRIVAL" }],
+      waiting: [
+        { code: "TIERED_ARRIVAL", what: "an arrival that never comes" },
+      ],
     })
   );
   outerClock.advance(bodyTierMs.quick - stageTierMs.step - 1_000);
@@ -2297,7 +2363,12 @@ it("guards a wait of a round under test on the outer clock only while the outer 
     failureOf(StageTimeout, {
       budget: "test",
       tier: "quick",
-      waiting: [{ code: "TESTED_ROUND_WAIT", what: "TIERED_ARRIVAL" }],
+      waiting: [
+        {
+          code: "TESTED_ROUND_WAIT",
+          what: "TIERED_ARRIVAL: an arrival that never comes",
+        },
+      ],
     })
   );
   await outerRounds.finish("failed");

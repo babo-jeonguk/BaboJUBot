@@ -493,6 +493,15 @@ it("fails at the settings signal it waited for when the providers keep checking 
         body: {
           providers: [
             { id: "held", readiness: { checking: true, reason: null } },
+            { id: "ready", readiness: { checking: false, reason: null } },
+            {
+              id: "unchecked",
+              readiness: { checking: false, reason: "not_checked" },
+            },
+            {
+              id: "refused",
+              readiness: { checking: false, reason: "program_missing" },
+            },
           ],
         },
       })
@@ -507,7 +516,13 @@ it("fails at the settings signal it waited for when the providers keep checking 
     stage: "SETTINGS_CHANGE",
     subject: {},
     ms: stageTierMs.step,
-    waiting: [],
+    // 확인을 마친 연결은 빠지고, 아직 확인 중이거나 확인하지 않은 연결만 그 상태와 함께 남는다.
+    waiting: [
+      {
+        code: "SETTINGS_CHANGE",
+        what: "a settings signal while held (checking), unchecked (not_checked) settle",
+      },
+    ],
     inProgress: [
       {
         kind: "step",
