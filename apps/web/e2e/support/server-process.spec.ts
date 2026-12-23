@@ -340,9 +340,11 @@ test("a Postgres that outlives its removed lock file is not killed and keeps the
     ServerProcessFailure,
     folderKept(folder, { kind: "processes_left", pids: [postgresPid] })
   );
-  // 정리도 같은 끝의 실패를 받는다(놓기는 한 번이다).
+  // 정리도 같은 끝의 실패를 모두 받는다(놓기는 한 번이다).
   const cleaned = await fake.cleanedUp();
-  expect(failureNodes(cleaned.cleanup)).toContain(postgresLeft);
+  expect(failureNodes(cleaned.cleanup)).toEqual(
+    expect.arrayContaining([postgresLeft, kept])
+  );
   expect(alive(postgresPid)).toBe(true);
   expect(cleaned.kept).toBe("present");
 });
