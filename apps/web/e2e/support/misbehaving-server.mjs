@@ -23,13 +23,9 @@ const postgres = spawn(
   }
 );
 postgres.unref();
-// 이 사용자가 상태를 물을 수 없는 시스템 프로세스의 번호를 적는다. 멈출 때 잠금 파일을 지워 신호의 대상이 되지 않게 한다.
+// Node가 받는 번호(32비트)를 넘어, 상태를 묻는 일이 언제나 실패하고 어떤 프로세스도 가리키지 않는다.
 const lockedPid =
-  process.env.MISBEHAVE === "unanswerable-postgres"
-    ? process.platform === "win32"
-      ? 4
-      : 1
-    : postgres.pid;
+  process.env.MISBEHAVE === "unanswerable-postgres" ? 2 ** 32 : postgres.pid;
 writeFileSync(
   path.join(dataDir, "postmaster.pid"),
   `${lockedPid}\n${dataDir}\n`
