@@ -1342,21 +1342,29 @@ const realTimeBounds = (): StreamBounds => (waiting, kind, ms, signal) => {
  * 이미 걸린 사건 하나를 소유자의 관찰로 기다린다. 기다림이 끝나면 듣기를 떼고, 뗀 듣기의 멈춤은 받지 않은 실패로 남기지 않는다.
  * 사건을 놓친 실패(연결이 닫힘 등)는 그대로 기다림의 실패다.
  */
-function ownedArrival<T>(
+async function ownedArrival<T>(
   owner: Pick<TieredOwner, "observe" | "wait">,
   waiting: (stopped: AbortSignal) => Promise<T>,
   what: string,
   stage: Parameters<TieredOwner["wait"]>[1]
 ) {
   const ended = new AbortController();
-  const arrived = waiting(ended.signal).catch((reason: unknown) => {
-    if (ended.signal.aborted && reason === ended.signal.reason)
-      return new Promise<never>(() => {});
-    throw reason;
-  });
-  return owner
-    .wait(owner.observe(arrived, what), stage)
-    .finally(() => ended.abort());
+  // 듣기를 건 뒤의 모든 길(관찰 등록의 거절 포함)이 듣기를 뗀다.
+  try {
+    return await owner.wait(
+      owner.observe(
+        waiting(ended.signal).catch((reason: unknown) => {
+          if (ended.signal.aborted && reason === ended.signal.reason)
+            return new Promise<never>(() => {});
+          throw reason;
+        }),
+        what
+      ),
+      stage
+    );
+  } finally {
+    ended.abort();
+  }
 }
 
 type TieredStreamOwner = Pick<
