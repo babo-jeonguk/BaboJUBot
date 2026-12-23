@@ -1,18 +1,26 @@
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import { runnerTestMs } from "@babojubot/process/test-support";
 import { test } from "./owner.ts";
 import { resultsOf, runPlaywright } from "./playwright-run.ts";
+import { suiteMetadata } from "./suite-context.ts";
 
 const childConfig = fileURLToPath(
   new URL("./tiered-owner-run/playwright.config.ts", import.meta.url)
 );
 
 /** 안쪽 Playwright로 시험 파일 하나를 돌려 시험마다 상태·실패 수·기록을 돌려준다. */
-async function childRun(owner: TieredOwner, file: string) {
+async function childRun(
+  owner: TieredOwner,
+  file: string,
+  suite: unknown = suiteMetadata("e2e").testSuite
+) {
   const { code, output, report } = await runPlaywright(owner, {
     config: childConfig,
     prefix: "TIERED_OWNER_RUN_",
+    env: (): Record<string, string> =>
+      suite === null ? {} : { TIERED_OWNER_RUN_SUITE: JSON.stringify(suite) },
     args: [file],
   });
   return {
@@ -109,4 +117,40 @@ test("refuses at its cleanup a test whose runner timeout is not its tier's", asy
       },
     ],
   });
+});
+
+test("refuses before its body a test whose suite declares no context or a smaller tier", async ({
+  owner,
+}) => {
+  const smaller = {
+    name: "smaller",
+    tier: "quick",
+    owner: { test: true, suite: true },
+  };
+  const runs = await Promise.all(
+    [null, smaller].map((suite) => childRun(owner, "refused.check.ts", suite))
+  );
+  expect(
+    runs.map(({ code, tests }) => ({ code, tests })),
+    runs.map(({ output }) => output).join("\n")
+  ).toEqual(
+    ["SUITE_UNDECLARED", "SUITE_TIER"].map((refusal) => ({
+      code: 1,
+      tests: [
+        {
+          title: "runs in a suite that does not cover its tier",
+          status: "failed",
+          errors: 1,
+          round: [
+            {
+              tier: "process",
+              runnerMs: runnerTestMs("process"),
+              failures: [refusal],
+            },
+          ],
+          received: [],
+        },
+      ],
+    }))
+  );
 });

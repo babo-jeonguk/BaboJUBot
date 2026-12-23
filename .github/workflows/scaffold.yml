@@ -102,12 +102,11 @@ jobs:
     needs: changes
     # 로컬 개발 환경과 같은 Ubuntu LTS를 사용하고 OS 판 변경은 별도로 검증한다.
     runs-on: ubuntu-24.04
-    # 가장 긴 갈래(E2E)의 step 시한 합(Chromium 설치 12 + E2E 12)에 준비·보고 5분을 더한다.
-    timeout-minutes: 29
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        script: [typecheck, lint, build, "test:e2e"]
+        script: [typecheck, lint, build]
     env:
       RUN: ${{ needs.changes.outputs.code == 'true' }}
     steps:
@@ -127,10 +126,6 @@ jobs:
           cache: true
       - if: env.RUN == 'true'
         run: pnpm install --frozen-lockfile
-      # E2E만 프로세스를 띄운다. build는 그 스크립트가 같은 빌드를 돌린다.
-      - name: Build the supervisor
-        if: env.RUN == 'true' && matrix.script == 'test:e2e'
-        run: pnpm --filter @babojubot/process run build
       # clippy는 링크하지 않아 세 OS 대상 모두 여기서 검사한다. Rust 시험은 이 시스템 것만 돌고 macOS·Windows는 그 시스템의
       # runtime job이 돌린다.
       - name: Check the supervisor's Rust source
@@ -143,29 +138,58 @@ jobs:
             cargo clippy --locked --release --all-targets --target "$target" -- -D warnings
           done
           cargo test --locked
+      - if: env.RUN == 'true'
+        run: pnpm run ${{ matrix.script }}
+  # 병합에 필요한 상태(`ci / test:e2e`)라 Markdown만 바뀌어도 job은 돌고 step이 건너뛴다.
+  test-e2e-linux:
+    name: ci / test:e2e
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      RUN: ${{ needs.changes.outputs.code == 'true' }}
+    steps:
+      - if: env.RUN != 'true'
+        run: echo "Markdown만 바뀌어 test:e2e를 건너뜁니다."
+      - if: env.RUN == 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+      - if: env.RUN == 'true'
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+      - if: env.RUN == 'true'
+        uses: pnpm/action-setup@v6.1.0
+        with:
+          cache: true
+      - if: env.RUN == 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Build the supervisor
+        if: env.RUN == 'true'
+        run: pnpm --filter @babojubot/process run build
       # Playwright는 브라우저 내려받기를 스스로 5번까지 시도하고 실패한 시도의 파일을 지운다(playwright-core
       # downloadBrowserWithProgressBar). 시스템 의존성은 apt가 받으므로 apt의 받기 재시도만 켠다.
       - name: Let apt retry transient download failures
-        if: env.RUN == 'true' && matrix.script == 'test:e2e'
+        if: env.RUN == 'true'
         run: echo 'Acquire::Retries "2";' | sudo tee /etc/apt/apt.conf.d/zzz-babojubot-retries
       - name: Install Chromium and system dependencies
-        if: env.RUN == 'true' && matrix.script == 'test:e2e'
+        if: env.RUN == 'true'
         timeout-minutes: 12
         # 시도마다 번호와 오류를 로그에 남긴다.
         env:
           DEBUG: pw:install
         run: pnpm --filter @babojubot/web exec playwright install --with-deps chromium
-      - if: env.RUN == 'true' && matrix.script != 'test:e2e'
-        run: pnpm run ${{ matrix.script }}
+      # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 440 s는 main run 51342028880·51205130838·51205064481의 최댓값이다.
       - name: Run E2E
-        if: env.RUN == 'true' && matrix.script == 'test:e2e'
-        timeout-minutes: 12
-        run: pnpm run test:e2e
+        if: env.RUN == 'true'
+        timeout-minutes: 23
+        run: pnpm --filter @babojubot/web run test:e2e
       - name: Check E2E report
-        if: ${{ !cancelled() && env.RUN == 'true' && matrix.script == 'test:e2e' }}
+        if: ${{ !cancelled() && env.RUN == 'true' }}
         run: node scripts/check-e2e-report.mjs --os linux apps/web/test-results/e2e-report.json
       - name: Keep failed E2E traces
-        if: failure() && env.RUN == 'true' && matrix.script == 'test:e2e'
+        if: failure() && env.RUN == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: e2e-failure-${{ github.run_id }}-${{ github.run_attempt }}
@@ -177,7 +201,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 21
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -192,8 +216,12 @@ jobs:
           cache: true
       - run: pnpm install --frozen-lockfile
       - name: Run unit tests
-        timeout-minutes: 12
-        run: pnpm --filter @babojubot/contracts --filter @babojubot/core --filter @babojubot/web run test
+        timeout-minutes: 5
+        run: pnpm --filter @babojubot/contracts --filter @babojubot/core run test
+      # 프로세스를 띄우는 시험이 있어 티어 식으로 센다. 평소 몫 14 s는 main 최근 CI 3회의 최댓값이다.
+      - name: Run web tests
+        timeout-minutes: 11
+        run: pnpm --filter @babojubot/web run test
       - name: Check test counts
         if: ${{ !cancelled() }}
         run: node scripts/check-test-reports.mjs --expect contracts,core,web
@@ -555,7 +583,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 52
+    timeout-minutes: 46
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -587,7 +615,7 @@ jobs:
           DEBUG: pw:install
         run: pnpm --filter @babojubot/web exec playwright install chromium
       - name: Run E2E
-        timeout-minutes: 25
+        timeout-minutes: 19
         run: pnpm --filter @babojubot/web exec playwright test --shard=1/2
       - name: Keep E2E report
         if: ${{ !cancelled() }}
@@ -611,7 +639,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -633,7 +661,7 @@ jobs:
           DEBUG: pw:install
         run: pnpm --filter @babojubot/web exec playwright install chromium
       - name: Run E2E
-        timeout-minutes: 25
+        timeout-minutes: 20
         run: pnpm --filter @babojubot/web exec playwright test --shard=2/2
       - name: Keep E2E report
         if: ${{ !cancelled() }}

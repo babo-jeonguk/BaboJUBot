@@ -183,7 +183,7 @@ async function settled(page: Page) {
         last = now;
         return same;
       },
-      { timeout: 30_000, intervals: [100] }
+      { intervals: [100] }
     )
     .toBe(true);
 }
@@ -229,7 +229,7 @@ async function measure(
   await page.waitForFunction(
     () => document.querySelector('[data-testid="map-node"]'),
     null,
-    { polling: "raf", timeout: 30_000 }
+    { polling: "raf" }
   );
   const openMs = Date.now() - opened;
   await settled(page);

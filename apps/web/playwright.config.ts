@@ -1,12 +1,17 @@
 import { defineConfig, devices } from "@playwright/test";
+import { runnerTestMs, stageTierMs } from "@babojubot/process/test-support";
 import { sharedApiPort } from "./e2e/global-setup.ts";
+import { suiteMetadata } from "./e2e/support/suite-context.ts";
 
 const webPort = 5199;
 
 export default defineConfig({
   testDir: "e2e",
-  // 여러 화면을 거치는 시나리오에 느린 CI runner·부하가 큰 로컬 기기의 여유를 준다. 개별 expect 대기는 기본값을 유지한다.
-  timeout: 120_000,
+  // 시험 칸은 소유자가 티어의 러너 시한으로 바꾼다(e2e/support/owner.ts). 소유자의 단계 밖에서 기다리는 단언·조작·이동은 단계 하나의
+  // 상한을 쓴다. Playwright의 조작과 이동은 기본이 끝없음이다.
+  timeout: runnerTestMs("process"),
+  expect: { timeout: stageTierMs.step },
+  metadata: suiteMetadata("e2e"),
   // spec들이 E2E 서버와 DB 하나를 같이 쓰고, 전역 설정(프로바이더 기본값 등)을 바꾸는 spec도 있어 하나씩 실행한다.
   // 실행 순서로 DB 상태를 정하지 않는다. 빈 DB가 필요한 검사는 자기 서버(e2e/support/isolated-server.ts)를 띄운다.
   workers: 1,
@@ -15,7 +20,12 @@ export default defineConfig({
   reporter: process.env.CI
     ? [["line"], ["json", { outputFile: "test-results/e2e-report.json" }]]
     : "list",
-  use: { baseURL: `http://127.0.0.1:${webPort}`, trace: "retain-on-failure" },
+  use: {
+    baseURL: `http://127.0.0.1:${webPort}`,
+    trace: "retain-on-failure",
+    actionTimeout: stageTierMs.step,
+    navigationTimeout: stageTierMs.step,
+  },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   // 공용 API 서버는 globalSetup이 띄우고 정리까지 기다린다(e2e/global-setup.ts). webServer는 Windows에서 서버를 강제로 끝낸다.
   // globalSetup은 webServer 다음에 돌고 그 정리는 webServer를 끄기 전에 돈다.
@@ -31,6 +41,7 @@ export default defineConfig({
         BABOJUBOT_API: `http://127.0.0.1:${sharedApiPort}`,
       },
       reuseExistingServer: false,
+      timeout: stageTierMs.boot,
     },
   ],
 });

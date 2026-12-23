@@ -12,8 +12,19 @@ import {
 import {
   roundRecord,
   runnerTimeoutRefused,
+  suiteRefusal,
   tieredRounds,
 } from "@babojubot/process/test-runner-adapter";
+import { suiteOf } from "./suite-context.ts";
+
+/** 회차나 스위트 거절의 기록을 annotation(`test-round`)으로 남긴다. 남길 것이 없으면 아무것도 하지 않는다. */
+function record(testInfo: TestInfo, round: ReturnType<typeof roundRecord>) {
+  if (round)
+    testInfo.annotations.push({
+      type: "test-round",
+      description: JSON.stringify(round),
+    });
+}
 
 /**
  * 시험마다 그 티어의 회차를 연다. 자기 시한이 없는 fixture(시험 칸)가 시험 칸을 티어의 러너 시한으로 바꾸고 회차를 연다. 소유자 fixture는
@@ -26,6 +37,15 @@ export function tieredTest(tier: TierName) {
   return base.extend<{ owner: TieredOwner; tieredRound: void }>({
     tieredRound: [
       async ({}, use, testInfo) => {
+        // 스위트가 티어를 덮지 못하면 CI 시한이 이 시험을 덮지 못한다: 자원을 얻기 전에 거절하고 회차를 열지 않는다.
+        const refused = suiteRefusal(tier, suiteOf(testInfo));
+        if (refused) {
+          record(
+            testInfo,
+            roundRecord(tier, runnerMs, { failures: [] }, [refused])
+          );
+          throw refused;
+        }
         const round = tieredRounds(tier);
         testInfo.setTimeout(runnerMs);
         round.open();
@@ -49,12 +69,7 @@ export function tieredTest(tier: TierName) {
           round.finish(String(testInfo.status)),
         ]);
         // 기록은 회차가 무엇을 다시 던지든 회차의 끝에서 만든다.
-        const record = roundRecord(tier, runnerMs, round.ended(), refusals);
-        if (record)
-          testInfo.annotations.push({
-            type: "test-round",
-            description: JSON.stringify(record),
-          });
+        record(testInfo, roundRecord(tier, runnerMs, round.ended(), refusals));
         const failures = [
           ...refusals,
           ...(cleanup.status === "rejected" ? [cleanup.reason] : []),

@@ -236,6 +236,21 @@ test("each mandatory suite has its own job result and direct gate dependency", (
   }
 });
 
+/** 기록표에 적은 step의 시한은 job마다의 평소 몫으로 티어 식이 정하므로, 같은 모양의 job끼리도 다를 수 있다. */
+const formulaLimitsDropped = (
+  /** @type {string} */ id,
+  /** @type {{ name?: string, "timeout-minutes"?: unknown }[]} */ steps
+) => {
+  const timed = new Set(
+    timedJobs.find((each) => each.id === id)?.steps.map((each) => each.name)
+  );
+  return steps.map((step) => {
+    if (step.name === undefined || !timed.has(step.name)) return step;
+    const { "timeout-minutes": _formula, ...rest } = step;
+    return rest;
+  });
+};
+
 test("runs the macOS and Windows suites on their own systems", () => {
   assert.equal(workflow.jobs.portable, undefined);
   for (const os of ["macos", "windows"]) {
@@ -254,20 +269,6 @@ test("runs the macOS and Windows suites on their own systems", () => {
   const { env, ...fileStep } = windows[fileStepIndex];
   assert.deepEqual(env, { BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES: "1" });
   windows[fileStepIndex] = fileStep;
-  // 기록표에 적은 step의 시한은 job마다의 평소 몫으로 티어 식이 정하므로 두 시스템에서 다를 수 있다.
-  const formulaLimitsDropped = (
-    /** @type {string} */ id,
-    /** @type {{ name?: string, "timeout-minutes"?: unknown }[]} */ steps
-  ) => {
-    const timed = new Set(
-      timedJobs.find((each) => each.id === id)?.steps.map((each) => each.name)
-    );
-    return steps.map((step) => {
-      if (step.name === undefined || !timed.has(step.name)) return step;
-      const { "timeout-minutes": _formula, ...rest } = step;
-      return rest;
-    });
-  };
   assert.deepEqual(
     formulaLimitsDropped("test-windows", windows),
     formulaLimitsDropped("test-macos", workflow.jobs["test-macos"].steps)
@@ -359,7 +360,12 @@ test("splits the Windows E2E into two shard jobs and judges their reports togeth
   const stopOnly = (each) =>
     stopCheck(each) || /check-test-reports\.mjs/.test(each.run ?? "");
   const shape = (job, n) =>
-    JSON.stringify(job.steps.filter((each) => !stopOnly(each)))
+    JSON.stringify(
+      formulaLimitsDropped(
+        `test-e2e-windows-${n}`,
+        job.steps.filter((each) => !stopOnly(each))
+      )
+    )
       .replaceAll(`${n}/2`, "N/2")
       .replaceAll(`-${n}"`, '-N"');
   assert.equal(shape(shards[0], 1), shape(shards[1], 2));
@@ -396,13 +402,10 @@ test("splits the Windows E2E into two shard jobs and judges their reports togeth
   assert.equal(check.if, "${{ !cancelled() }}");
   for (const each of judge.steps)
     assert.notEqual(each["continue-on-error"], true);
-  const linux = workflow.jobs["ci-matrix"].steps.find((each) =>
+  const linux = workflow.jobs["test-e2e-linux"].steps.find((each) =>
     /check-e2e-report\.mjs/.test(each.run ?? "")
   );
-  assert.equal(
-    linux?.if,
-    "${{ !cancelled() && env.RUN == 'true' && matrix.script == 'test:e2e' }}"
-  );
+  assert.equal(linux?.if, "${{ !cancelled() && env.RUN == 'true' }}");
   assert.equal(
     linux.run,
     "node scripts/check-e2e-report.mjs --os linux apps/web/test-results/e2e-report.json"
@@ -729,7 +732,7 @@ const runSteps = (job) => job.steps.filter((each) => each.run);
 test("gives test and install steps time limits that fit inside the job's with room for reports", () => {
   /** @type {[string, RegExp][]} */
   const timed = [
-    ["ci-matrix", /^pnpm run test:e2e$|playwright install/],
+    ["test-e2e-linux", /run test:e2e$|playwright install/],
     ["check", /run-node-tests/],
     ["test-unit", /run test/],
     ["test-runtime", /run test|apt-get/],
@@ -800,7 +803,7 @@ const suitesRunBy = (run, suites, packages) => {
   const [, filters, script] =
     /^pnpm((?: --filter [\w@/.-]+)+) (?:run )?([\w:-]+)$/.exec(run) ?? [];
   const [, execFilter, execRun] =
-    /^pnpm --filter ([\w@/.-]+) exec (vitest run(?: --config [\w.-]+)?)$/.exec(
+    /^pnpm --filter ([\w@/.-]+) exec (vitest run(?: --config [\w.-]+)?|playwright test --shard=\d+\/\d+)$/.exec(
       run
     ) ?? [];
   const packageNames =
@@ -823,6 +826,16 @@ const suitesRunBy = (run, suites, packages) => {
           : undefined;
     if (workspace === undefined || commands === undefined) return undefined;
     for (const command of commands) {
+      // 조각 하나도 스위트 전체와 같은 식으로 센다: 평소 몫만 조각의 것이고, 멈춤과 정리의 몫은 같다.
+      if (/^playwright test(?: --shard=\d+\/\d+)?$/.test(command)) {
+        const suite = suites.find(
+          (each) =>
+            each.runner === "playwright" && each.folder === workspace.folder
+        );
+        if (suite === undefined) return undefined;
+        names.push(suite.name);
+        continue;
+      }
       const [whole, config = defaultVitestConfig] =
         /^vitest run(?: --config ([\w.-]+))?$/.exec(command) ?? [];
       const suite = suites.find(
@@ -987,6 +1000,29 @@ const recordedStepMinutes = (id, each, { suites, runs, twice, problems }) => {
 };
 
 /**
+ * Playwright의 판정 step은 스위트 이름을 적지 않고 다른 job에 있을 수도 있다. 그래서 그 스위트를 돌리는 step마다 기록이 있어야 한다.
+ * @type {(id: string, runs: StepRuns, suites: TestSuite[], timed: TimedJob | undefined) => LimitProblem[]}
+ */
+const unrecordedPlaywrightProblems = (id, runs, suites, timed) =>
+  runs.flatMap(({ step, read = [] }) =>
+    read
+      .filter((name) => {
+        const suite = suites.find((each) => each.name === name);
+        return (
+          suite?.runner === "playwright" &&
+          suite.tier !== undefined &&
+          !timed?.steps.some((each) => each.name === step.name)
+        );
+      })
+      .map((suite) => ({
+        code: /** @type {const} */ ("SUITE_STEP_UNKNOWN"),
+        job: id,
+        step: step.name ?? step.run ?? "",
+        suite,
+      }))
+  );
+
+/**
  * 판정 step이 기대하는 티어 스위트마다 그것을 돌리는 기록 step이 그 job에 있어야 한다.
  * @type {(flow: Workflow, suites: TestSuite[], timedById: Map<string, TimedJob>) => LimitProblem[]}
  */
@@ -1084,6 +1120,10 @@ const timeLimitProblems = (flow, suites, jobs, packages) => {
       });
   }
   problems.push(...expectedStepProblems(flow, suites, timedById));
+  for (const [id, { runs }] of readJobs)
+    problems.push(
+      ...unrecordedPlaywrightProblems(id, runs, suites, timedById.get(id))
+    );
   const recorded = new Set(
     jobs.flatMap((timed) => timed.steps.flatMap((each) => each.suites))
   );
@@ -1109,6 +1149,16 @@ const timedJobs = Object.freeze([
         usualMs: 167_600,
       },
     ],
+  },
+  {
+    id: "test-unit",
+    reserveMinutes: 5,
+    steps: [{ name: "Run web tests", suites: ["web"], usualMs: 14_000 }],
+  },
+  {
+    id: "test-e2e-linux",
+    reserveMinutes: 5,
+    steps: [{ name: "Run E2E", suites: ["e2e"], usualMs: 440_000 }],
   },
   {
     id: "test-db",
@@ -1173,7 +1223,13 @@ const timedJobs = Object.freeze([
         suites: ["server-stop"],
         usualMs: 56_000,
       },
+      { name: "Run E2E", suites: ["e2e"], usualMs: 214_000 },
     ],
+  },
+  {
+    id: "test-e2e-windows-2",
+    reserveMinutes: 5,
+    steps: [{ name: "Run E2E", suites: ["e2e"], usualMs: 286_000 }],
   },
   ...[
     {
@@ -1504,6 +1560,83 @@ test("reads a comma list of node:test suites as one step that runs each of them,
       ),
     },
     { list: [], twice: unread, vitest: unread, part: unread }
+  );
+});
+
+/** @type {WorkspacePackages} */
+const webPackages = new Map([
+  [
+    "@babojubot/web",
+    { folder: "apps/web", scripts: { "test:e2e": "playwright test" } },
+  ],
+]);
+const e2eStep = { name: "Run E2E", suites: ["e2e"], usualMs: 290_000 };
+/**
+ * E2E step 하나를 도는 job.
+ * @param {string} run
+ * @returns {Workflow}
+ */
+const e2eFlow = (run) => ({
+  jobs: {
+    "test-e2e": {
+      "timeout-minutes": 25,
+      steps: [{ name: "Run E2E", "timeout-minutes": 20, run }],
+    },
+  },
+});
+
+test("reads the Playwright suite from its package script and from one shard, and no narrower run", () => {
+  /** @param {string} run */
+  const problemsOf = (run) =>
+    timeLimitProblems(
+      e2eFlow(run),
+      [e2eSuite],
+      [{ id: "test-e2e", reserveMinutes: 5, steps: [e2eStep] }],
+      webPackages
+    );
+  const unread = [{ code: "UNREAD_COMMAND", job: "test-e2e", step: "Run E2E" }];
+  const exec = "pnpm --filter @babojubot/web exec playwright test";
+  assert.deepEqual(
+    {
+      script: problemsOf("pnpm --filter @babojubot/web run test:e2e"),
+      shard: problemsOf(`${exec} --shard=1/2`),
+      file: problemsOf(`${exec} e2e/home.spec.ts`),
+      retries: problemsOf(`${exec} --retries=2`),
+      otherConfig: problemsOf(`${exec} --config playwright.bench.config.ts`),
+    },
+    {
+      script: [],
+      shard: [],
+      file: unread,
+      retries: unread,
+      otherConfig: unread,
+    }
+  );
+});
+
+test("refuses a job that runs the Playwright suite in a step the table does not time", () => {
+  const { jobs } = e2eFlow("pnpm --filter @babojubot/web run test:e2e");
+  const shard = "pnpm --filter @babojubot/web exec playwright test --shard=2/2";
+  assert.deepEqual(
+    timeLimitProblems(
+      {
+        jobs: {
+          ...jobs,
+          other: fixtureValue(e2eFlow(shard).jobs["test-e2e"], "job"),
+        },
+      },
+      [e2eSuite],
+      [{ id: "test-e2e", reserveMinutes: 5, steps: [e2eStep] }],
+      webPackages
+    ),
+    [
+      {
+        code: "SUITE_STEP_UNKNOWN",
+        job: "other",
+        step: "Run E2E",
+        suite: "e2e",
+      },
+    ]
   );
 });
 
@@ -2085,7 +2218,7 @@ test("refuses a job that expects a tiered suite but is missing from the step tab
 // apt는 시간 초과·연결 실패 같은 일시적인 받기 오류에만 Acquire::Retries를 쓴다. 종료 코드 100만 보고 다시 돌리지 않는다.
 test("lets apt retry transient download failures before every apt install", () => {
   const config = /Acquire::Retries "2";.*\/etc\/apt\/apt\.conf\.d\/zzz-/;
-  const linuxE2e = runSteps(workflow.jobs["ci-matrix"]);
+  const linuxE2e = runSteps(workflow.jobs["test-e2e-linux"]);
   const install = linuxE2e.findIndex((each) => /--with-deps/.test(each.run));
   const retries = linuxE2e.findIndex((each) => config.test(each.run));
   assert.ok(retries >= 0 && retries < install);
@@ -2103,28 +2236,33 @@ test("lets apt retry transient download failures before every apt install", () =
       .filter((each) => /apt-get|--with-deps/.test(each.run ?? ""))
       .map(() => id)
   );
-  assert.deepEqual(aptUsers, ["ci-matrix", "test-runtime"]);
+  assert.deepEqual(aptUsers, ["test-e2e-linux", "test-runtime"]);
 });
 
-test("limits only the E2E run in the ci matrix, not typecheck, lint or build", () => {
-  const runs = runSteps(workflow.jobs["ci-matrix"]).filter((each) =>
-    /^pnpm run /.test(each.run)
-  );
+// 이 job의 이름은 병합에 필요한 상태다. 조건으로 건너뛰면 필요한 상태가 통과로 세어지므로 job은 늘 돌고 step이 가른다.
+test("keeps the Linux E2E a job of its own that reports its required status even when only Markdown changed", () => {
+  const { steps, ...job } = workflow.jobs["test-e2e-linux"];
   assert.deepEqual(
-    runs.map((each) => [each.if, each.run, each["timeout-minutes"]]),
-    [
-      [
-        "env.RUN == 'true' && matrix.script != 'test:e2e'",
-        "pnpm run ${{ matrix.script }}",
-        undefined,
-      ],
-      [
-        "env.RUN == 'true' && matrix.script == 'test:e2e'",
-        "pnpm run test:e2e",
-        12,
-      ],
-    ]
+    { name: job.name, needs: job.needs, if: job.if, strategy: job.strategy },
+    {
+      name: "ci / test:e2e",
+      needs: "changes",
+      if: undefined,
+      strategy: undefined,
+    }
   );
+  assert.deepEqual(job.env, {
+    RUN: "${{ needs.changes.outputs.code == 'true' }}",
+  });
+  const [skipped, ...working] = steps;
+  assert.equal(skipped.if, "env.RUN != 'true'");
+  assert.deepEqual(
+    working.filter((each) => !/env\.RUN == 'true'/.test(each.if ?? "")),
+    []
+  );
+  assert.deepEqual(workflow.jobs["ci-matrix"].strategy.matrix, {
+    script: ["typecheck", "lint", "build"],
+  });
 });
 
 /**
@@ -2340,7 +2478,7 @@ test("refuses a check job step it cannot read", () => {
 
 // Linux의 Chromium·시스템 의존성 설치는 최근 35회 중 최대 511초였고, Ubuntu 미러가 느리면 3분 시한을 넘긴다.
 test("gives the Linux Chromium and system dependency install room for a slow package mirror", () => {
-  const install = runSteps(workflow.jobs["ci-matrix"]).find((each) =>
+  const install = runSteps(workflow.jobs["test-e2e-linux"]).find((each) =>
     /--with-deps/.test(each.run)
   );
   assert.ok(

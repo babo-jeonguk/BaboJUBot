@@ -686,6 +686,12 @@ permissions:
     resource: "*/apps/web/e2e/support/server-process.ts"
     effect: deny
   - action: edit
+    resource: "apps/web/e2e/support/suite-context.ts"
+    effect: deny
+  - action: edit
+    resource: "*/apps/web/e2e/support/suite-context.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/call-arming-support.ts"
     effect: deny
   - action: edit
