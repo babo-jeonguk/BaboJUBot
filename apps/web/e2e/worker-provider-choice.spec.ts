@@ -1,11 +1,9 @@
 import { expect, type Page } from "@playwright/test";
-import { goalInput } from "./support/organization.ts";
+import { firstApprovalId, goalInput } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/shared-settings.ts";
 
 // E2E 서버는 같은 가짜 adapter의 연결 둘(`fake` 가짜 프로바이더, `fake-2` 가짜 프로바이더 2)을 쓴다.
-
-const runs = { timeout: 20_000 };
 
 test("the owner changes one worker's model on the approval detail, reverts and changes it again, approves, and sees the Lead's proposal beside the decision", async ({
   page,
@@ -24,14 +22,7 @@ test("the owner changes one worker's model on the approval detail, reverts and c
   });
   const org = (await created.json()) as { id: string };
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
-  let approvalId = "";
-  await expect
-    .poll(async () => {
-      const res = await page.request.get(api("/approvals"));
-      approvalId = ((await res.json()) as { id: string }[])[0]?.id ?? "";
-      return approvalId;
-    }, runs)
-    .not.toBe("");
+  const approvalId = await firstApprovalId(owner, page.request, org.id);
 
   await openWithLiveEvents(
     owner,
@@ -151,5 +142,5 @@ test("the owner turns the GitHub publishing policy on and off in settings, and a
   for (const done of ["켰습니다", "껐습니다"])
     await expect(
       stream.getByText(`사용자가 승인 정책 “GitHub에 올리기”를 ${done}`)
-    ).toBeVisible(runs);
+    ).toBeVisible();
 });

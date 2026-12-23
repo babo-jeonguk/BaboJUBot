@@ -3,6 +3,7 @@ import {
   goalInput,
   leadComposer,
   messageAnswered,
+  readState,
   runsSettled,
   sendingMessage,
 } from "./support/organization.ts";
@@ -99,19 +100,14 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
   await sections.getByRole("link", { name: "활동" }).click();
   const stream = page.getByRole("list", { name: "활동 stream" });
   // 실행 시도 완료·도구 호출 문구는 생성으로 깨어난 앞선 실행 시도에도 있어, 이번 실행 시도의 줄은 ID로 고른다.
-  let replyRunId = "";
-  await expect
-    .poll(
-      async () => {
-        const [latest] = (await (
-          await page.request.get(`/api/organizations/${org.id}/runs`)
-        ).json()) as { id: string; status: string }[];
-        replyRunId = latest?.id ?? "";
-        return latest?.status;
-      },
-      { timeout: 15_000 }
-    )
-    .toBe("completed");
+  const { messages } = await readState<{
+    messages: { id: string; deliveredToRunId: string | null }[];
+  }>(
+    page.request,
+    `/api/organizations/${org.id}/conversations/${asked.conversationId}/messages`
+  );
+  const replyRunId = messages.find((m) => m.id === asked.id)?.deliveredToRunId;
+  expect(replyRunId).toBeTruthy();
   const replyEvents = stream.getByRole("listitem").filter({
     has: page.locator(`a[href="/orgs/${org.id}/runs/${replyRunId}"]`),
   });

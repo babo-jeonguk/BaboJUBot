@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { goalInput } from "./support/organization.ts";
+import { goalInput, readState } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { test } from "./support/owner.ts";
@@ -22,7 +22,7 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
   const api = `/api/organizations/${org.id}/agents/${leadId}/instructions`;
   const copies = async () =>
-    ((await (await page.request.get(api)).json()) as { copies: Copy[] }).copies;
+    (await readState<{ copies: Copy[] }>(page.request, api)).copies;
   const original = (await copies()).find((c) => c.path === "AGENTS.md")!;
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents/${leadId}`);

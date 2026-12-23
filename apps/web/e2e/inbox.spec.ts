@@ -1,14 +1,16 @@
 import { expect, type Locator } from "@playwright/test";
+import { readUntil } from "@babojubot/process/test-support";
 import {
   createSettledOrganization,
   goalInput,
   inboxOrganizationItems,
+  readState,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 import { test } from "./support/owner.ts";
+import { routeWork } from "./support/route-work.ts";
 
-const runs = { timeout: 15_000 };
 /** 행 앞 선택 단추의 체크박스 모양. 선택 중이 아니면 조직 아바타가 보이고 이 모양은 숨는다. */
 const boxOf = (row: Locator) => row.getByRole("checkbox").getByText("✓");
 
@@ -31,13 +33,13 @@ test("the owner sorts failed runs and approval requests in the Inbox panel by at
   const card = page.getByRole("navigation", { name: "조직 화면" });
   await expect(
     card.getByRole("button", { name: /이 조직의 Inbox 열기 · 주의 필요 1개/ })
-  ).toBeVisible(runs);
+  ).toBeVisible();
 
   await say("실패 연습");
   const openForOrg = card.getByRole("button", {
     name: /이 조직의 Inbox 열기 · 주의 필요 2개/,
   });
-  await expect(openForOrg).toBeVisible(runs);
+  await expect(openForOrg).toBeVisible();
   await openForOrg.click();
   const panel = page.getByRole("complementary", { name: "Inbox" });
   await expect(
@@ -58,7 +60,7 @@ test("the owner sorts failed runs and approval requests in the Inbox panel by at
   const request = attention
     .getByRole("listitem")
     .filter({ hasText: "초기 연구 승인 요청" });
-  await expect(request).toBeVisible(runs);
+  await expect(request).toBeVisible();
   const selection = panel.getByRole("group", { name: "선택한 항목" });
   await expect(selection).toHaveCount(0);
   await expect(boxOf(failure)).toBeHidden();
@@ -91,7 +93,11 @@ test("the owner sorts failed runs and approval requests in the Inbox panel by at
   ).toHaveText([/^주의 필요/, /^전체/, /^읽지 않음/, /^보관됨/]);
   await expect(failure).toContainText("읽지 않음");
 
-  const other = await browser.newPage();
+  const other = await owner.acquire(
+    () => browser.newPage(),
+    (opened) => opened.close(),
+    "the other page"
+  );
   await openWithLiveEvents(owner, other, `/orgs/${org.id}`);
   await other
     .getByRole("navigation", { name: "조직 화면" })
@@ -122,7 +128,6 @@ test("the owner sorts failed runs and approval requests in the Inbox panel by at
   await expect(
     otherPanel.getByRole("button", { name: "보관됨 1" })
   ).toBeVisible();
-  await other.close();
 
   await panel.getByRole("button", { name: "보관됨 1" }).click();
   const archived = panel
@@ -157,10 +162,11 @@ test("the owner sorts failed runs and approval requests in the Inbox panel by at
   );
 
   // 읽음·보관 같은 Inbox 정리는 승인 요청의 결정이나 조직 단계를 바꾸지 않는다.
-  const detail = await page.request.get(`/api/organizations/${org.id}`);
-  expect(((await detail.json()) as { stage: string }).stage).toBe(
-    "awaiting_approval"
+  const detail = await readState<{ stage: string }>(
+    page.request,
+    `/api/organizations/${org.id}`
   );
+  expect(detail.stage).toBe("awaiting_approval");
 });
 
 test("on a phone the top bar opens the Inbox as a drawer that closes when an item is picked", async ({
@@ -184,7 +190,7 @@ test("on a phone the top bar opens the Inbox as a drawer that closes when an ite
   const item = inboxOrganizationItems(attention, org.id).filter({
     hasText: "실행 시도 실패",
   });
-  await expect(item).toBeVisible(runs);
+  await expect(item).toBeVisible();
   await expect(item).toContainText(name);
   await item.getByRole("link").click();
   await expect(drawer).toBeHidden();
@@ -220,10 +226,10 @@ test("the Inbox detail summarizes an item without marking it read, keeps a decid
   const request = inboxOrganizationItems(attention, org.id).filter({
     hasText: "초기 연구 승인 요청",
   });
-  await expect(request).toBeVisible(runs);
+  await expect(request).toBeVisible();
   await expect(request).toContainText(name);
   // 실패 항목은 승인 요청 뒤의 다음 실행 시도가 끝나야 생긴다.
-  await expect(failure).toBeVisible(runs);
+  await expect(failure).toBeVisible();
   await expect(failure).toContainText(name);
 
   await failure.getByRole("link").click();
@@ -242,11 +248,13 @@ test("the Inbox detail summarizes an item without marking it read, keeps a decid
   await expect(failure).toContainText("읽지 않음");
   const failureRead = async () =>
     (
-      (await (await page.request.get("/api/inbox")).json()) as {
-        kind: string;
-        read: boolean;
-        run?: { organizationId: string };
-      }[]
+      await readState<
+        {
+          kind: string;
+          read: boolean;
+          run?: { organizationId: string };
+        }[]
+      >(page.request, "/api/inbox")
     ).find((i) => i.kind === "run_failure" && i.run?.organizationId === org.id)
       ?.read;
   await expect(main.getByRole("button", { name: "읽지 않음" })).toHaveCount(0);
@@ -279,7 +287,7 @@ test("the Inbox detail summarizes an item without marking it read, keeps a decid
   const otherRequest = inboxOrganizationItems(attention, other.id).filter({
     hasText: "초기 연구 승인 요청",
   });
-  await expect(otherRequest).toBeVisible(runs);
+  await expect(otherRequest).toBeVisible();
   await expect(otherRequest).toContainText(otherName);
   await request.getByRole("link").click();
   await expect(page).toHaveURL(
@@ -380,7 +388,7 @@ test("when marking an opened item read fails, the Inbox detail says so and retri
     .getByRole("list", { name: "주의 필요" })
     .getByRole("listitem")
     .filter({ hasText: "실행 시도 실패" });
-  await expect(failure).toBeVisible(runs);
+  await expect(failure).toBeVisible();
 
   await page.route("**/api/organizations/*/inbox/run_failure/*", (route) =>
     route.request().method() === "PUT"
@@ -418,20 +426,23 @@ test("when the read-on-open reply is lost after the server marked the item read,
     .getByRole("list", { name: "주의 필요" })
     .getByRole("listitem")
     .filter({ hasText: "실행 시도 실패" });
-  await expect(failure).toBeVisible(runs);
+  await expect(failure).toBeVisible();
 
-  let lost = false;
+  const lost = owner.signal();
+  let taken = false;
   await page.route(
-    "**/api/organizations/*/inbox/run_failure/*",
-    async (route) => {
-      if (route.request().method() !== "PUT" || lost) return route.continue();
-      lost = true;
-      await route.fetch();
+    `**/api/organizations/${org.id}/inbox/run_failure/*`,
+    routeWork(owner, page, "the lost read reply").handler(async (route) => {
+      if (route.request().method() !== "PUT" || taken) return route.fallback();
+      taken = true;
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
       await route.abort("failed");
-    }
+      lost.fire();
+    })
   );
   await failure.getByRole("link").click();
-  await expect.poll(() => lost).toBe(true);
+  await owner.wait(lost.arrived, "WEB_ROUTE_LOST");
   const main = page.getByRole("main");
   const organize = main.getByRole("group", { name: "알림 정리" });
 
@@ -451,20 +462,26 @@ test("when the read-on-open reply is lost after the server marked the item read,
 
 test("deciding from the Inbox detail after another surface decided first shows the recorded decision", async ({
   page,
+  owner,
 }) => {
   const created = await page.request.post("/api/organizations", {
     data: { name: "Inbox 상세 경합 조직", ...goalInput },
   });
   const org = (await created.json()) as { id: string };
-  const pending = async () =>
-    (
-      (await (await page.request.get("/api/inbox")).json()) as {
-        kind: string;
-        approval?: { id: string; organizationId: string };
-      }[]
-    ).find((i) => i.approval?.organizationId === org.id)?.approval?.id;
-  await expect.poll(pending, runs).toBeTruthy();
-  const approvalId = (await pending())!;
+  const approvalId = await readUntil(
+    owner,
+    "WEB_APPROVAL_STATE",
+    async () =>
+      (
+        await readState<
+          {
+            kind: string;
+            approval?: { id: string; organizationId: string };
+          }[]
+        >(page.request, "/api/inbox")
+      ).find((i) => i.approval?.organizationId === org.id)?.approval?.id,
+    (id) => id !== undefined
+  );
 
   // 이 탭은 Event stream을 받지 않아, 다른 곳의 결정을 모른 채 결정 폼을 보고 있다.
   await page.routeWebSocket(/\/api\/events/, () => {});

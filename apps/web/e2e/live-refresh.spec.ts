@@ -4,7 +4,7 @@ import {
   type Route,
   type WebSocketRoute,
 } from "@playwright/test";
-import { firstApprovalId, goalInput, leadRun } from "./support/organization.ts";
+import { firstApprovalId, goalInput } from "./support/organization.ts";
 import { isReadyFrame } from "./support/live-events.ts";
 import {
   neverAborted,
@@ -17,7 +17,8 @@ import { routeWork } from "./support/route-work.ts";
 async function watchGets(owner: TieredOwner, page: Page, under: string) {
   const routes = routeWork(owner, page, "the GET routes");
   const inFlight = new Map<string, number>();
-  const started = new Map<string, number>();
+  /** 경로마다, 그 경로의 다음 GET이 시작될 때 켤 신호. */
+  const awaited = new Map<string, () => void>();
   let maxInFlight = 0;
   let holding:
     | { path: string; held: () => void; released: () => Promise<void> }
@@ -29,7 +30,7 @@ async function watchGets(owner: TieredOwner, page: Page, under: string) {
     const now = (inFlight.get(key) ?? 0) + 1;
     inFlight.set(key, now);
     maxInFlight = Math.max(maxInFlight, now);
-    started.set(url.pathname, (started.get(url.pathname) ?? 0) + 1);
+    awaited.get(url.pathname)?.();
     try {
       const response = await route.fetch();
       const hold = holding;
@@ -49,7 +50,12 @@ async function watchGets(owner: TieredOwner, page: Page, under: string) {
   );
   return {
     maxInFlight: () => maxInFlight,
-    started: (path: string) => started.get(path) ?? 0,
+    /** 부른 뒤 처음 시작되는 그 경로의 GET. 요청을 일으킬 일보다 먼저 부른다. */
+    nextStart(path: string) {
+      const started = owner.signal();
+      awaited.set(path, started.fire);
+      return () => owner.wait(started.arrived, "WEB_REQUEST_STARTED");
+    },
     hold(path: string) {
       const reached = owner.signal();
       const { released, release } = routes.hold();
@@ -98,8 +104,7 @@ const queuedAfterEvent = (page: Page, queryKey: readonly string[]) =>
           await page.evaluate(
             () => document.documentElement.dataset.liveRefreshQueued ?? "[]"
           )
-        ) as string[],
-      leadRun
+        ) as string[]
     )
     .toContain(JSON.stringify(queryKey));
 
@@ -145,13 +150,11 @@ test("another tab follows the burst of Events from an initial approval while the
   await queuedAfterEvent(watcher, ["organizations", org.id]);
   // 새 Event를 멈춘 채 풀어 준다. 그래도 다시 불러오면 그것은 붙잡힌 동안 받은 Event의 표시 때문이다.
   events.pause();
-  const before = gets.started(organizationPath);
+  const again = gets.nextStart(organizationPath);
   held.release();
-  await expect
-    .poll(() => gets.started(organizationPath), leadRun)
-    .toBeGreaterThan(before);
+  await again();
   events.resume();
-  await expect(team).toContainText("작업자 2명", leadRun);
+  await expect(team).toContainText("작업자 2명");
   expect(gets.maxInFlight()).toBe(1);
 });
 
@@ -201,13 +204,12 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
     "instructions",
   ]);
   events.pause();
-  const before = gets.started(api);
+  const again = gets.nextStart(api);
   held.release();
-  await expect.poll(() => gets.started(api), leadRun).toBeGreaterThan(before);
+  await again();
   events.resume();
   await expect(section.getByRole("alert")).toContainText(
-    "다른 곳에서 먼저 저장했습니다 (revision 2)",
-    leadRun
+    "다른 곳에서 먼저 저장했습니다 (revision 2)"
   );
   const revisions = section
     .getByRole("region", { name: "revision 목록" })
@@ -231,23 +233,26 @@ test("after the Event stream drops and reconnects, another tab shows what change
   const watcher = await context.newPage();
   const reconnect: { gate?: Pick<ReturnType<TieredOwner["gate"]>, "wait"> } =
     {};
-  let onReady = () => {};
-  const nextReady = () => {
-    const ready = owner.signal();
-    onReady = ready.fire;
-    return ready;
-  };
+  // 정리는 붙잡은 재연결의 gate를 연다. 그때는 서버에 새로 잇지 않는다.
+  const closing = { started: false };
+  owner.atClose(() => {
+    closing.started = true;
+  });
+  const first = owner.signal();
+  let ready = first;
   let connection: { close: () => Promise<void> } | undefined;
   await watcher.routeWebSocket(/\/api\/events/, async (ws) => {
     await reconnect.gate?.wait(neverAborted);
+    if (closing.started) return;
+    // 끊긴 앞 연결의 frame이 다음 연결의 신호를 켜지 않게 연결마다 제 신호를 쥔다.
+    const own = ready;
     const server = ws.connectToServer();
     server.onMessage((message) => {
-      if (isReadyFrame(message)) onReady();
+      if (isReadyFrame(message)) own.fire();
       ws.send(message);
     });
     connection = ws;
   });
-  const first = nextReady();
   await watcher.goto(`/orgs/${org.id}/settings`);
   await owner.wait(first.arrived, "WEB_LIVE_READY");
   const policy = watcher
@@ -266,7 +271,8 @@ test("after the Event stream drops and reconnects, another tab shows what change
   expect(changed.status()).toBe(200);
   await expect(policy).not.toBeChecked();
 
-  const second = nextReady();
+  const second = owner.signal();
+  ready = second;
   reconnecting.open();
   await owner.wait(second.arrived, "WEB_LIVE_READY");
   await expect(policy).toBeChecked();

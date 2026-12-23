@@ -61,13 +61,18 @@ async function openArtifactsFixture(
   const org = await created.json();
   const actual = artifacts.map((a) => ({ ...a, organizationId: org.id }));
   await page.route(`**/api/organizations/${org.id}/artifacts`, (route) =>
-    route.fulfill({ json: actual.map(({ content: _content, ...a }) => a) })
+    route.request().method() === "GET"
+      ? route.fulfill({ json: actual.map(({ content: _content, ...a }) => a) })
+      : route.fallback()
   );
-  await page.route(`**/api/organizations/${org.id}/artifacts/*`, (route) =>
-    route.fulfill({
-      json: actual.find((a) => route.request().url().endsWith(a.id)),
-    })
-  );
+  await page.route(`**/api/organizations/${org.id}/artifacts/*`, (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const id = new URL(route.request().url()).pathname.split("/").pop();
+    const artifact = actual.find((a) => a.id === id);
+    return artifact
+      ? route.fulfill({ json: artifact })
+      : route.fulfill({ status: 404, json: { error: { code: "not_found" } } });
+  });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/orgs/${org.id}/artifacts`);
   const row = page.getByRole("link", {
@@ -89,7 +94,6 @@ test("file artifact rows retain their suffix at 390px and open preserved text or
   await row.blur();
   await row.hover();
   await expect(page.getByRole("tooltip")).toContainText(actual[0]!.file.name);
-  await page.screenshot({ path: "/tmp/issue-97-files-390.png" });
   await row.click();
   await expect(page.getByTestId("artifact-content")).toContainText(
     "등록 시점 보고서"
@@ -101,7 +105,6 @@ test("file artifact rows retain their suffix at 390px and open preserved text or
     "results/figure.png"
   );
   await expect(page.getByTestId("artifact-content")).toHaveCount(0);
-  await page.screenshot({ path: "/tmp/issue-97-binary-390.png" });
 });
 
 test("a file name tooltip opens again on hover right after closing, even when its open animation was not observed", async ({
@@ -154,10 +157,9 @@ test("a keyboard-focused file name tooltip stays open while focusing scrolls the
     return main.scrollTop;
   });
   await target.focus();
-  await page.waitForFunction(
-    (before) => document.querySelector("main")!.scrollTop !== before,
-    top
-  );
+  await expect
+    .poll(() => page.evaluate(() => document.querySelector("main")!.scrollTop))
+    .not.toBe(top);
   await page.evaluate(
     () =>
       new Promise((resolve) =>

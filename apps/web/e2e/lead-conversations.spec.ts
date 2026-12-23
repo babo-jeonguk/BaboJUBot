@@ -6,7 +6,7 @@ import {
   sendingMessage,
   sentMessage,
 } from "./support/organization.ts";
-import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
+import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow, settledBoxes } from "./support/layout.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { test } from "./support/owner.ts";
@@ -55,10 +55,10 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
 
   const other = await context.newPage();
   await openWithLiveEvents(owner, other, `/orgs/${org.id}/chat`);
-  await expect(listOf(other).getByRole("link")).toHaveText(
-    [/새 대화/, /기본 대화/],
-    pageLoad
-  );
+  await expect(listOf(other).getByRole("link")).toHaveText([
+    /새 대화/,
+    /기본 대화/,
+  ]);
 
   await listOf(page).getByRole("link", { name: "새 대화" }).click();
   await expect(page).toHaveURL(/\/chat\/new$/);
@@ -167,7 +167,8 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   const read = awaitedLater(
     other.waitForResponse(
       (r) =>
-        r.url().endsWith(`${listPath}/${unseenConversation.id}/read`) &&
+        new URL(r.url()).pathname ===
+          `${listPath}/${unseenConversation.id}/read` &&
         r.request().method() === "PUT"
     )
   );
@@ -179,9 +180,8 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   await expect(unread).toHaveCount(0);
 
   // 옛 목록을 놓아주고, 브라우저가 받아 화면이 그 응답을 처리할 기회를 준 뒤에도 점이 없다.
-  const delivered = other.waitForEvent(
-    "requestfinished",
-    (r) => r === staleRequest
+  const delivered = awaitedLater(
+    other.waitForEvent("requestfinished", (r) => r === staleRequest)
   );
   staleHeld.release();
   await delivered;

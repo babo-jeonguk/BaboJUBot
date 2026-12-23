@@ -4,11 +4,11 @@ import {
   inboxOrganizationItems,
   inboxOrganizationLinks,
   firstApprovalId,
+  readState,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
+import { readUntil } from "@babojubot/process/test-support";
 import { test } from "./support/owner.ts";
-
-const runs = { timeout: 20_000 };
 
 test("the owner reviews a submitted result from the Inbox, requests changes, and finally completes the research", async ({
   page,
@@ -25,14 +25,12 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   await page.request.post(api(`/approvals/${approvalId}/decision`), {
     data: { decision: "approve" },
   });
-  await expect
-    .poll(async () => {
-      const res = await page.request.get(api("/tasks"));
-      return ((await res.json()) as { status: string }[]).filter(
-        (t) => t.status === "completed"
-      ).length;
-    }, runs)
-    .toBe(2);
+  await readUntil(
+    owner,
+    "WEB_TASK_STATE",
+    () => readState<{ status: string }[]>(page.request, api("/tasks")),
+    (tasks) => tasks.filter((t) => t.status === "completed").length === 2
+  );
 
   await openWithLiveEvents(owner, page, "/inbox");
   await page.request.post(api("/messages"), {
@@ -40,7 +38,7 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   });
   const attention = page.getByRole("list", { name: "주의 필요" });
   const item = inboxOrganizationLinks(attention, org.id);
-  await expect(item).toContainText("결과 제출", runs);
+  await expect(item).toContainText("결과 제출");
   await expect(item).toContainText(name);
   await item.click();
   await expect(page).toHaveURL(
@@ -78,7 +76,9 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   await expect(requestChanges).toBeDisabled();
   await decision.getByLabel(/의견/).fill("한계도 적어 주세요");
   await page.route("**/api/organizations/*/results/*/decision", (route) =>
-    route.fulfill({ status: 500, body: "{}" })
+    route.request().method() === "POST"
+      ? route.fulfill({ status: 500, body: "{}" })
+      : route.fallback()
   );
   await requestChanges.click();
   await expect(decision.getByRole("alert")).toContainText("보내지 못했습니다");
@@ -89,7 +89,7 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   await expect(decision).toContainText("수정 요청됨");
   await expect(decision).toContainText("의견: 한계도 적어 주세요");
   const next = main.getByRole("link", { name: "다시 제출된 결과 보기" });
-  await expect(next).toBeVisible(runs);
+  await expect(next).toBeVisible();
   await next.click();
   await expect(page).not.toHaveURL(firstUrl);
   await expect(main).toContainText("검토 대기");
@@ -101,9 +101,10 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   ).toBeVisible();
   const secondUrl = page.url();
 
-  const leadRuns = (await (await page.request.get(api("/runs"))).json()) as {
-    id: string;
-  }[];
+  const leadRuns = await readState<{ id: string }[]>(
+    page.request,
+    api("/runs")
+  );
   await page.goto(`/orgs/${org.id}/runs/${leadRuns[0]!.id}`);
   await expect(main).toContainText("결과 수정 요청");
   await expect(main).toContainText("한계도 적어 주세요");
@@ -115,7 +116,11 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   await expect(complete).toBeInViewport();
   await page.setViewportSize({ width: 1280, height: 800 });
 
-  const other = await browser.newPage();
+  const other = await owner.acquire(
+    () => browser.newPage(),
+    (opened) => opened.close(),
+    "the other page"
+  );
   await other.goto(
     `/inbox/${org.id}/result_submission/${secondUrl.split("/").pop()}`
   );
@@ -133,15 +138,14 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
     .click();
   await expect(otherDecision).toContainText("연구를 최종 완료했습니다");
   await expect(otherDecision).toBeFocused();
-  await other.close();
-  await expect(decision).toContainText("최종 완료", runs);
+  await expect(decision).toContainText("최종 완료");
   await expect(decision.getByRole("button")).toHaveCount(0);
   await expect(main.getByText(/^지금 조직 단계 최종 완료$/)).toBeVisible();
 
   // 완료 뒤 메시지는 거절되어 저장되지 않고, 거절 응답이 그 처리의 끝이라 곧바로 센다.
   // 완료 뒤 깨우기가 실행 시도를 만들지 않는 것은 서버 시험(results.test.ts)이 처리 끝 뒤에 본다.
   const runCount = async () =>
-    ((await (await page.request.get(api("/runs"))).json()) as unknown[]).length;
+    (await readState<unknown[]>(page.request, api("/runs"))).length;
   const before = await runCount();
   const late = await page.request.post(api("/messages"), {
     data: { body: "완료 뒤 메시지" },

@@ -1,10 +1,9 @@
 import { expect, type APIRequestContext, type Locator } from "@playwright/test";
 import { withServerClock } from "./support/isolated-server.ts";
-import { goalInput } from "./support/organization.ts";
+import { goalInput, readState, runsSettled } from "./support/organization.ts";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
-
-const runs = { timeout: 20_000 };
 
 // 기록 시각과 대시보드 기준 시각은 모두 멈춘 서버 시계이고, 브라우저 시간대는 서버가 자르는 시간대와 같게 정한다.
 // 날짜·오늘은 서버 응답(`days`)이 정하고 브라우저 시계는 쓰지 않으므로 브라우저 시계는 고정하지 않는다(apps/web/src/dashboard-query.test.ts).
@@ -31,7 +30,11 @@ const rate = (completed: number, total: number, cancelled = 0) =>
     ? `${Math.round((completed / total) * 100)}% (완료 ${completed} / ${total}, 취소 ${cancelled} · 서버 재시작 0 제외)`
     : `— (완료·실패 없음, 취소 ${cancelled} · 서버 재시작 0 제외)`;
 
-async function createOrganization(request: APIRequestContext, name: string) {
+async function createOrganization(
+  owner: TieredOwner,
+  request: APIRequestContext,
+  name: string
+) {
   const created = await request.post("/api/organizations", {
     data: { name, ...goalInput },
   });
@@ -42,13 +45,7 @@ async function createOrganization(request: APIRequestContext, name: string) {
   };
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
-  await expect
-    .poll(async () => {
-      const res = await request.get(api("/runs"));
-      const list = (await res.json()) as { status: string }[];
-      return list.length > 0 && list.every((r) => r.status === "completed");
-    }, runs)
-    .toBe(true);
+  await runsSettled(owner, request, org.id);
   const say = async (body: string) =>
     expect(
       (await request.post(api("/messages"), { data: { body } })).status()
@@ -63,8 +60,13 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   owner,
 }) => {
   const at = (path: string) => new URL(path, server.url).href;
-  const org = await createOrganization(server.request, "대시보드 E2E 조직");
+  const org = await createOrganization(
+    owner,
+    server.request,
+    "대시보드 E2E 조직"
+  );
   const other = await createOrganization(
+    owner,
     server.request,
     "옆 대시보드 E2E 조직"
   );
@@ -83,11 +85,10 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   const rateChart = page.getByRole("figure", { name: "실행 성공률" });
   const serverDays = async () =>
     (
-      (await (
-        await server.request.get(
-          org.api(`/dashboard?timeZone=${encodeURIComponent(timeZone)}`)
-        )
-      ).json()) as { timeZone: string; days: { date: string }[] }
+      await readState<{ timeZone: string; days: { date: string }[] }>(
+        server.request,
+        org.api(`/dashboard?timeZone=${encodeURIComponent(timeZone)}`)
+      )
     ).days.map((d) => d.date);
   const shownDays = (chart: Locator) =>
     chart
@@ -102,7 +103,7 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   // 가짜 Lead는 `실행 유지 연습` 부탁을 받으면 취소될 때까지 실행 시도를 끝내지 않는다.
   await org.say("실행 유지 연습");
   const card = running.locator(`[data-agent-id="${org.leadId}"]`);
-  await expect(card).toContainText("Research Lead", runs);
+  await expect(card).toContainText("Research Lead");
   await expect(card).toContainText("실행 중");
   await expect(running.getByTestId("running-agent-counts")).toHaveText(
     "실행 중 1"
@@ -127,18 +128,13 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   const orgCard = (id: string) =>
     home.getByRole("main").locator(`section[data-org-id="${id}"]`);
   const homeCard = orgCard(org.id);
-  await expect(homeCard.getByTestId("room-headcount")).toHaveText(
-    /^작업 중 1/,
-    runs
-  );
+  await expect(homeCard.getByTestId("room-headcount")).toHaveText(/^작업 중 1/);
   await expect(orgCard(other.id).getByTestId("room-headcount")).toHaveText(
     /^작업 중 0/
   );
-  const overview = (await (
-    await server.request.get("/api/overview")
-  ).json()) as {
+  const overview = await readState<{
     runs: { running: number; cancelling: number };
-  };
+  }>(server.request, "/api/overview");
   await expect(home.getByTestId("running-run-count")).toHaveText(
     String(overview.runs.running - overview.runs.cancelling)
   );
@@ -177,15 +173,9 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
       })
     ).status()
   ).toBe(200);
-  await expect(running).toContainText(
-    "지금 실행 중인 에이전트가 없습니다",
-    runs
-  );
+  await expect(running).toContainText("지금 실행 중인 에이전트가 없습니다");
   await expect(page.getByTestId("metric-runs")).toContainText("취소됨 1");
-  await expect(homeCard.getByTestId("room-headcount")).toHaveText(
-    /^작업 중 0/,
-    runs
-  );
+  await expect(homeCard.getByTestId("room-headcount")).toHaveText(/^작업 중 0/);
   await server.request.post(org.api(`/agents/${org.leadId}/resume`), {
     data: {},
   });
@@ -203,7 +193,7 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   // 자정 뒤 끝난 실패·완료는 3/11에 든다. 자정 전(3/10)의 결과를 오늘(3/11)에 합치면 3/11 막대가 틀린다.
   await server.setNow(afterMidnight);
   await org.say("실패 연습");
-  await expect(page.getByTestId("metric-success")).toContainText("50%", runs);
+  await expect(page.getByTestId("metric-success")).toContainText("50%");
   await expect(page.getByTestId("metric-success")).toContainText(
     "완료 1 · 실패 1"
   );
@@ -215,7 +205,7 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
     `${label(nextDay)}: ${rate(0, 1)}`
   );
   await org.say("안녕하세요");
-  await expect(page.getByTestId("metric-success")).toContainText("67%", runs);
+  await expect(page.getByTestId("metric-success")).toContainText("67%");
   await expect(page.getByTestId("metric-success")).toContainText(
     "완료 2 · 실패 1"
   );
@@ -254,11 +244,13 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   // UTC로는 서울 자정 전후의 기록이 모두 3/10이다.
   const unknownZone = await context.newPage();
   await unknownZone.route(/\/dashboard\?timeZone=(?!UTC$)/, (route) =>
-    route.fulfill({
-      status: 422,
-      contentType: "application/json",
-      body: JSON.stringify({ error: { code: "invalid_time_zone" } }),
-    })
+    route.request().method() === "GET"
+      ? route.fulfill({
+          status: 422,
+          contentType: "application/json",
+          body: JSON.stringify({ error: { code: "invalid_time_zone" } }),
+        })
+      : route.fallback()
   );
   await unknownZone.goto(at(`/orgs/${org.id}/dashboard`));
   await expect(

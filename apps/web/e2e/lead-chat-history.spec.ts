@@ -1,16 +1,28 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { runEnded, type RunStatus } from "@babojubot/contracts";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import { readUntil } from "@babojubot/process/test-support";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { settledBoxes } from "./support/layout.ts";
-import { goalInput, heldRuns, leadComposer } from "./support/organization.ts";
+import {
+  goalInput,
+  heldRuns,
+  leadComposer,
+  readState,
+} from "./support/organization.ts";
 import { test } from "./support/owner.ts";
 import { heldRoutes } from "./support/route-work.ts";
-
-const runs = { timeout: 30_000 };
 
 type HeldRuns = ReturnType<typeof heldRuns>;
 type Org = { id: string; leadId: string; api: (path: string) => string };
 
-async function createOrganization(page: Page, name: string): Promise<Org> {
+type Owner = Pick<TieredOwner, "step">;
+
+async function createOrganization(
+  owner: Owner,
+  page: Page,
+  name: string
+): Promise<Org> {
   const created = await page.request.post("/api/organizations", {
     data: { name, ...goalInput },
   });
@@ -25,61 +37,61 @@ async function createOrganization(page: Page, name: string): Promise<Org> {
     leadId: org.agents.find((a) => a.role === "lead")!.id,
     api,
   };
-  await settled(page, result);
+  await settled(owner, page, result);
   return result;
 }
 
-async function settled(page: Page, org: Org) {
-  await expect
-    .poll(async () => {
-      const list = (await (
-        await page.request.get(org.api("/runs"))
-      ).json()) as {
-        status: string;
-      }[];
-      const queued = (await (
-        await page.request.get(org.api("/queued-messages"))
-      ).json()) as unknown[];
-      return (
-        list.length > 0 &&
-        list.every((r) => r.status !== "running") &&
-        queued.length === 0
-      );
-    }, runs)
-    .toBe(true);
+async function settled(owner: Owner, page: Page, org: Org) {
+  await readUntil(
+    owner,
+    "WEB_RUNS_SETTLED",
+    async () => ({
+      list: await readState<{ status: RunStatus }[]>(
+        page.request,
+        org.api("/runs")
+      ),
+      queued: await readState<unknown[]>(
+        page.request,
+        org.api("/queued-messages")
+      ),
+    }),
+    ({ list, queued }) =>
+      list.length > 0 &&
+      list.every((r) => runEnded(r.status)) &&
+      queued.length === 0
+  );
 }
 
 const post = async (page: Page, url: string, data: unknown = {}) =>
   expect((await page.request.post(url, { data })).ok()).toBe(true);
 
 /** 대화에는 앞서 보낸 같은 문구가 남아 있을 수 있어 문구로 찾지 않고 서버의 실행 상태를 본다. */
-async function holdLead(page: Page, org: Org, held: HeldRuns) {
+async function holdLead(owner: Owner, page: Page, org: Org, held: HeldRuns) {
   await held.holdLead();
-  await expect
-    .poll(async () => {
-      const [latest] = (await (
-        await page.request.get(org.api("/runs"))
-      ).json()) as { status: string }[];
-      return latest?.status;
-    }, runs)
-    .toBe("running");
+  await readUntil(
+    owner,
+    "WEB_RUN_STATE",
+    () => readState<{ status: RunStatus }[]>(page.request, org.api("/runs")),
+    ([latest]) => latest?.status === "running"
+  );
 }
 
 /** 상한(20)만큼 줄 세우고 실행을 중단하면 다음 실행 시도가 그 20개를 한꺼번에 받고 답장해, 한 번에 22개 남짓이 대화에 쌓인다. */
 async function seedTranscript(
+  owner: Owner,
   page: Page,
   org: Org,
   held: HeldRuns,
   rounds: number
 ) {
   for (let round = 0; round < rounds; round++) {
-    await holdLead(page, org, held);
+    await holdLead(owner, page, org, held);
     for (let i = 1; i <= 20; i++)
       await post(page, org.api("/messages"), {
         body: `기록 ${round + 1}-${i}`,
       });
     await post(page, org.api(`/agents/${org.leadId}/interrupt`));
-    await settled(page, org);
+    await settled(owner, page, org);
   }
 }
 
@@ -93,9 +105,9 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
   page,
   owner,
 }) => {
-  const org = await createOrganization(page, "긴 대화 E2E 조직");
+  const org = await createOrganization(owner, page, "긴 대화 E2E 조직");
   const leadRuns = heldRuns(owner, page.request, org.id);
-  await seedTranscript(page, org, leadRuns, 5);
+  await seedTranscript(owner, page, org, leadRuns, 5);
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const scroller = page.getByTestId("transcript-scroller");
@@ -135,7 +147,7 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
 
   await older.focus();
   await page.keyboard.press("Enter");
-  await expect.poll(() => messages.count(), runs).toBeGreaterThan(100);
+  await expect(messages.nth(100)).toBeAttached();
   await expect(older).toHaveCount(0);
   await expect(scroller.getByText("기록 1-1", { exact: true })).toHaveCount(1);
 
@@ -145,16 +157,16 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
   const loaded = await messages.count();
   await post(page, org.api("/messages"), { body: "새 소식이 있나요?" });
   const asked = scroller.locator('[data-author="owner"]').last();
-  await expect(asked).toContainText("새 소식이 있나요?", runs);
+  await expect(asked).toContainText("새 소식이 있나요?");
   expect(await scroller.evaluate((el) => el.scrollTop)).toBeLessThan(200);
-  await expect.poll(() => messages.count()).toBeGreaterThan(loaded);
+  await expect(messages.nth(loaded)).toBeAttached();
 
   // 맨 아래에서 64px보다 멀면 `맨 아래로` 버튼이 있고 그 안이면 없다.
   await scroller.evaluate((el) =>
     el.scrollTo(0, el.scrollHeight - el.clientHeight - 30)
   );
   await expect(toBottom).toHaveCount(0);
-  await expect.poll(() => messages.count()).toBeLessThanOrEqual(100);
+  await expect(messages.nth(100)).not.toBeAttached();
   await expect(older).toBeVisible();
   await expect(asked).toBeInViewport();
 
@@ -173,7 +185,7 @@ test("keeps only the latest window while following live messages at the bottom, 
   page,
   owner,
 }) => {
-  const org = await createOrganization(page, "따라가는 대화 E2E 조직");
+  const org = await createOrganization(owner, page, "따라가는 대화 E2E 조직");
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const scroller = page.getByTestId("transcript-scroller");
   const messages = scroller.locator("[data-message-id]");
@@ -182,12 +194,9 @@ test("keeps only the latest window while following live messages at the bottom, 
   await expect(older).toHaveCount(0);
 
   const leadRuns = heldRuns(owner, page.request, org.id);
-  await seedTranscript(page, org, leadRuns, 5);
-  await expect(scroller.getByText("기록 5-20", { exact: true })).toHaveCount(
-    1,
-    runs
-  );
-  await expect.poll(() => messages.count()).toBeLessThanOrEqual(100);
+  await seedTranscript(owner, page, org, leadRuns, 5);
+  await expect(scroller.getByText("기록 5-20", { exact: true })).toHaveCount(1);
+  await expect(messages.nth(100)).not.toBeAttached();
   await expect(messages.last()).toBeInViewport();
   await expect(page.getByRole("button", { name: "맨 아래로" })).toHaveCount(0);
   await expect(scroller.getByText("기록 1-1", { exact: true })).toHaveCount(0);
@@ -196,7 +205,7 @@ test("keeps only the latest window while following live messages at the bottom, 
   const trimmed = await messages.count();
   await scroller.hover();
   await page.mouse.wheel(0, -100_000);
-  await expect.poll(() => messages.count(), runs).toBeGreaterThan(trimmed);
+  await expect(messages.nth(trimmed)).toBeAttached();
   while (await older.count()) {
     await older.click();
     await expect(page.getByRole("list", { name: "대화" })).not.toHaveAttribute(
@@ -210,9 +219,9 @@ test("stays at the bottom while the queue above the composer and the composer it
   page,
   owner,
 }) => {
-  const org = await createOrganization(page, "바닥 유지 E2E 조직");
+  const org = await createOrganization(owner, page, "바닥 유지 E2E 조직");
   const leadRuns = heldRuns(owner, page.request, org.id);
-  await seedTranscript(page, org, leadRuns, 1);
+  await seedTranscript(owner, page, org, leadRuns, 1);
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const scroller = page.getByTestId("transcript-scroller");
   await expect(scroller.getByText("기록 1-20", { exact: true })).toBeVisible();
@@ -220,10 +229,9 @@ test("stays at the bottom while the queue above the composer and the composer it
     scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
   await expect.poll(gap).toBeLessThanOrEqual(1);
 
-  await holdLead(page, org, leadRuns);
+  await holdLead(owner, page, org, leadRuns);
   await expect(scroller.locator('[data-author="owner"]').last()).toContainText(
-    "실행 유지 연습",
-    runs
+    "실행 유지 연습"
   );
   for (let i = 1; i <= 5; i++)
     await post(page, org.api("/messages"), { body: `줄 ${i}` });

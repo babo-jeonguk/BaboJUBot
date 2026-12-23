@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { goalInput } from "./support/organization.ts";
+import { goalInput, readState } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
 
 test("the owner adds and removes an allowed destination in settings, and a vague name is not saved", async ({
@@ -11,9 +11,10 @@ test("the owner adds and removes an allowed destination in settings, and a vague
   const org = (await created.json()) as { id: string };
   const saved = async () =>
     (
-      (await (
-        await page.request.get(`/api/organizations/${org.id}/network-policy`)
-      ).json()) as { destinations: { host: string; port: number }[] }
+      await readState<{ destinations: { host: string; port: number }[] }>(
+        page.request,
+        `/api/organizations/${org.id}/network-policy`
+      )
     ).destinations;
 
   await page.goto(`/orgs/${org.id}/settings`);
@@ -48,9 +49,10 @@ test("the owner adds and removes an allowed destination in settings, and a vague
     { host: "models.lan", port: 8000, addresses: ["10.0.0.5"] },
   ]);
 
-  const events = (await (
-    await page.request.get(`/api/organizations/${org.id}/events`)
-  ).json()) as { type: string }[];
+  const events = await readState<{ type: string }[]>(
+    page.request,
+    `/api/organizations/${org.id}/events`
+  );
   expect(
     events.filter((e) => e.type === "organization.network_policy_changed")
   ).toHaveLength(3);

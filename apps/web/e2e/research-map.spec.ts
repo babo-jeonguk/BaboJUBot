@@ -1,6 +1,12 @@
+import { isDeepStrictEqual } from "node:util";
 import { expect, type Page } from "@playwright/test";
-import { firstApprovalId, goalInput } from "./support/organization.ts";
-import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
+import { readUntil } from "@babojubot/process/test-support";
+import {
+  firstApprovalId,
+  goalInput,
+  readState,
+} from "./support/organization.ts";
+import { openWithLiveEvents } from "./support/live-events.ts";
 import { settledBoxes } from "./support/layout.ts";
 import { heldRoutes } from "./support/route-work.ts";
 import {
@@ -9,18 +15,40 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { test } from "./support/owner.ts";
 
-/**
- * 지도 화면은 셸이 뜬 뒤 따로 불러오는 코드·조회를 거쳐 그려져, 새 context의 첫 표시는 기기 부하에 따라 구독 성립 뒤에도
- * 수 초가 걸린다(부하 평균 약 10에서 3.6~6.5초, CPU 2배 감속 4~11초).
- * 그려질 때까지를 화면 이동으로 보고 테스트 시간 안에서 기다리며, 그 뒤 검사는 기본 기대 시간을 쓴다.
- */
+/** 지도 화면은 셸이 뜬 뒤 따로 불러오는 코드·조회를 거쳐 그려지므로, 구독이 성립한 뒤에도 제목이 보일 때까지 기다린다. */
 async function openMap(owner: TieredOwner, page: Page, path: string) {
   await openWithLiveEvents(owner, page, path);
-  const heading = page.getByRole("heading", { name: "연구 지도", level: 1 });
-  // 조회 실패 안내가 뜨면 기다리지 않고 바로 실패한다.
-  await heading.or(page.getByRole("alert")).first().waitFor();
-  await expect(heading).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "연구 지도", level: 1 })
+  ).toBeVisible();
 }
+
+type Curves = { faint: number[]; strong: number[] };
+
+/** 연결 하나를 그린 두 경로(정적 레이어의 연한 것, 그 위의 진한 것)의 좌표를 한 번에 읽는다. 아직 그리지 않은 경로는 빈 목록이다. */
+const readCurves = (page: Page, layer: string, ids: string[]) =>
+  page.evaluate(
+    ({ layer, ids }) =>
+      ids.map((id) => {
+        const numbers = (selector: string) =>
+          (document.querySelector(selector)?.getAttribute("d") ?? "")
+            .match(/-?[\d.]+/g)
+            ?.map(Number) ?? [];
+        return {
+          faint: numbers(`svg.${layer} path[data-id="${id}"]`),
+          strong: numbers(
+            `.react-flow__edge[data-id="${id}"] path.react-flow__edge-path`
+          ),
+        };
+      }),
+    { layer, ids }
+  );
+
+/** 두 경로가 모두 그려졌고 좌표마다 반 픽셀 안에서 같다. */
+const drawnTogether = ({ faint, strong }: Curves) =>
+  strong.length > 0 &&
+  faint.length === strong.length &&
+  faint.every((value, i) => Math.abs(value - strong[i]!) < 0.5);
 
 /** 한 프레임에서 함께 읽은 선택 상태. `url`은 주소의 선택 노드(`?node=`)다. */
 type SelectionFrame = {
@@ -109,9 +137,10 @@ async function researchingOrganization(
 
 const mapEditCount = async (page: Page, orgId: string) =>
   (
-    (await (
-      await page.request.get(`/api/organizations/${orgId}/events`)
-    ).json()) as { type: string }[]
+    await readState<{ type: string }[]>(
+      page.request,
+      `/api/organizations/${orgId}/events`
+    )
   ).filter((e) => e.type === "research_map.edited").length;
 
 test("the owner sees the primary tree with faint secondary links, edits the map in the detail panel live, and each edit wakes the Lead", async ({
@@ -129,12 +158,11 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
     `/api/organizations/${org.id}/approvals/${org.approvalId}/decision`,
     { data: { decision: "approve" } }
   );
-  const runs = { timeout: 20_000 };
   const cards = page.getByTestId("map-node");
-  await expect(cards).toHaveCount(2, runs);
+  await expect(cards).toHaveCount(2);
   const first = cards.filter({ hasText: "연구 문제 정리 1" });
   await expect(first).toContainText("연구 문제");
-  await expect(first).toContainText("작업 1", runs);
+  await expect(first).toContainText("작업 1");
 
   await first.click();
   await expect(page).toHaveURL(/[?&]node=[0-9a-f-]{36}/);
@@ -143,7 +171,7 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   const linked = panel.getByRole("region", { name: "연결 작업" });
   await expect(
     linked.getByRole("link", { name: /연구 문제 정리 1/ })
-  ).toHaveCount(2, runs);
+  ).toHaveCount(2);
 
   const other = await context.newPage();
   await openMap(owner, other, `/orgs/${org.id}/map`);
@@ -163,8 +191,7 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await panel.getByRole("button", { name: "노드 추가" }).click();
   await expect(cards).toHaveCount(3);
   await expect(panel.getByLabel("제목", { exact: true })).toHaveValue(
-    "잡음 구간이 오류의 원인이다",
-    runs
+    "잡음 구간이 오류의 원인이다"
   );
   await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
   const { frames, ticks } = await selection();
@@ -223,21 +250,15 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(other.getByTestId("map-node")).toHaveCount(3);
   await expect(panel).toContainText("연구 문제 정리 1");
   // 주 연결은 노드 아래 정적 레이어에 있고, 고른 노드의 경로는 그 위에 같은 경로로 진하게 겹쳐 그린다.
-  const curve = async (selector: string) =>
-    ((await page.locator(selector).getAttribute("d")) ?? "")
-      .match(/-?[\d.]+/g)!
-      .map(Number);
+  const primaryCurves = async () =>
+    (await readCurves(page, "rm-layer", [`primary:${childId}`]))[0]!;
   // 두 경로는 그리는 때가 달라 자리 잡을 때까지 둘 다 다시 읽는다.
-  await expect(async () => {
-    const strong = await curve(
-      `.react-flow__edge[data-id="primary:${childId}"] path.react-flow__edge-path`
-    );
-    const faint = await curve(
-      `svg.rm-layer path[data-id="primary:${childId}"]`
-    );
-    expect(faint).toHaveLength(strong.length);
-    faint.forEach((v, i) => expect(v).toBeCloseTo(strong[i]!, 0));
-  }).toPass(pageLoad);
+  await expect
+    .poll(async () => {
+      const curves = await primaryCurves();
+      return drawnTogether(curves) ? "drawn together" : curves;
+    })
+    .toBe("drawn together");
 
   await panel
     .getByLabel("제목", { exact: true })
@@ -255,8 +276,7 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(history).toContainText("상태 제안됨 → 진행 중");
 
   // 주 부모가 바뀌면 지도 질의를 다시 받아 노드를 새로 배치한다. 그 전의 연결 경로를 기억해 두고 바뀐 뒤에 잰다.
-  const primaryPath = `svg.rm-layer path[data-id="primary:${childId}"]`;
-  const pathBefore = await curve(primaryPath);
+  const pathBefore = (await primaryCurves()).faint;
   await panel.getByRole("button", { name: "주 부모 변경" }).click();
   await panel.getByLabel("새 주 부모 검색").fill("정리 2");
   await panel.getByRole("option", { name: /연구 문제 정리 2/ }).click();
@@ -269,7 +289,12 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
     "주 부모: “연구 문제 정리 1” → “연구 문제 정리 2”"
   );
   // 편집 기록은 노드 질의로, 배치는 지도 질의로 따로 온다. 새 배치가 그려진 뒤에 위치를 잰다.
-  await expect.poll(() => curve(primaryPath)).not.toEqual(pathBefore);
+  await expect
+    .poll(async () => {
+      const { faint } = await primaryCurves();
+      return faint.length > 0 && !isDeepStrictEqual(faint, pathBefore);
+    })
+    .toBe(true);
 
   const [before] = await settledBoxes([first]);
   await panel.getByRole("button", { name: "보조 연결" }).click();
@@ -336,17 +361,17 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(first).toHaveAttribute("data-status", "proposed");
 
   // 가짜 Lead는 받은 편집을 Lead 대화에 짚는다.
-  await expect
-    .poll(
-      async () =>
-        (
-          (await (
-            await page.request.get(`/api/organizations/${org.id}/messages`)
-          ).json()) as { messages: { body: string }[] }
-        ).messages.some((m) => m.body.includes("사용자의 연구 지도 편집")),
-      runs
-    )
-    .toBe(true);
+  await readUntil(
+    owner,
+    "WEB_MESSAGE_STATE",
+    () =>
+      readState<{ messages: { body: string }[] }>(
+        page.request,
+        `/api/organizations/${org.id}/messages`
+      ),
+    ({ messages }) =>
+      messages.some((m) => m.body.includes("사용자의 연구 지도 편집"))
+  );
 
   const edits = await mapEditCount(page, org.id);
   const [box] = await settledBoxes([first]);
@@ -396,7 +421,7 @@ test("discarding two nodes in a row keeps both undo toasts, each undoing its own
     { data: { decision: "approve" } }
   );
   const cards = page.getByTestId("map-node");
-  await expect(cards).toHaveCount(2, { timeout: 20_000 });
+  await expect(cards).toHaveCount(2);
   // 화면 시계를 멈춰 토스트가 제 10초에 닫히지 않게 한다(타이머는 그대로 돈다). 부하가 큰 기기에서 두 번째 폐기까지
   // 10초를 넘겨 앞 토스트가 닫히면 검사가 수명이 아니라 더미를 보지 못한다. 토스트마다의 수명은 toast-stack 단위 검사가 본다.
   await page.clock.setFixedTime(new Date());
@@ -448,7 +473,7 @@ test("a discard answered after the detail panel closes still offers its undo toa
     { data: { decision: "approve" } }
   );
   const cards = page.getByTestId("map-node");
-  await expect(cards).toHaveCount(2, { timeout: 20_000 });
+  await expect(cards).toHaveCount(2);
   // 화면 시계를 멈춰 토스트가 제 10초에 닫히지 않게 한다(타이머는 그대로 돈다).
   await page.clock.setFixedTime(new Date());
   const panel = page.getByRole("complementary", { name: "노드 상세" });
@@ -460,22 +485,27 @@ test("a discard answered after the detail panel closes still offers its undo toa
   await expect(panel.getByLabel("제목", { exact: true })).toHaveValue(
     "연구 문제 정리 1"
   );
+  const discardPath = `/api/organizations/${org.id}/research-nodes/${await card.getAttribute("data-node-id")}/discard`;
   const held = heldRoutes(owner, page, "the held discard");
-  await page.route(
-    `**/api/organizations/${org.id}/research-nodes/*/discard`,
-    async (route) => {
-      await held.released();
-      await route.fallback();
-    }
-  );
+  const sent = owner.signal();
+  await page.route(`**${discardPath}`, async (route) => {
+    sent.fire();
+    await held.released();
+    await route.fallback();
+  });
   const answered = awaitedLater(
-    page.waitForResponse((r) => r.url().endsWith("/discard") && r.ok())
+    page.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" &&
+        new URL(r.url()).pathname === discardPath
+    )
   );
   await panel.getByRole("button", { name: "폐기", exact: true }).click();
+  await owner.wait(sent.arrived, "WEB_ROUTE_ARRIVED");
   await panel.getByRole("button", { name: "상세 닫기" }).click();
   await expect(panel).toHaveCount(0);
   held.release();
-  await answered;
+  expect((await answered).status()).toBe(200);
   await held.end();
   await expect(card).toHaveAttribute("data-status", "discarded");
   const toast = page.getByTestId("toast");
@@ -492,19 +522,17 @@ test("parallel secondary links between the same two nodes are drawn apart and li
     `/api/organizations/${org.id}/approvals/${org.approvalId}/decision`,
     { data: { decision: "approve" } }
   );
-  let nodes: { id: string; title: string }[] = [];
-  await expect
-    .poll(
-      async () => {
-        const res = await page.request.get(
-          `/api/organizations/${org.id}/research-map`
-        );
-        nodes = ((await res.json()) as { nodes: typeof nodes }).nodes;
-        return nodes.length;
-      },
-      { timeout: 20_000 }
-    )
-    .toBe(2);
+  const map = () =>
+    readState<{ nodes: { id: string }[]; links: { id: string }[] }>(
+      page.request,
+      `/api/organizations/${org.id}/research-map`
+    );
+  const { nodes } = await readUntil(
+    owner,
+    "WEB_MAP_STATE",
+    map,
+    (now) => now.nodes.length === 2
+  );
   const [from, to] = nodes;
 
   for (const kind of ["supports", "refutes", "relates", "relates"]) {
@@ -514,62 +542,56 @@ test("parallel secondary links between the same two nodes are drawn apart and li
     );
     expect(res.status()).toBe(201);
   }
-  const links = (
-    (await (
-      await page.request.get(`/api/organizations/${org.id}/research-map`)
-    ).json()) as { links: { id: string }[] }
-  ).links;
+  const { links } = await map();
   expect(links).toHaveLength(4);
 
   await openMap(owner, page, `/orgs/${org.id}/map?node=${from!.id}`);
-  const paths = links.map((l) =>
-    page.locator(
-      `.react-flow__edge[data-id="${l.id}"] path.react-flow__edge-path`
-    )
-  );
-  for (const p of paths) await expect(p).toHaveCount(1);
-  // 연결 경로는 노드 크기를 잰 뒤 다시 그려진다. 네 경로가 서로 다를 때까지 다시 읽는다.
-  await expect
-    .poll(
-      async () =>
-        new Set(await Promise.all(paths.map((p) => p.getAttribute("d")))).size,
-      pageLoad
-    )
-    .toBe(4);
-
-  // 연한 보조 연결은 노드 아래 정적 레이어에 있고, 강조한 연결은 그 위에 같은 경로로 겹쳐 그린다.
-  const sameCurves = async () => {
-    for (const l of links) {
-      const curve = async (selector: string) =>
-        ((await page.locator(selector).getAttribute("d")) ?? "")
-          .match(/-?[\d.]+/g)!
-          .map(Number);
-      const faint = await curve(`svg.rm-links path[data-id="${l.id}"]`);
-      const strong = await curve(
+  for (const l of links)
+    await expect(
+      page.locator(
         `.react-flow__edge[data-id="${l.id}"] path.react-flow__edge-path`
+      )
+    ).toHaveCount(1);
+  // 연결 경로는 노드 크기를 잰 뒤 다시 그려진다. 네 경로가 서로 다르고, 연결마다 연한 것(노드 아래 정적 레이어)과 그 위에 겹친 강조한
+  // 것이 같은 길이 될 때까지 한꺼번에 다시 읽는다.
+  await expect
+    .poll(async () => {
+      const curves = await readCurves(
+        page,
+        "rm-links",
+        links.map((l) => l.id)
       );
-      expect(faint).toHaveLength(strong.length);
-      faint.forEach((v, i) => expect(v).toBeCloseTo(strong[i]!, 0));
-    }
-  };
-  await expect(sameCurves).toPass(pageLoad);
+      return {
+        apart: new Set(curves.map(({ strong }) => strong.join(" "))).size,
+        torn: curves.filter((pair) => !drawnTogether(pair)),
+      };
+    })
+    .toEqual({ apart: 4, torn: [] });
 
   // 이름표는 그린 뒤 크기를 재서 자리를 잡으므로 자리를 잡을 때까지 기다린다.
   const labels = page.locator(".react-flow__edge-textwrapper");
   await expect(labels).toHaveCount(4);
-  await expect(async () => {
-    const boxes = await labels.evaluateAll((els) =>
-      els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect)
-    );
-    for (const [i, a] of boxes.entries())
-      for (const b of boxes.slice(i + 1))
-        expect(
-          a.bottom <= b.top ||
-            b.bottom <= a.top ||
-            a.right <= b.left ||
-            b.right <= a.left
-        ).toBe(true);
-  }).toPass({ timeout: 5_000 });
+  const apart = (a: DOMRect, b: DOMRect) =>
+    a.bottom <= b.top ||
+    b.bottom <= a.top ||
+    a.right <= b.left ||
+    b.right <= a.left;
+  await expect
+    .poll(async () => {
+      const boxes = await labels.evaluateAll((els) =>
+        els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect)
+      );
+      return {
+        labels: boxes.length,
+        overlapping: boxes.flatMap((a, i) =>
+          boxes
+            .slice(i + 1)
+            .filter((b) => !apart(a, b))
+            .map((b) => [a, b])
+        ),
+      };
+    })
+    .toEqual({ labels: 4, overlapping: [] });
 
   const panel = page.getByRole("complementary", { name: "노드 상세" });
   const rows = panel.locator("[data-link-id]");

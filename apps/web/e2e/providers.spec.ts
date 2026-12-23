@@ -3,6 +3,7 @@ import { openWithLiveEvents } from "./support/live-events.ts";
 import {
   goalInput,
   messageAnswered,
+  readState,
   runsSettled,
   sentMessage,
 } from "./support/organization.ts";
@@ -165,9 +166,10 @@ test("the owner picks the Lead's provider when creating an organization and late
   const save = providers(page).getByRole("button", { name: /^저장/ });
   const alert = providers(page).getByRole("alert");
   const stored = async () => {
-    const agent = (await (
-      await request.get(`/api/organizations/${orgId}/agents/${leadId}`)
-    ).json()) as { provider: string; model: string | null };
+    const agent = await readState<{ provider: string; model: string | null }>(
+      request,
+      `/api/organizations/${orgId}/agents/${leadId}`
+    );
     return { provider: agent.provider, model: agent.model };
   };
   await expect(save).toBeDisabled();

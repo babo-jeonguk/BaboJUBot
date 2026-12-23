@@ -1,16 +1,18 @@
 // 실제 스크린 리더 낭독은 이 검사 범위 밖이다.
 import { expect, type Locator, type Page, type Route } from "@playwright/test";
 import {
+  firstApprovalId,
   goalInput,
   inboxOrganizationLinks,
   messageAnswered,
+  readState,
   sentMessage,
 } from "./support/organization.ts";
+import { readUntil } from "@babojubot/process/test-support";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
 import { heldRoutes } from "./support/route-work.ts";
 
-const runs = { timeout: 20_000 };
 const widths = [
   { name: "desktop", width: 1280, height: 800 },
   { name: "mobile", width: 390, height: 844 },
@@ -91,7 +93,7 @@ for (const size of widths) {
       // 보낸 메시지는 그 ID로 찾는다. 가짜 Lead의 답장이 받은 글을 그대로 옮겨 적어 같은 글이 대화에 둘 생긴다.
       const transcript = page.getByRole("list", { name: "대화" });
       const posted = transcript.locator(`[data-message-id="${sent.id}"]`);
-      await expect(posted).toContainText("다른 탭에서 보낸 메시지", runs);
+      await expect(posted).toContainText("다른 탭에서 보낸 메시지");
       await expect(composer).toBeFocused();
       await expect(composer).toHaveValue("쓰는 중");
       await messageAnswered(owner, page.request, first.id, sent);
@@ -99,7 +101,7 @@ for (const size of widths) {
         transcript
           .locator('[data-author="agent"]')
           .filter({ hasText: "다른 탭에서 보낸 메시지" })
-      ).toBeVisible(runs);
+      ).toBeVisible();
       await expect(posted).toContainText("다른 탭에서 보낸 메시지");
       await expect(composer).toBeFocused();
 
@@ -172,7 +174,7 @@ for (const size of widths) {
       const tablist = page.getByRole("tablist", { name: "사본 파일" });
       const tabs = tablist.getByRole("tab");
       await expect(tabs.first()).toBeVisible();
-      await expect.poll(() => tabs.count()).toBeGreaterThanOrEqual(2);
+      await expect(tabs.nth(1)).toBeAttached();
       const count = await tabs.count();
       const afterSecond = 2 % count;
       const panel = page.getByRole("tabpanel");
@@ -250,7 +252,7 @@ for (const size of widths) {
         }
       );
       expect(saved.ok()).toBe(true);
-      await expect(revision).toHaveText(String(before + 1), runs);
+      await expect(revision).toHaveText(String(before + 1));
       await expect(tabs.nth(afterSecond)).toBeFocused();
       await page.keyboard.press("Tab");
 
@@ -430,7 +432,7 @@ test("the narrow Inbox drawer still traps focus and returns it to its trigger", 
   await trigger.click();
   // 공용 DB의 다른 조직 항목이나 늦게 도착한 항목으로 순서가 바뀔 수 있어, 이 조직의 항목을 조직 ID로 고른다.
   const item = inboxOrganizationLinks(drawer, org.id);
-  await expect(item).toBeVisible(runs);
+  await expect(item).toBeVisible();
   const href = await item.getAttribute("href");
   await item.click();
   await expect(drawer).toBeHidden();
@@ -449,36 +451,26 @@ test("cancelling the final completion confirmation returns focus to its button w
 }) => {
   const org = await createOrganization(page, "최종 완료 확인 조직");
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
-  let approvalId = "";
-  await expect
-    .poll(async () => {
-      const res = await page.request.get(api("/approvals"));
-      approvalId = ((await res.json()) as { id: string }[])[0]?.id ?? "";
-      return approvalId;
-    }, runs)
-    .not.toBe("");
+  const approvalId = await firstApprovalId(owner, page.request, org.id);
   await page.request.post(api(`/approvals/${approvalId}/decision`), {
     data: { decision: "approve" },
   });
-  await expect
-    .poll(async () => {
-      const res = await page.request.get(api("/tasks"));
-      return ((await res.json()) as { status: string }[]).filter(
-        (t) => t.status === "completed"
-      ).length;
-    }, runs)
-    .toBe(2);
+  await readUntil(
+    owner,
+    "WEB_TASK_STATE",
+    () => readState<{ status: string }[]>(page.request, api("/tasks")),
+    (tasks) => tasks.filter((t) => t.status === "completed").length === 2
+  );
   await page.request.post(api("/messages"), {
     data: { body: "결과 제출 부탁해요" },
   });
-  let submissionId = "";
-  await expect
-    .poll(async () => {
-      const res = await page.request.get(api("/results"));
-      submissionId = ((await res.json()) as { id: string }[])[0]?.id ?? "";
-      return submissionId;
-    }, runs)
-    .not.toBe("");
+  const [submission] = await readUntil(
+    owner,
+    "WEB_RESULT_STATE",
+    () => readState<{ id: string }[]>(page.request, api("/results")),
+    (results) => results.length > 0
+  );
+  const submissionId = submission!.id;
 
   const decisions: string[] = [];
   page.on("request", (r) => {

@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { goalInput } from "./support/organization.ts";
+import { goalInput, readState } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
 
@@ -44,8 +44,9 @@ test("the owner turns an agent's heartbeat on, changes its interval, sees the ne
 
   await interval(page).fill("15");
   let failed = false;
-  await page.route("**/agents/*/heartbeat", (route) => {
-    if (failed) return route.continue();
+  const heartbeatApi = `/api/organizations/${org.id}/agents/${leadId}/heartbeat`;
+  await page.route(`**${heartbeatApi}`, (route) => {
+    if (failed || route.request().method() !== "PUT") return route.fallback();
     failed = true;
     return route.fulfill({
       status: 500,
@@ -69,11 +70,11 @@ test("the owner turns an agent's heartbeat on, changes its interval, sees the ne
     await expect(interval(p)).toHaveValue("15");
   }
   await expect(section(page).getByRole("alert")).toHaveCount(0);
-  const saved = await page.request.get(
+  const saved = await readState<{ heartbeat: { nextAt: string } }>(
+    page.request,
     `/api/organizations/${org.id}/agents/${leadId}`
   );
-  const nextAt = ((await saved.json()) as { heartbeat: { nextAt: string } })
-    .heartbeat.nextAt;
+  const nextAt = saved.heartbeat.nextAt;
   const minutesAhead = (Date.parse(nextAt) - Date.now()) / 60_000;
   expect(minutesAhead).toBeGreaterThan(13);
   expect(minutesAhead).toBeLessThanOrEqual(15);

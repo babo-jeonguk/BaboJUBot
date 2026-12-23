@@ -17,8 +17,6 @@ async function openInbox(page: Page) {
     await button.click();
 }
 
-const runs = { timeout: 20_000 };
-
 // CONTRIBUTING.md 데모 시나리오의 손 조작 순서와 같다. 주요 사용자 행동은 모두 화면으로 하고, 조회 API는 쓰지 않는다.
 test("the demo scenario walks one organization from creation with a goal through the initial approval, worker results, pause and resume, a worker approval and the result review to final completion", async ({
   page,
@@ -66,10 +64,7 @@ test("the demo scenario walks one organization from creation with a goal through
     await expect(page).toHaveURL(/\/orgs\/[0-9a-f-]{36}\/chat$/);
     orgId = new URL(page.url()).pathname.split("/")[2]!;
 
-    await expect(leadSaid("초기 연구 승인을 요청했습니다")).toHaveCount(
-      1,
-      runs
-    );
+    await expect(leadSaid("초기 연구 승인을 요청했습니다")).toHaveCount(1);
     await expect(stageLink("승인 대기")).toBeVisible();
   });
 
@@ -116,9 +111,9 @@ test("the demo scenario walks one organization from creation with a goal through
     const rows = watcher
       .getByRole("list", { name: "작업 목록" })
       .getByRole("link");
-    await expect(rows).toHaveCount(2, runs);
+    await expect(rows).toHaveCount(2);
     for (const row of [rows.nth(0), rows.nth(1)])
-      await expect(row.getByTestId("task-status")).toHaveText("완료", runs);
+      await expect(row.getByTestId("task-status")).toHaveText("완료");
     await watcher.close();
 
     await page.goto(orgPath("/tasks"));
@@ -180,8 +175,9 @@ test("the demo scenario walks one organization from creation with a goal through
     const saved = awaitedLater(
       page.waitForResponse(
         (res) =>
-          res.url().endsWith("/approval-policy") &&
-          res.request().method() !== "GET"
+          res.request().method() === "PUT" &&
+          new URL(res.url()).pathname ===
+            `/api/organizations/${orgId}/approval-policy`
       )
     );
     await policy.check();
@@ -219,7 +215,7 @@ test("the demo scenario walks one organization from creation with a goal through
     await page.goto(orgPath("/chat"));
     await expect(
       leadSaid("작업자 추가 승인 정책이 켜져 있어 승인을 요청했습니다")
-    ).toHaveCount(1, runs);
+    ).toHaveCount(1);
     await page.goto(orgPath("/agents"));
     await expect(workerTeam).toContainText("작업자 2명");
   });
@@ -246,8 +242,7 @@ test("the demo scenario walks one organization from creation with a goal through
     await openWithLiveEvents(owner, page, orgPath("/chat"));
     await send("결과 제출 부탁해요");
     await expect(leadSaid("근거 산출물 2개와 함께 제출했습니다")).toHaveCount(
-      1,
-      runs
+      1
     );
     await expect(stageLink("결과 검토 중")).toBeVisible();
 

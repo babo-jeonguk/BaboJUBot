@@ -1,12 +1,21 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+} from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
   createSettledOrganization,
-  leadRun,
+  readState,
   runsSettled,
 } from "./support/organization.ts";
 import { routeWork } from "./support/route-work.ts";
-import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  type TieredOwner,
+} from "@babojubot/process/test-cleanup";
+import { readUntil } from "@babojubot/process/test-support";
 import { test } from "./support/owner.ts";
 
 type Org = { id: string; api: (path: string) => string };
@@ -20,11 +29,7 @@ async function newOrganization(
   return { id, api: (path) => `/api/organizations/${id}${path}` };
 }
 
-async function get<T>(page: Page, path: string) {
-  const res = await page.request.get(path);
-  expect(res.ok(), path).toBe(true);
-  return (await res.json()) as T;
-}
+const get = <T>(page: Page, path: string) => readState<T>(page.request, path);
 
 async function post(page: Page, path: string, data: object = {}) {
   const res = await page.request.post(path, { data });
@@ -49,29 +54,50 @@ async function pendingApprovals(page: Page, org: Org, kind: string) {
 }
 
 /** 승인으로 생긴 팀이 첫 작업 두 개를 끝낼 때까지 기다린다. */
-async function approveInitial(page: Page, org: Org) {
+async function approveInitial(owner: TieredOwner, page: Page, org: Org) {
   const [initial] = await pendingApprovals(page, org, "initial_research");
   expect(initial).toBeDefined();
   await post(page, org.api(`/approvals/${initial!.id}/decision`), {
     decision: "approve",
   });
-  await expect
-    .poll(async () => {
-      const tasks = await get<{ status: string }[]>(page, org.api("/tasks"));
-      return tasks.filter((t) => t.status === "completed").length;
-    }, leadRun)
-    .toBe(2);
+  await readUntil(
+    owner,
+    "WEB_TASK_STATE",
+    () => get<{ status: string }[]>(page, org.api("/tasks")),
+    (tasks) => tasks.filter((t) => t.status === "completed").length === 2
+  );
+}
+
+type Submission = {
+  id: string;
+  status: string;
+  previousSubmissionId: string | null;
+};
+
+/** 결정을 기다리는 제출이 생기고 그것을 낸 실행이 끝날 때까지 기다린다. `previous`는 그 제출이 고쳐 낸 앞 제출이다. */
+async function submittedResult(
+  owner: TieredOwner,
+  page: Page,
+  org: Org,
+  previous: string | null
+) {
+  const pending = (list: Submission[]) =>
+    list.filter(
+      (s) => s.status === "pending" && s.previousSubmissionId === previous
+    );
+  const submissions = await readUntil(
+    owner,
+    "WEB_RESULT_STATE",
+    () => get<Submission[]>(page, org.api("/results")),
+    (list) => pending(list).length > 0
+  );
+  await runsSettled(owner, page.request, org.id);
+  return pending(submissions)[0]!.id;
 }
 
 async function requestResult(owner: TieredOwner, page: Page, org: Org) {
-  const pending = async () =>
-    (
-      await get<{ id: string; status: string }[]>(page, org.api("/results"))
-    ).find((s) => s.status === "pending")?.id;
   await post(page, org.api("/messages"), { body: "결과 제출 부탁해요" });
-  await expect.poll(pending, leadRun).toBeTruthy();
-  await runsSettled(owner, page.request, org.id);
-  return (await pending())!;
+  return submittedResult(owner, page, org, null);
 }
 
 /**
@@ -83,10 +109,12 @@ async function holdDecisionReply(owner: TieredOwner, page: Page) {
   const routes = routeWork(owner, page, "the held decision reply");
   const { released, release } = routes.hold();
   const reached = owner.signal();
+  let sent: Request | undefined;
   await page.route(
     url,
     routes.handler(async (route) => {
       const response = await route.fetch();
+      sent ??= route.request();
       reached.fire();
       await released();
       await route.fulfill({ response });
@@ -96,10 +124,9 @@ async function holdDecisionReply(owner: TieredOwner, page: Page) {
     sent: () => owner.wait(reached.arrived, "WEB_ROUTE_ARRIVED"),
     release,
     deliver: async () => {
-      const delivered = page.waitForEvent("requestfinished", {
-        predicate: (request) => url.test(request.url()),
-        timeout: 60_000,
-      });
+      const delivered = awaitedLater(
+        page.waitForEvent("requestfinished", (request) => request === sent)
+      );
       release();
       await delivered;
     },
@@ -171,7 +198,7 @@ test("a stopped organization refuses initial approval decisions but still takes 
   }
 
   const org = await newOrganization(owner, page, "결정 표시 작업자 E2E 조직");
-  await approveInitial(page, org);
+  await approveInitial(owner, page, org);
   expect(
     (
       await page.request.put(org.api("/approval-policy"), {
@@ -181,12 +208,12 @@ test("a stopped organization refuses initial approval decisions but still takes 
   ).toBe(true);
   for (const count of [1, 2]) {
     await post(page, org.api("/messages"), { body: "작업자 추가: researcher" });
-    await expect
-      .poll(
-        async () => (await pendingApprovals(page, org, "add_worker")).length,
-        leadRun
-      )
-      .toBe(count);
+    await readUntil(
+      owner,
+      "WEB_APPROVAL_STATE",
+      () => pendingApprovals(page, org, "add_worker"),
+      (approvals) => approvals.length === count
+    );
     await runsSettled(owner, page.request, org.id);
   }
   const [first, second] = await pendingApprovals(page, org, "add_worker");
@@ -243,7 +270,7 @@ test("result decisions say what they do to a paused organization, focus the reco
   context,
 }) => {
   const org = await newOrganization(owner, page, "결정 표시 결과 E2E 조직");
-  await approveInitial(page, org);
+  await approveInitial(owner, page, org);
   const first = await requestResult(owner, page, org);
   await post(page, org.api("/pause"));
   const pausedNotice =
@@ -277,15 +304,14 @@ test("result decisions say what they do to a paused organization, focus the reco
   await expect(page).toHaveURL(path);
   await expect(kept).toBeFocused();
   // 일시정지 중의 수정 요청은 조직을 재개한다(Lead가 다시 제출하면 결과 검토로 넘어간다).
-  await expect.poll(() => stage(page, org)).not.toBe("paused");
+  await readUntil(
+    owner,
+    "WEB_ORGANIZATION_STATE",
+    () => stage(page, org),
+    (now) => now === "researching" || now === "result_review"
+  );
 
-  const pendingSecond = async () =>
-    (
-      await get<{ id: string; status: string }[]>(page, org.api("/results"))
-    ).find((s) => s.status === "pending")?.id;
-  await expect.poll(pendingSecond, leadRun).toBeTruthy();
-  const second = (await pendingSecond())!;
-  await runsSettled(owner, page.request, org.id);
+  const second = await submittedResult(owner, page, org, first);
   await post(page, org.api("/pause"));
 
   await openWithLiveEvents(owner, other, `/orgs/${org.id}/results/${second}`);
@@ -330,37 +356,24 @@ test("switching between result submissions on the Inbox and detail screens leave
   page,
   owner,
 }) => {
-  const [org, otherOrg] = await Promise.all([
-    newOrganization(owner, page, "결정 표시 전환 E2E 조직"),
-    newOrganization(owner, page, "결정 표시 전환 E2E 다른 조직"),
-  ]);
   const submitResult = async (o: Org) => {
-    await approveInitial(page, o);
+    await approveInitial(owner, page, o);
     return requestResult(owner, page, o);
   };
-  const [first, other] = await Promise.all([
-    submitResult(org),
-    submitResult(otherOrg),
-  ]);
+  const org = await newOrganization(owner, page, "결정 표시 전환 E2E 조직");
+  const first = await submitResult(org);
+  const otherOrg = await newOrganization(
+    owner,
+    page,
+    "결정 표시 전환 E2E 다른 조직"
+  );
+  const other = await submitResult(otherOrg);
 
   await post(page, org.api(`/results/${first}/decision`), {
     decision: "request_changes",
     note: "근거를 보완해 주세요",
   });
-  const resubmittedAfter = async (previous: string) => {
-    const find = async () =>
-      (
-        await get<
-          { id: string; status: string; previousSubmissionId: string | null }[]
-        >(page, org.api("/results"))
-      ).find(
-        (s) => s.status === "pending" && s.previousSubmissionId === previous
-      )?.id;
-    await expect.poll(find, leadRun).toBeTruthy();
-    await runsSettled(owner, page.request, org.id);
-    return (await find())!;
-  };
-  const second = await resubmittedAfter(first);
+  const second = await submittedResult(owner, page, org, first);
 
   const decision = page.getByRole("region", { name: "결정" });
   const note = decision.getByLabel(/의견/);
@@ -390,7 +403,7 @@ test("switching between result submissions on the Inbox and detail screens leave
   await expect(decision).toContainText("근거를 보완해 주세요");
   await expect(title).toBeFocused();
 
-  const third = await resubmittedAfter(second);
+  const third = await submittedResult(owner, page, org, second);
 
   // Inbox: 다른 조직의 제출을 먼저 열어 두어, 돌아올 때 불러오는 동안 화면이 비지 않고 같은 자리에서 바뀐다.
   await openWithLiveEvents(
@@ -444,7 +457,7 @@ test("a result submitted to an organization that is then stopped cannot be decid
     page,
     "결정 표시 결과 중단 E2E 조직"
   );
-  await approveInitial(page, org);
+  await approveInitial(owner, page, org);
   const submission = await requestResult(owner, page, org);
   await post(page, org.api("/stop"));
   for (const path of [
@@ -504,7 +517,7 @@ test("a completed organization locks the decisions that change its stage, like t
     /결정 사유/,
     ["승인", "수정 요청", "반려"]
   );
-  await approveInitial(page, org);
+  await approveInitial(owner, page, org);
   const submission = await requestResult(owner, page, org);
   await lockedWithoutNotice(
     [
