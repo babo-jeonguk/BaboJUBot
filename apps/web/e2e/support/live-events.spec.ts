@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { eventStreamPath } from "@babojubot/contracts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   manualClock,
@@ -12,6 +13,13 @@ import {
   openWithLiveEvents,
 } from "./live-events.ts";
 import { test } from "./owner.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 서버가 거절한 구독의 실패가 화면에 닿기까지. */
+    LIVE_SOCKET_LOST: Record<string, never>;
+  }
+}
 
 /** helper가 page에 남긴 listener 수. Playwright `Page`는 EventEmitter지만 타입에 `listenerCount`를 드러내지 않는다. */
 const listeners = (page: Page) => {
@@ -96,4 +104,35 @@ test("a stream the server refuses fails at once as a socket error on its path", 
   );
   expect(refusedDetail).toEqual({ code: "SOCKET_ERROR", path: "/" });
   expect(listeners(page)).toBe(before);
+});
+
+test("a subscription lost before the navigation also fails is reported with it", async ({
+  page,
+  owner,
+}) => {
+  // 구독은 없는 조직이라 거절되고, 그림이 오지 않아 화면은 그 뒤에도 열리는 중이다.
+  await page.route("/", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<script>new WebSocket("${eventStreamPath}?organizationId=00000000-0000-0000-0000-000000000000")</script><img src="/held.png">`,
+    })
+  );
+  await page.route("/held.png", () => {});
+  const lost = owner.signal();
+  page.on("websocket", (ws) => ws.on("socketerror", () => lost.fire()));
+  const opened = awaitedLater(openWithLiveEvents(owner, page, "/"));
+  await owner.wait(lost.arrived, "LIVE_SOCKET_LOST");
+  await page.close();
+  const failure = await opened.then(
+    () => undefined,
+    (error: unknown) => error
+  );
+  if (!(failure instanceof AggregateError)) throw failure;
+  const [subscription, navigation, ...more] = failure.errors;
+  expect(more).toEqual([]);
+  expect(detailOf(subscription, LiveEventsFailure, "SOCKET_ERROR").path).toBe(
+    "/"
+  );
+  // 이동의 실패는 Playwright가 만든 오류라 글밖에 없다.
+  expect(navigation).toBeInstanceOf(Error);
 });

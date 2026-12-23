@@ -1,4 +1,6 @@
 import {
+  attemptEach,
+  combinedFailure,
   eventStreamPath,
   settled,
   streamFrameSchema,
@@ -42,13 +44,12 @@ export async function openWithLiveEvents(
       // 화면이 socket을 열기 전에 listener를 등록해야 ready frame을 놓치지 않는다.
       const ready = eventStreamReady(owner, page, path);
       const opened = awaitedLater(page.goto(path));
-      const [both] = await Promise.allSettled([
-        Promise.all([ready.done, opened]),
-      ]);
+      await settled(Promise.all([ready.done, opened]));
       ready.dispose();
       // 구독이 먼저 실패해도 화면 열기를 남기고 나가지 않는다. 그 끝은 이동의 시한이 정한다.
-      await settled(opened);
-      if (both.status === "rejected") throw both.reason;
+      const failures = await attemptEach([() => ready.done, () => opened]);
+      if (failures.length > 0)
+        throw combinedFailure(failures, `${path} 화면을 열지 못했다`);
     },
     { box: true }
   );
