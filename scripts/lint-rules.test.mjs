@@ -3482,6 +3482,36 @@ test("a marked promise counts as awaited by the first argument of a repository h
   );
 });
 
+test("a marked promise counts as awaited in the first argument array of a repository helper declared to take Promises, and only there", async () => {
+  const place = "apps/server/test/main.test.ts";
+  const rules = [...laterRules, ...markRules];
+  const head = `${laterImport}import { testFolders } from "@babojubot/process/testing";\nimport { combinedFailure } from "@babojubot/contracts";\nimport { allOwned } from "./support.ts";\ndeclare function work(): Promise<void>;\nconst owner = testFolders();\nconst later = awaitedLater(work());\nconst other = awaitedLater(work());\nawait work();\n`;
+  assert.deepEqual(
+    await idsOf(
+      `${head}await allOwned([owner.within(later, 10, "late"), owner.within(other, 10, "late")]);\n`,
+      place,
+      rules
+    ),
+    []
+  );
+  for (const code of [
+    // 첫 매개변수가 Promise의 배열이 아닌 도움
+    `throw combinedFailure([later, other], "both");\n`,
+    // 둘째 인자로 넣은 배열
+    `await allOwned([], [later, other]);\n`,
+    // 결과를 기다리지 않은 호출
+    `allOwned([later, other]).then(() => undefined, () => undefined);\n`,
+  ])
+    assert.deepEqual(
+      await idsOf(head + code, place, rules),
+      [
+        diagnostic("tests/no-unawaited-later", "notAwaited"),
+        diagnostic("tests/no-unawaited-later", "notAwaited"),
+      ],
+      code
+    );
+});
+
 // 함수 안의 기다림은 그 함수의 결과가 거절되는 것이라, 부르는 자리에서 그 결과를 받는 모양(expect(…).rejects·.catch·then의
 // 거절 처리기·allSettled·try/catch)까지 본다. 각 줄은 [직접 쓴 모양, 함수로 뽑은 모양들…, 기대한 메시지 종류 또는 null(통과)]이다.
 test("a deadline wait gets the same verdict written directly or moved into a local function", async () => {

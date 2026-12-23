@@ -3333,6 +3333,9 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       promiseParameter(call, index)
     )
       return { kind: "always", propagate: true };
+    // 첫 매개변수를 Promise의 배열로 선언한 저장소 도움(함께 기다리는 allOwned 등)은 첫 인자인 배열 식의 값을 기다린 것으로 센다.
+    if (isArray && index === 0 && promiseArrayParameter(call, index))
+      return { kind: "always", propagate: true };
     const origin = originOf(sourceCode.getScope(callee), callee);
     // 가져온 저장소 도움(시한 도움 within 등)은 따라갈 수 없어 기다림으로 보되, 그 안이 시한으로 끝내는 race일 수 있으므로 결과의
     // 거절이 전파되는 자리에서만 센다.
@@ -3521,9 +3524,10 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       "never" ||
     (!isArray && promiseParameter(call, index));
   /** 다른 저장소 파일의 구현이 받은 Promise를 담아 두기만 하는 것과 이 규칙이 걸리지 않는 파일의 구현도 기다린 것으로 센다. */
-  const promiseParameter = (call, index) => {
+  /** 다른 저장소 파일에 몸과 함께 선언한 도움이면 그 `index`번 매개변수의 형(이 호출로 풀린 것)과 그 형을 읽는 길. */
+  const helperParameter = (call, index) => {
     const services = sourceCode.parserServices;
-    if (!services?.program) return false;
+    if (!services?.program) return undefined;
     const checker = services.program.getTypeChecker();
     const node = services.esTreeNodeToTSNodeMap.get(call);
     const signature = checker.getResolvedSignature(node);
@@ -3536,15 +3540,30 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       !("body" in declaration) ||
       !declaration.body
     )
-      return false;
+      return undefined;
     const parameter = signature.getParameters()[index];
+    return parameter === undefined
+      ? undefined
+      : {
+          checker,
+          node,
+          type: checker.getTypeOfSymbolAtLocation(parameter, node),
+        };
+  };
+  const promiseParameter = (call, index) => {
+    const found = helperParameter(call, index);
     return (
-      parameter !== undefined &&
-      thenable(
-        checker,
-        checker.getTypeOfSymbolAtLocation(parameter, node),
-        node
-      )
+      found !== undefined && thenable(found.checker, found.type, found.node)
+    );
+  };
+  /** 매개변수가 Promise의 배열(`readonly Promise<T>[]` 등)로 선언된 도움인가. */
+  const promiseArrayParameter = (call, index) => {
+    const found = helperParameter(call, index);
+    if (found === undefined || !found.checker.isArrayType(found.type))
+      return false;
+    const [element] = found.checker.getTypeArguments(found.type);
+    return (
+      element !== undefined && thenable(found.checker, element, found.node)
     );
   };
   const covers = (paths) => {
