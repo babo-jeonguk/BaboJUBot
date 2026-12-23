@@ -1,4 +1,5 @@
 import {
+  attemptAll,
   organizationDetailSchema,
   runDetailSchema,
   runSummaryListSchema,
@@ -13,15 +14,22 @@ import {
 } from "@babojubot/runtime";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { chatMessages, createSteps, goal, quietCreation } from "./scenarios.ts";
-import {
-  eventuallyMs,
-  serveTest,
-  serverStopMs,
-  serverTestMs,
-  type ServedTest,
-} from "./support.ts";
-import { testFolders } from "@babojubot/process/testing";
+import { chatMessages, goal, quietCreation } from "./scenarios.ts";
+import { serveTest, type TieredServedTest } from "./support.ts";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 실행 시도가 시험의 붙잡기(gate)에 닿기까지. */
+    RUNS_RUN_HELD: Record<string, never>;
+    /** 실패를 건 저장 시도가 경쟁 소비자를 돌리며 알린 신호에 닿기까지. */
+    RUNS_STORE_ADMISSION_ATTEMPT: Record<string, never>;
+    /** 경쟁 소비자를 돌리는 동안 시작한 transaction 하나가 끝나기까지. */
+    RUNS_COMPETITOR_TRANSACTION: Record<string, never>;
+    /** 시험이 DB에 직접 읽는 문장이 끝나기까지. */
+    RUNS_STATE_READ: Record<string, never>;
+  }
+}
 
 /**
  * 저장 경계에 건 실패. 실행 시도 admission(`claimNextRun`)과 종료 저장(`finishRun`) 중 대상(에이전트·실행 시도)이 맞는 호출만,
@@ -117,20 +125,10 @@ function failAt(
   return armed;
 }
 
-const owner = testFolders();
+const owner = testFolders({ tier: "process" });
 
-/** 경쟁 소비자 한 번(`competitors().run`)이 차례로 기다리는 서버 작업 수: 알림 보내기·heartbeat·압축과 그사이 시작한 transaction 묶음. */
-const competitorSteps = 4;
-/**
- * 실패를 건 저장 하나가 그 앞뒤로 경쟁 소비자를 돌리며(`guard`의 `around` 두 번) 차례로 기다리는 서버 작업 수. 그 저장은 서버 안에서
- * 돌므로, 시험이 그 사이 Event 하나를 기다리는 상한은 이만큼 길어야 하고 러너도 이 칸을 센다.
- */
-const faultedSaveSteps = 2 * competitorSteps;
-/** 실패를 건 저장 `saves`개가 그 사이에 들 수 있는 Event 하나의 기다림 상한: 그 저장들의 서버 작업과 Event 하나. */
-const eventAcrossSavesMs = (saves: number) =>
-  (1 + saves * faultedSaveSteps) * eventuallyMs;
 /** 경쟁 소비자는 모두 공용 `db.transaction`을 써서(알림 가져가기는 매번 연다), 호출 순번에 건 주입이었다면 이들이 실패를 가져간다. */
-function competitors(t: ServedTest) {
+function competitors(t: TieredServedTest) {
   type Acquired = Parameters<typeof owner.within>[0];
   let started: Acquired[] | undefined;
   let traced = false;
@@ -142,43 +140,52 @@ function competitors(t: ServedTest) {
       if (!traced) {
         traced = true;
         const transaction = server.db.transaction.bind(server.db);
-        vi.spyOn(server.db, "transaction").mockImplementation(((
-          ...args: Parameters<typeof transaction>
-        ) => {
+        const spy = ownedSpy(owner, () => vi.spyOn(server.db, "transaction"));
+        spy.mockImplementation(((...args: Parameters<typeof transaction>) => {
           // 경쟁 소비자를 돌리는 동안 시작한 transaction만 소유자에 등록한다. 그 밖의 transaction(서버가 스스로 여는 것, 정리 중에
           // 여는 것)은 서버 닫기가 기다린다.
           if (!started) return transaction(...args);
           const result = owner.acquire(
             () => transaction(...args),
             "ends by itself",
-            "a competitor's transaction",
-            // 본문이 그 끝을 기다리는 상한과 같은 이름이다.
-            { startMs: eventuallyMs }
+            "a competitor's transaction"
           );
           started.push(result);
           return result;
         }) as typeof transaction);
       }
       const pass: Acquired[] = (started = []);
+      let consumerFailure: { error: unknown } | undefined;
       try {
         await server.deliverNotifications();
         await server.tickHeartbeats();
         await server.tickCompactions();
+      } catch (error) {
+        consumerFailure = { error };
       } finally {
         started = undefined;
       }
-      // 결과를 아래에서 단언하므로 성공·실패를 모두 받는다. transaction마다 같은 때에 저마다 상한을 두어, 끝나지 않는 것은 그 시한이
-      // 결과에 남고 이미 거절한 것의 원인을 가리지 않는다(그 끝은 정리가 확인한다).
-      passes.push(
-        await Promise.allSettled(
-          pass.map((transaction, index) =>
-            owner.within(
-              transaction,
-              eventuallyMs,
-              `the competitors' transaction ${index + 1} did not end`
-            )
-          )
+      // 결과를 아래에서 단언하므로 성공·실패를 모두 받는다. 소비자가 실패해도 시작한 transaction을 모두 거둔 뒤 실패를 함께 던진다.
+      const results = await Promise.allSettled(
+        pass.map((transaction) =>
+          owner.within(transaction, "RUNS_COMPETITOR_TRANSACTION")
         )
+      );
+      passes.push(results);
+      const failures: (() => unknown)[] = [];
+      if (consumerFailure) {
+        const failure = consumerFailure.error;
+        failures.push(() => {
+          throw failure;
+        });
+      }
+      for (const result of results)
+        failures.push(() => {
+          if (result.status === "rejected") throw result.reason;
+        });
+      await attemptAll(
+        failures,
+        "a competitor's consumer or transaction failed"
       );
     },
   };
@@ -196,13 +203,13 @@ function expectCompetitorsUnharmed(
 
 const bodyOf = (reason: WakeReason) =>
   reason.kind === "owner_message" ? reason.body : undefined;
-// 서버는 `serveTest`가 같은 소유자로 얻으므로 먼저 맡긴 이 단계보다 먼저 놓인다.
-beforeEach(() =>
-  owner.own(async () => {
+// 서버는 `serveTest`가 같은 소유자로 얻으므로 먼저 맡긴 이 되돌리기보다 먼저 놓인다.
+beforeEach(() => {
+  owner.restore(() => {
     store.faults.admission = undefined;
     store.faults.finish = undefined;
-  }, "clearing the injected store faults")
-);
+  }, "clearing the injected store faults");
+});
 
 /** 가짜 프로바이더를 감싸 받은 요청과 같은 에이전트의 동시 실행 수를 기록한다. */
 function observed(inner: RuntimeAdapter) {
@@ -239,7 +246,7 @@ function holdFirstRun(gate: ReturnType<typeof owner.gate>) {
   });
 }
 
-function helpers(t: ServedTest) {
+function helpers(t: TieredServedTest) {
   /**
    * 사용자가 목표를 적어 만든 조직. 이 파일의 서버는 모두 `quietCreation`이라 생성으로 깨어난 Lead는 맥락만 읽고 끝난다.
    * 그 실행 시도가 끝날 때까지 기다리므로 이어지는 메시지는 다음 실행 시도가 받는다.
@@ -279,363 +286,318 @@ function helpers(t: ServedTest) {
 }
 
 describe("Lead conversation", () => {
-  it(
-    "recovers a failed admission without another message or a drain kick",
-    async () => {
-      const t = await serveTest(owner, { runtime: quietCreation() });
-      const { createOrganization, say, conversation, runs, runDetail } =
-        helpers(t);
-      const org = await createOrganization("디스패치 복구");
-      const stream = await t.subscribe({
-        kind: "organization",
-        organizationId: org.id,
-      });
-      const rivals = competitors(t);
-      // 메시지 저장은 그대로 두고, 그 메시지로 실행 시도를 만든 admission만 되돌린다.
-      const admission = failAt("admission", {
-        target: org.lead.id,
-        mode: "rollback",
-        times: 1,
-        around: rivals.run,
-      });
+  it("recovers a failed admission without another message or a drain kick", async () => {
+    const t = await serveTest(owner, { runtime: quietCreation() });
+    const { createOrganization, say, conversation, runs, runDetail } =
+      helpers(t);
+    const org = await createOrganization("디스패치 복구");
+    const stream = await t.subscribe({
+      kind: "organization",
+      organizationId: org.id,
+    });
+    const rivals = competitors(t);
+    // 메시지 저장은 그대로 두고, 그 메시지로 실행 시도를 만든 admission만 되돌린다.
+    const admission = failAt("admission", {
+      target: org.lead.id,
+      mode: "rollback",
+      times: 1,
+      around: rivals.run,
+    });
 
-      await say(org.id, "한 번만 보낼 메시지");
-      // 답장 실행 시도 하나가 남기는 Event: 사용자 message.created·run.started·run.activity 셋·답장 message.created·run.finished = 최대 7.
-      // 실패를 건 저장(한 번)은 어느 Event 사이에서든 돌 수 있어 기다림마다 그 몫을 둔다.
-      while (
-        (await stream.next(eventAcrossSavesMs(1))).type !== "run.finished"
-      ) {
-        /* 완료 barrier */
-      }
-      expect(admission.injected).toEqual([
-        expect.objectContaining({
-          run: expect.objectContaining({ agentId: org.lead.id }),
-        }),
-      ]);
-      expectCompetitorsUnharmed(rivals.passes, admission);
-      expect(await conversation(org.id)).toHaveLength(2);
-      const [run, ...others] = await runs(org.id);
-      expect(run!.status).toBe("completed");
-      expect(others).toEqual([]);
-      expect(
-        (await runDetail(org.id, run!.id)).wakeReasons.map(bodyOf)
-      ).toEqual(["한 번만 보낼 메시지"]);
-    },
-    // 본문 13 + 실패를 건 저장 하나의 서버 작업
-    serverTestMs(createSteps + 13 + faultedSaveSteps)
-  );
+    await say(org.id, "한 번만 보낼 메시지");
+    while ((await stream.next()).type !== "run.finished") {
+      /* 완료 barrier */
+    }
+    expect(admission.injected).toEqual([
+      expect.objectContaining({
+        run: expect.objectContaining({ agentId: org.lead.id }),
+      }),
+    ]);
+    expectCompetitorsUnharmed(rivals.passes, admission);
+    expect(await conversation(org.id)).toHaveLength(2);
+    const [run, ...others] = await runs(org.id);
+    expect(run!.status).toBe("completed");
+    expect(others).toEqual([]);
+    expect((await runDetail(org.id, run!.id)).wakeReasons.map(bodyOf)).toEqual([
+      "한 번만 보낼 메시지",
+    ]);
+  });
 
-  it(
-    "stops retrying admission on shutdown while admission keeps failing",
-    async () => {
-      const t = await serveTest(owner, { runtime: quietCreation() });
-      const { createOrganization, say } = helpers(t);
-      const org = await createOrganization("복구 중 종료");
-      const failed = owner.signal();
-      const admission = failAt("admission", {
-        target: org.lead.id,
-        mode: "rollback",
-        times: Infinity,
-        around: async () => failed.fire(),
-      });
-      await say(org.id, "재시도 중 종료할 메시지");
-      // 주입이 빠지면 admission 이 성공해 신호가 오지 않고 도착 시한이 실패한다.
-      await failed.arrived(eventuallyMs, "admission did not fail");
-      await t.stopServer();
+  it("stops retrying admission on shutdown while admission keeps failing", async () => {
+    const t = await serveTest(owner, { runtime: quietCreation() });
+    const { createOrganization, say } = helpers(t);
+    const org = await createOrganization("복구 중 종료");
+    const failed = owner.signal();
+    const admission = failAt("admission", {
+      target: org.lead.id,
+      mode: "rollback",
+      times: Infinity,
+      around: async () => failed.fire(),
+    });
+    await say(org.id, "재시도 중 종료할 메시지");
+    // 주입이 빠지면 admission 이 성공해 신호가 오지 않고 도착 시한이 실패한다.
+    await owner.wait(failed.arrived, "RUNS_STORE_ADMISSION_ATTEMPT");
+    await t.stopServer();
 
-      expect(admission.injected.length).toBeGreaterThan(0);
-      const { listRuns } = await import("@babojubot/db");
-      // 생성 깨우기를 받은 실행 시도 밖에는 실행 시도가 생기지 않았다.
-      expect((await listRuns(t.db, org.id)).map((r) => r.status)).toEqual([
-        "completed",
-      ]);
-    },
-    serverTestMs(createSteps + 2) + serverStopMs
-  );
+    expect(admission.injected.length).toBeGreaterThan(0);
+    const { listRuns } = await import("@babojubot/db");
+    // 생성 깨우기를 받은 실행 시도 밖에는 실행 시도가 생기지 않았다.
+    expect(
+      await owner.step("RUNS_STATE_READ", async () =>
+        (await listRuns(t.db, org.id)).map((r) => r.status)
+      )
+    ).toEqual(["completed"]);
+  });
 
-  it(
-    "saves the original result after repeated finish failures and admits the next run",
-    async () => {
-      const gate = owner.gate();
-      const inner = holdFirstRun(gate);
-      let executions = 0;
-      let finish: StoreFault | undefined;
-      const t = await serveTest(owner, {
-        runtime: quietCreation({
-          ...inner,
-          async execute(request, control) {
-            executions++;
-            const result = await inner.execute(request, control);
-            // 이 실행 시도의 종료 저장만 네 번 되돌린다: 한 번의 저장 안에서 세 번, dispatcher가 다시 시도해 한 번 더.
-            if (executions === 1)
-              finish = failAt("finish", {
-                target: request.identity.runId,
-                mode: "rollback",
-                times: 4,
-                around: rivals.run,
-              });
-            return { ...result, summary: "원래 종료 결과" };
-          },
-        }),
-      });
-      const { createOrganization, say, conversation, runs, runDetail } =
-        helpers(t);
-      const rivals = competitors(t);
-      const org = await createOrganization("종료 저장 복구");
-      const stream = await t.subscribe({
-        kind: "organization",
-        organizationId: org.id,
-      });
-      await say(org.id, "첫 메시지");
-      await gate.arrived(eventuallyMs, "the lead run did not reach its hold");
-      await say(org.id, "다음 메시지");
-      gate.open();
+  it("saves the original result after repeated finish failures and admits the next run", async () => {
+    const gate = owner.gate();
+    const inner = holdFirstRun(gate);
+    let executions = 0;
+    let finish: StoreFault | undefined;
+    const t = await serveTest(owner, {
+      runtime: quietCreation({
+        ...inner,
+        async execute(request, control) {
+          executions++;
+          const result = await inner.execute(request, control);
+          // 이 실행 시도의 종료 저장만 네 번 되돌린다: 한 번의 저장 안에서 세 번, dispatcher가 다시 시도해 한 번 더.
+          if (executions === 1)
+            finish = failAt("finish", {
+              target: request.identity.runId,
+              mode: "rollback",
+              times: 4,
+              around: rivals.run,
+            });
+          return { ...result, summary: "원래 종료 결과" };
+        },
+      }),
+    });
+    const { createOrganization, say, conversation, runs, runDetail } =
+      helpers(t);
+    const rivals = competitors(t);
+    const org = await createOrganization("종료 저장 복구");
+    const stream = await t.subscribe({
+      kind: "organization",
+      organizationId: org.id,
+    });
+    await say(org.id, "첫 메시지");
+    await owner.wait(gate.arrived, "RUNS_RUN_HELD");
+    await say(org.id, "다음 메시지");
+    gate.open();
 
-      // 답장 실행 시도 둘이 남기는 Event를 넉넉히 센다: 실행 시도마다 최대 7.
-      // 실패를 건 저장(네 번)은 어느 Event 사이에서든 돌 수 있어 기다림마다 그 몫을 둔다.
-      for (let remaining = 2; remaining > 0;) {
-        if ((await stream.next(eventAcrossSavesMs(4))).type === "run.finished")
-          remaining--;
-      }
-      expect(finish!.injected).toEqual(
-        Array(4).fill(expect.objectContaining({ kind: "ok", value: "ended" }))
-      );
-      expectCompetitorsUnharmed(rivals.passes, finish!);
-      expect((await runs(org.id)).map((r) => r.status)).toEqual([
-        "completed",
-        "completed",
-      ]);
-      expect(executions).toBe(2);
-      expect(
-        (await conversation(org.id)).filter((m) => m.author === "agent")
-      ).toHaveLength(2);
-      const [second, first] = await runs(org.id);
-      expect((await runDetail(org.id, first!.id)).summary).toBe(
-        "원래 종료 결과"
-      );
-      expect(
-        (await runDetail(org.id, second!.id)).wakeReasons.map(bodyOf)
-      ).toEqual(["다음 메시지"]);
-    },
-    // 본문 24 + 실패를 건 저장 네 번의 서버 작업
-    serverTestMs(createSteps + 24 + 4 * faultedSaveSteps)
-  );
+    for (let remaining = 2; remaining > 0;) {
+      if ((await stream.next()).type === "run.finished") remaining--;
+    }
+    expect(finish!.injected).toEqual(
+      Array(4).fill(expect.objectContaining({ kind: "ok", value: "ended" }))
+    );
+    expectCompetitorsUnharmed(rivals.passes, finish!);
+    expect((await runs(org.id)).map((r) => r.status)).toEqual([
+      "completed",
+      "completed",
+    ]);
+    expect(executions).toBe(2);
+    expect(
+      (await conversation(org.id)).filter((m) => m.author === "agent")
+    ).toHaveLength(2);
+    const [second, first] = await runs(org.id);
+    expect((await runDetail(org.id, first!.id)).summary).toBe("원래 종료 결과");
+    expect(
+      (await runDetail(org.id, second!.id)).wakeReasons.map(bodyOf)
+    ).toEqual(["다음 메시지"]);
+  });
 
-  it(
-    "frees the provider slot once after a finish whose commit response was lost, without a second record or another provider call",
-    async () => {
-      const gate = owner.gate();
-      const inner = holdFirstRun(gate);
-      const executions: string[] = [];
-      let finish: StoreFault | undefined;
-      const t = await serveTest(owner, {
-        runtime: quietCreation({
-          ...inner,
-          async execute(request, control) {
-            executions.push(request.identity.agentId);
-            const result = await inner.execute(request, control);
-            if (executions.length === 1)
-              finish = failAt("finish", {
-                target: request.identity.runId,
-                mode: "lost_commit",
-                times: 1,
-                around: rivals.run,
-              });
-            return result;
-          },
-        }),
-      });
-      const { createOrganization, say, runs } = helpers(t);
-      const rivals = competitors(t);
-      const a = await createOrganization("응답 유실 A");
-      const b = await createOrganization("응답 유실 B");
-      expect(
-        (
-          await t.request("PUT", "/api/providers/fake/limit", {
-            maxConcurrentRuns: 1,
-          })
-        ).status
-      ).toBe(200);
-      const watchB = await t.subscribe({
-        kind: "organization",
-        organizationId: b.id,
-      });
-      await say(a.id, "첫 메시지");
-      await gate.arrived(eventuallyMs, "the lead run did not reach its hold");
-      // 자리가 하나라 B는 A의 종료가 자리를 비울 때까지 기다린다. 그 뒤 B를 깨우는 것은 다시 저장한 종료의 자리 촉진뿐이다.
-      await say(b.id, "B의 메시지");
-      // B의 촉진 처리가 끝난 뒤에 본다. 자리가 없으면 실행 시도를 시작하지 않고 끝난다. 잘못 시작했다면 그 실행 시도가
-      // 붙잡혀 이 대기가 시한을 넘기거나, 끝나서 아래 단언이 실패한다. 처리는 소유한 서버 작업이라 그 상한(`eventuallyMs`)으로 기다린다.
-      await t.kickHandled(b.lead.id);
-      expect(executions).toEqual([a.lead.id]);
-      gate.open();
-      // B의 답장 실행 시도 하나가 남기는 Event는 최대 7이다.
-      // 실패를 건 저장(한 번)은 어느 Event 사이에서든 돌 수 있어 기다림마다 그 몫을 둔다.
-      while (
-        (await watchB.next(eventAcrossSavesMs(1))).type !== "run.finished"
-      ) {
-        /* drain 없이 B의 실행 시도가 끝난다. */
-      }
-      await owner.end(watchB);
-      await t.drain();
-
-      expect(finish!.injected).toEqual([
-        expect.objectContaining({ kind: "ok", value: "ended" }),
-      ]);
-      expectCompetitorsUnharmed(rivals.passes, finish!);
-      expect((await runs(a.id)).map((r) => r.status)).toEqual(["completed"]);
-      expect((await runs(b.id)).map((r) => r.status)).toEqual(["completed"]);
-      expect(executions).toEqual([a.lead.id, b.lead.id]);
-      const [first] = await runs(a.id);
-      const events = (
-        await t.request("GET", `/api/organizations/${a.id}/events`)
-      ).body as { type: string; payload: { runId?: string } }[];
-      expect(
-        events.filter(
-          (e) => e.type === "run.finished" && e.payload.runId === first!.id
-        )
-      ).toHaveLength(1);
-    },
-    // 조직 둘 + 본문 19 + 실패를 건 저장 하나의 서버 작업
-    serverTestMs(2 * createSteps + 19 + faultedSaveSteps)
-  );
-
-  it(
-    "wakes the Lead into one run whose scripted reply shows in the conversation and the Event stream",
-    async () => {
-      const now = new Date("2026-10-18T09:00:00.000Z");
-      const t = await serveTest(owner, {
-        now: () => now,
-        runtime: quietCreation(),
-      });
-      const { createOrganization, say, runs, conversation } = helpers(t);
-      const org = await createOrganization("대화 조직");
-      const stream = await t.subscribe({
-        kind: "organization",
-        organizationId: org.id,
-      });
-
-      const sent = await say(org.id, "  연구 목표를 정하고 싶어요 ");
-      expect(sent).toMatchObject({
-        author: "owner",
-        body: "연구 목표를 정하고 싶어요",
-        delivery: "next_run",
-        agentId: org.lead.id,
-        createdAt: now.toISOString(),
-      });
-      await t.drain();
-
-      const [run, ...others] = await runs(org.id);
-      expect(others).toEqual([]);
-      expect(run).toMatchObject({
-        agentId: org.lead.id,
-        status: "completed",
-        wakeCount: 1,
-        startedAt: now.toISOString(),
-      });
-      const messages = await conversation(org.id);
-      expect(
-        messages.map((m) => [m.author, m.deliveredToRunId, m.sentByRunId])
-      ).toEqual([
-        ["owner", run!.id, null],
-        ["agent", null, run!.id],
-      ]);
-      expect(messages[1]!.body).toContain("연구 목표를 정하고 싶어요");
-
-      const { events } = await stream.received();
-      const types = events.map((e) => e.type);
-      expect(types[0]).toBe("message.created");
-      expect(types).toContain("run.started");
-      expect(types.at(-1)).toBe("run.finished");
-      expect(events).toContainEqual(
-        expect.objectContaining({
-          type: "message.created",
-          payload: {
-            messageId: messages[1]!.id,
-            agentId: org.lead.id,
-            conversationId: messages[0]!.conversationId,
-            author: "agent",
-            runId: run!.id,
-          },
+  it("frees the provider slot once after a finish whose commit response was lost, without a second record or another provider call", async () => {
+    const gate = owner.gate();
+    const inner = holdFirstRun(gate);
+    const executions: string[] = [];
+    let finish: StoreFault | undefined;
+    const t = await serveTest(owner, {
+      runtime: quietCreation({
+        ...inner,
+        async execute(request, control) {
+          executions.push(request.identity.agentId);
+          const result = await inner.execute(request, control);
+          if (executions.length === 1)
+            finish = failAt("finish", {
+              target: request.identity.runId,
+              mode: "lost_commit",
+              times: 1,
+              around: rivals.run,
+            });
+          return result;
+        },
+      }),
+    });
+    const { createOrganization, say, runs } = helpers(t);
+    const rivals = competitors(t);
+    const a = await createOrganization("응답 유실 A");
+    const b = await createOrganization("응답 유실 B");
+    expect(
+      (
+        await t.request("PUT", "/api/providers/fake/limit", {
+          maxConcurrentRuns: 1,
         })
+      ).status
+    ).toBe(200);
+    const watchB = await t.subscribe({
+      kind: "organization",
+      organizationId: b.id,
+    });
+    await say(a.id, "첫 메시지");
+    await owner.wait(gate.arrived, "RUNS_RUN_HELD");
+    // 자리가 하나라 B는 A의 종료가 자리를 비울 때까지 기다린다. 그 뒤 B를 깨우는 것은 다시 저장한 종료의 자리 촉진뿐이다.
+    await say(b.id, "B의 메시지");
+    // B의 촉진 처리가 끝난 뒤에 본다. 자리가 없으면 실행 시도를 시작하지 않고 끝난다. 잘못 시작했다면 그 실행 시도가
+    // 붙잡혀 이 대기가 끝나지 않거나, 끝나서 아래 단언이 실패한다. 처리는 소유한 서버 작업이라 그 단계에서 기다린다.
+    await t.kickHandled(b.lead.id);
+    expect(executions).toEqual([a.lead.id]);
+    gate.open();
+    while ((await watchB.next()).type !== "run.finished") {
+      /* drain 없이 B의 실행 시도가 끝난다. */
+    }
+    await owner.end(watchB);
+    await t.drain();
+
+    expect(finish!.injected).toEqual([
+      expect.objectContaining({ kind: "ok", value: "ended" }),
+    ]);
+    expectCompetitorsUnharmed(rivals.passes, finish!);
+    expect((await runs(a.id)).map((r) => r.status)).toEqual(["completed"]);
+    expect((await runs(b.id)).map((r) => r.status)).toEqual(["completed"]);
+    expect(executions).toEqual([a.lead.id, b.lead.id]);
+    const [first] = await runs(a.id);
+    const events = (await t.request("GET", `/api/organizations/${a.id}/events`))
+      .body as { type: string; payload: { runId?: string } }[];
+    expect(
+      events.filter(
+        (e) => e.type === "run.finished" && e.payload.runId === first!.id
+      )
+    ).toHaveLength(1);
+  });
+
+  it("wakes the Lead into one run whose scripted reply shows in the conversation and the Event stream", async () => {
+    const now = new Date("2026-10-18T09:00:00.000Z");
+    const t = await serveTest(owner, {
+      now: () => now,
+      runtime: quietCreation(),
+    });
+    const { createOrganization, say, runs, conversation } = helpers(t);
+    const org = await createOrganization("대화 조직");
+    const stream = await t.subscribe({
+      kind: "organization",
+      organizationId: org.id,
+    });
+
+    const sent = await say(org.id, "  연구 목표를 정하고 싶어요 ");
+    expect(sent).toMatchObject({
+      author: "owner",
+      body: "연구 목표를 정하고 싶어요",
+      delivery: "next_run",
+      agentId: org.lead.id,
+      createdAt: now.toISOString(),
+    });
+    await t.drain();
+
+    const [run, ...others] = await runs(org.id);
+    expect(others).toEqual([]);
+    expect(run).toMatchObject({
+      agentId: org.lead.id,
+      status: "completed",
+      wakeCount: 1,
+      startedAt: now.toISOString(),
+    });
+    const messages = await conversation(org.id);
+    expect(
+      messages.map((m) => [m.author, m.deliveredToRunId, m.sentByRunId])
+    ).toEqual([
+      ["owner", run!.id, null],
+      ["agent", null, run!.id],
+    ]);
+    expect(messages[1]!.body).toContain("연구 목표를 정하고 싶어요");
+
+    const { events } = await stream.received();
+    const types = events.map((e) => e.type);
+    expect(types[0]).toBe("message.created");
+    expect(types).toContain("run.started");
+    expect(types.at(-1)).toBe("run.finished");
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "message.created",
+        payload: {
+          messageId: messages[1]!.id,
+          agentId: org.lead.id,
+          conversationId: messages[0]!.conversationId,
+          author: "agent",
+          runId: run!.id,
+        },
+      })
+    );
+  });
+
+  it("merges messages sent during a run into one next run, never running the agent twice at once", async () => {
+    const gate = owner.gate();
+    const watch = observed(holdFirstRun(gate));
+    const t = await serveTest(owner, {
+      runtime: quietCreation(watch.runtime),
+    });
+    const { createOrganization, say, runs, runDetail } = helpers(t);
+    const org = await createOrganization("병합 조직");
+
+    await say(org.id, "첫 메시지");
+    await owner.wait(gate.arrived, "RUNS_RUN_HELD");
+    for (const body of ["둘째", "셋째", "둘째"]) await say(org.id, body);
+    expect((await runs(org.id)).map((r) => r.status)).toEqual(["running"]);
+    gate.open();
+    await t.drain();
+
+    const [second, first] = await runs(org.id);
+    expect([first!.status, second!.status]).toEqual(["completed", "completed"]);
+    expect(
+      (await runDetail(org.id, first!.id)).wakeReasons.map(bodyOf)
+    ).toEqual(["첫 메시지"]);
+    expect(
+      (await runDetail(org.id, second!.id)).wakeReasons.map(bodyOf)
+    ).toEqual(["둘째", "셋째", "둘째"]);
+    expect(watch.requests.map((r) => r.wakeReasons.length)).toEqual([1, 3]);
+    // 첫 실행 시도의 맥락에는 실행 중 도착한 메시지가 섞이지 않는다.
+    expect(watch.requests[0]!.context.conversation.map((m) => m.body)).toEqual([
+      "첫 메시지",
+    ]);
+    expect(watch.maxPerAgent()).toBe(1);
+  });
+
+  it("rejects input outside the message contract and unknown organizations", async () => {
+    const t = await serveTest(owner, { runtime: quietCreation() });
+    const { createOrganization, conversation } = helpers(t);
+    const org = await createOrganization("입력 조직");
+    for (const body of [
+      { body: "  " },
+      { body: "x", agentId: org.lead.id },
+      { body: "x", delivery: "later" },
+      {},
+    ]) {
+      const res = await t.request(
+        "POST",
+        `/api/organizations/${org.id}/messages`,
+        body
       );
-    },
-    serverTestMs(createSteps + 7)
-  );
-
-  it(
-    "merges messages sent during a run into one next run, never running the agent twice at once",
-    async () => {
-      const gate = owner.gate();
-      const watch = observed(holdFirstRun(gate));
-      const t = await serveTest(owner, {
-        runtime: quietCreation(watch.runtime),
+      expect({ status: res.status, code: res.body.error.code }).toEqual({
+        status: 422,
+        code: "invalid_input",
       });
-      const { createOrganization, say, runs, runDetail } = helpers(t);
-      const org = await createOrganization("병합 조직");
-
-      await say(org.id, "첫 메시지");
-      await gate.arrived(eventuallyMs, "the lead run did not reach its hold");
-      for (const body of ["둘째", "셋째", "둘째"]) await say(org.id, body);
-      expect((await runs(org.id)).map((r) => r.status)).toEqual(["running"]);
-      gate.open();
-      await t.drain();
-
-      const [second, first] = await runs(org.id);
-      expect([first!.status, second!.status]).toEqual([
-        "completed",
-        "completed",
-      ]);
-      expect(
-        (await runDetail(org.id, first!.id)).wakeReasons.map(bodyOf)
-      ).toEqual(["첫 메시지"]);
-      expect(
-        (await runDetail(org.id, second!.id)).wakeReasons.map(bodyOf)
-      ).toEqual(["둘째", "셋째", "둘째"]);
-      expect(watch.requests.map((r) => r.wakeReasons.length)).toEqual([1, 3]);
-      // 첫 실행 시도의 맥락에는 실행 중 도착한 메시지가 섞이지 않는다.
-      expect(
-        watch.requests[0]!.context.conversation.map((m) => m.body)
-      ).toEqual(["첫 메시지"]);
-      expect(watch.maxPerAgent()).toBe(1);
-    },
-    serverTestMs(createSteps + 10)
-  );
-
-  it(
-    "rejects input outside the message contract and unknown organizations",
-    async () => {
-      const t = await serveTest(owner, { runtime: quietCreation() });
-      const { createOrganization, conversation } = helpers(t);
-      const org = await createOrganization("입력 조직");
-      for (const body of [
-        { body: "  " },
-        { body: "x", agentId: org.lead.id },
-        { body: "x", delivery: "later" },
-        {},
-      ])
-        expect(
-          (
-            await t.request(
-              "POST",
-              `/api/organizations/${org.id}/messages`,
-              body
-            )
-          ).status
-        ).toBe(422);
-      expect(
-        (
-          await t.request(
-            "POST",
-            `/api/organizations/${crypto.randomUUID()}/messages`,
-            { body: "x" }
-          )
-        ).status
-      ).toBe(404);
-      expect(await conversation(org.id)).toEqual([]);
-    },
-    serverTestMs(createSteps + 7)
-  );
+    }
+    const unknown = await t.request(
+      "POST",
+      `/api/organizations/${crypto.randomUUID()}/messages`,
+      { body: "x" }
+    );
+    expect({ status: unknown.status, body: unknown.body }).toEqual({
+      status: 404,
+      body: { error: { code: "not_found" } },
+    });
+    expect(await conversation(org.id)).toEqual([]);
+  });
 });
 
 describe("organization tools", () => {
@@ -646,7 +608,7 @@ describe("organization tools", () => {
     gate: ReturnType<typeof owner.gate>
   ) {
     await say(orgId, "토큰을 보여 줘");
-    await gate.arrived(eventuallyMs, "the run did not reach its hold");
+    await owner.wait(gate.arrived, "RUNS_RUN_HELD");
     return tokens.at(-1)!;
   }
   /** 받은 토큰을 모으고, 지정한 gate가 있으면 다음 실행 시도 하나를 거기서 멈춘다. */
@@ -698,293 +660,293 @@ describe("organization tools", () => {
         ["POST", "/messages", { body: "늦은 답장" }],
       ] as const) {
         const res = await t.tool(token, method, path, body);
-        expect(res.status, `${method} ${path}`).toBe(401);
-        expect(res.body).toEqual({ error: { code: "invalid_token" } });
+        expect(
+          { status: res.status, body: res.body },
+          `${method} ${path}`
+        ).toEqual({
+          status: 401,
+          body: { error: { code: "invalid_token" } },
+        });
       }
-      for (const bad of [undefined, "", "not-a-token"])
-        expect((await t.tool(bad, "GET", "/run-context")).status).toBe(401);
+      for (const bad of [undefined, "", "not-a-token"]) {
+        const res = await t.tool(bad, "GET", "/run-context");
+        expect({ status: res.status, body: res.body }).toEqual({
+          status: 401,
+          body: { error: { code: "invalid_token" } },
+        });
+      }
       expect(await conversation(org.id)).toEqual(before);
       await stream.expectNoEvents();
-    },
-    serverTestMs(createSteps + 18)
+    }
   );
 
-  it(
-    "treats another organization's records as nonexistent and takes no organization selector",
-    async () => {
-      const gate = owner.gate();
-      const capture = tokenCapture(gate);
-      const t = await serveTest(owner, {
-        runtime: quietCreation(capture.runtime),
-      });
-      const { createOrganization, say, conversation, runs } = helpers(t);
-      // B의 실행 시도를 먼저 끝내 두고(첫 실행 시도만 멈춘다) A의 실행 시도를 멈춰 둔다.
-      const b = await createOrganization("조직 B");
-      await say(b.id, "B의 비밀 메시지");
-      gate.open();
-      await t.drain();
-      const bMessage = (await conversation(b.id))[0]!;
-      const [bRun] = await runs(b.id);
-      const holdA = owner.gate();
-      capture.hold(holdA);
-      const a = await createOrganization("조직 A");
-      const tokenA = await heldRun(say, a.id, capture.tokens, holdA);
-      const streamB = await t.subscribe({
-        kind: "organization",
-        organizationId: b.id,
-      });
+  it("treats another organization's records as nonexistent and takes no organization selector", async () => {
+    const gate = owner.gate();
+    const capture = tokenCapture(gate);
+    const t = await serveTest(owner, {
+      runtime: quietCreation(capture.runtime),
+    });
+    const { createOrganization, say, conversation, runs } = helpers(t);
+    // B의 실행 시도를 먼저 끝내 두고(첫 실행 시도만 멈춘다) A의 실행 시도를 멈춰 둔다.
+    const b = await createOrganization("조직 B");
+    await say(b.id, "B의 비밀 메시지");
+    gate.open();
+    await t.drain();
+    const bMessage = (await conversation(b.id))[0]!;
+    const [bRun] = await runs(b.id);
+    const holdA = owner.gate();
+    capture.hold(holdA);
+    const a = await createOrganization("조직 A");
+    const tokenA = await heldRun(say, a.id, capture.tokens, holdA);
+    const streamB = await t.subscribe({
+      kind: "organization",
+      organizationId: b.id,
+    });
 
-      const foreign = await t.tool(tokenA, "GET", `/messages/${bMessage.id}`);
-      const missing = await t.tool(
-        tokenA,
-        "GET",
-        `/messages/${crypto.randomUUID()}`
-      );
-      expect(foreign).toEqual({
-        status: 404,
-        body: { error: { code: "not_found" } },
+    const foreign = await t.tool(tokenA, "GET", `/messages/${bMessage.id}`);
+    const missing = await t.tool(
+      tokenA,
+      "GET",
+      `/messages/${crypto.randomUUID()}`
+    );
+    expect(foreign).toEqual({
+      status: 404,
+      body: { error: { code: "not_found" } },
+    });
+    expect(missing).toEqual(foreign);
+    const malformed = await t.tool(tokenA, "GET", "/messages/nope");
+    expect({ status: malformed.status, body: malformed.body }).toEqual({
+      status: 404,
+      body: { error: { code: "not_found" } },
+    });
+    const ownA = (await conversation(a.id))[0]!;
+    expect(
+      (await t.tool(tokenA, "GET", `/messages/${ownA.id}`)).body
+    ).toMatchObject({ id: ownA.id });
+
+    const context = await t.tool(tokenA, "GET", "/run-context");
+    expect(context.body.identity.organizationId).toBe(a.id);
+    expect(JSON.stringify(context.body)).not.toContain("B의 비밀 메시지");
+
+    for (const [key, value] of [
+      ["organizationId", b.id],
+      ["agentId", b.lead.id],
+    ] as const) {
+      const res = await t.tool(tokenA, "POST", "/messages", {
+        body: "x",
+        [key]: value,
       });
-      expect(missing).toEqual(foreign);
-      expect((await t.tool(tokenA, "GET", "/messages/nope")).status).toBe(404);
-      const ownA = (await conversation(a.id))[0]!;
-      expect(
-        (await t.tool(tokenA, "GET", `/messages/${ownA.id}`)).body
-      ).toMatchObject({ id: ownA.id });
-
-      const context = await t.tool(tokenA, "GET", "/run-context");
-      expect(context.body.identity.organizationId).toBe(a.id);
-      expect(JSON.stringify(context.body)).not.toContain("B의 비밀 메시지");
-
-      expect(
-        (
-          await t.tool(tokenA, "POST", "/messages", {
-            body: "x",
-            organizationId: b.id,
-          })
-        ).status
-      ).toBe(422);
-      expect(
-        (
-          await t.tool(tokenA, "POST", "/messages", {
-            body: "x",
-            agentId: b.lead.id,
-          })
-        ).status
-      ).toBe(422);
-      expect(await conversation(b.id)).toHaveLength(2);
-      expect(
-        (await t.request("GET", `/api/organizations/${a.id}/runs/${bRun!.id}`))
-          .status
-      ).toBe(404);
-      await streamB.expectNoEvents();
-      await owner.end(streamB);
-      holdA.open();
-    },
-    serverTestMs(createSteps + 24)
-  );
+      expect({ status: res.status, code: res.body.error.code }).toEqual({
+        status: 422,
+        code: "invalid_input",
+      });
+    }
+    expect(await conversation(b.id)).toHaveLength(2);
+    const foreignRun = await t.request(
+      "GET",
+      `/api/organizations/${a.id}/runs/${bRun!.id}`
+    );
+    expect({ status: foreignRun.status, body: foreignRun.body }).toEqual({
+      status: 404,
+      body: { error: { code: "not_found" } },
+    });
+    await streamB.expectNoEvents();
+    await owner.end(streamB);
+    holdA.open();
+  });
 });
 
 describe("run activity", () => {
-  it(
-    "keeps only the runtime's allowed public activity plus the control plane's tool summaries, and never the token",
-    async () => {
-      const tokens: string[] = [];
-      const script: Script = {
-        steps: [
-          { do: "emit", activity: { type: "thinking", text: "내부 추론" } },
-          {
-            do: "emit",
-            activity: {
-              type: "progress",
-              text: "공개 진행",
-              reasoning: "숨긴 추론",
-            },
-          },
-          { do: "emit", activity: { type: "stdout", text: "raw output" } },
-          {
-            do: "emit",
-            activity: { type: "progress", text: "계획을 세우는 중" },
-          },
-          { do: "read_context" },
-          { do: "send_message", body: () => "답장" },
-        ],
-      };
-      const inner = createScriptedRuntime({ select: () => script });
-      const t = await serveTest(owner, {
-        runtime: quietCreation({
-          ...inner,
-          execute(request, control) {
-            tokens.push(request.access.token);
-            return inner.execute(request, control);
-          },
-        }),
-      });
-      const { createOrganization, say, runs, runDetail, conversation } =
-        helpers(t);
-      const org = await createOrganization("활동 조직");
-      await say(org.id, "시작");
-      await t.drain();
-
-      const [run] = await runs(org.id);
-      const detail = await runDetail(org.id, run!.id);
-      expect(detail.status).toBe("completed");
-      const activities = detail.transcript.flatMap((e) =>
-        e.type === "run.activity" ? [e.payload.activity] : []
-      );
-      expect(activities).toEqual([
+  it("keeps only the runtime's allowed public activity plus the control plane's tool summaries, and never the token", async () => {
+    const tokens: string[] = [];
+    const script: Script = {
+      steps: [
+        { do: "emit", activity: { type: "thinking", text: "내부 추론" } },
         {
-          source: "runtime",
+          do: "emit",
+          activity: {
+            type: "progress",
+            text: "공개 진행",
+            reasoning: "숨긴 추론",
+          },
+        },
+        { do: "emit", activity: { type: "stdout", text: "raw output" } },
+        {
+          do: "emit",
           activity: { type: "progress", text: "계획을 세우는 중" },
         },
-        {
-          source: "control_plane",
-          activity: {
-            type: "org_tool",
-            tool: "get_run_context",
-            summary: expect.any(String),
-          },
+        { do: "read_context" },
+        { do: "send_message", body: () => "답장" },
+      ],
+    };
+    const inner = createScriptedRuntime({ select: () => script });
+    const t = await serveTest(owner, {
+      runtime: quietCreation({
+        ...inner,
+        execute(request, control) {
+          tokens.push(request.access.token);
+          return inner.execute(request, control);
         },
-        {
-          source: "control_plane",
-          activity: {
-            type: "org_tool",
-            tool: "send_message",
-            summary: expect.any(String),
-          },
+      }),
+    });
+    const { createOrganization, say, runs, runDetail, conversation } =
+      helpers(t);
+    const org = await createOrganization("활동 조직");
+    await say(org.id, "시작");
+    await t.drain();
+
+    const [run] = await runs(org.id);
+    const detail = await runDetail(org.id, run!.id);
+    expect(detail.status).toBe("completed");
+    const activities = detail.transcript.flatMap((e) =>
+      e.type === "run.activity" ? [e.payload.activity] : []
+    );
+    expect(activities).toEqual([
+      {
+        source: "runtime",
+        activity: { type: "progress", text: "계획을 세우는 중" },
+      },
+      {
+        source: "control_plane",
+        activity: {
+          type: "org_tool",
+          tool: "get_run_context",
+          summary: expect.any(String),
         },
-      ]);
-      expect(detail.transcript.map((e) => e.type)).toEqual([
-        "run.started",
-        "run.activity",
-        "run.activity",
-        "message.created",
-        "run.activity",
-        "run.finished",
-      ]);
-      const everything = JSON.stringify([
-        detail,
-        (await t.request("GET", `/api/organizations/${org.id}/events`)).body,
-        await conversation(org.id),
-      ]);
-      expect(everything).not.toContain(tokens[0]!);
-      expect(everything).not.toContain("내부 추론");
-      expect(everything).not.toContain("숨긴 추론");
-      expect(everything).not.toContain("raw output");
-    },
-    serverTestMs(createSteps + 7)
-  );
+      },
+      {
+        source: "control_plane",
+        activity: {
+          type: "org_tool",
+          tool: "send_message",
+          summary: expect.any(String),
+        },
+      },
+    ]);
+    expect(detail.transcript.map((e) => e.type)).toEqual([
+      "run.started",
+      "run.activity",
+      "run.activity",
+      "message.created",
+      "run.activity",
+      "run.finished",
+    ]);
+    const everything = JSON.stringify([
+      detail,
+      (await t.request("GET", `/api/organizations/${org.id}/events`)).body,
+      await conversation(org.id),
+    ]);
+    expect(everything).not.toContain(tokens[0]!);
+    expect(everything).not.toContain("내부 추론");
+    expect(everything).not.toContain("숨긴 추론");
+    expect(everything).not.toContain("raw output");
+  });
 
-  it(
-    "records a runtime failure as the run's stop reason and frees the agent for the next run",
-    async () => {
-      let calls = 0;
-      const t = await serveTest(owner, {
-        runtime: quietCreation({
-          ...fakeDeclarations(),
-          async execute(request, control) {
-            if (calls++ === 0) throw new Error("adapter crashed");
-            return createScriptedRuntime().execute(request, control);
-          },
-        }),
-      });
-      const { createOrganization, say, runs } = helpers(t);
-      const org = await createOrganization("실패 조직");
-      await say(org.id, "하나");
-      await t.drain();
-      await say(org.id, "둘");
-      await t.drain();
+  it("records a runtime failure as the run's stop reason and frees the agent for the next run", async () => {
+    let calls = 0;
+    const t = await serveTest(owner, {
+      runtime: quietCreation({
+        ...fakeDeclarations(),
+        async execute(request, control) {
+          if (calls++ === 0) throw new Error("adapter crashed");
+          return createScriptedRuntime().execute(request, control);
+        },
+      }),
+    });
+    const { createOrganization, say, runs } = helpers(t);
+    const org = await createOrganization("실패 조직");
+    await say(org.id, "하나");
+    await t.drain();
+    await say(org.id, "둘");
+    await t.drain();
 
-      const [second, first] = await runs(org.id);
-      expect(first).toMatchObject({
-        status: "failed",
-        error: expect.any(String),
-      });
-      expect(second).toMatchObject({ status: "completed" });
-    },
-    serverTestMs(createSteps + 5)
-  );
+    const [second, first] = await runs(org.id);
+    expect(first).toMatchObject({
+      agentId: org.lead.id,
+      status: "failed",
+    });
+    expect(first!.error).toBe("프로바이더가 오류로 끝났습니다.");
+    expect(second).toMatchObject({
+      agentId: org.lead.id,
+      status: "completed",
+    });
+  });
 
-  it(
-    "filters the organization activity by agent and shows the Lead's status and recent runs",
-    async () => {
-      const gate = owner.gate();
-      const t = await serveTest(owner, {
-        runtime: quietCreation(holdFirstRun(gate)),
-      });
-      const { createOrganization, say } = helpers(t);
-      const org = await createOrganization("에이전트 조직");
-      await say(org.id, "일해 줘");
-      await gate.arrived(eventuallyMs, "the lead run did not reach its hold");
+  it("filters the organization activity by agent and shows the Lead's status and recent runs", async () => {
+    const gate = owner.gate();
+    const t = await serveTest(owner, {
+      runtime: quietCreation(holdFirstRun(gate)),
+    });
+    const { createOrganization, say } = helpers(t);
+    const org = await createOrganization("에이전트 조직");
+    await say(org.id, "일해 줘");
+    await owner.wait(gate.arrived, "RUNS_RUN_HELD");
 
-      const agentPath = `/api/organizations/${org.id}/agents/${org.lead.id}`;
-      expect((await t.request("GET", agentPath)).body).toMatchObject({
-        id: org.lead.id,
-        role: "lead",
-        status: "running",
-        recentRuns: [{ status: "running" }, { status: "completed" }],
-      });
-      gate.open();
-      await t.drain();
-      const agent = (await t.request("GET", agentPath)).body;
-      expect(agent).toMatchObject({
-        status: "idle",
-        recentRuns: [{ status: "completed" }, { status: "completed" }],
-      });
+    const agentPath = `/api/organizations/${org.id}/agents/${org.lead.id}`;
+    expect((await t.request("GET", agentPath)).body).toMatchObject({
+      id: org.lead.id,
+      role: "lead",
+      status: "running",
+      recentRuns: [{ status: "running" }, { status: "completed" }],
+    });
+    gate.open();
+    await t.drain();
+    const agent = (await t.request("GET", agentPath)).body;
+    expect(agent).toMatchObject({
+      status: "idle",
+      recentRuns: [{ status: "completed" }, { status: "completed" }],
+    });
 
-      const leadEvents = (
-        await t.request(
-          "GET",
-          `/api/organizations/${org.id}/events?agentId=${org.lead.id}`
-        )
-      ).body;
-      expect(leadEvents.map((e: { type: string }) => e.type)).not.toContain(
-        "organization.created"
-      );
-      expect(leadEvents.length).toBeGreaterThan(3);
-      expect(
-        (
-          await t.request(
-            "GET",
-            `/api/organizations/${org.id}/agents/${crypto.randomUUID()}`
-          )
-        ).status
-      ).toBe(404);
-    },
-    serverTestMs(createSteps + 7)
-  );
+    const leadEvents = (
+      await t.request(
+        "GET",
+        `/api/organizations/${org.id}/events?agentId=${org.lead.id}`
+      )
+    ).body;
+    expect(leadEvents.map((e: { type: string }) => e.type)).not.toContain(
+      "organization.created"
+    );
+    expect(leadEvents.length).toBeGreaterThan(3);
+    const missingAgent = await t.request(
+      "GET",
+      `/api/organizations/${org.id}/agents/${crypto.randomUUID()}`
+    );
+    expect({ status: missingAgent.status, body: missingAgent.body }).toEqual({
+      status: 404,
+      body: { error: { code: "not_found" } },
+    });
+  });
 
-  it(
-    "cancels a running run on shutdown, waits for the runtime to settle, and keeps its wakes for the next start",
-    async () => {
-      const gate = owner.gate();
-      const t = await serveTest(owner, {
-        runtime: quietCreation(holdFirstRun(gate)),
-      });
-      const { createOrganization, say } = helpers(t);
-      const org = await createOrganization("종료 조직");
-      await say(org.id, "멈춰도 돼");
-      await gate.arrived(eventuallyMs, "the lead run did not reach its hold");
+  it("cancels a running run on shutdown, waits for the runtime to settle, and keeps its wakes for the next start", async () => {
+    const gate = owner.gate();
+    const t = await serveTest(owner, {
+      runtime: quietCreation(holdFirstRun(gate)),
+    });
+    const { createOrganization, say } = helpers(t);
+    const org = await createOrganization("종료 조직");
+    await say(org.id, "멈춰도 돼");
+    await owner.wait(gate.arrived, "RUNS_RUN_HELD");
 
-      await t.stopServer();
+    await t.stopServer();
 
-      const {
-        findDefaultConversation,
-        listAgentsWithPendingWakes,
-        listRuns,
-        listConversationMessages,
-      } = await import("@babojubot/db");
+    const {
+      findDefaultConversation,
+      listAgentsWithPendingWakes,
+      listRuns,
+      listConversationMessages,
+    } = await import("@babojubot/db");
+    const state = await owner.step("RUNS_STATE_READ", async () => {
       const chat = await findDefaultConversation(t.db, org.id);
-      expect((await listRuns(t.db, org.id)).map((r) => r.status)).toEqual([
-        "server_restart",
-        "completed",
-      ]);
-      expect(await listAgentsWithPendingWakes(t.db)).toEqual([org.lead.id]);
-      expect(
-        (await listConversationMessages(t.db, org.id, chat!.id)).map(
+      return {
+        statuses: (await listRuns(t.db, org.id)).map((r) => r.status),
+        pending: await listAgentsWithPendingWakes(t.db),
+        authors: (await listConversationMessages(t.db, org.id, chat!.id)).map(
           (m) => m.author
-        )
-      ).toEqual(["owner"]);
-    },
-    serverTestMs(createSteps + 2) + serverStopMs
-  );
+        ),
+      };
+    });
+    expect(state.statuses).toEqual(["server_restart", "completed"]);
+    expect(state.pending).toEqual([org.lead.id]);
+    expect(state.authors).toEqual(["owner"]);
+  });
 });

@@ -1,18 +1,23 @@
 import { expect, it, vi } from "vitest";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
-  eventually,
-  eventuallyMs,
+  acquireServer,
   fakeClock,
   neverAborted,
   serveTest,
-  serverStopMs,
-  serverTestMs,
-  serveTestMs,
 } from "./support.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 
-const owner = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 대역의 압축 처리가 시작되기까지. */
+    COMPACTION_STARTED: Record<string, never>;
+    /** 다른 조직의 압축 처리가 시작되기까지. */
+    COMPACTION_SECOND_ADMITTED: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "process" });
 
 const leadOf = (org: { agents: { id: string; role: string }[] }) =>
   org.agents.find((a) => a.role === "lead")!.id;
@@ -27,61 +32,61 @@ function reservationNow(
       return new Date("2026-01-01T00:54:00Z");
   }
 }
-it(
-  "persists compaction settings with provider defaults and rejects invalid ranges",
-  async () => {
-    const t = await serveTest(owner);
-    const before = await t.request("GET", "/api/providers");
-    expect(before.body.compaction).toEqual({
-      thresholdTokens: 400000,
-      ratio: 0.9,
-    });
-    const defaults = {
-      leadDefault: before.body.leadDefault,
-      workerDefault: before.body.workerDefault,
-    };
-    const saved = await t.request("PUT", "/api/providers/defaults", {
+it("persists compaction settings with provider defaults and rejects invalid ranges", async () => {
+  const t = await serveTest(owner);
+  const before = await t.request("GET", "/api/providers");
+  expect(before.body.compaction).toEqual({
+    thresholdTokens: 400000,
+    ratio: 0.9,
+  });
+  const defaults = {
+    leadDefault: before.body.leadDefault,
+    workerDefault: before.body.workerDefault,
+  };
+  const saved = await t.request("PUT", "/api/providers/defaults", {
+    ...defaults,
+    compaction: { thresholdTokens: 50000, ratio: 0.5 },
+  });
+  expect(saved.status).toBe(200);
+  expect((await t.request("GET", "/api/providers")).body.compaction).toEqual({
+    thresholdTokens: 50000,
+    ratio: 0.5,
+  });
+  for (const compaction of [
+    { thresholdTokens: 49999, ratio: 0.9 },
+    { thresholdTokens: 1000001, ratio: 0.9 },
+    { thresholdTokens: 400000, ratio: 0.96 },
+    { thresholdTokens: "", ratio: 0.9 },
+    { thresholdTokens: 400000, ratio: null },
+  ]) {
+    const refused = await t.request("PUT", "/api/providers/defaults", {
       ...defaults,
-      compaction: { thresholdTokens: 50000, ratio: 0.5 },
+      compaction,
     });
-    expect(saved.status).toBe(200);
-    expect((await t.request("GET", "/api/providers")).body.compaction).toEqual({
-      thresholdTokens: 50000,
-      ratio: 0.5,
+    expect({ status: refused.status, code: refused.body.error.code }).toEqual({
+      status: 422,
+      code: "invalid_input",
     });
-    for (const compaction of [
-      { thresholdTokens: 49999, ratio: 0.9 },
-      { thresholdTokens: 1000001, ratio: 0.9 },
-      { thresholdTokens: 400000, ratio: 0.96 },
-      { thresholdTokens: "", ratio: 0.9 },
-      { thresholdTokens: 400000, ratio: null },
-    ]) {
-      expect(
-        (
-          await t.request("PUT", "/api/providers/defaults", {
-            ...defaults,
-            compaction,
-          })
-        ).status
-      ).toBe(422);
-    }
-  },
-  serverTestMs(8)
-);
-it(
-  "compacts a due paused session without creating a run or activity and denies all maintenance tool calls",
-  async () => {
-    const { createScriptedRuntime } = await import("@babojubot/runtime");
-    let now = new Date("2026-01-01T00:00:00Z"),
-      calls = 0;
-    const inner = createScriptedRuntime();
-    const t = await serveTest(owner, {
-      now: () => now,
-      runtime: {
-        ...inner,
-        capabilities: { ...inner.capabilities, precompact: true },
-        async execute(input) {
-          await fetch(new URL("/api/tools/mcp", input.access.toolsBaseUrl), {
+  }
+  expect((await t.request("GET", "/api/providers")).body.compaction).toEqual({
+    thresholdTokens: 50000,
+    ratio: 0.5,
+  });
+});
+it("compacts a due paused session without creating a run or activity and denies all maintenance tool calls", async () => {
+  const { createScriptedRuntime } = await import("@babojubot/runtime");
+  let now = new Date("2026-01-01T00:00:00Z"),
+    calls = 0;
+  const inner = createScriptedRuntime();
+  const t = await serveTest(owner, {
+    now: () => now,
+    runtime: {
+      ...inner,
+      capabilities: { ...inner.capabilities, precompact: true },
+      async execute(input, control) {
+        const response = await fetch(
+          new URL("/api/tools/mcp", input.access.toolsBaseUrl),
+          {
             method: "POST",
             headers: {
               authorization: `Bearer ${input.access.token}`,
@@ -93,155 +98,167 @@ it(
               method: "tools/list",
               params: {},
             }),
-          });
-          return {
-            stopReason: "completed",
-            error: null,
-            summary: null,
-            usage: null,
-            nextSession: { id: "saved-session" },
-            sessionMaintenance: {
-              tokens: 400000,
-              lastRequestAt: now.toISOString(),
-              ttlMs: 3600000,
+            signal: control.signal,
+          }
+        );
+        await response.text();
+        return {
+          stopReason: "completed",
+          error: null,
+          summary: null,
+          usage: null,
+          nextSession: { id: "saved-session" },
+          sessionMaintenance: {
+            tokens: 400000,
+            lastRequestAt: now.toISOString(),
+            ttlMs: 3600000,
+          },
+        };
+      },
+      async precompact(input, signal) {
+        calls++;
+        const invoke = async (method: string, params: unknown) =>
+          fetch(new URL("/api/tools/mcp", input.access.toolsBaseUrl), {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${input.access.token}`,
+              "content-type": "application/json",
             },
-          };
-        },
-        async precompact(input) {
-          calls++;
-          const invoke = async (method: string, params: unknown) =>
-            fetch(new URL("/api/tools/mcp", input.access.toolsBaseUrl), {
-              method: "POST",
-              headers: {
-                authorization: `Bearer ${input.access.token}`,
-                "content-type": "application/json",
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+            signal,
+          });
+        const listed = (await (await invoke("tools/list", {})).json()) as {
+          result: { tools: { name: string }[] };
+        };
+        expect(listed.result.tools.length).toBeGreaterThan(0);
+        expect(listed.result.tools.map((t) => t.name)).toContain(
+          "get_run_context"
+        );
+        const deniedResponse = await invoke("tools/call", {
+          name: "get_run_context",
+          arguments: {},
+        });
+        expect(deniedResponse.status).toBe(200);
+        const denied = (await deniedResponse.json()) as {
+          jsonrpc: string;
+          id: number;
+          result: { isError: boolean };
+        };
+        expect(denied.result.isError).toBe(true);
+        expect(denied).toEqual({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({ error: { code: "forbidden" } }),
               },
-              body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-            });
-          const listed = (await (await invoke("tools/list", {})).json()) as {
-            result: { tools: unknown[] };
-          };
-          expect(listed.result.tools.length).toBeGreaterThan(0);
-          const denied = (await (
-            await invoke("tools/call", {
-              name: "get_run_context",
-              arguments: {},
-            })
-          ).json()) as { result: { isError: boolean } };
-          expect(denied.result.isError).toBe(true);
-          return { ok: true, nextSession: input.session };
-        },
+            ],
+            structuredContent: { error: { code: "forbidden" } },
+          },
+        });
+        return { ok: true, nextSession: input.session };
       },
-    });
-    const org = (
-      await t.request("POST", "/api/organizations", {
-        name: "압축 검사",
-        goal: "검증",
-        completionCriteria: "확인",
-      })
-    ).body;
-    await t.drain();
-    await t.request("POST", `/api/organizations/${org.id}/pause`, {});
-    const runs = await t.request("GET", `/api/organizations/${org.id}/runs`);
-    const events = await t.request(
-      "GET",
-      `/api/organizations/${org.id}/events`
-    );
-    now = new Date("2026-01-01T00:53:59Z");
-    await t.tickCompactions();
-    expect(calls).toBe(0);
-    now = new Date("2026-01-01T00:54:00Z");
-    await t.tickCompactions();
-    expect(calls).toBe(1);
-    expect(
-      (await t.request("GET", `/api/organizations/${org.id}/runs`)).body
-    ).toEqual(runs.body);
-    expect(
-      (await t.request("GET", `/api/organizations/${org.id}/events`)).body
-    ).toEqual(events.body);
-    await t.tickCompactions();
-    expect(calls).toBe(1);
-  },
-  serverTestMs(10)
-);
-it(
-  "keeps a normal wake pending while compaction owns the session and uses the compacted session afterward",
-  async () => {
-    const { createScriptedRuntime } = await import("@babojubot/runtime");
-    const inner = createScriptedRuntime();
-    let now = new Date("2026-01-01T00:00:00Z"),
-      runs = 0;
-    const began = owner.signal();
-    const done = owner.gate();
-    const t = await serveTest(owner, {
-      now: () => now,
-      runtime: {
-        ...inner,
-        capabilities: { ...inner.capabilities, precompact: true },
-        async execute(input) {
-          runs++;
-          if (runs === 2)
-            expect(input.previousSession).toEqual({
-              id: "saved",
-              compacted: true,
-            });
-          return {
-            stopReason: "completed",
-            error: null,
-            summary: null,
-            usage: null,
-            nextSession: { id: "saved" },
-            ...(runs === 1
-              ? {
-                  sessionMaintenance: {
-                    tokens: 400000,
-                    lastRequestAt: now.toISOString(),
-                    ttlMs: 3600000,
-                  },
-                }
-              : {}),
-          };
-        },
-        async precompact() {
-          began.fire();
-          await done.wait(neverAborted);
-          return { ok: true, nextSession: { id: "saved", compacted: true } };
-        },
+    },
+  });
+  const org = (
+    await t.request("POST", "/api/organizations", {
+      name: "압축 검사",
+      goal: "검증",
+      completionCriteria: "확인",
+    })
+  ).body;
+  await t.drain();
+  await t.request("POST", `/api/organizations/${org.id}/pause`, {});
+  const runs = await t.request("GET", `/api/organizations/${org.id}/runs`);
+  const events = await t.request("GET", `/api/organizations/${org.id}/events`);
+  now = new Date("2026-01-01T00:53:59Z");
+  await t.tickCompactions();
+  expect(calls).toBe(0);
+  now = new Date("2026-01-01T00:54:00Z");
+  await t.tickCompactions();
+  expect(calls).toBe(1);
+  expect(
+    (await t.request("GET", `/api/organizations/${org.id}/runs`)).body
+  ).toEqual(runs.body);
+  expect(
+    (await t.request("GET", `/api/organizations/${org.id}/events`)).body
+  ).toEqual(events.body);
+  await t.tickCompactions();
+  expect(calls).toBe(1);
+});
+it("keeps a normal wake pending while compaction owns the session and uses the compacted session afterward", async () => {
+  const { createScriptedRuntime } = await import("@babojubot/runtime");
+  const inner = createScriptedRuntime();
+  let now = new Date("2026-01-01T00:00:00Z"),
+    runs = 0;
+  const began = owner.signal();
+  const done = owner.gate();
+  const t = await serveTest(owner, {
+    now: () => now,
+    runtime: {
+      ...inner,
+      capabilities: { ...inner.capabilities, precompact: true },
+      async execute(input) {
+        runs++;
+        if (runs === 2)
+          expect(input.previousSession).toEqual({
+            id: "saved",
+            compacted: true,
+          });
+        return {
+          stopReason: "completed",
+          error: null,
+          summary: null,
+          usage: null,
+          nextSession: { id: "saved" },
+          ...(runs === 1
+            ? {
+                sessionMaintenance: {
+                  tokens: 400000,
+                  lastRequestAt: now.toISOString(),
+                  ttlMs: 3600000,
+                },
+              }
+            : {}),
+        };
       },
-    });
-    const org = (
-      await t.request("POST", "/api/organizations", {
-        name: "경쟁",
-        goal: "검증",
-        completionCriteria: "확인",
+      async precompact() {
+        began.fire();
+        await done.wait(neverAborted);
+        return { ok: true, nextSession: { id: "saved", compacted: true } };
+      },
+    },
+  });
+  const org = (
+    await t.request("POST", "/api/organizations", {
+      name: "경쟁",
+      goal: "검증",
+      completionCriteria: "확인",
+    })
+  ).body;
+  await t.drain();
+  now = new Date("2026-01-01T00:54:00Z");
+  const tick = awaitedLater(t.startCompactionTick());
+  // 붙잡은 압축을 푼 뒤에 다음 실행 시도를 본다.
+  await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
+  expect(
+    (
+      await t.request("POST", `/api/organizations/${org.id}/messages`, {
+        body: "계속",
       })
-    ).body;
-    await t.drain();
-    now = new Date("2026-01-01T00:54:00Z");
-    const tick = awaitedLater(t.startCompactionTick());
-    // 붙잡은 압축을 푼 뒤에 다음 실행 시도를 본다.
-    await began.arrived(eventuallyMs, "the compaction did not start", tick);
-    expect(
-      (
-        await t.request("POST", `/api/organizations/${org.id}/messages`, {
-          body: "계속",
-        })
-      ).status
-    ).toBe(201);
-    // 메시지의 촉진을 처리한 뒤에 본다. 압축 중이면 실행 시도를 시작하지 않고 처리가 끝난다.
-    await t.kickHandled(leadOf(org));
-    expect(runs).toBe(1);
-    done.open();
-    await owner.within(
-      tick,
-      eventuallyMs,
-      "the held compaction tick did not end"
-    );
-    await t.drain();
-    expect(runs).toBe(2);
-  },
-  serverTestMs(7)
-);
+    ).status
+  ).toBe(201);
+  // 메시지의 촉진을 처리한 뒤에 본다. 압축 중이면 실행 시도를 시작하지 않고 처리가 끝난다.
+  await t.kickHandled(leadOf(org));
+  expect(runs).toBe(1);
+  done.open();
+  await owner.within(tick, "SERVER_COMPACTION_TICK");
+  await t.drain();
+  expect(runs).toBe(2);
+});
 it.each([
   ["had not finished", { ok: false, nextSession: null }, { id: "saved" }],
   [
@@ -311,7 +328,7 @@ it.each([
     // 압축 시한 확인(250ms 간격의 setInterval)을 시험이 돌린다. 제품에서 setInterval은 주기 확인만 쓰고, 그 밖의 타이머는 실제 시간 그대로다.
     fakeClock(owner, { toFake: ["setInterval", "clearInterval"] });
     const tick = awaitedLater(t.startCompactionTick());
-    await began.arrived(eventuallyMs, "the compaction did not start", tick);
+    await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
     expect(
       (
         await t.request("POST", `/api/organizations/${org.id}/messages`, {
@@ -330,16 +347,11 @@ it.each([
     vi.advanceTimersByTime(250);
     expect(compacting?.aborted).toBe(true);
     vi.useRealTimers();
-    await owner.within(
-      tick,
-      eventuallyMs,
-      "the held compaction tick did not end"
-    );
+    await owner.within(tick, "SERVER_COMPACTION_TICK");
     await t.drain();
     expect(runs).toBe(2);
     expect(resumed).toEqual(expected);
-  },
-  serverTestMs(7)
+  }
 );
 it.each(["expired", "stopped", "ordinary-run"] as const)(
   "does not compact a %s reservation",
@@ -398,143 +410,146 @@ it.each(["expired", "stopped", "ordinary-run"] as const)(
     now = reservationNow(scenario);
     await t.tickCompactions();
     expect(calls).toBe(0);
-  },
-  serverTestMs(5)
+  }
 );
-it(
-  "uses spare provider capacity for another organization while one compaction is still running",
-  async () => {
-    const { createScriptedRuntime } = await import("@babojubot/runtime");
-    const inner = createScriptedRuntime();
-    let now = new Date("2026-01-01T00:00:00Z"),
-      calls = 0;
-    const held = owner.gate();
-    const t = await serveTest(owner, {
-      now: () => now,
-      runtime: {
-        ...inner,
-        capabilities: { ...inner.capabilities, precompact: true },
-        async execute(input) {
-          return {
-            stopReason: "completed",
-            error: null,
-            summary: null,
-            usage: null,
-            nextSession: { id: input.identity.organizationId },
-            sessionMaintenance: {
-              tokens: 400000,
-              lastRequestAt: now.toISOString(),
-              ttlMs: 3600000,
-            },
-          };
-        },
-        async precompact(input) {
-          calls++;
-          if (calls === 1) await held.wait(neverAborted);
-          return { ok: true, nextSession: input.session };
-        },
-      },
-    });
-    for (const name of ["첫 조직", "다른 조직"])
-      await t.request("POST", "/api/organizations", {
-        name,
-        goal: "검증",
-        completionCriteria: "확인",
-      });
-    await t.drain();
-    now = new Date("2026-01-01T00:54:00Z");
-    const tick = awaitedLater(t.startCompactionTick());
-    await expect.poll(() => calls, eventually).toBe(2);
-    held.open();
-    await owner.within(
-      tick,
-      eventuallyMs,
-      "the held compaction tick did not end"
-    );
-  },
-  serverTestMs(5)
-);
-it(
-  "reuses the preceding MCP catalog even when that run changes the organization stage",
-  async () => {
-    const { createScriptedRuntime } = await import("@babojubot/runtime");
-    const inner = createScriptedRuntime({
-      select: () => ({
-        steps: [
-          {
-            do: "call",
-            tool: "request_initial_approval",
-            input: () => ({
-              plan: "계획",
-              environment: "환경",
-              team: [{ role: "researcher", count: 1 }],
-              template: "basic-research",
-            }),
+it("uses spare provider capacity for another organization while one compaction is still running", async () => {
+  const { createScriptedRuntime } = await import("@babojubot/runtime");
+  const inner = createScriptedRuntime();
+  let now = new Date("2026-01-01T00:00:00Z"),
+    calls = 0,
+    heldOrganization: string | undefined,
+    admittedOrganization: string | undefined;
+  const held = owner.gate();
+  const second = owner.signal();
+  const t = await serveTest(owner, {
+    now: () => now,
+    runtime: {
+      ...inner,
+      capabilities: { ...inner.capabilities, precompact: true },
+      async execute(input) {
+        return {
+          stopReason: "completed",
+          error: null,
+          summary: null,
+          usage: null,
+          nextSession: { id: input.identity.organizationId },
+          sessionMaintenance: {
+            tokens: 400000,
+            lastRequestAt: now.toISOString(),
+            ttlMs: 3600000,
           },
-        ],
-      }),
-    });
-    let now = new Date("2026-01-01T00:00:00Z"),
-      normal: unknown,
-      maintenance: unknown;
-    const listed = async (access: { token: string; toolsBaseUrl: string }) => {
-      const res = await fetch(new URL("/api/tools/mcp", access.toolsBaseUrl), {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${access.token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/list",
-          params: {},
-        }),
-      });
-      return ((await res.json()) as { result: { tools: unknown } }).result
-        .tools;
-    };
-    const t = await serveTest(owner, {
-      now: () => now,
-      runtime: {
-        ...inner,
-        capabilities: { ...inner.capabilities, precompact: true },
-        async execute(input, control) {
-          normal = await listed(input.access);
-          const result = await inner.execute(input, control);
-          return {
-            ...result,
-            nextSession: { id: "saved" },
-            sessionMaintenance: {
-              tokens: 400000,
-              lastRequestAt: now.toISOString(),
-              ttlMs: 3600000,
-            },
-          };
-        },
-        async precompact(input) {
-          maintenance = await listed(input.access);
-          return { ok: true, nextSession: input.session };
-        },
+        };
       },
+      async precompact(input) {
+        calls++;
+        if (calls === 1) {
+          heldOrganization = input.organizationId;
+          await held.wait(neverAborted);
+        } else if (calls === 2) {
+          admittedOrganization = input.organizationId;
+          second.fire();
+        }
+        return { ok: true, nextSession: input.session };
+      },
+    },
+  });
+  for (const name of ["첫 조직", "다른 조직"])
+    await t.request("POST", "/api/organizations", {
+      name,
+      goal: "검증",
+      completionCriteria: "확인",
     });
-    const org = (
-      await t.request("POST", "/api/organizations", {
-        name: "목록 보존",
-        goal: "검증",
-        completionCriteria: "확인",
-      })
-    ).body;
-    await t.drain();
-    expect(
-      (await t.request("GET", `/api/organizations/${org.id}`)).body.stage
-    ).toBe("awaiting_approval");
-    now = new Date("2026-01-01T00:54:00Z");
-    await t.tickCompactions();
-    expect(maintenance).toEqual(normal);
-  },
-  serverTestMs(4)
-);
+  await t.drain();
+  now = new Date("2026-01-01T00:54:00Z");
+  const tick = awaitedLater(t.startCompactionTick());
+  await owner.wait(second.arrived, "COMPACTION_SECOND_ADMITTED", {
+    unless: tick,
+  });
+  expect(admittedOrganization).toBeDefined();
+  expect(admittedOrganization).not.toBe(heldOrganization);
+  held.open();
+  await owner.within(tick, "SERVER_COMPACTION_TICK");
+});
+it("reuses the preceding MCP catalog even when that run changes the organization stage", async () => {
+  const { createScriptedRuntime } = await import("@babojubot/runtime");
+  const inner = createScriptedRuntime({
+    select: () => ({
+      steps: [
+        {
+          do: "call",
+          tool: "request_initial_approval",
+          input: () => ({
+            plan: "계획",
+            environment: "환경",
+            team: [{ role: "researcher", count: 1 }],
+            template: "basic-research",
+          }),
+        },
+      ],
+    }),
+  });
+  let now = new Date("2026-01-01T00:00:00Z"),
+    normal: unknown,
+    maintenance: unknown;
+  const listed = async (
+    access: { token: string; toolsBaseUrl: string },
+    signal: AbortSignal
+  ) => {
+    const res = await fetch(new URL("/api/tools/mcp", access.toolsBaseUrl), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${access.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {},
+      }),
+      signal,
+    });
+    return ((await res.json()) as { result: { tools: unknown } }).result.tools;
+  };
+  const t = await serveTest(owner, {
+    now: () => now,
+    runtime: {
+      ...inner,
+      capabilities: { ...inner.capabilities, precompact: true },
+      async execute(input, control) {
+        normal = await listed(input.access, control.signal);
+        const result = await inner.execute(input, control);
+        return {
+          ...result,
+          nextSession: { id: "saved" },
+          sessionMaintenance: {
+            tokens: 400000,
+            lastRequestAt: now.toISOString(),
+            ttlMs: 3600000,
+          },
+        };
+      },
+      async precompact(input, signal) {
+        maintenance = await listed(input.access, signal);
+        return { ok: true, nextSession: input.session };
+      },
+    },
+  });
+  const org = (
+    await t.request("POST", "/api/organizations", {
+      name: "목록 보존",
+      goal: "검증",
+      completionCriteria: "확인",
+    })
+  ).body;
+  await t.drain();
+  expect(
+    (await t.request("GET", `/api/organizations/${org.id}`)).body.stage
+  ).toBe("awaiting_approval");
+  now = new Date("2026-01-01T00:54:00Z");
+  await t.tickCompactions();
+  expect(maintenance).toEqual(normal);
+});
 it.each([
   ["within TTL", 54, 1],
   ["expired TTL", 61, 0],
@@ -578,16 +593,18 @@ it.each([
     await t.drain();
     await t.stopServer();
     now = new Date(Date.UTC(2026, 0, 1, 0, minutes));
-    const restarted = await serveTest(owner, {
-      db: t.db,
-      dataDir: t.dataDir,
-      now: () => now,
-      runtime,
-    });
+    const restarted = await owner.within(
+      acquireServer(owner, {
+        db: t.db,
+        dataDir: t.dataDir,
+        now: () => now,
+        runtime,
+      }),
+      "SERVER_START"
+    );
     await restarted.tickCompactions();
     expect(calls).toBe(expected);
     await restarted.tickCompactions();
     expect(calls).toBe(expected);
-  },
-  serverTestMs(4) + serverStopMs + serveTestMs
+  }
 );
