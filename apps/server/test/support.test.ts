@@ -726,7 +726,7 @@ describe("an Event stream subscription", () => {
         stage: "EVENT_STREAM_NEXT",
         subject: {},
         ms: stageTierMs.step,
-        waiting: [],
+        waiting: [{ code: "EVENT_STREAM_NEXT", what: "the next Event" }],
         inProgress: [],
       })
     );
