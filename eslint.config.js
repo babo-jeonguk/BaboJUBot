@@ -446,13 +446,9 @@ export default defineConfig([
     },
   },
   {
-    // server 시험의 지원 모듈도 같은 기다림·띄우기 규칙을 받는다. 시한의 여유는 지원 모듈이 정하는 값이라 여유 규칙은 시험 파일에만 둔다.
-    // fixtures는 제품이나 시험이 자식으로 띄우는 별도 프로그램이라 그 안에는 시험 소유자가 없다.
+    // server 시험의 지원 모듈과 fixtures도 같은 기다림·띄우기 규칙을 받는다. 시한의 여유는 지원 모듈이 정하는 값이라 여유 규칙은 시험 파일에만 둔다.
     files: [`apps/server/test/**/*.${codeFormats}`],
-    ignores: [
-      `apps/server/test/**/*.test.${codeFormats}`,
-      "apps/server/test/fixtures/**",
-    ],
+    ignores: [`apps/server/test/**/*.test.${codeFormats}`],
     plugins: { tests: testRules },
     rules: {
       "tests/launch-through-own-child": "error",
@@ -462,6 +458,11 @@ export default defineConfig([
       "tests/no-bare-schedule-wait": "error",
       "tests/no-poll-wait": "error",
     },
+  },
+  {
+    // fixtures는 제품이나 시험이 자식으로 띄우는 별도 프로그램이다. 그 프로세스에는 자식을 맡길 시험 소유자가 없다.
+    files: ["apps/server/test/fixtures/**"],
+    rules: { "tests/launch-through-own-child": "off" },
   },
   {
     // node:test를 쓰는 다른 시험(스크립트·에이전트 도구)도 티어 소유자를 써 옛 입구를 쓰지 않고, 공유 객체를 바꾸지 않는다.

@@ -4928,7 +4928,7 @@ for (const [shape, [code, expected]] of Object.entries(pollShapes))
     await reportedAs(code, ownedShapePlace, pollRule, expected, shape);
   });
 
-test("the repository config applies the poll and tick rules to the moved packages and the server tests and their support modules, not to server fixtures or the web", async () => {
+test("the repository config applies the poll and tick rules to the moved packages and the server tests, support modules and fixtures, not to the web, and leaves launching to the fixtures", async () => {
   const [pollCode] = pollShapes["vi.waitFor imported from vitest"];
   const [tickCode] = tickShapes["a resolved promise awaited as a step"];
   for (const place of [
@@ -4937,17 +4937,24 @@ test("the repository config applies the poll and tick rules to the moved package
     "apps/server/test/workers.test.ts",
     "apps/server/src/shutdown.test.ts",
     "apps/server/test/support.ts",
+    "apps/server/test/fixtures/fake-docker.ts",
   ]) {
     await reportedAs(pollCode, place, pollRule, [poll], place);
     await reportedAs(tickCode, place, tickRule, [tick], place);
   }
-  for (const place of [
-    "apps/server/test/fixtures/fake-docker.ts",
-    "apps/web/src/live-refresh.test.ts",
-  ]) {
-    await reportedAs(pollCode, place, pollRule, [], place);
-    await reportedAs(tickCode, place, tickRule, [], place);
-  }
+  const web = "apps/web/src/live-refresh.test.ts";
+  await reportedAs(pollCode, web, pollRule, [], web);
+  await reportedAs(tickCode, web, tickRule, [], web);
+  const [launchCode] = ownedLaunchShapes["a named import called directly"];
+  const fixture = "apps/server/test/fixtures/fake-docker.ts";
+  await reportedAs(launchCode, fixture, ownedLaunchRule, [], fixture);
+  await reportedAs(
+    launchCode,
+    "apps/server/test/support.ts",
+    ownedLaunchRule,
+    [unowned],
+    "apps/server/test/support.ts"
+  );
 });
 
 // 옮긴 패키지의 시험은 보고 여유를 더하지 않고 단계·지원 모듈이 정한 시한을 쓴다.
