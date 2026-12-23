@@ -10,12 +10,14 @@ import { expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import { stopRequest } from "../src/stop-request.ts";
 import { waitForPostmaster } from "./postmaster.ts";
-import { serverCalls } from "./support.ts";
+import { readUntil, serverCalls } from "./support.ts";
 import { psField, realClock, TimeoutFailure } from "@babojubot/process";
 import {
   entryState,
   reportedPid,
+  StageTimeout,
   stageTierMs,
+  testedRoundsOn,
 } from "@babojubot/process/test-support";
 import {
   acquireListener,
@@ -23,8 +25,9 @@ import {
   pollFor,
   processAlive,
   type StageDeadline,
+  type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -40,6 +43,10 @@ declare module "@babojubot/process/test-support" {
     MAIN_DB_READ: Record<string, never>;
     /** 부모 채널로 보낸 메시지 하나의 전달 확인(send 콜백)까지. */
     MAIN_IPC_SEND: Record<string, never>;
+    /** 그룹으로 띄운 자식의 리더가 끝난 뒤 그 그룹이 비기까지. */
+    MAIN_GROUP_EMPTY: Record<string, never>;
+    /** 그룹에 남긴 자손을 시험이 끈 뒤 그 끝을 보기까지. */
+    MAIN_STRAY_GONE: Record<string, never>;
     /** 정리가 남은 Postgres의 끝을 다시 보기까지. */
     MAIN_POSTGRES_GONE: Record<string, never>;
   }
@@ -143,6 +150,63 @@ posix.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
     await outputClosed(child);
     expect(code, child.stderrText()).toBe(0);
     expect(child.stderrText()).toBe("");
+  }
+);
+
+// 출력을 물려받지 않은 자손은 출력 관을 쥐지 않아, 리더의 끝과 출력 닫힘만으로는 그룹에 남은 것을 보지 못한다.
+posix(
+  "fails the cleanup while a process that does not hold the output stays in the group of its ended leader",
+  async () => {
+    const rounds = testedRoundsOn(owner, realClock, "quick");
+    const leader = ownGroupLeader(rounds.owner, () =>
+      spawn(
+        process.execPath,
+        [
+          "-e",
+          'const stray = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }); console.log(stray.pid); stray.unref();',
+        ],
+        { detached: true, stdio: ["ignore", "pipe", "pipe"] }
+      )
+    );
+    let printed = "";
+    leader.stdout!.on("data", (chunk) => (printed += chunk));
+    await rounds.owner.wait(
+      rounds.owner.observe(
+        new Promise<void>((resolve) => leader.once("close", () => resolve())),
+        "the leader's end and output"
+      ),
+      "MAIN_CHILD_EXIT"
+    );
+    const stray = reportedPid(printed.trim(), "the leader's output");
+    // 남긴 자손은 이 시험이 끈다: 소유자가 정리에서 끄고, 본문은 판정 뒤 먼저 끈다.
+    const killing = owner.restore(() => {
+      killUnlessGone(stray, "SIGKILL");
+    }, "killing the stray process");
+    const cleanup = await rounds.finish("passed").then(
+      () => "passed",
+      (failure: unknown) => failure
+    );
+    await owner.end(killing);
+    await readUntil(
+      owner,
+      "MAIN_STRAY_GONE",
+      async () => processAlive(stray),
+      (alive) => !alive
+    );
+    // 남은 자손이 끝날 때까지 기다리는 놓기 단계가 그 기한으로 실패한다(실제 시계라 걸린 시간은 견주지 않는다).
+    expect(cleanup).toEqual(
+      failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "RELEASE",
+        ms: stageTierMs.step,
+        waiting: [
+          {
+            code: "MAIN_GROUP_EMPTY",
+            what: `the process group of ${leader.pid} to empty`,
+          },
+        ],
+      })
+    );
   }
 );
 
@@ -463,7 +527,7 @@ async function startMain(
     path.join(dockerConfig, "fake-docker.json"),
     JSON.stringify({ owner: containerOwner(path.resolve(home)) })
   );
-  const spawned = owner.ownChild(() =>
+  const launch = () =>
     spawn(process.execPath, args, {
       env: {
         ...inherited,
@@ -481,14 +545,10 @@ async function startMain(
         ? ["ignore", "pipe", "pipe", "ipc"]
         : ["ignore", "pipe", "pipe"],
       detached: group,
-    })
-  );
-  // 소유자의 놓기는 서버 하나만 끈다. 그룹으로 띄운 서버는 정리가 무엇을 기다리기 전에, 아직 거두지 않았을 때만 그룹 전체를 끈다.
-  if (group)
-    owner.atClose(() => {
-      if (spawned.exitCode === null && spawned.signalCode === null)
-        signalGroup(spawned, "SIGKILL");
     });
+  const spawned = group
+    ? ownGroupLeader(owner, launch)
+    : owner.ownChild(launch);
   let stdout = "";
   let stderr = "";
   const readySeen = owner.signal();
@@ -628,6 +688,66 @@ async function waitForPath(child: MainProcess, target: string) {
         }),
     }
   );
+}
+
+/**
+ * 그룹 리더로 띄운 자식을 `by`에 맡긴다. 소유자의 놓기는 리더 하나만 끄고 그 끝과 출력 닫힘을 본다. 그 뒤 그룹이 비었음을 보고, 그 앞에
+ * 맡긴 폴더는 그 뒤에 지운다(먼저 맡긴 단계가 나중에 놓인다). 정리가 무엇을 기다리기 전에, 리더를 아직 거두지 않았을 때만 그룹 전체를 끈다.
+ */
+function ownGroupLeader<T extends ChildProcess>(
+  by: Pick<TieredOwner, "own" | "ownChild" | "atClose">,
+  launch: () => T
+): T {
+  const leader: { pid?: number } = {};
+  by.own(async (deadline) => {
+    if (leader.pid !== undefined) await groupEmptied(leader.pid, deadline);
+  }, "the process group to empty");
+  const child = by.ownChild(launch);
+  leader.pid = child.pid;
+  by.atClose(() => {
+    if (child.exitCode === null && child.signalCode === null)
+      signalGroup(child, "SIGKILL");
+  });
+  return child;
+}
+
+/**
+ * 리더를 거둔 그룹에 남은 프로세스가 없음을 본다. 거둔 리더의 번호로는 신호 0(있는지 보기)만 보내고 끄는 신호는 보내지 않는다:
+ * 구성원이 남아 있으면 그 번호는 이 그룹이고, 번호가 다시 쓰였으면 시한 실패로 드러난다. macOS는 거두기 전의 프로세스만 남은 그룹에
+ * EPERM으로 답해(`processAlive`가 원인과 함께 던짐) 그것만 아직 있음으로 본다.
+ */
+async function groupEmptied(pid: number, deadline: StageDeadline) {
+  const stop = new AbortController();
+  const empty = () => {
+    try {
+      return processAlive(-pid) ? undefined : true;
+    } catch (error) {
+      if (
+        process.platform === "darwin" &&
+        hasErrorCode("EPERM")((error as Error).cause)
+      )
+        return undefined;
+      throw error;
+    }
+  };
+  try {
+    await deadline.within(
+      pollFor(empty, {
+        timers: realClock,
+        intervalMs: 20,
+        signal: stop.signal,
+      }).catch((error: unknown) => {
+        // 기한이 먼저 끝나 멈춘 묻기는 그 기한의 실패로 이미 알렸다.
+        if (stop.signal.aborted && error === stop.signal.reason)
+          return undefined;
+        throw error;
+      }),
+      "MAIN_GROUP_EMPTY",
+      { what: `the process group of ${pid} to empty` }
+    );
+  } finally {
+    stop.abort();
+  }
 }
 
 /**
