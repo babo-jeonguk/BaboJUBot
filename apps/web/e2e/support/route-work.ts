@@ -2,6 +2,7 @@ import type { Page, Route } from "@playwright/test";
 import { settled } from "@babojubot/contracts";
 import {
   neverAborted,
+  type StageDeadline,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 
@@ -19,17 +20,14 @@ declare module "@babojubot/process/test-support" {
 }
 
 /**
- * `behavior: "wait"`로 진행 중인 처리기가 요청에 답하기를 기다린다. 기다리지 않고 떼면 가로채기가 꺼져 진행 중인 요청이 서버로 넘어가고 처리기의 응답이 실패한다.
+ * 시험이 스스로 닫은 page에는 뗄 route가 없다. 그 밖에는 `behavior: "wait"`로 진행 중인 처리기가 요청에 답하기를 기다린다. 기다리지 않고 떼면 가로채기가 꺼져 진행 중인 요청이 서버로 넘어가고 처리기의 응답이 실패한다.
  * 소유자는 page보다 먼저 정리돼야 한다(`owner` fixture가 page에 기대는 까닭).
  */
-function routesOff(owner: Pick<TieredOwner, "own">, page: Page, what: string) {
-  owner.own(
-    (deadline) =>
-      deadline.within(
-        page.unrouteAll({ behavior: "wait" }),
-        "WEB_ROUTE_DETACH"
-      ),
-    `${what}: the routes`
+async function detachRoutes(page: Page, deadline: StageDeadline) {
+  if (page.isClosed()) return;
+  await deadline.within(
+    page.unrouteAll({ behavior: "wait" }),
+    "WEB_ROUTE_DETACH"
   );
 }
 
@@ -48,10 +46,7 @@ export function heldRoutes(
     () => ({ page }),
     async (_held, deadline) => {
       gate.open();
-      await deadline.within(
-        page.unrouteAll({ behavior: "wait" }),
-        "WEB_ROUTE_DETACH"
-      );
+      await detachRoutes(page, deadline);
     },
     what
   );
@@ -77,7 +72,7 @@ export function routeWork(
   owner.atClose(() => {
     closing.started = true;
   });
-  routesOff(owner, page, what);
+  owner.own((deadline) => detachRoutes(page, deadline), `${what}: the routes`);
   return {
     handler:
       (work: (route: Route) => Promise<void>) =>

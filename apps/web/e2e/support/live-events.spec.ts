@@ -14,6 +14,7 @@ import {
   openWithLiveEvents,
 } from "./live-events.ts";
 import { test } from "./owner.ts";
+import { routeWork } from "./route-work.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -27,6 +28,12 @@ const listeners = (page: Page) => {
   const emitter = page as Page & { listenerCount(event: string): number };
   return emitter.listenerCount("websocket") + emitter.listenerCount("close");
 };
+
+const rejectionOf = (work: Promise<unknown>): Promise<unknown> =>
+  work.then(
+    () => undefined,
+    (error: unknown) => error
+  );
 
 test("ready is the frame's type, not a substring of its payload", () => {
   expect(isReadyFrame(JSON.stringify({ type: "ready" }))).toBe(true);
@@ -118,22 +125,43 @@ test("a subscription lost before the navigation also fails is reported with it",
       body: `<script>new WebSocket("${eventStreamPath}?organizationId=00000000-0000-0000-0000-000000000000")</script><img src="/held.png">`,
     })
   );
-  await page.route("/held.png", () => {});
+  // 붙잡은 그림은 page를 닫으면 끊긴다. 정리는 처리기를 놓은 뒤 route를 뗀다.
+  const picture = routeWork(owner, page, "the held picture");
+  const held = picture.hold();
+  await page.route(
+    "/held.png",
+    picture.handler(async (route) => {
+      await held.released();
+      await route.abort();
+    })
+  );
   const lost = owner.signal();
   page.on("websocket", (ws) => ws.on("socketerror", () => lost.fire()));
-  const opened = awaitedLater(openWithLiveEvents(owner, page, "/"));
+  // 이동의 실패는 Playwright가 만든 오류라 가릴 code가 없다. `page.goto`가 낸 그 객체를 받아 둔다.
+  const moves: Promise<unknown>[] = [];
+  const watched = new Proxy(page, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        const result: unknown = Reflect.apply(value, target, args);
+        if (key === "goto") moves.push(rejectionOf(result as Promise<unknown>));
+        return result;
+      };
+    },
+  });
+  const opened = awaitedLater(openWithLiveEvents(owner, watched, "/"));
   await owner.wait(lost.arrived, "LIVE_SOCKET_LOST");
   await page.close();
-  const failure = await opened.then(
-    () => undefined,
-    (error: unknown) => error
-  );
+  const failure = await rejectionOf(opened);
   assert(failure instanceof AggregateError);
   const [subscription, navigation, ...more] = failure.errors;
   expect(more).toEqual([]);
   expect(detailOf(subscription, LiveEventsFailure, "SOCKET_ERROR").path).toBe(
     "/"
   );
-  // 이동의 실패는 Playwright가 만든 오류라 글밖에 없다.
-  expect(navigation).toBeInstanceOf(Error);
+  const [moved, ...others] = await Promise.all(moves);
+  expect(others).toEqual([]);
+  expect(moved).toBeInstanceOf(Error);
+  expect(navigation).toBe(moved);
 });
