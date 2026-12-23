@@ -1,6 +1,8 @@
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
 import {
+  pinnedOutcomes,
+  PinnedRunFailure,
   realScratch,
   runPinned,
   runPinnedAll,
@@ -186,6 +188,33 @@ function knownReaderExit(
   }
 }
 const known: unknown[] = Object.values(readerExit).filter(knownReaderExit);
+
+it("reports a run that rejected together with another run that did not start, each with its place", async () => {
+  const unconfirmed = new Error("the tree's end was not confirmed");
+  const spawnFailure = new Error("spawn EMFILE");
+  await expect(
+    pinnedOutcomes([
+      { status: "rejected", reason: unconfirmed },
+      {
+        status: "fulfilled",
+        value: { started: false, error: spawnFailure, reason: "EMFILE" },
+      },
+    ])
+  ).rejects.toEqual(
+    failureOf(AggregateError, {
+      errors: [
+        failureOf(PinnedRunFailure, {
+          detail: { code: "RUN_REJECTED", index: 0 },
+          cause: sameAs(unconfirmed),
+        }),
+        failureOf(PinnedRunFailure, {
+          detail: { code: "NOT_STARTED", index: 1, reason: "EMFILE" },
+          cause: sameAs(spawnFailure),
+        }),
+      ],
+    })
+  );
+});
 
 it("reads the file when nothing changes", async () => {
   const { root } = await organizations();

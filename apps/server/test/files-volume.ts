@@ -22,7 +22,6 @@ import {
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { pinnedReaderFile, pinnedReadLimitMs } from "../src/workspace.ts";
-import { allOwned } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -261,21 +260,30 @@ type PinnedResult = {
   bytes: Buffer | null;
 };
 type PinnedRunDetail =
+  | { code: "RUN_REJECTED"; index: number }
   | { code: "NOT_STARTED"; index: number; reason: string }
   | { code: "STOPPED"; index: number; stoppedBy: string; stderr: string };
 
-/** 시험이 띄운 읽는 프로세스가 시작하지 못했거나 상한으로 꺼졌다. `index`는 함께 띄운 것 가운데 그 차례다. */
+function pinnedRunMessage(detail: PinnedRunDetail) {
+  switch (detail.code) {
+    case "RUN_REJECTED":
+      return `pinned reader ${detail.index} failed without a result`;
+    case "NOT_STARTED":
+      return `pinned reader ${detail.index} did not start: ${detail.reason}`;
+    case "STOPPED":
+      return `pinned reader ${detail.index} was stopped at its ${detail.stoppedBy} limit`;
+  }
+}
+/**
+ * 시험이 띄운 읽는 프로세스가 결과 없이 거절했거나(원인은 그 거절), 시작하지 못했거나, 상한으로 꺼졌다. `index`는 함께 띄운 것
+ * 가운데 그 차례다.
+ */
 export class PinnedRunFailure extends Error {
   override readonly name = "PinnedRunFailure";
   readonly code: PinnedRunDetail["code"];
   readonly detail: PinnedRunDetail;
   constructor(detail: PinnedRunDetail, options?: ErrorOptions) {
-    super(
-      detail.code === "NOT_STARTED"
-        ? `pinned reader ${detail.index} did not start: ${detail.reason}`
-        : `pinned reader ${detail.index} was stopped at its ${detail.stoppedBy} limit`,
-      options
-    );
+    super(pinnedRunMessage(detail), options);
     this.code = detail.code;
     this.detail = detail;
   }
@@ -351,6 +359,28 @@ function pinnedResult(run: TreeRun, index: number): PinnedResult {
 }
 
 /**
+ * 함께 띄운 실행들의 끝을 저마다 분류해(결과 없는 거절·시작 실패·멈춤) 차례대로 결과를 돌려준다. 하나의 실패가 다른 실행의 분류를
+ * 건너뛰지 않고, 실패는 모두 그 차례와 원인을 싣고 함께 던진다.
+ */
+export async function pinnedOutcomes(
+  settled: readonly PromiseSettledResult<TreeRun>[]
+): Promise<PinnedResult[]> {
+  const results: PinnedResult[] = [];
+  await attemptAll(
+    settled.map((outcome, index) => () => {
+      if (outcome.status === "rejected")
+        throw new PinnedRunFailure(
+          { code: "RUN_REJECTED", index },
+          { cause: outcome.reason }
+        );
+      results[index] = pinnedResult(outcome.value, index);
+    }),
+    "pinned readers failed"
+  );
+  return results;
+}
+
+/**
  * 서버와 같은 읽는 프로세스(`pinnedReaderFile`)를 함께 띄우되 저마다 `preload` 코드를 먼저 돌려 파일 작업 사이에 바꿔치기를 넣는다.
  * 한 물결을 획득 하나로 맡겨 모두의 끝을 기다린 뒤 결과를 차례대로 돌려주고, 실패는 모두 모아 던진다. 출력은 바이트 그대로다.
  * `cwd`는 서버처럼 `organizations` 폴더의 실제 경로다.
@@ -359,11 +389,18 @@ export async function runPinnedAll(
   folders: Pick<Folders, "acquire" | "within" | "own">,
   launches: readonly PinnedLaunch[]
 ): Promise<PinnedResult[]> {
-  const runs = await folders.within(
+  const settled = await folders.within(
     acquireRun(
       folders,
-      (signal) =>
-        allOwned(launches.map((launch) => pinnedTree(launch, signal))),
+      async (signal) => {
+        const ended = await Promise.allSettled(
+          launches.map((launch) => pinnedTree(launch, signal))
+        );
+        // 결과 없이 거절한 실행이 있으면 획득이 실패해야 정리가 그 끝을 확인하지 못한 것으로 폴더를 남긴다. 그 실패에 다른 실행의 분류도 싣는다.
+        if (ended.some((outcome) => outcome.status === "rejected"))
+          await pinnedOutcomes(ended);
+        return ended;
+      },
       `${launches.length} pinned reader(s)`,
       {
         cap: ownedTreeRunCapMs(pinnedReadLimitMs),
@@ -372,14 +409,7 @@ export async function runPinnedAll(
     ),
     "TREE_RUN_END"
   );
-  const results: PinnedResult[] = [];
-  await attemptAll(
-    runs.map((run, index) => () => {
-      results[index] = pinnedResult(run, index);
-    }),
-    "pinned readers failed"
-  );
-  return results;
+  return pinnedOutcomes(settled);
 }
 
 /** 읽는 프로세스 하나(`runPinnedAll`의 물결 하나). */
