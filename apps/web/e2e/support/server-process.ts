@@ -76,9 +76,9 @@ export type ServerProcessFailureDetail =
     }
   | { code: "LOCK_UNREADABLE"; file: string; osCode: string | undefined }
   | { code: "STOP_TIMEOUT"; label: string; ms: number; output: string }
-  /** 살아 있는 서버에 보내지 못했다. 보내기의 오류가 `cause`다. */
+  /** 살아 있는 서버에 보내지 못했다. `cause`는 보내기의 오류다. */
   | { code: "STOP_UNSENT"; label: string; output: string }
-  /** 멈추라는 말을 받았다는 답 없이 끝났다. 보내기가 오류로 답했으면 그 오류가 `cause`다. */
+  /** 멈추라는 말을 받았다는 답 없이 스스로 끝났다. 까닭은 종료와 출력에 있다: 보내기의 실패는 그 종료의 결과다. */
   | { code: "ENDED_BEFORE_STOP"; label: string; exit: Exit; output: string }
   | { code: "CLEANUP_FAILED"; label: string; exit: Exit; output: string };
 
@@ -316,15 +316,16 @@ export async function startServerProcess(
     /** 서버가 멈추라는 말을 받지 못했다. 강제 종료와 엇갈려 스스로 끝난 서버의 종료는 SIGKILL이 아니다. */
     function unheard(before: Exit | undefined) {
       const exit = before ?? heardExit();
-      const cause = { cause: request.refused };
       return exit && (before || exit.signal !== "SIGKILL")
-        ? new ServerProcessFailure(
-            { code: "ENDED_BEFORE_STOP", label, exit, output: output() },
-            cause
-          )
+        ? new ServerProcessFailure({
+            code: "ENDED_BEFORE_STOP",
+            label,
+            exit,
+            output: output(),
+          })
         : new ServerProcessFailure(
             { code: "STOP_UNSENT", label, output: output() },
-            cause
+            { cause: request.refused }
           );
     }
   }
