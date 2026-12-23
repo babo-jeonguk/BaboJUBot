@@ -19,6 +19,7 @@ import {
   writeBudget,
   writeSecretFile,
 } from "./chaos-budget.mjs";
+import { scenes } from "./chaos-scenes.mjs";
 import {
   entryState,
   permissionDenial,
@@ -314,12 +315,27 @@ ownedTest(
 );
 
 const sceneIds = ["a", "b", "c"];
-/** @param {string[]} argv @param {Record<string, string>} env @param {object} refusal */
+/**
+ * 잡은 거절 하나에서 class(CLI가 `instanceof LaunchRefused`로 사용법을 낸다)와 내용을 함께 본다.
+ * @param {string[]} argv @param {Record<string, string>} env @param {{ code: string, detail: object, message: string }} refusal
+ */
 const refused = (argv, env, refusal) =>
-  assert.throws(() => parseLaunch(argv, env, sceneIds), {
-    name: "LaunchRefused",
-    ...refusal,
-  });
+  assert.throws(
+    () => parseLaunch(argv, env, sceneIds),
+    (error) => {
+      assert.ok(error instanceof LaunchRefused);
+      assert.deepEqual(
+        {
+          name: error.name,
+          code: error.code,
+          detail: error.detail,
+          message: error.message,
+        },
+        { name: "LaunchRefused", ...refusal }
+      );
+      return true;
+    }
+  );
 
 test("a launch without permission, in CI or with a forbidden argument is refused with its reason", () => {
   const permission = {
@@ -435,6 +451,35 @@ test("a launch with permission keeps the scene order and a budget up to the limi
   );
 });
 
-test("a launch refusal is the launch refusal class", () => {
-  assert.throws(() => parseLaunch([], {}, sceneIds), LaunchRefused);
+// 문서(docs/providers.md)가 운영자에게 약속한 범위다: 상한을 바꾸면 문서와 함께 이 숫자를 바꾼다.
+test("the live run budget is 24 by default, takes 24 and refuses 25", () => {
+  assert.equal(parseLaunch(["--allow-live"], {}, sceneIds).maxLiveRuns, 24);
+  assert.equal(
+    parseLaunch(
+      ["--allow-live"],
+      { BABOJUBOT_CHAOS_MAX_LIVE_RUNS: "24" },
+      sceneIds
+    ).maxLiveRuns,
+    24
+  );
+  refused(
+    ["--allow-live"],
+    { BABOJUBOT_CHAOS_MAX_LIVE_RUNS: "25" },
+    {
+      code: "BUDGET_OUT_OF_RANGE",
+      detail: { code: "BUDGET_OUT_OF_RANGE", value: 25, min: 1, max: 24 },
+      message: "BABOJUBOT_CHAOS_MAX_LIVE_RUNS must be from 1 to 24, got 25",
+    }
+  );
+});
+
+test("a launch over the real scene list runs the chosen scenes in the list's order", () => {
+  assert.deepEqual(
+    parseLaunch(
+      ["--allow-live", "--scenes=c,a"],
+      {},
+      scenes.map((scene) => scene.id)
+    ).scenes,
+    ["a", "c"]
+  );
 });
