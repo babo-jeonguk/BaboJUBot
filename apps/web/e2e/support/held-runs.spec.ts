@@ -46,11 +46,22 @@ test("a held run that outlives the stop is the cleanup's failure, naming the run
   // 멈춤은 받아들이지만 실행이 끝나지 않는 서버.
   const answer = (status: number, body: unknown) =>
     Promise.resolve({ status: () => status, json: async () => body });
+  const refused = (request: string) =>
+    Promise.reject(new Error(`대역이 받지 않는 요청: ${request}`));
+  let stopped = false;
   heldRuns(
     rounds.owner,
     {
-      post: () => answer(200, {}),
-      get: () => answer(200, [{ id: "stuck", status: "running" }]),
+      post: (path) => {
+        if (path !== "/api/organizations/org/stop")
+          return refused(`POST ${path}`);
+        stopped = true;
+        return answer(200, {});
+      },
+      get: (path) =>
+        stopped && path === "/api/organizations/org/runs"
+          ? answer(200, [{ id: "stuck", status: "running" }])
+          : refused(`GET ${path}`),
     },
     "org"
   );
