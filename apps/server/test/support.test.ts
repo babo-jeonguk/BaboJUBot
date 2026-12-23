@@ -119,7 +119,6 @@ describe("waiting for owned waits together", () => {
   });
 });
 
-// 기대한 거절이어도 받은 거절로만 치면 아직 돌 수 있는 트리 밑에서 폴더를 지운다. 트리가 끝난 뒤의 거절(제품의 거부)은 받으면 그대로 끝난 것이다.
 describe("reading again until a value settles", () => {
   it("answers with the first settled value after reads that were not yet settled", async () => {
     const reads = ["checking", "checking", "blocked"];
@@ -161,6 +160,7 @@ describe("reading again until a value settles", () => {
   });
 });
 
+// 기대한 거절이어도 받은 거절로만 치면 아직 돌 수 있는 트리 밑에서 폴더를 지운다. 트리가 끝난 뒤의 거절(제품의 거부)은 받으면 그대로 끝난 것이다.
 describe("a product call that runs a tree", () => {
   const treeWorkspace = (kept = false) =>
     drivenWorkspace(owner, realClock, "quick", "babojubot-tree-call-", {

@@ -41,7 +41,7 @@ declare module "@babojubot/process/test-support" {
 
 // 실제 OpenCode CLI와 이 컴퓨터의 가짜 모델로 조직 도구 MCP → 모델에 보내는 도구 정의 → 실행 시도 종료·저장·API까지 본다. 실제 모델 호출·로그인은 없다.
 // BABOJUBOT_TEST_OPENCODE로 실행 파일을 정하면 그것만 쓰고, 실행되지 않으면 건너뛰지 않고 실패한다(CI는 이 값을 준다).
-// 정하지 않았으면 PATH와 기본 설치 위치에서 찾고, 띄울 파일이 없을 때(ENOENT)만 건너뛰며 그 사실을 출력한다.
+// 정하지 않았으면 PATH와 기본 설치 위치에서 찾고, 띄울 파일이나 그 해석기가 없어 ENOENT일 때만 건너뛰며 그 사실을 출력한다.
 const owner = testFolders({ tier: "system" });
 
 /** 실행 파일 하나의 판. 띄우지 못하면 그 오류로, 0이 아닌 끝은 판을 읽지 못한 실패로 끝난다. */
