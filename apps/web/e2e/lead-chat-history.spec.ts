@@ -1,12 +1,13 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { settledBoxes } from "./support/layout.ts";
-import { goalInput, leadComposer } from "./support/organization.ts";
+import { goalInput, heldRuns, leadComposer } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
 import { heldRoutes } from "./support/route-work.ts";
 
 const runs = { timeout: 30_000 };
 
+type HeldRuns = ReturnType<typeof heldRuns>;
 type Org = { id: string; leadId: string; api: (path: string) => string };
 
 async function createOrganization(page: Page, name: string): Promise<Org> {
@@ -52,8 +53,8 @@ const post = async (page: Page, url: string, data: unknown = {}) =>
   expect((await page.request.post(url, { data })).ok()).toBe(true);
 
 /** 대화에는 앞서 보낸 같은 문구가 남아 있을 수 있어 문구로 찾지 않고 서버의 실행 상태를 본다. */
-async function holdLead(page: Page, org: Org) {
-  await post(page, org.api("/messages"), { body: "실행 유지 연습" });
+async function holdLead(page: Page, org: Org, held: HeldRuns) {
+  await held.holdLead();
   await expect
     .poll(async () => {
       const [latest] = (await (
@@ -65,9 +66,14 @@ async function holdLead(page: Page, org: Org) {
 }
 
 /** 상한(20)만큼 줄 세우고 실행을 중단하면 다음 실행 시도가 그 20개를 한꺼번에 받고 답장해, 한 번에 22개 남짓이 대화에 쌓인다. */
-async function seedTranscript(page: Page, org: Org, rounds: number) {
+async function seedTranscript(
+  page: Page,
+  org: Org,
+  held: HeldRuns,
+  rounds: number
+) {
   for (let round = 0; round < rounds; round++) {
-    await holdLead(page, org);
+    await holdLead(page, org, held);
     for (let i = 1; i <= 20; i++)
       await post(page, org.api("/messages"), {
         body: `기록 ${round + 1}-${i}`,
@@ -88,7 +94,8 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
   owner,
 }) => {
   const org = await createOrganization(page, "긴 대화 E2E 조직");
-  await seedTranscript(page, org, 5);
+  const leadRuns = heldRuns(owner, page.request, org.id);
+  await seedTranscript(page, org, leadRuns, 5);
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const scroller = page.getByTestId("transcript-scroller");
@@ -174,7 +181,8 @@ test("keeps only the latest window while following live messages at the bottom, 
   await expect(messages.first()).toBeVisible();
   await expect(older).toHaveCount(0);
 
-  await seedTranscript(page, org, 5);
+  const leadRuns = heldRuns(owner, page.request, org.id);
+  await seedTranscript(page, org, leadRuns, 5);
   await expect(scroller.getByText("기록 5-20", { exact: true })).toHaveCount(
     1,
     runs
@@ -203,7 +211,8 @@ test("stays at the bottom while the queue above the composer and the composer it
   owner,
 }) => {
   const org = await createOrganization(page, "바닥 유지 E2E 조직");
-  await seedTranscript(page, org, 1);
+  const leadRuns = heldRuns(owner, page.request, org.id);
+  await seedTranscript(page, org, leadRuns, 1);
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const scroller = page.getByTestId("transcript-scroller");
   await expect(scroller.getByText("기록 1-20", { exact: true })).toBeVisible();
@@ -211,7 +220,7 @@ test("stays at the bottom while the queue above the composer and the composer it
     scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
   await expect.poll(gap).toBeLessThanOrEqual(1);
 
-  await holdLead(page, org);
+  await holdLead(page, org, leadRuns);
   await expect(scroller.locator('[data-author="owner"]').last()).toContainText(
     "실행 유지 연습",
     runs
@@ -228,7 +237,4 @@ test("stays at the bottom while the queue above the composer and the composer it
     .fill(Array.from({ length: 8 }, (_, i) => `줄 ${i + 1}`).join("\n"));
   await expect.poll(gap).toBeLessThanOrEqual(1);
   await expect(page.getByRole("button", { name: "맨 아래로" })).toHaveCount(0);
-
-  await post(page, org.api(`/agents/${org.leadId}/interrupt`));
-  await settled(page, org);
 });

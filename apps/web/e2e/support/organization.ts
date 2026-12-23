@@ -6,11 +6,13 @@ import {
   type Page,
 } from "@playwright/test";
 import { runEnded, type RunStatus } from "@babojubot/contracts";
+import { realClock } from "@babojubot/process";
 import {
   awaitedLater,
+  pollFor,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { readUntil } from "@babojubot/process/test-support";
+import { readUntil, stageTierMs } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -110,12 +112,26 @@ export async function createSettledOrganization(
  */
 export const leadRun = { timeout: 30_000 } as const;
 
+type StateResponse = Pick<APIResponse, "status" | "json">;
+/** 상태를 읽는 요청. Playwright의 요청 문맥이 이 모양이다. */
+export type StateReader = {
+  get(path: string, options: { timeout: number }): Promise<StateResponse>;
+};
+/** 상태를 읽고 조직에 부탁하는 요청. */
+export type OrganizationRequest = StateReader & {
+  post(
+    path: string,
+    options: { data: unknown; timeout?: number }
+  ): Promise<StateResponse>;
+};
+
 /** 서버의 현재 상태를 한 번 읽는다. 200이 아닌 답은 아직 아닌 상태가 아니라 읽기의 실패다. */
 export async function readState<T>(
-  request: APIRequestContext,
-  path: string
+  request: StateReader,
+  path: string,
+  timeout: number = stageTierMs.step
 ): Promise<T> {
-  const response = await request.get(path);
+  const response = await request.get(path, { timeout });
   expect(response.status(), `GET ${path}`).toBe(200);
   return (await response.json()) as T;
 }
@@ -144,6 +160,76 @@ export async function runsSettled(
         until === "completed" ? status === "completed" : runEnded(status)
       )
   );
+}
+
+/** 시험이 붙잡은 실행이 조직을 멈춘 뒤에도 정리의 몫 안에 끝나지 않았다. */
+export class HeldRunsFailure extends Error {
+  override readonly name = "HeldRunsFailure";
+  readonly code = "RUNS_LEFT";
+  readonly detail: { organizationId: string; runIds: string[]; ms: number };
+  constructor(detail: HeldRunsFailure["detail"]) {
+    super(
+      `조직 ${detail.organizationId}의 실행 ${detail.runIds.join(", ")}이 멈춘 뒤 ${detail.ms}ms 안에 끝나지 않았다`
+    );
+    this.detail = detail;
+  }
+}
+
+/**
+ * 가짜 프로바이더의 실행을 붙잡는 손잡이. 붙잡은 실행은 저절로 끝나지 않고 공용 서버의 동시 실행 칸을 쥐므로, 시험이 어디서 끝나든 조직을
+ * 멈추고 실행이 끝났는지 보는 일을 붙잡기 전에 소유자에 맡긴다.
+ */
+export function heldRuns(
+  owner: Pick<TieredOwner, "own">,
+  request: OrganizationRequest,
+  organizationId: string
+) {
+  const api = `/api/organizations/${organizationId}`;
+  // 멈춤, 되풀이 읽기, 마지막으로 돌던 읽기가 놓기의 상한을 한 몫씩 쓴다.
+  const share = stageTierMs.step / 3;
+  owner.own(async (deadline) => {
+    const stopped = await deadline.within(
+      request.post(`${api}/stop`, { data: {}, timeout: share }),
+      "WEB_ORGANIZATION_STATE"
+    );
+    expect(stopped.status(), `POST ${api}/stop`).toBe(200);
+    let left: string[] = [];
+    const ended = await deadline.within(
+      pollFor<boolean>(
+        async () => {
+          const runs = await readState<{ id: string; status: RunStatus }[]>(
+            request,
+            `${api}/runs`,
+            share
+          );
+          left = runs.filter((r) => !runEnded(r.status)).map((r) => r.id);
+          return left.length === 0 ? true : undefined;
+        },
+        {
+          timers: realClock,
+          intervalMs: 50,
+          timeoutMs: share,
+          atLimit: () => false,
+        }
+      ),
+      "WEB_RUNS_SETTLED"
+    );
+    if (!ended)
+      throw new HeldRunsFailure({ organizationId, runIds: left, ms: share });
+  }, `stopping the runs held in organization ${organizationId}`);
+  const send = async (path: string, body: string) => {
+    const response = await request.post(`${api}${path}`, { data: { body } });
+    expect(response.status(), `POST ${path}`).toBe(201);
+  };
+  return {
+    /** 취소될 때까지 끝나지 않는 Lead 실행. */
+    holdLead: () => send("/messages", "실행 유지 연습"),
+    /** 끼워 넣은 말을 받아 답할 때까지 끝나지 않는 Lead 실행. */
+    holdLeadUntilSteered: () => send("/messages", "끼워 넣기 연습"),
+    /** 취소될 때까지 끝나지 않는, 그 작업 담당자의 실행. */
+    holdTask: (taskId: string) =>
+      send(`/tasks/${taskId}/comments`, "실행 유지 연습"),
+  };
 }
 
 /** 승인 요청이 생길 때까지만 기다리고 실행 시도가 끝났는지는 보지 않는다. 그것까지 필요하면 `runsSettled`를 함께 쓴다. */

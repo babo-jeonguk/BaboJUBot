@@ -1,7 +1,7 @@
-import { attemptAll } from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow, settled } from "./support/layout.ts";
+import { heldRuns } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
 
 const runs = { timeout: 20_000 };
@@ -136,19 +136,12 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
     new RegExp(`^작업 중 0\\s*/ ${workers.length + 1}명$`)
   );
 
-  // 가짜 작업자는 `실행 유지 연습` 작업 댓글을 받으면 취소될 때까지 실행 시도를 끝내지 않는다.
   const [task] =
     await first.get<{ id: string; title: string; assigneeAgentId: string }[]>(
       "/tasks"
     );
   const worker = workers.find((w) => w.id === task!.assigneeAgentId)!;
-  expect(
-    (
-      await page.request.post(first.api(`/tasks/${task!.id}/comments`), {
-        data: { body: "실행 유지 연습" },
-      })
-    ).status()
-  ).toBe(201);
+  await heldRuns(owner, page.request, first.id).holdTask(task!.id);
   const seat = room(first).getByRole("link", {
     name: `${worker.name} · 작업 중`,
   });
@@ -242,15 +235,5 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
     .click();
   await expect(page).toHaveURL(
     new RegExp(`/orgs/${first.id}/agents/${worker.id}$`)
-  );
-
-  await attemptAll(
-    [first, second].map((org) => async () => {
-      expect(
-        (await page.request.post(org.api("/stop"), { data: {} })).ok()
-      ).toBe(true);
-      await org.idle();
-    }),
-    "붙잡은 실행 시도를 정리하지 못했다"
   );
 });

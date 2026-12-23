@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
-import { goalInput } from "./support/organization.ts";
+import { goalInput, heldRuns } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
 import { heldRoutes } from "./support/route-work.ts";
 
@@ -28,34 +28,6 @@ async function createOrganization(page: Page, name: string, provider: string) {
     }, runs)
     .toBe(true);
   return { id: org.id, api, runList };
-}
-
-/**
- * 가짜 Lead를 실행 중으로 붙잡는다. `실행 유지 연습`은 취소될 때까지, `끼워 넣기 연습`은 끼워 넣은 말을 받아 반영해 답할 때까지
- * 실행 시도를 끝내지 않는다.
- */
-async function holdLead(
-  page: Page,
-  org: { api: (path: string) => string },
-  body = "실행 유지 연습"
-) {
-  expect(
-    (await page.request.post(org.api("/messages"), { data: { body } })).status()
-  ).toBe(201);
-}
-
-/** 성공 응답만으로는 붙잡힌 실행 시도가 끝났는지 모른다. */
-async function stop(
-  page: Page,
-  org: {
-    api: (path: string) => string;
-    runList: () => Promise<{ status: string }[]>;
-  }
-) {
-  expect((await page.request.post(org.api("/stop"))).status()).toBe(200);
-  await expect
-    .poll(async () => (await org.runList()).map((r) => r.status), runs)
-    .not.toContain("running");
 }
 
 test("the global settings show each connection's readiness with a recheck, and a login command only for a missing product login", async ({
@@ -124,7 +96,7 @@ test("the composer draws steer only for a Lead run whose provider can steer, and
     "끼워 넣기 없는 조직",
     "fake-2"
   );
-  await holdLead(page, steerless);
+  await heldRuns(owner, page.request, steerless.id).holdLead();
   await openWithLiveEvents(owner, page, `/orgs/${steerless.id}/chat`);
   const input = page.getByLabel("Lead에게 보낼 메시지");
   const interrupt = page.getByRole("button", { name: "중단하고 보내기" });
@@ -137,10 +109,9 @@ test("the composer draws steer only for a Lead run whose provider can steer, and
   await expect(interrupt).toBeVisible();
   await expect(queue).toBeVisible();
   await expect(steer).toHaveCount(0);
-  await stop(page, steerless);
 
   const steering = await createOrganization(page, "끼워 넣기 조직", "fake");
-  await holdLead(page, steering, "끼워 넣기 연습");
+  await heldRuns(owner, page.request, steering.id).holdLeadUntilSteered();
   await openWithLiveEvents(owner, page, `/orgs/${steering.id}/chat`);
   await expect(page.getByRole("button", { name: "실행 중단" })).toBeVisible(
     runs
