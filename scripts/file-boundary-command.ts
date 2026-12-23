@@ -136,3 +136,12 @@ export async function volumeRunEnd(
   ]);
   return { exitCode: exit.code, signal: exit.signal, failures };
 }
+
+/** 끝난 실행의 보고서를 옮긴다(`keep`). 옮기기의 실패는 실행의 실패를 덮지 않고 그 뒤에 더한다. */
+export async function keptReport(
+  end: VolumeRunEnd,
+  keep: () => void
+): Promise<VolumeRunEnd> {
+  const failures = await attemptEach([keep]);
+  return { ...end, failures: [...end.failures, ...failures] };
+}

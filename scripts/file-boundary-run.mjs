@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { launchTree, prepareSupervisor } from "@babojubot/process";
 import { afterOutput } from "./exit-after-output.ts";
 import {
+  keptReport,
   volumeRun,
   volumeRunEnd,
   volumeRunUsage,
@@ -96,10 +97,12 @@ try {
 }
 // 시험이 보고서를 남기지 못했으면(시작 실패 등) 옮기지 않는다. 결과 모으기가 "no test report"로 실패한다.
 const written = path.join(vitestReports, "server-files.json");
-if (statSync(written, { throwIfNoEntry: false })) renameSync(written, report);
+const kept = await keptReport(end, () => {
+  if (statSync(written, { throwIfNoEntry: false })) renameSync(written, report);
+});
 const seconds = Math.round((Date.now() - started) / 1000);
 const command = `pnpm ${args.join(" ")}`;
-const { exitCode, signal, failures } = end;
+const { exitCode, signal, failures } = kept;
 // 콘솔에는 실패 객체를 그대로(cause·묶인 실패까지), 기록에는 글로 적는다.
 for (const failure of failures) console.error(failure);
 const signalled = signal === null ? [] : [`tests ended by ${signal}`];

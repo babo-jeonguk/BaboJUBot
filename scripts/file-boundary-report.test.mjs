@@ -12,6 +12,7 @@ import {
   summarize,
 } from "./file-boundary-report.mjs";
 import {
+  keptReport,
   VolumeNotStarted,
   volumeRun,
   volumeRunEnd,
@@ -410,4 +411,24 @@ test("records the signal that ended the tests, which leaves no exit code to pass
     failures: [],
   });
   assert.equal(signalled.stops(), 1);
+});
+
+test("keeps the run's failures when moving its report fails, and adds that failure", async () => {
+  const stopFailure = new Error("a process was left");
+  const locked = Object.assign(new Error("the report is locked"), {
+    code: "EBUSY",
+  });
+  const kept = await keptReport(
+    { exitCode: 0, signal: null, failures: [stopFailure] },
+    () => {
+      throw locked;
+    }
+  );
+  assert.deepEqual(kept, {
+    exitCode: 0,
+    signal: null,
+    failures: [stopFailure, locked],
+  });
+  assert.equal(kept.failures[0], stopFailure);
+  assert.equal(kept.failures[1], locked);
 });
