@@ -1,5 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
+import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -8,14 +7,12 @@ import type {
   JSONReportSuite,
   JSONReportTestResult,
 } from "@playwright/test/reporter";
-import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
   cleanupLimitMs,
   lineMatching,
   OutputLines,
   stageTierMs,
-  within,
 } from "@babojubot/process/test-support";
 import { runEndedLine, testBeganLine } from "./playwright-stage-lines.ts";
 
@@ -144,78 +141,4 @@ export function resultsOf(suites: JSONReportSuite[] | undefined): {
     ),
     ...resultsOf(suite.suites),
   ]);
-}
-
-/**
- * `runToEnd`가 끝까지 돌지 못한 자식을 끈 뒤 그 종료와 출력 닫힘을 각각 확인하는 상한. 부르는 시험의 시한은 최악의 길(`timeoutMs` +
- * 이 상한 둘)보다 길어야 그 길에서 모은 원인(시한 실패·끄기 실패)이 시험 시한보다 먼저 보고된다.
- */
-export const runToEndStopMs = 10_000;
-
-/**
- * 끝은 종료와 출력의 끝을 함께 본다(`exit` 때는 출력이 아직 열려 있을 수 있다, Node 문서 child_process `'exit'`). `output`은 stdout·stderr를 받은 차례대로다.
- * 대기가 어떤 이유로든(`timeoutMs` 시한, 출력 읽기 오류, 시작 실패) 끝나지 않으면 자식을 끄고, 그 종료와 출력 닫힘을 각각 상한 안에 확인한다.
- * 출력이 닫히지 않으면 그 출력을 물려받은 자손이 남은 것이다.
- */
-export async function runToEnd(
-  child: ChildProcess,
-  { timeoutMs, what }: { timeoutMs: number; what: string }
-) {
-  let output = "";
-  let stdout = "";
-  child.stdout!.on("data", (chunk) => {
-    output += chunk;
-    stdout += chunk;
-  });
-  child.stderr!.on("data", (chunk) => (output += chunk));
-  // 끈 뒤의 확인에 쓰는 끝의 기록. 거절하지 않는다: 출력 오류로 끝나도 stdout·stderr는 각각 닫힌다. 사건을 그대로 넘기는 기다림이다.
-  const exited = new Promise<void>((resolve) =>
-    child.once("exit", () => resolve())
-  );
-  const stdoutClosed = new Promise<void>((resolve) =>
-    child.stdout!.once("close", () => resolve())
-  );
-  const stderrClosed = new Promise<void>((resolve) =>
-    child.stderr!.once("close", () => resolve())
-  );
-  const outcome = await within(
-    Promise.all([
-      once(child, "exit") as Promise<[number | null]>,
-      once(child.stdout!, "end"),
-      once(child.stderr!, "end"),
-    ]),
-    timeoutMs,
-    `${what} did not end`
-  ).then(
-    ([[code]]) => ({ ended: true as const, code }),
-    (failure: unknown) => ({ ended: false as const, failure })
-  );
-  if (outcome.ended) return { code: outcome.code, output, stdout };
-  // 띄우지 못한 자식(번호 없음)은 끌 것도, 기다릴 끝도 없다. Node가 이미 끝을 본 자식에는 `kill()`이 신호를 보내지 않으므로, 끝난
-  // 자식의 번호가 다른 프로세스에 다시 쓰였어도 신호가 그쪽으로 가지 않는다.
-  const failures =
-    child.pid === undefined
-      ? []
-      : await attemptEach([
-          async () => {
-            child.kill("SIGKILL");
-            await within(
-              exited,
-              runToEndStopMs,
-              `${what}: the stopped child did not exit`
-            );
-          },
-          () =>
-            within(
-              Promise.all([stdoutClosed, stderrClosed]),
-              runToEndStopMs,
-              `${what}: the output of the stopped child did not close`
-            ),
-        ]);
-  throw new Error(`${what} did not run to its end. Output so far:\n${output}`, {
-    cause: combinedFailure(
-      [outcome.failure, ...failures],
-      `${what} did not run to its end`
-    ),
-  });
 }
