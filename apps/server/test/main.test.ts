@@ -14,6 +14,7 @@ import { ChildOutputEnded, readUntil, serverCalls } from "./support.ts";
 import { psField, realClock, TimeoutFailure } from "@babojubot/process";
 import {
   entryState,
+  manualClock,
   reportedPid,
   StageTimeout,
   stageTierMs,
@@ -21,6 +22,7 @@ import {
 } from "@babojubot/process/test-support";
 import {
   acquireListener,
+  awaitedLater,
   killUnlessGone,
   pollFor,
   processAlive,
@@ -45,6 +47,8 @@ declare module "@babojubot/process/test-support" {
     MAIN_IPC_SEND: Record<string, never>;
     /** 그룹으로 띄운 자식의 리더가 끝난 뒤 그 그룹이 비기까지. */
     MAIN_GROUP_EMPTY: Record<string, never>;
+    /** 그룹 단계의 기한 타이머가 걸리기까지(수동 시계를 돌리기 전). */
+    MAIN_GROUP_TIMER_SCHEDULED: Record<string, never>;
     /** 그룹에 남긴 자손을 시험이 끈 뒤 그 끝을 보기까지. */
     MAIN_STRAY_GONE: Record<string, never>;
     /** 정리가 남은 Postgres의 끝을 다시 보기까지. */
@@ -184,7 +188,8 @@ it("ends the wait for the start line as soon as the server's output ends without
 posix(
   "fails the cleanup while a process that does not hold the output stays in the group of its ended leader",
   async () => {
-    const rounds = testedRoundsOn(owner, realClock, "quick");
+    const clock = manualClock();
+    const rounds = testedRoundsOn(owner, clock, "quick");
     const leader = ownGroupLeader(rounds.owner, () =>
       spawn(
         process.execPath,
@@ -209,7 +214,15 @@ posix(
     const killing = owner.restore(() => {
       killUnlessGone(stray, "SIGKILL");
     }, "killing the stray process");
-    const cleanup = await rounds.finish("passed").then(
+    const finishing = awaitedLater(rounds.finish("passed"));
+    // 리더 놓기는 이미 온 끝만 기다려 microtask 안에 끝난다. 한 바퀴 넘긴 뒤 걸린 단계 기한은 그룹 단계의 것이다.
+    await owner.step("MAIN_GROUP_TIMER_SCHEDULED", async () => {
+      await clock.whenOnlyScheduled(stageTierMs.step);
+      await new Promise<void>((turned) => setImmediate(turned));
+      await clock.whenOnlyScheduled(stageTierMs.step);
+    });
+    clock.advance(stageTierMs.step);
+    const cleanup = await finishing.then(
       () => "passed",
       (failure: unknown) => failure
     );
@@ -220,7 +233,7 @@ posix(
       async () => processAlive(stray),
       (alive) => !alive
     );
-    // 남은 자손이 끝날 때까지 기다리는 놓기 단계가 그 기한으로 실패한다(실제 시계라 걸린 시간은 견주지 않는다).
+    // 남은 자손이 끝날 때까지 기다리는 놓기 단계가 그 기한으로 실패한다.
     expect(cleanup).toEqual(
       failureOf(StageTimeout, {
         budget: "stage",
@@ -775,7 +788,8 @@ async function groupEmptied(pid: number, deadline: StageDeadline) {
     } catch (error) {
       if (
         process.platform === "darwin" &&
-        hasErrorCode("EPERM")((error as Error).cause)
+        error instanceof Error &&
+        hasErrorCode("EPERM")(error.cause)
       )
         return undefined;
       throw error;
