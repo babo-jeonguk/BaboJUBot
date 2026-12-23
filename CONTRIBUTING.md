@@ -16,7 +16,7 @@ External contributors and AI coding agents are welcome. Before opening a pull re
 - **Language & commits:** Write commit messages, GitHub issues, and PR descriptions in **English**. Follow [Commit Messages](docs/agents/commit-messages.md) (`<type>(<scope>): <summary>`).
 - **AI-assisted contributions:** If you use an AI coding agent, point it to [AGENTS.md](AGENTS.md) and [CODING_STANDARDS.md](CODING_STANDARDS.md). You remain responsible for understanding, reviewing, and verifying all submitted changes.
 - **Quality gate (required):** Every PR must follow [CODING_STANDARDS.md](CODING_STANDARDS.md) and pass static analysis, tests, and all required CI checks (`ci / …`):
-  - `pnpm verify:changed` (with `--tests` for affected packages)
+  - `pnpm verify:changed` (local tests related to the change; CI runs every suite)
   - `pnpm lint` (inline `eslint-disable` comments are forbidden; see [Getting Started](#getting-started))
   - `pnpm typecheck`
   - `pnpm check`
@@ -60,7 +60,7 @@ pnpm dev
 | `pnpm check:rules` | Lint rule regressions (`scripts/*lint-rules.test.mjs`, `scripts/eslint-imports.test.mjs`) and access-shape generator tests (`scripts/lint-access-shapes.test.mjs`), building type info only when the tested rule needs it (`scripts/lint-rule-testing.mjs`). |
 | `pnpm check:agents` | Tests worker runtime limits, shutdown, attempt/stall verdicts, and change acceptance (`.agents/scripts/*.test.ts`). |
 | `pnpm check:scripts` | CI/reporting regressions (test aggregation, failure classification, unassigned macOS retry and skip, download retries, run verdicts, file-boundary tables, E2E verdicts, suite counts, changed-file scopes, post checks) and live provider/chaos test tooling (`scripts/live/*.test.mjs`). |
-| `pnpm verify:changed` | Rejects newly added JS files (write new scripts/tests in TypeScript; `scripts/javascript-files.ts`). Selects lint, typecheck, and `pnpm check` scopes from changed files (always runs doc and comment checks; runs full scope when shared config changes). Pass `--tests` to include tests for changed packages and their dependents, or `--dry-run` to print commands only. |
+| `pnpm verify:changed` | Rejects newly added JS files (write new scripts/tests in TypeScript; `scripts/javascript-files.ts`). Checks what changed since the last commit it fully passed in this worktree (or since the merge-base with `origin/main`): lints the changed files, runs `pnpm typecheck` and the needed `pnpm check` parts, and runs only the related tests inside the changed packages; it names the suites and files left to CI. Shared config changes run the full `pnpm lint`, `pnpm typecheck`, and `pnpm check` and leave the package tests and the other suites to CI. `--base <ref>` compares against the merge-base of HEAD and that ref instead and never moves the verified commit; `--dry-run` prints the plan only. |
 
 **Note on `pnpm install`:** `pnpm-workspace.yaml` restricts build scripts via `onlyBuiltDependencies` to `@embedded-postgres/*` postinstall only. That postinstall creates symlinks for Postgres native libraries, so installing with `--ignore-scripts` prevents embedded Postgres from starting. Embedded Postgres starts and stops using its bundled `pg_ctl`, so it also runs under Windows Administrator accounts.
 

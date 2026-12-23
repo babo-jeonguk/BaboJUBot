@@ -34,7 +34,10 @@ const root = path.resolve(
   "../.."
 );
 const rules = editRules(
-  readFileSync(path.join(root, ".opencode/agents/dev-worker.md"), "utf8")
+  readFileSync(
+    new URL("../../.opencode/agents/dev-worker.md", import.meta.url),
+    "utf8"
+  )
 );
 if (!rules) throw new Error("dev-worker.md has no frontmatter");
 const tracked = execFileSync("git", ["ls-files", "-z"], {
@@ -219,7 +222,7 @@ test("the code worker may edit product code in folders whose names hold a check 
 
 test("the check settings block of the permissions is the one generated from the definition", () => {
   const definition = readFileSync(
-    path.join(root, ".opencode/agents/dev-worker.md"),
+    new URL("../../.opencode/agents/dev-worker.md", import.meta.url),
     "utf8"
   );
   const block =

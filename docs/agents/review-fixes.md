@@ -25,7 +25,7 @@ Apply this procedure when addressing review feedback. When asked only to review,
 - Reproduce the failure first when feasible, audit sibling sites and adjacent failure paths for the same root cause, and keep scope bounded to that root cause and contract.
 - Commit the regression test first, then delegate the product code fix to a [code worker](worker.md#1-roles).
 - Confirm the regression test fails before the fix and passes after, without adding test-only retries or wakes that mask product defects; record explicit limits if reproduction is infeasible.
-- Run checks per [verification.md](verification.md), update docs and evidence after convergence, and commit/push to the existing PR branch and confirm CI.
+- Run checks per [verification.md](verification.md), update docs and evidence after convergence, commit/push to the existing PR branch, and hand off the re-review while CI runs; confirm CI before merge.
 
 **Done when:** root cause, sibling audit scope, and current-head verification evidence are linked for every fix.
 

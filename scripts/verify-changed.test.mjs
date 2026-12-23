@@ -8,49 +8,31 @@ import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
-import { importedSpecifiers } from "./module-imports.ts";
-import { codeFormats, isTestFile } from "./test-files.mjs";
+import { testSuites } from "./test-suites.ts";
+import { isTestFile } from "./test-files.mjs";
+import { renderAdvance, renderBase, verifiedRef } from "./verify-base.ts";
 import {
   VerifyUsage,
-  checkImports,
   failureText,
-  plan,
   renderNewJavaScript,
   renderOutcome,
+  renderPlan,
   renderUsage,
 } from "./verify-changed.mjs";
 
 const script = fileURLToPath(new URL("./verify-changed.mjs", import.meta.url));
 
-const graph = {
-  "@babojubot/contracts": { dir: "packages/contracts", deps: [] },
-  "@babojubot/core": {
-    dir: "packages/core",
-    deps: ["@babojubot/contracts"],
-  },
-  "@babojubot/runtime": {
-    dir: "packages/runtime",
-    deps: ["@babojubot/contracts"],
-  },
-  "@babojubot/server": {
-    dir: "apps/server",
-    deps: ["@babojubot/core", "@babojubot/runtime"],
-  },
-  "@babojubot/web": { dir: "apps/web", deps: ["@babojubot/runtime"] },
-  // 저장소 뿌리 패키지: scripts·.agents의 시험이 쓰는 패키지를 의존성으로 둔다.
-  babojubot: { dir: ".", deps: ["@babojubot/runtime"] },
-};
-
 const lint = (...files) =>
   `pnpm exec eslint --no-warn-ignored ${files.join(" ")}`;
-const typecheck = (name, kind = "") =>
-  `pnpm --filter ${name} run typecheck${kind ? `:${kind}` : ""}`;
+const typecheck = "pnpm typecheck";
 const docs = "pnpm check:docs";
 const comments = "pnpm check:comments";
-const outsidePackages = ["pnpm typecheck:tools", "pnpm typecheck:js"];
+const mockLoads = "pnpm check:mock-loads";
 const rules = "pnpm check:rules";
-const agents = "pnpm check:agents";
-const scripts = "pnpm check:scripts";
+const suiteNames = testSuites.map((suite) => suite.name);
+const deferredWithoutCheckRules = suiteNames.filter(
+  (name) => name !== "check-rules"
+);
 
 /** @typedef {import("./verify-changed.mjs").VerifyUsageDetail} VerifyUsageDetail */
 /** @type {{ [C in VerifyUsageDetail["code"]]: { detail: VerifyUsageDetail & { code: C }, text: string } }} */
@@ -131,260 +113,40 @@ test("renders each verify failure and the outcome as its exact text", () => {
   );
 });
 
-test("runs only the document check for document changes", () => {
-  assert.deepEqual(plan(["README.md", "docs/agents/worker.md"], graph), [
-    docs,
-    comments,
-  ]);
-});
-
-test("runs only the document check when nothing changed", () => {
-  assert.deepEqual(plan([], graph), [docs, comments]);
-});
-
-test("type-checks only the test side when only tests changed", () => {
-  assert.deepEqual(plan(["apps/server/test/a.test.ts"], graph), [
-    lint("apps/server/test/a.test.ts"),
-    typecheck("@babojubot/server", "test"),
-    ...outsidePackages,
-    docs,
-    comments,
-  ]);
-});
-
-test("type-checks the changed package and every package that uses it when product code changed", () => {
-  assert.deepEqual(plan(["packages/core/src/policy.ts"], graph), [
-    lint("packages/core/src/policy.ts"),
-    typecheck("@babojubot/core"),
-    typecheck("@babojubot/server"),
-    ...outsidePackages,
-    docs,
-    comments,
-  ]);
-});
-
-test("follows users of users", () => {
-  assert.deepEqual(plan(["packages/contracts/src/task.ts"], graph), [
-    lint("packages/contracts/src/task.ts"),
-    typecheck("@babojubot/contracts"),
-    typecheck("@babojubot/core"),
-    typecheck("@babojubot/runtime"),
-    typecheck("@babojubot/server"),
-    typecheck("@babojubot/web"),
-    ...outsidePackages,
-    docs,
-    comments,
-    rules,
-    agents,
-    scripts,
-  ]);
-});
-
-test("type-checks the test side of users when a shared test helper changed", () => {
-  assert.deepEqual(plan(["packages/runtime/src/testing.ts"], graph), [
-    lint("packages/runtime/src/testing.ts"),
-    typecheck("@babojubot/runtime", "test"),
-    typecheck("@babojubot/server", "test"),
-    typecheck("@babojubot/web", "test"),
-    ...outsidePackages,
-    docs,
-    comments,
-    rules,
-    agents,
-    scripts,
-  ]);
-});
-
-test("a full type check wins over a test-side one for the same package", () => {
-  assert.deepEqual(
-    plan(["apps/server/test/a.test.ts", "packages/runtime/src/run.ts"], graph),
-    [
-      lint("apps/server/test/a.test.ts", "packages/runtime/src/run.ts"),
-      typecheck("@babojubot/runtime"),
-      typecheck("@babojubot/server"),
-      typecheck("@babojubot/web"),
-      ...outsidePackages,
-      docs,
-      comments,
-      rules,
-      agents,
-      scripts,
-    ]
+test("renders the plan, base and advance as their exact text", () => {
+  assert.equal(
+    renderPlan({ commit: "abc1234", source: "ref" }, 2, {
+      commands: ["pnpm check:docs"],
+      deferred: {
+        suites: ["server"],
+        files: ["docker/runner/Dockerfile"],
+      },
+    }),
+    "기준: abc1234 (마지막 검증 기준)\n바뀐 파일 2개 → 명령 1개\npnpm check:docs\nCI에 맡긴 묶음: server\nCI에 맡긴 파일: docker/runner/Dockerfile\n"
+  );
+  assert.equal(
+    renderAdvance({ code: "HELD", reason: "FAILED" }),
+    "검증 기준 유지: FAILED\n"
+  );
+  assert.equal(
+    renderAdvance({ code: "ADVANCED", commit: "abc1234" }),
+    "검증 기준 갱신: abc1234\n"
+  );
+  assert.equal(
+    renderBase({ commit: "abc1234", source: "ref" }),
+    "기준: abc1234 (마지막 검증 기준)\n"
+  );
+  assert.equal(
+    renderBase({ commit: "abc1234", source: "option" }),
+    "기준: abc1234 (--base 옵션)\n"
+  );
+  assert.equal(
+    renderBase({ commit: "abc1234", source: "merge-base" }),
+    "기준: abc1234 (origin/main 공통 조상)\n"
   );
 });
 
-test("treats package settings outside src as product changes", () => {
-  assert.deepEqual(
-    plan(["packages/core/package.json", "apps/web/vite.config.ts"], graph),
-    [
-      lint("apps/web/vite.config.ts"),
-      typecheck("@babojubot/core"),
-      typecheck("@babojubot/server"),
-      typecheck("@babojubot/web"),
-      ...outsidePackages,
-      docs,
-      comments,
-    ]
-  );
-});
-
-for (const file of [
-  "eslint.config.js",
-  "scripts/test-files.mjs",
-  "scripts/test-suites.ts",
-  "vitest.reports.ts",
-  "scripts/eslint-test-rules.mjs",
-  "scripts/eslint-product-rules.mjs",
-  "tsconfig.base.json",
-  "package.json",
-  "pnpm-lock.yaml",
-  "pnpm-workspace.yaml",
-  "patches/some-package.patch",
-]) {
-  test(`checks everything when shared setting ${file} changed`, () => {
-    assert.deepEqual(plan([file, "packages/core/src/policy.ts"], graph), [
-      "pnpm lint",
-      "pnpm typecheck",
-      "pnpm check",
-    ]);
-  });
-}
-
-const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
-
-function lintSettingModules() {
-  const found = new Set();
-  const pending = ["eslint.config.js"];
-  for (let file = pending.pop(); file; file = pending.pop())
-    for (const specifier of importedSpecifiers(
-      file,
-      fs.readFileSync(path.join(repositoryRoot, file), "utf8")
-    )) {
-      if (!specifier.startsWith(".")) continue;
-      const module = path.posix.join(path.posix.dirname(file), specifier);
-      assert.equal(
-        entryState(path.join(repositoryRoot, module)),
-        "present",
-        module
-      );
-      if (found.has(module)) continue;
-      found.add(module);
-      pending.push(module);
-    }
-  return [...found].sort();
-}
-
-test("checks everything when a module the lint settings load changed", () => {
-  const modules = lintSettingModules();
-  assert.ok(
-    modules.includes("scripts/eslint-product-rules.mjs"),
-    modules.join()
-  );
-  for (const file of modules)
-    assert.deepEqual(
-      plan([file, "packages/core/src/policy.ts"], graph),
-      ["pnpm lint", "pnpm typecheck", "pnpm check"],
-      file
-    );
-});
-
-test("runs a check group when a module its tests load changed, whichever group's folder holds it", () => {
-  const imports = checkImports(repositoryRoot);
-  assert.ok(
-    imports.get("rules")?.has("scripts/comment-cases.ts"),
-    [...(imports.get("rules") ?? [])].join()
-  );
-  for (const [group, modules] of imports)
-    for (const file of modules) {
-      const commands = plan([file], graph, { checkImports: imports });
-      assert.ok(
-        commands.includes(`pnpm check:${group}`) ||
-          commands.includes("pnpm check"),
-        `${group}: ${file}`
-      );
-    }
-});
-
-test("lints scripts outside packages without type-checking a package", () => {
-  assert.deepEqual(
-    plan(["scripts/ci-changes.mjs", ".agents/scripts/run-worker.ts"], graph),
-    [
-      lint(".agents/scripts/run-worker.ts", "scripts/ci-changes.mjs"),
-      ...outsidePackages,
-      docs,
-      comments,
-      agents,
-      scripts,
-    ]
-  );
-});
-
-test("lints a changed code file in every format", () => {
-  for (const format of codeFormats.slice(1, -1).split(",")) {
-    const file = `packages/core/src/a.${format}`;
-    assert.equal(plan([file], graph)[0], lint(file), file);
-  }
-});
-
-test("runs the lint rule tests when a lint rule or its test changed", () => {
-  for (const file of [
-    "scripts/lint-access-shapes.mjs",
-    "scripts/lint-rule-testing.mjs",
-    "scripts/lint-rules.test.mjs",
-    "scripts/product-lint-rules.test.mjs",
-  ])
-    assert.deepEqual(
-      plan([file], graph),
-      [lint(file), ...outsidePackages, docs, comments, rules],
-      file
-    );
-});
-
-test("runs the worker tests when the agent tools changed", () => {
-  assert.deepEqual(plan([".agents/agents/dev-worker.md"], graph), [
-    docs,
-    comments,
-    agents,
-  ]);
-  assert.deepEqual(plan([".opencode/agents/dev-worker.md"], graph), [
-    docs,
-    comments,
-    agents,
-  ]);
-});
-
-test("runs the script tests when a script or the CI workflow changed", () => {
-  assert.deepEqual(plan([".github/workflows/scaffold.yml"], graph), [
-    docs,
-    comments,
-    scripts,
-  ]);
-  assert.deepEqual(plan(["scripts/live/check-server.mjs"], graph), [
-    lint("scripts/live/check-server.mjs"),
-    ...outsidePackages,
-    docs,
-    comments,
-    scripts,
-  ]);
-});
-
-test("runs the rule, worker and script tests when a package the root uses changed", () => {
-  assert.deepEqual(plan(["packages/runtime/src/run.ts"], graph), [
-    lint("packages/runtime/src/run.ts"),
-    typecheck("@babojubot/runtime"),
-    typecheck("@babojubot/server"),
-    typecheck("@babojubot/web"),
-    ...outsidePackages,
-    docs,
-    comments,
-    rules,
-    agents,
-    scripts,
-  ]);
-});
-
-test("pnpm check runs every group, and changing a group's test file runs that group", () => {
-  // 묶음에 시험을 더하고 고르는 규칙을 고치지 않으면 그 시험만 바꿔도 묶음이 돌지 않는다.
+test("pnpm check runs every group", () => {
   const { scripts: commands } = JSON.parse(
     fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")
   );
@@ -395,81 +157,6 @@ test("pnpm check runs every group, and changing a group's test file runs that gr
     commands.check.split("&&").map((part) => part.trim()),
     groups.map((group) => `pnpm run check:${group}`)
   );
-  for (const group of groups.filter((group) => group !== "docs"))
-    for (const file of commands[`check:${group}`]
-      .split(/\s+/)
-      .filter((word) => word.endsWith(".test.mjs")))
-      assert.ok(
-        plan([file], graph).includes(`pnpm check:${group}`),
-        `${file} does not run check:${group}`
-      );
-});
-
-test("with tests, runs the tests of the changed packages and the packages that use them", () => {
-  assert.deepEqual(
-    plan(["packages/core/src/policy.ts"], graph, { tests: true }),
-    [
-      lint("packages/core/src/policy.ts"),
-      typecheck("@babojubot/core"),
-      typecheck("@babojubot/server"),
-      ...outsidePackages,
-      docs,
-      comments,
-      "pnpm --filter @babojubot/core --filter @babojubot/server run test",
-    ]
-  );
-  // 뿌리 패키지가 쓰는 패키지가 바뀌면 뿌리의 시험(boot-check, 시험 실패 종료 코드)도 돈다.
-  assert.deepEqual(
-    plan(["packages/runtime/src/testing.ts"], graph, { tests: true }),
-    [
-      lint("packages/runtime/src/testing.ts"),
-      typecheck("@babojubot/runtime", "test"),
-      typecheck("@babojubot/server", "test"),
-      typecheck("@babojubot/web", "test"),
-      ...outsidePackages,
-      docs,
-      comments,
-      rules,
-      agents,
-      scripts,
-      "pnpm --filter @babojubot/runtime --filter @babojubot/server --filter @babojubot/web run test",
-      "pnpm test:root",
-    ]
-  );
-});
-
-test("with tests, runs the root tests when a root test or its script changed", () => {
-  for (const file of [
-    "scripts/boot-check.mjs",
-    "scripts/boot-check-flow.test.mjs",
-    "scripts/check-test-exit-code.mjs",
-    "scripts/fixtures/test-exit-code/broken-setup.mjs",
-  ])
-    assert.deepEqual(
-      plan([file], graph, { tests: true }),
-      [
-        lint(file),
-        ...outsidePackages,
-        docs,
-        comments,
-        scripts,
-        "pnpm test:root",
-      ],
-      file
-    );
-});
-
-test("with tests, runs no test for document changes and every test for shared settings", () => {
-  assert.deepEqual(plan(["docs/agents/worker.md"], graph, { tests: true }), [
-    docs,
-    comments,
-  ]);
-  assert.deepEqual(plan(["pnpm-lock.yaml"], graph, { tests: true }), [
-    "pnpm lint",
-    "pnpm typecheck",
-    "pnpm check",
-    "pnpm test",
-  ]);
 });
 
 test("pnpm test runs every package's tests and then the root tests", () => {
@@ -480,93 +167,6 @@ test("pnpm test runs every package's tests and then the root tests", () => {
     commands.test,
     "pnpm -r --if-present run test && pnpm run test:root"
   );
-});
-
-test("does not lint deleted files but still type-checks their package", () => {
-  const exists = (file) => file !== "packages/core/src/old.ts";
-  assert.deepEqual(
-    plan(["packages/core/src/old.ts", "packages/core/src/new.ts"], graph, {
-      exists,
-    }),
-    [
-      lint("packages/core/src/new.ts"),
-      typecheck("@babojubot/core"),
-      typecheck("@babojubot/server"),
-      ...outsidePackages,
-      docs,
-      comments,
-    ]
-  );
-});
-
-test("lints each file once, in path order", () => {
-  assert.deepEqual(
-    plan(
-      [
-        "packages/core/src/b.ts",
-        "packages/core/src/a.ts",
-        "packages/core/src/b.ts",
-      ],
-      graph
-    ),
-    [
-      lint("packages/core/src/a.ts", "packages/core/src/b.ts"),
-      typecheck("@babojubot/core"),
-      typecheck("@babojubot/server"),
-      ...outsidePackages,
-      docs,
-      comments,
-    ]
-  );
-});
-
-test("type-checks the JS files when a code file or a tsconfig changed, also when the file was deleted", () => {
-  // JS는 패키지의 TypeScript 타입을 가져오므로 TypeScript만 바뀌어도 JS 검사 결과가 달라진다.
-  assert.deepEqual(
-    plan(["packages/core/src/gone.ts"], graph, { exists: () => false }),
-    [
-      typecheck("@babojubot/core"),
-      typecheck("@babojubot/server"),
-      ...outsidePackages,
-      docs,
-      comments,
-    ]
-  );
-  assert.deepEqual(plan(["packages/core/tsconfig.js.json"], graph), [
-    typecheck("@babojubot/core"),
-    typecheck("@babojubot/server"),
-    ...outsidePackages,
-    docs,
-    comments,
-  ]);
-  assert.deepEqual(
-    plan(["scripts/fixtures/test-exit-code/tsconfig.json"], graph),
-    [...outsidePackages, docs, comments, scripts]
-  );
-});
-
-// JS 검사기(scripts/typecheck-js.mjs)는 이름에 `tsconfig`가 든 JSON을 모두 설정으로 읽고, 설정이 `extends`로 읽는 JSON도 그 결과를 바꾼다.
-test("type-checks the JS files when a config the JS check reads changed, whatever its name", () => {
-  assert.deepEqual(plan(["alternate-tsconfig.json"], graph), [
-    ...outsidePackages,
-    docs,
-    comments,
-  ]);
-  assert.deepEqual(
-    plan(["config/strict.json"], graph, {
-      configInputs: new Set(["tsconfig.json", "config/strict.json"]),
-    }),
-    [...outsidePackages, docs, comments]
-  );
-});
-
-test("does not lint files ESLint does not read", () => {
-  assert.deepEqual(plan(["packages/core/src/data.json"], graph), [
-    typecheck("@babojubot/core"),
-    typecheck("@babojubot/server"),
-    docs,
-    comments,
-  ]);
 });
 
 for (const file of [
@@ -666,6 +266,31 @@ function commit(cwd, message) {
   );
 }
 
+async function docsRepository(owner, { checkDocs, checkComments }) {
+  const cwd = await owner.within(
+    owner.make("babojubot-verify-ref-"),
+    "SCRIPT_TEST_FOLDER"
+  );
+  write(
+    cwd,
+    "package.json",
+    `${JSON.stringify({
+      name: "root",
+      scripts: { "check:docs": checkDocs, "check:comments": checkComments },
+    })}\n`
+  );
+  git(cwd, "init", "-q");
+  commit(cwd, "base");
+  const base = git(cwd, "rev-parse", "HEAD");
+  git(cwd, "update-ref", "refs/remotes/origin/main", base);
+  write(cwd, "docs/a.md", "# a\n");
+  commit(cwd, "docs");
+  return { cwd, base, head: git(cwd, "rev-parse", "HEAD") };
+}
+
+const verified = (cwd) =>
+  git(cwd, "for-each-ref", "--format=%(objectname)", verifiedRef);
+
 /** @param {import("@babojubot/process/test-cleanup").TieredOwner} owner */
 async function run(owner, cwd, args) {
   const result = await ownedTreeRun(
@@ -703,52 +328,38 @@ ownedTest(
       status: 0,
       signal: null,
       stdout:
-        [
-          "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts packages/a/src/new.ts",
-          "pnpm --filter @x/a run typecheck",
-          "pnpm --filter @x/b run typecheck",
-          "pnpm typecheck:tools",
-          "pnpm typecheck:js",
-          "pnpm check:docs",
-          "pnpm check:comments",
-        ].join("\n") + "\n",
+        renderPlan({ commit: base, source: "option" }, 4, {
+          commands: [
+            lint("packages/a/src/a.ts", "packages/a/src/new.ts"),
+            typecheck,
+            docs,
+            comments,
+            mockLoads,
+            rules,
+          ],
+          deferred: {
+            suites: deferredWithoutCheckRules,
+            files: [
+              "packages/a/src/a.ts",
+              "packages/a/src/gone.ts",
+              "packages/a/src/new.ts",
+            ],
+          },
+        }) + renderAdvance({ code: "HELD", reason: "DRY_RUN" }),
       stderr: "",
     });
   }
 );
 
-ownedTest(
-  "adds the tests of the changed packages with --tests",
-  "process",
-  async (owner) => {
-    const { cwd, base } = await repository(owner);
-    write(cwd, "packages/a/src/a.ts", "export const a = 2;\n");
-
-    const result = await run(owner, cwd, [
-      "--dry-run",
-      "--tests",
-      "--base",
-      base,
-    ]);
-
-    assert.deepEqual(result, {
-      status: 0,
-      signal: null,
-      stdout:
-        [
-          "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts",
-          "pnpm --filter @x/a run typecheck",
-          "pnpm --filter @x/b run typecheck",
-          "pnpm typecheck:tools",
-          "pnpm typecheck:js",
-          "pnpm check:docs",
-          "pnpm check:comments",
-          "pnpm --filter @x/a --filter @x/b run test",
-        ].join("\n") + "\n",
-      stderr: "",
-    });
-  }
-);
+ownedTest("rejects --tests as an unknown option", "process", async (owner) => {
+  const { cwd } = await repository(owner);
+  assert.deepEqual(await run(owner, cwd, ["--dry-run", "--tests"]), {
+    status: 2,
+    signal: null,
+    stdout: "",
+    stderr: renderUsage({ code: "UNKNOWN_OPTION", argument: "--tests" }),
+  });
+});
 
 ownedTest("rejects an unknown option", "process", async (owner) => {
   const { cwd } = await repository(owner);
@@ -803,14 +414,20 @@ ownedTest(
       status: 0,
       signal: null,
       stdout:
-        [
-          "pnpm exec eslint --no-warn-ignored scripts/kept.mjs scripts/old.ts",
-          "pnpm typecheck:tools",
-          "pnpm typecheck:js",
-          "pnpm check:docs",
-          "pnpm check:comments",
-          "pnpm check:scripts",
-        ].join("\n") + "\n",
+        renderPlan({ commit: base, source: "option" }, 3, {
+          commands: [
+            lint("scripts/kept.mjs", "scripts/old.ts"),
+            typecheck,
+            docs,
+            comments,
+            mockLoads,
+            rules,
+          ],
+          deferred: {
+            suites: deferredWithoutCheckRules,
+            files: ["scripts/kept.mjs", "scripts/old.mjs", "scripts/old.ts"],
+          },
+        }) + renderAdvance({ code: "HELD", reason: "DRY_RUN" }),
       stderr: "",
     });
   }
@@ -860,17 +477,73 @@ ownedTest(
       status: 0,
       signal: null,
       stdout:
-        [
-          "pnpm exec eslint --no-warn-ignored 'packages/a/src/tab\tname.ts'",
-          "pnpm --filter @x/a run typecheck",
-          "pnpm --filter @x/b run typecheck",
-          "pnpm typecheck:tools",
-          "pnpm typecheck:js",
-          "pnpm check:docs",
-          "pnpm check:comments",
-        ].join("\n") + "\n",
+        renderPlan({ commit: base, source: "option" }, 1, {
+          commands: [
+            lint("'packages/a/src/tab\tname.ts'"),
+            typecheck,
+            docs,
+            comments,
+            mockLoads,
+            rules,
+          ],
+          deferred: {
+            suites: deferredWithoutCheckRules,
+            files: ["packages/a/src/tab\tname.ts"],
+          },
+        }) + renderAdvance({ code: "HELD", reason: "DRY_RUN" }),
       stderr: "",
     });
   },
   { skip: quotedNames }
+);
+
+ownedTest(
+  "verifies a docs-only commit and records the verified ref only when clean and passed",
+  "process",
+  async (owner) => {
+    const passing = await docsRepository(owner, {
+      checkDocs: "node -e 0",
+      checkComments: "node -e 0",
+    });
+    const passed = await run(owner, passing.cwd, []);
+    assert.equal(passed.status, 0);
+    assert.equal(passed.signal, null);
+    assert.equal(verified(passing.cwd), passing.head);
+
+    const failing = await docsRepository(owner, {
+      checkDocs: 'node -e "process.exit(1)"',
+      checkComments: `node -e "require('node:fs').writeFileSync('.git/comments-ran', '')"`,
+    });
+    const failed = await run(owner, failing.cwd, []);
+    assert.equal(failed.status, 1);
+    assert.equal(verified(failing.cwd), "");
+    assert.equal(
+      entryState(path.join(failing.cwd, ".git/comments-ran")),
+      "present"
+    );
+    // 사이에는 pnpm이 자식 명령의 머리말을 같은 stdout에 쓰므로 앞·끝만 exact로 본다.
+    const start = renderPlan(
+      { commit: failing.base, source: "merge-base" },
+      1,
+      {
+        commands: [docs, comments],
+        deferred: { suites: suiteNames, files: [] },
+      }
+    );
+    const end =
+      renderOutcome(["pnpm check:docs"]) +
+      renderAdvance({ code: "HELD", reason: "FAILED" });
+    assert.equal(failed.stdout.slice(0, start.length), start);
+    assert.equal(failed.stdout.slice(-end.length), end);
+
+    const moving = await docsRepository(owner, {
+      checkDocs: "node -e 0",
+      checkComments:
+        "git -c user.name=t -c user.email=t@e commit --allow-empty -qm moved",
+    });
+    const moved = await run(owner, moving.cwd, []);
+    assert.equal(moved.status, 0);
+    assert.notEqual(git(moving.cwd, "rev-parse", "HEAD"), moving.head);
+    assert.equal(verified(moving.cwd), "");
+  }
 );

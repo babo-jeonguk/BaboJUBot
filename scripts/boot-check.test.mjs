@@ -22,6 +22,7 @@ import {
 import { render } from "./boot-check-output.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const bootCheck = fileURLToPath(new URL("./boot-check.mjs", import.meta.url));
 const oldDefaultPort = 38417;
 const overviewFieldCount = Object.keys(overviewSchema.shape).length;
 const platform = process.platform;
@@ -174,7 +175,7 @@ async function runBootCheck(owner, env, { onStdout } = {}) {
     () =>
       launchTree({
         command: [process.execPath],
-        args: ["scripts/boot-check.mjs"],
+        args: [bootCheck],
         cwd: root,
         env: { ...env, TMPDIR: scope, TMP: scope, TEMP: scope },
         stdio: ["ignore", "pipe", "pipe"],

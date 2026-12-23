@@ -100,12 +100,50 @@ export class UnfollowableLoad extends Error {
   }
 }
 
-/** The specifiers a file loads by string literal, and why each other load (one whose target is computed) cannot be followed. */
+function urlTargetsListener(found: string[]): Rule.RuleListener {
+  return {
+    NewExpression(node: Node & { type: "NewExpression" }) {
+      if (node.callee.type !== "Identifier" || node.callee.name !== "URL")
+        return;
+      const [target, base] = node.arguments;
+      if (
+        target === undefined ||
+        base?.type !== "MemberExpression" ||
+        base.computed ||
+        base.object.type !== "MetaProperty" ||
+        base.object.meta.name !== "import" ||
+        base.object.property.name !== "meta" ||
+        base.property.type !== "Identifier" ||
+        base.property.name !== "url"
+      )
+        return;
+      let value: string | undefined;
+      switch (target.type) {
+        case "Literal":
+          if (typeof target.value === "string") value = target.value;
+          break;
+        case "TemplateLiteral":
+          if (target.expressions.length === 0) {
+            const [quasi] = target.quasis;
+            if (quasi !== undefined)
+              value = quasi.value.cooked ?? quasi.value.raw;
+          }
+          break;
+        default:
+          break;
+      }
+      if (value !== undefined) found.push(value);
+    },
+  };
+}
+
+/** The specifiers a file loads by string literal, why each other load (one whose target is computed) cannot be followed, and the literal targets of `new URL(…, import.meta.url)`. */
 export function moduleLoads(
   file: string,
   text: string
-): { specifiers: string[]; unfollowable: Unfollowable[] } {
+): { specifiers: string[]; unfollowable: Unfollowable[]; urls: string[] } {
   const found: string[] = [];
+  const urls: string[] = [];
   const refusals: { at: number; length: number; detail: Unfollowable }[] = [];
   const collect: Rule.RuleModule = {
     create(context) {
@@ -197,6 +235,7 @@ export function moduleLoads(
       };
       return {
         ...sites,
+        ...urlTargetsListener(urls),
         ImportExpression(node) {
           sites.ImportExpression?.(node);
           if (!literal(node.source))
@@ -242,6 +281,7 @@ export function moduleLoads(
     unfollowable: refusals
       .sort((a, b) => a.at - b.at || a.length - b.length)
       .map(({ detail }) => detail),
+    urls,
   };
 }
 
