@@ -97,11 +97,11 @@ export type Subscription = {
   /** 다음 Event를 기다린다(`EVENT_STREAM_NEXT` 관찰). 이미 받은 것이 있으면 바로 돌려준다. */
   next: () => Promise<Event>;
   /**
-   * 서버가 이 연결로 보낸 frame을 모두 받은 뒤 받은 것을 돌려준다: 시간 대신 ping의 pong을 순서 표시로 쓴다(한 연결의 frame은 보낸 순서로 온다).
-   * 서버는 요청의 Event와 설정 신호를 응답 전에 보내므로 끝난 요청이 남긴 것은 빠짐없이 본다. 응답 뒤에 도는 일이 남길 것은 그 끝(`drain` 등)을 먼저 기다린 뒤 부른다.
-   * 연결이 실패했으면 그 실패로, `signal`(과 `settingsChanged`의 것)이 멈추면 그 이유로 곧바로 거절한다.
+   * 서버가 이 연결로 보낸 frame을 모두 받은 뒤 받은 것을 돌려준다: 시간 대신 부를 때마다 표식을 단 ping의 같은 표식 pong을 순서 표시로 쓴다(한
+   * 연결의 frame은 보낸 순서로 온다). 서버는 요청의 Event와 설정 신호를 응답 전에 보내므로 끝난 요청이 남긴 것은 빠짐없이 본다. 응답 뒤에 도는
+   * 일이 남길 것은 그 끝(`drain` 등)을 먼저 기다린 뒤 부른다. 연결이 실패했으면 그 실패로 곧바로 거절한다.
    */
-  received: (signal?: AbortSignal) => Promise<Received>;
+  received: () => Promise<Received>;
   /** 이 구독이 받은 Event가 `since`개(기본 0)에서 늘지 않았는지 `received`로 확인한다. */
   expectNoEvents: (since?: number) => Promise<void>;
   /**
@@ -869,16 +869,12 @@ export class EventStreamFailure extends Error {
 
 /**
  * 구독의 기다림에 상한을 두는 길. 기다리는 것은 이미 걸린 사건(준비 frame, 다음 Event)이나 보낸 ping의 pong이다. 기다림이 끝나면 그
- * 기다림만의 신호(`stopped`, 부른 쪽의 `signal`과 합친다)를 멈춰 안쪽 듣기를 뗀다.
+ * 기다림만의 신호(`stopped`)를 멈춰 안쪽 듣기를 뗀다.
  */
 type StreamBounds = <T>(
   waiting: (stopped: AbortSignal) => Promise<T>,
-  kind: "ready" | "next" | "pong",
-  signal?: AbortSignal
+  kind: "ready" | "next" | "pong"
 ) => Promise<T>;
-
-const joined = (stopped: AbortSignal, signal: AbortSignal | undefined) =>
-  signal ? AbortSignal.any([signal, stopped]) : stopped;
 
 /**
  * 이미 걸린 사건 하나를 소유자의 관찰로 기다린다. 기다림이 끝나면 듣기를 떼고, 뗀 듣기의 멈춤은 받지 않은 실패로 남기지 않는다.
@@ -920,10 +916,10 @@ type TieredStreamOwner = Pick<
  */
 const ownedBounds =
   (owner: TieredStreamOwner): StreamBounds =>
-  (waiting, kind, signal) =>
+  (waiting, kind) =>
     ownedArrival(
       owner,
-      (stopped) => waiting(joined(stopped, signal)),
+      waiting,
       {
         ready: "the Event stream's ready frame",
         next: "the next Event",
@@ -1047,14 +1043,19 @@ function eventStreamOn(
       fail(error);
     }
   });
-  const received = async (signal?: AbortSignal): Promise<Received> => {
+  let pings = 0;
+  const received = async (): Promise<Received> => {
+    // 앞서 끝났거나 겹친 확인의 pong이 이 확인을 끝내지 않게, 이 ping의 표식이 돌아온 pong만 받는다.
+    const mark = String(++pings);
     await bounds(
       (stopped) =>
         waitOn<void>((resolve) => {
-          const pong = () => resolve();
-          socket.once("pong", pong);
+          const pong = (data: Buffer) => {
+            if (data.toString() === mark) resolve();
+          };
+          socket.on("pong", pong);
           try {
-            socket.ping();
+            socket.ping(mark);
           } catch (error) {
             // 걸고 던지면 떼는 함수를 돌려주지 못하므로 여기서 뗀다.
             socket.off("pong", pong);
@@ -1062,8 +1063,7 @@ function eventStreamOn(
           }
           return () => socket.off("pong", pong);
         }, stopped),
-      "pong",
-      signal
+      "pong"
     );
     return { events: [...events], settingsSignals };
   };

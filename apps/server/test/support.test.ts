@@ -48,6 +48,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 이 파일의 로컬 Event stream 서버가 구독의 연결을 받기까지. */
     SUPPORT_PEER_CONNECTED: Record<string, never>;
+    /** 로컬 Event stream 서버가 구독의 ping 둘을 받기까지. */
+    SUPPORT_PEER_PINGED: Record<string, never>;
     /** 구독 위의 기다림이 끝나기까지. */
     SUPPORT_WAIT_ENDED: Record<string, never>;
     /** 로컬 Event stream 서버가 구독의 닫힘을 보기까지. */
@@ -673,11 +675,12 @@ describe("an Event stream subscription", () => {
 
   /**
    * 연결하면 준비·Event·설정 신호를 보내는 로컬 서버(이 파일의 소유자가 얻음)에 `subscriber`가 구독한다. 구독이 준비된 뒤 그 연결의 서버
-   * 쪽(`peer`)을 돌려주어 시험이 연결을 깨뜨리게 한다.
+   * 쪽(`peer`)을 돌려주어 시험이 연결을 깨뜨리게 한다. `autoPong`을 끄면 pong은 시험이 보낸다.
    */
   async function subscribed(
     subscriber: Parameters<typeof readinessSettled>[0] &
-      Parameters<typeof acquireListener>[0]
+      Parameters<typeof acquireListener>[0],
+    { autoPong = true }: { autoPong?: boolean } = {}
   ) {
     // 로컬 HTTP 서버 위의 WebSocket 서버. 닫을 때 받은 연결을 끊으므로 WebSocket 연결도 함께 끝난다.
     const server = await acquireListener(
@@ -686,7 +689,7 @@ describe("an Event stream subscription", () => {
       { port: 0, host: "127.0.0.1" },
       "the local Event stream server"
     );
-    const sockets = new WebSocketServer({ server });
+    const sockets = new WebSocketServer({ server, autoPong });
     sockets.once("connection", (socket) => {
       socket.send(JSON.stringify({ type: "ready" }));
       socket.send(JSON.stringify({ type: "event", event }));
@@ -720,6 +723,33 @@ describe("an Event stream subscription", () => {
     const { subscription } = await subscribed(owner);
     expect(await subscription.received()).toEqual({
       events: [event],
+      settingsSignals: 1,
+    });
+  });
+
+  // 겹친 확인이 앞 확인의 pong에 끝나면, 그 pong과 제 pong 사이에 온 Event를 보지 못한 채 없는 것으로 넘어간다.
+  it("ends each check only on the pong of its own ping", async () => {
+    const { subscription, peer } = await subscribed(owner, {
+      autoPong: false,
+    });
+    const pings: Buffer[] = [];
+    const pinged = owner.signal();
+    peer.on("ping", (data: Buffer) => {
+      if (pings.push(data) === 2) pinged.fire();
+    });
+    const first = owner.observe(subscription.received(), "the first check");
+    const second = owner.observe(subscription.received(), "the second check");
+    await owner.wait(pinged.arrived, "SUPPORT_PEER_PINGED");
+    peer.pong(pings[0]);
+    expect(await owner.wait(first, "SUPPORT_WAIT_ENDED")).toEqual({
+      events: [event],
+      settingsSignals: 1,
+    });
+    const later: Event = { ...event, id: 2 };
+    peer.send(JSON.stringify({ type: "event", event: later }));
+    peer.pong(pings[1]);
+    expect(await owner.wait(second, "SUPPORT_WAIT_ENDED")).toEqual({
+      events: [event, later],
       settingsSignals: 1,
     });
   });
