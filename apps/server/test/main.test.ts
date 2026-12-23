@@ -77,12 +77,14 @@ const stopRequests = [
     : [
         {
           name: "SIGTERM",
+          reason: "SIGTERM",
           ipc: false,
           send: (child: MainProcess) => void child.kill("SIGTERM"),
         },
       ]),
   {
     name: "a stop request from the parent",
+    reason: "stop request",
     ipc: true,
     send: (child: MainProcess) => void child.send(stopRequest),
   },
@@ -365,7 +367,7 @@ it("ends with the HTTP start error and records the database close failure when b
 const posixStopRequests = process.platform === "win32" ? [] : stopRequests;
 posix.each(posixStopRequests)(
   "ends with a failure at its configured shutdown deadline after $name and leaves no Postgres behind",
-  async ({ ipc, send }) => {
+  async ({ ipc, reason, send }) => {
     const home = await testFolder();
     const leftover = observedPostgres();
     const child = await startMain(
@@ -385,9 +387,18 @@ posix.each(posixStopRequests)(
     const { code } = await waitExit(child);
     await outputClosed(child);
     expect(code, child.stderrText()).toBe(1);
-    // 정한 시한(2s)으로 끝났다는 것은 그 시한을 적은 진단으로 본다. 진단은 프로세스를 끝내는 시한 타이머가 낸다.
-    // 시한을 정리 몫과 비상 정지 몫으로 나누는 계산은 shutdown-budget.test.ts가 본다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#시간).
-    expect(child.stderrText()).toContain("did not finish in 2s");
+    // 시한 타이머의 진단 한 줄이 출력 전부다. 걸린 초만 빼고 받은 정지 요청·시한·닫던 단계를 견준다(CODING_STANDARDS.md#시간).
+    // 멈춘 Postgres의 정지는 상태 묻기 전후로 단계 이름이 바뀌고, 그 몫(30s)이 정리 몫(1s)보다 길어 둘 중 하나에서 시한이 온다.
+    expect(shutdownDeadlineLine(child.stderrText())).toEqual({
+      reason,
+      deadline: "2s",
+      closing: "the database",
+      phase: expect.toBeOneOf([
+        "stopping Postgres",
+        "stopping Postgres (fast)",
+      ]),
+      before: ["the start", "the server"],
+    });
 
     // 멈춰 둔 Postgres는 끝날 수 없으므로 그대로 그 프로세스다. 다시 움직이면 받아 둔 정지 신호로 끝난다.
     expect(signalPostgres(postgres, "SIGCONT")).toBe(true);
@@ -913,4 +924,23 @@ async function stopLeftover(
   signalPostgres(postgres, "SIGCONT");
   signalPostgres(postgres, "SIGKILL");
   await deadline.within(expectGone(postgres), "MAIN_POSTGRES_GONE");
+}
+
+/** 정리 시한 진단(`[server] shutdown after … did not finish in … while closing …`) 한 줄을 걸린 초를 뺀 항목으로 나눈다. 다른 출력이 있으면 그대로 돌려준다. */
+function shutdownDeadlineLine(stderr: string) {
+  const line =
+    /^\[server\] shutdown after (.+) did not finish in (\S+) while closing (the start|the server|the database)(?: \((.+)\))? for \d+\.\ds(?:, after (.+))?\n$/.exec(
+      stderr
+    );
+  if (!line) return stderr;
+  const [, reason, deadline, closing, phase, before] = line;
+  return {
+    reason,
+    deadline,
+    closing,
+    phase,
+    before: (before ?? "")
+      .split(", ")
+      .map((step) => step.replace(/ \d+\.\ds$/, "")),
+  };
 }
