@@ -1,43 +1,91 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { text } from "node:stream/consumers";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { testFolders } from "@babojubot/process/testing";
+import { runnerTestMs, stageTierMs } from "@babojubot/process/test-support";
 import { expect, it } from "vitest";
-import { runToEnd, runToEndStopMs } from "../e2e/support/playwright-run.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 설정을 읽는 Node 프로세스가 값을 내고 끝나기까지. */
+    WEB_CONFIG_READ: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "process" });
+
+/** Playwright를 읽는 설정이라 vitest 안이 아니라 새 Node 프로세스에서 읽고 `pick`이 고른 값을 받는다. */
+async function readConfig(file: string, pick: string): Promise<unknown> {
+  const config = fileURLToPath(new URL(`../${file}`, import.meta.url));
+  const child = owner.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `const { default: config } = await import(${JSON.stringify(pathToFileURL(config).href)});
+         console.log(JSON.stringify((${pick})(config)));`,
+      ],
+      { cwd: path.dirname(config), stdio: ["ignore", "pipe", "pipe"] }
+    )
+  );
+  const ended = Promise.all([
+    owner.wait(owner.observe(child, "close"), "WEB_CONFIG_READ", {
+      cap: stageTierMs.boot,
+    }),
+    text(child.stdout),
+    text(child.stderr),
+  ]);
+  const [[code], stdout, stderr] = await ended;
+  expect(code, stderr).toBe(0);
+  return JSON.parse(stdout);
+}
 
 // Playwright의 webServer는 Windows에서 서버를 taskkill /F로 끝내 정리할 기회를 주지 않아, 공용 API 서버는 globalSetup이 띄우고 정리까지 기다린다.
-// Playwright를 읽는 Node 프로세스를 새로 띄우므로 다른 패키지 검사와 함께 돌 때를 생각해 읽기 시한(`readMs`)을 넉넉히 둔다.
-// 시험 시한은 runToEnd의 최악의 길(읽기 시한 + 끈 뒤 확인 둘)에 시험 정리의 여유(20초)를 더해, 그 길에서 모은 원인이 먼저 보고되게 한다.
-const readMs = 50_000;
-it(
-  "leaves the API server to the global setup and only the web preview to webServer",
-  async () => {
-    const config = fileURLToPath(
-      new URL("../playwright.config.ts", import.meta.url)
-    );
-    const script = `
-    const { default: config } = await import(${JSON.stringify(pathToFileURL(config).href)});
-    console.log(JSON.stringify({
-      globalSetup: config.globalSetup,
-      commands: [config.webServer].flat().map((server) => server.command),
-    }));
-  `;
-    // runToEnd는 끝나지 않은 자식을 끄고 그 끝을 확인한 뒤에야 돌아오므로 따로 정리하지 않는다.
-    const { code, stdout, output } = await runToEnd(
-      spawn(process.execPath, ["--input-type=module", "-e", script], {
-        cwd: path.dirname(config),
-        stdio: ["ignore", "pipe", "pipe"],
-      }),
-      { timeoutMs: readMs, what: "the config reader" }
-    );
-    expect(code, output).toBe(0);
+it("leaves the API server to the global setup and only the web preview to webServer", async () => {
+  expect(
+    await readConfig(
+      "playwright.config.ts",
+      `(config) => ({
+        globalSetup: config.globalSetup,
+        servers: config.webServer.map(({ command, timeout }) => ({ command, timeout })),
+      })`
+    )
+  ).toEqual({
+    globalSetup: "./e2e/global-setup.ts",
+    servers: [
+      {
+        command: expect.stringMatching(/^vite build && vite preview /),
+        timeout: stageTierMs.boot,
+      },
+    ],
+  });
+});
 
-    const { globalSetup, commands } = JSON.parse(stdout) as {
-      globalSetup: string;
-      commands: string[];
-    };
-    expect(globalSetup).toBe("./e2e/global-setup.ts");
-    expect(commands).toHaveLength(1);
-    expect(commands[0]).toMatch(/^vite build && vite preview /);
-  },
-  readMs + 2 * runToEndStopMs + 20_000
+it.each(["playwright.config.ts", "playwright.bench.config.ts"])(
+  "bounds what a test waits for outside its owner by the tiers in %s",
+  async (file) => {
+    expect(
+      await readConfig(
+        file,
+        `({ timeout, expect, use, metadata }) => ({
+          timeout, expect, metadata,
+          action: use.actionTimeout, navigation: use.navigationTimeout,
+        })`
+      )
+    ).toEqual({
+      timeout: runnerTestMs("process"),
+      expect: { timeout: stageTierMs.step },
+      action: stageTierMs.step,
+      navigation: stageTierMs.step,
+      metadata: {
+        testSuite: {
+          name: "e2e",
+          tier: "process",
+          owner: { test: true, suite: true },
+        },
+      },
+    });
+  }
 );

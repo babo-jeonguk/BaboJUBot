@@ -49,11 +49,16 @@ const testPlaces = [
   "apps/web/src/sample.test",
   "apps/web/e2e/sample.spec",
   "apps/web/e2e/support/sample",
+  "apps/web/bench/sample.bench",
   "scripts/sample.test",
   "scripts/live/sample.test",
   ".agents/scripts/sample.test",
 ];
-const e2ePlaces = ["apps/web/e2e/sample.spec", "apps/web/e2e/support/sample"];
+const e2ePlaces = [
+  "apps/web/e2e/sample.spec",
+  "apps/web/e2e/support/sample",
+  "apps/web/bench/sample.bench",
+];
 const scriptPlaces = ["scripts/sample", "scripts/live/sample"];
 const runnerConfigPlaces = [
   "packages/core/vitest.sample.config",

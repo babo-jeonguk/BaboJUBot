@@ -1,43 +1,43 @@
 import {
-  attemptAll,
   attemptEach,
   combinedFailure,
   type ProviderSettings,
 } from "@babojubot/contracts";
+import { realClock, reportAfter } from "@babojubot/process";
 import {
   neverAborted,
-  withOwner,
-  type ResourceOwner,
+  observeWithin,
+  type StageDeadline,
+  type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import {
-  outerMarginMs,
-  within,
-  type Deadline,
-} from "@babojubot/process/test-support";
+import { stageTierMs } from "@babojubot/process/test-support";
 import {
   expect,
   type APIRequestContext,
+  type APIResponse,
   type Page,
   type Request,
   type Response,
   type Route,
 } from "@playwright/test";
-// 설정을 바꾸는 시험도 본문 소유자(`owner`)를 받는다. 그 소유자는 이 파일의 자동 fixture보다 늦게 서므로 먼저 정리된다.
 import { test as base } from "./owner.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 시험이 시작할 때의 전역 설정을 읽기까지. */
+    WEB_SETTINGS_READ: Record<string, never>;
+    /** 화면이 보낸 전역 설정 변경의 응답이 오기까지. */
+    WEB_SETTINGS_WRITE_RESPONSE: Record<string, never>;
+    /** 정리 뒤의 화면 변경을 막는 route를 걸기까지. */
+    WEB_SETTINGS_GUARD: Record<string, never>;
+    /** 전역 설정 하나를 되돌리거나 되돌린 값을 읽기까지. */
+    WEB_SETTINGS_RESTORE: Record<string, never>;
+  }
+}
 
 // 공용 E2E 서버의 전역 프로바이더 설정은 모든 spec이 같이 쓴다. 고정 기본값이 아니라 테스트 시작 전 값으로 되돌려 앞서 있던 설정을 덮지 않는다.
 // 저장 버튼이 잠기거나 클릭이 끝난 것은 저장 확정이 아니다. 확정한 뒤에 다음 동작을 하려면 `holdWrite`로 붙잡고 `release`가 돌려준 응답의 저장값을 본다.
-// 정리 단계는 서로 기대는 차례라 늦게 얻은 것부터 놓는 단계로 쪼개지 않는다. API 요청(`request`·`page.request`)은 테스트가 응답을 기다려 추적하지 않는다.
-
-/** 붙잡은 요청의 도착·응답, 정리가 기다리는 화면 요청의 응답, 되돌리는 API 요청 하나마다의 시한. */
-export const settleMs = 10_000;
-/**
- * 정리 단계의 기한. 붙잡은 route의 callback 끝(route마다 함께 기다림), 화면이 보낸 변경의 응답, 되돌리기의 API 요청(기본값·격리 실행·
- * 연결마다의 상한, 그리고 되돌린 값 읽기)이 저마다 `settleMs` 안이고, 여유를 더한다. 앞 단계가 시한을 넘겨도 되돌리기를 할 시간이 남는다.
- * `connections`는 되돌릴 연결별 상한의 수(서버의 연결 수)다.
- */
-export const cleanupMs = (connections: number) =>
-  (2 + 2 + connections + 1) * settleMs + outerMarginMs;
+// API 요청(`page.request`)은 테스트가 응답을 기다려 추적하지 않는다.
 
 export type Snapshot = {
   leadDefault: ProviderSettings["leadDefault"];
@@ -61,6 +61,9 @@ export type SharedSettings = {
   holdWrite: (page: Page, url: string) => Promise<HeldWrite>;
 };
 
+/** 시작 값을 읽고 되돌리는 요청. */
+export type SettingsRequest = Pick<APIRequestContext, "get" | "put">;
+
 function snapshotOf(settings: ProviderSettings): Snapshot {
   return {
     leadDefault: settings.leadDefault,
@@ -73,150 +76,175 @@ function snapshotOf(settings: ProviderSettings): Snapshot {
   };
 }
 
-export async function readSettings(request: APIRequestContext) {
-  const response = await request.get("/api/providers", { timeout: settleMs });
-  expect(response.status()).toBe(200);
+const providersPath = "/api/providers";
+
+async function settingsOf(response: APIResponse) {
+  expect(response.status(), `GET ${providersPath}`).toBe(200);
   return snapshotOf((await response.json()) as ProviderSettings);
 }
 
-async function put(request: APIRequestContext, path: string, data: unknown) {
-  const response = await request.put(path, { data, timeout: settleMs });
-  expect(response.status(), `${path} 되돌리기`).toBe(200);
-}
-
-async function restore(request: APIRequestContext, initial: Snapshot) {
-  await attemptAll(
-    [
-      () =>
-        put(request, "/api/providers/defaults", {
-          leadDefault: initial.leadDefault,
-          workerDefault: initial.workerDefault,
-          compaction: initial.compaction,
-        }),
-      () =>
-        put(request, "/api/providers/isolation", {
-          isolated: initial.isolated,
-        }),
-      ...Object.entries(initial.limits).map(
-        ([provider, maxConcurrentRuns]) =>
-          () =>
-            put(request, `/api/providers/${provider}/limit`, {
-              maxConcurrentRuns,
-            })
-      ),
-    ],
-    "전역 설정을 모두 되돌리지 못했다"
+export async function readSettings(request: Pick<SettingsRequest, "get">) {
+  return settingsOf(
+    await request.get(providersPath, { timeout: stageTierMs.step })
   );
-  expect(await readSettings(request), "되돌린 전역 설정").toEqual(initial);
 }
 
+/**
+ * 전역 설정을 `initial`로 되돌리는 요청들과 되돌린 값의 확인. 남은 기한을 똑같이 나눠 쓴다. 몫을 하나 더 나눠, 모두 멈춰도 이 놓기의
+ * 시한보다 먼저 끝나고 요청마다의 원인이 남는다.
+ */
+function restoring(
+  request: SettingsRequest,
+  initial: Snapshot,
+  deadline: Pick<StageDeadline, "remainingMs">
+) {
+  const { leadDefault, workerDefault, compaction, isolated } = initial;
+  const writes: [path: string, data: unknown][] = [
+    [`${providersPath}/defaults`, { leadDefault, workerDefault, compaction }],
+    [`${providersPath}/isolation`, { isolated }],
+    ...Object.entries(initial.limits).map(
+      ([provider, maxConcurrentRuns]): [string, unknown] => [
+        `${providersPath}/${provider}/limit`,
+        { maxConcurrentRuns },
+      ]
+    ),
+  ];
+  const share = deadline.remainingMs() / (writes.length + 2);
+  return [
+    ...writes.map(([path, data]) => async () => {
+      const response = await request.put(path, { data, timeout: share });
+      expect(response.status(), `${path} 되돌리기`).toBe(200);
+    }),
+    async () => {
+      const response = await request.get(providersPath, { timeout: share });
+      expect(await settingsOf(response), "되돌린 전역 설정").toEqual(initial);
+    },
+  ];
+}
+
+const settingsPath = "**/api/providers/**";
 const isSettingsWrite = (request: Request) =>
   request.method() === "PUT" &&
   new URL(request.url()).pathname.startsWith("/api/providers/");
 
-/** `sharedSettings` fixture의 몸: 시작 값을 읽어 넘기고, 시험이 끝나면 되돌린다. 실패는 그대로 던진다. */
-export async function holdSharedSettings(
-  page: Page,
-  request: APIRequestContext,
-  use: (settings: SharedSettings) => Promise<void>
-) {
-  const initial = await readSettings(request);
-  await withOwner(
-    (owner) => settingsScope(owner, page, request, initial, use),
-    { stopTimeoutMs: cleanupMs(Object.keys(initial.limits).length) }
-  );
+export type SettingsWriteFailureDetail =
+  | { code: "SENT_WRITE_FAILED"; url: string; status: number }
+  /** 화면이 떠나거나 연결이 끊겨 응답 없이 끝났다. */
+  | { code: "SENT_WRITE_LOST"; url: string }
+  | { code: "NO_ANSWER"; url: string; ms: number };
+
+function settingsWriteMessage(detail: SettingsWriteFailureDetail) {
+  switch (detail.code) {
+    case "SENT_WRITE_FAILED":
+      return `send로 보낸 ${detail.url} PUT이 ${detail.status}로 끝났다`;
+    case "SENT_WRITE_LOST":
+      return `send로 보낸 ${detail.url} PUT이 응답 없이 끝났다`;
+    case "NO_ANSWER":
+      return `화면이 보낸 ${detail.url} PUT이 정리의 ${detail.ms}ms 안에 끝나지 않았다`;
+  }
 }
 
-export const test = base.extend<{ sharedSettings: SharedSettings }>({
-  // page에 기대어 page보다 먼저 정리하므로 붙잡은 route를 끊는 동안 page가 열려 있다.
-  // 자원을 쥐는 fixture라 시한을 두지 않는다(`timeout: 0`): 정리의 끝은 소유자 단계의 기한(`cleanupMs`)이 정한다.
-  sharedSettings: [
-    async ({ page, request }, use) => holdSharedSettings(page, request, use),
-    { auto: true, timeout: 0 },
-  ],
-});
+/** 화면이 보낸 설정 변경이 정리에서 끝을 확인할 수 없거나, `send`로 보낸 것이 성공으로 끝나지 않았다. */
+export class SettingsWriteFailure extends Error {
+  override readonly name = "SettingsWriteFailure";
+  readonly code: SettingsWriteFailureDetail["code"];
+  readonly detail: SettingsWriteFailureDetail;
+  constructor(detail: SettingsWriteFailureDetail) {
+    super(settingsWriteMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
 
-type Gate = { settle: (deadline: Deadline) => Promise<void> };
-
-async function settingsScope(
-  owner: ResourceOwner,
+/**
+ * 시작 값을 읽고 그 값으로 되돌리기를 소유자에 맡긴다. 정리는 맡긴 차례의 거꾸로 돈다: 붙잡은 route → 화면의 늦은 변경 막기 → 보낸 변경의
+ * 응답 → 되돌리기. 늦은 변경을 끊지 않으면 되돌린 값을 덮으므로 막기가 먼저이고, 앞 단계가 실패해도 되돌리기는 한다.
+ */
+export async function holdSharedSettings(
+  owner: TieredOwner,
   page: Page,
-  request: APIRequestContext,
-  initial: Snapshot,
-  use: (settings: SharedSettings) => Promise<void>
-) {
+  request: SettingsRequest
+): Promise<SharedSettings> {
+  const initial = await owner.step("WEB_SETTINGS_READ", () =>
+    readSettings(request)
+  );
+  const context = page.context();
+  const refuseLate = (route: Route) =>
+    isSettingsWrite(route.request()) ? route.abort() : route.fallback();
+  owner.own(async (deadline) => {
+    const failures = await attemptEach(
+      restoring(request, initial, deadline).map(
+        (step) => () => deadline.within(step(), "WEB_SETTINGS_RESTORE")
+      )
+    );
+    if (failures.length > 0)
+      throw combinedFailure(failures, "전역 설정을 모두 되돌리지 못했다");
+  }, "restoring the shared settings");
+
   const writes: Request[] = [];
   const onRequest = (r: Request) => {
     if (isSettingsWrite(r)) writes.push(r);
   };
-  const gates: Gate[] = [];
   // 붙잡았다가 보내지 않고 끊은 요청. 붙잡힌 채 화면이 이동해 취소됐으면 응답도 실패도 알리지 않으므로 정리는 이 요청을 기다리지 않는다.
   const unsent = new Set<Request>();
-  const sent: { url: string; request: Request }[] = [];
+  const sent = new Set<Request>();
+  owner.acquire(
+    () => context.on("request", onRequest),
+    async (_, deadline) => {
+      context.off("request", onRequest);
+      // 실패한 요청은 null, 서버에 닿은 요청은 그 응답으로 끝난다. 그 뒤에는 화면이 보낸 변경이 되돌린 값을 덮지 않는다.
+      const pending = writes.filter((r) => !unsent.has(r));
+      const checked = pending.map((r) =>
+        attemptEach([
+          async () => {
+            const url = r.url();
+            const ms = stageTierMs.step;
+            const response = await observeWithin(
+              realClock,
+              r.response(),
+              ms,
+              () => new SettingsWriteFailure({ code: "NO_ANSWER", url, ms })
+            );
+            if (!sent.has(r)) return;
+            if (!response)
+              throw new SettingsWriteFailure({ code: "SENT_WRITE_LOST", url });
+            if (!response.ok())
+              throw new SettingsWriteFailure({
+                code: "SENT_WRITE_FAILED",
+                url,
+                status: response.status(),
+              });
+          },
+        ])
+      );
+      const failures = (
+        await deadline.within(
+          Promise.all(checked),
+          "WEB_SETTINGS_WRITE_RESPONSE"
+        )
+      ).flat();
+      if (failures.length > 0)
+        throw combinedFailure(failures, "화면이 보낸 변경이 끝나지 않았다");
+    },
+    "the settings changes this test sent",
+    // 응답을 기다리는 상한(`step`)의 결과를 놓기의 시한보다 먼저 낸다.
+    { releaseCap: reportAfter(stageTierMs.step) }
+  );
+  owner.own(
+    (deadline) =>
+      deadline.within(
+        context.route(settingsPath, refuseLate),
+        "WEB_SETTINGS_GUARD"
+      ),
+    // 떼지 않는다: 되돌린 뒤에도 page가 닫힐 때까지 화면이 변경을 보낼 수 있다.
+    "refusing late settings changes"
+  );
+
   // 정리가 시작되면 아직 붙잡힌 요청은 보내지 않는다(첫 동기 단계, 붙잡은 route의 gate가 열리기 전에 읽는다).
   const closing = { started: false };
   owner.atClose(() => {
     closing.started = true;
   });
-  owner.own(async (deadline) => {
-    // 이제부터 화면이 보내는 전역 설정 변경은 서버에 닿기 전에 끊는다. 아래에서 기다리는 요청은 이 앞에 보낸 것뿐이므로, 끊지
-    // 않으면 기다리는 동안이나 되돌린 뒤에 보낸 변경이 되돌린 값을 덮는다. 붙잡은 요청을 보내는 route(page)는 이것(context)보다
-    // 먼저 돈다.
-    const refuseLate = (route: Route) =>
-      isSettingsWrite(route.request()) ? route.abort() : route.fallback();
-    const problems = await attemptEach([
-      () =>
-        deadline.within(
-          page.context().route("**/api/providers/**", refuseLate),
-          "the late settings changes to be refused"
-        ),
-      // 붙잡은 route는 서로 무관해 함께 기다린다(하나가 실패해도 나머지를 뗀다).
-      () =>
-        attemptAll(
-          [() => Promise.all(gates.map((gate) => gate.settle(deadline)))],
-          "붙잡은 route를 정리하지 못했다"
-        ),
-      async () => {
-        page.context().off("request", onRequest);
-        // 실패한 요청은 null, 서버에 닿은 요청은 그 응답으로 끝난다. 그 뒤에는 화면이 보낸 변경이 되돌린 값을 덮지 않는다.
-        const pending = writes.filter((r) => !unsent.has(r));
-        const responses = await deadline.within(
-          within(
-            Promise.all(pending.map((r) => r.response())),
-            settleMs,
-            "the settings changes this test sent did not end"
-          ),
-          "the settings changes this test sent to end"
-        );
-        const answered = new Map(pending.map((r, i) => [r, responses[i]!]));
-        const unanswered = sent.flatMap(({ url, request: write }) => {
-          const response = answered.get(write);
-          return response?.ok()
-            ? []
-            : [
-                new Error(
-                  `send로 보낸 ${url} PUT이 ${response ? `${response.status()}로` : "응답 없이"} 끝났다`
-                ),
-              ];
-        });
-        if (unanswered.length)
-          throw combinedFailure(unanswered, "send로 보낸 변경이 끝나지 않았다");
-      },
-      () =>
-        deadline.within(
-          restore(request, initial),
-          "the settings to be restored"
-        ),
-      () =>
-        deadline.within(
-          page.context().unroute("**/api/providers/**", refuseLate),
-          "the late settings changes to be let through"
-        ),
-    ]);
-    if (problems.length)
-      throw combinedFailure(problems, "전역 설정 정리가 실패했다");
-  }, "restoring the shared settings");
-  page.context().on("request", onRequest);
 
   const holdWrite = async (target: Page, url: string) => {
     const decision = owner.gate();
@@ -235,34 +263,28 @@ async function settingsScope(
       });
       return held.running;
     };
-    await target.route(url, handler);
-    gates.push({
+    owner.own(async (deadline) => {
       // callback을 기다리지 못해도 route는 뗀다. 둘은 서로 무관하다.
-      settle: (deadline) =>
-        attemptAll(
-          [
-            () =>
-              deadline.within(
-                within(
-                  held.running ?? Promise.resolve(),
-                  settleMs,
-                  `the ${url} route callback did not end`
-                ),
-                `the ${url} route callback to end`
-              ),
-            async () => {
-              if (!target.isClosed())
-                await deadline.within(
-                  target.unroute(url, handler),
-                  `the ${url} route to be removed`
-                );
-            },
-          ],
-          `${url} route를 정리하지 못했다`
-        ),
-    });
+      const failures = await attemptEach([
+        () =>
+          deadline.within(
+            held.running ?? Promise.resolve(),
+            "WEB_ROUTE_DETACH"
+          ),
+        async () => {
+          if (!target.isClosed())
+            await deadline.within(
+              target.unroute(url, handler),
+              "WEB_ROUTE_DETACH"
+            );
+        },
+      ]);
+      if (failures.length > 0)
+        throw combinedFailure(failures, `${url} route를 정리하지 못했다`);
+    }, `the held ${url} PUT`);
+    await target.route(url, handler);
     const arrived = async () => {
-      await arrival.arrived(settleMs, `the ${url} PUT did not reach the route`);
+      await owner.wait(arrival.arrived, "WEB_ROUTE_ARRIVED");
       return held.request!;
     };
     const send = () => {
@@ -274,23 +296,29 @@ async function settingsScope(
       send: () => {
         if (!held.request)
           throw new Error(`${url} PUT이 아직 route에 닿지 않았다`);
-        sent.push({ url, request: held.request });
+        sent.add(held.request);
         send();
       },
       release: async () => {
         const write = await arrived();
         send();
-        const response = await within(
-          write.response(),
-          settleMs,
-          `the response to ${url} did not come`
+        const response = await owner.wait(
+          owner.observe(write.response(), `the response to the ${url} PUT`),
+          "WEB_SETTINGS_WRITE_RESPONSE"
         );
         if (!response) throw new Error(`${url} PUT이 응답 없이 실패했다`);
         return response;
       },
     };
   };
-
-  // 테스트가 실패해도 use는 돌아오고, 범위의 정리가 이어진다.
-  await use({ initial, holdWrite });
+  return { initial, holdWrite };
 }
+
+export const test = base.extend<{ sharedSettings: SharedSettings }>({
+  // 되돌리기는 시험의 소유자가 한다: page보다 먼저 정리되므로 붙잡은 route를 끊는 동안 page가 열려 있다.
+  sharedSettings: [
+    async ({ page, owner }, use) =>
+      use(await holdSharedSettings(owner, page, page.request)),
+    { auto: true },
+  ],
+});

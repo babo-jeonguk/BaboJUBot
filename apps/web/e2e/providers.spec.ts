@@ -3,6 +3,7 @@ import { openWithLiveEvents } from "./support/live-events.ts";
 import {
   goalInput,
   messageAnswered,
+  readState,
   runsSettled,
   sentMessage,
 } from "./support/organization.ts";
@@ -18,11 +19,12 @@ const select = (p: Page, name: string) =>
 test("the owner sets the Lead and worker defaults and each connection's run cap, and another tab follows without a reload", async ({
   page,
   context,
+  owner,
 }) => {
-  await openWithLiveEvents(page, "/settings");
+  await openWithLiveEvents(owner, page, "/settings");
   const other = await context.newPage();
   await other.setViewportSize({ width: 390, height: 844 });
-  await openWithLiveEvents(other, "/settings");
+  await openWithLiveEvents(owner, other, "/settings");
   const save = providers(page).getByRole("button", { name: "저장" });
 
   await expect(select(page, "Lead 기본 프로바이더")).toHaveValue("fake");
@@ -99,6 +101,7 @@ test("the owner picks the Lead's provider when creating an organization and late
   page,
   request,
   sharedSettings,
+  owner,
 }) => {
   const defaults = await request.put("/api/providers/defaults", {
     data: {
@@ -107,7 +110,7 @@ test("the owner picks the Lead's provider when creating an organization and late
     },
   });
   expect(defaults.status()).toBe(200);
-  await openWithLiveEvents(page, "/");
+  await openWithLiveEvents(owner, page, "/");
   const rail = page.getByRole("navigation", { name: "연구 조직" });
   await rail.getByRole("button", { name: "새 연구 조직" }).click();
   const dialog = page.getByRole("dialog", { name: "새 연구 조직" });
@@ -150,8 +153,8 @@ test("the owner picks the Lead's provider when creating an organization and late
   ).json()) as { agents: { id: string; role: string }[] };
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
 
-  await runsSettled(request, orgId);
-  await openWithLiveEvents(page, `/orgs/${orgId}/agents/${leadId}`);
+  await runsSettled(owner, request, orgId);
+  await openWithLiveEvents(owner, page, `/orgs/${orgId}/agents/${leadId}`);
   const recent = page.getByRole("region", { name: "최근 실행 시도" });
   await expect(recent.getByRole("listitem")).toHaveCount(1);
   await expect(recent.getByRole("listitem").first()).toContainText(
@@ -163,9 +166,10 @@ test("the owner picks the Lead's provider when creating an organization and late
   const save = providers(page).getByRole("button", { name: /^저장/ });
   const alert = providers(page).getByRole("alert");
   const stored = async () => {
-    const agent = (await (
-      await request.get(`/api/organizations/${orgId}/agents/${leadId}`)
-    ).json()) as { provider: string; model: string | null };
+    const agent = await readState<{ provider: string; model: string | null }>(
+      request,
+      `/api/organizations/${orgId}/agents/${leadId}`
+    );
     return { provider: agent.provider, model: agent.model };
   };
   await expect(save).toBeDisabled();
@@ -176,11 +180,13 @@ test("the owner picks the Lead's provider when creating an organization and late
   await page.route(
     providerPath,
     (route) =>
-      route.fulfill({
-        status: 500,
-        contentType: "application/json",
-        body: '{"error":{"code":"internal"}}',
-      }),
+      route.request().method() === "PUT"
+        ? route.fulfill({
+            status: 500,
+            contentType: "application/json",
+            body: '{"error":{"code":"internal"}}',
+          })
+        : route.fallback(),
     { times: 1 }
   );
   await save.click();
@@ -208,7 +214,7 @@ test("the owner picks the Lead's provider when creating an organization and late
   const sent = await request.post(`/api/organizations/${orgId}/messages`, {
     data: { body: "다음 실행 시도" },
   });
-  await messageAnswered(request, orgId, await sentMessage(sent));
+  await messageAnswered(owner, request, orgId, await sentMessage(sent));
   await expect(recent.getByRole("listitem")).toHaveCount(2);
   await expect(recent.getByRole("listitem").first()).toContainText(
     "가짜 프로바이더 2 · 기본 모델"
@@ -221,11 +227,12 @@ test("the owner picks the Lead's provider when creating an organization and late
 test("the owner turns isolated runs on and off with one switch that saves at once, and another tab follows", async ({
   page,
   context,
+  owner,
 }) => {
-  await openWithLiveEvents(page, "/settings");
+  await openWithLiveEvents(owner, page, "/settings");
   const other = await context.newPage();
   await other.setViewportSize({ width: 390, height: 844 });
-  await openWithLiveEvents(other, "/settings");
+  await openWithLiveEvents(owner, other, "/settings");
   const isolation = (p: Page) =>
     providers(p).getByRole("switch", { name: "격리 실행" });
 

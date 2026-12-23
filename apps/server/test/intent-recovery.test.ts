@@ -44,6 +44,7 @@ import {
   testFolders,
 } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { readUntil } from "@babojubot/process/test-support";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
 import { calls, idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import {
@@ -51,7 +52,6 @@ import {
   acquireTreeCall,
   allOwned,
   drivenWorkspace,
-  readUntil,
   serveTest,
   serverCalls,
   type ServerCalls,

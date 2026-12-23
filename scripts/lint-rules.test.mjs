@@ -4928,7 +4928,7 @@ for (const [shape, [code, expected]] of Object.entries(pollShapes))
     await reportedAs(code, ownedShapePlace, pollRule, expected, shape);
   });
 
-test("the repository config applies the poll and tick rules to the moved packages and the server tests, support modules and fixtures, not to the web, and leaves launching to the fixtures", async () => {
+test("the repository config applies the poll and tick rules to the moved packages, the server and the web tests, support modules and fixtures, and leaves launching to the fixtures", async () => {
   const [pollCode] = pollShapes["vi.waitFor imported from vitest"];
   const [tickCode] = tickShapes["a resolved promise awaited as a step"];
   for (const place of [
@@ -4938,23 +4938,26 @@ test("the repository config applies the poll and tick rules to the moved package
     "apps/server/src/shutdown.test.ts",
     "apps/server/test/support.ts",
     "apps/server/test/fixtures/fake-docker.ts",
+    "apps/web/src/live-refresh.test.ts",
+    "apps/web/test/playwright-config.test.ts",
+    "apps/web/e2e/home.spec.ts",
+    "apps/web/e2e/support/organization.ts",
+    "apps/web/e2e/support/tiered-owner-run/in-stage.check.ts",
   ]) {
     await reportedAs(pollCode, place, pollRule, [poll], place);
     await reportedAs(tickCode, place, tickRule, [tick], place);
   }
-  const web = "apps/web/src/live-refresh.test.ts";
-  await reportedAs(pollCode, web, pollRule, [], web);
-  await reportedAs(tickCode, web, tickRule, [], web);
   const [launchCode] = ownedLaunchShapes["a named import called directly"];
-  const fixture = "apps/server/test/fixtures/fake-docker.ts";
-  await reportedAs(launchCode, fixture, ownedLaunchRule, [], fixture);
-  await reportedAs(
-    launchCode,
+  for (const fixture of [
+    "apps/server/test/fixtures/fake-docker.ts",
+    "apps/web/e2e/support/misbehaving-server.mjs",
+  ])
+    await reportedAs(launchCode, fixture, ownedLaunchRule, [], fixture);
+  for (const support of [
     "apps/server/test/support.ts",
-    ownedLaunchRule,
-    [unowned],
-    "apps/server/test/support.ts"
-  );
+    "apps/web/e2e/support/playwright-run.ts",
+  ])
+    await reportedAs(launchCode, support, ownedLaunchRule, [unowned], support);
 });
 
 // 옮긴 패키지의 시험은 보고 여유를 더하지 않고 단계·지원 모듈이 정한 시한을 쓴다.
@@ -5020,6 +5023,14 @@ const fetchShapes = {
     `export const answer = await globalThis.fetch("http://127.0.0.1:1/");\n`,
     [unsignalled],
   ],
+  "a fetch in an argument of a function the page runs": [
+    `export const answer = (page) => page.evaluate((url) => url, fetch("http://127.0.0.1:1/"));\n`,
+    [unsignalled],
+  ],
+  "a fetch the page itself sends": [
+    `export const answer = (page) => page.evaluate(async () => (await fetch("/api/providers")).status);\n`,
+    [],
+  ],
   "a fetch given the step's signal": [
     `export const answer = (url, init) => owner.step("STAGE", (signal) => fetch(url, { ...init, signal }), { cancel: { endMs: 1 } });\n`,
     [],
@@ -5034,6 +5045,238 @@ for (const [shape, [code, expected]] of Object.entries(fetchShapes))
       "packages/runtime/src/providers/codex.test.ts",
     ])
       await reportedAs(code, place, fetchRule, expected, `${place}: ${shape}`);
+  });
+
+// Playwright의 시한은 티어의 소유자와 설정이 정한다. 시험은 넘기지 않고, 지원 모듈과 설정은 티어 모듈이 준 값만 넘긴다.
+const timeoutRule = ["tests/no-playwright-timeout-override"];
+const timeoutOf = (messageId) =>
+  diagnostic("tests/no-playwright-timeout-override", messageId);
+const timeoutHead = `import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";\nimport { reportAfter } from "@babojubot/process";\nimport { stageTierMs } from "@babojubot/process/test-support";\nimport type { StageDeadline } from "@babojubot/process/test-cleanup";\ndeclare const page: Page;\ndeclare const box: Locator;\ndeclare const request: APIRequestContext;\ndeclare const deadline: StageDeadline;\n`;
+const timeoutTests = [
+  "apps/web/e2e/home.spec.ts",
+  "apps/web/e2e/support/tiered-owner-run/in-stage.check.ts",
+];
+const timeoutSupport = [
+  "apps/web/e2e/support/organization.ts",
+  "apps/web/playwright.config.ts",
+];
+/**
+ * 시험 자리와 지원 자리에서 저마다 내는 진단.
+ * @satisfies {Record<string, [code: string, inTest: string[], inSupport: string[]]>}
+ */
+const timeoutShapes = {
+  "a number on an assertion": [
+    `await expect(box).toBeVisible({ timeout: 5_000 });\n`,
+    ["given"],
+    ["untiered"],
+  ],
+  "a number on an action, a navigation, a request and a wait": [
+    `await box.click({ timeout: 1 });\nawait page.goto("/", { timeout: 2 });\nawait request.get("/", { timeout: 3 });\nawait page.waitForResponse(() => true, { timeout: 4 });\n`,
+    ["given", "given", "given", "given"],
+    ["untiered", "untiered", "untiered", "untiered"],
+  ],
+  "a value of the tier module": [
+    `await box.click({ timeout: stageTierMs.step });\n`,
+    ["given"],
+    [],
+  ],
+  "a value the tier module makes from another": [
+    `await box.click({ timeout: reportAfter(stageTierMs.step) });\n`,
+    ["given"],
+    [],
+  ],
+  "a value the tier module makes from a number": [
+    `await box.click({ timeout: reportAfter(9_000) });\n`,
+    ["given"],
+    ["untiered"],
+  ],
+  "a share of what is left of a deadline, by name": [
+    `const share = deadline.remainingMs() / 4;\nawait request.get("/", { timeout: share });\n`,
+    ["given"],
+    [],
+  ],
+  "a tier value stretched": [
+    `await box.click({ timeout: stageTierMs.step * 2 });\n`,
+    ["given"],
+    ["untiered"],
+  ],
+  "a value from a parameter": [
+    `export const get = (timeout: number) => request.get("/", { timeout });\n`,
+    ["given"],
+    ["untiered"],
+  ],
+  "options kept in a constant": [
+    `const slow = { timeout: 9_000 };\nawait expect(box).toBeVisible(slow);\n`,
+    ["given"],
+    ["untiered"],
+  ],
+  "options spread into others": [
+    `const slow = { timeout: 9_000 };\nawait box.click({ force: true, ...slow });\n`,
+    ["given"],
+    ["untiered"],
+  ],
+  "options kept under the Playwright type": [
+    `const slow: Parameters<Locator["click"]>[0] = { timeout: 9_000 };\nawait box.click(slow);\n`,
+    ["given"],
+    ["untiered"],
+  ],
+  "options given a Playwright type by a declaration": [
+    `const raw = { timeout: 9_000 };\nconst slow: NonNullable<Parameters<Locator["click"]>[0]> = raw;\nawait box.click(slow);\n`,
+    ["given"],
+    ["untiered"],
+  ],
+  "options assigned to a Playwright type": [
+    `const raw = { timeout: 9_000 };\nlet slow: NonNullable<Parameters<Locator["click"]>[0]> = {};\nslow = raw;\nawait box.click(slow);\n`,
+    ["given"],
+    ["untiered"],
+  ],
+  "options returned as a Playwright type": [
+    `const raw = { timeout: 9_000 };\nconst slow = (): NonNullable<Parameters<Locator["click"]>[0]> => {\n  return raw;\n};\nawait box.click(slow());\n`,
+    ["given"],
+    ["untiered"],
+  ],
+  "options passed through other expressions, once each": [
+    `const raw = { timeout: 9_000 };\nawait box.click(process.env.CI ? raw : {});\nawait box.click(raw satisfies NonNullable<Parameters<Locator["click"]>[0]>);\nawait box.click({ timeout: 9_000 } as const);\n`,
+    ["given", "given", "given"],
+    ["untiered", "untiered", "untiered"],
+  ],
+  "a fixture slot and the limits of the browser": [
+    `test.extend<{ slot: void }>({ slot: [async ({}, use) => use(), { timeout: 9_000 }] });\ntest.use({ actionTimeout: 1, navigationTimeout: 2 });\ntest.describe.configure({ timeout: 3 });\n`,
+    ["given", "given", "given", "given"],
+    ["untiered", "untiered", "untiered", "untiered"],
+  ],
+  "a test that changes its own limit": [
+    `test("x", async ({}, testInfo) => {\n  test.setTimeout(stageTierMs.boot);\n  testInfo.setTimeout(9_000);\n  test.slow();\n  page.setDefaultTimeout(1);\n});\n`,
+    ["stretched", "stretched", "stretched", "stretched"],
+    ["untiered", "stretched", "untiered"],
+  ],
+  "a block tried again": [
+    `await expect(async () => {}).toPass();\n`,
+    ["endless"],
+    ["endless"],
+  ],
+  "options changed after they were made": [
+    `const slow: NonNullable<Parameters<Locator["click"]>[0]> = {};\nslow.timeout = 9_000;\nslow["timeout"] = stageTierMs.step;\nawait box.click(slow);\n`,
+    ["given", "given"],
+    ["untiered"],
+  ],
+  "a limit of another kind of object set": [
+    `const own: { timeout?: number } = {};\nown.timeout = 9_000;\n`,
+    [],
+    [],
+  ],
+  "a caller's Playwright options handed on": [
+    `export const get: APIRequestContext["get"] = (path, options) => request.get(path, options);\n`,
+    [],
+    [],
+  ],
+  "the time limit of another tool": [
+    `import { execFileSync } from "node:child_process";\nexecFileSync("git", ["status"], { timeout: 9_000 });\nsetTimeout(() => {}, 9_000);\n`,
+    [],
+    [],
+  ],
+};
+
+for (const [shape, [code, inTest, inSupport]] of Object.entries(timeoutShapes))
+  test(`the Playwright time limit rule judges ${shape}`, async () => {
+    for (const [places, ids] of /** @type {const} */ ([
+      [timeoutTests, inTest],
+      [timeoutSupport, inSupport],
+    ]))
+      for (const place of places)
+        await reportedAs(
+          timeoutHead + code,
+          place,
+          timeoutRule,
+          ids.map(timeoutOf),
+          `${place}: ${shape}`
+        );
+  });
+
+// Playwright와 Vitest는 두 이름을 모두 시험으로 돌린다. 없는 파일에는 형 정보가 없어, 시험에만 거는 규칙을 설정에서 읽는다.
+test("a web test is held to the rules of a test by either name its runner takes", async () => {
+  const eslint = new ESLint({ cwd: repository });
+  for (const file of [
+    "e2e/home.spec.ts",
+    "e2e/home.test.ts",
+    "src/home.spec.ts",
+    "src/home.test.ts",
+    "test/home.spec.ts",
+    "test/home.test.ts",
+  ]) {
+    const { rules } = await eslint.calculateConfigForFile(`apps/web/${file}`);
+    assert.deepEqual(
+      [
+        "tests/owned-test-shape",
+        "tests/no-margin-import",
+        "tests/no-playwright-timeout-override",
+      ].map((rule) => rules?.[rule]),
+      [[2], [2], [2]],
+      file
+    );
+  }
+});
+
+test("the Playwright time limit rule leaves only the inner test that is refused for it", async () => {
+  const code = `import { test } from "@playwright/test";\ntest.setTimeout(1);\n`;
+  const place =
+    "apps/web/e2e/support/tiered-owner-run/refused-timeout/runner-timeout.check.ts";
+  await reportedAs(code, place, timeoutRule, [], place);
+});
+
+// 서버의 상태는 소유자의 단계 하나로 다시 읽는다. `expect.poll`은 화면을 잰 값에만 쓴다.
+const uiPollRule = ["tests/no-request-in-ui-poll"];
+const requested = diagnostic("tests/no-request-in-ui-poll", "request");
+const uiPollHead = `import { expect, type APIRequestContext, type Page } from "@playwright/test";\ndeclare const page: Page;\ndeclare const request: APIRequestContext;\n`;
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const uiPollShapes = {
+  "a request of the page": [
+    `await expect.poll(async () => (await page.request.get("/")).status()).toBe(200);\n`,
+    [requested],
+  ],
+  "a request in a named callback": [
+    `const status = async () => (await request.get("/")).status();\nawait expect.poll(status).toBe(200);\n`,
+    [requested],
+  ],
+  "a request context handed to a helper": [
+    `declare function readState(from: APIRequestContext): Promise<number>;\nawait expect.poll(() => readState(page.request)).toBe(2);\n`,
+    [requested],
+  ],
+  "a request narrowed to what is used": [
+    `declare const from: Pick<APIRequestContext, "get">;\nawait expect.poll(async () => (await from.get("/")).status()).toBe(200);\n`,
+    [requested],
+  ],
+  "a narrowed request handed to a helper": [
+    `type Reader = Pick<APIRequestContext, "get" | "put">;\ndeclare const from: Reader;\ndeclare function readState(from: Reader): Promise<number>;\nawait expect.poll(() => readState(from)).toBe(2);\n`,
+    [requested],
+  ],
+  "an object of its own with a get": [
+    `const cache = new Map([["a", 1]]);\nawait expect.poll(() => cache.get("a")).toBe(1);\n`,
+    [],
+  ],
+  "a fetch": [
+    `await expect.poll(async () => (await fetch("http://127.0.0.1:1/")).status).toBe(200);\n`,
+    [requested],
+  ],
+  "a value measured on the page": [
+    `await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);\nawait page.request.get("/");\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(uiPollShapes))
+  test(`the UI poll rule judges ${shape}`, async () => {
+    for (const place of [
+      ...timeoutTests,
+      "apps/web/e2e/support/organization.ts",
+    ])
+      await reportedAs(
+        uiPollHead + code,
+        place,
+        uiPollRule,
+        expected,
+        `${place}: ${shape}`
+      );
   });
 
 // 수동 시계의 예약은 바깥 소유자의 단계 안에서 기다려, 예약이 생기지 않으면 단계 code로 실패한다.
@@ -5417,6 +5660,8 @@ const typeJudgedRules = {
   "tests/no-dropped-handler-errors": "apps/web/e2e/home.spec.ts",
   "tests/no-page-wide-locator": "apps/web/e2e/home.spec.ts",
   "tests/no-one-shot-ui-read": "apps/web/e2e/home.spec.ts",
+  "tests/no-playwright-timeout-override": "apps/web/e2e/home.spec.ts",
+  "tests/no-request-in-ui-poll": "apps/web/e2e/home.spec.ts",
   "tests/no-unmarked-later-await": "packages/db/src/client.test.ts",
 };
 

@@ -1,10 +1,13 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { readUntil } from "@babojubot/process/test-support";
 import {
   firstApprovalId,
   goalInput,
   inboxOrganizationLinks,
+  readState,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
+import { test } from "./support/owner.ts";
 
 async function openInbox(page: Page) {
   const button = page
@@ -14,35 +17,36 @@ async function openInbox(page: Page) {
     await button.click();
 }
 
-const runs = { timeout: 20_000 };
-
 test("the owner turns on the worker approval policy in settings, sees it in another tab, and decides the Lead's worker requests from the Inbox", async ({
   page,
   context,
+  owner,
 }) => {
-  test.setTimeout(120_000);
   const name = "작업자 정책 E2E 조직";
   const created = await page.request.post("/api/organizations", {
     data: { name, ...goalInput },
   });
   const org = (await created.json()) as { id: string };
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
-  const approvalId = await firstApprovalId(page.request, org.id);
+  const approvalId = await firstApprovalId(owner, page.request, org.id);
   await page.request.post(api(`/approvals/${approvalId}/decision`), {
     data: { decision: "approve" },
   });
-  const workerCount = async () => {
-    const res = await page.request.get(api(""));
-    return ((await res.json()) as { agents: { role: string }[] }).agents.filter(
-      (a) => a.role === "worker"
-    ).length;
-  };
-  await expect.poll(workerCount, runs).toBe(2);
+  const workerCount = async () =>
+    (
+      await readState<{ agents: { role: string }[] }>(page.request, api(""))
+    ).agents.filter((a) => a.role === "worker").length;
+  await readUntil(
+    owner,
+    "WEB_WORKER_STATE",
+    workerCount,
+    (count) => count === 2
+  );
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/settings`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/settings`);
   const other = await context.newPage();
   await other.setViewportSize({ width: 390, height: 844 });
-  await openWithLiveEvents(other, `/orgs/${org.id}/settings`);
+  await openWithLiveEvents(owner, other, `/orgs/${org.id}/settings`);
   const policy = (p: Page) =>
     p
       .getByRole("region", { name: "승인 정책" })
@@ -70,7 +74,7 @@ test("the owner turns on the worker approval policy in settings, sees it in anot
     .filter({
       hasText: "작업자 추가 승인 정책이 켜져 있어 승인을 요청했습니다",
     });
-  await expect(requested).toHaveCount(1, runs);
+  await expect(requested).toHaveCount(1);
   expect(await workerCount()).toBe(2);
 
   const openRequest = async () => {
@@ -103,7 +107,7 @@ test("the owner turns on the worker approval policy in settings, sees it in anot
   await page.goto(`/orgs/${org.id}/chat`);
   await page.getByLabel("Lead에게 보낼 메시지").fill("작업자 추가: researcher");
   await page.getByRole("button", { name: "보내기", exact: true }).click();
-  await expect(requested).toHaveCount(2, runs);
+  await expect(requested).toHaveCount(2);
   await openRequest();
   await page.getByRole("link", { name: /원래 화면에서 자세히 보기/ }).click();
   await expect(page).toHaveURL(/\/approvals\/[0-9a-f-]{36}$/);
@@ -111,7 +115,12 @@ test("the owner turns on the worker approval policy in settings, sees it in anot
   await decision.getByRole("button", { name: "승인" }).click();
   await expect(decision).toContainText("승인됨");
   await expect(decision).toContainText("작업자가 팀에 더해졌습니다");
-  await expect.poll(workerCount, runs).toBe(3);
+  await readUntil(
+    owner,
+    "WEB_WORKER_STATE",
+    workerCount,
+    (count) => count === 3
+  );
 
   await page.goto(`/orgs/${org.id}/settings`);
   await expect(policy(page)).toBeChecked();

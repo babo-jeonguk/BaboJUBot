@@ -8,6 +8,7 @@ import {
 } from "@babojubot/contracts";
 import { createFakeProviders } from "@babojubot/runtime";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { readUntil } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import {
@@ -20,7 +21,6 @@ import {
 import {
   allOwned,
   neverAborted,
-  readUntil,
   serveTest,
   serverCalls,
   type ServedTest,

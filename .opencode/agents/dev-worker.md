@@ -686,16 +686,10 @@ permissions:
     resource: "*/apps/web/e2e/support/server-process.ts"
     effect: deny
   - action: edit
-    resource: "apps/web/e2e/support/shared-server-run/limits.ts"
+    resource: "apps/web/e2e/support/suite-context.ts"
     effect: deny
   - action: edit
-    resource: "*/apps/web/e2e/support/shared-server-run/limits.ts"
-    effect: deny
-  - action: edit
-    resource: "apps/web/e2e/support/shared-settings-run/limits.ts"
-    effect: deny
-  - action: edit
-    resource: "*/apps/web/e2e/support/shared-settings-run/limits.ts"
+    resource: "*/apps/web/e2e/support/suite-context.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/call-arming-support.ts"
@@ -738,6 +732,12 @@ permissions:
     effect: deny
   - action: edit
     resource: "*/packages/process/src/process-test-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/read-until-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/read-until-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/ready-line-support.ts"
@@ -1193,6 +1193,12 @@ permissions:
     effect: deny
   - action: edit
     resource: "*/apps/web/e2e/*"
+    effect: deny
+  - action: edit
+    resource: "apps/web/bench/*"
+    effect: deny
+  - action: edit
+    resource: "*/apps/web/bench/*"
     effect: deny
   - action: edit
     resource: "*/test-fixtures/*"

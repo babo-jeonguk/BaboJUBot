@@ -10,6 +10,7 @@
   "include": [
     "src",
     "e2e",
+    "bench",
     "test",
     "vite.config.ts",
     "vitest.config.*",

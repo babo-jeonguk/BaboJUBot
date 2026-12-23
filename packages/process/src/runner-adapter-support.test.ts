@@ -2,8 +2,9 @@ import { EventEmitter } from "node:events";
 import { expect, it } from "vitest";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { TestResourceFailure } from "./resource-owner-failure.ts";
-import { suiteRefusal } from "./runner-adapter-support.ts";
+import { roundRecord, suiteRefusal } from "./runner-adapter-support.ts";
 import { StageTimeout } from "./stage-timeout.ts";
+import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
@@ -65,6 +66,16 @@ it("refuses a tiered test file whose suite declares no context, an unreadable on
   });
   expect(judged("process", suite)).toBeUndefined();
   expect(judged("quick", suite)).toBeUndefined();
+});
+
+it("records which failure of its class ended the round, when the class tells its failures apart by code", () => {
+  const unanswered = new ProcessCheckFailure({ code: "ALIVE_UNKNOWN", pid: 7 });
+  const failures = [unanswered, new RangeError("no code")];
+  expect(roundRecord("quick", 65_000, { failures }, [])).toEqual({
+    tier: "quick",
+    runnerMs: 65_000,
+    failures: ["ProcessCheckFailure.ALIVE_UNKNOWN", "RangeError"],
+  });
 });
 
 /** 스위트 준비가 얻은 것 하나와 그 놓기의 기록. */

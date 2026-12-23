@@ -158,6 +158,8 @@ export const testSuites: TestSuite[] = [
       `src/**/*.{test,spec}.${codeFormats}`,
       `test/**/*.{test,spec}.${codeFormats}`,
     ],
+    tier: "process",
+    owner: { test: true, suite: false },
   },
   {
     name: "e2e",
@@ -165,6 +167,8 @@ export const testSuites: TestSuite[] = [
     folder: "apps/web",
     // playwright.config.ts의 testDir `e2e`와 Playwright 기본 testMatch.
     include: [`e2e/**/*.{spec,test}.${codeFormats}`],
+    tier: "process",
+    owner: { test: true, suite: true },
   },
   {
     name: "check-rules",

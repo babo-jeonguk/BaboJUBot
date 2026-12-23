@@ -1,16 +1,18 @@
 // 실제 스크린 리더 낭독은 이 검사 범위 밖이다.
 import { expect, type Locator, type Page, type Route } from "@playwright/test";
 import {
+  firstApprovalId,
   goalInput,
   inboxOrganizationLinks,
   messageAnswered,
+  readState,
   sentMessage,
 } from "./support/organization.ts";
-import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
+import { readUntil } from "@babojubot/process/test-support";
+import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
 import { heldRoutes } from "./support/route-work.ts";
 
-const runs = { timeout: 20_000 };
 const widths = [
   { name: "desktop", width: 1280, height: 800 },
   { name: "mobile", width: 390, height: 844 },
@@ -52,7 +54,7 @@ for (const size of widths) {
         `셸 이동 ${size.name} 둘째 조직`
       );
 
-      await openWithLiveEvents(page, "/");
+      await openWithLiveEvents(owner, page, "/");
       const h1 = page.getByRole("heading", { level: 1 });
       await expect(h1).toHaveCount(1);
       await expect(h1).toHaveText("연구 조직 홈");
@@ -91,15 +93,15 @@ for (const size of widths) {
       // 보낸 메시지는 그 ID로 찾는다. 가짜 Lead의 답장이 받은 글을 그대로 옮겨 적어 같은 글이 대화에 둘 생긴다.
       const transcript = page.getByRole("list", { name: "대화" });
       const posted = transcript.locator(`[data-message-id="${sent.id}"]`);
-      await expect(posted).toContainText("다른 탭에서 보낸 메시지", runs);
+      await expect(posted).toContainText("다른 탭에서 보낸 메시지");
       await expect(composer).toBeFocused();
       await expect(composer).toHaveValue("쓰는 중");
-      await messageAnswered(page.request, first.id, sent);
+      await messageAnswered(owner, page.request, first.id, sent);
       await expect(
         transcript
           .locator('[data-author="agent"]')
           .filter({ hasText: "다른 탭에서 보낸 메시지" })
-      ).toBeVisible(runs);
+      ).toBeVisible();
       await expect(posted).toContainText("다른 탭에서 보낸 메시지");
       await expect(composer).toBeFocused();
 
@@ -160,17 +162,19 @@ for (const size of widths) {
 
     test("the instruction copy tabs use one tab stop, arrow keys and linked panels, keep their focus through a live update, and keep the unsaved draft guard", async ({
       page,
+      owner,
     }) => {
       const org = await createOrganization(page, `사본 탭 ${size.name} 조직`);
       const leadId = org.agents.find((a) => a.role === "lead")!.id;
       await openWithLiveEvents(
+        owner,
         page,
         `/orgs/${org.id}/agents/${leadId}/instructions`
       );
       const tablist = page.getByRole("tablist", { name: "사본 파일" });
       const tabs = tablist.getByRole("tab");
       await expect(tabs.first()).toBeVisible();
-      await expect.poll(() => tabs.count()).toBeGreaterThanOrEqual(2);
+      await expect(tabs.nth(1)).toBeAttached();
       const count = await tabs.count();
       const afterSecond = 2 % count;
       const panel = page.getByRole("tabpanel");
@@ -248,7 +252,7 @@ for (const size of widths) {
         }
       );
       expect(saved.ok()).toBe(true);
-      await expect(revision).toHaveText(String(before + 1), runs);
+      await expect(revision).toHaveText(String(before + 1));
       await expect(tabs.nth(afterSecond)).toBeFocused();
       await page.keyboard.press("Tab");
 
@@ -271,7 +275,7 @@ for (const size of widths) {
       owner,
     }) => {
       const org = await createOrganization(page, `중단 확인 ${size.name} 조직`);
-      await openWithLiveEvents(page, `/orgs/${org.id}/dashboard`);
+      await openWithLiveEvents(owner, page, `/orgs/${org.id}/dashboard`);
       const stops: string[] = [];
       page.on("request", (r) => {
         if (r.method() === "POST" && r.url().endsWith(`/${org.id}/stop`))
@@ -336,10 +340,11 @@ for (const size of widths) {
 
 test("the docked Inbox takes focus when opened, is linked from its triggers, and returns focus to the trigger that opened it", async ({
   page,
+  owner,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const org = await createOrganization(page, "Inbox 포커스 조직");
-  await openWithLiveEvents(page, `/orgs/${org.id}`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}`);
   const panel = page.getByRole("complementary", { name: "Inbox" });
   const heading = panel.getByRole("heading", { name: "Inbox" });
 
@@ -370,7 +375,7 @@ test("the docked Inbox takes focus when opened, is linked from its triggers, and
   }
 
   await page.route("**/api/inbox", (route) => route.fulfill({ json: [] }));
-  await openWithLiveEvents(page, "/");
+  await openWithLiveEvents(owner, page, "/");
   const attention = page.getByRole("button", { name: /Inbox 열기$/ });
   await attention.focus();
   await page.keyboard.press("Enter");
@@ -384,10 +389,11 @@ test("the docked Inbox takes focus when opened, is linked from its triggers, and
 
 test("choosing the current screen in the narrow navigation sheet returns focus to the sheet button", async ({
   page,
+  owner,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const org = await createOrganization(page, "탐색 시트 재선택 조직");
-  await openWithLiveEvents(page, `/orgs/${org.id}/dashboard`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/dashboard`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(org.name);
   const opener = page.getByRole("button", { name: "탐색 열기" });
   const sheet = page.getByRole("dialog", { name: "탐색" });
@@ -400,10 +406,11 @@ test("choosing the current screen in the narrow navigation sheet returns focus t
 
 test("the narrow Inbox drawer still traps focus and returns it to its trigger", async ({
   page,
+  owner,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const org = await createOrganization(page, "Inbox drawer 조직");
-  await openWithLiveEvents(page, "/");
+  await openWithLiveEvents(owner, page, "/");
   // drawer가 열리면 바깥이 접근성 트리에서 숨으므로 트리거는 속성으로 찾는다.
   const trigger = page.locator('main button[aria-label^="Inbox · "]');
   await trigger.click();
@@ -425,7 +432,7 @@ test("the narrow Inbox drawer still traps focus and returns it to its trigger", 
   await trigger.click();
   // 공용 DB의 다른 조직 항목이나 늦게 도착한 항목으로 순서가 바뀔 수 있어, 이 조직의 항목을 조직 ID로 고른다.
   const item = inboxOrganizationLinks(drawer, org.id);
-  await expect(item).toBeVisible(runs);
+  await expect(item).toBeVisible();
   const href = await item.getAttribute("href");
   await item.click();
   await expect(drawer).toBeHidden();
@@ -442,39 +449,28 @@ test("cancelling the final completion confirmation returns focus to its button w
   page,
   owner,
 }) => {
-  test.setTimeout(120_000);
   const org = await createOrganization(page, "최종 완료 확인 조직");
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
-  let approvalId = "";
-  await expect
-    .poll(async () => {
-      const res = await page.request.get(api("/approvals"));
-      approvalId = ((await res.json()) as { id: string }[])[0]?.id ?? "";
-      return approvalId;
-    }, runs)
-    .not.toBe("");
+  const approvalId = await firstApprovalId(owner, page.request, org.id);
   await page.request.post(api(`/approvals/${approvalId}/decision`), {
     data: { decision: "approve" },
   });
-  await expect
-    .poll(async () => {
-      const res = await page.request.get(api("/tasks"));
-      return ((await res.json()) as { status: string }[]).filter(
-        (t) => t.status === "completed"
-      ).length;
-    }, runs)
-    .toBe(2);
+  await readUntil(
+    owner,
+    "WEB_TASK_STATE",
+    () => readState<{ status: string }[]>(page.request, api("/tasks")),
+    (tasks) => tasks.filter((t) => t.status === "completed").length === 2
+  );
   await page.request.post(api("/messages"), {
     data: { body: "결과 제출 부탁해요" },
   });
-  let submissionId = "";
-  await expect
-    .poll(async () => {
-      const res = await page.request.get(api("/results"));
-      submissionId = ((await res.json()) as { id: string }[])[0]?.id ?? "";
-      return submissionId;
-    }, runs)
-    .not.toBe("");
+  const [submission] = await readUntil(
+    owner,
+    "WEB_RESULT_STATE",
+    () => readState<{ id: string }[]>(page.request, api("/results")),
+    (results) => results.length > 0
+  );
+  const submissionId = submission!.id;
 
   const decisions: string[] = [];
   page.on("request", (r) => {
@@ -491,7 +487,7 @@ test("cancelling the final completion confirmation returns focus to its button w
   for (const size of widths) {
     await page.setViewportSize({ width: size.width, height: size.height });
     for (const path of paths) {
-      await openWithLiveEvents(page, path);
+      await openWithLiveEvents(owner, page, path);
       await trigger.click();
       await expect(confirm.getByRole("button", { name: "취소" })).toBeFocused();
       await page.keyboard.press("Escape");
@@ -509,20 +505,21 @@ test("cancelling the final completion confirmation returns focus to its button w
   await expect(page.getByRole("main")).toContainText("검토 대기");
 
   await page.setViewportSize({ width: 1280, height: 800 });
-  await openWithLiveEvents(page, paths[1]!);
+  await openWithLiveEvents(owner, page, paths[1]!);
   const released = heldRoutes(owner, page, "the held decision");
   const sent = owner.signal();
-  await page.route(/\/decision$/, async (route: Route) => {
-    sent.fire();
-    await released.released();
-    await route.continue();
-  });
+  await page.route(
+    (url) => url.pathname === api(`/results/${submissionId}/decision`),
+    async (route: Route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      sent.fire();
+      await released.released();
+      await route.continue();
+    }
+  );
   await trigger.click();
   await confirm.getByRole("button", { name: "최종 완료" }).click();
-  await sent.arrived(
-    pageLoad.timeout,
-    "the final completion decision was not sent"
-  );
+  await owner.wait(sent.arrived, "WEB_ROUTE_ARRIVED");
   await expect(confirm.getByRole("button", { name: "취소" })).toBeDisabled();
   await page.keyboard.press("Escape");
   await expect(confirm).toBeVisible();

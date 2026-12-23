@@ -59,6 +59,19 @@ const scriptIgnores = [
 const codeFile = new RegExp(
   `\\.(${codeFormats.slice(1, -1).replaceAll(",", "|")})$`
 );
+/** 이름이 `.test`·`.spec`·`.check`·`.bench`인 web의 시험과 그것이 쓰는 지원 모듈·Playwright 설정. */
+const webTests = [
+  `apps/web/{src,test}/**/*.{test,spec}.${codeFormats}`,
+  `apps/web/{e2e,bench}/**/*.{spec,test,check,bench}.${codeFormats}`,
+];
+const webSupport = [
+  `apps/web/{e2e,bench}/**/!(*.spec|*.test|*.check|*.bench).${codeFormats}`,
+  `apps/web/playwright*.config.${codeFormats}`,
+];
+/** 러너 시한을 바꾼 시험을 소유자가 거절하는지 보는 안쪽 시험. */
+const refusedOnPurpose = [
+  "apps/web/e2e/support/tiered-owner-run/refused-timeout/**",
+];
 const typedTestFiles = globSync(
   [...testFiles, `.agents/**/*.{test,spec}.${codeFormats}`],
   {
@@ -460,8 +473,39 @@ export default defineConfig([
     },
   },
   {
-    // fixtures는 제품이나 시험이 자식으로 띄우는 별도 프로그램이다. 그 프로세스에는 자식을 맡길 시험 소유자가 없다.
-    files: ["apps/server/test/fixtures/**"],
+    // web의 단위 시험과 Playwright 시험(안쪽 실행의 check 포함)도 같은 기다림·띄우기·등록 규칙을 받는다.
+    files: webTests,
+    plugins: { tests: testRules },
+    rules: {
+      "tests/launch-through-own-child": "error",
+      "tests/no-untiered-entry": "error",
+      "tests/owned-test-shape": "error",
+      "tests/no-tick-wait": "error",
+      "tests/no-margin-import": "error",
+      "tests/no-unsignalled-fetch": "error",
+      "tests/no-bare-schedule-wait": "error",
+      "tests/no-poll-wait": "error",
+    },
+  },
+  {
+    // Playwright 시험의 지원 모듈과 설정. 시한의 여유는 지원 모듈이 정하는 값이라 여유 규칙은 시험 파일에만 둔다.
+    files: webSupport,
+    plugins: { tests: testRules },
+    rules: {
+      "tests/launch-through-own-child": "error",
+      "tests/no-untiered-entry": "error",
+      "tests/no-tick-wait": "error",
+      "tests/no-unsignalled-fetch": "error",
+      "tests/no-bare-schedule-wait": "error",
+      "tests/no-poll-wait": "error",
+    },
+  },
+  {
+    // 제품이나 시험이 자식으로 띄우는 별도 프로그램이다. 그 프로세스에는 자식을 맡길 시험 소유자가 없다.
+    files: [
+      "apps/server/test/fixtures/**",
+      "apps/web/e2e/support/misbehaving-server.mjs",
+    ],
     rules: { "tests/launch-through-own-child": "off" },
   },
   {
@@ -479,7 +523,21 @@ export default defineConfig([
     },
   },
   {
-    files: [`apps/web/e2e/**/*.${codeFormats}`],
+    // web의 시험은 Playwright에 시한을 넘기지 않고, 지원 모듈과 설정은 티어 모듈이 준 값만 넘긴다.
+    files: webTests,
+    ignores: refusedOnPurpose,
+    plugins: { tests: testRules },
+    rules: { "tests/no-playwright-timeout-override": "error" },
+  },
+  {
+    files: webSupport,
+    plugins: { tests: testRules },
+    rules: {
+      "tests/no-playwright-timeout-override": ["error", { tierValues: true }],
+    },
+  },
+  {
+    files: [`apps/web/{e2e,bench}/**/*.${codeFormats}`],
     languageOptions: {
       parserOptions: {
         projectService,
@@ -490,6 +548,7 @@ export default defineConfig([
     rules: {
       "tests/no-one-shot-ui-read": "error",
       "tests/no-page-wide-locator": "error",
+      "tests/no-request-in-ui-poll": "error",
     },
   },
   {

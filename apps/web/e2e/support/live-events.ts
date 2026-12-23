@@ -1,7 +1,23 @@
-import { eventStreamPath, streamFrameSchema } from "@babojubot/contracts";
-import { TimeoutFailure } from "@babojubot/process";
-import { within } from "@babojubot/process/test-support";
+import {
+  attemptEach,
+  combinedFailure,
+  eventStreamPath,
+  settled,
+  streamFrameSchema,
+} from "@babojubot/contracts";
+import {
+  awaitedLater,
+  type TieredOwner,
+} from "@babojubot/process/test-cleanup";
+import { StageTimeout } from "@babojubot/process/test-support";
 import { test, type Page, type WebSocket } from "@playwright/test";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 화면을 열고 Event stream 구독이 성립하기까지. */
+    WEB_LIVE_READY: Record<string, never>;
+  }
+}
 
 export function isReadyFrame(payload: string | Buffer) {
   try {
@@ -14,31 +30,26 @@ export function isReadyFrame(payload: string | Buffer) {
 }
 
 /**
- * 화면을 처음 불러오고 구독이 성립하기까지, 그리고 새로 연 화면이 첫 데이터를 받아 처음 그리기까지의 상한.
- * 검사 대상이 아닌 공용 준비라 검사 대기와 따로 둔다. 새 context가 프로덕션 빌드를 받아 실행하므로 부하가 큰 기기에서 몇 초가 걸린다.
- * 새로 연 화면의 첫 표시 단언에는 이 상한을 주고, 그 화면에서 한 동작의 결과는 기본 대기로 본다.
- */
-export const pageLoad = { timeout: 30_000 };
-
-/**
  * 구독이 성립한 뒤의 변화는 새로고침 없이 Event로 화면에 닿는다.
  * `routeWebSocket`으로 가로챈 page에는 쓰지 않는다: 그때 보이는 socket은 route와 서버 사이의 연결이라, route가 화면에 무엇을 넘겼는지와 다르다.
  */
 export async function openWithLiveEvents(
+  owner: Pick<TieredOwner, "observe" | "wait">,
   page: Page,
-  path: string,
-  { timeout = pageLoad.timeout } = {}
+  path: string
 ) {
   await test.step(
     `${path} 화면을 열고 Event stream 구독 성립을 기다린다`,
     async () => {
       // 화면이 socket을 열기 전에 listener를 등록해야 ready frame을 놓치지 않는다.
-      const ready = eventStreamReady(page, path, timeout);
-      try {
-        await Promise.all([ready.done, page.goto(path)]);
-      } finally {
-        ready.dispose();
-      }
+      const ready = eventStreamReady(owner, page, path);
+      const opened = awaitedLater(page.goto(path));
+      await settled(Promise.all([ready.done, opened]));
+      ready.dispose();
+      // 구독이 먼저 실패해도 화면 열기를 남기고 나가지 않는다. 그 끝은 이동의 시한이 정한다.
+      const failures = await attemptEach([() => ready.done, () => opened]);
+      if (failures.length > 0)
+        throw combinedFailure(failures, `${path} 화면을 열지 못했다`);
     },
     { box: true }
   );
@@ -81,9 +92,13 @@ export class LiveEventsFailure extends Error {
 
 /**
  * 시한은 listener를 등록할 때(화면을 열기 전) 재기 시작한다. 소켓 오류·닫힘·page 닫힘은 시한을 기다리지 않고 곧바로 실패한다.
- * `dispose`는 부른 쪽이 `done`을 더 기다리지 않을 때 부른다. 듣기를 떼고, 화면 열기가 먼저 실패해 아직 끝나지 않은 기다림은 실패 없이 끝내 시한 타이머도 그때 치운다.
+ * `dispose`는 부른 쪽이 `done`을 더 기다리지 않을 때 부른다. 듣기를 떼고, 화면 열기가 먼저 실패해 아직 끝나지 않은 기다림은 실패 없이 끝낸다.
  */
-function eventStreamReady(page: Page, path: string, timeout: number) {
+function eventStreamReady(
+  owner: Pick<TieredOwner, "observe" | "wait">,
+  page: Page,
+  path: string
+) {
   const sockets = new Set<WebSocket>();
   let dispose = () => {};
   const ready = new Promise<void>((resolve, reject) => {
@@ -122,16 +137,22 @@ function eventStreamReady(page: Page, path: string, timeout: number) {
     page.on("websocket", onSocket);
     page.on("close", onPageClose);
   });
-  const done = within(
-    ready,
-    timeout,
-    `the ready frame of the event stream of ${path}`
-  ).catch((failure: unknown) => {
-    if (!(failure instanceof TimeoutFailure)) throw failure;
-    throw new LiveEventsFailure(
-      { code: "NO_READY", path, ms: timeout },
-      { cause: failure }
-    );
-  });
+  const done = owner
+    .wait(
+      owner.observe(ready, `the ready frame of the event stream of ${path}`),
+      "WEB_LIVE_READY"
+    )
+    .catch((failure: unknown) => {
+      // 본문 기한의 실패는 이 단계의 시한이 아니라 그대로 낸다.
+      if (
+        !(failure instanceof StageTimeout) ||
+        failure.stage !== "WEB_LIVE_READY"
+      )
+        throw failure;
+      throw new LiveEventsFailure(
+        { code: "NO_READY", path, ms: failure.ms },
+        { cause: failure }
+      );
+    });
   return { done, dispose: () => dispose() };
 }

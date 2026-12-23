@@ -1,36 +1,33 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { firstApprovalId, goalInput } from "./support/organization.ts";
-import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
+import { openWithLiveEvents } from "./support/live-events.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { test } from "./support/owner.ts";
 
 test("the owner watches tasks appear and complete live, reads the self-report and artifact, and comments to wake the worker", async ({
   page,
+  owner,
 }) => {
   const created = await page.request.post("/api/organizations", {
     data: { name: "작업 E2E 조직", ...goalInput },
   });
   const org = (await created.json()) as { id: string };
-  const approvalId = await firstApprovalId(page.request, org.id);
+  const approvalId = await firstApprovalId(owner, page.request, org.id);
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/tasks`);
-  await expect(page.getByRole("main")).toContainText(
-    "아직 작업이 없습니다",
-    pageLoad
-  );
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/tasks`);
+  await expect(page.getByRole("main")).toContainText("아직 작업이 없습니다");
 
   await page.request.post(
     `/api/organizations/${org.id}/approvals/${approvalId}/decision`,
     { data: { decision: "approve" } }
   );
-  // Lead와 작업자 실행 시도가 차례로 끝나야 하므로 화면 갱신을 조금 더 기다린다.
-  const runs = { timeout: 20_000 };
   const list = page.getByRole("list", { name: "작업 목록" });
   const rows = list.getByRole("link");
-  await expect(rows).toHaveCount(2, runs);
+  await expect(rows).toHaveCount(2);
   await expect(rows.nth(0)).toContainText("연구 문제 정리 1");
   await expect(rows.nth(0)).toContainText("담당 연구원 1");
   await expect(rows.nth(1)).toContainText("담당 연구원 2");
-  await expect(rows.nth(0).getByTestId("task-status")).toHaveText("완료", runs);
+  await expect(rows.nth(0).getByTestId("task-status")).toHaveText("완료");
 
   await rows.nth(0).click();
   await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]{36}$/);
@@ -55,8 +52,7 @@ test("the owner watches tasks appear and complete live, reads the self-report an
     "근거를 보강해 주세요"
   );
   await expect(thread.locator('[data-author="agent"]')).toContainText(
-    "댓글을 받았습니다",
-    runs
+    "댓글을 받았습니다"
   );
   await expect(thread.locator('[data-author="owner"]')).toContainText(
     "✓ 전달됨"
@@ -66,8 +62,14 @@ test("the owner watches tasks appear and complete live, reads the self-report an
     "완료"
   );
 
-  await page.route(`**/api/organizations/${org.id}/tasks/*/comments`, (route) =>
-    route.fulfill({ status: 500, body: "{}" })
+  const taskId = new URL(taskUrl).pathname.split("/").pop()!;
+  await page.route(
+    (url) =>
+      url.pathname === `/api/organizations/${org.id}/tasks/${taskId}/comments`,
+    (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 500, body: "{}" })
+        : route.fallback()
   );
   await comments.getByLabel("작업 댓글").fill("저장 안 될 댓글");
   await comments.getByRole("button", { name: "댓글 달기" }).click();
@@ -109,20 +111,19 @@ test("shows a missing task or artifact as not found", async ({ page }) => {
     data: { name: "없는 작업 조직", ...goalInput },
   });
   const org = (await created.json()) as { id: string };
-  // 서버가 404로 답했는지 보고, 새로 연 화면이 그것을 처음 그리기까지는 화면 로드 상한으로 기다린다.
   const notFound = async (kind: "tasks" | "artifacts", text: string) => {
     const id = crypto.randomUUID();
     const answered = awaitedLater(
       page.waitForResponse(
         (res) =>
-          res.url().endsWith(`/api/organizations/${org.id}/${kind}/${id}`) &&
-          res.status() === 404,
-        pageLoad
+          res.request().method() === "GET" &&
+          new URL(res.url()).pathname ===
+            `/api/organizations/${org.id}/${kind}/${id}`
       )
     );
-    await page.goto(`/orgs/${org.id}/${kind}/${id}`, pageLoad);
-    await answered;
-    await expect(page.getByRole("main").getByText(text)).toBeVisible(pageLoad);
+    await page.goto(`/orgs/${org.id}/${kind}/${id}`);
+    expect((await answered).status()).toBe(404);
+    await expect(page.getByRole("main").getByText(text)).toBeVisible();
   };
   await notFound("tasks", "찾을 수 없는 작업");
   await notFound("artifacts", "찾을 수 없는 산출물");

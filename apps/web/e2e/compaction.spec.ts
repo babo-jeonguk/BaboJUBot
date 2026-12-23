@@ -2,11 +2,13 @@ import { expect } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/shared-settings.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
+import { readState } from "./support/organization.ts";
 
 test("compaction inputs keep intermediate text, clamp on blur and save with defaults at 390px", async ({
   page,
   request,
   sharedSettings,
+  owner,
 }) => {
   const { leadDefault, workerDefault } = sharedSettings.initial;
   const before = { thresholdTokens: 400000, ratio: 0.9 };
@@ -15,10 +17,11 @@ test("compaction inputs keep intermediate text, clamp on blur and save with defa
   });
   expect(start.status()).toBe(200);
   const storedCompaction = async () =>
-    (await (await request.get("/api/providers")).json()).compaction;
+    (await readState<{ compaction: unknown }>(request, "/api/providers"))
+      .compaction;
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await openWithLiveEvents(page, "/settings");
+  await openWithLiveEvents(owner, page, "/settings");
   const form = page.getByRole("form", { name: "기본 프로바이더" });
   const threshold = form.getByRole("spinbutton", { name: "압축 기준" });
   const ratio = form.getByRole("spinbutton", { name: "압축 시점" });
@@ -68,13 +71,4 @@ test("compaction inputs keep intermediate text, clamp on blur and save with defa
   await expect(threshold).toHaveValue("50000");
   await expect(ratio).toHaveValue("95");
   await expectNoHorizontalOverflow(page);
-  await page.screenshot({
-    path: "/tmp/babojubot-compaction-390.png",
-    fullPage: true,
-  });
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.screenshot({
-    path: "/tmp/babojubot-compaction-1280.png",
-    fullPage: true,
-  });
 });

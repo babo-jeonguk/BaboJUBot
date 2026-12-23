@@ -11,8 +11,12 @@ export default defineConfig({
   workers: 1,
   reporter: [
     ["json", { outputFile: process.env.TIERED_OWNER_RUN_REPORT }],
-    ["./stage-lines.ts"],
+    ["../playwright-stage-lines.ts"],
   ],
   outputDir: process.env.TIERED_OWNER_RUN_OUTPUT,
+  // 시험마다 스위트 문맥을 골라 넘긴다. 주지 않으면 문맥이 없는 실행이다.
+  metadata: process.env.TIERED_OWNER_RUN_SUITE
+    ? { testSuite: JSON.parse(process.env.TIERED_OWNER_RUN_SUITE) }
+    : {},
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
 });

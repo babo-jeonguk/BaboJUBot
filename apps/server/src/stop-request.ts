@@ -3,13 +3,20 @@
 
 /** 서버 밖의 부모(apps/web/e2e/support/server-process.ts)도 같은 모양을 보낸다. */
 export const stopRequest = { type: "babojubot:stop" } as const;
+/** 멈춤 메시지를 받았다는 답. 부모는 이 답으로 멈추라는 말을 듣고 끝난 서버와 스스로 끝난 서버를 가린다. */
+export const stopReceived = { type: "babojubot:stop-received" } as const;
 
 const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 /** `send`가 있으면 부모와 이어진 IPC 채널이 있다. */
 type StopSource = {
   on(event: string, listener: (...args: unknown[]) => void): unknown;
-  send?: unknown;
+  send?(
+    message: unknown,
+    handle: undefined,
+    options: undefined,
+    answered: (error: Error | null) => void
+  ): unknown;
 };
 
 /** 같은 요청이 여러 번 올 수 있으므로 정리를 한 번만 하는 것은 받는 쪽이 맡는다. */
@@ -21,11 +28,14 @@ export function onStopRequest(
   if (!proc.send) return;
   proc.on("message", (message) => {
     if (
-      typeof message === "object" &&
-      message !== null &&
-      (message as { type?: unknown }).type === stopRequest.type
+      typeof message !== "object" ||
+      message === null ||
+      (message as { type?: unknown }).type !== stopRequest.type
     )
-      stop("stop request");
+      return;
+    // 받을 부모가 이미 없어도 정리는 한다. 오류를 받는 함수가 없으면 Node가 처리되지 않은 오류로 서버를 끝낸다.
+    proc.send?.(stopReceived, undefined, undefined, () => {});
+    stop("stop request");
   });
   proc.on("disconnect", () => stop("parent disconnected"));
 }

@@ -5,7 +5,39 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { runEnded, type RunStatus } from "@babojubot/contracts";
+import { realClock } from "@babojubot/process";
+import {
+  awaitedLater,
+  pollFor,
+  type TieredOwner,
+} from "@babojubot/process/test-cleanup";
+import { readUntil, stageTierMs } from "@babojubot/process/test-support";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 조직의 실행이 모두 끝나기까지. */
+    WEB_RUNS_SETTLED: Record<string, never>;
+    /** 실행 하나나 실행 중인 수가 정한 상태가 되기까지. */
+    WEB_RUN_STATE: Record<string, never>;
+    /** 승인 요청이 정한 수나 상태가 되기까지. */
+    WEB_APPROVAL_STATE: Record<string, never>;
+    /** 작업이 정한 수나 상태가 되기까지. */
+    WEB_TASK_STATE: Record<string, never>;
+    /** 작업자·agent가 정한 수나 상태가 되기까지. */
+    WEB_WORKER_STATE: Record<string, never>;
+    /** 결과 제출이 정한 수나 상태가 되기까지. */
+    WEB_RESULT_STATE: Record<string, never>;
+    /** 조직이 정한 단계가 되기까지. */
+    WEB_ORGANIZATION_STATE: Record<string, never>;
+    /** 메시지가 전달되고 답을 받기까지. */
+    WEB_MESSAGE_STATE: Record<string, never>;
+    /** 연구 지도의 노드·링크가 정한 상태가 되기까지. */
+    WEB_MAP_STATE: Record<string, never>;
+    /** 대화 목록이 정한 상태가 되기까지. */
+    WEB_CONVERSATION_STATE: Record<string, never>;
+  }
+}
 
 /** 조직을 만들면 가짜 Lead가 이 목표로 곧바로 초기 연구 승인을 요청한다. */
 export const goalInput = {
@@ -56,6 +88,7 @@ export function leadComposer(page: Page) {
  * 초기 연구 승인 요청이 생기지 않는다. 이어서 메시지를 보낼 spec은 이 함수로 만들어 첫 실행 시도가 끝나기를 기다린다.
  */
 export async function createSettledOrganization(
+  owner: Pick<TieredOwner, "step">,
   page: Page,
   name: string,
   input: { goal: string; completionCriteria: string } = goalInput
@@ -68,48 +101,149 @@ export async function createSettledOrganization(
     id: string;
     agents: { id: string; role: string }[];
   };
-  await runsSettled(page.request, org.id);
+  await runsSettled(owner, page.request, org.id);
   return org;
 }
 
-/**
- * 가짜 Lead 실행 시도 하나를 기다리는 상한. 깨우기 → 가짜 프로바이더 → DB → Event를 거치고, 가짜 프로바이더의 동시 실행 칸(2)을
- * 앞 spec의 조직이 쓰고 있으면 그 실행이 끝나기를 기다린다. 2 CPU에 부하를 건 기기에서 기본 5초를 넘겼다.
- * 이 대기는 실행 시도가 끝났는지만 보고, 화면 확인은 그 뒤에 기본 대기로 한다.
- */
-export const leadRun = { timeout: 30_000 } as const;
+type StateResponse = Pick<APIResponse, "status" | "json">;
+type RequestTimeout = Pick<
+  NonNullable<Parameters<APIRequestContext["get"]>[1]>,
+  "timeout"
+>;
+/** 상태를 읽는 요청. Playwright의 요청 문맥이 이 모양이다. */
+export type StateReader = {
+  get(path: string, options: RequestTimeout): Promise<StateResponse>;
+};
+/** 상태를 읽고 조직에 부탁하는 요청. */
+export type OrganizationRequest = StateReader & {
+  post(
+    path: string,
+    options: RequestTimeout & { data: unknown }
+  ): Promise<StateResponse>;
+};
 
+/** 200이 아닌 답은 아직 아닌 상태가 아니라 읽기의 실패다. */
+async function stateOf<T>(response: StateResponse, path: string): Promise<T> {
+  expect(response.status(), `GET ${path}`).toBe(200);
+  return (await response.json()) as T;
+}
+
+/** 서버의 현재 상태를 한 번 읽는다. */
+export async function readState<T>(
+  request: StateReader,
+  path: string
+): Promise<T> {
+  const response = await request.get(path, { timeout: stageTierMs.step });
+  return stateOf<T>(response, path);
+}
+
+/** 조직의 실행이 하나 이상이고 모두 완료될 때까지 기다린다. 취소나 실패로 끝난 실행은 받지 않는다. */
 export async function runsSettled(
+  owner: Pick<TieredOwner, "step">,
   request: APIRequestContext,
   organizationId: string
 ) {
-  await expect
-    .poll(async () => {
-      const list = (await (
-        await request.get(`/api/organizations/${organizationId}/runs`)
-      ).json()) as { status: string }[];
-      // 실패하면 기다리던 실행 시도들의 상태가 그대로 보이게 상태 목록을 비교한다.
-      return list.map((r) => r.status).join(",");
-    }, leadRun)
-    .toMatch(/^completed(,completed)*$/);
+  await readUntil(
+    owner,
+    "WEB_RUNS_SETTLED",
+    () =>
+      readState<{ status: RunStatus }[]>(
+        request,
+        `/api/organizations/${organizationId}/runs`
+      ),
+    (runs) =>
+      runs.length > 0 && runs.every(({ status }) => status === "completed")
+  );
+}
+
+/** 시험이 붙잡은 실행이 조직을 멈춘 뒤에도 정리의 몫 안에 끝나지 않았다. */
+export class HeldRunsFailure extends Error {
+  override readonly name = "HeldRunsFailure";
+  readonly code = "RUNS_LEFT";
+  readonly detail: { organizationId: string; runIds: string[]; ms: number };
+  constructor(detail: HeldRunsFailure["detail"]) {
+    super(
+      `조직 ${detail.organizationId}의 실행 ${detail.runIds.join(", ")}이 멈춘 뒤 ${detail.ms}ms 안에 끝나지 않았다`
+    );
+    this.detail = detail;
+  }
+}
+
+/**
+ * 가짜 프로바이더의 실행을 붙잡는 손잡이. 붙잡은 실행은 저절로 끝나지 않고 공용 서버의 동시 실행 칸을 쥐므로, 시험이 어디서 끝나든 조직을
+ * 멈추고 실행이 끝났는지 보는 일을 붙잡기 전에 소유자에 맡긴다.
+ */
+export function heldRuns(
+  owner: Pick<TieredOwner, "own">,
+  request: OrganizationRequest,
+  organizationId: string
+) {
+  const api = `/api/organizations/${organizationId}`;
+  // 멈춤, 되풀이 읽기, 마지막으로 돌던 읽기가 한 몫씩 쓴다. 몫을 하나 더 나눠, 셋이 모두 다 써도 놓기의 시한보다 먼저 끝나고
+  // 남은 실행의 ID가 드러난다.
+  const share = stageTierMs.step / 4;
+  owner.own(async (deadline) => {
+    const stopped = await deadline.within(
+      request.post(`${api}/stop`, { data: {}, timeout: share }),
+      "WEB_ORGANIZATION_STATE"
+    );
+    expect(stopped.status(), `POST ${api}/stop`).toBe(200);
+    let left: string[] = [];
+    const ended = await deadline.within(
+      pollFor<boolean>(
+        async () => {
+          const path = `${api}/runs`;
+          const runs = await stateOf<{ id: string; status: RunStatus }[]>(
+            await request.get(path, { timeout: share }),
+            path
+          );
+          left = runs.filter((r) => !runEnded(r.status)).map((r) => r.id);
+          return left.length === 0 ? true : undefined;
+        },
+        {
+          timers: realClock,
+          intervalMs: 50,
+          timeoutMs: share,
+          atLimit: () => false,
+        }
+      ),
+      "WEB_RUNS_SETTLED"
+    );
+    if (!ended)
+      throw new HeldRunsFailure({ organizationId, runIds: left, ms: share });
+  }, `stopping the runs held in organization ${organizationId}`);
+  const send = async (path: string, body: string) => {
+    const response = await request.post(`${api}${path}`, { data: { body } });
+    expect(response.status(), `POST ${path}`).toBe(201);
+  };
+  return {
+    /** 취소될 때까지 끝나지 않는 Lead 실행. */
+    holdLead: () => send("/messages", "실행 유지 연습"),
+    /** 끼워 넣은 말을 받아 답할 때까지 끝나지 않는 Lead 실행. */
+    holdLeadUntilSteered: () => send("/messages", "끼워 넣기 연습"),
+    /** 취소될 때까지 끝나지 않는, 그 작업 담당자의 실행. */
+    holdTask: (taskId: string) =>
+      send(`/tasks/${taskId}/comments`, "실행 유지 연습"),
+  };
 }
 
 /** 승인 요청이 생길 때까지만 기다리고 실행 시도가 끝났는지는 보지 않는다. 그것까지 필요하면 `runsSettled`를 함께 쓴다. */
 export async function firstApprovalId(
+  owner: Pick<TieredOwner, "step">,
   request: APIRequestContext,
   organizationId: string
 ) {
-  let approvalId = "";
-  await expect
-    .poll(async () => {
-      const res = await request.get(
+  const [first] = await readUntil(
+    owner,
+    "WEB_APPROVAL_STATE",
+    () =>
+      readState<{ id: string }[]>(
+        request,
         `/api/organizations/${organizationId}/approvals`
-      );
-      approvalId = ((await res.json()) as { id: string }[])[0]?.id ?? "";
-      return approvalId;
-    }, leadRun)
-    .not.toBe("");
-  return approvalId;
+      ),
+    (approvals) => approvals.length > 0
+  );
+  return first!.id;
 }
 
 export type SentMessage = { id: string; conversationId: string };
@@ -137,7 +271,7 @@ export async function sendingMessage(
           pathname
         )
       );
-    }, leadRun)
+    })
   );
   await send();
   return sentMessage(await posted);
@@ -145,24 +279,25 @@ export async function sendingMessage(
 
 /** 메시지 ID로 그 메시지를 찾고 그 메시지가 전달된 실행 시도의 ID로 상태를 보므로, 같은 글의 앞선 메시지나 앞서 끝난 실행 시도에 속지 않는다. */
 export async function messageAnswered(
+  owner: Pick<TieredOwner, "step">,
   request: APIRequestContext,
   organizationId: string,
   sent: SentMessage
 ) {
   const api = `/api/organizations/${organizationId}`;
-  await expect
-    .poll(async () => {
-      const { messages } = (await (
-        await request.get(
-          `${api}/conversations/${sent.conversationId}/messages`
-        )
-      ).json()) as {
+  await readUntil(
+    owner,
+    "WEB_MESSAGE_STATE",
+    async () => {
+      const { messages } = await readState<{
         messages: { id: string; deliveredToRunId: string | null }[];
-      };
+      }>(request, `${api}/conversations/${sent.conversationId}/messages`);
       const runId = messages.find((m) => m.id === sent.id)?.deliveredToRunId;
       if (!runId) return "not delivered";
-      const run = await request.get(`${api}/runs/${runId}`);
-      return ((await run.json()) as { status: string }).status;
-    }, leadRun)
-    .toBe("completed");
+      return (
+        await readState<{ status: RunStatus }>(request, `${api}/runs/${runId}`)
+      ).status;
+    },
+    (status) => status === "completed"
+  );
 }

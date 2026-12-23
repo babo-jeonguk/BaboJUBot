@@ -1,5 +1,9 @@
 import { expect, type Page } from "@playwright/test";
-import { goalInput, leadRun } from "./support/organization.ts";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import {
+  createSettledOrganization,
+  readState,
+} from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
 import { heldRoutes } from "./support/route-work.ts";
@@ -13,23 +17,13 @@ type Recovery = {
   since: string;
 } | null;
 
-async function createOrganization(page: Page, name: string) {
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  expect(created.status()).toBe(201);
-  const org = (await created.json()) as {
-    id: string;
-    agents: { id: string; role: string }[];
-  };
+async function createOrganization(
+  owner: Pick<TieredOwner, "step">,
+  page: Page,
+  name: string
+) {
   // 생성으로 깨어난 Lead의 실행 시도가 끝난 뒤로는 이 시험이 보낸 메시지만 상세를 다시 부른다.
-  await expect
-    .poll(async () => {
-      const res = await page.request.get(`/api/organizations/${org.id}/runs`);
-      const list = (await res.json()) as { status: string }[];
-      return list.length > 0 && list.every((r) => r.status === "completed");
-    }, leadRun)
-    .toBe(true);
+  const org = await createSettledOrganization(owner, page, name);
   return { id: org.id, leadId: org.agents.find((a) => a.role === "lead")!.id };
 }
 
@@ -37,7 +31,7 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
   page,
   owner,
 }) => {
-  const org = await createOrganization(page, "복구 멈춤 E2E 조직");
+  const org = await createOrganization(owner, page, "복구 멈춤 E2E 조직");
   const agentPath = `/api/organizations/${org.id}/agents/${org.leadId}`;
   let recovery: Recovery = {
     state: "blocked",
@@ -45,7 +39,7 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
     since: new Date().toISOString(),
   };
   const detail = async () => ({
-    ...((await (await page.request.get(agentPath)).json()) as object),
+    ...(await readState<object>(page.request, agentPath)),
     recovery,
   });
   let recoverRequests = 0;
@@ -53,11 +47,15 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
 
   await page.route(
     (url) => url.pathname === agentPath,
-    async (route) => route.fulfill({ status: 200, json: await detail() })
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      await route.fulfill({ status: 200, json: await detail() });
+    }
   );
   await page.route(
     (url) => url.pathname === `${agentPath}/recover`,
     async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
       recoverRequests++;
       await held.released();
       recovery = { ...recovery!, state: "retrying" };
@@ -65,7 +63,7 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
     }
   );
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/agents/${org.leadId}`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents/${org.leadId}`);
   const control = page.getByRole("region", { name: "에이전트 제어" });
   const notice = control.getByRole("status", { name: "실행 복구" });
   await expect(notice).toContainText("실행 복구가 멈췄습니다");

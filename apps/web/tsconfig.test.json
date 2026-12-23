@@ -2,6 +2,7 @@
   "extends": "./tsconfig.json",
   "include": [
     "e2e",
+    "bench",
     "test",
     "src/**/*.test.*",
     "src/**/*.spec.*",

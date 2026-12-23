@@ -3,10 +3,18 @@ import {
   QueryObserver,
   type QueryKey,
 } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test } from "vitest";
 import { writeMutationResult } from "./mutation-cache.ts";
 import { queryKeys } from "./api.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 붙잡을 조회가 시작되기까지. */
+    HELD_FETCH_REACHED: Record<string, never>;
+  }
+}
 
 type Summary = { id: string; unread: boolean };
 
@@ -22,17 +30,17 @@ function deferred<T>() {
 }
 
 let client: QueryClient;
-const unsubscribes: (() => void)[] = [];
+
+const owner = testFolders({ tier: "quick" });
 
 beforeEach(() => {
-  client = new QueryClient({
+  const made = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
-});
-
-afterEach(() => {
-  for (const off of unsubscribes.splice(0)) off();
-  client.clear();
+  owner.restore(() => {
+    made.clear();
+  }, "the query client");
+  client = made;
 });
 
 /**
@@ -52,10 +60,19 @@ async function startHeldFetch<T>(queryKey: QueryKey) {
       return response.promise;
     },
   });
-  unsubscribes.push(observer.subscribe(() => {}));
+  const unsubscribe = observer.subscribe(() => {});
+  owner.restore(() => {
+    unsubscribe();
+  }, "the observer of the held fetch");
   // 처음 불러오는 key는 observer가 붙으며 출발한 조회에 합류하고, 데이터가 있어 스스로 조회하지 않는 key는 새로 출발시킨다.
   const settled = awaitedLater(observer.refetch());
-  await reached.promise;
+  await owner.wait(
+    owner.observe(reached.promise, "the held fetch"),
+    "HELD_FETCH_REACHED",
+    {
+      unless: owner.observe(settled, "the refetch"),
+    }
+  );
   expect(client.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
   return {
     observer,

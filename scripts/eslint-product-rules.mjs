@@ -723,6 +723,7 @@ export const processNonLaunchers = [
   "readyLine",
   "OutputLines",
   "lineMatching",
+  "readUntil",
   "untilExited",
   "within",
   "withinDeadline",

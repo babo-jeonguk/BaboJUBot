@@ -3,6 +3,7 @@ import {
   goalInput,
   leadComposer,
   messageAnswered,
+  readState,
   runsSettled,
   sendingMessage,
 } from "./support/organization.ts";
@@ -64,6 +65,7 @@ test("keeps a draft edited while the previous message is being sent", async ({
 
 test("talking to the Lead shows its reply, the run in activity and run detail, and the Lead's recent runs", async ({
   page,
+  owner,
 }) => {
   const created = await page.request.post("/api/organizations", {
     data: { name: "대화 E2E 조직", ...goalInput },
@@ -71,8 +73,8 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
   expect(created.status()).toBe(201);
   const org = (await created.json()) as { id: string };
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
-  await runsSettled(page.request, org.id);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
+  await runsSettled(owner, page.request, org.id);
   const conversation = page.getByRole("list", { name: "대화" });
   await expect(conversation.locator('[data-author="agent"]')).toContainText(
     "초기 연구 승인을 요청했습니다"
@@ -83,32 +85,29 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
     page.getByRole("button", { name: "보내기", exact: true }).click()
   );
 
-  await messageAnswered(page.request, org.id, asked);
+  await messageAnswered(owner, page.request, org.id, asked);
   const reply = conversation
     .locator('[data-author="agent"]')
     .filter({ hasText: "데이터셋은 무엇을 쓸 계획인가요" });
   await expect(reply).toBeVisible();
   await expect(input).toHaveValue("");
-  const owner = conversation.locator('[data-author="owner"]');
-  await expect(owner.getByRole("link", { name: "✓ 전달됨" })).toBeVisible();
+  const ownerMessages = conversation.locator('[data-author="owner"]');
+  await expect(
+    ownerMessages.getByRole("link", { name: "✓ 전달됨" })
+  ).toBeVisible();
 
   const sections = page.getByRole("navigation", { name: "조직 화면" });
   await sections.getByRole("link", { name: "활동" }).click();
   const stream = page.getByRole("list", { name: "활동 stream" });
   // 실행 시도 완료·도구 호출 문구는 생성으로 깨어난 앞선 실행 시도에도 있어, 이번 실행 시도의 줄은 ID로 고른다.
-  let replyRunId = "";
-  await expect
-    .poll(
-      async () => {
-        const [latest] = (await (
-          await page.request.get(`/api/organizations/${org.id}/runs`)
-        ).json()) as { id: string; status: string }[];
-        replyRunId = latest?.id ?? "";
-        return latest?.status;
-      },
-      { timeout: 15_000 }
-    )
-    .toBe("completed");
+  const { messages } = await readState<{
+    messages: { id: string; deliveredToRunId: string | null }[];
+  }>(
+    page.request,
+    `/api/organizations/${org.id}/conversations/${asked.conversationId}/messages`
+  );
+  const replyRunId = messages.find((m) => m.id === asked.id)?.deliveredToRunId;
+  expect(replyRunId).toBeTruthy();
   const replyEvents = stream.getByRole("listitem").filter({
     has: page.locator(`a[href="/orgs/${org.id}/runs/${replyRunId}"]`),
   });

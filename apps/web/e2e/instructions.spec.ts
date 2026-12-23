@@ -1,13 +1,15 @@
-import { expect, test, type Page } from "@playwright/test";
-import { goalInput } from "./support/organization.ts";
+import { expect, type Page } from "@playwright/test";
+import { goalInput, readState } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { test } from "./support/owner.ts";
 
 type Copy = { id: string; path: string; content: string; revision: number };
 
 test("the owner edits an agent's Role copy, keeps the draft through a failure, a file switch and a conflict, and reads the old revision while another tab follows live", async ({
   page,
   context,
+  owner,
 }) => {
   const created = await page.request.post("/api/organizations", {
     data: { name: "사본 편집 E2E 조직", ...goalInput },
@@ -20,13 +22,14 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
   const api = `/api/organizations/${org.id}/agents/${leadId}/instructions`;
   const copies = async () =>
-    ((await (await page.request.get(api)).json()) as { copies: Copy[] }).copies;
+    (await readState<{ copies: Copy[] }>(page.request, api)).copies;
   const original = (await copies()).find((c) => c.path === "AGENTS.md")!;
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/agents/${leadId}`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents/${leadId}`);
   const other = await context.newPage();
   await other.setViewportSize({ width: 390, height: 844 });
   await openWithLiveEvents(
+    owner,
     other,
     `/orgs/${org.id}/agents/${leadId}/instructions`
   );
@@ -86,15 +89,18 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   await expect(editor).toHaveValue(edited);
 
   let failed = false;
-  await page.route(`**${api}/*`, (route) => {
-    if (failed || route.request().method() !== "PUT") return route.continue();
-    failed = true;
-    return route.fulfill({
-      status: 500,
-      contentType: "application/json",
-      body: '{"error":{"code":"internal"}}',
-    });
-  });
+  await page.route(
+    (url) => url.pathname === `${api}/${original.id}`,
+    (route) => {
+      if (failed || route.request().method() !== "PUT") return route.fallback();
+      failed = true;
+      return route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: '{"error":{"code":"internal"}}',
+      });
+    }
+  );
   const save = section(page).getByRole("button", { name: "저장", exact: true });
   await save.click();
   await expect(section(page).getByRole("alert")).toContainText(

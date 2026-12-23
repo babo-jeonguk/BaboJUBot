@@ -51,6 +51,7 @@ export {
   type FailureKind,
 } from "./failure-match.ts";
 
+export { readUntil } from "./read-until-support.ts";
 export { cleanupAnswerMs } from "./supervisor.ts";
 export { endLimitMs } from "./supervised.ts";
 export {

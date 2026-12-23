@@ -3,10 +3,10 @@ import {
   QueryClient,
   QueryObserver,
 } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createLiveRefresh } from "./live-refresh.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { sameAs } from "@babojubot/process/testing";
+import { sameAs, testFolders } from "@babojubot/process/testing";
 
 /**
  * 조회 하나의 가짜 서버. 응답 내용(`version`)은 요청이 시작될 때 고정되고, 응답은 `release`로 하나씩 돌려준다.
@@ -38,8 +38,10 @@ function fakeServer() {
       );
     },
     async release(ok = true) {
-      await vi.waitFor(() => expect(gates.length).toBeGreaterThan(0));
-      const gate = gates.shift()!;
+      // 아직 시작하지 않은 조회는 예약된 타이머가 시작한다. 다 돌려도 없으면 놓아줄 조회가 없는 것이라 바로 실패한다.
+      if (gates.length === 0) await flush();
+      const gate = gates.shift();
+      if (!gate) throw new Error("no request is waiting for its response");
       if (ok) gate.settle();
       else gate.fail();
       await flush();
@@ -58,33 +60,43 @@ async function flush() {
 }
 
 let client: QueryClient;
-let cleanups: (() => void)[];
+
+const owner = testFolders({ tier: "quick" });
 
 beforeEach(() => {
+  // 되돌리기는 늦게 맡긴 것부터 돈다: 구독과 새로고침, client, 연결 상태, 시계, 대역 차례다.
+  owner.restore(() => {
+    vi.restoreAllMocks();
+  }, "the mocks");
+  owner.restore(() => {
+    vi.useRealTimers();
+  }, "the clock");
+  owner.restore(() => {
+    onlineManager.setOnline(true);
+  }, "the connection state");
   vi.useFakeTimers();
   // 조회 캐시 정리 타이머(기본 5분)는 두지 않는다. 남은 타이머를 다 돌리는 flush가 보는 화면 없는 조회를 지우지 않게 한다.
-  client = new QueryClient({
+  const made = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
   // 온라인 복귀 때 멈춘 조회를 이어가려면 앱처럼 client가 mount돼 있어야 한다.
-  client.mount();
-  cleanups = [];
-});
-
-afterEach(() => {
-  cleanups.forEach((cleanup) => cleanup());
-  client.clear();
-  client.unmount();
-  onlineManager.setOnline(true);
-  vi.useRealTimers();
-  vi.restoreAllMocks();
+  owner.restore(() => {
+    made.unmount();
+  }, "the mounted query client");
+  made.mount();
+  owner.restore(() => {
+    made.clear();
+  }, "the query client's cache");
+  client = made;
 });
 
 /** 화면이 조회를 보고 있는 상태(active observer)를 만든다. 첫 조회가 바로 시작된다. */
 function observe(queryKey: readonly unknown[], queryFn: () => Promise<number>) {
   const observer = new QueryObserver(client, { queryKey, queryFn });
   const unsubscribe = observer.subscribe(() => {});
-  cleanups.push(unsubscribe);
+  owner.restore(() => {
+    unsubscribe();
+  }, "an observed query");
   return unsubscribe;
 }
 
@@ -94,7 +106,9 @@ function startLiveRefresh() {
   const live = createLiveRefresh(client, {
     onQueued: (hashes) => queuedSeen.push(hashes),
   });
-  cleanups.push(live.dispose);
+  owner.restore(() => {
+    live.dispose();
+  }, "the live refresh");
   return live;
 }
 
@@ -282,7 +296,10 @@ describe("live refresh", () => {
         },
       },
     });
-    cleanups.push(observer.subscribe(() => {}));
+    const unsubscribe = observer.subscribe(() => {});
+    owner.restore(() => {
+      unsubscribe();
+    }, "a query with its own live refresh");
     await server.release();
     const live = startLiveRefresh();
 
@@ -320,7 +337,10 @@ describe("live refresh", () => {
         },
       },
     });
-    cleanups.push(observer.subscribe(() => {}));
+    const unsubscribe = observer.subscribe(() => {});
+    owner.restore(() => {
+      unsubscribe();
+    }, "a query with its own live refresh");
     await server.release();
     const live = startLiveRefresh();
 

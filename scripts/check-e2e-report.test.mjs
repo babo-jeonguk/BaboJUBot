@@ -73,54 +73,30 @@ function report(tests, { errors = [], shard } = {}) {
   };
 }
 
-const perf = "research-map-perf.spec.ts";
-const perfTitle =
-  "research map performance across node counts, secondary link ratios and widths";
-const perfReason = "MAP_PERF=1일 때만 측정한다";
 const helper = "support/server-process.spec.ts";
 const helperTitle =
   "a server that ends before it is ready and whose folder cannot be removed reports both failures";
 const helperReason = "Windows에서는 폴더 권한으로 삭제를 막을 수 없다";
 // 판정이 예상하는 spec. 실제 목록(expectedSpecs)과 따로 두어 시험이 디스크의 spec 수에 묶이지 않게 한다.
-const specs = ["home.spec.ts", helper, "support/shared-settings.spec.ts", perf];
+const specs = ["home.spec.ts", helper, "support/shared-settings.spec.ts"];
 const allPassing = () => [
   passing("home.spec.ts"),
   passing(helper),
   passing(helper, helperTitle),
   passing("support/shared-settings.spec.ts"),
-  skipped(perf, perfTitle, perfReason),
 ];
 test("accepts a run where every expected spec ran and passed", () => {
   assert.deepEqual(judge(report(allPassing()), { os: "linux", specs }), {
     summary: {
-      total: 5,
+      total: 4,
       passed: 4,
       failed: 0,
       flaky: 0,
-      skipped: 1,
+      skipped: 0,
     },
-    skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+    skips: [],
     problems: [],
   });
-});
-
-test("accepts the performance measurement skipped for its stated reason on every system", () => {
-  for (const os of ["linux", "windows"])
-    assert.deepEqual(
-      judge(report(allPassing()), { os, specs }),
-      {
-        summary: {
-          total: 5,
-          passed: 4,
-          failed: 0,
-          flaky: 0,
-          skipped: 1,
-        },
-        skips: [`${perf} › ${perfTitle}: ${perfReason}`],
-        problems: [],
-      },
-      os
-    );
 });
 
 test("keeps a run error record in the verdict", () => {
@@ -132,8 +108,8 @@ test("keeps a run error record in the verdict", () => {
       { os: "linux", specs }
     ),
     {
-      summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
-      skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+      summary: { total: 4, passed: 4, failed: 0, flaky: 0, skipped: 0 },
+      skips: [],
       problems: [
         {
           code: "RUN_ERROR",
@@ -149,11 +125,8 @@ test("accepts the helper's folder permission check skipped on Windows for its st
     t.title === helperTitle ? skipped(helper, helperTitle, helperReason) : t
   );
   const expected = {
-    summary: { total: 5, passed: 3, failed: 0, flaky: 0, skipped: 2 },
-    skips: [
-      `${helper} › ${helperTitle}: ${helperReason}`,
-      `${perf} › ${perfTitle}: ${perfReason}`,
-    ],
+    summary: { total: 4, passed: 3, failed: 0, flaky: 0, skipped: 1 },
+    skips: [`${helper} › ${helperTitle}: ${helperReason}`],
     problems: [],
   };
   assert.deepEqual(judge(report(tests), { os: "windows", specs }), expected);
@@ -174,7 +147,6 @@ test("reads the expected specs from the E2E folder", () => {
     "home.spec.ts",
     "support/shared-settings.spec.ts",
     "support/server-process.spec.ts",
-    perf,
   ])
     assert.ok(found.includes(spec), `${spec} in ${found.join(", ")}`);
   assert.ok(found.every((spec) => spec.endsWith(".spec.ts")));
@@ -191,8 +163,8 @@ const rejected = [
       ...allPassing(),
       { ...passing("home.spec.ts", "b"), status: "unexpected" },
     ],
-    summary: { total: 6, passed: 4, failed: 1, flaky: 0, skipped: 1 },
-    skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+    summary: { total: 5, passed: 4, failed: 1, flaky: 0, skipped: 0 },
+    skips: [],
     problems: [{ code: "TEST_FAILED", file: "home.spec.ts", title: "b" }],
   },
   {
@@ -201,15 +173,15 @@ const rejected = [
       ...allPassing(),
       { ...passing("home.spec.ts", "b"), status: "flaky" },
     ],
-    summary: { total: 6, passed: 4, failed: 0, flaky: 1, skipped: 1 },
-    skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+    summary: { total: 5, passed: 4, failed: 0, flaky: 1, skipped: 0 },
+    skips: [],
     problems: [{ code: "TEST_FLAKY", file: "home.spec.ts", title: "b" }],
   },
   {
     name: "a skip without the stated reason",
     tests: [...allPassing(), skipped("home.spec.ts", "b", "later")],
-    summary: { total: 6, passed: 4, failed: 0, flaky: 0, skipped: 2 },
-    skips: ["home.spec.ts › b: later", `${perf} › ${perfTitle}: ${perfReason}`],
+    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
+    skips: ["home.spec.ts › b: later"],
     problems: [
       {
         code: "UNEXPECTED_SKIP",
@@ -221,39 +193,31 @@ const rejected = [
     ],
   },
   {
-    name: "the performance file skipped for another reason",
-    tests: replace(perfTitle, skipped(perf, perfTitle, "flaky")),
-    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
-    skips: [`${perf} › ${perfTitle}: flaky`],
+    name: "the Windows-only skip for another reason",
+    tests: replace(helperTitle, skipped(helper, helperTitle, "flaky")),
+    os: "windows",
+    summary: { total: 4, passed: 3, failed: 0, flaky: 0, skipped: 1 },
+    skips: [`${helper} › ${helperTitle}: flaky`],
     problems: [
       {
         code: "UNEXPECTED_SKIP",
-        file: perf,
-        title: perfTitle,
-        os: "linux",
+        file: helper,
+        title: helperTitle,
+        os: "windows",
         reasons: ["flaky"],
       },
-      { code: "SPEC_PASSED_NO_TEST", spec: perf },
     ],
   },
   {
-    name: "another test of the performance file skipped for its reason",
-    tests: [...allPassing(), skipped(perf, "another measurement", perfReason)],
-    summary: { total: 6, passed: 4, failed: 0, flaky: 0, skipped: 2 },
-    skips: [
-      `${perf} › ${perfTitle}: ${perfReason}`,
-      `${perf} › another measurement: ${perfReason}`,
-    ],
-    problems: [
-      {
-        code: "UNEXPECTED_SKIP",
-        file: perf,
-        title: "another measurement",
-        os: "linux",
-        reasons: [perfReason],
-      },
-      { code: "SPEC_PASSED_NO_TEST", spec: perf },
-    ],
+    name: "a spec with nothing but its allowed skip",
+    tests: replace(
+      helperTitle,
+      skipped(helper, helperTitle, helperReason)
+    ).filter((t) => t.file !== helper || t.title === helperTitle),
+    os: "windows",
+    summary: { total: 3, passed: 2, failed: 0, flaky: 0, skipped: 1 },
+    skips: [`${helper} › ${helperTitle}: ${helperReason}`],
+    problems: [{ code: "SPEC_PASSED_NO_TEST", spec: helper }],
   },
   // 실패 예정(test.fail)으로 표시한 시험은 실패해도 결과 상태가 expected다. 기대 상태와 주석으로 거부한다.
   {
@@ -266,8 +230,8 @@ const rejected = [
         annotations: [{ type: "fail" }],
       },
     ],
-    summary: { total: 6, passed: 4, failed: 0, flaky: 0, skipped: 1 },
-    skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 0 },
+    skips: [],
     problems: [
       {
         code: "EXPECTED_STATUS",
@@ -284,8 +248,8 @@ const rejected = [
       ...allPassing(),
       { ...passing("home.spec.ts", "b"), expectedStatus: "failed" },
     ],
-    summary: { total: 6, passed: 4, failed: 0, flaky: 0, skipped: 1 },
-    skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 0 },
+    skips: [],
     problems: [
       {
         code: "EXPECTED_STATUS",
@@ -302,8 +266,8 @@ const rejected = [
       ...allPassing(),
       { ...passing("home.spec.ts", "b"), expectedStatus: "timedOut" },
     ],
-    summary: { total: 6, passed: 4, failed: 0, flaky: 0, skipped: 1 },
-    skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 0 },
+    skips: [],
     problems: [
       {
         code: "EXPECTED_STATUS",
@@ -320,8 +284,8 @@ const rejected = [
       ...allPassing(),
       { ...passing("home.spec.ts", "b"), annotations: [{ type: "fail" }] },
     ],
-    summary: { total: 6, passed: 4, failed: 0, flaky: 0, skipped: 1 },
-    skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 0 },
+    skips: [],
     problems: [
       {
         code: "EXPECTED_STATUS",
@@ -342,18 +306,14 @@ const rejected = [
       { code: "SPEC_DID_NOT_RUN", spec: "home.spec.ts" },
       { code: "SPEC_DID_NOT_RUN", spec: helper },
       { code: "SPEC_DID_NOT_RUN", spec: "support/shared-settings.spec.ts" },
-      { code: "SPEC_DID_NOT_RUN", spec: perf },
     ],
   },
   {
     name: "the Windows-only skip on Linux",
     tests: replace(helperTitle, skipped(helper, helperTitle, helperReason)),
     os: "linux",
-    summary: { total: 5, passed: 3, failed: 0, flaky: 0, skipped: 2 },
-    skips: [
-      `${helper} › ${helperTitle}: ${helperReason}`,
-      `${perf} › ${perfTitle}: ${perfReason}`,
-    ],
+    summary: { total: 4, passed: 3, failed: 0, flaky: 0, skipped: 1 },
+    skips: [`${helper} › ${helperTitle}: ${helperReason}`],
     problems: [
       {
         code: "UNEXPECTED_SKIP",
@@ -368,11 +328,8 @@ const rejected = [
     name: "the Windows reason on another test of the same file",
     tests: [...allPassing(), skipped(helper, "another check", helperReason)],
     os: "windows",
-    summary: { total: 6, passed: 4, failed: 0, flaky: 0, skipped: 2 },
-    skips: [
-      `${helper} › another check: ${helperReason}`,
-      `${perf} › ${perfTitle}: ${perfReason}`,
-    ],
+    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
+    skips: [`${helper} › another check: ${helperReason}`],
     problems: [
       {
         code: "UNEXPECTED_SKIP",
@@ -390,11 +347,8 @@ const rejected = [
       skipped(`other/${helper}`, helperTitle, helperReason),
     ],
     os: "windows",
-    summary: { total: 6, passed: 4, failed: 0, flaky: 0, skipped: 2 },
-    skips: [
-      `${perf} › ${perfTitle}: ${perfReason}`,
-      `other/${helper} › ${helperTitle}: ${helperReason}`,
-    ],
+    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
+    skips: [`other/${helper} › ${helperTitle}: ${helperReason}`],
     problems: [
       {
         code: "UNEXPECTED_SKIP",
@@ -411,8 +365,8 @@ const rejected = [
     tests: allPassing().filter(
       (t) => t.file !== "support/shared-settings.spec.ts"
     ),
-    summary: { total: 4, passed: 3, failed: 0, flaky: 0, skipped: 1 },
-    skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+    summary: { total: 3, passed: 3, failed: 0, flaky: 0, skipped: 0 },
+    skips: [],
     problems: [
       {
         code: "SPEC_DID_NOT_RUN",
@@ -424,20 +378,17 @@ const rejected = [
     name: "a spec whose every test was skipped",
     tests: [
       ...allPassing().filter((t) => t.file !== "home.spec.ts"),
-      skipped("home.spec.ts", "works", perfReason),
+      skipped("home.spec.ts", "works", helperReason),
     ],
-    summary: { total: 5, passed: 3, failed: 0, flaky: 0, skipped: 2 },
-    skips: [
-      `${perf} › ${perfTitle}: ${perfReason}`,
-      `home.spec.ts › works: ${perfReason}`,
-    ],
+    summary: { total: 4, passed: 3, failed: 0, flaky: 0, skipped: 1 },
+    skips: [`home.spec.ts › works: ${helperReason}`],
     problems: [
       {
         code: "UNEXPECTED_SKIP",
         file: "home.spec.ts",
         title: "works",
         os: "linux",
-        reasons: [perfReason],
+        reasons: [helperReason],
       },
       { code: "SPEC_PASSED_NO_TEST", spec: "home.spec.ts" },
     ],
@@ -445,8 +396,8 @@ const rejected = [
   {
     name: "a spec the E2E folder does not have",
     tests: [...allPassing(), passing("gone.spec.ts")],
-    summary: { total: 6, passed: 5, failed: 0, flaky: 0, skipped: 1 },
-    skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+    summary: { total: 5, passed: 5, failed: 0, flaky: 0, skipped: 0 },
+    skips: [],
     problems: [{ code: "SPEC_OUTSIDE", file: "gone.spec.ts" }],
   },
   {
@@ -454,8 +405,8 @@ const rejected = [
     tests: allPassing(),
     os: "linux",
     options: { errors: [{ message: "공용 E2E 서버가 정리에 실패했다" }] },
-    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
-    skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+    summary: { total: 4, passed: 4, failed: 0, flaky: 0, skipped: 0 },
+    skips: [],
     problems: [
       {
         code: "RUN_ERROR",
@@ -498,18 +449,15 @@ test("judges shard reports together, with any spec in either shard", () => {
     report(rest, { shard: { current: 2, total: 2 } }),
   ];
   assert.deepEqual(judge(combine(shards), { os: "linux", specs }), {
-    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
-    skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+    summary: { total: 4, passed: 4, failed: 0, flaky: 0, skipped: 0 },
+    skips: [],
     problems: [],
   });
   assert.deepEqual(
     judge(combine([shards[1], shards[1]]), { os: "linux", specs }),
     {
-      summary: { total: 8, passed: 6, failed: 0, flaky: 0, skipped: 2 },
-      skips: [
-        `${perf} › ${perfTitle}: ${perfReason}`,
-        `${perf} › ${perfTitle}: ${perfReason}`,
-      ],
+      summary: { total: 6, passed: 6, failed: 0, flaky: 0, skipped: 0 },
+      skips: [],
       problems: [
         {
           code: "SHARD_SPLIT_MISMATCH",
@@ -530,10 +478,6 @@ test("judges shard reports together, with any spec in either shard", () => {
           code: "SHARD_OVERLAP",
           key: `support/shared-settings.spec.ts:1:1 › works`,
         },
-        {
-          code: "SHARD_OVERLAP",
-          key: `${perf}:1:1 › ${perfTitle}`,
-        },
         { code: "SPEC_DID_NOT_RUN", spec: "home.spec.ts" },
       ],
     }
@@ -547,26 +491,27 @@ test("judges shard reports together, with any spec in either shard", () => {
       { os: "linux", specs }
     ),
     {
-      summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
-      skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+      summary: { total: 4, passed: 4, failed: 0, flaky: 0, skipped: 0 },
+      skips: [],
       problems: [{ code: "SHARD_PASSED_NO_TEST", index: 2 }],
     }
   );
-  const perfOnly = allPassing().filter((t) => t.file === perf);
   assert.deepEqual(
     judge(
       combine([
         report(
-          allPassing().filter((t) => t.file !== perf),
+          allPassing().filter((t) => t.title !== helperTitle),
           { shard: { current: 1, total: 2 } }
         ),
-        report(perfOnly, { shard: { current: 2, total: 2 } }),
+        report([skipped(helper, helperTitle, helperReason)], {
+          shard: { current: 2, total: 2 },
+        }),
       ]),
-      { os: "linux", specs }
+      { os: "windows", specs }
     ),
     {
-      summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
-      skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+      summary: { total: 4, passed: 3, failed: 0, flaky: 0, skipped: 1 },
+      skips: [`${helper} › ${helperTitle}: ${helperReason}`],
       problems: [{ code: "SHARD_PASSED_NO_TEST", index: 2 }],
     }
   );
@@ -599,8 +544,8 @@ test("judges shard reports together, with any spec in either shard", () => {
         { os: "linux", specs }
       ),
       {
-        summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
-        skips: [`${perf} › ${perfTitle}: ${perfReason}`],
+        summary: { total: 4, passed: 4, failed: 0, flaky: 0, skipped: 0 },
+        skips: [],
         problems: [
           {
             code: "SHARD_SPLIT_MISMATCH",
@@ -616,7 +561,6 @@ test("judges shard reports together, with any spec in either shard", () => {
     problems: [
       { code: "SPEC_DID_NOT_RUN", spec: helper },
       { code: "SPEC_DID_NOT_RUN", spec: "support/shared-settings.spec.ts" },
-      { code: "SPEC_DID_NOT_RUN", spec: perf },
     ],
   });
 });
@@ -801,10 +745,7 @@ test("renders each refusal of the E2E report checker as its stderr text", () => 
   );
 });
 
-const everySpec = () =>
-  expectedSpecs().flatMap((file) =>
-    file === perf ? [skipped(perf, perfTitle, perfReason)] : [passing(file)]
-  );
+const everySpec = () => expectedSpecs().map((file) => passing(file));
 const script = fileURLToPath(
   new URL("./check-e2e-report.mjs", import.meta.url)
 );
@@ -835,13 +776,12 @@ ownedTest(
       };
     };
     const total = everySpec().length;
-    const skippedLine = `skipped: ${perf} › ${perfTitle}: ${perfReason}\n`;
     assert.deepEqual(
       run(JSON.stringify(report(everySpec())), "--os", "linux"),
       {
         status: 0,
         signal: null,
-        stdout: `E2E on linux: ${total} tests, ${total - 1} passed, 0 failed, 0 flaky, 1 skipped\n${skippedLine}`,
+        stdout: `E2E on linux: ${total} tests, ${total} passed, 0 failed, 0 flaky, 0 skipped\n`,
         stderr: "",
       }
     );
@@ -859,7 +799,7 @@ ownedTest(
       {
         status: 1,
         signal: null,
-        stdout: `E2E on linux: ${total + 1} tests, ${total - 1} passed, 1 failed, 0 flaky, 1 skipped\n${skippedLine}`,
+        stdout: `E2E on linux: ${total + 1} tests, ${total} passed, 1 failed, 0 flaky, 0 skipped\n`,
         stderr: renderCheck([
           { code: "TEST_FAILED", file: "home.spec.ts", title: "b" },
         ]),
@@ -912,7 +852,11 @@ ownedTest(
     );
     writeFileSync(
       other,
-      JSON.stringify(report(rest, { shard: { current: 2, total: 2 } }))
+      JSON.stringify(
+        report([...rest, skipped(helper, helperTitle, helperReason)], {
+          shard: { current: 2, total: 2 },
+        })
+      )
     );
     writeFileSync(bad, "not json");
     const run = (...args) => {
@@ -963,7 +907,7 @@ ownedTest(
     assert.deepEqual(run(good, other), {
       status: 0,
       signal: null,
-      stdout: `E2E on windows: ${total} tests, ${total - 1} passed, 0 failed, 0 flaky, 1 skipped\nskipped: ${perf} › ${perfTitle}: ${perfReason}\n`,
+      stdout: `E2E on windows: ${total + 1} tests, ${total} passed, 0 failed, 0 flaky, 1 skipped\nskipped: ${helper} › ${helperTitle}: ${helperReason}\n`,
       stderr: "",
     });
     let notJson;
