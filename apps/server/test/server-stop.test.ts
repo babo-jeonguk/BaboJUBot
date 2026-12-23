@@ -9,6 +9,7 @@ import {
   EventStreamFailure,
   neverAborted,
   openEventStream,
+  readUntil,
   serveTest,
   type TieredServedTest,
 } from "./support.ts";
@@ -21,6 +22,8 @@ declare module "@babojubot/process/test-support" {
     STOP_STREAM_CLOSED: Record<string, never>;
     /** 시험이 떠난 요청이 끝나기까지. */
     STOP_REQUEST_ABANDONED: Record<string, never>;
+    /** 끄기가 붙잡힌 요청을 기다리는 단계에 들기까지(되풀이해 읽기). */
+    STOP_PROGRESS: Record<string, never>;
     /** 풀어 준 처리기의 저장이 끝나기까지. */
     STOP_HANDLER_SAVED: Record<string, never>;
     /** 다시 쓰는 연결로 보낸 GET의 답이 끝나기까지. */
@@ -208,10 +211,14 @@ async function stopWhileHeld(
   );
   await closedByStopping(stream);
   // 끄기의 진행은 서버가 따로 알리지 않아 읽기만 되풀이한다.
-  await vi.waitFor(
-    () => expect(t.stopProgress()).toBe(`waiting for requests: ${waitingFor}`),
-    { timeout: stageTierMs.step }
-  );
+  expect(
+    await readUntil(
+      owner,
+      "STOP_PROGRESS",
+      async () => t.stopProgress(),
+      (stage) => stage.startsWith("waiting for requests")
+    )
+  ).toBe(`waiting for requests: ${waitingFor}`);
   hold.gate.open();
   // 끄기의 기한은 소유자의 서버 놓기 단계 하나다. 기한이 지나면 그 놓기가 멈춘 단계와 함께 알린다.
   await stopping;

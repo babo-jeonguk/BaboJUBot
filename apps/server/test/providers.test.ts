@@ -7,9 +7,7 @@ import {
   type RuntimeAdapter,
 } from "@babojubot/contracts";
 import { createFakeProviders } from "@babojubot/runtime";
-import { realClock } from "@babojubot/process";
-import { awaitedLater, pollFor } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import {
@@ -21,6 +19,7 @@ import {
 } from "./scenarios.ts";
 import {
   neverAborted,
+  readUntil,
   serveTest,
   serverCalls,
   type TieredServedTest,
@@ -118,18 +117,13 @@ async function waiting(t: TieredServedTest) {
   return rows[0]!.waiting;
 }
 
-async function waitForSettingsWriters(t: TieredServedTest, count: number) {
-  await owner.step(
+const waitForSettingsWriters = (t: TieredServedTest, count: number) =>
+  readUntil(
+    owner,
     "PROVIDERS_LOCK_WAITERS",
-    (signal) =>
-      pollFor(async () => ((await waiting(t)) === count ? true : undefined), {
-        timers: realClock,
-        intervalMs: 50,
-        signal,
-      }),
-    { cancel: { endMs: stageTierMs.step } }
+    () => waiting(t),
+    (writers) => writers === count
   );
-}
 
 describe("concurrent global settings writes", () => {
   it.each([false, true])(
@@ -178,10 +172,11 @@ describe("concurrent global settings writes", () => {
       await waitForSettingsWriters(t, 2);
       locked.open();
       await owner.within(blocker, "PROVIDERS_TRANSACTION");
-      expect((await owner.within(changing, "SERVER_REQUEST")).status).toBe(200);
-      expect((await owner.within(restoring, "SERVER_REQUEST")).status).toBe(
-        200
-      );
+      const answers = [
+        await owner.within(changing, "SERVER_REQUEST"),
+        await owner.within(restoring, "SERVER_REQUEST"),
+      ];
+      expect(answers).toMatchObject([{ status: 200 }, { status: 200 }]);
       expect(await settings()).toMatchObject(final);
       // 신호는 응답 전에 나가므로 두 PUT이 끝난 뒤 받은 것이 전부다.
       expect(await watcher.received()).toEqual({
@@ -368,10 +363,10 @@ describe("provider connections and agent choices", () => {
         workerDefault: { provider: "fake-3", model: null },
       }),
     ];
-    expect(refusals.map((r) => [r.status, r.body.error.code])).toEqual([
-      [422, "unknown_provider"],
-      [422, "unknown_model"],
-      [422, "unknown_provider"],
+    expect(refusals).toMatchObject([
+      { status: 422, body: { error: { code: "unknown_provider" } } },
+      { status: 422, body: { error: { code: "unknown_model" } } },
+      { status: 422, body: { error: { code: "unknown_provider" } } },
     ]);
     expect(await get("/api/organizations")).toEqual([]);
     expect((await settings()).workerDefault).toEqual({
@@ -381,17 +376,17 @@ describe("provider connections and agent choices", () => {
     const unknownLimit = await t.request("PUT", "/api/providers/fake-3/limit", {
       maxConcurrentRuns: 1,
     });
-    expect({
-      status: unknownLimit.status,
-      code: unknownLimit.body.error.code,
-    }).toEqual({ status: 404, code: "not_found" });
+    expect(unknownLimit).toMatchObject({
+      status: 404,
+      body: { error: { code: "not_found" } },
+    });
     const invalidLimit = await t.request("PUT", "/api/providers/fake/limit", {
       maxConcurrentRuns: -1,
     });
-    expect({
-      status: invalidLimit.status,
-      code: invalidLimit.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(invalidLimit).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
   });
 
   it("applies an agent's new provider from its next run, lets the running run finish, and starts a new session", async () => {
@@ -422,10 +417,10 @@ describe("provider connections and agent choices", () => {
       `/api/organizations/${org.id}/agents/${lead.id}/provider`,
       { provider: "fake", model: "fake-2-max" }
     );
-    expect([mismatch.status, mismatch.body.error.code]).toEqual([
-      422,
-      "unknown_model",
-    ]);
+    expect(mismatch).toMatchObject({
+      status: 422,
+      body: { error: { code: "unknown_model" } },
+    });
     held.open();
     await t.drain();
     await say(org.id, "두 번째 질문");

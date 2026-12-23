@@ -36,10 +36,8 @@ import {
 import { realClock } from "@babojubot/process";
 import {
   awaitedLater,
-  pollFor,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
 import {
   neverAborted,
   ownedSpy,
@@ -53,6 +51,7 @@ import {
   acquireTreeCall,
   allOwned,
   drivenWorkspace,
+  readUntil,
   serveTest,
   serverCalls,
   type ServerCalls,
@@ -73,6 +72,8 @@ declare module "@babojubot/process/test-support" {
     INTENT_LOCK_HELD: Record<string, never>;
     /** 잠금 뒤로 밀린 요청이 그 잠금을 기다리는지 세는 질의가 끝나기까지. */
     INTENT_LOCK_WAITERS: Record<string, never>;
+    /** 재시작 뒤 Lead의 복구 상태가 정해지기까지(되풀이해 읽기). */
+    INTENT_RECOVERY_SETTLED: Record<string, never>;
     /** 시험이 쥔 트랜잭션이 끝나기까지. */
     INTENT_LOCK_TRANSACTION: Record<string, never>;
     /** 재시작 사이에 DB·파일을 바꾸는 일이 끝나기까지. */
@@ -257,22 +258,28 @@ const recoveries = (reasons: WakeReason[]) =>
 const outcomes = (intents: RecoveredIntent[]) =>
   intents.map((i) => [i.tool, i.outcome.status]);
 
-/** 잠금을 기다리는 연결 수가 `count`가 되기를 실제 DB에서 기다린다. */
-async function waitForLockWaiters(db: Database, count: number) {
-  await owner.step(
+/** 잠금을 기다리는 연결 수가 `count`가 되기를 실제 DB에서 되풀이해 읽는다. */
+const waitForLockWaiters = (db: Database, count: number) =>
+  readUntil(
+    owner,
     "INTENT_LOCK_WAITERS",
-    (signal) =>
-      pollFor(
-        async () => ((await lockWaiters(db)) === count ? true : undefined),
-        {
-          timers: realClock,
-          intervalMs: 50,
-          signal,
-        }
-      ),
-    { cancel: { endMs: stageTierMs.step } }
+    () => lockWaiters(db),
+    (waiting) => waiting === count
   );
-}
+
+/** 재시작 뒤 Lead의 복구 상태가 정해지기까지 되풀이해 읽는다: 서버는 복구가 막힌 것을 따로 알리지 않는다. */
+const recoverySettled = async (
+  api: ReturnType<typeof http>,
+  org: { id: string; lead: { id: string } }
+) =>
+  (
+    await readUntil(
+      owner,
+      "INTENT_RECOVERY_SETTLED",
+      () => api.agent(org.id, org.lead.id),
+      (agent) => agent.recovery !== null
+    )
+  ).recovery;
 
 /**
  * 연구 진행 중인 조직과, Lead가 실행 시도 안에서 멈춘 상태. 멈춘 실행 시도의 요청(토큰 포함)을 돌려준다.
@@ -1220,15 +1227,11 @@ describe("recovery delivery and stored records at the edges", () => {
     });
     const modelRuns = agents.of(org.lead.id).length;
     await restart(undefined, { drain: false });
-    await vi.waitFor(
-      async () =>
-        expect((await api.agent(org.id, org.lead.id)).recovery).toEqual({
-          state: "blocked",
-          reason: "inconsistent_record",
-          since: expect.any(String),
-        }),
-      { timeout: stageTierMs.step }
-    );
+    expect(await recoverySettled(api, org)).toEqual({
+      state: "blocked",
+      reason: "inconsistent_record",
+      since: expect.any(String),
+    });
     await current().drain();
     expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
     expect(await api.agentReplies(org.id, "손상된 답장")).toEqual([]);
@@ -1259,15 +1262,11 @@ describe("recovery delivery and stored records at the edges", () => {
     vanished.ids.add(stored!.id);
     const modelRuns = agents.of(org.lead.id).length;
     await restart(undefined, { drain: false });
-    await vi.waitFor(
-      async () =>
-        expect((await api.agent(org.id, org.lead.id)).recovery).toEqual({
-          state: "blocked",
-          reason: "inconsistent_record",
-          since: expect.any(String),
-        }),
-      { timeout: stageTierMs.step }
-    );
+    expect(await recoverySettled(api, org)).toEqual({
+      state: "blocked",
+      reason: "inconsistent_record",
+      since: expect.any(String),
+    });
     await current().drain();
     expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
   });
@@ -1285,15 +1284,11 @@ describe("recovery delivery and stored records at the edges", () => {
     vanished.wakeKinds.add("intent_recovery");
     const modelRuns = agents.of(org.lead.id).length;
     await restart(undefined, { drain: false });
-    await vi.waitFor(
-      async () =>
-        expect((await api.agent(org.id, org.lead.id)).recovery).toEqual({
-          state: "blocked",
-          reason: "inconsistent_record",
-          since: expect.any(String),
-        }),
-      { timeout: stageTierMs.step }
-    );
+    expect(await recoverySettled(api, org)).toEqual({
+      state: "blocked",
+      reason: "inconsistent_record",
+      since: expect.any(String),
+    });
     await current().drain();
     expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
     expect(
@@ -1559,12 +1554,18 @@ describe("recovery delivery confirmed by the provider's session and counted acro
     if (observation !== undefined) {
       const waitFailure = observation.failure;
       rollback.abort(waitFailure);
-      await owner.rejection(holding, "INTENT_LOCK_TRANSACTION");
-      // 잠금이 풀린 뒤에야 잠금 뒤로 밀린 요청의 실제 결과와 관찰 오류를 함께 모은다.
+      // 관찰 오류, 되돌린 transaction의 실제 끝(되돌린 이유와 다르면 그 거절), 잠금 뒤로 밀린 요청의 결과를 모두 모은다.
       await attemptAll(
         [
           () => {
             throw waitFailure;
+          },
+          async () => {
+            const { reason } = (await owner.rejection(
+              holding,
+              "INTENT_LOCK_TRANSACTION"
+            )) as { reason: unknown };
+            if (reason !== waitFailure) throw reason;
           },
           async () => {
             const answer = await owner.within(retransmission, "SERVER_REQUEST");
@@ -1873,12 +1874,12 @@ describe("file artifact preparation outside the locks and its settlement through
     ).toBe(201);
     expect((await interrupt(api, org.id, org.lead.id)).status).toBe(200);
     reader.release();
-    expect(await owner.within(cancelled, "SERVER_REQUEST")).toEqual(
-      invalidToken
-    );
-    expect(await owner.within(cancelledOther, "SERVER_REQUEST")).toEqual(
-      invalidToken
-    );
+    // 두 답을 모두 받은 뒤 한 번에 견준다: 앞의 답이 틀려도 뒤의 답이 함께 보인다.
+    const answers = [
+      await owner.within(cancelled, "SERVER_REQUEST"),
+      await owner.within(cancelledOther, "SERVER_REQUEST"),
+    ];
+    expect(answers).toEqual([invalidToken, invalidToken]);
     expect(
       (await artifactsOf(api, org.id, task.id)).map((a) => a.title)
     ).toEqual(["거부.md", "거부.md", "거부.md"]);

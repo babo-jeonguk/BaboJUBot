@@ -36,6 +36,7 @@ import {
   openEventStream,
   outcomeAfterDrain,
   readinessSettled,
+  readUntil,
   serveTest,
   TreeCallFailure,
 } from "./support.ts";
@@ -51,6 +52,8 @@ declare module "@babojubot/process/test-support" {
     SUPPORT_PEER_CLOSED: Record<string, never>;
     /** 시험 대상 회차의 기다림이 수동 시계에 타이머를 걸기까지. */
     SUPPORT_TIMER_SCHEDULED: Record<string, never>;
+    /** 되풀이해 읽은 값이 기다린 상태가 되기까지. */
+    SUPPORT_READ_SETTLED: Record<string, never>;
   }
 }
 
@@ -117,6 +120,47 @@ describe("waiting for owned waits together", () => {
 });
 
 // 기대한 거절이어도 받은 거절로만 치면 아직 돌 수 있는 트리 밑에서 폴더를 지운다. 트리가 끝난 뒤의 거절(제품의 거부)은 받으면 그대로 끝난 것이다.
+describe("reading again until a value settles", () => {
+  it("answers with the first settled value after reads that were not yet settled", async () => {
+    const reads = ["checking", "checking", "blocked"];
+    await expect(
+      readUntil(
+        owner,
+        "SUPPORT_READ_SETTLED",
+        async () => reads.shift()!,
+        (state) => state === "blocked"
+      )
+    ).resolves.toBe("blocked");
+    expect(reads).toEqual([]);
+  });
+
+  // 읽기의 실패는 본문이 받을 수 없는 단계의 실패라, 회차의 정리가 그 원인을 받지 않은 실패로 다시 알린다.
+  it("ends with the first failed read as its cause, without reading again", async () => {
+    const rounds = testedRoundsOn(owner, realClock, "quick");
+    const unreadable = new SyntaxError("the first answer was not JSON");
+    let reads = 0;
+    await expect(
+      readUntil(
+        rounds.owner,
+        "SUPPORT_READ_SETTLED",
+        async () => {
+          reads++;
+          if (reads === 1) throw unreadable;
+          return "blocked";
+        },
+        (state) => state === "blocked"
+      )
+    ).rejects.toBe(unreadable);
+    expect(reads).toBe(1);
+    await expect(rounds.finish("failed")).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: { code: "UNRECEIVED_FAILURE", what: "SUPPORT_READ_SETTLED" },
+        cause: sameAs(unreadable),
+      })
+    );
+  });
+});
+
 describe("a product call that runs a tree", () => {
   const treeWorkspace = (kept = false) =>
     drivenWorkspace(owner, realClock, "quick", "babojubot-tree-call-", {
