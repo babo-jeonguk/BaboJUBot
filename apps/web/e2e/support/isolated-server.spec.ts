@@ -74,7 +74,9 @@ test("a server that ended on its own during the test fails the teardown, even wi
 
 isolatedTest(
   "only the requests bound to the isolated server take a relative address",
-  async ({ page, request, server }) => {
+  async ({ page, request, server, baseURL }) => {
+    // 상대 주소가 실패하는 까닭이다. Playwright의 실패에는 이것을 가릴 code가 없다.
+    expect(baseURL).toBeUndefined();
     const health = "/api/health";
     expect((await server.request.get(health)).status()).toBe(200);
     // 공용 서버도 이 주소에 답하므로, 상대 주소가 새면 이 요청들이 성공한다.
