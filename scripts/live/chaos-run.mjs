@@ -265,16 +265,6 @@ async function runScene({
   });
   const marker = `chaos${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const timeout = new AbortController();
-  const sceneTimer = timers.setTimeout(
-    () =>
-      timeout.abort(
-        new DOMException(
-          "The operation was aborted due to timeout",
-          "TimeoutError"
-        )
-      ),
-    Math.max(0, sceneDeadlineAt - timers.now())
-  );
   const sceneSignal = AbortSignal.any([signal, timeout.signal]);
   const sceneClaims = () =>
     ledger.read().filter((e) => e.kind === "claim" && e.scene === scene.id)
@@ -370,6 +360,17 @@ async function runScene({
     checks = [],
     observations = {},
     failures = [];
+  // 타이머는 프로세스를 붙든다: 건 바로 뒤가 `try`라 어느 길로 끝나든 `finally`가 푼다. 재는 구간은 `sceneDeadlineAt`이 정한다.
+  const sceneTimer = timers.setTimeout(
+    () =>
+      timeout.abort(
+        new DOMException(
+          "The operation was aborted due to timeout",
+          "TimeoutError"
+        )
+      ),
+    Math.max(0, sceneDeadlineAt - timers.now())
+  );
   try {
     await server.start(sceneSignal);
     secrets.add(server.info.dbUrl);
