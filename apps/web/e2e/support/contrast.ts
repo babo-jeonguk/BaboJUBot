@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { animationsEnded } from "./layout.ts";
 
 /** `fg`·`bg`는 겹쳐 그린 뒤의 글자·배경 색(sRGB)이다. */
 export type LowContrast = {
@@ -15,24 +16,9 @@ export type LowContrast = {
  * `sr-only`·`aria-hidden`·비활성 칸, 배경이 그림·그라데이션인 글자, 잘림을 알리려 흐리게 덮은(mask) 글자는 재지 않는다.
  * 조상이 아닌 다른 층이 위에 덮은 색(연구 지도 선택 강조 막 같은 것)은 반영하지 않는다.
  */
-export function lowContrastTexts(page: Page): Promise<LowContrast[]> {
-  return page.evaluate(async () => {
-    // 들어오는 효과가 끝난 뒤의 색을 잰다. 끝없는 반복(spin·pulse)은 기다리지 않는다.
-    await Promise.race([
-      Promise.all(
-        document
-          .getAnimations()
-          .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-          .map((a) =>
-            a.finished.catch((error: unknown) => {
-              if (error instanceof DOMException && error.name === "AbortError")
-                return undefined;
-              throw error;
-            })
-          )
-      ),
-      new Promise((resolve) => setTimeout(resolve, 2_000)),
-    ]);
+export async function lowContrastTexts(page: Page): Promise<LowContrast[]> {
+  await animationsEnded(page);
+  return page.evaluate(() => {
     type RGBA = [number, number, number, number];
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 1;

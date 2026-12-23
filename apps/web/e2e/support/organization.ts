@@ -105,46 +105,43 @@ export async function createSettledOrganization(
   return org;
 }
 
-/**
- * 가짜 Lead 실행 시도 하나를 기다리는 상한. 깨우기 → 가짜 프로바이더 → DB → Event를 거치고, 가짜 프로바이더의 동시 실행 칸(2)을
- * 앞 spec의 조직이 쓰고 있으면 그 실행이 끝나기를 기다린다. 2 CPU에 부하를 건 기기에서 기본 5초를 넘겼다.
- * 이 대기는 실행 시도가 끝났는지만 보고, 화면 확인은 그 뒤에 기본 대기로 한다.
- */
-export const leadRun = { timeout: 30_000 } as const;
-
 type StateResponse = Pick<APIResponse, "status" | "json">;
+type RequestTimeout = Pick<
+  NonNullable<Parameters<APIRequestContext["get"]>[1]>,
+  "timeout"
+>;
 /** 상태를 읽는 요청. Playwright의 요청 문맥이 이 모양이다. */
 export type StateReader = {
-  get(path: string, options: { timeout: number }): Promise<StateResponse>;
+  get(path: string, options: RequestTimeout): Promise<StateResponse>;
 };
 /** 상태를 읽고 조직에 부탁하는 요청. */
 export type OrganizationRequest = StateReader & {
   post(
     path: string,
-    options: { data: unknown; timeout?: number }
+    options: RequestTimeout & { data: unknown }
   ): Promise<StateResponse>;
 };
 
-/** 서버의 현재 상태를 한 번 읽는다. 200이 아닌 답은 아직 아닌 상태가 아니라 읽기의 실패다. */
-export async function readState<T>(
-  request: StateReader,
-  path: string,
-  timeout: number = stageTierMs.step
-): Promise<T> {
-  const response = await request.get(path, { timeout });
+/** 200이 아닌 답은 아직 아닌 상태가 아니라 읽기의 실패다. */
+async function stateOf<T>(response: StateResponse, path: string): Promise<T> {
   expect(response.status(), `GET ${path}`).toBe(200);
   return (await response.json()) as T;
 }
 
-/**
- * 조직의 실행이 하나 이상이고 모두 끝날 때까지 기다린다. `until`이 `completed`면 모두 완료여야 하고, 시험이 실행을 멈추거나 취소하는
- * 자리만 취소·실패로 끝난 것도 받는 `ended`를 준다.
- */
+/** 서버의 현재 상태를 한 번 읽는다. */
+export async function readState<T>(
+  request: StateReader,
+  path: string
+): Promise<T> {
+  const response = await request.get(path, { timeout: stageTierMs.step });
+  return stateOf<T>(response, path);
+}
+
+/** 조직의 실행이 하나 이상이고 모두 완료될 때까지 기다린다. 취소나 실패로 끝난 실행은 받지 않는다. */
 export async function runsSettled(
   owner: Pick<TieredOwner, "step">,
   request: APIRequestContext,
-  organizationId: string,
-  until: "completed" | "ended" = "completed"
+  organizationId: string
 ) {
   await readUntil(
     owner,
@@ -155,10 +152,7 @@ export async function runsSettled(
         `/api/organizations/${organizationId}/runs`
       ),
     (runs) =>
-      runs.length > 0 &&
-      runs.every(({ status }) =>
-        until === "completed" ? status === "completed" : runEnded(status)
-      )
+      runs.length > 0 && runs.every(({ status }) => status === "completed")
   );
 }
 
@@ -198,10 +192,10 @@ export function heldRuns(
     const ended = await deadline.within(
       pollFor<boolean>(
         async () => {
-          const runs = await readState<{ id: string; status: RunStatus }[]>(
-            request,
-            `${api}/runs`,
-            share
+          const path = `${api}/runs`;
+          const runs = await stateOf<{ id: string; status: RunStatus }[]>(
+            await request.get(path, { timeout: share }),
+            path
           );
           left = runs.filter((r) => !runEnded(r.status)).map((r) => r.id);
           return left.length === 0 ? true : undefined;
@@ -277,7 +271,7 @@ export async function sendingMessage(
           pathname
         )
       );
-    }, leadRun)
+    })
   );
   await send();
   return sentMessage(await posted);

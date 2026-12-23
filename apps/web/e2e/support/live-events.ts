@@ -28,13 +28,6 @@ export function isReadyFrame(payload: string | Buffer) {
 }
 
 /**
- * 화면을 처음 불러오고 구독이 성립하기까지, 그리고 새로 연 화면이 첫 데이터를 받아 처음 그리기까지의 상한.
- * 검사 대상이 아닌 공용 준비라 검사 대기와 따로 둔다. 새 context가 프로덕션 빌드를 받아 실행하므로 부하가 큰 기기에서 몇 초가 걸린다.
- * 새로 연 화면의 첫 표시 단언에는 이 상한을 주고, 그 화면에서 한 동작의 결과는 기본 대기로 본다.
- */
-export const pageLoad = { timeout: 30_000 };
-
-/**
  * 구독이 성립한 뒤의 변화는 새로고침 없이 Event로 화면에 닿는다.
  * `routeWebSocket`으로 가로챈 page에는 쓰지 않는다: 그때 보이는 socket은 route와 서버 사이의 연결이라, route가 화면에 무엇을 넘겼는지와 다르다.
  */

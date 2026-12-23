@@ -7,12 +7,14 @@ import { realClock, reportAfter } from "@babojubot/process";
 import {
   neverAborted,
   observeWithin,
+  type StageDeadline,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import {
   expect,
   type APIRequestContext,
+  type APIResponse,
   type Page,
   type Request,
   type Response,
@@ -74,35 +76,48 @@ function snapshotOf(settings: ProviderSettings): Snapshot {
   };
 }
 
-export async function readSettings(
-  request: Pick<SettingsRequest, "get">,
-  timeout: number = stageTierMs.step
-) {
-  const response = await request.get("/api/providers", { timeout });
-  expect(response.status()).toBe(200);
+const providersPath = "/api/providers";
+
+async function settingsOf(response: APIResponse) {
+  expect(response.status(), `GET ${providersPath}`).toBe(200);
   return snapshotOf((await response.json()) as ProviderSettings);
 }
 
-/** 전역 설정을 `initial`로 되돌리는 요청들과 되돌린 값의 확인. 저마다 준 시한 안에서 끝난다. */
-function restoring(request: SettingsRequest, initial: Snapshot) {
-  const put = (path: string, data: unknown) => async (timeout: number) => {
-    const response = await request.put(path, { data, timeout });
-    expect(response.status(), `${path} 되돌리기`).toBe(200);
-  };
-  return [
-    put("/api/providers/defaults", {
-      leadDefault: initial.leadDefault,
-      workerDefault: initial.workerDefault,
-      compaction: initial.compaction,
-    }),
-    put("/api/providers/isolation", { isolated: initial.isolated }),
-    ...Object.entries(initial.limits).map(([provider, maxConcurrentRuns]) =>
-      put(`/api/providers/${provider}/limit`, { maxConcurrentRuns })
+export async function readSettings(request: Pick<SettingsRequest, "get">) {
+  return settingsOf(
+    await request.get(providersPath, { timeout: stageTierMs.step })
+  );
+}
+
+/**
+ * 전역 설정을 `initial`로 되돌리는 요청들과 되돌린 값의 확인. 남은 기한을 똑같이 나눠 쓴다. 몫을 하나 더 나눠, 모두 멈춰도 이 놓기의
+ * 시한보다 먼저 끝나고 요청마다의 원인이 남는다.
+ */
+function restoring(
+  request: SettingsRequest,
+  initial: Snapshot,
+  deadline: Pick<StageDeadline, "remainingMs">
+) {
+  const { leadDefault, workerDefault, compaction, isolated } = initial;
+  const writes: [path: string, data: unknown][] = [
+    [`${providersPath}/defaults`, { leadDefault, workerDefault, compaction }],
+    [`${providersPath}/isolation`, { isolated }],
+    ...Object.entries(initial.limits).map(
+      ([provider, maxConcurrentRuns]): [string, unknown] => [
+        `${providersPath}/${provider}/limit`,
+        { maxConcurrentRuns },
+      ]
     ),
-    async (timeout: number) => {
-      expect(await readSettings(request, timeout), "되돌린 전역 설정").toEqual(
-        initial
-      );
+  ];
+  const share = deadline.remainingMs() / (writes.length + 2);
+  return [
+    ...writes.map(([path, data]) => async () => {
+      const response = await request.put(path, { data, timeout: share });
+      expect(response.status(), `${path} 되돌리기`).toBe(200);
+    }),
+    async () => {
+      const response = await request.get(providersPath, { timeout: share });
+      expect(await settingsOf(response), "되돌린 전역 설정").toEqual(initial);
     },
   ];
 }
@@ -157,12 +172,9 @@ export async function holdSharedSettings(
   const refuseLate = (route: Route) =>
     isSettingsWrite(route.request()) ? route.abort() : route.fallback();
   owner.own(async (deadline) => {
-    const steps = restoring(request, initial);
-    // 몫을 하나 더 나눠, 모두 멈춰도 이 놓기의 시한보다 먼저 끝나고 요청마다의 원인이 남는다.
-    const share = deadline.remainingMs() / (steps.length + 1);
     const failures = await attemptEach([
-      ...steps.map(
-        (step) => () => deadline.within(step(share), "WEB_SETTINGS_RESTORE")
+      ...restoring(request, initial, deadline).map(
+        (step) => () => deadline.within(step(), "WEB_SETTINGS_RESTORE")
       ),
       () =>
         deadline.within(
