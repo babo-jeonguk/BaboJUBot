@@ -48,7 +48,12 @@ import { z } from "zod";
 import { jsonBodyLimitBytes } from "../src/app.ts";
 
 import { goal, scriptedAgents, serverHelpers } from "./scenarios.ts";
-import { readinessResettled, serveTest, type ServedTest } from "./support.ts";
+import {
+  cleanupOn,
+  readinessResettled,
+  serveTest,
+  type ServedTest,
+} from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -734,14 +739,14 @@ describe("the doubles' work record at its deadline", () => {
     await expect(
       works.run(neverAborted, () => Promise.reject(failure))
     ).rejects.toBe(failure);
-    const finishing = awaitedLater(rounds.finish("passed"));
+    const cleaned = cleanupOn(owner, rounds, "passed");
     // 놓기가 일을 기다리기 시작한 뒤, 그 단계의 기한 타이머만 걸려 있을 때 시간을 돌린다.
     await owner.step("ISOLATION_TIMER_SCHEDULED", async () => {
       await works.waiting;
       await clock.whenOnlyScheduled(stageTierMs.step);
     });
     clock.advance(stageTierMs.step);
-    const ended = await finishing.then(
+    const ended = await cleaned().then(
       () => undefined,
       (error: unknown) => error
     );

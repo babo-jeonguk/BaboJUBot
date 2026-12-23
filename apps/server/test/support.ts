@@ -43,6 +43,8 @@ import {
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
+    /** 수동 시계로 연 시험 대상 회차의 정리(`finish`)가 끝나기까지(실제 시계의 바깥 소유자). */
+    TESTED_ROUND_CLEANUP: Record<string, never>;
     /** 시작 준비 확인: 준비가 끝나지 않은 프로바이더의 다음 설정 신호를 기다리는 단계. */
     SETTINGS_CHANGE: Record<string, never>;
     /** 티어 소유자의 시험 서버: 시작이 돌려주기까지. */
@@ -367,6 +369,23 @@ function servedView(
     deliverNotifications: () => server.deliverNotifications(),
     stopProgress: () => server.progress(),
   } satisfies Omit<TestServerClient, "stopServer" | "subscribe">;
+}
+
+/**
+ * 수동 시계로 연 시험 대상 회차의 정리를 지금 시작하고, 실제 시계의 바깥 소유자가 관찰한다. 그 회차의 단계는 시험이 시계를 돌려야 끝나므로
+ * 실제 자원의 끝이 오지 않으면 스스로 끝나지 않는다. 돌려받은 함수가 그 끝을 단계 하나(`TESTED_ROUND_CLEANUP`)로 기다리고, 정리의
+ * 거절은 원래 실패 그대로 낸다. 시계를 돌려야 끝나는 정리는 이 관찰을 먼저 만들고 시계를 돌린 뒤 기다린다.
+ */
+export function cleanupOn(
+  outer: Pick<TieredOwner, "observe" | "wait">,
+  rounds: Pick<ReturnType<typeof testedRoundsOn>, "finish">,
+  outcome: Parameters<ReturnType<typeof testedRoundsOn>["finish"]>[0]
+) {
+  const cleaning = outer.observe(
+    rounds.finish(outcome),
+    "the tested round's cleanup"
+  );
+  return () => outer.wait(cleaning, "TESTED_ROUND_CLEANUP");
 }
 
 /**

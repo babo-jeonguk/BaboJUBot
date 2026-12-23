@@ -28,6 +28,7 @@ import {
   acquireServer,
   acquireTreeCall,
   allOwned,
+  cleanupOn,
   confirmPortRefuses,
   drivenWorkspace,
   EventStreamFailure,
@@ -323,12 +324,12 @@ describe("a product call that runs a tree", () => {
     const call = awaitedLater(
       acquireTreeCall(driven, () => late.promise, "the read")
     );
-    const cleaning = awaitedLater(rounds.finish("passed"));
+    const cleaned = cleanupOn(owner, rounds, "passed");
     await owner.step("SUPPORT_TIMER_SCHEDULED", () =>
       clock.whenScheduled(stageTierMs.step)
     );
     clock.advance(stageTierMs.step);
-    expect(await settledFailure(cleaning)).toEqual(
+    expect(await settledFailure(cleaned())).toEqual(
       failureOf(StageTimeout, {
         budget: "stage",
         stage: "ACQUISITION_END",
@@ -607,7 +608,7 @@ it("fails at the settings signal it waited for when the providers keep checking 
   // 기다림이 끝나며 설정 신호의 듣기를 뗐다.
   await owner.step("SUPPORT_WAIT_ENDED", () => stopped.promise);
   // 단계의 실패는 본문에 닿아도 정리가 다시 알린다(시험 서버에서는 준비 실패가 곧 시험의 실패다).
-  await expect(rounds.finish("failed")).rejects.toEqual(
+  await expect(cleanupOn(owner, rounds, "failed")()).rejects.toEqual(
     failureOf(TestResourceFailure, {
       detail: { code: "UNRECEIVED_FAILURE", what: "SERVER_READINESS" },
       cause: sameAs(caught),
@@ -662,6 +663,41 @@ it("keeps the folder and fails the cleanup when the server's stop fails", async 
   // 정리의 실패가 일부러 낸 것뿐임을 확인했으니 남은 폴더를 이 파일의 소유자에 맡긴다.
   owner.adopt(dataDir);
   expect(entryState(dataDir)).toBe("present");
+});
+
+// 수동 시계 회차의 정리는 그 시계를 돌리지 않으면 스스로 끝나지 않는다. 기다리는 쪽도 수동 시계의 다른 회차로 두어 실제로 그 상한을
+// 기다리지 않는다(시험 대상 회차는 다른 시험 대상 회차를 품지 못한다).
+it("ends the wait for a manual-clock round's cleanup at its own stage when the cleanup does not end", async () => {
+  const outerClock = manualClock();
+  const outer = testedRoundsOn(owner, outerClock, "quick");
+  const rounds = testedRoundsOn(owner, manualClock(), "quick");
+  const held = Promise.withResolvers<void>();
+  owner.atClose(() => held.resolve());
+  rounds.owner.own(() => held.promise, "a cleanup held by the test");
+  const waiting = awaitedLater(cleanupOn(outer.owner, rounds, "passed")());
+  await owner.step("SUPPORT_TIMER_SCHEDULED", () =>
+    outerClock.whenScheduled(stageTierMs.step)
+  );
+  outerClock.advance(stageTierMs.step);
+  expect(await settledFailure(waiting)).toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TESTED_ROUND_CLEANUP",
+      ms: stageTierMs.step,
+      waiting: [
+        { code: "TESTED_ROUND_CLEANUP", what: "the tested round's cleanup" },
+      ],
+    })
+  );
+  held.resolve();
+  await cleanupOn(owner, outer, "passed")();
+});
+
+it("hands back a manual-clock round's cleanup failure as it was thrown", async () => {
+  const rounds = testedRoundsOn(owner, manualClock(), "quick");
+  const refused = new Error("the cleanup failed");
+  rounds.owner.own(() => Promise.reject(refused), "a failing cleanup");
+  await expect(cleanupOn(owner, rounds, "passed")()).rejects.toBe(refused);
 });
 
 describe("an Event stream subscription", () => {
@@ -844,7 +880,7 @@ describe("an Event stream subscription", () => {
       settingsSignals: 1,
     });
     expect(await valueOf(subscription.next())).toEqual(later);
-    await rounds.finish("passed");
+    await cleanupOn(owner, rounds, "passed")();
   });
 
   it("is closed by its owner's cleanup, which confirms the close", async () => {

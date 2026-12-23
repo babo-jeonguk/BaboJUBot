@@ -14,7 +14,7 @@ import { expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import { stopRequest } from "../src/stop-request.ts";
 import { waitForPostmaster } from "./postmaster.ts";
-import { ChildOutputEnded, serverCalls } from "./support.ts";
+import { ChildOutputEnded, cleanupOn, serverCalls } from "./support.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { psField, realClock, TimeoutFailure } from "@babojubot/process";
 import {
@@ -27,7 +27,6 @@ import {
 } from "@babojubot/process/test-support";
 import {
   acquireListener,
-  awaitedLater,
   killUnlessGone,
   pollFor,
   processAlive,
@@ -221,14 +220,14 @@ posix(
     );
     await lifelines.connected("stray");
     await owner.wait(leaderEnded, "MAIN_CHILD_EXIT");
-    const finishing = awaitedLater(rounds.finish("passed"));
+    const cleaned = cleanupOn(owner, rounds, "passed");
     // 그룹 단계가 기다리기 시작한 뒤에는 리더 단계의 기한이 이미 지워졌다. 남은 단계 기한은 그룹 단계의 것이다.
     await owner.wait(emptying.arrived, "MAIN_GROUP_EMPTYING");
     await owner.step("MAIN_GROUP_TIMER_SCHEDULED", () =>
       clock.whenOnlyScheduled(stageTierMs.step)
     );
     clock.advance(stageTierMs.step);
-    const cleanup = await finishing.then(
+    const cleanup = await cleaned().then(
       () => "passed",
       (failure: unknown) => failure
     );

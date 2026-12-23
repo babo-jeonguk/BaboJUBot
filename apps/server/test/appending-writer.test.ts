@@ -13,7 +13,12 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
-import { fakeClock, neverAborted, outcomeAfterDrain } from "./support.ts";
+import {
+  cleanupOn,
+  fakeClock,
+  neverAborted,
+  outcomeAfterDrain,
+} from "./support.ts";
 import { keepAppending } from "./appending-writer.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -117,7 +122,7 @@ it("fails by name when an append in progress never finishes", async () => {
   });
   held.release();
   // 끝을 확인하지 못한 놓기는 정리도 같은 실패로 닫는다.
-  await expect(rounds.finish("passed")).rejects.toBe(caught);
+  await expect(cleanupOn(owner, rounds, "passed")()).rejects.toBe(caught);
 });
 
 it("does not start the next append before the one in progress has finished", async () => {
@@ -147,7 +152,7 @@ it("waits for the append in progress when the cleanup stops the writer", async (
   );
   await vi.advanceTimersByTimeAsync(1);
   await held.arrived();
-  const cleanup = rounds.finish("passed");
+  const cleanup = cleanupOn(owner, rounds, "passed")();
   expect(await outcomeAfterDrain(cleanup)).toBe("pending");
   held.release();
   await cleanup;
