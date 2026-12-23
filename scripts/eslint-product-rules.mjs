@@ -2345,14 +2345,68 @@ function readsClock(sourceCode, node) {
   );
 }
 
+/** 식 안의 이름 참조. 안쪽 함수와 멤버 이름은 보지 않는다. */
+function namesIn(node, found = []) {
+  if (!node || typeof node.type !== "string" || isFunction(node)) return found;
+  if (node.type === "Identifier") found.push(node);
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "parent") continue;
+    if (
+      node.type === "MemberExpression" &&
+      key === "property" &&
+      !node.computed
+    )
+      continue;
+    if (Array.isArray(value)) for (const item of value) namesIn(item, found);
+    else if (typeof value === "object") namesIn(value, found);
+  }
+  return found;
+}
+
+/**
+ * 시한 판정의 시계 읽기: 그 식에서 직접, 또는 같은 반복 안에서 시계를 읽어 둔 const 하나를 거쳐. 반복 밖에서 한 번 읽은 시각은
+ * 고정된 값이라 견줘도 손 시한이 아니다.
+ */
+function readsClockAt(sourceCode, test) {
+  if (readsClock(sourceCode, test)) return true;
+  const loop = loopAround(test);
+  return namesIn(test).some((name) => {
+    const def = bindingOf(sourceCode, name)?.defs[0];
+    return (
+      def?.type === "Variable" &&
+      def.parent.kind === "const" &&
+      loopAround(def.node) === loop &&
+      readsClock(sourceCode, def.node.init)
+    );
+  });
+}
+
 const loopExits = new Set([
   "ThrowStatement",
   "BreakStatement",
   "ReturnStatement",
 ]);
-/** 갈래가 반복을 끝내는지: 던지기·빠져나가기·돌려주기, 또는 그것으로 끝나는 블록. */
+const breakTargets = new Set([
+  ...loopTypes,
+  "ForOfStatement",
+  "ForInStatement",
+  "SwitchStatement",
+]);
+/** 라벨 없는 `break`가 끝내는 것이 `switch`인지: 감싼 것 가운데 가장 가까운 반복·switch를 본다. */
+function breaksSwitch(statement) {
+  for (let parent = statement.parent; parent; parent = parent.parent) {
+    if (parent.type === "FunctionDeclaration" || isFunction(parent))
+      return false;
+    if (breakTargets.has(parent.type)) return parent.type === "SwitchStatement";
+  }
+  return false;
+}
+
+/** 갈래가 반복을 끝내는지: 던지기·빠져나가기·돌려주기, 또는 그것으로 끝나는 블록. `switch`만 끝내는 `break`는 빼고 센다. */
 function exitsLoop(branch) {
   const last = branch?.type === "BlockStatement" ? branch.body.at(-1) : branch;
+  if (last?.type === "BreakStatement" && last.label === null)
+    return !breaksSwitch(last);
   return loopExits.has(last?.type);
 }
 
@@ -2399,7 +2453,7 @@ const noHandPoll = {
       IfStatement(node) {
         if (
           loopAround(node) &&
-          readsClock(sourceCode, node.test) &&
+          readsClockAt(sourceCode, node.test) &&
           (exitsLoop(node.consequent) || exitsLoop(node.alternate))
         )
           context.report({ node: node.test, messageId: "deadline" });
