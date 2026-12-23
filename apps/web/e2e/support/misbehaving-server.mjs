@@ -5,7 +5,6 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { removeFolder } from "@babojubot/process/remove-folder";
-import { entryState } from "@babojubot/process/test-support";
 
 const temp = os.tmpdir();
 const dataDir = path.join(temp, "babojubot-pg-fake");
@@ -52,16 +51,23 @@ writeFileSync(
   })
 );
 
-/** @param {() => void} stop */
-const onStop = (stop) =>
+/**
+ * 멈춤 메시지를 받으면 실제 서버처럼 받았다고 답하고, 답을 다 보낸 뒤 `stop`을 부른다.
+ * @param {() => void} stop
+ * @param {{ answers?: boolean }} [options]
+ */
+const onStop = (stop, { answers = true } = {}) =>
   process.on("message", (message) => {
     if (
-      typeof message === "object" &&
-      message !== null &&
-      "type" in message &&
-      message.type === "babojubot:stop"
+      typeof message !== "object" ||
+      message === null ||
+      !("type" in message) ||
+      message.type !== "babojubot:stop"
     )
-      stop();
+      return;
+    if (answers && process.send)
+      process.send({ type: "babojubot:stop-received" }, () => stop());
+    else stop();
   });
 
 const ready = "BaboJUBot server on http://127.0.0.1:9 (misbehaving)\n";
@@ -76,14 +82,10 @@ switch (process.env.MISBEHAVE) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
     );
     break;
-  case "exit-unread":
-    // 채널을 읽지 않은 채, 시험이 파일을 만들면 스스로 정상 종료한다.
-    process.stdout.write(ready, () => {
-      const cell = new Int32Array(new SharedArrayBuffer(4));
-      while (entryState(`${stateFile}.exit`) === "absent")
-        Atomics.wait(cell, 0, 0, 20);
-      process.exit(0);
-    });
+  case "exit-unanswered":
+    // 멈추라는 말을 들었다고 답하지 않고 정상 종료한다.
+    onStop(() => process.exit(0), { answers: false });
+    process.stdout.write(ready);
     break;
   case "disconnect":
     process.stdout.write(ready, () => process.disconnect());

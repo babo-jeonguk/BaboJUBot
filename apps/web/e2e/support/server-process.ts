@@ -32,10 +32,16 @@ declare module "@babojubot/process/test-support" {
 
 // 제품 폴더와 임시 폴더(TMP)를 소유자가 만든 한 폴더 안에 두어, 임시 내장 Postgres(BABOJUBOT_EPHEMERAL_DB)의 dataDir도 그 안에 생기게 한다.
 // 멈춤은 모든 OS에서 IPC 멈춤 메시지(apps/server/src/stop-request.ts의 `stopRequest`)로 한다: Windows에서는 Node의 `kill(신호)`가 강제 종료다.
-// 성공은 멈추라고 한 뒤 종료 코드 0으로 끝나고 서버가 내장 Postgres를 멈추고 그 dataDir를 지웠을 때다. 폴더를 지워 정리를 대신하지 않는다.
+// 성공은 서버가 멈추라는 말을 받았다고 답한 뒤 종료 코드 0으로 끝나고 서버가 내장 Postgres를 멈추고 그 dataDir를 지웠을 때다. 폴더를 지워 정리를 대신하지 않는다.
 
-/** apps/server/src/stop-request.ts의 `stopRequest`와 같은 모양. 서버 패키지 코드를 화면 시험에 들이지 않으려고 따로 적는다. */
+/** apps/server/src/stop-request.ts의 `stopRequest`·`stopReceived`와 같은 모양. 서버 패키지 코드를 화면 시험에 들이지 않으려고 따로 적는다. */
 const stopRequest = { type: "babojubot:stop" } as const;
+const stopReceived = { type: "babojubot:stop-received" } as const;
+const isStopReceived = (message: unknown) =>
+  typeof message === "object" &&
+  message !== null &&
+  "type" in message &&
+  message.type === stopReceived.type;
 /** 서버의 정리 시한(운영 설정). 기다리는 쪽은 그보다 길게 기다려, 서버가 스스로 끝나며 내장 Postgres를 멈출 기회를 준다. */
 const serverShutdownMs = 10_000;
 /** 멈춤 요청 뒤 서버의 종료를 기다리는 상한. */
@@ -70,8 +76,9 @@ export type ServerProcessFailureDetail =
     }
   | { code: "LOCK_UNREADABLE"; file: string; osCode: string | undefined }
   | { code: "STOP_TIMEOUT"; label: string; ms: number; output: string }
-  /** 보내기가 오류로 답했으면 그 오류가 `cause`다. */
+  /** 살아 있는 서버에 보내지 못했다. 보내기의 오류가 `cause`다. */
   | { code: "STOP_UNSENT"; label: string; output: string }
+  /** 멈추라는 말을 받았다는 답 없이 끝났다. 보내기가 오류로 답했으면 그 오류가 `cause`다. */
   | { code: "ENDED_BEFORE_STOP"; label: string; exit: Exit; output: string }
   | { code: "CLEANUP_FAILED"; label: string; exit: Exit; output: string };
 
@@ -107,7 +114,7 @@ function serverProcessMessage(detail: ServerProcessFailureDetail) {
     case "STOP_UNSENT":
       return `${detail.label}에 멈춤 요청을 보내지 못했다: ${detail.output}`;
     case "ENDED_BEFORE_STOP":
-      return `${detail.label}가 멈추라고 하기 전에 끝났다(${exitNamed(detail.exit)}): ${detail.output}`;
+      return `${detail.label}가 멈추라는 말을 받았다고 답하지 않고 끝났다(${exitNamed(detail.exit)}): ${detail.output}`;
     case "CLEANUP_FAILED":
       return `${detail.label}가 정리에 실패했다(${exitNamed(detail.exit)}): ${detail.output}`;
   }
@@ -230,6 +237,10 @@ export async function startServerProcess(
     // 띄우지 못한 서버에는 종료가 오지 않는다.
     child.once("error", resolve);
   });
+  // Node는 서버가 남긴 메시지를 모두 넘긴 뒤에 `disconnect`를 낸다. 종료(`exit`)는 그보다 먼저 올 수 있다.
+  const channelEnded = new Promise<void>((resolve) => {
+    child.once("disconnect", resolve);
+  });
   const postgres = owner.acquire(
     () => Object.freeze({}),
     (_, deadline) => endPostgres(deadline),
@@ -258,30 +269,29 @@ export async function startServerProcess(
     await deadline.within(ended, "WEB_SERVER_EXIT");
   }
 
-  /** 시작하지 못했거나 멈추지 못한 서버는 강제로 끝낸 뒤 나간다: 그 뒤 Postgres를 볼 때 서버가 새로 띄우지 못한다. */
+  /**
+   * 서버의 답과 종료로만 판정한다. 답이 없었다는 것은 종료와 채널의 끝을 모두 본 뒤에 정한다.
+   * 시작하지 못했거나 멈추지 못한 서버는 강제로 끝낸 뒤 나간다: 그 뒤 Postgres를 볼 때 서버가 새로 띄우지 못한다.
+   */
   async function stopServer(deadline: StageDeadline) {
     if (state.postgresPid === undefined) return kill(deadline);
-    if (state.exit) throw endedBeforeStop(state.exit);
-    // Node는 쓰지 못한 채 채널이 닫혀도 오류 없이 답한다. 채널이 열려 있을 때 온 답만 멈춤 요청을 보낸 것으로 본다.
-    const requestStop = () =>
-      new Promise<void>((resolve, reject) => {
-        child.send(stopRequest, (error) => {
-          if (!error && child.connected) return resolve();
-          reject(
-            new ServerProcessFailure(
-              { code: "STOP_UNSENT", label, output: output() },
-              { cause: error ?? undefined }
-            )
-          );
-        });
+    const request: { received?: true; refused?: Error } = {};
+    child.on("message", (message) => {
+      if (isStopReceived(message)) request.received = true;
+    });
+    const refused = new Promise<void>((resolve) => {
+      child.send(stopRequest, (error) => {
+        if (!error) return;
+        request.refused = error;
+        resolve();
       });
-    // 서버가 채널을 읽지 않으면 보내기의 답도 오지 않으므로, 시한이 보내기와 종료를 함께 덮는다.
-    const unstopped = await attemptEach([
+    });
+    const late = await attemptEach([
       () =>
         deadline.within(
           observeWithin(
             realClock,
-            requestStop().then(() => ended),
+            Promise.race([Promise.all([ended, channelEnded]), refused]),
             stopWaitMs,
             () =>
               new ServerProcessFailure({
@@ -294,27 +304,30 @@ export async function startServerProcess(
           "WEB_SERVER_EXIT"
         ),
     ]);
-    if (unstopped.length === 0) return stoppedCleanly(state.exit!);
+    const endedFirst = heardExit();
+    if (late.length === 0 && endedFirst && request.received)
+      return stoppedCleanly(endedFirst);
     const killing = await attemptEach([() => kill(deadline)]);
-    // 보내기와 종료가 엇갈렸으면 그 서버의 종료는 강제 종료가 아니다.
-    const exit = heardExit();
-    const unsent = unstopped.some(
-      (f) => f instanceof ServerProcessFailure && f.code === "STOP_UNSENT"
-    );
-    if (unsent && exit && exit.signal !== "SIGKILL")
-      throw endedBeforeStop(exit);
     throw combinedFailure(
-      [...unstopped, ...killing],
+      [...(late.length > 0 ? late : [unheard(endedFirst)]), ...killing],
       `${label} could not be stopped`
     );
+
+    /** 서버가 멈추라는 말을 받지 못했다. 강제 종료와 엇갈려 스스로 끝난 서버의 종료는 SIGKILL이 아니다. */
+    function unheard(before: Exit | undefined) {
+      const exit = before ?? heardExit();
+      const cause = { cause: request.refused };
+      return exit && (before || exit.signal !== "SIGKILL")
+        ? new ServerProcessFailure(
+            { code: "ENDED_BEFORE_STOP", label, exit, output: output() },
+            cause
+          )
+        : new ServerProcessFailure(
+            { code: "STOP_UNSENT", label, output: output() },
+            cause
+          );
+    }
   }
-  const endedBeforeStop = (exit: Exit) =>
-    new ServerProcessFailure({
-      code: "ENDED_BEFORE_STOP",
-      label,
-      exit,
-      output: output(),
-    });
   function stoppedCleanly(exit: Exit) {
     if (exit.code !== 0)
       throw new ServerProcessFailure({

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
@@ -32,8 +32,6 @@ declare module "@babojubot/process/test-support" {
     FAKE_SERVER_FOLDER: Record<string, never>;
     /** 시작 줄을 낸 가짜 서버가 채널을 닫기까지. */
     FAKE_SERVER_DISCONNECTED: Record<string, never>;
-    /** 스스로 끝난 가짜 서버의 멈춤이 답하기까지. */
-    FAKE_SERVER_STOPPED: Record<string, never>;
     /** 가짜 서버가 남긴 프로세스가 끝나기까지. */
     FAKE_SERVER_LEFTOVERS_END: Record<string, never>;
   }
@@ -55,8 +53,6 @@ const readyOutput = `stdout=${JSON.stringify("BaboJUBot server on http://127.0.0
 /** 건너뜀 이유는 scripts/check-e2e-report.mjs의 허용 목록과 같다. */
 const noFolderPermissionsOnWindows =
   "Windows에서는 폴더 권한으로 삭제를 막을 수 없다";
-const noAnswerOrderOnWindows =
-  "Windows에서는 읽히지 않은 요청의 답과 채널의 닫힘이 오는 차례가 정해지지 않는다";
 
 const failureFrom = (work: Promise<unknown>): Promise<unknown> =>
   work.then(
@@ -75,7 +71,7 @@ async function misbehaving(
     | "exit-before-ready-output-held"
     | "exit-before-ready-output-held-by-another"
     | "hang"
-    | "exit-unread"
+    | "exit-unanswered"
     | "disconnect"
     | "fail-on-stop"
     | "leave-postgres-on-stop"
@@ -143,8 +139,6 @@ async function misbehaving(
   return {
     state,
     start,
-    /** `exit-unread` 서버를 스스로 끝나게 한다. */
-    letExit: () => writeFileSync(`${file}.exit`, ""),
     /** 시작의 실패와 그 회차의 정리가 낸 실패(없으면 `undefined`), 정리 뒤 서버 폴더. 남은 폴더는 시험의 소유자가 넘겨받는다. */
     failedStart: async () => {
       const failure = await failureFrom(start());
@@ -213,14 +207,12 @@ test("a descendant that is not the server's Postgres and holds its output fails 
   expect(kept).toBe("present");
 });
 
-test("a server that stopped answering is killed with its Postgres within the deadline, even when the stop request cannot be written", async ({
+test("a server that stopped answering is killed with its Postgres within the deadline", async ({
   owner,
 }) => {
   const fake = await misbehaving(owner, "hang");
   const server = await fake.start(true);
   expect(alive(server.postgresPid)).toBe(true);
-  // 서버가 읽지 않는 채널을 채워, 멈춤 메시지를 보내는 일 자체가 끝나지 않게 한다.
-  server.child.send({ type: "filler", data: "x".repeat(16 * 1024 * 1024) });
   await expect(server.stop()).rejects.toBeFailureOf(ServerProcessFailure, {
     detail: {
       code: "STOP_TIMEOUT",
@@ -261,47 +253,23 @@ test("a server that closed its channel is reported and killed with its Postgres"
   expect(kept).toBe("absent");
 });
 
-const endedBeforeStop = {
-  detail: {
-    code: "ENDED_BEFORE_STOP",
-    label,
-    exit: { code: 0, signal: null },
-    output: readyOutput,
-  },
-} as const;
-
-test("a clean exit heard right after the stop request was refused is not a clean stop", async ({
+test("a clean exit of a server that did not answer the stop request is not a clean stop", async ({
   owner,
 }) => {
-  const fake = await misbehaving(owner, "exit-unread");
+  const fake = await misbehaving(owner, "exit-unanswered");
   const server = await fake.start(true);
-  // 끝나는 서버는 채널이 먼저 닫힌다. 그때 멈춤을 부르므로 보내기가 거절된 바로 뒤에 종료가 온다.
-  const stopped = owner.observe(
-    new Promise<unknown>((resolve) => {
-      server.child.once("disconnect", () =>
-        resolve(failureFrom(server.stop()))
-      );
-    }),
-    "the stop called as the server exits"
-  );
-  fake.letExit();
-  expect(await owner.wait(stopped, "FAKE_SERVER_STOPPED")).toBeFailureOf(
-    ServerProcessFailure,
-    endedBeforeStop
-  );
-});
-
-test("a clean exit with the stop request still unread is not a clean stop", async ({
-  owner,
-}) => {
-  test.skip(process.platform === "win32", noAnswerOrderOnWindows);
-  const fake = await misbehaving(owner, "exit-unread");
-  const server = await fake.start(true);
-  // 서버가 읽지 않는 채널을 채워, 멈춤 메시지가 서버에 닿지 못하게 한다.
-  server.child.send({ type: "filler", data: "x".repeat(16 * 1024 * 1024) });
-  const stopped = failureFrom(server.stop());
-  fake.letExit();
-  expect(await stopped).toBeFailureOf(ServerProcessFailure, endedBeforeStop);
+  await expect(server.stop()).rejects.toBeFailureOf(ServerProcessFailure, {
+    detail: {
+      code: "ENDED_BEFORE_STOP",
+      label,
+      exit: { code: 0, signal: null },
+      output: readyOutput,
+    },
+  });
+  expect(alive(server.postgresPid)).toBe(false);
+  const { cleanup, kept } = await fake.cleanedUp();
+  expect(cleanup).toBeUndefined();
+  expect(kept).toBe("absent");
 });
 
 test("a server that fails its own cleanup keeps the folder, and its Postgres is still ended", async ({

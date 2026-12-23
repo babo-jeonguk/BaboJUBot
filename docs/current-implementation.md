@@ -299,7 +299,7 @@ Write tool call ──> [Pre-check] ──> [Off-lock Prep] ──> [Commit Inte
 
 ## Server Shutdown and Data Directory
 
-- **Graceful shutdown:** Triggered by `SIGINT`, `SIGTERM`, `SIGHUP`, parent IPC message `{ type: "babojubot:stop" }` ([stop-request.ts](../apps/server/src/stop-request.ts), used by Windows E2E), or parent IPC disconnect.
+- **Graceful shutdown:** Triggered by `SIGINT`, `SIGTERM`, `SIGHUP`, parent IPC message `{ type: "babojubot:stop" }` ([stop-request.ts](../apps/server/src/stop-request.ts), used by E2E; answered with `{ type: "babojubot:stop-received" }`), or parent IPC disconnect.
   - Stops accepting new connections, drains all accepted HTTP requests and server-initiated DB work (even if clients disconnect), then closes DB. Requests accepted mid-shutdown complete and close their connection.
   - Exceeding `BABOJUBOT_SHUTDOWN_TIMEOUT_MS` (default `30s`) logs stalled components and pending requests to stderr and exits non-zero. Container/service stop timeouts (Docker, Kubernetes, systemd) should exceed this value.
 - **Startup failure handling:** Preserves the root startup error (logging subsequent DB/embedded-Postgres cleanup errors separately to stderr). If failure occurs after listening starts, rejects only after closing opened resources; if cleanup also fails, rejects with `FailedStartCleanup` carrying both cause and `stopFailure` codes (and logs both if a stop request arrived mid-startup). Embedded Postgres stops at most once.
