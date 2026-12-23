@@ -179,15 +179,6 @@ export function pauseOn(timers: Timers, ms: number, signal?: AbortSignal) {
   });
 }
 
-/** 넘기면 던지고, 획득한 자원은 그대로 남는다(정리는 그것을 놓지 않고 실패한다). */
-export function settledWithin<T extends readonly unknown[] | []>(
-  acquiring: T,
-  ms: number,
-  what: string
-): Promise<{ -readonly [K in keyof T]: PromiseSettledResult<Awaited<T[K]>> }> {
-  return within(Promise.allSettled(acquiring), ms, what);
-}
-
 /**
  * 시험이 가려야 하는 단계의 식별 값(`code`)과, 그 단계의 시한 실패가 싣는 구조 필드(`subject`)의 형. 이 패키지의 단계는 여기에 적고,
  * 다른 패키지의 단계는 선언 병합(`declare module "@babojubot/process/test-support"`)으로 더한다.

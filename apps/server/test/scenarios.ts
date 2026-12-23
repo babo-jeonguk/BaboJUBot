@@ -45,7 +45,7 @@ export async function chatMessages(
   ];
 }
 
-export const onlyCreationWake = (request: RunRequest) =>
+const onlyCreationWake = (request: RunRequest) =>
   request.wakeReasons.every((r) => r.kind === "organization_created");
 
 /**

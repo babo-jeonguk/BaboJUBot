@@ -31,7 +31,7 @@ export const childEnded = (error: ExecFileException) =>
       : `failed (${error.code})`;
 
 export type Folders = ResourceOwner;
-export const scratch = (folders: Folders, prefix: string) =>
+const scratch = (folders: Folders, prefix: string) =>
   folders.within(
     folders.make(prefix, filesBase()),
     workspaceFolderMs,
@@ -71,7 +71,7 @@ export const remove = (folders: Folders, folder: string) =>
   );
 
 /** 이 파일 시스템에 없는 기능과 그 오류 코드. 빈 문자열이면 있다(FAT은 링크가 없다). */
-export type FeatureGaps = {
+type FeatureGaps = {
   symlink: string;
   hardLink: string;
   junction: string;
@@ -182,7 +182,7 @@ export const featureGaps = () =>
 
 export const windows = process.platform === "win32";
 
-export type PinnedResult = {
+type PinnedResult = {
   code: unknown;
   parts: string[] | null;
   bytes: Buffer | null;
@@ -191,7 +191,7 @@ export type PinnedResult = {
  * 읽는 프로세스보다 먼저 도는 코드(`--import`). `node:fs/promises`의 함수를 바꿔 끼우고, 바꾼 값이 이 뒤에 가져오는 ES
  * module(`@babojubot/files` 포함)에도 보이게 한다(node:module `syncBuiltinESMExports`). 빈 코드면 아무것도 앞에 두지 않는다.
  */
-export const preloadArgs = (code: string) =>
+const preloadArgs = (code: string) =>
   code === ""
     ? []
     : [

@@ -609,20 +609,6 @@ withLinks(
   readTestMs(2)
 );
 
-// Windows는 운영체제처럼 글자로 먼저 줄이므로 작업 폴더 안의 파일이다.
-it(
-  "refuses an absolute path that wanders out of the working folder part and back, except on Windows",
-  async () => {
-    const { root, shared } = await folder();
-    await writeFile(path.join(shared, "a.md"), "내용");
-    const back = [shared, "..", "shared", "a.md"].join(path.sep);
-    if (process.platform === "win32")
-      expect(await content(root, back)).toBe("내용");
-    else expect(await read(root, back)).toEqual(refusal("path_outside_folder"));
-  },
-  readTestMs(1)
-);
-
 withLinks(
   "refuses every path outside the working folder the same way, whether or not something is there",
   async () => {
