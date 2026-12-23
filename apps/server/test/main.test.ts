@@ -10,7 +10,8 @@ import { expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import { stopRequest } from "../src/stop-request.ts";
 import { waitForPostmaster } from "./postmaster.ts";
-import { ChildOutputEnded, readUntil, serverCalls } from "./support.ts";
+import { ChildOutputEnded, serverCalls } from "./support.ts";
+import { acquireLifelines } from "@babojubot/process/lifelines";
 import { psField, realClock, TimeoutFailure } from "@babojubot/process";
 import {
   entryState,
@@ -49,8 +50,6 @@ declare module "@babojubot/process/test-support" {
     MAIN_GROUP_EMPTY: Record<string, never>;
     /** 그룹 단계의 기한 타이머가 걸리기까지(수동 시계를 돌리기 전). */
     MAIN_GROUP_TIMER_SCHEDULED: Record<string, never>;
-    /** 그룹에 남긴 자손을 시험이 끈 뒤 그 끝을 보기까지. */
-    MAIN_STRAY_GONE: Record<string, never>;
     /** 정리가 남은 Postgres의 끝을 다시 보기까지. */
     MAIN_POSTGRES_GONE: Record<string, never>;
   }
@@ -188,6 +187,13 @@ it("ends the wait for the start line as soon as the server's output ends without
 posix(
   "fails the cleanup while a process that does not hold the output stays in the group of its ended leader",
   async () => {
+    // 남길 자손은 띄우기 전부터 이 시험이 쥔다: 열린 것이 lifeline 연결뿐이라, 정리가 lifeline 서버를 닫으면 스스로 끝난다. 그 뒤
+    // 그룹이 빈 것을 정리가 확인한다(먼저 맡긴 단계가 나중에 놓인다).
+    const group: { pid?: number } = {};
+    owner.own(async (deadline) => {
+      if (group.pid !== undefined) await groupEmptied(group.pid, deadline);
+    }, "the stray's group to empty");
+    const lifelines = await acquireLifelines(owner);
     const clock = manualClock();
     const rounds = testedRoundsOn(owner, clock, "quick");
     const leader = ownGroupLeader(rounds.owner, () =>
@@ -195,25 +201,18 @@ posix(
         process.execPath,
         [
           "-e",
-          'const stray = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }); console.log(stray.pid); stray.unref();',
+          `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(lifelines.hold("stray"))}], { stdio: "ignore" }).unref();`,
         ],
         { detached: true, stdio: ["ignore", "pipe", "pipe"] }
       )
     );
-    let printed = "";
-    leader.stdout!.on("data", (chunk) => (printed += chunk));
-    await rounds.owner.wait(
-      rounds.owner.observe(
-        new Promise<void>((resolve) => leader.once("close", () => resolve())),
-        "the leader's end and output"
-      ),
-      "MAIN_CHILD_EXIT"
+    group.pid = leader.pid;
+    const leaderEnded = rounds.owner.observe(
+      new Promise<void>((resolve) => leader.once("close", () => resolve())),
+      "the leader's end and output"
     );
-    const stray = reportedPid(printed.trim(), "the leader's output");
-    // 남긴 자손은 이 시험이 끈다: 소유자가 정리에서 끄고, 본문은 판정 뒤 먼저 끈다.
-    const killing = owner.restore(() => {
-      killUnlessGone(stray, "SIGKILL");
-    }, "killing the stray process");
+    await lifelines.connected("stray");
+    await rounds.owner.wait(leaderEnded, "MAIN_CHILD_EXIT");
     const finishing = awaitedLater(rounds.finish("passed"));
     // 리더 놓기는 이미 온 끝만 기다려 microtask 안에 끝난다. 한 바퀴 넘긴 뒤 걸린 단계 기한은 그룹 단계의 것이다.
     await owner.step("MAIN_GROUP_TIMER_SCHEDULED", async () => {
@@ -225,13 +224,6 @@ posix(
     const cleanup = await finishing.then(
       () => "passed",
       (failure: unknown) => failure
-    );
-    await owner.end(killing);
-    await readUntil(
-      owner,
-      "MAIN_STRAY_GONE",
-      async () => processAlive(stray),
-      (alive) => !alive
     );
     // 남은 자손이 끝날 때까지 기다리는 놓기 단계가 그 기한으로 실패한다.
     expect(cleanup).toEqual(
