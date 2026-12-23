@@ -36,6 +36,7 @@ import {
   linkAttempt,
   linkUse,
   type LinkGap,
+  probeCleanup,
   realScratch,
   runPinned,
   volumeFeatures,
@@ -315,6 +316,27 @@ it("counts a junction as missing only when the operating system cannot see the o
     code: "NOT_A_LINK",
     error: failureOf(JunctionUnseen, { code: "NOT_A_LINK" }),
   });
+});
+// 보이지 않는 정션이 남은 탐침 폴더는 통째로 버리는 시험용 볼륨이 있을 때만 그 주인에게 넘긴다. 운영체제 임시 폴더에는 넘길 주인이 없다.
+it("hands an invisible junction's probe folder to the test volume only when a test volume was given", async () => {
+  let removals = 0;
+  const removed = async () => void removals++;
+  await probeCleanup({ invisible: true }, "S:\\bjc", removed);
+  expect(removals).toBe(0);
+  await probeCleanup({ invisible: true }, undefined, removed);
+  await probeCleanup({}, "S:\\bjc", removed);
+  expect(removals).toBe(2);
+  const kept = Object.assign(new Error("ENOTEMPTY: directory not empty"), {
+    code: "ENOTEMPTY",
+  });
+  expect(
+    await probeCleanup({ invisible: true }, undefined, () =>
+      Promise.reject(kept)
+    ).then(
+      () => "removed",
+      (error: unknown) => error
+    )
+  ).toBe(kept);
 });
 type ShortNameQueryDetail = {
   code: "QUERY_FAILED";

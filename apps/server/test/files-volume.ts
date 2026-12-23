@@ -31,10 +31,11 @@ declare module "@babojubot/process/test-support" {
 }
 
 /**
- * 파일 경계 시험이 임시 폴더를 만드는 곳. 환경별 전체 검증(CI `files-*` job)은 시험용 디스크·공유의 폴더를
+ * 파일 경계 시험이 임시 폴더를 만드는 곳. 환경별 전체 검증(CI `files-*` job)은 실행이 끝나면 통째로 버리는 시험용 디스크·공유의 폴더를
  * `BABOJUBOT_FILES_TMPDIR`로 넘겨 그 파일 시스템에서 같은 시험을 돌린다. 없으면 운영체제의 임시 폴더다.
  */
-export const filesBase = () => process.env.BABOJUBOT_FILES_TMPDIR || tmpdir();
+const testVolume = () => process.env.BABOJUBOT_FILES_TMPDIR || undefined;
+export const filesBase = () => testVolume() ?? tmpdir();
 
 export type Folders = Pick<
   TieredOwner,
@@ -258,9 +259,19 @@ const lstatOrError = (file: string) => {
   }
 };
 /**
- * 탐침 폴더 하나를 만들어 재고 그 자리에서 지운다. 재기의 실패와 지우기의 실패를 함께 알린다. 정션이 보이지 않는다고 잰 폴더(SMB 공유)는
- * 클라이언트가 지울 수 없어(rmdir ENOTEMPTY) 볼륨의 주인에게 넘긴다: CI의 볼륨 정리(`scripts/files/cleanup-windows.ps1`, always)가 함께 없앤다.
+ * 잰 탐침 폴더를 치운다. 정션이 보이지 않는다고 잰 폴더(SMB 공유)는 클라이언트가 지울 수 없어(rmdir ENOTEMPTY), 통째로 버리는 시험용
+ * 볼륨(`volume`)을 받은 실행에서만 그 볼륨의 주인에게 넘긴다: CI의 볼륨 정리(`scripts/files/cleanup-windows.ps1`, always)가 함께 없앤다.
+ * 넘길 주인이 없으면 지워 보고, 지우지 못하면 그 실패로 수집이 실패한다.
  */
+export async function probeCleanup(
+  made: { invisible?: true },
+  volume: string | undefined,
+  remove: () => Promise<void>
+) {
+  if (made.invisible && volume !== undefined) return;
+  await remove();
+}
+/** 탐침 폴더 하나를 만들어 재고 그 자리에서 치운다(`probeCleanup`). 재기의 실패와 치우기의 실패를 함께 알린다. */
 async function probeVolume(): Promise<VolumeFeatures> {
   // 만든 경로를 바로 정리 범위에 넣고, 실제 경로 풀기부터 재기 안에서 한다.
   const probe = mkdtempSync(path.join(filesBase(), "bjc-probe-"));
@@ -272,9 +283,9 @@ async function probeVolume(): Promise<VolumeFeatures> {
         features = look(realpathSync(probe), made);
       },
       () =>
-        made.invisible
-          ? undefined
-          : removeFolder(probe, { retries: 10, retryDelayMs: 200 }),
+        probeCleanup(made, testVolume(), () =>
+          removeFolder(probe, { retries: 10, retryDelayMs: 200 })
+        ),
     ],
     "the volume probe failed"
   );
