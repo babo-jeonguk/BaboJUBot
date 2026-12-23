@@ -700,18 +700,21 @@ ownedTest(
       "SCRIPT_TEST_FOLDER"
     );
     const startedAt = limits.cleanupMs + limits.minSceneMs - 1 - limits.totalMs;
-    const { summary } = await owner.acquire(
-      () =>
-        runChaos({
-          launch: { scenes: ["C1"], maxLiveRuns: 1 },
-          connection: "fake",
-          scenes: [{ id: "C1", title: "a late scene", minLiveRuns: 0 }],
-          timers: manualClock(),
-          startedAt,
-          root,
-        }),
-      "ends by itself",
-      "the chaos run"
+    const { summary } = await owner.within(
+      owner.acquire(
+        () =>
+          runChaos({
+            launch: { scenes: ["C1"], maxLiveRuns: 1 },
+            connection: "fake",
+            scenes: [{ id: "C1", title: "a late scene", minLiveRuns: 0 }],
+            timers: manualClock(),
+            startedAt,
+            root,
+          }),
+        "ends by itself",
+        "the chaos run"
+      ),
+      "CHAOS_RUN_ENDED"
     );
     assert.deepEqual(summary, {
       outcome: "incomplete",

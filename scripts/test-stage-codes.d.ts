@@ -22,6 +22,8 @@ declare module "@babojubot/process/test-support" {
     CHAOS_RUN_SCENE_CLEANED_UP: Record<string, never>;
     /** 끝을 확인한 장면 폴더를 지우기까지. */
     CHAOS_RUN_FOLDER_REMOVED: Record<string, never>;
+    /** chaos 실행 하나가 끝나기까지. */
+    CHAOS_RUN_ENDED: Record<string, never>;
     /** 예산 관문을 거친 실행이 끝나거나 거절되기까지. */
     CHAOS_GATE_RUN: Record<string, never>;
     /** record-cli가 첫 줄을 낼 때까지. */
