@@ -20,6 +20,7 @@ import {
   ownedSpy,
   testFolders,
 } from "@babojubot/process/testing";
+import { wakes } from "@babojubot/db/testing";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -214,9 +215,23 @@ describe("organization pause and resume", () => {
       organizationId: org.id,
     });
     // 재개는 저장되고, 그 뒤 깨울 에이전트를 찾는 조회만 한 번 실패한다.
-    const lookup = ownedSpy(owner, () => vi.spyOn(t.db, "selectDistinct"));
-    lookup.mockImplementationOnce(() => {
-      throw new Error("temporary lookup failure");
+    const select = t.db.select.bind(t.db);
+    const lookup = ownedSpy(owner, () => vi.spyOn(t.db, "select"));
+    const injected = new Error("temporary lookup failure");
+    let failed = false;
+    // 형은 고르는 열을 받는 모양만 알지만, 열 없이 부르는 조회(`select()`)도 같은 함수로 와서 그대로 넘긴다.
+    lookup.mockImplementation((fields) => {
+      const chosen: object | undefined = fields;
+      if (
+        !failed &&
+        chosen !== undefined &&
+        "agentId" in chosen &&
+        chosen.agentId === wakes.agentId
+      ) {
+        failed = true;
+        throw injected;
+      }
+      return select(fields);
     });
 
     expect((await control(org.id, "resume")).status).toBe(200);
@@ -225,6 +240,12 @@ describe("organization pause and resume", () => {
       /* 완료 barrier */
     }
     await owner.end(stream);
+    // 넣은 실패는 정확히 한 번 일어났다: 깨우기가 실패한 조회를 지나 다시 찾았다.
+    expect(
+      lookup.mock.results.flatMap((result) =>
+        result.type === "throw" ? [result.value] : []
+      )
+    ).toEqual([injected]);
     expect(await runsOf(org.id)).toEqual([
       expect.objectContaining({ status: "completed", wakeCount: 1 }),
     ]);

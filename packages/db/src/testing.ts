@@ -102,6 +102,9 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
+/** 시험이 조회 하나를 고르는 표. 이름으로 고르지 않고 쓰인 열이 이 표의 것인지로 가린다. */
+export { wakes } from "./schema.ts";
+
 export type TestDatabase = DatabaseHandle;
 /** 닫기(`close`)가 없다: 연결은 그 소유자의 정리만 닫고, 시험 중간에 닫으려면 소유자의 `end`를 부른다. */
 export type OwnedTestDatabase = Omit<DatabaseHandle, "close">;

@@ -415,10 +415,9 @@ it.each(["expired", "stopped", "ordinary-run"] as const)(
 it("uses spare provider capacity for another organization while one compaction is still running", async () => {
   const { createScriptedRuntime } = await import("@babojubot/runtime");
   const inner = createScriptedRuntime();
-  let now = new Date("2026-01-01T00:00:00Z"),
-    calls = 0,
-    heldOrganization: string | undefined,
-    admittedOrganization: string | undefined;
+  let now = new Date("2026-01-01T00:00:00Z");
+  // 압축 호출의 대상 조직을 부른 차례대로 적는다.
+  const targets: string[] = [];
   const held = owner.gate();
   const second = owner.signal();
   const t = await serveTest(owner, {
@@ -441,34 +440,36 @@ it("uses spare provider capacity for another organization while one compaction i
         };
       },
       async precompact(input) {
-        calls++;
-        if (calls === 1) {
-          heldOrganization = input.organizationId;
-          await held.wait(neverAborted);
-        } else if (calls === 2) {
-          admittedOrganization = input.organizationId;
-          second.fire();
-        }
+        targets.push(input.organizationId);
+        if (targets.length === 1) await held.wait(neverAborted);
+        else if (targets.length === 2) second.fire();
         return { ok: true, nextSession: input.session };
       },
     },
   });
+  const organizations: string[] = [];
   for (const name of ["첫 조직", "다른 조직"])
-    await t.request("POST", "/api/organizations", {
-      name,
-      goal: "검증",
-      completionCriteria: "확인",
-    });
+    organizations.push(
+      (
+        await t.request("POST", "/api/organizations", {
+          name,
+          goal: "검증",
+          completionCriteria: "확인",
+        })
+      ).body.id
+    );
   await t.drain();
   now = new Date("2026-01-01T00:54:00Z");
   const tick = awaitedLater(t.startCompactionTick());
   await owner.wait(second.arrived, "COMPACTION_SECOND_ADMITTED", {
     unless: tick,
   });
-  expect(admittedOrganization).toBeDefined();
-  expect(admittedOrganization).not.toBe(heldOrganization);
+  // 첫 호출이 붙잡힌 동안 다른 조직의 호출이 들어왔다.
+  expect([...targets].sort()).toEqual([...organizations].sort());
   held.open();
   await owner.within(tick, "SERVER_COMPACTION_TICK");
+  // 끝난 뒤에도 조직마다 한 번, 모두 두 번이다.
+  expect([...targets].sort()).toEqual([...organizations].sort());
 });
 it("reuses the preceding MCP catalog even when that run changes the organization stage", async () => {
   const { createScriptedRuntime } = await import("@babojubot/runtime");
