@@ -614,12 +614,14 @@ describe.each([
               signal,
             }
           );
-          await res.text();
-          return res.status;
+          return { status: res.status, body: (await res.json()) as unknown };
         },
         { cancel: { endMs: stageTierMs.step } }
       );
-      expect(refused).toBe(503);
+      expect(refused).toMatchObject({
+        status: 503,
+        body: { error: { code: "relay_unavailable" } },
+      });
       await expect(
         owner.step("ISOLATION_READINESS", () => gate.readiness(target))
       ).resolves.toEqual({

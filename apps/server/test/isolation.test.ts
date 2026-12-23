@@ -28,6 +28,7 @@ import {
   hasErrorCode,
   isDisconnect,
   organizationDetailSchema,
+  orgTools,
   providerSettingsSchema,
   runSummaryListSchema,
   type Event,
@@ -43,6 +44,7 @@ import {
   type IsolationProbe,
 } from "@babojubot/runtime";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { jsonBodyLimitBytes } from "../src/app.ts";
 
 import { goal, scriptedAgents, serverHelpers } from "./scenarios.ts";
@@ -137,8 +139,12 @@ describe("isolation switch", () => {
     const { settings } = helpers(t);
     for (const body of [{ isolated: "yes" }, {}, { isolated: true, extra: 1 }])
       expect(
-        (await t.request("PUT", "/api/providers/isolation", body)).status
-      ).toBe(422);
+        await t.request("PUT", "/api/providers/isolation", body),
+        JSON.stringify(body)
+      ).toMatchObject({
+        status: 422,
+        body: { error: { code: "invalid_input" } },
+      });
     expect((await settings()).isolated).toBe(false);
   });
 
@@ -427,6 +433,14 @@ const fromConnection = hasErrorCode(
 /** 중계가 한 요청에 답한 것. 답 머리를 받았으면 상태(CONNECT는 거부 이유 머리도), 받기 전에 끝났으면 그 오류의 원인 코드다. */
 type RelayAnswer =
   { status: number; refusal?: string | string[] } | { failed: string };
+
+/** 거절 답의 상태와 JSON 오류 code. 본문이 그 모양이 아니면 code는 없다(비교가 그 차이를 보인다). */
+const refusalOf = ({ status, body }: { status: number; body: string }) => {
+  const parsed = z
+    .object({ error: z.object({ code: z.string() }) })
+    .safeParse(JSON.parse(body));
+  return { status, code: parsed.success ? parsed.data.error.code : undefined };
+};
 
 const answeredOrFailed = (error: unknown): RelayAnswer => {
   if (!fromConnection(error)) throw error;
@@ -783,7 +797,7 @@ describe("isolated runs", () => {
   it("runs real connections in a container whose organization tools go only through that run's relay, not the user API", async () => {
     const parts = doubleParts();
     const fake = fakeDocker(parts);
-    const checks: Record<string, number>[] = [];
+    const checks: Record<string, number | ReturnType<typeof refusalOf>>[] = [];
     const { connection, received } = realConnection(parts.works, {
       hub: parts.hub,
       onRequest: async (request, signal) => {
@@ -822,18 +836,19 @@ describe("isolated runs", () => {
               );
             const tools = path.join(session!.directory, "tools.sock");
             checks.push({
-              health: (await overSocket(tools, "/api/health", signal)).status,
-              settings: (await overSocket(tools, "/api/providers", signal))
-                .status,
+              health: refusalOf(await overSocket(tools, "/api/health", signal)),
+              settings: refusalOf(
+                await overSocket(tools, "/api/providers", signal)
+              ),
               tools: (await mcp(session!.directory)).status,
-              otherRelay: (await mcp(other!.directory)).status,
+              otherRelay: refusalOf(await mcp(other!.directory)),
               // 인증 중계도 이 경로에 있고, 실행 시도 권한이 없는 요청은 상류 전에 거부한다.
-              credentialRelay: (
+              credentialRelay: refusalOf(
                 await overSocket(tools, "/api/relay/real/v1/messages", signal, {
                   method: "POST",
                   headers: auth,
                 })
-              ).status,
+              ),
             });
           },
           "the run's tool calls over the relay failed"
@@ -870,11 +885,11 @@ describe("isolated runs", () => {
     expect(isolated.access.toolsBaseUrl).toBe(containerToolsOrigin);
     expect(checks).toEqual([
       {
-        health: 404,
-        settings: 404,
+        health: { status: 404, code: "not_found" },
+        settings: { status: 404, code: "not_found" },
         tools: 200,
-        otherRelay: 401,
-        credentialRelay: 401,
+        otherRelay: { status: 401, code: "invalid_token" },
+        credentialRelay: { status: 401, code: "relay_grant_invalid" },
       },
     ]);
     expect(
@@ -885,12 +900,11 @@ describe("isolated runs", () => {
             new URL("/api/relay/real/v1/messages", t.baseUrl),
             { method: "POST", signal }
           );
-          await res.body?.cancel();
-          return res.status;
+          return refusalOf({ status: res.status, body: await res.text() });
         },
         { cancel: { endMs: stageTierMs.step } }
       )
-    ).toBe(404);
+    ).toEqual({ status: 404, code: "not_found" });
     expect((await runsOf(org.id))[0]!.status).toBe("completed");
 
     expect(fake.probes.length).toBeGreaterThan(0);
@@ -1209,26 +1223,30 @@ describe("organization network allow list", () => {
       { destinations: [{ host: "a.com" }] },
       {},
     ])
-      expect((await put(body)).status, JSON.stringify(body)).toBe(422);
+      expect(await put(body), JSON.stringify(body)).toMatchObject({
+        status: 422,
+        body: { error: { code: "invalid_input" } },
+      });
     expect(
-      (
-        await t.request(
-          "PUT",
-          `/api/organizations/${crypto.randomUUID()}/network-policy`,
-          {
-            destinations: [],
-          }
-        )
-      ).status
-    ).toBe(404);
-    // 조직 도구에는 허용 목록을 바꾸는 길이 없다.
+      await t.request(
+        "PUT",
+        `/api/organizations/${crypto.randomUUID()}/network-policy`,
+        { destinations: [] }
+      )
+    ).toMatchObject({ status: 404, body: { error: { code: "not_found" } } });
+    // 조직 도구에는 허용 목록을 바꾸는 길이 없다: 도구 목록에 그 자리가 없고, 권한 없는 요청은 길을 밝히지 않고 거절되며 목록은 그대로다.
+    expect(Object.values(orgTools).map((tool) => tool.path)).not.toContain(
+      "/network-policy"
+    );
     expect(
-      (
-        await t.tool("no-token", "PUT", `/network-policy`, {
-          destinations: [],
-        })
-      ).status
-    ).not.toBe(200);
+      await t.tool("no-token", "PUT", `/network-policy`, { destinations: [] })
+    ).toMatchObject({
+      status: 401,
+      body: { error: { code: "invalid_token" } },
+    });
+    expect(await get(`/api/organizations/${org.id}/network-policy`)).toEqual(
+      expected
+    );
   });
 
   it("opens research destinations only after initial research approval, and closes connections the owner removes or the stage no longer allows", async () => {
