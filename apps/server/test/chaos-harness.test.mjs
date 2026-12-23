@@ -636,6 +636,18 @@ const stopWait = (signal) =>
       });
   });
 
+/** `arrival`을 기다리되 장면이 먼저 멈추면 그 이유로 거절한다. 어느 쪽이 오든 듣기를 뗀다. */
+const arrivalUnlessStopped = (arrival, signal) =>
+  new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const stopped = () => reject(signal.reason);
+    signal.addEventListener("abort", stopped, { once: true });
+    arrival.then((value) => {
+      signal.removeEventListener("abort", stopped);
+      resolve(value);
+    });
+  });
+
 // 시험마다 장면 하나를 시작한다(건너뛸 장면은 시작 전 검사가 정한다). 실행은 운영 기본 한도로 돈다.
 describe("chaos harness on a fake connection", () => {
   // 가짜 연결은 프로그램을 띄우지 않으므로 b의 프로세스 정리 검사만 미실행이다.
@@ -1056,7 +1068,8 @@ describe("chaos harness on a fake connection", () => {
                 steerSeen = true;
                 const answer = ctx.api(method, route, body);
                 await settled(answer);
-                await killRefused.promise;
+                // 두 번째 kill 전에 장면이 멈추면 kill은 오지 않는다: 그 멈춤으로 끝낸다.
+                await arrivalUnlessStopped(killRefused.promise, ctx.signal);
                 throw Object.assign(new Error("late"), {
                   code: "STEER_LATE_FAILURE",
                 });
