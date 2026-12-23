@@ -60,11 +60,19 @@ export const remove = (folders: Pick<Folders, "step">, folder: string) =>
     removeFolder(folder, { retries: 10, retryDelayMs: 200 })
   );
 
-/** 이 파일 시스템에 없는 기능과 그 오류 코드(빈 문자열이면 있다. FAT은 링크가 없다), 그리고 이름을 견주는 방식. */
+/**
+ * 링크 기능 하나의 탐침 판정: 있음, 이 파일 시스템에 없다는 근거가 있는 적용 불가(FAT의 링크 등), 확인하지 못한 미검증(만들기의
+ * 원래 오류를 싣는다). 판정은 탐침이 한 번 내리고(`gapOutcome`) 시험은 그 판정만 읽는다.
+ */
+export type LinkGap =
+  | { verdict: "present" }
+  | { verdict: "n/a"; code: string }
+  | { verdict: "unverified"; code: string; error: unknown };
+/** 이 파일 시스템의 링크 기능 판정과 이름을 견주는 방식. */
 export type VolumeFeatures = {
-  symlink: string;
-  hardLink: string;
-  junction: string;
+  symlink: LinkGap;
+  hardLink: LinkGap;
+  junction: LinkGap;
   caseSensitive: boolean;
   /** NFC로 만든 이름을 NFD로 열 수 있는가. */
   normalizationInsensitive: boolean;
@@ -115,37 +123,85 @@ export function junctionSeen(
 
 export const windows = process.platform === "win32";
 
-const attempt = (work: () => unknown) => {
+const gapOf = (feature: LinkFeature, error: unknown): LinkGap => {
+  const code = (error as NodeJS.ErrnoException).code ?? String(error);
+  return gapOutcome(feature, code) === "n/a"
+    ? { verdict: "n/a", code }
+    : { verdict: "unverified", code, error };
+};
+/** 링크 하나를 만들어 보고 판정한다. `seen`은 만든 뒤 운영체제가 그것을 보는지 본다(정션). */
+const attempt = (
+  feature: LinkFeature,
+  work: () => unknown,
+  seen: () => unknown = () => undefined
+): LinkGap => {
   try {
     work();
-    return "";
+    const unseen = seen();
+    return unseen === undefined
+      ? { verdict: "present" }
+      : gapOf(feature, unseen);
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code ?? String(error);
+    return gapOf(feature, error);
   }
 };
+/**
+ * 이 시험이 링크 기능을 쓸 수 있는가: 있으면 `present`, 없다는 근거가 있으면 `n/a`(건너뜀). 확인하지 못했으면 건너뛰지 않고 만들기의
+ * 원래 오류로 실패한다.
+ */
+export function linkUse(gap: LinkGap): "present" | "n/a" {
+  switch (gap.verdict) {
+    case "present":
+      return "present";
+    case "n/a":
+      return "n/a";
+    case "unverified":
+      throw gap.error;
+  }
+}
+/** 보고서에 적는 판정: 있으면 `yes`, 아니면 그 코드와 판정. */
+export function gapText(gap: LinkGap) {
+  switch (gap.verdict) {
+    case "present":
+      return "yes";
+    case "n/a":
+    case "unverified":
+      return `${gap.code} (${gap.verdict})`;
+  }
+}
 /** 그 이름으로 열리는가. 없음 말고 다른 실패는 탐침의 실패다. */
 const opens = (file: string) =>
   statSync(file, { throwIfNoEntry: false }) !== undefined;
-function look(probe: string): VolumeFeatures {
+function look(probe: string, made: { invisible?: true }): VolumeFeatures {
   writeFileSync(path.join(probe, "file"), "x");
   mkdirSync(path.join(probe, "folder"));
-  const symlinkGap = attempt(() => {
+  const symlinkGap = attempt("symlink", () => {
     symlinkSync("file", path.join(probe, "link"), "file");
     symlinkSync("folder", path.join(probe, "folder-link"), "dir");
   });
-  const hardLinkGap = attempt(() =>
+  const hardLinkGap = attempt("hardLink", () =>
     linkSync(path.join(probe, "file"), path.join(probe, "hard"))
   );
   // SMB 공유에 만든 정션은 만들어져도 운영체제가 보지 못한다(lstat ENOENT). 보이는 정션만 있다고 본다.
-  const junctionGap = windows
-    ? attempt(() =>
-        symlinkSync(
-          path.join(probe, "folder"),
-          path.join(probe, "junction"),
-          "junction"
-        )
-      ) || junctionSeen(lstatOrError(path.join(probe, "junction")))
-    : "not Windows";
+  const junctionGap: LinkGap = windows
+    ? attempt(
+        "junction",
+        () =>
+          symlinkSync(
+            path.join(probe, "folder"),
+            path.join(probe, "junction"),
+            "junction"
+          ),
+        () => {
+          const seen = junctionSeen(lstatOrError(path.join(probe, "junction")));
+          // 보이지 않는 정션을 본 순간 정리 방식이 정해진다: 뒤의 재기가 실패해도 그대로 쓴다.
+          if (seen === "INVISIBLE") made.invisible = true;
+          return seen === ""
+            ? undefined
+            : Object.assign(new Error(seen), { code: seen });
+        }
+      )
+    : { verdict: "n/a", code: "not Windows" };
   const korean = "한글.md";
   writeFileSync(path.join(probe, korean.normalize("NFC")), "x");
   return {
@@ -168,15 +224,17 @@ const lstatOrError = (file: string) => {
  * 클라이언트가 지울 수 없어(rmdir ENOTEMPTY) 볼륨의 주인에게 넘긴다: CI의 볼륨 정리(`scripts/files/cleanup-windows.ps1`, always)가 함께 없앤다.
  */
 async function probeVolume(): Promise<VolumeFeatures> {
-  const probe = realpathSync(mkdtempSync(path.join(filesBase(), "bjc-probe-")));
+  // 만든 경로를 바로 정리 범위에 넣고, 실제 경로 풀기부터 재기 안에서 한다.
+  const probe = mkdtempSync(path.join(filesBase(), "bjc-probe-"));
+  const made: { invisible?: true } = {};
   let features: VolumeFeatures | undefined;
   await attemptAll(
     [
       () => {
-        features = look(probe);
+        features = look(realpathSync(probe), made);
       },
       () =>
-        features?.junction === "INVISIBLE"
+        made.invisible
           ? undefined
           : removeFolder(probe, { retries: 10, retryDelayMs: 200 }),
     ],

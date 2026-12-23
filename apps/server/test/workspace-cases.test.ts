@@ -14,21 +14,24 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { hasErrorCode, type ArtifactFileRead } from "@babojubot/contracts";
-import { runCommand } from "@babojubot/process";
+import { commandEndMs, runCommand } from "@babojubot/process";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import {
   probeEnvironment,
   RequiredTestFailure,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi, type TestContext } from "vitest";
 import { readerExit, Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
 import {
   filesBase,
   gapOutcome,
+  gapText,
   junctionSeen,
+  linkUse,
+  type LinkGap,
   realScratch,
   runPinned,
   volumeFeatures,
@@ -203,13 +206,15 @@ const run = async (
   }
   const output = `${result.stdout}${result.stderr}`.trim();
   if (result.code === 0) return { ok: true, output };
-  const ended = result.killed
+  return { ok: false, output: `${commandEnd(result)}: ${output}` };
+};
+/** 실패한 명령이 어떻게 끝났는가: 강제 종료, 신호, 종료 코드. */
+const commandEnd = (result: Awaited<ReturnType<typeof runCommand>>) =>
+  result.killed
     ? "killed with SIGKILL"
     : result.signal
       ? `ended by ${result.signal}`
       : `failed (${result.code})`;
-  return { ok: false, output: `${ended}: ${output}` };
-};
 /** Windows 8.3 짧은 이름. 이 볼륨이 짧은 이름을 만들지 않으면 긴 이름 그대로다. */
 const shortName = (target: string) =>
   run(
@@ -227,9 +232,9 @@ const lacks = await volumeFeatures();
 type LinkFeature = "symlink" | "hardLink" | "junction";
 /** 기능을 만들지 못한 이유에 따라 이 사례를 적용 불가(FAT32의 링크 등) 또는 미검증으로 남기고 건너뛴다. */
 const needs = (context: TestContext, id: string, feature: LinkFeature) => {
-  const code = lacks[feature];
-  if (code)
-    without(context, id, gapOutcome(feature, code), `${feature} 없음(${code})`);
+  const gap = lacks[feature];
+  if (gap.verdict !== "present")
+    without(context, id, gap.verdict, `${feature} 없음(${gap.code})`);
 };
 const needsLinks = (context: TestContext, id: string) =>
   needs(context, id, "symlink");
@@ -248,6 +253,25 @@ it("counts a missing link as n/a only when the failed operation shows the file s
   expect(gapOutcome("hardLink", "ENOSPC", "darwin")).toBe("unverified");
   // EISDIR이 기능 부재를 뜻하는 것은 Windows에서뿐이다.
   expect(gapOutcome("symlink", "EISDIR", "linux")).toBe("unverified");
+});
+it("skips only for a link the file system lacks, and fails with the original error for one it could not confirm", () => {
+  const unreadable = Object.assign(new Error("i/o error"), { code: "EIO" });
+  expect(linkUse({ verdict: "present" })).toBe("present");
+  expect(linkUse({ verdict: "n/a", code: "EISDIR" })).toBe("n/a");
+  const thrown = (() => {
+    try {
+      return {
+        use: linkUse({
+          verdict: "unverified",
+          code: "EIO",
+          error: unreadable,
+        }),
+      };
+    } catch (error) {
+      return { error };
+    }
+  })();
+  expect(thrown).toEqual({ error: sameAs(unreadable) });
 });
 it("counts a junction as missing only when the operating system cannot see the one it made", () => {
   const link = { isSymbolicLink: () => true };
@@ -287,13 +311,13 @@ class ShortNameQueryFailure extends Error {
 }
 function c34ShortName(
   kind: "파일" | "폴더" | "정션",
-  result: Ran | { gap: string }
+  result: Ran | { gap: Exclude<LinkGap, { verdict: "present" }> }
 ): { value: string } | { missing: string } {
   if ("gap" in result) {
     const { gap } = result;
-    return gapOutcome("junction", gap, "win32") === "n/a"
-      ? { value: `정션 없음(${gap})` }
-      : { missing: `정션 지원을 확인하지 못함(${gap})` };
+    return gap.verdict === "n/a"
+      ? { value: `정션 없음(${gap.code})` }
+      : { missing: `정션 지원을 확인하지 못함(${gap.code})` };
   }
   if (!result.ok)
     throw new ShortNameQueryFailure({
@@ -321,7 +345,9 @@ it("accepts Windows 8.3 names for a file, folder and junction", () => {
 it.each(["EISDIR", "INVISIBLE"])(
   "allows C34 to omit a junction when its volume lacks junctions (%s)",
   (gap) => {
-    expect(c34ShortName("정션", { gap })).toEqual({
+    expect(
+      c34ShortName("정션", { gap: { verdict: "n/a", code: gap } })
+    ).toEqual({
       value: `정션 없음(${gap})`,
     });
   }
@@ -343,8 +369,14 @@ it.for([
     { ok: true, output: "long junction name" },
     "이 볼륨이 정션 짧은 이름을 만들지 않음(long junction name)",
   ],
-  [{ gap: "EACCES" }, "정션 지원을 확인하지 못함(EACCES)"],
-  [{ gap: "NOT_A_LINK" }, "정션 지원을 확인하지 못함(NOT_A_LINK)"],
+  [
+    { gap: { verdict: "unverified", code: "EACCES", error: "EACCES" } },
+    "정션 지원을 확인하지 못함(EACCES)",
+  ],
+  [
+    { gap: { verdict: "unverified", code: "NOT_A_LINK", error: "NOT_A_LINK" } },
+    "정션 지원을 확인하지 못함(NOT_A_LINK)",
+  ],
 ] as const)(
   "marks C34 unverified when the junction probe is %j",
   ([result, missing]) => {
@@ -412,9 +444,9 @@ it("ENV identifies the file system under test", async (context) => {
     uid: typeof process.getuid === "function" ? process.getuid() : null,
     caseSensitive: lacks.caseSensitive,
     normalizationInsensitive: lacks.normalizationInsensitive,
-    symlink: lacks.symlink || "yes",
-    hardLink: lacks.hardLink || "yes",
-    junction: lacks.junction || "yes",
+    symlink: gapText(lacks.symlink),
+    hardLink: gapText(lacks.hardLink),
+    junction: gapText(lacks.junction),
     file: {
       dev: String(file.dev),
       ino: String(file.ino),
@@ -709,8 +741,8 @@ it("C11 refuses when a folder in the path or the file itself is swapped right af
       ? path.join(shared, "dir")
       : path.join(shared, "dir", "a.md");
     const to = isDir ? path.join(other, "dir") : path.join(other, "a.md");
-    if (swap.startsWith("link") && lacks.symlink) {
-      results[name] = `n/a: symlink 없음(${lacks.symlink})`;
+    if (swap.startsWith("link") && linkUse(lacks.symlink) === "n/a") {
+      results[name] = `n/a: symlink 없음(${gapText(lacks.symlink)})`;
       continue;
     }
     const actions: Action[] = [
@@ -742,8 +774,8 @@ it("C12 refuses when the organization folder or shared is swapped for another or
     ["shared linked", "shared", "link"],
   ] as const) {
     const { organizations, shared, other } = await world();
-    if (swap === "link" && lacks.symlink) {
-      results[name] = `n/a: symlink 없음(${lacks.symlink})`;
+    if (swap === "link" && linkUse(lacks.symlink) === "n/a") {
+      results[name] = `n/a: symlink 없음(${gapText(lacks.symlink)})`;
       continue;
     }
     const from = target === A ? path.dirname(shared) : shared;
@@ -829,8 +861,8 @@ it("C15 names the final file as changed when it disappears or is replaced right 
       ],
     ],
   ] as const) {
-    if (name.includes("link") && lacks.symlink) {
-      results[name] = `n/a: symlink 없음(${lacks.symlink})`;
+    if (name.includes("link") && linkUse(lacks.symlink) === "n/a") {
+      results[name] = `n/a: symlink 없음(${gapText(lacks.symlink)})`;
       continue;
     }
     const { organizations, shared, other, root } = await world();
@@ -934,7 +966,7 @@ it("C18 refuses a device file and a link to a device", async (context) => {
     );
     return;
   }
-  if (!lacks.symlink) {
+  if (linkUse(lacks.symlink) === "present") {
     await folders.step("WORKSPACE_CASES_PREPARE", () =>
       symlink("/dev/null", path.join(shared, "device-link"))
     );
@@ -963,7 +995,7 @@ it("C18 refuses a device file and a link to a device", async (context) => {
     context,
     "C18",
     "pass",
-    lacks.symlink ? "장치 노드만(symlink 없음)" : ""
+    linkUse(lacks.symlink) === "n/a" ? "장치 노드만(symlink 없음)" : ""
   );
 });
 
@@ -1161,23 +1193,49 @@ const deny = async (target: string, folder: boolean) => {
   ]);
   return denial(set, set.ok ? await run("icacls", [target]) : undefined);
 };
-/** 권한을 되돌리는 명령의 시한: 그 명령의 한도와 끝(`commandEndMs`)이 놓기 단계 안에 든다. */
-const restoreCommandMs = 8_000;
+/** 권한을 되돌리는 명령의 한도: 그 한도와 끝(`commandEndMs`)이 놓기 단계(`stageTierMs.step`) 안에 든다. */
+const restoreCommandMs = stageTierMs.step - commandEndMs;
+type RestoreDetail = {
+  code: "RESTORE_FAILED";
+  command: string;
+  end: string;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  killed: boolean;
+  output: string;
+};
+/** 막은 권한을 되돌리는 명령이 실패했다(`allow`). 명령, 끝난 모양(코드·신호·강제 종료), 출력을 싣는다. */
+class RestoreCommandFailure extends Error {
+  override readonly name = "RestoreCommandFailure";
+  readonly code: RestoreDetail["code"];
+  readonly detail: RestoreDetail;
+  constructor(detail: RestoreDetail) {
+    super(`${detail.command} ${detail.end}: ${detail.output}`);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
 /**
  * 막은 권한을 되돌린다. 폴더 정리 단계에서 부르므로 그 기한(`WORKSPACE_CASES_RESTORE`) 안에서 명령의 끝을 기다린다.
  * 되돌리지 못하면 그 원인으로 거절해 폴더를 남긴다.
  */
 const allow = async (target: string, folder: boolean) => {
   if (!windows) return chmod(target, folder ? 0o755 : 0o644);
-  const { code, stdout, stderr } = await runCommand(
-    "icacls",
-    [target, "/remove:d", "*S-1-1-0"],
-    { limitMs: restoreCommandMs, maxOutputBytes: 64 * 1024 }
-  );
-  if (code !== 0) {
-    const output = `${stdout}${stderr}`.trim();
-    throw new Error(`could not restore the permission of ${target}: ${output}`);
-  }
+  const args = [target, "/remove:d", "*S-1-1-0"];
+  const result = await runCommand("icacls", args, {
+    limitMs: restoreCommandMs,
+    maxOutputBytes: 64 * 1024,
+  });
+  if (result.code !== 0)
+    throw new RestoreCommandFailure({
+      code: "RESTORE_FAILED",
+      command: ["icacls", ...args].join(" "),
+      end: commandEnd(result),
+      exitCode: result.code,
+      signal: result.signal,
+      killed: result.killed,
+      output: `${result.stdout}${result.stderr}`.trim(),
+    });
 };
 const restoring = (target: string, folder: boolean) =>
   folders.own(
@@ -1461,12 +1519,17 @@ it("C34 registers a Windows 8.3 short name of an inside file or folder and refus
     ok: true,
     snapshot: { content: "A:long folder" },
   });
-  if (lacks.junction) {
-    const junction = checkedShortName(context, "정션", {
-      gap: lacks.junction,
-    });
-    note(context, "C34", "pass", `${file}, ${folder}; ${junction}`);
-    return;
+  switch (lacks.junction.verdict) {
+    case "present":
+      break;
+    case "n/a":
+    case "unverified": {
+      const junction = checkedShortName(context, "정션", {
+        gap: lacks.junction,
+      });
+      note(context, "C34", "pass", `${file}, ${folder}; ${junction}`);
+      return;
+    }
   }
   const target = path.join(shared, "long junction name");
   await folders.step("WORKSPACE_CASES_PREPARE", () =>

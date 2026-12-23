@@ -4,6 +4,8 @@ import {
   realScratch,
   runPinned,
   runPinnedAll,
+  gapText,
+  linkUse,
   volumeFeatures,
 } from "./files-volume.ts";
 import path from "node:path";
@@ -23,7 +25,8 @@ const folders = testFolders({ tier: "process" });
 
 // 링크로 바꿔치는 시험은 링크를 만들 수 없는 파일 시스템(FAT32)에서 건너뛴다. 폴더째 옮겨 바꾸는 시험은 그대로 돈다.
 const lacks = await volumeFeatures();
-const withLinks = it.skipIf(lacks.symlink !== "");
+// 없다는 근거가 있는 기능만 건너뛰고, 확인하지 못한 기능은 그 원래 오류로 이 파일을 실패시킨다.
+const withLinks = it.skipIf(linkUse(lacks.symlink) === "n/a");
 /** `outside`면 바깥 폴더(`root/outside`)와 그 파일도 같은 묶음에서 만든다. */
 async function fill(root: string, outside = false) {
   const base = path.join(root, "organizations");
@@ -219,8 +222,8 @@ it.for(
 )(
   "never reads another organization's file when $label is swapped at any moment (plans $unit of 13)",
   async ({ from, to, kind, unit }, context) => {
-    if (kind !== "move" && lacks.symlink)
-      context.skip(`no links on this file system (${lacks.symlink})`);
+    if (kind !== "move" && linkUse(lacks.symlink) === "n/a")
+      context.skip(`no links on this file system (${gapText(lacks.symlink)})`);
     const tries = await unitTries();
     const results = await tries(
       unitPlans(unit),
