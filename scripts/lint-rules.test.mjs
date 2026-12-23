@@ -5064,6 +5064,73 @@ test("the repository config applies the existsSync rule to every test file", asy
     await reportedAs(code, place, existsRule, [existsCall], place);
 });
 
+// 폴더 감시는 감시가 시작되기 전의 변화를 놓칠 수 있어, 시험과 가짜 프로그램은 연결이나 명시적 신호로 맞춘다.
+const watchRule = ["tests/no-file-watch"];
+const watchUse = diagnostic("tests/no-file-watch", "watch");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const watchShapes = {
+  "a named import from node:fs": [
+    `import { watch } from "node:fs";\nexport const follow = (file) => watch(file, () => {});\n`,
+    [watchUse],
+  ],
+  "a renamed watchFile import from fs": [
+    `import { watchFile as follow } from "fs";\nexport const track = (file) => follow(file, () => {});\n`,
+    [watchUse],
+  ],
+  "a call through the module namespace": [
+    `import fs from "node:fs";\nexport const follow = (file) => fs.watch(file, () => {});\n`,
+    [watchUse],
+  ],
+  "a namespace import's watchFile": [
+    `import * as fs from "fs";\nexport const track = (file) => fs.watchFile(file, () => {});\n`,
+    [watchUse],
+  ],
+  "a watch import from node:fs/promises": [
+    `import { watch } from "node:fs/promises";\nexport const follow = (file) => watch(file);\n`,
+    [watchUse],
+  ],
+  "a watch through fs.promises": [
+    `import fs from "node:fs";\nexport const follow = (file) => fs.promises.watch(file);\n`,
+    [watchUse],
+  ],
+  "a watch method on another object": [
+    `const files = { watch: () => undefined };\nexport const look = () => files.watch();\n`,
+    [],
+  ],
+  "another read from node:fs/promises": [
+    `import { readFile } from "node:fs/promises";\nexport const read = (file) => readFile(file, "utf8");\n`,
+    [],
+  ],
+  "a child program's source in a string": [
+    `export const source = 'require("node:fs").watch(process.argv[1])';\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(watchShapes))
+  test(`the file watch rule judges ${shape}`, async () => {
+    await reportedAs(code, ownedShapePlace, watchRule, expected, shape);
+  });
+
+test("the repository config applies the file watch rule to tests and fixture programs", async () => {
+  const [code] = watchShapes["a named import from node:fs"];
+  for (const place of [
+    "packages/runtime/src/providers/container.test.ts",
+    "apps/server/test/support.test.ts",
+    "packages/runtime/test-fixtures/fake-docker.mjs",
+    "packages/runtime/test-fixtures/fixture-point.ts",
+    "packages/runtime/test-fixtures/nested/program.mjs",
+  ])
+    await reportedAs(code, place, watchRule, [watchUse], place);
+  await reportedAs(
+    code,
+    "packages/runtime/src/providers/relay.ts",
+    watchRule,
+    [],
+    "packages/runtime/src/providers/relay.ts"
+  );
+});
+
 // 시험 조건은 호출 경계에서 대역으로 준다: 전역·가져온 값의 속성, 실제 객체의 메서드를 사후에 바꾸면 다른 시험과 제품이 같은 객체를 본다.
 const patchRules = ["tests/no-monkey-patch"];
 const patchPlace = "packages/process/src/tiered-helpers.test.ts";

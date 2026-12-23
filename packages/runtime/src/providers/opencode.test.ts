@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
-import { rmSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -12,7 +11,6 @@ import {
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
 import {
-  entryState,
   lineMatching,
   loggedCodes,
   manualClock,
@@ -43,10 +41,10 @@ import {
   required,
   request,
   saying,
-  watchedFolder,
   openCodeCallLimits,
 } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
+import { sharedFixturePoints } from "./fixture-points-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -64,16 +62,10 @@ declare module "@babojubot/process/test-support" {
     OPENCODE_PAUSE: Record<string, never>;
     /** 가짜 서버가 다시 묻는 요청을 받기까지. */
     OPENCODE_NOTICE: Record<string, never>;
-    /** 가짜 서버가 시작 gate 파일을 남기기까지. */
-    OPENCODE_GATE_STAT: Record<string, never>;
-    /** 가짜 서버의 시작 gate 도착 파일이 보이기까지. */
+    /** 가짜 서버의 시작 지점이 지점 서버에 기록되기까지. */
     OPENCODE_GATE_REACHED: Record<string, never>;
-    /** 가짜 서버가 붙잡아 둔 로그인 파일의 도착 표시를 보는 단계. */
-    OPENCODE_HOLD_STAT: Record<string, never>;
-    /** 가짜 서버가 붙잡아 둔 로그인 파일이 보이기까지. */
+    /** 가짜 서버의 로그인 저장 지점이 지점 서버에 기록되기까지. */
     OPENCODE_HOLD_REACHED: Record<string, never>;
-    /** 붙잡아 둔 로그인 파일을 지우는 단계. */
-    OPENCODE_HOLD_RELEASE: Record<string, never>;
     /** 실행이 시작됐다는 진행 알림이 오기까지. */
     OPENCODE_RUN_BEGAN: Record<string, never>;
     /** 완료한 요청의 타이머가 시계에 남았는지 보는 단계. */
@@ -88,6 +80,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const folders = testFolders({ tier: "process" });
+const fixturePoints = sharedFixturePoints(folders);
 /** 조회는 가짜 프로그램 하나의 시작부터 끝까지라 그 연결의 모델 목록 상한으로 기다린다. */
 const modelRefusal = (listing: Acquiring<unknown>) =>
   folders.rejection(listing, "OPENCODE_LIST_MODELS");
@@ -391,7 +384,7 @@ describe("failed executions", () => {
 });
 
 // 실제 OpenCode 2.2.6은 새 조직 폴더에 서버 둘이 함께 뜨면 DB를 함께 만들다 하나가 끝났다. `--startup-race`가 그 합성이다.
-// 먼저 차례를 잡은 서버는 시험이 gate를 열 때까지 뜨는 중에 머문다.
+// 먼저 차례를 잡은 서버는 시험이 지점을 놓을 때까지 뜨는 중에 머문다.
 describe("one organization folder", () => {
   const waitingText = "먼저 시작한 OpenCode가 준비될 때까지 기다립니다.";
   const isWaiting = (activity: unknown) =>
@@ -413,32 +406,28 @@ describe("one organization folder", () => {
       folders.make("opencode-race-"),
       "OPENCODE_FOLDER"
     );
-    const gate = path.join(root, "startup-gate");
-    const gateWatch = watchedFolder(folders, root, "the startup gate watcher");
+    const p = fixturePoints.scene();
+    const pointsFile = path.join(root, "startup-points.json");
+    await folders.step("OPENCODE_FIXTURE_WRITE", () =>
+      writeFile(pointsFile, JSON.stringify(p.address))
+    );
     const adapter = createOpenCodeProvider({
       dataDir: root,
       command: [
         process.execPath,
         path.resolve("test-fixtures/opencode-simulator.mjs"),
         "--startup-race",
-        gate,
+        pointsFile,
       ],
     }).adapter;
     const atGate = (stop: { run: Acquiring<RunResult> }) =>
-      gateWatch.until(
-        () =>
-          folders.step(
-            "OPENCODE_GATE_STAT",
-            async () => entryState(`${gate}.reached`) === "present"
-          ),
-        "OPENCODE_GATE_REACHED",
-        { endsWith: stop.run }
-      );
+      p.reached("opencode:startup", "OPENCODE_GATE_REACHED", {
+        endsWith: stop.run,
+      });
     return {
       adapter,
       atGate,
-      openGate: () =>
-        folders.step("OPENCODE_FIXTURE_WRITE", () => writeFile(gate, "")),
+      openGate: () => p.release("startup"),
     };
   };
   const sameOrganization = (organizationId: string) => {
@@ -474,7 +463,7 @@ describe("one organization folder", () => {
       })
     );
     await waiting.before(runs.map((entry) => entry.run));
-    await openGate();
+    openGate();
     // 두 실행을 함께 기다리므로 러너는 실행 상한 한 칸으로 센다.
     const results: RunResult[] = [];
     const failures = await attemptEach(
@@ -523,7 +512,7 @@ describe("one organization folder", () => {
     const after = awaitedLater(
       run(sameOrganization(organizationId), new AbortController().signal)
     );
-    await openGate();
+    openGate();
     const results: { running?: RunResult; after?: RunResult } = {};
     const failures = await attemptEach([
       async () => {
@@ -1125,7 +1114,7 @@ describe("the model list while OpenCode activates", () => {
       input.identity.organizationId,
       "data"
     );
-    const hold = path.join(organization, "hold-credential");
+    const p = fixturePoints.scene();
     await folders.step("OPENCODE_FIXTURE_WRITE", async () => {
       await mkdir(path.join(connection, "data"), { recursive: true });
       await writeFile(
@@ -1141,33 +1130,23 @@ describe("the model list while OpenCode activates", () => {
         ])
       );
       await mkdir(organization, { recursive: true });
-      await writeFile(hold, "");
+      await writeFile(
+        path.join(organization, "fixture-points.json"),
+        JSON.stringify(p.address)
+      );
     });
-    // 시뮬레이터는 이 파일이 지워질 때까지 로그인 저장을 붙잡는다. 본문이 지우기 전에 실패해도 정리의 첫 동기 단계가 지워 풀고,
-    // 그 뒤에 실행을 멈춘다.
-    folders.atClose(() => rmSync(hold, { force: true }));
-    const credentialWatch = watchedFolder(
-      folders,
-      organization,
-      "the held credential watcher"
-    );
+    // 시뮬레이터는 이 지점에서 로그인 저장을 붙잡는다. 본문이 풀지 못해도 장면을 비울 때 서버가 놓는다.
     const running = awaitedLater(
       t.provider.adapter.execute(input, {
         signal: new AbortController().signal,
         emit: async () => {},
       })
     );
-    await credentialWatch.until(
-      () =>
-        folders.step(
-          "OPENCODE_HOLD_STAT",
-          async () => entryState(hold + ".reached") === "present"
-        ),
-      "OPENCODE_HOLD_REACHED",
-      { endsWith: running }
-    );
+    await p.reached("opencode:credential", "OPENCODE_HOLD_REACHED", {
+      endsWith: running,
+    });
     clock.advance(requestTimeoutMs);
-    await folders.step("OPENCODE_HOLD_RELEASE", () => rm(hold));
+    p.release("credential");
     expect(await ended(running)).toMatchObject({ stopReason: "completed" });
     expect(await t.asked()).toEqual(["GET plugin", "GET model"]);
   });

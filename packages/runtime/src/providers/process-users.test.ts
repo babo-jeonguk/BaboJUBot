@@ -1,13 +1,12 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { neverAborted } from "@babojubot/process/test-cleanup";
-import { entryState } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { containerRunEndMs, startProcess } from "./process.ts";
 import { usersEnded } from "./users-ended.ts";
 import type { RelayHub } from "./relay.ts";
-import { watchedFolder } from "./test-support.ts";
+import { sharedFixturePoints } from "./fixture-points-support.ts";
 import {
   sharedRelayHub,
   sharedRelayHubWithHeldTools,
@@ -18,7 +17,7 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 사용 끝 시험의 폴더가 만들어지기까지. */
     PROCESS_USERS_FOLDER: Record<string, never>;
-    /** 사용 끝 시험이 가짜 docker의 설정을 쓰는 단계. */
+    /** 가짜 docker의 지점 설정을 쓰는 단계. */
     PROCESS_USERS_IO: Record<string, never>;
     /** 가짜 docker의 지우기가 시험에 닿기까지. */
     PROCESS_USERS_REMOVAL: Record<string, never>;
@@ -32,6 +31,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const folders = testFolders({ tier: "process" });
+const fixturePoints = sharedFixturePoints(folders);
 const relayHub = sharedRelayHub(folders);
 const relayHubWithoutToolsEnd = sharedRelayHubWithoutToolsEnd(folders);
 const heldTools = sharedRelayHubWithHeldTools(folders);
@@ -50,16 +50,16 @@ const askingTools = [
   ].join("\n"),
 ];
 
-/** 가짜 docker의 지우기는 시험의 폴더에 알린 뒤 시험이 놓아 줄 때까지 기다린다. 그래서 지우기가 도는 동안의 신호를 시간 없이 본다. */
+/** 가짜 docker의 지우기는 지점에서 시험이 놓아 줄 때까지 기다린다. 그래서 지우기가 도는 동안의 신호를 시간 없이 본다. */
 async function containerScene(relay: RelayHub) {
   const root = await folders.within(
     folders.make("babojubot-users-"),
     "PROCESS_USERS_FOLDER"
   );
-  const hold = path.join(root, "rm-hold");
-  await folders.step("PROCESS_USERS_IO", () => mkdir(hold));
-  // 지우기가 시작했다는 증거는 가짜 docker의 `rm`이 쓰는 `asked`다.
-  const holdWatch = watchedFolder(folders, hold, "the removal watch");
+  const p = fixturePoints.scene();
+  await folders.step("PROCESS_USERS_IO", () =>
+    writeFile(path.join(root, "fixture-points.json"), JSON.stringify(p.address))
+  );
   const frameGate = folders.gate();
   const handled = folders.signal();
   const frames: unknown[] = [];
@@ -130,24 +130,16 @@ async function containerScene(relay: RelayHub) {
     seen,
     users,
     removalAsked: () =>
-      holdWatch.until(
-        () =>
-          folders.step(
-            "PROCESS_USERS_IO",
-            async () => entryState(path.join(hold, "asked")) === "present"
-          ),
-        "PROCESS_USERS_REMOVAL"
-      ),
+      p.reached("docker:rm", "PROCESS_USERS_REMOVAL", {
+        endsWith: finished,
+      }),
     finished,
     openFrames: () => frameGate.open(),
     handled: () => folders.wait(handled.arrived, "PROCESS_USERS_FRAME"),
     markToolsReleased: () => {
       seen.toolsReleased = true;
     },
-    releaseRemoval: () =>
-      folders.step("PROCESS_USERS_IO", () =>
-        writeFile(path.join(hold, "released"), "")
-      ),
+    releaseRemoval: () => p.release("rm"),
   };
 }
 
@@ -165,7 +157,7 @@ it.skipIf(process.platform === "win32")(
         scene.openFrames();
         await folders.wait(scene.users, "PROCESS_USERS_ENDED");
         expect(scene.seen.handledAtNotice).toBe(true);
-        await scene.releaseRemoval();
+        scene.releaseRemoval();
       })(),
     ]);
     expect(done).toEqual(
@@ -186,7 +178,7 @@ it.skipIf(process.platform === "win32")(
         scene.openFrames();
         await scene.handled();
         scene.markToolsReleased();
-        await scene.releaseRemoval();
+        scene.releaseRemoval();
       })(),
     ]);
     await folders.wait(scene.users, "PROCESS_USERS_ENDED");
@@ -217,7 +209,7 @@ it.skipIf(process.platform === "win32")(
         await scene.removalAsked();
         scene.openFrames();
         await scene.handled();
-        await scene.releaseRemoval();
+        scene.releaseRemoval();
       })(),
     ]);
     scene.markToolsReleased();

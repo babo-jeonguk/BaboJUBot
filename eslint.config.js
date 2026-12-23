@@ -389,6 +389,12 @@ export default defineConfig([
     },
   },
   {
+    // 가짜 프로그램(test-fixtures)은 시험 파일이 아니지만, 시험과 맞추는 쪽이라 같은 금지를 받는다.
+    files: [...testFiles, `**/test-fixtures/**/*.${codeFormats}`],
+    plugins: { tests: testRules },
+    rules: { "tests/no-file-watch": "error" },
+  },
+  {
     files: setupFiles,
     plugins: { tests: testRules },
     rules: { "tests/no-static-import-in-setup": "error" },

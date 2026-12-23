@@ -9,12 +9,7 @@ import {
 import { ProtocolTimeout } from "./codex-connection.ts";
 import type { Clock } from "@babojubot/process";
 import { manualClock, reportedPid } from "@babojubot/process/test-support";
-import {
-  required,
-  request,
-  watchedFolder,
-  codexCallLimits,
-} from "./test-support.ts";
+import { required, request, codexCallLimits } from "./test-support.ts";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import {
   attemptEach,
@@ -30,6 +25,7 @@ import {
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
 import { providerOwnership } from "./test-folders.ts";
+import { sharedFixturePoints } from "./fixture-points-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -47,9 +43,7 @@ declare module "@babojubot/process/test-support" {
     CODEX_STEER: Record<string, never>;
     /** 가짜 peer의 요청 기록 읽기. */
     CODEX_PEER_LOG_READ: Record<string, never>;
-    /** 가짜 peer에 붙잡아 둔 답을 놓아 주는 파일 쓰기. */
-    CODEX_PEER_RELEASE: Record<string, never>;
-    /** 가짜 peer가 요청을 받기까지. */
+    /** 프로그램이 받은 요청이 지점 서버에 기록되기까지. */
     CODEX_PEER_ARRIVED: Record<string, never>;
     /** 제품이 턴의 답을 받아 턴이 시작되었다고 알리기까지. */
     CODEX_TURN_STARTED: Record<string, never>;
@@ -57,6 +51,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const folders = testFolders({ tier: "process" });
+const fixturePoints = sharedFixturePoints(folders);
 const providers = providerOwnership(folders);
 const createCodexProvider = providers.owning(
   unownedCodexProvider,
@@ -539,6 +534,7 @@ describe("one app-server connection per call", () => {
     const log = path.join(root, "received.jsonl");
     const script = path.join(root, "script.json");
     const prefix = `codex-peer-${++setups}-`;
+    const p = fixturePoints.scene();
     await folders.step("CODEX_FIXTURE_WRITE", () =>
       writeFile(
         script,
@@ -546,6 +542,8 @@ describe("one app-server connection per call", () => {
           log,
           steps,
           lifeline: { module: lifelines.module, port: lifelines.port, prefix },
+          points: p.address,
+          prefix,
         })
       )
     );
@@ -580,46 +578,26 @@ describe("one app-server connection per call", () => {
     const allEnded = async () => {
       for (const name of programs()) await lifelines.closed(name);
     };
-    const peerLog = watchedFolder(folders, root, "the peer log watcher");
-    /** Waits until the program has received `count` requests of `method`. */
+    /** Waits until the fixture point server recorded `count` requests of `method`. */
     const arrived = (
       method: string,
       count: number,
       stop: { run: Acquiring<unknown> }
     ) =>
-      peerLog.until(
-        async () =>
-          (await methods()).filter((m) => m === method).length >= count,
-        "CODEX_PEER_ARRIVED",
-        { endsWith: stop.run }
-      );
+      p.reached(`codex:${prefix}${method}`, "CODEX_PEER_ARRIVED", {
+        count,
+        endsWith: stop.run,
+      });
     /** Lets the program answer the steps held with `holdUntil: name`. */
-    const releaseFile = (name: string) => writeFile(path.join(root, name), "");
-    const release = (name: string) =>
-      folders.step("CODEX_PEER_RELEASE", () => releaseFile(name));
-    // However the test ends, let every held answer go and see the programs end before the folder is removed.
+    const release = (name: string) => p.release(`${prefix}${name}`);
+    // However the test ends, see the programs end before the folder is removed.
     // Provider calls, registered later, stop first; a program still running is stopped and reported as a cleanup failure.
-    const held = Object.values(steps)
-      .flat()
-      .flatMap((step) => (step.holdUntil ? [step.holdUntil] : []));
     folders.own(async (deadline) => {
-      const unreleased = await attemptEach(
-        held.map(
-          (name) => () =>
-            deadline.within(releaseFile(name), "CODEX_PEER_RELEASE", {
-              what: `held answer ${name} to be let go`,
-            })
-        )
-      );
       const mine = programs();
       const late = await attemptEach(
         mine.map((name) => () => lifelineClosed(lifelines, name, deadline))
       );
-      if (late.length === 0) {
-        if (unreleased.length > 0)
-          throw combinedFailure(unreleased, "held answers could not be let go");
-        return;
-      }
+      if (late.length === 0) return;
       // 끝나지 않은 프로그램은 그 연결이 열려 있음을 본 직후(사이에 기다림 없이)에만 그 이름의 번호로 끈다. 하나를 끄지 못해도 나머지를
       // 끄고, 끝은 연결의 닫힘으로 본다.
       const left = mine.filter((name) => lifelines.open(name));
@@ -635,7 +613,7 @@ describe("one app-server connection per call", () => {
         left.map((name) => () => lifelineClosed(lifelines, name, deadline))
       );
       throw combinedFailure(
-        [...unreleased, ...late, ...stopping, ...unclosed],
+        [...late, ...stopping, ...unclosed],
         `scripted programs ${left.join(", ")} still ran after the provider's calls ended; stopped them`
       );
     }, "scripted programs");
@@ -722,14 +700,14 @@ describe("one app-server connection per call", () => {
         required(t.provider, "listModels")(new AbortController().signal)
       );
       await t.arrived("initialize", 1, { run: listed });
-      await t.release("handshake");
+      t.release("handshake");
       await t.arrived("model/list", 1, { run: listed });
       clock.advance(2_500);
-      await t.release("first");
+      t.release("first");
       await t.arrived("model/list", 2, { run: listed });
       clock.advance(2_500);
       // A deadline started again for the second page would still have 1.5 s left and take this answer.
-      await t.release("second");
+      t.release("second");
       expect(await folders.within(listed, "CODEX_LIST_MODELS")).toEqual([]);
       expect(await t.methods()).toEqual([
         "initialize",
@@ -818,7 +796,7 @@ describe("one app-server connection per call", () => {
         })
       );
       await t.arrived("initialize", 1, { run: running });
-      await t.release("handshake");
+      t.release("handshake");
       await t.arrived("thread/start", 1, { run: running });
       // The run waits on the unanswered request until its limit runs out, and fails only then.
       clock.advance(1_999);
@@ -984,7 +962,7 @@ describe("one app-server connection per call", () => {
       /** 기록 요청이 도착하자마자 붙잡아 둔 답을 놓는다. */
       const releaseRead = async (t: Awaited<ReturnType<typeof steerOnce>>) => {
         await t.arrived("thread/read", 1, { run: t.run });
-        await t.release("record");
+        t.release("record");
       };
 
       it("takes the steer as accepted when the conversation record holds its message number", async () => {
@@ -1076,7 +1054,7 @@ describe("one app-server connection per call", () => {
         expect(await folders.rejection(t.steered(), "CODEX_STEER")).toEqual(
           failureOf(ProtocolTimeout)
         );
-        await t.release("turn-ends");
+        t.release("turn-ends");
         expect(
           (await folders.within(t.run, "PROVIDER_EXECUTE")).stopReason
         ).toBe("completed");
@@ -1119,7 +1097,7 @@ describe("one app-server connection per call", () => {
           expect(await folders.rejection(t.steered(), "CODEX_STEER")).toEqual(
             failureOf(ProtocolTimeout)
           );
-          if (ending === "cancel") await t.release("after-cancel");
+          if (ending === "cancel") t.release("after-cancel");
           const result = await folders.within(t.run, "PROVIDER_EXECUTE");
           expect(result.stopReason).toBe(
             ending === "cancel" ? "cancelled" : "failed"
@@ -1202,7 +1180,7 @@ describe("one app-server connection per call", () => {
           t.provider.adapter.execute(resumed(), w.control())
         );
         await t.arrived("initialize", 1, { run: running });
-        await t.release("handshake");
+        t.release("handshake");
         await t.arrived("thread/resume", 1, { run: running });
         // Only the unanswered resume runs out its limit, and fails only then. The one that ends with the program must fail
         // without it.

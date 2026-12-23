@@ -1,8 +1,10 @@
 // Synthetic HTTP/SSE peer for the OpenCode 2.x public protocol. No model calls.
 import http from "node:http";
-import { readFile, writeFile, mkdir, rm, stat } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
+import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { enterFixturePoint, isPointAddress } from "./fixture-point.ts";
 if (process.argv.includes("--version")) {
   console.log("opencode v9.9.9");
   process.exit(await afterOutput(0));
@@ -25,6 +27,37 @@ function dataHome() {
   const folder = process.env.XDG_DATA_HOME;
   if (!folder) throw new Error("synthetic: XDG_DATA_HOME is not set");
   return folder;
+}
+/**
+ * @param {unknown} error
+ * @returns {Promise<never>}
+ */
+async function fixtureFault(error) {
+  process.stderr.write(String(error) + "\n");
+  return process.exit(await afterOutput(70));
+}
+/** @param {string} file */
+async function pointAddress(file) {
+  const value = JSON.parse(await readFile(file, "utf8"));
+  if (!isPointAddress(value))
+    throw new Error("synthetic: the fixture point address is malformed");
+  return value;
+}
+/** @param {string} file */
+async function startupPoint(file) {
+  try {
+    return await pointAddress(file);
+  } catch (error) {
+    return fixtureFault(error);
+  }
+}
+/** @param {string} file */
+async function optionalPointAddress(file) {
+  return orIfMissing(
+    () => pointAddress(file),
+    hasErrorCode("ENOENT"),
+    undefined
+  );
 }
 // --recording이면 응답과 이벤트는 실제 출력의 정제본(opencode-recorded.json)을 쓰고, 동작만 이 파일이 연기한다.
 const recordingFile = optionValue("--recording");
@@ -405,9 +438,18 @@ const server = http.createServer(async (req, res) => {
     // 2.2.5의 `GET`/`POST /api/credential`(Credential.Entry·CreateInput). 로그인은 그 실행의 데이터 폴더에 둔다.
     if (pathname === "/api/credential") {
       const store = path.join(dataHome(), "synthetic-credentials.json");
-      const stored = JSON.parse(
-        await readFile(store, "utf8").catch(() => "[]")
-      );
+      let stored;
+      try {
+        stored = JSON.parse(
+          await orIfMissing(
+            () => readFile(store, "utf8"),
+            hasErrorCode("ENOENT"),
+            "[]"
+          )
+        );
+      } catch (error) {
+        await fixtureFault(error);
+      }
       if (req.method === "GET") {
         json({ data: stored });
         return;
@@ -417,22 +459,16 @@ const server = http.createServer(async (req, res) => {
           res.writeHead(409).end("{}");
           return;
         }
-        // 시험이 로그인 저장을 붙잡아 둘 수 있다: 데이터 폴더에 `hold-credential`이 있으면 도착을 알리고 그 파일이 지워질 때까지 기다린다.
-        const hold = path.join(dataHome(), "hold-credential");
-        if (
-          await stat(hold).then(
-            () => true,
-            () => false
-          )
-        ) {
-          await writeFile(hold + ".reached", "");
-          while (
-            await stat(hold).then(
-              () => true,
-              () => false
-            )
-          )
-            await new Promise((resolve) => setTimeout(resolve, 20));
+        // 데이터 폴더에 지점 설정이 있으면 로그인 저장 전에 그 지점에서 기다린다.
+        try {
+          const points = await optionalPointAddress(
+            path.join(dataHome(), "fixture-points.json")
+          );
+          if (points !== undefined)
+            await enterFixturePoint(points, "opencode:credential", "credential")
+              .released;
+        } catch (error) {
+          await fixtureFault(error);
         }
         const entry = {
           id: input.id ?? "cred_" + crypto.randomUUID(),
@@ -603,24 +639,25 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(500).end("{}");
   }
 });
-// --startup-race <gate>면 2.2.6이 새 폴더의 DB를 둘이 함께 만들다 하나가 끝나는 것(`table … already exists`)을 합성한다.
-// `<gate>` 파일이 생길 때까지 뜨지 않고 닿으면 `<gate>.reached`를 남긴다. 시험은 다른 실행이 차례를 기다린다는 신호를 받은 뒤 gate를 연다.
-const gate = optionValue("--startup-race");
-if (gate !== null) {
+// --startup-race <file> reads the fixture point address; the server that claims `starting` waits at the startup point
+// until the test releases it, then removes `starting`. A second server fails with "table already exists".
+const startupRace = optionValue("--startup-race");
+if (startupRace !== null) {
+  const points = await startupPoint(startupRace);
   await mkdir(dataHome(), { recursive: true });
   const starting = path.join(dataHome(), "starting");
   try {
     await writeFile(starting, "", { flag: "wx" });
-  } catch {
+  } catch (error) {
+    if (!hasErrorCode("EEXIST")(error)) throw error;
     console.error("synthetic: table already exists");
     process.exit(await afterOutput(1));
   }
-  await writeFile(`${gate}.reached`, "");
-  // 열렸는지 다시 확인한다(파일 감시는 OS마다 알림이 다르다).
-  await new Promise((resolve) => {
-    const check = () => stat(gate).then(resolve, () => setTimeout(check, 10));
-    check();
-  });
+  try {
+    await enterFixturePoint(points, "opencode:startup", "startup").released;
+  } catch (error) {
+    await fixtureFault(error);
+  }
   await rm(starting);
 }
 server.listen(0, "127.0.0.1", () => {

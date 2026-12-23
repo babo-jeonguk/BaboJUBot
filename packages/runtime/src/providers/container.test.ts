@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   hasErrorCode,
   orIfMissing,
@@ -75,10 +76,8 @@ import {
   ownedTreeRun,
 } from "@babojubot/process/test-cleanup";
 import {
-  entryState,
   insideFolder,
   manualClock,
-  pollUntilStopped,
   probeEnvironment,
   realPlace,
   stageTierMs,
@@ -88,7 +87,6 @@ import {
   required,
   attachedRelayHub,
   request,
-  watchedFolder,
   antigravityCallLimits,
   claudeCallLimits,
   codexCallLimits,
@@ -114,6 +112,10 @@ import {
   type CallLimits,
   type OwnedProvider,
 } from "./test-folders.ts";
+import {
+  sharedFixturePoints,
+  type FixturePoints,
+} from "./fixture-points-support.ts";
 import {
   sharedRelayHub,
   sharedRelayHubWithoutToolsEnd,
@@ -301,6 +303,10 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_USERS_START: Record<string, never>;
     /** 호출이 설비를 더 쓰지 않게 되기까지. */
     CONTAINER_USERS_ENDED: Record<string, never>;
+    /** 이 컴퓨터의 실행이 조직 폴더에 로그인을 쓰는 자리에 닿기까지. */
+    CONTAINER_LOGIN_COPY_HELD: Record<string, never>;
+    /** 입력이 닫힌 프로그램이 `left:end` 지점에 닿기까지. */
+    CONTAINER_LEFT_END: Record<string, never>;
     /** 맡긴 컨테이너 실행 시도가 끝나기까지. */
     CONTAINER_RUN_END: Record<string, never>;
     /** 모의 상류가 요청을 받거나 붙잡은 요청이 끊기기까지. */
@@ -313,6 +319,7 @@ declare module "@babojubot/process/test-support" {
 const folders = testFolders({ tier: "process" });
 const relayHub = sharedRelayHub(folders);
 const relayHubWithoutToolsEnd = sharedRelayHubWithoutToolsEnd(folders);
+const fixturePoints = sharedFixturePoints(folders);
 const providers = providerOwnership(folders);
 let leftCount = 0;
 /** 정리는 연결이 열려 있음을 본 직후에만 그 번호로 끄고(이미 끝났으면 신호하지 않는다) 닫힘을 기다린 뒤 폴더를 지운다. */
@@ -377,6 +384,13 @@ const dockerCalls = (state: string): Promise<Call[]> =>
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as Call)
+  );
+const pointsFor = (state: string, p: FixturePoints) =>
+  folders.step("CONTAINER_IO", () =>
+    writeFile(
+      path.join(state, "fixture-points.json"),
+      JSON.stringify(p.address)
+    )
   );
 const image = "babojubot-runner-test";
 /** 남은 로그인이 있어 시작하지 않은 실행 시도의 안내. */
@@ -466,9 +480,13 @@ async function setup(programs: Record<string, string[]>, base = tmpdir()) {
 /**
  * 출력을 함께 쥐는 자식 하나를 남기고 끝나는 컨테이너 프로그램. 자식은 끄라는 신호(SIGTERM)를 받을 때 중계가 아직 열려 있었는지 기록하고 끝나며,
  * 연결(`held`)을 쥔 뒤 준비 프레임을 낸다.
- * 프로그램은 첫 입력 줄에, 또는 입력이 닫힌 뒤 `<log>.exit` 파일이 생기면 끝난다.
+ * 프로그램은 첫 입력 줄에 끝나거나, 입력이 닫히면 시험의 `left:end` 지점이 `exit` gate를 열 때 끝난다.
  */
-const leftBehind = (held: string) => `
+const leftBehind = (held: string) => {
+  const points = JSON.stringify(
+    pathToFileURL(fixture("fixture-point.ts")).href
+  );
+  return `
   const fs = require("node:fs"), path = require("node:path");
   const relay = JSON.parse(process.env.FAKE_DOCKER_MOUNTS).find((m) => m.target === "/run/babojubot").source;
   const record = JSON.stringify([process.argv[1], path.join(relay, "egress.sock")]);
@@ -482,10 +500,13 @@ const leftBehind = (held: string) => `
   \` + ${JSON.stringify(held)}], { stdio: ["ignore", "inherit", "ignore"] });
   process.stdin.once("data", () => process.exit(0));
   // Cancelled: the input closes, and the program ends when the test lets it.
-  process.stdin.on("end", () =>
-    setInterval(() => fs.existsSync(process.argv[1] + ".exit") && process.exit(0), 10)
-  );
+  process.stdin.on("end", async () => {
+    const { enterFixturePoint } = await import(${points});
+    await enterFixturePoint(JSON.parse(process.argv[2]), "left:end", "exit").released;
+    process.exit(0);
+  });
 `;
+};
 /** 컨테이너 실행 시도는 지우기 전에 설비를 더 쓰지 않게 된다. */
 const containerRunStages = { endMs: containerRunEndMs, usersMs: runEndMs };
 const runCall = (calls: Call[]) => {
@@ -498,11 +519,6 @@ const valuesOf = (args: string[], flag: string) =>
 const nameOf = (call: Call) => valuesOf(call.args, "--name")[0]!;
 const removed = (calls: Call[], name: string) =>
   calls.some((c) => c.args.includes("rm") && c.args.includes(name));
-const removalStarted = (hold: string) =>
-  folders.step(
-    "CONTAINER_IO",
-    async () => entryState(path.join(hold, "asked")) === "present"
-  );
 const control = (signal = new AbortController().signal) => ({
   signal,
   emit: async () => {},
@@ -567,15 +583,9 @@ describe.skipIf(process.platform === "win32")("a call's users", () => {
     "tells that the $name call stopped using its fixtures while its container's removal is still held",
     async ({ programs, create, limits }) => {
       const env = await setup(programs);
-      const hold = path.join(env.state, "rm-hold");
-      await folders.step("CONTAINER_IO", () => mkdir(hold));
-      // 지우기가 시작했다는 증거는 `rm`이 쓰는 `asked`, 실행이 시작했다는 증거는 가짜 docker가 남긴 `run` 기록이다.
-      const holdWatch = watchedFolder(folders, hold, "the removal watch");
-      const stateWatch = watchedFolder(folders, env.state, "the run watch");
+      const p = fixturePoints.scene();
+      await pointsFor(env.state, p);
       const provider = create({ dataDir: env.root, container: env.container });
-      const released = path.join(hold, "released");
-      // 정리에서 호출을 기다리기 전에 붙잡힌 지우기를 놓아야 호출이 멈출 수 있다. 실패는 정리 실패로 소유자에게 전달된다.
-      folders.atClose(() => writeFileSync(released, ""));
       const cancel = new AbortController();
       const callControl = control(cancel.signal);
       const call = folders.acquire(
@@ -605,21 +615,18 @@ describe.skipIf(process.platform === "win32")("a call's users", () => {
       await Promise.all([
         folders.within(call, "PROVIDER_EXECUTE"),
         (async () => {
-          await stateWatch.until(
-            async () =>
-              (await env.calls()).some((call) => call.args[0] === "run"),
-            "CONTAINER_USERS_START"
-          );
+          await p.reached("docker:run", "CONTAINER_USERS_START", {
+            endsWith: call,
+          });
           expect(usersEnded).toBe(false);
-          await holdWatch.until(
-            () => removalStarted(hold),
-            "CONTAINER_USERS_REMOVAL"
-          );
+          await p.reached("docker:rm", "CONTAINER_USERS_REMOVAL", {
+            endsWith: call,
+          });
           expect(callUsersEnded(callControl)).toBeDefined();
           // 정리가 하듯 호출을 멈춘다. 붙잡힌 지우기는 아직 끝나지 않았다.
           cancel.abort();
           await folders.wait(usersEnding, "CONTAINER_USERS_ENDED");
-          await folders.step("CONTAINER_IO", () => writeFile(released, ""));
+          p.release("rm");
         })(),
       ]);
     }
@@ -925,7 +932,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       () =>
         startProcess({
           command: ["unused"],
-          args: [log],
+          args: [log, JSON.stringify(fixturePoints.scene().address)],
           cwd: env.root,
           env: { PATH: process.env.PATH },
           container: {
@@ -967,7 +974,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
         startProcess({
           clock,
           command: ["unused"],
-          args: [log],
+          args: [log, JSON.stringify(fixturePoints.scene().address)],
           cwd: env.root,
           env: { PATH: process.env.PATH },
           container: {
@@ -991,9 +998,12 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
 
     await folders.step("CONTAINER_CLOCK", () => clock.whenScheduled(2_000));
     expect(clock.scheduled()).toEqual([2_000]);
+    await fixturePoints.scene().reached("left:end", "CONTAINER_LEFT_END", {
+      endsWith: finished,
+    });
     clock.advance(1_500);
     // The program ends 1.5 s after the cancel, before the stop timer.
-    await folders.step("CONTAINER_IO", () => writeFile(log + ".exit", ""));
+    fixturePoints.scene().release("exit");
     await folders.within(finished, "CONTAINER_RUN_END");
     expect(
       await folders.step("CONTAINER_IO", () => readFile(log, "utf8"))
@@ -2755,11 +2765,14 @@ describe.skipIf(process.platform === "win32")(
           },
         ])
       );
-      // 이 컴퓨터의 실행이 조직 폴더에 로그인을 쓰는 순간을 붙잡아 둔다.
+      // 이 컴퓨터의 실행이 조직 폴더에 로그인을 쓰는 지점에서 기다리게 한다.
       const data = path.join(t.organization, "data");
       await mkdir(data, { recursive: true });
-      const hold = path.join(data, "hold-credential");
-      await writeFile(hold, "");
+      const p = fixturePoints.scene();
+      await writeFile(
+        path.join(data, "fixture-points.json"),
+        JSON.stringify(p.address)
+      );
       const base = t.input();
       const host = awaitedLater(
         t.provider().adapter.execute(
@@ -2771,16 +2784,9 @@ describe.skipIf(process.platform === "win32")(
           control()
         )
       );
-      // 프로그램이 붙잡힌 자리에 닿았다고 남기는 파일은 사건이 없어 단계 안에서 묻는다.
-      await folders.step(
-        "CONTAINER_IO",
-        (signal) =>
-          pollUntilStopped(
-            () => entryState(`${hold}.reached`) === "present" || undefined,
-            { intervalMs: 10, signal }
-          ),
-        { cancel: { endMs: stageTierMs.step } }
-      );
+      await p.reached("opencode:credential", "CONTAINER_LOGIN_COPY_HELD", {
+        endsWith: host,
+      });
       // 옮기기가 끝나지 않은 동안 같은 조직의 격리 실행이 시작해, 옮기기를 기다린다고 알린 자리에서 멈춘다.
       // 처음 알린 진행 문구만 담고 신호를 낸다.
       const waitingForCopy = folders.signal();
@@ -2807,7 +2813,7 @@ describe.skipIf(process.platform === "win32")(
       expect(
         (await t.env.calls()).some((call) => call.args.includes("run"))
       ).toBe(false);
-      await rm(hold);
+      p.release("credential");
       expect((await folders.within(host, "PROVIDER_EXECUTE")).stopReason).toBe(
         "completed"
       );
@@ -3956,9 +3962,8 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       "CONTAINER_FOLDER"
     );
     const answer = path.join(root, "answer.cjs");
-    const hold = path.join(root, "rm-hold");
+    const p = fixturePoints.scene();
     await folders.step("CONTAINER_IO", async () => {
-      await mkdir(hold);
       await writeFile(
         answer,
         [
@@ -3970,10 +3975,11 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
           "});",
         ].join("\n")
       );
+      await writeFile(
+        path.join(root, "fixture-points.json"),
+        JSON.stringify(p.address)
+      );
     });
-    // 지우기가 시작했다는 증거는 `rm`이 쓰는 `asked`, 실행이 시작했다는 증거는 가짜 docker가 남긴 `run` 기록이다.
-    const holdWatch = watchedFolder(folders, hold, "the removal watch");
-    const stateWatch = watchedFolder(folders, root, "the run watch");
     const environment = createDockerEnvironment({
       docker: [
         process.execPath,
@@ -3985,9 +3991,6 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       owner: "owner-test",
       relay: hub,
     });
-    const released = path.join(hold, "released");
-    // 정리에서 호출을 기다리기 전에 붙잡힌 지우기를 놓아야 호출이 멈출 수 있다. 실패는 정리 실패로 소유자에게 전달된다.
-    folders.atClose(() => writeFileSync(released, ""));
     const seen = { done: false };
     let running!: ProbeRun;
     let finished!: Acquiring<Awaited<ProbeRun>>;
@@ -4028,17 +4031,16 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       seenUsers,
       finished,
       runStarted: () =>
-        stateWatch.until(
-          async () =>
-            (await dockerCalls(root)).some((call) => call.args[0] === "run"),
-          "CONTAINER_USERS_START"
-        ),
+        p.reached("docker:run", "CONTAINER_USERS_START", {
+          endsWith: finished,
+        }),
       removalAsked: () =>
-        holdWatch.until(() => removalStarted(hold), "CONTAINER_USERS_REMOVAL"),
+        p.reached("docker:rm", "CONTAINER_USERS_REMOVAL", {
+          endsWith: finished,
+        }),
       users: () => users,
       usersEnd,
-      releaseRemoval: () =>
-        folders.step("CONTAINER_IO", () => writeFile(released, "")),
+      releaseRemoval: () => p.release("rm"),
     };
   }
 
@@ -4053,7 +4055,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
         expect(scene.users()).toBeDefined();
         await folders.wait(scene.usersEnd, "CONTAINER_USERS_ENDED");
         expect(scene.seen.done).toBe(false);
-        await scene.releaseRemoval();
+        scene.releaseRemoval();
       })(),
     ]);
   });
@@ -4073,7 +4075,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
           "the probe's users ended"
         );
         // users 끝을 본 쪽이 그 순간 실행이 끝났는지 함께 기록한다. 그 기록이 실행 종료와 설비 사용 종료의 순서를 보인다.
-        await scene.releaseRemoval();
+        scene.releaseRemoval();
         await folders.wait(users, "CONTAINER_USERS_ENDED");
       })(),
     ]);
@@ -4138,7 +4140,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     expect(scene.seenUsers.ended).toBe(false);
     await scene.removalAsked();
     expect(scene.users()).toBeDefined();
-    await scene.releaseRemoval();
+    scene.releaseRemoval();
     await folders.within(scene.finished, "CONTAINER_PROBE");
     seen.toolsOpened = true;
     tools.open();
@@ -4169,7 +4171,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     expect(scene.seenUsers.ended).toBe(false);
     await scene.removalAsked();
     expect(scene.users()).toBeDefined();
-    await scene.releaseRemoval();
+    scene.releaseRemoval();
     expect(
       await folders.rejection(scene.finished, "CONTAINER_PROBE")
     ).toMatchObject({ code: "relay_folder_kept" });

@@ -6,11 +6,11 @@ import {
   appendFileSync,
   lstatSync,
   readFileSync,
-  watch,
   writeFileSync,
 } from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { enterFixturePoint, isPointAddress } from "./fixture-point.ts";
 import {
   answerFakeDocker,
   FakeDockerStateUnreadable,
@@ -44,6 +44,23 @@ const stored = async (file, fallback) => {
     if (missing(error)) return fallback;
     throw new FakeDockerStateUnreadable(file, error);
   }
+};
+// fixture-points.json is the point address the test writes before its first docker call, not a signal.
+const pointsAt = async () => {
+  const text = await stored("fixture-points.json", undefined);
+  if (text === undefined) return undefined;
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    throw new FakeDockerStateUnreadable("fixture-points.json", error);
+  }
+  if (!isPointAddress(value))
+    throw new FakeDockerStateUnreadable(
+      "fixture-points.json",
+      new Error("the fixture point address is malformed")
+    );
+  return value;
 };
 const record = (entry) =>
   appendFileSync(
@@ -125,6 +142,9 @@ const runCase = {
     const { options, variables, program, programArgs } = request;
     const env = Object.fromEntries(variables);
     record({ args, env });
+    const points = await pointsAt();
+    if (points !== undefined)
+      await enterFixturePoint(points, "docker:run").released;
     const mounts = (options.get("--mount") ?? []).map((spec) =>
       Object.fromEntries(spec.split(",").map((part) => part.split("=")))
     );
@@ -238,30 +258,9 @@ const rmCase = {
     // `rm` records whether the last run's relay socket (egress.sock) still existed. With <stateDir>/rm-fails it fails and the container stays,
     // so `inspect` finds it; otherwise `inspect` answers "No such container".
     const failing = await present(path.join(stateDir, "rm-fails"), "rm-fails");
-    // With a <stateDir>/rm-hold folder, `rm` writes `asked` there and waits until the test writes `released`.
-    const hold = path.join(stateDir, "rm-hold");
-    if (await present(hold, "rm-hold")) {
-      const released = path.join(hold, "released");
-      writeFileSync(path.join(hold, "asked"), "");
-      await new Promise((resolve, reject) => {
-        let watcher;
-        const checkReleased = async () => {
-          try {
-            if (!(await present(released, "rm-hold/released"))) return;
-          } catch (error) {
-            watcher.close();
-            reject(error);
-            return;
-          }
-          watcher.close();
-          resolve(undefined);
-        };
-        watcher = watch(hold, () => {
-          void checkReleased();
-        });
-        void checkReleased();
-      });
-    }
+    const points = await pointsAt();
+    if (points !== undefined)
+      await enterFixturePoint(points, "docker:rm", "rm").released;
     const relay = await stored("relay-dir", undefined);
     const relayOpen =
       relay !== undefined &&
