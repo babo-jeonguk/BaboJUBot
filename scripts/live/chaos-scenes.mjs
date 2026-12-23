@@ -8,7 +8,7 @@ import { realClock } from "@babojubot/process";
 import { pollFor, processAlive } from "@babojubot/process/test-cleanup";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { limits, maxOverlap } from "./chaos-budget.mjs";
-import { lookOnce, matchingPids } from "./processes.mjs";
+import { lookEvidence, lookOnce, matchingPids } from "./processes.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const busyScript = path.join(here, "busy.mjs");
@@ -421,11 +421,10 @@ const reachedProvider = (ctx, runId) =>
     { ms: providerReachWindowMs }
   );
 
-/** 한 번 봐서 끝났음을 확인하지 못한 번호: 아직 있거나 확인이 실패했다(끝났다고 볼 근거가 없다). */
-const notEndedNow = async (pids) => {
-  const { ended } = await lookOnce(pids, processAlive);
-  return pids.filter((pid) => !ended.includes(pid));
-};
+/** 번호들을 지금 한 번 본다. 끝났다고 볼 근거가 있는 것은 `ended`뿐이다: 확인하지 못한 번호는 남은 번호와 따로 센다. */
+const lookNow = (pids) => lookOnce(pids, processAlive);
+const allEnded = ({ left, unconfirmed }) =>
+  left.length === 0 && unconfirmed.length === 0;
 const processCheck = (ctx, name, ok) =>
   ctx.fake
     ? check(name, null, {
@@ -468,7 +467,7 @@ async function cancelScene(ctx) {
     async () => (await runOf(ctx, org, run.id)).status !== "running",
     { ms: cancelEndWindowMs }
   );
-  const pidsAfterEnd = await notEndedNow(pids);
+  const afterEnd = await lookNow(pids);
   const next = await newRun(ctx, org, [...known, run.id]).catch(
     unlessBroken(null)
   );
@@ -497,7 +496,7 @@ async function cancelScene(ctx) {
       processCheck(
         ctx,
         "command_process_gone_when_run_ended",
-        pidsAfterEnd.length === 0
+        allEnded(afterEnd)
       ),
       check(
         "next_run_started_after_cleanup",
@@ -524,7 +523,7 @@ async function cancelScene(ctx) {
       interruptStatus: interrupted.status,
       refusedToolStatus: refused.status,
       commandPidsBefore: pids.length,
-      commandPidsAfterEnd: pidsAfterEnd.length,
+      commandPidsAfterEnd: lookEvidence(afterEnd),
       cleanupToNextStartMs:
         next && end && nextClaim ? nextClaim.at - end.at : null,
       agentInterruptedEvents: events.filter(
@@ -584,12 +583,19 @@ async function restartScene(ctx) {
     oldWakeIds: first.wakeIds,
     source: fakeOr(ctx),
   });
-  const oldPidsLeft = await notEndedNow(first.pids);
+  const oldPids = await lookNow(first.pids);
   const recordsAfter = ctx.processRecordPids();
-  const recordsNotEnded = await notEndedNow(recordsBefore);
-  const oldRecordsLeft = recordsBefore.filter(
-    (pid) => recordsNotEnded.includes(pid) || recordsAfter.includes(pid)
-  );
+  const recordsLooked = await lookNow(recordsBefore);
+  // 기록이 아직 남은 번호는 프로세스를 확인하지 못했어도 남은 것이다.
+  const oldRecords = {
+    left: recordsBefore.filter(
+      (pid) => recordsLooked.left.includes(pid) || recordsAfter.includes(pid)
+    ),
+    unconfirmed: recordsLooked.unconfirmed.filter(
+      (pid) => !recordsAfter.includes(pid)
+    ),
+    checkFailures: recordsLooked.checkFailures,
+  };
   return {
     checks: [
       ...judged.checks,
@@ -599,20 +605,20 @@ async function restartScene(ctx) {
       processCheck(
         ctx,
         "old_run_processes_cleaned_after_restart",
-        oldPidsLeft.length === 0
+        allEnded(oldPids)
       ),
       processCheck(
         ctx,
         "old_provider_process_and_record_cleaned_after_restart",
-        recordsBefore.length > 0 && oldRecordsLeft.length === 0
+        recordsBefore.length > 0 && allEnded(oldRecords)
       ),
     ],
     observations: {
       ...judged.observations,
       processRecordsBeforeKill: recordsBefore.length,
-      oldProcessRecordsLeft: oldRecordsLeft.length,
+      oldProcessRecordsLeft: lookEvidence(oldRecords),
       oldCommandPids: first.pids.length,
-      oldCommandPidsLeft: oldPidsLeft.length,
+      oldCommandPidsLeft: lookEvidence(oldPids),
     },
   };
 }

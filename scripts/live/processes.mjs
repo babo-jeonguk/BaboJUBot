@@ -1,6 +1,6 @@
 // `pgrep`은 POSIX 도구라, 실행 결과를 pid 목록이나 오류로 바꾸는 판정(`pidsFromPgrep`)은 따로 두어 어느 OS에서나 시험한다.
 import { spawnSync } from "node:child_process";
-import { attemptEach } from "@babojubot/contracts";
+import { attemptEach, failureCode } from "@babojubot/contracts";
 import {
   killUnlessGone,
   pollFor,
@@ -61,7 +61,7 @@ export function pidsFromPgrep(result, pattern) {
 }
 
 /**
- * 번호마다 한 번 묻는다: 끝남(`ended`), 아직 있음(`left`), 확인 실패(`checkFailures`, 그 번호는 어느 쪽에도 없다).
+ * 번호마다 한 번 묻는다: 끝남(`ended`), 아직 있음(`left`), 확인하지 못함(`unconfirmed`, 그 실패는 `checkFailures`).
  * @param {number[]} pids @param {(pid: number) => boolean} alive
  */
 export async function lookOnce(pids, alive) {
@@ -74,8 +74,27 @@ export async function lookOnce(pids, alive) {
       (alive(pid) ? left : ended).push(pid);
     })
   );
-  return { ended, left, checkFailures };
+  const unconfirmed = pids.filter(
+    (pid) => !ended.includes(pid) && !left.includes(pid)
+  );
+  return { ended, left, unconfirmed, checkFailures };
 }
+
+/**
+ * 한 번 본 결과의 증거 값: 남은 수, 확인하지 못한 수, 확인 실패마다 그 code와 원인의 code(원인이 없으면 `null`).
+ * @param {{ left: number[], unconfirmed: number[], checkFailures: unknown[] }} look
+ */
+export const lookEvidence = ({ left, unconfirmed, checkFailures }) => ({
+  left: left.length,
+  unconfirmed: unconfirmed.length,
+  checkFailures: checkFailures.map((failure) => ({
+    code: failureCode(failure),
+    cause:
+      failure instanceof Error && failure.cause !== undefined
+        ? failureCode(failure.cause)
+        : null,
+  })),
+});
 
 // 조회가 실패한 번호만 다시 묻지 않고(다른 사용자가 번호를 다시 썼을 수 있다) 다른 번호는 함께 쓰는 상한까지 계속 묻는다.
 /** @param {number[]} pids @param {number} withinMs @param {import("@babojubot/process").Clock} timers @param {(pid: number) => boolean} alive */
