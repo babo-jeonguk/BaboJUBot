@@ -1011,7 +1011,7 @@ const unrecordedPlaywrightProblems = (id, runs, suites, timed) =>
       /** @type {LimitProblem[]} */
       const none = [];
       if (read === undefined)
-        return /\bplaywright test\b/.test(step.run ?? "")
+        return /\bplaywright\s+test\b/.test(step.run ?? "")
           ? [
               {
                 code: /** @type {const} */ ("UNREAD_COMMAND"),
@@ -1670,9 +1670,16 @@ test("refuses a Playwright run it cannot read in a step the table does not time"
       file: problemsBeside(`${exec} test e2e/home.spec.ts`),
       amongOthers: problemsBeside(`echo start\n${exec} test --shard=1/2\n`),
       npx: problemsBeside("cd apps/web && npx playwright test"),
+      spaced: problemsBeside(`${exec}  test --shard=1/2`),
       install: problemsBeside(`${exec} install chromium`),
     },
-    { file: unread, amongOthers: unread, npx: unread, install: [] }
+    {
+      file: unread,
+      amongOthers: unread,
+      npx: unread,
+      spaced: unread,
+      install: [],
+    }
   );
 });
 
