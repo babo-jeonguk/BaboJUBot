@@ -632,6 +632,11 @@ describe.each([
       expect(placeRefusal).toEqual(
         failureOf(IsolationError, { code: "credential_relay_failed" })
       );
+      // 이 문장은 실행 시도의 실패 문장으로 그대로 보인다(dispatcher가 격리 거절의 message를 옮긴다).
+      expect(placeRefusal).toHaveProperty(
+        "message",
+        "인증 중계가 연결의 로그인을 쓰지 못해 실행하지 않았습니다. 로그인을 고친 뒤 준비 상태를 다시 확인하세요."
+      );
       const place = path.join(folder, ...connection.place);
       /** 다시 로그인한다. 로그인 명령은 연결 폴더에서 돌아 그 자리에 보통 파일로 쓴다(앞의 거절로 그 자리는 링크가 아니다). */
       const logIn = () =>

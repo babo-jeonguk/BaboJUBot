@@ -937,8 +937,13 @@ describe("isolated runs", () => {
     const org = await createOrganization("real");
     await t.drain();
     expect(received).toEqual([]);
+    // 사용자가 보는 실패 문장은 제품이 쓴 안내 그대로다.
     const [run] = await runsOf(org.id);
-    expect(run!.status).toBe("failed");
+    expect({ status: run!.status, error: run!.error }).toEqual({
+      status: "failed",
+      error:
+        "이 프로바이더 연결은 격리 실행에서 쓸 인증 중계가 아직 검증되지 않아 실행하지 않았습니다.",
+    });
   });
 
   it("answers a broken request through the relay with the same JSON error as the user API", async () => {
@@ -1084,8 +1089,12 @@ describe("isolated runs", () => {
       const org = await createOrganization("real");
       await t.drain();
       expect(received).toEqual([]);
+      // 안전하지 않음과 확인하지 못함은 사용자에게 같은 안내다.
       const [run] = await runsOf(org.id);
-      expect(run!.status).toBe("failed");
+      expect({ status: run!.status, error: run!.error }).toEqual({
+        status: "failed",
+        error: "격리 실행 환경이 안전한지 확인하지 못해 실행하지 않았습니다.",
+      });
     }
   );
 
@@ -1331,7 +1340,7 @@ describe("organization network allow list", () => {
     const fake = fakeDocker(parts);
     const answers: { status: number; refusal?: string | string[] }[] = [];
     const refusal =
-      /^외부 연결 거부: example\.invalid:443\. .*네트워크 허용 목록/;
+      "외부 연결 거부: example.invalid:443. 조직의 네트워크 허용 목록에 없는 목적지라 연결하지 않았습니다. 조직 설정의 네트워크 허용 목록에 이름과 포트를 추가한 뒤 다시 시도할 수 있습니다.";
     // 거부 기록은 끝나지 않은 실행 시도에만 남는다. 대역은 답을 남긴 뒤 여기서 멈추고, 본문이 기록을 받은 뒤 연다.
     const held = owner.gate();
     const { connection } = realConnection(parts.works, {
@@ -1375,16 +1384,18 @@ describe("organization network allow list", () => {
     const stream = await t.subscribe({ kind: "all" });
     const org = await createOrganization("real");
     await owner.wait(held.arrived, "ISOLATION_REFUSAL_ANSWERED");
-    for (;;) {
+    // 거부 기록을 머리말로 찾고, 찾은 글 전체를 견준다.
+    let recorded: string | undefined;
+    while (recorded === undefined) {
       const event = await stream.next();
       const text = progressOf(event);
       if (
         event.organizationId === org.id &&
-        text !== undefined &&
-        refusal.test(text)
+        text?.startsWith("외부 연결 거부:")
       )
-        break;
+        recorded = text;
     }
+    expect(recorded).toBe(refusal);
     held.open();
     await t.drain();
     expect(answers).toEqual([
@@ -1394,6 +1405,6 @@ describe("organization network allow list", () => {
       eventListSchema
         .parse(await get(`/api/organizations/${org.id}/events`))
         .map(progressOf)
-    ).toContainEqual(expect.stringMatching(refusal));
+    ).toContainEqual(refusal);
   });
 });
