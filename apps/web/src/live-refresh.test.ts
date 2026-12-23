@@ -3,10 +3,10 @@ import {
   QueryClient,
   QueryObserver,
 } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createLiveRefresh } from "./live-refresh.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { sameAs } from "@babojubot/process/testing";
+import { sameAs, testFolders } from "@babojubot/process/testing";
 
 /**
  * 조회 하나의 가짜 서버. 응답 내용(`version`)은 요청이 시작될 때 고정되고, 응답은 `release`로 하나씩 돌려준다.
@@ -62,7 +62,17 @@ async function flush() {
 let client: QueryClient;
 let cleanups: (() => void)[];
 
+const owner = testFolders({ tier: "quick" });
+
 beforeEach(() => {
+  owner.restore(() => {
+    cleanups.forEach((cleanup) => cleanup());
+    client.clear();
+    client.unmount();
+    onlineManager.setOnline(true);
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }, "the query client, the clock and the mocks");
   vi.useFakeTimers();
   // 조회 캐시 정리 타이머(기본 5분)는 두지 않는다. 남은 타이머를 다 돌리는 flush가 보는 화면 없는 조회를 지우지 않게 한다.
   client = new QueryClient({
@@ -71,15 +81,6 @@ beforeEach(() => {
   // 온라인 복귀 때 멈춘 조회를 이어가려면 앱처럼 client가 mount돼 있어야 한다.
   client.mount();
   cleanups = [];
-});
-
-afterEach(() => {
-  cleanups.forEach((cleanup) => cleanup());
-  client.clear();
-  client.unmount();
-  onlineManager.setOnline(true);
-  vi.useRealTimers();
-  vi.restoreAllMocks();
 });
 
 /** 화면이 조회를 보고 있는 상태(active observer)를 만든다. 첫 조회가 바로 시작된다. */

@@ -1,8 +1,13 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+import { testFolders } from "@babojubot/process/testing";
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.resetModules();
+const owner = testFolders({ tier: "quick" });
+
+beforeEach(() => {
+  owner.restore(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  }, "the environment and the read config");
 });
 
 it.each([

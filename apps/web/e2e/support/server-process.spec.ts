@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -356,8 +357,7 @@ test("a Postgres that outlives its removed lock file is not killed and keeps the
   const fake = await misbehaving(owner, "leave-postgres-on-stop");
   const { postgresPid, folder, stop } = await fake.start();
   const failure = await failureFrom(stop());
-  expect(failure).toBeInstanceOf(AggregateError);
-  if (!(failure instanceof AggregateError)) throw failure;
+  assert(failure instanceof AggregateError);
   const [postgresLeft, kept, ...more] = failure.errors;
   expect(more).toEqual([]);
   expect(postgresLeft).toBeFailureOf(ServerProcessFailure, {

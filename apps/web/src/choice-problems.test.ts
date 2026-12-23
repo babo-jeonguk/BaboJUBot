@@ -1,5 +1,5 @@
-import { afterEach, expect, test, vi } from "vitest";
-import { sameAs } from "@babojubot/process/testing";
+import { beforeEach, expect, test, vi } from "vitest";
+import { sameAs, testFolders } from "@babojubot/process/testing";
 import {
   choiceProblem,
   firstChoiceProblem,
@@ -58,10 +58,15 @@ test("the first problem in field order names its field, or none when every choic
   ).toBe(undefined);
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
+const owner = testFolders({ tier: "quick" });
+
+beforeEach(() => {
+  owner.restore(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  }, "the stubbed globals and mocks");
 });
+
 const refused = [
   { idPrefix: "lead", choice: { provider: "gone", model: null } },
 ];

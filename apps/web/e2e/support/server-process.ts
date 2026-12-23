@@ -201,8 +201,8 @@ export async function startServerProcess(
   const heardExit = () => state.exit;
 
   // 정리는 맡긴 차례의 거꾸로 돈다. 사이에 기다림을 두지 않아, 띄운 서버가 맡기지 않은 채 남는 때가 없다.
-  const child = owner.ownChild(() => {
-    const spawned = spawn(process.execPath, [entry], {
+  const child = owner.ownChild(() =>
+    spawn(process.execPath, [entry], {
       env: {
         ...inheritedEnv(),
         HOST: "127.0.0.1",
@@ -218,11 +218,10 @@ export async function startServerProcess(
         ...env,
       },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
-    });
-    spawned.stdout!.on("data", (chunk) => (stdout += chunk));
-    spawned.stderr!.on("data", (chunk) => (stderr += chunk));
-    return spawned;
-  });
+    })
+  );
+  child.stdout!.on("data", (chunk) => (stdout += chunk));
+  child.stderr!.on("data", (chunk) => (stderr += chunk));
   const ended = new Promise<unknown>((resolve) => {
     child.once("exit", (code, signal) => {
       state.exit = { code, signal };

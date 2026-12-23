@@ -13,8 +13,9 @@ import {
   QueryClient,
   QueryObserver,
 } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 import { dashboardQuery } from "./api.ts";
 
 const orgId = "00000000-0000-4000-8000-000000000001";
@@ -74,23 +75,25 @@ function watchToday(timeZone: string) {
   return { first, next };
 }
 
+const owner = testFolders({ tier: "quick" });
+
 beforeEach(() => {
+  owner.restore(() => {
+    stop?.();
+    stop = undefined;
+    client.clear();
+    notifyManager.setScheduler(defaultScheduler);
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+    environmentManager.setIsServer(() => isServer);
+  }, "the query client, the clock and the stubs");
   // 화면 없는 Node에서는 Query가 재조회 타이머를 걸지 않으므로 브라우저로 둔다.
   environmentManager.setIsServer(() => false);
   vi.useFakeTimers();
   // Query는 구독에 알리는 일을 타이머로 미룬다. 멈춘 시계가 결과의 알림까지 멈추지 않게 한다.
   notifyManager.setScheduler(queueMicrotask);
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-});
-afterEach(() => {
-  stop?.();
-  stop = undefined;
-  client.clear();
-  notifyManager.setScheduler(defaultScheduler);
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-  vi.useRealTimers();
-  environmentManager.setIsServer(() => isServer);
 });
 
 test("after falling back to UTC, refetches at the next UTC midnight rather than the browser's", async () => {

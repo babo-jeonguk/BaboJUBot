@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import type { Page } from "@playwright/test";
 import { eventStreamPath } from "@babojubot/contracts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
@@ -127,7 +128,7 @@ test("a subscription lost before the navigation also fails is reported with it",
     () => undefined,
     (error: unknown) => error
   );
-  if (!(failure instanceof AggregateError)) throw failure;
+  assert(failure instanceof AggregateError);
   const [subscription, navigation, ...more] = failure.errors;
   expect(more).toEqual([]);
   expect(detailOf(subscription, LiveEventsFailure, "SOCKET_ERROR").path).toBe(

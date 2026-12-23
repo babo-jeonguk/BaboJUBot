@@ -4,9 +4,9 @@ import {
   QueryObserver,
   type QueryKey,
 } from "@tanstack/react-query";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
-import { sameAs } from "@babojubot/process/testing";
+import { sameAs, testFolders } from "@babojubot/process/testing";
 import {
   ApiError,
   editResearchMapMutation,
@@ -15,9 +15,13 @@ import {
   startConversationMutation,
 } from "./api.ts";
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
+const owner = testFolders({ tier: "quick" });
+
+beforeEach(() => {
+  owner.restore(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  }, "the stubbed globals and mocks");
 });
 
 async function failureFor(body: string, status = 409) {
@@ -88,9 +92,11 @@ describe("a follow-up the screen asked for after a save fails", () => {
   let client: QueryClient;
   let stopWatching = () => {};
 
-  afterEach(() => {
-    stopWatching();
-    client.clear();
+  beforeEach(() => {
+    owner.restore(() => {
+      stopWatching();
+      client.clear();
+    }, "the watched query");
   });
 
   /** 화면처럼 `queryKey`를 보고 있게 하고, 그 key를 서버에서 불러온 횟수를 돌려주는 함수를 준다. 첫 조회는 끝난 뒤다. */

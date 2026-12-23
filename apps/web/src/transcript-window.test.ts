@@ -3,7 +3,8 @@ import type {
   ConversationPage,
 } from "@babojubot/contracts";
 import { QueryClient } from "@tanstack/react-query";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import { testFolders } from "@babojubot/process/testing";
 import { queryKeys } from "./api.ts";
 import {
   afterListChange,
@@ -166,7 +167,13 @@ function fakeCatchUpServer(newest: number, gated = 2) {
   return server;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+const owner = testFolders({ tier: "quick" });
+
+beforeEach(() => {
+  owner.restore(() => {
+    vi.unstubAllGlobals();
+  }, "the stubbed globals");
+});
 
 test("a catch-up whose response comes back after a later one's keeps the delivery order and the newest cursor", async () => {
   const client = new QueryClient();

@@ -3,10 +3,11 @@ import {
   QueryObserver,
   type QueryKey,
 } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test } from "vitest";
 import { writeMutationResult } from "./mutation-cache.ts";
 import { queryKeys } from "./api.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 
 type Summary = { id: string; unread: boolean };
 
@@ -24,15 +25,16 @@ function deferred<T>() {
 let client: QueryClient;
 const unsubscribes: (() => void)[] = [];
 
+const owner = testFolders({ tier: "quick" });
+
 beforeEach(() => {
+  owner.restore(() => {
+    for (const off of unsubscribes.splice(0)) off();
+    client.clear();
+  }, "the query client and its observers");
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
-});
-
-afterEach(() => {
-  for (const off of unsubscribes.splice(0)) off();
-  client.clear();
 });
 
 /**
