@@ -392,10 +392,10 @@ describe("Role·Soul·Skill copy editing", () => {
           body: { error: { code } },
         });
       } else {
-        expect(
-          { status: res.status, code: res.body.error.code },
-          label
-        ).toEqual({ status, code });
+        expect(res, label).toMatchObject({
+          status,
+          body: { error: { code } },
+        });
       }
     }
     expect(await copyAt(org.id, w1!.id, skill.path)).toEqual(skill);

@@ -582,9 +582,9 @@ describe("Lead conversation", () => {
         `/api/organizations/${org.id}/messages`,
         body
       );
-      expect({ status: res.status, code: res.body.error.code }).toEqual({
+      expect(res).toMatchObject({
         status: 422,
-        code: "invalid_input",
+        body: { error: { code: "invalid_input" } },
       });
     }
     const unknown = await t.request(
@@ -736,9 +736,9 @@ describe("organization tools", () => {
         body: "x",
         [key]: value,
       });
-      expect({ status: res.status, code: res.body.error.code }).toEqual({
+      expect(res).toMatchObject({
         status: 422,
-        code: "invalid_input",
+        body: { error: { code: "invalid_input" } },
       });
     }
     expect(await conversation(b.id)).toHaveLength(2);

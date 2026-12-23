@@ -224,10 +224,10 @@ describe("agent profile", () => {
       { name: "Lead", role: "worker" },
     ]) {
       const refused = await patch(org.id, lead.id, body);
-      expect(
-        { status: refused.status, code: refused.body.error.code },
-        JSON.stringify(body)
-      ).toEqual({ status: 422, code: "invalid_input" });
+      expect(refused, JSON.stringify(body)).toMatchObject({
+        status: 422,
+        body: { error: { code: "invalid_input" } },
+      });
     }
     expect((await organization(org.id)).agents[0]!.name).toBe(lead.name);
     expect(

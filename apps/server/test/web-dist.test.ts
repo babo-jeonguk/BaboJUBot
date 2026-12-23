@@ -48,5 +48,8 @@ it("serves the built dashboard for screen paths even when it is installed under 
     expect(res.text, screen).toBe("<!doctype html>앱");
   }
   const api = await t.request("GET", "/api/nothing");
-  expect(api.status).toBe(404);
+  expect(api).toMatchObject({
+    status: 404,
+    body: { error: { code: "not_found" } },
+  });
 });

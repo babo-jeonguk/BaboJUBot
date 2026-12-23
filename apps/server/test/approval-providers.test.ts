@@ -234,10 +234,10 @@ describe("Lead provider proposals in the initial research approval", () => {
       note: "다시",
       choices: [mine, mine],
     });
-    expect({
-      status: choicesOnRequestChanges.status,
-      code: choicesOnRequestChanges.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(choicesOnRequestChanges).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
     expect((await approval(t, org.id, pending!.id)).status).toBe("pending");
     expect(await workersOf(t, org.id)).toEqual([]);
 

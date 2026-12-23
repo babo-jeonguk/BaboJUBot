@@ -285,12 +285,10 @@ describe("heartbeat", () => {
         `${agentPath(org.id, org.lead.id)}/heartbeat`,
         input
       );
-      expect({ status: refused.status, code: refused.body.error.code }).toEqual(
-        {
-          status: 422,
-          code: "invalid_input",
-        }
-      );
+      expect(refused).toMatchObject({
+        status: 422,
+        body: { error: { code: "invalid_input" } },
+      });
     }
     const foreign = await setHeartbeat(org.id, other.lead.id, {
       enabled: true,

@@ -944,10 +944,10 @@ describe("goal and initial research approval", () => {
         initialResearch: false,
       }
     );
-    expect({
-      status: unknownSetting.status,
-      code: unknownSetting.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(unknownSetting).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
     const changed = await t.request(
       "PUT",
       `/api/organizations/${org.id}/approval-policy`,
@@ -988,10 +988,10 @@ describe("goal and initial research approval", () => {
       { decision: "approve", organizationId: other.id },
     ]) {
       const res = await decide(org.id, approvalId, body);
-      expect(
-        { status: res.status, code: res.body.error.code },
-        JSON.stringify(body)
-      ).toEqual({ status: 422, code: "invalid_input" });
+      expect(res, JSON.stringify(body)).toMatchObject({
+        status: 422,
+        body: { error: { code: "invalid_input" } },
+      });
     }
     for (const [orgId, id] of [
       [other.id, approvalId],

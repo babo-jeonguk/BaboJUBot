@@ -63,9 +63,9 @@ it("persists compaction settings with provider defaults and rejects invalid rang
       ...defaults,
       compaction,
     });
-    expect({ status: refused.status, code: refused.body.error.code }).toEqual({
+    expect(refused).toMatchObject({
       status: 422,
-      code: "invalid_input",
+      body: { error: { code: "invalid_input" } },
     });
   }
   expect((await t.request("GET", "/api/providers")).body.compaction).toEqual({

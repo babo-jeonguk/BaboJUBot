@@ -602,15 +602,15 @@ describe("tasks and worker runs", () => {
     ]);
 
     const blankComment = await comment({ body: "  " });
-    expect({
-      status: blankComment.status,
-      code: blankComment.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(blankComment).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
     const forgedComment = await comment({ body: "x", organizationId: org.id });
-    expect({
-      status: forgedComment.status,
-      code: forgedComment.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(forgedComment).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
     expect(await comment({ body: "x" }, org.id, crypto.randomUUID())).toEqual({
       status: 404,
       body: { error: { code: "not_found" } },

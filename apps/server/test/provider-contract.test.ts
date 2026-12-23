@@ -327,9 +327,9 @@ describe("provider readiness", () => {
     // 이 요청은 확인을 끝낸 뒤 답하므로 두 신호 모두 응답 전에 나갔다.
     expect((await watcher.received()).settingsSignals).toBe(2);
     const missing = await t.request("POST", "/api/providers/nope/readiness");
-    expect({ status: missing.status, code: missing.body.error.code }).toEqual({
+    expect(missing).toMatchObject({
       status: 404,
-      code: "not_found",
+      body: { error: { code: "not_found" } },
     });
 
     fake2.readiness = { status: "unknown", reason: "credentials_unverified" };

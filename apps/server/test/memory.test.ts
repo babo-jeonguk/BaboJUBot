@@ -246,10 +246,10 @@ describe("organization and agent memory", () => {
       body: { error: { code: "idempotency_conflict" } },
     });
     const spacedKey = await post("메모", "key with spaces");
-    expect({
-      status: spacedKey.status,
-      code: spacedKey.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(spacedKey).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
     gate.open();
     await t.drain();
 

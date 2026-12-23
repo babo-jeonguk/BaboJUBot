@@ -410,9 +410,9 @@ describe("Lead conversations", () => {
         `/api/organizations/${org.id}/conversations`,
         body
       );
-      expect({ status: res.status, code: res.body.error.code }).toEqual({
+      expect(res).toMatchObject({
         status: 422,
-        code: "invalid_input",
+        body: { error: { code: "invalid_input" } },
       });
     }
     expect(await conversationsOf(org.id)).toHaveLength(1);
@@ -453,9 +453,9 @@ describe("Lead conversations", () => {
       "?cursor=1",
     ]) {
       const res = await t.request("GET", `${base}/messages${query}`);
-      expect({ status: res.status, code: res.body.error.code }).toEqual({
+      expect(res).toMatchObject({
         status: 422,
-        code: "invalid_input",
+        body: { error: { code: "invalid_input" } },
       });
     }
     expect(

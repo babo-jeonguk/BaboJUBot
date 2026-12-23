@@ -303,10 +303,10 @@ describe("add_worker approval policy", () => {
     const rejectWithoutNote = await decide(s.org.id, approvalId, {
       decision: "reject",
     });
-    expect({
-      status: rejectWithoutNote.status,
-      code: rejectWithoutNote.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(rejectWithoutNote).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
 
     const rejected = await decide(s.org.id, approvalId, {
       decision: "reject",
@@ -533,18 +533,18 @@ describe("add_worker approval policy", () => {
     ).toEqual({ status: 422, body: { error: { code: "invalid_input" } } });
 
     const notBoolean = await setPolicy(s.org.id, { addWorker: "yes" });
-    expect({
-      status: notBoolean.status,
-      code: notBoolean.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(notBoolean).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
     const extraField = await setPolicy(s.org.id, {
       addWorker: true,
       other: true,
     });
-    expect({
-      status: extraField.status,
-      code: extraField.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(extraField).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
     expect(
       await setPolicy("00000000-0000-4000-8000-000000000000", {
         addWorker: true,
@@ -597,15 +597,15 @@ describe("add_worker approval policy", () => {
       )
     ).toEqual({ status: 404, body: { error: { code: "not_found" } } });
     const empty = await setPolicy(s.org.id, {});
-    expect({ status: empty.status, code: empty.body.error.code }).toEqual({
+    expect(empty).toMatchObject({
       status: 422,
-      code: "invalid_input",
+      body: { error: { code: "invalid_input" } },
     });
     const notBoolean = await setPolicy(s.org.id, { publishToGitHub: "yes" });
-    expect({
-      status: notBoolean.status,
-      code: notBoolean.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(notBoolean).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
 
     const on = await setPolicy(s.org.id, { publishToGitHub: true });
     expect(on.status).toBe(200);

@@ -524,18 +524,18 @@ describe("notification outbox and fake channel", () => {
     const missingNote = await reply(approvalMessage.id, {
       decision: "reject",
     });
-    expect({
-      status: missingNote.status,
-      code: missingNote.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(missingNote).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
     const extraField = await reply(approvalMessage.id, {
       decision: "approve",
       organizationId: org.id,
     });
-    expect({
-      status: extraField.status,
-      code: extraField.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(extraField).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
     const wrongKind = await reply(leadMessage.id, { decision: "approve" });
     expect({ status: wrongKind.status, body: wrongKind.body }).toEqual({
       status: 422,
@@ -673,10 +673,10 @@ describe("channel replies", () => {
     const missingNote = await reply(message.id, {
       decision: "request_changes",
     });
-    expect({
-      status: missingNote.status,
-      code: missingNote.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(missingNote).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
     expect((await eventsOf(org.id)).length).toBe(eventCount);
 
     expect(await reply(message.id, { decision: "complete" })).toMatchObject({
@@ -1261,17 +1261,17 @@ describe("Inbox", () => {
       body: { error: { code: "not_found" } },
     });
     const emptyUpdate = await tidy(org.id, "run_failure", first, {});
-    expect({
-      status: emptyUpdate.status,
-      code: emptyUpdate.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(emptyUpdate).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
     const wrongType = await tidy(org.id, "run_failure", first, {
       read: "yes",
     });
-    expect({
-      status: wrongType.status,
-      code: wrongType.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(wrongType).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
   });
 
   it("reading a pending approval request leaves the decision, the stage and the Lead alone, archiving it is refused until it is decided, and it stays after the decision", async () => {

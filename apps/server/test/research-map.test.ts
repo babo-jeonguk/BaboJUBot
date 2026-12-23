@@ -462,14 +462,12 @@ describe("research map", () => {
       }),
     ];
     // 원인은 code로 가린다. 입력 검증의 세부(issues)는 검증 도구가 만드는 값이라 보지 않는다.
-    expect(
-      refusals.map(({ status, body }) => ({ status, code: body.error.code }))
-    ).toEqual([
-      { status: 409, code: "node_discarded" },
-      { status: 409, code: "primary_cycle" },
-      { status: 422, code: "unknown_kind" },
-      { status: 422, code: "invalid_input" },
-      { status: 422, code: "invalid_input" },
+    expect(refusals).toMatchObject([
+      { status: 409, body: { error: { code: "node_discarded" } } },
+      { status: 409, body: { error: { code: "primary_cycle" } } },
+      { status: 422, body: { error: { code: "unknown_kind" } } },
+      { status: 422, body: { error: { code: "invalid_input" } } },
+      { status: 422, body: { error: { code: "invalid_input" } } },
     ]);
     expect(await mapOf(org.id)).toEqual(before);
   });

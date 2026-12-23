@@ -246,10 +246,10 @@ it("serves each organization tool at its method and path, and nothing else there
     const refused = await send("POST", orgTools[tool].path, input, {
       "idempotency-key": badKey,
     });
-    expect(
-      { status: refused.status, code: refused.body.error.code },
-      tool
-    ).toEqual({ status: 422, code: "invalid_input" });
+    expect(refused, tool).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
     await call(tool, input, "", { "idempotency-key": `valid-${tool}` });
   }
   await call("submit_result", {

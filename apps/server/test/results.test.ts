@@ -313,18 +313,18 @@ describe("result submission and final completion", () => {
     const missingNote = await decide(org.id, org.submissionId, {
       decision: "request_changes",
     });
-    expect({
-      status: missingNote.status,
-      code: missingNote.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(missingNote).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
     const blankNote = await decide(org.id, org.submissionId, {
       decision: "request_changes",
       note: "   ",
     });
-    expect({
-      status: blankNote.status,
-      code: blankNote.body.error.code,
-    }).toEqual({ status: 422, code: "invalid_input" });
+    expect(blankNote).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
 
     agents.queue(org.lead.id, idle);
     const res = await decide(org.id, org.submissionId, {
@@ -437,7 +437,10 @@ describe("result submission and final completion", () => {
       `/api/organizations/${org.id}/messages`,
       { body: "완료 뒤 메시지" }
     );
-    expect(late.status).toBe(409);
+    expect(late).toMatchObject({
+      status: 409,
+      body: { error: { code: "organization_closed" } },
+    });
     expect(late.body).toEqual({ error: { code: "organization_closed" } });
     const comment = await t.request(
       "POST",
@@ -799,7 +802,10 @@ describe("result submission and final completion", () => {
     });
     for (const command of ["pause", "stop"] as const) {
       const res = await control(completing.id, command);
-      expect(res.status, command).toBe(409);
+      expect(res, command).toMatchObject({
+        status: 409,
+        body: { error: { code: "organization_closed" } },
+      });
       expect(res.body).toEqual({ error: { code: "organization_closed" } });
     }
 
@@ -808,7 +814,10 @@ describe("result submission and final completion", () => {
     const refused = await decide(stopped.id, stopped.submissionId, {
       decision: "complete",
     });
-    expect(refused.status).toBe(409);
+    expect(refused).toMatchObject({
+      status: 409,
+      body: { error: { code: "organization_closed" } },
+    });
     expect(refused.body).toEqual({ error: { code: "organization_closed" } });
     expect((await submission(stopped.id, stopped.submissionId)).status).toBe(
       "pending"

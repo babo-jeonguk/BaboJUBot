@@ -24,12 +24,6 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-/** 거절 본문의 오류에서 사람에게 보이는 안내 글(`message`)을 뺀 식별 필드(`code` 등). */
-const besideMessage = ({
-  message: _message,
-  ...fields
-}: Record<string, unknown>) => fields;
-
 it("passes organization and personal folders, freezes files, replays across HTTP/MCP after deletion, and refuses escaping paths", async () => {
   const agents = scriptedAgents();
   const t = await serveTest(owner, { runtime: agents.runtime });
@@ -100,7 +94,10 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     },
     headers
   );
-  expect(malformedHttp.status).toBe(422);
+  expect(malformedHttp).toMatchObject({
+    status: 422,
+    body: { error: { code: "invalid_input" } },
+  });
   expect(malformedMcp.body.result.structuredContent).toEqual(
     malformedHttp.body
   );
@@ -178,7 +175,10 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     { ...input, title: "다른 입력" },
     headers
   );
-  expect(other.body.error.code).toBe("idempotency_conflict");
+  expect(other).toMatchObject({
+    status: 409,
+    body: { error: { code: "idempotency_conflict" } },
+  });
   await owner.step("FILE_ARTIFACTS_PREPARE", async () => {
     await writeFile(path.join(t.dataDir, "outside.txt"), "외부 자료");
     await symlink(
@@ -207,11 +207,14 @@ it("passes organization and personal folders, freezes files, replays across HTTP
         ...input,
         path: invalid,
       });
-      return [invalid, result.status, besideMessage(result.body.error)];
+      return [invalid, result];
     })
   );
-  expect(refused).toEqual(
-    refusals.map(([invalid, code]) => [invalid, 422, { code }])
+  expect(refused).toMatchObject(
+    refusals.map(([invalid, code]) => [
+      invalid,
+      { status: 422, body: { error: { code } } },
+    ])
   );
   const refusedMcp = await t.request(
     "POST",
@@ -233,18 +236,20 @@ it("passes organization and personal folders, freezes files, replays across HTTP
   });
   expect(refusedMcp.body.result.isError).toBe(true);
   expect(refusedMcp.body.result.structuredContent).toEqual(refusedHttp.body);
-  expect(besideMessage(refusedHttp.body.error)).toEqual({
-    code: "file_not_found",
+  expect(refusedHttp).toMatchObject({
+    status: 422,
+    body: { error: { code: "file_not_found" } },
   });
   // NUL이 든 경로는 파일 시스템에 닿기 전에 입력 계약에서 거부한다.
   expect(
-    (
-      await t.tool(request.access.token, "POST", "/artifacts", {
-        ...input,
-        path: "a\u0000b.txt",
-      })
-    ).body.error.code
-  ).toBe("invalid_input");
+    await t.tool(request.access.token, "POST", "/artifacts", {
+      ...input,
+      path: "a\u0000b.txt",
+    })
+  ).toMatchObject({
+    status: 422,
+    body: { error: { code: "invalid_input" } },
+  });
   // 작업 폴더 안을 가리키는 절대 경로는 받고, 원래 경로는 작업 폴더 기준으로 남긴다.
   await owner.step("FILE_ARTIFACTS_PREPARE", () =>
     writeFile(path.join(workspace.cwd, "절대.md"), "절대 경로 본문")
@@ -272,8 +277,10 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     ...input,
     path: "hardlink.txt",
   });
-  expect(hardlink.status).toBe(422);
-  expect(hardlink.body.error.code).toBe("hard_link_refused");
+  expect(hardlink).toMatchObject({
+    status: 422,
+    body: { error: { code: "hard_link_refused" } },
+  });
   await owner.step("FILE_ARTIFACTS_PREPARE", () =>
     writeFile(path.join(workspace.cwd, "empty.txt"), "")
   );

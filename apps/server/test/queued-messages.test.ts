@@ -436,12 +436,10 @@ describe("editing a queued message", () => {
     ]);
     for (const body of [{ body: "  " }, { body: "x", extra: 1 }, {}]) {
       const refused = await post(org.id, `/messages/${middle.id}/edit`, body);
-      expect({ status: refused.status, code: refused.body.error.code }).toEqual(
-        {
-          status: 422,
-          code: "invalid_input",
-        }
-      );
+      expect(refused).toMatchObject({
+        status: 422,
+        body: { error: { code: "invalid_input" } },
+      });
     }
 
     expect((await post(org.id, "/resume")).status).toBe(200);

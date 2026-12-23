@@ -132,10 +132,10 @@ describe("creating an organization", () => {
       {},
     ]) {
       const res = await t.request("POST", "/api/organizations", body);
-      expect(
-        { status: res.status, code: res.body.error.code },
-        JSON.stringify(body)
-      ).toEqual({ status: 422, code: "invalid_input" });
+      expect(res, JSON.stringify(body)).toMatchObject({
+        status: 422,
+        body: { error: { code: "invalid_input" } },
+      });
     }
     expect((await t.request("GET", "/api/organizations")).body).toHaveLength(
       before
