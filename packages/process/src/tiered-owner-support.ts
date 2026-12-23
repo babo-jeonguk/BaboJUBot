@@ -108,10 +108,6 @@ const longest = (terms: readonly CleanupTerm[]) =>
     undefined
   );
 
-/**
- * 정리가 걸릴 수 있는 가장 긴 시간과 그 항들. 끝 확인은 함께 돌아 가장 긴 것 하나, 차례 놓기는 합과 가장 긴 독립 놓기 중 긴 쪽,
- * 판정·끝난 뒤 놓기·폴더 지우기는 하나씩 차례로 돈다. 항은 정리가 도는 차례(늦게 얻은 것부터)다.
- */
 /** 정리 단계의 상한: 거절된 시작의 판정은 자기 상한, 놓기는 놓기 상한이다. */
 function capOf(kind: CleanupKind, entry: OwnerEntry) {
   switch (kind) {
@@ -123,6 +119,10 @@ function capOf(kind: CleanupKind, entry: OwnerEntry) {
   }
 }
 
+/**
+ * 정리가 걸릴 수 있는 가장 긴 시간과 그 항들. 끝 확인은 함께 돌아 가장 긴 것 하나, 차례 놓기는 합과 가장 긴 독립 놓기 중 긴 쪽,
+ * 판정·끝난 뒤 놓기·폴더 지우기는 하나씩 차례로 돈다. 항은 정리가 도는 차례(늦게 얻은 것부터)다.
+ */
 function groupChain(entries: readonly OwnerEntry[]) {
   const later = [...entries].reverse();
   const term = (

@@ -382,13 +382,13 @@ function chainFolderRefusals(
   );
 }
 
+/** 쓰는 쪽의 끝을 확인하지 못한 호출(`cause`의 실패)이 끝날 때까지 붙든 놓기. */
+export type HeldRelease = { what: string; cause: unknown };
+
 /**
  * 두 소유자(옛 소유자, 티어 소유자)가 함께 쓰는 등록부와 정리 차례. 단계의 시한은 `timing`이 잰다.
  * 끝 확인 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 폴더와 함께 남긴다: 언제 끝날지 모르는 획득을 놓을 정리가 없고, 그 실패는 이미 알렸다.
  */
-/** 쓰는 쪽의 끝을 확인하지 못한 호출(`cause`의 실패)이 끝날 때까지 붙든 놓기. */
-export type HeldRelease = { what: string; cause: unknown };
-
 export function ownerCore(
   timing: CleanupTiming,
   clock: Clock,
