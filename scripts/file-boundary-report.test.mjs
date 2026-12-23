@@ -11,7 +11,7 @@ import {
   render,
   summarize,
 } from "./file-boundary-report.mjs";
-import { volumeRunEnd } from "./file-boundary-command.ts";
+import { VolumeNotStarted, volumeRunEnd } from "./file-boundary-command.ts";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { stageTierMs } from "@babojubot/process/test-support";
 
@@ -298,51 +298,66 @@ test("succeeds a volume run only when the tests exit 0 and their tree is stopped
     failures: [],
   });
   assert.equal(passed.stops(), 1);
-  const left = fakeTree({
-    stop: () => Promise.reject(new Error("a process was left")),
-  });
-  assert.deepEqual(await volumeRunEnd(left.tree), {
+  const leftOver = new Error("a process was left");
+  const left = fakeTree({ stop: () => Promise.reject(leftOver) });
+  const leftEnd = await volumeRunEnd(left.tree);
+  assert.deepEqual(leftEnd, {
     exitCode: 0,
     signal: null,
-    failures: ["Error: a process was left"],
+    failures: [leftOver],
   });
+  assert.equal(leftEnd.failures[0], leftOver);
 });
 
 test("keeps the start or exit result beside a failed stop, and stops the tree on every path", async () => {
+  const notFound = Object.assign(new Error("spawn pnpm ENOENT"), {
+    code: "ENOENT",
+  });
+  const leftOver = new Error("a process was left");
   const failedStart = fakeTree({
     started: Promise.resolve({
       kind: "failed",
       reason: "pnpm was not found",
+      error: notFound,
       failure: { code: "NOT_STARTED", errno: "ENOENT" },
     }),
     exited: Promise.resolve({ code: null, signal: null }),
-    stop: () => Promise.reject(new Error("a process was left")),
+    stop: () => Promise.reject(leftOver),
   });
-  assert.deepEqual(await volumeRunEnd(failedStart.tree), {
-    exitCode: null,
-    signal: null,
-    failures: ["Error: pnpm was not found", "Error: a process was left"],
+  const startEnd = await volumeRunEnd(failedStart.tree);
+  const [notStarted, stopFailure] = startEnd.failures;
+  assert.ok(notStarted instanceof VolumeNotStarted);
+  assert.deepEqual(notStarted.failure, {
+    code: "NOT_STARTED",
+    errno: "ENOENT",
   });
+  assert.equal(notStarted.cause, notFound);
+  assert.deepEqual(
+    { ...startEnd, failures: startEnd.failures.length },
+    { exitCode: null, signal: null, failures: 2 }
+  );
+  assert.equal(stopFailure, leftOver);
   assert.equal(failedStart.stops(), 1);
-  const unread = fakeTree({
-    exited: Promise.reject(new Error("the exit could not be read")),
-  });
-  assert.deepEqual(await volumeRunEnd(unread.tree), {
+  const unreadExit = new Error("the exit could not be read");
+  const unread = fakeTree({ exited: Promise.reject(unreadExit) });
+  const unreadEnd = await volumeRunEnd(unread.tree);
+  assert.deepEqual(unreadEnd, {
     exitCode: null,
     signal: null,
-    failures: ["Error: the exit could not be read"],
+    failures: [unreadExit],
   });
+  assert.equal(unreadEnd.failures[0], unreadExit);
   assert.equal(unread.stops(), 1);
 });
 
-test("records the signal that ended the tests", async () => {
+test("records the signal that ended the tests, which leaves no exit code to pass", async () => {
   const signalled = fakeTree({
     exited: Promise.resolve({ code: null, signal: "SIGTERM" }),
   });
   assert.deepEqual(await volumeRunEnd(signalled.tree), {
     exitCode: null,
     signal: "SIGTERM",
-    failures: ["tests ended by SIGTERM"],
+    failures: [],
   });
   assert.equal(signalled.stops(), 1);
 });

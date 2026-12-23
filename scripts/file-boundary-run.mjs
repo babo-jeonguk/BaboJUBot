@@ -99,15 +99,19 @@ try {
   );
 } catch (error) {
   // 나무를 띄우지 못했으면 끌 것도 없다.
-  end = { exitCode: null, signal: null, failures: [String(error)] };
+  end = { exitCode: null, signal: null, failures: [error] };
 }
 // 시험이 보고서를 남기지 못했으면(시작 실패 등) 옮기지 않는다. 결과 모으기가 "no test report"로 실패한다.
 const written = path.join(vitestReports, "server-files.json");
 if (statSync(written, { throwIfNoEntry: false })) renameSync(written, report);
 const seconds = Math.round((Date.now() - started) / 1000);
 const command = `pnpm ${args.join(" ")}`;
-for (const failure of end.failures) console.error(failure);
 const { exitCode, signal, failures } = end;
+// 콘솔에는 실패 객체를 그대로(cause·묶인 실패까지), 기록에는 글로 적는다.
+for (const failure of failures) console.error(failure);
+const signalled = signal === null ? [] : [`tests ended by ${signal}`];
+for (const line of signalled) console.error(line);
+const ended = [...failures.map(String), ...signalled];
 await finish(
   {
     exitCode,
@@ -115,7 +119,7 @@ await finish(
     seconds,
     command,
     expect,
-    ...(failures.length > 0 ? { error: failures.join("; ") } : {}),
+    ...(ended.length > 0 ? { error: ended.join("; ") } : {}),
   },
   failures.length === 0 && exitCode === 0 ? 0 : exitCode || 1
 );
