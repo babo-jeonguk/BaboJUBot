@@ -1,102 +1,91 @@
-import { once } from "node:events";
-import { detailOf, expect } from "./failure-of.ts";
-import {
-  awaitedLater,
-  folderRemoveMs,
-  ownedStep,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
+import { realClock } from "@babojubot/process";
 import {
   entryState,
-  outerMarginMs,
-  within,
+  readUntil,
+  testedRoundsOn,
 } from "@babojubot/process/test-support";
-import { ClockSetFailure, startIsolatedServer } from "./isolated-server.ts";
-import { goalInput, leadRun } from "./organization.ts";
-import { test } from "./owner.ts";
+import { detailOf, expect } from "./failure-of.ts";
 import {
-  alive,
-  exitWaitMs,
-  serverScopeMs,
-  ServerProcessFailure,
-} from "./server-process.ts";
+  ClockSetFailure,
+  startIsolatedServer,
+  test as isolatedTest,
+} from "./isolated-server.ts";
+import { goalInput } from "./organization.ts";
+import { tieredTest } from "./owner.ts";
+import { alive, ServerProcessFailure } from "./server-process.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 멈추라고 한 격리 서버가 스스로 끝나기까지. */
+    ISOLATED_SERVER_EXIT: Record<string, never>;
+    /** 시계 서버의 실행 시도가 끝나기까지. */
+    ISOLATED_SERVER_RUNS: Record<string, never>;
+  }
+}
+
+const test = tieredTest("process");
 
 // 모든 OS(Windows 포함)에서 같은 멈춤 경로(부모의 멈춤 메시지)로 확인한다.
-
-const stoppingTestMs = serverScopeMs + outerMarginMs;
 
 test("stopping a server that is still running succeeds after it stops its Postgres and removes its data", async ({
   owner,
 }) => {
-  test.setTimeout(stoppingTestMs);
-  const stopped = await ownedStep(
-    owner,
-    "the isolated server scope",
-    () =>
-      withOwner(
-        async (scope) => {
-          const server = await startIsolatedServer(scope);
-          expect(alive(server.postgresPid)).toBe(true);
-          await expect(scope.end(server.child)).resolves.toBeUndefined();
-          expect(alive(server.pid)).toBe(false);
-          expect(alive(server.postgresPid)).toBe(false);
-          await expect(scope.end(server.child)).resolves.toBeUndefined();
-          return server;
-        },
-        { removeTimeoutMs: folderRemoveMs }
-      ),
-    serverScopeMs
-  );
-  expect(entryState(stopped.folder)).toBe("absent");
+  const rounds = testedRoundsOn(owner, realClock, "process");
+  const server = await startIsolatedServer(rounds.owner);
+  expect(alive(server.postgresPid)).toBe(true);
+  await server.stop();
+  expect(alive(server.pid)).toBe(false);
+  expect(alive(server.postgresPid)).toBe(false);
+  await server.stop();
+  await rounds.finish("passed");
+  expect(entryState(server.folder)).toBe("absent");
 });
-
-const selfEndScopeMs = serverScopeMs + exitWaitMs;
 
 test("a server that ended on its own during the test fails the teardown, even with exit code 0", async ({
   owner,
 }) => {
-  test.setTimeout(selfEndScopeMs + outerMarginMs);
-  const ended = await ownedStep(
-    owner,
-    "the isolated server scope",
-    () =>
-      withOwner(
-        async (scope) => {
-          const server = await startIsolatedServer(scope, {
-            stopFailureExpected: true,
-          });
-          const exited = awaitedLater(once(server.child, "exit"));
-          server.child.send({ type: "babojubot:stop" });
-          const [code] = await within(
-            exited,
-            exitWaitMs,
-            "the server did not end after the stop request"
-          );
-          expect(code).toBe(0);
-          const early = await scope.end(server.child).then(
-            () => undefined,
-            (error: unknown) => error
-          );
-          // 실제 서버의 출력(port·폴더·로그)은 실행마다 달라 견주지 않는다.
-          const { output: _output, ...earlyDetail } = detailOf(
-            early,
-            ServerProcessFailure,
-            "ENDED_BEFORE_STOP"
-          );
-          expect(earlyDetail).toEqual({
-            code: "ENDED_BEFORE_STOP",
-            label: "격리 E2E 서버",
-            exit: { code: 0, signal: null },
-          });
-          expect(alive(server.postgresPid)).toBe(false);
-          return server;
-        },
-        { removeTimeoutMs: folderRemoveMs }
-      ),
-    selfEndScopeMs
+  const rounds = testedRoundsOn(owner, realClock, "process");
+  const server = await startIsolatedServer(rounds.owner, {
+    stopFailureExpected: true,
+  });
+  const exited = rounds.owner.observe(server.child, "exit");
+  server.child.send({ type: "babojubot:stop" });
+  const [code] = await rounds.owner.wait(exited, "ISOLATED_SERVER_EXIT");
+  expect(code).toBe(0);
+  const early = await server.stop().then(
+    () => undefined,
+    (error: unknown) => error
   );
-  expect(entryState(ended.folder)).toBe("absent");
+  // 실제 서버의 출력(port·폴더·로그)은 실행마다 달라 견주지 않는다.
+  const { output: _output, ...earlyDetail } = detailOf(
+    early,
+    ServerProcessFailure,
+    "ENDED_BEFORE_STOP"
+  );
+  expect(earlyDetail).toEqual({
+    code: "ENDED_BEFORE_STOP",
+    label: "격리 E2E 서버",
+    exit: { code: 0, signal: null },
+  });
+  expect(alive(server.postgresPid)).toBe(false);
+  await rounds.finish("passed");
+  expect(entryState(server.folder)).toBe("absent");
 });
+
+isolatedTest(
+  "only the requests bound to the isolated server take a relative address",
+  async ({ page, request, server }) => {
+    const health = "/api/health";
+    expect((await server.request.get(health)).status()).toBe(200);
+    // 공용 서버도 이 주소에 답하므로, 상대 주소가 새면 이 요청들이 성공한다.
+    for (const leaking of [
+      () => page.goto("/"),
+      () => page.request.get(health),
+      () => request.get(health),
+    ])
+      await expect(leaking()).rejects.toBeInstanceOf(Error);
+  }
+);
 
 test("a clock server records and cuts days by the time the test sets, not the wall clock", async ({
   request,
@@ -110,17 +99,25 @@ test("a clock server records and cuts days by the time the test sets, not the wa
   });
   expect(created.status()).toBe(201);
   const org = (await created.json()) as { id: string };
-  await expect
-    .poll(
-      async () =>
-        (
-          (await (
-            await request.get(`${server.url}/api/organizations/${org.id}/runs`)
-          ).json()) as { startedAt: string; finishedAt: string | null }[]
-        ).map((r) => [r.startedAt, r.finishedAt]),
-      leadRun
-    )
-    .toEqual([["2026-03-10T14:59:00.000Z", "2026-03-10T14:59:00.000Z"]]);
+  const runs = await readUntil(
+    owner,
+    "ISOLATED_SERVER_RUNS",
+    async () => {
+      const response = await request.get(
+        `${server.url}/api/organizations/${org.id}/runs`
+      );
+      expect(response.status()).toBe(200);
+      return (await response.json()) as {
+        startedAt: string;
+        finishedAt: string | null;
+      }[];
+    },
+    (listed) =>
+      listed.length > 0 && listed.every((run) => run.finishedAt !== null)
+  );
+  expect(runs.map((run) => [run.startedAt, run.finishedAt])).toEqual([
+    ["2026-03-10T14:59:00.000Z", "2026-03-10T14:59:00.000Z"],
+  ]);
   const dashboard = async () =>
     (await (
       await request.get(

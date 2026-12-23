@@ -1,8 +1,18 @@
 import type { ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { test as base } from "@playwright/test";
-import { withOwner } from "@babojubot/process/test-cleanup";
-import { startServerProcess, type ServerOwner } from "./server-process.ts";
+import type { APIRequestContext } from "@playwright/test";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import { tieredTest } from "./owner.ts";
+import { startServerProcess, type ServerProcess } from "./server-process.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 격리 서버에 묶인 요청 문맥을 만들기까지. */
+    WEB_SERVER_REQUESTS: Record<string, never>;
+    /** 시계 서버가 옮긴 시각을 받았다고 답하기까지. */
+    WEB_SERVER_CLOCK_SET: Record<string, never>;
+  }
+}
 
 // 공용 E2E 서버(e2e/global-setup.ts)는 모든 spec과 반복 실행이 DB 하나를 같이 써서 비어 있다고 가정할 수 없다.
 // 빈 상태나 전체 개수처럼 서버 전체를 보는 검사는 이 fixture가 테스트마다 띄우는 자기 서버(임시 embedded Postgres·제품 폴더)에서 한다.
@@ -15,21 +25,17 @@ const clockMain = fileURLToPath(
   new URL("../../../server/test/clock-server.ts", import.meta.url)
 );
 
-/** 서버 프로세스와 그 멈춤은 시험에 내주지 않는다: 소유자 범위가 맡는다. */
-type IsolatedServer = {
-  url: string;
+type ServerClock = {
   /** 기록 시각과 대시보드 기준 시각 모두 이 시계다. 서버가 받았다고 답한 뒤 돌아오고, `clock`을 주고 띄운 서버만 할 수 있다. */
   setNow: (iso: string) => Promise<void>;
 };
 
-/** fixture 시험(isolated-server.spec.ts)은 끝 확인용 값과 서버 프로세스도 본다. */
-type OwnedIsolatedServer = IsolatedServer & {
-  pid: number;
-  postgresPid: number;
-  /** 서버의 제품 폴더·임시 폴더를 담은 폴더. */
-  folder: string;
-  /** 시험 중간의 멈춤은 소유자의 `end(child)`로 한다. fixture 밖에서 멈춤 요청을 보내는 시험이 쓴다. */
-  child: ChildProcess;
+/** 서버 프로세스와 그 멈춤은 시험에 내주지 않는다: 시험의 소유자가 맡는다. */
+type IsolatedServer = ServerClock & {
+  /** 화면은 이 주소로 만든 절대 주소로 연다. */
+  url: string;
+  /** 이 서버에 묶인 요청. 상대 주소가 이 서버로 간다. */
+  request: APIRequestContext;
 };
 
 /**
@@ -37,12 +43,12 @@ type OwnedIsolatedServer = IsolatedServer & {
  * `stopFailureExpected`는 멈춤의 실패를 기대하는 fixture 시험만 준다(server-process.ts).
  */
 export async function startIsolatedServer(
-  owner: ServerOwner,
+  owner: TieredOwner,
   {
     clock,
     stopFailureExpected = false,
   }: { clock?: string; stopFailureExpected?: boolean } = {}
-): Promise<OwnedIsolatedServer> {
+): Promise<ServerProcess & ServerClock> {
   const server = await startServerProcess(owner, {
     entry: clock ? clockMain : main,
     label: "격리 E2E 서버",
@@ -53,7 +59,15 @@ export async function startIsolatedServer(
     },
     stopFailureExpected,
   });
-  return { ...server, setNow: clockSetter(server.child, !!clock) };
+  const setClock = clockSetter(server.child, !!clock);
+  return {
+    ...server,
+    setNow: (iso) =>
+      owner.wait(
+        owner.observe(setClock(iso), `the server clock moved to ${iso}`),
+        "WEB_SERVER_CLOCK_SET"
+      ),
+  };
 }
 
 /** 시계 서버(apps/server/test/clock-server.ts)가 옮기기를 거절한 까닭. 거절 갈래마다 code 하나다. */
@@ -125,28 +139,31 @@ function clockSetter(child: ChildProcess, enabled: boolean) {
   };
 }
 
-/** 자원을 쥐는 fixture라 시한을 두지 않는다(`timeout: 0`): 정리는 단계마다의 기한(server-process.ts `serverReleaseMs`)이 끝낸다. */
-export const test = base.extend({
-  baseURL: [
-    async ({}, use) =>
-      withOwner(async (owner) => {
-        const server = await startIsolatedServer(owner);
-        await use(server.url);
-      }),
-    { scope: "test", timeout: 0 },
-  ],
-});
+/**
+ * 시험의 소유자가 얻는 자기 서버(`server`). 소유자가 `page`에 기대어 `baseURL`을 서버에서 만들 수 없으므로 비운다: 상대 주소로 연 화면과
+ * `page.request`는 공용 서버로 새지 않고 바로 실패한다.
+ */
+const isolated = (clock?: string) =>
+  tieredTest("process").extend<{ server: IsolatedServer }>({
+    baseURL: async ({}, use) => use(undefined),
+    server: async ({ owner, playwright }, use) => {
+      const { url, setNow } = await startIsolatedServer(
+        owner,
+        clock === undefined ? {} : { clock }
+      );
+      const request = await owner.within(
+        owner.acquire(
+          () => playwright.request.newContext({ baseURL: url }),
+          (context) => context.dispose(),
+          "the isolated server's requests"
+        ),
+        "WEB_SERVER_REQUESTS"
+      );
+      await use({ url, request, setNow });
+    },
+  });
+
+export const test = isolated();
 
 /** 날짜 경계를 보는 검사가 실행하는 날의 벽시계에 기대지 않게, 서버 시계가 `clock`에 멈춘 자기 서버에서 돈다. */
-export const withServerClock = (clock: string) =>
-  base.extend<{ server: IsolatedServer }>({
-    server: [
-      async ({}, use) =>
-        withOwner(async (owner) => {
-          const { url, setNow } = await startIsolatedServer(owner, { clock });
-          await use({ url, setNow });
-        }),
-      { timeout: 0 },
-    ],
-    baseURL: async ({ server }, use) => use(server.url),
-  });
+export const withServerClock = (clock: string) => isolated(clock);

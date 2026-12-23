@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type APIRequestContext, type Locator } from "@playwright/test";
 import { withServerClock } from "./support/isolated-server.ts";
 import { goalInput } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
@@ -31,8 +31,8 @@ const rate = (completed: number, total: number, cancelled = 0) =>
     ? `${Math.round((completed / total) * 100)}% (완료 ${completed} / ${total}, 취소 ${cancelled} · 서버 재시작 0 제외)`
     : `— (완료·실패 없음, 취소 ${cancelled} · 서버 재시작 0 제외)`;
 
-async function createOrganization(page: Page, name: string) {
-  const created = await page.request.post("/api/organizations", {
+async function createOrganization(request: APIRequestContext, name: string) {
+  const created = await request.post("/api/organizations", {
     data: { name, ...goalInput },
   });
   expect(created.status()).toBe(201);
@@ -44,14 +44,14 @@ async function createOrganization(page: Page, name: string) {
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   await expect
     .poll(async () => {
-      const res = await page.request.get(api("/runs"));
+      const res = await request.get(api("/runs"));
       const list = (await res.json()) as { status: string }[];
       return list.length > 0 && list.every((r) => r.status === "completed");
     }, runs)
     .toBe(true);
   const say = async (body: string) =>
     expect(
-      (await page.request.post(api("/messages"), { data: { body } })).status()
+      (await request.post(api("/messages"), { data: { body } })).status()
     ).toBe(201);
   return { id: org.id, name, leadId, api, say };
 }
@@ -61,12 +61,16 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   context,
   server,
 }) => {
-  const org = await createOrganization(page, "대시보드 E2E 조직");
-  const other = await createOrganization(page, "옆 대시보드 E2E 조직");
-  await openWithLiveEvents(page, `/orgs/${org.id}/dashboard`);
+  const at = (path: string) => new URL(path, server.url).href;
+  const org = await createOrganization(server.request, "대시보드 E2E 조직");
+  const other = await createOrganization(
+    server.request,
+    "옆 대시보드 E2E 조직"
+  );
+  await openWithLiveEvents(page, at(`/orgs/${org.id}/dashboard`));
   const home = await context.newPage();
   await home.setViewportSize({ width: 390, height: 844 });
-  await openWithLiveEvents(home, "/");
+  await openWithLiveEvents(home, at("/"));
 
   const running = page.getByRole("region", { name: "실행 중인 에이전트" });
   await expect(running).toContainText("지금 실행 중인 에이전트가 없습니다");
@@ -79,7 +83,7 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   const serverDays = async () =>
     (
       (await (
-        await page.request.get(
+        await server.request.get(
           org.api(`/dashboard?timeZone=${encodeURIComponent(timeZone)}`)
         )
       ).json()) as { timeZone: string; days: { date: string }[] }
@@ -129,7 +133,9 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   await expect(orgCard(other.id).getByTestId("room-headcount")).toHaveText(
     /^작업 중 0/
   );
-  const overview = (await (await page.request.get("/api/overview")).json()) as {
+  const overview = (await (
+    await server.request.get("/api/overview")
+  ).json()) as {
     runs: { running: number; cancelling: number };
   };
   await expect(home.getByTestId("running-run-count")).toHaveText(
@@ -137,7 +143,7 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   );
 
   const otherTab = await context.newPage();
-  await otherTab.goto(`/orgs/${other.id}/dashboard`);
+  await otherTab.goto(at(`/orgs/${other.id}/dashboard`));
   await expect(
     otherTab.getByRole("region", { name: "실행 중인 에이전트" })
   ).toContainText("지금 실행 중인 에이전트가 없습니다");
@@ -161,11 +167,11 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
     stream.locator('[data-event-type="organization.created"]')
   ).toHaveCount(1);
   await page.goBack();
-  await page.goto(`/orgs/${org.id}/dashboard`);
+  await page.goto(at(`/orgs/${org.id}/dashboard`));
 
   await expect(
     (
-      await page.request.post(org.api(`/agents/${org.leadId}/pause`), {
+      await server.request.post(org.api(`/agents/${org.leadId}/pause`), {
         data: {},
       })
     ).status()
@@ -179,7 +185,7 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
     /^작업 중 0/,
     runs
   );
-  await page.request.post(org.api(`/agents/${org.leadId}/resume`), {
+  await server.request.post(org.api(`/agents/${org.leadId}/resume`), {
     data: {},
   });
 
@@ -253,7 +259,7 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
       body: JSON.stringify({ error: { code: "invalid_time_zone" } }),
     })
   );
-  await unknownZone.goto(`/orgs/${org.id}/dashboard`);
+  await unknownZone.goto(at(`/orgs/${org.id}/dashboard`));
   await expect(
     unknownZone.getByRole("region", { name: "14일 차트" })
   ).toContainText("UTC 기준");

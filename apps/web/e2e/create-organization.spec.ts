@@ -17,10 +17,12 @@ const notReloaded = (page: Page) =>
 test("creating an organization with a goal opens its Lead chat, wakes the Lead and shows up everywhere without reload", async ({
   page,
   context,
+  server,
 }) => {
   const watcher = await context.newPage();
-  await openMarked(watcher, "/");
-  await openMarked(page, "/");
+  const home = new URL("/", server.url).href;
+  await openMarked(watcher, home);
+  await openMarked(page, home);
 
   await expect(
     page.getByRole("main").getByText("아직 연구 조직이 없습니다")
@@ -48,7 +50,10 @@ test("creating an organization with a goal opens its Lead chat, wakes the Lead a
       .getByRole("main")
       .getByRole("link", { name: "Research Lead", exact: true })
   ).toBeVisible();
-  await runsSettled(page.request, new URL(page.url()).pathname.split("/")[2]!);
+  await runsSettled(
+    server.request,
+    new URL(page.url()).pathname.split("/")[2]!
+  );
   await expect(
     page.getByRole("list", { name: "대화" }).locator('[data-author="agent"]')
   ).toContainText("초기 연구 승인을 요청했습니다");
