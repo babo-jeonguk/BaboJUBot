@@ -145,7 +145,7 @@ jobs:
     name: ci / test:e2e
     needs: changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 41
     env:
       RUN: ${{ needs.changes.outputs.code == 'true' }}
     steps:
@@ -180,10 +180,10 @@ jobs:
         env:
           DEBUG: pw:install
         run: pnpm --filter @babojubot/web exec playwright install --with-deps chromium
-      # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 440 s는 main run 51342028880·51205130838·51205064481의 최댓값이다.
+      # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 510 s는 run 51376932639의 505 s에 그 뒤 더한 시험 몫을 얹은 값이다.
       - name: Run E2E
         if: env.RUN == 'true'
-        timeout-minutes: 23
+        timeout-minutes: 24
         run: pnpm --filter @babojubot/web run test:e2e
       - name: Check E2E report
         if: ${{ !cancelled() && env.RUN == 'true' }}
@@ -639,7 +639,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 31
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -660,8 +660,9 @@ jobs:
         env:
           DEBUG: pw:install
         run: pnpm --filter @babojubot/web exec playwright install chromium
+      # 평소 몫 340 s는 run 51376932639의 336 s에 그 뒤 더한 시험 몫을 얹은 값이다.
       - name: Run E2E
-        timeout-minutes: 20
+        timeout-minutes: 21
         run: pnpm --filter @babojubot/web exec playwright test --shard=2/2
       - name: Keep E2E report
         if: ${{ !cancelled() }}

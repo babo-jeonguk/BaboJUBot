@@ -1169,7 +1169,7 @@ const timedJobs = Object.freeze([
   {
     id: "test-e2e-linux",
     reserveMinutes: 5,
-    steps: [{ name: "Run E2E", suites: ["e2e"], usualMs: 440_000 }],
+    steps: [{ name: "Run E2E", suites: ["e2e"], usualMs: 510_000 }],
   },
   {
     id: "test-db",
@@ -1240,7 +1240,7 @@ const timedJobs = Object.freeze([
   {
     id: "test-e2e-windows-2",
     reserveMinutes: 5,
-    steps: [{ name: "Run E2E", suites: ["e2e"], usualMs: 286_000 }],
+    steps: [{ name: "Run E2E", suites: ["e2e"], usualMs: 340_000 }],
   },
   ...[
     {
