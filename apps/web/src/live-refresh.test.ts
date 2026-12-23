@@ -60,34 +60,43 @@ async function flush() {
 }
 
 let client: QueryClient;
-let cleanups: (() => void)[];
 
 const owner = testFolders({ tier: "quick" });
 
 beforeEach(() => {
+  // 되돌리기는 늦게 맡긴 것부터 돈다: 구독과 새로고침, client, 연결 상태, 시계, 대역 차례다.
   owner.restore(() => {
-    cleanups.forEach((cleanup) => cleanup());
-    client.clear();
-    client.unmount();
-    onlineManager.setOnline(true);
-    vi.useRealTimers();
     vi.restoreAllMocks();
-  }, "the query client, the clock and the mocks");
+  }, "the mocks");
+  owner.restore(() => {
+    vi.useRealTimers();
+  }, "the clock");
+  owner.restore(() => {
+    onlineManager.setOnline(true);
+  }, "the connection state");
   vi.useFakeTimers();
   // 조회 캐시 정리 타이머(기본 5분)는 두지 않는다. 남은 타이머를 다 돌리는 flush가 보는 화면 없는 조회를 지우지 않게 한다.
-  client = new QueryClient({
+  const made = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
   // 온라인 복귀 때 멈춘 조회를 이어가려면 앱처럼 client가 mount돼 있어야 한다.
-  client.mount();
-  cleanups = [];
+  owner.restore(() => {
+    made.unmount();
+  }, "the mounted query client");
+  made.mount();
+  owner.restore(() => {
+    made.clear();
+  }, "the query client's cache");
+  client = made;
 });
 
 /** 화면이 조회를 보고 있는 상태(active observer)를 만든다. 첫 조회가 바로 시작된다. */
 function observe(queryKey: readonly unknown[], queryFn: () => Promise<number>) {
   const observer = new QueryObserver(client, { queryKey, queryFn });
   const unsubscribe = observer.subscribe(() => {});
-  cleanups.push(unsubscribe);
+  owner.restore(() => {
+    unsubscribe();
+  }, "an observed query");
   return unsubscribe;
 }
 
@@ -97,7 +106,9 @@ function startLiveRefresh() {
   const live = createLiveRefresh(client, {
     onQueued: (hashes) => queuedSeen.push(hashes),
   });
-  cleanups.push(live.dispose);
+  owner.restore(() => {
+    live.dispose();
+  }, "the live refresh");
   return live;
 }
 
@@ -285,7 +296,10 @@ describe("live refresh", () => {
         },
       },
     });
-    cleanups.push(observer.subscribe(() => {}));
+    const unsubscribe = observer.subscribe(() => {});
+    owner.restore(() => {
+      unsubscribe();
+    }, "a query with its own live refresh");
     await server.release();
     const live = startLiveRefresh();
 
@@ -323,7 +337,10 @@ describe("live refresh", () => {
         },
       },
     });
-    cleanups.push(observer.subscribe(() => {}));
+    const unsubscribe = observer.subscribe(() => {});
+    owner.restore(() => {
+      unsubscribe();
+    }, "a query with its own live refresh");
     await server.release();
     const live = startLiveRefresh();
 

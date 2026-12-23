@@ -62,9 +62,11 @@ const owner = testFolders({ tier: "quick" });
 
 beforeEach(() => {
   owner.restore(() => {
-    vi.unstubAllGlobals();
     vi.restoreAllMocks();
-  }, "the stubbed globals and mocks");
+  }, "the mocks");
+  owner.restore(() => {
+    vi.unstubAllGlobals();
+  }, "the stubbed globals");
 });
 
 const refused = [

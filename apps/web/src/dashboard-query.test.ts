@@ -53,7 +53,6 @@ function utcDashboard(now: Date): OrganizationDashboard {
 }
 
 let client: QueryClient;
-let stop: (() => void) | undefined;
 
 /** 구독이 알리는 마지막 날. `next`는 부른 뒤 처음 바뀐 날을 받고, 조회가 실패하면 그 실패로 거절한다. */
 function watchToday(timeZone: string) {
@@ -65,35 +64,50 @@ function watchToday(timeZone: string) {
     return changed.promise;
   };
   const first = awaitedLater(next());
-  stop = observer.subscribe(({ data, error }) => {
+  const unwatch = observer.subscribe(({ data, error }) => {
     if (error) changed.reject(error);
     const date = data?.days.at(-1)?.date;
     if (date === undefined || date === shown) return;
     shown = date;
     changed.resolve(date);
   });
+  owner.restore(() => {
+    unwatch();
+  }, "the watched dashboard");
   return { first, next };
 }
 
 const owner = testFolders({ tier: "quick" });
 
 beforeEach(() => {
+  // 되돌리기는 늦게 맡긴 것부터 돈다: 구독, client, 알림, 대역, 시계, 환경 차례다.
   owner.restore(() => {
-    stop?.();
-    stop = undefined;
-    client.clear();
-    notifyManager.setScheduler(defaultScheduler);
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-    vi.useRealTimers();
     environmentManager.setIsServer(() => isServer);
-  }, "the query client, the clock and the stubs");
+  }, "the environment");
+  owner.restore(() => {
+    vi.useRealTimers();
+  }, "the clock");
+  owner.restore(() => {
+    vi.unstubAllEnvs();
+  }, "the stubbed environment variables");
+  owner.restore(() => {
+    vi.unstubAllGlobals();
+  }, "the stubbed globals");
+  owner.restore(() => {
+    notifyManager.setScheduler(defaultScheduler);
+  }, "the notification scheduler");
   // 화면 없는 Node에서는 Query가 재조회 타이머를 걸지 않으므로 브라우저로 둔다.
   environmentManager.setIsServer(() => false);
   vi.useFakeTimers();
   // Query는 구독에 알리는 일을 타이머로 미룬다. 멈춘 시계가 결과의 알림까지 멈추지 않게 한다.
   notifyManager.setScheduler(queueMicrotask);
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const made = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  owner.restore(() => {
+    made.clear();
+  }, "the query client");
+  client = made;
 });
 
 test("after falling back to UTC, refetches at the next UTC midnight rather than the browser's", async () => {

@@ -19,9 +19,11 @@ const owner = testFolders({ tier: "quick" });
 
 beforeEach(() => {
   owner.restore(() => {
-    vi.unstubAllGlobals();
     vi.restoreAllMocks();
-  }, "the stubbed globals and mocks");
+  }, "the mocks");
+  owner.restore(() => {
+    vi.unstubAllGlobals();
+  }, "the stubbed globals");
 });
 
 async function failureFor(body: string, status = 409) {
@@ -90,29 +92,28 @@ describe("a follow-up the screen asked for after a save fails", () => {
   const at = "2026-12-09T00:00:00.000Z";
   const broken = new Error("the follow-up failed");
   let client: QueryClient;
-  let stopWatching = () => {};
-
-  beforeEach(() => {
-    owner.restore(() => {
-      stopWatching();
-      client.clear();
-    }, "the watched query");
-  });
 
   /** 화면처럼 `queryKey`를 보고 있게 하고, 그 key를 서버에서 불러온 횟수를 돌려주는 함수를 준다. 첫 조회는 끝난 뒤다. */
   async function watched(queryKey: QueryKey) {
-    client = new QueryClient({
+    const made = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
+    owner.restore(() => {
+      made.clear();
+    }, "the query client");
+    client = made;
     let loads = 0;
     const queryFn = async () => {
       loads += 1;
       return loads;
     };
     await client.prefetchQuery({ queryKey, queryFn });
-    stopWatching = new QueryObserver(client, { queryKey, queryFn }).subscribe(
+    const unwatch = new QueryObserver(client, { queryKey, queryFn }).subscribe(
       () => {}
     );
+    owner.restore(() => {
+      unwatch();
+    }, "the watched query");
     return () => loads;
   }
 

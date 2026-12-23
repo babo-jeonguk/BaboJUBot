@@ -5,9 +5,11 @@ const owner = testFolders({ tier: "quick" });
 
 beforeEach(() => {
   owner.restore(() => {
-    vi.unstubAllEnvs();
     vi.resetModules();
-  }, "the environment and the read config");
+  }, "the read config");
+  owner.restore(() => {
+    vi.unstubAllEnvs();
+  }, "the environment");
 });
 
 it.each([

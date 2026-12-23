@@ -23,18 +23,17 @@ function deferred<T>() {
 }
 
 let client: QueryClient;
-const unsubscribes: (() => void)[] = [];
 
 const owner = testFolders({ tier: "quick" });
 
 beforeEach(() => {
-  owner.restore(() => {
-    for (const off of unsubscribes.splice(0)) off();
-    client.clear();
-  }, "the query client and its observers");
-  client = new QueryClient({
+  const made = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
+  owner.restore(() => {
+    made.clear();
+  }, "the query client");
+  client = made;
 });
 
 /**
@@ -54,7 +53,10 @@ async function startHeldFetch<T>(queryKey: QueryKey) {
       return response.promise;
     },
   });
-  unsubscribes.push(observer.subscribe(() => {}));
+  const unsubscribe = observer.subscribe(() => {});
+  owner.restore(() => {
+    unsubscribe();
+  }, "the observer of the held fetch");
   // 처음 불러오는 key는 observer가 붙으며 출발한 조회에 합류하고, 데이터가 있어 스스로 조회하지 않는 key는 새로 출발시킨다.
   const settled = awaitedLater(observer.refetch());
   await reached.promise;
