@@ -1,6 +1,11 @@
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { closeStarted, type FailedStep, type Started } from "./shutdown.ts";
+import {
+  closeStarted,
+  failedStepText,
+  type FailedStep,
+  type Started,
+} from "./shutdown.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { eventuallyMs, neverAborted } from "../test/support.ts";
 
@@ -157,5 +162,21 @@ describe("closeStarted", () => {
     const ok = await closeStarted(Promise.reject(error), report);
     expect(ok).toBe(false);
     expect(reports).toEqual([[{ stage: "start" }, error]]);
+  });
+});
+
+// 진입점이 운영자에게 남기는 머리말이다: 글 자체가 계약이라 전체를 견준다.
+describe("failedStepText", () => {
+  it("names the step that failed in the line an operator reads", () => {
+    const steps: FailedStep[] = [
+      { stage: "start" },
+      { stage: "close", resource: "server" },
+      { stage: "close", resource: "database" },
+    ];
+    expect(steps.map(failedStepText)).toEqual([
+      "[server] start failed",
+      "[server] closing the server failed",
+      "[server] closing the database failed",
+    ]);
   });
 });
