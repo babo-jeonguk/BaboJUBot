@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchTree, prepareSupervisor } from "@babojubot/process";
 import { afterOutput } from "./exit-after-output.ts";
-import { volumeTestArgs } from "./file-boundary-command.ts";
+import { volumeRunEnd, volumeTestArgs } from "./file-boundary-command.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const reports = path.join(root, "file-boundary-reports");
@@ -76,11 +76,13 @@ const args = [...volumeTestArgs];
 const started = Date.now();
 // 시한은 따로 두지 않는다: 시험마다 티어 시한이 있고, 멈춘 실행은 CI 단계의 식 시한이 끊는다(그때는 보고 모으기가 "no test report"로
 // 실패한다). 끝나면 남은 자손까지 끈 것을 확인한다.
-const result = await (async () => {
-  try {
-    // 준비하지 못하면 launchTree가 그 이유로 거절한다.
-    await prepareSupervisor();
-    const tree = launchTree({
+/** @type {import("./file-boundary-command.ts").VolumeRunEnd} */
+let end;
+try {
+  // 준비하지 못하면 launchTree가 그 이유로 거절한다.
+  await prepareSupervisor();
+  end = await volumeRunEnd(
+    launchTree({
       command: ["pnpm"],
       args,
       cwd: root,
@@ -93,30 +95,27 @@ const result = await (async () => {
         BABOJUBOT_TEST_REPORTS: vitestReports,
       },
       stdio: ["ignore", 1, 2],
-    });
-    const start = await tree.started;
-    const exit = await tree.exited;
-    await tree.stop();
-    return start.kind === "failed"
-      ? { error: start.reason, status: null }
-      : { error: undefined, status: exit.code };
-  } catch (error) {
-    return { error, status: null };
-  }
-})();
+    })
+  );
+} catch (error) {
+  // 나무를 띄우지 못했으면 끌 것도 없다.
+  end = { exitCode: null, signal: null, failures: [String(error)] };
+}
 // 시험이 보고서를 남기지 못했으면(시작 실패 등) 옮기지 않는다. 결과 모으기가 "no test report"로 실패한다.
 const written = path.join(vitestReports, "server-files.json");
 if (statSync(written, { throwIfNoEntry: false })) renameSync(written, report);
 const seconds = Math.round((Date.now() - started) / 1000);
 const command = `pnpm ${args.join(" ")}`;
-if (result.error) {
-  console.error(result.error);
-  await finish(
-    { exitCode: null, seconds, command, error: String(result.error) },
-    1
-  );
-}
+for (const failure of end.failures) console.error(failure);
+const { exitCode, signal, failures } = end;
 await finish(
-  { exitCode: result.status, seconds, command, expect },
-  result.status ?? 1
+  {
+    exitCode,
+    signal,
+    seconds,
+    command,
+    expect,
+    ...(failures.length > 0 ? { error: failures.join("; ") } : {}),
+  },
+  failures.length === 0 && exitCode === 0 ? 0 : exitCode || 1
 );
