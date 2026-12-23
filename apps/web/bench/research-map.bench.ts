@@ -3,13 +3,22 @@ import { firstApprovalId, goalInput } from "../e2e/support/organization.ts";
 import { test } from "../e2e/support/owner.ts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 
-// 연구 지도 성능 측정. 손으로 `pnpm --filter @babojubot/web run bench`로 돌린다(노드 수는 `MAP_PERF_SIZES=50,200`).
-// 화면은 프로덕션 빌드(vite preview)이고 값은 헤드리스 Chromium 소프트웨어 렌더링이라 실제 GPU 프레임이 아니며,
-// 변경 전후·조합끼리 비교하는 용도다. 조합마다 새 조직과 새 화면에서 재므로 `openMs`는 늘 그 지도를 처음 여는 값이다.
+// 연구 지도 성능 측정. 손으로 `pnpm --filter @babojubot/web run bench`로 돌린다. 화면은 프로덕션 빌드(vite preview)이고 값은 헤드리스
+// Chromium 소프트웨어 렌더링이라 실제 GPU 프레임이 아니며, 변경 전후·조합끼리 비교하는 용도다. 조합마다 새 조직과 새 화면에서
+// 재므로 `openMs`는 늘 그 지도를 처음 여는 값이다.
 
-const sizes = process.env.MAP_PERF_SIZES?.split(",").map(Number) ?? [
-  50, 200, 500,
-];
+/** 재는 노드 수(`MAP_PERF_SIZES=50,200`). 승인 때 Lead가 만드는 노드는 세지 않은 수다. */
+const sizes = (process.env.MAP_PERF_SIZES ?? "50,200,500")
+  .split(",")
+  .map((given) => {
+    const size = Number(given);
+    // 서로 다른 두 노드를 잇는 링크를 만들므로 둘은 있어야 한다.
+    if (!Number.isInteger(size) || size < 2)
+      throw new Error(
+        `MAP_PERF_SIZES는 2 이상의 정수를 쉼표로 잇는다: ${given}`
+      );
+    return size;
+  });
 const linkRatios = [0, 0.2, 1];
 const viewports = [
   { width: 1280, height: 800 },
