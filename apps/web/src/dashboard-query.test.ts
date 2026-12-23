@@ -14,9 +14,17 @@ import {
   QueryObserver,
 } from "@tanstack/react-query";
 import { beforeEach, expect, test, vi } from "vitest";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { dashboardQuery } from "./api.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 대시보드를 연 날이 처음 보이기까지. */
+    FIRST_DAY_SHOWN: Record<string, never>;
+    /** 날이 바뀐 뒤 다시 물어 다음 날이 보이기까지. */
+    NEXT_DAY_SHOWN: Record<string, never>;
+  }
+}
 
 const orgId = "00000000-0000-4000-8000-000000000001";
 const zeros = <K extends string>(keys: readonly K[]) =>
@@ -61,9 +69,9 @@ function watchToday(timeZone: string) {
   let changed: PromiseWithResolvers<string>;
   const next = () => {
     changed = Promise.withResolvers();
-    return changed.promise;
+    return owner.observe(changed.promise, "the day the dashboard shows");
   };
-  const first = awaitedLater(next());
+  const first = next();
   const unwatch = observer.subscribe(({ data, error }) => {
     if (error) changed.reject(error);
     const date = data?.days.at(-1)?.date;
@@ -127,15 +135,15 @@ test("after falling back to UTC, refetches at the next UTC midnight rather than 
         );
   });
   const today = watchToday("Asia/Seoul");
-  expect(await today.first).toBe("2026-10-27");
+  expect(await owner.wait(today.first, "FIRST_DAY_SHOWN")).toBe("2026-10-27");
   expect(asked).toEqual(["Asia/Seoul", "UTC"]);
 
   await vi.advanceTimersByTimeAsync(2 * 3_600_000);
   expect(asked).toHaveLength(2);
 
-  const tomorrow = awaitedLater(today.next());
+  const tomorrow = today.next();
   await vi.advanceTimersByTimeAsync(8 * 3_600_000 + 2_000);
-  expect(await tomorrow).toBe("2026-10-28");
+  expect(await owner.wait(tomorrow, "NEXT_DAY_SHOWN")).toBe("2026-10-28");
   expect(asked).toEqual(["Asia/Seoul", "UTC", "Asia/Seoul", "UTC"]);
 });
 
@@ -145,9 +153,9 @@ test("waits by the server's clock, so a browser clock running ahead does not ref
   const serverNow = () => new Date(Date.now() - 5 * 60_000);
   vi.stubGlobal("fetch", async () => Response.json(utcDashboard(serverNow())));
   const today = watchToday("UTC");
-  expect(await today.first).toBe("2026-10-27");
+  expect(await owner.wait(today.first, "FIRST_DAY_SHOWN")).toBe("2026-10-27");
 
-  const tomorrow = awaitedLater(today.next());
+  const tomorrow = today.next();
   await vi.advanceTimersByTimeAsync(15 * 60_000 + 2_000);
-  expect(await tomorrow).toBe("2026-10-28");
+  expect(await owner.wait(tomorrow, "NEXT_DAY_SHOWN")).toBe("2026-10-28");
 });
