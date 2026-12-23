@@ -7,47 +7,54 @@ import {
   type Approval,
 } from "@babojubot/contracts";
 import { createFakeProviders, type Script } from "@babojubot/runtime";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import {
-  createSteps,
   idle,
   initialRequest,
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
-import {
-  eventuallyMs,
-  serveTest,
-  serverCalls,
-  serverTestMs,
-  type ServedTest,
-} from "./support.ts";
+import { serveTest, serverCalls, type TieredServedTest } from "./support.ts";
 
-const owner = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 실행 시도가 시험의 붙잡기에 닿기까지. */
+    APPROVAL_PROVIDERS_LEAD_HELD: Record<string, never>;
+    /** 선행 결정의 모델 목록 조회가 시험의 붙잡기에 닿기까지. */
+    APPROVAL_PROVIDERS_MODEL_LIST_HELD: Record<string, never>;
+  }
+}
 
-const get = async (t: ServedTest, path: string) => {
+const owner = testFolders({ tier: "process" });
+
+const get = async (t: TieredServedTest, path: string) => {
   const res = await t.request("GET", path);
   expect(res.status, path).toBe(200);
   return res.body;
 };
-const organization = async (t: ServedTest, orgId: string) =>
+const organization = async (t: TieredServedTest, orgId: string) =>
   organizationDetailSchema.parse(await get(t, `/api/organizations/${orgId}`));
-const workersOf = async (t: ServedTest, orgId: string) =>
+const workersOf = async (t: TieredServedTest, orgId: string) =>
   (await organization(t, orgId)).agents.filter((a) => a.role === "worker");
-const pendingOf = async (t: ServedTest, orgId: string) => {
+const pendingOf = async (t: TieredServedTest, orgId: string) => {
   const list: { id: string; status: string }[] = await get(
     t,
     `/api/organizations/${orgId}/approvals`
   );
   return list.filter((a) => a.status === "pending");
 };
-const approval = async (t: ServedTest, orgId: string, approvalId: string) =>
+const approval = async (
+  t: TieredServedTest,
+  orgId: string,
+  approvalId: string
+) =>
   approvalSchema.parse(
     await get(t, `/api/organizations/${orgId}/approvals/${approvalId}`)
   );
 const decide = (
-  t: ServedTest,
+  t: TieredServedTest,
   orgId: string,
   approvalId: string,
   body: unknown
@@ -60,7 +67,7 @@ const decide = (
 /** 대시보드 결정 명령 또는 가짜 채널에 보낸 승인 요청 알림에 단 결정 답의 경로. 앞 단계(알림 보내기·메시지 찾기)를 끝낸다. */
 type Via = "dashboard" | "channel";
 const decisionRoute = async (
-  t: ServedTest,
+  t: TieredServedTest,
   via: Via,
   orgId: string,
   approvalId: string
@@ -82,7 +89,7 @@ const decisionRoute = async (
 };
 /** 결정 답 하나. 두 길은 같은 응답 코드·본문으로 답한다. */
 const decideVia = async (
-  t: ServedTest,
+  t: TieredServedTest,
   via: Via,
   orgId: string,
   approvalId: string,
@@ -142,250 +149,251 @@ const proposing = (team: object[]): Script => ({
 });
 
 describe("Lead provider proposals in the initial research approval", () => {
-  it(
-    "lets the Lead read the provider list, keeps its proposal as sent, and hires each worker with the Owner's choice for that worker",
-    async () => {
-      const agents = await leadProposes(
-        proposing([
-          {
-            role: "researcher",
-            count: 2,
-            provider: "fake-2",
-            model: "fake-2-max",
-          },
-        ])
-      );
-      const t = agents.t;
-      const { create } = serverHelpers(() => t);
-      const org = await create("작업자별 프로바이더 조직");
-      const lead = org.agents.find((a) => a.role === "lead")!;
+  it("lets the Lead read the provider list, keeps its proposal as sent, and hires each worker with the Owner's choice for that worker", async () => {
+    const agents = await leadProposes(
+      proposing([
+        {
+          role: "researcher",
+          count: 2,
+          provider: "fake-2",
+          model: "fake-2-max",
+        },
+      ])
+    );
+    const t = agents.t;
+    const { create } = serverHelpers(() => t);
+    const org = await create("작업자별 프로바이더 조직");
+    const lead = org.agents.find((a) => a.role === "lead")!;
 
-      const [run] = agents.createdOf(lead.id);
-      const [listed, requested] = run!.state.calls;
-      expect(listed).toMatchObject({ tool: "list_providers", ok: true });
-      const catalog = providerCatalogSchema.parse(
-        listed!.ok ? listed!.output : undefined
-      );
-      expect(catalog).toEqual({
-        workerDefault: { provider: "fake", model: null },
-        providers: [
-          expect.objectContaining({ id: "fake", label: "가짜 프로바이더" }),
-          expect.objectContaining({ id: "fake-2", label: "가짜 프로바이더 2" }),
-        ],
-      });
-      expect(catalog.providers[0]).not.toHaveProperty("maxConcurrentRuns");
-      expect(requested).toMatchObject({ ok: true });
+    const [run] = agents.createdOf(lead.id);
+    const [listed, requested] = run!.state.calls;
+    expect(listed).toMatchObject({ tool: "list_providers", ok: true });
+    const catalog = providerCatalogSchema.parse(
+      listed!.ok ? listed!.output : undefined
+    );
+    expect(catalog).toEqual({
+      workerDefault: { provider: "fake", model: null },
+      providers: [
+        expect.objectContaining({ id: "fake", label: "가짜 프로바이더" }),
+        expect.objectContaining({ id: "fake-2", label: "가짜 프로바이더 2" }),
+      ],
+    });
+    expect(catalog.providers[0]).not.toHaveProperty("maxConcurrentRuns");
+    expect(requested).toMatchObject({ ok: true });
 
-      const [pending] = await pendingOf(t, org.id);
-      const before = await approval(t, org.id, pending!.id);
-      expect(teamOf(before)[0]!.choice).toEqual({
-        provider: "fake-2",
-        model: "fake-2-max",
-      });
-      expect(before.decidedWorkers).toBeNull();
+    const [pending] = await pendingOf(t, org.id);
+    const before = await approval(t, org.id, pending!.id);
+    expect(teamOf(before)[0]!.choice).toEqual({
+      provider: "fake-2",
+      model: "fake-2-max",
+    });
+    expect(before.decidedWorkers).toBeNull();
 
-      const mine = { provider: "fake", model: "fake-mini" };
-      for (const [body, code] of [
-        [{ decision: "approve", choices: [mine] }, "invalid_input"],
-        [
-          {
-            decision: "approve",
-            choices: [mine, { provider: "nope", model: null }],
-          },
-          "unknown_provider",
-        ],
-        [
-          {
-            decision: "approve",
-            choices: [mine, { provider: "fake", model: "fake-2-max" }],
-          },
-          "unknown_model",
-        ],
-        [
-          { decision: "request_changes", note: "다시", choices: [mine, mine] },
-          "invalid_input",
-        ],
-      ] as const) {
-        const res = await decide(t, org.id, pending!.id, body);
-        expect(res.status, JSON.stringify(body)).toBe(422);
-        expect(res.body.error.code).toBe(code);
-      }
-      expect((await approval(t, org.id, pending!.id)).status).toBe("pending");
-      expect(await workersOf(t, org.id)).toEqual([]);
-
-      agents.queue(lead.id, idle);
-      const res = await decide(t, org.id, pending!.id, {
+    const mine = { provider: "fake", model: "fake-mini" };
+    const onlyMine = await decide(t, org.id, pending!.id, {
+      decision: "approve",
+      choices: [mine],
+    });
+    expect(
+      { status: onlyMine.status, body: onlyMine.body },
+      JSON.stringify({ decision: "approve", choices: [mine] })
+    ).toEqual({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
+    const unknownProvider = await decide(t, org.id, pending!.id, {
+      decision: "approve",
+      choices: [mine, { provider: "nope", model: null }],
+    });
+    expect(
+      { status: unknownProvider.status, body: unknownProvider.body },
+      JSON.stringify({
         decision: "approve",
-        choices: [{ provider: "fake-2", model: "fake-2-max" }, mine],
-      });
-      expect(res.status).toBe(200);
-      await t.drain();
+        choices: [mine, { provider: "nope", model: null }],
+      })
+    ).toEqual({
+      status: 422,
+      body: { error: { code: "unknown_provider" } },
+    });
+    const unknownModel = await decide(t, org.id, pending!.id, {
+      decision: "approve",
+      choices: [mine, { provider: "fake", model: "fake-2-max" }],
+    });
+    expect(
+      { status: unknownModel.status, body: unknownModel.body },
+      JSON.stringify({
+        decision: "approve",
+        choices: [mine, { provider: "fake", model: "fake-2-max" }],
+      })
+    ).toEqual({
+      status: 422,
+      body: { error: { code: "unknown_model" } },
+    });
+    const choicesOnRequestChanges = await decide(t, org.id, pending!.id, {
+      decision: "request_changes",
+      note: "다시",
+      choices: [mine, mine],
+    });
+    expect({
+      status: choicesOnRequestChanges.status,
+      code: choicesOnRequestChanges.body.error.code,
+    }).toEqual({ status: 422, code: "invalid_input" });
+    expect((await approval(t, org.id, pending!.id)).status).toBe("pending");
+    expect(await workersOf(t, org.id)).toEqual([]);
 
-      const workers = await workersOf(t, org.id);
-      expect(workers.map((w) => [w.name, w.provider, w.model])).toEqual([
-        ["연구원 1", "fake-2", "fake-2-max"],
-        ["연구원 2", "fake", "fake-mini"],
-      ]);
-      const after = await approval(t, org.id, pending!.id);
-      expect(teamOf(after)).toEqual(teamOf(before));
-      expect(after.decidedWorkers).toEqual(
-        workers.map((w) => ({ agentId: w.id, ...choiceOf(w) }))
-      );
-      expect(approvalSchema.parse(res.body).decidedWorkers).toEqual(
-        after.decidedWorkers
-      );
-      const [summary] = await get(t, `/api/organizations/${org.id}/approvals`);
-      expect(summary).not.toHaveProperty("decidedWorkers");
-    },
-    serverTestMs(createSteps + 13)
-  );
+    agents.queue(lead.id, idle);
+    const res = await decide(t, org.id, pending!.id, {
+      decision: "approve",
+      choices: [{ provider: "fake-2", model: "fake-2-max" }, mine],
+    });
+    expect(res.status).toBe(200);
+    await t.drain();
 
-  it(
-    "checks only the workers the Owner changed, so a Lead proposal that left the model list since the request does not block changing another worker",
-    async () => {
-      const agents = await leadProposes(
-        proposing([
-          {
-            role: "researcher",
-            count: 2,
-            provider: "fake-2",
-            model: "fake-2-mini",
-          },
-        ])
-      );
-      const t = agents.t;
-      const { create } = serverHelpers(() => t);
-      const org = await create("일부 작업자 변경 조직");
-      const lead = org.agents.find((a) => a.role === "lead")!;
-      const [pending] = await pendingOf(t, org.id);
-      const before = await approval(t, org.id, pending!.id);
-      agents.dropFake2Model("fake-2-mini");
+    const workers = await workersOf(t, org.id);
+    expect(workers.map((w) => [w.name, w.provider, w.model])).toEqual([
+      ["연구원 1", "fake-2", "fake-2-max"],
+      ["연구원 2", "fake", "fake-mini"],
+    ]);
+    const after = await approval(t, org.id, pending!.id);
+    expect(teamOf(after)).toEqual(teamOf(before));
+    expect(after.decidedWorkers).toEqual(
+      workers.map((w) => ({ agentId: w.id, ...choiceOf(w) }))
+    );
+    expect(approvalSchema.parse(res.body).decidedWorkers).toEqual(
+      after.decidedWorkers
+    );
+    const [summary] = await get(t, `/api/organizations/${org.id}/approvals`);
+    expect(summary).not.toHaveProperty("decidedWorkers");
+  });
 
-      const unchanged = { provider: "fake-2", model: "fake-2-mini" };
-      const refused = await decide(t, org.id, pending!.id, {
+  it("checks only the workers the Owner changed, so a Lead proposal that left the model list since the request does not block changing another worker", async () => {
+    const agents = await leadProposes(
+      proposing([
+        {
+          role: "researcher",
+          count: 2,
+          provider: "fake-2",
+          model: "fake-2-mini",
+        },
+      ])
+    );
+    const t = agents.t;
+    const { create } = serverHelpers(() => t);
+    const org = await create("일부 작업자 변경 조직");
+    const lead = org.agents.find((a) => a.role === "lead")!;
+    const [pending] = await pendingOf(t, org.id);
+    const before = await approval(t, org.id, pending!.id);
+    agents.dropFake2Model("fake-2-mini");
+
+    const unchanged = { provider: "fake-2", model: "fake-2-mini" };
+    expect(
+      await decide(t, org.id, pending!.id, {
         decision: "approve",
         choices: [unchanged, { provider: "fake-2", model: "fake-2-gone" }],
-      });
-      expect([refused.status, refused.body.error.code]).toEqual([
-        422,
-        "unknown_model",
-      ]);
+      })
+    ).toEqual({
+      status: 422,
+      body: { error: { code: "unknown_model" } },
+    });
 
-      agents.queue(lead.id, idle);
-      const res = await decide(t, org.id, pending!.id, {
-        decision: "approve",
-        choices: [unchanged, { provider: "fake", model: "fake-mini" }],
-      });
-      expect(res.status).toBe(200);
-      await t.drain();
-      const workers = await workersOf(t, org.id);
-      expect(workers.map(choiceOf)).toEqual([
-        unchanged,
-        { provider: "fake", model: "fake-mini" },
-      ]);
-      const after = await approval(t, org.id, pending!.id);
-      expect(teamOf(after)).toEqual(teamOf(before));
-      expect(after.decidedWorkers).toEqual(
-        workers.map((w) => ({ agentId: w.id, ...choiceOf(w) }))
-      );
-    },
-    serverTestMs(createSteps + 7)
-  );
+    agents.queue(lead.id, idle);
+    const res = await decide(t, org.id, pending!.id, {
+      decision: "approve",
+      choices: [unchanged, { provider: "fake", model: "fake-mini" }],
+    });
+    expect(res.status).toBe(200);
+    await t.drain();
+    const workers = await workersOf(t, org.id);
+    expect(workers.map(choiceOf)).toEqual([
+      unchanged,
+      { provider: "fake", model: "fake-mini" },
+    ]);
+    const after = await approval(t, org.id, pending!.id);
+    expect(teamOf(after)).toEqual(teamOf(before));
+    expect(after.decidedWorkers).toEqual(
+      workers.map((w) => ({ agentId: w.id, ...choiceOf(w) }))
+    );
+  });
 
-  it(
-    "fixes the worker default at request time, so changing the default before the decision does not change who is hired",
-    async () => {
-      const agents = await leadProposes(
-        proposing([{ role: "researcher", count: 1 }])
-      );
-      const t = agents.t;
-      const { create } = serverHelpers(() => t);
-      const org = await create("기본값 고정 조직");
-      const lead = org.agents.find((a) => a.role === "lead")!;
-      const [pending] = await pendingOf(t, org.id);
-      expect(teamOf(await approval(t, org.id, pending!.id))[0]!.choice).toEqual(
+  it("fixes the worker default at request time, so changing the default before the decision does not change who is hired", async () => {
+    const agents = await leadProposes(
+      proposing([{ role: "researcher", count: 1 }])
+    );
+    const t = agents.t;
+    const { create } = serverHelpers(() => t);
+    const org = await create("기본값 고정 조직");
+    const lead = org.agents.find((a) => a.role === "lead")!;
+    const [pending] = await pendingOf(t, org.id);
+    expect(teamOf(await approval(t, org.id, pending!.id))[0]!.choice).toEqual({
+      provider: "fake",
+      model: null,
+    });
+
+    const defaults = await t.request("PUT", "/api/providers/defaults", {
+      leadDefault: { provider: "fake", model: null },
+      workerDefault: { provider: "fake-2", model: "fake-2-mini" },
+    });
+    expect(defaults.status).toBe(200);
+    agents.queue(lead.id, idle);
+    expect(
+      (await decide(t, org.id, pending!.id, { decision: "approve" })).status
+    ).toBe(200);
+    await t.drain();
+    expect((await workersOf(t, org.id)).map(choiceOf)).toEqual([
+      { provider: "fake", model: null },
+    ]);
+    expect((await approval(t, org.id, pending!.id)).decidedWorkers).toEqual([
+      expect.objectContaining({ provider: "fake", model: null }),
+    ]);
+  });
+
+  it("refuses a proposal with a provider or model the server does not have, storing no request", async () => {
+    const agents = await leadProposes(
+      proposing([
         {
+          role: "researcher",
+          count: 1,
           provider: "fake",
-          model: null,
-        }
-      );
+          model: "fake-2-max",
+        },
+      ])
+    );
+    const t = agents.t;
+    const { create } = serverHelpers(() => t);
+    const org = await create("잘못된 제안 조직");
+    const lead = org.agents.find((a) => a.role === "lead")!;
+    const [, requested] = agents.createdOf(lead.id)[0]!.state.calls;
+    expect(requested).toEqual({
+      tool: "request_initial_approval",
+      ok: false,
+      status: 422,
+      code: "unknown_model",
+    });
+    expect(await pendingOf(t, org.id)).toEqual([]);
+    expect((await organization(t, org.id)).stage).toBe("planning");
+  });
 
-      const defaults = await t.request("PUT", "/api/providers/defaults", {
-        leadDefault: { provider: "fake", model: null },
-        workerDefault: { provider: "fake-2", model: "fake-2-mini" },
-      });
-      expect(defaults.status).toBe(200);
-      agents.queue(lead.id, idle);
-      expect(
-        (await decide(t, org.id, pending!.id, { decision: "approve" })).status
-      ).toBe(200);
-      await t.drain();
-      expect((await workersOf(t, org.id)).map(choiceOf)).toEqual([
-        { provider: "fake", model: null },
-      ]);
-      expect((await approval(t, org.id, pending!.id)).decidedWorkers).toEqual([
-        expect.objectContaining({ provider: "fake", model: null }),
-      ]);
-    },
-    serverTestMs(createSteps + 7)
-  );
-
-  it(
-    "refuses a proposal with a provider or model the server does not have, storing no request",
-    async () => {
-      const agents = await leadProposes(
-        proposing([
-          {
-            role: "researcher",
-            count: 1,
-            provider: "fake",
-            model: "fake-2-max",
-          },
-        ])
-      );
-      const t = agents.t;
-      const { create } = serverHelpers(() => t);
-      const org = await create("잘못된 제안 조직");
-      const lead = org.agents.find((a) => a.role === "lead")!;
-      const [, requested] = agents.createdOf(lead.id)[0]!.state.calls;
-      expect(requested).toMatchObject({
-        ok: false,
-        status: 422,
-        code: "unknown_model",
-      });
-      expect(await pendingOf(t, org.id)).toEqual([]);
-      expect((await organization(t, org.id)).stage).toBe("planning");
-    },
-    serverTestMs(createSteps + 2)
-  );
-
-  it(
-    "leaves no decision record on reject",
-    async () => {
-      const agents = await leadProposes(
-        proposing([{ role: "researcher", count: 1 }])
-      );
-      const t = agents.t;
-      const { create } = serverHelpers(() => t);
-      const org = await create("반려 조직");
-      const lead = org.agents.find((a) => a.role === "lead")!;
-      const [pending] = await pendingOf(t, org.id);
-      agents.queue(lead.id, idle);
-      expect(
-        (
-          await decide(t, org.id, pending!.id, {
-            decision: "reject",
-            note: "아니요",
-          })
-        ).status
-      ).toBe(200);
-      await t.drain();
-      expect(
-        (await approval(t, org.id, pending!.id)).decidedWorkers
-      ).toBeNull();
-    },
-    serverTestMs(createSteps + 4)
-  );
+  it("leaves no decision record on reject", async () => {
+    const agents = await leadProposes(
+      proposing([{ role: "researcher", count: 1 }])
+    );
+    const t = agents.t;
+    const { create } = serverHelpers(() => t);
+    const org = await create("반려 조직");
+    const lead = org.agents.find((a) => a.role === "lead")!;
+    const [pending] = await pendingOf(t, org.id);
+    agents.queue(lead.id, idle);
+    expect(
+      (
+        await decide(t, org.id, pending!.id, {
+          decision: "reject",
+          note: "아니요",
+        })
+      ).status
+    ).toBe(200);
+    await t.drain();
+    expect((await approval(t, org.id, pending!.id)).decidedWorkers).toBeNull();
+  });
 });
 
 /**
@@ -427,7 +435,7 @@ async function leadSession(name: string) {
   const gate = owner.gate();
   agents.queue(org.lead.id, { steps: [{ do: "hold", until: gate.wait }] });
   await say(org.id, "작업자를 더 둘지 보세요");
-  await gate.arrived(eventuallyMs, "the lead run did not reach its hold");
+  await owner.wait(gate.arrived, "APPROVAL_PROVIDERS_LEAD_HELD");
   const token = tokens.get(org.lead.id)!;
   return {
     org,
@@ -456,286 +464,267 @@ async function leadSession(name: string) {
 }
 
 describe("Lead provider proposals when adding a worker", () => {
-  it(
-    "adds the worker on the Lead's provider and model right away when the policy is off",
-    async () => {
-      const s = await leadSession("정책 꺼짐 프로바이더 조직");
-      const res = await s.addWorker({
-        role: "researcher",
-        provider: "fake-2",
-        model: "fake-2-mini",
-      });
-      expect(res.status).toBe(201);
-      expect(res.body.agent).toMatchObject({
-        provider: "fake-2",
-        model: "fake-2-mini",
-      });
-      expect(
-        (await s.addWorker({ role: "researcher", model: "fake-mini" })).status
-      ).toBe(422);
-      const unknown = await s.addWorker({
-        role: "researcher",
-        provider: "nope",
-      });
-      expect([unknown.status, unknown.body.error.code]).toEqual([
-        422,
-        "unknown_provider",
-      ]);
-      await s.finish();
-      expect((await workersOf(s.t, s.org.id)).map(choiceOf).at(-1)).toEqual({
-        provider: "fake-2",
-        model: "fake-2-mini",
-      });
-    },
-    serverTestMs(13)
-  );
+  it("adds the worker on the Lead's provider and model right away when the policy is off", async () => {
+    const s = await leadSession("정책 꺼짐 프로바이더 조직");
+    const res = await s.addWorker({
+      role: "researcher",
+      provider: "fake-2",
+      model: "fake-2-mini",
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.agent).toMatchObject({
+      provider: "fake-2",
+      model: "fake-2-mini",
+    });
+    expect(
+      await s.addWorker({ role: "researcher", model: "fake-mini" })
+    ).toEqual({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
+    expect(await s.addWorker({ role: "researcher", provider: "nope" })).toEqual(
+      {
+        status: 422,
+        body: { error: { code: "unknown_provider" } },
+      }
+    );
+    await s.finish();
+    expect((await workersOf(s.t, s.org.id)).map(choiceOf).at(-1)).toEqual({
+      provider: "fake-2",
+      model: "fake-2-mini",
+    });
+  });
 
-  it(
-    "with the policy on, keeps the Lead's proposal on the request and hires with the Owner's choice",
-    async () => {
-      const s = await leadSession("정책 켜짐 프로바이더 조직");
-      await s.t.request(
-        "PUT",
-        `/api/organizations/${s.org.id}/approval-policy`,
-        {
-          addWorker: true,
-        }
-      );
-      const res = await s.addWorker({ role: "researcher", provider: "fake-2" });
-      expect(res.status).toBe(202);
-      const approvalId = res.body.approval.id as string;
-      await s.finish();
-      const requested = await approval(s.t, s.org.id, approvalId);
-      if (requested.kind !== "add_worker") throw new Error(requested.kind);
-      expect(requested.proposal.choice).toEqual({
-        provider: "fake-2",
-        model: null,
+  it("with the policy on, keeps the Lead's proposal on the request and hires with the Owner's choice", async () => {
+    const s = await leadSession("정책 켜짐 프로바이더 조직");
+    await s.t.request("PUT", `/api/organizations/${s.org.id}/approval-policy`, {
+      addWorker: true,
+    });
+    const res = await s.addWorker({ role: "researcher", provider: "fake-2" });
+    expect(res.status).toBe(202);
+    const approvalId = res.body.approval.id as string;
+    await s.finish();
+    const requested = await approval(s.t, s.org.id, approvalId);
+    if (requested.kind !== "add_worker") throw new Error(requested.kind);
+    expect(requested.proposal.choice).toEqual({
+      provider: "fake-2",
+      model: null,
+    });
+
+    expect(
+      (
+        await decide(s.t, s.org.id, approvalId, {
+          decision: "approve",
+          choices: [{ provider: "fake", model: "fake-max" }],
+        })
+      ).status
+    ).toBe(200);
+    await s.t.drain();
+    const added = (await workersOf(s.t, s.org.id)).at(-1)!;
+    expect(choiceOf(added)).toEqual({ provider: "fake", model: "fake-max" });
+    const decided = await approval(s.t, s.org.id, approvalId);
+    if (decided.kind !== "add_worker") throw new Error(decided.kind);
+    expect(decided.proposal.choice).toEqual({
+      provider: "fake-2",
+      model: null,
+    });
+    expect(decided.decidedWorkers).toEqual([
+      { agentId: added.id, provider: "fake", model: "fake-max" },
+    ]);
+  });
+
+  it("returns the stored outcome for a retried call with the same key even after the proposed model left the provider's list", async () => {
+    const s = await leadSession("모델 목록 변동 재시도 조직");
+    const body = {
+      role: "researcher",
+      provider: "fake-2",
+      model: "fake-2-mini",
+    };
+    const first = await s.addWorker(body, "add-1");
+    expect(first.status).toBe(201);
+    s.dropFake2Model("fake-2-mini");
+    const retried = await s.addWorker(body, "add-1");
+    expect([retried.status, retried.body]).toEqual([201, first.body]);
+    const fresh = await s.addWorker(body, "add-2");
+    expect(fresh).toEqual({
+      status: 422,
+      body: { error: { code: "unknown_model" } },
+    });
+    await s.finish();
+    expect(
+      (await workersOf(s.t, s.org.id)).filter((w) => w.provider === "fake-2")
+    ).toHaveLength(1);
+  });
+
+  it("answers a repeated approval as already decided even after the chosen model left the provider's list", async () => {
+    const s = await leadSession("결정 재전송 조직");
+    await s.t.request("PUT", `/api/organizations/${s.org.id}/approval-policy`, {
+      addWorker: true,
+    });
+    const res = await s.addWorker({ role: "researcher" });
+    const approvalId = res.body.approval.id as string;
+    await s.finish();
+    const body = {
+      decision: "approve",
+      choices: [{ provider: "fake-2", model: "fake-2-mini" }],
+    };
+    expect((await decide(s.t, s.org.id, approvalId, body)).status).toBe(200);
+    s.dropFake2Model("fake-2-mini");
+    const again = await decide(s.t, s.org.id, approvalId, body);
+    expect(again).toEqual({
+      status: 409,
+      body: { error: { code: "already_decided" } },
+    });
+    await s.t.drain();
+  });
+
+  it("serves the provider list to the Lead only, without any write path", async () => {
+    const s = await leadSession("목록 조회 조직");
+    const { eventsOf } = serverHelpers(() => s.t);
+    const list = await s.tool("GET", orgTools.list_providers.path);
+    expect(list.status).toBe(200);
+    expect(
+      providerCatalogSchema.parse(list.body).providers.map((p) => p.id)
+    ).toEqual(["fake", "fake-2"]);
+    for (const method of ["PUT", "POST", "PATCH"])
+      expect(await s.tool(method, orgTools.list_providers.path, {})).toEqual({
+        status: 404,
+        body: { error: { code: "not_found" } },
       });
-
-      expect(
-        (
-          await decide(s.t, s.org.id, approvalId, {
-            decision: "approve",
-            choices: [{ provider: "fake", model: "fake-max" }],
-          })
-        ).status
-      ).toBe(200);
-      await s.t.drain();
-      const added = (await workersOf(s.t, s.org.id)).at(-1)!;
-      expect(choiceOf(added)).toEqual({ provider: "fake", model: "fake-max" });
-      const decided = await approval(s.t, s.org.id, approvalId);
-      if (decided.kind !== "add_worker") throw new Error(decided.kind);
-      expect(decided.proposal.choice).toEqual({
-        provider: "fake-2",
-        model: null,
-      });
-      expect(decided.decidedWorkers).toEqual([
-        { agentId: added.id, provider: "fake", model: "fake-max" },
-      ]);
-    },
-    serverTestMs(16)
-  );
-
-  it(
-    "returns the stored outcome for a retried call with the same key even after the proposed model left the provider's list",
-    async () => {
-      const s = await leadSession("모델 목록 변동 재시도 조직");
-      const body = {
-        role: "researcher",
-        provider: "fake-2",
-        model: "fake-2-mini",
-      };
-      const first = await s.addWorker(body, "add-1");
-      expect(first.status).toBe(201);
-      s.dropFake2Model("fake-2-mini");
-      const retried = await s.addWorker(body, "add-1");
-      expect([retried.status, retried.body]).toEqual([201, first.body]);
-      const fresh = await s.addWorker(body, "add-2");
-      expect([fresh.status, fresh.body.error?.code]).toEqual([
-        422,
-        "unknown_model",
-      ]);
-      await s.finish();
-      expect(
-        (await workersOf(s.t, s.org.id)).filter((w) => w.provider === "fake-2")
-      ).toHaveLength(1);
-    },
-    serverTestMs(13)
-  );
-
-  it(
-    "answers a repeated approval as already decided even after the chosen model left the provider's list",
-    async () => {
-      const s = await leadSession("결정 재전송 조직");
-      await s.t.request(
-        "PUT",
-        `/api/organizations/${s.org.id}/approval-policy`,
-        {
-          addWorker: true,
-        }
-      );
-      const res = await s.addWorker({ role: "researcher" });
-      const approvalId = res.body.approval.id as string;
-      await s.finish();
-      const body = {
-        decision: "approve",
-        choices: [{ provider: "fake-2", model: "fake-2-mini" }],
-      };
-      expect((await decide(s.t, s.org.id, approvalId, body)).status).toBe(200);
-      s.dropFake2Model("fake-2-mini");
-      const again = await decide(s.t, s.org.id, approvalId, body);
-      expect([again.status, again.body.error.code]).toEqual([
-        409,
-        "already_decided",
-      ]);
-      await s.t.drain();
-    },
-    serverTestMs(14)
-  );
-
-  it(
-    "serves the provider list to the Lead only, without any write path",
-    async () => {
-      const s = await leadSession("목록 조회 조직");
-      const { eventsOf } = serverHelpers(() => s.t);
-      const list = await s.tool("GET", orgTools.list_providers.path);
-      expect(list.status).toBe(200);
-      expect(
-        providerCatalogSchema.parse(list.body).providers.map((p) => p.id)
-      ).toEqual(["fake", "fake-2"]);
-      for (const method of ["PUT", "POST", "PATCH"])
-        expect(
-          (await s.tool(method, orgTools.list_providers.path, {})).status
-        ).toBe(404);
-      await s.finish();
-      const events = await eventsOf(s.org.id);
-      expect(
-        events.some(
-          (e) =>
-            e.type === "run.activity" &&
-            JSON.stringify(e.payload).includes("프로바이더 목록 조회: 연결 2개")
-        )
-      ).toBe(true);
-    },
-    serverTestMs(14)
-  );
+    await s.finish();
+    const events = await eventsOf(s.org.id);
+    const activities = [];
+    for (const e of events) {
+      if (e.type !== "run.activity") continue;
+      const activity = e.payload.activity;
+      if (
+        activity.source === "control_plane" &&
+        activity.activity.tool === "list_providers"
+      )
+        activities.push(activity);
+    }
+    expect(activities).toEqual([
+      {
+        source: "control_plane",
+        activity: {
+          type: "org_tool",
+          tool: "list_providers",
+          summary: "프로바이더 목록 조회: 연결 2개",
+        },
+      },
+    ]);
+  });
 });
 
 describe.each<Via>(["dashboard", "channel"])(
   "worker provider and model choices decided through the %s",
   (via) => {
-    it(
-      "hires with a valid choice that differs from the Lead's proposal, refuses unknown and mismatched choices the same way, and answers a repeat as already decided",
-      async () => {
-        const agents = await leadProposes(
-          proposing([
-            {
-              role: "researcher",
-              count: 2,
-              provider: "fake-2",
-              model: "fake-2-mini",
-            },
-          ])
-        );
-        const t = agents.t;
-        const { create, eventsOf } = serverHelpers(() => t);
-        const org = await create(`${via} 선택 조직`);
-        const lead = org.agents.find((a) => a.role === "lead")!;
-        const [pending] = await pendingOf(t, org.id);
-        const kept = { provider: "fake-2", model: "fake-2-mini" };
-        const changed = { provider: "fake", model: "fake-max" };
+    it("hires with a valid choice that differs from the Lead's proposal, refuses unknown and mismatched choices the same way, and answers a repeat as already decided", async () => {
+      const agents = await leadProposes(
+        proposing([
+          {
+            role: "researcher",
+            count: 2,
+            provider: "fake-2",
+            model: "fake-2-mini",
+          },
+        ])
+      );
+      const t = agents.t;
+      const { create, eventsOf } = serverHelpers(() => t);
+      const org = await create(`${via} 선택 조직`);
+      const lead = org.agents.find((a) => a.role === "lead")!;
+      const [pending] = await pendingOf(t, org.id);
+      const kept = { provider: "fake-2", model: "fake-2-mini" };
+      const changed = { provider: "fake", model: "fake-max" };
 
-        for (const [body, code] of [
-          [{ decision: "approve", choices: [changed] }, "invalid_input"],
-          [
-            {
-              decision: "approve",
-              choices: [kept, { provider: "nope", model: null }],
-            },
-            "unknown_provider",
-          ],
-          [
-            {
-              decision: "approve",
-              choices: [kept, { provider: "fake", model: "fake-2-max" }],
-            },
-            "unknown_model",
-          ],
-        ] as const) {
-          const res = await decideVia(t, via, org.id, pending!.id, body);
-          expect(
-            [res.status, res.body.error?.code],
-            JSON.stringify(body)
-          ).toEqual([422, code]);
-        }
-        expect((await approval(t, org.id, pending!.id)).status).toBe("pending");
-        expect(await workersOf(t, org.id)).toEqual([]);
-
-        agents.queue(lead.id, idle);
-        const res = await decideVia(t, via, org.id, pending!.id, {
-          decision: "approve",
-          choices: [kept, changed],
-        });
-        expect(res.status).toBe(200);
-        await t.drain();
-        const workers = await workersOf(t, org.id);
-        expect(workers.map(choiceOf)).toEqual([kept, changed]);
-        expect((await approval(t, org.id, pending!.id)).decidedWorkers).toEqual(
-          workers.map((w) => ({ agentId: w.id, ...choiceOf(w) }))
-        );
-        expect((await organization(t, org.id)).stage).toBe("researching");
-
-        // 결정한 뒤 목록이 바뀌어도 이미 결정한 요청이라는 판정이 먼저다.
-        agents.dropFake2Model("fake-2-mini");
-        const again = await decideVia(t, via, org.id, pending!.id, {
-          decision: "approve",
-          choices: [kept, { provider: "fake-2", model: "fake-2-gone" }],
-        });
-        expect([again.status, again.body.error?.code]).toEqual([
-          409,
-          "already_decided",
-        ]);
-        await t.drain();
-        expect(await workersOf(t, org.id)).toHaveLength(2);
+      const refusals: [unknown, Record<string, unknown>][] = [
+        [
+          { decision: "approve", choices: [changed] },
+          { error: { code: "invalid_input" } },
+        ],
+        [
+          {
+            decision: "approve",
+            choices: [kept, { provider: "nope", model: null }],
+          },
+          { error: { code: "unknown_provider" } },
+        ],
+        [
+          {
+            decision: "approve",
+            choices: [kept, { provider: "fake", model: "fake-2-max" }],
+          },
+          { error: { code: "unknown_model" } },
+        ],
+      ];
+      for (const [body, refusal] of refusals) {
+        const res = await decideVia(t, via, org.id, pending!.id, body);
         expect(
-          (await eventsOf(org.id)).filter((e) => e.type === "approval.decided")
-        ).toHaveLength(1);
-      },
-      // 채널 길의 결정 하나는 알림 보내기·채널 메시지 조회·답의 세 단계다(`decideVia`): 만들기 2 + 대기 조회 1 + 거절 3 × 3 +
-      // 확인 2 + 결정 3 + drain·확인 4 + 다시 결정 3 + drain·확인 3 = 27. 대시보드 길(17)도 이 안에 든다.
-      serverTestMs(27)
-    );
+          { status: res.status, body: res.body },
+          JSON.stringify(body)
+        ).toEqual({ status: 422, body: refusal });
+      }
+      expect((await approval(t, org.id, pending!.id)).status).toBe("pending");
+      expect(await workersOf(t, org.id)).toEqual([]);
 
-    it(
-      "adds a worker on a provider the Owner chose instead of the Lead's proposal",
-      async () => {
-        const s = await leadSession(`${via} 작업자 추가 선택 조직`);
-        await s.t.request(
-          "PUT",
-          `/api/organizations/${s.org.id}/approval-policy`,
-          { addWorker: true }
-        );
-        const res = await s.addWorker({ role: "researcher", provider: "fake" });
-        const approvalId = res.body.approval.id as string;
-        await s.finish();
+      agents.queue(lead.id, idle);
+      const res = await decideVia(t, via, org.id, pending!.id, {
+        decision: "approve",
+        choices: [kept, changed],
+      });
+      expect(res.status).toBe(200);
+      await t.drain();
+      const workers = await workersOf(t, org.id);
+      expect(workers.map(choiceOf)).toEqual([kept, changed]);
+      expect((await approval(t, org.id, pending!.id)).decidedWorkers).toEqual(
+        workers.map((w) => ({ agentId: w.id, ...choiceOf(w) }))
+      );
+      expect((await organization(t, org.id)).stage).toBe("researching");
 
-        expect(
-          (
-            await decideVia(s.t, via, s.org.id, approvalId, {
-              decision: "approve",
-              choices: [{ provider: "fake-2", model: "fake-2-max" }],
-            })
-          ).status
-        ).toBe(200);
-        await s.t.drain();
-        expect(choiceOf((await workersOf(s.t, s.org.id)).at(-1)!)).toEqual({
-          provider: "fake-2",
-          model: "fake-2-max",
-        });
-        expect((await organization(s.t, s.org.id)).stage).toBe("researching");
-      },
-      serverTestMs(17)
-    );
+      // 결정한 뒤 목록이 바뀌어도 이미 결정한 요청이라는 판정이 먼저다.
+      agents.dropFake2Model("fake-2-mini");
+      const again = await decideVia(t, via, org.id, pending!.id, {
+        decision: "approve",
+        choices: [kept, { provider: "fake-2", model: "fake-2-gone" }],
+      });
+      expect(again).toEqual({
+        status: 409,
+        body: { error: { code: "already_decided" } },
+      });
+      await t.drain();
+      expect(await workersOf(t, org.id)).toHaveLength(2);
+      expect(
+        (await eventsOf(org.id)).filter((e) => e.type === "approval.decided")
+      ).toHaveLength(1);
+    });
+
+    it("adds a worker on a provider the Owner chose instead of the Lead's proposal", async () => {
+      const s = await leadSession(`${via} 작업자 추가 선택 조직`);
+      await s.t.request(
+        "PUT",
+        `/api/organizations/${s.org.id}/approval-policy`,
+        { addWorker: true }
+      );
+      const res = await s.addWorker({ role: "researcher", provider: "fake" });
+      const approvalId = res.body.approval.id as string;
+      await s.finish();
+
+      expect(
+        (
+          await decideVia(s.t, via, s.org.id, approvalId, {
+            decision: "approve",
+            choices: [{ provider: "fake-2", model: "fake-2-max" }],
+          })
+        ).status
+      ).toBe(200);
+      await s.t.drain();
+      expect(choiceOf((await workersOf(s.t, s.org.id)).at(-1)!)).toEqual({
+        provider: "fake-2",
+        model: "fake-2-max",
+      });
+      expect((await organization(s.t, s.org.id)).stage).toBe("researching");
+    });
   }
 );
 
@@ -763,30 +752,26 @@ describe("one worker request decided through the dashboard and the channel at on
       // 붙잡히는 것은 시험이 보낸 결정 요청이다. 그 요청의 획득을 본문에서 직접 만든다.
       const calls = serverCalls(owner, () => s.t.baseUrl);
       const route = await decisionRoute(s.t, heldVia, s.org.id, approvalId);
-      const held = calls.send(route.method, route.path, {
-        decision: "approve",
-        choices: [{ provider: "fake-2", model: "fake-2-max" }],
-      });
-      await gate.arrived(
-        eventuallyMs,
-        "the first decision did not reach the model list",
-        held
+      const held = awaitedLater(
+        calls.send(route.method, route.path, {
+          decision: "approve",
+          choices: [{ provider: "fake-2", model: "fake-2-max" }],
+        })
       );
+      await owner.wait(gate.arrived, "APPROVAL_PROVIDERS_MODEL_LIST_HELD", {
+        unless: held,
+      });
       const won = await decideVia(s.t, winnerVia, s.org.id, approvalId, {
         decision: "reject",
         note: "지금은 아니요",
       });
       gate.open();
       expect(won.status).toBe(200);
-      const lost = await owner.within(
-        held,
-        eventuallyMs,
-        "the held decision did not end after the gate opened"
-      );
-      expect([lost.status, lost.body.error?.code]).toEqual([
-        409,
-        "already_decided",
-      ]);
+      const lost = await owner.within(held, "SERVER_REQUEST");
+      expect(lost).toEqual({
+        status: 409,
+        body: { error: { code: "already_decided" } },
+      });
       await s.t.drain();
 
       expect((await approval(s.t, s.org.id, approvalId)).status).toBe(
@@ -809,7 +794,6 @@ describe("one worker request decided through the dashboard and the channel at on
           )
           .map((r) => r.kind === "approval_decision" && r.decision)
       ).toEqual(["reject"]);
-    },
-    serverTestMs(23)
+    }
   );
 });
