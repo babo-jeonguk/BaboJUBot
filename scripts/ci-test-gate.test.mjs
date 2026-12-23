@@ -2308,6 +2308,16 @@ test("keeps the Linux E2E a job of its own that reports its required status even
   });
 });
 
+test("runs every script of the ci matrix without a step time limit when code changed", () => {
+  const runs = runSteps(workflow.jobs["ci-matrix"]).filter((each) =>
+    /^pnpm run /.test(each.run)
+  );
+  assert.deepEqual(
+    runs.map((each) => [each.if, each.run, each["timeout-minutes"]]),
+    [["env.RUN == 'true'", "pnpm run ${{ matrix.script }}", undefined]]
+  );
+});
+
 /**
  * check job의 문제(code와 그 값). 셸 문법은 풀지 않는다: step은 아는 모양 중 하나여야 하고, 그 step에서 만든 명령 줄이 `check`
  * 스크립트와 글자 그대로 같아야 한다. Markdown만 바뀌어도 문서 검사가 돌아야 하므로 job·step과 기다리는 changes job에 조건이 없어야
