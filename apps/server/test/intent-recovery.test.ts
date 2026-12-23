@@ -1900,19 +1900,11 @@ describe("file artifact preparation outside the locks and its settlement through
     expect((await interrupt(api, org.id, org.lead.id)).status).toBe(200);
     reader.release();
     // 두 답을 모두 받은 뒤 한 번에 견준다: 앞의 답이 틀려도 뒤의 답이 함께 보인다.
-    // 앞 답이 시한으로 거절돼도 뒤 답까지 받는다.
-    const answers: unknown[] = [];
-    await attemptAll(
-      [
-        async () => {
-          answers[0] = await owner.within(cancelled, "SERVER_REQUEST");
-        },
-        async () => {
-          answers[1] = await owner.within(cancelledOther, "SERVER_REQUEST");
-        },
-      ],
-      "the cancelled calls' answers failed"
-    );
+    // 두 답의 상한을 함께 시작해 함께 받는다.
+    const answers = await allOwned([
+      owner.within(cancelled, "SERVER_REQUEST"),
+      owner.within(cancelledOther, "SERVER_REQUEST"),
+    ]);
     expect(answers).toEqual([invalidToken, invalidToken]);
     expect(
       (await artifactsOf(api, org.id, task.id)).map((a) => a.title)

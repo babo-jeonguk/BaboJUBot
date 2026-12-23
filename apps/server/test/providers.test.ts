@@ -1,5 +1,4 @@
 import {
-  attemptAll,
   agentDetailSchema,
   organizationDetailSchema,
   providerSettingsSchema,
@@ -19,6 +18,7 @@ import {
   serverHelpers,
 } from "./scenarios.ts";
 import {
+  allOwned,
   neverAborted,
   readUntil,
   serveTest,
@@ -173,19 +173,11 @@ describe("concurrent global settings writes", () => {
       await waitForSettingsWriters(t, 2);
       locked.open();
       await owner.within(blocker, "PROVIDERS_TRANSACTION");
-      // 앞 답이 시한으로 거절돼도 뒤 답까지 받는다.
-      const answers: unknown[] = [];
-      await attemptAll(
-        [
-          async () => {
-            answers[0] = await owner.within(changing, "SERVER_REQUEST");
-          },
-          async () => {
-            answers[1] = await owner.within(restoring, "SERVER_REQUEST");
-          },
-        ],
-        "the competing settings answers failed"
-      );
+      // 두 답의 상한을 함께 시작해 함께 받는다.
+      const answers = await allOwned([
+        owner.within(changing, "SERVER_REQUEST"),
+        owner.within(restoring, "SERVER_REQUEST"),
+      ]);
       expect(answers).toMatchObject([{ status: 200 }, { status: 200 }]);
       expect(await settings()).toMatchObject(final);
       // 신호는 응답 전에 나가므로 두 PUT이 끝난 뒤 받은 것이 전부다.
