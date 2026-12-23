@@ -123,7 +123,10 @@ export function junctionSeen(
 export const windows = process.platform === "win32";
 
 const gapOf = (feature: LinkFeature, error: unknown): LinkGap => {
-  const code = (error as NodeJS.ErrnoException).code ?? String(error);
+  const code =
+    error instanceof Error && "code" in error && typeof error.code === "string"
+      ? error.code
+      : String(error);
   return gapOutcome(feature, code) === "n/a"
     ? { verdict: "n/a", code }
     : { verdict: "unverified", code, error };

@@ -1561,10 +1561,11 @@ describe("recovery delivery confirmed by the provider's session and counted acro
             throw waitFailure;
           },
           async () => {
-            const { reason } = (await owner.rejection(
+            // 받은 거절은 거절 이유 그 자체다.
+            const reason = await owner.rejection(
               holding,
               "INTENT_LOCK_TRANSACTION"
-            )) as { reason: unknown };
+            );
             if (reason !== waitFailure) throw reason;
           },
           async () => {
@@ -1899,10 +1900,19 @@ describe("file artifact preparation outside the locks and its settlement through
     expect((await interrupt(api, org.id, org.lead.id)).status).toBe(200);
     reader.release();
     // 두 답을 모두 받은 뒤 한 번에 견준다: 앞의 답이 틀려도 뒤의 답이 함께 보인다.
-    const answers = [
-      await owner.within(cancelled, "SERVER_REQUEST"),
-      await owner.within(cancelledOther, "SERVER_REQUEST"),
-    ];
+    // 앞 답이 시한으로 거절돼도 뒤 답까지 받는다.
+    const answers: unknown[] = [];
+    await attemptAll(
+      [
+        async () => {
+          answers[0] = await owner.within(cancelled, "SERVER_REQUEST");
+        },
+        async () => {
+          answers[1] = await owner.within(cancelledOther, "SERVER_REQUEST");
+        },
+      ],
+      "the cancelled calls' answers failed"
+    );
     expect(answers).toEqual([invalidToken, invalidToken]);
     expect(
       (await artifactsOf(api, org.id, task.id)).map((a) => a.title)
