@@ -8,8 +8,18 @@ import {
   acquireListener,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { stageTierMs, testedRoundsOn } from "@babojubot/process/test-support";
-import { neverAborted, testFolders } from "@babojubot/process/testing";
+import {
+  manualClock,
+  stageTierMs,
+  StageTimeout,
+  testedRoundsOn,
+} from "@babojubot/process/test-support";
+import {
+  failureOf,
+  neverAborted,
+  sameAs,
+  testFolders,
+} from "@babojubot/process/testing";
 import {
   attemptAll,
   combinedFailure,
@@ -32,7 +42,7 @@ import {
   type DockerEnvironment,
   type IsolationProbe,
 } from "@babojubot/runtime";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { jsonBodyLimitBytes } from "../src/app.ts";
 
 import { goal, scriptedAgents, serverHelpers } from "./scenarios.ts";
@@ -46,6 +56,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 서버를 놓은 뒤 대역 일이 모두 끝나기까지. */
     ISOLATION_DOUBLE_WORK: Record<string, never>;
+    /** 수동 시계 회차의 정리가 대역 일의 시한을 걸기까지. */
+    ISOLATION_TIMER_SCHEDULED: Record<string, never>;
     /** 시험의 중계 hub를 닫기까지. */
     ISOLATION_HUB_CLOSE: Record<string, never>;
     /** 본문이 연 중계 세션이 준비되기까지. */
@@ -184,20 +196,25 @@ function doubleParts(on: Pick<TieredOwner, "acquire"> = owner) {
     ({ hub }, deadline) =>
       attemptAll(
         [
-          () =>
-            deadline.within(
-              attemptAll(
-                works.map(
-                  ({ signal, done }) =>
-                    () =>
-                      done.catch((error: unknown) => {
-                        if (!endedBySignal(signal, error)) throw error;
-                      })
-                ),
-                "a double's work failed"
-              ),
-              "ISOLATION_DOUBLE_WORK"
-            ),
+          async () => {
+            // 일마다 함께 기다려, 끝나지 않은 일이 있어도 먼저 실패한 일은 그때 기한의 단계 실패로 남는다(기한이 지나면 함께 나간다).
+            const settled = await Promise.allSettled(
+              works.map(({ signal, done }) =>
+                deadline.within(
+                  done.catch((error: unknown) => {
+                    if (!endedBySignal(signal, error)) throw error;
+                  }),
+                  "ISOLATION_DOUBLE_WORK"
+                )
+              )
+            );
+            await attemptAll(
+              settled.map((each) => () => {
+                if (each.status === "rejected") throw each.reason;
+              }),
+              "a double's work failed"
+            );
+          },
           () => deadline.within(hub.close(), "ISOLATION_HUB_CLOSE"),
         ],
         what
@@ -292,6 +309,28 @@ async function overSocket(
 }
 
 /**
+ * 소켓 하나의 끝. 소켓을 만든 자리에서 불러 오류를 처음부터 받아 둔다. `closed`는 실제 닫힘에 이행하고(거절하지 않는다), `ended()`는 닫힌 뒤
+ * 상대가 떠난 끊김이 아닌 오류가 있었으면 그 오류로 거절한다. 듣기 함수 안에서는 던지지 않는다.
+ */
+function socketEnd(socket: net.Socket) {
+  // 소켓은 오류를 한 번만 낸다(그 뒤 닫힌다).
+  let failure: Error | undefined;
+  socket.on("error", (error) => {
+    if (!isDisconnect(error)) failure ??= error;
+  });
+  const closed = new Promise<void>((resolve) =>
+    socket.once("close", () => resolve())
+  );
+  return {
+    closed,
+    async ended() {
+      await closed;
+      if (failure) throw failure;
+    },
+  };
+}
+
+/**
  * 컨테이너 쪽처럼 egress.sock에 CONNECT를 보내고, 중계의 답을 판정하지 않고 node:http가 읽은 상태와 거부 이유 머리를 그대로 돌려준다.
  * 터널은 CONNECT를 태운 그 연결이고 `tunnel.closed`는 연결을 만든 순간부터 들은 닫힘이다. 답 전에 끝나면 연결의 닫힘까지 본 뒤 그 실패다.
  */
@@ -301,9 +340,7 @@ async function connectOver(
   signal: AbortSignal
 ) {
   const socket = net.connect(path.join(directory, "egress.sock"));
-  const closed = new Promise<void>((resolve) =>
-    socket.once("close", () => resolve())
-  );
+  const end = socketEnd(socket);
   const request = http.request({
     method: "CONNECT",
     path: target,
@@ -314,13 +351,8 @@ async function connectOver(
     const response = await new Promise<http.IncomingMessage>(
       (resolve, reject) => {
         request.once("error", reject);
-        request.once("connect", (answer, tunnel: net.Socket) => {
-          // CONNECT 답 뒤 Node는 요청이 붙인 소켓 처리기를 뗀다. 같은 동기 단계에서 터널의 오류를 받는다.
-          tunnel.on("error", (error) => {
-            if (!isDisconnect(error)) throw error;
-          });
-          resolve(answer);
-        });
+        // CONNECT 답 뒤 Node는 요청이 붙인 소켓 처리기를 떼지만, 터널(같은 소켓)의 오류는 `socketEnded`가 처음부터 받는다.
+        request.once("connect", (answer) => resolve(answer));
         if (signal.aborted) stop();
         else signal.addEventListener("abort", stop, { once: true });
         request.end();
@@ -329,12 +361,18 @@ async function connectOver(
     return {
       status: response.statusCode!,
       refusal: response.headers["x-babojubot-refusal"],
-      tunnel: { socket, closed },
+      tunnel: { socket, closed: end.closed, ended: end.ended },
     };
   } catch (failure) {
     socket.destroy();
-    await closed;
-    throw failure;
+    // 답 전의 소켓 오류는 요청의 실패로도 온다: 같은 오류면 한 번만 낸다.
+    const ended = await end.ended().then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    throw ended === undefined || ended === failure
+      ? failure
+      : combinedFailure([failure, ended], "the CONNECT failed");
   } finally {
     signal.removeEventListener("abort", stop);
   }
@@ -348,7 +386,7 @@ async function answerOver(
 ) {
   const { tunnel, ...answer } = await connectOver(directory, target, signal);
   tunnel.socket.destroy();
-  await tunnel.closed;
+  await tunnel.ended();
   return answer;
 }
 
@@ -358,7 +396,7 @@ const connecting = (directory: string, target: string) =>
     (signal) => connectOver(directory, target, signal),
     ({ tunnel }, deadline) => {
       tunnel.socket.destroy();
-      return deadline.within(tunnel.closed, "ISOLATION_TUNNEL_CLOSE");
+      return deadline.within(tunnel.ended(), "ISOLATION_TUNNEL_CLOSE");
     },
     `CONNECT ${target} over the relay socket`,
     { cancel: { endMs: stageTierMs.step } }
@@ -483,35 +521,25 @@ function fakeDocker(
 }
 
 /**
- * 컨테이너 안 시작 프로그램처럼 loopback 포트를 실행 시도의 tools.sock에 잇는 다리로 `use`를 부른다. 다리가 받은 오류 가운데 상대가 떠난
- * 끊김이 아닌 것은 기록해 두고, 다리를 닫은 뒤 그것들을 원인으로 실패한다(다리는 오류에 반대쪽을 끊으므로 쓰는 쪽에는 끊김만 보인다).
+ * 컨테이너 안 시작 프로그램처럼 loopback 포트를 실행 시도의 tools.sock에 잇는 다리로 `use`를 부른다. 연결 쌍의 양쪽 끝을 처음부터 받아 두고
+ * (한쪽이 닫히면 다른 쪽을 끊는다), 다리를 닫고 모든 쌍의 양쪽이 닫힌 뒤 상대가 떠난 끊김이 아닌 오류를 원인으로 실패한다.
  */
 async function overBridge<T>(
   toolsSocket: string,
   signal: AbortSignal,
   use: (port: number) => Promise<T>
 ) {
-  const unexpected = vi.fn<(error: Error) => void>();
-  const noted = (error: Error) => {
-    if (!isDisconnect(error)) unexpected(error);
-  };
   const clients = new Set<net.Socket>();
+  const ends: ReturnType<typeof socketEnd>[] = [];
   const bridge = net.createServer((client) => {
     clients.add(client);
     const upstream = net.connect(toolsSocket);
+    ends.push(socketEnd(client), socketEnd(upstream));
     client.once("close", () => {
       clients.delete(client);
       upstream.destroy();
     });
     upstream.once("close", () => client.destroy());
-    client.on("error", (error) => {
-      noted(error);
-      upstream.destroy();
-    });
-    upstream.on("error", (error) => {
-      noted(error);
-      client.destroy();
-    });
     client.pipe(upstream).pipe(client);
   });
   const closed = new Promise<void>((resolve) =>
@@ -535,16 +563,12 @@ async function overBridge<T>(
         for (const client of clients) client.destroy();
         await closed;
       },
-      () => {
-        const errors = unexpected.mock.calls.map(([error]) => error);
-        if (errors.length)
-          throw new Error("the tools bridge got connection errors", {
-            cause: combinedFailure(
-              errors,
-              "the tools bridge got connection errors"
-            ),
-          });
-      },
+      // 다리가 닫혀도 따로 연 상류 연결은 다리의 것이 아니다: 쌍마다 양쪽의 닫힘을 본다.
+      () =>
+        attemptAll(
+          ends.map((end) => () => end.ended()),
+          "the tools bridge got connection errors"
+        ),
     ],
     "the tools bridge failed"
   );
@@ -664,6 +688,47 @@ describe("the doubles' work record", () => {
     product.abort(new Error("the product stopped the double"));
     await expect(stopped).rejects.toBe(product.signal.reason);
     await expect(rounds.finish("passed")).rejects.toBe(failed);
+  });
+});
+
+describe("the doubles' work record at its deadline", () => {
+  it("reports a double's own failure together with the deadline of another double's work that did not end", async () => {
+    const clock = manualClock();
+    const rounds = testedRoundsOn(owner, clock, "process");
+    const { works } = doubleParts(rounds.owner);
+    const late = Promise.withResolvers<void>();
+    const lingering = awaitedLater(works.run(neverAborted, () => late.promise));
+    const failure = new Error("a double failed on its own");
+    await expect(
+      works.run(neverAborted, () => Promise.reject(failure))
+    ).rejects.toBe(failure);
+    const finishing = awaitedLater(rounds.finish("passed"));
+    // 놓기의 기한 타이머가 걸린 뒤, 놓기는 microtask 몇 개 뒤에 일을 기다리기 시작한다(입출력 없음). 한 turn을 넘겨 그 기다림이 선 뒤에
+    // 시간을 돌린다.
+    await owner.step("ISOLATION_TIMER_SCHEDULED", async () => {
+      await clock.whenOnlyScheduled(stageTierMs.step);
+      await new Promise<void>((turned) => setImmediate(turned));
+    });
+    clock.advance(stageTierMs.step);
+    const ended = await finishing.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(ended).toEqual(
+      failureOf(AggregateError, {
+        errors: [
+          failureOf(StageTimeout, {
+            budget: "stage",
+            stage: "RELEASE",
+            ms: stageTierMs.step,
+            waiting: [{ code: "ISOLATION_DOUBLE_WORK" }],
+          }),
+          sameAs(failure),
+        ],
+      })
+    );
+    late.resolve();
+    await lingering;
   });
 });
 
