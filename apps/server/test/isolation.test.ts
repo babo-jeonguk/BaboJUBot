@@ -48,11 +48,7 @@ import { z } from "zod";
 import { jsonBodyLimitBytes } from "../src/app.ts";
 
 import { goal, scriptedAgents, serverHelpers } from "./scenarios.ts";
-import {
-  readinessResettled,
-  serveTest,
-  type TieredServedTest,
-} from "./support.ts";
+import { readinessResettled, serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -85,7 +81,7 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const settings = async () => {
     const res = await t.request("GET", "/api/providers");
@@ -190,7 +186,10 @@ const endedBySignal = (signal: AbortSignal, error: unknown) =>
  */
 function doubleParts(on: Pick<TieredOwner, "acquire"> = owner) {
   const works: { signal: AbortSignal; done: Promise<unknown> }[] = [];
+  const waiting = Promise.withResolvers<void>();
   const record = {
+    /** 놓기가 기록된 일을 모두 기다리기 시작하면 이행한다. */
+    waiting: waiting.promise,
     /** 대역 메서드의 첫 동기 단계에서 부른다: 일을 시작하고 첫 await 전에 기록에 올린다. */
     run<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
       const done = awaitedLater(work());
@@ -206,7 +205,7 @@ function doubleParts(on: Pick<TieredOwner, "acquire"> = owner) {
         [
           async () => {
             // 일마다 함께 기다려, 끝나지 않은 일이 있어도 먼저 실패한 일은 그때 기한의 단계 실패로 남는다(기한이 지나면 함께 나간다).
-            const settled = await Promise.allSettled(
+            const settling = Promise.allSettled(
               works.map(({ signal, done }) =>
                 deadline.within(
                   done.catch((error: unknown) => {
@@ -216,6 +215,8 @@ function doubleParts(on: Pick<TieredOwner, "acquire"> = owner) {
                 )
               )
             );
+            waiting.resolve();
+            const settled = await settling;
             await attemptAll(
               settled.map((each) => () => {
                 if (each.status === "rejected") throw each.reason;
@@ -734,11 +735,10 @@ describe("the doubles' work record at its deadline", () => {
       works.run(neverAborted, () => Promise.reject(failure))
     ).rejects.toBe(failure);
     const finishing = awaitedLater(rounds.finish("passed"));
-    // 놓기의 기한 타이머가 걸린 뒤, 놓기는 microtask 몇 개 뒤에 일을 기다리기 시작한다(입출력 없음). 한 turn을 넘겨 그 기다림이 선 뒤에
-    // 시간을 돌린다.
+    // 놓기가 일을 기다리기 시작한 뒤, 그 단계의 기한 타이머만 걸려 있을 때 시간을 돌린다.
     await owner.step("ISOLATION_TIMER_SCHEDULED", async () => {
+      await works.waiting;
       await clock.whenOnlyScheduled(stageTierMs.step);
-      await new Promise<void>((turned) => setImmediate(turned));
     });
     clock.advance(stageTierMs.step);
     const ended = await finishing.then(

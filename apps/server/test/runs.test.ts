@@ -15,7 +15,7 @@ import {
 import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { chatMessages, goal, quietCreation } from "./scenarios.ts";
-import { serveTest, type TieredServedTest } from "./support.ts";
+import { serveTest, type ServedTest } from "./support.ts";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
@@ -128,7 +128,7 @@ function failAt(
 const owner = testFolders({ tier: "process" });
 
 /** 경쟁 소비자는 모두 공용 `db.transaction`을 써서(알림 가져가기는 매번 연다), 호출 순번에 건 주입이었다면 이들이 실패를 가져간다. */
-function competitors(t: TieredServedTest) {
+function competitors(t: ServedTest) {
   type Acquired = Parameters<typeof owner.within>[0];
   let started: Acquired[] | undefined;
   let traced = false;
@@ -246,7 +246,7 @@ function holdFirstRun(gate: ReturnType<typeof owner.gate>) {
   });
 }
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   /**
    * 사용자가 목표를 적어 만든 조직. 이 파일의 서버는 모두 `quietCreation`이라 생성으로 깨어난 Lead는 맥락만 읽고 끝난다.
    * 그 실행 시도가 끝날 때까지 기다리므로 이어지는 메시지는 다음 실행 시도가 받는다.

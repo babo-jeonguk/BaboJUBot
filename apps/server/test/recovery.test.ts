@@ -50,7 +50,7 @@ import {
   serveTest,
   serverCalls,
   type ServerStart,
-  type TieredServedTest,
+  type ServedTest,
 } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -598,7 +598,7 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
    * 재처리를 끝낸다. 다시 띄운 서버의 API를 돌려준다.
    */
   async function restartAfter(
-    t: TieredServedTest,
+    t: ServedTest,
     agents: ReturnType<typeof scriptedAgents>,
     leadId: string,
     stopAfter: Parameters<typeof writes>[0],

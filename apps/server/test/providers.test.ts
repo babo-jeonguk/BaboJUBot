@@ -23,7 +23,7 @@ import {
   readUntil,
   serveTest,
   serverCalls,
-  type TieredServedTest,
+  type ServedTest,
 } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -41,7 +41,7 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const settings = async () =>
     providerSettingsSchema.parse(await served.get("/api/providers"));
@@ -108,8 +108,8 @@ function twoConnections(inner: RuntimeAdapter) {
 const leadOf = (org: { agents: { role: string; id: string }[] }) =>
   org.agents.find((a) => a.role === "lead")!;
 
-// 기다리는 DB 요청을 확인해 요청 순서를 고정한다. 시간 지연으로 경합을 추측하지 않는다.
-async function waiting(t: TieredServedTest) {
+/** 행 잠금을 기다리는 provider 설정 쓰기 요청의 수. */
+async function waiting(t: ServedTest) {
   const { rows } = await t.db.execute<{ waiting: number }>(`
       select count(*)::int as waiting from pg_stat_activity
       where datname = current_database() and wait_event_type = 'Lock'
@@ -118,7 +118,8 @@ async function waiting(t: TieredServedTest) {
   return rows[0]!.waiting;
 }
 
-const waitForSettingsWriters = (t: TieredServedTest, count: number) =>
+// 기다리는 DB 요청을 확인해 요청 순서를 고정한다. 시간 지연으로 경합을 추측하지 않는다.
+const waitForSettingsWriters = (t: ServedTest, count: number) =>
   readUntil(
     owner,
     "PROVIDERS_LOCK_WAITERS",

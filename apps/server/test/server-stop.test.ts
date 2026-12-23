@@ -11,7 +11,7 @@ import {
   openEventStream,
   readUntil,
   serveTest,
-  type TieredServedTest,
+  type ServedTest,
 } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -95,7 +95,7 @@ const passHeld = <T>(
   db: unknown,
   call: () => Promise<T>
 ) => (hold && hold.db === db ? hold.pass(call) : call());
-function arm(at: At, server: TieredServedTest): Held {
+function arm(at: At, server: ServedTest): Held {
   let used = false;
   const gate = owner.gate();
   const hold: Held = {
@@ -193,11 +193,7 @@ async function abandon(baseUrl: string, path: string, hold: Held) {
  * 처리기를 멈춰 둔 채 서버를 끄고, HTTP 단계가 시작하면 처리기를 풀어 그 저장이 열린 DB에서 끝난 뒤에야 끄기가 끝나는지 순서로 본다.
  * 연결만 닫고 곧바로 끝나는 끄기는 저장보다 먼저 끝나 이 순서에서 걸린다.
  */
-async function stopWhileHeld(
-  t: TieredServedTest,
-  hold: Held,
-  waitingFor: string
-) {
+async function stopWhileHeld(t: ServedTest, hold: Held, waitingFor: string) {
   const stream = await observedEventStream(t.baseUrl);
   const errors = ownedSpy(owner, () => vi.spyOn(console, "error"));
   const order: string[] = [];

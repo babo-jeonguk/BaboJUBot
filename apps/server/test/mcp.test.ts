@@ -1,7 +1,7 @@
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import { scriptedAgents, serverHelpers, calls } from "./scenarios.ts";
-import { serveTest, type TieredServedTest } from "./support.ts";
+import { serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -14,7 +14,7 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   return serverHelpers(() => t);
 }
 it("authenticates MCP requests and exposes the same catalog and stage refusal as HTTP", async () => {

@@ -28,7 +28,7 @@ import {
   serverHelpers,
   toolCallOutcome,
 } from "./scenarios.ts";
-import { allOwned, serveTest, type TieredServedTest } from "./support.ts";
+import { allOwned, serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -77,7 +77,7 @@ function capturingTokens(inner: RuntimeAdapter) {
   return { runtime, tokenOf: (agentId: string) => tokens.get(agentId)! };
 }
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   const { get, say, taskDetail, tasksOf, eventsOf, researching } =
     serverHelpers(() => t);
 

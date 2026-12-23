@@ -4,17 +4,13 @@ import {
 } from "@babojubot/contracts";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import {
-  EventStreamFailure,
-  serveTest,
-  type TieredServedTest,
-} from "./support.ts";
+import { EventStreamFailure, serveTest, type ServedTest } from "./support.ts";
 
 const owner = testFolders({ tier: "process" });
 
 const goal = "음성 인식 오류율을 절반으로 줄인다";
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   const create = async (
     name: string,
     input: { goal?: string; completionCriteria?: string } = {}

@@ -17,7 +17,7 @@ import {
   serverHelpers,
   toolCallOutcome,
 } from "./scenarios.ts";
-import { serveTest, type TieredServedTest } from "./support.ts";
+import { serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -32,7 +32,7 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   return serverHelpers(() => t);
 }
 

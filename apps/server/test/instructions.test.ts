@@ -24,7 +24,7 @@ import {
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
-import { allOwned, serveTest, type TieredServedTest } from "./support.ts";
+import { allOwned, serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -45,7 +45,7 @@ const library = (file: string) =>
 const base = (orgId: string, agentId: string) =>
   `/api/organizations/${orgId}/agents/${agentId}/instructions`;
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const instructions = async (orgId: string, agentId: string) =>
     agentInstructionsSchema.parse(await served.get(base(orgId, agentId)));

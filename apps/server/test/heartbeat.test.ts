@@ -15,7 +15,7 @@ import {
   reasons,
   scriptedAgents,
 } from "./scenarios.ts";
-import { acquireServer, serveTest, type TieredServedTest } from "./support.ts";
+import { acquireServer, serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -44,7 +44,7 @@ function clock(start = "2026-10-22T00:00:00.000Z") {
 const agentPath = (orgId: string, agentId: string) =>
   `/api/organizations/${orgId}/agents/${agentId}`;
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   /** 생성으로 깨어난 Lead의 실행 시도가 끝날 때까지 기다린다. */
   const createOrganization = async (name: string) => {
     const res = await t.request("POST", "/api/organizations", {

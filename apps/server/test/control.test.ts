@@ -40,7 +40,7 @@ import {
   acquireServer,
   answerOf,
   serveTest,
-  type TieredServedTest,
+  type ServedTest,
 } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -56,7 +56,7 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const organization = async (orgId: string) =>
     organizationDetailSchema.parse(

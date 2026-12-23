@@ -10,13 +10,13 @@ import { leadReplyScript } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { calls, goal, scriptedAgents, serverHelpers } from "./scenarios.ts";
-import { serveTest, type TieredServedTest } from "./support.ts";
+import { serveTest, type ServedTest } from "./support.ts";
 
 const owner = testFolders({ tier: "process" });
 
 const agentPath = (orgId: string, agentId: string) =>
   `/api/organizations/${orgId}/agents/${agentId}`;
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   return {
     ...served,

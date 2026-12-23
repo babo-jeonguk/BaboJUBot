@@ -36,7 +36,7 @@ import {
   serveTest,
   serverCalls,
   confirmPortRefuses,
-  type TieredServedTest,
+  type ServedTest,
 } from "./support.ts";
 import { FailedStartCleanup, ServerStartRefused } from "../src/index.ts";
 import {
@@ -56,7 +56,7 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const { get } = served;
 
@@ -561,7 +561,7 @@ describe("notification outbox and fake channel", () => {
 describe("channel replies", () => {
   /** 사용자가 새 대화로 말을 걸고 Lead가 그 대화에 답한 상태. 그 답의 가짜 채널 기록을 돌려준다. */
   async function leadAnsweredInNewConversation(
-    t: TieredServedTest,
+    t: ServedTest,
     agents: ReturnType<typeof scriptedAgents>,
     name: string
   ) {

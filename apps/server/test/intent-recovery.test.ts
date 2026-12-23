@@ -55,7 +55,7 @@ import {
   serveTest,
   serverCalls,
   type ServerCalls,
-  type TieredOwnedServer,
+  type OwnedServer,
 } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -329,7 +329,7 @@ async function heldLead(
   });
   await say(org.id, "멈출 실행");
   await by.wait(gate.arrived, "INTENT_RUN_HELD");
-  let restarted: TieredOwnedServer | undefined;
+  let restarted: OwnedServer | undefined;
   const api = http(() => restarted?.url ?? t.baseUrl, by);
   const task = (await api.tasks(org.id))[0]!;
   const restart = async (
@@ -359,7 +359,7 @@ async function heldLead(
     restart,
     root,
     t,
-    current: (): Pick<TieredOwnedServer, "drain" | "tickHeartbeats"> =>
+    current: (): Pick<OwnedServer, "drain" | "tickHeartbeats"> =>
       restarted ?? t,
     other: other && { org: other, task: otherTask! },
     db: t.db as Database,
@@ -370,7 +370,7 @@ async function heldLead(
 async function heldOtherOrganization(
   api: ReturnType<typeof http>,
   agents: ReturnType<typeof scriptedAgents>,
-  current: () => Pick<TieredOwnedServer, "drain">
+  current: () => Pick<OwnedServer, "drain">
 ) {
   const created = (
     await api.request("POST", "/api/organizations", {

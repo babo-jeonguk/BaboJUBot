@@ -17,7 +17,7 @@ import {
   serverHelpers,
   toolCallOutcome,
 } from "./scenarios.ts";
-import { allOwned, serveTest, type TieredServedTest } from "./support.ts";
+import { allOwned, serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -28,7 +28,7 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const mapOf = async (orgId: string) =>
     researchMapSchema.parse(

@@ -16,7 +16,7 @@ import {
   allOwned,
   neverAborted,
   serveTest,
-  type TieredServedTest,
+  type ServedTest,
 } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -48,7 +48,7 @@ function testClock(start = startTime) {
   };
 }
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const dashboard = async (orgId: string, timeZone = "UTC") =>
     organizationDashboardSchema.parse(

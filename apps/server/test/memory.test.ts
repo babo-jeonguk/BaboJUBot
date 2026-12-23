@@ -7,7 +7,7 @@ import {
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { calls, goal, ok, scriptedAgents, serverHelpers } from "./scenarios.ts";
-import { serveTest, type TieredServedTest } from "./support.ts";
+import { serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -18,7 +18,7 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   /** 생성으로 깨어난 Lead의 실행 시도가 끝날 때까지 기다린다. */
   async function createOrganization(name: string) {

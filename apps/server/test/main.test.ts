@@ -1,4 +1,8 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import {
+  spawn,
+  type ChildProcess,
+  type SpawnOptions,
+} from "node:child_process";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createServer } from "node:net";
@@ -48,6 +52,8 @@ declare module "@babojubot/process/test-support" {
     MAIN_IPC_SEND: Record<string, never>;
     /** 그룹으로 띄운 자식의 리더가 끝난 뒤 그 그룹이 비기까지. */
     MAIN_GROUP_EMPTY: Record<string, never>;
+    /** 시험 대상 회차의 정리가 그룹이 비기를 기다리기 시작하기까지. */
+    MAIN_GROUP_EMPTYING: Record<string, never>;
     /** 그룹 단계의 기한 타이머가 걸리기까지(수동 시계를 돌리기 전). */
     MAIN_GROUP_TIMER_SCHEDULED: Record<string, never>;
     /** 정리가 남은 Postgres의 끝을 다시 보기까지. */
@@ -196,15 +202,16 @@ posix(
     const lifelines = await acquireLifelines(owner);
     const clock = manualClock();
     const rounds = testedRoundsOn(owner, clock, "quick");
-    const leader = ownGroupLeader(rounds.owner, () =>
-      spawn(
-        process.execPath,
-        [
-          "-e",
-          `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(lifelines.hold("stray"))}], { stdio: "ignore" }).unref();`,
-        ],
-        { detached: true, stdio: ["ignore", "pipe", "pipe"] }
-      )
+    const emptying = owner.signal();
+    const leader = ownGroupLeader(
+      rounds.owner,
+      process.execPath,
+      [
+        "-e",
+        `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(lifelines.hold("stray"))}], { stdio: "ignore" }).unref();`,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+      emptying.fire
     );
     group.pid = leader.pid;
     const leaderEnded = rounds.owner.observe(
@@ -214,12 +221,11 @@ posix(
     await lifelines.connected("stray");
     await rounds.owner.wait(leaderEnded, "MAIN_CHILD_EXIT");
     const finishing = awaitedLater(rounds.finish("passed"));
-    // 리더 놓기는 이미 온 끝만 기다려 microtask 안에 끝난다. 한 바퀴 넘긴 뒤 걸린 단계 기한은 그룹 단계의 것이다.
-    await owner.step("MAIN_GROUP_TIMER_SCHEDULED", async () => {
-      await clock.whenOnlyScheduled(stageTierMs.step);
-      await new Promise<void>((turned) => setImmediate(turned));
-      await clock.whenOnlyScheduled(stageTierMs.step);
-    });
+    // 그룹 단계가 기다리기 시작한 뒤에는 리더 단계의 기한이 이미 지워졌다. 남은 단계 기한은 그룹 단계의 것이다.
+    await owner.wait(emptying.arrived, "MAIN_GROUP_EMPTYING");
+    await owner.step("MAIN_GROUP_TIMER_SCHEDULED", () =>
+      clock.whenOnlyScheduled(stageTierMs.step)
+    );
     clock.advance(stageTierMs.step);
     const cleanup = await finishing.then(
       () => "passed",
@@ -568,28 +574,24 @@ async function startMain(
     path.join(dockerConfig, "fake-docker.json"),
     JSON.stringify({ owner: containerOwner(path.resolve(home)) })
   );
-  const launch = () =>
-    spawn(process.execPath, args, {
-      env: {
-        ...inherited,
-        HOST: "127.0.0.1",
-        PORT: "0",
-        BABOJUBOT_PROVIDERS: "",
-        BABOJUBOT_FAKE_PROVIDERS: "1",
-        BABOJUBOT_FAKE_PROVIDER_SETTINGS: "{}",
-        BABOJUBOT_DOCKER_COMMAND: fakeDocker,
-        DOCKER_CONFIG: dockerConfig,
-        BABOJUBOT_HOME: home,
-        ...env,
-      },
-      stdio: ipc
-        ? ["ignore", "pipe", "pipe", "ipc"]
-        : ["ignore", "pipe", "pipe"],
-      detached: group,
-    });
+  const options = {
+    env: {
+      ...inherited,
+      HOST: "127.0.0.1",
+      PORT: "0",
+      BABOJUBOT_PROVIDERS: "",
+      BABOJUBOT_FAKE_PROVIDERS: "1",
+      BABOJUBOT_FAKE_PROVIDER_SETTINGS: "{}",
+      BABOJUBOT_DOCKER_COMMAND: fakeDocker,
+      DOCKER_CONFIG: dockerConfig,
+      BABOJUBOT_HOME: home,
+      ...env,
+    },
+    stdio: ipc ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
+  } satisfies SpawnOptions;
   const spawned = group
-    ? ownGroupLeader(owner, launch)
-    : owner.ownChild(launch);
+    ? ownGroupLeader(owner, process.execPath, args, options)
+    : owner.ownChild(() => spawn(process.execPath, args, options));
   let stdout = "";
   let stderr = "";
   const readySeen = owner.signal();
@@ -747,24 +749,30 @@ async function waitForPath(child: MainProcess, target: string) {
 }
 
 /**
- * 그룹 리더로 띄운 자식을 `by`에 맡긴다. 소유자의 놓기는 리더 하나만 끄고 그 끝과 출력 닫힘을 본다. 그 뒤 그룹이 비었음을 보고, 그 앞에
- * 맡긴 폴더는 그 뒤에 지운다(먼저 맡긴 단계가 나중에 놓인다). 정리가 무엇을 기다리기 전에, 리더를 아직 거두지 않았을 때만 그룹 전체를 끈다.
+ * 그룹 리더로 띄운 자식을 `by`에 맡긴다. 소유자의 놓기는 리더 하나만 끄고 그 끝과 출력 닫힘을 본 뒤 그룹이 비었음을 본다(그 기다림을
+ * 시작할 때 `emptying`을 부른다). 그 앞에 맡긴 폴더는 그 뒤에 지운다. 정리가 무엇을 기다리기 전에, 리더를 아직 거두지 않았을 때만 그룹 전체를 끈다.
  */
-function ownGroupLeader<T extends ChildProcess>(
+function ownGroupLeader(
   by: Pick<TieredOwner, "own" | "ownChild" | "atClose">,
-  launch: () => T
-): T {
-  const leader: { pid?: number } = {};
+  command: string,
+  args: string[],
+  options: Omit<SpawnOptions, "detached">,
+  emptying: () => void = () => {}
+) {
+  const group: { pid?: number } = {};
   by.own(async (deadline) => {
-    if (leader.pid !== undefined) await groupEmptied(leader.pid, deadline);
+    emptying();
+    if (group.pid !== undefined) await groupEmptied(group.pid, deadline);
   }, "the process group to empty");
-  const child = by.ownChild(launch);
-  leader.pid = child.pid;
+  const leader = by.ownChild(() =>
+    spawn(command, args, { ...options, detached: true })
+  );
+  group.pid = leader.pid;
   by.atClose(() => {
-    if (child.exitCode === null && child.signalCode === null)
-      signalGroup(child, "SIGKILL");
+    if (leader.exitCode === null && leader.signalCode === null)
+      signalGroup(leader, "SIGKILL");
   });
-  return child;
+  return leader;
 }
 
 /**

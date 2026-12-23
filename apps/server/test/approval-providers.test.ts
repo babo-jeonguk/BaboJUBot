@@ -16,7 +16,7 @@ import {
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
-import { serveTest, serverCalls, type TieredServedTest } from "./support.ts";
+import { serveTest, serverCalls, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -29,32 +29,28 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-const get = async (t: TieredServedTest, path: string) => {
+const get = async (t: ServedTest, path: string) => {
   const res = await t.request("GET", path);
   expect(res.status, path).toBe(200);
   return res.body;
 };
-const organization = async (t: TieredServedTest, orgId: string) =>
+const organization = async (t: ServedTest, orgId: string) =>
   organizationDetailSchema.parse(await get(t, `/api/organizations/${orgId}`));
-const workersOf = async (t: TieredServedTest, orgId: string) =>
+const workersOf = async (t: ServedTest, orgId: string) =>
   (await organization(t, orgId)).agents.filter((a) => a.role === "worker");
-const pendingOf = async (t: TieredServedTest, orgId: string) => {
+const pendingOf = async (t: ServedTest, orgId: string) => {
   const list: { id: string; status: string }[] = await get(
     t,
     `/api/organizations/${orgId}/approvals`
   );
   return list.filter((a) => a.status === "pending");
 };
-const approval = async (
-  t: TieredServedTest,
-  orgId: string,
-  approvalId: string
-) =>
+const approval = async (t: ServedTest, orgId: string, approvalId: string) =>
   approvalSchema.parse(
     await get(t, `/api/organizations/${orgId}/approvals/${approvalId}`)
   );
 const decide = (
-  t: TieredServedTest,
+  t: ServedTest,
   orgId: string,
   approvalId: string,
   body: unknown
@@ -67,7 +63,7 @@ const decide = (
 /** 대시보드 결정 명령 또는 가짜 채널에 보낸 승인 요청 알림에 단 결정 답의 경로. 앞 단계(알림 보내기·메시지 찾기)를 끝낸다. */
 type Via = "dashboard" | "channel";
 const decisionRoute = async (
-  t: TieredServedTest,
+  t: ServedTest,
   via: Via,
   orgId: string,
   approvalId: string
@@ -89,7 +85,7 @@ const decisionRoute = async (
 };
 /** 결정 답 하나. 두 길은 같은 응답 코드·본문으로 답한다. */
 const decideVia = async (
-  t: TieredServedTest,
+  t: ServedTest,
   via: Via,
   orgId: string,
   approvalId: string,

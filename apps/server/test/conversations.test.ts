@@ -11,7 +11,7 @@ import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import { chatMessages, goal, quietCreation } from "./scenarios.ts";
-import { serveTest, type TieredServedTest } from "./support.ts";
+import { serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -24,7 +24,7 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   /** 사용자가 목표를 적어 만든 조직. 이 파일의 서버는 `quietCreation`이라 생성으로 깨어난 Lead는 맥락만 읽고 끝난다. */
   async function createOrganization(name: string) {
     const res = await t.request("POST", "/api/organizations", {

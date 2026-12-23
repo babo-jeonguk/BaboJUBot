@@ -28,7 +28,7 @@ import {
   readinessResettled,
   serveTest,
   serverCalls,
-  type TieredServedTest,
+  type ServedTest,
 } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -40,16 +40,16 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-const get = async (t: TieredServedTest, path: string) => {
+const get = async (t: ServedTest, path: string) => {
   const res = await t.request("GET", path);
   expect(res.status, path).toBe(200);
   return res.body;
 };
-const settings = async (t: TieredServedTest) =>
+const settings = async (t: ServedTest) =>
   providerSettingsSchema.parse(await get(t, "/api/providers"));
-const readinessOf = async (t: TieredServedTest, provider: string) =>
+const readinessOf = async (t: ServedTest, provider: string) =>
   (await settings(t)).providers.find((p) => p.id === provider)!.readiness;
-const runsOf = async (t: TieredServedTest, orgId: string) =>
+const runsOf = async (t: ServedTest, orgId: string) =>
   runSummaryListSchema.parse(await get(t, `/api/organizations/${orgId}/runs`));
 const bodies = (reasons: WakeReason[]) =>
   reasons.flatMap((r) => (r.kind === "owner_message" ? [r.body] : []));
@@ -96,7 +96,7 @@ async function serverWith({
 }
 
 async function createOrganization(
-  t: TieredServedTest,
+  t: ServedTest,
   name: string,
   provider = "fake"
 ) {
@@ -120,7 +120,7 @@ async function createOrganization(
 }
 
 const send = async (
-  t: TieredServedTest,
+  t: ServedTest,
   orgId: string,
   body: string,
   delivery: "next_run" | "steer" = "next_run"

@@ -25,7 +25,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
-import { allOwned, serveTest, type TieredServedTest } from "./support.ts";
+import { allOwned, serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -124,7 +124,7 @@ function leadRuns(...scripts: Script[]) {
   };
 }
 
-function helpers(t: TieredServedTest) {
+function helpers(t: ServedTest) {
   /**
    * 사용자가 목표와 완료 기준(`null`이면 비움)을 적어 만든 조직. 생성으로 깨어난 Lead의 실행 시도(`leadRuns`의 다음 시나리오)가
    * 끝날 때까지 기다린다.
