@@ -5511,6 +5511,8 @@ function playwrightTypes(sourceCode, rule) {
   const checker = services.program.getTypeChecker();
   const tsNode = (node) => services.esTreeNodeToTSNodeMap.get(node);
   const timeName = /^timeout$|Timeout$/;
+  /** 같은 형은 한 번만 읽는다. */
+  const held = new Map();
   /** 형이 가진 시한 속성의 이름. `ours`면 Playwright가 선언한 것, 아니면 다른 곳이 선언한 것만. */
   const timesOf = (type, ours) => {
     if (type === undefined) return [];
@@ -5535,7 +5537,12 @@ function playwrightTypes(sourceCode, rule) {
     takenAt: (node) =>
       new Set(timesOf(checker.getContextualType(tsNode(node)), true)),
     /** 값이 가진, Playwright 형을 거치지 않은 시한 이름. Playwright 형으로 받은 값은 그 형을 준 자리에서 이미 판정했다. */
-    heldBy: (node) => timesOf(checker.getTypeAtLocation(tsNode(node)), false),
+    heldBy(node) {
+      const type = checker.getTypeAtLocation(tsNode(node));
+      const known = held.get(type) ?? timesOf(type, false);
+      held.set(type, known);
+      return known;
+    },
     isNumber: (node) =>
       (checker.getTypeAtLocation(tsNode(node)).flags &
         ts.TypeFlags.NumberLike) !==
@@ -5570,6 +5577,16 @@ const stretchingCalls = new Set([
   "setDefaultTimeout",
   "setDefaultNavigationTimeout",
 ]);
+
+/** 객체 글자는 속성으로, 고르거나 잇는 식은 저마다의 값으로 판정한다. */
+const judgedByParts = new Set([
+  "ObjectExpression",
+  "ConditionalExpression",
+  "LogicalExpression",
+  "SequenceExpression",
+]);
+const isKey = (node) =>
+  node.parent.type === "Property" && node.parent.key === node;
 
 /** 러너의 시한은 티어가 정하고 조작·이동·단언의 상한은 설정이 정한다. 지원 모듈과 설정만 티어 모듈의 값을 넘긴다(`tierValues`). */
 const noPlaywrightTimeoutOverride = {
@@ -5640,14 +5657,21 @@ const noPlaywrightTimeoutOverride = {
       else if (value === undefined || !fromTier(value))
         context.report({ node, messageId: "untiered", data: { name } });
     };
+    /** 이미 알린 값. `as`·`satisfies`를 벗긴 식으로 센다. */
+    const judged = new Set();
     /** 객체를 그 자리에 적지 않고 넘긴 값. 어떤 시한인지 그 자리에서 읽을 수 없다. */
     const judgePassed = (node, taker = node) => {
-      if (isFunction(node) || node.type === "ObjectExpression") return;
       const held = types.heldBy(node);
       if (held.length === 0) return;
       const taken = types.takenAt(taker);
       const name = held.find((each) => taken.has(each));
-      if (name !== undefined) judge(node, name, undefined);
+      const value = unwrapped(node);
+      if (name === undefined || judged.has(value)) return;
+      // 형만 덧붙인 객체 글자가 Playwright 형을 그대로 받으면 그 객체에서 판정한다.
+      if (value.type === "ObjectExpression" && types.takenAt(value).has(name))
+        return;
+      judged.add(value);
+      judge(node, name, undefined);
     };
     return {
       ObjectExpression(node) {
@@ -5674,15 +5698,12 @@ const noPlaywrightTimeoutOverride = {
         if (name !== undefined && types.declaredOn(left.object).has(name))
           judge(left, name, operator === "=" ? right : undefined);
       },
-      "Property > .value": (node) => {
-        if (node.parent.parent.type === "ObjectExpression") judgePassed(node);
-      },
-      "ArrayExpression > .elements": (node) => {
-        if (node.type !== "SpreadElement") judgePassed(node);
+      /** 인자·초기값·대입·반환처럼 값이 놓이는 자리를 가리지 않고, 그 자리가 받는 형으로 판정한다. */
+      ":expression"(node) {
+        if (!judgedByParts.has(node.type) && !isFunction(node) && !isKey(node))
+          judgePassed(node);
       },
       CallExpression(node) {
-        for (const argument of node.arguments)
-          if (argument.type !== "SpreadElement") judgePassed(argument);
         const name = calleeName(node);
         if (name !== "slow" && name !== "toPass" && !stretchingCalls.has(name))
           return;

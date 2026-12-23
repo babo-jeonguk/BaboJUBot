@@ -5120,6 +5120,26 @@ const timeoutShapes = {
     ["given"],
     ["untiered"],
   ],
+  "options given a Playwright type by a declaration": [
+    `const raw = { timeout: 9_000 };\nconst slow: NonNullable<Parameters<Locator["click"]>[0]> = raw;\nawait box.click(slow);\n`,
+    ["given"],
+    ["untiered"],
+  ],
+  "options assigned to a Playwright type": [
+    `const raw = { timeout: 9_000 };\nlet slow: NonNullable<Parameters<Locator["click"]>[0]> = {};\nslow = raw;\nawait box.click(slow);\n`,
+    ["given"],
+    ["untiered"],
+  ],
+  "options returned as a Playwright type": [
+    `const raw = { timeout: 9_000 };\nconst slow = (): NonNullable<Parameters<Locator["click"]>[0]> => {\n  return raw;\n};\nawait box.click(slow());\n`,
+    ["given"],
+    ["untiered"],
+  ],
+  "options passed through other expressions, once each": [
+    `const raw = { timeout: 9_000 };\nawait box.click(process.env.CI ? raw : {});\nawait box.click(raw satisfies NonNullable<Parameters<Locator["click"]>[0]>);\nawait box.click({ timeout: 9_000 } as const);\n`,
+    ["given", "given", "given"],
+    ["untiered", "untiered", "untiered"],
+  ],
   "a fixture slot and the limits of the browser": [
     `test.extend<{ slot: void }>({ slot: [async ({}, use) => use(), { timeout: 9_000 }] });\ntest.use({ actionTimeout: 1, navigationTimeout: 2 });\ntest.describe.configure({ timeout: 3 });\n`,
     ["given", "given", "given", "given"],
