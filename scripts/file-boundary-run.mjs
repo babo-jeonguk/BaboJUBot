@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchTree, prepareSupervisor } from "@babojubot/process";
 import { afterOutput } from "./exit-after-output.ts";
-import { volumeTestArgs } from "./file-boundary-command.mjs";
+import { volumeTestArgs } from "./file-boundary-command.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const reports = path.join(root, "file-boundary-reports");

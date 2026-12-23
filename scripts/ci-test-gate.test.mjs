@@ -36,7 +36,7 @@ import {
   fixtureRemoveMs,
 } from "@babojubot/runtime/docker-fixture";
 import { UnfollowableLoad, importedSpecifiers } from "./module-imports.ts";
-import { volumeTestArgs } from "./file-boundary-command.mjs";
+import { volumeTestArgs } from "./file-boundary-command.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
 import { testSuites } from "./test-suites.ts";
 
