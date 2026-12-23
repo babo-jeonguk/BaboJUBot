@@ -33,6 +33,8 @@ declare module "./within-support.ts" {
     TEST_CLEANUP_REMOVE_FOLDER: Record<string, never>;
     /** 상한에서 보고한 폴더 지우기의 진짜 끝을 기다리는 단계. */
     TEST_CLEANUP_REMOVAL_ENDED: Record<string, never>;
+    /** 메시지 채널을 단 프로그램이 뜨기까지. */
+    TEST_CLEANUP_CHANNEL_SPAWN: Record<string, never>;
   }
 }
 
@@ -164,6 +166,33 @@ describe("processAlive", () => {
       expect(fault.failedAt).toEqual([[pid, 0]]);
     }
   );
+});
+
+// Node는 메시지 채널을 부모가 끊은 자식에 `close`를 내지 않는다: 정리는 끝남과 출력의 닫힘으로 그 끝을 확인한다.
+it("confirms the end of a program whose message channel the test closed", async () => {
+  const rounds = testedRoundsOn(owner, realMonotonicClock, "quick");
+  const child = rounds.owner.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        "process.on('disconnect', () => process.exit(0)); setInterval(() => {}, 1000)",
+      ],
+      { stdio: ["ignore", "pipe", "pipe", "ipc"] }
+    )
+  );
+  await rounds.owner.wait(
+    rounds.owner.observe(child, "spawn"),
+    "TEST_CLEANUP_CHANNEL_SPAWN"
+  );
+  const exited = rounds.owner.observe(child, "exit");
+  child.disconnect();
+  expect(await rounds.owner.wait(exited, "TEST_CLEANUP_PROGRAM_EXIT")).toEqual([
+    0,
+    null,
+  ]);
+  await rounds.finish("passed");
+  expect(rounds.ended().failures).toEqual([]);
 });
 
 describe("killUnlessGone", () => {
