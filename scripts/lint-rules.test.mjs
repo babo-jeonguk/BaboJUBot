@@ -5135,6 +5135,16 @@ const timeoutShapes = {
     ["endless"],
     ["endless"],
   ],
+  "options changed after they were made": [
+    `const slow: NonNullable<Parameters<Locator["click"]>[0]> = {};\nslow.timeout = 9_000;\nslow["timeout"] = stageTierMs.step;\nawait box.click(slow);\n`,
+    ["given", "given"],
+    ["untiered"],
+  ],
+  "a limit of another kind of object set": [
+    `const own: { timeout?: number } = {};\nown.timeout = 9_000;\n`,
+    [],
+    [],
+  ],
   "a caller's Playwright options handed on": [
     `export const get: APIRequestContext["get"] = (path, options) => request.get(path, options);\n`,
     [],
@@ -5163,6 +5173,25 @@ for (const [shape, [code, inTest, inSupport]] of Object.entries(timeoutShapes))
         );
   });
 
+// Playwright는 기본으로 두 이름을 모두 시험으로 돌린다. 없는 파일에는 형 정보가 없어, 시험에만 거는 규칙을 설정에서 읽는다.
+test("a web test is held to the rules of a test by either name Playwright runs", async () => {
+  const eslint = new ESLint({ cwd: repository });
+  for (const file of ["home.spec.ts", "home.test.ts"]) {
+    const { rules } = await eslint.calculateConfigForFile(
+      `apps/web/e2e/${file}`
+    );
+    assert.deepEqual(
+      [
+        "tests/owned-test-shape",
+        "tests/no-margin-import",
+        "tests/no-playwright-timeout-override",
+      ].map((rule) => rules?.[rule]),
+      [[2], [2], [2]],
+      file
+    );
+  }
+});
+
 test("the Playwright time limit rule leaves only the inner test that is refused for it", async () => {
   const code = `import { test } from "@playwright/test";\ntest.setTimeout(1);\n`;
   const place =
@@ -5187,6 +5216,18 @@ const uiPollShapes = {
   "a request context handed to a helper": [
     `declare function readState(from: APIRequestContext): Promise<number>;\nawait expect.poll(() => readState(page.request)).toBe(2);\n`,
     [requested],
+  ],
+  "a request narrowed to what is used": [
+    `declare const from: Pick<APIRequestContext, "get">;\nawait expect.poll(async () => (await from.get("/")).status()).toBe(200);\n`,
+    [requested],
+  ],
+  "a narrowed request handed to a helper": [
+    `type Reader = Pick<APIRequestContext, "get" | "put">;\ndeclare const from: Reader;\ndeclare function readState(from: Reader): Promise<number>;\nawait expect.poll(() => readState(from)).toBe(2);\n`,
+    [requested],
+  ],
+  "an object of its own with a get": [
+    `const cache = new Map([["a", 1]]);\nawait expect.poll(() => cache.get("a")).toBe(1);\n`,
+    [],
   ],
   "a fetch": [
     `await expect.poll(async () => (await fetch("http://127.0.0.1:1/")).status).toBe(200);\n`,

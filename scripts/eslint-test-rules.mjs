@@ -5540,13 +5540,21 @@ function playwrightTypes(sourceCode, rule) {
       (checker.getTypeAtLocation(tsNode(node)).flags &
         ts.TypeFlags.NumberLike) !==
       0,
-    isRequestContext: (node) => {
-      const symbol = checker.getTypeAtLocation(tsNode(node)).getSymbol();
-      return (
-        symbol?.getName() === "APIRequestContext" &&
-        declaredIn(symbol.declarations?.[0], playwrightFile)
-      );
-    },
+    /** 값의 형에서 Playwright가 선언한 시한 이름. */
+    declaredOn: (node) =>
+      new Set(timesOf(checker.getTypeAtLocation(tsNode(node)), true)),
+    /** `Pick`으로 좁힌 형도 속성의 선언은 `APIRequestContext`에 있다. */
+    isRequestContext: (node) =>
+      checker
+        .getPropertiesOfType(checker.getTypeAtLocation(tsNode(node)))
+        .some((property) =>
+          (property.declarations ?? []).some(
+            (declaration) =>
+              declaredIn(declaration, playwrightFile) &&
+              ts.isInterfaceDeclaration(declaration.parent) &&
+              declaration.parent.name.text === "APIRequestContext"
+          )
+        ),
   };
 }
 
@@ -5659,6 +5667,12 @@ const noPlaywrightTimeoutOverride = {
           }
         }
         for (const { argument } of spreads) judgePassed(argument, node);
+      },
+      AssignmentExpression({ left, operator, right }) {
+        if (left.type !== "MemberExpression") return;
+        const name = propertyName(left);
+        if (name !== undefined && types.declaredOn(left.object).has(name))
+          judge(left, name, operator === "=" ? right : undefined);
       },
       "Property > .value": (node) => {
         if (node.parent.parent.type === "ObjectExpression") judgePassed(node);
