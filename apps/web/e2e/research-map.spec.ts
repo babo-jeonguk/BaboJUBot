@@ -8,6 +8,7 @@ import {
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { settledBoxes } from "./support/layout.ts";
+import { drawnPath, drawnTogether, readCurves } from "./support/map-curves.ts";
 import { heldRoutes } from "./support/route-work.ts";
 import {
   awaitedLater,
@@ -22,33 +23,6 @@ async function openMap(owner: TieredOwner, page: Page, path: string) {
     page.getByRole("heading", { name: "연구 지도", level: 1 })
   ).toBeVisible();
 }
-
-type Curves = { faint: number[]; strong: number[] };
-
-/** 연결 하나를 그린 두 경로(정적 레이어의 연한 것, 그 위의 진한 것)의 좌표를 한 번에 읽는다. 아직 그리지 않은 경로는 빈 목록이다. */
-const readCurves = (page: Page, layer: string, ids: string[]) =>
-  page.evaluate(
-    ({ layer, ids }) =>
-      ids.map((id) => {
-        const numbers = (selector: string) =>
-          (document.querySelector(selector)?.getAttribute("d") ?? "")
-            .match(/-?[\d.]+/g)
-            ?.map(Number) ?? [];
-        return {
-          faint: numbers(`svg.${layer} path[data-id="${id}"]`),
-          strong: numbers(
-            `.react-flow__edge[data-id="${id}"] path.react-flow__edge-path`
-          ),
-        };
-      }),
-    { layer, ids }
-  );
-
-/** 두 경로가 모두 그려졌고 좌표마다 반 픽셀 안에서 같다. */
-const drawnTogether = ({ faint, strong }: Curves) =>
-  strong.length > 0 &&
-  faint.length === strong.length &&
-  faint.every((value, i) => Math.abs(value - strong[i]!) < 0.5);
 
 /** 한 프레임에서 함께 읽은 선택 상태. `url`은 주소의 선택 노드(`?node=`)다. */
 type SelectionFrame = {
@@ -252,13 +226,7 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   // 주 연결은 노드 아래 정적 레이어에 있고, 고른 노드의 경로는 그 위에 같은 경로로 진하게 겹쳐 그린다.
   const primaryCurves = async () =>
     (await readCurves(page, "rm-layer", [`primary:${childId}`]))[0]!;
-  // 두 경로는 그리는 때가 달라 자리 잡을 때까지 둘 다 다시 읽는다.
-  await expect
-    .poll(async () => {
-      const curves = await primaryCurves();
-      return drawnTogether(curves) ? "drawn together" : curves;
-    })
-    .toBe("drawn together");
+  await drawnPath(primaryCurves);
 
   await panel
     .getByLabel("제목", { exact: true })
@@ -276,7 +244,7 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(history).toContainText("상태 제안됨 → 진행 중");
 
   // 주 부모가 바뀌면 지도 질의를 다시 받아 노드를 새로 배치한다. 그 전의 연결 경로를 기억해 두고 바뀐 뒤에 잰다.
-  const pathBefore = (await primaryCurves()).faint;
+  const pathBefore = await drawnPath(primaryCurves);
   await panel.getByRole("button", { name: "주 부모 변경" }).click();
   await panel.getByLabel("새 주 부모 검색").fill("정리 2");
   await panel.getByRole("option", { name: /연구 문제 정리 2/ }).click();
@@ -292,9 +260,12 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect
     .poll(async () => {
       const { faint } = await primaryCurves();
-      return faint.length > 0 && !isDeepStrictEqual(faint, pathBefore);
+      return faint.points.length > 0 &&
+        !isDeepStrictEqual(faint.points, pathBefore)
+        ? "moved"
+        : faint;
     })
-    .toBe(true);
+    .toBe("moved");
 
   const [before] = await settledBoxes([first]);
   await panel.getByRole("button", { name: "보조 연결" }).click();
@@ -562,7 +533,8 @@ test("parallel secondary links between the same two nodes are drawn apart and li
         links.map((l) => l.id)
       );
       return {
-        apart: new Set(curves.map(({ strong }) => strong.join(" "))).size,
+        apart: new Set(curves.map(({ strong }) => strong.points.join(" ")))
+          .size,
         torn: curves.filter((pair) => !drawnTogether(pair)),
       };
     })
