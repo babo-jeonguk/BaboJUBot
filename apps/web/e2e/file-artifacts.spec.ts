@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
+import { test } from "./support/owner.ts";
 
 async function openArtifactsFixture(
   page: Page,

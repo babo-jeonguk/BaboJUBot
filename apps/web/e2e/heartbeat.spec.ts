@@ -1,10 +1,12 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { goalInput } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
+import { test } from "./support/owner.ts";
 
 test("the owner turns an agent's heartbeat on, changes its interval, sees the next heartbeat in another tab, and turns it off", async ({
   page,
   context,
+  owner,
 }) => {
   const created = await page.request.post("/api/organizations", {
     data: { name: "heartbeat E2E 조직", ...goalInput },
@@ -16,10 +18,10 @@ test("the owner turns an agent's heartbeat on, changes its interval, sees the ne
   };
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
   const path = `/orgs/${org.id}/agents/${leadId}`;
-  await openWithLiveEvents(page, path);
+  await openWithLiveEvents(owner, page, path);
   const other = await context.newPage();
   await other.setViewportSize({ width: 390, height: 844 });
-  await openWithLiveEvents(other, path);
+  await openWithLiveEvents(owner, other, path);
 
   const section = (p: Page) => p.getByRole("region", { name: "Heartbeat" });
   const toggle = (p: Page) =>

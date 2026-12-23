@@ -2,14 +2,13 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type APIRequestContext } from "@playwright/test";
+import type { JSONReportTestResult } from "@playwright/test/reporter";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { entryState } from "@babojubot/process/test-support";
-import { tieredTest } from "./owner.ts";
+import { test } from "./owner.ts";
 import { resultsOf, runPlaywright } from "./playwright-run.ts";
 import type { Entry } from "./shared-settings-run/fixture.ts";
-import { readSettings, settleMs } from "./shared-settings.ts";
-
-const test = tieredTest("process");
+import { readSettings } from "./shared-settings.ts";
 
 // fixture 정리는 테스트가 끝난 뒤에 돌므로, `sharedSettings`를 쓰는 테스트 하나를 안쪽 Playwright 실행(shared-settings-run/)으로 띄우고 바깥 테스트가 결과·기록과 정리 뒤 설정을 본다.
 // 안쪽 실행은 이 E2E의 화면·API 서버를 같이 쓰고, 바깥 E2E는 테스트 하나씩 돌므로(playwright.config.ts `workers`) 그동안 전역 설정이 바뀌지 않는다.
@@ -47,13 +46,18 @@ async function runCheck(owner: TieredOwner, file: string, baseURL: string) {
   return { code, output, result: tests[0]!.results[0]!, log };
 }
 
-/** 기록 가운데 실패: 안쪽 시험이 일부러 낸 실패와 전역 설정 fixture가 낸 실패(fixture.ts). */
+/** 기록 가운데 안쪽 시험이 일부러 낸 실패(fixture.ts). */
 const failuresIn = (log: Entry[]) =>
-  log.filter(
-    (entry) =>
-      entry.step === "failed on purpose" ||
-      entry.step === "settings fixture failed"
-  );
+  log.filter(({ step }) => step === "failed on purpose");
+
+/** 안쪽 시험의 회차(본문 뒤의 정리)가 낸 실패의 식별 값(owner.ts의 `test-round` 기록). */
+const cleanupFailures = ({ annotations }: JSONReportTestResult) =>
+  annotations
+    .filter(({ type }) => type === "test-round")
+    .flatMap(
+      ({ description }) =>
+        (JSON.parse(description!) as { failures: string[] }).failures
+    );
 
 async function expectSettingsAsBefore(
   request: APIRequestContext,
@@ -97,6 +101,7 @@ test("a test that fails while a settings save is held keeps only its own failure
   expect(failuresIn(log), output).toEqual([
     { step: "failed on purpose", detail: { code: "MID_SAVE_BODY" } },
   ]);
+  expect(cleanupFailures(result), output).toEqual([]);
   expect(result.status, output).toBe("failed");
   expect(code, output).toBe(1);
   await expectSettingsAsBefore(request, before, output);
@@ -138,18 +143,9 @@ test("a test whose sent settings save never gets a reply fails its cleanup in ti
     "stuck-save.check.ts",
     baseURL!
   );
-  // 정리는 응답을 시한(10초) 안에서만 기다리고 그 사실 하나로 실패한다. 응답을 다시 기다려 멈추면 안쪽 시한(60초)에 걸려 다른 오류가 된다.
+  // 정리는 응답을 놓기 하나의 상한 안에서만 기다리고 그 사실 하나로 실패한다. 뒤의 되돌리기는 모두 한다.
   expect(result.errors, output).toHaveLength(1);
-  expect(failuresIn(log), output).toEqual([
-    {
-      step: "settings fixture failed",
-      failure: {
-        kind: "TimeoutFailure",
-        what: "the settings changes this test sent did not end",
-        ms: settleMs,
-      },
-    },
-  ]);
+  expect(cleanupFailures(result), output).toEqual(["SettingsWriteFailure"]);
   expect(result.status, output).toBe("failed");
   expect(code, output).toBe(1);
   expect(log, output).toContainEqual({
@@ -175,11 +171,8 @@ test("a test whose defaults cannot be restored still restores the other settings
   expect(result.errors, output).toHaveLength(1);
   expect(failuresIn(log), output).toEqual([
     { step: "failed on purpose", detail: refused },
-    {
-      step: "settings fixture failed",
-      failure: { kind: "IntendedCheckFailure", detail: refused },
-    },
   ]);
+  expect(cleanupFailures(result), output).toEqual(["IntendedCheckFailure"]);
   expect(result.status, output).toBe("failed");
   expect(code, output).toBe(1);
   expect(log, output).toEqual(

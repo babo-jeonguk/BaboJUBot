@@ -1,10 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
-import { tieredTest } from "./owner.ts";
+import { test } from "./owner.ts";
 import { resultsOf, runPlaywright } from "./playwright-run.ts";
-
-const test = tieredTest("process");
 
 const childConfig = fileURLToPath(
   new URL("./tiered-owner-run/playwright.config.ts", import.meta.url)

@@ -63,7 +63,7 @@ test("the global settings show each connection's readiness with a recheck, and a
   owner,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await openWithLiveEvents(page, "/settings");
+  await openWithLiveEvents(owner, page, "/settings");
   const providers = page.getByRole("region", { name: "프로바이더" });
   const row = (name: string) =>
     providers.getByRole("listitem", { name, exact: true });
@@ -117,6 +117,7 @@ test("the global settings show each connection's readiness with a recheck, and a
 
 test("the composer draws steer only for a Lead run whose provider can steer, and a steered message joins the transcript", async ({
   page,
+  owner,
 }) => {
   const steerless = await createOrganization(
     page,
@@ -124,7 +125,7 @@ test("the composer draws steer only for a Lead run whose provider can steer, and
     "fake-2"
   );
   await holdLead(page, steerless);
-  await openWithLiveEvents(page, `/orgs/${steerless.id}/chat`);
+  await openWithLiveEvents(owner, page, `/orgs/${steerless.id}/chat`);
   const input = page.getByLabel("Lead에게 보낼 메시지");
   const interrupt = page.getByRole("button", { name: "중단하고 보내기" });
   const queue = page.getByRole("button", { name: "줄 세우기" });
@@ -140,7 +141,7 @@ test("the composer draws steer only for a Lead run whose provider can steer, and
 
   const steering = await createOrganization(page, "끼워 넣기 조직", "fake");
   await holdLead(page, steering, "끼워 넣기 연습");
-  await openWithLiveEvents(page, `/orgs/${steering.id}/chat`);
+  await openWithLiveEvents(owner, page, `/orgs/${steering.id}/chat`);
   await expect(page.getByRole("button", { name: "실행 중단" })).toBeVisible(
     runs
   );
@@ -166,10 +167,11 @@ test("the composer draws steer only for a Lead run whose provider can steer, and
 
 test("the run detail shows each usage figure with units, unreported ones apart, and the cost as an estimate", async ({
   page,
+  owner,
 }) => {
   const org = await createOrganization(page, "사용량 조직", "fake");
   const [run] = await org.runList();
-  await openWithLiveEvents(page, `/orgs/${org.id}/runs/${run!.id}`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/runs/${run!.id}`);
   const usage = page.getByRole("region", { name: "사용량" });
   await expect(usage.getByTestId("usage-입력")).toHaveText("1,234 토큰");
   await expect(usage.getByTestId("usage-출력")).toHaveText("56 토큰");

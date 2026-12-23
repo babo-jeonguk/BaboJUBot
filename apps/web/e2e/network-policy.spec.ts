@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { goalInput } from "./support/organization.ts";
+import { test } from "./support/owner.ts";
 
 test("the owner adds and removes an allowed destination in settings, and a vague name is not saved", async ({
   page,

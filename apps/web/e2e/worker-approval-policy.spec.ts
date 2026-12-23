@@ -1,10 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   firstApprovalId,
   goalInput,
   inboxOrganizationLinks,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
+import { test } from "./support/owner.ts";
 
 async function openInbox(page: Page) {
   const button = page
@@ -19,15 +20,15 @@ const runs = { timeout: 20_000 };
 test("the owner turns on the worker approval policy in settings, sees it in another tab, and decides the Lead's worker requests from the Inbox", async ({
   page,
   context,
+  owner,
 }) => {
-  test.setTimeout(120_000);
   const name = "작업자 정책 E2E 조직";
   const created = await page.request.post("/api/organizations", {
     data: { name, ...goalInput },
   });
   const org = (await created.json()) as { id: string };
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
-  const approvalId = await firstApprovalId(page.request, org.id);
+  const approvalId = await firstApprovalId(owner, page.request, org.id);
   await page.request.post(api(`/approvals/${approvalId}/decision`), {
     data: { decision: "approve" },
   });
@@ -39,10 +40,10 @@ test("the owner turns on the worker approval policy in settings, sees it in anot
   };
   await expect.poll(workerCount, runs).toBe(2);
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/settings`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/settings`);
   const other = await context.newPage();
   await other.setViewportSize({ width: 390, height: 844 });
-  await openWithLiveEvents(other, `/orgs/${org.id}/settings`);
+  await openWithLiveEvents(owner, other, `/orgs/${org.id}/settings`);
   const policy = (p: Page) =>
     p
       .getByRole("region", { name: "승인 정책" })

@@ -1,7 +1,9 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { firstApprovalId, goalInput } from "./support/organization.ts";
 import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow, settledBoxes } from "./support/layout.ts";
+import { test } from "./support/owner.ts";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 
 /** 스크린샷을 남길 곳. 지정하면 조직도·꾸미기 창을 찍는다(사람이 보는 확인용이며 비교하지 않는다). */
 const shots = process.env.E2E_SHOTS;
@@ -22,13 +24,13 @@ const shot = async (page: Page, name: string) => {
 
 type Org = { id: string; agents: { id: string; role: string; name: string }[] };
 
-async function teamOrganization(page: Page, name: string) {
+async function teamOrganization(owner: TieredOwner, page: Page, name: string) {
   const created = await page.request.post("/api/organizations", {
     data: { name, ...goalInput },
   });
   const { id } = (await created.json()) as Org;
   const api = (path: string) => `/api/organizations/${id}${path}`;
-  const approvalId = await firstApprovalId(page.request, id);
+  const approvalId = await firstApprovalId(owner, page.request, id);
   const decided = await page.request.post(
     api(`/approvals/${approvalId}/decision`),
     { data: { decision: "approve" } }
@@ -42,13 +44,14 @@ async function teamOrganization(page: Page, name: string) {
 test("the owner sees the team as an org chart, renames a worker and customizes its face while another tab follows", async ({
   page,
   context,
+  owner,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const org = await teamOrganization(page, "조직도 E2E 조직");
+  const org = await teamOrganization(owner, page, "조직도 E2E 조직");
   const lead = org.agents.find((a) => a.role === "lead")!;
   const [worker, other] = org.agents.filter((a) => a.role === "worker");
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/agents`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents`);
   const chart = page.getByRole("region", { name: "조직도" });
   await expect(chart).toContainText("작업자 2명");
   const node = (name: string | RegExp) =>
@@ -76,7 +79,7 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
   await shot(page, "org-chart-1440");
 
   const watcher = await context.newPage();
-  await openWithLiveEvents(watcher, `/orgs/${org.id}/agents`);
+  await openWithLiveEvents(owner, watcher, `/orgs/${org.id}/agents`);
   const watched = watcher.getByRole("region", { name: "조직도" });
   await expect(watched).toContainText(worker!.name);
 
@@ -159,10 +162,11 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
 
 test("the org chart stacks the team under the Lead at 390px without overflowing, and faces hold still with reduced motion", async ({
   page,
+  owner,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  const org = await teamOrganization(page, "좁은 조직도 E2E 조직");
+  const org = await teamOrganization(owner, page, "좁은 조직도 E2E 조직");
   const lead = org.agents.find((a) => a.role === "lead")!;
   const workers = org.agents.filter((a) => a.role === "worker");
 

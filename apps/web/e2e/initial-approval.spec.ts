@@ -1,7 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
 import { inboxOrganizationLinks, runsSettled } from "./support/organization.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
+import { test } from "./support/owner.ts";
 
 async function openInbox(page: Page) {
   const button = page
@@ -13,6 +14,7 @@ async function openInbox(page: Page) {
 
 test("the owner reviews the initial research request from the Inbox, asks for changes, approves the resubmission and sees the team with their own copies", async ({
   page,
+  owner,
 }) => {
   const name = "승인 E2E 조직";
   const created = await page.request.post("/api/organizations", {
@@ -24,8 +26,8 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   });
   const org = (await created.json()) as { id: string };
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
-  await runsSettled(page.request, org.id);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
+  await runsSettled(owner, page.request, org.id);
   await expect(
     page.getByRole("list", { name: "대화" }).locator('[data-author="agent"]')
   ).toContainText("초기 연구 승인을 요청했습니다");
@@ -167,9 +169,10 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
 
 test("an organization created with empty completion criteria gets the Lead's proposal, which the owner approves from the Inbox", async ({
   page,
+  owner,
 }) => {
   const name = "기준 제안 E2E 조직";
-  await openWithLiveEvents(page, "/");
+  await openWithLiveEvents(owner, page, "/");
   await page
     .getByRole("navigation", { name: "연구 조직" })
     .getByRole("button", { name: "새 연구 조직" })
@@ -181,7 +184,7 @@ test("an organization created with empty completion criteria gets the Lead's pro
   await dialog.getByRole("button", { name: "만들기" }).click();
   await expect(page).toHaveURL(/\/orgs\/[0-9a-f-]{36}\/chat$/);
   const orgId = new URL(page.url()).pathname.split("/")[2]!;
-  await runsSettled(page.request, orgId);
+  await runsSettled(owner, page.request, orgId);
   await expect(
     page.getByRole("list", { name: "대화" }).locator('[data-author="agent"]')
   ).toContainText("제가 제안한 완료 기준");

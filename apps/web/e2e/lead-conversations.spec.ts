@@ -35,13 +35,14 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
     );
   };
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   await expect(page.getByRole("heading", { name: "기본 대화" })).toBeVisible();
-  await runsSettled(page.request, org.id);
+  await runsSettled(owner, page.request, org.id);
   await expect(thread(page).locator('[data-author="agent"]')).toContainText(
     "초기 연구 승인을 요청했습니다"
   );
   await messageAnswered(
+    owner,
     page.request,
     org.id,
     await send(page, "기본 대화의 질문입니다")
@@ -53,7 +54,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   ).toBeVisible();
 
   const other = await context.newPage();
-  await openWithLiveEvents(other, `/orgs/${org.id}/chat`);
+  await openWithLiveEvents(owner, other, `/orgs/${org.id}/chat`);
   await expect(listOf(other).getByRole("link")).toHaveText(
     [/새 대화/, /기본 대화/],
     pageLoad
@@ -70,7 +71,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   const first = await sendingMessage(page, () => page.keyboard.press("Enter"));
   await expect(page).toHaveURL(uuidPath);
   const conversationUrl = new URL(page.url()).pathname;
-  await messageAnswered(page.request, org.id, first);
+  await messageAnswered(owner, page.request, org.id, first);
   await expect(
     page.getByRole("heading", { name: "학습 데이터 후보를 비교해 주세요" })
   ).toBeVisible();
@@ -100,6 +101,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
     .click();
   await expect(other).toHaveURL(conversationUrl);
   await messageAnswered(
+    owner,
     page.request,
     org.id,
     await send(page, "라이선스도 같이 봐 주세요")
@@ -122,7 +124,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
     name: /평가 지표를 정리해 주세요/,
   });
   const unread = unseen.getByTestId("conversation-unread");
-  await messageAnswered(page.request, org.id, unseenMessage);
+  await messageAnswered(owner, page.request, org.id, unseenMessage);
   await expect(unread).toBeVisible();
 
   // 읽음 기록보다 먼저 서버 상태(읽지 않음)를 받은 목록 조회가 읽음이 화면에 반영된 뒤에야 도착하게 한다(옛 목록이 읽음을 덮으면 점이 다시 나타난다).
@@ -160,10 +162,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   );
   expect(changed.status()).toBe(200);
   // 옛 목록(읽지 않음)이 붙잡힌 뒤에 대화를 열어, 읽음 기록은 그 목록보다 늦게 서버에 닿는다.
-  await stale.arrived(
-    pageLoad.timeout,
-    "the stale conversation list was not held"
-  );
+  await owner.wait(stale.arrived, "WEB_ROUTE_ARRIVED");
   const staleRequest = staleSeen.request;
   const read = awaitedLater(
     other.waitForResponse(
@@ -208,6 +207,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
 
 test("on a narrow screen the conversation list opens from the chat header and the composer stays at the bottom", async ({
   page,
+  owner,
 }) => {
   const created = await page.request.post("/api/organizations", {
     data: { name: "좁은 화면 대화 조직", ...goalInput },
@@ -221,7 +221,7 @@ test("on a narrow screen the conversation list opens from the chat header and th
   const conversation = { id: startedMessage.conversationId };
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   await expect(listOf(page)).toBeHidden();
   await page.getByRole("button", { name: "대화 목록" }).click();
   const sheet = page.getByRole("dialog", { name: "대화 목록" });
@@ -229,7 +229,7 @@ test("on a narrow screen the conversation list opens from the chat header and th
   await sheet.getByRole("link", { name: /좁은 화면에서 이어 갈 대화/ }).click();
   await expect(sheet).toBeHidden();
   await expect(page).toHaveURL(new RegExp(`/chat/${conversation.id}$`));
-  await messageAnswered(page.request, org.id, startedMessage);
+  await messageAnswered(owner, page.request, org.id, startedMessage);
   await expect(thread(page).locator('[data-author="agent"]')).toContainText(
     "좁은 화면에서 이어 갈 대화"
   );

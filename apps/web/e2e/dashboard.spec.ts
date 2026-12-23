@@ -60,6 +60,7 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   page,
   context,
   server,
+  owner,
 }) => {
   const at = (path: string) => new URL(path, server.url).href;
   const org = await createOrganization(server.request, "대시보드 E2E 조직");
@@ -67,10 +68,10 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
     server.request,
     "옆 대시보드 E2E 조직"
   );
-  await openWithLiveEvents(page, at(`/orgs/${org.id}/dashboard`));
+  await openWithLiveEvents(owner, page, at(`/orgs/${org.id}/dashboard`));
   const home = await context.newPage();
   await home.setViewportSize({ width: 390, height: 844 });
-  await openWithLiveEvents(home, at("/"));
+  await openWithLiveEvents(owner, home, at("/"));
 
   const running = page.getByRole("region", { name: "실행 중인 에이전트" });
   await expect(running).toContainText("지금 실행 중인 에이전트가 없습니다");

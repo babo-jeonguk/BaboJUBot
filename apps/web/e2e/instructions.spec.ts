@@ -1,13 +1,15 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { goalInput } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { test } from "./support/owner.ts";
 
 type Copy = { id: string; path: string; content: string; revision: number };
 
 test("the owner edits an agent's Role copy, keeps the draft through a failure, a file switch and a conflict, and reads the old revision while another tab follows live", async ({
   page,
   context,
+  owner,
 }) => {
   const created = await page.request.post("/api/organizations", {
     data: { name: "사본 편집 E2E 조직", ...goalInput },
@@ -23,10 +25,11 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
     ((await (await page.request.get(api)).json()) as { copies: Copy[] }).copies;
   const original = (await copies()).find((c) => c.path === "AGENTS.md")!;
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/agents/${leadId}`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents/${leadId}`);
   const other = await context.newPage();
   await other.setViewportSize({ width: 390, height: 844 });
   await openWithLiveEvents(
+    owner,
     other,
     `/orgs/${org.id}/agents/${leadId}/instructions`
   );

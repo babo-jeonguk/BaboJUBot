@@ -2,9 +2,10 @@ import { expect, type Page } from "@playwright/test";
 import { test } from "./support/isolated-server.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { runsSettled } from "./support/organization.ts";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 
-async function openMarked(page: Page, path: string) {
-  await openWithLiveEvents(page, path);
+async function openMarked(owner: TieredOwner, page: Page, path: string) {
+  await openWithLiveEvents(owner, page, path);
   await page.evaluate(
     () => ((window as typeof window & { marker: number }).marker = 1)
   );
@@ -18,11 +19,12 @@ test("creating an organization with a goal opens its Lead chat, wakes the Lead a
   page,
   context,
   server,
+  owner,
 }) => {
   const watcher = await context.newPage();
   const home = new URL("/", server.url).href;
-  await openMarked(watcher, home);
-  await openMarked(page, home);
+  await openMarked(owner, watcher, home);
+  await openMarked(owner, page, home);
 
   await expect(
     page.getByRole("main").getByText("아직 연구 조직이 없습니다")
@@ -51,6 +53,7 @@ test("creating an organization with a goal opens its Lead chat, wakes the Lead a
       .getByRole("link", { name: "Research Lead", exact: true })
   ).toBeVisible();
   await runsSettled(
+    owner,
     server.request,
     new URL(page.url()).pathname.split("/")[2]!
   );

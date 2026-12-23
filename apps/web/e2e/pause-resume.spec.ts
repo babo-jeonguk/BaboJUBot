@@ -1,6 +1,7 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { goalInput, leadComposer } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
+import { test } from "./support/owner.ts";
 
 const runs = { timeout: 20_000 };
 
@@ -36,12 +37,13 @@ async function createOrganization(page: Page, name: string) {
 test("the owner pauses the organization from the dashboard, sees it in another tab, and resumes it to deliver what waited", async ({
   page,
   context,
+  owner,
 }) => {
   const org = await createOrganization(page, "일시정지 E2E 조직");
-  await openWithLiveEvents(page, `/orgs/${org.id}/dashboard`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/dashboard`);
   const other = await context.newPage();
   await other.setViewportSize({ width: 390, height: 844 });
-  await openWithLiveEvents(other, `/orgs/${org.id}/dashboard`);
+  await openWithLiveEvents(owner, other, `/orgs/${org.id}/dashboard`);
   const controls = (p: Page) => p.getByRole("region", { name: "조직 제어" });
 
   await controls(page)
@@ -84,10 +86,11 @@ test("the owner pauses the organization from the dashboard, sees it in another t
 
 test("stopping asks once more and then leaves every control disabled", async ({
   page,
+  owner,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const org = await createOrganization(page, "중단 E2E 조직");
-  await openWithLiveEvents(page, `/orgs/${org.id}/dashboard`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/dashboard`);
   const controls = page.getByRole("region", { name: "조직 제어" });
 
   await controls.getByRole("button", { name: /중단/ }).click();
@@ -113,9 +116,10 @@ test("stopping asks once more and then leaves every control disabled", async ({
 
 test("pausing one agent from its detail page holds its messages until it resumes", async ({
   page,
+  owner,
 }) => {
   const org = await createOrganization(page, "에이전트 일시정지 E2E 조직");
-  await openWithLiveEvents(page, `/orgs/${org.id}/agents/${org.leadId}`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents/${org.leadId}`);
   const control = page.getByRole("region", { name: "에이전트 제어" });
 
   await control.getByRole("button", { name: /에이전트 일시정지/ }).click();
@@ -160,15 +164,16 @@ const latestRun = async (page: Page, org: { api: (path: string) => string }) =>
 
 test("the Lead chat composer follows the Lead: send when idle, stop while running, interrupt-and-send or queue with text", async ({
   page,
+  owner,
 }) => {
   const org = await createOrganization(page, "입력창 버튼 E2E 조직");
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const input = page.getByLabel("Lead에게 보낼 메시지");
   const send = page.getByRole("button", { name: "보내기", exact: true });
   const stop = page.getByRole("button", { name: "실행 중단" });
   const interrupt = page.getByRole("button", { name: "중단하고 보내기" });
   const queue = page.getByRole("button", { name: "줄 세우기" });
-  const owner = page.locator('[data-author="owner"]');
+  const ownerMessages = page.locator('[data-author="owner"]');
 
   await expect(send).toBeDisabled();
   await expect(stop).toHaveCount(0);
@@ -177,14 +182,14 @@ test("the Lead chat composer follows the Lead: send when idle, stop while runnin
   await holdLead(page, org);
   await expect(stop).toBeVisible(runs);
   await expect(send).toHaveCount(0);
-  await expect(owner.getByText("실행 유지 연습")).toHaveCount(1);
-  const messagesBefore = await owner.count();
+  await expect(ownerMessages.getByText("실행 유지 연습")).toHaveCount(1);
+  const messagesBefore = await ownerMessages.count();
   await stop.click();
   await expect(send).toBeVisible(runs);
   await expect
     .poll(() => latestRun(page, org), runs)
     .toMatchObject({ status: "cancelled", cancelReason: "owner_interrupt" });
-  await expect(owner).toHaveCount(messagesBefore);
+  await expect(ownerMessages).toHaveCount(messagesBefore);
   const events = (await (
     await page.request.get(org.api("/events"))
   ).json()) as { type: string; payload: { messageId?: string | null } }[];
@@ -206,9 +211,9 @@ test("the Lead chat composer follows the Lead: send when idle, stop while runnin
   await input.fill("다음에 할 일 둘");
   await queue.click();
   await expect(queued.getByText("다음에 할 일 둘")).toBeVisible();
-  await expect(owner.getByText(/다음에 할 일/)).toHaveCount(0);
+  await expect(ownerMessages.getByText(/다음에 할 일/)).toHaveCount(0);
   await expect(stop).toBeVisible();
-  await expect(owner.getByText("중단하고 보냄")).toHaveCount(0);
+  await expect(ownerMessages.getByText("중단하고 보냄")).toHaveCount(0);
   expect(await latestRun(page, org)).toMatchObject({
     status: "running",
     cancelReason: null,
@@ -228,13 +233,12 @@ test("the Lead chat composer follows the Lead: send when idle, stop while runnin
   await page.unrouteAll({ behavior: "wait" });
 
   await interrupt.click();
-  await expect(owner.getByText("중단하고 보냄")).toHaveCount(1);
+  await expect(ownerMessages.getByText("중단하고 보냄")).toHaveCount(1);
   await expect(input).toHaveValue("");
   // 더해지는 넷은 두 번째 실행 유지 부탁, 줄 선 메시지 둘, 중단하고 보낸 메시지다.
-  await expect(owner.getByRole("link", { name: "✓ 전달됨" })).toHaveCount(
-    messagesBefore + 4,
-    runs
-  );
+  await expect(
+    ownerMessages.getByRole("link", { name: "✓ 전달됨" })
+  ).toHaveCount(messagesBefore + 4, runs);
   await expect(queued).toHaveCount(0);
   await expect(send).toBeVisible(runs);
   const order = await deliveryOrder(page, org);
@@ -268,14 +272,15 @@ async function deliveryOrder(
 
 test("queued messages wait above the composer where the owner can edit one in place, pull one back, cancel one, or send one now", async ({
   page,
+  owner,
 }) => {
   const org = await createOrganization(page, "줄 세운 메시지 E2E 조직");
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const input = page.getByLabel("Lead에게 보낼 메시지");
   const list = page.getByRole("region", { name: /줄 세운 메시지/ });
   const queued = list.getByTestId("queued-message");
   const item = (body: string) => queued.filter({ hasText: body });
-  const owner = page.locator('[data-author="owner"]');
+  const ownerMessages = page.locator('[data-author="owner"]');
   await holdLead(page, org);
   await expect(page.getByRole("button", { name: "실행 중단" })).toBeVisible(
     runs
@@ -289,7 +294,7 @@ test("queued messages wait above the composer where the owner can edit one in pl
   }
   await expect(list.getByRole("heading")).toHaveText("줄 세운 메시지 3/20");
   await expect(queued).toHaveText(["첫 번째 줄", "두 번째 줄", "세 번째 줄"]);
-  await expect(owner.getByText(/번째 줄/)).toHaveCount(0);
+  await expect(ownerMessages.getByText(/번째 줄/)).toHaveCount(0);
 
   await item("세 번째 줄").hover();
   const edit = item("세 번째 줄").getByRole("button", { name: "고치기" });
@@ -349,25 +354,27 @@ test("queued messages wait above the composer where the owner can edit one in pl
 
   await item("세 번째 줄").hover();
   await item("세 번째 줄").getByRole("button", { name: "지금 보내기" }).click();
-  await expect(owner.filter({ hasText: "세 번째 줄" })).toContainText(
+  await expect(ownerMessages.filter({ hasText: "세 번째 줄" })).toContainText(
     "중단하고 보냄",
     runs
   );
   for (const body of ["두 번째 줄 고침", "네 번째 줄"])
     await expect(
-      owner.filter({ hasText: body }).getByRole("link", { name: "✓ 전달됨" })
+      ownerMessages
+        .filter({ hasText: body })
+        .getByRole("link", { name: "✓ 전달됨" })
     ).toBeVisible(runs);
   await expect(list).toHaveCount(0);
   const order = await deliveryOrder(page, org);
   expect(order("세 번째 줄")).toBeLessThan(order("두 번째 줄 고침\n둘째 줄"));
   expect(order("두 번째 줄 고침\n둘째 줄")).toBe(order("네 번째 줄"));
-  await expect(owner.getByTestId("message-body")).toHaveText([
+  await expect(ownerMessages.getByTestId("message-body")).toHaveText([
     "실행 유지 연습",
     "세 번째 줄",
     /^두 번째 줄 고침\s*둘째 줄$/,
     "네 번째 줄",
   ]);
-  await expect(owner.getByText("첫 번째 줄")).toHaveCount(0);
+  await expect(ownerMessages.getByText("첫 번째 줄")).toHaveCount(0);
   const events = (await (
     await page.request.get(org.api("/events"))
   ).json()) as { type: string }[];
@@ -378,9 +385,10 @@ test("queued messages wait above the composer where the owner can edit one in pl
 
 test("messages held by a paused organization wait in the queue, can be edited, withdrawn, or sent now to be delivered first after resuming", async ({
   page,
+  owner,
 }) => {
   const org = await createOrganization(page, "일시정지 줄 E2E 조직");
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   expect(
     (await page.request.post(org.api("/pause"), { data: {} })).status()
   ).toBe(200);
@@ -452,6 +460,7 @@ test("messages held by a paused organization wait in the queue, can be edited, w
 
 test("a full queue shows its count against the cap and disables sending until one is withdrawn", async ({
   page,
+  owner,
 }) => {
   const org = await createOrganization(page, "가득 찬 줄 E2E 조직");
   expect(
@@ -465,7 +474,7 @@ test("a full queue shows its count against the cap and disables sending until on
         })
       ).status()
     ).toBe(201);
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const list = page.getByRole("region", { name: /줄 세운 메시지/ });
   const queued = list.getByTestId("queued-message");
   await expect(list.getByRole("heading")).toHaveText("줄 세운 메시지 20/20");
@@ -487,6 +496,7 @@ test("a full queue shows its count against the cap and disables sending until on
 
 test("a conversation with nothing queued says the queue is full when other conversations filled the Lead's cap", async ({
   page,
+  owner,
 }) => {
   const org = await createOrganization(page, "다른 대화로 찬 줄 E2E 조직");
   expect(
@@ -516,7 +526,11 @@ test("a conversation with nothing queued says the queue is full when other conve
       ).status()
     ).toBe(201);
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat/${conversation.id}`);
+  await openWithLiveEvents(
+    owner,
+    page,
+    `/orgs/${org.id}/chat/${conversation.id}`
+  );
   await expect(page.getByTestId("queued-message")).toHaveCount(0);
   await expect(
     leadComposer(page).getByText(
@@ -531,9 +545,10 @@ test("a conversation with nothing queued says the queue is full when other conve
 
 test("the Lead chat stops taking messages when another tab stops the organization, but queued ones can still be cancelled", async ({
   page,
+  owner,
 }) => {
   const org = await createOrganization(page, "다른 탭 중단 E2E 조직");
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const input = page.getByLabel("Lead에게 보낼 메시지");
   await holdLead(page, org);
   await input.fill("중단 전에 줄 세운 메시지");

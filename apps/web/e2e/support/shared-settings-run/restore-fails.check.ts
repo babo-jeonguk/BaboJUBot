@@ -8,7 +8,7 @@ import { test } from "./fixture.ts";
 test.use({ failingPut: "/api/providers/defaults" });
 
 test("ends after changing settings whose defaults cannot be restored", async ({
-  request,
+  page,
   sharedSettings,
 }) => {
   for (const [path, data] of [
@@ -18,8 +18,8 @@ test("ends after changing settings whose defaults cannot be restored", async ({
     ],
     ["/api/providers/fake/limit", { maxConcurrentRuns: 7 }],
   ] as const)
-    expect((await request.put(path, { data })).status()).toBe(200);
-  expect(await readSettings(request), "바꾼 전역 설정").toMatchObject({
+    expect((await page.request.put(path, { data })).status()).toBe(200);
+  expect(await readSettings(page.request), "바꾼 전역 설정").toMatchObject({
     isolated: !sharedSettings.initial.isolated,
     limits: { fake: 7 },
   });

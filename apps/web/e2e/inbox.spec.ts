@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
 import {
   createSettledOrganization,
   goalInput,
@@ -6,6 +6,7 @@ import {
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
+import { test } from "./support/owner.ts";
 
 const runs = { timeout: 15_000 };
 /** 행 앞 선택 단추의 체크박스 모양. 선택 중이 아니면 조직 아바타가 보이고 이 모양은 숨는다. */
@@ -14,6 +15,7 @@ const boxOf = (row: Locator) => row.getByRole("checkbox").getByText("✓");
 test("the owner sorts failed runs and approval requests in the Inbox panel by attention, unread and archive, and another tab follows", async ({
   page,
   browser,
+  owner,
 }) => {
   const name = "Inbox E2E 조직";
   const created = await page.request.post("/api/organizations", {
@@ -25,7 +27,7 @@ test("the owner sorts failed runs and approval requests in the Inbox panel by at
       data: { body },
     });
 
-  await openWithLiveEvents(page, `/orgs/${org.id}`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}`);
   const card = page.getByRole("navigation", { name: "조직 화면" });
   await expect(
     card.getByRole("button", { name: /이 조직의 Inbox 열기 · 주의 필요 1개/ })
@@ -90,7 +92,7 @@ test("the owner sorts failed runs and approval requests in the Inbox panel by at
   await expect(failure).toContainText("읽지 않음");
 
   const other = await browser.newPage();
-  await openWithLiveEvents(other, `/orgs/${org.id}`);
+  await openWithLiveEvents(owner, other, `/orgs/${org.id}`);
   await other
     .getByRole("navigation", { name: "조직 화면" })
     .getByRole("button", { name: /이 조직의 Inbox 열기/ })
@@ -163,14 +165,15 @@ test("the owner sorts failed runs and approval requests in the Inbox panel by at
 
 test("on a phone the top bar opens the Inbox as a drawer that closes when an item is picked", async ({
   page,
+  owner,
 }) => {
   await page.setViewportSize({ width: 390, height: 800 });
   const name = "Inbox 모바일 조직";
-  const org = await createSettledOrganization(page, name);
+  const org = await createSettledOrganization(owner, page, name);
   await page.request.post(`/api/organizations/${org.id}/messages`, {
     data: { body: "실패 연습" },
   });
-  await openWithLiveEvents(page, "/");
+  await openWithLiveEvents(owner, page, "/");
 
   await page
     .getByRole("main")
@@ -192,9 +195,10 @@ test("on a phone the top bar opens the Inbox as a drawer that closes when an ite
 
 test("the Inbox detail summarizes an item without marking it read, keeps a decided item's address, and reports missing items", async ({
   page,
+  owner,
 }) => {
   const name = "Inbox 상세 조직";
-  const org = await createSettledOrganization(page, name, {
+  const org = await createSettledOrganization(owner, page, name, {
     goal: "Inbox 상세 확인",
     completionCriteria: "요약에서 결정한다",
   });
@@ -202,7 +206,7 @@ test("the Inbox detail summarizes an item without marking it read, keeps a decid
     page.request.post(`/api/organizations/${org.id}/messages`, {
       data: { body },
     });
-  await openWithLiveEvents(page, "/");
+  await openWithLiveEvents(owner, page, "/");
   await say("실패 연습");
   await page
     .getByRole("navigation", { name: "연구 조직" })
@@ -359,13 +363,14 @@ test("the Inbox detail summarizes an item without marking it read, keeps a decid
 
 test("when marking an opened item read fails, the Inbox detail says so and retries on request", async ({
   page,
+  owner,
 }) => {
   const name = "Inbox 읽음 실패 조직";
-  const org = await createSettledOrganization(page, name);
+  const org = await createSettledOrganization(owner, page, name);
   await page.request.post(`/api/organizations/${org.id}/messages`, {
     data: { body: "실패 연습" },
   });
-  await openWithLiveEvents(page, `/orgs/${org.id}`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}`);
   await page
     .getByRole("navigation", { name: "조직 화면" })
     .getByRole("button", { name: /이 조직의 Inbox 열기/ })
@@ -396,13 +401,14 @@ test("when marking an opened item read fails, the Inbox detail says so and retri
 
 test("when the read-on-open reply is lost after the server marked the item read, the Inbox detail does not claim it failed", async ({
   page,
+  owner,
 }) => {
   const name = "Inbox 읽음 응답 유실 조직";
-  const org = await createSettledOrganization(page, name);
+  const org = await createSettledOrganization(owner, page, name);
   await page.request.post(`/api/organizations/${org.id}/messages`, {
     data: { body: "실패 연습" },
   });
-  await openWithLiveEvents(page, `/orgs/${org.id}`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}`);
   await page
     .getByRole("navigation", { name: "조직 화면" })
     .getByRole("button", { name: /이 조직의 Inbox 열기/ })

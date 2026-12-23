@@ -65,7 +65,7 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
     }
   );
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/agents/${org.leadId}`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents/${org.leadId}`);
   const control = page.getByRole("region", { name: "에이전트 제어" });
   const notice = control.getByRole("status", { name: "실행 복구" });
   await expect(notice).toContainText("실행 복구가 멈췄습니다");

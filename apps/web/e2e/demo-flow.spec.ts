@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
   goalInput,
@@ -7,6 +7,7 @@ import {
   railOrganizationLink,
 } from "./support/organization.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { test } from "./support/owner.ts";
 
 async function openInbox(page: Page) {
   const button = page
@@ -22,8 +23,8 @@ const runs = { timeout: 20_000 };
 test("the demo scenario walks one organization from creation with a goal through the initial approval, worker results, pause and resume, a worker approval and the result review to final completion", async ({
   page,
   context,
+  owner,
 }) => {
-  test.setTimeout(180_000);
   const name = "데모 흐름 E2E 조직";
   const rail = page.getByRole("navigation", { name: "연구 조직" });
   const stageLink = (stage: string) =>
@@ -53,7 +54,7 @@ test("the demo scenario walks one organization from creation with a goal through
       data: { name, ...goalInput },
     });
     expect(sameName.status()).toBe(201);
-    await openWithLiveEvents(page, "/");
+    await openWithLiveEvents(owner, page, "/");
     await rail.getByRole("button", { name: "새 연구 조직" }).click();
     const dialog = page.getByRole("dialog", { name: "새 연구 조직" });
     await dialog.getByLabel("조직 이름").fill(name);
@@ -73,7 +74,7 @@ test("the demo scenario walks one organization from creation with a goal through
   });
 
   await test.step("초기 연구 승인 전에는 작업자와 작업이 없다", async () => {
-    await openWithLiveEvents(page, orgPath("/agents"));
+    await openWithLiveEvents(owner, page, orgPath("/agents"));
     await expect(workerTeam.locator("[data-agent-node]")).toHaveCount(1);
     await expect(workerTeam.getByRole("heading", { level: 1 })).toHaveText(
       "에이전트"
@@ -81,7 +82,7 @@ test("the demo scenario walks one organization from creation with a goal through
     await expect(workerTeam.getByTestId("org-chart-text")).toContainText(
       "작업자 0명"
     );
-    await openWithLiveEvents(watcher, orgPath("/tasks"));
+    await openWithLiveEvents(owner, watcher, orgPath("/tasks"));
     await expect(watcher.getByRole("main")).toContainText(
       "아직 작업이 없습니다"
     );
@@ -190,7 +191,7 @@ test("the demo scenario walks one organization from creation with a goal through
   });
 
   await test.step("조직을 일시정지하고 작업자 추가를 부탁하면 메시지가 재개를 기다린다", async () => {
-    await openWithLiveEvents(page, orgPath("/dashboard"));
+    await openWithLiveEvents(owner, page, orgPath("/dashboard"));
     await controls.getByRole("button", { name: /일시정지/ }).click();
     await expect(page.getByTestId("org-stage")).toHaveAttribute(
       "title",
@@ -211,7 +212,7 @@ test("the demo scenario walks one organization from creation with a goal through
   });
 
   await test.step("재개하면 Lead가 부탁을 받아 작업자 추가 승인을 요청하고, 팀은 승인 전까지 그대로다", async () => {
-    await openWithLiveEvents(page, orgPath("/dashboard"));
+    await openWithLiveEvents(owner, page, orgPath("/dashboard"));
     await controls.getByRole("button", { name: /재개/ }).click();
     await expect(stageLink("연구 진행")).toBeVisible();
 
@@ -242,7 +243,7 @@ test("the demo scenario walks one organization from creation with a goal through
   });
 
   await test.step("Lead에게 결과 제출을 부탁하고 결과 검토에서 요약·완료 기준·근거를 본다", async () => {
-    await openWithLiveEvents(page, orgPath("/chat"));
+    await openWithLiveEvents(owner, page, orgPath("/chat"));
     await send("결과 제출 부탁해요");
     await expect(leadSaid("근거 산출물 2개와 함께 제출했습니다")).toHaveCount(
       1,

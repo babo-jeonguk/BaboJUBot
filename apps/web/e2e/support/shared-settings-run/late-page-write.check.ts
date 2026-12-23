@@ -1,4 +1,4 @@
-import type { APIRequestContext, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { openWithLiveEvents } from "../live-events.ts";
 import { record, test as base } from "./fixture.ts";
 
@@ -35,35 +35,30 @@ async function sendFromPage(page: Page) {
 }
 
 const test = base.extend({
-  request: async ({ request, page }, use) => {
+  settingsRequest: async ({ page, settingsRequest }, use) => {
     let restoring = false;
     let sentFromPage = false;
-    await use(
-      new Proxy(request, {
-        get(target, key) {
-          if (key === "put")
-            return (...args: Parameters<APIRequestContext["put"]>) => {
-              restoring = true;
-              return target.put(...args);
-            };
-          if (key === "get")
-            return async (...args: Parameters<APIRequestContext["get"]>) => {
-              const response = await target.get(...args);
-              if (restoring && !sentFromPage) {
-                sentFromPage = true;
-                await sendFromPage(page);
-              }
-              return response;
-            };
-          const value: unknown = Reflect.get(target, key);
-          return typeof value === "function" ? value.bind(target) : value;
-        },
-      })
-    );
+    await use({
+      put: (...args) => {
+        restoring = true;
+        return settingsRequest.put(...args);
+      },
+      get: async (...args) => {
+        const response = await settingsRequest.get(...args);
+        if (restoring && !sentFromPage) {
+          sentFromPage = true;
+          await sendFromPage(page);
+        }
+        return response;
+      },
+    });
   },
 });
 
-test("ends while the page still sends a settings change", async ({ page }) => {
+test("ends while the page still sends a settings change", async ({
+  owner,
+  page,
+}) => {
   // 본문은 설정을 바꾸지 않는다. 시작 전 값은 fixture가 읽어 두었다.
-  await openWithLiveEvents(page, "/settings");
+  await openWithLiveEvents(owner, page, "/settings");
 });

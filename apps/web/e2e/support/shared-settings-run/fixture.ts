@@ -1,11 +1,12 @@
 import { appendFileSync } from "node:fs";
-import { TimeoutFailure } from "@babojubot/process";
-import { expect, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { openWithLiveEvents } from "../live-events.ts";
 import {
   holdSharedSettings,
   readSettings,
   test as base,
+  type SettingsRequest,
   type SharedSettings,
 } from "../shared-settings.ts";
 
@@ -33,23 +34,6 @@ export class IntendedCheckFailure extends Error {
   }
 }
 
-/** 전역 설정 fixture가 낸 실패의 기록. 아는 실패는 그 값을, 모르는 실패는 class 이름만 남긴다. */
-type FailureRecord =
-  | { kind: "TimeoutFailure"; what: string; ms: number }
-  | { kind: "IntendedCheckFailure"; detail: IntendedCheckDetail }
-  | { kind: "other"; name: string };
-
-function failureRecord(failure: unknown): FailureRecord {
-  if (failure instanceof TimeoutFailure)
-    return { kind: "TimeoutFailure", what: failure.what, ms: failure.ms };
-  if (failure instanceof IntendedCheckFailure)
-    return { kind: "IntendedCheckFailure", detail: failure.detail };
-  return {
-    kind: "other",
-    name: failure instanceof Error ? failure.constructor.name : typeof failure,
-  };
-}
-
 /** 안쪽 실행이 바깥 시험(../shared-settings.spec.ts)에 남기는 기록 한 줄. 일어난 차례대로 적는다. */
 export type Entry =
   | { step: "api put"; path: string }
@@ -61,9 +45,7 @@ export type Entry =
       thresholdTokens: number | undefined;
     }
   /** 안쪽 시험이 일부러 낸 실패. 던지는 곳이 남긴다. */
-  | { step: "failed on purpose"; detail: IntendedCheckDetail }
-  /** 전역 설정 fixture(시작 값 읽기·정리)가 낸 실패. fixture가 받아 남기고 그대로 던진다. */
-  | { step: "settings fixture failed"; failure: FailureRecord };
+  | { step: "failed on purpose"; detail: IntendedCheckDetail };
 
 export function record(entry: Entry) {
   appendFileSync(
@@ -78,47 +60,33 @@ export function failOnPurpose(detail: IntendedCheckDetail) {
   return new IntendedCheckFailure(detail);
 }
 
-// `sharedSettings` fixture는 `request`로 되돌린다. API로 보낸 PUT을 차례대로 적어, 되돌리기가 화면의 늦은 저장보다 뒤였는지
-// 바깥 시험이 확인한다. `failingPut`을 주면 그 경로의 PUT을 서버에 보내지 않고 실패시킨다(되돌리기 하나가 실패하는 정리).
-export const test = base.extend<{ failingPut: string | undefined }>({
+type SettingsFixtures = {
+  failingPut: string | undefined;
+  /** 전역 설정의 시작 값을 읽고 되돌리는 요청. */
+  settingsRequest: SettingsRequest;
+};
+
+// 되돌리기 PUT을 차례대로 적어, 되돌리기가 화면의 늦은 저장보다 뒤였는지 바깥 시험이 확인한다. `failingPut`을 주면 그 경로의 PUT을
+// 서버에 보내지 않고 실패시킨다(되돌리기 하나가 실패하는 정리). 정리의 실패는 회차의 기록(`test-round`)으로 바깥 시험에 간다.
+export const test = base.extend<SettingsFixtures>({
   failingPut: [undefined, { option: true }],
-  // 공용 fixture의 몸을 그대로 쓰고, 그 실패를 기록에 남긴 뒤 그대로 던진다(바깥 시험이 러너 보고의 글 대신 이 기록을 본다).
-  // 함수로 덮어쓰면 공용 정의의 선택(`auto`, `timeout: 0`)을 이어받는다.
-  sharedSettings: async ({ page, request }, use) => {
-    try {
-      await holdSharedSettings(page, request, use);
-    } catch (failure) {
-      record({
-        step: "settings fixture failed",
-        failure: failureRecord(failure),
-      });
-      throw failure;
-    }
-  },
-  request: async ({ request, failingPut }, use) => {
-    await use(
-      new Proxy(request, {
-        get(target, key) {
-          if (key === "put")
-            return (...args: Parameters<APIRequestContext["put"]>) => {
-              record({ step: "api put", path: String(args[0]) });
-              if (String(args[0]) === failingPut)
-                return Promise.reject(
-                  failOnPurpose({ code: "PUT_REFUSED", path: failingPut })
-                );
-              return target.put(...args);
-            };
-          const value: unknown = Reflect.get(target, key);
-          return typeof value === "function" ? value.bind(target) : value;
-        },
-      })
-    );
-  },
+  settingsRequest: async ({ page, failingPut }, use) =>
+    use({
+      get: (...args) => page.request.get(...args),
+      put: async (path, options) => {
+        record({ step: "api put", path: String(path) });
+        if (path === failingPut)
+          throw failOnPurpose({ code: "PUT_REFUSED", path: failingPut });
+        return page.request.put(path, options);
+      },
+    }),
+  sharedSettings: async ({ owner, page, settingsRequest }, use) =>
+    use(await holdSharedSettings(owner, page, settingsRequest)),
 });
 
 export async function leaveSettingsMidSave(
+  owner: TieredOwner,
   page: Page,
-  request: APIRequestContext,
   sharedSettings: SharedSettings
 ) {
   const changes: [string, unknown][] = [
@@ -137,9 +105,9 @@ export async function leaveSettingsMidSave(
     ["/api/providers/fake/limit", { maxConcurrentRuns: 7 }],
   ];
   for (const [path, data] of changes)
-    expect((await request.put(path, { data })).status()).toBe(200);
+    expect((await page.request.put(path, { data })).status()).toBe(200);
   // 성공 응답만으로는 저장됐는지 모르고, 저장되지 않았으면 되돌리기를 시험하지 못한다.
-  expect(await readSettings(request), "바꾼 전역 설정").toMatchObject({
+  expect(await readSettings(page.request), "바꾼 전역 설정").toMatchObject({
     leadDefault: { provider: "fake-2", model: "fake-2-max" },
     workerDefault: { provider: "fake-2", model: null },
     compaction: { thresholdTokens: 300000, ratio: 0.8 },
@@ -147,7 +115,7 @@ export async function leaveSettingsMidSave(
     limits: { fake: 7 },
   });
 
-  await openWithLiveEvents(page, "/settings");
+  await openWithLiveEvents(owner, page, "/settings");
   const form = page.getByRole("form", { name: "기본 프로바이더" });
   const threshold = form.getByRole("spinbutton", { name: "압축 기준" });
   await expect(threshold).toHaveValue("300000");

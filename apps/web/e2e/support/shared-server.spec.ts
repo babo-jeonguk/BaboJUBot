@@ -4,12 +4,10 @@ import { expect } from "@playwright/test";
 import type { JSONReport } from "@playwright/test/reporter";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { entryState } from "@babojubot/process/test-support";
-import { tieredTest } from "./owner.ts";
+import { test } from "./owner.ts";
 import { resultsOf, runPlaywright } from "./playwright-run.ts";
 import { alive } from "./server-process.ts";
 import { readState, type SharedRunState } from "./shared-server-run/state.ts";
-
-const test = tieredTest("process");
 
 const config = fileURLToPath(
   new URL("./shared-server-run/playwright.config.ts", import.meta.url)

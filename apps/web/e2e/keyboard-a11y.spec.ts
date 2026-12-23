@@ -1,18 +1,14 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { test } from "./support/owner.ts";
-import {
-  launchZoomed,
-  zoomedCloseMs,
-  zoomedLaunchMs,
-} from "./support/browser-zoom.ts";
+import { launchZoomed } from "./support/browser-zoom.ts";
 import { lowContrastTexts } from "./support/contrast.ts";
-import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
+import { openWithLiveEvents } from "./support/live-events.ts";
 import { goalInput, railOrganizationLink } from "./support/organization.ts";
 import { test as settingsTest } from "./support/shared-settings.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 import { heldRoutes, routeWork } from "./support/route-work.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
 
 // 실제 화면 읽기 프로그램은 실행하지 않고 Chromium 접근성 트리로 확인한다.
 
@@ -79,8 +75,8 @@ async function researchingOrganization(page: Page, name: string) {
   return org;
 }
 
-async function openMap(page: Page, path: string) {
-  await openWithLiveEvents(page, path);
+async function openMap(owner: TieredOwner, page: Page, path: string) {
+  await openWithLiveEvents(owner, page, path);
   await expect(
     page.getByRole("heading", { name: "연구 지도", level: 1 })
   ).toBeVisible({ timeout: 20_000 });
@@ -99,6 +95,7 @@ const expectReadable = async (page: Page) =>
 
 test("the Lead chat transcript is a named region reached by Tab and scrolled by PageUp/PageDown, and the narrow list button tells about unread conversations until read", async ({
   page,
+  owner,
 }) => {
   const org = await createOrganization(page, "A11y chat");
   const long = Array.from(
@@ -128,7 +125,7 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
     .toEqual([longId, otherId].sort());
 
   await page.setViewportSize({ width: 390, height: 700 });
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat/${longId}`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat/${longId}`);
   const transcript = page.getByRole("region", { name: "대화 내용" });
   await expect(transcript.locator('[data-author="agent"]')).toContainText(
     "긴 대화 1번째 줄"
@@ -189,9 +186,10 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
 
 test("the dashboard bars leave the Tab order and the number table gives every date, series and unit by keyboard", async ({
   page,
+  owner,
 }) => {
   const org = await createOrganization(page, "A11y chart");
-  await openWithLiveEvents(page, `/orgs/${org.id}/dashboard`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/dashboard`);
   const chart = page.getByRole("figure", { name: "실행 시도" });
   await expect(chart.locator("[data-date]")).toHaveCount(14);
   // 막대 56개는 4개 차트 × 14일이다.
@@ -231,10 +229,11 @@ test("the dashboard bars leave the Tab order and the number table gives every da
 
 test("research map nodes move focus to the detail heading and back, the pickers work by keyboard, and the map and org chart have text alternatives", async ({
   page,
+  owner,
 }) => {
   const org = await researchingOrganization(page, "A11y map");
   await page.setViewportSize({ width: 1280, height: 900 });
-  await openMap(page, `/orgs/${org.id}/map`);
+  await openMap(owner, page, `/orgs/${org.id}/map`);
   const map = page.getByRole("application", { name: "연구 지도 그래프" });
   await expect(map).toHaveAccessibleDescription(
     /Enter나 Space로 노드를 고르면/
@@ -410,7 +409,7 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await expect(page.getByRole("button", { name: "한눈에 보기" })).toBeFocused();
   await page.unrouteAll({ behavior: "wait" });
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/agents`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents`);
   const chart = page.getByRole("application", {
     name: "에이전트 조직도 그래프",
   });
@@ -433,6 +432,7 @@ test("research map nodes move focus to the detail heading and back, the pickers 
 
 test("field errors are linked to their field and focused on submit, while server, network and decided errors stay form-level", async ({
   page,
+  owner,
 }) => {
   const org = await createOrganization(page, "A11y forms");
 
@@ -451,7 +451,11 @@ test("field errors are linked to their field and focused on submit, while server
       await route.fulfill({ response, json: body });
     }
   );
-  await openWithLiveEvents(page, `/orgs/${org.id}/approvals/${org.approvalId}`);
+  await openWithLiveEvents(
+    owner,
+    page,
+    `/orgs/${org.id}/approvals/${org.approvalId}`
+  );
   const decision = page.getByRole("region", { name: "결정" });
   const field = (i: number, part: "provider" | "model") =>
     decision.locator(`#worker-choice-${org.approvalId}-${i}-${part}`);
@@ -524,7 +528,7 @@ test("field errors are linked to their field and focused on submit, while server
     .toBe(3);
   const worker = agents.find((a) => a.role === "worker")!;
   const lead = agents.find((a) => a.role === "lead")!;
-  await openWithLiveEvents(page, `/orgs/${org.id}/agents/${worker.id}`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents/${worker.id}`);
   await page.getByRole("button", { name: worker.name }).click();
   const name = page.getByLabel("에이전트 이름");
   await name.fill(lead.name);
@@ -568,7 +572,7 @@ test("field errors are linked to their field and focused on submit, while server
       json: { error: { code: "internal" } },
     });
   });
-  await openWithLiveEvents(page, "/settings");
+  await openWithLiveEvents(owner, page, "/settings");
   const defaults = page.getByRole("form", { name: "기본 프로바이더" });
   await defaults.getByRole("button", { name: "압축 기준 늘리기" }).click();
   await defaults.getByRole("button", { name: "저장" }).click();
@@ -596,7 +600,7 @@ settingsTest(
   "instant switches tell which setting saved, never on load or failure, and a new save does not read as the old success",
   async ({ page, owner }) => {
     const org = await createOrganization(page, "A11y switches");
-    await openWithLiveEvents(page, `/orgs/${org.id}/settings`);
+    await openWithLiveEvents(owner, page, `/orgs/${org.id}/settings`);
     const policy = page.getByRole("checkbox", { name: /작업자 추가/ });
     const label = (await policy.evaluate(
       (el) => (el as HTMLInputElement).labels![0]!.textContent
@@ -623,7 +627,7 @@ settingsTest(
     await expect(policy).toBeChecked({ checked: before });
     await expectReadable(page);
 
-    await openWithLiveEvents(page, "/settings");
+    await openWithLiveEvents(owner, page, "/settings");
     const isolation = page.getByRole("switch", { name: "격리 실행" });
     await expect(isolation).toHaveAccessibleDescription("");
     const was = await isolation.isChecked();
@@ -657,7 +661,7 @@ test("a policy switch's saving or saved state stays with its organization when h
   const b = await createOrganization(page, "A11y switch other");
   const policy = page.getByRole("checkbox", { name: /작업자 추가/ });
   // B 설정을 먼저 열어 캐시에 두고, 화면 안 이동으로 A 설정에 간다. 기록: B 설정 → A 대시보드 → A 설정.
-  await openWithLiveEvents(page, `/orgs/${b.id}/settings`);
+  await openWithLiveEvents(owner, page, `/orgs/${b.id}/settings`);
   await expect(policy).not.toBeChecked();
   await railOrganizationLink(
     page.getByRole("navigation", { name: "연구 조직" }),
@@ -712,6 +716,7 @@ test("a policy switch's saving or saved state stays with its organization when h
 
 test("a clipped Inbox excerpt says so and links to the original screen, where the long text is whole", async ({
   page,
+  owner,
 }) => {
   const org = await createOrganization(page, "A11y excerpt");
   const plan = [
@@ -731,7 +736,11 @@ test("a clipped Inbox excerpt says so and links to the original screen, where th
       await route.fulfill({ response, json: body });
     }
   );
-  await openWithLiveEvents(page, `/inbox/${org.id}/approval/${org.approvalId}`);
+  await openWithLiveEvents(
+    owner,
+    page,
+    `/inbox/${org.id}/approval/${org.approvalId}`
+  );
   const excerpt = page.getByRole("region", { name: "초기 연구 계획" });
   await expect(excerpt).toContainText("앞부분만 보입니다.");
   const more = excerpt.getByRole("link", {
@@ -760,7 +769,7 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
 }) => {
   const org = await createOrganization(page, "A11y motion");
   const probe = async () => {
-    await openWithLiveEvents(page, `/orgs/${org.id}/dashboard`);
+    await openWithLiveEvents(owner, page, `/orgs/${org.id}/dashboard`);
     await expect(page.getByRole("figure", { name: "실행 시도" })).toBeVisible();
     return page.evaluate(() =>
       ["animate-spin", "animate-pulse"].map((name) => {
@@ -777,12 +786,7 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
   expect(await probe()).toEqual(["spin 1", "pulse 1"]);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   expect(await probe()).toEqual(["spin infinite", "pulse infinite"]);
-  const routes = routeWork(
-    owner,
-    page,
-    "the held dashboard requests",
-    pageLoad.timeout
-  );
+  const routes = routeWork(owner, page, "the held dashboard requests");
   const held = routes.hold();
   await page.route(
     `**${org.api("/dashboard*")}`,
@@ -799,7 +803,12 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
   ).not.toHaveCount(0);
 });
 
-async function expectMainScreensFit(page: Page, org: Org, at: string) {
+async function expectMainScreensFit(
+  owner: TieredOwner,
+  page: Page,
+  org: Org,
+  at: string
+) {
   for (const [path, ready] of [
     [
       `/orgs/${org.id}/map`,
@@ -815,7 +824,7 @@ async function expectMainScreensFit(page: Page, org: Org, at: string) {
       page.getByRole("checkbox", { name: /작업자 추가/ }),
     ],
   ] as const) {
-    await openWithLiveEvents(page, path);
+    await openWithLiveEvents(owner, page, path);
     await expect(ready, `${path} @${at}`).toBeVisible({ timeout: 20_000 });
     await expectNoHorizontalOverflow(page, `${path} @${at}`);
     await ready.scrollIntoViewIfNeeded();
@@ -825,6 +834,7 @@ async function expectMainScreensFit(page: Page, org: Org, at: string) {
 
 test("at 390, 768 and 1280 px the main screens do not scroll sideways and keep their controls reachable", async ({
   page,
+  owner,
 }) => {
   const org = await researchingOrganization(page, "A11y widths");
   for (const [width, height] of [
@@ -833,7 +843,7 @@ test("at 390, 768 and 1280 px the main screens do not scroll sideways and keep t
     [1280, 800],
   ] as const) {
     await page.setViewportSize({ width, height });
-    await expectMainScreensFit(page, org, `${width}px`);
+    await expectMainScreensFit(owner, page, org, `${width}px`);
   }
 });
 
@@ -843,23 +853,12 @@ test("at 200% browser zoom of a 1280 px window the main screens do not scroll si
   baseURL,
 }, testInfo) => {
   const org = await researchingOrganization(page, "A11y zoom");
-  const zoomed = await owner.within(
-    owner.acquire(
-      () =>
-        launchZoomed({
-          baseURL: baseURL!,
-          profileDir: testInfo.outputPath("zoomed-profile"),
-          zoom: 2,
-          window: { width: 1280, height: 800 },
-        }),
-      (browser, deadline) =>
-        deadline.within(browser.close(), "the zoomed browser to close"),
-      "the zoomed browser",
-      { startMs: zoomedLaunchMs + outerMarginMs, releaseMs: zoomedCloseMs }
-    ),
-    zoomedLaunchMs + outerMarginMs,
-    "the zoomed browser did not start"
-  );
+  const zoomed = await launchZoomed(owner, {
+    baseURL: baseURL!,
+    profileDir: testInfo.outputPath("zoomed-profile"),
+    zoom: 2,
+    window: { width: 1280, height: 800 },
+  });
   const view = zoomed.pages()[0] ?? (await zoomed.newPage());
   await view.goto("/");
   // 창 폭 1280px의 200% 확대: 화소 비율은 2, CSS 폭은 창 안쪽 폭의 절반이다. Windows는 창 크기에 테두리(양쪽 8px)가
@@ -871,7 +870,7 @@ test("at 200% browser zoom of a 1280 px window the main screens do not scroll si
   expect(ratio).toBe(2);
   expect(cssWidth).toBeLessThanOrEqual(640);
   expect(cssWidth).toBeGreaterThan(600);
-  await expectMainScreensFit(view, org, "200%");
+  await expectMainScreensFit(owner, view, org, "200%");
 });
 
 test("the Lead chat composer shows a visible focus style", async ({ page }) => {

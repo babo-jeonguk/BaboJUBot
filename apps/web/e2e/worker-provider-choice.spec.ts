@@ -9,6 +9,7 @@ const runs = { timeout: 20_000 };
 
 test("the owner changes one worker's model on the approval detail, reverts and changes it again, approves, and sees the Lead's proposal beside the decision", async ({
   page,
+  owner,
 }) => {
   // 가짜 Lead는 프로바이더를 비워 제안하므로 요청 때의 작업자 기본값이 Lead 제안이 된다.
   const defaults = await page.request.put("/api/providers/defaults", {
@@ -32,7 +33,11 @@ test("the owner changes one worker's model on the approval detail, reverts and c
     }, runs)
     .not.toBe("");
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/approvals/${approvalId}`);
+  await openWithLiveEvents(
+    owner,
+    page,
+    `/orgs/${org.id}/approvals/${approvalId}`
+  );
   const decision = page.getByRole("region", { name: "결정" });
   const rows = decision.getByTestId("worker-choice");
   await expect(rows).toHaveCount(2);
@@ -109,15 +114,16 @@ test("the owner changes one worker's model on the approval detail, reverts and c
 test("the owner turns the GitHub publishing policy on and off in settings, and another tab follows", async ({
   page,
   context,
+  owner,
 }) => {
   const created = await page.request.post("/api/organizations", {
     data: { name: "GitHub 정책 E2E 조직", ...goalInput },
   });
   const org = (await created.json()) as { id: string };
-  await openWithLiveEvents(page, `/orgs/${org.id}/settings`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/settings`);
   const other = await context.newPage();
   await other.setViewportSize({ width: 390, height: 844 });
-  await openWithLiveEvents(other, `/orgs/${org.id}/settings`);
+  await openWithLiveEvents(owner, other, `/orgs/${org.id}/settings`);
   const github = (p: Page) =>
     p
       .getByRole("region", { name: "승인 정책" })

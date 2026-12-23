@@ -16,7 +16,7 @@ import {
   testedRoundsOn,
 } from "@babojubot/process/test-support";
 import { detailOf, expect, SystemError } from "./failure-of.ts";
-import { tieredTest } from "./owner.ts";
+import { test } from "./owner.ts";
 import {
   alive,
   ServerProcessFailure,
@@ -34,8 +34,6 @@ declare module "@babojubot/process/test-support" {
     FAKE_SERVER_LEFTOVERS_END: Record<string, never>;
   }
 }
-
-const test = tieredTest("process");
 
 const entry = fileURLToPath(
   new URL("./misbehaving-server.mjs", import.meta.url)

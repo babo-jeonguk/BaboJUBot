@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import {
   goalInput,
   inboxOrganizationItems,
@@ -6,21 +6,22 @@ import {
   firstApprovalId,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
+import { test } from "./support/owner.ts";
 
 const runs = { timeout: 20_000 };
 
 test("the owner reviews a submitted result from the Inbox, requests changes, and finally completes the research", async ({
   page,
   browser,
+  owner,
 }) => {
-  test.setTimeout(120_000);
   const name = "결과 검토 E2E 조직";
   const created = await page.request.post("/api/organizations", {
     data: { name, ...goalInput },
   });
   const org = (await created.json()) as { id: string };
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
-  const approvalId = await firstApprovalId(page.request, org.id);
+  const approvalId = await firstApprovalId(owner, page.request, org.id);
   await page.request.post(api(`/approvals/${approvalId}/decision`), {
     data: { decision: "approve" },
   });
@@ -33,7 +34,7 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
     }, runs)
     .toBe(2);
 
-  await openWithLiveEvents(page, "/inbox");
+  await openWithLiveEvents(owner, page, "/inbox");
   await page.request.post(api("/messages"), {
     data: { body: "결과 제출 부탁해요" },
   });

@@ -1,18 +1,20 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { firstApprovalId, goalInput } from "./support/organization.ts";
 import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { test } from "./support/owner.ts";
 
 test("the owner watches tasks appear and complete live, reads the self-report and artifact, and comments to wake the worker", async ({
   page,
+  owner,
 }) => {
   const created = await page.request.post("/api/organizations", {
     data: { name: "작업 E2E 조직", ...goalInput },
   });
   const org = (await created.json()) as { id: string };
-  const approvalId = await firstApprovalId(page.request, org.id);
+  const approvalId = await firstApprovalId(owner, page.request, org.id);
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/tasks`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/tasks`);
   await expect(page.getByRole("main")).toContainText(
     "아직 작업이 없습니다",
     pageLoad

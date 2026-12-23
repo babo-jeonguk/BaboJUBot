@@ -1,7 +1,8 @@
 import { attemptAll } from "@babojubot/contracts";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow, settled } from "./support/layout.ts";
+import { test } from "./support/owner.ts";
 
 const runs = { timeout: 20_000 };
 
@@ -78,6 +79,7 @@ type Org = Awaited<ReturnType<typeof createOrganization>>;
 
 test("the home is a lobby of rooms in creation order: attention shows in place, resting agents sit in the lounge, a working agent tells its task on hover, and big teams take the full width", async ({
   page,
+  owner,
 }) => {
   const first = await createOrganization(page, "홈 E2E 먼저 만든 방");
   await first.approve();
@@ -90,7 +92,7 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
   ).toBe(true);
 
   await page.setViewportSize({ width: 1440, height: 900 });
-  await openWithLiveEvents(page, "/");
+  await openWithLiveEvents(owner, page, "/");
   const main = page.getByRole("main");
   const room = (org: Org) => main.locator(`section[data-org-id="${org.id}"]`);
   const order = async () => {

@@ -5,17 +5,17 @@ import {
   type WebSocketRoute,
 } from "@playwright/test";
 import { firstApprovalId, goalInput, leadRun } from "./support/organization.ts";
-import { isReadyFrame, pageLoad } from "./support/live-events.ts";
+import { isReadyFrame } from "./support/live-events.ts";
 import {
   neverAborted,
-  type ResourceOwner,
+  type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { test } from "./support/owner.ts";
 import { routeWork } from "./support/route-work.ts";
 
 /** `hold(path)`는 그 경로의 다음 GET을 서버 응답을 받은 뒤 붙잡아, 탭에 가는 응답이 요청 시작 때의 상태로 고정된다. */
-async function watchGets(owner: ResourceOwner, page: Page, under: string) {
-  const routes = routeWork(owner, page, "the GET routes", leadRun.timeout);
+async function watchGets(owner: TieredOwner, page: Page, under: string) {
+  const routes = routeWork(owner, page, "the GET routes");
   const inFlight = new Map<string, number>();
   const started = new Map<string, number>();
   let maxInFlight = 0;
@@ -55,11 +55,7 @@ async function watchGets(owner: ResourceOwner, page: Page, under: string) {
       const { released, release } = routes.hold();
       holding = { path, held: reached.fire, released };
       return {
-        held: () =>
-          reached.arrived(
-            leadRun.timeout,
-            `holding a GET ${path} did not happen`
-          ),
+        held: () => owner.wait(reached.arrived, "WEB_ROUTE_ARRIVED"),
         release,
       };
     },
@@ -67,7 +63,7 @@ async function watchGets(owner: ResourceOwner, page: Page, under: string) {
 }
 
 /** `routeWebSocket`으로 가로챈 page라 구독 준비는 `openWithLiveEvents` 대신 `ready` frame으로 본다. */
-async function pausableEvents(owner: ResourceOwner, page: Page) {
+async function pausableEvents(owner: TieredOwner, page: Page) {
   let paused = false;
   const held: (string | Buffer)[] = [];
   let toPage: WebSocketRoute | undefined;
@@ -82,8 +78,7 @@ async function pausableEvents(owner: ResourceOwner, page: Page) {
     toPage = ws;
   });
   return {
-    ready: () =>
-      ready.arrived(pageLoad.timeout, "the first ready frame did not happen"),
+    ready: () => owner.wait(ready.arrived, "WEB_LIVE_READY"),
     pause: () => {
       paused = true;
     },
@@ -108,13 +103,13 @@ const queuedAfterEvent = (page: Page, queryKey: readonly string[]) =>
     )
     .toContain(JSON.stringify(queryKey));
 
-async function awaitingApproval(page: Page, name: string) {
+async function awaitingApproval(owner: TieredOwner, page: Page, name: string) {
   const created = await page.request.post("/api/organizations", {
     data: { name, ...goalInput },
   });
   const org = (await created.json()) as { id: string };
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
-  const approvalId = await firstApprovalId(page.request, org.id);
+  const approvalId = await firstApprovalId(owner, page.request, org.id);
   const approve = async () => {
     const decided = await page.request.post(
       api(`/approvals/${approvalId}/decision`),
@@ -131,6 +126,7 @@ test("another tab follows the burst of Events from an initial approval while the
   owner,
 }) => {
   const { org, api, approve } = await awaitingApproval(
+    owner,
     page,
     "느린 실시간 E2E 조직"
   );
@@ -233,7 +229,7 @@ test("after the Event stream drops and reconnects, another tab shows what change
   const org = (await created.json()) as { id: string };
 
   const watcher = await context.newPage();
-  const reconnect: { gate?: Pick<ReturnType<ResourceOwner["gate"]>, "wait"> } =
+  const reconnect: { gate?: Pick<ReturnType<TieredOwner["gate"]>, "wait"> } =
     {};
   let onReady = () => {};
   const nextReady = () => {
@@ -253,7 +249,7 @@ test("after the Event stream drops and reconnects, another tab shows what change
   });
   const first = nextReady();
   await watcher.goto(`/orgs/${org.id}/settings`);
-  await first.arrived(pageLoad.timeout, "the first ready frame did not happen");
+  await owner.wait(first.arrived, "WEB_LIVE_READY");
   const policy = watcher
     .getByRole("region", { name: "승인 정책" })
     .getByRole("checkbox", { name: /작업자 추가/ });
@@ -272,9 +268,6 @@ test("after the Event stream drops and reconnects, another tab shows what change
 
   const second = nextReady();
   reconnecting.open();
-  await second.arrived(
-    pageLoad.timeout,
-    "the ready frame after reconnecting did not happen"
-  );
+  await owner.wait(second.arrived, "WEB_LIVE_READY");
   await expect(policy).toBeChecked();
 });

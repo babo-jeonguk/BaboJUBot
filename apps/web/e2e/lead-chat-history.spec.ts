@@ -87,11 +87,10 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
   page,
   owner,
 }) => {
-  test.setTimeout(240_000);
   const org = await createOrganization(page, "긴 대화 E2E 조직");
   await seedTranscript(page, org, 5);
 
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const scroller = page.getByTestId("transcript-scroller");
   const messages = scroller.locator("[data-message-id]");
   await expect(messages).toHaveCount(50);
@@ -165,10 +164,10 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
 
 test("keeps only the latest window while following live messages at the bottom, and loads the trimmed ones again on scroll-up", async ({
   page,
+  owner,
 }) => {
-  test.setTimeout(240_000);
   const org = await createOrganization(page, "따라가는 대화 E2E 조직");
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const scroller = page.getByTestId("transcript-scroller");
   const messages = scroller.locator("[data-message-id]");
   const older = page.getByRole("button", { name: "이전 메시지 보기" });
@@ -201,11 +200,11 @@ test("keeps only the latest window while following live messages at the bottom, 
 
 test("stays at the bottom while the queue above the composer and the composer itself grow", async ({
   page,
+  owner,
 }) => {
-  test.setTimeout(120_000);
   const org = await createOrganization(page, "바닥 유지 E2E 조직");
   await seedTranscript(page, org, 1);
-  await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const scroller = page.getByTestId("transcript-scroller");
   await expect(scroller.getByText("기록 1-20", { exact: true })).toBeVisible();
   const gap = () =>

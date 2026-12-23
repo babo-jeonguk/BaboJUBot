@@ -7,6 +7,7 @@ test("compaction inputs keep intermediate text, clamp on blur and save with defa
   page,
   request,
   sharedSettings,
+  owner,
 }) => {
   const { leadDefault, workerDefault } = sharedSettings.initial;
   const before = { thresholdTokens: 400000, ratio: 0.9 };
@@ -18,7 +19,7 @@ test("compaction inputs keep intermediate text, clamp on blur and save with defa
     (await (await request.get("/api/providers")).json()).compaction;
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await openWithLiveEvents(page, "/settings");
+  await openWithLiveEvents(owner, page, "/settings");
   const form = page.getByRole("form", { name: "기본 프로바이더" });
   const threshold = form.getByRole("spinbutton", { name: "압축 기준" });
   const ratio = form.getByRole("spinbutton", { name: "압축 시점" });

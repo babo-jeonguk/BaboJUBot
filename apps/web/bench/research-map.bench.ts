@@ -1,5 +1,7 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { firstApprovalId, goalInput } from "../e2e/support/organization.ts";
+import { test } from "../e2e/support/owner.ts";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 
 // 연구 지도 성능 측정. 손으로 `pnpm --filter @babojubot/web run bench`로 돌린다(노드 수는 `MAP_PERF_SIZES=50,200`).
 // 화면은 프로덕션 빌드(vite preview)이고 값은 헤드리스 Chromium 소프트웨어 렌더링이라 실제 GPU 프레임이 아니며,
@@ -24,13 +26,17 @@ function random(seed: number) {
   };
 }
 
-async function researchingOrganization(page: Page, name: string) {
+async function researchingOrganization(
+  owner: TieredOwner,
+  page: Page,
+  name: string
+) {
   const org = (await (
     await page.request.post("/api/organizations", {
       data: { name, ...goalInput },
     })
   ).json()) as { id: string };
-  const approvalId = await firstApprovalId(page.request, org.id);
+  const approvalId = await firstApprovalId(owner, page.request, org.id);
   await page.request.post(
     `/api/organizations/${org.id}/approvals/${approvalId}/decision`,
     { data: { decision: "approve" } }
@@ -315,8 +321,10 @@ for (const size of sizes)
       const width = `${viewport.width}px`;
       test(`research map performance: ${size} nodes, link ratio ${ratio}, ${width}`, async ({
         page,
+        owner,
       }, info) => {
         const orgId = await researchingOrganization(
+          owner,
           page,
           `성능 ${size}노드 ${ratio} ${width}`
         );
