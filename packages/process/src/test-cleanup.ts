@@ -545,6 +545,9 @@ export const ownedTreeRunMs = (limitMs: number) => limitMs + treeRunEndMs;
 export const ownedTreeRunCapMs = (limitMs: number) =>
   ownedTreeRunMs(limitMs) + outerMarginMs;
 
+/** 티어 얼굴의 취소 뒤 끝 확인 상한: 트리의 끄기와 그 끝 확인을 감싼다. 바이트 출력을 그대로 받는 실행도 같은 값을 쓴다. */
+export const ownedTreeRunEndMs = reportAfter(treeRunEndMs);
+
 /** @untiered */
 export const ownedTreeRunOwner = (limitMs: number) => ({
   stopTimeoutMs: ownedTreeRunMs(limitMs),
@@ -595,7 +598,7 @@ export async function ownedTreeRun(
     ? await args[0].within(
         acquireRun(args[0], runTreeWith, what, {
           cap: ownedTreeRunCapMs(launch.limitMs),
-          endMs: reportAfter(treeRunEndMs),
+          endMs: ownedTreeRunEndMs,
         }),
         "TREE_RUN_END"
       )

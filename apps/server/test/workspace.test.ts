@@ -10,26 +10,28 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { keepAppending } from "./appending-writer.ts";
-import {
-  featureGaps,
-  filesBase,
-  folderOwner,
-  remove,
-  removeRetries,
-} from "./files-volume.ts";
+import { filesBase, remove, volumeFeatures } from "./files-volume.ts";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
-import { WorkspaceIdentityError, Workspaces } from "../src/workspace.ts";
-import { unused } from "./stand-ins.ts";
+import { expect, it, vi } from "vitest";
 import {
-  acquireTreeCall,
-  allOwned,
-  ownedTreeCall,
-  pinnedReadMs,
-  readTestMs,
-  workspaceFolderMs,
-} from "./support.ts";
-import { testFolders } from "@babojubot/process/testing";
+  PinnedReaderFailure,
+  WorkspaceIdentityError,
+  Workspaces,
+} from "../src/workspace.ts";
+import { unused } from "./stand-ins.ts";
+import { acquireTreeCall, allOwned } from "./support.ts";
+import { failureOf, testFolders } from "@babojubot/process/testing";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 시험 폴더와 표식, 링크 같은 준비를 하기까지. */
+    WORKSPACE_PREPARE: Record<string, never>;
+    /** 운영체제가 실제로 여는 파일을 읽어 확인하기까지. */
+    WORKSPACE_READ_CHECK: Record<string, never>;
+    /** 읽는 동안 파일에 쓰는 writer를 얻기까지. */
+    WORKSPACE_APPEND_WRITER: Record<string, never>;
+  }
+}
 
 /**
  * 정확히 그 폴더(`at`, 그 시험 root의 `organizations` 실제 경로)에서 도는 공용 실행(`runTree`)만 `result`로 갈음하고 그 폴더를 `ranAt`에 남긴다.
@@ -62,52 +64,77 @@ const stoppedBySignal = () => ({
   stopped: "limit",
 });
 
-const folders = testFolders(afterEach, folderOwner);
+const folders = testFolders({ tier: "process" });
 
 // 링크를 만들 수 없는 파일 시스템(FAT32)에서는 링크가 필요한 시험을 건너뛴다. 그 볼륨의 링크 없는 경계 사례는
 // workspace-cases.test.ts가 같은 볼륨에서 돌고, 링크 사례는 적용 불가로 결과표에 남는다.
-const lacks = await featureGaps();
+const lacks = await volumeFeatures();
 const withLinks = it.skipIf(lacks.symlink !== "");
 const withHardLinks = it.skipIf(lacks.hardLink !== "");
 const org = "organization-one";
 async function folder() {
   const root = await folders.within(
     folders.make("babojubot-workspace-", filesBase()),
-    workspaceFolderMs,
-    "the workspace folder was not made"
+    "SERVER_WORKSPACE"
   );
   // 끄기를 읽기보다 먼저 맡겨, 그 폴더를 읽는 호출이 끝난 것을 확인한 뒤에 끈다.
-  folders.own(async () => {
+  folders.restore(() => {
     tree.fault = undefined;
   }, "turning the file reader fault off");
   const shared = path.join(root, "organizations", org, "shared");
-  await mkdir(shared, { recursive: true });
-  await writeFile(
-    path.join(shared, "..", "workspace-identity.json"),
-    JSON.stringify({ version: 1, organizationId: org })
-  );
+  await folders.step("WORKSPACE_PREPARE", async () => {
+    await mkdir(shared, { recursive: true });
+    await writeFile(
+      path.join(shared, "..", "workspace-identity.json"),
+      JSON.stringify({ version: 1, organizationId: org })
+    );
+  });
   return { root, shared };
 }
 const acquiredRead = (root: string, relative: string) =>
   acquireTreeCall(
     folders,
     () => new Workspaces(root, unused("db")).readArtifact(org, relative),
-    "a read of the data folder",
-    pinnedReadMs
+    "a read of the data folder"
   );
 const read = (root: string, relative: string) =>
-  ownedTreeCall(
-    folders,
-    () => new Workspaces(root, unused("db")).readArtifact(org, relative),
-    `the read of ${relative}`,
-    pinnedReadMs
-  );
+  folders.within(acquiredRead(root, relative), "SERVER_TREE_CALL");
 /** 받은 거절은 정리가 다시 알리지 않는다. 읽는 프로세스가 상한에 닿는 길은 기대한 거절이 아니라 시험이 그 문구로 실패한다. */
 const refusedRead = (root: string, relative: string) =>
-  folders.rejection(
-    acquiredRead(root, relative),
-    pinnedReadMs,
-    "the read did not fail"
+  folders.rejection(acquiredRead(root, relative), "SERVER_TREE_CALL");
+const readWave = (root: string, requests: readonly string[]) =>
+  folders.within(
+    acquireTreeCall(
+      folders,
+      () =>
+        allOwned(
+          requests.map((requested) =>
+            new Workspaces(root, unused("db")).readArtifact(org, requested)
+          )
+        ),
+      "the reads of the data folder"
+    ),
+    "SERVER_TREE_CALL"
+  );
+const contentWave = (root: string, requests: readonly string[]) =>
+  folders.within(
+    acquireTreeCall(
+      folders,
+      () =>
+        allOwned(
+          requests.map(async (requested) => {
+            const result = await new Workspaces(
+              root,
+              unused("db")
+            ).readArtifact(org, requested);
+            if (!result.ok)
+              throw new Error(`${requested} was refused: ${result.refusal}`);
+            return result.snapshot.content;
+          })
+        ),
+      "the reads of the data folder"
+    ),
+    "SERVER_TREE_CALL"
   );
 const content = async (root: string, relative: string) => {
   const result = await read(root, relative);
@@ -116,48 +143,46 @@ const content = async (root: string, relative: string) => {
 };
 const refusal = (refusal: string) => ({ ok: false, refusal });
 
-withLinks(
-  "accepts a data folder reached through a symbolic link",
-  async () => {
-    const { root, shared } = await folder();
-    await writeFile(path.join(shared, "a.md"), "내용");
-    const linked = await folders.within(
-      folders.acquire(
-        () => symlink(root, `${root}-link`).then(() => `${root}-link`),
-        "remove folder",
-        "a link to the data folder",
-        { startMs: workspaceFolderMs }
-      ),
-      workspaceFolderMs,
-      "a link to the data folder was not made"
-    );
-    expect(await content(linked, "a.md")).toBe("내용");
-  },
-  readTestMs(1, 2)
-);
+withLinks("accepts a data folder reached through a symbolic link", async () => {
+  const { root, shared } = await folder();
+  await folders.step("WORKSPACE_PREPARE", () =>
+    writeFile(path.join(shared, "a.md"), "내용")
+  );
+  const linked = await folders.within(
+    folders.acquire(
+      (): Promise<string> =>
+        symlink(root, `${root}-link`).then(() => `${root}-link`),
+      "remove folder",
+      "a link to the data folder"
+    ),
+    "WORKSPACE_PREPARE"
+  );
+  expect(await content(linked, "a.md")).toBe("내용");
+});
 
 withLinks(
   "accepts an organizations folder kept on another disk through a link",
   async () => {
     const { root, shared } = await folder();
-    await writeFile(path.join(shared, "a.md"), "내용");
+    await folders.step("WORKSPACE_PREPARE", () =>
+      writeFile(path.join(shared, "a.md"), "내용")
+    );
     const moved = await folders.within(
       folders.acquire(
-        () =>
+        (): Promise<string> =>
           rename(path.join(root, "organizations"), `${root}-moved`).then(
             () => `${root}-moved`
           ),
         "remove folder",
-        "the organizations folder moved out",
-        { startMs: workspaceFolderMs }
+        "the organizations folder moved out"
       ),
-      workspaceFolderMs,
-      "the organizations folder moved out was not made"
+      "WORKSPACE_PREPARE"
     );
-    await symlink(moved, path.join(root, "organizations"));
+    await folders.step("WORKSPACE_PREPARE", () =>
+      symlink(moved, path.join(root, "organizations"))
+    );
     expect(await content(root, "a.md")).toBe("내용");
-  },
-  readTestMs(1, 2)
+  }
 );
 
 // 조직 폴더 자체가 다른 조직을 가리키면 그 안에서 경로를 비교해도 소용없다. 경계는 데이터 폴더에서 정한다.
@@ -172,242 +197,240 @@ withLinks.each(["shared", "."])(
       "organization-two",
       "shared"
     );
-    await mkdir(other, { recursive: true });
-    await writeFile(
-      path.join(other, "..", "workspace-identity.json"),
-      JSON.stringify({ version: 1, organizationId: "organization-two" })
-    );
-    await writeFile(path.join(other, "secret.md"), "다른 조직");
+    await folders.step("WORKSPACE_PREPARE", async () => {
+      await mkdir(other, { recursive: true });
+      await writeFile(
+        path.join(other, "..", "workspace-identity.json"),
+        JSON.stringify({ version: 1, organizationId: "organization-two" })
+      );
+      await writeFile(path.join(other, "secret.md"), "다른 조직");
+    });
     await remove(folders, shared);
-    if (replaced === "shared") await symlink(other, shared);
+    if (replaced === "shared")
+      await folders.step("WORKSPACE_PREPARE", () => symlink(other, shared));
     else {
       await remove(folders, path.dirname(shared));
-      await symlink(path.dirname(other), path.dirname(shared));
+      await folders.step("WORKSPACE_PREPARE", () =>
+        symlink(path.dirname(other), path.dirname(shared))
+      );
     }
-    expect(await refusedRead(root, "secret.md")).toBeInstanceOf(
-      WorkspaceIdentityError
+    expect(await refusedRead(root, "secret.md")).toEqual(
+      failureOf(WorkspaceIdentityError, {
+        detail: { code: "READER_IDENTITY_UNCONFIRMED" },
+      })
     );
-  },
-  // 폴더 지우기 둘(조직 폴더를 바꾸는 경우)
-  readTestMs(1) + 2 * removeRetries.removeTimeoutMs
+  }
 );
 
 // 읽는 프로세스를 상한에서 끈 것은 서버 쪽 문제다.
-it(
-  "names both why the file reader was stopped and the signal that ended it",
-  async () => {
-    const { root } = await folder();
-    const fault = {
-      at: await realpath(path.join(root, "organizations")),
-      result: stoppedBySignal,
-      ranAt: [] as string[],
-    };
-    tree.fault = fault;
-    expect(await refusedRead(root, "notes.md")).toMatchObject({
-      message: expect.stringContaining(
-        "file reader was stopped at its limit limit (signal SIGKILL)"
-      ),
-    });
-    expect(fault.ranAt).toEqual([fault.at]);
-  },
-  readTestMs(1)
-);
+it("names both why the file reader was stopped and the signal that ended it", async () => {
+  const { root } = await folder();
+  const at = await folders.step("WORKSPACE_PREPARE", () =>
+    realpath(path.join(root, "organizations"))
+  );
+  const fault = {
+    at,
+    result: stoppedBySignal,
+    ranAt: [] as string[],
+  };
+  tree.fault = fault;
+  expect(await refusedRead(root, "notes.md")).toEqual(
+    failureOf(PinnedReaderFailure, {
+      detail: { code: "STOPPED", stoppedBy: "limit", signal: "SIGKILL" },
+    })
+  );
+  expect(fault.ranAt).toEqual([fault.at]);
+});
 
-it(
-  "refuses another organization's real folder moved to this organization's name",
-  async () => {
-    const { root, shared } = await folder();
-    const mine = path.dirname(shared);
-    const other = path.join(root, "organizations", "organization-two");
+it("refuses another organization's real folder moved to this organization's name", async () => {
+  const { root, shared } = await folder();
+  const mine = path.dirname(shared);
+  const other = path.join(root, "organizations", "organization-two");
+  await folders.step("WORKSPACE_PREPARE", async () => {
     await mkdir(path.join(other, "shared"), { recursive: true });
     await writeFile(
       path.join(other, "workspace-identity.json"),
       JSON.stringify({ version: 1, organizationId: "organization-two" })
     );
     await writeFile(path.join(other, "shared", "secret.md"), "다른 조직");
+  });
+  await folders.step("WORKSPACE_PREPARE", async () => {
     await rename(mine, `${mine}-kept`);
     await rename(other, mine);
-    expect(await refusedRead(root, "secret.md")).toBeInstanceOf(
-      WorkspaceIdentityError
-    );
-  },
-  readTestMs(1)
-);
+  });
+  expect(await refusedRead(root, "secret.md")).toEqual(
+    failureOf(WorkspaceIdentityError, {
+      detail: { code: "READER_IDENTITY_UNCONFIRMED" },
+    })
+  );
+});
 
 it.each([
   ["missing", null],
   ["unreadable", "{broken"],
   ["for another organization", JSON.stringify({ organizationId: "other" })],
-])(
-  "refuses a folder whose mark is %s",
-  async (_name, content) => {
-    const { root, shared } = await folder();
+])("refuses a folder whose mark is %s", async (_name, content) => {
+  const { root, shared } = await folder();
+  const marker = path.join(shared, "..", "workspace-identity.json");
+  await folders.step("WORKSPACE_PREPARE", async () => {
     await writeFile(path.join(shared, "a.md"), "내용");
-    const marker = path.join(shared, "..", "workspace-identity.json");
     if (content === null) await rm(marker);
     else await writeFile(marker, content);
-    expect(await refusedRead(root, "a.md")).toBeInstanceOf(
-      WorkspaceIdentityError
-    );
-  },
-  readTestMs(1)
-);
+  });
+  expect(await refusedRead(root, "a.md")).toEqual(
+    failureOf(WorkspaceIdentityError, {
+      detail: { code: "READER_IDENTITY_UNCONFIRMED" },
+    })
+  );
+});
 
-withLinks(
-  "refuses a mark reached through a link",
-  async () => {
-    const { root, shared } = await folder();
+withLinks("refuses a mark reached through a link", async () => {
+  const { root, shared } = await folder();
+  const marker = path.join(shared, "..", "workspace-identity.json");
+  await folders.step("WORKSPACE_PREPARE", async () => {
     await writeFile(path.join(shared, "a.md"), "내용");
-    const marker = path.join(shared, "..", "workspace-identity.json");
     await writeFile(
       path.join(root, "elsewhere.json"),
       JSON.stringify({ organizationId: org })
     );
     await rm(marker);
     await symlink(path.join(root, "elsewhere.json"), marker);
-    expect(await refusedRead(root, "a.md")).toBeInstanceOf(
-      WorkspaceIdentityError
-    );
-  },
-  readTestMs(1)
-);
+  });
+  expect(await refusedRead(root, "a.md")).toEqual(
+    failureOf(WorkspaceIdentityError, {
+      detail: { code: "READER_IDENTITY_UNCONFIRMED" },
+    })
+  );
+});
 
-it(
-  "accepts a folder restored by copying, and a data folder that moved",
-  async () => {
-    const { root, shared } = await folder();
+it("accepts a folder restored by copying, and a data folder that moved", async () => {
+  const { root, shared } = await folder();
+  const organizations = path.join(root, "organizations");
+  await folders.step("WORKSPACE_PREPARE", async () => {
     await writeFile(path.join(shared, "a.md"), "내용");
-    const organizations = path.join(root, "organizations");
     await cp(organizations, `${organizations}-copy`, { recursive: true });
-    await remove(folders, organizations);
-    await rename(`${organizations}-copy`, organizations);
-    const moved = await folders.within(
-      folders.acquire(
-        () => rename(root, `${root}-moved`).then(() => `${root}-moved`),
-        "remove folder",
-        "the data folder moved",
-        { startMs: workspaceFolderMs }
-      ),
-      workspaceFolderMs,
-      "the data folder moved was not made"
-    );
-    expect(await content(moved, "a.md")).toBe("내용");
-  },
-  // 폴더 단계 넷(폴더 만들기·복사·되돌린 이름·옮긴 데이터 폴더)과 지우기 하나(`remove`)
-  readTestMs(1, 4) + removeRetries.removeTimeoutMs
-);
+  });
+  await remove(folders, organizations);
+  await folders.step("WORKSPACE_PREPARE", () =>
+    rename(`${organizations}-copy`, organizations)
+  );
+  const moved = await folders.within(
+    folders.acquire(
+      (): Promise<string> =>
+        rename(root, `${root}-moved`).then(() => `${root}-moved`),
+      "remove folder",
+      "the data folder moved"
+    ),
+    "WORKSPACE_PREPARE"
+  );
+  expect(await content(moved, "a.md")).toBe("내용");
+});
 
 withLinks(
   "accepts a link that stays inside the folder and refuses one that leaves",
   async () => {
     const { root, shared } = await folder();
-    await writeFile(path.join(shared, "a.md"), "내용");
-    await symlink(path.join(shared, "a.md"), path.join(shared, "inner.md"));
+    await folders.step("WORKSPACE_PREPARE", async () => {
+      await writeFile(path.join(shared, "a.md"), "내용");
+      await symlink(path.join(shared, "a.md"), path.join(shared, "inner.md"));
+    });
     expect(await content(root, "inner.md")).toBe("내용");
-    await writeFile(path.join(root, "outside.md"), "밖");
-    await symlink(path.join(root, "outside.md"), path.join(shared, "out.md"));
+    await folders.step("WORKSPACE_PREPARE", async () => {
+      await writeFile(path.join(root, "outside.md"), "밖");
+      await symlink(path.join(root, "outside.md"), path.join(shared, "out.md"));
+    });
     const outside = ["out.md", "../../../outside.md"];
-    expect(
-      await allOwned(
-        outside.map(async (requested) => [
-          requested,
-          await read(root, requested),
-        ])
-      )
-    ).toEqual(
+    const results = await readWave(root, outside);
+    expect(results.map((result, index) => [outside[index], result])).toEqual(
       outside.map((requested) => [requested, refusal("path_outside_folder")])
     );
-  },
-  readTestMs(2)
+  }
 );
 
 withHardLinks(
   "refuses a hard link because it can reach another organization's file",
   async () => {
     const { root, shared } = await folder();
-    await writeFile(path.join(root, "outside.md"), "밖");
-    await link(path.join(root, "outside.md"), path.join(shared, "hard.md"));
+    await folders.step("WORKSPACE_PREPARE", async () => {
+      await writeFile(path.join(root, "outside.md"), "밖");
+      await link(path.join(root, "outside.md"), path.join(shared, "hard.md"));
+    });
     expect(await read(root, "hard.md")).toEqual(refusal("hard_link_refused"));
-  },
-  readTestMs(1)
+  }
 );
 
 /** 쓰는 동안 읽기 시험이 차례로 읽는 횟수(한 차례는 함께 읽는 다섯 번). */
 const appendingReadWaves = 4;
-it(
-  "takes what a file holds now even if it is still being written",
-  async () => {
-    const { root, shared } = await folder();
-    const file = path.join(shared, "run.log");
-    await writeFile(file, "시작\n");
-    keepAppending(folders, file, "더\n");
-    // 쓰는 동안 다른 순간들의 파일을 열도록 읽기 스무 번을 네 차례에 나눠 읽는다. 한 차례의 다섯 읽기는 서로 기대지 않아 함께
-    // 읽는다(한 단계).
-    for (let wave = 0; wave < appendingReadWaves; wave++)
-      for (const text of await allOwned(
-        Array.from({ length: 5 }, () => content(root, "run.log"))
-      ))
-        expect(text.length).toBeGreaterThan(0);
-  },
-  readTestMs(appendingReadWaves)
-);
+it("takes what a file holds now even if it is still being written", async () => {
+  const { root, shared } = await folder();
+  const file = path.join(shared, "run.log");
+  await folders.step("WORKSPACE_PREPARE", () => writeFile(file, "시작\n"));
+  await folders.within(
+    keepAppending(folders, file, "더\n"),
+    "WORKSPACE_APPEND_WRITER"
+  );
+  // 쓰는 동안 다른 순간들의 파일을 열도록 읽기 스무 번을 네 차례에 나눠 읽는다. 한 차례의 다섯 읽기는 서로 기대지 않아 함께
+  // 읽는다(한 단계).
+  for (let wave = 0; wave < appendingReadWaves; wave++)
+    for (const text of await contentWave(
+      root,
+      Array.from({ length: 5 }, () => "run.log")
+    ))
+      expect(text.length).toBeGreaterThan(0);
+});
 
 // 에이전트가 스스로 고칠 수 있게 거부마다 이유가 다르다. 경로는 에이전트의 작업 폴더(조직 공유 폴더) 기준이다.
-it(
-  "tells why a path is refused",
-  async () => {
-    const { root, shared } = await folder();
+it("tells why a path is refused", async () => {
+  const { root, shared } = await folder();
+  await folders.step("WORKSPACE_PREPARE", async () => {
     await writeFile(path.join(shared, "a.md"), "내용");
     await mkdir(path.join(shared, "directory"));
     await writeFile(
       path.join(shared, "big.bin"),
       Buffer.alloc(10 * 1024 * 1024 + 1)
     );
-    // 작업 폴더의 이름을 한 번 더 붙인 경로는 없는 파일이다.
-    const expected: [string, string][] = [
-      ["shared/a.md", "file_not_found"],
-      ["missing.md", "file_not_found"],
-      ["a.md/inner.md", "file_not_found"],
-      ["directory", "not_regular_file"],
-      [".", "not_regular_file"],
-      ["big.bin", "file_too_large"],
-    ];
-    expect(
-      await allOwned(
-        expected.map(async ([requested]) => [
-          requested,
-          await read(root, requested),
-        ])
-      )
-    ).toEqual(
-      expected.map(([requested, reason]) => [requested, refusal(reason)])
-    );
-  },
-  readTestMs(1)
-);
+  });
+  // 작업 폴더의 이름을 한 번 더 붙인 경로는 없는 파일이다.
+  const expected: [string, string][] = [
+    ["shared/a.md", "file_not_found"],
+    ["missing.md", "file_not_found"],
+    ["a.md/inner.md", "file_not_found"],
+    ["directory", "not_regular_file"],
+    [".", "not_regular_file"],
+    ["big.bin", "file_too_large"],
+  ];
+  const results = await readWave(
+    root,
+    expected.map(([requested]) => requested)
+  );
+  expect(results.map((result, index) => [expected[index]![0], result])).toEqual(
+    expected.map(([requested, reason]) => [requested, refusal(reason)])
+  );
+});
 
 withLinks(
   "accepts an absolute path inside the working folder and refuses one outside",
   async () => {
     const { root, shared } = await folder();
-    await writeFile(path.join(shared, "a.md"), "내용");
-    await writeFile(path.join(root, "outside.md"), "밖");
-    const [inside, outside] = await allOwned([
-      read(root, path.join(shared, "a.md")),
-      read(root, path.join(root, "outside.md")),
+    await folders.step("WORKSPACE_PREPARE", async () => {
+      await writeFile(path.join(shared, "a.md"), "내용");
+      await writeFile(path.join(root, "outside.md"), "밖");
+    });
+    const [inside, outside] = await readWave(root, [
+      path.join(shared, "a.md"),
+      path.join(root, "outside.md"),
     ]);
     expect(inside).toMatchObject({ ok: true, snapshot: { content: "내용" } });
     expect(outside).toEqual(refusal("path_outside_folder"));
     // 데이터 폴더를 링크로 가리켜도 작업 폴더 경로는 그 링크 아래로 보인다.
     const linked = await folders.within(
       folders.acquire(
-        () => symlink(root, `${root}-link`).then(() => `${root}-link`),
+        (): Promise<string> =>
+          symlink(root, `${root}-link`).then(() => `${root}-link`),
         "remove folder",
-        "a link to the data folder",
-        { startMs: workspaceFolderMs }
+        "a link to the data folder"
       ),
-      workspaceFolderMs,
-      "a link to the data folder was not made"
+      "WORKSPACE_PREPARE"
     );
     expect(
       await content(
@@ -415,8 +438,7 @@ withLinks(
         path.join(linked, "organizations", org, "shared", "a.md")
       )
     ).toBe("내용");
-  },
-  readTestMs(2, 2)
+  }
 );
 
 // 링크 뒤의 `..`는 운영체제가 여는 것과 같은 파일을 고른다. Linux·macOS는 링크를 따라간 자리에서 올라가고,
@@ -425,40 +447,42 @@ withLinks(
   "registers the file the operating system opens for `..` after a link, in relative and absolute paths and link targets",
   async () => {
     const { root, shared } = await folder();
-    await mkdir(path.join(shared, "data", "deep"), { recursive: true });
-    await writeFile(path.join(shared, "target.md"), "WRONG");
-    await writeFile(path.join(shared, "data", "target.md"), "INTENDED");
-    await symlink(path.join("data", "deep"), path.join(shared, "link"));
     const relative = `link${path.sep}..${path.sep}target.md`;
     const absolute = `${shared}${path.sep}${relative}`;
-    await symlink(absolute, path.join(shared, "absolute.md"));
-    await symlink(relative, path.join(shared, "relative.md"));
+    await folders.step("WORKSPACE_PREPARE", async () => {
+      await mkdir(path.join(shared, "data", "deep"), { recursive: true });
+      await writeFile(path.join(shared, "target.md"), "WRONG");
+      await writeFile(path.join(shared, "data", "target.md"), "INTENDED");
+      await symlink(path.join("data", "deep"), path.join(shared, "link"));
+      await symlink(absolute, path.join(shared, "absolute.md"));
+      await symlink(relative, path.join(shared, "relative.md"));
+    });
     const requests = [relative, absolute, "absolute.md", "relative.md"];
-    for (const requested of requests)
-      expect(
-        await readFile(
-          path.isAbsolute(requested)
-            ? requested
-            : `${shared}${path.sep}${requested}`,
-          "utf8"
-        ),
-        requested
-      ).toBe(process.platform === "win32" ? "WRONG" : "INTENDED");
-    expect(
-      await allOwned(
-        requests.map(async (requested) => [
-          requested,
-          await content(root, requested),
-        ])
-      )
-    ).toEqual(
+    const opened = await folders.step("WORKSPACE_READ_CHECK", async () => {
+      const values: string[] = [];
+      for (const requested of requests)
+        values.push(
+          await readFile(
+            path.isAbsolute(requested)
+              ? requested
+              : `${shared}${path.sep}${requested}`,
+            "utf8"
+          )
+        );
+      return values;
+    });
+    for (const [index, requested] of requests.entries())
+      expect(opened[index], requested).toBe(
+        process.platform === "win32" ? "WRONG" : "INTENDED"
+      );
+    const results = await contentWave(root, requests);
+    expect(results.map((content, index) => [requests[index], content])).toEqual(
       requests.map((requested) => [
         requested,
         process.platform === "win32" ? "WRONG" : "INTENDED",
       ])
     );
-  },
-  readTestMs(1)
+  }
 );
 
 // Linux·macOS는 파일 뒤에 `/`나 `/.`가 남으면 폴더가 아니므로 열 수 없다(ENOTDIR).
@@ -468,12 +492,14 @@ withLinks(
   async () => {
     const { root, shared } = await folder();
     const sep = path.sep;
-    await mkdir(path.join(shared, "dir"));
-    await writeFile(path.join(shared, "report.md"), "CONTENT");
-    await writeFile(path.join(shared, "dir", "a.md"), "A");
-    await symlink(`report.md${sep}.`, path.join(shared, "alias.md"));
-    await symlink(`report.md${sep}`, path.join(shared, "alias-slash.md"));
-    await symlink(`dir${sep}`, path.join(shared, "dir-link"));
+    await folders.step("WORKSPACE_PREPARE", async () => {
+      await mkdir(path.join(shared, "dir"));
+      await writeFile(path.join(shared, "report.md"), "CONTENT");
+      await writeFile(path.join(shared, "dir", "a.md"), "A");
+      await symlink(`report.md${sep}.`, path.join(shared, "alias.md"));
+      await symlink(`report.md${sep}`, path.join(shared, "alias-slash.md"));
+      await symlink(`dir${sep}`, path.join(shared, "dir-link"));
+    });
     const cases = [
       `report.md${sep}`,
       `report.md${sep}.`,
@@ -492,25 +518,35 @@ withLinks(
       `${shared}${sep}${sep}dir${sep}a.md`,
       `${shared}${sep}`,
     ];
-    const results = await allOwned(
-      cases.map((requested) => read(root, requested))
-    );
+    const results = await readWave(root, cases);
+    const opened = await folders.step("WORKSPACE_READ_CHECK", async () => {
+      const values: (string | { refused: string | undefined })[] = [];
+      for (const requested of cases)
+        values.push(
+          await readFile(
+            path.isAbsolute(requested)
+              ? requested
+              : `${shared}${sep}${requested}`,
+            "utf8"
+          ).catch((error: NodeJS.ErrnoException) => ({
+            refused: error.code,
+          }))
+        );
+      return values;
+    });
     const mismatches: string[] = [];
     for (const [index, requested] of cases.entries()) {
-      const opened = await readFile(
-        path.isAbsolute(requested) ? requested : `${shared}${sep}${requested}`,
-        "utf8"
-      ).catch((error: NodeJS.ErrnoException) => ({ refused: error.code }));
+      const osOpened = opened[index]!;
       const result = results[index]!;
       const ours = result.ok
         ? result.snapshot.content
         : { refused: result.refusal };
       if (
-        (typeof opened === "string") !== (typeof ours === "string") ||
-        (typeof opened === "string" && opened !== ours)
+        (typeof osOpened === "string") !== (typeof ours === "string") ||
+        (typeof osOpened === "string" && osOpened !== ours)
       )
         mismatches.push(
-          `${JSON.stringify(requested)}: os ${JSON.stringify(opened)}, ours ${JSON.stringify(ours)}`
+          `${JSON.stringify(requested)}: os ${JSON.stringify(osOpened)}, ours ${JSON.stringify(ours)}`
         );
     }
     expect(mismatches).toEqual([]);
@@ -521,19 +557,12 @@ withLinks(
         "alias.md",
         `${shared}${sep}report.md${sep}.`,
       ];
-      expect(
-        await allOwned(
-          passed.map(async (requested) => [
-            requested,
-            await read(root, requested),
-          ])
-        )
-      ).toEqual(
+      const results = await readWave(root, passed);
+      expect(results.map((result, index) => [passed[index], result])).toEqual(
         passed.map((requested) => [requested, refusal("file_not_found")])
       );
     }
-  },
-  readTestMs(2)
+  }
 );
 
 // Windows는 이름 하나를 다른 드라이브·장치·스트림으로 읽거나 끝의 점·공백을 떼어 읽으므로(Win32) 파일 시스템에 넘기기 전에 거부한다.
@@ -544,11 +573,15 @@ withLinks(
   async () => {
     const { root, shared } = await folder();
     const sep = path.sep;
-    await mkdir(path.join(shared, "dir"));
-    await writeFile(path.join(shared, "report.md"), "CONTENT");
-    await writeFile(path.join(root, "organizations", "secret.md"), "SECRET");
+    await folders.step("WORKSPACE_PREPARE", async () => {
+      await mkdir(path.join(shared, "dir"));
+      await writeFile(path.join(shared, "report.md"), "CONTENT");
+      await writeFile(path.join(root, "organizations", "secret.md"), "SECRET");
+    });
     if (process.platform === "win32") {
-      await symlink("D:outside.md", path.join(shared, "drive-link.md"));
+      await folders.step("WORKSPACE_PREPARE", () =>
+        symlink("D:outside.md", path.join(shared, "drive-link.md"))
+      );
       const expected: [string, string][] = [
         ...[
           "D:outside.md",
@@ -573,13 +606,12 @@ withLinks(
           `.. ${sep}.. ${sep}secret.md`,
         ].map((requested): [string, string] => [requested, "not_regular_file"]),
       ];
+      const results = await readWave(
+        root,
+        expected.map(([requested]) => requested)
+      );
       expect(
-        await allOwned(
-          expected.map(async ([requested]) => [
-            requested,
-            await read(root, requested),
-          ])
-        )
+        results.map((result, index) => [expected[index]![0], result])
       ).toEqual(
         expected.map(([requested, reason]) => [requested, refusal(reason)])
       );
@@ -593,11 +625,13 @@ withLinks(
         "report.md.",
         "report.md ",
       ];
-      for (const name of names) await writeFile(path.join(shared, name), name);
+      await folders.step("WORKSPACE_PREPARE", async () => {
+        for (const name of names)
+          await writeFile(path.join(shared, name), name);
+      });
+      const results = await readWave(root, names);
       expect(
-        await allOwned(
-          names.map(async (name) => [name, await read(root, name)])
-        )
+        results.map((result, index) => [names[index], result])
       ).toMatchObject(
         names.map((name) => [
           name,
@@ -605,16 +639,17 @@ withLinks(
         ])
       );
     }
-  },
-  readTestMs(2)
+  }
 );
 
 withLinks(
   "refuses every path outside the working folder the same way, whether or not something is there",
   async () => {
     const { root, shared } = await folder();
-    await writeFile(path.join(root, "outside.md"), "밖");
-    await mkdir(path.join(root, "outside-dir"));
+    await folders.step("WORKSPACE_PREPARE", async () => {
+      await writeFile(path.join(root, "outside.md"), "밖");
+      await mkdir(path.join(root, "outside-dir"));
+    });
     const outside = [
       "../../../outside.md",
       "../../../missing.md",
@@ -624,51 +659,49 @@ withLinks(
       path.join(root, "missing.md"),
       path.join(root, "missing-dir", "x.md"),
     ];
-    const refusedAll = async (requests: string[]) =>
-      expect(
-        await allOwned(
-          requests.map(async (requested) => [
-            requested,
-            await read(root, requested),
-          ])
-        )
-      ).toEqual(
+    const refusedAll = async (requests: string[]) => {
+      const results = await readWave(root, requests);
+      expect(results.map((result, index) => [requests[index], result])).toEqual(
         requests.map((requested) => [requested, refusal("path_outside_folder")])
       );
+    };
     await refusedAll(outside);
-    await symlink(
-      path.join(root, "outside.md"),
-      path.join(shared, "to-file.md")
-    );
-    await symlink(
-      path.join(root, "missing.md"),
-      path.join(shared, "to-none.md")
-    );
-    await symlink(path.join(root, "outside-dir"), path.join(shared, "to-dir"));
-    await symlink("../../../missing-dir", path.join(shared, "to-none-dir"));
+    await folders.step("WORKSPACE_PREPARE", async () => {
+      await symlink(
+        path.join(root, "outside.md"),
+        path.join(shared, "to-file.md")
+      );
+      await symlink(
+        path.join(root, "missing.md"),
+        path.join(shared, "to-none.md")
+      );
+      await symlink(
+        path.join(root, "outside-dir"),
+        path.join(shared, "to-dir")
+      );
+      await symlink("../../../missing-dir", path.join(shared, "to-none-dir"));
+    });
     await refusedAll([
       "to-file.md",
       "to-none.md",
       "to-dir/x.md",
       "to-none-dir/x.md",
     ]);
-  },
-  readTestMs(2)
+  }
 );
 
 withLinks(
   "follows links that stay inside, including relative and chained ones",
   async () => {
     const { root, shared } = await folder();
-    await mkdir(path.join(shared, "data", "deep"), { recursive: true });
-    await writeFile(path.join(shared, "data", "deep", "a.md"), "내용");
-    await symlink("data/deep", path.join(shared, "short"));
-    await symlink("short/a.md", path.join(shared, "chain.md"));
-    await symlink(path.join(shared, "chain.md"), path.join(shared, "abs.md"));
-    const [viaShort, viaChain] = await allOwned([
-      read(root, "short/a.md"),
-      read(root, "abs.md"),
-    ]);
+    await folders.step("WORKSPACE_PREPARE", async () => {
+      await mkdir(path.join(shared, "data", "deep"), { recursive: true });
+      await writeFile(path.join(shared, "data", "deep", "a.md"), "내용");
+      await symlink("data/deep", path.join(shared, "short"));
+      await symlink("short/a.md", path.join(shared, "chain.md"));
+      await symlink(path.join(shared, "chain.md"), path.join(shared, "abs.md"));
+    });
+    const [viaShort, viaChain] = await readWave(root, ["short/a.md", "abs.md"]);
     expect(viaShort).toMatchObject({ ok: true, snapshot: { content: "내용" } });
     // 남는 경로는 링크를 푼 실제 위치다.
     expect(viaChain).toMatchObject({
@@ -678,32 +711,29 @@ withLinks(
         file: { path: path.join("data", "deep", "a.md") },
       },
     });
-    await symlink("data/none.md", path.join(shared, "dangling.md"));
+    await folders.step("WORKSPACE_PREPARE", () =>
+      symlink("data/none.md", path.join(shared, "dangling.md"))
+    );
     expect(await read(root, "dangling.md")).toEqual(refusal("file_not_found"));
-  },
-  readTestMs(2)
+  }
 );
 
-withLinks(
-  "names a link loop instead of reporting a missing file",
-  async () => {
-    const { root, shared } = await folder();
+withLinks("names a link loop instead of reporting a missing file", async () => {
+  const { root, shared } = await folder();
+  await folders.step("WORKSPACE_PREPARE", async () => {
     await symlink("b.md", path.join(shared, "a.md"));
     await symlink("a.md", path.join(shared, "b.md"));
-    expect(await read(root, "a.md")).toEqual(refusal("link_loop"));
-    await symlink(".", path.join(shared, "self"));
-    expect(await read(root, "self/self/a.md")).toEqual(refusal("link_loop"));
-  },
-  readTestMs(2)
-);
+  });
+  expect(await read(root, "a.md")).toEqual(refusal("link_loop"));
+  await folders.step("WORKSPACE_PREPARE", () =>
+    symlink(".", path.join(shared, "self"))
+  );
+  expect(await read(root, "self/self/a.md")).toEqual(refusal("link_loop"));
+});
 
-it(
-  "treats a name too long for the file system as no file",
-  async () => {
-    const { root } = await folder();
-    expect(await read(root, `${"가".repeat(200)}.md`)).toEqual(
-      refusal("file_not_found")
-    );
-  },
-  readTestMs(1)
-);
+it("treats a name too long for the file system as no file", async () => {
+  const { root } = await folder();
+  expect(await read(root, `${"가".repeat(200)}.md`)).toEqual(
+    refusal("file_not_found")
+  );
+});

@@ -6,9 +6,19 @@ import {
   insertLegacyOrganization,
 } from "@babojubot/db/testing";
 import { describe, expect, it, vi } from "vitest";
-import { Workspaces } from "../src/workspace.ts";
-import { testFolders } from "@babojubot/process/testing";
-import { workspaceFolderMs, workspacePreparationMs } from "./support.ts";
+import { WorkspaceIdentityError, Workspaces } from "../src/workspace.ts";
+import { failureOf, testFolders } from "@babojubot/process/testing";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 시험 조직의 DB 기록과 조직 폴더를 만들기까지. */
+    IDENTITY_FOLLOW_PREPARE: Record<string, never>;
+    /** 표식 자리에 놓은 링크를 읽어 확인하기까지. */
+    IDENTITY_FOLLOW_READ_CHECK: Record<string, never>;
+    /** 조직 폴더 준비가 끝나기까지. */
+    IDENTITY_FOLLOW_ENSURE: Record<string, never>;
+  }
+}
 
 // Windows에는 `O_NOFOLLOW`·`O_NONBLOCK`이 없어 표식을 열 때 링크를 따라가고, 연 뒤 경로 항목이 연 파일인지 대조한다.
 // 서버 시험은 Linux CI에서만 도므로 두 값을 지운 node:fs로 그 길을 돌린다.
@@ -39,7 +49,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...real, open, default: { ...real, open } };
 });
 
-const owner = testFolders();
+const owner = testFolders({ tier: "quick" });
 
 const markOf = (organizationId: string) =>
   JSON.stringify({ version: 1, organizationId });
@@ -49,19 +59,23 @@ async function organization() {
   const database = await acquireTestDatabase(owner);
   const root = await owner.within(
     owner.make("identity-follow-"),
-    workspaceFolderMs,
-    "the workspace folder was not made"
+    "SERVER_WORKSPACE"
   );
-  const org = await insertLegacyOrganization(
-    database.db,
-    "링크를 따라가는 열기"
-  );
+  const org = await owner.step("IDENTITY_FOLLOW_PREPARE", async () => {
+    const inserted = await insertLegacyOrganization(
+      database.db,
+      "링크를 따라가는 열기"
+    );
+    await mkdir(path.join(root, "organizations", inserted.id), {
+      recursive: true,
+    });
+    return inserted;
+  });
   const folder = path.join(root, "organizations", org.id);
-  await mkdir(folder, { recursive: true });
   const marker = path.join(folder, "workspace-identity.json");
   const opened = { at: marker, flags: [] as unknown[] };
   // 끄기를 준비보다 먼저 맡겨, 열기 기록을 쓰는 준비가 끝난 것을 확인한 뒤에 끈다.
-  owner.own(async () => {
+  owner.restore(() => {
     opens.watched = undefined;
   }, "turning the open record off");
   opens.watched = opened;
@@ -77,18 +91,8 @@ async function organization() {
     marker,
     /** 서버가 이 표식을 연 열기의 flags(겹친 것은 하나로). */
     openFlags: () => [...new Set(opened.flags)],
-    ensure: () =>
-      owner.within(
-        preparing(),
-        workspacePreparationMs,
-        "preparing the organization folder did not finish"
-      ),
-    refusal: () =>
-      owner.rejection(
-        preparing(),
-        workspacePreparationMs,
-        "preparing the organization folder did not fail"
-      ),
+    ensure: () => owner.within(preparing(), "IDENTITY_FOLLOW_ENSURE"),
+    refusal: () => owner.rejection(preparing(), "IDENTITY_FOLLOW_ENSURE"),
   };
 }
 
@@ -101,7 +105,9 @@ describe.skipIf(process.platform === "win32")(
   () => {
     it("accepts its own mark", async () => {
       const org = await organization();
-      await writeFile(org.marker, markOf(org.id));
+      await owner.step("IDENTITY_FOLLOW_PREPARE", () =>
+        writeFile(org.marker, markOf(org.id))
+      );
       await expect(org.ensure()).resolves.toBeDefined();
       expect(org.openFlags()).toEqual([readOnly]);
     });
@@ -109,11 +115,15 @@ describe.skipIf(process.platform === "win32")(
     it("refuses a link in the mark's place, even to this organization's mark", async () => {
       const org = await organization();
       const elsewhere = path.join(org.root, "elsewhere.json");
-      await writeFile(elsewhere, markOf(org.id));
-      await symlink(elsewhere, org.marker);
-      expect(await org.refusal()).toMatchObject({
-        message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
+      await owner.step("IDENTITY_FOLLOW_PREPARE", async () => {
+        await writeFile(elsewhere, markOf(org.id));
+        await symlink(elsewhere, org.marker);
       });
+      expect(await org.refusal()).toEqual(
+        failureOf(WorkspaceIdentityError, {
+          detail: { code: "MARK_MISMATCH", file: org.marker },
+        })
+      );
       expect(org.openFlags()).toEqual([readOnly]);
     });
 
@@ -121,11 +131,18 @@ describe.skipIf(process.platform === "win32")(
     it("refuses a link whose target is missing, and leaves it in place", async () => {
       const org = await organization();
       const missing = path.join(org.root, "missing.json");
-      await symlink(missing, org.marker);
-      expect(await org.refusal()).toMatchObject({
-        message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
-      });
-      expect(await readlink(org.marker)).toBe(missing);
+      await owner.step("IDENTITY_FOLLOW_PREPARE", () =>
+        symlink(missing, org.marker)
+      );
+      expect(await org.refusal()).toEqual(
+        failureOf(WorkspaceIdentityError, {
+          detail: { code: "MARK_MISMATCH", file: org.marker },
+        })
+      );
+      const target = await owner.step("IDENTITY_FOLLOW_READ_CHECK", () =>
+        readlink(org.marker)
+      );
+      expect(target).toBe(missing);
       expect(org.openFlags()).toEqual([readOnly]);
     });
 
@@ -133,11 +150,15 @@ describe.skipIf(process.platform === "win32")(
     it("calls a link whose target is missing a different mark once the mark was recorded", async () => {
       const org = await organization();
       await org.ensure();
-      await rm(org.marker);
-      await symlink(path.join(org.root, "missing.json"), org.marker);
-      expect(await org.refusal()).toMatchObject({
-        message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
+      await owner.step("IDENTITY_FOLLOW_PREPARE", async () => {
+        await rm(org.marker);
+        await symlink(path.join(org.root, "missing.json"), org.marker);
       });
+      expect(await org.refusal()).toEqual(
+        failureOf(WorkspaceIdentityError, {
+          detail: { code: "MARK_MISMATCH", file: org.marker },
+        })
+      );
       expect(org.openFlags()).toEqual([readOnly]);
     });
   }

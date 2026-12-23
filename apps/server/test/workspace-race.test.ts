@@ -1,42 +1,29 @@
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { testFolders } from "@babojubot/process/testing";
 import {
-  featureGaps,
-  folderOwner,
-  pinnedRunStepMs,
   realScratch,
   runPinned,
+  runPinnedAll,
+  volumeFeatures,
 } from "./files-volume.ts";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { readerExit, Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
-import {
-  allOwned,
-  ownedStep,
-  ownedTreeCall,
-  pinnedReadMs,
-  readTestMs,
-  workspaceFolderMs,
-} from "./support.ts";
+import { acquireTreeCall, allOwned } from "./support.ts";
 
-const folders = testFolders(afterEach, folderOwner);
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 한 물결의 시도 폴더와 두 조직 폴더를 채우기까지. */
+    WORKSPACE_RACE_PREPARE: Record<string, never>;
+  }
+}
+
+const folders = testFolders({ tier: "process" });
 
 // 링크로 바꿔치는 시험은 링크를 만들 수 없는 파일 시스템(FAT32)에서 건너뛴다. 폴더째 옮겨 바꾸는 시험은 그대로 돈다.
-const lacks = await featureGaps();
+const lacks = await volumeFeatures();
 const withLinks = it.skipIf(lacks.symlink !== "");
-/**
- * 두 조직의 작업 폴더를 채우는 파일 작업의 차례 단계 수: 폴더 만들기 한 묶음과 파일 쓰기 한 묶음이다(묶음 안은 함께 기다린다).
- * 하나마다 폴더 단계 `workspaceFolderMs`다.
- */
-const fillSteps = 2;
-/** 두 조직의 작업 폴더를 채우는 준비 하나의 상한: 소유자가 그 준비를 얻은 끝 확인 시한이자 본문이 기다리는 시한이다. */
-const fillMs = fillSteps * workspaceFolderMs;
-/**
- * 단위의 시도 하나를 준비하는 상한: 시도 폴더 만들기 한 단계와 두 조직 폴더 채우기(`fillSteps`). 소유자가 그 준비를 얻은 끝 확인
- * 시한이자 본문이 기다리는 시한이다.
- */
-const tryPrepMs = workspaceFolderMs + fillMs;
 /** `outside`면 바깥 폴더(`root/outside`)와 그 파일도 같은 묶음에서 만든다. */
 async function fill(root: string, outside = false) {
   const base = path.join(root, "organizations");
@@ -63,12 +50,7 @@ async function fill(root: string, outside = false) {
 }
 async function organizations() {
   const root = await realScratch(folders, "babojubot-race-");
-  return ownedStep(
-    folders,
-    "the organization folders being filled",
-    () => fill(root),
-    fillMs
-  );
+  return folders.step("WORKSPACE_RACE_PREPARE", () => fill(root));
 }
 // 읽는 프로세스의 파일 작업(작업 폴더 옮기기와 node:fs/promises의 확인·열기) 앞마다 한 단계씩 센다.
 const interrupt = `{
@@ -104,16 +86,22 @@ const interrupt = `{
   process.chdir = (directory) => { tick(); chdir(directory); };
 }
 `;
+const launch = (
+  cwd: string,
+  preload: string,
+  plan: Record<string, unknown>,
+  requested = "dir/a.md"
+) => ({ cwd, preload, requested, plan });
 const run = async (
   cwd: string,
   preload: string,
   plan: Record<string, unknown>,
   requested = "dir/a.md"
 ) => {
-  const { code, bytes } = await runPinned(folders, cwd, preload, {
-    requested,
-    plan,
-  });
+  const { code, bytes } = await runPinned(
+    folders,
+    launch(cwd, preload, plan, requested)
+  );
   return { code, content: bytes?.toString("utf8") ?? null };
 };
 /** 읽는 프로세스의 파일 작업 수(`interrupt`가 세는 단계). 바꿔치기는 그 앞마다 넣어 본다. */
@@ -137,35 +125,43 @@ const unitPlans = (unit: number) =>
   plans().filter((_, index) => index % raceUnits === unit);
 /** 함께 도는 실행 수. 한 단위의 실행을 이만큼씩 한 차례로 함께 돌고, 차례 수는 ceil(실행 수 / raceWorkers)다. */
 const raceWorkers = 8;
-/**
- * 실행 `runs`개를 `raceWorkers`개씩 차례로 도는 시험의 러너 시한(보고 없이 끊는 시한). 단위 폴더 하나를 얻은 뒤, 차례마다 시도 준비
- * (`tryPrepMs`: 시도 폴더와 두 조직 폴더 채우기)와 읽는 프로세스(`pinnedRunStepMs`: 시한과 끝 확인) 한 단계씩이다.
- */
-const raceTestMs = (runs: number) => {
-  const turns = Math.ceil(runs / raceWorkers);
-  return readTestMs(0) + turns * (tryPrepMs + pinnedRunStepMs);
-};
+type Filled = Awaited<ReturnType<typeof fill>>;
 /** 한 단위의 시도마다 새 폴더와 두 조직 폴더. 지울 폴더는 단위 폴더 하나라 정리 기한(폴더마다 지우기 시한)이 시도 수만큼 늘지 않는다. */
 const unitTries = async () => {
   const unit = await realScratch(folders, "babojubot-race-");
-  return (outside = false) =>
-    ownedStep(
-      folders,
-      "a try's folders being made",
-      async () => fill(await mkdtemp(path.join(unit, "try-")), outside),
-      tryPrepMs
-    );
+  return <T>(
+    items: readonly T[],
+    outside: (item: T) => boolean,
+    launches: (item: T, filled: Filled) => ReturnType<typeof launch>
+  ) => inWaves(unit, items, outside, launches);
 };
-/** 결과는 받은 차례대로다. 차례 수가 실행 수에서 정해지므로 러너 시한(`raceTestMs`)이 그 수를 그대로 센다. */
-async function inWaves<T, R>(
+/** 결과는 받은 차례대로다. 물결마다 시도 폴더를 모두 준비한 뒤 읽는 프로세스를 함께 띄운다. */
+async function inWaves<T>(
+  unit: string,
   items: readonly T[],
-  work: (item: T) => Promise<R>
+  outside: (item: T) => boolean,
+  launches: (item: T, filled: Filled) => ReturnType<typeof launch>
 ) {
-  const results: R[] = [];
-  for (let at = 0; at < items.length; at += raceWorkers)
-    results.push(
-      ...(await allOwned(items.slice(at, at + raceWorkers).map(work)))
+  const results: { code: number | string; content: string | null }[] = [];
+  for (let at = 0; at < items.length; at += raceWorkers) {
+    const slice = items.slice(at, at + raceWorkers);
+    const tries = await folders.step("WORKSPACE_RACE_PREPARE", () =>
+      allOwned(
+        slice.map(async (item) =>
+          fill(await mkdtemp(path.join(unit, "try-")), outside(item))
+        )
+      )
     );
+    const runs = await runPinnedAll(
+      folders,
+      slice.map((item, index) => launches(item, tries[index]!))
+    );
+    for (const result of runs)
+      results.push({
+        code: result.code,
+        content: result.bytes?.toString("utf8") ?? null,
+      });
+  }
   return results;
 }
 function knownReaderExit(
@@ -188,29 +184,26 @@ function knownReaderExit(
 }
 const known: unknown[] = Object.values(readerExit).filter(knownReaderExit);
 
-it(
-  "reads the file when nothing changes",
-  async () => {
-    const { root } = await organizations();
-    const read = (relative: string) =>
-      ownedTreeCall(
+it("reads the file when nothing changes", async () => {
+  const { root } = await organizations();
+  const read = (relative: string) =>
+    folders.within(
+      acquireTreeCall(
         folders,
         () =>
           new Workspaces(root, unused("db")).readArtifact(
             "organization-one",
             relative
           ),
-        `the read of ${relative}`,
-        pinnedReadMs
-      );
-    expect(await read("dir/a.md")).toMatchObject({
-      ok: true,
-      snapshot: { content: "MINE" },
-    });
-  },
-  // 폴더 단계 하나(조직 폴더), 두 조직 폴더 채우기, 읽기 하나
-  readTestMs(1) + fillMs
-);
+        `the read of ${relative}`
+      ),
+      "SERVER_TREE_CALL"
+    );
+  expect(await read("dir/a.md")).toMatchObject({
+    ok: true,
+    snapshot: { content: "MINE" },
+  });
+});
 
 const swapped = [
   ["a folder in the path", "shared/dir", "shared/dir", "dir"],
@@ -225,20 +218,21 @@ it.for(
   )
 )(
   "never reads another organization's file when $label is swapped at any moment (plans $unit of 13)",
-  { timeout: raceTestMs(Math.ceil(plans().length / raceUnits)) },
   async ({ from, to, kind, unit }, context) => {
     if (kind !== "move" && lacks.symlink)
       context.skip(`no links on this file system (${lacks.symlink})`);
-    const tryFolder = await unitTries();
-    const results = await inWaves(unitPlans(unit), async (plan) => {
-      const { base } = await tryFolder();
-      return run(base, interrupt, {
-        ...plan,
-        from: path.join(base, "organization-one", from),
-        to: path.join(base, "organization-two", to),
-        kind,
-      });
-    });
+    const tries = await unitTries();
+    const results = await tries(
+      unitPlans(unit),
+      () => false,
+      (plan, { base }) =>
+        launch(base, interrupt, {
+          ...plan,
+          from: path.join(base, "organization-one", from),
+          to: path.join(base, "organization-two", to),
+          kind,
+        })
+    );
     const contents = results.map((result) => result.content);
     expect(contents).not.toContain("FOREIGN");
     // 시험이 헛돌지 않았는지 본다. 일부는 거부되고, 일부는 고정된 뒤라 원래 내용을 읽는다.
@@ -253,31 +247,31 @@ it.for(
 // 바깥에 폴더와 파일이 있을 때와 아무것도 없을 때를 같은 시점의 바꿔치기로 비교한다. 계획 단위마다 한 시험이다(계획 27개 × 바깥 있음·없음).
 withLinks.for(units)(
   "answers the same whether or not anything is outside when a folder in the path turns into a link leading out at any moment (plans %d of 13)",
-  { timeout: raceTestMs(2 * Math.ceil(plans().length / raceUnits)) },
   async (unit) => {
+    const items = unitPlans(unit).flatMap((plan) => [
+      { plan, present: true },
+      { plan, present: false },
+    ]);
+    const tries = await unitTries();
+    const results = await tries(
+      items,
+      ({ present }) => present,
+      ({ plan }, { root, base }) =>
+        launch(base, interrupt, {
+          ...plan,
+          from: path.join(base, "organization-one", "shared", "dir"),
+          to: path.join(root, "outside"),
+          kind: "dir",
+        })
+    );
     const answers = new Map<
       string,
       { code: unknown; content: string | null }[]
     >();
-    const tryFolder = await unitTries();
-    await inWaves(
-      unitPlans(unit).flatMap((plan) => [
-        { plan, present: true },
-        { plan, present: false },
-      ]),
-      async ({ plan, present }) => {
-        const { root, base } = await tryFolder(present);
-        const outside = path.join(root, "outside");
-        const result = await run(base, interrupt, {
-          ...plan,
-          from: path.join(base, "organization-one", "shared", "dir"),
-          to: outside,
-          kind: "dir",
-        });
-        const key = JSON.stringify(plan);
-        answers.set(key, [...(answers.get(key) ?? []), result]);
-      }
-    );
+    results.forEach((result, at) => {
+      const key = JSON.stringify(items[at]!.plan);
+      answers.set(key, [...(answers.get(key) ?? []), result]);
+    });
     const all = [...answers.values()].flat();
     expect(all.map((answer) => answer.content)).not.toContain("OUTSIDE");
     expect(all.map((answer) => answer.code)).toContain(0);
@@ -317,11 +311,8 @@ withLinks.each(["gone", "file", "folder"])(
   async (then) => {
     const { base } = await organizations();
     const link = path.join(base, "organization-one", "shared", "link.md");
-    await ownedStep(
-      folders,
-      "the link being made",
-      () => symlink(path.join("dir", "a.md"), link),
-      workspaceFolderMs
+    await folders.step("WORKSPACE_RACE_PREPARE", () =>
+      symlink(path.join("dir", "a.md"), link)
     );
     expect(await run(base, "", {}, "link.md")).toEqual({
       code: 0,
@@ -330,7 +321,5 @@ withLinks.each(["gone", "file", "folder"])(
     expect(
       await run(base, vanish, { name: "link.md", path: link, then }, "link.md")
     ).toEqual({ code: readerExit.changed, content: null });
-  },
-  // 폴더 단계 둘(조직 폴더·링크 만들기), 두 조직 폴더 채우기, 읽는 프로세스 둘
-  readTestMs(0, 2) + fillMs + 2 * pinnedRunStepMs
+  }
 );

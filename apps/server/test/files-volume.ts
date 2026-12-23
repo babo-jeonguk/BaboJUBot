@@ -1,21 +1,35 @@
-import type { ResourceOwner } from "@babojubot/process/test-cleanup";
-import { execFile, type ExecFileException } from "node:child_process";
 import {
-  link,
-  lstat,
-  mkdir,
-  mkdtemp,
-  realpath,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { pinnedReaderFile } from "../src/workspace.ts";
+import { attemptAll } from "@babojubot/contracts";
+import { runTree, type TreeRun } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
-import { withOwner } from "@babojubot/process/test-cleanup";
-import { ownedStep, workspaceFolderMs } from "./support.ts";
+import {
+  acquireRun,
+  ownedTreeRunCapMs,
+  ownedTreeRunEndMs,
+  type TieredOwner,
+} from "@babojubot/process/test-cleanup";
+import { pinnedReaderFile, pinnedReadLimitMs } from "../src/workspace.ts";
+import { allOwned } from "./support.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 본문이 시험의 장면으로 폴더 하나를 지우기까지. */
+    WORKSPACE_REMOVE: Record<string, never>;
+  }
+}
 
 /**
  * 파일 경계 시험이 임시 폴더를 만드는 곳. 환경별 전체 검증(CI `files-*` job)은 시험용 디스크·공유의 폴더를
@@ -23,65 +37,45 @@ import { ownedStep, workspaceFolderMs } from "./support.ts";
  */
 export const filesBase = () => process.env.BABOJUBOT_FILES_TMPDIR || tmpdir();
 
-export const childEnded = (error: ExecFileException) =>
-  error.killed
-    ? `killed with ${error.signal}`
-    : error.signal
-      ? `ended by ${error.signal}`
-      : `failed (${error.code})`;
+export type Folders = Pick<
+  TieredOwner,
+  "make" | "within" | "step" | "acquire" | "own"
+>;
 
-export type Folders = ResourceOwner;
-const scratch = (folders: Folders, prefix: string) =>
-  folders.within(
+/** 실제 경로로 푼 임시 폴더. 읽는 프로세스의 `cwd`처럼 링크 없는 경로가 필요할 때 쓴다. */
+export const realScratch = async (folders: Folders, prefix: string) => {
+  const made = await folders.within(
     folders.make(prefix, filesBase()),
-    workspaceFolderMs,
-    `the ${prefix} folder was not made`
+    "SERVER_WORKSPACE"
   );
+  return folders.step("SERVER_WORKSPACE", () => realpath(made));
+};
+
 /**
- * 지우기의 다시 시도. SMB 등에서는 지운 항목이 잠시 남아 폴더를 바로 지우지 못하므로 기본보다 길게 다시 시도한다. 시험 파일의 폴더
- * 정리(`folderOwner`)와 `remove`가 함께 쓴다.
+ * 본문이 폴더 하나를 지운다(시험의 장면). SMB 등에서는 지운 항목이 잠시 남아 바로 지우지 못하므로 기본보다 길게 다시 시도한다.
+ * 다시 시도 사이 대기의 합(200ms × 1..10 = 11초)은 단계 상한 안이다.
  */
-export const removeRetries = {
-  retries: 10,
-  retryDelayMs: 200,
-  // 폴더 하나 지우기를 기다리는 시한(`testFolders`). 다시 시도 사이 대기의 합(200ms × 1..10 = 11초, `removeFolder`)보다 길게 둔다.
-  removeTimeoutMs: 30_000,
-} as const;
-/**
- * 시험이 띄운 프로그램이 시한에 닿아 SIGKILL을 받은 뒤 끝(`close`)을 확인하는 시한. 러너 시한은 프로그램마다 그 시한(`pinnedRunMs`·`commandMs`)과 이 몫을 더한다.
- * 10초: SIGKILL은 잡을 수 없어 남는 것은 출력이 닫히는 시간뿐이다(공유 시험 컴퓨터의 부하에서도 1초 안쪽).
- * 소유자가 시한을 정하지 않은 다른 획득·놓기의 기본 시한이기도 하다.
- */
-export const childEndMs = 10_000;
-export const folderOwner = {
-  ...removeRetries,
-  stopTimeoutMs: childEndMs,
-} as const;
-/** 본문이 폴더 하나를 지운다(시험의 장면). */
-export const remove = (folders: Folders, folder: string) =>
-  ownedStep(
-    folders,
-    `the removal of ${folder}`,
-    () =>
-      removeFolder(folder, {
-        retries: removeRetries.retries,
-        retryDelayMs: removeRetries.retryDelayMs,
-      }),
-    removeRetries.removeTimeoutMs
+export const remove = (folders: Pick<Folders, "step">, folder: string) =>
+  folders.step("WORKSPACE_REMOVE", () =>
+    removeFolder(folder, { retries: 10, retryDelayMs: 200 })
   );
 
-/** 이 파일 시스템에 없는 기능과 그 오류 코드. 빈 문자열이면 있다(FAT은 링크가 없다). */
-type FeatureGaps = {
+/** 이 파일 시스템에 없는 기능과 그 오류 코드(빈 문자열이면 있다. FAT은 링크가 없다), 그리고 이름을 견주는 방식. */
+export type VolumeFeatures = {
   symlink: string;
   hardLink: string;
   junction: string;
+  caseSensitive: boolean;
+  /** NFC로 만든 이름을 NFD로 열 수 있는가. */
+  normalizationInsensitive: boolean;
 };
+type LinkFeature = "symlink" | "hardLink" | "junction";
 /**
  * 기능 탐침의 실패가 이 파일 시스템에 그 기능이 없다는 근거면 적용 불가(n/a), 아니면 준비하지 못한 것이라
  * 미검증이다. 같은 오류 코드도 어떤 작업이 실패했는지에 따라 뜻이 달라 작업과 함께 판정한다.
  */
 export function gapOutcome(
-  feature: keyof FeatureGaps,
+  feature: LinkFeature,
   code: string,
   platform: NodeJS.Platform = process.platform
 ): "n/a" | "unverified" {
@@ -93,7 +87,7 @@ export function gapOutcome(
   return absent ? "n/a" : "unverified";
 }
 function absentByFeature(
-  feature: keyof FeatureGaps,
+  feature: LinkFeature,
   code: string,
   platform: NodeJS.Platform
 ): boolean {
@@ -118,78 +112,120 @@ export function junctionSeen(
       : (result.code ?? String(result));
   return result.isSymbolicLink() ? "" : "NOT_A_LINK";
 }
-let gaps: Promise<FeatureGaps> | undefined;
-export const featureGaps = () =>
-  (gaps ??= (async () => {
-    // 탐지는 모듈을 읽는 때(수집 시점) 한 번 돈다. 시험마다 도는 소유자와 수명이 맞지 않아 탐지가 자기 소유자를 갖고(`withOwner`, 시험
-    // 파일과 같은 설정 `folderOwner`), 몸이 끝나면(성공이든 실패든) 그 정리를 기다린다: 몸의 실패와 정리의 실패를 함께 알린다.
-    return withOwner(async (probeFolders) => {
-      let junctionInvisible = false;
-      // 탐지가 정션을 만들었는데 보이지 않는다고 잰 폴더(SMB 공유)는 클라이언트가 그 정션을 지울 수 없어(rmdir ENOTEMPTY) 지우기 목록에서 빼고
-      // 볼륨의 주인에게 넘긴다: CI의 볼륨 정리(`scripts/files/cleanup-windows.ps1`, always)가 공유를 해제하고 디스크 이미지를 떼며 함께 없앤다.
-      // 그 밖의 지우기 실패는 정리의 실패다.
-      const made = await probeFolders.within(
-        probeFolders.acquire(
-          () => mkdtemp(path.join(filesBase(), "bjc-probe-")),
-          { removeFolders: (folder) => (junctionInvisible ? [] : [folder]) },
-          "the feature probe folder",
-          { startMs: workspaceFolderMs }
-        ),
-        workspaceFolderMs,
-        "the feature probe folder was not made"
-      );
-      const probe = await realpath(made);
-      const attempt = async (work: () => Promise<unknown>) => {
-        try {
-          await work();
-          return "";
-        } catch (error) {
-          return (error as NodeJS.ErrnoException).code ?? String(error);
-        }
-      };
-      await writeFile(path.join(probe, "file"), "x");
-      await mkdir(path.join(probe, "folder"));
-      const symlinkGap = await attempt(async () => {
-        await symlink("file", path.join(probe, "link"), "file");
-        await symlink("folder", path.join(probe, "folder-link"), "dir");
-      });
-      const hardLinkGap = await attempt(() =>
-        link(path.join(probe, "file"), path.join(probe, "hard"))
-      );
-      // SMB 공유에 만든 정션은 만들어져도 운영체제가 보지 못한다(lstat ENOENT). 보이는 정션만 있다고 본다.
-      const junctionGap = windows
-        ? (await attempt(() =>
-            symlink(
-              path.join(probe, "folder"),
-              path.join(probe, "junction"),
-              "junction"
-            )
-          )) ||
-          junctionSeen(
-            await lstat(path.join(probe, "junction")).catch(
-              (error: NodeJS.ErrnoException) => error
-            )
-          )
-        : "not Windows";
-      junctionInvisible = junctionGap === "INVISIBLE";
-      return {
-        symlink: symlinkGap,
-        hardLink: hardLinkGap,
-        junction: junctionGap,
-      };
-    }, folderOwner);
-  })());
 
 export const windows = process.platform === "win32";
 
+const attempt = (work: () => unknown) => {
+  try {
+    work();
+    return "";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code ?? String(error);
+  }
+};
+/** 그 이름으로 열리는가. 없음 말고 다른 실패는 탐침의 실패다. */
+const opens = (file: string) =>
+  statSync(file, { throwIfNoEntry: false }) !== undefined;
+function look(probe: string): VolumeFeatures {
+  writeFileSync(path.join(probe, "file"), "x");
+  mkdirSync(path.join(probe, "folder"));
+  const symlinkGap = attempt(() => {
+    symlinkSync("file", path.join(probe, "link"), "file");
+    symlinkSync("folder", path.join(probe, "folder-link"), "dir");
+  });
+  const hardLinkGap = attempt(() =>
+    linkSync(path.join(probe, "file"), path.join(probe, "hard"))
+  );
+  // SMB 공유에 만든 정션은 만들어져도 운영체제가 보지 못한다(lstat ENOENT). 보이는 정션만 있다고 본다.
+  const junctionGap = windows
+    ? attempt(() =>
+        symlinkSync(
+          path.join(probe, "folder"),
+          path.join(probe, "junction"),
+          "junction"
+        )
+      ) || junctionSeen(lstatOrError(path.join(probe, "junction")))
+    : "not Windows";
+  const korean = "한글.md";
+  writeFileSync(path.join(probe, korean.normalize("NFC")), "x");
+  return {
+    symlink: symlinkGap,
+    hardLink: hardLinkGap,
+    junction: junctionGap,
+    caseSensitive: !opens(path.join(probe, "FILE")),
+    normalizationInsensitive: opens(path.join(probe, korean.normalize("NFD"))),
+  };
+}
+const lstatOrError = (file: string) => {
+  try {
+    return lstatSync(file);
+  } catch (error) {
+    return error as NodeJS.ErrnoException;
+  }
+};
+/**
+ * 탐침 폴더 하나를 만들어 재고 그 자리에서 지운다. 재기의 실패와 지우기의 실패를 함께 알린다. 정션이 보이지 않는다고 잰 폴더(SMB 공유)는
+ * 클라이언트가 지울 수 없어(rmdir ENOTEMPTY) 볼륨의 주인에게 넘긴다: CI의 볼륨 정리(`scripts/files/cleanup-windows.ps1`, always)가 함께 없앤다.
+ */
+async function probeVolume(): Promise<VolumeFeatures> {
+  const probe = realpathSync(mkdtempSync(path.join(filesBase(), "bjc-probe-")));
+  let features: VolumeFeatures | undefined;
+  await attemptAll(
+    [
+      () => {
+        features = look(probe);
+      },
+      () =>
+        features?.junction === "INVISIBLE"
+          ? undefined
+          : removeFolder(probe, { retries: 10, retryDelayMs: 200 }),
+    ],
+    "the volume probe failed"
+  );
+  return features!;
+}
+let features: Promise<VolumeFeatures> | undefined;
+/** 시험 파일을 읽는 때(수집 시점) 한 번 잰다. 소유자 없이 자기 폴더를 열고 닫아 값만 남긴다. */
+export const volumeFeatures = () => (features ??= probeVolume());
+
+type PinnedLaunch = {
+  cwd: string;
+  /** 읽는 프로세스보다 먼저 도는 코드. 빈 코드면 아무것도 앞에 두지 않는다. */
+  preload: string;
+  organizationId?: string;
+  requested: string;
+  plan?: unknown;
+  maxBytes?: number;
+};
 type PinnedResult = {
-  code: unknown;
+  code: number | string;
   parts: string[] | null;
   bytes: Buffer | null;
 };
+type PinnedRunDetail =
+  | { code: "NOT_STARTED"; index: number; reason: string }
+  | { code: "STOPPED"; index: number; stoppedBy: string; stderr: string };
+
+/** 시험이 띄운 읽는 프로세스가 시작하지 못했거나 상한으로 꺼졌다. `index`는 함께 띄운 것 가운데 그 차례다. */
+export class PinnedRunFailure extends Error {
+  override readonly name = "PinnedRunFailure";
+  readonly code: PinnedRunDetail["code"];
+  readonly detail: PinnedRunDetail;
+  constructor(detail: PinnedRunDetail, options?: ErrorOptions) {
+    super(
+      detail.code === "NOT_STARTED"
+        ? `pinned reader ${detail.index} did not start: ${detail.reason}`
+        : `pinned reader ${detail.index} was stopped at its ${detail.stoppedBy} limit`,
+      options
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
- * 읽는 프로세스보다 먼저 도는 코드(`--import`). `node:fs/promises`의 함수를 바꿔 끼우고, 바꾼 값이 이 뒤에 가져오는 ES
- * module(`@babojubot/files` 포함)에도 보이게 한다(node:module `syncBuiltinESMExports`). 빈 코드면 아무것도 앞에 두지 않는다.
+ * `node:fs/promises`의 함수를 바꿔 끼우고, 바꾼 값이 이 뒤에 가져오는 ES module(`@babojubot/files` 포함)에도 보이게 한다
+ * (node:module `syncBuiltinESMExports`).
  */
 const preloadArgs = (code: string) =>
   code === ""
@@ -200,78 +236,96 @@ const preloadArgs = (code: string) =>
           `${code}\nprocess.getBuiltinModule("node:module").syncBuiltinESMExports();\n`
         )}`,
       ];
+const pinnedTree = (launch: PinnedLaunch, signal: AbortSignal) => {
+  const organizationId = launch.organizationId ?? "organization-one";
+  const shared = path.join(launch.cwd, organizationId, "shared");
+  const maxBytes = launch.maxBytes ?? 1000;
+  return runTree({
+    command: [process.execPath],
+    args: [
+      ...preloadArgs(launch.preload),
+      pinnedReaderFile,
+      JSON.stringify([
+        maxBytes,
+        organizationId,
+        launch.requested,
+        shared,
+        shared,
+      ]),
+    ],
+    cwd: launch.cwd,
+    env: {
+      ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+      PLAN: JSON.stringify(launch.plan ?? {}),
+    },
+    limitMs: pinnedReadLimitMs,
+    signal,
+    maxOutputBytes: maxBytes + 64 * 1024,
+    overflow: "stop",
+  });
+};
+/** 끝난 실행 하나의 결과. 0이 아닌 끝은 종료 코드(신호로 끝났으면 그 신호)를 돌려주고, 시험이 그 값을 판정한다. */
+function pinnedResult(run: TreeRun, index: number): PinnedResult {
+  if (!run.started)
+    throw new PinnedRunFailure(
+      { code: "NOT_STARTED", index, reason: run.reason },
+      { cause: run.error }
+    );
+  if (run.stopped)
+    throw new PinnedRunFailure({
+      code: "STOPPED",
+      index,
+      stoppedBy: run.stopped,
+      stderr: run.stderr.toString("utf8"),
+    });
+  if (run.code !== 0)
+    return {
+      code: run.code ?? `ended by ${run.signal}`,
+      parts: null,
+      bytes: null,
+    };
+  const at = run.stdout.indexOf(0x0a);
+  return {
+    code: 0,
+    parts: JSON.parse(run.stdout.subarray(0, at).toString("utf8")) as string[],
+    bytes: run.stdout.subarray(at + 1),
+  };
+}
+
 /**
- * 바꿔치기를 넣은 읽는 프로세스 하나(`runPinned`)의 상한: 넘기면 SIGKILL을 보낸다(execFile `timeout`·`killSignal`). 이 시한은 신호를
- * 보내는 때이지 끝을 보장하지 않으므로, 그것을 기다리는 시험의 러너 시한은 이 값과 끝 확인(`childEndMs`)을 따로 더한다.
- */
-const pinnedRunMs = 30_000;
-/** 읽는 프로세스 하나(`runPinned`)를 기다리는 차례 단계의 상한: 그 시한(신호를 보내는 때)과 끝 확인. */
-export const pinnedRunStepMs = pinnedRunMs + childEndMs;
-/**
- * 서버와 같은 읽는 프로세스(`pinnedReaderFile`)를 띄우되 `preload` 코드를 먼저 돌려 파일 작업 사이에 바꿔치기를 넣는다.
+ * 서버와 같은 읽는 프로세스(`pinnedReaderFile`)를 함께 띄우되 저마다 `preload` 코드를 먼저 돌려 파일 작업 사이에 바꿔치기를 넣는다.
+ * 한 물결을 획득 하나로 맡겨 모두의 끝을 기다린 뒤 결과를 차례대로 돌려주고, 실패는 모두 모아 던진다. 출력은 바이트 그대로다.
  * `cwd`는 서버처럼 `organizations` 폴더의 실제 경로다.
  */
-export const runPinned = (
-  folders: Folders,
-  cwd: string,
-  preload: string,
-  options: {
-    organizationId?: string;
-    requested: string;
-    plan?: unknown;
-    maxBytes?: number;
-  }
-) =>
-  new Promise<PinnedResult>((resolve) => {
-    const organizationId = options.organizationId ?? "organization-one";
-    const shared = path.join(cwd, organizationId, "shared");
-    folders.ownChild(() =>
-      execFile(
-        process.execPath,
-        [
-          ...preloadArgs(preload),
-          pinnedReaderFile,
-          JSON.stringify([
-            options.maxBytes ?? 1000,
-            organizationId,
-            options.requested,
-            shared,
-            shared,
-          ]),
-        ],
-        {
-          cwd,
-          encoding: "buffer",
-          timeout: pinnedRunMs,
-          // 시한에 닿은 읽는 프로세스는 잡을 수 없는 신호로 끝낸다: 시험이 넣은 preload가 신호 처리를 바꿔도 남지 않는다(소유자의 놓기
-          // `ownChild`와 같은 신호). Windows에는 신호가 없어 Node가 어느 신호든 TerminateProcess로 끝내므로 같은 동작이다.
-          killSignal: "SIGKILL",
-          env: {
-            ...(process.env.SystemRoot
-              ? { SystemRoot: process.env.SystemRoot }
-              : {}),
-            PLAN: JSON.stringify(options.plan ?? {}),
-          },
-        },
-        (error, stdout) => {
-          // 종료 코드가 없으면(신호로 끝남) 어떻게 끝났는지를 대신 남긴다. 알려진 종료 코드가 아니므로 시험이 그 값을 실패로 보인다.
-          if (error)
-            return resolve({
-              code: error.code ?? childEnded(error),
-              parts: null,
-              bytes: null,
-            });
-          const at = stdout.indexOf(0x0a);
-          resolve({
-            code: 0,
-            parts: JSON.parse(stdout.subarray(0, at).toString("utf8")),
-            bytes: stdout.subarray(at + 1),
-          });
-        }
-      )
-    );
-  });
+export async function runPinnedAll(
+  folders: Pick<Folders, "acquire" | "within" | "own">,
+  launches: readonly PinnedLaunch[]
+): Promise<PinnedResult[]> {
+  const runs = await folders.within(
+    acquireRun(
+      folders,
+      (signal) =>
+        allOwned(launches.map((launch) => pinnedTree(launch, signal))),
+      `${launches.length} pinned reader(s)`,
+      {
+        cap: ownedTreeRunCapMs(pinnedReadLimitMs),
+        endMs: ownedTreeRunEndMs,
+      }
+    ),
+    "TREE_RUN_END"
+  );
+  const results: PinnedResult[] = [];
+  await attemptAll(
+    runs.map((run, index) => () => {
+      results[index] = pinnedResult(run, index);
+    }),
+    "pinned readers failed"
+  );
+  return results;
+}
 
-/** 실제 경로로 푼 임시 폴더. 읽는 프로세스의 `cwd`처럼 링크 없는 경로가 필요할 때 쓴다. */
-export const realScratch = async (folders: Folders, prefix: string) =>
-  realpath(await scratch(folders, prefix));
+/** 읽는 프로세스 하나(`runPinnedAll`의 물결 하나). */
+export const runPinned = async (
+  folders: Pick<Folders, "acquire" | "within" | "own">,
+  launch: PinnedLaunch
+) => (await runPinnedAll(folders, [launch]))[0]!;
