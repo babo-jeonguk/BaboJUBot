@@ -10,7 +10,7 @@ import {
 } from "@babojubot/db/testing";
 import { expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
-import { testFolders } from "@babojubot/process/testing";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -58,7 +58,7 @@ vi.mock("@babojubot/db", async (original) => {
         held.heldAt.push(organizationId);
       }
       // 이 호출에는 멈춤 신호가 없어 쓰이지 않는 신호로 기다린다.
-      await held?.gate.wait(new AbortController().signal);
+      await held?.gate.wait(neverAborted);
       return real.hasWorkspaceIdentity(...args);
     },
   };

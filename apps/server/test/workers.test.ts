@@ -680,16 +680,8 @@ describe("add_worker approval policy", () => {
     expect(otherEvents.map((e) => e.type)).not.toContain(
       "organization.approval_policy_changed"
     );
-    const otherApprovalIds: string[] = [];
-    for (const event of otherEvents) {
-      if (
-        event.type !== "approval.requested" &&
-        event.type !== "approval.decided"
-      )
-        continue;
-      otherApprovalIds.push(event.payload.approvalId);
-    }
-    expect(otherApprovalIds).not.toContain(approvalId);
+    // 다른 조직의 Event는 종류와 상관없이 어디에도 이 승인을 담지 않는다.
+    expect(JSON.stringify(otherEvents)).not.toContain(approvalId);
   });
 
   it("lets the demo Lead add a worker when the owner asks, following the policy", async () => {

@@ -15,7 +15,11 @@ import {
 } from "@babojubot/contracts";
 import { leadReplyScript, type Script } from "@babojubot/runtime";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import {
+  neverAborted,
+  ownedSpy,
+  testFolders,
+} from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -642,7 +646,7 @@ describe("interrupt and send", () => {
       async execute(request): Promise<RunResult> {
         received.push(request.wakeReasons);
         if (received.length === 1) {
-          await held.wait(new AbortController().signal);
+          await held.wait(neverAborted);
         }
         return {
           stopReason: "completed",
@@ -755,7 +759,7 @@ describe("stop the current run", () => {
       ...fakeDeclarations(),
       async execute(): Promise<RunResult> {
         if (++executed === 1) {
-          await held.wait(new AbortController().signal);
+          await held.wait(neverAborted);
         }
         return {
           stopReason: "completed",
@@ -852,7 +856,6 @@ describe("cancellation boundary", () => {
 
     await control(org.id, "pause");
     held.open();
-    // 풀린 실행 시도 안에서 가짜 프로바이더가 도구 요청 2를 차례로 기다린다.
     await t.drain();
     expect(late).toEqual([
       {

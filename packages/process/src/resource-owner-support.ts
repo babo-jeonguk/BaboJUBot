@@ -1057,7 +1057,6 @@ export function ownedGateParts(owning: OwnerRound) {
   };
 }
 
-/** 출력을 물려받은 자손이 남으면 `close`가 오지 않으므로 그런 자손은 시험이 따로 끝낸다. */
 /** 끝남(`exit`). 이미 끝났으면 곧 이행한다. */
 const ended = (child: ChildProcess) =>
   new Promise<void>((resolve) => {
@@ -1084,6 +1083,7 @@ const outputClosed = (child: ChildProcess) =>
         : []
     );
 
+/** 끝은 `exit`와 출력 관의 닫힘으로 본다. 출력을 물려받은 자손이 남으면 관이 닫히지 않으므로 그런 자손은 시험이 따로 끝낸다. */
 export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
   const ending: {
     closed?: Promise<void>;

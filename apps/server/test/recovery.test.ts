@@ -33,7 +33,7 @@ import { holdAfter, writes } from "@babojubot/runtime/testing";
 import { realClock } from "@babojubot/process";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { awaitedLater, pollFor } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, onTestFailed } from "vitest";
 import {
   calls,
@@ -895,7 +895,7 @@ function holdRow(
 ) {
   return db.transaction(async (tx) => {
     await tx.execute(`select id from runs where id = '${runId}' for update`);
-    await gate.wait(new AbortController().signal);
+    await gate.wait(neverAborted);
   });
 }
 

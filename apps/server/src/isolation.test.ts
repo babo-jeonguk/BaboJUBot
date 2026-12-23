@@ -597,7 +597,7 @@ describe.each([
         "the relay server"
       );
       const { token } = relay.grant({
-        signal: new AbortController().signal,
+        signal: neverAborted,
         organizationId: crypto.randomUUID(),
         runId: crypto.randomUUID(),
       });
