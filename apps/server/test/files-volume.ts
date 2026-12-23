@@ -175,6 +175,27 @@ export function linkUse(gap: LinkGap): "present" | "n/a" {
       throw gap.error;
   }
 }
+/** 오류를 글로: 운영체제 오류의 code·syscall·path와 message, 그 원인(`cause`)을 차례로 잇는다. */
+export function causeText(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const { code, syscall, path: at } = error as NodeJS.ErrnoException;
+  const fields = [code, syscall, at].filter((field) => field !== undefined);
+  const own = fields.length
+    ? `${fields.join(" ")}: ${error.message}`
+    : error.message;
+  return error.cause === undefined
+    ? own
+    : `${own} (cause: ${causeText(error.cause)})`;
+}
+/** 시험이 남기는 없는 기능의 까닭: 적용 불가는 그 코드, 미검증은 탐침의 원래 오류 전체(`causeText`). */
+export function gapReason(
+  what: string,
+  gap: Exclude<LinkGap, { verdict: "present" }>
+) {
+  return gap.verdict === "n/a"
+    ? `${what} 없음(${gap.code})`
+    : `${what} 지원을 확인하지 못함(${causeText(gap.error)})`;
+}
 /** 보고서에 적는 판정: 있으면 `yes`, 아니면 그 코드와 판정. */
 export function gapText(gap: LinkGap) {
   switch (gap.verdict) {

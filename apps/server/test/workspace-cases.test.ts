@@ -28,6 +28,8 @@ import { unused } from "./stand-ins.ts";
 import {
   filesBase,
   gapOutcome,
+  causeText,
+  gapReason,
   gapText,
   JunctionUnseen,
   junctionUnseen,
@@ -236,7 +238,7 @@ type LinkFeature = "symlink" | "hardLink" | "junction";
 const needs = (context: TestContext, id: string, feature: LinkFeature) => {
   const gap = lacks[feature];
   if (gap.verdict !== "present")
-    without(context, id, gap.verdict, `${feature} 없음(${gap.code})`);
+    without(context, id, gap.verdict, gapReason(feature, gap));
 };
 const needsLinks = (context: TestContext, id: string) =>
   needs(context, id, "symlink");
@@ -337,9 +339,8 @@ function c34ShortName(
 ): { value: string } | { missing: string } {
   if ("gap" in result) {
     const { gap } = result;
-    return gap.verdict === "n/a"
-      ? { value: `정션 없음(${gap.code})` }
-      : { missing: `정션 지원을 확인하지 못함(${gap.code})` };
+    const reason = gapReason("정션", gap);
+    return gap.verdict === "n/a" ? { value: reason } : { missing: reason };
   }
   if (!result.ok)
     throw new ShortNameQueryFailure({
@@ -386,18 +387,38 @@ it.each(["파일", "폴더", "정션"] as const)(
     );
   }
 );
+it("writes a probe failure with its code, system call, path and causes", () => {
+  const unseen = Object.assign(
+    new Error("ENOENT: no such file or directory, lstat 'x'"),
+    { code: "ENOENT", syscall: "lstat", path: "x" }
+  );
+  expect(causeText(new JunctionUnseen("INVISIBLE", unseen))).toBe(
+    "INVISIBLE: the junction just made is not visible (cause: ENOENT lstat x: ENOENT: no such file or directory, lstat 'x')"
+  );
+  expect(causeText("EIO")).toBe("EIO");
+});
+const deniedLstat = Object.assign(
+  new Error("EACCES: permission denied, lstat 'C:\\v\\junction'"),
+  { code: "EACCES", syscall: "lstat", path: "C:\\v\\junction" }
+);
 it.for([
   [
     { ok: true, output: "long junction name" },
     "이 볼륨이 정션 짧은 이름을 만들지 않음(long junction name)",
   ],
   [
-    { gap: { verdict: "unverified", code: "EACCES", error: "EACCES" } },
-    "정션 지원을 확인하지 못함(EACCES)",
+    { gap: { verdict: "unverified", code: "EACCES", error: deniedLstat } },
+    `정션 지원을 확인하지 못함(EACCES lstat C:\\v\\junction: EACCES: permission denied, lstat 'C:\\v\\junction')`,
   ],
   [
-    { gap: { verdict: "unverified", code: "NOT_A_LINK", error: "NOT_A_LINK" } },
-    "정션 지원을 확인하지 못함(NOT_A_LINK)",
+    {
+      gap: {
+        verdict: "unverified",
+        code: "NOT_A_LINK",
+        error: new JunctionUnseen("NOT_A_LINK"),
+      },
+    },
+    "정션 지원을 확인하지 못함(NOT_A_LINK: the junction just made is not a link)",
   ],
 ] as const)(
   "marks C34 unverified when the junction probe is %j",
@@ -954,8 +975,7 @@ it("C17 refuses a Unix socket", async (context) => {
     () => "",
     (error: unknown) => {
       // 이 파일 시스템이 socket 파일을 만들지 못한다는 운영체제의 답만 이 환경의 한계다. 그 밖(상한, Node의 인수 오류 등)은 실패다.
-      if (hasErrorCode(...socketRefusals)(error))
-        return String((error as NodeJS.ErrnoException).code);
+      if (hasErrorCode(...socketRefusals)(error)) return causeText(error);
       throw error;
     }
   );
