@@ -838,11 +838,50 @@ const suitesRunBy = (run, suites, packages) => {
   return names;
 };
 
-/** 볼륨 step이 도는 볼륨 이름. 볼륨 step이 아니면 undefined다. */
-const volumeOf = (/** @type {string} */ run) =>
-  /^node scripts\/file-boundary-run\.mjs --volume ([\w.-]+)(?: |$)/.exec(
-    run
-  )?.[1];
+/** 볼륨 step 명령의 옵션과 받는 값. `--case`·`--nfd`만 빼도 된다(`file-boundary-run.mjs`의 사용법). */
+const volumeOptions = new Map([
+  ["--volume", { required: true, value: /^[\w.-]+$/ }],
+  ["--fs", { required: true, value: /./ }],
+  ["--dir", { required: true, value: /./ }],
+  ["--case", { required: false, value: /^(?:sensitive|insensitive)$/ }],
+  ["--nfd", { required: false, value: /^(?:sensitive|insensitive)$/ }],
+]);
+
+/**
+ * 볼륨 step이 도는 볼륨 이름. 명령 전체가 볼륨 옵션을 한 번씩(필수는 반드시) 준 것일 때만 읽고, 그 밖은 undefined다.
+ * 단어는 공백으로 나누고 값은 큰따옴표로 감쌀 수 있다. 셸 연산자도 단어로 읽혀 옵션 자리에서 거절된다.
+ */
+const volumeOf = (/** @type {string} */ run) => {
+  const words = [];
+  const word = /\s*(?:"([^"]*)"|([^\s"]+))(?=\s|$)/y;
+  while (word.lastIndex < run.length) {
+    const at = word.lastIndex;
+    const found = word.exec(run);
+    if (found === null || word.lastIndex === at) return undefined;
+    words.push(found[1] ?? found[2]);
+  }
+  const [node, script, ...rest] = words;
+  if (node !== "node" || script !== "scripts/file-boundary-run.mjs")
+    return undefined;
+  /** @type {Map<string, string>} */
+  const given = new Map();
+  for (let at = 0; at < rest.length; at += 2) {
+    const [name, value] = [rest[at], rest[at + 1]];
+    const option = volumeOptions.get(name ?? "");
+    if (
+      name === undefined ||
+      option === undefined ||
+      given.has(name) ||
+      value === undefined ||
+      !option.value.test(value)
+    )
+      return undefined;
+    given.set(name, value);
+  }
+  for (const [name, { required }] of volumeOptions)
+    if (required && !given.has(name)) return undefined;
+  return given.get("--volume");
+};
 
 const sortedNames = (/** @type {string[]} */ names) =>
   [...names].sort().join(",");
@@ -868,30 +907,41 @@ const stepRuns = (job, suites, packages) =>
  * @type {(id: string, runs: StepRuns, suites: TestSuite[]) => Extract<LimitRun, { code: "SUITE_RUN_TWICE" }>[]}
  */
 const runTwiceProblems = (id, runs, suites) => {
-  /** @type {Map<string, string[]>} */
-  const stepsBySuite = new Map();
+  /** @type {Map<string, { volume: string | null, step: string }[]>} */
+  const runsBySuite = new Map();
   for (const { step, read } of runs) {
     // 읽을 수 없는 기록 step은 UNREAD_COMMAND로 거절되고, 기록 밖 step은 이 판정이 보지 못한다.
     if (read === undefined) continue;
-    // 볼륨 step은 볼륨마다 따로 센다: 볼륨이 다르면 같은 스위트라도 다른 실행이다.
-    const volume = step.run === undefined ? undefined : volumeOf(step.run);
-    for (const name of read) {
-      const key = JSON.stringify([name, volume ?? null]);
-      stepsBySuite.set(key, [
-        ...(stepsBySuite.get(key) ?? []),
-        step.name ?? step.run ?? "",
+    const volume =
+      (step.run === undefined ? undefined : volumeOf(step.run)) ?? null;
+    for (const name of read)
+      runsBySuite.set(name, [
+        ...(runsBySuite.get(name) ?? []),
+        { volume, step: step.name ?? step.run ?? "" },
       ]);
-    }
   }
   /** @type {Extract<LimitRun, { code: "SUITE_RUN_TWICE" }>[]} */
   const problems = [];
-  for (const [key, steps] of stepsBySuite) {
-    const [suite] = /** @type {[string, string | null]} */ (JSON.parse(key));
-    if (
-      steps.length > 1 &&
-      suites.find((each) => each.name === suite)?.tier !== undefined
-    )
-      problems.push({ code: "SUITE_RUN_TWICE", job: id, suite, steps });
+  for (const [suite, suiteRuns] of runsBySuite) {
+    if (suites.find((each) => each.name === suite)?.tier === undefined)
+      continue;
+    // 볼륨이 다르면 같은 스위트라도 다른 실행이다. 직접 실행과 볼륨 실행을 섞으면 한 job이 그 스위트를 두 번 돈다.
+    const direct = suiteRuns.some((run) => run.volume === null);
+    const onVolume = suiteRuns.some((run) => run.volume !== null);
+    const groups =
+      direct && onVolume
+        ? [suiteRuns]
+        : [...new Set(suiteRuns.map((run) => run.volume))].map((volume) =>
+            suiteRuns.filter((run) => run.volume === volume)
+          );
+    for (const group of groups)
+      if (group.length > 1)
+        problems.push({
+          code: "SUITE_RUN_TWICE",
+          job: id,
+          suite,
+          steps: group.map((run) => run.step),
+        });
   }
   return problems;
 };
@@ -1699,6 +1749,103 @@ test("reads the server file suite from a volume step and lets each volume run it
       },
     ]
   );
+});
+
+/** @type {(volumes: string[]) => TimedJob} */
+const volumeJob = (volumes) => ({
+  id: "files-volumes",
+  reserveMinutes: 5,
+  steps: volumes.map((volume) => volumeStep(volume).step),
+});
+
+test("reads a volume step only when the command is each volume option once and nothing else", () => {
+  /** @type {(run: string) => LimitProblem[]} */
+  const problemsOf = (run) => {
+    const flow = volumeFlow(["SMB"]);
+    const step = fixtureValue(flow.jobs["files-volumes"], "volume job")
+      .steps[0];
+    fixtureValue(step, "volume step").run = run;
+    return timeLimitProblems(
+      flow,
+      [serverFilesSuite],
+      [volumeJob(["SMB"])],
+      serverPackages
+    );
+  };
+  assert.deepEqual(
+    problemsOf(
+      'node scripts/file-boundary-run.mjs --volume SMB --fs "SMB $env:FILES_SMB_DIALECT loopback to NTFS" --dir "$env:FILES_SMB" --case insensitive --nfd sensitive'
+    ),
+    []
+  );
+  assert.deepEqual(
+    problemsOf(
+      'node scripts/file-boundary-run.mjs --volume SMB --fs SMB --dir "$FILES_SMB"'
+    ),
+    []
+  );
+  const { run } = volumeStep("SMB");
+  for (const unread of [
+    `${run} && pnpm --filter @babojubot/server exec vitest run --config vitest.files.config.ts`,
+    `${run} --volume NTFS`,
+    run.replace(' --dir "$FILES_SMB"', ""),
+    run.replace("--case sensitive", "--case maybe"),
+    run.replace(" --nfd sensitive", " --nfd"),
+    `${run} --extra value`,
+    run.replace('"$FILES_SMB"', '"$FILES_SMB'),
+  ])
+    assert.deepEqual(
+      problemsOf(unread),
+      [{ code: "UNREAD_COMMAND", job: "files-volumes", step: "Check SMB" }],
+      unread
+    );
+});
+
+test("refuses a suite that a job runs both directly and on a volume, in either order", () => {
+  const direct = {
+    name: "Run files tests",
+    run: `pnpm ${volumeTestArgs.join(" ")}`,
+    usualMs: 120_000,
+  };
+  for (const directFirst of [true, false]) {
+    const flow = volumeFlow(["NTFS"]);
+    const job = fixtureValue(flow.jobs["files-volumes"], "volume job");
+    const directStep = {
+      name: direct.name,
+      "timeout-minutes": Math.ceil(
+        ciStepMs([serverFilesSuite], direct.usualMs) / minuteMs
+      ),
+      run: direct.run,
+    };
+    job.steps = directFirst
+      ? [directStep, ...job.steps]
+      : [...job.steps, directStep];
+    job["timeout-minutes"] =
+      Number(job["timeout-minutes"]) + directStep["timeout-minutes"];
+    const timed = volumeJob(["NTFS"]);
+    const directTimed = {
+      name: direct.name,
+      suites: ["server-files"],
+      usualMs: direct.usualMs,
+    };
+    timed.steps = directFirst
+      ? [directTimed, ...timed.steps]
+      : [...timed.steps, directTimed];
+    assert.deepEqual(
+      timeLimitProblems(flow, [serverFilesSuite], [timed], serverPackages),
+      [
+        {
+          code: "SUITE_RUN_TWICE",
+          job: "files-volumes",
+          suite: "server-files",
+          steps: directFirst
+            ? ["Run files tests", "Check NTFS"]
+            : ["Check NTFS", "Run files tests"],
+        },
+      ],
+      `direct first: ${directFirst}`
+    );
+  }
 });
 
 test("refuses a recorded step whose command the gate cannot read", () => {
