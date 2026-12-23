@@ -189,24 +189,24 @@ test("a test whose defaults cannot be restored still restores the other settings
   await expectSettingsAsBefore(request, before, output);
 });
 
-test("a settings change the page sends after the test body is refused, so it cannot undo the restore", async ({
-  request,
-  baseURL,
-  owner,
-}) => {
-  const before = await readSettings(request);
-  const { code, output, result, log } = await runCheck(
+for (const [when, file] of [
+  ["after the test body", "late-page-write.check.ts"],
+  ["after the whole restore", "write-after-cleanup.check.ts"],
+] as const)
+  test(`a settings change the page sends ${when} is refused, so it cannot undo the restore`, async ({
+    request,
+    baseURL,
     owner,
-    "late-page-write.check.ts",
-    baseURL!
-  );
-  expect(result.errors, output).toEqual([]);
-  expect(result.status, output).toBe("passed");
-  expect(code, output).toBe(0);
-  // 정리가 끊은 요청은 Chromium에서 net::ERR_FAILED로 실패한다(route.abort의 기본 오류). 서버에 닿았다면 응답 상태가 남는다.
-  expect(log, output).toContainEqual({
-    step: "late page write",
-    outcome: "net::ERR_FAILED",
+  }) => {
+    const before = await readSettings(request);
+    const { code, output, result, log } = await runCheck(owner, file, baseURL!);
+    expect(result.errors, output).toEqual([]);
+    expect(result.status, output).toBe("passed");
+    expect(code, output).toBe(0);
+    // 정리가 끊은 요청은 Chromium에서 net::ERR_FAILED로 실패한다(route.abort의 기본 오류). 서버에 닿았다면 응답 상태가 남는다.
+    expect(log, output).toContainEqual({
+      step: "late page write",
+      outcome: "net::ERR_FAILED",
+    });
+    await expectSettingsAsBefore(request, before, output);
   });
-  await expectSettingsAsBefore(request, before, output);
-});

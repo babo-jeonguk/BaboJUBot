@@ -28,7 +28,7 @@ declare module "@babojubot/process/test-support" {
     WEB_SETTINGS_READ: Record<string, never>;
     /** 화면이 보낸 전역 설정 변경의 응답이 오기까지. */
     WEB_SETTINGS_WRITE_RESPONSE: Record<string, never>;
-    /** 정리 뒤의 화면 변경을 막는 route를 걸거나 떼기까지. */
+    /** 정리 뒤의 화면 변경을 막는 route를 걸기까지. */
     WEB_SETTINGS_GUARD: Record<string, never>;
     /** 전역 설정 하나를 되돌리거나 되돌린 값을 읽기까지. */
     WEB_SETTINGS_RESTORE: Record<string, never>;
@@ -172,16 +172,11 @@ export async function holdSharedSettings(
   const refuseLate = (route: Route) =>
     isSettingsWrite(route.request()) ? route.abort() : route.fallback();
   owner.own(async (deadline) => {
-    const failures = await attemptEach([
-      ...restoring(request, initial, deadline).map(
+    const failures = await attemptEach(
+      restoring(request, initial, deadline).map(
         (step) => () => deadline.within(step(), "WEB_SETTINGS_RESTORE")
-      ),
-      () =>
-        deadline.within(
-          context.unroute(settingsPath, refuseLate),
-          "WEB_SETTINGS_GUARD"
-        ),
-    ]);
+      )
+    );
     if (failures.length > 0)
       throw combinedFailure(failures, "전역 설정을 모두 되돌리지 못했다");
   }, "restoring the shared settings");
@@ -241,6 +236,7 @@ export async function holdSharedSettings(
         context.route(settingsPath, refuseLate),
         "WEB_SETTINGS_GUARD"
       ),
+    // 떼지 않는다: 되돌린 뒤에도 page가 닫힐 때까지 화면이 변경을 보낼 수 있다.
     "refusing late settings changes"
   );
 

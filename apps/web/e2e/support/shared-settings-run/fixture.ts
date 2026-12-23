@@ -131,3 +131,33 @@ export async function leaveSettingsMidSave(
   await page.reload();
   await expect(threshold).toHaveValue("300000");
 }
+
+/** 화면이 전역 설정 변경 하나를 보내고, 그것이 서버에 닿았는지를 기록에 남긴다. */
+export async function sendFromPage(page: Page) {
+  const path = "/api/providers/isolation";
+  const sent = page.waitForRequest(
+    (r) => r.method() === "PUT" && new URL(r.url()).pathname === path
+  );
+  // 브라우저의 fetch 결과는 쓰지 않는다. 서버에 닿았는지는 아래에서 Playwright가 본 요청의 응답·실패로 판정한다.
+  const fetched = page.evaluate(async (target) => {
+    const settings = (await (await fetch("/api/providers")).json()) as {
+      isolated: boolean;
+    };
+    return fetch(target, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ isolated: !settings.isolated }),
+    }).then(
+      (response) => response.status,
+      (error: unknown) => String(error)
+    );
+  }, path);
+  const [request] = await Promise.all([sent, fetched]);
+  const response = await request.response();
+  record({
+    step: "late page write",
+    outcome: response
+      ? response.status()
+      : (request.failure()?.errorText ?? "no response"),
+  });
+}
