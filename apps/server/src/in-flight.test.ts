@@ -144,7 +144,10 @@ describe("stopping while a request fails", () => {
     const url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
     const answered = awaitedLater(
       owner.acquire(
-        async (signal) => (await fetch(url + "/fails", { signal })).status,
+        async (signal) => {
+          const res = await fetch(url + "/fails", { signal });
+          return { status: res.status, body: (await res.json()) as unknown };
+        },
         "ends by itself",
         "GET /fails",
         { cancel: { endMs: stageTierMs.step } }
@@ -160,7 +163,11 @@ describe("stopping while a request fails", () => {
       )
     );
     fail.open();
-    expect(await owner.within(answered, "IN_FLIGHT_REQUEST_ENDED")).toBe(500);
+    // 끊긴 연결이 아니라 오류 처리기가 쓴 응답을 받았다.
+    expect(await owner.within(answered, "IN_FLIGHT_REQUEST_ENDED")).toEqual({
+      status: 500,
+      body: { error: "failed" },
+    });
     await closed;
   });
 
