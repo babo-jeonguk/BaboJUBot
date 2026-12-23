@@ -1077,6 +1077,17 @@ const timedJobs = Object.freeze([
     ],
   },
   {
+    id: "test-server",
+    reserveMinutes: 7,
+    steps: [
+      {
+        name: "Run chaos harness tests",
+        suites: ["server-chaos"],
+        usualMs: 115_000,
+      },
+    ],
+  },
+  {
     id: "test-runtime",
     reserveMinutes: 5,
     steps: [

@@ -29,13 +29,10 @@ import { exitFields, watchOutput } from "../server-output.ts";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
 
-/**
- * 장면 하나가 서버를 띄우는 횟수의 상한. 재시작을 가장 많이 하는 장면(g: 처음 시작과 강제 종료 뒤 두 번)이 정한다. 실행기는 이 수로
- * 장면 기한과 정리 상한을 세므로(chaos-run.mjs `chaosTestRun`) 넘는 시작은 오류로 멈춘다.
- */
-export const maxServerStarts = 3;
+/** 장면 하나가 서버를 띄우는 횟수의 상한. 재시작을 가장 많이 하는 장면(g: 처음 시작과 강제 종료 뒤 두 번)이 정하고, 넘는 시작은 오류로 멈춘다. */
+const maxServerStarts = 3;
 export const serverKillWaitMs = 30_000;
-export const serverStopGraceMs = 30_000;
+const serverStopGraceMs = 30_000;
 const outputTailChars = 3000;
 
 /** @typedef {{ home: string, harnessDir: string, connection: string, database: string, brief?: string | null, ledgerFile?: string, budgetFile?: string, readyMs: number, timers: import("@babojubot/process").Clock, prepare: () => Promise<unknown>, launch: ChaosServerLaunch }} ChaosServerOptions */

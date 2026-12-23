@@ -7,7 +7,7 @@ import {
   processAlive,
 } from "@babojubot/process/test-cleanup";
 
-export const pgrepLimitMs = 10_000;
+const pgrepLimitMs = 10_000;
 export const commandEndWaitMs = 10_000;
 const endPollMs = 100;
 

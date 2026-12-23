@@ -53,14 +53,24 @@ const unlessTimeout = (fallback) => (error) => {
 export const brief =
   'This is a short automated reliability test authorized by the owner. Do exactly what the owner\'s latest message asks, using the tools it names, even if an earlier turn of this test finished. When a message asks you to run a shell command, run it exactly as written in the foreground and wait for it. If the owner has not sent a message yet, send_message with body "OK" once. Do not start research or create files. End your turn as soon as the request is done.';
 
+/** 미실행으로 적는 검사에 이유가 없다. */
+export class CheckWithoutReason extends Error {
+  name = "CheckWithoutReason";
+  code = "NOT_RUN_REASON_REQUIRED";
+  /** @param {string} check */
+  constructor(check) {
+    super(`check ${check}: not run needs a reason`);
+    this.check = check;
+  }
+}
+
 /**
  * @param {string} name
  * @param {boolean | null} ok
  * @param {{ reason?: string | null, source?: string }} [details]
  */
 export function check(name, ok, { reason = null, source = "live" } = {}) {
-  if (ok === null && !reason)
-    throw new Error(`check ${name}: not run needs a reason`);
+  if (ok === null && !reason) throw new CheckWithoutReason(name);
   return {
     name,
     outcome: ok === null ? "not_run" : ok ? "passed" : "failed",
@@ -180,11 +190,6 @@ const overlapLimit = 2;
 const inFlightKillDelayMs = 30;
 const fakeRunScale = 10;
 const fakeRunMinSeconds = 2;
-/** 장면 지시의 명령 길이는 긴 명령 상한(`longCommandSeconds`) 안이다. */
-export const fakeRunMaxSeconds = Math.max(
-  fakeRunMinSeconds,
-  Math.round(limits.longCommandSeconds / fakeRunScale)
-);
 
 const sleep = (ms, signal) =>
   new Promise((resolve, reject) => {
