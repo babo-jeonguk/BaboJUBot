@@ -2,7 +2,7 @@ import { configDefaults, defineConfig } from "vitest/config";
 import { suiteTest } from "../../vitest.reports.ts";
 
 // 테스트 실행 하나가 embedded Postgres 하나를 띄우고(globalSetup) 테스트마다 원본 DB를 복제한다. 서버 테스트는 자식 서버
-// 프로세스도 띄운다. 제한 시간은 부하가 큰 기기의 여유를 두되 멈춘 테스트는 이름을 남기고 끝낸다.
+// 프로세스도 띄운다. 시험·hook 시한은 스위트 티어에서 나온다(scripts/test-suites.ts).
 export default defineConfig({
   test: {
     // 실제 OpenCode CLI 시험은 vitest.opencode.config.ts가 돈다(묶음 정의 scripts/test-suites.ts의 server·server-opencode).

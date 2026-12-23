@@ -466,7 +466,7 @@ async function readinessSignalled(
 }
 
 /**
- * 티어 소유자의 시작 준비 확인. 받은 설정 신호 수를 읽고(pong 단계), 연결 목록을 물은 뒤(`providers`), 아직 확인 중인 연결이 있으면 그
+ * 티어 소유자의 시작 준비 확인. 받은 설정 신호 수를 읽고(pong 관찰), 연결 목록을 물은 뒤(`providers`), 아직 확인 중인 연결이 있으면 그
  * 수 뒤의 설정 신호를 기다린다(`SETTINGS_CHANGE`). 전체는 준비라 `boot` 단계 하나이고, 신호가 다시 와도 그 기한을 새로 열지 않는다.
  */
 export function readinessSettled(

@@ -623,7 +623,6 @@ describe("an Event stream subscription", () => {
     return { subscription, peer };
   }
 
-  /** 기다림이 끝난 값(실패는 그 값)을 소유자의 관찰로 받는다. */
   /** 기다림의 끝(실패는 그 값)을 소유자가 관찰한다. 만든 자리에서 바로 관찰해 그 사이의 거절을 놓치지 않는다. */
   const endOf = (waiting: Promise<unknown>) =>
     owner.observe(
@@ -632,6 +631,7 @@ describe("an Event stream subscription", () => {
       ),
       "the wait's end"
     );
+  /** 기다림이 끝난 값(실패는 그 값)을 소유자의 관찰로 받는다. */
   const ended = (waiting: Promise<unknown>) =>
     owner.wait(endOf(waiting), "SUPPORT_WAIT_ENDED");
 
