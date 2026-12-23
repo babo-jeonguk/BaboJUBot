@@ -11,7 +11,11 @@ import {
   render,
   summarize,
 } from "./file-boundary-report.mjs";
-import { VolumeNotStarted, volumeRunEnd } from "./file-boundary-command.ts";
+import {
+  VolumeNotStarted,
+  volumeRun,
+  volumeRunEnd,
+} from "./file-boundary-command.ts";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { stageTierMs } from "@babojubot/process/test-support";
 
@@ -265,6 +269,52 @@ test("renders each file boundary problem as its notes line and names the failed 
     failedLine(["NTFS", "FAT32"]),
     "file boundary verification failed on NTFS, FAT32"
   );
+});
+
+test("reads the volume run arguments only when each option is given once in its own word with an allowed value", () => {
+  const given = [
+    "--volume",
+    "SMB",
+    "--fs",
+    "SMB 3.1.1 loopback to NTFS",
+    "--dir",
+    "D:\\files",
+    "--case",
+    "insensitive",
+    "--nfd",
+    "sensitive",
+  ];
+  assert.deepEqual(volumeRun(given), {
+    volume: "SMB",
+    fileSystem: "SMB 3.1.1 loopback to NTFS",
+    dir: "D:\\files",
+    expect: { caseSensitive: false, normalizationInsensitive: false },
+  });
+  assert.deepEqual(volumeRun(given.slice(0, 6)), {
+    volume: "SMB",
+    fileSystem: "SMB 3.1.1 loopback to NTFS",
+    dir: "D:\\files",
+    expect: {},
+  });
+  /** @type {(from: string, to: string[]) => string[]} */
+  const replaced = (from, to) => {
+    const at = given.indexOf(from);
+    return [...given.slice(0, at), ...to, ...given.slice(at + 1)];
+  };
+  for (const refused of [
+    // 옵션 모양의 값: 실행기가 다음 옵션을 값으로 읽으면 판정이 기록한 볼륨·폴더와 달라진다.
+    replaced("SMB 3.1.1 loopback to NTFS", ["--dir", "--dir"]),
+    replaced("D:\\files", ["--fs"]),
+    [...given, "--volume", "NTFS"],
+    [...given, "--extra", "value"],
+    [...given, "left"],
+    given.filter((word) => word !== "--dir" && word !== "D:\\files"),
+    replaced("insensitive", ["maybe"]),
+    replaced("SMB", ["SMB;true"]),
+    replaced("D:\\files", [""]),
+    ["--volume=SMB", ...given.slice(2)],
+  ])
+    assert.ok("refused" in volumeRun(refused), JSON.stringify(refused));
 });
 
 /**

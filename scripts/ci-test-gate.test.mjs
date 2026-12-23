@@ -36,7 +36,7 @@ import {
   fixtureRemoveMs,
 } from "@babojubot/runtime/docker-fixture";
 import { UnfollowableLoad, importedSpecifiers } from "./module-imports.ts";
-import { volumeTestArgs } from "./file-boundary-command.ts";
+import { volumeRun, volumeTestArgs } from "./file-boundary-command.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
 import { testSuites } from "./test-suites.ts";
 
@@ -838,51 +838,29 @@ const suitesRunBy = (run, suites, packages) => {
   return names;
 };
 
-/** 볼륨 step 명령의 옵션과 받는 값. `--case`·`--nfd`만 빼도 된다(`file-boundary-run.mjs`의 사용법). */
-const volumeOptions = new Map([
-  ["--volume", { required: true, value: /^[\w.-]+$/ }],
-  ["--fs", { required: true, value: /./ }],
-  ["--dir", { required: true, value: /./ }],
-  ["--case", { required: false, value: /^(?:sensitive|insensitive)$/ }],
-  ["--nfd", { required: false, value: /^(?:sensitive|insensitive)$/ }],
-]);
-
 /**
- * 볼륨 step이 도는 볼륨 이름. 명령 전체가 볼륨 옵션을 한 번씩(필수는 반드시) 준 것일 때만 읽고, 그 밖은 undefined다.
- * 따옴표 없는 단어는 영문자·숫자·`_./-`만, 큰따옴표 안은 명령 치환(`$(`·역따옴표)이 없을 때만 읽어 셸 연산자가 값에 붙지 못한다.
+ * 볼륨 step이 도는 볼륨 이름. 셸 단어로 나눈 명령이 `node scripts/file-boundary-run.mjs`와 실행기가 받아들이는 인수(`volumeRun`)일 때만
+ * 읽고, 그 밖은 undefined다. 따옴표 없는 단어는 영문자·숫자·`_./-`만, 큰따옴표 안은 명령 치환이 없을 때만, 줄바꿈은 끝에만 둔다.
  */
 const volumeOf = (/** @type {string} */ run) => {
+  const command = run.trimEnd();
+  if (command.includes("\n")) return undefined;
+  /** @type {string[]} */
   const words = [];
-  const word = /\s*(?:"([^"]*)"|([\w./-]+))(?=\s|$)/y;
-  while (word.lastIndex < run.length) {
+  const word = /[ \t]*(?:"([^"]*)"|([\w./-]+))(?=[ \t]|$)/y;
+  while (word.lastIndex < command.length) {
     const at = word.lastIndex;
-    const found = word.exec(run);
+    const found = word.exec(command);
     if (found === null || word.lastIndex === at) return undefined;
-    const quoted = found[1];
+    const [, quoted, plain = ""] = found;
     if (quoted !== undefined && /\$\(|`/.test(quoted)) return undefined;
-    words.push(quoted ?? found[2]);
+    words.push(quoted ?? plain);
   }
-  const [node, script, ...rest] = words;
+  const [node, script, ...argv] = words;
   if (node !== "node" || script !== "scripts/file-boundary-run.mjs")
     return undefined;
-  /** @type {Map<string, string>} */
-  const given = new Map();
-  for (let at = 0; at < rest.length; at += 2) {
-    const [name, value] = [rest[at], rest[at + 1]];
-    const option = volumeOptions.get(name ?? "");
-    if (
-      name === undefined ||
-      option === undefined ||
-      given.has(name) ||
-      value === undefined ||
-      !option.value.test(value)
-    )
-      return undefined;
-    given.set(name, value);
-  }
-  for (const [name, { required }] of volumeOptions)
-    if (required && !given.has(name)) return undefined;
-  return given.get("--volume");
+  const read = volumeRun(argv);
+  return "refused" in read ? undefined : read.volume;
 };
 
 const sortedNames = (/** @type {string[]} */ names) =>
@@ -1760,7 +1738,7 @@ const volumeJob = (volumes) => ({
   steps: volumes.map((volume) => volumeStep(volume).step),
 });
 
-test("reads a volume step only when the command is each volume option once and nothing else", () => {
+test("reads a volume step only when its shell words are plain and the runner accepts them", () => {
   /** @type {(run: string) => LimitProblem[]} */
   const problemsOf = (run) => {
     const flow = volumeFlow(["SMB"]);
@@ -1787,18 +1765,17 @@ test("reads a volume step only when the command is each volume option once and n
     []
   );
   const { run } = volumeStep("SMB");
+  assert.deepEqual(problemsOf(`${run}\n`), []);
   for (const unread of [
     `${run} && pnpm --filter @babojubot/server exec vitest run --config vitest.files.config.ts`,
+    // 실행기가 거절하는 인수(되풀이)도 읽지 않는다: 인수의 규칙은 `volumeRun` 시험이 본다.
     `${run} --volume NTFS`,
-    run.replace(' --dir "$FILES_SMB"', ""),
-    run.replace("--case sensitive", "--case maybe"),
-    run.replace(" --nfd sensitive", " --nfd"),
-    `${run} --extra value`,
     run.replace('"$FILES_SMB"', '"$FILES_SMB'),
     run.replace('"$FILES_SMB"', "$FILES_SMB;true"),
     run.replace("--fs SMB", "--fs SMB&&x"),
     run.replace('"$FILES_SMB"', '"$(pwd)"'),
     run.replace('"$FILES_SMB"', '"`pwd`"'),
+    run.replace(" --dir", "\n--dir"),
   ])
     assert.deepEqual(
       problemsOf(unread),

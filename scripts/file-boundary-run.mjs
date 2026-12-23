@@ -5,24 +5,23 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchTree, prepareSupervisor } from "@babojubot/process";
 import { afterOutput } from "./exit-after-output.ts";
-import { volumeRunEnd, volumeTestArgs } from "./file-boundary-command.ts";
+import {
+  volumeRun,
+  volumeRunEnd,
+  volumeRunUsage,
+  volumeTestArgs,
+} from "./file-boundary-command.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const reports = path.join(root, "file-boundary-reports");
 
-function option(name) {
-  const at = process.argv.indexOf(`--${name}`);
-  return at === -1 ? undefined : process.argv[at + 1];
-}
-const volume = option("volume");
-const fileSystem = option("fs");
-const dir = option("dir");
-if (!volume || !/^[\w.-]+$/.test(volume) || !fileSystem) {
-  console.error(
-    "usage: --volume <name> --fs <type> --dir <folder> [--case sensitive|insensitive] [--nfd sensitive|insensitive]"
-  );
+// CI 시한 판정도 같은 함수로 이 명령의 인수를 읽는다.
+const run = volumeRun(process.argv.slice(2));
+if ("refused" in run) {
+  console.error(`${run.refused}\n${volumeRunUsage}`);
   process.exit(await afterOutput(2));
 }
+const { volume, fileSystem, dir, expect } = run;
 mkdirSync(reports, { recursive: true });
 // 수동 실행은 지정한 commit을 checkout하므로 GITHUB_SHA가 아니라 실제로 받은 commit을 남긴다.
 const head = spawnSync("git", ["rev-parse", "HEAD"], {
@@ -34,7 +33,7 @@ const head = spawnSync("git", ["rev-parse", "HEAD"], {
 const meta = {
   volume,
   fileSystem,
-  dir: dir ?? "",
+  dir,
   sha:
     head.status === 0
       ? head.stdout.trim()
@@ -50,8 +49,7 @@ const finish = async (fields, code) => {
 
 let ready = "";
 try {
-  if (!dir) ready = "no --dir";
-  else if (!statSync(dir).isDirectory()) ready = `${dir} is not a folder`;
+  if (!statSync(dir).isDirectory()) ready = `${dir} is not a folder`;
 } catch (error) {
   const code =
     error instanceof Error && "code" in error ? error.code : undefined;
@@ -62,11 +60,6 @@ if (ready) {
   await finish({ exitCode: null, error: `not prepared: ${ready}` }, 1);
 }
 
-const expect = {};
-const caseSetting = option("case");
-if (caseSetting) expect.caseSensitive = caseSetting === "sensitive";
-const nfd = option("nfd");
-if (nfd) expect.normalizationInsensitive = nfd === "insensitive";
 // 시험 보고서는 설정의 보고기(vitest.reports.ts suiteTest)가 이 볼륨의 폴더에 `server-files.json`으로 남기고, 끝나면 `<볼륨>.json`으로
 // 옮긴다. 명령줄 보고기를 따로 주지 않는다: 보고 방법을 둘로 두면 하나가 다른 하나를 가린다(run 44670627223).
 const report = path.join(reports, `${volume}.json`);
