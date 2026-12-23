@@ -803,7 +803,7 @@ const suitesRunBy = (run, suites, packages) => {
   const [, filters, script] =
     /^pnpm((?: --filter [\w@/.-]+)+) (?:run )?([\w:-]+)$/.exec(run) ?? [];
   const [, execFilter, execRun] =
-    /^pnpm --filter ([\w@/.-]+) exec (vitest run(?: --config [\w.-]+)?|playwright test --shard=\d+\/\d+)$/.exec(
+    /^pnpm --filter ([\w@/.-]+) exec (vitest run(?: --config [\w.-]+)?|playwright test(?: --shard=\d+\/\d+)?)$/.exec(
       run
     ) ?? [];
   const packageNames =
@@ -903,7 +903,7 @@ const runTwiceProblems = (id, runs, suites) => {
   /** @type {Map<string, { volume: string | null, step: string }[]>} */
   const runsBySuite = new Map();
   for (const { step, read } of runs) {
-    // 읽을 수 없는 기록 step은 UNREAD_COMMAND로 거절되고, 기록 밖 step은 이 판정이 보지 못한다.
+    // 읽을 수 없는 기록 step은 UNREAD_COMMAND로 거절되고, 기록 밖 step은 Playwright를 돌릴 때만 거절된다(`unrecordedPlaywrightProblems`).
     if (read === undefined) continue;
     const volume =
       (step.run === undefined ? undefined : volumeOf(step.run)) ?? null;
@@ -1000,27 +1000,38 @@ const recordedStepMinutes = (id, each, { suites, runs, twice, problems }) => {
 };
 
 /**
- * Playwright의 판정 step은 스위트 이름을 적지 않고 다른 job에 있을 수도 있다. 그래서 그 스위트를 돌리는 step마다 기록이 있어야 한다.
+ * Playwright의 판정 step은 스위트 이름을 적지 않고 다른 job에 있을 수도 있다. 그래서 그 스위트를 돌리는 step마다 기록이 있어야 하고,
+ * Playwright를 돌리는데 읽지 못한 step은 무엇을 도는지 몰라 거절한다. 기록한 step은 `recordedStepMinutes`가 본다.
  * @type {(id: string, runs: StepRuns, suites: TestSuite[], timed: TimedJob | undefined) => LimitProblem[]}
  */
 const unrecordedPlaywrightProblems = (id, runs, suites, timed) =>
-  runs.flatMap(({ step, read = [] }) =>
-    read
-      .filter((name) => {
-        const suite = suites.find((each) => each.name === name);
-        return (
-          suite?.runner === "playwright" &&
-          suite.tier !== undefined &&
-          !timed?.steps.some((each) => each.name === step.name)
-        );
-      })
-      .map((suite) => ({
-        code: /** @type {const} */ ("SUITE_STEP_UNKNOWN"),
-        job: id,
-        step: step.name ?? step.run ?? "",
-        suite,
-      }))
-  );
+  runs
+    .filter(({ step }) => !timed?.steps.some((each) => each.name === step.name))
+    .flatMap(({ step, read }) => {
+      /** @type {LimitProblem[]} */
+      const none = [];
+      if (read === undefined)
+        return /\bplaywright test\b/.test(step.run ?? "")
+          ? [
+              {
+                code: /** @type {const} */ ("UNREAD_COMMAND"),
+                job: id,
+                step: step.name ?? step.run,
+              },
+            ]
+          : none;
+      return read
+        .filter((name) => {
+          const suite = suites.find((each) => each.name === name);
+          return suite?.runner === "playwright" && suite.tier !== undefined;
+        })
+        .map((suite) => ({
+          code: /** @type {const} */ ("SUITE_STEP_UNKNOWN"),
+          job: id,
+          step: step.name ?? step.run ?? "",
+          suite,
+        }));
+    });
 
 /**
  * 판정 step이 기대하는 티어 스위트마다 그것을 돌리는 기록 step이 그 job에 있어야 한다.
@@ -1585,7 +1596,7 @@ const e2eFlow = (run) => ({
   },
 });
 
-test("reads the Playwright suite from its package script and from one shard, and no narrower run", () => {
+test("reads the Playwright suite from its package script, from the whole run and from one shard, and no narrower run", () => {
   /** @param {string} run */
   const problemsOf = (run) =>
     timeLimitProblems(
@@ -1599,6 +1610,7 @@ test("reads the Playwright suite from its package script and from one shard, and
   assert.deepEqual(
     {
       script: problemsOf("pnpm --filter @babojubot/web run test:e2e"),
+      whole: problemsOf(exec),
       shard: problemsOf(`${exec} --shard=1/2`),
       file: problemsOf(`${exec} e2e/home.spec.ts`),
       retries: problemsOf(`${exec} --retries=2`),
@@ -1606,6 +1618,7 @@ test("reads the Playwright suite from its package script and from one shard, and
     },
     {
       script: [],
+      whole: [],
       shard: [],
       file: unread,
       retries: unread,
@@ -1637,6 +1650,29 @@ test("refuses a job that runs the Playwright suite in a step the table does not 
         suite: "e2e",
       },
     ]
+  );
+});
+
+test("refuses a Playwright run it cannot read in a step the table does not time", () => {
+  const { jobs } = e2eFlow("pnpm --filter @babojubot/web run test:e2e");
+  /** @param {string} run */
+  const problemsBeside = (run) =>
+    timeLimitProblems(
+      { jobs: { ...jobs, other: { steps: [{ name: "Look", run }] } } },
+      [e2eSuite],
+      [{ id: "test-e2e", reserveMinutes: 5, steps: [e2eStep] }],
+      webPackages
+    );
+  const unread = [{ code: "UNREAD_COMMAND", job: "other", step: "Look" }];
+  const exec = "pnpm --filter @babojubot/web exec playwright";
+  assert.deepEqual(
+    {
+      file: problemsBeside(`${exec} test e2e/home.spec.ts`),
+      amongOthers: problemsBeside(`echo start\n${exec} test --shard=1/2\n`),
+      npx: problemsBeside("cd apps/web && npx playwright test"),
+      install: problemsBeside(`${exec} install chromium`),
+    },
+    { file: unread, amongOthers: unread, npx: unread, install: [] }
   );
 });
 
