@@ -61,7 +61,7 @@ const codeFile = new RegExp(
 );
 /** 이름이 `.test`·`.spec`·`.check`·`.bench`인 web의 시험과 그것이 쓰는 지원 모듈·Playwright 설정. */
 const webTests = [
-  `apps/web/{src,test}/**/*.test.${codeFormats}`,
+  `apps/web/{src,test}/**/*.{test,spec}.${codeFormats}`,
   `apps/web/{e2e,bench}/**/*.{spec,test,check,bench}.${codeFormats}`,
 ];
 const webSupport = [

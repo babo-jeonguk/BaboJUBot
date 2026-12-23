@@ -5173,13 +5173,18 @@ for (const [shape, [code, inTest, inSupport]] of Object.entries(timeoutShapes))
         );
   });
 
-// Playwright는 기본으로 두 이름을 모두 시험으로 돌린다. 없는 파일에는 형 정보가 없어, 시험에만 거는 규칙을 설정에서 읽는다.
-test("a web test is held to the rules of a test by either name Playwright runs", async () => {
+// Playwright와 Vitest는 두 이름을 모두 시험으로 돌린다. 없는 파일에는 형 정보가 없어, 시험에만 거는 규칙을 설정에서 읽는다.
+test("a web test is held to the rules of a test by either name its runner takes", async () => {
   const eslint = new ESLint({ cwd: repository });
-  for (const file of ["home.spec.ts", "home.test.ts"]) {
-    const { rules } = await eslint.calculateConfigForFile(
-      `apps/web/e2e/${file}`
-    );
+  for (const file of [
+    "e2e/home.spec.ts",
+    "e2e/home.test.ts",
+    "src/home.spec.ts",
+    "src/home.test.ts",
+    "test/home.spec.ts",
+    "test/home.test.ts",
+  ]) {
+    const { rules } = await eslint.calculateConfigForFile(`apps/web/${file}`);
     assert.deepEqual(
       [
         "tests/owned-test-shape",
