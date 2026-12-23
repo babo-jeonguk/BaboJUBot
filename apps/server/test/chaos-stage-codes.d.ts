@@ -13,8 +13,6 @@ declare module "@babojubot/process/test-support" {
     CHAOS_SCENE_STARTED: Record<string, never>;
     /** 관문을 거치는 실행 하나가 끝나기까지. */
     CHAOS_GATE_RUN_ONE: Record<string, never>;
-    /** 시험이 부르는 파일 읽기·쓰기와 폴더 만들기. */
-    CHAOS_IO: Record<string, never>;
     /** 증거 파일 쓰기(`writeEvidence`)가 끝나기까지. */
     CHAOS_EVIDENCE_WRITE: Record<string, never>;
     /** 직접 얻은 장면 서버 만들기. */

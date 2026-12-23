@@ -216,7 +216,8 @@ describe("chaos harness budget gate", () => {
           async execute(request) {
             const file = path.join(dir, `${request.identity.runId}.token`);
             seen.push({
-              token: await owner.step("CHAOS_IO", () => readFile(file, "utf8")),
+              // 시한은 이 실행을 부른 바깥 단계(CHAOS_GATE_RUN_ONE) 하나다: 대역 안에서는 그대로 읽는다.
+              token: await readFile(file, "utf8"),
               mode: statSync(file).mode & 0o777,
             });
             return {
