@@ -697,9 +697,13 @@ describe("an Event stream subscription", () => {
     });
     const connected = owner.observe(sockets, "connection");
     const { port } = server.address() as net.AddressInfo;
-    const subscription = await openEventStream(
-      subscriber,
-      `ws://127.0.0.1:${port}`
+    // 구독자가 수동 시계의 회차여도 실제 연결의 준비는 실제 시계의 이 파일 소유자가 기다린다.
+    const subscription = await owner.wait(
+      owner.observe(
+        openEventStream(subscriber, `ws://127.0.0.1:${port}`),
+        "the subscription's ready frame"
+      ),
+      "SUPPORT_WAIT_ENDED"
     );
     const [peer] = (await owner.wait(connected, "SUPPORT_PEER_CONNECTED")) as [
       WebSocket,
@@ -714,6 +718,12 @@ describe("an Event stream subscription", () => {
         (failure) => failure ?? "ended without a failure"
       ),
       "the wait's end"
+    );
+  /** 기다림의 값을 이 파일 소유자의 관찰로 받는다. */
+  const valueOf = <T>(waiting: Promise<T>) =>
+    owner.wait(
+      owner.observe(waiting, "the wait's value"),
+      "SUPPORT_WAIT_ENDED"
     );
   /** 기다림이 끝난 값(실패는 그 값)을 소유자의 관찰로 받는다. */
   const ended = (waiting: Promise<unknown>) =>
@@ -810,7 +820,8 @@ describe("an Event stream subscription", () => {
     const clock = manualClock();
     const rounds = testedRoundsOn(owner, clock, "quick");
     const { subscription, peer } = await subscribed(rounds.owner);
-    expect(await subscription.next()).toEqual(event);
+    // 시간을 돌리는 것은 둘째 `next()` 하나다. 실제 연결의 다른 기다림은 실제 시계의 이 파일 소유자가 기다린다.
+    expect(await valueOf(subscription.next())).toEqual(event);
     const waiting = awaitedLater(subscription.next());
     await owner.step("SUPPORT_TIMER_SCHEDULED", () =>
       clock.whenScheduled(stageTierMs.step)
@@ -828,8 +839,11 @@ describe("an Event stream subscription", () => {
     );
     const later: Event = { ...event, id: 2 };
     peer.send(JSON.stringify({ type: "event", event: later }));
-    expect((await subscription.received()).events).toEqual([event, later]);
-    expect(await subscription.next()).toEqual(later);
+    expect(await valueOf(subscription.received())).toEqual({
+      events: [event, later],
+      settingsSignals: 1,
+    });
+    expect(await valueOf(subscription.next())).toEqual(later);
     await rounds.finish("passed");
   });
 

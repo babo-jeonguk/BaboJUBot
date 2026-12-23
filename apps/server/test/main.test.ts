@@ -214,12 +214,13 @@ posix(
       emptying.fire
     );
     group.pid = leader.pid;
-    const leaderEnded = rounds.owner.observe(
+    // 리더는 시험 대상 회차에 맡기되, 그 끝은 실제 시계의 바깥 소유자가 기다린다(멈춘 시계의 단계는 스스로 끝나지 않는다).
+    const leaderEnded = owner.observe(
       new Promise<void>((resolve) => leader.once("close", () => resolve())),
       "the leader's end and output"
     );
     await lifelines.connected("stray");
-    await rounds.owner.wait(leaderEnded, "MAIN_CHILD_EXIT");
+    await owner.wait(leaderEnded, "MAIN_CHILD_EXIT");
     const finishing = awaitedLater(rounds.finish("passed"));
     // 그룹 단계가 기다리기 시작한 뒤에는 리더 단계의 기한이 이미 지워졌다. 남은 단계 기한은 그룹 단계의 것이다.
     await owner.wait(emptying.arrived, "MAIN_GROUP_EMPTYING");

@@ -375,15 +375,19 @@ function servedView(
  * (`testRunFolder()`) 아래에 만든다: 대역만 쓰는 폴더의 끝을 일부러 확인할 수 없게 한 시험의 폴더를 실행이 끝날 때 지운다.
  */
 export async function drivenWorkspace(
-  outer: Pick<TieredOwner, "nest">,
+  outer: Pick<TieredOwner, "nest" | "observe" | "wait">,
   clock: Parameters<typeof testedRoundsOn>[1],
   tier: TierName,
   prefix: string,
   { kept = false }: { kept?: boolean } = {}
 ) {
   const rounds = testedRoundsOn(outer, clock, tier);
-  const dataDir = await rounds.owner.within(
-    rounds.owner.make(prefix, kept ? testRunFolder() : undefined),
+  // 폴더는 회차에 맡기되, 실제 폴더 만들기는 실제 시계의 바깥 소유자가 기다린다: 수동 시계의 회차에서는 그 단계가 스스로 끝나지 않는다.
+  const dataDir = await outer.wait(
+    outer.observe(
+      rounds.owner.make(prefix, kept ? testRunFolder() : undefined),
+      "the driven workspace's folder"
+    ),
     "SERVER_WORKSPACE"
   );
   return { rounds, driven: rounds.owner, dataDir };
