@@ -128,7 +128,12 @@ test("stops trimming at a page without a cursor to older messages", () => {
  * 처음 `gated`개 요청의 응답은 `respond(i)`로 원하는 순서에 돌려주고, 그 뒤 요청은 바로 돌려준다.
  */
 function fakeCatchUpServer(newest: number, gated = 2) {
-  const pending: { resolve: () => void }[] = [];
+  const slots = Array.from({ length: gated }, () => ({
+    /** 요청이 기록되고 그 응답을 놓아줄 수 있게 됐다. */
+    arrived: Promise.withResolvers<void>(),
+    response: Promise.withResolvers<Response>(),
+    respond: () => {},
+  }));
   const server = {
     newest,
     requests: [] as string[],
@@ -141,15 +146,20 @@ function fakeCatchUpServer(newest: number, gated = 2) {
         from > to
           ? { messages: [], hasMore: false, before: null, after }
           : { ...page(from, to, true), hasMore: false };
-      if (server.requests.length > gated)
-        return Promise.resolve(Response.json(body));
-      return new Promise<Response>((resolve) =>
-        pending.push({ resolve: () => resolve(Response.json(body)) })
-      );
+      const slot = slots[server.requests.length - 1];
+      if (!slot) return Promise.resolve(Response.json(body));
+      slot.respond = () => slot.response.resolve(Response.json(body));
+      slot.arrived.resolve();
+      return slot.response.promise;
     }),
+    /** `i`번째 요청이 닿을 때까지 기다리고, 그때까지 온 요청이 그것뿐인지 본다. */
+    async arrived(i: number) {
+      await slots[i]!.arrived.promise;
+      expect(server.requests).toHaveLength(i + 1);
+    },
     async respond(i: number) {
-      await vi.waitFor(() => expect(pending[i]).toBeDefined());
-      pending[i]!.resolve();
+      await slots[i]!.arrived.promise;
+      slots[i]!.respond();
     },
   };
   vi.stubGlobal("fetch", server.fetch);
@@ -167,10 +177,10 @@ test("a catch-up whose response comes back after a later one's keeps the deliver
   });
   const server = fakeCatchUpServer(102);
   const first = awaitedLater(catchUpConversation(client, "org"));
-  await vi.waitFor(() => expect(server.requests).toHaveLength(1));
+  await server.arrived(0);
   server.newest = 103;
   const second = awaitedLater(catchUpConversation(client, "org"));
-  await vi.waitFor(() => expect(server.requests).toHaveLength(2));
+  await server.arrived(1);
 
   await server.respond(1);
   await second;
@@ -199,10 +209,10 @@ test("an empty conversation's first page that comes back after another catch-up 
   });
   const server = fakeCatchUpServer(1);
   const first = awaitedLater(catchUpConversation(client, "org"));
-  await vi.waitFor(() => expect(server.requests).toHaveLength(1));
+  await server.arrived(0);
   server.newest = 2;
   const second = awaitedLater(catchUpConversation(client, "org"));
-  await vi.waitFor(() => expect(server.requests).toHaveLength(2));
+  await server.arrived(1);
 
   // 먼저 시작한 쪽(m1)이 먼저 채운다. 늦게 시작한 쪽(m1·m2)은 기준이 지났지만 버리면 m2를 잃으므로 m1 뒤를 다시 받는다.
   await server.respond(0);

@@ -6,12 +6,15 @@ import {
   type OrganizationDashboard,
 } from "@babojubot/contracts";
 import {
+  defaultScheduler,
   environmentManager,
   isServer,
+  notifyManager,
   QueryClient,
   QueryObserver,
 } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { dashboardQuery } from "./api.ts";
 
 const orgId = "00000000-0000-4000-8000-000000000001";
@@ -49,17 +52,41 @@ function utcDashboard(now: Date): OrganizationDashboard {
 }
 
 let client: QueryClient;
-let stop: () => void;
+let stop: (() => void) | undefined;
+
+/** 구독이 알리는 마지막 날. `next`는 부른 뒤 처음 바뀐 날을 받고, 조회가 실패하면 그 실패로 거절한다. */
+function watchToday(timeZone: string) {
+  const observer = new QueryObserver(client, dashboardQuery(orgId, timeZone));
+  let shown: string | undefined;
+  let changed: PromiseWithResolvers<string>;
+  const next = () => {
+    changed = Promise.withResolvers();
+    return changed.promise;
+  };
+  const first = awaitedLater(next());
+  stop = observer.subscribe(({ data, error }) => {
+    if (error) changed.reject(error);
+    const date = data?.days.at(-1)?.date;
+    if (date === undefined || date === shown) return;
+    shown = date;
+    changed.resolve(date);
+  });
+  return { first, next };
+}
 
 beforeEach(() => {
   // 화면 없는 Node에서는 Query가 재조회 타이머를 걸지 않으므로 브라우저로 둔다.
   environmentManager.setIsServer(() => false);
   vi.useFakeTimers();
+  // Query는 구독에 알리는 일을 타이머로 미룬다. 멈춘 시계가 결과의 알림까지 멈추지 않게 한다.
+  notifyManager.setScheduler(queueMicrotask);
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 });
 afterEach(() => {
   stop?.();
+  stop = undefined;
   client.clear();
+  notifyManager.setScheduler(defaultScheduler);
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.useRealTimers();
@@ -82,21 +109,16 @@ test("after falling back to UTC, refetches at the next UTC midnight rather than 
           { status: 422 }
         );
   });
-  const observer = new QueryObserver(
-    client,
-    dashboardQuery(orgId, "Asia/Seoul")
-  );
-  stop = observer.subscribe(() => {});
-  const today = () => observer.getCurrentResult().data?.days.at(-1)?.date;
-
-  await vi.waitFor(() => expect(today()).toBe("2026-10-27"));
+  const today = watchToday("Asia/Seoul");
+  expect(await today.first).toBe("2026-10-27");
   expect(asked).toEqual(["Asia/Seoul", "UTC"]);
 
   await vi.advanceTimersByTimeAsync(2 * 3_600_000);
   expect(asked).toHaveLength(2);
 
+  const tomorrow = awaitedLater(today.next());
   await vi.advanceTimersByTimeAsync(8 * 3_600_000 + 2_000);
-  await vi.waitFor(() => expect(today()).toBe("2026-10-28"));
+  expect(await tomorrow).toBe("2026-10-28");
   expect(asked).toEqual(["Asia/Seoul", "UTC", "Asia/Seoul", "UTC"]);
 });
 
@@ -105,11 +127,10 @@ test("waits by the server's clock, so a browser clock running ahead does not ref
   vi.setSystemTime(new Date("2026-10-27T23:50:00Z"));
   const serverNow = () => new Date(Date.now() - 5 * 60_000);
   vi.stubGlobal("fetch", async () => Response.json(utcDashboard(serverNow())));
-  const observer = new QueryObserver(client, dashboardQuery(orgId, "UTC"));
-  stop = observer.subscribe(() => {});
-  const today = () => observer.getCurrentResult().data?.days.at(-1)?.date;
-  await vi.waitFor(() => expect(today()).toBe("2026-10-27"));
+  const today = watchToday("UTC");
+  expect(await today.first).toBe("2026-10-27");
 
+  const tomorrow = awaitedLater(today.next());
   await vi.advanceTimersByTimeAsync(15 * 60_000 + 2_000);
-  await vi.waitFor(() => expect(today()).toBe("2026-10-28"));
+  expect(await tomorrow).toBe("2026-10-28");
 });

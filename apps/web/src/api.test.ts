@@ -22,11 +22,14 @@ afterEach(() => {
 
 async function failureFor(body: string, status = 409) {
   vi.stubGlobal("fetch", async () => new Response(body, { status }));
-  const error: unknown = await request(z.unknown(), "/api/x").catch(
-    (e: unknown) => e
+  const answered: unknown = await request(z.unknown(), "/api/x").catch(
+    (error: unknown) => {
+      if (error instanceof ApiError) return error;
+      throw error;
+    }
   );
-  expect(error).toBeInstanceOf(ApiError);
-  return error as ApiError;
+  if (answered instanceof ApiError) return answered;
+  throw new Error(`status ${status} was not reported as a failure`);
 }
 
 test("a failure keeps the error code the server sent as text", async () => {

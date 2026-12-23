@@ -38,8 +38,10 @@ function fakeServer() {
       );
     },
     async release(ok = true) {
-      await vi.waitFor(() => expect(gates.length).toBeGreaterThan(0));
-      const gate = gates.shift()!;
+      // 아직 시작하지 않은 조회는 예약된 타이머가 시작한다. 다 돌려도 없으면 놓아줄 조회가 없는 것이라 바로 실패한다.
+      if (gates.length === 0) await flush();
+      const gate = gates.shift();
+      if (!gate) throw new Error("no request is waiting for its response");
       if (ok) gate.settle();
       else gate.fail();
       await flush();
