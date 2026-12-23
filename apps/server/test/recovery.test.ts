@@ -45,6 +45,7 @@ import {
 } from "./scenarios.ts";
 import {
   acquireServer,
+  ChildOutputEnded,
   openEventStream,
   serveTest,
   serverCalls,
@@ -462,6 +463,7 @@ async function crashAndRestart(
   let pendingLine = "";
   let readyUrl: string | undefined;
   let lineFailure: Error | undefined;
+  let held = false;
   const startLine = owner.signal();
   const heldLine = owner.signal();
   child.stdout!.setEncoding("utf8");
@@ -490,6 +492,7 @@ async function crashAndRestart(
       return new Error(
         `crash server wrote a line other than its hold after ${stopAfter}: ${JSON.stringify(line)}`
       );
+    held = true;
     heldLine.fire();
     return undefined;
   };
@@ -508,6 +511,20 @@ async function crashAndRestart(
       startLine.fire();
       heldLine.fire();
     }
+  });
+  // 기다리던 줄 전에 출력이 끝나면 그 줄은 오지 않는다: 이미 온 온전한 줄만 받은 것으로 본다.
+  child.stdout!.once("end", () => {
+    if (lineFailure || held) return;
+    lineFailure = new ChildOutputEnded({
+      code: "OUTPUT_ENDED",
+      waiting:
+        readyUrl === undefined
+          ? "the crash server's address line"
+          : `the crash server's hold after ${stopAfter}`,
+      partial: pendingLine,
+    });
+    startLine.fire();
+    heldLine.fire();
   });
   child.stderr!.on("data", (text: string) => {
     stderr = (stderr + text).slice(-4000);
@@ -727,7 +744,9 @@ describe("server start recovery barrier", () => {
         },
       })
     );
+    // 듣기는 제품 시작 안이라 그 티어 값까지 본다.
     await owner.wait(listening.arrived, "RESTART_LISTENING", {
+      cap: stageTierMs.boot,
       unless: starting,
     });
     base = heard!;

@@ -10,7 +10,7 @@ import { expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import { stopRequest } from "../src/stop-request.ts";
 import { waitForPostmaster } from "./postmaster.ts";
-import { readUntil, serverCalls } from "./support.ts";
+import { ChildOutputEnded, readUntil, serverCalls } from "./support.ts";
 import { psField, realClock, TimeoutFailure } from "@babojubot/process";
 import {
   entryState,
@@ -59,6 +59,9 @@ const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
  */
 const fakeDocker = fileURLToPath(
   new URL("fixtures/fake-docker.ts", import.meta.url)
+);
+const closeStdout = fileURLToPath(
+  new URL("./fixtures/close-stdout.ts", import.meta.url)
 );
 const failDatabaseClose = fileURLToPath(
   new URL("./fixtures/fail-database-close.ts", import.meta.url)
@@ -152,6 +155,28 @@ posix.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
     expect(child.stderrText()).toBe("");
   }
 );
+
+// 시작 줄을 내지 않고 출력을 닫은 서버는 그 줄을 낼 수 없다: 시작 시한까지 기다리지 않고 출력의 끝으로 바로 실패한다.
+it("ends the wait for the start line as soon as the server's output ends without it", async () => {
+  const external = await externalDatabase();
+  const child = await startMain(
+    { DATABASE_URL: external.url },
+    { preload: closeStdout }
+  );
+  const waited = await child.ready().then(
+    () => "ready",
+    (failure: unknown) => failure
+  );
+  expect(waited).toEqual(
+    failureOf(ChildOutputEnded, {
+      detail: {
+        code: "OUTPUT_ENDED",
+        waiting: "the server's start line",
+        partial: "",
+      },
+    })
+  );
+});
 
 // 출력을 물려받지 않은 자손은 출력 관을 쥐지 않아, 리더의 끝과 출력 닫힘만으로는 그룹에 남은 것을 보지 못한다.
 posix(
@@ -552,10 +577,23 @@ async function startMain(
   let stdout = "";
   let stderr = "";
   const readySeen = owner.signal();
+  const start: { line?: true; ended?: ChildOutputEnded } = {};
   spawned.stdout!.on("data", (chunk) => {
     stdout += chunk;
-    if (/^BaboJUBot server on (https?:\/\/\S+) \(.*\)\r?\n/m.test(stdout))
+    if (/^BaboJUBot server on (https?:\/\/\S+) \(.*\)\r?\n/m.test(stdout)) {
+      start.line = true;
       readySeen.fire();
+    }
+  });
+  // 시작 줄 전에 출력이 끝나면 그 줄은 오지 않는다: 이미 온 온전한 줄만 시작으로 본다.
+  spawned.stdout!.once("end", () => {
+    if (start.line) return;
+    start.ended = new ChildOutputEnded({
+      code: "OUTPUT_ENDED",
+      waiting: "the server's start line",
+      partial: stdout.slice(stdout.lastIndexOf("\n") + 1),
+    });
+    readySeen.fire();
   });
   spawned.stderr!.on("data", (chunk) => (stderr += chunk));
   onTestFailed(() => {
@@ -596,11 +634,13 @@ async function startMain(
         .filter((line) => line !== "")
         .map((line): unknown => JSON.parse(line)),
     // 시작은 불러오기·DB 열기·마이그레이션을 지나는 제품 시작이라 그 티어 값까지 본다.
-    ready: () =>
-      owner.wait(readySeen.arrived, "MAIN_CHILD_READY", {
+    ready: async () => {
+      await owner.wait(readySeen.arrived, "MAIN_CHILD_READY", {
         cap: stageTierMs.boot,
         unless: owner.observe(exited, "the server's exit"),
-      }),
+      });
+      if (start.ended) throw start.ended;
+    },
   });
 }
 

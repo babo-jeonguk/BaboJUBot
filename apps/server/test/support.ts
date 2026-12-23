@@ -866,6 +866,26 @@ export function readUntil<T>(
     .then(({ value }) => value);
 }
 
+type OutputEndedDetail = {
+  code: "OUTPUT_ENDED";
+  waiting: string;
+  partial: string;
+};
+
+/** 시험이 띄운 자식의 stdout이 기다리던 줄(`waiting`) 전에 끝났다. `partial`은 끝에 남은 줄바꿈 없는 조각이다. */
+export class ChildOutputEnded extends Error {
+  override readonly name = "ChildOutputEnded";
+  readonly code: OutputEndedDetail["code"];
+  readonly detail: OutputEndedDetail;
+  constructor(detail: OutputEndedDetail) {
+    super(
+      `the child's output ended before ${detail.waiting}${detail.partial ? ` (it left ${JSON.stringify(detail.partial)})` : ""}`
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
  * 서로 기대지 않는 소유한 기다림 여럿을 함께 기다리는 한 단계: 모두 끝난 뒤 받은 차례대로 돌려주고, 실패는 모두 함께 알린다.
  * 기다림마다 자기 상한이 있어 이 단계는 그 가장 긴 상한 안에 끝나지만, 함께 띄운 일은 서로를 늦출 수 있어 상한의 정상 길 안에 드는 만큼만 묶는다.
