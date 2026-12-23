@@ -24,7 +24,7 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
-// 끝을 확인할 수 없는 시험은 정리를 직접 부르는 소유자에 맡기고 폴더를 실행 단위 폴더 아래에 만들어 정리의 실패와 남은 폴더를 단언한다.
+// 끝을 확인할 수 없는 시험은 정리를 직접 부르는 소유자에 맡겨 정리의 실패와 남은 폴더를 단언한다.
 
 const owner = testFolders({ tier: "process" });
 
