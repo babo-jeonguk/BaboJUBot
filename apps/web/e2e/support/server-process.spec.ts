@@ -1,6 +1,7 @@
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
 import {
   killUnlessGone,
@@ -96,20 +97,39 @@ async function misbehaving(
       postgresPid,
       ...(outputHolderPid === undefined ? [] : [outputHolderPid]),
     ];
-    for (const pid of pids) killUnlessGone(pid);
     const ended = new AbortController();
-    await deadline
-      .within(
-        pollFor(() => (pids.some(alive) ? undefined : true), {
-          timers: realClock,
-          intervalMs: 50,
-          signal: ended.signal,
-        }),
-        "FAKE_SERVER_LEFTOVERS_END"
-      )
-      .finally(() => ended.abort());
+    const endOf = async (pid: number) => {
+      const unkilled = await attemptEach([() => killUnlessGone(pid)]);
+      const unended = await attemptEach([
+        () =>
+          deadline.within(
+            pollFor(() => (alive(pid) ? undefined : true), {
+              timers: realClock,
+              intervalMs: 50,
+              signal: ended.signal,
+            }),
+            "FAKE_SERVER_LEFTOVERS_END"
+          ),
+      ]);
+      return [...unkilled, ...unended];
+    };
+    // 하나의 실패가 나머지를 끝내고 확인하는 일을 막지 않는다.
+    const failures = (await Promise.all(pids.map(endOf))).flat();
+    ended.abort();
     const undeletable = path.join(temp, "undeletable");
-    if (entryState(undeletable) === "present") chmodSync(undeletable, 0o700);
+    failures.push(
+      ...(await attemptEach([
+        () => {
+          if (entryState(undeletable) === "present")
+            chmodSync(undeletable, 0o700);
+        },
+      ]))
+    );
+    if (failures.length > 0)
+      throw combinedFailure(
+        failures,
+        "the misbehaving server's leftovers could not be ended"
+      );
   }, "the misbehaving server's leftovers");
   const rounds = testedRoundsOn(owner, realClock, "process");
   const start = (stopFailureExpected = false) =>
