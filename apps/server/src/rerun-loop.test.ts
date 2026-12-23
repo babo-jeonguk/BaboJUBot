@@ -19,14 +19,11 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "quick" });
 
+/** 시험이 여는 문. 본문이 열기 전에 실패해도 정리가 시작될 때 열려, 붙잡힌 회차가 스스로 끝난다. */
 function gate() {
-  let resolve!: () => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<void>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
+  const opened = Promise.withResolvers<void>();
+  owner.atClose(() => opened.resolve());
+  return opened;
 }
 
 function heldChecks() {
