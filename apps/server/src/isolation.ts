@@ -16,8 +16,32 @@ export function containerOwner(productHome: string): string {
   return createHash("sha256").update(productHome).digest("hex").slice(0, 16);
 }
 
-/** 제품이 쓴 안내라 실행 시도의 실패 문장으로 그대로 보인다. */
-export class IsolationError extends Error {}
+type IsolationRefusal =
+  | "credential_relay_unverified"
+  | "credential_relay_failed"
+  | "isolation_unavailable"
+  | "isolation_unsafe";
+
+const isolationRefusalText: Record<IsolationRefusal, string> = {
+  credential_relay_unverified:
+    "이 프로바이더 연결은 격리 실행에서 쓸 인증 중계가 아직 검증되지 않아 실행하지 않았습니다.",
+  credential_relay_failed:
+    "인증 중계가 연결의 로그인을 쓰지 못해 실행하지 않았습니다. 로그인을 고친 뒤 준비 상태를 다시 확인하세요.",
+  isolation_unavailable:
+    "격리 실행 환경이 안전한지 확인하지 못해 실행하지 않았습니다.",
+  isolation_unsafe:
+    "격리 실행 환경이 안전한지 확인하지 못해 실행하지 않았습니다.",
+};
+
+/** 제품이 쓴 안내라 실행 시도의 실패 문장으로 그대로 보인다. `code`는 준비 상태가 쓰는 같은 이유 값이다. */
+export class IsolationError extends Error {
+  override readonly name = "IsolationError";
+  readonly code: IsolationRefusal;
+  constructor(code: IsolationRefusal) {
+    super(isolationRefusalText[code]);
+    this.code = code;
+  }
+}
 
 export type Placement = { execution?: "container"; toolsBaseUrl: string };
 
@@ -35,12 +59,6 @@ function relayRefusal(
   if (relay.failed()) return "credential_relay_failed";
   return null;
 }
-const relayRefusalText = {
-  credential_relay_unverified:
-    "이 프로바이더 연결은 격리 실행에서 쓸 인증 중계가 아직 검증되지 않아 실행하지 않았습니다.",
-  credential_relay_failed:
-    "인증 중계가 연결의 로그인을 쓰지 못해 실행하지 않았습니다. 로그인을 고친 뒤 준비 상태를 다시 확인하세요.",
-};
 
 type Safety =
   | { status: "safe"; toolsBaseUrl: string }
@@ -107,7 +125,7 @@ export class IsolationGate {
     if (target?.isolatable !== true || !(await this.#readIsolated()))
       return { toolsBaseUrl: this.#hostUrl() };
     const refusal = relayRefusal(target);
-    if (refusal) throw new IsolationError(relayRefusalText[refusal]);
+    if (refusal) throw new IsolationError(refusal);
     const checking = this.check();
     if (!this.#settled.has(checking)) waiting?.();
     const safety = await checking;
@@ -122,7 +140,7 @@ export class IsolationGate {
         break;
     }
     throw new IsolationError(
-      "격리 실행 환경이 안전한지 확인하지 못해 실행하지 않았습니다."
+      safety.status === "unsafe" ? "isolation_unsafe" : "isolation_unavailable"
     );
   }
 
