@@ -15,6 +15,7 @@ import {
   reasons,
   scriptedAgents,
   serverHelpers,
+  toolCallOutcome,
 } from "./scenarios.ts";
 import { allOwned, serveTest, type TieredServedTest } from "./support.ts";
 
@@ -71,10 +72,6 @@ function helpers(t: TieredServedTest) {
   return { ...served, mapOf, nodeDetail, mapEvents, edit, seedMap };
 }
 
-const outcome = (c: ScriptState["calls"][number]) =>
-  c.ok
-    ? { tool: c.tool, ok: true as const }
-    : { tool: c.tool, ok: false as const, status: c.status, code: c.code };
 const mapEdits = (runs: { request: { wakeReasons: WakeReason[] } }[]) =>
   reasons(runs).filter(
     (r): r is Extract<WakeReason, { kind: "research_map_edit" }> =>
@@ -152,7 +149,7 @@ describe("research map", () => {
     await t.drain();
 
     const run = agents.of(w1!.id)[0]!;
-    expect(run.state.calls.map(outcome)).toEqual([
+    expect(run.state.calls.map(toolCallOutcome)).toEqual([
       { tool: "create_research_node", ok: true },
       { tool: "create_research_node", ok: true },
       { tool: "assign_research_node_parent", ok: true },
@@ -345,7 +342,7 @@ describe("research map", () => {
     await t.drain();
 
     const run = agents.of(w1!.id)[0]!;
-    expect(run.state.calls.map(outcome)).toEqual([
+    expect(run.state.calls.map(toolCallOutcome)).toEqual([
       {
         tool: "assign_research_node_parent",
         ok: false,
@@ -702,7 +699,7 @@ describe("research map", () => {
     await say(orgId, "지도에 써 봐");
     await t.drain();
     const run = agents.of(lead)[0]!;
-    expect(run.state.calls.map(outcome)).toEqual([
+    expect(run.state.calls.map(toolCallOutcome)).toEqual([
       {
         tool: "create_research_node",
         ok: false,
@@ -811,7 +808,7 @@ describe("research map", () => {
     await say(a.id, "다른 조직 지도를 건드려 봐");
     await t.drain();
     const toolCalls = agents.of(a.lead.id).at(-1)!.state.calls;
-    expect(toolCalls.slice(0, 8).map(outcome)).toEqual([
+    expect(toolCalls.slice(0, 8).map(toolCallOutcome)).toEqual([
       { tool: "get_research_node", ok: false, status: 404, code: "not_found" },
       {
         tool: "update_research_node",

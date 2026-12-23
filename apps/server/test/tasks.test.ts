@@ -4,7 +4,7 @@ import {
   taskCommentSchema,
   type WakeReason,
 } from "@babojubot/contracts";
-import type { Script, ScriptState } from "@babojubot/runtime";
+import type { Script } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { jsonBodyLimitBytes } from "../src/app.ts";
@@ -15,6 +15,7 @@ import {
   reasons,
   scriptedAgents,
   serverHelpers,
+  toolCallOutcome,
 } from "./scenarios.ts";
 import { serveTest, type TieredServedTest } from "./support.ts";
 
@@ -34,11 +35,6 @@ const owner = testFolders({ tier: "process" });
 function helpers(t: TieredServedTest) {
   return serverHelpers(() => t);
 }
-
-const outcome = (c: ScriptState["calls"][number]) =>
-  c.ok
-    ? { tool: c.tool, ok: true as const }
-    : { tool: c.tool, ok: false as const, status: c.status, code: c.code };
 
 describe("tasks and worker runs", () => {
   it("the Lead creates a task, the worker's run records an artifact and a linked research node and completes it, and the Lead wakes for the completed task", async () => {
@@ -492,7 +488,7 @@ describe("tasks and worker runs", () => {
     await t.drain();
 
     const run = agents.of(w1!.id)[0]!;
-    expect(run.state.calls.map(outcome)).toEqual([
+    expect(run.state.calls.map(toolCallOutcome)).toEqual([
       { tool: "record_artifact", ok: true },
       { tool: "record_artifact", ok: true },
       { tool: "record_artifact", ok: true },
@@ -750,7 +746,7 @@ describe("tasks and worker runs", () => {
     await t.drain();
 
     const leadCalls = agents.of(a.lead.id).at(-1)!.state.calls;
-    expect(leadCalls.map(outcome)).toEqual([
+    expect(leadCalls.map(toolCallOutcome)).toEqual([
       { tool: "message_agent", ok: false, status: 404, code: "not_found" },
       { tool: "get_task", ok: false, status: 404, code: "not_found" },
       { tool: "start_task", ok: false, status: 404, code: "not_found" },

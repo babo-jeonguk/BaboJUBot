@@ -1687,16 +1687,40 @@ describe("file artifact preparation outside the locks and its settlement through
         );
     }
   };
-  const artifactEffects = async (api: ReturnType<typeof http>, orgId: string) =>
-    (await api.events(orgId)).filter(
-      (e) =>
-        e.organizationId === orgId &&
-        (e.type === "artifact.recorded" ||
-          (e.type === "run.activity" &&
-            e.payload.activity.source === "control_plane" &&
-            e.payload.activity.activity.type === "org_tool" &&
-            e.payload.activity.activity.tool === "record_artifact"))
-    );
+  /** 산출물 기록이 남긴 Event: 기록, 그 도구의 거절, 그 도구를 적은 활동(제어면의 도구 기록과 런타임의 도구 사용). */
+  const artifactEffects = async (
+    api: ReturnType<typeof http>,
+    orgId: string
+  ) => {
+    const events = await api.events(orgId);
+    const effects: typeof events = [];
+    for (const e of events) {
+      if (e.organizationId !== orgId) continue;
+      switch (e.type) {
+        case "artifact.recorded":
+          effects.push(e);
+          continue;
+        case "tool.refused":
+          if (e.payload.tool === "record_artifact") effects.push(e);
+          continue;
+        case "run.activity": {
+          const { activity } = e.payload.activity;
+          switch (activity.type) {
+            case "progress":
+              continue;
+            case "tool_use":
+            case "org_tool":
+              if (activity.tool === "record_artifact") effects.push(e);
+              continue;
+          }
+          continue;
+        }
+        default:
+          continue;
+      }
+    }
+    return effects;
+  };
 
   it("refuses a new file artifact for another organization's task or a missing task before reading the file, and checks the task again when settling", async () => {
     const { org, held, api, db, other, root } = await heldLead(

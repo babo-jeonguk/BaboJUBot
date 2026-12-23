@@ -15,7 +15,6 @@ import {
   type WakeReason,
 } from "@babojubot/contracts";
 import { listRuns } from "@babojubot/db";
-import type { ScriptState } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 
@@ -27,6 +26,7 @@ import {
   reasons,
   scriptedAgents,
   serverHelpers,
+  toolCallOutcome,
 } from "./scenarios.ts";
 import { allOwned, serveTest, type TieredServedTest } from "./support.ts";
 
@@ -65,11 +65,6 @@ function requestBody(method: OrgToolMethod, body: unknown) {
 }
 const changesRequested = (runs: { request: { wakeReasons: WakeReason[] } }[]) =>
   reasons(runs).filter((r) => r.kind === "result_changes_requested");
-const callOutcome = (c: ScriptState["calls"][number]) =>
-  c.ok
-    ? { tool: c.tool, ok: true as const }
-    : { tool: c.tool, ok: false as const, status: c.status, code: c.code };
-
 function capturingTokens(inner: RuntimeAdapter) {
   const tokens = new Map<string, string>();
   const runtime: RuntimeAdapter = {
@@ -578,30 +573,30 @@ describe("result submission and final completion", () => {
     );
     await say(org.id, "결과 제출을 시도해 주세요");
     await t.drain();
-    expect(agents.of(org.lead.id).at(-1)!.state.calls.map(callOutcome)).toEqual(
-      [
-        {
-          tool: "submit_result",
-          ok: false,
-          status: 422,
-          code: "invalid_input",
-        },
-        {
-          tool: "submit_result",
-          ok: false,
-          status: 422,
-          code: "invalid_input",
-        },
-        {
-          tool: "submit_result",
-          ok: false,
-          status: 422,
-          code: "invalid_input",
-        },
-        { tool: "message_agent", ok: true },
-      ]
-    );
-    expect(agents.of(w1!.id).at(-1)!.state.calls.map(callOutcome)).toEqual([
+    expect(
+      agents.of(org.lead.id).at(-1)!.state.calls.map(toolCallOutcome)
+    ).toEqual([
+      {
+        tool: "submit_result",
+        ok: false,
+        status: 422,
+        code: "invalid_input",
+      },
+      {
+        tool: "submit_result",
+        ok: false,
+        status: 422,
+        code: "invalid_input",
+      },
+      {
+        tool: "submit_result",
+        ok: false,
+        status: 422,
+        code: "invalid_input",
+      },
+      { tool: "message_agent", ok: true },
+    ]);
+    expect(agents.of(w1!.id).at(-1)!.state.calls.map(toolCallOutcome)).toEqual([
       { tool: "submit_result", ok: false, status: 403, code: "forbidden" },
     ]);
     expect(await submissions(org.id)).toEqual([]);
@@ -655,56 +650,61 @@ describe("result submission and final completion", () => {
       })
     );
     expect(toolAnswers.filter(({ status }) => status === 500)).toEqual([]);
-    expect(toolAnswers).toEqual([
-      { name: "get_run_context", status: 200, code: undefined },
-      { name: "send_message", status: 422, code: "invalid_input" },
-      { name: "get_message", status: 404, code: "not_found" },
-      { name: "get_harness_library", status: 200, code: undefined },
-      { name: "list_providers", status: 200, code: undefined },
-      { name: "record_goal", status: 409, code: "stage_closed" },
-      { name: "request_initial_approval", status: 409, code: "stage_closed" },
-      { name: "create_task", status: 409, code: "stage_closed" },
-      { name: "list_tasks", status: 200, code: undefined },
-      { name: "get_task", status: 404, code: "not_found" },
-      { name: "start_task", status: 409, code: "stage_closed" },
-      { name: "complete_task", status: 409, code: "stage_closed" },
-      { name: "comment_task", status: 409, code: "stage_closed" },
-      { name: "record_artifact", status: 409, code: "stage_closed" },
-      { name: "get_artifact", status: 404, code: "not_found" },
-      { name: "message_agent", status: 409, code: "stage_closed" },
-      { name: "add_worker", status: 409, code: "stage_closed" },
-      { name: "get_research_map", status: 200, code: undefined },
-      { name: "get_research_node", status: 404, code: "not_found" },
-      { name: "create_research_node", status: 409, code: "stage_closed" },
-      { name: "update_research_node", status: 409, code: "stage_closed" },
-      {
-        name: "assign_research_node_parent",
-        status: 409,
-        code: "stage_closed",
-      },
-      {
-        name: "change_research_node_parent",
-        status: 409,
-        code: "stage_closed",
-      },
-      { name: "add_research_link", status: 409, code: "stage_closed" },
-      { name: "discard_research_node", status: 409, code: "stage_closed" },
-      { name: "restore_research_node", status: 409, code: "stage_closed" },
-      { name: "link_task_research_node", status: 409, code: "stage_closed" },
-      {
-        name: "relink_task_research_node",
-        status: 409,
-        code: "stage_closed",
-      },
-      {
-        name: "unlink_task_research_node",
-        status: 409,
-        code: "stage_closed",
-      },
-      { name: "submit_result", status: 409, code: "stage_closed" },
-      { name: "write_memory", status: 422, code: "invalid_input" },
-      { name: "recall_memory", status: 422, code: "invalid_input" },
-    ]);
+    // 도구 목록의 선언 순서는 계약이 아니다: 양쪽을 이름으로 줄 세워 전체와 개수를 견준다.
+    const byName = (a: { name: string }, b: { name: string }) =>
+      a.name.localeCompare(b.name);
+    expect(toolAnswers.toSorted(byName)).toEqual(
+      [
+        { name: "get_run_context", status: 200, code: undefined },
+        { name: "send_message", status: 422, code: "invalid_input" },
+        { name: "get_message", status: 404, code: "not_found" },
+        { name: "get_harness_library", status: 200, code: undefined },
+        { name: "list_providers", status: 200, code: undefined },
+        { name: "record_goal", status: 409, code: "stage_closed" },
+        { name: "request_initial_approval", status: 409, code: "stage_closed" },
+        { name: "create_task", status: 409, code: "stage_closed" },
+        { name: "list_tasks", status: 200, code: undefined },
+        { name: "get_task", status: 404, code: "not_found" },
+        { name: "start_task", status: 409, code: "stage_closed" },
+        { name: "complete_task", status: 409, code: "stage_closed" },
+        { name: "comment_task", status: 409, code: "stage_closed" },
+        { name: "record_artifact", status: 409, code: "stage_closed" },
+        { name: "get_artifact", status: 404, code: "not_found" },
+        { name: "message_agent", status: 409, code: "stage_closed" },
+        { name: "add_worker", status: 409, code: "stage_closed" },
+        { name: "get_research_map", status: 200, code: undefined },
+        { name: "get_research_node", status: 404, code: "not_found" },
+        { name: "create_research_node", status: 409, code: "stage_closed" },
+        { name: "update_research_node", status: 409, code: "stage_closed" },
+        {
+          name: "assign_research_node_parent",
+          status: 409,
+          code: "stage_closed",
+        },
+        {
+          name: "change_research_node_parent",
+          status: 409,
+          code: "stage_closed",
+        },
+        { name: "add_research_link", status: 409, code: "stage_closed" },
+        { name: "discard_research_node", status: 409, code: "stage_closed" },
+        { name: "restore_research_node", status: 409, code: "stage_closed" },
+        { name: "link_task_research_node", status: 409, code: "stage_closed" },
+        {
+          name: "relink_task_research_node",
+          status: 409,
+          code: "stage_closed",
+        },
+        {
+          name: "unlink_task_research_node",
+          status: 409,
+          code: "stage_closed",
+        },
+        { name: "submit_result", status: 409, code: "stage_closed" },
+        { name: "write_memory", status: 422, code: "invalid_input" },
+        { name: "recall_memory", status: 422, code: "invalid_input" },
+      ].toSorted(byName)
+    );
     const routes = [
       `/results/${id}/decision`,
       `/results/${id}/complete`,
@@ -915,7 +915,7 @@ describe("result submission and final completion", () => {
     await say(a.id, "제출해 주세요");
     await t.drain();
     const aLeadCalls = agents.of(a.lead.id).at(-1)!.state.calls;
-    expect(aLeadCalls.map(callOutcome)).toEqual([
+    expect(aLeadCalls.map(toolCallOutcome)).toEqual([
       { tool: "submit_result", ok: false, status: 404, code: "not_found" },
       { tool: "submit_result", ok: false, status: 404, code: "not_found" },
       { tool: "submit_result", ok: false, status: 404, code: "not_found" },
