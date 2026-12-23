@@ -11,6 +11,12 @@ import {
   render,
   summarize,
 } from "./file-boundary-report.mjs";
+import {
+  keptReport,
+  VolumeNotStarted,
+  volumeRun,
+  volumeRunEnd,
+} from "./file-boundary-command.ts";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { stageTierMs } from "@babojubot/process/test-support";
 
@@ -264,4 +270,165 @@ test("renders each file boundary problem as its notes line and names the failed 
     failedLine(["NTFS", "FAT32"]),
     "file boundary verification failed on NTFS, FAT32"
   );
+});
+
+test("reads the volume run arguments only when each option is given once in its own word with an allowed value", () => {
+  const given = [
+    "--volume",
+    "SMB",
+    "--fs",
+    "SMB 3.1.1 loopback to NTFS",
+    "--dir",
+    "D:\\files",
+    "--case",
+    "insensitive",
+    "--nfd",
+    "sensitive",
+  ];
+  assert.deepEqual(volumeRun(given), {
+    volume: "SMB",
+    fileSystem: "SMB 3.1.1 loopback to NTFS",
+    dir: "D:\\files",
+    expect: { caseSensitive: false, normalizationInsensitive: false },
+  });
+  assert.deepEqual(volumeRun(given.slice(0, 6)), {
+    volume: "SMB",
+    fileSystem: "SMB 3.1.1 loopback to NTFS",
+    dir: "D:\\files",
+    expect: {},
+  });
+  /** @type {(from: string, to: string[]) => string[]} */
+  const replaced = (from, to) => {
+    const at = given.indexOf(from);
+    return [...given.slice(0, at), ...to, ...given.slice(at + 1)];
+  };
+  for (const refused of [
+    // 옵션 모양의 값: 실행기가 다음 옵션을 값으로 읽으면 판정이 기록한 볼륨·폴더와 달라진다.
+    replaced("SMB 3.1.1 loopback to NTFS", ["--dir", "--dir"]),
+    replaced("D:\\files", ["--fs"]),
+    [...given, "--volume", "NTFS"],
+    [...given, "--extra", "value"],
+    [...given, "left"],
+    given.filter((word) => word !== "--dir" && word !== "D:\\files"),
+    replaced("insensitive", ["maybe"]),
+    replaced("SMB", ["SMB;true"]),
+    replaced("D:\\files", [""]),
+    ["--volume=SMB", ...given.slice(2)],
+  ])
+    assert.ok("refused" in volumeRun(refused), JSON.stringify(refused));
+});
+
+/**
+ * 볼륨 실행의 시험 나무 대역. 각 결과는 Promise로 준다.
+ * @type {(parts: { started?: Promise<import("@babojubot/process").TreeStart>, exited?: Promise<import("@babojubot/process").TreeExit>, stop?: () => Promise<void> }) => { tree: Parameters<typeof volumeRunEnd>[0], stops: () => number }}
+ */
+const fakeTree = ({
+  started = Promise.resolve({ kind: "running" }),
+  exited = Promise.resolve({ code: 0, signal: null }),
+  stop = () => Promise.resolve(),
+}) => {
+  let stops = 0;
+  return {
+    tree: {
+      started,
+      exited,
+      stop: () => {
+        stops += 1;
+        return stop();
+      },
+    },
+    stops: () => stops,
+  };
+};
+
+test("succeeds a volume run only when the tests exit 0 and their tree is stopped", async () => {
+  const passed = fakeTree({});
+  assert.deepEqual(await volumeRunEnd(passed.tree), {
+    exitCode: 0,
+    signal: null,
+    failures: [],
+  });
+  assert.equal(passed.stops(), 1);
+  const leftOver = new Error("a process was left");
+  const left = fakeTree({ stop: () => Promise.reject(leftOver) });
+  const leftEnd = await volumeRunEnd(left.tree);
+  assert.deepEqual(leftEnd, {
+    exitCode: 0,
+    signal: null,
+    failures: [leftOver],
+  });
+  assert.equal(leftEnd.failures[0], leftOver);
+});
+
+test("keeps the start or exit result beside a failed stop, and stops the tree on every path", async () => {
+  const notFound = Object.assign(new Error("spawn pnpm ENOENT"), {
+    code: "ENOENT",
+  });
+  const leftOver = new Error("a process was left");
+  const failedStart = fakeTree({
+    started: Promise.resolve({
+      kind: "failed",
+      reason: "pnpm was not found",
+      error: notFound,
+      failure: { code: "NOT_STARTED", errno: "ENOENT" },
+    }),
+    exited: Promise.resolve({ code: null, signal: null }),
+    stop: () => Promise.reject(leftOver),
+  });
+  const startEnd = await volumeRunEnd(failedStart.tree);
+  const [notStarted, stopFailure] = startEnd.failures;
+  assert.ok(notStarted instanceof VolumeNotStarted);
+  assert.deepEqual(notStarted.failure, {
+    code: "NOT_STARTED",
+    errno: "ENOENT",
+  });
+  assert.equal(notStarted.cause, notFound);
+  assert.deepEqual(
+    { ...startEnd, failures: startEnd.failures.length },
+    { exitCode: null, signal: null, failures: 2 }
+  );
+  assert.equal(stopFailure, leftOver);
+  assert.equal(failedStart.stops(), 1);
+  const unreadExit = new Error("the exit could not be read");
+  const unread = fakeTree({ exited: Promise.reject(unreadExit) });
+  const unreadEnd = await volumeRunEnd(unread.tree);
+  assert.deepEqual(unreadEnd, {
+    exitCode: null,
+    signal: null,
+    failures: [unreadExit],
+  });
+  assert.equal(unreadEnd.failures[0], unreadExit);
+  assert.equal(unread.stops(), 1);
+});
+
+test("records the signal that ended the tests, which leaves no exit code to pass", async () => {
+  const signalled = fakeTree({
+    exited: Promise.resolve({ code: null, signal: "SIGTERM" }),
+  });
+  assert.deepEqual(await volumeRunEnd(signalled.tree), {
+    exitCode: null,
+    signal: "SIGTERM",
+    failures: [],
+  });
+  assert.equal(signalled.stops(), 1);
+});
+
+test("keeps the run's failures when moving its report fails, and adds that failure", async () => {
+  const stopFailure = new Error("a process was left");
+  const locked = Object.assign(new Error("the report is locked"), {
+    code: "EBUSY",
+  });
+  const kept = await keptReport(
+    { exitCode: 0, signal: null, failures: [stopFailure] },
+    () => {
+      throw locked;
+    }
+  );
+  assert.deepEqual(kept, {
+    exitCode: 0,
+    signal: null,
+    failures: [stopFailure, locked],
+  });
+  assert.equal(kept.failures[0], stopFailure);
+  assert.equal(kept.failures[1], locked);
 });

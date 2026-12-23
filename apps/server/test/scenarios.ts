@@ -45,7 +45,7 @@ export async function chatMessages(
   ];
 }
 
-export const onlyCreationWake = (request: RunRequest) =>
+const onlyCreationWake = (request: RunRequest) =>
   request.wakeReasons.every((r) => r.kind === "organization_created");
 
 /**
@@ -112,6 +112,17 @@ export function scriptedAgents({
       ),
   };
 }
+
+/** 대본 실행의 도구 호출 하나를 결과로 줄인다: 성공은 도구 이름만, 실패는 그 상태와 오류 code까지. */
+export const toolCallOutcome = (call: ScriptState["calls"][number]) =>
+  call.ok
+    ? { tool: call.tool, ok: true as const }
+    : {
+        tool: call.tool,
+        ok: false as const,
+        status: call.status,
+        code: call.code,
+      };
 
 export const goal = {
   goal: "음성 인식 오류율을 절반으로 줄인다",

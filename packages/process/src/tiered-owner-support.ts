@@ -59,6 +59,7 @@ import {
 import {
   LateStageFailure,
   openStagedDeadline,
+  pauseOn,
   realMonotonicClock,
   realWithin,
   type StageCode,
@@ -107,10 +108,6 @@ const longest = (terms: readonly CleanupTerm[]) =>
     undefined
   );
 
-/**
- * 정리가 걸릴 수 있는 가장 긴 시간과 그 항들. 끝 확인은 함께 돌아 가장 긴 것 하나, 차례 놓기는 합과 가장 긴 독립 놓기 중 긴 쪽,
- * 판정·끝난 뒤 놓기·폴더 지우기는 하나씩 차례로 돈다. 항은 정리가 도는 차례(늦게 얻은 것부터)다.
- */
 /** 정리 단계의 상한: 거절된 시작의 판정은 자기 상한, 놓기는 놓기 상한이다. */
 function capOf(kind: CleanupKind, entry: OwnerEntry) {
   switch (kind) {
@@ -122,6 +119,10 @@ function capOf(kind: CleanupKind, entry: OwnerEntry) {
   }
 }
 
+/**
+ * 정리가 걸릴 수 있는 가장 긴 시간과 그 항들. 끝 확인은 함께 돌아 가장 긴 것 하나, 차례 놓기는 합과 가장 긴 독립 놓기 중 긴 쪽,
+ * 판정·끝난 뒤 놓기·폴더 지우기는 하나씩 차례로 돈다. 항은 정리가 도는 차례(늦게 얻은 것부터)다.
+ */
 function groupChain(entries: readonly OwnerEntry[]) {
   const later = [...entries].reverse();
   const term = (
@@ -246,6 +247,8 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
 /** `taken`: 기다림이 본문에 넘긴 실패를 받는다. 그 실패가 도착의 거절이면 정리는 다시 알리지 않는다. */
 type Observing = {
   arrived: Promise<unknown>;
+  /** 부른 쪽이 이름을 준 도착(promise 관찰)의 이름. 그 도착을 기다린 단계의 시한 실패가 `waiting`에 싣는다. */
+  what?: string;
   detach?: () => void;
   taken?: (failure: unknown) => void;
 };
@@ -278,14 +281,14 @@ export function tieredRoundsOn(
   tier: TierName,
   {
     lateFailure = uncaughtLate,
-    removeFolder: remove = removeFolder,
+    removeFolder: remove = (folder) => removeFolder(folder, { retries: 0 }),
     sharedMs,
     backstop = realWithin,
     guardClock = realMonotonicClock,
     testedWait,
   }: {
     lateFailure?: (failure: Error) => void;
-    /** 폴더 하나를 지우는 일. 시험은 그 끝을 쥐는 대역을 넘긴다. */
+    /** 폴더 하나를 한 번 지우는 일. 일시 오류면 소유자가 기한 안에서 다시 부른다. 시험은 그 끝을 쥐는 대역을 넘긴다. */
     removeFolder?: (folder: string) => Promise<void>;
     /** 이 회차를 맡은 바깥 소유자의 정리 가운데 이 회차 몫을 뺀 길이. 두 정리가 상한 하나를 함께 쓴다. */
     sharedMs?: () => number;
@@ -489,20 +492,57 @@ export function tieredRoundsOn(
       const removed = await Promise.allSettled(
         folders.map(async (named) => {
           const folder = folderPath(named, entry.what);
+          let last: unknown;
+          // 기한이 지난 때의 마지막 실패. 그 뒤에 난 실패는 기한의 실패가 담지 못해 늦은 실패로 내보낸다.
+          let atLimit: { cause: unknown } | undefined;
           await staged(
             "folder removal",
             entry,
             {
               stage: "FOLDER_REMOVE",
               ms: folderRemoveMs,
-              expired: (waiting) =>
-                folderRemoveTimeout(folder, folderRemoveMs, {
-                  what: entry.what,
-                  waiting,
-                  inProgress: inProgress(entry.owning),
-                }),
+              expired: (waiting) => {
+                atLimit = { cause: last };
+                return folderRemoveTimeout(
+                  folder,
+                  folderRemoveMs,
+                  {
+                    what: entry.what,
+                    waiting,
+                    inProgress: inProgress(entry.owning),
+                  },
+                  last === undefined ? undefined : { cause: last }
+                );
+              },
             },
-            () => remove(folder)
+            // 일시 오류의 다시 하기는 횟수가 아니라 이 단계의 기한이 끝낸다: 기한이 지나면 쉬기가 그 실패로 거절되고 타이머를 거둔다.
+            (deadline) =>
+              removeFolder(folder, {
+                retries: Infinity,
+                rm: async (target) => {
+                  try {
+                    await remove(target);
+                  } catch (error) {
+                    last = error;
+                    throw error;
+                  }
+                },
+                wait: async (ms) => {
+                  // 기한 뒤에 끝난 시도의 일시 오류는 쉬지 않고 그대로 낸다(늦은 실패로 간다).
+                  if (atLimit !== undefined && last !== atLimit.cause)
+                    throw last;
+                  const pause = new AbortController();
+                  try {
+                    await deadline.within(
+                      pauseOn(clock, ms, pause.signal),
+                      "FOLDER_REMOVE",
+                      { what: "a pause before the next try" }
+                    );
+                  } finally {
+                    pause.abort();
+                  }
+                },
+              })
           );
         })
       );
@@ -595,24 +635,27 @@ export function tieredRoundsOn(
   /**
    * 본문의 기다림 하나: 상한은 `min(cap, 남은 예산)`이다. 단계 시한은 `cap`이 남은 예산보다 짧을 때만 걸고, 아니면 본문 기한이 낸다.
    * `capMs`가 없으면 기다리는 일이 자기 시한을 가진다. 일(`work`)은 판정을 모두 지난 뒤에 시작한다. 기다린 일의 늦은 끝은 정리가
-   * 확인하므로 기한은 그 결과만 받는다.
+   * 확인하므로 기한은 그 결과만 받는다. 이름 있는 도착을 기다리면(`awaited`) 단계 시한의 실패도 그것을 기다렸다고 `waiting`에 적는다.
    */
   async function bodyWait<T>(
     stage: BareStageCode,
     capMs: number | undefined,
-    what: string | undefined,
+    naming: string | { awaited: string } | undefined,
     work: () => Promise<T>,
     ownMs?: number
   ): Promise<T> {
     if (capMs !== undefined) refuseCap(stage, capMs);
     const owning = core.open();
     const body = liveBody(owning);
+    const what = typeof naming === "object" ? naming.awaited : naming;
     const named = what === undefined ? {} : { what };
+    const stageWaiting =
+      typeof naming === "object" ? [{ code: stage, what: naming.awaited }] : [];
     const waited = async () => {
       const ended = await body.deadline.within(
         capMs !== undefined && capMs < body.deadline.remainingMs()
           ? withinOn(clock, outcomeOf(work()), capMs, () =>
-              stageTimeout(stage, capMs, what, owning)
+              stageTimeout(stage, capMs, what, owning, stageWaiting)
             )
           : outcomeOf(work()),
         stage,
@@ -837,6 +880,7 @@ export function tieredRoundsOn(
       );
     });
     return observation(arrival, {
+      what,
       taken: (failure) => {
         if (refused && failure === refused.reason) taken = true;
       },
@@ -1005,7 +1049,9 @@ export function tieredRoundsOn(
       const parts = ending?.observing
         ? [observing, ending.observing]
         : [observing];
-      return bodyWait(stage, cap, undefined, () =>
+      const naming =
+        observing.what === undefined ? undefined : { awaited: observing.what };
+      return bodyWait(stage, cap, naming, () =>
         Promise.race([
           // 관찰의 형 인수는 그 관찰을 만든 입구가 정했다.
           observing.arrived as Promise<T>,

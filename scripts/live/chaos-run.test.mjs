@@ -7,9 +7,11 @@ import path from "node:path";
 import { awaitedLater, folderRemoveMs } from "@babojubot/process/test-cleanup";
 import {
   entryState,
+  manualClock,
   outerMarginMs,
   StageTimeout,
 } from "@babojubot/process/test-support";
+import { realClock } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
   cleanupScene,
@@ -17,6 +19,7 @@ import {
   runChaos,
   sceneFailure,
 } from "./chaos-run.mjs";
+import { limits } from "./chaos-budget.mjs";
 import { busyScript, InvariantBroken, NotRun } from "./chaos-scenes.mjs";
 import { ChaosServerFailure, removeEndedFolder } from "./chaos-server.mjs";
 
@@ -663,6 +666,7 @@ ownedTest(
             launch: { scenes: [], maxLiveRuns: 0 },
             connection: "fake",
             scenes: [{ id: "C1", title: "a scene not chosen" }],
+            timers: realClock,
             log: () => {
               throw stopped;
             },
@@ -683,5 +687,66 @@ ownedTest(
     assert.deepEqual(reports, [
       { folder: path.join(root, folder), reason: "stopped", scenes: [] },
     ]);
+  }
+);
+
+// 전체 시한·장면 시한·넘침은 받은 시계로 센다: 남은 시간이 장면 하나의 최소 몫보다 적으면 장면을 띄우지 않는다.
+ownedTest(
+  "a run reads its time limits on the clock it is given and skips a scene when too little time is left",
+  "quick",
+  async (owner) => {
+    const root = await owner.within(
+      owner.make("babojubot-chaos-root-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    const startedAt = limits.cleanupMs + limits.minSceneMs - 1 - limits.totalMs;
+    const { summary } = await owner.within(
+      owner.acquire(
+        () =>
+          runChaos({
+            launch: { scenes: ["C1"], maxLiveRuns: 1 },
+            connection: "fake",
+            scenes: [{ id: "C1", title: "a late scene", minLiveRuns: 0 }],
+            timers: manualClock(),
+            startedAt,
+            root,
+          }),
+        "ends by itself",
+        "the chaos run"
+      ),
+      "CHAOS_RUN_ENDED"
+    );
+    assert.deepEqual(summary, {
+      outcome: "incomplete",
+      connection: "fake-live",
+      model: "fake-live-mini",
+      startedAt: new Date(startedAt).toISOString(),
+      seconds: -startedAt / 1000,
+      overrunSeconds: 0,
+      timeLimitExceeded: false,
+      limits: {
+        maxLiveRuns: 1,
+        totalSeconds: limits.totalMs / 1000,
+        sceneSeconds: limits.sceneMs / 1000,
+        longCommandSeconds: limits.longCommandSeconds,
+        inputTokenAdvisory: limits.inputTokenAdvisory,
+      },
+      liveRuns: 0,
+      inputTokens: 0,
+      inputTokenAdvisoryExceeded: false,
+      checks: { passed: 0, failed: 0, notRun: 0 },
+      scenes: [
+        {
+          id: "C1",
+          title: "a late scene",
+          optional: false,
+          outcome: "not_run",
+          code: "RUN_TIME_LIMIT",
+          what: null,
+          reason: "전체 시간 한도",
+          checks: [],
+        },
+      ],
+    });
   }
 );

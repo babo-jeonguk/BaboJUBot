@@ -10,14 +10,16 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
-import {
-  ownedTreeCall,
-  pinnedReadMs,
-  readTestMs,
-  workspaceFolderMs,
-} from "./support.ts";
+import { acquireTreeCall } from "./support.ts";
 import { folderHolds } from "@babojubot/process";
 import { testFolders } from "@babojubot/process/testing";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 시험 폴더와 조직 표식, 읽을 파일을 준비하기까지. */
+    RESOLVE_PREPARE: Record<string, never>;
+  }
+}
 
 // 서버 프로세스가 경로를 풀면서 본 위치를 남기고, 본 바로 뒤에 바꿔치기를 넣는다.
 // 경로는 고정한 폴더에서 읽는 프로세스 안에서만 풀어야 한다. 서버 프로세스가 경로로 한 칸씩 보면 그 사이의 바꿔치기로 바깥을 보게 된다.
@@ -53,27 +55,29 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...actual, ...watched, default: { ...actual, ...watched } };
 });
 
-const folders = testFolders();
+const folders = testFolders({ tier: "process" });
 const org = "organization-one";
 async function folder() {
-  const root = await realpath(
-    await folders.within(
-      folders.make("babojubot-resolve-"),
-      workspaceFolderMs,
-      "the resolve folder was not made"
-    )
+  const made = await folders.within(
+    folders.make("babojubot-resolve-"),
+    "SERVER_WORKSPACE"
   );
   // 끄기를 읽기보다 먼저 맡겨, 그 폴더를 읽는 호출이 끝난 것을 확인한 뒤에 바꿔치기를 끈다.
-  folders.own(async () => {
+  folders.restore(() => {
     probe.after = undefined;
   }, "turning the swap off");
+  const root = await folders.step("RESOLVE_PREPARE", async () => {
+    const real = await realpath(made);
+    const shared = path.join(real, "organizations", org, "shared");
+    await mkdir(path.join(shared, "dir"), { recursive: true });
+    await writeFile(
+      path.join(shared, "..", "workspace-identity.json"),
+      JSON.stringify({ version: 1, organizationId: org })
+    );
+    await writeFile(path.join(shared, "dir", "a.md"), "MINE");
+    return real;
+  });
   const shared = path.join(root, "organizations", org, "shared");
-  await mkdir(path.join(shared, "dir"), { recursive: true });
-  await writeFile(
-    path.join(shared, "..", "workspace-identity.json"),
-    JSON.stringify({ version: 1, organizationId: org })
-  );
-  await writeFile(path.join(shared, "dir", "a.md"), "MINE");
   return { root, shared };
 }
 /**
@@ -82,12 +86,14 @@ async function folder() {
  */
 async function read(root: string, requested: string) {
   probe.seen = [];
-  // 읽는 프로세스는 제품 상한 안에 끝나고, 서버가 그 끝을 받아 답하기까지 서버 작업 하나다(`pinnedReadMs`, 끝 확인 시한과 같은 이름).
-  const result = await ownedTreeCall(
-    folders,
-    () => new Workspaces(root, unused("db")).readArtifact(org, requested),
-    `the read of ${requested}`,
-    pinnedReadMs
+  // 읽는 프로세스는 제품 상한 안에 끝나고, 서버가 그 끝을 받아 답하기까지 서버 작업 하나다.
+  const result = await folders.within(
+    acquireTreeCall(
+      folders,
+      () => new Workspaces(root, unused("db")).readArtifact(org, requested),
+      `the read of ${requested}`
+    ),
+    "SERVER_TREE_CALL"
   );
   const organization = path.join(root, "organizations", org);
   const looked = probe.seen.filter((seen) => folderHolds(organization, seen));
@@ -98,40 +104,37 @@ async function read(root: string, requested: string) {
   };
 }
 
-it(
-  "answers the same whether or not anything is outside when a folder in the path turns into a link leading out",
-  async () => {
-    const answers: string[] = [];
-    // 두 읽기는 차례로 돈다: 바꿔치기 대역(`probe`)이 파일 하나에 하나뿐이라 읽기마다 그 상태를 새로 건다.
-    for (const present of [true, false]) {
-      const { root, shared } = await folder();
-      const outside = path.join(root, "outside");
-      if (present) {
+it("answers the same whether or not anything is outside when a folder in the path turns into a link leading out", async () => {
+  const answers: string[] = [];
+  // 두 읽기는 차례로 돈다: 바꿔치기 대역(`probe`)이 파일 하나에 하나뿐이라 읽기마다 그 상태를 새로 건다.
+  for (const present of [true, false]) {
+    const { root, shared } = await folder();
+    const outside = path.join(root, "outside");
+    if (present)
+      await folders.step("RESOLVE_PREPARE", async () => {
         await mkdir(outside);
         await writeFile(path.join(outside, "a.md"), "OUTSIDE");
-      }
-      const dir = path.join(shared, "dir");
-      const swappedAt: string[] = [];
-      probe.after = (name, target) => {
-        if (swappedAt.length || name !== "lstat" || target !== dir) return;
-        swappedAt.push(target);
-        renameSync(dir, `${dir}-kept`);
-        symlinkSync(outside, dir, "dir");
-      };
-      const { answer, looked, recorded } = await read(root, "dir/a.md");
-      // 양성 대조: 대역은 서버 프로세스의 호출을 기록한다(조직 폴더 바깥의 `organizations`를 푼 것). 그래서 아래 빈 `looked`는 기록이
-      // 없어서가 아니라 서버 프로세스가 조직 폴더 안을 보지 않아서다.
-      expect(recorded).toContain(path.join(root, "organizations"));
-      expect(looked).toEqual([]);
-      // 바꿔치기는 서버 프로세스가 그 폴더를 `lstat`할 때만 난다(회귀 때만 생기는 장면). 지금은 보지 않으므로 나지 않았다.
-      expect(swappedAt).toEqual([]);
-      answers.push(answer);
-    }
-    expect(answers[0]).toBe(answers[1]);
-    expect(answers).not.toContain("OUTSIDE");
-  },
-  readTestMs(2, 2)
-);
+      });
+    const dir = path.join(shared, "dir");
+    const swappedAt: string[] = [];
+    probe.after = (name, target) => {
+      if (swappedAt.length || name !== "lstat" || target !== dir) return;
+      swappedAt.push(target);
+      renameSync(dir, `${dir}-kept`);
+      symlinkSync(outside, dir, "dir");
+    };
+    const { answer, looked, recorded } = await read(root, "dir/a.md");
+    // 양성 대조: 대역은 서버 프로세스의 호출을 기록한다(조직 폴더 바깥의 `organizations`를 푼 것). 그래서 아래 빈 `looked`는 기록이
+    // 없어서가 아니라 서버 프로세스가 조직 폴더 안을 보지 않아서다.
+    expect(recorded).toContain(path.join(root, "organizations"));
+    expect(looked).toEqual([]);
+    // 바꿔치기는 서버 프로세스가 그 폴더를 `lstat`할 때만 난다(회귀 때만 생기는 장면). 지금은 보지 않으므로 나지 않았다.
+    expect(swappedAt).toEqual([]);
+    answers.push(answer);
+  }
+  expect(answers[0]).toBe(answers[1]);
+  expect(answers).not.toContain("OUTSIDE");
+});
 
 it.each([
   ["gone", () => {}],
@@ -142,7 +145,9 @@ it.each([
   async (_name, replace) => {
     const { root, shared } = await folder();
     const link = path.join(shared, "link.md");
-    await symlink(path.join("dir", "a.md"), link);
+    await folders.step("RESOLVE_PREPARE", () =>
+      symlink(path.join("dir", "a.md"), link)
+    );
     const replacedAt: string[] = [];
     probe.after = (name, target, result) => {
       if (replacedAt.length || name !== "lstat" || target !== link) return;
@@ -158,6 +163,5 @@ it.each([
     // 바꿔치기는 서버 프로세스가 그 링크를 `lstat`할 때만 난다(회귀 때만 생기는 장면). 지금은 보지 않으므로 나지 않았다.
     expect(replacedAt).toEqual([]);
     expect(["MINE", "file_changed"]).toContain(answer);
-  },
-  readTestMs(1)
+  }
 );

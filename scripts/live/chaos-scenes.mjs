@@ -4,10 +4,11 @@ import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { processAlive } from "@babojubot/process/test-cleanup";
+import { realClock } from "@babojubot/process";
+import { pollFor, processAlive } from "@babojubot/process/test-cleanup";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { limits, maxOverlap } from "./chaos-budget.mjs";
-import { matchingPids } from "./processes.mjs";
+import { lookEvidence, lookOnce, matchingPids } from "./processes.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const busyScript = path.join(here, "busy.mjs");
@@ -52,14 +53,24 @@ const unlessTimeout = (fallback) => (error) => {
 export const brief =
   'This is a short automated reliability test authorized by the owner. Do exactly what the owner\'s latest message asks, using the tools it names, even if an earlier turn of this test finished. When a message asks you to run a shell command, run it exactly as written in the foreground and wait for it. If the owner has not sent a message yet, send_message with body "OK" once. Do not start research or create files. End your turn as soon as the request is done.';
 
+/** 미실행으로 적는 검사에 이유가 없다. */
+export class CheckWithoutReason extends Error {
+  name = "CheckWithoutReason";
+  code = "NOT_RUN_REASON_REQUIRED";
+  /** @param {string} check */
+  constructor(check) {
+    super(`check ${check}: not run needs a reason`);
+    this.check = check;
+  }
+}
+
 /**
  * @param {string} name
  * @param {boolean | null} ok
  * @param {{ reason?: string | null, source?: string }} [details]
  */
 export function check(name, ok, { reason = null, source = "live" } = {}) {
-  if (ok === null && !reason)
-    throw new Error(`check ${name}: not run needs a reason`);
+  if (ok === null && !reason) throw new CheckWithoutReason(name);
   return {
     name,
     outcome: ok === null ? "not_run" : ok ? "passed" : "failed",
@@ -179,13 +190,8 @@ const overlapLimit = 2;
 const inFlightKillDelayMs = 30;
 const fakeRunScale = 10;
 const fakeRunMinSeconds = 2;
-/** 장면 지시의 명령 길이는 긴 명령 상한(`longCommandSeconds`) 안이다. */
-export const fakeRunMaxSeconds = Math.max(
-  fakeRunMinSeconds,
-  Math.round(limits.longCommandSeconds / fakeRunScale)
-);
 
-export const sleep = (ms, signal) =>
+const sleep = (ms, signal) =>
   new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
     const timer = setTimeout(resolve, ms);
@@ -199,22 +205,26 @@ export const sleep = (ms, signal) =>
     );
   });
 
-async function poll(
+// 판정은 참인 값이 와야 끝난다. 창이 지난 뒤 끝난 판정은 값을 내도 창의 실패다.
+const poll = (
   ctx,
   fn,
   { ms = observeWindowMs, every = pollEveryMs } = {},
   timedOut
-) {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    ctx.signal.throwIfAborted();
-    ctx.assertBudget();
-    const value = await fn();
-    if (value) return value;
-    if (Date.now() > deadline) throw timedOut();
-    await sleep(every, ctx.signal);
-  }
-}
+) =>
+  pollFor(
+    async () => {
+      ctx.assertBudget();
+      return (await fn()) || undefined;
+    },
+    {
+      intervalMs: every,
+      timeoutMs: ms,
+      expired: timedOut,
+      signal: ctx.signal,
+      timers: realClock,
+    }
+  );
 /** 전제(모델이 지시를 따름 등)를 기다린다. 오지 않으면 미실행이다. */
 const waitFor = (ctx, what, fn, options) =>
   poll(ctx, fn, options, () => new WaitTimeout(what));
@@ -356,8 +366,8 @@ async function settled(ctx, org, ms = settleWindowMs) {
       const quiet =
         running.length === 0 && (queued.messages ?? queued).length === 0;
       if (!quiet) quietSince = null;
-      else quietSince ??= Date.now();
-      return quiet && Date.now() - quietSince >= quietMs;
+      else quietSince ??= realClock.now();
+      return quiet && realClock.now() - quietSince >= quietMs;
     },
     { ms, every: quietPollMs }
   );
@@ -411,6 +421,10 @@ const reachedProvider = (ctx, runId) =>
     { ms: providerReachWindowMs }
   );
 
+/** 번호들을 지금 한 번 본다. 끝났다고 볼 근거가 있는 것은 `ended`뿐이다: 확인하지 못한 번호는 남은 번호와 따로 센다. */
+const lookNow = (pids) => lookOnce(pids, processAlive);
+const allEnded = ({ left, unconfirmed }) =>
+  left.length === 0 && unconfirmed.length === 0;
 const processCheck = (ctx, name, ok) =>
   ctx.fake
     ? check(name, null, {
@@ -453,7 +467,7 @@ async function cancelScene(ctx) {
     async () => (await runOf(ctx, org, run.id)).status !== "running",
     { ms: cancelEndWindowMs }
   );
-  const pidsAfterEnd = pids.filter((pid) => processAlive(pid));
+  const afterEnd = await lookNow(pids);
   const next = await newRun(ctx, org, [...known, run.id]).catch(
     unlessBroken(null)
   );
@@ -482,7 +496,7 @@ async function cancelScene(ctx) {
       processCheck(
         ctx,
         "command_process_gone_when_run_ended",
-        pidsAfterEnd.length === 0
+        allEnded(afterEnd)
       ),
       check(
         "next_run_started_after_cleanup",
@@ -509,7 +523,7 @@ async function cancelScene(ctx) {
       interruptStatus: interrupted.status,
       refusedToolStatus: refused.status,
       commandPidsBefore: pids.length,
-      commandPidsAfterEnd: pidsAfterEnd.length,
+      commandPidsAfterEnd: lookEvidence(afterEnd),
       cleanupToNextStartMs:
         next && end && nextClaim ? nextClaim.at - end.at : null,
       agentInterruptedEvents: events.filter(
@@ -569,11 +583,19 @@ async function restartScene(ctx) {
     oldWakeIds: first.wakeIds,
     source: fakeOr(ctx),
   });
-  const oldPidsLeft = first.pids.filter((pid) => processAlive(pid));
+  const oldPids = await lookNow(first.pids);
   const recordsAfter = ctx.processRecordPids();
-  const oldRecordsLeft = recordsBefore.filter(
-    (pid) => processAlive(pid) || recordsAfter.includes(pid)
-  );
+  const recordsLooked = await lookNow(recordsBefore);
+  // 기록이 아직 남은 번호는 프로세스를 확인하지 못했어도 남은 것이다.
+  const oldRecords = {
+    left: recordsBefore.filter(
+      (pid) => recordsLooked.left.includes(pid) || recordsAfter.includes(pid)
+    ),
+    unconfirmed: recordsLooked.unconfirmed.filter(
+      (pid) => !recordsAfter.includes(pid)
+    ),
+    checkFailures: recordsLooked.checkFailures,
+  };
   return {
     checks: [
       ...judged.checks,
@@ -583,20 +605,20 @@ async function restartScene(ctx) {
       processCheck(
         ctx,
         "old_run_processes_cleaned_after_restart",
-        oldPidsLeft.length === 0
+        allEnded(oldPids)
       ),
       processCheck(
         ctx,
         "old_provider_process_and_record_cleaned_after_restart",
-        recordsBefore.length > 0 && oldRecordsLeft.length === 0
+        recordsBefore.length > 0 && allEnded(oldRecords)
       ),
     ],
     observations: {
       ...judged.observations,
       processRecordsBeforeKill: recordsBefore.length,
-      oldProcessRecordsLeft: oldRecordsLeft.length,
+      oldProcessRecordsLeft: lookEvidence(oldRecords),
       oldCommandPids: first.pids.length,
-      oldCommandPidsLeft: oldPidsLeft.length,
+      oldCommandPidsLeft: lookEvidence(oldPids),
     },
   };
 }

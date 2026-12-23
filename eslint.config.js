@@ -431,6 +431,7 @@ export default defineConfig([
       `packages/db/src/**/*.{test,check}.${codeFormats}`,
       `packages/runtime/src/**/*.{test,check}.${codeFormats}`,
       `packages/files/src/**/*.{test,check}.${codeFormats}`,
+      `apps/server/{src,test}/**/*.test.${codeFormats}`,
     ],
     plugins: { tests: testRules },
     rules: {
@@ -441,7 +442,27 @@ export default defineConfig([
       "tests/no-margin-import": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
+      "tests/no-poll-wait": "error",
     },
+  },
+  {
+    // server 시험의 지원 모듈과 fixtures도 같은 기다림·띄우기 규칙을 받는다. 시한의 여유는 지원 모듈이 정하는 값이라 여유 규칙은 시험 파일에만 둔다.
+    files: [`apps/server/test/**/*.${codeFormats}`],
+    ignores: [`apps/server/test/**/*.test.${codeFormats}`],
+    plugins: { tests: testRules },
+    rules: {
+      "tests/launch-through-own-child": "error",
+      "tests/no-untiered-entry": "error",
+      "tests/no-tick-wait": "error",
+      "tests/no-unsignalled-fetch": "error",
+      "tests/no-bare-schedule-wait": "error",
+      "tests/no-poll-wait": "error",
+    },
+  },
+  {
+    // fixtures는 제품이나 시험이 자식으로 띄우는 별도 프로그램이다. 그 프로세스에는 자식을 맡길 시험 소유자가 없다.
+    files: ["apps/server/test/fixtures/**"],
+    rules: { "tests/launch-through-own-child": "off" },
   },
   {
     // node:test를 쓰는 다른 시험(스크립트·에이전트 도구)도 티어 소유자를 써 옛 입구를 쓰지 않고, 공유 객체를 바꾸지 않는다.
@@ -791,9 +812,9 @@ export default defineConfig([
     },
   },
   {
-    // 도구 스크립트의 손 폴링·손 시한(scripts/live 제외).
+    // 도구 스크립트의 손 폴링·손 시한.
     files: scriptFiles,
-    ignores: [...scriptIgnores, "scripts/live/**"],
+    ignores: scriptIgnores,
     plugins: { product: productRules },
     rules: { "product/no-hand-poll": "error" },
   },

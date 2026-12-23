@@ -2345,6 +2345,71 @@ function readsClock(sourceCode, node) {
   );
 }
 
+/** 식 안의 이름 참조. 안쪽 함수와 멤버 이름은 보지 않는다. */
+function namesIn(node, found = []) {
+  if (!node || typeof node.type !== "string" || isFunction(node)) return found;
+  if (node.type === "Identifier") found.push(node);
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "parent") continue;
+    if (
+      node.type === "MemberExpression" &&
+      key === "property" &&
+      !node.computed
+    )
+      continue;
+    if (Array.isArray(value)) for (const item of value) namesIn(item, found);
+    else if (typeof value === "object") namesIn(value, found);
+  }
+  return found;
+}
+
+/**
+ * 시한 판정의 시계 읽기: 그 식에서 직접, 또는 같은 반복 안에서 시계를 읽어 둔 const 하나를 거쳐. 반복 밖에서 한 번 읽은 시각은
+ * 고정된 값이라 견줘도 손 시한이 아니다.
+ */
+function readsClockAt(sourceCode, test) {
+  if (readsClock(sourceCode, test)) return true;
+  const loop = loopAround(test);
+  return namesIn(test).some((name) => {
+    const def = bindingOf(sourceCode, name)?.defs[0];
+    return (
+      def?.type === "Variable" &&
+      def.parent.kind === "const" &&
+      loopAround(def.node) === loop &&
+      readsClock(sourceCode, def.node.init)
+    );
+  });
+}
+
+const loopExits = new Set([
+  "ThrowStatement",
+  "BreakStatement",
+  "ReturnStatement",
+]);
+const breakTargets = new Set([
+  ...loopTypes,
+  "ForOfStatement",
+  "ForInStatement",
+  "SwitchStatement",
+]);
+/** 라벨 없는 `break`가 끝내는 것이 `switch`인지: 감싼 것 가운데 가장 가까운 반복·switch를 본다. */
+function breaksSwitch(statement) {
+  for (let parent = statement.parent; parent; parent = parent.parent) {
+    if (parent.type === "FunctionDeclaration" || isFunction(parent))
+      return false;
+    if (breakTargets.has(parent.type)) return parent.type === "SwitchStatement";
+  }
+  return false;
+}
+
+/** 갈래가 반복을 끝내는지: 던지기·빠져나가기·돌려주기, 또는 그것으로 끝나는 블록. `switch`만 끝내는 `break`는 빼고 센다. */
+function exitsLoop(branch) {
+  const last = branch?.type === "BlockStatement" ? branch.body.at(-1) : branch;
+  if (last?.type === "BreakStatement" && last.label === null)
+    return !breaksSwitch(last);
+  return loopExits.has(last?.type);
+}
+
 const noHandPoll = {
   meta: {
     /** @type {"problem"} */
@@ -2358,7 +2423,7 @@ const noHandPoll = {
       loop: "반복 안에서 타이머만 푸는 약속을 기다려 상태를 다시 묻습니다. 잠든 시간은 신호가 아니고, 멈춤 요청은 잠이 끝나야 닿으며, 시험이 시간을 정할 수 없습니다. 사건(준비 줄·끝남)을 기다리거나, 다시 묻기는 pollFor, 소유한 일의 상한은 boundedBy, 남이 끝을 소유한 약속을 상한까지만 보기는 observeWithin(@babojubot/process/test-cleanup)에 시계와 멈춤 신호를 넘겨 쓰세요.",
       race: "타이머로만 거절하는 약속과 경주시켜 손으로 상한을 둡니다. 상한이 와도 기다리던 일은 멈추지 않고 계속 돕니다. 소유한 일은 boundedBy(@babojubot/process/test-cleanup)로 감싸면 상한에서 그 일이 받은 신호가 끊기고 그 끝까지 기다립니다. 남이 끝을 소유한 약속(트리의 끝남 등)은 observeWithin으로 상한까지만 봅니다.",
       deadline:
-        "반복 조건에서 실제 시계로 시한을 잽니다. 시험이 시간을 정할 수 없고 멈춤 요청은 다음 조건까지 닿지 않습니다. 다시 묻기는 pollFor(@babojubot/process/test-cleanup)에 timeoutMs·시계·멈춤 신호를 넘겨 쓰세요.",
+        "반복 조건이나 반복을 끝내는 if에서 실제 시계로 시한을 잽니다. 시험이 시간을 정할 수 없고 멈춤 요청은 다음 조건까지 닿지 않습니다. 다시 묻기는 pollFor(@babojubot/process/test-cleanup)에 timeoutMs·시계·멈춤 신호를 넘겨 쓰세요.",
     },
   },
   create(context) {
@@ -2383,6 +2448,14 @@ const noHandPoll = {
       },
       "WhileStatement, DoWhileStatement, ForStatement"(node) {
         if (readsClock(sourceCode, node.test))
+          context.report({ node: node.test, messageId: "deadline" });
+      },
+      IfStatement(node) {
+        if (
+          loopAround(node) &&
+          readsClockAt(sourceCode, node.test) &&
+          (exitsLoop(node.consequent) || exitsLoop(node.alternate))
+        )
           context.report({ node: node.test, messageId: "deadline" });
       },
     };

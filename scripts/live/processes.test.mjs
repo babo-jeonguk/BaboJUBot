@@ -17,6 +17,8 @@ import {
 import {
   commandEndWaitMs,
   endCommands,
+  lookEvidence,
+  lookOnce,
   matchingPids,
   pidsFromPgrep,
   stillRunning,
@@ -312,3 +314,42 @@ ownedTest(
     });
   }
 );
+
+test("one look sorts each process into ended, still there or not confirmed, without asking again", async () => {
+  const unknown = new ProcessCheckFailure({ code: "ALIVE_UNKNOWN", pid: 3 });
+  const asked = [];
+  const look = await lookOnce([1, 2, 3], (pid) => {
+    asked.push(pid);
+    if (pid === 3) throw unknown;
+    return pid === 1;
+  });
+  assert.deepEqual(look, {
+    ended: [2],
+    left: [1],
+    unconfirmed: [3],
+    checkFailures: [unknown],
+  });
+  assert.deepEqual(asked, [1, 2, 3]);
+});
+
+test("the evidence of one look keeps what is still there apart from what it could not confirm, with each failure's code", () => {
+  const denied = Object.assign(new Error("operation not permitted"), {
+    code: "EPERM",
+  });
+  const unknown = new ProcessCheckFailure(
+    { code: "ALIVE_UNKNOWN", pid: 3 },
+    { cause: denied }
+  );
+  assert.deepEqual(
+    lookEvidence({
+      left: [1],
+      unconfirmed: [3],
+      checkFailures: [unknown],
+    }),
+    {
+      left: 1,
+      unconfirmed: 1,
+      checkFailures: [{ code: "ALIVE_UNKNOWN", cause: "EPERM" }],
+    }
+  );
+});

@@ -367,7 +367,7 @@ const noFixedTimeWait = {
       turns:
         "이벤트 루프 차례를 정해진 횟수만큼 넘기고 처리가 끝났다고 봅니다. 처리에 차례가 더 걸리면 끝나기 전에 보고, '아무 일도 없었다'는 확인이 거짓으로 통과합니다. 처리 끝 신호(요청 시작·완료, 응답, 진행 문구)를 기다리거나, 가짜 타이머를 남은 것이 없을 때까지 돌리세요(vi.runAllTimersAsync).",
       fixed:
-        "시험이 정해진 시간만큼 잠들어 기다립니다. 잠든 시간은 신호가 아니어서 느린 실행기에서는 기다리던 일이 아직 끝나지 않습니다. 상태·준비 줄·처리 끝 신호를 vi.waitFor·expect.poll·공용 상한(eventually·leadRun·pageLoad)으로 기다리고, 타이머 순서는 시계를 주입해(manualClock·가짜 타이머) 시험이 정하세요.",
+        "시험이 정해진 시간만큼 잠들어 기다립니다. 잠든 시간은 신호가 아니어서 느린 실행기에서는 기다리던 일이 아직 끝나지 않습니다. 상태·준비 줄·처리 끝 신호를 기다리세요: 티어 소유자로 옮긴 시험은 소유자의 관찰이나 단계 하나 안의 다시 읽기로, 아직 옮기지 않은 시험은 vi.waitFor·expect.poll로, 브라우저 시험은 공용 상한(leadRun·pageLoad)의 web-first 단언으로 기다립니다. 타이머 순서는 시계를 주입해(manualClock·가짜 타이머) 시험이 정하세요.",
     },
   },
   create(context) {
@@ -2187,6 +2187,39 @@ const noTickWait = {
   },
 };
 
+/** 상태를 타이머로 되풀이해 읽는 vitest 기다림. 옮긴 패키지에는 단계 code 없이 도는 기다림이 남지 않는다. */
+const pollWaits = [
+  "module:vitest:vi.waitFor",
+  "module:vitest:vi.waitUntil",
+  "global:vi.waitFor",
+  "global:vi.waitUntil",
+  "module:vitest:expect.poll",
+  "global:expect.poll",
+];
+const noPollWait = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "wait for an event through the owner instead of polling with vitest's waitFor or expect.poll",
+    },
+    schema: [],
+    messages: {
+      poll: "vitest의 되풀이 기다림(`vi.waitFor`·`vi.waitUntil`·`expect.poll`)은 단계 code 없이 타이머로 다시 읽어, 멈추면 무엇을 기다렸는지 알리지 못합니다. 사건은 소유자의 관찰(`observe`·`wait`)로 기다리고, 알리지 않는 상태는 단계 하나로 다시 읽는 지원 도움(서버 시험의 `readUntil` 등)을 쓰세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    return {
+      CallExpression(node) {
+        if (comesFrom(sourceCode, node.callee, ...pollWaits))
+          context.report({ node, messageId: "poll" });
+      },
+    };
+  },
+};
+
 const noMarginImport = {
   meta: {
     /** @type {"problem"} */
@@ -3333,6 +3366,9 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       promiseParameter(call, index)
     )
       return { kind: "always", propagate: true };
+    // 첫 매개변수를 Promise의 배열로 선언한 저장소 도움(함께 기다리는 allOwned 등)은 첫 인자인 배열 식의 값을 기다린 것으로 센다.
+    if (isArray && index === 0 && promiseArrayParameter(call, index))
+      return { kind: "always", propagate: true };
     const origin = originOf(sourceCode.getScope(callee), callee);
     // 가져온 저장소 도움(시한 도움 within 등)은 따라갈 수 없어 기다림으로 보되, 그 안이 시한으로 끝내는 race일 수 있으므로 결과의
     // 거절이 전파되는 자리에서만 센다.
@@ -3520,10 +3556,10 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
     callPasses(call, index, isArray, new Set(), element, false).kind !==
       "never" ||
     (!isArray && promiseParameter(call, index));
-  /** 다른 저장소 파일의 구현이 받은 Promise를 담아 두기만 하는 것과 이 규칙이 걸리지 않는 파일의 구현도 기다린 것으로 센다. */
-  const promiseParameter = (call, index) => {
+  /** 다른 저장소 파일에 몸과 함께 선언한 도움이면 그 `index`번 매개변수의 형(이 호출로 풀린 것)과 그 형을 읽는 길. */
+  const helperParameter = (call, index) => {
     const services = sourceCode.parserServices;
-    if (!services?.program) return false;
+    if (!services?.program) return undefined;
     const checker = services.program.getTypeChecker();
     const node = services.esTreeNodeToTSNodeMap.get(call);
     const signature = checker.getResolvedSignature(node);
@@ -3536,15 +3572,31 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       !("body" in declaration) ||
       !declaration.body
     )
-      return false;
+      return undefined;
     const parameter = signature.getParameters()[index];
+    return parameter === undefined
+      ? undefined
+      : {
+          checker,
+          node,
+          type: checker.getTypeOfSymbolAtLocation(parameter, node),
+        };
+  };
+  /** 다른 저장소 파일의 구현이 받은 Promise를 담아 두기만 하는 것과 이 규칙이 걸리지 않는 파일의 구현도 기다린 것으로 센다. */
+  const promiseParameter = (call, index) => {
+    const found = helperParameter(call, index);
     return (
-      parameter !== undefined &&
-      thenable(
-        checker,
-        checker.getTypeOfSymbolAtLocation(parameter, node),
-        node
-      )
+      found !== undefined && thenable(found.checker, found.type, found.node)
+    );
+  };
+  /** 매개변수가 Promise의 배열(`readonly Promise<T>[]` 등)로 선언된 도움인가. */
+  const promiseArrayParameter = (call, index) => {
+    const found = helperParameter(call, index);
+    if (found === undefined || !found.checker.isArrayType(found.type))
+      return false;
+    const [element] = found.checker.getTypeArguments(found.type);
+    return (
+      element !== undefined && thenable(found.checker, element, found.node)
     );
   };
   const covers = (paths) => {
@@ -5455,6 +5507,7 @@ export default {
     "launch-through-own-child": launchThroughOwnChild,
     "owned-test-shape": ownedTestShape,
     "no-tick-wait": noTickWait,
+    "no-poll-wait": noPollWait,
     "no-exists-sync": noExistsSync,
     "no-file-watch": noFileWatch,
     "no-margin-import": noMarginImport,

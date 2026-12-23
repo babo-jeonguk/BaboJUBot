@@ -16,10 +16,8 @@ import {
   awaitedLater,
   folderMakeMs,
   folderRemoval,
-  folderRemoveMs,
   ownedUntil,
   ProcessCheckFailure,
-  supervisorStartLimitMs,
   withOwner,
 } from "@babojubot/process/test-cleanup";
 import { processRecordPids } from "@babojubot/runtime";
@@ -33,19 +31,15 @@ import {
 import {
   chaosServer,
   folderOutcome,
-  maxServerStarts,
   removeEndedFolder,
   reportedStep,
-  serverKillWaitMs,
-  serverStopGraceMs,
 } from "./chaos-server.mjs";
 import { failurePart } from "./failure-parts.ts";
-import { commandEndWaitMs, endCommands, pgrepLimitMs } from "./processes.mjs";
+import { endCommands } from "./processes.mjs";
 import {
   brief,
   busyPids,
   check,
-  fakeRunMaxSeconds,
   InvariantBroken,
   NotRun,
   sceneOutcome,
@@ -60,89 +54,16 @@ class HandedAfterBody extends Error {
   }
 }
 
-/**
- * 가짜 연결 장면 본문의 API 호출 몫. 셀 수 없음: 루프백 API 왕복, 조용함 판정(`quietMs`), 가짜 준비 확인. 덮는 것: 가짜 연결 장면
- * 본문에서 가짜 명령 밖의 시간.
- */
-const fakeSceneCallsMs = 30_000;
-/**
- * 장면 본문이 멈춤 뒤에 끝나기를 기다리는 몫. 셀 수 없음: 장면 본문의 로컬 DB 조회(`ctx.query`)는 신호를 받지 않는다.
- * 덮는 것: 같은 컴퓨터의 짧은 질의.
- */
-const sceneQueryMs = 10_000;
-const fakeSceneBodyMs =
-  Math.max(...Object.values(limits.sceneRuns)) * fakeRunMaxSeconds * 1000 +
-  fakeSceneCallsMs;
-
-const boundNames = [
-  "prepareMs",
-  "serverReadyMs",
-  "treeStopMs",
-  "databaseReopenMs",
-  "recordRecoveryMs",
-  "marginMs",
-];
-/**
- * @param {{ prepareMs: number, serverReadyMs: number, treeStopMs: number, databaseReopenMs: number, recordRecoveryMs: number, marginMs: number }} bounds
- * @param {{ scenes: number, sceneMs?: number }} run
- */
-export function chaosTestRun(bounds, { scenes, sceneMs }) {
-  // 빠진 상한은 NaN 시한이 되어 아무것도 끊지 못한다. 기한 뒤 넘침은 준비(`prepareSupervisor`)를 중단할 수 없어 기한이 시작 중에 오면 생긴다.
-  // 기록 복구는 기본 장면 몫만큼 센다: 이 자동 검사는 몫이 더 큰 장면(d)을 돌리지 않는다. `sceneMs`는 시간 초과를 내려는 시험만 준다.
-  const given = { ...bounds, ...(sceneMs === undefined ? {} : { sceneMs }) };
-  for (const name of [...boundNames, ...Object.keys(given)]) {
-    const ms = given[name];
-    if (!(Number.isFinite(ms) && ms > 0))
-      throw new RangeError(`${name} must be a positive number, got ${ms}`);
-  }
-  if (!Number.isInteger(scenes) || scenes < 1)
-    throw new RangeError(
-      `scenes must be a whole number 1 or more, got ${scenes}`
-    );
-  const startMs = bounds.prepareMs + bounds.serverReadyMs;
-  const deadlineMs =
-    sceneMs ??
-    maxServerStarts * startMs +
-      (maxServerStarts - 1) * serverKillWaitMs +
-      fakeSceneBodyMs;
-  const startOverrunMs =
-    bounds.prepareMs + serverKillWaitMs + supervisorStartLimitMs;
-  const sceneCleanupMs =
-    serverStopGraceMs +
-    bounds.treeStopMs +
-    bounds.databaseReopenMs +
-    limits.sceneRuns.default * bounds.recordRecoveryMs +
-    maxServerStarts * bounds.treeStopMs +
-    folderRemoveMs +
-    2 * pgrepLimitMs +
-    commandEndWaitMs +
-    folderRemoveMs;
-  const sceneShareMs =
-    deadlineMs + startOverrunMs + sceneQueryMs + sceneCleanupMs;
-  return {
-    /** @type {import("./chaos-budget.mjs").ChaosLimits} */
-    limits: Object.freeze({
-      ...limits,
-      totalMs: scenes * sceneShareMs + limits.minSceneMs,
-      sceneMs: deadlineMs,
-      serverReadyMs: bounds.serverReadyMs,
-      cleanupMs: startOverrunMs + sceneQueryMs + sceneCleanupMs,
-    }),
-    runnerMs:
-      scenes * sceneShareMs + folderMakeMs + folderRemoveMs + bounds.marginMs,
-    startOverrunMs,
-  };
-}
-
 export async function runChaos({
   launch,
   connection,
   scenes,
   signal = new AbortController().signal,
-  limits: run = limits,
+  /** 전체 시한·장면 시한·넘침을 세는 시계. 장면 안의 판정 창과 자식 서버는 실제 시각을 쓴다. */
+  timers,
   log = (_line) => {},
-  /** 전체 시간의 시작. 실제 호출 전 확인을 먼저 했으면 그 시작 시각을 준다. */
-  startedAt = Date.now(),
+  /** 전체 시간의 시작(`timers` 시각). 실제 호출 전 확인을 먼저 했으면 그 시작 시각을 준다. */
+  startedAt = timers.now(),
   /** 실행 폴더를 만들 곳. */
   root = tmpdir(),
   /** 실행 폴더를 남길 때 그 자리와 사유(`stopped`: 본문이 던짐, `unconfirmed`: 정리를 확인하지 못한 장면)를 알린다. */
@@ -151,7 +72,7 @@ export async function runChaos({
       `[chaos] the run folder ${folder} is kept (${reason}): the cleanup of ${left.length ? left.join(", ") : "the run"} was not confirmed`
     ),
 }) {
-  const deadlineAt = startedAt + run.totalMs - run.cleanupMs;
+  const deadlineAt = startedAt + limits.totalMs - limits.cleanupMs;
   const secrets = new Set();
   const results = [];
   const fake = connection !== "opencode";
@@ -201,7 +122,7 @@ export async function runChaos({
             skip("사용자 중단", "USER_STOPPED");
             continue;
           }
-          if (deadlineAt - Date.now() < run.minSceneMs) {
+          if (deadlineAt - timers.now() < limits.minSceneMs) {
             skip("전체 시간 한도", "RUN_TIME_LIMIT");
             continue;
           }
@@ -227,8 +148,12 @@ export async function runChaos({
               budgetFile,
               secrets,
               signal,
-              sceneDeadlineAt: Math.min(Date.now() + run.sceneMs, deadlineAt),
-              serverReadyMs: run.serverReadyMs,
+              sceneDeadlineAt: Math.min(
+                timers.now() + limits.sceneMs,
+                deadlineAt
+              ),
+              timers,
+              serverReadyMs: limits.serverReadyMs,
               globalDeadlineAt: deadlineAt,
             })
           );
@@ -261,7 +186,7 @@ export async function runChaos({
   const allChecks = results.flatMap((r) => r.checks);
   const overrunSeconds = Math.max(
     0,
-    (Date.now() - startedAt - run.totalMs) / 1000
+    (timers.now() - startedAt - limits.totalMs) / 1000
   );
   const outcome =
     overrunSeconds > 0 || results.some((r) => r.outcome === "failed")
@@ -275,19 +200,19 @@ export async function runChaos({
       connection: fake ? "fake-live" : "opencode",
       model: fake ? "fake-live-mini" : "product-default-free",
       startedAt: new Date(startedAt).toISOString(),
-      seconds: (Date.now() - startedAt) / 1000,
+      seconds: (timers.now() - startedAt) / 1000,
       overrunSeconds,
       timeLimitExceeded: overrunSeconds > 0,
       limits: {
         maxLiveRuns: launch.maxLiveRuns,
-        totalSeconds: run.totalMs / 1000,
-        sceneSeconds: run.sceneMs / 1000,
-        longCommandSeconds: run.longCommandSeconds,
-        inputTokenAdvisory: run.inputTokenAdvisory,
+        totalSeconds: limits.totalMs / 1000,
+        sceneSeconds: limits.sceneMs / 1000,
+        longCommandSeconds: limits.longCommandSeconds,
+        inputTokenAdvisory: limits.inputTokenAdvisory,
       },
       liveRuns,
       inputTokens,
-      inputTokenAdvisoryExceeded: inputTokens > run.inputTokenAdvisory,
+      inputTokenAdvisoryExceeded: inputTokens > limits.inputTokenAdvisory,
       checks: {
         passed: allChecks.filter((c) => c.outcome === "passed").length,
         failed: allChecks.filter((c) => c.outcome === "failed").length,
@@ -312,15 +237,17 @@ async function runScene({
   sceneDeadlineAt,
   globalDeadlineAt,
   serverReadyMs,
+  timers,
 }) {
-  const at = Date.now();
+  const at = timers.now();
   // 도구는 준비 실패 뒤의 폴더 지우기를 상한에서 보고받고 넘어간다: 진짜 끝은 시험 소유자만 기다린다.
   const { home, harnessDir } = await prepareScene(() =>
     writeBudget(budgetFile, {
       scene: scene.id,
       maxLiveRuns: launch.maxLiveRuns,
       sceneMaxRuns: sceneRunCap(scene.id),
-      deadlineAt: sceneDeadlineAt,
+      // 예산 파일은 자식 서버가 실제 시각으로 읽는다: 남은 시간을 실제 지금에 더한다.
+      deadlineAt: Date.now() + (sceneDeadlineAt - timers.now()),
     })
   ).reported;
   const server = chaosServer({
@@ -337,10 +264,8 @@ async function runScene({
     launch: launchTree,
   });
   const marker = `chaos${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-  const timeout = AbortSignal.timeout(
-    Math.max(0, sceneDeadlineAt - Date.now())
-  );
-  const sceneSignal = AbortSignal.any([signal, timeout]);
+  const timeout = new AbortController();
+  const sceneSignal = AbortSignal.any([signal, timeout.signal]);
   const sceneClaims = () =>
     ledger.read().filter((e) => e.kind === "claim" && e.scene === scene.id)
       .length;
@@ -435,6 +360,17 @@ async function runScene({
     checks = [],
     observations = {},
     failures = [];
+  // 타이머는 프로세스를 붙든다: 건 바로 뒤가 `try`라 어느 길로 끝나든 `finally`가 푼다. 재는 구간은 `sceneDeadlineAt`이 정한다.
+  const sceneTimer = timers.setTimeout(
+    () =>
+      timeout.abort(
+        new DOMException(
+          "The operation was aborted due to timeout",
+          "TimeoutError"
+        )
+      ),
+    Math.max(0, sceneDeadlineAt - timers.now())
+  );
   try {
     await server.start(sceneSignal);
     secrets.add(server.info.dbUrl);
@@ -443,7 +379,7 @@ async function runScene({
   } catch (error) {
     const failed = sceneFailure(error, {
       userStopped: signal.aborted,
-      sceneTimedOut: timeout.aborted,
+      sceneTimedOut: timeout.signal.aborted,
       wholeRunCap: sceneDeadlineAt >= globalDeadlineAt,
     });
     outcome = failed.outcome;
@@ -451,6 +387,8 @@ async function runScene({
     what = failed.what;
     reason = failed.reason;
     failures = failed.failures;
+  } finally {
+    timers.clearTimeout(sceneTimer);
   }
   // 도구는 harness 지우기를 상한에서 보고받고 넘어간다: 진짜 끝은 시험 소유자만 기다린다.
   const { cleanup } = await cleanupScene({ server, harnessDir, marker });
@@ -472,7 +410,7 @@ async function runScene({
     what,
     reason,
     failures,
-    seconds: (Date.now() - at) / 1000,
+    seconds: (timers.now() - at) / 1000,
     liveRuns: sceneEntries.filter((e) => e.kind === "claim").length,
     refusedRuns: sceneEntries.filter((e) => e.kind === "refused").length,
     inputTokens: ends.reduce((n, e) => n + (e.inputTokens ?? 0), 0),

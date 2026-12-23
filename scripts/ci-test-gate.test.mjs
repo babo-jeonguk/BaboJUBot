@@ -36,6 +36,7 @@ import {
   fixtureRemoveMs,
 } from "@babojubot/runtime/docker-fixture";
 import { UnfollowableLoad, importedSpecifiers } from "./module-imports.ts";
+import { volumeRun, volumeTestArgs } from "./file-boundary-command.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
 import { testSuites } from "./test-suites.ts";
 
@@ -781,6 +782,9 @@ const defaultVitestConfig = "vitest.config.ts";
  * @type {(run: string, suites: TestSuite[], packages: WorkspacePackages) => string[] | undefined}
  */
 const suitesRunBy = (run, suites, packages) => {
+  // 볼륨 step은 볼륨 하나에 server 파일 시험 명령을 한 번 띄운다(`file-boundary-run.mjs`).
+  if (volumeOf(run) !== undefined)
+    return suitesRunBy(`pnpm ${volumeTestArgs.join(" ")}`, suites, packages);
   const [, nodeList] =
     /^node scripts\/run-node-tests\.mjs ([\w-]+(?:,[\w-]+)*)$/.exec(run) ?? [];
   if (nodeList !== undefined) {
@@ -834,6 +838,31 @@ const suitesRunBy = (run, suites, packages) => {
   return names;
 };
 
+/**
+ * 볼륨 step이 도는 볼륨 이름. 셸 단어로 나눈 명령이 `node scripts/file-boundary-run.mjs`와 실행기가 받아들이는 인수(`volumeRun`)일 때만
+ * 읽고, 그 밖은 undefined다. 따옴표 없는 단어는 영문자·숫자·`_./-`만, 큰따옴표 안은 명령 치환이 없을 때만, 줄바꿈은 끝에만 둔다.
+ */
+const volumeOf = (/** @type {string} */ run) => {
+  const command = run.trimEnd();
+  if (command.includes("\n")) return undefined;
+  /** @type {string[]} */
+  const words = [];
+  const word = /[ \t]*(?:"([^"]*)"|([\w./-]+))(?=[ \t]|$)/y;
+  while (word.lastIndex < command.length) {
+    const at = word.lastIndex;
+    const found = word.exec(command);
+    if (found === null || word.lastIndex === at) return undefined;
+    const [, quoted, plain = ""] = found;
+    if (quoted !== undefined && /\$\(|`/.test(quoted)) return undefined;
+    words.push(quoted ?? plain);
+  }
+  const [node, script, ...argv] = words;
+  if (node !== "node" || script !== "scripts/file-boundary-run.mjs")
+    return undefined;
+  const read = volumeRun(argv);
+  return "refused" in read ? undefined : read.volume;
+};
+
 const sortedNames = (/** @type {string[]} */ names) =>
   [...names].sort().join(",");
 
@@ -858,25 +887,42 @@ const stepRuns = (job, suites, packages) =>
  * @type {(id: string, runs: StepRuns, suites: TestSuite[]) => Extract<LimitRun, { code: "SUITE_RUN_TWICE" }>[]}
  */
 const runTwiceProblems = (id, runs, suites) => {
-  /** @type {Map<string, string[]>} */
-  const stepsBySuite = new Map();
+  /** @type {Map<string, { volume: string | null, step: string }[]>} */
+  const runsBySuite = new Map();
   for (const { step, read } of runs) {
     // 읽을 수 없는 기록 step은 UNREAD_COMMAND로 거절되고, 기록 밖 step은 이 판정이 보지 못한다.
     if (read === undefined) continue;
+    const volume =
+      (step.run === undefined ? undefined : volumeOf(step.run)) ?? null;
     for (const name of read)
-      stepsBySuite.set(name, [
-        ...(stepsBySuite.get(name) ?? []),
-        step.name ?? step.run ?? "",
+      runsBySuite.set(name, [
+        ...(runsBySuite.get(name) ?? []),
+        { volume, step: step.name ?? step.run ?? "" },
       ]);
   }
   /** @type {Extract<LimitRun, { code: "SUITE_RUN_TWICE" }>[]} */
   const problems = [];
-  for (const [suite, steps] of stepsBySuite)
-    if (
-      steps.length > 1 &&
-      suites.find((each) => each.name === suite)?.tier !== undefined
-    )
-      problems.push({ code: "SUITE_RUN_TWICE", job: id, suite, steps });
+  for (const [suite, suiteRuns] of runsBySuite) {
+    if (suites.find((each) => each.name === suite)?.tier === undefined)
+      continue;
+    // 볼륨이 다르면 같은 스위트라도 다른 실행이다. 직접 실행과 볼륨 실행을 섞으면 한 job이 그 스위트를 두 번 돈다.
+    const direct = suiteRuns.some((run) => run.volume === null);
+    const onVolume = suiteRuns.some((run) => run.volume !== null);
+    const groups =
+      direct && onVolume
+        ? [suiteRuns]
+        : [...new Set(suiteRuns.map((run) => run.volume))].map((volume) =>
+            suiteRuns.filter((run) => run.volume === volume)
+          );
+    for (const group of groups)
+      if (group.length > 1)
+        problems.push({
+          code: "SUITE_RUN_TWICE",
+          job: id,
+          suite,
+          steps: group.map((run) => run.step),
+        });
+  }
   return problems;
 };
 
@@ -1077,6 +1123,18 @@ const timedJobs = Object.freeze([
     ],
   },
   {
+    id: "test-server",
+    reserveMinutes: 7,
+    steps: [
+      { name: "Run server tests", suites: ["server"], usualMs: 290_000 },
+      {
+        name: "Run chaos harness tests",
+        suites: ["server-chaos"],
+        usualMs: 115_000,
+      },
+    ],
+  },
+  {
     id: "test-runtime",
     reserveMinutes: 5,
     steps: [
@@ -1093,6 +1151,31 @@ const timedJobs = Object.freeze([
     ],
   },
   ...[
+    { id: "test-opencode", usualMs: 42_000 },
+    { id: "test-opencode-newest", usualMs: 50_000 },
+  ].map(({ id, usualMs }) => ({
+    id,
+    reserveMinutes: 5,
+    steps: [
+      {
+        name: "Run real OpenCode CLI tests",
+        suites: ["server-opencode"],
+        usualMs,
+      },
+    ],
+  })),
+  {
+    id: "test-e2e-windows-1",
+    reserveMinutes: 5,
+    steps: [
+      {
+        name: "Check server stop on this system",
+        suites: ["server-stop"],
+        usualMs: 56_000,
+      },
+    ],
+  },
+  ...[
     {
       id: "test-macos",
       usualMs: {
@@ -1101,6 +1184,7 @@ const timedJobs = Object.freeze([
         boot: 33_100,
         worker: 17_500,
         filesRuntime: 284_000,
+        serverFiles: 144_000,
       },
     },
     {
@@ -1111,6 +1195,7 @@ const timedJobs = Object.freeze([
         boot: 17_900,
         worker: 11_500,
         filesRuntime: 171_000,
+        serverFiles: 192_000,
       },
     },
   ].map(({ id, usualMs }) => ({
@@ -1133,6 +1218,11 @@ const timedJobs = Object.freeze([
         usualMs: usualMs.filesRuntime,
       },
       {
+        name: "Run server file tests",
+        suites: ["server-files"],
+        usualMs: usualMs.serverFiles,
+      },
+      {
         name: "Check boot script on this system",
         suites: ["boot-check"],
         usualMs: usualMs.boot,
@@ -1143,6 +1233,36 @@ const timedJobs = Object.freeze([
         usualMs: usualMs.worker,
       },
     ],
+  })),
+  // 볼륨 step마다 server 파일 시험을 한 번 돈다. 평소 몫은 그 볼륨을 돈 main run 51145003843·49251775795·49216661207의 최댓값이고,
+  // 준비·보고 몫은 시한 없는 준비·보고 step(평소 2분 미만)이다.
+  ...[
+    { id: "files-linux", volumes: [["Check ext4", 114_000]] },
+    {
+      id: "files-windows",
+      volumes: [
+        ["Check NTFS", 176_000],
+        ["Check FAT32", 37_000],
+        ["Check SMB loopback", 276_000],
+      ],
+    },
+    {
+      id: "files-macos",
+      volumes: [
+        ["Check APFS", 153_000],
+        ["Check case-sensitive APFS", 142_000],
+        ["Check HFS+", 141_000],
+        ["Check case-sensitive HFS+", 141_000],
+      ],
+    },
+  ].map(({ id, volumes }) => ({
+    id,
+    reserveMinutes: 2,
+    steps: volumes.map(([name, usualMs]) => ({
+      name: String(name),
+      suites: ["server-files"],
+      usualMs: Number(usualMs),
+    })),
   })),
 ]);
 
@@ -1527,6 +1647,188 @@ test("reads the suites a step runs from its command and the package scripts and 
     ),
     []
   );
+});
+
+/** @type {TieredSuite} */
+const serverFilesSuite = {
+  name: "server-files",
+  runner: "vitest",
+  folder: "apps/server",
+  config: "vitest.files.config.ts",
+  include: ["test/workspace.test.ts"],
+  tier: "process",
+  owner: { test: true, suite: false },
+};
+/** @type {WorkspacePackages} */
+const serverPackages = new Map([
+  ["@babojubot/server", { folder: "apps/server", scripts: {} }],
+]);
+/** 볼륨 하나를 도는 step(`file-boundary-run.mjs`). 볼륨마다 스위트를 한 번 돈다. */
+const volumeStep = (volume, usualMs = 120_000) => ({
+  step: { name: `Check ${volume}`, suites: ["server-files"], usualMs },
+  run: `node scripts/file-boundary-run.mjs --volume ${volume} --fs ${volume} --dir "$FILES_${volume}" --case sensitive --nfd sensitive`,
+});
+/** @type {(volumes: string[]) => Workflow} */
+const volumeFlow = (volumes) => {
+  const steps = volumes.map((volume) => {
+    const { step, run } = volumeStep(volume);
+    return {
+      name: step.name,
+      "timeout-minutes": Math.ceil(
+        ciStepMs([serverFilesSuite], step.usualMs) / minuteMs
+      ),
+      run,
+    };
+  });
+  return {
+    jobs: {
+      "files-volumes": {
+        "timeout-minutes": steps.reduce(
+          (sum, step) => sum + step["timeout-minutes"],
+          5
+        ),
+        steps,
+      },
+    },
+  };
+};
+
+test("reads the server file suite from a volume step and lets each volume run it once in a job", () => {
+  /** @type {(volumes: string[]) => TimedJob} */
+  const timed = (volumes) => ({
+    id: "files-volumes",
+    reserveMinutes: 5,
+    steps: volumes.map((volume) => volumeStep(volume).step),
+  });
+  assert.deepEqual(
+    timeLimitProblems(
+      volumeFlow(["NTFS", "FAT32", "SMB"]),
+      [serverFilesSuite],
+      [timed(["NTFS", "FAT32", "SMB"])],
+      serverPackages
+    ),
+    []
+  );
+  // 같은 볼륨을 두 step이 돌면 그 볼륨의 스위트가 두 번 돈다.
+  const flow = volumeFlow(["NTFS", "SMB"]);
+  const again = fixtureValue(flow.jobs["files-volumes"], "volume job").steps[1];
+  fixtureValue(again, "second volume step").run = volumeStep("NTFS").run;
+  assert.deepEqual(
+    timeLimitProblems(
+      flow,
+      [serverFilesSuite],
+      [timed(["NTFS", "SMB"])],
+      serverPackages
+    ),
+    [
+      {
+        code: "SUITE_RUN_TWICE",
+        job: "files-volumes",
+        suite: "server-files",
+        steps: ["Check NTFS", "Check SMB"],
+      },
+    ]
+  );
+});
+
+/** @type {(volumes: string[]) => TimedJob} */
+const volumeJob = (volumes) => ({
+  id: "files-volumes",
+  reserveMinutes: 5,
+  steps: volumes.map((volume) => volumeStep(volume).step),
+});
+
+test("reads a volume step only when its shell words are plain and the runner accepts them", () => {
+  /** @type {(run: string) => LimitProblem[]} */
+  const problemsOf = (run) => {
+    const flow = volumeFlow(["SMB"]);
+    const step = fixtureValue(flow.jobs["files-volumes"], "volume job")
+      .steps[0];
+    fixtureValue(step, "volume step").run = run;
+    return timeLimitProblems(
+      flow,
+      [serverFilesSuite],
+      [volumeJob(["SMB"])],
+      serverPackages
+    );
+  };
+  assert.deepEqual(
+    problemsOf(
+      'node scripts/file-boundary-run.mjs --volume SMB --fs "SMB $env:FILES_SMB_DIALECT loopback to NTFS" --dir "$env:FILES_SMB" --case insensitive --nfd sensitive'
+    ),
+    []
+  );
+  assert.deepEqual(
+    problemsOf(
+      'node scripts/file-boundary-run.mjs --volume SMB --fs SMB --dir "$FILES_SMB"'
+    ),
+    []
+  );
+  const { run } = volumeStep("SMB");
+  assert.deepEqual(problemsOf(`${run}\n`), []);
+  for (const unread of [
+    `${run} && pnpm --filter @babojubot/server exec vitest run --config vitest.files.config.ts`,
+    // 실행기가 거절하는 인수(되풀이)도 읽지 않는다: 인수의 규칙은 `volumeRun` 시험이 본다.
+    `${run} --volume NTFS`,
+    run.replace('"$FILES_SMB"', '"$FILES_SMB'),
+    run.replace('"$FILES_SMB"', "$FILES_SMB;true"),
+    run.replace("--fs SMB", "--fs SMB&&x"),
+    run.replace('"$FILES_SMB"', '"$(pwd)"'),
+    run.replace('"$FILES_SMB"', '"`pwd`"'),
+    run.replace(" --dir", "\n--dir"),
+  ])
+    assert.deepEqual(
+      problemsOf(unread),
+      [{ code: "UNREAD_COMMAND", job: "files-volumes", step: "Check SMB" }],
+      unread
+    );
+});
+
+test("refuses a suite that a job runs both directly and on a volume, in either order", () => {
+  const direct = {
+    name: "Run files tests",
+    run: `pnpm ${volumeTestArgs.join(" ")}`,
+    usualMs: 120_000,
+  };
+  for (const directFirst of [true, false]) {
+    const flow = volumeFlow(["NTFS"]);
+    const job = fixtureValue(flow.jobs["files-volumes"], "volume job");
+    const directStep = {
+      name: direct.name,
+      "timeout-minutes": Math.ceil(
+        ciStepMs([serverFilesSuite], direct.usualMs) / minuteMs
+      ),
+      run: direct.run,
+    };
+    job.steps = directFirst
+      ? [directStep, ...job.steps]
+      : [...job.steps, directStep];
+    job["timeout-minutes"] =
+      Number(job["timeout-minutes"]) + directStep["timeout-minutes"];
+    const timed = volumeJob(["NTFS"]);
+    const directTimed = {
+      name: direct.name,
+      suites: ["server-files"],
+      usualMs: direct.usualMs,
+    };
+    timed.steps = directFirst
+      ? [directTimed, ...timed.steps]
+      : [...timed.steps, directTimed];
+    assert.deepEqual(
+      timeLimitProblems(flow, [serverFilesSuite], [timed], serverPackages),
+      [
+        {
+          code: "SUITE_RUN_TWICE",
+          job: "files-volumes",
+          suite: "server-files",
+          steps: directFirst
+            ? ["Run files tests", "Check NTFS"]
+            : ["Check NTFS", "Run files tests"],
+        },
+      ],
+      `direct first: ${directFirst}`
+    );
+  }
 });
 
 test("refuses a recorded step whose command the gate cannot read", () => {

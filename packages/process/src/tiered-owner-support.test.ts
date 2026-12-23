@@ -50,6 +50,8 @@ declare module "./within-support.ts" {
     TIERED_RELEASE_STARTED: Record<string, never>;
     /** 맡긴 회차의 기다림을 지켜보는 타이머가 걸리기까지. */
     TIERED_GUARD_SCHEDULED: Record<string, never>;
+    /** 시험 대상 소유자가 폴더 지우기를 다시 하기 전에 쉬기 시작하기까지. */
+    TIERED_REMOVAL_PAUSE: Record<string, never>;
   }
 }
 
@@ -257,6 +259,68 @@ it("gives a step's value back and fails a step and an arrival wait at their caps
     })
   );
   work.resolve();
+  await finish("failed");
+});
+
+// 이름은 기다린 도착의 것이다: 함께 지켜본 끝(`unless`)은 기다린 것이 아니다.
+it("names the awaited arrival, not the end it watches, when a wait for a named arrival fails at its cap", async () => {
+  const { clock, owner, finish } = opened();
+  const arriving = awaitedLater(
+    owner.wait(
+      owner.observe(
+        new Promise<never>(() => {}),
+        "an arrival that never comes"
+      ),
+      "TIERED_ARRIVAL",
+      {
+        cap: 2_000,
+        unless: owner.observe(
+          new Promise<never>(() => {}),
+          "an end that never comes"
+        ),
+      }
+    )
+  );
+  clock.advance(2_000);
+  await expect(arriving).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TIERED_ARRIVAL",
+      subject: {},
+      ms: 2_000,
+      waiting: [
+        { code: "TIERED_ARRIVAL", what: "an arrival that never comes" },
+      ],
+      inProgress: [],
+    })
+  );
+  await finish("failed");
+});
+
+it("names the awaited arrival when the test's budget ends a wait for a named arrival before its cap", async () => {
+  const { clock, owner, finish } = opened();
+  clock.advance(bodyTierMs.quick - 10_000);
+  const arriving = awaitedLater(
+    owner.wait(
+      owner.observe(
+        new Promise<never>(() => {}),
+        "an arrival that never comes"
+      ),
+      "TIERED_ARRIVAL"
+    )
+  );
+  clock.advance(10_000);
+  await expect(arriving).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "test",
+      tier: "quick",
+      ms: bodyTierMs.quick,
+      waiting: [
+        { code: "TIERED_ARRIVAL", what: "an arrival that never comes" },
+      ],
+      inProgress: [],
+    })
+  );
   await finish("failed");
 });
 
@@ -2262,7 +2326,9 @@ it("stops a wait of a round under test by the real guard of a fake-clock outer r
       budget: "stage",
       stage: "TESTED_ROUND_WAIT",
       ms: stageTierMs.step,
-      waiting: [{ code: "TIERED_ARRIVAL" }],
+      waiting: [
+        { code: "TIERED_ARRIVAL", what: "an arrival that never comes" },
+      ],
     })
   );
   await outerRounds.finish("failed");
@@ -2279,7 +2345,9 @@ it("guards a wait of a round under test on the outer clock only while the outer 
     failureOf(StageTimeout, {
       budget: "stage",
       stage: "TESTED_ROUND_WAIT",
-      waiting: [{ code: "TIERED_ARRIVAL" }],
+      waiting: [
+        { code: "TIERED_ARRIVAL", what: "an arrival that never comes" },
+      ],
     })
   );
   outerClock.advance(bodyTierMs.quick - stageTierMs.step - 1_000);
@@ -2295,7 +2363,12 @@ it("guards a wait of a round under test on the outer clock only while the outer 
     failureOf(StageTimeout, {
       budget: "test",
       tier: "quick",
-      waiting: [{ code: "TESTED_ROUND_WAIT", what: "TIERED_ARRIVAL" }],
+      waiting: [
+        {
+          code: "TESTED_ROUND_WAIT",
+          what: "TIERED_ARRIVAL: an arrival that never comes",
+        },
+      ],
     })
   );
   await outerRounds.finish("failed");
@@ -2511,6 +2584,149 @@ it("fails a folder removal past its limit with what is in progress, and sends it
   expect(late.mock.calls).toEqual([
     [failureOf(LateStageFailure, { expired: caught, cause: afterwards })],
   ]);
+});
+
+const failedWith = (code: string, attempt: number) =>
+  Object.assign(new Error(`${code} on attempt ${attempt}`), { code });
+
+/**
+ * 폴더 하나를 지우는 소유자: 지우기를 한 번 할 때마다 `outcome`이 그 회차의 실패(없으면 지워짐)나 시험이 끝을 쥔 지우기를 정한다.
+ * 늦은 실패는 바깥 소유자의 신호로 알린다.
+ */
+const removedBy = (
+  outcome: (attempt: number) => Error | undefined | Promise<void>
+) => {
+  const clock = manualClock();
+  const attempts: string[] = [];
+  const late = vi.fn<(failure: Error) => void>();
+  const lateArrived = outer.signal();
+  const rounds = testedRoundsOn(outer, clock, "quick", {
+    lateFailure: (failure) => {
+      late(failure);
+      lateArrived.fire();
+    },
+    removeFolder: async (folder: string) => {
+      attempts.push(folder);
+      const result = outcome(attempts.length);
+      if (result instanceof Error) throw result;
+      await result;
+    },
+  });
+  const paused = (ms: number) =>
+    outer.step("TIERED_REMOVAL_PAUSE", () => clock.whenScheduled(ms));
+  return {
+    clock,
+    attempts,
+    paused,
+    late,
+    lateArrived: () => outer.wait(lateArrived.arrived, "TIERED_LATE_FAILURE"),
+    ...rounds,
+  };
+};
+
+it("tries a folder removal again while it fails for a passing reason, until an attempt removes it", async () => {
+  const codes = ["EBUSY", "EPERM"];
+  const { clock, attempts, paused, owner, finish } = removedBy((attempt) => {
+    const code = codes[attempt - 1];
+    return code === undefined ? undefined : failedWith(code, attempt);
+  });
+  owner.adopt("adopted");
+  const cleaning = awaitedLater(finish("passed"));
+  await paused(100);
+  clock.advance(100);
+  await paused(200);
+  clock.advance(200);
+  await cleaning;
+  expect(attempts).toEqual(["adopted", "adopted", "adopted"]);
+});
+
+it("fails a folder removal that keeps failing for a passing reason at its limit, with the last failure before it as the cause", async () => {
+  const failures: Error[] = [];
+  const { clock, paused, owner, finish } = removedBy((attempt) => {
+    failures.push(failedWith("EBUSY", attempt));
+    return failures.at(-1);
+  });
+  owner.adopt("adopted");
+  const cleaning = awaitedLater(finish("passed"));
+  await paused(100);
+  clock.advance(100);
+  await paused(200);
+  clock.advance(folderRemoveMs - 100);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "FOLDER_REMOVE",
+      subject: { folder: "adopted" },
+      ms: folderRemoveMs,
+      cause: sameAs(failures[1]),
+      waiting: [{ code: "FOLDER_REMOVE", what: "a pause before the next try" }],
+      inProgress: [
+        {
+          kind: "folder removal",
+          what: "an adopted test folder",
+          stage: "FOLDER_REMOVE",
+          capMs: folderRemoveMs,
+          elapsedMs: folderRemoveMs,
+          cancelled: false,
+        },
+      ],
+    })
+  );
+  // 기한이 쉬는 중에 왔다: 그 쉬기의 타이머도 거둔다.
+  expect(clock.scheduled()).toEqual([]);
+});
+
+it("sends a passing failure of a try that was still running at the limit to the late failures", async () => {
+  const first = failedWith("EBUSY", 1);
+  const afterwards = failedWith("EBUSY", 2);
+  const second = Promise.withResolvers<void>();
+  const held = awaitedLater(second.promise);
+  const tried = outer.signal();
+  const { clock, paused, late, lateArrived, owner, finish } = removedBy(
+    (attempt) => {
+      if (attempt === 1) return first;
+      tried.fire();
+      return held;
+    }
+  );
+  owner.adopt("adopted");
+  const cleaning = awaitedLater(finish("passed"));
+  await paused(100);
+  clock.advance(100);
+  await outer.wait(tried.arrived, "TIERED_FOLDER_REMOVAL");
+  clock.advance(folderRemoveMs - 100);
+  const caught = await cleaning.then(
+    () => undefined,
+    (failure: unknown) => failure
+  );
+  expect(caught).toEqual(
+    failureOf(StageTimeout, {
+      stage: "FOLDER_REMOVE",
+      subject: { folder: "adopted" },
+      cause: sameAs(first),
+    })
+  );
+  assert(caught instanceof StageTimeout);
+  second.reject(afterwards);
+  await lateArrived();
+  expect(late.mock.calls).toEqual([
+    [
+      failureOf(LateStageFailure, {
+        expired: caught,
+        cause: sameAs(afterwards),
+      }),
+    ],
+  ]);
+  // 기한 뒤에 끝난 시도는 다음 쉬기를 시작하지 않는다.
+  expect(clock.scheduled()).toEqual([]);
+});
+
+it("fails a folder removal at once when it fails for a reason that does not pass", async () => {
+  const denied = failedWith("EACCES", 1);
+  const { attempts, owner, finish } = removedBy(() => denied);
+  owner.adopt("adopted");
+  await expect(finish("passed")).rejects.toBe(denied);
+  expect(attempts).toEqual(["adopted"]);
 });
 
 it("removes the folders of later acquisitions first, and the folders of one acquisition together", async () => {

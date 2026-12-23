@@ -1,34 +1,32 @@
 import type { NotificationChannel } from "@babojubot/contracts";
+import { acquireTestDatabase } from "@babojubot/db/testing";
+import { realClock } from "@babojubot/process";
+import { entryState } from "@babojubot/process/test-support";
 import {
-  acquireTestDatabase,
-  testDatabaseStartMs,
-} from "@babojubot/db/testing";
-import { entryState, outerMarginMs } from "@babojubot/process/test-support";
-import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
+  failureOf,
+  sameAs,
+  TestResourceFailure,
+  testFolders,
+} from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import { FailedStartCleanup, ServerStartRefused } from "../src/index.ts";
 import {
   acquireServer,
   drivenWorkspace,
   FailedStartEndFailure,
-  servedReleaseMs,
-  serverStartMs,
-  serverStopMs,
-  workspaceFolderMs,
   type ServerStart,
 } from "./support.ts";
 
-// 끝을 확인할 수 없는 시험은 정리를 직접 부르는 소유자에 맡기고 폴더를 실행 단위 폴더 아래에 만들어 정리의 실패와 남은 폴더를 단언한다.
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 실패할 시작이 쓸 작업 폴더를 만들기까지. */
+    FAILED_START_FOLDER: Record<string, never>;
+  }
+}
 
-const owner = testFolders();
+// 끝을 확인할 수 없는 시험은 정리를 직접 부르는 소유자에 맡겨 정리의 실패와 남은 폴더를 단언한다.
 
-/** 실패할 시작을 기다리는 상한: 서버 시작(`serverStartMs`)과 그 실패 뒤 제품이 마치는 끄기(`serverStopMs`). */
-const failedStartMs = serverStartMs + serverStopMs;
-/** 이 파일의 시험 러너 시한(보고 없이 끊는 시한): 시험 DB, 작업 폴더, 실패할 시작의 보고하는 시한 합에 여유를 더한다. */
-const failedStartTestMs =
-  testDatabaseStartMs + workspaceFolderMs + failedStartMs + outerMarginMs;
-/** 끝을 확인할 수 없는 시험의 러너 시한: 본문이 정리(판정, DB 놓기)를 기다리는 몫(`servedReleaseMs`)을 더한다. */
-const keptFailedStartTestMs = failedStartTestMs + servedReleaseMs;
+const owner = testFolders({ tier: "process" });
 
 /** 듣기 뒤에 시작을 실패시키는 채널. 듣기는 늘 같은 거절(`refusal`)을 던진다. `close`가 몇 번 불렸는지와 그 결과를 시험이 정한다. */
 function refusingChannel(close: () => Promise<void> = async () => {}) {
@@ -60,7 +58,10 @@ async function failingStart(
     resources = owner,
     dataDir,
   }: {
-    resources?: Pick<typeof owner, "acquire" | "make" | "rejection" | "within">;
+    resources?: Pick<
+      typeof owner,
+      "acquire" | "make" | "rejection" | "step" | "within"
+    >;
     dataDir?: string;
   } = {}
 ) {
@@ -69,8 +70,7 @@ async function failingStart(
     dataDir ??
     (await resources.within(
       resources.make("babojubot-failed-start-"),
-      workspaceFolderMs,
-      "the workspace folder was not made"
+      "FAILED_START_FOLDER"
     ));
   const refused = resources.rejection(
     acquireServer(
@@ -78,8 +78,7 @@ async function failingStart(
       { ...options, db: database.db, dataDir: folder },
       { what: "the server whose start fails", startMayFail: true }
     ),
-    failedStartMs,
-    "the failed start did not refuse"
+    "SERVER_START"
   );
   return { refused, dataDir: folder };
 }
@@ -89,9 +88,14 @@ async function failingStart(
  * 것뿐임을 확인한 뒤에만 폴더를 이 파일의 소유자에 맡긴다(`owner.adopt`).
  */
 async function keptFailingStart(options: Parameters<typeof failingStart>[0]) {
-  const { driven, dataDir } = await drivenWorkspace("babojubot-failed-start-");
+  const { rounds, driven, dataDir } = await drivenWorkspace(
+    owner,
+    realClock,
+    "process",
+    "babojubot-failed-start-"
+  );
   return {
-    driven,
+    rounds,
     dataDir,
     refused: (await failingStart(options, { resources: driven, dataDir }))
       .refused,
@@ -100,38 +104,38 @@ async function keptFailingStart(options: Parameters<typeof failingStart>[0]) {
 
 // 파일 소유자의 정리가 입구의 판정(거절이 `FailedStartCleanup`이 아님, 들었던 주소의 연결 거부)으로 끝을 확인한다. 확인하지 못하면 그
 // 정리가 실패해 시험이 실패한다.
-it(
-  "stops what it opened before rejecting with the start error once its start failed after listening",
-  async () => {
-    const channel = refusingChannel();
-    const { refused } = await failingStart({
-      notificationChannels: [channel],
-    });
-    expect(await refused).toBe(channel.refusal);
-    expect(channel.closes).toBe(1);
-  },
-  failedStartTestMs
-);
+it("stops what it opened before rejecting with the start error once its start failed after listening", async () => {
+  const channel = refusingChannel();
+  const { refused } = await failingStart({
+    notificationChannels: [channel],
+  });
+  expect(await refused).toBe(channel.refusal);
+  expect(channel.closes).toBe(1);
+});
 
 // 정리는 시작의 끝을 확인하지 못한 것으로 둔다(fail closed): 끄기는 모든 단계를 시도하고 실패를 모아 던져 남은 단계를 바깥에서 볼 길이 없다.
-it(
-  "rejects with the start error and the stop failure together when stopping what it opened fails",
-  async () => {
-    const closeRefused = new Error("the channel did not close");
-    const channel = refusingChannel(() => Promise.reject(closeRefused));
-    const { driven, refused, dataDir } = await keptFailingStart({
-      notificationChannels: [channel],
-    });
-    const failure = await refused;
-    expect(failure).toEqual(
-      failureOf(FailedStartCleanup, {
-        cause: sameAs(channel.refusal),
-        stopFailure: sameAs(closeRefused),
-      })
-    );
-    expect(channel.closes).toBe(1);
-    await expect(driven.cleanup()).rejects.toMatchObject({
-      cause: {
+it("rejects with the start error and the stop failure together when stopping what it opened fails", async () => {
+  const closeRefused = new Error("the channel did not close");
+  const channel = refusingChannel(() => Promise.reject(closeRefused));
+  const { rounds, refused, dataDir } = await keptFailingStart({
+    notificationChannels: [channel],
+  });
+  const failure = await refused;
+  expect(failure).toEqual(
+    failureOf(FailedStartCleanup, {
+      cause: sameAs(channel.refusal),
+      stopFailure: sameAs(closeRefused),
+    })
+  );
+  expect(channel.closes).toBe(1);
+  await expect(rounds.finish("passed")).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "the server whose start fails",
+        after: "start",
+      },
+      cause: failureOf(AggregateError, {
         errors: [
           sameAs(failure),
           failureOf(FailedStartEndFailure, {
@@ -141,31 +145,33 @@ it(
             },
           }),
         ],
-      },
-    });
-    owner.adopt(dataDir);
-    expect(entryState(dataDir)).toBe("present");
-  },
-  keptFailedStartTestMs
-);
+      }),
+    })
+  );
+  owner.adopt(dataDir);
+  expect(entryState(dataDir)).toBe("present");
+});
 
-it(
-  "rejects with the start error and leaves its end unconfirmed when the start failed before listening",
-  async () => {
-    const { driven, refused, dataDir } = await keptFailingStart({
-      notificationChannels: [refusingChannel(), refusingChannel()],
-    });
-    expect(await refused).toEqual(
-      failureOf(ServerStartRefused, {
-        detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 2 },
-      })
-    );
-    await expect(driven.cleanup()).rejects.toMatchObject({
-      cause: {
+it("rejects with the start error and leaves its end unconfirmed when the start failed before listening", async () => {
+  const { rounds, refused, dataDir } = await keptFailingStart({
+    notificationChannels: [refusingChannel(), refusingChannel()],
+  });
+  const startFailure = await refused;
+  expect(startFailure).toEqual(
+    failureOf(ServerStartRefused, {
+      detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 2 },
+    })
+  );
+  await expect(rounds.finish("passed")).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "the server whose start fails",
+        after: "start",
+      },
+      cause: failureOf(AggregateError, {
         errors: [
-          failureOf(ServerStartRefused, {
-            detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 2 },
-          }),
+          sameAs(startFailure),
           failureOf(FailedStartEndFailure, {
             detail: {
               code: "NOT_LISTENED",
@@ -173,25 +179,20 @@ it(
             },
           }),
         ],
-      },
-    });
-    owner.adopt(dataDir);
-    expect(entryState(dataDir)).toBe("present");
-  },
-  keptFailedStartTestMs
-);
+      }),
+    })
+  );
+  owner.adopt(dataDir);
+  expect(entryState(dataDir)).toBe("present");
+});
 
 // 듣기 전 실패로 보면 아직 듣는 서버를 끄지 않고 거절해, 부른 쪽이 그 DB와 폴더를 지운다.
-it(
-  "stops what it opened when the listening callback throws, and frees the port",
-  async () => {
-    const thrown = new Error("the listening callback failed");
-    const { refused } = await failingStart({
-      onListening: () => {
-        throw thrown;
-      },
-    });
-    expect(await refused).toBe(thrown);
-  },
-  failedStartTestMs
-);
+it("stops what it opened when the listening callback throws, and frees the port", async () => {
+  const thrown = new Error("the listening callback failed");
+  const { refused } = await failingStart({
+    onListening: () => {
+      throw thrown;
+    },
+  });
+  expect(await refused).toBe(thrown);
+});

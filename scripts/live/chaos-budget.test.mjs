@@ -8,13 +8,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
   createLedger,
   gateConnection,
+  LaunchRefused,
+  limits,
+  parseLaunch,
   writeBudget,
   writeSecretFile,
 } from "./chaos-budget.mjs";
+import { scenes } from "./chaos-scenes.mjs";
 import {
   entryState,
   permissionDenial,
@@ -308,3 +313,173 @@ ownedTest(
     assert.equal(readFileSync(file, "utf8"), '{"before":true}');
   }
 );
+
+const sceneIds = ["a", "b", "c"];
+/**
+ * 잡은 거절 하나에서 class(CLI가 `instanceof LaunchRefused`로 사용법을 낸다)와 내용을 함께 본다.
+ * @param {string[]} argv @param {Record<string, string>} env @param {{ code: string, detail: object, message: string }} refusal
+ */
+const refused = (argv, env, refusal) =>
+  assert.throws(
+    () => parseLaunch(argv, env, sceneIds),
+    (error) => {
+      assert.ok(error instanceof LaunchRefused);
+      assert.deepEqual(
+        {
+          name: error.name,
+          code: error.code,
+          detail: error.detail,
+          message: error.message,
+        },
+        { name: "LaunchRefused", ...refusal }
+      );
+      return true;
+    }
+  );
+
+test("a launch without permission, in CI or with a forbidden argument is refused with its reason", () => {
+  const permission = {
+    code: "LIVE_PERMISSION_REQUIRED",
+    detail: { code: "LIVE_PERMISSION_REQUIRED" },
+    message:
+      "Live model calls need --allow-live. They use subscription quota or cost.",
+  };
+  refused([], {}, permission);
+  refused(["--scenes=a"], {}, permission);
+  const inCiRefusal = {
+    code: "LIVE_IN_CI",
+    detail: { code: "LIVE_IN_CI" },
+    message: "Live model calls are refused in CI even with --allow-live.",
+  };
+  refused(["--allow-live"], { CI: "true" }, inCiRefusal);
+  refused(["--allow-live"], { GITHUB_ACTIONS: "true" }, inCiRefusal);
+  refused(
+    ["--allow-live", "--record"],
+    {},
+    {
+      code: "RECORD_FORBIDDEN",
+      detail: { code: "RECORD_FORBIDDEN" },
+      message: "--record is not allowed: the chaos harness keeps metadata only",
+    }
+  );
+  refused(
+    ["--allow-live", "--verbose"],
+    {},
+    {
+      code: "UNKNOWN_FLAG",
+      detail: { code: "UNKNOWN_FLAG", flag: "--verbose" },
+      message: "unknown argument --verbose",
+    }
+  );
+});
+
+test("a launch with an unknown or empty scene choice is refused with the scene", () => {
+  refused(
+    ["--allow-live", "--scenes=z"],
+    {},
+    {
+      code: "UNKNOWN_SCENE",
+      detail: { code: "UNKNOWN_SCENE", scene: "z" },
+      message: 'unknown scene "z"',
+    }
+  );
+  refused(
+    ["--allow-live", "--scenes="],
+    {},
+    {
+      code: "NO_SCENES",
+      detail: { code: "NO_SCENES" },
+      message: "no scene selected",
+    }
+  );
+});
+
+test("a live run budget that is not a whole number in range is refused with the value", () => {
+  for (const value of ["-1", "1.5", "abc", "2e1"])
+    refused(
+      ["--allow-live"],
+      { BABOJUBOT_CHAOS_MAX_LIVE_RUNS: value },
+      {
+        code: "BUDGET_NOT_INTEGER",
+        detail: { code: "BUDGET_NOT_INTEGER", value },
+        message: `BABOJUBOT_CHAOS_MAX_LIVE_RUNS must be a whole number from 1 to ${limits.maxLiveRuns}, got "${value}"`,
+      }
+    );
+  for (const value of [0, limits.maxLiveRuns + 1])
+    refused(
+      ["--allow-live"],
+      { BABOJUBOT_CHAOS_MAX_LIVE_RUNS: String(value) },
+      {
+        code: "BUDGET_OUT_OF_RANGE",
+        detail: {
+          code: "BUDGET_OUT_OF_RANGE",
+          value,
+          min: 1,
+          max: limits.maxLiveRuns,
+        },
+        message: `BABOJUBOT_CHAOS_MAX_LIVE_RUNS must be from 1 to ${limits.maxLiveRuns}, got ${value}`,
+      }
+    );
+});
+
+// 비용을 확인할 수 없는 모델은 고르지 못한다. 제품의 무료 모델 선택만 쓴다.
+test("a launch that names a model is refused with the variable", () => {
+  for (const variable of ["BABOJUBOT_CHAOS_MODEL", "BABOJUBOT_CHAOS_ALT_MODEL"])
+    refused(
+      ["--allow-live"],
+      { [variable]: "opencode/some-model" },
+      {
+        code: "MODEL_OVERRIDE_FORBIDDEN",
+        detail: { code: "MODEL_OVERRIDE_FORBIDDEN", variable },
+        message: `${variable} is not supported: the harness cannot confirm that a chosen model is free, so it uses the product's free-model choice only`,
+      }
+    );
+});
+
+test("a launch with permission keeps the scene order and a budget up to the limit", () => {
+  assert.deepEqual(parseLaunch(["--allow-live"], { CI: "false" }, sceneIds), {
+    scenes: sceneIds,
+    maxLiveRuns: limits.maxLiveRuns,
+  });
+  assert.deepEqual(
+    parseLaunch(
+      ["--allow-live", "--scenes=c,a"],
+      { BABOJUBOT_CHAOS_MAX_LIVE_RUNS: "10" },
+      sceneIds
+    ),
+    { scenes: ["a", "c"], maxLiveRuns: 10 }
+  );
+});
+
+// 문서(docs/providers.md)가 운영자에게 약속한 범위다: 상한을 바꾸면 문서와 함께 이 숫자를 바꾼다.
+test("the live run budget is 24 by default, takes 24 and refuses 25", () => {
+  assert.equal(parseLaunch(["--allow-live"], {}, sceneIds).maxLiveRuns, 24);
+  assert.equal(
+    parseLaunch(
+      ["--allow-live"],
+      { BABOJUBOT_CHAOS_MAX_LIVE_RUNS: "24" },
+      sceneIds
+    ).maxLiveRuns,
+    24
+  );
+  refused(
+    ["--allow-live"],
+    { BABOJUBOT_CHAOS_MAX_LIVE_RUNS: "25" },
+    {
+      code: "BUDGET_OUT_OF_RANGE",
+      detail: { code: "BUDGET_OUT_OF_RANGE", value: 25, min: 1, max: 24 },
+      message: "BABOJUBOT_CHAOS_MAX_LIVE_RUNS must be from 1 to 24, got 25",
+    }
+  );
+});
+
+test("a launch over the real scene list runs the chosen scenes in the list's order", () => {
+  assert.deepEqual(
+    parseLaunch(
+      ["--allow-live", "--scenes=c,a"],
+      {},
+      scenes.map((scene) => scene.id)
+    ).scenes,
+    ["a", "c"]
+  );
+});

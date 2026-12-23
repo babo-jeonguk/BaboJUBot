@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -7,10 +6,24 @@ import {
 } from "@babojubot/db/testing";
 import { describe, expect, it, vi } from "vitest";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
+import { runCommand } from "@babojubot/process";
 import { armSwap } from "@babojubot/process/fs-swap";
 import { removeFolder } from "@babojubot/process/remove-folder";
-import { testFolders } from "@babojubot/process/testing";
-import { workspaceFolderMs, workspacePreparationMs } from "./support.ts";
+import { stageTierMs } from "@babojubot/process/test-support";
+import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 시험 조직의 DB 기록과 조직 폴더를 만들기까지. */
+    IDENTITY_SWAP_PREPARE: Record<string, never>;
+    /** 조직 폴더 준비가 끝나기까지. */
+    IDENTITY_SWAP_ENSURE: Record<string, never>;
+    /** 표식 자리에 FIFO를 만들기까지. */
+    IDENTITY_SWAP_COMMAND: Record<string, never>;
+    /** 조직 폴더의 항목을 읽어 확인하기까지. */
+    IDENTITY_SWAP_READ_CHECK: Record<string, never>;
+  }
+}
 
 // 조직 폴더 표식은 확인한 파일과 내용을 읽은 파일이 같아야 한다. 경로로 종류·크기를 본 뒤 같은 경로를 다시 열면,
 // 그 사이 바뀐 파일(다른 곳을 가리키는 링크, 상한보다 큰 파일)의 내용으로 조직을 판정한다.
@@ -46,7 +59,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...real, ...watched, default: { ...real, ...watched } };
 });
 
-const owner = testFolders();
+const owner = testFolders({ tier: "process" });
 
 const markOf = (organizationId: string, padding = 0) =>
   JSON.stringify({ version: 1, organizationId }) + " ".repeat(padding);
@@ -56,16 +69,23 @@ async function organization() {
   const database = await acquireTestDatabase(owner);
   const root = await owner.within(
     owner.make("identity-swap-"),
-    workspaceFolderMs,
-    "the workspace folder was not made"
+    "SERVER_WORKSPACE"
   );
   // 끄기를 준비보다 먼저 맡겨, 쓰기 결함을 겪는 준비가 끝난 것을 확인한 뒤에 끈다.
-  owner.own(async () => {
+  owner.restore(() => {
     swap.failWrite = undefined;
   }, "turning the write fault off");
-  const org = await insertLegacyOrganization(database.db, "표식 바꿔치기");
+  const org = await owner.step("IDENTITY_SWAP_PREPARE", async () => {
+    const inserted = await insertLegacyOrganization(
+      database.db,
+      "표식 바꿔치기"
+    );
+    await mkdir(path.join(root, "organizations", inserted.id), {
+      recursive: true,
+    });
+    return inserted;
+  });
   const folder = path.join(root, "organizations", org.id);
-  await mkdir(folder, { recursive: true });
   const preparing = () =>
     owner.acquire(
       () => new Workspaces(root, database.db).ensure(org.id),
@@ -77,18 +97,8 @@ async function organization() {
     root,
     folder,
     marker: path.join(folder, "workspace-identity.json"),
-    ensure: () =>
-      owner.within(
-        preparing(),
-        workspacePreparationMs,
-        "preparing the organization folder did not finish"
-      ),
-    refusal: () =>
-      owner.rejection(
-        preparing(),
-        workspacePreparationMs,
-        "preparing the organization folder did not fail"
-      ),
+    ensure: () => owner.within(preparing(), "IDENTITY_SWAP_ENSURE"),
+    refusal: () => owner.rejection(preparing(), "IDENTITY_SWAP_ENSURE"),
   };
 }
 
@@ -98,11 +108,13 @@ describe.skipIf(process.platform === "win32")(
   () => {
     it("accepts its own mark even when the place turns into a link to another organization's mark right after", async () => {
       const org = await organization();
-      await writeFile(org.marker, markOf(org.id));
       const others = path.join(org.root, "others-mark.json");
-      await writeFile(others, markOf("other-organization"));
       const link = path.join(org.folder, "swapped-in-link");
-      await symlink(others, link);
+      await owner.step("IDENTITY_SWAP_PREPARE", async () => {
+        await writeFile(org.marker, markOf(org.id));
+        await writeFile(others, markOf("other-organization"));
+        await symlink(others, link);
+      });
       const swapped = armSwap(owner, { path: org.marker, replacement: link });
 
       await expect(org.ensure()).resolves.toBeDefined();
@@ -111,17 +123,22 @@ describe.skipIf(process.platform === "win32")(
 
     it("refuses another organization's mark even when the place turns into an oversized file naming this one right after", async () => {
       const org = await organization();
-      await writeFile(org.marker, markOf("other-organization"));
       const oversized = path.join(org.folder, "swapped-in-file");
-      await writeFile(oversized, markOf(org.id, 8192));
+      await owner.step("IDENTITY_SWAP_PREPARE", async () => {
+        await writeFile(org.marker, markOf("other-organization"));
+        await writeFile(oversized, markOf(org.id, 8192));
+      });
       const swapped = armSwap(owner, {
         path: org.marker,
         replacement: oversized,
       });
 
       const refused = await org.refusal();
-      expect(refused).toBeInstanceOf(WorkspaceIdentityError);
-      expect((refused as Error).message).toMatch(/표식이 이 조직과 다릅니다/);
+      expect(refused).toEqual(
+        failureOf(WorkspaceIdentityError, {
+          detail: { code: "MARK_MISMATCH", file: org.marker },
+        })
+      );
       expect(swapped.used).toBe(true);
     });
   }
@@ -131,18 +148,24 @@ describe.skipIf(process.platform === "win32")(
 describe("refusing what is not a mark", () => {
   it("refuses an oversized mark even if it names this organization", async () => {
     const org = await organization();
-    await writeFile(org.marker, markOf(org.id, 8192));
-    expect(await org.refusal()).toMatchObject({
-      message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
-    });
+    await owner.step("IDENTITY_SWAP_PREPARE", () =>
+      writeFile(org.marker, markOf(org.id, 8192))
+    );
+    expect(await org.refusal()).toEqual(
+      failureOf(WorkspaceIdentityError, {
+        detail: { code: "MARK_MISMATCH", file: org.marker },
+      })
+    );
   });
 
   it("refuses a folder in the mark's place", async () => {
     const org = await organization();
-    await mkdir(org.marker);
-    expect(await org.refusal()).toMatchObject({
-      message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
-    });
+    await owner.step("IDENTITY_SWAP_PREPARE", () => mkdir(org.marker));
+    expect(await org.refusal()).toEqual(
+      failureOf(WorkspaceIdentityError, {
+        detail: { code: "MARK_MISMATCH", file: org.marker },
+      })
+    );
   });
 
   it.skipIf(process.platform === "win32")(
@@ -150,11 +173,15 @@ describe("refusing what is not a mark", () => {
     async () => {
       const org = await organization();
       const elsewhere = path.join(org.root, "elsewhere.json");
-      await writeFile(elsewhere, markOf(org.id));
-      await symlink(elsewhere, org.marker);
-      expect(await org.refusal()).toMatchObject({
-        message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
+      await owner.step("IDENTITY_SWAP_PREPARE", async () => {
+        await writeFile(elsewhere, markOf(org.id));
+        await symlink(elsewhere, org.marker);
       });
+      expect(await org.refusal()).toEqual(
+        failureOf(WorkspaceIdentityError, {
+          detail: { code: "MARK_MISMATCH", file: org.marker },
+        })
+      );
     }
   );
 
@@ -164,11 +191,19 @@ describe("refusing what is not a mark", () => {
     "names the cause when a link loop above the mark stops it being read",
     async () => {
       const org = await organization();
-      await removeFolder(org.folder);
-      await symlink(org.folder, org.folder);
-      expect(await org.refusal()).toMatchObject({
-        message: expect.stringMatching(/표식을 읽을 수 없습니다\(ELOOP\)/),
+      await owner.step("IDENTITY_SWAP_PREPARE", async () => {
+        await removeFolder(org.folder);
+        await symlink(org.folder, org.folder);
       });
+      expect(await org.refusal()).toEqual(
+        failureOf(WorkspaceIdentityError, {
+          detail: {
+            code: "MARK_READ_BLOCKED",
+            file: org.marker,
+            errno: "ELOOP",
+          },
+        })
+      );
     }
   );
 
@@ -177,13 +212,22 @@ describe("refusing what is not a mark", () => {
     "refuses a FIFO in the mark's place without waiting for a writer",
     async () => {
       const org = await organization();
-      execFileSync("mkfifo", [org.marker], {
-        timeout: 10_000,
-        killSignal: "SIGKILL",
-      });
-      expect(await org.refusal()).toMatchObject({
-        message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
-      });
+      const made = await owner.step(
+        "IDENTITY_SWAP_COMMAND",
+        (signal) =>
+          runCommand("mkfifo", [org.marker], {
+            limitMs: stageTierMs.step,
+            maxOutputBytes: 64 * 1024,
+            signal,
+          }),
+        { cancel: { endMs: stageTierMs.step } }
+      );
+      expect(made.code).toBe(0);
+      expect(await org.refusal()).toEqual(
+        failureOf(WorkspaceIdentityError, {
+          detail: { code: "MARK_MISMATCH", file: org.marker },
+        })
+      );
     }
   );
 });
@@ -197,9 +241,21 @@ it("leaves no temporary file in the organization folder when writing the mark fa
   };
   swap.failWrite = failure;
   const refused = await org.refusal();
-  expect((refused as Error).cause).toBe(failure.error);
+  expect(refused).toEqual(
+    failureOf(WorkspaceIdentityError, {
+      detail: {
+        code: "MARK_WRITE_BLOCKED",
+        file: org.marker,
+        errno: "ENOSPC",
+      },
+      cause: sameAs(failure.error),
+    })
+  );
   expect(failure.failedAt.map((file) => path.dirname(file))).toEqual([
     org.folder,
   ]);
-  expect(await readdir(org.folder)).toEqual([]);
+  const entries = await owner.step("IDENTITY_SWAP_READ_CHECK", () =>
+    readdir(org.folder)
+  );
+  expect(entries).toEqual([]);
 });

@@ -382,13 +382,13 @@ function chainFolderRefusals(
   );
 }
 
+/** 쓰는 쪽의 끝을 확인하지 못한 호출(`cause`의 실패)이 끝날 때까지 붙든 놓기. */
+export type HeldRelease = { what: string; cause: unknown };
+
 /**
  * 두 소유자(옛 소유자, 티어 소유자)가 함께 쓰는 등록부와 정리 차례. 단계의 시한은 `timing`이 잰다.
  * 끝 확인 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 폴더와 함께 남긴다: 언제 끝날지 모르는 획득을 놓을 정리가 없고, 그 실패는 이미 알렸다.
  */
-/** 쓰는 쪽의 끝을 확인하지 못한 호출(`cause`의 실패)이 끝날 때까지 붙든 놓기. */
-export type HeldRelease = { what: string; cause: unknown };
-
 export function ownerCore(
   timing: CleanupTiming,
   clock: Clock,
@@ -1057,7 +1057,33 @@ export function ownedGateParts(owning: OwnerRound) {
   };
 }
 
-/** 출력을 물려받은 자손이 남으면 `close`가 오지 않으므로 그런 자손은 시험이 따로 끝낸다. */
+/** 끝남(`exit`). 이미 끝났으면 곧 이행한다. */
+const ended = (child: ChildProcess) =>
+  new Promise<void>((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) resolve();
+    else child.once("exit", () => resolve());
+  });
+
+/**
+ * 자식이 쓰는 출력(입력 다음의 모든 관)의 닫힘. `close`는 부모가 끊은 메시지 채널의 닫힘도 기다려 오지 않을 수 있어,
+ * Node가 `close`에 세는 관 가운데 메시지 채널만 빼고 본다.
+ */
+const outputClosed = (child: ChildProcess) =>
+  // 띄우지 않은 자식 객체(대역)에는 관 목록이 없다.
+  ((child.stdio as ChildProcess["stdio"] | undefined) ?? [])
+    .slice(1)
+    .flatMap((stream) =>
+      stream
+        ? [
+            new Promise<void>((resolve) => {
+              if (stream.closed) resolve();
+              else stream.once("close", () => resolve());
+            }),
+          ]
+        : []
+    );
+
+/** 끝은 `exit`와 출력 관의 닫힘으로 본다. 출력을 물려받은 자손이 남으면 관이 닫히지 않으므로 그런 자손은 시험이 따로 끝낸다. */
 export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
   const ending: {
     closed?: Promise<void>;
@@ -1068,8 +1094,8 @@ export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
     start: () => {
       const child = launch();
       // 띄운 직후부터 듣는다. 정리 전에 이미 닫혔어도 놓치지 않는다. 번호 없이 온 error는 띄우기의 실패다.
-      ending.closed = new Promise<void>((resolve) => {
-        child.once("close", () => resolve());
+      const finished = Promise.all([ended(child), ...outputClosed(child)]);
+      const unspawned = new Promise<void>((resolve) => {
         ending.heard = (failure) => {
           ending.failed = {
             failure: ending.failed
@@ -1083,6 +1109,7 @@ export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
         };
         child.on("error", ending.heard);
       });
+      ending.closed = Promise.race([finished.then(() => {}), unspawned]);
       return child;
     },
     release: async (child: T) => {

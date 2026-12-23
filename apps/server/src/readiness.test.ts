@@ -4,12 +4,27 @@ import type {
 } from "@babojubot/contracts";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { testFolders } from "@babojubot/process/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ReadinessMonitor } from "./readiness.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { eventuallyMs, neverAborted } from "../test/support.ts";
+import { fakeClock, neverAborted } from "../test/support.ts";
 
-const owner = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 준비 확인 하나(`ReadinessMonitor.check`)가 끝나기까지. */
+    READINESS_CHECK: Record<string, never>;
+    /** 준비 확인 감시를 닫기(`ReadinessMonitor.close`)까지. */
+    READINESS_CLOSE: Record<string, never>;
+    /** 첫 저장이 gate에 닿기까지. */
+    READINESS_SAVE_HELD: Record<string, never>;
+    /** 다른 연결의 저장이 시작되기까지. */
+    READINESS_OTHER_SAVING: Record<string, never>;
+    /** 격리 안전 확인이 시작되기까지. */
+    READINESS_SAFETY_STARTED: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "quick" });
 
 const ready: ProviderReadinessCheck = { status: "ready", reason: null };
 const notReady: ProviderReadinessCheck = {
@@ -75,16 +90,19 @@ describe("ReadinessMonitor", () => {
       now: () => new Date("2026-10-31T00:00:00.000Z"),
     });
 
-    const a = awaitedLater(monitor.check("p"));
-    await f.gate.arrived(eventuallyMs, "the first save was not reached");
-    const b = awaitedLater(monitor.check("p"));
+    const a = awaitedLater(
+      owner.step("READINESS_CHECK", () => monitor.check("p"))
+    );
+    await owner.wait(f.gate.arrived, "READINESS_SAVE_HELD");
+    const b = awaitedLater(
+      owner.step("READINESS_CHECK", () => monitor.check("p"))
+    );
     // B와 같은 길을 거치는 다른 연결의 확인을 B 뒤에 시작해, 그 저장이 시작된 것을 B의 도착 신호로 쓴다. 그때 B는 A의
     // 저장을 기다리고 있어야 한다.
-    const other = awaitedLater(monitor.check("q"));
-    await f.otherSaving.arrived(
-      eventuallyMs,
-      "the other connection's save did not start"
+    const other = awaitedLater(
+      owner.step("READINESS_CHECK", () => monitor.check("q"))
     );
+    await owner.wait(f.otherSaving.arrived, "READINESS_OTHER_SAVING");
     expect(f.calls).toEqual(["start A", "start Q", "end Q"]);
     expect(monitor.checking("p")).toBe(true);
 
@@ -102,6 +120,8 @@ describe("ReadinessMonitor", () => {
 });
 
 describe("ReadinessMonitor with the isolation safety check", () => {
+  /** 연결 하나의 확인 시한(제품 입력). */
+  const checkMs = 20;
   const unavailable: ProviderReadinessCheck = {
     status: "not_ready",
     reason: "isolation_unavailable",
@@ -128,7 +148,7 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       connections: [connection],
       hub: { publishSettingsChanged() {} },
       now: () => new Date("2026-11-06T00:00:00.000Z"),
-      timeoutMs: 20,
+      timeoutMs: checkMs,
       before,
     });
     return { monitor, stored };
@@ -136,11 +156,21 @@ describe("ReadinessMonitor with the isolation safety check", () => {
 
   it("saves the safety check's own result even when it takes longer than a connection's check may", async () => {
     // 안전 확인은 자기 시한 안에 결과(통과·경계 열림·환경 없음)를 정한다. 연결의 확인 시한은 그 결과를 알수없음으로 바꾸지 않는다.
-    const { monitor, stored } = monitorWith(
-      () =>
-        new Promise((resolve) => setTimeout(() => resolve(unavailable), 100))
+    fakeClock(owner);
+    const entered = owner.signal();
+    const result = owner.gate();
+    const { monitor, stored } = monitorWith(() => {
+      entered.fire();
+      return result.wait(neverAborted).then(() => unavailable);
+    });
+    const checking = awaitedLater(
+      owner.step("READINESS_CHECK", () => monitor.check("p"))
     );
-    await monitor.check("p");
+    await owner.wait(entered.arrived, "READINESS_SAFETY_STARTED");
+    // 연결의 확인 시한을 넘긴 뒤에 안전 확인이 결과를 낸다.
+    vi.advanceTimersByTime(checkMs + 1);
+    result.open();
+    await checking;
     expect(stored.get("p")).toEqual(unavailable);
   });
 
@@ -149,7 +179,7 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       async () => null,
       () => new Promise(() => {})
     );
-    await monitor.check("p");
+    await owner.step("READINESS_CHECK", () => monitor.check("p"));
     expect(stored.get("p")).toEqual({
       status: "unknown",
       reason: "check_timeout",
@@ -162,12 +192,11 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       safetyCheckRunning.fire();
       return new Promise(() => {});
     });
-    const check = awaitedLater(monitor.check("p"));
-    await safetyCheckRunning.arrived(
-      eventuallyMs,
-      "the safety check did not start"
+    const check = awaitedLater(
+      owner.step("READINESS_CHECK", () => monitor.check("p"))
     );
-    await monitor.close();
+    await owner.wait(safetyCheckRunning.arrived, "READINESS_SAFETY_STARTED");
+    await owner.step("READINESS_CLOSE", () => monitor.close());
     await check;
     expect(stored.has("p")).toBe(false);
   });

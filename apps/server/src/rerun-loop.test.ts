@@ -1,37 +1,51 @@
-import { testFolders, ownedSpy } from "@babojubot/process/testing";
+import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { fakeClock, outcomeAfterDrain } from "../test/support.ts";
 import { AsyncCallbackError, RerunLoop, RerunLoops } from "./rerun-loop.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-const owner = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 확인 회차 하나가 붙잡은 gate에 닿기까지. */
+    RERUN_PASS_ENTERED: Record<string, never>;
+    /** `runNow`가 시작한 회차를 기다리기까지. */
+    RERUN_RUN_NOW: Record<string, never>;
+    /** `close`가 도는 회차들의 끝을 기다리기까지. */
+    RERUN_CLOSE: Record<string, never>;
+    /** `settled`·`settledAll`이 도는 회차들의 끝을 기다리기까지. */
+    RERUN_SETTLED: Record<string, never>;
+  }
+}
 
+const owner = testFolders({ tier: "quick" });
+
+/** 시험이 여는 문. 본문이 열기 전에 실패해도 정리가 시작될 때 열려, 붙잡힌 회차가 스스로 끝난다. */
 function gate() {
-  let resolve!: () => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<void>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
+  const opened = Promise.withResolvers<void>();
+  owner.atClose(() => opened.resolve());
+  return opened;
 }
 
 function heldChecks() {
   const log: string[] = [];
   const gates = new Map<
     number,
-    { entered: ReturnType<typeof gate>; done: ReturnType<typeof gate> }
+    {
+      entered: ReturnType<typeof owner.signal>;
+      done: ReturnType<typeof gate>;
+    }
   >();
   const of = (n: number) => {
     let found = gates.get(n);
-    if (!found) gates.set(n, (found = { entered: gate(), done: gate() }));
+    if (!found)
+      gates.set(n, (found = { entered: owner.signal(), done: gate() }));
     return found;
   };
   let passes = 0;
   const check = async () => {
     const n = ++passes;
     log.push(`start ${n}`);
-    of(n).entered.resolve();
+    of(n).entered.fire();
     try {
       await of(n).done.promise;
     } finally {
@@ -42,7 +56,8 @@ function heldChecks() {
     log,
     check,
     passes: () => passes,
-    entered: (n: number) => of(n).entered.promise,
+    entered: (n: number) =>
+      owner.wait(of(n).entered.arrived, "RERUN_PASS_ENTERED"),
     finish: (n: number) => of(n).done.resolve(),
     fail: (n: number, error: unknown) => of(n).done.reject(error),
   };
@@ -81,7 +96,7 @@ describe("RerunLoop", () => {
     checks.finish(1);
     await checks.entered(2);
     checks.finish(2);
-    await loop.settled();
+    await owner.step("RERUN_SETTLED", () => loop.settled());
 
     expect(checks.log).toEqual(["start 1", "end 1", "start 2", "end 2"]);
   });
@@ -93,7 +108,7 @@ describe("RerunLoop", () => {
     loop.request();
     await checks.entered(1);
     checks.finish(1);
-    await loop.settled();
+    await owner.step("RERUN_SETTLED", () => loop.settled());
 
     expect(checks.log).toEqual(["start 1", "end 1"]);
   });
@@ -105,14 +120,15 @@ describe("RerunLoop", () => {
     loop.request();
     await checks.entered(1);
     loop.request();
-    const settled = awaitedLater(
-      loop.settled().then(() => checks.log.push("settled"))
+    const settled = owner.observe(
+      loop.settled().then(() => checks.log.push("settled")),
+      "the loop settling"
     );
     checks.finish(1);
     await checks.entered(2);
     await vi.runAllTimersAsync();
     checks.finish(2);
-    await settled;
+    await owner.wait(settled, "RERUN_SETTLED");
 
     expect(checks.log).toEqual([
       "start 1",
@@ -127,7 +143,7 @@ describe("RerunLoop", () => {
     const checks = heldChecks();
     const loop = new RerunLoop(checks.check, failures().onError);
 
-    await loop.settled();
+    await owner.step("RERUN_SETTLED", () => loop.settled());
 
     expect(checks.passes()).toBe(0);
   });
@@ -136,11 +152,17 @@ describe("RerunLoop", () => {
     const checks = heldChecks();
     const loop = new RerunLoop(checks.check, failures().onError);
 
-    const ran = awaitedLater(loop.runNow().then(() => checks.log.push("ran")));
+    const ran = awaitedLater(
+      owner.acquire(
+        () => loop.runNow().then(() => checks.log.push("ran")),
+        "ends by itself",
+        "runNow"
+      )
+    );
     await checks.entered(1);
     await vi.runAllTimersAsync();
     checks.finish(1);
-    await ran;
+    await owner.within(ran, "RERUN_RUN_NOW");
 
     expect(checks.log).toEqual(["start 1", "end 1", "ran"]);
   });
@@ -152,12 +174,18 @@ describe("RerunLoop", () => {
     loop.request();
     await checks.entered(1);
     // 이미 도는 회차는 이 호출 전에 읽은 상태로 돌 수 있으므로, 호출 뒤에 시작한 회차를 기다린다.
-    const ran = awaitedLater(loop.runNow().then(() => checks.log.push("ran")));
+    const ran = awaitedLater(
+      owner.acquire(
+        () => loop.runNow().then(() => checks.log.push("ran")),
+        "ends by itself",
+        "runNow"
+      )
+    );
     checks.finish(1);
     await checks.entered(2);
     await vi.runAllTimersAsync();
     checks.finish(2);
-    await ran;
+    await owner.within(ran, "RERUN_RUN_NOW");
 
     expect(checks.log).toEqual(["start 1", "end 1", "start 2", "end 2", "ran"]);
   });
@@ -168,14 +196,21 @@ describe("RerunLoop", () => {
 
     loop.request();
     await checks.entered(1);
-    const ran = awaitedLater(loop.runNow());
+    const ran = awaitedLater(
+      owner.acquire(() => loop.runNow(), "ends by itself", "runNow")
+    );
     loop.request();
-    const ranToo = awaitedLater(loop.runNow());
+    const ranToo = awaitedLater(
+      owner.acquire(() => loop.runNow(), "ends by itself", "runNow")
+    );
     checks.finish(1);
     await checks.entered(2);
     checks.finish(2);
-    await Promise.all([ran, ranToo]);
-    await loop.settled();
+    await Promise.all([
+      owner.within(ran, "RERUN_RUN_NOW"),
+      owner.within(ranToo, "RERUN_RUN_NOW"),
+    ]);
+    await owner.step("RERUN_SETTLED", () => loop.settled());
 
     expect(checks.log).toEqual(["start 1", "end 1", "start 2", "end 2"]);
   });
@@ -192,16 +227,21 @@ describe("RerunLoop", () => {
     checks.fail(1, failure);
     await checks.entered(2);
     checks.finish(2);
-    await loop.settled();
+    await owner.step("RERUN_SETTLED", () => loop.settled());
 
-    expect(errors).toEqual([failure]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBe(failure);
     expect(checks.log).toEqual(["start 1", "end 1", "start 2", "end 2"]);
 
-    const ran = awaitedLater(loop.runNow());
+    const ran = awaitedLater(
+      owner.acquire(() => loop.runNow(), "ends by itself", "runNow")
+    );
     await checks.entered(3);
     checks.fail(3, failure);
-    await expect(ran).resolves.toBeUndefined();
-    expect(errors).toEqual([failure, failure]);
+    await expect(owner.within(ran, "RERUN_RUN_NOW")).resolves.toBeUndefined();
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toBe(failure);
+    expect(errors[1]).toBe(failure);
   });
 
   it("treats a check that throws before its first await as a failed pass", async () => {
@@ -215,10 +255,11 @@ describe("RerunLoop", () => {
     }, onError);
 
     expect(() => loop.request()).not.toThrow();
-    await loop.settled();
-    await loop.runNow();
+    await owner.step("RERUN_SETTLED", () => loop.settled());
+    await owner.step("RERUN_RUN_NOW", () => loop.runNow());
 
-    expect(errors).toEqual([failure]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBe(failure);
     expect(passes).toBe(2);
   });
 
@@ -230,15 +271,19 @@ describe("RerunLoop", () => {
     await checks.entered(1);
     loop.request();
     const closed = awaitedLater(
-      loop.close().then(() => checks.log.push("closed"))
+      owner.acquire(
+        () => loop.close().then(() => checks.log.push("closed")),
+        "ends by itself",
+        "close"
+      )
     );
     await vi.runAllTimersAsync();
     checks.finish(1);
-    await closed;
+    await owner.within(closed, "RERUN_CLOSE");
 
     loop.request();
-    await loop.runNow();
-    await loop.settled();
+    await owner.step("RERUN_RUN_NOW", () => loop.runNow());
+    await owner.step("RERUN_SETTLED", () => loop.settled());
 
     expect(checks.log).toEqual(["start 1", "end 1", "closed"]);
   });
@@ -257,14 +302,15 @@ describe("RerunLoop", () => {
     loop.request();
     await checks.entered(1);
     expect(checks.passes()).toBe(1);
-    const settled = awaitedLater(
-      loop.settled().then(() => checks.log.push("settled"))
+    const settled = owner.observe(
+      loop.settled().then(() => checks.log.push("settled")),
+      "the loop settling"
     );
     checks.finish(1);
     await checks.entered(2);
     await vi.runAllTimersAsync();
     checks.finish(2);
-    await settled;
+    await owner.wait(settled, "RERUN_SETTLED");
 
     expect(checks.log).toEqual([
       "start 1",
@@ -287,11 +333,11 @@ describe("RerunLoop", () => {
     checks.finish(1);
     await checks.entered(2);
     checks.finish(2);
-    await loop.settled();
+    await owner.step("RERUN_SETTLED", () => loop.settled());
     loop.request();
     await checks.entered(3);
     checks.finish(3);
-    await loop.settled();
+    await owner.step("RERUN_SETTLED", () => loop.settled());
 
     expect(checks.log).toEqual([
       "start 1",
@@ -314,13 +360,15 @@ describe("RerunLoop", () => {
     loop.request();
     await checks.entered(1);
     checks.fail(1, new Error("check failed"));
-    await loop.settled();
+    await owner.step("RERUN_SETTLED", () => loop.settled());
     loop.request();
     await checks.entered(2);
     loop.request();
-    const closed = loop.close();
+    const closed = awaitedLater(
+      owner.acquire(() => loop.close(), "ends by itself", "close")
+    );
     checks.finish(2);
-    await closed;
+    await owner.within(closed, "RERUN_CLOSE");
 
     expect(checks.log).toEqual([
       "start 1",
@@ -348,16 +396,22 @@ describe("RerunLoop", () => {
     );
 
     loop.request();
-    expect(await outcomeAfterDrain(loop.settled())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => loop.settled()))
+    ).toBe("resolved");
     expect(log.lines()).toEqual([
       [
         "[rerun-loop] onError threw while handling a failure; the failure was CHECK_FAILED and onError threw ON_ERROR_FAILED",
       ],
     ]);
 
-    expect(await outcomeAfterDrain(loop.runNow())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_RUN_NOW", () => loop.runNow()))
+    ).toBe("resolved");
     expect(passes).toBe(2);
-    expect(await outcomeAfterDrain(loop.close())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_CLOSE", () => loop.close()))
+    ).toBe("resolved");
   });
 
   it("ends the pass, hands the error to onError and serves the next request when onIdle throws", async () => {
@@ -375,13 +429,22 @@ describe("RerunLoop", () => {
     );
 
     loop.request();
-    expect(await outcomeAfterDrain(loop.settled())).toBe("resolved");
-    expect(errors).toEqual([broken]);
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => loop.settled()))
+    ).toBe("resolved");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBe(broken);
 
-    expect(await outcomeAfterDrain(loop.runNow())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_RUN_NOW", () => loop.runNow()))
+    ).toBe("resolved");
     expect(passes).toBe(2);
-    expect(errors).toEqual([broken, broken]);
-    expect(await outcomeAfterDrain(loop.close())).toBe("resolved");
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toBe(broken);
+    expect(errors[1]).toBe(broken);
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_CLOSE", () => loop.close()))
+    ).toBe("resolved");
   });
 
   it("refuses callbacks that return a promise, in the type and through onError, and still ends the pass", async () => {
@@ -394,15 +457,20 @@ describe("RerunLoop", () => {
       async () => {}
     );
     loop.request();
-    expect(await outcomeAfterDrain(loop.settled())).toBe("resolved");
-    expect(errors).toEqual([expect.any(AsyncCallbackError)]);
-    expect(await outcomeAfterDrain(loop.close())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => loop.settled()))
+    ).toBe("resolved");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toEqual(failureOf(AsyncCallbackError, {}));
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_CLOSE", () => loop.close()))
+    ).toBe("resolved");
   });
 
   it("hands the rejection of a promise a callback returned to the same report, leaving no rejection unhandled", async () => {
     const unhandled: unknown[] = [];
     const listener = (reason: unknown) => unhandled.push(reason);
-    owner.own(async () => {
+    owner.restore(() => {
       process.off("unhandledRejection", listener);
     }, "removing the unhandled rejection listener");
     process.on("unhandledRejection", listener);
@@ -417,17 +485,25 @@ describe("RerunLoop", () => {
       () => Promise.reject(idleBroken)
     );
     loop.request();
-    expect(await outcomeAfterDrain(loop.settled())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => loop.settled()))
+    ).toBe("resolved");
     const asyncReport = new RerunLoop(
       () => Promise.reject(coded("CHECK_FAILED")),
       // @ts-expect-error promise를 돌려주는 onError는 타입 검사에서 거부된다.
       () => Promise.reject(reportBroken)
     );
     asyncReport.request();
-    expect(await outcomeAfterDrain(asyncReport.settled())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(
+        owner.step("RERUN_SETTLED", () => asyncReport.settled())
+      )
+    ).toBe("resolved");
     await vi.runAllTimersAsync();
 
-    expect(errors).toEqual([expect.any(AsyncCallbackError), idleBroken]);
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toEqual(failureOf(AsyncCallbackError, {}));
+    expect(errors[1]).toBe(idleBroken);
     expect(log.lines()).toEqual([
       [
         "[rerun-loop] onError returned a promise (AsyncCallbackError); the failure it was given was CHECK_FAILED",
@@ -448,13 +524,17 @@ describe("RerunLoop", () => {
       async () => {}
     );
     loop.request();
-    expect(await outcomeAfterDrain(loop.settled())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => loop.settled()))
+    ).toBe("resolved");
     expect(log.lines()).toEqual([
       [
         "[rerun-loop] onError returned a promise (AsyncCallbackError); the failure it was given was CHECK_FAILED",
       ],
     ]);
-    expect(await outcomeAfterDrain(loop.close())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_CLOSE", () => loop.close()))
+    ).toBe("resolved");
   });
 
   it("logs the onIdle error when onError throws too, and still ends the pass", async () => {
@@ -472,7 +552,9 @@ describe("RerunLoop", () => {
     );
 
     loop.request();
-    expect(await outcomeAfterDrain(loop.close())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_CLOSE", () => loop.close()))
+    ).toBe("resolved");
     expect(log.lines()).toEqual([
       [
         "[rerun-loop] onError threw while handling a failure; the failure was ON_IDLE_FAILED and onError threw ON_ERROR_FAILED",
@@ -505,7 +587,7 @@ describe("RerunLoops", () => {
     await checks.of("a").entered(2);
     checks.of("a").finish(2);
     checks.of("b").finish(1);
-    await loops.settledAll();
+    await owner.step("RERUN_SETTLED", () => loops.settledAll());
 
     expect(checks.of("a").log).toEqual([
       "start 1",
@@ -529,18 +611,19 @@ describe("RerunLoops", () => {
     // 재실행 사이에는 쉬지 않으므로 잊지 않는다.
     expect(loops.busy("a")).toBe(true);
     checks.of("a").finish(2);
-    await loops.settled("a");
+    await owner.step("RERUN_SETTLED", () => loops.settled("a"));
     expect(loops.busy("a")).toBe(false);
 
     loops.request("a");
     expect(loops.busy("a")).toBe(true);
     await checks.of("a").entered(3);
-    const settled = awaitedLater(
-      loops.settled("a").then(() => checks.of("a").log.push("settled"))
+    const settled = owner.observe(
+      loops.settled("a").then(() => checks.of("a").log.push("settled")),
+      "the loop for a to settle"
     );
     await vi.runAllTimersAsync();
     checks.of("a").finish(3);
-    await settled;
+    await owner.wait(settled, "RERUN_SETTLED");
 
     expect(loops.busy("a")).toBe(false);
     expect(checks.of("a").log).toEqual([
@@ -568,15 +651,16 @@ describe("RerunLoops", () => {
     loops.request("a");
     await checks.of("a").entered(1);
     expect(checks.of("a").passes()).toBe(1);
-    const settled = awaitedLater(
-      loops.settled("a").then(() => checks.of("a").log.push("settled"))
+    const settled = owner.observe(
+      loops.settled("a").then(() => checks.of("a").log.push("settled")),
+      "the loop for a to settle"
     );
     checks.of("a").finish(1);
     await checks.of("a").entered(2);
     expect(loops.busy("a")).toBe(true);
     await vi.runAllTimersAsync();
     checks.of("a").finish(2);
-    await settled;
+    await owner.wait(settled, "RERUN_SETTLED");
 
     expect(loops.busy("a")).toBe(false);
     expect(checks.of("a").log).toEqual([
@@ -603,8 +687,9 @@ describe("RerunLoops", () => {
 
     loops.request("a");
     await checks.of("a").entered(1);
-    const settled = awaitedLater(
-      loops.settled("a").then(() => checks.of("a").log.push("settled"))
+    const settled = owner.observe(
+      loops.settled("a").then(() => checks.of("a").log.push("settled")),
+      "the loop for a to settle"
     );
     checks.of("a").finish(1);
     await checks.of("a").entered(2);
@@ -612,7 +697,7 @@ describe("RerunLoops", () => {
     expect(loops.busy("a")).toBe(true);
     await vi.runAllTimersAsync();
     checks.of("a").finish(2);
-    await settled;
+    await owner.wait(settled, "RERUN_SETTLED");
 
     expect(forgotten).toEqual(["a", "a"]);
     expect(loops.busy("a")).toBe(false);
@@ -629,8 +714,8 @@ describe("RerunLoops", () => {
     const checks = heldChecksByKey();
     const loops = new RerunLoops(checks.check, failures().onError);
 
-    await loops.settled("a");
-    await loops.settledAll();
+    await owner.step("RERUN_SETTLED", () => loops.settled("a"));
+    await owner.step("RERUN_SETTLED", () => loops.settledAll());
 
     expect(checks.of("a").passes()).toBe(0);
   });
@@ -638,7 +723,7 @@ describe("RerunLoops", () => {
   it("waits for every key, including one requested by another key's pass", async () => {
     const order: string[] = [];
     const aDone = gate();
-    const bEntered = gate();
+    const bEntered = owner.signal();
     const bDone = gate();
     const loops: RerunLoops = new RerunLoops(async (key) => {
       order.push(`start ${key}`);
@@ -647,21 +732,22 @@ describe("RerunLoops", () => {
         // 기다리기를 시작한 뒤에 다른 키가 생긴다(dispatcher의 자리 촉진처럼).
         loops.request("b");
       } else {
-        bEntered.resolve();
+        bEntered.fire();
         await bDone.promise;
       }
       order.push(`end ${key}`);
     }, failures().onError);
 
     loops.request("a");
-    const settled = awaitedLater(
-      loops.settledAll().then(() => order.push("settled"))
+    const settled = owner.observe(
+      loops.settledAll().then(() => order.push("settled")),
+      "the loops to settle"
     );
     aDone.resolve();
-    await bEntered.promise;
+    await owner.wait(bEntered.arrived, "RERUN_PASS_ENTERED");
     await vi.runAllTimersAsync();
     bDone.resolve();
-    await settled;
+    await owner.wait(settled, "RERUN_SETTLED");
 
     expect(order).toEqual(["start a", "start b", "end a", "end b", "settled"]);
     expect(loops.busy("a")).toBe(false);
@@ -679,9 +765,11 @@ describe("RerunLoops", () => {
     loops.request("a");
     await checks.of("a").entered(1);
     checks.of("a").fail(1, failure);
-    await loops.settled("a");
+    await owner.step("RERUN_SETTLED", () => loops.settled("a"));
 
-    expect(errors).toEqual([["a", failure]]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.[0]).toBe("a");
+    expect(errors[0]?.[1]).toBe(failure);
     expect(loops.busy("a")).toBe(false);
   });
 
@@ -695,12 +783,16 @@ describe("RerunLoops", () => {
     await checks.of("b").entered(1);
     loops.request("a");
     const closed = awaitedLater(
-      loops.close().then(() => checks.of("a").log.push("closed"))
+      owner.acquire(
+        () => loops.close().then(() => checks.of("a").log.push("closed")),
+        "ends by itself",
+        "close"
+      )
     );
     await vi.runAllTimersAsync();
     checks.of("a").finish(1);
     checks.of("b").finish(1);
-    await closed;
+    await owner.within(closed, "RERUN_CLOSE");
     loops.request("a");
     loops.request("c");
 
@@ -720,9 +812,15 @@ describe("RerunLoops", () => {
       async () => {}
     );
     loops.request("a");
-    expect(await outcomeAfterDrain(loops.settled("a"))).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(
+        owner.step("RERUN_SETTLED", () => loops.settled("a"))
+      )
+    ).toBe("resolved");
     expect(loops.busy("a")).toBe(false);
-    expect(errors).toEqual([["a", expect.any(AsyncCallbackError)]]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.[0]).toBe("a");
+    expect(errors[0]?.[1]).toEqual(failureOf(AsyncCallbackError, {}));
     expect(
       new RerunLoops(
         async () => {},
@@ -749,7 +847,11 @@ describe("RerunLoops", () => {
     );
 
     loops.request("a");
-    expect(await outcomeAfterDrain(loops.settled("a"))).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(
+        owner.step("RERUN_SETTLED", () => loops.settled("a"))
+      )
+    ).toBe("resolved");
     expect(loops.busy("a")).toBe(false);
     expect(log.lines()).toEqual([
       [
@@ -758,9 +860,15 @@ describe("RerunLoops", () => {
     ]);
 
     loops.request("a");
-    expect(await outcomeAfterDrain(loops.settledAll())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(
+        owner.step("RERUN_SETTLED", () => loops.settledAll())
+      )
+    ).toBe("resolved");
     expect(passes.get("a")).toBe(2);
-    expect(await outcomeAfterDrain(loops.close())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_CLOSE", () => loops.close()))
+    ).toBe("resolved");
   });
 
   it("forgets the key, hands the error to onError with its key and serves it again when onIdle throws", async () => {
@@ -778,13 +886,25 @@ describe("RerunLoops", () => {
     );
 
     loops.request("a");
-    expect(await outcomeAfterDrain(loops.settled("a"))).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(
+        owner.step("RERUN_SETTLED", () => loops.settled("a"))
+      )
+    ).toBe("resolved");
     expect(loops.busy("a")).toBe(false);
-    expect(errors).toEqual([["a", broken]]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.[0]).toBe("a");
+    expect(errors[0]?.[1]).toBe(broken);
 
     loops.request("a");
-    expect(await outcomeAfterDrain(loops.settledAll())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(
+        owner.step("RERUN_SETTLED", () => loops.settledAll())
+      )
+    ).toBe("resolved");
     expect(passes.get("a")).toBe(2);
-    expect(await outcomeAfterDrain(loops.close())).toBe("resolved");
+    expect(
+      await outcomeAfterDrain(owner.step("RERUN_CLOSE", () => loops.close()))
+    ).toBe("resolved");
   });
 });

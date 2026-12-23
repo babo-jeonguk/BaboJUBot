@@ -7,10 +7,21 @@ import type { AfterCommitDeps } from "../src/after-commit.ts";
 import { HeartbeatScheduler } from "../src/heartbeat.ts";
 import { unused } from "./stand-ins.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { eventuallyMs, fakeClock, neverAborted } from "./support.ts";
+import { fakeClock, neverAborted } from "./support.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 가짜 DB 경계가 붙잡은 조회에 닿기까지. */
+    PERIODIC_QUERY_ENTERED: Record<string, never>;
+    /** 직접 부른 주기 확인 하나가 끝나기까지. */
+    PERIODIC_DIRECT_CHECK: Record<string, never>;
+    /** 주기 확인 스케줄러를 닫기까지. */
+    PERIODIC_SCHEDULER_CLOSE: Record<string, never>;
+  }
+}
 
 // 첫 조회를 시험이 붙잡아 느린 확인을 만들고, 그동안 가짜 타이머(setInterval)로 주기를 여러 번 지나게 한다.
-const owner = testFolders();
+const owner = testFolders({ tier: "quick" });
 
 /** 한 시험이 보는 조회: 그 시험이 만든 db 대역(`db`)으로 받은 조회만 세고, 다음 조회 하나를 붙잡는다(`hold`). */
 type Db = ConstructorParameters<typeof HeartbeatScheduler>[0]["db"];
@@ -71,7 +82,7 @@ function watch(): Watched {
     hold: undefined,
   };
   // 되돌리기를 스케줄러보다 먼저 맡겨, 기록을 쓰는 스케줄러를 닫은 뒤에 되돌린다.
-  owner.own(async () => {
+  owner.restore(() => {
     queries.watched = undefined;
   }, "restoring the query record");
   queries.watched = watched;
@@ -82,14 +93,19 @@ function holdNext(watched: Watched) {
   const gate = owner.gate();
   const hold: Hold = { gate, heldQueries: [] };
   watched.hold = hold;
-  return { release: () => gate.open(), heldQueries: hold.heldQueries };
+  return {
+    gate,
+    release: () => gate.open(),
+    heldQueries: hold.heldQueries,
+  };
 }
 
 /** 정리의 닫기는 진행 중인 확인을 기다린다. */
 const ownedScheduler = (kind: keyof typeof schedulers, db: Db) =>
   owner.acquire(
     () => schedulers[kind](db),
-    (scheduler) => scheduler.close(),
+    (scheduler, deadline) =>
+      deadline.within(scheduler.close(), "PERIODIC_SCHEDULER_CLOSE"),
     "the periodic check scheduler"
   );
 
@@ -130,61 +146,38 @@ describe.each(["heartbeats", "compactions"] as const)(
       const watched = watch();
       fakeClock(owner, { toFake: ["setInterval", "clearInterval"] });
       const scheduler = ownedScheduler(kind, watched.db);
-      const { release, heldQueries } = holdNext(watched);
+      const { gate, release, heldQueries } = holdNext(watched);
       scheduler.start();
       vi.advanceTimersByTime(pollMs);
-      await vi.waitFor(() => expect(watched.counted[kind]).toBe(1));
+      await owner.wait(gate.arrived, "PERIODIC_QUERY_ENTERED");
+      expect(watched.counted[kind]).toBe(1);
       expect(heldQueries).toEqual([`${kind} 1`]);
       vi.advanceTimersByTime(pollMs * 4);
       release();
       // 직접 부른 확인은 부른 뒤에 시작한 확인이 끝날 때까지 기다린다. 밀린 주기와 함께 후속 확인 하나로 합쳐진다.
-      await owner.within(
-        owner.acquire(
-          () => scheduler.tick(),
-          "ends by itself",
-          "the follow-up direct check",
-          { startMs: eventuallyMs }
-        ),
-        eventuallyMs,
-        "the follow-up direct check did not end"
-      );
+      await owner.step("PERIODIC_DIRECT_CHECK", () => scheduler.tick());
       expect(watched.counted[kind]).toBe(2);
     });
 
     it("makes a direct check wait for a check that starts after the call", async () => {
       const watched = watch();
       const scheduler = ownedScheduler(kind, watched.db);
-      const { release, heldQueries } = holdNext(watched);
+      const { gate, release, heldQueries } = holdNext(watched);
       const first = awaitedLater(
-        owner.acquire(
-          () => scheduler.tick(),
-          "ends by itself",
-          "the first direct check",
-          { startMs: eventuallyMs }
-        )
+        owner.step("PERIODIC_DIRECT_CHECK", () => scheduler.tick())
       );
-      await vi.waitFor(() => expect(watched.counted[kind]).toBe(1));
+      await owner.wait(gate.arrived, "PERIODIC_QUERY_ENTERED");
+      expect(watched.counted[kind]).toBe(1);
       expect(heldQueries).toEqual([`${kind} 1`]);
       let returned = false;
       const second = awaitedLater(
-        owner.acquire(
-          () => scheduler.tick().then(() => (returned = true)),
-          "ends by itself",
-          "the second direct check",
-          { startMs: eventuallyMs }
+        owner.step("PERIODIC_DIRECT_CHECK", () =>
+          scheduler.tick().then(() => (returned = true))
         )
       );
       release();
-      await owner.within(
-        first,
-        eventuallyMs,
-        "the first direct check did not end"
-      );
-      await owner.within(
-        second,
-        eventuallyMs,
-        "the second direct check did not end"
-      );
+      await first;
+      await second;
       expect(returned).toBe(true);
       expect(watched.counted[kind]).toBe(2);
     });

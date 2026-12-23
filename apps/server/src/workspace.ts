@@ -43,16 +43,69 @@ type PinnedRead =
   | { ok: true; parts: string[]; bytes: Buffer }
   | { ok: false; refusal: ArtifactFileRefusal };
 
-/** 다른 조직의 폴더를 잘못 쓰지 않도록 실행을 멈춘다. */
-export class WorkspaceIdentityError extends Error {}
+type WorkspaceIdentityDetail =
+  | { code: "READER_IDENTITY_UNCONFIRMED" }
+  | { code: "MARK_MISMATCH" | "MARK_MISSING"; file: string }
+  | {
+      code: "MARK_READ_BLOCKED" | "MARK_WRITE_BLOCKED";
+      file: string;
+      errno: string;
+    };
+
+function identityMessage(detail: WorkspaceIdentityDetail) {
+  switch (detail.code) {
+    case "READER_IDENTITY_UNCONFIRMED":
+      return "조직 폴더가 이 조직의 것으로 확인되지 않아 파일을 읽지 않았습니다. 조직 폴더가 옮겨지거나 링크로 바뀌었는지 확인해 주세요.";
+    case "MARK_MISMATCH":
+      return `조직 폴더의 표식이 이 조직과 다릅니다. 다른 조직의 폴더가 옮겨졌는지 ${detail.file}을 확인해 주세요.`;
+    case "MARK_MISSING":
+      return `조직 폴더에 표식이 없습니다. 이 조직의 폴더가 맞는지 확인하고 ${detail.file}을 복원해 주세요.`;
+    case "MARK_READ_BLOCKED":
+    case "MARK_WRITE_BLOCKED":
+      return `조직 폴더의 표식을 ${detail.code === "MARK_READ_BLOCKED" ? "읽을" : "쓸"} 수 없습니다(${detail.errno}). ${detail.file}의 경로와 권한을 확인해 주세요.`;
+  }
+}
+
+/** 다른 조직의 폴더를 잘못 쓰지 않도록 실행을 멈춘다. 문구는 실행 시도의 실패 원인으로 그대로 보인다. */
+export class WorkspaceIdentityError extends Error {
+  override readonly name = "WorkspaceIdentityError";
+  readonly code: WorkspaceIdentityDetail["code"];
+  readonly detail: WorkspaceIdentityDetail;
+  constructor(detail: WorkspaceIdentityDetail, options?: ErrorOptions) {
+    super(identityMessage(detail), options);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
 
 /** 원본 오류는 원인으로 남겨 서버 기록에 보인다. */
-function identityBlocked(action: string, file: string, error: unknown) {
-  const code = (error as NodeJS.ErrnoException).code ?? "unknown";
-  return new WorkspaceIdentityError(
-    `조직 폴더의 표식을 ${action} 수 없습니다(${code}). ${file}의 경로와 권한을 확인해 주세요.`,
-    { cause: error }
-  );
+function identityBlocked(
+  code: "MARK_READ_BLOCKED" | "MARK_WRITE_BLOCKED",
+  file: string,
+  error: unknown
+) {
+  const errno = (error as NodeJS.ErrnoException).code ?? "unknown";
+  return new WorkspaceIdentityError({ code, file, errno }, { cause: error });
+}
+
+type PinnedReaderDetail = {
+  code: "STOPPED";
+  stoppedBy: "limit" | "aborted" | "output";
+  signal: NodeJS.Signals | null;
+};
+
+/** 파일을 읽는 프로세스를 상한으로 껐다. 서버 쪽 문제다. */
+export class PinnedReaderFailure extends Error {
+  override readonly name = "PinnedReaderFailure";
+  readonly code: PinnedReaderDetail["code"];
+  readonly detail: PinnedReaderDetail;
+  constructor(detail: PinnedReaderDetail) {
+    super(
+      `file reader was stopped at its ${detail.stoppedBy} limit${detail.signal ? ` (signal ${detail.signal})` : ""}`
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
 }
 
 /** 파일을 읽는 프로세스가 이 상한에 닿으면 그 트리를 끄고 끝난 것을 확인한 뒤 서버 쪽 문제로 던진다. */
@@ -75,9 +128,11 @@ async function readPinned(start: string, args: string[]): Promise<PinnedRead> {
       cause: run.error,
     });
   if (run.stopped)
-    throw new Error(
-      `file reader was stopped at its ${run.stopped} limit${run.signal ? ` (signal ${run.signal})` : ""}`
-    );
+    throw new PinnedReaderFailure({
+      code: "STOPPED",
+      stoppedBy: run.stopped,
+      signal: run.signal,
+    });
   if (run.code === 0) {
     const at = run.stdout.indexOf(0x0a);
     const parts = orIfUnreadable(
@@ -95,9 +150,7 @@ async function readPinned(start: string, args: string[]): Promise<PinnedRead> {
   if (run.code === null)
     throw new Error(`file reader ended by ${run.signal ?? "an unknown cause"}`);
   if (run.code === readerExit.identity)
-    throw new WorkspaceIdentityError(
-      "조직 폴더가 이 조직의 것으로 확인되지 않아 파일을 읽지 않았습니다. 조직 폴더가 옮겨지거나 링크로 바뀌었는지 확인해 주세요."
-    );
+    throw new WorkspaceIdentityError({ code: "READER_IDENTITY_UNCONFIRMED" });
   const refusal = readerRefusals[run.code];
   // 알려진 거부 코드가 아니면 파일 문제가 아니라 서버 쪽 문제다.
   if (!refusal) throw new Error("artifact file could not be read");
@@ -129,14 +182,10 @@ export class Workspaces {
       return;
     }
     if (claimed !== undefined)
-      throw new WorkspaceIdentityError(
-        `조직 폴더의 표식이 이 조직과 다릅니다. 다른 조직의 폴더가 옮겨졌는지 ${file}을 확인해 주세요.`
-      );
+      throw new WorkspaceIdentityError({ code: "MARK_MISMATCH", file });
     const folder = path.dirname(file);
     if (recorded && (await exists(folder)))
-      throw new WorkspaceIdentityError(
-        `조직 폴더에 표식이 없습니다. 이 조직의 폴더가 맞는지 확인하고 ${file}을 복원해 주세요.`
-      );
+      throw new WorkspaceIdentityError({ code: "MARK_MISSING", file });
     // 처음 쓰는 폴더이거나 폴더가 통째로 없어 다른 조직과 헷갈릴 일이 없다. 한 번에 나타나게 쓴다.
     try {
       await mkdir(folder, { recursive: true });
@@ -146,7 +195,7 @@ export class Workspaces {
         { mode: 0o600 }
       );
     } catch (e) {
-      throw identityBlocked("쓸", file, e);
+      throw identityBlocked("MARK_WRITE_BLOCKED", file, e);
     }
     await recordWorkspaceIdentity(this.db, id, new Date());
   }
@@ -259,13 +308,13 @@ async function readIdentity(file: string) {
   try {
     opened = await openRegularFile(file);
   } catch (e) {
-    throw identityBlocked("읽을", file, e);
+    throw identityBlocked("MARK_READ_BLOCKED", file, e);
   }
   if (opened === "missing") return undefined;
   if (opened === "not-regular") return null;
   if (opened === "changed")
     throw identityBlocked(
-      "읽을",
+      "MARK_READ_BLOCKED",
       file,
       Object.assign(new Error("the mark changed while it was opened"), {
         code: "changed",
@@ -296,7 +345,7 @@ async function readIdentity(file: string) {
       : null;
   } catch (e) {
     if (e instanceof SyntaxError) return null;
-    throw identityBlocked("읽을", file, e);
+    throw identityBlocked("MARK_READ_BLOCKED", file, e);
   } finally {
     await continueAfterFailure(
       () => handle.close(),
@@ -314,6 +363,6 @@ async function exists(target: string) {
     return true;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw identityBlocked("읽을", target, e);
+    throw identityBlocked("MARK_READ_BLOCKED", target, e);
   }
 }

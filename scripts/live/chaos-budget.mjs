@@ -41,7 +41,21 @@ export const sceneRunCap = (sceneId) =>
 
 const readyReuseMs = 60_000;
 
-export class LaunchRefused extends Error {}
+/**
+ * @typedef {{ code: "LIVE_PERMISSION_REQUIRED" | "LIVE_IN_CI" | "RECORD_FORBIDDEN" | "NO_SCENES" } | BudgetRefusal
+ *   | { code: "UNKNOWN_FLAG", flag: string } | { code: "UNKNOWN_SCENE", scene: string }
+ *   | { code: "MODEL_OVERRIDE_FORBIDDEN", variable: string }} LaunchRefusal
+ */
+
+export class LaunchRefused extends Error {
+  name = "LaunchRefused";
+  /** @param {LaunchRefusal} detail @param {string} message */
+  constructor(detail, message) {
+    super(message);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
 
 export function inCi(env) {
   return ["CI", "GITHUB_ACTIONS", "BUILDKITE", "GITLAB_CI"].some((name) => {
@@ -52,15 +66,24 @@ export function inCi(env) {
   });
 }
 
-export function readMaxLiveRuns(value) {
+/** @typedef {{ code: "BUDGET_NOT_INTEGER", value: string } | { code: "BUDGET_OUT_OF_RANGE", value: number, min: number, max: number }} BudgetRefusal */
+
+function readMaxLiveRuns(value) {
   if (value === undefined || value === "") return limits.maxLiveRuns;
   if (!/^\d+$/.test(value.trim()))
     throw new LaunchRefused(
+      { code: "BUDGET_NOT_INTEGER", value },
       `BABOJUBOT_CHAOS_MAX_LIVE_RUNS must be a whole number from 1 to ${limits.maxLiveRuns}, got "${value}"`
     );
   const n = Number(value.trim());
   if (n < 1 || n > limits.maxLiveRuns)
     throw new LaunchRefused(
+      {
+        code: "BUDGET_OUT_OF_RANGE",
+        value: n,
+        min: 1,
+        max: limits.maxLiveRuns,
+      },
       `BABOJUBOT_CHAOS_MAX_LIVE_RUNS must be from 1 to ${limits.maxLiveRuns}, got ${n}`
     );
   return n;
@@ -70,17 +93,23 @@ export function parseLaunch(argv, env, knownScenes) {
   const flags = new Set(argv.filter((arg) => !arg.startsWith("--scenes=")));
   for (const flag of flags)
     if (flag !== "--allow-live")
-      throw new LaunchRefused(
-        flag === "--record"
-          ? "--record is not allowed: the chaos harness keeps metadata only"
-          : `unknown argument ${flag}`
-      );
+      throw flag === "--record"
+        ? new LaunchRefused(
+            { code: "RECORD_FORBIDDEN" },
+            "--record is not allowed: the chaos harness keeps metadata only"
+          )
+        : new LaunchRefused(
+            { code: "UNKNOWN_FLAG", flag },
+            `unknown argument ${flag}`
+          );
   if (!flags.has("--allow-live"))
     throw new LaunchRefused(
+      { code: "LIVE_PERMISSION_REQUIRED" },
       "Live model calls need --allow-live. They use subscription quota or cost."
     );
   if (inCi(env))
     throw new LaunchRefused(
+      { code: "LIVE_IN_CI" },
       "Live model calls are refused in CI even with --allow-live."
     );
   const sceneArg = argv.find((arg) => arg.startsWith("--scenes="));
@@ -93,11 +122,16 @@ export function parseLaunch(argv, env, knownScenes) {
     : [...knownScenes];
   for (const id of scenes)
     if (!knownScenes.includes(id))
-      throw new LaunchRefused(`unknown scene "${id}"`);
-  if (!scenes.length) throw new LaunchRefused("no scene selected");
+      throw new LaunchRefused(
+        { code: "UNKNOWN_SCENE", scene: id },
+        `unknown scene "${id}"`
+      );
+  if (!scenes.length)
+    throw new LaunchRefused({ code: "NO_SCENES" }, "no scene selected");
   for (const name of ["BABOJUBOT_CHAOS_MODEL", "BABOJUBOT_CHAOS_ALT_MODEL"])
     if (env[name]?.trim())
       throw new LaunchRefused(
+        { code: "MODEL_OVERRIDE_FORBIDDEN", variable: name },
         `${name} is not supported: the harness cannot confirm that a chosen model is free, so it uses the product's free-model choice only`
       );
   return {

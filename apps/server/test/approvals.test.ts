@@ -25,10 +25,16 @@ import {
 import { describe, expect, it } from "vitest";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
-import { createSteps } from "./scenarios.ts";
-import { serveTest, serverTestMs, type ServedTest } from "./support.ts";
+import { allOwned, serveTest, type ServedTest } from "./support.ts";
 
-const owner = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 예전 조직 fixture를 DB에 쓰기까지. */
+    APPROVALS_STATE_WRITE: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "process" });
 
 const harnessDir = path.resolve(import.meta.dirname, "../../../harness");
 const library = (file: string) =>
@@ -201,394 +207,372 @@ function helpers(t: ServedTest) {
 }
 
 describe("goal and initial research approval", () => {
-  it(
-    "approving starts research with the proposed workers, their own library copies, the organization's template copy and a woken Lead",
-    async () => {
-      const lead = leadRuns(proposeScript);
-      const t = await serveTest(owner, { runtime: lead.runtime });
-      const {
-        createOrganization,
-        organization,
-        approvals,
-        approval,
-        get,
-        decide,
-        instructions,
-        events,
-      } = helpers(t);
-      const org = await createOrganization("승인 조직");
+  it("approving starts research with the proposed workers, their own library copies, the organization's template copy and a woken Lead", async () => {
+    const lead = leadRuns(proposeScript);
+    const t = await serveTest(owner, { runtime: lead.runtime });
+    const {
+      createOrganization,
+      organization,
+      approvals,
+      approval,
+      get,
+      decide,
+      instructions,
+      events,
+    } = helpers(t);
+    const org = await createOrganization("승인 조직");
 
-      expect(lead.requests[0]!.wakeReasons).toEqual([
-        expect.objectContaining({ kind: "organization_created" }),
-      ]);
-      expect(lead.requests[0]!.context.organization).toMatchObject({
-        stage: "planning",
+    expect(lead.requests[0]!.wakeReasons).toEqual([
+      expect.objectContaining({ kind: "organization_created" }),
+    ]);
+    expect(lead.requests[0]!.context.organization).toMatchObject({
+      stage: "planning",
+      ...goal,
+    });
+    expect(await organization(org.id)).toMatchObject({
+      stage: "awaiting_approval",
+      ...goal,
+    });
+    const [summary] = await approvals(org.id);
+    const requested = await approval(org.id, summary!.id);
+    expect(requested).toMatchObject({
+      kind: "initial_research",
+      status: "pending",
+      requestedByAgentId: org.lead.id,
+      previousApprovalId: null,
+      decisionNote: null,
+      proposal: {
         ...goal,
-      });
-      expect(await organization(org.id)).toMatchObject({
-        stage: "awaiting_approval",
-        ...goal,
-      });
-      const [summary] = await approvals(org.id);
-      const requested = await approval(org.id, summary!.id);
-      expect(requested).toMatchObject({
-        kind: "initial_research",
-        status: "pending",
-        requestedByAgentId: org.lead.id,
-        previousApprovalId: null,
-        decisionNote: null,
-        proposal: {
-          ...goal,
-          plan: proposal.plan,
-          environment: proposal.environment,
-          template: {
-            name: "basic-research",
-            source: "templates/basic-research/template.json",
-          },
+        plan: proposal.plan,
+        environment: proposal.environment,
+        template: {
+          name: "basic-research",
+          source: "templates/basic-research/template.json",
         },
-      });
-      if (requested.kind !== "initial_research")
-        throw new Error(requested.kind);
-      expect(requested.proposal.team).toEqual([
-        expect.objectContaining({
-          role: "researcher",
-          label: "연구원",
-          count: 2,
-        }),
-      ]);
-      expect(
-        inboxSchema
-          .parse(await get("/api/inbox"))
-          .map((i) => i.kind === "approval" && i.approval.id)
-      ).toEqual([summary!.id]);
+      },
+    });
+    if (requested.kind !== "initial_research") throw new Error(requested.kind);
+    expect(requested.proposal.team).toEqual([
+      expect.objectContaining({
+        role: "researcher",
+        label: "연구원",
+        count: 2,
+      }),
+    ]);
+    expect(
+      inboxSchema
+        .parse(await get("/api/inbox"))
+        .map((i) => i.kind === "approval" && i.approval.id)
+    ).toEqual([summary!.id]);
 
-      const res = await decide(org.id, summary!.id, { decision: "approve" });
-      expect(res.status).toBe(200);
-      expect(approvalSchema.parse(res.body)).toMatchObject({
-        status: "approved",
-        decidedAt: expect.any(String),
-      });
-      await t.drain();
+    const res = await decide(org.id, summary!.id, { decision: "approve" });
+    expect(res.status).toBe(200);
+    expect(approvalSchema.parse(res.body)).toMatchObject({
+      status: "approved",
+      decidedAt: expect.any(String),
+    });
+    await t.drain();
 
-      const after = await organization(org.id);
-      expect(after.stage).toBe("researching");
-      const workers = after.agents.filter((a) => a.role === "worker");
-      expect(workers.map((w) => w.name)).toEqual(["연구원 1", "연구원 2"]);
+    const after = await organization(org.id);
+    expect(after.stage).toBe("researching");
+    const workers = after.agents.filter((a) => a.role === "worker");
+    expect(workers.map((w) => w.name)).toEqual(["연구원 1", "연구원 2"]);
 
-      const libraryFiles = [
-        ["AGENTS.md", "roles/researcher/AGENTS.md", "role"],
-        ["SOUL.md", "roles/researcher/SOUL.md", "soul"],
-        [
-          "skills/record-research-node/SKILL.md",
-          "skills/record-research-node/SKILL.md",
-          "skill",
-        ],
-      ] as const;
-      const [first, second] = await Promise.all(
-        workers.map((w) => instructions(org.id, w.id))
+    const libraryFiles = [
+      ["AGENTS.md", "roles/researcher/AGENTS.md", "role"],
+      ["SOUL.md", "roles/researcher/SOUL.md", "soul"],
+      [
+        "skills/record-research-node/SKILL.md",
+        "skills/record-research-node/SKILL.md",
+        "skill",
+      ],
+    ] as const;
+    const [first, second] = await allOwned(
+      workers.map((w) => instructions(org.id, w.id))
+    );
+    for (const [worker, own] of [
+      [workers[0]!, first!],
+      [workers[1]!, second!],
+    ] as const) {
+      expect(own.copies.map((c) => [c.path, c.source, c.kind])).toEqual(
+        libraryFiles
       );
-      for (const [worker, own] of [
-        [workers[0]!, first!],
-        [workers[1]!, second!],
-      ] as const) {
-        expect(own.copies.map((c) => [c.path, c.source, c.kind])).toEqual(
-          libraryFiles
-        );
-        for (const copy of own.copies) {
-          expect(copy.agentId).toBe(worker.id);
-          expect(copy.content).toBe(library(copy.source));
-        }
+      for (const copy of own.copies) {
+        expect(copy.agentId).toBe(worker.id);
+        expect(copy.content).toBe(library(copy.source));
       }
-      // 같은 Role의 두 작업자는 같은 내용의 서로 다른 사본을 가진다.
-      const ids = [...first!.copies, ...second!.copies].map((c) => c.id);
-      expect(new Set(ids).size).toBe(6);
-      expect(first!.bundleVersion).toMatch(/^sha256:/);
-      expect(first!.bundleVersion).toBe(second!.bundleVersion);
+    }
+    // 같은 Role의 두 작업자는 같은 내용의 서로 다른 사본을 가진다.
+    const ids = [...first!.copies, ...second!.copies].map((c) => c.id);
+    expect(new Set(ids).size).toBe(6);
+    expect(first!.bundleVersion).toMatch(/^sha256:/);
+    expect(first!.bundleVersion).toBe(second!.bundleVersion);
 
-      const template = flowTemplateCopySchema.parse(
-        await get(`/api/organizations/${org.id}/flow-template`)
-      );
-      expect(template).toMatchObject({
-        organizationId: org.id,
+    const template = flowTemplateCopySchema.parse(
+      await get(`/api/organizations/${org.id}/flow-template`)
+    );
+    expect(template).toMatchObject({
+      organizationId: org.id,
+      approvalId: summary!.id,
+      name: "basic-research",
+      ...JSON.parse(library("templates/basic-research/template.json")),
+    });
+
+    const decisionRun = lead.requests.at(-1)!;
+    expect(decisionRun.identity.agentId).toBe(org.lead.id);
+    expect(decisionRun.wakeReasons).toEqual([
+      expect.objectContaining({
+        kind: "approval_decision",
         approvalId: summary!.id,
-        name: "basic-research",
-        ...JSON.parse(library("templates/basic-research/template.json")),
-      });
+        decision: "approve",
+        note: null,
+      }),
+    ]);
+    expect(decisionRun.context.organization).toMatchObject({
+      stage: "researching",
+      ...goal,
+    });
 
-      const decisionRun = lead.requests.at(-1)!;
-      expect(decisionRun.identity.agentId).toBe(org.lead.id);
-      expect(decisionRun.wakeReasons).toEqual([
-        expect.objectContaining({
-          kind: "approval_decision",
+    const decided = (await events(org.id)).filter(
+      (e) => e.type === "approval.decided"
+    );
+    expect(decided).toEqual([
+      expect.objectContaining({
+        organizationId: org.id,
+        payload: {
           approvalId: summary!.id,
+          kind: "initial_research",
+          by: "owner",
           decision: "approve",
           note: null,
-        }),
-      ]);
-      expect(decisionRun.context.organization).toMatchObject({
-        stage: "researching",
-        ...goal,
-      });
+          stage: "researching",
+          createdAgentIds: workers.map((w) => w.id),
+          wokenAgentId: org.lead.id,
+        },
+      }),
+    ]);
+    const [kept] = inboxSchema.parse(await get("/api/inbox"));
+    expect(kept).toMatchObject({
+      kind: "approval",
+      read: true,
+      archived: false,
+      approval: { id: summary!.id, status: "approved" },
+    });
+    expect(needsAttention(kept!)).toBe(false);
+  });
 
-      const decided = (await events(org.id)).filter(
-        (e) => e.type === "approval.decided"
-      );
-      expect(decided).toEqual([
-        expect.objectContaining({
-          organizationId: org.id,
-          payload: {
-            approvalId: summary!.id,
-            kind: "initial_research",
-            by: "owner",
-            decision: "approve",
-            note: null,
-            stage: "researching",
-            createdAgentIds: workers.map((w) => w.id),
-            wokenAgentId: org.lead.id,
-          },
-        }),
-      ]);
-      const [kept] = inboxSchema.parse(await get("/api/inbox"));
-      expect(kept).toMatchObject({
-        kind: "approval",
-        read: true,
-        archived: false,
-        approval: { id: summary!.id, status: "approved" },
-      });
-      expect(needsAttention(kept!)).toBe(false);
-    },
-    serverTestMs(createSteps + 11)
-  );
+  it("gives a new organization's Lead its own Role, Soul and Skill copies from the library and runs it with that bundle", async () => {
+    const lead = leadRuns();
+    const t = await serveTest(owner, { runtime: lead.runtime });
+    const { createOrganization, instructions, get, say } = helpers(t);
+    const a = await createOrganization("Lead 사본 A");
+    const b = await createOrganization("Lead 사본 B");
 
-  it(
-    "gives a new organization's Lead its own Role, Soul and Skill copies from the library and runs it with that bundle",
-    async () => {
-      const lead = leadRuns();
-      const t = await serveTest(owner, { runtime: lead.runtime });
-      const { createOrganization, instructions, get, say } = helpers(t);
-      const a = await createOrganization("Lead 사본 A");
-      const b = await createOrganization("Lead 사본 B");
+    const own = await instructions(a.id, a.lead.id);
+    expect(own.copies.map((c) => [c.path, c.source, c.kind])).toEqual([
+      ["AGENTS.md", "roles/lead/AGENTS.md", "role"],
+      ["SOUL.md", "roles/lead/SOUL.md", "soul"],
+      [
+        "skills/check-research-environment/SKILL.md",
+        "skills/check-research-environment/SKILL.md",
+        "skill",
+      ],
+    ]);
+    for (const copy of own.copies)
+      expect(copy.content).toBe(library(copy.source));
+    const other = await instructions(b.id, b.lead.id);
+    expect(other.copies.map((c) => c.id)).not.toContain(own.copies[0]!.id);
 
-      const own = await instructions(a.id, a.lead.id);
-      expect(own.copies.map((c) => [c.path, c.source, c.kind])).toEqual([
-        ["AGENTS.md", "roles/lead/AGENTS.md", "role"],
-        ["SOUL.md", "roles/lead/SOUL.md", "soul"],
-        [
-          "skills/check-research-environment/SKILL.md",
-          "skills/check-research-environment/SKILL.md",
-          "skill",
-        ],
-      ]);
-      for (const copy of own.copies)
-        expect(copy.content).toBe(library(copy.source));
-      const other = await instructions(b.id, b.lead.id);
-      expect(other.copies.map((c) => c.id)).not.toContain(own.copies[0]!.id);
+    expect(
+      await get(`/api/organizations/${a.id}/agents/${a.lead.id}`)
+    ).toMatchObject({ instructionsBundleVersion: own.bundleVersion });
+    await say(a.id, "안녕");
+    await t.drain();
+    expect(lead.requests[0]).toMatchObject({
+      instructionsBundleVersion: own.bundleVersion,
+      instructions: own.copies.map(({ path, content }) => ({
+        path,
+        content,
+      })),
+    });
+    const crossLead = await t.request(
+      "GET",
+      `/api/organizations/${a.id}/agents/${b.lead.id}/instructions`
+    );
+    expect({ status: crossLead.status, body: crossLead.body }).toEqual({
+      status: 404,
+      body: { error: { code: "not_found" } },
+    });
+  });
 
-      expect(
-        await get(`/api/organizations/${a.id}/agents/${a.lead.id}`)
-      ).toMatchObject({ instructionsBundleVersion: own.bundleVersion });
-      await say(a.id, "안녕");
-      await t.drain();
-      expect(lead.requests[0]).toMatchObject({
-        instructionsBundleVersion: own.bundleVersion,
-        instructions: own.copies.map(({ path, content }) => ({
-          path,
-          content,
-        })),
-      });
-      expect(
-        (
-          await t.request(
-            "GET",
-            `/api/organizations/${a.id}/agents/${b.lead.id}/instructions`
-          )
-        ).status
-      ).toBe(404);
-    },
-    serverTestMs(2 * createSteps + 6)
-  );
-
-  it(
-    "refuses re-recording the goal, task creation and worker addition while planning, records each refusal and changes nothing",
-    async () => {
-      const lead = leadRuns({
-        steps: [
-          {
-            do: "call",
-            tool: "record_goal",
-            input: () => ({
-              goal: "다른 목표",
-              completionCriteria: "다른 기준",
-            }),
-            allowRefusal: true,
-          },
-          {
-            do: "call",
-            tool: "create_task",
-            input: () => ({ title: "x" }),
-            allowRefusal: true,
-          },
-          {
-            do: "call",
-            tool: "add_worker",
-            input: () => ({ role: "researcher" }),
-            allowRefusal: true,
-          },
-        ],
-      });
-      const t = await serveTest(owner, { runtime: lead.runtime });
-      const { createOrganization, organization, get } = helpers(t);
-      const org = await createOrganization("계획 조직");
-
-      expect(lead.states[0]!.calls).toEqual([
-        { tool: "record_goal", ok: false, status: 409, code: "stage_closed" },
-        { tool: "create_task", ok: false, status: 409, code: "stage_closed" },
-        { tool: "add_worker", ok: false, status: 409, code: "stage_closed" },
-      ]);
-      const after = await organization(org.id);
-      expect(after).toMatchObject({ stage: "planning", ...goal });
-      expect(after.agents).toHaveLength(1);
-      const [run] = runSummaryListSchema.parse(
-        await get(`/api/organizations/${org.id}/runs`)
-      );
-      expect(run!.status).toBe("completed");
-      const refusals = runDetailSchema
-        .parse(await get(`/api/organizations/${org.id}/runs/${run!.id}`))
-        .transcript.filter((e) => e.type === "tool.refused");
-      expect(refusals.map((e) => e.payload)).toEqual([
+  it("refuses re-recording the goal, task creation and worker addition while planning, records each refusal and changes nothing", async () => {
+    const lead = leadRuns({
+      steps: [
         {
-          runId: run!.id,
-          agentId: org.lead.id,
+          do: "call",
           tool: "record_goal",
-          stage: "planning",
-          reason: "stage",
+          input: () => ({
+            goal: "다른 목표",
+            completionCriteria: "다른 기준",
+          }),
+          allowRefusal: true,
         },
         {
-          runId: run!.id,
-          agentId: org.lead.id,
+          do: "call",
           tool: "create_task",
-          stage: "planning",
-          reason: "stage",
+          input: () => ({ title: "x" }),
+          allowRefusal: true,
         },
         {
-          runId: run!.id,
-          agentId: org.lead.id,
+          do: "call",
           tool: "add_worker",
-          stage: "planning",
-          reason: "stage",
+          input: () => ({ role: "researcher" }),
+          allowRefusal: true,
         },
-      ]);
-    },
-    serverTestMs(createSteps + 3)
-  );
+      ],
+    });
+    const t = await serveTest(owner, { runtime: lead.runtime });
+    const { createOrganization, organization, get } = helpers(t);
+    const org = await createOrganization("계획 조직");
 
-  it(
-    "refuses an initial request without proposed criteria when the owner left them empty, and fixes the Lead's proposal as the criteria on approval",
-    async () => {
-      const lead = leadRuns({
-        steps: [
-          {
-            do: "call",
-            tool: "request_initial_approval",
-            input: () => proposal,
-            allowRefusal: true,
-          },
-          {
-            do: "call",
-            tool: "request_initial_approval",
-            input: () => ({
-              ...proposal,
-              completionCriteria: "Lead가 제안한 기준",
-            }),
-          },
-        ],
-      });
-      const t = await serveTest(owner, { runtime: lead.runtime });
-      const {
-        createOrganization,
-        organization,
-        approvals,
-        approval,
-        decide,
-        events,
-      } = helpers(t);
-      const org = await createOrganization("기준 제안 조직", null);
+    expect(lead.states[0]!.calls).toEqual([
+      { tool: "record_goal", ok: false, status: 409, code: "stage_closed" },
+      { tool: "create_task", ok: false, status: 409, code: "stage_closed" },
+      { tool: "add_worker", ok: false, status: 409, code: "stage_closed" },
+    ]);
+    const after = await organization(org.id);
+    expect(after).toMatchObject({ stage: "planning", ...goal });
+    expect(after.agents).toHaveLength(1);
+    const [run] = runSummaryListSchema.parse(
+      await get(`/api/organizations/${org.id}/runs`)
+    );
+    expect(run!.status).toBe("completed");
+    const refusals = runDetailSchema
+      .parse(await get(`/api/organizations/${org.id}/runs/${run!.id}`))
+      .transcript.filter((e) => e.type === "tool.refused");
+    expect(refusals.map((e) => e.payload)).toEqual([
+      {
+        runId: run!.id,
+        agentId: org.lead.id,
+        tool: "record_goal",
+        stage: "planning",
+        reason: "stage",
+      },
+      {
+        runId: run!.id,
+        agentId: org.lead.id,
+        tool: "create_task",
+        stage: "planning",
+        reason: "stage",
+      },
+      {
+        runId: run!.id,
+        agentId: org.lead.id,
+        tool: "add_worker",
+        stage: "planning",
+        reason: "stage",
+      },
+    ]);
+  });
 
-      expect(lead.states[0]!.calls[0]).toEqual({
+  it("refuses an initial request without proposed criteria when the owner left them empty, and fixes the Lead's proposal as the criteria on approval", async () => {
+    const lead = leadRuns({
+      steps: [
+        {
+          do: "call",
+          tool: "request_initial_approval",
+          input: () => proposal,
+          allowRefusal: true,
+        },
+        {
+          do: "call",
+          tool: "request_initial_approval",
+          input: () => ({
+            ...proposal,
+            completionCriteria: "Lead가 제안한 기준",
+          }),
+        },
+      ],
+    });
+    const t = await serveTest(owner, { runtime: lead.runtime });
+    const {
+      createOrganization,
+      organization,
+      approvals,
+      approval,
+      decide,
+      events,
+    } = helpers(t);
+    const org = await createOrganization("기준 제안 조직", null);
+
+    expect(lead.states[0]!.calls[0]).toEqual({
+      tool: "request_initial_approval",
+      ok: false,
+      status: 422,
+      code: "completion_criteria_required",
+    });
+    expect(await organization(org.id)).toMatchObject({
+      stage: "awaiting_approval",
+      goal: goal.goal,
+      completionCriteria: null,
+    });
+    const [summary, ...others] = await approvals(org.id);
+    expect(others).toEqual([]);
+    expect(await approval(org.id, summary!.id)).toMatchObject({
+      proposal: {
+        goal: goal.goal,
+        completionCriteria: "Lead가 제안한 기준",
+        completionCriteriaProposed: true,
+      },
+    });
+
+    const res = await decide(org.id, summary!.id, { decision: "approve" });
+    expect(res.status).toBe(200);
+    await t.drain();
+    expect(await organization(org.id)).toMatchObject({
+      stage: "researching",
+      completionCriteria: "Lead가 제안한 기준",
+    });
+    expect(
+      (await events(org.id)).find((e) => e.type === "approval.decided")?.payload
+    ).toMatchObject({
+      decision: "approve",
+      completionCriteria: "Lead가 제안한 기준",
+    });
+    expect(lead.requests.at(-1)!.context.organization).toMatchObject({
+      completionCriteria: "Lead가 제안한 기준",
+    });
+  });
+
+  it("does not let the Lead replace the owner's criteria through the initial request", async () => {
+    const lead = leadRuns({
+      steps: [
+        {
+          do: "call",
+          tool: "request_initial_approval",
+          input: () => ({ ...proposal, completionCriteria: "Lead 기준" }),
+          allowRefusal: true,
+        },
+      ],
+    });
+    const t = await serveTest(owner, { runtime: lead.runtime });
+    const { createOrganization, organization, approvals } = helpers(t);
+    const org = await createOrganization("사용자 기준 조직");
+
+    expect(lead.states[0]!.calls).toEqual([
+      {
         tool: "request_initial_approval",
         ok: false,
-        status: 422,
-        code: "completion_criteria_required",
-      });
-      expect(await organization(org.id)).toMatchObject({
-        stage: "awaiting_approval",
-        goal: goal.goal,
-        completionCriteria: null,
-      });
-      const [summary, ...others] = await approvals(org.id);
-      expect(others).toEqual([]);
-      expect(await approval(org.id, summary!.id)).toMatchObject({
-        proposal: {
-          goal: goal.goal,
-          completionCriteria: "Lead가 제안한 기준",
-          completionCriteriaProposed: true,
-        },
-      });
-
-      const res = await decide(org.id, summary!.id, { decision: "approve" });
-      expect(res.status).toBe(200);
-      await t.drain();
-      expect(await organization(org.id)).toMatchObject({
-        stage: "researching",
-        completionCriteria: "Lead가 제안한 기준",
-      });
-      expect(
-        (await events(org.id)).find((e) => e.type === "approval.decided")
-          ?.payload
-      ).toMatchObject({
-        decision: "approve",
-        completionCriteria: "Lead가 제안한 기준",
-      });
-      expect(lead.requests.at(-1)!.context.organization).toMatchObject({
-        completionCriteria: "Lead가 제안한 기준",
-      });
-    },
-    serverTestMs(createSteps + 7)
-  );
-
-  it(
-    "does not let the Lead replace the owner's criteria through the initial request",
-    async () => {
-      const lead = leadRuns({
-        steps: [
-          {
-            do: "call",
-            tool: "request_initial_approval",
-            input: () => ({ ...proposal, completionCriteria: "Lead 기준" }),
-            allowRefusal: true,
-          },
-        ],
-      });
-      const t = await serveTest(owner, { runtime: lead.runtime });
-      const { createOrganization, organization, approvals } = helpers(t);
-      const org = await createOrganization("사용자 기준 조직");
-
-      expect(lead.states[0]!.calls).toEqual([
-        {
-          tool: "request_initial_approval",
-          ok: false,
-          status: 409,
-          code: "completion_criteria_set",
-        },
-      ]);
-      expect(await organization(org.id)).toMatchObject({
-        stage: "planning",
-        ...goal,
-      });
-      expect(await approvals(org.id)).toEqual([]);
-    },
-    serverTestMs(createSteps + 2)
-  );
+        status: 409,
+        code: "completion_criteria_set",
+      },
+    ]);
+    expect(await organization(org.id)).toMatchObject({
+      stage: "planning",
+      ...goal,
+    });
+    expect(await approvals(org.id)).toEqual([]);
+  });
 
   it.each([
     ["reject", "방향이 다릅니다"],
@@ -634,8 +618,10 @@ describe("goal and initial research approval", () => {
       expect(lead.requests.at(-1)!.wakeReasons).toEqual([
         expect.objectContaining({ kind: "approval_decision", decision, note }),
       ]);
-      expect(lead.states.at(-1)!.calls[0]).toMatchObject({
+      expect(lead.states.at(-1)!.calls[0]).toEqual({
+        tool: "request_initial_approval",
         ok: false,
+        status: 422,
         code: "completion_criteria_required",
       });
       expect(await organization(org.id)).toMatchObject({
@@ -650,62 +636,57 @@ describe("goal and initial research approval", () => {
           completionCriteriaProposed: true,
         },
       });
-    },
-    serverTestMs(createSteps + 6)
+    }
   );
 
-  it(
-    "keeps the goal recording path for an organization created before goals were set at creation",
-    async () => {
-      const lead = leadRuns({
-        steps: [
-          { do: "call", tool: "record_goal", input: () => goal },
-          {
-            do: "call",
-            tool: "request_initial_approval",
-            input: () => proposal,
-          },
-          {
-            do: "call",
-            tool: "record_goal",
-            input: () => ({
-              goal: "다른 목표",
-              completionCriteria: "다른 기준",
-            }),
-            allowRefusal: true,
-          },
-        ],
-      });
-      const t = await serveTest(owner, { runtime: lead.runtime });
-      const { organization, say, approvals, approval } = helpers(t);
-      const legacy = await insertLegacyOrganization(t.db, "예전 조직");
-      expect(await organization(legacy.id)).toMatchObject({
-        stage: "goal_setting",
-        goal: null,
-        completionCriteria: null,
-      });
+  it("keeps the goal recording path for an organization created before goals were set at creation", async () => {
+    const lead = leadRuns({
+      steps: [
+        { do: "call", tool: "record_goal", input: () => goal },
+        {
+          do: "call",
+          tool: "request_initial_approval",
+          input: () => proposal,
+        },
+        {
+          do: "call",
+          tool: "record_goal",
+          input: () => ({
+            goal: "다른 목표",
+            completionCriteria: "다른 기준",
+          }),
+          allowRefusal: true,
+        },
+      ],
+    });
+    const t = await serveTest(owner, { runtime: lead.runtime });
+    const { organization, say, approvals, approval } = helpers(t);
+    const legacy = await owner.step("APPROVALS_STATE_WRITE", () =>
+      insertLegacyOrganization(t.db, "예전 조직")
+    );
+    expect(await organization(legacy.id)).toMatchObject({
+      stage: "goal_setting",
+      goal: null,
+      completionCriteria: null,
+    });
 
-      await say(legacy.id, "목표를 정했어요");
-      await t.drain();
+    await say(legacy.id, "목표를 정했어요");
+    await t.drain();
 
-      expect(lead.states[0]!.calls.map((c) => [c.tool, c.ok])).toEqual([
-        ["record_goal", true],
-        ["request_initial_approval", true],
-        ["record_goal", false],
-      ]);
-      expect(await organization(legacy.id)).toMatchObject({
-        stage: "awaiting_approval",
-        ...goal,
-      });
-      const [summary] = await approvals(legacy.id);
-      const requested = await approval(legacy.id, summary!.id);
-      expect(requested.proposal).toMatchObject(goal);
-      expect(requested.proposal).not.toHaveProperty(
-        "completionCriteriaProposed"
-      );
-    },
-    serverTestMs(createSteps + 4)
-  );
+    expect(lead.states[0]!.calls.map((c) => [c.tool, c.ok])).toEqual([
+      ["record_goal", true],
+      ["request_initial_approval", true],
+      ["record_goal", false],
+    ]);
+    expect(await organization(legacy.id)).toMatchObject({
+      stage: "awaiting_approval",
+      ...goal,
+    });
+    const [summary] = await approvals(legacy.id);
+    const requested = await approval(legacy.id, summary!.id);
+    expect(requested.proposal).toMatchObject(goal);
+    expect(requested.proposal).not.toHaveProperty("completionCriteriaProposed");
+  });
 
   it.each([
     ["reject", "rejected", "방향이 다릅니다"],
@@ -744,10 +725,17 @@ describe("goal and initial research approval", () => {
       const after = await organization(org.id);
       expect(after.stage).toBe("planning");
       expect(after.agents).toHaveLength(1);
-      expect(
-        (await t.request("GET", `/api/organizations/${org.id}/flow-template`))
-          .status
-      ).toBe(404);
+      const rejectedTemplate = await t.request(
+        "GET",
+        `/api/organizations/${org.id}/flow-template`
+      );
+      expect({
+        status: rejectedTemplate.status,
+        body: rejectedTemplate.body,
+      }).toEqual({
+        status: 404,
+        body: { error: { code: "not_found" } },
+      });
       expect(lead.requests.at(-1)!.wakeReasons).toEqual([
         expect.objectContaining({
           kind: "approval_decision",
@@ -780,110 +768,107 @@ describe("goal and initial research approval", () => {
       });
       expect(previous!.id).toBe(approvalId);
       expect((await organization(org.id)).stage).toBe("awaiting_approval");
-    },
-    serverTestMs(createSteps + 11)
+    }
   );
 
-  it(
-    "refuses to decide a request twice, applying one of several concurrent decisions once",
-    async () => {
-      const t = await serveTest(owner, {
-        runtime: leadRuns(proposeScript).runtime,
+  it("refuses to decide a request twice, applying one of several concurrent decisions once", async () => {
+    const t = await serveTest(owner, {
+      runtime: leadRuns(proposeScript).runtime,
+    });
+    const { awaitingApproval, decide, approval, events, organization } =
+      helpers(t);
+    const { org, approvalId } = await awaitingApproval("한 번만 결정");
+
+    const results = await allOwned([
+      decide(org.id, approvalId, { decision: "approve" }),
+      decide(org.id, approvalId, { decision: "reject", note: "아니오" }),
+      decide(org.id, approvalId, {
+        decision: "request_changes",
+        note: "수정",
+      }),
+      decide(org.id, approvalId, { decision: "approve" }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409, 409, 409]);
+    for (const r of results.filter((r) => r.status !== 200))
+      expect({ status: r.status, body: r.body }).toEqual({
+        status: 409,
+        body: { error: { code: "already_decided" } },
       });
-      const { awaitingApproval, decide, approval, events, organization } =
-        helpers(t);
-      const { org, approvalId } = await awaitingApproval("한 번만 결정");
+    await t.drain();
 
-      const results = await Promise.all([
-        decide(org.id, approvalId, { decision: "approve" }),
-        decide(org.id, approvalId, { decision: "reject", note: "아니오" }),
-        decide(org.id, approvalId, {
-          decision: "request_changes",
-          note: "수정",
-        }),
-        decide(org.id, approvalId, { decision: "approve" }),
-      ]);
-      expect(results.map((r) => r.status).sort()).toEqual([200, 409, 409, 409]);
-      for (const r of results.filter((r) => r.status === 409))
-        expect(r.body).toEqual({ error: { code: "already_decided" } });
-      await t.drain();
+    const winner = approvalSchema.parse(
+      results.find((r) => r.status === 200)!.body
+    );
+    expect(await approval(org.id, approvalId)).toMatchObject({
+      status: winner.status,
+    });
+    const decided = (await events(org.id)).filter(
+      (e) => e.type === "approval.decided"
+    );
+    expect(decided).toHaveLength(1);
+    const workers = (await organization(org.id)).agents.filter(
+      (a) => a.role === "worker"
+    );
+    expect(workers).toHaveLength(approvalEffects(winner.status).workers);
 
-      const winner = approvalSchema.parse(
-        results.find((r) => r.status === 200)!.body
+    const again = await decide(org.id, approvalId, {
+      decision: approvalEffects(winner.status).decision,
+      note: "다시",
+    });
+    expect({ status: again.status, body: again.body }).toEqual({
+      status: 409,
+      body: { error: { code: "already_decided" } },
+    });
+  });
+
+  it("applies one of concurrent dashboard and channel decisions once", async () => {
+    const lead = leadRuns(proposeScript);
+    const t = await serveTest(owner, { runtime: lead.runtime });
+    const { awaitingApproval, decide, get, events, organization } = helpers(t);
+    const { org, approvalId } = await awaitingApproval("두 길 동시 결정");
+    await t.deliverNotifications();
+    const message = fakeChannelMessagesSchema
+      .parse(await get("/api/channels/fake/messages"))
+      .find((m) => m.kind === "approval_request" && m.sourceId === approvalId)!;
+    const reply = (body: Record<string, unknown>) =>
+      t.request(
+        "POST",
+        `/api/channels/fake/messages/${message.id}/reply`,
+        body
       );
-      expect(await approval(org.id, approvalId)).toMatchObject({
-        status: winner.status,
+
+    const results = await allOwned([
+      decide(org.id, approvalId, { decision: "approve" }),
+      reply({ decision: "reject", note: "아니오" }),
+      decide(org.id, approvalId, {
+        decision: "request_changes",
+        note: "수정",
+      }),
+      reply({ decision: "approve" }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409, 409, 409]);
+    for (const r of results.filter((r) => r.status !== 200))
+      expect({ status: r.status, body: r.body }).toEqual({
+        status: 409,
+        body: { error: { code: "already_decided" } },
       });
-      const decided = (await events(org.id)).filter(
-        (e) => e.type === "approval.decided"
-      );
-      expect(decided).toHaveLength(1);
-      const workers = (await organization(org.id)).agents.filter(
-        (a) => a.role === "worker"
-      );
-      expect(workers).toHaveLength(approvalEffects(winner.status).workers);
+    await t.drain();
 
-      const again = await decide(org.id, approvalId, {
-        decision: approvalEffects(winner.status).decision,
-        note: "다시",
-      });
-      expect(again.status).toBe(409);
-    },
-    serverTestMs(createSteps + 7)
-  );
-
-  it(
-    "applies one of concurrent dashboard and channel decisions once",
-    async () => {
-      const lead = leadRuns(proposeScript);
-      const t = await serveTest(owner, { runtime: lead.runtime });
-      const { awaitingApproval, decide, get, events, organization } =
-        helpers(t);
-      const { org, approvalId } = await awaitingApproval("두 길 동시 결정");
-      await t.deliverNotifications();
-      const message = fakeChannelMessagesSchema
-        .parse(await get("/api/channels/fake/messages"))
-        .find(
-          (m) => m.kind === "approval_request" && m.sourceId === approvalId
-        )!;
-      const reply = (body: Record<string, unknown>) =>
-        t.request(
-          "POST",
-          `/api/channels/fake/messages/${message.id}/reply`,
-          body
-        );
-
-      const results = await Promise.all([
-        decide(org.id, approvalId, { decision: "approve" }),
-        reply({ decision: "reject", note: "아니오" }),
-        decide(org.id, approvalId, {
-          decision: "request_changes",
-          note: "수정",
-        }),
-        reply({ decision: "approve" }),
-      ]);
-      expect(results.map((r) => r.status).sort()).toEqual([200, 409, 409, 409]);
-      for (const r of results.filter((r) => r.status === 409))
-        expect(r.body).toEqual({ error: { code: "already_decided" } });
-      await t.drain();
-
-      const winner = approvalSchema.parse(
-        results.find((r) => r.status === 200)!.body
-      );
-      expect(
-        (await events(org.id)).filter((e) => e.type === "approval.decided")
-      ).toHaveLength(1);
-      expect(
-        (await organization(org.id)).agents.filter((a) => a.role === "worker")
-      ).toHaveLength(approvalEffects(winner.status).workers);
-      expect(
-        lead.requests
-          .flatMap((r) => r.wakeReasons)
-          .filter((r) => r.kind === "approval_decision")
-      ).toHaveLength(1);
-    },
-    serverTestMs(createSteps + 7)
-  );
+    const winner = approvalSchema.parse(
+      results.find((r) => r.status === 200)!.body
+    );
+    expect(
+      (await events(org.id)).filter((e) => e.type === "approval.decided")
+    ).toHaveLength(1);
+    expect(
+      (await organization(org.id)).agents.filter((a) => a.role === "worker")
+    ).toHaveLength(approvalEffects(winner.status).workers);
+    expect(
+      lead.requests
+        .flatMap((r) => r.wakeReasons)
+        .filter((r) => r.kind === "approval_decision")
+    ).toHaveLength(1);
+  });
 
   it.each(["dashboard", "channel"] as const)(
     "keeps the requested environment check record as sent after approving through the %s",
@@ -918,111 +903,113 @@ describe("goal and initial research approval", () => {
       expect(decided.proposal).toEqual(requested.proposal);
       if (decided.kind !== "initial_research") throw new Error(decided.kind);
       expect(decided.proposal.environment).toBe(proposal.environment);
-    },
-    serverTestMs(createSteps + 7)
+    }
   );
 
-  it(
-    "has no setting that skips the initial research approval: the request always waits for the owner",
-    async () => {
-      const lead = leadRuns(proposeScript, {
-        steps: [
-          {
-            do: "call",
-            tool: "create_task",
-            input: () => ({ title: "x" }),
-            allowRefusal: true,
-          },
-        ],
-      });
-      const t = await serveTest(owner, { runtime: lead.runtime });
-      const { awaitingApproval, organization, say } = helpers(t);
-      const { org } = await awaitingApproval("승인 고정");
-      const detail = await organization(org.id);
-      expect(Object.keys(detail).sort()).toEqual([
-        "agents",
-        "approvalPolicy",
-        "completionCriteria",
-        "createdAt",
-        "goal",
-        "id",
-        "name",
-        "pausedFrom",
-        "stage",
-      ]);
-      // 승인 정책의 항목은 선택 행동뿐이고, 초기 연구 승인을 끄는 항목은 없다(ADR-0003).
-      expect(Object.keys(detail.approvalPolicy)).toEqual([
-        "addWorker",
-        "publishToGitHub",
-      ]);
-      expect(
-        (
-          await t.request(
-            "PUT",
-            `/api/organizations/${org.id}/approval-policy`,
-            {
-              initialResearch: false,
-            }
-          )
-        ).status
-      ).toBe(422);
-      // 승인 대기 중에도 작업 도구는 닫혀 있다.
-      await say(org.id, "작업을 만들어 볼래?");
-      await t.drain();
-      expect(lead.states.at(-1)!.calls).toEqual([
-        { tool: "create_task", ok: false, status: 409, code: "stage_closed" },
-      ]);
-      expect((await organization(org.id)).stage).toBe("awaiting_approval");
-    },
-    serverTestMs(createSteps + 6)
-  );
-
-  it(
-    "validates decisions and keeps approvals inside their organization",
-    async () => {
-      const t = await serveTest(owner, {
-        runtime: leadRuns(proposeScript).runtime,
-      });
-      const {
-        awaitingApproval,
-        createOrganization,
-        decide,
-        approvals,
-        approval,
-      } = helpers(t);
-      const { org, approvalId } = await awaitingApproval("결정 입력 조직");
-      const other = await createOrganization("다른 조직");
-
-      for (const body of [
-        { decision: "reject" },
-        { decision: "request_changes", note: "   " },
-        { decision: "yes" },
-        { decision: "approve", organizationId: other.id },
-      ])
-        expect(
-          (await decide(org.id, approvalId, body)).status,
-          JSON.stringify(body)
-        ).toBe(422);
-      for (const [orgId, id] of [
-        [other.id, approvalId],
-        [org.id, crypto.randomUUID()],
-        [org.id, "not-a-uuid"],
-      ]) {
-        expect(
-          (await decide(orgId!, id!, { decision: "approve" })).status
-        ).toBe(404);
-        expect(
-          (
-            await t.request(
-              "GET",
-              `/api/organizations/${orgId}/approvals/${id}`
-            )
-          ).status
-        ).toBe(404);
+  it("has no setting that skips the initial research approval: the request always waits for the owner", async () => {
+    const lead = leadRuns(proposeScript, {
+      steps: [
+        {
+          do: "call",
+          tool: "create_task",
+          input: () => ({ title: "x" }),
+          allowRefusal: true,
+        },
+      ],
+    });
+    const t = await serveTest(owner, { runtime: lead.runtime });
+    const { awaitingApproval, organization, say } = helpers(t);
+    const { org } = await awaitingApproval("승인 고정");
+    const detail = await organization(org.id);
+    expect(Object.keys(detail).sort()).toEqual([
+      "agents",
+      "approvalPolicy",
+      "completionCriteria",
+      "createdAt",
+      "goal",
+      "id",
+      "name",
+      "pausedFrom",
+      "stage",
+    ]);
+    // 승인 정책의 항목은 선택 행동뿐이고, 초기 연구 승인을 끄는 항목은 없다(ADR-0003).
+    expect(Object.keys(detail.approvalPolicy)).toEqual([
+      "addWorker",
+      "publishToGitHub",
+    ]);
+    const unknownSetting = await t.request(
+      "PUT",
+      `/api/organizations/${org.id}/approval-policy`,
+      {
+        initialResearch: false,
       }
-      expect(await approvals(other.id)).toEqual([]);
-      expect((await approval(org.id, approvalId)).status).toBe("pending");
-    },
-    serverTestMs(createSteps + 15)
-  );
+    );
+    expect(unknownSetting).toMatchObject({
+      status: 422,
+      body: { error: { code: "invalid_input" } },
+    });
+    const changed = await t.request(
+      "PUT",
+      `/api/organizations/${org.id}/approval-policy`,
+      { addWorker: true }
+    );
+    expect(changed.status).toBe(200);
+    expect(changed.body.approvalPolicy).toEqual({
+      addWorker: true,
+      publishToGitHub: false,
+    });
+    // 승인 대기 중에도 작업 도구는 닫혀 있다.
+    await say(org.id, "작업을 만들어 볼래?");
+    await t.drain();
+    expect(lead.states.at(-1)!.calls).toEqual([
+      { tool: "create_task", ok: false, status: 409, code: "stage_closed" },
+    ]);
+    expect((await organization(org.id)).stage).toBe("awaiting_approval");
+  });
+
+  it("validates decisions and keeps approvals inside their organization", async () => {
+    const t = await serveTest(owner, {
+      runtime: leadRuns(proposeScript).runtime,
+    });
+    const {
+      awaitingApproval,
+      createOrganization,
+      decide,
+      approvals,
+      approval,
+    } = helpers(t);
+    const { org, approvalId } = await awaitingApproval("결정 입력 조직");
+    const other = await createOrganization("다른 조직");
+
+    for (const body of [
+      { decision: "reject" },
+      { decision: "request_changes", note: "   " },
+      { decision: "yes" },
+      { decision: "approve", organizationId: other.id },
+    ]) {
+      const res = await decide(org.id, approvalId, body);
+      expect(res, JSON.stringify(body)).toMatchObject({
+        status: 422,
+        body: { error: { code: "invalid_input" } },
+      });
+    }
+    for (const [orgId, id] of [
+      [other.id, approvalId],
+      [org.id, crypto.randomUUID()],
+      [org.id, "not-a-uuid"],
+    ]) {
+      expect(await decide(orgId!, id!, { decision: "approve" })).toEqual({
+        status: 404,
+        body: { error: { code: "not_found" } },
+      });
+      expect(
+        await t.request("GET", `/api/organizations/${orgId}/approvals/${id}`)
+      ).toEqual({
+        status: 404,
+        body: { error: { code: "not_found" } },
+      });
+    }
+    expect(await approvals(other.id)).toEqual([]);
+    expect((await approval(org.id, approvalId)).status).toBe("pending");
+  });
 });

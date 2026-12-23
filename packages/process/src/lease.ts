@@ -9,7 +9,6 @@ import {
 import { statFields } from "./proc-stat.ts";
 
 export const leaseVariable = "BABOJUBOT_PROCESS_LEASE";
-export const leaseEntry = (lease: string) => `${leaseVariable}=${lease}`;
 const leaseName = (index: number) =>
   index === 0 ? leaseVariable : `${leaseVariable}_${index}`;
 const leaseNamePattern = new RegExp(`^${leaseVariable}(?:_\\d+)?$`);

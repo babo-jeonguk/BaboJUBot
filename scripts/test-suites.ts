@@ -102,15 +102,19 @@ export const testSuites: TestSuite[] = [
     include: [allTests],
     // 실제 OpenCode CLI가 있어야 하는 시험은 그 CLI를 설치하는 CI job이 따로 돈다(server-opencode).
     exclude: ["test/opencode-real-cli.test.ts", "test/chaos-harness.test.mjs"],
+    tier: "process",
+    owner: { test: true, suite: true },
   },
-  // 실모델 장애 검사의 자동 검사(가짜 연결). 시험 하나의 러너 시한이 장면 하나의 정상 길(서버 시작 세 번과 정리)이라 길어, CI 단계의
-  // 시한을 server 묶음과 따로 센다.
+  // 실모델 장애 검사의 자동 검사(가짜 연결). 장면 서버를 실제로 강제 종료하고 다시 띄우는 system 티어라 CI 단계를 server 묶음과
+  // 따로 센다. server 묶음과 같은 시험 cluster를 스위트 소유자가 정리한다.
   {
     name: "server-chaos",
     runner: "vitest",
     folder: "apps/server",
     config: "vitest.chaos.config.ts",
     include: ["test/chaos-harness.test.mjs"],
+    tier: "system",
+    owner: { test: true, suite: true },
   },
   {
     name: "server-opencode",
@@ -118,6 +122,8 @@ export const testSuites: TestSuite[] = [
     folder: "apps/server",
     config: "vitest.opencode.config.ts",
     include: ["test/opencode-real-cli.test.ts"],
+    tier: "system",
+    owner: { test: true, suite: true },
   },
   // 시스템마다 다른 파일 식별을 실제 볼륨에서 돌린다(macOS·Windows job, 파일 경계 job).
   {
@@ -130,6 +136,8 @@ export const testSuites: TestSuite[] = [
       "test/workspace-race.test.ts",
       "test/workspace-cases.test.ts",
     ],
+    tier: "process",
+    owner: { test: true, suite: false },
   },
   // Windows E2E job이 서버 진입점의 멈춤을 그 시스템에서 본다.
   {
@@ -138,6 +146,8 @@ export const testSuites: TestSuite[] = [
     folder: "apps/server",
     config: "vitest.stop.config.ts",
     include: ["src/stop-request.test.ts", "test/main.test.ts"],
+    tier: "process",
+    owner: { test: true, suite: true },
   },
   {
     name: "web",

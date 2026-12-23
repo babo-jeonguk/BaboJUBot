@@ -3482,6 +3482,36 @@ test("a marked promise counts as awaited by the first argument of a repository h
   );
 });
 
+test("a marked promise counts as awaited in the first argument array of a repository helper declared to take Promises, and only there", async () => {
+  const place = "apps/server/test/main.test.ts";
+  const rules = [...laterRules, ...markRules];
+  const head = `${laterImport}import { testFolders } from "@babojubot/process/testing";\nimport { combinedFailure } from "@babojubot/contracts";\nimport { allOwned } from "./support.ts";\ndeclare function work(): Promise<void>;\nconst owner = testFolders();\nconst later = awaitedLater(work());\nconst other = awaitedLater(work());\nawait work();\n`;
+  assert.deepEqual(
+    await idsOf(
+      `${head}await allOwned([owner.within(later, 10, "late"), owner.within(other, 10, "late")]);\n`,
+      place,
+      rules
+    ),
+    []
+  );
+  for (const code of [
+    // 첫 매개변수가 Promise의 배열이 아닌 도움
+    `throw combinedFailure([later, other], "both");\n`,
+    // 둘째 인자로 넣은 배열
+    `await allOwned([], [later, other]);\n`,
+    // 결과를 기다리지 않은 호출
+    `allOwned([later, other]).then(() => undefined, () => undefined);\n`,
+  ])
+    assert.deepEqual(
+      await idsOf(head + code, place, rules),
+      [
+        diagnostic("tests/no-unawaited-later", "notAwaited"),
+        diagnostic("tests/no-unawaited-later", "notAwaited"),
+      ],
+      code
+    );
+});
+
 // 함수 안의 기다림은 그 함수의 결과가 거절되는 것이라, 부르는 자리에서 그 결과를 받는 모양(expect(…).rejects·.catch·then의
 // 거절 처리기·allSettled·try/catch)까지 본다. 각 줄은 [직접 쓴 모양, 함수로 뽑은 모양들…, 기대한 메시지 종류 또는 null(통과)]이다.
 test("a deadline wait gets the same verdict written directly or moved into a local function", async () => {
@@ -4867,6 +4897,63 @@ test("the repository config applies the owned test shapes to the moved packages 
     tickRule,
     [],
     "the engine's own tests"
+  );
+});
+
+// 옮긴 패키지의 시험은 상태를 타이머로 되풀이해 읽지 않고, 사건은 소유자의 관찰로, 알리지 않는 상태는 단계 하나로 다시 읽는다.
+const pollRule = ["tests/no-poll-wait"];
+const poll = diagnostic("tests/no-poll-wait", "poll");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const pollShapes = {
+  "vi.waitFor imported from vitest": [
+    `import { vi } from "vitest";\nawait vi.waitFor(() => undefined);\n`,
+    [poll],
+  ],
+  "vi.waitUntil on the global vi": [
+    `await vi.waitUntil(() => true);\n`,
+    [poll],
+  ],
+  "expect.poll imported from vitest": [
+    `import { expect } from "vitest";\nawait expect.poll(() => 1).toBe(1);\n`,
+    [poll],
+  ],
+  "a waitFor of its own": [
+    `const vi = { waitFor: async () => undefined };\nawait vi.waitFor();\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(pollShapes))
+  test(`the poll wait rule judges ${shape}`, async () => {
+    await reportedAs(code, ownedShapePlace, pollRule, expected, shape);
+  });
+
+test("the repository config applies the poll and tick rules to the moved packages and the server tests, support modules and fixtures, not to the web, and leaves launching to the fixtures", async () => {
+  const [pollCode] = pollShapes["vi.waitFor imported from vitest"];
+  const [tickCode] = tickShapes["a resolved promise awaited as a step"];
+  for (const place of [
+    "packages/db/src/runs.test.ts",
+    "packages/runtime/src/providers/codex.test.ts",
+    "apps/server/test/workers.test.ts",
+    "apps/server/src/shutdown.test.ts",
+    "apps/server/test/support.ts",
+    "apps/server/test/fixtures/fake-docker.ts",
+  ]) {
+    await reportedAs(pollCode, place, pollRule, [poll], place);
+    await reportedAs(tickCode, place, tickRule, [tick], place);
+  }
+  const web = "apps/web/src/live-refresh.test.ts";
+  await reportedAs(pollCode, web, pollRule, [], web);
+  await reportedAs(tickCode, web, tickRule, [], web);
+  const [launchCode] = ownedLaunchShapes["a named import called directly"];
+  const fixture = "apps/server/test/fixtures/fake-docker.ts";
+  await reportedAs(launchCode, fixture, ownedLaunchRule, [], fixture);
+  await reportedAs(
+    launchCode,
+    "apps/server/test/support.ts",
+    ownedLaunchRule,
+    [unowned],
+    "apps/server/test/support.ts"
   );
 });
 

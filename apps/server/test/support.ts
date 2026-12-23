@@ -9,28 +9,19 @@ import {
   type RuntimeAdapter,
   type StreamScope,
 } from "@babojubot/contracts";
-import {
-  acquireTestDatabase,
-  embeddedStartWaitMs,
-  ephemeralClusterWaitMs,
-  testDatabaseReleaseMs,
-  testDatabaseStartMs,
-  type TestDatabase,
-} from "@babojubot/db/testing";
+import { acquireTestDatabase, type TestDatabase } from "@babojubot/db/testing";
 import {
   refuseRealUserInRunFolder,
   testRunFolder,
 } from "@babojubot/process/run-folder";
-import { drivenTestFolders, ownedStep } from "@babojubot/process/testing";
-import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import { vi } from "vitest";
 import {
   outerMarginMs,
-  within,
-  withinDeadline,
-  type Deadline,
+  stageTierMs,
+  testedRoundsOn,
+  type TierName,
 } from "@babojubot/process/test-support";
-import { preparingProcessMs, TreeStopFailure } from "@babojubot/process";
+import { realClock, TreeStopFailure } from "@babojubot/process";
 import WebSocket from "ws";
 import {
   FailedStartCleanup,
@@ -38,42 +29,57 @@ import {
   type RunningServer,
   type ServerOptions,
 } from "../src/index.ts";
-import { isolationCheckTimeoutMs } from "../src/isolation.ts";
-import { readinessCheckTimeoutMs } from "../src/readiness.ts";
-import { pinnedReadLimitMs } from "../src/workspace.ts";
 import {
   defaultShutdownDeadlineMs,
   shutdownBudget,
 } from "../src/shutdown-budget.ts";
-import { acquireClosable, acquireRun } from "@babojubot/process/test-cleanup";
+import {
+  acquireClosable,
+  acquireRun,
+  pollFor,
+  type Acquiring,
+  type TieredOwner,
+} from "@babojubot/process/test-cleanup";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
+    /** 수동 시계로 연 시험 대상 회차의 정리(`finish`)가 끝나기까지(실제 시계의 바깥 소유자). */
+    TESTED_ROUND_CLEANUP: Record<string, never>;
     /** 시작 준비 확인: 준비가 끝나지 않은 프로바이더의 다음 설정 신호를 기다리는 단계. */
     SETTINGS_CHANGE: Record<string, never>;
+    /** 티어 소유자의 시험 서버: 시작이 돌려주기까지. */
+    SERVER_START: Record<string, never>;
+    /** 시험 서버의 놓기: 끄기가 끝나기까지. */
+    SERVER_STOP: Record<string, never>;
+    /** 시험 서버에 보낸 HTTP 요청 하나가 답을 다 읽기까지. */
+    SERVER_REQUEST: Record<string, never>;
+    /** 시험 서버의 깨우기 대기열과 실행 시도가 비기까지. */
+    SERVER_DRAIN: Record<string, never>;
+    /** 에이전트 하나의 촉진 처리가 끝나기까지. */
+    SERVER_KICK_HANDLED: Record<string, never>;
+    /** 지난 heartbeat 처리가 끝나기까지. */
+    SERVER_HEARTBEAT_TICK: Record<string, never>;
+    /** 압축 처리가 끝나기까지. */
+    SERVER_COMPACTION_TICK: Record<string, never>;
+    /** 보낼 차례인 알림 보내기가 끝나기까지. */
+    SERVER_NOTIFICATION_DELIVERY: Record<string, never>;
+    /** 시작 준비 확인 전체(설정 신호 읽기, 연결 목록 묻기, 다음 설정 신호). */
+    SERVER_READINESS: Record<string, never>;
+    /** 시험 서버가 쓸 작업 폴더를 만들기까지. */
+    SERVER_WORKSPACE: Record<string, never>;
+    /** 트리를 도는 제품 호출 하나가 끝나기까지. */
+    SERVER_TREE_CALL: Record<string, never>;
+    /** 끈 서버가 들었던 주소의 연결 거부를 확인하기까지. */
+    SERVER_PORT_REFUSAL: Record<string, never>;
+    /** Event stream 연결의 준비 frame이 오기까지. */
+    EVENT_STREAM_READY: Record<string, never>;
+    /** Event stream의 다음 Event가 오기까지. */
+    EVENT_STREAM_NEXT: Record<string, never>;
+    /** Event stream의 ping에 pong이 오기까지. */
+    EVENT_STREAM_PONG: Record<string, never>;
   }
 }
 
-/**
- * 서버 작업·Event·준비 확인처럼 끝나는 신호가 오는 대기의 상한. 신호가 오면 바로 끝나므로 넉넉해도 통과 시간은 늘지 않는다.
- * 느린 실행기(Windows 2 vCPU)에서는 서버 작업 하나가 기본 1~2초를 넘길 수 있어 그것을 감당하는 값이다.
- */
-export const eventuallyMs = 15_000;
-
-/**
- * 작업 폴더 읽기 하나(`Workspaces.readArtifact`, 안에서 읽는 프로세스 트리를 돌림)가 끝나기까지의 상한: 읽는 프로세스의 제품 상한
- * (`pinnedReadLimitMs`) 안에 끝나고, 서버가 그 끝을 받아 답하거나 거절하기까지 서버 작업 하나(`eventuallyMs`)다. 읽기 획득
- * (`acquireTreeCall`)의 끝 확인 시한과 본문의 기다림이 함께 쓴다.
- */
-export const pinnedReadMs = pinnedReadLimitMs + eventuallyMs;
-export const eventually = { timeout: eventuallyMs };
-/**
- * 서버 시작의 준비 확인이 끝나기를 기다리는 상한(보고하는 시한). 제품의 준비 확인은 격리 안전 확인 시한(`isolationCheckTimeoutMs`)과
- * 연결 확인 시한(`readinessCheckTimeoutMs`) 안에 끝나므로 그 합에 타이머 여유(`outerMarginMs`)를 둔다. 이보다 짧으면 제품이 정한 시한
- * 안의 느린 확인을 시험이 실패로 바꾼다. 검사가 기다리는 신호의 상한(`eventuallyMs`)과 따로 두는 것은 이 대기가 검사가 아닌 공용 준비라서다.
- */
-export const readinessSettleMs =
-  isolationCheckTimeoutMs + readinessCheckTimeoutMs + outerMarginMs;
 /**
  * 시험이 띄운 서버의 끄기를 기다리는 상한(보고하는 시한). 제품의 서버 끄기(`app.ts`의 `stop`)는 단계마다 상한이 없고, 실행 진입점이
  * 종료 시한(`defaultShutdownDeadlineMs`)의 서버 정리 몫(`shutdownBudget`, 시험 서버는 내장 DB가 아니다)으로 끊으므로 같은 값으로 기다린다.
@@ -83,91 +89,6 @@ export const serverStopMs = shutdownBudget(
   defaultShutdownDeadlineMs,
   false
 ).cleanupMs;
-/**
- * 서버 시작에서 제품 상한이 없는 몫(셀 수 없는 몫이라 시험이 정한 값): 남은 실행 시도 기록의 복구, 지난 실행의 컨테이너 정리(시험 서버는
- * 보통 Docker 환경 없이 건너뛴다), 작업 폴더 정리, 끼워 넣기·압축 복구의 DB 읽기, 듣기. 덮는 것: 새 작업 폴더와 시험 DB에서 이 일들이
- * 시험 파일들이 함께 도는 부하에서 끝나는 정상 길. 넘기면 무엇을 기다렸는지 알리는 보고하는 시한이다.
- */
-const serverStartUncountedMs = 30_000;
-/**
- * 서버 시작(`startServer`)이 돌려주기까지의 상한(보고하는 시한): 감독 실행기 준비, 셀 수 없는 몫, 타이머 여유.
- * 시험 실행 시한을 넘기면 실행기를 끄고 그 끝을 확인한 뒤 서버가 뜨는 제품의 대체 길도 정상 길로 덮는다.
- * 실패를 기대하는 시작은 제품이 스스로 끈 뒤에 거절하므로 끄기 몫(`serverStopMs`)을 더 기다린다(`startMayFail`).
- */
-export const serverStartMs =
-  preparingProcessMs + serverStartUncountedMs + outerMarginMs;
-/**
- * 작업 폴더 하나(로컬 임시 폴더)를 만들거나 지우기를 기다리는 상한. 셀 수 없는 몫이라 시험이 정한 값이다(process `folderMakeMs`와 같은
- * 값과 까닭). 소유자가 폴더를 지우는 기한(`removeTimeoutMs`)으로도 준다.
- */
-export const workspaceFolderMs = 10_000;
-/**
- * 작업 폴더를 읽는 시험(서버 없이 `Workspaces`를 바로 부름)의 러너 시한(보고 없이 끊는 시한): 폴더 만들기·링크 같은 폴더 단계
- * `folderSteps`개(하나마다 `workspaceFolderMs`)와 읽기 단계 `readSteps`개(하나마다 `pinnedReadMs`, 함께 기다린 읽기 묶음은 한 단계)와
- * 타이머 여유. 정리는 소유자의 hook이 따로 기한을 두고 돌므로 담지 않는다.
- */
-export const readTestMs = (readSteps: number, folderSteps = 1) =>
-  folderSteps * workspaceFolderMs + readSteps * pinnedReadMs + outerMarginMs;
-/**
- * 조직 폴더 준비(제품 `Workspaces`의 준비) 하나가 끝나기를 기다리는 상한(보고하는 시한). 셀 수 없음: 제품 준비에는 시한이 없다(폴더
- * 만들기·식별 표식 쓰기와 확인 몇 개). 덮는 것: 공유 시험 컴퓨터의 디스크 부하에서 준비 하나의 정상 길. 막힌 준비는 이 안에 끝나지 않으면
- * 무엇을 기다렸는지 밝혀 실패한다.
- */
-export const workspacePreparationMs = 10_000;
-/**
- * 자식 node가 시험 fixture·harness(TypeScript)를 불러오는 몫. 셀 수 없음: 제품 상한이 없다. 덮는 것: 같은 컴퓨터의 node 시작과 모듈
- * 불러오기. 자식 서버를 띄우는 시험(recovery의 crash 서버, chaos 장면 서버)이 함께 쓴다.
- */
-export const nodeLoadMs = 15_000;
-/**
- * 마이그레이션 몫. 셀 수 없음: 제품은 DB를 열 때 마이그레이션을 시한 없이 돌린다. 덮는 것: 이미 마이그레이션된 DB의 확인(같은 컴퓨터
- * 연결이라 곧 끝난다).
- */
-export const migrationAllowanceMs = 30_000;
-/**
- * 제품 진입점(main.ts)이나 fixture를 돌리는 자식 서버가 시작 줄을 내기까지의 상한(보고하는 시한).
- * 여는 DB는 외부 Postgres(연결뿐), 임시 내장 DB(임시 cluster 얻기와 내장 Postgres 시작), 영구 내장 DB(내장 Postgres 시작) 가운데 하나다.
- * 설정으로 DB가 정해지는 자리(main.ts `openConfiguredDatabase`)는 설정을 다시 해석하지 않고 가장 긴 `"ephemeral"`로 센다: 늦어지는 것은 실패의 보고뿐이다.
- */
-export const childServerReadyMs = (
-  database: "external" | "ephemeral" | "persistent"
-) =>
-  nodeLoadMs +
-  {
-    external: 0,
-    ephemeral: ephemeralClusterWaitMs + embeddedStartWaitMs,
-    persistent: embeddedStartWaitMs,
-  }[database] +
-  migrationAllowanceMs +
-  serverStartMs;
-/**
- * 시험 서버 하나(`serveTest`)를 띄워 넘기기까지의 러너 시한 몫(보고 없이 끊는 시한): 시험 DB 열기, 작업 폴더 만들기, 서버 시작, 준비
- * 확인의 보고하는 시한 합과 여유. 이것을 쓰는 시험의 러너 시한은 여기에 그 본문의 보고하는 시한을 더한다.
- */
-export const serveTestMs =
-  testDatabaseStartMs +
-  workspaceFolderMs +
-  serverStartMs +
-  // 준비 확인의 설정 신호를 받을 Event stream 연결의 준비(`ready`)
-  eventuallyMs +
-  readinessSettleMs +
-  // 준비 확인이 끝난 구독의 끝(`owner.end(signals)`): 놓기 기한(소유자 기본 10 s)을 한 칸으로 센다
-  eventuallyMs +
-  outerMarginMs;
-/**
- * 시험 서버 하나(`serveTest`)를 띄우고 본문에서 서버 작업 `steps`개(요청·`drain`·Event 기다림·본문의 `owner.end` 등, 하나마다
- * `eventuallyMs`)를 차례로 기다리는 시험·hook의 러너 시한(보고 없이 끊는 시한). 정리는 소유자의 hook이 따로 기한을 두고 돌므로 담지
- * 않는다(정리를 본문에서 기다리면 `servedReleaseMs`를 더한다).
- */
-export const serverTestMs = (steps: number) =>
-  serveTestMs + steps * eventuallyMs;
-/**
- * 소유자의 정리가 시험 서버 하나(`serveTest`)를 놓기까지의 기한 합: 서버 끄기, 시험 DB의 연결 닫기와 지우기, 작업 폴더 지우기(소유자가
- * `workspaceFolderMs`로 지울 때). 정리를 본문에서 기다리는 시험의 러너 시한이 담는다.
- */
-export const servedReleaseMs =
-  serverStopMs + 2 * testDatabaseReleaseMs + workspaceFolderMs;
-
 export type Received = { events: Event[]; settingsSignals: number };
 
 /**
@@ -175,14 +96,14 @@ export type Received = { events: Event[]; settingsSignals: number };
  * 원본 배열·계수기를 내주면 끊긴 연결의 마지막 값이 정상 관측값처럼 읽혀, 그 뒤 서버가 보내면 안 되는 것을 시험이 보지 못한다.
  */
 export type Subscription = {
-  /** 다음 Event를 기다린다. 이미 받은 것이 있으면 바로 돌려준다. 기본 상한은 `eventuallyMs`다. */
-  next: (timeoutMs?: number) => Promise<Event>;
+  /** 다음 Event를 기다린다(`EVENT_STREAM_NEXT` 관찰). 이미 받은 것이 있으면 바로 돌려준다. */
+  next: () => Promise<Event>;
   /**
-   * 서버가 이 연결로 보낸 frame을 모두 받은 뒤 받은 것을 돌려준다: 시간 대신 ping의 pong을 순서 표시로 쓴다(한 연결의 frame은 보낸 순서로 온다).
-   * 서버는 요청의 Event와 설정 신호를 응답 전에 보내므로 끝난 요청이 남긴 것은 빠짐없이 본다. 응답 뒤에 도는 일이 남길 것은 그 끝(`drain` 등)을 먼저 기다린 뒤 부른다.
-   * 연결이 실패했으면 그 실패로, `signal`(과 `settingsChanged`의 것)이 멈추면 그 이유로 곧바로 거절한다.
+   * 서버가 이 연결로 보낸 frame을 모두 받은 뒤 받은 것을 돌려준다: 시간 대신 부를 때마다 표식을 단 ping의 같은 표식 pong을 순서 표시로 쓴다(한
+   * 연결의 frame은 보낸 순서로 온다). 서버는 요청의 Event와 설정 신호를 응답 전에 보내므로 끝난 요청이 남긴 것은 빠짐없이 본다. 응답 뒤에 도는
+   * 일이 남길 것은 그 끝(`drain` 등)을 먼저 기다린 뒤 부른다. 연결이 실패했으면 그 실패로 곧바로 거절한다.
    */
-  received: (signal?: AbortSignal) => Promise<Received>;
+  received: () => Promise<Received>;
   /** 이 구독이 받은 Event가 `since`개(기본 0)에서 늘지 않았는지 `received`로 확인한다. */
   expectNoEvents: (since?: number) => Promise<void>;
   /**
@@ -216,12 +137,8 @@ export type TestServerClient = {
     path: string,
     body?: unknown
   ) => Promise<{ status: number; body: any }>;
-  /**
-   * 깨우기 대기열이 비고 실행 중인 실행 시도가 모두 끝날 때까지 기다린다. 상한은 서버 작업 `steps`개(기본 1, 하나마다 `eventuallyMs`)다:
-   * 그 실행 시도 안에서 시험의 가짜 실행이 상한 있는 기다림 여럿을 차례로 하면 그 수를 넘겨, 바깥 상한이 안쪽 정상 길의 합을 덮게 한다.
-   * 러너 시한도 같은 수를 센다.
-   */
-  drain: (steps?: number) => Promise<void>;
+  /** 깨우기 대기열이 비고 실행 중인 실행 시도가 모두 끝날 때까지 기다린다(`SERVER_DRAIN` 단계 하나). */
+  drain: () => Promise<void>;
   /**
    * 이 에이전트가 받은 촉진의 처리가 끝날 때까지 기다린다. 요청의 촉진은 응답 전에 시작하므로, 요청 뒤에 부르면 그 요청이
    * 실행 시도를 시작했는지(시작했다면 그 끝까지)가 정해진 뒤다. "시작하지 않았다"를 시간 대신 이것 뒤에 확인한다.
@@ -258,24 +175,38 @@ export type TestServerOptions = {
   isolation?: ServerOptions["isolation"];
   /** 빌드한 화면 디렉터리. 있으면 API 밖의 경로에 SPA로 낸다. */
   webDistDir?: string;
-  /** 서버 시작의 준비 확인을 기다리는 상한. 기본은 `readinessSettleMs`이며 서버에는 넘기지 않는다. */
-  readinessSettleMs?: number;
 };
 
 /** 시험 서버가 요청 하나에 준 답(응답 본문은 JSON, 빈 본문은 `undefined`). */
 type Answer = Awaited<ReturnType<TestServerClient["request"]>>;
 
-/**
- * 시험 서버(`base`)에 요청 하나를 보내고 답을 끝까지 읽는 실제 일. 상한이 없다: 새 입구는 이 일을 소유자가 얻고 기다리는 자리에서 상한을
- * 건다(`serverCalls`).
- */
+type UnreadAnswerDetail = { code: "NOT_JSON"; status: number; text: string };
+
+/** 시험 서버가 JSON이 아닌 본문으로 답했다. `status`와 받은 글(`text`)이 그대로 있고, `cause`는 JSON 읽기의 실패다. */
+export class UnreadAnswer extends Error {
+  override readonly name = "UnreadAnswer";
+  readonly code: UnreadAnswerDetail["code"];
+  readonly detail: UnreadAnswerDetail;
+  constructor(detail: UnreadAnswerDetail, cause: unknown) {
+    super(
+      `the test server answered ${detail.status} with a body that is not JSON: ${JSON.stringify(detail.text.slice(0, 500))}`,
+      { cause }
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+/** 시험 서버(`base`)에 요청 하나를 보내고 답을 끝까지 읽는 실제 일. 상한은 이 일을 얻고 기다리는 자리가 건다(`serverCalls`). */
 function answer(
   base: string,
+  signal: AbortSignal | undefined,
   ...[method, path, body, headers = {}]: Parameters<TestServerClient["request"]>
 ): Promise<Answer> {
   return (async () => {
     const res = await fetch(base + path, {
       method,
+      signal,
       headers: {
         ...headers,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
@@ -287,48 +218,61 @@ function answer(
             ? body
             : JSON.stringify(body),
     });
-    const text = await res.text();
-    return { status: res.status, body: text ? JSON.parse(text) : undefined };
+    return answerOf(res);
   })();
 }
 
-/** 소유한 서버 작업 하나의 획득: 실제 일(`work`)을 소유자가 얻는다(스스로 끝나는 획득, 정리가 그 끝을 `ms` 안에서 확인한다). */
-const acquiredStep = <T>(
-  owner: Pick<ServerOwner, "acquire">,
-  what: string,
-  work: () => Promise<T>,
-  ms: number
-) => owner.acquire(work, "ends by itself", what, { startMs: ms });
-
-/**
- * 시험 서버(`base`는 지금 주소를 준다: 다시 띄운 서버는 주소가 바뀐다)에 보내는 HTTP 요청. 파일마다 HTTP 몸과 시한을 따로 두지 않는다.
- * 일반 요청(`request`)은 소유한 서버 작업 하나다(`ownedStep`, 상한 `eventuallyMs`).
- * 붙잡는 요청(`send`, 시험이 gate로 일부러 끝나지 않게 둔 요청)은 실제 요청의 획득을 돌려주고, 부른 쪽이 소유자의 `within`으로 기다린다.
- */
-export function serverCalls(
-  owner: Pick<ServerOwner, "acquire" | "within">,
-  base: () => string
-) {
-  const label = (method: string, path: string) => `${method} ${path}`;
+/** 시험 서버의 답을 끝까지 읽는다(본문은 JSON, 빈 본문은 `undefined`). JSON이 아니면 상태·받은 글과 함께 `UnreadAnswer`로 실패한다. */
+export async function answerOf(res: Response): Promise<Answer> {
+  const text = await res.text();
   return {
-    request: ((...request) =>
-      ownedStep(
-        owner,
-        label(request[0], request[1]),
-        () => answer(base(), ...request),
-        eventuallyMs
-      )) satisfies TestServerClient["request"],
-    send: (...request: Parameters<TestServerClient["request"]>) =>
-      acquiredStep(
-        owner,
-        label(request[0], request[1]),
-        () => answer(base(), ...request),
-        eventuallyMs
-      ),
+    status: res.status,
+    body: text ? jsonOf(res.status, text) : undefined,
   };
 }
 
-export type ServerCalls = ReturnType<typeof serverCalls>;
+const jsonOf = (status: number, text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new UnreadAnswer({ code: "NOT_JSON", status, text }, error);
+  }
+};
+
+/**
+ * 시험 서버(`base`는 지금 주소를 준다: 다시 띄운 서버는 주소가 바뀐다)에 보내는 HTTP 요청. 파일마다 HTTP 몸과 시한을 따로 두지 않는다.
+ * 일반 요청(`request`)은 `SERVER_REQUEST` 단계 하나다. 붙잡는 요청(`send`, 시험이 gate로 일부러 끝나지 않게 둔 요청)은 실제 요청의
+ * 획득을 돌려주고, 부른 쪽이 소유자의 `within`으로 기다린다. 둘 다 취소가 fetch에 닿는다.
+ */
+type Request = Parameters<TestServerClient["request"]>;
+export type ServerCalls = {
+  request: TestServerClient["request"];
+  send: (...request: Request) => Acquiring<Answer>;
+};
+type TieredCallOwner = Pick<TieredOwner, "acquire" | "step" | "within">;
+
+export function serverCalls(
+  owner: TieredCallOwner,
+  base: () => string
+): ServerCalls {
+  const cancel = { endMs: stageTierMs.step };
+  return {
+    request: (...request) =>
+      owner.step(
+        "SERVER_REQUEST",
+        (signal) => answer(base(), signal, ...request),
+        { cancel }
+      ),
+    send: (...request) =>
+      owner.acquire(
+        (signal) => answer(base(), signal, ...request),
+        "ends by itself",
+        `${request[0]} ${request[1]}`,
+        { cancel }
+      ),
+  };
+}
 
 function unsettledProviders(body: {
   providers: {
@@ -344,42 +288,46 @@ function unsettledProviders(body: {
 }
 
 /**
- * 제품은 준비 확인의 시작과 끝에 설정 신호를 보내므로(`readiness.ts`) 시간 간격으로 다시 묻지 않고, 받은 신호 수를 센 뒤 연결 목록을 읽는다.
- * 연결 목록 읽기는 실제 요청을 소유자가 얻어(`send`), 기한이 읽기 도중에 지나도 정리가 그 끝을 서버를 끄기 전에 확인한다.
- * 구독 위의 기다림은 기한이 던진 그 실패로 끝내(`signal`) 늦게 거절하지 않는다. 같은 객체의 거절은 기한이 다시 알리지 않는다.
+ * 시작 준비 확인. 받은 설정 신호 수를 읽고(pong 관찰), 연결 목록을 물은 뒤(`providers`), 아직 확인 중인 연결이 있으면 그
+ * 수 뒤의 설정 신호를 기다린다(`SETTINGS_CHANGE`). 전체는 준비라 `boot` 단계 하나이고, 신호가 다시 와도 그 기한을 새로 열지 않는다.
  */
-async function readinessSignalled(
-  stream: Subscription,
-  calls: ServerCalls,
-  settleMs: number
+export function readinessSettled(
+  owner: Pick<TieredOwner, "step" | "observe" | "wait">,
+  stream: Pick<Subscription, "received" | "settingsChanged">,
+  providers: () => Promise<{ body: Parameters<typeof unsettledProviders>[0] }>
 ) {
-  const stopped = new AbortController();
-  await withinDeadline(
-    settleMs,
-    "the test server's providers did not finish their startup readiness check",
-    async (deadline) => {
+  return owner.step(
+    "SERVER_READINESS",
+    async () => {
       for (;;) {
-        const { settingsSignals } = await deadline.within(
-          stream.received(stopped.signal),
-          "the settings signals received so far"
-        );
-        const { body } = await deadline.within(
-          calls.send("GET", "/api/providers"),
-          "GET /api/providers"
-        );
-        const unsettled = unsettledProviders(body);
+        const { settingsSignals } = await stream.received();
+        const unsettled = unsettledProviders((await providers()).body);
         if (unsettled.length === 0) return;
-        await deadline.within(
-          stream.settingsChanged(settingsSignals, stopped.signal),
+        await ownedArrival(
+          owner,
+          (stopped) => stream.settingsChanged(settingsSignals, stopped),
           `a settings signal while ${unsettled.join(", ")} settle`,
-          { code: "SETTINGS_CHANGE" }
+          "SETTINGS_CHANGE"
         );
       }
-    }
-  ).catch((failure: unknown) => {
-    stopped.abort(failure);
-    throw failure;
-  });
+    },
+    { cap: stageTierMs.boot }
+  );
+}
+
+/**
+ * 설정을 바꿔 다시 확인이 걸린 뒤 모든 연결의 준비 상태가 다시 정해지기까지. 새 구독으로 `readinessSettled`를 부르고 그 구독을 닫는다.
+ * 다시 확인을 거는 요청이 응답 전에 확인 중 표시를 남기는 길에만 쓴다(그 전의 상태가 이미 정해진 것으로 보이면 기다리지 않는다).
+ */
+export async function readinessResettled(
+  owner: Pick<TieredOwner, "step" | "observe" | "wait" | "end">,
+  t: Pick<ServedTest, "subscribe" | "request">
+) {
+  const stream = await t.subscribe({ kind: "all" });
+  await readinessSettled(owner, stream, () =>
+    t.request("GET", "/api/providers")
+  );
+  await owner.end(stream);
 }
 
 const eventStreamUrl = (baseUrl: string, scope: StreamScope) =>
@@ -414,7 +362,7 @@ function servedView(
         body,
         token === undefined ? {} : { authorization: `Bearer ${token}` }
       ),
-    drain: (steps?: number) => server.drain(steps),
+    drain: () => server.drain(),
     kickHandled: (agentId: string) => server.kickHandled(agentId),
     tickHeartbeats: () => server.tickHeartbeats(),
     tickCompactions: () => server.tickCompactions(),
@@ -423,41 +371,59 @@ function servedView(
   } satisfies Omit<TestServerClient, "stopServer" | "subscribe">;
 }
 
-type ServerOwner = Pick<
-  ResourceOwner,
-  "acquire" | "atClose" | "within" | "make" | "end" | "own"
->;
-
 /**
- * 정리를 직접 부르는 소유자(`drivenTestFolders`)와 그 소유자가 만든 작업 폴더(`prefix`). 폴더 지우기는 작업 폴더 상한 안에서 기다린다
- * (`servedReleaseMs`가 담는 값). `kept`면 폴더를 실행 단위 폴더(`testRunFolder()`) 아래에 만든다: 대역만 쓰는 폴더의 끝을 일부러
- * 확인할 수 없게 한 시험의 폴더를 실행이 끝날 때 지운다. 실제 서버가 쓰는 폴더는 두지 않는다(`acquireServer`가 거절한다).
+ * 수동 시계로 연 시험 대상 회차의 정리를 지금 시작하고, 실제 시계의 바깥 소유자가 관찰한다. 그 회차의 단계는 시험이 시계를 돌려야 끝나므로
+ * 실제 자원의 끝이 오지 않으면 스스로 끝나지 않는다. 돌려받은 함수가 그 끝을 단계 하나(`TESTED_ROUND_CLEANUP`)로 기다리고, 정리의
+ * 거절은 원래 실패 그대로 낸다. 시계를 돌려야 끝나는 정리는 이 관찰을 먼저 만들고 시계를 돌린 뒤 기다린다.
  */
-export async function drivenWorkspace(
-  prefix: string,
-  { kept = false }: { kept?: boolean } = {}
+export function cleanupOn(
+  outer: Pick<TieredOwner, "observe" | "wait">,
+  rounds: Pick<ReturnType<typeof testedRoundsOn>, "finish">,
+  outcome: Parameters<ReturnType<typeof testedRoundsOn>["finish"]>[0]
 ) {
-  const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
-  const dataDir = await driven.within(
-    driven.make(prefix, kept ? testRunFolder() : undefined),
-    workspaceFolderMs,
-    "the workspace folder was not made"
+  const cleaning = outer.observe(
+    rounds.finish(outcome),
+    "the tested round's cleanup"
   );
-  return { driven, dataDir };
+  return () => outer.wait(cleaning, "TESTED_ROUND_CLEANUP");
 }
 
 /**
- * 작업(`drain`·`kickHandled`·`tick*`·`deliverNotifications`)은 하나마다 소유한 서버 작업이다(`ownedStep`, 상한 `eventuallyMs`):
- * 제품 서버를 직접 내주지 않아 상한 없는 기다림이 시험에 닿지 않는다.
+ * 바깥 소유자(`outer`)에 맡긴 시험 대상 회차(`testedRoundsOn`)를 `clock`·`tier`로 열고, 그 소유자(`driven`)가 작업 폴더(`prefix`)를
+ * 만든다. 본문은 `rounds.finish`로 정리를 직접 기다리고, 끝내지 못한 회차는 바깥 소유자가 맡는다. `kept`면 폴더를 실행 단위 폴더
+ * (`testRunFolder()`) 아래에 만든다: 대역만 쓰는 폴더의 끝을 일부러 확인할 수 없게 한 시험의 폴더를 실행이 끝날 때 지운다.
+ */
+export async function drivenWorkspace(
+  outer: Pick<TieredOwner, "nest" | "observe" | "wait">,
+  clock: Parameters<typeof testedRoundsOn>[1],
+  tier: TierName,
+  prefix: string,
+  { kept = false }: { kept?: boolean } = {}
+) {
+  const rounds = testedRoundsOn(outer, clock, tier);
+  // 폴더는 회차에 맡기되, 실제 폴더 만들기는 실제 시계의 바깥 소유자가 기다린다: 수동 시계의 회차에서는 그 단계가 스스로 끝나지 않는다.
+  const dataDir = await outer.wait(
+    outer.observe(
+      rounds.owner.make(prefix, kept ? testRunFolder() : undefined),
+      "the driven workspace's folder"
+    ),
+    "SERVER_WORKSPACE"
+  );
+  return { rounds, driven: rounds.owner, dataDir };
+}
+
+/**
+ * 작업(`drain`·`kickHandled`·`tick*`·`deliverNotifications`)은 하나마다 소유자의 단계다: 제품 서버를 직접 내주지 않아 상한 없는
+ * 기다림이 시험에 닿지 않는다.
  */
 export type OwnedServer = Omit<RunningServer, "close" | "drain"> & {
-  drain: (steps?: number) => Promise<void>;
+  drain: () => Promise<void>;
   /**
    * 압축 처리(`tickCompactions`와 같은 서버 작업)를 시작하고 그 획득을 돌려준다. 시험이 압축을 gate로 붙잡은 채 다른 서버 작업을 할
    * 때 쓴다: 붙잡힌 동안은 그 작업들의 상한이 덮고, 부른 쪽은 gate를 연 뒤 소유자의 `within`으로 기다리며, 끝은 정리가 확인한다
    * (HTTP 요청의 `serverCalls(...).send`와 같은 모양). 붙잡지 않으면 `tickCompactions`를 쓴다.
    */
-  startCompactionTick: () => ReturnType<typeof acquiredStep<void>>;
+  startCompactionTick: () => Acquiring<void>;
 };
 
 /**
@@ -476,27 +442,14 @@ type ServerAcquireOptions = {
    * 거절된 시작은 끝을 확인하지 못한 것이다(fail closed): 정리가 실패하고 작업 폴더와 DB를 남긴다.
    */
   startMayFail?: true;
-  /**
-   * 본문이 끄기를 시작한 뒤 붙잡는 시간(gate를 열기까지 기다리는 보고하는 시한의 이름 붙인 합). 서버 놓기 기한(`serverStopMs`)에 더한다:
-   * 놓기 기한은 끄기를 시작한 때부터 재므로, 붙잡은 동안에도 흐른다. 유한한 0 이상만 받는다.
-   */
-  heldMs?: number;
 };
-
-function checkedHeldMs(heldMs: number) {
-  if (!Number.isFinite(heldMs) || heldMs < 0)
-    throw new RangeError(
-      `heldMs must be a finite number 0 or more, got ${heldMs}`
-    );
-  return heldMs;
-}
 
 /**
  * 연결 확인 하나가 답(연결이나 거부)을 기다리는 상한. 덮는 것: 끈 포트의 즉시 거부(루프백). 이 확인을 기다리는 바깥 상한 가운데 짧은
- * 쪽(`confirmPortRefuses`의 `eventuallyMs`. 실패한 시작 판정의 기한 `serverStopMs`는 더 길다)에서 타이머 여유를 뺀 값이라, 답이 없는
- * 연결 시도도 바깥 상한 안에서 소켓을 끊고 끝난다.
+ * 쪽(`SERVER_PORT_REFUSAL` 단계의 `stageTierMs.step`. 실패한 시작 판정의 기한 `serverStopMs`는 더 길다)에서 타이머 여유를 뺀 값이라,
+ * 답이 없는 연결 시도도 바깥 상한 안에서 소켓을 끊고 끝난다.
  */
-const refusalWaitMs = eventuallyMs - outerMarginMs;
+const refusalWaitMs = stageTierMs.step - outerMarginMs;
 
 /**
  * `url`의 포트가 연결을 거부하는지(`ECONNREFUSED`) 본다: 끈 서버의 끝을 자기 보고 없이 바깥에서 보는 길이다. 연결되면 바로 끊고 거절하며,
@@ -534,20 +487,15 @@ function refusedConnection(url: string, what: string): Promise<void> {
 }
 
 /**
- * 본문이 끈 서버(또는 끈 뒤 거절한 시작)의 끝을 들었던 주소의 연결 거부로 본다(`refusedConnection`). 확인 소켓은 스스로 끝나며, 그 끝을
- * `owner`가 본다(`"ends by itself"`, 상한 `eventuallyMs`). 서버의 자기 보고(`stopProgress`)로 끝을 보지 않는다.
+ * 본문이 끈 서버(또는 끈 뒤 거절한 시작)의 끝을 들었던 주소의 연결 거부로 본다(`refusedConnection`). 확인 소켓은 스스로 끝나는
+ * `SERVER_PORT_REFUSAL` 단계다. 서버의 자기 보고(`stopProgress`)로 끝을 보지 않는다.
  */
 export function confirmPortRefuses(
-  owner: Pick<ServerOwner, "acquire" | "within">,
+  owner: Pick<TieredOwner, "step">,
   url: string,
   what: string
 ): Promise<void> {
-  return ownedStep(
-    owner,
-    `the refused connection to ${what}`,
-    () => refusedConnection(url, what),
-    eventuallyMs
-  );
+  return owner.step("SERVER_PORT_REFUSAL", () => refusedConnection(url, what));
 }
 
 function stoppedTreeUnconfirmed(failure: unknown): boolean {
@@ -575,28 +523,27 @@ export class TreeCallFailure extends Error {
 }
 
 /**
- * 안에서 공용 실행(`runTree`)으로 트리를 돌리는 제품 호출 하나를 소유자가 얻는다(`acquireRun`). `ms`는 정리가 그 끝을 확인하는 시한이다.
+ * 안에서 공용 실행(`runTree`)으로 트리를 돌리는 제품 호출 하나를 소유자가 얻는다(`acquireRun`, 끝 확인 상한은 획득의 기본 단계 상한).
  * 거절된 호출의 끝은 `runTree`의 계약으로 가른다: 트리의 끝을 확인하지 못하면 `TreeStopFailure`로 던지고, 그 밖의 거절은 끝을 확인한 뒤에만 난다.
- * 그래서 원인 사슬에 `TreeStopFailure`가 있는 거절은 끝을 확인하지 못한 것이라 정리가 실패하고 폴더를 남긴다. 시험이 받지 않은 거절은 `acquireRun`의 규칙대로 알린다.
+ * 그래서 원인 사슬에 `TreeStopFailure`가 있는 거절은 정리가 실패하고 폴더를 남긴다. 본문은 `owner.within`이나 `owner.rejection`으로 받는다.
  */
 export function acquireTreeCall<T>(
-  owner: Pick<ServerOwner, "acquire" | "atClose" | "own" | "within">,
+  owner: Pick<TieredOwner, "acquire" | "own" | "within">,
   call: () => Promise<T>,
-  what: string,
-  ms: number
-) {
-  // 정리는 획득 확인에서 호출의 끝을 `ms` 안에 한 번 기다린다. 끝 확인 단계는 그 뒤에 돌아 기다리지 않고 남은 결과만 읽는다: 결과가
+  what: string
+): Acquiring<T> {
+  // 정리는 획득 확인에서 호출의 끝을 상한 안에 한 번 기다린다. 끝 확인 단계는 그 뒤에 돌아 기다리지 않고 남은 결과만 읽는다: 결과가
   // 없으면 획득 확인이 이미 끝나지 않음을 알렸다. 동기로 던진 호출도 거절로 만들어 그 결과가 같은 판정을 탄다.
   const ended: { failure?: unknown } = {};
+  const endConfirmedBy = async () => {
+    if ("failure" in ended && stoppedTreeUnconfirmed(ended.failure))
+      throw new TreeCallFailure(
+        { code: "TREE_UNCONFIRMED", what },
+        { cause: ended.failure }
+      );
+  };
   const calling = acquireRun(owner, async () => call(), what, {
-    startMs: ms,
-    endConfirmedBy: async () => {
-      if ("failure" in ended && stoppedTreeUnconfirmed(ended.failure))
-        throw new TreeCallFailure(
-          { code: "TREE_UNCONFIRMED", what },
-          { cause: ended.failure }
-        );
-    },
+    endConfirmedBy,
   });
   calling.then(
     () => {},
@@ -608,20 +555,46 @@ export function acquireTreeCall<T>(
 }
 
 /**
- * 트리를 도는 제품 호출 하나를 얻고(`acquireTreeCall`) 그 끝을 같은 상한 `ms`로 기다린다: 정리가 끝을 확인하는 시한과 본문의 기다림이 한 값이다.
- * 기대한 거절은 `acquireTreeCall`의 획득을 소유자의 `rejection`으로 받는다. 서로 기대지 않는 호출 여럿은 함께 기다리는 한 단계로 센다(`readTestMs`).
+ * 서버가 알리지 않는 상태를 `read`로 되풀이해 읽어 `settled`인 값이 나오면 돌려준다(`stage` 단계 하나). 아직 아닌 값만 다시 읽고,
+ * 읽기의 실패는 다시 읽지 않고 그 원인으로 바로 끝난다.
  */
-export function ownedTreeCall<T>(
-  owner: Pick<ServerOwner, "acquire" | "atClose" | "own" | "within">,
-  call: () => Promise<T>,
-  what: string,
-  ms: number
-): Promise<T> {
-  return owner.within(
-    acquireTreeCall(owner, call, what, ms),
-    ms,
-    `${what} did not end`
-  );
+export function readUntil<T>(
+  owner: Pick<TieredOwner, "step">,
+  stage: Parameters<TieredOwner["step"]>[0],
+  read: () => Promise<T>,
+  settled: (value: T) => boolean
+) {
+  const reading = async (signal: AbortSignal): Promise<{ value: T }> =>
+    pollFor(
+      async () => {
+        const value = await read();
+        return settled(value) ? { value } : undefined;
+      },
+      { timers: realClock, intervalMs: 50, signal }
+    );
+  return owner
+    .step(stage, reading, { cancel: { endMs: stageTierMs.step } })
+    .then(({ value }) => value);
+}
+
+type OutputEndedDetail = {
+  code: "OUTPUT_ENDED";
+  waiting: string;
+  partial: string;
+};
+
+/** 시험이 띄운 자식의 stdout이 기다리던 줄(`waiting`) 전에 끝났다. `partial`은 끝에 남은 줄바꿈 없는 조각이다. */
+export class ChildOutputEnded extends Error {
+  override readonly name = "ChildOutputEnded";
+  readonly code: OutputEndedDetail["code"];
+  readonly detail: OutputEndedDetail;
+  constructor(detail: OutputEndedDetail) {
+    super(
+      `the child's output ended before ${detail.waiting}${detail.partial ? ` (it left ${JSON.stringify(detail.partial)})` : ""}`
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
 }
 
 /**
@@ -687,7 +660,7 @@ async function confirmFailedStartEnded(
     heard: string | undefined;
   },
   failure: unknown,
-  deadline: Deadline
+  refusal: (refused: Promise<void>) => Promise<void>
 ) {
   if (!expected)
     throw new FailedStartEndFailure({ code: "NOT_EXPECTED", what });
@@ -695,96 +668,90 @@ async function confirmFailedStartEnded(
     throw new FailedStartEndFailure({ code: "CLEANUP_FAILED", what });
   if (heard === undefined)
     throw new FailedStartEndFailure({ code: "NOT_LISTENED", what });
-  await deadline.within(
-    refusedConnection(heard, `${what}'s failed start`),
-    `the refused connection to ${what}`
-  );
+  await refusal(refusedConnection(heard, `${what}'s failed start`));
 }
 
-/**
- * 놓기는 서버를 끄고 그 끝을 `serverStopMs`(본문이 붙잡으면 `heldMs`를 더해) 안에서 확인한다.
- * 기한이 지나면 그때 끄기가 하던 단계를 밝히고, 끄기가 거절하면 끝을 확인하지 못한 것이다(`confirmFailedStartEnded`와 같은 까닭).
- */
-export function acquireServer(
-  owner: Pick<ServerOwner, "acquire" | "within">,
-  { port = 0, dataDir, onListening, ...options }: ServerStart,
-  {
-    what = "the test server",
-    startMayFail,
-    heldMs = 0,
-  }: ServerAcquireOptions = {}
+/** 서버 하나의 시작과 끄기. 들은 주소(`heard`)는 거절된 시작의 판정이 쓴다. */
+function serverRun(
+  what: string,
+  { port = 0, dataDir, onListening, ...options }: ServerStart
 ) {
-  const releaseMs = serverStopMs + checkedHeldMs(heldMs);
   // 실제 서버가 쓸 폴더(없으면 제품 기본 폴더)는 끝을 확인하지 않고 지우는 실행 단위 폴더 아래에 두지 않는다.
   const home = dataDir ?? process.env.BABOJUBOT_HOME;
   if (home !== undefined) refuseRealUserInRunFolder(home, what);
-  let heard: string | undefined;
-  let close: (() => Promise<void>) | undefined;
-  return owner.acquire(
-    async (): Promise<OwnedServer> => {
-      const { close: stop, ...server } = await startServer({
+  const run: { heard?: string; close?: () => Promise<void> } = {};
+  return {
+    run,
+    start: async () => {
+      const { close, ...server } = await startServer({
         ...options,
         port,
         dataDir,
         onListening: (url) => {
-          heard = url;
+          run.heard = url;
           onListening?.(url);
         },
       });
-      close = stop;
-      // 놓기의 진행 읽기(`progress`)는 기다림이 아니라 그대로 둔다.
-      const step = (name: string, work: () => Promise<void>) =>
-        ownedStep(owner, `${what}: ${name}`, work, eventuallyMs);
-      const compactionTick = `${what}: compaction tick`;
+      run.close = close;
+      return server;
+    },
+    stop: () =>
+      run.close
+        ? run.close()
+        : Promise.reject(new TypeError(`${what} to stop was never started`)),
+  };
+}
+
+/**
+ * 시작은 취소할 수 없는 `boot` 단계, 놓기는 `serverStopMs` 안의 `SERVER_STOP`이다. 기한이 지나면 그때 끄기가 하던 단계를 밝히고, 끄기가
+ * 거절하면 끝을 확인하지 못한 것이다(`confirmFailedStartEnded`와 같은 까닭). 거절된 시작은 그 판정표로 끝을 본다. 서버 작업은 각자의
+ * 단계다. 예상한 거절은 `owner.rejection`으로 받는다.
+ */
+export function acquireServer(
+  owner: Pick<TieredOwner, "acquire" | "step" | "within">,
+  start: ServerStart,
+  { what = "the test server", startMayFail }: ServerAcquireOptions = {}
+): Acquiring<OwnedServer> {
+  const server = serverRun(what, start);
+  return owner.acquire(
+    async (): Promise<OwnedServer> => {
+      const running = await server.start();
       return {
-        url: server.url,
-        progress: server.progress,
-        drain: (steps = 1) =>
-          ownedStep(
-            owner,
-            `${what}: drain`,
-            server.drain,
-            steps * eventuallyMs
-          ),
+        url: running.url,
+        progress: running.progress,
+        drain: () => owner.step("SERVER_DRAIN", () => running.drain()),
         kickHandled: (agentId) =>
-          step(`kick handled for ${agentId}`, () =>
-            server.kickHandled(agentId)
-          ),
-        tickHeartbeats: () => step("heartbeat tick", server.tickHeartbeats),
+          owner.step("SERVER_KICK_HANDLED", () => running.kickHandled(agentId)),
+        tickHeartbeats: () =>
+          owner.step("SERVER_HEARTBEAT_TICK", () => running.tickHeartbeats()),
         tickCompactions: () =>
-          ownedStep(
-            owner,
-            compactionTick,
-            server.tickCompactions,
-            eventuallyMs
-          ),
+          owner.step("SERVER_COMPACTION_TICK", () => running.tickCompactions()),
         startCompactionTick: () =>
-          acquiredStep(
-            owner,
-            compactionTick,
-            server.tickCompactions,
-            eventuallyMs
+          owner.acquire(
+            () => running.tickCompactions(),
+            "ends by itself",
+            `${what}: compaction tick`
           ),
         deliverNotifications: () =>
-          step("notification delivery", server.deliverNotifications),
+          owner.step("SERVER_NOTIFICATION_DELIVERY", () =>
+            running.deliverNotifications()
+          ),
       };
     },
-    (server, deadline) =>
-      close
-        ? deadline.within(close(), `${what} to stop`, {
-            progress: server.progress,
-          })
-        : Promise.reject(new TypeError(`${what} to stop was never started`)),
+    (running, deadline) =>
+      deadline.within(server.stop(), "SERVER_STOP", {
+        progress: running.progress,
+      }),
     what,
     {
-      startMs: startMayFail ? serverStartMs + serverStopMs : serverStartMs,
-      releaseMs,
+      cap: stageTierMs.boot,
+      releaseCap: serverStopMs,
       // 거절(시작의 오류)은 소유자가 판정의 실패와 함께 알린다.
       failedStart: (failure, deadline) =>
         confirmFailedStartEnded(
-          { what, expected: startMayFail === true, heard },
+          { what, expected: startMayFail === true, heard: server.run.heard },
           failure,
-          deadline
+          (refused) => deadline.within(refused, "SERVER_PORT_REFUSAL")
         ),
     }
   );
@@ -796,56 +763,48 @@ export type ServedTest = TestServerClient &
     dataDir: string;
   };
 
-type ServeTestOptions = Omit<TestServerOptions, "dataDir"> &
-  Pick<ServerAcquireOptions, "startMayFail" | "heldMs"> & {
-    /** 쓸 DB. 없으면 소유자가 시험 DB를 얻는다(`acquireTestDatabase`). */
-    db?: TestDatabase["db"];
-    /** 쓸 작업 폴더. 없으면 소유자가 `workspaceBase`(기본은 이 컴퓨터의 임시 폴더) 아래에 만든다. */
-    dataDir?: string;
-    workspaceBase?: string;
-  };
+type ServeOwner = Pick<
+  TieredOwner,
+  "acquire" | "within" | "step" | "observe" | "wait" | "make" | "end" | "own"
+>;
+
+type ServeTestOptions = Omit<TestServerOptions, "dataDir"> & {
+  /** 쓸 DB. 없으면 소유자가 시험 DB를 얻는다(`acquireTestDatabase`). */
+  db?: TestDatabase["db"];
+  /** 쓸 작업 폴더. 없으면 소유자가 `workspaceBase`(기본은 이 컴퓨터의 임시 폴더) 아래에 만든다. */
+  dataDir?: string;
+  workspaceBase?: string;
+};
 
 /**
- * 시험 DB(없으면 얻는다), 작업 폴더(없으면 만든다), 서버를 차례로 얻고 준비 확인을 `readinessSettleMs` 안에서 기다린다.
- * 본문이 서버를 중간에 끄려면 `stopServer`(연 Event stream을 먼저 끊고 소유자의 `end`)를 부른다. 러너 시한은 `serveTestMs`를 담는다.
+ * 시험 DB(없으면 얻는다), 작업 폴더(없으면 만든다), 서버를 차례로 얻고 준비 확인(`readinessSettled`)을 기다린다. 본문이 서버를 중간에
+ * 끄려면 `stopServer`(연 Event stream을 먼저 끊고 소유자의 `end`)를 부른다. 시작이 거절될 시험은 `acquireServer`를 직접 얻어
+ * `owner.rejection`으로 받는다(이 도움은 거절을 받은 것으로 칠 수 없다).
  */
 export async function serveTest(
-  owner: ServerOwner,
-  {
-    readinessSettleMs: settleMs = readinessSettleMs,
-    db,
-    dataDir,
-    workspaceBase,
-    startMayFail,
-    heldMs = 0,
-    ...options
-  }: ServeTestOptions = {}
+  owner: ServeOwner,
+  { db, dataDir, workspaceBase, ...options }: ServeTestOptions = {}
 ): Promise<ServedTest> {
-  checkedHeldMs(heldMs);
   const database = db ?? (await acquireTestDatabase(owner)).db;
   const folder =
     dataDir ??
-    (await owner.within<string>(
+    (await owner.within(
       owner.make("babojubot-workspaces-", workspaceBase),
-      workspaceFolderMs,
-      "the workspace folder was not made"
+      "SERVER_WORKSPACE"
     ));
   const server = await owner.within(
-    acquireServer(
-      owner,
-      { ...options, db: database, dataDir: folder },
-      { startMayFail, heldMs }
-    ),
-    startMayFail ? serverStartMs + serverStopMs : serverStartMs,
-    "the test server did not start"
+    acquireServer(owner, { ...options, db: database, dataDir: folder }),
+    "SERVER_START"
   );
   const calls = serverCalls(owner, () => server.url);
-  // 준비 확인은 설정 신호로 기다린다. 그 연결은 기다림이 끝나면 닫고(본문의 구독과 섞이지 않는다), 실패하면 소유자의 정리가 끊는다.
+  // 준비 확인의 연결은 기다림이 끝나면 닫고(본문의 구독과 섞이지 않는다), 실패하면 소유자의 정리가 끊는다.
   const signals = await openEventStream(
     owner,
     eventStreamUrl(server.url, { kind: "all" })
   );
-  await readinessSignalled(signals, calls, settleMs);
+  await readinessSettled(owner, signals, () =>
+    calls.request("GET", "/api/providers")
+  );
   await owner.end(signals);
   const streams = new Set<Subscription>();
   return {
@@ -874,32 +833,29 @@ export async function serveTest(
 
 /** 놓기는 즉시 끊고(시험이 청한 닫힘이라 실패가 아니다) 그 닫힘을 소유자가 준 기한 안에서 확인한다. */
 function ownedEventStream(
-  owner: Pick<ServerOwner, "acquire" | "within">,
+  owner: TieredStreamOwner,
   url: string,
   origin: string | undefined
 ) {
   // 연결은 공용 소켓 획득(`acquireClosable`)으로 얻는다. WebSocket에는 `destroy`가 없어, 놓기의 끊기는 구독의 즉시 끊기(시험이 청한
   // 닫힘이라 구독이 실패로 보지 않는다)로 둔다.
-  let ready!: Promise<void>;
-  const stream = acquireClosable(
-    owner,
-    () => {
-      const opened = eventStreamOn(new WebSocket(url, { origin }));
-      ready = opened.ready;
-      return opened.stream;
-    },
-    "an Event stream connection"
-  );
-  const subscription: Subscription = stream;
-  return {
-    stream: subscription,
-    subscribed: ready.then(() => subscription),
+  // 만들기는 획득 안에서 동기로 돈다: 획득이 돌려줄 때 준비 기다림이 이미 있다.
+  const made: { ready?: () => Promise<void> } = {};
+  const opening = (bounds: StreamBounds) => () => {
+    const opened = eventStreamOn(new WebSocket(url, { origin }), bounds);
+    made.ready = opened.ready;
+    return opened.stream;
   };
+  const what = "an Event stream connection";
+  const stream = acquireClosable(owner, opening(ownedBounds(owner)), what);
+  const { ready } = made;
+  if (!ready) throw new TypeError(`${what} was not made`);
+  return { stream, subscribed: ready().then(() => stream) };
 }
 
-/** 준비(`ready` frame)까지 기다린다. 받은 것과 실패의 계약은 `eventStreamOn`이다. */
+/** 준비(`ready` frame)까지 기다린다(`EVENT_STREAM_READY` 관찰). 받은 것과 실패의 계약은 `eventStreamOn`이다. */
 export function openEventStream(
-  owner: Pick<ServerOwner, "acquire" | "within">,
+  owner: TieredStreamOwner,
   url: string,
   { origin }: { origin?: string } = {}
 ): Promise<Subscription> {
@@ -935,13 +891,83 @@ export class EventStreamFailure extends Error {
 }
 
 /**
+ * 구독의 기다림에 상한을 두는 길. 기다리는 것은 이미 걸린 사건(준비 frame, 다음 Event)이나 보낸 ping의 pong이다. 기다림이 끝나면 그
+ * 기다림만의 신호(`stopped`)를 멈춰 안쪽 듣기를 뗀다.
+ */
+type StreamBounds = <T>(
+  waiting: (stopped: AbortSignal) => Promise<T>,
+  kind: "ready" | "next" | "pong"
+) => Promise<T>;
+
+/**
+ * 이미 걸린 사건 하나를 소유자의 관찰로 기다린다. 기다림이 끝나면 듣기를 떼고, 뗀 듣기의 멈춤은 받지 않은 실패로 남기지 않는다.
+ * 사건을 놓친 실패(연결이 닫힘 등)는 그대로 기다림의 실패다.
+ */
+async function ownedArrival<T>(
+  owner: Pick<TieredOwner, "observe" | "wait">,
+  waiting: (stopped: AbortSignal) => Promise<T>,
+  what: string,
+  stage: Parameters<TieredOwner["wait"]>[1]
+) {
+  const ended = new AbortController();
+  // 듣기를 건 뒤의 모든 길(관찰 등록의 거절 포함)이 듣기를 뗀다.
+  try {
+    return await owner.wait(
+      owner.observe(
+        waiting(ended.signal).catch((reason: unknown) => {
+          if (ended.signal.aborted && reason === ended.signal.reason)
+            return new Promise<never>(() => {});
+          throw reason;
+        }),
+        what
+      ),
+      stage
+    );
+  } finally {
+    ended.abort();
+  }
+}
+
+type TieredStreamOwner = Pick<
+  TieredOwner,
+  "acquire" | "within" | "observe" | "wait"
+>;
+
+/**
+ * 티어 소유자의 구독: 준비·다음 Event·pong 모두 소유자의 관찰이고 상한은 단계 기본값이다. ping은 열린 연결에 frame 하나를 쓰는 일이라
+ * 끝을 확인할 일이 따로 없고, 연결의 실패는 기다림의 실패로 부른 쪽이 받는다.
+ */
+const ownedBounds =
+  (owner: TieredStreamOwner): StreamBounds =>
+  (waiting, kind) =>
+    ownedArrival(
+      owner,
+      waiting,
+      {
+        ready: "the Event stream's ready frame",
+        next: "the next Event",
+        pong: "the Event stream's pong",
+      }[kind],
+      (
+        {
+          ready: "EVENT_STREAM_READY",
+          next: "EVENT_STREAM_NEXT",
+          pong: "EVENT_STREAM_PONG",
+        } as const
+      )[kind]
+    );
+
+/**
  * 연결을 만든 소켓 하나에 구독을 붙인다(듣기는 동기로 붙인다). 연결 오류, 거절된 업그레이드, 시험이 청하지 않은 닫힘, 읽지 못한 frame 가운데
  * 먼저 온 실패 하나로 준비·다음 Event·받은 것(`received`) 대기가 모두 끝난다: 준비 뒤의 실패도 버리지 않는다.
  * 끊기(`destroy`)는 시험이 청한 닫힘이라 실패가 아니다.
  */
-function eventStreamOn(socket: WebSocket): {
+function eventStreamOn(
+  socket: WebSocket,
+  bounds: StreamBounds
+): {
   stream: OwnedStream;
-  ready: Promise<void>;
+  ready: () => Promise<void>;
 } {
   let failure: { error: unknown } | undefined;
   const waiting = new Set<(error: unknown) => void>();
@@ -996,23 +1022,6 @@ function eventStreamOn(socket: WebSocket): {
         failed(error);
       }
     });
-  /** `waitOn`을 상한(`ms`) 안에서 기다린다. 상한이 먼저 끝나도 안쪽 듣기를 뗀다(그 기다림만의 신호를 끝낸다). */
-  const waitWithin = <T>(
-    listen: (resolve: (value: T) => void) => () => void,
-    ms: number,
-    what: string,
-    signal?: AbortSignal
-  ) => {
-    const ended = new AbortController();
-    return within(
-      waitOn(
-        listen,
-        signal ? AbortSignal.any([signal, ended.signal]) : ended.signal
-      ),
-      ms,
-      what
-    ).finally(() => ended.abort());
-  };
   socket.on("error", (error) => fail(error));
   socket.once("unexpected-response", (_req, res) =>
     fail(
@@ -1057,43 +1066,47 @@ function eventStreamOn(socket: WebSocket): {
       fail(error);
     }
   });
-  const received = async (signal?: AbortSignal): Promise<Received> => {
-    await waitWithin<void>(
-      (resolve) => {
-        const pong = () => resolve();
-        socket.once("pong", pong);
-        try {
-          socket.ping();
-        } catch (error) {
-          // 걸고 던지면 떼는 함수를 돌려주지 못하므로 여기서 뗀다.
-          socket.off("pong", pong);
-          throw error;
-        }
-        return () => socket.off("pong", pong);
-      },
-      eventuallyMs,
-      "the Event stream's pong did not finish",
-      signal
+  let pings = 0;
+  const received = async (): Promise<Received> => {
+    // 앞서 끝났거나 겹친 확인의 pong이 이 확인을 끝내지 않게, 이 ping의 표식이 돌아온 pong만 받는다.
+    const mark = String(++pings);
+    await bounds(
+      (stopped) =>
+        waitOn<void>((resolve) => {
+          const pong = (data: Buffer) => {
+            if (data.toString() === mark) resolve();
+          };
+          socket.on("pong", pong);
+          try {
+            socket.ping(mark);
+          } catch (error) {
+            // 걸고 던지면 떼는 함수를 돌려주지 못하므로 여기서 뗀다.
+            socket.off("pong", pong);
+            throw error;
+          }
+          return () => socket.off("pong", pong);
+        }, stopped),
+      "pong"
     );
     return { events: [...events], settingsSignals };
   };
   let taken = 0;
   const stream: OwnedStream = {
-    next: (timeoutMs = eventuallyMs) =>
-      waitWithin<Event>(
-        (resolve) => {
-          const take = () => {
-            if (taken >= events.length) return;
-            resolve(events[taken++]!);
-          };
-          arrived = take;
-          take();
-          return () => {
-            if (arrived === take) arrived = undefined;
-          };
-        },
-        timeoutMs,
-        "no Event arrived"
+    next: () =>
+      bounds(
+        (stopped) =>
+          waitOn<Event>((resolve) => {
+            const take = () => {
+              if (taken >= events.length) return;
+              resolve(events[taken++]!);
+            };
+            arrived = take;
+            take();
+            return () => {
+              if (arrived === take) arrived = undefined;
+            };
+          }, stopped),
+        "next"
       ),
     received,
     settingsChanged: (seen, signal) =>
@@ -1117,41 +1130,37 @@ function eventStreamOn(socket: WebSocket): {
   };
   return {
     stream,
-    ready: waitWithin<void>(
-      (resolve) => {
-        const heard = () => resolve();
-        if (isReady) heard();
-        else readyHeard.add(heard);
-        return () => readyHeard.delete(heard);
-      },
-      eventuallyMs,
-      "the Event stream did not get ready"
-    ),
+    ready: () =>
+      bounds(
+        (stopped) =>
+          waitOn<void>((resolve) => {
+            const heard = () => resolve();
+            if (isReady) heard();
+            else readyHeard.add(heard);
+            return () => readyHeard.delete(heard);
+          }, stopped),
+        "ready"
+      ),
   };
 }
-
-export { within };
 
 /**
  * 이 시험 동안 가짜 시계를 켜고(`config`는 일부 타이머만 가짜로 둘 때의 `vi.useFakeTimers` 선택) 소유자(`owner`)가 정리에서 되돌린다.
  * 그 위에서는 `vi.runAllTimersAsync()`나 `outcomeAfterDrain`으로 가짜 시계의 타이머와 microtask가 다 돈 뒤를 판정할 수 있다.
  */
 export function fakeClock(
-  owner: Pick<ServerOwner, "own">,
+  owner: Pick<TieredOwner, "restore">,
   config?: Parameters<typeof vi.useFakeTimers>[0]
-) {
-  // 되돌리기를 켜기 전에 맡긴다(소유자의 되돌리기는 그 뒤에 얻은 것을 놓은 다음에 돈다). 소유자의 상한은 실제 시계로 잰다.
-  owner.own(async () => {
+): void {
+  // 되돌리기를 켜기 전에 맡긴다(소유자의 되돌리기는 그 뒤에 얻은 것을 놓은 다음에 돈다). 되돌리기는 동기라 정리 길이에 더하지 않는다.
+  owner.restore(() => {
     vi.useRealTimers();
   }, "restoring the real clock");
   vi.useFakeTimers(config);
 }
 
-/**
- * 소유자 gate의 `wait`에 넘기는 멈추지 않는 신호와, 시험이 시작한 실제 일 하나를 소유자가 얻고 같은 값으로 기다리는 입구
- * (`@babojubot/process/testing`). 서버 시험은 이 지원 파일에서 함께 가져온다. 서버 작업 하나의 상한은 러너의 한 단계 `eventuallyMs`다.
- */
-export { neverAborted, ownedStep } from "@babojubot/process/testing";
+/** 소유자 gate의 `wait`에 넘기는 멈추지 않는 신호(`@babojubot/process/testing`). 서버 시험은 이 지원 파일에서 함께 가져온다. */
+export { neverAborted } from "@babojubot/process/testing";
 
 export type DrainedOutcome = "pending" | "resolved" | { rejected: unknown };
 

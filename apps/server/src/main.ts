@@ -28,7 +28,7 @@ import {
   defaultShutdownDeadlineMs,
   shutdownBudget,
 } from "./shutdown-budget.ts";
-import { closeStarted } from "./shutdown.ts";
+import { closeStarted, failedStepText } from "./shutdown.ts";
 import { onStopRequest } from "./stop-request.ts";
 
 const repoRoot = path.resolve(
@@ -173,7 +173,8 @@ async function shutdown(reason: string) {
   const ok = await closeStarted(
     startup,
     // 진단에는 오류 문구 대신 원인 코드를 남긴다. 문구에는 바깥 출력(내장 Postgres가 시작 전에 끝나면 그 로그 끝)이 섞인다.
-    (message, error) => {
+    (step, error) => {
+      const message = failedStepText(step);
       if (error instanceof FailedStartCleanup) {
         console.error(`${message} (${failureCode(error.cause)})`);
         console.error(
