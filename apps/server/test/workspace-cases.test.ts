@@ -29,7 +29,9 @@ import {
   filesBase,
   gapOutcome,
   gapText,
-  junctionSeen,
+  JunctionUnseen,
+  junctionUnseen,
+  linkAttempt,
   linkUse,
   type LinkGap,
   realScratch,
@@ -277,20 +279,40 @@ it("counts a junction as missing only when the operating system cannot see the o
   const link = { isSymbolicLink: () => true };
   const folder = { isSymbolicLink: () => false };
   const error = (code: string) => Object.assign(new Error(code), { code });
-  expect(junctionSeen(link)).toBe("");
+  expect(junctionUnseen(link)).toBeUndefined();
   // SMB 공유: 만든 정션을 운영체제가 보지 못한다(lstat ENOENT). 기능 부재다.
-  expect(junctionSeen(error("ENOENT"))).toBe("INVISIBLE");
-  expect(gapOutcome("junction", junctionSeen(error("ENOENT")), "win32")).toBe(
-    "n/a"
+  const missing = error("ENOENT");
+  expect(junctionUnseen(missing)).toEqual(
+    failureOf(JunctionUnseen, { code: "INVISIBLE", cause: sameAs(missing) })
   );
-  expect(junctionSeen(error("EACCES"))).toBe("EACCES");
-  expect(gapOutcome("junction", junctionSeen(error("EACCES")), "win32")).toBe(
-    "unverified"
-  );
+  expect(
+    linkAttempt(
+      "junction",
+      () => undefined,
+      () => junctionUnseen(missing)
+    )
+  ).toEqual({ verdict: "n/a", code: "INVISIBLE" });
+  // 그 밖의 lstat 실패는 판정까지 원래 오류 그대로 간다(경로·syscall·stack을 잃지 않는다).
+  const denied = error("EACCES");
+  expect(
+    linkAttempt(
+      "junction",
+      () => undefined,
+      () => junctionUnseen(denied)
+    )
+  ).toEqual({ verdict: "unverified", code: "EACCES", error: sameAs(denied) });
   // 보이지만 링크가 아니면 무엇이 만들어졌는지 모른다. 기능 부재로 확정하지 않는다.
-  expect(gapOutcome("junction", junctionSeen(folder), "win32")).toBe(
-    "unverified"
-  );
+  expect(
+    linkAttempt(
+      "junction",
+      () => undefined,
+      () => junctionUnseen(folder)
+    )
+  ).toEqual({
+    verdict: "unverified",
+    code: "NOT_A_LINK",
+    error: failureOf(JunctionUnseen, { code: "NOT_A_LINK" }),
+  });
 });
 type ShortNameQueryDetail = {
   code: "QUERY_FAILED";

@@ -110,14 +110,28 @@ function absentByFeature(
       return code === "INVISIBLE";
   }
 }
-export function junctionSeen(
+/** 만든 정션을 운영체제가 보지 못하거나(`INVISIBLE`, lstat ENOENT) 본 것이 링크가 아니다(`NOT_A_LINK`). */
+export class JunctionUnseen extends Error {
+  override readonly name = "JunctionUnseen";
+  readonly code: "INVISIBLE" | "NOT_A_LINK";
+  constructor(code: JunctionUnseen["code"], cause?: unknown) {
+    super(
+      `the junction just made is ${code === "INVISIBLE" ? "not visible" : "not a link"}`,
+      { cause }
+    );
+    this.code = code;
+  }
+}
+
+/** 만든 정션을 lstat한 결과로 본 판정. 링크로 보이면 undefined, 그 밖의 lstat 실패는 원래 오류 그대로 돌려준다. */
+export function junctionUnseen(
   result: { isSymbolicLink(): boolean } | NodeJS.ErrnoException
-) {
+): unknown {
   if (result instanceof Error)
     return result.code === "ENOENT"
-      ? "INVISIBLE"
-      : (result.code ?? String(result));
-  return result.isSymbolicLink() ? "" : "NOT_A_LINK";
+      ? new JunctionUnseen("INVISIBLE", result)
+      : result;
+  return result.isSymbolicLink() ? undefined : new JunctionUnseen("NOT_A_LINK");
 }
 
 export const windows = process.platform === "win32";
@@ -131,8 +145,8 @@ const gapOf = (feature: LinkFeature, error: unknown): LinkGap => {
     ? { verdict: "n/a", code }
     : { verdict: "unverified", code, error };
 };
-/** 링크 하나를 만들어 보고 판정한다. `seen`은 만든 뒤 운영체제가 그것을 보는지 본다(정션). */
-const attempt = (
+/** 링크 하나를 만들어 보고 판정한다. `seen`은 만든 뒤 운영체제가 그것을 보는지 본다(정션). 판정은 받은 실패를 그대로 싣는다. */
+export const linkAttempt = (
   feature: LinkFeature,
   work: () => unknown,
   seen: () => unknown = () => undefined
@@ -177,16 +191,16 @@ const opens = (file: string) =>
 function look(probe: string, made: { invisible?: true }): VolumeFeatures {
   writeFileSync(path.join(probe, "file"), "x");
   mkdirSync(path.join(probe, "folder"));
-  const symlinkGap = attempt("symlink", () => {
+  const symlinkGap = linkAttempt("symlink", () => {
     symlinkSync("file", path.join(probe, "link"), "file");
     symlinkSync("folder", path.join(probe, "folder-link"), "dir");
   });
-  const hardLinkGap = attempt("hardLink", () =>
+  const hardLinkGap = linkAttempt("hardLink", () =>
     linkSync(path.join(probe, "file"), path.join(probe, "hard"))
   );
   // SMB 공유에 만든 정션은 만들어져도 운영체제가 보지 못한다(lstat ENOENT). 보이는 정션만 있다고 본다.
   const junctionGap: LinkGap = windows
-    ? attempt(
+    ? linkAttempt(
         "junction",
         () =>
           symlinkSync(
@@ -195,12 +209,13 @@ function look(probe: string, made: { invisible?: true }): VolumeFeatures {
             "junction"
           ),
         () => {
-          const seen = junctionSeen(lstatOrError(path.join(probe, "junction")));
+          const unseen = junctionUnseen(
+            lstatOrError(path.join(probe, "junction"))
+          );
           // 보이지 않는 정션을 본 순간 정리 방식이 정해진다: 뒤의 재기가 실패해도 그대로 쓴다.
-          if (seen === "INVISIBLE") made.invisible = true;
-          return seen === ""
-            ? undefined
-            : Object.assign(new Error(seen), { code: seen });
+          if (unseen instanceof JunctionUnseen && unseen.code === "INVISIBLE")
+            made.invisible = true;
+          return unseen;
         }
       )
     : { verdict: "n/a", code: "not Windows" };
