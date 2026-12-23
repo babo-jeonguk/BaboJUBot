@@ -32,7 +32,9 @@ import {
   drivenWorkspace,
   EventStreamFailure,
   FailedStartEndFailure,
+  fakeClock,
   openEventStream,
+  outcomeAfterDrain,
   readinessSettled,
   serveTest,
   TreeCallFailure,
@@ -97,19 +99,12 @@ describe("waiting for owned waits together", () => {
     const first = new Error("the first refusal");
     const second = new Error("the second refusal");
     const running = Promise.withResolvers<string>();
-    let settled = false;
+    fakeClock(owner);
     const together = awaitedLater(
-      allOwned([
-        Promise.reject(first),
-        running.promise,
-        Promise.reject(second),
-      ]).finally(() => {
-        settled = true;
-      })
+      allOwned([Promise.reject(first), running.promise, Promise.reject(second)])
     );
-    // 거절 둘이 다 난 뒤에도(다음 차례의 일까지 돈 뒤) 아직 도는 기다림이 있으면 답하지 않는다.
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(settled).toBe(false);
+    // 거절 둘이 다 난 뒤에도(쌓인 일을 모두 돌린 뒤) 아직 도는 기다림이 있으면 답하지 않는다.
+    expect(await outcomeAfterDrain(together)).toBe("pending");
     running.resolve("ended");
     const failure = await together.then(
       () => undefined,

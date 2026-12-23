@@ -192,10 +192,10 @@ describe("applyAfterCommit when an effect fails", () => {
         },
         dispatcher: {
           cancel: () => fail("cancel r1"),
-          kickOrganization: async () => {
+          // 재개는 부른 뒤에 끝난다: 제품이 그 끝을 기다리지 않으면 뒤 깨우기가 먼저 남는다.
+          kickOrganization: () => {
             f.calls.push("resume A");
-            await Promise.resolve();
-            fail("resumed A");
+            return Promise.resolve().then(() => fail("resumed A"));
           },
           kick: (agentId: string) => fail(`kick ${agentId}`),
           kickProvider: async (provider: string) =>
