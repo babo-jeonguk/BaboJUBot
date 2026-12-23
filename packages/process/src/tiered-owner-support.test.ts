@@ -2601,6 +2601,8 @@ it("fails a folder removal that keeps failing for a passing reason at its limit,
       ],
     })
   );
+  // 기한이 쉬는 중에 왔다: 그 쉬기의 타이머도 거둔다.
+  expect(clock.scheduled()).toEqual([]);
 });
 
 it("sends a passing failure of a try that was still running at the limit to the late failures", async () => {
@@ -2644,6 +2646,8 @@ it("sends a passing failure of a try that was still running at the limit to the 
       }),
     ],
   ]);
+  // 기한 뒤에 끝난 시도는 다음 쉬기를 시작하지 않는다.
+  expect(clock.scheduled()).toEqual([]);
 });
 
 it("fails a folder removal at once when it fails for a reason that does not pass", async () => {

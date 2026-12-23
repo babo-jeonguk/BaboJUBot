@@ -513,7 +513,7 @@ export function tieredRoundsOn(
                 );
               },
             },
-            // 일시 오류의 다시 하기는 횟수가 아니라 이 단계의 기한이 끝낸다: 기한이 지나면 쉬기가 그 실패로 거절된다.
+            // 일시 오류의 다시 하기는 횟수가 아니라 이 단계의 기한이 끝낸다: 기한이 지나면 쉬기가 그 실패로 거절되고 타이머를 거둔다.
             (deadline) =>
               removeFolder(folder, {
                 retries: Infinity,
@@ -526,14 +526,18 @@ export function tieredRoundsOn(
                   }
                 },
                 wait: async (ms) => {
+                  // 기한 뒤에 끝난 시도의 일시 오류는 쉬지 않고 그대로 낸다(늦은 실패로 간다).
+                  if (atLimit !== undefined && last !== atLimit.cause)
+                    throw last;
+                  const pause = new AbortController();
                   try {
-                    await deadline.within(pauseOn(clock, ms), "FOLDER_REMOVE", {
-                      what: "a pause before the next try",
-                    });
-                  } catch (stopped) {
-                    if (atLimit !== undefined && last !== atLimit.cause)
-                      throw last;
-                    throw stopped;
+                    await deadline.within(
+                      pauseOn(clock, ms, pause.signal),
+                      "FOLDER_REMOVE",
+                      { what: "a pause before the next try" }
+                    );
+                  } finally {
+                    pause.abort();
                   }
                 },
               })
