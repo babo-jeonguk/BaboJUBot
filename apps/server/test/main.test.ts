@@ -941,7 +941,30 @@ async function stopLeftover(
   await deadline.within(expectGone(postgres), "MAIN_POSTGRES_GONE");
 }
 
-/** 정리 시한 진단(`[server] shutdown after … did not finish in … while closing …`) 한 줄을 걸린 초를 뺀 항목으로 나눈다. 다른 출력이 있으면 그대로 돌려준다. */
+it("reads the earlier steps of the shutdown deadline line only with their times", () => {
+  const head =
+    "[server] shutdown after SIGTERM did not finish in 2s while closing the database (stopping Postgres) for 2.0s, after ";
+  expect(
+    shutdownDeadlineLine(`${head}the start 0.1s, the server 0.3s\n`)
+  ).toEqual({
+    reason: "SIGTERM",
+    deadline: "2s",
+    closing: "the database",
+    phase: "stopping Postgres",
+    before: ["the start", "the server"],
+  });
+  for (const steps of [
+    "the start, the server 0.3s",
+    "the start 0.1s, the server",
+    "the start, the server",
+  ])
+    expect(shutdownDeadlineLine(`${head}${steps}\n`)).toBe(`${head}${steps}\n`);
+});
+
+/**
+ * 정리 시한 진단(`[server] shutdown after … did not finish in … while closing …`) 한 줄을 걸린 초를 뺀 항목으로 나눈다. 앞 단계마다
+ * 이름과 걸린 초가 다 있어야 한다. 모양이 다르거나 다른 출력이 있으면 그대로 돌려준다.
+ */
 function shutdownDeadlineLine(stderr: string) {
   const line =
     /^\[server\] shutdown after (.+) did not finish in (\S+) while closing (the start|the server|the database)(?: \((.+)\))? for \d+\.\ds(?:, after (.+))?\n$/.exec(
@@ -949,13 +972,9 @@ function shutdownDeadlineLine(stderr: string) {
     );
   if (!line) return stderr;
   const [, reason, deadline, closing, phase, before] = line;
-  return {
-    reason,
-    deadline,
-    closing,
-    phase,
-    before: (before ?? "")
-      .split(", ")
-      .map((step) => step.replace(/ \d+\.\ds$/, "")),
-  };
+  const steps = (before?.split(", ") ?? []).map(
+    (step) => /^(the start|the server|the database) \d+\.\ds$/.exec(step)?.[1]
+  );
+  if (steps.includes(undefined)) return stderr;
+  return { reason, deadline, closing, phase, before: steps };
 }
