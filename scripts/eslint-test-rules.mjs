@@ -2243,6 +2243,12 @@ const noMarginImport = {
   },
 };
 
+const pageFunctions = new Set([
+  "evaluate",
+  "evaluateAll",
+  "evaluateHandle",
+  "addInitScript",
+]);
 const noUnsignalledFetch = {
   meta: {
     /** @type {"problem"} */
@@ -2258,6 +2264,18 @@ const noUnsignalledFetch = {
     },
   },
   create(context) {
+    /** 화면 안에서 도는 함수(`page.evaluate`·`addInitScript`의 콜백)의 요청은 화면의 일이라 시험의 신호가 닿지 않는다. */
+    const runsInPage = (node) =>
+      context.sourceCode
+        .getAncestors(node)
+        .some(
+          (ancestor) =>
+            functionTypes.has(ancestor.type) &&
+            ancestor.parent.type === "CallExpression" &&
+            ancestor.parent.arguments[0] === ancestor &&
+            ancestor.parent.callee.type === "MemberExpression" &&
+            pageFunctions.has(propertyName(ancestor.parent.callee))
+        );
     /** 옵션이 다른 곳에서 오면 신호가 있는지 볼 수 없어 막는다. */
     const signalled = (options) =>
       options?.type === "ObjectExpression" &&
@@ -2272,7 +2290,7 @@ const noUnsignalledFetch = {
       "CallExpression[callee.name='fetch'], CallExpression[callee.object.name='globalThis'][callee.property.name='fetch']"(
         node
       ) {
-        if (!signalled(node.arguments[1]))
+        if (!signalled(node.arguments[1]) && !runsInPage(node))
           context.report({ node, messageId: "unsignalled" });
       },
     };
@@ -5480,6 +5498,252 @@ const callContextThroughArming = {
   },
 };
 
+const playwrightFile =
+  /[\\/]node_modules[\\/](?:@playwright[\\/]test|playwright|playwright-core)[\\/]/;
+const processFile = /[\\/]packages[\\/]process[\\/]src[\\/]/;
+const declaredIn = (declaration, file) =>
+  declaration !== undefined && file.test(declaration.getSourceFile().fileName);
+
+/** 형 정보에서 Playwright에 닿는 것을 읽는다. 이름이 아니라 선언이 Playwright 패키지에 있는지로 가린다. */
+function playwrightTypes(sourceCode, rule) {
+  const services = sourceCode.parserServices;
+  if (!services?.program) throw new NeedsTypeInformation(rule);
+  const checker = services.program.getTypeChecker();
+  const tsNode = (node) => services.esTreeNodeToTSNodeMap.get(node);
+  const timeName = /^timeout$|Timeout$/;
+  /** 형이 가진 시한 속성의 이름. `ours`면 Playwright가 선언한 것, 아니면 다른 곳이 선언한 것만. */
+  const timesOf = (type, ours) => {
+    if (type === undefined) return [];
+    const whole = checker.getNonNullableType(type);
+    return (whole.isUnion() ? whole.types : [whole]).flatMap((each) =>
+      checker
+        .getPropertiesOfType(each)
+        .filter(
+          (property) =>
+            timeName.test(property.name) &&
+            (property.declarations ?? []).some((declaration) =>
+              declaredIn(declaration, playwrightFile)
+            ) === ours
+        )
+        .map((property) => property.name)
+    );
+  };
+  return {
+    declarationOf: (call) =>
+      checker.getResolvedSignature(tsNode(call))?.getDeclaration(),
+    /** 그 자리가 받는 Playwright 선택값의 시한 이름. */
+    takenAt: (node) =>
+      new Set(timesOf(checker.getContextualType(tsNode(node)), true)),
+    /** 값이 가진, Playwright 형을 거치지 않은 시한 이름. Playwright 형으로 받은 값은 그 형을 준 자리에서 이미 판정했다. */
+    heldBy: (node) => timesOf(checker.getTypeAtLocation(tsNode(node)), false),
+    isNumber: (node) =>
+      (checker.getTypeAtLocation(tsNode(node)).flags &
+        ts.TypeFlags.NumberLike) !==
+      0,
+    isRequestContext: (node) => {
+      const symbol = checker.getTypeAtLocation(tsNode(node)).getSymbol();
+      return (
+        symbol?.getName() === "APIRequestContext" &&
+        declaredIn(symbol.declarations?.[0], playwrightFile)
+      );
+    },
+  };
+}
+
+const calleeName = (call) =>
+  call.callee.type === "Identifier"
+    ? call.callee.name
+    : call.callee.type === "MemberExpression"
+      ? propertyName(call.callee)
+      : undefined;
+
+const stretchingCalls = new Set([
+  "setTimeout",
+  "setDefaultTimeout",
+  "setDefaultNavigationTimeout",
+]);
+
+/** 러너의 시한은 티어가 정하고 조작·이동·단언의 상한은 설정이 정한다. 지원 모듈과 설정만 티어 모듈의 값을 넘긴다(`tierValues`). */
+const noPlaywrightTimeoutOverride = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "leave every Playwright time limit to the tier: none in a test, only values of the tier module in support modules and configs",
+      requiresTypeChecking: true,
+    },
+    schema: [
+      {
+        type: "object",
+        properties: { tierValues: { type: "boolean" } },
+        additionalProperties: false,
+      },
+    ],
+    messages: {
+      given:
+        "시험이 Playwright에 시한(`{{name}}`)을 넘깁니다. 시험 칸은 티어의 소유자가, 조작·이동·단언의 상한은 설정이 정합니다. 시한을 빼세요. 서버의 상태를 기다리면 소유자의 단계 하나(`readUntil`)로 옮깁니다.",
+      untiered:
+        "Playwright에 넘기는 시한(`{{name}}`)이 티어 모듈에서 온 값인지 읽을 수 없습니다. `stageTierMs`·`reportAfter`·단계 기한의 `remainingMs()`처럼 @babojubot/process가 준 값이나 그것을 나눈 값을 그 자리에서 읽히게 넘기세요.",
+      stretched:
+        "시험의 시한을 `{{name}}`으로 바꿉니다. 시험 칸은 티어의 소유자가 정하고, 바꾸면 그 시험은 정리에서 거절됩니다. 오래 걸리는 시험은 티어를 올리거나 나누세요.",
+      endless:
+        "`toPass`는 설정의 단언 상한을 따르지 않아, 이루어지지 않으면 시험 칸이 끝날 때까지 돕니다. 화면은 web-first 단언이나 `expect.poll`로, 서버의 상태는 `readUntil`로 기다리세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const types = playwrightTypes(
+      sourceCode,
+      "tests/no-playwright-timeout-override"
+    );
+    const tierValues = context.options[0]?.tierValues === true;
+
+    /** 티어 모듈이 준 값, 그것을 나눈 값이나 그것을 담은 상수. 매개변수처럼 출처를 읽을 수 없으면 아니다. */
+    function fromTier(given) {
+      const node = unwrapped(given);
+      if (node.type === "MemberExpression") return fromTier(node.object);
+      if (node.type === "BinaryExpression")
+        return node.operator === "/" && fromTier(node.left);
+      if (node.type === "CallExpression")
+        return (
+          declaredIn(types.declarationOf(node), processFile) &&
+          node.arguments.every(
+            (each) => !types.isNumber(each) || fromTier(each)
+          )
+        );
+      if (node.type !== "Identifier") return false;
+      const [def, ...more] = bindingOf(sourceCode, node)?.defs ?? [];
+      if (def === undefined || more.length > 0) return false;
+      if (def.type === "ImportBinding")
+        return /^@babojubot\/process(\/|$)/.test(def.parent.source.value);
+      return (
+        def.type === "Variable" &&
+        def.parent.kind === "const" &&
+        def.node.id.type === "Identifier" &&
+        def.node.init != null &&
+        fromTier(def.node.init)
+      );
+    }
+
+    const judge = (node, name, value) => {
+      if (!tierValues)
+        context.report({ node, messageId: "given", data: { name } });
+      else if (value === undefined || !fromTier(value))
+        context.report({ node, messageId: "untiered", data: { name } });
+    };
+    /** 객체를 그 자리에 적지 않고 넘긴 값. 어떤 시한인지 그 자리에서 읽을 수 없다. */
+    const judgePassed = (node, taker = node) => {
+      if (isFunction(node) || node.type === "ObjectExpression") return;
+      const held = types.heldBy(node);
+      if (held.length === 0) return;
+      const taken = types.takenAt(taker);
+      const name = held.find((each) => taken.has(each));
+      if (name !== undefined) judge(node, name, undefined);
+    };
+    return {
+      ObjectExpression(node) {
+        const times = node.properties.filter(
+          (each) =>
+            each.type === "Property" &&
+            /^timeout$|Timeout$/.test(keyName(each) ?? "")
+        );
+        const spreads = node.properties.filter(
+          (each) => each.type === "SpreadElement"
+        );
+        if (times.length > 0) {
+          const taken = types.takenAt(node);
+          for (const each of times) {
+            const name = keyName(each);
+            if (taken.has(name)) judge(each, name, each.value);
+          }
+        }
+        for (const { argument } of spreads) judgePassed(argument, node);
+      },
+      "Property > .value": (node) => {
+        if (node.parent.parent.type === "ObjectExpression") judgePassed(node);
+      },
+      "ArrayExpression > .elements": (node) => {
+        if (node.type !== "SpreadElement") judgePassed(node);
+      },
+      CallExpression(node) {
+        for (const argument of node.arguments)
+          if (argument.type !== "SpreadElement") judgePassed(argument);
+        const name = calleeName(node);
+        if (name !== "slow" && name !== "toPass" && !stretchingCalls.has(name))
+          return;
+        if (!declaredIn(types.declarationOf(node), playwrightFile)) return;
+        if (name === "toPass")
+          return context.report({ node, messageId: "endless" });
+        if (tierValues && stretchingCalls.has(name))
+          return judge(node, name, node.arguments[0]);
+        context.report({ node, messageId: "stretched", data: { name } });
+      },
+    };
+  },
+};
+
+/** `expect.poll`은 답하지 않는 요청을 끊지 못하고 실패한 답을 아직 아닌 상태로 읽기 쉽다. */
+const noRequestInUiPoll = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "read the server inside one owner stage instead of a Playwright expect.poll callback",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      request:
+        "`expect.poll`의 콜백이 서버에 요청합니다. 단계 이름 없이 되풀이해 읽어, 멈추면 무엇을 기다렸는지 남지 않고 200이 아닌 답이 아직 아닌 상태로 읽힙니다. 서버의 상태는 소유자의 단계 하나로 다시 읽으세요(`readUntil`과 `readState`). `expect.poll`은 화면을 잰 값에만 씁니다.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const types = playwrightTypes(sourceCode, "tests/no-request-in-ui-poll");
+    /** 같은 파일의 이름 있는 함수도 그 콜백이다. */
+    const callbackOf = (node) => {
+      if (node === undefined || isFunction(node)) return node;
+      if (node.type !== "Identifier") return undefined;
+      const def = bindingOf(sourceCode, node)?.defs[0];
+      if (def?.type === "FunctionName") return def.node;
+      return def?.type === "Variable" && isFunction(def.node.init ?? {})
+        ? def.node.init
+        : undefined;
+    };
+    return {
+      CallExpression(node) {
+        if (
+          calleeName(node) !== "poll" ||
+          !declaredIn(types.declarationOf(node), playwrightFile)
+        )
+          return;
+        const callback = callbackOf(node.arguments[0]);
+        if (callback === undefined) return;
+        walkAll(callback, (inner) => {
+          const requests =
+            inner.type === "CallExpression"
+              ? comesFrom(
+                  sourceCode,
+                  inner.callee,
+                  "global:fetch",
+                  "global:globalThis.fetch"
+                )
+              : (inner.type === "Identifier" ||
+                  inner.type === "MemberExpression") &&
+                !(
+                  inner.parent.type === "MemberExpression" &&
+                  inner.parent.property === inner
+                ) &&
+                types.isRequestContext(inner);
+          if (requests) context.report({ node: inner, messageId: "request" });
+        });
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "babojubot-tests" },
   rules: {
@@ -5508,6 +5772,8 @@ export default {
     "owned-test-shape": ownedTestShape,
     "no-tick-wait": noTickWait,
     "no-poll-wait": noPollWait,
+    "no-playwright-timeout-override": noPlaywrightTimeoutOverride,
+    "no-request-in-ui-poll": noRequestInUiPoll,
     "no-exists-sync": noExistsSync,
     "no-file-watch": noFileWatch,
     "no-margin-import": noMarginImport,
