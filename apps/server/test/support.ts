@@ -312,6 +312,23 @@ export type TestServerOptions = {
 /** 시험 서버가 요청 하나에 준 답(응답 본문은 JSON, 빈 본문은 `undefined`). */
 type Answer = Awaited<ReturnType<TestServerClient["request"]>>;
 
+type UnreadAnswerDetail = { code: "NOT_JSON"; status: number; text: string };
+
+/** 시험 서버가 JSON이 아닌 본문으로 답했다. `status`와 받은 글(`text`)이 그대로 있고, `cause`는 JSON 읽기의 실패다. */
+export class UnreadAnswer extends Error {
+  override readonly name = "UnreadAnswer";
+  readonly code: UnreadAnswerDetail["code"];
+  readonly detail: UnreadAnswerDetail;
+  constructor(detail: UnreadAnswerDetail, cause: unknown) {
+    super(
+      `the test server answered ${detail.status} with a body that is not JSON: ${JSON.stringify(detail.text.slice(0, 500))}`,
+      { cause }
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
  * 시험 서버(`base`)에 요청 하나를 보내고 답을 끝까지 읽는 실제 일. 상한이 없다: 새 입구는 이 일을 소유자가 얻고 기다리는 자리에서 상한을
  * 건다(`serverCalls`).
@@ -336,10 +353,27 @@ function answer(
             ? body
             : JSON.stringify(body),
     });
-    const text = await res.text();
-    return { status: res.status, body: text ? JSON.parse(text) : undefined };
+    return answerOf(res);
   })();
 }
+
+/** 시험 서버의 답을 끝까지 읽는다(본문은 JSON, 빈 본문은 `undefined`). JSON이 아니면 상태·받은 글과 함께 `UnreadAnswer`로 실패한다. */
+export async function answerOf(res: Response): Promise<Answer> {
+  const text = await res.text();
+  return {
+    status: res.status,
+    body: text ? jsonOf(res.status, text) : undefined,
+  };
+}
+
+const jsonOf = (status: number, text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new UnreadAnswer({ code: "NOT_JSON", status, text }, error);
+  }
+};
 
 /** 소유한 서버 작업 하나의 획득: 실제 일(`work`)을 소유자가 얻는다(스스로 끝나는 획득, 정리가 그 끝을 `ms` 안에서 확인한다). */
 const acquiredStep = <T>(

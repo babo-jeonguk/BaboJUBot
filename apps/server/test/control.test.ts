@@ -36,7 +36,12 @@ import {
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
-import { acquireServer, serveTest, type TieredServedTest } from "./support.ts";
+import {
+  acquireServer,
+  answerOf,
+  serveTest,
+  type TieredServedTest,
+} from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -853,8 +858,8 @@ describe("cancellation boundary", () => {
           body: payload === undefined ? undefined : JSON.stringify(payload),
           signal: untilClose.signal,
         });
-        const responseBody: unknown = (await res.json()) as unknown;
-        late.push({ method, status: res.status, body: responseBody });
+        const { status, body } = await answerOf(res);
+        late.push({ method, status, body });
       }
       return {
         stopReason: "completed",

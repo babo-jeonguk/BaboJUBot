@@ -38,7 +38,9 @@ import {
   readinessSettled,
   readUntil,
   serveTest,
+  serverCalls,
   TreeCallFailure,
+  UnreadAnswer,
 } from "./support.ts";
 import { ServerStartRefused } from "../src/index.ts";
 
@@ -115,6 +117,31 @@ describe("waiting for owned waits together", () => {
     );
     expect(failure).toEqual(
       failureOf(AggregateError, { errors: [first, second] })
+    );
+  });
+});
+
+describe("requests to the test server", () => {
+  it("fails an answer whose body is not JSON with its status, its text and the reading failure", async () => {
+    const server = await acquireListener(
+      owner,
+      () =>
+        http.createServer((_request, response) => {
+          response.writeHead(502, { "content-type": "text/plain" });
+          response.end("bad gateway");
+        }),
+      { port: 0, host: "127.0.0.1" },
+      "the local server answering text"
+    );
+    const { port } = server.address() as net.AddressInfo;
+    const calls = serverCalls(owner, () => `http://127.0.0.1:${port}`);
+    expect(
+      await owner.rejection(calls.send("GET", "/"), "SERVER_REQUEST")
+    ).toEqual(
+      failureOf(UnreadAnswer, {
+        detail: { code: "NOT_JSON", status: 502, text: "bad gateway" },
+        cause: expect.any(SyntaxError),
+      })
     );
   });
 });

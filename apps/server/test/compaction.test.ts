@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
+  answerOf,
   acquireServer,
   fakeClock,
   neverAborted,
@@ -127,7 +128,8 @@ it("compacts a due paused session without creating a run or activity and denies 
             body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
             signal,
           });
-        const listed = (await (await invoke("tools/list", {})).json()) as {
+        const listed = (await answerOf(await invoke("tools/list", {})))
+          .body as {
           result: { tools: { name: string }[] };
         };
         expect(listed.result.tools.length).toBeGreaterThan(0);
@@ -139,7 +141,7 @@ it("compacts a due paused session without creating a run or activity and denies 
           arguments: {},
         });
         expect(deniedResponse.status).toBe(200);
-        const denied = (await deniedResponse.json()) as {
+        const denied = (await answerOf(deniedResponse)).body as {
           jsonrpc: string;
           id: number;
           result: { isError: boolean };
@@ -510,7 +512,8 @@ it("reuses the preceding MCP catalog even when that run changes the organization
       }),
       signal,
     });
-    return ((await res.json()) as { result: { tools: unknown } }).result.tools;
+    return ((await answerOf(res)).body as { result: { tools: unknown } }).result
+      .tools;
   };
   const t = await serveTest(owner, {
     now: () => now,
