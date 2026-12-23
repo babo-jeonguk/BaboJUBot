@@ -135,15 +135,19 @@ export const folderRemoveTimeout = (
   diagnostics: Pick<
     StageBudget<"FOLDER_REMOVE">,
     "what" | "waiting" | "inProgress"
-  > = {}
+  > = {},
+  options?: ErrorOptions
 ) =>
-  new StageTimeout({
-    budget: "stage",
-    stage: "FOLDER_REMOVE",
-    subject: { folder },
-    ms,
-    ...diagnostics,
-  });
+  new StageTimeout(
+    {
+      budget: "stage",
+      stage: "FOLDER_REMOVE",
+      subject: { folder },
+      ms,
+      ...diagnostics,
+    },
+    options
+  );
 
 /** 시험 본문 기한의 실패면 다른 프로세스로 옮길 그 구조 값, 아니면 `undefined`. 자식 시험이 받은 실패가 그 기한의 실패였는지 가린다. */
 export function testBudgetOf(

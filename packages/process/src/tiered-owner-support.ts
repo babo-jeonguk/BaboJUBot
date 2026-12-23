@@ -59,6 +59,7 @@ import {
 import {
   LateStageFailure,
   openStagedDeadline,
+  pauseOn,
   realMonotonicClock,
   realWithin,
   type StageCode,
@@ -278,14 +279,14 @@ export function tieredRoundsOn(
   tier: TierName,
   {
     lateFailure = uncaughtLate,
-    removeFolder: remove = removeFolder,
+    removeFolder: remove = (folder) => removeFolder(folder, { retries: 0 }),
     sharedMs,
     backstop = realWithin,
     guardClock = realMonotonicClock,
     testedWait,
   }: {
     lateFailure?: (failure: Error) => void;
-    /** 폴더 하나를 지우는 일. 시험은 그 끝을 쥐는 대역을 넘긴다. */
+    /** 폴더 하나를 한 번 지우는 일. 일시 오류면 소유자가 기한 안에서 다시 부른다. 시험은 그 끝을 쥐는 대역을 넘긴다. */
     removeFolder?: (folder: string) => Promise<void>;
     /** 이 회차를 맡은 바깥 소유자의 정리 가운데 이 회차 몫을 뺀 길이. 두 정리가 상한 하나를 함께 쓴다. */
     sharedMs?: () => number;
@@ -489,20 +490,53 @@ export function tieredRoundsOn(
       const removed = await Promise.allSettled(
         folders.map(async (named) => {
           const folder = folderPath(named, entry.what);
+          let last: unknown;
+          // 기한이 지난 때의 마지막 실패. 그 뒤에 난 실패는 기한의 실패가 담지 못해 늦은 실패로 내보낸다.
+          let atLimit: { cause: unknown } | undefined;
           await staged(
             "folder removal",
             entry,
             {
               stage: "FOLDER_REMOVE",
               ms: folderRemoveMs,
-              expired: (waiting) =>
-                folderRemoveTimeout(folder, folderRemoveMs, {
-                  what: entry.what,
-                  waiting,
-                  inProgress: inProgress(entry.owning),
-                }),
+              expired: (waiting) => {
+                atLimit = { cause: last };
+                return folderRemoveTimeout(
+                  folder,
+                  folderRemoveMs,
+                  {
+                    what: entry.what,
+                    waiting,
+                    inProgress: inProgress(entry.owning),
+                  },
+                  last === undefined ? undefined : { cause: last }
+                );
+              },
             },
-            () => remove(folder)
+            // 일시 오류의 다시 하기는 횟수가 아니라 이 단계의 기한이 끝낸다: 기한이 지나면 쉬기가 그 실패로 거절된다.
+            (deadline) =>
+              removeFolder(folder, {
+                retries: Infinity,
+                rm: async (target) => {
+                  try {
+                    await remove(target);
+                  } catch (error) {
+                    last = error;
+                    throw error;
+                  }
+                },
+                wait: async (ms) => {
+                  try {
+                    await deadline.within(pauseOn(clock, ms), "FOLDER_REMOVE", {
+                      what: "a pause before the next try",
+                    });
+                  } catch (stopped) {
+                    if (atLimit !== undefined && last !== atLimit.cause)
+                      throw last;
+                    throw stopped;
+                  }
+                },
+              })
           );
         })
       );
