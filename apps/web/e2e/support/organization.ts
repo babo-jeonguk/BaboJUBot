@@ -185,8 +185,9 @@ export function heldRuns(
   organizationId: string
 ) {
   const api = `/api/organizations/${organizationId}`;
-  // 멈춤, 되풀이 읽기, 마지막으로 돌던 읽기가 놓기의 상한을 한 몫씩 쓴다.
-  const share = stageTierMs.step / 3;
+  // 멈춤, 되풀이 읽기, 마지막으로 돌던 읽기가 한 몫씩 쓴다. 몫을 하나 더 나눠, 셋이 모두 다 써도 놓기의 시한보다 먼저 끝나고
+  // 남은 실행의 ID가 드러난다.
+  const share = stageTierMs.step / 4;
   owner.own(async (deadline) => {
     const stopped = await deadline.within(
       request.post(`${api}/stop`, { data: {}, timeout: share }),

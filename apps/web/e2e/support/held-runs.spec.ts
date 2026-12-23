@@ -60,7 +60,7 @@ test("a held run that outlives the stop is the cleanup's failure, naming the run
       detail: {
         organizationId: "org",
         runIds: ["stuck"],
-        ms: stageTierMs.step / 3,
+        ms: stageTierMs.step / 4,
       },
     }
   );
