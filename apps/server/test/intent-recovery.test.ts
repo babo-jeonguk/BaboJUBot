@@ -1775,7 +1775,10 @@ describe("file artifact preparation outside the locks and its settlement through
         if (ending === "a general exception") throw new Error("reader crashed");
         if (ending === "a refusal value")
           return { ok: false, refusal: "file_not_found" };
-        throw new WorkspaceIdentityError("조직 폴더 표식이 다릅니다.");
+        throw new WorkspaceIdentityError({
+          code: "MARK_MISMATCH",
+          file: "workspace-identity.json",
+        });
       });
       const loser = awaitedLater(
         api.sendTool(held.access.token, "/artifacts", input, "k-race")
