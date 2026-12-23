@@ -726,6 +726,8 @@ describe("the doubles' work record at its deadline", () => {
     const rounds = testedRoundsOn(owner, clock, "process");
     const { works } = doubleParts(rounds.owner);
     const late = Promise.withResolvers<void>();
+    // 남긴 일은 단언이 실패해도 바깥 소유자의 정리가 먼저 푼다.
+    owner.atClose(() => late.resolve());
     const lingering = awaitedLater(works.run(neverAborted, () => late.promise));
     const failure = new Error("a double failed on its own");
     await expect(
