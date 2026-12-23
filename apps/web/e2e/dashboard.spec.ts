@@ -243,14 +243,19 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
 
   // UTC로는 서울 자정 전후의 기록이 모두 3/10이다.
   const unknownZone = await context.newPage();
-  await unknownZone.route(/\/dashboard\?timeZone=(?!UTC$)/, (route) =>
-    route.request().method() === "GET"
-      ? route.fulfill({
-          status: 422,
-          contentType: "application/json",
-          body: JSON.stringify({ error: { code: "invalid_time_zone" } }),
-        })
-      : route.fallback()
+  await unknownZone.route(
+    (url) =>
+      url.pathname === org.api("/dashboard") &&
+      url.searchParams.has("timeZone") &&
+      url.searchParams.get("timeZone") !== "UTC",
+    (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({
+            status: 422,
+            contentType: "application/json",
+            body: JSON.stringify({ error: { code: "invalid_time_zone" } }),
+          })
+        : route.fallback()
   );
   await unknownZone.goto(at(`/orgs/${org.id}/dashboard`));
   await expect(

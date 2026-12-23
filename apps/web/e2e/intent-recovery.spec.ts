@@ -47,11 +47,15 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
 
   await page.route(
     (url) => url.pathname === agentPath,
-    async (route) => route.fulfill({ status: 200, json: await detail() })
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      await route.fulfill({ status: 200, json: await detail() });
+    }
   );
   await page.route(
     (url) => url.pathname === `${agentPath}/recover`,
     async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
       recoverRequests++;
       await held.released();
       recovery = { ...recovery!, state: "retrying" };

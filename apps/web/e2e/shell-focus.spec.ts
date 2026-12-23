@@ -508,11 +508,15 @@ test("cancelling the final completion confirmation returns focus to its button w
   await openWithLiveEvents(owner, page, paths[1]!);
   const released = heldRoutes(owner, page, "the held decision");
   const sent = owner.signal();
-  await page.route(/\/decision$/, async (route: Route) => {
-    sent.fire();
-    await released.released();
-    await route.continue();
-  });
+  await page.route(
+    (url) => url.pathname === api(`/results/${submissionId}/decision`),
+    async (route: Route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      sent.fire();
+      await released.released();
+      await route.continue();
+    }
+  );
   await trigger.click();
   await confirm.getByRole("button", { name: "최종 완료" }).click();
   await owner.wait(sent.arrived, "WEB_ROUTE_ARRIVED");

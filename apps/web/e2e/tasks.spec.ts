@@ -62,8 +62,10 @@ test("the owner watches tasks appear and complete live, reads the self-report an
     "완료"
   );
 
+  const taskId = new URL(taskUrl).pathname.split("/").pop()!;
   await page.route(
-    `**/api/organizations/${org.id}/tasks/*/comments`,
+    (url) =>
+      url.pathname === `/api/organizations/${org.id}/tasks/${taskId}/comments`,
     (route) =>
       route.request().method() === "POST"
         ? route.fulfill({ status: 500, body: "{}" })

@@ -104,15 +104,15 @@ async function requestResult(owner: TieredOwner, page: Page, org: Org) {
  * 결정 POST는 서버까지 보내 저장하게 하고 응답만 붙잡아, 그사이 서버의 Event가 응답보다 먼저 화면에 닿게 한다.
  * `deliver`는 응답을 놓아주고 화면이 그 응답을 받을 때까지 기다린다. 응답은 놓아주기 전에는 끝나지 않으므로 그 대기는 놓아줄 때 건다.
  */
-async function holdDecisionReply(owner: TieredOwner, page: Page) {
-  const url = /\/decision$/;
+async function holdDecisionReply(owner: TieredOwner, page: Page, path: string) {
   const routes = routeWork(owner, page, "the held decision reply");
   const { released, release } = routes.hold();
   const reached = owner.signal();
   let sent: Request | undefined;
   await page.route(
-    url,
+    (url) => url.pathname === path,
     routes.handler(async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
       const response = await route.fetch();
       sent ??= route.request();
       reached.fire();
@@ -160,7 +160,11 @@ test("an approval decided here focuses its record even when the Event lands befo
   await openWithLiveEvents(owner, page, path);
   const decision = page.getByRole("region", { name: "결정" });
   await expect(decision).toContainText(pausedNotice);
-  const held = await holdDecisionReply(owner, page);
+  const held = await holdDecisionReply(
+    owner,
+    page,
+    org.api(`/approvals/${approval!.id}/decision`)
+  );
   await decision.getByRole("button", { name: "승인" }).click();
   await held.sent();
   await expect(decision).toContainText("승인됨");
@@ -230,7 +234,11 @@ test("a stopped organization refuses initial approval decisions but still takes 
     decision.getByText("조직이 일시정지 중입니다", { exact: true })
   ).toBeVisible();
 
-  const held = await holdDecisionReply(owner, page);
+  const held = await holdDecisionReply(
+    owner,
+    page,
+    org.api(`/approvals/${first!.id}/decision`)
+  );
   await decision.getByRole("button", { name: "승인" }).click();
   await held.sent();
   await page.getByRole("button", { name: "Inbox 열기" }).click();
@@ -292,7 +300,11 @@ test("result decisions say what they do to a paused organization, focus the reco
   const decision = page.getByRole("region", { name: "결정" });
   await expect(decision).toContainText(pausedNotice);
   await decision.getByLabel(/의견/).fill("한계도 적어 주세요");
-  const held = await holdDecisionReply(owner, page);
+  const held = await holdDecisionReply(
+    owner,
+    page,
+    org.api(`/results/${first}/decision`)
+  );
   await decision.getByRole("button", { name: "수정 요청" }).click();
   await held.sent();
   await expect(decision).toContainText("수정 요청됨");
@@ -335,7 +347,11 @@ test("result decisions say what they do to a paused organization, focus the reco
   await expect(otherDecision).toContainText("연구를 최종 완료했습니다");
   await expect(evidence).toBeFocused();
 
-  const staleHeld = await holdDecisionReply(owner, stale);
+  const staleHeld = await holdDecisionReply(
+    owner,
+    stale,
+    org.api(`/results/${second}/decision`)
+  );
   await staleDecision.getByLabel(/의견/).fill("늦게 보낸 수정 요청");
   await staleDecision.getByRole("button", { name: "수정 요청" }).click();
   await staleHeld.sent();

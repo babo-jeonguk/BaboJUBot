@@ -89,15 +89,18 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   await expect(editor).toHaveValue(edited);
 
   let failed = false;
-  await page.route(`**${api}/*`, (route) => {
-    if (failed || route.request().method() !== "PUT") return route.continue();
-    failed = true;
-    return route.fulfill({
-      status: 500,
-      contentType: "application/json",
-      body: '{"error":{"code":"internal"}}',
-    });
-  });
+  await page.route(
+    (url) => url.pathname === `${api}/${original.id}`,
+    (route) => {
+      if (failed || route.request().method() !== "PUT") return route.fallback();
+      failed = true;
+      return route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: '{"error":{"code":"internal"}}',
+      });
+    }
+  );
   const save = section(page).getByRole("button", { name: "저장", exact: true });
   await save.click();
   await expect(section(page).getByRole("alert")).toContainText(

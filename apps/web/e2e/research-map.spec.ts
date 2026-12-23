@@ -286,7 +286,8 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   expect(await settledBoxes([first])).toEqual([before]);
 
   await page.route(
-    `**/api/organizations/${org.id}/research-nodes/*`,
+    (url) =>
+      url.pathname === `/api/organizations/${org.id}/research-nodes/${childId}`,
     (route) =>
       route.request().method() === "PATCH"
         ? route.fulfill({
@@ -459,11 +460,15 @@ test("a discard answered after the detail panel closes still offers its undo toa
   const discardPath = `/api/organizations/${org.id}/research-nodes/${await card.getAttribute("data-node-id")}/discard`;
   const held = heldRoutes(owner, page, "the held discard");
   const sent = owner.signal();
-  await page.route(`**${discardPath}`, async (route) => {
-    sent.fire();
-    await held.released();
-    await route.fallback();
-  });
+  await page.route(
+    (url) => url.pathname === discardPath,
+    async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      sent.fire();
+      await held.released();
+      await route.fallback();
+    }
+  );
   const answered = awaitedLater(
     page.waitForResponse(
       (r) =>

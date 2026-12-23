@@ -598,8 +598,15 @@ settingsTest(
     await expect(policy).toHaveAccessibleDescription(`${label} 저장됨`);
     await expect(policy).toBeChecked({ checked: !before });
     await expect(policy).toBeFocused();
-    await page.route(`**${org.api("/approval-policy")}`, (route) =>
-      route.fulfill({ status: 500, json: { error: { code: "internal" } } })
+    await page.route(
+      (url) => url.pathname === org.api("/approval-policy"),
+      (route) =>
+        route.request().method() === "PUT"
+          ? route.fulfill({
+              status: 500,
+              json: { error: { code: "internal" } },
+            })
+          : route.fallback()
     );
     await policy.click();
     await expect(
@@ -620,10 +627,14 @@ settingsTest(
     await isolation.click();
     await expect(isolation).toHaveAccessibleDescription("격리 실행 저장됨");
     const held = heldRoutes(owner, page, "the held isolation check");
-    await page.route("**/api/providers/isolation", async (route) => {
-      await held.released();
-      await route.fallback();
-    });
+    await page.route(
+      (url) => url.pathname === "/api/providers/isolation",
+      async (route) => {
+        if (route.request().method() !== "PUT") return route.fallback();
+        await held.released();
+        await route.fallback();
+      }
+    );
     await isolation.click();
     await expect(isolation).toHaveAccessibleDescription(
       "격리 실행 저장하는 중…"
@@ -670,10 +681,14 @@ test("a policy switch's saving or saved state stays with its organization when h
   };
 
   const held = heldRoutes(owner, page, "the held approval policy save");
-  await page.route(`**${a.api("/approval-policy")}`, async (route) => {
-    await held.released();
-    await route.fallback();
-  });
+  await page.route(
+    (url) => url.pathname === a.api("/approval-policy"),
+    async (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      await held.released();
+      await route.fallback();
+    }
+  );
   const saved = awaitedLater(
     page.waitForResponse(
       (r) =>

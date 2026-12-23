@@ -390,10 +390,14 @@ test("when marking an opened item read fails, the Inbox detail says so and retri
     .filter({ hasText: "실행 시도 실패" });
   await expect(failure).toBeVisible();
 
-  await page.route("**/api/organizations/*/inbox/run_failure/*", (route) =>
-    route.request().method() === "PUT"
-      ? route.fulfill({ status: 500, body: "{}" })
-      : route.continue()
+  const failureHref = await failure.getByRole("link").getAttribute("href");
+  const failurePath = `/api/organizations/${org.id}/inbox/run_failure/${failureHref!.split("/").pop()}`;
+  await page.route(
+    (url) => url.pathname === failurePath,
+    (route) =>
+      route.request().method() === "PUT"
+        ? route.fulfill({ status: 500, body: "{}" })
+        : route.fallback()
   );
   await failure.getByRole("link").click();
   const main = page.getByRole("main");
@@ -430,8 +434,10 @@ test("when the read-on-open reply is lost after the server marked the item read,
 
   const lost = owner.signal();
   let taken = false;
+  const failureHref = await failure.getByRole("link").getAttribute("href");
+  const failurePath = `/api/organizations/${org.id}/inbox/run_failure/${failureHref!.split("/").pop()}`;
   await page.route(
-    `**/api/organizations/${org.id}/inbox/run_failure/*`,
+    (url) => url.pathname === failurePath,
     routeWork(owner, page, "the lost read reply").handler(async (route) => {
       if (route.request().method() !== "PUT" || taken) return route.fallback();
       taken = true;

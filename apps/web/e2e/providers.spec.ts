@@ -180,11 +180,13 @@ test("the owner picks the Lead's provider when creating an organization and late
   await page.route(
     providerPath,
     (route) =>
-      route.fulfill({
-        status: 500,
-        contentType: "application/json",
-        body: '{"error":{"code":"internal"}}',
-      }),
+      route.request().method() === "PUT"
+        ? route.fulfill({
+            status: 500,
+            contentType: "application/json",
+            body: '{"error":{"code":"internal"}}',
+          })
+        : route.fallback(),
     { times: 1 }
   );
   await save.click();

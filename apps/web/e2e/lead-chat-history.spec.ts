@@ -117,10 +117,15 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
   await expect(older).toBeVisible();
 
   const held = heldRoutes(owner, page, "the held older messages");
-  await page.route("**/messages?before=*", async (route) => {
-    await held.released();
-    await route.continue();
-  });
+  await page.route(
+    (url) =>
+      url.pathname === org.api("/messages") && url.searchParams.has("before"),
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      await held.released();
+      await route.continue();
+    }
+  );
   const top = messages.first();
   const topId = await top.getAttribute("data-message-id");
   await scroller.hover();

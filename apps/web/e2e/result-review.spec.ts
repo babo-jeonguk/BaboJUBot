@@ -75,10 +75,13 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   const requestChanges = decision.getByRole("button", { name: "수정 요청" });
   await expect(requestChanges).toBeDisabled();
   await decision.getByLabel(/의견/).fill("한계도 적어 주세요");
-  await page.route("**/api/organizations/*/results/*/decision", (route) =>
-    route.request().method() === "POST"
-      ? route.fulfill({ status: 500, body: "{}" })
-      : route.fallback()
+  const submissionId = new URL(firstUrl).pathname.split("/").pop()!;
+  await page.route(
+    (url) => url.pathname === api(`/results/${submissionId}/decision`),
+    (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 500, body: "{}" })
+        : route.fallback()
   );
   await requestChanges.click();
   await expect(decision.getByRole("alert")).toContainText("보내지 못했습니다");

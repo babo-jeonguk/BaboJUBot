@@ -24,7 +24,7 @@ async function watchGets(owner: TieredOwner, page: Page, under: string) {
     | { path: string; held: () => void; released: () => Promise<void> }
     | undefined;
   const answer = async (route: Route): Promise<void> => {
-    if (route.request().method() !== "GET") return route.continue();
+    if (route.request().method() !== "GET") return route.fallback();
     const url = new URL(route.request().url());
     const key = url.href;
     const now = (inFlight.get(key) ?? 0) + 1;
