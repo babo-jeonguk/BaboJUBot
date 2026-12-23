@@ -3,7 +3,9 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { launchTree, prepareSupervisor } from "@babojubot/process";
 import { afterOutput } from "./exit-after-output.ts";
+import { volumeTestArgs } from "./file-boundary-command.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const reports = path.join(root, "file-boundary-reports");
@@ -70,32 +72,38 @@ if (nfd) expect.normalizationInsensitive = nfd === "insensitive";
 const report = path.join(reports, `${volume}.json`);
 const vitestReports = path.join(reports, `${volume}.vitest`);
 mkdirSync(vitestReports, { recursive: true });
-const args = [
-  "--filter",
-  "@babojubot/server",
-  "exec",
-  "vitest",
-  "run",
-  "--config",
-  "vitest.files.config.ts",
-];
+const args = [...volumeTestArgs];
 const started = Date.now();
-const result = spawnSync("pnpm", args, {
-  cwd: root,
-  stdio: "inherit",
-  // Windows의 pnpm은 .cmd라 셸로 띄운다. 인자에는 공백이 없다.
-  shell: process.platform === "win32",
-  timeout: 15 * 60_000,
-  killSignal: "SIGKILL",
-  env: {
-    ...process.env,
-    BABOJUBOT_FILES_TMPDIR: dir,
-    BABOJUBOT_FILES_VOLUME: volume,
-    BABOJUBOT_FILES_FS: fileSystem,
-    BABOJUBOT_FILES_EXPECT: JSON.stringify(expect),
-    BABOJUBOT_TEST_REPORTS: vitestReports,
-  },
-});
+// 시한은 따로 두지 않는다: 시험마다 티어 시한이 있고, 멈춘 실행은 CI 단계의 식 시한이 끊는다(그때는 보고 모으기가 "no test report"로
+// 실패한다). 끝나면 남은 자손까지 끈 것을 확인한다.
+const result = await (async () => {
+  try {
+    // 준비하지 못하면 launchTree가 그 이유로 거절한다.
+    await prepareSupervisor();
+    const tree = launchTree({
+      command: ["pnpm"],
+      args,
+      cwd: root,
+      env: {
+        ...process.env,
+        BABOJUBOT_FILES_TMPDIR: dir,
+        BABOJUBOT_FILES_VOLUME: volume,
+        BABOJUBOT_FILES_FS: fileSystem,
+        BABOJUBOT_FILES_EXPECT: JSON.stringify(expect),
+        BABOJUBOT_TEST_REPORTS: vitestReports,
+      },
+      stdio: ["ignore", 1, 2],
+    });
+    const start = await tree.started;
+    const exit = await tree.exited;
+    await tree.stop();
+    return start.kind === "failed"
+      ? { error: start.reason, status: null }
+      : { error: undefined, status: exit.code };
+  } catch (error) {
+    return { error, status: null };
+  }
+})();
 // 시험이 보고서를 남기지 못했으면(시작 실패 등) 옮기지 않는다. 결과 모으기가 "no test report"로 실패한다.
 const written = path.join(vitestReports, "server-files.json");
 if (statSync(written, { throwIfNoEntry: false })) renameSync(written, report);

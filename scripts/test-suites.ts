@@ -136,6 +136,8 @@ export const testSuites: TestSuite[] = [
       "test/workspace-race.test.ts",
       "test/workspace-cases.test.ts",
     ],
+    tier: "process",
+    owner: { test: true, suite: false },
   },
   // Windows E2E job이 서버 진입점의 멈춤을 그 시스템에서 본다.
   {

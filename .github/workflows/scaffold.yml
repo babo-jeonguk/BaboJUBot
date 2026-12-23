@@ -445,7 +445,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
-    timeout-minutes: 92
+    timeout-minutes: 91
     # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -480,10 +480,10 @@ jobs:
       - name: Run files and runtime tests
         timeout-minutes: 30
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime test
-      # 단계 시한: files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)`) 505 s + 그 시험 소유자의 정리
-      # 140 s + 평소(main 최근 3회 최대 167 s) + teardown(vitest 기본값 10 s) = 822 s → 14분.
-      - if: needs.changes.outputs.files != 'true'
-        timeout-minutes: 14
+      # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표).
+      - name: Run server file tests
+        if: needs.changes.outputs.files != 'true'
+        timeout-minutes: 13
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.files.config.ts
       - name: Check boot script on this system
         timeout-minutes: 11
@@ -534,9 +534,9 @@ jobs:
       - name: Run files and runtime tests
         timeout-minutes: 29
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime test
-      # 단계 시한: files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)`) 505 s + 그 시험 소유자의 정리
-      # 140 s + 평소(main 최근 3회 최대 167 s) + teardown(vitest 기본값 10 s) = 822 s → 14분.
-      - if: needs.changes.outputs.files != 'true'
+      # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표).
+      - name: Run server file tests
+        if: needs.changes.outputs.files != 'true'
         timeout-minutes: 14
         env:
           BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES: "1"
@@ -688,7 +688,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.files == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -713,12 +713,10 @@ jobs:
           id
           sudo -n true
           echo "FILES_EXT4=$dir" >> "$GITHUB_ENV"
-      # 단계 시한: files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)`) 505 s + 그 시험 소유자의 정리
-      # 140 s + 평소(main 최근 3회 최대 147 s) + teardown(vitest 기본값 10 s) = 802 s → 14분. job 20분은 시한을 둔 단계 합
-      # 17분과 시한 없는 준비·보고 단계(평소 2분 미만)를 덮는다.
+      # 단계·job 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표).
       - name: Check ext4
         if: ${{ !cancelled() }}
-        timeout-minutes: 14
+        timeout-minutes: 13
         run: node scripts/file-boundary-run.mjs --volume ext4 --fs ext4 --dir "$FILES_EXT4" --case sensitive --nfd sensitive
       - name: Report
         if: ${{ !cancelled() }}
@@ -735,7 +733,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.files == 'true'
     runs-on: windows-latest
-    # job 시한: 시한을 둔 단계의 합 50분과 시한 없는 준비·보고 단계(평소 최대 67 s)의 몫 2분.
+    # 단계·job 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표).
     timeout-minutes: 52
     steps:
       - uses: actions/checkout@v7.0.1
@@ -761,8 +759,6 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 12
         run: node scripts/file-boundary-run.mjs --volume FAT32 --fs FAT32 --dir "$env:FILES_FAT32" --case insensitive --nfd sensitive
-      # 볼륨 단계 시한: files 설정의 가장 긴 러너 시한(`raceTestMs(54)`) 505 s + 그 시험 소유자의 정리 140 s + teardown 10 s에
-      # 볼륨마다 평소(main 최근 3회 최대)를 더한다: SMB 266 s → 16분, NTFS 171 s → 14분, FAT32 39 s → 12분.
       - name: Check SMB loopback
         if: ${{ !cancelled() }}
         timeout-minutes: 16
@@ -786,9 +782,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.files == 'true'
     runs-on: macos-latest
-    # job 시한: 시한을 둔 단계의 합 64분과 시한 없는 준비·보고 단계의 몫 2분. 볼륨 단계 14분은 files 설정의 가장 긴
-    # 러너 시한 505 s + 그 시험 소유자의 정리 140 s + 평소(최대 163 s) + teardown 10 s = 818 s를 덮는다.
-    timeout-minutes: 66
+    # 단계·job 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표).
+    timeout-minutes: 63
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -811,15 +806,15 @@ jobs:
         run: node scripts/file-boundary-run.mjs --volume APFS --fs APFS --dir "$FILES_APFS" --case insensitive --nfd insensitive
       - name: Check case-sensitive APFS
         if: ${{ !cancelled() }}
-        timeout-minutes: 14
+        timeout-minutes: 13
         run: node scripts/file-boundary-run.mjs --volume APFS-CS --fs "Case-sensitive APFS" --dir "$FILES_APFSX" --case sensitive --nfd insensitive
       - name: Check HFS+
         if: ${{ !cancelled() }}
-        timeout-minutes: 14
+        timeout-minutes: 13
         run: node scripts/file-boundary-run.mjs --volume HFS --fs "HFS+" --dir "$FILES_HFS" --case insensitive --nfd insensitive
       - name: Check case-sensitive HFS+
         if: ${{ !cancelled() }}
-        timeout-minutes: 14
+        timeout-minutes: 13
         run: node scripts/file-boundary-run.mjs --volume HFSX --fs "Case-sensitive HFS+" --dir "$FILES_HFSX" --case sensitive --nfd insensitive
       - name: Report
         if: ${{ !cancelled() }}

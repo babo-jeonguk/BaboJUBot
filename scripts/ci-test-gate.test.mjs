@@ -36,6 +36,7 @@ import {
   fixtureRemoveMs,
 } from "@babojubot/runtime/docker-fixture";
 import { UnfollowableLoad, importedSpecifiers } from "./module-imports.ts";
+import { volumeTestArgs } from "./file-boundary-command.mjs";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
 import { testSuites } from "./test-suites.ts";
 
@@ -781,6 +782,9 @@ const defaultVitestConfig = "vitest.config.ts";
  * @type {(run: string, suites: TestSuite[], packages: WorkspacePackages) => string[] | undefined}
  */
 const suitesRunBy = (run, suites, packages) => {
+  // 볼륨 step은 볼륨 하나에 server 파일 시험 명령을 한 번 띄운다(`file-boundary-run.mjs`).
+  if (volumeOf(run) !== undefined)
+    return suitesRunBy(`pnpm ${volumeTestArgs.join(" ")}`, suites, packages);
   const [, nodeList] =
     /^node scripts\/run-node-tests\.mjs ([\w-]+(?:,[\w-]+)*)$/.exec(run) ?? [];
   if (nodeList !== undefined) {
@@ -834,6 +838,12 @@ const suitesRunBy = (run, suites, packages) => {
   return names;
 };
 
+/** 볼륨 step이 도는 볼륨 이름. 볼륨 step이 아니면 undefined다. */
+const volumeOf = (/** @type {string} */ run) =>
+  /^node scripts\/file-boundary-run\.mjs --volume ([\w.-]+)(?: |$)/.exec(
+    run
+  )?.[1];
+
 const sortedNames = (/** @type {string[]} */ names) =>
   [...names].sort().join(",");
 
@@ -863,20 +873,26 @@ const runTwiceProblems = (id, runs, suites) => {
   for (const { step, read } of runs) {
     // 읽을 수 없는 기록 step은 UNREAD_COMMAND로 거절되고, 기록 밖 step은 이 판정이 보지 못한다.
     if (read === undefined) continue;
-    for (const name of read)
-      stepsBySuite.set(name, [
-        ...(stepsBySuite.get(name) ?? []),
+    // 볼륨 step은 볼륨마다 따로 센다: 볼륨이 다르면 같은 스위트라도 다른 실행이다.
+    const volume = step.run === undefined ? undefined : volumeOf(step.run);
+    for (const name of read) {
+      const key = JSON.stringify([name, volume ?? null]);
+      stepsBySuite.set(key, [
+        ...(stepsBySuite.get(key) ?? []),
         step.name ?? step.run ?? "",
       ]);
+    }
   }
   /** @type {Extract<LimitRun, { code: "SUITE_RUN_TWICE" }>[]} */
   const problems = [];
-  for (const [suite, steps] of stepsBySuite)
+  for (const [key, steps] of stepsBySuite) {
+    const [suite] = /** @type {[string, string | null]} */ (JSON.parse(key));
     if (
       steps.length > 1 &&
       suites.find((each) => each.name === suite)?.tier !== undefined
     )
       problems.push({ code: "SUITE_RUN_TWICE", job: id, suite, steps });
+  }
   return problems;
 };
 
@@ -1138,6 +1154,7 @@ const timedJobs = Object.freeze([
         boot: 33_100,
         worker: 17_500,
         filesRuntime: 284_000,
+        serverFiles: 144_000,
       },
     },
     {
@@ -1148,6 +1165,7 @@ const timedJobs = Object.freeze([
         boot: 17_900,
         worker: 11_500,
         filesRuntime: 171_000,
+        serverFiles: 192_000,
       },
     },
   ].map(({ id, usualMs }) => ({
@@ -1170,6 +1188,11 @@ const timedJobs = Object.freeze([
         usualMs: usualMs.filesRuntime,
       },
       {
+        name: "Run server file tests",
+        suites: ["server-files"],
+        usualMs: usualMs.serverFiles,
+      },
+      {
         name: "Check boot script on this system",
         suites: ["boot-check"],
         usualMs: usualMs.boot,
@@ -1180,6 +1203,36 @@ const timedJobs = Object.freeze([
         usualMs: usualMs.worker,
       },
     ],
+  })),
+  // 볼륨 step마다 server 파일 시험을 한 번 돈다. 평소 몫은 그 볼륨을 돈 main run 51145003843·49251775795·49216661207의 최댓값이고,
+  // 준비·보고 몫은 시한 없는 준비·보고 step(평소 2분 미만)이다.
+  ...[
+    { id: "files-linux", volumes: [["Check ext4", 114_000]] },
+    {
+      id: "files-windows",
+      volumes: [
+        ["Check NTFS", 176_000],
+        ["Check FAT32", 37_000],
+        ["Check SMB loopback", 276_000],
+      ],
+    },
+    {
+      id: "files-macos",
+      volumes: [
+        ["Check APFS", 153_000],
+        ["Check case-sensitive APFS", 142_000],
+        ["Check HFS+", 141_000],
+        ["Check case-sensitive HFS+", 141_000],
+      ],
+    },
+  ].map(({ id, volumes }) => ({
+    id,
+    reserveMinutes: 2,
+    steps: volumes.map(([name, usualMs]) => ({
+      name: String(name),
+      suites: ["server-files"],
+      usualMs: Number(usualMs),
+    })),
   })),
 ]);
 
@@ -1563,6 +1616,88 @@ test("reads the suites a step runs from its command and the package scripts and 
       runtimePackages
     ),
     []
+  );
+});
+
+/** @type {TieredSuite} */
+const serverFilesSuite = {
+  name: "server-files",
+  runner: "vitest",
+  folder: "apps/server",
+  config: "vitest.files.config.ts",
+  include: ["test/workspace.test.ts"],
+  tier: "process",
+  owner: { test: true, suite: false },
+};
+/** @type {WorkspacePackages} */
+const serverPackages = new Map([
+  ["@babojubot/server", { folder: "apps/server", scripts: {} }],
+]);
+/** 볼륨 하나를 도는 step(`file-boundary-run.mjs`). 볼륨마다 스위트를 한 번 돈다. */
+const volumeStep = (volume, usualMs = 120_000) => ({
+  step: { name: `Check ${volume}`, suites: ["server-files"], usualMs },
+  run: `node scripts/file-boundary-run.mjs --volume ${volume} --fs ${volume} --dir "$FILES_${volume}" --case sensitive --nfd sensitive`,
+});
+/** @type {(volumes: string[]) => Workflow} */
+const volumeFlow = (volumes) => {
+  const steps = volumes.map((volume) => {
+    const { step, run } = volumeStep(volume);
+    return {
+      name: step.name,
+      "timeout-minutes": Math.ceil(
+        ciStepMs([serverFilesSuite], step.usualMs) / minuteMs
+      ),
+      run,
+    };
+  });
+  return {
+    jobs: {
+      "files-volumes": {
+        "timeout-minutes": steps.reduce(
+          (sum, step) => sum + step["timeout-minutes"],
+          5
+        ),
+        steps,
+      },
+    },
+  };
+};
+
+test("reads the server file suite from a volume step and lets each volume run it once in a job", () => {
+  /** @type {(volumes: string[]) => TimedJob} */
+  const timed = (volumes) => ({
+    id: "files-volumes",
+    reserveMinutes: 5,
+    steps: volumes.map((volume) => volumeStep(volume).step),
+  });
+  assert.deepEqual(
+    timeLimitProblems(
+      volumeFlow(["NTFS", "FAT32", "SMB"]),
+      [serverFilesSuite],
+      [timed(["NTFS", "FAT32", "SMB"])],
+      serverPackages
+    ),
+    []
+  );
+  // 같은 볼륨을 두 step이 돌면 그 볼륨의 스위트가 두 번 돈다.
+  const flow = volumeFlow(["NTFS", "SMB"]);
+  const again = fixtureValue(flow.jobs["files-volumes"], "volume job").steps[1];
+  fixtureValue(again, "second volume step").run = volumeStep("NTFS").run;
+  assert.deepEqual(
+    timeLimitProblems(
+      flow,
+      [serverFilesSuite],
+      [timed(["NTFS", "SMB"])],
+      serverPackages
+    ),
+    [
+      {
+        code: "SUITE_RUN_TWICE",
+        job: "files-volumes",
+        suite: "server-files",
+        steps: ["Check NTFS", "Check SMB"],
+      },
+    ]
   );
 });
 
