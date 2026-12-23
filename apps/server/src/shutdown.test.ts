@@ -1,4 +1,4 @@
-import { testFolders } from "@babojubot/process/testing";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import {
   closeStarted,
@@ -7,9 +7,19 @@ import {
   type Started,
 } from "./shutdown.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { eventuallyMs, neverAborted } from "../test/support.ts";
 
-const owner = testFolders();
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 정리(`closeStarted`)가 끝나기까지. */
+    SHUTDOWN_CLOSE_STARTED: Record<string, never>;
+    /** 정리가 서버 닫기에 닿기까지. */
+    SHUTDOWN_SERVER_ENTERED: Record<string, never>;
+    /** 정리가 DB 닫기에 닿기까지. */
+    SHUTDOWN_DATABASE_ENTERED: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "quick" });
 
 // 서버 진입점(main.ts)의 정리 순서: 서버를 닫고 DB를 닫는다. 하나가 실패해도 나머지를 닫고, 실패는 알린 뒤 false로 돌려준다
 // (진입점은 그때 1로 끝난다). 실제 서버·DB로는 닫기 실패를 결정적으로 만들 수 없어 이 경계에서 확인한다.
@@ -121,16 +131,21 @@ describe("closeStarted", () => {
     const databaseClosed = owner.gate();
     const atServer = owner.signal();
     const atDatabase = owner.signal();
-    let startup!: (started: Started) => void;
+    const startup = Promise.withResolvers<Started>();
+    const started = awaitedLater(startup.promise);
+    // 본문이 시작을 알리기 전에 실패해도 정리가 시작을 기다리며 멈추지 않는다.
+    owner.atClose(() =>
+      startup.reject(new Error("the test ended before the start"))
+    );
     const closing = awaitedLater(
-      closeStarted(
-        new Promise<Started>((resolve) => (startup = resolve)),
-        report,
-        (describe) => (where = describe)
+      owner.acquire(
+        () => closeStarted(started, report, (describe) => (where = describe)),
+        "ends by itself",
+        "closing what started"
       )
     );
     expect(where()).toMatch(/^the start for \d+\.\ds$/);
-    startup({
+    startup.resolve({
       server: {
         close: () => (atServer.fire(), serverClosed.wait(neverAborted)),
         progress: () => "waiting for requests: GET /api/inbox",
@@ -140,20 +155,21 @@ describe("closeStarted", () => {
         progress: () => "stopping Postgres (fast)",
       },
     });
-    await atServer.arrived(eventuallyMs, "the server close was not reached");
+    await owner.wait(atServer.arrived, "SHUTDOWN_SERVER_ENTERED", {
+      unless: closing,
+    });
     expect(where()).toMatch(
       /^the server \(waiting for requests: GET \/api\/inbox\) for \d+\.\ds, after the start \d+\.\ds$/
     );
     serverClosed.open();
-    await atDatabase.arrived(
-      eventuallyMs,
-      "the database close was not reached"
-    );
+    await owner.wait(atDatabase.arrived, "SHUTDOWN_DATABASE_ENTERED", {
+      unless: closing,
+    });
     expect(where()).toMatch(
       /^the database \(stopping Postgres \(fast\)\) for \d+\.\ds, after the start \d+\.\ds, the server \d+\.\ds$/
     );
     databaseClosed.open();
-    expect(await closing).toBe(true);
+    expect(await owner.within(closing, "SHUTDOWN_CLOSE_STARTED")).toBe(true);
   });
 
   it("reports a failed start and has nothing left to close", async () => {

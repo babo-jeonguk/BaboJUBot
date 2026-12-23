@@ -1104,6 +1104,20 @@ const timedJobs = Object.freeze([
       },
     ],
   },
+  ...[
+    { id: "test-opencode", usualMs: 42_000 },
+    { id: "test-opencode-newest", usualMs: 50_000 },
+  ].map(({ id, usualMs }) => ({
+    id,
+    reserveMinutes: 5,
+    steps: [
+      {
+        name: "Run real OpenCode CLI tests",
+        suites: ["server-opencode"],
+        usualMs,
+      },
+    ],
+  })),
   {
     id: "test-e2e-windows-1",
     reserveMinutes: 5,

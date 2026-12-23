@@ -122,6 +122,8 @@ export const testSuites: TestSuite[] = [
     folder: "apps/server",
     config: "vitest.opencode.config.ts",
     include: ["test/opencode-real-cli.test.ts"],
+    tier: "system",
+    owner: { test: true, suite: true },
   },
   // 시스템마다 다른 파일 식별을 실제 볼륨에서 돌린다(macOS·Windows job, 파일 경계 job).
   {

@@ -3,9 +3,8 @@ import type { AddressInfo } from "node:net";
 import { answering } from "@babojubot/runtime/testing";
 import {
   acquireListener,
-  type ResourceOwner,
+  type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { eventuallyMs } from "./support.ts";
 
 /**
  * 실제 OpenCode가 부르는 OpenAI 호환 가짜 모델. 받은 요청 본문을 모두 남기고, 계정·실제 모델 없이 답한다.
@@ -61,7 +60,7 @@ export const refusedPattern = String.raw`"^[^\\0]*$"`;
 export type ModelToolCall = { id: string; name: string; arguments: unknown };
 
 export async function startLocalModel(
-  owner: Pick<ResourceOwner, "acquire" | "within">
+  owner: Pick<TieredOwner, "acquire" | "within">
 ) {
   const requests: ModelRequest[] = [];
   /**
@@ -191,8 +190,7 @@ export async function startLocalModel(
     owner,
     () => server,
     { port: 0, host: "127.0.0.1" },
-    "the local model server",
-    { listenMs: eventuallyMs }
+    "the local model server"
   );
   const { port } = server.address() as AddressInfo;
   return {
