@@ -2,14 +2,13 @@ import http from "node:http";
 import { eventStreamPath } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { readUntil, stageTierMs } from "@babojubot/process/test-support";
 import { testFolders, ownedSpy } from "@babojubot/process/testing";
 import { goal, quietCreation } from "./scenarios.ts";
 import {
   EventStreamFailure,
   neverAborted,
   openEventStream,
-  readUntil,
   serveTest,
   type ServedTest,
 } from "./support.ts";

@@ -740,6 +740,12 @@ permissions:
     resource: "*/packages/process/src/process-test-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/read-until-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/read-until-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/ready-line-support.ts"
     effect: deny
   - action: edit

@@ -2206,7 +2206,7 @@ const noPollWait = {
     },
     schema: [],
     messages: {
-      poll: "vitest의 되풀이 기다림(`vi.waitFor`·`vi.waitUntil`·`expect.poll`)은 단계 code 없이 타이머로 다시 읽어, 멈추면 무엇을 기다렸는지 알리지 못합니다. 사건은 소유자의 관찰(`observe`·`wait`)로 기다리고, 알리지 않는 상태는 단계 하나로 다시 읽는 지원 도움(서버 시험의 `readUntil` 등)을 쓰세요.",
+      poll: "vitest의 되풀이 기다림(`vi.waitFor`·`vi.waitUntil`·`expect.poll`)은 단계 code 없이 타이머로 다시 읽어, 멈추면 무엇을 기다렸는지 알리지 못합니다. 사건은 소유자의 관찰(`observe`·`wait`)로 기다리고, 알리지 않는 상태는 단계 하나로 다시 읽는 지원 도움(`@babojubot/process/test-support`의 `readUntil`)을 쓰세요.",
     },
   },
   create(context) {
