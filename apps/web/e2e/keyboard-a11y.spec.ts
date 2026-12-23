@@ -106,8 +106,16 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
         page.request,
         org.api("/conversations")
       ),
-    (list) =>
-      [longId, otherId].every((id) => list.some((c) => c.id === id && c.unread))
+    (list) => {
+      const unread = list
+        .filter((c) => c.unread && [longId, otherId].includes(c.id))
+        .map((c) => c.id);
+      return (
+        unread.length === 2 &&
+        unread.includes(longId) &&
+        unread.includes(otherId)
+      );
+    }
   );
 
   await page.setViewportSize({ width: 390, height: 700 });
