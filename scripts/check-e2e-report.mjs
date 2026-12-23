@@ -18,6 +18,14 @@ export const allowedSkips = [
       "a server that ends before it is ready and whose folder cannot be removed reports both failures",
     reason: "Windows에서는 폴더 권한으로 삭제를 막을 수 없다",
   },
+  {
+    systems: ["windows"],
+    file: "support/server-process.spec.ts",
+    title:
+      "a clean exit with the stop request still unread is not a clean stop",
+    reason:
+      "Windows에서는 읽히지 않은 요청의 답과 채널의 닫힘이 오는 차례가 정해지지 않는다",
+  },
 ];
 
 const e2eFolder = fileURLToPath(new URL("../apps/web/e2e/", import.meta.url));

@@ -9,6 +9,7 @@ import {
 import { realClock, reportAfter } from "@babojubot/process";
 import {
   killUnlessGone,
+  observeWithin,
   pollFor,
   processAlive,
   type StageDeadline,
@@ -39,7 +40,7 @@ const stopRequest = { type: "babojubot:stop" } as const;
 const serverShutdownMs = 10_000;
 /** 멈춤 요청 뒤 서버의 종료를 기다리는 상한. */
 export const stopWaitMs = reportAfter(serverShutdownMs);
-/** 알림이 없는 상태(남의 프로세스, 보내기 실패)를 다시 읽는 사이. */
+/** 알림이 없는 상태(이 서버가 띄운 Postgres)를 다시 읽는 사이. */
 const intervalMs = 50;
 
 type Exit = { code: number | null; signal: string | null };
@@ -69,7 +70,8 @@ export type ServerProcessFailureDetail =
     }
   | { code: "LOCK_UNREADABLE"; file: string; osCode: string | undefined }
   | { code: "STOP_TIMEOUT"; label: string; ms: number; output: string }
-  | { code: "STOP_UNSENT"; label: string; sendError: Error; output: string }
+  /** 보내기가 오류로 답했으면 그 오류가 `cause`다. */
+  | { code: "STOP_UNSENT"; label: string; output: string }
   | { code: "ENDED_BEFORE_STOP"; label: string; exit: Exit; output: string }
   | { code: "CLEANUP_FAILED"; label: string; exit: Exit; output: string };
 
@@ -103,7 +105,7 @@ function serverProcessMessage(detail: ServerProcessFailureDetail) {
     case "STOP_TIMEOUT":
       return `${detail.label}가 멈춤 요청 뒤 ${detail.ms}ms 안에 끝나지 않아 강제로 끝냈다: ${detail.output}`;
     case "STOP_UNSENT":
-      return `${detail.label}에 멈춤 요청을 보내지 못했다: ${detail.sendError.message}: ${detail.output}`;
+      return `${detail.label}에 멈춤 요청을 보내지 못했다: ${detail.output}`;
     case "ENDED_BEFORE_STOP":
       return `${detail.label}가 멈추라고 하기 전에 끝났다(${exitNamed(detail.exit)}): ${detail.output}`;
     case "CLEANUP_FAILED":
@@ -261,37 +263,49 @@ export async function startServerProcess(
   async function stopServer(deadline: StageDeadline) {
     if (state.postgresPid === undefined) return kill(deadline);
     if (state.exit) throw endedBeforeStop(state.exit);
-    let sendError: Error | undefined;
+    // Node는 쓰지 못한 채 채널이 닫혀도 오류 없이 답한다. 채널이 열려 있을 때 온 답만 멈춤 요청을 보낸 것으로 본다.
+    const requestStop = () =>
+      new Promise<void>((resolve, reject) => {
+        child.send(stopRequest, (error) => {
+          if (!error && child.connected) return resolve();
+          reject(
+            new ServerProcessFailure(
+              { code: "STOP_UNSENT", label, output: output() },
+              { cause: error ?? undefined }
+            )
+          );
+        });
+      });
     // 서버가 채널을 읽지 않으면 보내기의 답도 오지 않으므로, 시한이 보내기와 종료를 함께 덮는다.
-    child.send(stopRequest, (error) => (sendError = error ?? undefined));
-    const outcome = await deadline.within(
-      pollFor<{ exit: Exit } | "unsent" | "late">(
-        () => {
-          if (state.exit) return { exit: state.exit };
-          return sendError ? "unsent" : undefined;
-        },
-        {
-          timers: realClock,
-          intervalMs,
-          timeoutMs: stopWaitMs,
-          atLimit: () => "late",
-        }
-      ),
-      "WEB_SERVER_EXIT"
-    );
-    if (typeof outcome === "object") return stoppedCleanly(outcome.exit);
+    const unstopped = await attemptEach([
+      () =>
+        deadline.within(
+          observeWithin(
+            realClock,
+            requestStop().then(() => ended),
+            stopWaitMs,
+            () =>
+              new ServerProcessFailure({
+                code: "STOP_TIMEOUT",
+                label,
+                ms: stopWaitMs,
+                output: output(),
+              })
+          ),
+          "WEB_SERVER_EXIT"
+        ),
+    ]);
+    if (unstopped.length === 0) return stoppedCleanly(state.exit!);
     const killing = await attemptEach([() => kill(deadline)]);
-    // 보내기와 종료가 엇갈렸으면 채널이 닫혀 보내기가 실패한다. 그 서버의 종료는 강제 종료가 아니다.
+    // 보내기와 종료가 엇갈렸으면 그 서버의 종료는 강제 종료가 아니다.
     const exit = heardExit();
-    if (sendError && exit && exit.signal !== "SIGKILL")
-      throw endedBeforeStop(exit);
-    const unstopped = new ServerProcessFailure(
-      sendError
-        ? { code: "STOP_UNSENT", label, sendError, output: output() }
-        : { code: "STOP_TIMEOUT", label, ms: stopWaitMs, output: output() }
+    const unsent = unstopped.some(
+      (f) => f instanceof ServerProcessFailure && f.code === "STOP_UNSENT"
     );
+    if (unsent && exit && exit.signal !== "SIGKILL")
+      throw endedBeforeStop(exit);
     throw combinedFailure(
-      [unstopped, ...killing],
+      [...unstopped, ...killing],
       `${label} could not be stopped`
     );
   }

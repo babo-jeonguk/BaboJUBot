@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { removeFolder } from "@babojubot/process/remove-folder";
+import { entryState } from "@babojubot/process/test-support";
 
 const temp = os.tmpdir();
 const dataDir = path.join(temp, "babojubot-pg-fake");
@@ -78,6 +79,15 @@ switch (process.env.MISBEHAVE) {
     process.stdout.write(ready, () =>
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
     );
+    break;
+  case "exit-unread":
+    // 채널을 읽지 않은 채, 시험이 파일을 만들면 스스로 정상 종료한다.
+    process.stdout.write(ready, () => {
+      const cell = new Int32Array(new SharedArrayBuffer(4));
+      while (entryState(`${stateFile}.exit`) === "absent")
+        Atomics.wait(cell, 0, 0, 20);
+      process.exit(0);
+    });
     break;
   case "disconnect":
     process.stdout.write(ready, () => process.disconnect());
