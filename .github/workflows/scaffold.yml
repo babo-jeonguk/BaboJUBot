@@ -297,7 +297,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     # 단계 시한 합에 보고 단계 몫 5분과 준비·빌드 몫(평소 2분 안쪽)을 더한다.
-    timeout-minutes: 78
+    timeout-minutes: 55
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -313,11 +313,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
+      # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 290 s는 main run 51205130838·51205064481·51145003843
+      # (290·274·287 s)의 최댓값이다.
       - name: Run server tests
-        # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/control.test.ts 실행 중 목록 시험, 1977 s), 그 시험 소유자의
-        # 정리(`servedReleaseMs`, 60 s), 평소 묶음 시간(main 최근 3회 최댓값 208 s)과 스위트 정리(`vitestTeardownMs`, 305 s)를
-        # 덮는다: 2550 s → 43분.
-        timeout-minutes: 43
+        timeout-minutes: 20
         env:
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
         run: pnpm --filter @babojubot/server exec vitest run
