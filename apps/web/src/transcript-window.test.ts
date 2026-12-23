@@ -17,7 +17,19 @@ import {
   type ScrollSituation,
   type TranscriptData,
 } from "./transcript-window.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  type Observation,
+} from "@babojubot/process/test-cleanup";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 이어 받기의 요청이 가짜 서버에 닿기까지. */
+    CATCH_UP_ARRIVED: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "quick" });
 
 const message = (n: number): ConversationMessage => ({
   id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
@@ -133,7 +145,9 @@ function fakeCatchUpServer(newest: number, gated = 2) {
     /** 요청이 기록되고 그 응답을 놓아줄 수 있게 됐다. */
     arrived: Promise.withResolvers<void>(),
     response: Promise.withResolvers<Response>(),
-    respond: () => {},
+    respond: (): void => {
+      throw new Error("the request to answer has not arrived");
+    },
   }));
   const server = {
     newest,
@@ -153,21 +167,20 @@ function fakeCatchUpServer(newest: number, gated = 2) {
       slot.arrived.resolve();
       return slot.response.promise;
     }),
-    /** `i`번째 요청이 닿을 때까지 기다리고, 그때까지 온 요청이 그것뿐인지 본다. */
-    async arrived(i: number) {
-      await slots[i]!.arrived.promise;
+    /** `catchUp`의 요청이 `i`번째로 닿을 때까지 기다리고, 그때까지 온 요청이 그것뿐인지 본다. 요청 전에 끝나면 바로 실패한다. */
+    async arrived(i: number, catchUp: Observation<unknown>) {
+      await owner.wait(
+        owner.observe(slots[i]!.arrived.promise, "the request of the catch-up"),
+        "CATCH_UP_ARRIVED",
+        { unless: catchUp }
+      );
       expect(server.requests).toHaveLength(i + 1);
     },
-    async respond(i: number) {
-      await slots[i]!.arrived.promise;
-      slots[i]!.respond();
-    },
+    respond: (i: number) => slots[i]!.respond(),
   };
   vi.stubGlobal("fetch", server.fetch);
   return server;
 }
-
-const owner = testFolders({ tier: "quick" });
 
 beforeEach(() => {
   owner.restore(() => {
@@ -184,15 +197,15 @@ test("a catch-up whose response comes back after a later one's keeps the deliver
   });
   const server = fakeCatchUpServer(102);
   const first = awaitedLater(catchUpConversation(client, "org"));
-  await server.arrived(0);
+  await server.arrived(0, owner.observe(first, "the first catch-up"));
   server.newest = 103;
   const second = awaitedLater(catchUpConversation(client, "org"));
-  await server.arrived(1);
+  await server.arrived(1, owner.observe(second, "the second catch-up"));
 
-  await server.respond(1);
+  server.respond(1);
   await second;
   // 먼저 시작한 쪽은 기준 커서가 지난 응답이라 버리고, 지금 가장 새 메시지 뒤를 다시 받는다.
-  await server.respond(0);
+  server.respond(0);
   await first;
 
   const data = client.getQueryData<TranscriptData>(key)!;
@@ -216,15 +229,15 @@ test("an empty conversation's first page that comes back after another catch-up 
   });
   const server = fakeCatchUpServer(1);
   const first = awaitedLater(catchUpConversation(client, "org"));
-  await server.arrived(0);
+  await server.arrived(0, owner.observe(first, "the first catch-up"));
   server.newest = 2;
   const second = awaitedLater(catchUpConversation(client, "org"));
-  await server.arrived(1);
+  await server.arrived(1, owner.observe(second, "the second catch-up"));
 
   // 먼저 시작한 쪽(m1)이 먼저 채운다. 늦게 시작한 쪽(m1·m2)은 기준이 지났지만 버리면 m2를 잃으므로 m1 뒤를 다시 받는다.
-  await server.respond(0);
+  server.respond(0);
   await first;
-  await server.respond(1);
+  server.respond(1);
   await second;
 
   const data = client.getQueryData<TranscriptData>(key)!;

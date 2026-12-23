@@ -9,6 +9,13 @@ import { queryKeys } from "./api.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 붙잡을 조회가 시작되기까지. */
+    HELD_FETCH_REACHED: Record<string, never>;
+  }
+}
+
 type Summary = { id: string; unread: boolean };
 
 const orgA = "00000000-0000-4000-8000-00000000000a";
@@ -59,7 +66,13 @@ async function startHeldFetch<T>(queryKey: QueryKey) {
   }, "the observer of the held fetch");
   // 처음 불러오는 key는 observer가 붙으며 출발한 조회에 합류하고, 데이터가 있어 스스로 조회하지 않는 key는 새로 출발시킨다.
   const settled = awaitedLater(observer.refetch());
-  await reached.promise;
+  await owner.wait(
+    owner.observe(reached.promise, "the held fetch"),
+    "HELD_FETCH_REACHED",
+    {
+      unless: owner.observe(settled, "the refetch"),
+    }
+  );
   expect(client.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
   return {
     observer,
