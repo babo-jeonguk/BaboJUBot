@@ -11,17 +11,38 @@ import {
 } from "@babojubot/runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
-import { containerOwner, IsolationGate } from "./isolation.ts";
-import { acquireListener } from "@babojubot/process/test-cleanup";
-import { insideFolder } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
-import {
-  eventuallyMs,
-  neverAborted,
-  ownedStep,
-  workspaceFolderMs,
-} from "../test/support.ts";
+import { containerOwner, IsolationError, IsolationGate } from "./isolation.ts";
+import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
+import { insideFolder, stageTierMs } from "@babojubot/process/test-support";
+import { failureOf, testFolders } from "@babojubot/process/testing";
+import { neverAborted } from "../test/support.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 시험이 연 격리 관문을 닫기까지. */
+    ISOLATION_GATE_CLOSE: Record<string, never>;
+    /** 격리 관문의 준비 확인(`readiness`)이 끝나기까지. */
+    ISOLATION_READINESS: Record<string, never>;
+    /** 격리 관문의 배치(`place`)가 끝나기까지. */
+    ISOLATION_PLACE: Record<string, never>;
+    /** 격리 관문이 남은 컨테이너를 지우기까지. */
+    ISOLATION_REMOVE_ORPHANS: Record<string, never>;
+    /** 배치가 안전 확인을 기다리기 시작하기까지. */
+    ISOLATION_PLACE_WAITING: Record<string, never>;
+    /** 안전 확인이 데몬 점검을 부르기까지. */
+    ISOLATION_DAEMON_CHECK_STARTED: Record<string, never>;
+    /** 늦게 끝나는 데몬 점검이 끝나기까지. */
+    ISOLATION_DAEMON_CHECK_ENDED: Record<string, never>;
+    /** 어댑터의 연결 준비 확인(`checkReadiness`)이 끝나기까지. */
+    ISOLATION_ADAPTER_READINESS: Record<string, never>;
+    /** 이 컴퓨터의 중계 서버에 보내는 요청이 끝나기까지. */
+    ISOLATION_RELAY_REQUEST: Record<string, never>;
+    /** 연결 폴더에 다시 로그인하는 쓰기가 끝나기까지. */
+    ISOLATION_LOGIN_WRITE: Record<string, never>;
+    /** 시험이 로그인 파일과 자리를 읽어 확인하기까지. */
+    ISOLATION_READ_CHECK: Record<string, never>;
+  }
+}
 
 /**
  * 링크 만들기 거절(링크를 모르는 파일 시스템). 그 시험의 폴더(`in`, 시험이 만든 dataDir) 안에 링크를 만들면 그 오류 코드로 거절하고
@@ -47,11 +68,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-const owner = testFolders();
+const owner = testFolders({ tier: "process" });
 
 beforeEach(() => {
   // 맨 먼저 맡겨 맨 나중에 돈다: 이 거절을 겪는 관문·서버·확인을 모두 놓은 뒤에 끈다(소유자는 늦게 얻은 것부터 놓는다).
-  owner.own(async () => {
+  owner.restore(() => {
     refusal = null;
   }, "turning the link refusal off");
 });
@@ -59,8 +80,16 @@ beforeEach(() => {
 const ownedGate = (options: ConstructorParameters<typeof IsolationGate>[0]) =>
   owner.acquire(
     () => new IsolationGate(options),
-    (opened) => opened.close(),
+    (opened, deadline) =>
+      deadline.within(opened.close(), "ISOLATION_GATE_CLOSE"),
     "the isolation gate"
+  );
+
+/** 기대한 거절을 값으로 받는다. */
+const refusalFrom = (calling: () => Promise<unknown>) =>
+  calling().then(
+    () => undefined,
+    (failure: unknown) => failure
   );
 
 /** Docker가 응답하지 않는 환경. 받은 중단 신호도 따르지 않는다(끝난 시험 컨테이너를 지우는 중 등). */
@@ -126,23 +155,37 @@ describe("IsolationGate", () => {
         credentialRelay: relay({ verified: false, failed: false }),
       },
     ]) {
-      await expect(gate.readiness(target)).resolves.toEqual({
+      await expect(
+        owner.step("ISOLATION_READINESS", () => gate.readiness(target))
+      ).resolves.toEqual({
         status: "not_ready",
         reason: "credential_relay_unverified",
       });
-      await expect(gate.place(target)).rejects.toThrow("검증되지 않아");
+      const refused = await owner.step("ISOLATION_PLACE", () =>
+        refusalFrom(() => gate.place(target))
+      );
+      expect(refused).toEqual(
+        failureOf(IsolationError, { code: "credential_relay_unverified" })
+      );
     }
     const state = { verified: true, failed: true, readable: false };
     const broken = { isolatable: true, credentialRelay: relay(state) };
-    await expect(gate.place(broken)).rejects.toThrow("로그인을 쓰지 못해");
-    await expect(gate.readiness(broken)).resolves.toEqual({
+    const brokenRefusal = await owner.step("ISOLATION_PLACE", () =>
+      refusalFrom(() => gate.place(broken))
+    );
+    expect(brokenRefusal).toEqual(
+      failureOf(IsolationError, { code: "credential_relay_failed" })
+    );
+    await expect(
+      owner.step("ISOLATION_READINESS", () => gate.readiness(broken))
+    ).resolves.toEqual({
       status: "not_ready",
       reason: "credential_relay_failed",
     });
     expect(broken.credentialRelay.recovered).toBe(1);
     expect(asked).toEqual([]);
     state.readable = true;
-    await gate.readiness(broken);
+    await owner.step("ISOLATION_READINESS", () => gate.readiness(broken));
     expect(state.failed).toBe(false);
     expect(asked).toEqual(["checkDaemon"]);
     const off = ownedGate({
@@ -151,7 +194,9 @@ describe("IsolationGate", () => {
       readIsolated: async () => false,
       hostUrl: () => "http://127.0.0.1:1",
     });
-    await expect(off.place({ isolatable: true })).resolves.toEqual({
+    await expect(
+      owner.step("ISOLATION_PLACE", () => off.place({ isolatable: true }))
+    ).resolves.toEqual({
       toolsBaseUrl: "http://127.0.0.1:1",
     });
     await owner.end(off);
@@ -172,7 +217,7 @@ describe("IsolationGate", () => {
         hostUrl: () => "http://127.0.0.1:1",
         platform,
       });
-      await gate.removeOrphans();
+      await owner.step("ISOLATION_REMOVE_ORPHANS", () => gate.removeOrphans());
       expect(removeOrphans).toHaveBeenCalledTimes(times);
     }
   );
@@ -203,12 +248,17 @@ describe("IsolationGate", () => {
       hostUrl: () => "http://127.0.0.1:1",
       platform: "win32",
     });
-    await expect(gate.readiness(verified)).resolves.toEqual({
+    await expect(
+      owner.step("ISOLATION_READINESS", () => gate.readiness(verified))
+    ).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
     });
-    await expect(gate.place(verified)).rejects.toThrow(
-      "격리 실행 환경이 안전한지 확인하지 못해 실행하지 않았습니다."
+    const refused = await owner.step("ISOLATION_PLACE", () =>
+      refusalFrom(() => gate.place(verified))
+    );
+    expect(refused).toEqual(
+      failureOf(IsolationError, { code: "isolation_unavailable" })
     );
     expect(asked).toEqual([]);
     const off = ownedGate({
@@ -218,7 +268,9 @@ describe("IsolationGate", () => {
       hostUrl: () => "http://127.0.0.1:1",
       platform: "win32",
     });
-    await expect(off.place(verified)).resolves.toEqual({
+    await expect(
+      owner.step("ISOLATION_PLACE", () => off.place(verified))
+    ).resolves.toEqual({
       toolsBaseUrl: "http://127.0.0.1:1",
     });
     await owner.end(off);
@@ -231,13 +283,23 @@ describe("IsolationGate", () => {
       readIsolated: async () => true,
       hostUrl: () => "http://127.0.0.1:1",
     });
-    const waiting = vi.fn();
-    const placing = awaitedLater(gate.place(verified, waiting));
-    await vi.waitFor(() => expect(waiting).toHaveBeenCalledTimes(1));
+    const waitingArrived = owner.signal();
+    const waiting = vi.fn(() => waitingArrived.fire());
+    const placing = awaitedLater(
+      owner.acquire(
+        () => gate.place(verified, waiting),
+        "ends by itself",
+        "the placement waiting for the safety check"
+      )
+    );
+    await owner.wait(waitingArrived.arrived, "ISOLATION_PLACE_WAITING", {
+      unless: placing,
+    });
+    expect(waiting).toHaveBeenCalledTimes(1);
     // 닫으면 확인이 끝나 격리 환경 없음이 된다.
     await owner.end(gate);
-    await expect(placing).rejects.toThrow(
-      "격리 실행 환경이 안전한지 확인하지 못해 실행하지 않았습니다."
+    expect(await owner.rejection(placing, "ISOLATION_PLACE")).toEqual(
+      failureOf(IsolationError, { code: "isolation_unavailable" })
     );
     // Windows는 Docker를 부르지 않고 바로 정하므로 기다림이 없다.
     const windows = ownedGate({
@@ -248,8 +310,11 @@ describe("IsolationGate", () => {
       platform: "win32",
     });
     const immediate = vi.fn();
-    await expect(windows.place(verified, immediate)).rejects.toThrow(
-      "확인하지 못해"
+    const windowsRefusal = await owner.step("ISOLATION_PLACE", () =>
+      refusalFrom(() => windows.place(verified, immediate))
+    );
+    expect(windowsRefusal).toEqual(
+      failureOf(IsolationError, { code: "isolation_unavailable" })
     );
     expect(immediate).not.toHaveBeenCalled();
     await owner.end(windows);
@@ -263,12 +328,17 @@ describe("IsolationGate", () => {
       hostUrl: () => "http://127.0.0.1:1",
       timeoutMs: 50,
     });
-    await expect(gate.readiness(verified)).resolves.toEqual({
+    await expect(
+      owner.step("ISOLATION_READINESS", () => gate.readiness(verified))
+    ).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
     });
-    await expect(gate.place(verified)).rejects.toThrow(
-      "격리 실행 환경이 안전한지 확인하지 못해 실행하지 않았습니다."
+    const refused = await owner.step("ISOLATION_PLACE", () =>
+      refusalFrom(() => gate.place(verified))
+    );
+    expect(refused).toEqual(
+      failureOf(IsolationError, { code: "isolation_unavailable" })
     );
   });
 
@@ -276,6 +346,7 @@ describe("IsolationGate", () => {
     let asked = 0;
     const finished = owner.gate();
     const calledCheck = owner.signal();
+    const checkEnded = owner.signal();
     // 받은 중단 신호를 따르지 않고 늦게 끝나는 Docker.
     const slow: DockerEnvironment = {
       ...unresponsive,
@@ -283,6 +354,7 @@ describe("IsolationGate", () => {
         asked++;
         calledCheck.fire();
         await finished.wait(neverAborted);
+        checkEnded.fire();
       },
       async probe() {
         return {
@@ -300,16 +372,29 @@ describe("IsolationGate", () => {
       readIsolated: async () => true,
       hostUrl: () => "http://127.0.0.1:1",
     });
-    const pending = awaitedLater(gate.readiness(verified));
-    await calledCheck.arrived(eventuallyMs, "the daemon check was not called");
-    await owner.end(gate);
-    await expect(pending).resolves.toEqual({
-      status: "not_ready",
-      reason: "isolation_unavailable",
+    const pending = awaitedLater(
+      owner.acquire(
+        () => gate.readiness(verified),
+        "ends by itself",
+        "the readiness waiting for the daemon check"
+      )
+    );
+    await owner.wait(calledCheck.arrived, "ISOLATION_DAEMON_CHECK_STARTED", {
+      unless: pending,
     });
+    await owner.end(gate);
+    await expect(owner.within(pending, "ISOLATION_READINESS")).resolves.toEqual(
+      {
+        status: "not_ready",
+        reason: "isolation_unavailable",
+      }
+    );
     finished.open();
+    await owner.wait(checkEnded.arrived, "ISOLATION_DAEMON_CHECK_ENDED");
     gate.invalidate();
-    await expect(gate.readiness(verified)).resolves.toEqual({
+    await expect(
+      owner.step("ISOLATION_READINESS", () => gate.readiness(verified))
+    ).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
     });
@@ -346,7 +431,9 @@ describe("IsolationGate", () => {
       readIsolated: async () => true,
       hostUrl: () => "http://127.0.0.1:1",
     });
-    await expect(gate.readiness(verified)).resolves.toEqual({
+    await expect(
+      owner.step("ISOLATION_READINESS", () => gate.readiness(verified))
+    ).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unsafe",
     });
@@ -373,7 +460,9 @@ describe("IsolationGate", () => {
       readIsolated: async () => true,
       hostUrl: () => "http://127.0.0.1:1",
     });
-    await expect(gate.readiness(verified)).resolves.toEqual({
+    await expect(
+      owner.step("ISOLATION_READINESS", () => gate.readiness(verified))
+    ).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
     });
@@ -398,7 +487,9 @@ describe("IsolationGate", () => {
       readIsolated: async () => true,
       hostUrl: () => "http://127.0.0.1:1",
     });
-    await expect(gate.readiness(verified)).resolves.toEqual({
+    await expect(
+      owner.step("ISOLATION_READINESS", () => gate.readiness(verified))
+    ).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
     });
@@ -450,21 +541,15 @@ describe.each([
     const checkedReadiness = (provider: {
       adapter: { checkReadiness(signal: AbortSignal): Promise<unknown> };
     }) =>
-      owner.within(
-        owner.acquire(
-          () => provider.adapter.checkReadiness(neverAborted),
-          "ends by itself",
-          "the readiness check",
-          { startMs: eventuallyMs }
-        ),
-        eventuallyMs,
-        "the readiness check did not end"
+      owner.step(
+        "ISOLATION_ADAPTER_READINESS",
+        (signal) => provider.adapter.checkReadiness(signal),
+        { cap: stageTierMs.boot, cancel: { endMs: stageTierMs.step } }
       );
     async function failedRelay() {
       const dataDir = await owner.within(
         owner.make("babojubot-gate-"),
-        workspaceFolderMs,
-        "the workspace folder was not made"
+        "SERVER_WORKSPACE"
       );
       const server = await acquireListener(
         owner,
@@ -517,35 +602,43 @@ describe.each([
         runId: crypto.randomUUID(),
       });
       const port = (relayServer.address() as net.AddressInfo).port;
-      const refused = await ownedStep(
-        owner,
-        `POST ${connection.route} to the relay server`,
-        async () => {
+      const refused = await owner.step(
+        "ISOLATION_RELAY_REQUEST",
+        async (signal) => {
           const res = await fetch(
             `http://127.0.0.1:${port}${connection.route}`,
             {
               method: "POST",
               headers: { authorization: `Bearer ${token}` },
               body: "{}",
+              signal,
             }
           );
           await res.text();
           return res.status;
         },
-        eventuallyMs
+        { cancel: { endMs: stageTierMs.step } }
       );
       expect(refused).toBe(503);
-      await expect(gate.readiness(target)).resolves.toEqual({
+      await expect(
+        owner.step("ISOLATION_READINESS", () => gate.readiness(target))
+      ).resolves.toEqual({
         status: "not_ready",
         reason: "credential_relay_failed",
       });
-      await expect(gate.place(target)).rejects.toThrow("로그인을 쓰지 못해");
+      const placeRefusal = await owner.step("ISOLATION_PLACE", () =>
+        refusalFrom(() => gate.place(target))
+      );
+      expect(placeRefusal).toEqual(
+        failureOf(IsolationError, { code: "credential_relay_failed" })
+      );
       const place = path.join(folder, ...connection.place);
       /** 다시 로그인한다. 로그인 명령은 연결 폴더에서 돌아 그 자리에 보통 파일로 쓴다(앞의 거절로 그 자리는 링크가 아니다). */
-      const logIn = async () => {
-        await mkdir(path.dirname(place), { recursive: true });
-        await writeFile(place, connection.login, { mode: 0o600 });
-      };
+      const logIn = () =>
+        owner.step("ISOLATION_LOGIN_WRITE", async () => {
+          await mkdir(path.dirname(place), { recursive: true });
+          await writeFile(place, connection.login, { mode: 0o600 });
+        });
       const original = path.join(folder, "login", connection.place.at(-1)!);
       return { target, logIn, provider, original, place, gate };
     }
@@ -556,12 +649,33 @@ describe.each([
       // 만들 수 있었다면 연결 확인이 그 자리를 원본을 가리키는 링크로 두어 로그인이 원본에 쓰인다. 원본이 없으므로 중계는 연결 폴더의
       // 자리를 읽어 회복하고, 회복과 배치 뒤에도 로그인은 그 자리에만 있다.
       await logIn();
-      await expect(gate.readiness(target)).resolves.toBeNull();
-      await expect(gate.place(target)).resolves.toMatchObject({
+      await expect(
+        owner.step("ISOLATION_READINESS", () => gate.readiness(target))
+      ).resolves.toBeNull();
+      await expect(
+        owner.step("ISOLATION_PLACE", () => gate.place(target))
+      ).resolves.toMatchObject({
         execution: "container",
       });
-      expect((await lstat(place)).isFile()).toBe(true);
-      await expect(lstat(original)).rejects.toMatchObject({ code: "ENOENT" });
+      const { placeIsFile, missing } = await owner.step(
+        "ISOLATION_READ_CHECK",
+        async () => {
+          const placeIsFile = (await lstat(place)).isFile();
+          const missing = await lstat(original).then(
+            () => undefined,
+            (failure: unknown) => failure
+          );
+          return { placeIsFile, missing };
+        }
+      );
+      expect(placeIsFile).toBe(true);
+      expect(missing).toBeInstanceOf(Error);
+      const native = missing as NodeJS.ErrnoException;
+      expect({
+        code: native.code,
+        syscall: native.syscall,
+        path: native.path,
+      }).toEqual({ code: "ENOENT", syscall: "lstat", path: original });
     });
 
     it("clears the relay failure on the first check after links become possible, and keeps it clear once the check moves the login from the connection folder's place to the login folder", async () => {
@@ -570,11 +684,20 @@ describe.each([
       refusal = null;
       // 준비 확인은 격리 관문(중계 복구)을 먼저 보고 그다음 연결을 확인한다. 링크를 만들 수 있게 된 연결 확인이 연결 폴더 자리의 보통
       // 파일(링크를 만들 수 없던 동안 쓴 로그인)을 원본 자리로 옮기고 그 자리를 원본을 가리키는 링크로 둔다.
-      await expect(gate.readiness(target)).resolves.toBeNull();
+      await expect(
+        owner.step("ISOLATION_READINESS", () => gate.readiness(target))
+      ).resolves.toBeNull();
       await checkedReadiness(provider);
-      expect(await readFile(original, "utf8")).toBe(connection.login);
-      await expect(gate.readiness(target)).resolves.toBeNull();
-      await expect(gate.place(target)).resolves.toMatchObject({
+      const stored = await owner.step("ISOLATION_READ_CHECK", () =>
+        readFile(original, "utf8")
+      );
+      expect(stored).toBe(connection.login);
+      await expect(
+        owner.step("ISOLATION_READINESS", () => gate.readiness(target))
+      ).resolves.toBeNull();
+      await expect(
+        owner.step("ISOLATION_PLACE", () => gate.place(target))
+      ).resolves.toMatchObject({
         execution: "container",
       });
     });

@@ -493,6 +493,21 @@ export function readinessSettled(
   );
 }
 
+/**
+ * 설정을 바꿔 다시 확인이 걸린 뒤 모든 연결의 준비 상태가 다시 정해지기까지. 새 구독으로 `readinessSettled`를 부르고 그 구독을 닫는다.
+ * 다시 확인을 거는 요청이 응답 전에 확인 중 표시를 남기는 길에만 쓴다(그 전의 상태가 이미 정해진 것으로 보이면 기다리지 않는다).
+ */
+export async function readinessResettled(
+  owner: Pick<TieredOwner, "step" | "observe" | "wait" | "end">,
+  t: Pick<TieredServedTest, "subscribe" | "request">
+) {
+  const stream = await t.subscribe({ kind: "all" });
+  await readinessSettled(owner, stream, () =>
+    t.request("GET", "/api/providers")
+  );
+  await owner.end(stream);
+}
+
 const eventStreamUrl = (baseUrl: string, scope: StreamScope) =>
   baseUrl.replace(/^http/, "ws") +
   eventStreamPath +
