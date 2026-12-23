@@ -432,11 +432,10 @@ describe("result submission and final completion", () => {
       `/api/organizations/${org.id}/messages`,
       { body: "완료 뒤 메시지" }
     );
-    expect(late).toMatchObject({
+    expect(late).toEqual({
       status: 409,
       body: { error: { code: "organization_closed" } },
     });
-    expect(late.body).toEqual({ error: { code: "organization_closed" } });
     const comment = await t.request(
       "POST",
       `/api/organizations/${org.id}/tasks/${org.task.id}/comments`,
@@ -802,11 +801,10 @@ describe("result submission and final completion", () => {
     });
     for (const command of ["pause", "stop"] as const) {
       const res = await control(completing.id, command);
-      expect(res, command).toMatchObject({
+      expect(res, command).toEqual({
         status: 409,
         body: { error: { code: "organization_closed" } },
       });
-      expect(res.body).toEqual({ error: { code: "organization_closed" } });
     }
 
     const stopped = await submitted(agents, "중단 뒤 결정");
@@ -814,11 +812,10 @@ describe("result submission and final completion", () => {
     const refused = await decide(stopped.id, stopped.submissionId, {
       decision: "complete",
     });
-    expect(refused).toMatchObject({
+    expect(refused).toEqual({
       status: 409,
       body: { error: { code: "organization_closed" } },
     });
-    expect(refused.body).toEqual({ error: { code: "organization_closed" } });
     expect((await submission(stopped.id, stopped.submissionId)).status).toBe(
       "pending"
     );

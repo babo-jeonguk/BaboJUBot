@@ -210,10 +210,11 @@ it("passes organization and personal folders, freezes files, replays across HTTP
       return [invalid, result];
     })
   );
-  expect(refused).toMatchObject(
+  // 오류에는 code와 사람이 읽는 안내 글(message)만 있다.
+  expect(refused).toEqual(
     refusals.map(([invalid, code]) => [
       invalid,
-      { status: 422, body: { error: { code } } },
+      { status: 422, body: { error: { code, message: expect.any(String) } } },
     ])
   );
   const refusedMcp = await t.request(
@@ -236,9 +237,9 @@ it("passes organization and personal folders, freezes files, replays across HTTP
   });
   expect(refusedMcp.body.result.isError).toBe(true);
   expect(refusedMcp.body.result.structuredContent).toEqual(refusedHttp.body);
-  expect(refusedHttp).toMatchObject({
+  expect(refusedHttp).toEqual({
     status: 422,
-    body: { error: { code: "file_not_found" } },
+    body: { error: { code: "file_not_found", message: expect.any(String) } },
   });
   // NUL이 든 경로는 파일 시스템에 닿기 전에 입력 계약에서 거부한다.
   expect(

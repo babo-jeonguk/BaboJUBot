@@ -359,7 +359,7 @@ async function connectOver(
     const response = await new Promise<http.IncomingMessage>(
       (resolve, reject) => {
         request.once("error", reject);
-        // CONNECT 답 뒤 Node는 요청이 붙인 소켓 처리기를 떼지만, 터널(같은 소켓)의 오류는 `socketEnded`가 처음부터 받는다.
+        // CONNECT 답 뒤 Node는 요청이 붙인 소켓 처리기를 떼지만, 터널(같은 소켓)의 오류는 `socketEnd`가 처음부터 받는다.
         request.once("connect", (answer) => resolve(answer));
         if (signal.aborted) stop();
         else signal.addEventListener("abort", stop, { once: true });
@@ -434,12 +434,25 @@ const fromConnection = hasErrorCode(
 type RelayAnswer =
   { status: number; refusal?: string | string[] } | { failed: string };
 
-/** 거절 답의 상태와 JSON 오류 code. 본문이 그 모양이 아니면 code는 없다(비교가 그 차이를 보인다). */
+const errorBody = z
+  .string()
+  .transform((text, ctx): unknown => {
+    try {
+      return JSON.parse(text);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      ctx.addIssue({ code: "custom", message: "not JSON" });
+      return z.NEVER;
+    }
+  })
+  .pipe(z.object({ error: z.object({ code: z.string() }) }));
+
+/** 거절 답의 상태와 JSON 오류 code. 본문이 그 모양이 아니면 받은 본문 글을 그대로 둬 비교에 보인다. */
 const refusalOf = ({ status, body }: { status: number; body: string }) => {
-  const parsed = z
-    .object({ error: z.object({ code: z.string() }) })
-    .safeParse(JSON.parse(body));
-  return { status, code: parsed.success ? parsed.data.error.code : undefined };
+  const parsed = errorBody.safeParse(body);
+  return parsed.success
+    ? { status, code: parsed.data.error.code }
+    : { status, body };
 };
 
 const answeredOrFailed = (error: unknown): RelayAnswer => {
