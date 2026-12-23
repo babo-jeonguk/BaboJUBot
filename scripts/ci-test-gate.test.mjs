@@ -849,16 +849,18 @@ const volumeOptions = new Map([
 
 /**
  * 볼륨 step이 도는 볼륨 이름. 명령 전체가 볼륨 옵션을 한 번씩(필수는 반드시) 준 것일 때만 읽고, 그 밖은 undefined다.
- * 단어는 공백으로 나누고 값은 큰따옴표로 감쌀 수 있다. 셸 연산자도 단어로 읽혀 옵션 자리에서 거절된다.
+ * 따옴표 없는 단어는 영문자·숫자·`_./-`만, 큰따옴표 안은 명령 치환(`$(`·역따옴표)이 없을 때만 읽어 셸 연산자가 값에 붙지 못한다.
  */
 const volumeOf = (/** @type {string} */ run) => {
   const words = [];
-  const word = /\s*(?:"([^"]*)"|([^\s"]+))(?=\s|$)/y;
+  const word = /\s*(?:"([^"]*)"|([\w./-]+))(?=\s|$)/y;
   while (word.lastIndex < run.length) {
     const at = word.lastIndex;
     const found = word.exec(run);
     if (found === null || word.lastIndex === at) return undefined;
-    words.push(found[1] ?? found[2]);
+    const quoted = found[1];
+    if (quoted !== undefined && /\$\(|`/.test(quoted)) return undefined;
+    words.push(quoted ?? found[2]);
   }
   const [node, script, ...rest] = words;
   if (node !== "node" || script !== "scripts/file-boundary-run.mjs")
@@ -1793,6 +1795,10 @@ test("reads a volume step only when the command is each volume option once and n
     run.replace(" --nfd sensitive", " --nfd"),
     `${run} --extra value`,
     run.replace('"$FILES_SMB"', '"$FILES_SMB'),
+    run.replace('"$FILES_SMB"', "$FILES_SMB;true"),
+    run.replace("--fs SMB", "--fs SMB&&x"),
+    run.replace('"$FILES_SMB"', '"$(pwd)"'),
+    run.replace('"$FILES_SMB"', '"`pwd`"'),
   ])
     assert.deepEqual(
       problemsOf(unread),
