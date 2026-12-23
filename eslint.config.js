@@ -791,9 +791,9 @@ export default defineConfig([
     },
   },
   {
-    // 도구 스크립트의 손 폴링·손 시한(scripts/live 제외).
+    // 도구 스크립트의 손 폴링·손 시한.
     files: scriptFiles,
-    ignores: [...scriptIgnores, "scripts/live/**"],
+    ignores: scriptIgnores,
     plugins: { product: productRules },
     rules: { "product/no-hand-poll": "error" },
   },

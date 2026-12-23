@@ -370,7 +370,13 @@ const handPolls = {
   "a Date.now deadline in a while condition": `const deadline = Date.now() + 1000;\nwhile (Date.now() < deadline) {\n  if (await ready()) break;\n}\n`,
   "a performance.now deadline in a for condition": `const end = performance.now() + 1000;\nfor (; performance.now() < end; ) await next();\n`,
   "a Date.now deadline in a do-while condition": `const deadline = Date.now() + 1000;\ndo {\n  await next();\n} while (Date.now() < deadline);\n`,
+  "a Date.now deadline checked in a loop body that throws": `const deadline = Date.now() + 1000;\nfor (;;) {\n  if (await ready()) return;\n  if (Date.now() > deadline) throw new Error("late");\n  await pause();\n}\n`,
+  "a performance.now deadline checked in a loop body that breaks": `const end = performance.now() + 1000;\nwhile (!done()) {\n  if (performance.now() >= end) {\n    stop();\n    break;\n  }\n  await next();\n}\n`,
+  "a Date.now deadline checked in a loop body that returns": `async function wait(deadline) {\n  do {\n    if (Date.now() > deadline) return false;\n  } while (!(await ready()));\n  return true;\n}\n`,
   "a Date.now read in a loop body": `while (!done()) {\n  stamps.push(Date.now());\n  await next();\n}\n`,
+  "a Date.now check in a loop body that only records": `while (!done()) {\n  if (Date.now() > late) slow.push(item);\n  await next();\n}\n`,
+  "a Date.now check that exits a callback inside a loop": `while (!done()) {\n  items.forEach((item) => {\n    if (Date.now() > late) return;\n    item();\n  });\n  await next();\n}\n`,
+  "a Date.now check that exits outside any loop": `if (Date.now() > deadline) throw new Error("late");\n`,
   "a timer awaited in a for-of loop": `import { setTimeout as delay } from "node:timers/promises";\nfor (const item of items) await delay(10);\n`,
   "a sleep outside any loop": `import { setTimeout as delay } from "node:timers/promises";\nawait delay(10);\n`,
   "a timer awaited by a callback inside a loop": `import { setTimeout as delay } from "node:timers/promises";\nwhile (!done()) {\n  items.forEach(async () => {\n    await delay(1);\n  });\n  await next();\n}\n`,
@@ -431,7 +437,19 @@ const handPollReports = {
   "a Date.now deadline in a do-while condition": [
     diagnostic("product/no-hand-poll", "deadline"),
   ],
+  "a Date.now deadline checked in a loop body that throws": [
+    diagnostic("product/no-hand-poll", "deadline"),
+  ],
+  "a performance.now deadline checked in a loop body that breaks": [
+    diagnostic("product/no-hand-poll", "deadline"),
+  ],
+  "a Date.now deadline checked in a loop body that returns": [
+    diagnostic("product/no-hand-poll", "deadline"),
+  ],
   "a Date.now read in a loop body": [],
+  "a Date.now check in a loop body that only records": [],
+  "a Date.now check that exits a callback inside a loop": [],
+  "a Date.now check that exits outside any loop": [],
   "a timer awaited in a for-of loop": [],
   "a sleep outside any loop": [],
   "a timer awaited by a callback inside a loop": [],
@@ -451,12 +469,12 @@ test("hand-written polling loops and timer races are refused in tool scripts", a
     );
   assert.deepEqual(
     await idsOf(
-      handPolls["a renamed timer awaited in a while loop"],
-      "scripts/live/chaos-run.mjs",
+      handPolls["a Date.now deadline checked in a loop body that throws"],
+      "scripts/live/chaos-scenes.mjs",
       handPollRule
     ),
-    [],
-    "scripts/live/chaos-run.mjs: a renamed timer awaited in a while loop"
+    handPollReports["a Date.now deadline checked in a loop body that throws"],
+    "scripts/live/chaos-scenes.mjs: a Date.now deadline checked in a loop body that throws"
   );
 });
 
