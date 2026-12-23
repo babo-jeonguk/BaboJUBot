@@ -25,7 +25,7 @@ export type RoundRecord = {
   runnerMs: number;
   /** 본문 기한의 실패. 없으면 비운다. */
   budget?: { ms: number; stages: ReturnType<typeof stagesOf> };
-  /** 그 밖의 실패마다 식별 값(code, 단계 code, 아니면 class 이름). */
+  /** 그 밖의 실패마다 식별 값: 소유자의 code나 단계 code, 다른 실패는 `class 이름.code`(code가 없으면 class 이름). */
   failures: string[];
 };
 
@@ -36,7 +36,10 @@ const identified = (failure: unknown): string => {
   )
     return failure.code;
   if (failure instanceof StageTimeout) return failure.stage ?? failure.budget;
-  return failure instanceof Error ? failure.name : typeof failure;
+  if (!(failure instanceof Error)) return typeof failure;
+  return "code" in failure && typeof failure.code === "string"
+    ? `${failure.name}.${failure.code}`
+    : failure.name;
 };
 
 /** 러너가 시험에 준 시한이 티어의 러너 시한과 다르면 그 거절. 다르면 본문 기한이 러너 시한보다 먼저 선다는 보장이 없다. */

@@ -145,7 +145,9 @@ test("a test whose sent settings save never gets a reply fails its cleanup in ti
   );
   // 정리는 응답을 놓기 하나의 상한 안에서만 기다리고 그 사실 하나로 실패한다. 뒤의 되돌리기는 모두 한다.
   expect(result.errors, output).toHaveLength(1);
-  expect(cleanupFailures(result), output).toEqual(["SettingsWriteFailure"]);
+  expect(cleanupFailures(result), output).toEqual([
+    "SettingsWriteFailure.NO_ANSWER",
+  ]);
   expect(result.status, output).toBe("failed");
   expect(code, output).toBe(1);
   expect(log, output).toContainEqual({
@@ -172,7 +174,9 @@ test("a test whose defaults cannot be restored still restores the other settings
   expect(failuresIn(log), output).toEqual([
     { step: "failed on purpose", detail: refused },
   ]);
-  expect(cleanupFailures(result), output).toEqual(["IntendedCheckFailure"]);
+  expect(cleanupFailures(result), output).toEqual([
+    "IntendedCheckFailure.PUT_REFUSED",
+  ]);
   expect(result.status, output).toBe("failed");
   expect(code, output).toBe(1);
   expect(log, output).toEqual(
