@@ -4900,6 +4900,56 @@ test("the repository config applies the owned test shapes to the moved packages 
   );
 });
 
+// 옮긴 패키지의 시험은 상태를 타이머로 되풀이해 읽지 않고, 사건은 소유자의 관찰로, 알리지 않는 상태는 단계 하나로 다시 읽는다.
+const pollRule = ["tests/no-poll-wait"];
+const poll = diagnostic("tests/no-poll-wait", "poll");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const pollShapes = {
+  "vi.waitFor imported from vitest": [
+    `import { vi } from "vitest";\nawait vi.waitFor(() => undefined);\n`,
+    [poll],
+  ],
+  "vi.waitUntil on the global vi": [
+    `await vi.waitUntil(() => true);\n`,
+    [poll],
+  ],
+  "expect.poll imported from vitest": [
+    `import { expect } from "vitest";\nawait expect.poll(() => 1).toBe(1);\n`,
+    [poll],
+  ],
+  "a waitFor of its own": [
+    `const vi = { waitFor: async () => undefined };\nawait vi.waitFor();\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(pollShapes))
+  test(`the poll wait rule judges ${shape}`, async () => {
+    await reportedAs(code, ownedShapePlace, pollRule, expected, shape);
+  });
+
+test("the repository config applies the poll and tick rules to the moved packages and the server tests and their support modules, not to server fixtures or the web", async () => {
+  const [pollCode] = pollShapes["vi.waitFor imported from vitest"];
+  const [tickCode] = tickShapes["a resolved promise awaited as a step"];
+  for (const place of [
+    "packages/db/src/runs.test.ts",
+    "packages/runtime/src/providers/codex.test.ts",
+    "apps/server/test/workers.test.ts",
+    "apps/server/src/shutdown.test.ts",
+    "apps/server/test/support.ts",
+  ]) {
+    await reportedAs(pollCode, place, pollRule, [poll], place);
+    await reportedAs(tickCode, place, tickRule, [tick], place);
+  }
+  for (const place of [
+    "apps/server/test/fixtures/fake-docker.ts",
+    "apps/web/src/live-refresh.test.ts",
+  ]) {
+    await reportedAs(pollCode, place, pollRule, [], place);
+    await reportedAs(tickCode, place, tickRule, [], place);
+  }
+});
+
 // 옮긴 패키지의 시험은 보고 여유를 더하지 않고 단계·지원 모듈이 정한 시한을 쓴다.
 const marginRule = ["tests/no-margin-import"];
 const margin = diagnostic("tests/no-margin-import", "margin");

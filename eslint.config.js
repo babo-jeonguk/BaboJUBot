@@ -431,6 +431,7 @@ export default defineConfig([
       `packages/db/src/**/*.{test,check}.${codeFormats}`,
       `packages/runtime/src/**/*.{test,check}.${codeFormats}`,
       `packages/files/src/**/*.{test,check}.${codeFormats}`,
+      `apps/server/{src,test}/**/*.test.${codeFormats}`,
     ],
     plugins: { tests: testRules },
     rules: {
@@ -441,6 +442,25 @@ export default defineConfig([
       "tests/no-margin-import": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
+      "tests/no-poll-wait": "error",
+    },
+  },
+  {
+    // server 시험의 지원 모듈도 같은 기다림·띄우기 규칙을 받는다. 시한의 여유는 지원 모듈이 정하는 값이라 여유 규칙은 시험 파일에만 둔다.
+    // fixtures는 제품이나 시험이 자식으로 띄우는 별도 프로그램이라 그 안에는 시험 소유자가 없다.
+    files: [`apps/server/test/**/*.${codeFormats}`],
+    ignores: [
+      `apps/server/test/**/*.test.${codeFormats}`,
+      "apps/server/test/fixtures/**",
+    ],
+    plugins: { tests: testRules },
+    rules: {
+      "tests/launch-through-own-child": "error",
+      "tests/no-untiered-entry": "error",
+      "tests/no-tick-wait": "error",
+      "tests/no-unsignalled-fetch": "error",
+      "tests/no-bare-schedule-wait": "error",
+      "tests/no-poll-wait": "error",
     },
   },
   {

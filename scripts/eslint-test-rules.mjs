@@ -2187,6 +2187,39 @@ const noTickWait = {
   },
 };
 
+/** 상태를 타이머로 되풀이해 읽는 vitest 기다림. 옮긴 패키지에는 단계 code 없이 도는 기다림이 남지 않는다. */
+const pollWaits = [
+  "module:vitest:vi.waitFor",
+  "module:vitest:vi.waitUntil",
+  "global:vi.waitFor",
+  "global:vi.waitUntil",
+  "module:vitest:expect.poll",
+  "global:expect.poll",
+];
+const noPollWait = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "wait for an event through the owner instead of polling with vitest's waitFor or expect.poll",
+    },
+    schema: [],
+    messages: {
+      poll: "vitest의 되풀이 기다림(`vi.waitFor`·`vi.waitUntil`·`expect.poll`)은 단계 code 없이 타이머로 다시 읽어, 멈추면 무엇을 기다렸는지 알리지 못합니다. 사건은 소유자의 관찰(`observe`·`wait`)로 기다리고, 알리지 않는 상태는 단계 하나로 다시 읽는 지원 도움(서버 시험의 `readUntil` 등)을 쓰세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    return {
+      CallExpression(node) {
+        if (comesFrom(sourceCode, node.callee, ...pollWaits))
+          context.report({ node, messageId: "poll" });
+      },
+    };
+  },
+};
+
 const noMarginImport = {
   meta: {
     /** @type {"problem"} */
@@ -3523,7 +3556,6 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
     callPasses(call, index, isArray, new Set(), element, false).kind !==
       "never" ||
     (!isArray && promiseParameter(call, index));
-  /** 다른 저장소 파일의 구현이 받은 Promise를 담아 두기만 하는 것과 이 규칙이 걸리지 않는 파일의 구현도 기다린 것으로 센다. */
   /** 다른 저장소 파일에 몸과 함께 선언한 도움이면 그 `index`번 매개변수의 형(이 호출로 풀린 것)과 그 형을 읽는 길. */
   const helperParameter = (call, index) => {
     const services = sourceCode.parserServices;
@@ -3550,6 +3582,7 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
           type: checker.getTypeOfSymbolAtLocation(parameter, node),
         };
   };
+  /** 다른 저장소 파일의 구현이 받은 Promise를 담아 두기만 하는 것과 이 규칙이 걸리지 않는 파일의 구현도 기다린 것으로 센다. */
   const promiseParameter = (call, index) => {
     const found = helperParameter(call, index);
     return (
@@ -5474,6 +5507,7 @@ export default {
     "launch-through-own-child": launchThroughOwnChild,
     "owned-test-shape": ownedTestShape,
     "no-tick-wait": noTickWait,
+    "no-poll-wait": noPollWait,
     "no-exists-sync": noExistsSync,
     "no-file-watch": noFileWatch,
     "no-margin-import": noMarginImport,
