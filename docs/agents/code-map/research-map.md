@@ -13,7 +13,7 @@ Integration tests: [research map API](../../../apps/server/test/research-map.tes
 | Map accessible name and keyboard help | research-map.tsx `mapAriaLabels` | [a11y E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts) |
 | Kind, link kind, and node search pickers | research-map.tsx `ChipRadios` · `NodePicker` | [a11y E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts) |
 | Text alternative for Research Map | research-map.tsx `MapTextView` | [a11y E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts) |
-| Pan and selection cost on large maps | research-map.tsx `EdgeLayer` · `focusCss` · `reuse`, [research-map.css](../../../apps/web/src/research-map.css) | [perf spec](../../../apps/web/e2e/research-map-perf.spec.ts) (runs only with MAP_PERF=1) |
+| Pan and selection cost on large maps | research-map.tsx `EdgeLayer` · `focusCss` · `reuse`, [research-map.css](../../../apps/web/src/research-map.css) | [benchmark](../../../apps/web/bench/research-map.bench.ts) (run by hand: `pnpm --filter @babojubot/web run bench`) |
 
 ## Flow Path
 

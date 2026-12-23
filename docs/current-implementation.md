@@ -58,7 +58,7 @@ Live behavior, rules, API endpoints, error codes, UI/accessibility interactions,
 
 ### Graph UI, Accessibility, and Discard UX
 
-- **Layout & Performance:** React Flow + Dagre single left-to-right tree layout over Primary Links, overlaying Secondary Links as faint dashed edges (parallel Secondary Links between the same pair fan out side by side). Edges render once beneath nodes with only the selected neighborhood highlighted above, preventing full redraws during pan/selection across hundreds of nodes (benchmark: `MAP_PERF=1 pnpm test:e2e research-map-perf`).
+- **Layout & Performance:** React Flow + Dagre single left-to-right tree layout over Primary Links, overlaying Secondary Links as faint dashed edges (parallel Secondary Links between the same pair fan out side by side). Edges render once beneath nodes with only the selected neighborhood highlighted above, preventing full redraws during pan/selection across hundreds of nodes (benchmark: `pnpm --filter @babojubot/web run bench`).
 - **Detail Panel & Editing:** Selecting a node opens the right-hand detail panel (below graph under `1024px`) showing kind, status, primary parent/children, Secondary Links (by relationship ID), linked Tasks/Artifacts, and edit history. After Initial Research Approval and before Final Completion or abort, explicit panel forms support adding nodes, editing titles/statuses, changing primary parents, and adding Secondary Links. Node and relationship IDs are hidden in the UI.
 - **Keyboard & Screen-Reader Support:**
   - The graph region is named `연구 지도 그래프` and associated with working keyboard instructions. `Tab` traverses nodes; `Enter`, `Space`, or pointer selection moves focus to the detail panel heading (title, kind, status) and marks the selected node `aria-current`.

@@ -12,13 +12,6 @@ const systems = ["linux", "windows"];
 /** `file`은 E2E 폴더 기준 `/` 경로다. */
 export const allowedSkips = [
   {
-    systems,
-    file: "research-map-perf.spec.ts",
-    title:
-      "research map performance across node counts, secondary link ratios and widths",
-    reason: "MAP_PERF=1일 때만 측정한다",
-  },
-  {
     systems: ["windows"],
     file: "support/server-process.spec.ts",
     title:
@@ -261,9 +254,7 @@ export function judge(report, { os, specs }) {
   }
   for (const spec of specs) {
     const own = tests.filter((t) => t.file === spec);
-    const onlyAllowedSkips =
-      own.length > 0 && own.every((t) => allowedSkip(t, os));
-    if (!onlyAllowedSkips && !own.some(passed))
+    if (!own.some(passed))
       problems.push(
         own.length === 0
           ? { code: "SPEC_DID_NOT_RUN", spec }

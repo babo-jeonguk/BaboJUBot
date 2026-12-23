@@ -1201,6 +1201,12 @@ permissions:
     resource: "*/apps/web/e2e/*"
     effect: deny
   - action: edit
+    resource: "apps/web/bench/*"
+    effect: deny
+  - action: edit
+    resource: "*/apps/web/bench/*"
+    effect: deny
+  - action: edit
     resource: "*/test-fixtures/*"
     effect: deny
   - action: edit

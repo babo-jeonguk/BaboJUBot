@@ -479,7 +479,7 @@ export default defineConfig([
     },
   },
   {
-    files: [`apps/web/e2e/**/*.${codeFormats}`],
+    files: [`apps/web/{e2e,bench}/**/*.${codeFormats}`],
     languageOptions: {
       parserOptions: {
         projectService,

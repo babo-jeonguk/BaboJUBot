@@ -1,12 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import { firstApprovalId, goalInput } from "./support/organization.ts";
+import { firstApprovalId, goalInput } from "../e2e/support/organization.ts";
 
-// 연구 지도 성능 측정. 기본 검사에서는 건너뛰고 `MAP_PERF=1 pnpm test:e2e research-map-perf`로 실행한다(노드 수는 MAP_PERF_SIZES=50,200).
+// 연구 지도 성능 측정. 손으로 `pnpm --filter @babojubot/web run bench`로 돌린다(노드 수는 `MAP_PERF_SIZES=50,200`).
 // 화면은 프로덕션 빌드(vite preview)이고 값은 헤드리스 Chromium 소프트웨어 렌더링이라 실제 GPU 프레임이 아니며,
-// 변경 전후·조합끼리 비교하는 용도다.
-test.skip(!process.env.MAP_PERF, "MAP_PERF=1일 때만 측정한다");
-// 실패 대비 trace 기록은 동작마다 화면을 남겨 측정값을 낮춘다.
-test.use({ trace: "off" });
+// 변경 전후·조합끼리 비교하는 용도다. 조합마다 새 조직과 새 화면에서 재므로 `openMs`는 늘 그 지도를 처음 여는 값이다.
 
 const sizes = process.env.MAP_PERF_SIZES?.split(",").map(Number) ?? [
   50, 200, 500,
@@ -41,6 +38,9 @@ async function researchingOrganization(page: Page, name: string) {
   return org.id;
 }
 
+const nodeTitle = (index: number) =>
+  `측정 노드 ${index} — 긴 한국어 제목으로 줄바꿈과 말줄임을 확인한다`;
+
 async function seedNodes(page: Page, orgId: string, count: number) {
   const rand = random(count);
   const nodes: { id: string; depth: number }[] = [];
@@ -56,7 +56,7 @@ async function seedNodes(page: Page, orgId: string, count: number) {
       {
         data: {
           kind: kinds[depth],
-          title: `측정 노드 ${i} — 긴 한국어 제목으로 줄바꿈과 말줄임을 확인한다`,
+          title: nodeTitle(i),
           parentNodeId: parent?.id,
         },
       }
@@ -202,7 +202,9 @@ const selectMs = (page: Page, id: string) =>
     for (;;) {
       await new Promise((r) => requestAnimationFrame(r));
       if (
-        document.querySelector(`[data-testid="node-detail"] [title="${id}"]`)
+        document.querySelector(
+          `[data-testid="node-detail"][data-node-id="${id}"]`
+        )
       ) {
         await new Promise((r) => requestAnimationFrame(r));
         return Math.round(performance.now() - t);
@@ -214,7 +216,7 @@ async function measure(
   page: Page,
   orgId: string,
   target: { id: string },
-  far: { id: string }
+  farTitle: string
 ): Promise<Omit<Row, "nodes" | "links" | "viewport">> {
   const opened = Date.now();
   await page.goto(`/orgs/${orgId}/map`, { waitUntil: "commit" });
@@ -280,10 +282,8 @@ async function measure(
   const panel = page.getByRole("complementary", { name: "노드 상세" });
   await panel.getByRole("button", { name: "보조 연결" }).click();
   const findStart = Date.now();
-  await panel.getByLabel("연결할 노드 검색").fill(far.id.slice(0, 8));
-  await expect(
-    panel.getByRole("option", { name: new RegExp(far.id.slice(0, 8)) })
-  ).toBeVisible();
+  await panel.getByLabel("연결할 노드 검색").fill(farTitle);
+  await expect(panel.getByRole("option", { name: farTitle })).toBeVisible();
   const findMs = Date.now() - findStart;
 
   // 보이는 노드만 그리는 지도도 같은 순서로 잴 수 있게 먼저 그 노드로 이동한다.
@@ -309,30 +309,31 @@ async function measure(
   };
 }
 
-test("research map performance across node counts, secondary link ratios and widths", async ({
-  page,
-}, info) => {
-  test.setTimeout(60 * 60_000);
-  const rows: Row[] = [];
-  for (const size of sizes) {
-    const orgId = await researchingOrganization(page, `성능 ${size}노드`);
-    const nodes = await seedNodes(page, orgId, size);
-    let links = 0;
-    for (const ratio of linkRatios) {
-      const want = Math.round(size * ratio);
-      await seedLinks(page, orgId, nodes, want - links, size + want);
-      links = want;
-      for (const vp of viewports) {
-        await page.setViewportSize(vp);
-        const row = await measure(page, orgId, nodes[0]!, nodes.at(-1)!);
-        rows.push({ nodes: size, links, viewport: `${vp.width}px`, ...row });
-        console.log(JSON.stringify(rows.at(-1)));
-      }
+for (const size of sizes)
+  for (const ratio of linkRatios)
+    for (const viewport of viewports) {
+      const width = `${viewport.width}px`;
+      test(`research map performance: ${size} nodes, link ratio ${ratio}, ${width}`, async ({
+        page,
+      }, info) => {
+        const orgId = await researchingOrganization(
+          page,
+          `성능 ${size}노드 ${ratio} ${width}`
+        );
+        const nodes = await seedNodes(page, orgId, size);
+        const links = Math.round(size * ratio);
+        await seedLinks(page, orgId, nodes, links, size + links);
+        await page.setViewportSize(viewport);
+        const row: Row = {
+          nodes: size,
+          links,
+          viewport: width,
+          ...(await measure(page, orgId, nodes[0]!, nodeTitle(size - 1))),
+        };
+        console.log(JSON.stringify(row));
+        await info.attach("research-map-perf.json", {
+          body: JSON.stringify(row, null, 2),
+          contentType: "application/json",
+        });
+      });
     }
-  }
-  console.table(rows);
-  await info.attach("research-map-perf.json", {
-    body: JSON.stringify(rows, null, 2),
-    contentType: "application/json",
-  });
-});

@@ -19,6 +19,7 @@ export const testFiles = [
   `**/*.{test,spec}.${codeFormats}`,
   `**/{vitest,playwright}{,.*}.config.${codeFormats}`,
   "apps/web/e2e/**",
+  "apps/web/bench/**",
   "apps/web/test/**",
   "apps/server/test/**",
   `packages/runtime/src/{testing,runtime-contract}.${codeFormats}`,
