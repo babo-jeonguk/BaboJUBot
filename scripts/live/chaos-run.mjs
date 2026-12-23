@@ -140,9 +140,11 @@ export async function runChaos({
   scenes,
   signal = new AbortController().signal,
   limits: run = limits,
+  /** 전체 시한·장면 시한·넘침을 세는 시계. 장면 안의 판정 창과 자식 서버는 실제 시각을 쓴다. */
+  timers,
   log = (_line) => {},
-  /** 전체 시간의 시작. 실제 호출 전 확인을 먼저 했으면 그 시작 시각을 준다. */
-  startedAt = Date.now(),
+  /** 전체 시간의 시작(`timers` 시각). 실제 호출 전 확인을 먼저 했으면 그 시작 시각을 준다. */
+  startedAt = timers.now(),
   /** 실행 폴더를 만들 곳. */
   root = tmpdir(),
   /** 실행 폴더를 남길 때 그 자리와 사유(`stopped`: 본문이 던짐, `unconfirmed`: 정리를 확인하지 못한 장면)를 알린다. */
@@ -201,7 +203,7 @@ export async function runChaos({
             skip("사용자 중단", "USER_STOPPED");
             continue;
           }
-          if (deadlineAt - Date.now() < run.minSceneMs) {
+          if (deadlineAt - timers.now() < run.minSceneMs) {
             skip("전체 시간 한도", "RUN_TIME_LIMIT");
             continue;
           }
@@ -227,7 +229,8 @@ export async function runChaos({
               budgetFile,
               secrets,
               signal,
-              sceneDeadlineAt: Math.min(Date.now() + run.sceneMs, deadlineAt),
+              sceneDeadlineAt: Math.min(timers.now() + run.sceneMs, deadlineAt),
+              timers,
               serverReadyMs: run.serverReadyMs,
               globalDeadlineAt: deadlineAt,
             })
@@ -261,7 +264,7 @@ export async function runChaos({
   const allChecks = results.flatMap((r) => r.checks);
   const overrunSeconds = Math.max(
     0,
-    (Date.now() - startedAt - run.totalMs) / 1000
+    (timers.now() - startedAt - run.totalMs) / 1000
   );
   const outcome =
     overrunSeconds > 0 || results.some((r) => r.outcome === "failed")
@@ -275,7 +278,7 @@ export async function runChaos({
       connection: fake ? "fake-live" : "opencode",
       model: fake ? "fake-live-mini" : "product-default-free",
       startedAt: new Date(startedAt).toISOString(),
-      seconds: (Date.now() - startedAt) / 1000,
+      seconds: (timers.now() - startedAt) / 1000,
       overrunSeconds,
       timeLimitExceeded: overrunSeconds > 0,
       limits: {
@@ -312,15 +315,17 @@ async function runScene({
   sceneDeadlineAt,
   globalDeadlineAt,
   serverReadyMs,
+  timers,
 }) {
-  const at = Date.now();
+  const at = timers.now();
   // 도구는 준비 실패 뒤의 폴더 지우기를 상한에서 보고받고 넘어간다: 진짜 끝은 시험 소유자만 기다린다.
   const { home, harnessDir } = await prepareScene(() =>
     writeBudget(budgetFile, {
       scene: scene.id,
       maxLiveRuns: launch.maxLiveRuns,
       sceneMaxRuns: sceneRunCap(scene.id),
-      deadlineAt: sceneDeadlineAt,
+      // 예산 파일은 자식 서버가 실제 시각으로 읽는다: 남은 시간을 실제 지금에 더한다.
+      deadlineAt: Date.now() + (sceneDeadlineAt - timers.now()),
     })
   ).reported;
   const server = chaosServer({
@@ -337,10 +342,18 @@ async function runScene({
     launch: launchTree,
   });
   const marker = `chaos${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-  const timeout = AbortSignal.timeout(
-    Math.max(0, sceneDeadlineAt - Date.now())
+  const timeout = new AbortController();
+  const sceneTimer = timers.setTimeout(
+    () =>
+      timeout.abort(
+        new DOMException(
+          "The operation was aborted due to timeout",
+          "TimeoutError"
+        )
+      ),
+    Math.max(0, sceneDeadlineAt - timers.now())
   );
-  const sceneSignal = AbortSignal.any([signal, timeout]);
+  const sceneSignal = AbortSignal.any([signal, timeout.signal]);
   const sceneClaims = () =>
     ledger.read().filter((e) => e.kind === "claim" && e.scene === scene.id)
       .length;
@@ -443,7 +456,7 @@ async function runScene({
   } catch (error) {
     const failed = sceneFailure(error, {
       userStopped: signal.aborted,
-      sceneTimedOut: timeout.aborted,
+      sceneTimedOut: timeout.signal.aborted,
       wholeRunCap: sceneDeadlineAt >= globalDeadlineAt,
     });
     outcome = failed.outcome;
@@ -451,6 +464,8 @@ async function runScene({
     what = failed.what;
     reason = failed.reason;
     failures = failed.failures;
+  } finally {
+    timers.clearTimeout(sceneTimer);
   }
   // 도구는 harness 지우기를 상한에서 보고받고 넘어간다: 진짜 끝은 시험 소유자만 기다린다.
   const { cleanup } = await cleanupScene({ server, harnessDir, marker });
@@ -472,7 +487,7 @@ async function runScene({
     what,
     reason,
     failures,
-    seconds: (Date.now() - at) / 1000,
+    seconds: (timers.now() - at) / 1000,
     liveRuns: sceneEntries.filter((e) => e.kind === "claim").length,
     refusedRuns: sceneEntries.filter((e) => e.kind === "refused").length,
     inputTokens: ends.reduce((n, e) => n + (e.inputTokens ?? 0), 0),

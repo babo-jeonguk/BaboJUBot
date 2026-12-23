@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { failureCode } from "@babojubot/contracts";
+import { realClock } from "@babojubot/process";
 import {
   createOpenCodeProvider,
   processRecordPids,
@@ -147,7 +148,7 @@ console.log(
     },
   })
 );
-const startedAt = Date.now();
+const startedAt = realClock.now();
 const checked = await preflight();
 let summary, secrets;
 if (checked.problem) {
@@ -174,6 +175,7 @@ if (checked.problem) {
     connection: "opencode",
     scenes,
     signal: stop.signal,
+    timers: realClock,
     startedAt,
     log: (line) => console.log(line),
   }));

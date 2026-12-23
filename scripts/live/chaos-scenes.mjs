@@ -4,10 +4,11 @@ import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { processAlive } from "@babojubot/process/test-cleanup";
+import { realClock } from "@babojubot/process";
+import { pollFor, processAlive } from "@babojubot/process/test-cleanup";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { limits, maxOverlap } from "./chaos-budget.mjs";
-import { matchingPids } from "./processes.mjs";
+import { lookOnce, matchingPids } from "./processes.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const busyScript = path.join(here, "busy.mjs");
@@ -185,7 +186,7 @@ export const fakeRunMaxSeconds = Math.max(
   Math.round(limits.longCommandSeconds / fakeRunScale)
 );
 
-export const sleep = (ms, signal) =>
+const sleep = (ms, signal) =>
   new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
     const timer = setTimeout(resolve, ms);
@@ -199,22 +200,26 @@ export const sleep = (ms, signal) =>
     );
   });
 
-async function poll(
+// 판정은 참인 값이 와야 끝난다. 창이 지난 뒤 끝난 판정은 값을 내도 창의 실패다.
+const poll = (
   ctx,
   fn,
   { ms = observeWindowMs, every = pollEveryMs } = {},
   timedOut
-) {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    ctx.signal.throwIfAborted();
-    ctx.assertBudget();
-    const value = await fn();
-    if (value) return value;
-    if (Date.now() > deadline) throw timedOut();
-    await sleep(every, ctx.signal);
-  }
-}
+) =>
+  pollFor(
+    async () => {
+      ctx.assertBudget();
+      return (await fn()) || undefined;
+    },
+    {
+      intervalMs: every,
+      timeoutMs: ms,
+      expired: timedOut,
+      signal: ctx.signal,
+      timers: realClock,
+    }
+  );
 /** 전제(모델이 지시를 따름 등)를 기다린다. 오지 않으면 미실행이다. */
 const waitFor = (ctx, what, fn, options) =>
   poll(ctx, fn, options, () => new WaitTimeout(what));
@@ -356,8 +361,8 @@ async function settled(ctx, org, ms = settleWindowMs) {
       const quiet =
         running.length === 0 && (queued.messages ?? queued).length === 0;
       if (!quiet) quietSince = null;
-      else quietSince ??= Date.now();
-      return quiet && Date.now() - quietSince >= quietMs;
+      else quietSince ??= realClock.now();
+      return quiet && realClock.now() - quietSince >= quietMs;
     },
     { ms, every: quietPollMs }
   );
@@ -411,6 +416,11 @@ const reachedProvider = (ctx, runId) =>
     { ms: providerReachWindowMs }
   );
 
+/** 한 번 봐서 끝났음을 확인하지 못한 번호: 아직 있거나 확인이 실패했다(끝났다고 볼 근거가 없다). */
+const notEndedNow = async (pids) => {
+  const { ended } = await lookOnce(pids, processAlive);
+  return pids.filter((pid) => !ended.includes(pid));
+};
 const processCheck = (ctx, name, ok) =>
   ctx.fake
     ? check(name, null, {
@@ -453,7 +463,7 @@ async function cancelScene(ctx) {
     async () => (await runOf(ctx, org, run.id)).status !== "running",
     { ms: cancelEndWindowMs }
   );
-  const pidsAfterEnd = pids.filter((pid) => processAlive(pid));
+  const pidsAfterEnd = await notEndedNow(pids);
   const next = await newRun(ctx, org, [...known, run.id]).catch(
     unlessBroken(null)
   );
@@ -569,10 +579,11 @@ async function restartScene(ctx) {
     oldWakeIds: first.wakeIds,
     source: fakeOr(ctx),
   });
-  const oldPidsLeft = first.pids.filter((pid) => processAlive(pid));
+  const oldPidsLeft = await notEndedNow(first.pids);
   const recordsAfter = ctx.processRecordPids();
+  const recordsNotEnded = await notEndedNow(recordsBefore);
   const oldRecordsLeft = recordsBefore.filter(
-    (pid) => processAlive(pid) || recordsAfter.includes(pid)
+    (pid) => recordsNotEnded.includes(pid) || recordsAfter.includes(pid)
   );
   return {
     checks: [

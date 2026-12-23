@@ -60,6 +60,23 @@ export function pidsFromPgrep(result, pattern) {
   return result.stdout.split("\n").filter(Boolean).map(Number);
 }
 
+/**
+ * 번호마다 한 번 묻는다: 끝남(`ended`), 아직 있음(`left`), 확인 실패(`checkFailures`, 그 번호는 어느 쪽에도 없다).
+ * @param {number[]} pids @param {(pid: number) => boolean} alive
+ */
+export async function lookOnce(pids, alive) {
+  /** @type {number[]} */
+  const ended = [];
+  /** @type {number[]} */
+  const left = [];
+  const checkFailures = await attemptEach(
+    pids.map((pid) => () => {
+      (alive(pid) ? left : ended).push(pid);
+    })
+  );
+  return { ended, left, checkFailures };
+}
+
 // 조회가 실패한 번호만 다시 묻지 않고(다른 사용자가 번호를 다시 썼을 수 있다) 다른 번호는 함께 쓰는 상한까지 계속 묻는다.
 /** @param {number[]} pids @param {number} withinMs @param {import("@babojubot/process").Clock} timers @param {(pid: number) => boolean} alive */
 export async function stillRunning(pids, withinMs, timers, alive) {
@@ -74,16 +91,10 @@ export async function stillRunning(pids, withinMs, timers, alive) {
     checkFailures: [...checkFailures],
   });
   const round = async () => {
-    /** @type {number[]} */
-    const still = [];
-    checkFailures.push(
-      ...(await attemptEach(
-        left.map((pid) => () => {
-          (alive(pid) ? still : ended).push(pid);
-        })
-      ))
-    );
-    left = still;
+    const look = await lookOnce(left, alive);
+    ended.push(...look.ended);
+    checkFailures.push(...look.checkFailures);
+    left = look.left;
     return left.length === 0 ? result() : undefined;
   };
   return pollFor(round, {

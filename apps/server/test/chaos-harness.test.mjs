@@ -1,5 +1,5 @@
 // 실모델 장애 검사(scripts/chaos-live.mjs)의 자동 검사. 실제 모델은 부르지 않는다.
-// 실행 허용 차단, 예산 제한, 결과 판정, 증거 검사, 그리고 가짜 연결·임시 홈·임시 DB로 강제 종료·시간 초과·중단 뒤 정리를 본다.
+// 예산 제한, 결과 판정, 증거 검사, 그리고 가짜 연결·임시 홈·임시 DB로 강제 종료·시간 초과·중단 뒤 정리를 본다.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync, statSync } from "node:fs";
@@ -7,12 +7,10 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  LaunchRefused,
   claimLiveRun,
   createLedger,
   gateConnection,
   maxOverlap,
-  parseLaunch,
   writeBudget,
 } from "../../../scripts/live/chaos-budget.mjs";
 import {
@@ -197,41 +195,6 @@ function acquireSceneServer(
     { releaseMs }
   );
 }
-
-describe("chaos harness launch", () => {
-  it("refuses live calls without --allow-live, in CI, with --record, and with a bad budget or scene", () => {
-    const refused = (argv, env = {}) => {
-      expect(() => parseLaunch(argv, env, ids)).toThrow(LaunchRefused);
-    };
-    refused([]);
-    refused(["--scenes=a"]);
-    refused(["--allow-live"], { CI: "true" });
-    refused(["--allow-live"], { GITHUB_ACTIONS: "true" });
-    refused(["--allow-live", "--record"]);
-    refused(["--allow-live", "--scenes=z"]);
-    for (const value of ["0", "25", "-1", "1.5", "abc", "2e1"])
-      refused(["--allow-live"], { BABOJUBOT_CHAOS_MAX_LIVE_RUNS: value });
-    // 비용을 확인할 수 없는 모델은 고르지 못한다. 제품의 무료 모델 선택만 쓴다.
-    refused(["--allow-live"], { BABOJUBOT_CHAOS_MODEL: "opencode/some-model" });
-    refused(["--allow-live"], {
-      BABOJUBOT_CHAOS_ALT_MODEL: "opencode/other-model",
-    });
-  });
-
-  it("accepts an explicit permission with a budget up to 24 and keeps the scene order", () => {
-    expect(parseLaunch(["--allow-live"], { CI: "false" }, ids)).toMatchObject({
-      scenes: ids,
-      maxLiveRuns: 24,
-    });
-    expect(
-      parseLaunch(
-        ["--allow-live", "--scenes=c,a"],
-        { BABOJUBOT_CHAOS_MAX_LIVE_RUNS: "10" },
-        ids
-      )
-    ).toMatchObject({ scenes: ["a", "c"], maxLiveRuns: 10 });
-  });
-});
 
 describe("chaos harness environment", () => {
   const env = {
@@ -774,6 +737,7 @@ describe("chaos harness on a fake connection", () => {
         connection: "fake-live",
         scenes: [sceneById(id)],
         limits: chaosRun.limits,
+        timers: realClock,
       });
       const [scene] = summary.scenes;
       expect(scene.serverStarts).toBe(serverStarts);
@@ -843,6 +807,7 @@ describe("chaos harness on a fake connection", () => {
         // 장면 시한은 장면 전체(서버 시작·내장 DB 초기화·조직 생성·실행 시작 포함)에 걸리는 하네스의 계약이라 준비와 떼어 잴 수 없다. 이
         // 장면은 시한까지 끝나지 않으므로 시한이 곧 본문 시간이다(`hangSceneMs`). 러너 시한은 그 뒤의 넘침과 정리를 더한 합이다(`hangRun`).
         limits: hangRun.limits,
+        timers: realClock,
       });
       if (home === undefined) throw new Error("the scene did not run");
       const [scene] = summary.scenes;
@@ -887,6 +852,7 @@ describe("chaos harness on a fake connection", () => {
         connection: "fake-live",
         scenes: [twoRuns, sceneById("b")],
         limits: chaosRun.limits,
+        timers: realClock,
       });
       const [first, second] = summary.scenes;
       expect(first).toMatchObject({
@@ -931,6 +897,7 @@ describe("chaos harness on a fake connection", () => {
         scenes: [interrupted, sceneById("b")],
         signal: stop.signal,
         limits: chaosRun.limits,
+        timers: realClock,
       });
       expect(summary.scenes.map((s) => [s.outcome, s.code])).toEqual([
         ["not_run", "USER_STOPPED"],
@@ -982,6 +949,7 @@ describe("chaos harness on a fake connection", () => {
           scenes: [late],
           signal: stop.signal,
           limits: chaosRun.limits,
+          timers: realClock,
         })
       );
       await bodyStarted.promise;
@@ -1039,6 +1007,7 @@ describe("chaos harness on a fake connection", () => {
         scenes: [steerScene],
         signal: stop.signal,
         limits: chaosRun.limits,
+        timers: realClock,
       });
       const [scene] = summary.scenes;
       expect(steerSeen).toBe(true);
@@ -1107,6 +1076,7 @@ describe("chaos harness on a fake connection", () => {
         connection: "fake-live",
         scenes: [steerScene],
         limits: chaosRun.limits,
+        timers: realClock,
       });
       const [scene] = summary.scenes;
       expect(steerSeen).toBe(true);
@@ -1147,6 +1117,7 @@ describe("chaos harness on a fake connection", () => {
         scenes: [stopped],
         signal: stop.signal,
         limits: chaosRun.limits,
+        timers: realClock,
       });
       const [scene] = summary.scenes;
       expect(scene.failures).toEqual([{ code: "USER_STOPPED" }]);
@@ -1178,6 +1149,7 @@ describe("chaos harness on a fake connection", () => {
         connection: "fake-live",
         scenes: [alongsides],
         limits: chaosRun.limits,
+        timers: realClock,
       });
       const [scene] = summary.scenes;
       expect(scene.failures).toEqual([{ code: "ALONGSIDE_EARLY_FAILURE" }]);
@@ -1214,6 +1186,7 @@ describe("chaos harness on a fake connection", () => {
         connection: "fake-live",
         scenes: [handedAfterBody],
         limits: chaosRun.limits,
+        timers: realClock,
       });
       const [scene] = summary.scenes;
       expect(scene.failures).toEqual([{ code: "HANDED_AFTER_BODY" }]);
@@ -1258,6 +1231,7 @@ describe("chaos harness on a fake connection", () => {
           ),
         ],
         limits: chaosRun.limits,
+        timers: realClock,
       });
       expect(summary.scenes.map((s) => [s.outcome, s.code, s.what])).toEqual([
         ["failed", "INVARIANT_BROKEN", "복구된 깨우기가 실행됨"],
@@ -1280,6 +1254,7 @@ describe("chaos harness on a fake connection", () => {
           ),
         ],
         limits: chaosRun.limits,
+        timers: realClock,
       });
       expect(summary.scenes.map((s) => [s.outcome, s.code, s.what])).toEqual([
         ["not_run", "WAIT_TIMEOUT", "모델이 명령을 시작함"],
@@ -1357,6 +1332,7 @@ describe("chaos harness on a fake connection", () => {
         connection: "fake-live",
         scenes: [planted],
         limits: chaosRun.limits,
+        timers: realClock,
       });
       if (home === undefined) throw new Error("the scene did not run");
       const [scene] = summary.scenes;

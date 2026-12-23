@@ -17,6 +17,7 @@ import {
 import {
   commandEndWaitMs,
   endCommands,
+  lookOnce,
   matchingPids,
   pidsFromPgrep,
   stillRunning,
@@ -312,3 +313,15 @@ ownedTest(
     });
   }
 );
+
+test("one look sorts each process into ended, still there or not confirmed, without asking again", async () => {
+  const unknown = new ProcessCheckFailure({ code: "ALIVE_UNKNOWN", pid: 3 });
+  const asked = [];
+  const look = await lookOnce([1, 2, 3], (pid) => {
+    asked.push(pid);
+    if (pid === 3) throw unknown;
+    return pid === 1;
+  });
+  assert.deepEqual(look, { ended: [2], left: [1], checkFailures: [unknown] });
+  assert.deepEqual(asked, [1, 2, 3]);
+});
