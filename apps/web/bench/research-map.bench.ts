@@ -208,24 +208,34 @@ async function cards(page: Page, n: number) {
   return found;
 }
 
-const selectMs = (page: Page, id: string) =>
-  page.evaluate(async (id) => {
-    const t = performance.now();
-    document
-      .querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)!
-      .click();
-    for (;;) {
-      await new Promise((r) => requestAnimationFrame(r));
+/** 클릭부터 그 노드의 패널이 그려진 다음 프레임까지. 화면 안에서 프레임마다 보고, 끝없이 돌지 않게 설정의 상한 안에서 기다린다. */
+async function selectMs(page: Page, id: string) {
+  const measuring = await page.evaluateHandle(
+    (): { clickedAt?: number; shown?: true } => ({})
+  );
+  const took = await page.waitForFunction(
+    ({ id, measuring }) => {
+      if (measuring.clickedAt === undefined) {
+        measuring.clickedAt = performance.now();
+        document
+          .querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)!
+          .click();
+        return undefined;
+      }
+      if (measuring.shown) return performance.now() - measuring.clickedAt;
       if (
         document.querySelector(
           `[data-testid="node-detail"][data-node-id="${id}"]`
         )
-      ) {
-        await new Promise((r) => requestAnimationFrame(r));
-        return Math.round(performance.now() - t);
-      }
-    }
-  }, id);
+      )
+        measuring.shown = true;
+      return undefined;
+    },
+    { id, measuring },
+    { polling: "raf" }
+  );
+  return Math.round((await took.jsonValue())!);
+}
 
 async function measure(
   page: Page,

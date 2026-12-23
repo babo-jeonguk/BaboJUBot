@@ -1,6 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import { stageTierMs } from "@babojubot/process/test-support";
 import { openWithLiveEvents } from "../live-events.ts";
 import {
   holdSharedSettings,
@@ -139,19 +140,25 @@ export async function sendFromPage(page: Page) {
     (r) => r.method() === "PUT" && new URL(r.url()).pathname === path
   );
   // 브라우저의 fetch 결과는 쓰지 않는다. 서버에 닿았는지는 아래에서 Playwright가 본 요청의 응답·실패로 판정한다.
-  const fetched = page.evaluate(async (target) => {
-    const settings = (await (await fetch("/api/providers")).json()) as {
-      isolated: boolean;
-    };
-    return fetch(target, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ isolated: !settings.isolated }),
-    }).then(
-      (response) => response.status,
-      (error: unknown) => String(error)
-    );
-  }, path);
+  // 화면 안의 기다림에는 설정의 상한이 닿지 않아, 답이 오지 않는 요청은 여기서 끊는다(net::ERR_ABORTED로 남는다).
+  const fetched = page.evaluate(
+    async ({ target, ms }) => {
+      const signal = AbortSignal.timeout(ms);
+      const settings = (await (
+        await fetch("/api/providers", { signal })
+      ).json()) as { isolated: boolean };
+      return fetch(target, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ isolated: !settings.isolated }),
+        signal,
+      }).then(
+        (response) => response.status,
+        (error: unknown) => String(error)
+      );
+    },
+    { target: path, ms: stageTierMs.step }
+  );
   const [request] = await Promise.all([sent, fetched]);
   const response = await request.response();
   record({
