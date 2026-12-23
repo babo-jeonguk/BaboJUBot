@@ -141,14 +141,14 @@ type DatabaseOwner = Pick<ResourceOwner, "acquire" | "within" | "make">;
  * 제품의 열기에는 시한이 없어 시험이 정한 값이다. 덮는 것: 시험 cluster 하나를 시험 파일들이 함께 쓰는 부하에서 원본 복제와 연결이 끝나는 정상 길.
  * 정리가 진행 중인 열기의 끝을 확인하는 시한도 같은 값이다.
  */
-export const testDatabaseStartMs = 30_000;
+const testDatabaseStartMs = 30_000;
 /**
  * 곁 DB 정리의 단계마다 기다리는 상한(보고하는 시한). 셀 수 없음: 연결 풀 닫기와 `DROP DATABASE`에는 제품 상한이 없다. 덮는 것: 시험
  * 파일들이 함께 쓰는 시험 cluster 부하에서 풀 닫기·DB 지우기 하나의 정상 길.
  */
 const sideDatabaseStepMs = 10_000;
 /** 시험 DB의 연결 닫기와 DB 지우기가 각각 받는 기한. 같은 단계(풀 닫기·DB 지우기)라 곁 DB 정리의 단계 상한을 쓴다. */
-export const testDatabaseReleaseMs = sideDatabaseStepMs;
+const testDatabaseReleaseMs = sideDatabaseStepMs;
 /** 제품 쪽 상한이 없어 시험이 정한 값이다. 덮는 것: 마이그레이션 파일 수십 개 복사와 journal 하나 고쳐 쓰기를 시험 파일들이 함께 도는 부하에서. */
 const migrationsFolderPrepMs = 10_000;
 // 시작을 기다리는 시한은 정리가 끊고 보고하는 시한이라, 아래 합은 시작의 정상 길(제품의 대체 길 포함)만 센다. initdb·로컬 질의는 제품 상한을 쓴다.
@@ -179,7 +179,7 @@ const portConflictMs = (portAttempts - 1) * pgCtlQuickMs;
  * 본문이 내장 Postgres 시작(`acquireEmbeddedCluster`·`acquireEmbeddedDatabase`)을 기다리는 상한이자, 정리가 진행 중인 시작의 끝을 확인하는
  * 시한(`startMs`). 정상 길의 안쪽 상한 합에 여유를 더한다. 넘기면 그 이유로 실패하고, 정리가 끝을 확인하지 못하면 폴더를 남긴다(fail closed).
  */
-export const embeddedStartWaitMs =
+const embeddedStartWaitMs =
   ownerCheckAllowanceMs +
   // initdb는 새 폴더(PG_VERSION 없음)에서만 돌고, 막 만든 폴더에는 잠금 파일이 없어 남은 것 정지가 돌지 않는다. 둘 중 하나만이다.
   Math.max(initdbLimitMs, leftoverStopMs) +
@@ -188,13 +188,6 @@ export const embeddedStartWaitMs =
   // `openDatabase`가 막 켠 cluster에 앱 DB를 만든다.
   ensureDatabaseMs +
   outerMarginMs;
-
-/**
- * 제품은 새 폴더를 만들기 전에 공용 tmp에서 죽은 주인이 남긴 임시 cluster를 치운다. 정상 길은 시험이 남긴 것 하나(주인 확인과 남은 것 정지)와 새 폴더의 주인 되기다.
- * 다른 프로세스가 tmp에 남긴 것을 치우는 시간은 고장 길이라 이 시한이 끊고 보고한다.
- */
-export const ephemeralClusterWaitMs =
-  2 * ownerCheckAllowanceMs + leftoverStopMs + outerMarginMs;
 
 /** 시작이나 놓기가 실패한 뒤에도 `dataDir`에서 Postgres가 돈다. */
 export class PostgresStillRuns extends Error {
