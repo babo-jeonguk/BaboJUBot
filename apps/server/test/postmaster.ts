@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { hasErrorCode } from "@babojubot/contracts";
-import { pollUntil } from "@babojubot/process/testing";
+import type { Clock } from "@babojubot/process";
+import { pollFor } from "@babojubot/process/test-cleanup";
+import { stageTierMs } from "@babojubot/process/test-support";
 
 /** 서버 자식 프로세스에서 Postgres 준비를 기다리는 데 필요한 관찰만 모은다. */
 export type ObservedChild = {
@@ -49,24 +51,27 @@ export class PostmasterWaitFailure extends Error {
 }
 
 /**
- * 서버가 띄운 Postgres가 pid 파일에 번호를 쓸 때까지 기다린다. `observe`는 번호를 읽은 같은 동기 단계에서 그 프로세스를 관찰해
- * (시작 시각 등) 그 결과를 돌려준다. 읽은 뒤 기다림을 거쳐 관찰하면 그사이 그 번호가 다른 프로세스에 쓰였을 수 있다.
+ * 서버가 띄운 Postgres가 pid 파일에 번호를 쓸 때까지 `clock`으로 재며 다시 본다. 상한은 그 일의 티어 값(`limit`)이다.
+ * `observe`는 번호를 읽은 같은 동기 단계에서 그 프로세스를 관찰한다: 기다림을 거치면 그 번호가 다른 프로세스에 쓰였을 수 있다.
  */
 export async function waitForPostmaster<T = number>(
   child: ObservedChild,
   pidFile: string,
   {
-    timeoutMs,
+    clock,
+    limit,
     read = (file: string) => readFileSync(file, "utf8"),
     observe = (pid: number) => pid as T,
   }: {
-    timeoutMs: number;
+    clock: Pick<Clock, "setTimeout" | "clearTimeout">;
+    limit: keyof typeof stageTierMs;
     read?: (file: string) => string;
     observe?: (pid: number) => T;
   }
 ): Promise<T> {
-  // 확인은 바로 한 번 하고, 그 뒤 간격마다 다시 한다. 준비·자식 종료·읽기나 관찰의 오류 중 하나를 보면 끝낸다.
-  return pollUntil(
+  const ms = stageTierMs[limit];
+  // 아직 아님만 다시 본다. 자식 종료·읽기나 관찰의 오류는 다시 보지 않고 그 원인으로 끝난다.
+  const { observed } = await pollFor(
     () => {
       if (child.exitCode !== null || child.signalCode !== null)
         throw new PostmasterWaitFailure({
@@ -79,16 +84,18 @@ export async function waitForPostmaster<T = number>(
       return pid === undefined ? undefined : { observed: observe(pid) };
     },
     {
-      timeoutMs,
+      timers: clock,
       intervalMs: 20,
+      timeoutMs: ms,
       expired: () =>
         new PostmasterWaitFailure({
           code: "NOT_READY",
-          ms: timeoutMs,
+          ms,
           stderr: child.stderrText(),
         }),
     }
-  ).then(({ observed }) => observed);
+  );
+  return observed;
 }
 
 /**

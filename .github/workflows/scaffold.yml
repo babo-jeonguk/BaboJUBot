@@ -556,7 +556,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 53
+    timeout-minutes: 52
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -572,11 +572,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
-      # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/main.test.ts의 멈춤 요청이 아닌 메시지 시험, 637 s), 그 시험
-      # 소유자의 정리(약 30 s), 평소 묶음 시간(main 최근 3회 최댓값 62 s)과 스위트 정리(`vitestTeardownMs`, 305 s, 서버 시험 설정을
-      # 펼쳐 받아 이 단계에서 돈다)를 덮는다: 1034 s → 18분.
+      # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 56 s는 main run 51205130838·51205064481·51145003843
+      # (56·52·54 s)의 최댓값이다.
       - name: Check server stop on this system
-        timeout-minutes: 18
+        timeout-minutes: 17
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.stop.config.ts
       - name: Check server stop test counts
         if: ${{ !cancelled() }}

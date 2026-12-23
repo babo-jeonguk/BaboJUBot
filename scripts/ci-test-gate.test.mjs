@@ -1104,6 +1104,17 @@ const timedJobs = Object.freeze([
       },
     ],
   },
+  {
+    id: "test-e2e-windows-1",
+    reserveMinutes: 5,
+    steps: [
+      {
+        name: "Check server stop on this system",
+        suites: ["server-stop"],
+        usualMs: 56_000,
+      },
+    ],
+  },
   ...[
     {
       id: "test-macos",

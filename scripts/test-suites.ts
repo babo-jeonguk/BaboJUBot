@@ -142,6 +142,8 @@ export const testSuites: TestSuite[] = [
     folder: "apps/server",
     config: "vitest.stop.config.ts",
     include: ["src/stop-request.test.ts", "test/main.test.ts"],
+    tier: "process",
+    owner: { test: true, suite: true },
   },
   {
     name: "web",
