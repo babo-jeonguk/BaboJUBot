@@ -71,6 +71,17 @@ const cancelled: RunResult = {
   error: null,
 };
 
+/** 다시 촉진해도 처리되지 않은 깨우기가 남았다(다른 프로세스가 그 에이전트를 실행 중인 경우 등). */
+export class WakesLeft extends Error {
+  override readonly name = "WakesLeft";
+  readonly code = "WAKES_LEFT";
+  readonly detail: { agentIds: string[] };
+  constructor(agentIds: string[]) {
+    super(`agents still have unhandled wakes: ${agentIds.join(", ")}`);
+    this.detail = { agentIds };
+  }
+}
+
 /** 에이전트당 실행 시도 하나와 연결별 동시 실행 상한은 DB admission(`claimNextRun`)이 보장하고, 이 객체는 같은 프로세스 안에서 에이전트별로 한 줄씩 깨우기를 처리할 뿐이다. */
 export class RunDispatcher {
   readonly #db: Database;
@@ -206,16 +217,15 @@ export class RunDispatcher {
     await this.#handling.settled(agentId);
   }
 
-  /** 테스트 helper. 다른 프로세스가 실행 중이라 처리할 수 없는 깨우기가 남으면 오래 기다리지 않고 실패한다. */
+  /** 테스트 helper. 남은 깨우기는 한 번 더 촉진하고, 그 처리가 끝나도 남으면 이 서버가 처리할 수 없는 것이라 실패한다. */
   async drain(): Promise<void> {
-    for (let round = 0; round < 50; round++) {
+    const left = async () => {
       await this.#handling.settledAll();
-      const agents = await listAgentsWithPendingWakes(this.#db);
-      if (!agents.length || this.#closed) return;
-      for (const agentId of agents) this.kick(agentId);
-      if (round) await new Promise((r) => setTimeout(r, 20));
-    }
-    throw new Error("wake queue did not drain");
+      return listAgentsWithPendingWakes(this.#db);
+    };
+    for (const agentId of await left()) this.kick(agentId);
+    const agentIds = await left();
+    if (agentIds.length > 0 && !this.#closed) throw new WakesLeft(agentIds);
   }
 
   /** 취소로 돌아온 실행 시도는 `server_restart`로 끝나고 그 깨우기는 다음 서버 시작 때 처리된다. */

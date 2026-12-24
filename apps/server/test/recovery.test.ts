@@ -23,6 +23,7 @@ import {
   databaseRefusal,
   failRunEnd,
   insertLegacyOrganization,
+  lockWaiting,
 } from "@babojubot/db/testing";
 import {
   createScriptedRuntime,
@@ -32,9 +33,14 @@ import {
 import { holdAfter, writes } from "@babojubot/runtime/testing";
 import { realClock } from "@babojubot/process";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { pollFor } from "@babojubot/process/test-cleanup";
-import { neverAborted, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  neverAborted,
+  testFolders,
+  TestResourceFailure,
+} from "@babojubot/process/testing";
 import { describe, expect, it, onTestFailed } from "vitest";
+import { WakesLeft } from "../src/dispatcher.ts";
 import {
   calls,
   goal,
@@ -49,6 +55,7 @@ import {
   openEventStream,
   serveTest,
   serverCalls,
+  testedRound,
   type ServerStart,
   type ServedTest,
 } from "./support.ts";
@@ -713,6 +720,26 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
   });
 });
 
+// 이 서버가 모르는 실행이 도는 동안에는 그 에이전트의 깨우기를 처리할 수 없다.
+it("fails a drain with the agents whose wakes this server cannot handle", async () => {
+  const round = testedRound(owner, realClock, "process");
+  const t = await serveTest(round.owner);
+  const http = api(() => t.baseUrl);
+  const [left] = await statement(() => leftRunning(t.db, 1));
+  await http.say(left!.organizationId, "실행 중에 보낸 메시지");
+  const undrained = failureOf(WakesLeft, {
+    code: "WAKES_LEFT",
+    detail: { agentIds: [left!.leadId] },
+  });
+  await expect(t.drain()).rejects.toEqual(undrained);
+  await expect(round.cleanup("failed")()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "SERVER_DRAIN" },
+      cause: undrained,
+    })
+  );
+});
+
 describe("server start recovery barrier", () => {
   it("starts no run and publishes nothing until every interrupted run is saved, then publishes the ends before any run starts", async () => {
     const data = await testData();
@@ -746,17 +773,10 @@ describe("server start recovery barrier", () => {
       unless: starting,
     });
     base = heard!;
-    // 복구 저장에는 서버가 알리는 사건이 없어(발행은 장벽 뒤다) 저장된 상태를 다시 본다.
-    await owner.step(
-      "RESTART_EARLY_SAVED",
-      (signal) =>
-        pollFor(
-          async () =>
-            (await runStatus(data.db, early!.runId)) === "server_restart" ||
-            undefined,
-          { intervalMs: 25, signal, timers: realClock }
-        ),
-      { cancel: { endMs: stageTierMs.step } }
+    // 복구는 하나씩 차례로 저장하므로, 뒤쪽이 붙잡은 행을 기다리면 앞쪽은 이미 저장됐다(발행은 장벽 뒤라 알리는 Event가 없다).
+    await lockWaiting(owner, "RESTART_EARLY_SAVED", data.db, { count: 1 });
+    expect(await statement(() => runStatus(data.db, early!.runId))).toBe(
+      "server_restart"
     );
     const stream = await listen(base);
     // 다른 시작 경로: 앞쪽이 복구된 조직에 사용자가 메시지를 보낸다. 저장은 되지만 실행 시도는 아직 시작하지 않는다.
