@@ -78,9 +78,10 @@ const typedTestFiles = globSync(
     exclude: (entry) => /(^|[\\/])node_modules$/.test(entry),
   }
 ).filter((file) => codeFile.test(file));
-/** 지원 모듈·설정을 뺀 시험 그 자신. */
+/** 이름에 이 끝이 붙으면 지원 모듈·설정이 아니라 시험 그 자신이다. */
+const testSuffixes = ["test", "spec", "check", "bench"];
 const testProgram = new RegExp(
-  `\\.(?:test|spec|check|bench)\\.${codeFormatPattern}$`
+  `\\.(?:${testSuffixes.join("|")})\\.${codeFormatPattern}$`
 );
 const testPrograms = typedTestFiles.filter((file) => testProgram.test(file));
 /** 설정을 실행하지 않고 구문 트리로 읽는다(설정은 CI의 보고 환경 변수를 읽어 lint에서 던질 수 있다). */
@@ -497,7 +498,9 @@ export default defineConfig([
   {
     // server 시험의 지원 모듈은 이름 있는 관찰을 구현한다.
     files: [`apps/server/test/**/*.${codeFormats}`],
-    ignores: [`apps/server/test/**/*.test.${codeFormats}`],
+    ignores: [
+      `apps/server/test/**/*.{${testSuffixes.join(",")}}.${codeFormats}`,
+    ],
     plugins: { tests: testRules },
     rules: {
       "tests/no-poll-wait": ["error", { implementsObservations: true }],
