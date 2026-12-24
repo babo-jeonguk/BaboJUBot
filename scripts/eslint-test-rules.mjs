@@ -172,22 +172,6 @@ export const isFunction = (node) =>
   node?.type === "ArrowFunctionExpression" ||
   node?.type === "FunctionExpression";
 
-function raceMember(node, sourceCode) {
-  const array = node.parent;
-  if (array?.type !== "ArrayExpression") return false;
-  const call = array.parent;
-  return (
-    call?.type === "CallExpression" &&
-    call.arguments[0] === array &&
-    comesFrom(
-      sourceCode,
-      call.callee,
-      "global:Promise.race",
-      "global:Promise.any"
-    )
-  );
-}
-
 function enclosingExecutor(node, sourceCode) {
   for (let parent = node.parent; parent; parent = parent.parent)
     if (
@@ -244,7 +228,6 @@ const promiseTurns = new Set([
   "module:timers/promises:setImmediate",
   "module:timers/promises:scheduler.yield",
 ]);
-const timeouts = new Set(["global:setTimeout"]);
 const turnSchedulers = new Set([
   "global:setImmediate",
   "global:queueMicrotask",
@@ -253,46 +236,75 @@ const turnSchedulers = new Set([
 function schedulesTurn(call, resolve, sourceCode) {
   if (call?.type !== "CallExpression") return false;
   const name = originName(sourceCode, call.callee) ?? "";
-  if (timeouts.has(name)) {
+  if (name === "global:setTimeout") {
     const delay = call.arguments[1];
     if (delay && !(delay.type === "Literal" && delay.value === 0)) return false;
   } else if (!turnSchedulers.has(name)) return false;
   return onlyWakes(call.arguments[0], resolve);
 }
 
+/** 이벤트 루프 차례 하나만 넘기는 문. 값을 쓰는 await와 사건을 기다리는 await는 아니다. */
 function waitsOneTurn(statement, sourceCode) {
-  if (statement?.type !== "ExpressionStatement") return false;
-  const awaited = statement.expression;
-  if (awaited.type !== "AwaitExpression") return false;
-  const value = awaited.argument;
   if (
-    value?.type === "CallExpression" &&
-    promiseTurns.has(originName(sourceCode, value.callee) ?? "")
-  )
-    return true;
-  if (
-    value?.type === "CallExpression" &&
-    comesFrom(sourceCode, value.callee, "global:Promise.resolve")
-  )
-    return value.arguments.length === 0;
-  if (
-    value?.type !== "NewExpression" ||
-    !comesFrom(sourceCode, value.callee, "global:Promise")
+    statement?.type !== "ExpressionStatement" ||
+    statement.expression.type !== "AwaitExpression"
   )
     return false;
-  const executor = value.arguments[0];
-  const resolve = executor?.params?.[0];
-  return (
-    isFunction(executor) &&
-    resolve?.type === "Identifier" &&
-    schedulesTurn(onlyExpression(executor), resolve.name, sourceCode)
-  );
+  const value = statement.expression.argument;
+  switch (value.type) {
+    case "Literal":
+      return value.value === null;
+    case "Identifier":
+      return originName(sourceCode, value) === "global:undefined";
+    case "CallExpression": {
+      const name = originName(sourceCode, value.callee) ?? "";
+      return (
+        promiseTurns.has(name) ||
+        (name === "global:Promise.resolve" && value.arguments.length === 0)
+      );
+    }
+    case "NewExpression": {
+      const [executor] = value.arguments;
+      const resolve = isFunction(executor) ? executor.params[0] : undefined;
+      return (
+        comesFrom(sourceCode, value.callee, "global:Promise") &&
+        resolve?.type === "Identifier" &&
+        schedulesTurn(onlyExpression(executor), resolve.name, sourceCode)
+      );
+    }
+    default:
+      return false;
+  }
 }
 
-/**
- * 깨어나 같은 조건을 다시 확인하는 타이머(`setTimeout(poll, N)`)와 조건을 다시 확인하는 반복은 상한이 있는지 보지 않고,
- * 도움 함수를 부르는 반복도 짚지 않는다.
- */
+/** 차례만 도는 반복이나 잇달은 차례 넘기기에 든 문이면 그 묶음을 대신하는 노드 하나다. */
+function turnGroupOf(statement, sourceCode) {
+  const isTurn = (node) => waitsOneTurn(node, sourceCode);
+  const block = statement.parent;
+  const siblings = Array.isArray(block.body) ? block.body : [statement];
+  const loop = siblings === block.body ? block.parent : block;
+  const leaves = (node) =>
+    /^(Break|Return)Statement$/.test(onlyStatement(node)?.type ?? "");
+  const steps = (node) =>
+    /^(Update|Assignment)Expression$/.test(node.expression?.type ?? "");
+  if (
+    loopTypes.has(loop?.type) &&
+    siblings.every(
+      (node) =>
+        isTurn(node) ||
+        steps(node) ||
+        (node.type === "IfStatement" &&
+          !node.alternate &&
+          leaves(node.consequent))
+    )
+  )
+    return loop;
+  let first = siblings.indexOf(statement);
+  const inRow = isTurn(siblings[first - 1]) || isTurn(siblings[first + 1]);
+  while (isTurn(siblings[first - 1])) first--;
+  return inRow ? siblings[first] : undefined;
+}
+
 const abortNames = /TimeoutError|AbortError/;
 function namesAbort(node) {
   if (node.type === "Literal")
@@ -301,34 +313,6 @@ function namesAbort(node) {
     node.type === "ObjectExpression" &&
     node.properties.some((p) => p.type === "Property" && namesAbort(p.value))
   );
-}
-
-const relations = new Set(["<", "<=", ">", ">=", "!==", "!="]);
-const steps = (node, name) =>
-  (node?.type === "UpdateExpression" &&
-    node.argument.type === "Identifier" &&
-    node.argument.name === name) ||
-  (node?.type === "AssignmentExpression" &&
-    (node.operator === "+=" || node.operator === "-=") &&
-    node.left.type === "Identifier" &&
-    node.left.name === name);
-function countedTest(test) {
-  if (test?.type !== "BinaryExpression" || !relations.has(test.operator))
-    return undefined;
-  for (const [counter, limit] of [
-    [test.left, test.right],
-    [test.right, test.left],
-  ]) {
-    if (limit.type !== "Literal" || typeof limit.value !== "number") continue;
-    if (counter.type === "Identifier")
-      return { name: counter.name, stepsInTest: false };
-    if (
-      counter.type === "UpdateExpression" &&
-      counter.argument.type === "Identifier"
-    )
-      return { name: counter.argument.name, stepsInTest: true };
-  }
-  return undefined;
 }
 
 function optionsObjectOf(sourceCode, argument) {
@@ -363,55 +347,7 @@ const noFixedTimeWait = {
   create(context) {
     const { sourceCode } = context;
     const report = (node) => context.report({ node, messageId: "fixed" });
-    const loop = (node) => {
-      if (waitsOneTurn(onlyStatement(node.body), sourceCode))
-        context.report({ node, messageId: "turns" });
-    };
-    const countedLoop = (node) => {
-      const body =
-        node.body.type === "BlockStatement" ? node.body.body : [node.body];
-      const breaksOn = (statement) =>
-        statement.type === "IfStatement" &&
-        !statement.alternate &&
-        onlyStatement(statement.consequent)?.type === "BreakStatement" &&
-        !onlyStatement(statement.consequent).label
-          ? countedTest(statement.test)
-          : undefined;
-      const endless =
-        !node.test ||
-        (node.test.type === "Literal" && node.test.value === true);
-      const counted = endless
-        ? body.map(breaksOn).find(Boolean)
-        : countedTest(node.test);
-      if (!counted) return;
-      const counts = (statement) =>
-        statement.type === "ExpressionStatement" &&
-        steps(statement.expression, counted.name);
-      const waits = body.filter(
-        (statement) => !counts(statement) && !breaksOn(statement)
-      );
-      if (
-        (counted.stepsInTest || body.some(counts)) &&
-        waits.length === 1 &&
-        waitsOneTurn(waits[0], sourceCode)
-      )
-        context.report({ node, messageId: "turns" });
-    };
-    const consecutive = (statements) => {
-      for (let i = 0; i + 1 < statements.length; i++) {
-        if (
-          !waitsOneTurn(statements[i], sourceCode) ||
-          !waitsOneTurn(statements[i + 1], sourceCode)
-        )
-          continue;
-        context.report({ node: statements[i], messageId: "turns" });
-        while (
-          i + 1 < statements.length &&
-          waitsOneTurn(statements[i + 1], sourceCode)
-        )
-          i++;
-      }
-    };
+    const reportedTurns = new Set();
     /** 호출 결과의 출처는 끝에 `()`가 붙는다. */
     const timedSignal = (node) =>
       comesFrom(sourceCode, node, "global:AbortSignal.timeout()");
@@ -447,17 +383,26 @@ const noFixedTimeWait = {
         ) && parent.arguments.slice(1).some(namesAbort)
       );
     };
+    /** 상한은 실패만 알린다(reject). 시계가 resolve에 닿으면 기다리던 일 없이도 기다림이 끝난다. */
+    const succeedsByClock = (timer) => {
+      const executor = enclosingExecutor(timer, sourceCode);
+      const [resolve] = executor?.params ?? [];
+      if (resolve?.type !== "Identifier") return false;
+      const [callback] = timer.arguments;
+      const fired = handlerFunction(callback, sourceCode) ?? callback;
+      return sourceCode
+        .getDeclaredVariables(executor)
+        .find(({ name }) => name === resolve.name)
+        .references.some(({ identifier }) => contains(fired, identifier));
+    };
     return {
-      ForStatement(node) {
-        loop(node);
-        if (!node.test) countedLoop(node);
+      ExpressionStatement(node) {
+        if (!waitsOneTurn(node, sourceCode)) return;
+        const group = turnGroupOf(node, sourceCode);
+        if (!group || reportedTurns.has(group)) return;
+        reportedTurns.add(group);
+        context.report({ node: group, messageId: "turns" });
       },
-      ForOfStatement: loop,
-      ForInStatement: loop,
-      WhileStatement: countedLoop,
-      DoWhileStatement: countedLoop,
-      Program: (node) => consecutive(node.body),
-      BlockStatement: (node) => consecutive(node.body),
       CallExpression(node) {
         const { callee } = node;
         if (takesTimedSignal(node) && expectsAbort(node))
@@ -465,7 +410,9 @@ const noFixedTimeWait = {
         if (propertyName(callee) === "waitForTimeout") return report(node);
         const name = originName(sourceCode, callee) ?? "";
         if (delayWaits.has(name)) return report(node);
-        if (!timeouts.has(name)) return;
+        if (name === "global:setInterval" && succeedsByClock(node))
+          return report(node);
+        if (name !== "global:setTimeout") return;
         const delay = node.arguments[1];
         if (!delay || (delay.type === "Literal" && delay.value === 0)) return;
         if (
@@ -473,14 +420,7 @@ const noFixedTimeWait = {
           onlyAborts(node.arguments[0])
         )
           return context.report({ node, messageId: "abortAfter" });
-        const executor = enclosingExecutor(node, sourceCode);
-        const resolve = executor?.params[0];
-        if (
-          resolve?.type !== "Identifier" ||
-          raceMember(executor.parent, sourceCode)
-        )
-          return;
-        if (onlyWakes(node.arguments[0], resolve.name)) report(node);
+        if (succeedsByClock(node)) report(node);
       },
     };
   },
@@ -1812,46 +1752,6 @@ const insideFailureHandler = (node) => {
   }
   return false;
 };
-const tickSchedulers = new Set(["setImmediate", "nextTick", "queueMicrotask"]);
-/** `new Promise((resolve) => setImmediate(resolve))`처럼 다음 틱에 풀리기만 하는 Promise. */
-const tickPromise = (argument) => {
-  if (
-    argument.type !== "NewExpression" ||
-    argument.callee.type !== "Identifier" ||
-    argument.callee.name !== "Promise"
-  )
-    return false;
-  const [executor] = argument.arguments;
-  if (!executor || !isFunction(executor)) return false;
-  const body =
-    executor.body.type === "BlockStatement" && executor.body.body.length === 1
-      ? executor.body.body[0].type === "ExpressionStatement"
-        ? executor.body.body[0].expression
-        : undefined
-      : executor.body;
-  if (body?.type !== "CallExpression") return false;
-  const { callee } = body;
-  const name =
-    callee.type === "Identifier"
-      ? callee.name
-      : callee.type === "MemberExpression" &&
-          callee.property.type === "Identifier"
-        ? callee.property.name
-        : undefined;
-  return name !== undefined && tickSchedulers.has(name);
-};
-const isTick = (argument) =>
-  (argument.type === "Literal" && argument.value === null) ||
-  (argument.type === "Identifier" && argument.name === "undefined") ||
-  (argument.type === "CallExpression" &&
-    argument.callee.type === "MemberExpression" &&
-    argument.callee.object.type === "Identifier" &&
-    argument.callee.object.name === "Promise" &&
-    argument.callee.property.type === "Identifier" &&
-    argument.callee.property.name === "resolve" &&
-    argument.arguments.length === 0) ||
-  tickPromise(argument);
-
 /** 소유자 엔진으로 옮긴 시험에서 리뷰가 거듭 잡은 모양을 막는다. */
 const ownedTestShape = {
   meta: {
@@ -1937,9 +1837,12 @@ const noTickWait = {
     },
   },
   create(context) {
+    const { sourceCode } = context;
     return {
-      "ExpressionStatement > AwaitExpression"(node) {
-        if (isTick(node.argument)) context.report({ node, messageId: "tick" });
+      // 잇달거나 되풀이하는 차례는 no-fixed-time-wait가 한 번 알린다.
+      ExpressionStatement(node) {
+        if (waitsOneTurn(node, sourceCode) && !turnGroupOf(node, sourceCode))
+          context.report({ node: node.expression, messageId: "tick" });
       },
     };
   },

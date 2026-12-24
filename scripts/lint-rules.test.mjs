@@ -1201,6 +1201,13 @@ test("test code may not wait a fixed time", async () => {
     "a timers/promises interval": `import { setInterval } from "node:timers/promises";\nfor await (const _ of setInterval(50)) break;\n`,
     "setTimeout from node:timers under another name": `import { setTimeout as later } from "node:timers";\nawait new Promise((resolve) => later(resolve, 50));\n`,
     waitForTimeout: `await page.waitForTimeout(300);\n`,
+    // 시계가 이겨도 기다림이 성공으로 끝나, 기다리던 일이 없어도 시험이 이어진다.
+    "a race a timer can win": `await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 2000))]);\n`,
+    "a race a timer wins with a marker": `const timedOut = new Promise((resolve) => setTimeout(() => resolve(undefined), 1000));\nawait Promise.race([exit, timedOut]);\n`,
+    "a late answer made by a timer": `const check = () => new Promise((resolve) => setTimeout(() => resolve(unavailable), 100));\nawait check();\n`,
+    "a late answer given on through a timer": `await new Promise((resolve, reject) => setTimeout(() => route.fulfill({ response }).then(resolve, reject), 50));\n`,
+    "a timer that checks again until it resolves": `await new Promise((resolve) => {\n  const poll = () => (done() ? resolve() : setTimeout(poll, 50));\n  poll();\n});\n`,
+    "an interval that checks again until it resolves": `await new Promise((resolve) => {\n  const timer = setInterval(() => {\n    if (!done()) return;\n    clearInterval(timer);\n    resolve();\n  }, 50);\n});\n`,
   };
   for (const [shape, code] of Object.entries(waits))
     for (const place of testPlaces)
@@ -1213,28 +1220,29 @@ test("test code may not wait a fixed time", async () => {
       );
 });
 
-test("test code may use timers that bound a wait, answer late, check again or come from a clock", async () => {
+test("test code may use timers that announce a failure, do the work of a fake or come from a clock", async () => {
   const allowed = [
     `await new Promise((resolve) => clock.setTimeout(resolve, 1000));\n`,
     `const { setTimeout } = clock;\nawait new Promise((resolve) => setTimeout(resolve, 1000));\n`,
-    // 실패를 알리는 상한과 경주의 상한.
+    // 실패를 알리는 상한은 기다림을 성공으로 끝내지 않는다.
     `await Promise.race([work, new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 5000))]);\n`,
-    `await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 2000))]);\n`,
     `const deadline = setTimeout(() => child.kill(), 20_000);\nclearTimeout(deadline);\n`,
-    // 값을 넘기는 타이머: 가짜의 늦은 응답, 상한의 표지.
-    `const check = () => new Promise((resolve) => setTimeout(() => resolve(unavailable), 100));\nawait check();\n`,
-    `const timedOut = new Promise((resolve) => setTimeout(() => resolve(undefined), 1000));\nawait Promise.race([exit, timedOut]);\n`,
+    `await new Promise((resolve, reject) => {\n  const settle = (end) => {\n    clearTimeout(timer);\n    end();\n  };\n  const fail = (error) => settle(() => reject(error));\n  const timer = setTimeout(() => fail(new Error("no line")), 1000);\n  lines.once("line", (text) => settle(() => resolve(text)));\n});\n`,
+    // 시험이 아니라 가짜 프로그램·서버가 하는 일: 되풀이해 쓰기, 끝의 상한, 살아 있기, 늦은 끝.
+    `const write = () => {\n  append(file, "x");\n  setTimeout(write, 1);\n};\nsetTimeout(write, 1);\n`,
+    `setTimeout(() => {\n  console.error("shutdown did not finish");\n  process.exit(1);\n}, 2000);\n`,
+    `setTimeout(() => process.exit(stop.exitCode), stop.lingerMs);\n`,
+    `setInterval(() => {}, 1000);\n`,
     `setTimeout(() => res.end("late"), 50);\n`,
-    `await new Promise((resolve, reject) => setTimeout(() => route.fulfill({ response }).then(resolve, reject), 50));\n`,
-    // 깨어나 같은 조건을 다시 확인하는 타이머.
-    `await new Promise((resolve) => {\n  const poll = () => (done() ? resolve() : setTimeout(poll, 50));\n  poll();\n});\n`,
-    // 이벤트 루프 차례 하나는 시간을 기다리지 않는다(잇달아 쓰면 횟수 세기로 짚는다).
+    // 화면이 그린 프레임을 받는다.
+    `await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => resolve()), 0))));\n`,
+    // 이벤트 루프 차례 하나는 no-tick-wait가 본다.
     `await new Promise((resolve) => setTimeout(resolve, 0));\n`,
     `await new Promise((resolve) => setImmediate(resolve));\n`,
     `await new Promise((resolve) => setTimeout(resolve));\n`,
     `import { setTimeout as later } from "./elsewhere.mjs";\nawait later(50);\nawait page.waitForURL("/");\n`,
     `import { setTimeout } from "node:timers/promises";\nexport async function run(setTimeout) {\n  await setTimeout(50);\n}\n`,
-    // timers/promises의 차례 넘기기(setImmediate·scheduler.yield)는 시간을 기다리지 않는다(Node 문서: setImmediate와 같음). 잇달아 쓰면 횟수 세기로 짚는다.
+    // timers/promises의 차례 넘기기(setImmediate·scheduler.yield)도 차례 하나다(Node 문서: setImmediate와 같음).
     `import { setImmediate, scheduler } from "node:timers/promises";\nawait setImmediate();\nexpect(done).toBe(true);\nawait scheduler.yield();\n`,
   ];
   for (const code of allowed)
@@ -1319,14 +1327,10 @@ test("test code may not abort after a fixed time or count event loop turns as th
   );
 });
 
-test("test code may abort on a signal, keep an abort timer as a bound and repeat a turn until a condition holds", async () => {
+test("test code may abort on a signal, keep an abort timer as a bound and repeat work that is not a turn", async () => {
   const allowed = [
     `await waiting;\ncancel.abort();\nentered.then(() => stop.abort());\n`,
     `const deadline = setTimeout(() => cancel.abort(), 5000);\nclearTimeout(deadline);\n`,
-    // 조건을 다시 확인하는 반복.
-    `while (!closed) await new Promise((r) => setImmediate(r));\n`,
-    `do await new Promise((r) => setTimeout(r, 0));\nwhile (scheduled > 0);\n`,
-    `for (;;) {\n  await new Promise((r) => setImmediate(r));\n  if (done()) break;\n}\n`,
     // 차례가 아닌 일을 기다리는 반복.
     `for (const item of items) await handle(item);\nfor (let i = 0; i < 3; i++) await server.release();\n`,
   ];
@@ -1362,6 +1366,20 @@ test("test code may not reach a fixed wait or counted turns through a computed n
       `let turn = 0;\nwhile (true) {\n  await Promise.resolve();\n  if (++turn > 3) break;\n}\n`,
       "turns",
     ],
+    // 조건을 보아도 기다리는 사건이 아니라 차례를 돈다.
+    "turns until a condition holds": [
+      `while (!closed) await new Promise((r) => setImmediate(r));\n`,
+      "turns",
+    ],
+    "turns in a do-while until a condition holds": [
+      `do await new Promise((r) => setTimeout(r, 0));\nwhile (scheduled > 0);\n`,
+      "turns",
+    ],
+    "turns in an endless loop until a condition holds": [
+      `for (;;) {\n  await new Promise((r) => setImmediate(r));\n  if (done()) break;\n}\n`,
+      "turns",
+    ],
+    "nothing awaited in a row": [`await null;\nawait undefined;\n`, "turns"],
     "turns counted with for…in": [
       `for (const _ in { a: 1, b: 2 }) await Promise.resolve();\n`,
       "turns",
@@ -4828,8 +4846,37 @@ const tickShapes = {
     `await new Promise((resolve) => {\n  process.nextTick(resolve);\n});\n`,
     [tick],
   ],
+  "a promise resolved on the next turn under another name": [
+    `import { setImmediate as turn } from "node:timers";\nawait new Promise((resolve) => turn(resolve));\n`,
+    [tick],
+  ],
+  "a turn of timers/promises": [
+    `import { setImmediate } from "node:timers/promises";\nawait setImmediate();\n`,
+    [tick],
+  ],
+  "a turn in a loop that also waits for its work": [
+    `declare const items: Promise<void>[];\nfor (const item of items) {\n  await item;\n  await Promise.resolve();\n}\n`,
+    [tick],
+  ],
   "an awaited value that is used": [
     `export const value = await Promise.resolve(1);\n`,
+    [],
+  ],
+  // 이름만 같은 다른 값이다.
+  "a scheduler of its own": [
+    `declare const local: { nextTick(run: () => void): void };\nawait new Promise<void>((resolve) => local.nextTick(resolve));\n`,
+    [],
+  ],
+  "a Promise of its own": [
+    `declare const Promise: { resolve(): object };\nawait Promise.resolve();\n`,
+    [],
+  ],
+  "a parameter named undefined": [
+    `export async function wait(undefined: Promise<void>) {\n  await undefined;\n}\n`,
+    [],
+  ],
+  "a callback that does the work before it resolves": [
+    `declare function answer(): void;\nawait new Promise<void>((resolve) =>\n  setImmediate(() => {\n    answer();\n    resolve();\n  })\n);\n`,
     [],
   ],
   "an awaited event": [
@@ -4842,6 +4889,21 @@ for (const [shape, [code, expected]] of Object.entries(tickShapes))
   test(`the tick wait rule judges ${shape}`, async () => {
     await reportedAs(code, ownedShapePlace, tickRule, expected, shape);
   });
+
+test("one group of turns is reported once, by the rule that judges groups", async () => {
+  const turns = diagnostic("tests/no-fixed-time-wait", "turns");
+  for (const code of [
+    `await Promise.resolve();\nawait null;\nawait Promise.resolve();\n`,
+    `for (let i = 0; i < 3; i++) {\n  await Promise.resolve();\n  await Promise.resolve();\n}\n`,
+  ])
+    await reportedAs(
+      code,
+      ownedShapePlace,
+      [...tickRule, ...waitRules],
+      [turns],
+      code
+    );
+});
 
 test("the repository config applies the owned test shapes to the moved packages and the engine, and the tick rule to the moved packages", async () => {
   const [shapeCode] =
