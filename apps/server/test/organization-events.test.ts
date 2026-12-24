@@ -4,6 +4,8 @@ import type net from "node:net";
 import { eventStreamPath, type Event } from "@babojubot/contracts";
 import {
   acquireListener,
+  type Acquiring,
+  type Observation,
   OrganizationStreamFailure,
   readOnEvent,
 } from "@babojubot/process/test-cleanup";
@@ -59,10 +61,12 @@ async function streamServer() {
   const { port } = server.address() as net.AddressInfo;
   return {
     url: `http://127.0.0.1:${port}`,
-    peer: async () => {
+    /** 구독의 연결. 연결과 답은 구독하는 일(`ended`)이 내므로, 그것이 먼저 끝나면 그 끝으로 실패한다. */
+    peer: async (ended: Acquiring<unknown> | Observation<unknown>) => {
       const [socket, request] = (await owner.wait(
         connected,
-        "ORGANIZATION_PEER_CONNECTED"
+        "ORGANIZATION_PEER_CONNECTED",
+        { unless: ended }
       )) as [WebSocket, http.IncomingMessage];
       return {
         path: request.url,
@@ -75,7 +79,9 @@ async function streamServer() {
           const pong = owner.signal();
           socket.once("pong", () => pong.fire());
           socket.ping();
-          await owner.wait(pong.arrived, "ORGANIZATION_PEER_PONG");
+          await owner.wait(pong.arrived, "ORGANIZATION_PEER_PONG", {
+            unless: ended,
+          });
         },
       };
     },
@@ -109,7 +115,7 @@ describe("reading an organization's state on its Events", () => {
       order.push("read");
       return values.shift()!;
     });
-    const peer = await server.peer();
+    const peer = await server.peer(ended);
     expect(peer.path).toBe(
       `${eventStreamPath}?organizationId=${organizationId}`
     );
@@ -137,7 +143,7 @@ describe("reading an organization's state on its Events", () => {
       order.push("read");
       return "done";
     });
-    const peer = await server.peer();
+    const peer = await server.peer(ended);
     peer.send("event");
     await peer.delivered();
     order.push("ready");
@@ -157,7 +163,7 @@ describe("reading an organization's state on its Events", () => {
       await held.wait(signal);
       return "not yet";
     });
-    const peer = await server.peer();
+    const peer = await server.peer(ended);
     peer.send("ready");
     await owner.wait(started.arrived, "ORGANIZATION_READ_STARTED", {
       unless: ended,
@@ -199,7 +205,7 @@ describe("reading an organization's state on its Events", () => {
         );
         return "done";
       });
-      const peer = await server.peer();
+      const peer = await server.peer(ended);
       peer.send("ready");
       await owner.wait(started.arrived, "ORGANIZATION_READ_STARTED", {
         unless: ended,
@@ -250,7 +256,7 @@ describe("reading an organization's state on its Events", () => {
       reads++;
       throw unreadable;
     });
-    const peer = await server.peer();
+    const peer = await server.peer(ended);
     peer.send("ready", "event");
     expect(await owner.rejection(ended, "ORGANIZATION_WAIT_ENDED")).toBe(
       unreadable
@@ -287,7 +293,7 @@ describe("reading an organization's state on its Events", () => {
       ),
       "the stopped wait's report"
     );
-    const peer = await server.peer();
+    const peer = await server.peer(reported);
     peer.send("ready");
     await owner.wait(started.arrived, "ORGANIZATION_READ_STARTED", {
       unless: reported,

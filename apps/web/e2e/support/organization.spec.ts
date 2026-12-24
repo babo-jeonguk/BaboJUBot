@@ -1,6 +1,5 @@
 import { realClock } from "@babojubot/process";
 import {
-  awaitedLater,
   neverAborted,
   TestResourceFailure,
 } from "@babojubot/process/test-cleanup";
@@ -78,19 +77,22 @@ test("a wait stopped during its first read starts no second request", async ({
   };
   const clock = manualClock();
   const rounds = testedRoundsOn(owner, clock, "process");
-  const waiting = awaitedLater(
-    organizationState(
-      rounds.owner,
-      "WEB_RUN_STATE",
-      { request, organizationId: id },
-      async (get) => [await get("/queued-messages"), await get("/runs")],
-      () => true
-    )
+  const ended = organizationState(
+    rounds.owner,
+    "WEB_RUN_STATE",
+    { request, organizationId: id },
+    async (get) => [await get("/queued-messages"), await get("/runs")],
+    () => true
+  ).then(
+    () => "returned" as const,
+    (failure: unknown) => failure
   );
-  await owner.wait(answered.arrived, "WEB_FIRST_READ_ANSWERED");
+  await owner.wait(answered.arrived, "WEB_FIRST_READ_ANSWERED", {
+    unless: owner.observe(ended, "the wait for the organization"),
+  });
   clock.advance(stageTierMs.step);
   given.open();
-  await expect(waiting).rejects.toBeFailureOf(StageTimeout, {
+  expect(await ended).toBeFailureOf(StageTimeout, {
     stage: "WEB_RUN_STATE",
   });
   // 시한은 도는 읽기보다 먼저 알려진다. 정리가 그 읽기의 끝까지 기다린다.
