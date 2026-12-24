@@ -239,8 +239,9 @@ it("fails the cleanup of a tiered run whose failure the test took when no step c
   expect(entryState(folder)).toBe("present");
 });
 
-it("owns a call that takes no signal without a cancel, and fails the cleanup of its failure that no step took", async () => {
+it("owns a call that takes no signal without a cancel, and fails the cleanup of its failure that no step took, keeping the folder", async () => {
   const rounds = opened(realMonotonicClock);
+  const folder = await runFolder(rounds.owner);
   const failure = new Error("the call failed");
   const failed = acquireRun(
     rounds.owner,
@@ -272,6 +273,7 @@ it("owns a call that takes no signal without a cancel, and fails the cleanup of 
       }),
     }),
   ]);
+  expect(entryState(folder)).toBe("present");
 });
 
 // 신호를 받지 않는 호출의 형은 기본값 있는 콜백도 받는다: 인자를 넘기면 기본값 대신 그 인자가 온다.
@@ -589,14 +591,17 @@ describe("a tiered run with a step that confirms its end", () => {
     new Promise<never>((_, reject) =>
       signal.addEventListener("abort", () => reject(failure), { once: true })
     );
-  const unconfirmedRun = (judged: "RUN_FAILURE_UNTAKEN") =>
+  const unconfirmedRun = (
+    judged: "RUN_FAILURE_UNTAKEN" | "RUN_NO_END_STEP",
+    what = "the run"
+  ) =>
     failureOf(TestResourceFailure, {
-      detail: { code: "END_UNCONFIRMED", what: "the run", after: "start" },
+      detail: { code: "END_UNCONFIRMED", what, after: "start" },
       cause: failureOf(AggregateError, {
         errors: [
           sameAs(failure),
           failureOf(TestAcquireFailure, {
-            detail: { code: judged, what: "the run" },
+            detail: { code: judged, what },
           }),
         ],
       }),
@@ -650,8 +655,9 @@ describe("a tiered run with a step that confirms its end", () => {
     expect(confirmed).toEqual(["the holder confirmed the end"]);
   });
 
-  it("reports the failure of a run the test did not take, though that step confirmed its end", async () => {
+  it("reports the failure of a run the test did not take, whether or not a step confirmed its end, and keeps the folder", async () => {
     const rounds = opened(realMonotonicClock);
+    const folder = await runFolder(rounds.owner);
     const confirmed: string[] = [];
     const run = awaitedLater(
       acquireRun(rounds.owner, unconfirmedWhenCancelled, "the run", {
@@ -661,12 +667,23 @@ describe("a tiered run with a step that confirms its end", () => {
         },
       })
     );
+    const without = awaitedLater(
+      acquireRun(
+        rounds.owner,
+        unconfirmedWhenCancelled,
+        "the run without that step",
+        { endMs: stageTierMs.step }
+      )
+    );
     await expect(rounds.finish("passed")).rejects.toBeDefined();
     expect(rounds.ended().failures).toEqual([
+      unconfirmedRun("RUN_NO_END_STEP", "the run without that step"),
       unconfirmedRun("RUN_FAILURE_UNTAKEN"),
     ]);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
+    expect(entryState(folder)).toBe("present");
     await expect(run).rejects.toBe(failure);
+    await expect(without).rejects.toBe(failure);
   });
 
   // 소유자가 열린 동안 거절했다고 본문이 그 거절을 받은 것은 아니다: 소유자의 `rejection`으로 받지 않은 거절은 정리가 알린다.
@@ -699,8 +716,9 @@ describe("a tiered run with a step that confirms its end", () => {
     await expect(run).rejects.toBe(failure);
   });
 
-  it("fails the cleanup with that step's failure when it cannot confirm the end", async () => {
+  it("fails the cleanup with that step's failure when it cannot confirm the end, and keeps the folder", async () => {
     const rounds = opened(realMonotonicClock);
+    const folder = await runFolder(rounds.owner);
     const unended = new Error("the holder's program did not end");
     const run = acquireRun(
       rounds.owner,
@@ -721,6 +739,7 @@ describe("a tiered run with a step that confirms its end", () => {
     // 정리의 실패는 그 단계의 실패 하나다: 시험이 받은 실행의 거절은 그 단계가 끝을 정하므로 따로 알리지 않는다.
     await expect(rounds.finish("passed")).rejects.toBeDefined();
     expect(rounds.ended().failures).toEqual([sameAs(unended)]);
+    expect(entryState(folder)).toBe("present");
   });
 });
 
