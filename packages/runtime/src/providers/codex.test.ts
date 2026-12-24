@@ -19,7 +19,6 @@ import {
 } from "@babojubot/contracts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
-  awaitedLater,
   killUnlessGone,
   lifelineClosed,
   type Acquiring,
@@ -696,9 +695,10 @@ describe("one app-server connection per call", () => {
         { modelList: 4_000 },
         clock
       );
-      const listed = awaitedLater(
-        required(t.provider, "listModels")(new AbortController().signal)
-      );
+      const listed = required(
+        t.provider,
+        "listModels"
+      )(new AbortController().signal);
       await t.arrived("initialize", 1, { run: listed });
       t.release("handshake");
       await t.arrived("model/list", 1, { run: listed });
@@ -723,9 +723,7 @@ describe("one app-server connection per call", () => {
         "model/list": [page(["one"], "next"), { silent: true }],
       });
       const cancel = new AbortController();
-      const listed = awaitedLater(
-        required(t.provider, "listModels")(cancel.signal)
-      );
+      const listed = required(t.provider, "listModels")(cancel.signal);
       await t.arrived("model/list", 2, { run: listed });
       cancel.abort();
       // The default limit (60 s) is past the test limit, so returning at all is returning at once.
@@ -789,12 +787,10 @@ describe("one app-server connection per call", () => {
         { request: 2_000 },
         clock
       );
-      const running = awaitedLater(
-        t.provider.adapter.execute(request(), {
-          signal: new AbortController().signal,
-          emit: async () => {},
-        })
-      );
+      const running = t.provider.adapter.execute(request(), {
+        signal: new AbortController().signal,
+        emit: async () => {},
+      });
       await t.arrived("initialize", 1, { run: running });
       t.release("handshake");
       await t.arrived("thread/start", 1, { run: running });
@@ -930,22 +926,20 @@ describe("one app-server connection per call", () => {
         );
         const input = request();
         let steered: Acquiring<unknown> | undefined;
-        const run = awaitedLater(
-          t.provider.adapter.execute(input, {
-            signal: cancel.signal,
-            emit: async () => {
-              steered ??= required(
-                t.provider.adapter,
-                "steer"
-              )({
-                runId: input.identity.runId,
-                messageId,
-                conversationId: crypto.randomUUID(),
-                body: "추가",
-              });
-            },
-          })
-        );
+        const run = t.provider.adapter.execute(input, {
+          signal: cancel.signal,
+          emit: async () => {
+            steered ??= required(
+              t.provider.adapter,
+              "steer"
+            )({
+              runId: input.identity.runId,
+              messageId,
+              conversationId: crypto.randomUUID(),
+              body: "추가",
+            });
+          },
+        });
         await t.arrived("turn/steer", 1, { run });
         if (steer.silent) clock.advance(limits.steer);
         return { ...t, clock, run, steered: () => steered! };
@@ -1176,9 +1170,7 @@ describe("one app-server connection per call", () => {
           clock
         );
         const w = watch();
-        const running = awaitedLater(
-          t.provider.adapter.execute(resumed(), w.control())
-        );
+        const running = t.provider.adapter.execute(resumed(), w.control());
         await t.arrived("initialize", 1, { run: running });
         t.release("handshake");
         await t.arrived("thread/resume", 1, { run: running });
@@ -1211,8 +1203,9 @@ describe("one app-server connection per call", () => {
         const t = await scripted({ [method]: [{ silent: true }] });
         const w = watch();
         const cancel = new AbortController();
-        const running = awaitedLater(
-          t.provider.adapter.execute(resumed(), w.control(cancel.signal))
+        const running = t.provider.adapter.execute(
+          resumed(),
+          w.control(cancel.signal)
         );
         await t.arrived(method, 1, { run: running });
         cancel.abort();
@@ -1244,8 +1237,9 @@ describe("one app-server connection per call", () => {
         if (type === "progress") turnStarted.fire();
       });
       const cancel = new AbortController();
-      const running = awaitedLater(
-        t.provider.adapter.execute(resumed(), w.control(cancel.signal))
+      const running = t.provider.adapter.execute(
+        resumed(),
+        w.control(cancel.signal)
       );
       await t.arrived("turn/start", 1, { run: running });
       // 중단 요청에는 턴 id가 필요하고, 요청이 프로그램에 닿은 것만으로는 제품이 그 id를 알지 못한다.

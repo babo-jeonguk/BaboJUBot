@@ -6,11 +6,13 @@ import path from "node:path";
 import { combinedFailure, settled } from "@babojubot/contracts";
 import type {
   AcquireDeclared,
+  Acquired,
   CancelDeclared,
   Acquiring,
   Observation,
   StagedRelease,
   TieredAcquire,
+  Unthenable,
 } from "./acquire-types.ts";
 import type { Clock } from "./clock.ts";
 import { folderHolds } from "./folder-holds.ts";
@@ -71,6 +73,27 @@ import { withinOn } from "./within.ts";
 const separating = Symbol("separate cleanup");
 /** 단계 호출의 입구 열쇠: 시험 파일은 이것을 부르지 않고 `stagedCall`을 쓰는 도움만 쓴다. */
 export const staging = Symbol("staged call");
+
+const hears = (target: object): target is EventEmitter | EventTarget =>
+  "on" in target || "addEventListener" in target;
+
+/** 비동기 획득의 표. 시작의 Promise는 이 모듈만 꺼낸다: 다른 소유자의 `observe`도 그 끝을 보지만, 시험은 소유자의 기다림을 거친다. */
+class AcquisitionHandle {
+  readonly #started: Promise<unknown>;
+  constructor(started: Promise<unknown>) {
+    this.#started = started;
+    Object.freeze(this);
+  }
+  static startedOf(acquired: object): Promise<unknown> | undefined {
+    return #started in acquired ? acquired.#started : undefined;
+  }
+}
+
+/** 등록(`ownerCore`)이 Promise로 받은 시작만 표가 된다. 표는 획득마다 새것이다. */
+function issued<R>(started: R): Acquired<R>;
+function issued(started: unknown): unknown {
+  return started instanceof Promise ? new AcquisitionHandle(started) : started;
+}
 
 /** 구조 필드가 없는 단계. 본문의 기다림과 소유자의 정리 단계는 이것만 받는다. */
 type BareStageCode = {
@@ -698,6 +721,23 @@ export function tieredRoundsOn(
       entry.progress.stage = undefined;
     });
   };
+  /** 획득한 값을 기다린다. 획득의 거절은 등록이 받아 둔다: 기다림이 판정에서 거절돼도 버려지지 않는다. */
+  const valueOf = <T>(
+    entry: OwnerEntry,
+    started: Promise<T>,
+    stage: BareStageCode
+  ) => {
+    const waited = awaitedLater(started);
+    return acquiredWait(entry, stage, () => waited);
+  };
+  /** 이 소유자의 지금 회차가 등록한 획득의 표면 그 등록과 시작의 Promise. */
+  const takenOf = <T>(acquired: Acquiring<T> | object) => {
+    // 표의 형 인수는 그 표를 발급한 획득이 정했다.
+    const started = AcquisitionHandle.startedOf(acquired) as
+      Promise<T> | undefined;
+    const entry = started && core.byStarted.get(started);
+    return entry && { entry, started };
+  };
   const notAcquisition = (stage: BareStageCode) =>
     Promise.reject(
       new TestResourceMisuse({ code: "NOT_ACQUISITION", what: stage })
@@ -735,12 +775,18 @@ export function tieredRoundsOn(
     what?: string,
     ...declared: CancelDeclared<F, AcquireDeclared<Awaited<ReturnType<F>>>>
   ): Acquiring<Awaited<ReturnType<F>>>;
+  function acquire<F extends (signal: AbortSignal) => Unthenable>(
+    start: F,
+    release: StagedRelease<ReturnType<F>>,
+    what?: string,
+    ...declared: CancelDeclared<F, AcquireDeclared<ReturnType<F>>>
+  ): ReturnType<F>;
   function acquire<F extends (signal: AbortSignal) => unknown>(
     start: F,
     release: StagedRelease<Awaited<ReturnType<F>>>,
     what?: string,
     ...declared: CancelDeclared<F, AcquireDeclared<Awaited<ReturnType<F>>>>
-  ): ReturnType<F>;
+  ): Acquired<ReturnType<F>>;
   function acquire<R>(
     start: (signal: AbortSignal) => R,
     release: StagedRelease<Awaited<R>>,
@@ -754,28 +800,22 @@ export function tieredRoundsOn(
       failedStart,
       failedRelease,
     }: AcquireDeclared<Awaited<R>> = {}
-  ): R {
-    return core.acquire(start, release, what, {
-      startMs: cap,
-      confirmMs: cancel?.endMs,
-      releaseMs: releaseCap,
-      judgementMs: judgementCap,
-      cancellable: cancel !== undefined,
-      independent: independent === true,
-      failedStart,
-      failedRelease,
-    });
+  ): Acquired<R> {
+    return issued(
+      core.acquire(start, release, what, {
+        startMs: cap,
+        confirmMs: cancel?.endMs,
+        releaseMs: releaseCap,
+        judgementMs: judgementCap,
+        cancellable: cancel !== undefined,
+        independent: independent === true,
+        failedStart,
+        failedRelease,
+      })
+    );
   }
 
   /** 단계 호출: 등록과 정리는 `confirmationPhases`가 가른 두 갈래로 돈다. 처음 넘긴 신호만 쓴다. */
-  function stagedAcquire<T>(
-    start: (
-      signal: AbortSignal,
-      handOver: (usersEnded: Promise<unknown>) => void
-    ) => Promise<T>,
-    what: string,
-    limits: { cap?: number; endMs: number; usersMs: number }
-  ): Acquiring<T>;
   function stagedAcquire<T>(
     start: (
       signal: AbortSignal,
@@ -787,7 +827,7 @@ export function tieredRoundsOn(
       endMs,
       usersMs,
     }: { cap?: number; endMs: number; usersMs: number }
-  ): Promise<T> {
+  ): Acquiring<Awaited<T>> {
     const handed =
       Promise.withResolvers<
         StagedEnd["users"] extends Promise<infer U> ? U : never
@@ -813,10 +853,10 @@ export function tieredRoundsOn(
       given = true;
       usersSettle({ ended: true });
     };
-    let acquiring: Promise<T>;
+    let started: Promise<T>;
     try {
-      acquiring = core.acquire(
-        (signal) => start(signal, handOver),
+      started = core.acquire(
+        (signal) => start(signal, handOver).finally(endedItself),
         "ends by itself",
         what,
         {
@@ -834,8 +874,7 @@ export function tieredRoundsOn(
       endedItself();
       throw error;
     }
-    void acquiring.then(endedItself, endedItself);
-    return acquiring;
+    return issued(started);
   }
 
   const observation = <T>(
@@ -878,10 +917,13 @@ export function tieredRoundsOn(
     });
   };
   /**
-   * 끝이 이 소유자의 뒤 놓기에 달린 promise(트리의 끝 등)의 도착. 갖지 않아 정리는 그 끝을 기다리지 않는다. 거절은 받은 기다림이,
-   * 아니면 정리가, 정리 뒤면 늦은 실패가 알린다.
+   * 끝이 이 소유자의 뒤 놓기에 달린 promise(트리의 끝 등)나 다른 회차의 획득의 도착. 갖지 않아 정리는 그 끝을 기다리지 않는다.
+   * 거절은 받은 기다림이, 아니면 정리가, 정리 뒤면 늦은 실패가 알린다.
    */
-  function observe<T>(arrival: Promise<T>, what: string): Observation<T>;
+  function observe<T>(
+    arrival: Promise<T> | Acquiring<T>,
+    what: string
+  ): Observation<T>;
   function observe<T extends unknown[]>(
     target: EventEmitter,
     event: string,
@@ -903,13 +945,16 @@ export function tieredRoundsOn(
     options?: { until?: (event: Event) => boolean }
   ): Observation<Event>;
   function observe(
-    target: EventEmitter | EventTarget | Promise<unknown>,
+    target: EventEmitter | EventTarget | Promise<unknown> | Acquiring<unknown>,
     event: string,
     options: { until?: (value: never) => boolean } = {}
   ): Observation<unknown> {
-    return target instanceof Promise
-      ? arrivalOf(target, event)
-      : heardOf(target, event, options);
+    const arrival =
+      target instanceof Promise ? target : AcquisitionHandle.startedOf(target);
+    if (arrival) return arrivalOf(arrival, event);
+    if (!hears(target))
+      throw new TestResourceMisuse({ code: "NOT_ACQUISITION", what: event });
+    return heardOf(target, event, options);
   }
   /** 듣기는 지금 달아 그 뒤의 사건을 놓치지 않는다. 그 사건을 기다린 단계가 끝나거나 회차가 닫히면 뗀다. */
   function heardOf(
@@ -948,37 +993,35 @@ export function tieredRoundsOn(
     | null => {
     const observing = observations.get(unless);
     if (observing) return { ended: observing.arrived, observing };
-    if (!(unless instanceof Promise)) return null;
-    const entry = core.byStarted.get(unless);
-    if (!entry) return null;
-    const crossed = crossing(entry);
-    return crossed ? { crossed } : { ended: unless };
+    const taken = takenOf(unless);
+    if (!taken) return null;
+    const crossed = crossing(taken.entry);
+    return crossed ? { crossed } : { ended: taken.started };
   };
 
   const owner = {
     acquire: acquire satisfies TieredAcquire,
     /** 획득을 그 `cap`과 남은 예산 중 짧은 쪽까지 기다린다. */
     within: <T>(acquired: Acquiring<T>, stage: BareStageCode): Promise<T> => {
-      const entry = core.byStarted.get(acquired);
-      if (!entry) return notAcquisition(stage);
-      const crossed = crossing(entry);
+      const taken = takenOf(acquired);
+      if (!taken) return notAcquisition(stage);
+      const crossed = crossing(taken.entry);
       if (crossed) return Promise.reject(crossed);
-      // 획득의 거절은 등록이 받아 둔다: 기다림이 판정에서 거절돼도 버려지지 않는다.
-      const waited = awaitedLater(acquired);
-      return acquiredWait(entry, stage, () => waited);
+      return valueOf(taken.entry, taken.started, stage);
     },
     /** 획득의 거절을 기다려 받는다. 받은 거절은 정리가 다시 알리지 않는다. */
     rejection: (
       acquired: Acquiring<unknown>,
       stage: BareStageCode
     ): Promise<unknown> => {
-      const entry = core.byStarted.get(acquired);
-      if (!entry) return notAcquisition(stage);
+      const taken = takenOf(acquired);
+      if (!taken) return notAcquisition(stage);
+      const { entry } = taken;
       const crossed = crossing(entry);
       if (crossed) return Promise.reject(crossed);
-      const refusing = awaitedLater(acquired);
+      const started = awaitedLater(taken.started);
       return acquiredWait(entry, stage, () =>
-        refusing.then(
+        started.then(
           (value: unknown) => {
             throw new TestResourceFailure(
               { code: "ACQUIRED_NOT_REFUSED", what: entry.what },
@@ -1067,17 +1110,13 @@ export function tieredRoundsOn(
     observe,
     /** 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이 아닌 값은 거절한다. */
     end: async (acquired: object): Promise<void> => {
-      const entry = core.endable(acquired);
+      const taken = takenOf(acquired);
+      const entry = core.endable(taken?.started ?? acquired);
       const crossed = crossing(entry);
       if (crossed) throw crossed;
-      const value =
-        acquired instanceof Promise
-          ? await acquiredWait<unknown>(
-              entry,
-              "ACQUISITION_BEFORE_END",
-              () => acquired
-            )
-          : acquired;
+      const value = taken
+        ? await valueOf(entry, taken.started, "ACQUISITION_BEFORE_END")
+        : acquired;
       const ended = await bodyWait(
         "RELEASE",
         undefined,

@@ -25,6 +25,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 맡긴 제공자 호출의 끝 확인 시한이 걸리기까지. */
     PROVIDER_RUN_END_LIMIT: Record<string, never>;
+    /** 시험 대상 회차를 닫은 뒤 그 회차의 획득이 끝나기까지. */
+    PROVIDER_RUN_LATE_END: Record<string, never>;
   }
 }
 
@@ -68,11 +70,16 @@ it("stops a provider call left running and confirms its end before the round clo
   const rounds = testedRoundsOn(owner, manualClock(), "process");
   const owned = providerOwnership(rounds.owner);
   const made = adapter({ endsOnStop: true });
-  const run = awaitedLater(
-    owned.ownProvider(made, limits).adapter.execute(request(), runOptions())
-  );
+  const run = owned
+    .ownProvider(made, limits)
+    .adapter.execute(request(), runOptions());
   expect(await rounds.settle()).toEqual([]);
-  expect(await run).toEqual(cancelled);
+  expect(
+    await owner.wait(
+      owner.observe(run, "the late end of the acquisition"),
+      "PROVIDER_RUN_LATE_END"
+    )
+  ).toEqual(cancelled);
 });
 
 it("fails a provider call that does not end within its end limit after the stop", async () => {
@@ -80,9 +87,9 @@ it("fails a provider call that does not end within its end limit after the stop"
   const rounds = testedRoundsOn(owner, clock, "process");
   const owned = providerOwnership(rounds.owner);
   const made = adapter({ endsOnStop: false });
-  const run = awaitedLater(
-    owned.ownProvider(made, limits).adapter.execute(request(), runOptions())
-  );
+  const run = owned
+    .ownProvider(made, limits)
+    .adapter.execute(request(), runOptions());
   const settling = awaitedLater(rounds.settle());
   await owner.step("PROVIDER_RUN_END_LIMIT", () =>
     clock.whenScheduled(runEndMs)
@@ -103,7 +110,12 @@ it("fails a provider call that does not end within its end limit after the stop"
     }),
   ]);
   made.letGo();
-  expect(await run).toEqual(cancelled);
+  expect(
+    await owner.wait(
+      owner.observe(run, "the late end of the acquisition"),
+      "PROVIDER_RUN_LATE_END"
+    )
+  ).toEqual(cancelled);
 });
 
 it("fails the round when a run attempt it owns ends without confirming its programs ended", async () => {

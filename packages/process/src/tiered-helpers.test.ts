@@ -51,6 +51,8 @@ declare module "./within-support.ts" {
     TIERED_HELPERS_RUN_REFUSED: Record<string, never>;
     /** 신호를 받지 않는 실행의 결과. */
     TIERED_HELPERS_RUN_ENDED: Record<string, never>;
+    /** 시험 대상 회차를 닫은 뒤 그 회차의 획득이 끝나기까지. */
+    TIERED_HELPERS_LATE_END: Record<string, never>;
     /** 실행이 본문 몰래 거절했다는 신호를 기다리는 단계. */
     TIERED_HELPERS_RUN_THROWN: Record<string, never>;
     /** 실제 생명선 서버가 듣기 시작하기까지. */
@@ -181,26 +183,29 @@ it("cancels a tiered run at the owner's cleanup and confirms its end", async () 
   const rounds = opened(realMonotonicClock);
   const ended: string[] = [];
   // 취소된 실행은 다음 차례에 끝난다: 정리가 그 끝을 기다리지 않으면 정리가 먼저 끝난다.
-  const run = awaitedLater(
-    acquireRun(
-      rounds.owner,
-      (signal) =>
-        new Promise<string>((resolve) =>
-          signal.addEventListener("abort", () =>
-            setImmediate(() => {
-              ended.push("the run");
-              resolve("cancelled");
-            })
-          )
-        ),
-      "a run until cancelled",
-      { endMs: stageTierMs.step }
-    )
+  const run = acquireRun(
+    rounds.owner,
+    (signal) =>
+      new Promise<string>((resolve) =>
+        signal.addEventListener("abort", () =>
+          setImmediate(() => {
+            ended.push("the run");
+            resolve("cancelled");
+          })
+        )
+      ),
+    "a run until cancelled",
+    { endMs: stageTierMs.step }
   );
   await rounds.finish("passed");
   ended.push("the cleanup");
   expect(ended).toEqual(["the run", "the cleanup"]);
-  expect(await run).toBe("cancelled");
+  expect(
+    await outer.wait(
+      outer.observe(run, "the late end of the acquisition"),
+      "TIERED_HELPERS_LATE_END"
+    )
+  ).toBe("cancelled");
 });
 
 it("fails the cleanup of a tiered run whose failure the test took when no step confirms its end, and keeps the folder", async () => {
@@ -251,7 +256,12 @@ it("owns a call that takes no signal without a cancel, and fails the cleanup of 
     "a call without a signal",
     {}
   );
-  await Promise.allSettled([failed]);
+  await expect(
+    outer.wait(
+      outer.observe(failed, "the end of the failed call"),
+      "TIERED_HELPERS_LATE_END"
+    )
+  ).rejects.toBe(failure);
   await expect(rounds.finish("passed")).rejects.toBeDefined();
   expect(rounds.ended().failures).toEqual([
     failureOf(TestResourceFailure, {
@@ -661,21 +671,17 @@ describe("a tiered run with a step that confirms its end", () => {
     const rounds = opened(realMonotonicClock);
     const folder = await runFolder(rounds.owner);
     const confirmed: string[] = [];
-    const run = awaitedLater(
-      acquireRun(rounds.owner, unconfirmedWhenCancelled, "the run", {
-        endMs: stageTierMs.step,
-        endConfirmedBy: async () => {
-          confirmed.push("the holder confirmed the end");
-        },
-      })
-    );
-    const without = awaitedLater(
-      acquireRun(
-        rounds.owner,
-        unconfirmedWhenCancelled,
-        "the run without that step",
-        { endMs: stageTierMs.step }
-      )
+    const run = acquireRun(rounds.owner, unconfirmedWhenCancelled, "the run", {
+      endMs: stageTierMs.step,
+      endConfirmedBy: async () => {
+        confirmed.push("the holder confirmed the end");
+      },
+    });
+    const without = acquireRun(
+      rounds.owner,
+      unconfirmedWhenCancelled,
+      "the run without that step",
+      { endMs: stageTierMs.step }
     );
     await expect(rounds.finish("passed")).rejects.toBeDefined();
     expect(rounds.ended().failures).toEqual([
@@ -684,8 +690,18 @@ describe("a tiered run with a step that confirms its end", () => {
     ]);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
     expect(entryState(folder)).toBe("present");
-    await expect(run).rejects.toBe(failure);
-    await expect(without).rejects.toBe(failure);
+    await expect(
+      outer.wait(
+        outer.observe(run, "the late end of the acquisition"),
+        "TIERED_HELPERS_LATE_END"
+      )
+    ).rejects.toBe(failure);
+    await expect(
+      outer.wait(
+        outer.observe(without, "the late end of the acquisition"),
+        "TIERED_HELPERS_LATE_END"
+      )
+    ).rejects.toBe(failure);
   });
 
   // 소유자가 열린 동안 거절했다고 본문이 그 거절을 받은 것은 아니다: 소유자의 `rejection`으로 받지 않은 거절은 정리가 알린다.
@@ -693,21 +709,19 @@ describe("a tiered run with a step that confirms its end", () => {
     const rounds = opened(realMonotonicClock);
     const confirmed: string[] = [];
     const thrown = outer.signal();
-    const run = awaitedLater(
-      acquireRun(
-        rounds.owner,
-        async () => {
-          thrown.fire();
-          throw failure;
+    const run = acquireRun(
+      rounds.owner,
+      async () => {
+        thrown.fire();
+        throw failure;
+      },
+      "the run",
+      {
+        endMs: stageTierMs.step,
+        endConfirmedBy: async () => {
+          confirmed.push("the holder confirmed the end");
         },
-        "the run",
-        {
-          endMs: stageTierMs.step,
-          endConfirmedBy: async () => {
-            confirmed.push("the holder confirmed the end");
-          },
-        }
-      )
+      }
     );
     await outer.wait(thrown.arrived, "TIERED_HELPERS_RUN_THROWN");
     await expect(rounds.finish("passed")).rejects.toBeDefined();
@@ -715,7 +729,12 @@ describe("a tiered run with a step that confirms its end", () => {
       unconfirmedRun("RUN_FAILURE_UNTAKEN"),
     ]);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
-    await expect(run).rejects.toBe(failure);
+    await expect(
+      outer.wait(
+        outer.observe(run, "the late end of the acquisition"),
+        "TIERED_HELPERS_LATE_END"
+      )
+    ).rejects.toBe(failure);
   });
 
   it("fails the cleanup with that step's failure when it cannot confirm the end, and keeps the folder", async () => {

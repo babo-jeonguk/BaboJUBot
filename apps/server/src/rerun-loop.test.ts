@@ -1,6 +1,5 @@
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { fakeClock, outcomeAfterDrain } from "../test/support.ts";
 import { AsyncCallbackError, RerunLoop, RerunLoops } from "./rerun-loop.ts";
 
@@ -152,12 +151,10 @@ describe("RerunLoop", () => {
     const checks = heldChecks();
     const loop = new RerunLoop(checks.check, failures().onError);
 
-    const ran = awaitedLater(
-      owner.acquire(
-        () => loop.runNow().then(() => checks.log.push("ran")),
-        "ends by itself",
-        "runNow"
-      )
+    const ran = owner.acquire(
+      () => loop.runNow().then(() => checks.log.push("ran")),
+      "ends by itself",
+      "runNow"
     );
     await checks.entered(1);
     await vi.runAllTimersAsync();
@@ -174,12 +171,10 @@ describe("RerunLoop", () => {
     loop.request();
     await checks.entered(1);
     // 이미 도는 회차는 이 호출 전에 읽은 상태로 돌 수 있으므로, 호출 뒤에 시작한 회차를 기다린다.
-    const ran = awaitedLater(
-      owner.acquire(
-        () => loop.runNow().then(() => checks.log.push("ran")),
-        "ends by itself",
-        "runNow"
-      )
+    const ran = owner.acquire(
+      () => loop.runNow().then(() => checks.log.push("ran")),
+      "ends by itself",
+      "runNow"
     );
     checks.finish(1);
     await checks.entered(2);
@@ -196,12 +191,12 @@ describe("RerunLoop", () => {
 
     loop.request();
     await checks.entered(1);
-    const ran = awaitedLater(
-      owner.acquire(() => loop.runNow(), "ends by itself", "runNow")
-    );
+    const ran = owner.acquire(() => loop.runNow(), "ends by itself", "runNow");
     loop.request();
-    const ranToo = awaitedLater(
-      owner.acquire(() => loop.runNow(), "ends by itself", "runNow")
+    const ranToo = owner.acquire(
+      () => loop.runNow(),
+      "ends by itself",
+      "runNow"
     );
     checks.finish(1);
     await checks.entered(2);
@@ -233,9 +228,7 @@ describe("RerunLoop", () => {
     expect(errors[0]).toBe(failure);
     expect(checks.log).toEqual(["start 1", "end 1", "start 2", "end 2"]);
 
-    const ran = awaitedLater(
-      owner.acquire(() => loop.runNow(), "ends by itself", "runNow")
-    );
+    const ran = owner.acquire(() => loop.runNow(), "ends by itself", "runNow");
     await checks.entered(3);
     checks.fail(3, failure);
     await expect(owner.within(ran, "RERUN_RUN_NOW")).resolves.toBeUndefined();
@@ -270,12 +263,10 @@ describe("RerunLoop", () => {
     loop.request();
     await checks.entered(1);
     loop.request();
-    const closed = awaitedLater(
-      owner.acquire(
-        () => loop.close().then(() => checks.log.push("closed")),
-        "ends by itself",
-        "close"
-      )
+    const closed = owner.acquire(
+      () => loop.close().then(() => checks.log.push("closed")),
+      "ends by itself",
+      "close"
     );
     await vi.runAllTimersAsync();
     checks.finish(1);
@@ -364,9 +355,7 @@ describe("RerunLoop", () => {
     loop.request();
     await checks.entered(2);
     loop.request();
-    const closed = awaitedLater(
-      owner.acquire(() => loop.close(), "ends by itself", "close")
-    );
+    const closed = owner.acquire(() => loop.close(), "ends by itself", "close");
     checks.finish(2);
     await owner.within(closed, "RERUN_CLOSE");
 
@@ -782,12 +771,10 @@ describe("RerunLoops", () => {
     await checks.of("a").entered(1);
     await checks.of("b").entered(1);
     loops.request("a");
-    const closed = awaitedLater(
-      owner.acquire(
-        () => loops.close().then(() => checks.of("a").log.push("closed")),
-        "ends by itself",
-        "close"
-      )
+    const closed = owner.acquire(
+      () => loops.close().then(() => checks.of("a").log.push("closed")),
+      "ends by itself",
+      "close"
     );
     await vi.runAllTimersAsync();
     checks.of("a").finish(1);

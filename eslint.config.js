@@ -564,6 +564,8 @@ export default defineConfig([
         },
       ],
       "@typescript-eslint/no-misused-promises": "error",
+      // 획득은 Promise가 아니라 그냥 기다리면 끝을 보지 않고 지나간다. 소유자의 기다림이 그 끝을 본다.
+      "@typescript-eslint/await-thenable": "error",
       "tests/no-dropped-handler-errors": "error",
       "tests/no-unmarked-later-await": "error",
     },

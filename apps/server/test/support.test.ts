@@ -51,6 +51,8 @@ declare module "@babojubot/process/test-support" {
     SUPPORT_PEER_PINGED: Record<string, never>;
     /** 구독 위의 기다림이 끝나기까지. */
     SUPPORT_WAIT_ENDED: Record<string, never>;
+    /** 시험 대상 회차를 닫은 뒤 그 회차의 획득이 끝나기까지. */
+    SUPPORT_LATE_END: Record<string, never>;
     /** 로컬 Event stream 서버가 구독의 닫힘을 보기까지. */
     SUPPORT_PEER_CLOSED: Record<string, never>;
     /** 시험 대상 회차의 기다림이 수동 시계에 타이머를 걸기까지. */
@@ -276,9 +278,7 @@ describe("a product call that runs a tree", () => {
       { kept: true }
     );
     const late = Promise.withResolvers<string>();
-    const call = awaitedLater(
-      acquireTreeCall(driven, () => late.promise, "the read")
-    );
+    const call = acquireTreeCall(driven, () => late.promise, "the read");
     const cleaned = cleanup("passed");
     await owner.step("SUPPORT_TIMER_SCHEDULED", () =>
       clock.whenScheduled(stageTierMs.step)
@@ -305,7 +305,12 @@ describe("a product call that runs a tree", () => {
     );
     expect(entryState(dataDir)).toBe("present");
     late.resolve("ended after the cleanup");
-    expect(await call).toBe("ended after the cleanup");
+    expect(
+      await owner.wait(
+        owner.observe(call, "the late end of the acquisition"),
+        "SUPPORT_LATE_END"
+      )
+    ).toBe("ended after the cleanup");
   });
 
   it("reports both an untaken failure and the tree's end it did not confirm", async () => {

@@ -20,7 +20,6 @@ import {
   parseGoalMessage,
   type Script,
 } from "./scripted.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { stageTierMs } from "@babojubot/process/test-support";
 
@@ -213,17 +212,15 @@ describe("scripted runtime", () => {
     });
     const c = control();
 
-    const done = awaitedLater(
-      folders.acquire(
-        (signal) =>
-          runtime.execute(request, {
-            signal: AbortSignal.any([c.controller.signal, signal]),
-            emit: c.emit,
-          }),
-        "ends by itself",
-        "the scripted run",
-        { cap: stageTierMs.step, cancel: { endMs: stageTierMs.step } }
-      )
+    const done = folders.acquire(
+      (signal) =>
+        runtime.execute(request, {
+          signal: AbortSignal.any([c.controller.signal, signal]),
+          emit: c.emit,
+        }),
+      "ends by itself",
+      "the scripted run",
+      { cap: stageTierMs.step, cancel: { endMs: stageTierMs.step } }
     );
     await folders.wait(gate.arrived, "SCRIPTED_HELD", { unless: done });
     c.controller.abort();

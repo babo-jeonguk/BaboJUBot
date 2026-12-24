@@ -164,22 +164,20 @@ async function closedByStopping(
 async function abandon(baseUrl: string, path: string, hold: Held) {
   const client = new AbortController();
   const left = new Error(`the test left the request to ${path}`);
-  const request = awaitedLater(
-    owner.acquire(
-      (signal) =>
-        fetch(baseUrl + path, {
-          signal: AbortSignal.any([signal, client.signal]),
-        }).then(
-          () => "answered",
-          (error: unknown) => {
-            if (error === left) return "left";
-            throw error;
-          }
-        ),
-      "ends by itself",
-      `the abandoned request to ${path}`,
-      { cancel: { endMs: stageTierMs.step } }
-    )
+  const request = owner.acquire(
+    (signal) =>
+      fetch(baseUrl + path, {
+        signal: AbortSignal.any([signal, client.signal]),
+      }).then(
+        () => "answered",
+        (error: unknown) => {
+          if (error === left) return "left";
+          throw error;
+        }
+      ),
+    "ends by itself",
+    `the abandoned request to ${path}`,
+    { cancel: { endMs: stageTierMs.step } }
   );
   await owner.wait(hold.gate.arrived, "STOP_HANDLER_ENTERED", {
     unless: request,
@@ -276,13 +274,11 @@ describe("stopping the server", () => {
     const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
     owner.atClose(() => agent.destroy());
     const inbox = arm("inbox", t);
-    const first = awaitedLater(
-      owner.acquire(
-        (signal) => getOver(agent, t.baseUrl + "/api/inbox", signal),
-        "ends by itself",
-        "the Inbox request over the kept connection",
-        { cancel: { endMs: stageTierMs.step } }
-      )
+    const first = owner.acquire(
+      (signal) => getOver(agent, t.baseUrl + "/api/inbox", signal),
+      "ends by itself",
+      "the Inbox request over the kept connection",
+      { cancel: { endMs: stageTierMs.step } }
     );
     await owner.wait(inbox.gate.arrived, "STOP_HANDLER_ENTERED", {
       unless: first,

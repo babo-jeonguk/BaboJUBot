@@ -7,7 +7,6 @@ import {
   type Approval,
 } from "@babojubot/contracts";
 import { createFakeProviders, type Script } from "@babojubot/runtime";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import {
@@ -748,12 +747,10 @@ describe("one worker request decided through the dashboard and the channel at on
       // 붙잡히는 것은 시험이 보낸 결정 요청이다. 그 요청의 획득을 본문에서 직접 만든다.
       const calls = serverCalls(owner, () => s.t.baseUrl);
       const route = await decisionRoute(s.t, heldVia, s.org.id, approvalId);
-      const held = awaitedLater(
-        calls.send(route.method, route.path, {
-          decision: "approve",
-          choices: [{ provider: "fake-2", model: "fake-2-max" }],
-        })
-      );
+      const held = calls.send(route.method, route.path, {
+        decision: "approve",
+        choices: [{ provider: "fake-2", model: "fake-2-max" }],
+      });
       await owner.wait(gate.arrived, "APPROVAL_PROVIDERS_MODEL_LIST_HELD", {
         unless: held,
       });

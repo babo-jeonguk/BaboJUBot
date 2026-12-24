@@ -238,16 +238,14 @@ describe("embedded Postgres lifetime", () => {
     const given = owner.gate();
     const connectionBorrowed = owner.signal();
     expect(handle.progress()).toBe("open");
-    const borrowed = awaitedLater(
-      owner.acquire(
-        () =>
-          handle.db.transaction(async () => {
-            connectionBorrowed.fire();
-            await given.wait(neverAborted);
-          }),
-        "ends by itself",
-        "the borrowing transaction"
-      )
+    const borrowed = owner.acquire(
+      () =>
+        handle.db.transaction(async () => {
+          connectionBorrowed.fire();
+          await given.wait(neverAborted);
+        }),
+      "ends by itself",
+      "the borrowing transaction"
     );
     await owner.wait(connectionBorrowed.arrived, "CONNECTION_BORROWED", {
       unless: borrowed,

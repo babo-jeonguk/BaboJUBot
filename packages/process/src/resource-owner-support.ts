@@ -536,7 +536,7 @@ export function ownerCore(
       if (typeof started === "object" && started !== null)
         byValue.set(started, entry);
     }
-    // 시작이 돌려준 Promise가 이 소유자의 획득이라는 표시(`Acquiring`)는 형에만 있다(겹친 형). 실행 중에는 `byStarted`가 그것을 가린다.
+    // 시험에는 이 Promise가 아니라 획득의 표를 준다(`tieredRoundsOn`). 이 소유자의 획득인지는 `byStarted`가 가린다.
     return started;
   }
   /** 끝을 청할 획득을 찾는다. 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이 아닌 값은 거절한다. */
@@ -689,7 +689,7 @@ export function ownerCore(
     ) => {
       await after;
       const ends = await Promise.all(
-        waits.map((holder) => holder.staged?.users)
+        waits.map(async (holder) => holder.staged?.users)
       );
       if (!ends.every((end) => end?.ended === true)) return;
       try {
@@ -782,12 +782,12 @@ export function ownerCore(
     );
     // 놓기는 놓기 앞의 끝을 모두 본 뒤에 시작한다. 놓기는 단계 호출이 아닌 획득에만 있다(단계 호출은 스스로 끝난다).
     const firsts = await Promise.all(
-      started.map((phased) =>
+      started.map(async (phased) =>
         phased.phase === "end" ? phased.confirmation : undefined
       )
     );
     const usersEnds = await Promise.all(
-      started.map((phased) =>
+      started.map(async (phased) =>
         phased.phase === "users" ? phased.users : undefined
       )
     );

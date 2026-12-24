@@ -14,7 +14,6 @@ import {
   parseIp,
 } from "@babojubot/contracts";
 import type {
-  Acquiring,
   StageDeadline,
   TieredOwner,
 } from "@babojubot/process/test-cleanup";
@@ -820,24 +819,18 @@ export function failingRelayClosesDuring<T>(
   const what = "the call a relay close fault arms";
   // 호출의 거절은 "중계의 끝을 확인하지 못함"일 수 있어 거절만으로는 끝을 모른다: 남긴 중계의 판정이 진짜 닫기가 모두 닫혔는지로 끝을 확인한다.
   // 그 판정은 호출보다 먼저 맡겨지고, 시험이 받지 않은 거절은 정리의 실패다(`acquireRun`의 판정).
-  const result: Acquiring<T> = closePlans.run(
+  const calling: { ended?: Promise<T> } = {};
+  const result = closePlans.run(
     plan,
     () =>
-      acquireRun(
-        owner,
-        () => {
-          try {
-            return call();
-          } catch (error) {
-            return Promise.reject(error);
-          }
-        },
-        what,
-        {
-          cap: stageTierMs.step,
-          endConfirmedBy: keptRelaysJudgement(owner, plan, () => result),
-        }
-      ),
+      acquireRun(owner, () => (calling.ended = (async () => call())()), what, {
+        cap: stageTierMs.step,
+        endConfirmedBy: keptRelaysJudgement(
+          owner,
+          plan,
+          async () => calling.ended
+        ),
+      }),
     owner
   );
   return { failedAt: plan.failedAt as readonly string[], result };

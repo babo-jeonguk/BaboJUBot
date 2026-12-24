@@ -3072,15 +3072,6 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         ? never
         : { kind: "always", propagate: false };
     }
-    // 가져온 도움이 돌려준 객체의 메서드는 출처로 구현을 알 수 없어, 다른 저장소 파일에 몸과 함께 선언했고 첫 인자를 Promise 타입으로
-    // 받으면 기다린 것으로 센다.
-    if (
-      !isArray &&
-      index === 0 &&
-      callee.type === "MemberExpression" &&
-      promiseParameter(call, index)
-    )
-      return { kind: "always", propagate: true };
     // 첫 매개변수를 Promise의 배열로 선언한 저장소 도움(함께 기다리는 allOwned 등)은 첫 인자인 배열 식의 값을 기다린 것으로 센다.
     if (isArray && index === 0 && promiseArrayParameter(call, index))
       return { kind: "always", propagate: true };

@@ -26,7 +26,7 @@ import {
   codexCallLimits,
 } from "./test-support.ts";
 import { insideFolder, stageTierMs } from "@babojubot/process/test-support";
-import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
+import { acquireListener } from "@babojubot/process/test-cleanup";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { OrganizationIdRefusal } from "./folders.ts";
@@ -270,11 +270,9 @@ describe.each(connections)("$name", (connection) => {
       insideFolder(env.organization(a), file)
     );
     const cancel = new AbortController();
-    const running = awaitedLater(
-      env.provider.adapter.execute(
-        await env.requestFor(a),
-        control(cancel.signal)
-      )
+    const running = env.provider.adapter.execute(
+      await env.requestFor(a),
+      control(cancel.signal)
     );
     await folders.wait(held.arrived, "LOGIN_PREP_GATE", {
       unless: running,
@@ -323,27 +321,27 @@ describe.each(connections)("$name", (connection) => {
     let settled = false;
     const answer = folders.acquire(
       async (signal) => {
-        const response = await fetch(`${env.relayUrl}${connection.route}`, {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${token}`,
-            "content-type": "application/json",
-          },
-          body: "{}",
-          signal,
-        });
-        const status = response.status;
-        await response.body?.cancel();
-        return { status };
+        try {
+          const response = await fetch(`${env.relayUrl}${connection.route}`, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${token}`,
+              "content-type": "application/json",
+            },
+            body: "{}",
+            signal,
+          });
+          const status = response.status;
+          await response.body?.cancel();
+          return { status };
+        } finally {
+          settled = true;
+        }
       },
       "ends by itself",
       "the relay request",
       { cancel: { endMs: stageTierMs.step } }
     );
-    const done = () => {
-      settled = true;
-    };
-    answer.then(done, done);
     return { handed, answer, settled: () => settled };
   };
   const recordReads =
@@ -384,11 +382,9 @@ describe.each(connections)("$name", (connection) => {
       },
       onRead: recordReads(env, events),
     });
-    const running = awaitedLater(
-      env.provider.adapter.execute(
-        await env.requestFor(crypto.randomUUID()),
-        control()
-      )
+    const running = env.provider.adapter.execute(
+      await env.requestFor(crypto.randomUUID()),
+      control()
     );
     await folders.wait(first.arrived, "LOGIN_PREP_GATE", {
       unless: running,
@@ -440,11 +436,9 @@ describe.each(connections)("$name", (connection) => {
       onRead: recordReads(env, events),
     });
     const organizationId = crypto.randomUUID();
-    const running = awaitedLater(
-      env.provider.adapter.execute(
-        await env.requestFor(organizationId),
-        control()
-      )
+    const running = env.provider.adapter.execute(
+      await env.requestFor(organizationId),
+      control()
     );
     await folders.wait(held.arrived, "LOGIN_PREP_GATE", {
       unless: running,

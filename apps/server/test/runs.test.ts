@@ -145,13 +145,15 @@ function competitors(t: ServedTest) {
           // 경쟁 소비자를 돌리는 동안 시작한 transaction만 소유자에 등록한다. 그 밖의 transaction(서버가 스스로 여는 것, 정리 중에
           // 여는 것)은 서버 닫기가 기다린다.
           if (!started) return transaction(...args);
-          const result = owner.acquire(
-            () => transaction(...args),
-            "ends by itself",
-            "a competitor's transaction"
+          const running: { result?: ReturnType<typeof transaction> } = {};
+          started.push(
+            owner.acquire(
+              () => (running.result = transaction(...args)),
+              "ends by itself",
+              "a competitor's transaction"
+            )
           );
-          started.push(result);
-          return result;
+          return running.result;
         }) as typeof transaction);
       }
       const pass: Acquired[] = (started = []);

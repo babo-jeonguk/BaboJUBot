@@ -8,6 +8,7 @@ import {
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { readUntil } from "@babojubot/process/test-support";
+import { otherPage } from "./support/other-page.ts";
 import { test } from "./support/owner.ts";
 
 test("the owner reviews a submitted result from the Inbox, requests changes, and finally completes the research", async ({
@@ -119,11 +120,7 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   await expect(complete).toBeInViewport();
   await page.setViewportSize({ width: 1280, height: 800 });
 
-  const other = await owner.acquire(
-    () => browser.newPage(),
-    (opened) => opened.close(),
-    "the other page"
-  );
+  const other = await otherPage(owner, browser);
   await other.goto(
     `/inbox/${org.id}/result_submission/${secondUrl.split("/").pop()}`
   );

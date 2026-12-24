@@ -127,9 +127,9 @@ it("fails by name when an append in progress never finishes", async () => {
 it("does not start the next append before the one in progress has finished", async () => {
   fakeClock(owner);
   const held = heldAppend(owner);
-  const writer = awaitedLater(
-    keepAppending(owner, "run.log", "더\n", { append: held.append })
-  );
+  const writer = keepAppending(owner, "run.log", "더\n", {
+    append: held.append,
+  });
   await vi.advanceTimersByTimeAsync(50);
   expect(held.calls()).toBe(1);
   held.release();

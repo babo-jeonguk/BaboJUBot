@@ -346,7 +346,7 @@ it("never releases what a staged call held when its users' signal is refused, ev
     "a listener"
   );
   const refusedCall = heldCallWithRefusedUsers(owner);
-  const call = awaitedLater(refusedCall.call);
+  const call = refusedCall.call;
   const reason = new Error("users unknown");
   refusedCall.users.reject(reason);
   refusedCall.whole.open();
@@ -366,7 +366,6 @@ it("never releases what a staged call held when its users' signal is refused, ev
     outer.observe(call, "the staged call ending"),
     "STAGED_CALL_END"
   );
-  await call;
   refusedWhileHeld(open);
   await finish("failed");
   expect(order).toEqual([]);

@@ -221,7 +221,6 @@ it("passes a refused run's own error through a wait and the owner's rejection", 
     "a run that refuses without an arrival"
   );
   expect(await folders.rejection(run, runStage)).toBe(error);
-  await expect(run).rejects.toBe(error);
   await expect(p.reached("absent", stage, { endsWith: run })).rejects.toBe(
     error
   );

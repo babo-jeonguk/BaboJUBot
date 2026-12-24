@@ -399,7 +399,6 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
     releaseFirst.open();
     const placed = await placedWork;
     const other = await otherWork;
-    await secondRun;
     expect(checkedWhilePlacing).toBe(false);
     // 첫 쓰기를 붙잡은 동안 둘째 시도가 그 자리의 차례를 청해 기다렸다(붙잡기가 실제로 그 사이를 만들었다).
     expect(turnsWhileHeld).toEqual([place]);

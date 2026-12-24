@@ -5,7 +5,6 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { ProviderConnection } from "@babojubot/contracts";
 import {
-  awaitedLater,
   ownedTreeRun,
   type Acquiring,
   type Observation,
@@ -68,12 +67,10 @@ it("runs the login with the connection's environment and saves a pasted token pr
   // 로그인 실행에는 제품 상한이 없다(가짜 로그인 프로그램은 곧 끝난다)
   // 정리는 입력을 먼저 끝낸다: 본문이 붙여 넣기 전에 실패해도 토큰을 기다리는 로그인이 빈 입력으로 돌아온다.
   folders.atClose(() => input.destroy());
-  const done = awaitedLater(
-    folders.acquire(
-      () => runLogin(provider, { input, output, stdio: "ignore" }),
-      "ends by itself",
-      "the login program"
-    )
+  const done = folders.acquire(
+    () => runLogin(provider, { input, output, stdio: "ignore" }),
+    "ends by itself",
+    "the login program"
   );
   await typeAfterPrompt({ done }, prompt, input, ["pasted-token\n"]);
   input.end();
@@ -196,12 +193,10 @@ it.each([
     );
     // 정리는 입력을 먼저 끝낸다: 본문이 붙여 넣기 전에 실패해도 토큰을 기다리는 로그인이 빈 입력으로 돌아온다.
     folders.atClose(() => input.destroy());
-    const done = awaitedLater(
-      folders.acquire(
-        () => runLogin(connection, { input, output, stdio: "ignore" }),
-        "ends by itself",
-        "the login program"
-      )
+    const done = folders.acquire(
+      () => runLogin(connection, { input, output, stdio: "ignore" }),
+      "ends by itself",
+      "the login program"
     );
     await typeAfterPrompt({ done }, prompt, input, [
       "  synthetic-",
@@ -233,12 +228,10 @@ it("skips on an empty terminal line and restores the terminal", async () => {
   const { output, prompt } = recordedOutput(true);
   // 정리는 입력을 먼저 끝낸다: 본문이 붙여 넣기 전에 실패해도 토큰을 기다리는 로그인이 빈 입력으로 돌아온다.
   folders.atClose(() => input.destroy());
-  const done = awaitedLater(
-    folders.acquire(
-      () => runLogin(connection, { input, output, stdio: "ignore" }),
-      "ends by itself",
-      "the login program"
-    )
+  const done = folders.acquire(
+    () => runLogin(connection, { input, output, stdio: "ignore" }),
+    "ends by itself",
+    "the login program"
   );
   await typeAfterPrompt({ done }, prompt, input, ["\r"]);
   await folders.within(done, "LOGIN_END");
@@ -254,12 +247,10 @@ it("cancels on Ctrl-C without saving and restores the terminal", async () => {
   const { output, text, prompt } = recordedOutput(true);
   // 정리는 입력을 먼저 끝낸다: 본문이 붙여 넣기 전에 실패해도 토큰을 기다리는 로그인이 빈 입력으로 돌아온다.
   folders.atClose(() => input.destroy());
-  const done = awaitedLater(
-    folders.acquire(
-      () => runLogin(connection, { input, output, stdio: "ignore" }),
-      "ends by itself",
-      "the login program"
-    )
+  const done = folders.acquire(
+    () => runLogin(connection, { input, output, stdio: "ignore" }),
+    "ends by itself",
+    "the login program"
   );
   await typeAfterPrompt({ done }, prompt, input, ["partial-secret", "\x03"]);
   const reason = await folders.rejection(done, "LOGIN_END");
@@ -282,12 +273,10 @@ it("restores the terminal when the input fails", async () => {
   const { output, prompt } = recordedOutput(true);
   // 정리는 입력을 먼저 끝낸다: 본문이 붙여 넣기 전에 실패해도 토큰을 기다리는 로그인이 빈 입력으로 돌아온다.
   folders.atClose(() => input.destroy());
-  const done = awaitedLater(
-    folders.acquire(
-      () => runLogin(connection, { input, output, stdio: "ignore" }),
-      "ends by itself",
-      "the login program"
-    )
+  const done = folders.acquire(
+    () => runLogin(connection, { input, output, stdio: "ignore" }),
+    "ends by itself",
+    "the login program"
   );
   const broke = new Error("input broke");
   await typeAfterPrompt({ done }, prompt, input, ["partial-secret", broke]);
@@ -305,12 +294,10 @@ it("leaves a terminal that was already in raw mode in raw mode", async () => {
   const { output, prompt } = recordedOutput(true);
   // 정리는 입력을 먼저 끝낸다: 본문이 붙여 넣기 전에 실패해도 토큰을 기다리는 로그인이 빈 입력으로 돌아온다.
   folders.atClose(() => input.destroy());
-  const done = awaitedLater(
-    folders.acquire(
-      () => runLogin(connection, { input, output, stdio: "ignore" }),
-      "ends by itself",
-      "the login program"
-    )
+  const done = folders.acquire(
+    () => runLogin(connection, { input, output, stdio: "ignore" }),
+    "ends by itself",
+    "the login program"
   );
   await typeAfterPrompt({ done }, prompt, input, ["synthetic-token\r"]);
   await folders.within(done, "LOGIN_END");

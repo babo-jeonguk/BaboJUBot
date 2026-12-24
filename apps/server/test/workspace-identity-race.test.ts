@@ -1,7 +1,4 @@
-import {
-  awaitedLater,
-  type TieredOwner,
-} from "@babojubot/process/test-cleanup";
+import { type TieredOwner } from "@babojubot/process/test-cleanup";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -96,7 +93,7 @@ it("does not mistake a mark just written by another preparation for a missing on
   // 첫 준비는 gate에 붙잡힌 채 두고, 도착 신호와 gate를 푼 뒤의 끝을 따로 기다린다.
   const prepare = (what: string) =>
     owner.acquire(() => workspaces.ensure(org.id), "ends by itself", what);
-  const held = awaitedLater(prepare("the held first preparation"));
+  const held = prepare("the held first preparation");
   await owner.wait(gate.arrived, "IDENTITY_RACE_GATE_ARRIVED", {
     unless: held,
   });

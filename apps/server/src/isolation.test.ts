@@ -12,7 +12,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
 import { containerOwner, IsolationError, IsolationGate } from "./isolation.ts";
-import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
+import { acquireListener } from "@babojubot/process/test-cleanup";
 import { insideFolder, stageTierMs } from "@babojubot/process/test-support";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { neverAborted } from "../test/support.ts";
@@ -285,12 +285,10 @@ describe("IsolationGate", () => {
     });
     const waitingArrived = owner.signal();
     const waiting = vi.fn(() => waitingArrived.fire());
-    const placing = awaitedLater(
-      owner.acquire(
-        () => gate.place(verified, waiting),
-        "ends by itself",
-        "the placement waiting for the safety check"
-      )
+    const placing = owner.acquire(
+      () => gate.place(verified, waiting),
+      "ends by itself",
+      "the placement waiting for the safety check"
     );
     await owner.wait(waitingArrived.arrived, "ISOLATION_PLACE_WAITING", {
       unless: placing,
@@ -372,12 +370,10 @@ describe("IsolationGate", () => {
       readIsolated: async () => true,
       hostUrl: () => "http://127.0.0.1:1",
     });
-    const pending = awaitedLater(
-      owner.acquire(
-        () => gate.readiness(verified),
-        "ends by itself",
-        "the readiness waiting for the daemon check"
-      )
+    const pending = owner.acquire(
+      () => gate.readiness(verified),
+      "ends by itself",
+      "the readiness waiting for the daemon check"
     );
     await owner.wait(calledCheck.arrived, "ISOLATION_DAEMON_CHECK_STARTED", {
       unless: pending,

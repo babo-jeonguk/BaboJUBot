@@ -546,16 +546,15 @@ export function acquireTreeCall<T>(
         { cause: ended.failure }
       );
   };
-  const calling = acquireRun(owner, async () => call(), what, {
-    endConfirmedBy,
-  });
-  calling.then(
-    () => {},
-    (failure: unknown) => {
+  const calling = async () => {
+    try {
+      return await call();
+    } catch (failure) {
       ended.failure = failure;
+      throw failure;
     }
-  );
-  return calling;
+  };
+  return acquireRun(owner, calling, what, { endConfirmedBy });
 }
 
 type OutputEndedDetail = {

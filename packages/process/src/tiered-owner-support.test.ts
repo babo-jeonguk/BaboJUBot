@@ -34,6 +34,8 @@ declare module "./within-support.ts" {
   interface StageCodes {
     /** 이 파일의 시험이 획득을 기다리는 단계. */
     TIERED_ACQUIRED: Record<string, never>;
+    /** 시험 대상 회차를 닫은 뒤 그 회차의 획득이 끝나기까지. */
+    TIERED_LATE_END: Record<string, never>;
     /** 이 파일의 시험이 맡긴 일을 기다리는 단계. */
     TIERED_STEP: Record<string, never>;
     /** 이 파일의 시험이 도착을 기다리는 단계. */
@@ -337,8 +339,10 @@ it("reports the failure of a step's work, and of the work an arrival waited on, 
   let failWork!: (failure: Error) => void;
   const slow = Promise.withResolvers<never>();
   const slowEnd = awaitedLater(slow.promise);
-  const slowWork = awaitedLater(
-    owner.acquire(() => slowEnd, "ends by itself", "the slow work")
+  const slowWork = owner.acquire(
+    () => slowEnd,
+    "ends by itself",
+    "the slow work"
   );
   const arriving = awaitedLater(
     owner.wait(owner.gate().arrived, "TIERED_ARRIVAL", {
@@ -380,7 +384,12 @@ it("reports the failure of a step's work, and of the work an arrival waited on, 
       ],
     })
   );
-  await expect(slowWork).rejects.toBe(slowLate);
+  await expect(
+    outer.wait(
+      outer.observe(slowWork, "the late end of the acquisition"),
+      "TIERED_LATE_END"
+    )
+  ).rejects.toBe(slowLate);
 });
 
 // 단계가 돌려준 것은 상한 있는 기다림이라 기대한 실패로 받지 않는다: 받으면 그 일의 실패를 정리가 알리지 않게 된다.
@@ -747,8 +756,8 @@ it("takes the signal of a step's work only with its cancellation declared", asyn
   ).toBe("done");
   expect(
     await owner.within(
+      // @ts-expect-error 신호를 받지 않는 시작에는 멈출 것이 없다.
       owner.acquire(async () => "started", "ends by itself", "a start", {
-        // @ts-expect-error 신호를 받지 않는 시작에는 멈출 것이 없다.
         cancel: { endMs: stageTierMs.step },
       }),
       "TIERED_ACQUIRED"
@@ -771,10 +780,13 @@ it("still releases what it confirmed when another acquisition does not end, and 
     "TIERED_ACQUIRED"
   );
   const stuck = Promise.withResolvers<string>();
-  const stuckStart = awaitedLater(
-    owner.acquire(() => stuck.promise, "ends by itself", "a stuck start", {
+  const stuckStart = owner.acquire(
+    () => stuck.promise,
+    "ends by itself",
+    "a stuck start",
+    {
       cap: 1_000,
-    })
+    }
   );
   const cleaning = awaitedLater(finish("passed"));
   clock.advance(1_000);
@@ -787,7 +799,12 @@ it("still releases what it confirmed when another acquisition does not end, and 
   );
   expect(released).toHaveBeenCalledOnce();
   stuck.resolve("late");
-  expect(await stuckStart).toBe("late");
+  expect(
+    await outer.wait(
+      outer.observe(stuckStart, "the late end of the acquisition"),
+      "TIERED_LATE_END"
+    )
+  ).toBe("late");
 });
 
 it("fails a release that does not end within its release cap, naming only the stage still waiting, and still runs the earlier ones", async () => {
@@ -1021,13 +1038,11 @@ it("removes the folders an acquisition names together, and keeps every folder wh
   const keeping = opened();
   keeping.owner.adopt(kept);
   const stuck = Promise.withResolvers<void>();
-  const stuckStart = awaitedLater(
-    keeping.owner.acquire(
-      () => stuck.promise,
-      "ends by itself",
-      "a program using the folder",
-      { cap: 1_000 }
-    )
+  const stuckStart = keeping.owner.acquire(
+    () => stuck.promise,
+    "ends by itself",
+    "a program using the folder",
+    { cap: 1_000 }
   );
   const cleaning = awaitedLater(keeping.finish("passed"));
   keeping.clock.advance(1_000);
@@ -1036,7 +1051,10 @@ it("removes the folders an acquisition names together, and keeps every folder wh
   );
   expect(entryState(kept)).toBe("present");
   stuck.resolve();
-  await stuckStart;
+  await outer.wait(
+    outer.observe(stuckStart, "the late end of the acquisition"),
+    "TIERED_LATE_END"
+  );
 });
 
 it("refuses at registration a cap above the boot stage that cannot be cancelled", async () => {
@@ -1106,9 +1124,12 @@ it("does not count the judgement of a start that has already been acquired", asy
   const { owner, finish } = opened();
   const runs = Array.from({ length: 9 }, (_, index) => `run ${index + 1}`);
   for (const what of runs)
-    await owner.acquire(async () => "ended", "ends by itself", what, {
-      failedStart: async () => undefined,
-    });
+    await owner.within(
+      owner.acquire(async () => "ended", "ends by itself", what, {
+        failedStart: async () => undefined,
+      }),
+      "TIERED_ACQUIRED"
+    );
   await finish("passed");
 });
 
@@ -1321,18 +1342,16 @@ it("counts the judgement of a start that is still starting or was refused", asyn
   const { owner, finish } = opened();
   const judged = { failedStart: async () => undefined };
   // 정리가 멈출 때까지 시작 중이다: 기대가 어긋나도 정리가 그 끝을 기다리다 멈추지 않는다.
-  const stillStarting = awaitedLater(
-    owner.acquire(
-      (signal) =>
-        new Promise<string>((_, reject) =>
-          signal.addEventListener("abort", () => reject(signal.reason), {
-            once: true,
-          })
-        ),
-      "ends by itself",
-      "a start still starting",
-      { ...judged, cancel: { endMs: 30_000 } }
-    )
+  const stillStarting = owner.acquire(
+    (signal) =>
+      new Promise<string>((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        })
+      ),
+    "ends by itself",
+    "a start still starting",
+    { ...judged, cancel: { endMs: 30_000 } }
   );
   const refused = owner.acquire(
     async () => {
@@ -1345,7 +1364,10 @@ it("counts the judgement of a start that is still starting or was refused", asyn
   await owner.rejection(refused, "TIERED_ACQUIRED");
   const runs = Array.from({ length: 6 }, (_, index) => `run ${index + 1}`);
   for (const what of runs)
-    await owner.acquire(async () => "ended", "ends by itself", what, judged);
+    await owner.within(
+      owner.acquire(async () => "ended", "ends by itself", what, judged),
+      "TIERED_ACQUIRED"
+    );
   const start = vi.fn(async () => "ended");
   expect(() =>
     owner.acquire(start, "ends by itself", "one start too many", {
@@ -1374,9 +1396,12 @@ it("counts the judgement of a start that is still starting or was refused", asyn
   );
   expect(start).not.toHaveBeenCalled();
   await finish("passed");
-  await expect(stillStarting).rejects.toEqual(
-    failureOf(TestResourceFailure, { code: "CLOSED" })
-  );
+  await expect(
+    outer.wait(
+      outer.observe(stillStarting, "the late end of the acquisition"),
+      "TIERED_LATE_END"
+    )
+  ).rejects.toEqual(failureOf(TestResourceFailure, { code: "CLOSED" }));
 });
 
 it("counts the longest independent release instead of the ordered ones when it is longer", async () => {
@@ -1453,15 +1478,13 @@ it("refuses at its registration an acquisition whose cap is longer than the test
 it("waits for an acquisition before ending it only up to its cap", async () => {
   const { clock, owner, finish } = opened();
   const stuck = Promise.withResolvers<string>();
-  const acquiring = awaitedLater(
-    owner.acquire(
-      () => stuck.promise,
-      async () => undefined,
-      "a slow server",
-      {
-        cap: 1_000,
-      }
-    )
+  const acquiring = owner.acquire(
+    () => stuck.promise,
+    async () => undefined,
+    "a slow server",
+    {
+      cap: 1_000,
+    }
   );
   const ending = awaitedLater(owner.end(acquiring));
   clock.advance(1_000);
@@ -1473,7 +1496,7 @@ it("waits for an acquisition before ending it only up to its cap", async () => {
     })
   );
   stuck.resolve("server");
-  await acquiring;
+  await owner.within(acquiring, "TIERED_ACQUIRED");
   await finish("failed");
 });
 
@@ -1551,17 +1574,8 @@ it("names what the test was waiting for and every acquisition still in progress 
     "the waited start",
     { cap: 60_000 }
   );
-  const others = awaitedLater(
-    Promise.all(
-      Array.from({ length: 20 }, (_, at) =>
-        owner.acquire(
-          async () => stuck.promise,
-          "ends by itself",
-          `start ${at}`
-        )
-      )
-    )
-  );
+  for (let at = 0; at < 20; at++)
+    owner.acquire(async () => stuck.promise, "ends by itself", `start ${at}`);
   const waiting = awaitedLater(owner.within(waited, "TIERED_ACQUIRED"));
   clock.advance(60_000);
   const failure = await waiting.then(
@@ -1581,7 +1595,6 @@ it("names what the test was waiting for and every acquisition still in progress 
     ],
   });
   stuck.resolve("started");
-  await others;
   await finish("failed");
 });
 
@@ -1759,6 +1772,42 @@ it.each<{
     await finish("passed");
   }
 );
+
+it("gives each asynchronous acquisition its own frozen value that is not a promise, and a synchronous one its value", async () => {
+  const { owner, finish } = opened();
+  const start = async () => "started";
+  const first = owner.acquire(start, "ends by itself", "the first start");
+  const second = owner.acquire(start, "ends by itself", "the second start");
+  // @ts-expect-error 획득은 Promise가 아니라 소유자의 기다림만 그 끝을 본다.
+  expect(first.then).toBeUndefined();
+  expect(Object.isFrozen(first)).toBe(true);
+  expect(first).not.toBe(second);
+  const value = { name: "a program" };
+  expect(
+    owner.acquire(() => value, "ends by itself", "a synchronous start")
+  ).toBe(value);
+  expect(await owner.within(first, "TIERED_ACQUIRED")).toBe("started");
+  await finish("passed");
+});
+
+it("lets another owner see the failure of an acquisition, which its own cleanup still reports", async () => {
+  const { owner, finish } = opened();
+  const failure = new Error("the start failed");
+  const refused = owner.acquire(
+    () => Promise.reject(failure),
+    "ends by itself",
+    "the refused start"
+  );
+  await expect(
+    outer.wait(outer.observe(refused, "the refused start"), "TIERED_ARRIVAL")
+  ).rejects.toBe(failure);
+  await expect(finish("passed")).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "the refused start" },
+      cause: sameAs(failure),
+    })
+  );
+});
 
 it("does not take an acquisition or an observation of an earlier round as its own", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "quick");
@@ -2272,18 +2321,16 @@ it("refuses to reopen a round under test when the outer cleanup has no room left
   });
   await tested.finish("passed");
   // 시작 중인 획득만 끝 확인을 정리에 남긴다: 정리가 멈출 때 그 시작도 멈춘다.
-  const starting = awaitedLater(
-    outerRounds.owner.acquire(
-      (signal) =>
-        new Promise<string>((_, reject) =>
-          signal.addEventListener("abort", () => reject(signal.reason), {
-            once: true,
-          })
-        ),
-      release,
-      "an outer client",
-      { releaseCap: 65_000, cancel: { endMs: 30_000 } }
-    )
+  const starting = outerRounds.owner.acquire(
+    (signal) =>
+      new Promise<string>((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        })
+      ),
+    release,
+    "an outer client",
+    { releaseCap: 65_000, cancel: { endMs: 30_000 } }
   );
   expect(() => tested.open()).toThrow(
     failureOf(TestResourceMisuse, {
@@ -2302,9 +2349,12 @@ it("refuses to reopen a round under test when the outer cleanup has no room left
     })
   );
   await outerRounds.finish("passed");
-  await expect(starting).rejects.toEqual(
-    failureOf(TestResourceFailure, { code: "CLOSED" })
-  );
+  await expect(
+    outer.wait(
+      outer.observe(starting, "the late end of the acquisition"),
+      "TIERED_LATE_END"
+    )
+  ).rejects.toEqual(failureOf(TestResourceFailure, { code: "CLOSED" }));
 });
 
 it("keeps releasing the outer owner when a nested round fails to close", async () => {
@@ -2897,7 +2947,14 @@ it("keeps each cancelled acquisition that did not end as its own failure of the 
   });
   expect(entryState(folder)).toBe("present");
   ignored.resolve();
-  await Promise.all(held);
+  await Promise.all(
+    held.map((start) =>
+      outer.wait(
+        outer.observe(start, "the late end of a held start"),
+        "TIERED_LATE_END"
+      )
+    )
+  );
 });
 
 it("keeps removing the folders of earlier acquisitions when listing the folders of a later one fails", async () => {
@@ -2993,21 +3050,19 @@ it.each([
         throw new Error("the start did not run");
       },
     };
-    const kept = awaitedLater(
-      owner.acquire(
-        (signal) =>
-          new Promise<void>((resolve, reject) => {
-            control.end = (failure) =>
-              failure === undefined ? resolve() : reject(failure);
-            if (abort)
-              signal.addEventListener("abort", () => reject(abort(signal)), {
-                once: true,
-              });
-          }),
-        "ends by itself",
-        "a held start",
-        { cancel: { endMs: 1_000 } }
-      )
+    const kept = owner.acquire(
+      (signal) =>
+        new Promise<void>((resolve, reject) => {
+          control.end = (failure) =>
+            failure === undefined ? resolve() : reject(failure);
+          if (abort)
+            signal.addEventListener("abort", () => reject(abort(signal)), {
+              once: true,
+            });
+        }),
+      "ends by itself",
+      "a held start",
+      { cancel: { endMs: 1_000 } }
     );
     const cleaning = awaitedLater(finish("passed"));
     if (abort === undefined) clock.advance(1_000);
@@ -3015,8 +3070,18 @@ it.each([
     else await expect(cleaning).rejects.toEqual(cleanup);
     control.end(rejectAfter);
     if (rejectAfter) await lateArrived();
-    if (start === undefined) await kept;
-    else await expect(kept).rejects.toEqual(start);
+    if (start === undefined)
+      await outer.wait(
+        outer.observe(kept, "the late end of the acquisition"),
+        "TIERED_LATE_END"
+      );
+    else
+      await expect(
+        outer.wait(
+          outer.observe(kept, "the late end of the acquisition"),
+          "TIERED_LATE_END"
+        )
+      ).rejects.toEqual(start);
     expect(late.mock.calls).toEqual(expectedLate);
   }
 );
@@ -3032,26 +3097,27 @@ it("neither releases nor judges an acquisition that ended only after its confirm
   const quick = Promise.withResolvers<string>();
   const slow = Promise.withResolvers<string>();
   const released = vi.fn<() => void>();
-  const quickStart = awaitedLater(
-    owner.acquire(
-      () => quick.promise,
-      async () => {
-        released();
-      },
-      "the quick start",
-      { cap: 1 }
-    )
+  const quickStart = owner.acquire(
+    () => quick.promise,
+    async () => {
+      released();
+    },
+    "the quick start",
+    { cap: 1 }
   );
   const refusing = Promise.withResolvers<never>();
   const refused = awaitedLater(refusing.promise);
   const judged = vi.fn<() => void>();
-  const refusedStart = awaitedLater(
-    owner.acquire(() => refused, "ends by itself", "the refused start", {
+  const refusedStart = owner.acquire(
+    () => refused,
+    "ends by itself",
+    "the refused start",
+    {
       cap: 1,
       failedStart: async () => {
         judged();
       },
-    })
+    }
   );
   const making = Promise.withResolvers<void>();
   const lateFolder = outer.observe(
@@ -3066,20 +3132,28 @@ it("neither releases nor judges an acquisition that ended only after its confirm
     ),
     "the late folder"
   );
-  const slowStart = awaitedLater(
-    owner.acquire(
-      () => slow.promise,
-      async () => undefined,
-      "the slow start"
-    )
+  const slowStart = owner.acquire(
+    () => slow.promise,
+    async () => undefined,
+    "the slow start"
   );
   const cleaning = awaitedLater(finish("passed"));
   clock.advance(1);
   quick.resolve("the quick resource");
-  expect(await quickStart).toBe("the quick resource");
+  expect(
+    await outer.wait(
+      outer.observe(quickStart, "the late end of the acquisition"),
+      "TIERED_LATE_END"
+    )
+  ).toBe("the quick resource");
   const refusal = new Error("the start failed late");
   refusing.reject(refusal);
-  await expect(refusedStart).rejects.toBe(refusal);
+  await expect(
+    outer.wait(
+      outer.observe(refusedStart, "the late end of the acquisition"),
+      "TIERED_LATE_END"
+    )
+  ).rejects.toBe(refusal);
   making.resolve();
   const madeLate = await outer.wait(lateFolder, "TIERED_LATE_FOLDER");
   slow.resolve("the slow resource");
@@ -3093,7 +3167,12 @@ it("neither releases nor judges an acquisition that ended only after its confirm
       errors: [unconfirmed, unconfirmed, unconfirmed],
     })
   );
-  expect(await slowStart).toBe("the slow resource");
+  expect(
+    await outer.wait(
+      outer.observe(slowStart, "the late end of the acquisition"),
+      "TIERED_LATE_END"
+    )
+  ).toBe("the slow resource");
   expect(released).not.toHaveBeenCalled();
   expect(judged).not.toHaveBeenCalled();
   expect(late.mock.calls).toEqual([
@@ -3156,14 +3235,12 @@ it("sends a release that fails after its limit to the late failures, without jud
 it("fails an arrival wait with the failure of the work it waits on when that work fails first, and reports it at the cleanup", async () => {
   const { owner, finish } = opened();
   const failure = new Error("the work failed before the gate");
-  const work = awaitedLater(
-    owner.acquire(
-      async () => {
-        throw failure;
-      },
-      "ends by itself",
-      "the failing work"
-    )
+  const work = owner.acquire(
+    async () => {
+      throw failure;
+    },
+    "ends by itself",
+    "the failing work"
   );
   await expect(
     owner.wait(owner.gate().arrived, "TIERED_ARRIVAL", { unless: work })
@@ -3174,5 +3251,10 @@ it("fails an arrival wait with the failure of the work it waits on when that wor
       cause: sameAs(failure),
     })
   );
-  await expect(work).rejects.toBe(failure);
+  await expect(
+    outer.wait(
+      outer.observe(work, "the late end of the acquisition"),
+      "TIERED_LATE_END"
+    )
+  ).rejects.toBe(failure);
 });

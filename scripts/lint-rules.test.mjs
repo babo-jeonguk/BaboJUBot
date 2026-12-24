@@ -2520,6 +2520,35 @@ test("tests may not leave a promise unawaited, drop it with void, or hand an asy
     }
 });
 
+// 획득은 Promise가 아니어서 그냥 기다리면 바로 지나간다. 그 끝은 소유자의 기다림만 본다.
+test("test code may not await an owner's acquisition except through the owner", async () => {
+  const rules = ["@typescript-eslint/await-thenable"];
+  const head = `import { testFolders } from "@babojubot/process/testing";\nconst owner = testFolders({ tier: "quick" });\nconst started = owner.acquire(async () => "up", "ends by itself", "a start");\n`;
+  for (const place of onDiskTypeScript) {
+    for (const [code, kind] of [
+      [`await started;\n`, "await"],
+      [`await Promise.all([started]);\n`, "invalidPromiseAggregatorInput"],
+      [`await Promise.race([started]);\n`, "invalidPromiseAggregatorInput"],
+    ])
+      await reportedAs(
+        head + code,
+        place,
+        rules,
+        [diagnostic("@typescript-eslint/await-thenable", kind)],
+        `${place}: ${code}`
+      );
+    assert.deepEqual(
+      await idsOf(
+        `${head}await Promise.all([owner.within(started, "STARTED")]);\n`,
+        place,
+        rules
+      ),
+      [],
+      place
+    );
+  }
+});
+
 test("tests may await, return, collect or later await a promise and hand failures of a fake server back to its caller", async () => {
   const allowed = [
     `await expect(reply).resolves.toBe(1);\nawait expect.poll(() => 1).toBe(1);\nawait work();\n`,
@@ -3185,15 +3214,6 @@ test("tests may not make a promise, wait for something else and only then wait f
         [],
         `${place}: ${code}`
       );
-  // 저장소에서 선언한 메서드가 Promise 타입으로 받는 인자도 같다.
-  assert.deepEqual(
-    await idsOf(
-      `import { testFolders } from "@babojubot/process/testing";\ndeclare function work(): Promise<void>;\nconst owner = testFolders();\nconst held = work();\nawait owner.within(held, 10, "the held work");\nawait work();\n`,
-      "apps/server/test/main.test.ts",
-      markRules
-    ),
-    []
-  );
   // 저장소의 도움이 Promise 타입으로 받는 인자는 어느 자리든 넘긴 것이다. 그 도움은 자기 파일에서 같은 검사를 받는다.
   assert.deepEqual(
     await idsOf(
@@ -3644,39 +3664,12 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
       );
 });
 
-test("a marked promise counts as awaited by the first argument of a repository helper's method, and only there", async () => {
-  const place = "apps/server/test/main.test.ts";
-  // 타입 정보를 쓰는 규칙과 함께 걸어 실제 lint처럼 타입 정보가 있는 자리로 검사한다(표시한 Promise라 그 규칙은 짚지 않는다).
-  const rules = [...laterRules, ...markRules];
-  const head = `${laterImport}import { testFolders } from "@babojubot/process/testing";\ndeclare function work(): Promise<void>;\nconst owner = testFolders();\nconst later = awaitedLater(work());\nawait work();\n`;
-  assert.deepEqual(
-    await idsOf(
-      `${head}await owner.within(later, 10, "the held work did not end");\n`,
-      place,
-      rules
-    ),
-    []
-  );
-  assert.deepEqual(
-    await idsOf(
-      `${head}await owner.gate().arrived(10, "the hold was not reached", later);\n`,
-      place,
-      rules
-    ),
-    [diagnostic("tests/no-unawaited-later", "notAwaited")]
-  );
-});
-
 test("a marked promise counts as awaited in the first argument array of a repository helper declared to take Promises, and only there", async () => {
   const place = "apps/server/test/main.test.ts";
   const rules = [...laterRules, ...markRules];
-  const head = `${laterImport}import { testFolders } from "@babojubot/process/testing";\nimport { combinedFailure } from "@babojubot/contracts";\nimport { allOwned } from "./support.ts";\ndeclare function work(): Promise<void>;\nconst owner = testFolders();\nconst later = awaitedLater(work());\nconst other = awaitedLater(work());\nawait work();\n`;
+  const head = `${laterImport}import { combinedFailure } from "@babojubot/contracts";\nimport { allOwned } from "./support.ts";\ndeclare function work(): Promise<void>;\nconst later = awaitedLater(work());\nconst other = awaitedLater(work());\nawait work();\n`;
   assert.deepEqual(
-    await idsOf(
-      `${head}await allOwned([owner.within(later, 10, "late"), owner.within(other, 10, "late")]);\n`,
-      place,
-      rules
-    ),
+    await idsOf(`${head}await allOwned([later, other]);\n`, place, rules),
     []
   );
   for (const code of [
