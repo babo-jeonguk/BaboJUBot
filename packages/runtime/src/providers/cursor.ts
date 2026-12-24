@@ -134,6 +134,7 @@ export function createCursorProvider(options: {
           args: ["acp"],
           env: env(),
           clientCapabilityMeta: cursorClientCapabilityMeta,
+          ...(options.clock && { clock: options.clock }),
         },
         model === request.model ? request : { ...request, model },
         control

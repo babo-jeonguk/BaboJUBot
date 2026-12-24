@@ -13,13 +13,10 @@ import {
   remainingOf,
 } from "./json-rpc-connection.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
-import { probeTimeoutMs, runEndMs, startupLimitMs } from "./process.ts";
+import { probeTimeoutMs, startupLimitMs } from "./process.ts";
 import { readModelList } from "./read-model-list.ts";
 import { record } from "./record.ts";
 
-export const cancelGraceMs = 3_000;
-/** ACP 프로그램(cursor·kiro·grok) 실행이 멈춘 뒤 돌아오기까지: 취소를 알린 뒤의 유예(`cancelGraceMs`)와 실행 시도의 끝. */
-export const acpRunEndMs = cancelGraceMs + runEndMs;
 const jsonRpcInvalidParams = -32602;
 
 const acpFailed = (
@@ -214,11 +211,11 @@ export type AcpSessionOptions = {
   args: readonly string[];
   env: NodeJS.ProcessEnv;
   clientCapabilityMeta?: Record<string, unknown>;
+  clock?: Clock;
 };
 
 export type AcpModelProbeOptions = AcpSessionOptions & {
   catalogExtensionMethod?: string;
-  clock?: Clock;
 };
 
 export async function runAcpSession(
@@ -269,7 +266,6 @@ export async function runAcpSession(
     let configOptions: unknown[] | undefined;
     let prompting = false;
     let startup: ReturnType<typeof setTimeout> | undefined;
-    let ending: ReturnType<typeof setTimeout> | undefined;
 
     const conn = openAcpConnection({
       stateDir: folders.connection,
@@ -277,6 +273,7 @@ export async function runAcpSession(
       args: [...options.args],
       cwd,
       env: options.env,
+      ...(options.clock && { clock: options.clock }),
       clientCapabilityMeta: options.clientCapabilityMeta,
       onSessionUpdate: (params) => {
         const update = record(params.update);
@@ -291,11 +288,8 @@ export async function runAcpSession(
       allowsTools: () => !control.signal.aborted,
     });
     const cancel = () => {
-      if (activeSessionId && prompting) {
-        if (conn.cancel(activeSessionId))
-          ending ??= setTimeout(() => conn.close(), cancelGraceMs);
-        else conn.close();
-      } else conn.close();
+      if (activeSessionId && prompting) conn.cancel(activeSessionId);
+      else conn.close();
     };
     control.signal.addEventListener("abort", cancel, { once: true });
     startup = setTimeout(() => conn.close(), startupLimitMs);
@@ -433,7 +427,6 @@ export async function runAcpSession(
       control.signal.removeEventListener("abort", cancel);
       conn.close();
       done = await conn.done;
-      if (ending) clearTimeout(ending);
     }
     if (control.signal.aborted)
       return { ...acpFailed(null), stopReason: "cancelled" };

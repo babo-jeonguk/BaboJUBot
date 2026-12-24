@@ -1,7 +1,9 @@
 import { access, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import type { Clock } from "@babojubot/process";
 import { acquireListener } from "@babojubot/process/test-cleanup";
+import { manualClock } from "@babojubot/process/test-support";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -9,6 +11,7 @@ import {
   readRecordedFrames,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
+import { cancelGraceMs } from "./acp-connection.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { request, required, antigravityCallLimits } from "./test-support.ts";
@@ -107,18 +110,27 @@ async function run(
   return { result, root };
 }
 /** 프로그램이 받은 프레임을 남긴다. */
-async function runPeer(body: string[], signal = new AbortController().signal) {
+async function runPeer(
+  body: string[],
+  {
+    signal = new AbortController().signal,
+    afterClose,
+    clock,
+  }: { signal?: AbortSignal; afterClose?: string; clock?: Clock } = {}
+) {
   const root = await folders.within(
     folders.make("agy-peer-"),
     "AGY_ACP_FOLDER"
   );
   const { script, logFile } = await writeRecordingAcpPeer(folders, root, {
     body: body.join("\n"),
+    ...(afterClose && { afterClose }),
   });
   const result = await folders.within(
     createAntigravityProvider({
       dataDir: root,
       command: [process.execPath, script],
+      ...(clock && { clock }),
     }).adapter.execute(
       { ...request(), workspace: acpWorkspace(root) },
       { signal, emit: async () => {} }
@@ -492,32 +504,43 @@ describe("requests from the program", () => {
     expect(result).toMatchObject({ stopReason: "completed" });
   });
 
-  it("answers a permission request with cancelled once the run was cancelled", async () => {
-    const stop = new AbortController();
-    const gate = await acquireListener(
+  /** 프로그램이 이 주소를 부르면 `onHit`를 하고 답한다. */
+  const trigger = async (onHit: () => void) => {
+    const server = await acquireListener(
       folders,
       () =>
         http.createServer((_request, response) => {
-          stop.abort();
+          onHit();
           response.end();
         }),
       { port: 0, host: "127.0.0.1" },
-      "the cancel trigger server"
+      "a trigger the program calls"
     );
-    const address = gate.address();
+    const address = server.address();
     if (!address || typeof address === "string")
-      throw new Error("the cancel trigger server has no port");
+      throw new Error("the trigger server has no port");
+    return `await fetch('http://127.0.0.1:${address.port}/');`;
+  };
+  const late = `out(${JSON.stringify({ id: "late", ...permission("allow_once") })});`;
+  const lastAnswer = `out({ id: promptId, result: { stopReason: 'cancelled', usage: ${JSON.stringify(sentUsage)} } });`;
+  const cancelledPeer = (stop: string, onCancel: string) => [
+    "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+    "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'saved' } });",
+    `  else if (msg.method === 'session/prompt') { promptId = msg.id; ${stop} }`,
+    `  else if (msg.method === 'session/cancel') { ${onCancel} }`,
+  ];
+
+  it("refuses a permission and still takes the answer while the grace after a cancel runs", async () => {
+    const cancel = new AbortController();
+    // 시험이 움직이지 않으므로 유예는 지나지 않는다.
+    const clock = manualClock();
+    const stop = await trigger(() => cancel.abort());
     const { result, received } = await runPeer(
       [
-        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
-        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'saved' } });",
-        "  else if (msg.method === 'session/prompt') {",
-        "    promptId = msg.id;",
-        `    await fetch('http://127.0.0.1:${address.port}/');`,
-        `  } else if (msg.method === 'session/cancel') out(${JSON.stringify({ id: "late", ...permission("allow_once") })});`,
-        `  else if (msg.id === 'late') out({ id: promptId, result: { stopReason: 'cancelled', usage: ${JSON.stringify(sentUsage)} } });`,
+        ...cancelledPeer(stop, late),
+        `  else if (msg.id === 'late') ${lastAnswer}`,
       ],
-      stop.signal
+      { signal: cancel.signal, clock }
     );
     expect(received.at(-1)).toEqual({
       jsonrpc: "2.0",
@@ -526,6 +549,33 @@ describe("requests from the program", () => {
     });
     // 사용량은 취소를 알린 뒤 온 본 요청의 답에만 있다.
     expect(result).toMatchObject({ stopReason: "cancelled", usage: readUsage });
+    expect(clock.scheduled()).toEqual([]);
+  });
+
+  it("closes when the grace after a cancel runs out, and uses nothing that comes later", async () => {
+    const cancel = new AbortController();
+    const clock = manualClock();
+    const stop = await trigger(() => cancel.abort());
+    let limits: number[] = [];
+    // 프로그램이 취소를 받고 답을 붙잡은 때에 유예를 지나게 한다.
+    const passGrace = await trigger(() => {
+      limits = clock.scheduled();
+      clock.advance(cancelGraceMs);
+    });
+    const { result, received } = await runPeer(cancelledPeer(stop, passGrace), {
+      signal: cancel.signal,
+      clock,
+      afterClose: `${late} ${lastAnswer} appendFileSync(logFile, '{"method":"answered late"}\\n');`,
+    });
+    expect(limits).toEqual([cancelGraceMs]);
+    expect(received.map(({ method }) => method)).toEqual([
+      "initialize",
+      "session/new",
+      "session/prompt",
+      "session/cancel",
+      "answered late",
+    ]);
+    expect(result).toMatchObject({ stopReason: "cancelled", usage: null });
   });
 });
 

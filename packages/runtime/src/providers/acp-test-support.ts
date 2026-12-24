@@ -6,11 +6,8 @@ import type {
   RunResult,
 } from "@babojubot/contracts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
-import {
-  acpRunEndMs,
-  runAcpSession,
-  type AcpSessionOptions,
-} from "./acp-session.ts";
+import { acpRunEndMs } from "./acp-connection.ts";
+import { runAcpSession, type AcpSessionOptions } from "./acp-session.ts";
 import { record } from "./record.ts";
 import { request } from "./test-support.ts";
 import type { OwnedProvider } from "./test-folders.ts";

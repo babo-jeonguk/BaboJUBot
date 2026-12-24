@@ -24,10 +24,9 @@ import {
   usageAmount,
 } from "@babojubot/contracts";
 import { providerUsage } from "./usage.ts";
-import { TreeLaunchRefused } from "@babojubot/process";
+import { TreeLaunchRefused, type Clock } from "@babojubot/process";
 import {
   probeTimeoutMs,
-  runEndMs,
   startupLimitMs,
   commandFor,
   providerEnvironment,
@@ -60,9 +59,6 @@ import { fileLogin } from "./file-login.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { record } from "./record.ts";
 import { attemptFolder, type AttemptFolder } from "./attempt-folder.ts";
-export const cancelGraceMs = 3_000;
-/** Antigravity 실행이 멈춘 뒤 돌아오기까지: 취소를 알린 뒤의 유예(`cancelGraceMs`)와 실행 시도의 끝. */
-export const antigravityRunEndMs = cancelGraceMs + runEndMs;
 const relayFailure =
   "인증 중계가 연결의 로그인을 쓰지 못해 실행을 끝냈습니다. 로그인을 확인한 뒤 다시 실행하세요.";
 export const antigravityRelayProfile: RelayProfile = {
@@ -203,6 +199,7 @@ export function createAntigravityProvider(options: {
   container?: ContainerSettings;
   /** 시험·합성 검증이 상류를 바꾸고 검증 여부를 정한다. 제품은 기본값(공식 상류, 검증됨)을 쓴다. */
   relay?: { upstream?: string; verified?: boolean };
+  clock?: Clock;
 }): ProviderConnection {
   const connectionId = options.id ?? "antigravity";
   const command = options.command ?? commandFor(connectionId, "agy");
@@ -458,6 +455,7 @@ export function createAntigravityProvider(options: {
                 : {}),
             },
             container,
+            ...(options.clock && { clock: options.clock }),
             // 명령 허락을 묻지 않게 띄우지만, 물으면 멈추지 않은 실행만 허락한다.
             allowsTools: () => !runControl.signal.aborted,
             onSessionUpdate: (params) => {
@@ -479,12 +477,9 @@ export function createAntigravityProvider(options: {
       users.add(connection.usersEnded);
       users.close();
       const startup = setTimeout(() => connection.close(), startupLimitMs);
-      let ending: ReturnType<typeof setTimeout> | undefined;
       const cancel = () => {
-        if (sessionId && prompting) {
-          connection.cancel(sessionId);
-          ending ??= setTimeout(() => connection.close(), cancelGraceMs);
-        } else connection.close();
+        if (sessionId && prompting) connection.cancel(sessionId);
+        else connection.close();
       };
       runControl.signal.addEventListener("abort", cancel, { once: true });
       let outcome: Record<string, unknown> | undefined,
@@ -570,7 +565,6 @@ export function createAntigravityProvider(options: {
         clearTimeout(startup);
         connection.close();
         await connection.done;
-        clearTimeout(ending);
         runControl.signal.removeEventListener("abort", cancel);
       }
       const usage = outcome?.usage

@@ -4,6 +4,7 @@ import type {
   ProviderConnection,
   ProviderReadinessCheck,
 } from "@babojubot/contracts";
+import type { Clock } from "@babojubot/process";
 import { record } from "./record.ts";
 import {
   commandFor,
@@ -113,6 +114,7 @@ export function createKiroProvider(options: {
   command?: readonly [string, ...string[]];
   id?: string;
   label?: string;
+  clock?: Clock;
 }): ProviderConnection {
   const connectionId = options.id ?? "kiro";
   const command = options.command ?? commandFor(connectionId, "kiro-cli");
@@ -194,6 +196,7 @@ export function createKiroProvider(options: {
           // `--agent-engine`과 `--auth-method`는 Kiro CLI 기본값(v3·cli)을 그대로 따라 특정 버전에 묶지 않는다.
           args: ["acp"],
           env: env(),
+          ...(options.clock && { clock: options.clock }),
         },
         request,
         control

@@ -1,5 +1,6 @@
 import os from "node:os";
 import type { ProviderConnection } from "@babojubot/contracts";
+import type { Clock } from "@babojubot/process";
 import {
   commandFor,
   probeEnding,
@@ -22,6 +23,7 @@ export function createGrokProvider(options: {
   command?: readonly [string, ...string[]];
   id?: string;
   label?: string;
+  clock?: Clock;
 }): ProviderConnection {
   const connectionId = options.id ?? "grok";
   const command = options.command ?? commandFor(connectionId, "grok");
@@ -78,6 +80,7 @@ export function createGrokProvider(options: {
           // `--no-leader`는 공유 리더 데몬에 붙지 않고 독립 프로세스로 띄워 감독 실행기가 트리 수명을 소유하게 한다.
           args: ["agent", "--no-leader", "stdio"],
           env: env(),
+          ...(options.clock && { clock: options.clock }),
         },
         request,
         control
