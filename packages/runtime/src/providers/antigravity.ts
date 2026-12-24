@@ -56,6 +56,7 @@ import { publishCallPlans, type CallPlan } from "./call-plans.ts";
 import { gatheringUsers, grantDrained, type CallUsers } from "./users-ended.ts";
 import { providerDestinations } from "./destinations.ts";
 import { fileLogin } from "./file-login.ts";
+import { ProbeFailure, programMissing } from "./probe-failure.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { record } from "./record.ts";
 import { attemptFolder, type AttemptFolder } from "./attempt-folder.ts";
@@ -301,16 +302,13 @@ export function createAntigravityProvider(options: {
       try {
         await probe(["models"], signal);
         return { status: "ready", reason: null };
-      } catch (e) {
-        const error = e as NodeJS.ErrnoException & {
-          stdout?: string;
-          stderr?: string;
-        };
-        if (error.code === "ENOENT")
+      } catch (error) {
+        if (programMissing(error))
           return { status: "not_ready", reason: "program_missing" };
+        const { stdout, stderr } = ProbeFailure.printedBy(error);
         return {
           status: "not_ready",
-          reason: saysLoginProblem(`${error.stdout ?? ""}${error.stderr ?? ""}`)
+          reason: saysLoginProblem(`${stdout}${stderr}`)
             ? "product_login_missing"
             : "check_failed",
         };

@@ -34,9 +34,9 @@ import {
   saysLoginProblem,
   commandFor,
   providerEnvironment,
-  probeEnding,
   runProbe,
 } from "./process.ts";
+import { probeEnding, probeExitCode, programMissing } from "./probe-failure.ts";
 import { startProcess } from "./start-process.ts";
 import type { ContainerSettings } from "./container.ts";
 import {
@@ -276,10 +276,9 @@ export function createClaudeProvider(
           });
           return { status: "unknown", reason: "credentials_unverified" };
         } catch (error) {
-          const failure = error as { code?: unknown };
-          if (failure.code === "ENOENT")
+          if (programMissing(error))
             return { status: "not_ready", reason: "program_missing" };
-          if (failure.code === 1)
+          if (probeExitCode(error) === 1)
             return { status: "not_ready", reason: "product_login_missing" };
           console.warn(
             `[provider] the ${id} readiness check failed (${probeEnding(error)})`

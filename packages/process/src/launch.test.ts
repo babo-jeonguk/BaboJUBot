@@ -910,7 +910,14 @@ describe("launchTree without a supervisor", () => {
 describe("runTree", () => {
   // 실행은 시험의 소유자가 얻고, 본문은 실행의 상한과 그 뒤 끝(`treeRunEndCapMs`)을 더한 만큼 기다린다. 본문이 먼저 실패하면 정리가 실행을 끄고
   // 그 끝을 확인한다. runTree 자신의 계약 시험이라 `ownedTreeRun`(실패를 던지는 공용 입구) 대신 원시 입구로 날 결과(`stopped` 등)를 본다.
-  const run = (script: string, limitMs = treeRunLimitMs, clock?: Clock) =>
+  const run = (
+    script: string,
+    {
+      overflow = "stop",
+      clock,
+    }: { overflow?: "stop" | "truncate"; clock?: Clock } = {},
+    limitMs = treeRunLimitMs
+  ) =>
     owner.within(
       acquireRun(
         owner,
@@ -923,7 +930,7 @@ describe("runTree", () => {
             limitMs,
             signal,
             maxOutputBytes: 1024,
-            overflow: "stop",
+            overflow,
             clock,
           }),
         "a tree run",
@@ -958,8 +965,7 @@ lines.on("line", (line) => {
     const running = awaitedLater(
       run(
         `${lifelines.hold(leader)} ${child(stubborn, '{ stdio: "ignore", detached: true }', ignoreTerm)} ${ignoreTerm} ${keep}`,
-        treeRunLimitMs,
-        clock
+        { clock }
       )
     );
     await lifelines.connected(leader);
@@ -973,9 +979,33 @@ lines.on("line", (line) => {
     await lifelines.closed(stubborn);
   });
 
+  it.each([
+    ["at the limit", 1024, 1024, { stdout: false, stderr: false }],
+    ["over it in the output", 1025, 1024, { stdout: true, stderr: false }],
+    ["over it in the errors", 1024, 1025, { stdout: false, stderr: true }],
+    ["over it in both", 4096, 4096, { stdout: true, stderr: true }],
+  ])(
+    "tells which stream went over its limit when it lets the program finish: %s",
+    async (_name, out, err, excess) => {
+      const result = await run(
+        `process.stdout.write("x".repeat(${out})); process.stderr.write("y".repeat(${err})); process.exitCode = 3;`,
+        { overflow: "truncate" }
+      );
+      expect(result).toMatchObject({ started: true, code: 3, excess });
+      expect(result.started && [result.stdout, result.stderr]).toEqual([
+        Buffer.alloc(1024, "x"),
+        Buffer.alloc(1024, "y"),
+      ]);
+    }
+  );
+
   it("stops the tree when the output goes over its limit", async () => {
     const result = await run(`process.stdout.write("x".repeat(4096)); ${keep}`);
-    expect(result).toMatchObject({ started: true, stopped: "output" });
+    expect(result).toMatchObject({
+      started: true,
+      stopped: "output",
+      excess: { stdout: true, stderr: false },
+    });
     expect(result.started && result.stdout.length).toBe(1024);
   });
 });

@@ -1,21 +1,16 @@
 import os from "node:os";
 import type { ProviderConnection } from "@babojubot/contracts";
 import type { Clock } from "@babojubot/process";
-import {
-  commandFor,
-  probeEnding,
-  probeTimeoutMs,
-  runProbe,
-} from "./process.ts";
+import { commandFor, probeTimeoutMs, runProbe } from "./process.ts";
 import {
   hasPositiveLoginLine,
   hostProviderEnvironment,
   isAuthProblem,
   isExplicitlySignedOut,
   parseCliModels,
-  probeErrorFields,
 } from "./host-cli.ts";
 import { runAcpSession } from "./acp-session.ts";
+import { probeEnding, ProbeFailure, programMissing } from "./probe-failure.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 
 export function createGrokProvider(options: {
@@ -58,10 +53,10 @@ export function createGrokProvider(options: {
         );
         return { status: "not_ready", reason: "check_failed" };
       } catch (error) {
-        const detail = probeErrorFields(error);
-        if (detail.code === "ENOENT")
+        if (programMissing(error))
           return { status: "not_ready", reason: "program_missing" };
-        const text = `${detail.stdout}\n${detail.stderr}`;
+        const { stdout, stderr } = ProbeFailure.printedBy(error);
+        const text = `${stdout}\n${stderr}`;
         if (isAuthProblem(text))
           return { status: "not_ready", reason: "product_login_missing" };
         console.warn(

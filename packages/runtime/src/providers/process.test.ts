@@ -1,14 +1,15 @@
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
+import { inspect, isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { probeEndMs, probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
+import { probeEnding, probeExitCode, ProbeFailure } from "./probe-failure.ts";
 import { startProcess } from "./start-process.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { reportAfter, type Clock } from "@babojubot/process";
 import { lifelineHolder, neverAborted } from "@babojubot/process/test-cleanup";
 import { loggedCodes, manualClock } from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -50,15 +51,10 @@ const stoppedBySignal = () => ({
   stdout: Buffer.alloc(0),
   stderr: Buffer.alloc(0),
   stopped: "limit",
+  excess: { stdout: false, stderr: false },
 });
 const folders = testFolders({ tier: "process" });
 const providers = providerOwnership(folders);
-const ownFields = (failure: unknown) => {
-  if (!(failure instanceof Error))
-    throw new Error("the call did not fail with an Error");
-  return Object.fromEntries(Object.entries(failure));
-};
-
 const run = async (
   script: string,
   options: {
@@ -280,16 +276,81 @@ describe("runProbe", () => {
   });
 
   it("reports the exit code and the output of a failed program", async () => {
-    expect(
-      ownFields(
-        await folders.rejection(
-          probeCall(
-            `process.stderr.write("not signed in\\n"); process.exitCode = 1`
-          ),
-          "PROVIDER_EXECUTE"
-        )
-      )
-    ).toEqual({ code: 1, stdout: "", stderr: "not signed in\n" });
+    const error = await folders.rejection(
+      probeCall(
+        `process.stderr.write("not signed in\\n"); process.exitCode = 1`
+      ),
+      "PROVIDER_EXECUTE"
+    );
+    expect(error).toEqual(
+      failureOf(ProbeFailure, { detail: { code: "EXITED", exitCode: 1 } })
+    );
+    expect(ProbeFailure.printedBy(error)).toEqual({
+      stdout: "",
+      stderr: "not signed in\n",
+    });
+    // 오류를 통째로 남겨도 프로그램의 글은 나오지 않는다.
+    expect(inspect(error, { depth: null, showHidden: true })).not.toContain(
+      "not signed in"
+    );
+  });
+
+  // 상한은 `probe`가 주는 1 MiB다.
+  const printing = (stream: "stdout" | "stderr", bytes: number, end: string) =>
+    `process.${stream}.write("sk-secret-of-the-program".padEnd(${bytes}), () => { ${end} });`;
+
+  it("keeps output that is exactly at the limit", async () => {
+    const { stdout } = await folders.within(
+      probeCall(printing("stdout", 1024 * 1024, "")),
+      "PROVIDER_EXECUTE"
+    );
+    expect(stdout.length).toBe(1024 * 1024);
+  });
+
+  it.each([
+    ["exits well", "stdout", "", "exit 0"],
+    ["exits well after long errors", "stderr", "", "exit 0"],
+    ["fails", "stdout", "process.exitCode = 1;", "exit 1"],
+  ] as const)(
+    "uses none of the output when it goes over the limit and the program %s",
+    async (_name, stream, end, ending) => {
+      const error = await folders.rejection(
+        probeCall(printing(stream, 1024 * 1024 + 1, end)),
+        "PROVIDER_EXECUTE"
+      );
+      expect(error).toEqual(
+        failureOf(ProbeFailure, { code: "OUTPUT_OVER_LIMIT" })
+      );
+      expect(ProbeFailure.printedBy(error)).toEqual({ stdout: "", stderr: "" });
+      expect(probeExitCode(error)).toBeUndefined();
+      expect(probeEnding(error)).toBe(`output over the limit, ${ending}`);
+      expect(inspect(error, { depth: null, showHidden: true })).not.toContain(
+        "sk-secret"
+      );
+    }
+  );
+
+  it("uses none of the output of a program stopped after going over the limit", async () => {
+    const faked: TreeFake = {
+      result: {
+        ...stoppedBySignal(),
+        stdout: Buffer.from("not signed in"),
+        excess: { stdout: true, stderr: false },
+      },
+      ran: [],
+    };
+    const error = await folders.rejection(
+      treeCalls.run(faked, () => probeCall(""), folders),
+      "PROVIDER_EXECUTE"
+    );
+    expect(error).toEqual(
+      failureOf(ProbeFailure, {
+        detail: {
+          code: "OUTPUT_OVER_LIMIT",
+          end: { code: "STOPPED", stopped: "limit", signal: "SIGKILL" },
+        },
+      })
+    );
   });
 
   it("leaves why a run's program could not be started", async () => {
@@ -341,18 +402,10 @@ describe("runProbe", () => {
       ),
       "PROVIDER_EXECUTE"
     );
-    const errno = error as NodeJS.ErrnoException;
-    expect({
-      code: errno.code,
-      path: errno.path,
-      stdout: (error as { stdout?: unknown }).stdout,
-      stderr: (error as { stderr?: unknown }).stderr,
-    }).toEqual({
-      code: "ENOENT",
-      path: "/missing/program",
-      stdout: "",
-      stderr: "",
-    });
+    expect(error).toEqual(
+      failureOf(ProbeFailure, { detail: { code: "PROGRAM_MISSING" } })
+    );
+    expect(error).toHaveProperty("cause.path", "/missing/program");
   });
 
   // 끈 이유(시한·취소)와 끝낸 신호는 원인이라 일반 문구("killed")로 접지 않는다.
@@ -363,12 +416,15 @@ describe("runProbe", () => {
     );
     // 끄기 순서는 SIGTERM → 유예 → SIGKILL이다(packages/process/supervisor/src/unix.rs `end_tree`).
     // 이 프로그램은 SIGTERM을 다루지 않아 SIGTERM이 닿는 순간 끝나므로 POSIX에서는 SIGTERM이다. Windows는 신호 없이 끝난다.
-    expect(ownFields(error)).toEqual({
-      stopped: "limit",
-      ...(process.platform === "win32" ? {} : { signal: "SIGTERM" }),
-      stdout: "",
-      stderr: "",
-    });
+    expect(error).toEqual(
+      failureOf(ProbeFailure, {
+        detail: {
+          code: "STOPPED",
+          stopped: "limit",
+          signal: process.platform === "win32" ? null : "SIGTERM",
+        },
+      })
+    );
   });
 
   it("names both why a program was stopped and the signal that ended it", async () => {
@@ -382,12 +438,15 @@ describe("runProbe", () => {
       ),
       "PROVIDER_EXECUTE"
     );
-    expect(ownFields(error)).toEqual({
-      stopped: "limit",
-      signal: "SIGKILL",
-      stdout: "",
-      stderr: "",
-    });
+    expect(error).toEqual(
+      failureOf(ProbeFailure, {
+        detail: {
+          code: "STOPPED",
+          stopped: "limit",
+          signal: "SIGKILL",
+        },
+      })
+    );
     expect(faked.ran).toEqual([[process.execPath, "-e", script]]);
   });
 
@@ -401,11 +460,14 @@ describe("runProbe", () => {
         ),
         "PROVIDER_EXECUTE"
       );
-      expect(ownFields(error)).toEqual({
-        signal: "SIGTERM",
-        stdout: "",
-        stderr: "",
-      });
+      expect(error).toEqual(
+        failureOf(ProbeFailure, {
+          detail: {
+            code: "SIGNALLED",
+            signal: "SIGTERM",
+          },
+        })
+      );
     }
   );
 
@@ -449,10 +511,11 @@ describe("runProbe", () => {
           cap: reportAfter(probeEndMs),
           cancel: { endMs: probeEndMs },
           failedStart: async (failure) => {
-            const fields = ownFields(failure);
             if (
-              fields.stopped === "aborted" &&
-              (fields.signal === "SIGTERM" || fields.signal === "SIGKILL")
+              failure instanceof ProbeFailure &&
+              failure.detail.code === "STOPPED" &&
+              failure.detail.stopped === "aborted" &&
+              failure.detail.signal !== null
             )
               return;
             throw failure;
@@ -462,14 +525,15 @@ describe("runProbe", () => {
       // 연결이 보이면 SIGTERM을 무시하도록 정한 뒤다.
       await lifelines.connected("check program");
       controller.abort();
-      expect(
-        ownFields(await folders.rejection(probing, "PROVIDER_EXECUTE"))
-      ).toEqual({
-        stopped: "aborted",
-        signal: "SIGKILL",
-        stdout: "",
-        stderr: "",
-      });
+      expect(await folders.rejection(probing, "PROVIDER_EXECUTE")).toEqual(
+        failureOf(ProbeFailure, {
+          detail: {
+            code: "STOPPED",
+            stopped: "aborted",
+            signal: "SIGKILL",
+          },
+        })
+      );
       // 끝은 번호가 아니라 그 프로그램이 쥔 연결의 닫힘으로 본다. 끝난 번호는 다른 프로그램에 다시 쓰일 수 있다.
       await lifelines.closed("check program");
     }

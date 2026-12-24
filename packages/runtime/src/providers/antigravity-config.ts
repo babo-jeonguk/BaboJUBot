@@ -162,11 +162,11 @@ async function run(cwd: string) {
   else if (result.code !== 0 && result.code !== 3)
     ending = `exit ${result.code}`;
   if (result.code === 0 && ending === undefined) return;
-  // 수집 상한까지 찼으면 그 뒤가 버려졌을 수 있으므로 잘린 것으로 본다.
+  // 까닭 줄은 stderr에만 있어 stdout이 잘린 것은 보지 않는다.
   throw new ConfigNotCleared(
     readCleanupReasons(
       result.stderr.toString("utf8"),
-      result.stderr.length >= outputLimit,
+      result.excess.stderr,
       ending
     )
   );

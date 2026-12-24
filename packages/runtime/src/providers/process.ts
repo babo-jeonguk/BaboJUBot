@@ -1,5 +1,5 @@
 import path from "node:path";
-import { failureCode } from "@babojubot/contracts";
+import { hasErrorCode } from "@babojubot/contracts";
 import {
   reportAfter,
   runTree,
@@ -7,8 +7,10 @@ import {
   treeStopMs,
   TreeLaunchRefused,
   type Clock,
+  type TreeRun,
 } from "@babojubot/process";
 import { dockerCommandLimitMs, withContainerRemoval } from "./container.ts";
+import { ProbeFailure, type ProbeEnd } from "./probe-failure.ts";
 
 /** 바쁜 컴퓨터에서도 넘지 않을 만큼 넉넉하게 둔다. */
 export const probeTimeoutMs = 15_000;
@@ -110,6 +112,15 @@ export function providerEnvironment(
   };
 }
 
+function probeEnd(run: Extract<TreeRun, { started: true }>): ProbeEnd {
+  if (run.stopped)
+    return { code: "STOPPED", stopped: run.stopped, signal: run.signal };
+  return run.code === null
+    ? { code: "SIGNALLED", signal: run.signal }
+    : { code: "EXITED", exitCode: run.code };
+}
+
+/** 스스로 0으로 끝나고 출력이 상한 안일 때만 글을 돌려준다. 나머지는 `ProbeFailure`다. */
 export async function runProbe(
   command: readonly [string, ...string[]],
   args: readonly string[],
@@ -123,8 +134,6 @@ export async function runProbe(
     clock?: Clock;
   }
 ): Promise<{ stdout: string; stderr: string }> {
-  const failed = (error: Error, fields: object) =>
-    Object.assign(error, { stdout: "", stderr: "" }, fields);
   let run: Awaited<ReturnType<typeof runTree>>;
   try {
     run = await runTree({
@@ -139,48 +148,26 @@ export async function runProbe(
       clock: options.clock,
     });
   } catch (error) {
-    if (error instanceof TreeLaunchRefused) throw failed(error, {});
+    if (error instanceof TreeLaunchRefused) throw error;
     // 끝났음을 확인하지 못했다. 그 트리는 남았을 수 있다.
-    throw failed(new Error("Program did not stop", { cause: error }), {
-      code: "killed",
-    });
+    throw new ProbeFailure({ code: "NOT_CONFIRMED_STOPPED" }, { cause: error });
   }
   if (!run.started)
-    throw failed(
-      run.error instanceof Error ? run.error : new Error(run.reason),
-      {}
+    throw new ProbeFailure(
+      {
+        code: hasErrorCode("ENOENT")(run.error)
+          ? "PROGRAM_MISSING"
+          : "NOT_STARTED",
+      },
+      { cause: run.error ?? new Error(run.reason) }
     );
-  const stdout = run.stdout.toString(),
-    stderr = run.stderr.toString();
-  if (run.stopped)
-    throw failed(new Error(`Program was stopped (${run.stopped})`), {
-      stopped: run.stopped,
-      ...(run.signal ? { signal: run.signal } : {}),
-      stdout,
-      stderr,
-    });
-  if (run.code !== 0)
-    throw run.code === null
-      ? failed(new Error("Program ended by a signal"), {
-          signal: run.signal,
-          stdout,
-          stderr,
-        })
-      : failed(new Error("Program failed"), {
-          code: run.code,
-          stdout,
-          stderr,
-        });
-  return { stdout, stderr };
-}
-
-/** 오류 출력은 담지 않는다(로그인 내용이 섞일 수 있음). */
-export function probeEnding(error: unknown): string {
-  const failure = error as
-    { code?: unknown; stopped?: unknown; signal?: unknown } | null | undefined;
-  if (typeof failure?.stopped === "string")
-    return `stopped: ${failure.stopped}${typeof failure.signal === "string" ? `, signal ${failure.signal}` : ""}`;
-  if (typeof failure?.code === "number") return `exit ${failure.code}`;
-  if (typeof failure?.signal === "string") return failure.signal;
-  return failureCode(error);
+  const end = probeEnd(run);
+  if (run.excess.stdout || run.excess.stderr)
+    throw new ProbeFailure({ code: "OUTPUT_OVER_LIMIT", end });
+  const printed = {
+    stdout: run.stdout.toString(),
+    stderr: run.stderr.toString(),
+  };
+  if (end.code === "EXITED" && end.exitCode === 0) return printed;
+  throw new ProbeFailure(end, { printed });
 }

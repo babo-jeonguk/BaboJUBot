@@ -34,6 +34,7 @@ import {
   ProtocolViolation,
   remainingOf,
 } from "./json-rpc-connection.ts";
+import { probeEnding, probeExitCode, programMissing } from "./probe-failure.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { readModelList, refuseCancelled } from "./read-model-list.ts";
 import { readRegularFile } from "./regular-file.ts";
@@ -43,7 +44,6 @@ import {
   saysLoginProblem,
   commandFor,
   providerEnvironment,
-  probeEnding,
   runProbe,
 } from "./process.ts";
 import type { ContainerSettings } from "./container.ts";
@@ -325,7 +325,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     try {
       await probe(["--version"]);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      if (programMissing(error))
         return { status: "not_ready", reason: "program_missing" };
       console.warn(
         `[provider] the ${id} readiness check failed (${probeEnding(error)})`
@@ -336,7 +336,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
       await probe(["login", "status"]);
       return { status: "unknown", reason: "credentials_unverified" };
     } catch (error) {
-      if ((error as { code?: number }).code === 1)
+      if (probeExitCode(error) === 1)
         return { status: "not_ready", reason: "product_login_missing" };
       console.warn(
         `[provider] the ${id} readiness check failed (${probeEnding(error)})`

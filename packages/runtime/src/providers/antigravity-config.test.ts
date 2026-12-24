@@ -9,7 +9,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   cleanupAntigravityWorkspaces,
@@ -22,6 +22,7 @@ import {
   describeCleanup,
   ownerMark,
   readCleanupReasons,
+  type CleanupReason,
 } from "./antigravity-config.ts";
 import { permissionDenial, stageTierMs } from "@babojubot/process/test-support";
 import { request, antigravityCallLimits } from "./test-support.ts";
@@ -70,6 +71,7 @@ const stoppedBySignal = () => ({
   stdout: Buffer.alloc(0),
   stderr: Buffer.alloc(0),
   stopped: "limit",
+  excess: { stdout: false, stderr: false },
 });
 const folders = testFolders({ tier: "process" });
 beforeEach(() => {
@@ -399,6 +401,77 @@ it("keeps the reasons given before the configuration script was stopped, with wh
   expect(faked.ran).toEqual([cwd]);
 });
 
+// 까닭 줄은 stderr에만 있다.
+it.each([
+  ["the reasons filled the limit exactly", 64 * 1024, {}, []],
+  [
+    "the reasons were cut off",
+    64 * 1024,
+    { stderr: true },
+    [{ reason: "truncated_output", name: "" }],
+  ],
+  ["only the other output was cut off", 0, { stdout: true }, []],
+] satisfies [string, number, object, CleanupReason[]][])(
+  "says the reasons were cut off only when they were: %s",
+  async (_name, bytes, over, cut) => {
+    const cwd = await ownedFolder();
+    const given: CleanupReason = { reason: "changed", name: "left.json" };
+    // 빈 줄은 까닭으로 읽지 않는다.
+    const stderr = Buffer.from(
+      `${JSON.stringify(given)}\n`.padEnd(bytes, "\n")
+    );
+    tree = {
+      cwd,
+      script: configScriptFile,
+      result: {
+        started: true,
+        code: 3,
+        signal: null,
+        stdout: Buffer.alloc(0),
+        stderr,
+        excess: { stdout: false, stderr: false, ...over },
+      },
+      ran: [],
+    };
+    expect(
+      await folders.rejection(
+        folders.acquire(
+          () => clearOwnedConfig(cwd),
+          "ends by itself",
+          "clearing the owned config"
+        ),
+        "AGY_CONFIG_RUN"
+      )
+    ).toEqual(failureOf(ConfigNotCleared, { reasons: [given, ...cut] }));
+  }
+);
+
+it("takes a finished cleanup as done even when its output was cut off", async () => {
+  const cwd = await ownedFolder();
+  tree = {
+    cwd,
+    script: configScriptFile,
+    result: {
+      started: true,
+      code: 0,
+      signal: null,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(64 * 1024),
+      excess: { stdout: true, stderr: true },
+    },
+    ran: [],
+  };
+  await folders.within(
+    folders.acquire(
+      () => clearOwnedConfig(cwd),
+      "ends by itself",
+      "clearing the owned config"
+    ),
+    "AGY_CONFIG_RUN"
+  );
+  expect(tree.ran).toEqual([cwd]);
+});
+
 // 설정 자리가 일반 파일이 아니면(폴더·링크) 우리 것인지 확인하지 못한 것이라 "표시 없음"과 다른 까닭으로 남긴다.
 it("keeps a configuration place that is not a regular file and says so", async () => {
   const { cwd, config } = await workspace();
@@ -637,6 +710,7 @@ it.skipIf(process.platform === "win32" || !permissionDenial())(
         signal: null,
         stdout: Buffer.alloc(0),
         stderr: Buffer.from(ended.stderr),
+        excess: { stdout: false, stderr: false },
       },
       ran: [] as string[],
     };
