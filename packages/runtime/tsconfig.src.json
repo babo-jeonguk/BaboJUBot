@@ -7,6 +7,6 @@
     "src/testing.*",
     "src/runtime-contract.*",
     "src/providers/test-folders.*",
-    "src/providers/*-support.*"
+    "src/**/*-support.*"
   ]
 }

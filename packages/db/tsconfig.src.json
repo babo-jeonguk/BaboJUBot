@@ -4,6 +4,7 @@
   "exclude": [
     "src/**/*.test.*",
     "src/**/*.spec.*",
+    "src/**/*-support.*",
     "src/testing.*",
     "src/test-cluster.*"
   ]

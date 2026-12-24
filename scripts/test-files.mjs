@@ -23,8 +23,9 @@ export const testFiles = [
   "apps/web/test/**",
   "apps/server/test/**",
   `packages/runtime/src/{testing,runtime-contract}.${codeFormats}`,
-  `packages/runtime/src/providers/{test-folders,*-support}.${codeFormats}`,
-  `packages/process/src/{testing,test-cleanup,test-connect,test-folders,owned-test,*-support}.${codeFormats}`,
+  `packages/*/src/**/*-support.${codeFormats}`,
+  `packages/runtime/src/providers/test-folders.${codeFormats}`,
+  `packages/process/src/{testing,test-cleanup,test-connect,test-folders,owned-test}.${codeFormats}`,
   // 시험이 따로 띄우는 안쪽 vitest 실행(설정과 `*.check.*`, 예: owned-test-run/).
   "packages/process/src/*-run/**",
   `packages/db/src/{testing,test-cluster}.${codeFormats}`,
