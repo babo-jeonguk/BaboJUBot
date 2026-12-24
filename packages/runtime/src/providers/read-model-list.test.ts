@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { readModelList } from "./read-model-list.ts";
@@ -7,6 +8,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 가짜 프로그램에 물은 목록 조회 하나가 끝나기까지. */
     MODEL_LIST_READ: Record<string, never>;
+    /** 조회가 가짜 프로그램을 닫기까지. */
+    MODEL_LIST_CLOSED: Record<string, never>;
   }
 }
 
@@ -43,20 +46,32 @@ const aborted = {
 describe("reading a model list", () => {
   it("reads the answer only after the program's output ended", async () => {
     const order: string[] = [];
-    expect(
-      await owner.step("MODEL_LIST_READ", () =>
+    const closed = owner.signal();
+    const end = Promise.withResolvers<typeof confirmed>();
+    const listing = awaitedLater(
+      owner.step("MODEL_LIST_READ", () =>
         readModelList(
           "Test",
           new AbortController().signal,
-          () => programEnding(confirmed, () => order.push("closed")),
+          () => ({
+            done: end.promise,
+            close: () => {
+              order.push("closed");
+              closed.fire();
+            },
+          }),
           async () => () => {
             order.push("read");
             return models;
           }
         )
       )
-    ).toEqual(models);
-    expect(order).toEqual(["closed", "read"]);
+    );
+    await owner.wait(closed.arrived, "MODEL_LIST_CLOSED");
+    order.push("ended");
+    end.resolve(confirmed);
+    expect(await listing).toEqual(models);
+    expect(order).toEqual(["closed", "ended", "read"]);
   });
 
   it("starts no program once cancelled", async () => {

@@ -266,7 +266,9 @@ describe.each(headers)("frames from a program (header %s)", (header) => {
     await says({ id: 1, result: { which: "real" } });
     expect(await waiting.outcome).toEqual({ result: { which: "real" } });
     expect({ notified, asked }).toEqual({ notified: [], asked: [] });
-    expect(program.received).toHaveLength(1);
+    expect(program.received).toEqual([
+      framed(header, { id: 1, method: "waiting", params: {} }),
+    ]);
   });
 
   it.each([

@@ -114,9 +114,15 @@ async function runPeer(
   body: string[],
   {
     signal = new AbortController().signal,
+    model,
     afterClose,
     clock,
-  }: { signal?: AbortSignal; afterClose?: string; clock?: Clock } = {}
+  }: {
+    signal?: AbortSignal;
+    model?: string;
+    afterClose?: string;
+    clock?: Clock;
+  } = {}
 ) {
   const root = await folders.within(
     folders.make("agy-peer-"),
@@ -132,7 +138,11 @@ async function runPeer(
       command: [process.execPath, script],
       ...(clock && { clock }),
     }).adapter.execute(
-      { ...request(), workspace: acpWorkspace(root) },
+      {
+        ...request(),
+        ...(model && { model }),
+        workspace: acpWorkspace(root),
+      },
       { signal, emit: async () => {} }
     ),
     "PROVIDER_EXECUTE"
@@ -435,17 +445,21 @@ describe("an answer outside the protocol", () => {
     ["no version", { id: 3, result: {}, jsonrpc: undefined }],
     ["an empty method", { id: 3, method: "", result: {} }],
   ])("does not run on an unconfirmed model: %s", async (_name, answer) => {
-    const { result } = await run(
+    const line = JSON.stringify({ jsonrpc: "2.0", ...answer }) + "\n";
+    const { result, received } = await runPeer(
       [
-        ...opening,
-        { input: { method: "session/set_model" } },
-        { frame: { jsonrpc: "2.0", ...answer } },
-        // 본 요청이 오면 재생이 완료로 답해 실행이 성공해 버린다.
-        prompt,
-        rpc(4, { result: { stopReason: "end_turn" } }),
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'saved' } });",
+        `  else if (msg.method === 'session/set_model') process.stdout.write(${JSON.stringify(line)});`,
+        "  else if (msg.method === 'session/prompt') out({ id: msg.id, result: { stopReason: 'end_turn' } });",
       ],
       { model: "chosen" }
     );
+    expect(received.map((frame) => frame.method)).toEqual([
+      "initialize",
+      "session/new",
+      "session/set_model",
+    ]);
     expect(result).toMatchObject({ stopReason: "failed", nextSession: null });
   });
 
