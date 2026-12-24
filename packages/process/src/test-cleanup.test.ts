@@ -13,7 +13,7 @@ import {
   removeFolderWithin,
 } from "./test-cleanup.ts";
 import { acquireLifelines } from "./lifeline-support.ts";
-import { arrivalsOf, registerArrivals } from "./lifeline-arrivals.ts";
+import { arrivalsFor, registerArrivals } from "./lifeline-arrivals.ts";
 import { testFolders } from "./test-folders.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 import { TestResourceMisuse } from "./resource-owner-failure.ts";
@@ -262,8 +262,7 @@ describe("lifelineHolder", () => {
           return seen;
         },
       },
-      arrivalsOf(lifelines) ??
-        expect.unreachable("the tiered watch has arrivals")
+      arrivalsFor(lifelines, "holder")
     );
     const holder = lifelineHolder(watched, "holder", path.join(folder, "pid"));
     expectTypeOf(holder.end).parameters.toEqualTypeOf<[StageDeadline]>();

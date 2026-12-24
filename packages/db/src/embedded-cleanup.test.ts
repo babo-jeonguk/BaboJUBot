@@ -2,10 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
-  callArming,
-  type TieredArmingOwner,
-} from "@babojubot/process/call-arming";
+import { callArming } from "@babojubot/process/call-arming";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import {
   entryState,
@@ -40,15 +37,12 @@ const inject = vi.hoisted(() => ({
  * 제품이 안에서 만드는 임시 cluster 폴더는 경로를 미리 알 수 없어, 시험은 제품 호출을 `madeCalls.run(무장, …)`로 감싸고 대역은 불린 순간 그 호출의 무장을 잡는다.
  * 다른 시험의 호출이나 문맥 밖 호출은 무장이 없어 실패하지 않는다.
  */
-const madeCalls = callArming<
-  {
-    made: string[];
-    removeFails?: Error;
-    ownerFolderFails?: Error;
-    failedAt: string[];
-  },
-  TieredArmingOwner
->();
+const madeCalls = callArming<{
+  made: string[];
+  removeFails?: Error;
+  ownerFolderFails?: Error;
+  failedAt: string[];
+}>();
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   const rm: typeof real.rm = async (target, options) => {

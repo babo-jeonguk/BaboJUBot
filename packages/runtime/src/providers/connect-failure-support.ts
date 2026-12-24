@@ -269,8 +269,8 @@ type CloseTerms = {
   readonly failure: CloseFailure | undefined;
 };
 
-const creationPlans = callArming<ClosePlan, Owner>();
-const closePlans = callArming<ClosePlan, Owner>();
+const creationPlans = callArming<ClosePlan>();
+const closePlans = callArming<ClosePlan>();
 
 /** 한 서버에 적용되는 계획은 하나다: 만든 호출의 계획이 우선이고, 서로 다른 계획이 둘 다 걸리면 거절한다. */
 function resolveClosePlans(
@@ -569,14 +569,14 @@ type ConnectFault = {
   code: string;
   dialed: { host: unknown; port: number }[];
 };
-const connectCalls = callArming<ConnectFault, Owner>();
+const connectCalls = callArming<ConnectFault>();
 /** 연결 실패보다 먼저 본다. 이름(host)을 보지 않으므로 그 시험이 부른 제품 호출에 묶는다. */
 type HoldConnectFault = {
   port: number;
   held: netModule.Socket[];
   onHeld: (socket: netModule.Socket) => void;
 };
-const holdConnectCalls = callArming<HoldConnectFault, Owner>();
+const holdConnectCalls = callArming<HoldConnectFault>();
 /** 이름은 시험마다 다르게 두지만 그 다름에 기대지 않도록 그 시험이 부른 제품 호출에 묶는다. */
 type NameFault = {
   host: string;
@@ -584,20 +584,17 @@ type NameFault = {
   looked: [host: string, options: unknown][];
   onLooked: () => void;
 };
-const nameCalls = callArming<NameFault, Owner>();
-const listenWatchCalls = callArming<
-  {
-    watch: (address: unknown, server: netModule.Server) => void;
-  },
-  Owner
->();
+const nameCalls = callArming<NameFault>();
+const listenWatchCalls = callArming<{
+  watch: (address: unknown, server: netModule.Server) => void;
+}>();
 type ListenFault = {
   code: string;
   at: (address: string) => boolean;
   refused: string[];
 };
 /** 공유 임시 폴더에 무작위 이름으로 생기는 중계 폴더의 소켓은 그 시험만의 경로로 고를 수 없어 제품 호출에 묶는다. */
-const listenCalls = callArming<ListenFault, Owner>();
+const listenCalls = callArming<ListenFault>();
 
 /**
  * `call`(그 시험이 부른 것, 그것이 만든 중계의 처리기 포함)이 `port`로 붙는 연결(`net.connect`·`createConnection`·`http.request`)을 실패시킨다.

@@ -9,16 +9,9 @@ import { hasErrorCode } from "@babojubot/contracts";
 export { entryState } from "./entry-state-support.ts";
 export { insideFolder, realPlace } from "./inside-folder.ts";
 
-// 시험의 대기 상한(`within`)은 node 기본 모듈을 불러오지 않는 파일 하나에 둔다(모듈 대역의 factory가 불러오는 지원 파일도 쓴다).
 export {
-  DeadlineFailure,
   outerMarginMs,
-  pollUntil,
   pollUntilStopped,
-  pollWithin,
-  within,
-  withinDeadline,
-  type Deadline,
   type StageCodes,
 } from "./within-support.ts";
 
@@ -138,7 +131,7 @@ export function manualClock() {
   };
 }
 
-/** `limitMs`는 프로그램 한 번이면 `childCommandMs`, 데몬에 묻는 docker CLI처럼 뜻이 다른 명령은 그 명령의 상한이다. 지나면 SIGKILL로 끝낸다. */
+/** `limitMs`는 그 명령 한 번의 상한이다. 지나면 SIGKILL로 끝낸다. */
 export function commandFailure(
   command: string,
   args: string[],

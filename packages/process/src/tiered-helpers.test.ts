@@ -6,7 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { isDisconnect } from "@babojubot/contracts";
-import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
+import { callArming } from "./call-arming-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { acquireLifelines } from "./lifeline-support.ts";
 import {
@@ -436,7 +436,7 @@ it("ends a holder's program at a tiered owner's cleanup", async () => {
 
 it("arms a call with a tiered owner and releases what it acquired with that owner's staged release", async () => {
   const rounds = opened(realMonotonicClock);
-  const calls = callArming<{ name: string }, TieredArmingOwner>();
+  const calls = callArming<{ name: string }>();
   const released: string[] = [];
   const acquired = calls.run(
     { name: "armed" },
@@ -469,7 +469,6 @@ it("restores a spy at a tiered owner's cleanup", async () => {
   expect(target.read()).toBe("real");
 });
 
-// 아래는 두 얼굴이 함께 쓰는 분기를 티어 얼굴로 본다: 옛 얼굴의 시험은 그 입구와 함께 지운다.
 class CountedClose extends net.Server {
   closes = 0;
   override close(callback?: (error?: Error) => void) {

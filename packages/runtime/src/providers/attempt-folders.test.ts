@@ -2,10 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { readdir, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  callArming,
-  type TieredArmingOwner,
-} from "@babojubot/process/call-arming";
+import { callArming } from "@babojubot/process/call-arming";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { entryState, loggedCauses } from "@babojubot/process/test-support";
 import { failureOf, testFolders } from "@babojubot/process/testing";
@@ -56,7 +53,7 @@ type Fault = {
  * 그 시험만의 경로로 고를 수 없는 결함(공유 임시 폴더에 생기는 폴더)은 그 시험이 부른 제품 호출에 묶는다.
  * 대역은 불린 순간 `faultCalls.current()`로 그 호출의 결함을 잡고, 그 호출이 만드는 폴더는 만들기 전에 폴더 정리에 등록한다.
  */
-const faultCalls = callArming<Fault, TieredArmingOwner>();
+const faultCalls = callArming<Fault>();
 const inject = vi.hoisted(() => ({
   fault: undefined as Fault | undefined,
   /** 끝난 파일 쓰기의 이름(실제 쓰기가 이행한 뒤 넣는다). */

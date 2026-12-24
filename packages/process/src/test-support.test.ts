@@ -1,37 +1,26 @@
-import { failureOf, sameAs } from "./failure-of-support.ts";
+import { failureOf } from "./failure-of-support.ts";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { testFolders } from "./test-folders.ts";
-import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
+import { callArming } from "./call-arming-support.ts";
 import {
   NotAProcessNumber,
   RequiredTestFailure,
   fileLinks,
   manualClock,
   reportedPid,
-  within,
 } from "./test-support.ts";
 import {
-  DeadlineFailure,
-  LateStageFailure,
-  pollUntilOn,
   pollUntilStopped,
   pollUntilStoppedOn,
-  pollWithinOn,
-  withinDeadline,
-  type Deadline,
+  realWithin,
 } from "./within-support.ts";
-import { TimeoutFailure, withinOn } from "./within.ts";
+import { withinOn } from "./within.ts";
 import { awaitedLater } from "./test-cleanup.ts";
-import { attemptEach, combinedFailure } from "@babojubot/contracts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
-    /** 기한 시험이 둘째 단계를 시작했는지 기다리는 단계. */
-    TEST_SUPPORT_SECOND_STAGE: Record<string, never>;
-    /** 늦은 실패가 보고되기를 기다리는 단계. */
-    TEST_SUPPORT_LATE_FAILURE: Record<string, never>;
     /** 수동 시계에 기다리던 타이머가 걸리기까지. */
     TEST_SUPPORT_SCHEDULED: Record<string, never>;
   }
@@ -44,14 +33,11 @@ const linking = vi.hoisted(() => ({
   removed: [] as unknown[][],
 }));
 /** 확인 링크의 이름은 무작위라 시험이 경로를 미리 알 수 없어, `fileLinks()`를 `linkCalls.run(결함, …, owner)`로 감싸 호출 문맥으로 결함을 고른다. */
-const linkCalls = callArming<
-  {
-    refuse?: string;
-    failRemove?: string;
-    failedAt: string[];
-  },
-  TieredArmingOwner
->();
+const linkCalls = callArming<{
+  refuse?: string;
+  failRemove?: string;
+  failedAt: string[];
+}>();
 const owner = testFolders({ tier: "quick" });
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
@@ -95,11 +81,10 @@ it("measures its limit in real time while a test fakes the clock", async () => {
   }, "restoring the real clock");
   vi.useFakeTimers();
 
+  const expired = new Error("nothing arrived");
   await expect(
-    within(new Promise<never>(() => {}), 50, "nothing arrived")
-  ).rejects.toEqual(
-    failureOf(TimeoutFailure, { what: "nothing arrived", ms: 50 })
-  );
+    realWithin(new Promise<never>(() => {}), 50, () => expired)
+  ).rejects.toBe(expired);
 });
 
 // 패키지 안 seam: 시험이 시계를 옮겨 상한이 끝나는 때를 상태로 정한다.
@@ -164,85 +149,6 @@ describe("manualClock whenOnlyScheduled", () => {
     await owner.step("TEST_SUPPORT_SCHEDULED", () =>
       clock.whenOnlyScheduled(60)
     );
-  });
-});
-
-describe("pollUntil", () => {
-  const limit = { timeoutMs: 30, intervalMs: 50 };
-
-  it("asks at once and again after each interval until the check returns a value", async () => {
-    const clock = manualClock();
-    const answers = [undefined, "ready"];
-    let asked = 0;
-    const polling = awaitedLater(
-      pollUntilOn(
-        clock,
-        () => {
-          asked++;
-          return answers.shift();
-        },
-        {
-          timeoutMs: 100,
-          intervalMs: 10,
-          expired: () => new Error("the limit passed"),
-        }
-      )
-    );
-    expect(asked).toBe(1);
-    await vi.waitFor(() => expect(clock.scheduled()).toEqual([100, 10]));
-    clock.advance(10);
-    expect(await polling).toBe("ready");
-    expect(asked).toBe(2);
-    expect(clock.scheduled()).toEqual([]);
-  });
-
-  it("rejects with the check's failure unchanged and asks no more", async () => {
-    const clock = manualClock();
-    const failure = new Error("the check failed");
-    let asked = 0;
-    await expect(
-      pollUntilOn(
-        clock,
-        () => {
-          asked++;
-          throw failure;
-        },
-        { ...limit, expired: () => new Error("the limit passed") }
-      )
-    ).rejects.toBe(failure);
-    expect(asked).toBe(1);
-    expect(clock.scheduled()).toEqual([]);
-  });
-
-  it("rejects with the failure its limit makes and asks no more after the limit", async () => {
-    const clock = manualClock();
-    const expired = new Error("the limit passed");
-    let asked = 0;
-    let made = 0;
-    const polling = awaitedLater(
-      pollUntilOn(
-        clock,
-        () => {
-          asked++;
-          return undefined;
-        },
-        {
-          ...limit,
-          expired: () => {
-            made++;
-            return expired;
-          },
-        }
-      )
-    );
-    await vi.waitFor(() => expect(clock.scheduled()).toEqual([30, 50]));
-    clock.advance(30);
-    await expect(polling).rejects.toBe(expired);
-    expect({ asked, made, scheduled: clock.scheduled() }).toEqual({
-      asked: 1,
-      made: 1,
-      scheduled: [],
-    });
   });
 });
 
@@ -336,445 +242,6 @@ describe("pollUntilStopped", () => {
         { intervalMs: 10, signal: stop.signal }
       )
     ).rejects.toBe(reason);
-  });
-});
-
-describe("pollWithin", () => {
-  /**
-   * 시험이 옮기는 시계로 남은 시간을 재는 기한. 기다림은 실제 기한처럼 만료와 겨루고, 만료는 시험이 `expire`로 낸다. 단계 이름과 남은 시간
-   * 읽기 수를 남긴다.
-   */
-  function clockDeadline(clock: ReturnType<typeof manualClock>, ms: number) {
-    const record = { stages: [] as string[], reads: 0 };
-    const expiries: ((failure: Error) => void)[] = [];
-    const remainingMs = () => {
-      record.reads++;
-      return Math.max(0, ms - clock.now());
-    };
-    const deadline = {
-      within: <T>(promise: Promise<T>, stage: string) => {
-        record.stages.push(stage);
-        return Promise.race([
-          promise,
-          new Promise<never>((_, reject) => expiries.push(reject)),
-        ]);
-      },
-      remainingMs,
-      part: () => ({ remainingMs }),
-    } satisfies Deadline;
-    const expire = (failure: Error) => {
-      for (const reject of expiries) reject(failure);
-    };
-    return { deadline, record, expire };
-  }
-
-  const askedOf = () => {
-    const asked = { count: 0 };
-    const check = () => {
-      asked.count++;
-      return undefined;
-    };
-    return { asked, check };
-  };
-
-  it("asks at once and after each pause until the check returns a value, waiting under the stage it names", async () => {
-    const clock = manualClock();
-    const { deadline, record } = clockDeadline(clock, 100);
-    const answers = [undefined, "ready"];
-    let asked = 0;
-    const polling = awaitedLater(
-      pollWithinOn(
-        clock,
-        deadline,
-        "the group to empty",
-        () => {
-          asked++;
-          return answers.shift();
-        },
-        { intervalMs: 10 }
-      )
-    );
-    expect(asked).toBe(1);
-    await vi.waitFor(() => expect(clock.scheduled()).toEqual([10]));
-    clock.advance(10);
-    expect(await polling).toBe("ready");
-    expect({
-      asked,
-      stages: record.stages,
-      scheduled: clock.scheduled(),
-    }).toEqual({ asked: 2, stages: ["the group to empty"], scheduled: [] });
-  });
-
-  // 멈춘 묻기는 끝나지 않은 채 남고 끝은 기한이 낸다: 기한이 만료되기 전에 묻기가 스스로 끝났다면 거절이 그 만료가 아니다.
-  it("asks once though the deadline has no time left, and then stops asking until the deadline ends it", async () => {
-    const clock = manualClock();
-    const { deadline, record, expire } = clockDeadline(clock, 0);
-    const { asked, check } = askedOf();
-    const waiting = awaitedLater(
-      pollWithinOn(clock, deadline, "the group to empty", check, {
-        intervalMs: 10,
-      })
-    );
-    await vi.waitFor(() => expect(record.reads).toBe(1));
-    expect({ asked: asked.count, scheduled: clock.scheduled() }).toEqual({
-      asked: 1,
-      scheduled: [],
-    });
-    const passed = new Error("the deadline passed");
-    expire(passed);
-    await expect(waiting).rejects.toBe(passed);
-  });
-
-  it("cuts its pause to the time left and stops asking when the deadline is used up", async () => {
-    const clock = manualClock();
-    const { deadline, record, expire } = clockDeadline(clock, 4);
-    const { asked, check } = askedOf();
-    const waiting = awaitedLater(
-      pollWithinOn(clock, deadline, "the group to empty", check, {
-        intervalMs: 10,
-      })
-    );
-    await vi.waitFor(() => expect(clock.scheduled()).toEqual([4]));
-    clock.advance(4);
-    await vi.waitFor(() => expect(record.reads).toBe(2));
-    expect({ asked: asked.count, scheduled: clock.scheduled() }).toEqual({
-      asked: 1,
-      scheduled: [],
-    });
-    const passed = new Error("the deadline passed");
-    expire(passed);
-    await expect(waiting).rejects.toBe(passed);
-  });
-
-  it("rejects with the check's failure unchanged", async () => {
-    const clock = manualClock();
-    const { deadline } = clockDeadline(clock, 100);
-    const failure = new Error("the check failed");
-    await expect(
-      pollWithinOn(
-        clock,
-        deadline,
-        "the group to empty",
-        () => {
-          throw failure;
-        },
-        { intervalMs: 10 }
-      )
-    ).rejects.toBe(failure);
-    expect(clock.scheduled()).toEqual([]);
-  });
-});
-
-/** 거절된 값. 기한 안에 이행하면 실패한다. */
-const rejectionOf = (promise: Promise<unknown>) =>
-  promise.then(
-    () => {
-      throw new Error("the step ended before its deadline");
-    },
-    (error: unknown) => error
-  );
-
-describe("withinDeadline", () => {
-  it("fails at its one deadline naming the stage that was still waiting", async () => {
-    await expect(
-      withinDeadline(50, "the step did not end", async (deadline) => {
-        await deadline.within(Promise.resolve(), "the first stage");
-        await deadline.within(new Promise<never>(() => {}), "the second stage");
-      })
-    ).rejects.toEqual(
-      failureOf(DeadlineFailure, {
-        what: "the step did not end",
-        ms: 50,
-        waiting: [{ stage: "the second stage" }],
-      })
-    );
-  });
-
-  // 모으는 정리를 한 단계로 기다리면 기한 오류가 그 단계 이름만 남겨, 그 안의 어디에서 멈췄는지 가린다.
-  it("names what a stage was doing when the deadline passed, from the progress it reports", async () => {
-    let doing = "opening";
-    await expect(
-      withinDeadline(50, "the step did not end", async (deadline) => {
-        doing = "closing connections";
-        await deadline.within(new Promise<never>(() => {}), "the close", {
-          progress: () => doing,
-        });
-      })
-    ).rejects.toEqual(
-      failureOf(DeadlineFailure, {
-        what: "the step did not end",
-        ms: 50,
-        waiting: [{ stage: "the close", doing: "closing connections" }],
-      })
-    );
-  });
-
-  // 진행을 읽지 못해도 기한은 선다: 읽기가 던져 기한의 실패를 만들지 못하면 기한이 지난 정리가 끝없이 기다린다.
-  it("still ends at the deadline when a stage's progress cannot be read", async () => {
-    const unreadable = new Error("the handle is gone");
-    await expect(
-      withinDeadline(50, "the step did not end", async (deadline) => {
-        await deadline.within(new Promise<never>(() => {}), "the close", {
-          progress: () => {
-            throw unreadable;
-          },
-        });
-      })
-    ).rejects.toEqual(
-      failureOf(DeadlineFailure, {
-        what: "the step did not end",
-        ms: 50,
-        waiting: [
-          {
-            stage: "the close",
-            progressFailure: sameAs(unreadable),
-          },
-        ],
-      })
-    );
-  });
-
-  it("gives a stage begun after the deadline no time of its own", async () => {
-    const expired = failureOf(DeadlineFailure, {
-      what: "the step did not end",
-      ms: 50,
-      waiting: [{ stage: "the first stage" }],
-    });
-    // 기한 뒤에 시작한 둘째 대기의 단언. 단계는 기한이 지난 뒤에도 이어 돌므로, 시작한 순간 건 단언을 이것으로 넘겨받아 기다린다.
-    const second = Promise.withResolvers<{ checked: Promise<void> }>();
-    await expect(
-      withinDeadline(50, "the step did not end", async (deadline) => {
-        await expect(
-          deadline.within(new Promise<never>(() => {}), "the first stage")
-        ).rejects.toEqual(expired);
-        // 이미 끝난 대기라도 기한이 지난 뒤 시작했으면 그 실패로 거절한다.
-        second.resolve({
-          checked: expect(
-            deadline.within(Promise.resolve("late"), "the second stage")
-          ).rejects.toEqual(expired),
-        });
-      })
-    ).rejects.toEqual(expired);
-    const { checked } = await owner.wait(
-      owner.observe(second.promise, "the second stage's check"),
-      "TEST_SUPPORT_SECOND_STAGE"
-    );
-    await checked;
-  });
-
-  // 단계의 실패를 모으는 몸이 다른 단계를 기다리는 사이 기한이 지나도 먼저 난 실패를 버리지 않는다.
-  it("reports a stage failure it already saw together with the deadline that passed", async () => {
-    const failure = new Error("the first stage failed");
-    const reported = withinDeadline(
-      50,
-      "the step did not end",
-      async (deadline) => {
-        const failed = await attemptEach([
-          () => deadline.within(Promise.reject(failure), "the first stage"),
-          () =>
-            deadline.within(new Promise<never>(() => {}), "the second stage"),
-        ]);
-        throw combinedFailure(failed, "the stages failed");
-      }
-    );
-    await expect(reported).rejects.toBeInstanceOf(AggregateError);
-    await expect(reported).rejects.toMatchObject({
-      errors: [
-        failureOf(DeadlineFailure, {
-          what: "the step did not end",
-          ms: 50,
-          waiting: [{ stage: "the second stage" }],
-        }),
-        failure,
-      ],
-    });
-  });
-
-  // 값 없는 거절(`reject()`)도 기한 안에 난 단계의 실패다. 아직 지나지 않은 기한의 실패와 같다고 보지 않는다.
-  it("keeps a stage failure without a value that came before the deadline", async () => {
-    const reported = withinDeadline(
-      50,
-      "the step did not end",
-      async (deadline) => {
-        const failed = await attemptEach([
-          () => deadline.within(Promise.reject(undefined), "the first stage"),
-          () =>
-            deadline.within(new Promise<never>(() => {}), "the second stage"),
-        ]);
-        throw combinedFailure(failed, "the stages failed");
-      }
-    );
-    await expect(reported).rejects.toBeInstanceOf(AggregateError);
-    await expect(reported).rejects.toMatchObject({
-      errors: [
-        failureOf(DeadlineFailure, {
-          waiting: [{ stage: "the second stage" }],
-        }),
-        undefined,
-      ],
-    });
-  });
-
-  // 기한이 먼저 끝나도 단계는 계속 돈다: 그 뒤의 실패는 원인과 함께 늦은 실패 자리로 드러낸다.
-  it("reports a stage that fails after the deadline passed as a late failure", async () => {
-    const late = Promise.withResolvers<Error>();
-    const reported = owner.observe(late.promise, "the late failure");
-    const stage = Promise.withResolvers<never>();
-    const running = awaitedLater(stage.promise);
-    const thrown = await rejectionOf(
-      withinDeadline(
-        50,
-        "the step did not end",
-        (deadline) => deadline.within(running, "the stage"),
-        { lateFailure: late.resolve }
-      )
-    );
-    expect(thrown).toEqual(
-      failureOf(DeadlineFailure, {
-        what: "the step did not end",
-        ms: 50,
-        waiting: [{ stage: "the stage" }],
-      })
-    );
-    const failure = new Error("the stage failed late");
-    stage.reject(failure);
-    const reportedFailure = await owner.wait(
-      reported,
-      "TEST_SUPPORT_LATE_FAILURE"
-    );
-    expect(reportedFailure).toEqual(
-      failureOf(LateStageFailure, { cause: failure })
-    );
-    expect(
-      reportedFailure instanceof LateStageFailure && reportedFailure.expired
-    ).toBe(thrown);
-    await expect(running).rejects.toBe(failure);
-  });
-
-  // 기한이 던진 오류로 도는 단계를 끝내도 늦은 실패가 아니다: 부른 쪽은 그 오류를 이미 받았다. 그 밖의 늦은 실패는 그대로 알린다.
-  it("does not report a stage ended late with the very failure the deadline threw", async () => {
-    const late = Promise.withResolvers<Error>();
-    const reported = owner.observe(late.promise, "the late failure");
-    const cancelled = Promise.withResolvers<never>();
-    const cancelledStage = awaitedLater(cancelled.promise);
-    const other = Promise.withResolvers<never>();
-    const otherStage = awaitedLater(other.promise);
-    const thrown = await rejectionOf(
-      withinDeadline(
-        50,
-        "the step did not end",
-        (deadline) =>
-          Promise.all([
-            deadline.within(cancelledStage, "the cancelled stage"),
-            deadline.within(otherStage, "the other stage"),
-          ]),
-        { lateFailure: late.resolve }
-      )
-    );
-    expect(thrown).toEqual(
-      failureOf(DeadlineFailure, {
-        what: "the step did not end",
-        ms: 50,
-        waiting: [
-          { stage: "the cancelled stage" },
-          { stage: "the other stage" },
-        ],
-      })
-    );
-    // 먼저 끝낸 단계가 기한의 실패로 끝난다. 알렸다면 늦은 실패 자리가 그것을 먼저 받는다(거절의 차례대로 받는다).
-    cancelled.reject(thrown);
-    const failure = new Error("the other stage failed late");
-    other.reject(failure);
-    const reportedFailure = await owner.wait(
-      reported,
-      "TEST_SUPPORT_LATE_FAILURE"
-    );
-    expect(reportedFailure).toEqual(
-      failureOf(LateStageFailure, { cause: failure })
-    );
-    expect(
-      reportedFailure instanceof LateStageFailure && reportedFailure.expired
-    ).toBe(thrown);
-    await expect(cancelledStage).rejects.toBe(thrown);
-    await expect(otherStage).rejects.toBe(failure);
-  });
-
-  // 값 없는 거절(`reject()`)도 실패다. 이미 알린 실패인지는 실패한 단계의 실패와만 견주어, 실패하지 않은 단계와 같다고 보지 않는다.
-  it("reports a failure without a value that comes after the deadline", async () => {
-    const late = Promise.withResolvers<Error>();
-    const reported = owner.observe(late.promise, "the late failure");
-    const body = Promise.withResolvers<never>();
-    const running = awaitedLater(body.promise);
-    const thrown = await rejectionOf(
-      withinDeadline(
-        50,
-        "the step did not end",
-        async (deadline) => {
-          await deadline.within(Promise.resolve(), "a stage that ended");
-          return running;
-        },
-        { lateFailure: late.resolve }
-      )
-    );
-    expect(thrown).toEqual(
-      failureOf(DeadlineFailure, {
-        what: "the step did not end",
-        ms: 50,
-        waiting: [],
-      })
-    );
-    body.reject(undefined);
-    const reportedFailure = await owner.wait(
-      reported,
-      "TEST_SUPPORT_LATE_FAILURE"
-    );
-    expect(reportedFailure).toEqual(
-      failureOf(LateStageFailure, { cause: undefined })
-    );
-    expect(
-      reportedFailure instanceof LateStageFailure && reportedFailure.expired
-    ).toBe(thrown);
-    await expect(running).rejects.toBeUndefined();
-  });
-
-  it("returns what its stages return when they end in time", async () => {
-    await expect(
-      withinDeadline(5_000, "the step did not end", async (deadline) => {
-        const first = await deadline.within(Promise.resolve(1), "one");
-        return first + (await deadline.within(Promise.resolve(2), "two"));
-      })
-    ).resolves.toBe(3);
-  });
-
-  // 부른 쪽이 끝 시각을 따로 재면 기한과 다른 시계로 잴 수 있다. 몫은 그 길이와 기한 가운데 먼저 끝나는 쪽에서 끝난다.
-  it("gives a part that ends at its length or at the deadline, whichever comes first", async () => {
-    const [short, long] = await withinDeadline(
-      5_000,
-      "the step did not end",
-      async (deadline) =>
-        [
-          deadline.part(1_000).remainingMs(),
-          deadline.part(60_000).remainingMs(),
-        ] as const
-    );
-    expect(short).toBeLessThanOrEqual(1_000);
-    expect(short).toBeGreaterThan(0);
-    expect(long).toBeLessThanOrEqual(5_000);
-    expect(long).toBeGreaterThan(1_000);
-  });
-
-  // 남은 기한을 벽시계로 재면 시험이 시각을 옮기거나 시스템 시각이 바뀔 때 만료 타이머(실제 시간)와 기준이 갈린다.
-  it("measures the time left in real time while a test moves the clock", async () => {
-    owner.own(async () => {
-      vi.useRealTimers();
-    }, "restoring the real clock");
-    vi.useFakeTimers({ toFake: ["Date"] });
-    await expect(
-      withinDeadline(5_000, "the step did not end", async (deadline) => {
-        vi.setSystemTime(Date.now() + 60_000);
-        return deadline.remainingMs();
-      })
-    ).resolves.toBeGreaterThan(0);
   });
 });
 

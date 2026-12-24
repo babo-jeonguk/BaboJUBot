@@ -6,10 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
-import {
-  callArming,
-  type TieredArmingOwner,
-} from "@babojubot/process/call-arming";
+import { callArming } from "@babojubot/process/call-arming";
 import {
   awaitedLater,
   type StageDeadline,
@@ -65,12 +62,9 @@ declare module "@babojubot/process/test-support" {
 // Windows는 named pipe라 파일·경로 한도가 없어 이 파일의 시험은 POSIX에서만 돈다.
 
 /** 시험끼리 같은 자리(제품의 고정 후보 `/tmp`)의 듣기 실패는 경로로 가를 수 없어, 시험은 제품 호출을 `listenCalls.run({ fails }, …)`로 감싸고 대역은 불린 순간 그 호출의 무장을 잡는다. */
-const listenCalls = callArming<
-  {
-    fails: (handle: string) => Error | undefined;
-  },
-  TieredArmingOwner
->();
+const listenCalls = callArming<{
+  fails: (handle: string) => Error | undefined;
+}>();
 const inject = vi.hoisted(() => ({
   /** 이 폴더(`in`) 안의 주인 기록을 붙이는 hard link가 이 오류로 실패한다. */
   recordFails: undefined as { in: string; error: Error } | undefined,

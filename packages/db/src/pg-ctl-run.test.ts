@@ -1,9 +1,6 @@
 import path from "node:path";
 import type { BoundedRun } from "@babojubot/process";
-import {
-  callArming,
-  type TieredArmingOwner,
-} from "@babojubot/process/call-arming";
+import { callArming } from "@babojubot/process/call-arming";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
 import { EmbeddedPostgresFailure, isRunning } from "./embedded.ts";
@@ -17,7 +14,7 @@ declare module "@babojubot/process/test-support" {
 
 /** `result`를 pg_ctl의 결과로 낸다. 무장하지 않은 호출은 실제 명령을 돌린다. */
 type RunArming = { result: BoundedRun };
-const runs = callArming<RunArming, TieredArmingOwner>();
+const runs = callArming<RunArming>();
 
 vi.mock("@babojubot/process", async (importOriginal) => {
   const real = await importOriginal<typeof import("@babojubot/process")>();

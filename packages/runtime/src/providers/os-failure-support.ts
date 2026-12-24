@@ -12,7 +12,7 @@ import {
 
 /** 주소 조회 결함. 시험이 `failing`을 켠 동안 그 호출 안의 조회가 실패하고, 실패시킨 조회 수를 `failed`에 센다. */
 type InterfaceFault = { cause: string; failing: boolean; failed: number };
-const interfaceCalls = callArming<InterfaceFault, TieredArmingOwner>();
+const interfaceCalls = callArming<InterfaceFault>();
 
 /**
  * Node가 그 조회(libuv `uv_interface_addresses`) 실패에 던지는 것과 같은 모양(`code: "ERR_SYSTEM_ERROR"`, `info`에 원인 코드·syscall)으로 던진다.

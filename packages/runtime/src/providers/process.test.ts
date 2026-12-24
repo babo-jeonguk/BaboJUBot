@@ -16,10 +16,7 @@ import {
   neverAborted,
 } from "@babojubot/process/test-cleanup";
 import { loggedCodes, manualClock } from "@babojubot/process/test-support";
-import {
-  callArming,
-  type TieredArmingOwner,
-} from "@babojubot/process/call-arming";
+import { callArming } from "@babojubot/process/call-arming";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -38,7 +35,7 @@ declare module "@babojubot/process/test-support" {
  * 상한에 닿아 끈 명령은 끈 이유(`stopped`)와 끝낸 신호를 함께 가질 수 있어, 둘을 함께 가진 결과를 주입해 둘 다 남는지 본다.
  */
 type TreeFake = { result: unknown; ran: string[][] };
-const treeCalls = callArming<TreeFake, TieredArmingOwner>();
+const treeCalls = callArming<TreeFake>();
 // 짧은 확인 명령(`runProbe`→`runTree`)의 트리는 대역을 거치지 않는다.
 // `runTree`가 트리 전체의 끝을 확인한 뒤에만 돌려주고 못 하면 던지므로, 시험은 그 결과(취소한 probe는 정리가 받는다)나 거절을 기다린다.
 vi.mock("@babojubot/process", async (importOriginal) => {

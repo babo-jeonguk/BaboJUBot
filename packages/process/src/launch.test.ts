@@ -23,7 +23,7 @@ import {
 } from "./supervised.ts";
 import { manualClock, reportedPid } from "./test-support.ts";
 import type { Clock } from "./clock.ts";
-import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
+import { callArming } from "./call-arming-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -61,7 +61,7 @@ declare module "./within-support.ts" {
 }
 
 // 강제 종료 신호가 실행기에 닿지 않는 길: 무장한 호출이 띄운 자식만, 실제 자식은 그대로 두고 kill을 받지 않는 얼굴로 넘긴다.
-const unkillable = callArming<{ refused: number }, TieredArmingOwner>();
+const unkillable = callArming<{ refused: number }>();
 vi.mock("node:child_process", async (original) => {
   const real = await original<typeof import("node:child_process")>();
   const spawn = (...args: unknown[]) => {

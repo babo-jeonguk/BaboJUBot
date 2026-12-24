@@ -1,7 +1,4 @@
-import {
-  callArming,
-  type TieredArmingOwner,
-} from "@babojubot/process/call-arming";
+import { callArming } from "@babojubot/process/call-arming";
 import {
   acquireListener,
   awaitedLater,
@@ -43,7 +40,7 @@ type Fault = {
   clientEndFails?: Error;
   failedAt: unknown[];
 };
-const faultCalls = callArming<Fault, TieredArmingOwner>();
+const faultCalls = callArming<Fault>();
 const owner = testFolders({ tier: "process" });
 
 vi.mock("./embedded.ts", async (importOriginal) => {

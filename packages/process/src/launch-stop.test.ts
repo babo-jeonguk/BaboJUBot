@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
+import { callArming } from "./call-arming-support.ts";
 import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
 import type { FakeSupervisor } from "./fake-supervisor-support.ts";
 import { launchTree, OutputOpenAfterEnd, runTree } from "./launch.ts";
@@ -54,7 +54,7 @@ type SupervisorFault = {
 const fakeProgram = fileURLToPath(
   new URL("./fake-supervisor-support.ts", import.meta.url)
 );
-const supervisorCalls = callArming<SupervisorFault, TieredArmingOwner>();
+const supervisorCalls = callArming<SupervisorFault>();
 vi.mock("./supervisor.ts", async (original) => {
   const real = await original<typeof import("./supervisor.ts")>();
   return {

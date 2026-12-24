@@ -1,5 +1,4 @@
 import type {
-  ResourceOwner,
   StageDeadline,
   TieredOwner,
 } from "@babojubot/process/test-cleanup";
@@ -13,7 +12,6 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { getBinaries } from "embedded-postgres";
-import { folderMakeMs, isTieredCall } from "@babojubot/process/test-cleanup";
 import {
   acquireRunFolder,
   refuseRealUserInRunFolder,
@@ -38,23 +36,13 @@ import {
 import {
   embeddedReleaseMs,
   isRunning,
-  leftoverStopSeconds,
-  pgCtlQuickMs,
-  pgCtlStartMs,
-  portAttempts,
-  stopClusterMs,
   EmbeddedPostgresFailure,
   type EmbeddedCluster,
   type EmbeddedFailureDetail,
   type EmbeddedOptions,
 } from "./embedded.ts";
 import { insertInstructionCopies } from "./harness.ts";
-import { initdbLimitMs } from "./initdb.ts";
-import {
-  databaseLimits,
-  dataDirProbeMs,
-  ensureDatabaseMs,
-} from "./local-sql.ts";
+import { databaseLimits } from "./local-sql.ts";
 import { conversationRow } from "./conversations.ts";
 import {
   agentRow,
@@ -71,11 +59,7 @@ import {
   toolOperations,
 } from "./schema.ts";
 import { failureCode } from "@babojubot/contracts";
-import {
-  outerMarginMs,
-  stageTierMs,
-  type Deadline,
-} from "@babojubot/process/test-support";
+import { stageTierMs } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -109,85 +93,23 @@ export type TestDatabase = DatabaseHandle;
 /** 닫기(`close`)가 없다: 연결은 그 소유자의 정리만 닫고, 시험 중간에 닫으려면 소유자의 `end`를 부른다. */
 export type OwnedTestDatabase = Omit<DatabaseHandle, "close">;
 /** 시작은 닫기를 뺀 값을 돌려주고, 놓기는 그 핸들을 닫으며 기한이 지나면 그때 닫기가 하던 일(`progress`)을 밝힌다. */
-function ownedOpening(open: () => Promise<DatabaseHandle>, stage: string) {
+function ownedOpening(open: () => Promise<DatabaseHandle>) {
   let opened: DatabaseHandle | undefined;
-  const closing = <T>(close: (handle: DatabaseHandle) => Promise<T>) =>
-    opened
-      ? close(opened)
-      : Promise.reject(new TypeError("the database to close was never opened"));
   return {
     start: async (): Promise<OwnedTestDatabase> => {
       opened = await open();
       return { db: opened.db, url: opened.url, progress: opened.progress };
     },
-    release: (_value: OwnedTestDatabase, deadline: Deadline) =>
-      closing((handle) =>
-        deadline.within(handle.close(), stage, {
-          progress: handle.progress,
-          code: "DATABASE_CLOSE",
-        })
-      ),
-    staged: (_value: OwnedTestDatabase, deadline: StageDeadline) =>
-      closing((handle) =>
-        deadline.within(handle.close(), "DATABASE_CLOSE", {
-          progress: handle.progress,
-        })
-      ),
+    release: (_value: OwnedTestDatabase, deadline: StageDeadline) =>
+      opened
+        ? deadline.within(opened.close(), "DATABASE_CLOSE", {
+            progress: opened.progress,
+          })
+        : Promise.reject(
+            new TypeError("the database to close was never opened")
+          ),
   };
 }
-type DatabaseOwner = Pick<ResourceOwner, "acquire" | "within" | "make">;
-
-/**
- * 제품의 열기에는 시한이 없어 시험이 정한 값이다. 덮는 것: 시험 cluster 하나를 시험 파일들이 함께 쓰는 부하에서 원본 복제와 연결이 끝나는 정상 길.
- * 정리가 진행 중인 열기의 끝을 확인하는 시한도 같은 값이다.
- */
-const testDatabaseStartMs = 30_000;
-/**
- * 곁 DB 정리의 단계마다 기다리는 상한(보고하는 시한). 셀 수 없음: 연결 풀 닫기와 `DROP DATABASE`에는 제품 상한이 없다. 덮는 것: 시험
- * 파일들이 함께 쓰는 시험 cluster 부하에서 풀 닫기·DB 지우기 하나의 정상 길.
- */
-const sideDatabaseStepMs = 10_000;
-/** 시험 DB의 연결 닫기와 DB 지우기가 각각 받는 기한. 같은 단계(풀 닫기·DB 지우기)라 곁 DB 정리의 단계 상한을 쓴다. */
-const testDatabaseReleaseMs = sideDatabaseStepMs;
-/** 제품 쪽 상한이 없어 시험이 정한 값이다. 덮는 것: 마이그레이션 파일 수십 개 복사와 journal 하나 고쳐 쓰기를 시험 파일들이 함께 도는 부하에서. */
-const migrationsFolderPrepMs = 10_000;
-// 시작을 기다리는 시한은 정리가 끊고 보고하는 시한이라, 아래 합은 시작의 정상 길(제품의 대체 길 포함)만 센다. initdb·로컬 질의는 제품 상한을 쓴다.
-// 정상 길: 새 폴더의 initdb나 남은 Postgres 정지, `pg_ctl start` 한 번, 시험이 일부러 만드는 port 충돌의 다시 켜기.
-// 시작이 실패로 끝나는 고장 길(실패 뒤 정지, 영구 cluster의 정상 정지 시한 초과, 매번 시한까지 걸리는 다시 켜기)은 세지 않는다.
-
-/**
- * 주인 확인 몫. 셀 수 없음: 제품의 주인 연결 확인 상한(`ownerCheckMs`)과 그 다시 하기를 내보내지 않는다.
- * 덮는 것: 기록된 앞 주인 하나의 연결 확인 한 번(같은 컴퓨터 연결이라 곧 답한다).
- */
-const ownerCheckAllowanceMs = 5_000;
-/**
- * 남은 Postgres를 멈추는 정상 길의 상한 합: 돌고 있는지 묻기, 그 폴더의 서버인지 묻는 질의, 남은 것 시한의 정지.
- * 임시 cluster는 정상 정지가 시한을 넘기면 즉시 정지로 넘어가 성공하므로 두 방식을 센다(`stopClusterMs({ seconds: leftoverStopSeconds, escalate: true })`).
- * 영구 cluster는 정상 정지 하나만 하고 넘기면 던지므로 그 합 안에 들어, 시작 대기 하나가 두 cluster를 다 덮는다.
- */
-const leftoverStopMs =
-  pgCtlQuickMs +
-  dataDirProbeMs +
-  stopClusterMs({ seconds: leftoverStopSeconds, escalate: true });
-/**
- * port를 고르는 시작이 시험이 일부러 잡아 둔 port에 막혀 다시 켜는 몫(embedded-port 시험). 그 시도는 Postgres가 port를 잡지 못해 곧
- * 실패하는 정상 길이라, 시도마다 세는 것은 그 뒤 돌고 있는지 묻기(`pgCtlQuickMs`)다. 선택 칸 없이 모든 시작의 합에 둔다.
- */
-const portConflictMs = (portAttempts - 1) * pgCtlQuickMs;
-
-/**
- * 본문이 내장 Postgres 시작(`acquireEmbeddedCluster`·`acquireEmbeddedDatabase`)을 기다리는 상한이자, 정리가 진행 중인 시작의 끝을 확인하는
- * 시한(`startMs`). 정상 길의 안쪽 상한 합에 여유를 더한다. 넘기면 그 이유로 실패하고, 정리가 끝을 확인하지 못하면 폴더를 남긴다(fail closed).
- */
-const embeddedStartWaitMs =
-  ownerCheckAllowanceMs +
-  // initdb는 새 폴더(PG_VERSION 없음)에서만 돌고, 막 만든 폴더에는 잠금 파일이 없어 남은 것 정지가 돌지 않는다. 둘 중 하나만이다.
-  Math.max(initdbLimitMs, leftoverStopMs) +
-  pgCtlStartMs +
-  portConflictMs +
-  // `openDatabase`가 막 켠 cluster에 앱 DB를 만든다.
-  ensureDatabaseMs +
-  outerMarginMs;
 
 /** 시작이나 놓기가 실패한 뒤에도 `dataDir`에서 Postgres가 돈다. */
 export class PostgresStillRuns extends Error {
@@ -197,18 +119,6 @@ export class PostgresStillRuns extends Error {
     super(`a Postgres still runs in ${dataDir}`);
     this.dataDir = dataDir;
   }
-}
-
-/** 제품의 `isRunning`(`pg_ctl status`)으로 `dataDir`에 Postgres가 돌지 않음을 본다. 돌면 끝을 확인하지 못한 것이라 던지고, `pg_ctl status`가 알 수 없다고 끝나면 제품 함수가 던진다(둘 다 정리가 폴더를 남긴다). */
-export async function confirmPostgresEnded(
-  dataDir: string,
-  deadline: Deadline
-) {
-  const running = await deadline.within(
-    getBinaries().then(({ pg_ctl }) => isRunning(pg_ctl, dataDir)),
-    `pg_ctl status in ${dataDir}`
-  );
-  if (running) throw new PostgresStillRuns(dataDir);
 }
 
 /** 거절된 시작의 끝을 확인하지 못함: initdb 트리의 끝을 모르는 실패라, 그것이 띄운 postgres가 옆 폴더에 쓸 수 있다. 정리는 폴더를 남긴다. */
@@ -239,48 +149,7 @@ export function refuseUnconfirmedStartEnd(
 }
 
 /**
- * `failedStop`이 `"judged"`면 일부러 실패시킨 정지도 그 끝을 같은 판정으로 확인해 끝난 것으로 받는다. 정하지 않으면 정지의 실패는 정리 실패다.
- * `alsoConfirm`은 폴더 확인 뒤에 더 볼 끝과 그 상한이다. 판정이 있는 정지의 기한은 정지 상한 합에 판정의 상한을 더한다.
- */
-type EmbeddedAcquireOptions<T> = {
-  start?: () => Promise<T>;
-  what?: string;
-  failedStop?: "judged";
-  alsoConfirm?: {
-    confirm: (deadline: Deadline) => Promise<unknown>;
-    /** `confirm`의 안쪽 상한 합(판정이 받는 기한에 더한다). */
-    withinMs: number;
-  };
-};
-
-/** 내장 Postgres 입구가 소유자에 넘기는 선택: 시한과, `dataDir`의 끝을 확인하는 판정. */
-function embeddedAcquireOptions<T>(
-  { dataDir, persistent }: EmbeddedOptions,
-  { failedStop, alsoConfirm }: EmbeddedAcquireOptions<unknown>
-) {
-  const confirm = async (deadline: Deadline) => {
-    await confirmPostgresEnded(dataDir, deadline);
-    await alsoConfirm?.confirm(deadline);
-  };
-  // 판정이 받는 몫: `pg_ctl status`(제품 상한 `pgCtlQuickMs`)와 더 볼 끝의 상한. 판정이 있는 정지는 정지와 판정이 기한 하나를 나눠 쓴다.
-  const confirmMs = pgCtlQuickMs + (alsoConfirm?.withinMs ?? 0) + outerMarginMs;
-  return {
-    startMs: embeddedStartWaitMs,
-    releaseMs:
-      embeddedReleaseMs(persistent) + (failedStop === "judged" ? confirmMs : 0),
-    failedStart: (failure: unknown, deadline: Deadline) => {
-      refuseUnconfirmedStartEnd(failure, dataDir);
-      return confirm(deadline);
-    },
-    ...(failedStop === "judged" && {
-      failedRelease: (_failure: unknown, _acquired: T, deadline: Deadline) =>
-        confirm(deadline),
-    }),
-  };
-}
-
-/**
- * 티어 소유자의 내장 Postgres 장면. `failedStop: "judged"`면 일부러 실패시킨 정지도 그 폴더의 끝을 판정해 끝난 것으로 받는다.
+ * 내장 Postgres 장면. `failedStop: "judged"`면 일부러 실패시킨 정지도 그 폴더의 끝을 판정해 끝난 것으로 받는다.
  * `alsoConfirm`은 폴더 판정 뒤에 더 볼 끝이다. `refused`면 시작의 거절을 기다려 그 원인을 돌려준다.
  */
 type EmbeddedScene<T> = {
@@ -289,28 +158,16 @@ type EmbeddedScene<T> = {
   failedStop?: "judged";
   alsoConfirm?: (deadline: StageDeadline) => Promise<unknown>;
 };
-type TieredEmbeddedOwner = Pick<
+type EmbeddedOwner = Pick<
   TieredOwner,
   "acquire" | "within" | "rejection" | "end"
 >;
-type EmbeddedArgs<T> =
-  | readonly [
-      owner: DatabaseOwner,
-      options: EmbeddedOptions,
-      choices?: EmbeddedAcquireOptions<T>,
-    ]
-  | readonly [
-      owner: TieredEmbeddedOwner,
-      options: EmbeddedOptions,
-      scene?: EmbeddedScene<T> & { refused?: true },
-    ];
-
 /**
  * 시작의 놓기는 제품 정지 상한의 합(`embeddedReleaseMs`)을 받는다. 시작이 거절되면 같은 획득의 판정이 그 폴더에 Postgres가 돌지
  * 않음을 확인하고, 판정의 실패는 폴더를 남긴다. 결과는 한 번만 서서 정지와 판정 중 하나만 돈다(정리 길이에도 하나로 센다).
  */
-async function tieredEmbedded<T, V>(
-  owner: TieredEmbeddedOwner,
+async function acquireEmbedded<T, V>(
+  owner: EmbeddedOwner,
   { dataDir, persistent }: EmbeddedOptions,
   { failedStop, alsoConfirm, refused }: EmbeddedScene<T> & { refused?: true },
   what: string,
@@ -319,6 +176,7 @@ async function tieredEmbedded<T, V>(
     release: (value: V, deadline: StageDeadline) => Promise<unknown>;
   }
 ): Promise<unknown> {
+  // 제품의 `pg_ctl status`로 Postgres가 돌지 않음을 본다. 돌거나 알 수 없으면 끝을 확인하지 못한 것이라 던진다.
   const judge = async (deadline: StageDeadline) => {
     const running = await deadline.within(
       getBinaries().then(({ pg_ctl }) => isRunning(pg_ctl, dataDir)),
@@ -345,37 +203,28 @@ async function tieredEmbedded<T, V>(
   return owner.within(starting, "EMBEDDED_START");
 }
 
-/**
- * 놓기는 정지를 제품 정지 상한의 합 안에서 기다린다. 시작이 거절되면 그 폴더에 Postgres가 돌지 않음을 확인한 뒤에만 놓을 것이 없다고
- * 보고, 확인하지 못하면 폴더를 남긴다. 돌려주는 값은 정지를 뺀 새 값이라 시험 중간에 멈추려면 소유자의 `end(cluster)`를 부른다.
- * @untiered
- */
+/** 시작은 `boot`, 정지는 `embeddedReleaseMs` 안이다. `refused`면 시작의 거절을 받아 돌려준다. */
 export function acquireEmbeddedCluster(
-  owner: DatabaseOwner,
-  options: EmbeddedOptions,
-  choices?: EmbeddedAcquireOptions<EmbeddedCluster>
-): Promise<Omit<EmbeddedCluster, "stop">>;
-/** 티어 소유자: 시작은 `boot`, 정지는 `embeddedReleaseMs` 안이다. `refused`면 시작의 거절을 받아 돌려준다. */
-export function acquireEmbeddedCluster(
-  owner: TieredEmbeddedOwner,
+  owner: EmbeddedOwner,
   options: EmbeddedOptions,
   scene: EmbeddedScene<EmbeddedCluster> & { refused: true }
 ): Promise<unknown>;
 export function acquireEmbeddedCluster(
-  owner: TieredEmbeddedOwner,
+  owner: EmbeddedOwner,
   options: EmbeddedOptions,
   scene?: EmbeddedScene<EmbeddedCluster>
 ): Promise<Omit<EmbeddedCluster, "stop">>;
 export function acquireEmbeddedCluster(
-  ...args: EmbeddedArgs<EmbeddedCluster>
+  owner: EmbeddedOwner,
+  options: EmbeddedOptions,
+  scene: EmbeddedScene<EmbeddedCluster> & { refused?: true } = {}
 ): Promise<unknown> {
-  const [, options, choices = {}] = args;
   const {
     start = () => startEmbeddedCluster(options),
     what = "an embedded cluster",
-  } = choices;
+  } = scene;
   // 실제 Postgres를 띄울 때만 본다: 대역 시작은 실행 단위 폴더 아래 폴더를 써도 된다.
-  if (choices.start === undefined)
+  if (scene.start === undefined)
     refuseRealUserInRunFolder(options.dataDir, what);
   // 정지는 이 획득의 놓기만 부른다: 시작이 돌려준 cluster는 이 클로저가 쥐고, 본문에는 정지를 뺀 새 값을 돌려준다.
   let started: EmbeddedCluster | undefined;
@@ -383,121 +232,55 @@ export function acquireEmbeddedCluster(
     started = await start();
     return { port: started.port, stopping: started.stopping };
   };
-  const stopped = <T>(stop: (cluster: EmbeddedCluster) => Promise<T>) =>
-    started
-      ? stop(started)
-      : Promise.reject(new TypeError("the cluster to stop was never started"));
-  if (isTieredCall(args))
-    return tieredEmbedded(args[0], options, args[2] ?? {}, what, {
-      start: begin,
-      release: (_cluster, deadline) =>
-        stopped((cluster) =>
-          deadline.within(cluster.stop(), "EMBEDDED_STOP", {
-            progress: cluster.stopping,
+  return acquireEmbedded(owner, options, scene, what, {
+    start: begin,
+    release: (_cluster, deadline) =>
+      started
+        ? deadline.within(started.stop(), "EMBEDDED_STOP", {
+            progress: started.stopping,
           })
-        ),
-    });
-  const [owner] = args;
-  return owner.within(
-    owner.acquire(
-      begin,
-      (_cluster, deadline) =>
-        stopped((cluster) =>
-          deadline.within(cluster.stop(), "Postgres to stop", {
-            progress: cluster.stopping,
-          })
-        ),
-      what,
-      embeddedAcquireOptions(options, args[2] ?? {})
-    ),
-    embeddedStartWaitMs,
-    `${what} did not start`
-  );
+        : Promise.reject(
+            new TypeError("the cluster to stop was never started")
+          ),
+  });
 }
 
-/**
- * `acquireEmbeddedCluster`와 같은 계약이고, 놓기는 닫기(연결 정리, 정지)를 기다리며 기한이 지나면 그때 하던 일(`progress`)을 밝힌다.
- * @untiered
- */
+/** `acquireEmbeddedCluster`의 계약과 같고, 놓기는 연결 정리와 정지를 `DATABASE_CLOSE`로 기다린다. */
 export function acquireEmbeddedDatabase(
-  owner: DatabaseOwner,
-  embedded: EmbeddedOptions,
-  choices?: EmbeddedAcquireOptions<DatabaseHandle>
-): Promise<OwnedTestDatabase>;
-/** 티어 소유자: `acquireEmbeddedCluster`의 티어 계약과 같고, 놓기는 연결 정리와 정지를 `DATABASE_CLOSE`로 기다린다. */
-export function acquireEmbeddedDatabase(
-  owner: TieredEmbeddedOwner,
+  owner: EmbeddedOwner,
   embedded: EmbeddedOptions,
   scene: EmbeddedScene<DatabaseHandle> & { refused: true }
 ): Promise<unknown>;
 export function acquireEmbeddedDatabase(
-  owner: TieredEmbeddedOwner,
+  owner: EmbeddedOwner,
   embedded: EmbeddedOptions,
   scene?: EmbeddedScene<DatabaseHandle>
 ): Promise<OwnedTestDatabase>;
 export function acquireEmbeddedDatabase(
-  ...args: EmbeddedArgs<DatabaseHandle>
+  owner: EmbeddedOwner,
+  embedded: EmbeddedOptions,
+  scene: EmbeddedScene<DatabaseHandle> & { refused?: true } = {}
 ): Promise<unknown> {
-  const [, embedded, choices = {}] = args;
   const {
     start = () => openDatabase({ embedded }),
     what = "an embedded database",
-  } = choices;
-  if (choices.start === undefined)
+  } = scene;
+  if (scene.start === undefined)
     refuseRealUserInRunFolder(embedded.dataDir, what);
-  const opening = ownedOpening(start, "the database to close");
-  if (isTieredCall(args))
-    return tieredEmbedded(args[0], embedded, args[2] ?? {}, what, {
-      start: opening.start,
-      release: opening.staged,
-    });
-  const [owner] = args;
-  return owner.within(
-    owner.acquire(
-      opening.start,
-      opening.release,
-      what,
-      embeddedAcquireOptions(embedded, args[2] ?? {})
-    ),
-    embeddedStartWaitMs,
-    `${what} did not open`
-  );
+  return acquireEmbedded(owner, embedded, scene, what, ownedOpening(start));
 }
 
-/**
- * 그 폴더와 옆의 주인 기록 폴더(`<dataDir>.owner`)는 그 안에서 돈 것을 모두 멈춘 것을 정리가 확인했을 때만 지운다.
- * @untiered
- */
-export function acquireClusterFolder(
-  owner: DatabaseOwner,
-  base?: string
-): Promise<string>;
 export function acquireClusterFolder(
   owner: Pick<TieredOwner, "acquire" | "within">,
-  base?: string
-): Promise<string>;
-export function acquireClusterFolder(
-  ...args:
-    | readonly [owner: DatabaseOwner, base?: string]
-    | readonly [owner: Pick<TieredOwner, "acquire" | "within">, base?: string]
+  base = os.tmpdir()
 ): Promise<string> {
-  const [, base = os.tmpdir()] = args;
-  const make = () => fsp.mkdtemp(path.join(base, "babojubot-pg-"));
-  const folders = {
-    removeFolders: (dataDir: string) => [dataDir, `${dataDir}.owner`],
-  };
-  if (isTieredCall(args)) {
-    const [owner] = args;
-    return owner.within(
-      owner.acquire(make, folders, "a cluster folder"),
-      "CLUSTER_FOLDER"
-    );
-  }
-  const [owner] = args;
   return owner.within(
-    owner.acquire(make, folders, "a cluster folder", { startMs: folderMakeMs }),
-    folderMakeMs,
-    "the cluster folder was not made"
+    owner.acquire(
+      () => fsp.mkdtemp(path.join(base, "babojubot-pg-")),
+      { removeFolders: (dataDir) => [dataDir, `${dataDir}.owner`] },
+      "a cluster folder"
+    ),
+    "CLUSTER_FOLDER"
   );
 }
 
@@ -581,23 +364,10 @@ const dropDatabase = (name: string) =>
     client.query(`drop database if exists ${name} with (force)`)
   );
 
-/** 놓기는 확인 뒤 놓기(`whenEnded`)로 그 이름의 DB를 지운다. 예약은 동기라 늘 얻으므로 뒤의 만들기·열기가 어디서 거절되든 만든 DB는 이 놓기가 지운다. */
-const reserveDatabase = (
-  owner: DatabaseOwner,
-  prefix: string,
-  releaseMs: number
-) =>
-  owner.acquire(
-    () => databaseName(prefix),
-    {
-      whenEnded: (name, deadline) =>
-        deadline.within(dropDatabase(name), `database ${name} to be dropped`),
-    },
-    "a test database name",
-    { releaseMs }
-  );
-
-/** 티어 소유자의 DB 이름 예약: 연결이 모두 닫힌 뒤(끝난 뒤 놓기) 그 이름의 DB를 지운다. */
+/**
+ * 놓기는 확인 뒤 놓기(`whenEnded`)로 그 이름의 DB를 지운다: 연결이 모두 닫힌 뒤다. 예약은 동기라 늘 얻으므로 뒤의 만들기·열기가 어디서
+ * 거절되든 만든 DB는 이 놓기가 지운다.
+ */
 const reservedName = (
   owner: Pick<TieredOwner, "acquire">,
   prefix: string,
@@ -612,55 +382,19 @@ const reservedName = (
     what
   );
 
-type LegacyRelease = { releaseMs?: number };
-
-/**
- * 획득 둘이다: DB 이름 예약(놓기가 끝 확인 뒤 DB를 지운다)과 만들기·열기(놓기가 연결을 닫고, 닫지 못하면 DB를 남긴다). 열기의 거절은
- * 얻지 못함이다: 그때 DB를 쓰는 열기 안의 풀은 이름 예약의 놓기가 `with (force)`로 끊고 지운다.
- * @untiered
- */
-export function acquireTestDatabase(
-  owner: DatabaseOwner,
-  legacy?: LegacyRelease
-): Promise<OwnedTestDatabase>;
-/** 티어 소유자: 같은 두 획득이고, 열기·연결 닫기·DB 지우기는 각각 `step` 안이다. */
-export function acquireTestDatabase(
-  owner: Pick<TieredOwner, "acquire" | "within">
-): Promise<OwnedTestDatabase>;
+/** 이름과 연결은 획득 둘이다. 열기·연결 닫기·DB 지우기는 각각 `step` 안이다. */
 export async function acquireTestDatabase(
-  ...args:
-    | readonly [owner: DatabaseOwner, legacy?: LegacyRelease]
-    | readonly [owner: Pick<TieredOwner, "acquire" | "within">]
+  owner: Pick<TieredOwner, "acquire" | "within">
 ): Promise<OwnedTestDatabase> {
-  const tiered = isTieredCall(args);
   const port = testClusterPort();
-  const opened = (name: string) =>
-    ownedOpening(async () => {
-      await createDatabase(name, templateName);
-      return openDatabase({ url: clusterUrl(port, name) });
-    }, "the connections to close");
-  if (tiered) {
-    const [owner] = args;
-    const name = reservedName(owner, "test", "a test database name");
-    const { start, staged } = opened(name);
-    return owner.within(
-      owner.acquire(start, staged, "the test database connections"),
-      "DATABASE_OPEN"
-    );
-  }
-  const [owner, { releaseMs = testDatabaseReleaseMs } = {}] = args;
-  const name = reserveDatabase(owner, "test", releaseMs);
-  const { start, release } = opened(name);
-  const opening = owner.acquire(
-    start,
-    release,
-    "the test database connections",
-    { startMs: testDatabaseStartMs, releaseMs }
-  );
+  const name = reservedName(owner, "test", "a test database name");
+  const { start, release } = ownedOpening(async () => {
+    await createDatabase(name, templateName);
+    return openDatabase({ url: clusterUrl(port, name) });
+  });
   return owner.within(
-    opening,
-    testDatabaseStartMs,
-    "the test database did not open"
+    owner.acquire(start, release, "the test database connections"),
+    "DATABASE_OPEN"
   );
 }
 
@@ -671,25 +405,6 @@ type SideDatabaseQueries = {
     values?: unknown[]
   ): Promise<pg.QueryResult<R>>;
 };
-
-/** 곁 DB의 이전·최종 마이그레이션이 모두 이것으로 시작한다: 정리가 시작된 뒤에는 시작하지 않고 던지고, 상한 뒤의 실패는 정리가 알린다. */
-async function migrated(
-  owner: DatabaseOwner,
-  db: Parameters<typeof migrate>[0],
-  migrationsFolder: string,
-  what: string
-) {
-  return owner.within(
-    owner.acquire(
-      () => migrate(db, { migrationsFolder }),
-      "ends by itself",
-      what,
-      { startMs: testDatabaseStartMs }
-    ),
-    testDatabaseStartMs,
-    `${what} did not finish`
-  );
-}
 
 /** 마이그레이션 폴더를 복사하고 journal을 `tag` 직전까지로 줄인다. */
 async function migrationsBefore(
@@ -736,34 +451,12 @@ type BeforeDatabase = {
   migrateAll: () => Promise<void>;
 };
 
-/**
- * `tag` 직전까지만 적용한 곁 DB를 같은 cluster에 따로 만들어 그 풀(질의만)과 끝까지 올리는 함수(`migrateAll`)를 돌려준다.
- * 곁 DB의 작업은 모두 소유자가 얻고, 정리는 풀을 닫은 것을 확인한 뒤에만 곁 DB와 폴더를 지운다.
- * @untiered
- */
-export function databaseBefore(
-  owner: DatabaseOwner,
-  tag: string,
-  legacy?: LegacyRelease
-): Promise<BeforeDatabase>;
-/** 티어 소유자: 폴더 만들기·채우기, DB 만들기, 마이그레이션은 각각 `step`이고 풀 닫기 뒤 곁 DB를 지운다. */
-export function databaseBefore(
+/** 폴더 만들기·채우기, DB 만들기, 마이그레이션은 각각 `step`이고 풀 닫기 뒤 곁 DB를 지운다. */
+export async function databaseBefore(
   owner: Pick<TieredOwner, "acquire" | "within" | "step" | "make">,
   tag: string
-): Promise<BeforeDatabase>;
-export async function databaseBefore(
-  ...args:
-    | readonly [owner: DatabaseOwner, tag: string, legacy?: LegacyRelease]
-    | readonly [
-        owner: Pick<TieredOwner, "acquire" | "within" | "step" | "make">,
-        tag: string,
-      ]
 ): Promise<BeforeDatabase> {
-  const tiered = isTieredCall(args);
-  const [, tag] = args;
   const migrations = migrationsFolder();
-  if (!tiered) return untieredDatabaseBefore(args[0], tag, migrations, args[2]);
-  const [owner] = args;
   const before = await owner.within(
     owner.make("babojubot-mig-"),
     "MIGRATIONS_FOLDER"
@@ -787,60 +480,6 @@ export async function databaseBefore(
     migrateAll: () =>
       owner.step("DATABASE_MIGRATE", () =>
         migrate(db, { migrationsFolder: migrations })
-      ),
-  };
-}
-
-async function untieredDatabaseBefore(
-  owner: DatabaseOwner,
-  tag: string,
-  migrations: string,
-  { releaseMs = testDatabaseReleaseMs }: LegacyRelease = {}
-): Promise<BeforeDatabase> {
-  const before = await owner.within(
-    owner.make("babojubot-mig-"),
-    folderMakeMs,
-    "the migrations folder was not made"
-  );
-  await owner.within(
-    owner.acquire(
-      () => migrationsBefore(migrations, before, tag),
-      "ends by itself",
-      "the migrations folder being prepared",
-      { startMs: migrationsFolderPrepMs }
-    ),
-    migrationsFolderPrepMs,
-    "the migrations folder was not prepared"
-  );
-
-  const name = reserveDatabase(owner, "before", releaseMs);
-  await owner.within(
-    owner.acquire(
-      () => createDatabase(name),
-      "ends by itself",
-      "the side database being created",
-      { startMs: testDatabaseStartMs }
-    ),
-    testDatabaseStartMs,
-    "the side database was not created"
-  );
-  const pool = owner.acquire(
-    () => sidePool(name),
-    (created, deadline) =>
-      deadline.within(created.end(), "the side database connections to close"),
-    "the side database connections",
-    { releaseMs }
-  );
-  const db = drizzle(pool);
-  await migrated(owner, db, before, "the side database being migrated");
-  return {
-    pool: queriesOf(pool),
-    migrateAll: () =>
-      migrated(
-        owner,
-        db,
-        migrations,
-        "the side database being migrated to the latest"
       ),
   };
 }

@@ -59,10 +59,7 @@ import {
   runDocker,
   type ContainerSettings,
 } from "./container.ts";
-import {
-  callArming,
-  type TieredArmingOwner,
-} from "@babojubot/process/call-arming";
+import { callArming } from "@babojubot/process/call-arming";
 import {
   acquireLifelines,
   type TieredLifelineWatch,
@@ -124,7 +121,7 @@ import { callUsersEnded, usersEndedOf } from "./users-ended.ts";
 
 /** 그 시험이 부른 호출의 문맥(`treeCalls`)에서만 갈음하고, 문맥 밖이면 실제로 돈다. */
 type TreeStub = { result: () => unknown; ran: unknown[][] };
-const treeCalls = callArming<TreeStub, TieredArmingOwner>();
+const treeCalls = callArming<TreeStub>();
 vi.mock("@babojubot/process", async (importOriginal) => {
   const real = await importOriginal<typeof import("@babojubot/process")>();
   return {
@@ -169,7 +166,7 @@ const refusedFolders = (refuse: { refused: string[] }) => [
  * 그 폴더는 만들기 전에 무장의 폴더 정리에 등록되어(끝난 무장이면 만들지 않고 던진다) 그 정리가 지운다. 무장이 없으면 실제로 만들고 지운다.
  */
 type LockFault = { made: string[]; failedAt: string[] };
-const lockCalls = callArming<LockFault, TieredArmingOwner>();
+const lockCalls = callArming<LockFault>();
 /**
  * `beforeWal`은 `opencode.db-wal` 열기 바로 전, `beforeNameCheck`는 복사를 마친 뒤 `opencode.db` 이름을 `lstat`으로 볼 때 `run`을 한 번 부른다.
  * `missMain`은 그 경로의 다음 열기 한 번을 "없음"으로 실패시킨다(자리는 그대로 있다). 비어 있으면 그냥 연다·본다.
@@ -256,7 +253,7 @@ type PolicyFault = {
     | { allowed: false; reason: EgressRefusal };
   decided: [string, number][];
 };
-const policyCalls = callArming<PolicyFault, TieredArmingOwner>();
+const policyCalls = callArming<PolicyFault>();
 // 중계가 목적지로 붙는 연결을 정한 오류로 실패시킨다. 정한 포트가 없으면 모든 연결이 진짜로 간다.
 vi.mock("node:net", async (importOriginal) =>
   (await import("./connect-failure-support.ts")).failingNet(
