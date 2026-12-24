@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { failureOf } from "./failure-of-support.ts";
 import {
   groupExited,
@@ -26,6 +26,18 @@ declare module "./within-support.ts" {
     PROCESS_ZOMBIE_LINE: Record<string, never>;
   }
 }
+
+// 숨긴 `/proc`(hidepid)처럼, 정확히 이 파일을 읽으면 없다고 답한다.
+const hidden = vi.hoisted(() => ({ file: undefined as string | undefined }));
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  const readFileSync = ((...args: Parameters<typeof fs.readFileSync>) => {
+    if (hidden.file !== undefined && hidden.file === args[0])
+      throw Object.assign(new Error("hidden"), { code: "ENOENT" });
+    return fs.readFileSync(...args);
+  }) as typeof fs.readFileSync;
+  return { ...fs, readFileSync };
+});
 
 const owner = testFolders({ tier: "process" });
 const state = (observe: (signal: AbortSignal) => Promise<void>) =>
@@ -63,6 +75,25 @@ it.skipIf(process.platform === "win32")(
     expect(processRuns(target)).toBe(false);
     await state((signal) => processGone(target, signal));
     expect(processRuns({ pid: child.pid! })).toBe(true);
+  }
+);
+
+// `/proc`는 Linux에만 있다.
+it.runIf(process.platform === "linux")(
+  "does not take a living process whose start it cannot read for an ended one",
+  async () => {
+    const pid = idle().pid!;
+    const target = observedProcess(pid);
+    owner.own(async () => {
+      hidden.file = undefined;
+    }, "showing the process again");
+    hidden.file = `/proc/${pid}/stat`;
+    const unreadable = failureOf(ProcessCheckFailure, {
+      detail: { code: "START_UNREADABLE", pid },
+    });
+    expect(() => processRuns(target)).toThrow(unreadable);
+    expect(() => observedProcess(pid)).toThrow(unreadable);
+    await expect(processesLeft([target], 0)).rejects.toEqual(unreadable);
   }
 );
 

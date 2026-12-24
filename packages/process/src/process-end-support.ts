@@ -19,9 +19,16 @@ const intervalMs = 20;
  */
 export type ObservedProcess = { pid: number; started?: string };
 
-/** 그 번호의 프로세스가 없으면 undefined, 있는데 읽지 못하면 원인과 함께 던진다. Windows는 읽을 길이 없어 늘 undefined다. */
-export function processStart(pid: number): string | undefined {
-  if (process.platform === "win32") return undefined;
+/** 그 번호의 프로세스가 없으면 undefined, 있는데 읽지 못하면 던진다. Windows는 읽을 길이 없어 부르지 않는다. */
+function processStart(pid: number): string | undefined {
+  const started = readStart(pid);
+  // 숨긴 `/proc`는 산 프로세스에도 없다고 답한다.
+  if (started === undefined && processAlive(pid))
+    throw new ProcessCheckFailure({ code: "START_UNREADABLE", pid });
+  return started;
+}
+
+function readStart(pid: number): string | undefined {
   if (process.platform !== "linux")
     return psField(pid, "lstart", stageTierMs.step);
   const stat = readStat(pid);

@@ -188,6 +188,7 @@ const pid1Refuses = probeEnvironment({
           case "SIGNAL_FAILED":
           case "STAT_UNREADABLE":
           case "NOT_ENDED":
+          case "START_UNREADABLE":
           case "NOT_RUNNING":
             break;
         }
