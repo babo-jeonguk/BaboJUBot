@@ -152,7 +152,15 @@ export function moduleLoads(
         refusals.push({ ...rangeOf(node), detail });
       const sites = importSites(context, (site) => {
         const refuse = (detail: Unfollowable) => refuseAt(site.node, detail);
-        if (site.kind === "resolve") return;
+        switch (site.kind) {
+          case "resolve":
+            return;
+          case "import":
+          case "export":
+          case "dynamic":
+          case "require":
+            break;
+        }
         if (moduleLoader.has(site.source)) {
           if (site.loader === "getBuiltinModule")
             return refuse({
@@ -176,20 +184,27 @@ export function moduleLoads(
                   }
             );
         }
-        if (
-          site.kind === "require" &&
-          site.loader !== "getBuiltinModule" &&
-          site.loader !== "import ="
-        )
-          return refuse(
-            site.loader === "require"
-              ? { code: "REQUIRE_CALL" }
-              : {
-                  code: "COMMONJS_LOAD",
-                  source: site.source,
-                  loader: site.loader,
-                }
-          );
+        switch (site.kind) {
+          case "require":
+            if (
+              site.loader === "getBuiltinModule" ||
+              site.loader === "import ="
+            )
+              break;
+            return refuse(
+              site.loader === "require"
+                ? { code: "REQUIRE_CALL" }
+                : {
+                    code: "COMMONJS_LOAD",
+                    source: site.source,
+                    loader: site.loader,
+                  }
+            );
+          case "import":
+          case "export":
+          case "dynamic":
+            break;
+        }
         found.push(site.source);
       }) as Rule.RuleListener;
       const handsOn = (node: Node) => {

@@ -16,9 +16,11 @@ import { codeFormatPattern } from "./test-files.mjs";
  * @typedef {{ imported: string, local?: string, node: object, typeOnly?: boolean }} ImportedName
  */
 
+/** @typedef {"import" | "export" | "dynamic" | "require" | "resolve"} ImportKind */
+
 /**
  * `resolve`는 `.resolve("…")`로 경로만 찾는 자리라 `names`가 비고, `loader`는 메시지에 쓰는 가져오는 방법이다.
- * @typedef {{ node: object, source: string, sourceNode: object, kind: string, loader: string, typeOnly: boolean, names: ImportedName[] }} ImportSite
+ * @typedef {{ node: object, source: string, sourceNode: object, kind: ImportKind, loader: string, typeOnly: boolean, names: ImportedName[] }} ImportSite
  */
 
 const literalPath = (node) =>

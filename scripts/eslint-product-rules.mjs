@@ -895,13 +895,25 @@ const noDirectLaunch = {
         : asyncLaunchers.has(name);
     const sites = importSites(context, (site) => {
       const module = launchModule(site.source);
-      if (!module || site.kind === "resolve" || site.typeOnly) return;
-      if (site.kind === "dynamic")
-        return report(site.node, `${site.source}의 dynamic import`, "loaded");
-      if (site.kind === "require")
-        return report(site.node, `${site.loader}("${site.source}")`, "loaded");
-      if (site.kind === "export" && site.names.some((n) => n.imported === "*"))
-        return report(site.node, `${site.source}의 export *`);
+      if (!module || site.typeOnly) return;
+      switch (site.kind) {
+        case "resolve":
+          return;
+        case "dynamic":
+          return report(site.node, `${site.source}의 dynamic import`, "loaded");
+        case "require":
+          return report(
+            site.node,
+            `${site.loader}("${site.source}")`,
+            "loaded"
+          );
+        case "export":
+          if (site.names.some((n) => n.imported === "*"))
+            return report(site.node, `${site.source}의 export *`);
+          break;
+        case "import":
+          break;
+      }
       // 모듈 객체로 받은 것은 그것을 부르거나 읽는 자리에서 본다(아래).
       for (const name of site.names)
         if (

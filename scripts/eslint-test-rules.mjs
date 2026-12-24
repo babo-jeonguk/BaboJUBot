@@ -1870,17 +1870,23 @@ const noStaticImportInSetup = {
       return false;
     };
     return importSites(context, (site) => {
-      if (site.typeOnly || site.kind === "resolve") return;
+      if (site.typeOnly) return;
       if (
         !site.source.startsWith(".") &&
         targetOf(context.filename, site.source) === undefined
       )
         return;
-      if (
-        (site.kind === "dynamic" || site.kind === "require") &&
-        inHook(site.node)
-      )
-        return;
+      switch (site.kind) {
+        case "resolve":
+          return;
+        case "dynamic":
+        case "require":
+          if (inHook(site.node)) return;
+          break;
+        case "import":
+        case "export":
+          break;
+      }
       context.report({
         node: site.node,
         messageId: "staticImport",
