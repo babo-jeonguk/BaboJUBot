@@ -1085,6 +1085,80 @@ describe("chaos harness on a fake connection", () => {
     });
   });
 
+  /** 두 번째 끼워 넣기를 기다리는 `readOnWrite`에 `around`를 두른 장면 g의 결과. `cut`은 그 요청의 끝을 기다린다. */
+  async function steerKillWith({ beforeSteer, around }) {
+    const base = sceneById("g");
+    if (base === undefined) throw new Error("scene g is missing");
+    let steers = 0;
+    const cut = owner.gate();
+    const wrapped = (ctx) =>
+      Object.create(ctx, {
+        api: {
+          value: async (...request) => {
+            const [method, , body] = request;
+            if (method !== "POST" || body?.delivery !== "steer")
+              return ctx.api(...request);
+            steers += 1;
+            if (steers !== 2) return ctx.api(...request);
+            await beforeSteer(ctx.server);
+            const answer = ctx.api(...request);
+            await settled(answer);
+            cut.open();
+            return answer;
+          },
+        },
+        server: {
+          value: Object.create(ctx.server, {
+            readOnWrite: {
+              value: (read, signal) => {
+                const wait = () => ctx.server.readOnWrite(read, signal);
+                return steers === 2
+                  ? around(wait, ctx.server, () => cut.wait(ctx.signal))
+                  : wait();
+              },
+            },
+          }),
+        },
+      });
+    const { summary } = await ranChaos({
+      launch: { ...launchAll, scenes: ["g"] },
+      connection: "fake-live",
+      scenes: [{ ...base, run: (ctx) => base.run(wrapped(ctx)) }],
+    });
+    return summary.scenes[0];
+  }
+
+  it("fails the scene when the server ends by itself while the gate is awaited to hold the steer", async () => {
+    const scene = await steerKillWith({
+      beforeSteer: (server) => server.kill(),
+      // 끊긴 요청이 서버의 끝보다 먼저 장면에 보이게 한다.
+      around: async (wait, _server, cut) => {
+        await cut();
+        await readFile(new URL(import.meta.url));
+        return wait();
+      },
+    });
+    expect(scene.failures).toEqual([
+      { code: "ENDED_BEFORE_WRITE", detail: { pid: expect.any(Number) } },
+    ]);
+    expect(scene.outcome).toBe("failed");
+  });
+
+  it("fails the scene when the server ends by itself after the gate holds the steer", async () => {
+    const scene = await steerKillWith({
+      beforeSteer: async () => {},
+      around: async (wait, server) => {
+        const held = await wait();
+        await server.kill();
+        return held;
+      },
+    });
+    expect(scene.failures).toEqual([
+      { code: "ENDED_BEFORE_KILL", detail: { pid: expect.any(Number) } },
+    ]);
+    expect(scene.outcome).toBe("failed");
+  });
+
   it("starts no database query after the scene stops", async () => {
     const stop = new AbortController();
     const reason = Object.assign(new Error("user interrupt"), {

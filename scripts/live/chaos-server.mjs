@@ -47,7 +47,7 @@ const outputTailChars = 3000;
 
 /** @typedef {{ code: "NOT_STARTED", failure: ChaosStartFailure, reason: string } | { code: "EXITED_BEFORE_READY", afterReadyLine: boolean } & ChaosExitFields | { code: "NOT_READY_IN_TIME", ms: number } | { code: "START_UNREPORTED", ms: number }} ChaosNotReadyDetail */
 
-/** @typedef {ChaosNotReadyDetail | { code: "NOT_KILLED", pid: number | undefined, ms: number } | { code: "ENDED_BEFORE_WRITE", pid: number | undefined }} ChaosServerFailureDetail */
+/** @typedef {ChaosNotReadyDetail | { code: "NOT_KILLED", pid: number | undefined, ms: number } | { code: "ENDED_BEFORE_WRITE" | "ENDED_BEFORE_KILL", pid: number | undefined }} ChaosServerFailureDetail */
 
 /** @param {ChaosServerFailureDetail} detail */
 function failureMessage(detail) {
@@ -64,6 +64,8 @@ function failureMessage(detail) {
       return `chaos server ${detail.pid} did not exit within ${detail.ms / 1000}s after SIGKILL`;
     case "ENDED_BEFORE_WRITE":
       return `chaos server ${detail.pid} ended before its gate wrote what was awaited`;
+    case "ENDED_BEFORE_KILL":
+      return `chaos server ${detail.pid} had already ended when it was to be killed`;
   }
 }
 
@@ -290,9 +292,14 @@ export function chaosServer({
     }
   }
 
-  /** 사고 재현: 서버 프로세스만 강제로 끝내고 내장 DB와 프로바이더 프로세스는 남긴다. */
+  /** 사고 재현: 서버 프로세스만 강제로 끝내고 내장 DB와 프로바이더 프로세스는 남긴다. 스스로 끝난 서버는 재현한 사고가 아니다. */
   async function kill() {
-    if (!child || leaderGone) return;
+    if (!child) return;
+    if (leaderGone)
+      throw new ChaosServerFailure({
+        code: "ENDED_BEFORE_KILL",
+        pid: child.pid,
+      });
     forced = true;
     child.killLeader();
     const pid = child.pid;

@@ -54,6 +54,7 @@ function detailFields(
         ? { ms: detail.ms }
         : { pid: detail.pid, ms: detail.ms };
     case "ENDED_BEFORE_WRITE":
+    case "ENDED_BEFORE_KILL":
       return detail.pid === undefined ? {} : { pid: detail.pid };
     default: {
       const unknown: never = detail;

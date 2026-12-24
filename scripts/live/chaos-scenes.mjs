@@ -447,7 +447,7 @@ async function steerHeld(ctx, runId, answered) {
       { stop: answered }
     );
   } catch (error) {
-    if (!answered.aborted || ctx.signal.aborted) throw error;
+    if (error !== answered.reason) throw error;
   }
 }
 
@@ -1188,7 +1188,7 @@ async function steerKillScene(ctx) {
     ctx.secrets.add(body);
     const beforeSecondKill = (await runsOf(ctx, org)).map((r) => r.id);
     // 강제 종료가 이 요청의 연결을 끊는 것은 의도한 일이다. 그 밖의 실패는 장면 실패이고, 결과 칸은 장면이 끝을 기다린 뒤 증거에 적힌다.
-    // 관문에 닿지 않고 답이 오면(그 실행이 이미 끝남) 붙든 끼워 넣기를 더 기다리지 않는다.
+    // 관문에 닿지 않고 답이 오면(그 실행이 이미 끝남) 붙든 끼워 넣기를 더 기다리지 않는다. 끊긴 요청은 답이 아니다: 서버의 끝은 기다리는 쪽이 본다.
     const asking = new AbortController();
     const answered = new AbortController();
     ctx.control({ holdSteer: true });
@@ -1203,13 +1203,16 @@ async function steerKillScene(ctx) {
         .then(
           () => {
             observations.steerAcrossKill = "answered";
+            answered.abort();
           },
           (error) => {
-            if (!cutByKill(error)) throw error;
+            if (!cutByKill(error)) {
+              answered.abort();
+              throw error;
+            }
             observations.steerAcrossKill = "cut";
           }
         )
-        .finally(() => answered.abort())
     );
     try {
       await steerHeld(ctx, second.id, answered.signal);
