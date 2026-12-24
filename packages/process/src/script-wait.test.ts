@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { combinedParts } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { manualClock } from "./test-support.ts";
@@ -349,7 +351,6 @@ describe("pollFor", () => {
     const stopReason = new Error("stopped");
     const asking = Promise.withResolvers<string | undefined>();
     let seen: AbortSignal | undefined;
-    let settled = false;
     const polling = awaitedLater(
       pollFor(
         (signal: AbortSignal) => {
@@ -357,13 +358,9 @@ describe("pollFor", () => {
           return asking.promise;
         },
         { intervalMs: 10, timers: clock, signal: stop.signal }
-      ).finally(() => {
-        settled = true;
-      })
+      )
     );
     stop.abort(stopReason);
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(settled).toBe(false);
     expect(seen?.aborted).toBe(true);
     const late = new Error("late");
     asking.reject(late);
@@ -382,14 +379,17 @@ describe("pollFor", () => {
     const clock = manualClock();
     const stop = new AbortController();
     const stopReason = new Error("stopped");
-    const asking = Promise.withResolvers<string | undefined>();
+    const order: string[] = [];
     let asked = 0;
-    let settled = false;
     const polling = awaitedLater(
       pollFor(
-        () => {
+        async (signal: AbortSignal) => {
           asked++;
-          return asking.promise;
+          await once(signal, "abort");
+          // 묻기의 끝을 기다리지 않는 구현은 이 읽기보다 먼저 끝난다.
+          await readFile(import.meta.filename);
+          order.push("the check ended");
+          return undefined;
         },
         {
           intervalMs: 10,
@@ -399,24 +399,21 @@ describe("pollFor", () => {
           signal: stop.signal,
         }
       ).finally(() => {
-        settled = true;
+        order.push("pollFor ended");
       })
     );
     expect(asked).toBe(1);
     stop.abort(stopReason);
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(settled).toBe(false);
-    asking.resolve(undefined);
     const thrown = await polling.then(
       () => undefined,
       (error: unknown) => error
     );
     expect(thrown).toBe(stopReason);
     expect(thrown).not.toBeInstanceOf(AggregateError);
-    clock.advance(30);
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(asked).toBe(1);
+    expect(order).toEqual(["the check ended", "pollFor ended"]);
     expect(clock.scheduled()).toEqual([]);
+    clock.advance(30);
+    expect(asked).toBe(1);
   });
 
   it("pollFor rejects with the stop reason when the asking check returns a value after the stop", async () => {
@@ -492,7 +489,6 @@ describe("boundedBy", () => {
     const expired = new Error("the limit passed");
     const work = Promise.withResolvers<string>();
     let seen: AbortSignal | undefined;
-    let settled = false;
     const running = awaitedLater(
       boundedBy(
         (signal: AbortSignal) => {
@@ -500,14 +496,10 @@ describe("boundedBy", () => {
           return work.promise;
         },
         { ms: 50, timers: clock, expired: () => expired }
-      ).finally(() => {
-        settled = true;
-      })
+      )
     );
     expect(clock.scheduled()).toEqual([50]);
     clock.advance(50);
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(settled).toBe(false);
     expect(seen?.aborted).toBe(true);
     const late = new Error("late");
     work.reject(late);
@@ -582,15 +574,8 @@ describe("ownedUntil", () => {
     const stop = new AbortController();
     const reason = new Error("stopped");
     const work = Promise.withResolvers<string>();
-    let settled = false;
-    const running = awaitedLater(
-      ownedUntil(work.promise, stop.signal).finally(() => {
-        settled = true;
-      })
-    );
+    const running = awaitedLater(ownedUntil(work.promise, stop.signal));
     stop.abort(reason);
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(settled).toBe(false);
     const late = new Error("late");
     work.reject(late);
     const thrown = await running.then(

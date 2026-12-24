@@ -3,7 +3,6 @@ import {
   awaitedLater,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { readUntil } from "@babojubot/process/test-support";
 import { test } from "./support/owner.ts";
 import { launchZoomed } from "./support/browser-zoom.ts";
 import { lowContrastTexts } from "./support/contrast.ts";
@@ -14,6 +13,7 @@ import {
   goalInput,
   railOrganizationLink,
   readState,
+  organizationState,
 } from "./support/organization.ts";
 import { test as settingsTest } from "./support/shared-settings.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
@@ -51,11 +51,11 @@ async function researchingOrganization(
   await page.request.post(org.api(`/approvals/${org.approvalId}/decision`), {
     data: { decision: "approve" },
   });
-  await readUntil(
+  await organizationState(
     owner,
     "WEB_MAP_STATE",
-    () =>
-      readState<{ nodes: unknown[] }>(page.request, org.api("/research-map")),
+    { request: page.request, organizationId: org.id },
+    (get) => get<{ nodes: unknown[] }>("/research-map"),
     ({ nodes }) => nodes.length === 2
   );
   return org;
@@ -98,14 +98,11 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
   };
   const longId = await start(long);
   const otherId = await start("읽지 않을 다른 대화");
-  await readUntil(
+  await organizationState(
     owner,
     "WEB_CONVERSATION_STATE",
-    () =>
-      readState<{ id: string; unread: boolean }[]>(
-        page.request,
-        org.api("/conversations")
-      ),
+    { request: page.request, organizationId: org.id },
+    (get) => get<{ id: string; unread: boolean }[]>("/conversations"),
     (list) => {
       const unread = list
         .filter((c) => c.unread && [longId, otherId].includes(c.id))
@@ -507,19 +504,15 @@ test("field errors are linked to their field and focused on submit, while server
   expect(decisions).toBe(3);
   await page.unrouteAll({ behavior: "wait" });
 
-  await page.request.post(org.api(`/approvals/${org.approvalId}/decision`), {
-    data: { decision: "approve" },
-  });
-  const { agents } = await readUntil(
-    owner,
-    "WEB_WORKER_STATE",
-    () =>
-      readState<{ agents: { id: string; role: string; name: string }[] }>(
-        page.request,
-        org.api("")
-      ),
-    (detail) => detail.agents.length === 3
+  const approved = await page.request.post(
+    org.api(`/approvals/${org.approvalId}/decision`),
+    { data: { decision: "approve" } }
   );
+  expect(approved.ok()).toBe(true);
+  const { agents } = await readState<{
+    agents: { id: string; role: string; name: string }[];
+  }>(page.request, org.api(""));
+  expect(agents).toHaveLength(3);
   const worker = agents.find((a) => a.role === "worker")!;
   const lead = agents.find((a) => a.role === "lead")!;
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents/${worker.id}`);

@@ -1,5 +1,5 @@
 {
-  "provenance": "Reviewed recording of real Claude stream-json output (2.1.317 (Claude Code), 2026-11-09, provider-live background scene: a foreground subagent, then a 45 s background command, then one more turn). Every string outside a short allowlist is masked; numbers and structure are real. The 45 s wait is shortened.",
+  "provenance": "Reviewed recording of real Claude stream-json output (2.1.317 (Claude Code), 2026-11-09, provider-live background scene: a foreground subagent, then a 45 s background command, then one more turn). Every string outside a short allowlist is masked; numbers and structure are real. The 45 s wait is left out.",
   "version": "2.1.317 (Claude Code)",
   "steps": [
     {
@@ -857,9 +857,6 @@
     },
     {
       "inputEnd": true
-    },
-    {
-      "sleepMs": 300
     },
     {
       "frame": {

@@ -9,15 +9,18 @@ import { runEnded, type RunStatus } from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
 import {
   awaitedLater,
-  pollFor,
+  boundedBy,
+  readOnEvent,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { readUntil, stageTierMs } from "@babojubot/process/test-support";
+import { stageTierMs } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
-    /** 조직의 실행이 모두 끝나기까지. */
-    WEB_RUNS_SETTLED: Record<string, never>;
+    /** 조직을 만들 때 시작한 첫 실행이 완료되기까지. */
+    WEB_FIRST_RUN_COMPLETED: Record<string, never>;
+    /** 조직을 멈춘 뒤 붙잡은 실행이 모두 끝나기까지. */
+    WEB_HELD_RUNS_ENDED: Record<string, never>;
     /** 실행 하나나 실행 중인 수가 정한 상태가 되기까지. */
     WEB_RUN_STATE: Record<string, never>;
     /** 승인 요청이 정한 수나 상태가 되기까지. */
@@ -101,11 +104,11 @@ export async function createSettledOrganization(
     id: string;
     agents: { id: string; role: string }[];
   };
-  await runsSettled(owner, page.request, org.id);
+  await firstRunCompleted(owner, page.request, org.id);
   return org;
 }
 
-type StateResponse = Pick<APIResponse, "status" | "json">;
+type StateResponse = Pick<APIResponse, "status" | "json" | "url">;
 type RequestTimeout = Pick<
   NonNullable<Parameters<APIRequestContext["get"]>[1]>,
   "timeout"
@@ -128,43 +131,153 @@ async function stateOf<T>(response: StateResponse, path: string): Promise<T> {
   return (await response.json()) as T;
 }
 
+const asked = (request: StateReader) => (path: string) =>
+  request.get(path, { timeout: stageTierMs.step });
+
 /** 서버의 현재 상태를 한 번 읽는다. */
-export async function readState<T>(
+export const readState = async <T>(
   request: StateReader,
   path: string
-): Promise<T> {
-  const response = await request.get(path, { timeout: stageTierMs.step });
-  return stateOf<T>(response, path);
-}
+): Promise<T> => stateOf<T>(await asked(request)(path), path);
 
-/** 조직의 실행이 하나 이상이고 모두 완료될 때까지 기다린다. 취소나 실패로 끝난 실행은 받지 않는다. */
-export async function runsSettled(
-  owner: Pick<TieredOwner, "step">,
-  request: APIRequestContext,
-  organizationId: string
-) {
-  await readUntil(
-    owner,
-    "WEB_RUNS_SETTLED",
-    () =>
-      readState<{ status: RunStatus }[]>(
-        request,
-        `/api/organizations/${organizationId}/runs`
-      ),
-    (runs) =>
-      runs.length > 0 && runs.every(({ status }) => status === "completed")
+type OrganizationAt = { request: StateReader; organizationId: string };
+/** 조직 아래의 주소(`/runs` 등)를 그 조직의 서버에서 한 번 읽는다. */
+type OrganizationGet = <T>(path: string) => Promise<T>;
+
+/**
+ * 읽기에 답한 서버를 구독한다: 읽기와 구독이 서로 다른 서버를 볼 수 없다. 멈춘 뒤에는 새 요청을 시작하지 않으므로, `read`가 차례로 여러
+ * 번 읽어도 멈춘 뒤에 남는 것은 돌던 요청 하나뿐이다.
+ */
+async function stateOnEvent<T>(
+  ask: (path: string) => Promise<StateResponse>,
+  organizationId: string,
+  read: (get: OrganizationGet) => Promise<T>,
+  settled: (value: T) => boolean,
+  signal: AbortSignal
+): Promise<T> {
+  const health = "/api/health";
+  const answered = await ask(health);
+  await stateOf(answered, health);
+  return readOnEvent(
+    { server: answered.url(), organizationId },
+    (stopped) =>
+      read(async <R>(path: string) => {
+        stopped.throwIfAborted();
+        const address = `/api/organizations/${organizationId}${path}`;
+        return stateOf<R>(await ask(address), address);
+      }),
+    settled,
+    signal
   );
 }
 
-/** 시험이 붙잡은 실행이 조직을 멈춘 뒤에도 정리의 몫 안에 끝나지 않았다. */
+/** 조직의 상태가 `settled`가 되기를 단계 하나로 기다려 그 값을 돌려준다. 처음 한 번, 그 뒤로는 조직의 Event마다 읽는다. */
+export const organizationState = <T>(
+  owner: Pick<TieredOwner, "step">,
+  stage: Parameters<TieredOwner["step"]>[0],
+  { request, organizationId }: OrganizationAt,
+  read: (get: OrganizationGet) => Promise<T>,
+  settled: (value: T) => boolean
+): Promise<T> =>
+  owner.step(
+    stage,
+    (signal) =>
+      stateOnEvent(asked(request), organizationId, read, settled, signal),
+    { cancel: { endMs: stageTierMs.step } }
+  );
+
+/** 조직에 첫 실행 말고 다른 실행이 있어, 첫 실행의 끝이 부른 쪽이 필요로 하는 상태가 아니다. */
+export class FirstRunFailure extends Error {
+  override readonly name = "FirstRunFailure";
+  readonly code = "NOT_THE_ONLY_RUN";
+  readonly detail: { organizationId: string; runIds: string[] };
+  constructor(detail: FirstRunFailure["detail"]) {
+    super(
+      `조직 ${detail.organizationId}에 실행이 여럿이다(${detail.runIds.join(", ")})`
+    );
+    this.detail = detail;
+  }
+}
+
+/**
+ * 조직을 만든 직후 그때 시작한 실행이 완료되기를 기다린다. 다른 일을 시킨 뒤에는 쓰지 않는다: 실행이 모두 완료된 때는 다음 실행이
+ * 시작하기 전의 틈에도 있으므로, 그때는 그 일을 받은 실행의 끝을 ID로 기다린다.
+ */
+export async function firstRunCompleted(
+  owner: Pick<TieredOwner, "step">,
+  request: StateReader,
+  organizationId: string
+) {
+  await organizationState(
+    owner,
+    "WEB_FIRST_RUN_COMPLETED",
+    { request, organizationId },
+    async (get) => {
+      const runs = await get<{ id: string; status: RunStatus }[]>("/runs");
+      if (runs.length > 1)
+        throw new FirstRunFailure({
+          organizationId,
+          runIds: runs.map((run) => run.id),
+        });
+      return runs[0]?.status;
+    },
+    (status) => status === "completed"
+  );
+}
+
+/** ID로 정한 실행이 완료되기를 기다린다. */
+export async function runCompleted(
+  owner: Pick<TieredOwner, "step">,
+  request: StateReader,
+  organizationId: string,
+  runId: string
+) {
+  await organizationState(
+    owner,
+    "WEB_RUN_STATE",
+    { request, organizationId },
+    (get) => get<{ status: RunStatus }>(`/runs/${runId}`),
+    ({ status }) => status === "completed"
+  );
+}
+
+/** 초기 승인으로 생긴 작업 둘이 완료되기를 기다려 그 작업을 돌려준다. 완료를 전달받은 Lead의 실행은 그 뒤에 시작한다. */
+export function initialTasksCompleted(
+  owner: Pick<TieredOwner, "step">,
+  request: StateReader,
+  organizationId: string
+) {
+  return organizationState(
+    owner,
+    "WEB_TASK_STATE",
+    { request, organizationId },
+    (get) => get<{ id: string; status: string }[]>("/tasks"),
+    (tasks) => tasks.filter((t) => t.status === "completed").length === 2
+  );
+}
+
+type HeldRunsDetail =
+  | { code: "RUNS_LEFT"; organizationId: string; runIds: string[]; ms: number }
+  | { code: "RUNS_UNREAD"; organizationId: string; ms: number };
+
+function heldRunsMessage(detail: HeldRunsDetail) {
+  const within = `멈춘 뒤 ${detail.ms}ms 안에`;
+  switch (detail.code) {
+    case "RUNS_LEFT":
+      return `조직 ${detail.organizationId}의 실행 ${detail.runIds.join(", ")}이 ${within} 끝나지 않았다`;
+    case "RUNS_UNREAD":
+      return `조직 ${detail.organizationId}의 실행을 ${within} 읽지 못했다`;
+  }
+}
+
+/** 시험이 붙잡은 실행이 조직을 멈춘 뒤에도 정리의 몫 안에 끝나지 않았거나, 끝났는지 읽지 못했다. */
 export class HeldRunsFailure extends Error {
   override readonly name = "HeldRunsFailure";
-  readonly code = "RUNS_LEFT";
-  readonly detail: { organizationId: string; runIds: string[]; ms: number };
-  constructor(detail: HeldRunsFailure["detail"]) {
-    super(
-      `조직 ${detail.organizationId}의 실행 ${detail.runIds.join(", ")}이 멈춘 뒤 ${detail.ms}ms 안에 끝나지 않았다`
-    );
+  readonly code: HeldRunsDetail["code"];
+  readonly detail: HeldRunsDetail;
+  constructor(detail: HeldRunsDetail) {
+    super(heldRunsMessage(detail));
+    this.code = detail.code;
     this.detail = detail;
   }
 }
@@ -179,7 +292,7 @@ export function heldRuns(
   organizationId: string
 ) {
   const api = `/api/organizations/${organizationId}`;
-  // 멈춤, 되풀이 읽기, 마지막으로 돌던 읽기가 한 몫씩 쓴다. 몫을 하나 더 나눠, 셋이 모두 다 써도 놓기의 시한보다 먼저 끝나고
+  // 멈춤, 끝을 기다리기, 마지막으로 돌던 읽기가 한 몫씩 쓴다. 몫을 하나 더 나눠, 셋이 모두 다 써도 놓기의 시한보다 먼저 끝나고
   // 남은 실행의 ID가 드러난다.
   const share = stageTierMs.step / 4;
   owner.own(async (deadline) => {
@@ -188,29 +301,37 @@ export function heldRuns(
       "WEB_ORGANIZATION_STATE"
     );
     expect(stopped.status(), `POST ${api}/stop`).toBe(200);
-    let left: string[] = [];
-    const ended = await deadline.within(
-      pollFor<boolean>(
-        async () => {
-          const path = `${api}/runs`;
-          const runs = await stateOf<{ id: string; status: RunStatus }[]>(
-            await request.get(path, { timeout: share }),
-            path
-          );
-          left = runs.filter((r) => !runEnded(r.status)).map((r) => r.id);
-          return left.length === 0 ? true : undefined;
-        },
+    let left: string[] | undefined;
+    await deadline.within(
+      boundedBy(
+        (signal) =>
+          stateOnEvent(
+            (path) => request.get(path, { timeout: share }),
+            organizationId,
+            async (get) => {
+              const runs =
+                await get<{ id: string; status: RunStatus }[]>("/runs");
+              left = runs.filter((r) => !runEnded(r.status)).map((r) => r.id);
+              return left;
+            },
+            (runIds) => runIds.length === 0,
+            signal
+          ),
         {
+          ms: share,
           timers: realClock,
-          intervalMs: 50,
-          timeoutMs: share,
-          atLimit: () => false,
+          expired: () =>
+            new HeldRunsFailure({
+              organizationId,
+              ms: share,
+              ...(left === undefined
+                ? { code: "RUNS_UNREAD" }
+                : { code: "RUNS_LEFT", runIds: left }),
+            }),
         }
       ),
-      "WEB_RUNS_SETTLED"
+      "WEB_HELD_RUNS_ENDED"
     );
-    if (!ended)
-      throw new HeldRunsFailure({ organizationId, runIds: left, ms: share });
   }, `stopping the runs held in organization ${organizationId}`);
   const send = async (path: string, body: string) => {
     const response = await request.post(`${api}${path}`, { data: { body } });
@@ -227,20 +348,17 @@ export function heldRuns(
   };
 }
 
-/** 승인 요청이 생길 때까지만 기다리고 실행 시도가 끝났는지는 보지 않는다. 그것까지 필요하면 `runsSettled`를 함께 쓴다. */
+/** 승인 요청이 생길 때까지만 기다리고 그것을 낸 실행이 끝났는지는 보지 않는다. 그것까지 필요하면 `firstRunCompleted`를 함께 쓴다. */
 export async function firstApprovalId(
   owner: Pick<TieredOwner, "step">,
-  request: APIRequestContext,
+  request: StateReader,
   organizationId: string
 ) {
-  const [first] = await readUntil(
+  const [first] = await organizationState(
     owner,
     "WEB_APPROVAL_STATE",
-    () =>
-      readState<{ id: string }[]>(
-        request,
-        `/api/organizations/${organizationId}/approvals`
-      ),
+    { request, organizationId },
+    (get) => get<{ id: string }[]>("/approvals"),
     (approvals) => approvals.length > 0
   );
   return first!.id;
@@ -280,23 +398,21 @@ export async function sendingMessage(
 /** 메시지 ID로 그 메시지를 찾고 그 메시지가 전달된 실행 시도의 ID로 상태를 보므로, 같은 글의 앞선 메시지나 앞서 끝난 실행 시도에 속지 않는다. */
 export async function messageAnswered(
   owner: Pick<TieredOwner, "step">,
-  request: APIRequestContext,
+  request: StateReader,
   organizationId: string,
   sent: SentMessage
 ) {
-  const api = `/api/organizations/${organizationId}`;
-  await readUntil(
+  await organizationState(
     owner,
     "WEB_MESSAGE_STATE",
-    async () => {
-      const { messages } = await readState<{
+    { request, organizationId },
+    async (get) => {
+      const { messages } = await get<{
         messages: { id: string; deliveredToRunId: string | null }[];
-      }>(request, `${api}/conversations/${sent.conversationId}/messages`);
+      }>(`/conversations/${sent.conversationId}/messages`);
       const runId = messages.find((m) => m.id === sent.id)?.deliveredToRunId;
       if (!runId) return "not delivered";
-      return (
-        await readState<{ status: RunStatus }>(request, `${api}/runs/${runId}`)
-      ).status;
+      return (await get<{ status: RunStatus }>(`/runs/${runId}`)).status;
     },
     (status) => status === "completed"
   );

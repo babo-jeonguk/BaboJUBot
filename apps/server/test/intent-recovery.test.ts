@@ -26,7 +26,7 @@ import {
   failArtifactRecord,
   insertCompletedIntent,
   intentStatusOf,
-  lockWaiters,
+  lockWaiting,
   setIntentRequest,
   setOrganizationStage,
   whileHoldingRun,
@@ -36,6 +36,7 @@ import {
 import { realClock } from "@babojubot/process";
 import {
   awaitedLater,
+  readOnEvent,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import {
@@ -44,7 +45,7 @@ import {
   testFolders,
 } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { readUntil } from "@babojubot/process/test-support";
+import { stageTierMs } from "@babojubot/process/test-support";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
 import { calls, idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import {
@@ -258,28 +259,25 @@ const recoveries = (reasons: WakeReason[]) =>
 const outcomes = (intents: RecoveredIntent[]) =>
   intents.map((i) => [i.tool, i.outcome.status]);
 
-/** 잠금을 기다리는 연결 수가 `count`가 되기를 실제 DB에서 되풀이해 읽는다. */
-const waitForLockWaiters = (db: Database, count: number) =>
-  readUntil(
-    owner,
-    "INTENT_LOCK_WAITERS",
-    () => lockWaiters(db),
-    (waiting) => waiting === count
-  );
-
-/** 재시작 뒤 Lead의 복구 상태가 정해지기까지 되풀이해 읽는다: 서버는 복구가 막힌 것을 따로 알리지 않는다. */
+/** 재시작 뒤 Lead의 복구 상태가 정해지기까지. 막힘은 `agent.recovery_blocked` Event가 알린다. */
 const recoverySettled = async (
+  server: string,
   api: ReturnType<typeof http>,
   org: { id: string; lead: { id: string } }
-) =>
-  (
-    await readUntil(
-      owner,
-      "INTENT_RECOVERY_SETTLED",
-      () => api.agent(org.id, org.lead.id),
-      (agent) => agent.recovery !== null
-    )
-  ).recovery;
+) => {
+  const { recovery } = await owner.step(
+    "INTENT_RECOVERY_SETTLED",
+    (signal) =>
+      readOnEvent(
+        { server, organizationId: org.id },
+        () => api.agent(org.id, org.lead.id),
+        (agent) => agent.recovery !== null,
+        signal
+      ),
+    { cancel: { endMs: stageTierMs.step } }
+  );
+  return recovery;
+};
 
 /**
  * 연구 진행 중인 조직과, Lead가 실행 시도 안에서 멈춘 상태. 멈춘 실행 시도의 요청(토큰 포함)을 돌려준다.
@@ -330,7 +328,8 @@ async function heldLead(
   await say(org.id, "멈출 실행");
   await by.wait(gate.arrived, "INTENT_RUN_HELD");
   let restarted: OwnedServer | undefined;
-  const api = http(() => restarted?.url ?? t.baseUrl, by);
+  const baseUrl = () => restarted?.url ?? t.baseUrl;
+  const api = http(baseUrl, by);
   const task = (await api.tasks(org.id))[0]!;
   const restart = async (
     between?: () => Promise<void>,
@@ -361,6 +360,7 @@ async function heldLead(
     t,
     current: (): Pick<OwnedServer, "drain" | "tickHeartbeats"> =>
       restarted ?? t,
+    baseUrl,
     other: other && { org: other, task: otherTask! },
     db: t.db as Database,
   };
@@ -1205,7 +1205,7 @@ describe("recovery delivery and stored records at the edges", () => {
   });
 
   it("delivers a completed result with an unknown input, but blocks a pending write whose stored input cannot be read, instead of retrying admission forever", async () => {
-    const { agents, org, held, api, restart, db, current } =
+    const { agents, org, held, api, restart, db, current, baseUrl } =
       await heldLead("손상된 입력 조직");
     const sent = await api.tool(
       held.access.token,
@@ -1227,7 +1227,7 @@ describe("recovery delivery and stored records at the edges", () => {
     });
     const modelRuns = agents.of(org.lead.id).length;
     await restart(undefined, { drain: false });
-    expect(await recoverySettled(api, org)).toEqual({
+    expect(await recoverySettled(baseUrl(), api, org)).toEqual({
       state: "blocked",
       reason: "inconsistent_record",
       since: expect.any(String),
@@ -1247,7 +1247,7 @@ describe("recovery delivery and stored records at the edges", () => {
   });
 
   it("blocks a recovery whose intent record cannot be read back after settling, instead of counting it settled", async () => {
-    const { agents, org, held, api, restart, db, current } =
+    const { agents, org, held, api, restart, db, current, baseUrl } =
       await heldLead("다시 읽기 실패 조직");
     await owner.step("INTENT_STATE_WRITE", () =>
       acceptIntent(
@@ -1262,7 +1262,7 @@ describe("recovery delivery and stored records at the edges", () => {
     vanished.ids.add(stored!.id);
     const modelRuns = agents.of(org.lead.id).length;
     await restart(undefined, { drain: false });
-    expect(await recoverySettled(api, org)).toEqual({
+    expect(await recoverySettled(baseUrl(), api, org)).toEqual({
       state: "blocked",
       reason: "inconsistent_record",
       since: expect.any(String),
@@ -1272,7 +1272,7 @@ describe("recovery delivery and stored records at the edges", () => {
   });
 
   it("blocks a recovery whose wake reason is gone when read back after settling, instead of handing the model the reason read before", async () => {
-    const { agents, org, held, api, restart, db, current } =
+    const { agents, org, held, api, restart, db, current, baseUrl } =
       await heldLead("사유 다시 읽기 실패 조직");
     await owner.step("INTENT_STATE_WRITE", () =>
       acceptIntent(
@@ -1284,7 +1284,7 @@ describe("recovery delivery and stored records at the edges", () => {
     vanished.wakeKinds.add("intent_recovery");
     const modelRuns = agents.of(org.lead.id).length;
     await restart(undefined, { drain: false });
-    expect(await recoverySettled(api, org)).toEqual({
+    expect(await recoverySettled(baseUrl(), api, org)).toEqual({
       state: "blocked",
       reason: "inconsistent_record",
       since: expect.any(String),
@@ -1554,7 +1554,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
     );
     let observation: { failure: unknown } | undefined;
     try {
-      await waitForLockWaiters(db, 1);
+      await lockWaiting(owner, "INTENT_LOCK_WAITERS", db, { count: 1 });
     } catch (failure) {
       observation = { failure };
     }

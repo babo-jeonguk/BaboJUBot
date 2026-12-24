@@ -1,6 +1,6 @@
 // Synthetic Codex stand-in for the credential relay tests; no model or network requests beyond the given relay.
 // Like Codex with a ChatGPT login and a custom provider (`requires_openai_auth`), it calls `<base_url>/responses`
-// of the `babojubot_relay` provider given with `-c`. On 200 the turn completes; otherwise it keeps retrying.
+// of the `babojubot_relay` provider given with `-c`. On 200 the turn completes; otherwise it retries once and stays.
 import { createInterface } from "node:readline";
 import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -36,8 +36,7 @@ await appendFile(
 
 const threadId = "relay-thread",
   turnId = "relay-turn";
-let closed = false,
-  completed = false;
+let completed = false;
 const call = () =>
   fetch(`${baseUrl}/responses`, {
     method: "POST",
@@ -57,44 +56,39 @@ const call = () =>
     () => 0
   );
 
+const answered = async () => (await call()) === 200 || (await call()) === 200;
+
 async function runTurn() {
-  for (;;) {
-    if (closed) return;
-    if ((await call()) === 200) {
-      out({
-        method: "thread/tokenUsage/updated",
-        params: {
-          threadId,
-          tokenUsage: {
-            total: { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1 },
-          },
-        },
-      });
-      out({
-        method: "turn/completed",
-        params: { threadId, turn: { id: turnId, status: "completed" } },
-      });
-      completed = true;
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
+  if (!(await answered())) return;
+  out({
+    method: "thread/tokenUsage/updated",
+    params: {
+      threadId,
+      tokenUsage: {
+        total: { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1 },
+      },
+    },
+  });
+  out({
+    method: "turn/completed",
+    params: { threadId, turn: { id: turnId, status: "completed" } },
+  });
+  completed = true;
 }
 
-// As `exec` it calls the relay until it answers 200, then prints the exec JSON lines of a finished turn and exits 0; otherwise it retries until stopped.
+// As `exec` it calls the relay, once more when refused, then prints the exec JSON lines of a finished turn and exits 0; otherwise it stays until stopped.
 if (args[0] === "exec") {
   process.stdin.resume();
-  for (;;) {
-    if ((await call()) === 200) {
-      out({ type: "thread.started", thread_id: threadId });
-      out({
-        type: "turn.completed",
-        usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 },
-      });
-      process.exit(await afterOutput(0));
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  if (await answered()) {
+    out({ type: "thread.started", thread_id: threadId });
+    out({
+      type: "turn.completed",
+      usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 },
+    });
+    process.exit(await afterOutput(0));
   }
+  setInterval(() => {}, 1000);
+  await new Promise(() => {});
 }
 
 const input = createInterface({ input: process.stdin });
@@ -115,8 +109,7 @@ input.on("line", async (line) => {
     void runTurn();
   } else if (typeof frame.id === "number") out({ id: frame.id, result: {} });
 });
-// Retrying goes on until the input closes; then it exits 1 unless the turn completed.
+// Whatever the relay answered, it stays until the input closes; then it exits 1 unless the turn completed.
 input.on("close", async () => {
-  closed = true;
   process.exit(await afterOutput(completed ? 0 : 1));
 });

@@ -36,15 +36,13 @@ import { toolWrite } from "./tool-calls.ts";
 import {
   acquireTestDatabase,
   failRunEnd,
-  lockWaiters,
+  lockWaiting,
   type OwnedTestDatabase,
   databaseRefusal,
   settledSteps,
-  stateAskEndMs,
 } from "./testing.ts";
-import { realClock } from "@babojubot/process";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
-import { awaitedLater, pollFor } from "@babojubot/process/test-cleanup";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -487,21 +485,8 @@ describe("wake queue admission", () => {
   });
 });
 
-/** 다른 연결이 행 잠금을 기다리기 시작할 때까지. 잠금 대기가 보이면 바로 끝난다. */
-const someoneWaitsForALock = async () => {
-  await owner.step(
-    "RUNS_LOCK_WAIT",
-    (signal) =>
-      pollFor(
-        async () => {
-          const v = await lockWaiters(t.db);
-          return v > 0 ? v : undefined;
-        },
-        { intervalMs: 20, signal, timers: realClock }
-      ),
-    { cancel: { endMs: stateAskEndMs } }
-  );
-};
+/** 다른 연결이 행 잠금을 기다리기 시작할 때까지. */
+const someoneWaitsForALock = () => lockWaiting(owner, "RUNS_LOCK_WAIT", t.db);
 
 describe("admission and organization stage", () => {
   it("serializes a claim behind a stage transition that wakes the same agent, and refuses it once the organization is completed", async () => {

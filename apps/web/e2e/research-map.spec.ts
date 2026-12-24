@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { expect, type Page } from "@playwright/test";
-import { readUntil } from "@babojubot/process/test-support";
 import {
   firstApprovalId,
   goalInput,
   readState,
+  organizationState,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { settledBoxes } from "./support/layout.ts";
@@ -333,14 +333,11 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(first).toHaveAttribute("data-status", "proposed");
 
   // 가짜 Lead는 받은 편집을 Lead 대화에 짚는다.
-  await readUntil(
+  await organizationState(
     owner,
     "WEB_MESSAGE_STATE",
-    () =>
-      readState<{ messages: { body: string }[] }>(
-        page.request,
-        `/api/organizations/${org.id}/messages`
-      ),
+    { request: page.request, organizationId: org.id },
+    (get) => get<{ messages: { body: string }[] }>("/messages"),
     ({ messages }) =>
       messages.some((m) => m.body.includes("사용자의 연구 지도 편집"))
   );
@@ -505,10 +502,11 @@ test("parallel secondary links between the same two nodes are drawn apart and li
       page.request,
       `/api/organizations/${org.id}/research-map`
     );
-  const { nodes } = await readUntil(
+  const { nodes } = await organizationState(
     owner,
     "WEB_MAP_STATE",
-    map,
+    { request: page.request, organizationId: org.id },
+    (get) => get<{ nodes: { id: string }[] }>("/research-map"),
     (now) => now.nodes.length === 2
   );
   const [from, to] = nodes;

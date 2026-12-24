@@ -5,7 +5,6 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import {
   launchTree,
-  realClock,
   reportAfter,
   treeStopMs,
   TreeStopFailure,
@@ -17,11 +16,7 @@ import {
   recoverProviderProcesses,
   recoveryMs,
 } from "./recovery.ts";
-import {
-  groupAlive,
-  leaseVariable,
-  processStartTicks,
-} from "@babojubot/process/recovery";
+import { leaseVariable, processStartTicks } from "@babojubot/process/recovery";
 import {
   exited,
   failureOf,
@@ -37,9 +32,9 @@ import {
   killUnlessGone,
   lifelineHolder,
   ownedTreeRun,
-  pollFor,
 } from "@babojubot/process/test-cleanup";
 import {
+  groupExited,
   lineMatching,
   loggedCauses,
   OutputLines,
@@ -243,16 +238,9 @@ async function spawned(child: ChildProcess) {
 }
 // 실제 복구와 파일 확인은 기다림 밖에서 한 번만 한다: 이 기다림은 거둬지는지(그룹이 사라지는지)만 본다. 사라짐에는 사건이 없어 단계 안에서 묻는다.
 const recheckGone = (group: number) =>
-  folders.step(
-    "RECOVERY_GROUP_GONE",
-    (signal) =>
-      pollFor(() => !groupAlive(group) || undefined, {
-        intervalMs: 20,
-        signal,
-        timers: realClock,
-      }),
-    { cancel: { endMs: stageTierMs.step } }
-  );
+  folders.step("RECOVERY_GROUP_GONE", (signal) => groupExited(group, signal), {
+    cancel: { endMs: stageTierMs.step },
+  });
 
 // 기록한 트리의 정리는 그 기록들의 복구를 기다린 뒤 트리를 끈다: 보고 여유는 그 합에 한 번만 붙는다.
 it("bounds the cleanup of a recorded tree by the recovery of its records and one tree stop", () => {

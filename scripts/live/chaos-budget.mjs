@@ -258,9 +258,17 @@ const refusal = (reason) => ({
 /** 지침은 시험용 지침 하나로 바꾸지만 지침 bundle 버전은 그대로라 세션 재개 규칙은 제품 그대로다. */
 export function gateConnection(
   connection,
-  { live, ledgerFile, budgetFile, tokenDir, controlFile, brief }
+  { live, ledgerFile, budgetFile, tokenDir, controlFile, brief, wrote }
 ) {
-  const ledger = createLedger(ledgerFile);
+  const file = createLedger(ledgerFile);
+  /** 기록을 쓴 뒤 `wrote`로 알린다. 무엇을 썼는지는 싣지 않는다: 받은 쪽이 다시 읽는다. */
+  const ledger = {
+    ...file,
+    append(entry) {
+      file.append(entry);
+      wrote();
+    },
+  };
   // 제어 파일이 아직 없으면 주입할 것이 없다. 깨진 제어 파일은 검사를 잘못 이끌므로 드러낸다.
   const control = () =>
     orIfMissing(
@@ -343,7 +351,10 @@ export function gateConnection(
           : {}),
       };
       const tokenFile = path.join(tokenDir, `${runId}.token`);
-      if (live) writeSecretFile(tokenFile, request.access.token);
+      if (live) {
+        writeSecretFile(tokenFile, request.access.token);
+        wrote();
+      }
       let result;
       try {
         result = await inner.execute(input, ctl);
@@ -383,6 +394,11 @@ export function gateConnection(
           injected: true,
         });
         return "rejected";
+      }
+      // 강제 종료를 끼워 넣기가 가는 중에 맞춘다: 서버가 끝날 때까지 결과를 내지 않는다.
+      if (control().holdSteer) {
+        ledger.append({ kind: "steer_held", runId: message.runId });
+        await new Promise(() => {});
       }
       let outcome = "thrown";
       try {

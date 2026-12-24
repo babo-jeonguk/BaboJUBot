@@ -2,13 +2,15 @@ import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow, settled } from "./support/layout.ts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
-import { readUntil } from "@babojubot/process/test-support";
 import {
   createSettledOrganization,
   firstApprovalId,
   heldRuns,
+  initialTasksCompleted,
+  messageAnswered,
+  organizationState,
   readState,
-  runsSettled,
+  sentMessage,
 } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
 
@@ -26,12 +28,8 @@ async function createOrganization(
   });
   const api = (path: string) => `/api/organizations/${id}${path}`;
   const get = <T>(path: string) => readState<T>(page.request, api(path));
-  const runningCount = async () =>
-    (await get<unknown[]>("/runs?status=running")).length;
   const say = async (body: string) =>
-    expect(
-      (await page.request.post(api("/messages"), { data: { body } })).status()
-    ).toBe(201);
+    sentMessage(await page.request.post(api("/messages"), { data: { body } }));
   const approvalId = await firstApprovalId(owner, page.request, id);
   return {
     id,
@@ -48,33 +46,54 @@ async function createOrganization(
           })
         ).ok()
       ).toBe(true);
-      await readUntil(
-        owner,
-        "WEB_TASK_STATE",
-        () => get<unknown[]>("/tasks"),
-        (tasks) => tasks.length > 0
-      );
-      await runsSettled(owner, page.request, id);
+      await reportsHandled(owner, page, id);
     },
-    /** 붙잡은 실행 시도는 계속 돌므로 실행 중 수가 부탁 전 수로 돌아오기를 기다린다. */
+    /** 이어서 부르면 부탁이 앞의 실행에 묶이지 않도록, 부탁을 받은 실행이 끝난 뒤에 돌아온다. */
     async addWorker() {
       const before = (await this.agents()).length;
-      const busy = await runningCount();
-      await say("작업자 추가");
-      await readUntil(
-        owner,
-        "WEB_WORKER_STATE",
-        () => this.agents(),
-        (agents) => agents.length === before + 1
-      );
-      await readUntil(
-        owner,
-        "WEB_RUN_STATE",
-        runningCount,
-        (count) => count === busy
-      );
+      await messageAnswered(owner, page.request, id, await say("작업자 추가"));
+      expect(await this.agents()).toHaveLength(before + 1);
     },
   };
+}
+
+/**
+ * 초기 작업 둘의 완료를 전달받은 Lead의 실행이 모두 끝나기를 기다린다. 그 전에는 Lead가 아직 일하거나 곧 일을 시작하므로, 쉬는 자리와
+ * 뒤에 시킨 일의 마지막 실행이 시험이 보려는 것이 아니다.
+ */
+async function reportsHandled(
+  owner: TieredOwner,
+  page: Page,
+  organizationId: string
+) {
+  const at = { request: page.request, organizationId };
+  const tasks = await initialTasksCompleted(owner, at.request, organizationId);
+  type Handled = {
+    id: string;
+    status: string;
+    wakeReasons: { kind: string; taskId?: string }[];
+  };
+  await organizationState(
+    owner,
+    "WEB_RUN_STATE",
+    at,
+    async (read) => {
+      const runs: Handled[] = [];
+      for (const { id } of await read<{ id: string }[]>("/runs"))
+        runs.push(await read<Handled>(`/runs/${id}`));
+      return runs;
+    },
+    (runs) =>
+      tasks.every((task) =>
+        runs.some(
+          (run) =>
+            run.status === "completed" &&
+            run.wakeReasons.some(
+              (r) => r.kind === "task_completed" && r.taskId === task.id
+            )
+        )
+      )
+  );
 }
 type Org = Awaited<ReturnType<typeof createOrganization>>;
 

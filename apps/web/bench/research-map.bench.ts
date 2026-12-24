@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import { animationsEnded, settled } from "../e2e/support/layout.ts";
 import { firstApprovalId, goalInput } from "../e2e/support/organization.ts";
 import { test } from "../e2e/support/owner.ts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
@@ -168,40 +169,31 @@ const cardsInView = (page: Page) =>
   });
 
 /** 다음 측정이 앞 동작의 화면 이동·배치·패널 효과와 겹치지 않게 한다. */
-async function settled(page: Page) {
-  let last = "";
-  await expect
-    .poll(
-      async () => {
-        const now = await page.evaluate(() =>
-          JSON.stringify([
-            document
-              .querySelector(".react-flow__viewport")
-              ?.getAttribute("style"),
-            [
-              ...document.querySelectorAll<HTMLElement>(
-                '[data-testid="map-node"]'
-              ),
-            ].map((e) => {
-              const r = e.getBoundingClientRect();
-              return [r.x, r.y, r.width, r.height];
-            }),
-          ])
-        );
-        const same = now === last;
-        last = now;
-        return same;
-      },
-      { intervals: [100] }
-    )
-    .toBe(true);
+async function mapSettled(page: Page) {
+  await animationsEnded(page);
+  await settled(() =>
+    page.evaluate(() => {
+      const viewport = document.querySelector(".react-flow__viewport");
+      const nodes = [
+        ...document.querySelectorAll<HTMLElement>('[data-testid="map-node"]'),
+      ];
+      if (viewport === null || nodes.length === 0) return undefined;
+      return [
+        viewport.getAttribute("style"),
+        nodes.map((e) => {
+          const r = e.getBoundingClientRect();
+          return [r.x, r.y, r.width, r.height];
+        }),
+      ];
+    })
+  );
 }
 
 async function cards(page: Page, n: number) {
   let found = await cardsInView(page);
   if (found.length < n) {
     await page.locator(".react-flow__controls-fitview").click();
-    await settled(page);
+    await mapSettled(page);
     found = await cardsInView(page);
   }
   if (found.length < n) throw new Error(`화면 안 카드가 ${n}개보다 적다`);
@@ -251,7 +243,7 @@ async function measure(
     { polling: "raf" }
   );
   const openMs = Date.now() - opened;
-  await settled(page);
+  await mapSettled(page);
 
   const canvas = (await page.getByTestId("map-canvas").boundingBox())!;
   const start = await page.evaluate((box) => {
@@ -284,7 +276,7 @@ async function measure(
     );
     for (let i = 0; i < 30; i++) await page.mouse.wheel(0, i < 15 ? -60 : 60);
   });
-  await settled(page);
+  await mapSettled(page);
 
   // 보기 상태의 노드 끌기는 하위 노드도 함께 옮긴다.
   const [grab] = await cards(page, 1);
@@ -296,11 +288,11 @@ async function measure(
     await page.mouse.up();
   });
   await page.getByRole("button", { name: /자동 정렬로 되돌리기/ }).click();
-  await settled(page);
+  await mapSettled(page);
 
   const [first] = await cards(page, 1);
   const select = await selectMs(page, first!.id);
-  await settled(page);
+  await mapSettled(page);
   const second = (await cards(page, 2)).find((c) => c.id !== first!.id)!;
   const reselect = await selectMs(page, second.id);
 

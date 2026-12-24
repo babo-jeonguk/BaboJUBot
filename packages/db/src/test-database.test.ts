@@ -2,14 +2,13 @@ import { randomInt } from "node:crypto";
 import { DrizzleQueryError, sql } from "drizzle-orm";
 import type pg from "pg";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   TestResourceFailure,
   failureOf,
   neverAborted,
   testFolders,
 } from "@babojubot/process/testing";
-import { realClock } from "@babojubot/process";
-import { awaitedLater, pollFor } from "@babojubot/process/test-cleanup";
 import {
   StageTimeout,
   manualClock,
@@ -22,8 +21,8 @@ import { clusterUrl, withClient } from "./client.ts";
 import {
   acquireTestDatabase,
   databaseBefore,
-  stateAsk,
-  stateAskEndMs,
+  connectionsClosing,
+  lockWaiting,
   testClusterPort,
 } from "./testing.ts";
 
@@ -138,45 +137,27 @@ it("keeps the test database and reports why when its connections do not close", 
       });
       heldStart.open();
       expect(
-        await outer.step(
-          "TEST_DATABASE_LOCK_WAITED",
-          (signal) =>
-            pollFor(
-              async () => {
-                const { rows } = await stateAsk<{ n: number }>(
-                  database.db,
-                  sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`
-                );
-                const v = rows[0]!.n;
-                return v > 0 ? v : undefined;
-              },
-              { intervalMs: 20, signal, timers: realClock }
-            ),
-          { cancel: { endMs: stateAskEndMs } }
-        )
+        await lockWaiting(outer, "TEST_DATABASE_LOCK_WAITED", database.db, {
+          lock: "advisory",
+        })
       ).toBe(1);
-      const cleaning = awaitedLater(rounds.finish("passed"));
-      await outer.step(
-        "TEST_DATABASE_CLOSE_WAITING",
-        (signal) =>
-          pollFor(
-            () =>
-              database.progress() === "closing connections"
-                ? database.progress()
-                : undefined,
-            { intervalMs: 20, signal, timers: realClock }
-          ),
-        { cancel: { endMs: stageTierMs.step } }
+      const closing = connectionsClosing(outer, database);
+      // 정리가 정상으로 끝나면 거절이 아니므로 아래 비교가 실패한다.
+      const cleaned = awaitedLater(
+        rounds.finish("passed").then(
+          () => "returned" as const,
+          (error: unknown) => error
+        )
       );
+      await outer.wait(closing, "TEST_DATABASE_CLOSE_WAITING", {
+        unless: outer.observe(cleaned, "the test database closing"),
+      });
+      expect(database.progress()).toBe("closing connections");
       await outer.step("TEST_DATABASE_CLOSE_LIMIT_SET", () =>
         clock.whenScheduled(stageTierMs.step)
       );
       clock.advance(stageTierMs.step);
-      // 정리가 정상으로 끝나면 거절이 아니므로 아래 비교가 실패한다.
-      const ended = await cleaning.then(
-        () => "returned" as const,
-        (error: unknown) => error
-      );
+      const ended = await cleaned;
       expect(ended).toEqual(
         failureOf(StageTimeout, {
           budget: "stage",

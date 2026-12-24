@@ -9,7 +9,7 @@ import { hasErrorCode } from "@babojubot/contracts";
 export { entryState } from "./entry-state-support.ts";
 export { insideFolder, realPlace } from "./inside-folder.ts";
 
-export { pollUntilStopped, type StageCodes } from "./within-support.ts";
+export type { StageCodes } from "./within-support.ts";
 
 export { StageTimeout, stagesOf, testBudgetOf } from "./stage-timeout.ts";
 export {
@@ -30,7 +30,19 @@ export {
   type FailureKind,
 } from "./failure-match.ts";
 
-export { readUntil } from "./read-until-support.ts";
+// 자식이 아닌 프로세스와 그룹의 상태.
+export {
+  groupExited,
+  groupGone,
+  nextStartSecond,
+  observedProcess,
+  processesLeft,
+  processExited,
+  processGone,
+  processRuns,
+  processStopped,
+  type ObservedProcess,
+} from "./process-end-support.ts";
 export {
   lineMatching,
   OutputLines,

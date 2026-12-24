@@ -14,6 +14,10 @@ export const liveScenes = [
   { id: "precompact", needs: "precompact" },
 ];
 
+/** 명령이 도는 것을 본 장면만 그 실행에 말을 건다(`act`). 실행이 먼저 끝났으면(`shown` 0) 장면의 실패다: 그 말은 새 실행을 깨운다. */
+export const onCommandShown = async (shown, act) =>
+  shown > 0 ? act(shown) : { ok: false, commandNotShown: true };
+
 export class ScenesRefused extends Error {}
 
 // 장면의 절대 기한 하나가 넘었을 때의 실패.

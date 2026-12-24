@@ -76,6 +76,10 @@ const lines: {
     },
     text: "first start: server exited before /api/overview answered",
   },
+  OVERVIEW_FAILED: {
+    result: { code: "OVERVIEW_FAILED", step, status: 500 },
+    text: "first start: /api/overview answered HTTP 500",
+  },
   OVERVIEW_NOT_JSON: {
     result: { code: "OVERVIEW_NOT_JSON", step },
     text: "first start: /api/overview answered a body that is not JSON",

@@ -18,7 +18,6 @@ import {
   entryState,
   lineMatching,
   OutputLines,
-  pollUntilStopped,
   stageTierMs,
 } from "@babojubot/process/test-support";
 
@@ -117,27 +116,6 @@ function only(rows, ...kinds) {
     else kept.push(rest);
   }
   return kept;
-}
-
-/** 녹화를 다시 읽는 간격. 중계는 기록을 썼다고 알리지 않아 다시 읽어 본다. */
-const recordedRowPollMs = 20;
-
-/**
- * 중계가 아직 쓰고 있는 녹화에 `kind` 기록이 닿을 때까지 단계로 다시 읽는다. 중계가 밖으로 알리지 않는 일(떠난 요청자)의 기록을 기다릴 때 쓴다.
- * 단계의 상한이나 정리가 신호를 멈추면 다시 읽기도 멈춘다. 녹화를 읽지 못하면 그 까닭으로 실패한다.
- */
-function recordedRow(owner, recordings, kind) {
-  return owner.step(
-    "RECORD_CLI_RECORDED_ROW",
-    (signal) =>
-      pollUntilStopped(
-        () =>
-          writtenRows(recordings).rows.some((row) => row.kind === kind) ||
-          undefined,
-        { intervalMs: recordedRowPollMs, signal }
-      ),
-    { cancel: { endMs: stageTierMs.step } }
-  );
 }
 
 /** 출력을 단언하기 전에 프로그램의 끝과 출력의 닫힘을 함께 보는 `close`까지 기다린다. */
@@ -582,7 +560,7 @@ ownedTest(
 );
 
 // `Expect: 100-continue`에 Node 서버가 처리기를 부르며 보내는 100 답으로, 중계가 그 요청을 받아 든 뒤에 떠난다.
-// 중계는 떠난 요청자에게 알릴 것이 없으므로, 시험은 녹화에 그 기록이 닿기를 기다린 뒤에 중계를 끝낸다.
+// 중계는 떠난 요청을 기록하는 그 차례에 연결을 끊으므로, 시험은 연결이 닫힌 뒤에 중계를 끝낸다.
 ownedTest(
   "record-cli records a request whose requester left before the whole body, and sends nothing on",
   "quick",
@@ -611,7 +589,10 @@ ownedTest(
     await owner.wait(continued, "RECORD_CLI_PROXY_TAKEN");
     assert.equal(connection.reply(), "HTTP/1.1 100 Continue\r\n\r\n");
     connection.socket.end("abc");
-    await recordedRow(owner, recordings, "http-request-error");
+    await owner.wait(
+      owner.observe(connection.closed(), "the connection to the proxy closing"),
+      "RECORD_CLI_PROXY_CLOSED"
+    );
     run.child.stdin.end();
     assert.deepEqual(
       await run.ended(),
@@ -638,7 +619,7 @@ ownedTest(
       code: "ECONNRESET",
     };
     const exit = { kind: "exit", code: 3, signal: null };
-    // 같은 요청의 오류 줄은 이 차례로 오고, 시험은 그 기록을 본 뒤에 입력을 닫는다.
+    // 같은 요청의 오류 줄은 이 차례로 오고, 시험은 중계가 연결을 끊은 뒤에 입력을 닫는다.
     assert.deepEqual(
       only(rows, "start", "stdout", "http-request-error", "stdin-end", "exit"),
       [start, stdout, httpRequestError, stdinEnd, exit]

@@ -29,6 +29,7 @@ export type BootCheckFailureResult =
       signal: string | null;
       output: "draining" | "closed" | "open";
     }
+  | { code: "OVERVIEW_FAILED"; step: string; status: number | null }
   | { code: "OVERVIEW_NOT_JSON"; step: string }
   | { code: "OVERVIEW_CONTRACT"; step: string }
   | { code: "SERVER_NOT_KILLED"; step: string; ms: number }
@@ -58,14 +59,12 @@ export type BootCheckResult =
 export type BootCheckDiagnosis = {
   cause?: unknown;
   detail?: string;
-  lastAttempt?: string;
 };
 
 export class BootCheckFailure extends Error {
   readonly code: BootCheckFailureResult["code"];
   readonly result: BootCheckFailureResult;
   readonly detail: string | undefined;
-  readonly lastAttempt: string | undefined;
 
   constructor(
     result: BootCheckFailureResult,
@@ -79,7 +78,6 @@ export class BootCheckFailure extends Error {
     this.code = result.code;
     this.result = result;
     this.detail = diagnosis.detail;
-    this.lastAttempt = diagnosis.lastAttempt;
   }
 }
 
@@ -147,6 +145,10 @@ function line(result: BootCheckResult): string {
       return `${result.step}: server exited before it was ready`;
     case "SERVER_EXITED_BEFORE_OVERVIEW":
       return `${result.step}: server exited before /api/overview answered`;
+    case "OVERVIEW_FAILED":
+      return result.status === null
+        ? `${result.step}: /api/overview gave no answer`
+        : `${result.step}: /api/overview answered HTTP ${result.status}`;
     case "OVERVIEW_NOT_JSON":
       return `${result.step}: /api/overview answered a body that is not JSON`;
     case "OVERVIEW_CONTRACT":

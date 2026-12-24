@@ -112,6 +112,8 @@ import {
   sharedFixturePoints,
   type FixturePoints,
 } from "./fixture-points-support.ts";
+import { slowPoint, stoodFor } from "./slow-program-support.ts";
+import { pointsArgument } from "../../test-fixtures/fixture-point.ts";
 import {
   sharedRelayHub,
   sharedRelayHubWithoutToolsEnd,
@@ -305,6 +307,8 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_LEFT_END: Record<string, never>;
     /** 맡긴 컨테이너 실행 시도가 끝나기까지. */
     CONTAINER_RUN_END: Record<string, never>;
+    /** 실행 둘이 저마다 중계에 묻기까지. */
+    CONTAINER_RELAY_ASKED: Record<string, never>;
     /** 모의 상류가 요청을 받거나 붙잡은 요청이 끊기기까지. */
     CONTAINER_UPSTREAM: Record<string, never>;
     /** 시험이 중계에 보낸 요청의 답 상태를 기다리기까지. */
@@ -1624,6 +1628,8 @@ async function relayed(
   const closed: string[] = [];
   const firstRequest = folders.signal();
   const firstClose = folders.signal();
+  let asked = 0;
+  const secondAsk = folders.signal();
   // 서버마다 따로 소유자가 얻어 한 서버를 닫지 못해도 다른 서버를 닫는다. 이것을 쓰는 시험은 따로 닫지 않는다.
   const listen = async (handler: http.RequestListener, what: string) => {
     const server = await acquireListener(
@@ -1656,6 +1662,7 @@ async function relayed(
       res.writeHead(404).end();
       return;
     }
+    if (++asked === 2) secondAsk.fire();
     req.url = req.url.slice(prefix.length);
     relay.handle(req, res);
   }, "the organization tools listener");
@@ -1666,6 +1673,8 @@ async function relayed(
     closed,
     /** 상류가 첫 요청을 받은 때. */
     requested: firstRequest.arrived,
+    /** 프로그램들이 중계에 두 번째로 물은 때. */
+    askedTwice: secondAsk.arrived,
     /** 붙잡은 첫 요청이 상류에서 끊긴 때. */
     abandoned: firstClose.arrived,
   };
@@ -1860,7 +1869,7 @@ describe.skipIf(process.platform === "win32")(
     async function codexSetup(
       login: string | null = JSON.stringify(realLogin),
       command?: [string, ...string[]],
-      timeouts?: CodexOptions["timeouts"],
+      limits: Pick<CodexOptions, "timeouts" | "clock"> = {},
       program: string[] = relayProgram.codex
     ) {
       const env = await setup({ codex: program });
@@ -1885,7 +1894,7 @@ describe.skipIf(process.platform === "win32")(
             fixture("replay.mjs"),
             fixture("codex-finish.synthetic.json"),
           ],
-          ...(timeouts ? { timeouts } : {}),
+          ...limits,
         });
         return required(provider, "credentialRelay");
       });
@@ -1979,11 +1988,12 @@ describe.skipIf(process.platform === "win32")(
     ])(
       "when %s, the run fails and returns only after the grant is refused, its own folder deleted and the container removed",
       async (_case, flag) => {
-        const t = await codexSetup(undefined, undefined, { request: 2_000 }, [
-          process.execPath,
-          fixture("codex-relay.mjs"),
-          flag,
-        ]);
+        const t = await codexSetup(
+          undefined,
+          undefined,
+          { timeouts: { request: 2_000 } },
+          [process.execPath, fixture("codex-relay.mjs"), flag]
+        );
 
         const result = await folders.within(
           t.provider().adapter.execute(t.input(), control()),
@@ -2121,8 +2131,9 @@ describe.skipIf(process.platform === "win32")(
       });
     async function refreshSetup(
       mode: "ok" | "slow" | "fail" | "fail-once" | "silent" | "exit" | "stall",
-      timeouts?: CodexOptions["timeouts"]
+      limits?: Pick<CodexOptions, "timeouts" | "clock">
     ) {
+      const points = fixturePoints.scene();
       const log = path.join(
         await realpath(
           await folders.within(
@@ -2134,8 +2145,14 @@ describe.skipIf(process.platform === "win32")(
       );
       const t = await codexSetup(
         expiringLogin(),
-        [process.execPath, fixture("codex-refresh.mjs"), log, mode],
-        timeouts
+        [
+          process.execPath,
+          fixture("codex-refresh.mjs"),
+          log,
+          mode,
+          pointsArgument(points.address),
+        ],
+        limits
       );
       // 처음 갱신 전에는 기록 파일이 없다.
       const refreshes = async () =>
@@ -2148,7 +2165,7 @@ describe.skipIf(process.platform === "win32")(
         )
           .split("\n")
           .filter(Boolean).length;
-      return { ...t, refreshes };
+      return { ...t, points, refreshes };
     }
 
     it("refreshes a login about to expire once on this machine, before sending the model request with the new access token", async () => {
@@ -2176,13 +2193,19 @@ describe.skipIf(process.platform === "win32")(
     it("refreshes once when two runs need the expiring login at the same time", async () => {
       const t = await refreshSetup("slow");
 
+      const runs = [1, 2].map(() =>
+        t.provider().adapter.execute(t.input(), control())
+      );
+      // 앞의 갱신을 붙든 채 둘째 실행의 모델 요청까지 중계에 닿게 한다.
+      await t.points.reached(slowPoint, "SLOW_PROGRAM_REACHED", {
+        endsWith: runs[0]!,
+      });
+      await folders.wait(t.network.askedTwice, "CONTAINER_RELAY_ASKED", {
+        unless: runs[1]!,
+      });
+      t.points.release(slowPoint);
       const results = await Promise.all(
-        [1, 2].map(() =>
-          folders.within(
-            t.provider().adapter.execute(t.input(), control()),
-            "PROVIDER_EXECUTE"
-          )
-        )
+        runs.map((run) => folders.within(run, "PROVIDER_EXECUTE"))
       );
       expect(results.map((result) => result.stopReason)).toEqual([
         "completed",
@@ -2215,17 +2238,12 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it.each([
-      ["goes unanswered", "silent", { refresh: 500 }],
+      ["goes unanswered", "silent", { timeouts: { refresh: 500 } }],
       ["ends with the program", "exit", undefined],
-      [
-        "takes longer in all than its one limit, though each step is within it",
-        "stall",
-        { refresh: 1_000 },
-      ],
     ] as const)(
       "fails the run, and starts no model turn, when the refresh %s",
-      async (_case, mode, timeouts) => {
-        const t = await refreshSetup(mode, timeouts);
+      async (_case, mode, limits) => {
+        const t = await refreshSetup(mode, limits);
 
         const result = await folders.within(
           t.provider().adapter.execute(t.input(), control()),
@@ -2237,6 +2255,27 @@ describe.skipIf(process.platform === "win32")(
         expect(t.network.urls).toHaveLength(0);
       }
     );
+
+    it("fails the run, and starts no model turn, when the refresh takes longer in all than its one limit, though each step is within it", async () => {
+      const clock = manualClock();
+      const t = await refreshSetup("stall", {
+        timeouts: { refresh: 1_000 },
+        clock,
+      });
+
+      const running = t.provider().adapter.execute(t.input(), control());
+      await stoodFor(t.points, "refresh:initialize", clock, running, 700);
+      t.points.release("refresh:initialize");
+      await t.points.reached("refresh:account", "SLOW_PROGRAM_REACHED", {
+        endsWith: running,
+      });
+      clock.advance(700);
+      const result = await folders.within(running, "PROVIDER_EXECUTE");
+      expect(result.stopReason).toBe("failed");
+      expect(result.error).toContain("인증 중계");
+      expect(await t.refreshes()).toBe(0);
+      expect(t.network.urls).toHaveLength(0);
+    });
 
     it("refreshes again after a failed refresh once the relay is checked again", async () => {
       const t = await refreshSetup("fail-once");

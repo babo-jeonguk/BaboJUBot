@@ -827,7 +827,7 @@ export function createOpenCodeProvider(options: {
       password = crypto.randomUUID();
     const lifetime = new AbortController();
     let interrupt: (() => void) | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: unknown;
     let listening = false;
     let cleaned = false;
     const abort = () => {
@@ -838,7 +838,7 @@ export function createOpenCodeProvider(options: {
     const cleanup = async () => {
       if (cleaned) return;
       cleaned = true;
-      if (timer) clearTimeout(timer);
+      if (timer) clock.clearTimeout(timer);
       lifetime.abort();
       // 맡긴 서버를 끝내고 그 끝을 확인한 뒤에만 폴더를 지운다(`attemptFolder`의 `remove`).
       await attempt.remove();
@@ -906,7 +906,7 @@ export function createOpenCodeProvider(options: {
       const stop = () => started.end();
       lifetime.signal.addEventListener("abort", stop, { once: true });
       if (lifetime.signal.aborted) stop();
-      timer = setTimeout(
+      timer = clock.setTimeout(
         () => lifetime.abort(new ServerStartFailed("timeout")),
         startupLimitMs
       );
@@ -924,7 +924,7 @@ export function createOpenCodeProvider(options: {
           )
         ),
       ]);
-      clearTimeout(timer);
+      clock.clearTimeout(timer);
       const headers = {
         authorization:
           "Basic " + Buffer.from("opencode:" + password).toString("base64"),

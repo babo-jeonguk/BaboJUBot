@@ -722,16 +722,22 @@ permissions:
     resource: "*/packages/process/src/lifeline-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/organization-events-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/organization-events-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/process-end-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/process-end-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/process-test-support.ts"
     effect: deny
   - action: edit
     resource: "*/packages/process/src/process-test-support.ts"
-    effect: deny
-  - action: edit
-    resource: "packages/process/src/read-until-support.ts"
-    effect: deny
-  - action: edit
-    resource: "*/packages/process/src/read-until-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/ready-line-support.ts"

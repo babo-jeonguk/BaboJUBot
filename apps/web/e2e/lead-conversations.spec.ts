@@ -2,7 +2,7 @@ import { expect, type Page, type Request } from "@playwright/test";
 import {
   goalInput,
   messageAnswered,
-  runsSettled,
+  firstRunCompleted,
   sendingMessage,
   sentMessage,
 } from "./support/organization.ts";
@@ -37,7 +37,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   await expect(page.getByRole("heading", { name: "기본 대화" })).toBeVisible();
-  await runsSettled(owner, page.request, org.id);
+  await firstRunCompleted(owner, page.request, org.id);
   await expect(thread(page).locator('[data-author="agent"]')).toContainText(
     "초기 연구 승인을 요청했습니다"
   );
@@ -134,11 +134,18 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   const stale = owner.signal();
   const staleSeen: { request?: Request } = {};
   const staleHeld = heldRoutes(owner, other, "the held conversation list");
+  const next = owner.signal();
+  const nextHeld = heldRoutes(owner, other, "the conversation list after it");
   let holding = true;
+  let holdingNext = false;
   await other.route(
     (url) => url.pathname === listPath,
     async (route) => {
       if (route.request().method() !== "GET") return route.continue();
+      if (holdingNext) {
+        next.fire();
+        await nextHeld.released();
+      }
       const response = await route.fetch();
       const list = (await response.json()) as { id: string; unread: boolean }[];
       if (
@@ -154,13 +161,14 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
     }
   );
   // 승인 정책을 바꾸면 Event 하나만 남고 아무도 깨우지 않는다. 그 Event를 받은 다른 탭이 대화 목록을 다시 불러온다.
-  const changed = await page.request.put(
-    `/api/organizations/${org.id}/approval-policy`,
-    {
-      data: { addWorker: true },
-    }
-  );
-  expect(changed.status()).toBe(200);
+  const changePolicy = async (addWorker: boolean) => {
+    const changed = await page.request.put(
+      `/api/organizations/${org.id}/approval-policy`,
+      { data: { addWorker } }
+    );
+    expect(changed.status()).toBe(200);
+  };
+  await changePolicy(true);
   // 옛 목록(읽지 않음)이 붙잡힌 뒤에 대화를 열어, 읽음 기록은 그 목록보다 늦게 서버에 닿는다.
   await owner.wait(stale.arrived, "WEB_ROUTE_ARRIVED");
   const staleRequest = staleSeen.request;
@@ -179,21 +187,21 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   expect((await read).ok()).toBe(true);
   await expect(unread).toHaveCount(0);
 
-  // 옛 목록을 놓아주고, 브라우저가 받아 화면이 그 응답을 처리할 기회를 준 뒤에도 점이 없다.
+  // 옛 목록을 놓은 뒤 Event를 하나 더 낸다. 화면은 도는 목록 조회를 처리한 뒤에야 다음 조회를 내므로, 그 조회가 오면 옛 목록의
+  // 처리는 끝났다. 새 목록이 점을 지우지 못하게 그 조회도 붙잡은 채 본다.
   const delivered = awaitedLater(
     other.waitForEvent("requestfinished", (r) => r === staleRequest)
   );
+  // 밀려 있던 다시 읽기는 옛 목록이 처리되자마자 나간다. 새 목록이 점을 지우지 않게 놓기 전부터 붙든다.
+  holdingNext = true;
   staleHeld.release();
   await delivered;
-  await other.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() =>
-          setTimeout(() => requestAnimationFrame(() => resolve()), 0)
-        )
-      )
-  );
+  await changePolicy(false);
+  await owner.wait(next.arrived, "WEB_ROUTE_ARRIVED");
   await expect(unread).toHaveCount(0);
+  holdingNext = false;
+  nextHeld.release();
+  await nextHeld.end();
   await staleHeld.end();
 
   await listOf(page)

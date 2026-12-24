@@ -19,6 +19,8 @@ import {
   acquireEmbeddedCluster,
   acquireEmbeddedDatabase,
   acquireTestDatabase,
+  backendGone,
+  connectionsClosing,
   embeddedFailure,
 } from "./testing.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
@@ -26,7 +28,6 @@ import {
   ProcessCheckFailure,
   awaitedLater,
   killUnlessGone,
-  pollFor,
   processAlive,
 } from "@babojubot/process/test-cleanup";
 import type {
@@ -41,6 +42,12 @@ import {
 } from "@babojubot/contracts";
 import {
   entryState,
+  nextStartSecond,
+  observedProcess,
+  processesLeft,
+  processGone,
+  processRuns,
+  processStopped,
   reportedPid,
   stageTierMs,
   testedRoundsOn,
@@ -163,24 +170,11 @@ const fixture = <T>(work: () => T | Promise<T>): Promise<T> =>
 /** Postgres의 OS 신원·상태를 조회하거나 신호하는 실제 일. */
 const status = <T>(work: () => T | Promise<T>): Promise<T> =>
   owner.step("POSTGRES_STATUS", async () => work());
-/**
- * 사건이 없는 상태(OS가 보이는 프로세스 상태, 서버의 연결 목록)를 그 단계 안에서 값이 날 때까지 묻는다. 단계의 상한이나 정리가
- * 멈추면 도는 물음의 끝을 기다려 그친다(`endMs`).
- */
-const asked = <T>(
-  stage:
-    | "POSTGRES_STATUS"
-    | "DATABASE_QUERY"
-    | "CLIENT_CLOSING_CONNECTIONS"
-    | "CLIENT_NEXT_SECOND",
-  check: () => T | undefined | Promise<T | undefined>,
-  { intervalMs = 20, endMs = stageTierMs.step } = {}
-) =>
-  owner.step(
-    stage,
-    (signal) => pollFor(check, { intervalMs, signal, timers: realClock }),
-    { cancel: { endMs } }
-  );
+/** OS가 알리지 않는 프로세스의 상태를 그 상태가 될 때까지 보는 단계. */
+const processState = (
+  stage: "POSTGRES_STATUS" | "CLIENT_NEXT_SECOND",
+  observe: (signal: AbortSignal) => Promise<void>
+) => owner.step(stage, observe, { cancel: { endMs: stageTierMs.step } });
 /** 놓기 기한 안에서 파일·폴더 증거를 조사하는 일. */
 const deadlineFixture = <T>(
   deadline: StageDeadline,
@@ -250,14 +244,13 @@ describe("embedded Postgres lifetime", () => {
     await owner.wait(connectionBorrowed.arrived, "CONNECTION_BORROWED", {
       unless: borrowed,
     });
+    const connections = connectionsClosing(owner, handle);
     const closed = awaitedLater(owner.end(handle));
     const closing = owner.observe(closed, "the database closing");
-    // 소유자의 `end`는 닫기를 몇 차례 뒤에 시작한다. 빌린 연결을 돌려주기 전까지 닫기는 연결 정리에 머문다.
-    await asked(
-      "CLIENT_CLOSING_CONNECTIONS",
-      () => handle.progress() === "closing connections" || undefined,
-      { intervalMs: 10 }
-    );
+    await owner.wait(connections, "CLIENT_CLOSING_CONNECTIONS", {
+      unless: closing,
+    });
+    expect(handle.progress()).toBe("closing connections");
     given.open();
     await owner.within(borrowed, "BORROW_TRANSACTION");
     await owner.wait(stop.reached, "STOP_ENTERED", { unless: closing });
@@ -324,10 +317,8 @@ describe("embedded Postgres lifetime", () => {
     await status(() => {
       process.kill(started.pid, "SIGKILL");
     });
-    await asked(
-      "POSTGRES_STATUS",
-      () => stateOf(started) === "ended" || undefined,
-      { intervalMs: 50 }
+    await processState("POSTGRES_STATUS", (signal) =>
+      processGone(started, signal)
     );
 
     await owner.end(handle);
@@ -446,10 +437,8 @@ describe("embedded Postgres lifetime", () => {
         signal: null,
       });
 
-      await asked(
-        "POSTGRES_STATUS",
-        () => stateOf(started) === "ended" || undefined,
-        { intervalMs: 50 }
+      await processState("POSTGRES_STATUS", (signal) =>
+        processGone(started, signal)
       );
 
       const handle = await acquireEmbeddedDatabase(owner, {
@@ -461,24 +450,24 @@ describe("embedded Postgres lifetime", () => {
   );
   // 프로세스가 끝나면 Postgres를 뒤따라 챙길 쪽이 없으므로, 그때 보내는 정지는 무엇도 기다리지 않는 즉시 정지여야 한다.
   // 빠른 정지는 연결 프로세스가 모두 끝나기를 기다리므로, 멈춘(SIGSTOP) 연결 프로세스 하나로 끝나지 않는 상황을 만든다.
-  // 프로세스는 DB 정리의 어느 단계에서든 끝날 수 있다(서버 정리 시한 초과, 처리되지 않은 오류).
+  // 프로세스는 DB 정리의 어느 단계에서든 끝날 수 있어, 자식이 그 단계를 시작하는 호출(풀의 `end`, `pg_ctl stop` 띄우기)을 감싸 알린다.
   it.each([
     {
       when: "before the database is closed",
       connect: `const client = new pg.Client({ connectionString: handle.url }); client.on("error", () => {}); await client.connect();`,
-      close: ``,
+      close: `reached();`,
       stage: "open",
     },
     {
       when: "while the database waits for a connection never returned to the pool",
       connect: `const client = await handle.db.$client.connect(); client.on("error", () => {});`,
-      close: `void handle.close();`,
+      close: `const { end } = handle.db.$client; handle.db.$client.end = function () { const ending = end.call(this); reached(); return ending; }; void handle.close();`,
       stage: "closing connections",
     },
     {
       when: "while Postgres is still stopping",
       connect: `const client = new pg.Client({ connectionString: handle.url }); client.on("error", () => {}); await client.connect();`,
-      close: `void handle.close();`,
+      close: `const { spawn } = childProcess; childProcess.spawn = (file, args, ...rest) => { const started = spawn(file, args, ...rest); if (args[0] === "stop") reached(); return started; }; syncBuiltinESMExports(); void handle.close();`,
       stage: "stopping Postgres (fast)",
     },
   ])(
@@ -491,17 +480,17 @@ describe("embedded Postgres lifetime", () => {
       const script = `
         const { openDatabase } = await import(${JSON.stringify(clientModule)});
         const { default: pg } = await import("pg");
+        const { default: childProcess } = await import("node:child_process");
+        const { syncBuiltinESMExports } = await import("node:module");
         const handle = await openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } });
         ${connect}
         const { rows } = await client.query("select pg_backend_pid() as pid");
         console.log(rows[0].pid);
-        process.stdin.once("data", async () => {
-          ${close}
-          while (!handle.progress().startsWith(${JSON.stringify(stage)}))
-            await new Promise((resolve) => setImmediate(resolve));
-          console.log(handle.progress());
+        const reached = () => {
           process.stdin.once("data", () => process.stdout.write("", () => process.exit(1)));
-        });
+          console.log(handle.progress());
+        };
+        process.stdin.once("data", () => { ${close} });
       `;
       const seen: { postmaster?: Postgres; backend?: Postgres } = {};
       ownLeftoverStop(async (deadline) => {
@@ -542,10 +531,8 @@ describe("embedded Postgres lifetime", () => {
         signal: null,
       });
 
-      await asked(
-        "POSTGRES_STATUS",
-        () => stateOf(started) === "ended" || undefined,
-        { intervalMs: 50 }
+      await processState("POSTGRES_STATUS", (signal) =>
+        processGone(started, signal)
       );
     }
   );
@@ -943,13 +930,8 @@ describe("a Postgres left by a killed process", () => {
     });
     // 멈춤은 OS가 보이는 그 프로세스의 상태(T: 멈춤)로 확인한 뒤 다음으로 간다. 이 뒤로 시험은 멈춘 backend에 묻지 않는다. 시작이
     // 그 Postgres를 멈추지 못하고 포기하는 것은 제품의 정지 시한(아래 단언의 `stopSeconds`)이 정하고, 그 거절이 기다림의 끝이다.
-    await asked(
-      "POSTGRES_STATUS",
-      () =>
-        psField(backend.pid, "state", stageTierMs.step)?.startsWith("T") ||
-        undefined,
-      // 한 물음이 ps 하나라, 멈춘 뒤 도는 물음은 그 상한 안에 끝난다.
-      { endMs: stageTierMs.step }
+    await processState("POSTGRES_STATUS", (signal) =>
+      processStopped(backend.pid, signal)
     );
     await owner.end(held.child);
     await owner.end(connection);
@@ -1168,9 +1150,9 @@ describe("a Postgres left by a killed process", () => {
     await status(() => {
       process.kill(postmaster, "SIGKILL");
     });
-    await asked("POSTGRES_STATUS", () => !isAlive(postmaster) || undefined, {
-      intervalMs: 50,
-    });
+    await processState("POSTGRES_STATUS", (signal) =>
+      processGone({ pid: postmaster }, signal)
+    );
     await fixture(() => {
       fs.writeFileSync(
         path.join(dataDir, "postmaster.pid"),
@@ -1203,11 +1185,7 @@ describe("a Postgres left by a killed process", () => {
     expect(typeof identity).toBe("string");
     expect(await status(() => processIdentity(first.pid!))).toBe(identity);
     // ps의 시작 시각은 초 단위이므로 벽시계가 다음 초로 넘어간 뒤에 시작한다.
-    const startedIn = Math.floor(Date.now() / 1000);
-    await asked(
-      "CLIENT_NEXT_SECOND",
-      () => Math.floor(Date.now() / 1000) > startedIn || undefined
-    );
+    await processState("CLIENT_NEXT_SECOND", nextStartSecond);
     const second = owner.ownChild(() =>
       spawn("sleep", ["60"], { stdio: "ignore" })
     );
@@ -1367,7 +1345,7 @@ async function postmasterIdentity(dataDir: string) {
  * 번호와, 살아 있을 때 본 OS 생성 신원(`processIdentity`). 정리는 신호 직전에 같은 신원인지 다시 보고 같을 때만 신호한다.
  * 번호만 두면 그 프로세스가 끝난 뒤 같은 번호를 받은 다른 프로그램에 신호한다.
  */
-type Postgres = { pid: number; identity: string };
+type Postgres = { pid: number; started: string };
 
 /**
  * 자식 코드에 그대로 넣는 식이라 자식에 `pid`와 `processIdentity`가 있어야 한다. 부모는 `postgresReport`로 읽는다.
@@ -1397,7 +1375,7 @@ function postgresReport(line: string): Postgres {
   const { pid, identity } = report as { pid?: unknown; identity?: unknown };
   if (typeof identity !== "string" || identity === "") throw fail();
   try {
-    return { pid: reportedPid(pid, "the Postgres pid"), identity };
+    return { pid: reportedPid(pid, "the Postgres pid"), started: identity };
   } catch (error) {
     throw fail(error);
   }
@@ -1405,21 +1383,14 @@ function postgresReport(line: string): Postgres {
 
 /** 지금 살아 있는 그 번호의 프로세스를 신원과 함께 잡는다. 신원을 읽지 못하면 던진다. */
 function identified(pid: number): Postgres {
-  const identity = processIdentity(pid);
-  if (identity === undefined)
+  const { started } = observedProcess(pid);
+  if (started === undefined)
     throw new Error(`process ${pid} could not be identified while it ran`);
-  return { pid, identity };
+  return { pid, started };
 }
 
-/** 번호의 프로세스가 없거나(ESRCH) 신원이 다르면 끝났다. 살아 있는데 신원을 읽지 못하면 끝남으로 접지 않고 던진다. */
-function stateOf(target: Postgres): "running" | "ended" {
-  const identity = processIdentity(target.pid);
-  if (identity === target.identity) return "running";
-  if (identity !== undefined || !isAlive(target.pid)) return "ended";
-  throw new Error(
-    `whether Postgres ${target.pid} still runs could not be told`
-  );
-}
+const stateOf = (target: Postgres): "running" | "ended" =>
+  processRuns(target) ? "running" : "ended";
 
 /**
  * 잠금 파일이 없으면(ENOENT) 켜진 Postgres가 없다. 있으면 그 포트의 서버에 연결해 이 폴더를 쓰는지와 연결을 받은 backend의 부모(postmaster)를 물어 번호와 신원을 잡는다.
@@ -1645,7 +1616,7 @@ describe("the line a child reports its Postgres on", () => {
       postgresReport(
         await reported("4321", JSON.stringify("Tue Nov 24 10:00:00 2026"))
       )
-    ).toEqual({ pid: 4321, identity: "Tue Nov 24 10:00:00 2026" });
+    ).toEqual({ pid: 4321, started: "Tue Nov 24 10:00:00 2026" });
   });
 
   it.each([
@@ -1757,18 +1728,11 @@ async function endsWithin(
   deadline: StageDeadline,
   ms: number
 ): Promise<boolean> {
-  const share = deadline.part(ms);
-  return pollFor(
-    async () =>
-      (await deadlineStatus(deadline, () => stateOf(target))) === "ended" ||
-      undefined,
-    {
-      intervalMs: 50,
-      timers: realClock,
-      timeoutMs: share.remainingMs(),
-      atLimit: () => false,
-    }
+  const left = await deadline.within(
+    processesLeft([target], deadline.part(ms).remainingMs()),
+    "POSTGRES_STATUS"
   );
+  return left.length === 0;
 }
 
 /** 남은 postgres를 즉시 정지로 멈추고 끝날 때까지 기다린다. 신호는 같은 신원으로 도는 것을 본 직후에만 보낸다. */
@@ -1941,20 +1905,6 @@ it("fails only the work on a connection cut while in use, without crashing the p
   const database = await acquireTestDatabase(owner);
   // 준비(backend 번호 묻기, 끊기, 끊긴 것 확인)는 성공해야 한다. 끊긴 연결에서 낸 마지막 질의만 기대한 실패다.
   let lastQuery: Promise<unknown> | undefined;
-  const waitUntilBackendGone = (pid: number) =>
-    asked(
-      "DATABASE_QUERY",
-      async () =>
-        (await askOverConnection(database.url, async (client) => {
-          const { rowCount } = await client.query(
-            "select 1 from pg_stat_activity where pid = $1",
-            [pid]
-          );
-          return rowCount;
-        })) === 0 || undefined,
-      // 한 물음이 연결 하나의 질의라, 멈춘 뒤 도는 물음은 단계 하나 안에 끝난다.
-      { endMs: stageTierMs.step }
-    );
   // 끊기는 일(트랜잭션)은 소유자가 얻는다: 본문이 그 거절을 받기 전에 실패해도 정리가 그 끝을 확인한 뒤에 연결을 닫는다.
   const work = owner.acquire(
     () =>
@@ -1970,7 +1920,7 @@ it("fails only the work on a connection cut while in use, without crashing the p
         );
         expect(terminated.rows).toEqual([{ pg_terminate_backend: true }]);
         // 끊은 backend가 끝날 때까지 기다린 뒤 같은 연결로 쓴다.
-        await waitUntilBackendGone(rows[0]!.pid);
+        await backendGone(owner, "DATABASE_QUERY", database, rows[0]!.pid);
         lastQuery = tx.execute(sql`select 1`);
         await lastQuery;
       }),

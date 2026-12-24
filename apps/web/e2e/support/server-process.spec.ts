@@ -6,7 +6,6 @@ import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
 import {
   killUnlessGone,
-  pollFor,
   ProcessCheckFailure,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
@@ -16,6 +15,7 @@ import {
   stageTierMs,
   StageTimeout,
   testedRoundsOn,
+  processGone,
 } from "@babojubot/process/test-support";
 import { expect, SystemError } from "./failure-of.ts";
 import { test } from "./owner.ts";
@@ -100,11 +100,7 @@ async function misbehaving(
       const unended = await attemptEach([
         () =>
           deadline.within(
-            pollFor(() => (alive(pid) ? undefined : true), {
-              timers: realClock,
-              intervalMs: 50,
-              signal: ended.signal,
-            }),
+            processGone({ pid }, ended.signal),
             "FAKE_SERVER_LEFTOVERS_END"
           ),
       ]);

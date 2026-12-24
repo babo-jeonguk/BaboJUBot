@@ -1,9 +1,4 @@
-import {
-  attemptAll,
-  attemptEach,
-  combinedParts,
-  failureCode,
-} from "@babojubot/contracts";
+import { attemptAll, attemptEach } from "@babojubot/contracts";
 import type {
   Clock,
   LaunchedTree,
@@ -12,13 +7,11 @@ import type {
 } from "@babojubot/process";
 import {
   observeWithin,
-  pollFor,
   supervisorStartLimitMs,
 } from "@babojubot/process/test-cleanup";
 import { launchAfterPrepare } from "./server-launch.ts";
 import {
   exitFields,
-  failuresOf,
   watchOutput,
   type ExitFact,
   type FailureFact,
@@ -61,7 +54,6 @@ export type ServerCheckOptions = {
   timers: Clock;
   servers: ServerTree[];
   readyPattern: RegExp;
-  overviewRetryMs: number;
   stopWaitMs: number;
   endLimitMs: number;
   platform: string;
@@ -70,8 +62,6 @@ export type ServerCheckOptions = {
 export type ServerCheck = {
   serveAndKill(label: string): Promise<void>;
 };
-
-const ended = Symbol("ended");
 
 const exitText = (exit: TreeExit): string =>
   `server exit code ${exit.code}, signal ${exit.signal}`;
@@ -90,7 +80,6 @@ export function serverCheck({
   timers,
   servers,
   readyPattern,
-  overviewRetryMs,
   stopWaitMs,
   endLimitMs,
   platform,
@@ -124,8 +113,7 @@ export function serverCheck({
 
   type CheckOutcome = {
     facts: FailureFact[];
-    overviewReached: boolean;
-    lastAttempt: string;
+    overviewWaiting: boolean;
     failures: unknown[];
   };
   /** 준비 줄과 개요를 확인한 결과. 던지지 않는다: 판정 사실 밖의 실패는 모두 `failures`에 담는다. */
@@ -134,16 +122,32 @@ export function serverCheck({
     label: string
   ): Promise<CheckOutcome> {
     let facts: FailureFact[] = [];
-    let overviewReached = false;
-    let lastAttempt = "no attempt yet";
+    let overviewWaiting = false;
     const failures: unknown[] = [];
+    const overviewFailed = (
+      status: number | null,
+      diagnosis: { cause?: unknown }
+    ) =>
+      new BootCheckFailure(
+        { code: "OVERVIEW_FAILED", step: label, status },
+        { ...diagnosis, detail: output.tail() }
+      );
+    const isStop = (error: unknown) =>
+      stop.signal.aborted && error === stop.signal.reason;
+    const answered = async <T>(answer: Promise<T>): Promise<T> => {
+      try {
+        return await answer;
+      } catch (error) {
+        if (isStop(error)) throw error;
+        throw overviewFailed(null, { cause: error });
+      }
+    };
     const unexpected = await attemptEach([
       async () => {
         const first = await output.ready({ signal: stop.signal });
         if (first.kind === "failed") {
           facts = first.failures;
         } else {
-          overviewReached = true;
           const match = first.match;
           const url = match[1];
           if (url === undefined) {
@@ -151,44 +155,21 @@ export function serverCheck({
               new Error("the ready line has no URL capture", { cause: match })
             );
           } else {
-            let text: string | typeof ended | undefined;
-            const pollFailures = await attemptEach([
+            let text: string | undefined;
+            overviewWaiting = true;
+            // 준비 줄은 화면 요청에 답할 수 있게 된 뒤에 난다. 한 번 물어 답이 없으면 실패이고, 기다림의 끝은 멈춤 신호가 정한다.
+            const asked = await attemptEach([
               async () => {
-                text = await pollFor<string | typeof ended>(
-                  async (
-                    signal
-                  ): Promise<string | typeof ended | undefined> => {
-                    if (failuresOf(output.facts(), {}).length > 0) return ended;
-                    try {
-                      const response = await fetchOverview(url, signal);
-                      lastAttempt = `HTTP ${response.status}`;
-                      return response.ok ? await response.text() : undefined;
-                    } catch (error) {
-                      if (signal.aborted) throw error;
-                      lastAttempt = failureCode(
-                        error instanceof Error && error.cause !== undefined
-                          ? error.cause
-                          : error
-                      );
-                      return undefined;
-                    }
-                  },
-                  {
-                    intervalMs: overviewRetryMs,
-                    signal: stop.signal,
-                    timers,
-                  }
+                const response = await answered(
+                  fetchOverview(url, stop.signal)
                 );
+                overviewWaiting = response.ok;
+                if (!response.ok) throw overviewFailed(response.status, {});
+                text = await answered(response.text());
+                overviewWaiting = false;
               },
             ]);
-            failures.push(
-              ...pollFailures
-                .flatMap(combinedParts)
-                .filter(
-                  (part) =>
-                    !(stop.signal.aborted && part === stop.signal.reason)
-                )
-            );
+            failures.push(...asked.filter((failure) => !isStop(failure)));
             const final = await output.ready({ signal: stop.signal });
             if (final.kind === "failed") facts = final.failures;
             else if (typeof text === "string") {
@@ -210,23 +191,20 @@ export function serverCheck({
       },
     ]);
     failures.push(...unexpected);
-    return { facts, overviewReached, lastAttempt, failures };
+    return { facts, overviewWaiting, failures };
   }
 
   async function serveAndKill(label: string): Promise<void> {
     stop.throwIfStopped(label);
     const stepStopped = (
       reason: StopReason,
-      lastAttempt: string | undefined
+      overviewWaiting: boolean
     ): BootCheckFailure =>
       new BootCheckFailure(
         { code: "STEP_STOPPED", step: label, stop: reason },
-        lastAttempt === undefined
-          ? {}
-          : {
-              detail: `${label}: last /api/overview attempt: ${lastAttempt}`,
-              lastAttempt,
-            }
+        overviewWaiting
+          ? { detail: `${label}: /api/overview had not answered` }
+          : {}
       );
     const stoppedReason = (): StopReason => {
       const reason = stop.reason;
@@ -248,7 +226,7 @@ export function serverCheck({
         await attemptAll(
           [
             () => {
-              throw stepStopped(reason, undefined);
+              throw stepStopped(reason, false);
             },
             () => {
               throw error;
@@ -269,8 +247,7 @@ export function serverCheck({
     });
     const translate = (
       failure: FailureFact,
-      overviewReached: boolean,
-      lastAttempt: string
+      overviewWaiting: boolean
     ): unknown => {
       switch (failure.kind) {
         case "not-started":
@@ -304,10 +281,7 @@ export function serverCheck({
           );
         }
         case "stopped":
-          return stepStopped(
-            stoppedReason(),
-            overviewReached ? lastAttempt : undefined
-          );
+          return stepStopped(stoppedReason(), overviewWaiting);
         case "late":
           throw new Error(`${label}: a ready check has no late outcome`);
       }
@@ -317,11 +291,7 @@ export function serverCheck({
     await attemptAll(
       [
         ...outcome.facts.map((failure) => () => {
-          throw translate(
-            failure,
-            outcome.overviewReached,
-            outcome.lastAttempt
-          );
+          throw translate(failure, outcome.overviewWaiting);
         }),
         ...outcome.failures.map((failure) => () => {
           throw failure;

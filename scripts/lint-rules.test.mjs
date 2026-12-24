@@ -1182,7 +1182,11 @@ test("a module double may take the state the tests swap before its first await a
 
 const waitRules = ["tests/no-fixed-time-wait"];
 
-test("test code may not wait a fixed time", async () => {
+const fakePrograms = [
+  "packages/runtime/test-fixtures/replay.mjs",
+  "scripts/fixtures/lint-sample.mjs",
+];
+test("test code and the fake programs it starts may not wait a fixed time", async () => {
   const waits = {
     "an awaited sleep": `await new Promise((resolve) => setTimeout(resolve, 50));\n`,
     "a timer that only calls resolve": `await new Promise((r) => setTimeout(() => r(), 50));\n`,
@@ -1220,7 +1224,7 @@ test("test code may not wait a fixed time", async () => {
     "an interval that checks again until it resolves": `await new Promise((resolve) => {\n  const timer = setInterval(() => {\n    if (!done()) return;\n    clearInterval(timer);\n    resolve();\n  }, 50);\n});\n`,
   };
   for (const [shape, code] of Object.entries(waits))
-    for (const place of testPlaces)
+    for (const place of [...testPlaces, ...fakePrograms])
       await reportedAs(
         code,
         place,
@@ -1273,7 +1277,6 @@ test("code outside tests may wait a fixed time", async () => {
   for (const place of [
     "scripts/lint-sample.mjs",
     "scripts/live/lint-sample.mjs",
-    "packages/runtime/test-fixtures/lint-sample.mjs",
   ])
     assert.deepEqual(
       await lint(
@@ -5086,13 +5089,6 @@ test("the repository config applies the owned test shapes to the moved packages 
     "packages/runtime/src/providers/codex.test.ts",
   ])
     await reportedAs(tickCode, place, tickRule, [tick], place);
-  await reportedAs(
-    tickCode,
-    "packages/process/src/script-wait.test.ts",
-    tickRule,
-    [],
-    "the engine's own tests"
-  );
 });
 
 // 옮긴 패키지의 시험은 상태를 타이머로 되풀이해 읽지 않고, 사건은 소유자의 관찰로, 알리지 않는 상태는 단계 하나로 다시 읽는다.
@@ -5123,13 +5119,122 @@ for (const [shape, [code, expected]] of Object.entries(pollShapes))
     await reportedAs(code, ownedShapePlace, pollRule, expected, shape);
   });
 
-test("the poll wait rule covers the engine's own tests", async () => {
+// 공용 다시 묻기는 도구의 것이다. 시험은 그 자신을 수동 시계로 볼 때만 부르고, 시계를 모르면 막는다.
+const sharedPoll = diagnostic("tests/no-poll-wait", "shared");
+const sharedPollHead = `import { realClock } from "@babojubot/process";
+import { pollFor } from "@babojubot/process/test-cleanup";
+import * as cleanup from "@babojubot/process/test-cleanup";
+import { manualClock } from "@babojubot/process/test-support";
+declare const ask: () => string | undefined;
+declare const signal: AbortSignal;
+const clock = manualClock();
+`;
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const sharedPollShapes = {
+  "a shared poll on the real clock": [
+    `await pollFor(ask, { intervalMs: 5, signal, timers: realClock });\n`,
+    [sharedPoll],
+  ],
+  "a shared poll through its module's namespace": [
+    `await cleanup.pollFor(ask, { intervalMs: 5, signal, timers: realClock });\n`,
+    [sharedPoll],
+  ],
+  "a shared poll under another name": [
+    `const again = pollFor;\nawait again(ask, { intervalMs: 5, signal, timers: realClock });\n`,
+    [sharedPoll],
+  ],
+  "a shared poll whose clock is only typed as timers": [
+    `import type { Clock } from "@babojubot/process";\nexport const asked = (timers: Clock) => pollFor(ask, { intervalMs: 5, signal, timers });\n`,
+    [sharedPoll],
+  ],
+  "a shared poll whose clock may be the real one": [
+    `declare const real: boolean;\nawait pollFor(ask, { intervalMs: 5, signal, timers: real ? realClock : clock });\n`,
+    [sharedPoll],
+  ],
+  "a shared poll on a manual clock with a real timer put in": [
+    `await pollFor(ask, { intervalMs: 5, signal, timers: { ...clock, setTimeout } });\n`,
+    [sharedPoll],
+  ],
+  "a shared poll whose clock has any type": [
+    `declare const timers: any;\nawait pollFor(ask, { intervalMs: 5, signal, timers });\n`,
+    [sharedPoll],
+  ],
+  "a shared poll whose arguments are spread": [
+    `declare const given: Parameters<typeof pollFor<string>>;\nawait pollFor(...given);\n`,
+    [sharedPoll],
+  ],
+  "a shared poll on a manual clock": [
+    `await pollFor(ask, { intervalMs: 5, signal, timers: clock });\n`,
+    [],
+  ],
+  "a shared poll whose options hold a manual clock": [
+    `const options = { intervalMs: 5, signal, timers: clock };\nexport const asked = (timers: ReturnType<typeof manualClock>) => pollFor(ask, { ...options, timers });\nawait pollFor(ask, options);\n`,
+    [],
+  ],
+  "a pollFor of its own": [
+    `{\n  const own = async (options: object) => options;\n  function pollFor(options: object) {\n    return own(options);\n  }\n  await pollFor({ timers: realClock });\n}\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(sharedPollShapes))
+  test(`the poll wait rule judges ${shape}`, async () => {
+    await reportedAs(
+      `${sharedPollHead}${code}`,
+      ownedShapePlace,
+      pollRule,
+      expected,
+      shape
+    );
+  });
+
+test("the tick wait rule covers the tests of the engine, the scripts and the agent tools", async () => {
+  const [code] = tickShapes["a resolved promise awaited as a step"];
+  for (const place of [
+    "packages/process/src/script-wait.test.ts",
+    "packages/process/src/owned-test-run/past-tier.check.ts",
+    "scripts/server-output.test.ts",
+    ".agents/scripts/check-worker-change.test.ts",
+  ])
+    await reportedAs(code, place, tickRule, [tick], place);
+});
+
+test("the poll wait rule covers every test file, the engine's own included", async () => {
   const [code] = pollShapes["vi.waitFor imported from vitest"];
+  const engine = `import { realClock } from "./clock.ts";
+import { pollFor } from "./script-wait.ts";
+export const asked = (signal: AbortSignal) =>
+  pollFor(() => true, { intervalMs: 5, signal, timers: realClock });
+`;
   for (const place of [
     "packages/process/src/script-wait.test.ts",
     "packages/process/src/lease-hidden.alone.test.ts",
-  ])
+  ]) {
     await reportedAs(code, place, pollRule, [poll], place);
+    await reportedAs(engine, place, pollRule, [sharedPoll], place);
+  }
+  const [shared] = sharedPollShapes["a shared poll on the real clock"];
+  for (const place of [
+    "apps/web/e2e/home.spec.ts",
+    "apps/web/e2e/support/organization.ts",
+    "scripts/verify-plan.test.ts",
+    ".agents/scripts/check-worker-change.test.ts",
+  ])
+    await reportedAs(
+      `${sharedPollHead}${shared}`,
+      place,
+      pollRule,
+      [sharedPoll],
+      place
+    );
+});
+
+test("the poll wait rule leaves the shared poll to the server's test support, which names what it observes", async () => {
+  const place = "apps/server/test/postmaster.ts";
+  const [shared] = sharedPollShapes["a shared poll on the real clock"];
+  await reportedAs(`${sharedPollHead}${shared}`, place, pollRule, [], place);
+  const [code] = pollShapes["vi.waitFor imported from vitest"];
+  await reportedAs(code, place, pollRule, [poll], place);
 });
 
 test("the repository config applies the poll and tick rules to the moved packages, the server and the web tests, support modules and fixtures, and leaves launching to the fixtures", async () => {
@@ -5893,6 +5998,7 @@ const typeJudgedRules = {
   "tests/no-page-wide-locator": "apps/web/e2e/home.spec.ts",
   "tests/no-one-shot-ui-read": "apps/web/e2e/home.spec.ts",
   "tests/no-playwright-timeout-override": "apps/web/e2e/home.spec.ts",
+  "tests/no-poll-wait": "packages/db/src/client.test.ts",
   "tests/no-request-in-ui-poll": "apps/web/e2e/home.spec.ts",
   "tests/no-unmarked-later-await": "packages/db/src/client.test.ts",
 };

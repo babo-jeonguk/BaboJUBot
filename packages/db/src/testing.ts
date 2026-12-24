@@ -16,9 +16,10 @@ import {
   acquireRunFolder,
   refuseRealUserInRunFolder,
 } from "@babojubot/process/run-folder";
-import { runSuiteSetup } from "@babojubot/process/testing";
-import { reportAfter } from "@babojubot/process";
-import { inject } from "vitest";
+import { ownedSpy, runSuiteSetup } from "@babojubot/process/testing";
+import { pollFor } from "@babojubot/process/test-cleanup";
+import { realClock, reportAfter } from "@babojubot/process";
+import { inject, vi } from "vitest";
 import type { TestProject } from "vitest/node";
 import {
   planOrganizationCreation,
@@ -697,10 +698,7 @@ export async function whileHoldingRun(
  * 시험이 DB의 상태(잠금 대기·연결 목록)가 보일 때까지 묻는 질의 하나. `statement_timeout`은 질의 문장만 끊는다:
  * 풀 연결을 기다리거나 BEGIN·COMMIT을 하는 시간은 그 상한 밖이다.
  */
-export function stateAsk<R extends Record<string, unknown>>(
-  db: Database,
-  query: SQL
-) {
+function stateAsk<R extends Record<string, unknown>>(db: Database, query: SQL) {
   return db.transaction(async (tx) => {
     await tx.execute(
       sql.raw(`set local statement_timeout = ${databaseLimits.catalog}`)
@@ -710,15 +708,109 @@ export function stateAsk<R extends Record<string, unknown>>(
 }
 
 /** 멈춘 단계에서 돌던 `stateAsk` 하나가 끝나기까지의 보고 시한. */
-export const stateAskEndMs = reportAfter(databaseLimits.catalog);
+const stateAskEndMs = reportAfter(databaseLimits.catalog);
 
-/** 이 DB에서 잠금을 기다리는 연결 수(`stateAsk`). */
-export async function lockWaiters(db: Database) {
+/**
+ * 셀 잠금 대기자. 칸을 비우면 가리지 않는다: `lock`은 잠금의 종류(`wait_event`), `statement`는 기다리는 문장의 LIKE 무늬,
+ * `blockedBy`는 그 잠금을 쥔 backend의 번호다.
+ */
+export type LockWaiters = {
+  lock?: "advisory";
+  statement?: string;
+  blockedBy?: number;
+};
+
+/** 지금 잠금을 기다리는 연결 가운데 고른 것의 수. */
+export async function lockWaiters(
+  db: Database,
+  { lock, statement, blockedBy }: LockWaiters
+) {
+  const conditions = [
+    sql`datname = current_database()`,
+    sql`wait_event_type = 'Lock'`,
+    ...(lock === undefined ? [] : [sql`wait_event = ${lock}`]),
+    ...(statement === undefined ? [] : [sql`query like ${statement}`]),
+    ...(blockedBy === undefined
+      ? []
+      : [sql`${blockedBy}::int = any(pg_blocking_pids(pid))`]),
+  ];
   const { rows } = await stateAsk<{ n: number }>(
     db,
-    sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`
+    sql`select count(*)::int as n from pg_stat_activity where ${and(...conditions)}`
   );
   return rows[0]!.n;
+}
+
+/**
+ * 다른 연결이 잠금을 기다리기까지 `stage` 단계로 기다리고 그때의 수를 돌려준다. `count`를 주면 정확히 그 수일 때, 없으면 하나라도 있을
+ * 때다. Postgres는 잠금 대기를 알리지 않아 다시 묻는다.
+ */
+export function lockWaiting(
+  owner: Pick<TieredOwner, "step">,
+  stage: Parameters<TieredOwner["step"]>[0],
+  db: Database,
+  { count, ...waiters }: LockWaiters & { count?: number } = {}
+): Promise<number> {
+  return owner.step(
+    stage,
+    (signal) =>
+      pollFor(
+        async () => {
+          const waiting = await lockWaiters(db, waiters);
+          return (count === undefined ? waiting > 0 : waiting === count)
+            ? waiting
+            : undefined;
+        },
+        { intervalMs: 20, signal, timers: realClock }
+      ),
+    { cancel: { endMs: stateAskEndMs } }
+  );
+}
+
+/** 끊은 backend가 연결 목록에서 사라지기까지. 물을 때마다 그 DB에 새 연결을 연다: 풀의 연결은 끊긴 것일 수 있다. */
+export function backendGone(
+  owner: Pick<TieredOwner, "step">,
+  stage: Parameters<TieredOwner["step"]>[0],
+  { url }: Pick<DatabaseHandle, "url">,
+  pid: number
+): Promise<void> {
+  return owner.step(
+    stage,
+    async (signal) => {
+      await pollFor(
+        async () => {
+          const { rowCount } = await withClient(url, (client) =>
+            client.query("select 1 from pg_stat_activity where pid = $1", [pid])
+          );
+          return rowCount === 0 || undefined;
+        },
+        { intervalMs: 20, signal, timers: realClock }
+      );
+    },
+    // 한 물음이 연결 하나의 질의라, 멈춘 뒤 도는 물음은 단계 하나 안에 끝난다.
+    { cancel: { endMs: stageTierMs.step } }
+  );
+}
+
+/**
+ * 닫기가 연결 정리에 들어선 것을 알리는 신호. 그 단계는 풀의 `end`를 부르며 시작하고, 빌린 연결이 모두 돌아올 때까지 머문다.
+ * 닫기를 시작하기 전에 부른다.
+ */
+export function connectionsClosing(
+  owner: Pick<TieredOwner, "signal" | "restore">,
+  { db }: Pick<DatabaseHandle, "db">
+) {
+  const pool: unknown = Reflect.get(db, "$client");
+  if (!(pool instanceof pg.Pool))
+    throw new TypeError("the database has no connection pool to watch");
+  const entered = owner.signal();
+  const closable: { end(): Promise<void> } = pool;
+  const end = closable.end.bind(pool);
+  ownedSpy(owner, () => vi.spyOn(closable, "end")).mockImplementation(() => {
+    entered.fire();
+    return end();
+  });
+  return entered.arrived;
 }
 
 /** 정산이 끝난(`completed`) 실행 의도 하나를 그대로 남긴다. 다른 요청이 먼저 수락·정산한 상태를 만드는 테스트 전용 조작이다. */

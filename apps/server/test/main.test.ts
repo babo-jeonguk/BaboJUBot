@@ -9,26 +9,40 @@ import { createServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { acquireTestDatabase } from "@babojubot/db/testing";
 import { listOrganizations } from "@babojubot/db";
-import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import {
+  eventStreamPath,
+  hasErrorCode,
+  orIfMissing,
+} from "@babojubot/contracts";
 import { expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import { stopRequest } from "../src/stop-request.ts";
+import { waitForPath } from "./path-wait.ts";
 import { waitForPostmaster } from "./postmaster.ts";
-import { ChildOutputEnded, serverCalls, testedRound } from "./support.ts";
+import {
+  ChildOutputEnded,
+  openEventStream,
+  readinessSettled,
+  serverCalls,
+  testedRound,
+} from "./support.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
-import { psField, realClock, TimeoutFailure } from "@babojubot/process";
+import { realClock, TimeoutFailure } from "@babojubot/process";
 import {
   entryState,
+  groupGone,
   manualClock,
+  observedProcess,
+  processesLeft,
+  processRuns,
   reportedPid,
   StageTimeout,
   stageTierMs,
+  type ObservedProcess,
 } from "@babojubot/process/test-support";
 import {
   acquireListener,
   killUnlessGone,
-  pollFor,
-  processAlive,
   type StageDeadline,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
@@ -389,6 +403,18 @@ posix.each(posixStopRequests)(
       { ipc }
     );
     await child.ready();
+    // 시작이 건 연결 준비 확인은 DB에 묻는다. 그 물음이 남은 채 Postgres가 멈추면 끄기는 DB 닫기에 닿지 못한다.
+    const stream = await openEventStream(
+      owner,
+      serverUrl(child).replace(/^http/, "ws") + eventStreamPath
+    );
+    await readinessSettled(owner, stream, () =>
+      serverCalls(owner, () => serverUrl(child)).request(
+        "GET",
+        "/api/providers"
+      )
+    );
+    await owner.end(stream);
     const postgres = (leftover.postgres = lockedPostgres(
       path.join(home, "postgres")
     ));
@@ -425,7 +451,7 @@ it("finishes its own shutdown on a stop request from the parent and leaves no te
   );
   await child.ready();
   const postgres = (leftover.postgres = temporaryPostgres(temp.dir));
-  expect(running(postgres)).toBe(true);
+  expect(processRuns(postgres)).toBe(true);
   child.send(stopRequest);
   const { code } = await waitExit(child);
   await outputClosed(child);
@@ -685,68 +711,6 @@ const outputClosed = (child: MainProcess) =>
     "MAIN_CHILD_OUTPUT_CLOSED"
   );
 
-type PathWaitDetail =
-  | {
-      code: "SERVER_ENDED";
-      target: string;
-      exitCode: number | null;
-      signal: NodeJS.Signals | null;
-      stderr: string;
-    }
-  | { code: "NOT_APPEARED"; target: string; ms: number; stderr: string };
-
-function pathWaitMessage(detail: PathWaitDetail) {
-  switch (detail.code) {
-    case "SERVER_ENDED":
-      return `server ended before ${detail.target} appeared (code ${detail.exitCode}, signal ${detail.signal}): ${detail.stderr}`;
-    case "NOT_APPEARED":
-      return `${detail.target} did not appear in ${detail.ms}ms: ${detail.stderr}`;
-  }
-}
-
-/** `waitForPath`의 실패. 어느 쪽이든 그때까지의 서버 stderr를 싣는다. */
-class PathWaitFailure extends Error {
-  override readonly name = "PathWaitFailure";
-  readonly code: PathWaitDetail["code"];
-  readonly detail: PathWaitDetail;
-  constructor(detail: PathWaitDetail) {
-    super(pathWaitMessage(detail));
-    this.code = detail.code;
-    this.detail = detail;
-  }
-}
-
-/** 폴더가 생기는 데는 사건이 없어 다시 본다. 제품 시작(불러오기·initdb)의 일이라 그 티어 값까지 보고, 서버가 먼저 끝나면 바로 실패한다. */
-async function waitForPath(child: MainProcess, target: string) {
-  const ms = stageTierMs.boot;
-  await pollFor(
-    () => {
-      if (entryState(target) === "present") return true;
-      if (child.exitCode !== null || child.signalCode !== null)
-        throw new PathWaitFailure({
-          code: "SERVER_ENDED",
-          target,
-          exitCode: child.exitCode,
-          signal: child.signalCode,
-          stderr: child.stderrText(),
-        });
-      return undefined;
-    },
-    {
-      timers: realClock,
-      intervalMs: 10,
-      timeoutMs: ms,
-      expired: () =>
-        new PathWaitFailure({
-          code: "NOT_APPEARED",
-          target,
-          ms,
-          stderr: child.stderrText(),
-        }),
-    }
-  );
-}
-
 /**
  * 그룹 리더로 띄운 자식을 `by`에 맡긴다. 소유자의 놓기는 리더 하나만 끄고 그 끝과 출력 닫힘을 본 뒤 그룹이 비었음을 본다(그 기다림을
  * 시작할 때 `emptying`을 부른다). 그 앞에 맡긴 폴더는 그 뒤에 지운다. 정리가 무엇을 기다리기 전에, 리더를 아직 거두지 않았을 때만 그룹 전체를 끈다.
@@ -776,31 +740,13 @@ function ownGroupLeader(
 
 /**
  * 리더를 거둔 그룹에 남은 프로세스가 없음을 본다. 거둔 리더의 번호로는 신호 0(있는지 보기)만 보내고 끄는 신호는 보내지 않는다:
- * 구성원이 남아 있으면 그 번호는 이 그룹이고, 번호가 다시 쓰였으면 시한 실패로 드러난다. macOS는 거두기 전의 프로세스만 남은 그룹에
- * EPERM으로 답해(`processAlive`가 원인과 함께 던짐) 그것만 아직 있음으로 본다.
+ * 구성원이 남아 있으면 그 번호는 이 그룹이고, 번호가 다시 쓰였으면 시한 실패로 드러난다.
  */
 async function groupEmptied(pid: number, deadline: StageDeadline) {
   const stop = new AbortController();
-  const empty = () => {
-    try {
-      return processAlive(-pid) ? undefined : true;
-    } catch (error) {
-      if (
-        process.platform === "darwin" &&
-        error instanceof Error &&
-        hasErrorCode("EPERM")(error.cause)
-      )
-        return undefined;
-      throw error;
-    }
-  };
   try {
     await deadline.within(
-      pollFor(empty, {
-        timers: realClock,
-        intervalMs: 20,
-        signal: stop.signal,
-      }).catch((error: unknown) => {
+      groupGone(pid, stop.signal).catch((error: unknown) => {
         // 기한이 먼저 끝나 멈춘 묻기는 그 기한의 실패로 이미 알렸다.
         if (stop.signal.aborted && error === stop.signal.reason)
           return undefined;
@@ -845,19 +791,16 @@ function temporaryPostgres(temp: string): ObservedPostgres {
 }
 
 /**
- * 서버가 띄운 Postgres 하나. 잠금 파일(postmaster.pid)의 번호와, 그 번호를 읽은 같은 동기 단계에서 읽은 시작 시각(POSIX `ps` lstart)이다.
+ * 서버가 띄운 Postgres 하나. 잠금 파일(postmaster.pid)의 번호와, 그 번호를 읽은 같은 동기 단계에서 읽은 시작 시각이다.
  * 번호는 그 프로세스가 끝나면 다른 프로세스에 다시 쓰이므로, 신호하거나 끝났다고 볼 때마다 시작 시각을 다시 읽어 같은 프로세스인지
  * 본다. Windows는 시작 시각을 읽지 못해 `started`가 없고, 번호로 신호하지 않는다. `ended`는 시험이 끝남을 확인했는지다.
  */
-type ObservedPostgres = { pid: number; started?: string; ended: boolean };
+type ObservedPostgres = ObservedProcess & { ended: boolean };
 
-function observePostgres(pid: number): ObservedPostgres {
-  if (process.platform === "win32") return { pid, ended: false };
-  const started = psField(pid, "lstart", stageTierMs.step);
-  if (started === undefined)
-    throw new Error(`Postgres ${pid} named in its lock file is not running`);
-  return { pid, started, ended: false };
-}
+const observePostgres = (pid: number): ObservedPostgres => ({
+  ...observedProcess(pid),
+  ended: false,
+});
 
 /** 잠금 파일 읽기와 관찰 사이에 기다림이 없다. */
 function lockedPostgres(dataDir: string): ObservedPostgres {
@@ -870,15 +813,6 @@ function lockedPostgres(dataDir: string): ObservedPostgres {
 }
 
 /**
- * 그 Postgres가 아직 도는가. POSIX는 그 번호의 시작 시각이 같을 때만 그 프로세스다. Windows는 번호가 살아 있는지만 본다. 그 번호를
- * 다른 프로세스가 쓰면 끝나지 않은 것으로 보아 기다림이 실패한다(신호는 보내지 않는다).
- */
-function running(postgres: ObservedPostgres): boolean {
-  if (postgres.started === undefined) return processAlive(postgres.pid);
-  return psField(postgres.pid, "lstart", stageTierMs.step) === postgres.started;
-}
-
-/**
  * 그 Postgres에 신호한다. 같은 프로세스임을 본 직후(사이에 기다림 없이)에만 보내고, 이미 끝났으면 보내지 않고 false다. 시작 시각을
  * 읽을 수 없는 시스템(Windows)에서는 그 번호가 아직 그 Postgres인지 알 수 없어 보내지 않고 실패한다.
  */
@@ -887,7 +821,7 @@ function signalPostgres(postgres: ObservedPostgres, signal: NodeJS.Signals) {
     throw new Error(
       `Postgres ${postgres.pid} cannot be identified on this system; it is not signalled by number`
     );
-  if (!running(postgres)) return false;
+  if (!processRuns(postgres)) return false;
   return killUnlessGone(postgres.pid, signal);
 }
 
@@ -897,18 +831,14 @@ function temporaryPostgresEntries(temp: string) {
 }
 
 /**
- * 서버가 멈춘 Postgres 프로세스가 사라졌다. 사라짐에는 사건이 없어 다시 본다. pg_ctl의 정지 대기는 postmaster.pid가 지워지면 끝나고
+ * 서버가 멈춘 Postgres 프로세스가 사라졌다. pg_ctl의 정지 대기는 postmaster.pid가 지워지면 끝나고
  * 프로세스는 그 뒤 잠시 남을 수 있다(Windows는 완전히 끝날 때까지 살아 있다고 답함).
  */
 async function expectGone(postgres: ObservedPostgres) {
   const ms = stageTierMs.step;
-  await pollFor(() => (running(postgres) ? undefined : true), {
-    timers: realClock,
-    intervalMs: 20,
-    timeoutMs: ms,
-    expired: () =>
-      new TimeoutFailure(`Postgres ${postgres.pid} did not end`, ms),
-  });
+  const left = await processesLeft([postgres], ms);
+  if (left.length > 0)
+    throw new TimeoutFailure(`Postgres ${postgres.pid} did not end`, ms);
   postgres.ended = true;
 }
 
@@ -932,7 +862,7 @@ async function stopLeftover(
     throw new Error(
       "the embedded Postgres was not observed, so its end cannot be confirmed; its folder is kept"
     );
-  if (postgres.ended || !running(postgres)) return;
+  if (postgres.ended || !processRuns(postgres)) return;
   // 멈춰 둔 Postgres는 다시 움직여야 끝난다. 그사이 끝났으면 보내지 않는다.
   signalPostgres(postgres, "SIGCONT");
   signalPostgres(postgres, "SIGKILL");

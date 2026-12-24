@@ -1363,6 +1363,14 @@ export function tieredRoundsOn(
     },
     /** 앞 회차들이 붙든 채 아직 끝나지 않은 놓기의 이름. */
     held: () => heldNow().map(({ what }) => what),
+    /** `kept` 밖의 붙든 놓기가 모두 끝나 `held`에서 빠진 때. 쓰는 쪽의 끝을 영영 모르는 놓기면 끝나지 않는다. */
+    heldEnded: async (kept: readonly string[]) => {
+      await Promise.all(
+        heldNow().flatMap(({ what, ended }) =>
+          kept.includes(what) ? [] : [ended]
+        )
+      );
+    },
     /** 본문을 지금 회차의 기한 안에서 돌린다: 단계 밖에서 멈춘 본문도 기한이 지나면 그 실패로 끝난다(시험 함수가 정리를 함께 맡는 러너). */
     bounded: <T>(work: () => Promise<T>): Promise<T> => {
       const body = bodies.get(core.open());

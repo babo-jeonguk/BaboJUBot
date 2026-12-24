@@ -1,9 +1,6 @@
 // node 기본 모듈을 값으로 불러오지 않는다: 그 경계를 대역하는 `vi.mock` factory가 불러오는 지원 파일도 이것을 쓰고, 대역이 만들어지기 전에 자기 자신을 기다리면 불러오는 단계에서 멈춘다.
 
-import {
-  combinedFailure,
-  type Synchronous,
-} from "@babojubot/contracts/failure";
+import { combinedFailure } from "@babojubot/contracts/failure";
 import { realTimer, type Clock, type TimerUse } from "./clock.ts";
 import type { WaitingCoded } from "./stage-timeout.ts";
 import { withinOn, type Timers } from "./within.ts";
@@ -38,7 +35,7 @@ type Check<T> = () => T | undefined | Promise<T | undefined>;
 /**
  * 묻기의 핵심: `check`를 바로 한 번 묻고, 값을 돌려주면(`undefined`는 아직) 그 값으로 끝난다. 던지면 다시 묻지 않고 그 실패를 그대로 낸다.
  * 아직이면 `pause`가 끝난 뒤 다시 묻는다. `pause`가 `false`로 끝나면 더 묻지 않고 끝나지 않은 채 남고, 던지면 그 실패로 끝난다.
- * 패키지 안 seam(도구 기다림 `pollFor`가 같이 쓴다). 패키지 exports에 넣지 않는다.
+ * 패키지 안 seam(도구 기다림 `pollFor`가 쓴다). 패키지 exports에 넣지 않는다.
  */
 export async function askUntil<T>(
   check: Check<T>,
@@ -49,43 +46,6 @@ export async function askUntil<T>(
     if (value !== undefined) return value;
     if (!(await pause())) return new Promise<T>(() => {});
   }
-}
-
-type StopOptions = { intervalMs: number; signal: AbortSignal };
-
-/**
- * 묻기(`askUntil`)를 `signal`이 멈출 때까지 한다. 자기 상한은 없다: 멈추면 그 사유 그대로 거절하고 더 묻지 않으며, 이미 멈춘 신호면 묻지
- * 않는다. 소유자의 단계(`owner.step`)가 주는 신호로 쓴다: 그 단계의 상한과 정리가 멈춘다. 묻기는 동기다: 멈춘 뒤에 도는 물음이 남지 않는다.
- */
-export function pollUntilStopped<T>(
-  check: () => Synchronous<T> | undefined,
-  options: StopOptions
-): Promise<T> {
-  return pollUntilStoppedOn(realTimers, check, options);
-}
-
-/** 패키지 안 seam: 받은 타이머로 쉰다. 패키지 exports에 넣지 않는다. */
-export function pollUntilStoppedOn<T>(
-  timers: Timers,
-  check: Check<T>,
-  { intervalMs, signal }: StopOptions
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const stopped = () => reject(signal.reason);
-    if (signal.aborted) return stopped();
-    signal.addEventListener("abort", stopped, { once: true });
-    const settle = (end: () => void) => {
-      signal.removeEventListener("abort", stopped);
-      end();
-    };
-    askUntil(check, async () => {
-      await pauseOn(timers, intervalMs, signal);
-      return !signal.aborted;
-    }).then(
-      (value) => settle(() => resolve(value)),
-      (failure: unknown) => settle(() => reject(failure))
-    );
-  });
 }
 
 /** `ms`가 지나거나 `signal`이 멈추면 끝나는 쉼. 어느 쪽이든 타이머와 듣기를 뗀다. 패키지 안 seam: 패키지 exports에 넣지 않는다. */

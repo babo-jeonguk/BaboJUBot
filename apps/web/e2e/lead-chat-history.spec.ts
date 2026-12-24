@@ -1,14 +1,13 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { runEnded, type RunStatus } from "@babojubot/contracts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
-import { readUntil } from "@babojubot/process/test-support";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { settledBoxes } from "./support/layout.ts";
 import {
   goalInput,
   heldRuns,
   leadComposer,
-  readState,
+  organizationState,
 } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
 import { heldRoutes } from "./support/route-work.ts";
@@ -42,19 +41,16 @@ async function createOrganization(
 }
 
 async function settled(owner: Owner, page: Page, org: Org) {
-  await readUntil(
+  await organizationState(
     owner,
-    "WEB_RUNS_SETTLED",
-    async () => ({
-      list: await readState<{ status: RunStatus }[]>(
-        page.request,
-        org.api("/runs")
-      ),
-      queued: await readState<unknown[]>(
-        page.request,
-        org.api("/queued-messages")
-      ),
-    }),
+    "WEB_RUN_STATE",
+    { request: page.request, organizationId: org.id },
+    async (get) => {
+      // 줄이 빈 것을 먼저 봐야, 그 메시지를 받아 새로 시작한 실행이 실행 목록에 든다.
+      const queued = await get<unknown[]>("/queued-messages");
+      const list = await get<{ status: RunStatus }[]>("/runs");
+      return { list, queued };
+    },
     ({ list, queued }) =>
       list.length > 0 &&
       list.every((r) => runEnded(r.status)) &&
@@ -68,10 +64,11 @@ const post = async (page: Page, url: string, data: unknown = {}) =>
 /** 대화에는 앞서 보낸 같은 문구가 남아 있을 수 있어 문구로 찾지 않고 서버의 실행 상태를 본다. */
 async function holdLead(owner: Owner, page: Page, org: Org, held: HeldRuns) {
   await held.holdLead();
-  await readUntil(
+  await organizationState(
     owner,
     "WEB_RUN_STATE",
-    () => readState<{ status: RunStatus }[]>(page.request, org.api("/runs")),
+    { request: page.request, organizationId: org.id },
+    (get) => get<{ status: RunStatus }[]>("/runs"),
     ([latest]) => latest?.status === "running"
   );
 }

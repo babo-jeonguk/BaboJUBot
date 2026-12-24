@@ -4,7 +4,7 @@ import {
   goalInput,
   messageAnswered,
   readState,
-  runsSettled,
+  firstRunCompleted,
   sentMessage,
 } from "./support/organization.ts";
 import { test } from "./support/shared-settings.ts";
@@ -153,7 +153,7 @@ test("the owner picks the Lead's provider when creating an organization and late
   ).json()) as { agents: { id: string; role: string }[] };
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
 
-  await runsSettled(owner, request, orgId);
+  await firstRunCompleted(owner, request, orgId);
   await openWithLiveEvents(owner, page, `/orgs/${orgId}/agents/${leadId}`);
   const recent = page.getByRole("region", { name: "최근 실행 시도" });
   await expect(recent.getByRole("listitem")).toHaveCount(1);

@@ -55,10 +55,7 @@
       "inputEnd": true
     },
     {
-      "sleepMs": 60000
-    },
-    {
-      "exit": 0
+      "hang": true
     }
   ]
 }

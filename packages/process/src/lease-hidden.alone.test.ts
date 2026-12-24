@@ -9,11 +9,11 @@ import { cleanThroughSupervisor } from "./supervisor.ts";
 import {
   commandFailure,
   probeEnvironment,
-  readUntil,
   reportedPid,
 } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { stageTierMs } from "./test-tiers.ts";
+import { processAlive } from "./test-cleanup.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -23,8 +23,6 @@ declare module "./within-support.ts" {
     LEASE_HIDDEN_CLEAN: Record<string, never>;
     /** 좀비를 낳은 프로그램이 첫 줄을 낼 때까지. */
     LEASE_HIDDEN_FIRST_LINE: Record<string, never>;
-    /** 낳은 자식이 거두어지지 않은 채 끝날 때까지. 부모가 거두지 않아 알리는 사건이 없다. */
-    LEASE_HIDDEN_ZOMBIE: Record<string, never>;
   }
 }
 
@@ -130,7 +128,7 @@ describe.runIf(process.platform === "linux")(
           "python3",
           [
             "-c",
-            "import os, time\npid = os.fork()\nif pid == 0: os._exit(0)\nprint(pid, flush=True)\ntime.sleep(60)",
+            "import os, time\npid = os.fork()\nif pid == 0: os._exit(0)\nos.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)\nprint(pid, flush=True)\ntime.sleep(60)",
           ],
           { detached: true, stdio: ["ignore", "pipe", "ignore"] }
         )
@@ -146,12 +144,9 @@ describe.runIf(process.platform === "linux")(
         line,
         "the pid Python reported for its forked child"
       );
-      await readUntil(
-        owner,
-        "LEASE_HIDDEN_ZOMBIE",
-        async () => exited(zombie),
-        (ended) => ended
-      );
+      // 부모는 자식이 끝난 것을 거두지 않고 본 뒤에 번호를 알린다.
+      expect(processAlive(zombie)).toBe(true);
+      expect(exited(zombie)).toBe(true);
       await owner.step("LEASE_HIDDEN_CLEAN", () =>
         cleanThroughSupervisor({ lease: randomUUID(), since })
       );

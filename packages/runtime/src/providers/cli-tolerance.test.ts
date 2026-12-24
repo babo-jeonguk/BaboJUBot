@@ -41,10 +41,22 @@ const createOpenCodeProvider = providers.owning(
 const adapters = cliAdapters(providers);
 const home = () => createCliHome(folders);
 
+/** Claude는 끄지 않고 프로그램이 스스로 끝나기를 기다린다: 그 늦은 끝은 시계를 옮기는 cli-slow-programs.test.ts가 본다. */
+function lateExits(name: keyof typeof adapters): string[] {
+  switch (name) {
+    case "claude":
+      return [];
+    case "codex app-server":
+    case "codex exec":
+    case "antigravity":
+      return ["slow-exit"];
+  }
+}
+
 describe.each(Object.keys(adapters) as (keyof typeof adapters)[])(
   "%s keeps a finished result",
   (name) => {
-    it.each(["plain", "banner", "exits-1", "slow-exit"])(
+    it.each(["plain", "banner", "exits-1", ...lateExits(name)])(
       "when the program behaves: %s",
       async (variant) => {
         const { adapter } = adapters[name](await home(), variant);

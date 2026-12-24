@@ -1,5 +1,4 @@
 import { expect, type Page } from "@playwright/test";
-import { readUntil } from "@babojubot/process/test-support";
 import {
   firstApprovalId,
   goalInput,
@@ -29,19 +28,16 @@ test("the owner turns on the worker approval policy in settings, sees it in anot
   const org = (await created.json()) as { id: string };
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, org.id);
-  await page.request.post(api(`/approvals/${approvalId}/decision`), {
-    data: { decision: "approve" },
-  });
+  const approved = await page.request.post(
+    api(`/approvals/${approvalId}/decision`),
+    { data: { decision: "approve" } }
+  );
+  expect(approved.ok()).toBe(true);
   const workerCount = async () =>
     (
       await readState<{ agents: { role: string }[] }>(page.request, api(""))
     ).agents.filter((a) => a.role === "worker").length;
-  await readUntil(
-    owner,
-    "WEB_WORKER_STATE",
-    workerCount,
-    (count) => count === 2
-  );
+  expect(await workerCount()).toBe(2);
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/settings`);
   const other = await context.newPage();
@@ -115,12 +111,7 @@ test("the owner turns on the worker approval policy in settings, sees it in anot
   await decision.getByRole("button", { name: "승인" }).click();
   await expect(decision).toContainText("승인됨");
   await expect(decision).toContainText("작업자가 팀에 더해졌습니다");
-  await readUntil(
-    owner,
-    "WEB_WORKER_STATE",
-    workerCount,
-    (count) => count === 3
-  );
+  expect(await workerCount()).toBe(3);
 
   await page.goto(`/orgs/${org.id}/settings`);
   await expect(policy(page)).toBeChecked();

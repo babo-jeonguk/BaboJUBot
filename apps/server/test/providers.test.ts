@@ -6,8 +6,8 @@ import {
   type RunRequest,
   type RuntimeAdapter,
 } from "@babojubot/contracts";
+import { lockWaiting } from "@babojubot/db/testing";
 import { createFakeProviders } from "@babojubot/runtime";
-import { readUntil } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import {
@@ -107,24 +107,12 @@ function twoConnections(inner: RuntimeAdapter) {
 const leadOf = (org: { agents: { role: string; id: string }[] }) =>
   org.agents.find((a) => a.role === "lead")!;
 
-/** 행 잠금을 기다리는 provider 설정 쓰기 요청의 수. */
-async function waiting(t: ServedTest) {
-  const { rows } = await t.db.execute<{ waiting: number }>(`
-      select count(*)::int as waiting from pg_stat_activity
-      where datname = current_database() and wait_event_type = 'Lock'
-        and query like '%provider_%' and pid <> pg_backend_pid()
-    `);
-  return rows[0]!.waiting;
-}
-
 // 기다리는 DB 요청을 확인해 요청 순서를 고정한다. 시간 지연으로 경합을 추측하지 않는다.
 const waitForSettingsWriters = (t: ServedTest, count: number) =>
-  readUntil(
-    owner,
-    "PROVIDERS_LOCK_WAITERS",
-    () => waiting(t),
-    (writers) => writers === count
-  );
+  lockWaiting(owner, "PROVIDERS_LOCK_WAITERS", t.db, {
+    statement: "%provider_%",
+    count,
+  });
 
 describe("concurrent global settings writes", () => {
   it.each([false, true])(

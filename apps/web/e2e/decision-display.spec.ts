@@ -7,15 +7,18 @@ import {
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
   createSettledOrganization,
+  initialTasksCompleted,
+  messageAnswered,
+  organizationState,
   readState,
-  runsSettled,
+  runCompleted,
+  sentMessage,
 } from "./support/organization.ts";
 import { routeWork } from "./support/route-work.ts";
 import {
   awaitedLater,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { readUntil } from "@babojubot/process/test-support";
 import { test } from "./support/owner.ts";
 
 type Org = { id: string; api: (path: string) => string };
@@ -60,18 +63,14 @@ async function approveInitial(owner: TieredOwner, page: Page, org: Org) {
   await post(page, org.api(`/approvals/${initial!.id}/decision`), {
     decision: "approve",
   });
-  await readUntil(
-    owner,
-    "WEB_TASK_STATE",
-    () => get<{ status: string }[]>(page, org.api("/tasks")),
-    (tasks) => tasks.filter((t) => t.status === "completed").length === 2
-  );
+  await initialTasksCompleted(owner, page.request, org.id);
 }
 
 type Submission = {
   id: string;
   status: string;
   previousSubmissionId: string | null;
+  submittedByRunId: string;
 };
 
 /** 결정을 기다리는 제출이 생기고 그것을 낸 실행이 끝날 때까지 기다린다. `previous`는 그 제출이 고쳐 낸 앞 제출이다. */
@@ -85,14 +84,17 @@ async function submittedResult(
     list.filter(
       (s) => s.status === "pending" && s.previousSubmissionId === previous
     );
-  const submissions = await readUntil(
+  const submissions = await organizationState(
     owner,
     "WEB_RESULT_STATE",
-    () => get<Submission[]>(page, org.api("/results")),
+    { request: page.request, organizationId: org.id },
+    (read) => read<Submission[]>("/results"),
     (list) => pending(list).length > 0
   );
-  await runsSettled(owner, page.request, org.id);
-  return pending(submissions)[0]!.id;
+  // 이어서 조직을 멈추거나 결정하면 도는 실행이 취소되거나 그 일이 다음 실행에 묶이므로, 제출을 낸 실행이 끝난 뒤에 돌려준다.
+  const { id, submittedByRunId } = pending(submissions)[0]!;
+  await runCompleted(owner, page.request, org.id, submittedByRunId);
+  return id;
 }
 
 async function requestResult(owner: TieredOwner, page: Page, org: Org) {
@@ -211,14 +213,17 @@ test("a stopped organization refuses initial approval decisions but still takes 
     ).ok()
   ).toBe(true);
   for (const count of [1, 2]) {
-    await post(page, org.api("/messages"), { body: "작업자 추가: researcher" });
-    await readUntil(
+    const asked = await page.request.post(org.api("/messages"), {
+      data: { body: "작업자 추가: researcher" },
+    });
+    // 두 부탁이 한 실행에 묶이면 요청이 하나만 생기므로, 앞의 부탁을 받은 실행이 끝난 뒤에 다음을 보낸다.
+    await messageAnswered(
       owner,
-      "WEB_APPROVAL_STATE",
-      () => pendingApprovals(page, org, "add_worker"),
-      (approvals) => approvals.length === count
+      page.request,
+      org.id,
+      await sentMessage(asked)
     );
-    await runsSettled(owner, page.request, org.id);
+    expect(await pendingApprovals(page, org, "add_worker")).toHaveLength(count);
   }
   const [first, second] = await pendingApprovals(page, org, "add_worker");
 
@@ -316,12 +321,7 @@ test("result decisions say what they do to a paused organization, focus the reco
   await expect(page).toHaveURL(path);
   await expect(kept).toBeFocused();
   // 일시정지 중의 수정 요청은 조직을 재개한다(Lead가 다시 제출하면 결과 검토로 넘어간다).
-  await readUntil(
-    owner,
-    "WEB_ORGANIZATION_STATE",
-    () => stage(page, org),
-    (now) => now === "researching" || now === "result_review"
-  );
+  expect(["researching", "result_review"]).toContain(await stage(page, org));
 
   const second = await submittedResult(owner, page, org, first);
   await post(page, org.api("/pause"));

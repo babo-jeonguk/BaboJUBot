@@ -78,6 +78,12 @@ const typedTestFiles = globSync(
     exclude: (entry) => /(^|[\\/])node_modules$/.test(entry),
   }
 ).filter((file) => codeFile.test(file));
+/** 이름에 이 끝이 붙으면 지원 모듈·설정이 아니라 시험 그 자신이다. */
+const testSuffixes = ["test", "spec", "check", "bench"];
+const testProgram = new RegExp(
+  `\\.(?:${testSuffixes.join("|")})\\.${codeFormatPattern}$`
+);
+const testPrograms = typedTestFiles.filter((file) => testProgram.test(file));
 /** 설정을 실행하지 않고 구문 트리로 읽는다(설정은 CI의 보고 환경 변수를 읽어 lint에서 던질 수 있다). */
 function runnerSetupFiles() {
   const configs = globSync(`**/vitest*.config.${codeFormats}`, {
@@ -385,7 +391,6 @@ export default defineConfig([
       "tests/no-elapsed-time-assertion": "error",
       "tests/no-expected-failure": "error",
       "tests/no-history-title": ["error", { repository: ownRepository }],
-      "tests/no-fixed-time-wait": "error",
       "tests/hoisted-state-at-call": "error",
       "tests/no-ignored-close-error": "error",
       "tests/no-ignored-kill-error": "error",
@@ -401,9 +406,16 @@ export default defineConfig([
   },
   {
     // 가짜 프로그램(test-fixtures)은 시험 파일이 아니지만, 시험과 맞추는 쪽이라 같은 금지를 받는다.
-    files: [...testFiles, `**/test-fixtures/**/*.${codeFormats}`],
+    files: [
+      ...testFiles,
+      `**/test-fixtures/**/*.${codeFormats}`,
+      `scripts/fixtures/**/*.${codeFormats}`,
+    ],
     plugins: { tests: testRules },
-    rules: { "tests/no-file-watch": "error" },
+    rules: {
+      "tests/no-file-watch": "error",
+      "tests/no-fixed-time-wait": "error",
+    },
   },
   {
     files: setupFiles,
@@ -431,7 +443,6 @@ export default defineConfig([
     rules: {
       "tests/no-monkey-patch": "error",
       "tests/owned-test-shape": "error",
-      "tests/no-poll-wait": "error",
     },
   },
   {
@@ -445,10 +456,8 @@ export default defineConfig([
     rules: {
       "tests/launch-through-own-child": "error",
       "tests/owned-test-shape": "error",
-      "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
-      "tests/no-poll-wait": "error",
     },
   },
   {
@@ -458,10 +467,8 @@ export default defineConfig([
     plugins: { tests: testRules },
     rules: {
       "tests/launch-through-own-child": "error",
-      "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
-      "tests/no-poll-wait": "error",
     },
   },
   {
@@ -471,10 +478,8 @@ export default defineConfig([
     rules: {
       "tests/launch-through-own-child": "error",
       "tests/owned-test-shape": "error",
-      "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
-      "tests/no-poll-wait": "error",
     },
   },
   {
@@ -483,10 +488,28 @@ export default defineConfig([
     plugins: { tests: testRules },
     rules: {
       "tests/launch-through-own-child": "error",
-      "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
+    },
+  },
+  {
+    files: [...testPrograms, ...webSupport],
+    plugins: { tests: testRules },
+    rules: {
+      "tests/no-tick-wait": "error",
       "tests/no-poll-wait": "error",
+    },
+  },
+  {
+    // server 시험의 지원 모듈은 이름 있는 관찰을 구현한다.
+    files: [`apps/server/test/**/*.${codeFormats}`],
+    ignores: [
+      `apps/server/test/**/*.{${testSuffixes.join(",")}}.${codeFormats}`,
+    ],
+    plugins: { tests: testRules },
+    rules: {
+      "tests/no-tick-wait": "error",
+      "tests/no-poll-wait": ["error", { implementsObservations: true }],
     },
   },
   {

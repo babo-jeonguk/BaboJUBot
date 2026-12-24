@@ -267,12 +267,12 @@ async function runScene({
     get liveId() {
       return server.info.liveProviderId;
     },
-    api: async (method, route, body) => {
+    api: async (method, route, body, stop = sceneSignal) => {
       const response = await fetch(server.info.url + route, {
         method,
         headers: { "content-type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: sceneSignal,
+        signal: AbortSignal.any([sceneSignal, stop]),
       });
       const text = await response.text();
       return { status: response.status, body: text ? JSON.parse(text) : null };

@@ -5,6 +5,7 @@ import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   liveScenes,
   movedToFreshSession,
+  onCommandShown,
   parseScenes,
   sameSession,
   sceneRunner,
@@ -52,6 +53,20 @@ for (const [name, flags, capabilities = all] of [
     assert.throws(() => parseScenes(flags, capabilities), ScenesRefused);
   });
 }
+
+test("speaks to a run only while its command is shown, and fails the scene otherwise", async () => {
+  let spoken = 0;
+  const act = async (shown) => {
+    spoken++;
+    return { ok: true, shown };
+  };
+  assert.deepEqual(await onCommandShown(0, act), {
+    ok: false,
+    commandNotShown: true,
+  });
+  assert.equal(spoken, 0);
+  assert.deepEqual(await onCommandShown(2, act), { ok: true, shown: 2 });
+});
 
 test("passes only when every chosen scene ran and passed", () => {
   assert.deepEqual(

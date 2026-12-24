@@ -1,6 +1,10 @@
 import { expect, type APIRequestContext, type Locator } from "@playwright/test";
 import { withServerClock } from "./support/isolated-server.ts";
-import { goalInput, readState, runsSettled } from "./support/organization.ts";
+import {
+  goalInput,
+  readState,
+  firstRunCompleted,
+} from "./support/organization.ts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
@@ -45,7 +49,7 @@ async function createOrganization(
   };
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
-  await runsSettled(owner, request, org.id);
+  await firstRunCompleted(owner, request, org.id);
   const say = async (body: string) =>
     expect(
       (await request.post(api("/messages"), { data: { body } })).status()

@@ -5,9 +5,9 @@ import {
   inboxOrganizationLinks,
   firstApprovalId,
   readState,
+  initialTasksCompleted,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
-import { readUntil } from "@babojubot/process/test-support";
 import { otherPage } from "./support/other-page.ts";
 import { test } from "./support/owner.ts";
 
@@ -26,12 +26,7 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   await page.request.post(api(`/approvals/${approvalId}/decision`), {
     data: { decision: "approve" },
   });
-  await readUntil(
-    owner,
-    "WEB_TASK_STATE",
-    () => readState<{ status: string }[]>(page.request, api("/tasks")),
-    (tasks) => tasks.filter((t) => t.status === "completed").length === 2
-  );
+  await initialTasksCompleted(owner, page.request, org.id);
 
   await openWithLiveEvents(owner, page, "/inbox");
   await page.request.post(api("/messages"), {

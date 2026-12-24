@@ -111,6 +111,16 @@ test("every test file format a runner collects gets the test rules", async () =>
   );
 });
 
+// 공용 다시 읽기를 부르는 예외는 이름 있는 관찰을 구현하는 지원 모듈의 것이다. 시험 그 자신은 이름이 무엇으로 끝나든 받지 않는다.
+test("only the support modules of the server tests may call the shared poll", async () => {
+  const pollSetting = async (name) =>
+    (await rulesOf(`apps/server/test/${name}.ts`))["tests/no-poll-wait"];
+  const observing = [2, { implementsObservations: true }];
+  assert.deepEqual(await pollSetting("sample-support"), observing);
+  for (const suffix of ["test", "spec", "check", "bench"])
+    assert.notDeepEqual(await pollSetting(`sample.${suffix}`), observing);
+});
+
 test("every E2E file format gets the screen rules", async () => {
   assert.deepEqual(
     await missing(e2ePlaces, [

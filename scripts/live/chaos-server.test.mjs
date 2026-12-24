@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
@@ -107,6 +109,135 @@ ownedTest(
       },
     });
     assert.deepEqual(await server.start(neverAborted), info);
+  }
+);
+
+/** 준비 줄까지 낸 서버. */
+async function readyServer(owner) {
+  const fake = fakeTree();
+  const { server } = await serverOn(owner, {
+    launch: (harnessDir) => {
+      writeFileSync(path.join(harnessDir, "server-info.json"), "{}");
+      fake.stdout.write("chaos server ready (pid 4321)\n");
+      return fake.tree;
+    },
+  });
+  await server.start(neverAborted);
+  return { server, fake };
+}
+
+ownedTest(
+  "reads again each time the gate tells of a write, and not for other output",
+  "quick",
+  async (owner) => {
+    const { server, fake } = await readyServer(owner);
+    const values = [undefined, "written"];
+    let reads = 0;
+    const written = awaitedLater(
+      server.readOnWrite(() => {
+        reads++;
+        return values.shift();
+      }, neverAborted)
+    );
+    assert.equal(reads, 1);
+    fake.stdout.write("another line\n");
+    // 다른 줄에도 다시 읽는 구현은 이 I/O보다 먼저 읽는다.
+    await readFile(new URL(import.meta.url));
+    assert.equal(reads, 1);
+    fake.stdout.write("chaos gate wrote\n");
+    assert.equal(await written, "written");
+    assert.equal(reads, 2);
+  }
+);
+
+ownedTest(
+  "stops waiting for a write when the server ends, after one more read, or when its signal stops",
+  "quick",
+  async (owner) => {
+    const { server, fake } = await readyServer(owner);
+    const stop = new AbortController();
+    const reason = new Error("the scene stopped");
+    const stopped = rejectionOf(
+      server.readOnWrite(() => undefined, stop.signal)
+    );
+    stop.abort(reason);
+    assert.equal(await stopped, reason);
+    let reads = 0;
+    const ended = rejectionOf(
+      server.readOnWrite(() => void reads++, neverAborted)
+    );
+    fake.exited.resolve({ code: 1, signal: null });
+    fake.end();
+    const failure = await ended;
+    assert.ok(failure instanceof ChaosServerFailure);
+    assert.deepEqual(failure.detail, { code: "ENDED_BEFORE_WRITE", pid: 4321 });
+    assert.equal(reads, 2);
+  }
+);
+
+for (const { name, error } of [
+  { name: "ends", error: undefined },
+  { name: "fails", error: new Error("the output broke") },
+])
+  ownedTest(
+    `stops waiting for a write when the server's output ${name} while the server still runs`,
+    "quick",
+    async (owner) => {
+      const { server, fake } = await readyServer(owner);
+      let reads = 0;
+      const ended = rejectionOf(
+        server.readOnWrite(() => void reads++, neverAborted)
+      );
+      if (error) fake.stdout.destroy(error);
+      else fake.stdout.end();
+      const failure = await ended;
+      assert.ok(failure instanceof ChaosServerFailure);
+      assert.deepEqual(failure.detail, {
+        code: "ENDED_BEFORE_WRITE",
+        pid: 4321,
+      });
+      assert.equal(failure.cause, error);
+      assert.equal(reads, 2);
+      assert.equal(server.running, true);
+    }
+  );
+
+ownedTest(
+  "keeps waiting on the restarted server when the output of the one before closes late",
+  "quick",
+  async (owner) => {
+    const before = fakeTree({ exitOnKill: false });
+    const after = fakeTree();
+    const launched = [before, after];
+    const { server } = await serverOn(owner, {
+      launch: (harnessDir) => {
+        const fake = launched.shift();
+        if (fake === undefined) throw new Error("a third start");
+        writeFileSync(path.join(harnessDir, "server-info.json"), "{}");
+        fake.stdout.write("chaos server ready (pid 4321)\n");
+        return fake.tree;
+      },
+    });
+    await server.start(neverAborted);
+    const killed = awaitedLater(server.kill());
+    before.exited.resolve({ code: null, signal: "SIGKILL" });
+    await killed;
+    await server.start(neverAborted);
+    const values = [undefined, "written"];
+    let reads = 0;
+    const written = awaitedLater(
+      server.readOnWrite(() => {
+        reads++;
+        return values.shift();
+      }, neverAborted)
+    );
+    const closed = awaitedLater(once(before.stdout, "close"));
+    before.end();
+    await closed;
+    assert.equal(reads, 1);
+    after.stdout.write("chaos gate wrote\n");
+    assert.equal(await written, "written");
+    assert.equal(reads, 2);
   }
 );
 
