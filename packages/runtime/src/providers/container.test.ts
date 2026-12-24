@@ -1882,8 +1882,9 @@ describe.skipIf(process.platform === "win32")(
     ) {
       const env = await setup({ codex: program });
       const loginFolder = path.join(env.root, "providers/codex/login");
-      await io(() => mkdir(loginFolder, { recursive: true }));
-      if (login !== null)
+      if (login === null)
+        await io(() => mkdir(loginFolder, { recursive: true }));
+      else
         await putFixtureFile(path.join(loginFolder, "auth.json"), login, 0o600);
       let provider!: ReturnType<typeof createCodexProvider>;
       const network = await relayed("codex", (upstream) => {
@@ -2898,10 +2899,10 @@ describe.skipIf(process.platform === "win32")(
     async function agySetup(login: unknown = realLogin()) {
       const env = await setup({ agy: simulator });
       const loginFolder = path.join(env.root, "providers/antigravity/login");
-      await io(() => mkdir(loginFolder, { recursive: true }));
       const original = path.join(loginFolder, "antigravity-oauth-token");
-      if (login !== null)
-        await putFixtureFile(original, JSON.stringify(login), 0o600);
+      if (login === null)
+        await io(() => mkdir(loginFolder, { recursive: true }));
+      else await putFixtureFile(original, JSON.stringify(login), 0o600);
       let provider!: ReturnType<typeof createAntigravityProvider>;
       const network = await relayed("antigravity", (upstream) => {
         provider = providerOwnership(folders).owning(
