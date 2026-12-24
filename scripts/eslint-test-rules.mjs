@@ -315,15 +315,21 @@ function namesAbort(node) {
   );
 }
 
-function optionsObjectOf(sourceCode, argument) {
-  if (argument.type === "ObjectExpression") return argument;
-  if (argument.type !== "Identifier") return undefined;
-  const def = bindingOf(sourceCode, argument)?.defs[0];
+/** `const`에 담은 이름이면 처음 준 값을, 아니면 받은 노드를 그대로 돌려준다. */
+function keptValue(sourceCode, node) {
+  if (node?.type !== "Identifier") return node;
+  const def = bindingOf(sourceCode, node)?.defs[0];
   return def?.type === "Variable" &&
     def.parent.kind === "const" &&
-    def.node.init?.type === "ObjectExpression"
+    def.node.id.type === "Identifier" &&
+    def.node.init
     ? def.node.init
-    : undefined;
+    : node;
+}
+
+function optionsObjectOf(sourceCode, argument) {
+  const value = keptValue(sourceCode, argument);
+  return value.type === "ObjectExpression" ? value : undefined;
 }
 
 const noFixedTimeWait = {
@@ -447,7 +453,6 @@ function matchesByName(call) {
   );
 }
 
-/** 변수에 담은 locator는 따라가지 않는다. */
 const noPageWideLocator = {
   meta: {
     /** @type {"problem"} */
@@ -479,13 +484,14 @@ const noPageWideLocator = {
         if (method === "getByText" && isPage(node.callee.object))
           return context.report({ node, messageId: "pageText" });
         if (!positions.has(method)) return;
-        let found = node.callee.object;
+        const kept = (locator) => keptValue(context.sourceCode, locator);
+        let found = kept(node.callee.object);
         let byName = false;
         for (;;) {
           byName ||= matchesByName(found);
           const step = methodOf(found);
           if (step !== "filter" && step !== "and") break;
-          found = found.callee.object;
+          found = kept(found.callee.object);
         }
         if (queries.test(methodOf(found) ?? "") && isPage(found.callee.object))
           return context.report({ node, messageId: "pagePosition" });
@@ -2610,15 +2616,11 @@ function handlerVerdict(handler, sourceCode) {
 }
 
 function handlerFunction(handler, sourceCode) {
-  if (handler?.type !== "Identifier")
-    return isFunction(handler) ? handler : undefined;
-  const def = bindingOf(sourceCode, handler)?.defs[0];
-  if (def?.type === "FunctionName") return def.node;
-  return def?.type === "Variable" &&
-    def.parent.kind === "const" &&
-    isFunction(def.node.init)
-    ? def.node.init
-    : undefined;
+  const value = keptValue(sourceCode, handler);
+  if (isFunction(value)) return value;
+  if (value?.type !== "Identifier") return undefined;
+  const def = bindingOf(sourceCode, value)?.defs[0];
+  return def?.type === "FunctionName" ? def.node : undefined;
 }
 
 function returnedAsIs(identifier, sourceCode) {

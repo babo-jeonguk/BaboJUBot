@@ -1431,6 +1431,18 @@ test("an E2E may not search the whole page by text or pick by position among pag
       `await page.locator("[data-author]").nth(1).click();\n`,
       "pagePosition",
     ],
+    "a page locator kept in a const": [
+      `const links = page.getByRole("link");\nawait links.first().click();\n`,
+      "pagePosition",
+    ],
+    "a page locator kept and narrowed through consts": [
+      `const links = page.getByTestId("run");\nconst done = links.filter({ has: page.locator("time") });\nawait done.nth(1).click();\n`,
+      "pagePosition",
+    ],
+    "area text kept in a const": [
+      `const done = area.getByText("실행 시도 완료");\nawait done.first().waitFor();\n`,
+      "namePosition",
+    ],
     "area text first": [
       `await area.getByText("실행 시도 완료").first().waitFor();\n`,
       "namePosition",
@@ -1473,8 +1485,9 @@ test("an E2E may find areas on the page, search inside them, pick list items by 
     `await page.getByRole("region", { name: "최근 실행 시도" }).getByRole("link").first().click();\n`,
     // 둘 중 먼저 뜨는 것을 기다린다(Playwright 문서의 관용 표현).
     `await area.or(page.getByRole("alert")).first().waitFor();\n`,
-    // 변수에 담은 locator는 따라가지 않는다.
-    `const links = page.getByRole("link");\nawait links.first().click();\n`,
+    `const links = area.getByRole("link");\nconst recent = links.filter({ has: page.locator("time") });\nawait recent.first().click();\n`,
+    // 나중에 바뀔 수 있는 이름은 처음 값으로 판정하지 않는다.
+    `let links = page.getByRole("link");\nlinks = area.getByRole("link");\nawait links.first().click();\n`,
   ];
   for (const code of allowed)
     for (const place of e2ePlaces) {

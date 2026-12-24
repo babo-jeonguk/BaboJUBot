@@ -414,18 +414,20 @@ test("discarding two nodes in a row keeps both undo toasts, each undoing its own
   const b = await discard("연구 문제 정리 2");
 
   const toasts = page.getByTestId("toast");
+  const toastOf = (title: string) => toasts.filter({ hasText: title });
   await expect(toasts).toHaveCount(2);
-  await expect(toasts.nth(0)).toContainText("연구 문제 정리 1");
-  await expect(toasts.nth(1)).toContainText("연구 문제 정리 2");
+  await expect(toasts).toContainText(["연구 문제 정리 1", "연구 문제 정리 2"]);
   // 토스트는 들어오는 움직임이 끝난 자리에서 잰다.
-  const [top, bottom] = await settledBoxes([toasts.nth(0), toasts.nth(1)]);
+  const [top, bottom] = await settledBoxes([
+    toastOf("연구 문제 정리 1"),
+    toastOf("연구 문제 정리 2"),
+  ]);
   expect(bottom.y).toBeGreaterThan(top.y);
   await expect(
     toasts.getByRole("button", { name: "폐기 취소", exact: true })
   ).toHaveCount(2);
 
-  await toasts
-    .filter({ hasText: "연구 문제 정리 1" })
+  await toastOf("연구 문제 정리 1")
     .getByRole("button", { name: "폐기 취소" })
     .click();
   await expect(a).toHaveAttribute("data-status", "proposed");
