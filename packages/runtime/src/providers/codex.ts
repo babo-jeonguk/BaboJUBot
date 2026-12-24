@@ -31,6 +31,7 @@ import { openCodexConnection } from "./codex-connection.ts";
 import {
   ProtocolRejection,
   ProtocolTimeout,
+  ProtocolViolation,
   remainingOf,
 } from "./json-rpc-connection.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
@@ -187,6 +188,17 @@ const holdsClientMessage = (read: Record<string, unknown>, clientId: string) =>
       return item.type === "userMessage" && item.clientId === clientId;
     })
   );
+/** 번호가 없으면 다음 요청이 가리킬 것이 없다. */
+function answeredId(
+  method: string,
+  fault: "thread_id" | "turn_id",
+  answered: unknown
+): string {
+  const { id } = record(answered);
+  if (typeof id !== "string" || !id) throw new ProtocolViolation(method, fault);
+  return id;
+}
+
 const appServerKeys = {
   input: "inputTokens",
   cachedInput: "cachedInputTokens",
@@ -580,7 +592,8 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
             container,
             clock,
             onNotification: ({ method, params }) => {
-              if (params.threadId !== threadId) return;
+              // 답에서 번호를 받기 전에는 어느 알림도 이 실행의 것이 아니다.
+              if (!threadId || params.threadId !== threadId) return;
               if (method === "thread/tokenUsage/updated") {
                 // 합이 아니라 세션 누계이므로 새 누계가 앞의 누계(잘못된 것이었어도)를 대신한다.
                 totals = readTotals(
@@ -590,7 +603,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               }
               if (method === "turn/completed") {
                 const turn = record(params.turn);
-                if (turn.id !== turnId) return;
+                if (!turnId || turn.id !== turnId) return;
                 active.delete(request.identity.runId);
                 result = {
                   ...failed(),
@@ -650,16 +663,16 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               .join("\n\n"),
           };
           let started: Record<string, unknown>;
+          let opening = request.previousSession?.id
+            ? "thread/resume"
+            : "thread/start";
           try {
-            started = await rpc(
-              request.previousSession?.id ? "thread/resume" : "thread/start",
-              {
-                ...config,
-                ...(request.previousSession?.id
-                  ? { threadId: request.previousSession.id }
-                  : {}),
-              }
-            );
+            started = await rpc(opening, {
+              ...config,
+              ...(request.previousSession?.id
+                ? { threadId: request.previousSession.id }
+                : {}),
+            });
           } catch (error) {
             if (
               !request.previousSession ||
@@ -673,9 +686,10 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               type: "progress",
               text: "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
             });
-            started = await rpc("thread/start", config);
+            opening = "thread/start";
+            started = await rpc(opening, config);
           }
-          threadId = String(record(started.thread).id);
+          threadId = answeredId(opening, "thread_id", started.thread);
           const turn = await rpc("turn/start", {
             threadId,
             input: [
@@ -689,7 +703,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               },
             ],
           });
-          turnId = String(record(turn.turn).id);
+          turnId = answeredId("turn/start", "turn_id", turn.turn);
           const ended = () => runControl.signal.aborted || connection.closed;
           active.set(request.identity.runId, async (message) => {
             if (ended()) return "rejected";

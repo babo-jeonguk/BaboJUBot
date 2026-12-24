@@ -38,7 +38,7 @@ const createAntigravityProvider = providers.owning(
 const rpc = (id: number, body: Record<string, unknown>) => ({
   frame: { jsonrpc: "2.0", id, ...body },
 });
-const update = (text: string, messageId?: string) => ({
+const update = (text: unknown, messageId?: string) => ({
   frame: {
     jsonrpc: "2.0",
     method: "session/update",
@@ -418,6 +418,17 @@ describe("an error notice that gives its reason", () => {
   });
 });
 
+it("reads message content that is not a text as an empty text", async () => {
+  // 글로 바꿔 읽으면 오류 알림이 된다.
+  const { result } = await run([
+    ...opening,
+    prompt,
+    update(["\n⚠ Agent execution terminated due to error."]),
+    rpc(3, { result: { stopReason: "end_turn" } }),
+  ]);
+  expect(result).toMatchObject({ stopReason: "completed" });
+});
+
 describe("an answer outside the protocol", () => {
   it.each([
     ["no result", { id: 3 }],
@@ -503,6 +514,36 @@ describe("requests from the program", () => {
     ]);
     expect(result).toMatchObject({ stopReason: "completed" });
   });
+
+  it.each([
+    ["cancels", [["allow_always"]], { outcome: "cancelled" }],
+    [
+      "takes the next one",
+      [["allow_always"], "allow_always"],
+      { outcome: "selected", optionId: "option-1" },
+    ],
+  ])(
+    "does not read an option whose kind is not a text, and %s",
+    async (_name, kinds, outcome) => {
+      const options = kinds.map((kind, i) => ({
+        optionId: `option-${i}`,
+        kind,
+        name: "option",
+      }));
+      const { result, received } = await runPeer([
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'saved' } });",
+        `  else if (msg.method === 'session/prompt') { promptId = msg.id; out(${JSON.stringify({ id: "ask", method: "session/request_permission", params: { sessionId: "saved", options } })}); }`,
+        "  else if (msg.id === 'ask') out({ id: promptId, result: { stopReason: 'end_turn' } });",
+      ]);
+      expect(received.at(-1)).toEqual({
+        jsonrpc: "2.0",
+        id: "ask",
+        result: { outcome },
+      });
+      expect(result).toMatchObject({ stopReason: "completed" });
+    }
+  );
 
   /** 프로그램이 이 주소를 부르면 `onHit`를 하고 답한다. */
   const trigger = async (onHit: () => void) => {

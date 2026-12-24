@@ -1192,6 +1192,73 @@ describe("one app-server connection per call", () => {
       ]);
     });
 
+    describe.each([
+      ["no id", undefined],
+      ["an empty id", ""],
+      ["an id that is not a text", 7],
+    ])("when the program answers with %s", (_case, id) => {
+      it.each(["thread/start", "thread/resume"])(
+        "starts no turn after %s",
+        async (method) => {
+          const t = await scripted({
+            [method]: [{ result: { thread: { id } } }],
+            "turn/start": [turnThatCompletes(String(id))],
+          });
+          const w = watch();
+          const result = await folders.within(
+            t.provider.adapter.execute(
+              method === "thread/resume" ? resumed() : request(),
+              w.control()
+            ),
+            "PROVIDER_EXECUTE"
+          );
+          expect(result).toMatchObject({
+            stopReason: "failed",
+            nextSession: null,
+          });
+          expect(await t.methods()).toEqual([
+            "initialize",
+            "initialized",
+            method,
+          ]);
+        }
+      );
+
+      it("does not follow a turn it cannot name", async () => {
+        const t = await scripted({
+          "thread/start": [thread],
+          // 번호를 글로 바꿔 쓰면 이 끝을 그 턴의 완료로 읽는다.
+          "turn/start": [
+            {
+              result: { turn: { id } },
+              frames: [
+                {
+                  method: "turn/completed",
+                  params: {
+                    threadId: "thread-new",
+                    turn: { id: String(id), status: "completed" },
+                  },
+                },
+              ],
+            },
+          ],
+        });
+        const w = watch();
+        const result = await folders.within(
+          t.provider.adapter.execute(request(), w.control()),
+          "PROVIDER_EXECUTE"
+        );
+        expect(result.stopReason).toBe("failed");
+        expect(w.progress).toEqual([]);
+        expect(await t.methods()).toEqual([
+          "initialize",
+          "initialized",
+          "thread/start",
+          "turn/start",
+        ]);
+      });
+    });
+
     it("tries the new thread only once when it is refused too", async () => {
       const refused = { error: { code: -32600, message: "no" } };
       const t = await scripted({

@@ -463,7 +463,8 @@ export function createAntigravityProvider(options: {
               if (!prompting || params.sessionId !== sessionId) return;
               const update = record(params.update);
               if (update.sessionUpdate !== "agent_message_chunk") return;
-              const text = String(record(update.content).text ?? "");
+              const sent = record(update.content).text;
+              const text = typeof sent === "string" ? sent : "";
               const continues =
                 update.messageId !== undefined &&
                 update.messageId === lastMessage.id;

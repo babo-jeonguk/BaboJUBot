@@ -22,7 +22,9 @@ function permissionAnswer(listed: unknown) {
     );
   const allowed =
     options.find((option) => option.kind === "allow_once") ??
-    options.find((option) => String(option.kind).startsWith("allow"));
+    options.find(
+      ({ kind }) => typeof kind === "string" && kind.startsWith("allow")
+    );
   return allowed
     ? { outcome: "selected", optionId: allowed.optionId }
     : { outcome: "cancelled" };

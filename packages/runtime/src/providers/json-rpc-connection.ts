@@ -65,7 +65,8 @@ type FrameFault =
   | "bad_error"
   | "uncorrelated_error";
 
-type ProtocolFault = FrameFault | "protocol_version" | "session_id";
+type ProtocolFault =
+  FrameFault | "protocol_version" | "session_id" | "thread_id" | "turn_id";
 
 /** 성공도 거절도 아니라 판정할 수 없는 답이다. */
 export class ProtocolViolation extends Error {
