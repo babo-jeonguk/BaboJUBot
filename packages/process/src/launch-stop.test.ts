@@ -20,7 +20,7 @@ import {
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
-import { outerMarginMs } from "./test-tiers.ts";
+import { reportAfter } from "./test-tiers.ts";
 import { entryState } from "./test-support.ts";
 
 declare module "./within-support.ts" {
@@ -85,8 +85,8 @@ vi.mock("./supervisor.ts", async (original) => {
 
 const owner = testFolders({ tier: "process" });
 /** 제품 상한을 감싸는 기다림의 상한: 그 제품 상한에 티어 모듈의 여유를 더해, 멈춘 길에서 제품의 실패가 먼저 난다. */
-const treeStopCapMs = treeStopMs + outerMarginMs;
-const treeRunEndCapMs = treeRunEndMs + outerMarginMs;
+const treeStopCapMs = reportAfter(treeStopMs);
+const treeRunEndCapMs = reportAfter(treeRunEndMs);
 /** 실행이 스스로 끝나기를 기다리는 상한. */
 const runLimitMs = 500;
 // lifelines는 시험마다 그 시험의 소유자가 얻는다: 스위트 범위 소유자를 두지 않는다(스위트 정의의 `owner.suite`).

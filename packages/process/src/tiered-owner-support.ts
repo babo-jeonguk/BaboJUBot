@@ -51,7 +51,7 @@ import {
   bodyTierMs,
   cleanupLimitMs,
   nestedReserveMs,
-  outerMarginMs,
+  reportAfter,
   stageTierMs,
   type TierName,
 } from "./test-tiers.ts";
@@ -1223,7 +1223,7 @@ export function tieredRoundsOn(
     closingMs.set(owning, frozenMs);
     // 맡긴 회차의 백스톱은 바깥이 그 회차 몫으로 센 길이에서 걸린다.
     const backstopMs =
-      sharedMs === undefined ? cleanupLimitMs : frozenMs + outerMarginMs;
+      sharedMs === undefined ? cleanupLimitMs : reportAfter(frozenMs);
     // 백스톱이 끊은 뒤에도 정리는 돈다: 그 뒤의 실패는 늦은 실패로 보낸다.
     const backstopped: { failure?: StageTimeout } = {};
     const cleaned = core.cleanUp().then(

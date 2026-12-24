@@ -17,7 +17,8 @@ import { testFolders } from "./test-folders.ts";
 import { entryState, manualClock } from "./test-support.ts";
 import {
   bodyTierMs,
-  outerMarginMs,
+  nestedReserveMs,
+  reportAfter,
   stageTierMs,
   type TierName,
 } from "./test-tiers.ts";
@@ -74,7 +75,7 @@ const opened = (tier: TierName = "quick") => {
   };
 };
 
-const reserveMs = 2 * outerMarginMs;
+const reserveMs = nestedReserveMs;
 /** `opened()`의 회차는 바깥 소유자에 맡긴 회차라, 바깥 정리가 그 몫으로 잡아 두는 여유가 정리 셈의 마지막 항이다. */
 const aroundOpened = {
   what: "the owner around this round",
@@ -2279,13 +2280,13 @@ it("stops a round under test on a fake clock by real time at the cleanup it coun
     released,
     failures: outerRounds.ended().failures,
   }).toEqual({
-    limits: [40_000 + outerMarginMs],
+    limits: [reportAfter(40_000)],
     released: ["outer"],
     failures: [
       failureOf(StageTimeout, {
         budget: "stage",
         stage: "CLEANUP_REAL_BACKSTOP",
-        ms: 40_000 + outerMarginMs,
+        ms: reportAfter(40_000),
       }),
     ],
   });

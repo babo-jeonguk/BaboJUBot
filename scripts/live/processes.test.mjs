@@ -2,18 +2,14 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { failureCode } from "@babojubot/contracts";
-import { realClock } from "@babojubot/process";
+import { realClock, reportAfter } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
   awaitedLater,
   processAlive,
   ProcessCheckFailure,
 } from "@babojubot/process/test-cleanup";
-import {
-  manualClock,
-  outerMarginMs,
-  probeEnvironment,
-} from "@babojubot/process/test-support";
+import { manualClock, probeEnvironment } from "@babojubot/process/test-support";
 import {
   commandEndWaitMs,
   endCommands,
@@ -152,7 +148,7 @@ ownedTest(
             realClock,
             processAlive
           ),
-        { cap: commandEndWaitMs + outerMarginMs }
+        { cap: reportAfter(commandEndWaitMs) }
       ),
       { ended: [stopped.pid], left: [], checkFailures: [] }
     );
@@ -220,7 +216,7 @@ ownedTest(
           realClock,
           processAlive
         ),
-      { cap: commandEndWaitMs + outerMarginMs }
+      { cap: reportAfter(commandEndWaitMs) }
     );
     assert.deepEqual(
       { ended, left, checkFailures: checkFailures.map(checked) },
@@ -244,7 +240,7 @@ ownedTest(
     const ends = await owner.step(
       "SCRIPT_COMMANDS_ENDED",
       () => endCommands([noSuchPid, 1, running], realClock),
-      { cap: commandEndWaitMs + outerMarginMs }
+      { cap: reportAfter(commandEndWaitMs) }
     );
     assert.deepEqual(
       {

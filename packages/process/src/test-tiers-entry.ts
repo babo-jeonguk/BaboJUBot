@@ -4,6 +4,7 @@ export {
   bodyTierMs,
   ciStepMs,
   cleanupLimitMs,
+  insideStepMs,
   nodeTestMs,
   ownerCleanupMs,
   runnerTestMs,

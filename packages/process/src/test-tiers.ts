@@ -22,6 +22,9 @@ export const outerMarginMs = 5_000;
 /** 안쪽 제품 상한을 감싸는 보고 시한: 안쪽이 먼저 원인과 함께 끝나게 여유를 한 번 더한다. */
 export const reportAfter = (innerMs: number) => innerMs + outerMarginMs;
 
+/** 단계(`step`) 안에서 스스로 끝나야 하는 기다림 하나의 상한(응답 없는 연결 끊기 등): 그 끝의 보고가 단계보다 늦지 않다. */
+export const insideStepMs = stageTierMs.step - outerMarginMs;
+
 /**
  * 시험 대상 회차 하나를 위해 바깥 정리가 잡아 두는 몫: 그 회차의 실제 시간 백스톱 여유 하나와, 그 백스톱이 바깥 상한보다 먼저
  * 걸리게 하는 여유 하나.

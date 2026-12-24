@@ -14,7 +14,7 @@ import {
 import { failureOf } from "./failure-of-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { awaitedLater, lifelineHolder } from "./test-cleanup.ts";
-import { outerMarginMs, stageTierMs } from "./test-tiers.ts";
+import { reportAfter, stageTierMs } from "./test-tiers.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -37,7 +37,7 @@ const keep = "setInterval(() => {}, 1000);";
 const ignoreTerm = 'process.on("SIGTERM", () => {});';
 /** 끝까지 기다리는 실행의 제품 상한과, 그 실행을 감싸는 단계의 상한(티어 모듈의 여유를 더해 제품의 실패가 먼저 난다). */
 const commandMs = stageTierMs.step;
-const commandCapMs = commandMs + outerMarginMs;
+const commandCapMs = reportAfter(commandMs);
 const node = (script: string, limitMs: number) =>
   runCommand(process.execPath, ["-e", script], {
     limitMs,

@@ -8,10 +8,9 @@ import { awaitedLater, folderRemoveMs } from "@babojubot/process/test-cleanup";
 import {
   entryState,
   manualClock,
-  outerMarginMs,
   StageTimeout,
 } from "@babojubot/process/test-support";
-import { realClock } from "@babojubot/process";
+import { realClock, reportAfter } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
   cleanupScene,
@@ -395,7 +394,7 @@ ownedTest(
           ]);
           return reported;
         },
-        { cap: folderRemoveMs + outerMarginMs }
+        { cap: reportAfter(folderRemoveMs) }
       ),
       { end: "removed" }
     );

@@ -4877,14 +4877,17 @@ for (const [shape, [code, expected]] of Object.entries(marginShapes))
       "packages/db/src/runs.test.ts",
       "packages/files/src/folder.test.ts",
       "packages/runtime/src/providers/codex.test.ts",
+      "packages/process/src/script-wait.test.ts",
+      "scripts/live/processes.test.mjs",
+      ".agents/scripts/run-worker.test.ts",
     ])
       await reportedAs(code, place, marginRule, expected, `${place}: ${shape}`);
   });
 
-test("the margin import rule leaves the engine's own tests and the support modules alone", async () => {
+test("the margin import rule leaves the support modules alone", async () => {
   const [code] = marginShapes["a named import of the margin"];
   for (const place of [
-    "packages/process/src/script-wait.test.ts",
+    "packages/process/src/tiered-owner-support.ts",
     "packages/runtime/src/providers/test-support.ts",
   ])
     await reportedAs(code, place, marginRule, [], place);

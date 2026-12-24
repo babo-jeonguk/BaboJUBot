@@ -4,9 +4,10 @@ import {
   ciStepMs,
   cleanupLimitMs,
   diagnosticLimits,
+  insideStepMs,
   nodeTestMs,
-  outerMarginMs,
   ownerCleanupMs,
+  reportAfter,
   runnerTestMs,
   stageTierMs,
   suiteSetupMs,
@@ -28,8 +29,14 @@ it("holds the chosen tier values", () => {
   });
   expect(stageTierMs).toEqual({ step: 30_000, boot: 120_000 });
   expect(cleanupLimitMs).toBe(300_000);
-  expect(outerMarginMs).toBe(5_000);
+  expect(reportAfter(0)).toBe(5_000);
   expect(diagnosticLimits).toEqual({ items: 20, chars: 200 });
+});
+
+// 단계 안에서 스스로 끝나야 하는 기다림(응답 없는 연결 끊기 등)이 그 단계보다 먼저 끝난다.
+it("gives a wait inside a step a limit whose report fits the step", () => {
+  expect(insideStepMs).toBe(25_000);
+  expect(reportAfter(insideStepMs)).toBe(stageTierMs.step);
 });
 
 it("keeps a step shorter than a boot and a boot shorter than the cleanup limit", () => {
@@ -166,6 +173,7 @@ it("exports derived limits but not the margin through the tier entry", () => {
     "bodyTierMs",
     "ciStepMs",
     "cleanupLimitMs",
+    "insideStepMs",
     "nodeTestMs",
     "ownerCleanupMs",
     "runnerTestMs",

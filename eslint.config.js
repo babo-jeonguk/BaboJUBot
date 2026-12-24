@@ -426,6 +426,7 @@ export default defineConfig([
     rules: {
       "tests/no-monkey-patch": "error",
       "tests/owned-test-shape": "error",
+      "tests/no-margin-import": "error",
       "tests/no-poll-wait": "error",
     },
   },
@@ -504,6 +505,7 @@ export default defineConfig([
     plugins: { tests: testRules },
     rules: {
       "tests/launch-through-own-child": "error",
+      "tests/no-margin-import": "error",
       "tests/no-monkey-patch": "error",
     },
   },

@@ -14,7 +14,7 @@ import {
 import { supervisorProtocol, type SupervisorProblem } from "./supervisor.ts";
 import { acquireRun, awaitedLater, lifelineHolder } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
-import { stageTierMs, outerMarginMs } from "./test-tiers.ts";
+import { stageTierMs, reportAfter } from "./test-tiers.ts";
 import {
   preparingProcessMs,
   treeRunEndMs,
@@ -97,9 +97,9 @@ const owner = testFolders({ tier: "process" });
  * 제품 상한을 감싸는 기다림의 상한: 그 제품 상한에 티어 모듈의 여유를 더해, 멈춘 길에서 제품의 실패가 먼저 난다.
  * 따로 띄우는 동기 자식(`separately`)의 `timeout`도 준비의 상한을 쓴다(여유는 자식 node가 뜨는 몫).
  */
-const treeStopCapMs = treeStopMs + outerMarginMs;
-const preparingCapMs = preparingProcessMs + outerMarginMs;
-const treeRunEndCapMs = treeRunEndMs + outerMarginMs;
+const treeStopCapMs = reportAfter(treeStopMs);
+const preparingCapMs = reportAfter(preparingProcessMs);
+const treeRunEndCapMs = reportAfter(treeRunEndMs);
 let lifelines: TieredLifelineWatch;
 let dataDir = "";
 
