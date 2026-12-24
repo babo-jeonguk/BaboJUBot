@@ -2848,6 +2848,22 @@ test("tests may not throw another error that leaves out the one they caught", as
     "the JSON of the error as the cause": caught(
       `    throw new Failure("failed", { cause: JSON.stringify(error) });\n`
     ),
+    // 내장 오류의 문구 자리에 놓인 값은 글이 된다. 부르거나 만들거나 같다.
+    "the caught error as the text of an error": caught(
+      `    throw new Error(error as string);\n`
+    ),
+    "the caught error as the text of an error that is called": caught(
+      `    throw TypeError(error as string);\n`
+    ),
+    "the text of the error in an error that is called": caught(
+      `    const text = codeOf(error);\n    throw Error(text);\n`
+    ),
+    "the caught error as the text of an aggregate": caught(
+      `    throw new AggregateError(failures, error as string);\n`
+    ),
+    "what a call reads from the error in an aggregate that is called": caught(
+      `    throw AggregateError([codeOf(error)]);\n`
+    ),
     // 자기 이름을 다시 쓰는 초기값에서도 끝까지 판정한다.
     "a const that names itself": caught(
       `    const code = [codeOf(error), () => code];\n    throw new Failure(code);\n`
@@ -2869,6 +2885,11 @@ test("tests may not throw another error that leaves out the one they caught", as
     caught(`    throw error;\n`),
     caught(`    throw new Failure(codeOf(error), { cause: error });\n`),
     caught(`    throw new AggregateError([...failures, error], "failed");\n`),
+    caught(`    throw AggregateError([...failures, error], "failed");\n`),
+    caught(`    throw Error(codeOf(error), { cause: error });\n`),
+    caught(`    throw new Failure(error);\n`),
+    // 내장 오류와 이름만 같은 것은 받은 값을 어떻게 담는지 모른다.
+    `import { TypeError } from "./failures.ts";\n${caught(`    throw new TypeError(error);\n`)}`,
     caught(
       `    failures.push(error);\n    throw new AggregateError(failures);\n`
     ),

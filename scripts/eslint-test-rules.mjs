@@ -2617,10 +2617,22 @@ function judgedOnly(identifier) {
 }
 
 const intoText = ["global:String", "global:JSON.stringify"];
+/** 내장 오류와 그 문구 인수의 자리. 부르거나 만들거나 같은 오류다. */
+const errorTextAt = new Map([
+  ["global:Error", 0],
+  ["global:EvalError", 0],
+  ["global:RangeError", 0],
+  ["global:ReferenceError", 0],
+  ["global:SyntaxError", 0],
+  ["global:TypeError", 0],
+  ["global:URIError", 0],
+  ["global:AggregateError", 1],
+  ["global:SuppressedError", 2],
+]);
 
 /**
- * 받은 오류가 남는 자리들. 다른 오류의 글이나 조건으로만 쓰면 남지 않고, 다른 호출이 바꾼 값(`converted`)은 새 오류의 `cause`로 줄 때만
- * 남는다. `const`에 담으면 그 이름의 쓰임이 정한다.
+ * 받은 오류가 남는 자리들. 다른 오류의 글(내장 오류의 문구 인수 포함)이나 조건으로만 쓰면 남지 않고, 다른 호출이 바꾼 값(`converted`)은
+ * 새 오류의 `cause`로 줄 때만 남는다. `const`에 담으면 그 이름의 쓰임이 정한다.
  */
 function keptAt(identifier, sourceCode, converted = false, seen = new Set()) {
   if (judgedOnly(identifier) || onlyLogged(identifier, sourceCode)) return [];
@@ -2642,16 +2654,23 @@ function keptAt(identifier, sourceCode, converted = false, seen = new Set()) {
         if (parent.test === child) return [];
         break;
       case "CallExpression":
-        if (comesFrom(sourceCode, parent.callee, ...intoText)) return [];
-        converted = !asCause;
+      case "NewExpression": {
+        const callee = originName(sourceCode, parent.callee) ?? "";
+        const textAt = errorTextAt.get(callee);
+        if (
+          intoText.includes(callee) ||
+          parent.arguments.indexOf(child) === textAt
+        )
+          return [];
+        if (parent.type === "CallExpression" && textAt === undefined)
+          converted = !asCause;
+        else if (converted) return [];
         break;
+      }
       case "Property":
         if (keyName(parent) !== "cause") break;
         asCause = true;
         converted = false;
-        break;
-      case "NewExpression":
-        if (converted) return [];
         break;
       case "VariableDeclarator": {
         // 풀어 받은 이름은 속성을 읽은 것과 같다.
