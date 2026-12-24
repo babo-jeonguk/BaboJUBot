@@ -595,6 +595,17 @@ export default defineConfig([
     },
   },
   {
+    // 소유자의 정리가 page의 route를 모두 떼는 유일한 자리다.
+    files: ["apps/web/e2e/support/route-work.ts"],
+    plugins: { tests: testRules },
+    rules: {
+      "tests/no-dropped-handler-errors": [
+        "error",
+        { detachesEveryRoute: true },
+      ],
+    },
+  },
+  {
     rules: {
       "@typescript-eslint/no-unused-vars": [
         "error",

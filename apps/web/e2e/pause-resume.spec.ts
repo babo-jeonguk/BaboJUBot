@@ -240,7 +240,9 @@ test("the Lead chat composer follows the Lead: send when idle, stop while runnin
     cancelReason: null,
   });
 
-  await page.route(`**/api/organizations/${org.id}/messages`, (route) =>
+  const isMessages = (url: URL) =>
+    url.pathname === `/api/organizations/${org.id}/messages`;
+  await page.route(isMessages, (route) =>
     route.request().method() === "POST"
       ? route.fulfill({ status: 500, body: "{}" })
       : route.continue()
@@ -251,7 +253,7 @@ test("the Lead chat composer follows the Lead: send when idle, stop while runnin
     "보내지 못했습니다"
   );
   await expect(input).toHaveValue("방향을 바꿔 주세요");
-  await page.unrouteAll({ behavior: "wait" });
+  await page.unroute(isMessages);
 
   await interrupt.click();
   await expect(ownerMessages.getByText("중단하고 보냄")).toHaveCount(1);

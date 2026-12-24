@@ -402,7 +402,6 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   });
   await expect(panel).toBeHidden();
   await expect(page.getByRole("button", { name: "한눈에 보기" })).toBeFocused();
-  await page.unrouteAll({ behavior: "wait" });
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents`);
   const chart = page.getByRole("application", {
@@ -510,7 +509,6 @@ test("field errors are linked to their field and focused on submit, while server
   );
   await expect(decision.locator('[aria-invalid="true"]')).toHaveCount(0);
   expect(decisions).toBe(3);
-  await page.unrouteAll({ behavior: "wait" });
 
   const approved = await page.request.post(
     org.api(`/approvals/${org.approvalId}/decision`),
@@ -551,7 +549,6 @@ test("field errors are linked to their field and focused on submit, while server
   await expect(name).not.toHaveAttribute("aria-invalid", /.*/);
   await expect(name).toHaveAccessibleDescription("");
   await name.press("Escape");
-  await page.unrouteAll({ behavior: "wait" });
 
   let saves = 0;
   const defaultsRoutes = routeWork(owner, page, "the gone default provider");
@@ -591,7 +588,6 @@ test("field errors are linked to their field and focused on submit, while server
   );
   expect(saves).toBe(1);
   await expect(defaults.locator('[aria-invalid="true"]')).toHaveCount(0);
-  await page.unrouteAll({ behavior: "wait" });
 });
 
 // 전역 격리 실행 스위치도 바꾸므로, 실패해도 시작 전 전역 설정으로 되돌리는 test를 쓴다.
@@ -611,15 +607,14 @@ settingsTest(
     await expect(policy).toHaveAccessibleDescription(`${label} 저장됨`);
     await expect(policy).toBeChecked({ checked: !before });
     await expect(policy).toBeFocused();
-    await page.route(
-      (url) => url.pathname === org.api("/approval-policy"),
-      (route) =>
-        route.request().method() === "PUT"
-          ? route.fulfill({
-              status: 500,
-              json: { error: { code: "internal" } },
-            })
-          : route.fallback()
+    const isPolicy = (url: URL) => url.pathname === org.api("/approval-policy");
+    await page.route(isPolicy, (route) =>
+      route.request().method() === "PUT"
+        ? route.fulfill({
+            status: 500,
+            json: { error: { code: "internal" } },
+          })
+        : route.fallback()
     );
     await policy.click();
     await expect(
@@ -627,7 +622,7 @@ settingsTest(
     ).toHaveText(`${label} 설정을 저장하지 못했습니다. 다시 시도하세요.`);
     await expect(policy).toHaveAccessibleDescription("");
     await expect(policy).toBeChecked({ checked: !before });
-    await page.unrouteAll({ behavior: "wait" });
+    await page.unroute(isPolicy);
     await policy.click();
     await expect(policy).toHaveAccessibleDescription(`${label} 저장됨`);
     await expect(policy).toBeChecked({ checked: before });

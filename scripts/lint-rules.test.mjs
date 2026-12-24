@@ -2722,10 +2722,8 @@ test("an E2E may not have Playwright drop the errors of the handlers it takes of
         `${place}: ${shape}`
       );
   const allowed = [
-    `await page.unrouteAll();\n`,
-    `await page.unrouteAll({ behavior: "wait" });\n`,
-    `await context.unrouteAll({ "behavior": "default" });\n`,
     `await page.unroute("**/api/**");\n`,
+    `await page.removeAllListeners("request", { "behavior": "default" });\n`,
     `declare const fake: { unrouteAll(options: { behavior: string }): Promise<void> };\nawait fake.unrouteAll({ behavior: "ignoreErrors" });\n`,
   ];
   for (const code of allowed)
@@ -2735,6 +2733,38 @@ test("an E2E may not have Playwright drop the errors of the handlers it takes of
         [],
         `${place}: ${code}`
       );
+});
+
+// 그 page에 공용 fixture가 건 route까지 함께 떼인다. 소유자의 정리만 page의 route를 모두 뗀다.
+test("only the route owner's cleanup detaches every route of a page", async () => {
+  const found = {
+    "a page's routes waited for": `await page.unrouteAll({ behavior: "wait" });\n`,
+    "a page's routes without options": `await page.unrouteAll();\n`,
+    "a context's routes": `await context.unrouteAll({ "behavior": "default" });\n`,
+    "another tab's routes": `await other.unrouteAll({ behavior: "wait" });\n`,
+    "a bracket call": `await page["unrouteAll"]();\n`,
+  };
+  const owner = "apps/web/e2e/support/route-work.ts";
+  for (const [shape, code] of Object.entries(found)) {
+    for (const place of e2ePlaces)
+      await reportedAs(
+        e2eHead + code,
+        place,
+        handlerRules,
+        [diagnostic("tests/no-dropped-handler-errors", "everyRouteDetached")],
+        `${place}: ${shape}`
+      );
+    await reportedAs(e2eHead + code, owner, handlerRules, [], shape);
+  }
+  await reportedAs(
+    e2eHead + `await page.unrouteAll({ behavior: "ignoreErrors" });\n`,
+    owner,
+    handlerRules,
+    [diagnostic("tests/no-dropped-handler-errors", "handlerErrorsDropped")]
+  );
+  const fake = `declare const fake: { unrouteAll(): Promise<void> };\nawait fake.unrouteAll();\n`;
+  for (const place of e2ePlaces)
+    await reportedAs(e2eHead + fake, place, handlerRules, []);
 });
 
 test("tests may not drop a rejection through an unread variable, a chain, an awaited empty handler or a handler that throws only in one branch", async () => {

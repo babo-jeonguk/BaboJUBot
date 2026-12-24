@@ -2807,14 +2807,21 @@ function returnedAsIs(identifier, sourceCode) {
   });
 }
 
+/** 부르는 것이 Playwright의 메서드면 그 서명. */
+function playwrightSignature(call, services) {
+  const signature = services.program
+    .getTypeChecker()
+    .getResolvedSignature(services.esTreeNodeToTSNodeMap.get(call));
+  const declared = signature?.getDeclaration()?.getSourceFile().fileName;
+  return /[\\/]node_modules[\\/]playwright(-core)?[\\/]/.test(declared ?? "")
+    ? signature
+    : undefined;
+}
+
 /** `behavior`는 글자 그대로 "wait"·"default"로 적거나 적지 않은 객체만 받는다. */
-function dropsHandlerErrors(call, services) {
+function dropsHandlerErrors(call, signature, services) {
   const checker = services.program.getTypeChecker();
   const node = services.esTreeNodeToTSNodeMap.get(call);
-  const signature = checker.getResolvedSignature(node);
-  const declared = signature?.getDeclaration()?.getSourceFile().fileName;
-  if (!/[\\/]node_modules[\\/]playwright(-core)?[\\/]/.test(declared ?? ""))
-    return false;
   const known = (property) => {
     const name = property.type === "Property" ? keyName(property) : undefined;
     if (name !== "behavior") return name !== undefined;
@@ -2844,24 +2851,38 @@ const noDroppedHandlerErrors = {
     type: "problem",
     docs: {
       description:
-        "disallow a Playwright call in tests that drops the errors of the handlers it takes off",
+        "disallow a Playwright call in tests that drops the errors of the handlers it takes off, or takes off every route of a page outside the route owner",
       // Playwright 메서드인지는 타입으로 본다.
       requiresTypeChecking: true,
     },
-    schema: [],
+    schema: [
+      {
+        type: "object",
+        // 소유자의 정리에서 page의 route를 모두 떼는 지원 모듈.
+        properties: { detachesEveryRoute: { type: "boolean" } },
+        additionalProperties: false,
+      },
+    ],
     messages: {
       handlerErrorsDropped:
-        'Playwright가 떼어 낸 처리기의 오류를 버리게 합니다(`behavior: "ignoreErrors"`이거나 판정할 수 없는 옵션 값). 처리기가 실패해도 시험이 보지 못하고, 진행 중인 처리기의 끝도 확인하지 않습니다. 처리기마다 그 일의 결과(Promise)를 시험의 소유자가 받아 두고, 붙잡은 응답을 푼 뒤 `unrouteAll({ behavior: "wait" })`로 처리기가 끝나기를 상한 안에서 기다려 그 결과를 확인하세요. 옵션 값은 글자 그대로 "wait"·"default"로 적습니다.',
+        'Playwright가 떼어 낸 처리기의 오류를 버리게 합니다(`behavior: "ignoreErrors"`이거나 판정할 수 없는 옵션 값). 처리기가 실패해도 시험이 보지 못하고, 진행 중인 처리기의 끝도 확인하지 않습니다. 실제 일을 하거나 응답을 붙잡는 처리기는 `routeWork`(apps/web/e2e/support/route-work.ts)로 걸어 소유자가 그 끝과 실패를 받게 하세요. 옵션 값은 글자 그대로 "wait"·"default"로 적습니다.',
+      everyRouteDetached:
+        "page의 route를 모두 뗍니다. 이 시험이 건 것만이 아니라 공용 fixture가 그 page에 건 route도 떼입니다. 뒤의 단언이 그 route에 기대지 않으면 두고 정리에 맡기고, 요청이 서버로 가야 하면 자기가 건 것만 떼세요(`page.unroute(건 때의 주소 조건)`). 모두 떼기는 소유자의 정리(apps/web/e2e/support/route-work.ts)만 합니다.",
     },
   },
   create(context) {
     const services = context.sourceCode.parserServices;
     if (!services?.program)
       throw new NeedsTypeInformation("tests/no-dropped-handler-errors");
+    const detachesEveryRoute = context.options[0]?.detachesEveryRoute === true;
     return {
       CallExpression(node) {
-        if (dropsHandlerErrors(node, services))
+        const signature = playwrightSignature(node, services);
+        if (!signature) return;
+        if (dropsHandlerErrors(node, signature, services))
           context.report({ node, messageId: "handlerErrorsDropped" });
+        else if (!detachesEveryRoute && methodOf(node) === "unrouteAll")
+          context.report({ node, messageId: "everyRouteDetached" });
       },
     };
   },

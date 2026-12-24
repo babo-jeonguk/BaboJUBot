@@ -303,7 +303,6 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(panel.getByLabel("제목", { exact: true })).toHaveValue(
     "저장되지 않을 제목"
   );
-  await page.unrouteAll({ behavior: "wait" });
 
   await first.click();
   // 선택이 바뀌어 패널이 첫 노드를 보일 때까지 기다린다. 그 전에 누르면 이전 노드를 폐기하려 한다.

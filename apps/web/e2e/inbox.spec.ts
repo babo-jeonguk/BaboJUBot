@@ -389,12 +389,11 @@ test("when marking an opened item read fails, the Inbox detail says so and retri
 
   const failureHref = await failure.getByRole("link").getAttribute("href");
   const failurePath = `/api/organizations/${org.id}/inbox/run_failure/${failureHref!.split("/").pop()}`;
-  await page.route(
-    (url) => url.pathname === failurePath,
-    (route) =>
-      route.request().method() === "PUT"
-        ? route.fulfill({ status: 500, body: "{}" })
-        : route.fallback()
+  const isFailure = (url: URL) => url.pathname === failurePath;
+  await page.route(isFailure, (route) =>
+    route.request().method() === "PUT"
+      ? route.fulfill({ status: 500, body: "{}" })
+      : route.fallback()
   );
   await failure.getByRole("link").click();
   const main = page.getByRole("main");
@@ -402,7 +401,7 @@ test("when marking an opened item read fails, the Inbox detail says so and retri
   await expect(alert).toContainText("읽음으로 표시하지 못했습니다");
   await expect(failure).toContainText("읽지 않음");
 
-  await page.unrouteAll({ behavior: "wait" });
+  await page.unroute(isFailure);
   await alert.getByRole("button", { name: "다시 시도" }).click();
   await expect(failure).toHaveCount(0);
   await expect(alert).toHaveCount(0);

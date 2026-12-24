@@ -72,17 +72,17 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   await expect(requestChanges).toBeDisabled();
   await decision.getByLabel(/의견/).fill("한계도 적어 주세요");
   const submissionId = new URL(firstUrl).pathname.split("/").pop()!;
-  await page.route(
-    (url) => url.pathname === api(`/results/${submissionId}/decision`),
-    (route) =>
-      route.request().method() === "POST"
-        ? route.fulfill({ status: 500, body: "{}" })
-        : route.fallback()
+  const isDecision = (url: URL) =>
+    url.pathname === api(`/results/${submissionId}/decision`);
+  await page.route(isDecision, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ status: 500, body: "{}" })
+      : route.fallback()
   );
   await requestChanges.click();
   await expect(decision.getByRole("alert")).toContainText("보내지 못했습니다");
   await expect(decision.getByLabel(/의견/)).toHaveValue("한계도 적어 주세요");
-  await page.unrouteAll({ behavior: "wait" });
+  await page.unroute(isDecision);
 
   await requestChanges.click();
   await expect(decision).toContainText("수정 요청됨");

@@ -389,7 +389,6 @@ test("the docked Inbox takes focus when opened, is linked from its triggers, and
   await expect(attention).toHaveAttribute("aria-controls", await idOf(panel));
   await panel.getByRole("button", { name: "Inbox 닫기" }).click();
   await expect(attention).toBeFocused();
-  await page.unrouteAll({ behavior: "wait" });
 });
 
 test("choosing the current screen in the narrow navigation sheet returns focus to the sheet button", async ({
