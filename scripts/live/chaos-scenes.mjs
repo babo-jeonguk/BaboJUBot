@@ -436,7 +436,7 @@ const reachedProvider = (ctx, runId) =>
     { ms: providerReachWindowMs }
   );
 
-/** 관문이 그 실행의 끼워 넣기를 붙들기까지. 요청이 먼저 끝나면(`answered`) 붙들 것이 없어 돌아온다. */
+/** 관문이 그 실행의 끼워 넣기를 붙들었으면 참이다. 요청이 먼저 끝나면(`answered`) 붙들 것이 없어 거짓이다. */
 async function steerHeld(ctx, runId, answered) {
   try {
     await waitForWrite(
@@ -446,8 +446,10 @@ async function steerHeld(ctx, runId, answered) {
         ledgerOf(ctx).some((e) => e.kind === "steer_held" && e.runId === runId),
       { stop: answered }
     );
+    return true;
   } catch (error) {
     if (error !== answered.reason) throw error;
+    return false;
   }
 }
 
@@ -860,9 +862,86 @@ async function concurrencyScene(ctx) {
   };
 }
 
+/** 관문이 그 실행의 끼워 넣기를 실행기에 넘겨(또는 넣은 거절로 돌려주어) 적은 결과. 서버가 넘기기 전에 거절했으면 없다. */
+const steerAsked = (ctx, runId, injected) =>
+  ledgerOf(ctx).find(
+    (e) => e.kind === "steer" && e.runId === runId && e.injected === injected
+  )?.outcome;
+
+const steerNotAsked = "끼워 넣기가 실행기에 닿기 전에 실행이 끝남";
+
+/** @typedef {{ asked: string | undefined, outcome: string | undefined, toCurrentRun: boolean, toLaterRun: boolean, extraRuns: number, fake: boolean }} SteerFacts */
+
+/**
+ * 실제 거절은 실행기가 거절했다고 관문이 적었을 때만이다(`asked`). 닿지 않은 끼워 넣기로는 수락도 거절도 판정하지 않는다.
+ * @param {SteerFacts} facts
+ */
+export function steerChecks({
+  asked,
+  outcome,
+  toCurrentRun,
+  toLaterRun,
+  extraRuns,
+  fake,
+}) {
+  const source = fake ? "fake" : "live";
+  const rejected = asked === "rejected";
+  const notAccepted =
+    asked === undefined
+      ? steerNotAsked
+      : rejected
+        ? "실제 OpenCode가 거절함"
+        : null;
+  return [
+    check(
+      "accepted_steer_reaches_current_run",
+      notAccepted ? null : toCurrentRun && outcome === "accepted",
+      { source, reason: notAccepted }
+    ),
+    check(
+      "accepted_steer_creates_no_extra_run",
+      notAccepted ? null : extraRuns === 0,
+      { source, reason: notAccepted }
+    ),
+    check(
+      "real_rejection_goes_to_next_run",
+      rejected ? outcome === "queued" && toLaterRun : null,
+      {
+        source,
+        reason: rejected
+          ? null
+          : asked === undefined
+            ? steerNotAsked
+            : fake
+              ? "가짜 연결에서는 실제 거절을 관찰할 수 없음"
+              : "실제 OpenCode의 거절을 재현하지 못함",
+      }
+    ),
+  ];
+}
+
+/** @param {{ injected: boolean, outcome: string | undefined, toLaterRun: boolean }} facts */
+export function injectedSteerChecks({ injected, outcome, toLaterRun }) {
+  const details = {
+    source: "injected",
+    reason: injected ? null : "거절을 넣기 전에 실행이 끝남",
+  };
+  return [
+    check(
+      "injected_rejection_queues_message",
+      injected ? outcome === "queued" : null,
+      details
+    ),
+    check(
+      "injected_rejection_delivers_to_next_run",
+      injected ? toLaterRun : null,
+      details
+    ),
+  ];
+}
+
 async function steerScene(ctx) {
   const org = await setupOrg(ctx, "Chaos steer");
-  const source = fakeOr(ctx);
   const word = `W${ctx.marker.slice(-6).toUpperCase()}`;
   ctx.secrets.add(word);
   const ask = (n) =>
@@ -888,46 +967,23 @@ async function steerScene(ctx) {
   const steerEvent = events.find(
     (e) => e.type === "message.steered" && e.payload.messageId === steered.id
   );
-  const realRejected = steerEvent?.payload.outcome === "queued";
+  const asked = steerAsked(ctx, first.id, false);
   const newRunsAfterAccept = runs.filter(
     (r) => !known.includes(r.id) && r.id !== first.id
   ).length;
   const replies = (await messagesOf(ctx, org)).filter(
     (m) => m.author === "agent"
   );
-  const checks = [
-    check(
-      "accepted_steer_reaches_current_run",
-      realRejected
-        ? null
-        : message.deliveredToRunId === first.id &&
-            steerEvent?.payload.outcome === "accepted",
-      { source, reason: realRejected ? "실제 OpenCode가 거절함" : null }
-    ),
-    check(
-      "accepted_steer_creates_no_extra_run",
-      realRejected ? null : newRunsAfterAccept === 0,
-      {
-        source,
-        reason: realRejected ? "실제 OpenCode가 거절함" : null,
-      }
-    ),
-    check(
-      "real_rejection_goes_to_next_run",
-      realRejected
-        ? message.deliveredToRunId !== null &&
-            message.deliveredToRunId !== first.id
-        : null,
-      {
-        source,
-        reason: realRejected
-          ? null
-          : ctx.fake
-            ? "가짜 연결에서는 실제 거절을 관찰할 수 없음"
-            : "실제 OpenCode의 거절을 재현하지 못함(이번 실행에서 끼워 넣기가 수락됨)",
-      }
-    ),
-  ];
+  const checks = steerChecks({
+    asked,
+    outcome: steerEvent?.payload.outcome,
+    toCurrentRun: message.deliveredToRunId === first.id,
+    toLaterRun:
+      message.deliveredToRunId !== null &&
+      message.deliveredToRunId !== first.id,
+    extraRuns: newRunsAfterAccept,
+    fake: ctx.fake,
+  });
   const acceptedReplyHadWord = replies.some((m) => m.body.includes(word));
 
   // 거절 주입: 서버의 실행 관문이 끼워 넣기를 거절로 돌려준다.
@@ -951,22 +1007,18 @@ async function steerScene(ctx) {
   );
   const receiver = runs.find((r) => r.id === message.deliveredToRunId);
   checks.push(
-    check(
-      "injected_rejection_queues_message",
-      injectedEvent?.payload.outcome === "queued",
-      { source: "injected" }
-    ),
-    check(
-      "injected_rejection_delivers_to_next_run",
-      !!receiver && receiver.id !== second.id && !known.includes(receiver.id),
-      { source: "injected" }
-    )
+    ...injectedSteerChecks({
+      injected: steerAsked(ctx, second.id, true) !== undefined,
+      outcome: injectedEvent?.payload.outcome,
+      toLaterRun:
+        !!receiver && receiver.id !== second.id && !known.includes(receiver.id),
+    })
   );
   return {
     checks,
     observations: {
       firstSteerOutcome: steerEvent?.payload.outcome ?? null,
-      realRejectionObserved: realRejected,
+      realRejectionObserved: asked === "rejected",
       acceptedReplyHadWord,
       newRunsAfterAccept,
       injectedSteerOutcome: injectedEvent?.payload.outcome ?? null,
@@ -991,12 +1043,17 @@ async function sessionScene(ctx) {
     await settled(ctx, org);
     return endOf(ctx, run.id);
   };
-  const changeTo = (provider, model) =>
+  const askChange = (provider, model) =>
     ctx.api(
       "PUT",
       `/api/organizations/${org.id}/agents/${org.leadId}/provider`,
       { provider, model }
     );
+  const changeTo = async (provider, model) => {
+    const { status } = await askChange(provider, model);
+    if (status >= 300)
+      throw new Error(`provider change refused with ${status}`);
+  };
   const live = fakeOr(ctx);
 
   const planted = await step(
@@ -1026,7 +1083,7 @@ async function sessionScene(ctx) {
   let last = recalled;
   const altModel = ctx.fake ? "fake-live-max" : null;
   if (altModel && ctx.remainingSceneRuns() >= 2) {
-    const changed = await changeTo(ctx.liveId, altModel);
+    const changed = await askChange(ctx.liveId, altModel);
     if (changed.status >= 300) {
       checks.push(
         check("model_change_keeps_session", null, {
@@ -1093,18 +1150,17 @@ async function sessionScene(ctx) {
   };
 }
 
-/** @typedef {{ acceptedBeforeKill: boolean, acceptedRecovered: boolean, inFlightSaved?: boolean, inFlightSettledBeforeKill?: boolean | null, inFlightRecovered?: boolean, source: string }} SteerKillFacts */
+/** @typedef {{ acceptedBeforeKill: boolean, acceptedRecovered: boolean, inFlightHeld: boolean, inFlightRecovered?: boolean, source: string }} SteerKillFacts */
 
 /**
- * 노린 순간(수락 직후·결과가 정해지기 전)에 끝냈을 때만 통과·실패를 정하고, 아니면 미실행이다.
- * 끼워 넣는 중의 사실(`inFlight…`)은 그 단계를 돌렸을 때만 있다.
+ * 노린 순간(수락 직후·끼워 넣기가 붙들린 때)에 끝냈을 때만 통과·실패를 정하고, 아니면 미실행이다. 서버는 메시지를 저장한 뒤 끼워 넣고
+ * 붙든 끼워 넣기는 결과를 내지 않으므로, 붙들었는데 메시지가 없거나 다음 실행이 받지 못한 것은 실패다.
  * @param {SteerKillFacts} facts
  */
 export function steerKillChecks({
   acceptedBeforeKill,
   acceptedRecovered,
-  inFlightSaved,
-  inFlightSettledBeforeKill,
+  inFlightHeld,
   inFlightRecovered,
   source,
 }) {
@@ -1121,14 +1177,12 @@ export function steerKillChecks({
     ),
     check(
       "steer_in_flight_when_killed_is_not_lost",
-      !inFlightSaved || inFlightSettledBeforeKill ? null : !!inFlightRecovered,
+      inFlightHeld ? !!inFlightRecovered : null,
       {
         source,
-        reason: !inFlightSaved
-          ? "서버가 메시지를 저장하기 전에 끝남"
-          : inFlightSettledBeforeKill
-            ? "강제 종료 전에 끼워 넣기 결과가 정해짐"
-            : null,
+        reason: inFlightHeld
+          ? null
+          : "관문이 붙들기 전에 끼워 넣기 요청이 답을 받음",
       }
     ),
   ];
@@ -1167,6 +1221,7 @@ async function steerKillScene(ctx) {
     source,
     acceptedBeforeKill: accepted.deliveredToRunId === first.run.id,
     acceptedRecovered: !!acceptedLater,
+    inFlightHeld: false,
   };
   let checks;
   // 받지 못했으면 그 상태를 남긴다(깨우기가 대기 중인데 메시지가 끼워 넣는 중으로 남았는지).
@@ -1215,8 +1270,8 @@ async function steerKillScene(ctx) {
         )
     );
     try {
-      await steerHeld(ctx, second.id, answered.signal);
-      await killAndRestart(ctx);
+      facts.inFlightHeld = await steerHeld(ctx, second.id, answered.signal);
+      if (facts.inFlightHeld) await killAndRestart(ctx);
     } catch (error) {
       // 끝내지 못한 서버는 붙든 요청에 답하지 않으므로 거둔다.
       asking.abort(error);
@@ -1224,33 +1279,27 @@ async function steerKillScene(ctx) {
     } finally {
       ctx.control({});
     }
-    // 두 번째 재시작이 일하던 실행을 끝냈으므로 그 깨우기를 받은 새 실행이 생긴다. 두 번째 강제 종료 전에 찍은 실행 목록과 비교해
-    // 찾으므로, 조직 준비 때 끝난 실행 같은 이전 실행을 새 실행으로 잘못 잡지 않는다. 멈추기 전에 실행기에 닿을 때까지 기다린다.
-    const third = await newRun(ctx, org, beforeSecondKill);
-    await reachedProvider(ctx, third.id);
-    const id = (await messagesOf(ctx, org)).find((m) => m.body === body)?.id;
-    // 강제 종료 전에 끼워 넣기 결과가 정해졌는지(정해졌으면 "전달 중" 시점을 잡지 못한 것이다).
-    const settledBeforeKill = id
-      ? (await eventsOf(ctx, org)).some(
-          (e) => e.type === "message.steered" && e.payload.messageId === id
-        )
-      : null;
-    const later = id
-      ? await expectState(
-          ctx,
-          org,
-          "끼워 넣던 메시지가 복구 뒤 실행에 전달됨",
-          () => deliveredAfterRestart(id, beforeSecondKill),
-          { ms: observeWindowMs }
-        ).catch(unlessBroken(null))
-      : null;
-    facts.inFlightSaved = !!id;
-    facts.inFlightSettledBeforeKill = settledBeforeKill;
-    facts.inFlightRecovered = !!later;
+    if (facts.inFlightHeld) {
+      // 두 번째 재시작이 일하던 실행을 끝냈으므로 그 깨우기를 받은 새 실행이 생긴다. 두 번째 강제 종료 전에 찍은 실행 목록과 비교해
+      // 찾으므로, 조직 준비 때 끝난 실행 같은 이전 실행을 새 실행으로 잘못 잡지 않는다. 멈추기 전에 실행기에 닿을 때까지 기다린다.
+      const third = await newRun(ctx, org, beforeSecondKill);
+      await reachedProvider(ctx, third.id);
+      const id = (await messagesOf(ctx, org)).find((m) => m.body === body)?.id;
+      const later = id
+        ? await expectState(
+            ctx,
+            org,
+            "끼워 넣던 메시지가 복구 뒤 실행에 전달됨",
+            () => deliveredAfterRestart(id, beforeSecondKill),
+            { ms: observeWindowMs }
+          ).catch(unlessBroken(null))
+        : null;
+      facts.inFlightRecovered = !!later;
+      observations.inFlightSaved = !!id;
+      observations.inFlightRecovered = !!later;
+    }
+    observations.inFlightHeld = facts.inFlightHeld;
     checks = steerKillChecks(facts);
-    observations.inFlightSaved = !!id;
-    observations.inFlightSettledBeforeKill = settledBeforeKill;
-    observations.inFlightRecovered = !!later;
   } else
     checks = [
       steerKillChecks(facts)[0],
