@@ -151,21 +151,19 @@ test("a keyboard-focused file name tooltip stays open while focusing scrolls the
   // The helper sets a tall viewport; shrink it so the extra rows fall below the fold.
   await page.setViewportSize({ width: 390, height: 300 });
   const target = page.getByRole("link", { name: new RegExp(targetName) });
-  const top = await page.evaluate(() => {
+  // 스크롤은 포커스 뒤 다음 그리기에서 알려진다. 그 사건이 지나간 뒤에 본다.
+  const scrolling = await page.evaluateHandle(() => {
     const main = document.querySelector("main")!;
     main.scrollTop = 0;
-    return main.scrollTop;
+    const top = main.scrollTop;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    main.addEventListener("scroll", () => {
+      if (main.scrollTop !== top) resolve();
+    });
+    return { scrolled: promise };
   });
   await target.focus();
-  await expect
-    .poll(() => page.evaluate(() => document.querySelector("main")!.scrollTop))
-    .not.toBe(top);
-  await page.evaluate(
-    () =>
-      new Promise((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve))
-      )
-  );
+  await scrolling.evaluate(({ scrolled }) => scrolled);
   const tooltip = page.getByRole("tooltip");
   await expect(tooltip).toContainText(targetName);
   await expect(tooltip).toHaveAttribute("data-state", /(delayed|instant)-open/);
