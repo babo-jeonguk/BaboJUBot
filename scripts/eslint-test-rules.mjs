@@ -934,28 +934,6 @@ const cleanupHookNames = new Set([
 const runnerFile =
   /[\\/]node_modules[\\/](?:vitest|@vitest[\\/]runner|@types[\\/]node)[\\/]/;
 
-function localFunction(identifier, sourceCode) {
-  const variable = bindingOf(sourceCode, identifier);
-  if (variable?.defs.length !== 1) return undefined;
-  const [def] = variable.defs;
-  const fn =
-    def.type === "FunctionName" && def.node.type === "FunctionDeclaration"
-      ? def.node
-      : def.type === "Variable" &&
-          def.parent.kind === "const" &&
-          isFunction(def.node.init)
-        ? def.node.init
-        : undefined;
-  if (
-    !fn ||
-    variable.references.some(
-      (reference) => reference.isWrite() && !reference.init
-    )
-  )
-    return undefined;
-  return { fn, variable };
-}
-
 const cleanupNames =
   /^(close|dispose|destroy|end|release|terminate|cleanUp|cleanup|stop[A-Z]?\w*|remove[A-Z]?\w*|kill[A-Z]?\w*)$/;
 function cleanupCall(argument, loopVariables, context) {
@@ -1374,160 +1352,6 @@ const noIgnoredKillError = {
   },
 };
 
-/** net·http·https·tls·http2의 서버는 모두 net.Server를 이어받아 `close(callback)`가 닫기 실패를 콜백의 첫 인수로 알린다(Node 문서). */
-const serverMakers =
-  /^module:(net|http|https|tls|http2):(createServer|createSecureServer)$/;
-const serverClasses = /^module:(net|http|https|tls):Server$/;
-const arrayCopies = new Set([
-  "splice",
-  "slice",
-  "reverse",
-  "toReversed",
-  "filter",
-  "concat",
-]);
-const elementCallbacks = new Set([
-  "map",
-  "flatMap",
-  "forEach",
-  "filter",
-  "some",
-  "every",
-  "find",
-]);
-const SERVER = "server";
-
-/** 타입 정보 없이 같은 파일 안에서 확인할 수 있는 출처만 따라가므로, 다른 파일에서 받은 서버는 Node 서버로 보지 않는다. */
-function serverShapes(sourceCode) {
-  const visiting = new Set();
-  const serverType = (name) =>
-    name.type === "Identifier"
-      ? serverClasses.test(originName(sourceCode, name) ?? "")
-      : name.type === "TSQualifiedName" &&
-        name.right.name === "Server" &&
-        /^module:(net|http|https|tls):$/.test(
-          originName(sourceCode, name.left) ?? ""
-        );
-  function typeShape(type) {
-    switch (type?.type) {
-      case "TSTypeAnnotation":
-        return typeShape(type.typeAnnotation);
-      case "TSArrayType":
-        return { element: typeShape(type.elementType) };
-      case "TSTypeLiteral":
-        return {
-          property: (name) =>
-            typeShape(
-              type.members.find(
-                (member) =>
-                  member.type === "TSPropertySignature" &&
-                  !member.computed &&
-                  member.key.name === name
-              )?.typeAnnotation
-            ),
-        };
-      case "TSTypeReference": {
-        const name = type.typeName;
-        if (name.type === "Identifier" && name.name === "Array")
-          return { element: typeShape(type.typeArguments?.params[0]) };
-        return serverType(name) ? SERVER : undefined;
-      }
-      default:
-        return undefined;
-    }
-  }
-  function returnedShape(fn) {
-    if (fn.body.type !== "BlockStatement") return shape(fn.body);
-    let found;
-    walkBody(fn, (node) => {
-      if (!found && node.type === "ReturnStatement")
-        found = shape(node.argument);
-    });
-    return found;
-  }
-  function variableShape(identifier) {
-    const variable = bindingOf(sourceCode, identifier);
-    if (variable?.defs.length !== 1 || visiting.has(variable)) return undefined;
-    visiting.add(variable);
-    try {
-      const [def] = variable.defs;
-      const declared = typeShape(def.name.typeAnnotation);
-      if (declared) return declared;
-      if (def.type === "Variable") {
-        const loop = def.parent.parent;
-        if (loop.type === "ForOfStatement" && loop.left === def.parent)
-          return shape(loop.right)?.element;
-        return shape(def.node.init);
-      }
-      if (def.type === "Parameter") {
-        const call = def.node.parent;
-        return call?.type === "CallExpression" &&
-          call.arguments[0] === def.node &&
-          def.node.params[0] === def.name &&
-          elementCallbacks.has(methodOf(call))
-          ? shape(call.callee.object)?.element
-          : undefined;
-      }
-      return undefined;
-    } finally {
-      visiting.delete(variable);
-    }
-  }
-  function shape(node) {
-    switch (node?.type) {
-      case "AwaitExpression":
-        return shape(node.argument);
-      case "ChainExpression":
-      case "TSNonNullExpression":
-        return shape(node.expression);
-      case "TSAsExpression":
-      case "TSSatisfiesExpression":
-        return typeShape(node.typeAnnotation) ?? shape(node.expression);
-      case "NewExpression":
-        return serverClasses.test(originName(sourceCode, node.callee) ?? "")
-          ? SERVER
-          : undefined;
-      case "Identifier":
-        return variableShape(node);
-      case "MemberExpression":
-        return node.computed
-          ? undefined
-          : shape(node.object)?.property?.(node.property.name);
-      case "ObjectExpression":
-        return {
-          property: (name) =>
-            shape(
-              node.properties.find(
-                (p) =>
-                  p.type === "Property" && !p.computed && p.key.name === name
-              )?.value
-            ),
-        };
-      case "CallExpression": {
-        const { callee } = node;
-        if (serverMakers.test(originName(sourceCode, callee) ?? ""))
-          return SERVER;
-        if (callee.type === "Identifier") {
-          const local = localFunction(callee, sourceCode);
-          if (!local || visiting.has(local.fn)) return undefined;
-          visiting.add(local.fn);
-          try {
-            return returnedShape(local.fn);
-          } finally {
-            visiting.delete(local.fn);
-          }
-        }
-        return arrayCopies.has(methodOf(node))
-          ? shape(callee.object)
-          : undefined;
-      }
-      default:
-        return undefined;
-    }
-  }
-  return shape;
-}
-
 function dropsCloseError(callback, resolver, sourceCode) {
   if (callback.type === "Identifier")
     return resolver.references.some(
@@ -1550,7 +1374,11 @@ function dropsCloseError(callback, resolver, sourceCode) {
   );
 }
 
-/** 같은 파일에서 출처를 확인할 수 없는 서버의 `close` 콜백은 짚지 않는다. */
+/**
+ * net·http·https·tls·http2의 서버는 모두 net.Server의 `close(callback)`를 이어받아 닫기 실패를 콜백의 첫 인수로 알린다. 부른 `close`의
+ * 선언이 그것인지로 보므로 서버를 어디서 받았는지는 상관없고, 형이 `any`인 값은 알 수 없어 짚지 않는다.
+ */
+const nodeServerFile = /[\\/]node_modules[\\/]@types[\\/]node[\\/]net\.d\.ts$/;
 const noIgnoredCloseError = {
   meta: {
     /** @type {"problem"} */
@@ -1558,6 +1386,7 @@ const noIgnoredCloseError = {
     docs: {
       description:
         "disallow fulfilling a Promise with the error of a Node server's close in tests",
+      requiresTypeChecking: true,
     },
     schema: [],
     messages: {
@@ -1567,20 +1396,32 @@ const noIgnoredCloseError = {
   },
   create(context) {
     const { sourceCode } = context;
-    const shape = serverShapes(sourceCode);
+    const services = sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("tests/no-ignored-close-error");
+    const checker = services.program.getTypeChecker();
+    const closesNodeServer = (call) => {
+      const method = checker.getResolvedSignature(
+        services.esTreeNodeToTSNodeMap.get(call)
+      )?.declaration;
+      return (
+        declaredIn(method, nodeServerFile) &&
+        ts.isClassLike(method.parent) &&
+        method.parent.name?.text === "Server"
+      );
+    };
     return {
       CallExpression(call) {
         if (methodOf(call) !== "close" || call.arguments.length !== 1) return;
         const executor = enclosingExecutor(call, sourceCode);
-        if (!executor || bindingOf(sourceCode, executor.parent.callee)) return;
-        const [resolve] = executor.params;
+        const resolve = executor?.params[0];
         if (resolve?.type !== "Identifier") return;
         const [resolver] = sourceCode
           .getDeclaredVariables(executor)
           .filter((variable) => variable.name === resolve.name);
         if (
           dropsCloseError(call.arguments[0], resolver, sourceCode) &&
-          shape(call.callee.object) === SERVER
+          closesNodeServer(call)
         )
           context.report({ node: call, messageId: "dropped" });
       },

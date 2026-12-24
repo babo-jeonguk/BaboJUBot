@@ -1832,80 +1832,69 @@ test("test code may pass over a finished process by its error code", async () =>
 });
 
 const closeErrorRules = ["tests/no-ignored-close-error"];
-const typedPlaces = testPlaces.filter((place) => place.endsWith(".ts"));
 
 test("test code may not fulfil a Promise with the error of a Node server's close", async () => {
-  /** @type {Record<string, [string, readonly string[], number?]>} */
+  const dropped = diagnostic("tests/no-ignored-close-error", "dropped");
+  /** @type {Record<string, [code: string, places?: readonly string[], count?: number]>} */
   const shapes = {
     // 열리지 않았거나 이미 닫힌 서버면 오류 객체로 이행한다.
     "resolve given to close": [
-      `import { createServer } from "node:net";\nconst server = createServer();\nonTestFinished(() => new Promise((resolve) => server.close(resolve)));\n`,
-      testPlaces,
+      `import { createServer } from "node:net";\nconst server = createServer();\nawait new Promise((resolve) => server.close(resolve));\n`,
     ],
     "a callback that drops the error": [
       `import http from "node:http";\nconst server = http.createServer();\nawait new Promise((r) => server.close(() => r()));\n`,
-      testPlaces,
     ],
-    "a server a same-file function returns": [
+    "a server a function returns": [
       `import http from "node:http";\nasync function occupy() {\n  const server = http.createServer();\n  return { server };\n}\nconst listener = await occupy();\nawait new Promise((resolve) => listener.server.close(resolve));\n`,
-      testPlaces,
-    ],
-    "a parameter typed as a server": [
-      `import net from "node:net";\nexport const closing = (probe: net.Server) =>\n  new Promise<void>((resolve) => probe.close(() => resolve()));\n`,
-      typedPlaces,
     ],
     // net.Server를 이어받는 다른 서버 모듈(tls·http2)도 같은 close 계약이다.
     "a tls server": [
       `import tls from "node:tls";\nconst server = tls.createServer({});\nawait new Promise((resolve) => server.close(resolve));\n`,
-      testPlaces,
     ],
     "a renamed http2 server": [
       `import { createSecureServer as secure } from "node:http2";\nconst server = secure({});\nawait new Promise((resolve) => server.close(resolve));\n`,
-      testPlaces,
     ],
-    "a parameter typed as a tls server": [
-      `import type { Server } from "node:tls";\nexport const closing = (probe: Server) =>\n  new Promise<void>((resolve) => probe.close(() => resolve()));\n`,
-      typedPlaces,
+    "a parameter typed as a server": [
+      `import net from "node:net";\nexport const closing = (probe: net.Server) =>\n  new Promise<void>((resolve) => probe.close(() => resolve()));\n`,
+      onDiskTypeScript,
     ],
-    "servers from a typed list": [
-      `import http from "node:http";\nimport type { Server } from "node:net";\nconst servers: http.Server[] = [];\nconst wires: { server: Server }[] = [];\nfor (const wire of wires.splice(0)) await new Promise((resolve) => wire.server.close(resolve));\nawait attemptAll(servers.map((server) => () => new Promise((resolve) => server.close(resolve))));\n`,
-      typedPlaces,
+    // 만든 곳이 이 파일에 없어도 같은 판정이다: 획득의 놓기가 받은 서버, 도움이 돌려준 서버.
+    "a server the owner hands to its release": [
+      `import http from "node:http";\nimport { testFolders } from "@babojubot/process/testing";\nconst owner = testFolders({ tier: "quick" });\nowner.acquire(\n  async () => http.createServer(),\n  (created) => new Promise<void>((resolve) => created.close(() => resolve()))\n);\n`,
+      ["packages/db/src/client.test.ts"],
+    ],
+    "servers from typed lists": [
+      `import http from "node:http";\nimport type { Server } from "node:net";\nconst servers: http.Server[] = [];\nconst wires: { server: Server }[] = [];\nfor (const wire of wires.splice(0)) await new Promise((resolve) => wire.server.close(resolve));\nvoid servers.map((server) => () => new Promise((resolve) => server.close(resolve)));\n`,
+      onDiskTypeScript,
       2,
     ],
   };
-  for (const [shape, [code, places, count = 1]] of Object.entries(shapes))
+  for (const [
+    shape,
+    [code, places = onDiskPlaces, count = 1],
+  ] of Object.entries(shapes))
     for (const place of places)
       await reportedAs(
         code,
         place,
         closeErrorRules,
-        times(count, diagnostic("tests/no-ignored-close-error", "dropped")),
+        times(count, dropped),
         `${place}: ${shape}`
       );
-  const typedList = shapes["servers from a typed list"];
-  assert.ok(typedList, "no typed list case");
-  await reportedAs(
-    typedList[0],
-    typedPlaces[0],
-    closeErrorRules,
-    times(2, diagnostic("tests/no-ignored-close-error", "dropped")),
-    "the typed list"
-  );
 });
 
 test("test code may reject with a close error and leave other close callbacks alone", async () => {
   const allowed = [
     `import http from "node:http";\nconst server = http.createServer();\nawait new Promise((resolve, reject) =>\n  server.close((error) => (error ? reject(error) : resolve()))\n);\n`,
     `import http from "node:http";\nconst server = http.createServer();\nawait new Promise((resolve) =>\n  server.close((error) => {\n    if (error) failures.push(error);\n    resolve();\n  })\n);\n`,
-    // 출처를 모르는 값과 성공만 알리는 close(dgram 소켓)는 보지 않는다.
-    `await new Promise((resolve) => watcher.close(resolve));\n`,
+    // Node 서버의 close가 아닌 것: 성공만 알리는 close(dgram 소켓), 이름이 같은 다른 값.
     `import dgram from "node:dgram";\nconst socket = dgram.createSocket("udp4");\nawait new Promise((resolve) => socket.close(resolve));\n`,
-    `const tls = { createServer: () => watcher };\nconst server = tls.createServer();\nawait new Promise((resolve) => server.close(resolve));\n`,
+    `const watcher = { close: (done) => done() };\nconst tls = { createServer: () => watcher };\nconst server = tls.createServer();\nawait new Promise((resolve) => server.close(resolve));\n`,
   ];
   for (const code of allowed)
-    for (const place of testPlaces)
+    for (const place of onDiskPlaces)
       assert.deepEqual(
-        await lint(code, place, closeErrorRules),
+        await idsOf(code, place, closeErrorRules),
         [],
         `${place}: ${code}`
       );
@@ -4119,24 +4108,6 @@ const originCases = [
       "정리 동사 이름(remove…)으로 알아보는 휴리스틱이 같은 이름의 지역 함수도 정리로 본다(출처 판정은 그 위에 덧붙인다).",
   },
   ...[
-    { module: "node:http", path: ["createServer"] },
-    { module: "node:tls", path: ["createServer"] },
-    { module: "node:http2", path: ["createSecureServer"] },
-  ].map((value) => ({
-    rule: "tests/no-ignored-close-error",
-    id: diagnostic("tests/no-ignored-close-error", "dropped"),
-    value,
-    use: (r) =>
-      `const server = ${r}();\nawait new Promise((resolve) => server.close(resolve));\n`,
-  })),
-  {
-    rule: "tests/no-ignored-close-error",
-    id: diagnostic("tests/no-ignored-close-error", "dropped"),
-    value: { module: "node:net", path: ["Server"] },
-    use: (r) =>
-      `const server = new ${r}();\nawait new Promise((resolve) => server.close(resolve));\n`,
-  },
-  ...[
     { global: "it", path: ["fails"] },
     { module: "vitest", path: ["it", "fails"] },
     { module: "vitest", path: ["test", "fails"] },
@@ -5580,6 +5551,7 @@ test("a sample lint cannot parse fails with the file, the place and the parser's
 // 형으로 판정하는 규칙은 형 정보 없이 돌면 판정하지 않고 통과시키는 대신 멈춘다. 자리는 그 규칙이 걸리는 디스크의 시험 파일이다.
 const typeJudgedRules = {
   "tests/no-monkey-patch": patchPlace,
+  "tests/no-ignored-close-error": "packages/db/src/client.test.ts",
   "tests/no-skipped-cleanup": "packages/db/src/client.test.ts",
   "tests/no-dropped-handler-errors": "apps/web/e2e/home.spec.ts",
   "tests/no-page-wide-locator": "apps/web/e2e/home.spec.ts",

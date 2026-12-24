@@ -402,7 +402,9 @@ it("connects through a tiered owner and fails an unanswered CONNECT with its sta
       (created, deadline) => {
         for (const tunnel of tunnels) tunnel.destroy();
         return deadline.within(
-          new Promise<void>((resolve) => created.close(() => resolve())),
+          new Promise<void>((resolve, reject) =>
+            created.close((error) => (error ? reject(error) : resolve()))
+          ),
           "CLOSABLE_CLOSE"
         );
       },
