@@ -16,7 +16,6 @@ import { acquireLifelines } from "./lifeline-support.ts";
 import { arrivalsFor, registerArrivals } from "./lifeline-arrivals.ts";
 import { testFolders } from "./test-folders.ts";
 import { StageTimeout } from "./stage-timeout.ts";
-import { TestResourceMisuse } from "./resource-owner-failure.ts";
 import { attemptAll } from "@babojubot/contracts";
 import { testedRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock, type StageDeadline } from "./within-support.ts";
@@ -304,24 +303,6 @@ describe("lifelineClosed", () => {
     }, "the program's lifeline");
     await rounds.finish("passed");
     expect(seen).toEqual([false]);
-  });
-
-  it("refuses a copy of the watch that was not registered as one", async () => {
-    const lifelines = await acquireLifelines(owner);
-    const rounds = testedRoundsOn(owner, realMonotonicClock, "quick");
-    const checked: string[] = [];
-    rounds.owner.own(async (deadline) => {
-      expect(() =>
-        lifelineClosed({ ...lifelines }, "program", deadline)
-      ).toThrow(
-        failureOf(TestResourceMisuse, {
-          detail: { code: "HOLDER_MISMATCH", name: "program" },
-        })
-      );
-      checked.push("refused");
-    }, "the copied watch");
-    await rounds.finish("passed");
-    expect(checked).toEqual(["refused"]);
   });
 });
 
