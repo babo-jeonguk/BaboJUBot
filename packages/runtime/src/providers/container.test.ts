@@ -965,7 +965,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
     // The stop timer (2 s after cancel) is on the test clock, so the program ends before it by state, not a race.
     // Once the program ends, the run takes the relay back and stops the tree at once; nothing waits on the clock.
     const clock = manualClock();
-    const { run: started, finished: running } = providers.ownRunInStages(
+    const { run: started, finished } = providers.ownRunInStages(
       () =>
         startProcess({
           clock,
@@ -990,7 +990,6 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       // 취소 뒤 끄기 타이머는 시험 시계 위라, 정리는 그 타이머까지 시계를 옮긴다.
       clock
     );
-    const finished = running;
 
     await folders.step("CONTAINER_CLOCK", () => clock.whenScheduled(2_000));
     expect(clock.scheduled()).toEqual([2_000]);
