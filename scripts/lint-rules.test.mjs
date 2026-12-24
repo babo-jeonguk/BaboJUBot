@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
+import { ownedTest } from "@babojubot/process/owned-test";
 import { ESLint } from "eslint";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -34,6 +35,12 @@ const repository = path.resolve(
 const lint = ruleLinter(repository);
 const configured = new ESLint({ cwd: repository });
 const { idsOf, reportedAs } = lintIdentifiers(lint);
+
+/** 저장소의 소스 파일 하나의 지금 내용. */
+const sourceOf = (owner, file) =>
+  owner.step("SCRIPT_SOURCE_READ", () =>
+    readFile(path.join(repository, file), "utf8")
+  );
 
 const testPlaces = Object.freeze([
   "apps/server/test/lint-sample.test.ts",
@@ -1705,18 +1712,22 @@ test("test code may not register a runner's cleanup hook", async () => {
       );
 });
 
-test("only the adapter that closes the owner's round registers a cleanup hook", async () => {
-  // 형 정보는 마지막으로 검사한 글을 그 파일의 내용으로 삼으므로, 다른 시험이 가져오는 이 파일에는 실제 내용을 준다.
-  const adapter = "packages/process/src/test-folders.ts";
-  const code = await readFile(path.join(repository, adapter), "utf8");
-  await reportedAs(code, adapter, skippedCleanupRules, []);
-  await reportedAs(
-    code,
-    "packages/db/src/client.test.ts",
-    skippedCleanupRules,
-    [registration]
-  );
-});
+ownedTest(
+  "only the adapter that closes the owner's round registers a cleanup hook",
+  "quick",
+  async (owner) => {
+    // 형 정보는 마지막으로 검사한 글을 그 파일의 내용으로 삼으므로, 다른 시험이 가져오는 이 파일에는 실제 내용을 준다.
+    const adapter = "packages/process/src/test-folders.ts";
+    const code = await sourceOf(owner, adapter);
+    await reportedAs(code, adapter, skippedCleanupRules, []);
+    await reportedAs(
+      code,
+      "packages/db/src/client.test.ts",
+      skippedCleanupRules,
+      [registration]
+    );
+  }
+);
 
 const fixtureOf = (body) =>
   `import { test as base } from "@playwright/test";\nexport const test = base.extend({\n  servers: async ({ page }, use) => {\n    await use(page);\n${body}  },\n});\n`;
@@ -2178,6 +2189,8 @@ test("test code may not pass state from one test to another", async () => {
     "a describe-level value": `describe("outbox", () => {\n  let claim;\n  it("claims", async () => {\n    claim = await claimOne();\n  });\n  it("settles", async () => {\n    await settle(claim);\n  });\n});\n`,
     "a value that a beforeAll prepared and a test replaces": `let server;\nbeforeAll(async () => {\n  server = await start();\n});\nit("restarts", async () => {\n  server = await restart(server);\n});\nit("reads", async () => {\n  expect(await server.get()).toBe(1);\n});\n`,
     "test.each": `let last;\ntest.each([1, 2])("stores %s", async (n) => {\n  last = await store(n);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n`,
+    "a conditional test": `import { test } from "vitest";\nlet last;\ntest.skipIf(windows)("stores", async () => {\n  last = await store(1);\n});\ntest("reads", () => {\n  expect(last).toBe(1);\n});\n`,
+    "a test with options after its body": `import { ownedTest } from "@babojubot/process/owned-test";\nlet last;\nownedTest("stores", "quick", async () => {\n  last = await store(1);\n}, { skip: false });\ntest("reads", () => {\n  expect(last).toBe(1);\n});\n`,
     "a tagged-template test.each":
       'let last;\ntest.each`\n  n\n  ${1}\n`("stores $n", async ({ n }) => {\n  last = await store(n);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n',
     "test.for": `let last;\ntest.for([1, 2])("stores %s", async (n) => {\n  last = await store(n);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n`,
@@ -4556,12 +4569,16 @@ for (const [shape, code] of Object.entries(callContextShapes))
       );
   });
 
-test("the shared call-arming helper is the one place that holds a call's context", async () => {
-  const helper = "packages/process/src/call-arming-support.ts";
-  const code = await readFile(path.join(repository, helper), "utf8");
-  assert.match(code, /AsyncLocalStorage/);
-  assert.deepEqual(await callContextMessages(code, helper), []);
-});
+ownedTest(
+  "the shared call-arming helper is the one place that holds a call's context",
+  "quick",
+  async (owner) => {
+    const helper = "packages/process/src/call-arming-support.ts";
+    const code = await sourceOf(owner, helper);
+    assert.match(code, /AsyncLocalStorage/);
+    assert.deepEqual(await callContextMessages(code, helper), []);
+  }
+);
 
 /** 모듈 const 하나(`declaration`)를 대역이 await 뒤에 읽는(`use`) 파일. */
 const constRead = (declaration, use) =>
@@ -5684,6 +5701,136 @@ test("the repository config applies the existsSync rule to every test file", asy
     ".agents/scripts/run-worker.test.ts",
   ])
     await reportedAs(code, place, existsRule, [existsCall], place);
+});
+
+// 시험 본문이 맨손으로 기다리는 파일 일은 끝나지 않으면 부른 줄 없이 러너의 상한에서 멈추고, 정리가 그 일을 앞지른다.
+const bareFileRule = ["tests/no-bare-file-call"];
+const bareFileCall = diagnostic("tests/no-bare-file-call", "bareFileCall");
+const vitestIt = `import { it, expect } from "vitest";\n`;
+const readImport = `import { readFile } from "node:fs/promises";\n`;
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const bareFileShapes = {
+  "a renamed import": [
+    `${vitestIt}import { readFile as read } from "fs/promises";\nit("a", async () => {\n  await read("f");\n});\n`,
+    [bareFileCall],
+  ],
+  "a namespace import's member": [
+    `${vitestIt}import * as files from "node:fs/promises";\nit("a", async () => {\n  await files.mkdir("d");\n});\n`,
+    [bareFileCall],
+  ],
+  "a default import's member": [
+    `${vitestIt}import files from "node:fs/promises";\nit("a", async () => {\n  await files.stat("f");\n});\n`,
+    [bareFileCall],
+  ],
+  "a member of fs.promises": [
+    `${vitestIt}import fs from "node:fs";\nit("a", async () => {\n  await fs.promises.stat("f");\n});\n`,
+    [bareFileCall],
+  ],
+  "a body of it.each": [
+    `${vitestIt}${readImport}it.each([1, 2])("%s", async (n) => {\n  await readFile(String(n));\n});\n`,
+    [bareFileCall],
+  ],
+  "a body of it.skipIf": [
+    `${vitestIt}${readImport}it.skipIf(process.platform === "win32")("a", async () => {\n  await readFile("f");\n});\n`,
+    [bareFileCall],
+  ],
+  "a body of it.runIf().each": [
+    `${vitestIt}${readImport}it.runIf(process.env.DISK).each([1])("%s", async () => {\n  await readFile("f");\n});\n`,
+    [bareFileCall],
+  ],
+  "a body with options after it": [
+    `${vitestIt}${readImport}it("a", async () => {\n  await readFile("f");\n}, 1000);\n`,
+    [bareFileCall],
+  ],
+  "a call the body returns": [
+    `${vitestIt}${readImport}it("a", () => readFile("f"));\n`,
+    [bareFileCall],
+  ],
+  "calls in an array": [
+    `${vitestIt}${readImport}it("a", async () => {\n  await Promise.all([readFile("f"), readFile("g")]);\n});\n`,
+    [bareFileCall, bareFileCall],
+  ],
+  "a call in an assertion": [
+    `${vitestIt}${readImport}it("a", async () => {\n  await expect(readFile("f")).rejects.toThrow();\n});\n`,
+    [bareFileCall],
+  ],
+  "a call started before its wait": [
+    `${vitestIt}${readImport}it("a", async () => {\n  const text = readFile("f", "utf8");\n  await owner.step("FILES", () => text);\n});\n`,
+    [bareFileCall],
+  ],
+  "a call with a handler": [
+    `${vitestIt}${readImport}it("a", async () => {\n  await readFile("f").then(String, String);\n});\n`,
+    [bareFileCall],
+  ],
+  "an owned test's body": [
+    `import { ownedTest } from "@babojubot/process/owned-test";\n${readImport}ownedTest("a", "quick", async () => {\n  await readFile("f");\n});\n`,
+    [bareFileCall],
+  ],
+  "a node:test body": [
+    `import { test } from "node:test";\n${readImport}test("a", async () => {\n  await readFile("f");\n});\n`,
+    [bareFileCall],
+  ],
+  "a Playwright body": [
+    `import { test } from "@playwright/test";\n${readImport}test("a", async () => {\n  await readFile("f");\n});\n`,
+    [bareFileCall],
+  ],
+  "a hook before each test": [
+    `import { beforeEach } from "vitest";\n${readImport}beforeEach(async () => {\n  await readFile("f");\n});\n`,
+    [bareFileCall],
+  ],
+  "a hook around the whole file": [
+    `import { afterAll, beforeAll } from "vitest";\n${readImport}beforeAll(async () => {\n  await readFile("f");\n});\nafterAll(() => readFile("f"));\n`,
+    [bareFileCall, bareFileCall],
+  ],
+  "a hook of the test function": [
+    `import { test } from "@playwright/test";\n${readImport}test.beforeAll(async () => {\n  await readFile("f");\n});\n`,
+    [bareFileCall],
+  ],
+  "a function of the same name from another module": [
+    `${vitestIt}import { readFile } from "./files.ts";\nit("a", async () => {\n  await readFile("f");\n});\n`,
+    [],
+  ],
+  "a parameter that shadows the import": [
+    `${vitestIt}${readImport}use(readFile);\nit.each([async () => "x"])("a", async (readFile) => {\n  await readFile("f");\n});\n`,
+    [],
+  ],
+  "work handed to an owner to run": [
+    `${vitestIt}${readImport}it("a", async () => {\n  await owner.step("FILES", () => readFile("f"));\n});\n`,
+    [],
+  ],
+  "a double the test hands to the product": [
+    `${vitestIt}${readImport}it("a", async () => {\n  await run({ read: (file) => readFile(file) });\n});\n`,
+    [],
+  ],
+  "a helper inside the body": [
+    `${vitestIt}${readImport}it("a", async () => {\n  const read = () => readFile("f");\n  await owner.step("FILES", read);\n});\n`,
+    [],
+  ],
+  "a function declared inside the body": [
+    `${vitestIt}${readImport}it("a", async () => {\n  async function read() {\n    await readFile("f");\n  }\n  await owner.step("FILES", read);\n});\n`,
+    [],
+  ],
+  "a synchronous file call": [
+    `${vitestIt}import { readFileSync } from "node:fs";\nit("a", () => {\n  readFileSync("f");\n});\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(bareFileShapes))
+  test(`the bare file call rule judges ${shape}`, async () => {
+    await reportedAs(code, ownedShapePlace, bareFileRule, expected, shape);
+  });
+
+test("the repository config applies the bare file call rule to every test file", async () => {
+  const [code] = bareFileShapes["a node:test body"];
+  for (const place of [
+    "packages/runtime/src/providers/container.test.ts",
+    "apps/server/test/support.test.ts",
+    "apps/web/e2e/support/server-process.spec.ts",
+    "scripts/live/chaos-run.test.mjs",
+    ".agents/scripts/run-worker.test.ts",
+  ])
+    await reportedAs(code, place, bareFileRule, [bareFileCall], place);
 });
 
 // 폴더 감시는 감시가 시작되기 전의 변화를 놓칠 수 있어, 시험과 가짜 프로그램은 연결이나 명시적 신호로 맞춘다.

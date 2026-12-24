@@ -157,7 +157,7 @@ const windows = process.platform === "win32";
 const organizationId = "0b7f3c1e-0000-4000-8000-000000000002";
 
 /** 로그인 자리가 조직 폴더 안 폴더 두 칸 아래에 있는 연결(Antigravity와 같은 모양). */
-const nested: FileLoginShape = {
+const nested: FileLoginShape = Object.freeze({
   label: "Nested",
   loginFile: path.join(".gemini", "antigravity-cli", "token"),
   contents: (token) => JSON.stringify({ token }),
@@ -165,7 +165,7 @@ const nested: FileLoginShape = {
     const text = await readRegularFile(file);
     return text !== undefined && text === JSON.stringify({ token: "" });
   },
-};
+});
 
 // 조직 제품 폴더는 그 조직의 모든 컨테이너에 쓰기로 들어간다. 다른 실행 시도의 컨테이너가 로그인 자리로 가는 폴더를
 // 연결의 로그인 전용 폴더를 가리키는 링크로 바꿔도, 서버가 자리 표시를 두면서 그 링크를 따라가 원본 로그인을 지우거나

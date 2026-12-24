@@ -1475,17 +1475,25 @@ const caseModifiers = new Set([
   "sequential",
   "todo",
 ]);
+/** 부른 결과가 여전히 본문을 받는 시험 함수인 수식어: 표 돌리기, 조건 건너뜀, 실행 방식. */
+const bodyModifiers = new Set([
+  ...caseModifiers,
+  "each()",
+  "for()",
+  "skipIf()",
+  "runIf()",
+]);
+
+/** 시험이나 hook에 넘긴 본문. 본문 뒤에는 시한 같은 선택 값이 올 수 있다. */
+const callbackArgument = (call) => call.arguments.findLast(isFunction);
 
 function testBody(call, sourceCode) {
   const origin = originOf(sourceCode.getScope(call.callee), call.callee);
   if (!origin) return undefined;
   let { path } = origin;
-  if (path.at(-1) === "each()" || path.at(-1) === "for()")
-    path = path.slice(0, -1);
-  while (caseModifiers.has(path.at(-1))) path = path.slice(0, -1);
+  while (bodyModifiers.has(path.at(-1))) path = path.slice(0, -1);
   if (!isTestOrigin({ ...origin, path }, true)) return undefined;
-  const body = call.arguments.at(-1);
-  return isFunction(body) ? body : undefined;
+  return callbackArgument(call);
 }
 
 const groupNames = new Set(["describe", "suite"]);
@@ -1502,16 +1510,8 @@ function isTestOrGroup(origin) {
   );
 }
 
-// 제목 인자 앞에 오는 수식어: 표 돌리기, 조건 건너뜀, 실행 방식.
-const titleModifiers = new Set([
-  ...caseModifiers,
-  "each()",
-  "for()",
-  "skipIf()",
-  "runIf()",
-  "serial",
-  "parallel",
-]);
+// 제목 인자 앞에 오는 수식어. 묶음의 실행 방식(`describe.serial`)도 제목을 받는다.
+const titleModifiers = new Set([...bodyModifiers, "serial", "parallel"]);
 
 // 보간 자리를 공백으로 이어 읽어 보간이 낸 번호(`#${n}`)는 보지 못하고, 보간된 저장소 이름 뒤의 `#`번호는 다른 저장소의 이슈라도 이력으로 본다.
 // 문자열 이어붙임·변수로 넘긴 제목·`test.skip` 사유 글은 보지 않는다.
@@ -1706,17 +1706,13 @@ const noStaticImportInSetup = {
 };
 
 const perTestHookNames = new Set(["beforeEach", "afterEach"]);
-function perTestHook(call, sourceCode) {
-  if (
-    !hookOf(
-      originOf(sourceCode.getScope(call.callee), call.callee),
-      perTestHookNames
-    )
-  )
-    return undefined;
-  const body = call.arguments.at(-1);
-  return isFunction(body) ? body : undefined;
-}
+const hookBody = (call, sourceCode, names) =>
+  hookOf(originOf(sourceCode.getScope(call.callee), call.callee), names) ===
+  undefined
+    ? undefined
+    : callbackArgument(call);
+const perTestHook = (call, sourceCode) =>
+  hookBody(call, sourceCode, perTestHookNames);
 
 function enclosingTestBody(node, bodies) {
   for (let parent = node.parent; parent; parent = parent.parent)
@@ -5469,6 +5465,45 @@ const noRequestInUiPoll = {
   },
 };
 
+const noBareFileCall = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow awaiting node:fs/promises directly in a test or hook body; the test's owner runs the file work in a step",
+    },
+    schema: [],
+    messages: {
+      bareFileCall:
+        '시험이나 hook의 본문이 파일 일을 직접 부릅니다. 끝나지 않으면 어디서 멈췄는지 모른 채 러너의 상한까지 기다리고, 정리가 아직 도는 일을 앞질러 폴더를 지웁니다. 시험 소유자의 단계 안에서 시작하고 기다리세요(`owner.step("…", () => readFile(…))`).',
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const bodies = new Set();
+    return {
+      CallExpression(node) {
+        const body =
+          testBody(node, sourceCode) ??
+          hookBody(node, sourceCode, setupHookNames);
+        if (body) bodies.add(body);
+        const origin = originOf(sourceCode.getScope(node.callee), node.callee);
+        if (origin?.module !== "fs/promises" || origin.path.length !== 1)
+          return;
+        // 본문 안의 다른 함수(소유자에 맡긴 일, 대역, 도움)는 부르는 쪽이 소유한다.
+        const nearest = sourceCode
+          .getAncestors(node)
+          .findLast(
+            (at) => isFunction(at) || at.type === "FunctionDeclaration"
+          );
+        if (bodies.has(nearest))
+          context.report({ node, messageId: "bareFileCall" });
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "babojubot-tests" },
   rules: {
@@ -5502,5 +5537,6 @@ export default {
     "no-file-watch": noFileWatch,
     "no-unsignalled-fetch": noUnsignalledFetch,
     "no-bare-schedule-wait": noBareScheduleWait,
+    "no-bare-file-call": noBareFileCall,
   },
 };

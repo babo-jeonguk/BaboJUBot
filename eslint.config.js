@@ -397,6 +397,7 @@ export default defineConfig([
       "tests/no-process-env-change": "error",
       "tests/no-state-between-tests": "error",
       "tests/no-exists-sync": "error",
+      "tests/no-bare-file-call": "error",
       "no-restricted-syntax": [
         "error",
         ...Object.values(restrictedSyntax.testFolders),
