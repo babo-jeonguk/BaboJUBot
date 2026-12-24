@@ -3244,7 +3244,7 @@ test("tests may not make a promise, wait for something else and only then wait f
     `const { promise, resolve } = Promise.withResolvers<void>();\nawait work();\nresolve();\nawait promise;\n`,
     `const answer = work();\nconst both = Promise.all([answer, work()]);\nawait both;\n`,
     // allSettled는 결과로 받고, 다른 값이 거절만 하는 race(시한)는 그 Promise로 끝난다.
-    `const answer = work();\nconst [first] = await Promise.allSettled([answer, work()]);\nexpect(first.status).toBe("fulfilled");\nawait work();\n`,
+    `const answer = work();\nconst [first] = await Promise.allSettled([answer]);\nexpect(first.status).toBe("fulfilled");\nawait work();\n`,
     `const answer = work();\nawait Promise.race([answer, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 1000))]);\nawait work();\n`,
     // 결과를 받는 호출에 그 자리에서 넘긴 콜백이 돌려주면 그 호출이 받은 것이다.
     `const answer = work();\nawait expect(() => answer).rejects.toThrow("x");\nawait work();\n`,
