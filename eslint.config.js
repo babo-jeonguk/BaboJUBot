@@ -192,7 +192,10 @@ const runtimeLaunchOptions = {
   ownLauncher: "packages/runtime/src/providers/start-process",
 };
 
-/** @returns {import("eslint").Linter.Config} */
+/**
+ * 알려진 한계: 소유 모듈이 실행 인자를 그대로 넘기는 함수를 내보내는 것은 문법으로 가를 수 없어 리뷰가 본다.
+ * @returns {import("eslint").Linter.Config}
+ */
 function launchBoundary(files, owners, options, syntax) {
   return {
     files,
