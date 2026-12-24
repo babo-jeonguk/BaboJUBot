@@ -159,17 +159,19 @@ ownedTest(
   }
 );
 
-/** `reached`가 끝나지 않는 일이 시작됐음을 알린 뒤 시계로 상한을 지나게 하고, 그 확인의 거절을 받는다. */
-async function timedOut(owner, clock, run, reached, ms) {
+/**
+ * 끝나지 않는 일이 `held`에 닿고 그 상한 타이머가 걸리면 `beforeLimit`으로 그때까지의 일을 본 뒤 시계로 상한을 지나게 하고, 그 확인의
+ * 거절을 받는다. 확인이 먼저 끝나면 그 끝으로 바로 실패한다.
+ */
+async function timedOut(owner, clock, run, held, ms, beforeLimit) {
   const checking = owner.acquire(run, "ends by itself", "the check");
-  await owner.wait(
-    owner.observe(reached, "the call that does not end"),
-    "CHECK_SERVER_CALL"
-  );
+  await owner.wait(held.arrived, "CHECK_SERVER_CALL", { unless: checking });
   await owner.wait(
     owner.observe(clock.whenScheduled(ms), "the time limit"),
-    "FAKE_TIMER_SET"
+    "FAKE_TIMER_SET",
+    { unless: checking }
   );
+  beforeLimit();
   clock.advance(ms);
   return owner.rejection(checking, "CHECK_SERVER_REFUSED");
 }
@@ -181,8 +183,6 @@ ownedTest(
     const { closed, opened, options } = resources([], owner);
     const clock = manualClock();
     const starting = owner.gate();
-    /** @type {PromiseWithResolvers<void>} */
-    const called = Promise.withResolvers();
     const failure = await timedOut(
       owner,
       clock,
@@ -193,15 +193,15 @@ ownedTest(
             timers: clock,
             startServer: async (started) => {
               const server = await options.startServer(started);
-              called.resolve();
               await starting.wait(neverAborted);
               return server;
             },
           },
           () => assert.fail("the check ran without a server")
         ),
-      called.promise,
-      checkStartMs
+      starting,
+      checkStartMs,
+      () => assert.deepEqual(closed, [])
     );
     assert.ok(failure instanceof CheckServerTimeout, String(failure));
     assert.deepEqual(
@@ -221,8 +221,6 @@ ownedTest(
     const { closed, opened, options } = resources([], owner);
     const clock = manualClock();
     const closing = owner.gate();
-    /** @type {PromiseWithResolvers<void>} */
-    const called = Promise.withResolvers();
     const failure = await timedOut(
       owner,
       clock,
@@ -236,7 +234,6 @@ ownedTest(
               return {
                 close: async () => {
                   await server.close();
-                  called.resolve();
                   await closing.wait(neverAborted);
                 },
               };
@@ -244,8 +241,9 @@ ownedTest(
           },
           () => "checked"
         ),
-      called.promise,
-      checkCloseMs
+      closing,
+      checkCloseMs,
+      () => assert.deepEqual(closed, ["server"])
     );
     assert.ok(failure instanceof CheckServerTimeout, String(failure));
     assert.deepEqual(
