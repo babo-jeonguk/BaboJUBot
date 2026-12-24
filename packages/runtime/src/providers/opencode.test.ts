@@ -1402,10 +1402,10 @@ describe("the OpenCode simulator's request contract", () => {
             failure instanceof TestResourceFailure &&
             failure.detail.code === "ENDED_BEFORE_ARRIVAL"
           )
-            throw new ReadyLineFailure({
-              code: "EXITED",
-              shown: String(addressLine),
-            });
+            throw new ReadyLineFailure(
+              { code: "EXITED", shown: String(addressLine) },
+              { cause: failure }
+            );
           throw failure;
         }
       )

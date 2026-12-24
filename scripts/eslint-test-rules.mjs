@@ -2645,22 +2645,74 @@ function judgedOnly(identifier) {
   return false;
 }
 
+/** 다른 오류의 글이나 조건으로만 쓰면 원인이 남지 않는다. 다른 호출이 바꾼 값은 `cause`로 줄 때만 원인으로 본다. */
+function handsErrorOn(identifier, sourceCode) {
+  if (judgedOnly(identifier) || onlyLogged(identifier, sourceCode))
+    return false;
+  let converted = false;
+  for (
+    let child = identifier, parent = child.parent;
+    parent;
+    child = parent, parent = parent.parent
+  ) {
+    switch (parent.type) {
+      case "MemberExpression":
+        if (parent.object === child) return false;
+        break;
+      case "TemplateLiteral":
+      case "BinaryExpression":
+      case "UnaryExpression":
+        return false;
+      case "ConditionalExpression":
+        if (parent.test === child) return false;
+        break;
+      case "CallExpression":
+        converted = true;
+        break;
+      case "Property":
+        if (keyName(parent) === "cause") return true;
+        break;
+      case "NewExpression":
+        if (converted) return false;
+        break;
+      default:
+        if (/(Statement|Declaration)$/.test(parent.type)) return true;
+    }
+  }
+  return false;
+}
+
+/** 던지는 오류나, 던지기 밖에서 모으거나 감싼 값에 받은 오류가 남아야 한다. */
+function losesCause(handler, throws, sourceCode) {
+  const kept = (errorVariable(handler, sourceCode)?.references ?? [])
+    .map(({ identifier }) => identifier)
+    .filter((identifier) => handsErrorOn(identifier, sourceCode));
+  const inThrow = (identifier) =>
+    throws.some((statement) => contains(statement, identifier));
+  return (
+    !kept.some((identifier) => !inThrow(identifier)) &&
+    throws.some(
+      (statement) => !kept.some((identifier) => contains(statement, identifier))
+    )
+  );
+}
+
 /**
- * `"ignored"`: 받은 오류를 보지 않고 정상으로 끝날 수 있다(던지지 않으면서 오류를 조건으로만 묻는 처리기 포함).
- * `"unknown"`: 다시 던지는 처리기가 아는 모양이 아니다.
- * undefined: 거절을 이행으로 바꾸지 않는다. 모든 길에서 던지면 오류를 읽지 않아도 그렇다.
+ * `"ignored"`: 받은 오류를 보지 않고 정상으로 끝날 수 있다(오류를 조건으로만 묻는 처리기 포함). `"replaced"`: 늘 던지지만 받은 오류가
+ * 남지 않는다. `"unknown"`: 다시 던지는 모양을 모른다. undefined: 거절을 이행으로 바꾸지 않고 원인도 남긴다.
  */
 function handlerVerdict(handler, sourceCode) {
   const block =
     handler.body.type === "BlockStatement" ? handler.body : undefined;
-  let throws = false;
+  const throws = [];
   if (block)
     walkBody(block, (node) => {
-      if (node.type === "ThrowStatement") throws = true;
+      if (node.type === "ThrowStatement") throws.push(node);
     });
-  if (throws && knownRethrow(handler, block, sourceCode)) return undefined;
+  if (throws.length > 0 && knownRethrow(handler, block, sourceCode))
+    return losesCause(handler, throws, sourceCode) ? "replaced" : undefined;
   if (ignoresError(handler, sourceCode)) return "ignored";
-  if (throws) return "unknown";
+  if (throws.length > 0) return "unknown";
   const reads =
     errorVariable(handler, sourceCode)?.references.map(
       ({ identifier }) => identifier
@@ -2762,16 +2814,24 @@ const noDroppedHandlerErrors = {
   },
 };
 
+const handlerMessages = {
+  ignored: "dropped",
+  unknown: "oneBranch",
+  replaced: "replaced",
+};
+
 const noDroppedRejection = {
   meta: {
     /** @type {"problem"} */
     type: "problem",
     docs: {
       description:
-        "disallow a rejection handler in tests that ends normally without looking at the error it got",
+        "disallow a rejection handler in tests that ends normally without looking at the error it got or throws another error without it",
     },
     schema: [],
     messages: {
+      replaced:
+        "거절 처리기가 받은 오류를 남기지 않고 다른 오류를 던집니다(받지 않거나, 문구·코드만 옮기거나, 로그로만 남긴 경우 포함). 시험은 실패하지만 무엇이 왜 실패했는지가 사라져, 기다린 실패가 아닌 다른 실패도 같은 글로 보입니다. 받은 오류를 그대로 다시 던지거나 새 오류의 `cause`에 넣으세요. 앞서 모은 실패가 있으면 AggregateError에 함께 담습니다.",
       oneBranch:
         '다시 던지는 거절 처리기의 모양을 판정할 수 없습니다. 던지지 않는 길이 받은 오류의 종류를 확인한 길인지 알 수 없어, 그 밖의 거절을 조용히 이행으로 바꿀 수 있습니다. 아는 모양으로 쓰세요: 받은 오류를 그 자리에서 종류(instanceof·판정 호출·code·name)로 확인한 맨 위 if에서만 return하고 마지막 문에서 다시 던지거나(`if (hasErrorCode("ENOENT")(error)) return; throw error;`), 첫 문에서 그 확인의 부정으로 다시 던지세요(`if (!hasErrorCode("ENOENT")(error)) throw error;`).',
       dropped:
@@ -2792,21 +2852,20 @@ const noDroppedRejection = {
           sourceCode
         );
         const verdict = handler && handlerVerdict(handler, sourceCode);
-        if (verdict === "unknown")
-          return context.report({ node, messageId: "oneBranch" });
-        if (verdict !== "ignored") return;
+        if (!verdict) return;
         const promise = node.callee.object;
-        if (promise.type === "Identifier" && returnedAsIs(promise, sourceCode))
+        if (
+          verdict === "ignored" &&
+          promise.type === "Identifier" &&
+          returnedAsIs(promise, sourceCode)
+        )
           return;
-        context.report({ node, messageId: "dropped" });
+        context.report({ node, messageId: handlerMessages[verdict] });
       },
       CatchClause(node) {
         const verdict = handlerVerdict(node, sourceCode);
         if (verdict)
-          context.report({
-            node,
-            messageId: verdict === "unknown" ? "oneBranch" : "dropped",
-          });
+          context.report({ node, messageId: handlerMessages[verdict] });
       },
     };
   },

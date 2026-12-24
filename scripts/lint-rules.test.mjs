@@ -2626,8 +2626,6 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     `declare function hasCode(...codes: string[]): (error: unknown) => boolean;\np.catch((error: unknown) => {\n  if (hasCode("EPERM")((error as Error).cause)) return;\n  throw error;\n});\n`,
     `declare function codeOf(error: unknown): string | undefined;\np.catch((error: unknown) => {\n  if (codeOf(error) === "ESRCH") return;\n  throw error;\n});\n`,
     `export async function read() {\n  for (const _ of [1, 2]) {\n    try {\n      await p;\n    } catch (error) {\n      if (error instanceof TypeError) continue;\n      throw error;\n    }\n  }\n}\n`,
-    // 모든 길에서 던지면 오류를 읽지 않아도 거절을 이행으로 바꾸지 않는다.
-    `p.catch(() => {\n  throw new Error("timed out");\n});\n`,
     `export const outcome = await p.then(\n  () => undefined,\n  (error: unknown) => error\n);\n`,
     // 던지지 않고 처리하는 catch 절은 이 판정이 아니다.
     `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if ((error as { code?: string }).code === "ENOENT") return;\n    throw error;\n  }\n}\n`,
@@ -2648,6 +2646,71 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     for (const place of testPlaces)
       assert.deepEqual(
         await idsOf(droppedHead + code, place, droppedRules),
+        [],
+        `${place}: ${code}`
+      );
+});
+
+test("tests may not throw another error that leaves out the one they caught", async () => {
+  const caught = (body) =>
+    `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n${body}  }\n}\n`;
+  const kinds = `declare function missing(error: unknown): boolean;\ndeclare function codeOf(error: unknown): string;\ndeclare class Failure extends Error {\n  constructor(detail: unknown, options?: ErrorOptions);\n}\n`;
+  const found = {
+    "a catch that takes no error": `p.catch(() => {\n  throw new Error("timed out");\n});\n`,
+    "a then failure handler that takes no error": `p.then(undefined, () => {\n  throw new Error("timed out");\n});\n`,
+    "a catch clause that takes no error": `export async function read() {\n  try {\n    await p;\n  } catch {\n    throw new Error("timed out");\n  }\n}\n`,
+    "a catch clause that takes the error apart": `export async function read() {\n  try {\n    await p;\n  } catch ({ message }) {\n    throw new Error(message);\n  }\n}\n`,
+    "only the text of the error": caught(
+      `    throw new Failure((error as Error).message);\n`
+    ),
+    "the error inside a template": caught(
+      "    throw new Failure(`failed: ${error}`);\n"
+    ),
+    "only what a call reads from the error": caught(
+      `    throw new Failure({ code: codeOf(error) });\n`
+    ),
+    "the error only logged": caught(
+      `    console.warn(error);\n    throw new Failure("failed");\n`
+    ),
+    "one kind replaced before the rest is rethrown": caught(
+      `    if (missing(error)) throw new Failure("missing");\n    throw error;\n`
+    ),
+    "the rest replaced after one kind is passed over": caught(
+      `    if (missing(error)) return;\n    throw new Failure("failed");\n`
+    ),
+  };
+  for (const [shape, code] of Object.entries(found))
+    for (const place of testPlaces)
+      await reportedAs(
+        droppedHead + kinds + code,
+        place,
+        droppedRules,
+        [diagnostic("tests/no-dropped-rejection", "replaced")],
+        `${place}: ${shape}`
+      );
+  const allowed = [
+    caught(`    throw error;\n`),
+    caught(`    throw new Failure(codeOf(error), { cause: error });\n`),
+    caught(`    throw new AggregateError([...failures, error], "failed");\n`),
+    caught(
+      `    failures.push(error);\n    throw new AggregateError(failures);\n`
+    ),
+    caught(
+      `    const wrapped = new Failure("failed", { cause: error });\n    throw wrapped;\n`
+    ),
+    caught(
+      `    if (missing(error)) return;\n    throw new Failure("failed", { cause: error });\n`
+    ),
+    `declare function wrapped(error: unknown): Error;\n${caught(`    throw wrapped(error);\n`)}`,
+    // 안에서 만든 함수가 던지는 것은 이 처리기의 끝이 아니다.
+    caught(
+      `    failures.push(() => {\n      throw new Failure("later");\n    });\n    throw error;\n`
+    ),
+  ];
+  for (const code of allowed)
+    for (const place of testPlaces)
+      assert.deepEqual(
+        await idsOf(droppedHead + kinds + code, place, droppedRules),
         [],
         `${place}: ${code}`
       );
