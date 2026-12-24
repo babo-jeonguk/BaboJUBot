@@ -3,19 +3,22 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { attemptAll } from "@babojubot/contracts";
-import { psField, realClock } from "@babojubot/process";
+import { realClock } from "@babojubot/process";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
+  boundedBy,
   killUnlessGone,
   lifelineHolder,
-  pollFor,
 } from "@babojubot/process/test-cleanup";
 import { exited, ownedSpy, testFolders } from "@babojubot/process/testing";
 import {
   lineMatching,
   loggedCodes,
+  observedProcess,
   OutputLines,
-  stageTierMs,
+  processExited,
+  processRuns,
+  type ObservedProcess,
 } from "@babojubot/process/test-support";
 import { runEndMs, startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
@@ -37,8 +40,6 @@ declare module "@babojubot/process/test-support" {
 
 // 환경을 읽을 수 없게 막은 프로그램(gpg-agent·ssh-agent처럼 PR_SET_DUMPABLE 0)은 표식을 확인할 수 없다.
 // 이 시험이 띄운 그런 프로그램은 같은 시각의 다른 시험 실행 시도에도 그렇게 보이므로, 이 파일은 다른 시험과 겹치지 않게 따로 돈다.
-/** `start`는 알린 때 본 시작 시각(`ps`의 lstart)이다. */
-type Reported = { pid: number; start: string | undefined };
 class HiddenProgramLeft extends Error {
   readonly code = "HIDDEN_PROGRAM_LEFT";
   readonly pid: number;
@@ -47,14 +48,6 @@ class HiddenProgramLeft extends Error {
     this.pid = pid;
   }
 }
-/**
- * 알린 프로그램이 끝났는가. 시작 시각이 알린 때와 다르거나 없으면 끝났고, 같으면 그 프로그램이라 그 상태(거두어진 좀비 포함)를 본다.
- * 시작 시각을 알린 때 읽지 못했으면 고유 신원을 확인하지 못한 것이라 끝났다고 보지 않는다(보수적 미확정).
- */
-const ended = ({ pid, start }: Reported) => {
-  if (start === undefined) return false;
-  return psField(pid, "lstart", stageTierMs.step) !== start || exited(pid);
-};
 vi.mock("@babojubot/process", async (original) =>
   (await import("./test-folders.ts")).owningLaunchTree(await original())
 );
@@ -74,32 +67,28 @@ describe.runIf(process.platform === "linux")(
         folders.make("babojubot-hidden-"),
         "PROCESS_HIDDEN_FOLDER"
       );
-      const reported: Reported[] = [];
+      const reported: ObservedProcess[] = [];
       folders.own(async (deadline) => {
         await attemptAll(
           [...reported].map((item) => async () => {
-            if (item.start === undefined) return;
-            const current = await deadline.within(
-              Promise.resolve().then(() =>
-                psField(item.pid, "lstart", stageTierMs.step)
-              ),
+            const runs = await deadline.within(
+              Promise.resolve().then(() => processRuns(item)),
               "PROCESS_HIDDEN_PS"
             );
-            if (current !== item.start) return;
+            if (!runs) return;
             killUnlessGone(item.pid);
             await deadline.within(
-              pollFor(() => (ended(item) ? true : undefined), {
-                intervalMs: 50,
-                timers: realClock,
-                timeoutMs: deadline.remainingMs(),
+              boundedBy((signal) => processExited(item, signal), {
+                ms: deadline.remainingMs(),
                 expired: () => new HiddenProgramLeft(item.pid),
+                timers: realClock,
               }),
               "PROCESS_HIDDEN_PS"
             );
           })
         );
       }, "the hidden programs the run left");
-      let left: Reported | undefined;
+      let left: ObservedProcess | undefined;
       const run = providers.ownRun(
         () =>
           startProcess({
@@ -127,12 +116,9 @@ setInterval(() => {}, 1000);
             // 대표가 먼저 끝나면 감독 실행기가 남긴 것을 그 전에 끌 수 있어 시작 시각을 읽지 못한다.
             onFrame: async (frame) => {
               const pid = (frame as { hidden: number }).hidden;
-              const item = {
-                pid,
-                start: await folders.step("PROCESS_HIDDEN_PS", async () =>
-                  psField(pid, "lstart", stageTierMs.step)
-                ),
-              };
+              const item = await folders.step("PROCESS_HIDDEN_PS", async () =>
+                observedProcess(pid)
+              );
               left = item;
               reported.push(item);
               run.write({ go: true });
@@ -145,7 +131,7 @@ setInterval(() => {}, 1000);
         "PROCESS_HIDDEN_RUN_DONE"
       );
       const reportedLeft = left;
-      if (reportedLeft?.start === undefined)
+      if (reportedLeft === undefined)
         throw new Error("the run did not report a running hidden program");
       expect(exit).toEqual({
         code: null,
@@ -162,7 +148,10 @@ setInterval(() => {}, 1000);
         )
       ).toEqual([]);
       expect(
-        await folders.step("PROCESS_HIDDEN_PS", async () => ended(reportedLeft))
+        await folders.step(
+          "PROCESS_HIDDEN_PS",
+          async () => !processRuns(reportedLeft) || exited(reportedLeft.pid)
+        )
       ).toBe(true);
     });
 

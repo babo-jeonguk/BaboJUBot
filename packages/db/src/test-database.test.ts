@@ -8,8 +8,7 @@ import {
   neverAborted,
   testFolders,
 } from "@babojubot/process/testing";
-import { realClock } from "@babojubot/process";
-import { awaitedLater, pollFor } from "@babojubot/process/test-cleanup";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   StageTimeout,
   manualClock,
@@ -22,8 +21,8 @@ import { clusterUrl, withClient } from "./client.ts";
 import {
   acquireTestDatabase,
   databaseBefore,
-  stateAsk,
-  stateAskEndMs,
+  connectionsClosing,
+  lockWaiting,
   testClusterPort,
 } from "./testing.ts";
 
@@ -138,36 +137,14 @@ it("keeps the test database and reports why when its connections do not close", 
       });
       heldStart.open();
       expect(
-        await outer.step(
-          "TEST_DATABASE_LOCK_WAITED",
-          (signal) =>
-            pollFor(
-              async () => {
-                const { rows } = await stateAsk<{ n: number }>(
-                  database.db,
-                  sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`
-                );
-                const v = rows[0]!.n;
-                return v > 0 ? v : undefined;
-              },
-              { intervalMs: 20, signal, timers: realClock }
-            ),
-          { cancel: { endMs: stateAskEndMs } }
-        )
+        await lockWaiting(outer, "TEST_DATABASE_LOCK_WAITED", database.db, {
+          lock: "advisory",
+        })
       ).toBe(1);
+      const closing = connectionsClosing(outer, database);
       const cleaning = awaitedLater(rounds.finish("passed"));
-      await outer.step(
-        "TEST_DATABASE_CLOSE_WAITING",
-        (signal) =>
-          pollFor(
-            () =>
-              database.progress() === "closing connections"
-                ? database.progress()
-                : undefined,
-            { intervalMs: 20, signal, timers: realClock }
-          ),
-        { cancel: { endMs: stageTierMs.step } }
-      );
+      await outer.wait(closing, "TEST_DATABASE_CLOSE_WAITING");
+      expect(database.progress()).toBe("closing connections");
       await outer.step("TEST_DATABASE_CLOSE_LIMIT_SET", () =>
         clock.whenScheduled(stageTierMs.step)
       );

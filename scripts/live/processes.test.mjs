@@ -188,6 +188,7 @@ const pid1Refuses = probeEnvironment({
           case "SIGNAL_FAILED":
           case "STAT_UNREADABLE":
           case "NOT_ENDED":
+          case "NOT_RUNNING":
             break;
         }
       return { missing: "pid 1 조회가 예상 밖으로 실패했다", cause: failure };

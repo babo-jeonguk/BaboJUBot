@@ -86,7 +86,7 @@ apps/server ──> @babojubot/db ─────────┐
 | --- | --- | --- |
 | `@babojubot/process` | `launchTree`, `runTree`, `TreeLaunchRefused`, `prepareSupervisor`, `requireSupervisor`, `runCommand`, `boundChild`, `psField`, `Clock`, `realClock` | Product code, dev scripts, tests |
 | `/remove-folder` | Folder deletion (retries transient Windows locks only) | Product code, dev scripts, tests |
-| `/test-cleanup` | Test process and folder cleanup (`folderRemoval`, `killUnlessGone`, `awaitedLater`, etc.) and dev-script waits (`pollFor`, `boundedBy`, `ownedUntil`, `observeWithin`) | Dev scripts, tests |
+| `/test-cleanup` | Test process and folder cleanup (`folderRemoval`, `killUnlessGone`, `awaitedLater`, etc.), the wait for a server state through its organization Events (`readOnEvent`), and dev-script waits (`pollFor`, `boundedBy`, `ownedUntil`, `observeWithin`) | Dev scripts, tests |
 | `/owned-test` | `ownedTest`: one node:test test as one round of a tiered owner, refused (with the same `suiteRefusal` as Vitest) unless the node runner's suite context covers its tier | node:test tests |
 | `/launcher-setup-node` | Per-file Supervisor setup for node:test files (a `before` hook bounded by `suiteSetupMs`) | node:test tests |
 | `/test-tiers` | Derived test time limits and the CI step formula (`ciStepMs`, `suiteSetupMs`, tier values), the node runner's suite context variable (`suiteContextVariable`); not the margin | Test configs, suite definitions, the node runner, the CI gate |

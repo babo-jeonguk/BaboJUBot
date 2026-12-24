@@ -151,13 +151,13 @@ function ownedTree(options: Parameters<typeof launchTree>[0]) {
   );
 }
 
-function launch(script: string) {
+function launch(script: string, stdin: "ignore" | "pipe" = "ignore") {
   return ownedTree({
     command: [process.execPath, "-e", script],
     args: [],
     cwd: process.cwd(),
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
-    stdio: ["ignore", "ignore", "ignore"],
+    stdio: [stdin, "ignore", "ignore"],
   });
 }
 
@@ -202,9 +202,11 @@ describe("launchTree", () => {
   it("keeps what a leader left until stop, then stops it", async () => {
     const left = unique("left");
     const tree = launch(
-      `${child(left, '{ stdio: "ignore", detached: true }')} setTimeout(() => process.exit(3), 200);`
+      `${child(left, '{ stdio: "ignore", detached: true }')} process.stdin.once("data", () => process.exit(3));`,
+      "pipe"
     );
     await lifelines.connected(left);
+    tree.stdin!.write("end\n");
     expect(
       await owner.wait(
         owner.observe(tree.exited, "the tree's exit"),

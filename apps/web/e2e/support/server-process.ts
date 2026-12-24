@@ -10,12 +10,15 @@ import { realClock, reportAfter } from "@babojubot/process";
 import {
   killUnlessGone,
   observeWithin,
-  pollFor,
   processAlive,
   type StageDeadline,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { OutputLines, stageTierMs } from "@babojubot/process/test-support";
+import {
+  OutputLines,
+  stageTierMs,
+  processesLeft,
+} from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -46,8 +49,6 @@ const isStopReceived = (message: unknown) =>
 const serverShutdownMs = 10_000;
 /** 멈춤 요청 뒤 서버의 종료를 기다리는 상한. */
 export const stopWaitMs = reportAfter(serverShutdownMs);
-/** 알림이 없는 상태(이 서버가 띄운 Postgres)를 다시 읽는 사이. */
-const intervalMs = 50;
 
 type Exit = { code: number | null; signal: string | null };
 
@@ -389,20 +390,18 @@ export async function startServerProcess(
         ...(state.postgresPid === undefined ? [] : [state.postgresPid]),
       ]),
     ];
-    const running = () => known.filter((pid) => alive(pid));
     let remaining: number[] = [];
     const unended = await attemptEach([
       async () => {
         try {
-          remaining = await deadline.within(
-            pollFor(() => (running().length === 0 ? [] : undefined), {
-              timers: realClock,
-              intervalMs,
-              timeoutMs: stageTierMs.step,
-              atLimit: running,
-            }),
+          const left = await deadline.within(
+            processesLeft(
+              known.map((pid) => ({ pid })),
+              stageTierMs.step
+            ),
             "WEB_SERVER_POSTGRES_END"
           );
+          remaining = left.map(({ pid }) => pid);
         } catch (cause) {
           // 조회하지 못한 대상(권한·I/O 오류)은 끝났다고 보지 않는다.
           throw kept({ kind: "processes_unchecked" }, { cause });

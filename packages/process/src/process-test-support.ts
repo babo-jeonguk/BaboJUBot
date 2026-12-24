@@ -13,19 +13,18 @@ export function exited(pid: number, system = process.platform) {
   if (!processAlive(pid)) return true;
   if (system === "win32") return false;
   if (system === "linux") {
-    const fields = procFields(pid);
-    return fields === undefined || !statRuns(fields);
+    const stat = readStat(pid);
+    return stat === undefined || !statRuns(statFields(stat));
   }
   const state = psState(pid);
   return state === undefined || state === "Z" || state === "X";
 }
 
 /** 묻는 사이에 끝나 항목이 없으면(ENOENT, 읽는 중 사라지면 ESRCH) undefined. */
-function procFields(pid: number) {
+export function readStat(pid: number): string | undefined {
   const file = `/proc/${pid}/stat`;
-  let stat: string;
   try {
-    stat = readFileSync(file, "utf8");
+    return readFileSync(file, "utf8");
   } catch (error) {
     if (hasErrorCode("ENOENT", "ESRCH")(error)) return undefined;
     throw new ProcessCheckFailure(
@@ -33,7 +32,6 @@ function procFields(pid: number) {
       { cause: error }
     );
   }
-  return statFields(stat);
 }
 
 function psState(pid: number) {
