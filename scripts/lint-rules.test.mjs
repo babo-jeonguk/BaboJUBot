@@ -1182,7 +1182,11 @@ test("a module double may take the state the tests swap before its first await a
 
 const waitRules = ["tests/no-fixed-time-wait"];
 
-test("test code may not wait a fixed time", async () => {
+const fakePrograms = [
+  "packages/runtime/test-fixtures/replay.mjs",
+  "scripts/fixtures/lint-sample.mjs",
+];
+test("test code and the fake programs it starts may not wait a fixed time", async () => {
   const waits = {
     "an awaited sleep": `await new Promise((resolve) => setTimeout(resolve, 50));\n`,
     "a timer that only calls resolve": `await new Promise((r) => setTimeout(() => r(), 50));\n`,
@@ -1220,7 +1224,7 @@ test("test code may not wait a fixed time", async () => {
     "an interval that checks again until it resolves": `await new Promise((resolve) => {\n  const timer = setInterval(() => {\n    if (!done()) return;\n    clearInterval(timer);\n    resolve();\n  }, 50);\n});\n`,
   };
   for (const [shape, code] of Object.entries(waits))
-    for (const place of testPlaces)
+    for (const place of [...testPlaces, ...fakePrograms])
       await reportedAs(
         code,
         place,
@@ -1273,7 +1277,6 @@ test("code outside tests may wait a fixed time", async () => {
   for (const place of [
     "scripts/lint-sample.mjs",
     "scripts/live/lint-sample.mjs",
-    "packages/runtime/test-fixtures/lint-sample.mjs",
   ])
     assert.deepEqual(
       await lint(

@@ -391,7 +391,6 @@ export default defineConfig([
       "tests/no-elapsed-time-assertion": "error",
       "tests/no-expected-failure": "error",
       "tests/no-history-title": ["error", { repository: ownRepository }],
-      "tests/no-fixed-time-wait": "error",
       "tests/hoisted-state-at-call": "error",
       "tests/no-ignored-close-error": "error",
       "tests/no-ignored-kill-error": "error",
@@ -407,9 +406,16 @@ export default defineConfig([
   },
   {
     // 가짜 프로그램(test-fixtures)은 시험 파일이 아니지만, 시험과 맞추는 쪽이라 같은 금지를 받는다.
-    files: [...testFiles, `**/test-fixtures/**/*.${codeFormats}`],
+    files: [
+      ...testFiles,
+      `**/test-fixtures/**/*.${codeFormats}`,
+      `scripts/fixtures/**/*.${codeFormats}`,
+    ],
     plugins: { tests: testRules },
-    rules: { "tests/no-file-watch": "error" },
+    rules: {
+      "tests/no-file-watch": "error",
+      "tests/no-fixed-time-wait": "error",
+    },
   },
   {
     files: setupFiles,

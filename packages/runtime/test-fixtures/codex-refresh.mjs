@@ -78,9 +78,8 @@ input.on("line", async (line) => {
       out({ id: frame.id, result: { account: null } });
       return;
     }
-    // silent never answers `account/read`, exit ends (code 1) instead of answering it, and stall stands at a point
-    // of its own before answering initialize and `account/read`. fail answers with an error and changes nothing; fail-once fails like fail the
-    // first time (leaving `<log>.failed`) and refreshes like ok after that.
+    // silent never answers, exit ends (code 1) instead, and stall stands at a point of its own before each answer.
+    // fail answers with an error and changes nothing; fail-once does so the first time (leaving `<log>.failed`).
     if (mode === "silent") return;
     if (mode === "exit") process.exit(await afterOutput(1));
     if (mode === "stall") await standAt("refresh:account");
