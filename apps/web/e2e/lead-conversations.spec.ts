@@ -192,9 +192,10 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   const delivered = awaitedLater(
     other.waitForEvent("requestfinished", (r) => r === staleRequest)
   );
+  // 밀려 있던 다시 읽기는 옛 목록이 처리되자마자 나간다. 새 목록이 점을 지우지 않게 놓기 전부터 붙든다.
+  holdingNext = true;
   staleHeld.release();
   await delivered;
-  holdingNext = true;
   await changePolicy(false);
   await owner.wait(next.arrived, "WEB_ROUTE_ARRIVED");
   await expect(unread).toHaveCount(0);
