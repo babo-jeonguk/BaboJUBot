@@ -63,7 +63,7 @@ function failureMessage(detail) {
     case "NOT_KILLED":
       return `chaos server ${detail.pid} did not exit within ${detail.ms / 1000}s after SIGKILL`;
     case "ENDED_BEFORE_WRITE":
-      return `chaos server ${detail.pid} ended before its gate wrote what was awaited`;
+      return `chaos server ${detail.pid} ended or closed its output before its gate wrote what was awaited`;
     case "ENDED_BEFORE_KILL":
       return `chaos server ${detail.pid} had already ended when it was to be killed`;
   }
@@ -71,6 +71,31 @@ function failureMessage(detail) {
 
 /** 실행 관문이 기록이나 토큰을 쓴 뒤 자식 서버가 내는 줄. 감독 실행기로 띄운 서버에는 IPC 통로가 없어 출력으로 알린다. */
 const gateWroteLine = "chaos gate wrote";
+
+/** 시작 하나의 알림 통로. 앞 서버의 늦은 끝과 닫힘이 다시 시작한 서버의 기다림에 닿지 않게 시작마다 만든다. */
+function gateChannel(child) {
+  let news = Promise.withResolvers();
+  const channel = {
+    child,
+    /** 관문이 알린 횟수. 무엇을 썼는지는 파일을 다시 읽어 안다. */
+    writes: 0,
+    leaderGone: false,
+    /** 서버가 끝날 때 출력의 닫힘이 먼저 보일 수 있어, 둘 가운데 먼저 온 것이 통로의 끝이다. */
+    ended: () => channel.leaderGone || !!child.stdout?.closed,
+    next: () => news.promise,
+    wake() {
+      const { resolve } = news;
+      news = Promise.withResolvers();
+      resolve(undefined);
+    },
+  };
+  child.stdout?.once("close", channel.wake);
+  void child.exited.then(() => {
+    channel.leaderGone = true;
+    channel.wake();
+  });
+  return channel;
+}
 
 /** 실패의 식별 code와 구조화한 `detail`을 남긴다. */
 export class ChaosServerFailure extends Error {
@@ -142,22 +167,13 @@ export function chaosServer({
     control: path.join(harnessDir, "control.json"),
     tokens: path.join(harnessDir, "tokens"),
   };
-  let child;
+  /** @type {ReturnType<typeof gateChannel> | undefined} */
+  let current;
   /** 강제로 끝낸 서버가 남긴 것(DB·프로바이더)은 다음 시작의 제품 복구가 맡고, 마지막 정리가 모두 끈다. */
   const trees = [];
-  let exited;
-  let leaderGone = true;
   let info;
   let forced = false;
   let starts = 0;
-  /** 관문이 알린 횟수. 무엇을 썼는지는 파일을 다시 읽어 안다. */
-  let writes = 0;
-  let news = Promise.withResolvers();
-  const wake = () => {
-    const { resolve } = news;
-    news = Promise.withResolvers();
-    resolve(undefined);
-  };
 
   async function start(signal) {
     if (signal.aborted) throw signal.reason;
@@ -172,7 +188,7 @@ export function chaosServer({
       { replace: true }
     );
     rmSync(files.info, { force: true });
-    child = await launchAfterPrepare(
+    const child = await launchAfterPrepare(
       { prepare, launch },
       {
         command: [process.execPath],
@@ -184,24 +200,20 @@ export function chaosServer({
       signal
     );
     trees.push(child);
-    leaderGone = false;
+    const channel = gateChannel(child);
+    current = channel;
     starts++;
     // 출력을 pipe로 띄웠으므로 둘 다 있다. 없으면 시작이 설정과 다르게 된 것이다(트리는 trees에 있어 정리가 끈다).
     const { stdout, stderr } = child;
     if (!stdout || !stderr)
       throw new Error("chaos server: the server started without piped output");
-    exited = child.exited;
-    void exited.then(() => {
-      leaderGone = true;
-      wake();
-    });
     const output = watchOutput(child, {
       tailChars: outputTailChars,
       readyPattern: /^chaos server ready \(pid \d+\)$/,
       onLine: (line) => {
         if (line !== gateWroteLine) return;
-        writes++;
-        wake();
+        channel.writes++;
+        channel.wake();
       },
       timers,
       endLimitMs,
@@ -269,32 +281,36 @@ export function chaosServer({
     throw new Error("a failed chaos server start must have thrown");
   }
 
-  /** 관문이 썼다고 알릴 때마다 `read`를 불러, 참인 값을 낼 때까지 기다린다. 서버가 끝나면 더 쓸 것이 없어 실패다. */
+  /** 관문이 썼다고 알릴 때마다 `read`를 불러, 참인 값을 낼 때까지 기다린다. 서버가 끝나거나 출력을 닫으면 더 들을 것이 없어 실패다. */
   async function readOnWrite(read, signal) {
-    signal.addEventListener("abort", wake, { once: true });
+    const channel = current;
+    if (channel === undefined)
+      throw new Error("chaos server: no server was started to hear from");
+    signal.addEventListener("abort", channel.wake, { once: true });
     try {
       for (;;) {
         signal.throwIfAborted();
-        const seen = writes;
-        const ended = leaderGone;
+        const seen = channel.writes;
+        const ended = channel.ended();
         const value = read();
         if (value) return value;
         if (ended)
-          throw new ChaosServerFailure({
-            code: "ENDED_BEFORE_WRITE",
-            pid: child?.pid,
-          });
-        while (writes === seen && !leaderGone && !signal.aborted)
-          await news.promise;
+          throw new ChaosServerFailure(
+            { code: "ENDED_BEFORE_WRITE", pid: channel.child.pid },
+            { cause: channel.child.stdout?.errored ?? undefined }
+          );
+        while (channel.writes === seen && !channel.ended() && !signal.aborted)
+          await channel.next();
       }
     } finally {
-      signal.removeEventListener("abort", wake);
+      signal.removeEventListener("abort", channel.wake);
     }
   }
 
   /** 사고 재현: 서버 프로세스만 강제로 끝내고 내장 DB와 프로바이더 프로세스는 남긴다. 스스로 끝난 서버는 재현한 사고가 아니다. */
   async function kill() {
-    if (!child) return;
+    if (current === undefined) return;
+    const { child, leaderGone } = current;
     if (leaderGone)
       throw new ChaosServerFailure({
         code: "ENDED_BEFORE_KILL",
@@ -305,7 +321,7 @@ export function chaosServer({
     const pid = child.pid;
     await observeWithin(
       timers,
-      exited,
+      child.exited,
       serverKillWaitMs,
       () =>
         new ChaosServerFailure({
@@ -318,8 +334,8 @@ export function chaosServer({
 
   /** Windows는 유예 없이 바로 끈다. 이미 강제로 끝난 서버의 남은 것은 그대로 둔다(다음 시작이 정리). */
   async function stop(withinMs = serverStopGraceMs) {
-    if (!child || leaderGone) return;
-    await child.stop({ graceMs: withinMs });
+    if (current === undefined || current.leaderGone) return;
+    await current.child.stop({ graceMs: withinMs });
   }
 
   /**
@@ -422,13 +438,13 @@ export function chaosServer({
       return info;
     },
     get pid() {
-      return child?.pid;
+      return current?.child.pid;
     },
     get starts() {
       return starts;
     },
     get running() {
-      return !!child && !leaderGone;
+      return current !== undefined && !current.leaderGone;
     },
   };
 }
