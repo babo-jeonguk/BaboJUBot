@@ -11,6 +11,7 @@ import { setupFilesIn, targetOf } from "./scripts/eslint-imports.mjs";
 import testRules from "./scripts/eslint-test-rules.mjs";
 import { githubRepository } from "./scripts/comment-judgment.ts";
 import {
+  codeFormatPattern,
   codeFormats,
   testFiles,
   typeScriptFormatNames,
@@ -56,9 +57,7 @@ const scriptIgnores = [
 // 타입 정보로 검사하는 시험 코드: 디스크에 있는 시험 파일(폴더 glob이 잡는 폴더는 뺀다). 모든 형식이 그 폴더의 가장 가까운
 // tsconfig.json(JS는 tsconfig.base.json의 allowJs) 프로그램에 들어 타입 정보를 얻는다(scripts/lint-scope.test.mjs가 형식마다 확인).
 // globSync는 점으로 시작하는 폴더를 `**`로 찾지 않아 .agents를 따로 적는다.
-const codeFile = new RegExp(
-  `\\.(${codeFormats.slice(1, -1).replaceAll(",", "|")})$`
-);
+const codeFile = new RegExp(`\\.${codeFormatPattern}$`);
 /** 이름이 `.test`·`.spec`·`.check`·`.bench`인 web의 시험과 그것이 쓰는 지원 모듈·Playwright 설정. */
 const webTests = [
   `apps/web/{src,test}/**/*.{test,spec}.${codeFormats}`,

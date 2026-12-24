@@ -357,12 +357,13 @@ test("tells where a called name came from, whether imported, required or taken f
         `import { a } from "m1";`,
         `import b from "m2";`,
         `const { c, d: e } = require("m3");`,
+        `const { "i": j, ["k"]: l } = require("m3");`,
         `const load = createRequire(import.meta.url);`,
         `const { f } = load("m4");`,
         `const { g } = await import("m5");`,
         `const { h } = process.getBuiltinModule("m6");`,
         `const local = () => {};`,
-        `a(); b(); c(); e(); f(); g(); h(); local();`,
+        `a(); b(); c(); e(); f(); g(); h(); local(); j(); l();`,
       ].join("\n")
     ).filter(
       (line) =>
@@ -379,6 +380,8 @@ test("tells where a called name came from, whether imported, required or taken f
       "g: m5 g",
       "h: m6 h",
       "local: -",
+      "j: m3 i",
+      "l: m3 k",
     ]
   );
 });

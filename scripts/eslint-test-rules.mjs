@@ -2,10 +2,12 @@
 import ts from "typescript";
 import {
   asyncLaunchers,
+  bindingOf,
   combineVisitors,
   importSites,
   keyName,
   loadsPromise,
+  methodOf,
   mockLoaders,
   moduleName,
   originName,
@@ -124,7 +126,7 @@ const noElapsedTimeAssertion = {
           parent.right === child &&
           parent.left.type === "Identifier"
         ) {
-          const variable = findVariable(parent.left);
+          const variable = bindingOf(sourceCode, parent.left);
           return variable ? readsReach(variable, seen) : false;
         }
         // 객체·다른 함수·문·함수 경계에 닿으면 더 따라가지 않는다(반환값도 따라가지 않는다).
@@ -145,25 +147,13 @@ const noElapsedTimeAssertion = {
     function isClockTime(node) {
       if (readsClock(node, sourceCode)) return true;
       if (node.type !== "Identifier") return false;
-      const variable = findVariable(node);
+      const variable = bindingOf(sourceCode, node);
       return (
         variable?.references.some(
           (reference) =>
             reference.writeExpr && readsClock(reference.writeExpr, sourceCode)
         ) ?? false
       );
-    }
-
-    function findVariable(identifier) {
-      for (
-        let scope = sourceCode.getScope(identifier);
-        scope;
-        scope = scope.upper
-      ) {
-        const variable = scope.set.get(identifier.name);
-        if (variable) return variable;
-      }
-      return undefined;
     }
 
     return {
@@ -441,7 +431,7 @@ const noFixedTimeWait = {
       if (parent?.type !== "CallExpression" || parent.arguments[0] !== call)
         return false;
       if (isExpect(sourceCode, parent.callee)) {
-        if (memberName(parent.parent) !== "rejects") return false;
+        if (propertyName(parent.parent) !== "rejects") return false;
         let matcher = parent.parent;
         while (matcher.parent?.type === "MemberExpression")
           matcher = matcher.parent;
@@ -472,7 +462,7 @@ const noFixedTimeWait = {
         const { callee } = node;
         if (takesTimedSignal(node) && expectsAbort(node))
           return context.report({ node, messageId: "abortAfter" });
-        if (memberName(callee) === "waitForTimeout") return report(node);
+        if (propertyName(callee) === "waitForTimeout") return report(node);
         const name = originName(sourceCode, callee) ?? "";
         if (delayWaits.has(name)) return report(node);
         if (!timeouts.has(name)) return;
@@ -496,13 +486,6 @@ const noFixedTimeWait = {
   },
 };
 
-const methodOf = (node) =>
-  node?.type === "CallExpression" &&
-  node.callee.type === "MemberExpression" &&
-  !node.callee.computed &&
-  node.callee.property.type === "Identifier"
-    ? node.callee.property.name
-    : undefined;
 const positions = new Set(["first", "last", "nth"]);
 const queries = /^(getBy[A-Z][A-Za-z]*|locator)$/;
 const nameQueries = new Set([
@@ -514,13 +497,7 @@ const nameQueries = new Set([
 ]);
 const hasOption = (argument, name) =>
   argument?.type === "ObjectExpression" &&
-  argument.properties.some(
-    (p) =>
-      p.type === "Property" &&
-      !p.computed &&
-      p.key.type === "Identifier" &&
-      p.key.name === name
-  );
+  argument.properties.some((p) => p.type === "Property" && keyName(p) === name);
 function matchesByName(call) {
   const method = methodOf(call);
   return (
@@ -597,15 +574,6 @@ const locatorReads = new Map([
 const pageReads = new Map([["title", "toHaveTitle"]]);
 const conversions = ["global:Number", "global:String", "global:Boolean"];
 
-function memberName(member) {
-  if (member.type !== "MemberExpression") return undefined;
-  if (!member.computed) return member.property.name;
-  return member.property.type === "Literal" &&
-    typeof member.property.value === "string"
-    ? member.property.value
-    : undefined;
-}
-
 function carriesRead(parent, child, sourceCode) {
   switch (parent.type) {
     case "AwaitExpression":
@@ -644,7 +612,7 @@ function retriedArgument(value, sourceCode) {
   const { callee } = call;
   return (
     isExpectMethod(sourceCode, callee, "poll") ||
-    (isExpect(sourceCode, callee) && memberName(call.parent) === "toPass")
+    (isExpect(sourceCode, callee) && propertyName(call.parent) === "toPass")
   );
 }
 
@@ -738,7 +706,7 @@ const noOneShotUiRead = {
         )
           return callsReach(returningFunction(parent), seen);
         if (
-          memberName(parent) === "then" &&
+          propertyName(parent) === "then" &&
           parent.object === child &&
           parent.parent.type === "CallExpression" &&
           parent.parent.callee === parent
@@ -789,7 +757,7 @@ const noOneShotUiRead = {
 
     return {
       CallExpression(node) {
-        const method = memberName(node.callee);
+        const method = propertyName(node.callee);
         const reads =
           locatorReads.has(method) && typeName(node.callee.object) === "Locator"
             ? locatorReads
@@ -807,20 +775,7 @@ const noOneShotUiRead = {
   },
 };
 
-/** 선언 없는 전역(설정한 전역 포함)이면 undefined. */
-export function bindingOf(sourceCode, identifier) {
-  for (
-    let scope = sourceCode.getScope(identifier);
-    scope;
-    scope = scope.upper
-  ) {
-    const variable = scope.set.get(identifier.name);
-    if (variable) return variable.defs.length > 0 ? variable : undefined;
-  }
-  return undefined;
-}
-
-const contains = (outer, inner) =>
+export const contains = (outer, inner) =>
   outer.range[0] <= inner.range[0] && inner.range[1] <= outer.range[1];
 
 /** 이름 없이 넘긴 함수면 undefined. */
@@ -1802,7 +1757,7 @@ const noExpectedFailure = {
         };
         if (
           (isTestOrGroup(origin) ||
-            (memberName(node.callee) === "test" &&
+            (propertyName(node.callee) === "test" &&
               testContext(node.callee.object))) &&
           node.arguments.some((argument) =>
             optionsObjectOf(sourceCode, argument)?.properties.some(
@@ -1818,7 +1773,7 @@ const noExpectedFailure = {
         )
           return report();
         if (
-          memberName(node.callee) === "todo" &&
+          propertyName(node.callee) === "todo" &&
           testContext(node.callee.object)
         )
           report();
@@ -1915,17 +1870,6 @@ function enclosingTestBody(node, bodies) {
   return undefined;
 }
 
-function unwrapType(node) {
-  while (
-    node &&
-    (node.type === "TSAsExpression" ||
-      node.type === "TSSatisfiesExpression" ||
-      node.type === "TSNonNullExpression")
-  )
-    node = node.expression;
-  return node;
-}
-
 const isMadeContainer = (node) =>
   node?.type === "ArrayExpression" ||
   node?.type === "ObjectExpression" ||
@@ -1960,7 +1904,7 @@ function containerKind(variable, sourceCode) {
     comesFrom(sourceCode, init.callee, "global:Object.freeze")
   ) {
     frozen = true;
-    init = unwrapType(init.arguments[0]);
+    init = unasserted(init.arguments[0]);
   }
   if (!isMadeContainer(init)) return undefined;
   // 얼림은 글자로 만든 배열·객체에만 읽기 전용이다: `new`로 만든 그릇(Map·Set·Date)은 얼려도 안 상태가 바뀐다.
@@ -2019,7 +1963,7 @@ function knownUnchanged(identifier, kind) {
     return (
       kind === "frozen" &&
       node.type === "MemberExpression" &&
-      unwrapType(node.object) === identifier
+      unasserted(node.object) === identifier
     );
   return !isWriteTarget(node);
 }
@@ -2264,10 +2208,7 @@ const noUnsignalledFetch = {
       options?.type === "ObjectExpression" &&
       options.properties.some(
         (property) =>
-          property.type === "Property" &&
-          !property.computed &&
-          property.key.type === "Identifier" &&
-          property.key.name === "signal"
+          property.type === "Property" && keyName(property) === "signal"
       );
     return {
       "CallExpression[callee.name='fetch'], CallExpression[callee.object.name='globalThis'][callee.property.name='fetch']"(
@@ -2449,9 +2390,7 @@ const noStateBetweenTests = {
           node.arguments[0].properties.some(
             (p) =>
               p.type === "Property" &&
-              !p.computed &&
-              p.key.type === "Identifier" &&
-              p.key.name === "mode" &&
+              keyName(p) === "mode" &&
               p.value.type === "Literal" &&
               p.value.value === "serial"
           )
@@ -3074,7 +3013,7 @@ function objectPath(member) {
   const names = [];
   let node = member;
   while (node.type === "MemberExpression") {
-    const name = memberName(node);
+    const name = propertyName(node);
     if (name === undefined) return undefined;
     names.unshift(name);
     node = node.object;
@@ -3219,7 +3158,7 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         parent?.type === "CallExpression" &&
         (parent.callee === fn ||
           (parent.arguments.includes(fn) &&
-            ["then", "catch", "finally"].includes(memberName(parent.callee))))
+            ["then", "catch", "finally"].includes(propertyName(parent.callee))))
           ? calledAt(parent)
           : pathsTo(fn, boundary, next);
     } else {
@@ -3345,7 +3284,7 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       return { kind: "always", propagate: false };
     }
     if (isExpect(sourceCode, callee)) {
-      const assertion = memberName(call.parent);
+      const assertion = propertyName(call.parent);
       if (
         isArray ||
         index !== 0 ||
@@ -3484,7 +3423,7 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       if (parent.type === "MemberExpression" && parent.object === child) {
         if (inArray) return undefined;
         const settles =
-          ["then", "catch", "finally"].includes(memberName(parent)) &&
+          ["then", "catch", "finally"].includes(propertyName(parent)) &&
           parent.parent.type === "CallExpression" &&
           parent.parent.callee === parent;
         if (original && !settles) return undefined;
@@ -3493,11 +3432,11 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         if (
           mustPropagate &&
           settles &&
-          (memberName(parent) === "catch" ||
-            (memberName(parent) === "then" &&
+          (propertyName(parent) === "catch" ||
+            (propertyName(parent) === "then" &&
               parent.parent.arguments.length > 1)) &&
           !alwaysThrows(
-            parent.parent.arguments[memberName(parent) === "catch" ? 0 : 1]
+            parent.parent.arguments[propertyName(parent) === "catch" ? 0 : 1]
           )
         )
           return undefined;
@@ -3709,7 +3648,7 @@ function handsOver(read, takes) {
     case "MemberExpression":
       return (
         parent.object === child &&
-        ["then", "catch", "finally"].includes(memberName(parent) ?? "")
+        ["then", "catch", "finally"].includes(propertyName(parent) ?? "")
       );
     case "Property":
       return parent.value === child && returnedObject(parent.parent);
@@ -4013,7 +3952,7 @@ const noUnmarkedLaterAwait = {
       const { parent } = reference.identifier;
       return parent.type === "MemberExpression" &&
         parent.object === reference.identifier &&
-        memberName(parent) === "promise"
+        propertyName(parent) === "promise"
         ? parent
         : undefined;
     };
@@ -4032,7 +3971,7 @@ const noUnmarkedLaterAwait = {
               return !(
                 parent.type === "MemberExpression" &&
                 parent.object === reference.identifier &&
-                memberName(parent) === "resolve" &&
+                propertyName(parent) === "resolve" &&
                 settlesPlainly(parent)
               );
             });
@@ -4313,16 +4252,21 @@ const isVi = (origin, name) =>
   origin.path[0] === "vi" &&
   origin.path[1] === name;
 
-function unwrapped(node) {
+function unasserted(node) {
   let at = node;
   while (
-    at &&
-    (at.type === "TSAsExpression" ||
-      at.type === "TSSatisfiesExpression" ||
-      at.type === "TSNonNullExpression" ||
-      at.type === "AwaitExpression")
+    at?.type === "TSAsExpression" ||
+    at?.type === "TSSatisfiesExpression" ||
+    at?.type === "TSNonNullExpression"
   )
-    at = at.type === "AwaitExpression" ? at.argument : at.expression;
+    at = at.expression;
+  return at;
+}
+
+/** 형 단언과 `await`를 벗긴 값: 그 값이 어떻게 만들어졌는지 볼 때만 쓴다(기다리기 전과 뒤는 다른 값이다). */
+function unwrapped(node) {
+  let at = unasserted(node);
+  while (at?.type === "AwaitExpression") at = unasserted(at.argument);
   return at;
 }
 
@@ -4449,17 +4393,6 @@ function passesValue(outer, inner) {
   );
 }
 
-function unasserted(node) {
-  let at = node;
-  while (
-    at?.type === "TSAsExpression" ||
-    at?.type === "TSSatisfiesExpression" ||
-    at?.type === "TSNonNullExpression"
-  )
-    at = at.expression;
-  return at;
-}
-
 /**
  * 칸의 초기값에 담긴 함수는 대역이 부르는 도움이라 그 안의 칸 읽기는 어디서 불러도 짚는다(꺼내 두었다가 await 뒤에 불러도 칸을 그때 읽는다).
  * `vi.hoisted`의 콜백 자신은 처음 한 번 도는 몸이라 뺀다.
@@ -4549,8 +4482,6 @@ function doubleFindings(source, program, factoriesFrom, exported) {
       if (isFunction(callback)) hoistedCallbacks.push(callback);
     }
   });
-  const contains = (outer, inner) =>
-    outer.range[0] <= inner.range[0] && inner.range[1] <= outer.range[1];
   const roots = new Set([...factories, ...called]);
   const inRegion = (node) => [...roots].some((root) => contains(root, node));
   // 대역 쪽 자리에서 쓰는 hoisted 콜백의 지역 칸.

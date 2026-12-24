@@ -1389,6 +1389,10 @@ test("an E2E may not search the whole page by text or pick by position among pag
   /** @type {Record<string, [string, string]>} */
   const found = {
     "page text": [`await page.getByText("대기").click();\n`, "pageText"],
+    "page text through a computed name": [
+      `await page["getByText"]("대기").click();\n`,
+      "pageText",
+    ],
     "another tab's text": [
       `await other.getByText("조직이 일시정지 중입니다").isVisible();\n`,
       "pageText",
