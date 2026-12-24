@@ -5824,6 +5824,20 @@ test("the monkey-patch rule judges the node:test files of the scripts and the ag
 });
 
 test("a sample lint cannot parse fails with the file, the place and the parser's message", async () => {
+  // parser가 준 진단을 그대로 싣는다. 문구는 parser의 것이라 고정하지 않는다.
+  const fatal = {
+    ruleId: null,
+    fatal: /** @type {const} */ (true),
+    severity: /** @type {const} */ (2),
+    line: 3,
+    column: 7,
+    message: "a parser's own words",
+  };
+  assert.throws(
+    () => refuseUnparsed("scripts/lint-sample.mjs", [fatal]),
+    (failure) =>
+      failure instanceof LintParseFailure && failure.original === fatal
+  );
   const unparsed = (failure) => {
     assert.ok(failure instanceof LintParseFailure, String(failure));
     const { filePath, line, column, original } = failure;
