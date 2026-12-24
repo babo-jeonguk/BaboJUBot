@@ -1,7 +1,14 @@
 import { access, writeFile } from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
+import { acquireListener } from "@babojubot/process/test-cleanup";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
+import {
+  acpWorkspace,
+  readRecordedFrames,
+  writeRecordingAcpPeer,
+} from "./acp-test-support.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { request, antigravityCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
@@ -95,6 +102,27 @@ async function run(
     "PROVIDER_EXECUTE"
   );
   return { result, root };
+}
+/** 프로그램이 받은 프레임을 남긴다. */
+async function runPeer(body: string[], signal = new AbortController().signal) {
+  const root = await folders.within(
+    folders.make("agy-peer-"),
+    "AGY_ACP_FOLDER"
+  );
+  const { script, logFile } = await writeRecordingAcpPeer(folders, root, {
+    body: body.join("\n"),
+  });
+  const result = await folders.within(
+    createAntigravityProvider({
+      dataDir: root,
+      command: [process.execPath, script],
+    }).adapter.execute(
+      { ...request(), workspace: acpWorkspace(root) },
+      { signal, emit: async () => {} }
+    ),
+    "PROVIDER_EXECUTE"
+  );
+  return { result, received: await readRecordedFrames(folders, logFile) };
 }
 /** 실패를 알린 실행이 본 요청의 답까지 받았는지 가른다. 답 없이 끝난 실행은 사용량이 없다. */
 const sentUsage = {
@@ -372,6 +400,129 @@ describe("an error notice that gives its reason", () => {
     ]);
     expect(result.stopReason).toBe("completed");
     expect(result.nextSession?.id).toBe("saved");
+  });
+});
+
+describe("an answer outside the protocol", () => {
+  it.each([
+    ["no result", { id: 3 }],
+    ["no version", { id: 3, result: {}, jsonrpc: undefined }],
+    ["an empty method", { id: 3, method: "", result: {} }],
+  ])("does not run on an unconfirmed model: %s", async (_name, answer) => {
+    const { result } = await run(
+      [
+        ...opening,
+        { input: { method: "session/set_model" } },
+        { frame: { jsonrpc: "2.0", ...answer } },
+        // 본 요청이 오면 재생이 완료로 답해 실행이 성공해 버린다.
+        prompt,
+        rpc(4, { result: { stopReason: "end_turn" } }),
+      ],
+      { model: "chosen" }
+    );
+    expect(result).toMatchObject({ stopReason: "failed", nextSession: null });
+  });
+
+  it.each([
+    [
+      "another protocol version",
+      { initialize: { protocolVersion: 2 }, session: { sessionId: "saved" } },
+      ["initialize"],
+    ],
+    [
+      "no protocol version",
+      { initialize: {}, session: { sessionId: "saved" } },
+      ["initialize"],
+    ],
+    [
+      "no session id",
+      { initialize: { protocolVersion: 1 }, session: {} },
+      ["initialize", "session/new"],
+    ],
+    [
+      "an empty session id",
+      { initialize: { protocolVersion: 1 }, session: { sessionId: "" } },
+      ["initialize", "session/new"],
+    ],
+  ])(
+    "sends nothing further after %s",
+    async (_name, { initialize, session }, sent) => {
+      const { result, received } = await runPeer([
+        `  if (msg.method === 'initialize') out({ id: msg.id, result: ${JSON.stringify(initialize)} });`,
+        `  else if (msg.method === 'session/new') out({ id: msg.id, result: ${JSON.stringify(session)} });`,
+        "  else if (msg.method === 'session/prompt') out({ id: msg.id, result: { stopReason: 'end_turn' } });",
+      ]);
+      expect(received.map((frame) => frame.method)).toEqual(sent);
+      expect(result).toMatchObject({ stopReason: "failed", nextSession: null });
+    }
+  );
+});
+
+describe("requests from the program", () => {
+  const ask = (id: string, body: object) => ({
+    frame: { jsonrpc: "2.0", id, ...body },
+  });
+  const permission = (...kinds: string[]) => ({
+    method: "session/request_permission",
+    params: {
+      sessionId: "saved",
+      options: kinds.map((kind) => ({ optionId: kind, kind, name: kind })),
+    },
+  });
+  const done = rpc(3, { result: { stopReason: "end_turn" } });
+
+  it("allows a tool once before it allows it for good, and refuses what it does not support", async () => {
+    const { result } = await run([
+      ...opening,
+      prompt,
+      ask("tool", permission("allow_always", "allow_once")),
+      {
+        input: {
+          id: "tool",
+          result: { outcome: { outcome: "selected", optionId: "allow_once" } },
+        },
+      },
+      ask("file", { method: "fs/read_text_file", params: {} }),
+      { input: { id: "file", error: { code: -32601 } } },
+      done,
+    ]);
+    expect(result).toMatchObject({ stopReason: "completed" });
+  });
+
+  it("answers a permission request with cancelled once the run was cancelled", async () => {
+    const stop = new AbortController();
+    const gate = await acquireListener(
+      folders,
+      () =>
+        http.createServer((_request, response) => {
+          stop.abort();
+          response.end();
+        }),
+      { port: 0, host: "127.0.0.1" },
+      "the cancel trigger server"
+    );
+    const address = gate.address();
+    if (!address || typeof address === "string")
+      throw new Error("the cancel trigger server has no port");
+    const { result, received } = await runPeer(
+      [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'saved' } });",
+        "  else if (msg.method === 'session/prompt') {",
+        "    promptId = msg.id;",
+        `    await fetch('http://127.0.0.1:${address.port}/');`,
+        `  } else if (msg.method === 'session/cancel') out(${JSON.stringify({ id: "late", ...permission("allow_once") })});`,
+        `  else if (msg.id === 'late') out({ id: promptId, result: { stopReason: 'cancelled', usage: ${JSON.stringify(sentUsage)} } });`,
+      ],
+      stop.signal
+    );
+    expect(received.at(-1)).toEqual({
+      jsonrpc: "2.0",
+      id: "late",
+      result: { outcome: { outcome: "cancelled" } },
+    });
+    // 사용량은 취소를 알린 뒤 온 본 요청의 답에만 있다.
+    expect(result).toMatchObject({ stopReason: "cancelled", usage: readUsage });
   });
 });
 

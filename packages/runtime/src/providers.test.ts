@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createFakeProviders, listProviderModels } from "./providers.ts";
-import { testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 
@@ -12,6 +12,8 @@ declare module "@babojubot/process/test-support" {
     PROVIDER_MODELS_REFRESH: Record<string, never>;
     /** 시한이 지난 목록 요청이 실제로 취소되기까지. */
     PROVIDER_MODELS_ABORTED: Record<string, never>;
+    /** 시한이 지난 목록 요청의 실패가 로그에 남기까지. */
+    PROVIDER_MODELS_LOGGED: Record<string, never>;
     /** 목록 요청의 기다림 시한이 걸리기까지. */
     PROVIDER_MODELS_WAIT_LIMIT: Record<string, never>;
     /** 목록 요청의 기다림과 받기 시한이 걸리기까지. */
@@ -218,6 +220,10 @@ describe("listProviderModels", () => {
   it("stops a fetch that outlives its limit", async () => {
     const clock = manualClock();
     const aborted = owner.signal();
+    const logged = owner.signal();
+    const warned = ownedSpy(owner, () =>
+      vi.spyOn(console, "warn")
+    ).mockImplementation(() => logged.fire());
     let started = false;
     const connection = {
       ...base!,
@@ -249,5 +255,9 @@ describe("listProviderModels", () => {
     expect(await listing).toEqual(fixed);
     clock.advance(900);
     await owner.wait(aborted.arrived, "PROVIDER_MODELS_ABORTED");
+    await owner.wait(logged.arrived, "PROVIDER_MODELS_LOGGED");
+    expect(warned.mock.calls).toEqual([
+      ["[providers] fake model list unavailable (TIMED_OUT)"],
+    ]);
   });
 });

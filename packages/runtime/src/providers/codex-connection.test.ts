@@ -1,12 +1,13 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { openCodexConnection } from "./codex-connection.ts";
 import {
-  openCodexConnection,
   ProtocolClosed,
   ProtocolRejection,
   ProtocolTimeout,
-} from "./codex-connection.ts";
+  type PeerMessage,
+} from "./json-rpc-connection.ts";
 import { defaultTimeouts } from "./codex.ts";
 import { testFolders } from "@babojubot/process/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
@@ -123,7 +124,7 @@ function leftChild(
 async function peer(
   steps: unknown[],
   clock?: ReturnType<typeof manualClock>,
-  onNotification?: (frame: Record<string, unknown>) => void
+  onNotification?: (message: PeerMessage) => void
 ) {
   const root = await owner.within(
     owner.make("codex-connection-"),

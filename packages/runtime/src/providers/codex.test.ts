@@ -6,7 +6,7 @@ import {
   threadRecordUnreadWarning,
   type CodexOptions,
 } from "./codex.ts";
-import { ProtocolTimeout } from "./codex-connection.ts";
+import { ProtocolTimeout } from "./json-rpc-connection.ts";
 import type { Clock } from "@babojubot/process";
 import { manualClock, reportedPid } from "@babojubot/process/test-support";
 import { required, request, codexCallLimits } from "./test-support.ts";
@@ -1032,7 +1032,7 @@ describe("one app-server connection per call", () => {
           (await folders.within(t.run, "PROVIDER_EXECUTE")).stopReason
         ).toBe("completed");
         expect(warned).toHaveBeenCalledWith(
-          `${threadRecordUnreadWarning} (ProtocolRejection)`
+          `${threadRecordUnreadWarning} (REQUEST_REJECTED)`
         );
       });
 

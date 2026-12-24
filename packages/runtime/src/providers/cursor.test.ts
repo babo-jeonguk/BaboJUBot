@@ -9,7 +9,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { createCursorProvider as unownedCursorProvider } from "./cursor.ts";
-import { AcpProtocolError } from "./acp-session.ts";
+import { ProtocolViolation } from "./json-rpc-connection.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import {
   acpOpening,
@@ -1398,6 +1398,16 @@ describe("Cursor ACP model discovery", () => {
       undefined,
       ["initialize"],
     ],
+    // `method`가 있는 프레임은 값이 비어도 정상 답이 아니다.
+    ...["null", "''", "0"].map(
+      (method) =>
+        [
+          `catalog-method-${method === "''" ? "empty" : method}`,
+          "{ id: msg.id, result: { protocolVersion: 1 } }",
+          `{ id: msg.id, method: ${method}, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } }`,
+          ["initialize", "session/new", "cursor/list_available_models"],
+        ] as const
+    ),
     [
       "catalog-error-not-object",
       "{ id: msg.id, result: { protocolVersion: 1 } }",
@@ -1433,7 +1443,7 @@ describe("Cursor ACP model discovery", () => {
           )
         )
       ).toEqual(
-        failureOf(AcpProtocolError, {
+        failureOf(ProtocolViolation, {
           code: "OUTSIDE_PROTOCOL",
           method,
         })
@@ -1517,6 +1527,85 @@ describe("Cursor ACP model discovery", () => {
       )
     ).toEqual([{ id: "composer-2.5", label: "Composer 2.5" }]);
   });
+
+  it.each([
+    ["with an id", "id: 7"],
+    ["without a version", "jsonrpc: undefined"],
+    ["of another version", "jsonrpc: '1.0'"],
+    ["with a result", "result: {}"],
+    ["with an error", "error: { code: 1, message: 'x' }"],
+  ])(
+    "does not read the session list from an update outside the protocol: %s",
+    async (_name, extra) => {
+      const root = await folders.within(
+        folders.make("cursor-models-outside-update-"),
+        "CURSOR_FOLDER"
+      );
+      const options = (model: string) =>
+        `[{ id: 'model', category: 'model', type: 'select', options: [{ value: '${model}', name: '${model}' }] }]`;
+      const { script } = await writeRecordingAcpPeer(folders, root, {
+        expectedArgs: ["acp"],
+        body: [
+          "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+          `  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-outside', configOptions: ${options("opened")} } });`,
+          "  else if (msg.method === 'cursor/list_available_models') {",
+          "    out({ id: msg.id, error: { code: -32601, message: 'Method not found' } });",
+          `    out({ method: 'session/update', params: { sessionId: 'probe-outside', update: { sessionUpdate: 'config_option_update', configOptions: ${options("updated")} } }, ${extra} });`,
+          "  }",
+        ].join("\n"),
+      });
+      expect(
+        await folders.within(
+          listing(
+            createCursorProvider({
+              dataDir: root,
+              id: "cursor-outside-update",
+              command: [process.execPath, script],
+            })
+          ),
+          "CURSOR_LIST"
+        )
+      ).toEqual([{ id: "opened", label: "opened" }]);
+    }
+  );
+
+  it.each([
+    ["a rejection", "error: { code: -32000, message: 'no' }"],
+    ["an answer outside the protocol", "unknown: true"],
+  ])(
+    "keeps the cancel as the cause when %s arrives after it",
+    async (_name, late) => {
+      const root = await folders.within(
+        folders.make("cursor-models-late-answer-"),
+        "CURSOR_FOLDER"
+      );
+      const controller = new AbortController();
+      const gate = await openHttpGate(() => controller.abort());
+      const { script, logFile } = await writeRecordingAcpPeer(folders, root, {
+        expectedArgs: ["acp"],
+        body: [
+          "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-late-answer' } });",
+          `  else if (msg.method === 'cursor/list_available_models') { await fetch(${JSON.stringify(gate)}); out({ id: msg.id, ${late} }); appendFileSync(logFile, '{"method":"answered late"}\\n'); }`,
+        ].join("\n"),
+      });
+      expect(
+        await refusal(
+          required(
+            createCursorProvider({
+              dataDir: root,
+              id: "cursor-late-answer",
+              command: [process.execPath, script],
+            }),
+            "listModels"
+          )(controller.signal)
+        )
+      ).toEqual(failureOf(ModelListFailure, { code: "ABORTED" }));
+      // 늦은 답이 실제로 나간 뒤의 판정이다.
+      const received = await readRecordedFrames(folders, logFile);
+      expect(received.at(-1)).toEqual({ method: "answered late" });
+    }
+  );
 
   it("returns the list when this side stopped a probe that kept running after its input closed", async () => {
     const root = await folders.within(

@@ -157,16 +157,15 @@ export function startProcess(options: {
       stopTree();
     }, inputCloseGraceMs);
   };
-  const write = (frame: unknown) => {
+  /** `failed`는 이 쓰기가 프로그램에 닿지 못했음을 알린다. 거짓을 돌려줄 때는 부르지 않는다. */
+  const write = (frame: unknown, failed?: (cause: Error) => void) => {
     if (closed || tree.stdin.destroyed || tree.stdin.writableEnded)
       return false;
-    tree.stdin.write(JSON.stringify(frame) + "\n");
+    tree.stdin.write(JSON.stringify(frame) + "\n", (error) => {
+      if (error) failed?.(error);
+    });
     return true;
   };
-  let reportInputFailure!: () => void;
-  const inputFailed = new Promise<void>((resolve) => {
-    reportInputFailure = resolve;
-  });
   // 프로그램이 끝나 입력이 끊긴 것(EPIPE)은 답이다. 그 밖의 쓰기 실패는 원인을 남긴다. 어느 쪽이든 입력은 실패로 본다.
   tree.stdin.on("error", (error) => {
     if (!isDisconnect(error))
@@ -175,7 +174,6 @@ export function startProcess(options: {
       );
     broken = true;
     inputFailure ??= failureCode(error);
-    reportInputFailure();
     end();
   });
   // 끝부분만 남긴다. 판단과 서버 진단에만 쓰고 공개 기록에 옮기지 않는다.
@@ -365,8 +363,6 @@ export function startProcess(options: {
     end,
     /** 컨테이너·기록 정리는 기다리지 않는다(정리 완료는 `done`). */
     exited,
-    /** 이후 보낸 내용은 프로그램에 닿지 않는다. 프로그램 종료는 `end()`의 순서대로 따로 진행한다. */
-    inputFailed,
     done,
     interrupt: () => tree.interrupt(),
     endInput: () => tree.stdin.end(),

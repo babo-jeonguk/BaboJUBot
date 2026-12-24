@@ -1,5 +1,12 @@
 export type ModelListFailureDetail =
-  | { code: "CATALOG_SHAPE" | "SESSION_LIST_SHAPE" | "NO_MODELS" | "ABORTED" }
+  | {
+      code:
+        | "CATALOG_SHAPE"
+        | "SESSION_LIST_SHAPE"
+        | "NO_MODELS"
+        | "ABORTED"
+        | "TIMED_OUT";
+    }
   | { code: "CLEANUP_FAILED"; causes: readonly string[] }
   | { code: "REJECTED"; rpcCode: number | undefined }
   | { code: "PROCESS_ENDED"; exitCode: number | null; signal: string | null };

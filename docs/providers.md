@@ -20,7 +20,7 @@ Use aliases such as `claude:work` to register separate account connections of th
 
 - `Kiro CLI` (`~/.kiro`), `Grok Build` (`grok login`, `~/.grok`), and `Cursor Agent` (`agent login`, `~/.cursor`) reuse existing host logins. Because overriding `HOME` would hide those logins, these connections preserve host `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `DBUS_SESSION_BUS_ADDRESS`, prepending `~/.local/bin` to `PATH` (aliases like `kiro:work`, `grok:work`, `cursor:work` share the same host login).
 - Organization tool credentials are never written to the workspace or `~/.kiro` / `~/.grok` / `~/.cursor`; they pass solely in-memory via ACP `session/new` and `session/load` MCP server definitions for that Run.
-- Selected Models apply via `session/set_config_option` (legacy fallback `session/set_model`); if rejected, the Run aborts. Tool permission prompts prefer `allow_once` and reply `cancelled` if arriving after cancellation. Unresumable sessions fall back to a fresh session.
+- Selected Models apply via `session/set_config_option` (legacy fallback `session/set_model`); if rejected, the Run aborts. Tool permission prompts (Antigravity included) prefer `allow_once` and reply `cancelled` if arriving after cancellation; other requests from the program are answered as unsupported. Unresumable sessions fall back to a fresh session.
 - Because these connections lack an auth relay, enabling `격리 실행` refuses execution as `준비안됨` (`격리 실행 미지원`) without passing raw credentials, falling back to the host, or routing through another billing path.
 
 ### Version Policy and OS Coverage
@@ -182,9 +182,9 @@ Container CLI ──(per-run grant)──> /api/relay/<conn> (via tools.sock)
 
 ### Codex Connection Handling
 
-- Model listing, Runs, and login refresh share `codex-connection.ts`; pending requests stay bound to one process and never retry silently.
+- Model listing, Runs, and login refresh share `codex-connection.ts`, which sits on the same JSON-RPC connection as the ACP providers (`json-rpc-connection.ts`); pending requests stay bound to one process and never retry silently.
 - Timeouts: general request `120s` (fails Run), steering `10s`, full model listing `60s` (partial → empty list), full login refresh `60s` (overall deadlines do not reset per page/step).
-- If steering times out without ACK, reads transcript (`thread/read` with turns) once under a `10s` cap: matching user-message `clientId` confirms delivery; absence or read error reports unknown delivery while the Run continues (explicit rejection or disconnect skips transcript check). On close, unexpected exit, or stdin failure, pending requests fail immediately (after tearing down any stdout-holding children) and the Run returns only after process, container, relay, and grant cleanup finishes.
+- If steering times out without ACK, reads transcript (`thread/read` with turns) once under a `10s` cap: matching user-message `clientId` confirms delivery; absence or read error reports unknown delivery while the Run continues (explicit rejection or disconnect skips transcript check). On close or program exit, all pending requests fail immediately; when a write fails, that request fails at once, no further request is sent, and requests already sent wait for their answer or the exit. The Run returns only after process, container, relay, and grant cleanup finishes.
 
 ### Run Launch, Cancellation, Recovery, and Background Tasks
 

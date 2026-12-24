@@ -25,11 +25,8 @@ import {
   readTotals,
   savedTotals,
 } from "./codex-usage.ts";
-import {
-  openCodexConnection,
-  ProtocolRejection,
-  ProtocolTimeout,
-} from "./codex-connection.ts";
+import { openCodexConnection } from "./codex-connection.ts";
+import { ProtocolRejection, ProtocolTimeout } from "./json-rpc-connection.ts";
 import { readRegularFile } from "./regular-file.ts";
 import { realClock, reportAfter, type Clock } from "@babojubot/process";
 import {
@@ -572,17 +569,16 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
             env,
             container,
             clock,
-            onNotification: (frame) => {
-              const params = record(frame.params);
+            onNotification: ({ method, params }) => {
               if (params.threadId !== threadId) return;
-              if (frame.method === "thread/tokenUsage/updated") {
+              if (method === "thread/tokenUsage/updated") {
                 // 합이 아니라 세션 누계이므로 새 누계가 앞의 누계(잘못된 것이었어도)를 대신한다.
                 totals = readTotals(
                   record(params.tokenUsage).total,
                   appServerKeys
                 );
               }
-              if (frame.method === "turn/completed") {
+              if (method === "turn/completed") {
                 const turn = record(params.turn);
                 if (turn.id !== turnId) return;
                 active.delete(request.identity.runId);

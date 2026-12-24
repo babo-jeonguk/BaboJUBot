@@ -1,8 +1,10 @@
-import type {
-  ModelOption,
-  ProviderConnection,
-  RuntimeAdapter,
+import {
+  failureCode,
+  type ModelOption,
+  type ProviderConnection,
+  type RuntimeAdapter,
 } from "@babojubot/contracts";
+import { ModelListFailure } from "./providers/model-list-failure.ts";
 import {
   createScriptedRuntime,
   type FakeProviderSettings,
@@ -83,7 +85,12 @@ async function refreshModels(
         // 뒤에서 받는 목록의 시한이 서버가 끝나는 것을 붙잡지 않게 한다.
         timer = clock.setTimeout(
           () => {
-            reject(new Error("model list timed out"));
+            reject(
+              new ModelListFailure(
+                { code: "TIMED_OUT" },
+                "model list timed out"
+              )
+            );
             controller.abort();
           },
           fetchLimitMs,
@@ -96,7 +103,9 @@ async function refreshModels(
       state.fetchedAt = clock.now();
     }
   } catch (error) {
-    console.warn(`[providers] ${connection.id} model list unavailable`, error);
+    console.warn(
+      `[providers] ${connection.id} model list unavailable (${failureCode(error)})`
+    );
   } finally {
     clock.clearTimeout(timer);
   }
