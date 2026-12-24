@@ -47,8 +47,12 @@ declare module "./within-support.ts" {
     TIERED_BEFORE_DEADLINE: Record<string, never>;
     /** 시험 대상 회차의 놓기가 시작되기까지. */
     TIERED_NESTED_STARTED: Record<string, never>;
-    /** 본문이 청한 놓기가 시작되기까지. */
+    /** 시험 대상 소유자의 놓기가 시작되기까지. */
     TIERED_RELEASE_STARTED: Record<string, never>;
+    /** 시험 대상 소유자가 거절된 시작의 판정을 시작하기까지. */
+    TIERED_JUDGEMENT_STARTED: Record<string, never>;
+    /** 확인을 포기한 획득이 늦게 폴더를 만들기까지. */
+    TIERED_LATE_FOLDER: Record<string, never>;
     /** 맡긴 회차의 기다림을 지켜보는 타이머가 걸리기까지. */
     TIERED_GUARD_SCHEDULED: Record<string, never>;
     /** 시험 대상 소유자가 폴더 지우기를 다시 하기 전에 쉬기 시작하기까지. */
@@ -730,12 +734,12 @@ it("fails a release that does not end within its release cap and still runs the 
     ),
     "TIERED_ACQUIRED"
   );
-  const started = Promise.withResolvers<void>();
+  const started = outer.signal();
   await owner.within(
     owner.acquire(
       async () => "stuck",
       async () => {
-        started.resolve();
+        started.fire();
         await new Promise(() => {});
       },
       "a stuck release",
@@ -744,7 +748,7 @@ it("fails a release that does not end within its release cap and still runs the 
     "TIERED_ACQUIRED"
   );
   const cleaning = awaitedLater(finish("passed"));
-  await started.promise;
+  await outer.wait(started.arrived, "TIERED_RELEASE_STARTED");
   clock.advance(1_000);
   await expect(cleaning).rejects.toEqual(
     failureOf(StageTimeout, { budget: "stage", stage: "RELEASE", ms: 1_000 })
@@ -756,7 +760,7 @@ it("releases in reverse order one after another, and runs an independent release
   const { owner, finish } = opened();
   const order: string[] = [];
   const held = Promise.withResolvers<void>();
-  const beside = Promise.withResolvers<void>();
+  const beside = outer.signal();
   const release = (name: string) => async () => {
     order.push(name);
   };
@@ -780,7 +784,7 @@ it("releases in reverse order one after another, and runs an independent release
       async () => "beside",
       async () => {
         order.push("beside");
-        beside.resolve();
+        beside.fire();
       },
       "the independent one",
       { independent: true }
@@ -788,7 +792,7 @@ it("releases in reverse order one after another, and runs an independent release
     "TIERED_ACQUIRED"
   );
   const cleaning = awaitedLater(finish("passed"));
-  await beside.promise;
+  await outer.wait(beside.arrived, "TIERED_RELEASE_STARTED");
   expect(order).toEqual(["beside"]);
   held.resolve();
   await cleaning;
@@ -1731,13 +1735,13 @@ it("refuses late work that an earlier round's acquisition started, after the nex
 
 it("fails a release after the end that does not end within its release cap", async () => {
   const { clock, owner, finish } = opened();
-  const started = Promise.withResolvers<void>();
+  const started = outer.signal();
   await owner.within(
     owner.acquire(
       async () => "ended",
       {
         whenEnded: async () => {
-          started.resolve();
+          started.fire();
           await new Promise(() => {});
         },
       },
@@ -1747,7 +1751,7 @@ it("fails a release after the end that does not end within its release cap", asy
     "TIERED_ACQUIRED"
   );
   const cleaning = awaitedLater(finish("passed"));
-  await started.promise;
+  await outer.wait(started.arrived, "TIERED_RELEASE_STARTED");
   clock.advance(1_000);
   await expect(cleaning).rejects.toEqual(
     failureOf(StageTimeout, {
@@ -1820,7 +1824,7 @@ it("counts a refused start's judgement by its own cap and a start still starting
 
 it("fails a judgement of a failed start that does not end within its judgement cap", async () => {
   const { clock, owner, finish } = opened();
-  const judging = Promise.withResolvers<void>();
+  const judging = outer.signal();
   const startFailure = new Error("did not start");
   const refused = owner.acquire(
     async () => {
@@ -1832,14 +1836,14 @@ it("fails a judgement of a failed start that does not end within its judgement c
       releaseCap: 5_000,
       judgementCap: 1_000,
       failedStart: async () => {
-        judging.resolve();
+        judging.fire();
         await new Promise(() => {});
       },
     }
   );
   await owner.rejection(refused, "TIERED_ACQUIRED");
   const cleaning = awaitedLater(finish("passed"));
-  await judging.promise;
+  await outer.wait(judging.arrived, "TIERED_JUDGEMENT_STARTED");
   clock.advance(1_000);
   await expect(cleaning).rejects.toEqual(
     failureOf(TestResourceFailure, {
@@ -1864,7 +1868,7 @@ it("fails a judgement of a failed start that does not end within its judgement c
 
 it("fails a judgement of a failed start that does not end within its release cap", async () => {
   const { clock, owner, finish } = opened();
-  const judging = Promise.withResolvers<void>();
+  const judging = outer.signal();
   const startFailure = new Error("did not start");
   const refused = owner.acquire(
     async () => {
@@ -1875,14 +1879,14 @@ it("fails a judgement of a failed start that does not end within its release cap
     {
       releaseCap: 1_000,
       failedStart: async () => {
-        judging.resolve();
+        judging.fire();
         await new Promise(() => {});
       },
     }
   );
   await owner.rejection(refused, "TIERED_ACQUIRED");
   const cleaning = awaitedLater(finish("passed"));
-  await judging.promise;
+  await outer.wait(judging.arrived, "TIERED_JUDGEMENT_STARTED");
   clock.advance(1_000);
   await expect(cleaning).rejects.toEqual(
     failureOf(TestResourceFailure, {

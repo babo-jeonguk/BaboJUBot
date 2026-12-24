@@ -12,6 +12,15 @@ import {
 } from "./within-support.ts";
 import type { WaitingCoded } from "./stage-timeout.ts";
 
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 시험 대상 기한 안의 단계가 시작되기까지. */
+    WITHIN_STAGE_STARTED: Record<string, never>;
+    /** 시험 대상 기한이 늦은 실패를 알리기까지. */
+    WITHIN_LATE_FAILURE: Record<string, never>;
+  }
+}
+
 const owner = testFolders({ tier: "quick" });
 
 class Passed extends Error {
@@ -28,13 +37,17 @@ const openedOn = (
   clock: Parameters<typeof openStagedDeadline>[0],
   ms: number
 ) => {
-  const arrived = Promise.withResolvers<void>();
-  const late = vi.fn<(failure: Error) => void>(() => arrived.resolve());
+  const arrived = owner.signal();
+  const late = vi.fn<(failure: Error) => void>(() => arrived.fire());
   const deadline = openStagedDeadline(clock, ms, {
     expired: (waiting: readonly WaitingCoded[]) => new Passed(waiting),
     lateFailure: late,
   });
-  return { late, lateArrived: () => arrived.promise, ...deadline };
+  return {
+    late,
+    lateArrived: () => owner.wait(arrived.arrived, "WITHIN_LATE_FAILURE"),
+    ...deadline,
+  };
 };
 
 const opened = (ms = 100) => {
@@ -134,7 +147,7 @@ it("gives staged waits their code and optional text", async () => {
 it("still ends at the deadline when a stage's progress cannot be read", async () => {
   const { clock, deadline, bound, close } = opened(50);
   const unreadable = new Error("the handle is gone");
-  const started = Promise.withResolvers<void>();
+  const started = owner.signal();
   const running = awaitedLater(
     bound(() => {
       const stage = deadline.within(new Promise<never>(() => {}), "RELEASE", {
@@ -142,11 +155,11 @@ it("still ends at the deadline when a stage's progress cannot be read", async ()
           throw unreadable;
         },
       });
-      started.resolve();
+      started.fire();
       return stage;
     })
   );
-  await started.promise;
+  await owner.wait(started.arrived, "WITHIN_STAGE_STARTED");
   clock.advance(50);
   await expect(running).rejects.toEqual(
     failureOf(Passed, {
@@ -159,7 +172,7 @@ it("still ends at the deadline when a stage's progress cannot be read", async ()
 // 값 없는 거절(`reject()`)도 기한 안에 난 단계의 실패다. 아직 지나지 않은 기한의 실패와 같다고 보지 않는다.
 it("keeps a stage failure without a value that came before the deadline", async () => {
   const { clock, deadline, bound, close } = opened(50);
-  const started = Promise.withResolvers<void>();
+  const started = owner.signal();
   const running = awaitedLater(
     bound(async () => {
       const failed = await attemptEach([
@@ -169,14 +182,14 @@ it("keeps a stage failure without a value that came before the deadline", async 
             new Promise<never>(() => {}),
             "JUDGEMENT"
           );
-          started.resolve();
+          started.fire();
           return second;
         },
       ]);
       throw combinedFailure(failed, "the stages failed");
     })
   );
-  await started.promise;
+  await owner.wait(started.arrived, "WITHIN_STAGE_STARTED");
   clock.advance(50);
   await expect(running).rejects.toEqual(
     failureOf(AggregateError, {
@@ -196,18 +209,18 @@ it("does not report a stage ended late with the very failure the deadline threw"
   const cancelledStage = awaitedLater(cancelled.promise);
   const other = Promise.withResolvers<never>();
   const otherStage = awaitedLater(other.promise);
-  const started = Promise.withResolvers<void>();
+  const started = owner.signal();
   const running = awaitedLater(
     bound(() => {
       const stages = Promise.all([
         deadline.within(cancelledStage, "RELEASE"),
         deadline.within(otherStage, "JUDGEMENT"),
       ]);
-      started.resolve();
+      started.fire();
       return stages;
     })
   );
-  await started.promise;
+  await owner.wait(started.arrived, "WITHIN_STAGE_STARTED");
   clock.advance(50);
   const thrown = await rejectionOf(running);
   expect(thrown).toEqual(
@@ -235,15 +248,15 @@ it("reports a failure without a value that comes after the deadline", async () =
   const { clock, deadline, bound, close, late, lateArrived } = opened(50);
   const body = Promise.withResolvers<never>();
   const work = awaitedLater(body.promise);
-  const started = Promise.withResolvers<void>();
+  const started = owner.signal();
   const running = awaitedLater(
     bound(async () => {
       await deadline.within(Promise.resolve(), "RELEASE");
-      started.resolve();
+      started.fire();
       return work;
     })
   );
-  await started.promise;
+  await owner.wait(started.arrived, "WITHIN_STAGE_STARTED");
   clock.advance(50);
   const thrown = await rejectionOf(running);
   expect(thrown).toEqual(failureOf(Passed, { waiting: [] }));
