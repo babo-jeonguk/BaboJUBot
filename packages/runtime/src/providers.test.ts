@@ -172,6 +172,41 @@ describe("listProviderModels", () => {
     );
   });
 
+  // 계약(`modelIdSchema`)이 받지 않는 ID다. 한 행만 있어도 화면이 목록 전체를 읽지 못한다.
+  const unusable = ["", "   ", "m".repeat(201)].map((id) => ({
+    id,
+    label: "이름",
+  }));
+
+  it("leaves out models whose ID the contract refuses, and keeps the rest", async () => {
+    const longest = { id: "m".repeat(200), label: "가장 긴 ID" };
+    const models = await fetchModels({
+      ...base!,
+      listModels: async () => [
+        ...unusable,
+        longest,
+        { id: " spaced ", label: "" },
+      ],
+    });
+    expect(models).toEqual(
+      listed([longest, { id: "spaced", label: "spaced" }])
+    );
+  });
+
+  it("calls the list unavailable, not empty, when every model it got is unusable", async () => {
+    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
+    expect(
+      await fetchModels({
+        ...base!,
+        models: [],
+        listModels: async () => unusable,
+      })
+    ).toEqual({ kind: "unavailable" });
+    expect(warned.mock.calls).toEqual([
+      ["[providers] fake model list unavailable (NO_MODELS)"],
+    ]);
+  });
+
   it("answers from the fixed list when the wait runs out, then uses the list that arrives late", async () => {
     const fetched = [{ id: "live-1", label: "받아 온 모델" }];
     let calls = 0;

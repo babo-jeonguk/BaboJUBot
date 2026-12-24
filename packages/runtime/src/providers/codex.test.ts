@@ -667,6 +667,22 @@ describe("one app-server connection per call", () => {
       await t.allEnded();
     });
 
+    it("keeps only the rows it can use", async () => {
+      const t = await scripted({
+        "model/list": [page(["", "one", "   ", "m".repeat(201), "two"], null)],
+      });
+      expect(
+        await folders.within(
+          required(t.provider, "listModels")(new AbortController().signal),
+          "CODEX_LIST_MODELS"
+        )
+      ).toEqual([
+        { id: "one", label: "ONE" },
+        { id: "two", label: "TWO" },
+      ]);
+      await t.allEnded();
+    });
+
     it("fails without opening a connection when Codex is not ready", async () => {
       const root = await folders.within(
         folders.make("codex-not-ready-"),
@@ -705,6 +721,16 @@ describe("one app-server connection per call", () => {
       [
         "rows without a usable model",
         { result: { data: [{ displayName: "Two" }], nextCursor: null } },
+        outsidePage,
+      ],
+      [
+        "rows whose IDs the contract refuses",
+        {
+          result: {
+            data: ["", "   ", "m".repeat(201)].map((model) => ({ model })),
+            nextCursor: null,
+          },
+        },
         outsidePage,
       ],
       [

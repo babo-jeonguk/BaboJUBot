@@ -1,5 +1,6 @@
 import {
   failureCode,
+  modelIdSchema,
   type ModelOption,
   type ProviderConnection,
   type RuntimeAdapter,
@@ -76,11 +77,14 @@ type ModelListState = {
 };
 const modelLists = new WeakMap<ProviderConnection, ModelListState>();
 
-/** 한 줄 때문에 목록 응답 전체가 계약 검사에 막히지 않게 한다. */
-const withVisibleName = ({ id, label }: ModelOption): ModelOption => ({
-  id,
-  label: label.trim() || id,
-});
+/** 한 줄 때문에 목록 응답 전체가 계약 검사에 막히지 않게 한다. 쓸 수 없는 ID의 줄은 빼고, 이름이 없으면 ID로 보인다. */
+const readableModels = (rows: readonly ModelOption[]): ModelOption[] =>
+  rows.flatMap(({ id, label }) => {
+    const read = modelIdSchema.safeParse(id);
+    return read.success
+      ? [{ id: read.data, label: label.trim() || read.data }]
+      : [];
+  });
 
 async function refreshModels(
   connection: ProviderConnection,
@@ -110,8 +114,13 @@ async function refreshModels(
         );
       }),
     ]);
-    const models = someModels(fetched.map(withVisibleName));
-    if (!models) return { kind: "empty" };
+    if (fetched.length === 0) return { kind: "empty" };
+    const models = someModels(readableModels(fetched));
+    if (!models)
+      throw new ModelListFailure(
+        { code: "NO_MODELS" },
+        "every listed model has an unusable ID"
+      );
     state.models = models;
     state.fetchedAt = clock.now();
     return { kind: "listed", models };

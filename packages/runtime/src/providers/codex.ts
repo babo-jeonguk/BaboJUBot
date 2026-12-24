@@ -15,6 +15,7 @@ import type {
 import {
   continueAfterFailure,
   failureCode,
+  modelIdSchema,
   orIfProbeFailed,
   orIfUnreadable,
 } from "@babojubot/contracts";
@@ -211,20 +212,20 @@ const pageShape = () =>
     "Codex returned a model page of an unexpected shape"
   );
 const nextCursorSchema = z.string().nullish();
+const pageRowSchema = z.object({
+  model: modelIdSchema,
+  displayName: z.string().optional().catch(undefined),
+});
 /** 쓰지 못할 행은 건너뛴다. 행이 있는데 하나도 쓰지 못하면 빈 목록이 아니라 모르는 모양이다. */
 function readModelPage({ data, nextCursor }: Record<string, unknown>) {
   const next = nextCursorSchema.safeParse(nextCursor);
   if (!Array.isArray(data) || !next.success) throw pageShape();
-  const models = data.map(record).flatMap(({ model, displayName }) =>
-    typeof model === "string"
-      ? [
-          {
-            id: model,
-            label: typeof displayName === "string" ? displayName : model,
-          },
-        ]
-      : []
-  );
+  const models = data.flatMap((row): ModelOption[] => {
+    const read = pageRowSchema.safeParse(row);
+    if (!read.success) return [];
+    const { model, displayName } = read.data;
+    return [{ id: model, label: displayName ?? model }];
+  });
   if (data.length > 0 && models.length === 0) throw pageShape();
   return { models, next: next.data ?? undefined };
 }
