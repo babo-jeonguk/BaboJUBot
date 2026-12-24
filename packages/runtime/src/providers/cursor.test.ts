@@ -1356,7 +1356,10 @@ describe("Cursor ACP model discovery", () => {
 
   const probeOptions =
     "[{ id: 'model', category: 'model', type: 'select', options: [{ value: 'default', name: 'Auto' }] }]";
-  it.each([
+  /** 프로그램이 입력이 닫힌 뒤에 남기는 기록. */
+  const markLine = (method: string) =>
+    `appendFileSync(logFile, ${JSON.stringify(`${JSON.stringify({ method })}\n`)});`;
+  describe.each([
     [
       "its own catalog",
       "{ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } }",
@@ -1365,42 +1368,65 @@ describe("Cursor ACP model discovery", () => {
       "the session after -32601",
       "{ id: msg.id, error: { code: -32601, message: 'Method not found' } }",
     ],
-  ])(
-    "returns the list from %s however the program ends after sending it",
-    async (_name, answer) => {
-      for (const [ending, afterClose] of [
-        ["a failure code", "process.exitCode = 3;"],
-        ["its own kill", "process.kill(process.pid, 'SIGKILL');"],
-      ] as const) {
+  ])("the list from %s", (_source, answer) => {
+    it.each([
+      {
+        ending: "a failure code",
+        code: "process.exitCode = 3;",
+        after: ["ending", "still running"],
+        exitCode: 3,
+      },
+      {
+        ending: "its own kill",
+        code: "process.kill(process.pid, 'SIGKILL');",
+        after: ["ending"],
+        // Windows에는 신호로 끝난 표시가 없고 종료 코드 1로 끝난다(Node `process.kill`).
+        exitCode: process.platform === "win32" ? 1 : undefined,
+      },
+    ])(
+      "stands when the program ends with $ending after sending it",
+      async ({ code, after, exitCode }) => {
         const root = await folders.within(
           folders.make("cursor-models-ending-"),
           "CURSOR_FOLDER"
         );
-        const { script } = await writeRecordingAcpPeer(folders, root, {
+        const { script, logFile } = await writeRecordingAcpPeer(folders, root, {
           expectedArgs: ["acp"],
           body: [
             "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
             `  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-ending', configOptions: ${probeOptions} } });`,
             `  else if (msg.method === 'cursor/list_available_models') out(${answer});`,
           ].join("\n"),
-          afterClose,
+          afterClose: `${markLine("ending")} ${code} ${markLine("still running")}`,
         });
-        expect([
-          ending,
-          await folders.within(
-            listing(
-              createCursorProvider({
-                dataDir: root,
-                id: "cursor-ending",
-                command: [process.execPath, script],
-              })
-            ),
-            "CURSOR_LIST"
+        const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+        const models = await folders.within(
+          listing(
+            createCursorProvider({
+              dataDir: root,
+              id: "cursor-ending",
+              command: [process.execPath, script],
+            })
           ),
-        ]).toEqual([ending, [{ id: "default", label: "Auto" }]]);
+          "CURSOR_LIST"
+        );
+        // 프로그램이 그 끝을 실제로 겪었다. 스스로를 끈 프로그램은 다음 줄에 닿지 못한다.
+        const received = await readRecordedFrames(folders, logFile);
+        expect(received.map((frame) => frame.method)).toEqual([
+          "initialize",
+          "session/new",
+          "cursor/list_available_models",
+          ...after,
+        ]);
+        expect(warned.mock.calls).toEqual(
+          exitCode === undefined
+            ? []
+            : [[`[provider] program exited with code ${exitCode}`]]
+        );
+        expect(models).toEqual([{ id: "default", label: "Auto" }]);
       }
-    }
-  );
+    );
+  });
 
   it("keeps the list when the program asks for a permission right after it", async () => {
     const root = await folders.within(
@@ -1495,9 +1521,12 @@ describe("Cursor ACP model discovery", () => {
         "out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
       afterClose: pass,
     });
+    const before = clock.now();
     expect(await folders.within(listing(cleaning), "CURSOR_LIST")).toEqual([
       { id: "default", label: "Auto" },
     ]);
+    // 정리하는 동안 시한이 실제로 지났다.
+    expect(clock.now() - before).toBe(probeTimeoutMs);
   });
 
   /** 규약 밖의 JSON-RPC 답(초기화·목록 요청)과 그 회차에 보낸 요청들. */
@@ -1743,7 +1772,7 @@ describe("Cursor ACP model discovery", () => {
       folders.make("cursor-models-own-stop-"),
       "CURSOR_FOLDER"
     );
-    const { script } = await writeRecordingAcpPeer(folders, root, {
+    const { script, logFile } = await writeRecordingAcpPeer(folders, root, {
       expectedArgs: ["acp"],
       body: [
         "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
@@ -1751,7 +1780,7 @@ describe("Cursor ACP model discovery", () => {
         "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
       ].join("\n"),
       // 입력이 닫혀도 끝나지 않는다. 이쪽이 상한 뒤 트리를 끈 끝은 정상이다.
-      afterClose: "setInterval(() => {}, 1000);",
+      afterClose: `${markLine("still running")} setInterval(() => {}, 1000);`,
     });
     expect(
       await folders.within(
@@ -1765,6 +1794,8 @@ describe("Cursor ACP model discovery", () => {
         "CURSOR_LIST"
       )
     ).toEqual([{ id: "default", label: "Auto" }]);
+    const received = await readRecordedFrames(folders, logFile);
+    expect(received.at(-1)).toEqual({ method: "still running" });
   });
 
   it("reports a request failure that happened before a cancel during cleanup", async () => {
@@ -1795,5 +1826,7 @@ describe("Cursor ACP model discovery", () => {
         )(controller.signal)
       )
     ).toEqual(failureOf(ModelListFailure, { code: "CATALOG_SHAPE" }));
+    // 정리 중의 취소가 실제로 왔다.
+    expect(controller.signal.aborted).toBe(true);
   });
 });
