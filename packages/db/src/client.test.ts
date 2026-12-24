@@ -1490,23 +1490,17 @@ async function closingConnection(
   opened: TestConnection,
   deadline: StageDeadline
 ) {
-  const ended = opened.client.end().then(
-    () => ({ failed: false as const }),
-    (failure: unknown) => ({ failed: true as const, failure })
+  await attemptAll(
+    [
+      () => {
+        const ended = opened.client.end();
+        opened.socket.destroy();
+        return deadline.within(ended, "CLIENT_CLOSE");
+      },
+      () => deadline.within(opened.closed, "CLIENT_CLOSE"),
+    ],
+    "the test's connection did not close"
   );
-  opened.socket.destroy();
-  const outcomes = await deadline.within(
-    Promise.all([
-      ended,
-      opened.closed.then(() => ({ failed: false as const })),
-    ]),
-    "CLIENT_CLOSE"
-  );
-  const failures = outcomes.flatMap((outcome) =>
-    outcome.failed ? [outcome.failure] : []
-  );
-  if (failures.length > 0)
-    throw combinedFailure(failures, "the test's connection did not close");
 }
 
 async function askOnConnection<T>(

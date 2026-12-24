@@ -5,6 +5,7 @@ import { readdirSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { attemptAll } from "@babojubot/contracts";
 import { assert, expect, expectTypeOf, it, vi } from "vitest";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { lineMatching, OutputLines } from "./ready-line-support.ts";
@@ -121,6 +122,71 @@ it("keeps a stage failure that a cleanup stage's limit carried as its own failur
   );
   expect(ended()).toEqual({ failures: [timedOut, sameAs(failed)] });
   stuck.resolve();
+});
+
+it("tells the failure of a part the release collected through its deadline with the limit that cut the collecting", async () => {
+  const { clock, late, owner, finish, ended } = opened();
+  const stuck = Promise.withResolvers<void>();
+  const hung = outer.signal();
+  const failed = new Error("the first part failed");
+  owner.acquire(
+    () => ({}),
+    (_, deadline) =>
+      attemptAll([
+        () => deadline.within(Promise.reject(failed), "TIERED_STEP"),
+        () => {
+          hung.fire();
+          return stuck.promise;
+        },
+      ]),
+    "a release that collects"
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.wait(hung.arrived, "TIERED_BEFORE_DEADLINE");
+  clock.advance(30_000);
+  const timedOut = failureOf(StageTimeout, {
+    budget: "stage",
+    stage: "RELEASE",
+    ms: 30_000,
+  });
+  await expect(cleaning).rejects.toEqual(
+    failureOf(AggregateError, { errors: [timedOut, sameAs(failed)] })
+  );
+  expect(ended()).toEqual({ failures: [timedOut, sameAs(failed)] });
+  stuck.resolve();
+  expect(late).not.toHaveBeenCalled();
+});
+
+// 놓기의 부분을 기한을 거치지 않고 모으면 소유자는 그 실패를 볼 길이 없다: 남은 부분이 끝나지 않으면 알리지 못한다.
+it("tells only the limit when a part failed outside the release's deadline, and that failure late once the rest ends", async () => {
+  const { clock, late, owner, finish, lateArrived } = watched();
+  const stuck = Promise.withResolvers<void>();
+  const hung = outer.signal();
+  const failed = new Error("the first part failed");
+  owner.acquire(
+    () => ({}),
+    () =>
+      attemptAll([
+        () => Promise.reject(failed),
+        () => {
+          hung.fire();
+          return stuck.promise;
+        },
+      ]),
+    "a release that collects"
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.wait(hung.arrived, "TIERED_BEFORE_DEADLINE");
+  clock.advance(30_000);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(StageTimeout, { budget: "stage", stage: "RELEASE", ms: 30_000 })
+  );
+  expect(late).not.toHaveBeenCalled();
+  stuck.resolve();
+  await lateArrived();
+  expect(late.mock.calls).toEqual([
+    [failureOf(LateStageFailure, { cause: sameAs(failed) })],
+  ]);
 });
 
 it.each([

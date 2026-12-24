@@ -215,7 +215,7 @@ export function holdingTest(owner: Owner & Pick<TieredOwner, "gate">) {
 
 type RelayCloseDetail =
   | { code: "TWO_CLOSE_PLANS" }
-  | { code: "REAL_CLOSE_FAILED"; addresses: string[] }
+  | { code: "REAL_CLOSE_FAILED"; address: string }
   | { code: "CLOSED_DESPITE_FAULT"; failedAt: string[] };
 
 function relayCloseMessage(detail: RelayCloseDetail) {
@@ -223,7 +223,7 @@ function relayCloseMessage(detail: RelayCloseDetail) {
     case "TWO_CLOSE_PLANS":
       return "a relay server was created while two close plans applied to it";
     case "REAL_CLOSE_FAILED":
-      return `the relay servers at ${detail.addresses.join(", ")} did not close`;
+      return `the relay server at ${detail.address} did not close`;
     case "CLOSED_DESPITE_FAULT":
       return `the relay close succeeded although the double failed ${detail.failedAt.join(", ")}`;
   }
@@ -689,16 +689,34 @@ function isExpectedCloseRefusal(failure: unknown, code: string): boolean {
   );
 }
 
+function closedAddress(close: RealClose) {
+  if ("failure" in close)
+    throw new RelayCloseFailure(
+      { code: "REAL_CLOSE_FAILED", address: close.address },
+      { cause: close.failure }
+    );
+  return close.address;
+}
+
+/** 실제로 닫힌 주소들. 닫기마다 단계로 기다려, 끝나지 않는 닫기가 있어도 먼저 실패한 닫기는 그 단계의 실패로 남는다. */
 async function drainRealCloses(plan: ClosePlan, deadline: StageDeadline) {
-  const closes: RealClose[] = [];
+  const closed: string[] = [];
+  const failures: unknown[] = [];
   for (let waited = 0; waited < plan.closing.length;) {
     const pending = plan.closing.slice(waited);
     waited = plan.closing.length;
-    closes.push(
-      ...(await deadline.within(Promise.all(pending), "RELAY_REAL_CLOSE"))
+    const settled = await Promise.allSettled(
+      pending.map((closing) =>
+        deadline.within(closing.then(closedAddress), "RELAY_REAL_CLOSE")
+      )
     );
+    for (const close of settled)
+      if (close.status === "fulfilled") closed.push(close.value);
+      else failures.push(close.reason);
   }
-  return closes;
+  if (failures.length > 0)
+    throw combinedFailure(failures, "the relay servers did not close");
+  return closed;
 }
 
 /**
@@ -721,23 +739,7 @@ function keptRelaysJudgement(
     const [settledEnding] = await Promise.allSettled([
       deadline.within(ending(), "RELAY_END_RESULT"),
     ]);
-    const closes = await drainRealCloses(plan, deadline);
-    const unclosed = closes.flatMap((close) =>
-      "failure" in close ? [close] : []
-    );
-    if (unclosed.length > 0)
-      throw new RelayCloseFailure(
-        {
-          code: "REAL_CLOSE_FAILED",
-          addresses: unclosed.map(({ address }) => address),
-        },
-        {
-          cause: combinedFailure(
-            unclosed.map(({ failure }) => failure),
-            "the relay servers did not close"
-          ),
-        }
-      );
+    const closed = await drainRealCloses(plan, deadline);
     if (settledEnding.status === "fulfilled") {
       if (plan.failedAt.length > 0)
         throw new RelayCloseFailure({
@@ -752,10 +754,9 @@ function keptRelaysJudgement(
     const expected =
       code !== undefined &&
       addresses.length > 0 &&
-      closes.length === addresses.length &&
-      closes.every(
-        (close) =>
-          plan.matches(close.address) && addresses.includes(close.address)
+      closed.length === addresses.length &&
+      closed.every(
+        (address) => plan.matches(address) && addresses.includes(address)
       ) &&
       addresses.every((address) => plan.matches(address)) &&
       isExpectedCloseRefusal(endedFailure, code);

@@ -276,7 +276,7 @@ it("fails the judgement when a real relay close failed though the product's clos
   await folders.wait(refused, "CONNECT_FAILURE_LISTEN");
   expect(await rounds.settle()).toEqual([
     failureOf(RelayCloseFailure, {
-      detail: { code: "REAL_CLOSE_FAILED", addresses: [at] },
+      detail: { code: "REAL_CLOSE_FAILED", address: at },
     }),
   ]);
 });
