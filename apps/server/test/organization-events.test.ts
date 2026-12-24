@@ -8,7 +8,11 @@ import {
   readOnEvent,
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  neverAborted,
+  testFolders,
+} from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 
@@ -20,6 +24,8 @@ declare module "@babojubot/process/test-support" {
     ORGANIZATION_PEER_PONG: Record<string, never>;
     /** 붙잡은 읽기가 시작하기까지. */
     ORGANIZATION_READ_STARTED: Record<string, never>;
+    /** 멈춘 읽기가 끝나기까지. */
+    ORGANIZATION_READ_ENDED: Record<string, never>;
     /** 조직의 상태를 기다리는 일이 끝나기까지. */
     ORGANIZATION_WAIT_ENDED: Record<string, never>;
   }
@@ -252,23 +258,22 @@ describe("reading an organization's state on its Events", () => {
     expect(reads).toBe(1);
   });
 
-  it("stops with its signal's reason once the read under way has ended", async () => {
+  it("stops with its signal's reason once the read under way and the connection have ended", async () => {
     const server = await streamServer();
     const started = owner.signal();
+    const held = owner.gate();
+    const readEnded = owner.signal();
     const stop = new AbortController();
     const reason = new Error("the stage passed");
     const order: string[] = [];
     const reported = owner.observe(
       readOnEvent(
         { server: server.url, organizationId },
-        async (signal: AbortSignal) => {
+        async () => {
           started.fire();
-          await new Promise((resolve) =>
-            signal.addEventListener("abort", resolve, { once: true })
-          );
-          // 멈춘 뒤 실제 I/O 하나를 끝내고 돌아온다: 읽기를 기다리지 않는 구현은 그보다 먼저 끝난다.
-          await readFile(new URL(import.meta.url));
+          await held.wait(neverAborted);
           order.push("read ended");
+          readEnded.fire();
           return "done";
         },
         () => true,
@@ -288,7 +293,20 @@ describe("reading an organization's state on its Events", () => {
       unless: reported,
     });
     stop.abort(reason);
+    // 구독이 답한 뒤에도 서버가 닫기를 받지 않았으면, 연결은 도는 읽기의 끝을 기다린다.
+    await peer.delivered();
+    expect(peer.socket.readyState).toBe(peer.socket.OPEN);
+    // 서버가 받은 것을 읽지 않는 동안에는 닫기에 답하지 못한다.
+    peer.socket.pause();
+    held.open();
+    await owner.wait(readEnded.arrived, "ORGANIZATION_READ_ENDED", {
+      unless: reported,
+    });
+    // 실제 I/O 하나가 끝나기까지: 닫기를 기다리지 않는 구현은 그 전에 알린다.
+    await readFile(new URL(import.meta.url));
+    order.push("close answered");
+    peer.socket.resume();
     expect(await owner.wait(reported, "ORGANIZATION_WAIT_ENDED")).toBe(reason);
-    expect(order).toEqual(["read ended", "reported"]);
+    expect(order).toEqual(["read ended", "close answered", "reported"]);
   });
 });

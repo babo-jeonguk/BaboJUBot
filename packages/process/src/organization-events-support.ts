@@ -36,7 +36,8 @@ export class OrganizationStreamFailure extends Error {
 
 /**
  * 조직의 상태가 `settled`가 되기를 기다려 그 값을 돌려준다. 구독이 성립한 뒤에 처음 읽고 그 조직의 Event가 올 때마다 다시 읽는다.
- * Event는 다시 읽을 때만 알린다. 자기 상한은 없고 `signal`이 멈추며, 도는 읽기의 끝까지 기다리므로 `read`는 받은 신호나 자기 상한을 따른다.
+ * Event는 다시 읽을 때만 알린다. 자기 상한은 없고 `signal`이 멈추며, 도는 읽기와 연결의 끝까지 기다린다: `read`는 받은 신호나 자기 상한을
+ * 따르고, 상대가 닫기에 답해야 끝난다. 답하지 않는 상대는 부른 쪽의 단계가 끝나지 않은 일로 알린다.
  */
 export async function readOnEvent<T>(
   { server, organizationId }: { server: string; organizationId: string },
@@ -111,11 +112,6 @@ export async function readOnEvent<T>(
       if (settled(value)) return value;
     }
   })().finally(() => socket.close());
-  // 멈춘 뒤에는 닫힘까지 기다리지 않는다: 답하지 않는 서버의 닫힘은 멈춤보다 늦을 수 있다.
-  const stopping = new Promise<void>((resolve) => {
-    if (stopped.aborted) resolve();
-    else stopped.addEventListener("abort", () => resolve(), { once: true });
-  });
-  await Promise.allSettled([reading, Promise.race([closed, stopping])]);
+  await Promise.allSettled([reading, closed]);
   return reading;
 }
