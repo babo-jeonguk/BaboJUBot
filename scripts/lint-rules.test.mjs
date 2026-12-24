@@ -1251,10 +1251,6 @@ test("test code may use timers that announce a failure, do the work of a fake or
     `setTimeout(() => res.end("late"), 50);\n`,
     // 화면이 그린 프레임을 받는다.
     `await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => resolve()), 0))));\n`,
-    // 이벤트 루프 차례 하나는 no-tick-wait가 본다.
-    `await new Promise((resolve) => setTimeout(resolve, 0));\n`,
-    `await new Promise((resolve) => setImmediate(resolve));\n`,
-    `await new Promise((resolve) => setTimeout(resolve));\n`,
     // 모두 기다리는 조합에서는 차례가 이기지 않고, 경주에서도 실패만 알리면 상한이다.
     `await Promise.all([ready, new Promise((resolve) => setImmediate(resolve))]);\n`,
     `await Promise.race([ready, new Promise((_, reject) => setImmediate(() => reject(new Error("late"))))]);\n`,
@@ -1262,8 +1258,6 @@ test("test code may use timers that announce a failure, do the work of a fake or
     `const one = new Promise((resolve) => setImmediate(resolve)).then(() => two);\nconst two = one;\n`,
     `import { setTimeout as later } from "./elsewhere.mjs";\nawait later(50);\nawait page.waitForURL("/");\n`,
     `import { setTimeout } from "node:timers/promises";\nexport async function run(setTimeout) {\n  await setTimeout(50);\n}\n`,
-    // timers/promises의 차례 넘기기(setImmediate·scheduler.yield)도 차례 하나다(Node 문서: setImmediate와 같음).
-    `import { setImmediate, scheduler } from "node:timers/promises";\nawait setImmediate();\nexpect(done).toBe(true);\nawait scheduler.yield();\n`,
   ];
   for (const code of allowed)
     for (const place of testPlaces)
@@ -2233,8 +2227,8 @@ test("test code may not read an outer container whose contents another test chan
     `const seen = [];\ntest("a", () => {\n  seen.push(1);\n  expect(seen).toEqual([1]);\n});\ntest("b", () => {\n  expect(1).toBe(1);\n});\n`,
     // 얼린 표를 여러 시험이 읽는다(메서드도 읽기).
     `const places = Object.freeze(["a", "b"]);\ntest("a", () => {\n  for (const place of places.filter(Boolean)) use(place);\n});\ntest("b", () => {\n  use(places.map(String), places.length);\n});\n`,
-    // 그릇을 값으로 넘기고 읽기만 한다(넘겨받은 함수가 하는 일은 따라가지 않는다).
-    `const options = { cwd: "." };\ntest("a", () => run(options));\ntest("b", () => {\n  for (const key of Object.keys(options)) use(key, options.cwd);\n  use([...Object.values(options)]);\n});\n`,
+    // 얼린 그릇을 값으로 넘기고 읽기만 한다.
+    `const options = Object.freeze({ cwd: "." });\ntest("a", () => run(options));\ntest("b", () => {\n  for (const key of Object.keys(options)) use(key, options.cwd);\n  use([...Object.values(options)]);\n});\n`,
     `let calls = [];\nbeforeEach(() => {\n  calls = [];\n});\ntest("a", () => {\n  calls.push(1);\n});\ntest("b", () => {\n  expect(calls).toEqual([]);\n});\n`,
     `const folders = testFolders();\ntest("a", async () => {\n  await folders.make("a-");\n});\ntest("b", async () => {\n  await folders.make("b-");\n});\n`,
   ];
@@ -2369,14 +2363,15 @@ for (const [shape, [code, bundle]] of Object.entries(fixtureAssertions))
 test("test code may check data against its type, add properties with one assertion and narrow known values", async () => {
   const allowed = [
     `type Result = { stopReason: string; error: string | null };\nexport const a: Result = { stopReason: "cancelled", error: null };\nexport const b = { stopReason: "cancelled", error: null } satisfies Result;\n`,
-    // as const, 객체 리터럴을 unknown·any로 바꾸기(T라고 주장하지 않는다).
-    `export const a = { kind: "a" } as const;\nexport const b = { kind: "a" } as unknown;\nexport const c = { kind: "a" } as any;\n`,
+    // as const, 읽은 값을 아직 모르는 값으로 받기(T라고 주장하지 않는다).
+    `export const a = { kind: "a" } as const;\nexport const b = JSON.parse("{}") as unknown;\n`,
     // 이름 붙은 대역과 타입 밖 값(stand-ins.ts의 모양): 단언 하나가 그 함수 안에만 있다.
     `export function unused<T extends object>(name: string): T {\n  const target: object = Object.create(null);\n  return new Proxy(target, { get: () => { throw new Error(name); } }) as T;\n}\nexport const outsideContract = <T>(value: unknown): T => value as T;\n`,
     `export const fail = (message: string): never => {\n  throw new Error(message);\n};\nexport function assertNever(value: never): never {\n  throw new Error(String(value));\n}\n`,
-    // 있는 객체에 속성을 덧붙여 읽기, 이미 검사한 값·식의 단언 한 번, 빈 배열의 원소 타입, non-null.
-    `declare const window: { name: string };\nexport const marker = (window as typeof window & { marker: number }).marker;\nexport const parsed = JSON.parse("{}") as { a: number };\nexport const list = [] as string[];\ndeclare const maybe: string | undefined;\nexport const sure = maybe!;\n`,
-    `declare const value: unknown;\nexport const n = value as number;\n`,
+    // 있는 객체에 속성을 덧붙여 읽기, 빈 배열의 원소 타입, non-null.
+    `declare const window: { name: string };\nexport const marker = (window as typeof window & { marker: number }).marker;\nexport const list = [] as string[];\ndeclare const maybe: string | undefined;\nexport const sure = maybe!;\n`,
+    // 모르는 값은 검사해 좁힌다.
+    `const value = JSON.parse("1") as unknown;\nif (typeof value !== "number") throw new Error("not a number");\nexport const n: number = value;\n`,
   ];
   for (const code of allowed)
     for (const place of typedTestPlaces)
@@ -3092,8 +3087,6 @@ test("an E2E may wait with web-first assertions, compare against a value read be
     `const read = (l: Locator) => l.getAttribute("d");\nawait expect(async () => {\n  expect(await read(box)).toBe("M0");\n}).toPass();\n`,
     `async function settledCount() {\n  expect(await box.count()).toBe(1);\n}\nawait expect(settledCount).toPass();\n`,
     `await expect\n  .poll(async () => {\n    const n = await box.count();\n    expect(n).toBeGreaterThan(0);\n    return n;\n  })\n  .toBe(2);\n`,
-    // 흐름을 가르는 읽기, 단언하지 않는 읽기.
-    `if ((await box.getAttribute("aria-expanded")) !== "true") await box.click();\nconst name = await box.textContent();\nawait page.getByRole("link", { name: name! }).click();\n`,
     `const fake = { count: async () => 1, isChecked: async () => true };\nexpect(await fake.count()).toBe(1);\nexpect(await fake.isChecked()).toBe(true);\n`,
   ];
   for (const code of allowed)
@@ -3144,13 +3137,11 @@ test("test code may not end a start on a fixed time or count event loop turns in
       );
 });
 
-test("test code may bound a wait with a timed signal, expect another failure under it, and take a single turn", async () => {
+test("test code may bound a wait with a timed signal, or expect another failure under it", async () => {
   const allowed = [
     `await expect(check(AbortSignal.timeout(10_000))).resolves.toBeUndefined();\nawait expect(check(AbortSignal.timeout(10_000))).rejects.toThrow(/not on this computer/);\nawait expect(check(AbortSignal.timeout(10_000))).rejects.toThrow();\n`,
     `const scene = new AbortController();\nconst starting = server.start(scene.signal);\nawait arrived;\nscene.abort(new Error("stop"));\nawait expect(starting).rejects.toThrow("stop");\n`,
     `const AbortSignal = { timeout: (ms: number) => ms };\nawait expect(start(AbortSignal.timeout(1))).rejects.toMatchObject({ name: "TimeoutError" });\n`,
-    // 차례 하나, 사이에 다른 일이 있는 차례.
-    `await new Promise((r) => setImmediate(r));\nexpect(done).toBe(false);\nawait new Promise((r) => setImmediate(r));\n`,
   ];
   for (const code of allowed)
     for (const place of testPlaces)
@@ -3253,7 +3244,7 @@ test("tests may not make a promise, wait for something else and only then wait f
     `const { promise, resolve } = Promise.withResolvers<void>();\nawait work();\nresolve();\nawait promise;\n`,
     `const answer = work();\nconst both = Promise.all([answer, work()]);\nawait both;\n`,
     // allSettled는 결과로 받고, 다른 값이 거절만 하는 race(시한)는 그 Promise로 끝난다.
-    `const answer = work();\nawait Promise.allSettled([answer, work()]);\nawait work();\n`,
+    `const answer = work();\nconst [first] = await Promise.allSettled([answer, work()]);\nexpect(first.status).toBe("fulfilled");\nawait work();\n`,
     `const answer = work();\nawait Promise.race([answer, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 1000))]);\nawait work();\n`,
     // 결과를 받는 호출에 그 자리에서 넘긴 콜백이 돌려주면 그 호출이 받은 것이다.
     `const answer = work();\nawait expect(() => answer).rejects.toThrow("x");\nawait work();\n`,
@@ -3690,11 +3681,10 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
     `const later = awaitedLater(p);\nlet stopped;\nconst stopOnce = async () => {\n  await Promise.race([later, ${rejectsLate}]);\n};\nexport const stop = () => (stopped ??= stopOnce());\n`,
     `child.exited = awaitedLater(p);\nexport async function wait() {\n  return await Promise.race([child.exited, ${rejectsLate}]);\n}\n`,
     `child.exited = awaitedLater(p);\nawait child.exited;\n`,
-    // 같은 이름으로 넘겨받은 객체, 깊은 경로, this.
-    `child.exited = awaitedLater(p);\nexport const wait = (child) => Promise.race([child.exited, ${rejectsLate}]);\n`,
+    // 깊은 경로, this.
     `child.run = {};\nchild.run.exited = awaitedLater(p);\nawait child.run.exited;\n`,
     `export class Server {\n  start() {\n    this.exited = awaitedLater(p);\n  }\n  async stop() {\n    await this.exited;\n  }\n}\n`,
-    // 같은 파일의 함수는 받은 인자를 기다리는지 따라가고, 가져온 함수(시한 도움 등)는 따라갈 수 없어 기다림으로 본다.
+    // 같은 파일의 함수는 받은 인자를 기다리는지 따라간다.
     `const later = awaitedLater(p);\nconst wait = async (value) => {\n  await value;\n};\nawait wait(later);\n`,
     `const later = awaitedLater(p);\nfunction race(value) {\n  return Promise.race([value, ${rejectsLate}]);\n}\nawait race(later);\n`,
     // race·any는 다른 쪽이 거절만 할 수 있을 때(시한) 표시한 Promise의 결과를 받는다.
@@ -3711,10 +3701,6 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
     `export async function open() {\n  const later = awaitedLater(p);\n  await use(1);\n  return { later };\n}\n`,
     `export async function open() {\n  const later = awaitedLater(p);\n  await use(1);\n  return { ...child, closed: later };\n}\n`,
     `const later = awaitedLater(p);\nconst wait = async () => {\n  await later;\n};\nif (Math.random() > 0.5) await wait();\nelse await wait();\n`,
-    // 경계(CODING_STANDARDS.md#assertions): 이름 없는 콜백은 넘겨받은 함수가 부른다고 본다. 그 함수가 부르지 않아도 lint는 세고, 리뷰가 본다.
-    `const later = awaitedLater(p);\nconst ignore = () => undefined;\nignore(async () => {\n  await later;\n});\n`,
-    `import { within } from "./support.ts";\nconst later = awaitedLater(p);\nawait within(later, 1000);\n`,
-    `import * as support from "./support.ts";\nconst later = awaitedLater(p);\nawait support.within(later, 1000);\n`,
     `const later = awaitedLater(p);\nawait expect(later).resolves.toBe(1);\n`,
     `const later = awaitedLater(p);\nawait later.finally(() => undefined);\n`,
     // try 블록 안의 기다림은 분기가 아니다.
@@ -3723,7 +3709,6 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
     `const later = awaitedLater(p);\ntry {\n  await later;\n} finally {\n  use(1);\n}\n`,
     `const later = awaitedLater(p);\nswitch (Math.floor(Math.random() * 3)) {\n  case 0:\n  case 1:\n    await later;\n    break;\n  default:\n    await later;\n}\n`,
     `const later = awaitedLater(p);\nif (Math.random() > 0.5) {\n  if (Math.random() > 0.5) await later;\n  else await later;\n} else await later;\n`,
-    `import { within } from "@babojubot/runtime/testing";\nconst later = awaitedLater(p);\nawait within(later, 1000);\n`,
     `export function mark(awaitedLater, value) {\n  awaitedLater(value);\n}\n`,
   ];
   for (const code of allowed)
@@ -5908,4 +5893,94 @@ for (const [rule, place] of Object.entries(typeJudgedRules))
         return true;
       }
     );
+  });
+
+/**
+ * 규칙이 보지 않는 모양: 본보기가 아니라 한계이고 리뷰가 본다. 규칙이 이 모양을 보게 되면 그 규칙의 시험으로 옮긴다.
+ * @type {Record<string, [rules: string[], places: readonly string[], code: string]>}
+ */
+const unseen = {
+  // 하나뿐인 차례는 no-tick-wait가 본다.
+  "one turn before the state is read": [
+    waitRules,
+    testPlaces,
+    `import { setImmediate, scheduler } from "node:timers/promises";\nawait setImmediate();\nexpect(done).toBe(true);\nawait scheduler.yield();\n`,
+  ],
+  "turns with other work between them": [
+    waitRules,
+    testPlaces,
+    `await new Promise((r) => setImmediate(r));\nexpect(done).toBe(false);\nawait new Promise((r) => setImmediate(r));\n`,
+  ],
+  "a race a settled promise can win": [
+    waitRules,
+    testPlaces,
+    `await Promise.race([ready, Promise.resolve("late")]);\n`,
+  ],
+  "a race won by a turn a function hands out": [
+    waitRules,
+    testPlaces,
+    `const turn = () => new Promise((resolve) => setImmediate(resolve));\nawait Promise.race([ready, turn()]);\n`,
+  ],
+  "the text of a caught error kept in a let": [
+    droppedRules,
+    testPlaces,
+    `try {\n  await work;\n} catch (error) {\n  let code = codeOf(error);\n  throw new Failure(code);\n}\n`,
+  ],
+  "a container handed to a function that may change it": [
+    stateRules,
+    testPlaces,
+    `const seen = [];\ntest("a", () => run(seen));\ntest("b", () => {\n  expect(seen.length).toBe(1);\n});\n`,
+  ],
+  "an assertion on a value nobody checked": [
+    fixtureRules,
+    typedTestPlaces,
+    `export const parsed = JSON.parse("{}") as { a: number };\ndeclare const value: unknown;\nexport const n = value as number;\n`,
+  ],
+  "a flow one read of the screen decides": [
+    oneShotRules,
+    e2ePlaces,
+    oneShotHead +
+      `if ((await box.getAttribute("aria-expanded")) !== "true") await box.click();\nconst name = await box.textContent();\nawait page.getByRole("link", { name: name! }).click();\n`,
+  ],
+  "another object under the same name": [
+    laterRules,
+    testPlaces,
+    laterImport +
+      laterHead +
+      `child.exited = awaitedLater(p);\nexport const wait = (child) => Promise.race([child.exited, ${rejectsLate}]);\n`,
+  ],
+  "a callback its receiver never calls": [
+    laterRules,
+    testPlaces,
+    laterImport +
+      laterHead +
+      `const later = awaitedLater(p);\nconst ignore = () => undefined;\nignore(async () => {\n  await later;\n});\n`,
+  ],
+  "a marked promise handed to a function of another file": [
+    laterRules,
+    testPlaces,
+    laterImport +
+      laterHead +
+      `import { within } from "./support.ts";\nconst later = awaitedLater(p);\nawait within(later, 1000);\n`,
+  ],
+  "a marked promise handed to a function in another file's namespace": [
+    laterRules,
+    testPlaces,
+    laterImport +
+      laterHead +
+      `import * as support from "./support.ts";\nconst later = awaitedLater(p);\nawait support.within(later, 1000);\n`,
+  ],
+  "a marked promise handed to a function of another package": [
+    laterRules,
+    testPlaces,
+    laterImport +
+      laterHead +
+      `import { within } from "@babojubot/runtime/testing";\nconst later = awaitedLater(p);\nawait within(later, 1000);\n`,
+  ],
+};
+
+for (const [shape, [rules, places, code]] of Object.entries(unseen))
+  test(`the rules do not see ${shape}`, async () => {
+    for (const place of places)
+      assert.deepEqual(await lint(code, place, rules), [], place);
   });

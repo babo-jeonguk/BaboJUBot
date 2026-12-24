@@ -774,8 +774,6 @@ test("product code does not chain follow-up work inside settled", async () => {
     // `await`로 이미 끝난 값을 담은 변수: 그 안의 잇기 실패는 바깥 함수로 간다.
     `${settledImport}export async function save(load: () => Promise<string>, store: (value: string | void) => Promise<void>, report: (error: unknown) => void) {\n  const value = await load().catch(report);\n  await settled(store(value));\n}\n`,
     `${settledImport}export async function save(list: string[], load: (name: string) => Promise<string>, store: (items: string[]) => Promise<void>) {\n  const items = await Promise.all(list.map(async (name) => (await load(name)).trim()));\n  await settled(store(items));\n}\n`,
-    // 이름으로 부른 async 함수 안은 모양으로 볼 수 없다(CODING_STANDARDS.md의 지침과 리뷰가 본다).
-    `${settledImport}const run = async (work: Promise<string>) => (await work).trim();\nexport const save = (work: Promise<string>) => settled(run(work));\n`,
     `const settled = (work: Promise<unknown>) => work;\nexport const save = (work: Promise<string>, done: () => void) => settled(work.then(done));\n`,
     `${settledImport}void settled;\nexport const save = (settled: (work: Promise<unknown>) => void, work: Promise<string>, done: () => void) => settled(work.then(done));\n`,
   ];
@@ -793,6 +791,20 @@ test("product code does not chain follow-up work inside settled", async () => {
         [],
         `${place}: ${code}`
       );
+});
+
+// 한계: 이름으로 부른 async 함수 안은 모양으로 볼 수 없다. CODING_STANDARDS.md의 지침과 리뷰가 본다.
+test("the settled rule does not see a chain inside a function called by name", async () => {
+  for (const place of productPlaces)
+    assert.deepEqual(
+      await lint(
+        `${settledImport}const run = async (work: Promise<string>) => (await work).trim();\nexport const save = (work: Promise<string>) => settled(run(work));\n`,
+        place,
+        chainedSettledRule
+      ),
+      [],
+      place
+    );
 });
 
 const unreadableRule = ["product/no-io-in-unreadable"];
@@ -1008,7 +1020,7 @@ test("product code does not fold a non-zero exit of an outside command into an e
     `export const problem = (code, output) => (code === 0 ? undefined : \`compiler ended with code \${code}: \${output}\`);\n`,
     `export const text = (result) => (result.status === 0 ? result.stdout : \`unknown (\${result.stderr})\`);\n`,
     // HTTP 상태처럼 0과 견주지 않는 비교는 보지 않는다.
-    `export const ok = (res) => (res.status === 200 ? res.body : undefined);\n`,
+    `export const body = (res) => {\n  if (res.status !== 200) throw new Error(\`the request failed (HTTP \${res.status})\`);\n  return res.body;\n};\n`,
   ];
   for (const place of productPlaces)
     for (const code of kept)
