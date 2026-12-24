@@ -38,6 +38,8 @@ declare module "@babojubot/process/test-support" {
     ORGANIZATION_READ_STARTED: Record<string, never>;
     /** 멈춘 읽기가 끝나기까지. */
     ORGANIZATION_READ_ENDED: Record<string, never>;
+    /** 이 파일 자신을 읽는 실제 I/O 하나가 끝나기까지. */
+    ORGANIZATION_FILE_READ: Record<string, never>;
     /** 조직의 상태를 기다리는 일이 끝나기까지. */
     ORGANIZATION_WAIT_ENDED: Record<string, never>;
   }
@@ -319,7 +321,9 @@ describe("reading an organization's state on its Events", () => {
       unless: reported,
     });
     // 실제 I/O 하나가 끝나기까지: 닫기를 기다리지 않는 구현은 그 전에 알린다.
-    await readFile(new URL(import.meta.url));
+    await owner.step("ORGANIZATION_FILE_READ", () =>
+      readFile(new URL(import.meta.url))
+    );
     order.push("close answered");
     peer.socket.resume();
     expect(await owner.wait(reported, "ORGANIZATION_WAIT_ENDED")).toBe(reason);

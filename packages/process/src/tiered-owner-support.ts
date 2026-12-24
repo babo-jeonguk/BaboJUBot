@@ -42,8 +42,11 @@ import {
   type SyncRestore,
 } from "./resource-owner-support.ts";
 import {
+  callSiteOf,
   folderRemoveTimeout,
   StageTimeout,
+  timedOutAt,
+  type CallSite,
   type InProgress,
   type WaitingCoded,
 } from "./stage-timeout.ts";
@@ -283,7 +286,12 @@ type Closed = { rethrown: StageTimeout[]; failures: unknown[] };
 
 /** 바깥 회차가 맡긴 회차의 본문 기다림 하나(`begin`, 곧바로 한 번 시작)를 지켜본다. `ms`는 그 기다림이 선언한 상한이다. */
 type TestedWait = <T>(
-  at: { code: BareStageCode; what: string | undefined; ms: number },
+  at: {
+    code: BareStageCode;
+    what: string | undefined;
+    ms: number;
+    site: CallSite;
+  },
   begin: () => Promise<T>
 ) => Promise<T>;
 
@@ -652,6 +660,7 @@ export function tieredRoundsOn(
    * 확인하므로 기한은 그 결과만 받는다. 이름 있는 도착을 기다리면(`awaited`) 단계 시한의 실패도 그것을 기다렸다고 `waiting`에 적는다.
    */
   async function bodyWait<T>(
+    site: CallSite,
     stage: BareStageCode,
     capMs: number | undefined,
     naming: string | { awaited: string } | undefined,
@@ -666,10 +675,14 @@ export function tieredRoundsOn(
     const stageWaiting =
       typeof naming === "object" ? [{ code: stage, what: naming.awaited }] : [];
     const waited = async () => {
-      const ended = await body.deadline.within(
+      const ended = await body.withinFrom(
+        site,
         capMs !== undefined && capMs < body.deadline.remainingMs()
           ? withinOn(clock, outcomeOf(work()), capMs, () =>
-              stageTimeout(stage, capMs, what, owning, stageWaiting)
+              timedOutAt(
+                stageTimeout(stage, capMs, what, owning, stageWaiting),
+                site
+              )
             )
           : outcomeOf(work()),
         stage,
@@ -680,7 +693,7 @@ export function tieredRoundsOn(
     };
     // 맡긴 회차면 바깥이 이 기다림 전체를 지켜본다: 수동 시계의 기다림이 실제 일에 멈춰도 바깥 시한으로 끝난다.
     return testedWait
-      ? testedWait({ code: stage, what, ms: capMs ?? ownMs ?? 0 }, waited)
+      ? testedWait({ code: stage, what, ms: capMs ?? ownMs ?? 0, site }, waited)
       : waited();
   }
   /**
@@ -698,10 +711,16 @@ export function tieredRoundsOn(
       at.what === undefined
         ? { code: at.code }
         : { code: at.code, what: at.what };
-    const ended = await body.deadline.within(
+    const ended = await body.withinFrom(
+      at.site,
       clock !== guardClock || ms < body.deadline.remainingMs()
         ? withinOn(guardClock, outcomeOf(begin()), ms, () =>
-            stageTimeout("TESTED_ROUND_WAIT", ms, undefined, owning, [waiting])
+            timedOutAt(
+              stageTimeout("TESTED_ROUND_WAIT", ms, undefined, owning, [
+                waiting,
+              ]),
+              at.site
+            )
           )
         : outcomeOf(begin()),
       "TESTED_ROUND_WAIT",
@@ -712,23 +731,27 @@ export function tieredRoundsOn(
   }
   /** 획득을 기다리는 동안 그 획득의 진단에 기다리는 단계를 적는다. */
   const acquiredWait = <T>(
+    site: CallSite,
     entry: OwnerEntry,
     stage: BareStageCode,
     work: () => Promise<T>
   ): Promise<T> => {
     entry.progress.stage = stage;
-    return bodyWait(stage, entry.startMs, entry.what, work).finally(() => {
-      entry.progress.stage = undefined;
-    });
+    return bodyWait(site, stage, entry.startMs, entry.what, work).finally(
+      () => {
+        entry.progress.stage = undefined;
+      }
+    );
   };
   /** 획득한 값을 기다린다. 획득의 거절은 등록이 받아 둔다: 기다림이 판정에서 거절돼도 버려지지 않는다. */
   const valueOf = <T>(
+    site: CallSite,
     entry: OwnerEntry,
     started: Promise<T>,
     stage: BareStageCode
   ) => {
     const waited = awaitedLater(started);
-    return acquiredWait(entry, stage, () => waited);
+    return acquiredWait(site, entry, stage, () => waited);
   };
   /** 이 소유자의 지금 회차가 등록한 획득의 표면 그 등록과 시작의 Promise. */
   const takenOf = <T>(acquired: Acquiring<T> | object) => {
@@ -1003,24 +1026,26 @@ export function tieredRoundsOn(
     acquire: acquire satisfies TieredAcquire,
     /** 획득을 그 `cap`과 남은 예산 중 짧은 쪽까지 기다린다. */
     within: <T>(acquired: Acquiring<T>, stage: BareStageCode): Promise<T> => {
+      const site = callSiteOf(owner.within);
       const taken = takenOf(acquired);
       if (!taken) return notAcquisition(stage);
       const crossed = crossing(taken.entry);
       if (crossed) return Promise.reject(crossed);
-      return valueOf(taken.entry, taken.started, stage);
+      return valueOf(site, taken.entry, taken.started, stage);
     },
     /** 획득의 거절을 기다려 받는다. 받은 거절은 정리가 다시 알리지 않는다. */
     rejection: (
       acquired: Acquiring<unknown>,
       stage: BareStageCode
     ): Promise<unknown> => {
+      const site = callSiteOf(owner.rejection);
       const taken = takenOf(acquired);
       if (!taken) return notAcquisition(stage);
       const { entry } = taken;
       const crossed = crossing(entry);
       if (crossed) return Promise.reject(crossed);
       const started = awaitedLater(taken.started);
-      return acquiredWait(entry, stage, () =>
+      return acquiredWait(site, entry, stage, () =>
         started.then(
           (value: unknown) => {
             throw new TestResourceFailure(
@@ -1042,8 +1067,9 @@ export function tieredRoundsOn(
       work: F,
       ...declared: CancelDeclared<F, { cap?: number }>
     ): Promise<Awaited<ReturnType<F>>> => {
+      const site = callSiteOf(owner.step);
       const [{ cap = stageTierMs.step, cancel } = {}] = declared;
-      return bodyWait(stage, cap, undefined, () =>
+      return bodyWait(site, stage, cap, undefined, () =>
         core.acquire(work, "ends by itself", stage, {
           startMs: cap,
           confirmMs: cancel?.endMs,
@@ -1069,6 +1095,7 @@ export function tieredRoundsOn(
         unless?: Acquiring<unknown> | Observation<unknown>;
       } = {}
     ): Promise<T> => {
+      const site = callSiteOf(owner.wait);
       const observing = observations.get(observed);
       if (!observing)
         return Promise.reject(
@@ -1083,7 +1110,7 @@ export function tieredRoundsOn(
         : [observing];
       const naming =
         observing.what === undefined ? undefined : { awaited: observing.what };
-      return bodyWait(stage, cap, naming, () =>
+      return bodyWait(site, stage, cap, naming, () =>
         Promise.race([
           // 관찰의 형 인수는 그 관찰을 만든 입구가 정했다.
           observing.arrived as Promise<T>,
@@ -1110,14 +1137,16 @@ export function tieredRoundsOn(
     observe,
     /** 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이 아닌 값은 거절한다. */
     end: async (acquired: object): Promise<void> => {
+      const site = callSiteOf(owner.end);
       const taken = takenOf(acquired);
       const entry = core.endable(taken?.started ?? acquired);
       const crossed = crossing(entry);
       if (crossed) throw crossed;
       const value = taken
-        ? await valueOf(entry, taken.started, "ACQUISITION_BEFORE_END")
+        ? await valueOf(site, entry, taken.started, "ACQUISITION_BEFORE_END")
         : acquired;
       const ended = await bodyWait(
+        site,
         "RELEASE",
         undefined,
         entry.what,
@@ -1334,14 +1363,16 @@ export function tieredRoundsOn(
       bodies.set(
         owning,
         openStagedDeadline(clock, budgetMs, {
-          expired: (waiting) =>
-            new StageTimeout({
+          expired: (waiting, site) => {
+            const failure = new StageTimeout({
               budget: "test",
               tier,
               ms: budgetMs,
               waiting,
               inProgress: inProgress(owning),
-            }),
+            });
+            return site === undefined ? failure : timedOutAt(failure, site);
+          },
           lateFailure,
         })
       );

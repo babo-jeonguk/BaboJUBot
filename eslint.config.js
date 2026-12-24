@@ -397,6 +397,7 @@ export default defineConfig([
       "tests/no-process-env-change": "error",
       "tests/no-state-between-tests": "error",
       "tests/no-exists-sync": "error",
+      "tests/no-bare-file-call": "error",
       "no-restricted-syntax": [
         "error",
         ...Object.values(restrictedSyntax.testFolders),
@@ -591,6 +592,17 @@ export default defineConfig([
       "@typescript-eslint/await-thenable": "error",
       "tests/no-dropped-handler-errors": "error",
       "tests/no-unmarked-later-await": "error",
+    },
+  },
+  {
+    // 소유자의 정리가 page의 route를 모두 떼는 유일한 자리다.
+    files: ["apps/web/e2e/support/route-work.ts"],
+    plugins: { tests: testRules },
+    rules: {
+      "tests/no-dropped-handler-errors": [
+        "error",
+        { detachesEveryRoute: true },
+      ],
     },
   },
   {

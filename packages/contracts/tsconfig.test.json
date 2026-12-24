@@ -3,6 +3,7 @@
   "include": [
     "src/**/*.test.*",
     "src/**/*.spec.*",
+    "src/**/*-support.*",
     "vitest.config.*",
     "vitest.*.config.*"
   ]

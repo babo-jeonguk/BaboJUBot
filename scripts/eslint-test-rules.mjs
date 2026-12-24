@@ -1475,17 +1475,31 @@ const caseModifiers = new Set([
   "sequential",
   "todo",
 ]);
+/** 부른 결과가 여전히 본문을 받는 시험 함수인 수식어: 표 돌리기, 조건 건너뜀, 실행 방식. */
+const bodyModifiers = new Set([
+  ...caseModifiers,
+  "each()",
+  "for()",
+  "skipIf()",
+  "runIf()",
+]);
+
+/** 시험이나 hook에 넘긴 본문. 본문 뒤에는 시한 같은 선택 값이 올 수 있다. */
+const callbackArgument = (call) => call.arguments.findLast(isFunction);
+
+/** 제목 없이 함수를 받는 `skip`·`fixme`·`fail`. node:test에서만 시험이고, Playwright에서는 그 함수가 건너뛸 조건이다. */
+const conditional = (call, origin) =>
+  origin.module !== "node:test" &&
+  ["skip", "fixme", "fail"].includes(origin.path.at(-1)) &&
+  isFunction(call.arguments[0]);
 
 function testBody(call, sourceCode) {
   const origin = originOf(sourceCode.getScope(call.callee), call.callee);
-  if (!origin) return undefined;
+  if (!origin || conditional(call, origin)) return undefined;
   let { path } = origin;
-  if (path.at(-1) === "each()" || path.at(-1) === "for()")
-    path = path.slice(0, -1);
-  while (caseModifiers.has(path.at(-1))) path = path.slice(0, -1);
+  while (bodyModifiers.has(path.at(-1))) path = path.slice(0, -1);
   if (!isTestOrigin({ ...origin, path }, true)) return undefined;
-  const body = call.arguments.at(-1);
-  return isFunction(body) ? body : undefined;
+  return callbackArgument(call);
 }
 
 const groupNames = new Set(["describe", "suite"]);
@@ -1502,16 +1516,8 @@ function isTestOrGroup(origin) {
   );
 }
 
-// 제목 인자 앞에 오는 수식어: 표 돌리기, 조건 건너뜀, 실행 방식.
-const titleModifiers = new Set([
-  ...caseModifiers,
-  "each()",
-  "for()",
-  "skipIf()",
-  "runIf()",
-  "serial",
-  "parallel",
-]);
+// 제목 인자 앞에 오는 수식어. 묶음의 실행 방식(`describe.serial`)도 제목을 받는다.
+const titleModifiers = new Set([...bodyModifiers, "serial", "parallel"]);
 
 // 보간 자리를 공백으로 이어 읽어 보간이 낸 번호(`#${n}`)는 보지 못하고, 보간된 저장소 이름 뒤의 `#`번호는 다른 저장소의 이슈라도 이력으로 본다.
 // 문자열 이어붙임·변수로 넘긴 제목·`test.skip` 사유 글은 보지 않는다.
@@ -1706,17 +1712,13 @@ const noStaticImportInSetup = {
 };
 
 const perTestHookNames = new Set(["beforeEach", "afterEach"]);
-function perTestHook(call, sourceCode) {
-  if (
-    !hookOf(
-      originOf(sourceCode.getScope(call.callee), call.callee),
-      perTestHookNames
-    )
-  )
-    return undefined;
-  const body = call.arguments.at(-1);
-  return isFunction(body) ? body : undefined;
-}
+const hookBody = (call, sourceCode, names) =>
+  hookOf(originOf(sourceCode.getScope(call.callee), call.callee), names) ===
+  undefined
+    ? undefined
+    : callbackArgument(call);
+const perTestHook = (call, sourceCode) =>
+  hookBody(call, sourceCode, perTestHookNames);
 
 function enclosingTestBody(node, bodies) {
   for (let parent = node.parent; parent; parent = parent.parent)
@@ -2805,14 +2807,21 @@ function returnedAsIs(identifier, sourceCode) {
   });
 }
 
+/** 부르는 것이 Playwright의 메서드면 그 서명. */
+function playwrightSignature(call, services) {
+  const signature = services.program
+    .getTypeChecker()
+    .getResolvedSignature(services.esTreeNodeToTSNodeMap.get(call));
+  const declared = signature?.getDeclaration()?.getSourceFile().fileName;
+  return /[\\/]node_modules[\\/]playwright(-core)?[\\/]/.test(declared ?? "")
+    ? signature
+    : undefined;
+}
+
 /** `behavior`는 글자 그대로 "wait"·"default"로 적거나 적지 않은 객체만 받는다. */
-function dropsHandlerErrors(call, services) {
+function dropsHandlerErrors(call, signature, services) {
   const checker = services.program.getTypeChecker();
   const node = services.esTreeNodeToTSNodeMap.get(call);
-  const signature = checker.getResolvedSignature(node);
-  const declared = signature?.getDeclaration()?.getSourceFile().fileName;
-  if (!/[\\/]node_modules[\\/]playwright(-core)?[\\/]/.test(declared ?? ""))
-    return false;
   const known = (property) => {
     const name = property.type === "Property" ? keyName(property) : undefined;
     if (name !== "behavior") return name !== undefined;
@@ -2842,24 +2851,38 @@ const noDroppedHandlerErrors = {
     type: "problem",
     docs: {
       description:
-        "disallow a Playwright call in tests that drops the errors of the handlers it takes off",
+        "disallow a Playwright call in tests that drops the errors of the handlers it takes off, or takes off every route of a page outside the route owner",
       // Playwright 메서드인지는 타입으로 본다.
       requiresTypeChecking: true,
     },
-    schema: [],
+    schema: [
+      {
+        type: "object",
+        // 소유자의 정리에서 page의 route를 모두 떼는 지원 모듈.
+        properties: { detachesEveryRoute: { type: "boolean" } },
+        additionalProperties: false,
+      },
+    ],
     messages: {
       handlerErrorsDropped:
-        'Playwright가 떼어 낸 처리기의 오류를 버리게 합니다(`behavior: "ignoreErrors"`이거나 판정할 수 없는 옵션 값). 처리기가 실패해도 시험이 보지 못하고, 진행 중인 처리기의 끝도 확인하지 않습니다. 처리기마다 그 일의 결과(Promise)를 시험의 소유자가 받아 두고, 붙잡은 응답을 푼 뒤 `unrouteAll({ behavior: "wait" })`로 처리기가 끝나기를 상한 안에서 기다려 그 결과를 확인하세요. 옵션 값은 글자 그대로 "wait"·"default"로 적습니다.',
+        'Playwright가 떼어 낸 처리기의 오류를 버리게 합니다(`behavior: "ignoreErrors"`이거나 판정할 수 없는 옵션 값). 처리기가 실패해도 시험이 보지 못하고, 진행 중인 처리기의 끝도 확인하지 않습니다. 실제 일을 하거나 응답을 붙잡는 처리기는 `routeWork`(apps/web/e2e/support/route-work.ts)로 걸어 소유자가 그 끝과 실패를 받게 하세요. 옵션 값은 글자 그대로 "wait"·"default"로 적습니다.',
+      everyRouteDetached:
+        "page의 route를 모두 뗍니다. 이 시험이 건 것만이 아니라 공용 fixture가 그 page에 건 route도 떼입니다. 뒤의 단언이 그 route에 기대지 않으면 두고 정리에 맡기고, 요청이 서버로 가야 하면 자기가 건 것만 떼세요(`page.unroute(건 때의 주소 조건)`). 모두 떼기는 소유자의 정리(apps/web/e2e/support/route-work.ts)만 합니다.",
     },
   },
   create(context) {
     const services = context.sourceCode.parserServices;
     if (!services?.program)
       throw new NeedsTypeInformation("tests/no-dropped-handler-errors");
+    const detachesEveryRoute = context.options[0]?.detachesEveryRoute === true;
     return {
       CallExpression(node) {
-        if (dropsHandlerErrors(node, services))
+        const signature = playwrightSignature(node, services);
+        if (!signature) return;
+        if (dropsHandlerErrors(node, signature, services))
           context.report({ node, messageId: "handlerErrorsDropped" });
+        else if (!detachesEveryRoute && methodOf(node) === "unrouteAll")
+          context.report({ node, messageId: "everyRouteDetached" });
       },
     };
   },
@@ -5469,6 +5492,45 @@ const noRequestInUiPoll = {
   },
 };
 
+const noBareFileCall = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow awaiting node:fs/promises directly in a test or hook body; the test's owner runs the file work in a step",
+    },
+    schema: [],
+    messages: {
+      bareFileCall:
+        '시험이나 hook의 본문이 파일 일을 직접 부릅니다. 끝나지 않으면 어디서 멈췄는지 모른 채 러너의 상한까지 기다리고, 정리가 아직 도는 일을 앞질러 폴더를 지웁니다. 시험 소유자의 단계 안에서 시작하고 기다리세요(`owner.step("…", () => readFile(…))`).',
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const bodies = new Set();
+    return {
+      CallExpression(node) {
+        const body =
+          testBody(node, sourceCode) ??
+          hookBody(node, sourceCode, setupHookNames);
+        if (body) bodies.add(body);
+        const origin = originOf(sourceCode.getScope(node.callee), node.callee);
+        if (origin?.module !== "fs/promises" || origin.path.length !== 1)
+          return;
+        // 본문 안의 다른 함수(소유자에 맡긴 일, 대역, 도움)는 부르는 쪽이 소유한다.
+        const nearest = sourceCode
+          .getAncestors(node)
+          .findLast(
+            (at) => isFunction(at) || at.type === "FunctionDeclaration"
+          );
+        if (bodies.has(nearest))
+          context.report({ node, messageId: "bareFileCall" });
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "babojubot-tests" },
   rules: {
@@ -5502,5 +5564,6 @@ export default {
     "no-file-watch": noFileWatch,
     "no-unsignalled-fetch": noUnsignalledFetch,
     "no-bare-schedule-wait": noBareScheduleWait,
+    "no-bare-file-call": noBareFileCall,
   },
 };

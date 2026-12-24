@@ -465,6 +465,7 @@ ownedTest(
     const samples = [
       ...packages.flatMap((folder) => [
         `${folder}/src/sample`,
+        `${folder}/src/sample-support`,
         `${folder}/src/sample.test`,
         `${folder}/src/sample.spec`,
         `${folder}/vitest.sample.config`,

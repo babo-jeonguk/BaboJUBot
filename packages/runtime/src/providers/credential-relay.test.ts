@@ -52,6 +52,8 @@ declare module "@babojubot/process/test-support" {
     CREDENTIAL_RELAY_REQUEST_ABORT: Record<string, never>;
     /** 시험 폴더가 만들어지기까지. */
     CREDENTIAL_RELAY_FOLDER: Record<string, never>;
+    /** 시험 폴더에 파일을 두거나 제품이 그 폴더를 살피기까지. */
+    CREDENTIAL_RELAY_FILES: Record<string, never>;
     /** 붙잡아 둔 전송 구간의 상류 연결이 닫히기까지. */
     CREDENTIAL_RELAY_TRANSPORT_CLOSE: Record<string, never>;
     /** 원본 읽기가 시작되기까지. */
@@ -1721,6 +1723,10 @@ describe("the credential relay with runs that overlap", () => {
 });
 
 describe("login residue in an organization's product folder", () => {
+  /** 이 묶음의 파일 일 하나. 끝나지 않으면 부른 줄에서 실패한다. */
+  const files = <T>(work: () => Promise<T>) =>
+    owner.step("CREDENTIAL_RELAY_FILES", work);
+
   // 확인하지 못한 것을 "남은 로그인"으로 접으면 판정(격리 실행을 시작하지 않음)은 같아도 사용자가 보는 이유가 틀린다.
   it("tells a login left as a file, folder or foreign link from none, and from a place it cannot look into", async () => {
     const root = await owner.within(
@@ -1728,35 +1734,40 @@ describe("login residue in an organization's product folder", () => {
       "CREDENTIAL_RELAY_FOLDER"
     );
     const login = path.join(root, "connection/login/auth.json");
-    expect(await credentialResidue(root, ["auth.json"], login)).toEqual({
-      state: "none",
-    });
+    expect(
+      await files(() => credentialResidue(root, ["auth.json"], login))
+    ).toEqual({ state: "none" });
     // 연결의 로그인 원본을 가리키는 링크는 컨테이너 안에서 비어 있다.
-    await symlink(login, path.join(root, "auth.json"));
-    expect(await credentialResidue(root, ["auth.json"], login)).toEqual({
-      state: "none",
-    });
+    await files(() => symlink(login, path.join(root, "auth.json")));
+    expect(
+      await files(() => credentialResidue(root, ["auth.json"], login))
+    ).toEqual({ state: "none" });
     // 알려진 원본이 없는 프로그램에서는 어떤 링크도 안전하다고 볼 수 없다.
-    expect(await credentialResidue(root, ["auth.json"])).toEqual({
+    expect(await files(() => credentialResidue(root, ["auth.json"]))).toEqual({
       state: "left",
     });
     // 컨테이너 안에서 닿을 수 있는 다른 곳을 가리키는 링크는 남은 로그인이다.
-    await mkdir(path.join(root, "copy"));
-    await symlink(
-      path.join(root, "copy/auth.json"),
-      path.join(root, "other.json")
+    await files(() => mkdir(path.join(root, "copy")));
+    await files(() =>
+      symlink(path.join(root, "copy/auth.json"), path.join(root, "other.json"))
     );
-    expect(await credentialResidue(root, ["other.json"], login)).toEqual({
-      state: "left",
-    });
-    await mkdir(path.join(root, "config"));
-    await writeFile(path.join(root, "config/.credentials.json"), "{}");
     expect(
-      await credentialResidue(root, ["auth.json", "config/.credentials.json"])
+      await files(() => credentialResidue(root, ["other.json"], login))
+    ).toEqual({ state: "left" });
+    await files(() => mkdir(path.join(root, "config")));
+    await files(() =>
+      writeFile(path.join(root, "config/.credentials.json"), "{}")
+    );
+    expect(
+      await files(() =>
+        credentialResidue(root, ["auth.json", "config/.credentials.json"])
+      )
     ).toEqual({ state: "left" });
     // 상위 칸이 폴더가 아니면(파일·FIFO) 그 안을 확인할 수 없다. 없는 것도 남은 것도 아니다.
-    await writeFile(path.join(root, "file"), "");
-    expect(await credentialResidue(root, ["file/auth.json"], login)).toEqual({
+    await files(() => writeFile(path.join(root, "file"), ""));
+    expect(
+      await files(() => credentialResidue(root, ["file/auth.json"], login))
+    ).toEqual({
       state: "unverified",
       reason: "path_unverifiable",
     });
@@ -1776,11 +1787,11 @@ describe("login residue in an organization's product folder", () => {
       owner.own(async () => {
         await chmod(path.join(root, "locked"), 0o700);
       }, "restoring the locked folder's permission");
-      await mkdir(path.join(root, "locked"));
-      await chmod(path.join(root, "locked"), 0o000);
+      await files(() => mkdir(path.join(root, "locked")));
+      await files(() => chmod(path.join(root, "locked"), 0o000));
       const login = path.join(root, "connection/login/auth.json");
       expect(
-        await credentialResidue(root, ["locked/auth.json"], login)
+        await files(() => credentialResidue(root, ["locked/auth.json"], login))
       ).toEqual({ state: "unverified", reason: "unreadable" });
       expect(loggedCodes(warned.mock.calls)).toEqual(["EACCES"]);
     }

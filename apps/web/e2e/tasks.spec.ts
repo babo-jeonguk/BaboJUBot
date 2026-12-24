@@ -77,7 +77,6 @@ test("the owner watches tasks appear and complete live, reads the self-report an
     "확인하지 못했습니다"
   );
   await expect(comments.getByLabel("작업 댓글")).toHaveValue("저장 안 될 댓글");
-  await page.unrouteAll({ behavior: "wait" });
 
   const artifacts = page.getByRole("region", { name: "산출물" });
   await artifacts.getByRole("link", { name: /연구 문제 정리 1 메모/ }).click();

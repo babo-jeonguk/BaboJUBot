@@ -34,9 +34,6 @@ permissions:
     resource: "*packages/runtime/src/providers/test-folders.*"
     effect: deny
   - action: edit
-    resource: "*packages/runtime/src/providers/*-support.*"
-    effect: deny
-  - action: edit
     resource: "*packages/runtime/src/providers/*/*"
     effect: allow
   - action: edit
@@ -55,15 +52,8 @@ permissions:
     resource: "*packages/process/src/owned-test.*"
     effect: deny
   - action: edit
-    resource: "*packages/process/src/*-support.*"
-    effect: deny
-  - action: edit
     resource: "*packages/process/src/*/*"
     effect: allow
-  # Nested vitest runner folders (configs and `*.check.*`) are test code. Re-deny only these below the allow above.
-  - action: edit
-    resource: "*packages/process/src/*-run/*"
-    effect: deny
   - action: edit
     resource: "*packages/db/src/testing.*"
     effect: deny
@@ -73,6 +63,20 @@ permissions:
   - action: edit
     resource: "*packages/db/src/*/*"
     effect: allow
+  # Support modules are test code at any depth of every package's src. A folder named like one is product code.
+  - action: edit
+    resource: "*packages/*/src/*-support.*"
+    effect: deny
+  - action: edit
+    resource: "*packages/*/src/*-support.*/*"
+    effect: allow
+  - action: edit
+    resource: "*packages/*/src/*-support.*/*-support.*"
+    effect: deny
+  # Nested vitest runner folders (configs and `*.check.*`) are test code. Re-deny only these below the allows above.
+  - action: edit
+    resource: "*packages/process/src/*-run/*"
+    effect: deny
   # Check settings by the names their tools read, and whole settings folders. Generated from the definition in
   # .agents/scripts/protected-files.ts (`node .agents/scripts/protected-files.ts`); worker-permissions.test.ts keeps it
   # equal. OpenCode's `*` crosses `/`, so names are exact where the tools read exact names, and where a name holds a `*`

@@ -6,6 +6,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 시험이 쓸 임시 폴더 만들기. */
     SCRIPT_TEST_FOLDER: Record<string, never>;
+    /** 시험이 저장소의 소스 파일 하나를 읽기까지. */
+    SCRIPT_SOURCE_READ: Record<string, never>;
     /** 시험이 띄운 자식 프로그램의 끝 관찰. */
     SCRIPT_CHILD_EXIT: Record<string, never>;
     /** 시험이 띄운 자식 프로그램이 떴는지 관찰. */

@@ -128,6 +128,24 @@ export class StageTimeout extends Error {
   }
 }
 
+/** 기다림을 시작한 자리의 프레임만 쥔다. 글은 시한이 지나 읽을 때 만들어진다. */
+export type CallSite = { readonly stack?: string };
+
+/** `entrance`는 지금 돌고 있는 입구 함수다: 그 안쪽 프레임을 빼 부른 쪽의 줄부터 남긴다. */
+export function callSiteOf(entrance: (...args: never[]) => unknown): CallSite {
+  const site = {};
+  Error.captureStackTrace(site, entrance);
+  return site;
+}
+
+/** 시한 실패의 스택을 기다림을 시작한 자리의 것으로 바꾼다. 읽을 프레임이 없으면 그대로 둔다. */
+export function timedOutAt<F extends Error>(failure: F, site: CallSite): F {
+  const frames = /^ +at [^]*/m.exec(site.stack ?? "")?.[0];
+  if (frames !== undefined)
+    failure.stack = `${failure.name}: ${failure.message}\n${frames}`;
+  return failure;
+}
+
 /** 폴더 지우기의 시한 실패. 소유자의 지우기와 `removeFolderWithin`이 같은 모양으로 낸다. */
 export const folderRemoveTimeout = (
   folder: string,

@@ -248,6 +248,8 @@ test("the permissions deny every file the definition protects, and deny more onl
     "packages/core/src/.prettierrc.d/rules.ts",
     "packages/core/src/scripts-like/run.ts",
     "packages/core/src/.env.example",
+    "packages/core/src/any-support.parts/index.ts",
+    "packages/core/src/any-support.parts/nested-support.ts",
     "packages/core/src/vitest.a/b/vitest.c/d.config.ts",
   ];
   const all = [

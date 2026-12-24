@@ -10,7 +10,7 @@ import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow, settledBoxes } from "./support/layout.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { test } from "./support/owner.ts";
-import { heldRoutes } from "./support/route-work.ts";
+import { routeWork } from "./support/route-work.ts";
 
 const uuidPath = /\/chat\/[0-9a-f-]{36}$/;
 
@@ -133,14 +133,15 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   const listPath = `/api/organizations/${org.id}/conversations`;
   const stale = owner.signal();
   const staleSeen: { request?: Request } = {};
-  const staleHeld = heldRoutes(owner, other, "the held conversation list");
+  const routes = routeWork(owner, other, "the held conversation lists");
+  const staleHeld = routes.hold();
   const next = owner.signal();
-  const nextHeld = heldRoutes(owner, other, "the conversation list after it");
+  const nextHeld = routes.hold();
   let holding = true;
   let holdingNext = false;
   await other.route(
     (url) => url.pathname === listPath,
-    async (route) => {
+    routes.handler(async (route) => {
       if (route.request().method() !== "GET") return route.continue();
       if (holdingNext) {
         next.fire();
@@ -158,7 +159,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
         await staleHeld.released();
       }
       await route.fulfill({ response });
-    }
+    })
   );
   // 승인 정책을 바꾸면 Event 하나만 남고 아무도 깨우지 않는다. 그 Event를 받은 다른 탭이 대화 목록을 다시 불러온다.
   const changePolicy = async (addWorker: boolean) => {
@@ -201,8 +202,6 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   await expect(unread).toHaveCount(0);
   holdingNext = false;
   nextHeld.release();
-  await nextHeld.end();
-  await staleHeld.end();
 
   await listOf(page)
     .getByRole("link", { name: /기본 대화/ })
@@ -210,7 +209,6 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   await expect(page).toHaveURL(new RegExp(`/orgs/${org.id}/chat$`));
   await expect(thread(page).locator("[data-author]")).toHaveCount(3);
   await expect(thread(page)).not.toContainText("학습 데이터 후보");
-  await other.close();
 });
 
 test("on a narrow screen the conversation list opens from the chat header and the composer stays at the bottom", async ({

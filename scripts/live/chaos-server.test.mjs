@@ -142,7 +142,9 @@ ownedTest(
     assert.equal(reads, 1);
     fake.stdout.write("another line\n");
     // 다른 줄에도 다시 읽는 구현은 이 I/O보다 먼저 읽는다.
-    await readFile(new URL(import.meta.url));
+    await owner.step("SCRIPT_SOURCE_READ", () =>
+      readFile(new URL(import.meta.url))
+    );
     assert.equal(reads, 1);
     fake.stdout.write("chaos gate wrote\n");
     assert.equal(await written, "written");

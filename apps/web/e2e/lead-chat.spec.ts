@@ -9,7 +9,7 @@ import {
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
-import { heldRoutes } from "./support/route-work.ts";
+import { routeWork } from "./support/route-work.ts";
 
 test("keeps a draft edited while the previous message is being sent", async ({
   page,
@@ -20,22 +20,23 @@ test("keeps a draft edited while the previous message is being sent", async ({
   });
   const org = (await created.json()) as { id: string };
   const input = page.getByLabel("Lead에게 보낼 메시지");
-  const held = heldRoutes(
+  const routes = routeWork(
     owner,
     page,
     "the held conversation and message loads"
   );
+  const held = routes.hold();
   // 보내기 응답과 함께 대화 목록·메시지 칸의 조회도 붙잡아 두 칸의 숨은 `불러오는 중…` 안내(role="status")를 띄워 둔다.
   // 화면 전체에서 전송 상태를 찾으면 그 안내와 함께 잡힌다.
   await page.route(
     (url) =>
       url.pathname === `/api/organizations/${org.id}/conversations` ||
       url.pathname === `/api/organizations/${org.id}/messages`,
-    async (route) => {
+    routes.handler(async (route) => {
       const response = await route.fetch();
       await held.released();
       await route.fulfill({ response });
-    }
+    })
   );
   await page.goto(`/orgs/${org.id}/chat`);
   await expect(
