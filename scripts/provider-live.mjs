@@ -21,6 +21,7 @@ import { organizationState } from "./live/organization-state.ts";
 import { matchingPids } from "./live/processes.mjs";
 import {
   movedToFreshSession,
+  onCommandShown,
   parseScenes,
   sameSession,
   sceneRunner,
@@ -296,13 +297,12 @@ async function scenes({ database, server }) {
         (await detail(id, reading)).status === "running" ? undefined : true,
       signal
     );
-  /** 모델이 띄운 명령은 OS가 알리지 않아 다시 본다. 찾은 수를 돌려주고, 실행이 먼저 끝났으면 0이다. 조회의 실패는 장면의 실패다. */
+  /** 모델이 띄운 명령은 OS가 알리지 않아 다시 본다. 도는 실행의 명령을 찾은 수를 돌려주고, 실행이 먼저 끝났으면 0이다. 조회의 실패는 장면의 실패다. */
   const commandShown = (command, id, signal) =>
     pollFor(
       async (looking) => {
-        const running = (await detail(id, looking)).status === "running";
-        const found = matchingPids(`^${command}`).length;
-        return found > 0 || !running ? found : undefined;
+        if ((await detail(id, looking)).status !== "running") return 0;
+        return matchingPids(`^${command}`).length || undefined;
       },
       { intervalMs: commandLookMs, timers: realClock, signal }
     );
@@ -419,26 +419,28 @@ async function scenes({ database, server }) {
           signal
         );
         const run = await started(previous, signal);
-        await commandShown(command, run.id, signal);
-        const sent = await say(`The word is ${word}.`, signal, "steer");
-        await ended(run.id, signal);
-        await drain(signal);
-        const last = (await replies(signal)).at(-1) ?? "";
-        return {
-          ok:
-            sent.status < 300 &&
-            sent.body.deliveredToRunId === run.id &&
-            last.includes(word),
-          httpStatus: sent.status,
-          deliveredToRun: sent.body.deliveredToRunId === run.id,
-          delivery: sent.body.delivery ?? null,
-          tookWord: last.includes(word),
-          // 시험이 정한 단어만 담기는 답장이다.
-          replies: await replies(signal),
-          word,
-          runs: (await runs(signal)).filter((r) => r.id === run.id).length,
-          ...(await finished(run.id, signal)),
-        };
+        const shown = await commandShown(command, run.id, signal);
+        return onCommandShown(shown, async () => {
+          const sent = await say(`The word is ${word}.`, signal, "steer");
+          await ended(run.id, signal);
+          await drain(signal);
+          const last = (await replies(signal)).at(-1) ?? "";
+          return {
+            ok:
+              sent.status < 300 &&
+              sent.body.deliveredToRunId === run.id &&
+              last.includes(word),
+            httpStatus: sent.status,
+            deliveredToRun: sent.body.deliveredToRunId === run.id,
+            delivery: sent.body.delivery ?? null,
+            tookWord: last.includes(word),
+            // 시험이 정한 단어만 담기는 답장이다.
+            replies: await replies(signal),
+            word,
+            runs: (await runs(signal)).filter((r) => r.id === run.id).length,
+            ...(await finished(run.id, signal)),
+          };
+        });
       }
     );
 
@@ -455,27 +457,29 @@ async function scenes({ database, server }) {
       const run = await started(previous, signal);
       // 찾지 못한 것과 조회 실패를 구분한다(조회 실패는 장면 실패로 드러난다).
       const listed = () => String(matchingPids(`^${command}`).length);
-      const runningBefore = String(await commandShown(command, run.id, signal));
-      const at = Date.now();
-      await say(
-        'Stop that. Send_message with body "STOPPED" once.',
-        signal,
-        "interrupt"
-      );
-      await ended(run.id, signal);
-      const settleSeconds = (Date.now() - at) / 1000;
-      await drain(signal);
-      return {
-        ok:
-          (await detail(run.id, signal)).status === "cancelled" &&
-          listed() === "0" &&
-          (await replies(signal)).at(-1)?.trim() === "STOPPED",
-        runningBefore,
-        runningAfter: listed(),
-        settleSeconds,
-        afterwards: (await replies(signal)).at(-1)?.trim() === "STOPPED",
-        ...(await finished(run.id, signal)),
-      };
+      const shown = await commandShown(command, run.id, signal);
+      return onCommandShown(shown, async (before) => {
+        const at = Date.now();
+        await say(
+          'Stop that. Send_message with body "STOPPED" once.',
+          signal,
+          "interrupt"
+        );
+        await ended(run.id, signal);
+        const settleSeconds = (Date.now() - at) / 1000;
+        await drain(signal);
+        return {
+          ok:
+            (await detail(run.id, signal)).status === "cancelled" &&
+            listed() === "0" &&
+            (await replies(signal)).at(-1)?.trim() === "STOPPED",
+          runningBefore: String(before),
+          runningAfter: listed(),
+          settleSeconds,
+          afterwards: (await replies(signal)).at(-1)?.trim() === "STOPPED",
+          ...(await finished(run.id, signal)),
+        };
+      });
     }
   );
 
