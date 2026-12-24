@@ -89,8 +89,22 @@ export const antigravityRelayProfile: RelayProfile = {
 };
 /** 프로그램은 실행 오류를 실패 종료로 알리지 않는다. 이 표시로 시작하는 메시지 하나와 end_turn만 보낸다. */
 const errorNoticeMark = "\n⚠ ";
-/** 1.5.8까지의 오류 메시지다. 그 뒤로는 메시지가 이유를 담는다. */
-const noticeWithoutReason = "Agent execution terminated due to error";
+/** 1.5.8까지의 오류 메시지다. 이유는 프로그램의 기록 파일에만 있다. */
+const noticeWithoutReason = `${errorNoticeMark}Agent execution terminated due to error`;
+/** 프로그램이 붙인 코드다. 콜론 뒤는 상류의 글이라 이유로 읽지 않는다. */
+const noticeCode = /^\n⚠ [A-Z_]+ \(code (\d+)\):/;
+async function blamesLogin(notice: string, logFile: string | undefined) {
+  const code = noticeCode.exec(notice)?.[1];
+  if (code !== undefined) return code === "401";
+  if (!notice.startsWith(noticeWithoutReason)) return saysLoginProblem(notice);
+  if (logFile === undefined) return false;
+  const log = await orIfMissing(
+    () => readFile(logFile, "utf8"),
+    hasErrorCode("ENOENT"),
+    ""
+  );
+  return saysLoginProblem(log.slice(-4096));
+}
 /** 실제 로그인에는 없는 값이라 이 어댑터가 둔 파일을 알아본다. 이 시각이 멀어 agy가 갱신하지 않는다. */
 const relayExpiry = "2099-01-01T00:00:00Z";
 /** 갱신 값이 없다. 권한이 빈 것은 조직 폴더의 자리 표시다. */
@@ -427,8 +441,8 @@ export function createAntigravityProvider(options: {
       let sequence = 0,
         sessionId: string | undefined,
         prompting = false;
-      /** 본 요청 뒤의 마지막 메시지. `errorNotice`는 그 메시지가 오류를 알릴 때만 있다. */
-      const lastMessage: { id?: unknown; errorNotice?: string } = {};
+      /** 본 요청 뒤의 마지막 메시지. 나뉘어 온 글은 `id`가 같으면 잇는다. */
+      const lastMessage: { id?: unknown; text: string } = { text: "" };
       const pending = new Map<
         number,
         {
@@ -498,17 +512,11 @@ export function createAntigravityProvider(options: {
             const update = record(params.update);
             if (update.sessionUpdate !== "agent_message_chunk") return;
             const text = String(record(update.content).text ?? "");
-            // 모델의 글 중간에 같은 표시가 있을 수 있으므로 메시지의 첫머리만 본다.
-            if (
-              update.messageId === undefined ||
-              update.messageId !== lastMessage.id
-            ) {
-              lastMessage.id = update.messageId;
-              lastMessage.errorNotice = text.startsWith(errorNoticeMark)
-                ? text
-                : undefined;
-            } else if (lastMessage.errorNotice !== undefined)
-              lastMessage.errorNotice += text;
+            const continues =
+              update.messageId !== undefined &&
+              update.messageId === lastMessage.id;
+            lastMessage.id = update.messageId;
+            lastMessage.text = continues ? lastMessage.text + text : text;
           },
         })
       );
@@ -641,10 +649,12 @@ export function createAntigravityProvider(options: {
       if (grant?.failed.aborted) return { ...failure(relayFailure), usage };
       if (sessionError !== undefined && saysLoginProblem(sessionError))
         return { ...failure(), errorCode: "login_required" };
-      const { errorNotice } = lastMessage;
+      const notice = lastMessage.text.startsWith(errorNoticeMark)
+        ? lastMessage.text
+        : undefined;
       if (
         outcome?.stopReason === "end_turn" &&
-        errorNotice === undefined &&
+        notice === undefined &&
         sessionId
       )
         return {
@@ -659,15 +669,7 @@ export function createAntigravityProvider(options: {
         error: "프로바이더 실행이 실패했습니다.",
         usage,
       };
-      if (errorNotice?.includes(noticeWithoutReason) && logFile) {
-        const log = await orIfMissing(
-          () => readFile(logFile, "utf8"),
-          hasErrorCode("ENOENT"),
-          ""
-        );
-        if (saysLoginProblem(log.slice(-4096)))
-          result.errorCode = "login_required";
-      } else if (saysLoginProblem(errorNotice))
+      if (notice !== undefined && (await blamesLogin(notice, logFile)))
         result.errorCode = "login_required";
       return result;
     } catch (error) {

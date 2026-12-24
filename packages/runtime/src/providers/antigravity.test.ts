@@ -209,7 +209,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   else if (method === "session/new") out({ id, result: { sessionId: "saved" } });
   else if (method === "session/prompt") {
     if (at >= 0) appendFileSync(args[at + 1], ${JSON.stringify(log)} + "\\n");
-    out({ method: "session/update", params: { sessionId: "saved", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(notice)} }, messageId: "step-1" } } });
+    out({ method: "session/update", params: { sessionId: "saved", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(notice)} } } } });
     out({ id, result: { stopReason: "end_turn" } });
   }
 }`
@@ -274,29 +274,73 @@ for await (const line of createInterface({ input: process.stdin })) {
 });
 
 describe("an error notice that gives its reason", () => {
-  // 1.6.1이 상류의 실패마다 낸 문구다.
+  /** 상류가 보낸 글이다. 결과와 서버 로그에 옮기면 안 된다. */
+  const upstreamText = "upstream-detail";
+  const usage = {
+    inputTokens: 7,
+    outputTokens: 2,
+    cachedReadTokens: 3,
+    cachedWriteTokens: 0,
+  };
+  // 앞의 다섯은 1.6.1이 상류의 실패마다 낸 문구다.
   it.each([
-    ["\n⚠ INVALID_ARGUMENT (code 400): refused\n", undefined],
-    ["\n⚠ UNAUTHENTICATED (code 401): refused\n", "login_required"],
-    ["\n⚠ PERMISSION_DENIED (code 403): refused\n", undefined],
-    ["\n⚠ RESOURCE_EXHAUSTED (code 429): refused\n", undefined],
+    [[`\n⚠ INVALID_ARGUMENT (code 400): ${upstreamText}\n`], undefined],
+    [[`\n⚠ UNAUTHENTICATED (code 401): ${upstreamText}\n`], "login_required"],
+    [[`\n⚠ PERMISSION_DENIED (code 403): ${upstreamText}\n`], undefined],
+    [[`\n⚠ RESOURCE_EXHAUSTED (code 429): ${upstreamText}\n`], undefined],
     [
-      "\n⚠ There was a network issue connecting to the server, please try again.\n",
+      [
+        "\n⚠ There was a network issue connecting to the server, please try again.\n",
+      ],
       undefined,
     ],
-  ])("fails the run on %j", async (notice, errorCode) => {
+    [
+      ["", "\n", `⚠ UNAUTHENTICATED (code 401): ${upstreamText}\n`],
+      "login_required",
+    ],
+    [
+      ["\n⚠ UNAUTHENTICATED (co", `de 401): ${upstreamText}\n`],
+      "login_required",
+    ],
+    [
+      [`\n⚠ INTERNAL (code 500): ${upstreamText} 401 unauthorized\n`],
+      undefined,
+    ],
+    [
+      [
+        `\n⚠ UNAUTHENTICATED (code 401): ${upstreamText} Agent execution terminated due to error\n`,
+      ],
+      "login_required",
+    ],
+  ])("fails the run on %j", async (pieces, errorCode) => {
+    const logged = (["warn", "error"] as const).map((level) =>
+      ownedSpy(folders, () => vi.spyOn(console, level)).mockImplementation(
+        () => {}
+      )
+    );
     const { result } = await run([
       ...opening,
       prompt,
       update("before ", "step-1"),
-      update(notice, "step-3"),
-      rpc(3, { result: { stopReason: "end_turn" } }),
+      ...pieces.map((text) => update(text, "step-3")),
+      rpc(3, { result: { stopReason: "end_turn", usage } }),
       { inputEnd: true },
       { exit: 0 },
     ]);
     expect(result.stopReason).toBe("failed");
     expect(result.errorCode).toBe(errorCode);
     expect(result.nextSession).toBeNull();
+    // 본 요청의 답을 받은 실행이다. 답 없이 끝난 실행도 실패로 끝나지만 사용량이 없다.
+    expect(result.usage).toEqual({
+      inputTokens: 7,
+      outputTokens: 2,
+      cacheReadTokens: 3,
+      cacheWriteTokens: 0,
+      costUsd: null,
+    });
+    expect(
+      JSON.stringify([result, logged.map((spy) => spy.mock.calls)])
+    ).not.toContain(upstreamText);
   });
 
   it.each([
