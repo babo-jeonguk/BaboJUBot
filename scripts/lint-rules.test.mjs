@@ -1439,6 +1439,15 @@ test("an E2E may not search the whole page by text or pick by position among pag
       `const links = page.getByTestId("run");\nconst done = links.filter({ has: page.locator("time") });\nawait done.nth(1).click();\n`,
       "pagePosition",
     ],
+    // 자기 이름이나 서로를 다시 쓰는 초기값도 끝까지 판정한다.
+    "a const made from its own name": [
+      `const rows = page.getByRole("row");\n{\n  const rows = rows.filter({ hasText: "a" });\n  await rows.nth(1).click();\n}\n`,
+      "namePosition",
+    ],
+    "two consts made from each other": [
+      `const some = rest.filter({ hasText: "a" });\nconst rest = some.and(page.locator("a"));\nawait rest.first().click();\n`,
+      "namePosition",
+    ],
     "area text kept in a const": [
       `const done = area.getByText("실행 시도 완료");\nawait done.first().waitFor();\n`,
       "namePosition",

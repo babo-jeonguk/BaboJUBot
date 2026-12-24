@@ -486,13 +486,16 @@ const noPageWideLocator = {
         if (!positions.has(method)) return;
         const kept = (locator) => keptValue(context.sourceCode, locator);
         let found = kept(node.callee.object);
-        let byName = false;
-        for (;;) {
-          byName ||= matchesByName(found);
-          const step = methodOf(found);
-          if (step !== "filter" && step !== "and") break;
+        const narrowed = new Set();
+        // 자기 이름을 다시 쓰는 초기값(`const rows = rows.filter(…)`)은 제자리로 돌아온다.
+        while (
+          /^(filter|and)$/.test(methodOf(found) ?? "") &&
+          !narrowed.has(found)
+        ) {
+          narrowed.add(found);
           found = kept(found.callee.object);
         }
+        const byName = [...narrowed, found].some(matchesByName);
         if (queries.test(methodOf(found) ?? "") && isPage(found.callee.object))
           return context.report({ node, messageId: "pagePosition" });
         if (byName) context.report({ node, messageId: "namePosition" });
