@@ -38,6 +38,10 @@ declare module "@babojubot/process/test-support" {
     RECORD_CLI_PROXY_TAKEN: Record<string, never>;
     /** 기록 프록시를 거친 요청 하나의 답까지. */
     RECORD_CLI_PROXY_FETCH: Record<string, never>;
+    /** 확인용 서버 도구가 끝나지 않는 열기·닫기를 부를 때까지. */
+    CHECK_SERVER_CALL: Record<string, never>;
+    /** 확인용 서버 도구가 상한에서 거절하기까지. */
+    CHECK_SERVER_REFUSED: Record<string, never>;
     /** 부팅 확인 흐름이 끝나기를 기다리는 단계. */
     BOOT_CHECK_FLOW: Record<string, never>;
     /** 가짜 흐름의 단계 기록이 남을 때까지. */
