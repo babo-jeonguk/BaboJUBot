@@ -335,8 +335,13 @@ function chainFolderRefusals(
   );
 }
 
-/** 쓰는 쪽의 끝을 확인하지 못한 호출(`cause`의 실패)이 끝날 때까지 붙든 놓기. */
-export type HeldRelease = { what: string; cause: unknown };
+/** 쓰는 쪽의 끝을 확인하지 못한 호출(`cause`의 실패)이 끝날 때까지 붙든 놓기. `ended`는 붙듦이 풀린 뒤에 이행한다. */
+export type HeldRelease = {
+  what: string;
+  cause: unknown;
+  ended: Promise<void>;
+  end: () => void;
+};
 
 /**
  * 소유자 회차의 등록부와 정리 차례. 단계의 시한은 `timing`이 잰다.
@@ -663,8 +668,14 @@ export function ownerCore(
           const failure = usersFailures.get(holder);
           return failure === undefined ? [] : [failure];
         });
+        const released = Promise.withResolvers<void>();
         const hold: HeldRelease = {
           what: step.entry.what,
+          ended: released.promise,
+          end: () => {
+            heldReleases.delete(hold);
+            released.resolve();
+          },
           cause:
             causes.length === 1
               ? causes[0]
@@ -709,7 +720,7 @@ export function ownerCore(
           )
         );
       } finally {
-        heldReleases.delete(hold);
+        hold.end();
       }
     };
     // 사슬의 다음 놓기는 앞의 놓기가 끝난 뒤에 시작한다. 이미 시작한 놓기는 기다리지 않고 돌지만 그 뒤의 것은 그 끝도 기다린다.

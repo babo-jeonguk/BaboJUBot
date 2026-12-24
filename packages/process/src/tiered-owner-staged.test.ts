@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { expect, it, vi } from "vitest";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import {
@@ -7,11 +6,10 @@ import {
 } from "./resource-owner-failure.ts";
 import { neverAborted } from "./resource-owner-support.ts";
 import { stagedCall } from "./staged-call-support.ts";
-import { realClock } from "./clock.ts";
-import { awaitedLater, pollFor } from "./test-cleanup.ts";
+import { awaitedLater } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
-import { nestedReserveMs, stageTierMs } from "./test-tiers.ts";
+import { nestedReserveMs } from "./test-tiers.ts";
 import { testedRoundsOn } from "./tiered-owner-support.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 
@@ -109,24 +107,14 @@ const refusedWhileHeld = (open: () => void) =>
     })
   );
 
-/** 붙든 놓기가 기대한 이름들이 되기까지. 놓기 신호 뒤 붙듦을 푸는 차례는 사건이 없어 묻는다. */
-const heldUntil = (
-  held: () => readonly string[],
-  expected: readonly string[]
-) =>
-  outer.step(
-    "STAGED_RELEASE",
-    (signal) =>
-      pollFor(() => (isDeepStrictEqual(held(), expected) ? true : undefined), {
-        intervalMs: 1,
-        signal,
-        timers: realClock,
-      }),
-    { cancel: { endMs: stageTierMs.step } }
-  );
-
-/** 붙든 놓기가 모두 끝나 다음 회차를 열 수 있게 되기까지. 놓기 신호 뒤 붙듦을 푸는 차례는 사건이 없어 묻는다. */
-const heldReleased = (held: () => readonly string[]) => heldUntil(held, []);
+/** 붙든 놓기 가운데 `kept`만 남기까지. 다 끝나면 다음 회차를 열 수 있다. */
+const heldLeft = async (
+  { held, heldEnded }: Pick<ReturnType<typeof opened>, "held" | "heldEnded">,
+  kept: readonly string[] = []
+) => {
+  await outer.step("STAGED_RELEASE", () => heldEnded(kept));
+  expect(held()).toEqual(kept);
+};
 
 it("counts a staged call by its users' end before the releases and its whole end beside them", async () => {
   const { owner, finish, cleanupMs } = opened();
@@ -247,7 +235,8 @@ it("starts the releases once a staged call's users ended and joins its whole end
 
 // 제품이 쓰는 쪽의 끝을 알리는 호출은 그 신호로만 놓기를 시작한다: 호출이 먼저 끝나도 그 신호가 오기 전에는 놓지 않는다.
 it("does not take a staged call's own end as the users' signal and fails keeping what it held", async () => {
-  const { clock, owner, finish, open, held, removed } = opened();
+  const rounds = opened();
+  const { clock, owner, finish, open, removed } = rounds;
   const order: string[] = [];
   const released = outer.signal();
   owner.adopt("a folder");
@@ -287,13 +276,14 @@ it("does not take a staged call's own end as the users' signal and fails keeping
   users.open();
   await outer.wait(released.arrived, "STAGED_RELEASE");
   expect(order).toEqual(["listener released"]);
-  await heldReleased(held);
+  await heldLeft(rounds);
   open();
   await finish("passed");
 });
 
 it("keeps what a staged call held when the call ends after its users' limit, until its users' signal comes", async () => {
-  const { clock, owner, finish, open, held } = opened();
+  const rounds = opened();
+  const { clock, owner, finish, open } = rounds;
   const order: string[] = [];
   const released = outer.signal();
   owner.acquire(
@@ -330,7 +320,7 @@ it("keeps what a staged call held when the call ends after its users' limit, unt
   users.open();
   await outer.wait(released.arrived, "STAGED_RELEASE");
   expect(order).toEqual(["listener released"]);
-  await heldReleased(held);
+  await heldLeft(rounds);
   open();
   await finish("passed");
 });
@@ -372,7 +362,8 @@ it("never releases what a staged call held when its users' signal is refused, ev
 });
 
 it("keeps an independent release a staged call may still use until its users' signal comes", async () => {
-  const { clock, owner, finish, open, held } = opened();
+  const rounds = opened();
+  const { clock, owner, finish, open } = rounds;
   const order: string[] = [];
   const released = outer.signal();
   owner.acquire(
@@ -410,7 +401,7 @@ it("keeps an independent release a staged call may still use until its users' si
   users.open();
   await outer.wait(released.arrived, "STAGED_RELEASE");
   expect(order).toEqual(["listener released"]);
-  await heldReleased(held);
+  await heldLeft(rounds);
   open();
   await finish("passed");
 });
@@ -638,7 +629,8 @@ it("releases what an unconfirmed call held in reverse order, one after the other
 });
 
 it("does not start the next round while an earlier round still holds what an unconfirmed call may use, and starts rounds again once it is released", async () => {
-  const { clock, owner, finish, open, held } = opened();
+  const rounds = opened();
+  const { clock, owner, finish, open } = rounds;
   const listenerReleasing = outer.signal();
   const releaseEnds = outer.gate();
   owner.acquire(
@@ -691,7 +683,7 @@ it("does not start the next round while an earlier round still holds what an unc
   refusedWhileHeld(open);
   await finish("failed");
   releaseEnds.open();
-  await heldReleased(held);
+  await heldLeft(rounds);
   open();
   owner.adopt("a later folder");
   await finish("passed");
@@ -718,7 +710,8 @@ it("refuses a staged call whose users' limit is longer than its end limit", asyn
 });
 
 it("starts a held release only after the release before it in the order ended, while an independent release goes on beside them", async () => {
-  const { clock, owner, finish, open, removed, held } = opened();
+  const rounds = opened();
+  const { clock, owner, finish, open, removed } = rounds;
   const order: string[] = [];
   const listenerReleased = outer.signal();
   const independentReleased = outer.signal();
@@ -793,13 +786,14 @@ it("starts a held release only after the release before it in the order ended, w
   );
   expect(order).toHaveLength(5);
   expect(removed).toEqual([]);
-  await heldUntil(held, []);
+  await heldLeft(rounds);
   open();
   await finish("passed");
 });
 
 const afterLaterEnds = async (ending: "fails" | "passes its limit") => {
-  const { clock, owner, finish, open, held } = opened();
+  const rounds = opened();
+  const { clock, owner, finish, open } = rounds;
   const order: string[] = [];
   const listenerReleased = outer.signal();
   const independentReleased = outer.signal();
@@ -909,7 +903,7 @@ const afterLaterEnds = async (ending: "fails" | "passes its limit") => {
     );
     laterEnds.open();
   }
-  await heldUntil(held, []);
+  await heldLeft(rounds);
   open();
   await finish("passed");
 };
@@ -921,7 +915,8 @@ it("lets a held release go on after the release before it passes its limit, and 
   afterLaterEnds("passes its limit"));
 
 it("releases what two unconfirmed calls held only once each call that may use it signalled, and reports a late release failure once", async () => {
-  const { clock, owner, finish, open, held, lateFailure } = opened();
+  const rounds = opened();
+  const { clock, owner, finish, open, lateFailure } = rounds;
   const order: string[] = [];
   const earlierReleased = outer.signal();
   const laterFailure = new Error("later release failed");
@@ -998,7 +993,7 @@ it("releases what two unconfirmed calls held only once each call that may use it
   );
   await finish("failed");
   second.users.open();
-  await heldUntil(held, ["an earlier resource"]);
+  await heldLeft(rounds, ["an earlier resource"]);
   expect(lateFailure.mock.calls).toEqual([
     [
       failureOf(TestResourceFailure, {
@@ -1013,7 +1008,7 @@ it("releases what two unconfirmed calls held only once each call that may use it
   await outer.wait(earlierReleased.arrived, "STAGED_RELEASE");
   expect(order).toEqual(["last released", "later failed", "earlier released"]);
   expect(lateFailure).toHaveBeenCalledOnce();
-  await heldUntil(held, []);
+  await heldLeft(rounds);
   open();
   await finish("passed");
 });
@@ -1123,7 +1118,8 @@ it("ends the users of a staged call whose start threw before handing over a sign
 });
 
 it("takes only the handed signal of a staged call whose start threw after handing it over", async () => {
-  const { clock, owner, finish, open, held } = opened();
+  const rounds = opened();
+  const { clock, owner, finish, open } = rounds;
   const order: string[] = [];
   const listenerReleased = outer.signal();
   owner.acquire(
@@ -1171,7 +1167,7 @@ it("takes only the handed signal of a staged call whose start threw after handin
   await finish("failed");
   users.open();
   await outer.wait(listenerReleased.arrived, "STAGED_RELEASE");
-  await heldReleased(held);
+  await heldLeft(rounds);
   open();
   await finish("passed");
 });
