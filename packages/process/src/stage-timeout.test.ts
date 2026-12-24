@@ -1,6 +1,12 @@
 import { expect, it } from "vitest";
 import { failureOf } from "./failure-of-support.ts";
-import { StageTimeout, stagesOf, type InProgress } from "./stage-timeout.ts";
+import {
+  callSiteOf,
+  StageTimeout,
+  stagesOf,
+  timedOutAt,
+  type InProgress,
+} from "./stage-timeout.ts";
 
 const step = (what: string, elapsedMs: number): InProgress => ({
   kind: "step",
@@ -157,4 +163,23 @@ it("projects the waiting stages and the entries in progress without times or tex
       { kind: "acquisition", stage: undefined, cancelled: true },
     ],
   });
+});
+
+it("keeps the timeout's own stack when the call site has no frames", () => {
+  const failure = new StageTimeout({
+    budget: "stage",
+    stage: "RELEASE",
+    subject: {},
+    ms: 1_000,
+  });
+  const { stack } = failure;
+  expect(timedOutAt(failure, {})).toBe(failure);
+  // 부른 적 없는 입구를 넘기면 남는 프레임이 없다.
+  expect(
+    timedOutAt(
+      failure,
+      callSiteOf(() => undefined)
+    )
+  ).toBe(failure);
+  expect(failure.stack).toBe(stack);
 });

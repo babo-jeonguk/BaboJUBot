@@ -2,7 +2,7 @@
 
 import { combinedFailure } from "@babojubot/contracts/failure";
 import { realTimer, type Clock, type TimerUse } from "./clock.ts";
-import type { WaitingCoded } from "./stage-timeout.ts";
+import type { CallSite, WaitingCoded } from "./stage-timeout.ts";
 import { withinOn, type Timers } from "./within.ts";
 
 // 시험이 가짜 시계를 켜도 상한은 실제 시간으로 잰다. Node `setTimeout`의 이름공간 값은 바꿀 수 있는 속성이라 함수 형으로만 받는다.
@@ -170,7 +170,8 @@ export function openStagedDeadline<F extends ExpiredFailure>(
     expired: expiredFailure,
     lateFailure = uncaught,
   }: {
-    expired: (waiting: readonly WaitingCoded[]) => F;
+    /** `site`는 기다리던 단계가 하나뿐이고 그 단계가 부른 자리를 줬을 때만 있다. */
+    expired: (waiting: readonly WaitingCoded[], site?: CallSite) => F;
     lateFailure?: LateFailure;
   }
 ) {
@@ -180,6 +181,7 @@ export function openStagedDeadline<F extends ExpiredFailure>(
     named: { code: StageCode; what?: string };
     progress?: () => string;
     waiting: boolean;
+    site?: CallSite;
     failure?: { error: unknown };
   };
   const stages: Stage[] = [];
@@ -209,18 +211,22 @@ export function openStagedDeadline<F extends ExpiredFailure>(
   };
   const expired = new Promise<never>((_, reject) => {
     timer = clock.setTimeout(() => {
-      const waiting = stages
-        .filter(({ waiting }) => waiting)
-        .map(({ named, progress }): WaitingCoded => {
-          if (!progress) return named;
-          // 진행을 읽지 못해도 기한은 선다(읽기의 실패는 그 단계의 설명에 남긴다).
-          try {
-            return { ...named, doing: progress() };
-          } catch (error) {
-            return { ...named, progressFailure: error };
-          }
-        });
-      const failure = expiredFailure(waiting);
+      const running = stages.filter(({ waiting }) => waiting);
+      const waiting = running.map(({ named, progress }): WaitingCoded => {
+        if (!progress) return named;
+        // 진행을 읽지 못해도 기한은 선다(읽기의 실패는 그 단계의 설명에 남긴다).
+        try {
+          return { ...named, doing: progress() };
+        } catch (error) {
+          return { ...named, progressFailure: error };
+        }
+      });
+      // 여럿이면 어느 줄에서 멈췄는지 알 수 없어 하나를 고르지 않는다.
+      const [only, ...others] = running;
+      const failure = expiredFailure(
+        waiting,
+        others.length === 0 ? only?.site : undefined
+      );
       passed = failure;
       reject(failure);
     }, ms);
@@ -230,35 +236,43 @@ export function openStagedDeadline<F extends ExpiredFailure>(
     if (failure !== passed) throw failure;
   });
   const remainingMs = () => (passed ? 0 : Math.max(0, end - clock.now()));
+  async function waitFor<T>(
+    promise: Promise<T>,
+    code: StageCode,
+    { what, progress }: { what?: string; progress?: () => string } = {},
+    site?: CallSite
+  ): Promise<T> {
+    const entry: Stage = {
+      named: what === undefined ? { code } : { code, what },
+      progress,
+      waiting: !passed,
+      site,
+    };
+    stages.push(entry);
+    // 기한이 지난 뒤 시작한 대기는 곧바로 그 실패로 거절한다. 그래도 `promise`의 결과는 받는다: 그 뒤의 거절은 늦은 실패로 드러낸다.
+    // 이미 끝난 `promise`가 있어도 지난 실패가 먼저다.
+    if (passed) {
+      watchLate(entry, passed, promise);
+      delivered = true;
+      throw passed;
+    }
+    try {
+      return await Promise.race([promise, expired]);
+    } catch (error) {
+      // 기한 안에 난 단계의 실패는 항목에 남긴다. 기한이 먼저 끝났으면 그 단계는 아직 돈다: 그 뒤의 실패를 늦은 실패로 받는다.
+      if (passed && error === passed) {
+        delivered = true;
+        watchLate(entry, passed, promise);
+      } else entry.failure = { error };
+      throw error;
+    } finally {
+      entry.waiting = false;
+      entry.site = undefined;
+    }
+  }
   const deadline: StageDeadline = {
     [coded]: true,
-    async within(promise, code, { what, progress } = {}) {
-      const entry: Stage = {
-        named: what === undefined ? { code } : { code, what },
-        progress,
-        waiting: !passed,
-      };
-      stages.push(entry);
-      // 기한이 지난 뒤 시작한 대기는 곧바로 그 실패로 거절한다. 그래도 `promise`의 결과는 받는다: 그 뒤의 거절은 늦은 실패로 드러낸다.
-      // 이미 끝난 `promise`가 있어도 지난 실패가 먼저다.
-      if (passed) {
-        watchLate(entry, passed, promise);
-        delivered = true;
-        throw passed;
-      }
-      try {
-        return await Promise.race([promise, expired]);
-      } catch (error) {
-        // 기한 안에 난 단계의 실패는 항목에 남긴다. 기한이 먼저 끝났으면 그 단계는 아직 돈다: 그 뒤의 실패를 늦은 실패로 받는다.
-        if (passed && error === passed) {
-          delivered = true;
-          watchLate(entry, passed, promise);
-        } else entry.failure = { error };
-        throw error;
-      } finally {
-        entry.waiting = false;
-      }
-    },
+    within: (promise, code, options) => waitFor(promise, code, options),
     remainingMs,
     part: (partMs: number) => {
       const partEnd = Math.min(end, clock.now() + partMs);
@@ -269,6 +283,13 @@ export function openStagedDeadline<F extends ExpiredFailure>(
   };
   return {
     deadline,
+    /** `deadline.within`과 같고, 이 단계만 기다리다 기한이 지나면 그 실패가 `site`를 받는다. */
+    withinFrom: <T>(
+      site: CallSite,
+      promise: Promise<T>,
+      code: StageCode,
+      options?: { what?: string }
+    ) => waitFor(promise, code, options, site),
     passed: () => passed,
     delivered: () => delivered,
     /** 일을 시작하기 전에 부른다: 기한이 지났으면 그 실패를 부른 쪽에 던지고 닿은 것으로 적는다. */
