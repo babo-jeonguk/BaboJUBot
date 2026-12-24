@@ -377,8 +377,9 @@ export default defineConfig([
   },
   {
     files: testFiles,
-    plugins: { tests: testRules },
+    plugins: { product: productRules, tests: testRules },
     rules: {
+      "product/sync-command-timeout": "error",
       "tests/no-cleanup-in-finally": "error",
       "tests/no-dropped-rejection": "error",
       "tests/no-unawaited-later": "error",

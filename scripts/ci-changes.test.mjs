@@ -1,20 +1,20 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { classify } from "./ci-changes.mjs";
 import { stageTierMs } from "@babojubot/process/test-support";
 
 const script = fileURLToPath(new URL("./ci-changes.mjs", import.meta.url));
-const run = (input, args = []) => {
-  const result = spawnSync(process.execPath, [script, ...args], {
+// 시작 실패·상한·0이 아닌 코드는 그 원인과 표준 오류를 실은 실패로 던진다.
+const run = (input, args = []) =>
+  execFileSync(process.execPath, [script, ...args], {
     input,
     encoding: "utf8",
+    stdio: "pipe",
     timeout: stageTierMs.step,
+    killSignal: "SIGKILL",
   });
-  assert.equal(result.status, 0, result.stderr);
-  return result.stdout;
-};
 
 test("runs nothing but the document check for Markdown-only changes", () => {
   assert.deepEqual(classify(["README.md", "docs/current-implementation.md"]), {

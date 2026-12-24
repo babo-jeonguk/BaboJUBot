@@ -91,10 +91,11 @@ test("development scripts get the product rules", async () => {
         `${place}: ${kept}`
       );
     }
-  // Promise 규칙은 시험 규칙이 시험 파일에도 건다(scripts/lint-rules.test.mjs).
-  const testPromiseRules = new Set([
+  // Promise 규칙과 동기 실행의 상한은 시험 파일에도 건다.
+  const onTests = new Set([
     "@typescript-eslint/no-floating-promises",
     "@typescript-eslint/no-misused-promises",
+    "product/sync-command-timeout",
   ]);
   const testMessageIds = {
     "@typescript-eslint/no-floating-promises": "floating",
@@ -102,7 +103,7 @@ test("development scripts get the product rules", async () => {
   for (const place of scriptTestPlaces)
     for (const [rule, { messageId, reported }] of Object.entries(scriptRules)) {
       const expected =
-        testPromiseRules.has(rule) && /\.test\.[cm]?[jt]s$/.test(place)
+        onTests.has(rule) && /\.test\.[cm]?[jt]s$/.test(place)
           ? [diagnostic(rule, testMessageIds[rule] ?? messageId)]
           : [];
       assert.deepEqual(

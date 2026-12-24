@@ -619,7 +619,8 @@ test("the read-assertion rule does not replace the bans already on server and ru
 
 const syncCommandRule = ["product/sync-command-timeout"];
 
-test("product code runs a program synchronously only with a timeout", async () => {
+test("product and test code runs a program synchronously only with a timeout", async () => {
+  const places = [...productPlaces, ...testPlaces];
   const unbounded = {
     "an execFileSync without options": `import { execFileSync } from "node:child_process";\nexport const out = () => execFileSync("ps", ["-o", "lstart="]);\n`,
     "an execFileSync without a timeout": `import { execFileSync } from "node:child_process";\nexport const out = () => execFileSync("ps", [], { encoding: "utf8" });\n`,
@@ -637,7 +638,7 @@ test("product code runs a program synchronously only with a timeout", async () =
     "a const alias": `import { execFileSync } from "node:child_process";\nconst run = execFileSync;\nexport const out = () => run("ps", []);\n`,
     "an alias of the module object": `import * as cp from "node:child_process";\nconst tools = cp;\nexport const out = () => tools.spawnSync("ps", []);\n`,
   };
-  for (const place of productPlaces)
+  for (const place of places)
     for (const [shape, code] of Object.entries(unbounded))
       assert.deepEqual(
         await idsOf(code, place, syncCommandRule),
@@ -650,7 +651,7 @@ test("product code runs a program synchronously only with a timeout", async () =
     "a timeout with SIGTERM": `import { spawnSync } from "node:child_process";\nexport const out = () => spawnSync("ps", [], { timeout: 5000, killSignal: "SIGTERM" });\n`,
     "a kill signal in a variable": `import { execSync } from "node:child_process";\nconst killSignal = "SIGKILL";\nexport const out = () => execSync("ps", { timeout: 5000, killSignal });\n`,
   };
-  for (const place of productPlaces)
+  for (const place of places)
     for (const [shape, code] of Object.entries(soft))
       assert.deepEqual(
         await idsOf(code, place, syncCommandRule),
@@ -665,19 +666,13 @@ test("product code runs a program synchronously only with a timeout", async () =
     `import { execFileSync } from "node:child_process";\nvoid execFileSync;\nexport const out = (execFileSync: (name: string) => string) => execFileSync("ps");\n`,
     `const fake = { spawnSync: (name: string) => name };\nexport const out = () => fake.spawnSync("ps");\n`,
   ];
-  for (const place of productPlaces)
+  for (const place of places)
     for (const code of bounded)
       assert.deepEqual(
         await lint(code, place, syncCommandRule),
         [],
         `${place}: ${code}`
       );
-  for (const place of testPlaces)
-    assert.deepEqual(
-      await lint(Object.values(unbounded)[0], place, syncCommandRule),
-      [],
-      place
-    );
 });
 
 const ignoredErrorRule = ["product/no-ignored-error"];
