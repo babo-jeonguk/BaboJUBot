@@ -2,6 +2,7 @@ import { randomInt } from "node:crypto";
 import { DrizzleQueryError, sql } from "drizzle-orm";
 import type pg from "pg";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   TestResourceFailure,
   failureOf,
@@ -142,9 +143,11 @@ it("keeps the test database and reports why when its connections do not close", 
       ).toBe(1);
       const closing = connectionsClosing(outer, database);
       // 정리가 정상으로 끝나면 거절이 아니므로 아래 비교가 실패한다.
-      const cleaned = rounds.finish("passed").then(
-        () => "returned" as const,
-        (error: unknown) => error
+      const cleaned = awaitedLater(
+        rounds.finish("passed").then(
+          () => "returned" as const,
+          (error: unknown) => error
+        )
       );
       await outer.wait(closing, "TEST_DATABASE_CLOSE_WAITING", {
         unless: outer.observe(cleaned, "the test database closing"),
