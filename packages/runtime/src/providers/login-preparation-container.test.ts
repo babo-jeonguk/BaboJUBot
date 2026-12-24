@@ -15,10 +15,7 @@ import {
   containerCallLimits,
 } from "./test-support.ts";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
-import {
-  callArming,
-  type TieredArmingOwner,
-} from "@babojubot/process/call-arming";
+import { callArming } from "@babojubot/process/call-arming";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { insideFolder, stageTierMs } from "@babojubot/process/test-support";
@@ -270,7 +267,7 @@ async function relayedSetup(connection: (typeof connections)[number]) {
  * 실행 시도 폴더(`babojubot-attempt-*`)는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 그 시험의 것을 가를 수 없다.
  * 그래서 그 폴더의 작업은 그 시험이 감싼 실행의 문맥인지로 가른다.
  */
-const runCalls = callArming<{ test: string }, TieredArmingOwner>();
+const runCalls = callArming<{ test: string }>();
 
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
 const noIsolation = process.platform === "win32";

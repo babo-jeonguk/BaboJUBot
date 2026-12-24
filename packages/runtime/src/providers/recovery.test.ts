@@ -65,8 +65,6 @@ declare module "@babojubot/process/test-support" {
     RECOVERY_GROUP_GONE: Record<string, never>;
     /** 대표 프로그램이 끝나기까지. */
     RECOVERY_LEADER_END: Record<string, never>;
-    /** 남은 구성원을 끝내고 연결이 닫히기까지. */
-    RECOVERY_MEMBER_END: Record<string, never>;
     /** 표식이 있는 프로그램이 준비 줄을 알리기까지. */
     RECOVERY_MARKED_READY: Record<string, never>;
     /** 표식이 있는 프로그램이 끝나기까지. */

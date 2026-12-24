@@ -11,8 +11,6 @@ import { expect, it } from "vitest";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
-    /** testing 시험 폴더가 만들어지기까지. */
-    TESTING_FOLDER: Record<string, never>;
     /** 가짜 HTTP 서버가 준비 줄을 알리기까지. */
     TESTING_SERVER_READY: Record<string, never>;
     /** 가짜 HTTP 서버가 다음 줄을 알리기까지. */

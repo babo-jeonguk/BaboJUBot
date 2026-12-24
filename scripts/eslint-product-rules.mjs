@@ -570,7 +570,7 @@ const noIoInUnreadable = {
 };
 
 const chainAlternatives =
-  "서로 무관한 정리는 모두 시도하고 실패를 모아 알리세요. 정리마다 catch를 두고 실패를 모아 원래 실패와 함께 던지거나(`AggregateError`로 모으거나 원래 실패를 원인으로 둔 오류에 함께 담음, apps/server/src/app.ts의 실패한 시작 끄기), 스크립트는 자원을 withOwner(@babojubot/process/test-cleanup)의 소유자로 얻거나 attemptAll(@babojubot/contracts)로 모두 시도합니다. 실패를 스스로 기록하고 던지지 않는 정리(실행 시도 폴더의 `remove` 등)끼리는 Promise.all로 함께 시작해 한 번 기다립니다. 동기 정리는 정리마다 continueAfterFailure(@babojubot/contracts)로 실패를 남기고 다음 정리로 갑니다. 앞 단계가 끝나야 안전한 단계(서비스를 닫은 뒤 그 이벤트 흐름이 끝나기를 기다림)는 그 순서를 이름으로 드러낸 함수 하나로 묶습니다.";
+  "서로 무관한 정리는 모두 시도하고 실패를 모아 알리세요. 정리마다 catch를 두고 실패를 모아 원래 실패와 함께 던지거나(`AggregateError`로 모으거나 원래 실패를 원인으로 둔 오류에 함께 담음, apps/server/src/app.ts의 실패한 시작 끄기), 스크립트는 attemptAll(@babojubot/contracts)로 모두 시도합니다. 실패를 스스로 기록하고 던지지 않는 정리(실행 시도 폴더의 `remove` 등)끼리는 Promise.all로 함께 시작해 한 번 기다립니다. 동기 정리는 정리마다 continueAfterFailure(@babojubot/contracts)로 실패를 남기고 다음 정리로 갑니다. 앞 단계가 끝나야 안전한 단계(서비스를 닫은 뒤 그 이벤트 흐름이 끝나기를 기다림)는 그 순서를 이름으로 드러낸 함수 하나로 묶습니다.";
 
 /**
  * 알려진 한계: 블록 안에 정의한 함수와 블록이 부르는 함수의 몸, `.catch()` 처리기, 이름으로 알 수 없는 동기 정리(`child.kill()` 등)는
@@ -664,7 +664,6 @@ export const processNonLaunchers = [
   "TimeoutFailure",
   "TestResourceFailure",
   "TestResourceMisuse",
-  "DeadlineFailure",
   "ReadyLineFailure",
   "RequiredTestFailure",
   "NotAProcessNumber",
@@ -700,14 +699,10 @@ export const processNonLaunchers = [
   "acquireRun",
   "separateCleanup",
   "stagedCall",
-  "ownedTreeRunMs",
   "ownedTreeRunCapMs",
-  "ownedTreeRunOwner",
   "awaitedLater",
-  "isTieredCall",
   "acquireLifelines",
   "testFolders",
-  "drivenTestFolders",
   "testedRoundsOn",
   "runSuiteSetup",
   "acquireRunFolder",
@@ -715,21 +710,12 @@ export const processNonLaunchers = [
   "entryState",
   "setup",
   "testRunFolder",
-  "withOwner",
-  "ownedStep",
   "ownedSpy",
   "exited",
-  "killAndWait",
-  "readyLine",
   "OutputLines",
   "lineMatching",
   "readUntil",
-  "untilExited",
-  "within",
-  "withinDeadline",
-  "pollUntil",
   "pollUntilStopped",
-  "pollWithin",
   "pollFor",
   "boundedBy",
   "ownedUntil",

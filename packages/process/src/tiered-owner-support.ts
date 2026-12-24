@@ -14,7 +14,6 @@ import type {
 } from "./acquire-types.ts";
 import type { Clock } from "./clock.ts";
 import { folderHolds } from "./folder-holds.ts";
-import { tieredWithin } from "./owner-within.ts";
 import { removeFolder } from "./remove-folder.ts";
 import {
   TestResourceFailure,
@@ -52,7 +51,7 @@ import {
   bodyTierMs,
   cleanupLimitMs,
   nestedReserveMs,
-  outerMarginMs,
+  reportAfter,
   stageTierMs,
   type TierName,
 } from "./test-tiers.ts";
@@ -464,14 +463,6 @@ export function tieredRoundsOn(
       );
       if (!usersEnd.ended) throw usersEnd.error;
     },
-    // 취소를 받는다고 선언한 획득만 끝 확인 실패를 자기 실패로 바꾼다: 시한은 그 원인에 남는다.
-    unconfirmed: (entry, failure) =>
-      entry.cancellable
-        ? new TestResourceFailure(
-            { code: "END_UNCONFIRMED", what: entry.what, after: "cancel" },
-            { cause: failure }
-          )
-        : failure,
     stage: (kind, entry, run) => {
       const stage = cleanupCodes[kind];
       const ms = capOf(kind, entry);
@@ -967,17 +958,15 @@ export function tieredRoundsOn(
   const owner = {
     acquire: acquire satisfies TieredAcquire,
     /** 획득을 그 `cap`과 남은 예산 중 짧은 쪽까지 기다린다. */
-    within: tieredWithin(
-      <T>(acquired: Acquiring<T>, stage: BareStageCode): Promise<T> => {
-        const entry = core.byStarted.get(acquired);
-        if (!entry) return notAcquisition(stage);
-        const crossed = crossing(entry);
-        if (crossed) return Promise.reject(crossed);
-        // 획득의 거절은 등록이 받아 둔다: 기다림이 판정에서 거절돼도 버려지지 않는다.
-        const waited = awaitedLater(acquired);
-        return acquiredWait(entry, stage, () => waited);
-      }
-    ),
+    within: <T>(acquired: Acquiring<T>, stage: BareStageCode): Promise<T> => {
+      const entry = core.byStarted.get(acquired);
+      if (!entry) return notAcquisition(stage);
+      const crossed = crossing(entry);
+      if (crossed) return Promise.reject(crossed);
+      // 획득의 거절은 등록이 받아 둔다: 기다림이 판정에서 거절돼도 버려지지 않는다.
+      const waited = awaitedLater(acquired);
+      return acquiredWait(entry, stage, () => waited);
+    },
     /** 획득의 거절을 기다려 받는다. 받은 거절은 정리가 다시 알리지 않는다. */
     rejection: (
       acquired: Acquiring<unknown>,
@@ -1234,7 +1223,7 @@ export function tieredRoundsOn(
     closingMs.set(owning, frozenMs);
     // 맡긴 회차의 백스톱은 바깥이 그 회차 몫으로 센 길이에서 걸린다.
     const backstopMs =
-      sharedMs === undefined ? cleanupLimitMs : frozenMs + outerMarginMs;
+      sharedMs === undefined ? cleanupLimitMs : reportAfter(frozenMs);
     // 백스톱이 끊은 뒤에도 정리는 돈다: 그 뒤의 실패는 늦은 실패로 보낸다.
     const backstopped: { failure?: StageTimeout } = {};
     const cleaned = core.cleanUp().then(

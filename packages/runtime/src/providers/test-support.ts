@@ -5,7 +5,7 @@ import {
   type RunRequest,
 } from "@babojubot/contracts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
+import { stageTierMs } from "@babojubot/process/test-support";
 import { acpRunEndMs } from "./acp-session.ts";
 import { antigravityRunEndMs } from "./antigravity.ts";
 import { withContainerRemoval } from "./container.ts";
@@ -78,8 +78,8 @@ export function requestReadsAfterPlan<T extends object>(value: T) {
   };
 }
 
-/** Claude의 끼워 넣기: 돌고 있는 프로그램의 입력에 한 줄을 쓰고 곧 답한다(기다림 없음). 여유 몫만 준다. */
-export const claudeSteerMs = outerMarginMs;
+/** Claude의 끼워 넣기: 돌고 있는 프로그램의 입력에 한 줄을 쓰고 곧 답한다. 제품 상한이 없는 단계라 `step`을 쓴다. */
+export const claudeSteerMs = stageTierMs.step;
 
 /**
  * 시험 본문은 호출 결과를 같은 객체의 칸으로 기다린다(`owner.within(call, claudeCallLimits.execute, …)`).

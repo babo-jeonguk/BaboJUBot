@@ -420,23 +420,13 @@ export default defineConfig([
     rules: { "tests/call-context-through-arming": "error" },
   },
   {
-    // 티어 얼굴로 옮긴 패키지의 시험은 옛 입구를 쓰지 않고, 공유 객체를 바꾸지 않고 대역을 호출 경계로 준다.
-    // 옛 얼굴이 대상인 시험은 옛 입구와 함께 지울 파일에만 남는다.
+    // process 시험은 공유 객체를 바꾸지 않고 대역을 호출 경계로 준다.
     files: [`packages/process/src/**/*.{test,check}.${codeFormats}`],
-    ignores: [
-      "packages/process/src/driven-end-run/ends-without-cleanup.untiered.check.ts",
-      "packages/process/src/owner-within.untiered.test.ts",
-      "packages/process/src/resource-owner-support.untiered.test.ts",
-      "packages/process/src/test-cleanup.untiered.test.ts",
-      "packages/process/src/test-folders.untiered.test.ts",
-      "packages/process/src/tiered-helpers.untiered.test.ts",
-      "packages/process/src/tiered-owner-support.untiered.test.ts",
-    ],
     plugins: { tests: testRules },
     rules: {
       "tests/no-monkey-patch": "error",
-      "tests/no-untiered-entry": "error",
       "tests/owned-test-shape": "error",
+      "tests/no-poll-wait": "error",
     },
   },
   {
@@ -449,23 +439,20 @@ export default defineConfig([
     plugins: { tests: testRules },
     rules: {
       "tests/launch-through-own-child": "error",
-      "tests/no-untiered-entry": "error",
       "tests/owned-test-shape": "error",
       "tests/no-tick-wait": "error",
-      "tests/no-margin-import": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
       "tests/no-poll-wait": "error",
     },
   },
   {
-    // server 시험의 지원 모듈과 fixtures도 같은 기다림·띄우기 규칙을 받는다. 시한의 여유는 지원 모듈이 정하는 값이라 여유 규칙은 시험 파일에만 둔다.
+    // server 시험의 지원 모듈과 fixtures도 같은 기다림·띄우기 규칙을 받는다.
     files: [`apps/server/test/**/*.${codeFormats}`],
     ignores: [`apps/server/test/**/*.test.${codeFormats}`],
     plugins: { tests: testRules },
     rules: {
       "tests/launch-through-own-child": "error",
-      "tests/no-untiered-entry": "error",
       "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
@@ -478,22 +465,19 @@ export default defineConfig([
     plugins: { tests: testRules },
     rules: {
       "tests/launch-through-own-child": "error",
-      "tests/no-untiered-entry": "error",
       "tests/owned-test-shape": "error",
       "tests/no-tick-wait": "error",
-      "tests/no-margin-import": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
       "tests/no-poll-wait": "error",
     },
   },
   {
-    // Playwright 시험의 지원 모듈과 설정. 시한의 여유는 지원 모듈이 정하는 값이라 여유 규칙은 시험 파일에만 둔다.
+    // Playwright 시험의 지원 모듈과 설정.
     files: webSupport,
     plugins: { tests: testRules },
     rules: {
       "tests/launch-through-own-child": "error",
-      "tests/no-untiered-entry": "error",
       "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
@@ -509,7 +493,7 @@ export default defineConfig([
     rules: { "tests/launch-through-own-child": "off" },
   },
   {
-    // node:test를 쓰는 다른 시험(스크립트·에이전트 도구)도 티어 소유자를 써 옛 입구를 쓰지 않고, 공유 객체를 바꾸지 않는다.
+    // node:test를 쓰는 다른 시험(스크립트·에이전트 도구)도 공유 객체를 바꾸지 않는다.
     // 비동기 자식은 소유자의 ownChild로만 띄워, 놓기가 끝(close)까지 확인한다.
     files: [
       `scripts/**/*.test.${codeFormats}`,
@@ -519,7 +503,6 @@ export default defineConfig([
     rules: {
       "tests/launch-through-own-child": "error",
       "tests/no-monkey-patch": "error",
-      "tests/no-untiered-entry": "error",
     },
   },
   {

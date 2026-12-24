@@ -16,12 +16,12 @@ import {
 } from "@babojubot/process/run-folder";
 import { vi } from "vitest";
 import {
-  outerMarginMs,
   stageTierMs,
   testedRoundsOn,
   type TierName,
 } from "@babojubot/process/test-support";
-import { TreeStopFailure } from "@babojubot/process";
+import { realClock, TreeStopFailure, type Clock } from "@babojubot/process";
+import { insideStepMs } from "@babojubot/process/test-tiers";
 import WebSocket from "ws";
 import {
   FailedStartCleanup,
@@ -370,45 +370,50 @@ function servedView(
   } satisfies Omit<TestServerClient, "stopServer" | "subscribe">;
 }
 
+type RoundOuter = Pick<TieredOwner, "nest" | "observe" | "wait">;
+
 /**
- * 수동 시계로 연 시험 대상 회차의 정리를 지금 시작하고, 실제 시계의 바깥 소유자가 관찰한다. 그 회차의 단계는 시험이 시계를 돌려야 끝나므로
- * 실제 자원의 끝이 오지 않으면 스스로 끝나지 않는다. 돌려받은 함수가 그 끝을 단계 하나(`TESTED_ROUND_CLEANUP`)로 기다리고, 정리의
- * 거절은 원래 실패 그대로 낸다. 시계를 돌려야 끝나는 정리는 이 관찰을 먼저 만들고 시계를 돌린 뒤 기다린다.
+ * 바깥 소유자(`outer`)에 맡긴 시험 대상 회차(`testedRoundsOn`)를 `clock`·`tier`로 연다. `cleanup`은 정리의 끝을 기다리는 함수를 돌려준다.
+ * 시계를 돌려야 끝나는 정리는 `cleanup`이 바로 시작하고, 실제 시계의 정리는 기다릴 때 시작한다. 정리의 거절은 원래 실패 그대로 나고,
+ * 본문이 시작하지 않은 정리는 바깥 소유자가 맡는다. 회차의 `finish`는 내주지 않는다: 멈춘 시계에서는 스스로 끝나지 않을 수 있다.
  */
-export function cleanupOn(
-  outer: Pick<TieredOwner, "observe" | "wait">,
-  rounds: Pick<ReturnType<typeof testedRoundsOn>, "finish">,
-  outcome: Parameters<ReturnType<typeof testedRoundsOn>["finish"]>[0]
-) {
-  const cleaning = outer.observe(
-    rounds.finish(outcome),
-    "the tested round's cleanup"
-  );
-  return () => outer.wait(cleaning, "TESTED_ROUND_CLEANUP");
+export function testedRound(outer: RoundOuter, clock: Clock, tier: TierName) {
+  const rounds = testedRoundsOn(outer, clock, tier);
+  return {
+    owner: rounds.owner,
+    cleanup: (outcome: "passed" | "failed") => {
+      // 실제 시계의 정리는 제 단계마다 상한이 있어 단계 하나로 다시 자르지 않는다. 그 밖의 시계는 모두 바깥 소유자의 단계로 기다린다.
+      if (clock === realClock) return () => rounds.finish(outcome);
+      const cleaned = outer.observe(
+        rounds.finish(outcome),
+        "the tested round's cleanup"
+      );
+      return () => outer.wait(cleaned, "TESTED_ROUND_CLEANUP");
+    },
+  };
 }
 
 /**
- * 바깥 소유자(`outer`)에 맡긴 시험 대상 회차(`testedRoundsOn`)를 `clock`·`tier`로 열고, 그 소유자(`driven`)가 작업 폴더(`prefix`)를
- * 만든다. 본문은 `rounds.finish`로 정리를 직접 기다리고, 끝내지 못한 회차는 바깥 소유자가 맡는다. `kept`면 폴더를 실행 단위 폴더
+ * 시험 대상 회차(`testedRound`)를 열고 그 소유자(`driven`)가 작업 폴더(`prefix`)를 만든다. `kept`면 폴더를 실행 단위 폴더
  * (`testRunFolder()`) 아래에 만든다: 대역만 쓰는 폴더의 끝을 일부러 확인할 수 없게 한 시험의 폴더를 실행이 끝날 때 지운다.
  */
 export async function drivenWorkspace(
-  outer: Pick<TieredOwner, "nest" | "observe" | "wait">,
-  clock: Parameters<typeof testedRoundsOn>[1],
+  outer: RoundOuter,
+  clock: Clock,
   tier: TierName,
   prefix: string,
   { kept = false }: { kept?: boolean } = {}
 ) {
-  const rounds = testedRoundsOn(outer, clock, tier);
+  const { owner: driven, cleanup } = testedRound(outer, clock, tier);
   // 폴더는 회차에 맡기되, 실제 폴더 만들기는 실제 시계의 바깥 소유자가 기다린다: 수동 시계의 회차에서는 그 단계가 스스로 끝나지 않는다.
   const dataDir = await outer.wait(
     outer.observe(
-      rounds.owner.make(prefix, kept ? testRunFolder() : undefined),
+      driven.make(prefix, kept ? testRunFolder() : undefined),
       "the driven workspace's folder"
     ),
     "SERVER_WORKSPACE"
   );
-  return { rounds, driven: rounds.owner, dataDir };
+  return { driven, dataDir, cleanup };
 }
 
 /**
@@ -445,10 +450,10 @@ type ServerAcquireOptions = {
 
 /**
  * 연결 확인 하나가 답(연결이나 거부)을 기다리는 상한. 덮는 것: 끈 포트의 즉시 거부(루프백). 이 확인을 기다리는 바깥 상한 가운데 짧은
- * 쪽(`SERVER_PORT_REFUSAL` 단계의 `stageTierMs.step`. 실패한 시작 판정의 기한 `serverStopMs`는 더 길다)에서 타이머 여유를 뺀 값이라,
+ * 쪽(`SERVER_PORT_REFUSAL` 단계의 `stageTierMs.step`. 실패한 시작 판정의 기한 `serverStopMs`는 더 길다) 안에 드는 값이라,
  * 답이 없는 연결 시도도 바깥 상한 안에서 소켓을 끊고 끝난다.
  */
-const refusalWaitMs = stageTierMs.step - outerMarginMs;
+const refusalWaitMs = insideStepMs;
 
 /**
  * `url`의 포트가 연결을 거부하는지(`ECONNREFUSED`) 본다: 끈 서버의 끝을 자기 보고 없이 바깥에서 보는 길이다. 연결되면 바로 끊고 거절하며,

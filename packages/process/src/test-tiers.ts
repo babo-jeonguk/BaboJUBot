@@ -17,10 +17,13 @@ export const stageTierMs = { step: 30_000, boot: 120_000 } as const;
 export const cleanupLimitMs = 300_000;
 
 /** 안쪽 상한이 먼저 끝나 원인과 함께 실패하도록 감싸는 시한에 더하는 여유. 타이머는 정한 때보다 늦게 돌 수 있다(느린 실행기). */
-export const outerMarginMs = 5_000;
+const outerMarginMs = 5_000;
 
 /** 안쪽 제품 상한을 감싸는 보고 시한: 안쪽이 먼저 원인과 함께 끝나게 여유를 한 번 더한다. */
 export const reportAfter = (innerMs: number) => innerMs + outerMarginMs;
+
+/** 단계(`step`) 안에서 스스로 끝나야 하는 기다림 하나의 상한(응답 없는 연결 끊기 등): 그 끝의 보고가 단계보다 늦지 않다. */
+export const insideStepMs = stageTierMs.step - outerMarginMs;
 
 /**
  * 시험 대상 회차 하나를 위해 바깥 정리가 잡아 두는 몫: 그 회차의 실제 시간 백스톱 여유 하나와, 그 백스톱이 바깥 상한보다 먼저

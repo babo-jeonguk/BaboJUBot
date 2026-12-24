@@ -710,7 +710,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/db/src/client.ts",
-      `import { withOwner } from "@babojubot/process/test-cleanup";\nvoid withOwner;\n`,
+      `import { killUnlessGone } from "@babojubot/process/test-cleanup";\nvoid killUnlessGone;\n`,
       "outside",
     ],
     [
@@ -805,7 +805,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/process/src/clock.ts",
-      `import { withOwner } from "./test-cleanup";\nvoid withOwner;\n`,
+      `import { killUnlessGone } from "./test-cleanup";\nvoid killUnlessGone;\n`,
       "outside",
     ],
     [
@@ -876,11 +876,11 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/db/src/client.test.ts",
-      `import { removeFolder } from "@babojubot/process/remove-folder";\nimport { withOwner } from "@babojubot/process/test-cleanup";\nimport { testFolders } from "@babojubot/process/testing";\nvoid [removeFolder, withOwner, testFolders];\n`,
+      `import { removeFolder } from "@babojubot/process/remove-folder";\nimport { killUnlessGone } from "@babojubot/process/test-cleanup";\nimport { testFolders } from "@babojubot/process/testing";\nvoid [removeFolder, killUnlessGone, testFolders];\n`,
     ],
     [
       "scripts/live/chaos-run.mjs",
-      `import { sharedVariables } from "@babojubot/runtime";\nimport { launchTree, runCommand } from "@babojubot/process";\nimport { withOwner } from "@babojubot/process/test-cleanup";\nvoid [sharedVariables, launchTree, runCommand, withOwner];\n`,
+      `import { sharedVariables } from "@babojubot/runtime";\nimport { launchTree, runCommand } from "@babojubot/process";\nimport { killUnlessGone } from "@babojubot/process/test-cleanup";\nvoid [sharedVariables, launchTree, runCommand, killUnlessGone];\n`,
     ],
     [
       "apps/server/src/app.ts",

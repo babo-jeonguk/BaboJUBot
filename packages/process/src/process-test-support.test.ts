@@ -14,6 +14,7 @@ import {
 } from "node:child_process";
 import { createServer, Socket, type AddressInfo } from "node:net";
 import { isDisconnect } from "@babojubot/contracts";
+import { once } from "node:events";
 import { finished } from "node:stream/promises";
 import { describe, expect, it, vi } from "vitest";
 import { StageTimeout } from "./stage-timeout.ts";
@@ -24,13 +25,8 @@ import {
 } from "./test-cleanup.ts";
 import { TestResourceFailure } from "./resource-owner-failure.ts";
 import { NotAProcessNumber, reportedPid } from "./test-support.ts";
-import {
-  endChild,
-  exited,
-  readyLine,
-  untilExited,
-} from "./process-test-support.ts";
-import { outerMarginMs, stageTierMs } from "./test-tiers.ts";
+import { exited, readyLine } from "./process-test-support.ts";
+import { stageTierMs } from "./test-tiers.ts";
 import { testFolders } from "./test-folders.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 import type { StageDeadline } from "./within-support.ts";
@@ -59,10 +55,6 @@ declare module "./within-support.ts" {
     PROCESS_SUPPORT_OUTPUT_END: Record<string, never>;
     /** 끝내라고 한 프로그램이 끝나기를 기다리는 단계. */
     PROCESS_SUPPORT_PROGRAM_END: Record<string, never>;
-    /** 남은 대상이 모두 끝나기를 기다리는 단계. */
-    PROCESS_SUPPORT_UNTIL_EXITED: Record<string, never>;
-    /** 남은 대상이 다시 조회되기를 기다리는 단계. */
-    PROCESS_SUPPORT_LOOKUP_AGAIN: Record<string, never>;
   }
 }
 
@@ -140,6 +132,13 @@ vi.mock("node:child_process", async (original) => {
 
 const owner = testFolders({ tier: "process" });
 
+/** Node는 끝을 본 자식에는 신호하지 않아, 번호가 다시 주어져도 다른 프로그램에 가지 않는다. */
+async function endProgram(child: ChildProcess, deadline: StageDeadline) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.kill("SIGKILL");
+  await deadline.within(once(child, "exit"), "PROCESS_SUPPORT_END_CHILD");
+}
+
 // 준비 줄 없이 끝난 프로그램을 전체 시한까지 기다리지 않는다. 출력을 물려받은 자손이 남으면 출력 끝 상한(여기서는 500ms)에서 끝을 확인하지 못했다고 실패한다.
 it.skipIf(process.platform === "win32")(
   "fails soon after the program exits without its ready line, even while a descendant holds its output",
@@ -171,10 +170,7 @@ it.skipIf(process.platform === "win32")(
         };
       },
       async ({ child, holder, descendant, errorsEnded }, deadline) => {
-        await deadline.within(
-          endChild(child, deadline.remainingMs()),
-          "PROCESS_SUPPORT_END_CHILD"
-        );
+        await endProgram(child, deadline);
         // 자손은 오류 출력을 물려받지 않으므로 그 출력은 프로그램이 끝나면 닫힌다. 닫힌 뒤에 읽어야 번호를 다 받았다.
         await holder.end(async () => {
           await deadline.within(
@@ -573,10 +569,7 @@ async function lateReadyLine(
     },
     async ({ child, holder, descendantPid }, deadline) => {
       // 프로그램은 성공·실패 어디서든 끝낸다(Node 자식 객체로: 끝을 본 자식에는 신호하지 않는다). 띄우지 못했으면 그 오류로 실패한다.
-      await deadline.within(
-        endChild(child, deadline.remainingMs()),
-        "PROCESS_SUPPORT_END_CHILD"
-      );
+      await endProgram(child, deadline);
       // 자손은 띄운 즉시 정리 대상이다. 정리는 프로그램의 끝을 본 뒤(위 단계가 먼저 돈다) 출력이 열려 있을 때만 그 번호로 끄고,
       // 끝은 출력의 끝으로 본다. 번호를 받지 못했는데 출력이 열려 있으면 그 이유로 실패한다.
       await holder.end(() => descendantPid, deadline);
@@ -805,60 +798,5 @@ describe("exited", () => {
         ["ps", ["-o", "stat=", "-p", String(pid)]],
       ]);
     });
-  });
-});
-
-// 앞 대상의 조회 실패가 뒤 대상의 대기를 끝내면 아직 살아 있는 프로그램의 폴더를 정리가 지우러 간다. 그래서 나머지 대상을 계속 기다린다.
-describe("untilExited", () => {
-  it("keeps waiting for the other programs when one lookup fails, and reports that failure", async () => {
-    const child = owner.ownChild(() =>
-      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-        stdio: "ignore",
-      })
-    );
-    const exit = owner.observe(child, "exit");
-    const refused = running();
-    const cause = failure("EPERM");
-    // 남은 대상을 두 번째로 확인하면, 조회 실패 뒤에도 기다리고 있다는 도착 신호다.
-    let lookups = 0;
-    const lookedUpAgain = owner.signal();
-    const fault = { pid: refused, signal: 0, cause, failedAt: [] as Sent[] };
-    owner.own(async () => {
-      injected.kill = undefined;
-      injected.heard = undefined;
-    }, "restoring the signal failure and listener");
-    injected.kill = fault;
-    injected.heard = (pid, signal) => {
-      if (signal === 0 && pid === child.pid && ++lookups === 2)
-        lookedUpAgain.fire();
-    };
-    const waiting = owner.acquire(
-      () => untilExited([refused, child.pid!], stageTierMs.step),
-      "ends by itself",
-      "the wait for the remaining targets",
-      { cap: stageTierMs.step + outerMarginMs }
-    );
-    expect(
-      await Promise.race([
-        owner
-          .wait(lookedUpAgain.arrived, "PROCESS_SUPPORT_LOOKUP_AGAIN")
-          .then(() => "still waiting"),
-        waiting.then(() => "ended"),
-      ])
-    ).toBe("still waiting");
-    child.kill("SIGKILL");
-    await owner.wait(exit, "PROCESS_SUPPORT_PROGRAM_EXIT");
-    expect(
-      await owner.rejection(waiting, "PROCESS_SUPPORT_UNTIL_EXITED")
-    ).toEqual(
-      failureOf(ProcessCheckFailure, {
-        detail: { code: "ALIVE_UNKNOWN", pid: refused },
-        cause,
-      })
-    );
-    // 거절은 조회가 실패하게 한 그 프로그램에 보낸 신호 0에서만 났다(대기가 다시 확인하면 여러 번이다).
-    expect([
-      ...new Set(fault.failedAt.map(([pid, signal]) => `${pid} ${signal}`)),
-    ]).toEqual([`${refused} 0`]);
   });
 });

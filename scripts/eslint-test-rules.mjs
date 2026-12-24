@@ -367,7 +367,7 @@ const noFixedTimeWait = {
       turns:
         "이벤트 루프 차례를 정해진 횟수만큼 넘기고 처리가 끝났다고 봅니다. 처리에 차례가 더 걸리면 끝나기 전에 보고, '아무 일도 없었다'는 확인이 거짓으로 통과합니다. 처리 끝 신호(요청 시작·완료, 응답, 진행 문구)를 기다리거나, 가짜 타이머를 남은 것이 없을 때까지 돌리세요(vi.runAllTimersAsync).",
       fixed:
-        "시험이 정해진 시간만큼 잠들어 기다립니다. 잠든 시간은 신호가 아니어서 느린 실행기에서는 기다리던 일이 아직 끝나지 않습니다. 상태·준비 줄·처리 끝 신호를 기다리세요: 티어 소유자로 옮긴 시험은 소유자의 관찰이나 단계 하나 안의 다시 읽기로, 아직 옮기지 않은 시험은 vi.waitFor·expect.poll로, 브라우저 시험의 화면은 web-first 단언으로 기다립니다. 타이머 순서는 시계를 주입해(manualClock·가짜 타이머) 시험이 정하세요.",
+        "시험이 정해진 시간만큼 잠들어 기다립니다. 잠든 시간은 신호가 아니어서 느린 실행기에서는 기다리던 일이 아직 끝나지 않습니다. 상태·준비 줄·처리 끝 신호를 기다리세요: 시험은 소유자의 관찰이나 단계 하나 안의 다시 읽기로, 브라우저 시험의 화면은 web-first 단언으로 기다립니다. 타이머 순서는 시계를 주입해(manualClock·가짜 타이머) 시험이 정하세요.",
     },
   },
   create(context) {
@@ -888,9 +888,9 @@ const noCleanupInFinally = {
     schema: [],
     messages: {
       awaited:
-        "finally에서 정리를 기다립니다. 정리가 실패하면 그 오류가 시험의 원래 실패를 가리고, 앞 정리가 실패하면 뒤 정리를 건너뛰어 프로그램·폴더가 남습니다. 자원을 잡은 직후 정리를 등록하세요: Vitest는 onTestFinished, node:test·Playwright·개발 도구는 withOwner(@babojubot/process/test-cleanup)의 소유자로 얻기. 등록한 정리는 역순으로 모두 돌고 그 실패는 원래 실패와 함께 보고됩니다. 앞 단계가 끝나야 하는 정리(프로그램을 끈 뒤 그 폴더 지우기)는 한 등록 안에 차례로 두고, 서로 무관한 단계는 attemptAll로 모두 시도하세요.",
+        "finally에서 정리를 기다립니다. 정리가 실패하면 그 오류가 시험의 원래 실패를 가리고, 앞 정리가 실패하면 뒤 정리를 건너뛰어 프로그램·폴더가 남습니다. 자원을 잡은 직후 정리를 등록하세요: Vitest는 onTestFinished, node:test는 ownedTest(@babojubot/process/owned-test)의 소유자로 얻기. 등록한 정리는 역순으로 모두 돌고 그 실패는 원래 실패와 함께 보고됩니다. 앞 단계가 끝나야 하는 정리(프로그램을 끈 뒤 그 폴더 지우기)는 한 등록 안에 차례로 두고, 서로 무관한 단계는 attemptAll로 모두 시도하세요.",
       thrown:
-        "finally에서 던질 수 있는 동기 정리(process.kill·*Sync)를 부릅니다. 대상이 이미 끝났거나 지우기가 실패하면 그 오류가 시험의 원래 실패를 가리고 뒤 정리를 건너뜁니다. 이미 사라진 대상만 넘어가는 끄기 함수(killAndWait 등)를 쓰고, 정리는 자원을 잡은 직후 onTestFinished로 등록하거나 withOwner(@babojubot/process/test-cleanup)의 소유자로 얻으세요.",
+        "finally에서 던질 수 있는 동기 정리(process.kill·*Sync)를 부릅니다. 대상이 이미 끝났거나 지우기가 실패하면 그 오류가 시험의 원래 실패를 가리고 뒤 정리를 건너뜁니다. 이미 사라진 대상만 넘어가는 끄기 함수(killUnlessGone 등)를 쓰고, 정리는 자원을 잡은 직후 onTestFinished로 등록하거나 시험의 소유자(testFolders·ownedTest)로 얻으세요.",
     },
   },
   create(context) {
@@ -1198,9 +1198,9 @@ const noSkippedCleanup = {
     schema: [],
     messages: {
       skipped:
-        "정리 hook·fixture가 정리를 차례로 기다립니다. 앞 정리가 실패하면 거기서 끝나 뒤 자원(서버·listener·폴더)이 남습니다. 자원을 잡은 직후 onTestFinished(Vitest)로 각각 등록하거나 withOwner의 소유자로 얻거나, 서로 무관한 단계는 attemptAll(@babojubot/contracts)로 모두 시도하세요. 앞 단계가 끝나야 안전한 단계(프로그램을 끈 뒤 그 폴더 지우기)는 소유자 획득의 차례(늦게 얻은 것부터 놓음)에 맡기거나 attemptAll의 한 단계 안에 차례로 둡니다.",
+        "정리 hook·fixture가 정리를 차례로 기다립니다. 앞 정리가 실패하면 거기서 끝나 뒤 자원(서버·listener·폴더)이 남습니다. 자원을 잡은 직후 onTestFinished(Vitest)로 각각 등록하거나 시험의 소유자(testFolders·ownedTest)로 얻거나, 서로 무관한 단계는 attemptAll(@babojubot/contracts)로 모두 시도하세요. 앞 단계가 끝나야 안전한 단계(프로그램을 끈 뒤 그 폴더 지우기)는 소유자 획득의 차례(늦게 얻은 것부터 놓음)에 맡기거나 attemptAll의 한 단계 안에 차례로 둡니다.",
       caught:
-        "정리 hook·fixture가 정리 여러 개를 한 try…catch로 감쌉니다. 앞 정리가 실패하면 catch로 넘어가, 실패는 모아도 같은 try의 뒤 정리(반복이면 남은 차례)를 건너뛰어 뒤 자원이 남습니다. 서로 무관한 단계는 attemptAll(@babojubot/contracts)로 모두 시도하거나 자원을 잡은 직후 onTestFinished(Vitest)로 각각 등록하거나 withOwner의 소유자로 얻고, 직접 모으려면 정리마다(반복이면 차례마다) catch를 두세요. 앞 단계가 끝나야 안전한 단계(프로그램을 끈 뒤 그 폴더 지우기)는 소유자 획득의 차례(늦게 얻은 것부터 놓음)에 맡기거나 attemptAll의 한 단계 안에 차례로 둡니다.",
+        "정리 hook·fixture가 정리 여러 개를 한 try…catch로 감쌉니다. 앞 정리가 실패하면 catch로 넘어가, 실패는 모아도 같은 try의 뒤 정리(반복이면 남은 차례)를 건너뛰어 뒤 자원이 남습니다. 서로 무관한 단계는 attemptAll(@babojubot/contracts)로 모두 시도하거나 자원을 잡은 직후 onTestFinished(Vitest)로 각각 등록하거나 시험의 소유자(testFolders·ownedTest)로 얻고, 직접 모으려면 정리마다(반복이면 차례마다) catch를 두세요. 앞 단계가 끝나야 안전한 단계(프로그램을 끈 뒤 그 폴더 지우기)는 소유자 획득의 차례(늦게 얻은 것부터 놓음)에 맡기거나 attemptAll의 한 단계 안에 차례로 둡니다.",
     },
   },
   create(context) {
@@ -2187,7 +2187,7 @@ const noTickWait = {
   },
 };
 
-/** 상태를 타이머로 되풀이해 읽는 vitest 기다림. 옮긴 패키지에는 단계 code 없이 도는 기다림이 남지 않는다. */
+/** 상태를 타이머로 되풀이해 읽는 vitest 기다림. 단계 code 없이 돌아 멈춘 단계를 알리지 못한다. */
 const pollWaits = [
   "module:vitest:vi.waitFor",
   "module:vitest:vi.waitUntil",
@@ -2216,29 +2216,6 @@ const noPollWait = {
         if (comesFrom(sourceCode, node.callee, ...pollWaits))
           context.report({ node, messageId: "poll" });
       },
-    };
-  },
-};
-
-const noMarginImport = {
-  meta: {
-    /** @type {"problem"} */
-    type: "problem",
-    docs: {
-      description:
-        "leave the report margin to the tier and support modules instead of adding it in a test",
-    },
-    schema: [],
-    messages: {
-      margin:
-        "시험이 보고 여유(`outerMarginMs`)를 더해 시한을 셈합니다. 시한은 그 일을 아는 단계·지원 모듈이 정한 값(`stageTierMs`, `nestedReserveMs`, `reportAfter`, 지원 모듈의 끝 시한)을 씁니다.",
-    },
-  },
-  create(context) {
-    const report = (node) => context.report({ node, messageId: "margin" });
-    return {
-      "ImportSpecifier[imported.name='outerMarginMs']": report,
-      "MemberExpression[property.name='outerMarginMs']": report,
     };
   },
 };
@@ -5063,54 +5040,6 @@ const hoistedStateAtCall = {
   },
 };
 
-/** 선언에 옛 입구 표시(`@untiered`)가 있는지. 객체 리터럴의 형은 그것을 담은 변수 선언의 표시를 본다. */
-function untieredMarked(declaration) {
-  if (!declaration) return false;
-  const marked = (node) =>
-    ts.getJSDocTags(node).some((tag) => tag.tagName.text === "untiered");
-  if (marked(declaration)) return true;
-  return (
-    ts.isObjectLiteralExpression(declaration) &&
-    ts.isVariableDeclaration(declaration.parent) &&
-    marked(declaration.parent)
-  );
-}
-
-/** 이름이 그 자리에서 만드는 것(변수·매개변수·구조 분해)인지. 그 값의 형이 옛 형이면 옛 입구를 쓴 것이다. */
-function bindsValue(node) {
-  const parent = node.parent;
-  switch (parent?.type) {
-    case "VariableDeclarator":
-      return parent.id === node;
-    case "Property":
-      return parent.value === node && parent.parent.type === "ObjectPattern";
-    case "ArrayPattern":
-    case "RestElement":
-      return true;
-    case "AssignmentPattern":
-      return parent.left === node;
-    default:
-      return (
-        "params" in parent &&
-        Array.isArray(parent.params) &&
-        parent.params.includes(node)
-      );
-  }
-}
-
-/** 부른 자리의 이름은 부른 서명이 판정한다(overload는 고른 서명의 표시만 본다). */
-const isCallee = (node) => {
-  const target =
-    node.parent?.type === "MemberExpression" && node.parent.property === node
-      ? node.parent
-      : node;
-  return (
-    (target.parent?.type === "CallExpression" ||
-      target.parent?.type === "NewExpression") &&
-    target.parent.callee === target
-  );
-};
-
 const propertyDefiners = new Set([
   "global:Object.assign",
   "global:Object.defineProperties",
@@ -5388,88 +5317,6 @@ const launchThroughOwnChild = {
   },
 };
 
-/**
- * 티어 소유자로 옮긴 뒤 지울 옛 입구는 선언에 `@untiered`를 단다. 이름 목록 없이 그 표시로 부른 서명, 기호를 가리키는 모든 길(가져오기·별칭·다시
- * 내보내기·namespace·대괄호), 옛 형으로 풀리는 값과 매개변수를 보고한다. 범위는 이행을 마친 패키지의 시험 파일이다.
- */
-const noUntieredEntry = {
-  meta: {
-    /** @type {"problem"} */
-    type: "problem",
-    docs: {
-      description:
-        "disallow the untiered test entries in a package that moved to the tiered owner",
-      requiresTypeChecking: true,
-    },
-    schema: [],
-    messages: {
-      call: "옛 입구를 부릅니다. 옮긴 패키지의 시험은 티어 입구(`testFolders({ tier })`, `owner.step`·`wait`·`within`, 도움의 티어 겹)를 씁니다. 옛 얼굴 자기 시험은 `*.untiered.*` 파일에 둡니다.",
-      reference:
-        "옛 입구 `{{name}}`를 가리킵니다. 옮긴 패키지의 시험은 티어 입구(`testFolders({ tier })`, `owner.step`·`wait`·`within`, 도움의 티어 겹)와 단계 tier 이름을 씁니다.",
-      typed:
-        "`{{name}}`의 형이 옛 입구(`ResourceOwner`·`Deadline` 같은 옛 형이나 옛 함수)로 풀립니다. 티어 소유자(`TieredOwner`)와 단계 기한(`StageDeadline`)을 씁니다.",
-    },
-  },
-  create(context) {
-    const services = context.sourceCode.parserServices;
-    if (!services?.program)
-      throw new NeedsTypeInformation("tests/no-untiered-entry");
-    const checker = services.program.getTypeChecker();
-    const tsNode = (node) => services.esTreeNodeToTSNodeMap.get(node);
-    const target = (symbol) =>
-      symbol && symbol.flags & ts.SymbolFlags.Alias
-        ? checker.getAliasedSymbol(symbol)
-        : symbol;
-    const allMarked = (symbol) => {
-      const declarations = symbol?.declarations ?? [];
-      return declarations.length > 0 && declarations.every(untieredMarked);
-    };
-    const markedType = (type) =>
-      allMarked(type.aliasSymbol) || allMarked(type.getSymbol());
-    const named = (node) =>
-      node.type === "Identifier" ? node.name : String(node.value);
-    const judgeName = (node) => {
-      // 가져오기·내보내기의 두 이름(바깥 이름과 이 파일의 이름)은 같은 기호라 이 파일의 이름에서 한 번만 본다.
-      const { parent } = node;
-      if (
-        (parent?.type === "ImportSpecifier" ||
-          parent?.type === "ExportSpecifier") &&
-        parent.local !== node
-      )
-        return;
-      if (isCallee(node)) return;
-      const at = tsNode(node);
-      if (allMarked(target(checker.getSymbolAtLocation(at)))) {
-        context.report({
-          node,
-          messageId: "reference",
-          data: { name: named(node) },
-        });
-        return;
-      }
-      if (bindsValue(node) && markedType(checker.getTypeAtLocation(at)))
-        context.report({
-          node,
-          messageId: "typed",
-          data: { name: named(node) },
-        });
-    };
-    return {
-      "CallExpression, NewExpression"(node) {
-        const signature = checker.getResolvedSignature(tsNode(node));
-        if (untieredMarked(signature?.getDeclaration()))
-          context.report({ node, messageId: "call" });
-      },
-      Identifier: judgeName,
-      "MemberExpression[computed=true] > Literal.property": judgeName,
-      "VariableDeclarator > ObjectPattern.id"(node) {
-        if (markedType(checker.getTypeAtLocation(tsNode(node))))
-          context.report({ node, messageId: "typed", data: { name: "{…}" } });
-      },
-    };
-  },
-};
-
 const callContextModules = new Set(["async_hooks", "node:async_hooks"]);
 
 /** 문맥을 따로 만들면 무장을 잡는 때(불린 순간)와 문맥이 없거나 끝났을 때의 답(결함 없음)이 파일마다 달라진다. */
@@ -5667,8 +5514,8 @@ const noPlaywrightTimeoutOverride = {
       const name = held.find((each) => taken.has(each));
       const value = unwrapped(node);
       if (name === undefined || judged.has(value)) return;
-      // 형만 덧붙인 객체 글자가 Playwright 형을 그대로 받으면 그 객체에서 판정한다.
-      if (value.type === "ObjectExpression" && types.takenAt(value).has(name))
+      // 형만 덧붙인 식이 Playwright 형을 그대로 받으면 그 객체나 저마다의 값에서 판정한다.
+      if (judgedByParts.has(value.type) && types.takenAt(value).has(name))
         return;
       judged.add(value);
       judge(node, name, undefined);
@@ -5802,7 +5649,6 @@ export default {
     "no-skipped-cleanup": noSkippedCleanup,
     "no-state-between-tests": noStateBetweenTests,
     "no-static-import-in-setup": noStaticImportInSetup,
-    "no-untiered-entry": noUntieredEntry,
     "launch-through-own-child": launchThroughOwnChild,
     "owned-test-shape": ownedTestShape,
     "no-tick-wait": noTickWait,
@@ -5811,7 +5657,6 @@ export default {
     "no-request-in-ui-poll": noRequestInUiPoll,
     "no-exists-sync": noExistsSync,
     "no-file-watch": noFileWatch,
-    "no-margin-import": noMarginImport,
     "no-unsignalled-fetch": noUnsignalledFetch,
     "no-bare-schedule-wait": noBareScheduleWait,
   },

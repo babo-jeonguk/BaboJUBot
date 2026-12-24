@@ -26,8 +26,6 @@ import type { EmbeddedCluster } from "./embedded.ts";
 import {
   acquireClusterFolder,
   acquireEmbeddedCluster,
-  acquireTestDatabase,
-  databaseBefore,
   StartEndUnconfirmed,
 } from "./testing.ts";
 import { initdbLimitMs, stagePrefix } from "./initdb.ts";
@@ -51,16 +49,6 @@ const fakeCluster = (): EmbeddedCluster => ({
   port: 1,
   stop: () => Promise.resolve(),
   stopping: () => "stopping",
-});
-
-// 소유자의 기다림을 다른 함수로 바꾼 사본은 형이 받아도 등록된 소유자가 아니라 일을 시작하기 전에 거절한다.
-it("refuses an owner it did not register before any database work", async () => {
-  const copy = { ...owner, within: owner.within.bind(owner) };
-  const notOwner = failureOf(TestResourceMisuse, {
-    detail: { code: "NOT_OWNER" },
-  });
-  await expect(acquireTestDatabase(copy)).rejects.toEqual(notOwner);
-  await expect(databaseBefore(copy, "0000")).rejects.toEqual(notOwner);
 });
 
 // 끝나지 않은 임시 cluster 시작은 끝 확인과, 얻으면 정지·거절되면 판정 중 하나로 센다. 둘째 시작은 그 위에 더해져 상한을 넘는다.

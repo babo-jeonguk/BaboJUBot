@@ -1,9 +1,6 @@
 import fs from "node:fs";
 import net from "node:net";
-import {
-  callArming,
-  type TieredArmingOwner,
-} from "@babojubot/process/call-arming";
+import { callArming } from "@babojubot/process/call-arming";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { entryState } from "@babojubot/process/test-support";
@@ -31,7 +28,7 @@ declare module "@babojubot/process/test-support" {
  * `picked`는 그 호출이 고른 번호를 고른 차례대로 모두 남긴다.
  */
 type PortArming = { candidates: number[]; picked: number[] };
-const portCalls = callArming<PortArming, TieredArmingOwner>();
+const portCalls = callArming<PortArming>();
 
 vi.mock("./ports.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ports.ts")>();

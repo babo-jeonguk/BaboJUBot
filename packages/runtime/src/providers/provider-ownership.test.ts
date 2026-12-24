@@ -28,7 +28,7 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
-// 연결 맡기기의 티어 얼굴만 본다. 정리의 결과는 시험 대상 회차를 직접 닫아 받는다.
+// 정리의 결과는 시험 대상 회차를 직접 닫아 받는다.
 const owner = testFolders({ tier: "process" });
 
 // 가짜 끼워 넣기는 곧 답하므로 본문의 단계 상한 하나를 준다.

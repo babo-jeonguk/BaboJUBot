@@ -5,9 +5,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { TestResourceFailure } from "@babojubot/process/test-cleanup";
-import { entryState } from "@babojubot/process/test-support";
-import { withCheckServer } from "./check-server.mjs";
+import { neverAborted } from "@babojubot/process/test-cleanup";
+import { entryState, manualClock } from "@babojubot/process/test-support";
+import {
+  checkCloseMs,
+  checkStartMs,
+  CheckServerTimeout,
+  withCheckServer,
+} from "./check-server.mjs";
 
 /** `owner`가 있으면 서버가 제품 폴더를 받는 순간 그 폴더의 지우기를 시험의 소유자에게 맡긴다(닫기가 실패해 폴더가 남는 시험). */
 function resources(failing = [], owner) {
@@ -112,7 +117,10 @@ ownedTest(
         },
         () => assert.fail("the check ran without a server")
       ),
-      (error) => startFailure(error, notStarted, "the check server")
+      (error) => {
+        assert.equal(error, notStarted);
+        return true;
+      }
     );
     assert.deepEqual(closed, ["database"]);
     assert.ok(opened.workspace, "the server was not started with a workspace");
@@ -138,26 +146,112 @@ ownedTest(
       },
       () => assert.fail("the check ran without a database")
     ).then(
-      () => assert.fail("the check server opened without a database"),
+      () => undefined,
       (error) => error
     );
     const left = readdirSync(tmpdir()).filter(
       (name) => name.startsWith(options.prefix) && !before.has(name)
     );
     for (const name of left) owner.adopt(path.join(tmpdir(), name));
-    startFailure(failure, notOpened, "the check database");
+    assert.equal(failure, notOpened);
     assert.deepEqual(closed, []);
     assert.deepEqual(left, [], `the made folders: ${left.join(", ")}`);
   }
 );
 
-function startFailure(error, thrown, what) {
-  assert.ok(error instanceof AggregateError, String(error));
-  const [first, second, ...rest] = error.errors;
-  assert.equal(first, thrown);
-  assert.ok(second instanceof TestResourceFailure, String(second));
-  assert.deepEqual(second.detail, { code: "UNRECEIVED_FAILURE", what });
-  assert.equal(second.cause, thrown);
-  assert.deepEqual(rest, []);
-  return true;
+/**
+ * 끝나지 않는 일이 `held`에 닿고 그 상한 타이머가 걸리면 `beforeLimit`으로 그때까지의 일을 본 뒤 시계로 상한을 지나게 하고, 그 확인의
+ * 거절을 받는다. 확인이 먼저 끝나면 그 끝으로 바로 실패한다.
+ */
+async function timedOut(owner, clock, run, held, ms, beforeLimit) {
+  const checking = owner.acquire(run, "ends by itself", "the check");
+  await owner.wait(held.arrived, "CHECK_SERVER_CALL", { unless: checking });
+  await owner.wait(
+    owner.observe(clock.whenScheduled(ms), "the time limit"),
+    "FAKE_TIMER_SET",
+    { unless: checking }
+  );
+  beforeLimit();
+  clock.advance(ms);
+  return owner.rejection(checking, "CHECK_SERVER_REFUSED");
 }
+
+ownedTest(
+  "a server that does not start within its time limit is reported, the database is closed and the folder is kept",
+  "quick",
+  async (owner) => {
+    const { closed, opened, options } = resources([], owner);
+    const clock = manualClock();
+    const starting = owner.gate();
+    const failure = await timedOut(
+      owner,
+      clock,
+      () =>
+        withCheckServer(
+          {
+            ...options,
+            timers: clock,
+            startServer: async (started) => {
+              const server = await options.startServer(started);
+              await starting.wait(neverAborted);
+              return server;
+            },
+          },
+          () => assert.fail("the check ran without a server")
+        ),
+      starting,
+      checkStartMs,
+      () => assert.deepEqual(closed, [])
+    );
+    assert.ok(failure instanceof CheckServerTimeout, String(failure));
+    assert.deepEqual(
+      { code: failure.code, ms: failure.ms },
+      { code: "SERVER_NOT_STARTED", ms: checkStartMs }
+    );
+    assert.deepEqual(closed, ["database"]);
+    assert.equal(entryState(opened.workspace), "present");
+    starting.open();
+  }
+);
+
+ownedTest(
+  "a server that does not close within its time limit is reported, the database is still closed and the folder is kept",
+  "quick",
+  async (owner) => {
+    const { closed, opened, options } = resources([], owner);
+    const clock = manualClock();
+    const closing = owner.gate();
+    const failure = await timedOut(
+      owner,
+      clock,
+      () =>
+        withCheckServer(
+          {
+            ...options,
+            timers: clock,
+            startServer: async (started) => {
+              const server = await options.startServer(started);
+              return {
+                close: async () => {
+                  await server.close();
+                  await closing.wait(neverAborted);
+                },
+              };
+            },
+          },
+          () => "checked"
+        ),
+      closing,
+      checkCloseMs,
+      () => assert.deepEqual(closed, ["server"])
+    );
+    assert.ok(failure instanceof CheckServerTimeout, String(failure));
+    assert.deepEqual(
+      { code: failure.code, ms: failure.ms },
+      { code: "SERVER_NOT_CLOSED", ms: checkCloseMs }
+    );
+    assert.deepEqual(closed, ["server", "database"]);
+    assert.equal(entryState(opened.workspace), "present");
+    closing.open();
+  }
+);

@@ -1,8 +1,6 @@
-// 티어 생명선 감시의 날 도착: 정리 안의 기다림은 본문의 관찰이 아니라 정리 기한으로 재므로, 감시를 만든 곳이 날 도착을 여기 두고
-// `lifelineHolder`만 읽는다. 패키지 exports에 넣지 않는다.
-
-/** 티어 감시의 표시: 옛 감시를 받는 서명이 티어 감시를 받지 않게 한다. */
-export const tieredLifelines: unique symbol = Symbol("tiered lifelines");
+// 생명선 감시의 날 도착: 정리 안의 기다림은 본문의 관찰이 아니라 정리 기한으로 재므로, 감시를 만든 곳이 날 도착을 여기 두고
+// 정리 도움(`lifelineHolder`·`lifelineClosed`)만 읽는다. 패키지 exports에 넣지 않는다.
+import { TestResourceMisuse } from "./resource-owner-failure.ts";
 
 /** 이름이 연결하기까지와 그 연결이 닫히기까지(연결이 온 적이 없으면 그것부터). */
 export type LifelineArrivals = {
@@ -21,4 +19,9 @@ export function registerArrivals<W extends object>(
   return watch;
 }
 
-export const arrivalsOf = (watch: object) => arrivals.get(watch);
+/** 등록된 감시의 날 도착. 등록되지 않은 감시는 `name`의 끝을 확인할 길이 없어 거절한다. */
+export function arrivalsFor(watch: object, name: string): LifelineArrivals {
+  const arrived = arrivals.get(watch);
+  if (!arrived) throw new TestResourceMisuse({ code: "HOLDER_MISMATCH", name });
+  return arrived;
+}

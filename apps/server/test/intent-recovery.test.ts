@@ -947,7 +947,7 @@ describe("recovery delivery and stored records at the edges", () => {
   };
 
   it("opens a gate the test held in the request assembly before closing the servers, even when the test body never opens it", async () => {
-    const { rounds, driven, dataDir } = await drivenWorkspace(
+    const { driven, dataDir, cleanup } = await drivenWorkspace(
       owner,
       realClock,
       "process",
@@ -975,7 +975,7 @@ describe("recovery delivery and stored records at the edges", () => {
     await driven.wait(assembling.arrived, "INTENT_ASSEMBLY_HELD");
     // 본문이 실패해 gate를 열지 못한 길과 같다. 회차를 닫는 정리의 첫 단계가 붙잡힌 조립의 gate를 연다.
     // 바깥 신호와 회차 마침을 함께 모아, 신호가 오지 않아도 두 결과를 모두 받는다.
-    const closing = awaitedLater(rounds.finish("passed"));
+    const closing = awaitedLater(cleanup("passed")());
     await attemptAll(
       [
         () => owner.wait(resumed.arrived, "INTENT_ASSEMBLY_RELEASED"),

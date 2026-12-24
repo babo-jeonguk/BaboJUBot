@@ -1526,7 +1526,7 @@ test("test code may release without waiting in finally and register cleanups whe
     `try {\n  await check();\n} catch (error) {\n  await report(error);\n}\n`,
     `try {\n  check();\n} finally {\n  try {\n    process.kill(pid, "SIGKILL");\n  } catch (error) {\n    if (error.code !== "ESRCH") failures.push(error);\n  }\n}\n`,
     `import { onTestFinished } from "vitest";\nconst server = await start();\nonTestFinished(async () => {\n  await server.close();\n  await removeFolder(dir);\n});\n`,
-    `import { withOwner } from "@babojubot/process/test-cleanup";\nawait withOwner(async (owner) => {\n  const child = owner.ownChild(() => spawn());\n  await check(child);\n});\n`,
+    `import { ownedTest } from "@babojubot/process/owned-test";\nownedTest("a", "quick", async (owner) => {\n  const child = owner.ownChild(() => spawn());\n  await check(child);\n});\n`,
     `process.kill(pid, "SIGKILL");\nfs.rmSync("file", { force: true });\nawait work().finally(() => clearTimeout(timer));\n`,
   ];
   for (const code of allowed)
@@ -2112,7 +2112,7 @@ test("test code may prepare state in hooks and keep each test's own values", asy
     `let server;\nbeforeAll(async () => {\n  server = await start();\n});\nafterAll(() => server.close());\nit("a", async () => {\n  await server.get();\n});\nit("b", async () => {\n  await server.get();\n});\n`,
     `let t;\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n});\nasync function session() {\n  t = await startTestServer();\n  return t;\n}\nit("a", async () => {\n  t = await startTestServer();\n  await t.get();\n});\nit("b", async () => {\n  await session();\n  await t.get();\n});\n`,
     // 본문 안 콜백의 맨 위에서 먼저 그냥 대입하는 시험도 자기 값을 쓴다.
-    `let t;\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n});\nit("a", async () => {\n  await withOwner(async () => {\n    t = await start();\n    await t.get();\n  });\n});\nit("b", async () => {\n  t = await start();\n  await t.get();\n});\n`,
+    `let t;\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n});\nit("a", async () => {\n  await step(async () => {\n    t = await start();\n    await t.get();\n  });\n});\nit("b", async () => {\n  t = await start();\n  await t.get();\n});\n`,
     // 시험이 남긴 것을 afterEach가 쓴다(본문이 끝난 뒤 보내기).
     `let sendLate;\ntest.afterEach(() => {\n  sendLate?.();\n  sendLate = undefined;\n});\ntest("a", async () => {\n  sendLate = () => send();\n});\n`,
     `let count = 0;\ntest("a", () => {\n  let local;\n  local = 1;\n  count += local;\n  expect(count).toBe(1);\n});\ntest("b", () => {\n  let local = 2;\n  expect(local).toBe(2);\n});\ntest.describe.configure({ mode: "parallel", timeout: 1000 });\n`,
@@ -4471,127 +4471,6 @@ test("an array is proven readonly only by the default library's ReadonlyArray, n
   }
 });
 
-// 옛 입구 금지의 범위는 이행을 마친 패키지에 eslint.config.js가 켠다. 규칙의 판정은 그 범위와 따로 process 시험 자리에서 본다.
-const untieredPlace = "packages/process/src/tiered-helpers.test.ts";
-const untieredLinter = new ESLint({
-  cwd: repository,
-  ruleFilter: ({ ruleId }) => ruleId === "tests/no-untiered-entry",
-  overrideConfig: [
-    {
-      files: ["packages/process/src/**"],
-      rules: { "tests/no-untiered-entry": "error" },
-    },
-  ],
-});
-const untieredIds = async (code) => {
-  const [result] = await untieredLinter.lintText(code, {
-    filePath: untieredPlace,
-  });
-  assert.ok(result, "ESLint gave no result");
-  const fatal = result.messages.filter((message) => message.fatal);
-  if (fatal.length) throw new Error(fatal.map((m) => m.message).join("\n"));
-  return result.messages.map((message) => message.messageId);
-};
-const cleanupEntry = `import * as t from "./test-cleanup.ts";\n`;
-
-/** 이름 목록 없이 선언의 `@untiered` 표시로 가린다: 부른 서명, 기호를 가리키는 모든 길, 옛 형으로 풀리는 값. 보고의 종류를 견준다. */
-const untieredShapes = {
-  "an old overload call": [
-    `import { testFolders } from "./test-folders.ts";\ntestFolders();\n`,
-    ["call"],
-  ],
-  "a tiered overload call": [
-    `import { testFolders } from "./test-folders.ts";\ntestFolders({ tier: "quick" });\n`,
-    [],
-  ],
-  "an any argument, which resolves to the old overload declared first": [
-    `import { testFolders } from "./test-folders.ts";\ndeclare const hook: any;\ntestFolders(hook);\n`,
-    ["call"],
-  ],
-  "an old entry imported and called": [
-    `import { withOwner } from "./test-cleanup.ts";\nawait withOwner(async () => {});\n`,
-    ["call", "reference"],
-  ],
-  "an old entry imported under another name": [
-    `import { withOwner as owned } from "./test-cleanup.ts";\nexport const entry = owned;\n`,
-    ["reference", "typed"],
-  ],
-  "an old entry exported again": [
-    `export { withOwner } from "./test-cleanup.ts";\n`,
-    ["reference"],
-  ],
-  "an old entry through a namespace": [
-    `${cleanupEntry}await t.withOwner(async () => {});\n`,
-    ["call"],
-  ],
-  "an old entry by bracket access": [
-    `${cleanupEntry}export const entry = t["withOwner"];\n`,
-    ["reference", "typed"],
-  ],
-  "an old constant": [
-    `${cleanupEntry}export const ms = t.childCommandMs;\n`,
-    ["reference"],
-  ],
-  "an old entry through call and bind": [
-    `${cleanupEntry}await t.withOwner.call(undefined, async () => {});\nexport const bound = t.withOwner.bind(undefined);\n`,
-    ["reference", "typed"],
-  ],
-  "an old type imported as a type": [
-    `import type { ResourceOwner } from "./test-cleanup.ts";\nexport declare const owner: ResourceOwner;\n`,
-    ["reference", "typed"],
-  ],
-  "an old entry from a dynamic import": [
-    `const { withOwner } = await import("./test-cleanup.ts");\nexport const entry = withOwner;\n`,
-    ["typed"],
-  ],
-  "an old entry named through typeof import": [
-    `export declare const entry: typeof import("./test-cleanup.ts").withOwner;\n`,
-    ["reference", "typed"],
-  ],
-  "an old entry from the real module of a double": [
-    `import { vi } from "vitest";\nconst real = await vi.importActual<typeof import("./test-cleanup.ts")>("./test-cleanup.ts");\nawait real.withOwner(async () => {});\n`,
-    ["call"],
-  ],
-  "an old owner a support module returned": [
-    `import { realConfirmation, resourceOwner } from "./resource-owner-support.ts";\nexport const { owner } = resourceOwner(realConfirmation);\n`,
-    ["call", "reference", "typed"],
-  ],
-  "an old owner used through the factory's result": [
-    `import { realConfirmation, resourceOwner } from "./resource-owner-support.ts";\nconst made = resourceOwner(realConfirmation);\nexport const folder = made.owner.make("x");\n`,
-    ["call", "reference"],
-  ],
-  "an overloaded entry passed as a value": [
-    `import { testFolders } from "./test-folders.ts";\nexport const entries = [testFolders];\n`,
-    [],
-  ],
-};
-
-for (const [shape, [code, expected]] of Object.entries(untieredShapes))
-  test(`the old-entry rule judges ${shape}`, async () => {
-    assert.deepEqual([...new Set(await untieredIds(code))].sort(), expected);
-  });
-
-// 스크립트·에이전트 도구 시험도 티어 소유자를 쓰므로 저장소 설정이 옛 입구를 막는다(규칙의 판정은 위 process 자리에서 본다).
-// 규칙이 타입 정보를 쓰므로 TypeScript 프로젝트에 든 있는 시험 파일 자리를 빌린다.
-const scriptOldEntry = `import { withOwner } from "@babojubot/process/test-cleanup";\nawait withOwner(async () => {});\n`;
-test("the repository config refuses old entries in script and agent tool tests", async () => {
-  for (const place of [
-    "scripts/gh-post.test.mjs",
-    "scripts/live/chaos-budget.test.mjs",
-    ".agents/scripts/run-worker.test.ts",
-  ])
-    await reportedAs(
-      scriptOldEntry,
-      place,
-      ["tests/no-untiered-entry"],
-      [
-        diagnostic("tests/no-untiered-entry", "reference"),
-        diagnostic("tests/no-untiered-entry", "call"),
-      ],
-      place
-    );
-});
-
 // 시험이 비동기로 띄우는 자식은 ownChild에 넘긴 화살표가 곧바로 돌려주는 호출로만 띄운다: 그래야 놓기가 끝(close)까지 확인한다.
 const ownedLaunchRule = ["tests/launch-through-own-child"];
 const ownedLaunchPlace = "scripts/gh-post.test.mjs";
@@ -4928,6 +4807,15 @@ for (const [shape, [code, expected]] of Object.entries(pollShapes))
     await reportedAs(code, ownedShapePlace, pollRule, expected, shape);
   });
 
+test("the poll wait rule covers the engine's own tests", async () => {
+  const [code] = pollShapes["vi.waitFor imported from vitest"];
+  for (const place of [
+    "packages/process/src/script-wait.test.ts",
+    "packages/process/src/lease-hidden.alone.test.ts",
+  ])
+    await reportedAs(code, place, pollRule, [poll], place);
+});
+
 test("the repository config applies the poll and tick rules to the moved packages, the server and the web tests, support modules and fixtures, and leaves launching to the fixtures", async () => {
   const [pollCode] = pollShapes["vi.waitFor imported from vitest"];
   const [tickCode] = tickShapes["a resolved promise awaited as a step"];
@@ -4958,48 +4846,6 @@ test("the repository config applies the poll and tick rules to the moved package
     "apps/web/e2e/support/playwright-run.ts",
   ])
     await reportedAs(launchCode, support, ownedLaunchRule, [unowned], support);
-});
-
-// 옮긴 패키지의 시험은 보고 여유를 더하지 않고 단계·지원 모듈이 정한 시한을 쓴다.
-const marginRule = ["tests/no-margin-import"];
-const margin = diagnostic("tests/no-margin-import", "margin");
-/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
-const marginShapes = {
-  "a named import of the margin": [
-    `import { outerMarginMs } from "@babojubot/process/test-support";\nexport const endMs = 2 * outerMarginMs;\n`,
-    [margin],
-  ],
-  "a renamed import of the margin": [
-    `import { outerMarginMs as slack } from "@babojubot/process/test-support";\nexport const endMs = slack;\n`,
-    [margin],
-  ],
-  "the margin read from a namespace": [
-    `import * as tiers from "@babojubot/process/test-support";\nexport const endMs = tiers.outerMarginMs;\n`,
-    [margin],
-  ],
-  "a time the tier module gives": [
-    `import { nestedReserveMs, stageTierMs } from "@babojubot/process/test-support";\nexport const endMs = [stageTierMs.step, nestedReserveMs];\n`,
-    [],
-  ],
-};
-
-for (const [shape, [code, expected]] of Object.entries(marginShapes))
-  test(`the margin import rule judges ${shape}`, async () => {
-    for (const place of [
-      "packages/db/src/runs.test.ts",
-      "packages/files/src/folder.test.ts",
-      "packages/runtime/src/providers/codex.test.ts",
-    ])
-      await reportedAs(code, place, marginRule, expected, `${place}: ${shape}`);
-  });
-
-test("the margin import rule leaves the engine's own tests and the support modules alone", async () => {
-  const [code] = marginShapes["a named import of the margin"];
-  for (const place of [
-    "packages/process/src/script-wait.test.ts",
-    "packages/runtime/src/providers/test-support.ts",
-  ])
-    await reportedAs(code, place, marginRule, [], place);
 });
 
 // 옮긴 패키지의 시험은 네트워크 답을 소유 단계 안에서 기다려, 단계가 끝낼 때 요청도 끊긴다.
@@ -5140,6 +4986,11 @@ const timeoutShapes = {
     ["given", "given", "given"],
     ["untiered", "untiered", "untiered"],
   ],
+  "options chosen between and given a type, once each": [
+    `type Click = NonNullable<Parameters<Locator["click"]>[0]>;\nconst raw = { timeout: 9_000 };\nawait box.click((process.env.CI ? { timeout: 9_000 } : {}) satisfies Click);\nawait box.click((process.env.CI ? raw : {}) as Click);\nawait box.click((process.env.CI ? { timeout: 9_000 } : {}) as { timeout?: number });\n`,
+    ["given", "given", "given"],
+    ["untiered", "untiered", "untiered"],
+  ],
   "a fixture slot and the limits of the browser": [
     `test.extend<{ slot: void }>({ slot: [async ({}, use) => use(), { timeout: 9_000 }] });\ntest.use({ actionTimeout: 1, navigationTimeout: 2 });\ntest.describe.configure({ timeout: 3 });\n`,
     ["given", "given", "given", "given"],
@@ -5206,12 +5057,10 @@ test("a web test is held to the rules of a test by either name its runner takes"
   ]) {
     const { rules } = await eslint.calculateConfigForFile(`apps/web/${file}`);
     assert.deepEqual(
-      [
-        "tests/owned-test-shape",
-        "tests/no-margin-import",
-        "tests/no-playwright-timeout-override",
-      ].map((rule) => rules?.[rule]),
-      [[2], [2], [2]],
+      ["tests/owned-test-shape", "tests/no-playwright-timeout-override"].map(
+        (rule) => rules?.[rule]
+      ),
+      [[2], [2]],
       file
     );
   }
@@ -5567,13 +5416,12 @@ for (const [shape, [code, expected]] of Object.entries(patchShapes))
     );
   });
 
-test("the monkey-patch rule leaves the tests of the old entries and other packages to later rules", async () => {
+test("the monkey-patch rule leaves the other packages' tests alone", async () => {
   const code = `${patchHead}Object.defineProperty(process, "platform", { value: "aix" });\n`;
-  for (const place of [
-    "packages/process/src/tiered-helpers.untiered.test.ts",
-    "packages/db/src/client.test.ts",
-  ])
-    assert.deepEqual(await idsOf(code, place, patchRules), [], place);
+  assert.deepEqual(
+    await idsOf(code, "packages/db/src/client.test.ts", patchRules),
+    []
+  );
 });
 
 // node:test의 mock은 새 함수(`fn`)만 만든다. 나머지 입구는 받은 객체의 메서드·속성이나 전역 시계를 그 자리에서 바꾼다.
@@ -5655,7 +5503,6 @@ test("the monkey-patch rule judges the node:test files of the scripts and the ag
 
 // 형으로 판정하는 규칙은 형 정보 없이 돌면 판정하지 않고 통과시키는 대신 멈춘다. 자리는 그 규칙이 걸리는 디스크의 시험 파일이다.
 const typeJudgedRules = {
-  "tests/no-untiered-entry": untieredPlace,
   "tests/no-monkey-patch": patchPlace,
   "tests/no-dropped-handler-errors": "apps/web/e2e/home.spec.ts",
   "tests/no-page-wide-locator": "apps/web/e2e/home.spec.ts",

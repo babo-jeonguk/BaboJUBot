@@ -14,7 +14,7 @@ import {
 import { failureOf } from "./failure-of-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { awaitedLater, lifelineHolder } from "./test-cleanup.ts";
-import { outerMarginMs, stageTierMs } from "./test-tiers.ts";
+import { reportAfter, stageTierMs } from "./test-tiers.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -37,7 +37,7 @@ const keep = "setInterval(() => {}, 1000);";
 const ignoreTerm = 'process.on("SIGTERM", () => {});';
 /** 끝까지 기다리는 실행의 제품 상한과, 그 실행을 감싸는 단계의 상한(티어 모듈의 여유를 더해 제품의 실패가 먼저 난다). */
 const commandMs = stageTierMs.step;
-const commandCapMs = commandMs + outerMarginMs;
+const commandCapMs = reportAfter(commandMs);
 const node = (script: string, limitMs: number) =>
   runCommand(process.execPath, ["-e", script], {
     limitMs,
@@ -79,7 +79,12 @@ describe("runCommand", () => {
     );
     const pidFile = path.join(folder, "child.pid");
     const name = unique("holder");
-    const holder = lifelineHolder(lifelines, name, pidFile);
+    const holder = lifelineHolder(
+      lifelines,
+      name,
+      pidFile,
+      `process.send("held");`
+    );
     owner.own(holder.end, "the child holding the output");
     const child = `${holder.code} ${keep}`;
     // 자식은 번호를 먼저 남긴 뒤 연결을 쥔다(연결이 보이면 정리가 그 번호를 읽을 수 있다). 자식은 대표의 출력을 물려받아 쥔 채 남는다.
@@ -87,10 +92,9 @@ describe("runCommand", () => {
       "BOUNDED_COMMAND_RUN",
       () =>
         node(
-          `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: ["ignore", "inherit", "ignore"], detached: true });
-       c.unref();
+          `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: ["ignore", "inherit", "ignore", "ipc"], detached: true });
        process.stdout.write("leader");
-       const wait = setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(pidFile)})) { clearInterval(wait); process.exit(0); } }, 20);`,
+       c.once("exit", () => process.exit(4)); c.on("message", () => process.exit(0));`,
           commandMs
         ),
       { cap: commandCapMs }

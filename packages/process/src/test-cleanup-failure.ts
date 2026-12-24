@@ -36,8 +36,7 @@ type TreeRunDetail =
       what: string;
       stoppedBy: "limit" | "output" | "aborted";
       stderr: string;
-    }
-  | { code: "NOT_ENDED"; what: string; ms: number };
+    };
 
 const stoppedBy = {
   limit: "at its limit",
@@ -51,12 +50,10 @@ function treeRunMessage(detail: TreeRunDetail) {
       return `${detail.what} did not start: ${detail.reason}`;
     case "STOPPED":
       return `${detail.what} was stopped ${stoppedBy[detail.stoppedBy]}: ${detail.stderr}`;
-    case "NOT_ENDED":
-      return `${detail.what} did not end within ${detail.ms} ms`;
   }
 }
 
-/** 시험이 트리로 끝까지 돌린 실행(`ownedTreeRun`)이 시작하지 못했거나 상한으로 꺼졌거나 시한 안에 끝나지 않았다. */
+/** 시험이 트리로 끝까지 돌린 실행(`ownedTreeRun`)이 시작하지 못했거나 상한으로 꺼졌다. */
 export class TreeRunFailure extends Error {
   override readonly name = "TreeRunFailure";
   readonly code: TreeRunDetail["code"];
@@ -69,7 +66,6 @@ export class TreeRunFailure extends Error {
 }
 
 type TestAcquireDetail =
-  | { code: "LISTEN_TIMEOUT"; what: string; ms: number }
   | { code: "RELEASED_BEFORE_CLOSE"; what: string }
   | { code: "CLOSED_BEFORE_CONNECT"; what: string }
   | { code: "RUN_FAILURE_UNTAKEN"; what: string }
@@ -77,8 +73,6 @@ type TestAcquireDetail =
 
 function testAcquireMessage(detail: TestAcquireDetail) {
   switch (detail.code) {
-    case "LISTEN_TIMEOUT":
-      return `${detail.what} did not start listening within ${detail.ms} ms`;
     case "RELEASED_BEFORE_CLOSE":
       return `${detail.what} was released before its close was heard`;
     case "CLOSED_BEFORE_CONNECT":

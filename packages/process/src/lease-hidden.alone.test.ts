@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { leaseVariable, processStartTicks } from "./lease.ts";
 import { exited, lineMatching, OutputLines } from "./process-test-support.ts";
 import { failureOf } from "./failure-of-support.ts";
@@ -9,6 +9,7 @@ import { cleanThroughSupervisor } from "./supervisor.ts";
 import {
   commandFailure,
   probeEnvironment,
+  readUntil,
   reportedPid,
 } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
@@ -22,6 +23,8 @@ declare module "./within-support.ts" {
     LEASE_HIDDEN_CLEAN: Record<string, never>;
     /** 좀비를 낳은 프로그램이 첫 줄을 낼 때까지. */
     LEASE_HIDDEN_FIRST_LINE: Record<string, never>;
+    /** 낳은 자식이 거두어지지 않은 채 끝날 때까지. 부모가 거두지 않아 알리는 사건이 없다. */
+    LEASE_HIDDEN_ZOMBIE: Record<string, never>;
   }
 }
 
@@ -143,11 +146,11 @@ describe.runIf(process.platform === "linux")(
         line,
         "the pid Python reported for its forked child"
       );
-      await vi.waitFor(
-        () => {
-          if (!exited(zombie)) throw new Error("the forked child did not exit");
-        },
-        { timeout: stageTierMs.step, interval: 25 }
+      await readUntil(
+        owner,
+        "LEASE_HIDDEN_ZOMBIE",
+        async () => exited(zombie),
+        (ended) => ended
       );
       await owner.step("LEASE_HIDDEN_CLEAN", () =>
         cleanThroughSupervisor({ lease: randomUUID(), since })

@@ -1,10 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { BoundChildFailure, type BoundedRun } from "@babojubot/process";
-import {
-  callArming,
-  type TieredArmingOwner,
-} from "@babojubot/process/call-arming";
+import { callArming } from "@babojubot/process/call-arming";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { entryState } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
@@ -30,7 +27,7 @@ type TreeArming = {
   result?: () => Promise<BoundedRun>;
   afterRun?: () => void;
 };
-const treeCalls = callArming<TreeArming, TieredArmingOwner>();
+const treeCalls = callArming<TreeArming>();
 
 vi.mock("@babojubot/process", async (importOriginal) => {
   const real = await importOriginal<typeof import("@babojubot/process")>();

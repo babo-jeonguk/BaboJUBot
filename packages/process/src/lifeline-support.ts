@@ -1,19 +1,12 @@
 import { EventEmitter, once } from "node:events";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
-import type { Acquire, AcquiredWithin } from "./acquire-types.ts";
 import {
   registerArrivals,
-  tieredLifelines,
   type LifelineArrivals,
 } from "./lifeline-arrivals.ts";
-import { isTieredCall } from "./owner-within.ts";
 import { acquireListener } from "./test-cleanup.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
-import { within } from "./test-support.ts";
-
-/** @untiered */
-export const lifelineWaitMs = 10_000;
 
 const holder = fileURLToPath(
   new URL("../test-fixtures/lifeline.mjs", import.meta.url)
@@ -58,7 +51,7 @@ function watchLifelines(server: net.Server) {
     connected,
     closed: (name) => connected(name).then(() => lines.get(name)!.closed),
   };
-  // 사건을 기다리는 쪽(티어 감시의 관찰)에 이미 온 도착은 바로 알린다.
+  // 사건을 기다리는 쪽(감시의 관찰)에 이미 온 도착은 바로 알린다.
   const whenConnected = (name: string, heard: () => void) => {
     if (lines.has(name)) heard();
     else arrivals.once(`line:${name}`, heard);
@@ -77,11 +70,6 @@ function watchLifelines(server: net.Server) {
     /** 동기 `require`로 부르므로 CommonJS(`node -e`)와 ES 모듈 모두에서 돈다. 서버가 이름을 받았다고 답한 뒤로는 그 프로그램이 끝나면 닫힘이 반드시 보인다. */
     hold: (name: string, then = "") =>
       `{ process.getBuiltinModule("node:module").createRequire(${JSON.stringify(holder)})(${JSON.stringify(holder)}).hold(${port}, ${JSON.stringify(name)}, () => { ${then} }); }`,
-    connected: (name: string, ms = lifelineWaitMs) =>
-      within(connected(name), ms, `${name} did not connect`),
-    /** 연결이 온 적이 없으면 그것부터 기다린다. */
-    closed: async (name: string, ms = lifelineWaitMs) =>
-      within(arrived.closed(name), ms, `${name} is still running`),
     /** 연결이 온 적이 없으면 던진다. */
     open: (name: string) => {
       const line = lines.get(name);
@@ -92,88 +80,56 @@ function watchLifelines(server: net.Server) {
   });
 }
 
-type UntieredLifelinesOwner = { acquire: Acquire; within: AcquiredWithin };
-type TieredLifelinesOwner = Pick<
-  TieredOwner,
-  "acquire" | "within" | "signal" | "wait"
->;
-type LifelinesArgs =
-  | readonly [owner: UntieredLifelinesOwner, listening?: { listenMs?: number }]
-  | readonly [owner: TieredLifelinesOwner];
+export type TieredLifelineWatch = {
+  server: net.Server;
+  port: number;
+  module: string;
+  hold: (name: string, then?: string) => string;
+  names: () => string[];
+  open: (name: string) => boolean;
+  connected: (name: string) => Promise<void>;
+  /** 연결이 온 적이 없으면 그것부터 기다린다. */
+  closed: (name: string) => Promise<void>;
+};
 
-/** @untiered */
+/** 본문의 연결·닫힘 기다림은 그 소유자의 관찰로 `LIFELINE_CONNECT`·`LIFELINE_CLOSE` 단계에서 기다린다. */
 export async function acquireLifelines(
-  owner: UntieredLifelinesOwner,
-  listening?: { listenMs?: number }
-): Promise<LifelineWatch & { server: net.Server }>;
-/** 티어 소유자: 본문의 연결·닫힘 기다림은 그 소유자의 관찰로 `LIFELINE_CONNECT`·`LIFELINE_CLOSE` 단계에서 기다린다. */
-export async function acquireLifelines(
-  owner: TieredLifelinesOwner
-): Promise<TieredLifelineWatch>;
-export async function acquireLifelines(...args: LifelinesArgs) {
+  owner: Pick<TieredOwner, "acquire" | "within" | "signal" | "wait">
+): Promise<TieredLifelineWatch> {
   let watch!: ReturnType<typeof watchLifelines>;
   const create = () => {
     const created = net.createServer();
     watch = watchLifelines(created);
     return created;
   };
-  const at = { port: 0, host: "127.0.0.1" };
-  const what = "the lifeline server";
-  const portOf = (server: net.Server) => {
-    const address = server.address();
-    if (address === null || typeof address === "string")
-      throw new Error("the lifeline server has no port");
-    return address.port;
+  const server = await acquireListener(
+    owner,
+    create,
+    { port: 0, host: "127.0.0.1" },
+    "the lifeline server"
+  );
+  const address = server.address();
+  if (address === null || typeof address === "string")
+    throw new Error("the lifeline server has no port");
+  const { arrived, when, ...line } = watch(address.port);
+  // 본문의 기다림은 소유자의 관찰이다: 도착이 소유자의 신호를 울리고, 본문은 그 신호를 단계로 기다린다.
+  const awaited = (
+    heard: (name: string, fire: () => void) => void,
+    name: string,
+    stage: "LIFELINE_CONNECT" | "LIFELINE_CLOSE"
+  ) => {
+    const signal = owner.signal();
+    heard(name, signal.fire);
+    return owner.wait(signal.arrived, stage);
   };
-  if (isTieredCall(args)) {
-    const [owner] = args;
-    const server = await acquireListener(owner, create, at, what);
-    const { arrived, when, port, module, hold, open, names } = watch(
-      portOf(server)
-    );
-    // 본문의 기다림은 소유자의 관찰이다: 도착이 소유자의 신호를 울리고, 본문은 그 신호를 단계로 기다린다.
-    const awaited = (
-      heard: (name: string, fire: () => void) => void,
-      name: string,
-      stage: "LIFELINE_CONNECT" | "LIFELINE_CLOSE"
-    ) => {
-      const signal = owner.signal();
-      heard(name, signal.fire);
-      return owner.wait(signal.arrived, stage);
-    };
-    return registerArrivals(
-      {
-        port,
-        module,
-        hold,
-        open,
-        names,
-        server,
-        [tieredLifelines]: true as const,
-        connected: (name: string) =>
-          awaited(when.connected, name, "LIFELINE_CONNECT"),
-        closed: (name: string) => awaited(when.closed, name, "LIFELINE_CLOSE"),
-      },
-      arrived
-    );
-  }
-  const [owner, listening] = args;
-  const server = await acquireListener(owner, create, at, what, listening);
-  const { arrived: _arrived, when: _when, ...untiered } = watch(portOf(server));
-  return { ...untiered, server };
+  return registerArrivals(
+    {
+      ...line,
+      server,
+      connected: (name: string) =>
+        awaited(when.connected, name, "LIFELINE_CONNECT"),
+      closed: (name: string) => awaited(when.closed, name, "LIFELINE_CLOSE"),
+    },
+    arrived
+  );
 }
-
-/** @untiered */
-export type LifelineWatch = Omit<
-  ReturnType<ReturnType<typeof watchLifelines>>,
-  "arrived" | "when"
->;
-export type TieredLifelineWatch = Omit<
-  LifelineWatch,
-  "connected" | "closed"
-> & {
-  server: net.Server;
-  readonly [tieredLifelines]: true;
-  connected: (name: string) => Promise<void>;
-  closed: (name: string) => Promise<void>;
-};

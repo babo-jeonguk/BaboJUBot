@@ -9,33 +9,12 @@ import { hasErrorCode } from "@babojubot/contracts";
 export { entryState } from "./entry-state-support.ts";
 export { insideFolder, realPlace } from "./inside-folder.ts";
 
-// 시험의 대기 상한(`within`)은 node 기본 모듈을 불러오지 않는 파일 하나에 둔다(모듈 대역의 factory가 불러오는 지원 파일도 쓴다).
-export {
-  DeadlineFailure,
-  outerMarginMs,
-  pollUntil,
-  pollUntilStopped,
-  pollWithin,
-  within,
-  withinDeadline,
-  type Deadline,
-  type StageCodes,
-} from "./within-support.ts";
+export { pollUntilStopped, type StageCodes } from "./within-support.ts";
 
+export { StageTimeout, stagesOf, testBudgetOf } from "./stage-timeout.ts";
 export {
-  StageTimeout,
-  stagesOf,
-  testBudgetOf,
-  type InProgress,
-  type StageTimeoutDetail,
-  type WaitingCoded,
-} from "./stage-timeout.ts";
-export {
-  bodyTierMs,
   cleanupLimitMs,
-  diagnosticLimits,
   nestedReserveMs,
-  nodeTestMs,
   ownerCleanupMs,
   runnerTestMs,
   stageTierMs,
@@ -52,14 +31,10 @@ export {
 } from "./failure-match.ts";
 
 export { readUntil } from "./read-until-support.ts";
-export { cleanupAnswerMs } from "./supervisor.ts";
-export { endLimitMs } from "./supervised.ts";
 export {
   lineMatching,
   OutputLines,
-  readyLine,
   ReadyLineFailure,
-  type ReadySource,
 } from "./ready-line-support.ts";
 // 시험 대상 회차를 바깥 티어 소유자에 맡겨 연다: 도움이 정리에서 내는 실패를 본문이 직접 닫아 받는다. 시계는 부른 쪽이 준다.
 export { testedRoundsOn } from "./tiered-owner-support.ts";
@@ -138,7 +113,7 @@ export function manualClock() {
   };
 }
 
-/** `limitMs`는 프로그램 한 번이면 `childCommandMs`, 데몬에 묻는 docker CLI처럼 뜻이 다른 명령은 그 명령의 상한이다. 지나면 SIGKILL로 끝낸다. */
+/** `limitMs`는 그 명령 한 번의 상한이다. 지나면 SIGKILL로 끝낸다. */
 export function commandFailure(
   command: string,
   args: string[],
@@ -206,7 +181,7 @@ export function fileLinks({
   );
 }
 
-export type RequiredTestDetail =
+type RequiredTestDetail =
   | { code: "BAD_SETTING"; variable: string; value: string }
   | { code: "UNAVAILABLE"; variable: string; what: string; missing: string };
 

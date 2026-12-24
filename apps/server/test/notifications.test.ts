@@ -973,7 +973,7 @@ describe("channel replies", () => {
       close: async () => {},
     });
     // 듣기 전 실패라 정리는 끝을 확인하지 못하고 폴더를 남긴다(fail closed).
-    const { rounds, driven, dataDir } = await drivenWorkspace(
+    const { driven, dataDir, cleanup } = await drivenWorkspace(
       owner,
       realClock,
       "process",
@@ -997,7 +997,7 @@ describe("channel replies", () => {
         detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 2 },
       })
     );
-    await expect(rounds.finish("passed")).rejects.toEqual(
+    await expect(cleanup("passed")()).rejects.toEqual(
       failureOf(TestResourceFailure, {
         detail: {
           code: "END_UNCONFIRMED",
@@ -1089,7 +1089,7 @@ describe("channel replies", () => {
   // 끄기가 실패하면 시작은 원래 오류(원인)와 끄기의 실패를 함께 담아(`FailedStartCleanup`) 거절하고, 정리는 시작의 끝을 확인하지 못한
   // 것으로 둔다(fail closed). 포트가 비었는지는 본문이 들었던 주소의 연결 거부로 본다.
   it("still frees the port and reports the start error when closing the failed channel also throws", async () => {
-    const { rounds, driven, dataDir } = await drivenWorkspace(
+    const { driven, dataDir, cleanup } = await drivenWorkspace(
       owner,
       realClock,
       "process",
@@ -1133,7 +1133,7 @@ describe("channel replies", () => {
     );
     if (heard === undefined) throw new Error("the server did not listen");
     await confirmPortRefuses(driven, heard, "the failed start");
-    await expect(rounds.finish("passed")).rejects.toEqual(
+    await expect(cleanup("passed")()).rejects.toEqual(
       failureOf(TestResourceFailure, {
         detail: {
           code: "END_UNCONFIRMED",

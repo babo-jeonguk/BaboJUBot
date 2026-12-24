@@ -4,9 +4,9 @@ import {
   combinedFailure,
   type Synchronous,
 } from "@babojubot/contracts/failure";
-import type { NotAcquiring } from "./acquire-types.ts";
 import { realTimer, type Clock, type TimerUse } from "./clock.ts";
-import { TimeoutFailure, withinOn, type Timers } from "./within.ts";
+import type { WaitingCoded } from "./stage-timeout.ts";
+import { withinOn, type Timers } from "./within.ts";
 
 // 시험이 가짜 시계를 켜도 상한은 실제 시간으로 잰다. Node `setTimeout`의 이름공간 값은 바꿀 수 있는 속성이라 함수 형으로만 받는다.
 const realSetTimeout: (
@@ -17,19 +17,6 @@ const realClearTimeout = clearTimeout;
 // 모듈을 불러올 때의 실제 단조 시계(ms). 기한의 남은 시간을 만료 타이머와 같은 기준으로 잰다: 벽시계(`Date.now`)는 시험이 가짜 시각을
 // 켜거나(`vi.setSystemTime`) 시스템 시각이 바뀌면 타이머와 갈린다.
 const realNow: () => number = performance.now.bind(performance);
-
-export { outerMarginMs } from "./test-tiers.ts";
-
-/**
- * 상한이 지나도 `promise`가 쥔 자원은 그대로라 정리는 부른 쪽이 맡는다. 소유자의 획득은 받지 않는다(`NotAcquiring`): 상한 뒤 실패는 소유자의 `within`만 알린다.
- */
-export function within<T>(
-  promise: NotAcquiring<T>,
-  ms: number,
-  what: string
-): Promise<T> {
-  return withinOn(realTimers, promise, ms, () => new TimeoutFailure(what, ms));
-}
 
 const realTimers = {
   setTimeout: realSetTimeout,
@@ -62,38 +49,6 @@ export async function askUntil<T>(
     if (value !== undefined) return value;
     if (!(await pause())) return new Promise<T>(() => {});
   }
-}
-
-type PollOptions = {
-  timeoutMs: number;
-  intervalMs: number;
-  /** 상한에 닿았을 때 던질 실패. 그때 만든다(그때의 출력 같은 값을 담을 수 있다). */
-  expired: () => Error;
-};
-
-/**
- * 묻기(`askUntil`)를 상한(`timeoutMs`) 안에서 한다: 상한이 먼저면 `expired()`로 거절하고 더 묻지 않는다. 상한은 시험이 가짜 시계를 켜도
- * 실제 시간으로 잰다. 기한 안의 단계라면 `pollWithin`을 쓴다.
- */
-export function pollUntil<T>(
-  check: Check<T>,
-  options: PollOptions
-): Promise<T> {
-  return pollUntilOn(realTimers, check, options);
-}
-
-/** 패키지 안 seam: 받은 타이머로 간격과 상한을 잰다. 상한은 멈춤 입구(`pollUntilStoppedOn`)의 신호를 `expired()`로 멈춘다. 패키지 exports에 넣지 않는다. */
-export function pollUntilOn<T>(
-  timers: Timers,
-  check: Check<T>,
-  { timeoutMs, intervalMs, expired }: PollOptions
-): Promise<T> {
-  const stop = new AbortController();
-  const limit = timers.setTimeout(() => stop.abort(expired()), timeoutMs);
-  return pollUntilStoppedOn(timers, check, {
-    intervalMs,
-    signal: stop.signal,
-  }).finally(() => timers.clearTimeout(limit));
 }
 
 type StopOptions = { intervalMs: number; signal: AbortSignal };
@@ -131,38 +86,6 @@ export function pollUntilStoppedOn<T>(
       (failure: unknown) => settle(() => reject(failure))
     );
   });
-}
-
-/**
- * 묻기(`askUntil`)를 기한(`deadline`)의 한 단계(`stage`)로 한다. 자기 상한은 없다: 쉼은 남은 시간을 넘지 않고, 기한이 다 되면 더 묻지 않으며
- * 끝은 기한이 그 단계 이름과 함께 낸다. 첫 물음은 남은 시간과 상관없이 한다.
- */
-export function pollWithin<T>(
-  deadline: Deadline,
-  stage: string,
-  check: Check<T>,
-  options: { intervalMs: number }
-): Promise<T> {
-  return pollWithinOn(realTimers, deadline, stage, check, options);
-}
-
-/** 패키지 안 seam: 받은 타이머로 쉰다. 패키지 exports에 넣지 않는다. */
-export function pollWithinOn<T>(
-  timers: Timers,
-  deadline: Deadline,
-  stage: string,
-  check: Check<T>,
-  { intervalMs }: { intervalMs: number }
-): Promise<T> {
-  return deadline.within(
-    askUntil(check, async () => {
-      const leftMs = deadline.remainingMs();
-      if (leftMs === 0) return false;
-      await pauseOn(timers, Math.min(intervalMs, leftMs));
-      return deadline.remainingMs() > 0;
-    }),
-    stage
-  );
 }
 
 /** `ms`가 지나거나 `signal`이 멈추면 끝나는 쉼. 어느 쪽이든 타이머와 듣기를 뗀다. 패키지 안 seam: 패키지 exports에 넣지 않는다. */
@@ -230,67 +153,6 @@ export interface StageCodes {
 
 export type StageCode = keyof StageCodes;
 
-/** 옛 기한의 표시. 두 얼굴을 받는 도움이 정리 기한의 출처를 가른다. */
-const untiered: unique symbol = Symbol("untiered deadline");
-
-/** 원시 입구(`withinDeadline`·`pollWithin`)와 옛 소유자의 정리가 받는 기한. 티어 쪽은 `StageDeadline`을 받는다. */
-export type Deadline = {
-  readonly [untiered]?: true;
-  readonly within: <T>(
-    promise: Promise<T>,
-    stage: string,
-    options?: { progress?: () => string; code?: StageCode }
-  ) => Promise<T>;
-  /** 기한이 지났으면 시계와 상관없이 0이다: 타이머는 같은 시계로 재도 1 ms 안쪽만큼 일찍 울릴 수 있다. */
-  readonly remainingMs: () => number;
-  readonly part: (ms: number) => { remainingMs(): number };
-};
-
-/** 단계의 글(`stage`)과, 도움이 준 단계면 그 식별 값(`code`). */
-type StageNamed = { stage: string } | { stage: string; code: StageCode };
-
-/** 시험 쪽 단계: 식별 값(`code`)과 선택의 글(`what`). */
-type WaitingCodedStage =
-  { code: StageCode } | { code: StageCode; what: string };
-
-/** 기한이 지날 때 기다리던 단계. 진행을 알리는 단계는 그때 하던 일(`doing`)이나, 그것을 읽지 못한 원인(`progressFailure`)을 함께 둔다. */
-export type WaitingStage =
-  | StageNamed
-  | (StageNamed & { doing: string })
-  | (StageNamed & { progressFailure: unknown });
-
-const stageNamed = (waiting: WaitingStage) => {
-  if ("doing" in waiting) return `${waiting.stage}: ${waiting.doing}`;
-  if ("progressFailure" in waiting) {
-    const failure = waiting.progressFailure;
-    return `${waiting.stage}: its progress could not be read: ${failure instanceof Error ? failure.message : String(failure)}`;
-  }
-  return waiting.stage;
-};
-
-export const stagesNamed = (waiting: readonly WaitingStage[]) =>
-  waiting.length ? ` (${waiting.map(stageNamed).join("; ")})` : "";
-
-const deadlineSummary = (what: string, ms: number) => `${what} within ${ms} ms`;
-
-/** 기한(`withinDeadline`) 안에 끝나지 않았다. `what`은 부른 쪽이 준 이름이다. */
-export class DeadlineFailure extends Error {
-  override readonly name = "DeadlineFailure";
-  readonly what: string;
-  readonly ms: number;
-  readonly waiting: readonly WaitingStage[];
-  /** 글에서 기다리던 단계를 뺀 앞부분. */
-  readonly summary: string;
-  constructor(what: string, ms: number, waiting: readonly WaitingStage[]) {
-    const summary = deadlineSummary(what, ms);
-    super(`${summary}${stagesNamed(waiting)}`);
-    this.summary = summary;
-    this.what = what;
-    this.ms = ms;
-    this.waiting = waiting;
-  }
-}
-
 /** 기한이 지날 때 내는 실패. `summary`는 그 글에서 기다리던 단계를 뺀 앞부분으로, 함께 알리는 실패와 늦은 실패의 글에 쓴다. */
 export type ExpiredFailure = Error & { readonly summary: string };
 
@@ -313,18 +175,6 @@ const uncaught: LateFailure = (failure) =>
     throw failure;
   });
 
-export function withinDeadline<T>(
-  ms: number,
-  what: string,
-  run: (deadline: Deadline) => Promise<T>,
-  { lateFailure = uncaught }: { lateFailure?: LateFailure } = {}
-): Promise<T> {
-  return deadlineOf(ms, run, {
-    expired: (waiting) => new DeadlineFailure(what, ms, waiting),
-    lateFailure,
-  });
-}
-
 /** 실제 단조 시계: 시험이 가짜 시계나 가짜 시각을 켜도 실제 시간으로 잰다. 패키지 exports에 넣지 않는다. */
 export const realMonotonicClock = {
   now: realNow,
@@ -334,11 +184,7 @@ export const realMonotonicClock = {
     realClearTimeout(handle as ReturnType<typeof setTimeout>),
 } as const satisfies Clock;
 
-type Progress = { progress?: () => string };
-type Watched<W> =
-  W | (W & { doing: string }) | (W & { progressFailure: unknown });
-
-// 글로 가린 단계를 받는 기한(`Deadline`)이 이 형으로 넘어가지 않게 하는 표시. 값으로는 `openStagedDeadline`만 붙인다.
+// 손으로 만든 객체가 기한으로 넘어가지 않게 하는 표시. 값으로는 `openStagedDeadline`만 붙인다.
 const coded: unique symbol = Symbol("stage deadline");
 
 /** 시험 쪽 놓기·판정 단계가 받는 기한: 단계는 등록한 code로 가리고 글(`what`)은 선택이다. */
@@ -347,30 +193,31 @@ export type StageDeadline = {
   readonly within: <T>(
     promise: Promise<T>,
     code: StageCode,
-    options?: { what?: string } & Progress
+    options?: { what?: string; progress?: () => string }
   ) => Promise<T>;
   readonly remainingMs: () => number;
   readonly part: (ms: number) => { remainingMs(): number };
 };
 
-type DeadlineOptions<W, F extends ExpiredFailure = ExpiredFailure> = {
-  expired: (waiting: readonly Watched<W>[]) => F;
-  lateFailure?: LateFailure;
-};
-
 /**
- * 기한 하나를 열어 두고 단계들이 나눠 쓴다. 지났는지(`passed`), 지난 실패가 단계에 거절로 닿았는지(`delivered`)를 묻고, 닫으면(`close`)
- * 더 재지 않는다. 단계의 모양(`W`)은 두 판(`openDeadline`, `openStagedDeadline`)이, 지난 실패의 형(`F`)은 부른 module이 정한다.
+ * 패키지 안 seam: 기한 하나를 열어 두고 단계들이 나눠 쓴다. 지났는지(`passed`), 지난 실패가 단계에 거절로 닿았는지(`delivered`)를 묻고,
+ * 닫으면(`close`) 더 재지 않는다. 지난 실패의 형(`F`)은 부른 module이 정한다. 패키지 exports에 넣지 않는다.
  */
-function openStages<W extends object, F extends ExpiredFailure>(
+export function openStagedDeadline<F extends ExpiredFailure>(
   clock: Clock,
   ms: number,
-  { expired: expiredFailure, lateFailure = uncaught }: DeadlineOptions<W, F>
+  {
+    expired: expiredFailure,
+    lateFailure = uncaught,
+  }: {
+    expired: (waiting: readonly WaitingCoded[]) => F;
+    lateFailure?: LateFailure;
+  }
 ) {
   const end = clock.now() + ms;
   /** 같은 이름의 단계가 여럿일 수 있어 항목마다 객체 하나다. */
   type Stage = {
-    named: W;
+    named: { code: StageCode; what?: string };
     progress?: () => string;
     waiting: boolean;
     failure?: { error: unknown };
@@ -404,7 +251,7 @@ function openStages<W extends object, F extends ExpiredFailure>(
     timer = clock.setTimeout(() => {
       const waiting = stages
         .filter(({ waiting }) => waiting)
-        .map(({ named, progress }): Watched<W> => {
+        .map(({ named, progress }): WaitingCoded => {
           if (!progress) return named;
           // 진행을 읽지 못해도 기한은 선다(읽기의 실패는 그 단계의 설명에 남긴다).
           try {
@@ -423,13 +270,14 @@ function openStages<W extends object, F extends ExpiredFailure>(
     if (failure !== passed) throw failure;
   });
   const remainingMs = () => (passed ? 0 : Math.max(0, end - clock.now()));
-  return {
-    async within<T>(
-      promise: Promise<T>,
-      named: W,
-      progress?: () => string
-    ): Promise<T> {
-      const entry: Stage = { named, progress, waiting: !passed };
+  const deadline: StageDeadline = {
+    [coded]: true,
+    async within(promise, code, { what, progress } = {}) {
+      const entry: Stage = {
+        named: what === undefined ? { code } : { code, what },
+        progress,
+        waiting: !passed,
+      };
       stages.push(entry);
       // 기한이 지난 뒤 시작한 대기는 곧바로 그 실패로 거절한다. 그래도 `promise`의 결과는 받는다: 그 뒤의 거절은 늦은 실패로 드러낸다.
       // 이미 끝난 `promise`가 있어도 지난 실패가 먼저다.
@@ -458,6 +306,9 @@ function openStages<W extends object, F extends ExpiredFailure>(
         remainingMs: () => (passed ? 0 : Math.max(0, partEnd - clock.now())),
       };
     },
+  };
+  return {
+    deadline,
     passed: () => passed,
     delivered: () => delivered,
     /** 일을 시작하기 전에 부른다: 기한이 지났으면 그 실패를 부른 쪽에 던지고 닿은 것으로 적는다. */
@@ -494,70 +345,4 @@ function openStages<W extends object, F extends ExpiredFailure>(
     carried: () => carried,
     close: () => clock.clearTimeout(timer),
   };
-}
-
-/** 패키지 안 seam: 정리가 받은 기한이 단계 code를 받는 기한인지 본다. */
-export const isStageDeadline = (deadline: object): deadline is StageDeadline =>
-  Object.hasOwn(deadline, coded);
-
-/** 패키지 안 seam: 정리가 받은 기한이 `openDeadline`이 연 옛 기한인지 본다. */
-export const isUntieredDeadline = (deadline: object): deadline is Deadline =>
-  Object.hasOwn(deadline, untiered);
-
-/** 패키지 안 seam: 글로 가린 단계(`Deadline`)를 받는 기한을 받은 시계로 연다. 패키지 exports에 넣지 않는다. */
-export function openDeadline(
-  clock: Clock,
-  ms: number,
-  options: DeadlineOptions<StageNamed>
-) {
-  const { within: staged, ...control } = openStages(clock, ms, options);
-  const deadline: Deadline = {
-    within: (promise, stage, { progress, code } = {}) =>
-      staged(
-        promise,
-        code === undefined ? { stage } : { stage, code },
-        progress
-      ),
-    remainingMs: control.remainingMs,
-    part: control.part,
-    [untiered]: true,
-  };
-  return { deadline, ...control };
-}
-
-/** 패키지 안 seam: 단계 code를 받는 기한(`StageDeadline`)을 받은 시계로 연다. 패키지 exports에 넣지 않는다. */
-export function openStagedDeadline<F extends ExpiredFailure>(
-  clock: Clock,
-  ms: number,
-  options: DeadlineOptions<WaitingCodedStage, F>
-) {
-  const { within: staged, ...control } = openStages(clock, ms, options);
-  const deadline: StageDeadline = {
-    [coded]: true,
-    within: (promise, code, { what, progress } = {}) =>
-      staged(promise, what === undefined ? { code } : { code, what }, progress),
-    remainingMs: control.remainingMs,
-    part: control.part,
-  };
-  return { deadline, ...control };
-}
-
-/**
- * 패키지 안 seam: 기한이 지나면 부른 module이 만든 실패(`expired`, 그때 기다리던 단계)로 거절한다. 함께 알리는 실패와 늦은 실패의 글은
- * 그 실패의 `summary`로 쓴다. 패키지 exports에 넣지 않는다.
- */
-export async function deadlineOf<T>(
-  ms: number,
-  run: (deadline: Deadline) => Promise<T>,
-  options: {
-    expired: (waiting: readonly WaitingStage[]) => ExpiredFailure;
-    lateFailure?: LateFailure;
-  }
-): Promise<T> {
-  const opened = openDeadline(realMonotonicClock, ms, options);
-  try {
-    return await opened.bound(() => run(opened.deadline));
-  } finally {
-    opened.close();
-  }
 }

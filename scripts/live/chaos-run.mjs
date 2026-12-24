@@ -14,11 +14,9 @@ import {
 import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
 import {
   awaitedLater,
-  folderMakeMs,
   folderRemoval,
   ownedUntil,
   ProcessCheckFailure,
-  withOwner,
 } from "@babojubot/process/test-cleanup";
 import { processRecordPids } from "@babojubot/runtime";
 import {
@@ -76,111 +74,95 @@ export async function runChaos({
   const secrets = new Set();
   const results = [];
   const fake = connection !== "opencode";
-  // 장면 서버들이 이 폴더의 기록·예산 파일을 쓰므로, 띄운 장면의 정리가 모두 끝났음을 본문 끝에서 봤을 때만 소유자의 폴더 단계에
-  // 맡긴다. 남기는 것은 실패가 아니다. 본문이 중간에 던지면 정리를 확인하지 못한 것이라 남긴다.
+  // 장면 서버들이 이 폴더의 기록·예산 파일을 쓰므로, 띄운 장면의 정리가 모두 끝났음을 본문 끝에서 봤을 때만 지운다. 남기는 것은
+  // 실패가 아니다.
   const uncleaned = [];
-  await withOwner(
-    async (owner) => {
-      const runDir = await owner.within(
-        owner.acquire(
-          () => mkdtemp(path.join(root, "babojubot-chaos-run-")),
-          "ends by itself",
-          "the chaos run folder",
-          { startMs: folderMakeMs }
-        ),
-        folderMakeMs,
-        "the chaos run folder was not made"
-      );
-      // 본문이 던지면 장면들의 정리를 확인하지 못한 것이라 폴더를 남긴다: 그 실패는 그대로 던지고 남긴 자리만 알린다.
-      try {
-        await chmod(runDir, 0o700);
-        const ledger = createLedger(path.join(runDir, "ledger.jsonl"));
-        const budgetFile = path.join(runDir, "budget.json");
-        for (const scene of scenes) {
-          const base = {
-            id: scene.id,
-            title: scene.title,
-            optional: !!scene.optional,
-          };
-          const claims = () => ledger.read().filter((e) => e.kind === "claim");
-          const skip = (reason, code) => {
-            results.push({
-              ...base,
-              outcome: "not_run",
-              code,
-              what: null,
-              reason,
-              checks: [],
-            });
-            log(`${scene.id} ${scene.title}: 미실행 (${reason})`);
-          };
-          if (!launch.scenes.includes(scene.id)) {
-            skip("선택하지 않음", "NOT_SELECTED");
-            continue;
-          }
-          if (signal.aborted) {
-            skip("사용자 중단", "USER_STOPPED");
-            continue;
-          }
-          if (deadlineAt - timers.now() < limits.minSceneMs) {
-            skip("전체 시간 한도", "RUN_TIME_LIMIT");
-            continue;
-          }
-          const remainingRuns = launch.maxLiveRuns - claims().length;
-          if (remainingRuns < scene.minLiveRuns) {
-            skip(
-              `남은 실제 실행 예산 부족(${remainingRuns}회 남음, ${scene.minLiveRuns}회 필요)`,
-              "BUDGET_SHORT"
-            );
-            continue;
-          }
-          log(`${scene.id} ${scene.title}: 시작`);
-          // 정리가 끝났음을 본 뒤에만 뺀다. 장면이 결과 없이 던지면(정리 뒤의 읽기 실패 등) 정리됐다고 볼 근거가 없어 남는다.
-          uncleaned.push(scene.id);
-          results.push(
-            await runScene({
-              scene,
-              base,
-              launch,
-              connection,
-              fake,
-              ledger,
-              budgetFile,
-              secrets,
-              signal,
-              sceneDeadlineAt: Math.min(
-                timers.now() + limits.sceneMs,
-                deadlineAt
-              ),
-              timers,
-              serverReadyMs: limits.serverReadyMs,
-              globalDeadlineAt: deadlineAt,
-            })
-          );
-          const last = results.at(-1);
-          if (sceneCleanedUp(last.cleanup)) uncleaned.pop();
-          log(
-            `${scene.id} ${scene.title}: ${last.outcome}${last.reason ? ` (${last.reason})` : ""}`
-          );
-        }
-      } catch (failure) {
-        kept({ folder: runDir, reason: "stopped", scenes: [...uncleaned] });
-        throw failure;
+  const runDir = await mkdtemp(path.join(root, "babojubot-chaos-run-"));
+  // 본문이 던지면 장면들의 정리를 확인하지 못한 것이라 폴더를 남긴다: 그 실패는 그대로 던지고 남긴 자리만 알린다.
+  try {
+    await chmod(runDir, 0o700);
+    const ledger = createLedger(path.join(runDir, "ledger.jsonl"));
+    const budgetFile = path.join(runDir, "budget.json");
+    for (const scene of scenes) {
+      const base = {
+        id: scene.id,
+        title: scene.title,
+        optional: !!scene.optional,
+      };
+      const claims = () => ledger.read().filter((e) => e.kind === "claim");
+      const skip = (reason, code) => {
+        results.push({
+          ...base,
+          outcome: "not_run",
+          code,
+          what: null,
+          reason,
+          checks: [],
+        });
+        log(`${scene.id} ${scene.title}: 미실행 (${reason})`);
+      };
+      if (!launch.scenes.includes(scene.id)) {
+        skip("선택하지 않음", "NOT_SELECTED");
+        continue;
       }
-      if (uncleaned.length)
-        kept({ folder: runDir, reason: "unconfirmed", scenes: uncleaned });
-      else owner.adopt(runDir);
-    },
-    {
-      lateFailure: (failure) => {
-        console.error(
-          "[chaos] a cleanup failed after its time limit:",
-          failure
+      if (signal.aborted) {
+        skip("사용자 중단", "USER_STOPPED");
+        continue;
+      }
+      if (deadlineAt - timers.now() < limits.minSceneMs) {
+        skip("전체 시간 한도", "RUN_TIME_LIMIT");
+        continue;
+      }
+      const remainingRuns = launch.maxLiveRuns - claims().length;
+      if (remainingRuns < scene.minLiveRuns) {
+        skip(
+          `남은 실제 실행 예산 부족(${remainingRuns}회 남음, ${scene.minLiveRuns}회 필요)`,
+          "BUDGET_SHORT"
         );
-        process.exitCode = 1;
-      },
+        continue;
+      }
+      log(`${scene.id} ${scene.title}: 시작`);
+      // 정리가 끝났음을 본 뒤에만 뺀다. 장면이 결과 없이 던지면(정리 뒤의 읽기 실패 등) 정리됐다고 볼 근거가 없어 남는다.
+      uncleaned.push(scene.id);
+      results.push(
+        await runScene({
+          scene,
+          base,
+          launch,
+          connection,
+          fake,
+          ledger,
+          budgetFile,
+          secrets,
+          signal,
+          sceneDeadlineAt: Math.min(timers.now() + limits.sceneMs, deadlineAt),
+          timers,
+          serverReadyMs: limits.serverReadyMs,
+          globalDeadlineAt: deadlineAt,
+        })
+      );
+      const last = results.at(-1);
+      if (sceneCleanedUp(last.cleanup)) uncleaned.pop();
+      log(
+        `${scene.id} ${scene.title}: ${last.outcome}${last.reason ? ` (${last.reason})` : ""}`
+      );
     }
-  );
+  } catch (failure) {
+    kept({ folder: runDir, reason: "stopped", scenes: [...uncleaned] });
+    throw failure;
+  }
+  if (uncleaned.length)
+    kept({ folder: runDir, reason: "unconfirmed", scenes: uncleaned });
+  else {
+    const removal = folderRemoval(runDir);
+    removal.ended.catch((failure) =>
+      console.error(
+        "[chaos] the run folder was not removed after its time limit:",
+        failure
+      )
+    );
+    await removal.reported;
+  }
   const liveRuns = results.reduce((n, r) => n + (r.liveRuns ?? 0), 0);
   const inputTokens = results.reduce((n, r) => n + (r.inputTokens ?? 0), 0);
   const allChecks = results.flatMap((r) => r.checks);

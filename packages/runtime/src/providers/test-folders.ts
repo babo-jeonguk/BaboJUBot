@@ -170,7 +170,7 @@ function tieredFace(folders: TieredOwner): OwnerFace {
       }),
     held: (start, release, what, releaseMs) =>
       folders.acquire(
-        start,
+        () => start(),
         (value, deadline) => release(value, waiting(deadline)),
         what,
         { releaseCap: releaseMs }
@@ -240,10 +240,7 @@ export function providerOwnership(folders: TieredOwner) {
 
 function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
   /** 트리 장면은 그 시험이 부른 호출의 문맥에 묶는다. 앞 시험의 획득이 일으킨 늦은 띄우기는 닫힌 회차를 찾아 던지고, 어느 획득 문맥에도 없는 띄우기만 장면 없이 맡는다. */
-  const sceneCalls = callArming<
-    { scene: TreeScene; calls: unknown[][] },
-    TieredArmingOwner
-  >();
+  const sceneCalls = callArming<{ scene: TreeScene; calls: unknown[][] }>();
   const ownLaunchedTree = <T extends StoppableTree>(
     launch: () => T,
     { stopMs, TreeStopFailure }: TreeStop,

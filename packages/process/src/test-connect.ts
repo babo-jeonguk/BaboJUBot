@@ -2,11 +2,8 @@
 import http from "node:http";
 import net from "node:net";
 import { isDisconnect } from "@babojubot/contracts";
-import type { Acquire, AcquiredWithin } from "./acquire-types.ts";
-import { isTieredCall } from "./owner-within.ts";
 import { acquireClosable, awaitedLater } from "./test-cleanup.ts";
 import { TestAcquireFailure } from "./test-cleanup-failure.ts";
-import { within } from "./test-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 
@@ -17,69 +14,36 @@ type ConnectAnswer = {
   closed: Promise<void>;
 };
 
-const connectAnswerMs = 5_000;
-
-type UntieredConnectOwner = { acquire: Acquire; within: AcquiredWithin };
-type TieredConnectOwner = Pick<TieredOwner, "acquire" | "within" | "step">;
-type ConnectOptions = { headers?: Record<string, string>; what?: string };
-type ConnectArgs =
-  | readonly [
-      owner: UntieredConnectOwner,
-      socketPath: string,
-      target: string,
-      options?: ConnectOptions & { answerMs?: number },
-    ]
-  | readonly [
-      owner: TieredConnectOwner,
-      socketPath: string,
-      target: string,
-      options?: ConnectOptions,
-    ];
-
 /**
  * 터널은 CONNECT를 태운 그 연결이라(Node는 `connect`에 같은 소켓을 넘긴다) 답 전에 상한으로 실패해도, 터널을 얻은 뒤에도 한 정리가 끊고 닫힘을 확인한다.
  * 터널을 연 뒤의 오류는 상대가 끊은 끊김이면 닫힘의 일부이고, 그 밖이면 러너의 잡히지 않은 오류로 드러난다.
- * @untiered
  */
 export async function ownedConnect(
-  owner: UntieredConnectOwner,
+  owner: Pick<TieredOwner, "acquire" | "within" | "step">,
   socketPath: string,
   target: string,
-  options?: ConnectOptions & { answerMs?: number }
-): Promise<ConnectAnswer>;
-/** 티어 소유자: 답을 `CONNECT_ANSWER` 단계로 기다리고, 정리는 답을 기다리던 요청을 끊어 그 끝을 확인한다. */
-export async function ownedConnect(
-  owner: TieredConnectOwner,
-  socketPath: string,
-  target: string,
-  options?: ConnectOptions
-): Promise<ConnectAnswer>;
-export async function ownedConnect(
-  ...args: ConnectArgs
+  {
+    headers = {},
+    what = `CONNECT ${target}`,
+  }: { headers?: Record<string, string>; what?: string } = {}
 ): Promise<ConnectAnswer> {
-  const [
-    ,
-    socketPath,
-    target,
-    { headers = {}, what = `CONNECT ${target}` } = {},
-  ] = args;
-  const connection = () => net.connect(socketPath);
-  const connectionWhat = `${what}'s connection`;
-  const socket = isTieredCall(args)
-    ? acquireClosable(args[0], connection, connectionWhat)
-    : acquireClosable(args[0], connection, connectionWhat);
+  const socket = acquireClosable(
+    owner,
+    () => net.connect(socketPath),
+    `${what}'s connection`
+  );
   // 닫힘은 연결을 만든 같은 동기 단계에서 듣는다(놓기가 따로 듣는 것과 같은 사건, 이 답의 `closed`로 돌려준다).
   const closed = awaitedLater(
     new Promise<void>((resolve) => socket.once("close", () => resolve()))
   );
-  const asked = (signal?: AbortSignal) => {
+  const asked = (signal: AbortSignal) => {
     const request = http.request({
       method: "CONNECT",
       path: target,
       headers,
       createConnection: () => socket,
     });
-    signal?.addEventListener("abort", () => request.destroy(signal.reason), {
+    signal.addEventListener("abort", () => request.destroy(signal.reason), {
       once: true,
     });
     return new Promise<Omit<ConnectAnswer, "closed">>((resolve, reject) => {
@@ -94,15 +58,9 @@ export async function ownedConnect(
       request.end();
     });
   };
-  const answer = isTieredCall(args)
-    ? await args[0].step("CONNECT_ANSWER", asked, {
-        cancel: { endMs: stageTierMs.step },
-      })
-    : await within(
-        asked(),
-        args[3]?.answerMs ?? connectAnswerMs,
-        `${what} was not answered`
-      );
+  const answer = await owner.step("CONNECT_ANSWER", asked, {
+    cancel: { endMs: stageTierMs.step },
+  });
   return { ...answer, closed };
 }
 
