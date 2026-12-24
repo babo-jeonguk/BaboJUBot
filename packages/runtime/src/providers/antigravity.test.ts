@@ -96,6 +96,20 @@ async function run(
   );
   return { result, root };
 }
+/** 실패를 알린 실행이 본 요청의 답까지 받았는지 가른다. 답 없이 끝난 실행은 사용량이 없다. */
+const sentUsage = {
+  inputTokens: 7,
+  outputTokens: 2,
+  cachedReadTokens: 3,
+  cachedWriteTokens: 0,
+};
+const readUsage = {
+  inputTokens: 7,
+  outputTokens: 2,
+  cacheReadTokens: 3,
+  cacheWriteTokens: 0,
+  costUsd: null,
+};
 const prompt = {
   input: { method: "session/prompt", params: { sessionId: "saved" } },
 };
@@ -202,15 +216,16 @@ describe("a turn the program ends with its error notice", () => {
 import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
 const at = args.indexOf("--log-file");
+if (at < 0) throw new Error("no log file");
 const out = (v) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...v }) + "\\n");
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method } = JSON.parse(line);
   if (method === "initialize") out({ id, result: { protocolVersion: 1 } });
   else if (method === "session/new") out({ id, result: { sessionId: "saved" } });
   else if (method === "session/prompt") {
-    if (at >= 0) appendFileSync(args[at + 1], ${JSON.stringify(log)} + "\\n");
+    appendFileSync(args[at + 1], ${JSON.stringify(log)} + "\\n");
     out({ method: "session/update", params: { sessionId: "saved", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(notice)} } } } });
-    out({ id, result: { stopReason: "end_turn" } });
+    out({ id, result: { stopReason: "end_turn", usage: ${JSON.stringify(sentUsage)} } });
   }
 }`
       )
@@ -245,7 +260,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       error: expect.any(String),
       errorCode: "login_required",
       summary: null,
-      usage: null,
+      usage: readUsage,
       nextSession: null,
     });
   });
@@ -258,7 +273,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       stopReason: "failed",
       error: expect.any(String),
       summary: null,
-      usage: null,
+      usage: readUsage,
       nextSession: null,
     });
   });
@@ -270,18 +285,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     );
     expect(result.stopReason).toBe("failed");
     expect(result.errorCode).toBeUndefined();
+    expect(result.usage).toEqual(readUsage);
   });
 });
 
 describe("an error notice that gives its reason", () => {
   /** 상류가 보낸 글이다. 결과와 서버 로그에 옮기면 안 된다. */
   const upstreamText = "upstream-detail";
-  const usage = {
-    inputTokens: 7,
-    outputTokens: 2,
-    cachedReadTokens: 3,
-    cachedWriteTokens: 0,
-  };
   // 앞의 다섯은 1.6.1이 상류의 실패마다 낸 문구다.
   it.each([
     [[`\n⚠ INVALID_ARGUMENT (code 400): ${upstreamText}\n`], undefined],
@@ -323,21 +333,14 @@ describe("an error notice that gives its reason", () => {
       prompt,
       update("before ", "step-1"),
       ...pieces.map((text) => update(text, "step-3")),
-      rpc(3, { result: { stopReason: "end_turn", usage } }),
+      rpc(3, { result: { stopReason: "end_turn", usage: sentUsage } }),
       { inputEnd: true },
       { exit: 0 },
     ]);
     expect(result.stopReason).toBe("failed");
     expect(result.errorCode).toBe(errorCode);
     expect(result.nextSession).toBeNull();
-    // 본 요청의 답을 받은 실행이다. 답 없이 끝난 실행도 실패로 끝나지만 사용량이 없다.
-    expect(result.usage).toEqual({
-      inputTokens: 7,
-      outputTokens: 2,
-      cacheReadTokens: 3,
-      cacheWriteTokens: 0,
-      costUsd: null,
-    });
+    expect(result.usage).toEqual(readUsage);
     expect(
       JSON.stringify([result, logged.map((spy) => spy.mock.calls)])
     ).not.toContain(upstreamText);
