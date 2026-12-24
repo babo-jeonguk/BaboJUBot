@@ -167,9 +167,14 @@ describe("pollUntilStopped", () => {
         { intervalMs: 10, signal: new AbortController().signal }
       )
     );
-    await vi.waitFor(() => expect(clock.scheduled()).toEqual([10]));
+    await owner.step("TEST_SUPPORT_SCHEDULED", () =>
+      clock.whenOnlyScheduled(10)
+    );
     clock.advance(10);
-    await vi.waitFor(() => expect(asked).toBe(2));
+    await owner.step("TEST_SUPPORT_SCHEDULED", () =>
+      clock.whenOnlyScheduled(10)
+    );
+    expect(asked).toBe(2);
     clock.advance(10);
     expect(await polling).toBe("ready");
     expect({ asked, scheduled: clock.scheduled() }).toEqual({
@@ -192,7 +197,9 @@ describe("pollUntilStopped", () => {
         { intervalMs: 10, signal: stop.signal }
       )
     );
-    await vi.waitFor(() => expect(clock.scheduled()).toEqual([10]));
+    await owner.step("TEST_SUPPORT_SCHEDULED", () =>
+      clock.whenOnlyScheduled(10)
+    );
     const reason = new Error("stopped");
     stop.abort(reason);
     await expect(polling).rejects.toBe(reason);

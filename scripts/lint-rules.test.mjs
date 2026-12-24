@@ -4807,6 +4807,15 @@ for (const [shape, [code, expected]] of Object.entries(pollShapes))
     await reportedAs(code, ownedShapePlace, pollRule, expected, shape);
   });
 
+test("the poll wait rule covers the engine's own tests", async () => {
+  const [code] = pollShapes["vi.waitFor imported from vitest"];
+  for (const place of [
+    "packages/process/src/script-wait.test.ts",
+    "packages/process/src/lease-hidden.alone.test.ts",
+  ])
+    await reportedAs(code, place, pollRule, [poll], place);
+});
+
 test("the repository config applies the poll and tick rules to the moved packages, the server and the web tests, support modules and fixtures, and leaves launching to the fixtures", async () => {
   const [pollCode] = pollShapes["vi.waitFor imported from vitest"];
   const [tickCode] = tickShapes["a resolved promise awaited as a step"];

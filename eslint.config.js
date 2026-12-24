@@ -426,6 +426,7 @@ export default defineConfig([
     rules: {
       "tests/no-monkey-patch": "error",
       "tests/owned-test-shape": "error",
+      "tests/no-poll-wait": "error",
     },
   },
   {

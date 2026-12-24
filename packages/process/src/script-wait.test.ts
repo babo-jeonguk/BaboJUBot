@@ -14,6 +14,16 @@ import { commandEndMs } from "./bounded-command.ts";
 import { endLimitMs, treeStopMs } from "./supervised.ts";
 import { treeStopMs as entryTreeStopMs } from "./index.ts";
 import { withinOn } from "./within.ts";
+import { testFolders } from "./test-folders.ts";
+
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 도구의 기다림이 수동 시계에 타이머를 걸기까지. */
+    SCRIPT_WAIT_SCHEDULED: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "quick" });
 
 describe("pollFor", () => {
   it("returns the first non-undefined value, asking once at start and once after the interval with no timers left", async () => {
@@ -35,7 +45,9 @@ describe("pollFor", () => {
       )
     );
     expect(asked).toBe(1);
-    await vi.waitFor(() => expect(clock.scheduled()).toEqual([100, 10]));
+    await owner.step("SCRIPT_WAIT_SCHEDULED", () =>
+      clock.whenOnlyScheduled(100, 10)
+    );
     clock.advance(10);
     expect(await polling).toBe("ready");
     expect(asked).toBe(2);
@@ -105,7 +117,9 @@ describe("pollFor", () => {
         }
       )
     );
-    await vi.waitFor(() => expect(clock.scheduled()).toEqual([30]));
+    await owner.step("SCRIPT_WAIT_SCHEDULED", () =>
+      clock.whenOnlyScheduled(30)
+    );
     clock.advance(30);
     await expect(polling).rejects.toBe(passed);
     expect(expired).toHaveBeenCalledOnce();
@@ -141,7 +155,9 @@ describe("pollFor", () => {
         }
       )
     );
-    await vi.waitFor(() => expect(clock.scheduled()).toEqual([30]));
+    await owner.step("SCRIPT_WAIT_SCHEDULED", () =>
+      clock.whenOnlyScheduled(30)
+    );
     clock.advance(30);
     expect(await polling).toBe("limit value");
     expect(atLimit).toHaveBeenCalledOnce();
@@ -164,7 +180,9 @@ describe("pollFor", () => {
         atLimit,
       })
     );
-    await vi.waitFor(() => expect(clock.scheduled()).toEqual([100, 10]));
+    await owner.step("SCRIPT_WAIT_SCHEDULED", () =>
+      clock.whenOnlyScheduled(100, 10)
+    );
     clock.advance(10);
     expect(await polling).toBe("ready");
     expect(atLimit).not.toHaveBeenCalled();
@@ -246,7 +264,9 @@ describe("pollFor", () => {
         atLimit,
       })
     );
-    await vi.waitFor(() => expect(clock.scheduled()).toEqual([30]));
+    await owner.step("SCRIPT_WAIT_SCHEDULED", () =>
+      clock.whenOnlyScheduled(30)
+    );
     clock.advance(30);
     asking.reject(failure);
     const thrown = await polling.then(
@@ -307,9 +327,14 @@ describe("pollFor", () => {
         { intervalMs: 10, timers: clock, signal: stop.signal }
       )
     );
-    await vi.waitFor(() => expect(clock.scheduled()).toEqual([10]));
+    await owner.step("SCRIPT_WAIT_SCHEDULED", () =>
+      clock.whenOnlyScheduled(10)
+    );
     clock.advance(10);
-    await vi.waitFor(() => expect(asked).toBe(2));
+    await owner.step("SCRIPT_WAIT_SCHEDULED", () =>
+      clock.whenOnlyScheduled(10)
+    );
+    expect(asked).toBe(2);
     clock.advance(10);
     expect(await polling).toBe("ready");
     expect({ asked, scheduled: clock.scheduled() }).toEqual({
