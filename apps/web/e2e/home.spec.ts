@@ -77,12 +77,12 @@ async function reportsHandled(
     owner,
     "WEB_RUN_STATE",
     at,
-    async (read) =>
-      Promise.all(
-        (await read<{ id: string }[]>("/runs")).map((run) =>
-          read<Handled>(`/runs/${run.id}`)
-        )
-      ),
+    async (read) => {
+      const runs: Handled[] = [];
+      for (const { id } of await read<{ id: string }[]>("/runs"))
+        runs.push(await read<Handled>(`/runs/${id}`));
+      return runs;
+    },
     (runs) =>
       tasks.every((task) =>
         runs.some(
