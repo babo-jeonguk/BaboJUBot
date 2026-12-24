@@ -1211,6 +1211,8 @@ test("test code may not wait a fixed time", async () => {
     "a race nextTick wins with a marker": `await Promise.race([ready, new Promise((resolve) => process.nextTick(resolve, "late"))]);\n`,
     "a race a microtask wins with a marker": `await Promise.race([ready, new Promise((resolve) => queueMicrotask(resolve)).then(() => "late")]);\n`,
     "a race a timers/promises turn can win": `import { setImmediate } from "node:timers/promises";\nawait Promise.race([ready, setImmediate("late")]);\n`,
+    "a race a turn can win among contenders kept in a const": `import { setImmediate } from "node:timers/promises";\nconst contenders = [ready, setImmediate("late")];\nawait Promise.race(contenders);\n`,
+    "a race over a second name of the kept contenders": `const contenders = [ready, new Promise((resolve) => setTimeout(resolve, 0))];\nconst all = contenders;\nawait Promise.any(all);\n`,
     "a timer that stops listening and then resolves": `await new Promise((resolve) => {\n  source.once("ready", resolve);\n  setTimeout(() => {\n    source.off("ready", resolve);\n    resolve();\n  }, 1000);\n});\n`,
     "a late answer made by a timer": `const check = () => new Promise((resolve) => setTimeout(() => resolve(unavailable), 100));\nawait check();\n`,
     "a late answer given on through a timer": `await new Promise((resolve, reject) => setTimeout(() => route.fulfill({ response }).then(resolve, reject), 50));\n`,
@@ -1254,8 +1256,11 @@ test("test code may use timers that announce a failure, do the work of a fake or
     // 모두 기다리는 조합에서는 차례가 이기지 않고, 경주에서도 실패만 알리면 상한이다.
     `await Promise.all([ready, new Promise((resolve) => setImmediate(resolve))]);\n`,
     `await Promise.race([ready, new Promise((_, reject) => setImmediate(() => reject(new Error("late"))))]);\n`,
+    // 배열을 이름에 담아도 같다.
+    `const both = [ready, new Promise((resolve) => setImmediate(resolve))];\nawait Promise.all(both);\n`,
     // 서로를 가리키는 이름에서도 끝까지 판정한다.
     `const one = new Promise((resolve) => setImmediate(resolve)).then(() => two);\nconst two = one;\n`,
+    `const list = [new Promise((resolve) => setImmediate(resolve)).then(() => list)];\n`,
     `import { setTimeout as later } from "./elsewhere.mjs";\nawait later(50);\nawait page.waitForURL("/");\n`,
     `import { setTimeout } from "node:timers/promises";\nexport async function run(setTimeout) {\n  await setTimeout(50);\n}\n`,
   ];

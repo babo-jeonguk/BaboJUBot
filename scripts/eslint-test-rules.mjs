@@ -412,7 +412,7 @@ const noFixedTimeWait = {
             contains(fired, identifier) && !stopsListening(identifier)
         );
     };
-    /** 먼저 끝난 쪽이 이기는 조합의 참가자인가. `then` 등으로 이은 것과 `const`에 담은 것도 같은 참가자다. */
+    /** 먼저 끝난 쪽이 이기는 조합의 참가자인가. `then` 등으로 이은 것과, 그것이나 그 배열을 `const`에 담은 것도 같은 참가자다. */
     const races = (promise, seen = new Set()) => {
       let value = promise;
       while (
@@ -420,14 +420,14 @@ const noFixedTimeWait = {
         value.parent.parent.callee === value.parent
       )
         value = value.parent.parent;
+      if (value.parent.type === "ArrayExpression") value = value.parent;
       const { parent } = value;
-      if (parent.type === "ArrayExpression")
+      if (parent.type === "CallExpression")
         return (
-          parent.parent.type === "CallExpression" &&
-          parent.parent.arguments[0] === parent &&
+          parent.arguments[0] === value &&
           comesFrom(
             sourceCode,
-            parent.parent.callee,
+            parent.callee,
             "global:Promise.race",
             "global:Promise.any"
           )
