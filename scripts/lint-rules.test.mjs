@@ -210,12 +210,10 @@ test("every restricted syntax entry has its own message and is what the config a
       "packages/runtime/src/providers/claude.ts",
       "packages/runtime/src/providers/codex-connection.ts",
       "packages/runtime/src/index.ts",
-    ].map(placeWith(runtimeEntries)),
-    ...[
       "packages/runtime/src/providers/container.ts",
       "packages/runtime/src/providers/recovery.ts",
       "packages/runtime/src/providers/login.ts",
-    ].map(placeWith([])),
+    ].map(placeWith(runtimeEntries)),
     ...[
       "packages/process/src/launch.ts",
       "packages/process/src/supervisor.ts",

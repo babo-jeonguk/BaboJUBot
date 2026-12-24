@@ -968,6 +968,14 @@ const boundaryLoadersSeen = new Set([
   "import =",
 ]);
 
+/** 이름을 부르거나 그 타입을 읽는 것 말고는, 값이 다른 이름이나 다른 파일로 나갈 수 있는 자리다. */
+const handsOver = ({ identifier }) =>
+  !(
+    (identifier.parent.type === "CallExpression" &&
+      identifier.parent.callee === identifier) ||
+    identifier.parent.type === "TSTypeQuery"
+  );
+
 /** 계산한 경로의 import·getBuiltinModule·process의 계산한 이름은 eslint.config.js의 launchBoundary가 no-restricted-syntax로 막는다. */
 const launchBoundary = {
   meta: {
@@ -980,32 +988,60 @@ const launchBoundary = {
     schema: [
       {
         type: "object",
-        properties: { message: { type: "string" } },
+        properties: {
+          message: { type: "string" },
+          // 패키지가 스스로 띄우는 파일. 확장자를 뗀 저장소 기준 경로로 적는다.
+          ownLauncher: { type: "string" },
+          // 이 자리에 열어 준 띄우는 길 하나. 없으면 둘 다 닫혀 있다.
+          allows: { enum: ["programs", "ownLauncher"] },
+        },
         required: ["message"],
         additionalProperties: false,
       },
     ],
     messages: {
       launch: "{{source}}: {{message}}",
+      ownLauncher: "{{source}}: {{message}}",
+      handedOver:
+        "{{source}}: 이 파일은 띄우는 함수를 이름으로 가져와 부르기만 합니다. 다시 내보내거나 다른 이름·인자로 넘기면 허용하지 않은 파일이 띄울 수 있습니다. {{message}}",
       loader:
         "{{source}}: node:module은 createRequire·Module._load처럼 import 검사를 거치지 않고 모듈을 불러오는 길이 있어 child_process 금지를 피합니다. 패키지는 import로 가져오세요. {{message}}",
     },
   },
   create(context) {
-    const { message } = context.options[0];
+    const { message, ownLauncher, allows } = context.options[0];
+    const checkCalls = (site, report) => {
+      for (const name of site.names) {
+        if (name.typeOnly) continue;
+        if (site.loader !== "import" || name.imported === "*")
+          return report(site.node, "handedOver");
+        for (const variable of context.sourceCode.getDeclaredVariables(
+          name.node
+        ))
+          for (const reference of variable.references.filter(handsOver))
+            report(reference.identifier, "handedOver");
+      }
+    };
     return importSites(context, (site) => {
       if (site.typeOnly || !boundaryLoadersSeen.has(site.loader)) return;
-      const messageId = boundaryLaunchers.has(site.source)
-        ? "launch"
-        : boundaryLoaders.has(site.source)
-          ? "loader"
-          : undefined;
-      if (messageId)
+      const report = (node, messageId) =>
         context.report({
-          node: site.node,
+          node,
           messageId,
           data: { source: site.source, message },
         });
+      if (boundaryLoaders.has(site.source)) return report(site.node, "loader");
+      if (boundaryLaunchers.has(site.source)) {
+        if (allows !== "programs") report(site.node, "launch");
+        return;
+      }
+      if (
+        ownLauncher === undefined ||
+        targetOf(context.filename, site.source)?.file !== ownLauncher
+      )
+        return;
+      if (allows === "ownLauncher") checkCalls(site, report);
+      else report(site.node, "ownLauncher");
     });
   },
 };
