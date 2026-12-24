@@ -20,6 +20,7 @@ import {
   acquireListener,
   acquireRun,
   awaitedLater,
+  lifelineClosed,
   lifelineHolder,
   ownedTreeRun,
   ownedTreeRunCapMs,
@@ -560,25 +561,25 @@ it("opens no tiered connection once its owner's cleanup ended", async () => {
 });
 
 // 등록되지 않은 감시로는 그 이름의 연결이 끝났는지 알 수 없다. 번호 파일을 읽거나 신호를 보내기 전에 거절한다.
-it("refuses at its end a holder of a copy of the watch that was not registered as one", async () => {
+it("refuses a copy of the watch that was not registered as one, at a holder's end and at a wait for its line to close", async () => {
   const lifelines = await acquireLifelines(outer);
   const rounds = opened(realMonotonicClock);
   const checked: string[] = [];
-  const copied = lifelineHolder(
-    { ...lifelines },
-    "a holder",
-    path.join("never", "read")
-  );
+  const copied = { ...lifelines };
+  const holder = lifelineHolder(copied, "a holder", path.join("never", "read"));
+  const unregistered = failureOf(TestResourceMisuse, {
+    detail: { code: "HOLDER_MISMATCH", name: "a holder" },
+  });
   rounds.owner.own(async (deadline) => {
-    await expect(copied.end(deadline)).rejects.toEqual(
-      failureOf(TestResourceMisuse, {
-        detail: { code: "HOLDER_MISMATCH", name: "a holder" },
-      })
+    await expect(holder.end(deadline)).rejects.toEqual(unregistered);
+    checked.push("the holder's end");
+    expect(() => lifelineClosed(copied, "a holder", deadline)).toThrow(
+      unregistered
     );
-    checked.push("refused");
+    checked.push("the line's close");
   }, "the holder of a copied watch");
   await rounds.finish("passed");
-  expect(checked).toEqual(["refused"]);
+  expect(checked).toEqual(["the holder's end", "the line's close"]);
 });
 
 describe("a tiered run with a step that confirms its end", () => {
