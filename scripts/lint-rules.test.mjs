@@ -4848,51 +4848,6 @@ test("the repository config applies the poll and tick rules to the moved package
     await reportedAs(launchCode, support, ownedLaunchRule, [unowned], support);
 });
 
-// 옮긴 패키지의 시험은 보고 여유를 더하지 않고 단계·지원 모듈이 정한 시한을 쓴다.
-const marginRule = ["tests/no-margin-import"];
-const margin = diagnostic("tests/no-margin-import", "margin");
-/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
-const marginShapes = {
-  "a named import of the margin": [
-    `import { outerMarginMs } from "@babojubot/process/test-support";\nexport const endMs = 2 * outerMarginMs;\n`,
-    [margin],
-  ],
-  "a renamed import of the margin": [
-    `import { outerMarginMs as slack } from "@babojubot/process/test-support";\nexport const endMs = slack;\n`,
-    [margin],
-  ],
-  "the margin read from a namespace": [
-    `import * as tiers from "@babojubot/process/test-support";\nexport const endMs = tiers.outerMarginMs;\n`,
-    [margin],
-  ],
-  "a time the tier module gives": [
-    `import { nestedReserveMs, stageTierMs } from "@babojubot/process/test-support";\nexport const endMs = [stageTierMs.step, nestedReserveMs];\n`,
-    [],
-  ],
-};
-
-for (const [shape, [code, expected]] of Object.entries(marginShapes))
-  test(`the margin import rule judges ${shape}`, async () => {
-    for (const place of [
-      "packages/db/src/runs.test.ts",
-      "packages/files/src/folder.test.ts",
-      "packages/runtime/src/providers/codex.test.ts",
-      "packages/process/src/script-wait.test.ts",
-      "scripts/live/processes.test.mjs",
-      ".agents/scripts/run-worker.test.ts",
-    ])
-      await reportedAs(code, place, marginRule, expected, `${place}: ${shape}`);
-  });
-
-test("the margin import rule leaves the support modules alone", async () => {
-  const [code] = marginShapes["a named import of the margin"];
-  for (const place of [
-    "packages/process/src/tiered-owner-support.ts",
-    "packages/runtime/src/providers/test-support.ts",
-  ])
-    await reportedAs(code, place, marginRule, [], place);
-});
-
 // 옮긴 패키지의 시험은 네트워크 답을 소유 단계 안에서 기다려, 단계가 끝낼 때 요청도 끊긴다.
 const fetchRule = ["tests/no-unsignalled-fetch"];
 const unsignalled = diagnostic("tests/no-unsignalled-fetch", "unsignalled");
@@ -5102,12 +5057,10 @@ test("a web test is held to the rules of a test by either name its runner takes"
   ]) {
     const { rules } = await eslint.calculateConfigForFile(`apps/web/${file}`);
     assert.deepEqual(
-      [
-        "tests/owned-test-shape",
-        "tests/no-margin-import",
-        "tests/no-playwright-timeout-override",
-      ].map((rule) => rules?.[rule]),
-      [[2], [2], [2]],
+      ["tests/owned-test-shape", "tests/no-playwright-timeout-override"].map(
+        (rule) => rules?.[rule]
+      ),
+      [[2], [2]],
       file
     );
   }

@@ -17,7 +17,7 @@ export const stageTierMs = { step: 30_000, boot: 120_000 } as const;
 export const cleanupLimitMs = 300_000;
 
 /** 안쪽 상한이 먼저 끝나 원인과 함께 실패하도록 감싸는 시한에 더하는 여유. 타이머는 정한 때보다 늦게 돌 수 있다(느린 실행기). */
-export const outerMarginMs = 5_000;
+const outerMarginMs = 5_000;
 
 /** 안쪽 제품 상한을 감싸는 보고 시한: 안쪽이 먼저 원인과 함께 끝나게 여유를 한 번 더한다. */
 export const reportAfter = (innerMs: number) => innerMs + outerMarginMs;

@@ -426,7 +426,6 @@ export default defineConfig([
     rules: {
       "tests/no-monkey-patch": "error",
       "tests/owned-test-shape": "error",
-      "tests/no-margin-import": "error",
       "tests/no-poll-wait": "error",
     },
   },
@@ -442,14 +441,13 @@ export default defineConfig([
       "tests/launch-through-own-child": "error",
       "tests/owned-test-shape": "error",
       "tests/no-tick-wait": "error",
-      "tests/no-margin-import": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
       "tests/no-poll-wait": "error",
     },
   },
   {
-    // server 시험의 지원 모듈과 fixtures도 같은 기다림·띄우기 규칙을 받는다. 시한의 여유는 지원 모듈이 정하는 값이라 여유 규칙은 시험 파일에만 둔다.
+    // server 시험의 지원 모듈과 fixtures도 같은 기다림·띄우기 규칙을 받는다.
     files: [`apps/server/test/**/*.${codeFormats}`],
     ignores: [`apps/server/test/**/*.test.${codeFormats}`],
     plugins: { tests: testRules },
@@ -469,14 +467,13 @@ export default defineConfig([
       "tests/launch-through-own-child": "error",
       "tests/owned-test-shape": "error",
       "tests/no-tick-wait": "error",
-      "tests/no-margin-import": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
       "tests/no-poll-wait": "error",
     },
   },
   {
-    // Playwright 시험의 지원 모듈과 설정. 시한의 여유는 지원 모듈이 정하는 값이라 여유 규칙은 시험 파일에만 둔다.
+    // Playwright 시험의 지원 모듈과 설정.
     files: webSupport,
     plugins: { tests: testRules },
     rules: {
@@ -505,7 +502,6 @@ export default defineConfig([
     plugins: { tests: testRules },
     rules: {
       "tests/launch-through-own-child": "error",
-      "tests/no-margin-import": "error",
       "tests/no-monkey-patch": "error",
     },
   },
