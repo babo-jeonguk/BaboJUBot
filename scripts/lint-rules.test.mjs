@@ -5786,6 +5786,23 @@ const bareFileShapes = {
     `import { test } from "@playwright/test";\n${readImport}test.beforeAll(async () => {\n  await readFile("f");\n});\n`,
     [bareFileCall],
   ],
+  // Playwright의 조건 주석은 첫 인자의 함수로 건너뛸지 정한다. 시험 본문이 아니다.
+  "the condition of a Playwright skip": [
+    `import { test } from "@playwright/test";\n${readImport}test.skip(async () => !(await readFile("f")), "no fixture");\n`,
+    [],
+  ],
+  "the condition of a repository test's fixme": [
+    `import { test } from "./support/owner.ts";\n${readImport}test.fixme(async () => !(await readFile("f")), "no fixture");\n`,
+    [],
+  ],
+  "the body of a titled Playwright skip": [
+    `import { test } from "@playwright/test";\n${readImport}test.skip("a", async () => {\n  await readFile("f");\n});\n`,
+    [bareFileCall],
+  ],
+  "the body of an untitled node:test": [
+    `import { test } from "node:test";\n${readImport}test(async () => {\n  await readFile("f");\n});\ntest.skip(async () => {\n  await readFile("f");\n});\n`,
+    [bareFileCall, bareFileCall],
+  ],
   "a function of the same name from another module": [
     `${vitestIt}import { readFile } from "./files.ts";\nit("a", async () => {\n  await readFile("f");\n});\n`,
     [],

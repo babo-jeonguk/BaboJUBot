@@ -1487,9 +1487,15 @@ const bodyModifiers = new Set([
 /** 시험이나 hook에 넘긴 본문. 본문 뒤에는 시한 같은 선택 값이 올 수 있다. */
 const callbackArgument = (call) => call.arguments.findLast(isFunction);
 
+/** 제목 없이 함수를 받는 `skip`·`fixme`·`fail`. node:test에서만 시험이고, Playwright에서는 그 함수가 건너뛸 조건이다. */
+const conditional = (call, origin) =>
+  origin.module !== "node:test" &&
+  ["skip", "fixme", "fail"].includes(origin.path.at(-1)) &&
+  isFunction(call.arguments[0]);
+
 function testBody(call, sourceCode) {
   const origin = originOf(sourceCode.getScope(call.callee), call.callee);
-  if (!origin) return undefined;
+  if (!origin || conditional(call, origin)) return undefined;
   let { path } = origin;
   while (bodyModifiers.has(path.at(-1))) path = path.slice(0, -1);
   if (!isTestOrigin({ ...origin, path }, true)) return undefined;
