@@ -1,13 +1,8 @@
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
-import {
-  probeEndMs,
-  probeTimeoutMs,
-  runEndMs,
-  runProbe,
-  startProcess,
-} from "./process.ts";
+import { probeEndMs, probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { reportAfter, type Clock } from "@babojubot/process";
 import { lifelineHolder, neverAborted } from "@babojubot/process/test-cleanup";

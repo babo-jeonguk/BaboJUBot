@@ -3,7 +3,7 @@ import { expect } from "vitest";
 import type * as processModule from "@babojubot/process";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { StageTimeout } from "@babojubot/process/test-support";
-import type { startProcess } from "./process.ts";
+import type { startProcess } from "./start-process.ts";
 
 // `vi.mock("@babojubot/process")` factory가 이 파일을 불러올 수 있으므로 그 뿌리와 `node:fs/promises`를 값으로 불러오지 않는다.
 // 시험이 받은 실제 `prepareSupervisor`·`preparingProcessMs`는 부르는 쪽이 넘긴다.

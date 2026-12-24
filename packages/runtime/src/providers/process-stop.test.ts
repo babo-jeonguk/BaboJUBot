@@ -8,7 +8,8 @@ import {
 } from "@babojubot/process/lifelines";
 import { lifelineHolder } from "@babojubot/process/test-cleanup";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { runEndMs, startProcess } from "./process.ts";
+import { runEndMs } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { usersEnded } from "./users-ended.ts";
 import { providerOwnership } from "./test-folders.ts";

@@ -29,7 +29,6 @@ import {
 import { z } from "zod";
 import { providerUsage } from "./usage.ts";
 import {
-  startProcess,
   probeTimeoutMs,
   startupLimitMs,
   saysLoginProblem,
@@ -38,6 +37,7 @@ import {
   probeEnding,
   runProbe,
 } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import type { ContainerSettings } from "./container.ts";
 import {
   ContainerRefusal,

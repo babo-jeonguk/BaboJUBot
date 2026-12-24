@@ -3,7 +3,8 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
-import { runEndMs, startProcess } from "./process.ts";
+import { runEndMs } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {

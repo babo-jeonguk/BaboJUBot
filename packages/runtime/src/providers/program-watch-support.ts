@@ -2,8 +2,8 @@ import type { Readable } from "node:stream";
 import { callAttribution } from "@babojubot/process/call-arming";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 
-// runtime은 공용 실행 둘로만 프로그램을 띄우므로(`product/no-direct-launch`) `./providers/process.ts`와 `@babojubot/process`를 대역으로 감싼다.
-// `run`(`startProcess`)은 그 아래 `tree` 하나의 출력 처리 경계라 프로그램 수에 넣지 않고 끝만 본다.
+// runtime은 공용 실행 둘로만 프로그램을 띄우므로(`product/no-direct-launch`) `./providers/start-process.ts`와 `@babojubot/process`를
+// 대역으로 감싼다. `run`(`startProcess`)은 그 아래 `tree` 하나의 출력 처리 경계라 프로그램 수에 넣지 않고 끝만 본다.
 // 띄우는 순간 지금의 실행 시도 문맥에 귀속하며, 타이머·promise 이어짐·입출력 콜백은 그것을 일으킨 실행 시도의 문맥에서 돈다.
 
 /** 시작과 끝은 따로 들어 한쪽이 다른 쪽을 덮어쓰지 않는다. */

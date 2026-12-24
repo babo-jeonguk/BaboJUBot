@@ -26,7 +26,6 @@ import {
 import { providerUsage } from "./usage.ts";
 import { TreeLaunchRefused } from "@babojubot/process";
 import {
-  startProcess,
   probeTimeoutMs,
   runEndMs,
   startupLimitMs,
@@ -35,6 +34,7 @@ import {
   runProbe,
   saysLoginProblem,
 } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import {
   clearOwnedConfig,
   ConfigNotCleared,

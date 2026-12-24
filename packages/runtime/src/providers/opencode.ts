@@ -41,7 +41,6 @@ import {
   type Clock,
 } from "@babojubot/process";
 import {
-  startProcess,
   probeTimeoutMs,
   runEndMs,
   startupLimitMs,
@@ -50,6 +49,7 @@ import {
   probeEnding,
   runProbe,
 } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import type { ContainerSettings } from "./container.ts";
 import {
   ContainerRefusal,

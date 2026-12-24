@@ -35,8 +35,8 @@ import {
   dockerCommandEndMs,
   probeEndMs,
   runEndMs,
-  startProcess,
 } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import type { RelayHub } from "./relay.ts";
 import { reportAfter } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";

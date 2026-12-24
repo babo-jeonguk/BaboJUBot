@@ -20,7 +20,8 @@ import {
   processRuns,
   type ObservedProcess,
 } from "@babojubot/process/test-support";
-import { runEndMs, startProcess } from "./process.ts";
+import { runEndMs } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {

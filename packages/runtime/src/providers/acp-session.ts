@@ -7,12 +7,8 @@ import { TreeLaunchRefused } from "@babojubot/process";
 import { connectionFolders } from "./folders.ts";
 import { dedupeModelOptions, isAuthProblem } from "./host-cli.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
-import {
-  probeTimeoutMs,
-  runEndMs,
-  startProcess,
-  startupLimitMs,
-} from "./process.ts";
+import { probeTimeoutMs, runEndMs, startupLimitMs } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import { record } from "./record.ts";
 
 export const cancelGraceMs = 3_000;

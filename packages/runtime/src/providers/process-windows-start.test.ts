@@ -8,7 +8,8 @@ import {
 } from "@babojubot/process";
 import { testFolders } from "@babojubot/process/testing";
 import { entryState } from "@babojubot/process/test-support";
-import { runEndMs, startProcess } from "./process.ts";
+import { runEndMs } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
 import {
   windowsSupervisorHelpers,
