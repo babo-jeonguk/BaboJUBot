@@ -1922,10 +1922,12 @@ const noUnsignalledFetch = {
           property.type === "Property" && keyName(property) === "signal"
       );
     return {
-      "CallExpression[callee.name='fetch'], CallExpression[callee.object.name='globalThis'][callee.property.name='fetch']"(
-        node
-      ) {
-        if (!signalled(node.arguments[1]) && !runsInPage(node))
+      CallExpression(node) {
+        if (
+          comesFrom(context.sourceCode, node.callee, "global:fetch") &&
+          !signalled(node.arguments[1]) &&
+          !runsInPage(node)
+        )
           context.report({ node, messageId: "unsignalled" });
       },
     };
@@ -1981,6 +1983,22 @@ const noBareScheduleWait = {
   },
 };
 
+/** 그 출처의 값에 이름을 주거나(import, 구조 분해) 모듈 객체에서 읽는 자리마다 알린다. */
+function whereNamed(sourceCode, origins, found) {
+  const judge = (node, named) => {
+    if (named && origins.has(originName(sourceCode, named) ?? "")) found(node);
+  };
+  return {
+    ImportSpecifier: (node) => judge(node, node.local),
+    "ObjectPattern > Property": (node) =>
+      judge(
+        node,
+        node.value.type === "AssignmentPattern" ? node.value.left : node.value
+      ),
+    MemberExpression: (node) => judge(node, node),
+  };
+}
+
 const noExistsSync = {
   meta: {
     /** @type {"problem"} */
@@ -1995,34 +2013,13 @@ const noExistsSync = {
         '`existsSync`는 권한 거절 같은 조회 실패도 false로 접어, 항목이 없다는 단언이 다른 실패에도 통과합니다. `entryState`(@babojubot/process/test-support)로 "present"·"absent"를 보세요. ENOENT만 없음이고 다른 조회 실패는 던집니다.',
     },
   },
-  create(context) {
-    const report = (node) => context.report({ node, messageId: "existsSync" });
-    return {
-      ImportSpecifier(node) {
-        const source = node.parent.source.value;
-        if (
-          (source === "fs" || source === "node:fs") &&
-          node.imported.type === "Identifier" &&
-          node.imported.name === "existsSync"
-        )
-          report(node);
-      },
-      "MemberExpression[property.type='Identifier'][property.name='existsSync']"(
-        node
-      ) {
-        report(node);
-      },
-    };
-  },
+  create: (context) =>
+    whereNamed(context.sourceCode, new Set(["module:fs:existsSync"]), (node) =>
+      context.report({ node, messageId: "existsSync" })
+    ),
 };
 
 // 폴더 감시는 감시가 시작되기 전의 변화를 놓칠 수 있다(macOS는 감시를 다른 스레드에서 늦게 시작한다).
-const fileWatchModules = new Set([
-  "fs",
-  "node:fs",
-  "fs/promises",
-  "node:fs/promises",
-]);
 const fileWatches = new Set([
   "module:fs:watch",
   "module:fs:watchFile",
@@ -2042,23 +2039,10 @@ const noFileWatch = {
         "폴더 감시(`watch`·`watchFile`)는 감시가 시작되기 전의 변화를 놓쳐 기다림이 멈출 수 있습니다. 가짜 프로그램과는 지점 연결(`fixture-points-support.ts`의 `reached`·`release`, 프로그램 쪽 `enterFixturePoint`)이나 명시적 신호로 맞추세요.",
     },
   },
-  create(context) {
-    const report = (node) => context.report({ node, messageId: "watch" });
-    return {
-      ImportSpecifier(node) {
-        if (
-          fileWatchModules.has(node.parent.source.value) &&
-          node.imported.type === "Identifier" &&
-          (node.imported.name === "watch" || node.imported.name === "watchFile")
-        )
-          report(node);
-      },
-      MemberExpression(node) {
-        if (fileWatches.has(originName(context.sourceCode, node) ?? ""))
-          report(node);
-      },
-    };
-  },
+  create: (context) =>
+    whereNamed(context.sourceCode, fileWatches, (node) =>
+      context.report({ node, messageId: "watch" })
+    ),
 };
 
 const noStateBetweenTests = {

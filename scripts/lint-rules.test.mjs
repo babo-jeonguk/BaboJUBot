@@ -5027,6 +5027,15 @@ const fetchShapes = {
     `export const answer = await globalThis.fetch("http://127.0.0.1:1/");\n`,
     [unsignalled],
   ],
+  "a fetch under another name": [
+    `const send = fetch;\nexport const answer = await send("http://127.0.0.1:1/");\n`,
+    [unsignalled],
+  ],
+  // 이름만 같은 다른 함수다.
+  "a fetch handed in": [
+    `export const answer = (fetch) => fetch("http://127.0.0.1:1/");\n`,
+    [],
+  ],
   "a fetch in an argument of a function the page runs": [
     `export const answer = (page) => page.evaluate((url) => url, fetch("http://127.0.0.1:1/"));\n`,
     [unsignalled],
@@ -5373,6 +5382,19 @@ const existsShapes = {
   "a call through the module namespace": [
     `import fs from "node:fs";\nexport const there = (file) => fs.existsSync(file);\n`,
     [existsCall],
+  ],
+  "a name taken from a dynamic import": [
+    `const { existsSync: exists } = await import("node:fs");\nexport const there = (file) => exists(file);\n`,
+    [existsCall],
+  ],
+  // 이름만 같은 다른 함수다.
+  "an existsSync of its own": [
+    `export const there = (store, file) => store.existsSync(file);\n`,
+    [],
+  ],
+  "an existsSync another module gives": [
+    `import { existsSync } from "./entries.ts";\nexport const there = (file) => existsSync(file);\n`,
+    [],
   ],
   "a lookup by failure code": [
     `import { lstatSync } from "node:fs";\nexport const there = (file) => lstatSync(file);\n`,
