@@ -712,7 +712,6 @@ export const processNonLaunchers = [
   "testRunFolder",
   "ownedSpy",
   "exited",
-  "readyLine",
   "OutputLines",
   "lineMatching",
   "readUntil",

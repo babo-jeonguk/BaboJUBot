@@ -9,26 +9,12 @@ import { hasErrorCode } from "@babojubot/contracts";
 export { entryState } from "./entry-state-support.ts";
 export { insideFolder, realPlace } from "./inside-folder.ts";
 
-export {
-  outerMarginMs,
-  pollUntilStopped,
-  type StageCodes,
-} from "./within-support.ts";
+export { pollUntilStopped, type StageCodes } from "./within-support.ts";
 
+export { StageTimeout, stagesOf, testBudgetOf } from "./stage-timeout.ts";
 export {
-  StageTimeout,
-  stagesOf,
-  testBudgetOf,
-  type InProgress,
-  type StageTimeoutDetail,
-  type WaitingCoded,
-} from "./stage-timeout.ts";
-export {
-  bodyTierMs,
   cleanupLimitMs,
-  diagnosticLimits,
   nestedReserveMs,
-  nodeTestMs,
   ownerCleanupMs,
   runnerTestMs,
   stageTierMs,
@@ -45,14 +31,10 @@ export {
 } from "./failure-match.ts";
 
 export { readUntil } from "./read-until-support.ts";
-export { cleanupAnswerMs } from "./supervisor.ts";
-export { endLimitMs } from "./supervised.ts";
 export {
   lineMatching,
   OutputLines,
-  readyLine,
   ReadyLineFailure,
-  type ReadySource,
 } from "./ready-line-support.ts";
 // 시험 대상 회차를 바깥 티어 소유자에 맡겨 연다: 도움이 정리에서 내는 실패를 본문이 직접 닫아 받는다. 시계는 부른 쪽이 준다.
 export { testedRoundsOn } from "./tiered-owner-support.ts";
@@ -199,7 +181,7 @@ export function fileLinks({
   );
 }
 
-export type RequiredTestDetail =
+type RequiredTestDetail =
   | { code: "BAD_SETTING"; variable: string; value: string }
   | { code: "UNAVAILABLE"; variable: string; what: string; missing: string };
 

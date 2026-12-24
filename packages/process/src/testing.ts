@@ -7,4 +7,4 @@ export {
   TestResourceFailure,
   TestResourceMisuse,
 } from "./resource-owner-failure.ts";
-export { exited, readyLine } from "./process-test-support.ts";
+export { exited } from "./process-test-support.ts";

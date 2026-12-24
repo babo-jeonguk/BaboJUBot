@@ -18,8 +18,6 @@ const realClearTimeout = clearTimeout;
 // 켜거나(`vi.setSystemTime`) 시스템 시각이 바뀌면 타이머와 갈린다.
 const realNow: () => number = performance.now.bind(performance);
 
-export { outerMarginMs } from "./test-tiers.ts";
-
 const realTimers = {
   setTimeout: realSetTimeout,
   clearTimeout: (handle: unknown) =>
