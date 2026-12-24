@@ -1204,6 +1204,13 @@ test("test code may not wait a fixed time", async () => {
     // 시계가 이겨도 기다림이 성공으로 끝나, 기다리던 일이 없어도 시험이 이어진다.
     "a race a timer can win": `await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 2000))]);\n`,
     "a race a timer wins with a marker": `const timedOut = new Promise((resolve) => setTimeout(() => resolve(undefined), 1000));\nawait Promise.race([exit, timedOut]);\n`,
+    // 경주에서는 차례 하나로도 이긴다.
+    "a race a zero timer can win": `await Promise.race([ready, new Promise((resolve) => setTimeout(resolve, 0))]);\n`,
+    "a race a timer without a delay can win": `await Promise.any([ready, new Promise((resolve) => setTimeout(resolve))]);\n`,
+    "a race setImmediate wins with a marker": `const late = new Promise((resolve) => setImmediate(() => resolve("late")));\nawait Promise.race([ready, late]);\n`,
+    "a race nextTick wins with a marker": `await Promise.race([ready, new Promise((resolve) => process.nextTick(resolve, "late"))]);\n`,
+    "a race a microtask wins with a marker": `await Promise.race([ready, new Promise((resolve) => queueMicrotask(resolve)).then(() => "late")]);\n`,
+    "a race a timers/promises turn can win": `import { setImmediate } from "node:timers/promises";\nawait Promise.race([ready, setImmediate("late")]);\n`,
     "a timer that stops listening and then resolves": `await new Promise((resolve) => {\n  source.once("ready", resolve);\n  setTimeout(() => {\n    source.off("ready", resolve);\n    resolve();\n  }, 1000);\n});\n`,
     "a late answer made by a timer": `const check = () => new Promise((resolve) => setTimeout(() => resolve(unavailable), 100));\nawait check();\n`,
     "a late answer given on through a timer": `await new Promise((resolve, reject) => setTimeout(() => route.fulfill({ response }).then(resolve, reject), 50));\n`,
@@ -1248,6 +1255,11 @@ test("test code may use timers that announce a failure, do the work of a fake or
     `await new Promise((resolve) => setTimeout(resolve, 0));\n`,
     `await new Promise((resolve) => setImmediate(resolve));\n`,
     `await new Promise((resolve) => setTimeout(resolve));\n`,
+    // 모두 기다리는 조합에서는 차례가 이기지 않고, 경주에서도 실패만 알리면 상한이다.
+    `await Promise.all([ready, new Promise((resolve) => setImmediate(resolve))]);\n`,
+    `await Promise.race([ready, new Promise((_, reject) => setImmediate(() => reject(new Error("late"))))]);\n`,
+    // 서로를 가리키는 이름에서도 끝까지 판정한다.
+    `const one = new Promise((resolve) => setImmediate(resolve)).then(() => two);\nconst two = one;\n`,
     `import { setTimeout as later } from "./elsewhere.mjs";\nawait later(50);\nawait page.waitForURL("/");\n`,
     `import { setTimeout } from "node:timers/promises";\nexport async function run(setTimeout) {\n  await setTimeout(50);\n}\n`,
     // timers/promises의 차례 넘기기(setImmediate·scheduler.yield)도 차례 하나다(Node 문서: setImmediate와 같음).

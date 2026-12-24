@@ -231,14 +231,19 @@ const turnSchedulers = new Set([
   "global:queueMicrotask",
   "global:process.nextTick",
 ]);
-function schedulesTurn(call, resolve, sourceCode) {
-  if (call?.type !== "CallExpression") return false;
+/** 콜백을 다음 차례에 부르는 호출. 지연이 없거나 0인 타이머도 같다. */
+function runsNextTurn(call, sourceCode) {
   const name = originName(sourceCode, call.callee) ?? "";
-  if (name === "global:setTimeout") {
-    const delay = call.arguments[1];
-    if (delay && !(delay.type === "Literal" && delay.value === 0)) return false;
-  } else if (!turnSchedulers.has(name)) return false;
-  return onlyWakes(call.arguments[0], resolve, sourceCode);
+  if (name !== "global:setTimeout") return turnSchedulers.has(name);
+  const delay = call.arguments[1];
+  return !delay || (delay.type === "Literal" && delay.value === 0);
+}
+function schedulesTurn(call, resolve, sourceCode) {
+  return (
+    call?.type === "CallExpression" &&
+    runsNextTurn(call, sourceCode) &&
+    onlyWakes(call.arguments[0], resolve, sourceCode)
+  );
 }
 
 /** 이벤트 루프 차례 하나만 넘기는 문. 값을 쓰는 await와 사건을 기다리는 await는 아니다. */
@@ -345,7 +350,7 @@ const noFixedTimeWait = {
       turns:
         "이벤트 루프 차례를 잇달아 넘기거나 되풀이해 돌며 기다립니다. 정한 횟수만 넘기면 처리에 차례가 더 걸릴 때 끝나기 전에 보아 '아무 일도 없었다'는 확인이 거짓으로 통과하고, 조건을 보며 돌면 그 일이 오지 않을 때 무엇을 기다렸는지 알리지 못한 채 멈춥니다. 처리 끝 신호(요청 시작·완료, 응답, 진행 문구)를 기다리거나, 가짜 타이머를 남은 것이 없을 때까지 돌리세요(vi.runAllTimersAsync).",
       fixed:
-        "시계가 기다림을 성공으로 끝냅니다(잠들기, 타이머가 이길 수 있는 경주, 타이머로 늦춘 응답, 타이머로 스스로를 다시 부르는 확인). 지난 시간은 신호가 아니어서 느린 실행기에서는 기다리던 일이 아직 끝나지 않았는데도 시험이 이어집니다. 상한으로 쓰는 타이머는 실패만 알리세요(reject). 상태·준비 줄·처리 끝 신호를 기다리세요: 시험은 소유자의 관찰이나 단계 하나 안의 다시 읽기로, 브라우저 시험의 화면은 web-first 단언으로 기다립니다. 타이머 순서는 시계를 주입해(manualClock·가짜 타이머) 시험이 정하세요.",
+        "시계가 기다림을 성공으로 끝냅니다(잠들기, 타이머나 차례 하나가 이길 수 있는 경주, 타이머로 늦춘 응답, 타이머로 스스로를 다시 부르는 확인). 지난 시간은 신호가 아니어서 느린 실행기에서는 기다리던 일이 아직 끝나지 않았는데도 시험이 이어집니다. 상한으로 쓰는 타이머는 실패만 알리세요(reject). 상태·준비 줄·처리 끝 신호를 기다리세요: 시험은 소유자의 관찰이나 단계 하나 안의 다시 읽기로, 브라우저 시험의 화면은 web-first 단언으로 기다립니다. 타이머 순서는 시계를 주입해(manualClock·가짜 타이머) 시험이 정하세요.",
     },
   },
   create(context) {
@@ -407,6 +412,38 @@ const noFixedTimeWait = {
             contains(fired, identifier) && !stopsListening(identifier)
         );
     };
+    /** 먼저 끝난 쪽이 이기는 조합의 참가자인가. `then` 등으로 이은 것과 `const`에 담은 것도 같은 참가자다. */
+    const races = (promise, seen = new Set()) => {
+      let value = promise;
+      while (
+        /^(then|catch|finally)$/.test(propertyName(value.parent) ?? "") &&
+        value.parent.parent.callee === value.parent
+      )
+        value = value.parent.parent;
+      const { parent } = value;
+      if (parent.type === "ArrayExpression")
+        return (
+          parent.parent.type === "CallExpression" &&
+          parent.parent.arguments[0] === parent &&
+          comesFrom(
+            sourceCode,
+            parent.parent.callee,
+            "global:Promise.race",
+            "global:Promise.any"
+          )
+        );
+      if (
+        parent.type !== "VariableDeclarator" ||
+        parent.parent.kind !== "const" ||
+        parent.id.type !== "Identifier" ||
+        seen.has(parent)
+      )
+        return false;
+      seen.add(parent);
+      return bindingOf(sourceCode, parent.id).references.some(
+        (reference) => reference.isRead() && races(reference.identifier, seen)
+      );
+    };
     return {
       ExpressionStatement(node) {
         if (!waitsOneTurn(node, sourceCode)) return;
@@ -422,11 +459,22 @@ const noFixedTimeWait = {
         if (propertyName(callee) === "waitForTimeout") return report(node);
         const name = originName(sourceCode, callee) ?? "";
         if (delayWaits.has(name)) return report(node);
+        if (promiseTurns.has(name)) {
+          if (races(node)) report(node);
+          return;
+        }
+        // 차례 하나는 no-tick-wait가 본다. 경주에서는 그 하나로도 기다리던 일 없이 이긴다.
+        if (runsNextTurn(node, sourceCode)) {
+          if (
+            succeedsByClock(node) &&
+            races(enclosingExecutor(node, sourceCode).parent)
+          )
+            report(node);
+          return;
+        }
         if (name === "global:setInterval" && succeedsByClock(node))
           return report(node);
         if (name !== "global:setTimeout") return;
-        const delay = node.arguments[1];
-        if (!delay || (delay.type === "Literal" && delay.value === 0)) return;
         if (
           node.parent.type === "ExpressionStatement" &&
           onlyAborts(node.arguments[0])
