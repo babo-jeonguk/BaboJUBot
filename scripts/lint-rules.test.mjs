@@ -1233,6 +1233,8 @@ test("test code may use timers that announce a failure, do the work of a fake or
     `setTimeout(() => {\n  console.error("shutdown did not finish");\n  process.exit(1);\n}, 2000);\n`,
     `setTimeout(() => process.exit(stop.exitCode), stop.lingerMs);\n`,
     `setInterval(() => {}, 1000);\n`,
+    // 쓰는 중인 글: 콜백이 아직 없는 타이머에서도 끝까지 판정한다.
+    `await new Promise((resolve) => {\n  setInterval();\n  ready.then(resolve);\n});\n`,
     `setTimeout(() => res.end("late"), 50);\n`,
     // 화면이 그린 프레임을 받는다.
     `await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => resolve()), 0))));\n`,

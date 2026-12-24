@@ -395,6 +395,7 @@ const noFixedTimeWait = {
       const [resolve] = executor?.params ?? [];
       if (resolve?.type !== "Identifier") return false;
       const [callback] = timer.arguments;
+      if (!callback) return false;
       const fired = handlerFunction(callback, sourceCode) ?? callback;
       return sourceCode
         .getDeclaredVariables(executor)
