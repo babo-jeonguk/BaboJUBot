@@ -2219,7 +2219,7 @@ function wakesOnTimerOnly(sourceCode, node, throughWrapper = true) {
     const timer = onlyExpression(executor);
     return (
       isGlobalTimeout(sourceCode, timer) &&
-      onlyWakes(timer.arguments[0], resolve.name)
+      onlyWakes(timer.arguments[0], resolve.name, sourceCode)
     );
   }
   if (!throughWrapper || node?.type !== "CallExpression") return false;

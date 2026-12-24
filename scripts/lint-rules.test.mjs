@@ -4907,6 +4907,18 @@ const tickShapes = {
     `import { setImmediate as turn } from "node:timers";\nawait new Promise((resolve) => turn(resolve));\n`,
     [tick],
   ],
+  "a promise resolved on the next turn with undefined": [
+    `await new Promise((resolve) => setImmediate(() => resolve(undefined)));\n`,
+    [tick],
+  ],
+  "a promise resolved on the next turn by a returned call": [
+    `await new Promise((resolve) => {\n  return queueMicrotask(() => {\n    return resolve();\n  });\n});\n`,
+    [tick],
+  ],
+  "a promise resolved on the next turn with a value named undefined": [
+    `export async function wait(undefined: string) {\n  await new Promise((resolve) => setImmediate(() => resolve(undefined)));\n}\n`,
+    [],
+  ],
   "a turn of timers/promises": [
     `import { setImmediate } from "node:timers/promises";\nawait setImmediate();\n`,
     [tick],

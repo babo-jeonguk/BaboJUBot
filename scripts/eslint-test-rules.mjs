@@ -184,30 +184,28 @@ function enclosingExecutor(node, sourceCode) {
   return undefined;
 }
 
-export function onlyWakes(callback, resolve) {
+/** 깨우기만 하는 콜백. `undefined`를 적어 넘긴 것은 넘기지 않은 것과 같다. */
+export function onlyWakes(callback, resolve, sourceCode) {
   if (callback?.type === "Identifier") return callback.name === resolve;
-  if (!isFunction(callback)) return false;
-  let body = callback.body;
-  if (body.type === "BlockStatement") {
-    if (body.body.length !== 1 || body.body[0].type !== "ExpressionStatement")
-      return false;
-    body = body.body[0].expression;
-  }
-  return (
-    body.type === "CallExpression" &&
-    body.callee.type === "Identifier" &&
-    body.callee.name === resolve &&
-    body.arguments.length === 0
-  );
+  const wake = onlyExpression(callback);
+  if (wake?.type !== "CallExpression" || wake.callee.name !== resolve)
+    return false;
+  const [value] = wake.arguments;
+  return !value || originName(sourceCode, value) === "global:undefined";
 }
 
+/** 몸의 하나뿐인 식. 그것을 돌려주는 문도 같다. */
 export function onlyExpression(callback) {
   if (!isFunction(callback)) return undefined;
-  const body = callback.body;
-  if (body.type !== "BlockStatement") return body;
-  return body.body.length === 1 && body.body[0].type === "ExpressionStatement"
-    ? body.body[0].expression
-    : undefined;
+  const body = onlyStatement(callback.body);
+  switch (body?.type) {
+    case "ExpressionStatement":
+      return body.expression;
+    case "ReturnStatement":
+      return body.argument ?? undefined;
+    default:
+      return callback.body === body ? body : undefined;
+  }
 }
 
 const onlyAborts = (callback) => methodOf(onlyExpression(callback)) === "abort";
@@ -240,7 +238,7 @@ function schedulesTurn(call, resolve, sourceCode) {
     const delay = call.arguments[1];
     if (delay && !(delay.type === "Literal" && delay.value === 0)) return false;
   } else if (!turnSchedulers.has(name)) return false;
-  return onlyWakes(call.arguments[0], resolve);
+  return onlyWakes(call.arguments[0], resolve, sourceCode);
 }
 
 /** 이벤트 루프 차례 하나만 넘기는 문. 값을 쓰는 await와 사건을 기다리는 await는 아니다. */
