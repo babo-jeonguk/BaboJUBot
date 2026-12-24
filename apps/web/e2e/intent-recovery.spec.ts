@@ -6,7 +6,7 @@ import {
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
-import { heldRoutes } from "./support/route-work.ts";
+import { routeWork } from "./support/route-work.ts";
 
 // 서버 재시작 뒤 실행 의도 정산이 막힌 상태는 서버를 멈춰야만 생기므로(실제 상태 전이는 apps/server/test/intent-recovery.test.ts),
 // 이 시험은 에이전트 상세 응답의 복구 상태만 바꾸고, 나머지 응답과 실시간 Event는 실제 E2E 서버의 것을 쓴다.
@@ -43,24 +43,25 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
     recovery,
   });
   let recoverRequests = 0;
-  const held = heldRoutes(owner, page, "the agent detail and recovery routes");
+  const routes = routeWork(owner, page, "the agent detail and recovery routes");
+  const held = routes.hold();
 
   await page.route(
     (url) => url.pathname === agentPath,
-    async (route) => {
+    routes.handler(async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
       await route.fulfill({ status: 200, json: await detail() });
-    }
+    })
   );
   await page.route(
     (url) => url.pathname === `${agentPath}/recover`,
-    async (route) => {
+    routes.handler(async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       recoverRequests++;
       await held.released();
       recovery = { ...recovery!, state: "retrying" };
       await route.fulfill({ status: 200, json: await detail() });
-    }
+    })
   );
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents/${org.leadId}`);

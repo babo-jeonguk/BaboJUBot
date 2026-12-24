@@ -11,7 +11,7 @@ import {
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
-import { heldRoutes } from "./support/route-work.ts";
+import { heldRoutes, routeWork } from "./support/route-work.ts";
 
 const widths = [
   { name: "desktop", width: 1280, height: 800 },
@@ -141,15 +141,20 @@ for (const size of widths) {
 
     test("the home without organizations still has one h1 naming the home", async ({
       page,
+      owner,
     }) => {
-      await page.route("**/api/overview", async (route) => {
-        const response = await route.fetch();
-        const body = (await response.json()) as Record<string, unknown>;
-        await route.fulfill({
-          response,
-          json: { ...body, organizations: [] },
-        });
-      });
+      const routes = routeWork(owner, page, "the home without organizations");
+      await page.route(
+        "**/api/overview",
+        routes.handler(async (route) => {
+          const response = await route.fetch();
+          const body = (await response.json()) as Record<string, unknown>;
+          await route.fulfill({
+            response,
+            json: { ...body, organizations: [] },
+          });
+        })
+      );
       await page.goto("/");
       await expect(
         page.getByRole("main").getByText("아직 연구 조직이 없습니다")

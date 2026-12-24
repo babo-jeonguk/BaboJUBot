@@ -381,18 +381,22 @@ test("research map nodes move focus to the detail heading and back, the pickers 
 
   await heading.focus();
   const gone = new URL(page.url()).searchParams.get("node")!;
-  await page.route(`**${org.api("/research-map")}`, async (route) => {
-    const response = await route.fetch();
-    const body = (await response.json()) as {
-      nodes: { id: string }[];
-      links: { sourceNodeId: string; targetNodeId: string }[];
-    };
-    body.nodes = body.nodes.filter((n) => n.id !== gone);
-    body.links = body.links.filter(
-      (l) => l.sourceNodeId !== gone && l.targetNodeId !== gone
-    );
-    await route.fulfill({ response, json: body });
-  });
+  const mapRoutes = routeWork(owner, page, "the map without the open node");
+  await page.route(
+    `**${org.api("/research-map")}`,
+    mapRoutes.handler(async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as {
+        nodes: { id: string }[];
+        links: { sourceNodeId: string; targetNodeId: string }[];
+      };
+      body.nodes = body.nodes.filter((n) => n.id !== gone);
+      body.links = body.links.filter(
+        (l) => l.sourceNodeId !== gone && l.targetNodeId !== gone
+      );
+      await route.fulfill({ response, json: body });
+    })
+  );
   await page.request.post(org.api("/research-nodes"), {
     data: { kind: "problem", title: "새로 생긴 최상위 노드" },
   });
@@ -428,9 +432,10 @@ test("field errors are linked to their field and focused on submit, while server
   const org = await createOrganization(owner, page, "A11y forms");
 
   // 사용자가 바꾼 작업자 칸만 서버가 다시 확인하므로, Lead 제안 그대로인 첫 칸은 서버에 없는 연결이어도 막지 않는다.
+  const routes = routeWork(owner, page, "the changed proposal and providers");
   await page.route(
     `**${org.api(`/approvals/${org.approvalId}`)}`,
-    async (route) => {
+    routes.handler(async (route) => {
       const response = await route.fetch();
       const body = (await response.json()) as {
         proposal: { team: { choice?: unknown }[] };
@@ -440,7 +445,7 @@ test("field errors are linked to their field and focused on submit, while server
         model: null,
       };
       await route.fulfill({ response, json: body });
-    }
+    })
   );
   await openWithLiveEvents(
     owner,
@@ -454,15 +459,18 @@ test("field errors are linked to their field and focused on submit, while server
   await field(1, "provider").selectOption({ label: "가짜 프로바이더 2" });
   await field(1, "model").selectOption({ label: "미니" });
   // 고른 뒤 서버의 모델 목록이 바뀌어 서버가 그 모델을 거부하는 경우다.
-  await page.route("**/api/providers", async (route) => {
-    const response = await route.fetch();
-    const body = (await response.json()) as {
-      providers: { id: string; models: { id: string }[] }[];
-    };
-    const second = body.providers.find((p) => p.id === "fake-2")!;
-    second.models = second.models.filter((m) => m.id !== "fake-2-mini");
-    await route.fulfill({ response, json: body });
-  });
+  await page.route(
+    "**/api/providers",
+    routes.handler(async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as {
+        providers: { id: string; models: { id: string }[] }[];
+      };
+      const second = body.providers.find((p) => p.id === "fake-2")!;
+      second.models = second.models.filter((m) => m.id !== "fake-2-mini");
+      await route.fulfill({ response, json: body });
+    })
+  );
   let decisions = 0;
   const replies = [
     { status: 422, json: { error: { code: "unknown_model" } } },
@@ -546,12 +554,16 @@ test("field errors are linked to their field and focused on submit, while server
   await page.unrouteAll({ behavior: "wait" });
 
   let saves = 0;
-  await page.route("**/api/providers", async (route) => {
-    const response = await route.fetch();
-    const body = (await response.json()) as { leadDefault: unknown };
-    body.leadDefault = { provider: "gone-provider", model: null };
-    await route.fulfill({ response, json: body });
-  });
+  const defaultsRoutes = routeWork(owner, page, "the gone default provider");
+  await page.route(
+    "**/api/providers",
+    defaultsRoutes.handler(async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as { leadDefault: unknown };
+      body.leadDefault = { provider: "gone-provider", model: null };
+      await route.fulfill({ response, json: body });
+    })
+  );
   await page.route("**/api/providers/defaults", (route) => {
     saves++;
     return route.fulfill({
@@ -728,9 +740,10 @@ test("a clipped Inbox excerpt says so and links to the original screen, where th
     ...Array.from({ length: 30 }, (_, i) => `- 계획 단계 ${i + 1}`),
     "마지막 계획 줄",
   ].join("\n");
+  const routes = routeWork(owner, page, "the long plan");
   await page.route(
     `**${org.api(`/approvals/${org.approvalId}`)}`,
-    async (route) => {
+    routes.handler(async (route) => {
       const response = await route.fetch();
       const body = (await response.json()) as {
         proposal: { plan: string; environment: string };
@@ -738,7 +751,7 @@ test("a clipped Inbox excerpt says so and links to the original screen, where th
       body.proposal.plan = plan;
       body.proposal.environment = "짧은 명세";
       await route.fulfill({ response, json: body });
-    }
+    })
   );
   await openWithLiveEvents(
     owner,
