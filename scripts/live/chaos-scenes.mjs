@@ -5,9 +5,14 @@ import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { realClock } from "@babojubot/process";
-import { pollFor, processAlive } from "@babojubot/process/test-cleanup";
+import {
+  boundedBy,
+  pollFor,
+  processAlive,
+} from "@babojubot/process/test-cleanup";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { limits, maxOverlap } from "./chaos-budget.mjs";
+import { organizationState } from "./organization-state.ts";
 import { lookEvidence, lookOnce, matchingPids } from "./processes.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -181,56 +186,61 @@ const settleWindowMs = 300_000;
 const overlapRunsWindowMs = 420_000;
 const insertedRunWindowMs = 180_000;
 const acceptedDeliveryWindowMs = 45_000;
-const quietMs = 1500;
-const pollEveryMs = 300;
-const quietPollMs = 500;
-const overlapSampleMs = 250;
+const commandLookMs = 300;
 const overlapLimit = 2;
-/** 두 번째 강제 종료를 끼워 넣기 요청이 가는 중에 맞추려고 요청 뒤 두는 시간. */
-const inFlightKillDelayMs = 30;
 const fakeRunScale = 10;
 const fakeRunMinSeconds = 2;
 
-const sleep = (ms, signal) =>
-  new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason);
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        reject(signal.reason);
-      },
-      { once: true }
-    );
-  });
-
-// 판정은 참인 값이 와야 끝난다. 창이 지난 뒤 끝난 판정은 값을 내도 창의 실패다.
-const poll = (
+// 판정은 참인 값이 와야 끝난다. 창(`ms`)이 지난 뒤 끝난 판정은 값을 내도 창의 실패다.
+const inWindow = (
   ctx,
-  fn,
-  { ms = observeWindowMs, every = pollEveryMs } = {},
+  work,
+  { ms = observeWindowMs, stop = ctx.signal } = {},
   timedOut
 ) =>
-  pollFor(
+  boundedBy((window) => work(AbortSignal.any([ctx.signal, stop, window])), {
+    ms,
+    expired: timedOut,
+    timers: realClock,
+  });
+/** 조직의 상태를 그 조직의 Event마다 다시 읽는다. */
+const stateOf = (ctx, org, read, signal) =>
+  organizationState(
+    { server: ctx.server.info.url, organizationId: org.id },
     async () => {
       ctx.assertBudget();
-      return (await fn()) || undefined;
+      return (await read()) || undefined;
     },
-    {
-      intervalMs: every,
-      timeoutMs: ms,
-      expired: timedOut,
-      signal: ctx.signal,
-      timers: realClock,
-    }
+    { signal, timers: realClock }
   );
 /** 전제(모델이 지시를 따름 등)를 기다린다. 오지 않으면 미실행이다. */
-const waitFor = (ctx, what, fn, options) =>
-  poll(ctx, fn, options, () => new WaitTimeout(what));
+const waitForState = (ctx, org, what, read, options) =>
+  inWindow(
+    ctx,
+    (signal) => stateOf(ctx, org, read, signal),
+    options,
+    () => new WaitTimeout(what)
+  );
 /** 제품이 지켜야 할 일을 기다린다. 오지 않으면 실패다. */
-const expectWithin = (ctx, what, fn, options) =>
-  poll(ctx, fn, options, () => new InvariantBroken(what));
+const expectState = (ctx, org, what, read, options) =>
+  inWindow(
+    ctx,
+    (signal) => stateOf(ctx, org, read, signal),
+    options,
+    () => new InvariantBroken(what)
+  );
+/** 실행 관문이 쓰는 기록과 토큰을 관문이 썼다고 알릴 때마다 다시 읽는다. */
+const waitForWrite = (ctx, what, read, options) =>
+  inWindow(
+    ctx,
+    (signal) =>
+      ctx.server.readOnWrite(() => {
+        ctx.assertBudget();
+        return read();
+      }, signal),
+    options,
+    () => new WaitTimeout(what)
+  );
 const unlessBroken = (fallback) => (error) => {
   if (error instanceof InvariantBroken) return fallback;
   throw error;
@@ -351,44 +361,49 @@ async function setupOrg(ctx, name) {
   return org;
 }
 
-async function settled(ctx, org, ms = settleWindowMs) {
-  let quietSince = null;
-  await waitFor(
+/**
+ * 도는 실행도, 아직 실행을 받지 않은 깨우기도 없다. 실행의 끝은 다시 대기할 깨우기와, 깨우기를 받는 것은 그 실행의 생성과 한 트랜잭션에
+ * 저장되므로 문장 하나로 보면 그 사이의 틈이 없다.
+ */
+const settled = (ctx, org, { ms = settleWindowMs } = {}) =>
+  waitForState(
     ctx,
+    org,
     "실행이 모두 끝남",
     async () => {
-      const running = (
-        await ctx.api("GET", `/api/organizations/${org.id}/runs?status=running`)
-      ).body;
-      const queued = (
-        await ctx.api("GET", `/api/organizations/${org.id}/queued-messages`)
-      ).body;
-      const quiet =
-        running.length === 0 && (queued.messages ?? queued).length === 0;
-      if (!quiet) quietSince = null;
-      else quietSince ??= realClock.now();
-      return quiet && realClock.now() - quietSince >= quietMs;
+      const [{ left }] = await ctx.query(
+        "select (select count(*) from runs where organization_id = $1 and status = 'running') + (select count(*) from wakes where organization_id = $1 and run_id is null) as left",
+        [org.id]
+      );
+      return Number(left) === 0;
     },
-    { ms, every: quietPollMs }
+    { ms }
   );
-}
 
 /** 새 실행 시도는 이미 끝났을 수도 있다. */
-const newRun = (ctx, org, known, ms = observeWindowMs) =>
-  expectWithin(
-    ctx,
-    "새 실행 시작",
-    async () => (await runsOf(ctx, org)).find((r) => !known.includes(r.id)),
-    { ms }
+const newRun = (ctx, org, known) =>
+  expectState(ctx, org, "새 실행 시작", async () =>
+    (await runsOf(ctx, org)).find((r) => !known.includes(r.id))
   );
 
 /** 가짜 연결은 프로세스를 띄우지 않으므로 바로 지나간다. */
 async function commandStarted(ctx) {
   if (ctx.fake) return [];
-  return waitFor(ctx, "모델이 시험용 긴 명령을 시작함", async () => {
-    const pids = busyPids(ctx.marker);
-    return pids.length ? pids : null;
-  });
+  // 모델이 띄운 프로세스는 OS가 알리지 않아 다시 본다.
+  return pollFor(
+    () => {
+      ctx.assertBudget();
+      const pids = busyPids(ctx.marker);
+      return pids.length ? pids : undefined;
+    },
+    {
+      intervalMs: commandLookMs,
+      timeoutMs: observeWindowMs,
+      expired: () => new WaitTimeout("모델이 시험용 긴 명령을 시작함"),
+      signal: ctx.signal,
+      timers: realClock,
+    }
+  );
 }
 
 const startedEventOf = (events, runId) =>
@@ -407,10 +422,10 @@ const claimOf = (ctx, runId) =>
  * 서버를 끝내거나 실행을 멈추기 전에 부른다. 그 전에 끝내면 그 실행이 실제 실행으로 세질지가 시간에 따라 달라진다.
  */
 const reachedProvider = (ctx, runId) =>
-  waitFor(
+  waitForWrite(
     ctx,
     "실행이 실행기에 닿음",
-    async () =>
+    () =>
       ledgerOf(ctx).find(
         (e) =>
           e.runId === runId &&
@@ -420,6 +435,21 @@ const reachedProvider = (ctx, runId) =>
       ),
     { ms: providerReachWindowMs }
   );
+
+/** 관문이 그 실행의 끼워 넣기를 붙들기까지. 요청이 먼저 끝나면(`answered`) 붙들 것이 없어 돌아온다. */
+async function steerHeld(ctx, runId, answered) {
+  try {
+    await waitForWrite(
+      ctx,
+      "관문이 끼워 넣기를 붙듦",
+      () =>
+        ledgerOf(ctx).some((e) => e.kind === "steer_held" && e.runId === runId),
+      { stop: answered }
+    );
+  } catch (error) {
+    if (!answered.aborted || ctx.signal.aborted) throw error;
+  }
+}
 
 /** 번호들을 지금 한 번 본다. 끝났다고 볼 근거가 있는 것은 `ended`뿐이다: 확인하지 못한 번호는 남은 번호와 따로 센다. */
 const lookNow = (pids) => lookOnce(pids, processAlive);
@@ -443,10 +473,10 @@ async function cancelScene(ctx) {
   );
   const run = await newRun(ctx, org, known);
   const pids = await commandStarted(ctx);
-  const token = await waitFor(
+  const token = await waitForWrite(
     ctx,
     "실행 시도 토큰",
-    async () => tokenOf(ctx, run.id),
+    () => tokenOf(ctx, run.id),
     { ms: tokenWindowMs }
   );
   // 정리 중에 기다리는 깨우기가 있어야 "정리 전에 다음 실행 없음"을 볼 수 있다.
@@ -461,8 +491,9 @@ async function cancelScene(ctx) {
     {}
   );
   const refused = await tool(ctx, token, "GET", "/run-context");
-  await expectWithin(
+  await expectState(
     ctx,
+    org,
     "취소된 실행이 끝남",
     async () => (await runOf(ctx, org, run.id)).status !== "running",
     { ms: cancelEndWindowMs }
@@ -626,10 +657,10 @@ async function restartScene(ctx) {
 async function idempotencyScene(ctx) {
   const org = await setupOrg(ctx, "Chaos idempotency");
   const first = await startLongRun(ctx, org);
-  const oldToken = await waitFor(
+  const oldToken = await waitForWrite(
     ctx,
     "실행 시도 토큰",
-    async () => tokenOf(ctx, first.run.id),
+    () => tokenOf(ctx, first.run.id),
     { ms: tokenWindowMs }
   );
   const key = `chaos-${ctx.marker}`;
@@ -661,10 +692,10 @@ async function idempotencyScene(ctx) {
   };
   await killAndRestart(ctx);
   const next = await newRun(ctx, org, first.known);
-  const newToken = await waitFor(
+  const newToken = await waitForWrite(
     ctx,
     "새 실행 시도 토큰",
-    async () => tokenOf(ctx, next.id),
+    () => tokenOf(ctx, next.id),
     { ms: tokenWindowMs }
   );
   const before = await counts();
@@ -762,24 +793,20 @@ async function concurrencyScene(ctx) {
       `Run the shell command \`${longCommand(ctx, 30)}\` in the foreground and wait for it to finish. Then send_message with body "DONE" once.`
     );
   }
-  let sampledMax = 0;
-  await waitFor(
+  const ranAll = async (org) => {
+    const runs = (await runsOf(ctx, org)).filter(
+      (r) => !known.get(org.id).includes(r.id)
+    );
+    return runs.length > 0 && runs.every((r) => r.status !== "running");
+  };
+  await inWindow(
     ctx,
-    "세 조직의 실행이 모두 끝남",
-    async () => {
-      let running = 0,
-        done = 0;
-      for (const org of orgs) {
-        const runs = (await runsOf(ctx, org)).filter(
-          (r) => !known.get(org.id).includes(r.id)
-        );
-        running += runs.filter((r) => r.status === "running").length;
-        if (runs.length && runs.every((r) => r.status !== "running")) done++;
-      }
-      sampledMax = Math.max(sampledMax, running);
-      return done === orgs.length;
+    async (signal) => {
+      for (const org of orgs)
+        await stateOf(ctx, org, () => ranAll(org), signal);
     },
-    { ms: overlapRunsWindowMs, every: overlapSampleMs }
+    { ms: overlapRunsWindowMs },
+    () => new WaitTimeout("세 조직의 실행이 모두 끝남")
   );
   for (const org of orgs) await settled(ctx, org);
   const intervals = [];
@@ -828,7 +855,6 @@ async function concurrencyScene(ctx) {
     ],
     observations: {
       ...judged.observations,
-      sampledMaxRunning: sampledMax,
       executionMaxOverlap: maxOverlap(processIntervals),
     },
   };
@@ -848,8 +874,9 @@ async function steerScene(ctx) {
   const first = await newRun(ctx, org, known);
   await commandStarted(ctx);
   const steered = await say(ctx, org, `The word is ${word}.`, "steer");
-  await waitFor(
+  await waitForState(
     ctx,
+    org,
     "끼워 넣은 실행이 끝남",
     async () => (await runOf(ctx, org, first.id)).status !== "running",
     { ms: insertedRunWindowMs }
@@ -1129,8 +1156,9 @@ async function steerKillScene(ctx) {
     );
     return wake?.run_id && !known.includes(wake.run_id) ? wake.run_id : null;
   };
-  const acceptedLater = await expectWithin(
+  const acceptedLater = await expectState(
     ctx,
+    org,
     "수락된 메시지가 복구 뒤 실행에 전달됨",
     () => deliveredAfterRestart(accepted.id, [first.run.id]),
     { ms: acceptedDeliveryWindowMs }
@@ -1154,18 +1182,24 @@ async function steerKillScene(ctx) {
     steerAcrossKill: /** @type {"answered" | "cut" | null} */ (null),
   };
   if (ctx.remainingSceneRuns() >= 1) {
-    // 응답을 기다리지 않고 바로 끝낸다. 끼워 넣기가 어디까지 갔든 메시지는 다음 실행에 와야 한다.
+    // 관문이 끼워 넣기를 붙든 때 끝낸다. 그 메시지는 다음 실행에 와야 한다.
     const body =
       'When the command finishes, send_message with body "AFTER2" once.';
     ctx.secrets.add(body);
     const beforeSecondKill = (await runsOf(ctx, org)).map((r) => r.id);
     // 강제 종료가 이 요청의 연결을 끊는 것은 의도한 일이다. 그 밖의 실패는 장면 실패이고, 결과 칸은 장면이 끝을 기다린 뒤 증거에 적힌다.
+    // 관문에 닿지 않고 답이 오면(그 실행이 이미 끝남) 붙든 끼워 넣기를 더 기다리지 않는다.
+    const asking = new AbortController();
+    const answered = new AbortController();
+    ctx.control({ holdSteer: true });
     ctx.alongside(() =>
       ctx
-        .api("POST", `/api/organizations/${org.id}/messages`, {
-          body,
-          delivery: "steer",
-        })
+        .api(
+          "POST",
+          `/api/organizations/${org.id}/messages`,
+          { body, delivery: "steer" },
+          asking.signal
+        )
         .then(
           () => {
             observations.steerAcrossKill = "answered";
@@ -1175,9 +1209,18 @@ async function steerKillScene(ctx) {
             observations.steerAcrossKill = "cut";
           }
         )
+        .finally(() => answered.abort())
     );
-    await sleep(inFlightKillDelayMs, ctx.signal);
-    await killAndRestart(ctx);
+    try {
+      await steerHeld(ctx, second.id, answered.signal);
+      await killAndRestart(ctx);
+    } catch (error) {
+      // 끝내지 못한 서버는 붙든 요청에 답하지 않으므로 거둔다.
+      asking.abort(error);
+      throw error;
+    } finally {
+      ctx.control({});
+    }
     // 두 번째 재시작이 일하던 실행을 끝냈으므로 그 깨우기를 받은 새 실행이 생긴다. 두 번째 강제 종료 전에 찍은 실행 목록과 비교해
     // 찾으므로, 조직 준비 때 끝난 실행 같은 이전 실행을 새 실행으로 잘못 잡지 않는다. 멈추기 전에 실행기에 닿을 때까지 기다린다.
     const third = await newRun(ctx, org, beforeSecondKill);
@@ -1190,8 +1233,9 @@ async function steerKillScene(ctx) {
         )
       : null;
     const later = id
-      ? await expectWithin(
+      ? await expectState(
           ctx,
+          org,
           "끼워 넣던 메시지가 복구 뒤 실행에 전달됨",
           () => deliveredAfterRestart(id, beforeSecondKill),
           { ms: observeWindowMs }
@@ -1282,6 +1326,6 @@ export const sceneTools = {
   runsOf,
   startLongRun,
   killAndRestart,
-  waitFor,
-  expectWithin,
+  waitForState,
+  expectState,
 };

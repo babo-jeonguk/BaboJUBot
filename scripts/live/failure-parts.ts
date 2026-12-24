@@ -53,6 +53,8 @@ function detailFields(
       return detail.pid === undefined
         ? { ms: detail.ms }
         : { pid: detail.pid, ms: detail.ms };
+    case "ENDED_BEFORE_WRITE":
+      return detail.pid === undefined ? {} : { pid: detail.pid };
     default: {
       const unknown: never = detail;
       throw new Error(`unknown chaos server failure ${String(unknown)}`);

@@ -226,7 +226,7 @@ describe("chaos harness budget gate", () => {
           },
         },
       },
-      { live: true, brief: "brief", ...files }
+      { live: true, brief: "brief", wrote: () => {}, ...files }
     );
     const run = (n, signal = new AbortController().signal) =>
       connection.adapter.execute(
@@ -367,7 +367,7 @@ describe("chaos harness budget gate", () => {
           },
         },
       },
-      { live: true, brief: "brief", ...files }
+      { live: true, brief: "brief", wrote: () => {}, ...files }
     );
     const result = await owner.step("CHAOS_GATE_RUN_ONE", () =>
       connection.adapter.execute(
@@ -651,9 +651,9 @@ describe("chaos harness on a fake connection", () => {
         ],
       ],
       passed: [],
-      outcomes: ["partial"],
-      summaryOutcomes: ["incomplete"],
-      steerAcrossKill: [undefined],
+      outcome: "partial",
+      summaryOutcome: "incomplete",
+      steerAcrossKill: undefined,
     },
     {
       id: "c",
@@ -661,9 +661,9 @@ describe("chaos harness on a fake connection", () => {
       liveRuns: 2,
       notPassed: [],
       passed: [],
-      outcomes: ["passed"],
-      summaryOutcomes: ["passed"],
-      steerAcrossKill: [undefined],
+      outcome: "passed",
+      summaryOutcome: "passed",
+      steerAcrossKill: undefined,
     },
     {
       id: "g",
@@ -671,10 +671,13 @@ describe("chaos harness on a fake connection", () => {
       liveRuns: 3,
       notPassed: [],
       // 수락 직후 강제 종료에도 메시지는 복구 뒤 실행이 받는다.
-      passed: ["accepted_then_killed_steer_reaches_run_after_restart"],
-      outcomes: ["passed", "partial"],
-      summaryOutcomes: ["passed", "incomplete"],
-      steerAcrossKill: ["answered", "cut", null],
+      passed: [
+        "accepted_then_killed_steer_reaches_run_after_restart",
+        "steer_in_flight_when_killed_is_not_lost",
+      ],
+      outcome: "passed",
+      summaryOutcome: "passed",
+      steerAcrossKill: "cut",
     },
   ])(
     "kills the separate server with SIGKILL, restarts it on the same home and database, and checks scene $id",
@@ -684,8 +687,8 @@ describe("chaos harness on a fake connection", () => {
       liveRuns,
       notPassed,
       passed,
-      outcomes,
-      summaryOutcomes,
+      outcome,
+      summaryOutcome,
       steerAcrossKill,
     }) => {
       const { summary, secrets } = await ranChaos({
@@ -695,17 +698,9 @@ describe("chaos harness on a fake connection", () => {
       });
       const [scene] = summary.scenes;
       expect(scene.serverStarts).toBe(serverStarts);
-      // 전달 중 강제 종료는 요청 뒤 곧 끝내므로 서버가 메시지를 저장하기 전에 끝날 수 있다. 그때는 미실행이고 실패는 아니다.
       expect(
         scene.checks
           .filter((x) => x.outcome !== "passed")
-          .filter(
-            (x) =>
-              !(
-                x.name === "steer_in_flight_when_killed_is_not_lost" &&
-                x.outcome === "not_run"
-              )
-          )
           .map((x) => [x.name, x.outcome, x.source])
       ).toEqual(notPassed);
       for (const name of passed)
@@ -726,9 +721,9 @@ describe("chaos harness on a fake connection", () => {
         problems: 0,
         failures: [],
       });
-      expect(steerAcrossKill).toContain(scene.observations.steerAcrossKill);
-      expect(outcomes).toContain(scene.outcome);
-      expect(summaryOutcomes).toContain(summary.outcome);
+      expect(scene.observations.steerAcrossKill).toBe(steerAcrossKill);
+      expect(scene.outcome).toBe(outcome);
+      expect(summary.outcome).toBe(summaryOutcome);
       expect({
         overrunSeconds: summary.overrunSeconds,
         timeLimitExceeded: summary.timeLimitExceeded,
@@ -973,12 +968,13 @@ describe("chaos harness on a fake connection", () => {
     const wrapped = (ctx) =>
       Object.create(ctx, {
         api: {
-          value: async (method, route, body) => {
+          value: async (...request) => {
+            const [method, , body] = request;
             if (method === "POST" && body?.delivery === "steer") {
               steers += 1;
               if (steers === 2) {
                 steerSeen = true;
-                const answer = ctx.api(method, route, body);
+                const answer = ctx.api(...request);
                 stop.abort(reason);
                 await settled(answer);
                 throw Object.assign(new Error("late"), {
@@ -986,7 +982,7 @@ describe("chaos harness on a fake connection", () => {
                 });
               }
             }
-            return ctx.api(method, route, body);
+            return ctx.api(...request);
           },
         },
       });
@@ -1042,12 +1038,13 @@ describe("chaos harness on a fake connection", () => {
       });
       return Object.create(ctx, {
         api: {
-          value: async (method, route, body) => {
+          value: async (...request) => {
+            const [method, , body] = request;
             if (method === "POST" && body?.delivery === "steer") {
               steers += 1;
               if (steers === 2) {
                 steerSeen = true;
-                const answer = ctx.api(method, route, body);
+                const answer = ctx.api(...request);
                 await settled(answer);
                 // 두 번째 kill 전에 장면이 멈추면 kill은 오지 않는다: 그 멈춤으로 끝낸다. 둘 다 정해졌으면 먼저 적은 kill이 이긴다.
                 await Promise.race([killRefused.promise, stopWait(ctx.signal)]);
@@ -1056,7 +1053,7 @@ describe("chaos harness on a fake connection", () => {
                 });
               }
             }
-            return ctx.api(method, route, body);
+            return ctx.api(...request);
           },
         },
         server: { value: server },
@@ -1210,9 +1207,10 @@ describe("chaos harness on a fake connection", () => {
       launch: { ...launchAll, scenes: ["a"] },
       connection: "fake-live",
       scenes: [
-        waiting("a", (ctx) =>
-          sceneTools.expectWithin(
+        waiting("a", async (ctx) =>
+          sceneTools.expectState(
             ctx,
+            await sceneTools.setupOrg(ctx, "Chaos invariant"),
             "복구된 깨우기가 실행됨",
             async () => false,
             { ms: expiredWindowMs }
@@ -1230,15 +1228,43 @@ describe("chaos harness on a fake connection", () => {
       launch: { ...launchAll, scenes: ["b"] },
       connection: "fake-live",
       scenes: [
-        waiting("b", (ctx) =>
-          sceneTools.waitFor(ctx, "모델이 명령을 시작함", async () => false, {
-            ms: expiredWindowMs,
-          })
+        waiting("b", async (ctx) =>
+          sceneTools.waitForState(
+            ctx,
+            await sceneTools.setupOrg(ctx, "Chaos precondition"),
+            "모델이 명령을 시작함",
+            async () => false,
+            { ms: expiredWindowMs }
+          )
         ),
       ],
     });
     expect(summary.scenes.map((s) => [s.outcome, s.code, s.what])).toEqual([
       ["not_run", "WAIT_TIMEOUT", "모델이 명령을 시작함"],
+    ]);
+  });
+
+  it("does not call an organization settled while a wake has no run yet", async () => {
+    const { summary } = await ranChaos({
+      launch: { ...launchAll, scenes: ["c"] },
+      connection: "fake-live",
+      scenes: [
+        waiting("c", async (ctx) => {
+          const org = await sceneTools.setupOrg(ctx, "Chaos settled");
+          await sceneTools.settled(ctx, org);
+          const paused = await ctx.api(
+            "POST",
+            `/api/organizations/${org.id}/pause`,
+            {}
+          );
+          expect(paused.status).toBe(200);
+          await sceneTools.say(ctx, org, "wait for the resume");
+          await sceneTools.settled(ctx, org, { ms: expiredWindowMs });
+        }),
+      ],
+    });
+    expect(summary.scenes.map((s) => [s.outcome, s.code, s.what])).toEqual([
+      ["not_run", "WAIT_TIMEOUT", "실행이 모두 끝남"],
     ]);
   });
 

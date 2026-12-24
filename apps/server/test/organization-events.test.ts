@@ -5,11 +5,12 @@ import { eventStreamPath, type Event } from "@babojubot/contracts";
 import {
   acquireListener,
   type Acquiring,
+  endLimitMs,
   type Observation,
   OrganizationStreamFailure,
   readOnEvent,
 } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { manualClock, stageTierMs } from "@babojubot/process/test-support";
 import {
   failureOf,
   neverAborted,
@@ -17,6 +18,10 @@ import {
 } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
+import {
+  organizationState,
+  StreamLeftOpen,
+} from "../../../scripts/live/organization-state.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -314,5 +319,33 @@ describe("reading an organization's state on its Events", () => {
     peer.socket.resume();
     expect(await owner.wait(reported, "ORGANIZATION_WAIT_ENDED")).toBe(reason);
     expect(order).toEqual(["read ended", "close answered", "reported"]);
+  });
+
+  it("leaves a stream whose server does not answer the close to the tool that will end that server", async () => {
+    const server = await streamServer();
+    const clock = manualClock();
+    const stop = new AbortController();
+    const reason = new Error("the scene stopped");
+    const reported = owner.observe(
+      organizationState(
+        { server: server.url, organizationId },
+        async () => undefined,
+        { signal: stop.signal, timers: clock }
+      ).then(
+        () => "ended without a failure",
+        (failure: unknown) => failure
+      ),
+      "the tool's wait"
+    );
+    const peer = await server.peer(reported);
+    peer.send("ready");
+    await peer.delivered();
+    peer.socket.pause();
+    stop.abort(reason);
+    clock.advance(endLimitMs);
+    expect(await owner.wait(reported, "ORGANIZATION_WAIT_ENDED")).toEqual(
+      failureOf(StreamLeftOpen, { organizationId, cause: reason })
+    );
+    expect(clock.scheduled()).toEqual([]);
   });
 });

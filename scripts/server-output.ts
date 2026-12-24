@@ -38,6 +38,8 @@ export type ReadyOutcome =
 export type WatchOutputOptions = {
   tailChars: number;
   readyPattern: RegExp;
+  /** 표준 출력의 줄마다 부른다. */
+  onLine?: (line: string) => void;
   timers: Clock;
   endLimitMs: number;
   startReportMs: number;
@@ -125,6 +127,7 @@ export function watchOutput(
   {
     tailChars,
     readyPattern,
+    onLine,
     timers,
     endLimitMs,
     startReportMs,
@@ -172,6 +175,7 @@ export function watchOutput(
       if (newline === -1) break;
       const line = pendingLine.slice(0, newline);
       pendingLine = pendingLine.slice(newline + 1);
+      onLine?.(line);
       if (match !== undefined) continue;
       const found = readyPattern.exec(line);
       if (found !== null) {

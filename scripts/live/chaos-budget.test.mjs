@@ -7,6 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
@@ -68,7 +69,11 @@ async function withGate(owner, prepare, check, readiness) {
   }, "restoring the budget files' permissions");
   writeBudget(files.budgetFile, budget);
   prepare(files);
+  const tokenFile = path.join(dir, "run-1.token");
   const executed = [];
+  /** 관문이 알린 때마다 그때 읽히는 기록의 종류와 토큰이 있는지. */
+  const heard = [];
+  const ledger = createLedger(files.ledgerFile);
   const connection = gateConnection(
     {
       id: "live",
@@ -76,6 +81,7 @@ async function withGate(owner, prepare, check, readiness) {
         capabilities: {},
         checkReadiness:
           readiness ?? (async () => ({ status: "ready", reason: null })),
+        steer: async () => "accepted",
         async execute(input) {
           executed.push(input.identity.runId);
           return {
@@ -88,7 +94,16 @@ async function withGate(owner, prepare, check, readiness) {
         },
       },
     },
-    { live: true, brief: "brief", ...files }
+    {
+      live: true,
+      brief: "brief",
+      wrote: () =>
+        heard.push([
+          ledger.read().map((entry) => entry.kind),
+          entryState(tokenFile),
+        ]),
+      ...files,
+    }
   );
   // 실행은 소유자의 획득이다: 정리가 그 신호를 멈추고 끝을 확인한다. 거절을 기대하는 시험은 그 거절을 소유자에게서 받는다.
   const gated = () =>
@@ -99,15 +114,53 @@ async function withGate(owner, prepare, check, readiness) {
       "the gated run",
       { cancel: { endMs: stageTierMs.step } }
     );
-  const tokenFile = path.join(dir, "run-1.token");
   await check({
     run: () => owner.within(gated(), "CHAOS_GATE_RUN"),
     refusal: () => owner.rejection(gated(), "CHAOS_GATE_RUN"),
     executed,
     tokenFile,
-    ledger: createLedger(files.ledgerFile),
+    ledger,
+    heard,
+    steer: () => connection.adapter.steer({ runId: "run-1" }),
   });
 }
+
+ownedTest(
+  "the gate tells of each write after the ledger or the token can be read",
+  "quick",
+  (owner) =>
+    withGate(
+      owner,
+      () => {},
+      async ({ run, heard }) => {
+        await run();
+        assert.deepEqual(heard, [
+          [["claim"], "absent"],
+          [["claim"], "present"],
+          [["claim", "end"], "absent"],
+        ]);
+      }
+    )
+);
+
+ownedTest(
+  "the gate holds a steer without an outcome and tells that it does",
+  "quick",
+  (owner) =>
+    withGate(
+      owner,
+      ({ controlFile }) =>
+        writeFileSync(controlFile, JSON.stringify({ holdSteer: true })),
+      async ({ steer, heard }) => {
+        let outcome;
+        void steer().then((given) => (outcome = given));
+        assert.deepEqual(heard, [[["steer_held"], "absent"]]);
+        // 붙들지 않은 끼워 넣기는 이 I/O보다 먼저 결과를 낸다.
+        await readFile(new URL(import.meta.url));
+        assert.equal(outcome, undefined);
+      }
+    )
+);
 
 ownedTest(
   "a broken control file fails the run with its error and leaves no run token",

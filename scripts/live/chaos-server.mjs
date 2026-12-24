@@ -45,7 +45,9 @@ const outputTailChars = 3000;
 
 /** @typedef {{ exitCode: number | null, signal: NodeJS.Signals | null, output: ChaosExitOutput }} ChaosExitFields */
 
-/** @typedef {{ code: "NOT_STARTED", failure: ChaosStartFailure, reason: string } | { code: "EXITED_BEFORE_READY", afterReadyLine: boolean } & ChaosExitFields | { code: "NOT_READY_IN_TIME", ms: number } | { code: "START_UNREPORTED", ms: number } | { code: "NOT_KILLED", pid: number | undefined, ms: number }} ChaosServerFailureDetail */
+/** @typedef {{ code: "NOT_STARTED", failure: ChaosStartFailure, reason: string } | { code: "EXITED_BEFORE_READY", afterReadyLine: boolean } & ChaosExitFields | { code: "NOT_READY_IN_TIME", ms: number } | { code: "START_UNREPORTED", ms: number }} ChaosNotReadyDetail */
+
+/** @typedef {ChaosNotReadyDetail | { code: "NOT_KILLED", pid: number | undefined, ms: number } | { code: "ENDED_BEFORE_WRITE", pid: number | undefined }} ChaosServerFailureDetail */
 
 /** @param {ChaosServerFailureDetail} detail */
 function failureMessage(detail) {
@@ -60,8 +62,13 @@ function failureMessage(detail) {
       return `chaos server did not report its start within ${detail.ms / 1000}s`;
     case "NOT_KILLED":
       return `chaos server ${detail.pid} did not exit within ${detail.ms / 1000}s after SIGKILL`;
+    case "ENDED_BEFORE_WRITE":
+      return `chaos server ${detail.pid} ended before its gate wrote what was awaited`;
   }
 }
+
+/** 실행 관문이 기록이나 토큰을 쓴 뒤 자식 서버가 내는 줄. 감독 실행기로 띄운 서버에는 IPC 통로가 없어 출력으로 알린다. */
+const gateWroteLine = "chaos gate wrote";
 
 /** 실패의 식별 code와 구조화한 `detail`을 남긴다. */
 export class ChaosServerFailure extends Error {
@@ -141,6 +148,14 @@ export function chaosServer({
   let info;
   let forced = false;
   let starts = 0;
+  /** 관문이 알린 횟수. 무엇을 썼는지는 파일을 다시 읽어 안다. */
+  let writes = 0;
+  let news = Promise.withResolvers();
+  const wake = () => {
+    const { resolve } = news;
+    news = Promise.withResolvers();
+    resolve(undefined);
+  };
 
   async function start(signal) {
     if (signal.aborted) throw signal.reason;
@@ -176,10 +191,16 @@ export function chaosServer({
     exited = child.exited;
     void exited.then(() => {
       leaderGone = true;
+      wake();
     });
     const output = watchOutput(child, {
       tailChars: outputTailChars,
       readyPattern: /^chaos server ready \(pid \d+\)$/,
+      onLine: (line) => {
+        if (line !== gateWroteLine) return;
+        writes++;
+        wake();
+      },
       timers,
       endLimitMs,
       startReportMs: supervisorStartLimitMs,
@@ -244,6 +265,29 @@ export function chaosServer({
       }),
     ]);
     throw new Error("a failed chaos server start must have thrown");
+  }
+
+  /** 관문이 썼다고 알릴 때마다 `read`를 불러, 참인 값을 낼 때까지 기다린다. 서버가 끝나면 더 쓸 것이 없어 실패다. */
+  async function readOnWrite(read, signal) {
+    signal.addEventListener("abort", wake, { once: true });
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        const seen = writes;
+        const ended = leaderGone;
+        const value = read();
+        if (value) return value;
+        if (ended)
+          throw new ChaosServerFailure({
+            code: "ENDED_BEFORE_WRITE",
+            pid: child?.pid,
+          });
+        while (writes === seen && !leaderGone && !signal.aborted)
+          await news.promise;
+      }
+    } finally {
+      signal.removeEventListener("abort", wake);
+    }
   }
 
   /** 사고 재현: 서버 프로세스만 강제로 끝내고 내장 DB와 프로바이더 프로세스는 남긴다. */
@@ -366,6 +410,7 @@ export function chaosServer({
     kill,
     stop,
     dispose,
+    readOnWrite,
     get info() {
       return info;
     },
@@ -533,6 +578,7 @@ async function runChild(configFile) {
     tokenDir: files.tokens,
     controlFile: files.control,
     brief: config.brief,
+    wrote: () => console.log(gateWroteLine),
   };
   const live =
     config.connection === "opencode"
