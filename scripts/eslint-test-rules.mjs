@@ -5537,8 +5537,8 @@ const noPlaywrightTimeoutOverride = {
       const name = held.find((each) => taken.has(each));
       const value = unwrapped(node);
       if (name === undefined || judged.has(value)) return;
-      // 형만 덧붙인 객체 글자가 Playwright 형을 그대로 받으면 그 객체에서 판정한다.
-      if (value.type === "ObjectExpression" && types.takenAt(value).has(name))
+      // 형만 덧붙인 식이 Playwright 형을 그대로 받으면 그 객체나 저마다의 값에서 판정한다.
+      if (judgedByParts.has(value.type) && types.takenAt(value).has(name))
         return;
       judged.add(value);
       judge(node, name, undefined);

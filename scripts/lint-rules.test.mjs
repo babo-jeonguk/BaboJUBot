@@ -5031,6 +5031,11 @@ const timeoutShapes = {
     ["given", "given", "given"],
     ["untiered", "untiered", "untiered"],
   ],
+  "options chosen between and given a type, once each": [
+    `type Click = NonNullable<Parameters<Locator["click"]>[0]>;\nconst raw = { timeout: 9_000 };\nawait box.click((process.env.CI ? { timeout: 9_000 } : {}) satisfies Click);\nawait box.click((process.env.CI ? raw : {}) as Click);\nawait box.click((process.env.CI ? { timeout: 9_000 } : {}) as { timeout?: number });\n`,
+    ["given", "given", "given"],
+    ["untiered", "untiered", "untiered"],
+  ],
   "a fixture slot and the limits of the browser": [
     `test.extend<{ slot: void }>({ slot: [async ({}, use) => use(), { timeout: 9_000 }] });\ntest.use({ actionTimeout: 1, navigationTimeout: 2 });\ntest.describe.configure({ timeout: 3 });\n`,
     ["given", "given", "given", "given"],
