@@ -1794,6 +1794,23 @@ test("test code may not ignore the error of process.kill", async () => {
       `try {\n  try {\n    process.kill(pid, "SIGKILL");\n  } catch (error) {\n    if (error.code !== "ESRCH") throw error;\n  }\n} catch {\n  /* ignore */\n}\n`,
       "signal",
     ],
+    // 물은 종류 밖의 실패도 정상으로 끝난다.
+    "a swallowed kill that only asks the code": [
+      `try {\n  process.kill(pid, "SIGKILL");\n} catch (error) {\n  if (error.code === "ESRCH") return;\n}\n`,
+      "signal",
+    ],
+    "a liveness check answering by the code without rethrowing": [
+      `function alive(pid) {\n  try {\n    process.kill(pid, 0);\n    return true;\n  } catch (error) {\n    if (error.code === "ESRCH") return false;\n    return true;\n  }\n}\n`,
+      "probe",
+    ],
+    "a kill rethrowing only one kind": [
+      `try {\n  process.kill(pid, "SIGKILL");\n} catch (error) {\n  if (error.code === "EPERM") throw error;\n}\n`,
+      "signal",
+    ],
+    "a kill replacing its error": [
+      `try {\n  process.kill(pid, "SIGKILL");\n} catch {\n  throw new Error("could not stop it");\n}\n`,
+      "signal",
+    ],
   };
   for (const [shape, [code, kind]] of Object.entries(shapes))
     for (const place of testPlaces)

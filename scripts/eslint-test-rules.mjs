@@ -1209,12 +1209,12 @@ const noSkippedCleanup = {
   },
 };
 
-function rethrows(handler) {
-  let found = false;
-  walkBody(handler.body, (node) => {
-    if (node.type === "ThrowStatement") found = true;
+function throwsOf(handler) {
+  const throws = [];
+  walkBody(handler, (node) => {
+    if (node.type === "ThrowStatement") throws.push(node);
   });
-  return found;
+  return throws;
 }
 
 function killsIn(block, sourceCode) {
@@ -1227,7 +1227,7 @@ function killsIn(block, sourceCode) {
     if (
       node.type === "TryStatement" &&
       node.handler &&
-      !rethrows(node.handler)
+      throwsOf(node.handler).length === 0
     ) {
       visit(node.handler);
       visit(node.finalizer);
@@ -1327,16 +1327,16 @@ const noIgnoredKillError = {
     schema: [],
     messages: {
       probe:
-        '신호 0의 실패를 오류 코드를 보지 않고 넘깁니다(로그만 남기고 넘겨도 같습니다). 권한 거부(EPERM)·I/O 오류까지 "프로세스가 끝났다"로 숨어, 남은 프로그램의 폴더를 지우거나 멈춤 확인이 일찍 통과합니다. processAlive(@babojubot/process/test-cleanup)를 쓰세요. "프로세스 없음"(ESRCH)만 끝난 것으로 보고 다른 실패는 pid·원인과 함께 던집니다.',
+        '신호 0의 실패를 넘기거나 원인 없이 바꿉니다(로그만 남기거나, 코드를 묻기만 하고 나머지를 다시 던지지 않아도 같습니다). 권한 거부(EPERM)·I/O 오류까지 "프로세스가 끝났다"로 숨어, 남은 프로그램의 폴더를 지우거나 멈춤 확인이 일찍 통과합니다. processAlive(@babojubot/process/test-cleanup)를 쓰세요. "프로세스 없음"(ESRCH)만 끝난 것으로 보고 다른 실패는 pid·원인과 함께 던집니다.',
       signal:
-        '끄는 신호의 실패를 오류 코드를 보지 않고 넘깁니다(로그만 남기고 넘겨도 같습니다). 권한 거부(EPERM) 같은 실패까지 "이미 끝났다"로 숨어 프로그램이 남습니다. killUnlessGone(@babojubot/process/test-cleanup)을 쓰세요. 이미 끝난 대상(ESRCH)만 넘어가고 다른 실패는 pid·신호·원인과 함께 던집니다.',
+        '끄는 신호의 실패를 넘기거나 원인 없이 바꿉니다(로그만 남기거나, 코드를 묻기만 하고 나머지를 다시 던지지 않아도 같습니다). 권한 거부(EPERM) 같은 실패까지 "이미 끝났다"로 숨어 프로그램이 남습니다. killUnlessGone(@babojubot/process/test-cleanup)을 쓰세요. 이미 끝난 대상(ESRCH)만 넘어가고 다른 실패는 pid·신호·원인과 함께 던집니다.',
     },
   },
   create(context) {
     const { sourceCode } = context;
     return {
       TryStatement(node) {
-        if (!node.handler || !ignoresError(node.handler, sourceCode)) return;
+        if (!node.handler || !handlerVerdict(node.handler, sourceCode)) return;
         const kills = killsIn(node.block, sourceCode);
         if (kills.length === 0) return;
         const probe = kills.some(
@@ -2704,11 +2704,7 @@ function losesCause(handler, throws, sourceCode) {
 function handlerVerdict(handler, sourceCode) {
   const block =
     handler.body.type === "BlockStatement" ? handler.body : undefined;
-  const throws = [];
-  if (block)
-    walkBody(block, (node) => {
-      if (node.type === "ThrowStatement") throws.push(node);
-    });
+  const throws = throwsOf(handler);
   if (throws.length > 0 && knownRethrow(handler, block, sourceCode))
     return losesCause(handler, throws, sourceCode) ? "replaced" : undefined;
   if (ignoresError(handler, sourceCode)) return "ignored";
