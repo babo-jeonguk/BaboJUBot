@@ -1632,6 +1632,20 @@ test("test code may not register a runner's cleanup hook", async () => {
     "a test extended in the same file": [
       `import { test as base } from "@playwright/test";\nconst settingsTest = base.extend({});\nsettingsTest.afterEach(clean);\n`,
     ],
+    // Vitest는 준비 hook이 돌려준 함수를 정리로 부른다.
+    "a cleanup a setup hook returns": [
+      `import { beforeEach } from "vitest";\nbeforeEach(() => () => server.close());\n`,
+    ],
+    "a cleanup an async setup hook returns after its work": [
+      `import { beforeAll } from "vitest";\nbeforeAll(async () => {\n  await server.listen();\n  return async () => {\n    await server.close();\n  };\n});\n`,
+    ],
+    "a cleanup a named setup returns on one path": [
+      `import { beforeEach } from "vitest";\nconst arm = () => {\n  if (ready) return undefined;\n  return () => server.close();\n};\nbeforeEach(arm);\n`,
+    ],
+    "the suite's own close returned before each test": [
+      `import { beforeEach } from "vitest";\nimport { runSuiteSetup } from "@babojubot/process/testing";\nbeforeEach(() => runSuiteSetup(async () => {}));\n`,
+      onDiskTypeScript,
+    ],
     // 등록을 도움 함수에 두어도, 그 함수가 받은 러너 문맥의 형으로 알아본다.
     "the context a node:test body receives": [
       `import { test } from "node:test";\ntest("closes", (t) => {\n  t.after(() => server.close());\n});\n`,
@@ -1743,7 +1757,9 @@ test("cleanup goes through the owner, and a fixture may try every step or chain 
     `owner.own(() => server.close(), "the server");\n`,
     `import { beforeEach } from "vitest";\nbeforeEach(() => owner.restore(() => double.reset(), "the double reset"));\n`,
     // 파일 전체의 자원: 준비가 돌려준 닫기를 러너가 끝에 부른다.
-    `import { beforeAll } from "vitest";\nbeforeAll(() => runSuiteSetup((owner) => share.prepare(owner)));\n`,
+    `import { beforeAll } from "vitest";\nimport { runSuiteSetup } from "@babojubot/process/testing";\nbeforeAll(() => runSuiteSetup((owner) => share.prepare(owner)));\n`,
+    // 함수가 아닌 값을 돌려주는 준비는 정리를 등록하지 않는다.
+    `import { beforeEach } from "vitest";\nbeforeEach(() => [1, 2].length);\n`,
     // 이름이 같은 다른 함수는 러너의 등록이 아니다.
     `const after = (run) => run();\nafter(() => server.close());\n`,
     `import { afterAll } from "./schedule.ts";\nafterAll(() => server.close());\n`,

@@ -880,6 +880,7 @@ const cleanupHookNames = new Set([
   "after",
   "onTestFinished",
 ]);
+const vitestSetupHooks = new Set(["beforeEach", "beforeAll"]);
 const runnerFile =
   /[\\/]node_modules[\\/](?:vitest|@vitest[\\/]runner|@types[\\/]node)[\\/]/;
 
@@ -1086,7 +1087,7 @@ const noSkippedCleanup = {
     schema: [],
     messages: {
       registration:
-        "러너의 정리 hook을 등록합니다. hook은 소유자의 정리와 차례·시한이 이어지지 않아, 소유자가 아직 쓰는 대역·환경을 먼저 되돌리거나 앞 hook이 실패한 뒤의 자원을 남깁니다. 자원과 끝의 확인은 시험의 소유자(testFolders·ownedTest)에 맡기고(`acquire`·`own`), 되돌리기는 beforeEach에서 소유자에 맨 먼저 맡기세요(`owner.restore`, 맨 나중에 돕니다). 파일 전체가 쓰는 자원은 `beforeAll(() => runSuiteSetup(…))`으로 준비하면 그것이 돌려준 닫기를 러너가 끝에 부릅니다.",
+        "러너의 정리 hook을 등록하거나 준비 hook이 정리할 함수를 돌려줍니다. 그 정리는 소유자의 정리와 차례·시한이 이어지지 않아, 소유자가 아직 쓰는 대역·환경을 먼저 되돌리거나 앞 hook이 실패한 뒤의 자원을 남깁니다. 자원과 끝의 확인은 시험의 소유자(testFolders·ownedTest)에 맡기고(`acquire`·`own`), 되돌리기는 beforeEach에서 소유자에 맨 먼저 맡기세요(`owner.restore`, 맨 나중에 돕니다). 파일 전체가 쓰는 자원은 `beforeAll(() => runSuiteSetup(…))`으로 준비하면 그것이 돌려준 닫기를 러너가 끝에 부릅니다.",
       skipped:
         "fixture가 `use` 뒤의 정리를 차례로 기다립니다. 앞 정리가 실패하면 거기서 끝나 뒤 자원(서버·listener·폴더)이 남습니다. 자원은 시험의 소유자로 얻거나, 서로 무관한 단계는 attemptAll(@babojubot/contracts)로 모두 시도하세요. 앞 단계가 끝나야 안전한 단계(프로그램을 끈 뒤 그 폴더 지우기)는 소유자 획득의 차례(늦게 얻은 것부터 놓음)에 맡기거나 attemptAll의 한 단계 안에 차례로 둡니다.",
       caught:
@@ -1115,6 +1116,31 @@ const noSkippedCleanup = {
         services.getTypeAtLocation(holder).getProperty(name)?.declarations ??
         [];
       return declared.some((each) => declaredIn(each, runnerFile));
+    }
+    /** Vitest는 준비 hook이 돌려준 함수를 정리로 부른다. 파일 전체의 소유자를 닫는 함수(`runSuiteSetup`)만 받는다. */
+    function returnsCleanup(hook, setup) {
+      if (!setup || setup.type === "SpreadElement") return false;
+      if (
+        hook === "beforeAll" &&
+        isFunction(setup) &&
+        setup.body.type === "CallExpression" &&
+        comesFrom(
+          sourceCode,
+          setup.body.callee,
+          "module:@babojubot/process/testing:runSuiteSetup"
+        )
+      )
+        return false;
+      const checker = services.program.getTypeChecker();
+      const returned = services
+        .getTypeAtLocation(setup)
+        .getCallSignatures()
+        .map((each) => checker.getAwaitedType(each.getReturnType()));
+      return returned.some((type) =>
+        (type?.isUnion() ? type.types : [type]).some(
+          (each) => each && each.getCallSignatures().length > 0
+        )
+      );
     }
     function addFixtures(call) {
       const [fixtureObject] = call.arguments;
@@ -1146,7 +1172,12 @@ const noSkippedCleanup = {
     return {
       CallExpression(call) {
         const made = originOf(sourceCode.getScope(call.callee), call.callee);
-        if (hookOf(made, cleanupHookNames) || contextHook(call.callee))
+        const setup = hookOf(made, vitestSetupHooks);
+        if (
+          hookOf(made, cleanupHookNames) ||
+          contextHook(call.callee) ||
+          (setup && returnsCleanup(setup, call.arguments[0]))
+        )
           context.report({ node: call, messageId: "registration" });
         if (
           made?.path.at(-1) === "extend" &&
