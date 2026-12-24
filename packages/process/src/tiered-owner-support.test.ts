@@ -2,6 +2,7 @@ import { ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { readdirSync } from "node:fs";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { assert, expect, expectTypeOf, it, vi } from "vitest";
@@ -2959,6 +2960,19 @@ it("does not release an acquisition that ended only after its confirmation gave 
       { cap: 1 }
     )
   );
+  const making = Promise.withResolvers<void>();
+  const lateFolder = outer.observe(
+    owner.acquire(
+      async () => {
+        await making.promise;
+        return mkdtemp(path.join(tmpdir(), "tiered-owner-late-"));
+      },
+      "remove folder",
+      "the late folder",
+      { cap: 1 }
+    ),
+    "the late folder"
+  );
   const slowStart = awaitedLater(
     owner.acquire(
       () => slow.promise,
@@ -2970,17 +2984,22 @@ it("does not release an acquisition that ended only after its confirmation gave 
   clock.advance(1);
   quick.resolve("the quick resource");
   expect(await late).toBe("the quick resource");
+  making.resolve();
+  // 정리가 남긴 폴더는 바깥 소유자가 넘겨받아 지운다.
+  const madeLate = await outer.wait(lateFolder, "TIERED_LATE_FOLDER");
+  outer.adopt(madeLate);
   slow.resolve("the slow resource");
+  const unconfirmed = failureOf(StageTimeout, {
+    budget: "stage",
+    stage: "ACQUISITION_END",
+    ms: 1,
+  });
   await expect(cleaning).rejects.toEqual(
-    failureOf(StageTimeout, {
-      budget: "stage",
-      stage: "ACQUISITION_END",
-      ms: 1,
-    })
+    failureOf(AggregateError, { errors: [unconfirmed, unconfirmed] })
   );
   expect(await slowStart).toBe("the slow resource");
   expect(released).not.toHaveBeenCalled();
-  expect(entryState(folder)).toBe("present");
+  expect([folder, madeLate].map(entryState)).toEqual(["present", "present"]);
 });
 
 // 기한이 지난 뒤에 거절한 놓기는 판정할 자리가 없다: 판정이 그 거절을 받아 끝난 것으로 바꾸면 기한 뒤의 실패가 사라진다.
