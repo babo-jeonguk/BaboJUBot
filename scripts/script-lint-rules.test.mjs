@@ -859,6 +859,17 @@ test("other modules reach runtime and the process package only through their lis
       `const { stagedCall } = await import("@babojubot/process/staged-call");\nvoid stagedCall;\n`,
       "outside",
     ],
+    // 소유자의 회차를 열고 닫는 것은 러너 어댑터 모듈의 일이다.
+    ...[
+      "apps/web/e2e/home.spec.ts",
+      "apps/server/test/lint-sample.test.ts",
+      "packages/db/src/client.test.ts",
+      "scripts/lint-sample.test.mjs",
+    ].map((place) => [
+      place,
+      `import { tieredRounds } from "@babojubot/process/test-runner-adapter";\nvoid tieredRounds;\n`,
+      "outside",
+    ]),
   ];
   for (const [place, code, messageId] of refused)
     assert.deepEqual(

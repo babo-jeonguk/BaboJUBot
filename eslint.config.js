@@ -219,7 +219,6 @@ const processTestBodyEntries = [
   ...processEntries.tests,
   "@babojubot/process/recovery",
   "@babojubot/process/owned-test",
-  "@babojubot/process/test-runner-adapter",
   "@babojubot/process/launcher-setup-node",
 ];
 
