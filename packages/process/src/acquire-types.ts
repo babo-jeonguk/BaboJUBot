@@ -10,9 +10,10 @@ declare const acquiring: unique symbol;
  */
 export type Acquiring<T> = { readonly [acquiring]: T };
 
-/** 시작이 돌려준 값의 형대로 획득이 주는 것: 소유자가 Promise로 등록하는 값(thenable)은 표로, 나머지는 그대로다. */
-export type Acquired<R> =
-  R extends PromiseLike<infer T> ? Acquiring<Awaited<T>> : R;
+/** 시작이 돌려준 값의 형대로 획득이 주는 것: 소유자가 Promise로 등록하는 값(부를 수 있는 `then`을 가진 값)은 표로, 나머지는 그대로다. */
+export type Acquired<R> = R extends { then: (...args: never[]) => unknown }
+  ? Acquiring<Awaited<R>>
+  : R;
 
 /**
  * 획득한 것의 놓기. 폴더는 함수 놓기로 지우지 않는다: 함수 놓기는 확인하지 못한 것이 있어도 돈다.

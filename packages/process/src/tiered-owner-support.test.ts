@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { attemptAll } from "@babojubot/contracts";
 import { assert, expect, expectTypeOf, it, vi } from "vitest";
+import type { Acquiring } from "./acquire-types.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { lineMatching, OutputLines } from "./ready-line-support.ts";
 import {
@@ -304,6 +305,22 @@ it("runs a step whose work gives back a re-running thenable only once", async ()
   const counted = { runs: 0 };
   const ran = await owner.step("TIERED_STEP", () => new RerunningWork(counted));
   expect({ ran, runs: counted.runs }).toEqual({ ran: 1, runs: 1 });
+  await finish("passed");
+});
+
+it("gives an acquisition for any value with a callable then, whatever that then returns", async () => {
+  const { owner, finish } = opened();
+  const rows = owner.acquire(
+    () => ({
+      then(fulfilled: (rows: number) => void) {
+        fulfilled(1);
+      },
+    }),
+    "ends by itself",
+    "a query"
+  );
+  expectTypeOf(rows).toEqualTypeOf<Acquiring<number>>();
+  expect(await owner.within(rows, "TIERED_ACQUIRED")).toBe(1);
   await finish("passed");
 });
 
