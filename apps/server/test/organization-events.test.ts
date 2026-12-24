@@ -1,7 +1,12 @@
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
-import { eventStreamPath, type Event } from "@babojubot/contracts";
+import {
+  combinedParts,
+  eventStreamPath,
+  type Event,
+} from "@babojubot/contracts";
 import {
   acquireListener,
   type Acquiring,
@@ -321,15 +326,70 @@ describe("reading an organization's state on its Events", () => {
     expect(order).toEqual(["read ended", "close answered", "reported"]);
   });
 
-  it("leaves a stream whose server does not answer the close to the tool that will end that server", async () => {
+  it.each([
+    { during: "between reads", read: async () => undefined },
+    {
+      during: "during a read",
+      read: async (signal: AbortSignal) => {
+        await once(signal, "abort");
+        signal.throwIfAborted();
+      },
+    },
+  ])(
+    "leaves a stream whose server does not answer the close to the tool that will end that server ($during)",
+    async ({ read }) => {
+      const server = await streamServer();
+      const clock = manualClock();
+      const stop = new AbortController();
+      const reason = new Error("the scene stopped");
+      const readEnded = owner.signal();
+      const reported = owner.observe(
+        organizationState(
+          { server: server.url, organizationId },
+          async (reading) => {
+            try {
+              return await read(reading);
+            } finally {
+              readEnded.fire();
+            }
+          },
+          { signal: stop.signal, timers: clock }
+        ).then(
+          () => "ended without a failure",
+          (failure: unknown) => failure
+        ),
+        "the tool's wait"
+      );
+      const peer = await server.peer(reported);
+      peer.send("ready");
+      await peer.delivered();
+      peer.socket.pause();
+      stop.abort(reason);
+      await owner.wait(readEnded.arrived, "ORGANIZATION_READ_ENDED", {
+        unless: reported,
+      });
+      clock.advance(endLimitMs);
+      expect(await owner.wait(reported, "ORGANIZATION_WAIT_ENDED")).toEqual(
+        failureOf(StreamLeftOpen, { organizationId, cause: reason })
+      );
+      expect(clock.scheduled()).toEqual([]);
+    }
+  );
+
+  it("tells of a read that failed together with the stream left open after it", async () => {
     const server = await streamServer();
     const clock = manualClock();
     const stop = new AbortController();
     const reason = new Error("the scene stopped");
+    const unreadable = new Error("the state could not be read");
+    const readEnded = owner.signal();
     const reported = owner.observe(
       organizationState(
         { server: server.url, organizationId },
-        async () => undefined,
+        async () => {
+          readEnded.fire();
+          throw unreadable;
+        },
         { signal: stop.signal, timers: clock }
       ).then(
         () => "ended without a failure",
@@ -338,14 +398,18 @@ describe("reading an organization's state on its Events", () => {
       "the tool's wait"
     );
     const peer = await server.peer(reported);
-    peer.send("ready");
-    await peer.delivered();
+    // 서버가 닫기를 읽지 않게 한 뒤 첫 읽기를 부른다.
     peer.socket.pause();
+    peer.send("ready");
+    await owner.wait(readEnded.arrived, "ORGANIZATION_READ_ENDED", {
+      unless: reported,
+    });
     stop.abort(reason);
     clock.advance(endLimitMs);
-    expect(await owner.wait(reported, "ORGANIZATION_WAIT_ENDED")).toEqual(
-      failureOf(StreamLeftOpen, { organizationId, cause: reason })
-    );
-    expect(clock.scheduled()).toEqual([]);
+    const failure = await owner.wait(reported, "ORGANIZATION_WAIT_ENDED");
+    expect(combinedParts(failure)).toEqual([
+      unreadable,
+      failureOf(StreamLeftOpen, { organizationId, cause: reason }),
+    ]);
   });
 });
