@@ -87,6 +87,10 @@ export const antigravityRelayProfile: RelayProfile = {
     secrets: [accessToken],
   }),
 };
+/** 프로그램은 실행 오류를 실패 종료로 알리지 않는다. 이 표시로 시작하는 메시지 하나와 end_turn만 보낸다. */
+const errorNoticeMark = "\n⚠ ";
+/** 1.5.8까지의 오류 메시지다. 그 뒤로는 메시지가 이유를 담는다. */
+const noticeWithoutReason = "Agent execution terminated due to error";
 /** 실제 로그인에는 없는 값이라 이 어댑터가 둔 파일을 알아본다. 이 시각이 멀어 agy가 갱신하지 않는다. */
 const relayExpiry = "2099-01-01T00:00:00Z";
 /** 갱신 값이 없다. 권한이 빈 것은 조직 폴더의 자리 표시다. */
@@ -422,8 +426,9 @@ export function createAntigravityProvider(options: {
           : null;
       let sequence = 0,
         sessionId: string | undefined,
-        prompting = false,
-        errored = false;
+        prompting = false;
+      /** 본 요청 뒤의 마지막 메시지. `errorNotice`는 그 메시지가 오류를 알릴 때만 있다. */
+      const lastMessage: { id?: unknown; errorNotice?: string } = {};
       const pending = new Map<
         number,
         {
@@ -491,14 +496,19 @@ export function createAntigravityProvider(options: {
             )
               return;
             const update = record(params.update);
-            // 실제 프로그램(1.5.4)은 실행 오류를 실패 종료로 알리지 않고 이 문구와 end_turn만 보낸다.
+            if (update.sessionUpdate !== "agent_message_chunk") return;
+            const text = String(record(update.content).text ?? "");
+            // 모델의 글 중간에 같은 표시가 있을 수 있으므로 메시지의 첫머리만 본다.
             if (
-              update.sessionUpdate === "agent_message_chunk" &&
-              String(record(update.content).text ?? "").includes(
-                "Agent execution terminated due to error"
-              )
-            )
-              errored = true;
+              update.messageId === undefined ||
+              update.messageId !== lastMessage.id
+            ) {
+              lastMessage.id = update.messageId;
+              lastMessage.errorNotice = text.startsWith(errorNoticeMark)
+                ? text
+                : undefined;
+            } else if (lastMessage.errorNotice !== undefined)
+              lastMessage.errorNotice += text;
           },
         })
       );
@@ -631,7 +641,12 @@ export function createAntigravityProvider(options: {
       if (grant?.failed.aborted) return { ...failure(relayFailure), usage };
       if (sessionError !== undefined && saysLoginProblem(sessionError))
         return { ...failure(), errorCode: "login_required" };
-      if (outcome?.stopReason === "end_turn" && !errored && sessionId)
+      const { errorNotice } = lastMessage;
+      if (
+        outcome?.stopReason === "end_turn" &&
+        errorNotice === undefined &&
+        sessionId
+      )
         return {
           stopReason: "completed",
           error: null,
@@ -644,8 +659,7 @@ export function createAntigravityProvider(options: {
         error: "프로바이더 실행이 실패했습니다.",
         usage,
       };
-      // 실행 오류의 자세한 이유는 프로그램의 기록 파일에만 있다(1.5.4).
-      if (errored && logFile) {
+      if (errorNotice?.includes(noticeWithoutReason) && logFile) {
         const log = await orIfMissing(
           () => readFile(logFile, "utf8"),
           hasErrorCode("ENOENT"),
@@ -653,7 +667,8 @@ export function createAntigravityProvider(options: {
         );
         if (saysLoginProblem(log.slice(-4096)))
           result.errorCode = "login_required";
-      }
+      } else if (saysLoginProblem(errorNotice))
+        result.errorCode = "login_required";
       return result;
     } catch (error) {
       // 감독 실행기를 쓸 수 없어 띄우지 않은 거절은 그 이유가 실행 시도의 실패 원인으로 보이도록 넘긴다.

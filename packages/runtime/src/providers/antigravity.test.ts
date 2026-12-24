@@ -25,7 +25,7 @@ const createAntigravityProvider = providers.owning(
 const rpc = (id: number, body: Record<string, unknown>) => ({
   frame: { jsonrpc: "2.0", id, ...body },
 });
-const update = (text: string) => ({
+const update = (text: string, messageId?: string) => ({
   frame: {
     jsonrpc: "2.0",
     method: "session/update",
@@ -34,6 +34,7 @@ const update = (text: string) => ({
       update: {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text },
+        messageId,
       },
     },
   },
@@ -185,8 +186,10 @@ it("reports a run without a login as needing one", async () => {
 });
 
 describe("a turn the program ends with its error notice", () => {
-  /** 실제 프로그램(1.5.4)은 실행 오류를 실패 종료로 알리지 않고 문구 한 줄과 end_turn만 보내며, 이유는 `--log-file`의 기록에만 남긴다. */
-  async function failing(log: string) {
+  /** 1.5.8까지의 문구다. 이유는 `--log-file`의 기록에만 남는다. */
+  const withoutReason = "\n⚠ Agent execution terminated due to error.\n";
+  /** 실제 프로그램은 실행 오류를 실패 종료로 알리지 않고 메시지 하나와 end_turn만 보낸다. */
+  async function failing(log: string, notice = withoutReason) {
     const root = await folders.within(
       folders.make("agy-acp-error-"),
       "AGY_ACP_FOLDER"
@@ -206,7 +209,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   else if (method === "session/new") out({ id, result: { sessionId: "saved" } });
   else if (method === "session/prompt") {
     if (at >= 0) appendFileSync(args[at + 1], ${JSON.stringify(log)} + "\\n");
-    out({ method: "session/update", params: { sessionId: "saved", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\\n⚠ Agent execution terminated due to error.\\n" } } } });
+    out({ method: "session/update", params: { sessionId: "saved", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(notice)} }, messageId: "step-1" } } });
     out({ id, result: { stopReason: "end_turn" } });
   }
 }`
@@ -258,6 +261,70 @@ for await (const line of createInterface({ input: process.stdin })) {
       usage: null,
       nextSession: null,
     });
+  });
+
+  it("does not take a number in the program's log for a refused login", async () => {
+    const result = await failing(
+      "W1224 17:22:21.962433     401 cache.go:303] Cache(peopleInfo): refresh failed",
+      "\n⚠ INTERNAL (code 500): refused\n"
+    );
+    expect(result.stopReason).toBe("failed");
+    expect(result.errorCode).toBeUndefined();
+  });
+});
+
+describe("an error notice that gives its reason", () => {
+  // 1.6.1이 상류의 실패마다 낸 문구다.
+  it.each([
+    ["\n⚠ INVALID_ARGUMENT (code 400): refused\n", undefined],
+    ["\n⚠ UNAUTHENTICATED (code 401): refused\n", "login_required"],
+    ["\n⚠ PERMISSION_DENIED (code 403): refused\n", undefined],
+    ["\n⚠ RESOURCE_EXHAUSTED (code 429): refused\n", undefined],
+    [
+      "\n⚠ There was a network issue connecting to the server, please try again.\n",
+      undefined,
+    ],
+  ])("fails the run on %j", async (notice, errorCode) => {
+    const { result } = await run([
+      ...opening,
+      prompt,
+      update("before ", "step-1"),
+      update(notice, "step-3"),
+      rpc(3, { result: { stopReason: "end_turn" } }),
+      { inputEnd: true },
+      { exit: 0 },
+    ]);
+    expect(result.stopReason).toBe("failed");
+    expect(result.errorCode).toBe(errorCode);
+    expect(result.nextSession).toBeNull();
+  });
+
+  it.each([
+    [
+      "the model writes the same mark inside its answer",
+      [
+        update("Done.", "step-1"),
+        update("\n⚠ Two tests were skipped.\n", "step-1"),
+      ],
+    ],
+    [
+      "the program goes on with another message",
+      [
+        update("\n⚠ INTERNAL (code 500): refused\n", "step-1"),
+        update("Done.", "step-3"),
+      ],
+    ],
+  ])("completes the run when %s", async (_, messages) => {
+    const { result } = await run([
+      ...opening,
+      prompt,
+      ...messages,
+      rpc(3, { result: { stopReason: "end_turn" } }),
+      { inputEnd: true },
+      { exit: 0 },
+    ]);
+    expect(result.stopReason).toBe("completed");
+    expect(result.nextSession?.id).toBe("saved");
   });
 });
 
