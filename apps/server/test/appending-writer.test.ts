@@ -5,7 +5,6 @@ import {
   stageTierMs,
   StageTimeout,
   stagesOf,
-  testedRoundsOn,
 } from "@babojubot/process/test-support";
 import {
   awaitedLater,
@@ -14,10 +13,10 @@ import {
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
 import {
-  cleanupOn,
   fakeClock,
   neverAborted,
   outcomeAfterDrain,
+  testedRound,
 } from "./support.ts";
 import { keepAppending } from "./appending-writer.ts";
 
@@ -75,30 +74,30 @@ it("waits for an append already in progress before it reports stopped", async ()
 });
 
 it("reports a failed append once it has stopped instead of leaving it unhandled", async () => {
-  const rounds = testedRoundsOn(owner, realClock, "quick");
+  const round = testedRound(owner, realClock, "quick");
   const refused = new Error("ENOENT");
-  const held = heldAppend(rounds.owner, refused);
-  const writer = await rounds.owner.within(
-    keepAppending(rounds.owner, "run.log", "더\n", { append: held.append }),
+  const held = heldAppend(round.owner, refused);
+  const writer = await round.owner.within(
+    keepAppending(round.owner, "run.log", "더\n", { append: held.append }),
     "APPEND_WRITER"
   );
   await held.arrived();
   held.release();
-  await expect(rounds.owner.end(writer)).rejects.toBe(refused);
-  await expect(rounds.finish("passed")).rejects.toBe(refused);
+  await expect(round.owner.end(writer)).rejects.toBe(refused);
+  await expect(round.cleanup("passed")()).rejects.toBe(refused);
 });
 
 it("fails by name when an append in progress never finishes", async () => {
   const clock = manualClock();
-  const rounds = testedRoundsOn(owner, clock, "quick");
+  const round = testedRound(owner, clock, "quick");
   const held = heldAppend(owner);
-  const writer = await rounds.owner.within(
-    keepAppending(rounds.owner, "run.log", "더\n", { append: held.append }),
+  const writer = await round.owner.within(
+    keepAppending(round.owner, "run.log", "더\n", { append: held.append }),
     "APPEND_WRITER"
   );
   await held.arrived();
   // 얻은 값을 넘기면 멈춤은 획득을 다시 기다리지 않아, 이 시계에 걸리는 step 타이머는 놓기 상한 하나다.
-  const stopping = awaitedLater(rounds.owner.end(writer));
+  const stopping = awaitedLater(round.owner.end(writer));
   await owner.step("APPEND_RELEASE_SCHEDULED", () =>
     clock.whenScheduled(stageTierMs.step)
   );
@@ -122,7 +121,7 @@ it("fails by name when an append in progress never finishes", async () => {
   });
   held.release();
   // 끝을 확인하지 못한 놓기는 정리도 같은 실패로 닫는다.
-  await expect(cleanupOn(owner, rounds, "passed")()).rejects.toBe(caught);
+  await expect(round.cleanup("passed")()).rejects.toBe(caught);
 });
 
 it("does not start the next append before the one in progress has finished", async () => {
@@ -145,14 +144,14 @@ it("waits for the append in progress when the cleanup stops the writer", async (
   fakeClock(owner);
   const held = heldAppend(owner);
   // 놓기 상한은 수동 시계로 잰다: 가짜 timer를 앞당겨도 그 상한은 오지 않는다.
-  const rounds = testedRoundsOn(owner, manualClock(), "quick");
-  await rounds.owner.within(
-    keepAppending(rounds.owner, "run.log", "더\n", { append: held.append }),
+  const round = testedRound(owner, manualClock(), "quick");
+  await round.owner.within(
+    keepAppending(round.owner, "run.log", "더\n", { append: held.append }),
     "APPEND_WRITER"
   );
   await vi.advanceTimersByTimeAsync(1);
   await held.arrived();
-  const cleanup = cleanupOn(owner, rounds, "passed")();
+  const cleanup = round.cleanup("passed")();
   expect(await outcomeAfterDrain(cleanup)).toBe("pending");
   held.release();
   await cleanup;

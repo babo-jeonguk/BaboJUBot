@@ -12,7 +12,6 @@ import {
   manualClock,
   stageTierMs,
   StageTimeout,
-  testedRoundsOn,
 } from "@babojubot/process/test-support";
 import {
   failureOf,
@@ -49,10 +48,10 @@ import { jsonBodyLimitBytes } from "../src/app.ts";
 
 import { goal, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import {
-  cleanupOn,
   readinessResettled,
   serveTest,
   type ServedTest,
+  testedRound,
 } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -702,8 +701,8 @@ const readinessFields = ({
 
 describe("the doubles' work record", () => {
   it("fails the test with the cause when a double's request fails on its own, but not when the product's signal stopped it", async () => {
-    const rounds = testedRoundsOn(owner, realClock, "process");
-    const { works } = doubleParts(rounds.owner);
+    const round = testedRound(owner, realClock, "process");
+    const { works } = doubleParts(round.owner);
     const missing = path.join(
       os.tmpdir(),
       `babojubot-missing-${crypto.randomUUID()}`,
@@ -722,15 +721,15 @@ describe("the doubles' work record", () => {
     );
     product.abort(new Error("the product stopped the double"));
     await expect(stopped).rejects.toBe(product.signal.reason);
-    await expect(rounds.finish("passed")).rejects.toBe(failed);
+    await expect(round.cleanup("passed")()).rejects.toBe(failed);
   });
 });
 
 describe("the doubles' work record at its deadline", () => {
   it("reports a double's own failure together with the deadline of another double's work that did not end", async () => {
     const clock = manualClock();
-    const rounds = testedRoundsOn(owner, clock, "process");
-    const { works } = doubleParts(rounds.owner);
+    const round = testedRound(owner, clock, "process");
+    const { works } = doubleParts(round.owner);
     const late = Promise.withResolvers<void>();
     // 남긴 일은 단언이 실패해도 바깥 소유자의 정리가 먼저 푼다.
     owner.atClose(() => late.resolve());
@@ -739,7 +738,7 @@ describe("the doubles' work record at its deadline", () => {
     await expect(
       works.run(neverAborted, () => Promise.reject(failure))
     ).rejects.toBe(failure);
-    const cleaned = cleanupOn(owner, rounds, "passed");
+    const cleaned = round.cleanup("passed");
     // 놓기가 일을 기다리기 시작한 뒤, 그 단계의 기한 타이머만 걸려 있을 때 시간을 돌린다.
     await owner.step("ISOLATION_TIMER_SCHEDULED", async () => {
       await works.waiting;

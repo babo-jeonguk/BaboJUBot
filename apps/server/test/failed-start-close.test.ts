@@ -88,14 +88,14 @@ async function failingStart(
  * 것뿐임을 확인한 뒤에만 폴더를 이 파일의 소유자에 맡긴다(`owner.adopt`).
  */
 async function keptFailingStart(options: Parameters<typeof failingStart>[0]) {
-  const { rounds, driven, dataDir } = await drivenWorkspace(
+  const { driven, dataDir, cleanup } = await drivenWorkspace(
     owner,
     realClock,
     "process",
     "babojubot-failed-start-"
   );
   return {
-    rounds,
+    cleanup,
     dataDir,
     refused: (await failingStart(options, { resources: driven, dataDir }))
       .refused,
@@ -117,7 +117,7 @@ it("stops what it opened before rejecting with the start error once its start fa
 it("rejects with the start error and the stop failure together when stopping what it opened fails", async () => {
   const closeRefused = new Error("the channel did not close");
   const channel = refusingChannel(() => Promise.reject(closeRefused));
-  const { rounds, refused, dataDir } = await keptFailingStart({
+  const { cleanup, refused, dataDir } = await keptFailingStart({
     notificationChannels: [channel],
   });
   const failure = await refused;
@@ -128,7 +128,7 @@ it("rejects with the start error and the stop failure together when stopping wha
     })
   );
   expect(channel.closes).toBe(1);
-  await expect(rounds.finish("passed")).rejects.toEqual(
+  await expect(cleanup("passed")()).rejects.toEqual(
     failureOf(TestResourceFailure, {
       detail: {
         code: "END_UNCONFIRMED",
@@ -153,7 +153,7 @@ it("rejects with the start error and the stop failure together when stopping wha
 });
 
 it("rejects with the start error and leaves its end unconfirmed when the start failed before listening", async () => {
-  const { rounds, refused, dataDir } = await keptFailingStart({
+  const { cleanup, refused, dataDir } = await keptFailingStart({
     notificationChannels: [refusingChannel(), refusingChannel()],
   });
   const startFailure = await refused;
@@ -162,7 +162,7 @@ it("rejects with the start error and leaves its end unconfirmed when the start f
       detail: { code: "NOTIFICATION_CHANNEL_COUNT", count: 2 },
     })
   );
-  await expect(rounds.finish("passed")).rejects.toEqual(
+  await expect(cleanup("passed")()).rejects.toEqual(
     failureOf(TestResourceFailure, {
       detail: {
         code: "END_UNCONFIRMED",

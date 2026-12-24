@@ -40,17 +40,14 @@ import { attemptAll, settled } from "@babojubot/contracts";
 import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { failureOf, testFolders } from "@babojubot/process/testing";
-import {
-  entryState,
-  manualClock,
-  testedRoundsOn,
-} from "@babojubot/process/test-support";
+import { entryState, manualClock } from "@babojubot/process/test-support";
 import {
   awaitedLater,
   lifelineHolder,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
 import { bodyTierMs, stageTierMs } from "@babojubot/process/test-tiers";
+import { testedRound } from "./support.ts";
 import { testRunFolder } from "@babojubot/process/run-folder";
 
 const owner = testFolders({ tier: "system" });
@@ -1404,8 +1401,7 @@ describe("scene server cleanup", () => {
    * worker가 끝난 뒤 시험 cluster의 정리가 지운다. 가짜 서버라 놓기는 기본 단계 상한이다.
    */
   const testedScene = async (dispose) => {
-    const rounds = testedRoundsOn(owner, realClock, "quick");
-    const tested = rounds.owner;
+    const { owner: tested, cleanup } = testedRound(owner, realClock, "quick");
     const harnessDir = await tested.within(
       tested.make("chaos-cleanup-harness-", testRunFolder()),
       "CHAOS_FOLDER"
@@ -1418,42 +1414,40 @@ describe("scene server cleanup", () => {
       acquireSceneServer(tested, home, () => ({ dispose }), stageTierMs.step),
       "CHAOS_SCENE_SERVER"
     );
-    return { rounds, harnessDir, home };
+    return { cleanup, harnessDir, home };
   };
 
   it("fails the cleanup and keeps the folders when the scene server did not confirm its home's removal", async () => {
-    const { rounds, harnessDir, home } = await testedScene(async () => ({
+    const { cleanup, harnessDir, home } = await testedScene(async () => ({
       home: /** @type {FolderEnd} */ ("unconfirmed"),
     }));
-    expect(await rounds.settle()).toEqual([
+    await expect(cleanup("passed")()).rejects.toEqual(
       failureOf(SceneHomeFailure, {
         detail: { code: "HOME_NOT_REMOVED", home, end: "unconfirmed" },
-      }),
-    ]);
+      })
+    );
     expect(entryState(harnessDir)).toBe("present");
   });
 
   it("fails the cleanup with the dispose failure and keeps the folders when dispose itself fails", async () => {
     const disposeFailure = new Error("the scene server did not stop");
-    const { rounds, harnessDir } = await testedScene(() =>
+    const { cleanup, harnessDir } = await testedScene(() =>
       Promise.reject(disposeFailure)
     );
-    const failures = await rounds.settle();
-    expect(failures).toHaveLength(1);
-    expect(failures[0]).toBe(disposeFailure);
+    await expect(cleanup("passed")()).rejects.toBe(disposeFailure);
     expect(entryState(harnessDir)).toBe("present");
   });
 
   it("removes the folders once the scene server removed its home", async () => {
     /** @type {string | undefined} */
     let removed;
-    const { rounds, harnessDir, home } = await testedScene(async () => {
+    const { cleanup, harnessDir, home } = await testedScene(async () => {
       if (removed === undefined) throw new Error("the home was not made");
       await removeFolderWithin(removed);
       return { home: /** @type {FolderEnd} */ ("removed") };
     });
     removed = home;
-    expect(await rounds.settle()).toEqual([]);
+    await cleanup("passed")();
     expect(entryState(harnessDir)).toBe("absent");
   });
 });

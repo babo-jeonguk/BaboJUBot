@@ -14,7 +14,7 @@ import { expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import { stopRequest } from "../src/stop-request.ts";
 import { waitForPostmaster } from "./postmaster.ts";
-import { ChildOutputEnded, cleanupOn, serverCalls } from "./support.ts";
+import { ChildOutputEnded, serverCalls, testedRound } from "./support.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { psField, realClock, TimeoutFailure } from "@babojubot/process";
 import {
@@ -23,7 +23,6 @@ import {
   reportedPid,
   StageTimeout,
   stageTierMs,
-  testedRoundsOn,
 } from "@babojubot/process/test-support";
 import {
   acquireListener,
@@ -200,10 +199,10 @@ posix(
     }, "the stray's group to empty");
     const lifelines = await acquireLifelines(owner);
     const clock = manualClock();
-    const rounds = testedRoundsOn(owner, clock, "quick");
+    const round = testedRound(owner, clock, "quick");
     const emptying = owner.signal();
     const leader = ownGroupLeader(
-      rounds.owner,
+      round.owner,
       process.execPath,
       [
         "-e",
@@ -220,7 +219,7 @@ posix(
     );
     await lifelines.connected("stray");
     await owner.wait(leaderEnded, "MAIN_CHILD_EXIT");
-    const cleaned = cleanupOn(owner, rounds, "passed");
+    const cleaned = round.cleanup("passed");
     // 그룹 단계가 기다리기 시작한 뒤에는 리더 단계의 기한이 이미 지워졌다. 남은 단계 기한은 그룹 단계의 것이다.
     await owner.wait(emptying.arrived, "MAIN_GROUP_EMPTYING");
     await owner.step("MAIN_GROUP_TIMER_SCHEDULED", () =>
