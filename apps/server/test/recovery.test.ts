@@ -26,6 +26,7 @@ import {
   lockWaiting,
 } from "@babojubot/db/testing";
 import {
+  createFakeProviders,
   createScriptedRuntime,
   defaultScriptSelector,
   leadReplyScript,
@@ -740,6 +741,33 @@ it("fails a drain with the agents whose wakes this server cannot handle", async 
   );
 });
 
+it("drains the wakes another agent's run saved while the drain was handling the first ones", async () => {
+  const runtime = countingRuntime();
+  // 만들기를 DB에 바로 저장해, 촉진된 적 없는 깨우기를 남긴다. 실행이 끝나면 제품이 같은 프로바이더의 깨우기를 촉진하므로 둘은 프로바이더가 다르다.
+  const first = unkickedCreation(1, "fake");
+  const later = unkickedCreation(2, "fake-2");
+  const adapter: RuntimeAdapter = {
+    ...runtime.adapter,
+    execute: async (request, control) => {
+      if (request.identity.agentId === first.agents[0]!.id)
+        await insertOrganizationCreation(t.db, later);
+      return runtime.adapter.execute(request, control);
+    },
+  };
+  const t = await serveTest(owner, {
+    providers: createFakeProviders(2).map((provider) => ({
+      ...provider,
+      adapter,
+    })),
+  });
+  await statement(() => insertOrganizationCreation(t.db, first));
+  await t.drain();
+  expect(runtime.executions()).toEqual([
+    first.agents[0]!.id,
+    later.agents[0]!.id,
+  ]);
+});
+
 describe("server start recovery barrier", () => {
   it("starts no run and publishes nothing until every interrupted run is saved, then publishes the ends before any run starts", async () => {
     const data = await testData();
@@ -879,20 +907,24 @@ describe("server start recovery barrier", () => {
   }
 });
 
+const source = { newId: randomUUID, now: () => new Date() };
+
+const unkickedCreation = (index: number, provider = "fake") =>
+  planOrganizationCreation(
+    {
+      name: `복구 장벽 ${index}`,
+      goal: "목표",
+      lead: { provider, model: null },
+    },
+    { files: [] },
+    source
+  );
+
 /** 조직 `count`개를 만들고 각 Lead의 생성 깨우기를 실행 중인 실행 시도로 남긴다. 서버가 멈춰 남긴 실행 시도와 같다. */
 async function leftRunning(db: Database, count: number) {
-  const source = { newId: randomUUID, now: () => new Date() };
   const left = [];
   for (let i = 0; i < count; i++) {
-    const creation = planOrganizationCreation(
-      {
-        name: `복구 장벽 ${i}`,
-        goal: "목표",
-        lead: { provider: "fake", model: null },
-      },
-      { files: [] },
-      source
-    );
+    const creation = unkickedCreation(i);
     await insertOrganizationCreation(db, creation);
     const lead = creation.agents[0]!;
     const claimed = await claimNextRun(db, lead.id, {

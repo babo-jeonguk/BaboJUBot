@@ -217,15 +217,20 @@ export class RunDispatcher {
     await this.#handling.settled(agentId);
   }
 
-  /** 테스트 helper. 남은 깨우기는 한 번 더 촉진하고, 그 처리가 끝나도 남으면 이 서버가 처리할 수 없는 것이라 실패한다. */
+  /** 테스트 helper. 남은 깨우기의 에이전트를 한 번씩 촉진하고, 그 처리가 끝나도 남으면 이 서버가 처리할 수 없는 것이라 실패한다. */
   async drain(): Promise<void> {
-    const left = async () => {
+    const kicked = new Set<string>();
+    for (;;) {
       await this.#handling.settledAll();
-      return listAgentsWithPendingWakes(this.#db);
-    };
-    for (const agentId of await left()) this.kick(agentId);
-    const agentIds = await left();
-    if (agentIds.length > 0 && !this.#closed) throw new WakesLeft(agentIds);
+      const agentIds = await listAgentsWithPendingWakes(this.#db);
+      if (agentIds.length === 0 || this.#closed) return;
+      const unhandled = agentIds.filter((agentId) => kicked.has(agentId));
+      if (unhandled.length > 0) throw new WakesLeft(unhandled);
+      for (const agentId of agentIds) {
+        kicked.add(agentId);
+        this.kick(agentId);
+      }
+    }
   }
 
   /** 취소로 돌아온 실행 시도는 `server_restart`로 끝나고 그 깨우기는 다음 서버 시작 때 처리된다. */
