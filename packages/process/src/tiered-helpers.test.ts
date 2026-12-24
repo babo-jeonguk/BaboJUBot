@@ -48,6 +48,8 @@ declare module "./within-support.ts" {
     TIERED_HELPERS_ASKED: Record<string, never>;
     /** 기대한 실행의 거절을 받기까지. */
     TIERED_HELPERS_RUN_REFUSED: Record<string, never>;
+    /** 신호를 받지 않는 실행의 결과. */
+    TIERED_HELPERS_RUN_ENDED: Record<string, never>;
     /** 실행이 본문 몰래 거절했다는 신호를 기다리는 단계. */
     TIERED_HELPERS_RUN_THROWN: Record<string, never>;
     /** 실제 생명선 서버가 듣기 시작하기까지. */
@@ -269,6 +271,21 @@ it("owns a call that takes no signal without a cancel, and fails the cleanup of 
       }),
     }),
   ]);
+});
+
+// 신호를 받지 않는 호출의 형은 기본값 있는 콜백도 받는다: 인자를 넘기면 기본값 대신 그 인자가 온다.
+it("calls a run that takes no signal without an argument", async () => {
+  const rounds = opened(realMonotonicClock);
+  const run = acquireRun(
+    rounds.owner,
+    async (label = "the default") => label,
+    "a call with a default argument",
+    {}
+  );
+  expect(await rounds.owner.within(run, "TIERED_HELPERS_RUN_ENDED")).toBe(
+    "the default"
+  );
+  await rounds.finish("passed");
 });
 
 it("runs a program tree through a tiered owner and returns its end and what it printed", async () => {

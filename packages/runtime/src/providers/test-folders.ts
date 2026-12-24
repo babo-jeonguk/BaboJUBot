@@ -170,7 +170,7 @@ function tieredFace(folders: TieredOwner): OwnerFace {
       }),
     held: (start, release, what, releaseMs) =>
       folders.acquire(
-        start,
+        () => start(),
         (value, deadline) => release(value, waiting(deadline)),
         what,
         { releaseCap: releaseMs }

@@ -10,7 +10,6 @@ import { hasErrorCode } from "@babojubot/contracts";
 import type { TieredLifelineWatch } from "./lifeline-support.ts";
 import type { Acquiring } from "./acquire-types.ts";
 import { arrivalsFor } from "./lifeline-arrivals.ts";
-import { neverAborted } from "./resource-owner-support.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
@@ -26,7 +25,7 @@ import {
 import { treeRunEndMs, type TreeLaunch } from "./supervised.ts";
 import { reportAfter } from "./test-tiers.ts";
 
-export { neverAborted };
+export { neverAborted } from "./resource-owner-support.ts";
 export type { Acquiring, Observation } from "./acquire-types.ts";
 export type { TieredOwner } from "./tiered-owner-support.ts";
 export type { StageDeadline } from "./within-support.ts";
@@ -266,6 +265,23 @@ type RunOptions = {
   cap?: number;
   endConfirmedBy?: (deadline: StageDeadline) => Promise<unknown>;
 };
+type CancellableRun<T> = readonly [
+  owner: RunOwner,
+  run: (signal: AbortSignal) => Promise<T>,
+  what: string,
+  options: RunOptions & { endMs: number },
+];
+type PlainRun<T> = readonly [
+  owner: RunOwner,
+  run: () => Promise<T>,
+  what: string,
+  options: RunOptions & { endMs?: never },
+];
+
+/** 취소의 끝 상한을 준 실행만 신호를 받는다. 옵션과 콜백을 함께 가른다. */
+const cancellableRun = <T>(
+  args: CancellableRun<T> | PlainRun<T>
+): args is CancellableRun<T> => args[3].endMs !== undefined;
 
 /** 실행의 거절을 받은 끝 확인 단계가 없으면 정리가 그 끝을 확인하지 못한 것으로 정한다. */
 const runStartJudgement =
@@ -300,22 +316,23 @@ export function acquireRun<T>(
   options: RunOptions & { endMs?: never }
 ): Acquiring<T>;
 export function acquireRun<T>(
-  owner: RunOwner,
-  run: (signal: AbortSignal) => Promise<T>,
-  what: string,
-  { cap, endConfirmedBy, endMs }: RunOptions & { endMs?: number }
+  ...args: CancellableRun<T> | PlainRun<T>
 ): Acquiring<T> {
+  const [owner, , what, { cap, endConfirmedBy }] = args;
   // 끝을 확인하는 단계는 실행보다 먼저 같은 소유자에 맡긴다: 정리의 첫 단계가 실행의 끝을 확인한 뒤에 돈다.
   if (endConfirmedBy) owner.own(endConfirmedBy, `the end of ${what}`);
   const failedStart = runStartJudgement(what, endConfirmedBy !== undefined);
-  if (endMs === undefined)
-    return owner.acquire(() => run(neverAborted), "ends by itself", what, {
+  if (cancellableRun(args)) {
+    const [, run, , { endMs }] = args;
+    return owner.acquire(run, "ends by itself", what, {
       cap,
+      cancel: { endMs },
       failedStart,
     });
-  return owner.acquire(run, "ends by itself", what, {
+  }
+  const [, call] = args;
+  return owner.acquire(() => call(), "ends by itself", what, {
     cap,
-    cancel: { endMs },
     failedStart,
   });
 }
