@@ -72,6 +72,7 @@ import {
   ownedTreeRun,
 } from "@babojubot/process/test-cleanup";
 import {
+  entryState,
   insideFolder,
   manualClock,
   probeEnvironment,
@@ -365,6 +366,16 @@ beforeEach(() => {
     vi.unstubAllEnvs();
   }, "the doubles' reset");
 });
+
+/** 시험이 직접 하는 파일 일 하나. 끝나지 않으면 부른 줄에서 실패하고, 정리는 그 일이 끝난 뒤에 폴더를 지운다. */
+const io = <T>(work: () => Promise<T>) => folders.step("CONTAINER_IO", work);
+const readText = (file: string) => io(() => readFile(file, "utf8"));
+/** 없는 상위 폴더까지 만들고 파일을 둔다. */
+const putFixtureFile = (file: string, contents: string, mode?: number) =>
+  io(async () => {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, contents, mode === undefined ? {} : { mode });
+  });
 
 type Call = {
   args: string[];
@@ -1701,13 +1712,10 @@ describe.skipIf(process.platform === "win32")(
 
     it("lets the program reach the model only through the relay, which puts the connection's login in place of the run's grant", async () => {
       const env = await setup(relayProgram);
-      await mkdir(path.join(env.root, "providers/claude"), {
-        recursive: true,
-      });
-      await writeFile(
+      await putFixtureFile(
         path.join(env.root, "providers/claude/setup-token"),
         "synthetic-login",
-        { mode: 0o600 }
+        0o600
       );
       vi.stubEnv("ANTHROPIC_API_KEY", "api-key-secret");
       vi.stubEnv("BABOJUBOT_CLAUDE_PASS_ENV", "ANTHROPIC_API_KEY");
@@ -1874,11 +1882,9 @@ describe.skipIf(process.platform === "win32")(
     ) {
       const env = await setup({ codex: program });
       const loginFolder = path.join(env.root, "providers/codex/login");
-      await mkdir(loginFolder, { recursive: true });
+      await io(() => mkdir(loginFolder, { recursive: true }));
       if (login !== null)
-        await writeFile(path.join(loginFolder, "auth.json"), login, {
-          mode: 0o600,
-        });
+        await putFixtureFile(path.join(loginFolder, "auth.json"), login, 0o600);
       let provider!: ReturnType<typeof createCodexProvider>;
       const network = await relayed("codex", (upstream) => {
         provider = providerOwnership(folders).owning(
@@ -1915,7 +1921,7 @@ describe.skipIf(process.platform === "win32")(
       };
       /** 프로그램들이 본 로그인·인수·갱신 주소(실행 시도마다 한 줄). */
       const seenAll = async () =>
-        (await readFile(path.join(organization, "seen-auth.jsonl"), "utf8"))
+        (await readText(path.join(organization, "seen-auth.jsonl")))
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line) as Seen);
@@ -1970,8 +1976,8 @@ describe.skipIf(process.platform === "win32")(
       expect(mount).toMatch(/,readonly$/);
       const source = /source=([^,]+)/.exec(mount!)![1]!;
       expect(source).not.toContain(t.organization);
-      await expect(stat(source)).rejects.toSatisfy(hasErrorCode("ENOENT"));
-      expect(await readFile(loginAt, "utf8")).not.toContain(grant);
+      expect(entryState(source)).toBe("absent");
+      expect(await readText(loginAt)).not.toContain(grant);
       // 실행 시도가 끝나면 권한을 거둔다.
       expect(
         await relayAnswer(`${relayBase}/responses`, {
@@ -2006,9 +2012,7 @@ describe.skipIf(process.platform === "win32")(
         const mount = valuesOf(run.args, "--mount").find((spec) =>
           spec.includes(`target=${path.join(t.organization, "auth.json")},`)
         );
-        await expect(
-          stat(/source=([^,]+)/.exec(mount!)![1]!)
-        ).rejects.toSatisfy(hasErrorCode("ENOENT"));
+        expect(entryState(/source=([^,]+)/.exec(mount!)![1]!)).toBe("absent");
         const grant = (await t.seen()).login.tokens.access_token!;
         expect(
           await relayAnswer(`${t.network.tools}/api/relay/codex/responses`, {
@@ -2046,21 +2050,23 @@ describe.skipIf(process.platform === "win32")(
       const t = await codexSetup();
 
       const original = path.join(t.loginFolder, "auth.json");
-      const before = await readFile(original, "utf8");
-      await mkdir(t.organization, { recursive: true });
-      await symlink(original, path.join(t.organization, "auth.json"));
+      const before = await readText(original);
+      await io(async () => {
+        await mkdir(t.organization, { recursive: true });
+        await symlink(original, path.join(t.organization, "auth.json"));
+      });
       const first = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(first.stopReason).toBe("completed");
-      expect(await readFile(original, "utf8")).toBe(before);
+      expect(await readText(original)).toBe(before);
       const second = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(second.stopReason).toBe("completed");
-      expect(await readFile(original, "utf8")).toBe(before);
+      expect(await readText(original)).toBe(before);
       expect(t.network.urls).toHaveLength(2);
     });
 
@@ -2091,7 +2097,7 @@ describe.skipIf(process.platform === "win32")(
       const t = await codexSetup();
 
       const original = path.join(t.loginFolder, "auth.json");
-      const before = await readFile(original, "utf8");
+      const before = await readText(original);
       expect(
         (
           await folders.within(
@@ -2110,10 +2116,10 @@ describe.skipIf(process.platform === "win32")(
           )
         ).stopReason
       ).toBe("completed");
-      expect(await readFile(original, "utf8")).toBe(before);
-      expect(
-        await readFile(path.join(t.organization, "auth.json"), "utf8")
-      ).toBe(before);
+      expect(await readText(original)).toBe(before);
+      expect(await readText(path.join(t.organization, "auth.json"))).toBe(
+        before
+      );
     });
 
     /** Codex의 접근 토큰처럼 만료 시각이 든 JWT 모양 값. */
@@ -2134,15 +2140,11 @@ describe.skipIf(process.platform === "win32")(
       limits?: Pick<CodexOptions, "timeouts" | "clock">
     ) {
       const points = fixturePoints.scene();
-      const log = path.join(
-        await realpath(
-          await folders.within(
-            folders.make("babojubot-refresh-"),
-            "CONTAINER_FOLDER"
-          )
-        ),
-        "refreshes.log"
+      const made = await folders.within(
+        folders.make("babojubot-refresh-"),
+        "CONTAINER_FOLDER"
       );
+      const log = path.join(await io(() => realpath(made)), "refreshes.log");
       const t = await codexSetup(
         expiringLogin(),
         [
@@ -2157,10 +2159,8 @@ describe.skipIf(process.platform === "win32")(
       // 처음 갱신 전에는 기록 파일이 없다.
       const refreshes = async () =>
         (
-          await orIfMissing(
-            () => readFile(log, "utf8"),
-            hasErrorCode("ENOENT"),
-            ""
+          await io(() =>
+            orIfMissing(() => readFile(log, "utf8"), hasErrorCode("ENOENT"), "")
           )
         )
           .split("\n")
@@ -2178,7 +2178,7 @@ describe.skipIf(process.platform === "win32")(
       expect(result.stopReason).toBe("completed");
       expect(await t.refreshes()).toBe(1);
       const login = JSON.parse(
-        await readFile(path.join(t.loginFolder, "auth.json"), "utf8")
+        await readText(path.join(t.loginFolder, "auth.json"))
       ) as { tokens: Record<string, string> };
       expect(login.tokens.refresh_token).toBe("rotated-refresh-1");
       expect(t.network.seen[0]!.authorization).toBe(
@@ -2301,15 +2301,17 @@ describe.skipIf(process.platform === "win32")(
     it("does not refresh a login that is not about to expire", async () => {
       const t = await refreshSetup("ok");
 
-      await writeFile(
-        path.join(t.loginFolder, "auth.json"),
-        JSON.stringify({
-          ...realLogin,
-          tokens: {
-            ...realLogin.tokens,
-            access_token: jwt({ exp: Math.floor(Date.now() / 1000) + 3600 }),
-          },
-        })
+      await io(() =>
+        writeFile(
+          path.join(t.loginFolder, "auth.json"),
+          JSON.stringify({
+            ...realLogin,
+            tokens: {
+              ...realLogin.tokens,
+              access_token: jwt({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+            },
+          })
+        )
       );
       const result = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
@@ -2322,8 +2324,7 @@ describe.skipIf(process.platform === "win32")(
     it("does not start over a real-looking login left in the organization's product folder", async () => {
       const t = await codexSetup();
 
-      await mkdir(t.organization, { recursive: true });
-      await writeFile(
+      await putFixtureFile(
         path.join(t.organization, "auth.json"),
         JSON.stringify({ ...realLogin, tokens: { ...realLogin.tokens } })
       );
@@ -2354,7 +2355,9 @@ describe.skipIf(process.platform === "win32")(
       dataHome: string,
       rows: { integration: string; value: unknown }[]
     ) {
-      await mkdir(path.join(dataHome, "opencode"), { recursive: true });
+      await io(() =>
+        mkdir(path.join(dataHome, "opencode"), { recursive: true })
+      );
       const db = new DatabaseSync(
         path.join(dataHome, "opencode", "opencode.db")
       );
@@ -2447,9 +2450,11 @@ describe.skipIf(process.platform === "win32")(
         const run = runCall(await t.env.calls());
         expect(JSON.stringify(run)).not.toContain("real-go-key");
         // 조직의 제품 폴더에는 로그인을 옮기지 않는다.
-        await expect(
-          stat(path.join(t.organization, "data", "opencode", "opencode.db"))
-        ).rejects.toSatisfy(hasErrorCode("ENOENT"));
+        expect(
+          entryState(
+            path.join(t.organization, "data", "opencode", "opencode.db")
+          )
+        ).toBe("absent");
       }
     );
 
@@ -2465,8 +2470,7 @@ describe.skipIf(process.platform === "win32")(
       [
         "a legacy login file",
         async (data: string) => {
-          await mkdir(path.join(data, "opencode"), { recursive: true });
-          await writeFile(path.join(data, "opencode", "auth.json"), "{}");
+          await putFixtureFile(path.join(data, "opencode", "auth.json"), "{}");
         },
         undefined,
       ],
@@ -2474,8 +2478,7 @@ describe.skipIf(process.platform === "win32")(
       [
         "a store that is not a database",
         async (data: string) => {
-          await mkdir(path.join(data, "opencode"), { recursive: true });
-          await writeFile(
+          await putFixtureFile(
             path.join(data, "opencode", "opencode.db"),
             "not a database"
           );
@@ -2532,8 +2535,7 @@ describe.skipIf(process.platform === "win32")(
       [
         "a file in place of the organization's login folder",
         async (data: string) => {
-          await mkdir(data, { recursive: true });
-          await writeFile(path.join(data, "opencode"), "not a folder");
+          await putFixtureFile(path.join(data, "opencode"), "not a folder");
         },
         "path",
       ],
@@ -2543,11 +2545,13 @@ describe.skipIf(process.platform === "win32")(
         async (data: string) => {
           const elsewhere = `${data}-elsewhere`;
           await storeLogins(elsewhere, []);
-          await mkdir(data, { recursive: true });
-          await symlink(
-            path.join(elsewhere, "opencode"),
-            path.join(data, "opencode")
-          );
+          await io(async () => {
+            await mkdir(data, { recursive: true });
+            await symlink(
+              path.join(elsewhere, "opencode"),
+              path.join(data, "opencode")
+            );
+          });
         },
         "path",
       ],
@@ -2578,7 +2582,7 @@ describe.skipIf(process.platform === "win32")(
       const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const t = await openCodeSetup();
       const store = path.join(t.organization, "data", "opencode");
-      await mkdir(store, { recursive: true });
+      await io(() => mkdir(store, { recursive: true }));
       const db = folders.acquire(
         () => new DatabaseSync(path.join(store, "opencode.db")),
         async (opened) => opened.close(),
@@ -2690,7 +2694,7 @@ describe.skipIf(process.platform === "win32")(
         const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
         const t = await openCodeSetup();
         const store = path.join(t.organization, "data", "opencode");
-        await mkdir(store, { recursive: true });
+        await io(() => mkdir(store, { recursive: true }));
         const db = folders.acquire(
           () => new DatabaseSync(path.join(store, "opencode.db")),
           async (opened) => opened.close(),
@@ -2736,20 +2740,22 @@ describe.skipIf(process.platform === "win32")(
       const t = await openCodeSetup(true, true);
 
       // 이 컴퓨터의 실행이 조직 폴더로 옮겨 가는 연결의 로그인(시뮬레이터 저장소).
-      await writeFile(
-        path.join(
-          t.env.root,
-          "providers/opencode/data/synthetic-credentials.json"
-        ),
-        JSON.stringify([
-          {
-            id: "cred_synthetic",
-            integrationID: "opencode-go",
-            label: "Go",
-            active: true,
-            value: { type: "key", key: "synthetic-key" },
-          },
-        ])
+      await io(() =>
+        writeFile(
+          path.join(
+            t.env.root,
+            "providers/opencode/data/synthetic-credentials.json"
+          ),
+          JSON.stringify([
+            {
+              id: "cred_synthetic",
+              integrationID: "opencode-go",
+              label: "Go",
+              active: true,
+              value: { type: "key", key: "synthetic-key" },
+            },
+          ])
+        )
       );
       const cancel = new AbortController();
       const isolated = t
@@ -2772,9 +2778,11 @@ describe.skipIf(process.platform === "win32")(
         "PROVIDER_EXECUTE"
       );
       expect(host.stopReason).toBe("completed");
-      await expect(
-        stat(path.join(t.organization, "data", "synthetic-credentials.json"))
-      ).rejects.toSatisfy(hasErrorCode("ENOENT"));
+      expect(
+        entryState(
+          path.join(t.organization, "data", "synthetic-credentials.json")
+        )
+      ).toBe("absent");
       cancel.abort();
       expect(
         (await folders.within(isolated, "PROVIDER_EXECUTE")).stopReason
@@ -2784,28 +2792,32 @@ describe.skipIf(process.platform === "win32")(
     it("starts no container for an isolated run while a run with isolation off is still copying the login into the organization, and refuses once the copy has landed", async () => {
       const t = await openCodeSetup();
 
-      await writeFile(
-        path.join(
-          t.env.root,
-          "providers/opencode/data/synthetic-credentials.json"
-        ),
-        JSON.stringify([
-          {
-            id: "cred_synthetic",
-            integrationID: "opencode-go",
-            label: "Go",
-            active: true,
-            value: { type: "key", key: "synthetic-key" },
-          },
-        ])
+      await io(() =>
+        writeFile(
+          path.join(
+            t.env.root,
+            "providers/opencode/data/synthetic-credentials.json"
+          ),
+          JSON.stringify([
+            {
+              id: "cred_synthetic",
+              integrationID: "opencode-go",
+              label: "Go",
+              active: true,
+              value: { type: "key", key: "synthetic-key" },
+            },
+          ])
+        )
       );
       // 이 컴퓨터의 실행이 조직 폴더에 로그인을 쓰는 지점에서 기다리게 한다.
       const data = path.join(t.organization, "data");
-      await mkdir(data, { recursive: true });
+      await io(() => mkdir(data, { recursive: true }));
       const p = fixturePoints.scene();
-      await writeFile(
-        path.join(data, "fixture-points.json"),
-        JSON.stringify(p.address)
+      await io(() =>
+        writeFile(
+          path.join(data, "fixture-points.json"),
+          JSON.stringify(p.address)
+        )
       );
       const base = t.input();
       const host = t.provider().adapter.execute(
@@ -2886,10 +2898,10 @@ describe.skipIf(process.platform === "win32")(
     async function agySetup(login: unknown = realLogin()) {
       const env = await setup({ agy: simulator });
       const loginFolder = path.join(env.root, "providers/antigravity/login");
-      await mkdir(loginFolder, { recursive: true });
+      await io(() => mkdir(loginFolder, { recursive: true }));
       const original = path.join(loginFolder, "antigravity-oauth-token");
       if (login !== null)
-        await writeFile(original, JSON.stringify(login), { mode: 0o600 });
+        await putFixtureFile(original, JSON.stringify(login), 0o600);
       let provider!: ReturnType<typeof createAntigravityProvider>;
       const network = await relayed("antigravity", (upstream) => {
         provider = providerOwnership(folders).owning(
@@ -2952,11 +2964,9 @@ describe.skipIf(process.platform === "win32")(
         spec.includes(`target=${t.loginAt},`)
       );
       expect(mount).toMatch(/,readonly$/);
-      await expect(stat(/source=([^,]+)/.exec(mount!)![1]!)).rejects.toSatisfy(
-        hasErrorCode("ENOENT")
-      );
+      expect(entryState(/source=([^,]+)/.exec(mount!)![1]!)).toBe("absent");
       // 조직 폴더에는 권한 없는 자리 표시만 남는다.
-      const placeholder = JSON.parse(await readFile(t.loginAt, "utf8")) as {
+      const placeholder = JSON.parse(await readText(t.loginAt)) as {
         token: Record<string, string>;
       };
       expect(placeholder.token.access_token).toBe("");
@@ -2994,7 +3004,7 @@ describe.skipIf(process.platform === "win32")(
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
-      const login = JSON.parse(await readFile(t.original, "utf8")) as {
+      const login = JSON.parse(await readText(t.original)) as {
         token: Record<string, string>;
         refreshed: number;
       };
@@ -3008,7 +3018,7 @@ describe.skipIf(process.platform === "win32")(
     it("a run with isolation off does not take the placeholder as the connection's login", async () => {
       const t = await agySetup();
 
-      const before = await readFile(t.original, "utf8");
+      const before = await readText(t.original);
       await folders.within(
         t.provider().adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
@@ -3019,8 +3029,8 @@ describe.skipIf(process.platform === "win32")(
         t.provider().adapter.execute(host, control()),
         "PROVIDER_EXECUTE"
       );
-      expect(await readFile(t.original, "utf8")).toBe(before);
-      expect(await readFile(t.loginAt, "utf8")).toBe(before);
+      expect(await readText(t.original)).toBe(before);
+      expect(await readText(t.loginAt)).toBe(before);
     });
   }
 );
@@ -3032,8 +3042,7 @@ describe.skipIf(process.platform === "win32")(
       claude: {
         program: "claude-relay.mjs",
         async login(root: string) {
-          await mkdir(path.join(root, "providers/claude"), { recursive: true });
-          await writeFile(
+          await putFixtureFile(
             path.join(root, "providers/claude/setup-token"),
             "real-claude-token"
           );
@@ -3044,10 +3053,7 @@ describe.skipIf(process.platform === "win32")(
       codex: {
         program: "codex-relay.mjs",
         async login(root: string) {
-          await mkdir(path.join(root, "providers/codex/login"), {
-            recursive: true,
-          });
-          await writeFile(
+          await putFixtureFile(
             path.join(root, "providers/codex/login/auth.json"),
             JSON.stringify({
               tokens: {
@@ -3073,10 +3079,7 @@ describe.skipIf(process.platform === "win32")(
       antigravity: {
         program: "antigravity-simulator.mjs",
         async login(root: string) {
-          await mkdir(path.join(root, "providers/antigravity/login"), {
-            recursive: true,
-          });
-          await writeFile(
+          await putFixtureFile(
             path.join(
               root,
               "providers/antigravity/login/antigravity-oauth-token"
@@ -3371,10 +3374,7 @@ describe.skipIf(process.platform === "win32")(
       const original = path.join(folder, "login", connection.place.at(-1)!);
       /** 연결 폴더의 로그인 자리. 링크를 만들 수 없으면 이 컴퓨터의 실행·로그인 명령·갱신이 여기의 로그인을 읽고 쓴다. */
       const connectionPlace = path.join(folder, ...connection.place);
-      if (login !== null) {
-        await mkdir(path.dirname(original), { recursive: true });
-        await writeFile(original, login, { mode: 0o600 });
-      }
+      if (login !== null) await putFixtureFile(original, login, 0o600);
       let provider!: OwnedProvider<ProviderConnection>;
       const network = await relayed(connection.id, (upstream) => {
         provider = create({
@@ -3395,10 +3395,8 @@ describe.skipIf(process.platform === "win32")(
         return request;
       };
       /** 연결 폴더 자리에 다시 로그인한다(로그인 명령은 연결 폴더에서 돈다: 링크면 따라가 원본에, 아니면 그 자리에 쓴다). */
-      const logIn = async (contents: string) => {
-        await mkdir(path.dirname(connectionPlace), { recursive: true });
-        await writeFile(connectionPlace, contents, { mode: 0o600 });
-      };
+      const logIn = (contents: string) =>
+        putFixtureFile(connectionPlace, contents, 0o600);
       /** 연결 폴더 안에서 그 값을 담은 보통 파일. */
       const holding = async (secret: string) => {
         const found: string[] = [];
@@ -3418,7 +3416,7 @@ describe.skipIf(process.platform === "win32")(
           )
             found.push(at);
         };
-        await look(folder);
+        await io(() => look(folder));
         return found;
       };
       const runs = async () =>
@@ -3537,9 +3535,7 @@ describe.skipIf(process.platform === "win32")(
         expect(aside.map((file) => path.dirname(file))).toEqual([
           path.join(t.folder, "set-aside"),
         ]);
-        await expect(lstat(t.original)).rejects.toSatisfy(
-          hasErrorCode("ENOENT")
-        );
+        expect(entryState(t.original)).toBe("absent");
       }
     );
 
@@ -3582,15 +3578,11 @@ describe.skipIf(process.platform === "win32")(
     );
 
     it("refreshes an expiring Codex login once on this machine at the connection folder's place, and the model gets the refreshed login", async () => {
-      const log = path.join(
-        await realpath(
-          await folders.within(
-            folders.make("babojubot-refresh-"),
-            "CONTAINER_FOLDER"
-          )
-        ),
-        "refreshes.log"
+      const made = await folders.within(
+        folders.make("babojubot-refresh-"),
+        "CONTAINER_FOLDER"
       );
+      const log = path.join(await io(() => realpath(made)), "refreshes.log");
       const expiring = (() => {
         const jwt =
           [{ alg: "none" }, { exp: Math.floor(Date.now() / 1000) + 60 }]
@@ -3620,17 +3612,15 @@ describe.skipIf(process.platform === "win32")(
       const result = await t.execute(t.isolated());
       expect(refusedFolders(refuse)).toEqual([path.dirname(t.connectionPlace)]);
       expect(result.stopReason).toBe("completed");
-      expect(
-        (await readFile(log, "utf8")).split("\n").filter(Boolean)
-      ).toHaveLength(1);
-      const login = JSON.parse(await readFile(t.connectionPlace, "utf8")) as {
+      expect((await readText(log)).split("\n").filter(Boolean)).toHaveLength(1);
+      const login = JSON.parse(await readText(t.connectionPlace)) as {
         tokens: Record<string, string>;
       };
       expect(login.tokens.refresh_token).toBe("rotated-refresh-1");
       expect(t.authorizations()).toEqual([
         `Bearer ${login.tokens.access_token}`,
       ]);
-      await expect(stat(t.original)).rejects.toSatisfy(hasErrorCode("ENOENT"));
+      expect(entryState(t.original)).toBe("absent");
     });
 
     it("refreshes an expiring Antigravity login with agy on this machine at the connection folder's place, and the model gets the refreshed login", async () => {
@@ -3651,7 +3641,7 @@ describe.skipIf(process.platform === "win32")(
       const result = await t.execute(t.isolated());
       expect(refusedFolders(refuse)).toEqual([path.dirname(t.connectionPlace)]);
       expect(result.stopReason).toBe("completed");
-      const login = JSON.parse(await readFile(t.connectionPlace, "utf8")) as {
+      const login = JSON.parse(await readText(t.connectionPlace)) as {
         token: Record<string, string>;
         refreshed: number;
       };
@@ -3659,7 +3649,7 @@ describe.skipIf(process.platform === "win32")(
       expect(t.authorizations()).toEqual([
         `Bearer ${login.token.access_token}`,
       ]);
-      await expect(stat(t.original)).rejects.toSatisfy(hasErrorCode("ENOENT"));
+      expect(entryState(t.original)).toBe("absent");
     });
 
     it.each(connections)(
@@ -3673,7 +3663,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await run(t.onHost())).toBe("completed");
         // 링크를 모르는 디스크로 데이터 폴더를 옮기면 링크는 따라오지 않는다.
         const refuse = refuseLinksIn(t.folder, "EPERM");
-        await rm(t.connectionPlace, { force: true });
+        await io(() => rm(t.connectionPlace, { force: true }));
         expect(await run(t.onHost())).toBe("completed");
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
@@ -3698,7 +3688,9 @@ describe.skipIf(process.platform === "win32")(
           "Bearer login-3",
         ]);
         expect(await t.holding("login-")).toEqual([t.original]);
-        expect((await lstat(t.connectionPlace)).isSymbolicLink()).toBe(true);
+        expect(
+          (await io(() => lstat(t.connectionPlace))).isSymbolicLink()
+        ).toBe(true);
         expect(required(t.provider(), "credentialRelay").failed()).toBe(false);
       }
     );
@@ -3726,14 +3718,16 @@ describe.skipIf(process.platform === "win32")(
           folders.make("babojubot-probe-", volume!),
           "CONTAINER_FOLDER"
         );
-        await writeFile(path.join(probe, "target"), "");
-        const code = await symlink(
-          path.join(probe, "target"),
-          path.join(probe, "link"),
-          "file"
-        ).then(
-          () => "linked",
-          (error: NodeJS.ErrnoException) => error.code
+        await io(() => writeFile(path.join(probe, "target"), ""));
+        const code = await io(() =>
+          symlink(
+            path.join(probe, "target"),
+            path.join(probe, "link"),
+            "file"
+          ).then(
+            () => "linked",
+            (error: NodeJS.ErrnoException) => error.code
+          )
         );
         expect(["EPERM", "ENOTSUP", "EOPNOTSUPP"]).toContain(code);
       });
