@@ -201,7 +201,7 @@ export function holdsOwner(owner: Pick<TieredOwner, "gate">) {
 
 /**
  * 쓰는 법: `const holdsTest = holdingTest(owner)` 뒤 `holdsTest("…", async ({ holds }) => …)`, 표 시험은 `holdsTest.for(표)(…)`.
- * fixture는 본문 전에 reset과 끝을 소유자의 정리 사슬에 맡겨, 다른 hook(afterEach·onTestFinished)의 순서에 기대지 않는다.
+ * fixture는 본문 전에 reset과 끝을 소유자의 정리 사슬에 맡긴다.
  */
 export function holdingTest(owner: Owner & Pick<TieredOwner, "gate">) {
   return test.extend<{ holds: Holds }>({

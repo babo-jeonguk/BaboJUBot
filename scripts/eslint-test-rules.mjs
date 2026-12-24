@@ -843,9 +843,9 @@ const noCleanupInFinally = {
     schema: [],
     messages: {
       awaited:
-        "finally에서 정리를 기다립니다. 정리가 실패하면 그 오류가 시험의 원래 실패를 가리고, 앞 정리가 실패하면 뒤 정리를 건너뛰어 프로그램·폴더가 남습니다. 자원을 잡은 직후 정리를 등록하세요: Vitest는 onTestFinished, node:test는 ownedTest(@babojubot/process/owned-test)의 소유자로 얻기. 등록한 정리는 역순으로 모두 돌고 그 실패는 원래 실패와 함께 보고됩니다. 앞 단계가 끝나야 하는 정리(프로그램을 끈 뒤 그 폴더 지우기)는 한 등록 안에 차례로 두고, 서로 무관한 단계는 attemptAll로 모두 시도하세요.",
+        "finally에서 정리를 기다립니다. 정리가 실패하면 그 오류가 시험의 원래 실패를 가리고, 앞 정리가 실패하면 뒤 정리를 건너뛰어 프로그램·폴더가 남습니다. 자원은 시험의 소유자로 얻으세요: Vitest는 testFolders(@babojubot/process/testing), node:test는 ownedTest(@babojubot/process/owned-test). 소유자는 얻은 것을 역순으로 모두 놓고 그 실패를 원래 실패와 함께 알립니다. 앞 단계가 끝나야 하는 정리(프로그램을 끈 뒤 그 폴더 지우기)는 그 차례에 맡기고, 서로 무관한 단계는 attemptAll로 모두 시도하세요.",
       thrown:
-        "finally에서 던질 수 있는 동기 정리(process.kill·*Sync)를 부릅니다. 대상이 이미 끝났거나 지우기가 실패하면 그 오류가 시험의 원래 실패를 가리고 뒤 정리를 건너뜁니다. 이미 사라진 대상만 넘어가는 끄기 함수(killUnlessGone 등)를 쓰고, 정리는 자원을 잡은 직후 onTestFinished로 등록하거나 시험의 소유자(testFolders·ownedTest)로 얻으세요.",
+        "finally에서 던질 수 있는 동기 정리(process.kill·*Sync)를 부릅니다. 대상이 이미 끝났거나 지우기가 실패하면 그 오류가 시험의 원래 실패를 가리고 뒤 정리를 건너뜁니다. 이미 사라진 대상만 넘어가는 끄기 함수(killUnlessGone 등)를 쓰고, 자원은 시험의 소유자(testFolders·ownedTest)로 얻으세요.",
     },
   },
   create(context) {
@@ -924,13 +924,15 @@ function hookOf(origin, names) {
     : undefined;
 }
 
-const sharedHookNames = new Set(["afterEach", "afterAll", "after"]);
-
-const sharedHook = (call, sourceCode) =>
-  hookOf(
-    originOf(sourceCode.getScope(call.callee), call.callee),
-    sharedHookNames
-  ) !== undefined;
+/** 시험·묶음·파일이 끝난 뒤에 돌 일을 러너에 등록하는 함수. */
+const cleanupHookNames = new Set([
+  "afterEach",
+  "afterAll",
+  "after",
+  "onTestFinished",
+]);
+const runnerFile =
+  /[\\/]node_modules[\\/](?:vitest|@vitest[\\/]runner|@types[\\/]node)[\\/]/;
 
 function localFunction(identifier, sourceCode) {
   const variable = bindingOf(sourceCode, identifier);
@@ -1141,33 +1143,51 @@ export function skippedSyncCleanupIn(block, context) {
   return undefined;
 }
 
-/** hook이 부르는 같은 파일 함수는 hook만 부르고 다시 대입하지 않는 한 단계까지만 보고, 다른 곳에서도 부르는 함수는 보지 않는다. */
+/**
+ * 정리는 소유자의 회차 하나가 맡는다. 러너의 정리 hook은 그 회차와 차례·시한이 이어지지 않아 등록 자체를 막고, hook을 등록하지 않는
+ * Playwright fixture의 `use` 뒤 정리는 앞 실패가 뒤 정리를 건너뛰는지 본다.
+ */
 const noSkippedCleanup = {
   meta: {
     /** @type {"problem"} */
     type: "problem",
     docs: {
       description:
-        "disallow a shared cleanup hook or fixture that stops at the first failing cleanup",
+        "disallow cleanup hooks in tests, and a fixture that stops at the first failing cleanup",
+      requiresTypeChecking: true,
     },
     schema: [],
     messages: {
+      registration:
+        "러너의 정리 hook을 등록합니다. hook은 소유자의 정리와 차례·시한이 이어지지 않아, 소유자가 아직 쓰는 대역·환경을 먼저 되돌리거나 앞 hook이 실패한 뒤의 자원을 남깁니다. 자원과 끝의 확인은 시험의 소유자(testFolders·ownedTest)에 맡기고(`acquire`·`own`), 되돌리기는 beforeEach에서 소유자에 맨 먼저 맡기세요(`owner.restore`, 맨 나중에 돕니다). 파일 전체가 쓰는 자원은 `beforeAll(() => runSuiteSetup(…))`으로 준비하면 그것이 돌려준 닫기를 러너가 끝에 부릅니다.",
       skipped:
-        "정리 hook·fixture가 정리를 차례로 기다립니다. 앞 정리가 실패하면 거기서 끝나 뒤 자원(서버·listener·폴더)이 남습니다. 자원을 잡은 직후 onTestFinished(Vitest)로 각각 등록하거나 시험의 소유자(testFolders·ownedTest)로 얻거나, 서로 무관한 단계는 attemptAll(@babojubot/contracts)로 모두 시도하세요. 앞 단계가 끝나야 안전한 단계(프로그램을 끈 뒤 그 폴더 지우기)는 소유자 획득의 차례(늦게 얻은 것부터 놓음)에 맡기거나 attemptAll의 한 단계 안에 차례로 둡니다.",
+        "fixture가 `use` 뒤의 정리를 차례로 기다립니다. 앞 정리가 실패하면 거기서 끝나 뒤 자원(서버·listener·폴더)이 남습니다. 자원은 시험의 소유자로 얻거나, 서로 무관한 단계는 attemptAll(@babojubot/contracts)로 모두 시도하세요. 앞 단계가 끝나야 안전한 단계(프로그램을 끈 뒤 그 폴더 지우기)는 소유자 획득의 차례(늦게 얻은 것부터 놓음)에 맡기거나 attemptAll의 한 단계 안에 차례로 둡니다.",
       caught:
-        "정리 hook·fixture가 정리 여러 개를 한 try…catch로 감쌉니다. 앞 정리가 실패하면 catch로 넘어가, 실패는 모아도 같은 try의 뒤 정리(반복이면 남은 차례)를 건너뛰어 뒤 자원이 남습니다. 서로 무관한 단계는 attemptAll(@babojubot/contracts)로 모두 시도하거나 자원을 잡은 직후 onTestFinished(Vitest)로 각각 등록하거나 시험의 소유자(testFolders·ownedTest)로 얻고, 직접 모으려면 정리마다(반복이면 차례마다) catch를 두세요. 앞 단계가 끝나야 안전한 단계(프로그램을 끈 뒤 그 폴더 지우기)는 소유자 획득의 차례(늦게 얻은 것부터 놓음)에 맡기거나 attemptAll의 한 단계 안에 차례로 둡니다.",
+        "fixture가 `use` 뒤의 정리 여러 개를 한 try…catch로 감쌉니다. 앞 정리가 실패하면 catch로 넘어가, 실패는 모아도 같은 try의 뒤 정리(반복이면 남은 차례)를 건너뛰어 뒤 자원이 남습니다. 자원은 시험의 소유자로 얻거나, 서로 무관한 단계는 attemptAll(@babojubot/contracts)로 모두 시도하고, 직접 모으려면 정리마다(반복이면 차례마다) catch를 두세요. 앞 단계가 끝나야 안전한 단계(프로그램을 끈 뒤 그 폴더 지우기)는 소유자 획득의 차례(늦게 얻은 것부터 놓음)에 맡기거나 attemptAll의 한 단계 안에 차례로 둡니다.",
     },
   },
   create(context) {
     const { sourceCode } = context;
-    const hooks = [];
-    const fixtures = [];
-    function hookFunction(call) {
-      const argument = call.arguments.find(
-        (a) => isFunction(a) || a.type === "Identifier"
-      );
-      if (isFunction(argument)) return argument;
-      return argument && localFunction(argument, sourceCode)?.fn;
+    const services = sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("tests/no-skipped-cleanup");
+    /** 시험이 받은 러너 문맥(`t.after`, `({ onTestFinished })`)의 등록. 도움 함수가 넘겨받은 문맥도 형으로 알아본다. */
+    function contextHook(callee) {
+      const taken =
+        callee.type === "Identifier"
+          ? bindingOf(sourceCode, callee)?.defs[0]?.name.parent
+          : undefined;
+      const [holder, name] =
+        callee.type === "MemberExpression"
+          ? [callee.object, propertyName(callee)]
+          : taken?.type === "Property" && taken.parent.type === "ObjectPattern"
+            ? [taken.parent, keyName(taken)]
+            : [];
+      if (!holder || !cleanupHookNames.has(name)) return false;
+      const declared =
+        services.getTypeAtLocation(holder).getProperty(name)?.declarations ??
+        [];
+      return declared.some((each) => declaredIn(each, runnerFile));
     }
     function addFixtures(call) {
       const [fixtureObject] = call.arguments;
@@ -1191,63 +1211,21 @@ const noSkippedCleanup = {
               (reference) => reference.identifier === argument.callee
             )
         );
-        if (at >= 0) fixtures.push({ fn: value, awaits: awaits.slice(at + 1) });
+        const found =
+          at >= 0 && firstSkipped(value, awaits.slice(at + 1), context);
+        if (found) context.report(found);
       }
-    }
-    function helpersOf(hook, hookFunctions, hookCalls) {
-      const helpers = [];
-      walkBody(hook, (node) => {
-        if (node.type !== "CallExpression" || node.callee.type !== "Identifier")
-          return;
-        const local = localFunction(node.callee, sourceCode);
-        if (!local || local.fn === hook || helpers.includes(local.fn)) return;
-        const uses = local.variable.references.filter((r) => !r.init);
-        const onlyHooks = uses.every(({ identifier }) => {
-          if (hookCalls.has(identifier.parent)) return true;
-          if (
-            identifier.parent.type !== "CallExpression" ||
-            identifier.parent.callee !== identifier
-          )
-            return false;
-          for (let up = identifier.parent; up; up = up.parent)
-            if (isFunction(up) || up.type === "FunctionDeclaration")
-              return hookFunctions.has(up);
-          return false;
-        });
-        if (onlyHooks) helpers.push(local.fn);
-      });
-      return helpers;
-    }
-    const reported = new Set();
-    function report(found) {
-      if (!found || reported.has(found.node)) return Boolean(found);
-      reported.add(found.node);
-      context.report({ node: found.node, messageId: found.messageId });
-      return true;
     }
     return {
       CallExpression(call) {
-        if (sharedHook(call, sourceCode)) {
-          const fn = hookFunction(call);
-          if (fn) hooks.push({ fn, call });
-        }
         const made = originOf(sourceCode.getScope(call.callee), call.callee);
+        if (hookOf(made, cleanupHookNames) || contextHook(call.callee))
+          context.report({ node: call, messageId: "registration" });
         if (
           made?.path.at(-1) === "extend" &&
           isTestOrigin({ ...made, path: made.path.slice(0, -1) }, false)
         )
           addFixtures(call);
-      },
-      "Program:exit"() {
-        const hookFunctions = new Set(hooks.map(({ fn }) => fn));
-        const hookCalls = new Set(hooks.map(({ call }) => call));
-        for (const { fn } of hooks) {
-          if (report(firstSkipped(fn, awaitsIn(fn), context))) continue;
-          for (const helper of helpersOf(fn, hookFunctions, hookCalls))
-            if (report(firstSkipped(helper, awaitsIn(helper), context))) break;
-        }
-        for (const { fn, awaits } of fixtures)
-          report(firstSkipped(fn, awaits, context));
       },
     };
   },
@@ -1584,7 +1562,7 @@ const noIgnoredCloseError = {
     schema: [],
     messages: {
       dropped:
-        "서버 닫기의 실패를 버립니다. Node 서버의 close는 실패(이미 닫힘·열린 적 없음)를 콜백의 첫 인수로 알리는데, 그 콜백이 resolve이거나 오류를 읽지 않고 resolve를 부르면 Promise가 이행해 정리 실패가 보고되지 않습니다. close((error) => (error ? reject(error) : resolve()))로 거절하세요. 서버 여러 개를 닫으면 하나가 실패해도 나머지를 닫게 attemptAll(@babojubot/contracts)의 단계로 나누거나 서버마다 onTestFinished로 등록합니다.",
+        "서버 닫기의 실패를 버립니다. Node 서버의 close는 실패(이미 닫힘·열린 적 없음)를 콜백의 첫 인수로 알리는데, 그 콜백이 resolve이거나 오류를 읽지 않고 resolve를 부르면 Promise가 이행해 정리 실패가 보고되지 않습니다. close((error) => (error ? reject(error) : resolve()))로 거절하세요. 서버 여러 개를 닫으면 하나가 실패해도 나머지를 닫게 attemptAll(@babojubot/contracts)의 단계로 나누거나 서버마다 시험의 소유자로 얻습니다.",
     },
   },
   create(context) {
@@ -1972,7 +1950,6 @@ function knownUnchanged(identifier, kind) {
  * 시험 밖에 정의한 도움 함수의 대입·읽기, 함수에 넘기거나 다른 이름에 담은 그릇, 함수가 돌려준 값(소유자·도움 객체)의 상태는
  * 따라가지 않는다.
  */
-const afterEachNames = new Set(["afterEach"]);
 const promiseRejectionHandler = (fn) => {
   const call = fn.parent;
   if (
@@ -2041,12 +2018,10 @@ const ownedTestShape = {
     type: "problem",
     docs: {
       description:
-        "keep tests on the owner: no afterEach resets, no owner step inside an acquisition start, and no rethrow used as a type check",
+        "keep tests on the owner: no owner step inside an acquisition start, and no rethrow used as a type check",
     },
     schema: [],
     messages: {
-      afterEach:
-        'afterEach는 소유자의 정리보다 먼저 돌아, 정리가 아직 쓰는 대역·결함·환경을 먼저 되돌릴 수 있습니다. 되돌리기는 beforeEach에서 소유자에 맨 먼저 맡기세요(`beforeEach(() => owner.restore(() => { … }, "…"))`, 맨 나중에 돕니다).',
       stepInAcquire:
         "획득의 시작이 소유자 단계를 감싸면 획득은 단계의 Promise를 받고, 단계가 먼저 시한에 닿으면 늦게 끝난 실제 일의 놓기를 아무도 맡지 않습니다. 실제 일을 획득의 시작에 바로 두고 기다림은 `owner.within(acquisition, CODE)`로 하세요.",
       rethrow:
@@ -2054,16 +2029,8 @@ const ownedTestShape = {
     },
   },
   create(context) {
-    const { sourceCode } = context;
     return {
       CallExpression(node) {
-        if (
-          hookOf(
-            originOf(sourceCode.getScope(node.callee), node.callee),
-            afterEachNames
-          ) !== undefined
-        )
-          context.report({ node, messageId: "afterEach" });
         if (
           node.callee.type === "MemberExpression" &&
           node.callee.property.type === "Identifier" &&
@@ -2544,7 +2511,7 @@ const noProcessEnvChange = {
     schema: [],
     messages: {
       change:
-        "시험이 process.env를 직접 바꾸면 원래 값을 잃고(대입·delete), 복원을 빠뜨리거나 다른 정리 뒤에 두면 뒤 시험·같은 프로세스의 다른 파일이 그 값을 물려받습니다. `vi.stubEnv(name, value)`로 바꾸고 바로 `onTestFinished(() => { vi.unstubAllEnvs(); })`(또는 그 일만 하는 `afterEach`)로 시작 전 값으로 돌려놓으세요. 자식 프로세스에 줄 환경은 `{ ...process.env, NAME: value }`처럼 새 객체로 만들어 넘기고, Vitest globalSetup이 시험에 넘길 값은 `provide`·`inject`로, Playwright globalSetup은 파일로 넘깁니다.",
+        '시험이 process.env를 직접 바꾸면 원래 값을 잃고(대입·delete), 복원을 빠뜨리거나 다른 정리 뒤에 두면 뒤 시험·같은 프로세스의 다른 파일이 그 값을 물려받습니다. `vi.stubEnv(name, value)`로 바꾸고 되돌리기는 바꾸기 전에 소유자에 맡기세요(`owner.restore(() => { vi.unstubAllEnvs(); }, "the environment")`). 자식 프로세스에 줄 환경은 `{ ...process.env, NAME: value }`처럼 새 객체로 만들어 넘기고, Vitest globalSetup이 시험에 넘길 값은 `provide`·`inject`로, Playwright globalSetup은 파일로 넘깁니다.',
     },
   },
   create(context) {

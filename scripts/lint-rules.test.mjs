@@ -1529,7 +1529,7 @@ test("test code may release without waiting in finally and register cleanups whe
     `try {\n  await check();\n} finally {\n  clearTimeout(timer);\n  warn.mockRestore();\n  gate.open();\n  vi.useRealTimers();\n}\n`,
     `try {\n  await check();\n} catch (error) {\n  await report(error);\n}\n`,
     `try {\n  check();\n} finally {\n  try {\n    process.kill(pid, "SIGKILL");\n  } catch (error) {\n    if (error.code !== "ESRCH") failures.push(error);\n  }\n}\n`,
-    `import { onTestFinished } from "vitest";\nconst server = await start();\nonTestFinished(async () => {\n  await server.close();\n  await removeFolder(dir);\n});\n`,
+    `const server = await owner.within(owner.acquire(start, (each) => each.close(), "the server"), "SERVER");\nawait check(server);\n`,
     `import { ownedTest } from "@babojubot/process/owned-test";\nownedTest("a", "quick", async (owner) => {\n  const child = owner.ownChild(() => spawn());\n  await check(child);\n});\n`,
     `process.kill(pid, "SIGKILL");\nfs.rmSync("file", { force: true });\nawait work().finally(() => clearTimeout(timer));\n`,
   ];
@@ -1557,90 +1557,138 @@ test("code outside tests may wait in finally", async () => {
 
 const skippedCleanupRules = ["tests/no-skipped-cleanup"];
 
-test("a shared cleanup hook may not stop at the first failing cleanup", async () => {
-  const shapes = {
-    "two closes one after another": `afterAll(async () => {\n  await t?.close();\n  await model?.close();\n});\n`,
-    "a list of cleanups in a loop": `afterEach(async () => {\n  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();\n});\n`,
-    "a close in a loop block": `afterEach(async () => {\n  for (const server of servers) {\n    await server.close();\n  }\n});\n`,
-    "a folder removal before another removal": `afterEach(async () => {\n  await removeFolder(root);\n  await Promise.all(attempts.map((dir) => removeFolder(dir)));\n});\n`,
-    "a close before a later wait": `afterEach(async () => {\n  refusal = null;\n  await gate?.close();\n  for (const step of steps) step();\n  await settle();\n});\n`,
-    "Playwright's afterAll": `test.afterAll(async () => {\n  await server.stop();\n  await relays.close();\n});\n`,
-    "node:test's after": `after(async () => {\n  await environment.removeOrphans();\n  await relays.close();\n});\n`,
-  };
-  for (const [shape, code] of Object.entries(shapes))
-    for (const place of testPlaces)
-      await reportedAs(
-        code,
-        place,
-        skippedCleanupRules,
-        [diagnostic("tests/no-skipped-cleanup", "skipped")],
-        `${place}: ${shape}`
-      );
-});
+/** 형으로 판정하는 규칙은 디스크에 있는 시험 파일 자리에서만 돈다. */
+const onDiskPlaces = Object.freeze([
+  "apps/server/test/main.test.ts",
+  "apps/web/e2e/support/organization.ts",
+  "packages/db/src/client.test.ts",
+  "scripts/ci-job-failures.test.mjs",
+]);
+const onDiskTypeScript = onDiskPlaces.filter((place) => place.endsWith(".ts"));
+const registration = diagnostic("tests/no-skipped-cleanup", "registration");
 
-test("catching every cleanup in one try still skips the later ones", async () => {
+test("test code may not register a runner's cleanup hook", async () => {
+  /** @type {Record<string, [code: string, places?: readonly string[]]>} */
   const shapes = {
-    "two closes in one try": `afterAll(async () => {\n  try {\n    await server.close();\n    await model.close();\n  } catch (error) {\n    failures.push(error);\n  }\n});\n`,
-    "a try around the whole loop": `afterEach(async () => {\n  try {\n    for (const server of servers) await server.close();\n  } catch (error) {\n    failures.push(error);\n  }\n});\n`,
-    "a later close nested in the same try": `afterEach(async () => {\n  try {\n    await server.close();\n    if (model) {\n      await model.close();\n    }\n  } catch (error) {\n    failures.push(error);\n  }\n});\n`,
-  };
-  for (const [shape, code] of Object.entries(shapes))
-    for (const place of testPlaces)
-      await reportedAs(
-        code,
-        place,
-        skippedCleanupRules,
-        [diagnostic("tests/no-skipped-cleanup", "caught")],
-        `${place}: ${shape}`
-      );
-});
-
-test("cleanup hooks are told by where they come from, and the same check covers a hook's helper and a fixture", async () => {
-  const shapes = {
+    "one close in a hook": [`afterEach(() => server.close());\n`],
     "a Vitest hook under another name": [
-      `import { afterAll as atLast } from "vitest";\natLast(async () => {\n  await server.close();\n  await model.close();\n});\n`,
-      "skipped",
+      `import { afterAll as done } from "vitest";\ndone(clean);\n`,
+    ],
+    "a hook kept in a constant": [
+      `import * as runner from "vitest";\nconst done = runner.afterAll;\ndone(clean);\n`,
+    ],
+    "a test's own finish hook": [
+      `import { onTestFinished } from "vitest";\nonTestFinished(() => server.close());\n`,
     ],
     "a node:test hook under another name": [
-      `import { after as atEnd } from "node:test";\natEnd(async () => {\n  await server.close();\n  await model.close();\n});\n`,
-      "skipped",
+      `import { after as atEnd } from "node:test";\natEnd(clean);\n`,
     ],
     "node:test's default export": [
-      `import nodeTest from "node:test";\nnodeTest.after(async () => {\n  await server.close();\n  await model.close();\n});\n`,
-      "skipped",
+      `import nodeTest from "node:test";\nnodeTest.after(clean);\n`,
     ],
     "a Playwright test a support file re-exports": [
-      `import { test } from "./fixture.ts";\ntest.afterAll(async () => {\n  await server.stop();\n  await relays.close();\n});\n`,
-      "skipped",
+      `import { test } from "./fixture.ts";\ntest.afterAll(clean);\n`,
     ],
     "a test extended in the same file": [
-      `import { test as base } from "@playwright/test";\nconst settingsTest = base.extend({});\nsettingsTest.afterEach(async () => {\n  await server.stop();\n  await relays.close();\n});\n`,
+      `import { test as base } from "@playwright/test";\nconst settingsTest = base.extend({});\nsettingsTest.afterEach(clean);\n`,
+    ],
+    // 등록을 도움 함수에 두어도, 그 함수가 받은 러너 문맥의 형으로 알아본다.
+    "the context a node:test body receives": [
+      `import { test } from "node:test";\ntest("closes", (t) => {\n  t.after(() => server.close());\n});\n`,
+    ],
+    "a context taken apart": [
+      `import { test } from "node:test";\ntest("closes", ({ after: atEnd }) => {\n  atEnd(() => server.close());\n});\n`,
+    ],
+    "a helper given the runner's context": [
+      `import type { TestContext } from "node:test";\nexport const closing = (t: TestContext) => t.after(clean);\n`,
+      onDiskTypeScript,
+    ],
+    "the finish hook of a Vitest context": [
+      `import { it } from "vitest";\nit("closes", ({ onTestFinished }) => {\n  onTestFinished(() => {});\n});\n`,
+      ["packages/db/src/client.test.ts"],
+    ],
+  };
+  for (const [shape, [code, places = onDiskPlaces]] of Object.entries(shapes))
+    for (const place of places)
+      await reportedAs(
+        code,
+        place,
+        skippedCleanupRules,
+        [registration],
+        `${place}: ${shape}`
+      );
+});
+
+test("only the adapter that closes the owner's round registers a cleanup hook", async () => {
+  // 형 정보는 마지막으로 검사한 글을 그 파일의 내용으로 삼으므로, 다른 시험이 가져오는 이 파일에는 실제 내용을 준다.
+  const adapter = "packages/process/src/test-folders.ts";
+  const code = await readFile(path.join(repository, adapter), "utf8");
+  await reportedAs(code, adapter, skippedCleanupRules, []);
+  await reportedAs(
+    code,
+    "packages/db/src/client.test.ts",
+    skippedCleanupRules,
+    [registration]
+  );
+});
+
+const fixtureOf = (body) =>
+  `import { test as base } from "@playwright/test";\nexport const test = base.extend({\n  servers: async ({ page }, use) => {\n    await use(page);\n${body}  },\n});\n`;
+
+test("a fixture may not stop at the first failing cleanup", async () => {
+  /** @type {Record<string, [string, "skipped" | "caught"]>} */
+  const shapes = {
+    "two closes one after another": [
+      fixtureOf(`    await server?.close();\n    await model?.close();\n`),
+      "skipped",
+    ],
+    "a list of cleanups in a loop": [
+      fixtureOf(
+        `    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();\n`
+      ),
       "skipped",
     ],
     "Promises that each close a server, in a loop": [
-      `afterEach(async () => {\n  for (const server of servers.splice(0))\n    await new Promise((resolve, reject) =>\n      server.close((error) => (error ? reject(error) : resolve()))\n    );\n});\n`,
+      fixtureOf(
+        `    for (const server of servers)\n      await new Promise((resolve, reject) =>\n        server.close((error) => (error ? reject(error) : resolve()))\n      );\n`
+      ),
       "skipped",
     ],
-    // hook만 부르는 같은 파일 함수 한 단계.
-    "a helper only the hook calls": [
-      `async function finish() {\n  await server.close();\n  await model.close();\n}\nafterAll(async () => {\n  await finish();\n});\n`,
+    "a folder removal before another removal": [
+      fixtureOf(
+        `    await removeFolder(root);\n    await Promise.all(attempts.map((dir) => removeFolder(dir)));\n`
+      ),
       "skipped",
     ],
-    "a helper given as the hook": [
-      `const finish = async () => {\n  await server.close();\n  await model.close();\n};\nafterEach(finish);\n`,
+    "a close before a later wait": [
+      fixtureOf(`    await gate?.close();\n    await settle();\n`),
       "skipped",
     ],
-    "cleanups after use in a Playwright fixture": [
-      `import { test as base } from "@playwright/test";\nexport const test = base.extend({\n  servers: async ({ page }, provide) => {\n    await provide(page);\n    await server.close();\n    await model.close();\n  },\n});\n`,
-      "skipped",
+    "two closes in one try": [
+      fixtureOf(
+        `    try {\n      await server.close();\n      await model.close();\n    } catch (error) {\n      failures.push(error);\n    }\n`
+      ),
+      "caught",
+    ],
+    "a try around the whole loop": [
+      fixtureOf(
+        `    try {\n      for (const server of servers) await server.close();\n    } catch (error) {\n      failures.push(error);\n    }\n`
+      ),
+      "caught",
+    ],
+    "a later close nested in the same try": [
+      fixtureOf(
+        `    try {\n      await server.close();\n      if (model) {\n        await model.close();\n      }\n    } catch (error) {\n      failures.push(error);\n    }\n`
+      ),
+      "caught",
     ],
     "a fixture given with options": [
-      `import { test as base } from "@playwright/test";\nexport const test = base.extend({\n  servers: [\n    async ({ page }, use) => {\n      await use(page);\n      try {\n        await server.close();\n        await model.close();\n      } catch (error) {\n        failures.push(error);\n      }\n    },\n    { auto: true },\n  ],\n});\n`,
-      "caught",
+      `import { test as base } from "@playwright/test";\nexport const test = base.extend({\n  servers: [\n    async ({ page }, provide) => {\n      await provide(page);\n      await server.close();\n      await model.close();\n    },\n    { auto: true },\n  ],\n});\n`,
+      "skipped",
     ],
   };
   for (const [shape, [code, kind]] of Object.entries(shapes))
-    for (const place of testPlaces)
+    for (const place of onDiskPlaces)
       await reportedAs(
         code,
         place,
@@ -1650,38 +1698,46 @@ test("cleanup hooks are told by where they come from, and the same check covers 
       );
 });
 
-test("a shared cleanup hook may try every cleanup, and a resource's own cleanup may chain its steps", async () => {
+test("cleanup goes through the owner, and a fixture may try every step or chain the steps that depend on each other", async () => {
   const allowed = [
-    `afterAll(() => attemptAll([() => folder?.cleanUp(), () => model?.close()]));\n`,
+    `owner.own(() => server.close(), "the server");\n`,
+    `import { beforeEach } from "vitest";\nbeforeEach(() => owner.restore(() => double.reset(), "the double reset"));\n`,
+    // 파일 전체의 자원: 준비가 돌려준 닫기를 러너가 끝에 부른다.
+    `import { beforeAll } from "vitest";\nbeforeAll(() => runSuiteSetup((owner) => share.prepare(owner)));\n`,
+    // 이름이 같은 다른 함수는 러너의 등록이 아니다.
+    `const after = (run) => run();\nafter(() => server.close());\n`,
+    `import { afterAll } from "./schedule.ts";\nafterAll(() => server.close());\n`,
+    `const flow = { after: (run) => run() };\nflow.after(() => server.close());\n`,
+    fixtureOf(
+      `    await attemptAll([() => server.close(), () => model.close()]);\n`
+    ),
     // 그 폴더를 쓰는 서버를 끈 뒤에 지운다. 끄기가 실패하면 폴더를 남긴다. 폴더 지우기는 출처(공용 removeFolder)로 알아본다.
-    `import { removeFolder } from "@babojubot/process/remove-folder";\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n  if (root) await removeFolder(root);\n});\n`,
-    // 앞 단계가 끝나야 하는 단계는 한 단계 안에 둔다.
-    `afterAll(() =>\n  attemptAll([\n    async () => {\n      await environment.removeOrphans();\n      await removeFolder(root);\n    },\n    () => relays.close(),\n  ])\n);\n`,
-    `afterEach(async () => {\n  for (const server of servers)\n    try {\n      await server.close();\n    } catch (error) {\n      failures.push(error);\n    }\n  report(failures);\n});\n`,
+    `import { removeFolder } from "@babojubot/process/remove-folder";\n${fixtureOf(`    await server.close();\n    if (root) await removeFolder(root);\n`)}`,
+    `import { removeFolder } from "@babojubot/process/remove-folder";\n${fixtureOf(`    try {\n      await server.stop();\n      await removeFolder(root);\n    } catch (error) {\n      failures.push(error);\n    }\n`)}`,
+    fixtureOf(
+      `    for (const server of servers)\n      try {\n        await server.close();\n      } catch (error) {\n        failures.push(error);\n      }\n    report(failures);\n`
+    ),
     // 정리가 아닌 기다림과 정리 하나.
-    `afterEach(async () => {\n  await Promise.allSettled(preparations.splice(0));\n  await server?.close();\n});\n`,
-    `onTestFinished(async () => {\n  await chmod(locked, 0o700);\n  await removeFolder(root);\n});\n`,
-    `afterAll(async () => {\n  try {\n    await server.close();\n  } catch (error) {\n    failures.push(error);\n  }\n  try {\n    await model.close();\n  } catch (error) {\n    failures.push(error);\n  }\n  report(failures);\n});\n`,
+    fixtureOf(
+      `    await Promise.all(preparations.splice(0));\n    await server?.close();\n`
+    ),
     // 서로 다른 갈래의 정리는 한 번에 하나만 돈다.
-    `afterEach(async () => {\n  if (remote) await remote.close();\n  else await local.close();\n});\n`,
-    `afterEach(async () => {\n  try {\n    if (remote) await remote.close();\n    else await local.close();\n  } catch (error) {\n    failures.push(error);\n  }\n});\n`,
-    // try 안에서도 끈 뒤에 그 폴더를 지운다. 끄기가 실패하면 폴더를 남긴다.
-    `import { removeFolder } from "@babojubot/process/remove-folder";\nafterEach(async () => {\n  try {\n    await server.stop();\n    await removeFolder(root);\n  } catch (error) {\n    failures.push(error);\n  }\n});\n`,
+    fixtureOf(
+      `    if (remote) await remote.close();\n    else await local.close();\n`
+    ),
     // return 뒤의 정리는 앞 정리와 이어지지 않는다.
-    `afterEach(async () => {\n  if (shared) {\n    await shared.close();\n    return;\n  }\n  await own.close();\n});\n`,
-    `const after = (run) => run();\nafter(async () => {\n  await server.close();\n  await model.close();\n});\n`,
-    `import { afterAll } from "./schedule.ts";\nafterAll(async () => {\n  await server.close();\n  await model.close();\n});\n`,
-    // 시험도 부르는 함수는 호출마다 자원·순서가 달라 그 함수만 보고 판단하지 않는다.
-    `async function finish() {\n  await server.close();\n  await model.close();\n}\nafterAll(async () => {\n  await finish();\n});\ntest("restarts", async () => {\n  await finish();\n});\n`,
-    // fixture가 use 뒤에 실패를 모아 차례로 시도한다(apps/web/e2e/support/shared-settings.ts).
+    fixtureOf(
+      `    if (shared) {\n      await shared.close();\n      return;\n    }\n    await own.close();\n`
+    ),
+    // `use` 앞의 정리는 준비의 일부다. 뒤에서는 실패를 모아 차례로 시도한다(apps/web/e2e/support/shared-settings.ts).
     `import { test as base } from "@playwright/test";\nexport const test = base.extend({\n  settings: async ({ page }, use) => {\n    await server.close();\n    await use(page);\n    for (const gate of gates) await attempt(gate.settle);\n    await attempt(() => restore(page));\n  },\n});\n`,
     // Playwright가 아닌 extend의 함수는 fixture가 아니다.
     `const schema = base.extend({\n  parse: async (value, use) => {\n    await use(value);\n    await a.close();\n    await b.close();\n  },\n});\n`,
   ];
   for (const code of allowed)
-    for (const place of testPlaces)
+    for (const place of onDiskPlaces)
       assert.deepEqual(
-        await lint(code, place, skippedCleanupRules),
+        await idsOf(code, place, skippedCleanupRules),
         [],
         `${place}: ${code}`
       );
@@ -2279,7 +2335,7 @@ for (const [shape, code] of Object.entries(envChanges))
 test("test code may read process.env, stub it, build a child's environment from it and change values of the same names that are not it", async () => {
   const allowed = [
     `export const home = process.env.HOME;\nexport const has = "PATH" in process.env;\n`,
-    `import { onTestFinished, vi } from "vitest";\nvi.stubEnv("SETTING", "1");\nonTestFinished(() => {\n  vi.unstubAllEnvs();\n});\n`,
+    `import { vi } from "vitest";\nowner.restore(() => {\n  vi.unstubAllEnvs();\n}, "the environment");\nvi.stubEnv("SETTING", "1");\n`,
     `const env = { ...process.env, SETTING: "1" };\nenv.OTHER = "2";\ndelete env.PATH;\nObject.assign(env, { MORE: "3" });\nexport { env };\n`,
     `const options = { env: {} };\noptions.env = { SETTING: "1" };\noptions.env.SETTING = "2";\n`,
     `const process = { env: {} };\nprocess.env.SETTING = "1";\ndelete process.env.SETTING;\n`,
@@ -3779,8 +3835,6 @@ test("test rules see a tool under every name its module exports it", async () =>
 // 사례는 정식 이름으로 하나만 적고 모양은 scripts/lint-access-shapes.mjs가 만든다. `kept`면 정식 사례가 통과하는 사례다.
 const shareState = (runner) =>
   `let shared;\n${runner}("first", () => {\n  shared = 1;\n});\n${runner}("second", () => {\n  expect(shared).toBe(1);\n});\n`;
-const hookCleanups = (hook) =>
-  `${hook}(async () => {\n  await t?.close();\n  await model?.close();\n});\n`;
 const laterHeadImport = `import { awaitedLater } from "@babojubot/process/test-cleanup";\n`;
 /**
  * @type {Array<{ rule: string, kept?: boolean, id: { ruleId: string, messageId: string, message?: string },
@@ -4021,16 +4075,18 @@ const originCases = [
     { module: "@playwright/test", path: ["test", "afterAll"] },
   ].map((value) => ({
     rule: "tests/no-skipped-cleanup",
-    id: diagnostic("tests/no-skipped-cleanup", "skipped"),
+    id: registration,
     value,
-    use: hookCleanups,
+    use: (r) => `${r}(clean);\n`,
   })),
   {
     rule: "tests/no-skipped-cleanup",
     id: diagnostic("tests/no-skipped-cleanup", "skipped"),
     value: { global: "Promise", path: [] },
     use: (r) =>
-      `afterEach(async () => {\n  await new ${r}((resolve) => server.close(resolve));\n  await model.close();\n});\n`,
+      fixtureOf(
+        `    await new ${r}((resolve) => server.close(resolve));\n    await model.close();\n`
+      ),
   },
   {
     rule: "tests/no-skipped-cleanup",
@@ -4047,8 +4103,7 @@ const originCases = [
       module: "@babojubot/process/remove-folder",
       path: ["removeFolder"],
     },
-    use: (r) =>
-      `afterEach(async () => {\n  await server.close();\n  await ${r}(root);\n});\n`,
+    use: (r) => fixtureOf(`    await server.close();\n    await ${r}(root);\n`),
     kept: true,
   },
   {
@@ -4058,8 +4113,7 @@ const originCases = [
       module: "@babojubot/process/remove-folder",
       path: ["removeFolder"],
     },
-    use: (r) =>
-      `afterAll(async () => {\n  await ${r}(root);\n  await model.close();\n});\n`,
+    use: (r) => fixtureOf(`    await ${r}(root);\n    await model.close();\n`),
     local: false,
     localSkipped:
       "정리 동사 이름(remove…)으로 알아보는 휴리스틱이 같은 이름의 지역 함수도 정리로 본다(출처 판정은 그 위에 덧붙인다).",
@@ -4176,13 +4230,7 @@ test("every test rule that judges by origin sees its tool through every access s
   };
   for (const { rule, kept, id, ...spec } of originCases)
     for (const generated of accessShapes(spec))
-      await check(
-        rule,
-        "apps/server/test/lint-sample.test.ts",
-        generated,
-        kept,
-        id
-      );
+      await check(rule, "apps/server/test/main.test.ts", generated, kept, id);
   for (const spec of oneShotCases)
     for (const generated of accessShapes({ ...spec, head: e2eOnly }))
       await check(
@@ -4661,21 +4709,13 @@ test("the repository config refuses unowned child launches in script and agent t
     await reportedAs(code, place, ownedLaunchRule, [unowned], place);
 });
 
-// 소유자로 옮긴 시험: 대역 되돌리기는 afterEach가 아니라 소유자에 먼저 맡기고, 획득의 시작은 실제 일을 바로 두고, 형 확인은 assert로 한다.
+// 소유자로 옮긴 시험: 획득의 시작은 실제 일을 바로 두고, 형 확인은 assert로 한다.
 const ownedShapeRule = ["tests/owned-test-shape"];
 const ownedShapePlace = "packages/runtime/src/providers/codex.test.ts";
 const ownedShape = (id) => diagnostic("tests/owned-test-shape", id);
-const vitestHead = `import { afterEach, assert, beforeEach, it } from "vitest";\n`;
+const vitestHead = `import { assert, beforeEach } from "vitest";\n`;
 /** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
 const ownedShapes = {
-  "a double reset in afterEach": [
-    `${vitestHead}const double = { fault: 1 };\nafterEach(() => {\n  double.fault = undefined;\n});\n`,
-    [ownedShape("afterEach")],
-  ],
-  "afterEach under another name": [
-    `import { afterEach as after } from "vitest";\nafter(() => {});\n`,
-    [ownedShape("afterEach")],
-  ],
   "an owner step wrapped by an acquisition start": [
     `export const arm = (owner, work) =>\n  owner.acquire(() => owner.step("X", work), "ends by itself", "the fault");\n`,
     [ownedShape("stepInAcquire")],
@@ -4753,7 +4793,8 @@ for (const [shape, [code, expected]] of Object.entries(tickShapes))
   });
 
 test("the repository config applies the owned test shapes to the moved packages and the engine, and the tick rule to the moved packages", async () => {
-  const [shapeCode] = ownedShapes["a double reset in afterEach"];
+  const [shapeCode] =
+    ownedShapes["an owner step wrapped by an acquisition start"];
   for (const place of [
     "packages/db/src/runs.test.ts",
     "packages/files/src/folder.test.ts",
@@ -4764,7 +4805,7 @@ test("the repository config applies the owned test shapes to the moved packages 
       shapeCode,
       place,
       ownedShapeRule,
-      [ownedShape("afterEach")],
+      [ownedShape("stepInAcquire")],
       place
     );
   const [tickCode] = tickShapes["a resolved promise awaited as a step"];
@@ -5539,6 +5580,7 @@ test("a sample lint cannot parse fails with the file, the place and the parser's
 // 형으로 판정하는 규칙은 형 정보 없이 돌면 판정하지 않고 통과시키는 대신 멈춘다. 자리는 그 규칙이 걸리는 디스크의 시험 파일이다.
 const typeJudgedRules = {
   "tests/no-monkey-patch": patchPlace,
+  "tests/no-skipped-cleanup": "packages/db/src/client.test.ts",
   "tests/no-dropped-handler-errors": "apps/web/e2e/home.spec.ts",
   "tests/no-page-wide-locator": "apps/web/e2e/home.spec.ts",
   "tests/no-one-shot-ui-read": "apps/web/e2e/home.spec.ts",

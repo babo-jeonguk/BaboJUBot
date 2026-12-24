@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach } from "vitest";
+import { beforeAll, beforeEach } from "vitest";
 import {
   neverAborted,
   type TieredOwner,
@@ -124,15 +124,10 @@ function borrowedHub(
   toolsEnd: SharedToolsEnd
 ) {
   const share = relayHubShare(toolsEnd);
-  let close: (() => Promise<void>) | undefined;
-  beforeAll(async () => {
-    close = await runSuiteSetup((owner) => share.prepare(owner));
-  });
+  // 준비가 돌려준 닫기를 러너가 파일 끝에 부른다.
+  beforeAll(() => runSuiteSetup((owner) => share.prepare(owner)));
   beforeEach(() => {
     share.begin(folders);
-  });
-  afterAll(async () => {
-    await close?.();
   });
   return share;
 }

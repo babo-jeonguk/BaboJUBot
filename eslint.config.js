@@ -390,7 +390,6 @@ export default defineConfig([
       "tests/no-ignored-close-error": "error",
       "tests/no-ignored-kill-error": "error",
       "tests/no-process-env-change": "error",
-      "tests/no-skipped-cleanup": "error",
       "tests/no-state-between-tests": "error",
       "tests/no-exists-sync": "error",
       "no-restricted-syntax": [
@@ -410,6 +409,13 @@ export default defineConfig([
     files: setupFiles,
     plugins: { tests: testRules },
     rules: { "tests/no-static-import-in-setup": "error" },
+  },
+  {
+    // 러너의 정리 hook은 소유자의 회차를 닫는 이 어댑터만 등록한다.
+    files: testFiles,
+    ignores: ["packages/process/src/test-folders.ts"],
+    plugins: { tests: testRules },
+    rules: { "tests/no-skipped-cleanup": "error" },
   },
   {
     // 호출 문맥을 담는 곳은 이 도움 파일 하나라 이 규칙에서 뺀다.
