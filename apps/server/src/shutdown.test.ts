@@ -137,12 +137,10 @@ describe("closeStarted", () => {
     owner.atClose(() =>
       startup.reject(new Error("the test ended before the start"))
     );
-    const closing = awaitedLater(
-      owner.acquire(
-        () => closeStarted(started, report, (describe) => (where = describe)),
-        "ends by itself",
-        "closing what started"
-      )
+    const closing = owner.acquire(
+      () => closeStarted(started, report, (describe) => (where = describe)),
+      "ends by itself",
+      "closing what started"
     );
     expect(where()).toMatch(/^the start for \d+\.\ds$/);
     startup.resolve({

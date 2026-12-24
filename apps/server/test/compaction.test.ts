@@ -1,5 +1,4 @@
 import { expect, it, vi } from "vitest";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   answerOf,
   acquireServer,
@@ -243,7 +242,7 @@ it("keeps a normal wake pending while compaction owns the session and uses the c
   ).body;
   await t.drain();
   now = new Date("2026-01-01T00:54:00Z");
-  const tick = awaitedLater(t.startCompactionTick());
+  const tick = t.startCompactionTick();
   // 붙잡은 압축을 푼 뒤에 다음 실행 시도를 본다.
   await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
   expect(
@@ -329,7 +328,7 @@ it.each([
     now = new Date("2026-01-01T00:54:00Z");
     // 압축 시한 확인(250ms 간격의 setInterval)을 시험이 돌린다. 제품에서 setInterval은 주기 확인만 쓰고, 그 밖의 타이머는 실제 시간 그대로다.
     fakeClock(owner, { toFake: ["setInterval", "clearInterval"] });
-    const tick = awaitedLater(t.startCompactionTick());
+    const tick = t.startCompactionTick();
     await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
     expect(
       (
@@ -462,7 +461,7 @@ it("uses spare provider capacity for another organization while one compaction i
     );
   await t.drain();
   now = new Date("2026-01-01T00:54:00Z");
-  const tick = awaitedLater(t.startCompactionTick());
+  const tick = t.startCompactionTick();
   await owner.wait(second.arrived, "COMPACTION_SECOND_ADMITTED", {
     unless: tick,
   });

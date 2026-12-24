@@ -5,7 +5,6 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   acquireListener,
-  awaitedLater,
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
@@ -1222,9 +1221,7 @@ describe("Cursor ACP model discovery", () => {
       command: [process.execPath, inFlight.script],
     }).listModels;
     if (!inFlightList) throw new Error("listModels missing");
-    const pendingInFlight = awaitedLater(
-      inFlightList(inFlightController.signal)
-    );
+    const pendingInFlight = inFlightList(inFlightController.signal);
     expect(await refusal(pendingInFlight)).toEqual(
       failureOf(ModelListFailure, { code: "ABORTED" })
     );

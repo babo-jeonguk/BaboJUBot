@@ -22,7 +22,10 @@ export function callArming<A extends object>() {
       const slot = calls.getStore();
       return slot && !slot.ended ? slot.arming : undefined;
     },
-    /** 감싼 호출이 아니면 `start`를 부르지 않고 `undefined`를 돌려준다(대역은 진짜 함수를 부른다). 무장이 끝났으면 던진다. */
+    /**
+     * 감싼 호출이 아니면 `start`를 부르지 않고 `undefined`를 돌려준다(대역은 진짜 함수를 부른다). 무장이 끝났으면 던진다.
+     * 대역이 제품에 돌려줄 값이라, 획득의 표가 아니라 시작이 돌려준 것을 그대로 준다.
+     */
     acquire<R>(
       start: (arming: A) => R,
       release: StagedRelease<Awaited<R>>,
@@ -31,7 +34,13 @@ export function callArming<A extends object>() {
       const slot = calls.getStore();
       if (!slot) return undefined;
       if (slot.ended) throw new CallArmingEnded();
-      return slot.owner.acquire(() => start(slot.arming), release, what);
+      const started: { value?: R } = {};
+      slot.owner.acquire(
+        () => (started.value = start(slot.arming)),
+        release,
+        what
+      );
+      return started.value;
     },
   };
 }

@@ -19,7 +19,6 @@ import {
   type FakeProviderSettings,
   type Script,
 } from "@babojubot/runtime";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { testFolders, ownedSpy } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import { chatMessages, goal, idle, scriptedAgents } from "./scenarios.ts";
@@ -371,9 +370,7 @@ describe("provider readiness", () => {
     started = checks;
     // 붙잡히는 것은 시험이 보낸 요청이다.
     const calls = serverCalls(owner, () => t.baseUrl);
-    const first = awaitedLater(
-      calls.send("POST", "/api/providers/fake-2/readiness")
-    );
+    const first = calls.send("POST", "/api/providers/fake-2/readiness");
     await owner.wait(older.arrived, "PROVIDER_CONTRACT_RUN_HELD", {
       unless: first,
     });
@@ -408,9 +405,7 @@ describe("provider readiness", () => {
     const org = await createOrganization(t, "느린 확인 조직", "fake-2");
     // 붙잡히는 것은 시험이 보낸 요청이다.
     const calls = serverCalls(owner, () => t.baseUrl);
-    const rechecking = awaitedLater(
-      calls.send("POST", "/api/providers/fake-2/readiness")
-    );
+    const rechecking = calls.send("POST", "/api/providers/fake-2/readiness");
     await owner.wait(slow.arrived, "PROVIDER_CONTRACT_RUN_HELD", {
       unless: rechecking,
     });

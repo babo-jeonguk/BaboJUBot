@@ -71,6 +71,8 @@ declare module "@babojubot/process/test-support" {
     RECOVERY_MARKED_END: Record<string, never>;
     /** 기록한 트리가 시작하기까지. */
     RECOVERY_TREE_START: Record<string, never>;
+    /** 기록한 트리를 끄기까지. */
+    RECOVERY_TREE_STOP: Record<string, never>;
     /** 감독 실행기가 시작 시각을 알리기까지. */
     RECOVERY_SUPERVISOR_START: Record<string, never>;
   }
@@ -440,17 +442,18 @@ it("stops a process it recorded itself", async () => {
         env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
         stdio: ["ignore", "ignore", "ignore"],
       }),
-    async (launched) => {
-      const recovered = await (
-        recovery.recovered ?? Promise.resolve(false)
-      ).catch(async (error: unknown) => {
-        throw combinedFailure(
-          [error, ...(await attemptEach([() => launched.stop()]))],
-          "복구를 기다리다 실패했고 기록된 트리 정리에도 실패했다",
-          { cause: error }
-        );
-      });
-      if (!recovered) await launched.stop();
+    async (launched, deadline) => {
+      const stop = () => deadline.within(launched.stop(), "RECOVERY_TREE_STOP");
+      const recovered = await deadline
+        .within(recovery.recovered ?? Promise.resolve(false), "RECOVERY_RUN")
+        .catch(async (error: unknown) => {
+          throw combinedFailure(
+            [error, ...(await attemptEach([stop]))],
+            "복구를 기다리다 실패했고 기록된 트리 정리에도 실패했다",
+            { cause: error }
+          );
+        });
+      if (!recovered) await stop();
     },
     "the recorded tree",
     // 놓기는 진행 중인 복구(기록 하나)의 끝을 받은 뒤 트리를 끈다. 시작(`launchTree`)은 동기라 끝을 확인할 것이 없다.

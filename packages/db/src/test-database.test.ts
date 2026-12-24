@@ -110,29 +110,25 @@ it("keeps the test database and reports why when its connections do not close", 
   const locked = outer.signal();
   const heldStart = outer.gate();
   // 두 실제 작업은 outer 장면에서 미리 등록해 실패 경로에서도 끝까지 추적한다: 판정 대상 inner에 맡기지 않는다.
-  const holding = awaitedLater(
-    outer.acquire(
-      async () => {
-        await database.db.transaction(async (tx) => {
-          await tx.execute(sql`select pg_advisory_xact_lock(${key})`);
-          locked.fire();
-          await unlock.wait(neverAborted);
-        });
-      },
-      "ends by itself",
-      "the transaction holding the lock"
-    )
+  const holding = outer.acquire(
+    async () => {
+      await database.db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(${key})`);
+        locked.fire();
+        await unlock.wait(neverAborted);
+      });
+    },
+    "ends by itself",
+    "the transaction holding the lock"
   );
   // 붙잡힐 질의: 잠금이 잡힌 뒤 같은 풀의 다른 연결로 같은 잠금을 묻는다. 잠금이 잡히지 않으면 시작하지 않는다.
-  const held = awaitedLater(
-    outer.acquire(
-      async () => {
-        await heldStart.wait(neverAborted);
-        return database.db.execute(sql`select pg_advisory_xact_lock(${key})`);
-      },
-      "ends by itself",
-      "the query waiting for the lock"
-    )
+  const held = outer.acquire(
+    async () => {
+      await heldStart.wait(neverAborted);
+      return database.db.execute(sql`select pg_advisory_xact_lock(${key})`);
+    },
+    "ends by itself",
+    "the query waiting for the lock"
   );
   // 본문의 실패는 던진 값이 무엇이든 모아, gate를 연 뒤의 확인들과 함께 묶어 던진다.
   const failures = await attemptEach([
@@ -203,11 +199,9 @@ it("keeps the test database and reports why when its connections do not close", 
     },
     async () => {
       await outer.within(holding, "TEST_DATABASE_LOCK_RELEASED");
-      await holding;
     },
     async () => {
       await outer.within(held, "TEST_DATABASE_HELD_ENDED");
-      await held;
     },
     async () => {
       // 관리 질의는 잠금을 푼 뒤에 묻는다(잠금 해제의 선행 조건에서 뺀다).

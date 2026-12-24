@@ -16,6 +16,7 @@ import { ownedTest } from "@babojubot/process/owned-test";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import { ESLint } from "eslint";
 import { parseDocument } from "yaml";
+import { LintParseFailure } from "./lint-rule-testing.mjs";
 import { codeFormats, isTestFile } from "./test-files.mjs";
 
 const repository = path.resolve(
@@ -301,7 +302,7 @@ async function projectMembership(owner, samples) {
       if (!fatal) return [sample, true];
       if (!filesOf(mirror, nearestConfig(sample)).has(sample))
         return [sample, false];
-      throw new Error(`${sample}: ${fatal.message}`, { cause: fatal });
+      throw new LintParseFailure(sample, fatal);
     })
   );
 }

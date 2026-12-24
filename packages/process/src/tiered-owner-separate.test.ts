@@ -18,6 +18,8 @@ declare module "./within-support.ts" {
   interface StageCodes {
     /** 이 파일의 시험이 획득을 기다리는 단계. */
     SEPARATE_ACQUIRED: Record<string, never>;
+    /** 시험 대상 회차를 닫은 뒤 그 회차의 획득이 끝나기까지. */
+    SEPARATE_LATE_END: Record<string, never>;
     /** 따로 정리하는 사슬 하나의 놓기가 시작되거나 끝나기까지. */
     SEPARATE_RELEASE: Record<string, never>;
     /** 시험 대상 소유자가 맡을 폴더를 바깥 소유자가 만드는 단계. */
@@ -228,13 +230,11 @@ it("keeps a separate chain's folders while another chain's folder is not known",
     owner.adopt("first");
   });
   // 정리가 끝을 확인하지 못한 획득은 늦게 끝나도 그 값을 돌려준다(놓는 정리는 없다).
-  const late = awaitedLater(
-    separateCleanup(owner, "the second run", () =>
-      owner.acquire(
-        () => starting.promise,
-        "remove folder",
-        "the second run's folder"
-      )
+  const late = separateCleanup(owner, "the second run", () =>
+    owner.acquire(
+      () => starting.promise,
+      "remove folder",
+      "the second run's folder"
     )
   );
   const cleaning = awaitedLater(finish("passed"));
@@ -261,7 +261,12 @@ it("keeps a separate chain's folders while another chain's folder is not known",
   ]);
   expect(removed).toEqual([]);
   starting.resolve("second");
-  expect(await late).toBe("second");
+  expect(
+    await outer.wait(
+      outer.observe(late, "the late end of the acquisition"),
+      "SEPARATE_LATE_END"
+    )
+  ).toBe("second");
 });
 
 it("refuses a separate chain that uses another chain's acquisition or folder", async () => {

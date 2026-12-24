@@ -32,7 +32,7 @@ import {
 import { holdAfter, writes } from "@babojubot/runtime/testing";
 import { realClock } from "@babojubot/process";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { awaitedLater, pollFor } from "@babojubot/process/test-cleanup";
+import { pollFor } from "@babojubot/process/test-cleanup";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, onTestFailed } from "vitest";
 import {
@@ -722,28 +722,24 @@ describe("server start recovery barrier", () => {
     const held = owner.gate();
     let base = "";
     const http = api(() => base);
-    const holding = awaitedLater(
-      owner.acquire(
-        () => holdRow(data.db, late!.runId, held),
-        "ends by itself",
-        "the row hold"
-      )
+    const holding = owner.acquire(
+      () => holdRow(data.db, late!.runId, held),
+      "ends by itself",
+      "the row hold"
     );
     await owner.wait(held.arrived, "RESTART_ROW_HELD", { unless: holding });
     // 서버는 복구가 끝나기 전에 듣기 시작하므로, 포트 0에서 듣게 하고 듣기 시작할 때 알리는 주소를 받는다(소유자의 신호).
     const listening = owner.signal();
     let heard: string | undefined;
-    const starting = awaitedLater(
-      acquireServer(owner, {
-        db: data.db,
-        dataDir: data.dataDir,
-        runtime: runtime.adapter,
-        onListening: (url) => {
-          heard = url;
-          listening.fire();
-        },
-      })
-    );
+    const starting = acquireServer(owner, {
+      db: data.db,
+      dataDir: data.dataDir,
+      runtime: runtime.adapter,
+      onListening: (url) => {
+        heard = url;
+        listening.fire();
+      },
+    });
     // 듣기는 제품 시작 안이라 그 티어 값까지 본다.
     await owner.wait(listening.arrived, "RESTART_LISTENING", {
       cap: stageTierMs.boot,

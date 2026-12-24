@@ -67,7 +67,6 @@ import {
 import {
   type Acquiring,
   acquireListener,
-  awaitedLater,
   lifelineHolder,
   neverAborted,
   ownedTreeRun,
@@ -966,7 +965,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
     // The stop timer (2 s after cancel) is on the test clock, so the program ends before it by state, not a race.
     // Once the program ends, the run takes the relay back and stops the tree at once; nothing waits on the clock.
     const clock = manualClock();
-    const { run: started, finished: running } = providers.ownRunInStages(
+    const { run: started, finished } = providers.ownRunInStages(
       () =>
         startProcess({
           clock,
@@ -991,7 +990,6 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       // 취소 뒤 끄기 타이머는 시험 시계 위라, 정리는 그 타이머까지 시계를 옮긴다.
       clock
     );
-    const finished = awaitedLater(running);
 
     await folders.step("CONTAINER_CLOCK", () => clock.whenScheduled(2_000));
     expect(clock.scheduled()).toEqual([2_000]);
@@ -2715,9 +2713,9 @@ describe.skipIf(process.platform === "win32")(
         ])
       );
       const cancel = new AbortController();
-      const isolated = awaitedLater(
-        t.provider().adapter.execute(t.input(), control(cancel.signal))
-      );
+      const isolated = t
+        .provider()
+        .adapter.execute(t.input(), control(cancel.signal));
       // 격리 실행의 컨테이너가 조직 제품 폴더를 넣은 채 모델 응답을 기다린다.
       await folders.wait(t.network.requested, "CONTAINER_UPSTREAM");
       expect(t.network.urls).toHaveLength(1);
@@ -2771,15 +2769,13 @@ describe.skipIf(process.platform === "win32")(
         JSON.stringify(p.address)
       );
       const base = t.input();
-      const host = awaitedLater(
-        t.provider().adapter.execute(
-          {
-            ...base,
-            execution: "host",
-            identity: { ...base.identity, runId: crypto.randomUUID() },
-          },
-          control()
-        )
+      const host = t.provider().adapter.execute(
+        {
+          ...base,
+          execution: "host",
+          identity: { ...base.identity, runId: crypto.randomUUID() },
+        },
+        control()
       );
       await p.reached("opencode:credential", "CONTAINER_LOGIN_COPY_HELD", {
         endsWith: host,
@@ -2788,21 +2784,19 @@ describe.skipIf(process.platform === "win32")(
       // 처음 알린 진행 문구만 담고 신호를 낸다.
       const waitingForCopy = folders.signal();
       let waitedFor: string | undefined;
-      const isolated = awaitedLater(
-        t.provider().adapter.execute(t.input(), {
-          signal: new AbortController().signal,
-          emit: async (activity: unknown) => {
-            const { type, text } = activity as {
-              type: string;
-              text?: string;
-            };
-            if (type === "progress" && text) {
-              waitedFor ??= text;
-              waitingForCopy.fire();
-            }
-          },
-        })
-      );
+      const isolated = t.provider().adapter.execute(t.input(), {
+        signal: new AbortController().signal,
+        emit: async (activity: unknown) => {
+          const { type, text } = activity as {
+            type: string;
+            text?: string;
+          };
+          if (type === "progress" && text) {
+            waitedFor ??= text;
+            waitingForCopy.fire();
+          }
+        },
+      });
       await folders.wait(waitingForCopy.arrived, "CONTAINER_IO");
       expect(waitedFor).toBe(
         "로그인 정보를 옮기는 중이라 끝날 때까지 기다립니다."
@@ -3126,9 +3120,7 @@ describe.skipIf(process.platform === "win32")(
         const input = env.isolated();
         input.access = { ...input.access, toolsBaseUrl: network.tools };
         const cancel = new AbortController();
-        const running = awaitedLater(
-          provider.adapter.execute(input, control(cancel.signal))
-        );
+        const running = provider.adapter.execute(input, control(cancel.signal));
         await folders.wait(network.requested, "CONTAINER_UPSTREAM");
         expect(network.urls).toHaveLength(1);
         cancel.abort();

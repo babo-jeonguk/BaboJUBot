@@ -1,5 +1,4 @@
 import type { Page, Route } from "@playwright/test";
-import { settled } from "@babojubot/contracts";
 import {
   neverAborted,
   type StageDeadline,
@@ -79,13 +78,20 @@ export function routeWork(
       async (route: Route): Promise<void> => {
         if (closing.started) return route.fallback();
         const request = route.request();
+        const ended = Promise.withResolvers<void>();
         // 일이 Promise를 만들기 전에 동기로 던져도 그 실패는 획득의 거절이다.
-        const done = owner.acquire(
-          () => Promise.resolve().then(() => work(route)),
+        owner.acquire(
+          async () => {
+            try {
+              await work(route);
+            } finally {
+              ended.resolve();
+            }
+          },
           "ends by itself",
           `${what}: the handler of ${request.method()} ${request.url()}`
         );
-        await settled(done);
+        await ended.promise;
       },
     /** 처리기가 요청을 붙잡아 둘 gate. 시험이 `release`를 부르거나 정리의 첫 동기 단계가 열므로 멈춤 신호는 받지 않는다. */
     hold() {

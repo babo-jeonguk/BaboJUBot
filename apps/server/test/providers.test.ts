@@ -7,7 +7,6 @@ import {
   type RuntimeAdapter,
 } from "@babojubot/contracts";
 import { createFakeProviders } from "@babojubot/runtime";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { readUntil } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
@@ -146,31 +145,29 @@ describe("concurrent global settings writes", () => {
       const final = repeatChoice ? replacement : original;
       const calls = serverCalls(owner, () => t.baseUrl);
       const locked = owner.gate();
-      const blocker = awaitedLater(
-        owner.acquire(
-          () =>
-            t.db.transaction(async (tx) => {
-              await tx.execute(
-                `select 1 from provider_defaults where role = 'worker' for update`
-              );
-              await locked.wait(neverAborted);
-            }),
-          "ends by itself",
-          "the row hold transaction"
-        )
+      const blocker = owner.acquire(
+        () =>
+          t.db.transaction(async (tx) => {
+            await tx.execute(
+              `select 1 from provider_defaults where role = 'worker' for update`
+            );
+            await locked.wait(neverAborted);
+          }),
+        "ends by itself",
+        "the row hold transaction"
       );
       await owner.wait(locked.arrived, "PROVIDERS_LOCK_HELD", {
         unless: blocker,
       });
       // 경쟁한 쓰기는 붙잡힌 행을 기다리므로 문을 연 뒤에 기다린다.
-      const changing = awaitedLater(
-        calls.send("PUT", "/api/providers/defaults", replacement)
+      const changing = calls.send(
+        "PUT",
+        "/api/providers/defaults",
+        replacement
       );
       // 첫 PUT이 lead를 잡고 worker를 기다리면, 두 번째 PUT은 lead를 기다린다.
       await waitForSettingsWriters(t, 1);
-      const restoring = awaitedLater(
-        calls.send("PUT", "/api/providers/defaults", final)
-      );
+      const restoring = calls.send("PUT", "/api/providers/defaults", final);
       await waitForSettingsWriters(t, 2);
       locked.open();
       await owner.within(blocker, "PROVIDERS_TRANSACTION");
@@ -215,26 +212,24 @@ describe("concurrent global settings writes", () => {
     const calls = serverCalls(owner, () => t.baseUrl);
     const inserted = owner.gate();
     // 상한 행이 아직 없을 때 다른 transaction이 1을 만들고 commit 직전이다.
-    const inserting = awaitedLater(
-      owner.acquire(
-        () =>
-          t.db.transaction(async (tx) => {
-            await tx.execute(
-              `insert into provider_limits (provider, max_concurrent_runs) values ('fake', 1)`
-            );
-            await inserted.wait(neverAborted);
-          }),
-        "ends by itself",
-        "the held insert transaction"
-      )
+    const inserting = owner.acquire(
+      () =>
+        t.db.transaction(async (tx) => {
+          await tx.execute(
+            `insert into provider_limits (provider, max_concurrent_runs) values ('fake', 1)`
+          );
+          await inserted.wait(neverAborted);
+        }),
+      "ends by itself",
+      "the held insert transaction"
     );
     await owner.wait(inserted.arrived, "PROVIDERS_LOCK_HELD", {
       unless: inserting,
     });
     // 경쟁한 쓰기는 붙잡힌 insert를 기다리므로 문을 연 뒤에 기다린다.
-    const saving = awaitedLater(
-      calls.send("PUT", "/api/providers/fake/limit", { maxConcurrentRuns: 2 })
-    );
+    const saving = calls.send("PUT", "/api/providers/fake/limit", {
+      maxConcurrentRuns: 2,
+    });
     await waitForSettingsWriters(t, 1);
     inserted.open();
     await owner.within(inserting, "PROVIDERS_TRANSACTION");

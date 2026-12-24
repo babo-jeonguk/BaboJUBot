@@ -14,7 +14,7 @@ import {
   codexCallLimits,
   containerCallLimits,
 } from "./test-support.ts";
-import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
+import { acquireListener } from "@babojubot/process/test-cleanup";
 import { callArming } from "@babojubot/process/call-arming";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
@@ -289,12 +289,10 @@ describe.each(connections)("$name", (connection) => {
       );
       const cancel = new AbortController();
       const input = await env.requestFor(a, "container");
-      const running = awaitedLater(
-        runCalls.run(
-          thisRun,
-          () => env.provider.adapter.execute(input, control(cancel.signal)),
-          folders
-        )
+      const running = runCalls.run(
+        thisRun,
+        () => env.provider.adapter.execute(input, control(cancel.signal)),
+        folders
       );
       await folders.wait(held.arrived, "LOGIN_PREP_CONTAINER_HOLD");
       const attemptFile = held.entered();

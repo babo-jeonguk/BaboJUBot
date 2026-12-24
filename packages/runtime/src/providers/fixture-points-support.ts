@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
-import { afterAll, beforeAll, beforeEach } from "vitest";
+import { beforeAll, beforeEach } from "vitest";
 import {
   acquireListener,
   type Acquiring,
@@ -229,20 +229,15 @@ export function sharedFixturePoints(folders: SceneOwner): {
   scene(): FixturePoints;
 } {
   const share = fixturePointsShare();
-  let close: (() => Promise<void>) | undefined;
   let current: FixturePoints | undefined;
-  beforeAll(async () => {
-    close = await runSuiteSetup((owner) => share.prepare(owner));
-  });
+  // 준비가 돌려준 닫기를 러너가 파일 끝에 부른다.
+  beforeAll(() => runSuiteSetup((owner) => share.prepare(owner)));
   beforeEach(() => {
     const scene = share.begin(folders);
     current = scene;
     folders.restore(() => {
       if (current === scene) current = undefined;
     }, "the fixture points scene of this test");
-  });
-  afterAll(async () => {
-    await close?.();
   });
   return {
     scene() {

@@ -4,7 +4,6 @@ import { open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { SwapAlreadyArmed, armSwap, swapAfter } from "./fs-swap-support.ts";
-import { awaitedLater } from "./test-cleanup.ts";
 import { neverAborted, testFolders } from "./test-folders.ts";
 
 declare module "./within-support.ts" {
@@ -17,6 +16,8 @@ declare module "./within-support.ts" {
     FS_SWAP_READ: Record<string, never>;
     /** 바꾸기가 실패한 열기를 받는 단계. */
     FS_SWAP_OPEN: Record<string, never>;
+    /** 바꾸기 전의 진짜 열기를 기다리는 단계. */
+    FS_SWAP_REAL_OPEN: Record<string, never>;
     /** 닫힌 handle의 조회를 받는 단계. */
     FS_SWAP_HANDLE_STAT: Record<string, never>;
     /** 나중에 무장할 파일을 쓰는 단계. */
@@ -95,10 +96,13 @@ it("closes what open returned and throws the swap's failure when the swap fails"
     open: async (...args: Parameters<typeof open>) => {
       // 열기를 시작하기 전에 정리에 맡긴다. 대역이 닫지 못하거나 바꾸기가 뜻밖에 성공해도 시험이 끝날 때, 열기의 끝을 상한 안에서 확인한 뒤 연
       // handle을 닫는다(이미 닫힌 handle의 close는 이행한다. 열기가 실패했으면 닫을 것이 없다).
-      const handle = await owner.acquire(
-        () => open(...args),
-        (opened) => opened.close(),
-        "the handle the swap should close"
+      const handle = await owner.within(
+        owner.acquire(
+          () => open(...args),
+          (opened) => opened.close(),
+          "the handle the swap should close"
+        ),
+        "FS_SWAP_REAL_OPEN"
       );
       handles.push(handle);
       return handle;
@@ -164,12 +168,10 @@ it("uses the arming it found when called, even after that arming ended and a new
     { path: file, replacement }
   );
   // 붙잡힌 읽기는 시험이 시작한 일이라 소유자가 얻는다: 본문이 풀기 전에 실패해도 정리가 gate를 연 뒤 그 끝을 확인하고 나서 폴더를 지운다.
-  const reading = awaitedLater(
-    owner.acquire(
-      () => swapped.readFile(file, "utf8"),
-      "ends by itself",
-      "the held read"
-    )
+  const reading = owner.acquire(
+    () => swapped.readFile(file, "utf8"),
+    "ends by itself",
+    "the held read"
   );
   await owner.wait(reached.arrived, "FS_SWAP_HELD_READ", { unless: reading });
   ending.end?.();

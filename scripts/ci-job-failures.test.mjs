@@ -77,17 +77,8 @@ const ranJob = (overrides) => ({
 });
 
 // 준비하지 않은 주소는 404로 답하되 기록해 시험이 끝날 때 실패시킨다: 실패를 기대하는 시험이 준비 누락 때문에 통과하지 않게 한다.
-/** @param {import("node:test").TestContext} t */
-function fakeApi(t, routes) {
-  const api = fakeRoutes(routes);
-  t.after(() => assertAllRouted(api));
-  return api;
-}
-
-/**
- * 소유자 시험은 끝 hook 대신 소유자의 정리 단계로 본다: 본문의 단언이 실패해도 준비하지 않은 요청이 함께 드러난다.
- * @param {import("@babojubot/process/test-cleanup").TieredOwner} owner
- */
+// 소유자의 정리 단계로 보아, 본문의 단언이 실패해도 준비하지 않은 요청이 함께 드러난다.
+/** @param {import("@babojubot/process/test-cleanup").TieredOwner} owner */
 function ownedApi(owner, routes) {
   const api = fakeRoutes(routes);
   owner.own(async () => assertAllRouted(api), "the requests with no route");
@@ -192,16 +183,20 @@ const verdictOf = (
   unwritten,
 });
 
-test("calls a cancelled job with no runner, no steps and the not-acquired note unassigned", async (t) => {
-  const { fetch } = fakeApi(t, {
-    [jobsPath()]: { body: { total_count: 1, jobs: [unassignedJob] } },
-    [notesPath(unassignedJob.id)]: { body: [unassignedNote, capacityNote] },
-  });
-  const each = failure("runtime on macos-latest");
-  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
-    rowOf(each, "unassigned", unassignedSigns),
-  ]);
-});
+ownedTest(
+  "calls a cancelled job with no runner, no steps and the not-acquired note unassigned",
+  "quick",
+  async (owner) => {
+    const { fetch } = ownedApi(owner, {
+      [jobsPath()]: { body: { total_count: 1, jobs: [unassignedJob] } },
+      [notesPath(unassignedJob.id)]: { body: [unassignedNote, capacityNote] },
+    });
+    const each = failure("runtime on macos-latest");
+    assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+      rowOf(each, "unassigned", unassignedSigns),
+    ]);
+  }
+);
 
 /** @type {[string, Job, Note[], RowCause][]} */
 const notUnassigned = [
@@ -228,227 +223,291 @@ const notUnassigned = [
   ],
 ];
 for (const [what, job, notes, cause] of notUnassigned) {
-  test(`calls a cancelled job with ${what} unknown, not unassigned`, async (t) => {
-    const { fetch } = fakeApi(t, {
+  ownedTest(
+    `calls a cancelled job with ${what} unknown, not unassigned`,
+    "quick",
+    async (owner) => {
+      const { fetch } = ownedApi(owner, {
+        [jobsPath()]: { body: { total_count: 1, jobs: [job] } },
+        [notesPath(job.id)]: { body: notes },
+      });
+      const each = failure(job.name);
+      assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+        rowOf(each, "unknown", cause),
+      ]);
+    }
+  );
+}
+
+ownedTest(
+  "calls a job cancelled after it ran cancelled",
+  "quick",
+  async (owner) => {
+    const job = ranJob({
+      id: 9,
+      name: "tests / server",
+      conclusion: "cancelled",
+      steps: [
+        { name: "Set up job", conclusion: "success" },
+        { name: "Run server tests", conclusion: "cancelled" },
+      ],
+    });
+    const { fetch } = ownedApi(owner, {
       [jobsPath()]: { body: { total_count: 1, jobs: [job] } },
-      [notesPath(job.id)]: { body: notes },
+      [notesPath(9)]: {
+        body: [
+          {
+            annotation_level: "failure",
+            message: "The operation was canceled.",
+          },
+        ],
+      },
     });
     const each = failure(job.name);
     assert.deepEqual(await classifyFailures([each], context({ fetch })), [
-      rowOf(each, "unknown", cause),
+      rowOf(each, "cancelled", signs("present", 2, false)),
     ]);
-  });
-}
-
-test("calls a job cancelled after it ran cancelled", async (t) => {
-  const job = ranJob({
-    id: 9,
-    name: "tests / server",
-    conclusion: "cancelled",
-    steps: [
-      { name: "Set up job", conclusion: "success" },
-      { name: "Run server tests", conclusion: "cancelled" },
-    ],
-  });
-  const { fetch } = fakeApi(t, {
-    [jobsPath()]: { body: { total_count: 1, jobs: [job] } },
-    [notesPath(9)]: {
-      body: [
-        { annotation_level: "failure", message: "The operation was canceled." },
-      ],
-    },
-  });
-  const each = failure(job.name);
-  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
-    rowOf(each, "cancelled", signs("present", 2, false)),
-  ]);
-});
-
-test("calls a job whose step failed a test failure and names the step", async (t) => {
-  const job = ranJob({ id: 3, name: "tests / unit", conclusion: "failure" });
-  const { fetch, calls } = fakeApi(t, {
-    [jobsPath()]: { body: { total_count: 1, jobs: [job] } },
-  });
-  const each = failure(job.name, "failure");
-  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
-    rowOf(each, "test", { code: "FAILED_STEPS", steps: ["Run tests"] }),
-  ]);
-  // 시험 실패는 주석을 읽지 않는다.
-  assert.deepEqual(sent(calls), [asked(jobsPath())]);
-});
-
-test("calls a cancelled job unknown when its notes cannot be read", async (t) => {
-  const { fetch } = fakeApi(t, {
-    [jobsPath()]: { body: { total_count: 1, jobs: [unassignedJob] } },
-    [notesPath(unassignedJob.id)]: { status: 500, body: {} },
-  });
-  const each = failure(unassignedJob.name);
-  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
-    rowOf(each, "unknown", { code: "NOTES_UNREAD", failure: httpFailure(500) }),
-  ]);
-});
-
-test("calls every failure unknown when the job list cannot be read", async (t) => {
-  const offline = new TypeError("fetch failed");
-  /** @type {[typeof globalThis.fetch, unknown][]} */
-  const unreadable = [
-    [fakeApi(t, { [jobsPath()]: offline }).fetch, offline],
-    [
-      fakeApi(t, { [jobsPath()]: { status: 403, body: {} } }).fetch,
-      httpFailure(403),
-    ],
-  ];
-  for (const [fetch, cause] of unreadable) {
-    const failures = [
-      failure("tests / unit", "failure"),
-      failure(unassignedJob.name),
-    ];
-    assert.deepEqual(
-      await classifyFailures(failures, context({ fetch })),
-      failures.map((each) =>
-        rowOf(each, "unknown", { code: "JOB_LIST_UNREAD", failure: cause })
-      )
-    );
   }
-});
+);
 
-test("calls every failure unknown without a token or run, and asks nothing", async (t) => {
-  const { fetch, calls } = fakeApi(t, {});
-  const each = failure(unassignedJob.name);
-  assert.deepEqual(
-    await classifyFailures(
-      [each],
-      context({ fetch, token: "", runId: undefined })
-    ),
-    [rowOf(each, "unknown", unread({ code: "MISSING_INPUT", key: "runId" }))]
-  );
-  assert.equal(calls.length, 0);
-});
+ownedTest(
+  "calls a job whose step failed a test failure and names the step",
+  "quick",
+  async (owner) => {
+    const job = ranJob({ id: 3, name: "tests / unit", conclusion: "failure" });
+    const { fetch, calls } = ownedApi(owner, {
+      [jobsPath()]: { body: { total_count: 1, jobs: [job] } },
+    });
+    const each = failure(job.name, "failure");
+    assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+      rowOf(each, "test", { code: "FAILED_STEPS", steps: ["Run tests"] }),
+    ]);
+    // 시험 실패는 주석을 읽지 않는다.
+    assert.deepEqual(sent(calls), [asked(jobsPath())]);
+  }
+);
 
-test("refuses a job list longer than one page and does not follow the next page", async (t) => {
-  const filler = Array.from({ length: 99 }, (_, i) =>
-    ranJob({ id: 1000 + i, name: `other ${i}`, conclusion: "success" })
-  );
-  const body = { total_count: 101, jobs: [...filler, unassignedJob] };
-  const { fetch, calls } = fakeApi(t, {
-    [jobsPath()]: { body, link: `<${api}${jobsPath()}&page=2>; rel="next"` },
-  });
-  const each = failure(unassignedJob.name);
-  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
-    rowOf(
-      each,
-      "unknown",
-      unread({
-        code: "JOB_LIST_INCOMPLETE",
-        why: "COUNT_MISMATCH",
-        totalCount: body.total_count,
-        count: body.jobs.length,
-      })
-    ),
-  ]);
-  assert.deepEqual(sent(calls), [asked(jobsPath())]);
-});
+ownedTest(
+  "calls a cancelled job unknown when its notes cannot be read",
+  "quick",
+  async (owner) => {
+    const { fetch } = ownedApi(owner, {
+      [jobsPath()]: { body: { total_count: 1, jobs: [unassignedJob] } },
+      [notesPath(unassignedJob.id)]: { status: 500, body: {} },
+    });
+    const each = failure(unassignedJob.name);
+    assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+      rowOf(each, "unknown", {
+        code: "NOTES_UNREAD",
+        failure: httpFailure(500),
+      }),
+    ]);
+  }
+);
+
+ownedTest(
+  "calls every failure unknown when the job list cannot be read",
+  "quick",
+  async (owner) => {
+    const offline = new TypeError("fetch failed");
+    /** @type {[typeof globalThis.fetch, unknown][]} */
+    const unreadable = [
+      [ownedApi(owner, { [jobsPath()]: offline }).fetch, offline],
+      [
+        ownedApi(owner, { [jobsPath()]: { status: 403, body: {} } }).fetch,
+        httpFailure(403),
+      ],
+    ];
+    for (const [fetch, cause] of unreadable) {
+      const failures = [
+        failure("tests / unit", "failure"),
+        failure(unassignedJob.name),
+      ];
+      assert.deepEqual(
+        await classifyFailures(failures, context({ fetch })),
+        failures.map((each) =>
+          rowOf(each, "unknown", { code: "JOB_LIST_UNREAD", failure: cause })
+        )
+      );
+    }
+  }
+);
+
+ownedTest(
+  "calls every failure unknown without a token or run, and asks nothing",
+  "quick",
+  async (owner) => {
+    const { fetch, calls } = ownedApi(owner, {});
+    const each = failure(unassignedJob.name);
+    assert.deepEqual(
+      await classifyFailures(
+        [each],
+        context({ fetch, token: "", runId: undefined })
+      ),
+      [rowOf(each, "unknown", unread({ code: "MISSING_INPUT", key: "runId" }))]
+    );
+    assert.equal(calls.length, 0);
+  }
+);
+
+ownedTest(
+  "refuses a job list longer than one page and does not follow the next page",
+  "quick",
+  async (owner) => {
+    const filler = Array.from({ length: 99 }, (_, i) =>
+      ranJob({ id: 1000 + i, name: `other ${i}`, conclusion: "success" })
+    );
+    const body = { total_count: 101, jobs: [...filler, unassignedJob] };
+    const { fetch, calls } = ownedApi(owner, {
+      [jobsPath()]: { body, link: `<${api}${jobsPath()}&page=2>; rel="next"` },
+    });
+    const each = failure(unassignedJob.name);
+    assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+      rowOf(
+        each,
+        "unknown",
+        unread({
+          code: "JOB_LIST_INCOMPLETE",
+          why: "COUNT_MISMATCH",
+          totalCount: body.total_count,
+          count: body.jobs.length,
+        })
+      ),
+    ]);
+    assert.deepEqual(sent(calls), [asked(jobsPath())]);
+  }
+);
 
 // 실패한 job만 다시 돌린 2번째 시도: 목록에 1번째 시도의 같은 이름 job이 섞여 있다.
-test("reads only the current attempt and ignores the same job from an earlier attempt", async (t) => {
-  const earlier = { ...unassignedJob, id: 1 };
-  const current = ranJob({
-    id: 2,
-    name: unassignedJob.name,
-    run_attempt: 2,
-    conclusion: "failure",
-  });
-  const { fetch, calls } = fakeApi(t, {
-    [jobsPath(2)]: { body: { total_count: 2, jobs: [earlier, current] } },
-  });
-  const each = failure(unassignedJob.name, "failure");
-  assert.deepEqual(
-    await classifyFailures([each], context({ fetch, runAttempt: "2" })),
-    [rowOf(each, "test", { code: "FAILED_STEPS", steps: ["Run tests"] })]
-  );
-  assert.deepEqual(sent(calls), [asked(jobsPath(2))]);
-});
+ownedTest(
+  "reads only the current attempt and ignores the same job from an earlier attempt",
+  "quick",
+  async (owner) => {
+    const earlier = { ...unassignedJob, id: 1 };
+    const current = ranJob({
+      id: 2,
+      name: unassignedJob.name,
+      run_attempt: 2,
+      conclusion: "failure",
+    });
+    const { fetch, calls } = ownedApi(owner, {
+      [jobsPath(2)]: { body: { total_count: 2, jobs: [earlier, current] } },
+    });
+    const each = failure(unassignedJob.name, "failure");
+    assert.deepEqual(
+      await classifyFailures([each], context({ fetch, runAttempt: "2" })),
+      [rowOf(each, "test", { code: "FAILED_STEPS", steps: ["Run tests"] })]
+    );
+    assert.deepEqual(sent(calls), [asked(jobsPath(2))]);
+  }
+);
 
-test("calls a failure unknown when the current attempt has no record of the job", async (t) => {
-  const { fetch } = fakeApi(t, {
-    [jobsPath(2)]: { body: { total_count: 1, jobs: [unassignedJob] } },
-  });
-  const each = failure(unassignedJob.name);
-  assert.deepEqual(
-    await classifyFailures([each], context({ fetch, runAttempt: "2" })),
-    [rowOf(each, "unknown", { code: "JOB_RECORD_COUNT", attempt: 2, count: 0 })]
-  );
-});
+ownedTest(
+  "calls a failure unknown when the current attempt has no record of the job",
+  "quick",
+  async (owner) => {
+    const { fetch } = ownedApi(owner, {
+      [jobsPath(2)]: { body: { total_count: 1, jobs: [unassignedJob] } },
+    });
+    const each = failure(unassignedJob.name);
+    assert.deepEqual(
+      await classifyFailures([each], context({ fetch, runAttempt: "2" })),
+      [
+        rowOf(each, "unknown", {
+          code: "JOB_RECORD_COUNT",
+          attempt: 2,
+          count: 0,
+        }),
+      ]
+    );
+  }
+);
 
-test("classifies an unassigned job and a test failure in the same run separately", async (t) => {
-  const unit = ranJob({ id: 3, name: "tests / unit", conclusion: "failure" });
-  const { fetch } = fakeApi(t, {
-    [jobsPath()]: { body: { total_count: 2, jobs: [unit, unassignedJob] } },
-    [notesPath(unassignedJob.id)]: { body: [unassignedNote] },
-  });
-  const unitFailure = failure("tests / unit", "failure");
-  const macosFailure = failure(unassignedJob.name);
-  assert.deepEqual(
-    await classifyFailures([unitFailure, macosFailure], context({ fetch })),
-    [
-      rowOf(unitFailure, "test", {
-        code: "FAILED_STEPS",
-        steps: ["Run tests"],
-      }),
-      rowOf(macosFailure, "unassigned", unassignedSigns),
-    ]
-  );
-});
+ownedTest(
+  "classifies an unassigned job and a test failure in the same run separately",
+  "quick",
+  async (owner) => {
+    const unit = ranJob({ id: 3, name: "tests / unit", conclusion: "failure" });
+    const { fetch } = ownedApi(owner, {
+      [jobsPath()]: { body: { total_count: 2, jobs: [unit, unassignedJob] } },
+      [notesPath(unassignedJob.id)]: { body: [unassignedNote] },
+    });
+    const unitFailure = failure("tests / unit", "failure");
+    const macosFailure = failure(unassignedJob.name);
+    assert.deepEqual(
+      await classifyFailures([unitFailure, macosFailure], context({ fetch })),
+      [
+        rowOf(unitFailure, "test", {
+          code: "FAILED_STEPS",
+          steps: ["Run tests"],
+        }),
+        rowOf(macosFailure, "unassigned", unassignedSigns),
+      ]
+    );
+  }
+);
 
 // 대기 중에 사람이나 concurrency가 취소한 job은 실행기·단계·주석이 모두 없다.
-test("calls a job cancelled while still queued unknown", async (t) => {
-  const { fetch } = fakeApi(t, {
-    [jobsPath()]: { body: { total_count: 1, jobs: [unassignedJob] } },
-    [notesPath(unassignedJob.id)]: { body: [] },
-  });
-  const each = failure(unassignedJob.name);
-  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
-    rowOf(each, "unknown", signs("none", 0, false)),
-  ]);
-});
+ownedTest(
+  "calls a job cancelled while still queued unknown",
+  "quick",
+  async (owner) => {
+    const { fetch } = ownedApi(owner, {
+      [jobsPath()]: { body: { total_count: 1, jobs: [unassignedJob] } },
+      [notesPath(unassignedJob.id)]: { body: [] },
+    });
+    const each = failure(unassignedJob.name);
+    assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+      rowOf(each, "unknown", signs("none", 0, false)),
+    ]);
+  }
+);
 
 // 전체 시한은 응답하지 않는 조회가 시작된 뒤에 지나게 한다. 조회마다의 시한(10초)이 아니라 전체 시한이 그 조회를 끊었다는 것은
 // 실패 이유에 담긴 시한의 이유로 본다(걸린 시간을 재지 않는다, CODING_STANDARDS.md#시간).
-test("gives up within the overall lookup deadline and calls the rest unknown", async (t) => {
-  const overall = new AbortController();
-  const expired = new Error("전체 조회 시한이 지났다");
-  const { fetch } = fakeApi(t, {
-    [jobsPath()]: { body: { total_count: 1, jobs: [unassignedJob] } },
-    [notesPath(unassignedJob.id)]: "hang",
-  });
-  const hangingThenDeadline = (url, init) => {
-    const response = fetch(url, init);
-    if (String(url).includes("/annotations")) overall.abort(expired);
-    return response;
-  };
-  const each = failure(unassignedJob.name);
-  const rows = await classifyFailures(
-    [each],
-    context({ fetch: hangingThenDeadline, deadline: overall.signal })
-  );
-  assert.deepEqual(rows, [
-    rowOf(each, "unknown", { code: "NOTES_UNREAD", failure: expired }),
-  ]);
-  assert.ok(rows[0]?.cause.code === "NOTES_UNREAD");
-  assert.equal(rows[0].cause.failure, expired);
-});
+ownedTest(
+  "gives up within the overall lookup deadline and calls the rest unknown",
+  "quick",
+  async (owner) => {
+    const overall = new AbortController();
+    const expired = new Error("전체 조회 시한이 지났다");
+    const { fetch } = ownedApi(owner, {
+      [jobsPath()]: { body: { total_count: 1, jobs: [unassignedJob] } },
+      [notesPath(unassignedJob.id)]: "hang",
+    });
+    const hangingThenDeadline = (url, init) => {
+      const response = fetch(url, init);
+      if (String(url).includes("/annotations")) overall.abort(expired);
+      return response;
+    };
+    const each = failure(unassignedJob.name);
+    const rows = await classifyFailures(
+      [each],
+      context({ fetch: hangingThenDeadline, deadline: overall.signal })
+    );
+    assert.deepEqual(rows, [
+      rowOf(each, "unknown", { code: "NOTES_UNREAD", failure: expired }),
+    ]);
+    assert.ok(rows[0]?.cause.code === "NOTES_UNREAD");
+    assert.equal(rows[0].cause.failure, expired);
+  }
+);
 
-test("calls an unassigned job unassigned when the gate input says abandoned", async (t) => {
-  const job = { ...unassignedJob, id: 134219118748, name: "files / macos" };
-  const { fetch } = fakeApi(t, {
-    [jobsPath()]: { body: { total_count: 1, jobs: [job] } },
-    [notesPath(job.id)]: { body: [unassignedNote, capacityNote] },
-  });
-  const each = failure(job.name, "abandoned");
-  assert.deepEqual(await classifyFailures([each], context({ fetch })), [
-    rowOf(each, "unassigned", unassignedSigns),
-  ]);
-});
+ownedTest(
+  "calls an unassigned job unassigned when the gate input says abandoned",
+  "quick",
+  async (owner) => {
+    const job = { ...unassignedJob, id: 134219118748, name: "files / macos" };
+    const { fetch } = ownedApi(owner, {
+      [jobsPath()]: { body: { total_count: 1, jobs: [job] } },
+      [notesPath(job.id)]: { body: [unassignedNote, capacityNote] },
+    });
+    const each = failure(job.name, "abandoned");
+    assert.deepEqual(await classifyFailures([each], context({ fetch })), [
+      rowOf(each, "unassigned", unassignedSigns),
+    ]);
+  }
+);
 
 const filesMacosJob = Object.freeze({
   ...unassignedJob,
@@ -512,61 +571,76 @@ function writeFailure(file) {
   return failure;
 }
 
-test("fails an unassigned macOS job on the first attempt so that the retry can run", async (t) => {
-  // 시도 번호만 빼고 건너뛰기가 성립하는 기록이다(시도 0도 미배정).
-  const { fetch } = fakeApi(t, unassignedTwiceRoutes(1, [unassignedJob]));
-  const verdict = await judgeFailures(
-    [failure(unassignedJob.name)],
-    [],
-    context({ fetch })
-  );
-  assert.deepEqual(verdict, verdictOf({ ok: false, failing: [macosRow] }));
-});
+ownedTest(
+  "fails an unassigned macOS job on the first attempt so that the retry can run",
+  "quick",
+  async (owner) => {
+    // 시도 번호만 빼고 건너뛰기가 성립하는 기록이다(시도 0도 미배정).
+    const { fetch } = ownedApi(
+      owner,
+      unassignedTwiceRoutes(1, [unassignedJob])
+    );
+    const verdict = await judgeFailures(
+      [failure(unassignedJob.name)],
+      [],
+      context({ fetch })
+    );
+    assert.deepEqual(verdict, verdictOf({ ok: false, failing: [macosRow] }));
+  }
+);
 
-test("passes and marks unverified the macOS jobs unassigned on both the previous and this attempt", async (t) => {
-  const { fetch } = fakeApi(
-    t,
-    unassignedTwiceRoutes(2, [unassignedJob, filesMacosJob])
-  );
-  const filesFailure = failure(filesMacosJob.name, "abandoned");
-  const verdict = await judgeFailures(
-    [failure(unassignedJob.name), filesFailure],
-    [],
-    context({ fetch, runAttempt: "2", summary: devNull })
-  );
-  assert.deepEqual(
-    verdict,
-    verdictOf({
-      ok: true,
-      unverified: [
-        unverifiedOf(macosRow, 2),
-        unverifiedOf(rowOf(filesFailure, "unassigned", unassignedSigns), 2),
-      ],
-    })
-  );
-});
+ownedTest(
+  "passes and marks unverified the macOS jobs unassigned on both the previous and this attempt",
+  "quick",
+  async (owner) => {
+    const { fetch } = ownedApi(
+      owner,
+      unassignedTwiceRoutes(2, [unassignedJob, filesMacosJob])
+    );
+    const filesFailure = failure(filesMacosJob.name, "abandoned");
+    const verdict = await judgeFailures(
+      [failure(unassignedJob.name), filesFailure],
+      [],
+      context({ fetch, runAttempt: "2", summary: devNull })
+    );
+    assert.deepEqual(
+      verdict,
+      verdictOf({
+        ok: true,
+        unverified: [
+          unverifiedOf(macosRow, 2),
+          unverifiedOf(rowOf(filesFailure, "unassigned", unassignedSigns), 2),
+        ],
+      })
+    );
+  }
+);
 
-test("looks only at the attempt right before this one", async (t) => {
-  const { fetch, calls } = fakeApi(
-    t,
-    unassignedTwiceRoutes(3, [unassignedJob])
-  );
-  const verdict = await judgeFailures(
-    [failure(unassignedJob.name)],
-    [],
-    context({ fetch, runAttempt: "3", summary: devNull })
-  );
-  assert.deepEqual(
-    verdict,
-    verdictOf({ ok: true, unverified: [unverifiedOf(macosRow, 3)] })
-  );
-  assert.deepEqual(sent(calls), [
-    asked(jobsPath(3)),
-    asked(notesPath(unassignedJob.id)),
-    asked(jobsPath(2)),
-    asked(notesPath(earlier(unassignedJob).id)),
-  ]);
-});
+ownedTest(
+  "looks only at the attempt right before this one",
+  "quick",
+  async (owner) => {
+    const { fetch, calls } = ownedApi(
+      owner,
+      unassignedTwiceRoutes(3, [unassignedJob])
+    );
+    const verdict = await judgeFailures(
+      [failure(unassignedJob.name)],
+      [],
+      context({ fetch, runAttempt: "3", summary: devNull })
+    );
+    assert.deepEqual(
+      verdict,
+      verdictOf({ ok: true, unverified: [unverifiedOf(macosRow, 3)] })
+    );
+    assert.deepEqual(sent(calls), [
+      asked(jobsPath(3)),
+      asked(notesPath(unassignedJob.id)),
+      asked(jobsPath(2)),
+      asked(notesPath(earlier(unassignedJob).id)),
+    ]);
+  }
+);
 
 ownedTest(
   "writes the unverified table to the job summary and passes",
@@ -738,81 +812,93 @@ const previousNotUnassigned = Object.freeze([
   ],
 ]);
 for (const [what, routes, previous] of previousNotUnassigned) {
-  test(`fails an unassigned macOS job after ${what}`, async (t) => {
-    const { fetch } = fakeApi(t, routes);
+  ownedTest(
+    `fails an unassigned macOS job after ${what}`,
+    "quick",
+    async (owner) => {
+      const { fetch } = ownedApi(owner, routes);
+      const verdict = await judgeFailures(
+        [failure(unassignedJob.name)],
+        [],
+        context({ fetch, runAttempt: "2" })
+      );
+      assert.deepEqual(
+        verdict,
+        verdictOf({ ok: false, failing: [notSkipped(macosRow, previous)] })
+      );
+    }
+  );
+}
+
+ownedTest(
+  "skips only the macOS job that was also unassigned on the previous attempt and still fails",
+  "quick",
+  async (owner) => {
+    const { fetch } = ownedApi(owner, {
+      ...unassignedRoutes(2, [unassignedJob, filesMacosJob]),
+      [jobsPath(1)]: {
+        body: {
+          total_count: 2,
+          jobs: [
+            earlier(unassignedJob),
+            ranJob({ id: 32, name: filesMacosJob.name, conclusion: "failure" }),
+          ],
+        },
+      },
+      [notesPath(earlier(unassignedJob).id)]: { body: [unassignedNote] },
+    });
+    const filesFailure = failure(filesMacosJob.name);
     const verdict = await judgeFailures(
-      [failure(unassignedJob.name)],
+      [failure(unassignedJob.name), filesFailure],
       [],
-      context({ fetch, runAttempt: "2" })
+      context({ fetch, runAttempt: "2", summary: devNull })
     );
     assert.deepEqual(
       verdict,
-      verdictOf({ ok: false, failing: [notSkipped(macosRow, previous)] })
+      verdictOf({
+        ok: false,
+        failing: [
+          notSkipped(
+            rowOf(filesFailure, "unassigned", unassignedSigns),
+            rowOf(failure(filesMacosJob.name, "failure"), "test", {
+              code: "FAILED_STEPS",
+              steps: ["Run tests"],
+            })
+          ),
+        ],
+        unverified: [unverifiedOf(macosRow, 2)],
+      })
     );
-  });
-}
+  }
+);
 
-test("skips only the macOS job that was also unassigned on the previous attempt and still fails", async (t) => {
-  const { fetch } = fakeApi(t, {
-    ...unassignedRoutes(2, [unassignedJob, filesMacosJob]),
-    [jobsPath(1)]: {
-      body: {
-        total_count: 2,
-        jobs: [
-          earlier(unassignedJob),
-          ranJob({ id: 32, name: filesMacosJob.name, conclusion: "failure" }),
-        ],
+ownedTest(
+  "asks the previous attempt nothing without an unassigned macOS job",
+  "quick",
+  async (owner) => {
+    const { fetch, calls } = ownedApi(owner, {
+      [jobsPath(2)]: {
+        body: {
+          total_count: 1,
+          jobs: [
+            ranJob({
+              id: 5,
+              name: unassignedJob.name,
+              run_attempt: 2,
+              conclusion: "failure",
+            }),
+          ],
+        },
       },
-    },
-    [notesPath(earlier(unassignedJob).id)]: { body: [unassignedNote] },
-  });
-  const filesFailure = failure(filesMacosJob.name);
-  const verdict = await judgeFailures(
-    [failure(unassignedJob.name), filesFailure],
-    [],
-    context({ fetch, runAttempt: "2", summary: devNull })
-  );
-  assert.deepEqual(
-    verdict,
-    verdictOf({
-      ok: false,
-      failing: [
-        notSkipped(
-          rowOf(filesFailure, "unassigned", unassignedSigns),
-          rowOf(failure(filesMacosJob.name, "failure"), "test", {
-            code: "FAILED_STEPS",
-            steps: ["Run tests"],
-          })
-        ),
-      ],
-      unverified: [unverifiedOf(macosRow, 2)],
-    })
-  );
-});
-
-test("asks the previous attempt nothing without an unassigned macOS job", async (t) => {
-  const { fetch, calls } = fakeApi(t, {
-    [jobsPath(2)]: {
-      body: {
-        total_count: 1,
-        jobs: [
-          ranJob({
-            id: 5,
-            name: unassignedJob.name,
-            run_attempt: 2,
-            conclusion: "failure",
-          }),
-        ],
-      },
-    },
-  });
-  await judgeFailures(
-    [failure(unassignedJob.name, "failure")],
-    [],
-    context({ fetch, runAttempt: "2" })
-  );
-  assert.deepEqual(sent(calls), [asked(jobsPath(2))]);
-});
+    });
+    await judgeFailures(
+      [failure(unassignedJob.name, "failure")],
+      [],
+      context({ fetch, runAttempt: "2" })
+    );
+    assert.deepEqual(sent(calls), [asked(jobsPath(2))]);
+  }
+);
 
 // 아래 시험은 모두 시험하려는 조건 하나만 빼고 건너뛰기가 성립하는 기록(시도 1·2 모두 미배정)에서 시작한다.
 const windowsJob = Object.freeze({
@@ -980,8 +1066,8 @@ const laterAttemptFailures = Object.freeze([
   ],
 ]);
 for (const [what, routes, failures, expected] of laterAttemptFailures) {
-  test(`fails a later attempt with ${what}`, async (t) => {
-    const { fetch } = fakeApi(t, {
+  ownedTest(`fails a later attempt with ${what}`, "quick", async (owner) => {
+    const { fetch } = ownedApi(owner, {
       ...unassignedTwiceRoutes(2, [unassignedJob]),
       ...routes,
     });
@@ -994,39 +1080,53 @@ for (const [what, routes, failures, expected] of laterAttemptFailures) {
   });
 }
 
-test("keeps failing an unassigned macOS job that was expected to be skipped", async (t) => {
-  const { fetch } = fakeApi(t, unassignedTwiceRoutes(2, [filesMacosJob]));
-  const expectedSkip = failure(filesMacosJob.name, "cancelled", "skipped");
-  const verdict = await judgeFailures(
-    [expectedSkip],
-    [],
-    context({ fetch, runAttempt: "2" })
-  );
-  assert.deepEqual(
-    verdict,
-    verdictOf({
-      ok: false,
-      failing: [rowOf(expectedSkip, "unassigned", unassignedSigns)],
-    })
-  );
-});
+ownedTest(
+  "keeps failing an unassigned macOS job that was expected to be skipped",
+  "quick",
+  async (owner) => {
+    const { fetch } = ownedApi(
+      owner,
+      unassignedTwiceRoutes(2, [filesMacosJob])
+    );
+    const expectedSkip = failure(filesMacosJob.name, "cancelled", "skipped");
+    const verdict = await judgeFailures(
+      [expectedSkip],
+      [],
+      context({ fetch, runAttempt: "2" })
+    );
+    assert.deepEqual(
+      verdict,
+      verdictOf({
+        ok: false,
+        failing: [rowOf(expectedSkip, "unassigned", unassignedSigns)],
+      })
+    );
+  }
+);
 
-test("keeps failing when an unknown changes output came with the unassigned macOS job", async (t) => {
-  const { fetch } = fakeApi(t, unassignedTwiceRoutes(2, [unassignedJob]));
-  /** @type {GateNote[]} */
-  const notes = [
-    { code: "FILES_OUTPUT_UNKNOWN", value: "maybe", codeValue: "true" },
-  ];
-  const verdict = await judgeFailures(
-    [failure(unassignedJob.name)],
-    notes,
-    context({ fetch, runAttempt: "2", summary: devNull })
-  );
-  assert.deepEqual(
-    verdict,
-    verdictOf({ ok: false, unverified: [unverifiedOf(macosRow, 2)] }, notes)
-  );
-});
+ownedTest(
+  "keeps failing when an unknown changes output came with the unassigned macOS job",
+  "quick",
+  async (owner) => {
+    const { fetch } = ownedApi(
+      owner,
+      unassignedTwiceRoutes(2, [unassignedJob])
+    );
+    /** @type {GateNote[]} */
+    const notes = [
+      { code: "FILES_OUTPUT_UNKNOWN", value: "maybe", codeValue: "true" },
+    ];
+    const verdict = await judgeFailures(
+      [failure(unassignedJob.name)],
+      notes,
+      context({ fetch, runAttempt: "2", summary: devNull })
+    );
+    assert.deepEqual(
+      verdict,
+      verdictOf({ ok: false, unverified: [unverifiedOf(macosRow, 2)] }, notes)
+    );
+  }
+);
 
 /** @type {readonly [string, Record<string, unknown>, Row][]} */
 const unreadableAttempts = Object.freeze([
@@ -1052,23 +1152,31 @@ const unreadableAttempts = Object.freeze([
   ["0", unassignedTwiceRoutes(0, [unassignedJob]), macosRow],
 ]);
 for (const [runAttempt, routes, row] of unreadableAttempts) {
-  test(`keeps failing an unassigned macOS job when the attempt is '${runAttempt}'`, async (t) => {
-    const { fetch } = fakeApi(t, routes);
-    const verdict = await judgeFailures(
-      [failure(unassignedJob.name)],
-      [],
-      context({ fetch, runAttempt })
-    );
-    assert.deepEqual(verdict, verdictOf({ ok: false, failing: [row] }));
-  });
+  ownedTest(
+    `keeps failing an unassigned macOS job when the attempt is '${runAttempt}'`,
+    "quick",
+    async (owner) => {
+      const { fetch } = ownedApi(owner, routes);
+      const verdict = await judgeFailures(
+        [failure(unassignedJob.name)],
+        [],
+        context({ fetch, runAttempt })
+      );
+      assert.deepEqual(verdict, verdictOf({ ok: false, failing: [row] }));
+    }
+  );
 }
 
-test("passes with no failures and asks nothing", async (t) => {
-  const { fetch, calls } = fakeApi(t, {});
-  const verdict = await judgeFailures([], [], context({ fetch }));
-  assert.deepEqual(verdict, verdictOf({ ok: true }));
-  assert.equal(calls.length, 0);
-});
+ownedTest(
+  "passes with no failures and asks nothing",
+  "quick",
+  async (owner) => {
+    const { fetch, calls } = ownedApi(owner, {});
+    const verdict = await judgeFailures([], [], context({ fetch }));
+    assert.deepEqual(verdict, verdictOf({ ok: true }));
+    assert.equal(calls.length, 0);
+  }
+);
 
 const workflowId = 5551;
 const runPath = `/repos/${repository}/actions/runs/${runId}`;
@@ -1225,104 +1333,128 @@ const rejectsWith = (work, detail) =>
     return true;
   });
 for (const [what, incomplete] of incompleteJobLists) {
-  test(`calls the failures unknown when this attempt's job list has ${what}`, async (t) => {
-    const { body, cause } = incomplete([unassignedJob, passedJob]);
-    const { fetch } = fakeApi(t, { [jobsPath()]: { body } });
-    const rows = await classifyFailures(
-      [failure(unassignedJob.name)],
-      context({ fetch })
-    );
-    assert.deepEqual(rows, [
-      rowOf(failure(unassignedJob.name), "unknown", unread(cause)),
-    ]);
-  });
+  ownedTest(
+    `calls the failures unknown when this attempt's job list has ${what}`,
+    "quick",
+    async (owner) => {
+      const { body, cause } = incomplete([unassignedJob, passedJob]);
+      const { fetch } = ownedApi(owner, { [jobsPath()]: { body } });
+      const rows = await classifyFailures(
+        [failure(unassignedJob.name)],
+        context({ fetch })
+      );
+      assert.deepEqual(rows, [
+        rowOf(failure(unassignedJob.name), "unknown", unread(cause)),
+      ]);
+    }
+  );
 
-  test(`does not skip an unassigned macOS job when the previous attempt's job list has ${what}`, async (t) => {
-    const { body, cause } = incomplete([earlier(unassignedJob), passedJob]);
-    const { fetch } = fakeApi(t, {
-      ...unassignedRoutes(2, [unassignedJob]),
-      [jobsPath(1)]: { body },
-    });
-    const verdict = await judgeFailures(
-      [failure(unassignedJob.name)],
-      [],
-      context({ fetch, runAttempt: "2", summary: devNull })
-    );
-    assert.deepEqual(
-      verdict,
-      verdictOf({
-        ok: false,
-        failing: [
-          notSkipped(
-            macosRow,
-            rowOf(failure(unassignedJob.name, ""), "unknown", unread(cause))
-          ),
-        ],
-      })
-    );
-  });
+  ownedTest(
+    `does not skip an unassigned macOS job when the previous attempt's job list has ${what}`,
+    "quick",
+    async (owner) => {
+      const { body, cause } = incomplete([earlier(unassignedJob), passedJob]);
+      const { fetch } = ownedApi(owner, {
+        ...unassignedRoutes(2, [unassignedJob]),
+        [jobsPath(1)]: { body },
+      });
+      const verdict = await judgeFailures(
+        [failure(unassignedJob.name)],
+        [],
+        context({ fetch, runAttempt: "2", summary: devNull })
+      );
+      assert.deepEqual(
+        verdict,
+        verdictOf({
+          ok: false,
+          failing: [
+            notSkipped(
+              macosRow,
+              rowOf(failure(unassignedJob.name, ""), "unknown", unread(cause))
+            ),
+          ],
+        })
+      );
+    }
+  );
 
-  test(`does not rerun when the first attempt's job list has ${what}`, async (t) => {
-    const { body, cause } = incomplete([unassignedJob, gateJob, passedJob]);
-    const { fetch, calls } = fakeApi(t, {
-      ...retryRoutes(),
-      [jobsPath(1)]: { body },
-    });
-    await rejectsWith(retryUnassigned(context({ fetch })), {
-      code: "LOOKUP_FAILED",
-      what: "JOB_LIST",
-      cause: new LookupFailure(cause),
-    });
-    assert.deepEqual(reruns(calls), []);
-  });
+  ownedTest(
+    `does not rerun when the first attempt's job list has ${what}`,
+    "quick",
+    async (owner) => {
+      const { body, cause } = incomplete([unassignedJob, gateJob, passedJob]);
+      const { fetch, calls } = ownedApi(owner, {
+        ...retryRoutes(),
+        [jobsPath(1)]: { body },
+      });
+      await rejectsWith(retryUnassigned(context({ fetch })), {
+        code: "LOOKUP_FAILED",
+        what: "JOB_LIST",
+        cause: new LookupFailure(cause),
+      });
+      assert.deepEqual(reruns(calls), []);
+    }
+  );
 }
 
-test("reruns the failed jobs once when the first attempt failed only on unassigned macOS jobs", async (t) => {
-  for (const macos of [[unassignedJob], [unassignedJob, filesMacosJob]]) {
-    const { fetch, calls } = fakeApi(
-      t,
-      retryRoutes({ jobs: [...macos, gateJob, passedJob] })
-    );
-    assert.deepEqual(await retryUnassigned(context({ fetch })), {
-      retried: true,
-      jobs: macos.map((job) => job.name),
-    });
-    const posts = reruns(calls);
-    assert.deepEqual(sent(posts), [asked(rerunPath, "POST")]);
+ownedTest(
+  "reruns the failed jobs once when the first attempt failed only on unassigned macOS jobs",
+  "quick",
+  async (owner) => {
+    for (const macos of [[unassignedJob], [unassignedJob, filesMacosJob]]) {
+      const { fetch, calls } = ownedApi(
+        owner,
+        retryRoutes({ jobs: [...macos, gateJob, passedJob] })
+      );
+      assert.deepEqual(await retryUnassigned(context({ fetch })), {
+        retried: true,
+        jobs: macos.map((job) => job.name),
+      });
+      const posts = reruns(calls);
+      assert.deepEqual(sent(posts), [asked(rerunPath, "POST")]);
+    }
   }
-});
+);
 
-test("checks the run again right before it asks for the rerun", async (t) => {
-  const { fetch, calls } = fakeApi(t, retryRoutes());
-  assert.deepEqual(await retryUnassigned(context({ fetch })), {
-    retried: true,
-    jobs: [unassignedJob.name],
-  });
-  assert.deepEqual(sent(calls), [
-    asked(runPath),
-    asked(recentPath()),
-    asked(jobsPath(1)),
-    asked(notesPath(unassignedJob.id)),
-    asked(runPath),
-    asked(recentPath()),
-    asked(rerunPath, "POST"),
-  ]);
-});
-
-test("reruns whatever order the recent runs come in", async (t) => {
-  const self = { id: Number(runId), run_number: runNumber };
-  for (const recent of [
-    [otherRun(-1), self],
-    [self, otherRun(-1)],
-  ]) {
-    const { fetch, calls } = fakeApi(t, retryRoutes({ recent }));
+ownedTest(
+  "checks the run again right before it asks for the rerun",
+  "quick",
+  async (owner) => {
+    const { fetch, calls } = ownedApi(owner, retryRoutes());
     assert.deepEqual(await retryUnassigned(context({ fetch })), {
       retried: true,
       jobs: [unassignedJob.name],
     });
-    assert.deepEqual(sent(reruns(calls)), [asked(rerunPath, "POST")]);
+    assert.deepEqual(sent(calls), [
+      asked(runPath),
+      asked(recentPath()),
+      asked(jobsPath(1)),
+      asked(notesPath(unassignedJob.id)),
+      asked(runPath),
+      asked(recentPath()),
+      asked(rerunPath, "POST"),
+    ]);
   }
-});
+);
+
+ownedTest(
+  "reruns whatever order the recent runs come in",
+  "quick",
+  async (owner) => {
+    const self = { id: Number(runId), run_number: runNumber };
+    for (const recent of [
+      [otherRun(-1), self],
+      [self, otherRun(-1)],
+    ]) {
+      const { fetch, calls } = ownedApi(owner, retryRoutes({ recent }));
+      assert.deepEqual(await retryUnassigned(context({ fetch })), {
+        retried: true,
+        jobs: [unassignedJob.name],
+      });
+      assert.deepEqual(sent(reruns(calls)), [asked(rerunPath, "POST")]);
+    }
+  }
+);
 
 /** @type {readonly [string, Record<string, unknown>, string[], Refusal][]} */
 const changedBetweenChecks = Object.freeze([
@@ -1365,17 +1497,21 @@ const changedBetweenChecks = Object.freeze([
   ],
 ]);
 for (const [what, routes, paths, changed] of changedBetweenChecks) {
-  test(`does not rerun when ${what} between the two checks`, async (t) => {
-    const { fetch, calls } = fakeApi(t, { ...retryRoutes(), ...routes });
-    assert.deepEqual(await retryUnassigned(context({ fetch })), {
-      retried: false,
-      refusal: { code: "CHANGED_BETWEEN_CHECKS", refusal: changed },
-    });
-    assert.deepEqual(
-      sent(calls),
-      paths.map((path) => asked(path))
-    );
-  });
+  ownedTest(
+    `does not rerun when ${what} between the two checks`,
+    "quick",
+    async (owner) => {
+      const { fetch, calls } = ownedApi(owner, { ...retryRoutes(), ...routes });
+      assert.deepEqual(await retryUnassigned(context({ fetch })), {
+        retried: false,
+        refusal: { code: "CHANGED_BETWEEN_CHECKS", refusal: changed },
+      });
+      assert.deepEqual(
+        sent(calls),
+        paths.map((path) => asked(path))
+      );
+    }
+  );
 }
 
 /** @type {readonly [string, Parameters<typeof retryRoutes>[0], Refusal][]} */
@@ -1511,8 +1647,8 @@ const noRetry = Object.freeze([
   ],
 ]);
 for (const [what, routes, refusal] of noRetry) {
-  test(`does not rerun for ${what}`, async (t) => {
-    const { fetch, calls } = fakeApi(t, retryRoutes(routes));
+  ownedTest(`does not rerun for ${what}`, "quick", async (owner) => {
+    const { fetch, calls } = ownedApi(owner, retryRoutes(routes));
     assert.deepEqual(await retryUnassigned(context({ fetch })), {
       retried: false,
       refusal,
@@ -1521,14 +1657,18 @@ for (const [what, routes, refusal] of noRetry) {
   });
 }
 
-test("asks nothing beyond the run itself for a later attempt", async (t) => {
-  const { fetch, calls } = fakeApi(
-    t,
-    retryRoutes({ runOverrides: { run_attempt: 2 } })
-  );
-  await retryUnassigned(context({ fetch }));
-  assert.deepEqual(sent(calls), [asked(runPath)]);
-});
+ownedTest(
+  "asks nothing beyond the run itself for a later attempt",
+  "quick",
+  async (owner) => {
+    const { fetch, calls } = ownedApi(
+      owner,
+      retryRoutes({ runOverrides: { run_attempt: 2 } })
+    );
+    await retryUnassigned(context({ fetch }));
+    assert.deepEqual(sent(calls), [asked(runPath)]);
+  }
+);
 
 /** @type {readonly [string, string, Lookup][]} */
 const brokenLookups = Object.freeze([
@@ -1538,18 +1678,22 @@ const brokenLookups = Object.freeze([
   ["the rerun request", rerunPath, "RERUN_REQUEST"],
 ]);
 for (const [what, broken, lookup] of brokenLookups) {
-  test(`fails with the cause when ${what} cannot be read or sent`, async (t) => {
-    const { fetch, calls } = fakeApi(t, {
-      ...retryRoutes(),
-      [broken]: { status: 500, body: {} },
-    });
-    await rejectsWith(retryUnassigned(context({ fetch })), {
-      code: "LOOKUP_FAILED",
-      what: lookup,
-      cause: httpFailure(500),
-    });
-    if (broken !== rerunPath) assert.deepEqual(reruns(calls), []);
-  });
+  ownedTest(
+    `fails with the cause when ${what} cannot be read or sent`,
+    "quick",
+    async (owner) => {
+      const { fetch, calls } = ownedApi(owner, {
+        ...retryRoutes(),
+        [broken]: { status: 500, body: {} },
+      });
+      await rejectsWith(retryUnassigned(context({ fetch })), {
+        code: "LOOKUP_FAILED",
+        what: lookup,
+        cause: httpFailure(500),
+      });
+      if (broken !== rerunPath) assert.deepEqual(reruns(calls), []);
+    }
+  );
 }
 
 /** @type {readonly [string, Record<string, unknown>, unknown[]][]} */
@@ -1567,45 +1711,60 @@ const malformedRuns = Object.freeze([
   ["no id", { id: undefined }, [{ run_number: runNumber }]],
 ]);
 for (const [what, runOverrides, recent] of malformedRuns) {
-  test(`fails without rerunning when the run has ${what}`, async (t) => {
-    const { fetch, calls } = fakeApi(t, retryRoutes({ runOverrides, recent }));
-    await rejectsWith(retryUnassigned(context({ fetch })), {
-      code: "RESPONSE_SHAPE",
-      what: "RUN",
-    });
-    assert.deepEqual(reruns(calls), []);
-  });
+  ownedTest(
+    `fails without rerunning when the run has ${what}`,
+    "quick",
+    async (owner) => {
+      const { fetch, calls } = ownedApi(
+        owner,
+        retryRoutes({ runOverrides, recent })
+      );
+      await rejectsWith(retryUnassigned(context({ fetch })), {
+        code: "RESPONSE_SHAPE",
+        what: "RUN",
+      });
+      assert.deepEqual(reruns(calls), []);
+    }
+  );
 }
 
-test("does not rerun when a job in the first attempt's list has no attempt number", async (t) => {
-  const unit = ranJob({ id: 3, name: "tests / unit", conclusion: "failure" });
-  delete unit.run_attempt;
-  const { fetch, calls } = fakeApi(
-    t,
-    retryRoutes({ jobs: [unassignedJob, gateJob, passedJob, unit] })
-  );
-  assert.deepEqual(await retryUnassigned(context({ fetch })), {
-    retried: false,
-    refusal: {
-      code: "STRAY_ATTEMPT_JOBS",
-      jobs: [{ name: unit.name, attempt: undefined }],
-    },
-  });
-  assert.deepEqual(reruns(calls), []);
-});
+ownedTest(
+  "does not rerun when a job in the first attempt's list has no attempt number",
+  "quick",
+  async (owner) => {
+    const unit = ranJob({ id: 3, name: "tests / unit", conclusion: "failure" });
+    delete unit.run_attempt;
+    const { fetch, calls } = ownedApi(
+      owner,
+      retryRoutes({ jobs: [unassignedJob, gateJob, passedJob, unit] })
+    );
+    assert.deepEqual(await retryUnassigned(context({ fetch })), {
+      retried: false,
+      refusal: {
+        code: "STRAY_ATTEMPT_JOBS",
+        jobs: [{ name: unit.name, attempt: undefined }],
+      },
+    });
+    assert.deepEqual(reruns(calls), []);
+  }
+);
 
-test("fails without a token or run, and asks nothing", async (t) => {
-  const { fetch, calls } = fakeApi(t, {});
-  await rejectsWith(retryUnassigned(context({ fetch, token: "" })), {
-    code: "MISSING_INPUT",
-    key: "token",
-  });
-  await rejectsWith(retryUnassigned(context({ fetch, runId: "" })), {
-    code: "MISSING_INPUT",
-    key: "runId",
-  });
-  assert.equal(calls.length, 0);
-});
+ownedTest(
+  "fails without a token or run, and asks nothing",
+  "quick",
+  async (owner) => {
+    const { fetch, calls } = ownedApi(owner, {});
+    await rejectsWith(retryUnassigned(context({ fetch, token: "" })), {
+      code: "MISSING_INPUT",
+      key: "token",
+    });
+    await rejectsWith(retryUnassigned(context({ fetch, runId: "" })), {
+      code: "MISSING_INPUT",
+      key: "runId",
+    });
+    assert.equal(calls.length, 0);
+  }
+);
 
 const unassignedWithout = (key) =>
   Object.fromEntries(
@@ -1696,56 +1855,62 @@ const notQuiteUnassigned = Object.freeze([
   ],
 ]);
 for (const [what, job, notes, cause] of notQuiteUnassigned) {
-  test(`calls a cancelled job with ${what} unknown, and neither skips nor reruns it`, async (t) => {
-    const id = /** @type {number} */ (job.id);
-    const unknownRow = rowOf(failure(unassignedJob.name), "unknown", cause);
-    assert.deepEqual(
-      await classifyFailures(
-        [failure(unassignedJob.name)],
-        context({ fetch: fakeApi(t, unassignedRoutes(1, [job], notes)).fetch })
-      ),
-      [unknownRow]
-    );
-
-    /** @type {[Record<string, unknown>, Row][]} */
-    const attempts = [
-      [
-        {
-          ...unassignedRoutes(1, [earlier(unassignedJob)]),
-          ...unassignedRoutes(2, [job], notes),
-        },
-        unknownRow,
-      ],
-      [
-        {
-          ...unassignedRoutes(1, [{ ...job, id: id + 1_000_000 }], notes),
-          ...unassignedRoutes(2, [unassignedJob]),
-        },
-        notSkipped(macosRow, unknownRow),
-      ],
-    ];
-    for (const [routes, failing] of attempts) {
-      const verdict = await judgeFailures(
-        [failure(unassignedJob.name)],
-        [],
-        context({ fetch: fakeApi(t, routes).fetch, runAttempt: "2" })
+  ownedTest(
+    `calls a cancelled job with ${what} unknown, and neither skips nor reruns it`,
+    "quick",
+    async (owner) => {
+      const id = /** @type {number} */ (job.id);
+      const unknownRow = rowOf(failure(unassignedJob.name), "unknown", cause);
+      assert.deepEqual(
+        await classifyFailures(
+          [failure(unassignedJob.name)],
+          context({
+            fetch: ownedApi(owner, unassignedRoutes(1, [job], notes)).fetch,
+          })
+        ),
+        [unknownRow]
       );
-      assert.deepEqual(verdict, verdictOf({ ok: false, failing: [failing] }));
-    }
 
-    const { fetch, calls } = fakeApi(
-      t,
-      retryRoutes({
-        jobs: [job, gateJob, passedJob],
-        notes: { [notesPath(id)]: { body: notes } },
-      })
-    );
-    assert.deepEqual(await retryUnassigned(context({ fetch })), {
-      retried: false,
-      refusal: { code: "OTHER_FAILURES", rows: [unknownRow] },
-    });
-    assert.deepEqual(reruns(calls), []);
-  });
+      /** @type {[Record<string, unknown>, Row][]} */
+      const attempts = [
+        [
+          {
+            ...unassignedRoutes(1, [earlier(unassignedJob)]),
+            ...unassignedRoutes(2, [job], notes),
+          },
+          unknownRow,
+        ],
+        [
+          {
+            ...unassignedRoutes(1, [{ ...job, id: id + 1_000_000 }], notes),
+            ...unassignedRoutes(2, [unassignedJob]),
+          },
+          notSkipped(macosRow, unknownRow),
+        ],
+      ];
+      for (const [routes, failing] of attempts) {
+        const verdict = await judgeFailures(
+          [failure(unassignedJob.name)],
+          [],
+          context({ fetch: ownedApi(owner, routes).fetch, runAttempt: "2" })
+        );
+        assert.deepEqual(verdict, verdictOf({ ok: false, failing: [failing] }));
+      }
+
+      const { fetch, calls } = ownedApi(
+        owner,
+        retryRoutes({
+          jobs: [job, gateJob, passedJob],
+          notes: { [notesPath(id)]: { body: notes } },
+        })
+      );
+      assert.deepEqual(await retryUnassigned(context({ fetch })), {
+        retried: false,
+        refusal: { code: "OTHER_FAILURES", rows: [unknownRow] },
+      });
+      assert.deepEqual(reruns(calls), []);
+    }
+  );
 }
 
 /** @type {readonly [string, Record<string, unknown>, string, RowCause][]} */
@@ -1785,8 +1950,8 @@ const notQuiteRan = Object.freeze([
   ],
 ]);
 for (const [what, job, result, cause] of notQuiteRan) {
-  test(`calls ${what} unknown`, async (t) => {
-    const { fetch } = fakeApi(t, {
+  ownedTest(`calls ${what} unknown`, "quick", async (owner) => {
+    const { fetch } = ownedApi(owner, {
       [jobsPath()]: { body: { total_count: 1, jobs: [job] } },
       [notesPath(9)]: { body: [] },
     });

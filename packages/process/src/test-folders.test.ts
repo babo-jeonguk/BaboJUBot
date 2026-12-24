@@ -32,6 +32,8 @@ declare module "./within-support.ts" {
     TEST_FOLDERS_STOP_ARRIVED: Record<string, never>;
     /** 획득이 끝나기까지. */
     TEST_FOLDERS_ACQUIRED: Record<string, never>;
+    /** 시험 대상 회차를 닫은 뒤 그 회차의 획득이 끝나기까지. */
+    TEST_FOLDERS_LATE_END: Record<string, never>;
     /** 획득의 기대한 거절을 받기까지. */
     TEST_FOLDERS_REFUSED: Record<string, never>;
     /** 정리 뒤 늦은 실패가 보고되기까지. */
@@ -216,7 +218,12 @@ it("registers an acquisition before starting it, so a cleanup that begins meanwh
     }
   );
   gate.resolve("socket");
-  expect(await acquiring).toBe("socket");
+  expect(
+    await outer.wait(
+      outer.observe(acquiring, "the late end of the acquisition"),
+      "TEST_FOLDERS_LATE_END"
+    )
+  ).toBe("socket");
   await cleaning;
   expect(released).toEqual(["socket"]);
 });
@@ -229,7 +236,7 @@ it("releases only what was acquired, after its acquisition ended", async () => {
   const release = async (acquired: string) => {
     released.push(acquired);
   };
-  const acquiring = awaitedLater(owner.acquire(() => gate.promise, release));
+  const acquiring = owner.acquire(() => gate.promise, release);
   const refused = new Error("could not acquire");
   const failing = owner.acquire(() => Promise.reject<string>(refused), release);
   // 거절을 기대하는 획득은 소유자의 `rejection`으로 받는다(받은 거절은 정리가 다시 알리지 않는다).
@@ -237,7 +244,10 @@ it("releases only what was acquired, after its acquisition ended", async () => {
   const cleaning = awaitedLater(rounds.finish("passed"));
   expect(released).toEqual([]);
   gate.resolve("server");
-  await acquiring;
+  await outer.wait(
+    outer.observe(acquiring, "the late end of the acquisition"),
+    "TEST_FOLDERS_LATE_END"
+  );
   await cleaning;
   expect(released).toEqual(["server"]);
 });
@@ -292,9 +302,7 @@ it("waits for an acquisition that ends by itself before removing the folders", a
   });
   const owner = rounds.owner;
   await owner.within(owner.make("test-folders-"), "TEST_FOLDERS_FOLDER_MADE");
-  const calling = awaitedLater(
-    owner.acquire(() => call.promise, "ends by itself")
-  );
+  const calling = owner.acquire(() => call.promise, "ends by itself");
   const cleaning = awaitedLater(rounds.finish("passed"));
   await outer.wait(
     outer.observe(
@@ -304,7 +312,12 @@ it("waits for an acquisition that ends by itself before removing the folders", a
     "TEST_FOLDERS_CALL_LIMIT_SET"
   );
   call.resolve("answered");
-  expect(await calling).toBe("answered");
+  expect(
+    await outer.wait(
+      outer.observe(calling, "the late end of the acquisition"),
+      "TEST_FOLDERS_LATE_END"
+    )
+  ).toBe("answered");
   await cleaning;
   await settled;
   expect(removedAfterAnswer).toEqual([true]);
@@ -377,15 +390,18 @@ it("removes the folders an acquisition names only after everything it owns ended
   const rounds = opened();
   const owner = rounds.owner;
   const order: string[] = [];
-  const cluster = await owner.acquire(
-    async () => {
-      const dataDir = await mkdtemp(
-        path.join(tmpdir(), "test-folders-cluster-")
-      );
-      await mkdir(`${dataDir}.owner`);
-      return { dataDir };
-    },
-    { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] }
+  const cluster = await owner.within(
+    owner.acquire(
+      async () => {
+        const dataDir = await mkdtemp(
+          path.join(tmpdir(), "test-folders-cluster-")
+        );
+        await mkdir(`${dataDir}.owner`);
+        return { dataDir };
+      },
+      { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] }
+    ),
+    "TEST_FOLDERS_ACQUIRED"
   );
   owner.own(async () => {
     order.push(
@@ -408,19 +424,25 @@ it("releases what uses the folders before removing them, and keeps the folders w
     "TEST_FOLDERS_FOLDER_MADE"
   );
   const order: string[] = [];
-  await owner.acquire(
-    async () => "first",
-    async () => {
-      order.push("first released");
-    }
+  await owner.within(
+    owner.acquire(
+      async () => "first",
+      async () => {
+        order.push("first released");
+      }
+    ),
+    "TEST_FOLDERS_ACQUIRED"
   );
   const failure = new Error("did not stop");
-  await owner.acquire(
-    async () => "second",
-    async () => {
-      order.push("second release failed");
-      throw failure;
-    }
+  await owner.within(
+    owner.acquire(
+      async () => "second",
+      async () => {
+        order.push("second release failed");
+        throw failure;
+      }
+    ),
+    "TEST_FOLDERS_ACQUIRED"
   );
   await expect(rounds.finish("passed")).rejects.toBe(failure);
   outer.adopt(root);
@@ -432,8 +454,11 @@ it("releases what uses the folders before removing them, and keeps the folders w
 it("takes a folder removal only for an acquisition that yields a folder path", async () => {
   const rounds = opened();
   const owner = rounds.owner;
-  // @ts-expect-error -- 경로가 아닌 값의 획득은 폴더 지우기로 놓을 수 없다.
-  await owner.acquire(async () => 123, "remove folder");
+  await owner.within(
+    // @ts-expect-error -- 경로가 아닌 값의 획득은 폴더 지우기로 놓을 수 없다.
+    owner.acquire(async () => 123, "remove folder"),
+    "TEST_FOLDERS_ACQUIRED"
+  );
   // 형을 우회해도 경로로 바꿔 지우지 않고, 지우지 못한 것으로 정리가 실패한다.
   await expect(rounds.finish("passed")).rejects.toEqual(
     failureOf(TestResourceMisuse, {
@@ -650,7 +675,7 @@ it("ends an acquisition once when the test asks, and its cleanup receives that s
     },
     "the program"
   );
-  await server;
+  await owner.within(server, "TEST_FOLDERS_ACQUIRED");
   await owner.end(server);
   await owner.end(child);
   await owner.end(server);
@@ -664,12 +689,15 @@ it("ends a value the test asks to end right after receiving it", async () => {
   const rounds = opened();
   const owner = rounds.owner;
   const releases: string[] = [];
-  const handle = await owner.acquire(
-    async () => ({ name: "a database" }),
-    async (value) => {
-      releases.push(value.name);
-    },
-    "the database"
+  const handle = await owner.within(
+    owner.acquire(
+      async () => ({ name: "a database" }),
+      async (value) => {
+        releases.push(value.name);
+      },
+      "the database"
+    ),
+    "TEST_FOLDERS_ACQUIRED"
   );
   await owner.end(handle);
   expect(releases).toEqual(["a database"]);
@@ -688,7 +716,7 @@ it("hands its cleanup the failure of an end the test asked for", async () => {
     },
     "the server"
   );
-  await server;
+  await owner.within(server, "TEST_FOLDERS_ACQUIRED");
   await expect(owner.end(server)).rejects.toBe(failure);
   await expect(rounds.finish("passed")).rejects.toBe(failure);
 });
@@ -713,23 +741,32 @@ it("runs a release after the end only once every release confirmed its end, late
     "TEST_FOLDERS_FOLDER_MADE"
   );
   const order: string[] = [];
-  await owner.acquire(async () => "the first database", {
-    whenEnded: async (name) => {
-      order.push(
-        `${name} dropped, folder ${entryState(root) === "present" ? "kept" : "gone"}`
-      );
-    },
-  });
-  await owner.acquire(async () => "the second database", {
-    whenEnded: async (name) => {
-      order.push(`${name} dropped`);
-    },
-  });
-  await owner.acquire(
-    async () => "the server",
-    async (name) => {
-      order.push(`${name} stopped`);
-    }
+  await owner.within(
+    owner.acquire(async () => "the first database", {
+      whenEnded: async (name) => {
+        order.push(
+          `${name} dropped, folder ${entryState(root) === "present" ? "kept" : "gone"}`
+        );
+      },
+    }),
+    "TEST_FOLDERS_ACQUIRED"
+  );
+  await owner.within(
+    owner.acquire(async () => "the second database", {
+      whenEnded: async (name) => {
+        order.push(`${name} dropped`);
+      },
+    }),
+    "TEST_FOLDERS_ACQUIRED"
+  );
+  await owner.within(
+    owner.acquire(
+      async () => "the server",
+      async (name) => {
+        order.push(`${name} stopped`);
+      }
+    ),
+    "TEST_FOLDERS_ACQUIRED"
   );
   await rounds.finish("passed");
   expect(order).toEqual([
@@ -748,17 +785,23 @@ it("keeps what a release after the end would remove, and the folders, when a rel
     "TEST_FOLDERS_FOLDER_MADE"
   );
   const dropped: string[] = [];
-  await owner.acquire(async () => "the database", {
-    whenEnded: async (name) => {
-      dropped.push(name);
-    },
-  });
+  await owner.within(
+    owner.acquire(async () => "the database", {
+      whenEnded: async (name) => {
+        dropped.push(name);
+      },
+    }),
+    "TEST_FOLDERS_ACQUIRED"
+  );
   const failure = new Error("the server did not stop");
-  await owner.acquire(
-    async () => "the server",
-    async () => {
-      throw failure;
-    }
+  await owner.within(
+    owner.acquire(
+      async () => "the server",
+      async () => {
+        throw failure;
+      }
+    ),
+    "TEST_FOLDERS_ACQUIRED"
   );
   await expect(rounds.finish("passed")).rejects.toBe(failure);
   outer.adopt(root);
@@ -775,16 +818,22 @@ it("tries every release after the end and the folder removals even when one fail
   );
   const dropped: string[] = [];
   const failure = new Error("the database was not dropped");
-  await owner.acquire(async () => "the first database", {
-    whenEnded: async (name) => {
-      dropped.push(name);
-    },
-  });
-  await owner.acquire(async () => "the second database", {
-    whenEnded: async () => {
-      throw failure;
-    },
-  });
+  await owner.within(
+    owner.acquire(async () => "the first database", {
+      whenEnded: async (name) => {
+        dropped.push(name);
+      },
+    }),
+    "TEST_FOLDERS_ACQUIRED"
+  );
+  await owner.within(
+    owner.acquire(async () => "the second database", {
+      whenEnded: async () => {
+        throw failure;
+      },
+    }),
+    "TEST_FOLDERS_ACQUIRED"
+  );
   await expect(rounds.finish("passed")).rejects.toBe(failure);
   expect(dropped).toEqual(["the first database"]);
   expect(entryState(root)).toBe("absent");
@@ -837,15 +886,21 @@ it("confirms the end of a failed start another way, then cleans up as usual", as
   const failure = new Error("the cluster did not start");
   const judged: unknown[] = [];
   await expect(
-    owner.acquire(
-      () => Promise.reject(failure),
-      "ends by itself",
-      "the cluster",
-      {
-        failedStart: async (rejected) => {
-          judged.push(rejected);
-        },
-      }
+    outer.wait(
+      outer.observe(
+        owner.acquire(
+          () => Promise.reject(failure),
+          "ends by itself",
+          "the cluster",
+          {
+            failedStart: async (rejected) => {
+              judged.push(rejected);
+            },
+          }
+        ),
+        "the end of the refused start"
+      ),
+      "TEST_FOLDERS_LATE_END"
     )
   ).rejects.toBe(failure);
   await rounds.finish("passed");
@@ -900,21 +955,30 @@ it("keeps the folders and reports both failures when the end of a failed start i
   const failure = new Error("the cluster did not start");
   const unconfirmed = new Error("Postgres may still run in the folder");
   const dropped: string[] = [];
-  await owner.acquire(async () => "the database", {
-    whenEnded: async (name) => {
-      dropped.push(name);
-    },
-  });
+  await owner.within(
+    owner.acquire(async () => "the database", {
+      whenEnded: async (name) => {
+        dropped.push(name);
+      },
+    }),
+    "TEST_FOLDERS_ACQUIRED"
+  );
   await expect(
-    owner.acquire(
-      () => Promise.reject(failure),
-      "ends by itself",
-      "the cluster",
-      {
-        failedStart: async () => {
-          throw unconfirmed;
-        },
-      }
+    outer.wait(
+      outer.observe(
+        owner.acquire(
+          () => Promise.reject(failure),
+          "ends by itself",
+          "the cluster",
+          {
+            failedStart: async () => {
+              throw unconfirmed;
+            },
+          }
+        ),
+        "the end of the refused start"
+      ),
+      "TEST_FOLDERS_LATE_END"
     )
   ).rejects.toBe(failure);
   const cleaning = rounds.finish("passed");
@@ -935,32 +999,44 @@ it("judges a failed start after releasing everything, including what was acquire
   const rounds = opened();
   const owner = rounds.owner;
   const order: string[] = [];
-  await owner.acquire(
-    async () => "the running cluster",
-    async () => {
-      order.push("stop the running cluster");
-    },
-    "the running cluster"
+  await owner.within(
+    owner.acquire(
+      async () => "the running cluster",
+      async () => {
+        order.push("stop the running cluster");
+      },
+      "the running cluster"
+    ),
+    "TEST_FOLDERS_ACQUIRED"
   );
   const failure = new Error("the folder is in use");
   await expect(
-    owner.acquire(
-      () => Promise.reject(failure),
-      "ends by itself",
-      "the second start",
-      {
-        failedStart: async () => {
-          order.push("judge the second start");
-        },
-      }
+    outer.wait(
+      outer.observe(
+        owner.acquire(
+          () => Promise.reject(failure),
+          "ends by itself",
+          "the second start",
+          {
+            failedStart: async () => {
+              order.push("judge the second start");
+            },
+          }
+        ),
+        "the end of the refused start"
+      ),
+      "TEST_FOLDERS_LATE_END"
     )
   ).rejects.toBe(failure);
-  await owner.acquire(
-    async () => "a later connection",
-    async () => {
-      order.push("close the later connection");
-    },
-    "the later connection"
+  await owner.within(
+    owner.acquire(
+      async () => "a later connection",
+      async () => {
+        order.push("close the later connection");
+      },
+      "the later connection"
+    ),
+    "TEST_FOLDERS_ACQUIRED"
   );
   await rounds.finish("passed");
   expect(order).toEqual([
@@ -979,16 +1055,14 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
   const reported = outer.observe(late, "reported");
   const failing = new EventEmitter();
   const failure = new Error("the cluster did not start");
-  const starting = awaitedLater(
-    owner.acquire(
-      async () => {
-        await once(failing, "fail");
-        throw failure;
-      },
-      "ends by itself",
-      "the cluster",
-      { cap: 50, failedStart: async () => undefined }
-    )
+  const starting = owner.acquire(
+    async () => {
+      await once(failing, "fail");
+      throw failure;
+    },
+    "ends by itself",
+    "the cluster",
+    { cap: 50, failedStart: async () => undefined }
   );
   try {
     const timedOut = await rounds.finish("passed").then(
@@ -1014,7 +1088,12 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
     // 붙잡은 시작을 풀어, 위 단언이 실패해도 시작이 끝나게 한다.
     failing.emit("fail");
   }
-  await expect(starting).rejects.toBe(failure);
+  await expect(
+    outer.wait(
+      outer.observe(starting, "the end of the refused start"),
+      "TEST_FOLDERS_LATE_END"
+    )
+  ).rejects.toBe(failure);
   const [reportedFailure] = await outer.wait(
     reported,
     "TEST_FOLDERS_LATE_REPORT"
@@ -1040,11 +1119,14 @@ it("takes a failed release as ended when its end is confirmed another way, while
   const failure = new Error("injected: the owner connection did not close");
   const judged: unknown[] = [];
   const dropped: string[] = [];
-  await owner.acquire(async () => "the database", {
-    whenEnded: async (name) => {
-      dropped.push(name);
-    },
-  });
+  await owner.within(
+    owner.acquire(async () => "the database", {
+      whenEnded: async (name) => {
+        dropped.push(name);
+      },
+    }),
+    "TEST_FOLDERS_ACQUIRED"
+  );
   const cluster = owner.acquire(
     () => ({ name: "the cluster" }),
     async () => {
@@ -1073,17 +1155,20 @@ it("keeps the folders and reports both failures when the end of a failed release
   );
   const failure = new Error("injected: the owner connection did not close");
   const unconfirmed = new Error("the owner connection still answers");
-  await owner.acquire(
-    async () => "the cluster",
-    async () => {
-      throw failure;
-    },
-    "the cluster",
-    {
-      failedRelease: async () => {
-        throw unconfirmed;
+  await owner.within(
+    owner.acquire(
+      async () => "the cluster",
+      async () => {
+        throw failure;
       },
-    }
+      "the cluster",
+      {
+        failedRelease: async () => {
+          throw unconfirmed;
+        },
+      }
+    ),
+    "TEST_FOLDERS_ACQUIRED"
   );
   const cleaning = rounds.finish("passed");
   await expect(cleaning).rejects.toEqual(
@@ -1108,22 +1193,23 @@ it("opens a gate it made as the first step of its cleanup, before what waits on 
   const owner = rounds.owner;
   const gate = owner.gate();
   const order: string[] = [];
-  const held = awaitedLater(
-    owner.acquire(
-      async () => {
-        await gate.wait(new AbortController().signal);
-        order.push("passed the gate");
-      },
-      "ends by itself",
-      "the held work"
-    )
+  const held = owner.acquire(
+    async () => {
+      await gate.wait(new AbortController().signal);
+      order.push("passed the gate");
+    },
+    "ends by itself",
+    "the held work"
   );
   await owner.wait(gate.arrived, "TEST_FOLDERS_GATE_REACHED", {
     unless: held,
   });
   // 본문은 gate를 열지 않는다(본문이 실패한 길과 같다). 정리가 열어 일이 끝나고, 정리는 그 끝을 확인한다.
   await rounds.finish("passed");
-  await held;
+  await outer.wait(
+    outer.observe(held, "the late end of the acquisition"),
+    "TEST_FOLDERS_LATE_END"
+  );
   expect(order).toEqual(["passed the gate"]);
 });
 

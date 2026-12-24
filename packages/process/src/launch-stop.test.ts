@@ -20,7 +20,7 @@ import {
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
-import { reportAfter } from "./test-tiers.ts";
+import { reportAfter, stageTierMs } from "./test-tiers.ts";
 import { entryState } from "./test-support.ts";
 
 declare module "./within-support.ts" {
@@ -87,7 +87,7 @@ const owner = testFolders({ tier: "process" });
 /** 제품 상한을 감싸는 기다림의 상한: 그 제품 상한에 티어 모듈의 여유를 더해, 멈춘 길에서 제품의 실패가 먼저 난다. */
 const treeStopCapMs = reportAfter(treeStopMs);
 const treeRunEndCapMs = reportAfter(treeRunEndMs);
-/** 실행이 스스로 끝나기를 기다리는 상한. */
+/** 스스로 끝나지 않는 대표의 실행을 끊는 상한. 이 안에 끝나야 하는 정상 길에는 쓰지 않는다. */
 const runLimitMs = 500;
 // lifelines는 시험마다 그 시험의 소유자가 얻는다: 스위트 범위 소유자를 두지 않는다(스위트 정의의 `owner.suite`).
 let lifelines: TieredLifelineWatch;
@@ -460,7 +460,7 @@ describe.skipIf(process.platform === "win32")(
                   args: [],
                   cwd: process.cwd(),
                   env: { PATH: process.env.PATH },
-                  limitMs: runLimitMs,
+                  limitMs: stageTierMs.step,
                   signal,
                   maxOutputBytes: 1024,
                   overflow: "stop",
@@ -469,7 +469,7 @@ describe.skipIf(process.platform === "win32")(
             ),
           "a tree run",
           {
-            cap: runLimitMs + treeRunEndCapMs,
+            cap: stageTierMs.step + treeRunEndCapMs,
             endMs: treeRunEndCapMs,
             endConfirmedBy: leader.end,
           }

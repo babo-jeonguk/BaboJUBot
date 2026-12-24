@@ -1333,14 +1333,20 @@ describe("recovery delivery and stored records at the edges", () => {
       }
       return real();
     };
-    const firstCall = awaitedLater(
-      api.sendTool(held.access.token, "/artifacts", input, "k-race")
+    const firstCall = api.sendTool(
+      held.access.token,
+      "/artifacts",
+      input,
+      "k-race"
     );
     await owner.wait(secondReading.arrived, "INTENT_READ_HELD", {
       unless: firstCall,
     });
-    const secondCall = awaitedLater(
-      api.sendTool(held.access.token, "/artifacts", input, "k-race")
+    const secondCall = api.sendTool(
+      held.access.token,
+      "/artifacts",
+      input,
+      "k-race"
     );
     await owner.wait(firstSettled.arrived, "INTENT_READ_HELD", {
       unless: secondCall,
@@ -1517,33 +1523,34 @@ describe("recovery delivery confirmed by the provider's session and counted acro
     const permit = owner.gate();
     const rollback = new AbortController();
     // 재전송의 기존 의도 조회는 지났고 단계 검사는 실행 시도 행 잠금을 기다리는 동안, 앞선 호출의 정산과 단계 변경이 commit된다.
-    const holding = awaitedLater(
-      owner.acquire(
-        () =>
-          whileHoldingRun(db, held.identity.runId, async (tx) => {
-            locked.fire();
-            await permit.wait(rollback.signal);
-            await insertCompletedIntent(tx, {
-              organizationId: org.id,
-              agentId: org.lead.id,
-              runId: held.identity.runId,
-              key: "k-stage-race",
-              tool: "create_task",
-              request: stored.request,
-              digest: stored.digest,
-              result,
-            });
-            await setOrganizationStage(tx, org.id, "result_review");
-          }),
-        "ends by itself",
-        "the run row lock transaction"
-      )
+    const holding = owner.acquire(
+      () =>
+        whileHoldingRun(db, held.identity.runId, async (tx) => {
+          locked.fire();
+          await permit.wait(rollback.signal);
+          await insertCompletedIntent(tx, {
+            organizationId: org.id,
+            agentId: org.lead.id,
+            runId: held.identity.runId,
+            key: "k-stage-race",
+            tool: "create_task",
+            request: stored.request,
+            digest: stored.digest,
+            result,
+          });
+          await setOrganizationStage(tx, org.id, "result_review");
+        }),
+      "ends by itself",
+      "the run row lock transaction"
     );
     await owner.wait(locked.arrived, "INTENT_LOCK_HELD", {
       unless: holding,
     });
-    const retransmission: HeldCall = awaitedLater(
-      api.sendTool(held.access.token, "/tasks", body, "k-stage-race")
+    const retransmission: HeldCall = api.sendTool(
+      held.access.token,
+      "/tasks",
+      body,
+      "k-stage-race"
     );
     let observation: { failure: unknown } | undefined;
     try {
@@ -1794,8 +1801,11 @@ describe("file artifact preparation outside the locks and its settlement through
           file: "workspace-identity.json",
         });
       });
-      const loser = awaitedLater(
-        api.sendTool(held.access.token, "/artifacts", input, "k-race")
+      const loser = api.sendTool(
+        held.access.token,
+        "/artifacts",
+        input,
+        "k-race"
       );
       await reader.arrived(loser);
       const winner = await api.tool(
@@ -1837,9 +1847,7 @@ describe("file artifact preparation outside the locks and its settlement through
     };
     const internal = { status: 500, body: { error: { code: "internal" } } };
     let reader = holdReads(crash);
-    const alone = awaitedLater(
-      api.sendTool(token, "/artifacts", input, "k-alone")
-    );
+    const alone = api.sendTool(token, "/artifacts", input, "k-alone");
     await reader.arrived(alone);
     reader.release();
     expect(await owner.within(alone, "SERVER_REQUEST")).toEqual(internal);
@@ -1849,9 +1857,7 @@ describe("file artifact preparation outside the locks and its settlement through
       )
     ).toBe(undefined);
     reader = holdReads(crash);
-    const otherKey = awaitedLater(
-      api.sendTool(token, "/artifacts", input, "k-mine")
-    );
+    const otherKey = api.sendTool(token, "/artifacts", input, "k-mine");
     await reader.arrived(otherKey);
     const theirs = await api.tool(token, "/artifacts", input, "k-theirs");
     expect(theirs.status).toBe(201);
@@ -1863,13 +1869,11 @@ describe("file artifact preparation outside the locks and its settlement through
       )
     ).toBe(undefined);
     reader = holdReads(crash);
-    const otherInput = awaitedLater(
-      api.sendTool(
-        token,
-        "/artifacts",
-        { ...input, title: "다른 입력" },
-        "k-input"
-      )
+    const otherInput = api.sendTool(
+      token,
+      "/artifacts",
+      { ...input, title: "다른 입력" },
+      "k-input"
     );
     await reader.arrived(otherInput);
     expect((await api.tool(token, "/artifacts", input, "k-input")).status).toBe(
@@ -1882,16 +1886,12 @@ describe("file artifact preparation outside the locks and its settlement through
     });
     // 입력이 달라도 충돌보다 실행 신원이 먼저다.
     reader = holdReads(crash, 2);
-    const cancelled = awaitedLater(
-      api.sendTool(token, "/artifacts", input, "k-cancelled")
-    );
-    const cancelledOther = awaitedLater(
-      api.sendTool(
-        token,
-        "/artifacts",
-        { ...input, title: "다른 입력" },
-        "k-cancelled"
-      )
+    const cancelled = api.sendTool(token, "/artifacts", input, "k-cancelled");
+    const cancelledOther = api.sendTool(
+      token,
+      "/artifacts",
+      { ...input, title: "다른 입력" },
+      "k-cancelled"
     );
     await reader.arrived(cancelled, cancelledOther);
     expect(
@@ -1918,8 +1918,11 @@ describe("file artifact preparation outside the locks and its settlement through
         await heldLead("제어 우선 조직");
       const input = await fileOf(held, task.id, "느린.md", "# 느린 읽기");
       const reader = holdReads();
-      const call = awaitedLater(
-        api.sendTool(held.access.token, "/artifacts", input, "k-slow")
+      const call = api.sendTool(
+        held.access.token,
+        "/artifacts",
+        input,
+        "k-slow"
       );
       await reader.arrived(call);
       // 읽기가 멈춰 있는 동안 제어가 끝난다(DB 잠금을 쥔 채 읽지 않는다).

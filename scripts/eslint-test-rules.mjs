@@ -2,10 +2,12 @@
 import ts from "typescript";
 import {
   asyncLaunchers,
+  bindingOf,
   combineVisitors,
   importSites,
   keyName,
   loadsPromise,
+  methodOf,
   mockLoaders,
   moduleName,
   originName,
@@ -124,7 +126,7 @@ const noElapsedTimeAssertion = {
           parent.right === child &&
           parent.left.type === "Identifier"
         ) {
-          const variable = findVariable(parent.left);
+          const variable = bindingOf(sourceCode, parent.left);
           return variable ? readsReach(variable, seen) : false;
         }
         // 객체·다른 함수·문·함수 경계에 닿으면 더 따라가지 않는다(반환값도 따라가지 않는다).
@@ -145,25 +147,13 @@ const noElapsedTimeAssertion = {
     function isClockTime(node) {
       if (readsClock(node, sourceCode)) return true;
       if (node.type !== "Identifier") return false;
-      const variable = findVariable(node);
+      const variable = bindingOf(sourceCode, node);
       return (
         variable?.references.some(
           (reference) =>
             reference.writeExpr && readsClock(reference.writeExpr, sourceCode)
         ) ?? false
       );
-    }
-
-    function findVariable(identifier) {
-      for (
-        let scope = sourceCode.getScope(identifier);
-        scope;
-        scope = scope.upper
-      ) {
-        const variable = scope.set.get(identifier.name);
-        if (variable) return variable;
-      }
-      return undefined;
     }
 
     return {
@@ -182,22 +172,6 @@ export const isFunction = (node) =>
   node?.type === "ArrowFunctionExpression" ||
   node?.type === "FunctionExpression";
 
-function raceMember(node, sourceCode) {
-  const array = node.parent;
-  if (array?.type !== "ArrayExpression") return false;
-  const call = array.parent;
-  return (
-    call?.type === "CallExpression" &&
-    call.arguments[0] === array &&
-    comesFrom(
-      sourceCode,
-      call.callee,
-      "global:Promise.race",
-      "global:Promise.any"
-    )
-  );
-}
-
 function enclosingExecutor(node, sourceCode) {
   for (let parent = node.parent; parent; parent = parent.parent)
     if (
@@ -210,30 +184,28 @@ function enclosingExecutor(node, sourceCode) {
   return undefined;
 }
 
-export function onlyWakes(callback, resolve) {
+/** 깨우기만 하는 콜백. `undefined`를 적어 넘긴 것은 넘기지 않은 것과 같다. */
+export function onlyWakes(callback, resolve, sourceCode) {
   if (callback?.type === "Identifier") return callback.name === resolve;
-  if (!isFunction(callback)) return false;
-  let body = callback.body;
-  if (body.type === "BlockStatement") {
-    if (body.body.length !== 1 || body.body[0].type !== "ExpressionStatement")
-      return false;
-    body = body.body[0].expression;
-  }
-  return (
-    body.type === "CallExpression" &&
-    body.callee.type === "Identifier" &&
-    body.callee.name === resolve &&
-    body.arguments.length === 0
-  );
+  const wake = onlyExpression(callback);
+  if (wake?.type !== "CallExpression" || wake.callee.name !== resolve)
+    return false;
+  const [value] = wake.arguments;
+  return !value || originName(sourceCode, value) === "global:undefined";
 }
 
+/** 몸의 하나뿐인 식. 그것을 돌려주는 문도 같다. */
 export function onlyExpression(callback) {
   if (!isFunction(callback)) return undefined;
-  const body = callback.body;
-  if (body.type !== "BlockStatement") return body;
-  return body.body.length === 1 && body.body[0].type === "ExpressionStatement"
-    ? body.body[0].expression
-    : undefined;
+  const body = onlyStatement(callback.body);
+  switch (body?.type) {
+    case "ExpressionStatement":
+      return body.expression;
+    case "ReturnStatement":
+      return body.argument ?? undefined;
+    default:
+      return callback.body === body ? body : undefined;
+  }
 }
 
 const onlyAborts = (callback) => methodOf(onlyExpression(callback)) === "abort";
@@ -254,55 +226,88 @@ const promiseTurns = new Set([
   "module:timers/promises:setImmediate",
   "module:timers/promises:scheduler.yield",
 ]);
-const timeouts = new Set(["global:setTimeout"]);
 const turnSchedulers = new Set([
   "global:setImmediate",
   "global:queueMicrotask",
   "global:process.nextTick",
 ]);
-function schedulesTurn(call, resolve, sourceCode) {
-  if (call?.type !== "CallExpression") return false;
+/** 콜백을 다음 차례에 부르는 호출. 지연이 없거나 0인 타이머도 같다. */
+function runsNextTurn(call, sourceCode) {
   const name = originName(sourceCode, call.callee) ?? "";
-  if (timeouts.has(name)) {
-    const delay = call.arguments[1];
-    if (delay && !(delay.type === "Literal" && delay.value === 0)) return false;
-  } else if (!turnSchedulers.has(name)) return false;
-  return onlyWakes(call.arguments[0], resolve);
+  if (name !== "global:setTimeout") return turnSchedulers.has(name);
+  const delay = call.arguments[1];
+  return !delay || (delay.type === "Literal" && delay.value === 0);
 }
-
-function waitsOneTurn(statement, sourceCode) {
-  if (statement?.type !== "ExpressionStatement") return false;
-  const awaited = statement.expression;
-  if (awaited.type !== "AwaitExpression") return false;
-  const value = awaited.argument;
-  if (
-    value?.type === "CallExpression" &&
-    promiseTurns.has(originName(sourceCode, value.callee) ?? "")
-  )
-    return true;
-  if (
-    value?.type === "CallExpression" &&
-    comesFrom(sourceCode, value.callee, "global:Promise.resolve")
-  )
-    return value.arguments.length === 0;
-  if (
-    value?.type !== "NewExpression" ||
-    !comesFrom(sourceCode, value.callee, "global:Promise")
-  )
-    return false;
-  const executor = value.arguments[0];
-  const resolve = executor?.params?.[0];
+function schedulesTurn(call, resolve, sourceCode) {
   return (
-    isFunction(executor) &&
-    resolve?.type === "Identifier" &&
-    schedulesTurn(onlyExpression(executor), resolve.name, sourceCode)
+    call?.type === "CallExpression" &&
+    runsNextTurn(call, sourceCode) &&
+    onlyWakes(call.arguments[0], resolve, sourceCode)
   );
 }
 
-/**
- * 깨어나 같은 조건을 다시 확인하는 타이머(`setTimeout(poll, N)`)와 조건을 다시 확인하는 반복은 상한이 있는지 보지 않고,
- * 도움 함수를 부르는 반복도 짚지 않는다.
- */
+/** 이벤트 루프 차례 하나만 넘기는 문. 값을 쓰는 await와 사건을 기다리는 await는 아니다. */
+function waitsOneTurn(statement, sourceCode) {
+  if (
+    statement?.type !== "ExpressionStatement" ||
+    statement.expression.type !== "AwaitExpression"
+  )
+    return false;
+  const value = statement.expression.argument;
+  switch (value.type) {
+    case "Literal":
+      return value.value === null;
+    case "Identifier":
+      return originName(sourceCode, value) === "global:undefined";
+    case "CallExpression": {
+      const name = originName(sourceCode, value.callee) ?? "";
+      return (
+        promiseTurns.has(name) ||
+        (name === "global:Promise.resolve" && value.arguments.length === 0)
+      );
+    }
+    case "NewExpression": {
+      const [executor] = value.arguments;
+      const resolve = isFunction(executor) ? executor.params[0] : undefined;
+      return (
+        comesFrom(sourceCode, value.callee, "global:Promise") &&
+        resolve?.type === "Identifier" &&
+        schedulesTurn(onlyExpression(executor), resolve.name, sourceCode)
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+/** 차례만 도는 반복이나 잇달은 차례 넘기기에 든 문이면 그 묶음을 대신하는 노드 하나다. */
+function turnGroupOf(statement, sourceCode) {
+  const isTurn = (node) => waitsOneTurn(node, sourceCode);
+  const block = statement.parent;
+  const siblings = Array.isArray(block.body) ? block.body : [statement];
+  const loop = siblings === block.body ? block.parent : block;
+  const leaves = (node) =>
+    /^(Break|Return)Statement$/.test(onlyStatement(node)?.type ?? "");
+  const steps = (node) =>
+    /^(Update|Assignment)Expression$/.test(node.expression?.type ?? "");
+  if (
+    loopTypes.has(loop?.type) &&
+    siblings.every(
+      (node) =>
+        isTurn(node) ||
+        steps(node) ||
+        (node.type === "IfStatement" &&
+          !node.alternate &&
+          leaves(node.consequent))
+    )
+  )
+    return loop;
+  let first = siblings.indexOf(statement);
+  const inRow = isTurn(siblings[first - 1]) || isTurn(siblings[first + 1]);
+  while (isTurn(siblings[first - 1])) first--;
+  return inRow ? siblings[first] : undefined;
+}
+
 const abortNames = /TimeoutError|AbortError/;
 function namesAbort(node) {
   if (node.type === "Literal")
@@ -313,43 +318,21 @@ function namesAbort(node) {
   );
 }
 
-const relations = new Set(["<", "<=", ">", ">=", "!==", "!="]);
-const steps = (node, name) =>
-  (node?.type === "UpdateExpression" &&
-    node.argument.type === "Identifier" &&
-    node.argument.name === name) ||
-  (node?.type === "AssignmentExpression" &&
-    (node.operator === "+=" || node.operator === "-=") &&
-    node.left.type === "Identifier" &&
-    node.left.name === name);
-function countedTest(test) {
-  if (test?.type !== "BinaryExpression" || !relations.has(test.operator))
-    return undefined;
-  for (const [counter, limit] of [
-    [test.left, test.right],
-    [test.right, test.left],
-  ]) {
-    if (limit.type !== "Literal" || typeof limit.value !== "number") continue;
-    if (counter.type === "Identifier")
-      return { name: counter.name, stepsInTest: false };
-    if (
-      counter.type === "UpdateExpression" &&
-      counter.argument.type === "Identifier"
-    )
-      return { name: counter.argument.name, stepsInTest: true };
-  }
-  return undefined;
+/** `const`에 담은 이름이면 처음 준 값을, 아니면 받은 노드를 그대로 돌려준다. */
+function keptValue(sourceCode, node) {
+  if (node?.type !== "Identifier") return node;
+  const def = bindingOf(sourceCode, node)?.defs[0];
+  return def?.type === "Variable" &&
+    def.parent.kind === "const" &&
+    def.node.id.type === "Identifier" &&
+    def.node.init
+    ? def.node.init
+    : node;
 }
 
 function optionsObjectOf(sourceCode, argument) {
-  if (argument.type === "ObjectExpression") return argument;
-  if (argument.type !== "Identifier") return undefined;
-  const def = bindingOf(sourceCode, argument)?.defs[0];
-  return def?.type === "Variable" &&
-    def.parent.kind === "const" &&
-    def.node.init?.type === "ObjectExpression"
-    ? def.node.init
-    : undefined;
+  const value = keptValue(sourceCode, argument);
+  return value.type === "ObjectExpression" ? value : undefined;
 }
 
 const noFixedTimeWait = {
@@ -358,70 +341,22 @@ const noFixedTimeWait = {
     type: "problem",
     docs: {
       description:
-        "disallow waiting a fixed time or a fixed number of event loop turns in tests instead of a state or a signal",
+        "disallow a wait in tests that a clock or event loop turns end instead of a state or a signal",
     },
     schema: [],
     messages: {
       abortAfter:
         "정해진 시간 뒤에 중단합니다. 상대가 그때쯤 기다리는 분기에 들어갔으리라는 가정이라, 늦거나 빠르면 그 분기를 거치지 않고 통과하거나 맞는 제품에서 실패합니다. 상대가 그 분기에 들어갔다는 신호(실행 활동의 진행 문구, 가짜 프로그램이 받은 요청, 붙잡은 gate에 도착)를 받은 뒤 중단하세요. 상한으로 쓰는 타이머는 담아 두고 clearTimeout으로 풉니다.",
       turns:
-        "이벤트 루프 차례를 정해진 횟수만큼 넘기고 처리가 끝났다고 봅니다. 처리에 차례가 더 걸리면 끝나기 전에 보고, '아무 일도 없었다'는 확인이 거짓으로 통과합니다. 처리 끝 신호(요청 시작·완료, 응답, 진행 문구)를 기다리거나, 가짜 타이머를 남은 것이 없을 때까지 돌리세요(vi.runAllTimersAsync).",
+        "이벤트 루프 차례를 잇달아 넘기거나 되풀이해 돌며 기다립니다. 정한 횟수만 넘기면 처리에 차례가 더 걸릴 때 끝나기 전에 보아 '아무 일도 없었다'는 확인이 거짓으로 통과하고, 조건을 보며 돌면 그 일이 오지 않을 때 무엇을 기다렸는지 알리지 못한 채 멈춥니다. 처리 끝 신호(요청 시작·완료, 응답, 진행 문구)를 기다리거나, 가짜 타이머를 남은 것이 없을 때까지 돌리세요(vi.runAllTimersAsync).",
       fixed:
-        "시험이 정해진 시간만큼 잠들어 기다립니다. 잠든 시간은 신호가 아니어서 느린 실행기에서는 기다리던 일이 아직 끝나지 않습니다. 상태·준비 줄·처리 끝 신호를 기다리세요: 시험은 소유자의 관찰이나 단계 하나 안의 다시 읽기로, 브라우저 시험의 화면은 web-first 단언으로 기다립니다. 타이머 순서는 시계를 주입해(manualClock·가짜 타이머) 시험이 정하세요.",
+        "시계가 기다림을 성공으로 끝냅니다(잠들기, 타이머나 차례 하나가 이길 수 있는 경주, 타이머로 늦춘 응답, 타이머로 스스로를 다시 부르는 확인). 지난 시간은 신호가 아니어서 느린 실행기에서는 기다리던 일이 아직 끝나지 않았는데도 시험이 이어집니다. 상한으로 쓰는 타이머는 실패만 알리세요(reject). 상태·준비 줄·처리 끝 신호를 기다리세요: 시험은 소유자의 관찰이나 단계 하나 안의 다시 읽기로, 브라우저 시험의 화면은 web-first 단언으로 기다립니다. 타이머 순서는 시계를 주입해(manualClock·가짜 타이머) 시험이 정하세요.",
     },
   },
   create(context) {
     const { sourceCode } = context;
     const report = (node) => context.report({ node, messageId: "fixed" });
-    const loop = (node) => {
-      if (waitsOneTurn(onlyStatement(node.body), sourceCode))
-        context.report({ node, messageId: "turns" });
-    };
-    const countedLoop = (node) => {
-      const body =
-        node.body.type === "BlockStatement" ? node.body.body : [node.body];
-      const breaksOn = (statement) =>
-        statement.type === "IfStatement" &&
-        !statement.alternate &&
-        onlyStatement(statement.consequent)?.type === "BreakStatement" &&
-        !onlyStatement(statement.consequent).label
-          ? countedTest(statement.test)
-          : undefined;
-      const endless =
-        !node.test ||
-        (node.test.type === "Literal" && node.test.value === true);
-      const counted = endless
-        ? body.map(breaksOn).find(Boolean)
-        : countedTest(node.test);
-      if (!counted) return;
-      const counts = (statement) =>
-        statement.type === "ExpressionStatement" &&
-        steps(statement.expression, counted.name);
-      const waits = body.filter(
-        (statement) => !counts(statement) && !breaksOn(statement)
-      );
-      if (
-        (counted.stepsInTest || body.some(counts)) &&
-        waits.length === 1 &&
-        waitsOneTurn(waits[0], sourceCode)
-      )
-        context.report({ node, messageId: "turns" });
-    };
-    const consecutive = (statements) => {
-      for (let i = 0; i + 1 < statements.length; i++) {
-        if (
-          !waitsOneTurn(statements[i], sourceCode) ||
-          !waitsOneTurn(statements[i + 1], sourceCode)
-        )
-          continue;
-        context.report({ node: statements[i], messageId: "turns" });
-        while (
-          i + 1 < statements.length &&
-          waitsOneTurn(statements[i + 1], sourceCode)
-        )
-          i++;
-      }
-    };
+    const reportedTurns = new Set();
     /** 호출 결과의 출처는 끝에 `()`가 붙는다. */
     const timedSignal = (node) =>
       comesFrom(sourceCode, node, "global:AbortSignal.timeout()");
@@ -441,7 +376,7 @@ const noFixedTimeWait = {
       if (parent?.type !== "CallExpression" || parent.arguments[0] !== call)
         return false;
       if (isExpect(sourceCode, parent.callee)) {
-        if (memberName(parent.parent) !== "rejects") return false;
+        if (propertyName(parent.parent) !== "rejects") return false;
         let matcher = parent.parent;
         while (matcher.parent?.type === "MemberExpression")
           matcher = matcher.parent;
@@ -457,52 +392,100 @@ const noFixedTimeWait = {
         ) && parent.arguments.slice(1).some(namesAbort)
       );
     };
+    /** 듣기를 떼는 호출에 넘긴 이름은 부르라고 준 것이 아니다. */
+    const stopsListening = ({ parent }) =>
+      parent.type === "CallExpression" &&
+      /^(off|removeListener|removeEventListener)$/.test(methodOf(parent) ?? "");
+    /** 상한은 실패만 알린다(reject). 시계가 resolve에 닿으면 기다리던 일 없이도 기다림이 끝난다. */
+    const succeedsByClock = (timer) => {
+      const executor = enclosingExecutor(timer, sourceCode);
+      const [resolve] = executor?.params ?? [];
+      if (resolve?.type !== "Identifier") return false;
+      const [callback] = timer.arguments;
+      if (!callback) return false;
+      const fired = handlerFunction(callback, sourceCode) ?? callback;
+      return sourceCode
+        .getDeclaredVariables(executor)
+        .find(({ name }) => name === resolve.name)
+        .references.some(
+          ({ identifier }) =>
+            contains(fired, identifier) && !stopsListening(identifier)
+        );
+    };
+    /** 먼저 끝난 쪽이 이기는 조합의 참가자인가. `then` 등으로 이은 것과, 그것이나 그 배열을 `const`에 담은 것도 같은 참가자다. */
+    const races = (promise, seen = new Set()) => {
+      let value = promise;
+      while (
+        /^(then|catch|finally)$/.test(propertyName(value.parent) ?? "") &&
+        value.parent.parent.callee === value.parent
+      )
+        value = value.parent.parent;
+      if (value.parent.type === "ArrayExpression") value = value.parent;
+      const { parent } = value;
+      if (parent.type === "CallExpression")
+        return (
+          parent.arguments[0] === value &&
+          comesFrom(
+            sourceCode,
+            parent.callee,
+            "global:Promise.race",
+            "global:Promise.any"
+          )
+        );
+      if (
+        parent.type !== "VariableDeclarator" ||
+        parent.parent.kind !== "const" ||
+        parent.id.type !== "Identifier" ||
+        seen.has(parent)
+      )
+        return false;
+      seen.add(parent);
+      return bindingOf(sourceCode, parent.id).references.some(
+        (reference) => reference.isRead() && races(reference.identifier, seen)
+      );
+    };
     return {
-      ForStatement(node) {
-        loop(node);
-        if (!node.test) countedLoop(node);
+      ExpressionStatement(node) {
+        if (!waitsOneTurn(node, sourceCode)) return;
+        const group = turnGroupOf(node, sourceCode);
+        if (!group || reportedTurns.has(group)) return;
+        reportedTurns.add(group);
+        context.report({ node: group, messageId: "turns" });
       },
-      ForOfStatement: loop,
-      ForInStatement: loop,
-      WhileStatement: countedLoop,
-      DoWhileStatement: countedLoop,
-      Program: (node) => consecutive(node.body),
-      BlockStatement: (node) => consecutive(node.body),
       CallExpression(node) {
         const { callee } = node;
         if (takesTimedSignal(node) && expectsAbort(node))
           return context.report({ node, messageId: "abortAfter" });
-        if (memberName(callee) === "waitForTimeout") return report(node);
+        if (propertyName(callee) === "waitForTimeout") return report(node);
         const name = originName(sourceCode, callee) ?? "";
         if (delayWaits.has(name)) return report(node);
-        if (!timeouts.has(name)) return;
-        const delay = node.arguments[1];
-        if (!delay || (delay.type === "Literal" && delay.value === 0)) return;
+        if (promiseTurns.has(name)) {
+          if (races(node)) report(node);
+          return;
+        }
+        // 차례 하나는 no-tick-wait가 본다. 경주에서는 그 하나로도 기다리던 일 없이 이긴다.
+        if (runsNextTurn(node, sourceCode)) {
+          if (
+            succeedsByClock(node) &&
+            races(enclosingExecutor(node, sourceCode).parent)
+          )
+            report(node);
+          return;
+        }
+        if (name === "global:setInterval" && succeedsByClock(node))
+          return report(node);
+        if (name !== "global:setTimeout") return;
         if (
           node.parent.type === "ExpressionStatement" &&
           onlyAborts(node.arguments[0])
         )
           return context.report({ node, messageId: "abortAfter" });
-        const executor = enclosingExecutor(node, sourceCode);
-        const resolve = executor?.params[0];
-        if (
-          resolve?.type !== "Identifier" ||
-          raceMember(executor.parent, sourceCode)
-        )
-          return;
-        if (onlyWakes(node.arguments[0], resolve.name)) report(node);
+        if (succeedsByClock(node)) report(node);
       },
     };
   },
 };
 
-const methodOf = (node) =>
-  node?.type === "CallExpression" &&
-  node.callee.type === "MemberExpression" &&
-  !node.callee.computed &&
-  node.callee.property.type === "Identifier"
-    ? node.callee.property.name
-    : undefined;
 const positions = new Set(["first", "last", "nth"]);
 const queries = /^(getBy[A-Z][A-Za-z]*|locator)$/;
 const nameQueries = new Set([
@@ -514,13 +497,7 @@ const nameQueries = new Set([
 ]);
 const hasOption = (argument, name) =>
   argument?.type === "ObjectExpression" &&
-  argument.properties.some(
-    (p) =>
-      p.type === "Property" &&
-      !p.computed &&
-      p.key.type === "Identifier" &&
-      p.key.name === name
-  );
+  argument.properties.some((p) => p.type === "Property" && keyName(p) === name);
 function matchesByName(call) {
   const method = methodOf(call);
   return (
@@ -530,7 +507,6 @@ function matchesByName(call) {
   );
 }
 
-/** 변수에 담은 locator는 따라가지 않는다. */
 const noPageWideLocator = {
   meta: {
     /** @type {"problem"} */
@@ -562,14 +538,19 @@ const noPageWideLocator = {
         if (method === "getByText" && isPage(node.callee.object))
           return context.report({ node, messageId: "pageText" });
         if (!positions.has(method)) return;
+        const { sourceCode } = context;
         let found = node.callee.object;
-        let byName = false;
-        for (;;) {
-          byName ||= matchesByName(found);
-          const step = methodOf(found);
-          if (step !== "filter" && step !== "and") break;
-          found = found.callee.object;
+        const passed = new Set();
+        // 이름과 좁히기를 한 단계씩 벗긴다. 자기 이름을 다시 쓰는 초기값(`const rows = rows.filter(…)`)은 제자리로 돌아온다.
+        while (!passed.has(found)) {
+          passed.add(found);
+          const kept = keptValue(sourceCode, found);
+          found =
+            kept === found && /^(filter|and)$/.test(methodOf(found) ?? "")
+              ? found.callee.object
+              : kept;
         }
+        const byName = [...passed].some(matchesByName);
         if (queries.test(methodOf(found) ?? "") && isPage(found.callee.object))
           return context.report({ node, messageId: "pagePosition" });
         if (byName) context.report({ node, messageId: "namePosition" });
@@ -596,15 +577,6 @@ const locatorReads = new Map([
 ]);
 const pageReads = new Map([["title", "toHaveTitle"]]);
 const conversions = ["global:Number", "global:String", "global:Boolean"];
-
-function memberName(member) {
-  if (member.type !== "MemberExpression") return undefined;
-  if (!member.computed) return member.property.name;
-  return member.property.type === "Literal" &&
-    typeof member.property.value === "string"
-    ? member.property.value
-    : undefined;
-}
 
 function carriesRead(parent, child, sourceCode) {
   switch (parent.type) {
@@ -644,7 +616,7 @@ function retriedArgument(value, sourceCode) {
   const { callee } = call;
   return (
     isExpectMethod(sourceCode, callee, "poll") ||
-    (isExpect(sourceCode, callee) && memberName(call.parent) === "toPass")
+    (isExpect(sourceCode, callee) && propertyName(call.parent) === "toPass")
   );
 }
 
@@ -738,7 +710,7 @@ const noOneShotUiRead = {
         )
           return callsReach(returningFunction(parent), seen);
         if (
-          memberName(parent) === "then" &&
+          propertyName(parent) === "then" &&
           parent.object === child &&
           parent.parent.type === "CallExpression" &&
           parent.parent.callee === parent
@@ -789,7 +761,7 @@ const noOneShotUiRead = {
 
     return {
       CallExpression(node) {
-        const method = memberName(node.callee);
+        const method = propertyName(node.callee);
         const reads =
           locatorReads.has(method) && typeName(node.callee.object) === "Locator"
             ? locatorReads
@@ -807,20 +779,7 @@ const noOneShotUiRead = {
   },
 };
 
-/** 선언 없는 전역(설정한 전역 포함)이면 undefined. */
-export function bindingOf(sourceCode, identifier) {
-  for (
-    let scope = sourceCode.getScope(identifier);
-    scope;
-    scope = scope.upper
-  ) {
-    const variable = scope.set.get(identifier.name);
-    if (variable) return variable.defs.length > 0 ? variable : undefined;
-  }
-  return undefined;
-}
-
-const contains = (outer, inner) =>
+export const contains = (outer, inner) =>
   outer.range[0] <= inner.range[0] && inner.range[1] <= outer.range[1];
 
 /** 이름 없이 넘긴 함수면 undefined. */
@@ -888,9 +847,9 @@ const noCleanupInFinally = {
     schema: [],
     messages: {
       awaited:
-        "finally에서 정리를 기다립니다. 정리가 실패하면 그 오류가 시험의 원래 실패를 가리고, 앞 정리가 실패하면 뒤 정리를 건너뛰어 프로그램·폴더가 남습니다. 자원을 잡은 직후 정리를 등록하세요: Vitest는 onTestFinished, node:test는 ownedTest(@babojubot/process/owned-test)의 소유자로 얻기. 등록한 정리는 역순으로 모두 돌고 그 실패는 원래 실패와 함께 보고됩니다. 앞 단계가 끝나야 하는 정리(프로그램을 끈 뒤 그 폴더 지우기)는 한 등록 안에 차례로 두고, 서로 무관한 단계는 attemptAll로 모두 시도하세요.",
+        "finally에서 정리를 기다립니다. 정리가 실패하면 그 오류가 시험의 원래 실패를 가리고, 앞 정리가 실패하면 뒤 정리를 건너뛰어 프로그램·폴더가 남습니다. 자원은 시험의 소유자로 얻으세요: Vitest는 testFolders(@babojubot/process/testing), node:test는 ownedTest(@babojubot/process/owned-test). 소유자는 얻은 것을 역순으로 모두 놓고 그 실패를 원래 실패와 함께 알립니다. 앞 단계가 끝나야 하는 정리(프로그램을 끈 뒤 그 폴더 지우기)는 그 차례에 맡기고, 서로 무관한 단계는 attemptAll로 모두 시도하세요.",
       thrown:
-        "finally에서 던질 수 있는 동기 정리(process.kill·*Sync)를 부릅니다. 대상이 이미 끝났거나 지우기가 실패하면 그 오류가 시험의 원래 실패를 가리고 뒤 정리를 건너뜁니다. 이미 사라진 대상만 넘어가는 끄기 함수(killUnlessGone 등)를 쓰고, 정리는 자원을 잡은 직후 onTestFinished로 등록하거나 시험의 소유자(testFolders·ownedTest)로 얻으세요.",
+        "finally에서 던질 수 있는 동기 정리(process.kill·*Sync)를 부릅니다. 대상이 이미 끝났거나 지우기가 실패하면 그 오류가 시험의 원래 실패를 가리고 뒤 정리를 건너뜁니다. 이미 사라진 대상만 넘어가는 끄기 함수(killUnlessGone 등)를 쓰고, 자원은 시험의 소유자(testFolders·ownedTest)로 얻으세요.",
     },
   },
   create(context) {
@@ -969,35 +928,16 @@ function hookOf(origin, names) {
     : undefined;
 }
 
-const sharedHookNames = new Set(["afterEach", "afterAll", "after"]);
-
-const sharedHook = (call, sourceCode) =>
-  hookOf(
-    originOf(sourceCode.getScope(call.callee), call.callee),
-    sharedHookNames
-  ) !== undefined;
-
-function localFunction(identifier, sourceCode) {
-  const variable = bindingOf(sourceCode, identifier);
-  if (variable?.defs.length !== 1) return undefined;
-  const [def] = variable.defs;
-  const fn =
-    def.type === "FunctionName" && def.node.type === "FunctionDeclaration"
-      ? def.node
-      : def.type === "Variable" &&
-          def.parent.kind === "const" &&
-          isFunction(def.node.init)
-        ? def.node.init
-        : undefined;
-  if (
-    !fn ||
-    variable.references.some(
-      (reference) => reference.isWrite() && !reference.init
-    )
-  )
-    return undefined;
-  return { fn, variable };
-}
+/** 시험·묶음·파일이 끝난 뒤에 돌 일을 러너에 등록하는 함수. */
+const cleanupHookNames = new Set([
+  "afterEach",
+  "afterAll",
+  "after",
+  "onTestFinished",
+]);
+const vitestSetupHooks = new Set(["beforeEach", "beforeAll"]);
+const runnerFile =
+  /[\\/]node_modules[\\/](?:vitest|@vitest[\\/]runner|@types[\\/]node)[\\/]/;
 
 const cleanupNames =
   /^(close|dispose|destroy|end|release|terminate|cleanUp|cleanup|stop[A-Z]?\w*|remove[A-Z]?\w*|kill[A-Z]?\w*)$/;
@@ -1186,33 +1126,76 @@ export function skippedSyncCleanupIn(block, context) {
   return undefined;
 }
 
-/** hook이 부르는 같은 파일 함수는 hook만 부르고 다시 대입하지 않는 한 단계까지만 보고, 다른 곳에서도 부르는 함수는 보지 않는다. */
+/**
+ * 정리는 소유자의 회차 하나가 맡는다. 러너의 정리 hook은 그 회차와 차례·시한이 이어지지 않아 등록 자체를 막고, hook을 등록하지 않는
+ * Playwright fixture의 `use` 뒤 정리는 앞 실패가 뒤 정리를 건너뛰는지 본다.
+ */
 const noSkippedCleanup = {
   meta: {
     /** @type {"problem"} */
     type: "problem",
     docs: {
       description:
-        "disallow a shared cleanup hook or fixture that stops at the first failing cleanup",
+        "disallow cleanup hooks in tests, and a fixture that stops at the first failing cleanup",
+      requiresTypeChecking: true,
     },
     schema: [],
     messages: {
+      registration:
+        "러너의 정리 hook을 등록하거나 준비 hook이 정리할 함수를 돌려줍니다. 그 정리는 소유자의 정리와 차례·시한이 이어지지 않아, 소유자가 아직 쓰는 대역·환경을 먼저 되돌리거나 앞 hook이 실패한 뒤의 자원을 남깁니다. 자원과 끝의 확인은 시험의 소유자(testFolders·ownedTest)에 맡기고(`acquire`·`own`), 되돌리기는 beforeEach에서 소유자에 맨 먼저 맡기세요(`owner.restore`, 맨 나중에 돕니다). 파일 전체가 쓰는 자원은 `beforeAll(() => runSuiteSetup(…))`으로 준비하면 그것이 돌려준 닫기를 러너가 끝에 부릅니다.",
       skipped:
-        "정리 hook·fixture가 정리를 차례로 기다립니다. 앞 정리가 실패하면 거기서 끝나 뒤 자원(서버·listener·폴더)이 남습니다. 자원을 잡은 직후 onTestFinished(Vitest)로 각각 등록하거나 시험의 소유자(testFolders·ownedTest)로 얻거나, 서로 무관한 단계는 attemptAll(@babojubot/contracts)로 모두 시도하세요. 앞 단계가 끝나야 안전한 단계(프로그램을 끈 뒤 그 폴더 지우기)는 소유자 획득의 차례(늦게 얻은 것부터 놓음)에 맡기거나 attemptAll의 한 단계 안에 차례로 둡니다.",
+        "fixture가 `use` 뒤의 정리를 차례로 기다립니다. 앞 정리가 실패하면 거기서 끝나 뒤 자원(서버·listener·폴더)이 남습니다. 자원은 시험의 소유자로 얻거나, 서로 무관한 단계는 attemptAll(@babojubot/contracts)로 모두 시도하세요. 앞 단계가 끝나야 안전한 단계(프로그램을 끈 뒤 그 폴더 지우기)는 소유자 획득의 차례(늦게 얻은 것부터 놓음)에 맡기거나 attemptAll의 한 단계 안에 차례로 둡니다.",
       caught:
-        "정리 hook·fixture가 정리 여러 개를 한 try…catch로 감쌉니다. 앞 정리가 실패하면 catch로 넘어가, 실패는 모아도 같은 try의 뒤 정리(반복이면 남은 차례)를 건너뛰어 뒤 자원이 남습니다. 서로 무관한 단계는 attemptAll(@babojubot/contracts)로 모두 시도하거나 자원을 잡은 직후 onTestFinished(Vitest)로 각각 등록하거나 시험의 소유자(testFolders·ownedTest)로 얻고, 직접 모으려면 정리마다(반복이면 차례마다) catch를 두세요. 앞 단계가 끝나야 안전한 단계(프로그램을 끈 뒤 그 폴더 지우기)는 소유자 획득의 차례(늦게 얻은 것부터 놓음)에 맡기거나 attemptAll의 한 단계 안에 차례로 둡니다.",
+        "fixture가 `use` 뒤의 정리 여러 개를 한 try…catch로 감쌉니다. 앞 정리가 실패하면 catch로 넘어가, 실패는 모아도 같은 try의 뒤 정리(반복이면 남은 차례)를 건너뛰어 뒤 자원이 남습니다. 자원은 시험의 소유자로 얻거나, 서로 무관한 단계는 attemptAll(@babojubot/contracts)로 모두 시도하고, 직접 모으려면 정리마다(반복이면 차례마다) catch를 두세요. 앞 단계가 끝나야 안전한 단계(프로그램을 끈 뒤 그 폴더 지우기)는 소유자 획득의 차례(늦게 얻은 것부터 놓음)에 맡기거나 attemptAll의 한 단계 안에 차례로 둡니다.",
     },
   },
   create(context) {
     const { sourceCode } = context;
-    const hooks = [];
-    const fixtures = [];
-    function hookFunction(call) {
-      const argument = call.arguments.find(
-        (a) => isFunction(a) || a.type === "Identifier"
+    const services = sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("tests/no-skipped-cleanup");
+    /** 시험이 받은 러너 문맥(`t.after`, `({ onTestFinished })`)의 등록. 도움 함수가 넘겨받은 문맥도 형으로 알아본다. */
+    function contextHook(callee) {
+      const taken =
+        callee.type === "Identifier"
+          ? bindingOf(sourceCode, callee)?.defs[0]?.name.parent
+          : undefined;
+      const [holder, name] =
+        callee.type === "MemberExpression"
+          ? [callee.object, propertyName(callee)]
+          : taken?.type === "Property" && taken.parent.type === "ObjectPattern"
+            ? [taken.parent, keyName(taken)]
+            : [];
+      if (!holder || !cleanupHookNames.has(name)) return false;
+      const declared =
+        services.getTypeAtLocation(holder).getProperty(name)?.declarations ??
+        [];
+      return declared.some((each) => declaredIn(each, runnerFile));
+    }
+    /** Vitest는 준비 hook이 돌려준 함수를 정리로 부른다. 파일 전체의 소유자를 닫는 함수(`runSuiteSetup`)만 받는다. */
+    function returnsCleanup(hook, setup) {
+      if (!setup || setup.type === "SpreadElement") return false;
+      if (
+        hook === "beforeAll" &&
+        isFunction(setup) &&
+        setup.body.type === "CallExpression" &&
+        comesFrom(
+          sourceCode,
+          setup.body.callee,
+          "module:@babojubot/process/testing:runSuiteSetup"
+        )
+      )
+        return false;
+      const checker = services.program.getTypeChecker();
+      const returned = services
+        .getTypeAtLocation(setup)
+        .getCallSignatures()
+        .map((each) => checker.getAwaitedType(each.getReturnType()));
+      return returned.some((type) =>
+        (type?.isUnion() ? type.types : [type]).some(
+          (each) => each && each.getCallSignatures().length > 0
+        )
       );
-      if (isFunction(argument)) return argument;
-      return argument && localFunction(argument, sourceCode)?.fn;
     }
     function addFixtures(call) {
       const [fixtureObject] = call.arguments;
@@ -1236,74 +1219,37 @@ const noSkippedCleanup = {
               (reference) => reference.identifier === argument.callee
             )
         );
-        if (at >= 0) fixtures.push({ fn: value, awaits: awaits.slice(at + 1) });
+        const found =
+          at >= 0 && firstSkipped(value, awaits.slice(at + 1), context);
+        if (found) context.report(found);
       }
-    }
-    function helpersOf(hook, hookFunctions, hookCalls) {
-      const helpers = [];
-      walkBody(hook, (node) => {
-        if (node.type !== "CallExpression" || node.callee.type !== "Identifier")
-          return;
-        const local = localFunction(node.callee, sourceCode);
-        if (!local || local.fn === hook || helpers.includes(local.fn)) return;
-        const uses = local.variable.references.filter((r) => !r.init);
-        const onlyHooks = uses.every(({ identifier }) => {
-          if (hookCalls.has(identifier.parent)) return true;
-          if (
-            identifier.parent.type !== "CallExpression" ||
-            identifier.parent.callee !== identifier
-          )
-            return false;
-          for (let up = identifier.parent; up; up = up.parent)
-            if (isFunction(up) || up.type === "FunctionDeclaration")
-              return hookFunctions.has(up);
-          return false;
-        });
-        if (onlyHooks) helpers.push(local.fn);
-      });
-      return helpers;
-    }
-    const reported = new Set();
-    function report(found) {
-      if (!found || reported.has(found.node)) return Boolean(found);
-      reported.add(found.node);
-      context.report({ node: found.node, messageId: found.messageId });
-      return true;
     }
     return {
       CallExpression(call) {
-        if (sharedHook(call, sourceCode)) {
-          const fn = hookFunction(call);
-          if (fn) hooks.push({ fn, call });
-        }
         const made = originOf(sourceCode.getScope(call.callee), call.callee);
+        const setup = hookOf(made, vitestSetupHooks);
+        if (
+          hookOf(made, cleanupHookNames) ||
+          contextHook(call.callee) ||
+          (setup && returnsCleanup(setup, call.arguments[0]))
+        )
+          context.report({ node: call, messageId: "registration" });
         if (
           made?.path.at(-1) === "extend" &&
           isTestOrigin({ ...made, path: made.path.slice(0, -1) }, false)
         )
           addFixtures(call);
       },
-      "Program:exit"() {
-        const hookFunctions = new Set(hooks.map(({ fn }) => fn));
-        const hookCalls = new Set(hooks.map(({ call }) => call));
-        for (const { fn } of hooks) {
-          if (report(firstSkipped(fn, awaitsIn(fn), context))) continue;
-          for (const helper of helpersOf(fn, hookFunctions, hookCalls))
-            if (report(firstSkipped(helper, awaitsIn(helper), context))) break;
-        }
-        for (const { fn, awaits } of fixtures)
-          report(firstSkipped(fn, awaits, context));
-      },
     };
   },
 };
 
-function rethrows(handler) {
-  let found = false;
-  walkBody(handler.body, (node) => {
-    if (node.type === "ThrowStatement") found = true;
+function throwsOf(handler) {
+  const throws = [];
+  walkBody(handler, (node) => {
+    if (node.type === "ThrowStatement") throws.push(node);
   });
-  return found;
+  return throws;
 }
 
 function killsIn(block, sourceCode) {
@@ -1316,7 +1262,7 @@ function killsIn(block, sourceCode) {
     if (
       node.type === "TryStatement" &&
       node.handler &&
-      !rethrows(node.handler)
+      throwsOf(node.handler).length === 0
     ) {
       visit(node.handler);
       visit(node.finalizer);
@@ -1416,16 +1362,16 @@ const noIgnoredKillError = {
     schema: [],
     messages: {
       probe:
-        '신호 0의 실패를 오류 코드를 보지 않고 넘깁니다(로그만 남기고 넘겨도 같습니다). 권한 거부(EPERM)·I/O 오류까지 "프로세스가 끝났다"로 숨어, 남은 프로그램의 폴더를 지우거나 멈춤 확인이 일찍 통과합니다. processAlive(@babojubot/process/test-cleanup)를 쓰세요. "프로세스 없음"(ESRCH)만 끝난 것으로 보고 다른 실패는 pid·원인과 함께 던집니다.',
+        '신호 0의 실패를 넘기거나 원인 없이 바꿉니다(로그만 남기거나, 코드를 묻기만 하고 나머지를 다시 던지지 않아도 같습니다). 권한 거부(EPERM)·I/O 오류까지 "프로세스가 끝났다"로 숨어, 남은 프로그램의 폴더를 지우거나 멈춤 확인이 일찍 통과합니다. processAlive(@babojubot/process/test-cleanup)를 쓰세요. "프로세스 없음"(ESRCH)만 끝난 것으로 보고 다른 실패는 pid·원인과 함께 던집니다.',
       signal:
-        '끄는 신호의 실패를 오류 코드를 보지 않고 넘깁니다(로그만 남기고 넘겨도 같습니다). 권한 거부(EPERM) 같은 실패까지 "이미 끝났다"로 숨어 프로그램이 남습니다. killUnlessGone(@babojubot/process/test-cleanup)을 쓰세요. 이미 끝난 대상(ESRCH)만 넘어가고 다른 실패는 pid·신호·원인과 함께 던집니다.',
+        '끄는 신호의 실패를 넘기거나 원인 없이 바꿉니다(로그만 남기거나, 코드를 묻기만 하고 나머지를 다시 던지지 않아도 같습니다). 권한 거부(EPERM) 같은 실패까지 "이미 끝났다"로 숨어 프로그램이 남습니다. killUnlessGone(@babojubot/process/test-cleanup)을 쓰세요. 이미 끝난 대상(ESRCH)만 넘어가고 다른 실패는 pid·신호·원인과 함께 던집니다.',
     },
   },
   create(context) {
     const { sourceCode } = context;
     return {
       TryStatement(node) {
-        if (!node.handler || !ignoresError(node.handler, sourceCode)) return;
+        if (!node.handler || !handlerVerdict(node.handler, sourceCode)) return;
         const kills = killsIn(node.block, sourceCode);
         if (kills.length === 0) return;
         const probe = kills.some(
@@ -1440,160 +1386,6 @@ const noIgnoredKillError = {
     };
   },
 };
-
-/** net·http·https·tls·http2의 서버는 모두 net.Server를 이어받아 `close(callback)`가 닫기 실패를 콜백의 첫 인수로 알린다(Node 문서). */
-const serverMakers =
-  /^module:(net|http|https|tls|http2):(createServer|createSecureServer)$/;
-const serverClasses = /^module:(net|http|https|tls):Server$/;
-const arrayCopies = new Set([
-  "splice",
-  "slice",
-  "reverse",
-  "toReversed",
-  "filter",
-  "concat",
-]);
-const elementCallbacks = new Set([
-  "map",
-  "flatMap",
-  "forEach",
-  "filter",
-  "some",
-  "every",
-  "find",
-]);
-const SERVER = "server";
-
-/** 타입 정보 없이 같은 파일 안에서 확인할 수 있는 출처만 따라가므로, 다른 파일에서 받은 서버는 Node 서버로 보지 않는다. */
-function serverShapes(sourceCode) {
-  const visiting = new Set();
-  const serverType = (name) =>
-    name.type === "Identifier"
-      ? serverClasses.test(originName(sourceCode, name) ?? "")
-      : name.type === "TSQualifiedName" &&
-        name.right.name === "Server" &&
-        /^module:(net|http|https|tls):$/.test(
-          originName(sourceCode, name.left) ?? ""
-        );
-  function typeShape(type) {
-    switch (type?.type) {
-      case "TSTypeAnnotation":
-        return typeShape(type.typeAnnotation);
-      case "TSArrayType":
-        return { element: typeShape(type.elementType) };
-      case "TSTypeLiteral":
-        return {
-          property: (name) =>
-            typeShape(
-              type.members.find(
-                (member) =>
-                  member.type === "TSPropertySignature" &&
-                  !member.computed &&
-                  member.key.name === name
-              )?.typeAnnotation
-            ),
-        };
-      case "TSTypeReference": {
-        const name = type.typeName;
-        if (name.type === "Identifier" && name.name === "Array")
-          return { element: typeShape(type.typeArguments?.params[0]) };
-        return serverType(name) ? SERVER : undefined;
-      }
-      default:
-        return undefined;
-    }
-  }
-  function returnedShape(fn) {
-    if (fn.body.type !== "BlockStatement") return shape(fn.body);
-    let found;
-    walkBody(fn, (node) => {
-      if (!found && node.type === "ReturnStatement")
-        found = shape(node.argument);
-    });
-    return found;
-  }
-  function variableShape(identifier) {
-    const variable = bindingOf(sourceCode, identifier);
-    if (variable?.defs.length !== 1 || visiting.has(variable)) return undefined;
-    visiting.add(variable);
-    try {
-      const [def] = variable.defs;
-      const declared = typeShape(def.name.typeAnnotation);
-      if (declared) return declared;
-      if (def.type === "Variable") {
-        const loop = def.parent.parent;
-        if (loop.type === "ForOfStatement" && loop.left === def.parent)
-          return shape(loop.right)?.element;
-        return shape(def.node.init);
-      }
-      if (def.type === "Parameter") {
-        const call = def.node.parent;
-        return call?.type === "CallExpression" &&
-          call.arguments[0] === def.node &&
-          def.node.params[0] === def.name &&
-          elementCallbacks.has(methodOf(call))
-          ? shape(call.callee.object)?.element
-          : undefined;
-      }
-      return undefined;
-    } finally {
-      visiting.delete(variable);
-    }
-  }
-  function shape(node) {
-    switch (node?.type) {
-      case "AwaitExpression":
-        return shape(node.argument);
-      case "ChainExpression":
-      case "TSNonNullExpression":
-        return shape(node.expression);
-      case "TSAsExpression":
-      case "TSSatisfiesExpression":
-        return typeShape(node.typeAnnotation) ?? shape(node.expression);
-      case "NewExpression":
-        return serverClasses.test(originName(sourceCode, node.callee) ?? "")
-          ? SERVER
-          : undefined;
-      case "Identifier":
-        return variableShape(node);
-      case "MemberExpression":
-        return node.computed
-          ? undefined
-          : shape(node.object)?.property?.(node.property.name);
-      case "ObjectExpression":
-        return {
-          property: (name) =>
-            shape(
-              node.properties.find(
-                (p) =>
-                  p.type === "Property" && !p.computed && p.key.name === name
-              )?.value
-            ),
-        };
-      case "CallExpression": {
-        const { callee } = node;
-        if (serverMakers.test(originName(sourceCode, callee) ?? ""))
-          return SERVER;
-        if (callee.type === "Identifier") {
-          const local = localFunction(callee, sourceCode);
-          if (!local || visiting.has(local.fn)) return undefined;
-          visiting.add(local.fn);
-          try {
-            return returnedShape(local.fn);
-          } finally {
-            visiting.delete(local.fn);
-          }
-        }
-        return arrayCopies.has(methodOf(node))
-          ? shape(callee.object)
-          : undefined;
-      }
-      default:
-        return undefined;
-    }
-  }
-  return shape;
-}
 
 function dropsCloseError(callback, resolver, sourceCode) {
   if (callback.type === "Identifier")
@@ -1617,7 +1409,11 @@ function dropsCloseError(callback, resolver, sourceCode) {
   );
 }
 
-/** 같은 파일에서 출처를 확인할 수 없는 서버의 `close` 콜백은 짚지 않는다. */
+/**
+ * net·http·https·tls·http2의 서버는 모두 net.Server의 `close(callback)`를 이어받아 닫기 실패를 콜백의 첫 인수로 알린다. 부른 `close`의
+ * 선언이 그것인지로 보므로 서버를 어디서 받았는지는 상관없고, 형이 `any`인 값은 알 수 없어 짚지 않는다.
+ */
+const nodeServerFile = /[\\/]node_modules[\\/]@types[\\/]node[\\/]net\.d\.ts$/;
 const noIgnoredCloseError = {
   meta: {
     /** @type {"problem"} */
@@ -1625,29 +1421,42 @@ const noIgnoredCloseError = {
     docs: {
       description:
         "disallow fulfilling a Promise with the error of a Node server's close in tests",
+      requiresTypeChecking: true,
     },
     schema: [],
     messages: {
       dropped:
-        "서버 닫기의 실패를 버립니다. Node 서버의 close는 실패(이미 닫힘·열린 적 없음)를 콜백의 첫 인수로 알리는데, 그 콜백이 resolve이거나 오류를 읽지 않고 resolve를 부르면 Promise가 이행해 정리 실패가 보고되지 않습니다. close((error) => (error ? reject(error) : resolve()))로 거절하세요. 서버 여러 개를 닫으면 하나가 실패해도 나머지를 닫게 attemptAll(@babojubot/contracts)의 단계로 나누거나 서버마다 onTestFinished로 등록합니다.",
+        "서버 닫기의 실패를 버립니다. Node 서버의 close는 실패(이미 닫힘·열린 적 없음)를 콜백의 첫 인수로 알리는데, 그 콜백이 resolve이거나 오류를 읽지 않고 resolve를 부르면 Promise가 이행해 정리 실패가 보고되지 않습니다. close((error) => (error ? reject(error) : resolve()))로 거절하세요. 서버 여러 개를 닫으면 하나가 실패해도 나머지를 닫게 attemptAll(@babojubot/contracts)의 단계로 나누거나 서버마다 시험의 소유자로 얻습니다.",
     },
   },
   create(context) {
     const { sourceCode } = context;
-    const shape = serverShapes(sourceCode);
+    const services = sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("tests/no-ignored-close-error");
+    const checker = services.program.getTypeChecker();
+    const closesNodeServer = (call) => {
+      const method = checker.getResolvedSignature(
+        services.esTreeNodeToTSNodeMap.get(call)
+      )?.declaration;
+      return (
+        declaredIn(method, nodeServerFile) &&
+        ts.isClassLike(method.parent) &&
+        method.parent.name?.text === "Server"
+      );
+    };
     return {
       CallExpression(call) {
         if (methodOf(call) !== "close" || call.arguments.length !== 1) return;
         const executor = enclosingExecutor(call, sourceCode);
-        if (!executor || bindingOf(sourceCode, executor.parent.callee)) return;
-        const [resolve] = executor.params;
+        const resolve = executor?.params[0];
         if (resolve?.type !== "Identifier") return;
         const [resolver] = sourceCode
           .getDeclaredVariables(executor)
           .filter((variable) => variable.name === resolve.name);
         if (
           dropsCloseError(call.arguments[0], resolver, sourceCode) &&
-          shape(call.callee.object) === SERVER
+          closesNodeServer(call)
         )
           context.report({ node: call, messageId: "dropped" });
       },
@@ -1802,7 +1611,7 @@ const noExpectedFailure = {
         };
         if (
           (isTestOrGroup(origin) ||
-            (memberName(node.callee) === "test" &&
+            (propertyName(node.callee) === "test" &&
               testContext(node.callee.object))) &&
           node.arguments.some((argument) =>
             optionsObjectOf(sourceCode, argument)?.properties.some(
@@ -1818,7 +1627,7 @@ const noExpectedFailure = {
         )
           return report();
         if (
-          memberName(node.callee) === "todo" &&
+          propertyName(node.callee) === "todo" &&
           testContext(node.callee.object)
         )
           report();
@@ -1870,17 +1679,23 @@ const noStaticImportInSetup = {
       return false;
     };
     return importSites(context, (site) => {
-      if (site.typeOnly || site.kind === "resolve") return;
+      if (site.typeOnly) return;
       if (
         !site.source.startsWith(".") &&
         targetOf(context.filename, site.source) === undefined
       )
         return;
-      if (
-        (site.kind === "dynamic" || site.kind === "require") &&
-        inHook(site.node)
-      )
-        return;
+      switch (site.kind) {
+        case "resolve":
+          return;
+        case "dynamic":
+        case "require":
+          if (inHook(site.node)) return;
+          break;
+        case "import":
+        case "export":
+          break;
+      }
       context.report({
         node: site.node,
         messageId: "staticImport",
@@ -1907,17 +1722,6 @@ function enclosingTestBody(node, bodies) {
   for (let parent = node.parent; parent; parent = parent.parent)
     if (bodies.has(parent)) return parent;
   return undefined;
-}
-
-function unwrapType(node) {
-  while (
-    node &&
-    (node.type === "TSAsExpression" ||
-      node.type === "TSSatisfiesExpression" ||
-      node.type === "TSNonNullExpression")
-  )
-    node = node.expression;
-  return node;
 }
 
 const isMadeContainer = (node) =>
@@ -1954,7 +1758,7 @@ function containerKind(variable, sourceCode) {
     comesFrom(sourceCode, init.callee, "global:Object.freeze")
   ) {
     frozen = true;
-    init = unwrapType(init.arguments[0]);
+    init = unasserted(init.arguments[0]);
   }
   if (!isMadeContainer(init)) return undefined;
   // 얼림은 글자로 만든 배열·객체에만 읽기 전용이다: `new`로 만든 그릇(Map·Set·Date)은 얼려도 안 상태가 바뀐다.
@@ -2013,7 +1817,7 @@ function knownUnchanged(identifier, kind) {
     return (
       kind === "frozen" &&
       node.type === "MemberExpression" &&
-      unwrapType(node.object) === identifier
+      unasserted(node.object) === identifier
     );
   return !isWriteTarget(node);
 }
@@ -2022,7 +1826,6 @@ function knownUnchanged(identifier, kind) {
  * 시험 밖에 정의한 도움 함수의 대입·읽기, 함수에 넘기거나 다른 이름에 담은 그릇, 함수가 돌려준 값(소유자·도움 객체)의 상태는
  * 따라가지 않는다.
  */
-const afterEachNames = new Set(["afterEach"]);
 const promiseRejectionHandler = (fn) => {
   const call = fn.parent;
   if (
@@ -2044,46 +1847,6 @@ const insideFailureHandler = (node) => {
   }
   return false;
 };
-const tickSchedulers = new Set(["setImmediate", "nextTick", "queueMicrotask"]);
-/** `new Promise((resolve) => setImmediate(resolve))`처럼 다음 틱에 풀리기만 하는 Promise. */
-const tickPromise = (argument) => {
-  if (
-    argument.type !== "NewExpression" ||
-    argument.callee.type !== "Identifier" ||
-    argument.callee.name !== "Promise"
-  )
-    return false;
-  const [executor] = argument.arguments;
-  if (!executor || !isFunction(executor)) return false;
-  const body =
-    executor.body.type === "BlockStatement" && executor.body.body.length === 1
-      ? executor.body.body[0].type === "ExpressionStatement"
-        ? executor.body.body[0].expression
-        : undefined
-      : executor.body;
-  if (body?.type !== "CallExpression") return false;
-  const { callee } = body;
-  const name =
-    callee.type === "Identifier"
-      ? callee.name
-      : callee.type === "MemberExpression" &&
-          callee.property.type === "Identifier"
-        ? callee.property.name
-        : undefined;
-  return name !== undefined && tickSchedulers.has(name);
-};
-const isTick = (argument) =>
-  (argument.type === "Literal" && argument.value === null) ||
-  (argument.type === "Identifier" && argument.name === "undefined") ||
-  (argument.type === "CallExpression" &&
-    argument.callee.type === "MemberExpression" &&
-    argument.callee.object.type === "Identifier" &&
-    argument.callee.object.name === "Promise" &&
-    argument.callee.property.type === "Identifier" &&
-    argument.callee.property.name === "resolve" &&
-    argument.arguments.length === 0) ||
-  tickPromise(argument);
-
 /** 소유자 엔진으로 옮긴 시험에서 리뷰가 거듭 잡은 모양을 막는다. */
 const ownedTestShape = {
   meta: {
@@ -2091,12 +1854,10 @@ const ownedTestShape = {
     type: "problem",
     docs: {
       description:
-        "keep tests on the owner: no afterEach resets, no owner step inside an acquisition start, and no rethrow used as a type check",
+        "keep tests on the owner: no owner step inside an acquisition start, and no rethrow used as a type check",
     },
     schema: [],
     messages: {
-      afterEach:
-        'afterEach는 소유자의 정리보다 먼저 돌아, 정리가 아직 쓰는 대역·결함·환경을 먼저 되돌릴 수 있습니다. 되돌리기는 beforeEach에서 소유자에 맨 먼저 맡기세요(`beforeEach(() => owner.restore(() => { … }, "…"))`, 맨 나중에 돕니다).',
       stepInAcquire:
         "획득의 시작이 소유자 단계를 감싸면 획득은 단계의 Promise를 받고, 단계가 먼저 시한에 닿으면 늦게 끝난 실제 일의 놓기를 아무도 맡지 않습니다. 실제 일을 획득의 시작에 바로 두고 기다림은 `owner.within(acquisition, CODE)`로 하세요.",
       rethrow:
@@ -2104,35 +1865,16 @@ const ownedTestShape = {
     },
   },
   create(context) {
-    const { sourceCode } = context;
     return {
       CallExpression(node) {
+        if (methodOf(node) !== "step") return;
+        let start = node.parent;
+        while (start && !isFunction(start)) start = start.parent;
         if (
-          hookOf(
-            originOf(sourceCode.getScope(node.callee), node.callee),
-            afterEachNames
-          ) !== undefined
+          methodOf(start?.parent) === "acquire" &&
+          start.parent.arguments[0] === start
         )
-          context.report({ node, messageId: "afterEach" });
-        if (
-          node.callee.type === "MemberExpression" &&
-          node.callee.property.type === "Identifier" &&
-          node.callee.property.name === "step"
-        ) {
-          for (let at = node.parent; at; at = at.parent) {
-            if (!isFunction(at)) continue;
-            const call = at.parent;
-            if (
-              call?.type === "CallExpression" &&
-              call.arguments[0] === at &&
-              call.callee.type === "MemberExpression" &&
-              call.callee.property.type === "Identifier" &&
-              call.callee.property.name === "acquire"
-            )
-              context.report({ node, messageId: "stepInAcquire" });
-            break;
-          }
-        }
+          context.report({ node, messageId: "stepInAcquire" });
       },
       IfStatement(node) {
         const { test } = node;
@@ -2179,9 +1921,12 @@ const noTickWait = {
     },
   },
   create(context) {
+    const { sourceCode } = context;
     return {
-      "ExpressionStatement > AwaitExpression"(node) {
-        if (isTick(node.argument)) context.report({ node, messageId: "tick" });
+      // 잇달거나 되풀이하는 차례는 no-fixed-time-wait가 한 번 알린다.
+      ExpressionStatement(node) {
+        if (waitsOneTurn(node, sourceCode) && !turnGroupOf(node, sourceCode))
+          context.report({ node: node.expression, messageId: "tick" });
       },
     };
   },
@@ -2258,16 +2003,15 @@ const noUnsignalledFetch = {
       options?.type === "ObjectExpression" &&
       options.properties.some(
         (property) =>
-          property.type === "Property" &&
-          !property.computed &&
-          property.key.type === "Identifier" &&
-          property.key.name === "signal"
+          property.type === "Property" && keyName(property) === "signal"
       );
     return {
-      "CallExpression[callee.name='fetch'], CallExpression[callee.object.name='globalThis'][callee.property.name='fetch']"(
-        node
-      ) {
-        if (!signalled(node.arguments[1]) && !runsInPage(node))
+      CallExpression(node) {
+        if (
+          comesFrom(context.sourceCode, node.callee, "global:fetch") &&
+          !signalled(node.arguments[1]) &&
+          !runsInPage(node)
+        )
           context.report({ node, messageId: "unsignalled" });
       },
     };
@@ -2323,6 +2067,22 @@ const noBareScheduleWait = {
   },
 };
 
+/** 그 출처의 값에 이름을 주거나(import, 구조 분해) 모듈 객체에서 읽는 자리마다 알린다. */
+function whereNamed(sourceCode, origins, found) {
+  const judge = (node, named) => {
+    if (named && origins.has(originName(sourceCode, named) ?? "")) found(node);
+  };
+  return {
+    ImportSpecifier: (node) => judge(node, node.local),
+    "ObjectPattern > Property": (node) =>
+      judge(
+        node,
+        node.value.type === "AssignmentPattern" ? node.value.left : node.value
+      ),
+    MemberExpression: (node) => judge(node, node),
+  };
+}
+
 const noExistsSync = {
   meta: {
     /** @type {"problem"} */
@@ -2337,34 +2097,13 @@ const noExistsSync = {
         '`existsSync`는 권한 거절 같은 조회 실패도 false로 접어, 항목이 없다는 단언이 다른 실패에도 통과합니다. `entryState`(@babojubot/process/test-support)로 "present"·"absent"를 보세요. ENOENT만 없음이고 다른 조회 실패는 던집니다.',
     },
   },
-  create(context) {
-    const report = (node) => context.report({ node, messageId: "existsSync" });
-    return {
-      ImportSpecifier(node) {
-        const source = node.parent.source.value;
-        if (
-          (source === "fs" || source === "node:fs") &&
-          node.imported.type === "Identifier" &&
-          node.imported.name === "existsSync"
-        )
-          report(node);
-      },
-      "MemberExpression[property.type='Identifier'][property.name='existsSync']"(
-        node
-      ) {
-        report(node);
-      },
-    };
-  },
+  create: (context) =>
+    whereNamed(context.sourceCode, new Set(["module:fs:existsSync"]), (node) =>
+      context.report({ node, messageId: "existsSync" })
+    ),
 };
 
 // 폴더 감시는 감시가 시작되기 전의 변화를 놓칠 수 있다(macOS는 감시를 다른 스레드에서 늦게 시작한다).
-const fileWatchModules = new Set([
-  "fs",
-  "node:fs",
-  "fs/promises",
-  "node:fs/promises",
-]);
 const fileWatches = new Set([
   "module:fs:watch",
   "module:fs:watchFile",
@@ -2384,23 +2123,10 @@ const noFileWatch = {
         "폴더 감시(`watch`·`watchFile`)는 감시가 시작되기 전의 변화를 놓쳐 기다림이 멈출 수 있습니다. 가짜 프로그램과는 지점 연결(`fixture-points-support.ts`의 `reached`·`release`, 프로그램 쪽 `enterFixturePoint`)이나 명시적 신호로 맞추세요.",
     },
   },
-  create(context) {
-    const report = (node) => context.report({ node, messageId: "watch" });
-    return {
-      ImportSpecifier(node) {
-        if (
-          fileWatchModules.has(node.parent.source.value) &&
-          node.imported.type === "Identifier" &&
-          (node.imported.name === "watch" || node.imported.name === "watchFile")
-        )
-          report(node);
-      },
-      MemberExpression(node) {
-        if (fileWatches.has(originName(context.sourceCode, node) ?? ""))
-          report(node);
-      },
-    };
-  },
+  create: (context) =>
+    whereNamed(context.sourceCode, fileWatches, (node) =>
+      context.report({ node, messageId: "watch" })
+    ),
 };
 
 const noStateBetweenTests = {
@@ -2443,9 +2169,7 @@ const noStateBetweenTests = {
           node.arguments[0].properties.some(
             (p) =>
               p.type === "Property" &&
-              !p.computed &&
-              p.key.type === "Identifier" &&
-              p.key.name === "mode" &&
+              keyName(p) === "mode" &&
               p.value.type === "Literal" &&
               p.value.value === "serial"
           )
@@ -2599,7 +2323,7 @@ const noProcessEnvChange = {
     schema: [],
     messages: {
       change:
-        "시험이 process.env를 직접 바꾸면 원래 값을 잃고(대입·delete), 복원을 빠뜨리거나 다른 정리 뒤에 두면 뒤 시험·같은 프로세스의 다른 파일이 그 값을 물려받습니다. `vi.stubEnv(name, value)`로 바꾸고 바로 `onTestFinished(() => { vi.unstubAllEnvs(); })`(또는 그 일만 하는 `afterEach`)로 시작 전 값으로 돌려놓으세요. 자식 프로세스에 줄 환경은 `{ ...process.env, NAME: value }`처럼 새 객체로 만들어 넘기고, Vitest globalSetup이 시험에 넘길 값은 `provide`·`inject`로, Playwright globalSetup은 파일로 넘깁니다.",
+        '시험이 process.env를 직접 바꾸면 원래 값을 잃고(대입·delete), 복원을 빠뜨리거나 다른 정리 뒤에 두면 뒤 시험·같은 프로세스의 다른 파일이 그 값을 물려받습니다. `vi.stubEnv(name, value)`로 바꾸고 되돌리기는 바꾸기 전에 소유자에 맡기세요(`owner.restore(() => { vi.unstubAllEnvs(); }, "the environment")`). 자식 프로세스에 줄 환경은 `{ ...process.env, NAME: value }`처럼 새 객체로 만들어 넘기고, Vitest globalSetup이 시험에 넘길 값은 `provide`·`inject`로, Playwright globalSetup은 파일로 넘깁니다.',
     },
   },
   create(context) {
@@ -2892,22 +2616,109 @@ function judgedOnly(identifier) {
   return false;
 }
 
+const intoText = ["global:String", "global:JSON.stringify"];
+/** 내장 오류와 그 문구 인수의 자리. 부르거나 만들거나 같은 오류다. */
+const errorTextAt = new Map([
+  ["global:Error", 0],
+  ["global:EvalError", 0],
+  ["global:RangeError", 0],
+  ["global:ReferenceError", 0],
+  ["global:SyntaxError", 0],
+  ["global:TypeError", 0],
+  ["global:URIError", 0],
+  ["global:AggregateError", 1],
+  ["global:SuppressedError", 2],
+]);
+
 /**
- * `"ignored"`: 받은 오류를 보지 않고 정상으로 끝날 수 있다(던지지 않으면서 오류를 조건으로만 묻는 처리기 포함).
- * `"unknown"`: 다시 던지는 처리기가 아는 모양이 아니다.
- * undefined: 거절을 이행으로 바꾸지 않는다. 모든 길에서 던지면 오류를 읽지 않아도 그렇다.
+ * 받은 오류가 남는 자리들. 다른 오류의 글(내장 오류의 문구 인수 포함)이나 조건으로만 쓰면 남지 않고, 다른 호출이 바꾼 값(`converted`)은
+ * 새 오류의 `cause`로 줄 때만 남는다. `const`에 담으면 그 이름의 쓰임이 정한다.
+ */
+function keptAt(identifier, sourceCode, converted = false, seen = new Set()) {
+  if (judgedOnly(identifier) || onlyLogged(identifier, sourceCode)) return [];
+  let asCause = false;
+  for (
+    let child = identifier, parent = child.parent;
+    parent;
+    child = parent, parent = parent.parent
+  ) {
+    switch (parent.type) {
+      case "MemberExpression":
+        if (parent.object === child) return [];
+        break;
+      case "TemplateLiteral":
+      case "BinaryExpression":
+      case "UnaryExpression":
+        return [];
+      case "ConditionalExpression":
+        if (parent.test === child) return [];
+        break;
+      case "CallExpression":
+      case "NewExpression": {
+        const callee = originName(sourceCode, parent.callee) ?? "";
+        const textAt = errorTextAt.get(callee);
+        if (
+          intoText.includes(callee) ||
+          parent.arguments.indexOf(child) === textAt
+        )
+          return [];
+        if (parent.type === "CallExpression" && textAt === undefined)
+          converted = !asCause;
+        else if (converted) return [];
+        break;
+      }
+      case "Property":
+        if (keyName(parent) !== "cause") break;
+        asCause = true;
+        converted = false;
+        break;
+      case "VariableDeclarator": {
+        // 풀어 받은 이름은 속성을 읽은 것과 같다.
+        if (parent.id.type !== "Identifier") return [];
+        if (parent.parent.kind !== "const") break;
+        const kept = bindingOf(sourceCode, parent.id);
+        if (seen.has(kept)) return [];
+        seen.add(kept);
+        return kept.references
+          .filter((reference) => reference.isRead())
+          .flatMap((reference) =>
+            keptAt(reference.identifier, sourceCode, converted, seen)
+          );
+      }
+      default:
+        if (/(Statement|Declaration)$/.test(parent.type)) return [identifier];
+    }
+  }
+  return [];
+}
+
+/** 던지는 오류나, 던지기 밖에서 모으거나 감싼 값에 받은 오류가 남아야 한다. */
+function losesCause(handler, throws, sourceCode) {
+  const kept = (errorVariable(handler, sourceCode)?.references ?? []).flatMap(
+    ({ identifier }) => keptAt(identifier, sourceCode)
+  );
+  const inThrow = (identifier) =>
+    throws.some((statement) => contains(statement, identifier));
+  return (
+    !kept.some((identifier) => !inThrow(identifier)) &&
+    throws.some(
+      (statement) => !kept.some((identifier) => contains(statement, identifier))
+    )
+  );
+}
+
+/**
+ * `"ignored"`: 받은 오류를 보지 않고 정상으로 끝날 수 있다(오류를 조건으로만 묻는 처리기 포함). `"replaced"`: 늘 던지지만 받은 오류가
+ * 남지 않는다. `"unknown"`: 다시 던지는 모양을 모른다. undefined: 거절을 이행으로 바꾸지 않고 원인도 남긴다.
  */
 function handlerVerdict(handler, sourceCode) {
   const block =
     handler.body.type === "BlockStatement" ? handler.body : undefined;
-  let throws = false;
-  if (block)
-    walkBody(block, (node) => {
-      if (node.type === "ThrowStatement") throws = true;
-    });
-  if (throws && knownRethrow(handler, block, sourceCode)) return undefined;
+  const throws = throwsOf(handler);
+  if (throws.length > 0 && knownRethrow(handler, block, sourceCode))
+    return losesCause(handler, throws, sourceCode) ? "replaced" : undefined;
   if (ignoresError(handler, sourceCode)) return "ignored";
-  if (throws) return "unknown";
+  if (throws.length > 0) return "unknown";
   const reads =
     errorVariable(handler, sourceCode)?.references.map(
       ({ identifier }) => identifier
@@ -2922,15 +2733,11 @@ function handlerVerdict(handler, sourceCode) {
 }
 
 function handlerFunction(handler, sourceCode) {
-  if (handler?.type !== "Identifier")
-    return isFunction(handler) ? handler : undefined;
-  const def = bindingOf(sourceCode, handler)?.defs[0];
-  if (def?.type === "FunctionName") return def.node;
-  return def?.type === "Variable" &&
-    def.parent.kind === "const" &&
-    isFunction(def.node.init)
-    ? def.node.init
-    : undefined;
+  const value = keptValue(sourceCode, handler);
+  if (isFunction(value)) return value;
+  if (value?.type !== "Identifier") return undefined;
+  const def = bindingOf(sourceCode, value)?.defs[0];
+  return def?.type === "FunctionName" ? def.node : undefined;
 }
 
 function returnedAsIs(identifier, sourceCode) {
@@ -3009,16 +2816,24 @@ const noDroppedHandlerErrors = {
   },
 };
 
+const handlerMessages = {
+  ignored: "dropped",
+  unknown: "oneBranch",
+  replaced: "replaced",
+};
+
 const noDroppedRejection = {
   meta: {
     /** @type {"problem"} */
     type: "problem",
     docs: {
       description:
-        "disallow a rejection handler in tests that ends normally without looking at the error it got",
+        "disallow a rejection handler in tests that ends normally without looking at the error it got or throws another error without it",
     },
     schema: [],
     messages: {
+      replaced:
+        "거절 처리기가 받은 오류를 남기지 않고 다른 오류를 던집니다(받지 않거나, 문구·코드만 옮기거나, 로그로만 남긴 경우 포함). 시험은 실패하지만 무엇이 왜 실패했는지가 사라져, 기다린 실패가 아닌 다른 실패도 같은 글로 보입니다. 받은 오류를 그대로 다시 던지거나 새 오류의 `cause`에 넣으세요. 앞서 모은 실패가 있으면 AggregateError에 함께 담습니다.",
       oneBranch:
         '다시 던지는 거절 처리기의 모양을 판정할 수 없습니다. 던지지 않는 길이 받은 오류의 종류를 확인한 길인지 알 수 없어, 그 밖의 거절을 조용히 이행으로 바꿀 수 있습니다. 아는 모양으로 쓰세요: 받은 오류를 그 자리에서 종류(instanceof·판정 호출·code·name)로 확인한 맨 위 if에서만 return하고 마지막 문에서 다시 던지거나(`if (hasErrorCode("ENOENT")(error)) return; throw error;`), 첫 문에서 그 확인의 부정으로 다시 던지세요(`if (!hasErrorCode("ENOENT")(error)) throw error;`).',
       dropped:
@@ -3039,21 +2854,21 @@ const noDroppedRejection = {
           sourceCode
         );
         const verdict = handler && handlerVerdict(handler, sourceCode);
-        if (verdict === "unknown")
-          return context.report({ node, messageId: "oneBranch" });
-        if (verdict !== "ignored") return;
+        if (!verdict) return;
         const promise = node.callee.object;
-        if (promise.type === "Identifier" && returnedAsIs(promise, sourceCode))
+        if (
+          verdict === "ignored" &&
+          promise.type === "Identifier" &&
+          returnedAsIs(promise, sourceCode)
+        )
           return;
-        context.report({ node, messageId: "dropped" });
+        context.report({ node, messageId: handlerMessages[verdict] });
       },
       CatchClause(node) {
         const verdict = handlerVerdict(node, sourceCode);
-        if (verdict)
-          context.report({
-            node,
-            messageId: verdict === "unknown" ? "oneBranch" : "dropped",
-          });
+        // 신호 보내기의 실패는 no-ignored-kill-error가 같은 판정으로 알린다.
+        if (verdict && killsIn(node.parent.block, sourceCode).length === 0)
+          context.report({ node, messageId: handlerMessages[verdict] });
       },
     };
   },
@@ -3068,7 +2883,7 @@ function objectPath(member) {
   const names = [];
   let node = member;
   while (node.type === "MemberExpression") {
-    const name = memberName(node);
+    const name = propertyName(node);
     if (name === undefined) return undefined;
     names.unshift(name);
     node = node.object;
@@ -3213,7 +3028,7 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         parent?.type === "CallExpression" &&
         (parent.callee === fn ||
           (parent.arguments.includes(fn) &&
-            ["then", "catch", "finally"].includes(memberName(parent.callee))))
+            ["then", "catch", "finally"].includes(propertyName(parent.callee))))
           ? calledAt(parent)
           : pathsTo(fn, boundary, next);
     } else {
@@ -3339,7 +3154,7 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       return { kind: "always", propagate: false };
     }
     if (isExpect(sourceCode, callee)) {
-      const assertion = memberName(call.parent);
+      const assertion = propertyName(call.parent);
       if (
         isArray ||
         index !== 0 ||
@@ -3352,15 +3167,6 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         ? never
         : { kind: "always", propagate: false };
     }
-    // 가져온 도움이 돌려준 객체의 메서드는 출처로 구현을 알 수 없어, 다른 저장소 파일에 몸과 함께 선언했고 첫 인자를 Promise 타입으로
-    // 받으면 기다린 것으로 센다.
-    if (
-      !isArray &&
-      index === 0 &&
-      callee.type === "MemberExpression" &&
-      promiseParameter(call, index)
-    )
-      return { kind: "always", propagate: true };
     // 첫 매개변수를 Promise의 배열로 선언한 저장소 도움(함께 기다리는 allOwned 등)은 첫 인자인 배열 식의 값을 기다린 것으로 센다.
     if (isArray && index === 0 && promiseArrayParameter(call, index))
       return { kind: "always", propagate: true };
@@ -3478,7 +3284,7 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       if (parent.type === "MemberExpression" && parent.object === child) {
         if (inArray) return undefined;
         const settles =
-          ["then", "catch", "finally"].includes(memberName(parent)) &&
+          ["then", "catch", "finally"].includes(propertyName(parent)) &&
           parent.parent.type === "CallExpression" &&
           parent.parent.callee === parent;
         if (original && !settles) return undefined;
@@ -3487,11 +3293,11 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         if (
           mustPropagate &&
           settles &&
-          (memberName(parent) === "catch" ||
-            (memberName(parent) === "then" &&
+          (propertyName(parent) === "catch" ||
+            (propertyName(parent) === "then" &&
               parent.parent.arguments.length > 1)) &&
           !alwaysThrows(
-            parent.parent.arguments[memberName(parent) === "catch" ? 0 : 1]
+            parent.parent.arguments[propertyName(parent) === "catch" ? 0 : 1]
           )
         )
           return undefined;
@@ -3703,7 +3509,7 @@ function handsOver(read, takes) {
     case "MemberExpression":
       return (
         parent.object === child &&
-        ["then", "catch", "finally"].includes(memberName(parent) ?? "")
+        ["then", "catch", "finally"].includes(propertyName(parent) ?? "")
       );
     case "Property":
       return parent.value === child && returnedObject(parent.parent);
@@ -4007,7 +3813,7 @@ const noUnmarkedLaterAwait = {
       const { parent } = reference.identifier;
       return parent.type === "MemberExpression" &&
         parent.object === reference.identifier &&
-        memberName(parent) === "promise"
+        propertyName(parent) === "promise"
         ? parent
         : undefined;
     };
@@ -4026,7 +3832,7 @@ const noUnmarkedLaterAwait = {
               return !(
                 parent.type === "MemberExpression" &&
                 parent.object === reference.identifier &&
-                memberName(parent) === "resolve" &&
+                propertyName(parent) === "resolve" &&
                 settlesPlainly(parent)
               );
             });
@@ -4307,16 +4113,21 @@ const isVi = (origin, name) =>
   origin.path[0] === "vi" &&
   origin.path[1] === name;
 
-function unwrapped(node) {
+function unasserted(node) {
   let at = node;
   while (
-    at &&
-    (at.type === "TSAsExpression" ||
-      at.type === "TSSatisfiesExpression" ||
-      at.type === "TSNonNullExpression" ||
-      at.type === "AwaitExpression")
+    at?.type === "TSAsExpression" ||
+    at?.type === "TSSatisfiesExpression" ||
+    at?.type === "TSNonNullExpression"
   )
-    at = at.type === "AwaitExpression" ? at.argument : at.expression;
+    at = at.expression;
+  return at;
+}
+
+/** 형 단언과 `await`를 벗긴 값: 그 값이 어떻게 만들어졌는지 볼 때만 쓴다(기다리기 전과 뒤는 다른 값이다). */
+function unwrapped(node) {
+  let at = unasserted(node);
+  while (at?.type === "AwaitExpression") at = unasserted(at.argument);
   return at;
 }
 
@@ -4443,17 +4254,6 @@ function passesValue(outer, inner) {
   );
 }
 
-function unasserted(node) {
-  let at = node;
-  while (
-    at?.type === "TSAsExpression" ||
-    at?.type === "TSSatisfiesExpression" ||
-    at?.type === "TSNonNullExpression"
-  )
-    at = at.expression;
-  return at;
-}
-
 /**
  * 칸의 초기값에 담긴 함수는 대역이 부르는 도움이라 그 안의 칸 읽기는 어디서 불러도 짚는다(꺼내 두었다가 await 뒤에 불러도 칸을 그때 읽는다).
  * `vi.hoisted`의 콜백 자신은 처음 한 번 도는 몸이라 뺀다.
@@ -4543,8 +4343,6 @@ function doubleFindings(source, program, factoriesFrom, exported) {
       if (isFunction(callback)) hoistedCallbacks.push(callback);
     }
   });
-  const contains = (outer, inner) =>
-    outer.range[0] <= inner.range[0] && inner.range[1] <= outer.range[1];
   const roots = new Set([...factories, ...called]);
   const inRegion = (node) => [...roots].some((root) => contains(root, node));
   // 대역 쪽 자리에서 쓰는 hoisted 콜백의 지역 칸.
@@ -5249,12 +5047,8 @@ const launchThroughOwnChild = {
         arrow.type === "ArrowFunctionExpression" &&
         arrow.body === call &&
         !arrow.async &&
-        owning.type === "CallExpression" &&
-        owning.arguments[0] === arrow &&
-        owning.callee.type === "MemberExpression" &&
-        !owning.callee.computed &&
-        owning.callee.property.type === "Identifier" &&
-        owning.callee.property.name === "ownChild"
+        methodOf(owning) === "ownChild" &&
+        owning.arguments[0] === arrow
       );
     };
     const tracked = (value) => {

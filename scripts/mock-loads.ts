@@ -156,7 +156,15 @@ function valueLoads(file: string, text: string) {
     text,
     (context) =>
       importSites(context, (site) => {
-        if (site.kind === "dynamic" || site.kind === "resolve") return;
+        switch (site.kind) {
+          case "dynamic":
+          case "resolve":
+            return;
+          case "import":
+          case "export":
+          case "require":
+            break;
+        }
         // vi.importActual·importMock은 불릴 때 시작하는 적재다.
         if (site.loader.startsWith("vi.")) return;
         if (site.typeOnly) return;

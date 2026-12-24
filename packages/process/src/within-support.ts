@@ -334,7 +334,7 @@ export function openStagedDeadline<F extends ExpiredFailure>(
           if (!known(failure)) late(after, failure);
         });
         const parts = [
-          after,
+          error,
           ...stages.flatMap(({ failure }) => (failure ? [failure.error] : [])),
         ];
         carried = { failure: combinedFailure(parts, after.summary), parts };

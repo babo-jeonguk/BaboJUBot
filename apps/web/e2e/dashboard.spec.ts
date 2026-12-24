@@ -166,7 +166,7 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   await page.goBack();
   await page.goto(at(`/orgs/${org.id}/dashboard`));
 
-  await expect(
+  expect(
     (
       await server.request.post(org.api(`/agents/${org.leadId}/pause`), {
         data: {},

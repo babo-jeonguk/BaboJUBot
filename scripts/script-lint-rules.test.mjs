@@ -91,10 +91,11 @@ test("development scripts get the product rules", async () => {
         `${place}: ${kept}`
       );
     }
-  // Promise 규칙은 시험 규칙이 시험 파일에도 건다(scripts/lint-rules.test.mjs).
-  const testPromiseRules = new Set([
+  // Promise 규칙과 동기 실행의 상한은 시험 파일에도 건다.
+  const onTests = new Set([
     "@typescript-eslint/no-floating-promises",
     "@typescript-eslint/no-misused-promises",
+    "product/sync-command-timeout",
   ]);
   const testMessageIds = {
     "@typescript-eslint/no-floating-promises": "floating",
@@ -102,7 +103,7 @@ test("development scripts get the product rules", async () => {
   for (const place of scriptTestPlaces)
     for (const [rule, { messageId, reported }] of Object.entries(scriptRules)) {
       const expected =
-        testPromiseRules.has(rule) && /\.test\.[cm]?[jt]s$/.test(place)
+        onTests.has(rule) && /\.test\.[cm]?[jt]s$/.test(place)
           ? [diagnostic(rule, testMessageIds[rule] ?? messageId)]
           : [];
       assert.deepEqual(
@@ -179,14 +180,12 @@ const keptChains = [
   `export async function run(server, db, report) {\n  try {\n    await server.listen();\n  } finally {\n    await server.close().catch(report);\n    await db.close().catch(report);\n  }\n}\n`,
   `export async function run(server, db, failures) {\n  try {\n    await server.listen();\n  } finally {\n    try {\n      await server.close();\n    } catch (error) {\n      failures.push(error);\n    }\n    try {\n      await db.close();\n    } catch (error) {\n      failures.push(error);\n    }\n  }\n}\n`,
   `export async function run(server) {\n  try {\n    await server.listen();\n  } finally {\n    await server.close();\n  }\n}\n`,
-  // 던지지 않는 정리를 함께 시작해 한 번 기다린다.
-  `export async function run(work, removeAttemptFolder, a, b) {\n  try {\n    await work();\n  } finally {\n    await Promise.all([removeAttemptFolder(a), removeAttemptFolder(b)]);\n  }\n}\n`,
+  // 정리를 모두 해 보고 실패를 함께 던진다.
+  `import { attemptAll } from "@babojubot/contracts";\nexport async function run(work, removeAttemptFolder, a, b) {\n  try {\n    await work();\n  } finally {\n    await attemptAll([() => removeAttemptFolder(a), () => removeAttemptFolder(b)], "the attempt folders were not removed");\n  }\n}\n`,
   // 프로그램을 끈 뒤 그 폴더를 지운다(앞 단계가 끝나야 안전한 단계). 폴더 지우기는 출처(공용 removeFolder)로 알아본다.
   `import { removeFolder } from "@babojubot/process/remove-folder";\nexport async function run(child, dir, killProgram) {\n  try {\n    await child.done;\n  } finally {\n    await killProgram(child);\n    await removeFolder(dir);\n  }\n}\n`,
   `export async function run(a, b) {\n  try {\n    await a.listen();\n  } finally {\n    if (a.open) await a.close();\n    else await b.close();\n  }\n}\n`,
   `export async function run(service, closeServiceThenDrainEvents) {\n  try {\n    await service.start();\n  } finally {\n    await closeServiceThenDrainEvents();\n  }\n}\n`,
-  // 실패 경로가 아닌 곳의 차례 정리는 이 규칙이 보지 않는다.
-  `export async function shutdown(server, db) {\n  await server.close();\n  await db.close();\n}\n`,
   `import { closeSync } from "node:fs";\nexport async function run(fd) {\n  try {\n    await fd.sync();\n  } finally {\n    closeSync(fd);\n  }\n}\n`,
   `import { closeSync, rmSync } from "node:fs";\nexport async function run(fd, dir, report) {\n  try {\n    await fd.sync();\n  } finally {\n    try {\n      closeSync(fd);\n    } catch (error) {\n      report(error);\n    }\n    rmSync(dir, { force: true });\n  }\n}\n`,
   `import { closeSync, rmSync } from "node:fs";\nexport async function run(fd, dir, continueAfterFailure, report) {\n  try {\n    await fd.sync();\n  } finally {\n    continueAfterFailure(() => closeSync(fd), report);\n    rmSync(dir, { force: true });\n  }\n}\n`,
@@ -221,6 +220,20 @@ test("cleanup chains in finally and catch blocks are reported in product code an
         [],
         `${place}: ${code}`
       );
+});
+
+// 한계: 실패 경로가 아닌 곳에서 앞 정리의 실패가 뒤 정리를 건너뛰는 것은 리뷰가 본다.
+test("the cleanup chain rule does not see cleanups in a row outside a finally or catch", async () => {
+  for (const place of chainPlaces)
+    assert.deepEqual(
+      await lint(
+        `export async function shutdown(server, db) {\n  await server.close();\n  await db.close();\n}\n`,
+        place,
+        chainRule
+      ),
+      [],
+      place
+    );
 });
 
 const groupRule = ["product/no-process-group-signal"];
@@ -654,7 +667,7 @@ const softCommandReports = {
 };
 // 막지 않는 모양: timeout 없는 spawn(끝은 boundChild가 맡음), 시한에 강제 종료하는 동기 실행, 짧은 명령 실행 함수.
 const boundedCommands = [
-  `import { spawn } from "node:child_process";\nspawn("csc", [], { stdio: "ignore" });\n`,
+  `import { spawn } from "node:child_process";\nimport { boundChild } from "./bounded-command.ts";\nawait boundChild(spawn("csc", [], { stdio: "ignore" }), { limitMs: 1000 });\n`,
   `import { execFileSync } from "node:child_process";\nexecFileSync("ps", [], { timeout: 1000, killSignal: "SIGKILL" });\n`,
   `import { runCommand } from "./bounded-command.ts";\nawait runCommand("ps", [], { limitMs: 1000, maxOutputBytes: 1024 });\n`,
   `import { execFile } from "node:child_process";\nvoid execFile;\nexport function run(execFile) {\n  execFile("ps", [], () => {});\n}\n`,
@@ -858,6 +871,17 @@ test("other modules reach runtime and the process package only through their lis
       `const { stagedCall } = await import("@babojubot/process/staged-call");\nvoid stagedCall;\n`,
       "outside",
     ],
+    // 소유자의 회차를 열고 닫는 것은 러너 어댑터 모듈의 일이다.
+    ...[
+      "apps/web/e2e/home.spec.ts",
+      "apps/server/test/lint-sample.test.ts",
+      "packages/db/src/client.test.ts",
+      "scripts/lint-sample.test.mjs",
+    ].map((place) => [
+      place,
+      `import { tieredRounds } from "@babojubot/process/test-runner-adapter";\nvoid tieredRounds;\n`,
+      "outside",
+    ]),
   ];
   for (const [place, code, messageId] of refused)
     assert.deepEqual(
@@ -1167,14 +1191,14 @@ test("failures are collected only through attemptAll, attemptEach and combinedFa
     `export const watch = (hub, events) => hub.subscribe((event) => events.push(event));\n`,
     `import { attemptEach } from "@babojubot/contracts";\nexport const remove = (folder) => attemptEach([async () => {\n  try {\n    await folder.remove();\n  } catch (error) {\n    throw new Error("could not remove", { cause: error });\n  }\n}]);\n`,
     // 결과표는 성공과 실패를 같은 값으로 만들어 한 곳에서 기록한다.
-    `export async function scene(body, results) {\n  results.push(await body().then((outcome) => outcome, (error) => ({ failed: String(error) })));\n}\n`,
+    `export async function scene(body, results) {\n  results.push(await body().then((outcome) => outcome, (error) => ({ failed: error })));\n}\n`,
     `export async function run(step, attempts) {\n  try {\n    await step();\n  } catch (error) {\n    attempts.push("failed");\n    throw error;\n  }\n}\n`,
     // 한 실패의 결과를 값으로 기록한다(한 자리에서 갈래마다 대입).
-    `export async function scene(run) {\n  let outcome;\n  let reason;\n  try {\n    outcome = await run();\n  } catch (error) {\n    if (error instanceof RangeError) {\n      outcome = "not_run";\n      reason = error.message;\n    } else {\n      outcome = "failed";\n      reason = String(error);\n    }\n  }\n  return { outcome, reason };\n}\n`,
+    `export async function scene(run) {\n  let outcome;\n  let reason;\n  try {\n    outcome = await run();\n  } catch (error) {\n    if (error instanceof RangeError) {\n      outcome = "not_run";\n      reason = error;\n    } else {\n      outcome = "failed";\n      reason = error;\n    }\n  }\n  return { outcome, reason };\n}\n`,
     // 기록하고 다시 던진다. 실패는 이어지지 않으므로 모으지 않는다.
-    `export async function open(resume, start) {\n  let sessionError;\n  try {\n    await resume();\n  } catch (error) {\n    if (error instanceof RangeError) {\n      sessionError = error.message;\n      throw error;\n    }\n  }\n  try {\n    await start();\n  } catch (error) {\n    if (error instanceof RangeError) sessionError = error.message;\n    throw error;\n  }\n  return sessionError;\n}\n`,
+    `export async function open(resume, start) {\n  let sessionError;\n  try {\n    await resume();\n  } catch (error) {\n    if (error instanceof RangeError) sessionError = error;\n    throw error;\n  }\n  try {\n    await start();\n  } catch (error) {\n    if (error instanceof RangeError) sessionError = error;\n    throw error;\n  }\n  return sessionError;\n}\n`,
     // 끝남(성공·실패 모두)을 표시하는 처리기. 실패 자리는 하나다.
-    `export function watch(answer) {\n  let settled = false;\n  const done = () => {\n    settled = true;\n  };\n  answer.then(done, done);\n  return () => settled;\n}\n`,
+    `export function watch(answer) {\n  const seen = { settled: false };\n  const done = (failure) => {\n    seen.settled = true;\n    seen.failure = failure;\n  };\n  answer.then(() => done(), done);\n  return () => seen;\n}\n`,
     `export async function after(effects, report) {\n  const failed = (error) => report("effect failed", error);\n  for (const effect of effects) await effect().catch(failed);\n}\n`,
     `import { attemptEach } from "@babojubot/contracts";\nexport async function close(server, db, report) {\n  const failures = await attemptEach([() => server.close(), () => db.close()]);\n  for (const failure of failures) report(failure);\n  return failures.length === 0;\n}\n`,
   ];

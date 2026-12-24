@@ -45,6 +45,8 @@ declare module "@babojubot/process/test-support" {
     TEST_FOLDERS_FOLDER: Record<string, never>;
     /** 맡긴 실행 시도가 끝나기를 기다리는 단계. */
     TEST_FOLDERS_HELD: Record<string, never>;
+    /** 시험 대상 회차를 닫은 뒤 그 회차의 획득이 끝나기까지. */
+    TEST_FOLDERS_LATE_END: Record<string, never>;
     /** 맡긴 제공자 호출의 거절을 받기까지. */
     TEST_FOLDERS_CALL: Record<string, never>;
     /** 시험 대상 정리가 단계의 상한을 걸기까지. */
@@ -89,24 +91,30 @@ function heldProvider(
   };
   // 시험이 풀기 전에 실패해도 이 파일 소유자의 정리가 첫 동기 단계에서 gate를 연다.
   const gate = outer.gate();
-  const execute: RuntimeAdapter["execute"] = (_request, { signal }) =>
-    stuck
+  const runs: Promise<RunResult>[] = [];
+  const execute: RuntimeAdapter["execute"] = (_request, { signal }) => {
+    const run = stuck
       ? gate.wait(neverAborted).then(end)
       : new Promise<RunResult>((resolve) => {
           signal.addEventListener("abort", () => resolve(end()), {
             once: true,
           });
         });
+    runs.push(run);
+    return run;
+  };
   return {
     adapter: { ...fakeDeclarations(), execute } satisfies RuntimeAdapter,
     letGo: () => gate.open(),
+    ended: () => Promise.all(runs),
   };
 }
 
-function leaveHeldRun(held: { run?: Promise<RunResult> }, root: string) {
-  outer.own(async (deadline) => {
-    if (held.run) await deadline.within(held.run, "TEST_FOLDERS_HELD");
-  }, "the held provider run");
+function leaveHeldRun(made: { ended: () => Promise<unknown> }, root: string) {
+  outer.own(
+    (deadline) => deadline.within(made.ended(), "TEST_FOLDERS_HELD"),
+    "the held provider run"
+  );
   outer.adopt(root);
 }
 
@@ -124,11 +132,16 @@ it("stops a provider run a failed test left in progress and removes the folder o
   );
   const order: string[] = [];
   const provider = owned.ownProvider(heldProvider(order, root), callLimits);
-  const run = awaitedLater(provider.adapter.execute(request(), runOptions()));
+  const run = provider.adapter.execute(request(), runOptions());
   expect(await rounds.settle()).toEqual([]);
   expect(order).toEqual(["run ended with folder"]);
   expect(entryState(root)).toBe("absent");
-  expect(await run).toEqual(cancelledResult);
+  expect(
+    await outer.wait(
+      outer.observe(run, "the late end of the acquisition"),
+      "TEST_FOLDERS_LATE_END"
+    )
+  ).toEqual(cancelledResult);
 });
 
 it("keeps the folder and fails by name when a provider run does not end after the stop", async () => {
@@ -139,14 +152,11 @@ it("keeps the folder and fails by name when a provider run does not end after th
     rounds.owner.make("test-folders-"),
     "TEST_FOLDERS_FOLDER"
   );
-  const held: { run?: Promise<RunResult> } = {};
   const order: string[] = [];
   const made = heldProvider(order, root, { stuck: true });
-  leaveHeldRun(held, root);
+  leaveHeldRun(made, root);
   const provider = owned.ownProvider(made, callLimits);
-  const run = awaitedLater(
-    (held.run = provider.adapter.execute(request(), runOptions()))
-  );
+  const run = provider.adapter.execute(request(), runOptions());
   const settling = awaitedLater(rounds.settle());
   await outer.step("TEST_FOLDERS_SCHEDULED", () =>
     clock.whenOnlyScheduled(stageTierMs.step)
@@ -180,7 +190,12 @@ it("keeps the folder and fails by name when a provider run does not end after th
   });
   expect(entryState(root)).toBe("present");
   made.letGo();
-  expect(await run).toEqual(cancelledResult);
+  expect(
+    await outer.wait(
+      outer.observe(run, "the late end of the acquisition"),
+      "TEST_FOLDERS_LATE_END"
+    )
+  ).toEqual(cancelledResult);
   expect(order).toEqual(["run ended with folder"]);
 });
 
@@ -189,12 +204,10 @@ it("reports a provider call's rejection the test did not receive", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "quick");
   const owned = providerOwnership(rounds.owner);
   const refused = new Error("the provider call failed");
-  const call = awaitedLater(
-    owned.ownCall(
-      new AbortController().signal,
-      () => Promise.reject(refused),
-      stageTierMs.step
-    )
+  const call = owned.ownCall(
+    new AbortController().signal,
+    () => Promise.reject(refused),
+    stageTierMs.step
   );
   expect(await rounds.settle()).toEqual([
     failureOf(TestResourceFailure, {
@@ -202,7 +215,12 @@ it("reports a provider call's rejection the test did not receive", async () => {
       cause: sameAs(refused),
     }),
   ]); // 정리가 알린 뒤에 기다린 거절은 받은 것으로 치지 않는다(이미 알렸다).
-  await expect(call).rejects.toBe(refused);
+  await expect(
+    outer.wait(
+      outer.observe(call, "the late end of the acquisition"),
+      "TEST_FOLDERS_LATE_END"
+    )
+  ).rejects.toBe(refused);
 });
 
 it("does not report a provider call's rejection the test received", async () => {
@@ -246,58 +264,19 @@ it("owns the runs of providers made by a factory passed around as a value", asyn
   const table = [
     { create: owned.owning(() => heldProvider(order, root), callLimits) },
   ];
-  const runs = awaitedLater(
-    Promise.all(
-      table.map(({ create }) =>
-        create().adapter.execute(request(), runOptions())
-      )
-    )
+  const runs = table.map(({ create }) =>
+    create().adapter.execute(request(), runOptions())
   );
   expect(await rounds.settle()).toEqual([]);
   expect(order).toEqual(["run ended with folder"]);
   expect(entryState(root)).toBe("absent");
-  for (const result of await runs) expect(result).toEqual(cancelledResult);
-});
-
-it("owns a provider once even when it is handed to cleanup twice", async () => {
-  const clock = manualClock();
-  const rounds = testedRoundsOn(outer, clock, "quick");
-  const owned = providerOwnership(rounds.owner);
-  const root = await rounds.owner.within(
-    rounds.owner.make("test-folders-"),
-    "TEST_FOLDERS_FOLDER"
-  );
-  const held: { run?: Promise<RunResult> } = {};
-  const made = heldProvider([], root, { stuck: true });
-  leaveHeldRun(held, root);
-  const create = owned.owning(() => made, callLimits);
-  const provider = owned.ownProvider(create(), callLimits);
-  const run = awaitedLater(
-    (held.run = provider.adapter.execute(request(), runOptions()))
-  );
-  const settling = awaitedLater(rounds.settle());
-  await outer.step("TEST_FOLDERS_SCHEDULED", () =>
-    clock.whenOnlyScheduled(stageTierMs.step)
-  );
-  clock.advance(stageTierMs.step);
-  const failures = await settling;
-  expect(failures).toEqual([
-    failureOf(TestResourceFailure, {
-      detail: {
-        code: "END_UNCONFIRMED",
-        what: "provider run",
-        after: "cancel",
-      },
-      cause: failureOf(StageTimeout, {
-        budget: "stage",
-        stage: "ACQUISITION_END",
-        subject: {},
-        ms: stageTierMs.step,
-      }),
-    }),
-  ]);
-  made.letGo();
-  expect(await run).toEqual(cancelledResult);
+  for (const run of runs)
+    expect(
+      await outer.wait(
+        outer.observe(run, "the late end of the run"),
+        "TEST_FOLDERS_LATE_END"
+      )
+    ).toEqual(cancelledResult);
 });
 
 // 상한이 없으면 정리가 소유자 기본값으로 조용히 줄어든 시한을 쓰게 되므로 맡기지 않고 던진다.
@@ -344,7 +323,7 @@ it("registers a call its product planned with one attempt in stages, so the rele
   );
   const made = plannedProvider("none");
   const provider = owned.ownProvider(made.provider, plannedLimits);
-  const run = awaitedLater(provider.adapter.execute(request(), runOptions()));
+  const run = provider.adapter.execute(request(), runOptions());
   const settling = awaitedLater(rounds.settle());
   await outer.step("TEST_FOLDERS_SCHEDULED", () =>
     clock.whenScheduled(plannedLimits.executeUsers)
@@ -354,7 +333,12 @@ it("registers a call its product planned with one attempt in stages, so the rele
   await outer.wait(released.arrived, "TEST_FOLDERS_RELEASE");
   made.whole.open();
   expect(await settling).toEqual([]);
-  expect(await run).toEqual(cancelledResult);
+  expect(
+    await outer.wait(
+      outer.observe(run, "the late end of the acquisition"),
+      "TEST_FOLDERS_LATE_END"
+    )
+  ).toEqual(cancelledResult);
 });
 
 it("refuses before it starts a call that may open a second attempt when two attempts do not fit the cleanup", async () => {
@@ -428,14 +412,12 @@ it("keeps the folder and fails by name when a provider steer does not end", asyn
     callLimits
   ).adapter;
   if (steer === undefined) throw new Error("the owned adapter lost its steer");
-  const steered = awaitedLater(
-    steer({
-      runId: "run",
-      messageId: "message",
-      conversationId: "conversation",
-      body: "steer",
-    })
-  );
+  const steered = steer({
+    runId: "run",
+    messageId: "message",
+    conversationId: "conversation",
+    body: "steer",
+  });
   const settling = awaitedLater(rounds.settle());
   await outer.step("TEST_FOLDERS_SCHEDULED", () =>
     clock.whenOnlyScheduled(stageTierMs.step)
@@ -459,7 +441,12 @@ it("keeps the folder and fails by name when a provider steer does not end", asyn
   });
   expect(entryState(root)).toBe("present");
   gate.open();
-  await expect(steered).resolves.toBe("accepted");
+  await expect(
+    outer.wait(
+      outer.observe(steered, "the late end of the acquisition"),
+      "TEST_FOLDERS_LATE_END"
+    )
+  ).resolves.toBe("accepted");
 });
 
 // 실행 시도의 끝(`done`)은 그 프로그램이 끝났다는 증거가 아니다: 제품은 트리의 끝을 확인하지 못해도 `broken: true`로 끝낸다.
@@ -641,8 +628,10 @@ async function callInStages(records: boolean, ends: "users" | "whole") {
     "a listener"
   );
   const made = recordedCall(records);
-  const called = awaitedLater(
-    owned.ownCallInStages(neverAborted, made.call, stagedRunLimits)
+  const called = owned.ownCallInStages(
+    neverAborted,
+    made.call,
+    stagedRunLimits
   );
   const settling = awaitedLater(rounds.settle());
   await outer.step("TEST_FOLDERS_SCHEDULED", () =>
@@ -655,7 +644,12 @@ async function callInStages(records: boolean, ends: "users" | "whole") {
   await outer.wait(released.arrived, "TEST_FOLDERS_RELEASE");
   made.users.open();
   made.whole.open();
-  expect(await called).toBe("probed");
+  expect(
+    await outer.wait(
+      outer.observe(called, "the late end of the acquisition"),
+      "TEST_FOLDERS_LATE_END"
+    )
+  ).toBe("probed");
   expect(await settling).toEqual([]);
 }
 

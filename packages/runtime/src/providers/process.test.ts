@@ -10,11 +10,7 @@ import {
 } from "./process.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { reportAfter, type Clock } from "@babojubot/process";
-import {
-  awaitedLater,
-  lifelineHolder,
-  neverAborted,
-} from "@babojubot/process/test-cleanup";
+import { lifelineHolder, neverAborted } from "@babojubot/process/test-cleanup";
 import { loggedCodes, manualClock } from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
@@ -439,40 +435,38 @@ describe("runProbe", () => {
       folders.own(held.end, "the check program");
       const controller = new AbortController();
       // 취소로 멈춘 거절은 공용 실행이 트리 전체의 끝을 확인한 뒤의 거절이라 끝난 것이다.
-      const probing = awaitedLater(
-        folders.acquire(
-          (signal) =>
-            runProbe(
-              [
-                process.execPath,
-                "-e",
-                `process.on("SIGTERM", () => {}); ${held.code} setInterval(() => {}, 1000);`,
-              ],
-              [],
-              {
-                env: { PATH: process.env.PATH },
-                cwd: process.cwd(),
-                signal: AbortSignal.any([controller.signal, signal]),
-                timeout: probeTimeoutMs,
-                maxBuffer: 1024,
-              }
-            ),
-          "ends by itself",
-          "the check program's probe",
-          {
-            cap: reportAfter(probeEndMs),
-            cancel: { endMs: probeEndMs },
-            failedStart: async (failure) => {
-              const fields = ownFields(failure);
-              if (
-                fields.stopped === "aborted" &&
-                (fields.signal === "SIGTERM" || fields.signal === "SIGKILL")
-              )
-                return;
-              throw failure;
-            },
-          }
-        )
+      const probing = folders.acquire(
+        (signal) =>
+          runProbe(
+            [
+              process.execPath,
+              "-e",
+              `process.on("SIGTERM", () => {}); ${held.code} setInterval(() => {}, 1000);`,
+            ],
+            [],
+            {
+              env: { PATH: process.env.PATH },
+              cwd: process.cwd(),
+              signal: AbortSignal.any([controller.signal, signal]),
+              timeout: probeTimeoutMs,
+              maxBuffer: 1024,
+            }
+          ),
+        "ends by itself",
+        "the check program's probe",
+        {
+          cap: reportAfter(probeEndMs),
+          cancel: { endMs: probeEndMs },
+          failedStart: async (failure) => {
+            const fields = ownFields(failure);
+            if (
+              fields.stopped === "aborted" &&
+              (fields.signal === "SIGTERM" || fields.signal === "SIGKILL")
+            )
+              return;
+            throw failure;
+          },
+        }
       );
       // 연결이 보이면 SIGTERM을 무시하도록 정한 뒤다.
       await lifelines.connected("check program");

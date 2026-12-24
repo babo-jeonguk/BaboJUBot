@@ -80,7 +80,7 @@ type OwnedCall<F> = F extends (...args: infer A) => Promise<infer R>
   ? (...args: A) => Acquiring<R>
   : F;
 
-/** 획득은 제품 형의 하위형이라 제품 코드에 그대로 넘기고, 기대한 거절은 소유자의 `rejection`으로 받는다. */
+/** 맡은 호출은 획득이라 제품의 연결로 쓰지 못한다. 제품 코드에는 맡기기 전의 연결을 넘긴다. */
 type OwnedAdapter = Omit<
   RuntimeAdapter,
   "execute" | "checkReadiness" | "precompact" | "steer"
@@ -132,7 +132,7 @@ type OwnerFace = {
     what: string
   ): Acquiring<R>;
   steer<R>(start: () => Promise<R>, ms: number): Acquiring<R>;
-  held<T>(
+  held<T extends object & { then?: never }>(
     start: () => T,
     release: (value: T, wait: Waiting) => Promise<unknown>,
     what: string,
@@ -319,12 +319,6 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
       cap,
       "provider run"
     );
-  /** 같은 연결을 다시 맡겨도 호출이 두 번 등록되지 않게(두 번 기다리고 두 번 실패를 알리지 않게) 맡긴 것을 기억한다. */
-  const ownedAdapters = new WeakMap<RuntimeAdapter, OwnedAdapter>();
-  const ownedLists = new WeakMap<
-    (signal: AbortSignal) => Promise<unknown>,
-    (signal: AbortSignal) => Acquiring<unknown>
-  >();
   const ownPrecompact =
     (
       precompact: NonNullable<RuntimeAdapter["precompact"]>,
@@ -344,8 +338,6 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
     adapter: RuntimeAdapter,
     limits: CallLimits
   ): OwnedAdapter => {
-    const known = ownedAdapters.get(adapter);
-    if (known) return known;
     // 감싸는 호출은 받은 adapter에서 빼고 다시 단다: 펼친 값에 남은 제품 호출이 맡지 않은 채 새지 않는다.
     const {
       execute: _execute,
@@ -354,7 +346,7 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
       steer,
       ...rest
     } = adapter;
-    const ownedAdapter: OwnedAdapter = {
+    return {
       ...rest,
       execute: (request, control) => {
         // 제품이 낸 계획만 따른다: 그 계획이 받아 둔 입력으로 돌고, 다음 시도가 있을 수 있으면 두 시도를 차례로 센다.
@@ -401,20 +393,14 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
       }),
       ...(steer && { steer: ownSteer(steer, limitOf(limits, "steer")) }),
     };
-    ownedAdapters.set(ownedAdapter, ownedAdapter);
-    return ownedAdapter;
   };
-  const ownList = (
-    listModels: (signal: AbortSignal) => Promise<unknown>,
-    listModelsMs: number
-  ) => {
-    const known = ownedLists.get(listModels);
-    if (known) return known;
-    const ownedList = (signal: AbortSignal) =>
+  const ownList =
+    (
+      listModels: (signal: AbortSignal) => Promise<unknown>,
+      listModelsMs: number
+    ) =>
+    (signal: AbortSignal) =>
       ownCall(signal, (joined) => listModels(joined), listModelsMs);
-    ownedLists.set(ownedList, ownedList);
-    return ownedList;
-  };
   /** 몸은 어느 연결이든 같은 일을 하므로 형 매개변수 없이 쓰고, 이 선언이 부른 쪽에 그 연결의 형을 돌려준다. */
   function ownProvider<T extends Provider>(
     provider: T,

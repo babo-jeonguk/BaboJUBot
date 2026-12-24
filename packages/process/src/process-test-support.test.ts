@@ -305,10 +305,7 @@ it("leaves no listener once the timed entry took the ready line, also after the 
   const exited = owner.observe(child, "exit");
   const before = listenersOn(child);
   expect(
-    await owner.within(
-      owner.acquire(() => readyLine(child), "ends by itself", "the ready line"),
-      "PROCESS_SUPPORT_READY_LINE"
-    )
+    await owner.step("PROCESS_SUPPORT_READY_LINE", () => readyLine(child))
   ).toBe("ready");
   expect(addedSince(before, child)).toEqual(noListeners);
   child.stdin!.end();

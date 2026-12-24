@@ -357,12 +357,13 @@ test("tells where a called name came from, whether imported, required or taken f
         `import { a } from "m1";`,
         `import b from "m2";`,
         `const { c, d: e } = require("m3");`,
+        `const { "i": j, ["k"]: l } = require("m3");`,
         `const load = createRequire(import.meta.url);`,
         `const { f } = load("m4");`,
         `const { g } = await import("m5");`,
         `const { h } = process.getBuiltinModule("m6");`,
         `const local = () => {};`,
-        `a(); b(); c(); e(); f(); g(); h(); local();`,
+        `a(); b(); c(); e(); f(); g(); h(); local(); j(); l();`,
       ].join("\n")
     ).filter(
       (line) =>
@@ -379,6 +380,8 @@ test("tells where a called name came from, whether imported, required or taken f
       "g: m5 g",
       "h: m6 h",
       "local: -",
+      "j: m3 i",
+      "l: m3 k",
     ]
   );
 });
@@ -468,6 +471,13 @@ test("finds createRequire by where it comes from: renamed, a namespace, a defaul
   );
 });
 
+const loadedBy = (codes) =>
+  codes.flatMap((code) =>
+    sitesOf(code)
+      .filter((site) => site.kind !== "import")
+      .map((site) => site.source)
+  );
+
 test("does not take a local function named like require, createRequire or getBuiltinModule as a loader", () => {
   const locals = [
     `const require = (name) => name;\nvoid require("m1");\n`,
@@ -476,18 +486,18 @@ test("does not take a local function named like require, createRequire or getBui
     `const process = { getBuiltinModule: (name) => name };\nvoid process.getBuiltinModule("m4");\n`,
     `const tools = { createRequire: () => (name) => name };\nconst load = tools.createRequire(import.meta.url);\nvoid load("m5");\n`,
     `const Module = { createRequire: () => (name) => name };\nvoid Module.createRequire(import.meta.url)("m8");\n`,
-    // 다시 대입한 전역·변수는 무엇을 담는지 따라가지 않는다.
+  ];
+  assert.deepEqual(loadedBy(locals), []);
+});
+
+// 한계: 다시 대입한 이름은 무엇을 담는지 모른다. 불러오기가 아니라는 뜻이 아니다.
+test("does not know what a loader name holds once it is assigned again", () => {
+  const reassigned = [
     `require = (name) => name;\nvoid require("m6");\n`,
     `import { createRequire } from "node:module";\nlet load = createRequire(import.meta.url);\nload = (name) => name;\nvoid load("m7");\n`,
+    `import { createRequire } from "node:module";\nlet load = (name) => name;\nload = createRequire(import.meta.url);\nvoid load("m9");\n`,
   ];
-  assert.deepEqual(
-    locals.flatMap((code) =>
-      sitesOf(code)
-        .filter((site) => site.kind !== "import")
-        .map((site) => site.source)
-    ),
-    []
-  );
+  assert.deepEqual(loadedBy(reassigned), []);
 });
 
 async function samplePackage(owner, exports) {

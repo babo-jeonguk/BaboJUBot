@@ -12,7 +12,7 @@ import {
   reserveContainer,
   type ContainerSettings,
 } from "./container.ts";
-import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
+import { neverAborted } from "@babojubot/process/test-cleanup";
 import { attachedRelayHub } from "./test-support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -104,14 +104,13 @@ it("removes a launched container once when several callers end it, and gives the
     () => "creating",
     () => creation.wait(neverAborted)
   );
-  const removal = awaitedLater(
-    folders.acquire(
-      () => lease.end(),
-      "ends by itself",
-      "a launched container's end"
-    )
+  const first: { end?: Promise<unknown> } = {};
+  const removal = folders.acquire(
+    () => (first.end = lease.end()),
+    "ends by itself",
+    "a launched container's end"
   );
-  expect(lease.end()).toBe(removal);
+  expect(lease.end()).toBe(first.end);
   creation.open();
   await folders.within(removal, "CONTAINER_LEASE_END");
   expect(await calls()).toEqual([

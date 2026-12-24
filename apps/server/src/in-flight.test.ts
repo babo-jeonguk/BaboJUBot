@@ -70,13 +70,11 @@ describe("trackHandlers", () => {
     );
     const url = await serve(app);
     // 요청은 서버보다 늦게 얻어 서버보다 먼저 놓인다.
-    const answered = awaitedLater(
-      owner.acquire(
-        async (signal) => (await fetch(url + path, { signal })).text(),
-        "ends by itself",
-        `GET ${path}`,
-        { cancel: { endMs: stageTierMs.step } }
-      )
+    const answered = owner.acquire(
+      async (signal) => (await fetch(url + path, { signal })).text(),
+      "ends by itself",
+      `GET ${path}`,
+      { cancel: { endMs: stageTierMs.step } }
     );
     await owner.wait(held.entered.arrived, "IN_FLIGHT_HANDLER_ENTERED", {
       unless: answered,
@@ -142,16 +140,14 @@ describe("stopping while a request fails", () => {
       "the test HTTP server"
     );
     const url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
-    const answered = awaitedLater(
-      owner.acquire(
-        async (signal) => {
-          const res = await fetch(url + "/fails", { signal });
-          return { status: res.status, body: (await res.json()) as unknown };
-        },
-        "ends by itself",
-        "GET /fails",
-        { cancel: { endMs: stageTierMs.step } }
-      )
+    const answered = owner.acquire(
+      async (signal) => {
+        const res = await fetch(url + "/fails", { signal });
+        return { status: res.status, body: (await res.json()) as unknown };
+      },
+      "ends by itself",
+      "GET /fails",
+      { cancel: { endMs: stageTierMs.step } }
     );
     await owner.wait(entered.arrived, "IN_FLIGHT_HANDLER_ENTERED", {
       unless: answered,

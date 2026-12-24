@@ -103,6 +103,8 @@ declare module "@babojubot/process/test-support" {
     RELAY_REVALIDATE: Record<string, never>;
     /** hook이 시작한 일이나 그 기다림이 끝나기까지. */
     RELAY_HOOK: Record<string, never>;
+    /** 시험 대상 회차를 닫은 뒤 그 회차의 획득이 끝나기까지. */
+    RELAY_LATE_END: Record<string, never>;
     /** 중계가 정책을 조회하기까지. */
     RELAY_POLICY: Record<string, never>;
     /** 요청자가 떠난 뒤 목적지 쪽 연결이 닫히기까지. */
@@ -315,6 +317,19 @@ async function workFromHook<T>(
 
 const revalidationOf = (revalidate: () => Promise<void>) =>
   folders.acquire(revalidate, "ends by itself", "the revalidation");
+
+/** 정책 hook이 다시 보기를 시작하고 그 끝까지 붙잡힌다. 다시 보기의 실패는 본문이 `workFromHook`으로 받는다. */
+function revalidationHeld(holds: Holds, revalidate: () => Promise<void>) {
+  const over = Promise.withResolvers<void>();
+  const revalidation = revalidationOf(() =>
+    revalidate().finally(() => over.resolve())
+  );
+  const ended = holds.until(
+    over.promise,
+    "the revalidation the policy hook started"
+  );
+  return { revalidation, ended };
+}
 
 /** 닫기는 동기로 시작한다: 닫기가 곧바로 한 일을 본문이 이어서 본다. */
 const closingOf = (closable: { close(): Promise<void> }, what: string) =>
@@ -643,15 +658,11 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
           if (narrowing) {
             narrowing = false;
             current = [];
-            started.revalidation = awaitedLater(
-              revalidationOf(() =>
-                env.relays.revalidate(identity.organizationId)
-              )
+            const held = revalidationHeld(holds, () =>
+              env.relays.revalidate(identity.organizationId)
             );
-            await holds.until(
-              started.revalidation,
-              "the revalidation the policy hook started"
-            );
+            started.revalidation = held.revalidation;
+            await held.ended;
           }
           return seen;
         },
@@ -702,15 +713,11 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
           calls += 1;
           // 첫 판정 중에 정책이 바뀐 것처럼 재검사를 돌려, 연결 뒤 한 번 더 보게 한다.
           if (calls === 1) {
-            recheck.revalidation = awaitedLater(
-              revalidationOf(() =>
-                env.relays.revalidate(identity.organizationId)
-              )
+            const held = revalidationHeld(holds, () =>
+              env.relays.revalidate(identity.organizationId)
             );
-            await holds.until(
-              recheck.revalidation,
-              "the revalidation the policy hook started"
-            );
+            recheck.revalidation = held.revalidation;
+            await held.ended;
           }
           // 연결 뒤 재검사(세 번째) 동안 목적지가 RST로 끊고, 중계의 소켓이 그 끊김으로 닫힌 뒤에 답한다.
           // 재검사는 `dial`이 이행한 뒤에 불리므로 목적지가 연결을 받았으면 중계의 소켓은 이미 있다.
@@ -1308,8 +1315,6 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         throw failure;
       }
     );
-    // 본문은 호출의 결과를 정리가 끝난 뒤에야 받는다.
-    const late = awaitedLater(result);
     // 중계 폴더 단계는 대역이 아무것도 실패시키지 않았으니 호출의 거절을 그대로 다시 던진다.
     expect(await rounds.settle()).toEqual([
       failure,
@@ -1332,7 +1337,13 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         }),
       }),
     ]);
-    await expect(late).rejects.toBe(failure);
+    // 본문은 호출의 결과를 정리가 끝난 뒤에야 받는다.
+    await expect(
+      folders.wait(
+        folders.observe(result, "the late end of the call"),
+        "RELAY_LATE_END"
+      )
+    ).rejects.toBe(failure);
   });
 
   it("refuses requests that are not an HTTP proxy request", async () => {
@@ -1480,6 +1491,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     const { relays } = hub();
     // hub의 닫기는 남은 중계만 닫으므로, 정리에는 시험이 부른 그 닫기를 넘긴다(부르기 전에 실패했으면 정리가 처음 부른다).
     let hubClosing: Promise<void> | undefined;
+    const close = () => (hubClosing ??= relays.close());
     const { failedAt, result } = failingRelayCloses(
       folders,
       {
@@ -1490,12 +1502,12 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         first: relays.open({ identity, required: [] }),
         second: relays.open({ identity, required: [] }),
       }),
-      () => (hubClosing ??= relays.close())
+      close
     );
     const { first, second } = result;
     await ready(first, second);
     const failure = await folders.rejection(
-      (hubClosing = closingOf(relays, "the hub's close")),
+      closingOf({ close }, "the hub's close"),
       "RELAY_HUB_CLOSE"
     );
     expect(failure).toBeInstanceOf(AggregateError);
@@ -1663,7 +1675,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         order === "before"
           ? watchLoopback(relays, () => originOf(relay))
           : undefined;
-      const closing = awaitedLater(closingOf(relay, "the relay's close"));
+      const closing = closingOf(relay, "the relay's close");
       const watched = early ?? watchLoopback(relays, () => originOf(relay));
       const { servers: loopbacks, result: origin } = watched;
       expect(await folders.rejection(origin, "RELAY_ORIGIN")).toMatchObject(
@@ -1687,12 +1699,12 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       relays,
       () => originOf(relay),
       () => {
-        started.closing = awaitedLater(closingOf(relay, "the relay's close"));
+        started.closing = closingOf(relay, "the relay's close");
         began.fire();
       }
     );
     const loopbacks = watched.servers;
-    const origin = awaitedLater(watched.result);
+    const origin = watched.result;
     await folders.wait(began.arrived, "RELAY_INBOUND_LISTENED");
     await workFromHook(started.closing, "the relay's close");
     expect(await folders.rejection(origin, "RELAY_ORIGIN")).toMatchObject(
@@ -1731,7 +1743,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
           )
       );
       await ready(relay);
-      const closing = awaitedLater(closingOf(relay, "the relay's close"));
+      const closing = closingOf(relay, "the relay's close");
       connected(
         () => net.connect(socketOf(relay, relaySockets.inbound)),
         "a late inbound connection"
@@ -1750,7 +1762,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
   holdsTest(
     "lets the owner's cleanup release a held relay close the body never released",
     async ({ holds }) => {
-      const opened: { directory?: string; closing?: Acquiring<void> } = {};
+      const opened: { directory?: string; closing?: Promise<void> } = {};
       folders.own(async (deadline) => {
         expect(holds.state).toBe("givenUp");
         if (!opened.closing)
@@ -1775,7 +1787,10 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       );
       opened.directory = relay.directory;
       await ready(relay);
-      opened.closing = closingOf(relay, "the relay's close");
+      closingOf(
+        { close: () => (opened.closing = relay.close()) },
+        "the relay's close"
+      );
       await folders.wait(caught.arrived, "RELAY_CLOSE_HELD");
     }
   );
@@ -2051,7 +2066,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         () =>
           new Promise<void>((resolve) => tools.once("connect", () => resolve()))
       );
-      const closing = awaitedLater(closingOf(relays, "the hub's close"));
+      const closing = closingOf(relays, "the hub's close");
       await caught();
       tools.write("GET /api/tools/mcp HTTP/1.1\r\nHost: tools\r\n\r\n");
       await folders.step("RELAY_CONNECTION_CLOSED", () =>
@@ -2090,7 +2105,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const received = vi.fn();
       socket.on("data", received);
       await asked();
-      const closing = awaitedLater(closingOf(relays, "the hub's close"));
+      const closing = closingOf(relays, "the hub's close");
       await caught();
       lookup.open();
       expect(
@@ -2331,8 +2346,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
           () => {
             armed.failing = true;
             setResearch([]);
-            started.revalidation = awaitedLater(
-              revalidationOf(() => relays.revalidate(identity.organizationId))
+            started.revalidation = revalidationOf(() =>
+              relays.revalidate(identity.organizationId)
             );
           }
         )

@@ -5,17 +5,21 @@ import path from "node:path";
 import ts from "typescript";
 import {
   asyncLaunchers,
+  bindingOf,
   combineVisitors,
   importSites,
+  keyName,
   originName,
   originOf,
+  propertyName,
   repositoryPath,
+  stringOf,
   targetOf,
   variableIn,
   workspacePackages,
 } from "./eslint-imports.mjs";
 import {
-  bindingOf,
+  contains,
   delayWaits,
   isFunction,
   onlyExpression,
@@ -146,11 +150,7 @@ const unbounded = (value) =>
 const optionNamed = (node, name) =>
   node.type === "ObjectExpression"
     ? node.properties.find(
-        (property) =>
-          property.type === "Property" &&
-          !property.computed &&
-          ((property.key.type === "Identifier" && property.key.name === name) ||
-            (property.key.type === "Literal" && property.key.value === name))
+        (property) => property.type === "Property" && keyName(property) === name
       )
     : undefined;
 const hasTimeout = (node) => {
@@ -453,7 +453,7 @@ function chainsIn(context, node, seen = new Set()) {
     } else if (functionTypes.has(inner.type) && inner.async)
       found.push({ node: inner, how: "async 함수 안에서" });
     else if (inner.type === "Identifier") {
-      const variable = resolveName(context.sourceCode, inner);
+      const variable = bindingOf(context.sourceCode, inner);
       const declarator = variable?.defs[0]?.node;
       if (
         variable &&
@@ -763,13 +763,6 @@ const nodeLaunchers = new Map([
   ["module:cross-spawn:spawn", "first"],
   ["module:cross-spawn:sync", "first"],
 ]);
-/** 식이 문자열 리터럴(또는 바꿀 자리 없는 템플릿)이면 그 값. */
-const stringOf = (node) =>
-  node?.type === "Literal" && typeof node.value === "string"
-    ? node.value
-    : node?.type === "TemplateLiteral" && node.expressions.length === 0
-      ? node.quasis[0].value.cooked
-      : undefined;
 const commandName = (file) =>
   file
     .split(/[\\/]/)
@@ -783,11 +776,7 @@ function launchedCommand(kind, args) {
   if (options?.type !== "ObjectExpression") return undefined;
   const command = options.properties.find(
     (property) =>
-      property.type === "Property" &&
-      !property.computed &&
-      ((property.key.type === "Identifier" &&
-        property.key.name === "command") ||
-        stringOf(property.key) === "command")
+      property.type === "Property" && keyName(property) === "command"
   );
   return command?.value.type === "ArrayExpression"
     ? stringOf(command.value.elements[0])
@@ -851,15 +840,6 @@ const launchModule = (source) =>
       ? crossSpawn
       : undefined;
 
-/** 호출·읽기에 쓴 속성 이름. 계산한 이름이면 `undefined`, 문자열 그대로면 그 값. */
-function propertyName(member) {
-  if (!member.computed) return member.property.name;
-  return member.property.type === "Literal" &&
-    typeof member.property.value === "string"
-    ? member.property.value
-    : undefined;
-}
-
 /** 동기 실행(`*Sync`, cross-spawn `.sync`)의 상한은 `sync-command-timeout`이 본다. 알려진 한계: 모듈 객체를 다른 변수·함수로 넘긴 뒤의 호출은 따라가지 않는다. */
 const noDirectLaunch = {
   meta: {
@@ -895,13 +875,25 @@ const noDirectLaunch = {
         : asyncLaunchers.has(name);
     const sites = importSites(context, (site) => {
       const module = launchModule(site.source);
-      if (!module || site.kind === "resolve" || site.typeOnly) return;
-      if (site.kind === "dynamic")
-        return report(site.node, `${site.source}의 dynamic import`, "loaded");
-      if (site.kind === "require")
-        return report(site.node, `${site.loader}("${site.source}")`, "loaded");
-      if (site.kind === "export" && site.names.some((n) => n.imported === "*"))
-        return report(site.node, `${site.source}의 export *`);
+      if (!module || site.typeOnly) return;
+      switch (site.kind) {
+        case "resolve":
+          return;
+        case "dynamic":
+          return report(site.node, `${site.source}의 dynamic import`, "loaded");
+        case "require":
+          return report(
+            site.node,
+            `${site.loader}("${site.source}")`,
+            "loaded"
+          );
+        case "export":
+          if (site.names.some((n) => n.imported === "*"))
+            return report(site.node, `${site.source}의 export *`);
+          break;
+        case "import":
+          break;
+      }
       // 모듈 객체로 받은 것은 그것을 부르거나 읽는 자리에서 본다(아래).
       for (const name of site.names)
         if (
@@ -943,10 +935,7 @@ const noDirectLaunch = {
             report(property, `${where}의 나머지`);
             continue;
           }
-          const name = propertyName({
-            computed: property.computed,
-            property: property.key,
-          });
+          const name = keyName(property);
           if (name === undefined) report(property, `${where}[…]`);
           else if (banned(module, name)) report(property, `${where}.${name}`);
         }
@@ -1227,24 +1216,11 @@ function failureHandlerArgument(call, context) {
   return undefined;
 }
 
-/** 이름이 가리키는 변수. 찾지 못하면 undefined. */
-function resolveName(sourceCode, identifier) {
-  for (
-    let scope = sourceCode.getScope(identifier);
-    scope;
-    scope = scope.upper
-  ) {
-    const variable = scope.set.get(identifier.name);
-    if (variable) return variable;
-  }
-  return undefined;
-}
-
 function handlerFunction(sourceCode, node) {
   if (!node) return undefined;
   if (functionTypes.has(node.type)) return node;
   if (node.type !== "Identifier") return undefined;
-  const definition = resolveName(sourceCode, node)?.defs[0]?.node;
+  const definition = bindingOf(sourceCode, node)?.defs[0]?.node;
   if (definition?.type === "FunctionDeclaration") return definition;
   if (
     definition?.type === "VariableDeclarator" &&
@@ -1254,9 +1230,6 @@ function handlerFunction(sourceCode, node) {
     return definition.init;
   return undefined;
 }
-
-const encloses = (outer, inner) =>
-  outer.range[0] <= inner.range[0] && inner.range[1] <= outer.range[1];
 
 function rethrownAfter(node, handler) {
   for (let current = node; current && current !== handler;) {
@@ -1305,8 +1278,8 @@ const noFailureCollecting = {
       while (root.type === "MemberExpression" || root.type === "CallExpression")
         root = root.type === "MemberExpression" ? root.object : root.callee;
       if (root.type !== "Identifier") return root.type === "ThisExpression";
-      const definition = resolveName(sourceCode, root)?.defs[0]?.name;
-      return !definition || !encloses(owner, definition);
+      const definition = bindingOf(sourceCode, root)?.defs[0]?.name;
+      return !definition || !contains(owner, definition);
     };
     /** 받은 오류를 넘겨 부르는 같은 파일의 함수는 한 단계만 따라간다. 그 함수가 다시 부르는 함수는 받은 값을 쓰는 일반 함수다(저장 쿼리의 `.set` 등). */
     const check = (param, body, owner, follow = true) => {
@@ -1369,8 +1342,8 @@ const noFailureCollecting = {
         let root = target;
         while (root.type === "MemberExpression") root = root.object;
         if (root.type !== "Identifier") return;
-        const definition = resolveName(sourceCode, root)?.defs[0]?.name;
-        if (!definition || encloses(owner, definition)) return;
+        const definition = bindingOf(sourceCode, root)?.defs[0]?.name;
+        if (!definition || contains(owner, definition)) return;
         if (rethrownAfter(node, body)) return;
         found.push({
           node,
@@ -1669,14 +1642,6 @@ const noCheckThenReopen = {
 
 const ownOpenFlags = new Set(["O_NOFOLLOW", "O_NONBLOCK"]);
 const ownOpenText = /\bO_NOFOLLOW\b|\bO_NONBLOCK\b|\.ino\b/;
-/** 속성 이름. 계산한 이름은 문자열 그대로 적은 것만 안다. */
-const keyName = (key, computed) =>
-  !computed && key.type === "Identifier"
-    ? key.name
-    : key.type === "Literal" && typeof key.value === "string"
-      ? key.value
-      : undefined;
-
 /**
  * 이름으로 본다: 두 flag는 node:fs `constants`에만 있고 `ino`는 파일 상태의 inode라 어디서 왔는지 따라가지 않아도 같은 뜻이다.
  * 알려진 한계: 계산해 만든 이름(`constants["O_" + name]`), 숫자로 적은 flag, `ino`를 꺼내지 않는 대조(`isDeepStrictEqual`)는 보지 않으며 리뷰가 본다.
@@ -1700,12 +1665,12 @@ const noOwnUntrustedOpen = {
     const flagged = (name) => ownOpenFlags.has(name) || name === "ino";
     return {
       MemberExpression(node) {
-        const name = keyName(node.property, node.computed);
+        const name = propertyName(node);
         if (name !== undefined && flagged(name)) report(node, name);
       },
       Property(node) {
         if (node.parent.type !== "ObjectPattern") return;
-        const name = keyName(node.key, node.computed);
+        const name = keyName(node);
         if (name !== undefined && flagged(name)) report(node, name);
       },
       Literal(node) {
@@ -2254,7 +2219,7 @@ function wakesOnTimerOnly(sourceCode, node, throughWrapper = true) {
     const timer = onlyExpression(executor);
     return (
       isGlobalTimeout(sourceCode, timer) &&
-      onlyWakes(timer.arguments[0], resolve.name)
+      onlyWakes(timer.arguments[0], resolve.name, sourceCode)
     );
   }
   if (!throughWrapper || node?.type !== "CallExpression") return false;
@@ -2516,7 +2481,7 @@ const noFoldedUnionBranch = {
       return units.length >= 3 && !nodeEnvironment(node) ? units : undefined;
     };
     const constInit = (identifier) => {
-      const def = resolveName(sourceCode, identifier)?.defs[0];
+      const def = bindingOf(sourceCode, identifier)?.defs[0];
       return def?.type === "Variable" && def.parent.kind === "const"
         ? def.node.init
         : undefined;
@@ -2844,7 +2809,7 @@ const noFoldedUnionBranch = {
         base = stripped(base.object);
       }
       if (base.type !== "Identifier") return true;
-      const root = resolveName(sourceCode, base);
+      const root = variableIn(sourceCode.getScope(base), base.name);
       if (!root) return true;
       const variablesIn = (node) => {
         const variables = new Set();
@@ -2861,7 +2826,7 @@ const noFoldedUnionBranch = {
               !parent.shorthand)
           )
             return;
-          const variable = resolveName(sourceCode, inner);
+          const variable = variableIn(sourceCode.getScope(inner), inner.name);
           if (variable) variables.add(variable);
         });
         return variables;
@@ -2901,7 +2866,7 @@ const noFoldedUnionBranch = {
             !parent.shorthand)
         )
           return;
-        const variable = resolveName(sourceCode, node);
+        const variable = variableIn(sourceCode.getScope(node), node.name);
         if (!variable) return;
         if (variable === root) reads = !diverges(node);
         else if (

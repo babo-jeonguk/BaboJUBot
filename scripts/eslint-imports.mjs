@@ -16,26 +16,40 @@ import { codeFormatPattern } from "./test-files.mjs";
  * @typedef {{ imported: string, local?: string, node: object, typeOnly?: boolean }} ImportedName
  */
 
+/** @typedef {"import" | "export" | "dynamic" | "require" | "resolve"} ImportKind */
+
 /**
  * `resolve`는 `.resolve("…")`로 경로만 찾는 자리라 `names`가 비고, `loader`는 메시지에 쓰는 가져오는 방법이다.
- * @typedef {{ node: object, source: string, sourceNode: object, kind: string, loader: string, typeOnly: boolean, names: ImportedName[] }} ImportSite
+ * @typedef {{ node: object, source: string, sourceNode: object, kind: ImportKind, loader: string, typeOnly: boolean, names: ImportedName[] }} ImportSite
  */
 
 const literalPath = (node) =>
   node?.type === "Literal" && typeof node.value === "string";
 
-const staticText = (node) =>
-  node.type === "Literal"
-    ? String(node.value)
-    : node.type === "TemplateLiteral" && node.expressions.length === 0
+/** 문자열 리터럴(바꿀 자리 없는 템플릿 포함)의 값. 숫자 같은 다른 리터럴은 글이 아니라 undefined다. */
+export const stringOf = (node) =>
+  node?.type === "Literal" && typeof node.value === "string"
+    ? node.value
+    : node?.type === "TemplateLiteral" && node.expressions.length === 0
       ? node.quasis[0].value.cooked
       : undefined;
 
-/** 속성 이름. 계산한 이름이면 `undefined`, 글자 그대로면(`["todo"]`·`` [`todo`] ``) 그 값. */
+/** 속성 자리에 적은 값의 이름: 리터럴이면 `obj[0]`의 "0"처럼 글로 바꾼 것이다. */
+const staticText = (node) =>
+  node.type === "Literal" ? String(node.value) : stringOf(node);
+
+/** 읽는 속성의 정적 이름(`.todo`·`["todo"]`·`` [`todo`] ``). 계산한 이름이거나 속성 읽기가 아니면 undefined. */
 export function propertyName(member) {
-  if (!member.computed) return member.property.name;
-  return staticText(member.property);
+  if (member?.type !== "MemberExpression") return undefined;
+  if (member.computed) return staticText(member.property);
+  return member.property.type === "Identifier"
+    ? member.property.name
+    : undefined;
 }
+
+/** 부른 메서드의 정적 이름. 메서드 호출이 아니면 undefined. */
+export const methodOf = (node) =>
+  node?.type === "CallExpression" ? propertyName(node.callee) : undefined;
 
 /** 객체·구조 분해 속성의 정적 이름(`todo`·`"todo"`·`["todo"]`·`` [`todo`] ``). 계산한 이름이면 undefined. */
 export const keyName = (property) =>
@@ -123,6 +137,12 @@ export function variableIn(scope, name) {
   return undefined;
 }
 
+/** 이름이 가리키는 이 파일의 선언. 선언 없는 전역(설정한 전역 포함)이면 undefined. */
+export function bindingOf(sourceCode, identifier) {
+  const variable = variableIn(sourceCode.getScope(identifier), identifier.name);
+  return variable && variable.defs.length > 0 ? variable : undefined;
+}
+
 /** 구조 분해 `pattern`에서 `target` 이름 노드에 이르는 속성 이름들. 찾지 못하면 `undefined`. */
 function patternPath(pattern, target) {
   if (pattern === target) return [];
@@ -131,10 +151,7 @@ function patternPath(pattern, target) {
   if (pattern?.type !== "ObjectPattern") return undefined;
   for (const property of pattern.properties) {
     if (property.type !== "Property") continue;
-    const key = propertyName({
-      computed: property.computed,
-      property: property.key,
-    });
+    const key = keyName(property);
     const rest = patternPath(property.value, target);
     if (rest !== undefined && key !== undefined) return [key, ...rest];
   }
@@ -356,6 +373,8 @@ function originOfVariable(variable, name, depth = 0) {
     return written ? undefined : { global: name, path: [] };
   }
   const def = variable.defs[0];
+  // 함수의 `arguments`처럼 선언이 없는 이름은 출처를 모른다.
+  if (!def) return undefined;
   if (def.type === "ImportBinding") {
     const specifier = def.node;
     if (specifier.type === "TSImportEqualsDeclaration") {
@@ -436,10 +455,7 @@ function namesOfValue(value) {
     if (parent.id.type === "ObjectPattern")
       return parent.id.properties.flatMap((property) => {
         if (property.type !== "Property") return [];
-        const imported = propertyName({
-          computed: property.computed,
-          property: property.key,
-        });
+        const imported = keyName(property);
         if (imported === undefined) return [];
         const target =
           property.value.type === "AssignmentPattern"

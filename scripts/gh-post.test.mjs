@@ -909,7 +909,10 @@ ownedTest(
         killSignal: "SIGKILL",
       }
     );
-    assert.equal(typeof direct.status, "number");
+    assert.deepEqual(
+      { error: direct.error, signal: direct.signal },
+      { error: undefined, signal: null }
+    );
     assert.notEqual(direct.status, 0);
     assert.throws(
       () => loadContext(dir).knownRef("main"),

@@ -285,15 +285,18 @@ describe("closing a database that fails", () => {
     // 닫기는 소유자의 `end`로 한 번만 한다. 닫기는 주입한 실패로 끝나므로, 정리는 그 끝을 다른 길로 확인한다: pool이 실제로 닫힌
     // 뒤에 남는 기록(`pool end …`, 대역은 실제 닫기가 끝난 뒤에 실패한다)이 있고 가짜 cluster의 정지를 한 번 불렀다(실패의 종류는
     // 보지 않는다).
-    const handle = await opened(fault, {
-      failedRelease: async (failure, closed) => {
-        if (
-          !failedAt.includes(`pool end ${closed.url}`) ||
-          cluster.stop.mock.calls.length !== 1
-        )
-          throw failure;
-      },
-    });
+    const handle = await owner.within(
+      opened(fault, {
+        failedRelease: async (failure, closed) => {
+          if (
+            !failedAt.includes(`pool end ${closed.url}`) ||
+            cluster.stop.mock.calls.length !== 1
+          )
+            throw failure;
+        },
+      }),
+      "DATABASE_OPEN"
+    );
     const closing = awaitedLater(
       faultCalls.run(fault, () => owner.end(handle), owner)
     );

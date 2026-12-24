@@ -11,6 +11,7 @@ import { setupFilesIn, targetOf } from "./scripts/eslint-imports.mjs";
 import testRules from "./scripts/eslint-test-rules.mjs";
 import { githubRepository } from "./scripts/comment-judgment.ts";
 import {
+  codeFormatPattern,
   codeFormats,
   testFiles,
   typeScriptFormatNames,
@@ -56,9 +57,7 @@ const scriptIgnores = [
 // 타입 정보로 검사하는 시험 코드: 디스크에 있는 시험 파일(폴더 glob이 잡는 폴더는 뺀다). 모든 형식이 그 폴더의 가장 가까운
 // tsconfig.json(JS는 tsconfig.base.json의 allowJs) 프로그램에 들어 타입 정보를 얻는다(scripts/lint-scope.test.mjs가 형식마다 확인).
 // globSync는 점으로 시작하는 폴더를 `**`로 찾지 않아 .agents를 따로 적는다.
-const codeFile = new RegExp(
-  `\\.(${codeFormats.slice(1, -1).replaceAll(",", "|")})$`
-);
+const codeFile = new RegExp(`\\.${codeFormatPattern}$`);
 /** 이름이 `.test`·`.spec`·`.check`·`.bench`인 web의 시험과 그것이 쓰는 지원 모듈·Playwright 설정. */
 const webTests = [
   `apps/web/{src,test}/**/*.{test,spec}.${codeFormats}`,
@@ -220,7 +219,6 @@ const processTestBodyEntries = [
   ...processEntries.tests,
   "@babojubot/process/recovery",
   "@babojubot/process/owned-test",
-  "@babojubot/process/test-runner-adapter",
   "@babojubot/process/launcher-setup-node",
 ];
 
@@ -378,8 +376,9 @@ export default defineConfig([
   },
   {
     files: testFiles,
-    plugins: { tests: testRules },
+    plugins: { product: productRules, tests: testRules },
     rules: {
+      "product/sync-command-timeout": "error",
       "tests/no-cleanup-in-finally": "error",
       "tests/no-dropped-rejection": "error",
       "tests/no-unawaited-later": "error",
@@ -391,7 +390,6 @@ export default defineConfig([
       "tests/no-ignored-close-error": "error",
       "tests/no-ignored-kill-error": "error",
       "tests/no-process-env-change": "error",
-      "tests/no-skipped-cleanup": "error",
       "tests/no-state-between-tests": "error",
       "tests/no-exists-sync": "error",
       "no-restricted-syntax": [
@@ -411,6 +409,13 @@ export default defineConfig([
     files: setupFiles,
     plugins: { tests: testRules },
     rules: { "tests/no-static-import-in-setup": "error" },
+  },
+  {
+    // 러너의 정리 hook은 소유자의 회차를 닫는 이 어댑터만 등록한다.
+    files: testFiles,
+    ignores: ["packages/process/src/test-folders.ts"],
+    plugins: { tests: testRules },
+    rules: { "tests/no-skipped-cleanup": "error" },
   },
   {
     // 호출 문맥을 담는 곳은 이 도움 파일 하나라 이 규칙에서 뺀다.
@@ -559,6 +564,8 @@ export default defineConfig([
         },
       ],
       "@typescript-eslint/no-misused-promises": "error",
+      // 획득은 Promise가 아니라 그냥 기다리면 끝을 보지 않고 지나간다. 소유자의 기다림이 그 끝을 본다.
+      "@typescript-eslint/await-thenable": "error",
       "tests/no-dropped-handler-errors": "error",
       "tests/no-unmarked-later-await": "error",
     },

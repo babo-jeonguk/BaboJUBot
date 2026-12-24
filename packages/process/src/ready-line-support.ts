@@ -26,8 +26,8 @@ export class ReadyLineFailure extends Error {
   override readonly name = "ReadyLineFailure";
   readonly code: ReadyLineDetail["code"];
   readonly detail: ReadyLineDetail;
-  constructor(detail: ReadyLineDetail) {
-    super(readyLineMessage(detail));
+  constructor(detail: ReadyLineDetail, options?: ErrorOptions) {
+    super(readyLineMessage(detail), options);
     this.code = detail.code;
     this.detail = detail;
   }

@@ -392,15 +392,12 @@ describe("one organization folder", () => {
   const arrival = (
     signal: ReturnType<typeof folders.signal>,
     runs: Acquiring<RunResult>[]
-  ) => {
-    const ended = folders.observe(
-      Promise.race(runs),
-      "a run ended before the signal arrived"
+  ) =>
+    Promise.all(
+      runs.map((run) =>
+        folders.wait(signal.arrived, "OPENCODE_RACE_SIGNAL", { unless: run })
+      )
     );
-    return folders.wait(signal.arrived, "OPENCODE_RACE_SIGNAL", {
-      unless: ended,
-    });
-  };
   const racing = async () => {
     const root = await folders.within(
       folders.make("opencode-race-"),
@@ -493,13 +490,15 @@ describe("one organization folder", () => {
       signal: AbortSignal,
       emit: (activity: unknown) => Promise<void> = async () => {}
     ) => adapter.execute(input, { signal, emit });
-    const running = awaitedLater(run(first, new AbortController().signal));
+    const running = run(first, new AbortController().signal);
     // 취소할 실행이 뒤 차례가 되게, 앞 실행의 서버가 뜨는 중(gate)에 닿은 뒤에 시작한다.
     await atGate({ run: running });
     const cancel = new AbortController();
     const signal = waitingSignal();
-    const waiting = awaitedLater(
-      run(sameOrganization(organizationId), cancel.signal, signal.emit)
+    const waiting = run(
+      sameOrganization(organizationId),
+      cancel.signal,
+      signal.emit
     );
     // 차례를 기다리는 분기에 들어간 것을 확인한 뒤 취소한다. 앞 서버는 아직 뜨는 중이다(gate가 닫혀 있다).
     await signal.before([running, waiting]);
@@ -509,8 +508,9 @@ describe("one organization folder", () => {
       error: null,
     });
     // 취소한 실행이 차례를 넘겼으면, 다음 실행은 앞 서버가 뜬 뒤 차례를 받아 끝난다.
-    const after = awaitedLater(
-      run(sameOrganization(organizationId), new AbortController().signal)
+    const after = run(
+      sameOrganization(organizationId),
+      new AbortController().signal
     );
     openGate();
     const results: { running?: RunResult; after?: RunResult } = {};
@@ -602,21 +602,19 @@ describe("plugins still activating", () => {
     await folders.step("OPENCODE_FIXTURE_WRITE", () =>
       writeFile(file, JSON.stringify(scene))
     );
-    const running = awaitedLater(
-      createOpenCodeProvider({
-        dataDir: root,
-        command: [
-          process.execPath,
-          path.resolve("test-fixtures/opencode-simulator.mjs"),
-          "--plugins-activating",
-          file,
-        ],
-        ...(clock ? { clock } : {}),
-      }).adapter.execute(request(), {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      })
-    );
+    const running = createOpenCodeProvider({
+      dataDir: root,
+      command: [
+        process.execPath,
+        path.resolve("test-fixtures/opencode-simulator.mjs"),
+        "--plugins-activating",
+        file,
+      ],
+      ...(clock ? { clock } : {}),
+    }).adapter.execute(request(), {
+      signal: new AbortController().signal,
+      emit: async () => {},
+    });
     return {
       running,
       asked: async () =>
@@ -793,12 +791,10 @@ describe("the model list while OpenCode activates", () => {
     const connection = await connect(scene, options.clock);
     const input = request();
     if (options.model) input.model = options.model;
-    const running = awaitedLater(
-      connection.provider.adapter.execute(input, {
-        signal: options.signal ?? new AbortController().signal,
-        emit: async () => {},
-      })
-    );
+    const running = connection.provider.adapter.execute(input, {
+      signal: options.signal ?? new AbortController().signal,
+      emit: async () => {},
+    });
     return { ...connection, running };
   }
   const ended = (running: Acquiring<RunResult>) =>
@@ -1069,20 +1065,18 @@ describe("the model list while OpenCode activates", () => {
     ).wakeReasons;
     const began = folders.signal();
     const controller = new AbortController();
-    const running = awaitedLater(
-      t.provider.adapter.execute(input, {
-        signal: controller.signal,
-        emit: async (activity) => {
-          if (
-            isDeepStrictEqual(activity, {
-              type: "progress",
-              text: "프로바이더가 작업을 시작했습니다.",
-            })
-          )
-            began.fire();
-        },
-      })
-    );
+    const running = t.provider.adapter.execute(input, {
+      signal: controller.signal,
+      emit: async (activity) => {
+        if (
+          isDeepStrictEqual(activity, {
+            type: "progress",
+            text: "프로바이더가 작업을 시작했습니다.",
+          })
+        )
+          began.fire();
+      },
+    });
     await folders.wait(began.arrived, "OPENCODE_RUN_BEGAN", {
       unless: running,
     });
@@ -1136,12 +1130,10 @@ describe("the model list while OpenCode activates", () => {
       );
     });
     // 시뮬레이터는 이 지점에서 로그인 저장을 붙잡는다. 본문이 풀지 못해도 장면을 비울 때 서버가 놓는다.
-    const running = awaitedLater(
-      t.provider.adapter.execute(input, {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      })
-    );
+    const running = t.provider.adapter.execute(input, {
+      signal: new AbortController().signal,
+      emit: async () => {},
+    });
     await p.reached("opencode:credential", "OPENCODE_HOLD_REACHED", {
       endsWith: running,
     });
@@ -1332,27 +1324,25 @@ describe("cancelling a run", () => {
     ).wakeReasons;
     const began = folders.signal();
     const controller = new AbortController();
-    const running = awaitedLater(
-      createOpenCodeProvider({
-        dataDir: root,
-        command: [
-          process.execPath,
-          path.resolve("test-fixtures/opencode-simulator.mjs"),
-          "--refuse-interrupt",
-        ],
-      }).adapter.execute(input, {
-        signal: controller.signal,
-        emit: async (activity) => {
-          if (
-            isDeepStrictEqual(activity, {
-              type: "progress",
-              text: "프로바이더가 작업을 시작했습니다.",
-            })
-          )
-            began.fire();
-        },
-      })
-    );
+    const running = createOpenCodeProvider({
+      dataDir: root,
+      command: [
+        process.execPath,
+        path.resolve("test-fixtures/opencode-simulator.mjs"),
+        "--refuse-interrupt",
+      ],
+    }).adapter.execute(input, {
+      signal: controller.signal,
+      emit: async (activity) => {
+        if (
+          isDeepStrictEqual(activity, {
+            type: "progress",
+            text: "프로바이더가 작업을 시작했습니다.",
+          })
+        )
+          began.fire();
+      },
+    });
     await folders.wait(began.arrived, "OPENCODE_RUN_BEGAN", {
       unless: running,
     });
@@ -1402,10 +1392,10 @@ describe("the OpenCode simulator's request contract", () => {
             failure instanceof TestResourceFailure &&
             failure.detail.code === "ENDED_BEFORE_ARRIVAL"
           )
-            throw new ReadyLineFailure({
-              code: "EXITED",
-              shown: String(addressLine),
-            });
+            throw new ReadyLineFailure(
+              { code: "EXITED", shown: String(addressLine) },
+              { cause: failure }
+            );
           throw failure;
         }
       )

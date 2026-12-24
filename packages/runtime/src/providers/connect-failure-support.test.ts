@@ -263,17 +263,20 @@ it("fails the judgement when a real relay close failed though the product's clos
     judging,
     { matches: (address) => address === at },
     () => net.createServer(),
+    // 닫기의 거절을 삼키고 이행하는 제품.
     (made) =>
-      new Promise<void>((closed) => {
-        made.close(() => closed());
-      })
+      Promise.allSettled([
+        new Promise<void>((resolve, reject) =>
+          made.close((error) => (error ? reject(error) : resolve()))
+        ),
+      ])
   );
   const refused = folders.observe(server, "error");
   server.listen(at);
   await folders.wait(refused, "CONNECT_FAILURE_LISTEN");
   expect(await rounds.settle()).toEqual([
     failureOf(RelayCloseFailure, {
-      detail: { code: "REAL_CLOSE_FAILED", addresses: [at] },
+      detail: { code: "REAL_CLOSE_FAILED", address: at },
     }),
   ]);
 });

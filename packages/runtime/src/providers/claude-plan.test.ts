@@ -52,17 +52,11 @@ it("runs a planned call without reading the request after planning", async () =>
   });
   const plan = planOf(adapter, watched.proxy);
   watched.planned();
-  const result = await folders.within(
-    folders.acquire(
-      () =>
-        plan.run({
-          signal: new AbortController().signal,
-          emit: async () => {},
-        }),
-      "ends by itself",
-      "a planned Claude call"
-    ),
-    "CLAUDE_PLAN_RUN"
+  const result = await folders.step("CLAUDE_PLAN_RUN", () =>
+    plan.run({
+      signal: new AbortController().signal,
+      emit: async () => {},
+    })
   );
   expect(watched.reads).toEqual([]);
   expect(result).toMatchObject({

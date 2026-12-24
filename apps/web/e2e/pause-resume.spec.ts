@@ -400,7 +400,9 @@ test("messages held by a paused organization wait in the queue, can be edited, w
     (await page.request.post(org.api("/pause"), { data: {} })).status()
   ).toBe(200);
   const input = page.getByLabel("Lead에게 보낼 메시지");
-  const queued = page.getByTestId("queued-message");
+  const queued = page
+    .getByRole("region", { name: /줄 세운 메시지/ })
+    .getByTestId("queued-message");
   for (const body of ["멈춘 동안 하나", "멈춘 동안 둘", "멈춘 동안 셋"]) {
     await input.fill(body);
     await input.press("Enter");

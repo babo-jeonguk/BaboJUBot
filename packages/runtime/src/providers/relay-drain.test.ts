@@ -82,10 +82,7 @@ function endOf(relay: OpenRelay) {
 }
 
 const closed = (relay: OpenRelay) =>
-  folders.within(
-    folders.acquire(() => relay.close(), "ends by itself", "the relay's close"),
-    "RELAY_DRAIN_CLOSE"
-  );
+  folders.step("RELAY_DRAIN_CLOSE", () => relay.close());
 
 function toolsAnswer(relay: OpenRelay) {
   return folders.step(

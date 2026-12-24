@@ -8,6 +8,7 @@ import {
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
+import { otherPage } from "./support/other-page.ts";
 import { test } from "./support/owner.ts";
 import { routeWork } from "./support/route-work.ts";
 
@@ -93,11 +94,7 @@ test("the owner sorts failed runs and approval requests in the Inbox panel by at
   ).toHaveText([/^주의 필요/, /^전체/, /^읽지 않음/, /^보관됨/]);
   await expect(failure).toContainText("읽지 않음");
 
-  const other = await owner.acquire(
-    () => browser.newPage(),
-    (opened) => opened.close(),
-    "the other page"
-  );
+  const other = await otherPage(owner, browser);
   await openWithLiveEvents(owner, other, `/orgs/${org.id}`);
   await other
     .getByRole("navigation", { name: "조직 화면" })

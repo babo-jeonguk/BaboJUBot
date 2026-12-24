@@ -314,19 +314,12 @@ describe("Codex login link", () => {
           () => otherShare(links[0]!),
           () => share(links[1]!),
           () => otherShare(links[2]!),
-        ].map((call, index) =>
-          folders.within(
-            folders.acquire(
-              () =>
-                call().then((value) => {
-                  completed += 1;
-                  return value;
-                }),
-              "ends by itself",
-              `link call ${index + 1}`
-            ),
-            "CODEX_LOGIN_LINK_CALL"
-          )
+        ].map((call) =>
+          folders.step("CODEX_LOGIN_LINK_CALL", async () => {
+            const value = await call();
+            completed += 1;
+            return value;
+          })
         )
       )
     );

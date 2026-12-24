@@ -42,7 +42,6 @@ import { acquireLifelines } from "@babojubot/process/lifelines";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { entryState, manualClock } from "@babojubot/process/test-support";
 import {
-  awaitedLater,
   lifelineHolder,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
@@ -763,14 +762,12 @@ describe("chaos harness on a fake connection", () => {
         await stopWait(ctx.signal);
       },
     };
-    const run = awaitedLater(
-      chaosRun({
-        launch: { ...launchAll, scenes: ["a"] },
-        connection: "fake-live",
-        scenes: [hang],
-        timers: clock,
-      })
-    );
+    const run = chaosRun({
+      launch: { ...launchAll, scenes: ["a"] },
+      connection: "fake-live",
+      scenes: [hang],
+      timers: clock,
+    });
     await owner.wait(held.arrived, "CHAOS_SCENE_HELD", {
       cap: stageTierMs.boot,
       unless: run,
@@ -931,14 +928,12 @@ describe("chaos harness on a fake connection", () => {
         });
       },
     };
-    const running = awaitedLater(
-      chaosRun({
-        launch: { ...launchAll, scenes: ["a"] },
-        connection: "fake-live",
-        scenes: [late],
-        signal: stop.signal,
-      })
-    );
+    const running = chaosRun({
+      launch: { ...launchAll, scenes: ["a"] },
+      connection: "fake-live",
+      scenes: [late],
+      signal: stop.signal,
+    });
     await owner.wait(bodyStarted.arrived, "CHAOS_SCENE_STARTED", {
       cap: stageTierMs.boot,
       unless: running,
@@ -1322,7 +1317,7 @@ describe("chaos harness on a fake connection", () => {
         `the scene server using ${home} was not confirmed ended (${JSON.stringify(scene.cleanup)}), so its home is kept`
       );
     confirmHomePostgresEnded(home);
-    await owner.adopt(home);
+    owner.adopt(home);
     expect(scene.outcome).toBe("failed");
     expect(scene.cleanup).toEqual({
       serverStopped: true,
@@ -1375,13 +1370,11 @@ describe("chaos harness on a fake connection", () => {
     // 서버 프로그램을 띄운 뒤 중단한다. 멈춘 이유는 시작 실패가 아니라 그 중단의 이유 그대로다. 준비 대기(`readyMs`)까지 갔다면
     // 시작 실패("not ready in time")로 끝나므로 이유가 다르다. 준비를 취소할 수 없어 시작은 취소 없는 `boot` 단계다.
     const scene = new AbortController();
-    const starting = awaitedLater(
-      owner.acquire(
-        () => server.start(scene.signal),
-        "ends by itself",
-        "the server start",
-        { cap: stageTierMs.boot }
-      )
+    const starting = owner.acquire(
+      () => server.start(scene.signal),
+      "ends by itself",
+      "the server start",
+      { cap: stageTierMs.boot }
     );
     await owner.wait(launched.arrived, "CHAOS_SERVER_LAUNCHED", {
       unless: starting,
