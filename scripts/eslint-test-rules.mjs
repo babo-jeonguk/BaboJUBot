@@ -1947,19 +1947,68 @@ const noPollWait = {
     type: "problem",
     docs: {
       description:
-        "wait for an event through the owner instead of polling with vitest's waitFor or expect.poll",
+        "wait for an event or a named observation instead of asking again on a timer",
+      requiresTypeChecking: true,
     },
-    schema: [],
+    schema: [
+      {
+        type: "object",
+        // 이름 있는 관찰을 구현하는 지원 모듈은 공용 다시 묻기를 쓴다.
+        properties: { implementsObservations: { type: "boolean" } },
+        additionalProperties: false,
+      },
+    ],
     messages: {
-      poll: "vitest의 되풀이 기다림(`vi.waitFor`·`vi.waitUntil`·`expect.poll`)은 단계 code 없이 타이머로 다시 읽어, 멈추면 무엇을 기다렸는지 알리지 못합니다. 사건은 소유자의 관찰(`observe`·`wait`)로 기다리고, 알리지 않는 상태는 단계 하나로 다시 읽는 지원 도움(`@babojubot/process/test-support`의 `readUntil`)을 쓰세요.",
+      poll: "vitest의 되풀이 기다림(`vi.waitFor`·`vi.waitUntil`·`expect.poll`)은 단계 code 없이 타이머로 다시 읽어, 멈추면 무엇을 기다렸는지 알리지 못합니다. 사건은 소유자의 관찰(`observe`·`wait`)로, 조직의 상태는 그 Event로(`readOnEvent`) 기다리고, 알리지 않는 상태는 그 대상을 아는 지원 모듈의 이름 있는 관찰로 기다리세요.",
+      shared:
+        "시험이 공용 다시 묻기(`pollFor`)로 상태를 타이머마다 읽습니다. 시험에서는 그 도움 자신을 수동 시계(`manualClock`)로 볼 때만 부르며, 이 자리의 `timers`는 수동 시계로 읽히지 않습니다. 사건이나 조직의 Event로 기다리고, 알리지 않는 상태는 그 대상을 아는 지원 모듈의 이름 있는 관찰로 기다리세요.",
     },
   },
   create(context) {
     const { sourceCode } = context;
+    const services = sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("tests/no-poll-wait");
+    const checker = services.program.getTypeChecker();
+    /** 이름을 바꾸거나 다른 입구로 불러와도 선언은 하나다. */
+    const asksAgain = (call) => {
+      const declaration = checker
+        .getResolvedSignature(services.esTreeNodeToTSNodeMap.get(call))
+        ?.getDeclaration();
+      return (
+        declaration?.name?.getText() === "pollFor" &&
+        declaredIn(declaration, processFile)
+      );
+    };
+    /** 형이 `manualClock`이 만든 객체 그 자신인가. 펼쳐 다시 만든 객체는 다른 형이다. */
+    const madeByManualClock = (declaration) => {
+      const maker = ts.findAncestor(declaration, ts.isFunctionDeclaration);
+      return (
+        maker?.name?.text === "manualClock" && declaredIn(maker, processFile)
+      );
+    };
+    const onManualClock = ([, options]) => {
+      if (!options || options.type === "SpreadElement") return false;
+      const timers = services.getTypeAtLocation(options).getProperty("timers");
+      if (!timers) return false;
+      const type = checker.getTypeOfSymbolAtLocation(
+        timers,
+        services.esTreeNodeToTSNodeMap.get(options)
+      );
+      return type.getSymbol()?.declarations?.some(madeByManualClock) ?? false;
+    };
+    const implementsObservations =
+      context.options[0]?.implementsObservations ?? false;
     return {
       CallExpression(node) {
         if (comesFrom(sourceCode, node.callee, ...pollWaits))
           context.report({ node, messageId: "poll" });
+        else if (
+          !implementsObservations &&
+          asksAgain(node) &&
+          !onManualClock(node.arguments)
+        )
+          context.report({ node, messageId: "shared" });
       },
     };
   },
@@ -5248,13 +5297,13 @@ const noPlaywrightTimeoutOverride = {
     ],
     messages: {
       given:
-        "시험이 Playwright에 시한(`{{name}}`)을 넘깁니다. 시험 칸은 티어의 소유자가, 조작·이동·단언의 상한은 설정이 정합니다. 시한을 빼세요. 서버의 상태를 기다리면 소유자의 단계 하나(`readUntil`)로 옮깁니다.",
+        "시험이 Playwright에 시한(`{{name}}`)을 넘깁니다. 시험 칸은 티어의 소유자가, 조작·이동·단언의 상한은 설정이 정합니다. 시한을 빼세요. 서버의 상태는 조직의 Event로(`organizationState`) 기다립니다.",
       untiered:
         "Playwright에 넘기는 시한(`{{name}}`)이 티어 모듈에서 온 값인지 읽을 수 없습니다. `stageTierMs`·`reportAfter`·단계 기한의 `remainingMs()`처럼 @babojubot/process가 준 값이나 그것을 나눈 값을 그 자리에서 읽히게 넘기세요.",
       stretched:
         "시험의 시한을 `{{name}}`으로 바꿉니다. 시험 칸은 티어의 소유자가 정하고, 바꾸면 그 시험은 정리에서 거절됩니다. 오래 걸리는 시험은 티어를 올리거나 나누세요.",
       endless:
-        "`toPass`는 설정의 단언 상한을 따르지 않아, 이루어지지 않으면 시험 칸이 끝날 때까지 돕니다. 화면은 web-first 단언이나 `expect.poll`로, 서버의 상태는 `readUntil`로 기다리세요.",
+        "`toPass`는 설정의 단언 상한을 따르지 않아, 이루어지지 않으면 시험 칸이 끝날 때까지 돕니다. 화면은 web-first 단언이나 `expect.poll`로, 서버의 상태는 조직의 Event로(`organizationState`) 기다리세요.",
     },
   },
   create(context) {
@@ -5372,7 +5421,7 @@ const noRequestInUiPoll = {
     schema: [],
     messages: {
       request:
-        "`expect.poll`의 콜백이 서버에 요청합니다. 단계 이름 없이 되풀이해 읽어, 멈추면 무엇을 기다렸는지 남지 않고 200이 아닌 답이 아직 아닌 상태로 읽힙니다. 서버의 상태는 소유자의 단계 하나로 다시 읽으세요(`readUntil`과 `readState`). `expect.poll`은 화면을 잰 값에만 씁니다.",
+        "`expect.poll`의 콜백이 서버에 요청합니다. 단계 이름 없이 되풀이해 읽어, 멈추면 무엇을 기다렸는지 남지 않고 200이 아닌 답이 아직 아닌 상태로 읽힙니다. 서버의 상태는 조직의 Event가 올 때 다시 읽으세요(`organizationState`). `expect.poll`은 화면을 잰 값에만 씁니다.",
     },
   },
   create(context) {

@@ -78,6 +78,11 @@ const typedTestFiles = globSync(
     exclude: (entry) => /(^|[\\/])node_modules$/.test(entry),
   }
 ).filter((file) => codeFile.test(file));
+/** 지원 모듈·설정을 뺀 시험 그 자신. */
+const testProgram = new RegExp(
+  `\\.(?:test|spec|check|bench)\\.${codeFormatPattern}$`
+);
+const testPrograms = typedTestFiles.filter((file) => testProgram.test(file));
 /** 설정을 실행하지 않고 구문 트리로 읽는다(설정은 CI의 보고 환경 변수를 읽어 lint에서 던질 수 있다). */
 function runnerSetupFiles() {
   const configs = globSync(`**/vitest*.config.${codeFormats}`, {
@@ -431,7 +436,6 @@ export default defineConfig([
     rules: {
       "tests/no-monkey-patch": "error",
       "tests/owned-test-shape": "error",
-      "tests/no-poll-wait": "error",
     },
   },
   {
@@ -448,7 +452,6 @@ export default defineConfig([
       "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
-      "tests/no-poll-wait": "error",
     },
   },
   {
@@ -461,7 +464,6 @@ export default defineConfig([
       "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
-      "tests/no-poll-wait": "error",
     },
   },
   {
@@ -474,7 +476,6 @@ export default defineConfig([
       "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
-      "tests/no-poll-wait": "error",
     },
   },
   {
@@ -486,7 +487,20 @@ export default defineConfig([
       "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
-      "tests/no-poll-wait": "error",
+    },
+  },
+  {
+    files: [...testPrograms, ...webSupport],
+    plugins: { tests: testRules },
+    rules: { "tests/no-poll-wait": "error" },
+  },
+  {
+    // server 시험의 지원 모듈은 이름 있는 관찰을 구현한다.
+    files: [`apps/server/test/**/*.${codeFormats}`],
+    ignores: [`apps/server/test/**/*.test.${codeFormats}`],
+    plugins: { tests: testRules },
+    rules: {
+      "tests/no-poll-wait": ["error", { implementsObservations: true }],
     },
   },
   {
