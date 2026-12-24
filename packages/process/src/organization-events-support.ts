@@ -55,7 +55,8 @@ export async function readOnEvent<T>(
     broken.abort(
       new OrganizationStreamFailure({ code, organizationId }, { cause })
     );
-  // `ready`도 하나로 센다: 첫 읽기도 다음 읽기처럼 앞의 것보다 새 알림을 기다린다.
+  // `ready`도 하나로 센다: 첫 읽기도 다음 읽기처럼 앞의 것보다 새 알림을 기다린다. 그 전의 Event는 첫 읽기가 이미 담으므로 세지 않는다.
+  let ready = false;
   let heard = 0;
   let wake = () => {};
   stopped.addEventListener("abort", () => wake(), { once: true });
@@ -93,11 +94,14 @@ export async function readOnEvent<T>(
     switch (frame.type) {
       case "settings_changed":
         return;
-      case "ready":
       case "event":
-        heard++;
-        wake();
+        if (!ready) return;
+        break;
+      case "ready":
+        ready = true;
     }
+    heard++;
+    wake();
   });
 
   const reading = (async () => {

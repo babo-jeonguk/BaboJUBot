@@ -124,6 +124,22 @@ describe("reading an organization's state on its Events", () => {
     await owner.wait(closed, "ORGANIZATION_WAIT_ENDED");
   });
 
+  it("leaves an Event that arrives before the subscription is ready to the first read", async () => {
+    const server = await streamServer();
+    const order: string[] = [];
+    const ended = waiting(server.url, async () => {
+      order.push("read");
+      return "done";
+    });
+    const peer = await server.peer();
+    peer.send("event");
+    await peer.delivered();
+    order.push("ready");
+    peer.send("ready");
+    expect(await owner.within(ended, "ORGANIZATION_WAIT_ENDED")).toBe("done");
+    expect(order).toEqual(["ready", "read"]);
+  });
+
   it("reads again without another Event when one arrived during a read", async () => {
     const server = await streamServer();
     const started = owner.signal();
