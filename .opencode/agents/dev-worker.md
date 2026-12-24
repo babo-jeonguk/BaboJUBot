@@ -698,12 +698,6 @@ permissions:
     resource: "*/packages/process/src/call-arming-support.ts"
     effect: deny
   - action: edit
-    resource: "packages/process/src/driven-end-run/limits.ts"
-    effect: deny
-  - action: edit
-    resource: "*/packages/process/src/driven-end-run/limits.ts"
-    effect: deny
-  - action: edit
     resource: "packages/process/src/entry-state-support.ts"
     effect: deny
   - action: edit
