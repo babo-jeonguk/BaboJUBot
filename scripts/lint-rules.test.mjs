@@ -4766,6 +4766,11 @@ const ownedLaunchShapes = {
     `import { spawn as launch } from "node:child_process";\nexport const run = (owner) => owner.ownChild(() => launch("x"));\n`,
     [],
   ],
+  // 한계: 이름으로만 보아, 소유자가 아닌 것의 ownChild도 받는다.
+  "a launcher returned to an ownChild of something else": [
+    `import { spawn } from "node:child_process";\nexport const run = (other) => other.ownChild(() => spawn("x"));\n`,
+    [],
+  ],
   "synchronous runs and the child class": [
     `import { ChildProcess, execFileSync, spawnSync } from "node:child_process";\nexecFileSync("git", ["status"], { timeout: 1000, killSignal: "SIGKILL" });\nspawnSync("x", { timeout: 1000, killSignal: "SIGKILL" });\nexport const isChild = (value) => value instanceof ChildProcess;\n`,
     [],
@@ -4805,6 +4810,19 @@ const ownedShapes = {
   "an owner step in a block body of an acquisition start": [
     `export const arm = (owner, work) =>\n  owner.acquire(async () => {\n    return await owner.step("X", work);\n  }, "ends by itself", "the fault");\n`,
     [ownedShape("stepInAcquire")],
+  ],
+  "an owner step read by a computed name": [
+    `export const arm = (owner, work) =>\n  owner["acquire"](() => owner["step"]("X", work), "ends by itself", "the fault");\n`,
+    [ownedShape("stepInAcquire")],
+  ],
+  // 한계: 이름으로만 보아, 소유자가 아닌 것의 step도 막고 변수에 담은 시작은 따라가지 않는다.
+  "a step of something else inside an acquisition start": [
+    `export const arm = (owner, machine) =>\n  owner.acquire(() => machine.step("X"), "ends by itself", "the fault");\n`,
+    [ownedShape("stepInAcquire")],
+  ],
+  "an acquisition start kept in a const": [
+    `export const arm = (owner, work) => {\n  const start = () => owner.step("X", work);\n  return owner.acquire(start, "ends by itself", "the fault");\n};\n`,
+    [],
   ],
   "a captured outcome rethrown as a type check": [
     `export const refusal = async (waiting) => {\n  const failure = await waiting.then(() => undefined, (error) => error);\n  if (!(failure instanceof TypeError)) throw failure;\n  return failure;\n};\n`,

@@ -1778,25 +1778,14 @@ const ownedTestShape = {
   create(context) {
     return {
       CallExpression(node) {
+        if (methodOf(node) !== "step") return;
+        let start = node.parent;
+        while (start && !isFunction(start)) start = start.parent;
         if (
-          node.callee.type === "MemberExpression" &&
-          node.callee.property.type === "Identifier" &&
-          node.callee.property.name === "step"
-        ) {
-          for (let at = node.parent; at; at = at.parent) {
-            if (!isFunction(at)) continue;
-            const call = at.parent;
-            if (
-              call?.type === "CallExpression" &&
-              call.arguments[0] === at &&
-              call.callee.type === "MemberExpression" &&
-              call.callee.property.type === "Identifier" &&
-              call.callee.property.name === "acquire"
-            )
-              context.report({ node, messageId: "stepInAcquire" });
-            break;
-          }
-        }
+          methodOf(start?.parent) === "acquire" &&
+          start.parent.arguments[0] === start
+        )
+          context.report({ node, messageId: "stepInAcquire" });
       },
       IfStatement(node) {
         const { test } = node;
@@ -4938,12 +4927,8 @@ const launchThroughOwnChild = {
         arrow.type === "ArrowFunctionExpression" &&
         arrow.body === call &&
         !arrow.async &&
-        owning.type === "CallExpression" &&
-        owning.arguments[0] === arrow &&
-        owning.callee.type === "MemberExpression" &&
-        !owning.callee.computed &&
-        owning.callee.property.type === "Identifier" &&
-        owning.callee.property.name === "ownChild"
+        methodOf(owning) === "ownChild" &&
+        owning.arguments[0] === arrow
       );
     };
     const tracked = (value) => {
