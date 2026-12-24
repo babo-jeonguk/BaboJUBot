@@ -1455,6 +1455,14 @@ test("an E2E may not search the whole page by text or pick by position among pag
       `const links = page.getByRole("link");\nawait links.first().click();\n`,
       "pagePosition",
     ],
+    "a page locator given a second name": [
+      `const rows = page.getByRole("row");\nconst visible = rows;\nawait visible.first().click();\n`,
+      "pagePosition",
+    ],
+    "a named match given a second name": [
+      `const done = area.getByRole("row").filter({ hasText: "완료" });\nconst visible = done;\nawait visible.first().click();\n`,
+      "namePosition",
+    ],
     "a page locator kept and narrowed through consts": [
       `const links = page.getByTestId("run");\nconst done = links.filter({ has: page.locator("time") });\nawait done.nth(1).click();\n`,
       "pagePosition",
@@ -1515,6 +1523,8 @@ test("an E2E may find areas on the page, search inside them, pick list items by 
     // 둘 중 먼저 뜨는 것을 기다린다(Playwright 문서의 관용 표현).
     `await area.or(page.getByRole("alert")).first().waitFor();\n`,
     `const links = area.getByRole("link");\nconst recent = links.filter({ has: page.locator("time") });\nawait recent.first().click();\n`,
+    // 서로를 가리키기만 하는 이름은 무엇을 찾았는지 알 수 없다. 끝까지 판정하는지만 본다.
+    `const some = rest;\nconst rest = some;\nawait rest.first().click();\n`,
     // 나중에 바뀔 수 있는 이름은 처음 값으로 판정하지 않는다.
     `let links = page.getByRole("link");\nlinks = area.getByRole("link");\nawait links.first().click();\n`,
   ];

@@ -538,18 +538,19 @@ const noPageWideLocator = {
         if (method === "getByText" && isPage(node.callee.object))
           return context.report({ node, messageId: "pageText" });
         if (!positions.has(method)) return;
-        const kept = (locator) => keptValue(context.sourceCode, locator);
-        let found = kept(node.callee.object);
-        const narrowed = new Set();
-        // 자기 이름을 다시 쓰는 초기값(`const rows = rows.filter(…)`)은 제자리로 돌아온다.
-        while (
-          /^(filter|and)$/.test(methodOf(found) ?? "") &&
-          !narrowed.has(found)
-        ) {
-          narrowed.add(found);
-          found = kept(found.callee.object);
+        const { sourceCode } = context;
+        let found = node.callee.object;
+        const passed = new Set();
+        // 이름과 좁히기를 한 단계씩 벗긴다. 자기 이름을 다시 쓰는 초기값(`const rows = rows.filter(…)`)은 제자리로 돌아온다.
+        while (!passed.has(found)) {
+          passed.add(found);
+          const kept = keptValue(sourceCode, found);
+          found =
+            kept === found && /^(filter|and)$/.test(methodOf(found) ?? "")
+              ? found.callee.object
+              : kept;
         }
-        const byName = [...narrowed, found].some(matchesByName);
+        const byName = [...passed].some(matchesByName);
         if (queries.test(methodOf(found) ?? "") && isPage(found.callee.object))
           return context.report({ node, messageId: "pagePosition" });
         if (byName) context.report({ node, messageId: "namePosition" });
