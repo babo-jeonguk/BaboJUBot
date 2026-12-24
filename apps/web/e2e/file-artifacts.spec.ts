@@ -156,14 +156,16 @@ test("a keyboard-focused file name tooltip stays open while focusing scrolls the
     const main = document.querySelector("main")!;
     main.scrollTop = 0;
     const top = main.scrollTop;
-    const { promise, resolve } = Promise.withResolvers<void>();
+    const seen = { scrolled: false };
     main.addEventListener("scroll", () => {
-      if (main.scrollTop !== top) resolve();
+      if (main.scrollTop !== top) seen.scrolled = true;
     });
-    return { scrolled: promise };
+    return seen;
   });
   await target.focus();
-  await scrolling.evaluate(({ scrolled }) => scrolled);
+  await expect
+    .poll(() => scrolling.evaluate(({ scrolled }) => scrolled))
+    .toBe(true);
   const tooltip = page.getByRole("tooltip");
   await expect(tooltip).toContainText(targetName);
   await expect(tooltip).toHaveAttribute("data-state", /(delayed|instant)-open/);

@@ -1425,15 +1425,29 @@ mod tests {
     }
 }
 
-/// Returns once the child has ended, without reaping it (`WNOWAIT`).
+/// Returns once the child has ended, without reaping it (`WNOWAIT`). `waitid` has no limit of its own, so it blocks on
+/// another thread and this one reports a child that does not end.
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 fn ended_unreaped(child: &std::process::Child) {
-    // SAFETY: a zeroed siginfo_t is valid; waitid fills it.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let flags = libc::WEXITED | libc::WNOWAIT;
-    // SAFETY: the id is of this process's own unreaped child, and info outlives the call.
-    let waited = unsafe { libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, flags) };
-    assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
+    let pid = child.id();
+    let limit = std::time::Duration::from_secs(10);
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: a zeroed siginfo_t is valid; waitid fills it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOWAIT;
+        // SAFETY: info outlives the call, and the id is of this process's own child, reaped only after this returns.
+        let waited = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) };
+        // A caller that already reported the limit no longer listens.
+        let _ = tell.send(match waited {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    });
+    match told.recv_timeout(limit) {
+        Ok(waited) => waited.unwrap_or_else(|error| panic!("waiting for child {pid}: {error}")),
+        Err(error) => panic!("child {pid} did not end within {limit:?}: {error}"),
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
