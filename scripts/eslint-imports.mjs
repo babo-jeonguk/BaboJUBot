@@ -373,6 +373,8 @@ function originOfVariable(variable, name, depth = 0) {
     return written ? undefined : { global: name, path: [] };
   }
   const def = variable.defs[0];
+  // 함수의 `arguments`처럼 선언이 없는 이름은 출처를 모른다.
+  if (!def) return undefined;
   if (def.type === "ImportBinding") {
     const specifier = def.node;
     if (specifier.type === "TSImportEqualsDeclaration") {

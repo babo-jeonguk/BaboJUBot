@@ -3879,6 +3879,11 @@ test("test rules tell globals and test tools by origin, not by name", async () =
         `${place}: ${code}`
       );
   const kept = [
+    // 함수의 `arguments`는 선언이 없는 이름이다.
+    [
+      "tests/no-fixed-time-wait",
+      `export function call() {\n  arguments[0](resolve, 50);\n}\n`,
+    ],
     [
       "tests/no-elapsed-time-assertion",
       `const expect = (value) => ({ toBeLessThan: () => value });\nexpect(Date.now() - started).toBeLessThan(5000);\n`,
