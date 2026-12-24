@@ -16,12 +16,21 @@ import type { HarnessLibraryContents } from "./harness.ts";
 const connections = () => [
   {
     id: "fake",
-    models: [
-      { id: "fake-large", label: "라지" },
-      { id: "fake-max", label: "맥스" },
-    ],
+    list: {
+      kind: "listed" as const,
+      models: [
+        { id: "fake-large", label: "라지" },
+        { id: "fake-max", label: "맥스" },
+      ],
+    },
   },
-  { id: "fake-2", models: [{ id: "fake-2-mini", label: "미니" }] },
+  {
+    id: "fake-2",
+    list: {
+      kind: "listed" as const,
+      models: [{ id: "fake-2-mini", label: "미니" }],
+    },
+  },
 ];
 
 const at = "2026-10-18T00:00:00.000Z";
@@ -252,7 +261,13 @@ describe("planApprovalDecision", () => {
   it("checks only the choices that differ from the Lead's proposal against the model lists", () => {
     // Lead 제안(fake·fake-large)이 지금 목록에 없어도, 그대로 둔 작업자는 다시 확인하지 않는다.
     const listsWithoutLead = [
-      { id: "fake", models: [{ id: "fake-other", label: "다른 모델" }] },
+      {
+        id: "fake",
+        list: {
+          kind: "listed" as const,
+          models: [{ id: "fake-other", label: "다른 모델" }],
+        },
+      },
       ...connections().slice(1),
     ];
     const plan = planApprovalDecision(

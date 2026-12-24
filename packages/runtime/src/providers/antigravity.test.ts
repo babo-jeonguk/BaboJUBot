@@ -2,7 +2,7 @@ import { access, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { acquireListener } from "@babojubot/process/test-cleanup";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import {
   acpWorkspace,
@@ -10,13 +10,16 @@ import {
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
-import { request, antigravityCallLimits } from "./test-support.ts";
+import { ModelListFailure } from "./model-list-failure.ts";
+import { request, required, antigravityCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** Antigravity ACP 시험 폴더가 만들어지기까지. */
     AGY_ACP_FOLDER: Record<string, never>;
+    /** 맡긴 Antigravity 모델 목록 조회가 끝나기까지. */
+    AGY_LIST: Record<string, never>;
     /** Antigravity ACP 시험의 입력 파일·결과 파일·목록 읽기. */
     AGY_ACP_IO: Record<string, never>;
   }
@@ -571,5 +574,43 @@ describe("usage numbers outside the contract", () => {
       summary: null,
       nextSession: null,
     });
+  });
+});
+
+describe("the model list", () => {
+  const printing = async (output: string) => {
+    const root = await folders.within(
+      folders.make("agy-models-"),
+      "AGY_ACP_FOLDER"
+    );
+    const program = path.join(root, "models.mjs");
+    await folders.step("AGY_ACP_IO", () =>
+      writeFile(program, `process.stdout.write(${JSON.stringify(output)});`)
+    );
+    return required(
+      createAntigravityProvider({
+        dataDir: root,
+        command: [process.execPath, program],
+      }),
+      "listModels"
+    );
+  };
+  const { signal } = new AbortController();
+
+  it("reads one model from each line that names one", async () => {
+    const list = await printing("one\tOne\nnotice\n");
+    expect(await folders.within(list(signal), "AGY_LIST")).toEqual([
+      { id: "one", label: "One" },
+    ]);
+  });
+
+  it.each([
+    ["nothing", ""],
+    ["no line that names a model", "Sign in to see models\n"],
+  ])("fails when the program prints %s", async (_name, output) => {
+    const list = await printing(output);
+    expect(await folders.rejection(list(signal), "AGY_LIST")).toEqual(
+      failureOf(ModelListFailure, { code: "NO_MODELS" })
+    );
   });
 });

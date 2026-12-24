@@ -1,6 +1,8 @@
+import type { Clock } from "@babojubot/process";
 import {
   openJsonRpcConnection,
   ProtocolViolation,
+  type AnswerLimit,
   type JsonRpcLaunch,
 } from "./json-rpc-connection.ts";
 import { record } from "./record.ts";
@@ -31,6 +33,7 @@ export function openAcpConnection({
   onSessionUpdate: (params: Record<string, unknown>) => void;
   /** 권한 요청이 온 순간 묻는다. 거짓이면 취소됨으로 답한다. */
   allowsTools: () => boolean;
+  clock?: Clock;
 }) {
   const connection = openJsonRpcConnection({
     ...launch,
@@ -45,24 +48,31 @@ export function openAcpConnection({
   });
   const { request, notify, close, done, usersEnded } = connection;
   return {
-    request: (method: string, params: unknown) => request(method, params),
+    request,
     /** 다른 판을 답하거나 판을 답하지 않으면 실패한다. */
-    async initialize() {
-      const initialized = await request("initialize", {
-        protocolVersion: 1,
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
-          ...(clientCapabilityMeta && { _meta: clientCapabilityMeta }),
+    async initialize(limit?: AnswerLimit) {
+      const initialized = await request(
+        "initialize",
+        {
+          protocolVersion: 1,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+            ...(clientCapabilityMeta && { _meta: clientCapabilityMeta }),
+          },
+          clientInfo: { name: "babojubot", version: "0.0.0" },
         },
-        clientInfo: { name: "babojubot", version: "0.0.0" },
-      });
+        limit
+      );
       if (initialized.protocolVersion !== 1)
         throw new ProtocolViolation("initialize", "protocol_version");
       return initialized;
     },
-    async openSession(params: { cwd: string; mcpServers: unknown[] }) {
-      const opened = await request("session/new", params);
+    async openSession(
+      params: { cwd: string; mcpServers: unknown[] },
+      limit?: AnswerLimit
+    ) {
+      const opened = await request("session/new", params, limit);
       const { sessionId } = opened;
       if (typeof sessionId !== "string" || !sessionId)
         throw new ProtocolViolation("session/new", "session_id");

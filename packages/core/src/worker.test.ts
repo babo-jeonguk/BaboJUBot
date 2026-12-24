@@ -10,12 +10,21 @@ import {
 const connections = [
   {
     id: "fake",
-    models: [
-      { id: "fake-large", label: "라지" },
-      { id: "fake-max", label: "맥스" },
-    ],
+    list: {
+      kind: "listed" as const,
+      models: [
+        { id: "fake-large", label: "라지" },
+        { id: "fake-max", label: "맥스" },
+      ],
+    },
   },
-  { id: "fake-2", models: [{ id: "fake-2-mini", label: "미니" }] },
+  {
+    id: "fake-2",
+    list: {
+      kind: "listed" as const,
+      models: [{ id: "fake-2-mini", label: "미니" }],
+    },
+  },
 ];
 const at = "2026-10-22T00:00:00.000Z";
 let n = 0;

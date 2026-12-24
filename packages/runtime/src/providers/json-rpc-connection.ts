@@ -173,6 +173,14 @@ export type JsonRpcLaunch = Omit<
   "onFrame" | "clock"
 >;
 
+export type AnswerLimit = { timeoutMs?: number };
+
+/** 여러 요청이 시한 하나를 나눠 쓴다. 부를 때마다 남은 시간을 돌려준다. */
+export function remainingOf(clock: Clock, limitMs: number) {
+  const deadline = clock.now() + limitMs;
+  return () => ({ timeoutMs: deadline - clock.now() });
+}
+
 /** 프로그램 하나를 띄워 표준 입출력으로 JSON-RPC를 주고받는다. 끝은 `done`이 알린다. */
 export function openJsonRpcConnection({
   header,
@@ -283,11 +291,7 @@ export function openJsonRpcConnection({
   void child.exited.then(() => closeAll("exited"));
   return {
     /** 답의 객체를 돌려준다. `timeoutMs`가 0 이하면 보내지 않고 시간 초과로 끝낸다. */
-    request(
-      method: string,
-      params: unknown,
-      { timeoutMs }: { timeoutMs?: number } = {}
-    ) {
+    request(method: string, params: unknown, { timeoutMs }: AnswerLimit = {}) {
       return new Promise<Record<string, unknown>>((resolve, reject) => {
         if (closedBy !== undefined) return reject(new ProtocolClosed(closedBy));
         if (timeoutMs !== undefined && !(timeoutMs > 0))

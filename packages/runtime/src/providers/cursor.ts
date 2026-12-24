@@ -1,3 +1,4 @@
+import type { Clock } from "@babojubot/process";
 import os from "node:os";
 import { z } from "zod";
 import { orIfUnreadable } from "@babojubot/contracts";
@@ -71,6 +72,7 @@ export function createCursorProvider(options: {
   command?: readonly [string, ...string[]];
   id?: string;
   label?: string;
+  clock?: Clock;
 }): ProviderConnection {
   const connectionId = options.id ?? "cursor";
   const command = options.command ?? commandFor(connectionId, "agent");
@@ -156,6 +158,7 @@ export function createCursorProvider(options: {
           env: env(),
           clientCapabilityMeta: cursorClientCapabilityMeta,
           catalogExtensionMethod: "cursor/list_available_models",
+          ...(options.clock && { clock: options.clock }),
         },
         signal
       );

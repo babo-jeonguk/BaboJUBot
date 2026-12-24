@@ -87,7 +87,6 @@ describe.runIf(windows)("startProcess start failures on Windows", () => {
     expect(await ended(attempt)).toEqual({
       code: null,
       signal: null,
-      stoppedAfterInputClosed: false,
       broken: true,
       ended: true,
       causes: ["ENOENT"],
@@ -124,7 +123,6 @@ describe.runIf(windows)("startProcess start failures on Windows", () => {
     expect(await ended(attempt)).toEqual({
       code: null,
       signal: null,
-      stoppedAfterInputClosed: false,
       broken: true,
       ended: true,
       causes: ["ENOENT"],

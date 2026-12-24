@@ -57,6 +57,7 @@ import { publishCallPlans, type CallPlan } from "./call-plans.ts";
 import { gatheringUsers, grantDrained, type CallUsers } from "./users-ended.ts";
 import { providerDestinations } from "./destinations.ts";
 import { fileLogin } from "./file-login.ts";
+import { ModelListFailure } from "./model-list-failure.ts";
 import { record } from "./record.ts";
 import { attemptFolder, type AttemptFolder } from "./attempt-folder.ts";
 export const cancelGraceMs = 3_000;
@@ -629,10 +630,18 @@ export function createAntigravityProvider(options: {
     models: [],
     async listModels(signal) {
       await login.prepareConnection();
-      return (await probe(["models"], signal)).split("\n").flatMap((line) => {
-        const [id, label] = line.split("\t");
-        return id && label ? [{ id, label }] : [];
-      });
+      const models = (await probe(["models"], signal))
+        .split("\n")
+        .flatMap((line) => {
+          const [id, label] = line.split("\t");
+          return id && label ? [{ id, label }] : [];
+        });
+      if (models.length === 0)
+        throw new ModelListFailure(
+          { code: "NO_MODELS" },
+          "Antigravity returned no models"
+        );
+      return models;
     },
   };
 }

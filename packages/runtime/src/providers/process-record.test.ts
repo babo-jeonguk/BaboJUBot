@@ -64,7 +64,6 @@ it("removes the record once the process is confirmed stopped", async () => {
   expect(exit).toEqual({
     code: 0,
     signal: null,
-    stoppedAfterInputClosed: false,
     broken: false,
     ended: true,
     causes: [],
@@ -81,7 +80,6 @@ it("reports the run as broken but keeps the record when it could not be stopped"
   expect(exit).toEqual({
     code: 0,
     signal: null,
-    stoppedAfterInputClosed: false,
     broken: true,
     ended: false,
     causes: ["TREE_LEFT"],

@@ -6,7 +6,8 @@ import {
   threadRecordUnreadWarning,
   type CodexOptions,
 } from "./codex.ts";
-import { ProtocolTimeout } from "./json-rpc-connection.ts";
+import { ProtocolClosed, ProtocolTimeout } from "./json-rpc-connection.ts";
+import { ModelListFailure } from "./model-list-failure.ts";
 import type { Clock } from "@babojubot/process";
 import { manualClock, reportedPid } from "@babojubot/process/test-support";
 import { required, request, codexCallLimits } from "./test-support.ts";
@@ -655,21 +656,74 @@ describe("one app-server connection per call", () => {
       await t.allEnded();
     });
 
+    it("returns an empty list the program confirmed, and reads a last page without a mark", async () => {
+      const t = await scripted({ "model/list": [{ result: { data: [] } }] });
+      expect(
+        await folders.within(
+          required(t.provider, "listModels")(new AbortController().signal),
+          "CODEX_LIST_MODELS"
+        )
+      ).toEqual([]);
+      await t.allEnded();
+    });
+
+    it("fails without opening a connection when Codex is not ready", async () => {
+      const root = await folders.within(
+        folders.make("codex-not-ready-"),
+        "CODEX_FOLDER"
+      );
+      const provider = createCodexProvider({
+        dataDir: root,
+        command: [path.join(root, "missing-codex")],
+      });
+      expect(
+        await folders.rejection(
+          required(provider, "listModels")(new AbortController().signal),
+          "CODEX_LIST_MODELS"
+        )
+      ).toEqual(failureOf(ModelListFailure, { code: "NOT_READY" }));
+    });
+
+    const outsidePage = failureOf(ModelListFailure, { code: "PAGE_SHAPE" });
     it.each([
-      ["an error", { error: { code: -32000, message: "no" } }],
-      ["the program ending", { silent: true, exit: 1 }],
+      [
+        "an error",
+        { error: { code: -32000, message: "no" } },
+        failureOf(ModelListFailure, { code: "REJECTED", rpcCode: -32000 }),
+      ],
+      [
+        "the program ending",
+        { silent: true, exit: 1 },
+        failureOf(ProtocolClosed, { by: "exited" }),
+      ],
+      ["no data", { result: { nextCursor: null } }, outsidePage],
+      [
+        "data that is not a list",
+        { result: { data: { model: "two" }, nextCursor: null } },
+        outsidePage,
+      ],
+      [
+        "rows without a usable model",
+        { result: { data: [{ displayName: "Two" }], nextCursor: null } },
+        outsidePage,
+      ],
+      [
+        "a next page mark that is not text",
+        { result: { data: [{ model: "two" }], nextCursor: 2 } },
+        outsidePage,
+      ],
     ])(
-      "returns nothing, not the pages it got, when the next page ends with %s",
-      async (_case, ending) => {
+      "fails instead of returning the pages it got when the next page ends with %s",
+      async (_case, ending, failure) => {
         const t = await scripted({
           "model/list": [page(["one"], "next"), ending],
         });
         expect(
-          await folders.within(
+          await folders.rejection(
             required(t.provider, "listModels")(new AbortController().signal),
             "CODEX_LIST_MODELS"
           )
-        ).toEqual([]);
+        ).toEqual(failure);
         expect(await t.methods()).toEqual([
           "initialize",
           "initialized",
@@ -708,7 +762,9 @@ describe("one app-server connection per call", () => {
       clock.advance(2_500);
       // A deadline started again for the second page would still have 1.5 s left and take this answer.
       t.release("second");
-      expect(await folders.within(listed, "CODEX_LIST_MODELS")).toEqual([]);
+      expect(await folders.rejection(listed, "CODEX_LIST_MODELS")).toEqual(
+        failureOf(ProtocolTimeout, { method: "model/list" })
+      );
       expect(await t.methods()).toEqual([
         "initialize",
         "initialized",
@@ -727,7 +783,9 @@ describe("one app-server connection per call", () => {
       await t.arrived("model/list", 2, { run: listed });
       cancel.abort();
       // The default limit (60 s) is past the test limit, so returning at all is returning at once.
-      expect(await folders.within(listed, "CODEX_LIST_MODELS")).toEqual([]);
+      expect(await folders.rejection(listed, "CODEX_LIST_MODELS")).toEqual(
+        failureOf(ModelListFailure, { code: "ABORTED" })
+      );
       await t.allEnded();
     });
   });

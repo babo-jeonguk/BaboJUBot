@@ -4,6 +4,7 @@ import {
   admitsProviderRun,
   planAgentProviderChange,
   checkProviderChoices,
+  type ProviderModelList,
 } from "./provider.ts";
 
 const agent: Agent = {
@@ -76,13 +77,31 @@ describe("planAgentProviderChange", () => {
   });
 });
 
-describe("a connection with no model list to check against", () => {
-  it("accepts any model, so a list that failed to load does not refuse a real one", () => {
-    expect(
-      checkProviderChoices(
-        [{ id: "a", models: [] }],
-        [{ provider: "a", model: "anything" }]
-      )
-    ).toBeUndefined();
+describe("checkProviderChoices", () => {
+  const check = (list: ProviderModelList, model: string | null) =>
+    checkProviderChoices([{ id: "a", list }], [{ provider: "a", model }]);
+
+  it("refuses a model the list does not have, and accepts one it has or no model", () => {
+    const list: ProviderModelList = {
+      kind: "listed",
+      models: [{ id: "known", label: "Known" }],
+    };
+    expect(check(list, "other")).toBe("unknown_model");
+    expect(check(list, "known")).toBeUndefined();
+    expect(check(list, null)).toBeUndefined();
+  });
+
+  it.each(["empty", "unavailable", "open"] as const)(
+    "accepts any model when the list is %s, so a real one is not refused",
+    (kind) => {
+      expect(check({ kind }, "anything")).toBeUndefined();
+      expect(check({ kind }, null)).toBeUndefined();
+    }
+  );
+
+  it("refuses a connection that does not exist", () => {
+    expect(checkProviderChoices([], [{ provider: "a", model: null }])).toBe(
+      "unknown_provider"
+    );
   });
 });

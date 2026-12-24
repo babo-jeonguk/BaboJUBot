@@ -108,7 +108,6 @@ describe("stopping a tree", () => {
     expect(exit).toEqual({
       code: null,
       signal: null,
-      stoppedAfterInputClosed: true,
       broken: true,
       ended: false,
       causes: ["TREE_LEFT", "output_not_closed"],

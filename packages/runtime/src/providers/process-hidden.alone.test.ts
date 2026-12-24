@@ -137,7 +137,6 @@ setInterval(() => {}, 1000);
       expect(exit).toEqual({
         code: null,
         signal: "SIGKILL",
-        stoppedAfterInputClosed: false,
         broken: false,
         ended: true,
         causes: [],
@@ -235,7 +234,6 @@ setInterval(() => {}, 1000);
       expect(exit).toEqual({
         code: 0,
         signal: null,
-        stoppedAfterInputClosed: false,
         broken: true,
         ended: false,
         causes: ["TREE_LEFT"],

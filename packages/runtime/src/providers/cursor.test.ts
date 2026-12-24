@@ -7,10 +7,16 @@ import {
   acquireListener,
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
+import { manualClock } from "@babojubot/process/test-support";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { createCursorProvider as unownedCursorProvider } from "./cursor.ts";
-import { ProtocolViolation } from "./json-rpc-connection.ts";
+import {
+  ProtocolClosed,
+  ProtocolTimeout,
+  ProtocolViolation,
+} from "./json-rpc-connection.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
+import { probeTimeoutMs } from "./process.ts";
 import {
   acpOpening,
   acpOrganizationMcp,
@@ -1331,41 +1337,149 @@ describe("Cursor ACP model discovery", () => {
     ]);
   });
 
-  it("does not return a valid list when the probe program then exits with a failure code", async () => {
+  const probeOptions =
+    "[{ id: 'model', category: 'model', type: 'select', options: [{ value: 'default', name: 'Auto' }] }]";
+  it.each([
+    [
+      "its own catalog",
+      "{ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } }",
+    ],
+    [
+      "the session after -32601",
+      "{ id: msg.id, error: { code: -32601, message: 'Method not found' } }",
+    ],
+  ])(
+    "returns the list from %s however the program ends after sending it",
+    async (_name, answer) => {
+      for (const [ending, afterClose] of [
+        ["a failure code", "process.exitCode = 3;"],
+        ["its own kill", "process.kill(process.pid, 'SIGKILL');"],
+      ] as const) {
+        const root = await folders.within(
+          folders.make("cursor-models-ending-"),
+          "CURSOR_FOLDER"
+        );
+        const { script } = await writeRecordingAcpPeer(folders, root, {
+          expectedArgs: ["acp"],
+          body: [
+            "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+            `  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-ending', configOptions: ${probeOptions} } });`,
+            `  else if (msg.method === 'cursor/list_available_models') out(${answer});`,
+          ].join("\n"),
+          afterClose,
+        });
+        expect([
+          ending,
+          await folders.within(
+            listing(
+              createCursorProvider({
+                dataDir: root,
+                id: "cursor-ending",
+                command: [process.execPath, script],
+              })
+            ),
+            "CURSOR_LIST"
+          ),
+        ]).toEqual([ending, [{ id: "default", label: "Auto" }]]);
+      }
+    }
+  );
+
+  it("keeps the list when the program asks for a permission right after it", async () => {
     const root = await folders.within(
-      folders.make("cursor-models-exit-fail-"),
+      folders.make("cursor-models-ask-after-"),
       "CURSOR_FOLDER"
     );
     const { script } = await writeRecordingAcpPeer(folders, root, {
       expectedArgs: ["acp"],
       body: [
         "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
-        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-exit-fail' } });",
-        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-ask-after' } });",
+        "  else if (msg.method === 'cursor/list_available_models') {",
+        "    out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
+        "    out({ id: 99, method: 'session/request_permission', params: { sessionId: 'probe-ask-after', options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }] } });",
+        "  }",
       ].join("\n"),
-      // 입력이 닫힌 뒤(목록을 보낸 뒤) 실패 코드로 끝난다.
-      afterClose: "process.exitCode = 3;",
     });
-    const warnSpy = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    expect(
+      await folders.within(
+        listing(
+          createCursorProvider({
+            dataDir: root,
+            id: "cursor-ask-after",
+            command: [process.execPath, script],
+          })
+        ),
+        "CURSOR_LIST"
+      )
+    ).toEqual([{ id: "default", label: "Auto" }]);
+  });
+
+  it("names the closed connection when the program ends without answering", async () => {
+    const root = await folders.within(
+      folders.make("cursor-models-no-answer-"),
+      "CURSOR_FOLDER"
+    );
+    const { script } = await writeRecordingAcpPeer(folders, root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-no-answer' } });",
+        "  else if (msg.method === 'cursor/list_available_models') process.exit(0);",
+      ].join("\n"),
+    });
     expect(
       await refusal(
         listing(
           createCursorProvider({
             dataDir: root,
-            id: "cursor-exit-fail",
+            id: "cursor-no-answer",
             command: [process.execPath, script],
           })
         )
       )
-    ).toEqual(
-      failureOf(ModelListFailure, {
-        code: "PROCESS_ENDED",
-        exitCode: 3,
-        signal: null,
-      })
+    ).toEqual(failureOf(ProtocolClosed, { by: "exited" }));
+  });
+
+  it("limits the wait for the answers, not the cleanup after them", async () => {
+    const clock = manualClock();
+    const passLimit = await openHttpGate(() => clock.advance(probeTimeoutMs));
+    const peer = async (
+      label: string,
+      files: { catalog: string; afterClose?: string }
+    ) => {
+      const root = await folders.within(
+        folders.make(`cursor-models-limit-${label}-`),
+        "CURSOR_FOLDER"
+      );
+      const { script } = await writeRecordingAcpPeer(folders, root, {
+        expectedArgs: ["acp"],
+        body: [
+          "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-limit' } });",
+          `  else if (msg.method === 'cursor/list_available_models') ${files.catalog}`,
+        ].join("\n"),
+        ...(files.afterClose && { afterClose: files.afterClose }),
+      });
+      return createCursorProvider({
+        dataDir: root,
+        id: `cursor-limit-${label}`,
+        command: [process.execPath, script],
+        clock,
+      });
+    };
+    const pass = `await fetch(${JSON.stringify(passLimit)});`;
+    const waiting = await peer("waiting", { catalog: pass });
+    expect(await refusal(listing(waiting))).toEqual(
+      failureOf(ProtocolTimeout, { method: "cursor/list_available_models" })
     );
-    expect(warnSpy.mock.calls).toEqual([
-      ["[provider] program exited with code 3"],
+    const cleaning = await peer("cleaning", {
+      catalog:
+        "out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
+      afterClose: pass,
+    });
+    expect(await folders.within(listing(cleaning), "CURSOR_LIST")).toEqual([
+      { id: "default", label: "Auto" },
     ]);
   });
 
@@ -1634,40 +1748,6 @@ describe("Cursor ACP model discovery", () => {
         "CURSOR_LIST"
       )
     ).toEqual([{ id: "default", label: "Auto" }]);
-  });
-
-  it("does not return the list when the probe program killed itself after sending it", async () => {
-    const root = await folders.within(
-      folders.make("cursor-models-self-kill-"),
-      "CURSOR_FOLDER"
-    );
-    const { script } = await writeRecordingAcpPeer(folders, root, {
-      expectedArgs: ["acp"],
-      body: [
-        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
-        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-self-kill' } });",
-        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
-      ].join("\n"),
-      // 이쪽이 끄지 않은 신호 끝이다.
-      afterClose: "process.kill(process.pid, 'SIGKILL');",
-    });
-    // Linux·macOS는 신호로 끝나고, Windows는 신호 없이 종료 코드 1로 끝난다(Node `process.kill`).
-    const expected =
-      process.platform === "win32"
-        ? { exitCode: 1, signal: null }
-        : { exitCode: null, signal: "SIGKILL" };
-    const error = await refusal(
-      listing(
-        createCursorProvider({
-          dataDir: root,
-          id: "cursor-self-kill",
-          command: [process.execPath, script],
-        })
-      )
-    );
-    expect(error).toEqual(
-      failureOf(ModelListFailure, { code: "PROCESS_ENDED", ...expected })
-    );
   });
 
   it("reports a request failure that happened before a cancel during cleanup", async () => {

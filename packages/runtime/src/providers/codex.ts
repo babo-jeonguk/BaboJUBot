@@ -1,7 +1,9 @@
 import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { z } from "zod";
 import type {
+  ModelOption,
   ProviderConnection,
   ProviderReadinessCheck,
   RunResult,
@@ -26,7 +28,13 @@ import {
   savedTotals,
 } from "./codex-usage.ts";
 import { openCodexConnection } from "./codex-connection.ts";
-import { ProtocolRejection, ProtocolTimeout } from "./json-rpc-connection.ts";
+import {
+  ProtocolRejection,
+  ProtocolTimeout,
+  remainingOf,
+} from "./json-rpc-connection.ts";
+import { ModelListFailure } from "./model-list-failure.ts";
+import { readModelList, refuseCancelled } from "./read-model-list.ts";
 import { readRegularFile } from "./regular-file.ts";
 import { realClock, reportAfter, type Clock } from "@babojubot/process";
 import {
@@ -185,10 +193,29 @@ const appServerKeys = {
   cacheWrite: "cacheWriteInputTokens",
   output: "outputTokens",
 };
-const remainingOf = (clock: Clock, limitMs: number) => {
-  const deadline = clock.now() + limitMs;
-  return () => ({ timeoutMs: deadline - clock.now() });
-};
+const pageShape = () =>
+  new ModelListFailure(
+    { code: "PAGE_SHAPE" },
+    "Codex returned a model page of an unexpected shape"
+  );
+const nextCursorSchema = z.string().nullish();
+/** 쓰지 못할 행은 건너뛴다. 행이 있는데 하나도 쓰지 못하면 빈 목록이 아니라 모르는 모양이다. */
+function readModelPage({ data, nextCursor }: Record<string, unknown>) {
+  const next = nextCursorSchema.safeParse(nextCursor);
+  if (!Array.isArray(data) || !next.success) throw pageShape();
+  const models = data.map(record).flatMap(({ model, displayName }) =>
+    typeof model === "string"
+      ? [
+          {
+            id: model,
+            label: typeof displayName === "string" ? displayName : model,
+          },
+        ]
+      : []
+  );
+  if (data.length > 0 && models.length === 0) throw pageShape();
+  return { models, next: next.data ?? undefined };
+}
 export const defaultTimeouts = {
   /** 큰 세션을 불러오면 오래 걸린다. 넘기면 실행 시도를 끝낸다. */
   request: 2 * 60 * 1000,
@@ -318,61 +345,44 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     models: [],
     async listModels(signal) {
       const { status } = await readiness(signal);
+      refuseCancelled("Codex", signal);
       switch (status) {
         case "not_ready":
-          return [];
+          throw new ModelListFailure(
+            { code: "NOT_READY" },
+            "Codex is not ready to list models"
+          );
         case "ready":
         case "unknown":
           break;
       }
-      if (signal.aborted) return [];
-      const connection = openAppServer();
-      const stop = () => connection.close();
-      signal.addEventListener("abort", stop, { once: true });
       const left = remainingOf(clock, timeouts.modelList);
-      let models: { id: string; label: string }[] = [];
-      try {
-        await connection.initialize(left());
-        let cursor: string | undefined;
-        do {
-          const result = await connection.request(
-            "model/list",
-            {
-              limit: 100,
-              includeHidden: false,
-              ...(cursor === undefined ? {} : { cursor }),
-            },
-            left()
-          );
-          if (Array.isArray(result.data))
-            for (const rawModel of result.data) {
-              const model = record(rawModel);
-              if (typeof model.model === "string")
-                models.push({
-                  id: model.model,
-                  label:
-                    typeof model.displayName === "string"
-                      ? model.displayName
-                      : model.model,
-                });
-            }
-          cursor =
-            typeof result.nextCursor === "string"
-              ? result.nextCursor
-              : undefined;
-        } while (cursor !== undefined);
-      } catch (error) {
-        if (!signal.aborted)
-          console.warn(
-            `[provider] the Codex model list could not be read (${failureCode(error)})`
-          );
-        models = [];
-      } finally {
-        signal.removeEventListener("abort", stop);
-        connection.close();
-        await connection.done;
-      }
-      return signal.aborted ? [] : models;
+      return readModelList(
+        "Codex",
+        signal,
+        openAppServer,
+        async (connection) => {
+          await connection.initialize(left());
+          const models: ModelOption[] = [];
+          let cursor: string | undefined;
+          do {
+            const page = readModelPage(
+              await connection.request(
+                "model/list",
+                {
+                  limit: 100,
+                  includeHidden: false,
+                  ...(cursor === undefined ? {} : { cursor }),
+                },
+                left()
+              )
+            );
+            models.push(...page.models);
+            cursor = page.next;
+          } while (cursor !== undefined);
+          return () => models;
+        }
+      );
     },
     adapter: {
       capabilities: {

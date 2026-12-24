@@ -145,17 +145,12 @@ export function startProcess(options: {
       });
   };
   let term: unknown;
-  /** 그 끝(신호)은 프로그램이 스스로 낸 실패가 아니다. */
-  let stoppedAfterInputClosed = false;
   // 입력을 닫아 스스로 끝날 기회를 준 뒤에도 돌면 트리를 끈다. 대표가 그 전에 끝나면 남은 트리는 finish가 중계를 먼저 닫고 끈다.
   const end = () => {
     if (closed || term) return;
     tree.stdin.end();
     if (leaderExited) return;
-    term = clock.setTimeout(() => {
-      stoppedAfterInputClosed = true;
-      stopTree();
-    }, inputCloseGraceMs);
+    term = clock.setTimeout(stopTree, inputCloseGraceMs);
   };
   /** `failed`는 이 쓰기가 프로그램에 닿지 못했음을 알린다. 거짓을 돌려줄 때는 부르지 않는다. */
   const write = (frame: unknown, failed?: (cause: Error) => void) => {
@@ -215,8 +210,6 @@ export function startProcess(options: {
     code: number | null;
     /** 종료 코드로 끝났거나 끄기가 대표의 끝 없이 실패했으면 `null`이다. */
     signal: NodeJS.Signals | null;
-    /** 그 밖의 신호 끝은 스스로 죽었거나 바깥이 끈 것이다. */
-    stoppedAfterInputClosed: boolean;
     broken: boolean;
     /** 시작 실패·입력 실패처럼 끝을 확인한 뒤의 `broken`과 다르다. 실행 시도 폴더는 이 값으로 지울지 정한다. */
     ended: boolean;
@@ -343,7 +336,6 @@ export function startProcess(options: {
         resolve({
           code,
           signal,
-          stoppedAfterInputClosed,
           broken,
           ended: stopped && outputClosed && containerGone,
           causes,

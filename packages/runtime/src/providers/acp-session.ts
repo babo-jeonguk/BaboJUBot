@@ -3,17 +3,18 @@ import os from "node:os";
 import { z } from "zod";
 import type { ModelOption, RunRequest, RunResult } from "@babojubot/contracts";
 import { failureCode, modelIdSchema } from "@babojubot/contracts";
-import { TreeLaunchRefused } from "@babojubot/process";
+import { realClock, TreeLaunchRefused, type Clock } from "@babojubot/process";
 import { openAcpConnection } from "./acp-connection.ts";
 import { connectionFolders } from "./folders.ts";
 import { dedupeModelOptions, isAuthProblem } from "./host-cli.ts";
 import {
   methodNotFound,
-  ProtocolClosed,
   ProtocolRejection,
+  remainingOf,
 } from "./json-rpc-connection.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { probeTimeoutMs, runEndMs, startupLimitMs } from "./process.ts";
+import { readModelList } from "./read-model-list.ts";
 import { record } from "./record.ts";
 
 export const cancelGraceMs = 3_000;
@@ -138,11 +139,11 @@ type SessionConfigUpdateRecord = {
   configOptions: unknown;
 };
 
-/** 어느 목록이든 모양이 어긋나면 `undefined`(판정할 수 없음), 두 목록이 모두 없으면 빈 목록이다. */
+/** 어느 목록이든 모양이 어긋나면 던지고, 두 목록이 모두 없으면 빈 목록이다. */
 function modelsFromSessionResponse(
   opened: Record<string, unknown>,
   configUpdate: SessionConfigUpdateRecord | undefined
-): ModelOption[] | undefined {
+): ModelOption[] {
   let fromConfig: ModelListParseResult;
   if (configUpdate !== undefined) {
     // update가 도착했는데 configOptions가 배열이 아니면 이전 목록으로 되돌아가지 않고 실패한다.
@@ -154,7 +155,7 @@ function modelsFromSessionResponse(
   }
   switch (fromConfig.status) {
     case "invalid":
-      return undefined;
+      throw sessionListShape();
     case "ok":
       return fromConfig.models;
     case "absent":
@@ -163,13 +164,19 @@ function modelsFromSessionResponse(
   const fromAvailable = modelsFromAvailableModels(opened.models);
   switch (fromAvailable.status) {
     case "invalid":
-      return undefined;
+      throw sessionListShape();
     case "ok":
       return fromAvailable.models;
     case "absent":
       return [];
   }
 }
+
+const sessionListShape = () =>
+  new ModelListFailure(
+    { code: "SESSION_LIST_SHAPE" },
+    "ACP session model list returned an unexpected shape"
+  );
 
 function parseExtensionCatalogModels(response: unknown): ModelOption[] {
   const catalog = acpCatalogSchema.safeParse(response);
@@ -211,6 +218,7 @@ export type AcpSessionOptions = {
 
 export type AcpModelProbeOptions = AcpSessionOptions & {
   catalogExtensionMethod?: string;
+  clock?: Clock;
 };
 
 export async function runAcpSession(
@@ -461,163 +469,61 @@ export async function probeAcpModels(
   options: AcpModelProbeOptions,
   signal: AbortSignal
 ): Promise<ModelOption[]> {
-  if (signal.aborted)
-    throw new ModelListFailure(
-      { code: "ABORTED" },
-      `${options.logName} model probe aborted`
-    );
-  const deadline = AbortSignal.any([
-    signal,
-    AbortSignal.timeout(probeTimeoutMs),
-  ]);
+  const clock = options.clock ?? realClock;
+  const left = remainingOf(clock, probeTimeoutMs);
   const folders = connectionFolders(options.dataDir, options.connectionId);
   await mkdir(folders.connection, { recursive: true, mode: 0o700 });
   const cwd = await realpath(os.tmpdir());
-  if (signal.aborted)
-    throw new ModelListFailure(
-      { code: "ABORTED" },
-      `${options.logName} model probe aborted`
-    );
-  if (deadline.aborted)
-    throw new ModelListFailure(
-      { code: "TIMED_OUT" },
-      `${options.logName} model probe timed out after ${probeTimeoutMs}ms`
-    );
-
   const updatesBySession = new Map<string, SessionConfigUpdateRecord>();
-  const conn = openAcpConnection({
-    stateDir: folders.connection,
-    command: options.command,
-    args: [...options.args],
-    cwd,
-    env: options.env,
-    clientCapabilityMeta: options.clientCapabilityMeta,
-    onSessionUpdate: (params) => {
-      const update = record(params.update);
-      if (
-        update.sessionUpdate === "config_option_update" &&
-        typeof params.sessionId === "string"
-      )
-        updatesBySession.set(params.sessionId, {
-          configOptions: Object.hasOwn(update, "configOptions")
-            ? update.configOptions
-            : null,
-        });
-    },
-    // 모델 조회 프로브는 도구를 실행하지 않으므로 권한 요청을 모두 취소로 거절한다.
-    allowsTools: () => false,
-  });
-
-  const onAbort = () => conn.close();
-  deadline.addEventListener("abort", onAbort, { once: true });
-
-  let models: ModelOption[] | undefined;
-  let fallbackSession:
-    { opened: Record<string, unknown>; id: string } | undefined;
-  let failure: unknown;
-  let done: Awaited<typeof conn.done>;
-  try {
-    if (deadline.aborted) throw new ProtocolClosed("caller");
-    await conn.initialize();
-    const { sessionId: id, opened } = await conn.openSession({
-      cwd,
-      mcpServers: [],
-    });
-    if (options.catalogExtensionMethod) {
-      try {
-        const catalog = await conn.request(options.catalogExtensionMethod, {});
-        models = parseExtensionCatalogModels(catalog);
-      } catch (error) {
-        if (
-          error instanceof ProtocolRejection &&
-          error.rpcCode === methodNotFound
-        )
-          fallbackSession = { opened, id };
-        else throw error;
-      }
-    } else fallbackSession = { opened, id };
-  } catch (error) {
-    failure = error;
-  } finally {
-    deadline.removeEventListener("abort", onAbort);
-    conn.close();
-    done = await conn.done;
-  }
-  // 프로그램이 낸 갱신(`config_option_update`)을 모두 처리한 뒤의 마지막 상태로 세션 목록을 읽는다.
-  const sessionModels =
-    fallbackSession === undefined
-      ? undefined
-      : modelsFromSessionResponse(
-          fallbackSession.opened,
-          updatesBySession.get(fallbackSession.id)
-        );
-  const requestFailure =
-    failure ??
-    (fallbackSession !== undefined && sessionModels === undefined
-      ? new ModelListFailure(
-          { code: "SESSION_LIST_SHAPE" },
-          "ACP session model list returned an unexpected shape"
-        )
-      : undefined);
-  const listed = models ?? sessionModels;
-
-  /** 이쪽이 끈 끝의 신호·종료 코드는 운영체제가 정하므로 보지 않는다(POSIX는 신호, Windows는 종료 코드 1). */
-  const ending = ((): Error | undefined => {
-    if (!done.ended)
-      return new ModelListFailure(
-        { code: "CLEANUP_FAILED", causes: done.causes },
-        `${options.logName} model probe cleanup failed (${done.causes.join(", ") || "cleanup_unconfirmed"})`
+  return readModelList(
+    options.logName,
+    signal,
+    () =>
+      openAcpConnection({
+        stateDir: folders.connection,
+        command: options.command,
+        args: [...options.args],
+        cwd,
+        env: options.env,
+        clock,
+        clientCapabilityMeta: options.clientCapabilityMeta,
+        onSessionUpdate: (params) => {
+          const update = record(params.update);
+          if (
+            update.sessionUpdate === "config_option_update" &&
+            typeof params.sessionId === "string"
+          )
+            updatesBySession.set(params.sessionId, {
+              configOptions: Object.hasOwn(update, "configOptions")
+                ? update.configOptions
+                : null,
+            });
+        },
+        // 모델 조회 프로브는 도구를 실행하지 않으므로 권한 요청을 모두 취소로 거절한다.
+        allowsTools: () => false,
+      }),
+    async (conn) => {
+      await conn.initialize(left());
+      const { sessionId, opened } = await conn.openSession(
+        { cwd, mcpServers: [] },
+        left()
       );
-    if (done.broken || done.causes.length > 0)
-      return new Error(
-        `${options.logName} model probe failed (${done.causes.join(", ") || "broken"})`
-      );
-    if (done.code === 0 || done.stoppedAfterInputClosed) return undefined;
-    return new ModelListFailure(
-      { code: "PROCESS_ENDED", exitCode: done.code, signal: done.signal },
-      done.code === null
-        ? `${options.logName} model probe ended by ${done.signal ?? "an unknown signal"}`
-        : `${options.logName} model probe exited with code ${done.code}`
-    );
-  })();
-  /** 연결이 닫히기 전에 난 요청 실패가 가장 먼저이고, 그다음이 취소와 시한이다. 원시 peer 문구는 담지 않는다. */
-  const first = ((): Error | undefined => {
-    if (requestFailure instanceof ProtocolRejection)
-      return new ModelListFailure(
-        { code: "REJECTED", rpcCode: requestFailure.rpcCode },
-        `${options.logName} model probe rejected (code ${requestFailure.rpcCode ?? "unknown"})`
-      );
-    if (
-      requestFailure !== undefined &&
-      !(requestFailure instanceof ProtocolClosed)
-    )
-      return requestFailure instanceof Error
-        ? requestFailure
-        : new Error(`${options.logName} model probe failed`);
-    if (signal.aborted)
-      return new ModelListFailure(
-        { code: "ABORTED" },
-        `${options.logName} model probe aborted`
-      );
-    if (deadline.aborted)
-      return new ModelListFailure(
-        { code: "TIMED_OUT" },
-        `${options.logName} model probe timed out after ${probeTimeoutMs}ms`
-      );
-    if (requestFailure === undefined) return undefined;
-    return (
-      ending ?? new Error(`${options.logName} model probe closed unexpectedly`)
-    );
-  })();
-  if (first !== undefined) {
-    // 끝의 실패는 따로 남기고 첫 원인을 덮지 않는다.
-    if (ending !== undefined && ending !== first)
-      console.warn(`[provider] the ${ending.message}`);
-    throw first;
-  }
-  // 목록은 유효한 답을 낸 뒤 정상으로 끝난 프로브의 것만 돌려준다.
-  if (ending !== undefined) throw ending;
-  if (listed === undefined)
-    throw new Error(`${options.logName} model probe failed`);
-  return listed;
+      if (options.catalogExtensionMethod)
+        try {
+          const models = parseExtensionCatalogModels(
+            await conn.request(options.catalogExtensionMethod, {}, left())
+          );
+          return () => models;
+        } catch (error) {
+          if (
+            !(error instanceof ProtocolRejection) ||
+            error.rpcCode !== methodNotFound
+          )
+            throw error;
+        }
+      // 프로그램이 낸 갱신(`config_option_update`)을 모두 처리한 뒤의 마지막 상태로 세션 목록을 읽는다.
+      return () =>
+        modelsFromSessionResponse(opened, updatesBySession.get(sessionId));
+    }
+  );
 }

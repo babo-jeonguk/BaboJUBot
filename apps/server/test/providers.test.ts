@@ -3,6 +3,7 @@ import {
   organizationDetailSchema,
   providerSettingsSchema,
   runSummaryListSchema,
+  type ProviderConnection,
   type RunRequest,
   type RuntimeAdapter,
 } from "@babojubot/contracts";
@@ -373,6 +374,57 @@ describe("provider connections and agent choices", () => {
       status: 422,
       body: { error: { code: "invalid_input" } },
     });
+  });
+
+  it("refuses an unknown model only where there is a list to check it against, and shows the models it has", async () => {
+    const [base] = createFakeProviders(1);
+    const connection = (
+      id: string,
+      rest: Partial<ProviderConnection>
+    ): ProviderConnection => ({ ...base!, id, models: [], ...rest });
+    const t = await serveTest(owner, {
+      providers: [
+        base!,
+        connection("listed", {
+          listModels: async () => [{ id: "known", label: "Known" }],
+        }),
+        connection("empty", { listModels: async () => [] }),
+        connection("unavailable", {
+          listModels: () => Promise.reject(new Error("offline")),
+        }),
+        connection("open", {
+          models: [{ id: "built-in", label: "Built in" }],
+          openModels: true,
+        }),
+      ],
+    });
+    const { settings } = helpers(t);
+    const statuses: Record<string, number> = {};
+    for (const provider of ["listed", "empty", "unavailable", "open"])
+      statuses[provider] = (
+        await t.request("PUT", "/api/providers/defaults", {
+          leadDefault: { provider, model: "other" },
+          workerDefault: { provider: "fake", model: null },
+        })
+      ).status;
+    expect(statuses).toEqual({
+      listed: 422,
+      empty: 200,
+      unavailable: 200,
+      open: 200,
+    });
+    expect(
+      (await settings()).providers.map(({ id, models }) => [
+        id,
+        models.map((model) => model.id),
+      ])
+    ).toEqual([
+      ["fake", ["fake-mini", "fake-max"]],
+      ["listed", ["known"]],
+      ["empty", []],
+      ["unavailable", []],
+      ["open", ["built-in"]],
+    ]);
   });
 
   it("applies an agent's new provider from its next run, lets the running run finish, and starts a new session", async () => {

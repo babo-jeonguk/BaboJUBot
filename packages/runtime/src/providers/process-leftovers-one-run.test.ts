@@ -22,7 +22,6 @@ describe.skipIf(process.platform === "win32")(
       expect(exit).toEqual({
         code: null,
         signal: "SIGKILL",
-        stoppedAfterInputClosed: false,
         broken: false,
         ended: true,
         causes: [],
@@ -39,7 +38,6 @@ describe.skipIf(process.platform === "win32")(
       expect(exit).toEqual({
         code: 0,
         signal: null,
-        stoppedAfterInputClosed: false,
         broken: false,
         ended: true,
         causes: [],

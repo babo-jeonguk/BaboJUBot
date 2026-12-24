@@ -39,7 +39,6 @@ it("keeps why a program could not start next to the short cause", async () => {
   ).toEqual({
     code: null,
     signal: null,
-    stoppedAfterInputClosed: false,
     broken: true,
     ended: true,
     causes: ["ENOENT"],

@@ -99,7 +99,6 @@ it("skips lines that are not JSON and keeps reading", async () => {
   expect(exit).toEqual({
     code: 0,
     signal: null,
-    stoppedAfterInputClosed: false,
     broken: false,
     ended: true,
     causes: [],
@@ -116,7 +115,6 @@ it("logs only the exit code of a failed run, never its error output", async () =
   expect(exit).toEqual({
     code: 3,
     signal: null,
-    stoppedAfterInputClosed: false,
     broken: false,
     ended: true,
     causes: [],
@@ -217,7 +215,6 @@ it("finishes a run when its program ends without waiting on the clock for a chil
   expect(exit).toEqual({
     code: 0,
     signal: null,
-    stoppedAfterInputClosed: false,
     broken: false,
     ended: true,
     causes: [],
@@ -319,7 +316,6 @@ describe("runProbe", () => {
     expect(exit).toEqual({
       code: null,
       signal: null,
-      stoppedAfterInputClosed: false,
       broken: true,
       ended: true,
       causes: ["ENOENT"],
