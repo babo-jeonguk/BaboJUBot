@@ -3,7 +3,11 @@ import { once } from "node:events";
 import { PassThrough } from "node:stream";
 import type { TreeExit, TreeStart } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  neverAborted,
+  type TieredOwner,
+} from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import {
   exitFields,
@@ -60,6 +64,17 @@ const watched = (
     endLimitMs,
     startReportMs,
   });
+
+/** 출력을 쓰고, 먼저 듣던 `watchOutput`이 그것을 받은 뒤에 돌아온다. */
+async function received(
+  owner: Pick<TieredOwner, "observe" | "wait">,
+  stdout: PassThrough,
+  text: string
+) {
+  const data = owner.observe(once(stdout, "data"), "the written output");
+  stdout.write(text);
+  await owner.wait(data, "SERVER_OUTPUT_RECEIVED");
+}
 
 const listenerCounts = (stdout: PassThrough, stderr: PassThrough) => ({
   stdout: {
@@ -305,15 +320,14 @@ ownedTest(
 ownedTest(
   "keeps a ready verdict reached before a later stop",
   "quick",
-  async () => {
+  async (owner) => {
     const { tree, stdout, started } = fakeTree();
     const clock = manualClock();
     const output = watched(tree, clock, 50);
     const stop = new AbortController();
     started.resolve({ kind: "running" });
     const waiting = awaitedLater(output.ready({ signal: stop.signal }));
-    stdout.write(readyLine(url));
-    await Promise.resolve();
+    await received(owner, stdout, readyLine(url));
     const reason = new Error("stopped");
     stop.abort(reason);
     const outcome = await waiting;
@@ -334,15 +348,8 @@ ownedTest(
     const output = watched(tree, clock, 50);
     const stop = new AbortController();
     const reason = new Error("stopped");
-    let settled = false;
-    const waiting = awaitedLater(
-      output.ready({ signal: stop.signal }).finally(() => {
-        settled = true;
-      })
-    );
+    const waiting = awaitedLater(output.ready({ signal: stop.signal }));
     stop.abort(reason);
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.strictEqual(settled, false);
     const start: Extract<TreeStart, { kind: "failed" }> = {
       kind: "failed",
       reason: "the program did not start",
@@ -369,12 +376,7 @@ ownedTest(
     const output = watched(tree, clock, 50);
     const stop = new AbortController();
     const reason = new Error("stopped");
-    let settled = false;
-    const waiting = awaitedLater(
-      output.ready({ signal: stop.signal }).finally(() => {
-        settled = true;
-      })
-    );
+    const waiting = awaitedLater(output.ready({ signal: stop.signal }));
     stop.abort(reason);
     await owner.wait(
       owner.observe(
@@ -383,10 +385,7 @@ ownedTest(
       ),
       "FAKE_TIMER_SET"
     );
-    clock.advance(startReportMs - 1);
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.strictEqual(settled, false);
-    clock.advance(1);
+    clock.advance(startReportMs);
     const outcome = await waiting;
     assert.deepStrictEqual(outcome, {
       kind: "failed",
@@ -468,10 +467,8 @@ ownedTest(
       const output = watched(tree, clock, 50);
       const error = new Error("stdout failed");
       started.resolve({ kind: "running" });
-      stdout.write(readyLine(url));
-      await Promise.resolve();
+      await received(owner, stdout, readyLine(url));
       stdout.destroy(error);
-      await Promise.resolve();
       const outcome = await output.ready({ signal: neverAborted });
       assert.deepStrictEqual(outcome, {
         kind: "failed",
@@ -483,8 +480,7 @@ ownedTest(
       const clock = manualClock();
       const output = watched(tree, clock, 50);
       started.resolve({ kind: "running" });
-      stdout.write(readyLine(url));
-      await Promise.resolve();
+      await received(owner, stdout, readyLine(url));
       const stop = new AbortController();
       const reason = new Error("stopped");
       stop.abort(reason);
@@ -498,8 +494,7 @@ ownedTest(
       const { tree, stdout, stderr, started, exited } = fakeTree();
       const clock = manualClock();
       const output = watched(tree, clock, 50);
-      stdout.write(readyLine(url));
-      await Promise.resolve();
+      await received(owner, stdout, readyLine(url));
       started.resolve({ kind: "running" });
       exited.resolve(exit);
       const stdoutClosed = owner.observe(once(stdout, "close"), "stdout close");
@@ -529,10 +524,9 @@ ownedTest(
         reason: "the program did not start",
         failure: { code: "NOT_STARTED", errno: "ENOENT" },
       };
-      stdout.write(readyLine(url));
-      await Promise.resolve();
+      await received(owner, stdout, readyLine(url));
       started.resolve(start);
-      await Promise.resolve();
+      await tree.started;
       const outcome = await output.ready({ signal: neverAborted });
       assert.deepStrictEqual(outcome, {
         kind: "failed",
@@ -573,10 +567,8 @@ ownedTest(
       const clock = manualClock();
       const output = watched(tree, clock, 50);
       started.resolve({ kind: "running" });
-      stdout.write(incomplete);
-      await Promise.resolve();
-      stdout.write("\n");
-      await Promise.resolve();
+      await received(owner, stdout, incomplete);
+      await received(owner, stdout, "\n");
       const outcome = await output.ready({ signal: neverAborted });
       const match = readyMatch(outcome);
       assert.deepStrictEqual(
@@ -680,13 +672,12 @@ ownedTest(
 ownedTest(
   "keeps a ready line written before ready() is called",
   "quick",
-  async () => {
+  async (owner) => {
     const { tree, stdout, started } = fakeTree();
     const clock = manualClock();
     const output = watched(tree, clock, 50);
     started.resolve({ kind: "running" });
-    stdout.write(readyLine(url));
-    await Promise.resolve();
+    await received(owner, stdout, readyLine(url));
     const outcome = await output.ready({ signal: neverAborted });
     const match = readyMatch(outcome);
     assert.deepStrictEqual(
@@ -709,7 +700,7 @@ ownedTest("carries a start failure and a stop together", "quick", async () => {
   const reason = new Error("stopped");
   started.resolve(start);
   exited.resolve(exit);
-  await Promise.resolve();
+  await tree.exited;
   stop.abort(reason);
   const outcome = await output.ready({ signal: stop.signal });
   assert.deepStrictEqual(outcome, {

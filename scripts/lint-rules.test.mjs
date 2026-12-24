@@ -5086,13 +5086,6 @@ test("the repository config applies the owned test shapes to the moved packages 
     "packages/runtime/src/providers/codex.test.ts",
   ])
     await reportedAs(tickCode, place, tickRule, [tick], place);
-  await reportedAs(
-    tickCode,
-    "packages/process/src/script-wait.test.ts",
-    tickRule,
-    [],
-    "the engine's own tests"
-  );
 });
 
 // 옮긴 패키지의 시험은 상태를 타이머로 되풀이해 읽지 않고, 사건은 소유자의 관찰로, 알리지 않는 상태는 단계 하나로 다시 읽는다.
@@ -5191,6 +5184,17 @@ for (const [shape, [code, expected]] of Object.entries(sharedPollShapes))
       shape
     );
   });
+
+test("the tick wait rule covers the tests of the engine, the scripts and the agent tools", async () => {
+  const [code] = tickShapes["a resolved promise awaited as a step"];
+  for (const place of [
+    "packages/process/src/script-wait.test.ts",
+    "packages/process/src/owned-test-run/past-tier.check.ts",
+    "scripts/server-output.test.ts",
+    ".agents/scripts/check-worker-change.test.ts",
+  ])
+    await reportedAs(code, place, tickRule, [tick], place);
+});
 
 test("the poll wait rule covers every test file, the engine's own included", async () => {
   const [code] = pollShapes["vi.waitFor imported from vitest"];

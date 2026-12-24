@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { combinedParts } from "@babojubot/contracts";
 import { ownedTest } from "@babojubot/process/owned-test";
@@ -168,16 +170,18 @@ ownedTest(
     const clock = manualClock();
     const gate = callGate(owner);
     const limitMs = 30;
-    const pgCtlResult = Promise.withResolvers<PgCtlResult>();
-    const pgCtlPromise = awaitedLater(pgCtlResult.promise);
-    let settled = false;
+    const order: string[] = [];
     const running = awaitedLater(
       stopLeftPostgres({
         readPostmaster: () => ({ pid: 123, port: 5432 }),
         pgCtl: async () => "/bin/pg_ctl",
-        runPgCtl: () => {
+        runPgCtl: async (_command, _args, { signal }) => {
           gate.mark();
-          return pgCtlPromise;
+          await once(signal, "abort");
+          // pg_ctl의 끝을 기다리지 않는 구현은 이 읽기보다 먼저 보고한다.
+          await readFile(import.meta.filename);
+          order.push("pg_ctl ended");
+          return { code: null, signal: "SIGKILL", killed: true, stderr: "" };
         },
         alive: () => true,
         note: () => {},
@@ -187,7 +191,7 @@ ownedTest(
         limitMs,
         checkMs: 10,
       }).finally(() => {
-        settled = true;
+        order.push("reported");
       })
     );
     await gate.reached();
@@ -196,14 +200,6 @@ ownedTest(
       "FAKE_TIMER_SET"
     );
     clock.advance(limitMs);
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.strictEqual(settled, false);
-    pgCtlResult.resolve({
-      code: null,
-      signal: "SIGKILL",
-      killed: true,
-      stderr: "",
-    });
     const parts = combinedParts(await rejectionOf(running));
     assert.deepStrictEqual(parts.map(failureFields), [
       {
@@ -213,6 +209,7 @@ ownedTest(
         detail: "leftover embedded Postgres pid 123",
       },
     ]);
+    assert.deepStrictEqual(order, ["pg_ctl ended", "reported"]);
   }
 );
 

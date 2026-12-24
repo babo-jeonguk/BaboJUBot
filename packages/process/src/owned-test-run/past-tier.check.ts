@@ -23,8 +23,6 @@ ownedTestOn(
     owner.own(async () => {
       process.stdout.write("released\n");
     });
-    // 가진 것의 등록이 끝난 뒤에 시계를 옮긴다: 실제 시간에서도 기한은 그 뒤에 닿는다.
-    await new Promise<void>((resolve) => setImmediate(resolve));
     clock.advance(60_000);
     await new Promise<void>(() => {});
   },
@@ -37,7 +35,6 @@ ownedTestOn(
   "quick",
   async () => {
     clock.advance(60_000);
-    await Promise.resolve();
     throw new Error("failed after its tier");
   },
   { lateFailure }

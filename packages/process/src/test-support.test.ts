@@ -132,9 +132,10 @@ describe("manualClock whenOnlyScheduled", () => {
     const seen = awaitedLater(
       clock.whenOnlyScheduled(60).then(() => clock.scheduled())
     );
+    // 이르게 이행했으면 나중에 건 이 관찰보다 먼저 닿아 그때 걸린 타이머를 본다.
+    const both = awaitedLater(clock.whenOnlyScheduled(60, 60));
     clock.advance(5);
-    // 이르게 이행했으면 이 차례에 닿아 그때 걸린 타이머를 본다.
-    await new Promise((turned) => setImmediate(turned));
+    await owner.step("TEST_SUPPORT_SCHEDULED", () => both);
     clock.clearTimeout(request);
     expect(await seen).toEqual([60]);
   });

@@ -450,7 +450,6 @@ export default defineConfig([
     rules: {
       "tests/launch-through-own-child": "error",
       "tests/owned-test-shape": "error",
-      "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
     },
@@ -462,7 +461,6 @@ export default defineConfig([
     plugins: { tests: testRules },
     rules: {
       "tests/launch-through-own-child": "error",
-      "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
     },
@@ -474,7 +472,6 @@ export default defineConfig([
     rules: {
       "tests/launch-through-own-child": "error",
       "tests/owned-test-shape": "error",
-      "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
     },
@@ -485,7 +482,6 @@ export default defineConfig([
     plugins: { tests: testRules },
     rules: {
       "tests/launch-through-own-child": "error",
-      "tests/no-tick-wait": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
     },
@@ -493,7 +489,10 @@ export default defineConfig([
   {
     files: [...testPrograms, ...webSupport],
     plugins: { tests: testRules },
-    rules: { "tests/no-poll-wait": "error" },
+    rules: {
+      "tests/no-tick-wait": "error",
+      "tests/no-poll-wait": "error",
+    },
   },
   {
     // server 시험의 지원 모듈은 이름 있는 관찰을 구현한다.
@@ -503,6 +502,7 @@ export default defineConfig([
     ],
     plugins: { tests: testRules },
     rules: {
+      "tests/no-tick-wait": "error",
       "tests/no-poll-wait": ["error", { implementsObservations: true }],
     },
   },
