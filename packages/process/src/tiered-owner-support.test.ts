@@ -2934,3 +2934,116 @@ it.each([
     expect(late.mock.calls).toEqual(expectedLate);
   }
 );
+
+// 확인 결과는 그 확인이 끝나는 자리에서 한 번 정한다. `advance(1)`이 빠른 획득의 확인 시한을 동기로 거절한 뒤에 그 획득이 끝나 시한 쪽이
+// 경쟁을 이기고, 느린 획득의 확인 시한은 시계를 옮기지 않아 울리지 않는다.
+it("does not release an acquisition that ended only after its confirmation gave up, while the cleanup waited for another, and keeps the folders", async () => {
+  const folder = await made();
+  const { clock, owner, finish } = opened();
+  owner.adopt(folder);
+  const quick = Promise.withResolvers<string>();
+  const slow = Promise.withResolvers<string>();
+  const released = vi.fn<() => void>();
+  const late = awaitedLater(
+    owner.acquire(
+      () => quick.promise,
+      async () => {
+        released();
+      },
+      "the quick start",
+      { cap: 1 }
+    )
+  );
+  const slowStart = awaitedLater(
+    owner.acquire(
+      () => slow.promise,
+      async () => undefined,
+      "the slow start"
+    )
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  clock.advance(1);
+  quick.resolve("the quick resource");
+  expect(await late).toBe("the quick resource");
+  slow.resolve("the slow resource");
+  await expect(cleaning).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "ACQUISITION_END",
+      ms: 1,
+    })
+  );
+  expect(await slowStart).toBe("the slow resource");
+  expect(released).not.toHaveBeenCalled();
+  expect(entryState(folder)).toBe("present");
+});
+
+// 기한이 지난 뒤에 거절한 놓기는 판정할 자리가 없다: 판정이 그 거절을 받아 끝난 것으로 바꾸면 기한 뒤의 실패가 사라진다.
+it("sends a release that fails after its limit to the late failures, without judging it", async () => {
+  const { clock, late, owner, finish, lateArrived } = watched();
+  const started = outer.signal();
+  const failing = Promise.withResolvers<never>();
+  const stopping = awaitedLater(failing.promise);
+  const failure = new Error("the stop failed late");
+  const judged = vi.fn<() => void>();
+  await owner.within(
+    owner.acquire(
+      async () => "the cluster",
+      () => {
+        started.fire();
+        return stopping;
+      },
+      "the cluster",
+      {
+        releaseCap: 1_000,
+        failedRelease: async () => {
+          judged();
+        },
+      }
+    ),
+    "TIERED_ACQUIRED"
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.wait(started.arrived, "TIERED_RELEASE_STARTED");
+  clock.advance(1_000);
+  const caught = await cleaning.then(
+    () => undefined,
+    (rejected: unknown) => rejected
+  );
+  expect(caught).toEqual(
+    failureOf(StageTimeout, { budget: "stage", stage: "RELEASE", ms: 1_000 })
+  );
+  failing.reject(failure);
+  await lateArrived();
+  expect(late.mock.calls).toEqual([
+    [failureOf(LateStageFailure, { cause: sameAs(failure) })],
+  ]);
+  const reported = late.mock.calls[0]?.[0];
+  expect(reported instanceof LateStageFailure && reported.expired).toBe(caught);
+  expect(judged).not.toHaveBeenCalled();
+});
+
+// 본문이 도착 기다림으로 그 실패를 받았어도 정리가 원인과 함께 다시 알린다: 끝난 기다림의 결과를 본문이 받았는지 소유자는 알 수 없다.
+it("fails an arrival wait with the failure of the work it waits on when that work fails first, and reports it at the cleanup", async () => {
+  const { owner, finish } = opened();
+  const failure = new Error("the work failed before the gate");
+  const work = awaitedLater(
+    owner.acquire(
+      async () => {
+        throw failure;
+      },
+      "ends by itself",
+      "the failing work"
+    )
+  );
+  await expect(
+    owner.wait(owner.gate().arrived, "TIERED_ARRIVAL", { unless: work })
+  ).rejects.toBe(failure);
+  await expect(finish("passed")).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "the failing work" },
+      cause: sameAs(failure),
+    })
+  );
+  await expect(work).rejects.toBe(failure);
+});

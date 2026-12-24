@@ -5,6 +5,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { isDisconnect } from "@babojubot/contracts";
 import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { acquireLifelines } from "./lifeline-support.ts";
@@ -55,6 +56,10 @@ declare module "./within-support.ts" {
     TIERED_HELPERS_LIFELINE_CONNECTED: Record<string, never>;
     /** 실제 생명선 프로그램의 연결이 닫히기까지. */
     TIERED_HELPERS_LIFELINE_CLOSED: Record<string, never>;
+    /** 듣는 서버가 시험의 연결을 받기까지. */
+    TIERED_HELPERS_ACCEPTED: Record<string, never>;
+    /** 시험의 클라이언트 연결이 닫히기까지. */
+    TIERED_HELPERS_CLIENT_CLOSED: Record<string, never>;
   }
 }
 
@@ -76,7 +81,7 @@ const socketPath = async () =>
         "s.sock"
       );
 
-it("listens through a tiered owner and closes the server at the owner's cleanup", async () => {
+it("listens through a tiered owner, and its cleanup ends the connections the server took before closing it", async () => {
   const rounds = opened(realMonotonicClock);
   const server = await acquireListener(
     rounds.owner,
@@ -85,8 +90,23 @@ it("listens through a tiered owner and closes the server at the owner's cleanup"
     "a tiered server"
   );
   expect(server.listening).toBe(true);
+  const { port } = server.address() as net.AddressInfo;
+  const accepted = outer.observe(server, "connection");
+  // 클라이언트는 바깥 소유자가 쥔다: 회차의 소유자가 쥐면 듣기의 놓기가 받은 연결을 끊지 않아도 닫혀 보인다.
+  const client = acquireClosable(
+    outer,
+    () => net.connect(port, "127.0.0.1"),
+    "the client"
+  );
+  const closed = outer.observe(client, "close");
+  // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
+  client.on("error", (error) => {
+    if (!isDisconnect(error)) throw error;
+  });
+  await outer.wait(accepted, "TIERED_HELPERS_ACCEPTED");
   await rounds.finish("passed");
   expect(server.listening).toBe(false);
+  await outer.wait(closed, "TIERED_HELPERS_CLIENT_CLOSED");
 });
 
 class DeferredListen extends net.Server {
@@ -536,6 +556,29 @@ describe("a tiered run with a step that confirms its end", () => {
     expect(
       await rounds.owner.rejection(run, "TIERED_HELPERS_RUN_REFUSED")
     ).toBe(failure);
+    await rounds.finish("passed");
+    expect(confirmed).toEqual(["the holder confirmed the end"]);
+  });
+
+  // 동기 던짐은 시험이 그 자리에서 받는다: 끝을 확인하는 단계를 넘겼으면 그 단계가 끝을 정한다.
+  it("lets that step confirm the end of a run that threw before it returned", async () => {
+    const rounds = opened(realMonotonicClock);
+    const confirmed: string[] = [];
+    expect(() =>
+      acquireRun(
+        rounds.owner,
+        () => {
+          throw failure;
+        },
+        "the run",
+        {
+          endMs: stageTierMs.step,
+          endConfirmedBy: async () => {
+            confirmed.push("the holder confirmed the end");
+          },
+        }
+      )
+    ).toThrow(sameAs(failure));
     await rounds.finish("passed");
     expect(confirmed).toEqual(["the holder confirmed the end"]);
   });
