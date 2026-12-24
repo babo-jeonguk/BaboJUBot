@@ -765,8 +765,6 @@ describe("a tiered run with a step that confirms its end", () => {
 });
 
 describe("a tiered tree run that did not end as it should", () => {
-  /** 이 시험들이 실행에 주는 상한(멈춘 프로그램은 이 상한에 끈다). */
-  const runLimitMs = 2_000;
   /** 출력 상한 시험이 주는 출력 상한(프로그램은 이보다 많이 쓴다). */
   const smallOutputBytes = 1_024;
   const launch = (
@@ -776,7 +774,7 @@ describe("a tiered tree run that did not end as it should", () => {
     args: [],
     cwd: process.cwd(),
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
-    limitMs: runLimitMs,
+    limitMs: stageTierMs.step,
   });
 
   it("fails with the reason when the program could not start", async () => {
@@ -807,15 +805,26 @@ describe("a tiered tree run that did not end as it should", () => {
     await rounds.finish("passed");
   });
 
+  // 상한은 받은 시계로 잰다: 프로그램이 글을 쓴 뒤 연결한 것을 보고 시계를 상한만큼 옮긴다.
   it("fails with the reason when the run reached its limit and was stopped", async () => {
+    const lifelines = await acquireLifelines(outer);
+    const clock = manualClock();
     const rounds = opened(realMonotonicClock);
-    await expect(
+    const running = awaitedLater(
       ownedTreeRun(
         rounds.owner,
-        launch('process.stderr.write("stuck"); setInterval(() => {}, 1_000);'),
+        {
+          ...launch(
+            `process.stderr.write("stuck", () => ${lifelines.hold("stuck")}); setInterval(() => {}, 1_000);`
+          ),
+          clock,
+        },
         "the tool run"
       )
-    ).rejects.toEqual(
+    );
+    await lifelines.connected("stuck");
+    clock.advance(stageTierMs.step);
+    await expect(running).rejects.toEqual(
       failureOf(TreeRunFailure, {
         detail: {
           code: "STOPPED",

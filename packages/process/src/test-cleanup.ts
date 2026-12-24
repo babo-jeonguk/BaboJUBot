@@ -9,6 +9,7 @@ import { kill } from "node:process";
 import { hasErrorCode } from "@babojubot/contracts";
 import type { TieredLifelineWatch } from "./lifeline-support.ts";
 import type { Acquiring } from "./acquire-types.ts";
+import type { Clock } from "./clock.ts";
 import { arrivalsFor } from "./lifeline-arrivals.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 import { removeFolder } from "./remove-folder.ts";
@@ -349,6 +350,8 @@ export const ownedTreeRunEndMs = reportAfter(treeRunEndMs);
 type TreeRunLaunch = Omit<TreeLaunch, "stdio"> & {
   limitMs: number;
   maxOutputBytes?: number;
+  /** 실행의 상한을 재는 시계(기본 실제 시계). */
+  clock?: Clock;
 };
 type TreeRunResult = {
   code: number | null;
