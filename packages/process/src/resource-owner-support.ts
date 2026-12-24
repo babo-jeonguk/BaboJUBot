@@ -30,12 +30,25 @@ const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   typeof (value as { then?: unknown }).then === "function";
 
 /**
- * 질의 builder처럼 `then`을 부를 때마다 일을 다시 하는 값은 여기서 한 번만 따라 Promise로 바꾼다. 소유자와 부른 쪽이 각자
- * 기다려도 일은 한 번만 돈다.
+ * 비동기 시작의 `then`을 한 번만 불러 그 획득만의 Promise를 만든다: 같은 Promise를 두 번 맡겨도 획득은 저마다고, `then`마다 일을 다시
+ * 하는 값(질의 builder)도 일은 한 번만 돈다. 결과는 시작이 끝난 그 차례에 넘긴다: 시작의 Promise를 쥔 쪽보다 소유자가 먼저 안다.
  */
-const adoptedOnce = <R>(started: R): R =>
-  isThenable(started) && !(started instanceof Promise)
-    ? (Promise.resolve(started) as R)
+const adoptedOnce = <R>(
+  started: R,
+  got: (value: unknown) => void,
+  refused: (failure: unknown) => void
+): R =>
+  isThenable(started)
+    ? (Promise.resolve(started).then(
+        (value) => {
+          got(value);
+          return value;
+        },
+        (failure: unknown) => {
+          refused(failure);
+          throw failure;
+        }
+      ) as R)
     : started;
 
 type ReleaseFunction = (
@@ -507,10 +520,18 @@ export function ownerCore(
       what,
       options
     );
+    // 받자마자 그 값으로 끝을 청하거나 다음 것을 얻어도 그것을 보게, 얻은 값과 결과를 함께 단다.
+    const got = (value: unknown) => {
+      settle({ acquired: true, value });
+      if (typeof value === "object" && value !== null)
+        byValue.set(value, entry);
+    };
     let started: R;
     try {
       started = adoptedOnce(
-        rounds.run(owning, () => start(entry.controller.signal))
+        rounds.run(owning, () => start(entry.controller.signal)),
+        got,
+        (failure) => settle({ acquired: false, failure })
       );
     } catch (error) {
       // 동기로 던진 시작은 부른 쪽이 그 자리에서 받는다(묶거나 버릴 Promise가 없다). 결과도 그 자리에서 단다.
@@ -520,22 +541,8 @@ export function ownerCore(
       throw error;
     }
     acquired.resolve(Promise.resolve(started));
-    if (started instanceof Promise) {
-      byStarted.set(started, entry);
-      // 얻은 값과 결과는 시작이 이행한 그 차례에 단다(부른 쪽이 받기 전에): 받자마자 그 값으로 끝을 청하거나 다음 것을 얻어도 그것을 본다.
-      started.then(
-        (value: unknown) => {
-          settle({ acquired: true, value });
-          if (typeof value === "object" && value !== null)
-            byValue.set(value, entry);
-        },
-        (failure: unknown) => settle({ acquired: false, failure })
-      );
-    } else {
-      settle({ acquired: true, value: started });
-      if (typeof started === "object" && started !== null)
-        byValue.set(started, entry);
-    }
+    if (started instanceof Promise) byStarted.set(started, entry);
+    else got(started);
     // 시험에는 이 Promise가 아니라 획득의 표를 준다(`tieredRoundsOn`). 이 소유자의 획득인지는 `byStarted`가 가린다.
     return started;
   }

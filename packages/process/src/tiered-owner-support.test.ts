@@ -1856,6 +1856,127 @@ it("gives each asynchronous acquisition its own frozen value that is not a promi
   await finish("passed");
 });
 
+const notAcquired = failureOf(TestResourceMisuse, {
+  detail: { code: "NOT_ACQUISITION", what: "TIERED_ACQUIRED" },
+});
+const notEndable = failureOf(TestResourceMisuse, {
+  detail: { code: "END_NOT_ACQUISITION" },
+});
+
+it("refuses the acquisition of another owner that started with the same promise, and lets it be observed", async () => {
+  const one = opened();
+  const other = opened();
+  const starting = awaitedLater(Promise.resolve({ name: "a server" }));
+  const releases: string[] = [];
+  const acquiredBy = ({ owner }: typeof one, releasedBy: string) =>
+    owner.acquire(
+      () => starting,
+      async ({ name }) => {
+        releases.push(`${releasedBy}: ${name}`);
+      },
+      "the shared start"
+    );
+  const acquired = acquiredBy(one, "one");
+  acquiredBy(other, "other");
+  await expect(other.owner.within(acquired, "TIERED_ACQUIRED")).rejects.toEqual(
+    notAcquired
+  );
+  await expect(
+    other.owner.rejection(acquired, "TIERED_ACQUIRED")
+  ).rejects.toEqual(notAcquired);
+  await expect(
+    other.owner.wait(other.owner.signal().arrived, "TIERED_ACQUIRED", {
+      unless: acquired,
+    })
+  ).rejects.toEqual(notAcquired);
+  await expect(other.owner.end(acquired)).rejects.toEqual(notEndable);
+  expect(
+    await other.owner.wait(
+      other.owner.observe(acquired, "the other owner's start"),
+      "TIERED_ARRIVAL"
+    )
+  ).toEqual({ name: "a server" });
+  expect(releases).toEqual([]);
+  await other.finish("passed");
+  await one.finish("passed");
+  expect(releases).toEqual(["other: a server", "one: a server"]);
+});
+
+it("ends two acquisitions of one promise each by its own release", async () => {
+  const { owner, finish } = opened();
+  const starting = awaitedLater(Promise.resolve({ name: "a server" }));
+  const releases: string[] = [];
+  const [first] = ["first", "second"].map((which) =>
+    owner.acquire(
+      () => starting,
+      async ({ name }) => {
+        releases.push(`${which}: ${name}`);
+      },
+      which
+    )
+  );
+  await owner.end(first!);
+  expect(releases).toEqual(["first: a server"]);
+  await finish("passed");
+  expect(releases).toEqual(["first: a server", "second: a server"]);
+});
+
+it("takes the refusal of one of two acquisitions of one promise, and its cleanup reports the other", async () => {
+  const { owner, finish } = opened();
+  const failure = new Error("the start failed");
+  const starting = awaitedLater(Promise.reject(failure));
+  const [first] = ["first", "second"].map((which) =>
+    owner.acquire(() => starting, "ends by itself", which)
+  );
+  expect(await owner.rejection(first!, "TIERED_ACQUIRED")).toBe(failure);
+  await expect(finish("passed")).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "second" },
+      cause: sameAs(failure),
+    })
+  );
+});
+
+it("does not take an earlier round's acquisition as its own when the next round starts with the same promise", async () => {
+  const rounds = testedRoundsOn(outer, manualClock(), "quick");
+  const starting = awaitedLater(Promise.resolve("started"));
+  const acquired = () =>
+    rounds.owner.acquire(() => starting, "ends by itself", "a start");
+  const earlier = acquired();
+  await rounds.finish("passed");
+  rounds.open();
+  acquired();
+  await expect(rounds.owner.within(earlier, "TIERED_ACQUIRED")).rejects.toEqual(
+    notAcquired
+  );
+  await rounds.finish("passed");
+});
+
+it("refuses to end the promise an acquisition started with, and releases what it gave once", async () => {
+  const { owner, finish } = opened();
+  const starting = Promise.withResolvers<{ name: string }>();
+  const server = { name: "a server" };
+  const release = vi.fn(async (_: { name: string }) => undefined);
+  owner.acquire(() => starting.promise, release, "the server");
+  await expect(owner.end(starting.promise)).rejects.toEqual(notEndable);
+  expect(release).not.toHaveBeenCalled();
+  starting.resolve(server);
+  await finish("passed");
+  expect(release.mock.calls.map(([value]) => value)).toEqual([server]);
+});
+
+// 제품은 시작의 Promise를 그대로 쥔다(`callArming`의 `acquire`). 그쪽이 먼저 이어 가도 소유자는 이미 값을 등록했다.
+it("ends the value that whoever holds the starting promise has just received", async () => {
+  const { owner, finish } = opened();
+  const starting = awaitedLater(Promise.resolve({ name: "a server" }));
+  const release = vi.fn(async (_: { name: string }) => undefined);
+  owner.acquire(() => starting, release, "the server");
+  await owner.end(await starting);
+  expect(release).toHaveBeenCalledTimes(1);
+  await finish("passed");
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
 it("lets another owner see the failure of an acquisition, which its own cleanup still reports", async () => {
   const { owner, finish } = opened();
   const failure = new Error("the start failed");
