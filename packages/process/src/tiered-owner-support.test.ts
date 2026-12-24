@@ -2945,6 +2945,8 @@ it.each([
 // 경쟁을 이기고, 느린 획득의 확인 시한은 시계를 옮기지 않아 울리지 않는다.
 it("does not release an acquisition that ended only after its confirmation gave up, while the cleanup waited for another, and keeps the folders", async () => {
   const folder = await made();
+  // 늦은 폴더는 바깥 소유자가 먼저 만든 폴더 안에만 생겨, 본문이 그 전에 실패해도 바깥 정리가 함께 지운다.
+  const parent = await made();
   const { clock, owner, finish } = opened();
   owner.adopt(folder);
   const quick = Promise.withResolvers<string>();
@@ -2965,7 +2967,7 @@ it("does not release an acquisition that ended only after its confirmation gave 
     owner.acquire(
       async () => {
         await making.promise;
-        return mkdtemp(path.join(tmpdir(), "tiered-owner-late-"));
+        return mkdtemp(path.join(parent, "late-"));
       },
       "remove folder",
       "the late folder",
@@ -2985,9 +2987,7 @@ it("does not release an acquisition that ended only after its confirmation gave 
   quick.resolve("the quick resource");
   expect(await late).toBe("the quick resource");
   making.resolve();
-  // 정리가 남긴 폴더는 바깥 소유자가 넘겨받아 지운다.
   const madeLate = await outer.wait(lateFolder, "TIERED_LATE_FOLDER");
-  outer.adopt(madeLate);
   slow.resolve("the slow resource");
   const unconfirmed = failureOf(StageTimeout, {
     budget: "stage",
