@@ -109,22 +109,15 @@ async function cleanedUpWith(owner, dispose, options = {}) {
     },
   };
   // 정리의 단계 상한이 harness 지우기의 진짜 끝까지 덮는다: 상한에서 보고받은 지우기도 끝을 본 뒤에야 정리가 끝난다.
-  const cleanup = await owner.within(
-    owner.acquire(
-      async () => {
-        const scene = await cleanupScene({
-          server,
-          harnessDir,
-          marker: options.marker ?? `chaos-cleanup-test-${randomUUID()}`,
-        });
-        await scene.harnessRemoval;
-        return scene.cleanup;
-      },
-      "ends by itself",
-      "the scene cleanup"
-    ),
-    "CHAOS_RUN_SCENE_CLEANED_UP"
-  );
+  const cleanup = await owner.step("CHAOS_RUN_SCENE_CLEANED_UP", async () => {
+    const scene = await cleanupScene({
+      server,
+      harnessDir,
+      marker: options.marker ?? `chaos-cleanup-test-${randomUUID()}`,
+    });
+    await scene.harnessRemoval;
+    return scene.cleanup;
+  });
   assert.equal(disposed, 1);
   return { cleanup, harnessDir };
 }
@@ -699,21 +692,15 @@ ownedTest(
       "SCRIPT_TEST_FOLDER"
     );
     const startedAt = limits.cleanupMs + limits.minSceneMs - 1 - limits.totalMs;
-    const { summary } = await owner.within(
-      owner.acquire(
-        () =>
-          runChaos({
-            launch: { scenes: ["C1"], maxLiveRuns: 1 },
-            connection: "fake",
-            scenes: [{ id: "C1", title: "a late scene", minLiveRuns: 0 }],
-            timers: manualClock(),
-            startedAt,
-            root,
-          }),
-        "ends by itself",
-        "the chaos run"
-      ),
-      "CHAOS_RUN_ENDED"
+    const { summary } = await owner.step("CHAOS_RUN_ENDED", () =>
+      runChaos({
+        launch: { scenes: ["C1"], maxLiveRuns: 1 },
+        connection: "fake",
+        scenes: [{ id: "C1", title: "a late scene", minLiveRuns: 0 }],
+        timers: manualClock(),
+        startedAt,
+        root,
+      })
     );
     assert.deepEqual(summary, {
       outcome: "incomplete",

@@ -73,7 +73,7 @@ it.each([providers[0]!, providers[2]!, providers[3]!])(
 
 it.each(providers)(
   "runs a planned $name call without reading the request after planning",
-  async ({ name, create }) => {
+  async ({ create }) => {
     const adapter = await adapterOf(create);
     const watched = requestReadsAfterPlan({
       ...request(),
@@ -81,17 +81,11 @@ it.each(providers)(
     });
     const plan = planOf(adapter, watched.proxy);
     watched.planned();
-    const result = await folders.within(
-      folders.acquire(
-        () =>
-          plan.run({
-            signal: new AbortController().signal,
-            emit: async () => {},
-          }),
-        "ends by itself",
-        `a planned ${name} call`
-      ),
-      "PROVIDER_PLAN_RUN"
+    const result = await folders.step("PROVIDER_PLAN_RUN", () =>
+      plan.run({
+        signal: new AbortController().signal,
+        emit: async () => {},
+      })
     );
     expect(watched.reads).toEqual([]);
     expect(result).toMatchObject({

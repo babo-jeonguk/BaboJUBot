@@ -173,20 +173,16 @@ export async function leftoverContainers(
   );
   const listed = (owner: string) =>
     separateCleanup(folders, `the containers labelled ${owner}`, async () => {
-      const result = await folders.within(
-        folders.acquire(
-          (signal: AbortSignal) =>
-            runDocker(
-              settings,
-              ["ps", "-aq", "--filter", `label=babojubot.owner=${owner}`],
-              dockerCommandLimitMs,
-              signal
-            ),
-          "ends by itself",
-          `the list of ${owner}`,
-          { cap: dockerCommandEndMs(), cancel: { endMs: probeEndMs } }
-        ),
-        "LEFTOVER_CONTAINER_LIST"
+      const result = await folders.step(
+        "LEFTOVER_CONTAINER_LIST",
+        (signal) =>
+          runDocker(
+            settings,
+            ["ps", "-aq", "--filter", `label=babojubot.owner=${owner}`],
+            dockerCommandLimitMs,
+            signal
+          ),
+        { cap: dockerCommandEndMs(), cancel: { endMs: probeEndMs } }
       );
       if (result.code !== 0)
         throw new LeftoverContainerFailure({

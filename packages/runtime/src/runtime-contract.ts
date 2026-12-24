@@ -588,37 +588,22 @@ export function describeRuntimeContract(
             code: "NO_CALL_LIMIT",
             call: "steer",
           });
-        const steer = (what: string, runId: string, body: string) =>
-          resources.within(
-            resources.acquire(
-              () =>
-                steerRun({
-                  runId,
-                  messageId: crypto.randomUUID(),
-                  conversationId: crypto.randomUUID(),
-                  body,
-                }),
-              "ends by itself",
-              what,
-              { cap: stageTierMs.step }
-            ),
-            "CONTRACT_STEER"
+        const steer = (runId: string, body: string) =>
+          resources.step("CONTRACT_STEER", () =>
+            steerRun({
+              runId,
+              messageId: crypto.randomUUID(),
+              conversationId: crypto.randomUUID(),
+              body,
+            })
           );
         const body = `끼워 넣는 말 ${crypto.randomUUID().slice(0, 8)}`;
         await resources.wait(hold.firstHeld.arrived, "CONTRACT_ACTIVITY_HELD", {
           cap: launchCap,
           unless: attempt.result,
         });
-        expect(
-          await steer("a steer for an unknown run", crypto.randomUUID(), body)
-        ).toBe("rejected");
-        expect(
-          await steer(
-            "the steer, decided without waiting for an activity to be recorded",
-            attempt.runId,
-            body
-          )
-        ).toBe("accepted");
+        expect(await steer(crypto.randomUUID(), body)).toBe("rejected");
+        expect(await steer(attempt.runId, body)).toBe("accepted");
         // 끼워 넣기가 결정된 때 붙잡힌 활동의 `emit`은 아직 돌아오지 않았다.
         expect(hold.held.length).toBeGreaterThan(0);
         expect(hold.held.filter((entry) => entry.released)).toEqual([]);
@@ -629,9 +614,7 @@ export function describeRuntimeContract(
         expect(steers.took({ result, messages: attempt.messages }, body)).toBe(
           true
         );
-        expect(
-          await steer("a steer for a returned run", attempt.runId, "늦은 말")
-        ).toBe("rejected");
+        expect(await steer(attempt.runId, "늦은 말")).toBe("rejected");
         await expectSettled(env, attempt, result);
       });
 
@@ -648,20 +631,13 @@ export function describeRuntimeContract(
         owner,
         "the check of the readiness check after it returned"
       );
-      const result = await resources.within(
-        resources.acquire(
-          (stop) =>
-            runAs(owner, () =>
-              adapter.checkReadiness(AbortSignal.any([controller.signal, stop]))
-            ).finally(() => owner.markReturned()),
-          "ends by itself",
-          "a readiness check",
-          {
-            cap: launchCap,
-            cancel: { endMs: callLimits.checkReadiness },
-          }
-        ),
-        "PROVIDER_READINESS"
+      const result = await resources.step(
+        "PROVIDER_READINESS",
+        (stop) =>
+          runAs(owner, () =>
+            adapter.checkReadiness(AbortSignal.any([controller.signal, stop]))
+          ).finally(() => owner.markReturned()),
+        { cap: launchCap, cancel: { endMs: callLimits.checkReadiness } }
       );
       expect(settleProblems(owner)).toEqual([]);
       expect(

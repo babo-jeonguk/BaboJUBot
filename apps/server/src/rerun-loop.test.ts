@@ -1,4 +1,9 @@
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  neverAborted,
+  ownedSpy,
+  testFolders,
+} from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeClock, outcomeAfterDrain } from "../test/support.ts";
 import { AsyncCallbackError, RerunLoop, RerunLoops } from "./rerun-loop.ts";
@@ -18,35 +23,22 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "quick" });
 
-/** 시험이 여는 문. 본문이 열기 전에 실패해도 정리가 시작될 때 열려, 붙잡힌 회차가 스스로 끝난다. */
-function gate() {
-  const opened = Promise.withResolvers<void>();
-  owner.atClose(() => opened.resolve());
-  return opened;
-}
-
 function heldChecks() {
   const log: string[] = [];
-  const gates = new Map<
-    number,
-    {
-      entered: ReturnType<typeof owner.signal>;
-      done: ReturnType<typeof gate>;
-    }
-  >();
+  const gates = new Map<number, ReturnType<typeof owner.gate>>();
+  const failing = new Map<number, unknown>();
   const of = (n: number) => {
     let found = gates.get(n);
-    if (!found)
-      gates.set(n, (found = { entered: owner.signal(), done: gate() }));
+    if (!found) gates.set(n, (found = owner.gate()));
     return found;
   };
   let passes = 0;
   const check = async () => {
     const n = ++passes;
     log.push(`start ${n}`);
-    of(n).entered.fire();
     try {
-      await of(n).done.promise;
+      await of(n).wait(neverAborted);
+      if (failing.has(n)) throw failing.get(n);
     } finally {
       log.push(`end ${n}`);
     }
@@ -55,10 +47,12 @@ function heldChecks() {
     log,
     check,
     passes: () => passes,
-    entered: (n: number) =>
-      owner.wait(of(n).entered.arrived, "RERUN_PASS_ENTERED"),
-    finish: (n: number) => of(n).done.resolve(),
-    fail: (n: number, error: unknown) => of(n).done.reject(error),
+    entered: (n: number) => owner.wait(of(n).arrived, "RERUN_PASS_ENTERED"),
+    finish: (n: number) => of(n).open(),
+    fail: (n: number, error: unknown) => {
+      failing.set(n, error);
+      of(n).open();
+    },
   };
 }
 
@@ -711,18 +705,16 @@ describe("RerunLoops", () => {
 
   it("waits for every key, including one requested by another key's pass", async () => {
     const order: string[] = [];
-    const aDone = gate();
-    const bEntered = owner.signal();
-    const bDone = gate();
+    const aDone = owner.gate();
+    const bDone = owner.gate();
     const loops: RerunLoops = new RerunLoops(async (key) => {
       order.push(`start ${key}`);
       if (key === "a") {
-        await aDone.promise;
+        await aDone.wait(neverAborted);
         // 기다리기를 시작한 뒤에 다른 키가 생긴다(dispatcher의 자리 촉진처럼).
         loops.request("b");
       } else {
-        bEntered.fire();
-        await bDone.promise;
+        await bDone.wait(neverAborted);
       }
       order.push(`end ${key}`);
     }, failures().onError);
@@ -732,10 +724,10 @@ describe("RerunLoops", () => {
       loops.settledAll().then(() => order.push("settled")),
       "the loops to settle"
     );
-    aDone.resolve();
-    await owner.wait(bEntered.arrived, "RERUN_PASS_ENTERED");
+    aDone.open();
+    await owner.wait(bDone.arrived, "RERUN_PASS_ENTERED");
     await vi.runAllTimersAsync();
-    bDone.resolve();
+    bDone.open();
     await owner.wait(settled, "RERUN_SETTLED");
 
     expect(order).toEqual(["start a", "start b", "end a", "end b", "settled"]);

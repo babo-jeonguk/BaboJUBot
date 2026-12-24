@@ -14,7 +14,8 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { hasErrorCode, type ArtifactFileRead } from "@babojubot/contracts";
-import { commandEndMs, runCommand } from "@babojubot/process";
+import { runCommand } from "@babojubot/process";
+import { insideStepMs } from "@babojubot/process/test-tiers";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import {
   probeEnvironment,
@@ -1257,8 +1258,6 @@ const deny = async (target: string, folder: boolean) => {
   ]);
   return denial(set, set.ok ? await run("icacls", [target]) : undefined);
 };
-/** 권한을 되돌리는 명령의 한도: 그 한도와 끝(`commandEndMs`)이 놓기 단계(`stageTierMs.step`) 안에 든다. */
-const restoreCommandMs = stageTierMs.step - commandEndMs;
 type RestoreDetail = {
   code: "RESTORE_FAILED";
   command: string;
@@ -1287,7 +1286,7 @@ const allow = async (target: string, folder: boolean) => {
   if (!windows) return chmod(target, folder ? 0o755 : 0o644);
   const args = [target, "/remove:d", "*S-1-1-0"];
   const result = await runCommand("icacls", args, {
-    limitMs: restoreCommandMs,
+    limitMs: insideStepMs,
     maxOutputBytes: 64 * 1024,
   });
   if (result.code !== 0)

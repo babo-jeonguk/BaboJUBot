@@ -355,10 +355,7 @@ describe("folderRemoval", () => {
     );
     order.push("reported");
     removing.resolve();
-    await owner.within(
-      owner.acquire(() => ended, "ends by itself", "the stuck folder's end"),
-      "TEST_CLEANUP_REMOVAL_ENDED"
-    );
+    await owner.step("TEST_CLEANUP_REMOVAL_ENDED", () => ended);
     expect(order).toEqual(["reported", "removal ended"]);
     expect(received).toEqual(removedWith("/the/stuck/folder"));
   });
@@ -417,14 +414,7 @@ describe("folderRemoval", () => {
         "TEST_CLEANUP_REMOVE_FOLDER"
       )
     ).toBe(refused);
-    await owner.within(
-      owner.acquire(
-        () => removal.ended,
-        "ends by itself",
-        "the refused folder's end"
-      ),
-      "TEST_CLEANUP_REMOVAL_ENDED"
-    );
+    await owner.step("TEST_CLEANUP_REMOVAL_ENDED", () => removal.ended);
     expect(received).toEqual(removedWith("/the/refused/folder"));
   });
 });
