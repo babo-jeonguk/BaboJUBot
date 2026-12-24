@@ -212,7 +212,9 @@ export function openJsonRpcConnection({
   /** 새 요청을 받지 않게 된 첫 까닭. */
   let closedBy: ClosedBy | undefined;
   const reported = new Set<string>();
-  const dropped = (fault: FrameFault | "unsupported_request") => {
+  const dropped = (
+    fault: FrameFault | "unsupported_request" | "unexpected_answer"
+  ) => {
     if (reported.has(fault)) return;
     reported.add(fault);
     console.warn(
@@ -248,7 +250,11 @@ export function openJsonRpcConnection({
   };
   const settle = (id: number, outcome: Outcome) => {
     const waiter = take(id);
-    if (!waiter) return;
+    if (!waiter) {
+      // 닫으면서 끝낸 요청의 답은 뒤늦게 올 수 있다.
+      if (closedBy === undefined) dropped("unexpected_answer");
+      return;
+    }
     switch (outcome.kind) {
       case "result":
         return waiter.resolve(outcome.value);
@@ -257,7 +263,8 @@ export function openJsonRpcConnection({
     }
   };
   const answerPeer = (id: number | string, message: PeerMessage) => {
-    if (!onRequest || closedBy !== undefined) return;
+    if (closedBy !== undefined) return;
+    if (!onRequest) return dropped("unsupported_request");
     const result = onRequest(message);
     if (result) return void write({ id, result });
     // 처리하지 않는 요청을 열어 두면 상대의 턴이 끝나지 않는다.

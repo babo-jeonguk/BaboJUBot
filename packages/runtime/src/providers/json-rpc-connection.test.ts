@@ -330,8 +330,15 @@ describe("what a connection says about its program", () => {
 
   it("names each kind of unused frame once per connection", async () => {
     const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
-    const { says } = open("2.0", { onRequest: () => undefined });
+    const { says, asks } = open("2.0", { onRequest: () => undefined });
+    const answered = asks("answered");
+    await says({ id: 1, result: {} });
+    await answered.outcome;
+    expect(warned).not.toHaveBeenCalled();
     const unused = [
+      // 이미 답을 받은 요청과 보낸 적 없는 요청의 답이다.
+      { id: 1, result: {} },
+      { id: 99, error: { code: 1, message: "no" } },
       { method: "note", jsonrpc: "1.0" },
       { method: "note", error: {} },
       { id: 7, method: "session/update" },
@@ -340,6 +347,7 @@ describe("what a connection says about its program", () => {
     await says(...unused, ...unused);
     expect(warned.mock.calls).toEqual(
       [
+        "unexpected_answer",
         "bad_header",
         "mixed_direction",
         "unsupported_request",
@@ -362,15 +370,22 @@ describe("what a connection says about its program", () => {
     ]);
   });
 
-  it("leaves requests unanswered when nothing here takes them", async () => {
+  it("leaves requests unanswered when nothing here takes them, and says so", async () => {
+    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
     const { program, says } = open("omitted");
     await says({ id: 1, method: "server/ask" });
     expect(program.received).toEqual([]);
+    expect(warned.mock.calls).toEqual([
+      [
+        "[provider] a message from the program was not used (unsupported_request)",
+      ],
+    ]);
   });
 });
 
 describe("closing a connection", () => {
   it("ends every waiting request before the program ends, and no late answer changes why", async () => {
+    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
     const asked: PeerMessage[] = [];
     const { connection, program, notified, says, asks } = open("2.0", {
       onRequest: (message) => {
@@ -399,6 +414,10 @@ describe("closing a connection", () => {
     );
     expect(asked).toEqual([]);
     expect(notified).toEqual([{ method: "note", params: { late: true } }]);
+    // 닫은 뒤에 온 제대로 된 답과 요청은 예상한 일이라 남기지 않는다.
+    expect(warned.mock.calls).toEqual([
+      ["[provider] a message from the program was not used (bad_answer)"],
+    ]);
     expect(await asks("after").outcome).toEqual(closed);
     expect(connection.notify("after")).toBe(false);
     expect(program.received.map((frame) => frame.method)).toEqual([
