@@ -20,6 +20,8 @@ import { accessShapes } from "./lint-access-shapes.mjs";
 import {
   diagnostic,
   lintIdentifiers,
+  LintParseFailure,
+  refuseUnparsed,
   restricted,
   ruleLinter,
   times,
@@ -396,9 +398,7 @@ test("every directive comment ESLint reads is reported in every code area, and o
           { filePath: place }
         );
         assert.ok(result, `${place}: no lint result`);
-        const fatal = result.messages.filter((m) => m.fatal);
-        if (fatal.length)
-          throw new Error(`${place}: parsing failed: ${fatal[0]?.message}`);
+        refuseUnparsed(place, result.messages);
         const messages = result.messages.map(({ ruleId, messageId }) => ({
           ruleId,
           messageId,
@@ -5499,6 +5499,37 @@ test("the monkey-patch rule judges the node:test files of the scripts and the ag
       [diagnostic("tests/no-monkey-patch", "nodeMock")],
       place
     );
+});
+
+test("a sample lint cannot parse fails with the file, the place and the parser's message", async () => {
+  const unparsed = (failure) => {
+    assert.ok(failure instanceof LintParseFailure, String(failure));
+    const { filePath, line, column, original } = failure;
+    return { filePath, line, column, fatal: original.fatal };
+  };
+  await assert.rejects(
+    lint("const = 1;\n", "scripts/lint-sample.mjs", ["no-undef"]),
+    (failure) => {
+      assert.deepEqual(unparsed(failure), {
+        filePath: "scripts/lint-sample.mjs",
+        line: 1,
+        column: 6,
+        fatal: true,
+      });
+      return true;
+    }
+  );
+  // 프로젝트에 들지 않은 파일의 실패는 줄이 없다.
+  const outside = "packages/core/src/lint-sample-outside.ts";
+  await assert.rejects(lint("export const a = 1;\n", outside), (failure) => {
+    assert.deepEqual(unparsed(failure), {
+      filePath: outside,
+      line: undefined,
+      column: undefined,
+      fatal: true,
+    });
+    return true;
+  });
 });
 
 // 형으로 판정하는 규칙은 형 정보 없이 돌면 판정하지 않고 통과시키는 대신 멈춘다. 자리는 그 규칙이 걸리는 디스크의 시험 파일이다.

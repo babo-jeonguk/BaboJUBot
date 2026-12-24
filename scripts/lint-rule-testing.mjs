@@ -25,6 +25,25 @@ async function configuredRules(repository) {
   return rules;
 }
 
+/** 규칙이 돌지 않은 검사다: "잡지 않음"으로 읽히지 않게 멈춘다. 줄은 parser가 알릴 때만 있다. */
+export class LintParseFailure extends Error {
+  /** @param {string} filePath @param {import("eslint").Linter.LintMessage} original */
+  constructor(filePath, original) {
+    super(`${filePath}: parsing failed: ${original.message}`);
+    this.name = "LintParseFailure";
+    this.filePath = filePath;
+    this.line = original.line;
+    this.column = original.column;
+    this.original = original;
+  }
+}
+
+/** @param {string} filePath @param {readonly import("eslint").Linter.LintMessage[]} messages */
+export function refuseUnparsed(filePath, messages) {
+  const fatal = messages.find((message) => message.fatal);
+  if (fatal) throw new LintParseFailure(filePath, fatal);
+}
+
 export const diagnostic = (ruleId, messageId) => ({ ruleId, messageId });
 
 /** no-restricted-syntax는 항목마다 messageId가 같아 설정 묶음의 message로 진단을 가린다. */
@@ -86,9 +105,7 @@ export function ruleLinter(repository) {
   return async function lint(code, filePath, rules) {
     const eslint = rules ? await linterFor(rules) : everything;
     const [result] = await eslint.lintText(code, { filePath });
-    const fatal = result.messages.filter((m) => m.fatal);
-    if (fatal.length)
-      throw new Error(`${filePath}: parsing failed: ${fatal[0].message}`);
+    refuseUnparsed(filePath, result.messages);
     return rules
       ? result.messages.filter((m) => rules.includes(m.ruleId))
       : result.messages;
