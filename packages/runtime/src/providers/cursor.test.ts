@@ -1206,6 +1206,23 @@ describe("Cursor ACP model discovery", () => {
     ]);
   });
 
+  it("reports an abort error, not the folder it cannot make, when already cancelled", async () => {
+    const root = await folders.within(
+      folders.make("cursor-models-cancelled-"),
+      "CURSOR_FOLDER"
+    );
+    const dataDir = path.join(root, "a-file");
+    await folders.step("CURSOR_IO", () => writeFile(dataDir, ""));
+    const provider = createCursorProvider({
+      dataDir,
+      id: "cursor-cancelled",
+      command: [path.join(root, "never-started")],
+    });
+    expect(
+      await refusal(required(provider, "listModels")(AbortSignal.abort()))
+    ).toEqual(failureOf(ModelListFailure, { code: "ABORTED" }));
+  });
+
   it("reports an abort error when cancelled in flight or after receiving models during cleanup", async () => {
     const inFlightRoot = await folders.within(
       folders.make("cursor-models-abort-inflight-"),

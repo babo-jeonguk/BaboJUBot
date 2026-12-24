@@ -357,6 +357,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     login: { command, args: ["login"], env: environment() },
     models: [],
     async listModels(signal) {
+      refuseCancelled("Codex", signal);
       const { status } = await readiness(signal);
       refuseCancelled("Codex", signal);
       switch (status) {

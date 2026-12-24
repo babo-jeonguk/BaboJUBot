@@ -14,7 +14,7 @@ import {
 } from "./json-rpc-connection.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { probeTimeoutMs, startupLimitMs } from "./process.ts";
-import { readModelList } from "./read-model-list.ts";
+import { readModelList, refuseCancelled } from "./read-model-list.ts";
 import { record } from "./record.ts";
 
 const jsonRpcInvalidParams = -32602;
@@ -462,6 +462,7 @@ export async function probeAcpModels(
   options: AcpModelProbeOptions,
   signal: AbortSignal
 ): Promise<ModelOption[]> {
+  refuseCancelled(options.logName, signal);
   const clock = options.clock ?? realClock;
   const left = remainingOf(clock, probeTimeoutMs);
   const folders = connectionFolders(options.dataDir, options.connectionId);

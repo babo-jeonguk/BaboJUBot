@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -698,6 +698,29 @@ describe("one app-server connection per call", () => {
           "CODEX_LIST_MODELS"
         )
       ).toEqual(failureOf(ModelListFailure, { code: "NOT_READY" }));
+    });
+
+    it("prepares nothing and starts no program when already cancelled", async () => {
+      const root = await folders.within(
+        folders.make("codex-cancelled-"),
+        "CODEX_FOLDER"
+      );
+      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const provider = createCodexProvider({
+        dataDir: root,
+        command: [process.execPath, "-e", ""],
+      });
+      expect(
+        await folders.rejection(
+          required(provider, "listModels")(AbortSignal.abort()),
+          "CODEX_LIST_MODELS"
+        )
+      ).toEqual(failureOf(ModelListFailure, { code: "ABORTED" }));
+      // 준비 확인은 프로그램을 띄우기 전에 연결 폴더를 만들고, 취소로 끈 프로그램을 로그에 남긴다.
+      expect(
+        await folders.step("CODEX_FIXTURE_READ", () => readdir(root))
+      ).toEqual([]);
+      expect(warned).not.toHaveBeenCalled();
     });
 
     const outsidePage = failureOf(ModelListFailure, { code: "PAGE_SHAPE" });
