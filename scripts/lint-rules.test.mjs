@@ -2829,6 +2829,29 @@ test("tests may not throw another error that leaves out the one they caught", as
     "one kind replaced before the rest is rethrown": caught(
       `    if (missing(error)) throw new Failure("missing");\n    throw error;\n`
     ),
+    // 바꾼 값을 이름에 담아도 그 이름을 던지는 자리에서 원인이 없다.
+    "the text of the error kept in a const": caught(
+      `    const message = error instanceof Error ? error.message : String(error);\n    throw new Failure(message);\n`
+    ),
+    "a property of the error taken out into a const": caught(
+      `    const { message } = error as Error;\n    throw new Failure(message);\n`
+    ),
+    "what a call reads from the error kept in consts": caught(
+      `    const code = codeOf(error);\n    const detail = { code };\n    throw new Failure(detail);\n`
+    ),
+    "a wrapped error that is never thrown": caught(
+      `    const wrapped = new Failure("failed", { cause: error });\n    throw new Failure("late");\n`
+    ),
+    "the text of the error as the cause": caught(
+      `    throw new Failure("failed", { cause: String(error) });\n`
+    ),
+    "the JSON of the error as the cause": caught(
+      `    throw new Failure("failed", { cause: JSON.stringify(error) });\n`
+    ),
+    // 자기 이름을 다시 쓰는 초기값에서도 끝까지 판정한다.
+    "a const that names itself": caught(
+      `    const code = [codeOf(error), () => code];\n    throw new Failure(code);\n`
+    ),
     "the rest replaced after one kind is passed over": caught(
       `    if (missing(error)) return;\n    throw new Failure("failed");\n`
     ),
@@ -2856,6 +2879,12 @@ test("tests may not throw another error that leaves out the one they caught", as
       `    if (missing(error)) return;\n    throw new Failure("failed", { cause: error });\n`
     ),
     `declare function wrapped(error: unknown): Error;\n${caught(`    throw wrapped(error);\n`)}`,
+    // 이름에 담은 뒤에도 오류째 던지거나 모으거나 원인으로 주면 남는다.
+    `declare function wrapped(error: unknown): Error;\n${caught(`    const failure = wrapped(error);\n    throw failure;\n`)}`,
+    `declare function wrapped(error: unknown): Error;\n${caught(`    const failure = wrapped(error);\n    failures.push(failure);\n    throw new AggregateError(failures);\n`)}`,
+    caught(
+      `    const kept = error;\n    throw new Failure("failed", { cause: kept });\n`
+    ),
     // 안에서 만든 함수가 던지는 것은 이 처리기의 끝이 아니다.
     caught(
       `    failures.push(() => {\n      throw new Failure("later");\n    });\n    throw error;\n`

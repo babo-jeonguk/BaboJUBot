@@ -2616,11 +2616,15 @@ function judgedOnly(identifier) {
   return false;
 }
 
-/** 다른 오류의 글이나 조건으로만 쓰면 원인이 남지 않는다. 다른 호출이 바꾼 값은 `cause`로 줄 때만 원인으로 본다. */
-function handsErrorOn(identifier, sourceCode) {
-  if (judgedOnly(identifier) || onlyLogged(identifier, sourceCode))
-    return false;
-  let converted = false;
+const intoText = ["global:String", "global:JSON.stringify"];
+
+/**
+ * 받은 오류가 남는 자리들. 다른 오류의 글이나 조건으로만 쓰면 남지 않고, 다른 호출이 바꾼 값(`converted`)은 새 오류의 `cause`로 줄 때만
+ * 남는다. `const`에 담으면 그 이름의 쓰임이 정한다.
+ */
+function keptAt(identifier, sourceCode, converted = false, seen = new Set()) {
+  if (judgedOnly(identifier) || onlyLogged(identifier, sourceCode)) return [];
+  let asCause = false;
   for (
     let child = identifier, parent = child.parent;
     parent;
@@ -2628,36 +2632,52 @@ function handsErrorOn(identifier, sourceCode) {
   ) {
     switch (parent.type) {
       case "MemberExpression":
-        if (parent.object === child) return false;
+        if (parent.object === child) return [];
         break;
       case "TemplateLiteral":
       case "BinaryExpression":
       case "UnaryExpression":
-        return false;
+        return [];
       case "ConditionalExpression":
-        if (parent.test === child) return false;
+        if (parent.test === child) return [];
         break;
       case "CallExpression":
-        converted = true;
+        if (comesFrom(sourceCode, parent.callee, ...intoText)) return [];
+        converted = !asCause;
         break;
       case "Property":
-        if (keyName(parent) === "cause") return true;
+        if (keyName(parent) !== "cause") break;
+        asCause = true;
+        converted = false;
         break;
       case "NewExpression":
-        if (converted) return false;
+        if (converted) return [];
         break;
+      case "VariableDeclarator": {
+        // 풀어 받은 이름은 속성을 읽은 것과 같다.
+        if (parent.id.type !== "Identifier") return [];
+        if (parent.parent.kind !== "const") break;
+        const kept = bindingOf(sourceCode, parent.id);
+        if (seen.has(kept)) return [];
+        seen.add(kept);
+        return kept.references
+          .filter((reference) => reference.isRead())
+          .flatMap((reference) =>
+            keptAt(reference.identifier, sourceCode, converted, seen)
+          );
+      }
       default:
-        if (/(Statement|Declaration)$/.test(parent.type)) return true;
+        if (/(Statement|Declaration)$/.test(parent.type)) return [identifier];
     }
   }
-  return false;
+  return [];
 }
 
 /** 던지는 오류나, 던지기 밖에서 모으거나 감싼 값에 받은 오류가 남아야 한다. */
 function losesCause(handler, throws, sourceCode) {
-  const kept = (errorVariable(handler, sourceCode)?.references ?? [])
-    .map(({ identifier }) => identifier)
-    .filter((identifier) => handsErrorOn(identifier, sourceCode));
+  const kept = (errorVariable(handler, sourceCode)?.references ?? []).flatMap(
+    ({ identifier }) => keptAt(identifier, sourceCode)
+  );
   const inThrow = (identifier) =>
     throws.some((statement) => contains(statement, identifier));
   return (
