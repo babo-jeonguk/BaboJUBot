@@ -25,7 +25,7 @@ const createAntigravityProvider = providers.owning(
 const rpc = (id: number, body: Record<string, unknown>) => ({
   frame: { jsonrpc: "2.0", id, ...body },
 });
-const update = (text: string) => ({
+const update = (text: string, messageId?: string) => ({
   frame: {
     jsonrpc: "2.0",
     method: "session/update",
@@ -34,6 +34,7 @@ const update = (text: string) => ({
       update: {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text },
+        messageId,
       },
     },
   },
@@ -95,6 +96,20 @@ async function run(
   );
   return { result, root };
 }
+/** 실패를 알린 실행이 본 요청의 답까지 받았는지 가른다. 답 없이 끝난 실행은 사용량이 없다. */
+const sentUsage = {
+  inputTokens: 7,
+  outputTokens: 2,
+  cachedReadTokens: 3,
+  cachedWriteTokens: 0,
+};
+const readUsage = {
+  inputTokens: 7,
+  outputTokens: 2,
+  cacheReadTokens: 3,
+  cacheWriteTokens: 0,
+  costUsd: null,
+};
 const prompt = {
   input: { method: "session/prompt", params: { sessionId: "saved" } },
 };
@@ -185,8 +200,10 @@ it("reports a run without a login as needing one", async () => {
 });
 
 describe("a turn the program ends with its error notice", () => {
-  /** 실제 프로그램(1.5.4)은 실행 오류를 실패 종료로 알리지 않고 문구 한 줄과 end_turn만 보내며, 이유는 `--log-file`의 기록에만 남긴다. */
-  async function failing(log: string) {
+  /** 1.5.8까지의 문구다. 이유는 `--log-file`의 기록에만 남는다. */
+  const withoutReason = "\n⚠ Agent execution terminated due to error.\n";
+  /** 실제 프로그램은 실행 오류를 실패 종료로 알리지 않고 메시지 하나와 end_turn만 보낸다. */
+  async function failing(log: string, notice = withoutReason) {
     const root = await folders.within(
       folders.make("agy-acp-error-"),
       "AGY_ACP_FOLDER"
@@ -199,15 +216,16 @@ describe("a turn the program ends with its error notice", () => {
 import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
 const at = args.indexOf("--log-file");
+if (at < 0) throw new Error("no log file");
 const out = (v) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...v }) + "\\n");
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method } = JSON.parse(line);
   if (method === "initialize") out({ id, result: { protocolVersion: 1 } });
   else if (method === "session/new") out({ id, result: { sessionId: "saved" } });
   else if (method === "session/prompt") {
-    if (at >= 0) appendFileSync(args[at + 1], ${JSON.stringify(log)} + "\\n");
-    out({ method: "session/update", params: { sessionId: "saved", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\\n⚠ Agent execution terminated due to error.\\n" } } } });
-    out({ id, result: { stopReason: "end_turn" } });
+    appendFileSync(args[at + 1], ${JSON.stringify(log)} + "\\n");
+    out({ method: "session/update", params: { sessionId: "saved", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: ${JSON.stringify(notice)} } } } });
+    out({ id, result: { stopReason: "end_turn", usage: ${JSON.stringify(sentUsage)} } });
   }
 }`
       )
@@ -242,7 +260,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       error: expect.any(String),
       errorCode: "login_required",
       summary: null,
-      usage: null,
+      usage: readUsage,
       nextSession: null,
     });
   });
@@ -255,9 +273,105 @@ for await (const line of createInterface({ input: process.stdin })) {
       stopReason: "failed",
       error: expect.any(String),
       summary: null,
-      usage: null,
+      usage: readUsage,
       nextSession: null,
     });
+  });
+
+  it("does not take a number in the program's log for a refused login", async () => {
+    const result = await failing(
+      "W1224 17:22:21.962433     401 cache.go:303] Cache(peopleInfo): refresh failed",
+      "\n⚠ INTERNAL (code 500): refused\n"
+    );
+    expect(result.stopReason).toBe("failed");
+    expect(result.errorCode).toBeUndefined();
+    expect(result.usage).toEqual(readUsage);
+  });
+});
+
+describe("an error notice that gives its reason", () => {
+  /** 상류가 보낸 글이다. 결과와 서버 로그에 옮기면 안 된다. */
+  const upstreamText = "upstream-detail";
+  // 앞의 다섯은 1.6.1이 상류의 실패마다 낸 문구다.
+  it.each([
+    [[`\n⚠ INVALID_ARGUMENT (code 400): ${upstreamText}\n`], undefined],
+    [[`\n⚠ UNAUTHENTICATED (code 401): ${upstreamText}\n`], "login_required"],
+    [[`\n⚠ PERMISSION_DENIED (code 403): ${upstreamText}\n`], undefined],
+    [[`\n⚠ RESOURCE_EXHAUSTED (code 429): ${upstreamText}\n`], undefined],
+    [
+      [
+        "\n⚠ There was a network issue connecting to the server, please try again.\n",
+      ],
+      undefined,
+    ],
+    [
+      ["", "\n", `⚠ UNAUTHENTICATED (code 401): ${upstreamText}\n`],
+      "login_required",
+    ],
+    [
+      ["\n⚠ UNAUTHENTICATED (co", `de 401): ${upstreamText}\n`],
+      "login_required",
+    ],
+    [
+      [`\n⚠ INTERNAL (code 500): ${upstreamText} 401 unauthorized\n`],
+      undefined,
+    ],
+    [
+      [
+        `\n⚠ UNAUTHENTICATED (code 401): ${upstreamText} Agent execution terminated due to error\n`,
+      ],
+      "login_required",
+    ],
+  ])("fails the run on %j", async (pieces, errorCode) => {
+    const logged = (["warn", "error"] as const).map((level) =>
+      ownedSpy(folders, () => vi.spyOn(console, level)).mockImplementation(
+        () => {}
+      )
+    );
+    const { result } = await run([
+      ...opening,
+      prompt,
+      update("before ", "step-1"),
+      ...pieces.map((text) => update(text, "step-3")),
+      rpc(3, { result: { stopReason: "end_turn", usage: sentUsage } }),
+      { inputEnd: true },
+      { exit: 0 },
+    ]);
+    expect(result.stopReason).toBe("failed");
+    expect(result.errorCode).toBe(errorCode);
+    expect(result.nextSession).toBeNull();
+    expect(result.usage).toEqual(readUsage);
+    expect(
+      JSON.stringify([result, logged.map((spy) => spy.mock.calls)])
+    ).not.toContain(upstreamText);
+  });
+
+  it.each([
+    [
+      "the model writes the same mark inside its answer",
+      [
+        update("Done.", "step-1"),
+        update("\n⚠ Two tests were skipped.\n", "step-1"),
+      ],
+    ],
+    [
+      "the program goes on with another message",
+      [
+        update("\n⚠ INTERNAL (code 500): refused\n", "step-1"),
+        update("Done.", "step-3"),
+      ],
+    ],
+  ])("completes the run when %s", async (_, messages) => {
+    const { result } = await run([
+      ...opening,
+      prompt,
+      ...messages,
+      rpc(3, { result: { stopReason: "end_turn" } }),
+      { inputEnd: true },
+      { exit: 0 },
+    ]);
+    expect(result.stopReason).toBe("completed");
+    expect(result.nextSession?.id).toBe("saved");
   });
 });
 
