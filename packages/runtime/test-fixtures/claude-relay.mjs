@@ -1,5 +1,5 @@
 // Synthetic Claude stand-in for the credential relay tests; no model or network requests beyond the given relay.
-// It calls the Messages API at ANTHROPIC_BASE_URL with the grant in CLAUDE_CODE_OAUTH_TOKEN; on 200 it finishes, otherwise it retries until its input closes, then exits 1.
+// It calls the Messages API at ANTHROPIC_BASE_URL with the grant in CLAUDE_CODE_OAUTH_TOKEN; on 200 it finishes, otherwise it retries once, stays until its input closes, then exits 1.
 import { createInterface } from "node:readline";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
@@ -39,13 +39,6 @@ if (first === 200) {
   );
   process.exit(await afterOutput(0));
 }
-let closed = false;
-void (async () => {
-  for (;;) if ((await input.next()).done) break;
-  closed = true;
-})();
-while (!closed) {
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  await call();
-}
+await call();
+for (;;) if ((await input.next()).done) break;
 process.exit(await afterOutput(1));

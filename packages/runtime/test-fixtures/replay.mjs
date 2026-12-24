@@ -41,7 +41,11 @@ for (const step of recording.steps) {
     const line = await input.next();
     if (!line.done) process.exit(await afterOutput(26));
   }
-  if (step.sleepMs) await new Promise((r) => setTimeout(r, step.sleepMs));
+  // 끌 때까지 머문다. 뒤의 단계는 오지 않는다.
+  if (step.hang) {
+    setInterval(() => {}, 1000);
+    await new Promise(() => {});
+  }
   if (step.stdout !== undefined) process.stdout.write(step.stdout);
   if (step.frame) process.stdout.write(JSON.stringify(step.frame) + "\n");
   if (step.exit !== undefined) process.exit(await afterOutput(step.exit));

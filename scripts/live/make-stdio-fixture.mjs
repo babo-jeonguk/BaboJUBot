@@ -94,9 +94,8 @@ if (provider === "claude-background") {
   const steps = [
     { input: { type: "user", message: { role: "user" } } },
     ...chosen.slice(0, first + 1).map((frame) => ({ frame: mask(frame) })),
+    // 실제로는 여기서 45초 명령을 기다렸다. 순서만 지키고 시간은 담지 않는다.
     { inputEnd: true },
-    // 실제로는 45초 명령을 기다린 자리다. 순서만 지키고 시간은 줄인다.
-    { sleepMs: 300 },
     ...chosen.slice(first + 1).map((frame) => ({ frame: mask(frame) })),
     { exit: 0 },
   ];
@@ -104,7 +103,7 @@ if (provider === "claude-background") {
     output,
     JSON.stringify(
       {
-        provenance: `Reviewed recording of real Claude stream-json output (${versions[provider]}, 2026-11-09, provider-live background scene: a foreground subagent, then a 45 s background command, then one more turn). Every string outside a short allowlist is masked; numbers and structure are real. The 45 s wait is shortened.`,
+        provenance: `Reviewed recording of real Claude stream-json output (${versions[provider]}, 2026-11-09, provider-live background scene: a foreground subagent, then a 45 s background command, then one more turn). Every string outside a short allowlist is masked; numbers and structure are real. The 45 s wait is left out.`,
         version: versions[provider],
         steps,
       },

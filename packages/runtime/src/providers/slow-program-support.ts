@@ -11,7 +11,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 /** 느린 프로그램이 서는 지점과 그 gate의 이름(`test-fixtures/fixture-point.ts`의 `answerLate`가 같은 이름을 쓴다). */
-const slow = "program:slow";
+export const slowPoint = "program:slow";
 
 /** 시험이 옮기는 제품의 타이머. `scheduled`는 타이머 하나라도 돌면 달라진다. */
 type ProductTimers = { scheduled(): unknown; advance(ms: number): void };
@@ -47,10 +47,21 @@ export async function answeredAfter<T>(
   running: Acquiring<T>,
   ms: number
 ): Promise<T> {
-  await points.reached(slow, "SLOW_PROGRAM_REACHED", { endsWith: running });
+  await stoodFor(points, slowPoint, timers, running, ms);
+  points.release(slowPoint);
+  return owner.within(running, "PROVIDER_EXECUTE");
+}
+
+/** 프로그램이 `at` 지점에 선 뒤 제품의 타이머를 `ms`만큼 옮긴다. 그동안 돈 제품의 타이머가 없음을 본다. 보내는 것은 부른 쪽이다. */
+export async function stoodFor(
+  points: FixturePoints,
+  at: string,
+  timers: ProductTimers,
+  running: Acquiring<unknown>,
+  ms: number
+) {
+  await points.reached(at, "SLOW_PROGRAM_REACHED", { endsWith: running });
   const before = timers.scheduled();
   timers.advance(ms);
   expect(timers.scheduled()).toEqual(before);
-  points.release(slow);
-  return owner.within(running, "PROVIDER_EXECUTE");
 }
