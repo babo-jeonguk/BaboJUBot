@@ -2826,7 +2826,8 @@ const noDroppedRejection = {
       },
       CatchClause(node) {
         const verdict = handlerVerdict(node, sourceCode);
-        if (verdict)
+        // 신호 보내기의 실패는 no-ignored-kill-error가 같은 판정으로 알린다.
+        if (verdict && killsIn(node.parent.block, sourceCode).length === 0)
           context.report({ node, messageId: handlerMessages[verdict] });
       },
     };

@@ -1899,6 +1899,28 @@ test("test code may not ignore the error of process.kill", async () => {
       );
 });
 
+test("one lost failure of a kill is told once, by the rule that knows what to use instead", async () => {
+  const both = [...killErrorRules, "tests/no-dropped-rejection"];
+  /** @type {[string, ReturnType<typeof diagnostic>][]} */
+  const told = [
+    [
+      `try {\n  process.kill(pid, 0);\n} catch {\n  throw new Error("probe failed");\n}\n`,
+      diagnostic("tests/no-ignored-kill-error", "probe"),
+    ],
+    [
+      `try {\n  process.kill(pid, "SIGKILL");\n} catch {\n  /* gone */\n}\n`,
+      diagnostic("tests/no-ignored-kill-error", "signal"),
+    ],
+    [
+      `try {\n  await work;\n} catch {\n  throw new Error("failed");\n}\n`,
+      diagnostic("tests/no-dropped-rejection", "replaced"),
+    ],
+  ];
+  for (const [code, only] of told)
+    for (const place of testPlaces)
+      assert.deepEqual(await idsOf(code, place, both), [only], code);
+});
+
 test("test code may pass over a finished process by its error code", async () => {
   const allowed = [
     `function alive(pid) {\n  try {\n    process.kill(pid, 0);\n    return true;\n  } catch (error) {\n    if (error.code === "ESRCH") return false;\n    throw error;\n  }\n}\n`,
