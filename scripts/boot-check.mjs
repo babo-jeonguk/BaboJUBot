@@ -30,9 +30,6 @@ import { afterOutput } from "./exit-after-output.ts";
 // main.ts가 서버를 띄운 뒤 내는 완전한 한 줄. 내장 DB로 띄운 서버만 받는다.
 const readyLinePattern =
   /^BaboJUBot server on (https?:\/\/[^\s)]+) \(embedded Postgres [^\r\n]*\)\r?$/;
-const fetchTimeoutMs = 2_000;
-// 개요 응답이 아직 없을 때 다시 묻는 간격.
-const overviewRetryMs = 250;
 const postgresCheckMs = 100;
 
 // stdout은 판정되는 결과 줄만 받고, 실행마다 바뀌는 진단(pid·출력 꼬리·작업 폴더 안내)은 stderr로 간다.
@@ -184,16 +181,12 @@ const { serveAndKill } = serverCheck({
     env: serverEnv(),
     stdio: ["ignore", "pipe", "pipe"],
   },
-  fetchOverview: (url, signal) =>
-    fetch(`${url}/api/overview`, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(fetchTimeoutMs)]),
-    }),
+  fetchOverview: (url, signal) => fetch(`${url}/api/overview`, { signal }),
   report,
   stop,
   timers: realClock,
   servers,
   readyPattern: readyLinePattern,
-  overviewRetryMs,
   stopWaitMs,
   endLimitMs,
   platform: process.platform,
