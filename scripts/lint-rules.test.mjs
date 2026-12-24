@@ -1204,6 +1204,7 @@ test("test code may not wait a fixed time", async () => {
     // 시계가 이겨도 기다림이 성공으로 끝나, 기다리던 일이 없어도 시험이 이어진다.
     "a race a timer can win": `await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 2000))]);\n`,
     "a race a timer wins with a marker": `const timedOut = new Promise((resolve) => setTimeout(() => resolve(undefined), 1000));\nawait Promise.race([exit, timedOut]);\n`,
+    "a timer that stops listening and then resolves": `await new Promise((resolve) => {\n  source.once("ready", resolve);\n  setTimeout(() => {\n    source.off("ready", resolve);\n    resolve();\n  }, 1000);\n});\n`,
     "a late answer made by a timer": `const check = () => new Promise((resolve) => setTimeout(() => resolve(unavailable), 100));\nawait check();\n`,
     "a late answer given on through a timer": `await new Promise((resolve, reject) => setTimeout(() => route.fulfill({ response }).then(resolve, reject), 50));\n`,
     "a timer that checks again until it resolves": `await new Promise((resolve) => {\n  const poll = () => (done() ? resolve() : setTimeout(poll, 50));\n  poll();\n});\n`,
@@ -1228,6 +1229,11 @@ test("test code may use timers that announce a failure, do the work of a fake or
     `await Promise.race([work, new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 5000))]);\n`,
     `const deadline = setTimeout(() => child.kill(), 20_000);\nclearTimeout(deadline);\n`,
     `await new Promise((resolve, reject) => {\n  const settle = (end) => {\n    clearTimeout(timer);\n    end();\n  };\n  const fail = (error) => settle(() => reject(error));\n  const timer = setTimeout(() => fail(new Error("no line")), 1000);\n  lines.once("line", (text) => settle(() => resolve(text)));\n});\n`,
+    // 실패를 알리는 상한이 듣기를 떼는 것은 성공으로 끝내는 것이 아니다.
+    ...["off", "removeListener", "removeEventListener"].map(
+      (detach) =>
+        `await new Promise((resolve, reject) => {\n  source.once("ready", resolve);\n  setTimeout(() => {\n    source.${detach}("ready", resolve);\n    reject(new Error("not ready"));\n  }, 1000);\n});\n`
+    ),
     // 시험이 아니라 가짜 프로그램·서버가 하는 일: 되풀이해 쓰기, 끝의 상한, 살아 있기, 늦은 끝.
     `const write = () => {\n  append(file, "x");\n  setTimeout(write, 1);\n};\nsetTimeout(write, 1);\n`,
     `setTimeout(() => {\n  console.error("shutdown did not finish");\n  process.exit(1);\n}, 2000);\n`,

@@ -389,6 +389,10 @@ const noFixedTimeWait = {
         ) && parent.arguments.slice(1).some(namesAbort)
       );
     };
+    /** 듣기를 떼는 호출에 넘긴 이름은 부르라고 준 것이 아니다. */
+    const stopsListening = ({ parent }) =>
+      parent.type === "CallExpression" &&
+      /^(off|removeListener|removeEventListener)$/.test(methodOf(parent) ?? "");
     /** 상한은 실패만 알린다(reject). 시계가 resolve에 닿으면 기다리던 일 없이도 기다림이 끝난다. */
     const succeedsByClock = (timer) => {
       const executor = enclosingExecutor(timer, sourceCode);
@@ -400,7 +404,10 @@ const noFixedTimeWait = {
       return sourceCode
         .getDeclaredVariables(executor)
         .find(({ name }) => name === resolve.name)
-        .references.some(({ identifier }) => contains(fired, identifier));
+        .references.some(
+          ({ identifier }) =>
+            contains(fired, identifier) && !stopsListening(identifier)
+        );
     };
     return {
       ExpressionStatement(node) {
