@@ -16,6 +16,31 @@ export function isPointAddress(value: unknown): value is PointAddress {
   );
 }
 
+const pointsFlag = "--points=";
+/** 가짜 프로그램의 인자로 지점의 주소를 넘긴다. */
+export const pointsArgument = (at: PointAddress) =>
+  pointsFlag + JSON.stringify(at);
+
+/** 넘겨받은 지점의 주소와, 그 인자를 뺀 나머지 인자. */
+export function takePoints(args: readonly string[]): {
+  points: PointAddress | undefined;
+  rest: string[];
+} {
+  const given = args.find((arg) => arg.startsWith(pointsFlag));
+  if (given === undefined) return { points: undefined, rest: [...args] };
+  const points: unknown = JSON.parse(given.slice(pointsFlag.length));
+  if (!isPointAddress(points))
+    throw new Error("synthetic: the fixture point address is malformed");
+  return { points, rest: args.filter((arg) => arg !== given) };
+}
+
+/** 느린 프로그램: 시험이 제품의 시계를 옮기고 보낼 때까지 답하지 않는다. */
+export async function answerLate(points: PointAddress | undefined) {
+  if (points === undefined)
+    throw new Error("synthetic: a slow program needs the fixture points");
+  await enterFixturePoint(points, "program:slow", "program:slow").released;
+}
+
 export type FixturePointDetail =
   | { code: "POINT_TRANSPORT"; event: string; gate?: string }
   | {

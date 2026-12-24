@@ -45,6 +45,8 @@ import {
 } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 import { sharedFixturePoints } from "./fixture-points-support.ts";
+import { answeredAfter } from "./slow-program-support.ts";
+import { pointsArgument } from "../../test-fixtures/fixture-point.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -132,11 +134,15 @@ it("keeps its SSE stream alive beyond the startup timeout", async () => {
     folders.make("opencode-long-"),
     "OPENCODE_FOLDER"
   );
+  const points = fixturePoints.scene();
+  const clock = manualClock();
   const provider = createOpenCodeProvider({
+    clock,
     dataDir: root,
     command: [
       process.execPath,
       path.resolve("test-fixtures/opencode-simulator.mjs"),
+      pointsArgument(points.address),
     ],
   });
   const input = request();
@@ -144,12 +150,15 @@ it("keeps its SSE stream alive beyond the startup timeout", async () => {
     input.access,
     input.identity
   ).wakeReasons;
-  const result = await folders.within(
+  const result = await answeredAfter(
+    folders,
+    points,
+    clock,
     provider.adapter.execute(input, {
       signal: new AbortController().signal,
       emit: async () => {},
     }),
-    "PROVIDER_EXECUTE"
+    10_500
   );
   expect(result.stopReason).toBe("completed");
 });

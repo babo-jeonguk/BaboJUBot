@@ -4,7 +4,12 @@ import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
-import { enterFixturePoint, isPointAddress } from "./fixture-point.ts";
+import {
+  answerLate,
+  enterFixturePoint,
+  isPointAddress,
+  takePoints,
+} from "./fixture-point.ts";
 if (process.argv.includes("--version")) {
   console.log("opencode v9.9.9");
   process.exit(await afterOutput(0));
@@ -386,7 +391,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       if (process.argv.includes("--slow-model"))
-        await new Promise((resolve) => setTimeout(resolve, 11_000));
+        await answerLate(takePoints(process.argv).points);
       if (recording) {
         json({ data: recording.models });
         return;
@@ -601,7 +606,7 @@ const server = http.createServer(async (req, res) => {
       const body = context.wakeReasons[0]?.body ?? "";
       if (body === "실행 유지 연습" || body === "끼워 넣기 연습") return;
       if (body === "느린 작업")
-        await new Promise((resolve) => setTimeout(resolve, 10500));
+        await answerLate(takePoints(process.argv).points);
       const noteFile = path.join(dataHome(), session.id + ".note");
       await mkdir(dataHome(), { recursive: true });
       if (body.startsWith("메모해 주세요: "))

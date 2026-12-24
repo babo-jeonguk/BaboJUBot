@@ -3,11 +3,11 @@
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { answerLate, takePoints } from "./fixture-point.ts";
 
 const [kind, variant] = process.argv.slice(2);
-const args = process.argv.slice(4);
+const { points, rest: args } = takePoints(process.argv.slice(4));
 const out = (value) => process.stdout.write(JSON.stringify(value) + "\n");
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 if (args.includes("--version")) {
   if (variant === "version-fails") process.exit(await afterOutput(3));
   console.log("anything 1.2.3");
@@ -39,21 +39,22 @@ if (args[0] === "models") {
 }
 if (variant === "banner")
   console.log("A new version is available. Run the update command.");
+const input = createInterface({ input: process.stdin });
 const finish = async () => {
   if (variant === "exits-1") process.exit(await afterOutput(1));
-  // 결과를 낸 뒤 입력이 닫혀도 몇 초 더 머문다. 끝나기를 기다리는 adapter(Claude)도 시험 시간 안에 결과를 받는다.
+  // 결과를 낸 뒤 입력이 닫혀도 머문다. 지점을 받았으면 시험이 보낼 때 끝나고, 아니면 끌 때까지 남는다.
   if (variant === "slow-exit") {
-    process.stdin.pause();
     setInterval(() => {}, 1000);
-    await sleep(6_000);
+    for await (const _ of input) continue;
+    if (points === undefined) await new Promise(() => {});
+    await answerLate(points);
   }
   process.exit(await afterOutput(0));
 };
-const input = createInterface({ input: process.stdin });
 
 if (kind === "claude")
   for await (const _ of input) {
-    if (variant === "slow-start") await sleep(13_000);
+    if (variant === "slow-start") await answerLate(points);
     out({ type: "system", subtype: "init", session_id: "session-one" });
     // 실제 프로그램이 인증에 실패할 때 내는 출력이다. subtype이 success인 데 주의한다.
     if (variant === "auth-fail") {
@@ -160,7 +161,7 @@ if (kind === "codex")
       else out({ id, result: { thread: { id: "thread-one" } } });
     }
     if (method === "thread/start") {
-      if (variant === "slow-answer") await sleep(3_500);
+      if (variant === "slow-answer") await answerLate(points);
       out({ id, result: { thread: { id: "thread-one" } } });
     }
     if (method === "turn/start") {
@@ -211,7 +212,7 @@ if (kind === "antigravity")
     const { id, method } = JSON.parse(line);
     const answer = (body) => out({ jsonrpc: "2.0", id, ...body });
     if (method === "initialize") {
-      if (variant === "slow-start") await sleep(13_000);
+      if (variant === "slow-start") await answerLate(points);
       answer({ result: { protocolVersion: 1 } });
     } else if (method === "session/new" || method === "session/load") {
       // 실제 프로그램(1.5.4)이 로그인 없이 세션을 열 때 내는 오류다.

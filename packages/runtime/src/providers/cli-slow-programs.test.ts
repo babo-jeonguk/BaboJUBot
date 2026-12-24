@@ -1,8 +1,10 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Acquiring } from "@babojubot/process/test-cleanup";
+import { manualClock } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
+import { pointsArgument } from "../../test-fixtures/fixture-point.ts";
 import {
   cliAdapters,
   control,
@@ -11,6 +13,7 @@ import {
 } from "./cli-tolerance-support.ts";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import { ProtocolTimeout } from "./codex-connection.ts";
+import { sharedFixturePoints } from "./fixture-points-support.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import {
   required,
@@ -18,6 +21,7 @@ import {
   codexCallLimits,
   openCodeCallLimits,
 } from "./test-support.ts";
+import { answeredAfter, globalTimers } from "./slow-program-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -31,7 +35,7 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
-// 느린 실제 자식 프로세스 시나리오라 지연은 줄이지 않는다.
+// 프로그램은 실제 자식이고, 느린 시간은 제품의 타이머만 옮겨 만든다.
 // 시험은 차례로 돈다: 동시 시험에서는 정리를 거는 hook이 어느 시험의 것인지 소유자가 알 수 없다.
 const folders = testFolders({ tier: "process" });
 const providers = providerOwnership(folders);
@@ -41,39 +45,73 @@ const createOpenCodeProvider = providers.owning(
   openCodeCallLimits
 );
 
+const fixturePoints = sharedFixturePoints(folders);
+
 describe("slow programs", () => {
   it("lets Claude take longer than a few seconds to start", async () => {
-    const { adapter } = adapters.claude(
-      await createCliHome(folders),
-      "slow-start"
-    );
-    const result = await folders.within(
+    const home = await createCliHome(folders);
+    const points = fixturePoints.scene();
+    const timers = globalTimers(folders);
+    const { adapter } = adapters.claude(home, "slow-start", points.address);
+    const result = await answeredAfter(
+      folders,
+      points,
+      timers,
       adapter.execute(request(), control()),
-      "PROVIDER_EXECUTE"
+      13_000
+    );
+    expect(result.stopReason).toBe("completed");
+  });
+
+  it("lets Claude stay for some seconds after its result", async () => {
+    const home = await createCliHome(folders);
+    const points = fixturePoints.scene();
+    const timers = globalTimers(folders);
+    const { adapter } = adapters.claude(home, "slow-exit", points.address);
+    const result = await answeredAfter(
+      folders,
+      points,
+      timers,
+      adapter.execute(request(), control()),
+      6_000
     );
     expect(result.stopReason).toBe("completed");
   });
 
   it("lets Antigravity take longer than a few seconds to start", async () => {
+    const home = await createCliHome(folders);
+    const points = fixturePoints.scene();
+    const timers = globalTimers(folders);
     const { adapter } = adapters.antigravity(
-      await createCliHome(folders),
-      "slow-start"
+      home,
+      "slow-start",
+      points.address
     );
-    const result = await folders.within(
+    const result = await answeredAfter(
+      folders,
+      points,
+      timers,
       adapter.execute(request(), control()),
-      "PROVIDER_EXECUTE"
+      13_000
     );
     expect(result.stopReason).toBe("completed");
   });
 
   it("lets Codex take longer than a few seconds to answer", async () => {
+    const home = await createCliHome(folders);
+    const points = fixturePoints.scene();
+    const timers = globalTimers(folders);
     const { adapter } = adapters["codex app-server"](
-      await createCliHome(folders),
-      "slow-answer"
+      home,
+      "slow-answer",
+      points.address
     );
-    const result = await folders.within(
+    const result = await answeredAfter(
+      folders,
+      points,
+      timers,
       adapter.execute(request(), control()),
-      "PROVIDER_EXECUTE"
+      3_500
     );
     expect(result.stopReason).toBe("completed");
   });
@@ -134,17 +172,24 @@ describe("slow programs", () => {
   });
 
   it("lets OpenCode answer slowly", async () => {
+    const points = fixturePoints.scene();
+    const clock = manualClock();
     const provider = createOpenCodeProvider({
+      clock,
       dataDir: await createCliHome(folders),
       command: [
         process.execPath,
         path.resolve("test-fixtures/opencode-simulator.mjs"),
         "--slow-model",
+        pointsArgument(points.address),
       ],
     });
-    const result = await folders.within(
+    const result = await answeredAfter(
+      folders,
+      points,
+      clock,
       provider.adapter.execute(request(), control()),
-      "PROVIDER_EXECUTE"
+      11_000
     );
     expect(result.stopReason).toBe("completed");
   });

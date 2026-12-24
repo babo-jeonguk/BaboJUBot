@@ -1,6 +1,10 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import {
+  pointsArgument,
+  type PointAddress,
+} from "../../test-fixtures/fixture-point.ts";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider } from "./claude.ts";
 import { createCodexProvider } from "./codex.ts";
@@ -20,13 +24,17 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
-export const quirky = (kind: string, variant: string) =>
-  [
-    process.execPath,
-    path.resolve("test-fixtures/quirky-cli.synthetic.mjs"),
-    kind,
-    variant,
-  ] as [string, ...string[]];
+export const quirky = (
+  kind: string,
+  variant: string,
+  points?: PointAddress
+): [string, ...string[]] => [
+  process.execPath,
+  path.resolve("test-fixtures/quirky-cli.synthetic.mjs"),
+  kind,
+  variant,
+  ...(points === undefined ? [] : [pointsArgument(points)]),
+];
 
 export const control = (
   emit: (activity: unknown) => Promise<void> = async () => {}
@@ -39,13 +47,19 @@ export const cliAdapters = (
   providers: ReturnType<typeof providerOwnership>
 ) => ({
   claude: providers.owning(
-    (dataDir: string, variant: string) =>
-      createClaudeProvider({ dataDir, command: quirky("claude", variant) }),
+    (dataDir: string, variant: string, points?: PointAddress) =>
+      createClaudeProvider({
+        dataDir,
+        command: quirky("claude", variant, points),
+      }),
     claudeCallLimits
   ),
   "codex app-server": providers.owning(
-    (dataDir: string, variant: string) =>
-      createCodexProvider({ dataDir, command: quirky("codex", variant) }),
+    (dataDir: string, variant: string, points?: PointAddress) =>
+      createCodexProvider({
+        dataDir,
+        command: quirky("codex", variant, points),
+      }),
     codexCallLimits
   ),
   "codex exec": providers.owning(
@@ -58,10 +72,10 @@ export const cliAdapters = (
     codexCallLimits
   ),
   antigravity: providers.owning(
-    (dataDir: string, variant: string) =>
+    (dataDir: string, variant: string, points?: PointAddress) =>
       createAntigravityProvider({
         dataDir,
-        command: quirky("antigravity", variant),
+        command: quirky("antigravity", variant, points),
       }),
     antigravityCallLimits
   ),
