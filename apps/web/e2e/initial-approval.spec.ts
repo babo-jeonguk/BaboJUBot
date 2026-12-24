@@ -1,6 +1,9 @@
 import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
-import { inboxOrganizationLinks, runsSettled } from "./support/organization.ts";
+import {
+  inboxOrganizationLinks,
+  firstRunCompleted,
+} from "./support/organization.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 import { test } from "./support/owner.ts";
 
@@ -27,7 +30,7 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   const org = (await created.json()) as { id: string };
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
-  await runsSettled(owner, page.request, org.id);
+  await firstRunCompleted(owner, page.request, org.id);
   await expect(
     page.getByRole("list", { name: "대화" }).locator('[data-author="agent"]')
   ).toContainText("초기 연구 승인을 요청했습니다");
@@ -181,7 +184,7 @@ test("an organization created with empty completion criteria gets the Lead's pro
   await dialog.getByRole("button", { name: "만들기" }).click();
   await expect(page).toHaveURL(/\/orgs\/[0-9a-f-]{36}\/chat$/);
   const orgId = new URL(page.url()).pathname.split("/")[2]!;
-  await runsSettled(owner, page.request, orgId);
+  await firstRunCompleted(owner, page.request, orgId);
   await expect(
     page.getByRole("list", { name: "대화" }).locator('[data-author="agent"]')
   ).toContainText("제가 제안한 완료 기준");

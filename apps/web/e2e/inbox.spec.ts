@@ -1,10 +1,10 @@
 import { expect, type Locator } from "@playwright/test";
-import { readUntil } from "@babojubot/process/test-support";
 import {
   createSettledOrganization,
   goalInput,
   inboxOrganizationItems,
   readState,
+  firstApprovalId,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
@@ -471,19 +471,12 @@ test("deciding from the Inbox detail after another surface decided first shows t
     data: { name: "Inbox 상세 경합 조직", ...goalInput },
   });
   const org = (await created.json()) as { id: string };
-  const approvalId = await readUntil(
-    owner,
-    "WEB_APPROVAL_STATE",
-    async () =>
-      (
-        await readState<
-          {
-            kind: string;
-            approval?: { id: string; organizationId: string };
-          }[]
-        >(page.request, "/api/inbox")
-      ).find((i) => i.approval?.organizationId === org.id)?.approval?.id,
-    (id) => id !== undefined
+  const approvalId = await firstApprovalId(owner, page.request, org.id);
+  const inbox = await readState<
+    { approval?: { id: string; organizationId: string } }[]
+  >(page.request, "/api/inbox");
+  expect(inbox.map((i) => i.approval)).toContainEqual(
+    expect.objectContaining({ id: approvalId, organizationId: org.id })
   );
 
   // 이 탭은 Event stream을 받지 않아, 다른 곳의 결정을 모른 채 결정 폼을 보고 있다.

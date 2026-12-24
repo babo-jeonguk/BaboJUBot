@@ -5,7 +5,7 @@ import {
   goalInput,
   heldRuns,
   readState,
-  runsSettled,
+  firstRunCompleted,
 } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
 import { heldRoutes } from "./support/route-work.ts";
@@ -26,7 +26,7 @@ async function createOrganization(
   const org = (await created.json()) as { id: string };
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const runList = () => readState<{ id: string }[]>(page.request, api("/runs"));
-  await runsSettled(owner, page.request, org.id);
+  await firstRunCompleted(owner, page.request, org.id);
   return { id: org.id, api, runList };
 }
 

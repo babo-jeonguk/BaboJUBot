@@ -1,16 +1,12 @@
 import { realClock } from "@babojubot/process";
-import {
-  entryState,
-  readUntil,
-  testedRoundsOn,
-} from "@babojubot/process/test-support";
+import { entryState, testedRoundsOn } from "@babojubot/process/test-support";
 import { detailOf, expect } from "./failure-of.ts";
 import {
   ClockSetFailure,
   startIsolatedServer,
   test as isolatedTest,
 } from "./isolated-server.ts";
-import { goalInput } from "./organization.ts";
+import { goalInput, organizationState } from "./organization.ts";
 import { tieredTest } from "./owner.ts";
 import { alive, ServerProcessFailure } from "./server-process.ts";
 
@@ -101,19 +97,16 @@ test("a clock server records and cuts days by the time the test sets, not the wa
   });
   expect(created.status()).toBe(201);
   const org = (await created.json()) as { id: string };
-  const runs = await readUntil(
+  const runs = await organizationState(
     owner,
     "ISOLATED_SERVER_RUNS",
-    async () => {
-      const response = await request.get(
-        `${server.url}/api/organizations/${org.id}/runs`
-      );
-      expect(response.status()).toBe(200);
-      return (await response.json()) as {
-        startedAt: string;
-        finishedAt: string | null;
-      }[];
+    {
+      request: {
+        get: (path, options) => request.get(server.url + path, options),
+      },
+      organizationId: org.id,
     },
+    (get) => get<{ startedAt: string; finishedAt: string | null }[]>("/runs"),
     (listed) =>
       listed.length > 0 && listed.every((run) => run.finishedAt !== null)
   );

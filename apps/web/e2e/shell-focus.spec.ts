@@ -5,10 +5,10 @@ import {
   goalInput,
   inboxOrganizationLinks,
   messageAnswered,
-  readState,
   sentMessage,
+  initialTasksCompleted,
+  organizationState,
 } from "./support/organization.ts";
-import { readUntil } from "@babojubot/process/test-support";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
 import { heldRoutes } from "./support/route-work.ts";
@@ -455,19 +455,15 @@ test("cancelling the final completion confirmation returns focus to its button w
   await page.request.post(api(`/approvals/${approvalId}/decision`), {
     data: { decision: "approve" },
   });
-  await readUntil(
-    owner,
-    "WEB_TASK_STATE",
-    () => readState<{ status: string }[]>(page.request, api("/tasks")),
-    (tasks) => tasks.filter((t) => t.status === "completed").length === 2
-  );
+  await initialTasksCompleted(owner, page.request, org.id);
   await page.request.post(api("/messages"), {
     data: { body: "결과 제출 부탁해요" },
   });
-  const [submission] = await readUntil(
+  const [submission] = await organizationState(
     owner,
     "WEB_RESULT_STATE",
-    () => readState<{ id: string }[]>(page.request, api("/results")),
+    { request: page.request, organizationId: org.id },
+    (get) => get<{ id: string }[]>("/results"),
     (results) => results.length > 0
   );
   const submissionId = submission!.id;

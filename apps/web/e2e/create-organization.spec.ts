@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./support/isolated-server.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
-import { runsSettled } from "./support/organization.ts";
+import { firstRunCompleted } from "./support/organization.ts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 
 async function openMarked(owner: TieredOwner, page: Page, path: string) {
@@ -52,7 +52,7 @@ test("creating an organization with a goal opens its Lead chat, wakes the Lead a
       .getByRole("main")
       .getByRole("link", { name: "Research Lead", exact: true })
   ).toBeVisible();
-  await runsSettled(
+  await firstRunCompleted(
     owner,
     server.request,
     new URL(page.url()).pathname.split("/")[2]!

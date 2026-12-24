@@ -2,7 +2,7 @@ import { expect, type Page, type Request } from "@playwright/test";
 import {
   goalInput,
   messageAnswered,
-  runsSettled,
+  firstRunCompleted,
   sendingMessage,
   sentMessage,
 } from "./support/organization.ts";
@@ -37,7 +37,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   await expect(page.getByRole("heading", { name: "기본 대화" })).toBeVisible();
-  await runsSettled(owner, page.request, org.id);
+  await firstRunCompleted(owner, page.request, org.id);
   await expect(thread(page).locator('[data-author="agent"]')).toContainText(
     "초기 연구 승인을 요청했습니다"
   );

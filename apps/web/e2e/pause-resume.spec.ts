@@ -1,5 +1,4 @@
 import { expect, type Page } from "@playwright/test";
-import { readUntil } from "@babojubot/process/test-support";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
   createSettledOrganization,
@@ -7,6 +6,7 @@ import {
   leadComposer,
   readState,
   sentMessage,
+  organizationState,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
@@ -28,6 +28,27 @@ async function createOrganization(
     return messages.find((m) => m.id === messageId)?.deliveredToRunId ?? null;
   };
   return { id: org.id, leadId, api, delivered };
+}
+
+/** 그 메시지가 어느 실행 시도에 전달될 때까지 기다린다. */
+async function messageDelivered(
+  owner: Pick<TieredOwner, "step">,
+  page: Page,
+  organizationId: string,
+  messageId: string
+) {
+  await organizationState(
+    owner,
+    "WEB_MESSAGE_STATE",
+    { request: page.request, organizationId },
+    (get) =>
+      get<{
+        messages: { id: string; deliveredToRunId: string | null }[];
+      }>("/messages"),
+    ({ messages }) =>
+      (messages.find((m) => m.id === messageId)?.deliveredToRunId ?? null) !==
+      null
+  );
 }
 
 test("the owner pauses the organization from the dashboard, sees it in another tab, and resumes it to deliver what waited", async ({
@@ -71,12 +92,6 @@ test("the owner pauses the organization from the dashboard, sees it in another t
 
   await controls(page).getByRole("button", { name: /재개/ }).click();
   await expect(page.getByTestId("org-stage")).toHaveText("승인 대기");
-  await readUntil(
-    owner,
-    "WEB_MESSAGE_STATE",
-    () => org.delivered(waiting.id),
-    (runId) => runId !== null
-  );
   await expect(
     other.locator('[data-author="owner"]').getByRole("link", {
       name: "✓ 전달됨",
@@ -148,12 +163,7 @@ test("pausing one agent from its detail page holds its messages until it resumes
   await expect(
     control.getByRole("button", { name: /에이전트 일시정지/ })
   ).toBeVisible();
-  await readUntil(
-    owner,
-    "WEB_MESSAGE_STATE",
-    () => org.delivered(waiting.id),
-    (runId) => runId !== null
-  );
+  await messageDelivered(owner, page, org.id, waiting.id);
 });
 
 type ListedRun = {
@@ -192,10 +202,11 @@ test("the Lead chat composer follows the Lead: send when idle, stop while runnin
   expect(stopping).toMatchObject({ status: "running" });
   await stop.click();
   await expect(send).toBeVisible();
-  await readUntil(
+  await organizationState(
     owner,
     "WEB_RUN_STATE",
-    () => readState<ListedRun>(page.request, org.api(`/runs/${stopping!.id}`)),
+    { request: page.request, organizationId: org.id },
+    (get) => get<ListedRun>(`/runs/${stopping!.id}`),
     (run) =>
       run.status === "cancelled" && run.cancelReason === "owner_interrupt"
   );
@@ -465,12 +476,7 @@ test("messages held by a paused organization wait in the queue, can be edited, w
         expect(
           (await page.request.post(org.api("/resume"), { data: {} })).status()
         ).toBe(200);
-        await readUntil(
-          owner,
-          "WEB_MESSAGE_STATE",
-          () => org.delivered(secondId),
-          (runId) => runId !== null
-        );
+        await messageDelivered(owner, page, org.id, secondId);
         await route.continue();
       }
     )

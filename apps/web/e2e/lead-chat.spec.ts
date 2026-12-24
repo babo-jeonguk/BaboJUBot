@@ -4,7 +4,7 @@ import {
   leadComposer,
   messageAnswered,
   readState,
-  runsSettled,
+  firstRunCompleted,
   sendingMessage,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
@@ -74,7 +74,7 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
   const org = (await created.json()) as { id: string };
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
-  await runsSettled(owner, page.request, org.id);
+  await firstRunCompleted(owner, page.request, org.id);
   const conversation = page.getByRole("list", { name: "대화" });
   await expect(conversation.locator('[data-author="agent"]')).toContainText(
     "초기 연구 승인을 요청했습니다"
