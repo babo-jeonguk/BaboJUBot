@@ -1213,6 +1213,18 @@ describe("chaos harness on a fake connection", () => {
     expect(scene.outcome).toBe("partial");
   });
 
+  it("fails the scene when the server refuses the steer to be held", async () => {
+    const scene = await steerKillWith({
+      beforeSteer: async (_ctx, [, , message]) => {
+        message.body = "";
+      },
+      around: (wait) => wait(),
+    });
+    expect(scene.failures).toEqual([{ code: "Error" }]);
+    expect(scene.observations?.steerAcrossKill ?? null).toBe(null);
+    expect(scene.outcome).toBe("failed");
+  });
+
   it("starts no database query after the scene stops", async () => {
     const stop = new AbortController();
     const reason = Object.assign(new Error("user interrupt"), {

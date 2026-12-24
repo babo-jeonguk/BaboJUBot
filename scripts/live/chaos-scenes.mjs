@@ -282,12 +282,15 @@ async function messagesOf(ctx, org) {
   return messages;
 }
 
-async function say(ctx, org, body, delivery = "next_run") {
+/** @param {AbortSignal} [stop] 장면의 신호와 함께 요청을 거둔다. */
+async function say(ctx, org, body, delivery = "next_run", stop) {
   ctx.secrets.add(body);
-  const sent = await ctx.api("POST", `/api/organizations/${org.id}/messages`, {
-    body,
-    delivery,
-  });
+  const sent = await ctx.api(
+    "POST",
+    `/api/organizations/${org.id}/messages`,
+    { body, delivery },
+    stop
+  );
   if (sent.status >= 300)
     throw new Error(`message (${delivery}) refused with ${sent.status}`);
   return sent.body;
@@ -1240,7 +1243,6 @@ async function steerKillScene(ctx) {
     // 관문이 끼워 넣기를 붙든 때 끝낸다. 그 메시지는 다음 실행에 와야 한다.
     const body =
       'When the command finishes, send_message with body "AFTER2" once.';
-    ctx.secrets.add(body);
     const beforeSecondKill = (await runsOf(ctx, org)).map((r) => r.id);
     // 강제 종료가 이 요청의 연결을 끊는 것은 의도한 일이다. 그 밖의 실패는 장면 실패이고, 결과 칸은 장면이 끝을 기다린 뒤 증거에 적힌다.
     // 관문에 닿지 않고 답이 오면(그 실행이 이미 끝남) 붙든 끼워 넣기를 더 기다리지 않는다. 끊긴 요청은 답이 아니다: 서버의 끝은 기다리는 쪽이 본다.
@@ -1248,26 +1250,19 @@ async function steerKillScene(ctx) {
     const answered = new AbortController();
     ctx.control({ holdSteer: true });
     ctx.alongside(() =>
-      ctx
-        .api(
-          "POST",
-          `/api/organizations/${org.id}/messages`,
-          { body, delivery: "steer" },
-          asking.signal
-        )
-        .then(
-          () => {
-            observations.steerAcrossKill = "answered";
+      say(ctx, org, body, "steer", asking.signal).then(
+        () => {
+          observations.steerAcrossKill = "answered";
+          answered.abort();
+        },
+        (error) => {
+          if (!cutByKill(error)) {
             answered.abort();
-          },
-          (error) => {
-            if (!cutByKill(error)) {
-              answered.abort();
-              throw error;
-            }
-            observations.steerAcrossKill = "cut";
+            throw error;
           }
-        )
+          observations.steerAcrossKill = "cut";
+        }
+      )
     );
     try {
       facts.inFlightHeld = await steerHeld(ctx, second.id, answered.signal);
