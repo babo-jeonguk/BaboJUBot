@@ -335,13 +335,16 @@ export class Workspaces {
 const markCorrupt = (file: string, options?: ErrorOptions) =>
   new WorkspaceIdentityError({ code: "MARK_CORRUPT", file }, options);
 
+/** BOM도 글자로 남겨, 표식이 아닌 것으로 거절되게 한다. */
+const markText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
 /** 없으면 `undefined`다. 있는데 표식이 아니면 `MARK_CORRUPT`, 읽지 못했거나 여는 사이 자리가 바뀌었으면 `MARK_READ_BLOCKED`로 던진다. */
 async function readIdentity(file: string): Promise<string | undefined> {
-  const text = await readMark(file);
-  if (text === undefined) return undefined;
+  const bytes = await readMark(file);
+  if (bytes === undefined) return undefined;
   let value: unknown;
   try {
-    value = JSON.parse(text);
+    value = JSON.parse(markText.decode(bytes));
   } catch (error) {
     throw markCorrupt(file, { cause: error });
   }
@@ -355,7 +358,7 @@ async function readIdentity(file: string): Promise<string | undefined> {
   return value.organizationId;
 }
 
-async function readMark(file: string): Promise<string | undefined> {
+async function readMark(file: string): Promise<Buffer | undefined> {
   let opened;
   try {
     opened = await openRegularFile(file);
@@ -383,7 +386,7 @@ async function readMark(file: string): Promise<string | undefined> {
     );
     // 확인한 뒤 커졌을 수 있다.
     if (bytes.length > identityMaxBytes) throw markCorrupt(file);
-    return bytes.toString("utf8");
+    return bytes;
   } finally {
     await continueAfterFailure(
       () => handle.close(),

@@ -171,6 +171,42 @@ describe("refusing what is not a mark", () => {
     );
   });
 
+  // 깨진 바이트를 대체 문자로 읽으면 이 조직의 상한 표식이 다른 조직의 표식이나 온전한 표식이 된다.
+  it.each([
+    { what: "its organization id", at: "organizationId" },
+    { what: "another field", at: "version" },
+  ])("refuses a mark with a broken byte in $what", async ({ at }) => {
+    const org = await organization();
+    const bytes = Buffer.from(
+      JSON.stringify({ version: "one", organizationId: org.id })
+    );
+    bytes[bytes.indexOf(`"${at}":"`) + at.length + 5] = 0xff;
+    await owner.step("IDENTITY_SWAP_PREPARE", () =>
+      writeFile(org.marker, bytes)
+    );
+    expect(await org.refusal()).toEqual(
+      failureOf(WorkspaceIdentityError, {
+        detail: { code: "MARK_CORRUPT", file: org.marker },
+        cause: expect.objectContaining({
+          code: "ERR_ENCODING_INVALID_ENCODED_DATA",
+        }),
+      })
+    );
+  });
+
+  it("refuses a mark that starts with a byte order mark", async () => {
+    const org = await organization();
+    await owner.step("IDENTITY_SWAP_PREPARE", () =>
+      writeFile(org.marker, `\uFEFF${markOf(org.id)}`)
+    );
+    expect(await org.refusal()).toEqual(
+      failureOf(WorkspaceIdentityError, {
+        detail: { code: "MARK_CORRUPT", file: org.marker },
+        cause: failureOf(SyntaxError),
+      })
+    );
+  });
+
   it("refuses a folder in the mark's place", async () => {
     const org = await organization();
     await owner.step("IDENTITY_SWAP_PREPARE", () => mkdir(org.marker));
