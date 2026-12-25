@@ -166,11 +166,11 @@ export async function runNodeTests(suite) {
   const marked = (flag) => flag !== undefined && flag !== false;
   const record = (data, failed) => {
     const open = openSuites(fileOf(data));
-    // 묶음은 세지 않는다. 묶음의 실패(hook 실패 등)는 안쪽 시험의 실패와 종료 코드로 드러난다.
-    if (data.details?.type === "suite") {
-      open.length = data.nesting;
-      return;
-    }
+    const suite = data.details?.type === "suite";
+    // 묶음은 세지 않는다. 묶음의 실패(hook 실패 등)는 안쪽 시험의 실패와 종료 코드로 드러난다. 건너뛰거나 미완성인 묶음은 안쪽 시험이
+    // 사건을 남기지 않을 수 있어 한 행으로 남기고 같은 판정을 받는다.
+    if (suite) open.length = data.nesting;
+    if (suite && !marked(data.skip) && !marked(data.todo)) return;
     const status = marked(data.todo)
       ? "todo"
       : failed

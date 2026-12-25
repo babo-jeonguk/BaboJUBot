@@ -978,6 +978,50 @@ ownedTest(
         },
       ],
     });
+    // 건너뛴 묶음은 그 행 하나로 남아, 옆에 통과한 시험이 있어도 까닭 없는 것이 판정에 걸린다.
+    const grouped = await run("fixture-groups", "groups.test.ts");
+    assert.equal(grouped.status, 0);
+    const groups = written("fixture-groups");
+    assert.deepEqual(groups, {
+      testResults: [
+        {
+          name: path.join(fixtures, "groups.test.ts"),
+          assertionResults: [
+            {
+              title: "passes beside them",
+              fullName: "passes beside them",
+              status: "passed",
+            },
+            {
+              title: "declared",
+              fullName: "declared",
+              status: "skipped",
+              meta: { missingNeed },
+            },
+            {
+              title: "undeclared",
+              fullName: "outer > undeclared",
+              status: "skipped",
+            },
+          ],
+        },
+      ],
+    });
+    assert.deepEqual(
+      judgeReports(new Map([["check-scripts", groups]]), {
+        os: system,
+        expected: ["check-scripts"],
+        files: [],
+      }).problems.filter(({ code }) => code === "SKIP_UNDECLARED"),
+      [
+        {
+          code: "SKIP_UNDECLARED",
+          suite: "check-scripts",
+          file: "scripts/fixtures/test-reports/groups.test.ts",
+          test: "outer > undeclared",
+        },
+      ]
+    );
     const failing = await run("fixture-fail", "fails.test.mjs");
     assert.deepEqual(
       {
@@ -1002,7 +1046,7 @@ ownedTest(
     const unfinished = path.join(dir, "unfinished.test.mjs");
     writeFileSync(
       unfinished,
-      `import assert from "node:assert/strict";\nimport { test } from "node:test";\ntest("adds", () => {\n  assert.equal(1 + 1, 2);\n});\ntest("breaks while unfinished", { todo: "this check shows a todo" }, () => {\n  assert.equal(1 + 1, 3);\n});\n`
+      `import assert from "node:assert/strict";\nimport { describe, test } from "node:test";\ntest("adds", () => {\n  assert.equal(1 + 1, 2);\n});\ntest("breaks while unfinished", { todo: "this check shows a todo" }, () => {\n  assert.equal(1 + 1, 3);\n});\ndescribe("later", { todo: true }, () => {});\n`
     );
     const todo = await run("fixture-todo", path.relative(fixtures, unfinished));
     assert.deepEqual(
@@ -1020,6 +1064,7 @@ ownedTest(
               fullName: "breaks while unfinished",
               status: "todo",
             },
+            { title: "later", fullName: "later", status: "todo" },
           ],
         },
       ],
