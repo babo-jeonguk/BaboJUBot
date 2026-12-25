@@ -29,7 +29,7 @@ import {
 import { failureCode } from "@babojubot/contracts";
 
 // CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로 권한 거부 시험을 필수로 정한다.
-const readsDenied = unreadableByMode();
+const readsDenied = await unreadableByMode();
 
 const budget = {
   scene: "a",

@@ -2,9 +2,18 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { symlinkSync, unlinkSync } from "node:fs";
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { hasErrorCode } from "@babojubot/contracts";
+import { attemptAll, hasErrorCode } from "@babojubot/contracts";
+import { removeFolder } from "./remove-folder.ts";
 import {
   missingOn,
   probedNeed,
@@ -133,7 +142,42 @@ export function manualClock() {
   };
 }
 
-/** `limitMs`는 그 명령 한 번의 상한이다. 지나면 SIGKILL로 끝낸다. */
+type CommandCheckDetail = { command: string; stderr: string } & (
+  | { code: "TIMED_OUT"; limitMs: number }
+  | { code: "SIGNALLED"; signal: NodeJS.Signals }
+  | { code: "NOT_RUN" }
+);
+
+function commandCheckMessage(detail: CommandCheckDetail) {
+  switch (detail.code) {
+    case "TIMED_OUT":
+      return `${detail.command} did not end within ${detail.limitMs} ms`;
+    case "SIGNALLED":
+      return `${detail.command} was ended by ${detail.signal}`;
+    case "NOT_RUN":
+      return `${detail.command} could not be run`;
+  }
+}
+
+/** 쓸 수 있는지 보려고 띄운 명령이 스스로 답하지 못했다. 없다는 답이 아니다. */
+export class CommandCheckFailure extends Error {
+  override readonly name = "CommandCheckFailure";
+  readonly code: CommandCheckDetail["code"];
+  readonly detail: CommandCheckDetail;
+  constructor(detail: CommandCheckDetail, options?: ErrorOptions) {
+    super(
+      `${commandCheckMessage(detail)}; stderr: ${detail.stderr || "(none)"}`,
+      options
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+/**
+ * 확인 명령을 돌려, 쓸 수 없으면 그 까닭을 답한다: 명령이 없거나 스스로 실패로 끝났다. 시한을 넘기거나 신호로 끝나거나 띄우지 못한 것은
+ * 재지 못한 것이라 던진다. `limitMs`는 그 명령 한 번의 상한이고, 지나면 SIGKILL로 끝낸다.
+ */
 export function commandFailure(
   command: string,
   args: string[],
@@ -144,29 +188,106 @@ export function commandFailure(
     timeout: limitMs,
     killSignal: "SIGKILL",
   });
-  if (!result.error && result.status === 0) return undefined;
-  const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
-  return [
-    [command, ...args].join(" "),
-    `종료 코드 ${result.status ?? "없음"}`,
-    ...(result.signal ? [`신호 ${result.signal}`] : []),
-    ...(code ? [`오류 ${code}`] : []),
-    `stderr: ${result.stderr?.trim() || "(없음)"}`,
-  ].join(", ");
+  const line = [command, ...args].join(" ");
+  const seen = { command: line, stderr: result.stderr?.trim() ?? "" };
+  const { error } = result;
+  if (error !== undefined) {
+    if (hasErrorCode("ENOENT")(error)) return `${line}: 명령이 없다(ENOENT)`;
+    throw new CommandCheckFailure(
+      hasErrorCode("ETIMEDOUT")(error)
+        ? { code: "TIMED_OUT", limitMs, ...seen }
+        : { code: "NOT_RUN", ...seen },
+      { cause: error }
+    );
+  }
+  if (result.signal !== null)
+    throw new CommandCheckFailure({
+      code: "SIGNALLED",
+      signal: result.signal,
+      ...seen,
+    });
+  if (result.status === 0) return undefined;
+  return `${line}, 종료 코드 ${result.status}, stderr: ${seen.stderr || "(없음)"}`;
 }
 
-const notRoot = () =>
-  process.getuid?.() === 0
-    ? { missing: "root는 파일 권한을 넘어 읽고 쓴다" }
-    : { value: true as const };
+/** 권한을 뺀 자리에 그 일을 해 본다. 거절되면 막히는 것이고 되면 막히지 않는 것이다. 다른 실패는 재지 못한 것이라 그대로 나간다. */
+async function stoppedByMode(
+  at: string,
+  mode: number,
+  work: () => Promise<unknown>
+): Promise<boolean> {
+  let stopped = false;
+  await attemptAll(
+    [
+      async () => {
+        await chmod(at, mode);
+        try {
+          await work();
+        } catch (error) {
+          if (!hasErrorCode("EACCES", "EPERM")(error)) throw error;
+          stopped = true;
+        }
+      },
+      () => chmod(at, 0o700),
+    ],
+    "the permission check failed"
+  );
+  return stopped;
+}
+
+/** 파일 하나가 든 임시 폴더에서 재고 그 자리에서 치운다. 시험 파일을 읽는 때 재므로 소유자가 없다. */
+async function inModeFolder<T>(
+  look: (folder: string, file: string) => Promise<T>
+): Promise<T> {
+  const folder = await mkdtemp(path.join(tmpdir(), "babojubot-mode-"));
+  let seen: { value: T } | undefined;
+  await attemptAll(
+    [
+      async () => {
+        const file = path.join(folder, "file");
+        await writeFile(file, "x");
+        seen = { value: await look(folder, file) };
+      },
+      () => removeFolder(folder),
+    ],
+    "the permission check failed"
+  );
+  return seen!.value;
+}
 
 /** 쓰기 권한을 뺀 파일에 쓰지 못하는가. Windows의 읽기 전용 표시도 쓰기를 막는다. */
-export const unwritableByMode = () =>
-  probeEnvironment({ need: "unwritable-by-mode", probe: notRoot });
+export async function unwritableByMode(): Promise<Probed<true>> {
+  const stopped = await inModeFolder((_folder, file) =>
+    stoppedByMode(file, 0o400, () => appendFile(file, "y"))
+  );
+  return probeEnvironment<true>({
+    need: "unwritable-by-mode",
+    probe: () =>
+      stopped
+        ? { value: true }
+        : { missing: "쓰기 권한을 뺀 파일에도 쓸 수 있다" },
+  });
+}
 
 /** 권한 비트로 읽기와 폴더 안 바꾸기를 막을 수 있는가. */
-export const unreadableByMode = () =>
-  probeEnvironment({ need: "unreadable-by-mode", probe: notRoot });
+export async function unreadableByMode(): Promise<Probed<true>> {
+  const stopped = await inModeFolder(async (folder, file) => ({
+    read: await stoppedByMode(file, 0o000, () => readFile(file)),
+    change: await stoppedByMode(folder, 0o500, () =>
+      mkdir(path.join(folder, "added"))
+    ),
+  }));
+  return probeEnvironment<true>({
+    need: "unreadable-by-mode",
+    probe: () => {
+      if (!stopped.read)
+        return { missing: "읽기 권한을 뺀 파일도 읽을 수 있다" };
+      return stopped.change
+        ? { value: true }
+        : { missing: "쓰기 권한을 뺀 폴더도 바꿀 수 있다" };
+    },
+  });
+}
 
 /** Windows는 링크 만들기 권한(관리자·개발자 모드)이 없으면 EPERM이다. 폴더 링크(junction)는 권한 없이 만들어 이 확인이 필요 없다. */
 export const fileLinks = ({ say }: { say?: (line: string) => void } = {}) =>

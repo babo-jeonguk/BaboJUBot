@@ -6,13 +6,20 @@ import { testFolders } from "./test-folders.ts";
 import { callArming } from "./call-arming-support.ts";
 import {
   NotAProcessNumber,
+  CommandCheckFailure,
   RequiredTestFailure,
+  commandFailure,
+  entryState,
   fileLinks,
   manualClock,
   probeEnvironment,
   reportedPid,
+  unreadableByMode,
+  unwritableByMode,
 } from "./test-support.ts";
 import { testSystem } from "./test-needs-support.ts";
+import { stageTierMs } from "./test-tiers.ts";
+import { needs } from "./vitest-needs-support.ts";
 import { realWithin } from "./within-support.ts";
 import { withinOn } from "./within.ts";
 import { awaitedLater } from "./test-cleanup.ts";
@@ -21,9 +28,17 @@ declare module "./within-support.ts" {
   interface StageCodes {
     /** 수동 시계에 기다리던 타이머가 걸리기까지. */
     TEST_SUPPORT_SCHEDULED: Record<string, never>;
+    /** 권한 비트가 막는지 재기까지. */
+    TEST_SUPPORT_MODE: Record<string, never>;
   }
 }
 
+/** 권한을 재는 확인 하나에 넣는 결함: 권한을 빼지 못하는 자리(`modes`), 다른 까닭으로 실패하는 읽기·쓰기(`opens`). */
+const modeCalls = callArming<{
+  modes?: "ignored";
+  opens?: string;
+  failed: string[];
+}>();
 // 파일 링크 만들기와 지우기를 대신한다(모듈 경계 대역). 실제 링크는 만들지 않아 권한 없는 Windows에서도 같은 결과다. 받은 인수를 남겨
 // 무엇을 만들고 지웠는지 본다. 실제 링크 만들기는 `fileLinks`를 쓰는 링크 시험(CI는 필수)이 본다.
 const linking = vi.hoisted(() => ({
@@ -57,12 +72,32 @@ vi.mock("node:fs", async (importOriginal) => {
       throw failure(fault.failRemove);
     }
   }) as typeof real.unlinkSync;
-  return {
-    ...real,
-    symlinkSync,
-    unlinkSync,
-    default: { ...real, symlinkSync, unlinkSync },
+  const doubles = { symlinkSync, unlinkSync };
+  return { ...real, ...doubles, default: { ...real, ...doubles } };
+});
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const failing = (code: string) =>
+    Promise.reject(Object.assign(new Error(`${code}: refused`), { code }));
+  const chmod: typeof real.chmod = async (...args) => {
+    const fault = modeCalls.current();
+    if (fault?.modes === undefined) return real.chmod(...args);
+    fault.failed.push(String(args[0]));
   };
+  const appendFile: typeof real.appendFile = (...args) => {
+    const fault = modeCalls.current();
+    if (fault?.opens === undefined) return real.appendFile(...args);
+    fault.failed.push(String(args[0]));
+    return failing(fault.opens);
+  };
+  const readFile = ((...args: Parameters<typeof real.readFile>) => {
+    const fault = modeCalls.current();
+    if (fault?.opens === undefined) return real.readFile(...args);
+    fault.failed.push(String(args[0]));
+    return failing(fault.opens);
+  }) as typeof real.readFile;
+  const doubles = { chmod, appendFile, readFile };
+  return { ...real, ...doubles, default: { ...real, ...doubles } };
 });
 beforeEach(() => {
   owner.own(async () => {
@@ -263,6 +298,96 @@ describe("fileLinks", () => {
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
     expect(linking.made).toHaveLength(1);
     expect(refusal.failedAt).toEqual([String(linking.made[0]![1])]);
+  });
+});
+
+// 필수가 아닌 실행에서 재지 못한 것을 "없음"으로 적으면 보고서 판정기가 그 건너뜀을 받아들인다.
+describe("commandFailure", () => {
+  const node = (script: string, limitMs: number = stageTierMs.step) =>
+    commandFailure(process.execPath, ["-e", script], limitMs);
+
+  it("answers why only when the command is not there or ends with a failure of its own", () => {
+    expect(node("")).toBeUndefined();
+    expect(node("process.exit(3)")).toEqual(expect.any(String));
+    expect(
+      commandFailure("babojubot-no-such-command", [], stageTierMs.step)
+    ).toEqual(expect.any(String));
+  });
+
+  it("throws when the command did not end in time", () => {
+    expect(() => node("setInterval(() => {}, 1000)", 200)).toThrow(
+      failureOf(CommandCheckFailure, {
+        code: "TIMED_OUT",
+        cause: expect.objectContaining({ code: "ETIMEDOUT" }),
+      })
+    );
+  });
+
+  it("throws when a signal ended the command", needs("end-by-signal"), () => {
+    expect(() =>
+      node(`process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);`)
+    ).toThrow(
+      failureOf(CommandCheckFailure, {
+        code: "SIGNALLED",
+        detail: expect.objectContaining({ signal: "SIGTERM" }),
+      })
+    );
+  });
+
+  it(
+    "throws when the command is there and could not be started",
+    needs("execute-permission"),
+    () => {
+      expect(() => commandFailure(tmpdir(), [], stageTierMs.step)).toThrow(
+        failureOf(CommandCheckFailure, {
+          code: "NOT_RUN",
+          cause: expect.objectContaining({ code: "EACCES" }),
+        })
+      );
+    }
+  );
+});
+
+describe.each([
+  { need: "unwritable-by-mode", probe: unwritableByMode },
+  { need: "unreadable-by-mode", probe: unreadableByMode },
+] as const)("measuring $need", ({ need, probe }) => {
+  const optional = () => vi.stubEnv("BABOJUBOT_REQUIRE_PERMISSION_DENIAL", "");
+
+  // 권한 비트를 넘는 것은 사용자 번호가 아니라 capability다. 번호가 아니라 해 본 결과로 답한다.
+  it("answers absent where taking the permission away stops nothing", async () => {
+    optional();
+    const fault = { modes: "ignored" as const, failed: [] as string[] };
+    expect(
+      await owner.within(
+        owner.acquire(
+          () => modeCalls.run(fault, () => probe(), owner),
+          "ends by itself",
+          "the permission check"
+        ),
+        "TEST_SUPPORT_MODE"
+      )
+    ).toEqual({
+      absent: { need, system: testSystem(), detail: expect.any(String) },
+    });
+    expect(fault.failed).not.toEqual([]);
+  });
+
+  it("throws another failure as it is, and leaves no folder", async () => {
+    optional();
+    const fault = { opens: "EIO", failed: [] as string[] };
+    expect(
+      await owner.rejection(
+        owner.acquire(
+          () => modeCalls.run(fault, () => probe(), owner),
+          "ends by itself",
+          "the permission check"
+        ),
+        "TEST_SUPPORT_MODE"
+      )
+    ).toMatchObject({ code: "EIO" });
+    expect(fault.failed).toHaveLength(1);
+    expect(entryState(path.dirname(fault.failed[0]!))).toBe("absent");
   });
 });
 

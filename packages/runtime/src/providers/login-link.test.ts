@@ -94,6 +94,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const folders = testFolders({ tier: "process" });
+const writesDenied = await unwritableByMode();
 const providers = providerOwnership(folders);
 const createCodexProvider = providers.owning(
   unownedCodexProvider,
@@ -276,7 +277,7 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
 
     it(
       "is not ready when the login that runs read cannot be rewritten",
-      needs(unwritableByMode()),
+      needs(writesDenied),
       async () => {
         const env = await setup();
         const connection = path.join(env.root, "providers/antigravity");

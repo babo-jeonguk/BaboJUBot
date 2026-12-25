@@ -33,6 +33,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const owner = testFolders({ tier: "quick" });
+const readsDenied = await unreadableByMode();
 const fs = <T>(work: () => Promise<T>) =>
   owner.step("CONTAINER_MOUNTS_FILES", work);
 
@@ -233,7 +234,7 @@ describe("container mount grants", needs("docker-isolation"), () => {
   // 없는 폴더와 읽지 못하는 폴더(권한)를 가른다: 읽지 못한 것을 없는 것으로 접지 않는다.
   it(
     "refuses a folder it may not read apart from a missing one",
-    needs(unreadableByMode()),
+    needs(readsDenied),
     async () => {
       const agents = path.join(data, "organizations", org, "agents");
       const { mode } = await fs(() => stat(agents));

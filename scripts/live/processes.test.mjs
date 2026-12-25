@@ -162,7 +162,7 @@ ownedTest(
 );
 
 // 신호를 보내지 않는 조회(signal 0)가 EPERM으로 거절될 때만 pid 1에 실제 신호를 보낸다. CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로
-// 건너뛰지 않고, 그 밖의 조회 결과(신호를 받을 수 있음, 다른 실패)는 신호를 보내기 전에 원인과 함께 실패한다.
+// 건너뛰지 않는다. 다른 까닭으로 실패한 조회는 재지 못한 것이라, 신호를 보내기 전에 그 실패 그대로 나간다.
 const pid1Refuses = probeEnvironment({
   need: "signal-refusing-pid-1",
   probe: () => {
@@ -173,19 +173,13 @@ const pid1Refuses = probeEnvironment({
           : "pid 1이 없다",
       };
     } catch (failure) {
-      if (failure instanceof ProcessCheckFailure)
-        switch (failure.detail.code) {
-          case "ALIVE_UNKNOWN":
-            if (failureCode(failure.cause) === "EPERM") return { value: true };
-            break;
-          case "SIGNAL_FAILED":
-          case "STAT_UNREADABLE":
-          case "NOT_ENDED":
-          case "START_UNREADABLE":
-          case "NOT_RUNNING":
-            break;
-        }
-      return { missing: "pid 1 조회가 예상 밖으로 실패했다", cause: failure };
+      if (
+        failure instanceof ProcessCheckFailure &&
+        failure.detail.code === "ALIVE_UNKNOWN" &&
+        failureCode(failure.cause) === "EPERM"
+      )
+        return { value: true };
+      throw failure;
     }
   },
 });

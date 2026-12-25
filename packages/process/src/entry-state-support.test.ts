@@ -14,6 +14,7 @@ declare module "./within-support.ts" {
 }
 
 const owner = testFolders({ tier: "quick" });
+const readsDenied = await unreadableByMode();
 
 const folder = () =>
   owner.within(owner.make("entry-state-"), "ENTRY_STATE_FOLDER");
@@ -39,7 +40,7 @@ it(
 
 it(
   "throws the lookup failure instead of calling an unreadable entry absent",
-  needs(unreadableByMode()),
+  needs(readsDenied),
   async () => {
     const root = await folder();
     const closed = path.join(root, "closed");
