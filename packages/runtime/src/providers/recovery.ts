@@ -30,6 +30,7 @@ import {
   members,
   cleanThroughSupervisor,
 } from "@babojubot/process/recovery";
+import { RuntimeFailure } from "./runtime-failure.ts";
 const boot = () =>
   readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -129,9 +130,20 @@ export const recordedTreeCleanupMs = (records: number) => {
     );
   return reportAfter(records * recoveryRecordMs + treeStopMs);
 };
+const leftoverTexts = {
+  RECORDED_GROUP_STILL_RUNNING: "Recorded process group did not stop",
+  REMAINING_GROUP_UNIDENTIFIED: "Cannot identify the remaining process group",
+  REMAINING_PROCESS_UNIDENTIFIED: "Cannot identify a remaining process",
+  RECORDED_START_TOO_COARSE:
+    "The recorded start is too coarse to identify a remaining process",
+  ORPHAN_GROUP_UNAUTHENTICATED:
+    "Cannot authenticate an orphaned provider process group",
+};
+/** 우리 것인지, 끝났는지 확인하지 못해 기록을 남기는 까닭. */
+const leftover = (code: keyof typeof leftoverTexts) =>
+  new RuntimeFailure(code, `${leftoverTexts[code]}; manual cleanup required`);
 const untilEnded = (
   running: () => boolean,
-  what: string,
   ours?: Recorded["ours"]
 ): Recorded => ({
   ours,
@@ -139,14 +151,17 @@ const untilEnded = (
     const deadline = Date.now() + recordedEndLimitMs;
     while (running()) {
       if (Date.now() >= deadline)
-        throw new Error(`${what}; manual cleanup required`);
+        throw leftover("RECORDED_GROUP_STILL_RUNNING");
       await delay(250);
     }
   },
 });
-const unidentified = (remains: () => boolean, reason: string): Recorded => ({
+const unidentified = (
+  remains: () => boolean,
+  code: keyof typeof leftoverTexts
+): Recorded => ({
   settle: async () => {
-    if (remains()) throw new Error(`${reason}; manual cleanup required`);
+    if (remains()) throw leftover(code);
   },
 });
 function recordedWithoutProc(
@@ -163,14 +178,14 @@ function recordedWithoutProc(
     return platform !== "win32" && groupAlive(saved.pid)
       ? unidentified(
           () => groupAlive(saved.pid),
-          "Cannot identify the remaining process group"
+          "REMAINING_GROUP_UNIDENTIFIED"
         )
       : nothingLeft;
   return unidentified(
     () => processAlive(saved.pid),
     saved.started === undefined
-      ? "Cannot identify a remaining process"
-      : "The recorded start is too coarse to identify a remaining process"
+      ? "REMAINING_PROCESS_UNIDENTIFIED"
+      : "RECORDED_START_TOO_COARSE"
   );
 }
 /** `providers`가 없으면 빈 목록이고, 그 밖의 읽기 실패는 던진다. */
@@ -309,7 +324,6 @@ async function recordedLinuxGroup(saved: ProcessRecord): Promise<Recorded> {
   if (ours || memberHoldsLease)
     return untilEnded(
       () => members(saved.pid).length > 0,
-      "Recorded process group did not stop",
       ours && saved.start !== undefined
         ? { pid: saved.pid, start: saved.start }
         : undefined
@@ -317,7 +331,7 @@ async function recordedLinuxGroup(saved: ProcessRecord): Promise<Recorded> {
   if (!leader && remaining.length)
     return unidentified(
       () => members(saved.pid).length > 0,
-      "Cannot authenticate an orphaned provider process group"
+      "ORPHAN_GROUP_UNAUTHENTICATED"
     );
   return nothingLeft;
 }

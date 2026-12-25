@@ -280,9 +280,17 @@ it("starts even when a record can be neither read nor removed", async () => {
   expect(await list(directory)).toEqual(["123.json"]);
 });
 
+const quietWarnings = () =>
+  ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
+    () => {}
+  );
+const warnedCodes = (warned: ReturnType<typeof quietWarnings>) =>
+  loggedCauses(warned.mock.calls).map(({ code }) => code);
+
 it.runIf(process.platform === "linux")(
   "leaves a process group it cannot identify alone and still starts",
   async () => {
+    const warned = quietWarnings();
     const lifelines = await acquireLifelines(folders);
     const { root, directory } = await records();
     const left = await leftGroup(lifelines);
@@ -299,6 +307,7 @@ it.runIf(process.platform === "linux")(
     expect(lifelines.open(left.name)).toBe(true);
     // 끝났음을 확인하지 못했으니 기록을 남겨 다음 시작 때 다시 본다.
     expect(await list(directory)).toEqual([`${group}.json`]);
+    expect(warnedCodes(warned)).toEqual(["ORPHAN_GROUP_UNAUTHENTICATED"]);
     await left.end();
     await recheckGone(group);
     expect(await recover(1, root)).toBeUndefined();
@@ -343,9 +352,7 @@ it("leaves a process whose start differs from the recorded one", async () => {
 it.skipIf(process.platform === "win32")(
   "does not take a recorded start kept only to the second as the process's identity",
   async () => {
-    ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-      () => {}
-    );
+    const warned = quietWarnings();
     const { root, directory } = await records();
     const child = await spawned(
       folders.ownChild(() =>
@@ -391,11 +398,30 @@ it.skipIf(process.platform === "win32")(
     ]);
     expect(gone(child)).toBe(false);
     expect(await list(directory)).toEqual([file]);
+    expect(warnedCodes(warned)).toEqual(["RECORDED_START_TOO_COARSE"]);
   }
 );
 
 // 시작 시각을 남기기 전에 서버가 죽은 기록이라 우리 것인지 모른다.
+it.skipIf(process.platform === "win32")(
+  "keeps the record of a group whose leader ended, when only its number says it is ours",
+  async () => {
+    const warned = quietWarnings();
+    const lifelines = await acquireLifelines(folders);
+    const { root, directory } = await records();
+    const left = await leftGroup(lifelines);
+    await writeJson(path.join(directory, `${left.group}.json`), {
+      pid: left.group,
+    });
+    await recover(1, root, { platform: withoutProc });
+    expect(lifelines.open(left.name)).toBe(true);
+    expect(await list(directory)).toEqual([`${left.group}.json`]);
+    expect(warnedCodes(warned)).toEqual(["REMAINING_GROUP_UNIDENTIFIED"]);
+  }
+);
+
 it("keeps a record without a start and leaves the process alone", async () => {
+  const warned = quietWarnings();
   const { root, directory } = await records();
   const child = await spawned(
     folders.ownChild(() =>
@@ -414,6 +440,7 @@ it("keeps a record without a start and leaves the process alone", async () => {
   await recover(1, root, { platform: withoutProc });
   expect(gone(child)).toBe(false);
   expect(await list(directory)).toEqual([file]);
+  expect(warnedCodes(warned)).toEqual(["REMAINING_PROCESS_UNIDENTIFIED"]);
 });
 
 // 이 시스템의 실제 경로: 복구가 감독 실행기에 정리를 청해 실행기(기록한 프로세스)와 표식을 가진 프로그램을 끈다.
