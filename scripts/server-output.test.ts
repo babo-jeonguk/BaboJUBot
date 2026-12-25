@@ -747,6 +747,17 @@ ownedTest(
 );
 
 ownedTest(
+  "carries an output failure that is not an Error as it came",
+  "quick",
+  async () => {
+    const { tree, stdout } = fakeTree();
+    const output = watched(tree, manualClock(), 50);
+    stdout.emit("error", "the pipe broke");
+    assert.deepStrictEqual(output.facts().outputFailures, ["the pipe broke"]);
+  }
+);
+
+ownedTest(
   "exitFields gives the exit code, signal, and output state",
   "quick",
   () => {
