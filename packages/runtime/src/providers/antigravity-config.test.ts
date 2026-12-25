@@ -9,6 +9,11 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import {
+  swapRacePreload,
+  swapRaceRounds,
+  type SwapRacePlan,
+} from "@babojubot/process/swap-race";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
@@ -129,43 +134,11 @@ async function workspace(created?: string) {
 }
 
 // 스크립트의 파일 작업(작업 폴더 옮기기와 node:fs/promises의 확인·열기·지우기) 앞마다 끼어든다.
-// `syncBuiltinESMExports`는 바꾼 함수가 스크립트가 가져오는 ES module(@babojubot/files 포함)에도 보이게 한다.
-const interrupt = `{
-  const fs = process.getBuiltinModule("node:fs");
-  const plan = JSON.parse(process.env.PLAN);
-  let step = 0, busy = false;
-  const quietly = (work) => {
-    busy = true;
-    try { work(); } catch {}
-    busy = false;
-  };
-  const tick = () => {
-    if (busy) return;
-    step++;
-    if (step === plan.swapAt)
-      quietly(() => {
-        fs.renameSync(plan.from, plan.from + "-kept");
-        fs.symlinkSync(plan.to, plan.from, "dir");
-      });
-    if (step === plan.restoreAt)
-      quietly(() => {
-        fs.unlinkSync(plan.from);
-        fs.renameSync(plan.from + "-kept", plan.from);
-      });
-  };
-  for (const name of ["lstat", "stat", "open", "readdir", "unlink"]) {
-    const real = fs.promises[name];
-    fs.promises[name] = (...args) => { tick(); return real(...args); };
-  }
-  const chdir = process.chdir;
-  process.chdir = (directory) => { tick(); chdir(directory); };
-  process.getBuiltinModule("node:module").syncBuiltinESMExports();
-}
-`;
+const interrupt = `import ${JSON.stringify(swapRacePreload)};`;
 const script = (
   cwd: string,
   plan: Record<string, unknown> = {},
-  preload = interrupt
+  preload = ""
 ) =>
   folders.step(
     "AGY_CONFIG_RUN",
@@ -176,8 +149,12 @@ const script = (
         execFile(
           process.execPath,
           [
-            "--import",
-            `data:text/javascript,${encodeURIComponent(preload)}`,
+            ...(preload === ""
+              ? []
+              : [
+                  "--import",
+                  `data:text/javascript,${encodeURIComponent(preload)}`,
+                ]),
             configScriptFile,
             JSON.stringify([ownerMark]),
           ],
@@ -223,28 +200,37 @@ const lastMoment = 10;
 
 it("never removes another organization's file when .agents is swapped at any moment", async () => {
   const results: number[] = [];
+  const records: string[] = [];
   // 순간마다 새 작업 폴더를 쓰되 한 소유 폴더 아래에 두어, 정리에서 그 폴더 하나만 지운다.
   const base = await ownedFolder();
   for (const plan of moments(lastMoment)) {
-    const { cwd, agents, config, otherAgents, otherConfig } = await workspace(
-      await folders.step("AGY_CONFIG_READ", () =>
-        mkdtemp(path.join(base, "moment-"))
-      )
-    );
+    const { root, cwd, agents, config, otherAgents, otherConfig } =
+      await workspace(
+        await folders.step("AGY_CONFIG_READ", () =>
+          mkdtemp(path.join(base, "moment-"))
+        )
+      );
     await folders.step("AGY_CONFIG_READ", async () => {
       await writeFile(config, ownedLeftover);
       await writeFile(otherConfig, ownedLeftover);
     });
-    const { status } = await script(cwd, {
+    const record = path.join(root, "race.json");
+    records.push(record);
+    const race: SwapRacePlan = {
       ...plan,
       from: agents,
       to: otherAgents,
-    });
+      kind: "dir",
+      watched: ["lstat", "stat", "open", "readdir", "unlink"],
+      record,
+    };
+    const { status } = await script(cwd, race, interrupt);
     expect(
       await folders.step("AGY_CONFIG_READ", () => readFile(otherConfig, "utf8"))
     ).toBe(ownedLeftover);
     results.push(status);
   }
+  await folders.step("AGY_CONFIG_READ", () => swapRaceRounds(records));
   expect(results).toContain(0);
   expect(results.some((status) => status !== 0)).toBe(true);
 });

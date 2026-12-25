@@ -1,4 +1,9 @@
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import {
+  swapRacePreload,
+  swapRaceRounds,
+  type SwapRacePlan,
+} from "@babojubot/process/swap-race";
 import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
 import {
   pinnedOutcomes,
@@ -20,6 +25,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 한 물결의 시도 폴더와 두 조직 폴더를 채우기까지. */
     WORKSPACE_RACE_PREPARE: Record<string, never>;
+    /** 한 단위의 바꿔치기 기록을 모두 읽기까지. */
+    WORKSPACE_RACE_RECORDS: Record<string, never>;
   }
 }
 
@@ -58,43 +65,13 @@ async function organizations() {
   return folders.step("WORKSPACE_RACE_PREPARE", () => fill(root));
 }
 // 읽는 프로세스의 파일 작업(작업 폴더 옮기기와 node:fs/promises의 확인·열기) 앞마다 한 단계씩 센다.
-const interrupt = `{
-  const fs = process.getBuiltinModule("node:fs");
-  const plan = JSON.parse(process.env.PLAN);
-  let step = 0, busy = false;
-  const quietly = (work) => {
-    busy = true;
-    try { work(); } catch {}
-    busy = false;
-  };
-  const tick = () => {
-    if (busy) return;
-    step++;
-    if (step === plan.swapAt)
-      quietly(() => {
-        fs.renameSync(plan.from, plan.from + "-kept");
-        if (plan.kind === "move") fs.renameSync(plan.to, plan.from);
-        else fs.symlinkSync(plan.to, plan.from, plan.kind);
-      });
-    if (step === plan.restoreAt)
-      quietly(() => {
-        if (plan.kind === "move") fs.renameSync(plan.from, plan.to);
-        else fs.unlinkSync(plan.from);
-        fs.renameSync(plan.from + "-kept", plan.from);
-      });
-  };
-  for (const name of ["lstat", "stat", "open", "readlink"]) {
-    const real = fs.promises[name];
-    fs.promises[name] = (...args) => { tick(); return real(...args); };
-  }
-  const chdir = process.chdir;
-  process.chdir = (directory) => { tick(); chdir(directory); };
-}
-`;
+const interrupt = `import ${JSON.stringify(swapRacePreload)};`;
+const watched: SwapRacePlan["watched"] = ["lstat", "stat", "open", "readlink"];
+const recordIn = (root: string) => path.join(root, "race.json");
 const launch = (
   cwd: string,
   preload: string,
-  plan: Record<string, unknown>,
+  plan: SwapRacePlan,
   requested = "dir/a.md"
 ) => ({ cwd, preload, requested, plan });
 const run = async (
@@ -103,10 +80,12 @@ const run = async (
   plan: Record<string, unknown>,
   requested = "dir/a.md"
 ) => {
-  const { code, bytes } = await runPinned(
-    folders,
-    launch(cwd, preload, plan, requested)
-  );
+  const { code, bytes } = await runPinned(folders, {
+    cwd,
+    preload,
+    requested,
+    plan,
+  });
   return { code, content: bytes?.toString("utf8") ?? null };
 };
 /** 읽는 프로세스의 파일 작업 수(`interrupt`가 세는 단계). 바꿔치기는 그 앞마다 넣어 본다. */
@@ -148,6 +127,7 @@ async function inWaves<T>(
   launches: (item: T, filled: Filled) => ReturnType<typeof launch>
 ) {
   const results: { code: number | string; content: string | null }[] = [];
+  const records: string[] = [];
   for (let at = 0; at < items.length; at += raceWorkers) {
     const slice = items.slice(at, at + raceWorkers);
     const tries = await folders.step("WORKSPACE_RACE_PREPARE", () =>
@@ -161,12 +141,15 @@ async function inWaves<T>(
       folders,
       slice.map((item, index) => launches(item, tries[index]!))
     );
+    records.push(...tries.map(({ root }) => recordIn(root)));
     for (const result of runs)
       results.push({
         code: result.code,
         content: result.bytes?.toString("utf8") ?? null,
       });
   }
+  // 계획한 바꿔치기가 실제로 일어난 회차만 답으로 쓴다.
+  await folders.step("WORKSPACE_RACE_RECORDS", () => swapRaceRounds(records));
   return results;
 }
 function knownReaderExit(
@@ -257,12 +240,14 @@ it.for(
     const results = await tries(
       unitPlans(unit),
       () => false,
-      (plan, { base }) =>
+      (plan, { root, base }) =>
         launch(base, interrupt, {
           ...plan,
           from: path.join(base, "organization-one", from),
           to: path.join(base, "organization-two", to),
           kind,
+          watched,
+          record: recordIn(root),
         })
     );
     const contents = results.map((result) => result.content);
@@ -294,6 +279,8 @@ withLinks.for(units)(
           from: path.join(base, "organization-one", "shared", "dir"),
           to: path.join(root, "outside"),
           kind: "dir",
+          watched,
+          record: recordIn(root),
         })
     );
     const answers = new Map<

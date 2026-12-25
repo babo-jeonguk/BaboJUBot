@@ -249,6 +249,7 @@ const processEntries = {
     "@babojubot/process/launcher-setup",
     "@babojubot/process/call-arming",
     "@babojubot/process/fs-swap",
+    "@babojubot/process/swap-race",
     "@babojubot/process/test-tiers",
     "@babojubot/process/run-folder",
   ],
