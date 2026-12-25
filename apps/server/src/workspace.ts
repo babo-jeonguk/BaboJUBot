@@ -1,4 +1,4 @@
-import { lstat, mkdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, realpath, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import {
   artifactFileMaxBytes,
@@ -19,6 +19,7 @@ import {
 } from "@babojubot/db";
 import { openRegularFile, publishFile } from "@babojubot/files";
 import { runTree } from "@babojubot/process";
+import { ServerOperationFailure } from "./server-operation-failure.ts";
 import {
   identityFile,
   identityMaxBytes,
@@ -46,7 +47,7 @@ type PinnedRead =
 
 type WorkspaceIdentityDetail =
   | { code: "READER_IDENTITY_UNCONFIRMED" }
-  | { code: "MARK_MISMATCH" | "MARK_MISSING"; file: string }
+  | { code: "MARK_MISMATCH" | "MARK_MISSING" | "MARK_CORRUPT"; file: string }
   | {
       code: "MARK_READ_BLOCKED" | "MARK_WRITE_BLOCKED";
       file: string;
@@ -59,6 +60,8 @@ function identityMessage(detail: WorkspaceIdentityDetail) {
       return "조직 폴더가 이 조직의 것으로 확인되지 않아 파일을 읽지 않았습니다. 조직 폴더가 옮겨지거나 링크로 바뀌었는지 확인해 주세요.";
     case "MARK_MISMATCH":
       return `조직 폴더의 표식이 이 조직과 다릅니다. 다른 조직의 폴더가 옮겨졌는지 ${detail.file}을 확인해 주세요.`;
+    case "MARK_CORRUPT":
+      return `조직 폴더의 표식을 알아볼 수 없습니다. ${detail.file}이 올바른 표식 파일인지 확인하고 복원해 주세요.`;
     case "MARK_MISSING":
       return `조직 폴더에 표식이 없습니다. 이 조직의 폴더가 맞는지 확인하고 ${detail.file}을 복원해 주세요.`;
     case "MARK_READ_BLOCKED":
@@ -89,21 +92,39 @@ function identityBlocked(
   return new WorkspaceIdentityError({ code, file, errno }, { cause: error });
 }
 
-type PinnedReaderDetail = {
-  code: "STOPPED";
-  stoppedBy: "limit" | "aborted" | "output";
-  signal: NodeJS.Signals | null;
-};
+type PinnedReaderDetail =
+  | {
+      code: "STOPPED";
+      stoppedBy: "limit" | "aborted" | "output";
+      signal: NodeJS.Signals | null;
+    }
+  | { code: "READER_NOT_STARTED"; reason: string }
+  | { code: "READER_HEADER_INVALID" }
+  | { code: "READER_SIGNALLED"; signal: NodeJS.Signals | null }
+  | { code: "READER_FAILED"; exitCode: number };
 
-/** 파일을 읽는 프로세스를 상한으로 껐다. 서버 쪽 문제다. */
+function readerMessage(detail: PinnedReaderDetail) {
+  switch (detail.code) {
+    case "STOPPED":
+      return `file reader was stopped at its ${detail.stoppedBy} limit${detail.signal ? ` (signal ${detail.signal})` : ""}`;
+    case "READER_NOT_STARTED":
+      return `file reader could not start: ${detail.reason}`;
+    case "READER_HEADER_INVALID":
+      return "file reader returned an invalid header";
+    case "READER_SIGNALLED":
+      return `file reader ended by ${detail.signal ?? "an unknown cause"}`;
+    case "READER_FAILED":
+      return "artifact file could not be read";
+  }
+}
+
+/** 파일을 읽는 프로세스가 답하지 못했다. 파일을 거부한 것이 아니라 서버 쪽 문제다. */
 export class PinnedReaderFailure extends Error {
   override readonly name = "PinnedReaderFailure";
   readonly code: PinnedReaderDetail["code"];
   readonly detail: PinnedReaderDetail;
-  constructor(detail: PinnedReaderDetail) {
-    super(
-      `file reader was stopped at its ${detail.stoppedBy} limit${detail.signal ? ` (signal ${detail.signal})` : ""}`
-    );
+  constructor(detail: PinnedReaderDetail, options?: ErrorOptions) {
+    super(readerMessage(detail), options);
     this.code = detail.code;
     this.detail = detail;
   }
@@ -125,9 +146,10 @@ async function readPinned(start: string, args: string[]): Promise<PinnedRead> {
   });
   // 띄우지 못했거나 시간·출력 상한에 닿았으면 서버 쪽 문제다.
   if (!run.started)
-    throw new Error(`file reader could not start: ${run.reason}`, {
-      cause: run.error,
-    });
+    throw new PinnedReaderFailure(
+      { code: "READER_NOT_STARTED", reason: run.reason },
+      { cause: run.error }
+    );
   if (run.stopped)
     throw new PinnedReaderFailure({
       code: "STOPPED",
@@ -144,17 +166,24 @@ async function readPinned(start: string, args: string[]): Promise<PinnedRead> {
       !Array.isArray(parts) ||
       !parts.every((part): part is string => typeof part === "string")
     )
-      throw new Error("file reader returned an invalid header");
+      throw new PinnedReaderFailure({ code: "READER_HEADER_INVALID" });
     return { ok: true, parts, bytes: run.stdout.subarray(at + 1) };
   }
   // 끝난 코드가 있으면 읽기를 거부한 것이고, 없으면(신호로 끝남) 서버 쪽 문제다.
   if (run.code === null)
-    throw new Error(`file reader ended by ${run.signal ?? "an unknown cause"}`);
+    throw new PinnedReaderFailure({
+      code: "READER_SIGNALLED",
+      signal: run.signal,
+    });
   if (run.code === readerExit.identity)
     throw new WorkspaceIdentityError({ code: "READER_IDENTITY_UNCONFIRMED" });
   const refusal = readerRefusals[run.code];
   // 알려진 거부 코드가 아니면 파일 문제가 아니라 서버 쪽 문제다.
-  if (!refusal) throw new Error("artifact file could not be read");
+  if (!refusal)
+    throw new PinnedReaderFailure({
+      code: "READER_FAILED",
+      exitCode: run.code,
+    });
   return { ok: false, refusal };
 }
 
@@ -303,8 +332,30 @@ export class Workspaces {
   }
 }
 
-/** 없으면 `undefined`, 있는데 읽을 수 없으면 `null`이다. 열 때와 그 직후 사이에 자리가 바뀐 `"changed"`도 읽을 수 없는 것으로 본다. */
-async function readIdentity(file: string) {
+const markCorrupt = (file: string, options?: ErrorOptions) =>
+  new WorkspaceIdentityError({ code: "MARK_CORRUPT", file }, options);
+
+/** 없으면 `undefined`다. 있는데 표식이 아니면 `MARK_CORRUPT`, 읽지 못했거나 여는 사이 자리가 바뀌었으면 `MARK_READ_BLOCKED`로 던진다. */
+async function readIdentity(file: string): Promise<string | undefined> {
+  const text = await readMark(file);
+  if (text === undefined) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    throw markCorrupt(file, { cause: error });
+  }
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("organizationId" in value) ||
+    typeof value.organizationId !== "string"
+  )
+    throw markCorrupt(file);
+  return value.organizationId;
+}
+
+async function readMark(file: string): Promise<string | undefined> {
   let opened;
   try {
     opened = await openRegularFile(file);
@@ -312,41 +363,27 @@ async function readIdentity(file: string) {
     throw identityBlocked("MARK_READ_BLOCKED", file, e);
   }
   if (opened === "missing") return undefined;
-  if (opened === "not-regular") return null;
+  if (opened === "not-regular") throw markCorrupt(file);
   if (opened === "changed")
     throw identityBlocked(
       "MARK_READ_BLOCKED",
       file,
-      Object.assign(new Error("the mark changed while it was opened"), {
-        code: "changed",
-      })
+      new ServerOperationFailure(
+        "changed",
+        "the mark changed while it was opened"
+      )
     );
   const { handle, info } = opened;
   try {
-    if (info.size > BigInt(identityMaxBytes)) return null;
-    const buffer = Buffer.alloc(identityMaxBytes + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const { bytesRead } = await handle.read(
-        buffer,
-        length,
-        buffer.length - length,
-        length
-      );
-      if (bytesRead === 0) break;
-      length += bytesRead;
-    }
-    if (length > identityMaxBytes) return null;
-    const value: unknown = JSON.parse(buffer.toString("utf8", 0, length));
-    return typeof value === "object" &&
-      value !== null &&
-      "organizationId" in value &&
-      typeof value.organizationId === "string"
-      ? value.organizationId
-      : null;
-  } catch (e) {
-    if (e instanceof SyntaxError) return null;
-    throw identityBlocked("MARK_READ_BLOCKED", file, e);
+    if (info.size > BigInt(identityMaxBytes)) throw markCorrupt(file);
+    const bytes = await readUpTo(handle, identityMaxBytes + 1).catch(
+      (error: unknown) => {
+        throw identityBlocked("MARK_READ_BLOCKED", file, error);
+      }
+    );
+    // 확인한 뒤 커졌을 수 있다.
+    if (bytes.length > identityMaxBytes) throw markCorrupt(file);
+    return bytes.toString("utf8");
   } finally {
     await continueAfterFailure(
       () => handle.close(),
@@ -356,6 +393,22 @@ async function readIdentity(file: string) {
         )
     );
   }
+}
+
+async function readUpTo(handle: FileHandle, limit: number): Promise<Buffer> {
+  const buffer = Buffer.alloc(limit);
+  let length = 0;
+  while (length < limit) {
+    const { bytesRead } = await handle.read(
+      buffer,
+      length,
+      limit - length,
+      length
+    );
+    if (bytesRead === 0) break;
+    length += bytesRead;
+  }
+  return buffer.subarray(0, length);
 }
 
 async function exists(target: string) {

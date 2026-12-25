@@ -144,7 +144,7 @@ describe.skipIf(process.platform === "win32")(
   }
 );
 
-// 한 번 열어 확인하도록 바꿔도, 표식이 아닌 것을 표식으로 받지 않고 지금의 거부 문구를 그대로 낸다.
+// 한 번 열어 확인하도록 바꿔도, 표식이 아닌 것을 표식으로 받지 않고, 다른 조직의 표식이라고도 하지 않는다.
 describe("refusing what is not a mark", () => {
   it("refuses an oversized mark even if it names this organization", async () => {
     const org = await organization();
@@ -153,7 +153,20 @@ describe("refusing what is not a mark", () => {
     );
     expect(await org.refusal()).toEqual(
       failureOf(WorkspaceIdentityError, {
-        detail: { code: "MARK_MISMATCH", file: org.marker },
+        detail: { code: "MARK_CORRUPT", file: org.marker },
+      })
+    );
+  });
+
+  it("keeps why the mark could not be parsed", async () => {
+    const org = await organization();
+    await owner.step("IDENTITY_SWAP_PREPARE", () =>
+      writeFile(org.marker, "{broken")
+    );
+    expect(await org.refusal()).toEqual(
+      failureOf(WorkspaceIdentityError, {
+        detail: { code: "MARK_CORRUPT", file: org.marker },
+        cause: failureOf(SyntaxError),
       })
     );
   });
@@ -163,7 +176,7 @@ describe("refusing what is not a mark", () => {
     await owner.step("IDENTITY_SWAP_PREPARE", () => mkdir(org.marker));
     expect(await org.refusal()).toEqual(
       failureOf(WorkspaceIdentityError, {
-        detail: { code: "MARK_MISMATCH", file: org.marker },
+        detail: { code: "MARK_CORRUPT", file: org.marker },
       })
     );
   });
@@ -179,7 +192,7 @@ describe("refusing what is not a mark", () => {
       });
       expect(await org.refusal()).toEqual(
         failureOf(WorkspaceIdentityError, {
-          detail: { code: "MARK_MISMATCH", file: org.marker },
+          detail: { code: "MARK_CORRUPT", file: org.marker },
         })
       );
     }
@@ -225,7 +238,7 @@ describe("refusing what is not a mark", () => {
       expect(made.code).toBe(0);
       expect(await org.refusal()).toEqual(
         failureOf(WorkspaceIdentityError, {
-          detail: { code: "MARK_MISMATCH", file: org.marker },
+          detail: { code: "MARK_CORRUPT", file: org.marker },
         })
       );
     }
