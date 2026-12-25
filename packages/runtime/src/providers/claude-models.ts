@@ -1,12 +1,6 @@
-import {
-  modelOptionSchema,
-  orIfUnreadable,
-  type ModelOption,
-} from "@babojubot/contracts";
+import { modelOptionSchema, type ModelOption } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { settingName } from "./process.ts";
-
-const unreadable = Symbol("unreadable");
 
 /** Claude가 알려 주는 목록은 계열 별칭뿐이라 제품 판과 함께 갱신한다. 일부 계정만 쓰는 모델은 넣지 않는다. */
 export const claudeModels: readonly ModelOption[] = [
@@ -34,13 +28,15 @@ export function claudeModelsFor(id: string): ModelOption[] {
   const merged = [...claudeModels];
   const raw = process.env[name]?.trim();
   if (!raw) return merged;
-  const rows = orIfUnreadable((): unknown => JSON.parse(raw), unreadable);
-  if (rows === unreadable) {
+  let rows: unknown;
+  try {
+    rows = JSON.parse(raw);
+  } catch (error) {
     diagnostic(
       "warn",
       "providers.model-setting-not-json",
       "a model setting is not valid JSON; it is ignored",
-      { fields: { setting: name } }
+      { fields: { setting: name }, cause: error }
     );
     return merged;
   }
@@ -60,7 +56,7 @@ export function claudeModelsFor(id: string): ModelOption[] {
         "warn",
         "providers.model-setting-entry-unusable",
         "an unusable entry of a model setting is skipped",
-        { fields: { setting: name, index } }
+        { fields: { setting: name, index }, cause: model.error }
       );
       return;
     }

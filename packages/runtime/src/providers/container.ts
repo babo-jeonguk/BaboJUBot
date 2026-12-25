@@ -1235,7 +1235,7 @@ async function probeIsolation(
       typeof value.proxyEnv !== "boolean"
     )
       throw new IsolationProbeUnreadable("shape");
-    // 컨테이너 안의 오류를 같은 모양으로 되살려 이름 붙이기를 failureCode 한 곳에 맡긴다. 다른 갈래는 상태·닫힘·기다린 시간을 그대로 적는다.
+    // 컨테이너가 적어 보낸 실패다. 이 프로세스가 쥔 오류가 아니라 원인으로 넘기지 않고, 갈래마다의 code·상태·닫힘·기다린 시간을 필드로 적는다.
     const failures = value.failures as ProbeFailure[];
     for (const failure of failures)
       diagnostic(

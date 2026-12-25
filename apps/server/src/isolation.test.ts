@@ -324,6 +324,9 @@ describe("IsolationGate", () => {
   });
 
   it("decides that the environment is unavailable when the safety check does not finish within its time", async () => {
+    const errors = ownedSpy(owner, () =>
+      vi.spyOn(console, "error").mockImplementation(() => {})
+    );
     let stopped: AbortSignal | undefined;
     const gate = ownedGate({
       docker: {
@@ -347,6 +350,13 @@ describe("IsolationGate", () => {
     expect(stopped?.reason).toEqual(
       failureOf(ServerOperationFailure, { code: "ISOLATION_CHECK_TIMED_OUT" })
     );
+    expect(loggedDiagnostics(errors.mock.calls)).toEqual([
+      {
+        event: "isolation.safety-check-timeout",
+        fields: { timeoutMs: 50 },
+        cause: "ISOLATION_CHECK_TIMED_OUT",
+      },
+    ]);
     const refused = await owner.step("ISOLATION_PLACE", () =>
       refusalFrom(() => gate.place(verified))
     );

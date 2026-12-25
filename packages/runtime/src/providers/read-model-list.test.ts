@@ -142,6 +142,7 @@ describe("reading a model list", () => {
       {
         event: "provider.model-probe-not-ended",
         fields: { provider: "Test", causes: ["TREE_LEFT"] },
+        cause: "CLEANUP_FAILED",
       },
     ]);
   });

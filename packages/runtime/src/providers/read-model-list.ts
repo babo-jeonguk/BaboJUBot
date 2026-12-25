@@ -72,7 +72,7 @@ export async function readModelList<P extends Program>(
           "warn",
           "provider.model-probe-not-ended",
           "the program of a model list probe was not confirmed ended",
-          { fields: { provider: name, causes } }
+          { fields: { provider: name, causes }, cause: left }
         );
       throw withoutPeerText(name, listed.reason);
   }

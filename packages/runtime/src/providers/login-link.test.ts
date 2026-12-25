@@ -159,6 +159,37 @@ const antigravityToken = (home: string) =>
 describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
   "a machine that refuses links with %s",
   (code) => {
+    it("says once for each provider why links are not used", async () => {
+      const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const { root } = await setup();
+      refuseLinks(root, code);
+      const label = `Synthetic ${code}`;
+      const share = loginLink({
+        original: path.join(root, "login", "auth.json"),
+        fallback: path.join(root, "connection", "auth.json"),
+        label,
+        setAside: path.join(root, "set-aside"),
+      });
+      for (const organization of ["one", "two"])
+        expect(
+          await folders.within(
+            folders.acquire(
+              () => share(path.join(root, organization, "auth.json")),
+              "ends by itself",
+              "the login link"
+            ),
+            "LOGIN_LINK_IO"
+          )
+        ).toBe(false);
+      expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+        {
+          event: "login.links-unavailable",
+          fields: { provider: label },
+          cause: code,
+        },
+      ]);
+    });
+
     it("runs Antigravity with the connection's login that was already moved to the login folder", async () => {
       const env = await setup();
       const connection = path.join(env.root, "providers/antigravity");

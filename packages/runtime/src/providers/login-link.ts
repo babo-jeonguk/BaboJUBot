@@ -103,7 +103,7 @@ async function linkLogin(
           "warn",
           "login.links-unavailable",
           "this machine cannot create file links; runs share the connection folder",
-          { fields: { provider: label } }
+          { fields: { provider: label }, cause: error }
         );
       }
       await keepAtFallback(original, fallback, label, setAside);

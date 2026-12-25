@@ -568,6 +568,7 @@ describe("Cursor readiness", () => {
                 connectionId: `cursor-${mode}`,
                 failure: { code: "EXITED", exitCode: code },
               },
+              cause: "EXITED",
             };
         }
       })
@@ -1369,6 +1370,7 @@ describe("Cursor ACP model discovery", () => {
       {
         event: "provider.model-probe-not-ended",
         fields: { provider: "Cursor", causes: ["TREE_LEFT"] },
+        cause: "CLEANUP_FAILED",
       },
     ]);
   });

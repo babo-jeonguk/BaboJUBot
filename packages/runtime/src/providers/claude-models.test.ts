@@ -75,18 +75,21 @@ it("renames a built-in model in place when the ID is the same", () => {
 });
 
 it.each([
-  ["not json", "providers.model-setting-not-json"],
-  ['{"id":"x","label":"X"}', "providers.model-setting-not-array"],
+  [
+    "not json",
+    { event: "providers.model-setting-not-json", cause: "SyntaxError" },
+  ],
+  ['{"id":"x","label":"X"}', { event: "providers.model-setting-not-array" }],
 ])(
   "warns and keeps the built-in list when the setting is unusable: %s",
-  (value, event) => {
+  (value, logged) => {
     const warn = ownedSpy(folders, () =>
       vi.spyOn(console, "warn")
     ).mockImplementation(() => {});
     vi.stubEnv(additional, value);
     expect(claudeModelsFor("claude")).toEqual(claudeModels);
     expect(loggedDiagnostics(warn.mock.calls)).toEqual([
-      { event, fields: { setting: additional } },
+      { ...logged, fields: { setting: additional } },
     ]);
   }
 );
@@ -106,6 +109,7 @@ it("skips only the unusable rows and warns about each", () => {
     [1, 2].map((index) => ({
       event: "providers.model-setting-entry-unusable",
       fields: { setting: additional, index },
+      cause: "ZodError",
     }))
   );
 });
@@ -123,6 +127,7 @@ it("keeps the built-in name when a rename has nothing to show", () => {
     {
       event: "providers.model-setting-entry-unusable",
       fields: { setting: additional, index: 0 },
+      cause: "ZodError",
     },
   ]);
 });

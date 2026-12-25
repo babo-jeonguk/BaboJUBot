@@ -534,7 +534,7 @@ export class RunDispatcher {
         "warn",
         "runs.activity-dropped",
         "a non-public activity was dropped",
-        { fields: { runId } }
+        { fields: { runId }, cause: activity.error }
       );
       return;
     }

@@ -189,18 +189,17 @@ export class IsolationGate {
         resolve({ status: "unavailable" });
       };
       timer = setTimeout(() => {
+        const timedOut = new ServerOperationFailure(
+          "ISOLATION_CHECK_TIMED_OUT",
+          "isolation safety check timed out"
+        );
         diagnostic(
           "error",
           "isolation.safety-check-timeout",
           "the safety check did not finish in time",
-          { fields: { timeoutMs: this.#timeoutMs } }
+          { fields: { timeoutMs: this.#timeoutMs }, cause: timedOut }
         );
-        end(
-          new ServerOperationFailure(
-            "ISOLATION_CHECK_TIMED_OUT",
-            "isolation safety check timed out"
-          )
-        );
+        end(timedOut);
       }, this.#timeoutMs);
       closed = () =>
         end(

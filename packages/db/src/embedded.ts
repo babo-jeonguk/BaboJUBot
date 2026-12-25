@@ -380,13 +380,13 @@ async function servesDataDir(
   port: number,
   dataDir: string
 ): Promise<{ serves: boolean; cause?: unknown }> {
-  let cause: unknown;
+  let unread: { cause: unknown } | undefined;
   const serves = await orIfProbeFailed(
     async () =>
       samePath(await showDataDirectory(clusterUrl(port, "postgres")), dataDir),
     false,
     (error) => {
-      cause = error;
+      unread = { cause: error };
       diagnostic(
         "warn",
         "db.served-folder-unread",
@@ -395,7 +395,7 @@ async function servesDataDir(
       );
     }
   );
-  return { serves, cause };
+  return { serves, ...unread };
 }
 
 function samePath(a: string, b: string) {
@@ -1023,12 +1023,16 @@ async function removeTemporaryLeftovers() {
       const { pg_ctl: pgCtl } = await getBinaries();
       const running = readPidFile(dataDir);
       if (running && (await isRunning(pgCtl, dataDir))) {
-        if (!(await servesDataDir(running.port, dataDir)).serves) {
+        const check = await servesDataDir(running.port, dataDir);
+        if (!check.serves) {
           diagnostic(
             "warn",
             "db.temporary-cluster-unconfirmed",
             "left temporary Postgres: could not confirm that it serves its folder",
-            { fields: { dataDir } }
+            {
+              fields: { dataDir },
+              ...("cause" in check && { cause: check.cause }),
+            }
           );
           await release();
           continue;
