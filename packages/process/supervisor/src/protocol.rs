@@ -2,14 +2,20 @@
 //! (<https://cr.yp.to/proto/netstrings.txt>), so no value inside a message can split or forge another.
 //! Messages, their order and the shared test files: docs/providers.md › Supervisor.
 
-use crate::leftover::{Cause, Leftover, StopResult, end_message};
+use crate::attempt::Failures;
+use crate::leftover::{
+    Cause, Leftover, OsFailure, StopFailure, StopResult, after_failures, end_message,
+};
+use std::io::Write;
 use std::time::Duration;
 
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 pub const DEFAULT_GRACE: Duration = Duration::from_millis(2000);
 pub const END_LIMIT: Duration = Duration::from_secs(10);
 pub const POLL: Duration = Duration::from_millis(20);
 pub const MESSAGE_LIMIT: usize = 1024 * 1024;
+/// The exit code after the control channel failed or the server broke the protocol: this supervisor's answers may not have arrived.
+pub const FAULT: i32 = 3;
 
 pub fn hello(start: Option<u64>) -> String {
     let start = start.map_or("-".to_owned(), |start| start.to_string());
@@ -123,16 +129,28 @@ pub enum Command {
     Interrupt,
 }
 
-/// Any other message, including `stop` without a whole number of ms, is None and the control loop drops it.
-fn parse(message: &str) -> Option<Command> {
-    if message == "kill-leader" {
-        return Some(Command::KillLeader);
+/// Only the first word of a message goes into a text: what follows it may be a value the server keeps to itself.
+fn refused(message: &str) -> String {
+    let word: String = message
+        .split(' ')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(32)
+        .collect();
+    format!("the message {word:?} is not allowed here")
+}
+
+fn parse(message: &str) -> Result<Command, String> {
+    match message.split_once(' ') {
+        None if message == "kill-leader" => Ok(Command::KillLeader),
+        None if message == "interrupt" => Ok(Command::Interrupt),
+        Some(("stop", grace)) => match grace.parse::<u64>() {
+            Ok(grace) => Ok(Command::Stop(Duration::from_millis(grace))),
+            Err(_) => Err("\"stop\" came without a whole number of milliseconds".to_owned()),
+        },
+        _ => Err(refused(message)),
     }
-    if message == "interrupt" {
-        return Some(Command::Interrupt);
-    }
-    let grace = message.strip_prefix("stop ")?.parse::<u64>().ok()?;
-    Some(Command::Stop(Duration::from_millis(grace)))
 }
 
 pub struct Start {
@@ -174,6 +192,14 @@ fn marker_value(value: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
+fn recorded_process(value: &str) -> Result<(i32, u64), String> {
+    value
+        .split_once(' ')
+        .and_then(|(pid, start)| Some((pid.parse::<i32>().ok()?, start.parse::<u64>().ok()?)))
+        .filter(|&(pid, _)| pid > 1)
+        .ok_or_else(|| format!("\"recorded {value}\" is not a process id above 1 and a start time"))
+}
+
 pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) -> StartRequest {
     let mut messages = Messages::default();
     let mut env = Vec::new();
@@ -185,7 +211,7 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
             return StartRequest::Ended;
         }
         let bytes = match channel.read(POLL) {
-            Read::Closed => return StartRequest::Ended,
+            Read::Closed | Read::Failed(_) => return StartRequest::Ended,
             Read::Nothing => continue,
             Read::Bytes(bytes) => bytes,
         };
@@ -215,40 +241,23 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
                     recorded,
                 });
             }
-            if let Some(entry) = message.strip_prefix("env ") {
-                match environment_entry(entry) {
-                    Ok(pair) => env.push(pair),
-                    Err(why) => return StartRequest::Refused(why),
+            let read = match message.split_once(' ') {
+                Some(("env", entry)) => environment_entry(entry).map(|pair| env.push(pair)),
+                Some(("marker", value)) => marker_value(value).map(|value| marker = Some(value)),
+                Some(("recorded", value)) => {
+                    recorded_process(value).map(|pair| recorded = Some(pair))
                 }
-            } else if let Some(value) = message.strip_prefix("marker ") {
-                match marker_value(value) {
-                    Ok(value) => marker = Some(value),
-                    Err(why) => return StartRequest::Refused(why),
-                }
-            } else if let Some(value) = message.strip_prefix("recorded ") {
-                let parsed = value
-                    .split_once(' ')
-                    .and_then(|(pid, start)| {
-                        Some((pid.parse::<i32>().ok()?, start.parse::<u64>().ok()?))
-                    })
-                    .filter(|&(pid, _)| pid > 1);
-                match parsed {
-                    Some(pair) => recorded = Some(pair),
-                    None => {
-                        return StartRequest::Refused(format!(
-                            "\"recorded {value}\" is not a process id above 1 and a start time"
-                        ));
+                Some(("since", value)) => match value.parse::<u64>() {
+                    Ok(value) => {
+                        since = Some(value);
+                        Ok(())
                     }
-                }
-            } else if let Some(value) = message.strip_prefix("since ") {
-                match value.parse::<u64>() {
-                    Ok(value) => since = Some(value),
-                    Err(_) => {
-                        return StartRequest::Refused(format!(
-                            "\"since {value}\" is not a start time"
-                        ));
-                    }
-                }
+                    Err(_) => Err(format!("\"since {value}\" is not a start time")),
+                },
+                _ => Err(refused(&message)),
+            };
+            if let Err(why) = read {
+                return StartRequest::Refused(why);
             }
         }
     }
@@ -257,22 +266,44 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
 pub enum Read {
     Bytes(Vec<u8>),
     Nothing,
-    /// The channel ended or failed: the server is gone.
+    /// The server is gone.
     Closed,
+    /// The channel broke in another way, now or in an earlier write: whether the server is gone is not known.
+    Failed(OsFailure),
 }
 
 pub trait Channel {
     fn read(&mut self, wait: Duration) -> Read;
-    /// Writes one message, framed. A failure means the server is gone; the next read reports the end.
+    /// Writes one message, framed. When it could not be sent, the next read says why: the server's end or a failure.
     fn write_message(&mut self, message: &str);
+    /// How the channel failed, when it did.
+    fn failure(&self) -> Option<&OsFailure>;
+}
+
+/// The exit code of a supervisor that leaves without a program. A failed channel is told on the standard error the server gave:
+/// the server's own end needs no word.
+pub fn leave(channel: &impl Channel, code: i32) -> i32 {
+    match channel.failure() {
+        None => code,
+        Some(error) => {
+            // No place is left to tell a failure of this write.
+            let _ = writeln!(
+                std::io::stderr(),
+                "[babojubot-supervisor] the control channel failed: {error}"
+            );
+            FAULT
+        }
+    }
 }
 
 pub trait Tree {
-    fn tend(&mut self) {}
+    fn tend(&mut self) -> Result<(), StopFailure> {
+        Ok(())
+    }
     /// The program's end, without releasing its process id: the id is not reused until the stop's last signal.
-    fn leader_exit(&mut self) -> Option<Exit>;
-    fn interrupt(&mut self);
-    fn kill_leader(&mut self);
+    fn leader_exit(&mut self) -> Result<Option<Exit>, StopFailure>;
+    fn interrupt(&mut self) -> Result<(), StopFailure>;
+    fn kill_leader(&mut self) -> Result<(), StopFailure>;
     fn stop(&mut self, grace: Duration) -> (Option<Exit>, StopResult);
 }
 
@@ -292,38 +323,56 @@ pub fn supervise(
         ..
     } = start;
     let mut exited = false;
-    let mut waiting: Vec<Command> = waiting
-        .iter()
-        .filter_map(|message| parse(message))
-        .collect();
-    let grace = 'run: loop {
-        for command in waiting.drain(..) {
-            match command {
-                Command::Stop(grace) => break 'run grace,
-                Command::KillLeader if !exited => tree.kill_leader(),
-                Command::Interrupt if !exited => tree.interrupt(),
-                Command::KillLeader | Command::Interrupt => {}
+    let mut waiting = waiting;
+    let mut failures: Failures<StopFailure> = Failures::default();
+    // What fails here does not end the program: it is told with the stop's answer.
+    let (grace, fault) = 'run: loop {
+        for message in waiting.drain(..) {
+            let done = match parse(&message) {
+                Ok(Command::Stop(grace)) => break 'run (grace, false),
+                Ok(Command::KillLeader) if !exited => tree.kill_leader(),
+                Ok(Command::Interrupt) if !exited => tree.interrupt(),
+                Ok(Command::KillLeader | Command::Interrupt) => Ok(()),
+                Err(why) => {
+                    failures.add(StopFailure::MessageRefused { why });
+                    break 'run (DEFAULT_GRACE, true);
+                }
+            };
+            if let Err(failure) = done {
+                failures.add(failure);
             }
         }
-        tree.tend();
-        if !exited && let Some(exit) = tree.leader_exit() {
-            channel.write_message(&exit_message(&exit));
-            exited = true;
+        if let Err(failure) = tree.tend() {
+            failures.add(failure);
+        }
+        if !exited {
+            match tree.leader_exit() {
+                Ok(Some(exit)) => {
+                    channel.write_message(&exit_message(&exit));
+                    exited = true;
+                }
+                Ok(None) => {}
+                Err(failure) => failures.add(failure),
+            }
         }
         if termination.requested() {
-            break DEFAULT_GRACE;
+            break (DEFAULT_GRACE, false);
         }
         match channel.read(POLL) {
-            Read::Closed => break DEFAULT_GRACE,
+            Read::Closed => break (DEFAULT_GRACE, false),
+            Read::Failed(error) => {
+                failures.add(StopFailure::ControlChannel { error });
+                break (DEFAULT_GRACE, true);
+            }
             Read::Nothing => {}
             Read::Bytes(bytes) => match messages.push(&bytes) {
-                Ok(complete) => {
-                    waiting = complete
-                        .iter()
-                        .filter_map(|message| parse(message))
-                        .collect()
+                Ok(complete) => waiting = complete,
+                Err(why) => {
+                    failures.add(StopFailure::MessageRefused {
+                        why: why.to_string(),
+                    });
+                    break (DEFAULT_GRACE, true);
                 }
-                Err(_) => break DEFAULT_GRACE,
             },
         }
     };
@@ -331,23 +380,31 @@ pub fn supervise(
     if !exited {
         match exit {
             Some(exit) => channel.write_message(&exit_message(&exit)),
-            None if result.is_ok() => {
-                result = Err(Leftover {
-                    cause: Cause::ProgramEndUnread(None),
-                    failures: Vec::new(),
-                })
+            None => {
+                if let Ok(ended) = result {
+                    result = Err(Leftover {
+                        cause: Cause::ProgramEndUnread(None),
+                        failures: ended.failures,
+                    });
+                }
             }
-            None => {}
         }
     }
+    let result = after_failures(result, failures.into_vec());
     channel.write_message(&end_message(&result));
-    i32::from(result.is_err())
+    if fault || channel.failure().is_some() {
+        FAULT
+    } else {
+        i32::from(result.is_err())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::leftover::{Cause, Leftover, StopFailure, StopResult, end_message};
+    use crate::leftover::{
+        Cause, Ended, Leftover, OsFailure, Step, StopFailure, StopResult, end_message,
+    };
     use std::collections::{HashMap, VecDeque};
 
     // The codes the shared vectors name; the server's reader has every one but NOT_A_NUMBER, which it cannot reach.
@@ -380,6 +437,7 @@ mod tests {
         ("bad", |fields| fields == 2),
         ("hello", |fields| fields == 2),
         ("old-hello", |fields| fields == 1),
+        ("ended", |fields| fields == 2),
         ("left", |fields| fields == 2),
     ];
 
@@ -423,14 +481,16 @@ mod tests {
     fn the_shape_check_finds_a_kind_without_rows_and_rows_of_another_shape() {
         assert_eq!(
             off_shape(
-                &rows("ok - 303a2c\nhello - 00\nold-hello 00\nleft X 00"),
+                &rows("ok - 303a2c\nhello - 00\nold-hello 00\nended - 00\nleft X 00"),
                 VECTORS
             ),
             (vec![], vec!["bad"])
         );
         assert_eq!(
             off_shape(
-                &rows("ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nleft X 00"),
+                &rows(
+                    "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nended - 00\nleft X 00"
+                ),
                 VECTORS
             ),
             (vec!["bda 00".to_owned(), "hello 00".to_owned()], vec![])
@@ -475,6 +535,37 @@ mod tests {
             cause,
             failures: Vec::new(),
         })
+    }
+
+    fn failed_step(code: &str) -> StopFailure {
+        match code {
+            "CHANNEL_FAILED" => StopFailure::ControlChannel {
+                error: OsFailure::NotUtf8,
+            },
+            "MESSAGE_REFUSED" => StopFailure::MessageRefused {
+                why: refused("halt now"),
+            },
+            "SIGNAL_REFUSED" => StopFailure::ProgramEnd { error: 5 },
+            "LOOK_FAILED" => StopFailure::JobRead { error: 6 },
+            other => panic!("no failure for the step {other}"),
+        }
+    }
+
+    #[test]
+    fn every_failed_step_has_a_shared_vector() {
+        let rows = shaped_rows(include_str!("../protocol-vectors.txt"), VECTORS);
+        let shared: Vec<&str> = rows
+            .iter()
+            .filter(|row| row[0] == "ended")
+            .flat_map(|row| row[1].split(','))
+            .collect();
+        for step in [Step::Channel, Step::Message, Step::Signal, Step::Look] {
+            // A new step does not compile here until it is listed above.
+            match step {
+                Step::Channel | Step::Message | Step::Signal | Step::Look => {}
+            }
+            assert!(shared.contains(&step.code()), "{}", step.code());
+        }
     }
 
     /// Every cause, so the shared vectors can be checked to name each one.
@@ -553,6 +644,14 @@ mod tests {
                     assert_ne!(hello(None), line);
                     assert_ne!(hello(Some(1)), line);
                 }
+                "ended" => {
+                    let failures = match row[1] {
+                        "-" => Vec::new(),
+                        steps => steps.split(',').map(failed_step).collect(),
+                    };
+                    let line = end_message(&Ok(Ended { failures }));
+                    assert_eq!(line.into_bytes(), bytes(row[2]));
+                }
                 "left" => {
                     let leftover = representative(row[1])
                         .unwrap_or_else(|| panic!("no representative for {}", row[1]));
@@ -601,19 +700,26 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct Script {
         reads: VecDeque<Read>,
         written: Vec<String>,
+        failed: Option<OsFailure>,
     }
 
     impl Channel for Script {
         /// Records the moment the server's stop is handed over, so the order of events is what the server sees.
         fn read(&mut self, _wait: Duration) -> Read {
             let next = self.reads.pop_front().unwrap_or(Read::Nothing);
-            if matches!(next, Read::Bytes(_)) {
-                self.written.push("stop".to_owned());
+            match &next {
+                Read::Bytes(_) => self.written.push("stop".to_owned()),
+                Read::Failed(error) => self.failed = Some(error.clone()),
+                Read::Closed | Read::Nothing => {}
             }
             next
+        }
+        fn failure(&self) -> Option<&OsFailure> {
+            self.failed.as_ref()
         }
         fn write_message(&mut self, message: &str) {
             let mut reader = Messages::default();
@@ -625,18 +731,43 @@ mod tests {
         turns: u32,
         exits_after: Option<u32>,
         stop: (Option<i32>, StopResult),
+        /// Every step before the stop fails.
+        refuses: bool,
+    }
+
+    impl Fake {
+        fn stopping(stop: (Option<i32>, StopResult)) -> Self {
+            Fake {
+                turns: 0,
+                exits_after: None,
+                stop,
+                refuses: false,
+            }
+        }
+
+        fn step(&self, failure: StopFailure) -> Result<(), StopFailure> {
+            if self.refuses { Err(failure) } else { Ok(()) }
+        }
     }
 
     impl Tree for Fake {
-        fn leader_exit(&mut self) -> Option<Exit> {
+        fn tend(&mut self) -> Result<(), StopFailure> {
+            self.step(StopFailure::JobRead { error: 1 })
+        }
+        fn leader_exit(&mut self) -> Result<Option<Exit>, StopFailure> {
+            self.step(StopFailure::JobRead { error: 2 })?;
             self.turns += 1;
-            match self.exits_after {
+            Ok(match self.exits_after {
                 Some(after) if self.turns > after => Some(Exit::Code(0)),
                 _ => None,
-            }
+            })
         }
-        fn interrupt(&mut self) {}
-        fn kill_leader(&mut self) {}
+        fn interrupt(&mut self) -> Result<(), StopFailure> {
+            self.step(StopFailure::JobEnd { error: 3 })
+        }
+        fn kill_leader(&mut self) -> Result<(), StopFailure> {
+            self.step(StopFailure::JobEnd { error: 4 })
+        }
         fn stop(&mut self, _grace: Duration) -> (Option<Exit>, StopResult) {
             (self.stop.0.map(Exit::Code), self.stop.1.clone())
         }
@@ -649,6 +780,114 @@ mod tests {
         }
     }
 
+    fn started(waiting: &[&str]) -> Start {
+        Start {
+            env: Vec::new(),
+            marker: None,
+            rest: Messages::default(),
+            waiting: waiting.iter().map(|&message| message.to_owned()).collect(),
+        }
+    }
+
+    fn ended() -> StopResult {
+        Ok(Ended::default())
+    }
+
+    /// The answers after `waiting`, sent with the start, and `reads`, with the exit code.
+    fn answers(
+        waiting: &[&str],
+        reads: Vec<Read>,
+        refuses: bool,
+        stop: (Option<i32>, StopResult),
+    ) -> (Vec<String>, i32) {
+        let mut channel = Script {
+            reads: reads.into(),
+            ..Default::default()
+        };
+        let mut tree = Fake {
+            refuses,
+            ..Fake::stopping(stop)
+        };
+        let code = supervise(&mut channel, &mut tree, &Never, started(waiting));
+        (channel.written, code)
+    }
+
+    #[test]
+    fn a_message_this_protocol_does_not_have_ends_the_tree_and_is_told() {
+        for (message, why) in [
+            ("halt SECRET=1", "the message \"halt\" is not allowed here"),
+            ("stop", "the message \"stop\" is not allowed here"),
+            (
+                "stop soon",
+                "\"stop\" came without a whole number of milliseconds",
+            ),
+            (
+                "interrupt now",
+                "the message \"interrupt\" is not allowed here",
+            ),
+        ] {
+            let told = vec![
+                "exit 0".to_owned(),
+                format!("ended MESSAGE_REFUSED: the server broke the protocol: {why}"),
+            ];
+            assert_eq!(
+                answers(&[message], Vec::new(), false, (Some(0), ended())),
+                (told, FAULT),
+                "{message}"
+            );
+        }
+        let (written, code) = answers(
+            &[],
+            vec![Read::Bytes(b"halt".to_vec())],
+            false,
+            (Some(0), ended()),
+        );
+        assert_eq!(
+            written.last().map(String::as_str),
+            Some(
+                "ended MESSAGE_REFUSED: the server broke the protocol: malformed control message: it does not start with its length"
+            )
+        );
+        assert_eq!(code, FAULT);
+    }
+
+    #[test]
+    fn a_channel_that_fails_is_told_apart_from_the_server_s_end() {
+        let stop = || (Some(0), ended());
+        assert_eq!(
+            answers(&[], vec![Read::Closed], false, stop()),
+            (vec!["exit 0".to_owned(), "ended".to_owned()], 0)
+        );
+        assert_eq!(
+            answers(&[], vec![Read::Failed(OsFailure::NotUtf8)], false, stop()),
+            (
+                vec![
+                    "exit 0".to_owned(),
+                    "ended CHANNEL_FAILED: the control channel failed: stream did not contain valid UTF-8"
+                        .to_owned()
+                ],
+                FAULT
+            )
+        );
+    }
+
+    #[test]
+    fn what_failed_before_the_stop_is_told_with_its_answer() {
+        let (written, code) = answers(
+            &["interrupt", "kill-leader"],
+            vec![Read::Bytes(frame("stop 0"))],
+            true,
+            (Some(0), ended()),
+        );
+        assert_eq!(
+            written.last().map(String::as_str),
+            Some(
+                "ended SIGNAL_REFUSED,LOOK_FAILED: the job object could not be ended: error 3; the job object could not be ended: error 4; the job object could not be read: error 1; the job object could not be read: error 2"
+            )
+        );
+        assert_eq!(code, 0);
+    }
+
     /// The events the server sees, in order; hello and ok come before `supervise`.
     fn events(
         stop_after_reads: usize,
@@ -659,20 +898,13 @@ mod tests {
         reads.push_back(Read::Bytes(frame("stop 0")));
         let mut channel = Script {
             reads,
-            written: Vec::new(),
+            ..Default::default()
         };
         let mut tree = Fake {
-            turns: 0,
             exits_after,
-            stop,
+            ..Fake::stopping(stop)
         };
-        let start = Start {
-            env: Vec::new(),
-            marker: None,
-            rest: Messages::default(),
-            waiting: Vec::new(),
-        };
-        supervise(&mut channel, &mut tree, &Never, start);
+        supervise(&mut channel, &mut tree, &Never, started(&[]));
         let kind = |message: &String| {
             if message.starts_with("exit") {
                 "exit".to_owned()
@@ -692,11 +924,11 @@ mod tests {
         for (case, written) in [
             (
                 "the program ends, then the stop",
-                events(3, Some(0), (None, Ok(()))),
+                events(3, Some(0), (None, ended())),
             ),
             (
                 "the stop, then the program's end",
-                events(0, None, (Some(0), Ok(()))),
+                events(0, None, (Some(0), ended())),
             ),
             (
                 "the stop leaves programs",
@@ -714,13 +946,13 @@ mod tests {
             ),
             (
                 "the stop ends the tree but cannot read the program's end",
-                events(0, None, (None, Ok(()))),
+                events(0, None, (None, ended())),
             ),
         ] {
             assert!(accepts(&table, &written), "{case}: {written:?}");
         }
         assert_eq!(
-            events(0, None, (None, Ok(()))).last().unwrap(),
+            events(0, None, (None, ended())).last().unwrap(),
             "left",
             "no `ended` without the program's end"
         );
@@ -730,20 +962,10 @@ mod tests {
     fn the_stop_without_the_program_s_end_is_pinned() {
         let mut channel = Script {
             reads: VecDeque::from([Read::Bytes(frame("stop 0"))]),
-            written: Vec::new(),
+            ..Default::default()
         };
-        let mut tree = Fake {
-            turns: 0,
-            exits_after: None,
-            stop: (None, Ok(())),
-        };
-        let start = Start {
-            env: Vec::new(),
-            marker: None,
-            rest: Messages::default(),
-            waiting: Vec::new(),
-        };
-        supervise(&mut channel, &mut tree, &Never, start);
+        let mut tree = Fake::stopping((None, ended()));
+        supervise(&mut channel, &mut tree, &Never, started(&[]));
         assert_eq!(
             channel.written.last().map(String::as_str),
             Some("left PROGRAM_END_UNREAD: unknown (the program's end could not be read)")
@@ -752,10 +974,17 @@ mod tests {
 
     #[test]
     fn the_start_request_refuses_entries_the_program_cannot_get() {
-        for entry in ["env A", "env =x", "env A=x\0y"] {
+        for entry in [
+            "env A",
+            "env =x",
+            "env A=x\0y",
+            "halt",
+            "clean up",
+            "stop 5",
+        ] {
             let mut channel = Script {
                 reads: VecDeque::from([Read::Bytes(frame(entry))]),
-                written: Vec::new(),
+                ..Default::default()
             };
             assert!(
                 matches!(read_start(&mut channel, &Never), StartRequest::Refused(_)),
@@ -767,7 +996,7 @@ mod tests {
         bytes.extend(frame("stop 5"));
         let mut channel = Script {
             reads: VecDeque::from([Read::Bytes(bytes)]),
-            written: Vec::new(),
+            ..Default::default()
         };
         match read_start(&mut channel, &Never) {
             StartRequest::Start(start) => {
@@ -787,7 +1016,7 @@ mod tests {
             }
             let mut channel = Script {
                 reads: VecDeque::from([Read::Bytes(bytes)]),
-                written: Vec::new(),
+                ..Default::default()
             };
             read_start(&mut channel, &Never)
         };

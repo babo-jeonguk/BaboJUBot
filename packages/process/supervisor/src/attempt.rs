@@ -23,10 +23,14 @@ impl<F: PartialEq> Failures<F> {
     pub fn note(&mut self, result: Result<(), Vec<F>>) {
         if let Err(failures) = result {
             for failure in failures {
-                if !self.0.contains(&failure) {
-                    self.0.push(failure);
-                }
+                self.add(failure);
             }
+        }
+    }
+
+    pub fn add(&mut self, failure: F) {
+        if !self.0.contains(&failure) {
+            self.0.push(failure);
         }
     }
 
@@ -47,8 +51,8 @@ impl<F: PartialEq> Left<F> {
     }
 }
 
-/// A failed look is tried again until the limit: it tells nothing about whether the tree ended.
-pub fn wait_until_empty<F: PartialEq>(
+/// A failed look is tried again until the limit: it tells nothing about whether the tree ended. It stays among the failures.
+pub fn wait_until_empty<F: Clone + PartialEq>(
     limit: Duration,
     mut look: impl FnMut() -> Result<usize, F>,
     mut between: impl FnMut() -> Result<(), Vec<F>>,
@@ -58,7 +62,10 @@ pub fn wait_until_empty<F: PartialEq>(
     loop {
         let left = match look() {
             Ok(count) => Left::Count(count),
-            Err(why) => Left::Unknown(why),
+            Err(why) => {
+                failures.add(why.clone());
+                Left::Unknown(why)
+            }
         };
         if left.is_empty() || Instant::now() >= deadline {
             return left;
@@ -122,6 +129,7 @@ mod tests {
             &mut failures,
         );
         assert_eq!(left, Left::Count(0));
+        assert_eq!(failures.0, vec![TestFailure::CouldNotLook]);
         let left = wait_until_empty(
             Duration::ZERO,
             || Err(TestFailure::CouldNotLook),

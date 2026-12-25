@@ -1,5 +1,7 @@
 use crate::attempt;
-use crate::leftover::{Cause, Leftover, OsFailure, StopFailure, StopResult};
+use crate::leftover::{
+    Cause, Ended, Leftover, OsFailure, StopFailure, StopResult, after_failures, end_message,
+};
 use crate::marked::{self, Holder};
 use crate::protocol::{self, Channel, Exit, Read, Termination, Tree};
 use std::ffi::OsString;
@@ -45,9 +47,30 @@ fn catch_termination() -> io::Result<()> {
     Ok(())
 }
 
-struct Control;
+struct Control {
+    fd: libc::c_int,
+    failed: Option<OsFailure>,
+}
+
+/// The server's end closes the channel, or resets it when messages to the server were still unread.
+fn server_gone(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EPIPE | libc::ECONNRESET))
+}
 
 impl Control {
+    fn on(fd: libc::c_int) -> Self {
+        Self { fd, failed: None }
+    }
+
+    fn broke(&mut self, error: io::Error) -> Read {
+        if server_gone(&error) {
+            return Read::Closed;
+        }
+        let failure = OsFailure::from_io(error);
+        self.failed = Some(failure.clone());
+        Read::Failed(failure)
+    }
+
     /// The program must not hold the channel: the channel's end is how the supervisor learns that the server is gone.
     fn open() -> Result<Self, &'static str> {
         // SAFETY: fcntl on a descriptor number has no memory effects.
@@ -63,14 +86,17 @@ impl Control {
         if !kept {
             return Err("the control channel could not be kept from the program");
         }
-        Ok(Self)
+        Ok(Self::on(CONTROL))
     }
 }
 
 impl Channel for Control {
     fn read(&mut self, wait: Duration) -> Read {
+        if let Some(failure) = &self.failed {
+            return Read::Failed(failure.clone());
+        }
         let mut ready = libc::pollfd {
-            fd: CONTROL,
+            fd: self.fd,
             events: libc::POLLIN,
             revents: 0,
         };
@@ -79,23 +105,34 @@ impl Channel for Control {
         match unsafe { libc::poll(&mut ready, 1, wait) } {
             0 => return Read::Nothing,
             n if n < 0 => {
-                return if errno() == libc::EINTR {
+                let error = io::Error::last_os_error();
+                return if error.raw_os_error() == Some(libc::EINTR) {
                     Read::Nothing
                 } else {
-                    Read::Closed
+                    self.broke(error)
                 };
             }
             _ => {}
         }
         let mut buffer = [0u8; 4096];
         // SAFETY: the buffer is valid for its length.
-        let read = unsafe { libc::read(CONTROL, buffer.as_mut_ptr().cast(), buffer.len()) };
+        let read = unsafe { libc::read(self.fd, buffer.as_mut_ptr().cast(), buffer.len()) };
         match usize::try_from(read) {
             Ok(0) => Read::Closed,
             Ok(n) => Read::Bytes(buffer[..n].to_vec()),
-            Err(_) if matches!(errno(), libc::EINTR | libc::EAGAIN) => Read::Nothing,
-            Err(_) => Read::Closed,
+            Err(_) => {
+                let error = io::Error::last_os_error();
+                if matches!(error.raw_os_error(), Some(libc::EINTR | libc::EAGAIN)) {
+                    Read::Nothing
+                } else {
+                    self.broke(error)
+                }
+            }
         }
+    }
+
+    fn failure(&self) -> Option<&OsFailure> {
+        self.failed.as_ref()
     }
 
     fn write_message(&mut self, message: &str) {
@@ -105,25 +142,34 @@ impl Channel for Control {
             // SAFETY: the range is inside the buffer.
             let n = unsafe {
                 libc::write(
-                    CONTROL,
+                    self.fd,
                     bytes[written..].as_ptr().cast(),
                     bytes.len() - written,
                 )
             };
-            match usize::try_from(n) {
-                Ok(n) => written += n,
-                Err(_) if errno() == libc::EINTR => {}
-                Err(_) if errno() == libc::EAGAIN => {
+            let error = match usize::try_from(n) {
+                Ok(0) => io::ErrorKind::WriteZero.into(),
+                Ok(n) => {
+                    written += n;
+                    continue;
+                }
+                Err(_) => io::Error::last_os_error(),
+            };
+            match error.raw_os_error() {
+                Some(libc::EINTR) => {}
+                Some(libc::EAGAIN) => {
                     let mut ready = libc::pollfd {
-                        fd: CONTROL,
+                        fd: self.fd,
                         events: libc::POLLOUT,
                         revents: 0,
                     };
                     // SAFETY: one valid pollfd.
                     unsafe { libc::poll(&mut ready, 1, 100) };
                 }
-                // The server is gone. The next read reports the end of the channel.
-                Err(_) => return,
+                _ => {
+                    self.broke(error);
+                    return;
+                }
             }
         }
     }
@@ -241,34 +287,41 @@ impl<H: Holder> Marked<H> {
 impl Leader {
     /// Does not reap (`WNOWAIT`), so the id stays taken.
     /// Stopped or continued states, which Darwin can report, are not an end.
-    fn peek(&self) -> Option<Exit> {
+    fn peek(&self) -> Result<Option<Exit>, libc::c_int> {
         // SAFETY: a zeroed siginfo_t is valid; waitid fills it.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
         let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
         // SAFETY: valid pointer to the siginfo_t above.
         if unsafe { libc::waitid(libc::P_PID, self.pid as libc::id_t, &mut info, flags) } != 0 {
-            return None;
+            return Err(errno());
         }
         // SAFETY: waitid filled the fields for a child state change, or left them zero when none.
         let (pid, status) = unsafe { (info.si_pid(), info.si_status()) };
         if pid != self.pid {
-            return None;
+            return Ok(None);
         }
-        exit_of(info.si_code, status)
+        Ok(exit_of(info.si_code, status))
+    }
+
+    fn kill(&self) -> Result<(), StopFailure> {
+        // SAFETY: kill has no memory effects; the id is the unreaped program's.
+        if unsafe { libc::kill(self.pid, libc::SIGKILL) } != 0 {
+            return Err(StopFailure::ProgramSignalled { errno: errno() });
+        }
+        Ok(())
     }
 
     /// Only after the last group signal. A program that left its group is ended here, while its id is still ours.
-    fn reap(&self) -> Result<Exit, Leftover> {
-        if self.peek().is_none() {
-            // SAFETY: kill has no memory effects; the id is the unreaped program's.
-            unsafe { libc::kill(self.pid, libc::SIGKILL) };
+    fn reap(&self, failures: &mut attempt::Failures<StopFailure>) -> Result<Exit, Cause> {
+        let unread = |errno| Cause::ProgramEndUnread(Some(errno));
+        if self.peek().map_err(unread)?.is_none() {
+            if let Err(refused) = self.kill() {
+                failures.add(refused);
+            }
             let deadline = Instant::now() + protocol::END_LIMIT;
-            while self.peek().is_none() {
+            while self.peek().map_err(unread)?.is_none() {
                 if Instant::now() >= deadline {
-                    return Err(Leftover {
-                        cause: Cause::ProgramNotEnded,
-                        failures: Vec::new(),
-                    });
+                    return Err(Cause::ProgramNotEnded);
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -283,10 +336,7 @@ impl Leader {
             if reaped < 0 && errno() == libc::EINTR {
                 continue;
             }
-            return Err(Leftover {
-                cause: Cause::ProgramEndUnread(Some(errno())),
-                failures: Vec::new(),
-            });
+            return Err(unread(errno()));
         }
         Ok(if libc::WIFSIGNALED(status) {
             Exit::Signal(signal_name(libc::WTERMSIG(status)))
@@ -501,10 +551,7 @@ fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult 
             cause: Cause::TreeNotEnded { left },
             failures: failures.into_vec(),
         }),
-        attempt::Left::Unknown(why) => Err(Leftover {
-            cause: Cause::Uncounted(why),
-            failures: failures.into_vec(),
-        }),
+        attempt::Left::Unknown(why) => Err(Leftover::uncounted(why, failures.into_vec())),
     }
 }
 
@@ -518,15 +565,12 @@ fn settle_unverified(
     loop {
         let found = match reach.marked() {
             Ok(found) => found,
-            Err(why) => {
-                return Err(Leftover {
-                    cause: Cause::Uncounted(why),
-                    failures: failures.into_vec(),
-                });
-            }
+            Err(why) => return Err(Leftover::uncounted(why, failures.into_vec())),
         };
         if found.unverified.is_empty() && found.holders.is_empty() {
-            return Ok(());
+            return Ok(Ended {
+                failures: failures.into_vec(),
+            });
         }
         failures.note(attempt::all_of(
             found
@@ -559,34 +603,45 @@ fn reap_ended_children() {
 }
 
 impl Tree for Leader {
-    fn tend(&mut self) {
-        reap_ended_orphans(self.pid);
+    fn tend(&mut self) -> Result<(), StopFailure> {
+        reap_ended_orphans(self.pid)
     }
 
-    fn leader_exit(&mut self) -> Option<Exit> {
+    fn leader_exit(&mut self) -> Result<Option<Exit>, StopFailure> {
         self.peek()
+            .map_err(|errno| StopFailure::ProgramStateRead { errno })
     }
 
-    fn interrupt(&mut self) {
-        // An interrupt is a request, not a stop: a group that is already gone has nothing to interrupt.
-        let _ = Reach::signal_group(self, libc::SIGINT);
+    /// A group that is already gone has nothing to interrupt.
+    fn interrupt(&mut self) -> Result<(), StopFailure> {
+        Reach::signal_group(self, libc::SIGINT)
     }
 
-    fn kill_leader(&mut self) {
-        // SAFETY: kill has no memory effects; the id is the unreaped program's.
-        unsafe { libc::kill(self.pid, libc::SIGKILL) };
+    fn kill_leader(&mut self) -> Result<(), StopFailure> {
+        self.kill()
     }
 
     fn stop(&mut self, grace: Duration) -> (Option<Exit>, StopResult) {
-        if let Err(left) = end_tree(self, grace, protocol::END_LIMIT) {
-            // The program stays unreaped so its ids stay taken.
-            return (self.peek(), Err(left));
-        }
-        let exit = self.reap();
+        let ended = match end_tree(self, grace, protocol::END_LIMIT) {
+            Ok(ended) => ended,
+            Err(left) => {
+                // The program stays unreaped so its ids stay taken.
+                let mut failures = attempt::Failures::default();
+                let exit = self.leader_exit().unwrap_or_else(|unread| {
+                    failures.add(unread);
+                    None
+                });
+                return (exit, after_failures(Err(left), failures.into_vec()));
+            }
+        };
+        let mut failures = attempt::Failures::default();
+        failures.note(Err(ended.failures));
+        let exit = self.reap(&mut failures);
         reap_ended_children();
+        let failures = failures.into_vec();
         match exit {
-            Ok(exit) => (Some(exit), Ok(())),
-            Err(left) => (None, Err(left)),
+            Ok(exit) => (Some(exit), Ok(Ended { failures })),
+            Err(cause) => (None, Err(Leftover { cause, failures })),
         }
     }
 }
@@ -597,27 +652,40 @@ fn live_group_members(group: libc::pid_t) -> Result<usize, OsFailure> {
     let entries = std::fs::read_dir("/proc").map_err(OsFailure::from_io)?;
     for entry in entries {
         let name = entry.map_err(OsFailure::from_io)?.file_name();
-        let Some(pid) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| name.parse::<libc::pid_t>().ok())
+        else {
             continue;
         };
-        let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(stat) => stat,
-            // Ended in the meantime, or not readable: not ours (the group's processes are this user's).
-            Err(error)
-                if matches!(
-                    error.raw_os_error(),
-                    Some(libc::ENOENT | libc::ESRCH | libc::EACCES | libc::EPERM)
-                ) =>
-            {
-                continue;
-            }
-            Err(error) => return Err(OsFailure::from_io(error)),
-        };
-        if group_member_runs(&stat, group) {
+        // SAFETY: getpgid has no memory effects.
+        let group_of = || unsafe { libc::getpgid(pid) };
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+        if let Some(stat) = member_stat(stat, group_of, group)?
+            && group_member_runs(&stat, group)
+        {
             count += 1;
         }
     }
     Ok(count)
+}
+
+/// `None` for a process that ended in the meantime or that `/proc` hides (`hidepid`) and is of another group.
+/// A hidden member cannot be told to run or to have ended, so it fails the count.
+#[cfg(target_os = "linux")]
+fn member_stat(
+    stat: io::Result<String>,
+    group_of: impl Fn() -> libc::pid_t,
+    group: libc::pid_t,
+) -> Result<Option<String>, OsFailure> {
+    match stat {
+        Ok(stat) => Ok(Some(stat)),
+        Err(error) => match error.raw_os_error() {
+            Some(libc::ENOENT | libc::ESRCH) => Ok(None),
+            Some(libc::EACCES | libc::EPERM) if group_of() != group => Ok(None),
+            _ => Err(OsFailure::from_io(error)),
+        },
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -756,18 +824,24 @@ fn children() -> io::Result<Vec<libc::pid_t>> {
 }
 
 /// Linux: after a child ended (SIGCHLD), reaps every ended child except the program. A child that is still running is not touched.
-/// When the children cannot be listed, the next SIGCHLD tries again and the stop reaps them at the latest.
+/// When the children cannot be listed, the next turn tries again and the stop reaps them at the latest.
 #[cfg(target_os = "linux")]
-fn reap_ended_orphans(program: libc::pid_t) {
+fn reap_ended_orphans(program: libc::pid_t) -> Result<(), StopFailure> {
     if !CHILD_ENDED.swap(false, Ordering::SeqCst) {
-        return;
+        return Ok(());
     }
-    let Ok(children) = children() else { return };
+    let children = children().map_err(|error| {
+        CHILD_ENDED.store(true, Ordering::SeqCst);
+        StopFailure::OrphansListed {
+            error: OsFailure::from_io(error),
+        }
+    })?;
     for child in children.into_iter().filter(|&child| child != program) {
         let mut status = 0;
         // SAFETY: valid pointer to status; WNOHANG leaves a running child alone.
         unsafe { libc::waitpid(child, &mut status, libc::WNOHANG) };
     }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -793,7 +867,9 @@ fn orphans_outside(program: libc::pid_t) -> Result<Vec<libc::pid_t>, StopFailure
 
 /// macOS has no subreaper: the program is the supervisor's only child.
 #[cfg(target_os = "macos")]
-fn reap_ended_orphans(_program: libc::pid_t) {}
+fn reap_ended_orphans(_program: libc::pid_t) -> Result<(), StopFailure> {
+    Ok(())
+}
 
 /// macOS: what left the group is not this supervisor's child; only the run's marker search reaches it.
 #[cfg(target_os = "macos")]
@@ -889,7 +965,7 @@ pub fn run() -> i32 {
         control.write_message(&format!(
             "failed: the supervisor could not catch termination signals: {error}"
         ));
-        return 1;
+        return protocol::leave(&control, 1);
     }
     let start_request = match protocol::read_start(&mut control, &Signals) {
         protocol::StartRequest::Start(start) => start,
@@ -902,13 +978,13 @@ pub fn run() -> i32 {
                 recorded: clean.recorded,
             };
             let result = end_tree(&stray, protocol::DEFAULT_GRACE, protocol::END_LIMIT);
-            control.write_message(&crate::leftover::end_message(&result));
-            return 0;
+            control.write_message(&end_message(&result));
+            return protocol::leave(&control, 0);
         }
-        protocol::StartRequest::Ended => return 1,
+        protocol::StartRequest::Ended => return protocol::leave(&control, 1),
         protocol::StartRequest::Refused(why) => {
             control.write_message(&format!("failed: {why}"));
-            return 1;
+            return protocol::leave(&control, 1);
         }
     };
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -916,11 +992,11 @@ pub fn run() -> i32 {
         Ok(leader) => leader,
         Err(StartFailure::Failed(why)) => {
             control.write_message(&format!("failed: {why}"));
-            return 1;
+            return protocol::leave(&control, 1);
         }
         Err(StartFailure::NotStarted(code, why)) => {
             control.write_message(&format!("not-started {code}: {why}"));
-            return 1;
+            return protocol::leave(&control, 1);
         }
     };
     // Without the supervisor's own start, the widest beginning: every unreadable program of this user may be the run's.
@@ -935,7 +1011,29 @@ pub fn run() -> i32 {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::group_member_runs;
+    use super::{group_member_runs, member_stat};
+    use crate::leftover::OsFailure;
+    use std::io;
+
+    #[test]
+    fn a_process_whose_state_is_hidden_is_passed_over_only_when_another_group_has_it() {
+        let hidden =
+            |code, group| member_stat(Err(io::Error::from_raw_os_error(code)), || group, 100);
+        for code in [libc::EACCES, libc::EPERM] {
+            assert_eq!(hidden(code, 100), Err(OsFailure::Errno(code)));
+            assert_eq!(hidden(code, 101), Ok(None));
+            // Gone since: getpgid has no answer.
+            assert_eq!(hidden(code, -1), Ok(None));
+        }
+        for code in [libc::ENOENT, libc::ESRCH] {
+            assert_eq!(hidden(code, 100), Ok(None));
+        }
+        assert_eq!(hidden(libc::EIO, 101), Err(OsFailure::Errno(libc::EIO)));
+        assert_eq!(
+            member_stat(Ok(stat("S", 1)), || 101, 100),
+            Ok(Some(stat("S", 1)))
+        );
+    }
 
     /// Process 200 in group 100; its command name holds the separator `) `.
     fn stat(state: &str, threads: u32) -> String {
@@ -962,9 +1060,62 @@ mod tests {
 }
 
 #[cfg(test)]
+mod control_tests {
+    use super::Control;
+    use crate::leftover::OsFailure;
+    use crate::protocol::{Channel, Read};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    #[test]
+    fn the_server_s_end_is_not_a_failure_of_the_channel() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let mut control = Control::on(ours.as_raw_fd());
+        assert!(matches!(control.read(Duration::ZERO), Read::Nothing));
+        drop(theirs);
+        control.write_message("ended");
+        assert!(matches!(control.read(Duration::ZERO), Read::Closed));
+        assert_eq!(control.failure(), None);
+    }
+
+    /// A server that ends with messages still unread resets the channel.
+    #[test]
+    fn a_server_that_ended_before_it_read_is_gone_too() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let mut control = Control::on(ours.as_raw_fd());
+        control.write_message("hello");
+        drop(theirs);
+        assert!(matches!(control.read(Duration::ZERO), Read::Closed));
+        assert_eq!(control.failure(), None);
+    }
+
+    #[test]
+    fn a_write_that_fails_in_another_way_is_told_by_the_next_read() {
+        let readable = std::fs::File::open("/dev/null").unwrap();
+        let mut control = Control::on(readable.as_raw_fd());
+        control.write_message("exit 0");
+        let bad = OsFailure::Errno(libc::EBADF);
+        assert!(matches!(control.read(Duration::ZERO), Read::Failed(error) if error == bad));
+        assert_eq!(control.failure(), Some(&bad));
+    }
+
+    #[test]
+    fn a_read_that_fails_in_another_way_is_not_the_server_s_end() {
+        let folder = std::fs::File::open("/").unwrap();
+        let mut control = Control::on(folder.as_raw_fd());
+        let failed = OsFailure::Errno(libc::EISDIR);
+        assert!(matches!(control.read(Duration::ZERO), Read::Failed(error) if error == failed));
+        assert_eq!(control.failure(), Some(&failed));
+    }
+}
+
+#[cfg(test)]
 mod stop_tests {
     use super::{Reach, end_tree};
-    use crate::leftover::{Cause, Leftover, OsFailure, StopFailure, StopResult, end_message};
+    use crate::leftover::{
+        Cause, Ended, Leftover, OsFailure, StopFailure, StopResult, end_message,
+    };
     use crate::marked::{Found, Holder};
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
@@ -1168,7 +1319,18 @@ mod stop_tests {
     #[test]
     fn a_tree_that_ends_after_a_refused_signal_has_ended() {
         let tree = Fake::new(1, &[11], &[(0, libc::SIGTERM), (11, libc::SIGTERM)]);
-        assert_eq!(stop(&tree), Ok(()));
+        assert_eq!(
+            stop(&tree),
+            Ok(Ended {
+                failures: vec![
+                    StopFailure::ProcessGroupSignalled { errno: libc::EPERM },
+                    StopFailure::OrphanSignalled {
+                        pid: 11,
+                        errno: libc::EPERM,
+                    },
+                ],
+            })
+        );
         assert!(tree.got(0, libc::SIGKILL));
         assert!(tree.got(11, libc::SIGKILL));
     }
@@ -1177,7 +1339,14 @@ mod stop_tests {
     fn a_failed_look_does_not_end_the_stop() {
         let tree = Fake::new(0, &[12], &[]);
         tree.failed_looks.set(1);
-        assert_eq!(stop(&tree), Ok(()));
+        assert_eq!(
+            stop(&tree),
+            Ok(Ended {
+                failures: vec![StopFailure::OrphansListed {
+                    error: OsFailure::Errno(libc::EACCES),
+                }],
+            })
+        );
         assert!(tree.got(12, libc::SIGKILL));
     }
 
@@ -1185,7 +1354,7 @@ mod stop_tests {
     fn marked_programs_outside_the_tree_get_the_signals_and_are_waited_for() {
         let tree = Fake::new(1, &[], &[]);
         tree.marked.borrow_mut().extend([31, 32]);
-        assert_eq!(stop(&tree), Ok(()));
+        assert_eq!(stop(&tree), Ok(Ended::default()));
         for target in [31, 32] {
             assert!(tree.got(target, libc::SIGTERM));
             assert!(tree.got(target, libc::SIGKILL));
@@ -1274,7 +1443,7 @@ mod stop_tests {
         let mut tree = Fake::new(1, &[], &[]);
         tree.unverified = vec![41];
         tree.unverified_for.set(6);
-        assert_eq!(stop(&tree), Ok(()));
+        assert_eq!(stop(&tree), Ok(Ended::default()));
         assert!(tree.sent.borrow().iter().all(|&(target, _)| target != 41));
     }
 

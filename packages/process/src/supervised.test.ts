@@ -8,6 +8,7 @@ import {
   MessageReader,
   nextPhase,
   readSupervisorLine,
+  stepFailures,
   supervisorProtocol,
 } from "./supervised.ts";
 
@@ -30,6 +31,7 @@ const vectorShape: Shape = {
   bad: (fields) => fields === 2,
   hello: (fields) => fields === 2,
   "old-hello": (fields) => fields === 1,
+  ended: (fields) => fields === 2,
   left: (fields) => fields === 2,
 };
 const transitionShape: Shape = {
@@ -56,14 +58,14 @@ const offShape = (rows: string[][], shape: Shape) => ({
 it("finds a kind with no rows and rows of an unknown kind or shape", () => {
   expect(
     offShape(
-      parse("ok - 303a2c\nhello - 00\nold-hello 00\nleft X 00"),
+      parse("ok - 303a2c\nhello - 00\nold-hello 00\nended - 00\nleft X 00"),
       vectorShape
     )
   ).toEqual({ rows: [], emptyKinds: ["bad"] });
   expect(
     offShape(
       parse(
-        "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nleft X 00"
+        "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nended - 00\nleft X 00"
       ),
       vectorShape
     )
@@ -158,12 +160,35 @@ describe("control channel framing", () => {
       detail: "2 (x)",
     });
   });
+  const endedRows = vectors.filter(([kind]) => kind === "ended");
+  for (const [, steps, line] of endedRows) {
+    const text = bytes(line!).toString("utf8");
+    it(`reads the stop's answer ${JSON.stringify(text)}`, () => {
+      expect(readSupervisorLine(text)).toEqual({
+        kind: "ended",
+        ...(steps !== "-" && { failed: steps!.split(",") }),
+      });
+    });
+  }
+  it("knows every failed step the supervisor writes, and only those", () => {
+    expect(
+      new Set(
+        endedRows.flatMap(([, steps]) =>
+          steps === "-" ? [] : steps!.split(",")
+        )
+      )
+    ).toEqual(new Set(stepFailures));
+  });
   // 모르는 이유·모양의 답은 읽지 않는다: 읽지 못한 메시지는 규약 위반이다.
   it.each([
     "left: 1 (x)",
     "left SOMETHING_NEW: 1 (x)",
     "left UNCHECKED: 1 (x)",
     "left TREE_NOT_ENDED 41: 1 (x)",
+    "ended SOMETHING_NEW: x",
+    "ended LOOK_FAILED,SOMETHING_NEW: x",
+    "ended LOOK_FAILED",
+    "ended: x",
     "left UNCHECKED 9007199254740993: 1 (x)",
   ])("refuses the stop's answer %j", (line) => {
     expect(readSupervisorLine(line)).toBeUndefined();

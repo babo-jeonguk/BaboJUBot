@@ -24,7 +24,7 @@ import {
   type StartUnknown,
 } from "./supervised.ts";
 import { failureOf } from "./failure-of-support.ts";
-import { manualClock, reportedPid } from "./test-support.ts";
+import { diagnosticsIn, manualClock, reportedPid } from "./test-support.ts";
 import type { Clock } from "./clock.ts";
 import { callArming } from "./call-arming-support.ts";
 
@@ -576,9 +576,13 @@ describe("launchTree without a supervisor", () => {
     after: { stage: "START_UNKNOWN", start },
     stop: {
       code: "TREE_END_UNCONFIRMED",
-      ...(start.code === "PROTOCOL_BROKEN" && {
-        protocolBreak: start.protocol,
-      }),
+      // 약속을 어긴 실행기는 서버가 강제로 끝내고, 말없이 끝난 가짜는 0으로 끝난다.
+      ...(start.code === "PROTOCOL_BROKEN"
+        ? {
+            protocolBreak: start.protocol,
+            supervisorExit: { code: null, signal: "SIGKILL" },
+          }
+        : { supervisorExit: { code: 0, signal: null } }),
     },
   });
   const tryPrepare = (file: string) =>
@@ -785,6 +789,33 @@ describe("launchTree without a supervisor", () => {
       const file = await fakeSupervisor(unique("unstarted"), script);
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(notPrepared(startUnknown(start)));
+    }
+  );
+
+  // 트리가 끝난 것은 끝난 것이다. 끄는 길에서 실패한 일은 버리지 않고 진단으로 남긴다.
+  it.skipIf(windows)(
+    "takes an end that names failed steps as an end, and reports the steps",
+    async () => {
+      const file = await answeringSupervisor("refused-signal-supervisor", {
+        answers: ["ok PID", "exit 7"],
+        stop: {
+          reply:
+            "ended SIGNAL_REFUSED,LOOK_FAILED: the program could not be signalled; the processes could not be listed",
+          exitCode: 0,
+          lingerMs: 0,
+        },
+      });
+      const lines =
+        separately(`import { prepareSupervisor } from ${launchModule};
+         console.warn = console.log;
+         console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(file)} })));`);
+      expect(JSON.parse(lines.at(-1)!)).toEqual({ ok: true, file });
+      expect(diagnosticsIn(lines.slice(0, -1).join("\n"))).toEqual([
+        {
+          event: "process.tree-ended-after-failures",
+          fields: { failed: ["SIGNAL_REFUSED", "LOOK_FAILED"] },
+        },
+      ]);
     }
   );
 

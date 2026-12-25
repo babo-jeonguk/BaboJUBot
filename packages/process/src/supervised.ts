@@ -9,7 +9,7 @@ import { within } from "./within.ts";
 import type { SupervisorProblem } from "./supervisor.ts";
 
 /** 실행기 `protocol.rs`의 `PROTOCOL`과 같아야 한다. */
-export const supervisorProtocol = 5;
+export const supervisorProtocol = 6;
 
 export type TreeStdio =
   | "pipe"
@@ -87,6 +87,15 @@ export const leftReasons = [
   "RECORDED_NOT_ENDED",
 ] as const;
 export type LeftReason = (typeof leftReasons)[number];
+
+/** 트리는 끝났지만 끄는 길에서 실패한 일. 실행기 `leftover.rs`의 `Step`과 시험 벡터로 맞춘다. */
+export const stepFailures = [
+  "CHANNEL_FAILED",
+  "MESSAGE_REFUSED",
+  "SIGNAL_REFUSED",
+  "LOOK_FAILED",
+] as const;
+export type StepFailure = (typeof stepFailures)[number];
 
 type TreeStopDetails = {
   left?: string;
@@ -247,8 +256,13 @@ export type SupervisorMessage =
   | { kind: "failed"; reason: string }
   | { kind: "not-started"; code: string; reason: string }
   | { kind: "exit"; code: number | null; signal: NodeJS.Signals | null }
-  | { kind: "ended" }
+  | EndedMessage
   | LeftMessage;
+
+type EndedMessage = {
+  kind: "ended";
+  failed?: readonly [StepFailure, ...StepFailure[]];
+};
 
 type LeftMessage = { kind: "left"; detail: string } & (
   | { reason: Exclude<LeftReason, "UNCHECKED"> }
@@ -283,8 +297,17 @@ function leftAnswer(
   }
 }
 
+function endedAnswer(steps: string): EndedMessage | undefined {
+  const [first, ...rest] = steps
+    .split(",")
+    .map((step) => stepFailures.find((each) => each === step));
+  return first !== undefined && rest.every((step) => step !== undefined)
+    ? { kind: "ended", failed: [first, ...rest] }
+    : undefined;
+}
+
 /** 끄기의 답. `undefined`면 답 없이 통로가 닫혔다. */
-type EndAnswer = { kind: "ended" } | LeftMessage;
+type EndAnswer = EndedMessage | LeftMessage;
 
 export function readSupervisorLine(
   text: string
@@ -310,6 +333,8 @@ export function readSupervisorLine(
   if ((match = /^exit-signal (SIG[A-Z0-9]+)$/.exec(line)))
     return { kind: "exit", code: null, signal: match[1] as NodeJS.Signals };
   if (line === "ended") return { kind: "ended" };
+  if ((match = /^ended ([A-Z_]+(?:,[A-Z_]+)*): .*$/.exec(line)))
+    return endedAnswer(match[1]!);
   if ((match = /^left ([A-Z_]+)(?: (\d+(?:,\d+)*))?: (.*)$/.exec(line)))
     return leftAnswer(match[1]!, match[2], match[3]!);
   return undefined;
@@ -761,7 +786,7 @@ export function superviseTree(
       throw new TreeStopFailure(
         "TREE_END_UNCONFIRMED",
         `the supervisor ended without confirming that its programs ended${protocolFailure ? ` (${protocolFailure})` : ""}${controlFailure ? ` (control channel: ${controlFailure})` : ""}`,
-        { protocolFailure, protocolBreak, controlFailure }
+        { protocolFailure, protocolBreak, controlFailure, supervisorExit }
       );
     if (answer.kind === "left")
       throw new TreeStopFailure(
@@ -778,6 +803,13 @@ export function superviseTree(
         "SUPERVISOR_EXIT",
         `the supervisor confirmed the end but exited with ${supervisorExit?.signal ?? `code ${supervisorExit?.code}`}`,
         { supervisorExit }
+      );
+    if (answer.failed !== undefined)
+      diagnostic(
+        "warn",
+        "process.tree-ended-after-failures",
+        "a tree ended, but steps on the way to its end failed",
+        { fields: { failed: answer.failed } }
       );
   };
   const stopThroughSupervisor = async (graceMs: number) => {

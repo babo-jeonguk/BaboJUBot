@@ -1,8 +1,15 @@
+use crate::attempt::Failures;
 use std::fmt;
 
 pub type Errno = i32;
 
-pub type StopResult = Result<(), Leftover>;
+pub type StopResult = Result<Ended, Leftover>;
+
+/// The tree ended. A step of the stop that failed on the way does not undo that, and is still told.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ended {
+    pub failures: Vec<StopFailure>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OsFailure {
@@ -60,6 +67,14 @@ impl OsFailure {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StopFailure {
+    /// The control channel broke in another way than the server's end.
+    ControlChannel { error: OsFailure },
+    /// The server sent what this protocol does not have.
+    MessageRefused { why: String },
+    #[cfg_attr(windows, allow(dead_code))]
+    ProgramSignalled { errno: Errno },
+    #[cfg_attr(windows, allow(dead_code))]
+    ProgramStateRead { errno: Errno },
     #[cfg_attr(windows, allow(dead_code))]
     ProcessGroupListed { error: OsFailure },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -106,11 +121,93 @@ pub enum StopFailure {
     RecordedCreation { error: u32 },
     #[cfg_attr(unix, allow(dead_code))]
     RecordedEnd { error: u32 },
+    #[cfg_attr(unix, allow(dead_code))]
+    RecordedWait { error: u32 },
+    #[cfg_attr(unix, allow(dead_code))]
+    ProgramEnd { error: u32 },
+    #[cfg_attr(unix, allow(dead_code))]
+    ProgramWait { error: u32 },
+    #[cfg_attr(unix, allow(dead_code))]
+    ProgramExitRead { error: u32 },
+}
+
+/// What a failed step was, as the server reads it (`stepFailures`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Channel,
+    Message,
+    Signal,
+    Look,
+}
+
+impl Step {
+    pub fn code(self) -> &'static str {
+        match self {
+            Step::Channel => "CHANNEL_FAILED",
+            Step::Message => "MESSAGE_REFUSED",
+            Step::Signal => "SIGNAL_REFUSED",
+            Step::Look => "LOOK_FAILED",
+        }
+    }
+}
+
+impl StopFailure {
+    pub fn step(&self) -> Step {
+        match self {
+            StopFailure::ControlChannel { .. } => Step::Channel,
+            StopFailure::MessageRefused { .. } => Step::Message,
+            StopFailure::ProgramSignalled { .. }
+            | StopFailure::ProcessGroupSignalled { .. }
+            | StopFailure::OrphanSignalled { .. }
+            | StopFailure::MarkedSignalled { .. }
+            | StopFailure::JobEnd { .. }
+            | StopFailure::RecordedEnd { .. }
+            | StopFailure::ProgramEnd { .. } => Step::Signal,
+            StopFailure::ProgramStateRead { .. }
+            | StopFailure::ProcessGroupListed { .. }
+            | StopFailure::OrphansListed { .. }
+            | StopFailure::ProcessesListed { .. }
+            | StopFailure::ProcessHandleOpen { .. }
+            | StopFailure::ProcessEnvironmentRead { .. }
+            | StopFailure::CandidateEnvironmentRead { .. }
+            | StopFailure::ProcessStateRead { .. }
+            | StopFailure::ProcessStartUnread { .. }
+            | StopFailure::ProcessRunsUnknown { .. }
+            | StopFailure::ProcessStatusRead { .. }
+            | StopFailure::ProcessStatRead { .. }
+            | StopFailure::ProcessCgroupRead { .. }
+            | StopFailure::SupervisorCgroupRead { .. }
+            | StopFailure::MarkedProcessRead { .. }
+            | StopFailure::MarkedReadBeforeSignal { .. }
+            | StopFailure::JobRead { .. }
+            | StopFailure::RecordedOpen { .. }
+            | StopFailure::RecordedCreation { .. }
+            | StopFailure::RecordedWait { .. }
+            | StopFailure::ProgramWait { .. }
+            | StopFailure::ProgramExitRead { .. } => Step::Look,
+        }
+    }
 }
 
 impl fmt::Display for StopFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            StopFailure::ControlChannel { error } => {
+                write!(f, "the control channel failed: {error}")
+            }
+            StopFailure::MessageRefused { why } => {
+                write!(f, "the server broke the protocol: {why}")
+            }
+            StopFailure::ProgramSignalled { errno } => write!(
+                f,
+                "the program could not be signalled: {}",
+                std::io::Error::from_raw_os_error(*errno)
+            ),
+            StopFailure::ProgramStateRead { errno } => write!(
+                f,
+                "whether the program ended could not be read: {}",
+                std::io::Error::from_raw_os_error(*errno)
+            ),
             StopFailure::ProcessGroupListed { error } => {
                 write!(f, "the process group could not be listed: {error}")
             }
@@ -200,6 +297,27 @@ impl fmt::Display for StopFailure {
             StopFailure::RecordedEnd { error } => {
                 write!(f, "the recorded process could not be ended: error {error}")
             }
+            StopFailure::RecordedWait { error } => {
+                write!(
+                    f,
+                    "the recorded process's end could not be waited for: error {error}"
+                )
+            }
+            StopFailure::ProgramEnd { error } => {
+                write!(f, "the program could not be ended: error {error}")
+            }
+            StopFailure::ProgramWait { error } => {
+                write!(
+                    f,
+                    "the program's end could not be waited for: error {error}"
+                )
+            }
+            StopFailure::ProgramExitRead { error } => {
+                write!(
+                    f,
+                    "the program's exit code could not be read: error {error}"
+                )
+            }
         }
     }
 }
@@ -279,6 +397,38 @@ pub struct Leftover {
     pub failures: Vec<StopFailure>,
 }
 
+impl Leftover {
+    /// The look that failed last names the cause, so it is not told a second time.
+    pub fn uncounted(why: StopFailure, mut failures: Vec<StopFailure>) -> Self {
+        failures.retain(|failure| *failure != why);
+        Leftover {
+            cause: Cause::Uncounted(why),
+            failures,
+        }
+    }
+}
+
+/// Puts what failed before the stop in front of what failed in it.
+pub fn after_failures(result: StopResult, before: Vec<StopFailure>) -> StopResult {
+    let joined = |later: Vec<StopFailure>| {
+        let mut all = Failures::default();
+        before
+            .into_iter()
+            .chain(later)
+            .for_each(|each| all.add(each));
+        all.into_vec()
+    };
+    match result {
+        Ok(ended) => Ok(Ended {
+            failures: joined(ended.failures),
+        }),
+        Err(left) => Err(Leftover {
+            cause: left.cause,
+            failures: joined(left.failures),
+        }),
+    }
+}
+
 impl fmt::Display for Leftover {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let head = match &self.cause {
@@ -299,7 +449,18 @@ impl fmt::Display for Leftover {
 
 pub fn end_message(result: &StopResult) -> String {
     match result {
-        Ok(()) => "ended".to_owned(),
+        Ok(ended) if ended.failures.is_empty() => "ended".to_owned(),
+        Ok(ended) => {
+            let mut steps: Vec<&str> = Vec::new();
+            for failure in &ended.failures {
+                let code = failure.step().code();
+                if !steps.contains(&code) {
+                    steps.push(code);
+                }
+            }
+            let texts: Vec<String> = ended.failures.iter().map(ToString::to_string).collect();
+            format!("ended {}: {}", steps.join(","), texts.join("; "))
+        }
         Err(leftover) => {
             let code = leftover.cause.code();
             match &leftover.cause {
@@ -315,7 +476,7 @@ pub fn end_message(result: &StopResult) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cause, Leftover, OsFailure, StopFailure, end_message};
+    use super::{Cause, Ended, Leftover, OsFailure, StopFailure, after_failures, end_message};
 
     fn all_os_failures() -> Vec<(OsFailure, String)> {
         let permission = std::io::Error::from_raw_os_error(1).to_string();
@@ -363,6 +524,27 @@ mod tests {
         let denied = std::io::Error::from_raw_os_error(13).to_string();
         let eacces = OsFailure::Errno(13);
         let failures = vec![
+            (
+                StopFailure::ControlChannel {
+                    error: eacces.clone(),
+                },
+                format!("the control channel failed: {denied}"),
+            ),
+            (
+                StopFailure::MessageRefused {
+                    why: "the message \"halt\" is not allowed here".to_owned(),
+                },
+                "the server broke the protocol: the message \"halt\" is not allowed here"
+                    .to_owned(),
+            ),
+            (
+                StopFailure::ProgramSignalled { errno: 1 },
+                format!("the program could not be signalled: {permission}"),
+            ),
+            (
+                StopFailure::ProgramStateRead { errno: 1 },
+                format!("whether the program ended could not be read: {permission}"),
+            ),
             (
                 StopFailure::ProcessGroupListed {
                     error: eacces.clone(),
@@ -497,10 +679,34 @@ mod tests {
                 StopFailure::RecordedEnd { error: 5 },
                 "the recorded process could not be ended: error 5".to_owned(),
             ),
+            (
+                StopFailure::RecordedWait { error: 5 },
+                "the recorded process's end could not be waited for: error 5".to_owned(),
+            ),
+            (
+                StopFailure::ProgramEnd { error: 5 },
+                "the program could not be ended: error 5".to_owned(),
+            ),
+            (
+                StopFailure::ProgramWait { error: 5 },
+                "the program's end could not be waited for: error 5".to_owned(),
+            ),
+            (
+                StopFailure::ProgramExitRead { error: 5 },
+                "the program's exit code could not be read: error 5".to_owned(),
+            ),
         ];
         for (failure, _) in &failures {
             match failure {
-                StopFailure::ProcessGroupListed { .. }
+                StopFailure::ControlChannel { .. }
+                | StopFailure::MessageRefused { .. }
+                | StopFailure::ProgramSignalled { .. }
+                | StopFailure::ProgramStateRead { .. }
+                | StopFailure::RecordedWait { .. }
+                | StopFailure::ProgramEnd { .. }
+                | StopFailure::ProgramWait { .. }
+                | StopFailure::ProgramExitRead { .. }
+                | StopFailure::ProcessGroupListed { .. }
                 | StopFailure::OrphansListed { .. }
                 | StopFailure::ProcessesListed { .. }
                 | StopFailure::ProcessGroupSignalled { .. }
@@ -597,6 +803,39 @@ mod tests {
         for (cause, expected) in all_causes() {
             assert_eq!(cause.to_string(), expected);
         }
+    }
+
+    #[test]
+    fn a_tree_that_ended_still_tells_what_failed_on_the_way() {
+        let refused = StopFailure::RecordedEnd { error: 5 };
+        let unread = StopFailure::JobRead { error: 6 };
+        let ended = after_failures(
+            Ok(Ended {
+                failures: vec![unread.clone(), refused.clone()],
+            }),
+            vec![refused.clone()],
+        );
+        assert_eq!(
+            ended,
+            Ok(Ended {
+                failures: vec![refused.clone(), unread.clone()],
+            })
+        );
+        assert_eq!(
+            end_message(&ended),
+            "ended SIGNAL_REFUSED,LOOK_FAILED: the recorded process could not be ended: error 5; the job object could not be read: error 6"
+        );
+        assert_eq!(end_message(&Ok(Ended::default())), "ended");
+        assert_eq!(
+            after_failures(
+                Err(Leftover::uncounted(unread.clone(), vec![unread.clone()])),
+                vec![refused.clone()]
+            ),
+            Err(Leftover {
+                cause: Cause::Uncounted(unread),
+                failures: vec![refused],
+            })
+        );
     }
 
     #[test]
