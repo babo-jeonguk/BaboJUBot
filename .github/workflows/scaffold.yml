@@ -43,8 +43,10 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: "24"
+      # 이 단계와 `ci / test`의 판정은 설치 전에 돈다. 앞 action이 바꾼 환경은 읽을 수 없어 NODE_OPTIONS를 직접 비운다.
       - id: diff
         env:
+          NODE_OPTIONS: ""
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -o pipefail
@@ -448,6 +450,7 @@ jobs:
           node-version: "24"
       - name: Check test results
         env:
+          NODE_OPTIONS: ""
           CHANGES_RESULT: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
           FILES: ${{ needs.changes.outputs.files }}

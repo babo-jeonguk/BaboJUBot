@@ -31,6 +31,7 @@ jobs:
           node-version: "24"
       - name: Rerun failed jobs when only macOS runners were missing
         env:
+          NODE_OPTIONS: ""
           RUN_ID: ${{ github.event.workflow_run.id }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci-unassigned-retry.ts
