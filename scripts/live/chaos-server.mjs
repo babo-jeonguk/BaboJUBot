@@ -52,7 +52,7 @@ const outputTailChars = 3000;
 /** @typedef {ChaosNotReadyDetail | { code: "NOT_KILLED", pid: number | undefined, ms: number } | { code: "ENDED_BEFORE_WRITE" | "ENDED_BEFORE_KILL", pid: number | undefined }} ChaosServerFailureDetail */
 
 /** @param {ChaosServerFailureDetail} detail */
-function failureMessage(detail) {
+function serverFailureText(detail) {
   switch (detail.code) {
     case "NOT_STARTED":
       return "chaos server did not start";
@@ -104,7 +104,7 @@ export class ChaosServerFailure extends Error {
   name = "ChaosServerFailure";
   /** @param {ChaosServerFailureDetail} detail @param {ErrorOptions} [options] */
   constructor(detail, options) {
-    super(failureMessage(detail), options);
+    super(serverFailureText(detail), options);
     this.code = detail.code;
     this.detail = detail;
   }
