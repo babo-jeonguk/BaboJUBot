@@ -84,7 +84,8 @@ export async function loadHarnessLibrary(
       .sort();
   const json = async <T>(relative: string, schema: z.ZodType<T>) => {
     const file = await read(relative);
-    const parsed = schema.safeParse(JSON.parse(file.content));
+    const content = usable(relative, () => JSON.parse(file.content) as unknown);
+    const parsed = schema.safeParse(content);
     if (!parsed.success)
       throw new HarnessInvalid(relative, z.prettifyError(parsed.error));
     return { ...file, value: parsed.data };

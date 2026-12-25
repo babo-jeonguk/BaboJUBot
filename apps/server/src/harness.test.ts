@@ -84,6 +84,18 @@ it("keeps why an instruction file could not be used", async () => {
   );
 });
 
+it("names the file whose JSON is broken and keeps why", async () => {
+  const dir = await harness({ "roles/one/role.json": "{" });
+  const refused = await owner.rejection(loading(dir), "HARNESS_LOAD");
+  expect(refused).toEqual(
+    failureOf(HarnessInvalid, {
+      code: "HARNESS_INVALID",
+      at: "roles/one/role.json",
+      cause: failureOf(SyntaxError, {}),
+    })
+  );
+});
+
 it("refuses a harness whose lead role is not a Lead", async () => {
   const dir = await harness({
     "roles/lead/role.json": role([]),
