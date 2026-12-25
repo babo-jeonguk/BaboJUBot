@@ -634,9 +634,7 @@ it("recovers every connection folder, including named ones", async () => {
 });
 
 // 서버가 강제로 끝난 뒤 에이전트까지 죽으면 대표와 그룹은 사라지고 새 세션의 명령만 남는다.
-const platforms = [...new Set([process.platform, withoutProc])].filter(
-  (platform) => platform !== "win32"
-);
+const platforms = [...new Set([process.platform, withoutProc])];
 /** 표식은 exec 뒤에 보이므로 준비 줄을 낸 뒤에 돌려준다. */
 const marked = async (
   value: string,
@@ -679,6 +677,7 @@ async function recordFor(directory: string, pid: number, value: string) {
 
 it.each(platforms)(
   "stops a marked program left in another session after the leader and its group are gone (%s)",
+  needs("posix-tree-cleanup"),
   async (platform) => {
     const { root, directory } = await records();
     const value = crypto.randomUUID();
@@ -696,6 +695,7 @@ it.each(platforms)(
 // /proc가 없으면 대표만 끝나고 남은 그룹이 우리 것인지 번호만으로는 모른다.
 it.each(platforms)(
   "stops a leftover group whose members carry the run marker (%s)",
+  needs("posix-tree-cleanup"),
   async (platform) => {
     const lifelines = await acquireLifelines(folders);
     const { root, directory } = await records();

@@ -89,23 +89,20 @@ const failDatabaseClose = fileURLToPath(
   new URL("./fixtures/fail-database-close.ts", import.meta.url)
 );
 const notStopMessages = ["shutdown", { type: "stop" }, { id: 1 }];
-// 모든 OS에서 같은 정리 경로는 부모의 멈춤 메시지(IPC) 시험이 확인한다.
 /** 신호는 POSIX에서만, 멈춤 메시지는 모든 OS에서 정리를 맡긴다. */
 const stopRequests = [
-  ...(process.platform === "win32"
-    ? []
-    : [
-        {
-          name: "SIGTERM",
-          reason: "SIGTERM",
-          ipc: false,
-          send: (child: MainProcess) => void child.kill("SIGTERM"),
-        },
-      ]),
+  {
+    name: "SIGTERM",
+    reason: "SIGTERM",
+    ipc: false,
+    options: needs("signal-handling"),
+    send: (child: MainProcess) => void child.kill("SIGTERM"),
+  },
   {
     name: "a stop request from the parent",
     reason: "stop request",
     ipc: true,
+    options: {},
     send: (child: MainProcess) => void child.send(stopRequest),
   },
 ];
@@ -284,69 +281,73 @@ it.each(["SIGINT", "SIGHUP"] as const)(
   }
 );
 
-it.each(stopRequests)(
-  "stops the embedded Postgres it was starting when $name arrives during startup",
-  async ({ ipc, send }) => {
-    const home = await testFolder();
-    const leftover = observedPostgres();
-    const pidFile = path.join(home, "postgres", "postmaster.pid");
-    const child = await startMain(
-      { BABOJUBOT_HOME: home, EMBEDDED_POSTGRES_PORT: "0" },
-      { ipc }
-    );
-    // 내장 Postgres의 시작은 제품 시작(불러오기·initdb)의 일이라 그 티어 값까지 본다.
-    const postgres = (leftover.postgres = await waitForPostmaster(
-      child,
-      pidFile,
-      { clock: realClock, limit: "boot", observe: observePostgres }
-    ));
-    send(child);
-    const { code } = await waitExit(child);
-    await outputClosed(child);
-    expect(code, child.stderrText()).toBe(0);
-    expect(child.stdoutText()).not.toContain("BaboJUBot server on");
-    await expectGone(postgres);
-    expect(entryState(pidFile)).toBe("absent");
-  }
-);
+for (const { name, ipc, options, send } of stopRequests)
+  it(
+    `stops the embedded Postgres it was starting when ${name} arrives during startup`,
+    options,
+    async () => {
+      const home = await testFolder();
+      const leftover = observedPostgres();
+      const pidFile = path.join(home, "postgres", "postmaster.pid");
+      const child = await startMain(
+        { BABOJUBOT_HOME: home, EMBEDDED_POSTGRES_PORT: "0" },
+        { ipc }
+      );
+      // 내장 Postgres의 시작은 제품 시작(불러오기·initdb)의 일이라 그 티어 값까지 본다.
+      const postgres = (leftover.postgres = await waitForPostmaster(
+        child,
+        pidFile,
+        { clock: realClock, limit: "boot", observe: observePostgres }
+      ));
+      send(child);
+      const { code } = await waitExit(child);
+      await outputClosed(child);
+      expect(code, child.stderrText()).toBe(0);
+      expect(child.stdoutText()).not.toContain("BaboJUBot server on");
+      await expectGone(postgres);
+      expect(entryState(pidFile)).toBe("absent");
+    }
+  );
 
 // Postgres port 범위(1..65535) 밖의 번호는 initdb 뒤 Postgres 시작에서 반드시 실패한다.
-it.each(stopRequests)(
-  "ends with a failure when the start fails after $name arrived during startup",
-  async ({ ipc, send }) => {
-    const home = await testFolder();
-    // 이 시험은 Postgres를 관찰하지 않는다. 그 끝의 증거는 서버 진단 전체다: 시작 실패 진단 하나뿐이면 제품이 시작 실패 뒤 Postgres를
-    // 멈췄다(멈추지 못하면 그 진단이 따로 남는다). 시험이 그 진단을 확인하기 전에 끝나면 끝을 확인할 수 없어 폴더를 남긴다(fail closed).
-    const postgresEnded = { seen: false };
-    owner.own(async () => {
-      if (!postgresEnded.seen)
-        throw new Error(
-          "the embedded Postgres was not seen ending, so its end cannot be confirmed; its folder is kept"
-        );
-    }, "the embedded Postgres's end");
-    const child = await startMain(
-      { BABOJUBOT_HOME: home, EMBEDDED_POSTGRES_PORT: "65536" },
-      { ipc }
-    );
-    await waitForPath(child, path.join(home, "postgres"));
-    send(child);
-    // 멈춤 요청은 시작이 끝나기를(initdb 뒤 실패) 기다려 정리한다: 제품 시작의 몫이라 그 티어 값까지 본다.
-    const { code } = await waitExit(child, stageTierMs.boot);
-    await outputClosed(child);
-    expect(code, child.stderrText()).toBe(1);
-    // 진단은 오류 문구(Postgres 로그가 섞임) 대신 원인 코드만 남긴다. 진단 전체가 이것뿐이면 시작 실패 뒤 Postgres 정리(`embedded.ts`가
-    // 시작에 실패하면 멈추기를 시도하고 실패하면 진단으로 남김)가 실패하지 않은 것이다(CODING_STANDARDS.md 「제품 코드」의 정리 규칙).
-    const lines = stderrLines(child);
-    expect(lines).toEqual([expect.any(String), ""]);
-    expect(diagnosticsIn(lines[0]!)).toEqual([
-      {
-        event: "server.start-failed",
-        cause: "EMBEDDED_EXITED_BEFORE_READY",
-      },
-    ]);
-    postgresEnded.seen = true;
-  }
-);
+for (const { name, ipc, options, send } of stopRequests)
+  it(
+    `ends with a failure when the start fails after ${name} arrived during startup`,
+    options,
+    async () => {
+      const home = await testFolder();
+      // 이 시험은 Postgres를 관찰하지 않는다. 그 끝의 증거는 서버 진단 전체다: 시작 실패 진단 하나뿐이면 제품이 시작 실패 뒤 Postgres를
+      // 멈췄다(멈추지 못하면 그 진단이 따로 남는다). 시험이 그 진단을 확인하기 전에 끝나면 끝을 확인할 수 없어 폴더를 남긴다(fail closed).
+      const postgresEnded = { seen: false };
+      owner.own(async () => {
+        if (!postgresEnded.seen)
+          throw new Error(
+            "the embedded Postgres was not seen ending, so its end cannot be confirmed; its folder is kept"
+          );
+      }, "the embedded Postgres's end");
+      const child = await startMain(
+        { BABOJUBOT_HOME: home, EMBEDDED_POSTGRES_PORT: "65536" },
+        { ipc }
+      );
+      await waitForPath(child, path.join(home, "postgres"));
+      send(child);
+      // 멈춤 요청은 시작이 끝나기를(initdb 뒤 실패) 기다려 정리한다: 제품 시작의 몫이라 그 티어 값까지 본다.
+      const { code } = await waitExit(child, stageTierMs.boot);
+      await outputClosed(child);
+      expect(code, child.stderrText()).toBe(1);
+      // 진단은 오류 문구(Postgres 로그가 섞임) 대신 원인 코드만 남긴다. 진단 전체가 이것뿐이면 시작 실패 뒤 Postgres 정리(`embedded.ts`가
+      // 시작에 실패하면 멈추기를 시도하고 실패하면 진단으로 남김)가 실패하지 않은 것이다(CODING_STANDARDS.md 「제품 코드」의 정리 규칙).
+      const lines = stderrLines(child);
+      expect(lines).toEqual([expect.any(String), ""]);
+      expect(diagnosticsIn(lines[0]!)).toEqual([
+        {
+          event: "server.start-failed",
+          cause: "EMBEDDED_EXITED_BEFORE_READY",
+        },
+      ]);
+      postgresEnded.seen = true;
+    }
+  );
 
 it("ends with the HTTP start error and records the database close failure when both fail", async () => {
   const external = await externalDatabase();
