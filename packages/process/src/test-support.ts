@@ -281,26 +281,46 @@ export function reportedPid(value: unknown, what: string): number {
   throw new NotAProcessNumber(what, value);
 }
 
-/**
- * 진단 로그 호출마다 그 줄과 줄 끝의 원인 코드(`… (CODE)`). 글은 사람이 읽는 안내라 시험은 코드와 줄에 든 값(경로 등)만 본다.
- * 호출의 인자가 줄 하나가 아니거나(오류 객체를 함께 넘김 등) 줄 끝이 원인 코드가 아니면 던진다.
- */
-export function loggedCauses(
+/** 진단 줄 하나에서 시험이 보는 것. 글은 사람이 읽는 안내라 돌려주지 않는다. 줄에 없는 칸은 여기에도 없다. */
+export type LoggedDiagnostic = {
+  event: string;
+  fields?: Record<string, unknown>;
+  cause?: string;
+};
+
+function readDiagnostic(line: string): LoggedDiagnostic | undefined {
+  const [, event, fields, cause] =
+    /^\[([^\s[\]]+\.[^\s[\]]+)\] [^{}]+?(?: (\{.*\}))?(?: \(([^()\s]+)\))?$/.exec(
+      line
+    ) ?? [];
+  if (event === undefined) return undefined;
+  return {
+    event,
+    ...(fields !== undefined && {
+      fields: JSON.parse(fields) as Record<string, unknown>,
+    }),
+    ...(cause !== undefined && { cause }),
+  };
+}
+
+/** 로그 호출마다의 진단. `diagnostic`이 남긴 줄이 아닌 호출이 섞여 있으면 던진다. */
+export function loggedDiagnostics(
   calls: readonly (readonly unknown[])[]
-): { line: string; code: string }[] {
+): LoggedDiagnostic[] {
   return calls.map((call) => {
     const [line, ...rest] = call;
-    if (typeof line !== "string" || rest.length > 0)
+    const read =
+      typeof line === "string" && rest.length === 0
+        ? readDiagnostic(line)
+        : undefined;
+    if (!read)
       throw new Error(
-        `a log call did not pass one line: ${call.map(String).join(", ")}`
+        `a log call did not pass one diagnostic line: ${call.map(String).join(", ")}`
       );
-    const code = /\(([^()\s]+)\)$/.exec(line)?.[1];
-    if (code === undefined)
-      throw new Error(`a logged line does not end with a cause code: ${line}`);
-    return { line, code };
+    return read;
   });
 }
 
-/** 진단 로그 호출마다의 원인 코드(`loggedCauses`). */
-export const loggedCodes = (calls: readonly (readonly unknown[])[]) =>
-  loggedCauses(calls).map(({ code }) => code);
+/** 다른 프로그램의 출력에 든 진단. 진단 줄이 아닌 줄(준비 줄, 다른 프로그램의 글)은 건너뛴다. */
+export const diagnosticsIn = (output: string): LoggedDiagnostic[] =>
+  output.split(/\r?\n/).flatMap((line) => readDiagnostic(line) ?? []);

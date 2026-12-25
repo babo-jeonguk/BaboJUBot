@@ -1,4 +1,5 @@
 import { continueAfterFailure } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import type {
   FetchStatus,
   Query,
@@ -72,9 +73,11 @@ export function createLiveRefresh(
           await continueAfterFailure(
             () => Promise.resolve().then(custom as () => Promise<unknown>),
             (error) =>
-              console.warn(
-                "[live-refresh] a query's own live refresh failed",
-                error
+              diagnostic(
+                "warn",
+                "live-refresh.query-refresh-failed",
+                "a query's own live refresh failed",
+                { cause: error }
               )
           );
           if (fetching(query.state.fetchStatus)) dirty.add(query);

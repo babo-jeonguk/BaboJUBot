@@ -12,8 +12,8 @@ import {
   steerOutcomes,
   usageSchema,
   destinationSchema,
-  failureCode,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   createConnection,
   createDockerEnvironment,
@@ -29,7 +29,11 @@ import {
   defaultShutdownDeadlineMs,
   shutdownBudget,
 } from "./shutdown-budget.ts";
-import { closeStarted, failedStepText } from "./shutdown.ts";
+import {
+  closeStarted,
+  reportFailedStep,
+  type ClosingPlace,
+} from "./shutdown.ts";
 import { onStopRequest } from "./stop-request.ts";
 
 const repoRoot = path.resolve(
@@ -122,8 +126,8 @@ onStopRequest(process, (reason) => {
 const startup = start();
 const { server, label } = await startup;
 if (server)
-  console.log(
-    `BaboJUBot server on ${server.url} (${label}, product folder ${productHome})`
+  process.stdout.write(
+    `BaboJUBot server on ${server.url} (${label}, product folder ${productHome})\n`
   );
 
 async function start() {
@@ -154,8 +158,11 @@ async function start() {
     await handle
       .close()
       .catch((closeError: unknown) =>
-        console.error(
-          `[server] closing the database after a failed start failed (${failureCode(closeError)})`
+        diagnostic(
+          "error",
+          "server.close-after-start-failed",
+          "closing the database after a failed start failed",
+          { cause: closeError }
         )
       );
     throw error;
@@ -163,11 +170,20 @@ async function start() {
 }
 
 async function shutdown(reason: string) {
-  let closing = () => "the start";
+  let closing: (() => ClosingPlace) | undefined;
   // 시한이 지나 끝낼 때도 DB 패키지가 프로세스 종료 때 내장 Postgres에 즉시 정지를 보낸다. 그 몫까지 시한 안에 들게 먼저 끊는다.
   setTimeout(() => {
-    console.error(
-      `[server] shutdown after ${reason} did not finish in ${shutdownDeadlineMs / 1000}s while closing ${closing()}`
+    diagnostic(
+      "error",
+      "server.shutdown-timeout",
+      "the shutdown did not finish in time",
+      {
+        fields: {
+          reason,
+          deadlineMs: shutdownDeadlineMs,
+          closing: closing?.(),
+        },
+      }
     );
     process.exit(1);
   }, budget.cleanupMs).unref();
@@ -175,15 +191,17 @@ async function shutdown(reason: string) {
     startup,
     // 진단에는 오류 문구 대신 원인 코드를 남긴다. 문구에는 바깥 출력(내장 Postgres가 시작 전에 끝나면 그 로그 끝)이 섞인다.
     (step, error) => {
-      const message = failedStepText(step);
       if (error instanceof FailedStartCleanup) {
-        console.error(`${message} (${failureCode(error.cause)})`);
-        console.error(
-          `[server] stopping after a failed start failed (${failureCode(error.stopFailure)})`
+        reportFailedStep(step, error.cause);
+        diagnostic(
+          "error",
+          "server.stop-after-start-failed",
+          "stopping after a failed start failed",
+          { cause: error.stopFailure }
         );
         return;
       }
-      console.error(`${message} (${failureCode(error)})`);
+      reportFailedStep(step, error);
     },
     (where) => (closing = where)
   );

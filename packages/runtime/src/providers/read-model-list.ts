@@ -1,4 +1,5 @@
 import type { ModelOption } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { ProtocolRejection } from "./json-rpc-connection.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 
@@ -66,7 +67,13 @@ export async function readModelList<P extends Program>(
       if (left) throw left;
       return listed.value;
     case "rejected":
-      if (left) console.warn(`[provider] the ${left.message}`);
+      if (left)
+        diagnostic(
+          "warn",
+          "provider.model-probe-not-ended",
+          "the program of a model list probe was not confirmed ended",
+          { fields: { provider: name, causes } }
+        );
       throw withoutPeerText(name, listed.reason);
   }
 }

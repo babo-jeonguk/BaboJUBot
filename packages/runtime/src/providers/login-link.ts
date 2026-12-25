@@ -10,7 +10,8 @@ import {
   symlink,
 } from "node:fs/promises";
 import path from "node:path";
-import { continueAfterFailure, failureCode } from "@babojubot/contracts";
+import { continueAfterFailure } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { oneAtATime } from "./one-at-a-time.ts";
 
 const warned = new Set<string>();
@@ -48,8 +49,11 @@ async function keepAtFallback(
             `${Date.now()}-${randomUUID()}-${path.basename(original)}`
           )
         );
-        console.warn(
-          `[provider] the ${label} login folder also held a login file; the connection folder's login is used and the other was moved to the connection's set-aside folder`
+        diagnostic(
+          "warn",
+          "login.spare-login-set-aside",
+          "the login folder also held a login file; the connection folder's login is used and the other was moved to the connection's set-aside folder",
+          { fields: { provider: label } }
         );
       }
     }
@@ -95,8 +99,11 @@ async function linkLogin(
     if (noLinks.has((error as NodeJS.ErrnoException).code ?? "")) {
       if (!warned.has(label)) {
         warned.add(label);
-        console.warn(
-          `[provider] this machine cannot create file links; ${label} runs share the connection folder`
+        diagnostic(
+          "warn",
+          "login.links-unavailable",
+          "this machine cannot create file links; runs share the connection folder",
+          { fields: { provider: label } }
         );
       }
       await keepAtFallback(original, fallback, label, setAside);
@@ -118,8 +125,11 @@ async function linkLogin(
             `${Date.now()}-${randomUUID()}-${path.basename(at)}`
           )
         );
-        console.warn(
-          `[provider] a file at an organization's ${label} login place was moved to the connection's set-aside folder, not used as the connection's login`
+        diagnostic(
+          "warn",
+          "login.organization-login-set-aside",
+          "a file at an organization's login place was moved to the connection's set-aside folder, not used as the connection's login",
+          { fields: { provider: label } }
         );
       }
     } else if (current) await rm(at, { recursive: true, force: true });
@@ -128,8 +138,11 @@ async function linkLogin(
     await continueAfterFailure(
       () => rm(temporary, { force: true }),
       (error) =>
-        console.warn(
-          `[provider] a temporary login link could not be removed (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "login.temporary-link-kept",
+          "a temporary login link could not be removed",
+          { cause: error }
         )
     );
   }

@@ -15,7 +15,7 @@ import {
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
-import { fileLinks } from "@babojubot/process/test-support";
+import { fileLinks, loggedDiagnostics } from "@babojubot/process/test-support";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   failureOf,
@@ -544,9 +544,15 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       );
       expect(swapped).toBe(true);
       // 확인해 보니 자리 표시가 아니어서 되돌린 것은 지운 것이 아니다. 그 까닭을 남긴다.
-      expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-        "[provider] a file put in place of the Nested login stand-in after it was checked was put back; it is not removed",
-        "[provider] a file at an organization's Nested login place was moved to the connection's set-aside folder, not used as the connection's login",
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        {
+          event: "login.stand-in-replacement-restored",
+          fields: { provider: "Nested" },
+        },
+        {
+          event: "login.organization-login-set-aside",
+          fields: { provider: "Nested" },
+        },
       ]);
       const setAside = path.join(root, "providers", "nested", "set-aside");
       const [kept, originalContent] = await folders.step(
@@ -612,18 +618,21 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       await folders.step("FILE_LOGIN_PREPARE", () =>
         login.prepare(organizationId, false)
       );
-      const kept = warned.mock.calls.flatMap(([line]) => {
-        const found =
-          /^\[provider\] a file put in place of the Nested login stand-in was kept as "(.+)" in the organization folder$/.exec(
-            String(line)
-          );
-        return found ? [found[1]!] : [];
-      });
-      expect(kept).toEqual([
-        expect.stringMatching(
-          /^\.gemini\/antigravity-cli\/\.token\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.removing$/
-        ),
+      const keptLines = loggedDiagnostics(warned.mock.calls).filter(
+        ({ event }) => event === "login.stand-in-replacement-kept"
+      );
+      expect(keptLines).toEqual([
+        {
+          event: "login.stand-in-replacement-kept",
+          fields: {
+            provider: "Nested",
+            keptAs: expect.stringMatching(
+              /^\.gemini\/antigravity-cli\/\.token\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.removing$/
+            ),
+          },
+        },
       ]);
+      const kept = keptLines.map(({ fields }) => String(fields?.keptAs));
       const organizationFolder = path.join(
         root,
         "providers",

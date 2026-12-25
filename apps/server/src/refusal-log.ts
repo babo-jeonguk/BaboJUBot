@@ -1,4 +1,4 @@
-import { failureCode } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 /**
  * 실행 시도가 끝나면 그 상태를 버려 서버 메모리가 실행 이력에 비례해 늘지 않는다.
@@ -34,8 +34,11 @@ export class RefusalLog {
       if (!(await this.#write(runId, text))) this.#runs.delete(runId);
     } catch (error) {
       this.#runs.get(runId)?.delete(key);
-      console.warn(
-        `[isolation] could not record a relay refusal (${failureCode(error)})`
+      diagnostic(
+        "warn",
+        "isolation.refusal-log-failed",
+        "a relay refusal could not be written to its run",
+        { fields: { runId }, cause: error }
       );
     }
   }

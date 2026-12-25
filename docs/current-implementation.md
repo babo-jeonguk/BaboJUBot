@@ -256,7 +256,7 @@ Write tool call ──> [Pre-check] ──> [Off-lock Prep] ──> [Commit Inte
 ### Admission and Termination DB Retries
 
 - DB errors during Run admission or termination persistence retry with 100ms–5s exponential backoff until shutdown. Failed termination saves cache the result in memory without re-invoking the Provider; if a commit succeeded but the response was lost, retrying skips duplicate status/usage/session/Event writes and only nudges Agents waiting on that connection's concurrency slot.
-- Post-commit hooks (Event broadcast → Agent nudge) isolate failures into `[after-commit]` server logs without reverting persisted results; missed signals recover via DB reads (immediate delivery on crash right after commit is not guaranteed). Shutdown cancels backoff waits; if DB outage lasts until shutdown or crash, in-memory termination results are lost and restart recovery terminates the Run as `서버 재시작`.
+- Post-commit hooks (Event broadcast → Agent nudge) leave failures in the server log (`after-commit.*` diagnostics) without reverting persisted results; missed signals recover via DB reads (immediate delivery on crash right after commit is not guaranteed). Shutdown cancels backoff waits; if DB outage lasts until shutdown or crash, in-memory termination results are lost and restart recovery terminates the Run as `서버 재시작`.
 
 ## Provider Registry, Capabilities, Sessions, and Usage
 

@@ -6,6 +6,7 @@ import { refused, stored, type AfterCommit } from "@babojubot/db";
 import { describe, expect, it, vi } from "vitest";
 import { applyAfterCommit, completeStored } from "./after-commit.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -79,10 +80,12 @@ describe("applyAfterCommit", () => {
     expect(result).toEqual({ kind: "ok", value: { id: "saved" } });
     expect(f.calls).toEqual(["publish 1", "kick lead"]);
     // 진단에는 오류 문구 대신 원인 코드를 남긴다(CODING_STANDARDS.md#제품-코드).
-    expect(errors.mock.calls).toEqual([
-      [
-        "[workspace] folder preparation failed for organization A; the next run assembly will retry (Error)",
-      ],
+    expect(loggedDiagnostics(errors.mock.calls)).toEqual([
+      {
+        event: "workspace.preparation-failed",
+        fields: { organizationId: "A" },
+        cause: "Error",
+      },
     ]);
   });
   it("publishes, cancels, waits for the resumed organization, then kicks", async () => {
@@ -163,19 +166,39 @@ describe("applyAfterCommit when an effect fails", () => {
   ] as const;
 
   it.each([
-    ["publish", "publish 5", "publishing events 5"],
-    ["settings", "settings changed", "signalling a settings change"],
-    ["cancel", "cancel r1", "cancelling runs r1"],
-    ["resume", "resumed A", "kicking resumed organization A"],
-    ["kick", "kick lead", "kicking agent lead"],
+    [
+      "publish",
+      "publish 5",
+      { event: "after-commit.publish-failed", fields: { eventIds: [5] } },
+    ],
+    [
+      "settings",
+      "settings changed",
+      { event: "after-commit.settings-signal-failed" },
+    ],
+    [
+      "cancel",
+      "cancel r1",
+      { event: "after-commit.cancel-failed", fields: { runIds: ["r1"] } },
+    ],
+    [
+      "resume",
+      "resumed A",
+      { event: "after-commit.kick-failed", fields: { organizationId: "A" } },
+    ],
+    [
+      "kick",
+      "kick lead",
+      { event: "after-commit.kick-failed", fields: { agentId: "lead" } },
+    ],
     [
       "kick waiting",
       "kick waiting for fake",
-      "kicking agents waiting for provider fake",
+      { event: "after-commit.kick-failed", fields: { provider: "fake" } },
     ],
   ] as const)(
     "keeps the saved result, reports the failed %s effect, and still applies the others in order",
-    async (_name, failing, what) => {
+    async (_name, failing, reported) => {
       const f = fakes();
       f.release();
       const errors = ownedSpy(owner, () =>
@@ -210,8 +233,8 @@ describe("applyAfterCommit when an effect fails", () => {
       ).toEqual({ kind: "ok", value: { id: "saved" } });
       expect(f.calls).toEqual(all);
       // 진단에는 오류 문구 대신 원인 코드를 남긴다(CODING_STANDARDS.md#제품-코드).
-      expect(errors.mock.calls).toEqual([
-        [`[after-commit] ${what} failed; the saved result stands (Error)`],
+      expect(loggedDiagnostics(errors.mock.calls)).toEqual([
+        { ...reported, cause: "Error" },
       ]);
     }
   );

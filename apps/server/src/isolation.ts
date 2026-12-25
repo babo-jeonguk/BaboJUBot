@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import os from "node:os";
 import {
-  failureCode,
   normalizeHost,
   type ProviderConnection,
   type ProviderReadinessCheck,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   containerToolsOrigin,
   type DockerEnvironment,
@@ -186,7 +186,12 @@ export class IsolationGate {
         resolve({ status: "unavailable" });
       };
       timer = setTimeout(() => {
-        console.error("[isolation] safety check did not finish in time");
+        diagnostic(
+          "error",
+          "isolation.safety-check-timeout",
+          "the safety check did not finish in time",
+          { fields: { timeoutMs: this.#timeoutMs } }
+        );
         end(
           new ServerOperationFailure(
             "ISOLATION_CHECK_TIMED_OUT",
@@ -255,15 +260,23 @@ export class IsolationGate {
         return { status: "unsafe" };
       // 끝까지 확인하지 못한 검사가 있으면 결과를 모르는 것이므로 안전하다고 보지 않는다(fail closed).
       if (result.unverified.length > 0) {
-        console.error(
-          `[isolation] safety check could not complete: ${result.unverified.join(", ")}`
+        diagnostic(
+          "error",
+          "isolation.safety-check-incomplete",
+          "the safety check could not complete",
+          { fields: { unverified: result.unverified } }
         );
         return { status: "unavailable" };
       }
       if (!result.toolsReached) return { status: "unavailable" };
       return { status: "safe", toolsBaseUrl: containerToolsOrigin };
     } catch (error) {
-      console.error(`[isolation] safety check failed (${failureCode(error)})`);
+      diagnostic(
+        "error",
+        "isolation.safety-check-failed",
+        "the safety check failed",
+        { cause: error }
+      );
       return { status: "unavailable" };
     }
   }

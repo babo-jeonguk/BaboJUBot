@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { failureCode } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -306,8 +307,11 @@ export async function prepareSupervisor(
     };
   }
   if (!supervisor.ok)
-    console.warn(
-      `[provider] the supervisor is not available, so runs are refused until it is: ${supervisor.reason}`
+    diagnostic(
+      "warn",
+      "process.supervisor-unavailable",
+      'the supervisor is not available, so runs are refused until it is; if its program is missing, build it with "pnpm --filter @babojubot/process run build"',
+      { fields: { problem: supervisor.problem } }
     );
   return supervisor;
 }

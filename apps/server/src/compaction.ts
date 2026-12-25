@@ -1,11 +1,8 @@
 import { relayIdentityHeaders } from "@babojubot/runtime";
 import { completeStored, type AfterCommitDeps } from "./after-commit.ts";
 import express from "express";
-import {
-  failureCode,
-  type OrgToolName,
-  type RuntimeAdapter,
-} from "@babojubot/contracts";
+import { type OrgToolName, type RuntimeAdapter } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   claimCompaction,
   compactionLeaseActive,
@@ -32,7 +29,12 @@ export class CompactionScheduler {
   private readonly loop = new RerunLoop(
     () => this.sweep(),
     (error) =>
-      console.error(`[compaction] maintenance failed (${failureCode(error)})`)
+      diagnostic(
+        "error",
+        "compaction.maintenance-failed",
+        "maintenance failed",
+        { cause: error }
+      )
   );
   private jobs = new Set<Promise<void>>();
   private settlements = new Map<
@@ -149,8 +151,11 @@ export class CompactionScheduler {
           if (!active) controller.abort();
         })
         .catch((error: unknown) => {
-          console.error(
-            `[compaction] lease check failed; stopping the compaction (${failureCode(error)})`
+          diagnostic(
+            "error",
+            "compaction.lease-check-failed",
+            "the lease check failed; stopping the compaction",
+            { cause: error }
           );
           controller.abort();
         });
@@ -172,8 +177,11 @@ export class CompactionScheduler {
         controller.signal
       );
     } catch (error) {
-      console.error(
-        `[compaction] provider compaction failed (${failureCode(error)})`
+      diagnostic(
+        "error",
+        "compaction.provider-failed",
+        "the provider's compaction failed",
+        { cause: error }
       );
       /* Provider failures stay out of Run activity; the server log keeps only the failure code. */
     } finally {
@@ -198,8 +206,11 @@ export class CompactionScheduler {
           if (!this.closed && stored)
             await completeStored(this.options, stored);
         } catch (error) {
-          console.error(
-            `[compaction] settlement failed; will retry without sending compact again (${failureCode(error)})`
+          diagnostic(
+            "error",
+            "compaction.settlement-failed",
+            "the settlement failed; it is tried again without sending compact again",
+            { cause: error }
           );
         }
       }

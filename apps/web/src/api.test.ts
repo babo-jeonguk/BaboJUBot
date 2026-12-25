@@ -6,7 +6,8 @@ import {
 } from "@tanstack/react-query";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
-import { sameAs, testFolders } from "@babojubot/process/testing";
+import { testFolders } from "@babojubot/process/testing";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import {
   ApiError,
   editResearchMapMutation,
@@ -90,7 +91,9 @@ test("a failure whose body cannot be read surfaces that read failure instead of 
 describe("a follow-up the screen asked for after a save fails", () => {
   const orgId = "00000000-0000-4000-8000-000000000001";
   const at = "2026-12-09T00:00:00.000Z";
-  const broken = new Error("the follow-up failed");
+  const broken = Object.assign(new Error("the follow-up failed"), {
+    code: "FOLLOW_UP_FAILED",
+  });
   let client: QueryClient;
 
   /** 화면처럼 `queryKey`를 보고 있게 하고, 그 key를 서버에서 불러온 횟수를 돌려주는 함수를 준다. 첫 조회는 끝난 뒤다. */
@@ -133,10 +136,9 @@ describe("a follow-up the screen asked for after a save fails", () => {
 
     expect(edit.getCurrentResult().status).toBe("success");
     expect(loads()).toBe(2);
-    expect(warn).toHaveBeenCalledWith(
-      "[map edit] what the screen does after a saved edit failed; the edit stays saved",
-      sameAs(broken)
-    );
+    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+      { event: "research-map.after-edit-failed", cause: "FOLLOW_UP_FAILED" },
+    ]);
   });
 
   // 화면 일은 곧바로 던지거나(상태 바꾸기), 돌려준 promise로 나중에 실패한다(화면 이동).
@@ -187,10 +189,9 @@ describe("a follow-up the screen asked for after a save fails", () => {
 
       expect(start.getCurrentResult().status).toBe("success");
       expect(loads()).toBe(2);
-      expect(warn).toHaveBeenCalledWith(
-        "[conversation] what the screen does after starting a conversation failed; the conversation stays started",
-        sameAs(broken)
-      );
+      expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+        { event: "conversation.after-start-failed", cause: "FOLLOW_UP_FAILED" },
+      ]);
     }
   );
 });

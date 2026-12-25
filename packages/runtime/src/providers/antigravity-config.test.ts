@@ -19,12 +19,15 @@ import {
   clearOwnedConfig,
   ConfigNotCleared,
   configScriptFile,
-  describeCleanup,
   ownerMark,
   readCleanupReasons,
   type CleanupReason,
 } from "./antigravity-config.ts";
-import { permissionDenial, stageTierMs } from "@babojubot/process/test-support";
+import {
+  loggedDiagnostics,
+  permissionDenial,
+  stageTierMs,
+} from "@babojubot/process/test-support";
 import { request, antigravityCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -333,8 +336,15 @@ it.each([
       await folders.step("AGY_CONFIG_READ", () => readFile(config, "utf8"))
     ).toBe(content);
     // 서버 기록에는 정해진 까닭과 직렬화한 이름만 남고, 스크립트가 쓴 글은 그대로 옮기지 않는다.
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-      '[provider] the Antigravity configuration of organization one could not be cleared; unowned files are kept (unmarked "mcp_config.json")',
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "antigravity.config-kept",
+        fields: {
+          organizationId: "one",
+          reasons: [{ reason: "unmarked", name: "mcp_config.json" }],
+        },
+        cause: "ConfigNotCleared",
+      },
     ]);
   }
 );
@@ -395,9 +405,6 @@ it("keeps the reasons given before the configuration script was stopped, with wh
       code: "stopped: limit, signal SIGKILL",
     },
   ]);
-  expect(describeCleanup(failed.reasons)).toBe(
-    'kept_aside ".babojubot-left.tmp" as ".babojubot-left.tmp.kept.removing"; the script did not finish (stopped: limit, signal SIGKILL)'
-  );
   expect(faked.ran).toEqual([cwd]);
 });
 
@@ -666,9 +673,6 @@ it("keeps the confirmation failure and the unexpected put-back failure apart", a
       readFile(path.join(agents, read[0]!.keptAs!), "utf8")
     )
   ).toBe(ownedLeftover);
-  expect(describeCleanup(read)).toBe(
-    `not_checkable "mcp_config.json" as ${JSON.stringify(read[0]!.keptAs)} because ENOSPC (EIO)`
-  );
 });
 
 // 설정 파일의 읽기 권한을 빼 스크립트를 죽인다.

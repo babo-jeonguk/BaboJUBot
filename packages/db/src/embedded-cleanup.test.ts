@@ -4,11 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
-import {
-  entryState,
-  loggedCauses,
-  loggedCodes,
-} from "@babojubot/process/test-support";
+import { entryState, loggedDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { EmbeddedPostgresFailure, ephemeralCluster } from "./embedded.ts";
 import { acquireEmbeddedCluster } from "./testing.ts";
@@ -178,7 +174,9 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
     );
     // 지우기 실패는 그 시험의 cluster 폴더에서 났다.
     expect(removeFails.failedAt).toEqual([options.dataDir]);
-    expect(loggedCodes(logs())).toEqual(["EACCES"]);
+    expect(loggedDiagnostics(logs())).toEqual([
+      { event: "db.start-cleanup-failed", cause: "EACCES" },
+    ]);
   });
 
   it("keeps the ownership error and records the removal failure", async () => {
@@ -215,7 +213,9 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
     const [made] = arming.made;
     expect(arming.failedAt).toEqual([`${made}.owner`, made]);
     // 지우기 실패는 소유 오류와 다른 원인 코드로 남는다.
-    expect(loggedCodes(logs())).toEqual(["EBUSY"]);
+    expect(loggedDiagnostics(logs())).toEqual([
+      { event: "db.temporary-folder-kept", cause: "EBUSY" },
+    ]);
   });
 });
 
@@ -328,11 +328,12 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
       await owner.step("OWNER_RECORD_IO", async () => fs.readdirSync(owners))
     ).toEqual(["1"]);
     // 남긴 줄이 그 남은 cluster와 원인 코드를 함께 담는다.
-    expect(
-      loggedCauses(logs()).map(({ line, code }) => ({
-        code,
-        namesLeftover: line.includes(leftover),
-      }))
-    ).toEqual([{ code: "EACCES", namesLeftover: true }]);
+    expect(loggedDiagnostics(logs())).toEqual([
+      {
+        event: "db.temporary-cluster-uninspected",
+        fields: { dataDir: leftover },
+        cause: "EACCES",
+      },
+    ]);
   });
 });

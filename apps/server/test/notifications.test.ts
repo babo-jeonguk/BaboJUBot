@@ -46,6 +46,7 @@ import {
   testFolders,
   ownedSpy,
 } from "@babojubot/process/testing";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -290,10 +291,15 @@ describe("notification outbox and fake channel", () => {
     const org = await awaitingApproval(agents, "재시도 조직");
     await t.deliverNotifications();
     // 채널이 낸 글은 로그에도 남기지 않는다.
-    expect(warned.mock.calls).toEqual([
-      [expect.stringMatching(/^\[notifications\] .*\(ECONNRESET\)$/)],
-    ]);
     const [entry] = await outboxOf(org.id);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "notifications.delivery-failed",
+        fields: { notificationId: entry!.id },
+        cause: "ECONNRESET",
+      },
+    ]);
+    expect(JSON.stringify(warned.mock.calls)).not.toContain("채널 연결 끊김");
     expect(entry).toMatchObject({
       kind: "approval_request",
       sourceId: org.approvalId,
@@ -961,14 +967,47 @@ describe("channel replies", () => {
     ).toMatchObject({ kind: "ok", value: { body: "비밀스러운 답장" } });
     expect(fetched).not.toHaveBeenCalled();
 
-    const lines = logged.mock.calls.map((c) => String(c[0]));
-    expect(lines).toEqual([
-      "[channel] phone notification=- answer=text refused=reply_not_allowed",
-      "[channel] phone notification=- answer=text refused=not_found",
-      `[channel] phone notification=${approvalNotice.id} answer=decision accepted`,
-      `[channel] phone notification=${delivered[leadIndex]!.id} answer=text accepted`,
+    expect(loggedDiagnostics(logged.mock.calls)).toEqual([
+      {
+        event: "channel.reply-handled",
+        fields: {
+          channel: "phone",
+          notificationId: null,
+          answer: "text",
+          result: "refused",
+          reason: "reply_not_allowed",
+        },
+      },
+      {
+        event: "channel.reply-handled",
+        fields: {
+          channel: "phone",
+          notificationId: null,
+          answer: "text",
+          result: "refused",
+          reason: "not_found",
+        },
+      },
+      {
+        event: "channel.reply-handled",
+        fields: {
+          channel: "phone",
+          notificationId: approvalNotice.id,
+          answer: "decision",
+          result: "ok",
+        },
+      },
+      {
+        event: "channel.reply-handled",
+        fields: {
+          channel: "phone",
+          notificationId: delivered[leadIndex]!.id,
+          answer: "text",
+          result: "ok",
+        },
+      },
     ]);
-    expect(lines.join("\n")).not.toContain("비밀스러운");
+    expect(JSON.stringify(logged.mock.calls)).not.toContain("비밀스러운");
     fetched.mockRestore();
     logged.mockRestore();
     await t.drain();

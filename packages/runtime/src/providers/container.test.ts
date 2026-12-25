@@ -85,6 +85,7 @@ import {
   probeEnvironment,
   realPlace,
   stageTierMs,
+  loggedDiagnostics,
 } from "@babojubot/process/test-support";
 import { relaySockets } from "./relay.ts";
 import {
@@ -1274,12 +1275,18 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
     const lines = logged.flatMap((spy) =>
       spy.mock.calls.map((call) => call.map(String).join(" "))
     );
-    expect(
-      lines.some(
-        (line) => line.includes("codex") && line.includes(input.identity.runId)
-      ),
-      lines.join("\n")
-    ).toBe(true);
+    expect(loggedDiagnostics(logged.flatMap((spy) => spy.mock.calls))).toEqual([
+      {
+        event: "provider.attempt-folder-kept",
+        fields: {
+          connection: "codex",
+          runId: input.identity.runId,
+          kind: "attempt folder",
+          folder: fault.made[0],
+        },
+        cause: "EBUSY",
+      },
+    ]);
     expect(lines.join("\n")).not.toContain(input.access.token);
   });
 
@@ -2255,9 +2262,10 @@ describe.skipIf(process.platform === "win32")(
       );
       expect(again.stopReason).toBe("failed");
       expect(t.network.urls).toHaveLength(0);
-      expect(warned).toHaveBeenCalledWith(
-        expect.stringContaining("(LOGIN_STILL_NEEDS_REFRESH)")
-      );
+      expect(loggedDiagnostics(warned.mock.calls)).toContainEqual({
+        event: "credential-relay.credential-unread",
+        cause: "LOGIN_STILL_NEEDS_REFRESH",
+      });
     });
 
     it.each([
@@ -2636,9 +2644,9 @@ describe.skipIf(process.platform === "win32")(
       expect(beforeWal.ran).toBe(true);
       expect(result.stopReason).toBe("failed");
       expectUnverified(result.error, "changed");
-      expect(warned).toHaveBeenCalledWith(
-        "[provider] the OpenCode login store changed while it was copied; the remaining login could not be checked"
-      );
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        { event: "opencode.login-store-changed" },
+      ]);
       expect(await t.env.calls()).toEqual([]);
       expect(t.network.urls).toHaveLength(0);
     });
@@ -2752,9 +2760,9 @@ describe.skipIf(process.platform === "win32")(
         expect(beforeNameCheck.ran).toBe(true);
         expect(result.stopReason).toBe("failed");
         expectUnverified(result.error, "changed");
-        expect(warned).toHaveBeenCalledWith(
-          "[provider] the OpenCode login store changed while it was copied; the remaining login could not be checked"
-        );
+        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+          { event: "opencode.login-store-changed" },
+        ]);
         expect(await t.env.calls()).toEqual([]);
       }
     );
@@ -4010,11 +4018,46 @@ describe("docker failures during container cleanup", () => {
         "CONTAINER_DOCKER"
       )
     ).toBe(false);
-    expect(warned).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /babojubot-test.*exit 1.*Cannot connect to the Docker daemon/
-      )
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "provider.container-kept",
+        fields: { container: "babojubot-test", exitCode: 1 },
+      },
+    ]);
+    expect(JSON.stringify(warned.mock.calls)).not.toContain(
+      "Cannot connect to the Docker daemon"
     );
+  });
+
+  it("leaves the cause when docker could not start to remove a container", async () => {
+    const warned = ownedSpy(folders, () =>
+      vi.spyOn(console, "warn")
+    ).mockImplementation(() => {});
+    const missing = {
+      ...failingSettings(),
+      docker: ["no-such-docker"] as const,
+    };
+    expect(
+      await folders.within(
+        providers.ownCall(
+          neverAborted,
+          () => removeContainer(missing, "babojubot-test"),
+          reportAfter(containerRemoveMs)
+        ),
+        "CONTAINER_DOCKER"
+      )
+    ).toBe(false);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "provider.container-kept",
+        fields: {
+          container: "babojubot-test",
+          exitCode: null,
+          failure: "not-started",
+        },
+        cause: "ENOENT",
+      },
+    ]);
   });
 });
 
@@ -4488,11 +4531,23 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       toolsReached: false,
       unverified: ["tools", "proxied", "direct"],
     });
-    expect(warned.mock.calls.map(([line]) => line)).toEqual([
-      "[provider] the isolation probe's tools check failed (ECONNREFUSED)",
-      "[provider] the isolation probe's proxied check failed (TypeError)",
-      "[provider] the isolation probe's proxied check failed (no answer within 5000 ms)",
-      "[provider] the isolation probe's direct check failed (RangeError)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "isolation.probe-check-failed",
+        fields: { probe: "tools", failure: "ECONNREFUSED" },
+      },
+      {
+        event: "isolation.probe-check-failed",
+        fields: { probe: "proxied", failure: "TypeError" },
+      },
+      {
+        event: "isolation.probe-check-failed",
+        fields: { probe: "proxied", timeoutMs: 5000 },
+      },
+      {
+        event: "isolation.probe-check-failed",
+        fields: { probe: "direct", failure: "RangeError" },
+      },
     ]);
   });
 
@@ -4975,8 +5030,11 @@ describe.skipIf(process.platform === "win32")(
         toolsReached: true,
         unverified: ["proxied"],
       });
-      expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-        "[provider] the isolation probe's proxied check failed (answered 403)",
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        {
+          event: "isolation.probe-check-failed",
+          fields: { probe: "proxied", status: 403 },
+        },
       ]);
     });
 
@@ -5001,8 +5059,11 @@ describe.skipIf(process.platform === "win32")(
         toolsReached: false,
         unverified: ["tools"],
       });
-      expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-        "[provider] the isolation probe's tools check failed (HPE_INVALID_HEADER_TOKEN)",
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        {
+          event: "isolation.probe-check-failed",
+          fields: { probe: "tools", failure: "HPE_INVALID_HEADER_TOKEN" },
+        },
       ]);
     });
 
@@ -5040,8 +5101,11 @@ describe.skipIf(process.platform === "win32")(
         expect(result.unverified).toEqual([probe]);
         expect(result.proxied).toEqual([]);
         expect(probed.dialed).toEqual([]);
-        expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-          `[provider] the isolation probe's ${probe} check failed (HPE_INVALID_CONSTANT)`,
+        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+          {
+            event: "isolation.probe-check-failed",
+            fields: { probe, failure: "HPE_INVALID_CONSTANT" },
+          },
         ]);
       }
     );

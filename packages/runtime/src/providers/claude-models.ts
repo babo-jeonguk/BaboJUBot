@@ -3,6 +3,7 @@ import {
   orIfUnreadable,
   type ModelOption,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { settingName } from "./process.ts";
 
 const unreadable = Symbol("unreadable");
@@ -35,17 +36,32 @@ export function claudeModelsFor(id: string): ModelOption[] {
   if (!raw) return merged;
   const rows = orIfUnreadable((): unknown => JSON.parse(raw), unreadable);
   if (rows === unreadable) {
-    console.warn(`[providers] ${name} is not valid JSON; ignoring it`);
+    diagnostic(
+      "warn",
+      "providers.model-setting-not-json",
+      "a model setting is not valid JSON; it is ignored",
+      { fields: { setting: name } }
+    );
     return merged;
   }
   if (!Array.isArray(rows)) {
-    console.warn(`[providers] ${name} must be a JSON array; ignoring it`);
+    diagnostic(
+      "warn",
+      "providers.model-setting-not-array",
+      "a model setting must be a JSON array; it is ignored",
+      { fields: { setting: name } }
+    );
     return merged;
   }
   rows.forEach((row: unknown, index) => {
     const model = modelOptionSchema.safeParse(row);
     if (!model.success) {
-      console.warn(`[providers] ${name}: skipping unusable entry ${index}`);
+      diagnostic(
+        "warn",
+        "providers.model-setting-entry-unusable",
+        "an unusable entry of a model setting is skipped",
+        { fields: { setting: name, index } }
+      );
       return;
     }
     const at = merged.findIndex((m) => m.id === model.data.id);

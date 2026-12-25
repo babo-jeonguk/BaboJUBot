@@ -4,7 +4,7 @@ import {
   awaitedLater,
   type StageDeadline,
 } from "@babojubot/process/test-cleanup";
-import { loggedCodes } from "@babojubot/process/test-support";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import {
   failureOf,
   ownedSpy,
@@ -233,7 +233,9 @@ describe("opening a database that fails", () => {
     expect(listener.dropped).toEqual([listener.port]);
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual([`stop ${cluster.port}`]);
-    expect(loggedCodes(logs())).toEqual(["EMBEDDED_STOP_TIMEOUT"]);
+    expect(loggedDiagnostics(logs())).toEqual([
+      { event: "db.stop-after-start-failed", cause: "EMBEDDED_STOP_TIMEOUT" },
+    ]);
   });
 
   it("throws the migration error and stops Postgres once", async () => {
@@ -263,7 +265,12 @@ describe("opening a database that fails", () => {
     ).toEqual(sameAs(migrationError));
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual(["migrate", `stop ${cluster.port}`]);
-    expect(loggedCodes(logs())).toEqual(["EMBEDDED_STOP_TIMEOUT"]);
+    expect(loggedDiagnostics(logs())).toEqual([
+      {
+        event: "db.close-after-migration-failed",
+        cause: "EMBEDDED_STOP_TIMEOUT",
+      },
+    ]);
   });
 });
 
@@ -347,6 +354,8 @@ describe("a one-off connection that fails", () => {
     expect(failed).toEqual(sameAs(workError));
     expect(used).toHaveLength(1);
     expect(fault.failedAt).toEqual([sameAs(used[0])]);
-    expect(loggedCodes(logs())).toEqual(["ECONNRESET"]);
+    expect(loggedDiagnostics(logs())).toEqual([
+      { event: "db.close-after-use-failed", cause: "ECONNRESET" },
+    ]);
   });
 });

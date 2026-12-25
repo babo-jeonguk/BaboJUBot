@@ -5,6 +5,7 @@ import type {
   NotificationKind,
   OutboxEntry,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   notificationContent,
   retryDelayMs,
@@ -83,8 +84,11 @@ export async function claimNotifications(
         notification: await buildNotification(db, row),
       });
     } catch (cause) {
-      console.warn(
-        `[notifications] notification ${row.id} could not be built; it is tried again later (${failureCode(cause)})`
+      diagnostic(
+        "warn",
+        "notifications.build-failed",
+        "a notification could not be built; it is tried again later",
+        { fields: { notificationId: row.id }, cause }
       );
       await settleNotification(
         db,

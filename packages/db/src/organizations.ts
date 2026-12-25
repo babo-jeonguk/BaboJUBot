@@ -10,6 +10,7 @@ import {
   type LifecycleStage,
   networkPolicySchema,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   planApprovalPolicyChange,
   planNetworkPolicyChange,
@@ -96,8 +97,11 @@ function storedDestinations(
 ): NetworkPolicy & { unreadable: boolean } {
   const parsed = networkPolicySchema.safeParse({ destinations: value });
   if (parsed.success) return { ...parsed.data, unreadable: false };
-  console.warn(
-    `[organizations] the stored allow list of organization ${organizationId} could not be read; nothing is allowed until it is saved again (NETWORK_POLICY_UNREADABLE)`
+  diagnostic(
+    "warn",
+    "organizations.allow-list-unreadable",
+    "the stored allow list could not be read; nothing is allowed until it is saved again",
+    { fields: { organizationId }, cause: parsed.error }
   );
   return { destinations: [], unreadable: true };
 }

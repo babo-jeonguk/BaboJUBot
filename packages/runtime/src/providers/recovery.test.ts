@@ -40,7 +40,7 @@ import {
 import {
   groupExited,
   lineMatching,
-  loggedCauses,
+  loggedDiagnostics,
   OutputLines,
   reportedPid,
 } from "@babojubot/process/test-support";
@@ -284,8 +284,11 @@ const quietWarnings = () =>
   ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
     () => {}
   );
-const warnedCodes = (warned: ReturnType<typeof quietWarnings>) =>
-  loggedCauses(warned.mock.calls).map(({ code }) => code);
+const kept = (record: string, cause: string) => ({
+  event: "recovery.record-kept",
+  fields: { provider: "claude", record },
+  cause,
+});
 
 it.runIf(process.platform === "linux")(
   "leaves a process group it cannot identify alone and still starts",
@@ -307,7 +310,9 @@ it.runIf(process.platform === "linux")(
     expect(lifelines.open(left.name)).toBe(true);
     // 끝났음을 확인하지 못했으니 기록을 남겨 다음 시작 때 다시 본다.
     expect(await list(directory)).toEqual([`${group}.json`]);
-    expect(warnedCodes(warned)).toEqual(["ORPHAN_GROUP_UNAUTHENTICATED"]);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      kept(`${group}.json`, "ORPHAN_GROUP_UNAUTHENTICATED"),
+    ]);
     await left.end();
     await recheckGone(group);
     expect(await recover(1, root)).toBeUndefined();
@@ -398,7 +403,9 @@ it.skipIf(process.platform === "win32")(
     ]);
     expect(gone(child)).toBe(false);
     expect(await list(directory)).toEqual([file]);
-    expect(warnedCodes(warned)).toEqual(["RECORDED_START_TOO_COARSE"]);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      kept(file, "RECORDED_START_TOO_COARSE"),
+    ]);
   }
 );
 
@@ -415,7 +422,9 @@ it.skipIf(process.platform === "win32")(
     await recover(1, root, { platform: withoutProc });
     expect(lifelines.open(left.name)).toBe(true);
     expect(await list(directory)).toEqual([`${left.group}.json`]);
-    expect(warnedCodes(warned)).toEqual(["REMAINING_GROUP_UNIDENTIFIED"]);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      kept(`${left.group}.json`, "REMAINING_GROUP_UNIDENTIFIED"),
+    ]);
   }
 );
 
@@ -440,7 +449,9 @@ it("keeps a record without a start and leaves the process alone", async () => {
   await recover(1, root, { platform: withoutProc });
   expect(gone(child)).toBe(false);
   expect(await list(directory)).toEqual([file]);
-  expect(warnedCodes(warned)).toEqual(["REMAINING_PROCESS_UNIDENTIFIED"]);
+  expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    kept(file, "REMAINING_PROCESS_UNIDENTIFIED"),
+  ]);
 });
 
 // 이 시스템의 실제 경로: 복구가 감독 실행기에 정리를 청해 실행기(기록한 프로세스)와 표식을 가진 프로그램을 끈다.
@@ -712,12 +723,9 @@ it.skipIf(process.platform === "win32")(
     await recover(1, root);
     expect(fails.failedAt).toEqual([marker]);
     expect(await list(directory)).toEqual([`${finished}.json`]);
-    expect(
-      loggedCauses(warn.mock.calls).map(({ line, code }) => ({
-        code,
-        namesRecord: line.includes(`${finished}.json`),
-      }))
-    ).toEqual([{ code: "SUPERVISOR_UNAVAILABLE", namesRecord: true }]);
+    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+      kept(`${finished}.json`, "SUPERVISOR_UNAVAILABLE"),
+    ]);
   }
 );
 
@@ -855,8 +863,8 @@ it("warns with the failure code and goes on when the provider record folder cann
 
   await recover(0, root);
 
-  expect(loggedCauses(warn.mock.calls).map(({ code }) => ({ code }))).toEqual([
-    { code: "ENOTDIR" },
+  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    { event: "recovery.records-unlisted", cause: "ENOTDIR" },
   ]);
 });
 
@@ -887,12 +895,13 @@ it("warns with the failure code and goes on when one connection's record folder 
 
   await recover(2, root);
 
-  expect(
-    loggedCauses(warn.mock.calls).map(({ line, code }) => ({
-      code,
-      namesConnection: line.includes("codex"),
-    }))
-  ).toEqual([{ code: "ENOTDIR", namesConnection: true }]);
+  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    {
+      event: "recovery.provider-records-unread",
+      fields: { provider: "codex" },
+      cause: "ENOTDIR",
+    },
+  ]);
   for (const directory of others) expect(await list(directory)).toEqual([]);
 });
 

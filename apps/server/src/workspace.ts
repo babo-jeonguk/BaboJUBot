@@ -3,7 +3,6 @@ import path from "node:path";
 import {
   artifactFileMaxBytes,
   continueAfterFailure,
-  failureCode,
   orIfUnreadable,
   type ArtifactFileRead,
   type ArtifactFileRefusal,
@@ -11,6 +10,7 @@ import {
   type RunRequest,
   invariantBroken,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   findOrganization,
   hasWorkspaceIdentity,
@@ -391,8 +391,11 @@ async function readMark(file: string): Promise<Buffer | undefined> {
     await continueAfterFailure(
       () => handle.close(),
       (error) =>
-        console.warn(
-          `[workspace] a file handle could not be closed (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "workspace.handle-close-failed",
+          "a file handle could not be closed",
+          { cause: error }
         )
     );
   }

@@ -25,6 +25,7 @@ import type { ContainerSettings } from "./container.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import {
   insideFolder,
+  loggedDiagnostics,
   permissionDenial,
   realPlace,
 } from "@babojubot/process/test-support";
@@ -842,8 +843,12 @@ describe("Antigravity", () => {
       "PROVIDER_EXECUTE"
     );
     expect(result.stopReason).toBe("failed");
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-      "[provider] the Antigravity run failed (EIO)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "provider.run-failed",
+        fields: { provider: "Antigravity" },
+        cause: "EIO",
+      },
     ]);
     const failedAt = [...new Set(failing.failedAt)];
     expect(failedAt.map(path.dirname)).toEqual([path.dirname(place)]);

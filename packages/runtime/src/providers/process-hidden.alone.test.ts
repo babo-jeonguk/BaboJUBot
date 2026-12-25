@@ -13,7 +13,7 @@ import {
 import { exited, ownedSpy, testFolders } from "@babojubot/process/testing";
 import {
   lineMatching,
-  loggedCodes,
+  loggedDiagnostics,
   observedProcess,
   OutputLines,
   processExited,
@@ -244,7 +244,9 @@ setInterval(() => {}, 1000);
           readdir(path.join(stateDir, "processes"))
         )
       ).toHaveLength(1);
-      expect(loggedCodes(error.mock.calls)).toEqual(["TREE_LEFT"]);
+      expect(loggedDiagnostics(error.mock.calls)).toEqual([
+        { event: "provider.tree-stop-failed", cause: "TREE_LEFT" },
+      ]);
       // Node가 끝을 보지 않은 자식이라 그 번호는 아직 그 프로그램이다.
       expect(hiddenChild.exitCode).toBeNull();
       expect(hiddenChild.signalCode).toBeNull();

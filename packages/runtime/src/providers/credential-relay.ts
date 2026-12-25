@@ -6,7 +6,6 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import {
   continueAfterFailure,
-  failureCode,
   hasErrorCode,
   isDisconnect,
   orIfMissing,
@@ -15,6 +14,7 @@ import {
   type CredentialRelayEndpoint,
   unreachable,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { inFolder, type Folder } from "@babojubot/files";
 import { relayIdentityHeaders } from "./relay.ts";
 import { passAnswer } from "./answer-flow.ts";
@@ -222,17 +222,6 @@ function presentedTokens(req: http.IncomingMessage): string[] {
 
 type RelayFailure = "unreadable" | "rejected" | "unusable";
 
-function relayFailureMessage(cause: RelayFailure): string {
-  switch (cause) {
-    case "rejected":
-      return "[relay] the upstream rejected the connection's login; isolated runs on it stop";
-    case "unusable":
-      return "[relay] the connection's login could not be put into a request; isolated runs on it stop";
-    case "unreadable":
-      return "[relay] the connection's credential could not be read; isolated runs on it stop";
-  }
-}
-
 export function createCredentialRelay(options: {
   profile: RelayProfile;
   /** 권한을 확인한 요청에서만 부른다. */
@@ -284,7 +273,12 @@ export function createCredentialRelay(options: {
       const secrets =
         credential === undefined ? undefined : secretsOf(credential);
       failedWith = secrets ? secretsFingerprint(secrets) : null;
-      console.error(relayFailureMessage(cause));
+      diagnostic(
+        "error",
+        "credential-relay.grants-stopped",
+        "the relay stopped using the connection's login; isolated runs on it stop",
+        { fields: { reason: cause } }
+      );
     }
     // 권한을 먼저 거둬 프로그램이 다시 시도해도 상류에 닿지 못하게 한 뒤 알린다.
     for (const token of [...grants.keys()]) revoke(token, true);
@@ -294,8 +288,11 @@ export function createCredentialRelay(options: {
     continueAfterFailure(
       async () => (await options.credential())?.trim() || undefined,
       (error) =>
-        console.warn(
-          `[provider] the relay could not read its credential (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "credential-relay.credential-unread",
+          "the relay could not read its credential",
+          { cause: error }
         )
     );
 
@@ -438,8 +435,11 @@ export function createCredentialRelay(options: {
             headers,
           });
         } catch (error) {
-          console.warn(
-            `[provider] the relay could not send a request upstream (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "credential-relay.request-not-sent",
+            "the relay could not send a request upstream",
+            { cause: error }
           );
           if (!route.fixed) fail("unusable", credential);
           return deny(res, 503, "relay_unavailable");
@@ -459,20 +459,29 @@ export function createCredentialRelay(options: {
               return;
             case "upstream":
               if (res.headersSent) {
-                console.warn(
-                  `[provider] an upstream answer broke off in the credential relay (${failureCode(end.error)})`
+                diagnostic(
+                  "warn",
+                  "credential-relay.answer-broke-off",
+                  "an upstream answer broke off",
+                  { cause: end.error }
                 );
                 return;
               }
-              console.warn(
-                `[provider] the credential relay could not reach the upstream; it answered 502 (${failureCode(end.error)})`
+              diagnostic(
+                "warn",
+                "credential-relay.upstream-unreachable",
+                "the relay could not reach the upstream; it answered 502",
+                { cause: end.error }
               );
               deny(res, 502, "relay_upstream_failed");
               return;
             // 거르개가 답에서 넣은 비밀을 찾아 멈췄다. 중계 자신의 판단이므로 늘 남긴다.
             case "guard":
-              console.warn(
-                `[provider] the credential relay stopped passing an upstream answer (${failureCode(end.error)})`
+              diagnostic(
+                "warn",
+                "credential-relay.answer-stopped",
+                "the relay stopped passing an upstream answer",
+                { cause: end.error }
               );
               return;
             default: {
@@ -539,15 +548,21 @@ export function createCredentialRelay(options: {
         // 프로그램의 요청이 중간에 끊기면 중계가 상류 요청을 끊는다. 그 뒤의 상류 오류는 그 끊김의 결과다.
         req.on("error", (error) => {
           if (!isDisconnect(error))
-            console.warn(
-              `[provider] a run's request broke off in the credential relay (${failureCode(error)})`
+            diagnostic(
+              "warn",
+              "credential-relay.run-request-broke-off",
+              "a run's request broke off",
+              { cause: error }
             );
           answer.cancel();
         });
       })()
         .catch((error: unknown) => {
-          console.warn(
-            `[provider] the relay failed a request (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "credential-relay.request-failed",
+            "the relay failed a request",
+            { cause: error }
           );
           deny(res, 500, "relay_failed");
         })
@@ -611,8 +626,11 @@ export async function credentialResidue(
       () => residueAt(home, relative, known),
       unreadableResidue,
       (error) =>
-        console.warn(
-          `[provider] a login path in the organization folder could not be checked (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "credential-relay.login-path-unverified",
+          "a login path in the organization folder could not be checked",
+          { cause: error }
         )
     );
     if (residue.state !== "none") return residue;

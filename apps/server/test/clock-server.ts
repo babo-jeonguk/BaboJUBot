@@ -4,7 +4,7 @@ import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import { openEphemeralDatabase } from "@babojubot/db";
 import { createFakeProviders } from "@babojubot/runtime";
 import { startServer } from "../src/app.ts";
-import { closeStarted, failedStepText } from "../src/shutdown.ts";
+import { closeStarted, reportFailedStep } from "../src/shutdown.ts";
 import { shutdownBudget } from "../src/shutdown-budget.ts";
 import { onStopRequest } from "../src/stop-request.ts";
 
@@ -59,9 +59,7 @@ const stop = () => {
     process.exit(1);
   }, budget.cleanupMs).unref();
   // 서버와 DB를 제품 진입점과 같은 순서로 닫는다. 하나가 실패해도 나머지를 닫고, 실패는 알린 뒤 실패 코드로 끝낸다.
-  void closeStarted(startup, (step, error) =>
-    console.error(failedStepText(step), error)
-  ).then(
+  void closeStarted(startup, reportFailedStep).then(
     (ok) => process.exit(ok ? 0 : 1),
     (error: unknown) => {
       console.error("[clock-server] shutdown failed", error);

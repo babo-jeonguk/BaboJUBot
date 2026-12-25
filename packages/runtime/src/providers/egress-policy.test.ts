@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { loggedCodes } from "@babojubot/process/test-support";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import {
   destinationSchema,
   parseIp,
@@ -329,7 +329,9 @@ describe("egress destination decision", () => {
         }
       )
     ).toEqual({ allowed: false, reason: "not_resolved" });
-    expect(loggedCodes(warned.mock.calls)).toEqual(["EAI_AGAIN"]);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "relay.name-unresolved", cause: "EAI_AGAIN" },
+    ]);
     expect(asked).toEqual(["api.example.com"]);
   });
 

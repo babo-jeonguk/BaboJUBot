@@ -1,6 +1,7 @@
 import net from "node:net";
 import pg from "pg";
-import { combinedFailure, failureCode } from "@babojubot/contracts";
+import { combinedFailure } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { realClock, type Clock } from "@babojubot/process";
 import {
   EmbeddedPostgresFailure,
@@ -133,8 +134,11 @@ async function session<T>(
   });
   // 끊긴 연결의 오류는 아래 단계의 실패로 받는다. listener가 없으면 프로세스가 죽는다.
   client.on("error", (error) =>
-    console.warn(
-      `[db] a local Postgres connection failed (${failureCode(error)})`
+    diagnostic(
+      "warn",
+      "db.local-connection-failed",
+      "a local Postgres connection failed",
+      { cause: error }
     )
   );
 

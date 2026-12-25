@@ -39,6 +39,7 @@ import { updateProviderLimit } from "./providers.ts";
 import { listAgentsWithPendingWakes } from "./runs.ts";
 import { agents, organizations, wakes } from "./schema.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -712,8 +713,12 @@ describe("an allow list that cannot be read back", () => {
     expect(
       await owner.step("DATABASE_QUERY", () => readNetworkPolicy(t.db, id))
     ).toEqual({ destinations: [] });
-    expect(warned.mock.calls).toEqual([
-      [expect.stringContaining("(NETWORK_POLICY_UNREADABLE)")],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "organizations.allow-list-unreadable",
+        fields: { organizationId: id },
+        cause: "ZodError",
+      },
     ]);
   });
 

@@ -9,6 +9,7 @@ import {
   type RunRequest,
   invariantBroken,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   folderHolds,
   reportAfter,
@@ -457,7 +458,7 @@ type DockerResult = {
   stopped?: Extract<TreeRun, { started: true }>["stopped"];
   signal?: NodeJS.Signals;
   failure?: "not-started" | "not-confirmed-stopped" | "output-open";
-  /** `failure`가 있을 때 받은 원래 오류. 글과 로그에는 싣지 않는다. */
+  /** `failure`가 있을 때 받은 원래 오류. 로그에는 code만 남긴다. */
   cause?: unknown;
 };
 
@@ -677,12 +678,8 @@ export async function removeContainer(
   settings: ContainerSettings,
   name: string
 ): Promise<boolean> {
-  let lastFailure:
-    | Pick<DockerResult, "code" | "stderr" | "stopped" | "signal" | "failure">
-    | undefined;
-  let lastInspected:
-    | Pick<DockerResult, "code" | "stderr" | "stopped" | "signal" | "failure">
-    | undefined;
+  let lastFailure: DockerResult | undefined;
+  let lastInspected: DockerResult | undefined;
   for (let attempt = 0; attempt < removeContainerAttempts; attempt++) {
     const removed = await runDocker(settings, ["rm", "-f", name]);
     if (removed.code !== 0) lastFailure = removed;
@@ -697,8 +694,20 @@ export async function removeContainer(
   }
   const reported = lastFailure ?? lastInspected;
   if (reported)
-    console.warn(
-      `[provider] container ${name} could not be removed (${dockerEnding(reported)})`
+    diagnostic(
+      "warn",
+      "provider.container-kept",
+      "a container could not be removed",
+      {
+        fields: {
+          container: name,
+          exitCode: reported.code,
+          stopped: reported.stopped,
+          signal: reported.signal,
+          failure: reported.failure,
+        },
+        ...(reported.cause !== undefined && { cause: reported.cause }),
+      }
     );
   return false;
 }
@@ -948,12 +957,16 @@ const isProbeFailure = (value: unknown): value is ProbeFailure => {
   return false;
 };
 
-/** 오류는 원래 이름·코드만 남긴다. */
-function probeFailureText(failure: ProbeFailure): string {
-  if ("timeoutMs" in failure) return `no answer within ${failure.timeoutMs} ms`;
+/** 컨테이너가 보낸 값에서 아는 칸만 옮기고, 오류는 이름·코드만 남긴다. */
+function probeFailureFields(failure: ProbeFailure) {
+  const { probe } = failure;
+  if ("timeoutMs" in failure) return { probe, timeoutMs: failure.timeoutMs };
   if ("status" in failure)
-    return `answered ${failure.status}${failure.refusal ? ` ${failure.refusal}` : ""}`;
-  return typeof failure.code === "string" ? failure.code : failure.name;
+    return { probe, status: failure.status, refusal: failure.refusal };
+  return {
+    probe,
+    failure: typeof failure.code === "string" ? failure.code : failure.name,
+  };
 }
 
 export function createDockerEnvironment(
@@ -1225,8 +1238,11 @@ async function probeIsolation(
     // 컨테이너 안의 오류를 같은 모양으로 되살려 이름 붙이기를 failureCode 한 곳에 맡긴다. 다른 갈래는 상태·닫힘·기다린 시간을 그대로 적는다.
     const failures = value.failures as ProbeFailure[];
     for (const failure of failures)
-      console.warn(
-        `[provider] the isolation probe's ${failure.probe} check failed (${probeFailureText(failure)})`
+      diagnostic(
+        "warn",
+        "isolation.probe-check-failed",
+        "a check of the isolation probe failed",
+        { fields: probeFailureFields(failure) }
       );
     return {
       interfaces: value.interfaces as string[],

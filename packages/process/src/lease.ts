@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import {
-  failureCode,
   hasErrorCode,
   orIfMissing,
   orIfProbeFailed,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { statFields } from "./proc-stat.ts";
 
 export const leaseVariable = "BABOJUBOT_PROCESS_LEASE";
@@ -89,8 +89,11 @@ export function processStartTicks(pid: number): number | undefined {
       ),
     undefined,
     (error) =>
-      console.warn(
-        `[provider] could not read the start time of process ${pid} (${failureCode(error)})`
+      diagnostic(
+        "warn",
+        "process.start-time-unread",
+        "could not read the start time of a process",
+        { fields: { pid }, cause: error }
       )
   );
   if (stat === undefined) return undefined;

@@ -1,8 +1,5 @@
-import {
-  continueAfterFailure,
-  failureCode,
-  isThenable,
-} from "@babojubot/contracts";
+import { continueAfterFailure, isThenable } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import type { AfterCommit, Stored } from "@babojubot/db";
 import type { RunDispatcher } from "./dispatcher.ts";
 import type { EventHub } from "./event-hub.ts";
@@ -41,44 +38,81 @@ export async function applyAfterCommit(
       try {
         await ensureWorkspace(id);
       } catch (error) {
-        report(
-          `[workspace] folder preparation failed for organization ${id}; the next run assembly will retry (${failureCode(error)})`
+        report(() =>
+          diagnostic(
+            "error",
+            "workspace.preparation-failed",
+            "an organization folder could not be prepared; the next run assembly tries again",
+            { fields: { organizationId: id }, cause: error }
+          )
         );
       }
   if (events.length)
-    void bestEffort(`publishing events ${events.map((e) => e.id)}`, () =>
-      hub.publish(...events)
+    void bestEffort(
+      () => hub.publish(...events),
+      (error) =>
+        diagnostic(
+          "error",
+          "after-commit.publish-failed",
+          "publishing events failed; the saved result stands",
+          { fields: { eventIds: events.map((e) => e.id) }, cause: error }
+        )
     );
   if (settingsChanged)
-    void bestEffort("signalling a settings change", () =>
-      hub.publishSettingsChanged()
+    void bestEffort(
+      () => hub.publishSettingsChanged(),
+      (error) =>
+        diagnostic(
+          "error",
+          "after-commit.settings-signal-failed",
+          "signalling a settings change failed; the saved result stands",
+          { cause: error }
+        )
     );
   if (cancellation)
-    void bestEffort(`cancelling runs ${cancellation.runIds}`, () =>
-      dispatcher.cancel(cancellation)
+    void bestEffort(
+      () => dispatcher.cancel(cancellation),
+      (error) =>
+        diagnostic(
+          "error",
+          "after-commit.cancel-failed",
+          "cancelling runs failed; the saved result stands",
+          { fields: { runIds: cancellation.runIds }, cause: error }
+        )
     );
   if (resumedOrganizationId)
     await bestEffort(
-      `kicking resumed organization ${resumedOrganizationId}`,
-      () => dispatcher.kickOrganization(resumedOrganizationId)
+      () => dispatcher.kickOrganization(resumedOrganizationId),
+      kickFailed({ organizationId: resumedOrganizationId })
     );
   for (const agentId of woken ?? [])
-    void bestEffort(`kicking agent ${agentId}`, () => dispatcher.kick(agentId));
+    void bestEffort(() => dispatcher.kick(agentId), kickFailed({ agentId }));
   for (const provider of providersFreed ?? [])
-    await bestEffort(`kicking agents waiting for provider ${provider}`, () =>
-      dispatcher.kickProvider(provider)
+    await bestEffort(
+      () => dispatcher.kickProvider(provider),
+      kickFailed({ provider })
     );
 }
 
+const kickFailed =
+  (
+    waiting:
+      { organizationId: string } | { agentId: string } | { provider: string }
+  ) =>
+  (error: unknown) =>
+    diagnostic(
+      "error",
+      "after-commit.kick-failed",
+      "waking waiting agents failed; the saved result stands",
+      { fields: waiting, cause: error }
+    );
+
 /** 저장은 이미 끝났으므로 실패를 호출자에게 넘기지 않는다. */
 function bestEffort(
-  what: string,
-  effect: () => void | Promise<void>
+  effect: () => void | Promise<void>,
+  onFailure: (error: unknown) => void
 ): void | Promise<void> {
-  const failed = (error: unknown) =>
-    report(
-      `[after-commit] ${what} failed; the saved result stands (${failureCode(error)})`
-    );
+  const failed = (error: unknown) => report(() => onFailure(error));
   try {
     const pending = effect();
     if (isThenable(pending))
@@ -88,12 +122,15 @@ function bestEffort(
   }
 }
 
-function report(line: string): void {
+function report(write: () => void): void {
   continueAfterFailure(
-    () => console.error(line),
+    () => write(),
     (error) => {
-      process.stderr.write(
-        `[after-commit] a diagnostic could not be written (${failureCode(error)})\n`
+      diagnostic(
+        "warn",
+        "after-commit.report-failed",
+        "a diagnostic could not be written",
+        { cause: error }
       );
     }
   );

@@ -6,7 +6,8 @@ import {
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createLiveRefresh } from "./live-refresh.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { sameAs, testFolders } from "@babojubot/process/testing";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
 
 /**
  * 조회 하나의 가짜 서버. 응답 내용(`version`)은 요청이 시작될 때 고정되고, 응답은 `release`로 하나씩 돌려준다.
@@ -325,7 +326,9 @@ describe("live refresh", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const server = fakeServer();
     const key = ["organizations", "a", "conversations", "default", "messages"];
-    const failure = new Error("catch-up failed");
+    const failure = Object.assign(new Error("catch-up failed"), {
+      code: "CATCH_UP_FAILED",
+    });
     let catchUps = 0;
     const observer = new QueryObserver(client, {
       queryKey: key,
@@ -347,10 +350,12 @@ describe("live refresh", () => {
     live.refresh({ queryKey: key });
     await flush();
     expect(catchUps).toBe(1);
-    expect(warn).toHaveBeenCalledWith(
-      "[live-refresh] a query's own live refresh failed",
-      sameAs(failure)
-    );
+    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+      {
+        event: "live-refresh.query-refresh-failed",
+        cause: "CATCH_UP_FAILED",
+      },
+    ]);
 
     live.refresh({ queryKey: key });
     await flush();

@@ -1,10 +1,10 @@
 import {
-  failureCode,
   providerReadinessCheckSchema,
   settled,
   type ProviderConnection,
   type ProviderReadinessCheck,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import type { EventHub } from "./event-hub.ts";
 
 export const readinessCheckTimeoutMs = 30_000;
@@ -90,8 +90,11 @@ export class ReadinessMonitor {
         this.#saving.set(provider, settled(saving));
         await saving;
       } catch (error) {
-        console.error(
-          `[providers] ${provider} readiness not saved (${failureCode(error)})`
+        diagnostic(
+          "error",
+          "providers.readiness-save-failed",
+          "a readiness was not saved",
+          { fields: { connectionId: provider }, cause: error }
         );
       } finally {
         // 저장한(또는 저장하지 못한) 마지막 확인만 확인 중을 끝낸다. 옛 확인이 끝난 것은 화면에 바뀔 것이 없다.
@@ -147,13 +150,19 @@ export class ReadinessMonitor {
         return { status: "unknown", reason: "check_timeout" };
       const parsed = providerReadinessCheckSchema.safeParse(raw);
       if (parsed.success) return parsed.data;
-      console.error(
-        `[providers] ${connection.id} returned an invalid readiness (${failureCode(parsed.error)})`
+      diagnostic(
+        "error",
+        "providers.readiness-invalid",
+        "a connection returned an invalid readiness",
+        { fields: { connectionId: connection.id }, cause: parsed.error }
       );
       return { status: "unknown", reason: "check_failed" };
     } catch (error) {
-      console.error(
-        `[providers] ${connection.id} readiness check failed (${failureCode(error)})`
+      diagnostic(
+        "error",
+        "providers.readiness-check-failed",
+        "a readiness check failed",
+        { fields: { connectionId: connection.id }, cause: error }
       );
       return { status: "unknown", reason: "check_failed" };
     } finally {

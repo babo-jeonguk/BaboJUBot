@@ -3,6 +3,7 @@ import { z } from "zod";
 import { record } from "./record.ts";
 import { startProcess } from "./start-process.ts";
 import { usersEnded } from "./users-ended.ts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 // 이 연결은 결과를 모르는 요청을 다시 보내지 않는다. 그런 판단과 시한은 부르는 쪽이 정한다.
 
@@ -217,8 +218,11 @@ export function openJsonRpcConnection({
   ) => {
     if (reported.has(fault)) return;
     reported.add(fault);
-    console.warn(
-      `[provider] a message from the program was not used (${fault})`
+    diagnostic(
+      "warn",
+      "provider.message-not-used",
+      "a message from the program was not used",
+      { fields: { fault } }
     );
   };
   const take = (id: number) => {

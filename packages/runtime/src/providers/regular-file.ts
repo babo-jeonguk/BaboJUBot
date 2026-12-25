@@ -1,9 +1,6 @@
 import { openRegularFile } from "@babojubot/files";
-import {
-  continueAfterFailure,
-  failureCode,
-  hasErrorCode,
-} from "@babojubot/contracts";
+import { continueAfterFailure, hasErrorCode } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
 /**
@@ -39,8 +36,11 @@ export async function readRegularFile(
     await continueAfterFailure(
       () => handle.close(),
       (error) =>
-        console.warn(
-          `[provider] a file handle could not be closed (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "provider.file-handle-close-failed",
+          "a file handle could not be closed",
+          { cause: error }
         )
     );
   }

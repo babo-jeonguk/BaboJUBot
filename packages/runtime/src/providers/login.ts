@@ -4,6 +4,7 @@ import { createInterface, type Interface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import spawn from "cross-spawn";
 import type { ProviderConnection } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
 export class LoginInputCancelled extends Error {
@@ -108,7 +109,13 @@ export async function runLogin(
     child.on("error", reject);
     child.on("close", resolve);
   });
-  if (code !== 0) console.warn(`[login] the program exited with code ${code}`);
+  if (code !== 0)
+    diagnostic(
+      "warn",
+      "login.program-exited",
+      "the login program did not end with 0",
+      { fields: { exitCode: code } }
+    );
   if (!login.tokenFile) return;
   const token = await readHiddenLine(
     input,

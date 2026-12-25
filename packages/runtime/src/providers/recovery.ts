@@ -10,11 +10,11 @@ import path from "node:path";
 import { z } from "zod";
 import {
   continueAfterFailure,
-  failureCode,
   hasErrorCode,
   orIfMissing,
   invariantBroken,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   cleanupAnswerMs,
   endLimitMs,
@@ -63,8 +63,11 @@ export function recordProcess(
       continueAfterFailure(
         () => rmSync(temp, { force: true }),
         (cleanup) =>
-          console.warn(
-            `[provider] a temporary process record could not be removed (${failureCode(cleanup)})`
+          diagnostic(
+            "warn",
+            "recovery.temporary-record-kept",
+            "a temporary process record could not be removed",
+            { cause: cleanup }
           )
       );
       throw e;
@@ -82,8 +85,11 @@ export function recordProcess(
       write({ pid, lease, start });
     } catch (error) {
       if (tries <= 1) {
-        console.warn(
-          `[provider] could not save a process start time (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "recovery.start-time-unsaved",
+          "could not save a process start time",
+          { cause: error }
         );
         return;
       }
@@ -223,16 +229,22 @@ export async function recoverProviderProcesses(
     continueAfterFailure(
       () => recordFolders(dataDir),
       (error) =>
-        console.warn(
-          `[provider] the provider process records could not be listed; leftover processes are not recovered at this start (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "recovery.records-unlisted",
+          "the provider process records could not be listed; leftover processes are not recovered at this start",
+          { cause: error }
         )
     ) ?? [];
   for (const { provider, directory } of folders) {
     const files = continueAfterFailure(
       () => recordNames(directory),
       (error) =>
-        console.warn(
-          `[provider] could not read ${provider} process records; they are not recovered at this start (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "recovery.provider-records-unread",
+          "a provider's process records could not be read; they are not recovered at this start",
+          { fields: { provider }, cause: error }
         )
     );
     if (files === undefined) continue;
@@ -244,8 +256,11 @@ export async function recoverProviderProcesses(
         if (saved) await recoverRecord(saved, platform);
         rmSync(file, { force: true });
       } catch (error) {
-        console.warn(
-          `[provider] could not recover ${provider} process record ${name}; it stays for the next start (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "recovery.record-kept",
+          "a process record could not be recovered; it stays for the next start",
+          { fields: { provider, record: name }, cause: error }
         );
       }
     }

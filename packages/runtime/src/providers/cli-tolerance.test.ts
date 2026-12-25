@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import {
@@ -158,8 +159,15 @@ describe("failures around the run", () => {
       status: "not_ready",
       reason: "check_failed",
     });
-    expect(warned.mock.calls).toEqual([
-      ["[provider] the codex readiness check failed (exit 3)"],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "provider.readiness-check-failed",
+        fields: {
+          connectionId: "codex",
+          failure: { code: "EXITED", exitCode: 3 },
+        },
+        cause: "EXITED",
+      },
     ]);
   });
 

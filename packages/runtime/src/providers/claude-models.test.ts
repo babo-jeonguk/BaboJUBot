@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
@@ -73,15 +74,20 @@ it("renames a built-in model in place when the ID is the same", () => {
   expect(models[at]).toEqual({ id: "claude-opus-5-5", label: "Main model" });
 });
 
-it.each(["not json", '{"id":"x","label":"X"}'])(
+it.each([
+  ["not json", "providers.model-setting-not-json"],
+  ['{"id":"x","label":"X"}', "providers.model-setting-not-array"],
+])(
   "warns and keeps the built-in list when the setting is unusable: %s",
-  (value) => {
+  (value, event) => {
     const warn = ownedSpy(folders, () =>
       vi.spyOn(console, "warn")
     ).mockImplementation(() => {});
     vi.stubEnv(additional, value);
     expect(claudeModelsFor("claude")).toEqual(claudeModels);
-    expect(warn).toHaveBeenCalledOnce();
+    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+      { event, fields: { setting: additional } },
+    ]);
   }
 );
 
@@ -96,7 +102,12 @@ it("skips only the unusable rows and warns about each", () => {
   expect(claudeModelsFor("claude").slice(claudeModels.length)).toEqual([
     { id: "kept", label: "Kept" },
   ]);
-  expect(warn).toHaveBeenCalledTimes(2);
+  expect(loggedDiagnostics(warn.mock.calls)).toEqual(
+    [1, 2].map((index) => ({
+      event: "providers.model-setting-entry-unusable",
+      fields: { setting: additional, index },
+    }))
+  );
 });
 
 it("keeps the built-in name when a rename has nothing to show", () => {
@@ -108,7 +119,12 @@ it("keeps the built-in name when a rename has nothing to show", () => {
     JSON.stringify([{ id: "claude-opus-5-5", label: "   " }])
   );
   expect(claudeModelsFor("claude")).toEqual(claudeModels);
-  expect(warn).toHaveBeenCalledOnce();
+  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    {
+      event: "providers.model-setting-entry-unusable",
+      fields: { setting: additional, index: 0 },
+    },
+  ]);
 });
 
 it("reads the setting of that connection only", () => {

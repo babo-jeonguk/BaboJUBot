@@ -3,6 +3,7 @@ import { spawn as spawnChild } from "node:child_process";
 import { readFileSync } from "node:fs";
 import type { Readable, Writable, Duplex } from "node:stream";
 import { failureCode, settled } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { leaseEnvironment } from "./lease.ts";
 import { within } from "./within.ts";
 import type { SupervisorProblem } from "./supervisor.ts";
@@ -494,8 +495,11 @@ export function superviseTree(
   child.on("error", (error) => {
     // 띄운 뒤의 오류(신호를 보내지 못함 등)는 끝남이 아니다. 끝났는지는 stop()이 확인한다.
     if (pid !== undefined) {
-      console.warn(
-        `[provider] a supervisor reported an error; stop() checks whether its tree ended (${failureCode(error)})`
+      diagnostic(
+        "warn",
+        "process.supervisor-reported-error",
+        "a supervisor reported an error; stop() checks whether its tree ended",
+        { cause: error }
       );
       return;
     }

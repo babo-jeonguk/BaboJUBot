@@ -1,4 +1,4 @@
-import { failureCode } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 /** 끝까지 받은 출력. */
 type Printed = { stdout: string; stderr: string };
@@ -58,32 +58,19 @@ export const probeExitCode = (error: unknown): number | undefined =>
 export const programMissing = (error: unknown): boolean =>
   error instanceof ProbeFailure && error.code === "PROGRAM_MISSING";
 
-function endText(end: ProbeEnd): string {
-  switch (end.code) {
-    case "EXITED":
-      return `exit ${end.exitCode}`;
-    case "SIGNALLED":
-      return end.signal ?? "no exit code or signal";
-    case "STOPPED":
-      return `stopped: ${end.stopped}${end.signal ? `, signal ${end.signal}` : ""}`;
-  }
-}
-
-/** 로그에 남길 끝난 까닭. 프로그램의 글은 담지 않는다(로그인 내용이 섞일 수 있음). */
-export function probeEnding(error: unknown): string {
-  if (!(error instanceof ProbeFailure)) return failureCode(error);
-  const { detail } = error;
-  switch (detail.code) {
-    case "EXITED":
-    case "SIGNALLED":
-    case "STOPPED":
-      return endText(detail);
-    case "OUTPUT_OVER_LIMIT":
-      return `output over the limit, ${endText(detail.end)}`;
-    case "PROGRAM_MISSING":
-    case "NOT_STARTED":
-    case "NOT_CONFIRMED_STOPPED":
-    case "OUTPUT_OPEN_AFTER_END":
-      return failureCode(error.cause);
-  }
+/** 준비 확인이 답을 내지 못한 까닭을 남긴다. 프로그램의 글은 담지 않는다(로그인 내용이 섞일 수 있음). */
+export function reportReadinessFailure(
+  connectionId: string,
+  error: unknown
+): void {
+  const failed = error instanceof ProbeFailure ? error : undefined;
+  diagnostic(
+    "warn",
+    "provider.readiness-check-failed",
+    "a readiness check failed",
+    {
+      fields: { connectionId, failure: failed?.detail },
+      cause: failed?.cause ?? error,
+    }
+  );
 }

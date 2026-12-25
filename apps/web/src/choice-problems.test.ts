@@ -1,5 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import { sameAs, testFolders } from "@babojubot/process/testing";
+import { testFolders } from "@babojubot/process/testing";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import {
   choiceProblem,
   firstChoiceProblem,
@@ -92,24 +93,28 @@ test("a list that could not be fetched is reported and leaves focus alone", asyn
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const getElementById = vi.fn();
   vi.stubGlobal("document", { getElementById });
-  const failure = new Error("offline");
+  const failure = Object.assign(new Error("offline"), { code: "OFFLINE" });
   await refreshChoiceProblem(
     async () => ({ data: undefined, error: failure }),
     refused
   );
   expect(getElementById).not.toHaveBeenCalled();
-  expect(warn).toHaveBeenCalledWith(expect.any(String), sameAs(failure));
+  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    { event: "settings.provider-list-refresh-failed", cause: "OFFLINE" },
+  ]);
 });
 
 test("a failed refresh is reported and the list already held is still used", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const focus = vi.fn();
   vi.stubGlobal("document", { getElementById: () => ({ focus }) });
-  const failure = new Error("offline");
+  const failure = Object.assign(new Error("offline"), { code: "OFFLINE" });
   await refreshChoiceProblem(
     async () => ({ data: { providers }, error: failure }),
     refused
   );
   expect(focus).toHaveBeenCalledOnce();
-  expect(warn).toHaveBeenCalledWith(expect.any(String), sameAs(failure));
+  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    { event: "settings.provider-list-refresh-failed", cause: "OFFLINE" },
+  ]);
 });

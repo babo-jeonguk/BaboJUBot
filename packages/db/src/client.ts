@@ -3,7 +3,6 @@ import { fileURLToPath } from "node:url";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
-import { failureCode } from "@babojubot/contracts";
 import * as schema from "./schema.ts";
 import {
   clusterUrl,
@@ -12,6 +11,7 @@ import {
   type EmbeddedOptions,
 } from "./embedded.ts";
 import { attemptAll } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { applicationDatabase, ensureApplicationDatabase } from "./local-sql.ts";
 
 export {
@@ -59,8 +59,11 @@ export async function openDatabase(
     await ensureApplicationDatabase(clusterUrl(port, "postgres"));
   } catch (error) {
     await stop().catch((stopError: unknown) =>
-      console.error(
-        `[db] stopping Postgres after a failed start failed (${failureCode(stopError)})`
+      diagnostic(
+        "error",
+        "db.stop-after-start-failed",
+        "stopping Postgres after a failed start failed",
+        { cause: stopError }
       )
     );
     throw error;
@@ -81,8 +84,11 @@ export async function withClient<T>(
     await client
       .end()
       .catch((endError: unknown) =>
-        console.error(
-          `[db] closing the connection after a failed use failed (${failureCode(endError)})`
+        diagnostic(
+          "error",
+          "db.close-after-use-failed",
+          "closing the connection after a failed use failed",
+          { cause: endError }
         )
       );
     throw error;
@@ -99,12 +105,22 @@ async function connect(
   const pool = new pg.Pool({ connectionString: url });
   // 쉬는 연결이 끊기면(Postgres 재시작 등) pool이 그 연결을 버린다. listener가 없으면 프로세스가 죽는다.
   pool.on("error", (error) =>
-    console.error(`[db] an idle connection failed (${failureCode(error)})`)
+    diagnostic(
+      "error",
+      "db.idle-connection-failed",
+      "an idle connection failed",
+      { cause: error }
+    )
   );
   // 쓰는 중인 연결이 끊기면 pool의 error로 오지 않고 그 연결에서 난다. 그 쿼리도 실패하지만, 원인을 여기서도 남긴다(listener가 없으면 프로세스가 죽는다).
   pool.on("connect", (client) =>
     client.on("error", (error) =>
-      console.error(`[db] a connection in use failed (${failureCode(error)})`)
+      diagnostic(
+        "error",
+        "db.active-connection-failed",
+        "a connection in use failed",
+        { cause: error }
+      )
     )
   );
   const db = drizzle(pool, { schema });
@@ -144,8 +160,11 @@ async function connect(
     await migrateDatabase(db);
   } catch (error) {
     await close().catch((closeError: unknown) =>
-      console.error(
-        `[db] closing the database after a failed migration failed (${failureCode(closeError)})`
+      diagnostic(
+        "error",
+        "db.close-after-migration-failed",
+        "closing the database after a failed migration failed",
+        { cause: closeError }
       )
     );
     throw error;

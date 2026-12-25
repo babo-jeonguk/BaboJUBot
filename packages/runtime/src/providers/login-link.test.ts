@@ -17,7 +17,7 @@ import { createAntigravityProvider as unownedAntigravityProvider } from "./antig
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import {
   insideFolder,
-  loggedCodes,
+  loggedDiagnostics,
   realPlace,
   permissionDenial,
 } from "@babojubot/process/test-support";
@@ -543,7 +543,9 @@ it.skipIf(process.platform === "win32")(
       "LOGIN_LINK_IO"
     );
     expect(reason).toBe(busy);
-    expect(loggedCodes(warn.mock.calls)).toEqual(["EIO"]);
+    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+      { event: "login.temporary-link-kept", cause: "EIO" },
+    ]);
     // 옮기기는 그 자리로 옮기는 하나에서 실패했고, 지우기는 그때 옮기려던 임시 링크에서 실패했다.
     expect(failing.renamed.map(({ to }) => to)).toEqual([at]);
     expect(failing.removed).toEqual(failing.renamed.map(({ from }) => from));

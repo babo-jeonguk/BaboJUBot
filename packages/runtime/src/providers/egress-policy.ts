@@ -1,6 +1,5 @@
 import {
   cidrContains,
-  failureCode,
   formatIp,
   normalizeHost,
   orIfProbeFailed,
@@ -11,6 +10,7 @@ import {
   type IpAddress,
   invariantBroken,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 export type EgressRules = {
   destinations: readonly Destination[];
@@ -185,8 +185,11 @@ export async function decideDestination(
         () => resolve(host),
         undefined,
         (error) =>
-          console.warn(
-            `[provider] a destination name could not be resolved; the connection is refused (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "relay.name-unresolved",
+            "a destination name could not be resolved; the connection is refused",
+            { cause: error }
           )
       );
   if (!resolved) return { allowed: false, reason: "not_resolved" };

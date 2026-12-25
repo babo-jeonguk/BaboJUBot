@@ -61,6 +61,7 @@ import {
   attemptEach,
   invariantBroken,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   controlAgent,
   controlOrganization,
@@ -219,7 +220,9 @@ const serverErrors: ErrorRequestHandler = (error, _req, res, _next) => {
     res.status(413).json({ error: { code: "body_too_large" } });
     return;
   }
-  console.error(`[server] a request failed (${failureCode(error)})`);
+  diagnostic("error", "server.request-failed", "a request failed", {
+    cause: error,
+  });
   res.status(500).json({ error: { code: "internal" } });
 };
 
@@ -397,13 +400,17 @@ export async function startServer({
         }
         void inFlight.track(
           () =>
-            relay
-              .revalidate(event.organizationId)
-              .catch((error: unknown) =>
-                console.error(
-                  `[isolation] relay policy revalidation failed (${failureCode(error)})`
-                )
-              ),
+            relay.revalidate(event.organizationId).catch((error: unknown) =>
+              diagnostic(
+                "error",
+                "isolation.policy-revalidation-failed",
+                "a relay policy could not be checked again",
+                {
+                  fields: { organizationId: event.organizationId },
+                  cause: error,
+                }
+              )
+            ),
           "isolation relay policy revalidation"
         );
       })
@@ -419,7 +426,12 @@ export async function startServer({
     protectedPorts,
     refused: (identity, { host, port, reason }) => {
       const target = `${host.slice(0, 253)}:${port}`;
-      console.warn(`[isolation] relay refused ${target} (${reason})`);
+      diagnostic(
+        "warn",
+        "isolation.destination-refused",
+        "the relay refused a destination",
+        { fields: { target, reason, runId: identity.runId } }
+      );
       const runId = identity.runId;
       if (!runId) return;
       const key = `${target} ${reason}`;
@@ -432,8 +444,11 @@ export async function startServer({
               `외부 연결 거부: ${target}. ${egressRefusalMessages[reason]}`
             )
             .catch((error: unknown) =>
-              console.error(
-                `[isolation] relay refusal record failed (${failureCode(error)})`
+              diagnostic(
+                "error",
+                "isolation.refusal-record-failed",
+                "a relay refusal could not be recorded",
+                { fields: { runId }, cause: error }
               )
             ),
         "isolation relay refusal record"
@@ -1126,8 +1141,11 @@ export async function startServer({
     void inFlight.track(
       () =>
         upgrade(req, socket, head).catch((error: unknown) => {
-          console.error(
-            `[event-stream] a connection could not be opened (${failureCode(error)})`
+          diagnostic(
+            "error",
+            "event-stream.open-failed",
+            "a connection could not be opened",
+            { cause: error }
           );
           refuse(socket, 500);
         }),
@@ -1254,8 +1272,11 @@ export async function startServer({
     await gate
       .removeOrphans()
       .catch((error: unknown) =>
-        console.warn(
-          `[isolation] leftover containers were not removed (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "isolation.leftover-containers-kept",
+          "leftover containers were not removed",
+          { cause: error }
         )
       );
     await cleanupAntigravityWorkspaces(dataDir);

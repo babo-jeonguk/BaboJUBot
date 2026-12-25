@@ -22,7 +22,7 @@ import {
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
 import {
-  loggedCodes,
+  loggedDiagnostics,
   permissionDenial,
   stageTierMs,
 } from "@babojubot/process/test-support";
@@ -654,8 +654,8 @@ describe("the credential relay", () => {
     const answer = await answered(url, grant.token);
     expect(answer.status).toBe(502);
     expect(dialed).toEqual([{ host: "127.0.0.1", port }]);
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-      "[provider] the credential relay could not reach the upstream; it answered 502 (EHOSTUNREACH)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "credential-relay.upstream-unreachable", cause: "EHOSTUNREACH" },
     ]);
   });
 
@@ -668,8 +668,8 @@ describe("the credential relay", () => {
     const grant = relay.grant(scope());
     const answer = await answered(url, grant.token, "/v1/reset");
     expect(answer.status).toBe(502);
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-      "[provider] the credential relay could not reach the upstream; it answered 502 (ECONNRESET)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "credential-relay.upstream-unreachable", cause: "ECONNRESET" },
     ]);
   });
 
@@ -685,8 +685,8 @@ describe("the credential relay", () => {
     );
     up.streams[0]!.socket!.resetAndDestroy();
     await expect(stream.rest()).rejects.toSatisfy(cutBySocket);
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-      "[provider] an upstream answer broke off in the credential relay (ECONNRESET)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "credential-relay.answer-broke-off", cause: "ECONNRESET" },
     ]);
   });
 
@@ -739,8 +739,11 @@ describe("the credential relay", () => {
     // 첫 조각을 받은 뒤에 상류가 형식에 맞지 않는 조각 길이를 보낸다(받은 연결 모두에서).
     for (const socket of answering) socket.write("zz\r\n");
     await expect(stream.rest()).rejects.toSatisfy(cutBySocket);
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-      "[provider] an upstream answer broke off in the credential relay (HPE_INVALID_CHUNK_SIZE)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "credential-relay.answer-broke-off",
+        cause: "HPE_INVALID_CHUNK_SIZE",
+      },
     ]);
   });
 
@@ -771,8 +774,11 @@ describe("the credential relay", () => {
     expect(JSON.parse(answer.text)).toEqual({
       error: { code: "relay_upstream_failed" },
     });
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-      "[provider] the credential relay could not reach the upstream; it answered 502 (closed_without_answer)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "credential-relay.upstream-unreachable",
+        cause: "closed_without_answer",
+      },
     ]);
   });
 
@@ -971,9 +977,9 @@ describe("the credential relay", () => {
     await up.echoStreamEnded();
     expect(stream.text).not.toContain("real-a");
     // 본문에서 찾은 반향마다 거르개가 멈춘 까닭을 한 번 남긴다(머리의 반향은 본문을 넘기기 전에 거부한다).
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-      "[provider] the credential relay stopped passing an upstream answer (credential_echoed)",
-      "[provider] the credential relay stopped passing an upstream answer (credential_echoed)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "credential-relay.answer-stopped", cause: "credential_echoed" },
+      { event: "credential-relay.answer-stopped", cause: "credential_echoed" },
     ]);
     // 상류의 반향은 로그인 거부가 아니다. 연결은 그대로 쓴다.
     expect(relay.failed()).toBe(false);
@@ -1327,8 +1333,8 @@ describe("the credential relay's per-connection differences", () => {
     );
     up.streams[0]!.socket!.resetAndDestroy();
     await expect(stream.rest()).rejects.toSatisfy(cutBySocket);
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-      "[provider] an upstream answer broke off in the credential relay (ECONNRESET)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "credential-relay.answer-broke-off", cause: "ECONNRESET" },
     ]);
   });
 
@@ -1802,7 +1808,9 @@ describe("login residue in an organization's product folder", () => {
       expect(
         await files(() => credentialResidue(root, ["locked/auth.json"], login))
       ).toEqual({ state: "unverified", reason: "unreadable" });
-      expect(loggedCodes(warned.mock.calls)).toEqual(["EACCES"]);
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        { event: "credential-relay.login-path-unverified", cause: "EACCES" },
+      ]);
     }
   );
 });

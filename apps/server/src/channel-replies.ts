@@ -11,6 +11,7 @@ import {
   type NotificationKind,
   type SendOwnerMessageInput,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   findConversation,
   findOrganization,
@@ -26,12 +27,10 @@ export function channelInlet({
   channel,
   db,
   actions,
-  log = (line) => console.info(line),
 }: {
   channel: string;
   db: Database;
   actions: UserActions;
-  log?: (line: string) => void;
 }): ChannelInlet {
   const receive = async (
     reply: ChannelReply
@@ -86,22 +85,17 @@ export function channelInlet({
 
   return async (reply) => {
     const [notificationId, result] = await receive(reply);
-    log(
-      `[channel] ${channel} notification=${notificationId ?? "-"} answer=${reply.answer.kind} ${answerText(result)}`
-    );
+    diagnostic("info", "channel.reply-handled", "a channel reply was handled", {
+      fields: {
+        channel,
+        notificationId,
+        answer: reply.answer.kind,
+        result: result.kind,
+        reason: result.kind === "refused" ? result.reason : undefined,
+      },
+    });
     return result;
   };
-}
-
-function answerText(result: ChannelReplyResult): string {
-  switch (result.kind) {
-    case "ok":
-      return "accepted";
-    case "refused":
-      return `refused=${result.reason}`;
-    case "invalid_input":
-      return "refused=invalid_input";
-  }
 }
 
 function parseAnswer(

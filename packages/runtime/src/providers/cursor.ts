@@ -6,11 +6,12 @@ import type {
   ProviderConnection,
   ProviderReadinessCheck,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { commandFor, probeTimeoutMs, runProbe } from "./process.ts";
 import { hostProviderEnvironment } from "./host-cli.ts";
 import { probeAcpModels, runAcpSession } from "./acp-session.ts";
 import {
-  probeEnding,
+  reportReadinessFailure,
   probeExitCode,
   ProbeFailure,
   programMissing,
@@ -60,11 +61,25 @@ function decideCursorReadiness(
     return { status: "not_ready", reason: "product_login_missing" };
   if (authenticated === true && options.exitCode === 0)
     return { status: "ready", reason: null };
-  console.warn(
-    options.exitCode === 0
-      ? `[provider] the ${options.connectionId} readiness check returned an unexpected response`
-      : `[provider] the ${options.connectionId} readiness check failed (exit ${options.exitCode})`
-  );
+  if (options.exitCode === 0)
+    diagnostic(
+      "warn",
+      "provider.readiness-answer-unexpected",
+      "a readiness check returned an unexpected response",
+      { fields: { connectionId: options.connectionId } }
+    );
+  else
+    diagnostic(
+      "warn",
+      "provider.readiness-check-failed",
+      "a readiness check failed",
+      {
+        fields: {
+          connectionId: options.connectionId,
+          failure: { code: "EXITED", exitCode: options.exitCode },
+        },
+      }
+    );
   return { status: "not_ready", reason: "check_failed" };
 }
 
@@ -113,9 +128,7 @@ export function createCursorProvider(options: {
         // 취소·시한·신호·끝 확인 실패로 끊겼거나 상한에서 잘린 출력은 끝까지 낸 응답이 아니다. 그 끝난 이유를 상태보다 앞세운다.
         const exitCode = probeExitCode(error);
         if (exitCode === undefined) {
-          console.warn(
-            `[provider] the ${connectionId} readiness check failed (${probeEnding(error)})`
-          );
+          reportReadinessFailure(connectionId, error);
           return { status: "not_ready", reason: "check_failed" };
         }
         const { stdout, stderr } = ProbeFailure.printedBy(error);

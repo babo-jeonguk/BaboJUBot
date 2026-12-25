@@ -1,4 +1,4 @@
-import { loggedCodes } from "@babojubot/process/test-support";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
@@ -86,5 +86,7 @@ it("reports the run as broken but keeps the record when it could not be stopped"
     stderr: "",
   });
   expect(records).toHaveLength(1);
-  expect(loggedCodes(error.mock.calls)).toEqual(["TREE_LEFT"]);
+  expect(loggedDiagnostics(error.mock.calls)).toEqual([
+    { event: "provider.tree-stop-failed", cause: "TREE_LEFT" },
+  ]);
 });

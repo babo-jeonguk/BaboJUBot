@@ -23,12 +23,6 @@ type OutputProblem =
   | "truncated_output"
   | "missing_output"
   | "incomplete_run";
-const outputProblems: Record<OutputProblem, string> = {
-  unreadable_output: "unreadable output",
-  truncated_output: "reasons cut off",
-  missing_output: "no reasons given",
-  incomplete_run: "the script did not finish",
-};
 
 /** 정리 스크립트가 지우지 못한 까닭. 스크립트의 정해진 값과 직렬화한 이름만 담는다(사람이 읽을 글은 옮기지 않는다). */
 export type CleanupReason = {
@@ -50,37 +44,6 @@ export class ConfigNotCleared extends Error {
     super("configuration not cleared");
     this.reasons = reasons;
   }
-}
-
-function reasonText(reason: CleanupReason): string {
-  switch (reason.reason) {
-    case "unreadable_output":
-    case "truncated_output":
-    case "missing_output":
-    case "incomplete_run":
-      return outputProblems[reason.reason];
-    case "not_checkable":
-    case "unmarked":
-    case "not_regular":
-    case "changed":
-    case "restored":
-    case "kept_aside":
-    case "handle_not_closed":
-      return `${reason.reason} ${JSON.stringify(reason.name)}`;
-  }
-}
-
-export function describeCleanup(reasons: CleanupReason[]): string {
-  return reasons
-    .map((reason) => {
-      let text = reasonText(reason);
-      if (reason.keptAs !== undefined)
-        text += ` as ${JSON.stringify(reason.keptAs)}`;
-      if (reason.keptCode !== undefined) text += ` because ${reason.keptCode}`;
-      if (reason.code !== undefined) text += ` (${reason.code})`;
-      return text;
-    })
-    .join("; ");
 }
 
 function cleanupReason(line: string): CleanupReason | undefined {

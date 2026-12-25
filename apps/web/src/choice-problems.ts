@@ -1,4 +1,5 @@
 import type { ProviderChoice, ProviderSummary } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 // core `checkProviderChoices`와 같은 규칙으로, 서버가 거부할 칸을 보내기 전에 알린다.
 
@@ -68,7 +69,12 @@ export async function refreshChoiceProblem(
 ) {
   const { data, error } = await refetch();
   if (error)
-    console.warn("[settings] could not refresh the provider list", error);
+    diagnostic(
+      "warn",
+      "settings.provider-list-refresh-failed",
+      "could not refresh the provider list",
+      { cause: error }
+    );
   if (data) focusFirstChoiceProblem(data.providers, fields);
 }
 

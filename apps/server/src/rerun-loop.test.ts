@@ -4,6 +4,7 @@ import {
   ownedSpy,
   testFolders,
 } from "@babojubot/process/testing";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeClock, outcomeAfterDrain } from "../test/support.ts";
 import { AsyncCallbackError, RerunLoop, RerunLoops } from "./rerun-loop.ts";
@@ -382,10 +383,12 @@ describe("RerunLoop", () => {
     expect(
       await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => loop.settled()))
     ).toBe("resolved");
-    expect(log.lines()).toEqual([
-      [
-        "[rerun-loop] onError threw while handling a failure; the failure was CHECK_FAILED and onError threw ON_ERROR_FAILED",
-      ],
+    expect(loggedDiagnostics(log.lines())).toEqual([
+      {
+        event: "rerun-loop.on-error-threw",
+        fields: { failure: "CHECK_FAILED" },
+        cause: "ON_ERROR_FAILED",
+      },
     ]);
 
     expect(
@@ -487,13 +490,16 @@ describe("RerunLoop", () => {
     expect(errors).toHaveLength(2);
     expect(errors[0]).toEqual(failureOf(AsyncCallbackError, {}));
     expect(errors[1]).toBe(idleBroken);
-    expect(log.lines()).toEqual([
-      [
-        "[rerun-loop] onError returned a promise (AsyncCallbackError); the failure it was given was CHECK_FAILED",
-      ],
-      [
-        "[rerun-loop] the promise onError returned failed (ON_ERROR_WORK_FAILED)",
-      ],
+    expect(loggedDiagnostics(log.lines())).toEqual([
+      {
+        event: "rerun-loop.on-error-async",
+        fields: { failure: "CHECK_FAILED" },
+        cause: "AsyncCallbackError",
+      },
+      {
+        event: "rerun-loop.on-error-promise-failed",
+        cause: "ON_ERROR_WORK_FAILED",
+      },
     ]);
     expect(unhandled).toEqual([]);
   });
@@ -510,10 +516,12 @@ describe("RerunLoop", () => {
     expect(
       await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => loop.settled()))
     ).toBe("resolved");
-    expect(log.lines()).toEqual([
-      [
-        "[rerun-loop] onError returned a promise (AsyncCallbackError); the failure it was given was CHECK_FAILED",
-      ],
+    expect(loggedDiagnostics(log.lines())).toEqual([
+      {
+        event: "rerun-loop.on-error-async",
+        fields: { failure: "CHECK_FAILED" },
+        cause: "AsyncCallbackError",
+      },
     ]);
     expect(
       await outcomeAfterDrain(owner.step("RERUN_CLOSE", () => loop.close()))
@@ -538,10 +546,12 @@ describe("RerunLoop", () => {
     expect(
       await outcomeAfterDrain(owner.step("RERUN_CLOSE", () => loop.close()))
     ).toBe("resolved");
-    expect(log.lines()).toEqual([
-      [
-        "[rerun-loop] onError threw while handling a failure; the failure was ON_IDLE_FAILED and onError threw ON_ERROR_FAILED",
-      ],
+    expect(loggedDiagnostics(log.lines())).toEqual([
+      {
+        event: "rerun-loop.on-error-threw",
+        fields: { failure: "ON_IDLE_FAILED" },
+        cause: "ON_ERROR_FAILED",
+      },
     ]);
   });
 });
@@ -832,10 +842,12 @@ describe("RerunLoops", () => {
       )
     ).toBe("resolved");
     expect(loops.busy("a")).toBe(false);
-    expect(log.lines()).toEqual([
-      [
-        "[rerun-loop] onError threw while handling a failure; the failure was CHECK_FAILED and onError threw ON_ERROR_FAILED",
-      ],
+    expect(loggedDiagnostics(log.lines())).toEqual([
+      {
+        event: "rerun-loop.on-error-threw",
+        fields: { failure: "CHECK_FAILED" },
+        cause: "ON_ERROR_FAILED",
+      },
     ]);
 
     loops.request("a");

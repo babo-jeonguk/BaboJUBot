@@ -14,7 +14,8 @@ import {
   type Removal,
   type Unverifiable,
 } from "@babojubot/files";
-import { failureCode, unreachable } from "@babojubot/contracts";
+import { unreachable } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 export type LoginPlaceStage = "stand-in" | "run";
 export type LoginPlaceCode =
@@ -193,8 +194,17 @@ export function fileLogin(
             // 자리 표시인지 확인한 뒤 같은 이름에 그 조직의 컨테이너가 둔 파일은 확인한 것이 아니므로 지우지 않는다.
             // 남긴 위치는 폴더 handle의 경로(Linux `/proc/self/fd/…`)가 아니라 조직 폴더 기준으로 적어 handle을 닫은 뒤에도 찾게 한다.
             const warnKept = (kept: Kept) =>
-              console.warn(
-                `[provider] a file put in place of the ${shape.label} login stand-in was kept as ${JSON.stringify(path.join(...loginParts, kept.keptAs))} in the organization folder${kept.because === undefined ? "" : ` (${failureCode(kept.because)})`}`
+              diagnostic(
+                "warn",
+                "login.stand-in-replacement-kept",
+                "a file put in place of a login stand-in was kept in the organization folder",
+                {
+                  fields: {
+                    provider: shape.label,
+                    keptAs: path.join(...loginParts, kept.keptAs),
+                  },
+                  ...(kept.because !== undefined && { cause: kept.because }),
+                }
               );
             let removal: Removal;
             try {
@@ -214,8 +224,11 @@ export function fileLogin(
                 case "missing":
                   break;
                 case "restored":
-                  console.warn(
-                    `[provider] a file put in place of the ${shape.label} login stand-in after it was checked was put back; it is not removed`
+                  diagnostic(
+                    "warn",
+                    "login.stand-in-replacement-restored",
+                    "a file put in place of a login stand-in after it was checked was put back; it is not removed",
+                    { fields: { provider: shape.label } }
                   );
                   break;
                 default: {

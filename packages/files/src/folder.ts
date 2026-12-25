@@ -4,10 +4,10 @@ import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import {
   continueAfterFailure,
-  failureCode,
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts/failure";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 export type Unverifiable = "link" | "not_folder" | "changed";
 export type InFolder<T> =
@@ -198,8 +198,11 @@ async function closeHandles(handles: readonly FileHandle[]): Promise<void> {
       continueAfterFailure(
         () => handle.close(),
         (error) =>
-          console.warn(
-            `[files] a folder handle could not be closed (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "files.folder-handle-close-failed",
+            "a folder handle could not be closed",
+            { cause: error }
           )
       )
     )

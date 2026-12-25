@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { fakeChannelMessageSchema, type NewEvent } from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -432,9 +433,16 @@ describe("notification content", () => {
     const entry = (await outboxOf(org.organizationId)).find(
       (e) => e.id === broken!.id
     )!;
-    expect(warned.mock.calls).toEqual([
-      [expect.stringContaining("(NOTIFICATION_SOURCE_MISSING)")],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "notifications.build-failed",
+        fields: { notificationId: broken!.id },
+        cause: "NOTIFICATION_SOURCE_MISSING",
+      },
     ]);
+    // 원본을 읽으며 난 오류의 글(원본 번호를 담는다)은 로그에 남기지 않는다.
+    expect(JSON.stringify(warned.mock.calls)).not.toContain("알림의 원본");
+    expect(JSON.stringify(warned.mock.calls)).not.toContain(brokenSourceId);
     // 채널에 넘기지 못했어도 전송 시도 하나로 센다(contracts `attempts`).
     expect({
       status: entry.delivery.status,

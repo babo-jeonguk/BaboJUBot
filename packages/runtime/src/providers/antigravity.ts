@@ -17,12 +17,12 @@ import type {
 } from "@babojubot/contracts";
 import {
   continueAfterFailure,
-  failureCode,
   hasErrorCode,
   orIfMissing,
   orIfUnreadable,
   usageAmount,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { providerUsage } from "./usage.ts";
 import { TreeLaunchRefused, type Clock } from "@babojubot/process";
 import {
@@ -35,11 +35,7 @@ import {
 } from "./process.ts";
 import { openAcpConnection } from "./acp-connection.ts";
 import { ProtocolRejection } from "./json-rpc-connection.ts";
-import {
-  clearOwnedConfig,
-  ConfigNotCleared,
-  describeCleanup,
-} from "./antigravity-config.ts";
+import { clearOwnedConfig, ConfigNotCleared } from "./antigravity-config.ts";
 import { readRegularFile } from "./regular-file.ts";
 import type { ContainerSettings } from "./container.ts";
 import {
@@ -170,8 +166,11 @@ export async function cleanupAntigravityWorkspaces(dataDir: string) {
           []
         ),
       (error) =>
-        console.warn(
-          `[provider] the organization folders could not be listed; Antigravity configuration is not cleared at this start (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "antigravity.organizations-unlisted",
+          "the organization folders could not be listed; Antigravity configuration is not cleared at this start",
+          { cause: error }
         )
     )) ?? [];
   for (const org of entries) {
@@ -182,8 +181,17 @@ export async function cleanupAntigravityWorkspaces(dataDir: string) {
     await continueAfterFailure(
       () => clearOwnedConfig(shared),
       (error) =>
-        console.warn(
-          `[provider] the Antigravity configuration of organization ${org.name} could not be cleared; unowned files are kept (${error instanceof ConfigNotCleared ? describeCleanup(error.reasons) : failureCode(error)})`
+        diagnostic(
+          "warn",
+          "antigravity.config-kept",
+          "an organization's Antigravity configuration could not be cleared; unowned files are kept",
+          {
+            fields: {
+              organizationId: org.name,
+              reasons: error instanceof ConfigNotCleared ? error.reasons : [],
+            },
+            cause: error,
+          }
         )
     );
   }
@@ -245,8 +253,11 @@ export function createAntigravityProvider(options: {
       await continueAfterFailure(
         () => probe(["models"], AbortSignal.timeout(probeTimeoutMs)),
         (error) =>
-          console.warn(
-            `[provider] the Antigravity login refresh failed; the next read decides (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "antigravity.login-refresh-failed",
+            "the Antigravity login refresh failed; the next read decides",
+            { cause: error }
           )
       );
     })().finally(() => {
@@ -299,8 +310,11 @@ export function createAntigravityProvider(options: {
           return true;
         },
         (error) =>
-          console.warn(
-            `[provider] the Antigravity login check failed (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "antigravity.login-check-failed",
+            "the Antigravity login check failed",
+            { cause: error }
           )
       );
       if (!checked) return { status: "not_ready", reason: "check_failed" };
@@ -362,8 +376,11 @@ export function createAntigravityProvider(options: {
               runId: request.identity.runId,
             }),
           (error) =>
-            console.warn(
-              `[provider] the isolated run relay refused a grant (${failureCode(error)})`
+            diagnostic(
+              "warn",
+              "provider.relay-grant-refused",
+              "the isolated run relay refused a grant",
+              { fields: { connectionId }, cause: error }
             )
         );
         if (!grant) return failure(relayFailure);
@@ -562,8 +579,11 @@ export function createAntigravityProvider(options: {
         }
       } catch (error) {
         if (!runControl.signal.aborted)
-          console.warn(
-            `[provider] the Antigravity session ended without a result (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "provider.session-without-result",
+            "a session ended without a result",
+            { fields: { provider: "Antigravity" }, cause: error }
           );
       } finally {
         clearTimeout(startup);
@@ -606,9 +626,10 @@ export function createAntigravityProvider(options: {
       // 감독 실행기를 쓸 수 없어 띄우지 않은 거절은 그 이유가 실행 시도의 실패 원인으로 보이도록 넘긴다.
       if (error instanceof TreeLaunchRefused) throw error;
       if (!control.signal.aborted)
-        console.warn(
-          `[provider] the Antigravity run failed (${failureCode(error)})`
-        );
+        diagnostic("warn", "provider.run-failed", "a run failed", {
+          fields: { provider: "Antigravity" },
+          cause: error,
+        });
       return control.signal.aborted
         ? { ...failure(), stopReason: "cancelled", error: null }
         : failure();
