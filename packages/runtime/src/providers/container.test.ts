@@ -145,7 +145,6 @@ vi.mock("@babojubot/process", async (importOriginal) => {
     },
   };
 });
-/** 상한에 닿아 끈 명령은 끈 이유와 트리를 끝낸 신호를 함께 가질 수 있어, 둘 다 남는지 본다. */
 const refusedLaunch = new TreeLaunchRefused({
   code: "FOREIGN_MARKER",
   variable: "X",
@@ -154,6 +153,7 @@ const refusedLaunch = new TreeLaunchRefused({
 const missingDocker = Object.assign(new Error("spawn docker ENOENT"), {
   code: "ENOENT",
 });
+/** 상한에 닿아 끈 명령은 끈 이유와 트리를 끝낸 신호를 함께 가질 수 있어, 둘 다 남는지 본다. */
 const stoppedBySignal = () => ({
   started: true,
   code: null,
