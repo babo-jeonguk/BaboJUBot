@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import net from "node:net";
@@ -867,7 +868,11 @@ describe("a Postgres left by a killed process", () => {
           code: 0,
           signal: null,
         });
-        await recordOwner(dataDir, { pid: gone.pid!, persistent: true });
+        await recordOwner(dataDir, {
+          pid: gone.pid!,
+          persistent: true,
+          handle: endedOwnerHandle(),
+        });
       }
       const refusal = await acquireEmbeddedDatabase(
         owner,
@@ -993,7 +998,11 @@ describe("a Postgres left by a killed process", () => {
       fs.mkdirSync(`${dataDir}.owner`);
       fs.writeFileSync(
         path.join(`${dataDir}.owner`, "1"),
-        JSON.stringify({ pid: gone.pid, persistent: false })
+        JSON.stringify({
+          pid: gone.pid,
+          persistent: false,
+          handle: endedOwnerHandle(),
+        })
       );
     });
     const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
@@ -1093,7 +1102,11 @@ describe("a Postgres left by a killed process", () => {
       code: 0,
       signal: null,
     });
-    await recordOwner(dataDir, { pid: gone.pid!, persistent: true });
+    await recordOwner(dataDir, {
+      pid: gone.pid!,
+      persistent: true,
+      handle: endedOwnerHandle(),
+    });
     const seen: { postgres?: Postgres } = {};
     ownLeftoverStop(async (deadline) => {
       await stopPostgres(
@@ -1343,7 +1356,11 @@ describe("a Postgres left by a killed process", () => {
     await fixture(() => {
       fs.writeFileSync(
         path.join(outside, "1"),
-        JSON.stringify({ pid: gone.pid, persistent: false })
+        JSON.stringify({
+          pid: gone.pid,
+          persistent: false,
+          handle: endedOwnerHandle(),
+        })
       );
     });
     const link = await owner.within(
@@ -1381,9 +1398,17 @@ describe("a Postgres left by a killed process", () => {
 
 const isAlive = processAlive;
 
+/** 끝난 주인이 듣던 자리: 제품이 짓는 이름이고 지금은 아무것도 없다. */
+function endedOwnerHandle() {
+  const id = randomUUID().replaceAll("-", "");
+  return process.platform === "win32"
+    ? `\\\\.\\pipe\\babojubot-owner-${id}`
+    : path.join(os.tmpdir(), `babojubot-owner-${id.slice(0, 16)}.sock`);
+}
+
 async function recordOwner(
   dataDir: string,
-  record: { pid: number; persistent: boolean; handle?: string }
+  record: { pid: number; persistent: boolean; handle: string }
 ) {
   await fixture(async () => {
     const dir = `${dataDir}.owner`;
