@@ -54,15 +54,15 @@ function NetworkPolicySection({ org }: { org: OrganizationDetail }) {
         목록에 없는 곳과 이 컴퓨터·내부망 주소는 연결하지 않습니다. 모델과
         로그인 연결은 따로 열려 있습니다.
       </p>
-      {policy.data ? (
-        <DestinationsEditor
-          orgId={org.id}
-          destinations={policy.data.destinations}
-        />
-      ) : policy.isError ? (
+      {policy.isError ? (
         <LoadError
           what="외부 연결 허용 목록"
           onRetry={() => void policy.refetch()}
+        />
+      ) : policy.data ? (
+        <DestinationsEditor
+          orgId={org.id}
+          destinations={policy.data.destinations}
         />
       ) : (
         <p className="text-sm text-slate-500">불러오는 중…</p>
@@ -71,7 +71,7 @@ function NetworkPolicySection({ org }: { org: OrganizationDetail }) {
   );
 }
 
-/** 저장은 목록 전체를 바꾼다. 그래서 읽은 목록이 있을 때만 그린다. */
+/** 저장은 목록 전체를 바꾼다. 그래서 읽은 목록이 있고 마지막 읽기가 실패하지 않았을 때만 그린다. */
 function DestinationsEditor({
   orgId,
   destinations,

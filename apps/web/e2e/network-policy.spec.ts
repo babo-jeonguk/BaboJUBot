@@ -134,3 +134,56 @@ test("a list that could not be read says so, and opens to changes once it is rea
     destinations: [allowed, { host: "models.example.com", port: 443 }],
   });
 });
+
+// 화면을 띄워 둔 사이 다른 곳에서 목록이 바뀌고 다시 읽기는 실패했다. 옛 목록에 더해 저장하면 그 사이의 변경이 사라진다.
+test("a list that could not be read again closes to changes until it is read", async ({
+  page,
+  owner,
+}) => {
+  const org = await withAllowed(page, "허용 목록 다시 읽기 실패 E2E 조직");
+  const broken = { on: false };
+  const routes = routeWork(owner, page, "the allow list that breaks later");
+  await page.route(
+    `**${org.policy}`,
+    routes.handler((route) =>
+      broken.on && route.request().method() === "GET"
+        ? route.fulfill({ status: 500, json: { error: { code: "internal" } } })
+        : route.continue()
+    )
+  );
+  await page.goto(org.settings);
+  const section = page.getByRole("region", { name: "외부 연결 허용 목록" });
+  await expect(section.getByRole("button", { name: "추가" })).toBeEnabled();
+
+  broken.on = true;
+  const elsewhere = { host: "elsewhere.example.com", port: 443 };
+  const put = await page.request.put(org.policy, {
+    data: { destinations: [allowed, elsewhere] },
+  });
+  expect(put.ok()).toBe(true);
+  // 사용자가 다른 창에 갔다 돌아오면 화면이 목록을 다시 읽는다.
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("visibilitychange"))
+  );
+  const alert = section.getByRole("alert");
+  await expect(alert).toContainText(
+    "외부 연결 허용 목록을 불러오지 못했습니다"
+  );
+  await expect(section.getByRole("button", { name: "추가" })).toHaveCount(0);
+
+  broken.on = false;
+  await alert.getByRole("button", { name: "다시 시도" }).click();
+  await expect(section.getByText("elsewhere.example.com:443")).toBeVisible();
+  await section.getByLabel("이름").fill("models.example.com");
+  await section.getByRole("button", { name: "추가" }).click();
+  await expect(section.getByText("models.example.com:443")).toBeVisible();
+  expect(
+    await readState<{ destinations: unknown[] }>(page.request, org.policy)
+  ).toMatchObject({
+    destinations: [
+      allowed,
+      elsewhere,
+      { host: "models.example.com", port: 443 },
+    ],
+  });
+});
