@@ -2,6 +2,7 @@
 import { createInterface } from "node:readline";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
 import { bind, recording } from "./recording.mjs";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
 const args = process.argv.slice(2),
@@ -33,11 +34,11 @@ const base = JSON.parse(address.slice(address.indexOf("=") + 1)).replace(
 );
 
 async function load() {
-  try {
-    note = await readFile(path.join(codexHome(), id + ".note"), "utf8");
-  } catch {
-    note = "";
-  }
+  note = await orIfMissing(
+    () => readFile(path.join(codexHome(), id + ".note"), "utf8"),
+    hasErrorCode("ENOENT"),
+    ""
+  );
 }
 async function reply(body) {
   const response = await fetch(base + "/messages", {

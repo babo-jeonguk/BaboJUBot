@@ -4,6 +4,7 @@ import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { modelStatus } from "./model-status.ts";
 import {
   answerLate,
   enterFixturePoint,
@@ -226,16 +227,12 @@ async function callModel() {
     url = `${go.settings.baseURL}/chat/completions`;
     headers = { authorization: `Bearer ${go.settings.apiKey}` };
   }
-  return fetch(url, {
-    method: "POST",
-    headers: { ...headers, "content-type": "application/json" },
-    body: JSON.stringify({ model: model?.id }),
-  }).then(
-    async (response) => {
-      await response.arrayBuffer().catch(() => undefined);
-      return response.status;
-    },
-    () => 0
+  return modelStatus(
+    fetch(url, {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ model: model?.id }),
+    })
   );
 }
 // 표준은 줄 끝으로 CRLF도 허용한다.
@@ -499,7 +496,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (dropSession === "middle") {
         res.writeHead(200, { "content-type": "application/json" });
-        res.write('{"data":', () => res.socket?.destroy());
+        res.write('{"data":', (error) =>
+          res.socket?.destroy(error ?? undefined)
+        );
         return;
       }
       if (dropSession !== null)
@@ -640,7 +639,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     json({ data: session });
-  } catch {
+  } catch (error) {
+    console.error("[opencode-simulator] the request failed", error);
     res.writeHead(500).end("{}");
   }
 });

@@ -137,7 +137,7 @@ async function upstream() {
         "content-type": "application/json",
         "content-length": "32",
       });
-      res.write('{"part":', () => res.socket?.destroy());
+      res.write('{"part":', (error) => res.socket?.destroy(error ?? undefined));
       return;
     }
     if (req.url?.startsWith("/base/v1/redirect")) {

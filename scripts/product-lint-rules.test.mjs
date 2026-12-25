@@ -390,7 +390,7 @@ test("product rules reach .tsx files in packages as they reach .ts files", async
   const testTsx = await eslint.calculateConfigForFile(
     "packages/db/src/view.test.tsx"
   );
-  assert.equal(testTsx.rules["product/no-ignored-error"], undefined);
+  assert.equal(testTsx.rules["product/no-io-in-unreadable"], undefined);
 });
 
 const unsafeRules = [
@@ -799,13 +799,14 @@ test("product and test code runs a program synchronously only with a timeout", a
 
 const ignoredErrorRule = ["product/no-ignored-error"];
 
-test("product code does not drop an error without naming it", async () => {
+test("product and test code do not drop an error without naming it", async () => {
   const dropped = {
     "a catch without an error variable": `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch {\n    return undefined;\n  }\n}\n`,
     "an empty catch without an error variable": `export function run(work: () => void) {\n  try {\n    work();\n  } catch {\n    // 실패해도 괜찮다.\n  }\n}\n`,
     "a .catch handler without a parameter": `export const read = (work: Promise<string>) => work.catch(() => "");\n`,
     "a .catch function expression without a parameter": `export const read = (work: Promise<string>) => work.catch(function () {\n  return "";\n});\n`,
     "a .then rejection handler without a parameter": `export const read = (work: Promise<string>) => work.then((text) => text, () => "");\n`,
+    "a handler on a promise other than the one returned": `export function later(work: Promise<string>, other: Promise<string>) {\n  work.catch(() => {});\n  return other;\n}\n`,
     "an underscored catch variable": `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch (_error) {\n    return undefined;\n  }\n}\n`,
     "an underscored .catch parameter": `export const read = (work: Promise<string>) => work.catch((_error: unknown) => "");\n`,
     "an underscored .then rejection parameter": `export const read = (work: Promise<string>) => work.then(undefined, (_error: unknown) => "");\n`,
@@ -817,12 +818,13 @@ test("product code does not drop an error without naming it", async () => {
     "a .catch handler without a parameter": "unnamed",
     "a .catch function expression without a parameter": "unnamed",
     "a .then rejection handler without a parameter": "unnamed",
+    "a handler on a promise other than the one returned": "unnamed",
     "an underscored catch variable": "underscore",
     "an underscored .catch parameter": "underscore",
     "an underscored .then rejection parameter": "underscore",
     "a bracketed .catch handler without a parameter": "unnamed",
   };
-  for (const place of productPlaces)
+  for (const place of [...productPlaces, ...testPlaces])
     for (const [shape, code] of Object.entries(dropped))
       assert.deepEqual(
         await idsOf(code, place, ignoredErrorRule),
@@ -830,6 +832,8 @@ test("product code does not drop an error without naming it", async () => {
         `${place}: ${shape}`
       );
   const kept = [
+    // 받은 약속을 그대로 돌려주면 오류도 부른 쪽에 그대로 간다.
+    `export function later(work: Promise<string>) {\n  work.catch(() => {});\n  return work;\n}\n`,
     `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch (error) {\n    if (error instanceof SyntaxError) return undefined;\n    throw error;\n  }\n}\n`,
     `export const read = (work: Promise<string>) =>\n  work.catch((error: unknown) => {\n    console.warn("read failed", error);\n    return "";\n  });\n`,
     `export const read = (work: Promise<string>) =>\n  work.then(\n    (text) => text,\n    (error: unknown) => {\n      throw new Error("read failed", { cause: error });\n    }\n  );\n`,
@@ -839,15 +843,8 @@ test("product code does not drop an error without naming it", async () => {
     `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch (_error) {\n    throw new Error("unreadable", { cause: _error });\n  }\n}\n`,
     `import { orIfUnreadable, settled } from "@babojubot/contracts";\nexport const read = (text: string) => orIfUnreadable((): unknown => JSON.parse(text), undefined);\nexport const wait = (work: Promise<string>) => settled(work);\nexport const trim = (work: Promise<string>) => work.then((text) => text.trim());\n`,
   ];
-  for (const place of productPlaces)
+  for (const place of [...productPlaces, ...testPlaces])
     for (const code of kept)
-      assert.deepEqual(
-        await lint(code, place, ignoredErrorRule),
-        [],
-        `${place}: ${code}`
-      );
-  for (const place of testPlaces)
-    for (const code of Object.values(dropped))
       assert.deepEqual(
         await lint(code, place, ignoredErrorRule),
         [],
@@ -1058,7 +1055,7 @@ test("orIfUnreadable is told by the file it comes from, not by how the path is s
     );
 });
 
-test("product code does not drop the error an error listener or an error-first callback receives", async () => {
+test("product and test code do not drop the error an error listener or an error-first callback receives", async () => {
   const dropped = {
     "an error listener without a parameter": `export const watch = (socket) => socket.on("error", () => socket.destroy());\n`,
     "an empty once error listener": `export const watch = (socket) => socket.once("error", () => {});\n`,
@@ -1083,7 +1080,7 @@ test("product code does not drop the error an error listener or an error-first c
     "a pipeline callback without a parameter": "unnamed",
     "a stream end callback without a parameter": "unnamed",
   };
-  for (const place of productPlaces)
+  for (const place of [...productPlaces, ...testPlaces])
     for (const [shape, code] of Object.entries(dropped))
       assert.deepEqual(
         await idsOf(code, place, ignoredErrorRule),
@@ -1101,15 +1098,8 @@ test("product code does not drop the error an error listener or an error-first c
     `export const start = (server, ready) => server.listen(0, "127.0.0.1", () => ready());\n`,
     `export const close = (db) => db.close();\n`,
   ];
-  for (const place of productPlaces)
+  for (const place of [...productPlaces, ...testPlaces])
     for (const code of kept)
-      assert.deepEqual(
-        await lint(code, place, ignoredErrorRule),
-        [],
-        `${place}: ${code}`
-      );
-  for (const place of testPlaces)
-    for (const code of Object.values(dropped))
       assert.deepEqual(
         await lint(code, place, ignoredErrorRule),
         [],

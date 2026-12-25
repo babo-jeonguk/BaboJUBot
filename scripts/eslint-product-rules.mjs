@@ -236,6 +236,25 @@ function droppedError(context, fn) {
   return param.name.startsWith("_") ? "underscore" : "unused";
 }
 
+/** 약속에 처리기만 붙이고 같은 약속을 돌려주는 함수(`p.catch(() => {}); return p;`): 오류는 받은 쪽에 그대로 간다. */
+function returnsSamePromise(node) {
+  const promise = node.callee.object;
+  const statement = node.parent;
+  if (
+    promise.type !== "Identifier" ||
+    statement.type !== "ExpressionStatement" ||
+    statement.parent.type !== "BlockStatement"
+  )
+    return false;
+  const { body } = statement.parent;
+  const next = body[body.indexOf(statement) + 1];
+  return (
+    next?.type === "ReturnStatement" &&
+    next.argument?.type === "Identifier" &&
+    next.argument.name === promise.name
+  );
+}
+
 const listenerMethods = new Set([
   "on",
   "once",
@@ -299,8 +318,10 @@ const noIgnoredError = {
           (node.callee.type === "Identifier" ? node.callee.name : undefined);
         const position = handlerPositions.get(method);
         let handler;
-        if (position !== undefined) handler = node.arguments[position];
-        else if (
+        if (position !== undefined) {
+          if (returnsSamePromise(node)) return;
+          handler = node.arguments[position];
+        } else if (
           listenerMethods.has(method) &&
           node.arguments[0]?.type === "Literal" &&
           node.arguments[0].value === "error"
@@ -736,6 +757,8 @@ export const processNonLaunchers = [
   "probeEnvironment",
   "reportedPid",
   "armSwap",
+  "swapRaceRounds",
+  "SwapRaceFailure",
   "swapAfter",
   "callArming",
   "callAttribution",

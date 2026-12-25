@@ -441,6 +441,16 @@ export default defineConfig([
     },
   },
   {
+    // 오류를 버린 시험 도구는 일어나지 않은 장면을 일어난 것으로 보이게 한다.
+    files: [
+      ...testFiles,
+      `**/test-fixtures/**/*.${codeFormats}`,
+      `scripts/fixtures/**/*.${codeFormats}`,
+    ],
+    plugins: { product: productRules },
+    rules: { "product/no-ignored-error": "error" },
+  },
+  {
     // 가짜 프로그램(test-fixtures)은 시험 파일이 아니지만, 시험과 맞추는 쪽이라 같은 금지를 받는다.
     files: [
       ...testFiles,

@@ -38,6 +38,7 @@ import {
   attemptAll,
   combinedFailure,
   hasErrorCode,
+  isDisconnect,
   orIfMissing,
 } from "@babojubot/contracts";
 import {
@@ -93,6 +94,11 @@ declare module "@babojubot/process/test-support" {
     /** 끊긴 연결의 트랜잭션 작업 거절을 받는 단계. */
     CUT_CONNECTION_WORK: Record<string, never>;
   }
+}
+
+/** 끝난 자식에 쓴 것(끊김)은 예상한 끝이다. 자식의 결과는 종료 코드로 본다. */
+function onlyDisconnect(error: Error) {
+  if (!isDisconnect(error)) throw error;
 }
 
 /** 놓기 전까지 그 단계는 끝나지 않는다. `stop`은 `target` 폴더의 다음 `pg_ctl stop` 호출, `remove`는 그 폴더의 다음 지우기다. */
@@ -456,19 +462,19 @@ describe("embedded Postgres lifetime", () => {
   it.each([
     {
       when: "before the database is closed",
-      connect: `const client = new pg.Client({ connectionString: handle.url }); client.on("error", () => {}); await client.connect();`,
+      connect: `const client = new pg.Client({ connectionString: handle.url }); client.on("error", (error) => console.error("[child] the connection ended:", error.message)); await client.connect();`,
       close: `reached();`,
       stage: "open",
     },
     {
       when: "while the database waits for a connection never returned to the pool",
-      connect: `const client = await handle.db.$client.connect(); client.on("error", () => {});`,
+      connect: `const client = await handle.db.$client.connect(); client.on("error", (error) => console.error("[child] the connection ended:", error.message));`,
       close: `const { end } = handle.db.$client; handle.db.$client.end = function () { const ending = end.call(this); reached(); return ending; }; void handle.close();`,
       stage: "closing connections",
     },
     {
       when: "while Postgres is still stopping",
-      connect: `const client = new pg.Client({ connectionString: handle.url }); client.on("error", () => {}); await client.connect();`,
+      connect: `const client = new pg.Client({ connectionString: handle.url }); client.on("error", (error) => console.error("[child] the connection ended:", error.message)); await client.connect();`,
       close: `const { spawn } = childProcess; childProcess.spawn = (file, args, ...rest) => { const started = spawn(file, args, ...rest); if (args[0] === "stop") reached(); return started; }; syncBuiltinESMExports(); void handle.close();`,
       stage: "stopping Postgres (fast)",
     },
@@ -507,7 +513,7 @@ describe("embedded Postgres lifetime", () => {
           stdio: ["pipe", "pipe", "inherit"],
         })
       );
-      child.stdin!.on("error", () => {});
+      child.stdin!.on("error", onlyDisconnect);
       const exitObs = owner.observe(exitOf(child), "the child's exit");
       const lines = lineReader(owner, child);
       // 자식이 연결을 쥐고 기다리는 동안이라 둘 다 돈다. 그때 신원을 잡는다.
@@ -902,14 +908,12 @@ describe("a Postgres left by a killed process", () => {
     const postgres = await postmasterIdentity(dataDir);
     seen.postgres = postgres;
     const postmaster = postgres.pid;
-    // 시험 끝까지 쥐는 연결(`testConnection`). 정리는 그 소켓을 끊고 끝을 확인한다. Postgres가 정지를 시작하며 이 연결을 끊는 것은
-    // 이 시험의 대상이 아니라 오류 이벤트는 받기만 한다.
+    // 시험 끝까지 쥐는 연결(`testConnection`). 정리는 그 소켓을 끊고 끝을 확인한다.
     const connection = owner.acquire(
       () => testConnection(clusterUrl(Number(held.line), "postgres")),
       (opened, deadline) => closingConnection(opened, deadline),
       "the test's Postgres connection"
     );
-    connection.client.on("error", () => {});
     // 연결과 첫 질의는 한 상한 안에서 끝난다.
     const { rows } = await owner.step("DATABASE_QUERY", async () => {
       await connection.client.connect();
@@ -1131,7 +1135,7 @@ describe("a Postgres left by a killed process", () => {
           stdio: ["pipe", "pipe", "inherit"],
         })
       );
-      child.stdin!.on("error", () => {});
+      child.stdin!.on("error", onlyDisconnect);
       return {
         child,
         exit: owner.observe(exitOf(child), "the child's exit"),
@@ -1198,7 +1202,7 @@ describe("a Postgres left by a killed process", () => {
         stdio: ["pipe", "pipe", "inherit"],
       })
     );
-    child.stdin!.on("error", () => {});
+    child.stdin!.on("error", onlyDisconnect);
     const childExitObs = owner.observe(exitOf(child), "the child's exit");
     // Node는 SIGQUIT를 무시하므로 기본 동작으로 끝나는 프로세스를 쓴다.
     const unrelated = owner.ownChild(() =>
