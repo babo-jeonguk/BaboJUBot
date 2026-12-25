@@ -12,9 +12,10 @@ import {
 import { createServer } from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { hasErrorCode } from "@babojubot/contracts";
+import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { runCommand } from "./bounded-command.ts";
 import { failureOf } from "./failure-of-support.ts";
+import { listenAttempt } from "./listen-attempt.ts";
 import { OutputLines, lineMatching } from "./ready-line-support.ts";
 import { testFolders } from "./test-folders.ts";
 import {
@@ -61,7 +62,7 @@ const answer = (work: () => Promise<unknown>, ...codes: string[]) =>
       }
     )
   );
-/** 프로그램 하나의 끝. 그 프로그램이 없으면 `absent`. */
+/** 프로그램 하나의 끝을 글로. 그 프로그램이 없으면 `no such command`다. */
 const ended = (command: string, args: string[]) =>
   owner.step(
     "NEED_BEHAVIOUR",
@@ -70,205 +71,301 @@ const ended = (command: string, args: string[]) =>
         limitMs: stageTierMs.step,
         maxOutputBytes: 4096,
         signal,
-      }).catch((error: unknown) => {
-        if (hasErrorCode("ENOENT")(error)) return "absent" as const;
-        throw error;
-      }),
-    { cancel: { endMs: stageTierMs.step } }
-  );
-const node = (script: string) => ended(process.execPath, ["-e", script]);
-
-/** 동작마다 실제로 해 본 결과. OS의 이름은 보지 않는다. */
-const performed = {
-  "file-path-socket": async () => {
-    const file = path.join(await folder(), "s");
-    const server = createServer();
-    return owner.step("NEED_BEHAVIOUR", async () => {
-      const listening = await new Promise<boolean>((resolve, reject) => {
-        server.once("error", (error) =>
-          hasErrorCode("EACCES")(error) ? resolve(false) : reject(error)
-        );
-        server.listen(file, () => resolve(true));
-      });
-      if (!listening) return false;
-      const isSocket = (await lstat(file)).isSocket();
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve()))
-      );
-      return isSocket;
-    });
-  },
-  fifo: async () => {
-    const file = path.join(await folder(), "fifo");
-    await ended("mkfifo", [file]);
-    return done(() =>
-      lstat(file).then(
-        (entry) => entry.isFIFO(),
+      }).then(
+        (end) =>
+          [end.signal ?? `exit ${end.code}`, end.stdout, end.stderr]
+            .map((text) => text.trim())
+            .filter((text) => text !== "")
+            .join(" | "),
         (error: unknown) => {
-          if (hasErrorCode("ENOENT")(error)) return false;
+          if (hasErrorCode("ENOENT")(error)) return noCommand;
           throw error;
         }
-      )
-    );
-  },
-  procfs: async () => {
-    const file = `/proc/${process.pid}/stat`;
-    return (await answer(() => readFile(file), "ENOENT")) === "done";
-  },
-  "signal-handling": async () => {
-    const child = owner.ownChild(() =>
-      spawn(
-        process.execPath,
-        [
-          "-e",
-          `process.on("SIGTERM", () => process.exit(7)); console.log("ready"); setInterval(() => {}, 1000);`,
-        ],
-        { stdio: ["ignore", "pipe", "ignore"] }
-      )
-    );
-    const lines = new OutputLines(child);
-    await owner.wait(
-      owner.observe(lines, "line", { until: lineMatching("ready") }),
-      "NEED_CHILD_READY",
-      { unless: owner.observe(lines, "end") }
-    );
-    const exit = owner.observe(child, "exit");
-    child.kill("SIGTERM");
-    const [code] = await owner.wait(exit, "NEED_CHILD_EXIT");
-    return code === 7;
-  },
-  "end-by-signal": async () => {
-    const end = await node(
-      `process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);`
-    );
-    return end !== "absent" && end.signal === "SIGTERM";
-  },
-  "process-groups": async () => {
-    const child = owner.ownChild(() =>
-      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-        detached: true,
-        stdio: "ignore",
-      })
-    );
-    const asked = await answer(
-      async () => process.kill(-child.pid!, 0),
-      "ESRCH"
-    );
-    return asked === "done";
-  },
-  "process-listing-commands": async () => {
-    const asked = await ended("ps", ["-o", "pid=", "-p", String(process.pid)]);
-    const found = await ended("pgrep", ["-f", "."]);
-    return (
-      asked !== "absent" &&
-      asked.stdout.trim() === String(process.pid) &&
-      found !== "absent" &&
-      found.code === 0
-    );
-  },
-  "posix-open-errors": async () => {
-    const root = await folder();
-    const [a, b, file] = ["a", "b", "file"].map((name) =>
-      path.join(root, name)
-    ) as [string, string, string];
-    await done(async () => {
-      await writeFile(file, "x");
-      // 정션은 Windows에서 권한 없이 만든다. 다른 OS는 종류를 보지 않는다.
-      await symlink(b, a, "junction");
-      await symlink(a, b, "junction");
-    });
-    const refusals = ["ELOOP", "ENOTDIR", "ENOENT", "UNKNOWN"];
-    const [loop, notFolder] = [
-      await answer(() => readFile(path.join(a, "x")), ...refusals),
-      await answer(() => readFile(path.join(file, "x")), ...refusals),
-    ];
-    return loop === "ELOOP" && notFolder === "ENOTDIR";
-  },
-  "replacing-an-open-file": async () => {
-    const root = await folder();
-    const [place, other] = [path.join(root, "a"), path.join(root, "b")];
-    await done(async () => {
-      await writeFile(place, "old");
-      await writeFile(other, "new");
-    });
-    const handle = await owner.within(
-      owner.acquire(
-        () => open(place),
-        (opened, deadline) => deadline.within(opened.close(), "NEED_BEHAVIOUR"),
-        "the open file"
       ),
-      "NEED_BEHAVIOUR"
+    { cancel: { endMs: stageTierMs.step } }
+  );
+const noCommand = "no such command";
+const node = (script: string) => ended(process.execPath, ["-e", script]);
+
+/** 동작 하나를 실제로 해 본 것. OS의 이름은 보지 않는다. */
+type Witness = {
+  /** 이 동작이 있을 때 보는 것. */
+  has: string;
+  /** 이 동작이 없는 OS에서 본다고 아는 것. */
+  lacks: readonly string[];
+  seen: () => Promise<string>;
+};
+
+/** 있을 때도 없을 때도 보지 않는 것을 봤다. 준비나 관찰이 실패한 것이라 없다는 답으로 읽지 않는다. */
+class BehaviourUnclear extends Error {
+  override readonly name = "BehaviourUnclear";
+  readonly seen: string;
+  constructor(seen: string, { has, lacks }: Omit<Witness, "seen">) {
+    super(
+      `saw ${JSON.stringify(seen)}; with the behaviour it is ${JSON.stringify(has)}, without it ${JSON.stringify(lacks)}`
     );
-    const replaced = await answer(
-      () => rename(other, place),
-      "EPERM",
-      "EACCES",
-      "EBUSY"
-    );
-    await owner.end(handle);
-    return replaced === "done";
+    this.seen = seen;
+  }
+}
+function present(seen: string, known: Omit<Witness, "seen">): boolean {
+  if (seen === known.has) return true;
+  if (known.lacks.includes(seen)) return false;
+  throw new BehaviourUnclear(seen, known);
+}
+
+const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
+  "file-path-socket": {
+    has: "socket",
+    lacks: ["EACCES"],
+    seen: async () => {
+      const file = path.join(await folder(), "s");
+      const { refused } = await owner.within(
+        owner.acquire(
+          async () => {
+            const server = createServer();
+            const attempt = listenAttempt(server, () => server.listen(file));
+            const refused = await orIfMissing(
+              () => attempt.then(() => undefined),
+              hasErrorCode("EACCES"),
+              "EACCES" as const
+            );
+            return { server, refused };
+          },
+          ({ server, refused }, deadline) =>
+            refused === undefined
+              ? deadline.within(
+                  new Promise<void>((resolve, reject) =>
+                    server.close((error) => (error ? reject(error) : resolve()))
+                  ),
+                  "NEED_BEHAVIOUR"
+                )
+              : Promise.resolve(),
+          "the socket's server"
+        ),
+        "NEED_BEHAVIOUR"
+      );
+      if (refused !== undefined) return refused;
+      return (await done(() => lstat(file))).isSocket()
+        ? "socket"
+        : "not a socket";
+    },
   },
-  "no-follow-open": async () => {
-    if (constants.O_NOFOLLOW === undefined) return false;
-    const root = await folder();
-    const link = path.join(root, "link");
-    await done(async () => {
-      await writeFile(path.join(root, "file"), "x");
-      await symlink("file", link);
-    });
-    const refused = await answer(
-      async () =>
-        (await open(link, constants.O_RDONLY | constants.O_NOFOLLOW)).close(),
-      "ELOOP"
-    );
-    return refused === "ELOOP";
+  // Windows에 깐 Git의 mkfifo는 성공했다고 답하고 그 도구들만 아는 흉내 파일을 만든다.
+  fifo: {
+    has: "a FIFO",
+    lacks: [noCommand, "made, but not a FIFO"],
+    seen: async () => {
+      const file = path.join(await folder(), "fifo");
+      const made = await ended("mkfifo", [file]);
+      if (made !== "exit 0") return made;
+      const entry = await done(() =>
+        orIfMissing(() => lstat(file), hasErrorCode("ENOENT"), undefined)
+      );
+      return entry?.isFIFO() ? "a FIFO" : "made, but not a FIFO";
+    },
   },
-  "posix-shell": async () => {
-    const end = await ended("/bin/sh", ["-c", "exit 7"]);
-    return end !== "absent" && end.code === 7;
+  procfs: {
+    has: "done",
+    lacks: ["ENOENT"],
+    seen: () => answer(() => readFile(`/proc/${process.pid}/stat`), "ENOENT"),
   },
-  "execute-permission": async () => {
-    const file = path.join(await folder(), "program");
-    await done(() => writeFile(file, "#!/bin/sh\n", { mode: 0o600 }));
-    const refused = await answer(
-      () =>
-        runCommand(file, [], {
-          limitMs: stageTierMs.step,
-          maxOutputBytes: 4096,
-        }),
-      "EACCES",
-      "ENOENT",
-      "UNKNOWN",
-      "EFTYPE"
-    );
-    return refused === "EACCES";
+  // Windows에서 신호는 받은 프로그램을 곧바로 끝낸다.
+  "signal-handling": {
+    has: "exit 7",
+    lacks: ["SIGTERM"],
+    seen: async () => {
+      const child = owner.ownChild(() =>
+        spawn(
+          process.execPath,
+          [
+            "-e",
+            `process.on("SIGTERM", () => process.exit(7)); console.log("ready"); setInterval(() => {}, 1000);`,
+          ],
+          { stdio: ["ignore", "pipe", "ignore"] }
+        )
+      );
+      const lines = new OutputLines(child);
+      await owner.wait(
+        owner.observe(lines, "line", { until: lineMatching("ready") }),
+        "NEED_CHILD_READY",
+        { unless: owner.observe(lines, "end") }
+      );
+      const exit = owner.observe(child, "exit");
+      child.kill("SIGTERM");
+      const [code, signal] = await owner.wait(exit, "NEED_CHILD_EXIT");
+      return String(signal ?? `exit ${code}`);
+    },
+  },
+  // Windows에서 자기를 끝낸 프로그램은 신호 없이 1로 끝난 것으로 보인다. 다른 실패로 1이 되면 오류 출력이 있다.
+  "end-by-signal": {
+    has: "SIGTERM",
+    lacks: ["exit 1"],
+    seen: () =>
+      node(
+        `process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);`
+      ),
+  },
+  "process-groups": {
+    has: "done",
+    lacks: ["ESRCH"],
+    seen: async () => {
+      const child = owner.ownChild(() =>
+        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+          detached: true,
+          stdio: "ignore",
+        })
+      );
+      return answer(async () => process.kill(-child.pid!, 0), "ESRCH");
+    },
+  },
+  "process-listing-commands": {
+    has: "both answer",
+    lacks: [noCommand],
+    seen: async () => {
+      const pid = String(process.pid);
+      const asked = await ended("ps", ["-o", "pid=", "-p", pid]);
+      const found = await ended("pgrep", ["-f", "."]);
+      if ([asked, found].includes(noCommand)) return noCommand;
+      return asked === `exit 0 | ${pid}` && found.startsWith("exit 0 | ")
+        ? "both answer"
+        : `ps: ${asked}; pgrep: ${found}`;
+    },
+  },
+  "posix-open-errors": {
+    has: "ENOTDIR, ELOOP",
+    lacks: ["ENOENT"],
+    seen: async () => {
+      const root = await folder();
+      const [a, b, file] = ["a", "b", "file"].map((name) =>
+        path.join(root, name)
+      ) as [string, string, string];
+      await done(() => writeFile(file, "x"));
+      const notFolder = await answer(
+        () => readFile(path.join(file, "x")),
+        "ENOTDIR",
+        "ENOENT"
+      );
+      if (notFolder !== "ENOTDIR") return notFolder;
+      await done(async () => {
+        await symlink(b, a);
+        await symlink(a, b);
+      });
+      return `ENOTDIR, ${await answer(() => readFile(path.join(a, "x")), "ELOOP")}`;
+    },
+  },
+  "replacing-an-open-file": {
+    has: "done",
+    lacks: ["EPERM", "EBUSY"],
+    seen: async () => {
+      const root = await folder();
+      const [place, other] = [path.join(root, "a"), path.join(root, "b")];
+      await done(async () => {
+        await writeFile(place, "old");
+        await writeFile(other, "new");
+      });
+      const handle = await owner.within(
+        owner.acquire(
+          () => open(place),
+          (opened, deadline) =>
+            deadline.within(opened.close(), "NEED_BEHAVIOUR"),
+          "the open file"
+        ),
+        "NEED_BEHAVIOUR"
+      );
+      const replaced = await answer(
+        () => rename(other, place),
+        "EPERM",
+        "EBUSY"
+      );
+      await owner.end(handle);
+      return replaced;
+    },
+  },
+  "no-follow-open": {
+    has: "ELOOP",
+    lacks: ["no O_NOFOLLOW"],
+    seen: async () => {
+      if (constants.O_NOFOLLOW === undefined) return "no O_NOFOLLOW";
+      const root = await folder();
+      const link = path.join(root, "link");
+      await done(async () => {
+        await writeFile(path.join(root, "file"), "x");
+        await symlink("file", link);
+      });
+      return answer(
+        async () =>
+          (await open(link, constants.O_RDONLY | constants.O_NOFOLLOW)).close(),
+        "ELOOP"
+      );
+    },
+  },
+  "posix-shell": {
+    has: "exit 7",
+    lacks: [noCommand],
+    seen: () => ended("/bin/sh", ["-c", "exit 7"]),
+  },
+  "execute-permission": {
+    has: "EACCES",
+    lacks: ["ENOENT"],
+    seen: async () => {
+      const file = path.join(await folder(), "program");
+      await done(() => writeFile(file, "#!/bin/sh\n", { mode: 0o600 }));
+      return answer(
+        () =>
+          runCommand(file, [], {
+            limitMs: stageTierMs.step,
+            maxOutputBytes: 4096,
+          }),
+        "EACCES",
+        "ENOENT"
+      );
+    },
   },
   // Windows의 Node는 번호 0~2를 닫지 않고 닫았다고 답한다(libuv `fs__close`).
-  "closing-standard-input": async () => {
-    const end = await node(
-      `const fs = require("node:fs"); fs.closeSync(0); try { fs.fstatSync(0); console.log("open"); } catch (error) { console.log(error.code); }`
-    );
-    return end !== "absent" && end.stdout.trim() === "EBADF";
+  "closing-standard-input": {
+    has: "exit 0 | EBADF",
+    lacks: ["exit 0 | open"],
+    seen: () =>
+      node(
+        `const fs = require("node:fs"); fs.closeSync(0); try { fs.fstatSync(0); console.log("open"); } catch (error) { console.log(error.code); }`
+      ),
   },
-  "quotes-in-file-names": async () => {
-    const root = await folder();
-    const name = 'a"b\tc\nd';
-    const written = await answer(
-      () => writeFile(path.join(root, name), "x"),
-      "ENOENT",
-      "EINVAL"
-    );
-    if (written !== "done") return false;
-    return (await done(() => readdir(root))).includes(name);
+  "quotes-in-file-names": {
+    has: "listed",
+    lacks: ["ENOENT"],
+    seen: async () => {
+      const root = await folder();
+      const name = 'a"b\tc\nd';
+      const written = await answer(
+        () => writeFile(path.join(root, name), "x"),
+        "ENOENT"
+      );
+      if (written !== "done") return written;
+      const names = await done(() => readdir(root));
+      return names.includes(name) ? "listed" : JSON.stringify(names);
+    },
   },
-} satisfies Record<(typeof osBehaviourNames)[number], () => Promise<boolean>>;
+};
 
 it.each(osBehaviourNames)(
   "this system has %s exactly when the table says so",
   async (name) => {
-    expect(await performed[name]()).toBe(!missingOn(name, testSystem()));
+    const { seen, ...known } = witnesses[name];
+    expect(present(await seen(), known)).toBe(!missingOn(name, testSystem()));
   }
 );
+
+it("does not take a witness that saw something else for a missing behaviour", () => {
+  const known = { has: "exit 7", lacks: [noCommand] };
+  expect([present("exit 7", known), present(noCommand, known)]).toEqual([
+    true,
+    false,
+  ]);
+  for (const seen of ["exit 1 | out of memory", "SIGKILL", ""])
+    expect(() => present(seen, known)).toThrow(
+      failureOf(BehaviourUnclear, { seen })
+    );
+});
 
 describe("judging a reported skip", () => {
   const record = (need: string, system: string, detail?: string) => ({
