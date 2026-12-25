@@ -21,6 +21,7 @@ import {
   treeRunEndMs,
   treeStopMs,
   trialLimitMs,
+  type StartUnknown,
 } from "./supervised.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { manualClock, reportedPid } from "./test-support.ts";
@@ -314,7 +315,7 @@ describe("launchTree", () => {
         "LAUNCH_TREE_STARTED"
       )
     ).toMatchObject({
-      kind: "failed",
+      kind: "not-started",
       error: failureOf(SpawnStartFailure, { code: "ENOENT" }),
     });
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
@@ -569,6 +570,17 @@ describe("launchTree without a supervisor", () => {
     owner.own((deadline) => held.end(deadline), "the shell holder");
     return `${quote(process.execPath)} ${quote(file)}`;
   }
+  /** 시작을 알리지 못한 시험 실행: 띄웠는지 모르므로 끄기도 끝을 확인하지 못한다. 약속을 어긴 까닭은 양쪽에 남는다. */
+  const startUnknown = (start: StartUnknown): SupervisorProblem => ({
+    code: "TRIAL_STOP_FAILED",
+    after: { stage: "START_UNKNOWN", start },
+    stop: {
+      code: "TREE_END_UNCONFIRMED",
+      ...(start.code === "PROTOCOL_BROKEN" && {
+        protocolBreak: start.protocol,
+      }),
+    },
+  });
   const tryPrepare = (file: string) =>
     separately(`import { launchTree, prepareSupervisor } from ${launchModule};
        console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(file)} })));`);
@@ -583,17 +595,16 @@ describe("launchTree without a supervisor", () => {
       });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(
-        notPrepared({
-          code: "TRIAL_NOT_STARTED",
-          start: {
+        notPrepared(
+          startUnknown({
             code: "PROTOCOL_BROKEN",
             protocol: {
               code: "OUT_OF_PHASE",
               phase: "starting",
               message: "exit 7",
             },
-          },
-        })
+          })
+        )
       );
     }
   );
@@ -721,13 +732,10 @@ describe("launchTree without a supervisor", () => {
          console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(other)} })));
          ${tryLaunch}`
       );
-      const problem: SupervisorProblem = {
-        code: "TRIAL_NOT_STARTED",
-        start: {
-          code: "PROTOCOL_BROKEN",
-          protocol: { code: "OTHER_PROTOCOL", protocol: 99 },
-        },
-      };
+      const problem = startUnknown({
+        code: "PROTOCOL_BROKEN",
+        protocol: { code: "OTHER_PROTOCOL", protocol: 99 },
+      });
       expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
       expect(JSON.parse(launched!)).toEqual(unavailable(problem));
     }
@@ -746,16 +754,16 @@ describe("launchTree without a supervisor", () => {
          console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(old)} })));
          ${tryLaunch}`
       );
-      const problem: SupervisorProblem = {
-        code: "TRIAL_NOT_STARTED",
-        start: { code: "PROTOCOL_BROKEN", protocol: { code: "NO_START" } },
-      };
+      const problem = startUnknown({
+        code: "PROTOCOL_BROKEN",
+        protocol: { code: "NO_START" },
+      });
       expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
       expect(JSON.parse(launched!)).toEqual(unavailable(problem));
     }
   );
 
-  // 시작하지 못한 시험 실행은 그 까닭(틀 위반·UTF-8 아님·보고 없는 끝)을 남긴다.
+  // 시작을 알리지 못한 시험 실행은 그 까닭(틀 위반·UTF-8 아님)을 남긴다.
   it.skipIf(windows).each([
     {
       script: `printf '05:hello,' >&3\nexec cat <&3 >/dev/null`,
@@ -771,14 +779,24 @@ describe("launchTree without a supervisor", () => {
         protocol: { code: "MALFORMED", malformed: "NOT_UTF8" },
       },
     },
-    { script: "exit 0", start: { code: "SUPERVISOR_ENDED" } },
   ] as const)(
-    "names why a trial did not start: $start.code",
+    "names why a trial's start is unknown: $start.code",
     async ({ script, start }) => {
       const file = await fakeSupervisor(unique("unstarted"), script);
       const [prepared] = tryPrepare(file);
+      expect(JSON.parse(prepared!)).toEqual(notPrepared(startUnknown(start)));
+    }
+  );
+
+  it.skipIf(windows)(
+    "names a trial whose supervisor ended before it reported",
+    async () => {
+      const file = await answeringSupervisor("wordless-supervisor", {
+        answers: [],
+      });
+      const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(
-        notPrepared({ code: "TRIAL_NOT_STARTED", start })
+        notPrepared(startUnknown({ code: "SUPERVISOR_ENDED" }))
       );
     }
   );

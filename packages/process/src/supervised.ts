@@ -35,17 +35,34 @@ export type ProtocolBreak =
   | { code: "UNKNOWN_MESSAGE"; message: string } // 읽을 수 없는 메시지(모르는 이유의 답 포함)
   | { code: "OUT_OF_PHASE"; phase: string; message: string };
 
-/** 시작하지 못한 까닭. `NOT_STARTED`는 프로그램이, 나머지는 실행기가 시작하지 못했다. */
-export type StartFailure =
+/** 프로그램을 띄우지 않았음이 확인된 까닭. `NOT_STARTED`는 프로그램이, 나머지는 실행기가 시작하지 못했다. */
+export type NotStarted =
   | { code: "NOT_STARTED"; errno: string }
   | { code: "SUPERVISOR_SPAWN_FAILED"; failure: string } // 띄우기 오류의 code나 class 이름
-  | { code: "SUPERVISOR_FAILED" } // 실행기가 `failed:`로 답했다
+  | { code: "SUPERVISOR_FAILED" }; // 실행기가 `failed:`로 답했다
+
+/** 프로그램을 띄웠는지 모르는 까닭. */
+export type StartUnknown =
   | { code: "SUPERVISOR_ENDED" } // 보고 없이 끝났다
   | { code: "PROTOCOL_BROKEN"; protocol: ProtocolBreak };
 
+export type StartFailure = NotStarted | StartUnknown;
+
+/** `start-unknown`이면 프로그램이 남았을 수 있어 `stop()`이 거절한다. */
 export type TreeStart =
   | { kind: "running" }
-  | { kind: "failed"; reason: string; error?: unknown; failure: StartFailure };
+  | {
+      kind: "not-started";
+      reason: string;
+      error?: unknown;
+      failure: NotStarted;
+    }
+  | {
+      kind: "start-unknown";
+      reason: string;
+      error?: undefined;
+      failure: StartUnknown;
+    };
 
 export type TreeExit = { code: number | null; signal: NodeJS.Signals | null };
 
@@ -143,7 +160,7 @@ export type LaunchedTree<In = Writable | null, Out = Readable | null> = {
    * Windows 값은 정수 안전 범위를 넘어 숫자 문자열로 둔다.
    */
   supervisorStart: Promise<string | undefined>;
-  /** 대표가 끝났다. 시작하지 못했어도 이행한다. 자손은 `stop()`까지 남는다. */
+  /** 대표가 끝났다. 시작하지 못했거나 시작했는지 모를 때도 이행한다. 자손은 `stop()`까지 남는다. */
   exited: Promise<TreeExit>;
   /** 대표의 그룹에 중단(SIGINT)을 보내게 한다. 끄기가 아니다. Windows에는 없다. */
   interrupt(): void;
@@ -504,7 +521,7 @@ export function superviseTree(
       return;
     }
     reportStart({
-      kind: "failed",
+      kind: "not-started",
       reason: error.message,
       error,
       failure: { code: "SUPERVISOR_SPAWN_FAILED", failure: failureCode(error) },
@@ -564,7 +581,7 @@ export function superviseTree(
     protocolBreak ??= broke;
     phase = "done";
     reportStart({
-      kind: "failed",
+      kind: "start-unknown",
       reason,
       failure: { code: "PROTOCOL_BROKEN", protocol: broke },
     });
@@ -651,7 +668,7 @@ export function superviseTree(
           break;
         case "failed":
           reportStart({
-            kind: "failed",
+            kind: "not-started",
             reason: message.reason,
             failure: { code: "SUPERVISOR_FAILED" },
           });
@@ -663,7 +680,7 @@ export function superviseTree(
             message.reason
           );
           reportStart({
-            kind: "failed",
+            kind: "not-started",
             reason: error.message,
             error,
             failure: { code: "NOT_STARTED", errno: message.code },
@@ -689,7 +706,7 @@ export function superviseTree(
   void supervisorGone.then(() => {
     reportSupervisorStart(undefined);
     reportStart({
-      kind: "failed",
+      kind: "start-unknown",
       reason: protocolFailure ?? "the supervisor ended before it reported",
       failure: protocolBreak
         ? { code: "PROTOCOL_BROKEN", protocol: protocolBreak }
@@ -805,13 +822,20 @@ export function superviseTree(
         { cause: error }
       );
     }
-    if (start.kind === "failed") {
-      await settleSupervisor();
-      await programEnd("a program that did not start did not end");
-      return;
+    switch (start.kind) {
+      case "not-started":
+        await settleSupervisor();
+        await programEnd("a program that did not start did not end");
+        return;
+      case "start-unknown":
+        // 끝의 답 없이 끝난 실행기라 확인하지 못한 끝으로 거절한다.
+        await answered(supervisorStopLimitMs);
+        return;
+      case "running":
+        await stopThroughSupervisor(graceMs);
+        await programEnd("the program did not report its end");
+        return;
     }
-    await stopThroughSupervisor(graceMs);
-    await programEnd("the program did not report its end");
   };
   let stopping: Promise<void> | undefined;
 

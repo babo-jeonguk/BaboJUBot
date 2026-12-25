@@ -503,6 +503,43 @@ ownedTest(
   }
 );
 
+ownedTest(
+  "a worker whose supervisor did not say whether it started ends with its unconfirmed stop, not as one that did not start",
+  "quick",
+  async (owner) => {
+    const { failure: stopFailure, stop } = treeStuck();
+    const { launch, launched } = launcher(owner, stop);
+    const clock = manualClock();
+    const run = createWorkerRun({
+      launch: () => {
+        const tree = launch();
+        tree.started = Promise.resolve({
+          kind: "start-unknown",
+          reason: "the supervisor ended before it reported",
+          failure: { code: "SUPERVISOR_ENDED" },
+        });
+        tree.end(null);
+        return tree;
+      },
+      hasSession: () => false,
+      startCheckMs: 60_000,
+      limitMs: 60_000,
+      clock,
+    });
+    const ended = await finish(owner, run, {
+      clock,
+      limitMs: 60_000,
+      session: "",
+      errors: [],
+    });
+    assert.equal(launched.length, 1);
+    assert.deepEqual(ended.outcome, {
+      detail: { code: "STOP_UNCONFIRMED", when: "exit", stopFailure },
+      exitCode: 4,
+    });
+  }
+);
+
 // 시작하지 못한 시도는 끄기를 거치지 않아 트리의 끝이 확인되지 않았으므로 쓰기를 접는다.
 ownedTest(
   "an attempt that failed to start while the brief is still being written ends with the start failure",
@@ -515,7 +552,7 @@ ownedTest(
       launch: () => {
         const tree = unfinishedBrief(owner, launch(), abandoned);
         tree.started = Promise.resolve({
-          kind: "failed",
+          kind: "not-started",
           reason: "ENOENT",
           failure: { code: "NOT_STARTED", errno: "ENOENT" },
         });
@@ -562,7 +599,7 @@ ownedTest(
       launch: () => {
         const tree = unfinishedBrief(owner, launch(), abandoned);
         tree.started = Promise.resolve({
-          kind: "failed",
+          kind: "not-started",
           reason: "spawn opencode ENOENT",
           error,
           failure: { code: "NOT_STARTED", errno: "ENOENT" },

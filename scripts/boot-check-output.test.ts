@@ -188,7 +188,7 @@ test("builds a server that did not start from the launch result", () => {
     code: "ENOENT",
   });
   const started = {
-    kind: "failed" as const,
+    kind: "not-started" as const,
     reason: "spawn node ENOENT",
     error,
     failure: { code: "NOT_STARTED" as const, errno: "ENOENT" as const },
@@ -208,7 +208,7 @@ test("builds a server that did not start from the launch result", () => {
   const ended = serverNotStarted(
     "first start",
     {
-      kind: "failed",
+      kind: "start-unknown",
       reason: "the supervisor ended without a report",
       failure: { code: "SUPERVISOR_ENDED" },
     },

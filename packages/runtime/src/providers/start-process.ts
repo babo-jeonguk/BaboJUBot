@@ -91,22 +91,35 @@ export function startProcess(options: {
   let startFailure: string | undefined, inputFailure: string | undefined;
   let startProblem: StartFailure | undefined;
   void tree.started.then((start) => {
-    if (start.kind === "failed") {
-      broken = true;
-      startProblem = start.failure;
-      startFailure =
-        start.error === undefined ? "start_failed" : failureCode(start.error);
-      // 시작 오류(ENOENT 등)는 경로·로그인 내용이 섞일 수 있어 문구 대신 짧은 이름만 남긴다.
-      diagnostic(
-        "error",
-        "provider.program-not-started",
-        "the program could not start",
-        {
-          fields: { failure: start.failure },
-          ...(start.error !== undefined && { cause: start.error }),
-        }
-      );
+    switch (start.kind) {
+      case "running":
+        return;
+      case "not-started":
+        // 시작 오류(ENOENT 등)는 경로·로그인 내용이 섞일 수 있어 문구 대신 짧은 이름만 남긴다.
+        startFailure =
+          start.error === undefined ? "start_failed" : failureCode(start.error);
+        diagnostic(
+          "error",
+          "provider.program-not-started",
+          "the program could not start",
+          {
+            fields: { failure: start.failure },
+            ...(start.error !== undefined && { cause: start.error }),
+          }
+        );
+        break;
+      case "start-unknown":
+        startFailure = "start_unknown";
+        diagnostic(
+          "error",
+          "provider.program-start-unknown",
+          "the supervisor ended without reporting whether the program started",
+          { fields: { failure: start.failure } }
+        );
+        break;
     }
+    broken = true;
+    startProblem = start.failure;
   });
   relay?.ready.catch((error: unknown) => {
     diagnostic(

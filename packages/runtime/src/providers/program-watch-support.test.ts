@@ -41,7 +41,10 @@ function deferred<T = void>() {
 }
 
 function fakeTree(
-  start: Promise<{ kind: "running" } | { kind: "failed"; reason: string }>
+  start: Promise<
+    | { kind: "running" | "start-unknown" }
+    | { kind: "not-started"; reason: string }
+  >
 ) {
   const stopped = deferred();
   const stdout = new PassThrough();
@@ -239,7 +242,7 @@ describe("counting the programs a run actually started", () => {
   it("does not count a tree that failed to start or a command that did not start as a started program", async () => {
     const owner = newOwner("adapter");
     const fake = fakeTree(
-      Promise.resolve({ kind: "failed", reason: "spawn ENOENT" })
+      Promise.resolve({ kind: "not-started", reason: "spawn ENOENT" })
     );
     const watched = processPackage(
       () => fake.tree,
@@ -263,6 +266,32 @@ describe("counting the programs a run actually started", () => {
       { code: "NO_PROGRAM_STARTED" },
     ]);
     expect(settleProblems(owner, "nothing")).toEqual([]);
+  });
+
+  it("leaves a tree whose supervisor did not say whether it started as unknown, with the cause from its stop", async () => {
+    const owner = newOwner("adapter");
+    const fake = fakeTree(Promise.resolve({ kind: "start-unknown" }));
+    const watched = processPackage(() => fake.tree);
+    const tree = runAs(owner, () => watched.launchTree());
+    await tree.started;
+    const stopping = awaitedLater(tree.stop());
+    const unconfirmed = new Error("the end is unknown");
+    fake.stopped.reject(unconfirmed);
+    await expect(stopping).rejects.toBe(unconfirmed);
+    fake.close();
+    await Promise.all(owner.launches.map((launch) => launch.end));
+    owner.markReturned();
+    expect(owner.launches.map((launch) => launch.started)).toEqual([
+      { kind: "pending" },
+    ]);
+    expect(settleProblems(owner, "nothing")).toEqual([
+      {
+        code: "NOT_ENDED_AT_RETURN",
+        notEnded: 1,
+        total: 1,
+        causes: [unconfirmed],
+      },
+    ]);
   });
 
   it("counts a short command that started", async () => {

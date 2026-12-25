@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Readable, Writable } from "node:stream";
-import { settled } from "@babojubot/contracts";
+import { invariantBroken, settled } from "@babojubot/contracts";
 import {
   endLimitMs,
   SpawnStartFailure,
@@ -78,7 +78,7 @@ function missingProgram(options: TreeLaunch, lease: string): LaunchedTree {
     stdout: closedOutput(stdio[1]),
     stderr: closedOutput(stdio[2]),
     started: Promise.resolve({
-      kind: "failed",
+      kind: "not-started",
       reason: error.message,
       error,
       failure: { code: "NOT_STARTED", errno: "ENOENT" },
@@ -205,8 +205,16 @@ export async function runTree(
     await tree.stop();
     // 끄기가 끝났으면 시작 결과와 대표의 끝은 이미 알려졌다.
     const start = await tree.started;
-    if (start.kind === "failed")
-      return { started: false, error: start.error, reason: start.reason };
+    switch (start.kind) {
+      case "not-started":
+        return { started: false, error: start.error, reason: start.reason };
+      case "start-unknown":
+        return invariantBroken(
+          "a tree whose start is unknown was stopped as if it had ended"
+        );
+      case "running":
+        break;
+    }
     const exit = await tree.exited;
     // 트리가 끝났으니 출력이 닫히지 않으면 트리 밖의 누군가가 쥔 것이다.
     try {

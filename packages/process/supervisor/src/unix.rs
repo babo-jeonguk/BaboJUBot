@@ -843,8 +843,8 @@ fn start(arguments: &[OsString], env: &[(String, String)]) -> Result<Leader, Sta
     die_with_supervisor(&mut command);
     match command.spawn() {
         Ok(child) => {
-            let pid = libc::pid_t::try_from(child.id())
-                .map_err(|_| StartFailure::Failed("the program's id is out of range".to_owned()))?;
+            // The standard library made this id from a `pid_t`, so the cast gives that id back.
+            let pid = child.id().cast_signed();
             // The child handle neither waits nor kills on drop; the supervisor reaps the program itself after the last signal.
             drop(child);
             Ok(Leader {

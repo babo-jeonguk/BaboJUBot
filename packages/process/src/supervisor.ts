@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { failureCode, failureMessage } from "@babojubot/contracts";
+import {
+  failureCode,
+  failureMessage,
+  invariantBroken,
+} from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -13,7 +17,8 @@ import {
   trialLimitMs,
   TreeStopFailure,
   windowsLaunch,
-  type StartFailure,
+  type NotStarted,
+  type StartUnknown,
   type SupervisorCommand,
   type TreeExit,
   type TreeStopProblem,
@@ -36,7 +41,8 @@ function buildTarget({ platform, arch }: System) {
 
 /** 시험 실행을 끄기 전에 본 것. */
 export type TrialStage =
-  | { stage: "NOT_STARTED"; start: StartFailure }
+  | { stage: "NOT_STARTED"; start: NotStarted }
+  | { stage: "START_UNKNOWN"; start: StartUnknown }
   | { stage: "EXIT"; exit: TreeExit }
   | { stage: "PASSED" };
 
@@ -50,7 +56,7 @@ export type SupervisorProblem =
   | { code: "NO_BUILD"; platform: string; arch: string }
   | { code: "NOT_FOUND"; file: string }
   | { code: "PREPARE_THREW"; failure: string }
-  | { code: "TRIAL_NOT_STARTED"; start: StartFailure }
+  | { code: "TRIAL_NOT_STARTED"; start: NotStarted }
   | { code: "TRIAL_EXIT"; exit: TreeExit }
   | { code: "TRIAL_STOP_FAILED"; after: TrialStage; stop: TreeStopProblem }
   | { code: "TRIAL_THREW"; failure: string }
@@ -221,14 +227,23 @@ async function trial(file: string): Promise<Supervisor> {
   };
   const run = async (): Promise<Supervisor> => {
     const start = await tree.started;
-    if (start.kind === "failed") {
-      stopAfter({ stage: "NOT_STARTED", start: start.failure });
-      await tree.stop();
-      return {
-        ok: false,
-        reason: start.reason,
-        problem: { code: "TRIAL_NOT_STARTED", start: start.failure },
-      };
+    switch (start.kind) {
+      case "not-started":
+        stopAfter({ stage: "NOT_STARTED", start: start.failure });
+        await tree.stop();
+        return {
+          ok: false,
+          reason: start.reason,
+          problem: { code: "TRIAL_NOT_STARTED", start: start.failure },
+        };
+      case "start-unknown":
+        stopAfter({ stage: "START_UNKNOWN", start: start.failure });
+        await tree.stop();
+        return invariantBroken(
+          "a trial whose start is unknown was stopped as if it had ended"
+        );
+      case "running":
+        break;
     }
     waiting = { for: "EXIT" };
     const exit = await tree.exited;

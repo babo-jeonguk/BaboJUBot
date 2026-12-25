@@ -552,3 +552,45 @@ describe("stopping a tree whose supervisor never reports its start", () => {
     expect(fault.replaced).toEqual([[process.execPath]]);
   });
 });
+
+// 띄운 뒤 알리기 전에 끝난 실행기는 프로그램을 남겼을 수 있다. Windows에서는 그 실행기의 job object가 닫히며 함께 끝나 이 장면이 없다.
+describe.skipIf(process.platform === "win32")(
+  "stopping a tree whose supervisor ended after launching and before reporting",
+  () => {
+    it.each([
+      { shape: "ended without a word", answers: [] },
+      { shape: "broke the protocol", answers: ["launched"] },
+    ])(
+      "does not take the program as ended when it $shape",
+      async ({ answers }) => {
+        const program = await holder("unreported-leader");
+        const tree = launchFaulted(
+          {
+            supervisor: (command) => ({
+              leader: {
+                command,
+                stdout: "ignore",
+                detached: true,
+                reportsExit: false,
+              },
+              answers,
+            }),
+            replaced: [],
+          },
+          {
+            command: [process.execPath],
+            args: ["-e", program.script],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH },
+            stdio: ["ignore", "ignore", "ignore"],
+          },
+          "TREE_END_UNCONFIRMED"
+        );
+        await lifelines.connected(program.name);
+        expect(await refusedStop(tree)).toEqual(
+          failureOf(TreeStopFailure, { code: "TREE_END_UNCONFIRMED" })
+        );
+      }
+    );
+  }
+);

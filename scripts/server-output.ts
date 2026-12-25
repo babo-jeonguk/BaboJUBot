@@ -12,7 +12,7 @@ export type OutputTree = Pick<
   "stdout" | "stderr" | "started" | "exited"
 >;
 
-export type FailedStart = Extract<TreeStart, { kind: "failed" }>;
+export type FailedStart = Exclude<TreeStart, { kind: "running" }>;
 export type ExitOutput = "draining" | "closed" | "open";
 export type ExitFact = { value: TreeExit; output: ExitOutput };
 
@@ -242,7 +242,14 @@ export function watchOutput(
 
   void tree.started.then((start) => {
     startKnown = true;
-    if (start.kind === "failed") startFailure = start;
+    switch (start.kind) {
+      case "running":
+        break;
+      case "not-started":
+      case "start-unknown":
+        startFailure = start;
+        break;
+    }
     notify();
   });
   void tree.exited.then((value) => {

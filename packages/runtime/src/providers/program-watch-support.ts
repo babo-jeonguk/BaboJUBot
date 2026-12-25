@@ -1,5 +1,6 @@
 import type { Readable } from "node:stream";
 import { callAttribution } from "@babojubot/process/call-arming";
+import type { TreeStart } from "@babojubot/process";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 
 // runtime은 공용 실행 둘로만 프로그램을 띄우므로(`product/no-direct-launch`) `./providers/start-process.ts`와 `@babojubot/process`를
@@ -231,7 +232,7 @@ export function watchPrograms<
 }
 
 type Tree = {
-  started: Promise<{ kind: string }>;
+  started: Promise<Pick<TreeStart, "kind">>;
   stop(...args: never[]): Promise<unknown>;
   stdout: Readable | null;
   stderr: Readable | null;
@@ -264,8 +265,17 @@ export function watchProcessPackage<
     );
     tree.started.then(
       (start) => {
-        launch.started =
-          start.kind === "running" ? { kind: "yes" } : { kind: "no" };
+        switch (start.kind) {
+          case "running":
+            launch.started = { kind: "yes" };
+            return;
+          case "not-started":
+            launch.started = { kind: "no" };
+            return;
+          case "start-unknown":
+            // 모름(`pending`)으로 둔다. 원인은 거절하는 `stop()`이 끝에 담는다.
+            return;
+        }
       },
       (error: unknown) => {
         launch.started = { kind: "unconfirmed", cause: error };

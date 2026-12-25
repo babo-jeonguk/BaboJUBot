@@ -276,7 +276,7 @@ ownedTest(
       launch: () => {
         scene.abort(reason);
         started.resolve({
-          kind: "failed",
+          kind: "not-started",
           reason: "the program did not start",
           failure: { code: "NOT_STARTED", errno: "ENOENT" },
         });
@@ -494,7 +494,7 @@ ownedTest(
     const { server } = await serverOn(owner, {
       launch: () => {
         started.resolve({
-          kind: "failed",
+          kind: "not-started",
           reason: "spawn failed",
           error: errnoError,
           failure: { code: "NOT_STARTED", errno: "ENOENT" },

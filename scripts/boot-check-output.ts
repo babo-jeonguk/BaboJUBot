@@ -1,7 +1,7 @@
 import { failureMessage } from "@babojubot/contracts";
 import type { TreeStart } from "@babojubot/process";
 
-type StartFailure = Extract<TreeStart, { kind: "failed" }>["failure"];
+type StartFailure = Exclude<TreeStart, { kind: "running" }>["failure"];
 
 /** boot-check가 멈춘 이유. 시한이 지났거나 신호를 받았다. */
 export type StopReason =
@@ -94,7 +94,7 @@ export function noteOf(failure: BootCheckFailure): string | undefined {
 // launch 결과에 error가 있으면 reason은 그 message라 글은 한 번만 찍는다.
 export function serverNotStarted(
   step: string,
-  started: Extract<TreeStart, { kind: "failed" }>,
+  started: Exclude<TreeStart, { kind: "running" }>,
   tail: string
 ): BootCheckFailure {
   return new BootCheckFailure(
