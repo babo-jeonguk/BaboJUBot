@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { failureCode } from "@babojubot/contracts";
 import { realClock, reportAfter } from "@babojubot/process";
-import { ownedTest } from "@babojubot/process/owned-test";
+import { needs, ownedTest } from "@babojubot/process/owned-test";
 import {
   awaitedLater,
   processAlive,
@@ -166,12 +166,7 @@ ownedTest(
 // 신호를 보내지 않는 조회(signal 0)가 EPERM으로 거절될 때만 pid 1에 실제 신호를 보낸다. CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로
 // 건너뛰지 않고, 그 밖의 조회 결과(신호를 받을 수 있음, 다른 실패)는 신호를 보내기 전에 원인과 함께 실패한다.
 const pid1Refuses = probeEnvironment({
-  variable: "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
-  what: "이 사용자의 신호를 거절하는 pid 1",
-  unsupported:
-    process.platform === "win32"
-      ? "Windows의 pid 1은 다른 사용자의 프로세스가 아니다"
-      : undefined,
+  need: "signal-refusing-pid-1",
   probe: () => {
     try {
       return {
@@ -196,9 +191,6 @@ const pid1Refuses = probeEnvironment({
     }
   },
 });
-const notOwnerOfPid1 = pid1Refuses
-  ? false
-  : "pid 1 does not refuse this user's signals";
 /** pid 상한(Linux 2^22, macOS 99999)보다 커서 어떤 프로세스도 갖지 못하는 번호: 실제 kill이 ESRCH로 답한다. */
 const noSuchPid = 2 ** 31 - 1;
 
@@ -231,7 +223,7 @@ ownedTest(
       }
     );
   },
-  { skip: notOwnerOfPid1 }
+  needs(pid1Refuses)
 );
 
 ownedTest(
@@ -266,7 +258,7 @@ ownedTest(
       }
     );
   },
-  { skip: notOwnerOfPid1 }
+  needs(pid1Refuses)
 );
 
 ownedTest(

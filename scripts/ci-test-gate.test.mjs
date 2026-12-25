@@ -278,10 +278,20 @@ test("runs the macOS and Windows suites on their own systems", () => {
     formulaLimitsDropped("test-windows", windows),
     formulaLimitsDropped("test-macos", workflow.jobs["test-macos"].steps)
   );
+  // pty와 권한 비트는 Windows에 없어 필수로 두면 시험 파일이 실패한다. 그 밖의 필수는 같다.
   assert.deepEqual(
-    workflow.jobs["test-windows"].env,
+    {
+      ...workflow.jobs["test-windows"].env,
+      BABOJUBOT_REQUIRE_PYTHON_PTY: "1",
+      BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1",
+    },
     workflow.jobs["test-macos"].env
   );
+  for (const required of [
+    "BABOJUBOT_REQUIRE_PYTHON_PTY",
+    "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
+  ])
+    assert.equal(workflow.jobs["test-windows"].env[required], undefined);
 });
 
 // 단계를 복사해 두면 한쪽만 고쳐져 한 판에서만 시험이 빠지거나 건너뛸 수 있어 anchor의 alias로 같은 단계를 쓴다.

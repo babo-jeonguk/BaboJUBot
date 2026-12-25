@@ -4,15 +4,19 @@ import {
   swapRaceRounds,
   type SwapRacePlan,
 } from "@babojubot/process/swap-race";
-import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  needs,
+  sameAs,
+  testFolders,
+} from "@babojubot/process/testing";
 import {
   pinnedOutcomes,
   PinnedRunFailure,
   realScratch,
   runPinned,
   runPinnedAll,
-  gapText,
-  linkUse,
+  linkNeed,
   volumeFeatures,
 } from "./files-volume.ts";
 import path from "node:path";
@@ -32,10 +36,7 @@ declare module "@babojubot/process/test-support" {
 
 const folders = testFolders({ tier: "process" });
 
-// 링크로 바꿔치는 시험은 링크를 만들 수 없는 파일 시스템(FAT32)에서 건너뛴다. 폴더째 옮겨 바꾸는 시험은 그대로 돈다.
-const lacks = await volumeFeatures();
-// 없다는 근거가 있는 기능만 건너뛰고, 확인하지 못한 기능은 그 원래 오류로 이 파일을 실패시킨다.
-const withLinks = it.skipIf(linkUse(lacks.symlink) === "n/a");
+const links = linkNeed("file-links", (await volumeFeatures()).symlink);
 /** `outside`면 바깥 폴더(`root/outside`)와 그 파일도 같은 묶음에서 만든다. */
 async function fill(root: string, outside = false) {
   const base = path.join(root, "organizations");
@@ -221,49 +222,52 @@ it("reads the file when nothing changes", async () => {
 });
 
 const swapped = [
-  ["a folder in the path", "shared/dir", "shared/dir", "dir"],
-  ["the whole organization folder", ".", ".", "move"],
-  ["the organization folder", "shared", "shared", "dir"],
-  ["the file itself", "shared/dir/a.md", "shared/dir/a.md", "file"],
+  ["a folder in the path", "shared/dir", "shared/dir", "dir", needs(links)],
+  ["the whole organization folder", ".", ".", "move", {}],
+  ["the organization folder", "shared", "shared", "dir", needs(links)],
+  [
+    "the file itself",
+    "shared/dir/a.md",
+    "shared/dir/a.md",
+    "file",
+    needs(links),
+  ],
 ] as const;
 // 바꿔치기 종류마다 계획 단위마다 한 시험이다(계획 27개, 시도마다 폴더를 새로 만든다).
-it.for(
-  swapped.flatMap(([label, from, to, kind]) =>
-    units.map((unit) => ({ label, from, to, kind, unit }))
-  )
-)(
-  "never reads another organization's file when $label is swapped at any moment (plans $unit of 13)",
-  async ({ from, to, kind, unit }, context) => {
-    if (kind !== "move" && linkUse(lacks.symlink) === "n/a")
-      context.skip(`no links on this file system (${gapText(lacks.symlink)})`);
-    const tries = await unitTries();
-    const results = await tries(
-      unitPlans(unit),
-      () => false,
-      (plan, { root, base }) =>
-        launch(base, interrupt, {
-          ...plan,
-          from: path.join(base, "organization-one", from),
-          to: path.join(base, "organization-two", to),
-          kind,
-          watched,
-          record: recordIn(root),
-        })
-    );
-    const contents = results.map((result) => result.content);
-    expect(contents).not.toContain("FOREIGN");
-    // 시험이 헛돌지 않았는지 본다. 일부는 거부되고, 일부는 고정된 뒤라 원래 내용을 읽는다.
-    expect(contents).toContain(null);
-    expect(contents).toContain("MINE");
-    expect(
-      results.filter(({ code }) => code !== 0 && !known.includes(code))
-    ).toEqual([]);
-  }
-);
+for (const [label, from, to, kind, options] of swapped)
+  it.for(units)(
+    `never reads another organization's file when ${label} is swapped at any moment (plans %d of 13)`,
+    options,
+    async (unit) => {
+      const tries = await unitTries();
+      const results = await tries(
+        unitPlans(unit),
+        () => false,
+        (plan, { root, base }) =>
+          launch(base, interrupt, {
+            ...plan,
+            from: path.join(base, "organization-one", from),
+            to: path.join(base, "organization-two", to),
+            kind,
+            watched,
+            record: recordIn(root),
+          })
+      );
+      const contents = results.map((result) => result.content);
+      expect(contents).not.toContain("FOREIGN");
+      // 시험이 헛돌지 않았는지 본다. 일부는 거부되고, 일부는 고정된 뒤라 원래 내용을 읽는다.
+      expect(contents).toContain(null);
+      expect(contents).toContain("MINE");
+      expect(
+        results.filter(({ code }) => code !== 0 && !known.includes(code))
+      ).toEqual([]);
+    }
+  );
 
 // 바깥에 폴더와 파일이 있을 때와 아무것도 없을 때를 같은 시점의 바꿔치기로 비교한다. 계획 단위마다 한 시험이다(계획 27개 × 바깥 있음·없음).
-withLinks.for(units)(
+it.for(units)(
   "answers the same whether or not anything is outside when a folder in the path turns into a link leading out at any moment (plans %d of 13)",
+  needs(links),
   async (unit) => {
     const items = unitPlans(unit).flatMap((plan) => [
       { plan, present: true },
@@ -325,8 +329,9 @@ const vanish = `{
   };
 }
 `;
-withLinks.each(["gone", "file", "folder"])(
+it.each(["gone", "file", "folder"])(
   "names a link that is %s right after it is seen as a changed file, not a server error",
+  needs(links),
   async (then) => {
     const { base } = await organizations();
     const link = path.join(base, "organization-one", "shared", "link.md");

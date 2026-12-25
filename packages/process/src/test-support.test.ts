@@ -9,8 +9,10 @@ import {
   RequiredTestFailure,
   fileLinks,
   manualClock,
+  probeEnvironment,
   reportedPid,
 } from "./test-support.ts";
+import { testSystem } from "./test-needs-support.ts";
 import { realWithin } from "./within-support.ts";
 import { withinOn } from "./within.ts";
 import { awaitedLater } from "./test-cleanup.ts";
@@ -182,7 +184,7 @@ describe("reportedPid", () => {
 describe("fileLinks", () => {
   it("makes one file link in the temporary folder, removes that link and answers yes when links can be made", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "1");
-    expect(fileLinks()).toBe(true);
+    expect(fileLinks()).toEqual({ value: true });
     expect(linking.made).toHaveLength(1);
     const [target, link, type] = linking.made[0]!;
     expect(path.dirname(String(link))).toBe(tmpdir());
@@ -215,7 +217,14 @@ describe("fileLinks", () => {
         () => fileLinks({ say: (line) => said.push(line) }),
         owner
       )
-    ).toBe(false);
+    ).toEqual({
+      absent: {
+        need: "file-links",
+        system: testSystem(),
+        detail:
+          "파일 링크를 만들 권한이 없다(EPERM). Windows는 관리자 권한이나 개발자 모드에서만 만든다",
+      },
+    });
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
     expect(linking.made).toHaveLength(1);
     expect(refusal.failedAt).toEqual([String(linking.made[0]![1])]);
@@ -254,5 +263,40 @@ describe("fileLinks", () => {
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
     expect(linking.made).toHaveLength(1);
     expect(refusal.failedAt).toEqual([String(linking.made[0]![1])]);
+  });
+});
+
+describe("probeEnvironment on a system that never has it", () => {
+  const variable = "BABOJUBOT_REQUIRE_PYTHON_PTY";
+  const probe = vi.fn(() => ({ value: "python3" }));
+  const check = () =>
+    probeEnvironment({
+      need: "python-pty",
+      system: "windows",
+      probe,
+      say: () => {},
+    });
+
+  it("answers absent without probing", () => {
+    vi.stubEnv(variable, "");
+    probe.mockClear();
+    expect(check()).toEqual({
+      absent: {
+        need: "python-pty",
+        system: "windows",
+        detail: "windows에는 없다",
+      },
+    });
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it("fails when CI requires it there", () => {
+    vi.stubEnv(variable, "1");
+    expect(check).toThrow(
+      failureOf(RequiredTestFailure, {
+        code: "UNAVAILABLE",
+        detail: expect.objectContaining({ variable }),
+      })
+    );
   });
 });

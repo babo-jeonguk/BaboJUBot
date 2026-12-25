@@ -14,6 +14,7 @@ import {
 import { testFolders } from "./test-folders.ts";
 import { stageTierMs } from "./test-tiers.ts";
 import { processAlive } from "./test-cleanup.ts";
+import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -52,11 +53,7 @@ async function hidden(lease: string, prefix: string[] = []) {
 // 다른 cgroup에 띄울 수 있는가(systemd 사용자 관리자가 있는 Linux). 로컬에서 없으면 그 시험만 건너뛴다. Linux CI는
 // BABOJUBOT_REQUIRE_SYSTEMD_SCOPE=1로 필수로 정하며, 그때 띄울 수 없으면 원인과 함께 실패한다.
 const scopes = probeEnvironment({
-  variable: "BABOJUBOT_REQUIRE_SYSTEMD_SCOPE",
-  what: "systemd 사용자 scope",
-  ...(process.platform !== "linux" && {
-    unsupported: `${process.platform}에는 systemd가 없다`,
-  }),
+  need: "systemd-scope",
   probe: () => {
     const missing = commandFailure(
       "systemd-run",
@@ -102,8 +99,9 @@ describe.runIf(process.platform === "linux")(
     });
 
     // 실행 시도의 자손은 실행기의 cgroup을 물려받는다. 다른 cgroup(데스크톱 앱·systemd 서비스)의 프로그램은 우리 것이 아니다.
-    it.runIf(scopes === true)(
+    it(
       "are not ours when they run in another cgroup",
+      needs(scopes),
       async () => {
         const lease = randomUUID();
         const since = String(processStartTicks(process.pid)!);

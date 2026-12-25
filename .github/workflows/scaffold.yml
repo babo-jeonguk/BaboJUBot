@@ -296,6 +296,7 @@ jobs:
     timeout-minutes: 36
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
+      BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -477,7 +478,6 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
     timeout-minutes: 91
-    # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
@@ -531,11 +531,9 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 90
-    # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
+    # pty와 권한 비트는 필요조건 표(test-needs)가 Windows에 없다고 적어 필수로 둘 수 없다. 이 계정은 관리자라 파일 링크를 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
-      BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
-      BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
       BABOJUBOT_REQUIRE_FILE_LINKS: "1"
     steps:
       - uses: actions/checkout@v7.0.1

@@ -14,8 +14,8 @@ import { expect, it } from "vitest";
 import { idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import { serveTest } from "./support.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
-import { testFolders } from "@babojubot/process/testing";
-import { permissionDenial } from "@babojubot/process/test-support";
+import { testFolders, needs } from "@babojubot/process/testing";
+import { unreadableByMode } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -235,8 +235,9 @@ it("names the mark when the file system stops it being read", async () => {
 });
 
 // root는 권한을 넘어 쓰고, Windows는 POSIX 권한 비트로 쓰기를 막지 않는다. CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로 필수로 정한다.
-it.skipIf(process.platform === "win32" || !permissionDenial())(
+it(
   "names the mark when the file system stops it being written",
+  needs(unreadableByMode()),
   async () => {
     const { agents, say, folder, marker, latestRun, t } = await server();
     const org = await owner.step("IDENTITY_PREPARE", async () => {

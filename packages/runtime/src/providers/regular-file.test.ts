@@ -6,7 +6,7 @@ import path from "node:path";
 import { armSwap } from "@babojubot/process/fs-swap";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readRegularFile } from "./regular-file.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
@@ -42,7 +42,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 // 링크를 만들 권한이 없는 Windows에서는 링크 시험을 이유와 함께 건너뛰고, CI는 필수로 정해 권한 있는 실행기에서 돈다(`fileLinks`).
-const canLink = fileLinks();
+const links = fileLinks();
 
 const folders = testFolders({ tier: "process" });
 // 결함 끄기는 시험마다 맨 먼저 맡겨, 그 결함을 겪는 일을 놓은 뒤 맨 나중에 돈다.
@@ -124,8 +124,9 @@ describe("reading a file only if it is a regular file", () => {
     expect(failing.failedAt).toEqual([file]);
   });
 
-  it.skipIf(!canLink)(
+  it(
     "returns nothing for a link, even to a regular file",
+    needs(links),
     async () => {
       const root = await folders.within(
         folders.make("babojubot-regular-"),
@@ -143,8 +144,9 @@ describe("reading a file only if it is a regular file", () => {
   );
 
   // 링크를 따라가는 열기(Windows)는 대상 없는 링크에서 ENOENT로 실패한다. 그래도 그 자리는 없는 경로가 아니라 링크다.
-  it.skipIf(!canLink)(
+  it(
     "returns nothing for a link whose target is missing",
+    needs(links),
     async () => {
       const root = await folders.within(
         folders.make("babojubot-regular-"),

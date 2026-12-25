@@ -9,8 +9,13 @@ import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
 import { runCommand } from "@babojubot/process";
 import { armSwap } from "@babojubot/process/fs-swap";
 import { removeFolder } from "@babojubot/process/remove-folder";
-import { stageTierMs } from "@babojubot/process/test-support";
-import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
+import { fileLinks, stageTierMs } from "@babojubot/process/test-support";
+import {
+  failureOf,
+  sameAs,
+  testFolders,
+  needs,
+} from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -217,8 +222,9 @@ describe("refusing what is not a mark", () => {
     );
   });
 
-  it.skipIf(process.platform === "win32")(
+  it(
     "refuses a link in the mark's place, even to this organization's mark",
+    needs(fileLinks()),
     async () => {
       const org = await organization();
       const elsewhere = path.join(org.root, "elsewhere.json");

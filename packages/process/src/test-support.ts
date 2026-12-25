@@ -5,6 +5,14 @@ import { symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { hasErrorCode } from "@babojubot/contracts";
+import {
+  missingOn,
+  probedNeed,
+  testSystem,
+  type Probed,
+  type ProbedNeed,
+  type TestSystem,
+} from "./test-needs-support.ts";
 
 export { entryState } from "./entry-state-support.ts";
 export { insideFolder, realPlace } from "./inside-folder.ts";
@@ -147,51 +155,41 @@ export function commandFailure(
   ].join(", ");
 }
 
-/**
- * root는 권한을 넘어 막은 파일도 읽고 쓰므로 root에서는 건너뛴다. CI는 `BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1`로 건너뛰지 않고 실패하게 한다.
- * Windows에서 POSIX 권한 비트를 쓰는 시험은 이 확인과 따로 그 시험 옆에서 OS 이유로 건너뛴다.
- */
-export function permissionDenial(): boolean {
-  return (
-    probeEnvironment({
-      variable: "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
-      what: "권한으로 막은 파일·폴더",
-      probe: () =>
-        process.getuid?.() === 0
-          ? { missing: "root는 파일 권한을 넘어 읽고 쓴다" }
-          : { value: true },
-    }) ?? false
-  );
-}
+const notRoot = () =>
+  process.getuid?.() === 0
+    ? { missing: "root는 파일 권한을 넘어 읽고 쓴다" }
+    : { value: true as const };
+
+/** 쓰기 권한을 뺀 파일에 쓰지 못하는가. Windows의 읽기 전용 표시도 쓰기를 막는다. */
+export const unwritableByMode = () =>
+  probeEnvironment({ need: "unwritable-by-mode", probe: notRoot });
+
+/** 권한 비트로 읽기와 폴더 안 바꾸기를 막을 수 있는가. */
+export const unreadableByMode = () =>
+  probeEnvironment({ need: "unreadable-by-mode", probe: notRoot });
 
 /** Windows는 링크 만들기 권한(관리자·개발자 모드)이 없으면 EPERM이다. 폴더 링크(junction)는 권한 없이 만들어 이 확인이 필요 없다. */
-export function fileLinks({
-  say,
-}: { say?: (line: string) => void } = {}): boolean {
-  return (
-    probeEnvironment({
-      ...(say === undefined ? {} : { say }),
-      variable: "BABOJUBOT_REQUIRE_FILE_LINKS",
-      what: "파일 링크",
-      probe: () => {
-        const link = path.join(tmpdir(), `babojubot-link-${randomUUID()}`);
-        try {
-          symlinkSync(`${link}.target`, link, "file");
-        } catch (error) {
-          if (hasErrorCode("EPERM")(error))
-            return {
-              missing:
-                "파일 링크를 만들 권한이 없다(EPERM). Windows는 관리자 권한이나 개발자 모드에서만 만든다",
-              cause: error,
-            };
-          throw error;
-        }
-        unlinkSync(link);
-        return { value: true };
-      },
-    }) ?? false
-  );
-}
+export const fileLinks = ({ say }: { say?: (line: string) => void } = {}) =>
+  probeEnvironment({
+    ...(say === undefined ? {} : { say }),
+    need: "file-links",
+    probe: () => {
+      const link = path.join(tmpdir(), `babojubot-link-${randomUUID()}`);
+      try {
+        symlinkSync(`${link}.target`, link, "file");
+      } catch (error) {
+        if (hasErrorCode("EPERM")(error))
+          return {
+            missing:
+              "파일 링크를 만들 권한이 없다(EPERM). Windows는 관리자 권한이나 개발자 모드에서만 만든다",
+            cause: error,
+          };
+        throw error;
+      }
+      unlinkSync(link);
+      return { value: true as const };
+    },
+  });
 
 type RequiredTestDetail =
   | { code: "BAD_SETTING"; variable: string; value: string }
@@ -231,23 +229,22 @@ export class NotAProcessNumber extends Error {
 }
 
 /**
- * CI가 그 단계에 `variable=1`을 두면 확인 실패를 결과와 함께 던져 시험 파일이 실패하고, 없으면(로컬) 이유를 출력하고 건너뛴다.
- * `unsupported`가 있으면 확인 없이 그 이유로 건너뛴다. `variable`의 `1`·빈 값 밖의 값은 던진다.
+ * 그 필요조건을 이 컴퓨터에서 잰다. CI가 그 단계에 필요조건의 변수를 `1`로 두면 없다는 결과를 던져 시험 파일이 실패하고, 없으면(로컬) 까닭을
+ * 출력하고 건너뛸 기록을 돌려준다. 표가 없다고 한 OS에서는 재지 않는다. 변수의 `1`·빈 값 밖의 값은 던진다.
  */
 export function probeEnvironment<T>({
-  variable,
-  what,
-  unsupported,
+  need,
   probe,
   say = console.log,
+  system = testSystem(),
 }: {
-  variable: string;
-  what: string;
-  unsupported?: string;
+  need: ProbedNeed;
   probe: () => { value: T } | { missing: string; cause?: unknown };
   /** 건너뛰는 까닭을 남기는 곳. */
   say?: (line: string) => void;
-}): T | undefined {
+  system?: TestSystem;
+}): Probed<T> {
+  const { what, variable } = probedNeed(need);
   const required = process.env[variable] ?? "";
   if (required !== "" && required !== "1")
     throw new RequiredTestFailure({
@@ -255,19 +252,18 @@ export function probeEnvironment<T>({
       variable,
       value: required,
     });
-  if (unsupported) {
-    say(`[${what}] ${unsupported}. 건너뜁니다.`);
-    return undefined;
-  }
-  const found = probe();
-  if ("value" in found) return found.value;
+  const found = missingOn(need, system)
+    ? { missing: `${system}에는 없다` }
+    : probe();
+  if ("value" in found) return { value: found.value };
+  const { missing } = found;
   if (required === "1")
     throw new RequiredTestFailure(
-      { code: "UNAVAILABLE", variable, what, missing: found.missing },
-      { cause: found.cause }
+      { code: "UNAVAILABLE", variable, what, missing },
+      "cause" in found ? { cause: found.cause } : undefined
     );
-  say(`[${what}] 쓸 수 없어 건너뜁니다: ${found.missing}`);
-  return undefined;
+  say(`[${what}] 쓸 수 없어 건너뜁니다: ${missing}`);
+  return { absent: { need, system, detail: missing } };
 }
 
 /** 그대로 `Number`로 바꾸면 빈 글자는 0(프로세스 그룹 전체에 가는 신호)이, 잘린 글자는 NaN(대상 없이 지나가는 확인)이 된다. 그래서 숫자이거나 숫자 글자인 양의 정수만 받는다. */

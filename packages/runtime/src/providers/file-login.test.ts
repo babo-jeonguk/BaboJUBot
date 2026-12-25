@@ -22,6 +22,7 @@ import {
   neverAborted,
   ownedSpy,
   testFolders,
+  needs,
 } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -496,8 +497,9 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
 
   // 격리를 끈 실행은 조직 자리의 자리 표시를 지우고 연결의 로그인 링크를 두며, 그 자리의 보통 파일은 연결 폴더의 set-aside로 옮긴다.
   // 링크를 만들 권한이 없는 Windows에서는 이유와 함께 건너뛴다. CI는 필수로 정한다(`fileLinks`).
-  it.skipIf(!fileLinks())(
+  it(
     "does not remove a file put in place of the stand-in after it was checked, when a host run links the login",
+    needs(fileLinks()),
     async () => {
       const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const root = await folders.within(

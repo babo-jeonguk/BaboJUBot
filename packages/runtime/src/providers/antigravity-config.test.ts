@@ -15,7 +15,12 @@ import {
   swapRaceRounds,
   type SwapRacePlan,
 } from "@babojubot/process/swap-race";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  ownedSpy,
+  testFolders,
+  needs,
+} from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   cleanupAntigravityWorkspaces,
@@ -31,7 +36,7 @@ import {
 } from "./antigravity-config.ts";
 import {
   loggedDiagnostics,
-  permissionDenial,
+  unreadableByMode,
   stageTierMs,
 } from "@babojubot/process/test-support";
 import { request, antigravityCallLimits } from "./test-support.ts";
@@ -666,8 +671,9 @@ it("keeps the confirmation failure and the unexpected put-back failure apart", a
 
 // 설정 파일의 읽기 권한을 빼 스크립트를 죽인다.
 // root는 권한을 무시하고, Windows는 chmod가 읽기 전용 표시만 바꿔 스크립트가 죽지 않으므로 건너뛴다.
-it.skipIf(process.platform === "win32" || !permissionDenial())(
+it(
   "keeps the reasons the cleanup script gave before it died, with how it ended",
+  needs(unreadableByMode()),
   async () => {
     const { cwd, agents, config } = await workspace();
     const temporary = path.join(agents, ".babojubot-left.tmp");

@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { ownedTest } from "@babojubot/process/owned-test";
+import { needs, ownedTest } from "@babojubot/process/owned-test";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import {
   commandFailure,
@@ -27,16 +27,13 @@ const install = workflow.jobs["test-opencode"].steps.find(
 const flags = /^\s*curl ([^"$\\\n]+?) -o "\$archive" \\$/m
   .exec(install.run)?.[1]
   ?.split(/\s+/);
-const hasCurl =
-  probeEnvironment({
-    variable: "BABOJUBOT_REQUIRE_CURL",
-    what: "curl 내려받기 재시도",
-    probe: () => {
-      const missing = commandFailure("curl", ["--version"], stageTierMs.step);
-      return missing === undefined ? { value: true } : { missing };
-    },
-  }) ?? false;
-const noCurl = !hasCurl && "curl is unavailable";
+const curl = probeEnvironment({
+  need: "curl",
+  probe: () => {
+    const missing = commandFailure("curl", ["--version"], stageTierMs.step);
+    return missing === undefined ? { value: true } : { missing };
+  },
+});
 
 test("downloads to a file with curl's transient-only retries", () => {
   assert.ok(flags, install.run);
@@ -127,7 +124,7 @@ ownedTest(
     assert.deepEqual(server.requests, Array(3).fill("/opencode.tar.gz"));
     assert.equal(readFileSync(result.file, "utf8"), "archive");
   },
-  { skip: noCurl }
+  needs(curl)
 );
 
 ownedTest(
@@ -140,7 +137,7 @@ ownedTest(
     assert.deepEqual(server.requests, ["/opencode.tar.gz"]);
     assert.equal(entryState(result.file), "absent");
   },
-  { skip: noCurl }
+  needs(curl)
 );
 
 ownedTest(
@@ -152,7 +149,7 @@ ownedTest(
     assert.equal(result.status, 22, result.stderr);
     assert.deepEqual(server.requests, Array(3).fill("/opencode.tar.gz"));
   },
-  { skip: noCurl }
+  needs(curl)
 );
 
 // 서버가 Retry-After로 요구한 대기는 --max-time이 막지 못하므로 --retry-max-time으로 재시도 전체를 묶는다. 그 시간 안에 시작한
@@ -189,7 +186,7 @@ ownedTest(
     assert.equal(result.status, 22, result.stderr);
     assert.deepEqual(requests, ["/opencode.tar.gz"]);
   },
-  { skip: noCurl }
+  needs(curl)
 );
 
 // 연결은 됐는데 본문이 멈추는 서버. 멈춤 판정(--speed-limit 아래로 --speed-time 동안)만 1초로 줄인다(curl은 뒤에 준 값이 앞의 값을 덮는다).
@@ -219,7 +216,7 @@ ownedTest(
     assert.equal(status, 28, stderr);
     assert.deepEqual(requests, Array(3).fill("/opencode.tar.gz"));
   },
-  { skip: noCurl }
+  needs(curl)
 );
 
 // OpenCode 묶음은 약 122MB다. Ubuntu 미러가 느릴 때도 받도록 시도마다 상한(--max-time)은 이 묶음을 초당 400KB로 받을 시간 이상이다.

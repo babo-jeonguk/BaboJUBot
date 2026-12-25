@@ -21,6 +21,7 @@ import {
   ownedTreeRunEndMs,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
+import { probeEnvironment } from "@babojubot/process/test-support";
 import { pinnedReaderFile, pinnedReadLimitMs } from "../src/workspace.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -176,6 +177,13 @@ export function linkUse(gap: LinkGap): "present" | "n/a" {
       throw gap.error;
   }
 }
+/** 잰 링크 기능을 시험의 `needs`에 넘길 필요조건으로 바꾼다. 확인하지 못한 기능은 그 원래 오류로 시험 파일을 실패시킨다. */
+export const linkNeed = (need: "file-links" | "hard-links", gap: LinkGap) =>
+  probeEnvironment({
+    need,
+    probe: () =>
+      linkUse(gap) === "present" ? { value: true } : { missing: gapText(gap) },
+  });
 /** 오류를 글로: 운영체제 오류의 code·syscall·path와 message, 그 원인(`cause`)을 차례로 잇는다. */
 export function causeText(error: unknown): string {
   if (!(error instanceof Error)) return String(error);

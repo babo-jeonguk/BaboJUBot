@@ -2,8 +2,9 @@ import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { entryState } from "./entry-state-support.ts";
-import { fileLinks, permissionDenial } from "./test-support.ts";
+import { fileLinks, unreadableByMode } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
+import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -25,8 +26,9 @@ it("tells a present entry from one that is not there", async () => {
   expect(entryState(path.join(root, "missing"))).toBe("absent");
 });
 
-it.runIf(fileLinks())(
+it(
   "counts a link whose target is gone as present",
+  needs(fileLinks()),
   async () => {
     const root = await folder();
     const link = path.join(root, "link");
@@ -35,8 +37,9 @@ it.runIf(fileLinks())(
   }
 );
 
-it.runIf(process.platform !== "win32" && permissionDenial())(
+it(
   "throws the lookup failure instead of calling an unreadable entry absent",
+  needs(unreadableByMode()),
   async () => {
     const root = await folder();
     const closed = path.join(root, "closed");

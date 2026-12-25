@@ -17,7 +17,7 @@ import {
 } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { folderHolds } from "@babojubot/process";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
@@ -26,7 +26,7 @@ import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts
 import {
   insideFolder,
   loggedDiagnostics,
-  permissionDenial,
+  unwritableByMode,
   realPlace,
 } from "@babojubot/process/test-support";
 import {
@@ -910,8 +910,9 @@ describe("Antigravity", () => {
     ).toBe(original);
   });
 
-  it.skipIf(!permissionDenial())(
+  it(
     "is not ready when the connection's login cannot be rewritten",
+    needs(unwritableByMode()),
     async () => {
       const env = await setup();
       const connection = path.join(env.root, "providers/antigravity");

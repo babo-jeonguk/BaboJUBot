@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import type { RunRequest } from "@babojubot/contracts";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loginLink } from "./login-link.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
@@ -19,7 +19,7 @@ import {
   insideFolder,
   loggedDiagnostics,
   realPlace,
-  permissionDenial,
+  unwritableByMode,
 } from "@babojubot/process/test-support";
 import {
   request,
@@ -273,8 +273,9 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
       ]);
     });
 
-    it.skipIf(!permissionDenial())(
+    it(
       "is not ready when the login that runs read cannot be rewritten",
+      needs(unwritableByMode()),
       async () => {
         const env = await setup();
         const connection = path.join(env.root, "providers/antigravity");

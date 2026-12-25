@@ -11,8 +11,8 @@ import {
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { RunRequest } from "@babojubot/contracts";
-import { testFolders } from "@babojubot/process/testing";
-import { permissionDenial } from "@babojubot/process/test-support";
+import { testFolders, needs } from "@babojubot/process/testing";
+import { unreadableByMode } from "@babojubot/process/test-support";
 import {
   ContainerRefusal,
   dockerRunArgs,
@@ -232,8 +232,9 @@ describe.skipIf(process.platform === "win32")("container mount grants", () => {
   });
 
   // 없는 폴더와 읽지 못하는 폴더(권한)를 가른다: 읽지 못한 것을 없는 것으로 접지 않는다.
-  it.skipIf(!permissionDenial())(
+  it(
     "refuses a folder it may not read apart from a missing one",
+    needs(unreadableByMode()),
     async () => {
       const agents = path.join(data, "organizations", org, "agents");
       const { mode } = await fs(() => stat(agents));

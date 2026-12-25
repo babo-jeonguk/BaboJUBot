@@ -23,10 +23,15 @@ import {
 } from "@babojubot/process/test-cleanup";
 import {
   loggedDiagnostics,
-  permissionDenial,
+  unreadableByMode,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  ownedSpy,
+  testFolders,
+  needs,
+} from "@babojubot/process/testing";
 import {
   attemptEach,
   combinedFailure,
@@ -1790,8 +1795,9 @@ describe("login residue in an organization's product folder", () => {
   });
 
   // 폴더 권한으로 읽기를 막는다. root는 권한을 넘고, Windows는 POSIX 권한 비트로 읽기를 막지 않는다.
-  it.skipIf(process.platform === "win32" || !permissionDenial())(
+  it(
     "reports a path it cannot read as unverified, and leaves why",
+    needs(unreadableByMode()),
     async () => {
       const warned = ownedSpy(owner, () =>
         vi.spyOn(console, "warn")

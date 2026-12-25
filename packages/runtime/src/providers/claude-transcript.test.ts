@@ -11,7 +11,7 @@ import {
   realPlace,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
 import { claudeSessionCost, claudeSessionFacts } from "./claude-transcript.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -115,8 +115,9 @@ describe.each(readers)(
     });
 
     // 파일 링크를 만들 권한이 없는 Windows에서는 이유와 함께 건너뛰고, CI는 `fileLinks`를 필수로 정한다.
-    it.skipIf(!fileLinks())(
+    it(
       "skips a link in place of the transcript, saying it is not a regular file",
+      needs(fileLinks()),
       async () => {
         const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
         const home = await folders.within(

@@ -22,7 +22,14 @@ import {
   RequiredTestFailure,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
+import {
+  endCase,
+  failureOf,
+  noteCase,
+  sameAs,
+  testFolders,
+  type CaseNote,
+} from "@babojubot/process/testing";
 import { expect, it, vi, type TestContext } from "vitest";
 import { readerExit, Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
@@ -61,32 +68,23 @@ declare module "@babojubot/process/test-support" {
 // 파일 경로 격리의 사례 표(C01–C37, F1–F6)를 이 파일 시스템에서 확인한다(세 OS와 NTFS·FAT·SMB, APFS·HFS+ 디스크에서 돈다).
 // 사례마다 결과를 test meta(`cases`)에 남기고 scripts/file-boundary-report.mjs가 환경별 결과표로 모은다. 기대와 다르면 실패한다.
 // pass는 기대대로, limitation은 문서에 적은 안전한 오거부·허용한 차이, n/a는 그 기능 없음, unverified는 준비 못 함(통과 아님)이고 뒤 둘은 이유와 함께 건너뛴 시험으로 보인다.
-type Outcome = "pass" | "limitation" | "n/a" | "unverified";
-type CaseNote = { id: string; outcome: Outcome; detail: string };
 declare module "vitest" {
   interface TaskMeta {
-    cases?: CaseNote[];
     environment?: Record<string, unknown>;
   }
 }
 const note = (
   context: TestContext,
   id: string,
-  outcome: Outcome,
+  outcome: CaseNote["outcome"],
   detail = ""
-) => {
-  (context.task.meta.cases ??= []).push({ id, outcome, detail });
-};
+) => noteCase(context, { id, outcome, detail });
 const without = (
   context: TestContext,
   id: string,
   outcome: "n/a" | "unverified",
-  reason: string
-): never => {
-  note(context, id, outcome, reason);
-  context.skip(reason);
-  throw new Error("unreachable");
-};
+  detail: string
+): never => endCase(context, { id, outcome, detail });
 
 const A = "organization-one";
 const B = "organization-two";
@@ -453,12 +451,14 @@ it.for([
     expect(probe()).toEqual({ missing });
     const check = () =>
       probeEnvironment({
-        variable: requireWindowsShortNames,
-        what: "Windows 8.3 짧은 이름",
+        need: "short-file-names",
+        system: "windows",
         probe,
       });
     vi.stubEnv(requireWindowsShortNames, "");
-    expect(check()).toBeUndefined();
+    expect(check()).toEqual({
+      absent: { need: "short-file-names", system: "windows", detail: missing },
+    });
     vi.stubEnv(requireWindowsShortNames, "1");
     expect(check).toThrow(
       failureOf(RequiredTestFailure, {
@@ -1541,8 +1541,7 @@ function checkedShortName(
 ) {
   const result = c34ShortName(kind, probe);
   probeEnvironment({
-    variable: requireWindowsShortNames,
-    what: "Windows 8.3 짧은 이름",
+    need: "short-file-names",
     probe: () => result,
   });
   if ("missing" in result)

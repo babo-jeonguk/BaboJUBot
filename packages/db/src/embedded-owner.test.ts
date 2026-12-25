@@ -16,12 +16,14 @@ import {
   entryState,
   lineMatching,
   loggedDiagnostics,
+  unreadableByMode,
 } from "@babojubot/process/test-support";
 import {
   failureOf,
   ownedSpy,
   sameAs,
   testFolders,
+  needs,
 } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -628,8 +630,9 @@ describe.runIf(posix)(
       await stop();
     });
 
-    it.skipIf(process.getuid?.() === 0)(
+    it(
       "moves on to the next folder when a candidate cannot be written",
+      needs(unreadableByMode()),
       async () => {
         const { base } = await ownTemporaryFolder();
         // 남이 읽거나 쓸 수 없는(0o077 조건은 맞는) 폴더지만 이 사용자도 쓸 수 없다(0500).

@@ -112,6 +112,7 @@ import {
   ownedSpy,
   sameAs,
   testFolders,
+  needs,
 } from "@babojubot/process/testing";
 import {
   providerOwnership,
@@ -3742,8 +3743,7 @@ describe.skipIf(process.platform === "win32")(
      */
     // Linux CI는 BABOJUBOT_REQUIRE_NO_LINK_DIR=1로 이 검사를 필수로 정해, 폴더가 없으면 건너뛰지 않고 실패한다.
     const volume = probeEnvironment({
-      variable: "BABOJUBOT_REQUIRE_NO_LINK_DIR",
-      what: "링크를 모르는 실제 디스크",
+      need: "linkless-disk",
       probe: () => {
         const folder = process.env.BABOJUBOT_TEST_NO_LINK_DIR ?? "";
         if (folder === "")
@@ -3753,10 +3753,10 @@ describe.skipIf(process.platform === "win32")(
           : { missing: `${folder}가 폴더가 아니다` };
       },
     });
-    describe.skipIf(!volume)("on a real disk that refuses links", () => {
+    describe("on a real disk that refuses links", needs(volume), () => {
       it("refuses a file link in that folder", async () => {
         const probe = await folders.within(
-          folders.make("babojubot-probe-", volume!),
+          folders.make("babojubot-probe-", volume.value!),
           "CONTAINER_FOLDER"
         );
         await io(() => writeFile(path.join(probe, "target"), ""));
@@ -3777,7 +3777,7 @@ describe.skipIf(process.platform === "win32")(
         "completes isolated $name runs with the connection's login, and the next one with a login made again",
         async (connection) => {
           const t = await noLinkSetup(connection, connection.login("disk-1"), {
-            base: volume!,
+            base: volume.value!,
           });
 
           const run = async () =>
