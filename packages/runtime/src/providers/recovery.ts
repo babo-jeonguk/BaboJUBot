@@ -202,6 +202,8 @@ async function leftOfRecord(file: string): Promise<CleanupSubject[]> {
   switch (verdict.kind) {
     case "closed":
       return [];
+    case "of-this-server":
+      return [];
     case "unconfirmed": {
       const { run, cause } = verdict;
       const stopped = cause instanceof TreeStopFailure;
@@ -295,6 +297,8 @@ type RunVerdict =
   | { kind: "unconfirmed"; run: EndedRun; cause: unknown };
 type RecordVerdict =
   | RunVerdict
+  /** 이 서버가 적은 기록이라 아무것도 판정하지 않았다. 도는 실행의 것일 수 있고, 그 끝은 실행 쪽이 다룬다. */
+  | { kind: "of-this-server" }
   /** 기록으로 아무것도 확인할 수 없거나, 끝을 확인한 기록을 지우지 못했다. */
   | { kind: "unusable"; cause: unknown };
 async function judgeRecord(file: string): Promise<RecordVerdict> {
@@ -306,7 +310,7 @@ async function judgeRecord(file: string): Promise<RecordVerdict> {
       return { kind: "closed" };
     }
     const run = EarlierRun.of(record);
-    return run ? await judgeRun(run, file) : { kind: "closed" };
+    return run ? await judgeRun(run, file) : { kind: "of-this-server" };
   } catch (cause) {
     return { kind: "unusable", cause };
   }

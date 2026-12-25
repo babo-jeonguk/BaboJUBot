@@ -282,7 +282,7 @@ One in-memory list per server process (`cleanup-list.ts`) holds what a person mu
 
 - **What is listed:** Programs confirmed to be an ended Run's, a Supervisor that cannot be used, records that cannot be read, removed or judged, and containers of earlier Runs that could not be removed. Programs that only *may* be a Run's are logged, not listed.
 - **What leaves:** An entry leaves only when a recheck confirms it is settled. Notices never block a new Run.
-- **Limits:** What a query without a record left is forgotten when the server restarts. Whether a CLI left on macOS after its server and Supervisor both died ends by itself once its input closes has not been verified.
+- **Limits:** What a query without a record left is forgotten when the server restarts, and so is what an earlier Run left once a new Supervisor given the same PID replaces its record. Whether a CLI left on macOS after its server and Supervisor both died ends by itself once its input closes has not been verified.
 
 ## Claude Pre-Compaction
 
