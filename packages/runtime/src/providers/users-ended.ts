@@ -1,4 +1,4 @@
-import { settled } from "@babojubot/contracts";
+import { settled, invariantBroken } from "@babojubot/contracts";
 import type { RelayGrant } from "./credential-relay.ts";
 import type { OpenRelay } from "./relay.ts";
 
@@ -60,7 +60,7 @@ export function recordProcessUsers(
  */
 export function usersEnded(run: object): Promise<void> {
   const ended = runs.get(run);
-  if (!ended) throw new TypeError("not a run attempt started by startProcess");
+  if (!ended) invariantBroken("not a run attempt started by startProcess");
   return ended;
 }
 
@@ -78,14 +78,14 @@ export function recordRelayDrained(relay: OpenRelay, end: Promise<RelayEnd>) {
 /** 거둔 권한으로 시작된 요청의 일(원본 읽기·상류 답 넘기기)이 다 끝난 때. 거두기 전에는 끝나지 않는다. */
 export function grantDrained(grant: RelayGrant): Promise<void> {
   const drained = grants.get(grant);
-  if (!drained) throw new TypeError("not a grant issued by a credential relay");
+  if (!drained) invariantBroken("not a grant issued by a credential relay");
   return drained;
 }
 
 /** 닫기가 끝난 뒤, 중계가 시작한 조회와 도구 요청의 일까지 끝난 때. 닫기 전에는 끝나지 않는다. */
 export function relayDrained(relay: OpenRelay): Promise<RelayEnd> {
   const end = relays.get(relay);
-  if (!end) throw new TypeError("not a relay opened by a relay hub");
+  if (!end) invariantBroken("not a relay opened by a relay hub");
   return end;
 }
 
@@ -112,8 +112,7 @@ export function callUsers(control: object): CallUsers {
   let open = true;
   const users: CallUsers = {
     add(ended) {
-      if (!open)
-        throw new TypeError("a user was added after its call was closed");
+      if (!open) invariantBroken("a user was added after its call was closed");
       added.push(ended);
     },
     close() {
@@ -173,7 +172,7 @@ export function trackProbeUsers<T>(
   let state: "open" | "published" | "sealed" = "open";
   const opened = (relay: OpenRelay, clientStopped: Promise<boolean>) => {
     if (state !== "open")
-      throw new TypeError(
+      invariantBroken(
         "the probe's relay was published twice or after the probe ended"
       );
     state = "published";

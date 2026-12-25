@@ -1,8 +1,14 @@
-import { neverAborted, testFolders } from "@babojubot/process/testing";
-import { describe, expect, it } from "vitest";
+import {
+  neverAborted,
+  ownedSpy,
+  testFolders,
+} from "@babojubot/process/testing";
+import { describe, expect, it, vi } from "vitest";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import {
   closeStarted,
-  failedStepText,
+  reportFailedStep,
+  type ClosingPlace,
   type FailedStep,
   type Started,
 } from "./shutdown.ts";
@@ -126,7 +132,11 @@ describe("closeStarted", () => {
   // 정리 시한이 지나면 진입점이 멈춘 곳을 알린다: 서버·DB가 알리는 진행, 지금 단계에 머문 시간, 앞 단계마다 걸린 시간.
   it("names the step it is on while closing", async () => {
     const { report } = reporter();
-    let where = () => "";
+    let where: (() => ClosingPlace) | undefined;
+    const ms: unknown = expect.toSatisfy(
+      (value) => Number.isFinite(value) && Number(value) >= 0,
+      "a finite time of zero or more"
+    );
     const serverClosed = owner.gate();
     const databaseClosed = owner.gate();
     const atServer = owner.signal();
@@ -142,7 +152,7 @@ describe("closeStarted", () => {
       "ends by itself",
       "closing what started"
     );
-    expect(where()).toMatch(/^the start for \d+\.\ds$/);
+    expect(where?.()).toEqual({ step: "start", ms, before: [] });
     startup.resolve({
       server: {
         close: () => (atServer.fire(), serverClosed.wait(neverAborted)),
@@ -156,16 +166,25 @@ describe("closeStarted", () => {
     await owner.wait(atServer.arrived, "SHUTDOWN_SERVER_ENTERED", {
       unless: closing,
     });
-    expect(where()).toMatch(
-      /^the server \(waiting for requests: GET \/api\/inbox\) for \d+\.\ds, after the start \d+\.\ds$/
-    );
+    expect(where?.()).toEqual({
+      step: "server",
+      progress: "waiting for requests: GET /api/inbox",
+      ms,
+      before: [{ step: "start", ms }],
+    });
     serverClosed.open();
     await owner.wait(atDatabase.arrived, "SHUTDOWN_DATABASE_ENTERED", {
       unless: closing,
     });
-    expect(where()).toMatch(
-      /^the database \(stopping Postgres \(fast\)\) for \d+\.\ds, after the start \d+\.\ds, the server \d+\.\ds$/
-    );
+    expect(where?.()).toEqual({
+      step: "database",
+      progress: "stopping Postgres (fast)",
+      ms,
+      before: [
+        { step: "start", ms },
+        { step: "server", ms },
+      ],
+    });
     databaseClosed.open();
     expect(await owner.within(closing, "SHUTDOWN_CLOSE_STARTED")).toBe(true);
   });
@@ -179,18 +198,34 @@ describe("closeStarted", () => {
   });
 });
 
-// 진입점이 운영자에게 남기는 머리말이다: 글 자체가 계약이라 전체를 견준다.
-describe("failedStepText", () => {
+// 진입점이 운영자에게 남기는 줄이다: 실패한 단계를 사건과 필드로 가린다.
+describe("reportFailedStep", () => {
   it("names the step that failed in the line an operator reads", () => {
+    const logged = ownedSpy(owner, () =>
+      vi.spyOn(console, "error").mockImplementation(() => {})
+    );
     const steps: FailedStep[] = [
       { stage: "start" },
       { stage: "close", resource: "server" },
       { stage: "close", resource: "database" },
     ];
-    expect(steps.map(failedStepText)).toEqual([
-      "[server] start failed",
-      "[server] closing the server failed",
-      "[server] closing the database failed",
+    for (const step of steps)
+      reportFailedStep(
+        step,
+        Object.assign(new Error("step failed"), { code: "STEP_FAILED" })
+      );
+    expect(loggedDiagnostics(logged.mock.calls)).toEqual([
+      { event: "server.start-failed", cause: "STEP_FAILED" },
+      {
+        event: "server.close-failed",
+        fields: { resource: "server" },
+        cause: "STEP_FAILED",
+      },
+      {
+        event: "server.close-failed",
+        fields: { resource: "database" },
+        cause: "STEP_FAILED",
+      },
     ]);
   });
 });

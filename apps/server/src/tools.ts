@@ -19,6 +19,7 @@ import {
   type IntentRequest,
   type PublicActivity,
   type ToolRefusalReason,
+  invariantBroken,
 } from "@babojubot/contracts";
 import { availableOrgTools, memoryScopeOf } from "@babojubot/core";
 import {
@@ -575,7 +576,7 @@ export function orgToolsRouter({
         response = await respondWrite(result, status);
       },
     });
-    if (!response) throw new Error("tool returned no response");
+    if (!response) invariantBroken("tool returned no response");
     return response;
   };
 

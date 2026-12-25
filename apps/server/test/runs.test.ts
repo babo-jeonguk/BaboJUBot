@@ -16,6 +16,7 @@ import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { chatMessages, goal, quietCreation } from "./scenarios.ts";
 import { serveTest, type ServedTest } from "./support.ts";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
@@ -760,6 +761,7 @@ describe("organization tools", () => {
 
 describe("run activity", () => {
   it("keeps only the runtime's allowed public activity plus the control plane's tool summaries, and never the token", async () => {
+    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
     const tokens: string[] = [];
     const script: Script = {
       steps: [
@@ -798,6 +800,14 @@ describe("run activity", () => {
     await t.drain();
 
     const [run] = await runs(org.id);
+    // 버린 활동마다 무엇이 계약에 맞지 않았는지 원인이 남는다. 활동의 글은 남기지 않는다.
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual(
+      ["thinking", "progress", "stdout"].map(() => ({
+        event: "runs.activity-dropped",
+        fields: { runId: run!.id },
+        cause: "ZodError",
+      }))
+    );
     const detail = await runDetail(org.id, run!.id);
     expect(detail.status).toBe("completed");
     const activities = detail.transcript.flatMap((e) =>

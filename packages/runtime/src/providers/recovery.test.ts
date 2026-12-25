@@ -2,7 +2,11 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
-import { attemptEach, combinedFailure } from "@babojubot/contracts";
+import {
+  attemptEach,
+  combinedFailure,
+  InvariantBroken,
+} from "@babojubot/contracts";
 import {
   launchTree,
   reportAfter,
@@ -36,7 +40,7 @@ import {
 import {
   groupExited,
   lineMatching,
-  loggedCauses,
+  loggedDiagnostics,
   OutputLines,
   reportedPid,
 } from "@babojubot/process/test-support";
@@ -250,7 +254,7 @@ it("bounds the cleanup of a recorded tree by the recovery of its records and one
     );
   for (const records of [-1, 0.5, Number.POSITIVE_INFINITY, Number.NaN])
     expect(() => recordedTreeCleanupMs(records)).toThrow(
-      failureOf(RangeError, {})
+      failureOf(InvariantBroken, { code: "INVARIANT_BROKEN" })
     );
 });
 
@@ -276,9 +280,20 @@ it("starts even when a record can be neither read nor removed", async () => {
   expect(await list(directory)).toEqual(["123.json"]);
 });
 
+const quietWarnings = () =>
+  ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
+    () => {}
+  );
+const kept = (record: string, cause: string) => ({
+  event: "recovery.record-kept",
+  fields: { provider: "claude", record },
+  cause,
+});
+
 it.runIf(process.platform === "linux")(
   "leaves a process group it cannot identify alone and still starts",
   async () => {
+    const warned = quietWarnings();
     const lifelines = await acquireLifelines(folders);
     const { root, directory } = await records();
     const left = await leftGroup(lifelines);
@@ -295,6 +310,9 @@ it.runIf(process.platform === "linux")(
     expect(lifelines.open(left.name)).toBe(true);
     // 끝났음을 확인하지 못했으니 기록을 남겨 다음 시작 때 다시 본다.
     expect(await list(directory)).toEqual([`${group}.json`]);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      kept(`${group}.json`, "ORPHAN_GROUP_UNAUTHENTICATED"),
+    ]);
     await left.end();
     await recheckGone(group);
     expect(await recover(1, root)).toBeUndefined();
@@ -339,9 +357,7 @@ it("leaves a process whose start differs from the recorded one", async () => {
 it.skipIf(process.platform === "win32")(
   "does not take a recorded start kept only to the second as the process's identity",
   async () => {
-    ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-      () => {}
-    );
+    const warned = quietWarnings();
     const { root, directory } = await records();
     const child = await spawned(
       folders.ownChild(() =>
@@ -387,11 +403,34 @@ it.skipIf(process.platform === "win32")(
     ]);
     expect(gone(child)).toBe(false);
     expect(await list(directory)).toEqual([file]);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      kept(file, "RECORDED_START_TOO_COARSE"),
+    ]);
+  }
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps the record of a group whose leader ended, when only its number says it is ours",
+  async () => {
+    const warned = quietWarnings();
+    const lifelines = await acquireLifelines(folders);
+    const { root, directory } = await records();
+    const left = await leftGroup(lifelines);
+    await writeJson(path.join(directory, `${left.group}.json`), {
+      pid: left.group,
+    });
+    await recover(1, root, { platform: withoutProc });
+    expect(lifelines.open(left.name)).toBe(true);
+    expect(await list(directory)).toEqual([`${left.group}.json`]);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      kept(`${left.group}.json`, "REMAINING_GROUP_UNIDENTIFIED"),
+    ]);
   }
 );
 
 // 시작 시각을 남기기 전에 서버가 죽은 기록이라 우리 것인지 모른다.
 it("keeps a record without a start and leaves the process alone", async () => {
+  const warned = quietWarnings();
   const { root, directory } = await records();
   const child = await spawned(
     folders.ownChild(() =>
@@ -410,6 +449,9 @@ it("keeps a record without a start and leaves the process alone", async () => {
   await recover(1, root, { platform: withoutProc });
   expect(gone(child)).toBe(false);
   expect(await list(directory)).toEqual([file]);
+  expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    kept(file, "REMAINING_PROCESS_UNIDENTIFIED"),
+  ]);
 });
 
 // 이 시스템의 실제 경로: 복구가 감독 실행기에 정리를 청해 실행기(기록한 프로세스)와 표식을 가진 프로그램을 끈다.
@@ -681,12 +723,9 @@ it.skipIf(process.platform === "win32")(
     await recover(1, root);
     expect(fails.failedAt).toEqual([marker]);
     expect(await list(directory)).toEqual([`${finished}.json`]);
-    expect(
-      loggedCauses(warn.mock.calls).map(({ line, code }) => ({
-        code,
-        namesRecord: line.includes(`${finished}.json`),
-      }))
-    ).toEqual([{ code: "SUPERVISOR_UNAVAILABLE", namesRecord: true }]);
+    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+      kept(`${finished}.json`, "SUPERVISOR_UNAVAILABLE"),
+    ]);
   }
 );
 
@@ -824,8 +863,8 @@ it("warns with the failure code and goes on when the provider record folder cann
 
   await recover(0, root);
 
-  expect(loggedCauses(warn.mock.calls).map(({ code }) => ({ code }))).toEqual([
-    { code: "ENOTDIR" },
+  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    { event: "recovery.records-unlisted", cause: "ENOTDIR" },
   ]);
 });
 
@@ -856,12 +895,13 @@ it("warns with the failure code and goes on when one connection's record folder 
 
   await recover(2, root);
 
-  expect(
-    loggedCauses(warn.mock.calls).map(({ line, code }) => ({
-      code,
-      namesConnection: line.includes("codex"),
-    }))
-  ).toEqual([{ code: "ENOTDIR", namesConnection: true }]);
+  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    {
+      event: "recovery.provider-records-unread",
+      fields: { provider: "codex" },
+      cause: "ENOTDIR",
+    },
+  ]);
   for (const directory of others) expect(await list(directory)).toEqual([]);
 });
 

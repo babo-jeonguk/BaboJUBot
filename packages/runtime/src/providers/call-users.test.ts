@@ -1,4 +1,5 @@
 import { assert, expect, it } from "vitest";
+import { InvariantBroken } from "@babojubot/contracts";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import {
@@ -94,7 +95,7 @@ it("ends the users of a call closed with nothing added, refuses a user added aft
     ),
     "CALL_USERS_END"
   );
-  expect(() => users.add(Promise.resolve())).toThrow(TypeError);
+  expect(() => users.add(Promise.resolve())).toThrow(InvariantBroken);
   expect(callUsers(control)).toBe(users);
   expect(callUsersEnded({})).toBeUndefined();
 });
@@ -125,7 +126,9 @@ it.skipIf(process.platform === "win32")(
     const gate = folders.gate();
     const running = trackProbeUsers((opened) => {
       opened(relay, Promise.resolve(true));
-      expect(() => opened(relay, Promise.resolve(false))).toThrow(TypeError);
+      expect(() => opened(relay, Promise.resolve(false))).toThrow(
+        InvariantBroken
+      );
       return gate.wait(neverAborted).then(() => "probed");
     });
     const ended = usersEndedOf(running);
@@ -173,7 +176,7 @@ it.skipIf(process.platform === "win32")(
     expect(await folders.wait(calling, "CALL_USERS_PROBE_DONE")).toBe("probed");
     const ended = usersEndedOf(running);
     assert(ended, "the probe has no users' record");
-    expect(() => opened(relay, Promise.resolve(true))).toThrow(TypeError);
+    expect(() => opened(relay, Promise.resolve(true))).toThrow(InvariantBroken);
     await folders.wait(
       folders.observe(
         ended.then(() => undefined),

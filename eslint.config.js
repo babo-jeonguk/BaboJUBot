@@ -36,6 +36,25 @@ const framework = [
   "@radix-ui/*",
 ];
 
+/**
+ * 같은 규칙은 뒤 블록의 설정이 앞 블록의 것을 통째로 바꾸므로, import 제한은 모두 이것으로 만들어 어느 폴더에서도 console 제한이 남게 한다.
+ * @param {{ group: string[]; message: string }[]} [patterns]
+ * @returns {import("eslint").Linter.RulesRecord}
+ */
+const importLimits = (patterns = []) => ({
+  "no-restricted-imports": [
+    "error",
+    {
+      paths: ["node:console", "console"].map((name) => ({
+        name,
+        message:
+          "진단 줄은 @babojubot/contracts/diagnostic의 diagnostic으로 남깁니다.",
+      })),
+      patterns,
+    },
+  ],
+});
+
 // 제품 코드는 이 범위에서 시험 코드를 뺀 곳이다(쓰는 블록이 `ignores`로 뺀다).
 const productFiles = [
   `apps/*/src/**/*.${codeFormats}`,
@@ -670,6 +689,32 @@ export default defineConfig([
     },
   },
   {
+    files: productFiles,
+    ignores: testFiles,
+    plugins: { product: productRules },
+    languageOptions: {
+      parserOptions: {
+        projectService,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      "product/no-bare-error": "error",
+      "product/named-failure": "error",
+    },
+  },
+  {
+    // 진단 줄은 모두 이 입구로 나간다.
+    files: productFiles,
+    ignores: [...testFiles, "packages/contracts/src/diagnostic.ts"],
+    rules: { "no-console": "error" },
+  },
+  {
+    files: productFiles,
+    ignores: testFiles,
+    rules: importLimits(),
+  },
+  {
     // 확인한 대상 그대로 여는 방식은 @babojubot/files가 정하는 곳이라 범위에서 뺀다.
     files: productFiles,
     ignores: [...testFiles, "packages/files/src/**"],
@@ -976,35 +1021,21 @@ export default defineConfig([
   },
   {
     files: ["packages/core/src/**"],
-    rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          patterns: [
-            {
-              group: [...framework, "@babojubot/db", "@babojubot/runtime"],
-              message: "core는 도메인 규칙만 담습니다.",
-            },
-          ],
-        },
-      ],
-    },
+    rules: importLimits([
+      {
+        group: [...framework, "@babojubot/db", "@babojubot/runtime"],
+        message: "core는 도메인 규칙만 담습니다.",
+      },
+    ]),
   },
   {
     files: ["packages/contracts/src/**"],
-    rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          patterns: [
-            {
-              group: [...framework, "@babojubot/*"],
-              message:
-                "contracts는 zod 스키마와 모든 패키지가 함께 쓰는 순수 함수만 담습니다.",
-            },
-          ],
-        },
-      ],
-    },
+    rules: importLimits([
+      {
+        group: [...framework, "@babojubot/*"],
+        message:
+          "contracts는 zod 스키마와 모든 패키지가 함께 쓰는 순수 함수만 담습니다.",
+      },
+    ]),
   },
 ]);

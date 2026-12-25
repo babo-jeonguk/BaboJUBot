@@ -3,6 +3,7 @@ import { z } from "zod";
 import { record } from "./record.ts";
 import { startProcess } from "./start-process.ts";
 import { usersEnded } from "./users-ended.ts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 // 이 연결은 결과를 모르는 요청을 다시 보내지 않는다. 그런 판단과 시한은 부르는 쪽이 정한다.
 
@@ -204,7 +205,7 @@ export function openJsonRpcConnection({
     {
       method: string;
       resolve: (value: Record<string, unknown>) => void;
-      reject: (error: Error) => void;
+      reject: (error: unknown) => void;
       timer: unknown;
     }
   >();
@@ -217,8 +218,11 @@ export function openJsonRpcConnection({
   ) => {
     if (reported.has(fault)) return;
     reported.add(fault);
-    console.warn(
-      `[provider] a message from the program was not used (${fault})`
+    diagnostic(
+      "warn",
+      "provider.message-not-used",
+      "a message from the program was not used",
+      { fields: { fault } }
     );
   };
   const take = (id: number) => {
@@ -322,11 +326,7 @@ export function openJsonRpcConnection({
           write({ id, method, params }, id);
         } catch (error) {
           // 직렬화할 수 없는 값은 프로그램에 닿지 않았다. 연결은 그대로 두고 그 원인으로 이 요청만 실패시킨다.
-          take(id)?.reject(
-            error instanceof Error
-              ? error
-              : new Error("the request could not be written", { cause: error })
-          );
+          take(id)?.reject(error);
         }
       });
     },

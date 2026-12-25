@@ -3,7 +3,6 @@ import type { FileHandle } from "node:fs/promises";
 import {
   addUsage,
   continueAfterFailure,
-  failureCode,
   hasErrorCode,
   isTokenCount,
   isUsageAnomaly,
@@ -12,7 +11,9 @@ import {
   usageAmount,
   type SessionMaintenance,
   type UsageAmount,
+  unreachable,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   inFolder,
   openRegularFile,
@@ -48,8 +49,11 @@ async function sessionTranscripts<T>(
         )
       ),
     (error) =>
-      console.warn(
-        `[provider] the Claude session folders could not be read (${failureCode(error)})`
+      diagnostic(
+        "warn",
+        "claude.session-folders-unread",
+        "the Claude session folders could not be read",
+        { cause: error }
       )
   );
   // A folder we cannot look into is not the same as no transcript, so say why before skipping.
@@ -60,13 +64,15 @@ async function sessionTranscripts<T>(
     case "absent":
       return;
     case "unverifiable":
-      console.warn(
-        `[provider] a Claude session transcript folder could not be checked (${listed.found})`
+      diagnostic(
+        "warn",
+        "claude.projects-folder-unverified",
+        "the folder of Claude session transcripts could not be checked",
+        { fields: { found: listed.found } }
       );
       return;
     default: {
-      const unhandled: never = listed;
-      throw new Error(`unhandled folder state ${String(unhandled)}`);
+      unreachable(listed, "an unhandled folder state");
     }
   }
   const folders = listed.value;
@@ -88,23 +94,29 @@ async function sessionTranscripts<T>(
               case "missing":
                 return;
               case "not-regular":
-                console.warn(
-                  "[provider] a Claude session transcript is not a regular file"
+                diagnostic(
+                  "warn",
+                  "claude.transcript-not-regular",
+                  "a Claude session transcript is not a regular file"
                 );
                 return;
               case "changed":
-                console.warn(
-                  "[provider] a Claude session transcript changed while it was opened"
+                diagnostic(
+                  "warn",
+                  "claude.transcript-changed",
+                  "a Claude session transcript changed while it was opened"
                 );
                 return;
               default: {
-                const unhandled: never = opened;
-                throw new Error(`unhandled opened result ${String(unhandled)}`);
+                unreachable(opened, "an unhandled opened result");
               }
             }
           } catch (error) {
-            console.warn(
-              `[provider] a Claude session transcript could not be read (${failureCode(error)})`
+            diagnostic(
+              "warn",
+              "claude.transcript-unread",
+              "a Claude session transcript could not be read",
+              { cause: error }
             );
           } finally {
             const opened = file;
@@ -112,15 +124,21 @@ async function sessionTranscripts<T>(
               await continueAfterFailure(
                 () => opened.handle.close(),
                 (error) =>
-                  console.warn(
-                    `[provider] a Claude session transcript handle could not be closed (${failureCode(error)})`
+                  diagnostic(
+                    "warn",
+                    "claude.transcript-handle-close-failed",
+                    "a Claude session transcript handle could not be closed",
+                    { cause: error }
                   )
               );
           }
         }),
       (error) =>
-        console.warn(
-          `[provider] a Claude session transcript could not be read (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "claude.transcript-folder-unread",
+          "the folder of a Claude session transcript could not be read",
+          { cause: error }
         )
     );
     if (found === undefined) continue;
@@ -131,13 +149,15 @@ async function sessionTranscripts<T>(
       case "absent":
         break;
       case "unverifiable":
-        console.warn(
-          `[provider] a Claude session transcript folder could not be checked (${found.found})`
+        diagnostic(
+          "warn",
+          "claude.project-folder-unverified",
+          "the project folder of a Claude session transcript could not be checked",
+          { fields: { found: found.found } }
         );
         break;
       default: {
-        const unhandled: never = found;
-        throw new Error(`unhandled folder state ${String(unhandled)}`);
+        unreachable(found, "an unhandled folder state");
       }
     }
   }

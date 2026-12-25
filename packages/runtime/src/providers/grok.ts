@@ -1,5 +1,6 @@
 import os from "node:os";
 import type { ProviderConnection } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import type { Clock } from "@babojubot/process";
 import { commandFor, probeTimeoutMs, runProbe } from "./process.ts";
 import {
@@ -10,7 +11,11 @@ import {
   parseCliModels,
 } from "./host-cli.ts";
 import { runAcpSession } from "./acp-session.ts";
-import { probeEnding, ProbeFailure, programMissing } from "./probe-failure.ts";
+import {
+  reportReadinessFailure,
+  ProbeFailure,
+  programMissing,
+} from "./probe-failure.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 
 export function createGrokProvider(options: {
@@ -48,8 +53,11 @@ export function createGrokProvider(options: {
           return { status: "not_ready", reason: "product_login_missing" };
         if (parseCliModels(stdout).length > 0 || hasPositiveLoginLine(stdout))
           return { status: "ready", reason: null };
-        console.warn(
-          `[provider] the ${connectionId} readiness check returned an unexpected response`
+        diagnostic(
+          "warn",
+          "provider.readiness-answer-unexpected",
+          "a readiness check returned an unexpected response",
+          { fields: { connectionId } }
         );
         return { status: "not_ready", reason: "check_failed" };
       } catch (error) {
@@ -59,9 +67,7 @@ export function createGrokProvider(options: {
         const text = `${stdout}\n${stderr}`;
         if (isAuthProblem(text))
           return { status: "not_ready", reason: "product_login_missing" };
-        console.warn(
-          `[provider] the ${connectionId} readiness check failed (${probeEnding(error)})`
-        );
+        reportReadinessFailure(connectionId, error);
         return { status: "not_ready", reason: "check_failed" };
       }
     },

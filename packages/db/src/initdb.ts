@@ -8,6 +8,7 @@ import {
   failureCode,
   hasErrorCode,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   BoundChildFailure,
   runCommand,
@@ -231,8 +232,11 @@ async function publish(target: string, stage: string, data: string) {
   await continueAfterFailure(
     () => fsp.rm(stage, { recursive: true, force: true }),
     (error) =>
-      console.error(
-        `[db] the folder embedded Postgres was created in (${stage}) could not be removed after the move (${failureCode(error)})`
+      diagnostic(
+        "error",
+        "db.stage-folder-kept",
+        "the folder embedded Postgres was created in could not be removed after the move",
+        { fields: { stage }, cause: error }
       )
   );
 }

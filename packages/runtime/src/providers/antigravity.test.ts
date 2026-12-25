@@ -3,7 +3,10 @@ import http from "node:http";
 import path from "node:path";
 import type { Clock } from "@babojubot/process";
 import { acquireListener } from "@babojubot/process/test-cleanup";
-import { manualClock } from "@babojubot/process/test-support";
+import {
+  loggedDiagnostics,
+  manualClock,
+} from "@babojubot/process/test-support";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -664,10 +667,12 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: 0,
       costUsd: null,
     });
-    expect(warn.mock.calls.map(([line]) => String(line))).toEqual([
-      expect.stringMatching(/inputTokens.*invalid_value/),
-      expect.stringMatching(/outputTokens.*invalid_value/),
-    ]);
+    expect(loggedDiagnostics(warn.mock.calls)).toEqual(
+      ["inputTokens", "outputTokens"].map((field) => ({
+        event: "provider.usage-unreported",
+        fields: { provider: "antigravity", field, reason: "invalid_value" },
+      }))
+    );
   });
 
   it("reports no usage when the program ends without a result", async () => {

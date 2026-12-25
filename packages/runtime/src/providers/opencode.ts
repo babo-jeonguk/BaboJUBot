@@ -17,7 +17,6 @@ import type {
 import {
   callKeyRequiredHeader,
   continueAfterFailure,
-  failureCode,
   hasErrorCode,
   orIfMissing,
   orIfProbeFailed,
@@ -33,6 +32,7 @@ import {
 } from "@babojubot/files";
 import { organizationKeysPluginSource } from "./opencode-keys-plugin.ts";
 import type { UsageUnit } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { providerUsage } from "./usage.ts";
 import {
   realClock,
@@ -48,7 +48,7 @@ import {
   providerEnvironment,
   runProbe,
 } from "./process.ts";
-import { probeEnding, programMissing } from "./probe-failure.ts";
+import { reportReadinessFailure, programMissing } from "./probe-failure.ts";
 import { startProcess } from "./start-process.ts";
 import type { ContainerSettings } from "./container.ts";
 import {
@@ -76,6 +76,7 @@ import { providerDestinations } from "./destinations.ts";
 import { connectionFolders } from "./folders.ts";
 import { record } from "./record.ts";
 import { attemptFolder } from "./attempt-folder.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 const failure = (): RunResult => ({
   stopReason: "failed",
   error: "프로바이더 실행이 실패했습니다.",
@@ -154,6 +155,7 @@ function failedExecution(error: unknown): RunResult {
   );
 }
 class HttpFailure extends Error {
+  override readonly name = "HttpFailure";
   readonly status: number;
   readonly code: string;
   readonly activating: boolean;
@@ -170,6 +172,7 @@ class HttpFailure extends Error {
 }
 /** 무엇의 답이었는지만 담고, 본문은 담지 않는다. */
 class UnreadableAnswer extends Error {
+  override readonly name = "UnreadableAnswer";
   readonly code = "unreadable_answer";
   constructor(what: string) {
     super(`OpenCode answered ${what} in a shape the product does not know`);
@@ -177,6 +180,7 @@ class UnreadableAnswer extends Error {
 }
 /** `plugins`는 첫 plugin 활성화 회차가 끝나지 않음, `models`는 활성화 뒤에도 모델 목록이 빔, `model`은 목록에 지정한 모델이 없음이다. */
 class CatalogNotSettled extends Error {
+  override readonly name = "CatalogNotSettled";
   readonly code: string;
   readonly stage: "plugins" | "models" | "model";
   readonly model: string;
@@ -192,12 +196,14 @@ class CatalogNotSettled extends Error {
   }
 }
 class RequestTimedOut extends Error {
+  override readonly name = "RequestTimedOut";
   readonly code = "request_timed_out";
   constructor(route: string) {
     super(`OpenCode did not answer ${route} in time`);
   }
 }
 class ConnectionLost extends Error {
+  override readonly name = "ConnectionLost";
   readonly code = "connection_lost";
   constructor(route: string, cause: unknown) {
     super(`The connection to OpenCode was lost during ${route}`, { cause });
@@ -214,6 +220,7 @@ async function parsedBody(response: Response, route: string) {
   return orIfUnreadable(() => JSON.parse(text) as unknown, undefined);
 }
 class ServerStartFailed extends Error {
+  override readonly name = "ServerStartFailed";
   readonly code: string;
   constructor(kind: "closed" | "timeout" | "relay") {
     super(`The OpenCode server did not start (${kind})`);
@@ -221,6 +228,7 @@ class ServerStartFailed extends Error {
   }
 }
 class EventStreamEnded extends Error {
+  override readonly name = "EventStreamEnded";
   readonly code = "event_stream_ended";
   constructor(cause?: unknown) {
     super(
@@ -442,6 +450,26 @@ function goKey(dataHome: string): string | undefined {
 }
 /** 이보다 크면 확인하지 않고 확인하지 못한 것(`too_large`)으로 본다. */
 const residueCopyMaxBytes = 512 * 1024 * 1024;
+
+type StoreFile = "opencode.db" | "opencode.db-wal";
+
+function reportStoreMoved(file: StoreFile) {
+  diagnostic(
+    "warn",
+    "opencode.login-store-moved",
+    "the OpenCode login store changed place while it was opened; the remaining login could not be checked",
+    { fields: { file } }
+  );
+}
+
+function reportStoreNotClosed(file: StoreFile, error: unknown) {
+  diagnostic(
+    "warn",
+    "opencode.login-store-handle-close-failed",
+    "a login store handle could not be closed",
+    { fields: { file }, cause: error }
+  );
+}
 const residueChunkBytes = 1024 * 1024;
 /** `destination` handle은 이 함수가 닫고, `from`은 부르는 쪽이 닫는다. */
 async function copyOpened(
@@ -476,8 +504,11 @@ async function copyOpened(
       await continueAfterFailure(
         () => opened.close(),
         (error) =>
-          console.warn(
-            `[provider] a login store handle could not be closed (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "opencode.copy-handle-close-failed",
+            "the handle of a login store copy could not be closed",
+            { cause: error }
           )
       );
   }
@@ -550,9 +581,7 @@ async function openCodeLoginResidue(
             const openedMain = await openRegularFile(folder.at("opencode.db"));
             if (openedMain === "missing") return { state: "none" };
             if (openedMain === "changed") {
-              console.warn(
-                "[provider] the OpenCode login store changed place while it was opened; the remaining login could not be checked"
-              );
+              reportStoreMoved("opencode.db");
               return { state: "unverified", reason: "changed_while_checked" };
             }
             if (openedMain === "not-regular")
@@ -566,9 +595,7 @@ async function openCodeLoginResidue(
               folder.at("opencode.db-wal")
             );
             if (openedWal === "changed") {
-              console.warn(
-                "[provider] the OpenCode login store changed place while it was opened; the remaining login could not be checked"
-              );
+              reportStoreMoved("opencode.db-wal");
               return { state: "unverified", reason: "changed_while_checked" };
             }
             if (openedWal === "not-regular")
@@ -615,8 +642,10 @@ async function openCodeLoginResidue(
               !(await stillNamed("opencode.db", main)) ||
               !(await stillNamed("opencode.db-wal", wal))
             ) {
-              console.warn(
-                "[provider] the OpenCode login store changed while it was copied; the remaining login could not be checked"
+              diagnostic(
+                "warn",
+                "opencode.login-store-changed",
+                "the OpenCode login store changed while it was copied; the remaining login could not be checked"
               );
               return { state: "unverified", reason: "changed_while_checked" };
             }
@@ -647,16 +676,22 @@ async function openCodeLoginResidue(
                   return true;
                 },
                 (error) =>
-                  console.warn(
-                    `[provider] the copied OpenCode store could not be closed; its folder ${copyFolder} is kept (${failureCode(error)})`
+                  diagnostic(
+                    "warn",
+                    "opencode.store-copy-close-failed",
+                    "the copied OpenCode store could not be closed; its folder is kept",
+                    { fields: { folder: copyFolder }, cause: error }
                   )
               );
               if (!closed) return;
               await continueAfterFailure(
                 () => rm(copyFolder, { recursive: true, force: true }),
                 (error) =>
-                  console.warn(
-                    `[provider] the copied OpenCode store folder could not be removed (${failureCode(error)})`
+                  diagnostic(
+                    "warn",
+                    "opencode.store-copy-kept",
+                    "the copied OpenCode store folder could not be removed",
+                    { fields: { folder: copyFolder }, cause: error }
                   )
               );
             };
@@ -666,19 +701,13 @@ async function openCodeLoginResidue(
                 ? undefined
                 : continueAfterFailure(
                     () => closedMain.handle.close(),
-                    (error) =>
-                      console.warn(
-                        `[provider] a login store handle could not be closed (${failureCode(error)})`
-                      )
+                    (error) => reportStoreNotClosed("opencode.db", error)
                   ),
               closedWal === undefined
                 ? undefined
                 : continueAfterFailure(
                     () => closedWal.handle.close(),
-                    (error) =>
-                      console.warn(
-                        `[provider] a login store handle could not be closed (${failureCode(error)})`
-                      )
+                    (error) => reportStoreNotClosed("opencode.db-wal", error)
                   ),
             ]);
           }
@@ -687,8 +716,11 @@ async function openCodeLoginResidue(
     },
     { state: "unverified", reason: "unreadable" },
     (error) =>
-      console.warn(
-        `[provider] the OpenCode login store could not be read; the remaining login could not be checked (${failureCode(error)})`
+      diagnostic(
+        "warn",
+        "opencode.login-store-unread",
+        "the OpenCode login store could not be read; the remaining login could not be checked",
+        { cause: error }
       )
   );
 }
@@ -749,8 +781,10 @@ export function createOpenCodeProvider(options: {
       )
     ) {
       warnedSystemConfig = true;
-      console.warn(
-        "[provider] /etc/opencode exists; OpenCode will also read this machine's system configuration"
+      diagnostic(
+        "warn",
+        "opencode.system-config-present",
+        "/etc/opencode exists; OpenCode will also read this machine's system configuration"
       );
     }
   };
@@ -781,7 +815,10 @@ export function createOpenCodeProvider(options: {
       await Promise.race([
         previous,
         new Promise<never>((_, reject) => {
-          onAbort = () => reject(new Error("Provider stopped"));
+          onAbort = () =>
+            reject(
+              new RuntimeFailure("START_QUEUE_ABORTED", "Provider stopped")
+            );
           if (signal.aborted) onAbort();
           else signal.addEventListener("abort", onAbort, { once: true });
         }),
@@ -884,8 +921,11 @@ export function createOpenCodeProvider(options: {
                   try {
                     resolveUrl(await started.inboundOrigin());
                   } catch (error) {
-                    console.warn(
-                      `[provider] the OpenCode inbound relay could not open; stopping the server (${failureCode(error)})`
+                    diagnostic(
+                      "warn",
+                      "opencode.inbound-relay-open-failed",
+                      "the OpenCode inbound relay could not open; stopping the server",
+                      { cause: error }
                     );
                     lifetime.abort(new ServerStartFailed("relay"));
                   }
@@ -1132,9 +1172,14 @@ export function createOpenCodeProvider(options: {
       try {
         await cleanup();
       } catch (cleanupError) {
-        console.warn(
-          `[provider] could not clean up after preparing the OpenCode server of run ${runId ?? "(none)"} on connection ${connectionId}`,
-          cleanupError
+        diagnostic(
+          "warn",
+          "opencode.preparation-cleanup-failed",
+          "could not clean up after preparing the OpenCode server",
+          {
+            fields: { runId: runId ?? null, connectionId },
+            cause: cleanupError,
+          }
         );
       }
       throw error;
@@ -1186,8 +1231,11 @@ export function createOpenCodeProvider(options: {
             if (!(e instanceof HttpFailure && e.status === 409)) throw e;
           });
     } catch (error) {
-      console.warn(
-        `[provider] the OpenCode login could not be moved; the run goes on without it (${failureCode(error)})`
+      diagnostic(
+        "warn",
+        "opencode.login-move-failed",
+        "the OpenCode login could not be moved; the run goes on without it",
+        { cause: error }
       );
       // 옮기지 못해도 실행은 그대로 한다. 무료 모델은 로그인 없이 돌고, 로그인이 필요하면 실행 시도가 로그인 필요로 드러난다. 중단은 다음 단계가 처리한다.
     } finally {
@@ -1222,9 +1270,7 @@ export function createOpenCodeProvider(options: {
       } catch (error) {
         if (programMissing(error))
           return { status: "not_ready", reason: "program_missing" };
-        console.warn(
-          `[provider] the ${connectionId} readiness check failed (${probeEnding(error)})`
-        );
+        reportReadinessFailure(connectionId, error);
         return { status: "not_ready", reason: "check_failed" };
       }
     },
@@ -1308,8 +1354,11 @@ export function createOpenCodeProvider(options: {
               runId: input.identity.runId,
             }),
           (error) =>
-            console.warn(
-              `[provider] the isolated run relay refused a grant (${failureCode(error)})`
+            diagnostic(
+              "warn",
+              "provider.relay-grant-refused",
+              "the isolated run relay refused a grant",
+              { fields: { connectionId }, cause: error }
             )
         );
         if (!grant) return { ...failure(), error: relayFailure };
@@ -1538,8 +1587,11 @@ export function createOpenCodeProvider(options: {
       // Attach a handler immediately: a disconnected stream is a failed attempt, never a false success.
       void events.catch((error: unknown) => {
         if (!runControl.signal.aborted)
-          console.warn(
-            `[provider] the OpenCode event stream failed; the run ends as failed (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "opencode.event-stream-failed",
+            "the OpenCode event stream failed; the run ends as failed",
+            { cause: error }
           );
         end();
       });
@@ -1566,8 +1618,11 @@ export function createOpenCodeProvider(options: {
               timeout: interruptRequestMs,
             }),
           (error) =>
-            console.warn(
-              `[provider] the OpenCode interrupt request failed; the connection is closed (${failureCode(error)})`
+            diagnostic(
+              "warn",
+              "opencode.interrupt-failed",
+              "the OpenCode interrupt request failed; the connection is closed",
+              { cause: error }
             )
         ).then(() => api.lifetime.abort());
       };
@@ -1613,9 +1668,9 @@ export function createOpenCodeProvider(options: {
       // 감독 실행기를 쓸 수 없어 띄우지 않은 거절은 그 이유가 실행 시도의 실패 원인으로 보이도록 넘긴다.
       if (error instanceof TreeLaunchRefused) throw error;
       if (!control.signal.aborted)
-        console.warn(
-          `[provider] the OpenCode run failed (${failureCode(error)})`
-        );
+        diagnostic("warn", "opencode.run-failed", "the OpenCode run failed", {
+          cause: error,
+        });
       if (grant?.failed.aborted && !control.signal.aborted)
         return { ...failure(), error: relayFailure };
       return control.signal.aborted

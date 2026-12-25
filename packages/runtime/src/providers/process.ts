@@ -2,6 +2,7 @@ import path from "node:path";
 import { hasErrorCode } from "@babojubot/contracts";
 import {
   reportAfter,
+  OutputOpenAfterEnd,
   runTree,
   treeRunEndMs,
   treeStopMs,
@@ -11,6 +12,7 @@ import {
 } from "@babojubot/process";
 import { dockerCommandLimitMs, withContainerRemoval } from "./container.ts";
 import { ProbeFailure, type ProbeEnd } from "./probe-failure.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 /** 바쁜 컴퓨터에서도 넘지 않을 만큼 넉넉하게 둔다. */
 export const probeTimeoutMs = 15_000;
@@ -149,6 +151,11 @@ export async function runProbe(
     });
   } catch (error) {
     if (error instanceof TreeLaunchRefused) throw error;
+    if (error instanceof OutputOpenAfterEnd)
+      throw new ProbeFailure(
+        { code: "OUTPUT_OPEN_AFTER_END" },
+        { cause: error }
+      );
     // 끝났음을 확인하지 못했다. 그 트리는 남았을 수 있다.
     throw new ProbeFailure({ code: "NOT_CONFIRMED_STOPPED" }, { cause: error });
   }
@@ -159,7 +166,11 @@ export async function runProbe(
           ? "PROGRAM_MISSING"
           : "NOT_STARTED",
       },
-      { cause: run.error ?? new Error(run.reason) }
+      {
+        cause:
+          run.error ??
+          new RuntimeFailure("LAUNCH_ERROR_NOT_REPORTED", run.reason),
+      }
     );
   const end = probeEnd(run);
   if (run.excess.stdout || run.excess.stderr)

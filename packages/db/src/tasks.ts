@@ -11,6 +11,7 @@ import type {
   TaskComment,
   TaskDetail,
 } from "@babojubot/contracts";
+import { invariantBroken } from "@babojubot/contracts";
 import {
   planAgentTaskComment,
   planAgentToAgentMessage,
@@ -125,7 +126,7 @@ export function startTask(
       .set({ status: "in_progress", startedAt: new Date(plan.startedAt) })
       .where(and(eq(tasks.id, taskId), eq(tasks.status, "open")))
       .returning();
-    if (!row) throw new Error(`task ${taskId} changed under the lock`);
+    if (!row) invariantBroken(`task ${taskId} changed under the lock`);
     const event = await insertEvent(tx, plan.event);
     return { kind: "ok", value: toTask(row), events: [event] };
   });
@@ -154,7 +155,7 @@ export function completeTask(
       })
       .where(and(eq(tasks.id, taskId), ne(tasks.status, "completed")))
       .returning();
-    if (!row) throw new Error(`task ${taskId} changed under the lock`);
+    if (!row) invariantBroken(`task ${taskId} changed under the lock`);
     if (plan.wake) await insertWake(tx, plan.wake);
     const event = await insertEvent(tx, plan.event);
     return {
@@ -198,7 +199,7 @@ export function recordArtifact(
   return toolWrite(db, run, "record_artifact", call, async (tx, locked) => {
     // 정산한 의도는 원본 자료를 비우므로 이 검사는 효과를 낼 때만 한다(최초 결과 조회는 여기 오지 않는다).
     if ((input.path !== undefined) !== (file !== null))
-      throw new Error(
+      invariantBroken(
         "record_artifact needs a prepared file read exactly when the input has a path"
       );
     if (!(await selectTask(tx, locked.organizationId, input.taskId)))

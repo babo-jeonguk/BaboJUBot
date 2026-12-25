@@ -17,7 +17,7 @@ import { createAntigravityProvider as unownedAntigravityProvider } from "./antig
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import {
   insideFolder,
-  loggedCodes,
+  loggedDiagnostics,
   realPlace,
   permissionDenial,
 } from "@babojubot/process/test-support";
@@ -159,6 +159,37 @@ const antigravityToken = (home: string) =>
 describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
   "a machine that refuses links with %s",
   (code) => {
+    it("says once for each provider why links are not used", async () => {
+      const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const { root } = await setup();
+      refuseLinks(root, code);
+      const label = `Synthetic ${code}`;
+      const share = loginLink({
+        original: path.join(root, "login", "auth.json"),
+        fallback: path.join(root, "connection", "auth.json"),
+        label,
+        setAside: path.join(root, "set-aside"),
+      });
+      for (const organization of ["one", "two"])
+        expect(
+          await folders.within(
+            folders.acquire(
+              () => share(path.join(root, organization, "auth.json")),
+              "ends by itself",
+              "the login link"
+            ),
+            "LOGIN_LINK_IO"
+          )
+        ).toBe(false);
+      expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+        {
+          event: "login.links-unavailable",
+          fields: { provider: label },
+          cause: code,
+        },
+      ]);
+    });
+
     it("runs Antigravity with the connection's login that was already moved to the login folder", async () => {
       const env = await setup();
       const connection = path.join(env.root, "providers/antigravity");
@@ -543,7 +574,9 @@ it.skipIf(process.platform === "win32")(
       "LOGIN_LINK_IO"
     );
     expect(reason).toBe(busy);
-    expect(loggedCodes(warn.mock.calls)).toEqual(["EIO"]);
+    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+      { event: "login.temporary-link-kept", cause: "EIO" },
+    ]);
     // 옮기기는 그 자리로 옮기는 하나에서 실패했고, 지우기는 그때 옮기려던 임시 링크에서 실패했다.
     expect(failing.renamed.map(({ to }) => to)).toEqual([at]);
     expect(failing.removed).toEqual(failing.renamed.map(({ from }) => from));

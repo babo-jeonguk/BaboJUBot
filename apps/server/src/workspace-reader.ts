@@ -6,11 +6,12 @@ import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import {
   continueAfterFailure,
-  failureCode,
   hasErrorCode,
   orIfProbeFailed,
   orIfUnreadable,
+  invariantBroken,
 } from "@babojubot/contracts/failure";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { enterFolder, openRegularFile, sameEntry } from "@babojubot/files";
 import {
   identityFile,
@@ -29,7 +30,7 @@ if (
   typeof working !== "string" ||
   typeof real !== "string"
 )
-  throw new Error("the file reader was started with invalid arguments");
+  invariantBroken("the file reader was started with invalid arguments");
 
 const windows = path.sep === "\\";
 /** Windows는 경로의 ".."를 글자로 줄여 연다(Win32). 링크 대상은 이것만 따른다. */
@@ -110,8 +111,11 @@ async function server(name: string) {
     },
     false,
     (error) =>
-      process.stderr.write(
-        `[reader] the server folder could not be entered (${failureCode(error)})\n`
+      diagnostic(
+        "warn",
+        "reader.server-folder-unverified",
+        "the server folder could not be entered",
+        { cause: error }
       )
   );
   if (!entered) process.exit(readerExit.identity);
@@ -129,8 +133,11 @@ async function into(name: string, expected: BigIntStats) {
         () => lstat(name, bigint),
         undefined,
         (cause) =>
-          process.stderr.write(
-            `[reader] a folder could not be checked again (${failureCode(cause)})\n`
+          diagnostic(
+            "warn",
+            "reader.folder-unverified",
+            "a folder could not be checked again",
+            { cause }
           )
       );
       if (now && sameEntry(expected, now) && now.isDirectory())
@@ -176,16 +183,22 @@ const claimed = await orIfProbeFailed(
       await continueAfterFailure(
         () => opened.handle.close(),
         (error) =>
-          process.stderr.write(
-            `[reader] a file handle could not be closed (${failureCode(error)})\n`
+          diagnostic(
+            "warn",
+            "reader.walk-handle-close-failed",
+            "a file handle could not be closed",
+            { cause: error }
           )
       );
     }
   },
   undefined,
   (error) =>
-    process.stderr.write(
-      `[reader] the folder mark could not be read (${failureCode(error)})\n`
+    diagnostic(
+      "warn",
+      "reader.mark-read-failed",
+      "the folder mark could not be read",
+      { cause: error }
     )
 );
 if (claimed !== organizationId) process.exit(readerExit.identity);
@@ -274,8 +287,11 @@ try {
     await continueAfterFailure(
       () => opened.handle.close(),
       (error) =>
-        process.stderr.write(
-          `[reader] a file handle could not be closed (${failureCode(error)})\n`
+        diagnostic(
+          "warn",
+          "reader.answer-handle-close-failed",
+          "the handle of the file being sent could not be closed",
+          { cause: error }
         )
     );
   }

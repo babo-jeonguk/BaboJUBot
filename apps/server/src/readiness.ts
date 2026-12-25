@@ -1,10 +1,10 @@
 import {
-  failureCode,
   providerReadinessCheckSchema,
   settled,
   type ProviderConnection,
   type ProviderReadinessCheck,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import type { EventHub } from "./event-hub.ts";
 
 export const readinessCheckTimeoutMs = 30_000;
@@ -90,8 +90,11 @@ export class ReadinessMonitor {
         this.#saving.set(provider, settled(saving));
         await saving;
       } catch (error) {
-        console.error(
-          `[providers] ${provider} readiness not saved (${failureCode(error)})`
+        diagnostic(
+          "error",
+          "providers.readiness-save-failed",
+          "a readiness was not saved",
+          { fields: { connectionId: provider }, cause: error }
         );
       } finally {
         // 저장한(또는 저장하지 못한) 마지막 확인만 확인 중을 끝낸다. 옛 확인이 끝난 것은 화면에 바뀔 것이 없다.
@@ -120,8 +123,9 @@ export class ReadinessMonitor {
     try {
       // 격리 안전 확인은 자기 시한 안에 결과를 정한다. 연결의 확인 시한은 그 뒤의 연결 확인에만 쓴다.
       // 끄는 중이면 안전 확인을 기다리지 않는다(그 결과는 저장하지 않는다).
+      const safety = this.#before?.(connection) ?? Promise.resolve(null);
       const before = await Promise.race([
-        this.#before?.(connection) ?? Promise.resolve(null),
+        safety,
         new Promise<"stopped">((resolve) =>
           controller.signal.addEventListener(
             "abort",
@@ -130,30 +134,43 @@ export class ReadinessMonitor {
           )
         ),
       ]);
-      if (before === "stopped")
+      if (before === "stopped") {
+        reportLateFailure(connection.id, safety);
         return { status: "unknown", reason: "check_failed" };
-      const raw =
-        before ??
-        (await Promise.race([
-          connection.adapter.checkReadiness(controller.signal),
+      }
+      let raw = before;
+      if (raw === null) {
+        const checking = connection.adapter.checkReadiness(controller.signal);
+        const checked = await Promise.race([
+          checking,
           new Promise<"timeout">((resolve) => {
             timer = setTimeout(() => {
               resolve("timeout");
               controller.abort();
             }, this.#timeoutMs);
           }),
-        ]));
-      if (raw === "timeout")
-        return { status: "unknown", reason: "check_timeout" };
+        ]);
+        if (checked === "timeout") {
+          reportLateFailure(connection.id, checking);
+          return { status: "unknown", reason: "check_timeout" };
+        }
+        raw = checked;
+      }
       const parsed = providerReadinessCheckSchema.safeParse(raw);
       if (parsed.success) return parsed.data;
-      console.error(
-        `[providers] ${connection.id} returned an invalid readiness (${failureCode(parsed.error)})`
+      diagnostic(
+        "error",
+        "providers.readiness-invalid",
+        "a connection returned an invalid readiness",
+        { fields: { connectionId: connection.id }, cause: parsed.error }
       );
       return { status: "unknown", reason: "check_failed" };
     } catch (error) {
-      console.error(
-        `[providers] ${connection.id} readiness check failed (${failureCode(error)})`
+      diagnostic(
+        "error",
+        "providers.readiness-check-failed",
+        "a readiness check failed",
+        { fields: { connectionId: connection.id }, cause: error }
       );
       return { status: "unknown", reason: "check_failed" };
     } finally {
@@ -161,4 +178,16 @@ export class ReadinessMonitor {
       this.#stop.signal.removeEventListener("abort", stop);
     }
   }
+}
+
+/** 결과를 이미 정한 확인은 기다리지 않는다. 그 뒤의 실패만 한 줄로 남긴다. */
+function reportLateFailure(connectionId: string, work: Promise<unknown>): void {
+  void work.catch((error: unknown) =>
+    diagnostic(
+      "warn",
+      "providers.readiness-failed-late",
+      "a readiness check failed after its result was decided",
+      { fields: { connectionId }, cause: error }
+    )
+  );
 }

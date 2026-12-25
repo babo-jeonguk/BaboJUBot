@@ -528,8 +528,8 @@ export class TreeCallFailure extends Error {
 
 /**
  * 안에서 공용 실행(`runTree`)으로 트리를 돌리는 제품 호출 하나를 소유자가 얻는다(`acquireRun`, 끝 확인 상한은 획득의 기본 단계 상한).
- * 거절된 호출의 끝은 `runTree`의 계약으로 가른다: 트리의 끝을 확인하지 못하면 `TreeStopFailure`로 던지고, 그 밖의 거절은 끝을 확인한 뒤에만 난다.
- * 그래서 원인 사슬에 `TreeStopFailure`가 있는 거절은 정리가 실패하고 폴더를 남긴다. 본문은 `owner.within`이나 `owner.rejection`으로 받는다.
+ * 원인 사슬에 `TreeStopFailure`가 있는 거절은 트리의 끝을 확인하지 못한 것이라 정리가 실패하고 폴더를 남긴다. 제품 호출은 트리와 무관한
+ * 까닭으로도 거절하므로, 그 밖의 거절이 끝의 증거는 아니다. 본문은 `owner.within`이나 `owner.rejection`으로 받는다.
  */
 export function acquireTreeCall<T>(
   owner: Pick<TieredOwner, "acquire" | "own" | "within">,

@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileLinks, loggedCodes } from "@babojubot/process/test-support";
+import { fileLinks, loggedDiagnostics } from "@babojubot/process/test-support";
 import { ownedSpy, sameAs, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { publishFile } from "./index.ts";
@@ -165,6 +165,8 @@ describe("publishing a file in one step", () => {
       remaining.map((name) => path.join(root, name))
     );
     // 지우지 못한 것은 원인과 함께 남긴다.
-    expect(loggedCodes(warn.mock.calls)).toEqual(["EIO"]);
+    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+      { event: "files.temporary-file-kept", cause: "EIO" },
+    ]);
   });
 });

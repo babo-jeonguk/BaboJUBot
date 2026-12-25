@@ -5,7 +5,9 @@ import {
   isDisconnect,
   orIfUnreadable,
   settled,
+  invariantBroken,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   launchTree,
   realClock,
@@ -22,6 +24,7 @@ import {
 import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
 import { recordProcess } from "./recovery.ts";
 import { recordProcessUsers, type ProcessUse } from "./users-ended.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 /** 메모리를 지키려고 이보다 긴 줄은 그 줄만 버린다. */
 const defaultMaxLineLength = 64 * 1024 * 1024;
@@ -94,16 +97,23 @@ export function startProcess(options: {
       startFailure =
         start.error === undefined ? "start_failed" : failureCode(start.error);
       // 시작 오류(ENOENT 등)는 경로·로그인 내용이 섞일 수 있어 문구 대신 짧은 이름만 남긴다.
-      console.error(
-        start.error === undefined
-          ? `[provider] the program could not start: ${start.reason}`
-          : `[provider] the program could not start (${failureCode(start.error)})`
+      diagnostic(
+        "error",
+        "provider.program-not-started",
+        "the program could not start",
+        {
+          fields: { failure: start.failure },
+          ...(start.error !== undefined && { cause: start.error }),
+        }
       );
     }
   });
   relay?.ready.catch((error: unknown) => {
-    console.error(
-      `[provider] the isolated run relay could not open (${failureCode(error)})`
+    diagnostic(
+      "error",
+      "relay.open-failed-run-stopped",
+      "the isolated run relay could not open; stopping the program",
+      { cause: error }
     );
     stopTree();
   });
@@ -120,8 +130,11 @@ export function startProcess(options: {
         { clock }
       );
     } catch (error) {
-      console.error(
-        `[provider] the process record could not be saved; stopping the program (${failureCode(error)})`
+      diagnostic(
+        "error",
+        "provider.process-record-unsaved",
+        "the process record could not be saved; stopping the program",
+        { cause: error }
       );
       stopTree();
     }
@@ -139,8 +152,11 @@ export function startProcess(options: {
     queue = queue
       .then(() => options.onFrame(frame))
       .catch((error: unknown) => {
-        console.warn(
-          `[provider] a protocol frame could not be handled (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "provider.frame-unhandled",
+          "a protocol frame could not be handled",
+          { cause: error }
         );
       });
   };
@@ -164,8 +180,11 @@ export function startProcess(options: {
   // 프로그램이 끝나 입력이 끊긴 것(EPIPE)은 답이다. 그 밖의 쓰기 실패는 원인을 남긴다. 어느 쪽이든 입력은 실패로 본다.
   tree.stdin.on("error", (error) => {
     if (!isDisconnect(error))
-      console.warn(
-        `[provider] writing to the program's input failed (${failureCode(error)})`
+      diagnostic(
+        "warn",
+        "provider.input-write-failed",
+        "writing to the program's input failed",
+        { cause: error }
       );
     broken = true;
     inputFailure ??= failureCode(error);
@@ -225,12 +244,12 @@ export function startProcess(options: {
       clock.clearTimeout(term);
       void (async () => {
         const reported =
-          (what: (error: unknown) => string, work: () => unknown) =>
+          (report: (error: unknown) => void, work: () => unknown) =>
           async () => {
             try {
               await work();
             } catch (error) {
-              console.error(`[provider] ${what(error)}`);
+              report(error);
               throw error;
             }
           };
@@ -244,13 +263,23 @@ export function startProcess(options: {
           // 중계 권한과 열린 연결을 먼저 회수한다. Docker가 컨테이너를 늦게 지우거나 못 지워도 그 사이 바깥·조직 도구에 닿지 못한다.
           reported(
             (error) =>
-              `the isolated run relay could not be closed (${failureCode(error)})`,
+              diagnostic(
+                "error",
+                "relay.close-failed",
+                "the isolated run relay could not be closed",
+                { cause: error }
+              ),
             () => relay?.close()
           ),
           // 대표는 셸·MCP 자식보다 먼저 끝날 수 있다. 새 세션으로 나간 명령까지 트리 전체가 끝난 것을 확인해야 기록을 지운다.
           reported(
             (error) =>
-              `programs this run started could not all be stopped; releasing the run and keeping its recovery record (${failureCode(error)})`,
+              diagnostic(
+                "error",
+                "provider.tree-stop-failed",
+                "programs this run started could not all be stopped; the run is released and its recovery record is kept",
+                { cause: error }
+              ),
             async () => {
               try {
                 await tree.stop();
@@ -266,7 +295,12 @@ export function startProcess(options: {
           // 닫히지 않으면(트리를 끄지 못함, 트리 밖의 누군가가 쥠) 상한 뒤 이쪽 끝을 닫고 실패로 남긴다.
           reported(
             (error) =>
-              `the program's output did not close after its tree was stopped (${failureCode(error)})`,
+              diagnostic(
+                "error",
+                "provider.output-close-failed",
+                "the program's output did not close after its tree was stopped",
+                { cause: error }
+              ),
             async () => {
               let limit: unknown;
               try {
@@ -276,11 +310,9 @@ export function startProcess(options: {
                     limit = clock.setTimeout(
                       () =>
                         reject(
-                          Object.assign(
-                            new Error(
-                              `the output did not close within ${outputCloseLimitMs} ms`
-                            ),
-                            { code: "output_not_closed" }
+                          new RuntimeFailure(
+                            "output_not_closed",
+                            `the output did not close within ${outputCloseLimitMs} ms`
                           )
                         ),
                       outputCloseLimitMs
@@ -309,7 +341,12 @@ export function startProcess(options: {
           // 지우지 않는다. 어느 쪽이든 실패의 code(`ContainerLeaseFailure`)가 까닭을 가른다.
           reported(
             (error) =>
-              `a container could not be removed; it is removed at the next server start (${failureCode(error)})`,
+              diagnostic(
+                "error",
+                "provider.container-removal-deferred",
+                "a container could not be removed; it is removed at the next server start",
+                { cause: error }
+              ),
             async () => {
               if (!lease) return;
               await lease.end();
@@ -318,7 +355,12 @@ export function startProcess(options: {
           ),
           reported(
             (error) =>
-              `process exited but its recovery record could not be removed (${failureCode(error)})`,
+              diagnostic(
+                "error",
+                "provider.process-record-kept",
+                "the process ended but its recovery record could not be removed",
+                { cause: error }
+              ),
             async () => {
               await queue;
               if (stopped) forget();
@@ -332,7 +374,13 @@ export function startProcess(options: {
           ...failures.map(failureCode),
         ];
         // 오류 출력은 계정·자격 증명이 섞일 수 있어 서버 로그에 옮기지 않는다. 판단은 `done.stderr`로 호출자가 한다.
-        if (code) console.warn(`[provider] program exited with code ${code}`);
+        if (code)
+          diagnostic(
+            "warn",
+            "provider.program-exited",
+            "the program did not exit with 0",
+            { fields: { exitCode: code } }
+          );
         resolve({
           code,
           signal,
@@ -358,10 +406,8 @@ export function startProcess(options: {
     done,
     interrupt: () => tree.interrupt(),
     endInput: () => tree.stdin.end(),
-    inboundOrigin: () =>
-      relay
-        ? relay.inboundOrigin()
-        : Promise.reject(new Error("not a container")),
+    inboundOrigin: async () =>
+      relay ? relay.inboundOrigin() : invariantBroken("not a container"),
     get closed() {
       return closed;
     },

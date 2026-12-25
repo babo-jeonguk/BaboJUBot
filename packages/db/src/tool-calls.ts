@@ -97,6 +97,7 @@ export type IntentRef = { intentId: string };
 export type ToolCall = { activity: PublicActivity; operation?: IntentRef };
 
 export class IntentMismatchError extends Error {
+  override readonly name = "IntentMismatchError";
   constructor(intentId: string) {
     super(`execution intent ${intentId} does not belong to this call`);
   }

@@ -7,10 +7,13 @@ import {
   hasErrorCode,
   type Destination,
   type RunRequest,
+  invariantBroken,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   folderHolds,
   reportAfter,
+  OutputOpenAfterEnd,
   runTree,
   treeRunEndMs,
   TreeLaunchRefused,
@@ -18,6 +21,7 @@ import {
 } from "@babojubot/process";
 import type { OpenRelay, RelayHub, RelayIdentity } from "./relay.ts";
 import { trackProbeUsers } from "./users-ended.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 export type ContainerSettings = {
   docker: readonly [string, ...string[]];
@@ -125,6 +129,7 @@ export type ContainerRefusalCode =
   | "cwd_outside";
 
 export class ContainerRefusal extends Error {
+  override readonly name = "ContainerRefusal";
   readonly code: ContainerRefusalCode;
   constructor(code: ContainerRefusalCode, options?: ErrorOptions) {
     super(
@@ -378,7 +383,10 @@ export function dockerRunArgs(
     options.relay,
   ])
     if (value.includes(","))
-      throw new Error("container mount path must not contain a comma");
+      throw new RuntimeFailure(
+        "CONTAINER_MOUNT_PATH_COMMA",
+        "container mount path must not contain a comma"
+      );
   const args = [
     "run",
     "-i",
@@ -449,7 +457,9 @@ type DockerResult = {
   stderr: string;
   stopped?: Extract<TreeRun, { started: true }>["stopped"];
   signal?: NodeJS.Signals;
-  failure?: "not-started" | "not-confirmed-stopped";
+  failure?: "not-started" | "not-confirmed-stopped" | "output-open";
+  /** `failure`가 있을 때 받은 원래 오류. 로그에는 code만 남긴다. */
+  cause?: unknown;
 };
 
 export const dockerCommandLimitMs = 30_000;
@@ -476,18 +486,7 @@ export async function runDocker(
       overflow: "stop",
     });
   } catch (error) {
-    return {
-      code: null,
-      stdout: "",
-      failure:
-        error instanceof TreeLaunchRefused
-          ? "not-started"
-          : "not-confirmed-stopped",
-      stderr:
-        error instanceof TreeLaunchRefused
-          ? error.message
-          : `the docker client could not be confirmed stopped (${failureCode(error)})`,
-    };
+    return { code: null, stdout: "", ...withoutResult(error) };
   }
   if (!run.started)
     return {
@@ -495,6 +494,7 @@ export async function runDocker(
       stdout: "",
       stderr: run.reason,
       failure: "not-started",
+      cause: run.error,
     };
   const stdout = run.stdout.toString(),
     stderr = run.stderr.toString();
@@ -514,14 +514,48 @@ export async function runDocker(
   };
 }
 
+/** 끝났다고 보는 거절은 트리의 끝을 확인하고 난 것뿐이다. 그 밖의 거절은 모두 확인하지 못한 것이다. */
+function withoutResult(
+  error: unknown
+): Required<Pick<DockerResult, "failure" | "stderr">> &
+  Pick<DockerResult, "cause"> {
+  if (error instanceof TreeLaunchRefused)
+    return { failure: "not-started", stderr: error.message, cause: error };
+  if (error instanceof OutputOpenAfterEnd)
+    return {
+      failure: "output-open",
+      stderr: `the docker client ended, but its output stayed open (${failureCode(error)})`,
+      cause: error,
+    };
+  return {
+    failure: "not-confirmed-stopped",
+    stderr: `the docker client could not be confirmed stopped (${failureCode(error)})`,
+    cause: error,
+  };
+}
+
 function failureEnding(failure: DockerResult["failure"]): string {
   switch (failure) {
     case "not-started":
       return "not started";
     case "not-confirmed-stopped":
       return "not confirmed stopped";
+    case "output-open":
+      return "ended with its output open";
     case undefined:
       return "no exit code or signal";
+  }
+}
+
+/** docker 클라이언트가 더 돌지 않음을 확인했는지. 아니면 아직 컨테이너를 만들 수 있다. */
+function clientEnded(failure: DockerResult["failure"]): boolean {
+  switch (failure) {
+    case "not-confirmed-stopped":
+      return false;
+    case "not-started":
+    case "output-open":
+    case undefined:
+      return true;
   }
 }
 
@@ -562,11 +596,13 @@ export class DockerCommandFailure extends Error {
     message: string,
     result: Pick<
       DockerResult,
-      "code" | "stderr" | "stopped" | "signal" | "failure"
-    >,
-    options?: ErrorOptions
+      "code" | "stderr" | "stopped" | "signal" | "failure" | "cause"
+    >
   ) {
-    super(message, options);
+    super(
+      message,
+      result.cause === undefined ? undefined : { cause: result.cause }
+    );
     this.code = code;
     this.exitCode = result.code;
     this.stopped = result.stopped;
@@ -642,12 +678,8 @@ export async function removeContainer(
   settings: ContainerSettings,
   name: string
 ): Promise<boolean> {
-  let lastFailure:
-    | Pick<DockerResult, "code" | "stderr" | "stopped" | "signal" | "failure">
-    | undefined;
-  let lastInspected:
-    | Pick<DockerResult, "code" | "stderr" | "stopped" | "signal" | "failure">
-    | undefined;
+  let lastFailure: DockerResult | undefined;
+  let lastInspected: DockerResult | undefined;
   for (let attempt = 0; attempt < removeContainerAttempts; attempt++) {
     const removed = await runDocker(settings, ["rm", "-f", name]);
     if (removed.code !== 0) lastFailure = removed;
@@ -662,8 +694,20 @@ export async function removeContainer(
   }
   const reported = lastFailure ?? lastInspected;
   if (reported)
-    console.warn(
-      `[provider] container ${name} could not be removed (${dockerEnding(reported)})`
+    diagnostic(
+      "warn",
+      "provider.container-kept",
+      "a container could not be removed",
+      {
+        fields: {
+          container: name,
+          exitCode: reported.code,
+          stopped: reported.stopped,
+          signal: reported.signal,
+          failure: reported.failure,
+        },
+        ...(reported.cause !== undefined && { cause: reported.cause }),
+      }
     );
   return false;
 }
@@ -687,6 +731,7 @@ const leaseMessages: Record<ContainerLeaseDetail["code"], string> = {
 };
 
 export class ContainerLeaseFailure extends Error {
+  override readonly name = "ContainerLeaseFailure";
   readonly code: ContainerLeaseDetail["code"];
   readonly detail: ContainerLeaseDetail;
   constructor(detail: ContainerLeaseDetail, options?: ErrorOptions) {
@@ -694,7 +739,6 @@ export class ContainerLeaseFailure extends Error {
       `the container ${detail.container}: ${leaseMessages[detail.code]}`,
       options
     );
-    this.name = "ContainerLeaseFailure";
     this.code = detail.code;
     this.detail = detail;
   }
@@ -913,14 +957,16 @@ const isProbeFailure = (value: unknown): value is ProbeFailure => {
   return false;
 };
 
-/** 오류는 원래 이름·코드만 남긴다. */
-function probeFailureText(failure: ProbeFailure): string {
-  if ("timeoutMs" in failure) return `no answer within ${failure.timeoutMs} ms`;
+/** 컨테이너가 보낸 값에서 아는 칸만 옮기고, 오류는 이름·코드만 남긴다. */
+function probeFailureFields(failure: ProbeFailure) {
+  const { probe } = failure;
+  if ("timeoutMs" in failure) return { probe, timeoutMs: failure.timeoutMs };
   if ("status" in failure)
-    return `answered ${failure.status}${failure.refusal ? ` ${failure.refusal}` : ""}`;
-  return failureCode(
-    Object.assign(new Error(), { name: failure.name, code: failure.code })
-  );
+    return { probe, status: failure.status, refusal: failure.refusal };
+  return {
+    probe,
+    failure: typeof failure.code === "string" ? failure.code : failure.name,
+  };
 }
 
 export function createDockerEnvironment(
@@ -1074,7 +1120,8 @@ export function createDockerEnvironment(
         .filter(Boolean))
         if (!(await removeContainer(settings, id))) failed.push(id);
       if (failed.length)
-        throw new Error(
+        throw new RuntimeFailure(
+          "LEFTOVER_CONTAINERS_NOT_REMOVED",
           `leftover containers could not be removed: ${failed.join(", ")}`
         );
     },
@@ -1136,7 +1183,7 @@ async function probeIsolation(
             // 끄기를 확인하지 못한 docker 클라이언트는 아직 컨테이너를 만들 수 있다: 닫힘을 확인하지 못한 것이다.
             (running) =>
               running.then((ended) => {
-                if (ended.failure === "not-confirmed-stopped")
+                if (!clientEnded(ended.failure))
                   throw new DockerCommandFailure(
                     "CLIENT_NOT_CONFIRMED_STOPPED",
                     "the isolation probe's docker client was not confirmed stopped",
@@ -1144,7 +1191,7 @@ async function probeIsolation(
                   );
               })
           );
-          stopped.resolve(finished.failure !== "not-confirmed-stopped");
+          stopped.resolve(clientEnded(finished.failure));
           // 정리 단계가 먼저 던지면 이 실패의 끝남 코드·오류 출력이 사라진다. 본문에서 바로 검사한다.
           if (finished.code !== 0)
             throw new DockerCommandFailure(
@@ -1160,7 +1207,7 @@ async function probeIsolation(
       "the isolation probe could not finish"
     );
     if (output === undefined)
-      throw new Error("the isolation probe container did not run");
+      invariantBroken("the isolation probe container did not run");
     const line = output
       .split("\n")
       .map((value) => value.trim())
@@ -1188,11 +1235,14 @@ async function probeIsolation(
       typeof value.proxyEnv !== "boolean"
     )
       throw new IsolationProbeUnreadable("shape");
-    // 컨테이너 안의 오류를 같은 모양으로 되살려 이름 붙이기를 failureCode 한 곳에 맡긴다. 다른 갈래는 상태·닫힘·기다린 시간을 그대로 적는다.
+    // 컨테이너가 적어 보낸 실패다. 이 프로세스가 쥔 오류가 아니라 원인으로 넘기지 않고, 갈래마다의 code·상태·닫힘·기다린 시간을 필드로 적는다.
     const failures = value.failures as ProbeFailure[];
     for (const failure of failures)
-      console.warn(
-        `[provider] the isolation probe's ${failure.probe} check failed (${probeFailureText(failure)})`
+      diagnostic(
+        "warn",
+        "isolation.probe-check-failed",
+        "a check of the isolation probe failed",
+        { fields: probeFailureFields(failure) }
       );
     return {
       interfaces: value.interfaces as string[],

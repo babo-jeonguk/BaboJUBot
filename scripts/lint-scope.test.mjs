@@ -172,6 +172,16 @@ test("product code in every format and development scripts get the union rules",
   assert.deepEqual(gaps, []);
 });
 
+test("only the diagnostics entry of the product may write to the console", async () => {
+  const places = productPlaces.filter(
+    (place) => place.includes("/src/") && !isTestFile(`${place}.ts`)
+  );
+  assert.deepEqual(await missing(places, ["no-console"]), []);
+  const entry = await rulesOf("packages/contracts/src/diagnostic.ts");
+  assert.ok(!isError(entry["no-console"]));
+  assert.ok(isError(entry["product/no-bare-error"]));
+});
+
 test("runner configs get the test rules", async () => {
   const configs = [
     "packages/core/vitest.config.ts",

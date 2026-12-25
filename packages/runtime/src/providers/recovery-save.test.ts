@@ -7,7 +7,10 @@ import {
   testFolders,
 } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
-import { loggedCodes, manualClock } from "@babojubot/process/test-support";
+import {
+  loggedDiagnostics,
+  manualClock,
+} from "@babojubot/process/test-support";
 import { recordProcess, startSaveTries } from "./recovery.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -236,8 +239,8 @@ it("warns and keeps the first record when the file stays held", async () => {
   await start.tell("1700000000123456");
   runEveryTimer(clock);
   expect(warn).toHaveBeenCalled();
-  expect(warn.mock.calls).toEqual([
-    ["[provider] could not save a process start time (EPERM)"],
+  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    { event: "recovery.start-time-unsaved", cause: "EPERM" },
   ]);
   expect(blocked.failedAt.length).toBeGreaterThan(1);
   expect(new Set(blockedPlaces(blocked))).toEqual(new Set([file]));
@@ -281,5 +284,7 @@ it("throws the failure to place the record, not the failure to remove its tempor
   expect(failed).toBe(blocked.error);
   expect(removal.failedAt).toEqual([`${file}.tmp`]);
   expect(blocked.failedAt).toEqual([{ from: `${file}.tmp`, to: file }]);
-  expect(loggedCodes(warn.mock.calls)).toEqual(["EIO"]);
+  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    { event: "recovery.temporary-record-kept", cause: "EIO" },
+  ]);
 });

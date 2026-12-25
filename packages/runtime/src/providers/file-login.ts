@@ -12,18 +12,46 @@ import {
   removeConfirmed,
   type Kept,
   type Removal,
+  type Unverifiable,
 } from "@babojubot/files";
-import { failureCode } from "@babojubot/contracts";
+import { unreachable } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 export type LoginPlaceStage = "stand-in" | "run";
+export type LoginPlaceCode =
+  "LOGIN_PLACE_NOT_FOLDER" | "LOGIN_PLACE_CHANGED" | "LOGIN_PLACE_GONE";
 
 export class LoginPlaceRefusal extends Error {
   override readonly name = "LoginPlaceRefusal";
-  readonly code = "LOGIN_PLACE_NOT_FOLDER";
+  readonly code: LoginPlaceCode;
   readonly stage: LoginPlaceStage;
-  constructor(stage: LoginPlaceStage, message: string) {
+  constructor(stage: LoginPlaceStage, code: LoginPlaceCode, message: string) {
     super(message);
+    this.code = code;
     this.stage = stage;
+  }
+}
+
+function unusablePlace(
+  stage: LoginPlaceStage,
+  found: Unverifiable,
+  outcome: string
+): LoginPlaceRefusal {
+  const place = "the login place in the organization folder";
+  switch (found) {
+    case "link":
+    case "not_folder":
+      return new LoginPlaceRefusal(
+        stage,
+        "LOGIN_PLACE_NOT_FOLDER",
+        `${place} is not a folder; ${outcome}`
+      );
+    case "changed":
+      return new LoginPlaceRefusal(
+        stage,
+        "LOGIN_PLACE_CHANGED",
+        `${place} changed while it was checked; ${outcome}`
+      );
   }
 }
 
@@ -91,17 +119,19 @@ export function fileLogin(
         case "reached":
           break;
         case "absent":
-          throw new Error(
+          throw new LoginPlaceRefusal(
+            "stand-in",
+            "LOGIN_PLACE_GONE",
             "the login place in the organization folder disappeared while it was prepared; the stand-in was not placed"
           );
         case "unverifiable":
-          throw new LoginPlaceRefusal(
+          throw unusablePlace(
             "stand-in",
-            "the login place in the organization folder is not a folder; the stand-in was not placed"
+            placed.found,
+            "the stand-in was not placed"
           );
         default: {
-          const unhandled: never = placed;
-          throw new Error(`unhandled folder state ${String(unhandled)}`);
+          unreachable(placed, "an unhandled folder state");
         }
       }
     });
@@ -118,8 +148,7 @@ export function fileLogin(
         // 확인한 흔적만 면제한다. 확인할 수 없으면 자리 표시가 아니라는 fail-closed 답이다.
         return false;
       default: {
-        const unhandled: never = checked;
-        throw new Error(`unhandled folder state ${String(unhandled)}`);
+        unreachable(checked, "an unhandled folder state");
       }
     }
   };
@@ -165,8 +194,17 @@ export function fileLogin(
             // 자리 표시인지 확인한 뒤 같은 이름에 그 조직의 컨테이너가 둔 파일은 확인한 것이 아니므로 지우지 않는다.
             // 남긴 위치는 폴더 handle의 경로(Linux `/proc/self/fd/…`)가 아니라 조직 폴더 기준으로 적어 handle을 닫은 뒤에도 찾게 한다.
             const warnKept = (kept: Kept) =>
-              console.warn(
-                `[provider] a file put in place of the ${shape.label} login stand-in was kept as ${JSON.stringify(path.join(...loginParts, kept.keptAs))} in the organization folder${kept.because === undefined ? "" : ` (${failureCode(kept.because)})`}`
+              diagnostic(
+                "warn",
+                "login.stand-in-replacement-kept",
+                "a file put in place of a login stand-in was kept in the organization folder",
+                {
+                  fields: {
+                    provider: shape.label,
+                    keptAs: path.join(...loginParts, kept.keptAs),
+                  },
+                  ...(kept.because !== undefined && { cause: kept.because }),
+                }
               );
             let removal: Removal;
             try {
@@ -186,13 +224,15 @@ export function fileLogin(
                 case "missing":
                   break;
                 case "restored":
-                  console.warn(
-                    `[provider] a file put in place of the ${shape.label} login stand-in after it was checked was put back; it is not removed`
+                  diagnostic(
+                    "warn",
+                    "login.stand-in-replacement-restored",
+                    "a file put in place of a login stand-in after it was checked was put back; it is not removed",
+                    { fields: { provider: shape.label } }
                   );
                   break;
                 default: {
-                  const unhandled: never = removal;
-                  throw new Error(`unhandled removal ${String(unhandled)}`);
+                  unreachable(removal, "an unhandled removal");
                 }
               }
           }
@@ -204,17 +244,15 @@ export function fileLogin(
         case "reached":
           break;
         case "absent":
-          throw new Error(
+          throw new LoginPlaceRefusal(
+            "run",
+            "LOGIN_PLACE_GONE",
             "the login place in the organization folder disappeared while it was prepared; the run was not started"
           );
         case "unverifiable":
-          throw new LoginPlaceRefusal(
-            "run",
-            "the login place in the organization folder is not a folder; the run was not started"
-          );
+          throw unusablePlace("run", placed.found, "the run was not started");
         default: {
-          const unhandled: never = placed;
-          throw new Error(`unhandled folder state ${String(unhandled)}`);
+          unreachable(placed, "an unhandled folder state");
         }
       }
       return placed.value;

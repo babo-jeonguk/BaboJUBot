@@ -15,7 +15,7 @@ import {
   OutputLines,
   entryState,
   lineMatching,
-  loggedCauses,
+  loggedDiagnostics,
 } from "@babojubot/process/test-support";
 import {
   failureOf,
@@ -525,13 +525,13 @@ describe.runIf(posix)(
       // 실패를 기대하는 시작도 시작하기 전에 그 멈춤을 맡긴다(잘못 켜지면 정리가 멈춘다).
       const refused = await startRefusedOwned({ dataDir, persistent: true });
       expect(refused).toEqual(sameAs(failure));
-      // 로그 줄은 문자열 하나라 대상 폴더를 구조 필드로 가릴 수 없다. 같은 시험의 한 줄인지 경로로 본다.
-      expect(
-        loggedCauses(logged.mock.calls).map(({ line, code }) => ({
-          code,
-          namesFolder: line.includes(dataDir),
-        }))
-      ).toEqual([{ code: "EMBEDDED_OWNER_CLOSE_FAILED", namesFolder: true }]);
+      expect(loggedDiagnostics(logged.mock.calls)).toEqual([
+        {
+          event: "db.owner-connection-close-failed",
+          fields: { dataDir },
+          cause: "EMBEDDED_OWNER_CLOSE_FAILED",
+        },
+      ]);
       await owner.end(closeFailsInjection);
       // 닫기 실패는 이번에 연 그 연결에서 났다.
       expect(inject.listened).toHaveLength(1);

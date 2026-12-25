@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   type AgentRecoveryBlockReason,
-  failureCode,
   isolateUsageNumbers,
   runResultSchema,
   runtimeActivitySchema,
@@ -14,6 +13,7 @@ import {
   type SteerOutcome,
   type WakeReason,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import type { RunCancellation } from "@babojubot/core";
 import {
   appendRunActivity,
@@ -41,6 +41,7 @@ import type { RunRequestAssembler } from "./run-request.ts";
 import { RerunLoops } from "./rerun-loop.ts";
 import { issueRunToken } from "./run-token.ts";
 import type { IntentSettler } from "./tools.ts";
+import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { WorkspaceIdentityError } from "./workspace.ts";
 
 const failed = (error: string): RunResult => ({
@@ -92,8 +93,11 @@ export class RunDispatcher {
   readonly #handling = new RerunLoops(
     (agentId) => this.#dispatch(agentId),
     (agentId, error) =>
-      console.error(
-        `[runs] dispatch for agent ${agentId} stopped (${failureCode(error)})`
+      diagnostic(
+        "error",
+        "runs.dispatch-loop-stopped",
+        "the dispatch loop of an agent stopped",
+        { fields: { agentId }, cause: error }
       )
   );
   /** 끼워 넣기는 여기 있는 실행 시도에만 간다. */
@@ -176,8 +180,11 @@ export class RunDispatcher {
         ? "accepted"
         : "rejected";
     } catch (error) {
-      console.error(
-        `[runs] run ${message.runId} steer failed (${failureCode(error)})`
+      diagnostic(
+        "error",
+        "runs.steer-failed",
+        "a message could not be put into a run",
+        { fields: { runId: message.runId }, cause: error }
       );
       return "rejected";
     }
@@ -188,18 +195,24 @@ export class RunDispatcher {
    * 첫 조회가 실패하면 admission과 같은 backoff로 뒤에서 다시 조회한다. 깨우기는 DB에 있어 다시 조회해도 중복 호출이 없다.
    */
   kickOrganization(organizationId: string): Promise<void> {
-    return this.#kickWaiting("a resumed organization", { organizationId });
+    return this.#kickWaiting({ organizationId });
   }
 
   /** 자리를 누가 얻을지는 admission의 연결 잠금이 정하며, 기다린 순서를 보장하지 않는다. */
   kickProvider(provider: string): Promise<void> {
-    return this.#kickWaiting("agents waiting for a provider", { provider });
+    return this.#kickWaiting({ provider });
   }
 
   async #kickWaiting(
-    what: string,
-    filter: { organizationId?: string; provider?: string }
+    filter: { organizationId: string } | { provider: string }
   ) {
+    const failed = (error: unknown) =>
+      diagnostic(
+        "error",
+        "runs.kick-waiting-failed",
+        "waking waiting agents failed; it is tried again",
+        { fields: filter, cause: error }
+      );
     const kickWaiting = async () => {
       for (const agentId of await listAgentsWithPendingWakes(this.#db, filter))
         this.kick(agentId);
@@ -207,8 +220,8 @@ export class RunDispatcher {
     try {
       await kickWaiting();
     } catch (error) {
-      console.error(`[runs] kicking ${what} failed (${failureCode(error)})`);
-      void this.#retrying(`kicking ${what}`, kickWaiting);
+      failed(error);
+      void this.#retrying(failed, kickWaiting);
     }
   }
 
@@ -244,20 +257,25 @@ export class RunDispatcher {
 
   /** 프로바이더를 다시 부르지 않는다. */
   #dispatch(agentId: string) {
-    return this.#retrying("dispatch", () => this.#pump(agentId));
+    const failed = (error: unknown) =>
+      diagnostic(
+        "error",
+        "runs.dispatch-failed",
+        "dispatching an agent failed; it is tried again",
+        { fields: { agentId }, cause: error }
+      );
+    return this.#retrying(failed, () => this.#pump(agentId));
   }
 
   /** 서버 종료는 재시도 대기도 바로 끝낸다. */
-  async #retrying(what: string, task: () => Promise<void>) {
+  async #retrying(failed: (error: unknown) => void, task: () => Promise<void>) {
     let backoffMs = 100;
     while (!this.#closed) {
       try {
         await task();
         return;
       } catch (error) {
-        console.error(
-          `[runs] ${what} failed, retrying (${failureCode(error)})`
-        );
+        failed(error);
         if (this.#closed) return;
         try {
           await delay(backoffMs, undefined, { signal: this.#recovery.signal });
@@ -356,16 +374,22 @@ export class RunDispatcher {
       const parsed = runResultSchema.safeParse(isolateRunUsage(run.id, raw));
       if (parsed.success) result = parsed.data;
       else {
-        console.error(
-          `[runs] runtime returned an invalid result (${failureCode(parsed.error)})`
+        diagnostic(
+          "error",
+          "runs.result-invalid",
+          "the runtime returned an invalid result",
+          { fields: { runId: run.id }, cause: parsed.error }
         );
         result = failed("프로바이더가 계약 밖의 종료 결과를 돌려주었습니다.");
       }
     } catch (error) {
       // 프로바이더 오류 내용은 공개 기록에 그대로 옮기지 않는다. 조직 폴더 확인 실패, 격리 실행 거절, 감독 실행기를 쓸 수 없어
       // 프로그램을 띄우지 않은 거절은 제품이 쓴 안내라 그대로 보인다.
-      console.error(
-        `[runs] run ${run.id} runtime error (${failureCode(error)})`
+      diagnostic(
+        "error",
+        "runs.runtime-failed",
+        "the runtime ended with an error",
+        { fields: { runId: run.id }, cause: error }
       );
       result = controller.signal.aborted
         ? cancelled
@@ -447,13 +471,20 @@ export class RunDispatcher {
           token,
           progress
         );
-        if (!adapter) throw new Error("provider connection is missing");
+        if (!adapter)
+          throw new ServerOperationFailure(
+            "PROVIDER_CONNECTION_MISSING",
+            "provider connection is missing"
+          );
         await this.#afterCommit(await resolveAgentRecovery(this.#db, run));
         if (signal.aborted) return { kind: "run_finished" };
         return { kind: "ok", request };
       } catch (error) {
-        console.error(
-          `[runs] run ${run.id} intent recovery failed (attempt ${attempt}, ${failureCode(error)})`
+        diagnostic(
+          "error",
+          "runs.intent-recovery-failed",
+          "intent recovery failed",
+          { fields: { runId: run.id, attempt }, cause: error }
         );
         if (attempt >= recoveryAttempts)
           return { kind: "blocked", reason: "retry_exhausted" };
@@ -484,8 +515,11 @@ export class RunDispatcher {
             : await finishRun(this.#db, runId, result, source);
       } catch (error) {
         if (attempt >= 3) throw error;
-        console.error(
-          `[runs] run ${runId} finish failed, retrying (${failureCode(error)})`
+        diagnostic(
+          "error",
+          "runs.finish-failed",
+          "a run could not be finished; it is tried again",
+          { fields: { runId, attempt }, cause: error }
         );
         await new Promise((r) => setTimeout(r, 100 * attempt));
       }
@@ -496,7 +530,12 @@ export class RunDispatcher {
   async #emit(runId: string, raw: unknown) {
     const activity = runtimeActivitySchema.safeParse(raw);
     if (!activity.success) {
-      console.warn(`[runs] run ${runId} dropped a non-public activity`);
+      diagnostic(
+        "warn",
+        "runs.activity-dropped",
+        "a non-public activity was dropped",
+        { fields: { runId }, cause: activity.error }
+      );
       return;
     }
     // 활동 기록이 실패해도 실행 시도는 계속한다.
@@ -507,8 +546,11 @@ export class RunDispatcher {
       });
       if (event) this.#hub.publish(event);
     } catch (error) {
-      console.error(
-        `[runs] run ${runId} could not record an activity (${failureCode(error)})`
+      diagnostic(
+        "error",
+        "runs.activity-unrecorded",
+        "an activity could not be recorded",
+        { fields: { runId }, cause: error }
       );
     }
   }
@@ -519,8 +561,11 @@ function isolateRunUsage(runId: string, raw: unknown): unknown {
   if (!raw || typeof raw !== "object" || !("usage" in raw)) return raw;
   const { value, anomalies } = isolateUsageNumbers(raw.usage);
   for (const { field, reason } of anomalies)
-    console.warn(
-      `[runs] run ${runId} usage ${field} left unreported: ${reason}`
+    diagnostic(
+      "warn",
+      "runs.usage-unreported",
+      "a usage number was left unreported",
+      { fields: { runId, field, reason } }
     );
   return anomalies.length ? { ...raw, usage: value } : raw;
 }

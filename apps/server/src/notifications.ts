@@ -1,5 +1,5 @@
 import type { NotificationChannel } from "@babojubot/contracts";
-import { failureCode } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { notificationOf } from "@babojubot/core";
 import {
   claimNotifications,
@@ -22,8 +22,11 @@ export class NotificationRelay {
     () => this.#pass(),
     (error) => {
       // 남은 항목은 outbox에 그대로 있고 다음 신호·주기 확인이 다시 보낸다.
-      console.error(
-        `[notifications] a delivery pass failed (${failureCode(error)})`
+      diagnostic(
+        "error",
+        "notifications.delivery-pass-failed",
+        "a delivery pass failed",
+        { cause: error }
       );
     }
   );
@@ -93,11 +96,14 @@ export class NotificationRelay {
             },
           }
         : { kind: "sent" };
-    } catch (error) {
-      outcome = {
-        kind: "failed",
-        error: error instanceof Error ? error.message : String(error),
-      };
+    } catch (cause) {
+      diagnostic(
+        "warn",
+        "notifications.delivery-failed",
+        "a notification could not be delivered; it is tried again later",
+        { fields: { notificationId: claim.id }, cause }
+      );
+      outcome = { kind: "failed", cause };
     }
     await settleNotification(this.#db, claim, outcome, this.#now());
   }

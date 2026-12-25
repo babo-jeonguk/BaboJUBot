@@ -20,6 +20,7 @@ import {
   type Script,
 } from "@babojubot/runtime";
 import { testFolders, ownedSpy } from "@babojubot/process/testing";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { chatMessages, goal, idle, scriptedAgents } from "./scenarios.ts";
 import { outsideContract } from "./stand-ins.ts";
@@ -531,12 +532,12 @@ describe("usage numbers outside the contract", () => {
       costUsd: null,
     });
     expect((await latest(good.id)).usage).toEqual(defaultFakeUsage);
-    expect(warn.mock.calls).toEqual([
-      [
-        `[runs] run ${badRun.id} usage outputTokens left unreported: invalid_value`,
-      ],
-      [`[runs] run ${badRun.id} usage costUsd left unreported: invalid_value`],
-    ]);
+    expect(loggedDiagnostics(warn.mock.calls)).toEqual(
+      ["outputTokens", "costUsd"].map((field) => ({
+        event: "runs.usage-unreported",
+        fields: { runId: badRun.id, field, reason: "invalid_value" },
+      }))
+    );
     await send(t, bad.id, "다음 실행");
     await send(t, good.id, "다음 실행");
     await t.drain();
@@ -575,8 +576,12 @@ describe("usage numbers outside the contract", () => {
       "프로바이더가 계약 밖의 종료 결과를 돌려주었습니다."
     );
     // 진단에는 프로바이더가 돌려준 값 대신 원인 코드만 남긴다(CODING_STANDARDS.md#제품-코드).
-    expect(error.mock.calls).toEqual([
-      ["[runs] runtime returned an invalid result (ZodError)"],
+    expect(loggedDiagnostics(error.mock.calls)).toEqual([
+      {
+        event: "runs.result-invalid",
+        fields: { runId: run!.id },
+        cause: "ZodError",
+      },
     ]);
   });
 });

@@ -4,9 +4,9 @@ import { lstat, open } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import {
   continueAfterFailure,
-  failureCode,
   hasErrorCode,
 } from "@babojubot/contracts/failure";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 export type OpenedRegularFile = { handle: FileHandle; info: BigIntStats };
 export type NotOpened = "missing" | "not-regular" | "changed";
@@ -45,8 +45,11 @@ export async function openRegularFile(
       await continueAfterFailure(
         () => handle.close(),
         (error) =>
-          console.warn(
-            `[files] a file handle could not be closed (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "files.file-handle-close-failed",
+            "a file handle could not be closed",
+            { cause: error }
           )
       );
   }

@@ -1,15 +1,16 @@
 import { createHash } from "node:crypto";
 import os from "node:os";
 import {
-  failureCode,
   normalizeHost,
   type ProviderConnection,
   type ProviderReadinessCheck,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   containerToolsOrigin,
   type DockerEnvironment,
 } from "@babojubot/runtime";
+import { ServerOperationFailure } from "./server-operation-failure.ts";
 
 /** 같은 Docker를 쓰는 다른 제품 폴더의 컨테이너는 이 값이 달라 건드리지 않는다. */
 export function containerOwner(productHome: string): string {
@@ -49,6 +50,9 @@ export type IsolationTarget = Pick<
   ProviderConnection,
   "isolatable" | "credentialRelay"
 >;
+
+const authority = ({ host, port }: { host: string; port: number }) =>
+  `${host.includes(":") ? `[${host}]` : host}:${port}`;
 
 /** 로그인 원본은 컨테이너에 넣지 않으므로, 중계가 없거나 검증되지 않았으면 다른 경로로 원본을 넘기지 않고 실행하지 않는다. */
 function relayRefusal(
@@ -185,10 +189,25 @@ export class IsolationGate {
         resolve({ status: "unavailable" });
       };
       timer = setTimeout(() => {
-        console.error("[isolation] safety check did not finish in time");
-        end(new Error("isolation safety check timed out"));
+        const timedOut = new ServerOperationFailure(
+          "ISOLATION_CHECK_TIMED_OUT",
+          "isolation safety check timed out"
+        );
+        diagnostic(
+          "error",
+          "isolation.safety-check-timeout",
+          "the safety check did not finish in time",
+          { fields: { timeoutMs: this.#timeoutMs }, cause: timedOut }
+        );
+        end(timedOut);
       }, this.#timeoutMs);
-      closed = () => end(new Error("isolation gate closed"));
+      closed = () =>
+        end(
+          new ServerOperationFailure(
+            "ISOLATION_GATE_CLOSED",
+            "isolation gate closed"
+          )
+        );
       this.#lifetime.signal.addEventListener("abort", closed, { once: true });
     });
     try {
@@ -220,7 +239,8 @@ export class IsolationGate {
           ["127.0.0.1", ...addresses].map((address) => {
             const host = normalizeHost(address);
             if (host === null)
-              throw new Error(
+              throw new ServerOperationFailure(
+                "ISOLATION_ADDRESS_NOT_HOST",
                 "a network interface address is not a destination host"
               );
             return host;
@@ -238,19 +258,57 @@ export class IsolationGate {
         result.interfaces.length > 0 ||
         result.reached.length > 0 ||
         result.proxied.length > 0
-      )
+      ) {
+        // 컨테이너가 쓴 글은 로그에 싣지 않는다: 우리가 보낸 목적지만 적고 나머지는 센다.
+        const asked = new Set(targets.map(authority));
+        const found = [result.reached, result.proxied].map((list) =>
+          list.map(authority)
+        );
+        const [reached, proxied] = found.map((list) =>
+          list.filter((target) => asked.has(target))
+        );
+        diagnostic(
+          "error",
+          "isolation.environment-unsafe",
+          "the container can reach what it must not",
+          {
+            fields: {
+              interfaces: result.interfaces.length,
+              reached,
+              proxied,
+              notAsked: found.flat().filter((target) => !asked.has(target))
+                .length,
+            },
+          }
+        );
         return { status: "unsafe" };
+      }
       // 끝까지 확인하지 못한 검사가 있으면 결과를 모르는 것이므로 안전하다고 보지 않는다(fail closed).
       if (result.unverified.length > 0) {
-        console.error(
-          `[isolation] safety check could not complete: ${result.unverified.join(", ")}`
+        diagnostic(
+          "error",
+          "isolation.safety-check-incomplete",
+          "the safety check could not complete",
+          { fields: { unverified: result.unverified } }
         );
         return { status: "unavailable" };
       }
-      if (!result.toolsReached) return { status: "unavailable" };
+      if (!result.toolsReached) {
+        diagnostic(
+          "error",
+          "isolation.tools-unreachable",
+          "the container could not reach the tools relay"
+        );
+        return { status: "unavailable" };
+      }
       return { status: "safe", toolsBaseUrl: containerToolsOrigin };
     } catch (error) {
-      console.error(`[isolation] safety check failed (${failureCode(error)})`);
+      diagnostic(
+        "error",
+        "isolation.safety-check-failed",
+        "the safety check failed",
+        { cause: error }
+      );
       return { status: "unavailable" };
     }
   }

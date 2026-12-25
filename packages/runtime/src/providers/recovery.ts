@@ -10,10 +10,11 @@ import path from "node:path";
 import { z } from "zod";
 import {
   continueAfterFailure,
-  failureCode,
   hasErrorCode,
   orIfMissing,
+  invariantBroken,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   cleanupAnswerMs,
   endLimitMs,
@@ -29,6 +30,7 @@ import {
   members,
   cleanThroughSupervisor,
 } from "@babojubot/process/recovery";
+import { RuntimeFailure } from "./runtime-failure.ts";
 const boot = () =>
   readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -61,8 +63,11 @@ export function recordProcess(
       continueAfterFailure(
         () => rmSync(temp, { force: true }),
         (cleanup) =>
-          console.warn(
-            `[provider] a temporary process record could not be removed (${failureCode(cleanup)})`
+          diagnostic(
+            "warn",
+            "recovery.temporary-record-kept",
+            "a temporary process record could not be removed",
+            { cause: cleanup }
           )
       );
       throw e;
@@ -80,8 +85,11 @@ export function recordProcess(
       write({ pid, lease, start });
     } catch (error) {
       if (tries <= 1) {
-        console.warn(
-          `[provider] could not save a process start time (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "recovery.start-time-unsaved",
+          "could not save a process start time",
+          { cause: error }
         );
         return;
       }
@@ -123,14 +131,25 @@ export const recoveryMs = (records: number) =>
 /** 기록한 트리의 정리: 그 기록들의 복구를 기다린 뒤 그 트리를 끈다. 보고 여유는 그 합에 한 번만 붙는다. */
 export const recordedTreeCleanupMs = (records: number) => {
   if (!Number.isSafeInteger(records) || records < 0)
-    throw new RangeError(
+    invariantBroken(
       `records must be a whole number of 0 or more, got ${records}`
     );
   return reportAfter(records * recoveryRecordMs + treeStopMs);
 };
+const leftoverTexts = {
+  RECORDED_GROUP_STILL_RUNNING: "Recorded process group did not stop",
+  REMAINING_GROUP_UNIDENTIFIED: "Cannot identify the remaining process group",
+  REMAINING_PROCESS_UNIDENTIFIED: "Cannot identify a remaining process",
+  RECORDED_START_TOO_COARSE:
+    "The recorded start is too coarse to identify a remaining process",
+  ORPHAN_GROUP_UNAUTHENTICATED:
+    "Cannot authenticate an orphaned provider process group",
+};
+/** 우리 것인지, 끝났는지 확인하지 못해 기록을 남기는 까닭. */
+const leftover = (code: keyof typeof leftoverTexts) =>
+  new RuntimeFailure(code, `${leftoverTexts[code]}; manual cleanup required`);
 const untilEnded = (
   running: () => boolean,
-  what: string,
   ours?: Recorded["ours"]
 ): Recorded => ({
   ours,
@@ -138,14 +157,17 @@ const untilEnded = (
     const deadline = Date.now() + recordedEndLimitMs;
     while (running()) {
       if (Date.now() >= deadline)
-        throw new Error(`${what}; manual cleanup required`);
+        throw leftover("RECORDED_GROUP_STILL_RUNNING");
       await delay(250);
     }
   },
 });
-const unidentified = (remains: () => boolean, reason: string): Recorded => ({
+const unidentified = (
+  remains: () => boolean,
+  code: keyof typeof leftoverTexts
+): Recorded => ({
   settle: async () => {
-    if (remains()) throw new Error(`${reason}; manual cleanup required`);
+    if (remains()) throw leftover(code);
   },
 });
 function recordedWithoutProc(
@@ -162,14 +184,14 @@ function recordedWithoutProc(
     return platform !== "win32" && groupAlive(saved.pid)
       ? unidentified(
           () => groupAlive(saved.pid),
-          "Cannot identify the remaining process group"
+          "REMAINING_GROUP_UNIDENTIFIED"
         )
       : nothingLeft;
   return unidentified(
     () => processAlive(saved.pid),
     saved.started === undefined
-      ? "Cannot identify a remaining process"
-      : "The recorded start is too coarse to identify a remaining process"
+      ? "REMAINING_PROCESS_UNIDENTIFIED"
+      : "RECORDED_START_TOO_COARSE"
   );
 }
 /** `providers`가 없으면 빈 목록이고, 그 밖의 읽기 실패는 던진다. */
@@ -207,16 +229,22 @@ export async function recoverProviderProcesses(
     continueAfterFailure(
       () => recordFolders(dataDir),
       (error) =>
-        console.warn(
-          `[provider] the provider process records could not be listed; leftover processes are not recovered at this start (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "recovery.records-unlisted",
+          "the provider process records could not be listed; leftover processes are not recovered at this start",
+          { cause: error }
         )
     ) ?? [];
   for (const { provider, directory } of folders) {
     const files = continueAfterFailure(
       () => recordNames(directory),
       (error) =>
-        console.warn(
-          `[provider] could not read ${provider} process records; they are not recovered at this start (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "recovery.provider-records-unread",
+          "a provider's process records could not be read; they are not recovered at this start",
+          { fields: { provider }, cause: error }
         )
     );
     if (files === undefined) continue;
@@ -228,8 +256,11 @@ export async function recoverProviderProcesses(
         if (saved) await recoverRecord(saved, platform);
         rmSync(file, { force: true });
       } catch (error) {
-        console.warn(
-          `[provider] could not recover ${provider} process record ${name}; it stays for the next start (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "recovery.record-kept",
+          "a process record could not be recovered; it stays for the next start",
+          { fields: { provider, record: name }, cause: error }
         );
       }
     }
@@ -308,7 +339,6 @@ async function recordedLinuxGroup(saved: ProcessRecord): Promise<Recorded> {
   if (ours || memberHoldsLease)
     return untilEnded(
       () => members(saved.pid).length > 0,
-      "Recorded process group did not stop",
       ours && saved.start !== undefined
         ? { pid: saved.pid, start: saved.start }
         : undefined
@@ -316,7 +346,7 @@ async function recordedLinuxGroup(saved: ProcessRecord): Promise<Recorded> {
   if (!leader && remaining.length)
     return unidentified(
       () => members(saved.pid).length > 0,
-      "Cannot authenticate an orphaned provider process group"
+      "ORPHAN_GROUP_UNAUTHENTICATED"
     );
   return nothingLeft;
 }

@@ -1,11 +1,6 @@
-import {
-  modelOptionSchema,
-  orIfUnreadable,
-  type ModelOption,
-} from "@babojubot/contracts";
+import { modelOptionSchema, type ModelOption } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { settingName } from "./process.ts";
-
-const unreadable = Symbol("unreadable");
 
 /** Claude가 알려 주는 목록은 계열 별칭뿐이라 제품 판과 함께 갱신한다. 일부 계정만 쓰는 모델은 넣지 않는다. */
 export const claudeModels: readonly ModelOption[] = [
@@ -33,19 +28,36 @@ export function claudeModelsFor(id: string): ModelOption[] {
   const merged = [...claudeModels];
   const raw = process.env[name]?.trim();
   if (!raw) return merged;
-  const rows = orIfUnreadable((): unknown => JSON.parse(raw), unreadable);
-  if (rows === unreadable) {
-    console.warn(`[providers] ${name} is not valid JSON; ignoring it`);
+  let rows: unknown;
+  try {
+    rows = JSON.parse(raw);
+  } catch (error) {
+    diagnostic(
+      "warn",
+      "providers.model-setting-not-json",
+      "a model setting is not valid JSON; it is ignored",
+      { fields: { setting: name }, cause: error }
+    );
     return merged;
   }
   if (!Array.isArray(rows)) {
-    console.warn(`[providers] ${name} must be a JSON array; ignoring it`);
+    diagnostic(
+      "warn",
+      "providers.model-setting-not-array",
+      "a model setting must be a JSON array; it is ignored",
+      { fields: { setting: name } }
+    );
     return merged;
   }
   rows.forEach((row: unknown, index) => {
     const model = modelOptionSchema.safeParse(row);
     if (!model.success) {
-      console.warn(`[providers] ${name}: skipping unusable entry ${index}`);
+      diagnostic(
+        "warn",
+        "providers.model-setting-entry-unusable",
+        "an unusable entry of a model setting is skipped",
+        { fields: { setting: name, index }, cause: model.error }
+      );
       return;
     }
     const at = merged.findIndex((m) => m.id === model.data.id);

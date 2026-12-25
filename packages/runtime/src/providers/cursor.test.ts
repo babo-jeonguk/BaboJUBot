@@ -7,7 +7,10 @@ import {
   acquireListener,
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
-import { manualClock } from "@babojubot/process/test-support";
+import {
+  loggedDiagnostics,
+  manualClock,
+} from "@babojubot/process/test-support";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { createCursorProvider as unownedCursorProvider } from "./cursor.ts";
 import {
@@ -549,18 +552,24 @@ describe("Cursor readiness", () => {
         { status: "not_ready", reason: "check_failed" },
       ])
     );
-    expect(warnSpy.mock.calls).toEqual(
+    expect(loggedDiagnostics(warnSpy.mock.calls)).toEqual(
       failClosedCases.map(([mode, code]) => {
         switch (code) {
           case 0:
-            return [
-              `[provider] the cursor-${mode} readiness check returned an unexpected response`,
-            ];
+            return {
+              event: "provider.readiness-answer-unexpected",
+              fields: { connectionId: `cursor-${mode}` },
+            };
           case 1:
           case 2:
-            return [
-              `[provider] the cursor-${mode} readiness check failed (exit ${code})`,
-            ];
+            return {
+              event: "provider.readiness-check-failed",
+              fields: {
+                connectionId: `cursor-${mode}`,
+                failure: { code: "EXITED", exitCode: code },
+              },
+              cause: "EXITED",
+            };
         }
       })
     );
@@ -627,12 +636,20 @@ describe("Cursor readiness that did not end on its own", () => {
       )
     ).toEqual({ status: "not_ready", reason: "check_failed" });
     // 끝낸 신호는 운영체제와 끄기 시점에 따라 아는 세 모양 중 하나다(process.test.ts의 취소 시험과 같다).
-    expect(warnSpy.mock.calls).toHaveLength(1);
-    expect([
-      "[provider] the cursor-aborted readiness check failed (stopped: aborted)",
-      "[provider] the cursor-aborted readiness check failed (stopped: aborted, signal SIGTERM)",
-      "[provider] the cursor-aborted readiness check failed (stopped: aborted, signal SIGKILL)",
-    ]).toContain(warnSpy.mock.calls[0]?.[0]);
+    expect(loggedDiagnostics(warnSpy.mock.calls)).toEqual([
+      {
+        event: "provider.readiness-check-failed",
+        fields: {
+          connectionId: "cursor-aborted",
+          failure: {
+            code: "STOPPED",
+            stopped: "aborted",
+            signal: expect.toBeOneOf([null, "SIGTERM", "SIGKILL"]),
+          },
+        },
+        cause: "STOPPED",
+      },
+    ]);
   });
 });
 
@@ -1349,8 +1366,12 @@ describe("Cursor ACP model discovery", () => {
         )
       )
     ).toEqual(failureOf(ModelListFailure, { code: "CATALOG_SHAPE" }));
-    expect(warnSpy.mock.calls).toEqual([
-      ["[provider] the Cursor model probe cleanup failed (TREE_LEFT)"],
+    expect(loggedDiagnostics(warnSpy.mock.calls)).toEqual([
+      {
+        event: "provider.model-probe-not-ended",
+        fields: { provider: "Cursor", causes: ["TREE_LEFT"] },
+        cause: "CLEANUP_FAILED",
+      },
     ]);
   });
 
@@ -1418,10 +1439,10 @@ describe("Cursor ACP model discovery", () => {
           "cursor/list_available_models",
           ...after,
         ]);
-        expect(warned.mock.calls).toEqual(
+        expect(loggedDiagnostics(warned.mock.calls)).toEqual(
           exitCode === undefined
             ? []
-            : [[`[provider] program exited with code ${exitCode}`]]
+            : [{ event: "provider.program-exited", fields: { exitCode } }]
         );
         expect(models).toEqual([{ id: "default", label: "Auto" }]);
       }

@@ -15,6 +15,7 @@ import {
 
 /** 메시지에 토큰을 담지 않는다. */
 export class OrgToolError extends Error {
+  override readonly name = "OrgToolError";
   readonly status: number;
   readonly code: string | undefined;
   constructor(tool: OrgToolName, status: number, code: string | undefined) {

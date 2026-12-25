@@ -4,6 +4,13 @@ import { createInterface, type Interface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import spawn from "cross-spawn";
 import type { ProviderConnection } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
+import { RuntimeFailure } from "./runtime-failure.ts";
+
+export class LoginInputCancelled extends Error {
+  override readonly name = "LoginInputCancelled";
+  readonly code = "LOGIN_INPUT_CANCELLED";
+}
 
 /**
  * 프롬프트를 쓰기 전에 raw mode로 바꿔야 프롬프트가 보이는 순간 붙여 넣은 토큰도 echo되지 않는다.
@@ -48,7 +55,7 @@ async function readHiddenLine(
     const onClose = () => finish(() => resolve(""));
     const onSigint = () =>
       finish(() =>
-        reject(new DOMException("Token input was cancelled", "AbortError"))
+        reject(new LoginInputCancelled("Token input was cancelled"))
       );
     const onError = (error: Error) => finish(() => reject(error));
 
@@ -86,7 +93,11 @@ export async function runLogin(
   } = {}
 ) {
   const { login } = connection;
-  if (!login) throw new Error(`${connection.id} has no login`);
+  if (!login)
+    throw new RuntimeFailure(
+      "CONNECTION_HAS_NO_LOGIN",
+      `${connection.id} has no login`
+    );
   const home = String(login.env.HOME);
   await mkdir(home, { recursive: true, mode: 0o700 });
   const code = await new Promise<number | null>((resolve, reject) => {
@@ -98,7 +109,13 @@ export async function runLogin(
     child.on("error", reject);
     child.on("close", resolve);
   });
-  if (code !== 0) console.warn(`[login] the program exited with code ${code}`);
+  if (code !== 0)
+    diagnostic(
+      "warn",
+      "login.program-exited",
+      "the login program did not end with 0",
+      { fields: { exitCode: code } }
+    );
   if (!login.tokenFile) return;
   const token = await readHiddenLine(
     input,

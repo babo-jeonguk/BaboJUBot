@@ -20,7 +20,10 @@ import {
   type Destination,
   type EgressRefusal,
   type IpAddress,
+  invariantBroken,
+  unreachable,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { listenAttempt } from "@babojubot/process";
 import { recordRelayDrained, type RelayEnd } from "./users-ended.ts";
 import {
@@ -30,6 +33,7 @@ import {
   type EgressRules,
 } from "./egress-policy.ts";
 import { passAnswer } from "./answer-flow.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 /**
  * 역방향 연결 기다림(`take`)은 중계의 수명 신호를 받지 않는다: 기다리는 손님 연결은 닫기가 끊지만 그 기다림은 15초 타이머나 다음 역방향 연결로 끝나고,
@@ -141,9 +145,9 @@ function ownAddresses(): IpAddress[] {
       const text = entry.address.split("%")[0]!;
       const parsed = parseIp(text);
       if (!parsed)
-        throw Object.assign(
-          new Error(`a network interface address is not an IP: ${text}`),
-          { code: "interface_address_unreadable" }
+        throw new RuntimeFailure(
+          "interface_address_unreadable",
+          `a network interface address is not an IP: ${text}`
         );
       return parsed;
     });
@@ -197,10 +201,14 @@ function dial(
     const next = (index: number, last?: Error) => {
       if (signal.aborted) return reject(signal.reason as Error);
       if (index >= addresses.length)
-        return reject(last ?? new Error("no address"));
+        return reject(
+          last ?? new RuntimeFailure("RELAY_NO_ADDRESS", "no address")
+        );
       const address = addresses[index]!;
       const socket = open(address);
-      socket.setTimeout(15_000, () => socket.destroy(new Error("timeout")));
+      socket.setTimeout(15_000, () =>
+        socket.destroy(new RuntimeFailure("RELAY_CONNECT_TIMEOUT", "timeout"))
+      );
       let failure: Error | undefined;
       const onError = (error: Error) => {
         failure = error;
@@ -215,10 +223,7 @@ function dial(
         socket.off("close", onClose);
         // 돌려주는 소켓에는 늘 오류 리스너가 있다. 부르는 쪽이 기다리는 사이 난 오류는 이 연결만 닫는다.
         // 부르는 쪽은 자기 처리를 따로 붙이고, 소켓의 오류를 모두 맡게 되면 `release`로 이 처리를 뗀다.
-        const release = closeOnError(
-          socket,
-          "a relay connection to an allowed destination"
-        );
+        const release = closeOnError(socket, "destination");
         resolve({ socket, address, release });
       });
     };
@@ -227,11 +232,17 @@ function dial(
 }
 
 /** 상대가 끊어 난 오류는 답이고, 그 밖의 오류는 무엇이 실패했는지 남긴다. */
-function closeOnError(socket: net.Socket, what: string): () => void {
+function closeOnError(
+  socket: net.Socket,
+  connection: "relay-client" | "destination" | "inbound" | "container-local"
+): () => void {
   const onError = (error: Error) => {
     if (!isDisconnect(error))
-      console.warn(
-        `[provider] ${what} failed; the connection is closed (${failureCode(error)})`
+      diagnostic(
+        "warn",
+        "relay.connection-failed",
+        "a relay connection failed; it is closed",
+        { fields: { connection }, cause: error }
       );
     socket.destroy();
   };
@@ -251,6 +262,16 @@ const hopByHop = new Set([
   "upgrade",
 ]);
 
+class RelayServerCloseFailure extends Error {
+  override readonly name = "RelayServerCloseFailure";
+  readonly code: string;
+  constructor(error: unknown) {
+    const code = failureCode(error);
+    super(`a relay server did not close (${code})`, { cause: error });
+    this.code = code;
+  }
+}
+
 /** `folderBase`는 중계마다 소켓 폴더를 만들 곳이다. 닫지 못한 중계의 폴더는 그 자리에 남는다. */
 export function createRelayHub({
   folderBase = os.tmpdir(),
@@ -268,8 +289,11 @@ export function createRelayHub({
     continueAfterFailure(
       () => hooks?.refused?.(relay.identity, { host, port, reason }),
       (error) =>
-        console.warn(
-          `[provider] a relay refusal could not be reported; the refusal stands (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "relay.refusal-unreported",
+          "a relay refusal could not be reported; the refusal stands",
+          { cause: error }
         )
     );
   };
@@ -280,13 +304,20 @@ export function createRelayHub({
       continueAfterFailure(
         () => ownAddresses(),
         (error) =>
-          console.warn(
-            `[provider] this computer's addresses could not be read (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "relay.host-addresses-unread",
+            "this computer's addresses could not be read",
+            { cause: error }
           )
       ) ?? "unreadable";
     const current = hooks;
     if (!current) {
-      console.warn("[provider] the relay's policy is detached");
+      diagnostic(
+        "warn",
+        "relay.policy-detached",
+        "the relay's policy is detached"
+      );
       return {
         research: "unreadable",
         protectedPorts: "unreadable",
@@ -297,16 +328,22 @@ export function createRelayHub({
       continueAfterFailure(
         () => current.protectedPorts(),
         (error) =>
-          console.warn(
-            `[provider] the protected ports could not be read (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "relay.protected-ports-unread",
+            "the protected ports could not be read",
+            { cause: error }
           )
       ) ?? "unreadable";
     const research =
       (await continueAfterFailure(
         () => current.research(relay.identity),
         (error) =>
-          console.warn(
-            `[provider] the research destinations could not be read (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "relay.destinations-unread",
+            "the research destinations could not be read",
+            { cause: error }
           )
       )) ?? "unreadable";
     return { research, protectedPorts, hostAddresses };
@@ -390,8 +427,11 @@ export function createRelayHub({
         // 닫기 때문인 실패는 경고하지 않는다(그 획득은 `acquire`가 닫기의 이유로 거절한다).
         (error) => {
           if (!relay.closedBy(error))
-            console.warn(
-              `[provider] the relay could not connect to an allowed destination; it answered 502 (${failureCode(error)})`
+            diagnostic(
+              "warn",
+              "relay.destination-unreachable",
+              "the relay could not connect to an allowed destination; it answered 502",
+              { cause: error }
             );
         }
       );
@@ -406,7 +446,7 @@ export function createRelayHub({
   const egressServer = (relay: Relay) => {
     const server = http.createServer();
     server.on("connect", (req, client: net.Socket, head: Buffer) => {
-      closeOnError(client, "a relay client connection");
+      closeOnError(client, "relay-client");
       const target = splitAuthority(req.url ?? "");
       if (!target) {
         client.end(refusalHead("protocol_not_supported", 400));
@@ -555,21 +595,24 @@ export function createRelayHub({
               return;
             case "upstream":
               if (res.headersSent) {
-                console.warn(
-                  `[provider] an allowed destination's answer broke off in the relay (${failureCode(end.error)})`
+                diagnostic(
+                  "warn",
+                  "relay.answer-broke-off",
+                  "an allowed destination's answer broke off in the relay",
+                  { cause: end.error }
                 );
                 return;
               }
-              console.warn(
-                `[provider] the relay could not forward a request to an allowed destination; it answered 502 (${failureCode(end.error)})`
+              diagnostic(
+                "warn",
+                "relay.request-not-forwarded",
+                "the relay could not forward a request to an allowed destination; it answered 502",
+                { cause: end.error }
               );
               badGateway();
               return;
             default: {
-              const unhandled: never = end;
-              throw new Error(
-                `unhandled answer end ${JSON.stringify(unhandled)}`
-              );
+              unreachable(end, "an unhandled answer end");
             }
           }
         });
@@ -609,9 +652,10 @@ export function createRelayHub({
     },
     open({ identity, required, inbound }) {
       if (!hooks)
-        throw Object.assign(new Error("isolated run relay is not ready"), {
-          code: "relay_not_ready",
-        });
+        throw new RuntimeFailure(
+          "relay_not_ready",
+          "isolated run relay is not ready"
+        );
       const directory = mkdtempSync(path.join(folderBase, "babojubot-relay-"));
       /** 이 중계의 수명. 닫기의 첫 동기 구간에서 끝나고, 그 뒤 획득은 시작하지 않으며 진행 중인 기다림은 끝난다. */
       const life = new AbortController();
@@ -691,8 +735,11 @@ export function createRelayHub({
                 life.signal.removeEventListener("abort", stop);
                 // 닫기가 끝낸 기다림의 일이 그 뒤 실패하면 원인을 남긴다(거절은 이미 닫기의 것으로 났다).
                 if (life.signal.aborted)
-                  console.warn(
-                    `[provider] a relay lookup failed after its relay closed (${failureCode(error)})`
+                  diagnostic(
+                    "warn",
+                    "relay.late-lookup-failed",
+                    "a relay lookup failed after its relay closed",
+                    { cause: error }
                   );
                 reject(error);
               }
@@ -708,8 +755,11 @@ export function createRelayHub({
           }
           track(
             work.catch((error: unknown) => {
-              console.warn(
-                `[provider] a tools request failed in the relay (${failureCode(error)})`
+              diagnostic(
+                "warn",
+                "relay.tools-request-failed",
+                "a tools request failed in the relay",
+                { cause: error }
               );
             })
           );
@@ -719,9 +769,9 @@ export function createRelayHub({
             (async () => {
               // 첫 동기 구간: 수명을 끝내 뒤의 획득을 막는다. 목적지 답 흐름을 소켓보다 먼저 취소로 끝내고 맡은 소켓을 모두 끊는다.
               life.abort(
-                Object.assign(
-                  new Error("the relay is closing; nothing new is started"),
-                  { code: "relay_closed" }
+                new RuntimeFailure(
+                  "relay_closed",
+                  "the relay is closing; nothing new is started"
                 )
               );
               for (const tunnel of relay.tunnels) tunnel.cancel?.();
@@ -747,16 +797,7 @@ export function createRelayHub({
                     await new Promise<void>((resolve, reject) => {
                       (server as http.Server).closeAllConnections?.();
                       server.close((error) => {
-                        if (error)
-                          reject(
-                            Object.assign(
-                              new Error(
-                                `a relay server did not close (${failureCode(error)})`,
-                                { cause: error }
-                              ),
-                              { code: failureCode(error) }
-                            )
-                          );
+                        if (error) reject(new RelayServerCloseFailure(error));
                         else resolve();
                       });
                     });
@@ -765,21 +806,27 @@ export function createRelayHub({
               relays.delete(relay);
               // 거절을 받는 쪽은 코드만 기록하므로(process.ts), 남긴 폴더의 위치는 여기서 경고로도 남긴다.
               if (failures.length > 0) {
-                console.warn(
-                  `[provider] the isolated run relay's servers did not all close; its folder is kept at ${directory} (${failures.map(failureCode).join(", ")})`
+                diagnostic(
+                  "warn",
+                  "relay.folder-kept",
+                  "the isolated run relay's servers did not all close; its folder is kept",
+                  {
+                    fields: {
+                      folder: directory,
+                      causes: failures.map(failureCode),
+                    },
+                  }
                 );
                 // 코드만 남기는 쪽(process.ts·실행 시도 폴더의 원인)도 무엇이 실패했는지 알도록 이름 붙은 코드를 둔다.
-                throw Object.assign(
-                  new Error(
-                    `the relay could not be closed; its folder ${directory} is kept`,
-                    {
-                      cause: combinedFailure(
-                        failures,
-                        "the relay's servers did not close"
-                      ),
-                    }
-                  ),
-                  { code: "relay_folder_kept" }
+                throw new RuntimeFailure(
+                  "relay_folder_kept",
+                  `the relay could not be closed; its folder ${directory} is kept`,
+                  {
+                    cause: combinedFailure(
+                      failures,
+                      "the relay's servers did not close"
+                    ),
+                  }
                 );
               }
               rmSync(directory, { recursive: true, force: true });
@@ -817,7 +864,7 @@ export function createRelayHub({
               listen(
                 () =>
                   net.createServer((socket) => {
-                    closeOnError(socket, "an inbound relay connection");
+                    closeOnError(socket, "inbound");
                     const give = waiting.shift();
                     if (give) return give(socket);
                     idle.push(socket);
@@ -838,8 +885,11 @@ export function createRelayHub({
         (error) => {
           // 닫기가 시작되어 거절한 준비는 그 닫기가 맡는다.
           if (relay.closedBy(error)) return;
-          console.warn(
-            `[provider] the isolated run relay could not open; closing it (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "relay.open-failed",
+            "the isolated run relay could not open; closing it",
+            { cause: error }
           );
           void settled(relay.close());
         }
@@ -851,7 +901,12 @@ export function createRelayHub({
           const timer = setTimeout(() => {
             const at = waiting.indexOf(give);
             if (at >= 0) waiting.splice(at, 1);
-            reject(new Error("container did not offer a connection"));
+            reject(
+              new RuntimeFailure(
+                "RELAY_REVERSE_CONNECTION_TIMEOUT",
+                "container did not offer a connection"
+              )
+            );
           }, 15_000);
           const give = (value: net.Socket) => {
             clearTimeout(timer);
@@ -862,14 +917,14 @@ export function createRelayHub({
       const opened: OpenRelay = {
         directory,
         ready,
-        inboundOrigin() {
-          if (!inbound) return Promise.reject(new Error("no inbound relay"));
+        async inboundOrigin() {
+          if (!inbound) invariantBroken("no inbound relay");
           return (local ??= (async () => {
             await ready;
             const server = await own(
               () =>
                 net.createServer((client) => {
-                  closeOnError(client, "a local connection into the container");
+                  closeOnError(client, "container-local");
                   client.pause();
                   take().then(
                     (reverse) => {
@@ -880,8 +935,11 @@ export function createRelayHub({
                       client.resume();
                     },
                     (error: unknown) => {
-                      console.warn(
-                        `[provider] no reverse relay connection was free; closing the inbound connection (${failureCode(error)})`
+                      diagnostic(
+                        "warn",
+                        "relay.no-reverse-connection",
+                        "no reverse relay connection was free; closing the inbound connection",
+                        { cause: error }
                       );
                       client.destroy();
                     }

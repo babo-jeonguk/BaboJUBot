@@ -424,7 +424,7 @@ describe.skipIf(process.platform === "win32")(
       expect(fault.replaced).toEqual([command]);
     });
 
-    // 트리 끄기의 실패가 아닌 거절은 트리의 끝을 확인한 뒤에만 난다(`runTree`의 계약). 대표가 남긴 프로그램이 출력을 쥔 채 트리 밖의 누군가를 대신한다.
+    // `OutputOpenAfterEnd`는 트리의 끝을 확인한 뒤에만 난다(`runTree`의 계약). 대표가 남긴 프로그램이 출력을 쥔 채 트리 밖의 누군가를 대신한다.
     it("rejects an output left open only after the tree's end was confirmed", async () => {
       const outside = await holder("outside-output");
       const leaderName = unique("leaky-leader");

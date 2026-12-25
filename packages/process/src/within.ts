@@ -4,7 +4,7 @@ export type Timers = Pick<Clock, "setTimeout" | "clearTimeout">;
 
 /** 시한 안에 끝나지 않은 기다림. `what`은 부른 쪽이 준 이름이다. */
 export class TimeoutFailure extends Error {
-  override readonly name = "TimeoutFailure";
+  override readonly name: string = "TimeoutFailure";
   readonly what: string;
   readonly ms: number;
   constructor(what: string, ms: number) {

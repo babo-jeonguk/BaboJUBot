@@ -6,7 +6,7 @@ import type {
   RecordGoalInput,
   RequestInitialApprovalInput,
 } from "@babojubot/contracts";
-import { approvalAwaitsDecision } from "@babojubot/contracts";
+import { approvalAwaitsDecision, invariantBroken } from "@babojubot/contracts";
 import {
   buildInitialResearchProposal,
   planApprovalDecision,
@@ -168,7 +168,7 @@ export async function decideApproval(
     if (decisionStage.kind === "organization_closed")
       return refused(decisionStage.kind);
     if (decisionStage.kind === "stage_mismatch")
-      throw new Error(
+      invariantBroken(
         `pending approval ${approvalId} in an organization at ${org.stage}`
       );
     const resumed = decisionStage.resumed;
@@ -204,7 +204,7 @@ export async function decideApproval(
       )
       .returning();
     if (!decided)
-      throw new Error(`approval ${approvalId} changed under the lock`);
+      invariantBroken(`approval ${approvalId} changed under the lock`);
     if (plan.workers.length)
       await tx.insert(agents).values(plan.workers.map(agentRow));
     await insertInstructionCopies(tx, plan.copies);

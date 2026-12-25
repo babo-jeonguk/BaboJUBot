@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { ESLint } from "eslint";
 import { launchMessages, restrictedSyntax } from "../eslint.config.js";
+import { accessShapes } from "./lint-access-shapes.mjs";
 import {
   diagnostic,
   lintIdentifiers,
@@ -1585,4 +1587,150 @@ test("a switch over a union in tests and scripts handles every member", async ()
       ],
       place
     );
+});
+
+const bareErrorRules = ["product/no-bare-error"];
+const bareError = diagnostic("product/no-bare-error", "bare");
+
+test("product code makes no built-in error itself, whatever name it reaches it by", async () => {
+  const wrong = [];
+  const check = async (code, place, expected, what) => {
+    const found = await idsOf(code, place, bareErrorRules);
+    if (!isDeepStrictEqual(found, expected))
+      wrong.push(`${place}: ${what} (${JSON.stringify(found)})`);
+  };
+  for (const name of [
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "ReferenceError",
+    "URIError",
+    "EvalError",
+    "DOMException",
+  ])
+    for (const use of [
+      (made) => `throw new ${made}("x");\n`,
+      (made) => `throw ${made}("x");\n`,
+      (made) => `Object.assign(new ${made}("x"), { code: "X" });\n`,
+    ])
+      for (const { shape, code, same } of accessShapes({
+        value: { global: name, path: [] },
+        use,
+      }))
+        await check(
+          code,
+          "packages/db/src/approvals.ts",
+          same ? [bareError] : [],
+          `${name} ${shape}`
+        );
+  for (const place of productPlaces)
+    await check(`throw new Error("x");\n`, place, [bareError], "a bare error");
+  for (const place of testPlaces)
+    await check(`throw new Error("x");\n`, place, [], "a bare error in a test");
+  assert.deepEqual(wrong, []);
+});
+
+const failureNameRules = ["product/named-failure"];
+
+test("product code gives every failure class its own name, however it inherits", async () => {
+  const named = `class Gone extends Error {\n  override readonly name: string = "Gone";\n}\n`;
+  const unnamed = {
+    "no name": `export class Gone extends Error {}\n`,
+    "a code and no name": `export class Gone extends Error {\n  readonly code = "GONE";\n}\n`,
+    "another class's name": `export class Gone extends Error {\n  override readonly name = "AbortError";\n}\n`,
+    "a name set in the constructor": `export class Gone extends Error {\n  constructor() {\n    super("gone");\n    this.name = "Gone";\n  }\n}\n`,
+    "a computed name": `const own = "Gone";\nexport class Gone extends Error {\n  override readonly name = own;\n}\n`,
+    "a declared name without a value": `export class Gone extends Error {\n  declare readonly name: "Gone";\n}\n`,
+    "a static name": `export class Gone extends Error {\n  static override readonly name = "Gone";\n}\n`,
+    "the parent's name": `${named}export class Left extends Gone {}\n`,
+    "another built-in failure": `export class Gone extends TypeError {}\n`,
+    "a generic parent": `class Base<T> extends Error {\n  override readonly name: string = "Base";\n  readonly value?: T;\n}\nexport class Gone extends Base<number> {}\n`,
+    "a parent in another package": `import { InvariantBroken } from "@babojubot/contracts";\nexport class Gone extends InvariantBroken {}\n`,
+    "a parent under another name": `const Base = Error;\nexport class Gone extends Base {}\n`,
+    "a parent the types do not know": `declare const Base: any;\nexport class Gone extends Base {}\n`,
+    "an anonymous class": `export const Gone = class extends Error {};\n`,
+    "an anonymous class with a name": `export const Gone = class extends Error {\n  override readonly name = "Gone";\n};\n`,
+    "an anonymous class thrown in place": `throw new (class extends Error {})("x");\n`,
+    "a class expression": `export const Left = class Gone extends Error {};\n`,
+  };
+  const wrong = [];
+  const check = async (code, place, expected, what) => {
+    const found = await idsOf(code, place, failureNameRules);
+    if (!isDeepStrictEqual(found, expected))
+      wrong.push(`${place}: ${what} (${JSON.stringify(found)})`);
+  };
+  const report = [diagnostic("product/named-failure", "unnamed")];
+  for (const place of productPlaces)
+    for (const [what, code] of Object.entries(unnamed))
+      await check(code, place, report, what);
+  const kept = {
+    "its own name": `export ${named}`,
+    "its own name under a named parent": `${named}export class Left extends Gone {\n  override readonly name = "Left";\n}\n`,
+    "a named class expression": `export const make = () => class Gone extends Error {\n  override readonly name = "Gone";\n};\n`,
+    "a class that is not a failure": `class Base {}\nexport class Gone extends Base {}\nexport class Files extends Map<string, string> {}\nexport class Alone {}\n`,
+  };
+  for (const [what, code] of Object.entries(kept))
+    await check(code, "packages/db/src/approvals.ts", [], what);
+  for (const place of testPlaces)
+    await check(unnamed["no name"], place, [], "a failure class in a test");
+  assert.deepEqual(wrong, []);
+});
+
+test("product code may define failures of its own and gather them", async () => {
+  const kept = {
+    "a class of its own": `export class Gone extends Error {\n  override readonly name = "Gone";\n  readonly code = "GONE";\n  constructor() {\n    super("gone");\n  }\n}\nthrow new Gone();\n`,
+    "gathering failures": `throw new AggregateError([], "x");\n`,
+    "asking what a failure is": `export const known = (error: unknown) => error instanceof TypeError;\n`,
+  };
+  for (const [what, code] of Object.entries(kept))
+    assert.deepEqual(
+      await idsOf(code, "packages/db/src/approvals.ts", bareErrorRules),
+      [],
+      what
+    );
+});
+
+// 폴더마다 따로 가진 import 제한이 console의 제한을 덮어쓰지 않고, 이 제한도 그 폴더의 것을 덮어쓰지 않는다.
+test("product code does not import the console, and folders with their own import limits keep both", async () => {
+  const importRules = ["no-restricted-imports"];
+  const byPath = diagnostic("no-restricted-imports", "pathWithCustomMessage");
+  const byPattern = diagnostic(
+    "no-restricted-imports",
+    "patternWithCustomMessage"
+  );
+  const wrong = [];
+  const check = async (code, place, expected) => {
+    const found = await idsOf(code, place, importRules);
+    if (!isDeepStrictEqual(found, expected))
+      wrong.push(`${place}: ${code} (${JSON.stringify(found)})`);
+  };
+  const limited = [
+    ["packages/core/src/approval.ts", "@babojubot/db"],
+    ["packages/contracts/src/approval.ts", "@babojubot/core"],
+    ["packages/contracts/src/diagnostic.ts", "@babojubot/core"],
+  ];
+  const everywhere = [
+    ...productPlaces,
+    "packages/process/src/launch.ts",
+    "packages/files/src/folder.ts",
+    ...limited.map(([place]) => place),
+  ];
+  for (const place of everywhere)
+    for (const code of [
+      `import { warn } from "node:console";\nwarn("x");\n`,
+      `import logger from "console";\nlogger.warn("x");\n`,
+      `export { warn } from "node:console";\n`,
+    ])
+      await check(code, place, [byPath]);
+  for (const [place, outside] of limited)
+    for (const name of ["express", outside])
+      await check(`import "${name}";\n`, place, [byPattern]);
+  for (const place of testPlaces)
+    await check(
+      `import { warn } from "node:console";\nwarn("x");\n`,
+      place,
+      []
+    );
+  assert.deepEqual(wrong, []);
 });

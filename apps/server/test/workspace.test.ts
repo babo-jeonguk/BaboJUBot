@@ -18,9 +18,10 @@ import {
   WorkspaceIdentityError,
   Workspaces,
 } from "../src/workspace.ts";
+import { readerExit } from "../src/workspace-reader-contract.ts";
 import { unused } from "./stand-ins.ts";
 import { acquireTreeCall, allOwned } from "./support.ts";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -242,6 +243,58 @@ it("names both why the file reader was stopped and the signal that ended it", as
   );
   expect(fault.ranAt).toEqual([fault.at]);
 });
+
+const ended = {
+  started: true,
+  code: 0,
+  signal: null,
+  stdout: Buffer.alloc(0),
+  stderr: Buffer.alloc(0),
+};
+const startFailure = Object.assign(new Error("no memory"), { code: "ENOMEM" });
+it.each([
+  {
+    what: "it could not start",
+    result: { started: false, reason: "spawn failed", error: startFailure },
+    failure: failureOf(PinnedReaderFailure, {
+      detail: { code: "READER_NOT_STARTED", reason: "spawn failed" },
+      cause: sameAs(startFailure),
+    }),
+  },
+  {
+    what: "it answered without a header",
+    result: ended,
+    failure: failureOf(PinnedReaderFailure, {
+      detail: { code: "READER_HEADER_INVALID" },
+    }),
+  },
+  {
+    what: "a signal ended it",
+    result: { ...ended, code: null, signal: "SIGSEGV" },
+    failure: failureOf(PinnedReaderFailure, {
+      detail: { code: "READER_SIGNALLED", signal: "SIGSEGV" },
+    }),
+  },
+  {
+    what: "it reports that it failed",
+    result: { ...ended, code: readerExit.failed },
+    failure: failureOf(PinnedReaderFailure, {
+      detail: { code: "READER_FAILED", exitCode: readerExit.failed },
+    }),
+  },
+])(
+  "tells the file reader's own trouble from a refused file when $what",
+  async ({ result, failure }) => {
+    const { root } = await folder();
+    const at = await folders.step("WORKSPACE_PREPARE", () =>
+      realpath(path.join(root, "organizations"))
+    );
+    const fault = { at, result: () => result, ranAt: [] as string[] };
+    tree.fault = fault;
+    expect(await refusedRead(root, "notes.md")).toEqual(failure);
+    expect(fault.ranAt).toEqual([fault.at]);
+  }
+);
 
 it("refuses another organization's real folder moved to this organization's name", async () => {
   const { root, shared } = await folder();

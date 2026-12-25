@@ -7,6 +7,8 @@ import {
   hasErrorCode,
   orIfMissing,
   orIfUnreadable,
+  invariantBroken,
+  unreachable,
 } from "@babojubot/contracts/failure";
 import {
   ConfirmFailed,
@@ -24,7 +26,7 @@ const file = "mcp_config.json";
 const given: unknown = JSON.parse(process.argv[2] ?? "");
 const ownerMark: unknown = Array.isArray(given) ? given.at(0) : undefined;
 if (typeof ownerMark !== "string")
-  throw new Error("the configuration script was started without our mark");
+  invariantBroken("the configuration script was started without our mark");
 
 let unsafeReason = false;
 /** 사람이 읽을 글은 쓰지 않는다(서버가 정해진 값만 기록한다). */
@@ -58,6 +60,7 @@ async function owned(
 
 /** `removeConfirmed`는 되돌린 뒤 이 오류를 `ConfirmFailed`의 `cause`로 던진다. */
 class Unconfirmed extends Error {
+  override readonly name = "Unconfirmed";
   readonly reason: "changed" | "not_regular";
   constructor(reason: "changed" | "not_regular") {
     super(`the moved file could not be confirmed (${reason})`);
@@ -78,8 +81,7 @@ async function confirmOwned(moved: string): Promise<boolean> {
     case "missing":
       throw new Unconfirmed("changed");
     default: {
-      const unhandled: never = state;
-      throw new Error(`unhandled owned result ${String(unhandled)}`);
+      unreachable(state, "an unhandled owned result");
     }
   }
 }
@@ -105,8 +107,7 @@ function handled(name: string, removal: Removal) {
       report("restored", name);
       return;
     default: {
-      const unhandled: never = removal;
-      throw new Error(`unhandled removal ${String(unhandled)}`);
+      unreachable(removal, "an unhandled removal");
     }
   }
 }
@@ -157,8 +158,7 @@ async function clear() {
         report(state, name);
         break;
       default: {
-        const unhandled: never = state;
-        throw new Error(`unhandled owned result ${String(unhandled)}`);
+        unreachable(state, "an unhandled owned result");
       }
     }
   }
@@ -175,8 +175,7 @@ async function clear() {
     case "missing":
       break;
     default: {
-      const unhandled: never = config;
-      throw new Error(`unhandled owned result ${String(unhandled)}`);
+      unreachable(config, "an unhandled owned result");
     }
   }
 }

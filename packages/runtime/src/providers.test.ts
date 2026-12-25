@@ -3,7 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createFakeProviders, listProviderModels } from "./providers.ts";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { manualClock } from "@babojubot/process/test-support";
+import {
+  loggedDiagnostics,
+  manualClock,
+} from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -202,8 +205,12 @@ describe("listProviderModels", () => {
         listModels: async () => unusable,
       })
     ).toEqual({ kind: "unavailable" });
-    expect(warned.mock.calls).toEqual([
-      ["[providers] fake model list unavailable (NO_MODELS)"],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "providers.model-list-unavailable",
+        fields: { connectionId: "fake" },
+        cause: "NO_MODELS",
+      },
     ]);
   });
 
@@ -360,8 +367,12 @@ describe("listProviderModels", () => {
     clock.advance(900);
     await owner.wait(aborted.arrived, "PROVIDER_MODELS_ABORTED");
     await owner.wait(logged.arrived, "PROVIDER_MODELS_LOGGED");
-    expect(warned.mock.calls).toEqual([
-      ["[providers] fake model list unavailable (TIMED_OUT)"],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "providers.model-list-unavailable",
+        fields: { connectionId: "fake" },
+        cause: "TIMED_OUT",
+      },
     ]);
   });
 });

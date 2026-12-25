@@ -5,7 +5,10 @@ import type {
   ResultSubmissionSummary,
   SubmitResultInput,
 } from "@babojubot/contracts";
-import { submissionAwaitsDecision } from "@babojubot/contracts";
+import {
+  submissionAwaitsDecision,
+  invariantBroken,
+} from "@babojubot/contracts";
 import {
   planDecisionStage,
   planResultDecision,
@@ -117,7 +120,7 @@ export async function decideResult(
     if (decisionStage.kind === "organization_closed")
       return refused(decisionStage.kind);
     if (decisionStage.kind === "stage_mismatch")
-      throw new Error(
+      invariantBroken(
         `pending result submission ${submissionId} in an organization at ${org.stage}`
       );
     const { resumed } = decisionStage;
@@ -140,7 +143,7 @@ export async function decideResult(
       )
       .returning();
     if (!decided)
-      throw new Error(
+      invariantBroken(
         `result submission ${submissionId} changed under the lock`
       );
     await tx

@@ -1,4 +1,4 @@
-import { loggedCodes } from "@babojubot/process/test-support";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -114,9 +114,9 @@ describe("stopping a tree", () => {
       stderr: "",
     });
     // 트리를 끄지 못해 대표가 끝나지 않으니 출력도 상한 안에 닫히지 않는다.
-    expect(loggedCodes(error.mock.calls)).toEqual([
-      "TREE_LEFT",
-      "output_not_closed",
+    expect(loggedDiagnostics(error.mock.calls)).toEqual([
+      { event: "provider.tree-stop-failed", cause: "TREE_LEFT" },
+      { event: "provider.output-close-failed", cause: "output_not_closed" },
     ]);
   });
 

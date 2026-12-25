@@ -11,7 +11,7 @@ import {
   useUpdateApprovalPolicy,
   useUpdateNetworkPolicy,
 } from "./api.ts";
-import { approvalPolicyItemLabel, SaveStatus } from "./ui.tsx";
+import { approvalPolicyItemLabel, LoadError, SaveStatus } from "./ui.tsx";
 
 export function SettingsScreen({ org }: { org: OrganizationDetail }) {
   return (
@@ -46,12 +46,44 @@ const destinationLabel = (entry: Destination) =>
 
 function NetworkPolicySection({ org }: { org: OrganizationDetail }) {
   const policy = useNetworkPolicy(org.id);
-  const update = useUpdateNetworkPolicy(org.id);
+  return (
+    <section aria-label="외부 연결 허용 목록" className="card p-4">
+      <h2 className="mb-1 text-sm font-semibold">외부 연결 허용 목록</h2>
+      <p className="mb-3 text-xs text-slate-500">
+        격리 실행에서 초기 연구 승인 뒤 에이전트가 연결할 수 있는 곳입니다.
+        목록에 없는 곳과 이 컴퓨터·내부망 주소는 연결하지 않습니다. 모델과
+        로그인 연결은 따로 열려 있습니다.
+      </p>
+      {policy.isError ? (
+        <LoadError
+          what="외부 연결 허용 목록"
+          onRetry={() => void policy.refetch()}
+        />
+      ) : policy.data ? (
+        <DestinationsEditor
+          orgId={org.id}
+          destinations={policy.data.destinations}
+        />
+      ) : (
+        <p className="text-sm text-slate-500">불러오는 중…</p>
+      )}
+    </section>
+  );
+}
+
+/** 저장은 목록 전체를 바꾼다. 그래서 읽은 목록이 있고 마지막 읽기가 실패하지 않았을 때만 그린다. */
+function DestinationsEditor({
+  orgId,
+  destinations,
+}: {
+  orgId: string;
+  destinations: Destination[];
+}) {
+  const update = useUpdateNetworkPolicy(orgId);
   const [host, setHost] = useState("");
   const [port, setPort] = useState("443");
   const [addresses, setAddresses] = useState("");
   const [invalid, setInvalid] = useState(false);
-  const destinations = policy.data?.destinations ?? [];
   const save = (next: Destination[], done?: () => void) =>
     update.mutate({ destinations: next }, { onSuccess: done });
   const add = (event: SubmitEvent<HTMLFormElement>) => {
@@ -76,16 +108,8 @@ function NetworkPolicySection({ org }: { org: OrganizationDetail }) {
     });
   };
   return (
-    <section aria-label="외부 연결 허용 목록" className="card p-4">
-      <h2 className="mb-1 text-sm font-semibold">외부 연결 허용 목록</h2>
-      <p className="mb-3 text-xs text-slate-500">
-        격리 실행에서 초기 연구 승인 뒤 에이전트가 연결할 수 있는 곳입니다.
-        목록에 없는 곳과 이 컴퓨터·내부망 주소는 연결하지 않습니다. 모델과
-        로그인 연결은 따로 열려 있습니다.
-      </p>
-      {policy.isPending ? (
-        <p className="text-sm text-slate-500">불러오는 중…</p>
-      ) : destinations.length === 0 ? (
+    <>
+      {destinations.length === 0 ? (
         <p className="text-sm text-slate-500">
           허용한 곳이 없습니다. 연구 중 외부 연결은 모두 거부됩니다.
         </p>
@@ -167,7 +191,7 @@ function NetworkPolicySection({ org }: { org: OrganizationDetail }) {
           저장하지 못했습니다. 다시 시도하세요.
         </p>
       )}
-    </section>
+    </>
   );
 }
 

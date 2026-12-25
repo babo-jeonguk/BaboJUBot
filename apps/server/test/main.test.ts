@@ -29,6 +29,7 @@ import {
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { realClock, TimeoutFailure } from "@babojubot/process";
 import {
+  diagnosticsIn,
   entryState,
   groupGone,
   manualClock,
@@ -334,9 +335,13 @@ it.each(stopRequests)(
     expect(code, child.stderrText()).toBe(1);
     // 진단은 오류 문구(Postgres 로그가 섞임) 대신 원인 코드만 남긴다. 진단 전체가 이것뿐이면 시작 실패 뒤 Postgres 정리(`embedded.ts`가
     // 시작에 실패하면 멈추기를 시도하고 실패하면 진단으로 남김)가 실패하지 않은 것이다(CODING_STANDARDS.md 「제품 코드」의 정리 규칙).
-    expect(stderrLines(child)).toEqual([
-      "[server] start failed (EMBEDDED_EXITED_BEFORE_READY)",
-      "",
+    const lines = stderrLines(child);
+    expect(lines).toEqual([expect.any(String), ""]);
+    expect(diagnosticsIn(lines[0]!)).toEqual([
+      {
+        event: "server.start-failed",
+        cause: "EMBEDDED_EXITED_BEFORE_READY",
+      },
     ]);
     postgresEnded.seen = true;
   }
@@ -368,12 +373,12 @@ it("ends with the HTTP start error and records the database close failure when b
   // 듣기 실패는 시작의 최상위에서 던져 Node가 그 오류를 찍는다: 그 줄들 가운데 원인 code와 이 시험이 잡은 port를 정확히 본다.
   // 주입한 DB 닫기 실패는 code가 없는 Error라 그 진단이 먼저 한 번 남는다.
   const lines = stderrLines(child);
-  expect(lines[0]).toBe(
-    "[server] closing the database after a failed start failed (Error)"
-  );
-  expect(lines.filter((line) => line.startsWith("[server] "))).toEqual([
-    "[server] closing the database after a failed start failed (Error)",
-  ]);
+  const closeFailure = {
+    event: "server.close-after-start-failed",
+    cause: "Error",
+  };
+  expect(diagnosticsIn(lines[0]!)).toEqual([closeFailure]);
+  expect(diagnosticsIn(child.stderrText())).toEqual([closeFailure]);
   for (const line of [
     `Error: listen EADDRINUSE: address already in use 127.0.0.1:${port}`,
     "  code: 'EADDRINUSE',",
@@ -425,16 +430,32 @@ posix.each(posixStopRequests)(
     expect(code, child.stderrText()).toBe(1);
     // 시한 타이머의 진단 한 줄이 출력 전부다. 걸린 초만 빼고 받은 정지 요청·시한·닫던 단계를 견준다(CODING_STANDARDS.md#시간).
     // 멈춘 Postgres의 정지는 상태 묻기 전후로 단계 이름이 바뀌고, 그 몫(30s)이 정리 몫(1s)보다 길어 둘 중 하나에서 시한이 온다.
-    expect(shutdownDeadlineLine(child.stderrText())).toEqual({
-      reason,
-      deadline: "2s",
-      closing: "the database",
-      phase: expect.toBeOneOf([
-        "stopping Postgres",
-        "stopping Postgres (fast)",
-      ]),
-      before: ["the start", "the server"],
-    });
+    expect(stderrLines(child)).toEqual([expect.any(String), ""]);
+    const ms: unknown = expect.toSatisfy(
+      (value) => Number.isFinite(value) && Number(value) >= 0,
+      "a finite time of zero or more"
+    );
+    expect(diagnosticsIn(child.stderrText())).toEqual([
+      {
+        event: "server.shutdown-timeout",
+        fields: {
+          reason,
+          deadlineMs: 2000,
+          closing: {
+            step: "database",
+            progress: expect.toBeOneOf([
+              "stopping Postgres",
+              "stopping Postgres (fast)",
+            ]),
+            ms,
+            before: [
+              { step: "start", ms },
+              { step: "server", ms },
+            ],
+          },
+        },
+      },
+    ]);
 
     // 멈춰 둔 Postgres는 끝날 수 없으므로 그대로 그 프로세스다. 다시 움직이면 받아 둔 정지 신호로 끝난다.
     expect(signalPostgres(postgres, "SIGCONT")).toBe(true);
@@ -535,7 +556,7 @@ it.each(["-1", "0", "1.5", "Infinity", "2147483648", "soon"])(
     expect(code, child.stderrText()).toBe(1);
     expect(child.stdoutText()).not.toContain("BaboJUBot server on");
     expect(stderrLines(child)).toContain(
-      `Error: BABOJUBOT_SHUTDOWN_TIMEOUT_MS must be a whole number of milliseconds from 1 to 2147483647, got "${value}"`
+      `ServerStartRefused: BABOJUBOT_SHUTDOWN_TIMEOUT_MS must be a whole number of milliseconds from 1 to 2147483647, got "${value}"`
     );
   }
 );
@@ -867,42 +888,4 @@ async function stopLeftover(
   signalPostgres(postgres, "SIGCONT");
   signalPostgres(postgres, "SIGKILL");
   await deadline.within(expectGone(postgres), "MAIN_POSTGRES_GONE");
-}
-
-it("reads the earlier steps of the shutdown deadline line only with their times", () => {
-  const head =
-    "[server] shutdown after SIGTERM did not finish in 2s while closing the database (stopping Postgres) for 2.0s, after ";
-  expect(
-    shutdownDeadlineLine(`${head}the start 0.1s, the server 0.3s\n`)
-  ).toEqual({
-    reason: "SIGTERM",
-    deadline: "2s",
-    closing: "the database",
-    phase: "stopping Postgres",
-    before: ["the start", "the server"],
-  });
-  for (const steps of [
-    "the start, the server 0.3s",
-    "the start 0.1s, the server",
-    "the start, the server",
-  ])
-    expect(shutdownDeadlineLine(`${head}${steps}\n`)).toBe(`${head}${steps}\n`);
-});
-
-/**
- * 정리 시한 진단(`[server] shutdown after … did not finish in … while closing …`) 한 줄을 걸린 초를 뺀 항목으로 나눈다. 앞 단계마다
- * 이름과 걸린 초가 다 있어야 한다. 모양이 다르거나 다른 출력이 있으면 그대로 돌려준다.
- */
-function shutdownDeadlineLine(stderr: string) {
-  const line =
-    /^\[server\] shutdown after (.+) did not finish in (\S+) while closing (the start|the server|the database)(?: \((.+)\))? for \d+\.\ds(?:, after (.+))?\n$/.exec(
-      stderr
-    );
-  if (!line) return stderr;
-  const [, reason, deadline, closing, phase, before] = line;
-  const steps = (before?.split(", ") ?? []).map(
-    (step) => /^(the start|the server|the database) \d+\.\ds$/.exec(step)?.[1]
-  );
-  if (steps.includes(undefined)) return stderr;
-  return { reason, deadline, closing, phase, before: steps };
 }

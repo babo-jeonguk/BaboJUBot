@@ -3,7 +3,8 @@ import type {
   ProviderReadinessCheck,
 } from "@babojubot/contracts";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
-import { testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { ReadinessMonitor } from "./readiness.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
@@ -19,8 +20,10 @@ declare module "@babojubot/process/test-support" {
     READINESS_SAVE_HELD: Record<string, never>;
     /** 다른 연결의 저장이 시작되기까지. */
     READINESS_OTHER_SAVING: Record<string, never>;
-    /** 격리 안전 확인이 시작되기까지. */
+    /** 격리 안전 확인이나 연결 확인이 시작되기까지. */
     READINESS_SAFETY_STARTED: Record<string, never>;
+    /** 결과를 정한 뒤의 실패가 로그에 남기까지. */
+    READINESS_LATE_FAILURE_LOGGED: Record<string, never>;
   }
 }
 
@@ -200,4 +203,43 @@ describe("ReadinessMonitor with the isolation safety check", () => {
     await check;
     expect(stored.has("p")).toBe(false);
   });
+
+  it.each(["connection check past its limit", "safety check after a stop"])(
+    "logs the failure of a %s, whose result is already decided",
+    async (late) => {
+      const running = owner.signal();
+      const failing = owner.gate();
+      const fail = async () => {
+        running.fire();
+        await failing.wait(neverAborted);
+        throw Object.assign(new Error("text of the other side"), {
+          code: "ECONNRESET",
+        });
+      };
+      const written = owner.signal();
+      const warned = ownedSpy(owner, () =>
+        vi.spyOn(console, "warn").mockImplementation(() => written.fire())
+      );
+      const safety = late.startsWith("safety");
+      const { monitor } = safety
+        ? monitorWith(fail)
+        : monitorWith(async () => null, fail);
+      const check = awaitedLater(
+        owner.step("READINESS_CHECK", () => monitor.check("p"))
+      );
+      await owner.wait(running.arrived, "READINESS_SAFETY_STARTED");
+      if (safety) await owner.step("READINESS_CLOSE", () => monitor.close());
+      await check;
+      expect(warned).not.toHaveBeenCalled();
+      failing.open();
+      await owner.wait(written.arrived, "READINESS_LATE_FAILURE_LOGGED");
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        {
+          event: "providers.readiness-failed-late",
+          fields: { connectionId: "p" },
+          cause: "ECONNRESET",
+        },
+      ]);
+    }
+  );
 });

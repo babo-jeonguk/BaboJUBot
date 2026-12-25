@@ -42,6 +42,7 @@ import {
 } from "@babojubot/contracts";
 import {
   entryState,
+  loggedDiagnostics,
   nextStartSecond,
   observedProcess,
   processesLeft,
@@ -55,6 +56,7 @@ import {
 import {
   failureOf,
   neverAborted,
+  ownedSpy,
   testFolders,
 } from "@babojubot/process/testing";
 
@@ -954,6 +956,70 @@ describe("a Postgres left by a killed process", () => {
         killUnlessGone(backend.pid, "SIGCONT");
     });
     await owner.end(leftover);
+  });
+
+  // 잠금 파일의 pid가 무관한 프로세스를 가리키는 남은 임시 cluster. 묻지 못한 원인이 남긴 줄에도 실린다.
+  it("is left with the reason when its Postgres cannot be asked which folder it serves", async () => {
+    const base = await owner.within(
+      owner.make("babojubot-unconfirmed-"),
+      "CLIENT_FIXTURE_IO"
+    );
+    owner.own(async () => {
+      vi.unstubAllEnvs();
+    }, "restoring the environment");
+    for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, base);
+    const unrelated = owner.ownChild(() =>
+      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        stdio: "ignore",
+      })
+    );
+    const gone = owner.ownChild(() =>
+      spawn(process.execPath, ["-e", ""], { stdio: "ignore" })
+    );
+    const goneExit = owner.observe(exitOf(gone), "the program's exit");
+    expect(await owner.wait(goneExit, "CLIENT_CHILD_EXIT")).toEqual({
+      code: 0,
+      signal: null,
+    });
+    const port = await fixture(() => candidatePort());
+    const dataDir = path.join(base, "babojubot-pg-left");
+    await fixture(() => {
+      fs.mkdirSync(dataDir);
+      fs.writeFileSync(path.join(dataDir, "PG_VERSION"), "0\n");
+      fs.writeFileSync(
+        path.join(dataDir, "postmaster.pid"),
+        `${unrelated.pid}\n${dataDir}\n0\n${port}\n`
+      );
+      fs.mkdirSync(`${dataDir}.owner`);
+      fs.writeFileSync(
+        path.join(`${dataDir}.owner`, "1"),
+        JSON.stringify({ pid: gone.pid, persistent: false })
+      );
+    });
+    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
+    await owner.within(
+      owner.acquire(
+        () => ephemeralCluster(),
+        { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
+        "the next temporary cluster folder",
+        { cap: stageTierMs.boot }
+      ),
+      "CLUSTER_FOLDER"
+    );
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "db.served-folder-unread",
+        fields: { port },
+        cause: "ECONNREFUSED",
+      },
+      {
+        event: "db.temporary-cluster-unconfirmed",
+        fields: { dataDir },
+        cause: "ECONNREFUSED",
+      },
+    ]);
+    expect(await status(() => isAlive(unrelated.pid!))).toBe(true);
+    expect(await fixture(() => entryState(dataDir))).toBe("present");
   });
 
   it("is stopped and removed by the next temporary cluster when it was temporary", async () => {

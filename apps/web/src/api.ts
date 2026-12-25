@@ -61,6 +61,7 @@ import {
   type UpdateIsolationInput,
   type UpdateResearchNodeInput,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   mutationOptions,
   queryOptions,
@@ -158,6 +159,7 @@ export const notFoundIsFinal = (count: number, error: Error) =>
   !(error instanceof ApiError && error.status === 404) && count < 3;
 
 export class ApiError extends Error {
+  override readonly name = "ApiError";
   readonly status: number;
   readonly code: string | undefined;
   constructor(status: number, code?: string) {
@@ -385,9 +387,11 @@ export const startConversationMutation = (
       await continueAfterFailure(
         () => onStarted?.(result),
         (error) =>
-          console.warn(
-            "[conversation] what the screen does after starting a conversation failed; the conversation stays started",
-            error
+          diagnostic(
+            "warn",
+            "conversation.after-start-failed",
+            "what the screen does after starting a conversation failed; the conversation stays started",
+            { cause: error }
           )
       );
     },
@@ -1171,9 +1175,11 @@ export const editResearchMapMutation = (
         continueAfterFailure(
           () => onSaved?.(result, edit),
           (error) =>
-            console.warn(
-              "[map edit] what the screen does after a saved edit failed; the edit stays saved",
-              error
+            diagnostic(
+              "warn",
+              "research-map.after-edit-failed",
+              "what the screen does after a saved edit failed; the edit stays saved",
+              { cause: error }
             )
         );
     },

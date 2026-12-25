@@ -3,6 +3,7 @@ import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { readModelList } from "./read-model-list.ts";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -137,8 +138,12 @@ describe("reading a model list", () => {
         throw shape;
       })
     ).toEqual({ error: shape });
-    expect(warned.mock.calls).toEqual([
-      ["[provider] the Test model probe cleanup failed (TREE_LEFT)"],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "provider.model-probe-not-ended",
+        fields: { provider: "Test", causes: ["TREE_LEFT"] },
+        cause: "CLEANUP_FAILED",
+      },
     ]);
   });
 });

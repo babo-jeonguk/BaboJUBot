@@ -139,6 +139,7 @@ it("does not mark a folder that already says it belongs to someone else", async 
 it.each([
   ["unreadable", "{broken"],
   ["empty", ""],
+  ["incomplete", JSON.stringify({ version: 1 })],
 ])("refuses a folder with an %s mark", async (_name, content) => {
   const { agents, researching, say, marker, markerText, latestRun, t } =
     await server();
@@ -152,7 +153,7 @@ it.each([
   const failed = await latestRun(org.id);
   expect(failed.status).toBe("failed");
   expect(failed.error).toBe(
-    `조직 폴더의 표식이 이 조직과 다릅니다. 다른 조직의 폴더가 옮겨졌는지 ${marker(org.id)}을 확인해 주세요.`
+    `조직 폴더의 표식을 알아볼 수 없습니다. ${marker(org.id)}이 올바른 표식 파일인지 확인하고 복원해 주세요.`
   );
   expect(await markerText(org.id)).toBe(content);
 });

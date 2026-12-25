@@ -1,6 +1,5 @@
 import {
   cidrContains,
-  failureCode,
   formatIp,
   normalizeHost,
   orIfProbeFailed,
@@ -9,7 +8,9 @@ import {
   type Destination,
   type EgressRefusal,
   type IpAddress,
+  invariantBroken,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 export type EgressRules = {
   destinations: readonly Destination[];
@@ -26,7 +27,7 @@ export type EgressDecision =
 const ranges = (values: string[]) =>
   values.map((value) => {
     const parsed = parseCidr(value);
-    if (!parsed) throw new Error(`invalid built-in range ${value}`);
+    if (!parsed) invariantBroken(`invalid built-in range ${value}`);
     return parsed;
   });
 
@@ -184,8 +185,11 @@ export async function decideDestination(
         () => resolve(host),
         undefined,
         (error) =>
-          console.warn(
-            `[provider] a destination name could not be resolved; the connection is refused (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "relay.name-unresolved",
+            "a destination name could not be resolved; the connection is refused",
+            { cause: error }
           )
       );
   if (!resolved) return { allowed: false, reason: "not_resolved" };

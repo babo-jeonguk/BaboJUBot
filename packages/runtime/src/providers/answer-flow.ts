@@ -1,5 +1,6 @@
 import type http from "node:http";
 import { finished, type Duplex, type Readable } from "node:stream";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 export type AnswerEnd<By extends string> =
   | { by: "complete" }
@@ -48,9 +49,9 @@ export function passAnswer<By extends string>(
     if (stages.length === 0)
       fail(
         "upstream",
-        Object.assign(
-          new Error("the destination closed the request without an answer"),
-          { code: "closed_without_answer" }
+        new RuntimeFailure(
+          "closed_without_answer",
+          "the destination closed the request without an answer"
         )
       );
   });

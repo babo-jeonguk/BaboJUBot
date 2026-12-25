@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { failureCode } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { runDueHeartbeats, type Database } from "@babojubot/db";
 import { applyAfterCommit, type AfterCommitDeps } from "./after-commit.ts";
 import { RerunLoop } from "./rerun-loop.ts";
@@ -15,8 +15,11 @@ export class HeartbeatScheduler {
   readonly #loop = new RerunLoop(
     () => this.#check(),
     (error) =>
-      console.error(
-        `[heartbeat] checking due heartbeats failed (${failureCode(error)})`
+      diagnostic(
+        "error",
+        "heartbeat.check-failed",
+        "checking due heartbeats failed",
+        { cause: error }
       )
   );
 

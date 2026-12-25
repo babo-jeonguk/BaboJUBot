@@ -741,8 +741,8 @@ export const processNonLaunchers = [
   "folderHolds",
   "insideFolder",
   "realPlace",
-  "loggedCauses",
-  "loggedCodes",
+  "loggedDiagnostics",
+  "diagnosticsIn",
   "failureOf",
   "sameAs",
   "isFailureOf",
@@ -835,6 +835,96 @@ const noNumberSignal = {
           context.report({ node, messageId: "signal" });
       },
     };
+  },
+};
+
+const builtInErrors = new Set(
+  [
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "ReferenceError",
+    "URIError",
+    "EvalError",
+    "DOMException",
+  ].map((name) => `global:${name}`)
+);
+
+/** `extends Error`와 `super()`, 실패를 모으는 `AggregateError`는 만드는 것으로 세지 않는다. */
+const noBareError = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description: "tell failures apart by a class and a code, not by text",
+    },
+    schema: [],
+    messages: {
+      bare: "제품 코드가 내장 오류를 바로 만듭니다. 받는 쪽과 로그·시험이 글로만 구별하게 됩니다. 이름(`name`)과 `code`를 가진 실패 class로 던지세요: 그 파일이나 패키지에 뜻이 맞는 class가 있으면 거기에 code를 더하고, 일어날 수 없는 자리와 잘못 부른 것은 invariantBroken·unreachable(@babojubot/contracts/failure)로 보냅니다. 원래 오류는 `cause`로 남깁니다.",
+    },
+  },
+  create(context) {
+    const check = (node) => {
+      if (builtInErrors.has(originName(context.sourceCode, node.callee) ?? ""))
+        context.report({ node, messageId: "bare" });
+    };
+    return { NewExpression: check, CallExpression: check };
+  },
+};
+
+/** 실패 class는 간접으로 물려받은 것까지 자기 이름을 가진다: 없으면 `failureCode`와 로그가 부모의 이름을 낸다. */
+const namedFailure = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description: "every failure class carries its own name as a literal",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      unnamed:
+        '실패 class에 자기 이름이 없습니다(부모의 형을 알 수 없으면 실패일 수 있다고 봅니다). `failureCode`와 로그가 부모의 이름("Error" 등)을 내어 글로만 구별됩니다. class에 이름을 붙이고 같은 글자를 필드로 두세요: `override readonly name = "그 class 이름"`. 부모의 `name`이 글자 형이라 바꿀 수 없으면 부모의 필드에 `: string`을 붙입니다.',
+    },
+  },
+  create(context) {
+    const services = context.sourceCode.parserServices;
+    if (!services?.program)
+      throw new Error(
+        "product/named-failure needs type information (parserOptions.projectService)"
+      );
+    const { program } = services;
+    const checker = program.getTypeChecker();
+    const builtInError = (type) =>
+      type.symbol?.name === "Error" &&
+      (type.symbol.declarations ?? []).some((declaration) =>
+        program.isSourceFileDefaultLibrary(declaration.getSourceFile())
+      );
+    /** 부모의 형을 모르면(any) 실패일 수 있다고 본다. */
+    const failure = (type) =>
+      (type.flags & ts.TypeFlags.Any) !== 0 ||
+      builtInError(type) ||
+      (type.isIntersection()
+        ? type.types
+        : (checker.getBaseTypes(type.target ?? type) ?? [])
+      ).some(failure);
+    const ownName = (node) =>
+      node.body.body.some(
+        (member) =>
+          member.type === "PropertyDefinition" &&
+          !member.static &&
+          keyName(member) === "name" &&
+          member.value?.type === "Literal" &&
+          member.value.value === node.id?.name
+      );
+    const check = (node) => {
+      if (!node.superClass || ownName(node)) return;
+      const { symbol } = services.esTreeNodeToTSNodeMap.get(node);
+      if (failure(checker.getDeclaredTypeOfSymbol(symbol)))
+        context.report({ node: node.id ?? node, messageId: "unnamed" });
+    };
+    return { ClassDeclaration: check, ClassExpression: check };
   },
 };
 
@@ -3271,6 +3361,8 @@ export default {
     "package-entry-only": packageEntryOnly,
     "no-failure-collecting": noFailureCollecting,
     "no-number-signal": noNumberSignal,
+    "no-bare-error": noBareError,
+    "named-failure": namedFailure,
     "no-check-then-reopen": noCheckThenReopen,
     "no-own-untrusted-open": noOwnUntrustedOpen,
     "nul-free-file-shape": nulFreeFileShape,

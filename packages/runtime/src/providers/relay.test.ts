@@ -32,6 +32,7 @@ import {
   manualClock,
   stageTierMs,
   testedRoundsOn,
+  loggedDiagnostics,
 } from "@babojubot/process/test-support";
 import {
   answeringNamesDuring,
@@ -56,6 +57,7 @@ import {
   type RelayHooks,
 } from "./relay.ts";
 import { relayDrained } from "./users-ended.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 // 대역은 시험이 무장한 목적지 연결과 중계 서버의 듣기·닫기에만 끼어들고(실패·붙잡기), 나머지는 실제 모듈로 넘긴다.
 vi.mock("node:net", async (importOriginal) =>
@@ -801,8 +803,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       `http://localhost:${port}/page`
     );
     expect(status).toBe(502);
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-      "[provider] the relay could not forward a request to an allowed destination; it answered 502 (ECONNRESET)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "relay.request-not-forwarded", cause: "ECONNRESET" },
     ]);
   });
 
@@ -847,8 +849,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         breakOff(answering[0]!)
       );
       expect({ body, ending }).toEqual({ body: "part", ending: "broken" });
-      expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-        "[provider] an allowed destination's answer broke off in the relay (ECONNRESET)",
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        { event: "relay.answer-broke-off", cause: "ECONNRESET" },
       ]);
       // 정리한 연결은 정책이 줄어도 다시 거둘 것이 없다.
       setResearch([]);
@@ -896,8 +898,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       for (const socket of answering) socket.write("zz\r\n");
     });
     expect({ body, ending }).toEqual({ body: "part", ending: "broken" });
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-      "[provider] an allowed destination's answer broke off in the relay (HPE_INVALID_CHUNK_SIZE)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "relay.answer-broke-off", cause: "HPE_INVALID_CHUNK_SIZE" },
     ]);
     setResearch([]);
     await revalidated(() => relays.revalidate(identity.organizationId));
@@ -938,8 +940,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       `http://localhost:${port}/page`
     );
     expect(status).toBe(502);
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-      "[provider] the relay could not forward a request to an allowed destination; it answered 502 (closed_without_answer)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "relay.request-not-forwarded", cause: "closed_without_answer" },
     ]);
     // 놓은 연결은 정책이 줄어도 다시 거둘 것이 없다.
     setResearch([]);
@@ -992,8 +994,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       ending: "broken",
     });
     expect(carrying).toHaveLength(1);
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-      "[provider] an allowed destination's answer broke off in the relay (ETIMEDOUT)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "relay.answer-broke-off", cause: "ETIMEDOUT" },
     ]);
   });
 
@@ -1135,10 +1137,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     );
     expect(dialed).toEqual([{ host: "127.0.0.1", port }]);
-    expect(warned.mock.calls).toEqual([
-      [
-        "[provider] the relay could not connect to an allowed destination; it answered 502 (EHOSTUNREACH)",
-      ],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "relay.destination-unreachable", cause: "EHOSTUNREACH" },
     ]);
   });
 
@@ -1363,8 +1363,10 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       cause: { code },
     },
   });
-  const keptWarning = (relay: { directory: string }, codes: string) =>
-    `[provider] the isolated run relay's servers did not all close; its folder is kept at ${relay.directory} (${codes})`;
+  const keptWarning = (relay: { directory: string }, ...causes: string[]) => ({
+    event: "relay.folder-kept",
+    fields: { folder: relay.directory, causes },
+  });
   // 서버가 닫혔음을 확인하지 못했으므로 그 소켓 파일이 있는 폴더를 지우지 않는다.
   it("fails its close with the cause when a relay server does not close, and keeps its folder", async () => {
     const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
@@ -1387,7 +1389,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     ).toMatchObject(keptFolder(relay, "EBUSY"));
     expect(failedAt).toEqual([socketOf(relay, relaySockets.egress)]);
     expect(entryState(relay.directory)).toBe("present");
-    expect(warned.mock.calls).toEqual([[keptWarning(relay, "EBUSY")]]);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      keptWarning(relay, "EBUSY"),
+    ]);
     // 닫히지 않은 서버가 남았으니 이 중계를 쓴 쪽이 끝났다고 앞당겨 알리지 않는다.
     expect(
       await folders.wait(
@@ -1478,9 +1482,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       )
     ).toMatchObject(keptFolder(relay, "EBUSY"));
     expect(failedAt).toEqual([socketOf(relay, relaySockets.tools)]);
-    expect(warned.mock.calls).toEqual([
-      ["[provider] the isolated run relay could not open; closing it (EACCES)"],
-      [keptWarning(relay, "EBUSY")],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "relay.open-failed", cause: "EACCES" },
+      keptWarning(relay, "EBUSY"),
     ]);
     expect(unhandled).not.toHaveBeenCalled();
     expect(entryState(relay.directory)).toBe("present");
@@ -1515,9 +1519,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       errors: [keptFolder(first, "EBUSY"), keptFolder(second, "EBUSY")],
     });
     expect((failure as AggregateError).errors).toHaveLength(2);
-    expect(warned.mock.calls).toEqual([
-      [keptWarning(first, "EBUSY")],
-      [keptWarning(second, "EBUSY")],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      keptWarning(first, "EBUSY"),
+      keptWarning(second, "EBUSY"),
     ]);
     expect(failedAt).toEqual([
       socketOf(first, relaySockets.egress),
@@ -2150,8 +2154,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       refusal("policy_unavailable")
     );
     expect(held).toEqual([]);
-    expect(warned.mock.calls).toEqual([
-      ["[provider] the protected ports could not be read (Error)"],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "relay.protected-ports-unread", cause: "Error" },
     ]);
   });
 
@@ -2187,8 +2191,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     expect(refused).toEqual([
       { host: "localhost", port: target.port, reason: "policy_unavailable" },
     ]);
-    expect(warned.mock.calls).toEqual([
-      ["[provider] the protected ports could not be read (Error)"],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "relay.protected-ports-unread", cause: "Error" },
     ]);
   });
 
@@ -2222,15 +2226,17 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     expect(refused).toEqual([
       { host: "localhost", port: target.port, reason: "policy_unavailable" },
     ]);
-    expect(warned.mock.calls).toEqual([
-      ["[provider] the research destinations could not be read (Error)"],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "relay.destinations-unread", cause: "Error" },
     ]);
   });
 
   // 목적지 판정은 이 컴퓨터의 주소(OS 조회)도 읽으므로, 그 조회 실패는 정책을 못 읽을 때와 같이 다룬다.
   // 실패는 실제 OS 조회 경계(`node:os` 모듈 대역)에 넣는다.
-  const addressesUnreadable =
-    "[provider] this computer's addresses could not be read (ERR_SYSTEM_ERROR)";
+  const addressesUnreadable = {
+    event: "relay.host-addresses-unread",
+    cause: "ERR_SYSTEM_ERROR",
+  };
   const httpAnswer = async (
     relay: { directory: string },
     authority: string
@@ -2277,7 +2283,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       expect(refused).toEqual([
         { host: "127.0.0.1", port, reason: "policy_unavailable" },
       ]);
-      expect(warned.mock.calls).toEqual([[addressesUnreadable]]);
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        addressesUnreadable,
+      ]);
     }
   );
 
@@ -2317,7 +2325,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     expect(refused).toEqual([
       { host: "localhost", port: target.port, reason: "policy_unavailable" },
     ]);
-    expect(warned.mock.calls).toEqual([[addressesUnreadable]]);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([addressesUnreadable]);
   });
 
   // 판정은 앞서 읽은 재료로 허용해 연결하고, 판정 뒤 다시 보기가 주소를 읽지 못해 그 연결을 거부한다.
@@ -2370,15 +2378,17 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       ]);
       // 판정 도중의 다시 보기와 판정 뒤 다시 보기가 각각 한 번 읽지 못했다.
       expect(fault.failed).toBe(2);
-      expect(warned.mock.calls).toEqual([
-        [addressesUnreadable],
-        [addressesUnreadable],
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        addressesUnreadable,
+        addressesUnreadable,
       ]);
     }
   );
 
   it("does not open a relay before the server attached its policy", () => {
     const relays = createRelayHub();
-    expect(() => relays.open({ identity, required: [] })).toThrow();
+    expect(() => relays.open({ identity, required: [] })).toThrow(
+      failureOf(RuntimeFailure, { code: "relay_not_ready" })
+    );
   });
 });

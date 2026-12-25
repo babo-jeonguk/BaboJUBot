@@ -25,6 +25,12 @@ type PollForOptions<T> = {
     }
 );
 
+/** `atLimit`으로 끝낼 기다림이 상한에 닿았다는 표시. 밖으로 나가지 않으며 같은 객체인지로 알아본다. */
+class PollLimitReached extends Error {
+  override readonly name = "PollLimitReached";
+  readonly code = "POLL_LIMIT_REACHED";
+}
+
 /**
  * `check`가 값을 낼 때까지 `intervalMs`마다 묻는다. `check`는 받은 신호를 따르고, 중지 뒤 도는 묻기는 그 끝을 기다린다.
  * 값·중지·`timeoutMs` 상한이 끝내며 상한은 `expired`로 거절하거나 `atLimit` 값으로 끝낸다. `timers`를 필수로 받아 숨은 실제 시계가 없다.
@@ -43,7 +49,7 @@ export function pollFor<T>(
     if (expired !== undefined) {
       limitTimer = timers.setTimeout(() => limit.abort(expired()), timeoutMs);
     } else {
-      limitMarker = new Error("pollFor limit reached");
+      limitMarker = new PollLimitReached();
       limitTimer = timers.setTimeout(() => limit.abort(limitMarker), timeoutMs);
     }
   }

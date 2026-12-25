@@ -4,6 +4,7 @@ import type {
   ProviderConnection,
   ProviderReadinessCheck,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import type { Clock } from "@babojubot/process";
 import { record } from "./record.ts";
 import { commandFor, probeTimeoutMs, runProbe } from "./process.ts";
@@ -16,7 +17,11 @@ import {
   parseCliModels,
 } from "./host-cli.ts";
 import { runAcpSession } from "./acp-session.ts";
-import { probeEnding, ProbeFailure, programMissing } from "./probe-failure.ts";
+import {
+  reportReadinessFailure,
+  ProbeFailure,
+  programMissing,
+} from "./probe-failure.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 
 const rejectedFormatFlag = (error: unknown): boolean => {
@@ -70,8 +75,11 @@ function classifyPlainWhoami(
   if (isExplicitlySignedOut(`${stdout}\n${stderr}`))
     return { status: "not_ready", reason: "product_login_missing" };
   if (hasPositiveLoginLine(stdout)) return { status: "ready", reason: null };
-  console.warn(
-    `[provider] the ${connectionId} readiness check returned an unexpected response`
+  diagnostic(
+    "warn",
+    "provider.readiness-answer-unexpected",
+    "a readiness check returned an unexpected response",
+    { fields: { connectionId } }
   );
   return { status: "not_ready", reason: "check_failed" };
 }
@@ -96,9 +104,7 @@ function classifyProbeFailure(
   const text = `${stdout}\n${stderr}`;
   if (isAuthProblem(text))
     return { status: "not_ready", reason: "product_login_missing" };
-  console.warn(
-    `[provider] the ${connectionId} readiness check failed (${probeEnding(error)})`
-  );
+  reportReadinessFailure(connectionId, error);
   return { status: "not_ready", reason: "check_failed" };
 }
 
@@ -167,8 +173,11 @@ export function createKiroProvider(options: {
               case "signed_out":
                 return { status: "not_ready", reason: "product_login_missing" };
               case "unknown":
-                console.warn(
-                  `[provider] the ${connectionId} readiness check returned an unexpected JSON shape`
+                diagnostic(
+                  "warn",
+                  "provider.readiness-answer-shape-unknown",
+                  "a readiness check returned an unexpected JSON shape",
+                  { fields: { connectionId } }
                 );
                 return { status: "not_ready", reason: "check_failed" };
             }

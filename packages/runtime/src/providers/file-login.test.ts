@@ -3,6 +3,7 @@ import {
   readdir,
   readFile,
   rename,
+  rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -14,7 +15,7 @@ import {
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
-import { fileLinks } from "@babojubot/process/test-support";
+import { fileLinks, loggedDiagnostics } from "@babojubot/process/test-support";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   failureOf,
@@ -60,6 +61,9 @@ const race = vi.hoisted(() => ({
   /** 이 폴더의 열기를 모두 적고(`opened`), "없음"으로 실패한 열기마다 `missing`을 부른다. */
   onOpen: undefined as
     undefined | { in: string; missing: () => Promise<void>; opened: string[] },
+  /** 이 폴더의 열기가 폴더가 아니라며 거절되면 `gone`을 부르고 그 자리를 `refused`에 남긴다. */
+  onNotFolder: undefined as
+    undefined | { in: string; gone: () => Promise<void>; refused: string[] },
   /** 이 폴더의 쓰기가 파일을 만든 뒤 이 오류로 실패한다(디스크가 찬 경우처럼). */
   failAfterCreate: undefined as undefined | { in: string; error: Error },
   /** 로그인 자리 이름(`token`)으로 옮긴 것이 자리 표시를 게시한 것이다. */
@@ -108,12 +112,18 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     return real.writeFile(file, ...rest);
   };
   const open: typeof real.open = async (...args) => {
-    const { onOpen } = race;
-    const watched = onOpen?.in === folderOf(args[0]) ? onOpen : undefined;
+    const { onOpen, onNotFolder } = race;
+    const folder = folderOf(args[0]);
+    const watched = onOpen?.in === folder ? onOpen : undefined;
+    const vanishing = onNotFolder?.in === folder ? onNotFolder : undefined;
     watched?.opened.push(String(args[0]));
     try {
       return await real.open(...args);
     } catch (error) {
+      if (vanishing && hasErrorCode("ENOTDIR", "ELOOP")(error)) {
+        vanishing.refused.push(path.basename(String(args[0])));
+        await vanishing.gone();
+      }
       // 불린 순간 잡은 동작만 부른다. 그 동작(시험이 둔 것)은 여러 번 불려도 같은 결과다(표시와 풀기).
       if (watched && hasErrorCode("ENOENT")(error)) {
         const failures = await attemptEach([watched.missing]);
@@ -148,6 +158,7 @@ beforeEach(() => {
   folders.restore(() => {
     race.holdFirstWrite = undefined;
     race.onOpen = undefined;
+    race.onNotFolder = undefined;
     race.failAfterCreate = undefined;
     race.published = undefined;
     race.turnRequested = undefined;
@@ -304,6 +315,69 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       await folders.step("FILE_LOGIN_FS", () => readFile(original, "utf8"))
     ).toBe("REAL LOGIN");
   });
+
+  // 폴더가 아니라고 연 뒤 확인하기 전에 그 자리가 사라졌다. 무엇이었는지 모르므로 폴더가 아니라고 하지 않는다.
+  it.runIf(process.platform === "linux").each([
+    { stage: "stand-in", isolated: true },
+    { stage: "run", isolated: false },
+  ] as const)(
+    "says that the login place changed when it vanishes while it is checked ($stage)",
+    async ({ stage, isolated }) => {
+      const root = await folders.within(
+        folders.make("babojubot-file-login-"),
+        "FILE_LOGIN_FOLDER"
+      );
+      const login = fileLogin(root, "nested", nested);
+      const organization = path.join(
+        root,
+        "providers",
+        "nested",
+        "organizations",
+        organizationId
+      );
+      const place = path.join(organization, ".gemini", "antigravity-cli");
+      const original = path.join(root, "providers", "nested", "login", "token");
+      const prepared = isolated
+        ? await folders.step("FILE_LOGIN_PREPARE", () =>
+            login.prepare(organizationId, true)
+          )
+        : undefined;
+      if (prepared?.refusal !== undefined)
+        throw new Error(`no isolated login: ${prepared.refusal}`);
+      const attempt = await folders.within(
+        folders.make("babojubot-attempt-"),
+        "FILE_LOGIN_FOLDER"
+      );
+      await folders.step("FILE_LOGIN_FS", async () => {
+        await mkdir(path.dirname(original), { recursive: true });
+        await writeFile(original, "REAL LOGIN");
+        await mkdir(path.dirname(place), { recursive: true });
+        await writeFile(place, "not a folder");
+      });
+      const vanishing = {
+        in: realpathSync(path.dirname(place)),
+        gone: () => rm(place),
+        refused: [] as string[],
+      };
+      race.onNotFolder = vanishing;
+
+      const failed = await folders.rejection(
+        folders.acquire(
+          async () =>
+            prepared
+              ? prepared.attemptLogin!(attemptAt(attempt), "grant")
+              : login.prepare(organizationId, false),
+          "ends by itself",
+          "placing the login"
+        ),
+        "FILE_LOGIN_PLACE"
+      );
+      expect(failed).toEqual(
+        failureOf(LoginPlaceRefusal, { code: "LOGIN_PLACE_CHANGED", stage })
+      );
+      expect(vanishing.refused).toEqual(["antigravity-cli"]);
+    }
+  );
 
   // 자리 표시는 완성된 파일로 한 번에 나타나야 하고, 먼저 게시한 것은 바뀌면 안 된다(그 위에 넣은 컨테이너의 마운트가 떨어진다).
   // 그래서 자리를 확인하고 게시하는 일은 자리마다 하나씩 한다.
@@ -470,9 +544,15 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       );
       expect(swapped).toBe(true);
       // 확인해 보니 자리 표시가 아니어서 되돌린 것은 지운 것이 아니다. 그 까닭을 남긴다.
-      expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-        "[provider] a file put in place of the Nested login stand-in after it was checked was put back; it is not removed",
-        "[provider] a file at an organization's Nested login place was moved to the connection's set-aside folder, not used as the connection's login",
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        {
+          event: "login.stand-in-replacement-restored",
+          fields: { provider: "Nested" },
+        },
+        {
+          event: "login.organization-login-set-aside",
+          fields: { provider: "Nested" },
+        },
       ]);
       const setAside = path.join(root, "providers", "nested", "set-aside");
       const [kept, originalContent] = await folders.step(
@@ -538,18 +618,23 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       await folders.step("FILE_LOGIN_PREPARE", () =>
         login.prepare(organizationId, false)
       );
-      const kept = warned.mock.calls.flatMap(([line]) => {
-        const found =
-          /^\[provider\] a file put in place of the Nested login stand-in was kept as "(.+)" in the organization folder$/.exec(
-            String(line)
-          );
-        return found ? [found[1]!] : [];
-      });
-      expect(kept).toEqual([
-        expect.stringMatching(
-          /^\.gemini\/antigravity-cli\/\.token\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.removing$/
-        ),
+      const keptLines = loggedDiagnostics(warned.mock.calls);
+      expect(keptLines).toEqual([
+        {
+          event: "login.stand-in-replacement-kept",
+          fields: {
+            provider: "Nested",
+            keptAs: expect.stringMatching(
+              /^\.gemini\/antigravity-cli\/\.token\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.removing$/
+            ),
+          },
+        },
+        {
+          event: "login.organization-login-set-aside",
+          fields: { provider: "Nested" },
+        },
       ]);
+      const kept = String(keptLines[0]?.fields?.keptAs);
       const organizationFolder = path.join(
         root,
         "providers",
@@ -559,7 +644,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       );
       expect(
         await folders.step("FILE_LOGIN_FS", () =>
-          readFile(path.join(organizationFolder, kept[0]!), "utf8")
+          readFile(path.join(organizationFolder, kept), "utf8")
         )
       ).toBe(JSON.stringify({ token: "" }));
     }

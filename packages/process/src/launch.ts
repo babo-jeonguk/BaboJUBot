@@ -3,7 +3,7 @@ import { Readable, Writable } from "node:stream";
 import { settled } from "@babojubot/contracts";
 import {
   endLimitMs,
-  startError,
+  SpawnStartFailure,
   superviseTree,
   type LaunchedTree,
   type TreeLaunch,
@@ -63,7 +63,7 @@ const refusedFor = ({ reason, problem }: SupervisorUnavailable) =>
   new TreeLaunchRefused({ code: "SUPERVISOR_UNAVAILABLE", problem, reason });
 
 function missingProgram(options: TreeLaunch, lease: string): LaunchedTree {
-  const error = startError(options, "ENOENT");
+  const error = new SpawnStartFailure(options, "ENOENT");
   const stdio =
     options.stdio === "pipe" ? ["pipe", "pipe", "pipe"] : options.stdio;
   const closedOutput = (kind: unknown) =>
@@ -119,8 +119,9 @@ export function launchTree(options: TreeLaunch): LaunchedTree {
   }
 }
 
-/** 트리가 끝났는데 출력이 닫히지 않았다(트리 밖의 누군가가 쥠). 이름은 `TimeoutFailure` 그대로 두어 소비자가 남기는 글이 바뀌지 않는다. */
+/** 트리가 끝났는데 출력이 닫히지 않았다(트리 밖의 누군가가 쥠). */
 export class OutputOpenAfterEnd extends TimeoutFailure {
+  override readonly name = "OutputOpenAfterEnd";
   constructor(ms: number) {
     super("the output did not close after the tree ended", ms);
   }
@@ -139,7 +140,10 @@ export type TreeRun =
       stopped?: "limit" | "aborted" | "output";
     };
 
-/** 거절의 원인 사슬에 `TreeStopFailure`가 없으면 트리는 끝났다(그 밖의 거절은 트리의 끝을 확인한 뒤에만 난다). */
+/**
+ * 돌려주면 트리는 끝났거나 시작하지 않았다. 거절은 형으로 가른다: `TreeLaunchRefused`는 시작하지 않았고, `OutputOpenAfterEnd`는
+ * 트리의 끝을 확인했다. 그 밖의 거절은 모두 끝을 확인하지 못한 것이다.
+ */
 export async function runTree(
   options: Omit<TreeLaunch, "stdio"> & {
     limitMs: number;

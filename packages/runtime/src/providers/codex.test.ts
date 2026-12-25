@@ -3,13 +3,16 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   createCodexProvider as unownedCodexProvider,
-  threadRecordUnreadWarning,
   type CodexOptions,
 } from "./codex.ts";
 import { ProtocolClosed, ProtocolTimeout } from "./json-rpc-connection.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import type { Clock } from "@babojubot/process";
-import { manualClock, reportedPid } from "@babojubot/process/test-support";
+import {
+  manualClock,
+  reportedPid,
+  loggedDiagnostics,
+} from "@babojubot/process/test-support";
 import { required, request, codexCallLimits } from "./test-support.ts";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import {
@@ -321,7 +324,7 @@ describe("usage numbers outside the contract", () => {
       vi.spyOn(console, "warn")
     ).mockImplementation(() => {});
     return {
-      lines: () => warn.mock.calls.map((call) => call.join(" ")),
+      diagnostics: () => loggedDiagnostics(warn.mock.calls),
     };
   };
 
@@ -341,9 +344,23 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: null,
       costUsd: null,
     });
-    expect(warn.lines()).toEqual([
-      expect.stringMatching(/inputTokens.*negative_result/),
-      expect.stringMatching(/outputTokens.*negative_result/),
+    expect(warn.diagnostics()).toEqual([
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "codex",
+          field: "inputTokens",
+          reason: "negative_result",
+        },
+      },
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "codex",
+          field: "outputTokens",
+          reason: "negative_result",
+        },
+      },
     ]);
   });
 
@@ -362,9 +379,23 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: null,
       costUsd: null,
     });
-    expect(warn.lines()).toEqual([
-      expect.stringMatching(/inputTokens.*invalid_operand/),
-      expect.stringMatching(/cacheReadTokens.*invalid_value/),
+    expect(warn.diagnostics()).toEqual([
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "codex",
+          field: "inputTokens",
+          reason: "invalid_operand",
+        },
+      },
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "codex",
+          field: "cacheReadTokens",
+          reason: "invalid_value",
+        },
+      },
     ]);
     const second = await run(
       "app-server",
@@ -1138,9 +1169,9 @@ describe("one app-server connection per call", () => {
         expect(
           (await folders.within(t.run, "PROVIDER_EXECUTE")).stopReason
         ).toBe("completed");
-        expect(warned).toHaveBeenCalledWith(
-          `${threadRecordUnreadWarning} (REQUEST_REJECTED)`
-        );
+        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+          { event: "codex.thread-record-unread", cause: "REQUEST_REJECTED" },
+        ]);
       });
 
       it("keeps the delivery unknown, within both limits, when the record read goes unanswered", async () => {

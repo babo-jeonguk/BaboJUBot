@@ -9,6 +9,7 @@ import {
   needsAttention,
   type InboxFilter,
   type InboxItem,
+  invariantBroken,
 } from "@babojubot/contracts";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
@@ -97,7 +98,7 @@ export function InboxPanelProvider({ children }: { children: ReactNode }) {
 
 export function useInboxPanel() {
   const panel = useContext(PanelContext);
-  if (!panel) throw new Error("InboxPanelProvider가 없습니다");
+  if (!panel) invariantBroken("InboxPanelProvider가 없습니다");
   return panel;
 }
 

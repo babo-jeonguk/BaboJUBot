@@ -1,9 +1,11 @@
+import { failureCode } from "@babojubot/contracts";
 import type {
   FakeChannelMessage,
   Notification,
   NotificationKind,
   OutboxEntry,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   notificationContent,
   retryDelayMs,
@@ -81,14 +83,17 @@ export async function claimNotifications(
         attempts: row.attempts,
         notification: await buildNotification(db, row),
       });
-    } catch (error) {
+    } catch (cause) {
+      diagnostic(
+        "warn",
+        "notifications.build-failed",
+        "a notification could not be built; it is tried again later",
+        { fields: { notificationId: row.id }, cause }
+      );
       await settleNotification(
         db,
         { id: row.id, claimToken: row.claimToken!, attempts: row.attempts },
-        {
-          kind: "failed",
-          error: error instanceof Error ? error.message : String(error),
-        },
+        { kind: "failed", cause },
         now
       );
     }
@@ -119,8 +124,16 @@ async function buildNotification(
   };
 }
 
+/** 알림 항목이 가리키는 원본이 그 조직에 없다. */
+export class OutboxFailure extends Error {
+  override readonly name = "OutboxFailure";
+  readonly code = "NOTIFICATION_SOURCE_MISSING";
+}
+
 const missingSource = (row: typeof notificationOutbox.$inferSelect) =>
-  new Error(`알림의 원본(${row.kind} ${row.sourceId})을 찾을 수 없습니다`);
+  new OutboxFailure(
+    `알림의 원본(${row.kind} ${row.sourceId})을 찾을 수 없습니다`
+  );
 
 /** 원본은 outbox 항목과 같은 조직에서만 찾는다. */
 async function factsOf(
@@ -191,7 +204,7 @@ export async function settleNotification(
   claim: Pick<ClaimedNotification, "id" | "claimToken" | "attempts">,
   outcome:
     | { kind: "sent"; link?: ChannelMessageLink }
-    | { kind: "failed"; error: string },
+    | { kind: "failed"; cause: unknown },
   now: Date
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
@@ -217,7 +230,7 @@ export async function settleNotification(
 async function settleClaim(
   db: Executor,
   claim: Pick<ClaimedNotification, "id" | "claimToken" | "attempts">,
-  outcome: { kind: "sent" } | { kind: "failed"; error: string },
+  outcome: { kind: "sent" } | { kind: "failed"; cause: unknown },
   now: Date
 ): Promise<boolean> {
   const rows = await db
@@ -233,7 +246,8 @@ async function settleClaim(
         : {
             claimToken: null,
             claimExpiresAt: null,
-            lastError: outcome.error,
+            // 채널이 낸 글은 저장하지 않는다. API로 보이는 값은 code뿐이다.
+            lastError: failureCode(outcome.cause),
             nextAttemptAt: new Date(
               now.getTime() + retryDelayMs(claim.attempts)
             ),

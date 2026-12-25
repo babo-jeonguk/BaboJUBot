@@ -15,6 +15,7 @@ import {
 import { runEndMs } from "./process.ts";
 import { record } from "./record.ts";
 import { providerOwnership } from "./test-folders.ts";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -347,16 +348,17 @@ describe("what a connection says about its program", () => {
       { error: { code: -32700, message: "no" } },
     ];
     await says(...unused, ...unused);
-    expect(warned.mock.calls).toEqual(
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual(
       [
         "unexpected_answer",
         "bad_header",
         "mixed_direction",
         "unsupported_request",
         "uncorrelated_error",
-      ].map((kind) => [
-        `[provider] a message from the program was not used (${kind})`,
-      ])
+      ].map((fault) => ({
+        event: "provider.message-not-used",
+        fields: { fault },
+      }))
     );
   });
 
@@ -377,10 +379,11 @@ describe("what a connection says about its program", () => {
     const { program, says } = open("omitted");
     await says({ id: 1, method: "server/ask" });
     expect(program.received).toEqual([]);
-    expect(warned.mock.calls).toEqual([
-      [
-        "[provider] a message from the program was not used (unsupported_request)",
-      ],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "provider.message-not-used",
+        fields: { fault: "unsupported_request" },
+      },
     ]);
   });
 });
@@ -417,8 +420,8 @@ describe("closing a connection", () => {
     expect(asked).toEqual([]);
     expect(notified).toEqual([{ method: "note", params: { late: true } }]);
     // 닫은 뒤에 온 제대로 된 답과 요청은 예상한 일이라 남기지 않는다.
-    expect(warned.mock.calls).toEqual([
-      ["[provider] a message from the program was not used (bad_answer)"],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      { event: "provider.message-not-used", fields: { fault: "bad_answer" } },
     ]);
     expect(await asks("after").outcome).toEqual(closed);
     expect(connection.notify("after")).toBe(false);

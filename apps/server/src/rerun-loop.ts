@@ -4,6 +4,7 @@ import {
   isThenable,
   type Synchronous,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 /** 회차는 콜백의 작업을 기다리지 않으므로, 비동기 일은 콜백 안에서 따로 시작하고 그 실패를 스스로 다룬다. */
 export class AsyncCallbackError extends TypeError {
@@ -84,20 +85,32 @@ export class RerunLoop<E = void, I = void> {
       () => {
         const returned = this.#onError(error);
         if (isThenable(returned)) {
-          console.error(
-            `[rerun-loop] onError returned a promise (${failureCode(new AsyncCallbackError("onError"))}); the failure it was given was ${failureCode(error)}`
+          diagnostic(
+            "error",
+            "rerun-loop.on-error-async",
+            "onError returned a promise",
+            {
+              fields: { failure: failureCode(error) },
+              cause: new AsyncCallbackError("onError"),
+            }
           );
           // 그 작업의 실패도 서버 로그에 남긴다. 회차는 기다리지 않는다.
           void Promise.resolve(returned).then(undefined, (thrown: unknown) =>
-            console.error(
-              `[rerun-loop] the promise onError returned failed (${failureCode(thrown)})`
+            diagnostic(
+              "error",
+              "rerun-loop.on-error-promise-failed",
+              "the promise onError returned failed",
+              { cause: thrown }
             )
           );
         }
       },
       (thrown) =>
-        console.error(
-          `[rerun-loop] onError threw while handling a failure; the failure was ${failureCode(error)} and onError threw ${failureCode(thrown)}`
+        diagnostic(
+          "error",
+          "rerun-loop.on-error-threw",
+          "onError threw while handling a failure",
+          { fields: { failure: failureCode(error) }, cause: thrown }
         )
     );
   }

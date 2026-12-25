@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { required, request, claudeCallLimits } from "./test-support.ts";
 import { exited, testFolders } from "@babojubot/process/testing";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -1067,7 +1068,7 @@ describe("usage numbers outside the contract", () => {
   const diagnostics = () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     return {
-      lines: () => warn.mock.calls.map((call) => call.join(" ")),
+      logged: () => loggedDiagnostics(warn.mock.calls),
       [Symbol.dispose]: () => warn.mockRestore(),
     };
   };
@@ -1106,8 +1107,15 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: null,
       costUsd: 0.25,
     });
-    expect(warnings.lines()).toEqual([
-      expect.stringMatching(/outputTokens.*invalid_value/),
+    expect(warnings.logged()).toEqual([
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "claude",
+          field: "outputTokens",
+          reason: "invalid_value",
+        },
+      },
     ]);
   });
 
@@ -1142,10 +1150,31 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: 9,
       costUsd: 0.1,
     });
-    expect(warnings.lines()).toEqual([
-      expect.stringMatching(/inputTokens.*overflow/),
-      expect.stringMatching(/outputTokens.*invalid_value/),
-      expect.stringMatching(/cacheReadTokens.*invalid_value/),
+    expect(warnings.logged()).toEqual([
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "claude",
+          field: "inputTokens",
+          reason: "overflow",
+        },
+      },
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "claude",
+          field: "outputTokens",
+          reason: "invalid_value",
+        },
+      },
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "claude",
+          field: "cacheReadTokens",
+          reason: "invalid_value",
+        },
+      },
     ]);
   });
 
@@ -1225,11 +1254,39 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: null,
       costUsd: expect.closeTo(0.1, 6),
     });
-    expect(warnings.lines()).toEqual([
-      expect.stringMatching(/inputTokens.*overflow/),
-      expect.stringMatching(/outputTokens.*negative_result/),
-      expect.stringMatching(/cacheReadTokens.*invalid_value/),
-      expect.stringMatching(/cacheWriteTokens.*invalid_operand/),
+    expect(warnings.logged()).toEqual([
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "claude",
+          field: "inputTokens",
+          reason: "overflow",
+        },
+      },
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "claude",
+          field: "outputTokens",
+          reason: "negative_result",
+        },
+      },
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "claude",
+          field: "cacheReadTokens",
+          reason: "invalid_value",
+        },
+      },
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "claude",
+          field: "cacheWriteTokens",
+          reason: "invalid_operand",
+        },
+      },
     ]);
   });
 
@@ -1258,8 +1315,15 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: 5,
       costUsd: expect.closeTo(0.1, 6),
     });
-    expect(warnings.lines()).toEqual([
-      expect.stringMatching(/outputTokens.*negative_result/),
+    expect(warnings.logged()).toEqual([
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "claude",
+          field: "outputTokens",
+          reason: "negative_result",
+        },
+      },
     ]);
   });
 

@@ -6,11 +6,12 @@ import type {
   ProviderConnection,
   ProviderReadinessCheck,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { commandFor, probeTimeoutMs, runProbe } from "./process.ts";
 import { hostProviderEnvironment } from "./host-cli.ts";
 import { probeAcpModels, runAcpSession } from "./acp-session.ts";
 import {
-  probeEnding,
+  reportReadinessFailure,
   probeExitCode,
   ProbeFailure,
   programMissing,
@@ -50,21 +51,25 @@ function readCursorStatus(stdout: string): boolean | undefined {
     : undefined;
 }
 
+/** `failure`는 0이 아닌 코드로 스스로 끝난 확인의 실패다. */
 function decideCursorReadiness(
-  stdout: string,
-  stderr: string,
-  options: { exitCode: number; connectionId: string }
+  connectionId: string,
+  { stdout, stderr }: { stdout: string; stderr: string },
+  failure?: unknown
 ): ProviderReadinessCheck {
   const authenticated = stderr === "" ? readCursorStatus(stdout) : undefined;
   if (authenticated === false)
     return { status: "not_ready", reason: "product_login_missing" };
-  if (authenticated === true && options.exitCode === 0)
+  if (authenticated === true && failure === undefined)
     return { status: "ready", reason: null };
-  console.warn(
-    options.exitCode === 0
-      ? `[provider] the ${options.connectionId} readiness check returned an unexpected response`
-      : `[provider] the ${options.connectionId} readiness check failed (exit ${options.exitCode})`
-  );
+  if (failure !== undefined) reportReadinessFailure(connectionId, failure);
+  else
+    diagnostic(
+      "warn",
+      "provider.readiness-answer-unexpected",
+      "a readiness check returned an unexpected response",
+      { fields: { connectionId } }
+    );
   return { status: "not_ready", reason: "check_failed" };
 }
 
@@ -99,30 +104,23 @@ export function createCursorProvider(options: {
     loginCommand: `pnpm provider:login ${connectionId}`,
     async checkReadiness(signal) {
       try {
-        const { stdout, stderr } = await probe(
-          ["status", "--format", "json"],
-          signal
-        );
-        return decideCursorReadiness(stdout, stderr, {
-          exitCode: 0,
+        return decideCursorReadiness(
           connectionId,
-        });
+          await probe(["status", "--format", "json"], signal)
+        );
       } catch (error) {
         if (programMissing(error))
           return { status: "not_ready", reason: "program_missing" };
         // 취소·시한·신호·끝 확인 실패로 끊겼거나 상한에서 잘린 출력은 끝까지 낸 응답이 아니다. 그 끝난 이유를 상태보다 앞세운다.
-        const exitCode = probeExitCode(error);
-        if (exitCode === undefined) {
-          console.warn(
-            `[provider] the ${connectionId} readiness check failed (${probeEnding(error)})`
-          );
+        if (probeExitCode(error) === undefined) {
+          reportReadinessFailure(connectionId, error);
           return { status: "not_ready", reason: "check_failed" };
         }
-        const { stdout, stderr } = ProbeFailure.printedBy(error);
-        return decideCursorReadiness(stdout, stderr, {
-          exitCode,
+        return decideCursorReadiness(
           connectionId,
-        });
+          ProbeFailure.printedBy(error),
+          error
+        );
       }
     },
     execute(request, control) {

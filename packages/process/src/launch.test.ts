@@ -16,11 +16,13 @@ import { acquireRun, awaitedLater, lifelineHolder } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { stageTierMs, reportAfter } from "./test-tiers.ts";
 import {
+  SpawnStartFailure,
   preparingProcessMs,
   treeRunEndMs,
   treeStopMs,
   trialLimitMs,
 } from "./supervised.ts";
+import { failureOf } from "./failure-of-support.ts";
 import { manualClock, reportedPid } from "./test-support.ts";
 import type { Clock } from "./clock.ts";
 import { callArming } from "./call-arming-support.ts";
@@ -313,7 +315,7 @@ describe("launchTree", () => {
       )
     ).toMatchObject({
       kind: "failed",
-      error: expect.objectContaining({ code: "ENOENT" }),
+      error: failureOf(SpawnStartFailure, { code: "ENOENT" }),
     });
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
       cap: treeStopCapMs,

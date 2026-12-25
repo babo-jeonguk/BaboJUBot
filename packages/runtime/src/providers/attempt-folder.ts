@@ -4,9 +4,12 @@ import {
   attemptEach,
   failureCode,
   settled,
+  invariantBroken,
 } from "@babojubot/contracts/failure";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { inFolder } from "@babojubot/files";
 import { removeFolder } from "@babojubot/process/remove-folder";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 type Program = {
   end(): void;
@@ -26,11 +29,9 @@ export function attemptFolder(folder: string, about: About) {
   let removal: Promise<void> | undefined;
   let removing = false;
   const refused = () =>
-    Object.assign(
-      new Error(
-        `the ${about.kind} of run ${about.runId ?? "(none)"} is being removed; nothing new is started or written in it`
-      ),
-      { code: "attempt_folder_removing" }
+    new RuntimeFailure(
+      "attempt_folder_removing",
+      `the ${about.kind} of run ${about.runId ?? "(none)"} is being removed; nothing new is started or written in it`
     );
   const removeCredentials = async () =>
     (
@@ -44,13 +45,14 @@ export function attemptFolder(folder: string, about: About) {
             case "reached":
               return;
             case "absent":
-              throw Object.assign(new Error("the attempt folder is gone"), {
-                code: "folder_absent",
-              });
+              throw new RuntimeFailure(
+                "folder_absent",
+                "the attempt folder is gone"
+              );
             case "unverifiable":
-              throw Object.assign(
-                new Error(`the attempt folder could not be checked`),
-                { code: `folder_${removed.found}` }
+              throw new RuntimeFailure(
+                `folder_${removed.found}`,
+                `the attempt folder could not be checked`
               );
           }
         })
@@ -73,7 +75,7 @@ export function attemptFolder(folder: string, about: About) {
     async credential(name: string, contents: string): Promise<string> {
       if (removing) throw refused();
       if (path.basename(name) !== name)
-        throw new Error(`a credential copy is one name in the folder: ${name}`);
+        invariantBroken(`a credential copy is one name in the folder: ${name}`);
       credentials.push(name);
       const at = path.join(folder, name);
       const writing = writeFile(at, contents, { mode: 0o600, flag: "wx" });
@@ -103,14 +105,19 @@ export function attemptFolder(folder: string, about: About) {
       return;
     }
     const failed = await removeCredentials();
-    const copies =
-      credentials.length === 0
-        ? ""
-        : failed.length === 0
-          ? " without the credential copies put in it"
-          : `; the credential copies put in it could not all be removed (${failed.join(", ")})`;
-    console.warn(
-      `[provider] the programs of run ${about.runId ?? "(none)"} on connection ${about.connection} were not confirmed ended (${causes.join(", ")}); its ${about.kind} is kept at ${folder}${copies}`
+    diagnostic(
+      "warn",
+      "provider.attempt-folder-retained",
+      "the programs of a run were not confirmed ended; its folder is kept",
+      {
+        fields: {
+          ...about,
+          folder,
+          causes,
+          credentialCopies: credentials.length,
+          credentialRemovalFailures: failed,
+        },
+      }
     );
   }
 }
@@ -127,8 +134,11 @@ async function removeWhole(folder: string, about: About): Promise<void> {
   try {
     await removeFolder(folder);
   } catch (error) {
-    console.warn(
-      `[provider] could not remove the ${about.kind} of run ${about.runId ?? "(none)"} on connection ${about.connection}; it is left at ${folder} (${failureCode(error)})`
+    diagnostic(
+      "warn",
+      "provider.attempt-folder-kept",
+      "the folder of a run could not be removed",
+      { fields: { ...about, folder }, cause: error }
     );
   }
 }

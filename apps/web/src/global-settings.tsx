@@ -4,6 +4,7 @@ import {
   type ProviderSettings,
   type ProviderSummary,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { useEffect, useState } from "react";
 import {
   ApiError,
@@ -278,7 +279,12 @@ function Readiness({ provider }: { provider: ProviderSummary }) {
         setTimeout(() => setCopied(false), 1500);
       },
       (error) =>
-        console.warn("[settings] the login command could not be copied", error)
+        diagnostic(
+          "warn",
+          "settings.login-command-copy-failed",
+          "the login command could not be copied",
+          { cause: error }
+        )
     );
   };
   return (

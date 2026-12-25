@@ -4,6 +4,7 @@ import {
   type UsageAmount,
   type UsageField,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 export function providerUsage(
   provider: string,
@@ -11,8 +12,11 @@ export function providerUsage(
 ): Usage {
   const { usage, anomalies } = settleUsage(amounts);
   for (const { field, reason } of anomalies)
-    console.warn(
-      `[provider] ${provider} usage ${field} left unreported: ${reason}`
+    diagnostic(
+      "warn",
+      "provider.usage-unreported",
+      "a usage number was left unreported",
+      { fields: { provider, field, reason } }
     );
   return usage;
 }

@@ -1,6 +1,7 @@
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { beforeEach, expect, it, vi } from "vitest";
 import { cleanupAntigravityWorkspaces } from "./antigravity.ts";
 import { ownerMark } from "./antigravity-config.ts";
@@ -100,10 +101,8 @@ it("warns with the failure code and goes on when the organization folders cannot
     cleanupAntigravityWorkspaces(root)
   );
 
-  expect(warn).toHaveBeenCalledWith(
-    expect.stringMatching(
-      /organization folders could not be listed.*\(ENOTDIR\)/
-    )
-  );
+  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    { event: "antigravity.organizations-unlisted", cause: "ENOTDIR" },
+  ]);
   expect(helper.clears).toBe(0);
 });

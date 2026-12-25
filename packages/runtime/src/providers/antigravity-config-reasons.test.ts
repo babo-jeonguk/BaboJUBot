@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { describeCleanup, readCleanupReasons } from "./antigravity-config.ts";
+import { readCleanupReasons } from "./antigravity-config.ts";
 import { cleanupReasons } from "./antigravity-config-reasons.ts";
 
 const everyReason = () =>
@@ -17,7 +17,6 @@ it("reads back every reason the cleanup script can send, from the one shared lis
 it("says the cleanup script gave no reason when it ended unable to clear but wrote none", () => {
   const reasons = readCleanupReasons("", false);
   expect(reasons).toEqual([{ reason: "missing_output", name: "" }]);
-  expect(describeCleanup(reasons)).toBe("no reasons given");
 });
 
 it("says the reasons were cut off when the cleanup script's output reached its limit", () => {
@@ -26,7 +25,4 @@ it("says the reasons were cut off when the cleanup script's output reached its l
     ...cleanupReasons.map((reason) => ({ reason, name: `${reason}.json` })),
     { reason: "truncated_output", name: "" },
   ]);
-  expect(describeCleanup([{ reason: "truncated_output", name: "" }])).toBe(
-    "reasons cut off"
-  );
 });

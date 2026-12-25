@@ -2,7 +2,8 @@ import { mkdir, realpath } from "node:fs/promises";
 import os from "node:os";
 import { z } from "zod";
 import type { ModelOption, RunRequest, RunResult } from "@babojubot/contracts";
-import { failureCode, modelIdSchema } from "@babojubot/contracts";
+import { modelIdSchema } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { realClock, TreeLaunchRefused, type Clock } from "@babojubot/process";
 import { openAcpConnection } from "./acp-connection.ts";
 import { connectionFolders } from "./folders.ts";
@@ -419,8 +420,11 @@ export async function runAcpSession(
     } catch (error) {
       if (error instanceof ProtocolRejection) refusal = error;
       if (!control.signal.aborted && !modelRefused)
-        console.warn(
-          `[provider] the ${options.logName} session ended without a result (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "provider.session-without-result",
+          "a session ended without a result",
+          { fields: { provider: options.logName }, cause: error }
         );
     } finally {
       if (startup) clearTimeout(startup);
@@ -448,9 +452,10 @@ export async function runAcpSession(
   } catch (error) {
     if (error instanceof TreeLaunchRefused) throw error;
     if (!control.signal.aborted)
-      console.warn(
-        `[provider] the ${options.logName} run failed (${failureCode(error)})`
-      );
+      diagnostic("warn", "provider.run-failed", "a run failed", {
+        fields: { provider: options.logName },
+        cause: error,
+      });
     return control.signal.aborted
       ? { ...acpFailed(null), stopReason: "cancelled" }
       : acpFailed();

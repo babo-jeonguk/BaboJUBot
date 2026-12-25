@@ -7,6 +7,7 @@ import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import {
   fileLinks,
   insideFolder,
+  loggedDiagnostics,
   realPlace,
   stageTierMs,
 } from "@babojubot/process/test-support";
@@ -108,8 +109,8 @@ describe.each(readers)(
           readTranscript(home, session)
         )
       ).toBeUndefined();
-      expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-        "[provider] a Claude session transcript is not a regular file",
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        { event: "claude.transcript-not-regular" },
       ]);
     });
 
@@ -135,8 +136,8 @@ describe.each(readers)(
             readTranscript(home, session)
           )
         ).toBeUndefined();
-        expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-          "[provider] a Claude session transcript is not a regular file",
+        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+          { event: "claude.transcript-not-regular" },
         ]);
       }
     );
@@ -185,8 +186,8 @@ describe.each(readers)(
         )
       ).toBeUndefined();
       expect(failing.missed).toEqual([file]);
-      expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-        "[provider] a Claude session transcript changed while it was opened",
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        { event: "claude.transcript-changed" },
       ]);
     });
 
@@ -215,8 +216,11 @@ describe.each(readers)(
           readTranscript(home, session)
         )
       ).toBeUndefined();
-      expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-        "[provider] a Claude session transcript folder could not be checked (link)",
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        {
+          event: "claude.projects-folder-unverified",
+          fields: { found: "link" },
+        },
       ]);
     });
 
@@ -271,8 +275,8 @@ describe.each(readers)(
             (): Promise<unknown> => readTranscript(home, session)
           )
         ).toBeUndefined();
-        expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-          "[provider] a Claude session transcript is not a regular file",
+        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+          { event: "claude.transcript-not-regular" },
         ]);
       }
     );

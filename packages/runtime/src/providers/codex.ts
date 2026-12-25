@@ -14,11 +14,11 @@ import type {
 } from "@babojubot/contracts";
 import {
   continueAfterFailure,
-  failureCode,
   modelIdSchema,
   orIfProbeFailed,
   orIfUnreadable,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { providerUsage } from "./usage.ts";
 import { executeExec } from "./codex-exec.ts";
 import {
@@ -35,7 +35,11 @@ import {
   ProtocolViolation,
   remainingOf,
 } from "./json-rpc-connection.ts";
-import { probeEnding, probeExitCode, programMissing } from "./probe-failure.ts";
+import {
+  reportReadinessFailure,
+  probeExitCode,
+  programMissing,
+} from "./probe-failure.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { readModelList, refuseCancelled } from "./read-model-list.ts";
 import { readRegularFile } from "./regular-file.ts";
@@ -68,6 +72,7 @@ import {
   startIn,
   type AttemptFolder,
 } from "./attempt-folder.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 export type CodexOptions = {
   dataDir: string;
@@ -92,7 +97,7 @@ export const codexRelayProfile: RelayProfile = {
     const tokens = record(login.tokens);
     const access = tokens.access_token;
     if (typeof access !== "string" || !access)
-      throw new Error("no access token");
+      throw new RuntimeFailure("LOGIN_TOKEN_MISSING", "no access token");
     let account =
       typeof tokens.account_id === "string" && tokens.account_id
         ? tokens.account_id
@@ -113,7 +118,8 @@ export const codexRelayProfile: RelayProfile = {
       )
         account = auth.chatgpt_account_id;
     }
-    if (!account) throw new Error("no account id");
+    if (!account)
+      throw new RuntimeFailure("LOGIN_ACCOUNT_MISSING", "no account id");
     return {
       headers: {
         authorization: `Bearer ${access}`,
@@ -244,9 +250,6 @@ export const codexSteerMs = reportAfter(
   defaultTimeouts.steer + defaultTimeouts.steerRecord
 );
 
-export const threadRecordUnreadWarning =
-  "[provider] the Codex thread record could not be read; the steer delivery stays unknown";
-
 export function createCodexProvider(options: CodexOptions): ProviderConnection {
   const id = options.id ?? "codex";
   const login = fileLogin(options.dataDir, id, {
@@ -285,8 +288,11 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
         );
       } catch (error) {
         // 갱신했는지는 응답이 아니라 원본을 다시 읽어 판단한다(currentLogin).
-        console.warn(
-          `[provider] the Codex login refresh failed; the next read decides (${failureCode(error)})`
+        diagnostic(
+          "warn",
+          "codex.login-refresh-failed",
+          "the Codex login refresh failed; the next read decides",
+          { cause: error }
         );
       } finally {
         connection.close();
@@ -300,7 +306,11 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     if (!needsRefresh(current)) return current;
     await refreshLogin();
     const refreshed = await login.read();
-    if (needsRefresh(refreshed)) throw new Error("login refresh failed");
+    if (needsRefresh(refreshed))
+      throw new RuntimeFailure(
+        "LOGIN_STILL_NEEDS_REFRESH",
+        "the login still needs a refresh after one was tried"
+      );
     return refreshed;
   };
   const relay = createCredentialRelay({
@@ -328,9 +338,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     } catch (error) {
       if (programMissing(error))
         return { status: "not_ready", reason: "program_missing" };
-      console.warn(
-        `[provider] the ${id} readiness check failed (${probeEnding(error)})`
-      );
+      reportReadinessFailure(id, error);
       return { status: "not_ready", reason: "check_failed" };
     }
     try {
@@ -339,9 +347,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     } catch (error) {
       if (probeExitCode(error) === 1)
         return { status: "not_ready", reason: "product_login_missing" };
-      console.warn(
-        `[provider] the ${id} readiness check failed (${probeEnding(error)})`
-      );
+      reportReadinessFailure(id, error);
       return { status: "not_ready", reason: "check_failed" };
     }
   };
@@ -465,8 +471,11 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               runId: request.identity.runId,
             }),
           (error) =>
-            console.warn(
-              `[provider] the isolated run relay refused a grant (${failureCode(error)})`
+            diagnostic(
+              "warn",
+              "provider.relay-grant-refused",
+              "the isolated run relay refused a grant",
+              { fields: { connectionId: id }, cause: error }
             )
         );
         if (!grant) return { ...failed(), error: relayFailure };
@@ -725,8 +734,11 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
                 },
                 false,
                 (error) =>
-                  console.warn(
-                    `${threadRecordUnreadWarning} (${failureCode(error)})`
+                  diagnostic(
+                    "warn",
+                    "codex.thread-record-unread",
+                    "the Codex thread record could not be read; the steer delivery stays unknown",
+                    { cause: error }
                   )
               );
             try {
@@ -757,8 +769,11 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
         }
       } catch (error) {
         if (!runControl.signal.aborted)
-          console.warn(
-            `[provider] the Codex run failed; closing its connection (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "codex.run-failed",
+            "the Codex run failed; closing its connection",
+            { cause: error }
           );
         connection.close();
       }

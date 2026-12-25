@@ -1,8 +1,8 @@
 export {
   FailedStartCleanup,
-  ServerStartRefused,
   startServer,
   type RunningServer,
   type ServerOptions,
 } from "./app.ts";
+export { ServerStartRefused } from "./server-start-refused.ts";
 export { compactionTimeLimitMs } from "./compaction.ts";

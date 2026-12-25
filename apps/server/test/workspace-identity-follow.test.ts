@@ -121,7 +121,7 @@ describe.skipIf(process.platform === "win32")(
       });
       expect(await org.refusal()).toEqual(
         failureOf(WorkspaceIdentityError, {
-          detail: { code: "MARK_MISMATCH", file: org.marker },
+          detail: { code: "MARK_CORRUPT", file: org.marker },
         })
       );
       expect(org.openFlags()).toEqual([readOnly]);
@@ -136,7 +136,7 @@ describe.skipIf(process.platform === "win32")(
       );
       expect(await org.refusal()).toEqual(
         failureOf(WorkspaceIdentityError, {
-          detail: { code: "MARK_MISMATCH", file: org.marker },
+          detail: { code: "MARK_CORRUPT", file: org.marker },
         })
       );
       const target = await owner.step("IDENTITY_FOLLOW_READ_CHECK", () =>
@@ -146,8 +146,8 @@ describe.skipIf(process.platform === "win32")(
       expect(org.openFlags()).toEqual([readOnly]);
     });
 
-    // 표식을 적은 조직도 대상 없는 링크를 "표식 없음"이 아니라 다른 표식으로 본다.
-    it("calls a link whose target is missing a different mark once the mark was recorded", async () => {
+    // 표식을 적은 조직도 대상 없는 링크를 "표식 없음"이 아니라 알아볼 수 없는 표식으로 본다.
+    it("calls a link whose target is missing a corrupt mark once the mark was recorded", async () => {
       const org = await organization();
       await org.ensure();
       await owner.step("IDENTITY_FOLLOW_PREPARE", async () => {
@@ -156,7 +156,7 @@ describe.skipIf(process.platform === "win32")(
       });
       expect(await org.refusal()).toEqual(
         failureOf(WorkspaceIdentityError, {
-          detail: { code: "MARK_MISMATCH", file: org.marker },
+          detail: { code: "MARK_CORRUPT", file: org.marker },
         })
       );
       expect(org.openFlags()).toEqual([readOnly]);

@@ -19,6 +19,7 @@ import {
   type Usage,
   type WakeKind,
   type WakeReason,
+  invariantBroken,
 } from "@babojubot/contracts";
 import type { RecordSource } from "./organization.ts";
 
@@ -89,7 +90,7 @@ export function planOwnerMessage(
   { newId, now }: RecordSource
 ): OwnerMessagePlan {
   const lead = findLead(organization.agents);
-  if (!lead) throw new Error("organization has no Research Lead");
+  if (!lead) invariantBroken("organization has no Research Lead");
   const createdAt = now().toISOString();
   const started: Conversation | null =
     conversation === "new"

@@ -18,6 +18,7 @@ import {
   orIfProbeFailed,
   orIfUnreadable,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { psField, reportAfter, runCommand } from "@babojubot/process";
 import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
 import { initialiseDataDir } from "./initdb.ts";
@@ -104,8 +105,11 @@ export async function startEmbeddedCluster(
       if (!persistent && !readPidFile(dataDir)) await removeTemporary(dataDir);
       else await releaseOwner(dataDir, lease, lease.previous);
     } catch (cleanupError) {
-      console.error(
-        `[db] cleaning up after a failed start failed (${failureCode(cleanupError)})`
+      diagnostic(
+        "error",
+        "db.start-cleanup-failed",
+        "cleaning up after a failed start failed",
+        { cause: cleanupError }
       );
     }
     throw error;
@@ -147,8 +151,11 @@ export async function startEmbeddedCluster(
       await continueAfterFailure(
         () => fsp.rm(log, { force: true }),
         (error) =>
-          console.error(
-            `[db] the previous Postgres log could not be removed; the new start writes after it (${failureCode(error)})`
+          diagnostic(
+            "error",
+            "db.old-log-kept",
+            "the previous Postgres log could not be removed; the new start writes after it",
+            { cause: error }
           )
       );
       // 접속하는 주소(clusterUrl의 127.0.0.1)에서만 듣는다. localhost로 두면 127.0.0.1을 남이 잡았을 때 ::1에서만 듣고 성공으로 켜져, 접속이 그 port를 잡은 다른 프로그램으로 간다.
@@ -209,8 +216,11 @@ export async function startEmbeddedCluster(
   } catch (error) {
     // 이 dataDir의 주인은 이 프로세스뿐이므로 여기서 도는 postgres는 이번에 켜다 만 것이다.
     await stop().catch((stopError: unknown) =>
-      console.error(
-        `[db] could not stop embedded Postgres after a failed start (${failureCode(stopError)})`
+      diagnostic(
+        "error",
+        "db.embedded-stop-failed",
+        "could not stop embedded Postgres after a failed start",
+        { cause: stopError }
       )
     );
     throw error;
@@ -242,8 +252,11 @@ async function stopLeftover(
       `Postgres (pid ${running.pid}) holds ${dataDir} but could not be confirmed as its server. ${manual}`,
       { cause: check.cause }
     );
-  console.warn(
-    `[db] stopping embedded Postgres left running in ${dataDir} by an earlier process (pid ${previous.pid})`
+  diagnostic(
+    "warn",
+    "db.leftover-embedded-stopping",
+    "stopping embedded Postgres left running by an earlier process",
+    { fields: { dataDir, pid: previous.pid } }
   );
   await stopCluster(pgCtl, dataDir, leftoverStopSeconds, !persistent);
 }
@@ -300,15 +313,28 @@ function stopNow(
     windowsHide: true,
   });
   if (result.error || result.status !== 0)
-    console.warn(
-      `[db] could not ask Postgres (pid ${started.pid}) to stop as this process exits (${result.error ? failureCode(result.error) : `exit ${result.status ?? result.signal}`})`
+    diagnostic(
+      "warn",
+      "db.exit-stop-failed",
+      "could not ask Postgres to stop as this process exits",
+      {
+        fields: {
+          pid: started.pid,
+          exitCode: result.status,
+          signal: result.signal,
+        },
+        ...(result.error && { cause: result.error }),
+      }
     );
 }
 
 /** 모르는 신원은 같은 프로세스로 보지 않는다(손대지 않는다). */
 const unknownIdentity = (pid: number) => (error: unknown) =>
-  console.warn(
-    `[db] could not read the identity of process ${pid}; it is not taken as the same process (${failureCode(error)})`
+  diagnostic(
+    "warn",
+    "db.process-identity-unread",
+    "could not read the identity of a process; it is not taken as the same process",
+    { fields: { pid }, cause: error }
   );
 
 /** Linux는 /proc의 시작 tick, 그 밖의 POSIX는 ps의 시작 시각이다. Windows는 쓰지 않는다(`stopNow`). */
@@ -354,19 +380,22 @@ async function servesDataDir(
   port: number,
   dataDir: string
 ): Promise<{ serves: boolean; cause?: unknown }> {
-  let cause: unknown;
+  let unread: { cause: unknown } | undefined;
   const serves = await orIfProbeFailed(
     async () =>
       samePath(await showDataDirectory(clusterUrl(port, "postgres")), dataDir),
     false,
     (error) => {
-      cause = error;
-      console.warn(
-        `[db] could not ask Postgres on port ${port} which data directory it serves (${failureCode(error)})`
+      unread = { cause: error };
+      diagnostic(
+        "warn",
+        "db.served-folder-unread",
+        "could not ask Postgres which data directory it serves",
+        { fields: { port }, cause: error }
       );
     }
   );
-  return { serves, cause };
+  return { serves, ...unread };
 }
 
 function samePath(a: string, b: string) {
@@ -534,8 +563,11 @@ function removeQuietly(file: string) {
   continueAfterFailure(
     () => fs.rmSync(file, { force: true }),
     (error) =>
-      console.error(
-        `[db] an old owner record ${file} could not be removed; the larger number still decides (${failureCode(error)})`
+      diagnostic(
+        "error",
+        "db.old-owner-record-kept",
+        "an old owner record could not be removed; the larger number still decides",
+        { fields: { file }, cause: error }
       )
   );
 }
@@ -626,8 +658,11 @@ function sweepStaleSockets(folder: string) {
     continueAfterFailure(
       () => fs.readdirSync(folder),
       (error) =>
-        console.error(
-          `[db] stale owner connections in ${folder} could not be listed; they are harmless (${failureCode(error)})`
+        diagnostic(
+          "error",
+          "db.owner-connections-unlisted",
+          "stale owner connections could not be listed; they are harmless",
+          { fields: { folder }, cause: error }
         )
     ) ?? [];
   // 남은 파일 치우기는 덤이라 주인 되기를 기다리게 하지 않는다. 확인하지 못한 소켓은 둔다.
@@ -637,8 +672,11 @@ function sweepStaleSockets(folder: string) {
       const answered = await continueAfterFailure(
         () => connectsTo(socket),
         (error) =>
-          console.error(
-            `[db] whether ${socket} still has an owner could not be checked; it is left (${failureCode(error)})`
+          diagnostic(
+            "error",
+            "db.owner-connection-unverified",
+            "whether a connection still has an owner could not be checked; it is left",
+            { fields: { socket }, cause: error }
           )
       );
       if (answered !== false) continue;
@@ -648,8 +686,11 @@ function sweepStaleSockets(folder: string) {
             fs.unlinkSync(socket);
         },
         (error) =>
-          console.error(
-            `[db] a stale owner connection ${socket} could not be removed; it is harmless (${failureCode(error)})`
+          diagnostic(
+            "error",
+            "db.owner-connection-kept",
+            "a stale owner connection could not be removed; it is harmless",
+            { fields: { socket }, cause: error }
           )
       );
     }
@@ -818,8 +859,11 @@ async function takeOwnership(
     // 이번에 연 연결만 닫는다. 닫기가 실패해도 주인이 되지 못한 원래 실패를 덮지 않고, 닫기 실패는 원인 코드로 남긴다.
     if (opened)
       await dropConnection(dir).catch((closeError: unknown) =>
-        console.error(
-          `[db] the owner connection opened for ${dataDir} could not be closed after taking ownership failed (${failureCode(closeError)})`
+        diagnostic(
+          "error",
+          "db.owner-connection-close-failed",
+          "the owner connection could not be closed after taking ownership failed",
+          { fields: { dataDir }, cause: closeError }
         )
       );
     throw error;
@@ -879,8 +923,11 @@ export async function ephemeralCluster(): Promise<EmbeddedOptions> {
     return { dataDir, persistent: false };
   } catch (error) {
     await removeTemporary(dataDir).catch((removeError: unknown) =>
-      console.error(
-        `[db] removing the temporary folder after a failed start failed (${failureCode(removeError)})`
+      diagnostic(
+        "error",
+        "db.temporary-folder-kept",
+        "removing the temporary folder after a failed start failed",
+        { cause: removeError }
       )
     );
     throw error;
@@ -902,8 +949,11 @@ async function removeTemporaryLeftovers() {
           [] as fs.Dirent[]
         ),
       (error) =>
-        console.error(
-          `[db] the temporary folder could not be listed; leftover temporary clusters are not cleaned at this start (${failureCode(error)})`
+        diagnostic(
+          "error",
+          "db.temporary-clusters-unlisted",
+          "the temporary folder could not be listed; leftover temporary clusters are not cleaned at this start",
+          { cause: error }
         )
     )) ?? [];
   for (const entry of entries) {
@@ -921,8 +971,11 @@ async function removeTemporaryLeftovers() {
         owner: latest(ownerDir(dataDir)).owner,
       }),
       (error) =>
-        console.error(
-          `[db] the leftover temporary cluster ${dataDir} could not be inspected; it is left (${failureCode(error)})`
+        diagnostic(
+          "error",
+          "db.temporary-cluster-uninspected",
+          "a leftover temporary cluster could not be inspected; it is left",
+          { fields: { dataDir }, cause: error }
         )
     );
     if (!inspected) continue;
@@ -935,8 +988,11 @@ async function removeTemporaryLeftovers() {
       const alive = await continueAfterFailure(
         () => ownerAlive(ownerDir(dataDir), owner),
         (error) =>
-          console.error(
-            `[db] whether the owner of the leftover temporary cluster ${dataDir} runs could not be checked; it is left (${failureCode(error)})`
+          diagnostic(
+            "error",
+            "db.temporary-cluster-owner-unverified",
+            "whether the owner of a leftover temporary cluster runs could not be checked; it is left",
+            { fields: { dataDir }, cause: error }
           )
       );
       if (alive !== false) continue;
@@ -944,8 +1000,11 @@ async function removeTemporaryLeftovers() {
     const lease = await continueAfterFailure(
       () => acquireOwner(dataDir, false),
       (error) =>
-        console.error(
-          `[db] the leftover temporary cluster ${dataDir} could not be taken over; it is left (${failureCode(error)})`
+        diagnostic(
+          "error",
+          "db.temporary-cluster-takeover-failed",
+          "a leftover temporary cluster could not be taken over; it is left",
+          { fields: { dataDir }, cause: error }
         )
     );
     if (!lease) continue;
@@ -953,17 +1012,27 @@ async function removeTemporaryLeftovers() {
       continueAfterFailure(
         () => releaseOwner(dataDir, lease, lease.previous),
         (error) =>
-          console.error(
-            `[db] the leftover temporary cluster ${dataDir} could not be released; it is left (${failureCode(error)})`
+          diagnostic(
+            "error",
+            "db.temporary-cluster-release-failed",
+            "a leftover temporary cluster could not be released; it is left",
+            { fields: { dataDir }, cause: error }
           )
       );
     try {
       const { pg_ctl: pgCtl } = await getBinaries();
       const running = readPidFile(dataDir);
       if (running && (await isRunning(pgCtl, dataDir))) {
-        if (!(await servesDataDir(running.port, dataDir)).serves) {
-          console.warn(
-            `[db] left temporary Postgres in ${dataDir}: could not confirm it serves that folder`
+        const check = await servesDataDir(running.port, dataDir);
+        if (!check.serves) {
+          diagnostic(
+            "warn",
+            "db.temporary-cluster-unconfirmed",
+            "left temporary Postgres: could not confirm that it serves its folder",
+            {
+              fields: { dataDir },
+              ...("cause" in check && { cause: check.cause }),
+            }
           );
           await release();
           continue;
@@ -972,8 +1041,11 @@ async function removeTemporaryLeftovers() {
       }
       await removeTemporary(dataDir);
     } catch (error) {
-      console.warn(
-        `[db] could not remove temporary Postgres left in ${dataDir} (${failureCode(error)})`
+      diagnostic(
+        "warn",
+        "db.temporary-cluster-kept",
+        "could not remove a leftover temporary Postgres",
+        { fields: { dataDir }, cause: error }
       );
       await release();
     }

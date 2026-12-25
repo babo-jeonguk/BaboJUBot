@@ -4,10 +4,10 @@ import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import {
   continueAfterFailure,
-  failureCode,
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts/failure";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 export type Unverifiable = "link" | "not_folder" | "changed";
 export type InFolder<T> =
@@ -28,7 +28,17 @@ export async function inFolder<T>(
     : inFolderByPath(root, parts, use, options);
 }
 
+/** 연 폴더의 handle을 거쳐 갈 길이 없다(/proc을 붙이지 않은 Linux). */
+export class FolderAccessFailure extends Error {
+  override readonly name = "FolderAccessFailure";
+  readonly code = "FOLDER_HANDLE_UNREACHABLE";
+  constructor(options: ErrorOptions) {
+    super("the folder handle cannot be reached through /proc/self/fd", options);
+  }
+}
+
 export class FolderStepRefused extends Error {
+  override readonly name = "FolderStepRefused";
   readonly step: string;
   constructor(step: string) {
     super("a folder step must be one name");
@@ -73,10 +83,7 @@ async function inFolderLinux<T>(
       // /proc이 없으면 없는 경로가 "없음"으로 읽혀 확인을 통과할 수 있다. handle을 거치는 길이 있는지 먼저 본다.
       await stat(`/proc/self/fd/${first.fd}`);
     } catch (cause) {
-      throw new Error(
-        "the folder handle cannot be reached through /proc/self/fd",
-        { cause }
-      );
+      throw new FolderAccessFailure({ cause });
     }
     let current = first;
     for (const part of parts) {
@@ -191,8 +198,11 @@ async function closeHandles(handles: readonly FileHandle[]): Promise<void> {
       continueAfterFailure(
         () => handle.close(),
         (error) =>
-          console.warn(
-            `[files] a folder handle could not be closed (${failureCode(error)})`
+          diagnostic(
+            "warn",
+            "files.folder-handle-close-failed",
+            "a folder handle could not be closed",
+            { cause: error }
           )
       )
     )

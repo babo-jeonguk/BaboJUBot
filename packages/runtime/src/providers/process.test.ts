@@ -2,14 +2,27 @@ import path from "node:path";
 import { inspect, isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { probeEndMs, probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
-import { probeEnding, probeExitCode, ProbeFailure } from "./probe-failure.ts";
+import { probeExitCode, ProbeFailure } from "./probe-failure.ts";
 import { startProcess } from "./start-process.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
-import { reportAfter, type Clock } from "@babojubot/process";
+import {
+  endLimitMs,
+  OutputOpenAfterEnd,
+  reportAfter,
+  type Clock,
+} from "@babojubot/process";
 import { lifelineHolder, neverAborted } from "@babojubot/process/test-cleanup";
-import { loggedCodes, manualClock } from "@babojubot/process/test-support";
+import {
+  loggedDiagnostics,
+  manualClock,
+} from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  ownedSpy,
+  sameAs,
+  testFolders,
+} from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -116,9 +129,13 @@ it("logs only the exit code of a failed run, never its error output", async () =
     causes: [],
     stderr: "account acct-7f3a token sk-short-secret\n",
   });
-  expect(warned.mock.calls).toEqual([
-    ["[provider] program exited with code 3"],
+  expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    { event: "provider.program-exited", fields: { exitCode: 3 } },
   ]);
+  // 위의 비교는 글을 보지 않는다. 콘솔에 준 인자 전체에 출력이 없어야 한다.
+  const passed = JSON.stringify(warned.mock.calls);
+  expect(passed).not.toContain("acct-7f3a");
+  expect(passed).not.toContain("sk-short-secret");
 });
 
 it("skips only the line that is over the limit, across chunks", async () => {
@@ -308,22 +325,26 @@ describe("runProbe", () => {
   });
 
   it.each([
-    ["exits well", "stdout", "", "exit 0"],
-    ["exits well after long errors", "stderr", "", "exit 0"],
-    ["fails", "stdout", "process.exitCode = 1;", "exit 1"],
+    ["exits well", "stdout", "", 0],
+    ["exits well after long errors", "stderr", "", 0],
+    ["fails", "stdout", "process.exitCode = 1;", 1],
   ] as const)(
     "uses none of the output when it goes over the limit and the program %s",
-    async (_name, stream, end, ending) => {
+    async (_name, stream, end, exitCode) => {
       const error = await folders.rejection(
         probeCall(printing(stream, 1024 * 1024 + 1, end)),
         "PROVIDER_EXECUTE"
       );
       expect(error).toEqual(
-        failureOf(ProbeFailure, { code: "OUTPUT_OVER_LIMIT" })
+        failureOf(ProbeFailure, {
+          detail: {
+            code: "OUTPUT_OVER_LIMIT",
+            end: { code: "EXITED", exitCode },
+          },
+        })
       );
       expect(ProbeFailure.printedBy(error)).toEqual({ stdout: "", stderr: "" });
       expect(probeExitCode(error)).toBeUndefined();
-      expect(probeEnding(error)).toBe(`output over the limit, ${ending}`);
       expect(inspect(error, { depth: null, showHidden: true })).not.toContain(
         "sk-secret"
       );
@@ -383,7 +404,13 @@ describe("runProbe", () => {
       startProblem: { code: "NOT_STARTED", errno: "ENOENT" },
       stderr: "",
     });
-    expect(loggedCodes(logged.mock.calls)).toEqual(["ENOENT"]);
+    expect(loggedDiagnostics(logged.mock.calls)).toEqual([
+      {
+        event: "provider.program-not-started",
+        fields: { failure: { code: "NOT_STARTED", errno: "ENOENT" } },
+        cause: "ENOENT",
+      },
+    ]);
   });
 
   it("reports a missing program", async () => {
@@ -425,6 +452,36 @@ describe("runProbe", () => {
         },
       })
     );
+  });
+
+  it("tells a program that ended with its output held open from one not confirmed stopped", async () => {
+    const open = new OutputOpenAfterEnd(endLimitMs);
+    const lost = new Error("the tree was left");
+    const failures: unknown[] = [];
+    for (const refused of [open, lost]) {
+      const faked: TreeFake = {
+        get result() {
+          return Promise.reject(refused);
+        },
+        ran: [],
+      };
+      failures.push(
+        await folders.rejection(
+          treeCalls.run(faked, () => probeCall(""), folders),
+          "PROVIDER_EXECUTE"
+        )
+      );
+    }
+    expect(failures).toEqual([
+      failureOf(ProbeFailure, {
+        code: "OUTPUT_OPEN_AFTER_END",
+        cause: sameAs(open),
+      }),
+      failureOf(ProbeFailure, {
+        code: "NOT_CONFIRMED_STOPPED",
+        cause: sameAs(lost),
+      }),
+    ]);
   });
 
   it("names both why a program was stopped and the signal that ended it", async () => {

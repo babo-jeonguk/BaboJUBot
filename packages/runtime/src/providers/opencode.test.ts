@@ -12,7 +12,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import {
   lineMatching,
-  loggedCodes,
+  loggedDiagnostics,
   manualClock,
   OutputLines,
   ReadyLineFailure,
@@ -217,10 +217,31 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: 3,
       costUsd: 0.25,
     });
-    expect(warn.mock.calls.map((call) => call.join(" "))).toEqual([
-      expect.stringMatching(/inputTokens.*negative_result/),
-      expect.stringMatching(/outputTokens.*invalid_value/),
-      expect.stringMatching(/cacheReadTokens.*invalid_value/),
+    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "opencode",
+          field: "inputTokens",
+          reason: "negative_result",
+        },
+      },
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "opencode",
+          field: "outputTokens",
+          reason: "invalid_value",
+        },
+      },
+      {
+        event: "provider.usage-unreported",
+        fields: {
+          provider: "opencode",
+          field: "cacheReadTokens",
+          reason: "invalid_value",
+        },
+      },
     ]);
   });
 
@@ -647,7 +668,7 @@ describe("plugins still activating", () => {
     const { result, asked, warned } = await run({ busy: 2 });
     expect(result.stopReason).toBe("completed");
     expect(asked).toBe(3);
-    expect(loggedCodes(warned)).toEqual([]);
+    expect(loggedDiagnostics(warned)).toEqual([]);
   });
 
   it("fails at once on any other unavailable answer, naming its HTTP status", async () => {
@@ -661,7 +682,9 @@ describe("plugins still activating", () => {
     });
     expect(result.stopReason).toBe("failed");
     expect(asked).toBe(1);
-    expect(loggedCodes(warned)).toEqual(["HTTP_503"]);
+    expect(loggedDiagnostics(warned)).toEqual([
+      { event: "opencode.run-failed", cause: "HTTP_503" },
+    ]);
   });
 
   it.each([
@@ -680,7 +703,9 @@ describe("plugins still activating", () => {
       const result = await folders.within(started.running, "PROVIDER_EXECUTE");
       expect(result).toMatchObject({ stopReason: "failed", error: notReady });
       expect(await started.asked()).toBe(2);
-      expect(loggedCodes(started.warned())).toEqual(["plugins_not_activated"]);
+      expect(loggedDiagnostics(started.warned())).toEqual([
+        { event: "opencode.run-failed", cause: "plugins_not_activated" },
+      ]);
     }
   );
 
@@ -700,7 +725,9 @@ describe("plugins still activating", () => {
       const result = await folders.within(started.running, "PROVIDER_EXECUTE");
       expect(result).toMatchObject({ stopReason: "failed", error: notReady });
       expect(await started.asked()).toBe(2);
-      expect(loggedCodes(started.warned())).toEqual(["plugins_not_activated"]);
+      expect(loggedDiagnostics(started.warned())).toEqual([
+        { event: "opencode.run-failed", cause: "plugins_not_activated" },
+      ]);
     }
   );
 });
@@ -949,7 +976,13 @@ describe("the model list while OpenCode activates", () => {
           "OPENCODE_READINESS"
         )
       ).toEqual({ status: "not_ready", reason: "check_failed" });
-      expect(loggedCodes(warn.mock.calls)).toEqual(["unreadable_answer"]);
+      expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+        {
+          event: "provider.readiness-check-failed",
+          fields: { connectionId: "opencode" },
+          cause: "unreadable_answer",
+        },
+      ]);
     }
   );
 
@@ -1359,7 +1392,9 @@ describe("cancelling a run", () => {
     expect(await folders.within(running, "PROVIDER_EXECUTE")).toMatchObject({
       stopReason: "cancelled",
     });
-    expect(loggedCodes(warn.mock.calls)).toEqual(["HTTP_500"]);
+    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+      { event: "opencode.interrupt-failed", cause: "HTTP_500" },
+    ]);
   });
 });
 

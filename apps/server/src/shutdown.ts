@@ -1,4 +1,5 @@
 import { attemptEach } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 /** 서버는 시작 중에 멈추라고 했으면 없다. */
 export type Started = {
@@ -10,36 +11,53 @@ export type Started = {
 export type FailedStep =
   { stage: "start" } | { stage: "close"; resource: "server" | "database" };
 
-/** 진입점이 남기는 그 단계의 진단 머리말. */
-export function failedStepText(step: FailedStep): string {
+export function reportFailedStep(step: FailedStep, error: unknown): void {
   switch (step.stage) {
     case "start":
-      return "[server] start failed";
+      diagnostic("error", "server.start-failed", "the start failed", {
+        cause: error,
+      });
+      break;
     case "close":
-      return `[server] closing the ${step.resource} failed`;
+      diagnostic("error", "server.close-failed", "closing a resource failed", {
+        fields: { resource: step.resource },
+        cause: error,
+      });
+      break;
   }
 }
+
+type Step = "start" | "server" | "database";
+/** 닫는 중에 있는 곳: 지금 단계와 그 자원이 알린 진행, 지금 단계에 머문 시간, 앞 단계마다 걸린 시간. */
+export type ClosingPlace = {
+  step: Step;
+  progress: string | undefined;
+  ms: number;
+  before: { step: Step; ms: number }[];
+};
 
 /** 하나가 실패해도 나머지를 닫는다. 시작이 실패했으면 열린 자원은 시작 쪽이 이미 닫았으므로 그 실패만 알린다. */
 export async function closeStarted(
   startup: Promise<Started>,
   report: (step: FailedStep, error: unknown) => void,
-  onStep: (where: () => string) => void = () => {}
+  onStep: (where: () => ClosingPlace) => void = () => {}
 ): Promise<boolean> {
-  const took: string[] = [];
-  let current: string | undefined;
+  const before: ClosingPlace["before"] = [];
+  let current: Step | undefined;
   let since = Date.now();
-  const step = (name: string, detail: () => string | undefined) => {
+  const step = (name: Step, progress: () => string | undefined) => {
     const now = Date.now();
-    if (current) took.push(`${current} ${seconds(now - since)}`);
+    if (current) before.push({ step: current, ms: now - since });
     current = name;
     since = now;
-    onStep(() => {
-      const shown = detail();
-      return `${name}${shown ? ` (${shown})` : ""} for ${seconds(Date.now() - since)}${took.length ? `, after ${took.join(", ")}` : ""}`;
-    });
+    onStep(() => ({
+      step: name,
+      progress: progress(),
+      ms: Date.now() - since,
+      before,
+    }));
   };
-  step("the start", () => undefined);
+  step("start", () => undefined);
   let started: Started;
   try {
     started = await startup;
@@ -64,15 +82,13 @@ export async function closeStarted(
   const failures = await attemptEach([
     async () => {
       if (!server) return;
-      step("the server", () => server.progress?.());
+      step("server", () => server.progress?.());
       await close("server", server);
     },
     async () => {
-      step("the database", () => handle.progress?.());
+      step("database", () => handle.progress?.());
       await close("database", handle);
     },
   ]);
   return failures.length === 0;
 }
-
-const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;

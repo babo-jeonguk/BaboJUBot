@@ -9,10 +9,10 @@ import {
   type Acquiring,
   type Observation,
 } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
-import { runLogin } from "./login.ts";
+import { LoginInputCancelled, runLogin } from "./login.ts";
 import {
   commandFailure,
   probeEnvironment,
@@ -254,12 +254,9 @@ it("cancels on Ctrl-C without saving and restores the terminal", async () => {
   );
   await typeAfterPrompt({ done }, prompt, input, ["partial-secret", "\x03"]);
   const reason = await folders.rejection(done, "LOGIN_END");
-  expect(reason).toBeInstanceOf(DOMException);
-  const cancelled = reason as DOMException;
-  expect({ name: cancelled.name, code: cancelled.code }).toEqual({
-    name: "AbortError",
-    code: DOMException.ABORT_ERR,
-  });
+  expect(reason).toEqual(
+    failureOf(LoginInputCancelled, { code: "LOGIN_INPUT_CANCELLED" })
+  );
   expect(text()).not.toContain("partial-secret");
   expect(modes).toContain(true);
   expect(input.isRaw).toBe(false);
@@ -473,7 +470,7 @@ it.skipIf(!python)(
     const { transcript, code } = await runInPty(dir, cancelSends);
     expect(code, transcript).toBe(0);
     expect(transcript).not.toContain("partial-pty-secret");
-    expect(transcript).toContain("cancelled:AbortError");
+    expect(transcript).toContain("cancelled:LOGIN_INPUT_CANCELLED");
     expect(transcript.match(/visible-after/g)?.length, transcript).toBe(2);
     await missingTokenFile(path.join(dir, "home", "token"));
   }

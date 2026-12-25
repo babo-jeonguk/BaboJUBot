@@ -22,6 +22,21 @@ export const isDisconnect = hasErrorCode(
   "EOF"
 );
 
+/** 제품 코드가 스스로 지키는 약속이 깨졌다(부르는 쪽의 오용 포함). 입력·I/O 실패는 그것을 아는 모듈의 실패로 던진다. */
+export class InvariantBroken extends Error {
+  override readonly name = "InvariantBroken";
+  readonly code = "INVARIANT_BROKEN";
+}
+
+export function invariantBroken(what: string): never {
+  throw new InvariantBroken(what);
+}
+
+/** 갈래가 늘면 형 검사에서 걸린다. 값은 바깥에서 왔을 수 있어 글에 싣지 않는다. */
+export function unreachable(_value: never, what: string): never {
+  return invariantBroken(what);
+}
+
 /** 화면도 쓰므로 다른 realm의 promise도 받게 `then`으로 가른다. */
 export function isThenable<T>(value: T | Promise<T>): value is Promise<T> {
   return (

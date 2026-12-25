@@ -1,4 +1,5 @@
 import { testFolders, ownedSpy } from "@babojubot/process/testing";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { RefusalLog } from "../src/refusal-log.ts";
 
@@ -113,8 +114,12 @@ describe("refusals of a run", () => {
 
     expect(writes).toHaveBeenCalledTimes(2);
     // 진단에는 오류 문구 대신 원인 코드를 남긴다(CODING_STANDARDS.md#제품-코드).
-    expect(warned.mock.calls).toEqual([
-      ["[isolation] could not record a relay refusal (INJECTED_SAVE_FAILED)"],
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "isolation.refusal-log-failed",
+        fields: { runId: "run" },
+        cause: "INJECTED_SAVE_FAILED",
+      },
     ]);
     expect(errored.mock.calls).toEqual([]);
   });

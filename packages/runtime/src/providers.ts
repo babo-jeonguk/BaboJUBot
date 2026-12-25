@@ -1,10 +1,10 @@
 import {
-  failureCode,
   modelIdSchema,
   type ModelOption,
   type ProviderConnection,
   type RuntimeAdapter,
 } from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { ModelListFailure } from "./providers/model-list-failure.ts";
 import {
   createScriptedRuntime,
@@ -125,8 +125,11 @@ async function refreshModels(
     state.fetchedAt = clock.now();
     return { kind: "listed", models };
   } catch (error) {
-    console.warn(
-      `[providers] ${connection.id} model list unavailable (${failureCode(error)})`
+    diagnostic(
+      "warn",
+      "providers.model-list-unavailable",
+      "a model list is unavailable",
+      { fields: { connectionId: connection.id }, cause: error }
     );
     return { kind: "unavailable" };
   } finally {

@@ -16,7 +16,14 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { folderHolds, reportAfter, runCommand } from "@babojubot/process";
+import {
+  endLimitMs,
+  folderHolds,
+  OutputOpenAfterEnd,
+  TreeLaunchRefused,
+  reportAfter,
+  runCommand,
+} from "@babojubot/process";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import http from "node:http";
@@ -78,6 +85,7 @@ import {
   probeEnvironment,
   realPlace,
   stageTierMs,
+  loggedDiagnostics,
 } from "@babojubot/process/test-support";
 import { relaySockets } from "./relay.ts";
 import {
@@ -99,7 +107,12 @@ import { containerRunEndMs, dockerCommandEndMs, runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import type { RelayHub } from "./relay.ts";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  ownedSpy,
+  sameAs,
+  testFolders,
+} from "@babojubot/process/testing";
 import {
   providerOwnership,
   type CallLimits,
@@ -131,6 +144,14 @@ vi.mock("@babojubot/process", async (importOriginal) => {
       return Promise.resolve(stub.result());
     },
   };
+});
+const refusedLaunch = new TreeLaunchRefused({
+  code: "FOREIGN_MARKER",
+  variable: "X",
+  reason: "the marker is not ours",
+});
+const missingDocker = Object.assign(new Error("spawn docker ENOENT"), {
+  code: "ENOENT",
 });
 /** 상한에 닿아 끈 명령은 끈 이유와 트리를 끝낸 신호를 함께 가질 수 있어, 둘 다 남는지 본다. */
 const stoppedBySignal = () => ({
@@ -1254,12 +1275,18 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
     const lines = logged.flatMap((spy) =>
       spy.mock.calls.map((call) => call.map(String).join(" "))
     );
-    expect(
-      lines.some(
-        (line) => line.includes("codex") && line.includes(input.identity.runId)
-      ),
-      lines.join("\n")
-    ).toBe(true);
+    expect(loggedDiagnostics(logged.flatMap((spy) => spy.mock.calls))).toEqual([
+      {
+        event: "provider.attempt-folder-kept",
+        fields: {
+          connection: "codex",
+          runId: input.identity.runId,
+          kind: "attempt folder",
+          folder: fault.made[0],
+        },
+        cause: "EBUSY",
+      },
+    ]);
     expect(lines.join("\n")).not.toContain(input.access.token);
   });
 
@@ -2216,6 +2243,9 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("fails the run and the connection when the refresh fails, and nothing reaches the model", async () => {
+      const warned = ownedSpy(folders, () =>
+        vi.spyOn(console, "warn")
+      ).mockImplementation(() => {});
       const t = await refreshSetup("fail");
 
       const result = await folders.within(
@@ -2232,6 +2262,20 @@ describe.skipIf(process.platform === "win32")(
       );
       expect(again.stopReason).toBe("failed");
       expect(t.network.urls).toHaveLength(0);
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        { event: "codex.login-refresh-failed", cause: "REQUEST_REJECTED" },
+        {
+          event: "credential-relay.credential-unread",
+          cause: "LOGIN_STILL_NEEDS_REFRESH",
+        },
+        { event: "provider.program-exited", fields: { exitCode: 1 } },
+        // 둘째 실행은 끊긴 연결이라 프로그램을 띄우기 전에 거절된다.
+        {
+          event: "provider.relay-grant-refused",
+          fields: { connectionId: "codex" },
+          cause: "CREDENTIAL_GRANT_REFUSED",
+        },
+      ]);
     });
 
     it.each([
@@ -2610,9 +2654,9 @@ describe.skipIf(process.platform === "win32")(
       expect(beforeWal.ran).toBe(true);
       expect(result.stopReason).toBe("failed");
       expectUnverified(result.error, "changed");
-      expect(warned).toHaveBeenCalledWith(
-        "[provider] the OpenCode login store changed while it was copied; the remaining login could not be checked"
-      );
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        { event: "opencode.login-store-changed" },
+      ]);
       expect(await t.env.calls()).toEqual([]);
       expect(t.network.urls).toHaveLength(0);
     });
@@ -2726,9 +2770,9 @@ describe.skipIf(process.platform === "win32")(
         expect(beforeNameCheck.ran).toBe(true);
         expect(result.stopReason).toBe("failed");
         expectUnverified(result.error, "changed");
-        expect(warned).toHaveBeenCalledWith(
-          "[provider] the OpenCode login store changed while it was copied; the remaining login could not be checked"
-        );
+        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+          { event: "opencode.login-store-changed" },
+        ]);
         expect(await t.env.calls()).toEqual([]);
       }
     );
@@ -3863,6 +3907,41 @@ describe("docker failures during container cleanup", () => {
     }
   );
 
+  it.each<{ what: string; result: TreeStub["result"]; cause: unknown }>([
+    {
+      what: "was refused",
+      result: () => Promise.reject(refusedLaunch),
+      cause: sameAs(refusedLaunch),
+    },
+    {
+      what: "could not start",
+      result: () => ({
+        started: false,
+        error: missingDocker,
+        reason: "spawn docker ENOENT",
+      }),
+      cause: sameAs(missingDocker),
+    },
+  ])(
+    "keeps the original failure of a docker command that $what",
+    async ({ result, cause }) => {
+      const failing = failingSettings();
+      await expect(
+        treeCalls.run(
+          { result, ran: [] },
+          () => createDockerEnvironment(failing).removeOrphans(),
+          folders
+        )
+      ).rejects.toEqual(
+        failureOf(DockerCommandFailure, {
+          code: "LEFTOVER_LIST_FAILED",
+          failure: "not-started",
+          cause,
+        })
+      );
+    }
+  );
+
   it("keeps both why a docker command was stopped and the signal that ended it", async () => {
     const failing = failingSettings();
     const stub: TreeStub = { result: stoppedBySignal, ran: [] };
@@ -3949,11 +4028,46 @@ describe("docker failures during container cleanup", () => {
         "CONTAINER_DOCKER"
       )
     ).toBe(false);
-    expect(warned).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /babojubot-test.*exit 1.*Cannot connect to the Docker daemon/
-      )
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "provider.container-kept",
+        fields: { container: "babojubot-test", exitCode: 1 },
+      },
+    ]);
+    expect(JSON.stringify(warned.mock.calls)).not.toContain(
+      "Cannot connect to the Docker daemon"
     );
+  });
+
+  it("leaves the cause when docker could not start to remove a container", async () => {
+    const warned = ownedSpy(folders, () =>
+      vi.spyOn(console, "warn")
+    ).mockImplementation(() => {});
+    const missing = {
+      ...failingSettings(),
+      docker: ["no-such-docker"] as const,
+    };
+    expect(
+      await folders.within(
+        providers.ownCall(
+          neverAborted,
+          () => removeContainer(missing, "babojubot-test"),
+          reportAfter(containerRemoveMs)
+        ),
+        "CONTAINER_DOCKER"
+      )
+    ).toBe(false);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "provider.container-kept",
+        fields: {
+          container: "babojubot-test",
+          exitCode: null,
+          failure: "not-started",
+        },
+        cause: "ENOENT",
+      },
+    ]);
   });
 });
 
@@ -4144,6 +4258,71 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     expect(seen.endedAfterSettled).toBe(true);
   });
 
+  // 트리가 끝난 것은 확인했고 출력만 열려 있다. 컨테이너를 더 만들 수 없으므로 다음 서버 시작까지 남기지 않고 바로 지운다.
+  it("removes the probe's container and still fails when its docker client ended with its output held open", async () => {
+    // docker처럼 `run`이 만든 이름만 알고, 그 이름을 지운 뒤에만 없다고 답한다.
+    const container = { name: "", removed: false };
+    const stub: TreeStub = {
+      result: () => {
+        const [{ args }] = stub.ran.at(-1) as [{ args: string[] }];
+        const known = args.at(-1) === container.name && !container.removed;
+        const answered = (code: number, stderr = "") => ({
+          started: true as const,
+          code,
+          signal: null,
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.from(stderr),
+        });
+        switch (args[0]) {
+          case "run":
+            container.name = args[args.indexOf("--name") + 1]!;
+            return Promise.reject(new OutputOpenAfterEnd(endLimitMs));
+          case "rm":
+            if (known) container.removed = true;
+            return known ? answered(0) : answered(1, "No such container");
+          default:
+            return known ? answered(0) : answered(1, "No such container");
+        }
+      },
+      ran: [],
+    };
+    const environment = createDockerEnvironment({
+      docker: ["docker"],
+      image,
+      owner: "owner-test",
+      relay: relayHub,
+    });
+    const probed = providers.ownCall(
+      neverAborted,
+      (signal) =>
+        treeCalls.run(
+          stub,
+          () => environment.probe({ blocked: [], forbidden: [] }, signal),
+          folders
+        ),
+      isolationProbeMs
+    );
+    expect(await folders.rejection(probed, "CONTAINER_PROBE")).toEqual(
+      failureOf(DockerCommandFailure, {
+        code: "PROBE_CONTAINER_FAILED",
+        failure: "output-open",
+        cause: failureOf(OutputOpenAfterEnd, { ms: endLimitMs }),
+      })
+    );
+    const [ran, ...after] = (stub.ran as [{ args: string[] }][]).map(
+      ([{ args }]) => args
+    );
+    expect(ran?.[0]).toBe("run");
+    expect(container).toEqual({
+      name: expect.stringMatching(/^babojubot-probe-/),
+      removed: true,
+    });
+    expect(after).toEqual([
+      ["rm", "-f", container.name],
+      ["container", "inspect", container.name],
+    ]);
+  });
+
   it("waits for the relay's held tools work before telling the isolation probe's users ended, when the relay closed", async () => {
     const tools = folders.gate();
     const hub = attachedRelayHub(folders, { held: tools.wait(neverAborted) });
@@ -4208,6 +4387,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       toolsOpened: false,
       usersAfterTools: false,
     };
+    const left = new Error("the docker client was left");
     const stub: TreeStub = {
       ran: [],
       result: async () => {
@@ -4251,7 +4431,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
             }),
           { cancel: { endMs: stageTierMs.step } }
         );
-        throw new Error("the docker client was left");
+        throw left;
       },
     };
     const environment = createDockerEnvironment({
@@ -4288,12 +4468,14 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
           failureOf(DockerCommandFailure, {
             code: "PROBE_CONTAINER_FAILED",
             failure: "not-confirmed-stopped",
+            cause: sameAs(left),
           }),
           failureOf(ContainerLeaseFailure, {
             code: "CREATION_UNCONFIRMED",
             cause: failureOf(DockerCommandFailure, {
               code: "CLIENT_NOT_CONFIRMED_STOPPED",
               failure: "not-confirmed-stopped",
+              cause: sameAs(left),
             }),
           }),
         ],
@@ -4359,11 +4541,23 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       toolsReached: false,
       unverified: ["tools", "proxied", "direct"],
     });
-    expect(warned.mock.calls.map(([line]) => line)).toEqual([
-      "[provider] the isolation probe's tools check failed (ECONNREFUSED)",
-      "[provider] the isolation probe's proxied check failed (TypeError)",
-      "[provider] the isolation probe's proxied check failed (no answer within 5000 ms)",
-      "[provider] the isolation probe's direct check failed (RangeError)",
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      {
+        event: "isolation.probe-check-failed",
+        fields: { probe: "tools", failure: "ECONNREFUSED" },
+      },
+      {
+        event: "isolation.probe-check-failed",
+        fields: { probe: "proxied", failure: "TypeError" },
+      },
+      {
+        event: "isolation.probe-check-failed",
+        fields: { probe: "proxied", timeoutMs: 5000 },
+      },
+      {
+        event: "isolation.probe-check-failed",
+        fields: { probe: "direct", failure: "RangeError" },
+      },
     ]);
   });
 
@@ -4846,8 +5040,11 @@ describe.skipIf(process.platform === "win32")(
         toolsReached: true,
         unverified: ["proxied"],
       });
-      expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-        "[provider] the isolation probe's proxied check failed (answered 403)",
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        {
+          event: "isolation.probe-check-failed",
+          fields: { probe: "proxied", status: 403 },
+        },
       ]);
     });
 
@@ -4872,8 +5069,11 @@ describe.skipIf(process.platform === "win32")(
         toolsReached: false,
         unverified: ["tools"],
       });
-      expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-        "[provider] the isolation probe's tools check failed (HPE_INVALID_HEADER_TOKEN)",
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        {
+          event: "isolation.probe-check-failed",
+          fields: { probe: "tools", failure: "HPE_INVALID_HEADER_TOKEN" },
+        },
       ]);
     });
 
@@ -4911,8 +5111,11 @@ describe.skipIf(process.platform === "win32")(
         expect(result.unverified).toEqual([probe]);
         expect(result.proxied).toEqual([]);
         expect(probed.dialed).toEqual([]);
-        expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-          `[provider] the isolation probe's ${probe} check failed (HPE_INVALID_CONSTANT)`,
+        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+          {
+            event: "isolation.probe-check-failed",
+            fields: { probe, failure: "HPE_INVALID_CONSTANT" },
+          },
         ]);
       }
     );
