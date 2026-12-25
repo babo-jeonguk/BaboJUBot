@@ -238,29 +238,6 @@ describe("applyAfterCommit when an effect fails", () => {
       ]);
     }
   );
-
-  it("keeps going when reporting a failure fails too", async () => {
-    const f = fakes();
-    f.release();
-    ownedSpy(owner, () => vi.spyOn(console, "error")).mockImplementation(() => {
-      throw new Error("log sink unavailable");
-    });
-    await owner.step("AFTER_COMMIT_APPLY", () =>
-      applyAfterCommit(
-        {
-          ...f.deps,
-          hub: {
-            ...f.deps.hub,
-            publish: () => {
-              throw new Error("hub down");
-            },
-          },
-        },
-        { ...everything }
-      )
-    );
-    expect(f.calls).toEqual(all.slice(1));
-  });
 });
 
 describe("completeStored", () => {

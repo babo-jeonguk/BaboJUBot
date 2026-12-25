@@ -1,4 +1,4 @@
-import { continueAfterFailure, isThenable } from "@babojubot/contracts";
+import { isThenable } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import type { AfterCommit, Stored } from "@babojubot/db";
 import type { RunDispatcher } from "./dispatcher.ts";
@@ -38,13 +38,11 @@ export async function applyAfterCommit(
       try {
         await ensureWorkspace(id);
       } catch (error) {
-        report(() =>
-          diagnostic(
-            "error",
-            "workspace.preparation-failed",
-            "an organization folder could not be prepared; the next run assembly tries again",
-            { fields: { organizationId: id }, cause: error }
-          )
+        diagnostic(
+          "error",
+          "workspace.preparation-failed",
+          "an organization folder could not be prepared; the next run assembly tries again",
+          { fields: { organizationId: id }, cause: error }
         );
       }
   if (events.length)
@@ -112,28 +110,13 @@ function bestEffort(
   effect: () => void | Promise<void>,
   onFailure: (error: unknown) => void
 ): void | Promise<void> {
-  const failed = (error: unknown) => report(() => onFailure(error));
   try {
     const pending = effect();
     if (isThenable(pending))
-      return Promise.resolve(pending).then(undefined, failed);
+      return Promise.resolve(pending).then(undefined, onFailure);
   } catch (error) {
-    failed(error);
+    onFailure(error);
   }
-}
-
-function report(write: () => void): void {
-  continueAfterFailure(
-    () => write(),
-    (error) => {
-      diagnostic(
-        "warn",
-        "after-commit.report-failed",
-        "a diagnostic could not be written",
-        { cause: error }
-      );
-    }
-  );
 }
 
 export type Outcome<T, R extends string> =
