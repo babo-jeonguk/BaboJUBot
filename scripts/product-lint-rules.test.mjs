@@ -1599,7 +1599,16 @@ test("product code makes no built-in error itself, whatever name it reaches it b
     if (!isDeepStrictEqual(found, expected))
       wrong.push(`${place}: ${what} (${JSON.stringify(found)})`);
   };
-  for (const name of ["Error", "TypeError", "RangeError", "DOMException"])
+  for (const name of [
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "ReferenceError",
+    "URIError",
+    "EvalError",
+    "DOMException",
+  ])
     for (const use of [
       (made) => `throw new ${made}("x");\n`,
       (made) => `throw ${made}("x");\n`,
