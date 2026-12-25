@@ -17,7 +17,7 @@ import { compactionTimeLimitMs, startServer } from "@babojubot/server";
 import { realClock } from "@babojubot/process";
 import { ownedUntil, pollFor } from "@babojubot/process/test-cleanup";
 import { withCheckServer } from "./live/check-server.mjs";
-import { unexpectedStatus } from "./live/live-check-failure.ts";
+import { acceptedBody, readAnswer } from "./live/live-check-failure.ts";
 import { organizationState } from "./live/organization-state.ts";
 import { matchingPids } from "./live/processes.mjs";
 import {
@@ -194,6 +194,7 @@ async function runScenes({ database, server }) {
 }
 
 async function scenes({ database, server }) {
+  /** @returns {Promise<{ status: number, body: any }>} */
   const api = async (method, route, body, signal) => {
     const response = await fetch(server.url + route, {
       method,
@@ -201,8 +202,7 @@ async function scenes({ database, server }) {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     });
-    const text = await response.text();
-    return { status: response.status, body: text ? JSON.parse(text) : null };
+    return readAnswer(`${method} ${route}`, response);
   };
   // 끊을 수 없는 로컬 일(DB·서버 호출)은 멈춘 장면에서 시작하지 않고, 끝난 뒤 멈췄으면 그 사유로 끝낸다.
   const local = async (signal, work) => {
@@ -232,25 +232,28 @@ async function scenes({ database, server }) {
     },
     stop.signal
   );
-  if (created.status >= 300) throw unexpectedStatus("organization", created);
-  const org = created.body.id;
+  const org = acceptedBody("organization", created).id;
   const runs = async (signal) =>
-    (await api("GET", `/api/organizations/${org}/runs`, undefined, signal))
-      .body;
+    acceptedBody(
+      "runs",
+      await api("GET", `/api/organizations/${org}/runs`, undefined, signal)
+    );
   const detail = async (id, signal) =>
-    (
+    acceptedBody(
+      "run",
       await api(
         "GET",
         `/api/organizations/${org}/runs/${id}`,
         undefined,
         signal
       )
-    ).body;
+    );
   const replies = async (signal) =>
-    (
+    acceptedBody(
+      "messages",
       await api("GET", `/api/organizations/${org}/messages`, undefined, signal)
-    ).body.messages
-      .filter((message) => message.author === "agent")
+    )
+      .messages.filter((message) => message.author === "agent")
       .map((message) => message.body);
   const activityTypes = (run) =>
     run.transcript
@@ -258,13 +261,15 @@ async function scenes({ database, server }) {
       .map(
         (event) => event.payload.activity.activity ?? event.payload.activity
       );
-  const say = (body, signal, delivery = "next_run") =>
+  const send = (body, signal, delivery) =>
     api(
       "POST",
       `/api/organizations/${org}/messages`,
       { body, delivery },
       signal
     );
+  const say = async (body, signal, delivery = "next_run") =>
+    acceptedBody(`message (${delivery})`, await send(body, signal, delivery));
   const finished = async (id, signal) => {
     const run = await detail(id, signal);
     return {
@@ -422,18 +427,18 @@ async function scenes({ database, server }) {
         const run = await started(previous, signal);
         const shown = await commandShown(command, run.id, signal);
         return onCommandShown(shown, async () => {
-          const sent = await say(`The word is ${word}.`, signal, "steer");
+          const sent = await send(`The word is ${word}.`, signal, "steer");
           await ended(run.id, signal);
           await drain(signal);
           const last = (await replies(signal)).at(-1) ?? "";
           return {
             ok:
               sent.status < 300 &&
-              sent.body.deliveredToRunId === run.id &&
+              sent.body?.deliveredToRunId === run.id &&
               last.includes(word),
             httpStatus: sent.status,
-            deliveredToRun: sent.body.deliveredToRunId === run.id,
-            delivery: sent.body.delivery ?? null,
+            deliveredToRun: sent.body?.deliveredToRunId === run.id,
+            delivery: sent.body?.delivery ?? null,
             tookWord: last.includes(word),
             // 시험이 정한 단어만 담기는 답장이다.
             replies: await replies(signal),

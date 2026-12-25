@@ -34,6 +34,7 @@ import {
   reportedStep,
 } from "./chaos-server.mjs";
 import { failurePart } from "./failure-parts.ts";
+import { readAnswer } from "./live-check-failure.ts";
 import { endCommands } from "./processes.mjs";
 import { SceneDeadlineFailure } from "./provider-scenes.mjs";
 import {
@@ -269,6 +270,7 @@ async function runScene({
     get liveId() {
       return server.info.liveProviderId;
     },
+    /** @returns {Promise<{ status: number, body: any }>} */
     api: async (method, route, body, stop = sceneSignal) => {
       const response = await fetch(server.info.url + route, {
         method,
@@ -276,8 +278,7 @@ async function runScene({
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.any([sceneSignal, stop]),
       });
-      const text = await response.text();
-      return { status: response.status, body: text ? JSON.parse(text) : null };
+      return readAnswer(`${method} ${route}`, response);
     },
     /** 장면 본문과 함께 돌리는 일을 맡긴다. 일은 장면 신호를 따라야 하고(그 끝의 상한은 장면 시한), 맡긴 일의 실패는 목록으로 모아 본문이 끝난 뒤 장면 실패에 더하며, 본문이 어떻게 끝나든 정리 전에 그 끝을 기다린다. */
     alongside: (work) => {

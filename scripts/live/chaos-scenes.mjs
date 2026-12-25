@@ -12,7 +12,11 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { limits, maxOverlap } from "./chaos-budget.mjs";
-import { unexpectedStatus } from "./live-check-failure.ts";
+import {
+  acceptedBody,
+  readAnswer,
+  unexpectedStatus,
+} from "./live-check-failure.ts";
 import { organizationState } from "./organization-state.ts";
 import { lookEvidence, lookOnce, matchingPids } from "./processes.mjs";
 
@@ -273,16 +277,36 @@ export const busyPids = (marker) =>
   matchingPids(`busy\\.mjs [0-9]+ ${marker}$`);
 
 const runsOf = async (ctx, org) =>
-  (await ctx.api("GET", `/api/organizations/${org.id}/runs`)).body;
+  acceptedBody(
+    "runs",
+    await ctx.api("GET", `/api/organizations/${org.id}/runs`)
+  );
 const runOf = async (ctx, org, id) =>
-  (await ctx.api("GET", `/api/organizations/${org.id}/runs/${id}`)).body;
+  acceptedBody(
+    "run",
+    await ctx.api("GET", `/api/organizations/${org.id}/runs/${id}`)
+  );
 const eventsOf = async (ctx, org) =>
-  (await ctx.api("GET", `/api/organizations/${org.id}/events`)).body;
+  acceptedBody(
+    "events",
+    await ctx.api("GET", `/api/organizations/${org.id}/events`)
+  );
+/** 돌던 실행을 끝낸다. 도는 실행이 없어도 서버는 받아들인다. */
+const interruptLead = async (ctx, org) =>
+  acceptedBody(
+    "interrupt",
+    await ctx.api(
+      "POST",
+      `/api/organizations/${org.id}/agents/${org.leadId}/interrupt`,
+      {}
+    )
+  );
 /** 본문(에이전트 답장 포함)은 모두 비밀값으로 등록해 증거에 섞이면 가린다. */
 async function messagesOf(ctx, org) {
-  const { messages } = (
+  const { messages } = acceptedBody(
+    "messages",
     await ctx.api("GET", `/api/organizations/${org.id}/messages`)
-  ).body;
+  );
   for (const m of messages) ctx.secrets.add(m.body);
   return messages;
 }
@@ -296,8 +320,7 @@ async function say(ctx, org, body, delivery = "next_run", stop) {
     { body, delivery },
     stop
   );
-  if (sent.status >= 300) throw unexpectedStatus(`message (${delivery})`, sent);
-  return sent.body;
+  return acceptedBody(`message (${delivery})`, sent);
 }
 
 function tokenOf(ctx, runId) {
@@ -315,6 +338,7 @@ function tokenOf(ctx, runId) {
   return token;
 }
 
+/** @returns {Promise<{ status: number, body: any }>} */
 async function tool(ctx, token, method, route, body, key) {
   const response = await fetch(`${ctx.server.info.url}/api/tools${route}`, {
     method,
@@ -326,8 +350,7 @@ async function tool(ctx, token, method, route, body, key) {
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: ctx.signal,
   });
-  const text = await response.text();
-  return { status: response.status, body: text ? JSON.parse(text) : null };
+  return readAnswer(`${method} /api/tools${route}`, response);
 }
 
 async function setupOrg(ctx, name) {
@@ -343,16 +366,20 @@ async function setupOrg(ctx, name) {
     leadId: created.body.agents.find((a) => a.role === "lead").id,
   };
   await settled(ctx, org);
-  const lead = (
+  const lead = acceptedBody(
+    "lead",
     await ctx.api("GET", `/api/organizations/${org.id}/agents/${org.leadId}`)
-  ).body;
-  await ctx.api(
-    "PUT",
-    `/api/organizations/${org.id}/agents/${org.leadId}/heartbeat`,
-    {
-      enabled: false,
-      intervalMinutes: lead.heartbeat.intervalMinutes,
-    }
+  );
+  acceptedBody(
+    "heartbeat",
+    await ctx.api(
+      "PUT",
+      `/api/organizations/${org.id}/agents/${org.leadId}/heartbeat`,
+      {
+        enabled: false,
+        intervalMinutes: lead.heartbeat.intervalMinutes,
+      }
+    )
   );
   const switched = await ctx.api(
     "PUT",
@@ -609,11 +636,7 @@ async function restartScene(ctx) {
   // 멈추기 전에 새 실행이 실행기에 닿을 때까지 기다린다. 그래야 이 장면의 실제 실행 수가 정해진다.
   await reachedProvider(ctx, next.id);
   // 다시 대기한 깨우기를 받은 실행은 확인했으니 긴 명령을 기다리지 않고 끝낸다.
-  await ctx.api(
-    "POST",
-    `/api/organizations/${org.id}/agents/${org.leadId}/interrupt`,
-    {}
-  );
+  await interruptLead(ctx, org);
   await settled(ctx, org);
   const events = await eventsOf(ctx, org);
   const judged = judgeRestart({
@@ -733,11 +756,7 @@ async function idempotencyScene(ctx) {
     input,
     key
   );
-  await ctx.api(
-    "POST",
-    `/api/organizations/${org.id}/agents/${org.leadId}/interrupt`,
-    {}
-  );
+  await interruptLead(ctx, org);
   await settled(ctx, org);
   const source = fakeOr(ctx);
   const conflict = (r) =>
@@ -1306,11 +1325,7 @@ async function steerKillScene(ctx) {
         reason: "남은 예산 부족",
       }),
     ];
-  await ctx.api(
-    "POST",
-    `/api/organizations/${org.id}/agents/${org.leadId}/interrupt`,
-    {}
-  );
+  await interruptLead(ctx, org);
   await settled(ctx, org);
   return { checks, observations };
 }

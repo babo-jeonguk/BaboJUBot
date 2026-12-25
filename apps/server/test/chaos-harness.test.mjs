@@ -1,6 +1,7 @@
 // 실모델 장애 검사(scripts/chaos-live.mjs)의 자동 검사. 실제 모델은 부르지 않는다.
 // 예산 제한, 결과 판정, 증거 검사, 그리고 가짜 연결·임시 홈·임시 DB로 강제 종료·시간 초과·중단 뒤 정리를 본다.
 import { spawn } from "node:child_process";
+import http from "node:http";
 import { readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -45,6 +46,7 @@ import { acquireLifelines } from "@babojubot/process/lifelines";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { entryState, manualClock } from "@babojubot/process/test-support";
 import {
+  acquireListener,
   lifelineHolder,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
@@ -1347,6 +1349,72 @@ describe("chaos harness on a fake connection", () => {
   });
 
   // 판정 창(`ms`)이 지나면 제품이 지켜야 할 일은 실패, 전제는 미실행이다. 장면 둘을 한 시험에서 차례로 돌리면 러너가 두 장면 몫이라 나눈다.
+  it("keeps the status and none of the text of an answer that is not JSON", async () => {
+    const listener = await acquireListener(
+      owner,
+      () =>
+        http.createServer((request, response) => {
+          response.writeHead(Number(request.url?.split("/")[1]));
+          response.end("PRIVATE");
+        }),
+      { port: 0, host: "127.0.0.1" },
+      "the server answering text"
+    );
+    const address = listener.address();
+    if (address === null || typeof address === "string")
+      throw new Error("the server has no port");
+    const answered = (id, status, ask) => ({
+      id,
+      title: "글로 온 답",
+      minLiveRuns: 0,
+      database: "ephemeral",
+      async run(ctx) {
+        ctx.server.info.url = `http://127.0.0.1:${address.port}/${status}`;
+        await ask(ctx);
+      },
+    });
+    const { summary } = await ranChaos({
+      launch: { ...launchAll, scenes: ["a", "b", "c"] },
+      connection: "fake-live",
+      scenes: [
+        answered("a", 500, (ctx) => sceneTools.setupOrg(ctx, "Chaos text")),
+        answered("b", 201, (ctx) => sceneTools.setupOrg(ctx, "Chaos text")),
+        answered("c", 500, (ctx) => sceneTools.runsOf(ctx, { id: "org" })),
+      ],
+    });
+    expect(summary.scenes.map((s) => [s.code, s.failures])).toEqual([
+      [
+        "SCENE_ERROR",
+        [
+          {
+            code: "UNEXPECTED_STATUS",
+            detail: { request: "organization", status: 500, error: null },
+          },
+        ],
+      ],
+      [
+        "SCENE_ERROR",
+        [
+          {
+            code: "ANSWER_UNREADABLE",
+            cause: "SyntaxError",
+            detail: { request: "POST /api/organizations", status: 201 },
+          },
+        ],
+      ],
+      [
+        "SCENE_ERROR",
+        [
+          {
+            code: "UNEXPECTED_STATUS",
+            detail: { request: "runs", status: 500, error: null },
+          },
+        ],
+      ],
+    ]);
+    expect(JSON.stringify(summary)).not.toContain("PRIVATE");
+  });
+
   it("reports a product invariant that times out as failed", async () => {
     const { summary } = await ranChaos({
       launch: { ...launchAll, scenes: ["a"] },

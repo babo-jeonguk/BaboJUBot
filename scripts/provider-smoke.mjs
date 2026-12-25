@@ -11,7 +11,6 @@ import {
 import {
   conversationPageSchema,
   organizationDetailSchema,
-  orIfUnreadable,
   runDetailSchema,
   runSummaryListSchema,
 } from "@babojubot/contracts";
@@ -20,7 +19,8 @@ import { startServer } from "@babojubot/server";
 import { withCheckServer } from "./live/check-server.mjs";
 import {
   LiveCheckFailure,
-  unexpectedStatus,
+  acceptedBody,
+  readAnswer,
 } from "./live/live-check-failure.ts";
 import { afterOutput } from "./exit-after-output.ts";
 const [provider, consent] = process.argv.slice(2);
@@ -112,44 +112,43 @@ async function smoke({ server }) {
   }
 }
 
+const readMs = 10_000;
+
 async function check(server) {
-  const created = await fetch(server.url + "/api/organizations", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      name: "Provider smoke",
-      goal: "Call get_run_context and reply OK once.",
-      completionCriteria: "One context tool call and one short owner reply.",
-      lead: { provider: connection.id, model },
-    }),
-  });
-  if (!created.ok) {
-    const text = await created.text();
-    throw unexpectedStatus("organization", {
-      status: created.status,
-      body: orIfUnreadable(() => JSON.parse(text), null),
-    });
-  }
-  const organization = organizationDetailSchema.parse(await created.json());
-  await server.drain();
-  const runs = runSummaryListSchema.parse(
-    await (
-      await fetch(`${server.url}/api/organizations/${organization.id}/runs`)
-    ).json()
+  /** @param {string} what @param {string} route @param {RequestInit} init */
+  const ask = async (what, route, init) => {
+    const response = await fetch(server.url + route, init);
+    return acceptedBody(
+      what,
+      await readAnswer(`${init.method ?? "GET"} ${route}`, response)
+    );
+  };
+  // 실행이 60초에서 멈춰도 그 결과는 읽어 낸다. 그래서 읽기의 상한은 실행의 신호와 따로다.
+  const read = (what, route) =>
+    ask(what, route, { signal: AbortSignal.timeout(readMs) });
+  const organization = organizationDetailSchema.parse(
+    await ask("organization", "/api/organizations", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Provider smoke",
+        goal: "Call get_run_context and reply OK once.",
+        completionCriteria: "One context tool call and one short owner reply.",
+        lead: { provider: connection.id, model },
+      }),
+      signal: controller.signal,
+    })
   );
+  const base = `/api/organizations/${organization.id}`;
+  await server.drain();
+  const runs = runSummaryListSchema.parse(await read("runs", `${base}/runs`));
   const conversation = conversationPageSchema.parse(
-    await (
-      await fetch(`${server.url}/api/organizations/${organization.id}/messages`)
-    ).json()
+    await read("messages", `${base}/messages`)
   );
   const run = runs[0];
   if (!run) throw new LiveCheckFailure({ code: "NO_RUN" });
   const detail = runDetailSchema.parse(
-    await (
-      await fetch(
-        `${server.url}/api/organizations/${organization.id}/runs/${run.id}`
-      )
-    ).json()
+    await read("run", `${base}/runs/${run.id}`)
   );
   const reply = conversation.messages.some(
     (message) => message.author === "agent" && message.body.trim() === "OK"

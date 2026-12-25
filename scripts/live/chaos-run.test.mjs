@@ -22,7 +22,12 @@ import { limits } from "./chaos-budget.mjs";
 import { busyScript, ProductInvariantBroken, NotRun } from "./chaos-scenes.mjs";
 import { ChaosServerFailure, removeEndedFolder } from "./chaos-server.mjs";
 import { failurePart } from "./failure-parts.ts";
-import { LiveCheckFailure, unexpectedStatus } from "./live-check-failure.ts";
+import {
+  acceptedBody,
+  LiveCheckFailure,
+  readAnswer,
+  unexpectedStatus,
+} from "./live-check-failure.ts";
 
 // 준비가 실패하면 그 준비가 시작한 폴더 지우기의 진짜 끝까지 기다린다: 소유자는 그 끝을 본 뒤에야 바깥 폴더를 지운다.
 // 지우기의 늦은 실패와 준비의 원래 실패는 함께 낸다(하나뿐이면 그 실패 그대로).
@@ -616,6 +621,55 @@ ownedTest(
     assert.deepEqual(failurePart(new LiveCheckFailure({ code: "NO_RUN" })), {
       code: "NO_RUN",
       detail: {},
+    });
+  }
+);
+
+ownedTest(
+  "reads a response without losing its status or repeating its text",
+  "quick",
+  async () => {
+    const read = (body, status) =>
+      readAnswer("GET /runs", new Response(body, { status }));
+    assert.deepEqual(await read('{"id":1}', 201), {
+      status: 201,
+      body: { id: 1 },
+    });
+    assert.deepEqual(await read("", 200), { status: 200, body: null });
+    assert.deepEqual(await read('{"error":{"code":"busy"}}', 409), {
+      status: 409,
+      body: { error: { code: "busy" } },
+    });
+    assert.deepEqual(await read("PRIVATE", 500), { status: 500, body: null });
+    const state = {
+      userStopped: false,
+      sceneTimedOut: false,
+      wholeRunCap: false,
+    };
+    const unread = await read("PRIVATE", 200).then(
+      () => assert.fail("text that is not JSON was read"),
+      (error) => error
+    );
+    assert.ok(unread instanceof LiveCheckFailure);
+    assert.ok(unread.cause instanceof SyntaxError);
+    const unreadScene = sceneFailure(unread, state);
+    assert.deepEqual(unreadScene.failures, [
+      {
+        code: "ANSWER_UNREADABLE",
+        cause: "SyntaxError",
+        detail: { request: "GET /runs", status: 200 },
+      },
+    ]);
+    assert.ok(!unreadScene.reason.includes("PRIVATE"), unreadScene.reason);
+    assert.deepEqual(acceptedBody("runs", { status: 200, body: [1] }), [1]);
+    assert.throws(() => acceptedBody("runs", { status: 500, body: null }), {
+      code: "UNEXPECTED_STATUS",
+      detail: {
+        code: "UNEXPECTED_STATUS",
+        request: "runs",
+        status: 500,
+        error: null,
+      },
     });
   }
 );
