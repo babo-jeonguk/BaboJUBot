@@ -685,6 +685,12 @@ export default defineConfig([
     },
   },
   {
+    // 진단 줄은 모두 이 입구로 나간다.
+    files: productFiles,
+    ignores: [...testFiles, "packages/contracts/src/diagnostic.ts"],
+    rules: { "no-console": "error" },
+  },
+  {
     // 확인한 대상 그대로 여는 방식은 @babojubot/files가 정하는 곳이라 범위에서 뺀다.
     files: productFiles,
     ignores: [...testFiles, "packages/files/src/**"],
