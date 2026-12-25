@@ -152,7 +152,12 @@ export function OrganizationScreen({ section: fixed }: { section?: string }) {
   if (section === "chat" && lead)
     return (
       <Page width={width} fill>
-        <LeadChat orgId={orgId} lead={lead} conversationId={conversationId} />
+        <LeadChat
+          orgId={orgId}
+          lead={lead}
+          stage={org.data.stage}
+          conversationId={conversationId}
+        />
       </Page>
     );
   if (section === "activity")

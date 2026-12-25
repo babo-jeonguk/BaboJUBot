@@ -35,7 +35,6 @@ import {
   useProviderSettings,
   useConversations,
   useMarkConversationRead,
-  useOrganization,
   useQueuedMessageCommand,
   useQueuedMessages,
   useSendMessage,
@@ -77,15 +76,16 @@ const chatPath = (orgId: string, conversation?: ConversationSummary | "new") =>
 export function LeadChat({
   orgId,
   lead,
+  stage,
   conversationId,
 }: {
   orgId: string;
   lead: Agent;
+  stage: LifecycleStage;
   conversationId?: string;
 }) {
   const conversations = useConversations(orgId);
-  const stage = useOrganization(orgId).data?.stage;
-  const closed = stage !== undefined && isClosedStage(stage);
+  const closed = isClosedStage(stage);
   const drafting = conversationId === newConversationSlug;
   const current = drafting
     ? undefined
@@ -140,12 +140,13 @@ export function LeadChat({
           onOpenList={() => setSheet(true)}
         />
         {drafting ? (
-          <DraftThread key="new" orgId={orgId} lead={lead} />
+          <DraftThread key="new" orgId={orgId} lead={lead} stage={stage} />
         ) : (
           <Thread
             key={conversationId ?? "default"}
             orgId={orgId}
             lead={lead}
+            stage={stage}
             conversationId={conversationId}
             summary={current}
           />
@@ -390,11 +391,13 @@ function usePageVisible() {
 function Thread({
   orgId,
   lead,
+  stage,
   conversationId,
   summary,
 }: {
   orgId: string;
   lead: Agent;
+  stage: LifecycleStage;
   conversationId: string | undefined;
   summary: ConversationSummary | undefined;
 }) {
@@ -470,6 +473,7 @@ function Thread({
       <Composer
         orgId={orgId}
         lead={lead}
+        stage={stage}
         send={send}
         conversationId={conversationId}
         queued={queued}
@@ -766,7 +770,15 @@ function Transcript({
   );
 }
 
-function DraftThread({ orgId, lead }: { orgId: string; lead: Agent }) {
+function DraftThread({
+  orgId,
+  lead,
+  stage,
+}: {
+  orgId: string;
+  lead: Agent;
+  stage: LifecycleStage;
+}) {
   const navigate = useNavigate();
   const start = useStartConversation(orgId, ({ conversation }) =>
     navigate(`/orgs/${orgId}/chat/${conversation.id}`, { replace: true })
@@ -777,6 +789,7 @@ function DraftThread({ orgId, lead }: { orgId: string; lead: Agent }) {
       <Composer
         orgId={orgId}
         lead={lead}
+        stage={stage}
         autoFocus
         send={{
           isPending: start.isPending,
@@ -909,6 +922,7 @@ type OwnerMessageSender = {
 function Composer({
   orgId,
   lead,
+  stage,
   send,
   conversationId,
   queued = [],
@@ -916,6 +930,7 @@ function Composer({
 }: {
   orgId: string;
   lead: Agent;
+  stage: LifecycleStage;
   send: OwnerMessageSender;
   conversationId?: string;
   queued?: ConversationMessage[];
@@ -923,21 +938,19 @@ function Composer({
 }) {
   const [text, setText] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
-  const stage = useOrganization(orgId).data?.stage;
   const agent = useAgent(orgId, lead.id).data;
   const stop = useControlAgent(orgId, lead.id);
   const providers = useProviderSettings().data?.providers;
   const queuedCount = Math.max(agent?.queuedMessageCount ?? 0, queued.length);
-  // 조직을 아직 읽지 못했으면 끝나지 않은 조직으로 본다.
   const { heldBy, actions } = ownerActions({
-    stage: stage ?? "researching",
+    stage,
     leadPaused: agent?.paused ?? false,
     run: leadRunState(agent),
     queuedCount,
     runSteerable: runSteerable(agent, providers),
   });
   const held = heldBy && heldLabel[heldBy];
-  const closed = stage !== undefined && isClosedStage(stage);
+  const closed = isClosedStage(stage);
   const full = actions.send.refusal === "queue_full";
   const typed = text.trim() !== "";
   const busy = send.isPending || stop.isPending;
@@ -994,7 +1007,7 @@ function Composer({
     );
     input.current?.focus();
   };
-  const closedStatus = closed ? closedLabel[stage!] : undefined;
+  const closedStatus = closed ? closedLabel[stage] : undefined;
   return (
     <form
       className="shrink-0 pt-3"
