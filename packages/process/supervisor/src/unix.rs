@@ -578,7 +578,7 @@ fn signal_orphans(reach: &impl Reach, signal: libc::c_int) -> Result<(), Vec<Sto
 
 /// During the last wait SIGKILL goes again to what is outside the group, so it reaches orphans taken in meanwhile
 /// (a program's children are taken in when it ends); a group being killed cannot grow.
-fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration, settle: Duration) -> StopResult {
+fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult {
     let mut failures: attempt::Failures<StopFailure> = attempt::Failures::default();
     let look = || living(reach);
     let mut left = attempt::wait_until_empty(Duration::ZERO, look, || Ok(()), &mut failures);
@@ -601,7 +601,7 @@ fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration, settle: Durati
         );
     }
     match left {
-        attempt::Left::Nothing => settle_unverified(reach, failures, settle),
+        attempt::Left::Nothing => settle_unverified(reach, failures),
         attempt::Left::Some(left) => Err(Leftover {
             cause: Cause::TreeNotEnded(left.named(reach)),
             failures: failures.into_vec(),
@@ -610,13 +610,13 @@ fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration, settle: Durati
     }
 }
 
-/// An unverified program is rechecked for `limit`: short-lived ones that hide their environment (`ssh`) come and go.
+/// Unverified programs are looked at again for a while: any program hides its environment for a moment as it starts or ends,
+/// and short-lived ones that always hide it (`ssh`) come and go.
 fn settle_unverified(
     reach: &impl Reach,
     mut failures: attempt::Failures<StopFailure>,
-    limit: Duration,
 ) -> StopResult {
-    let deadline = std::time::Instant::now() + limit;
+    let deadline = std::time::Instant::now() + protocol::DEFAULT_GRACE;
     loop {
         let found = match reach.marked() {
             Ok(found) => found,
@@ -681,7 +681,7 @@ impl Tree for Leader {
     }
 
     fn stop(&mut self, grace: Duration) -> (Option<Exit>, StopResult) {
-        let ended = match end_tree(self, grace, protocol::END_LIMIT, protocol::DEFAULT_GRACE) {
+        let ended = match end_tree(self, grace, protocol::END_LIMIT) {
             Ok(ended) => ended,
             Err(left) => {
                 // The program stays unreaped so its ids stay taken.
@@ -1022,7 +1022,6 @@ impl Recorded for marked::Held {
 }
 
 /// The recorded supervisor comes first: while it runs, it ends its tree with means this one does not have (Linux: the programs it took in).
-/// The answer does not wait for unchecked programs to go: the server waits for it to start, and looks again later.
 fn end_left(clean: protocol::Clean) -> StopResult {
     let (pid, start) = clean.recorded;
     let held = marked::hold(pid, start).map_err(|why| Leftover::uncounted(why, Vec::new()))?;
@@ -1036,13 +1035,12 @@ fn end_left(clean: protocol::Clean) -> StopResult {
             since: start,
         })),
     };
-    let result = end_tree(
-        &stray,
-        protocol::DEFAULT_GRACE,
-        protocol::END_LIMIT,
-        Duration::ZERO,
-    );
-    after_failures(result, ended.failures)
+    after_failures(end_unled(&stray), ended.failures)
+}
+
+/// Ends what a run without its supervisor left.
+fn end_unled(reach: &impl Reach) -> StopResult {
+    end_tree(reach, protocol::DEFAULT_GRACE, protocol::END_LIMIT)
 }
 
 pub fn run() -> i32 {
@@ -1201,13 +1199,12 @@ mod control_tests {
 
 #[cfg(test)]
 mod stop_tests {
-    use super::{Reach, end_tree};
+    use super::{Reach, end_tree, end_unled};
     use crate::leftover::{
         Cause, Ended, LeftProgram, Leftover, OsFailure, Place, ProgramsLeft, StopFailure,
         StopResult, end_messages,
     };
     use crate::marked::{Found, Holder};
-    use crate::protocol;
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
     use std::time::Duration;
@@ -1397,12 +1394,7 @@ mod stop_tests {
     }
 
     fn stop(tree: &Fake) -> StopResult {
-        end_tree(
-            tree,
-            Duration::ZERO,
-            Duration::from_millis(200),
-            protocol::DEFAULT_GRACE,
-        )
+        end_tree(tree, Duration::ZERO, Duration::from_millis(200))
     }
 
     #[test]
@@ -1563,6 +1555,15 @@ mod stop_tests {
         tree.unverified_for.set(6);
         assert_eq!(stop(&tree), Ok(Ended::default()));
         assert!(tree.sent.borrow().iter().all(|&(target, _)| target != 41));
+    }
+
+    #[test]
+    fn a_program_that_could_be_checked_only_later_does_not_keep_a_left_run_from_being_told_ended() {
+        let mut tree = Fake::new(0, &[], &[]);
+        tree.unverified = vec![41];
+        tree.unverified_for.set(6);
+        assert_eq!(end_unled(&tree), Ok(Ended::default()));
+        assert!(tree.sent.borrow().is_empty());
     }
 
     /// A dying program shows no environment, so only this hold keeps a later look from answering that nothing is left.

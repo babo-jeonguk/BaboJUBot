@@ -102,13 +102,7 @@ function groupMembers(group: number) {
         const fields = statFields(readFileSync(`/proc/${pid}/stat`, "utf8"));
         return Number(fields[2]) === group && statRuns(fields) ? [pid] : [];
       } catch (e) {
-        if (
-          (e as NodeJS.ErrnoException).code === "ENOENT" ||
-          (e as NodeJS.ErrnoException).code === "ESRCH" ||
-          (e as NodeJS.ErrnoException).code === "EACCES" ||
-          (e as NodeJS.ErrnoException).code === "EPERM"
-        )
-          return [];
+        if (hasErrorCode("ENOENT", "ESRCH", "EACCES", "EPERM")(e)) return [];
         throw e;
       }
     });
@@ -121,7 +115,7 @@ function groupAlive(group: number) {
     process.kill(-group, 0);
     return true;
   } catch (e) {
-    return (e as NodeJS.ErrnoException).code !== "ESRCH";
+    return !hasErrorCode("ESRCH")(e);
   }
 }
 

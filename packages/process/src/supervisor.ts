@@ -126,7 +126,7 @@ export function supervisorUnavailable() {
 export const supervisorBoot = () =>
   supervisor?.ok ? supervisor.boot : undefined;
 
-/** 가장 긴 길: 기록된 실행기의 끝(제 상한을 넘기면 끝낸 뒤 다시) → 표식을 가진 프로그램의 끄기. */
+/** 가장 긴 길: 기록된 실행기의 끝(제 상한을 넘기면 끝낸 뒤 다시) → 표식을 가진 프로그램의 끄기(확인할 수 없는 것의 다시 보기까지). */
 export const cleanupAnswerMs =
   supervisorOwnEndMs + endLimitMs + stopGraceMs + supervisorStopLimitMs;
 
