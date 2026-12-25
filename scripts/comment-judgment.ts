@@ -34,6 +34,11 @@ export function workHistoryIn(repository: string): (text: string) => boolean {
   return (text: string) => historyMarker.test(text) || own.test(text);
 }
 
+export class RepositoryUnnamed extends Error {
+  override readonly name = "RepositoryUnnamed";
+  readonly code = "REPOSITORY_UNNAMED";
+}
+
 export function githubRepository(repository: unknown): string {
   const url =
     typeof repository === "object" && repository !== null && "url" in repository
@@ -44,7 +49,7 @@ export function githubRepository(repository: unknown): string {
       ? /^git\+https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)\.git$/u.exec(url)?.[1]
       : undefined;
   if (name === undefined)
-    throw new Error(
+    throw new RepositoryUnnamed(
       "package.json repository must be { url: git+https://github.com/<owner>/<repo>.git }"
     );
   return name;
