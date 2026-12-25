@@ -11,22 +11,26 @@ type FieldValue =
   | { readonly [key: string]: FieldValue };
 
 type IsUnion<T, U = T> = T extends U ? ([U] extends [T] ? false : true) : never;
-/** 글자 그대로의 글 하나만 남기고, 값을 끼워 넣은 글과 `string`은 `never`로 거절한다. */
+/** 글자 그대로의 한 줄짜리 글 하나만 남기고, 값을 끼워 넣은 글·여럿 가운데 하나인 글·`string`은 `never`로 거절한다. */
 type FixedText<T extends string> = string extends T
   ? never
   : Record<never, never> extends Record<T, 1>
     ? never
     : IsUnion<T> extends true
       ? never
-      : T;
-/** `묶음.사건` 모양의 이름. */
-type EventName<T extends string> = T extends `${infer Group}.${infer Event}`
-  ? Group extends ""
-    ? never
-    : Event extends "" | `${string}.${string}`
+      : T extends `${string}${"\n" | "\r"}${string}`
+        ? never
+        : T;
+/** `묶음.사건` 모양의 이름 하나. 갈래마다 보기 전에 하나인지부터 본다. */
+type EventName<T extends string> = [FixedText<T>] extends [never]
+  ? never
+  : T extends `${infer Group}.${infer Event}`
+    ? Group extends ""
       ? never
-      : FixedText<T>
-  : never;
+      : Event extends "" | `${string}.${string}`
+        ? never
+        : T
+    : never;
 
 /**
  * 제품의 진단 줄은 모두 여기서 나간다: `[묶음.사건] 글 {필드} (원인 code)`, 한 줄에 인자 하나.
