@@ -11,17 +11,20 @@ type FieldValue =
   | { readonly [key: string]: FieldValue };
 
 type IsUnion<T, U = T> = T extends U ? ([U] extends [T] ? false : true) : never;
-/** 글자 그대로의 한 줄짜리 글 하나만 남기고, 값을 끼워 넣은 글·여럿 가운데 하나인 글·`string`은 `never`로 거절한다. */
+/**
+ * 글자 그대로의 한 줄짜리 글 하나만 남기고, 값을 끼워 넣은 글·여럿 가운데 하나인 글·`string`은 `never`로 거절한다.
+ * 필드로 읽히는 중괄호와 원인으로 읽히는 끝의 괄호도 거절한다.
+ */
 type FixedText<T extends string> = string extends T
   ? never
   : Record<never, never> extends Record<T, 1>
     ? never
     : IsUnion<T> extends true
       ? never
-      : T extends `${string}${"\n" | "\r"}${string}`
+      : T extends `${string}${"\n" | "\r" | "{" | "}"}${string}` | `${string})`
         ? never
         : T;
-/** `묶음.사건` 모양의 이름 하나. 갈래마다 보기 전에 하나인지부터 본다. */
+/** 공백과 대괄호가 없는 `묶음.사건` 모양의 이름 하나. 갈래마다 보기 전에 하나인지부터 본다. */
 type EventName<T extends string> = [FixedText<T>] extends [never]
   ? never
   : T extends `${infer Group}.${infer Event}`
@@ -29,7 +32,9 @@ type EventName<T extends string> = [FixedText<T>] extends [never]
       ? never
       : Event extends "" | `${string}.${string}`
         ? never
-        : T
+        : T extends `${string}${" " | "\t" | "[" | "]"}${string}`
+          ? never
+          : T
     : never;
 
 /**

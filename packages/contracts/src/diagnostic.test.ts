@@ -80,6 +80,16 @@ it("refuses text that holds a value, a free event name and an error as a field",
     diagnostic("warn", "a.b", "it failed\nand more");
     // @ts-expect-error 줄을 나누는 다른 글자(CR)도 타입 검사에서 거부된다.
     diagnostic("warn", "a.b", "it failed\rand more");
+    // @ts-expect-error 원인의 code처럼 읽히는, 괄호로 끝나는 글은 타입 검사에서 거부된다.
+    diagnostic("warn", "a.b", "it failed (EACCES)");
+    // @ts-expect-error 필드처럼 읽히는 중괄호가 든 글은 타입 검사에서 거부된다.
+    diagnostic("warn", "a.b", "it failed {now}");
+    // @ts-expect-error 공백이 든 사건 이름은 타입 검사에서 거부된다.
+    diagnostic("warn", "a.b c", "it failed");
+    // @ts-expect-error 대괄호가 든 사건 이름은 타입 검사에서 거부된다.
+    diagnostic("warn", "a.b]", "it failed");
+    // 글 가운데의 괄호는 원인으로 읽히지 않는다.
+    diagnostic("warn", "a.b", "it failed (as before) and is kept");
     // @ts-expect-error 묶음이 없는 사건 이름은 타입 검사에서 거부된다.
     diagnostic("warn", "failed", "it failed");
     // @ts-expect-error 오류는 필드가 아니라 원인으로 넘긴다.
