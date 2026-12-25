@@ -8,11 +8,7 @@ import { afterOutput } from "./exit-after-output.ts";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixtures = path.join(root, "scripts/fixtures/test-exit-code");
 const failingTest = ["run", "--dir", fixtures, "--globals"];
-const brokenSetup = [
-  "run",
-  "--config",
-  path.join(fixtures, "broken-setup.config.mjs"),
-];
+const withConfig = (name) => ["run", "--config", path.join(fixtures, name)];
 // 일부러 실패시키는 실행은 CI의 시험 묶음이 아니다. 보고 폴더(BABOJUBOT_TEST_REPORTS)를 물려주면 같은 설정을 쓰는 이 실행이
 // 그 패키지의 시험 보고서(db·server)를 덮어 scripts/check-test-reports.mjs가 이 실패를 묶음의 결과로 읽는다. 보고서 필수 표시
 // (BABOJUBOT_REQUIRE_TEST_REPORTS)도 물려주지 않는다: 묶음 판정 밖의 이 실행은 보고서를 남기지 않고 실패 종료 코드만 본다.
@@ -37,8 +33,14 @@ const cases = [
   {
     name: "시험용 DB 시작 실패",
     workspace: "packages/db",
-    args: brokenSetup,
+    args: withConfig("broken-setup.config.mjs"),
     expected: /test database failed to start/,
+  },
+  {
+    name: "닫기 시한 초과",
+    workspace: "packages/db",
+    args: withConfig("left-open.config.ts"),
+    expected: /Tests\s+1 passed \(1\)[^]*close timed out/,
   },
 ];
 
