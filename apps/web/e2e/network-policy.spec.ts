@@ -1,6 +1,23 @@
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { goalInput, readState } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
+import { heldRoutes, routeWork } from "./support/route-work.ts";
+
+const allowed = { host: "api.example.com", port: 443 };
+
+/** 허용한 곳이 하나 있는 조직. */
+async function withAllowed(page: Page, name: string) {
+  const created = await page.request.post("/api/organizations", {
+    data: { name, ...goalInput },
+  });
+  const { id } = (await created.json()) as { id: string };
+  const policy = `/api/organizations/${id}/network-policy`;
+  const put = await page.request.put(policy, {
+    data: { destinations: [allowed] },
+  });
+  expect(put.ok()).toBe(true);
+  return { settings: `/orgs/${id}/settings`, policy };
+}
 
 test("the owner adds and removes an allowed destination in settings, and a vague name is not saved", async ({
   page,
@@ -56,4 +73,64 @@ test("the owner adds and removes an allowed destination in settings, and a vague
   expect(
     events.filter((e) => e.type === "organization.network_policy_changed")
   ).toHaveLength(3);
+});
+
+// 저장은 목록 전체를 바꾼다. 읽지 못한 목록을 빈 목록으로 보고 더하면 이미 허용한 곳이 사라진다.
+test("a list that has not come yet is neither called empty nor open to changes", async ({
+  page,
+  owner,
+}) => {
+  const org = await withAllowed(page, "허용 목록 읽는 중 E2E 조직");
+  const held = heldRoutes(owner, page, "the held allow list");
+  await page.route(`**${org.policy}`, async (route) => {
+    await held.released();
+    await route.continue();
+  });
+
+  await page.goto(org.settings);
+  const section = page.getByRole("region", { name: "외부 연결 허용 목록" });
+  await expect(section.getByText("불러오는 중…")).toBeVisible();
+  await expect(section.getByRole("button", { name: "추가" })).toHaveCount(0);
+
+  await held.end();
+  await expect(section.getByText("api.example.com:443")).toBeVisible();
+  await expect(section.getByRole("button", { name: "추가" })).toBeEnabled();
+});
+
+test("a list that could not be read says so, and opens to changes once it is read", async ({
+  page,
+  owner,
+}) => {
+  const org = await withAllowed(page, "허용 목록 읽기 실패 E2E 조직");
+  const broken = { on: true };
+  const routes = routeWork(owner, page, "the unreadable allow list");
+  await page.route(
+    `**${org.policy}`,
+    routes.handler((route) =>
+      broken.on
+        ? route.fulfill({ status: 500, json: { error: { code: "internal" } } })
+        : route.continue()
+    )
+  );
+
+  await page.goto(org.settings);
+  const section = page.getByRole("region", { name: "외부 연결 허용 목록" });
+  const alert = section.getByRole("alert");
+  await expect(alert).toContainText(
+    "외부 연결 허용 목록을 불러오지 못했습니다"
+  );
+  await expect(section.getByText("허용한 곳이 없습니다")).toHaveCount(0);
+  await expect(section.getByRole("button", { name: "추가" })).toHaveCount(0);
+
+  broken.on = false;
+  await alert.getByRole("button", { name: "다시 시도" }).click();
+  await expect(section.getByText("api.example.com:443")).toBeVisible();
+  await section.getByLabel("이름").fill("models.example.com");
+  await section.getByRole("button", { name: "추가" }).click();
+  await expect(section.getByText("models.example.com:443")).toBeVisible();
+  expect(
+    await readState<{ destinations: unknown[] }>(page.request, org.policy)
+  ).toMatchObject({
+    destinations: [allowed, { host: "models.example.com", port: 443 }],
+  });
 });
