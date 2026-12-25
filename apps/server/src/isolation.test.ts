@@ -14,8 +14,12 @@ import type { CredentialRelayEndpoint } from "@babojubot/contracts";
 import { containerOwner, IsolationError, IsolationGate } from "./isolation.ts";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { acquireListener } from "@babojubot/process/test-cleanup";
-import { insideFolder, stageTierMs } from "@babojubot/process/test-support";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import {
+  insideFolder,
+  loggedDiagnostics,
+  stageTierMs,
+} from "@babojubot/process/test-support";
+import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { neverAborted } from "../test/support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -417,13 +421,27 @@ describe("IsolationGate", () => {
     [
       "the relay opened the user API",
       { proxied: [{ host: "127.0.0.1", port: 5432 }] },
+      { proxied: ["127.0.0.1:5432"] },
     ],
-    ["the container has a network device", { interfaces: ["eth0"] }],
+    [
+      "the container has a network device",
+      { interfaces: ["eth0"] },
+      { interfaces: 1 },
+    ],
     [
       "the container reached this computer directly",
       { reached: [{ host: "127.0.0.1", port: 5432 }] },
+      { reached: ["127.0.0.1:5432"] },
     ],
-  ])("finds the environment unsafe when %s", async (_case, found) => {
+    [
+      "the container names a destination it was not given",
+      { reached: [{ host: "not-asked.example", port: 5432 }] },
+      { notAsked: 1 },
+    ],
+  ])("finds the environment unsafe when %s", async (_case, found, logged) => {
+    const errors = ownedSpy(owner, () =>
+      vi.spyOn(console, "error").mockImplementation(() => {})
+    );
     const gate = ownedGate({
       docker: {
         ...unresponsive,
@@ -449,6 +467,18 @@ describe("IsolationGate", () => {
       status: "not_ready",
       reason: "isolation_unsafe",
     });
+    expect(loggedDiagnostics(errors.mock.calls)).toEqual([
+      {
+        event: "isolation.environment-unsafe",
+        fields: {
+          interfaces: 0,
+          reached: [],
+          proxied: [],
+          notAsked: 0,
+          ...logged,
+        },
+      },
+    ]);
   });
 
   // 끝까지 확인하지 못한 검사가 있으면 결과를 모르는 것이다. 모를 때 안전한 쪽은 "안전"이 아니라 "확인 불가"다
@@ -481,6 +511,9 @@ describe("IsolationGate", () => {
   });
 
   it("finds the environment unavailable when the tools relay is not reached (positive control)", async () => {
+    const errors = ownedSpy(owner, () =>
+      vi.spyOn(console, "error").mockImplementation(() => {})
+    );
     const gate = ownedGate({
       docker: {
         ...unresponsive,
@@ -505,6 +538,9 @@ describe("IsolationGate", () => {
       status: "not_ready",
       reason: "isolation_unavailable",
     });
+    expect(loggedDiagnostics(errors.mock.calls)).toEqual([
+      { event: "isolation.tools-unreachable" },
+    ]);
   });
 });
 

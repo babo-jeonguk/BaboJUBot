@@ -51,6 +51,9 @@ export type IsolationTarget = Pick<
   "isolatable" | "credentialRelay"
 >;
 
+const authority = ({ host, port }: { host: string; port: number }) =>
+  `${host.includes(":") ? `[${host}]` : host}:${port}`;
+
 /** 로그인 원본은 컨테이너에 넣지 않으므로, 중계가 없거나 검증되지 않았으면 다른 경로로 원본을 넘기지 않고 실행하지 않는다. */
 function relayRefusal(
   target: IsolationTarget
@@ -256,8 +259,31 @@ export class IsolationGate {
         result.interfaces.length > 0 ||
         result.reached.length > 0 ||
         result.proxied.length > 0
-      )
+      ) {
+        // 컨테이너가 쓴 글은 로그에 싣지 않는다: 우리가 보낸 목적지만 적고 나머지는 센다.
+        const asked = new Set(targets.map(authority));
+        const found = [result.reached, result.proxied].map((list) =>
+          list.map(authority)
+        );
+        const [reached, proxied] = found.map((list) =>
+          list.filter((target) => asked.has(target))
+        );
+        diagnostic(
+          "error",
+          "isolation.environment-unsafe",
+          "the container can reach what it must not",
+          {
+            fields: {
+              interfaces: result.interfaces.length,
+              reached,
+              proxied,
+              notAsked: found.flat().filter((target) => !asked.has(target))
+                .length,
+            },
+          }
+        );
         return { status: "unsafe" };
+      }
       // 끝까지 확인하지 못한 검사가 있으면 결과를 모르는 것이므로 안전하다고 보지 않는다(fail closed).
       if (result.unverified.length > 0) {
         diagnostic(
@@ -268,7 +294,14 @@ export class IsolationGate {
         );
         return { status: "unavailable" };
       }
-      if (!result.toolsReached) return { status: "unavailable" };
+      if (!result.toolsReached) {
+        diagnostic(
+          "error",
+          "isolation.tools-unreachable",
+          "the container could not reach the tools relay"
+        );
+        return { status: "unavailable" };
+      }
       return { status: "safe", toolsBaseUrl: containerToolsOrigin };
     } catch (error) {
       diagnostic(
