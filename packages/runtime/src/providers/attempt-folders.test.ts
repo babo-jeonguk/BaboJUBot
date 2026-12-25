@@ -449,11 +449,7 @@ describe("an attempt whose programs were not confirmed ended", () => {
     expect(
       await folders.step("ATTEMPT_FOLDERS_IO", () => readdir(kept[0]!))
     ).toEqual(["instructions.md"]);
-    expect(
-      loggedDiagnostics(loggedCalls()).filter(
-        ({ event }) => event === "provider.attempt-folder-retained"
-      )
-    ).toEqual([
+    expect(loggedDiagnostics(loggedCalls())).toEqual([
       {
         event: "provider.attempt-folder-retained",
         fields: {
@@ -466,6 +462,7 @@ describe("an attempt whose programs were not confirmed ended", () => {
           credentialRemovalFailures: [],
         },
       },
+      { event: "provider.tree-stop-failed", cause: "TREE_LEFT" },
     ]);
     expect(logged().join("\n")).not.toContain("private-run-token");
   });
@@ -483,16 +480,14 @@ describe("an attempt whose programs were not confirmed ended", () => {
 
     expect(result.stopReason).toBe("failed");
     expect(await attemptFolders(root)).toEqual([]);
-    expect(loggedDiagnostics(loggedCalls())).toContainEqual({
-      event: "provider.program-not-started",
-      fields: { failure: { code: "NOT_STARTED", errno: "ENOENT" } },
-      cause: "ENOENT",
-    });
-    expect(
-      loggedDiagnostics(loggedCalls()).filter(
-        ({ event }) => event === "provider.attempt-folder-retained"
-      )
-    ).toEqual([]);
+    // 폴더를 남겼다는 줄은 없다.
+    expect(loggedDiagnostics(loggedCalls())).toEqual([
+      {
+        event: "provider.program-not-started",
+        fields: { failure: { code: "NOT_STARTED", errno: "ENOENT" } },
+        cause: "ENOENT",
+      },
+    ]);
   });
 });
 

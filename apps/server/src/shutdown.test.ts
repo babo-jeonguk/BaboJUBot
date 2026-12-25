@@ -133,7 +133,10 @@ describe("closeStarted", () => {
   it("names the step it is on while closing", async () => {
     const { report } = reporter();
     let where: (() => ClosingPlace) | undefined;
-    const ms: unknown = expect.any(Number);
+    const ms: unknown = expect.toSatisfy(
+      (value) => Number.isFinite(value) && Number(value) >= 0,
+      "a finite time of zero or more"
+    );
     const serverClosed = owner.gate();
     const databaseClosed = owner.gate();
     const atServer = owner.signal();

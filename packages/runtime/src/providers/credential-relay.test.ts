@@ -981,6 +981,7 @@ describe("the credential relay", () => {
       { event: "credential-relay.answer-stopped", cause: "credential_echoed" },
       { event: "credential-relay.answer-stopped", cause: "credential_echoed" },
     ]);
+    expect(JSON.stringify(warned.mock.calls)).not.toContain("real-a");
     // 상류의 반향은 로그인 거부가 아니다. 연결은 그대로 쓴다.
     expect(relay.failed()).toBe(false);
     expect((await answered(url, grant.token)).status).toBe(200);

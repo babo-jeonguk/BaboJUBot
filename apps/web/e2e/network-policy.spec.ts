@@ -90,6 +90,7 @@ test("a list that has not come yet is neither called empty nor open to changes",
   await page.goto(org.settings);
   const section = page.getByRole("region", { name: "외부 연결 허용 목록" });
   await expect(section.getByText("불러오는 중…")).toBeVisible();
+  await expect(section.getByText("허용한 곳이 없습니다")).toHaveCount(0);
   await expect(section.getByRole("button", { name: "추가" })).toHaveCount(0);
 
   await held.end();

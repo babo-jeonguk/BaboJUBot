@@ -2262,10 +2262,20 @@ describe.skipIf(process.platform === "win32")(
       );
       expect(again.stopReason).toBe("failed");
       expect(t.network.urls).toHaveLength(0);
-      expect(loggedDiagnostics(warned.mock.calls)).toContainEqual({
-        event: "credential-relay.credential-unread",
-        cause: "LOGIN_STILL_NEEDS_REFRESH",
-      });
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        { event: "codex.login-refresh-failed", cause: "REQUEST_REJECTED" },
+        {
+          event: "credential-relay.credential-unread",
+          cause: "LOGIN_STILL_NEEDS_REFRESH",
+        },
+        { event: "provider.program-exited", fields: { exitCode: 1 } },
+        // 둘째 실행은 끊긴 연결이라 프로그램을 띄우기 전에 거절된다.
+        {
+          event: "provider.relay-grant-refused",
+          fields: { connectionId: "codex" },
+          cause: "CREDENTIAL_GRANT_REFUSED",
+        },
+      ]);
     });
 
     it.each([

@@ -289,8 +289,10 @@ it.each([
     const at = await folders.step("WORKSPACE_PREPARE", () =>
       realpath(path.join(root, "organizations"))
     );
-    tree.fault = { at, result: () => result, ranAt: [] };
+    const fault = { at, result: () => result, ranAt: [] as string[] };
+    tree.fault = fault;
     expect(await refusedRead(root, "notes.md")).toEqual(failure);
+    expect(fault.ranAt).toEqual([fault.at]);
   }
 );
 

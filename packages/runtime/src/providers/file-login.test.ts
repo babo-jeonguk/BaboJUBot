@@ -618,9 +618,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       await folders.step("FILE_LOGIN_PREPARE", () =>
         login.prepare(organizationId, false)
       );
-      const keptLines = loggedDiagnostics(warned.mock.calls).filter(
-        ({ event }) => event === "login.stand-in-replacement-kept"
-      );
+      const keptLines = loggedDiagnostics(warned.mock.calls);
       expect(keptLines).toEqual([
         {
           event: "login.stand-in-replacement-kept",
@@ -631,8 +629,12 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
             ),
           },
         },
+        {
+          event: "login.organization-login-set-aside",
+          fields: { provider: "Nested" },
+        },
       ]);
-      const kept = keptLines.map(({ fields }) => String(fields?.keptAs));
+      const kept = String(keptLines[0]?.fields?.keptAs);
       const organizationFolder = path.join(
         root,
         "providers",
@@ -642,7 +644,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       );
       expect(
         await folders.step("FILE_LOGIN_FS", () =>
-          readFile(path.join(organizationFolder, kept[0]!), "utf8")
+          readFile(path.join(organizationFolder, kept), "utf8")
         )
       ).toBe(JSON.stringify({ token: "" }));
     }

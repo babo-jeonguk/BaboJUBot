@@ -132,6 +132,10 @@ it("logs only the exit code of a failed run, never its error output", async () =
   expect(loggedDiagnostics(warned.mock.calls)).toEqual([
     { event: "provider.program-exited", fields: { exitCode: 3 } },
   ]);
+  // 위의 비교는 글을 보지 않는다. 콘솔에 준 인자 전체에 출력이 없어야 한다.
+  const passed = JSON.stringify(warned.mock.calls);
+  expect(passed).not.toContain("acct-7f3a");
+  expect(passed).not.toContain("sk-short-secret");
 });
 
 it("skips only the line that is over the limit, across chunks", async () => {
