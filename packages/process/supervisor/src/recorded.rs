@@ -1,5 +1,5 @@
 //! The supervisor a server recorded and lost: it ends its own tree once its control channel closes, so it is waited for, not signalled.
-//! docs/providers.md › Isolated execution & recovery.
+//! docs/providers.md › Run Launch, Cancellation, Recovery, and Background Tasks.
 
 use crate::leftover::{Leftover, StopFailure};
 use std::time::Duration;
