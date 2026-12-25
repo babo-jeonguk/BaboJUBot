@@ -1690,3 +1690,47 @@ test("product code may define failures of its own and gather them", async () => 
       what
     );
 });
+
+// 폴더마다 따로 가진 import 제한이 console의 제한을 덮어쓰지 않고, 이 제한도 그 폴더의 것을 덮어쓰지 않는다.
+test("product code does not import the console, and folders with their own import limits keep both", async () => {
+  const importRules = ["no-restricted-imports"];
+  const byPath = diagnostic("no-restricted-imports", "pathWithCustomMessage");
+  const byPattern = diagnostic(
+    "no-restricted-imports",
+    "patternWithCustomMessage"
+  );
+  const wrong = [];
+  const check = async (code, place, expected) => {
+    const found = await idsOf(code, place, importRules);
+    if (!isDeepStrictEqual(found, expected))
+      wrong.push(`${place}: ${code} (${JSON.stringify(found)})`);
+  };
+  const limited = [
+    ["packages/core/src/approval.ts", "@babojubot/db"],
+    ["packages/contracts/src/approval.ts", "@babojubot/core"],
+    ["packages/contracts/src/diagnostic.ts", "@babojubot/core"],
+  ];
+  const everywhere = [
+    ...productPlaces,
+    "packages/process/src/launch.ts",
+    "packages/files/src/folder.ts",
+    ...limited.map(([place]) => place),
+  ];
+  for (const place of everywhere)
+    for (const code of [
+      `import { warn } from "node:console";\nwarn("x");\n`,
+      `import logger from "console";\nlogger.warn("x");\n`,
+      `export { warn } from "node:console";\n`,
+    ])
+      await check(code, place, [byPath]);
+  for (const [place, outside] of limited)
+    for (const name of ["express", outside])
+      await check(`import "${name}";\n`, place, [byPattern]);
+  for (const place of testPlaces)
+    await check(
+      `import { warn } from "node:console";\nwarn("x");\n`,
+      place,
+      []
+    );
+  assert.deepEqual(wrong, []);
+});
