@@ -11,7 +11,6 @@ import { missingOn, testSystem } from "@babojubot/process/test-needs";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import {
   ReportCheckRefused,
-  intendedExclusions,
   judgeReports,
   renderCheck,
   renderRefused,
@@ -31,18 +30,32 @@ import { codeFormatPattern } from "./test-files.mjs";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const at = (file) => path.join(root, file);
 
+/** @typedef {{ status: string, meta?: { missingNeed?: unknown, cases?: unknown } }} Row */
+
+/** @param {Record<string, (string | Row)[]>} files */
 function report(files) {
   return {
-    testResults: Object.entries(files).map(([file, statuses]) => ({
+    testResults: Object.entries(files).map(([file, rows]) => ({
       name: at(file),
-      assertionResults: statuses.map((status, i) => ({
+      assertionResults: rows.map((row, i) => ({
         title: `case ${i}`,
         fullName: `group case ${i}`,
-        status,
+        ...(typeof row === "string" ? { status: row } : row),
       })),
     })),
   };
 }
+/** @param {unknown} missingNeed @returns {Row} */
+const skippedFor = (missingNeed) => ({
+  status: "skipped",
+  meta: { missingNeed },
+});
+/** @param {string} outcome @returns {Row} */
+const skippedCase = (outcome) => ({
+  status: "skipped",
+  meta: { cases: [{ id: "C17", outcome, detail: "FAT" }] },
+});
+const jobOnLinux = { need: "windows-job", system: "linux" };
 const repositoryFiles = execFileSync(
   "git",
   ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
@@ -63,16 +76,15 @@ const filesIn = (entries) =>
       path.relative(root, result.name).split(path.sep).join("/")
     )
   );
-const jobObject = "packages/runtime/src/providers/process-windows.test.ts";
-const jobObjectStart =
-  "packages/runtime/src/providers/process-windows-start.test.ts";
-const docker = "packages/runtime/src/providers/container.docker.test.ts";
 
-test("accepts reports where every test file passed a test, skips beside passes included", () => {
+test("accepts a skip that names what its system lacks, beside passes and in a file with nothing else", () => {
   const entries = {
     server: report({
-      "apps/server/test/a.test.ts": ["passed", "skipped"],
-      "apps/server/test/b.test.ts": ["passed"],
+      "apps/server/test/a.test.ts": ["passed", skippedFor(jobOnLinux)],
+      "apps/server/test/b.test.ts": [
+        skippedFor({ need: "curl", system: "linux", detail: "ENOENT" }),
+        skippedCase("n/a"),
+      ],
     }),
   };
   assert.deepEqual(
@@ -83,7 +95,7 @@ test("accepts reports where every test file passed a test, skips beside passes i
     }),
     {
       lines: [
-        "server: 2 files, 3 tests, 2 passed, 1 skipped, 0 todo, 0 failed",
+        "server: 2 files, 4 tests, 1 passed, 3 skipped, 0 todo, 0 failed",
       ],
       problems: [],
     }
@@ -116,67 +128,6 @@ test("rejects a todo test even beside passing ones", () => {
       ],
     }
   );
-});
-
-test("accepts a test file skipped on purpose on a system listed with its reason", () => {
-  const onLinux = {
-    runtime: report({
-      [jobObject]: ["skipped", "skipped"],
-      [jobObjectStart]: ["skipped"],
-      "packages/runtime/src/a.test.ts": ["passed"],
-    }),
-  };
-  assert.deepEqual(
-    judgeReports(reportsOf(onLinux), {
-      os: "linux",
-      expected: ["runtime"],
-      files: filesIn(onLinux),
-    }),
-    {
-      lines: [
-        "runtime: 3 files, 4 tests, 1 passed, 3 skipped, 0 todo, 0 failed",
-      ],
-      problems: [],
-    }
-  );
-  const onMacos = {
-    runtime: report({
-      [jobObject]: ["skipped"],
-      [jobObjectStart]: ["skipped"],
-      [docker]: ["skipped"],
-      "packages/runtime/src/a.test.ts": ["passed"],
-    }),
-  };
-  assert.deepEqual(
-    judgeReports(reportsOf(onMacos), {
-      os: "macos",
-      expected: ["runtime"],
-      files: filesIn(onMacos),
-    }),
-    {
-      lines: [
-        "runtime: 4 files, 4 tests, 1 passed, 3 skipped, 0 todo, 0 failed",
-      ],
-      problems: [],
-    }
-  );
-});
-
-test("lists each intended exclusion with its suite, systems and reason, and only for files that exist", () => {
-  for (const exclusion of intendedExclusions) {
-    assert.ok(exclusion.report && exclusion.reason, JSON.stringify(exclusion));
-    assert.ok(exclusion.systems.length > 0, exclusion.file);
-    assert.ok(
-      exclusion.systems.every((os) =>
-        ["linux", "macos", "windows"].includes(os)
-      ),
-      exclusion.file
-    );
-    assert.ok(
-      readFileSync(at(exclusion.file), "utf8").length > 0,
-      exclusion.file
-    );
-  }
 });
 
 test("every test file in the repository is selected by a suite or is a test input", () => {
@@ -221,65 +172,121 @@ test("names each suite once and lists node:test files that exist", () => {
     }
 });
 
-test("lists intended exclusions only for files their suite selects", () => {
-  for (const exclusion of intendedExclusions)
-    assert.ok(
-      suiteFiles(suiteNamed(exclusion.report), repositoryFiles).includes(
-        exclusion.file
-      ),
-      `${exclusion.report}: ${exclusion.file}`
-    );
-});
-
 const a = "apps/server/test/a.test.ts";
 const b = "apps/server/test/b.test.ts";
-/**
- * 그 시스템에서 건너뛴다고 적은 runtime 파일 가운데 보고서에 없는 것마다의 문제.
- * @param {string} os @param {string[]} ran @returns {ReportProblem[]}
- */
-const exclusionsNotRun = (os, ran) =>
-  intendedExclusions
-    .filter(
-      (e) =>
-        e.report === "runtime" &&
-        e.systems.includes(os) &&
-        !ran.includes(e.file)
-    )
-    .map((e) => ({
-      code: "EXCLUDED_DID_NOT_RUN",
-      suite: "runtime",
-      file: e.file,
-      os,
-    }));
-/** @param {string} file */
-const exclusionReason = (file) => {
-  const exclusion = intendedExclusions.find(
-    (e) => e.report === "runtime" && e.file === file
-  );
-  assert.ok(exclusion, file);
-  return exclusion.reason;
-};
-
 /**
  * @type {{ name: string, entries: Record<string, ReturnType<typeof report>>, os?: string, expected?: string[],
  *   lines: string[], problems: import("./check-test-reports.mjs").ReportProblem[] }[]}
  */
 const rejected = [
-  // 이 파일의 시험이 모두 건너뛰어져도 Vitest는 0으로 끝난다(재현: test.skip만 있는 파일).
   {
-    name: "a test file whose every test was skipped",
+    name: "one undeclared skip beside many passes",
     entries: {
-      server: report({ [a]: ["passed"], [b]: ["skipped", "skipped"] }),
+      server: report({
+        [a]: [...Array.from({ length: 99 }, () => "passed"), "skipped"],
+      }),
     },
-    lines: ["server: 2 files, 3 tests, 1 passed, 2 skipped, 0 todo, 0 failed"],
+    lines: [
+      "server: 1 files, 100 tests, 99 passed, 1 skipped, 0 todo, 0 failed",
+    ],
     problems: [
       {
-        code: "PASSED_NO_TEST",
+        code: "SKIP_UNDECLARED",
         suite: "server",
-        file: b,
-        os: "linux",
-        tests: 2,
-        statuses: ["skipped"],
+        file: a,
+        test: "group case 99",
+      },
+    ],
+  },
+  {
+    name: "a file whose only test was left pending",
+    entries: { server: report({ [a]: ["pending"] }) },
+    lines: ["server: 1 files, 1 tests, 0 passed, 1 skipped, 0 todo, 0 failed"],
+    problems: [
+      {
+        code: "SKIP_UNDECLARED",
+        suite: "server",
+        file: a,
+        test: "group case 0",
+      },
+    ],
+  },
+  {
+    name: "a skip for something this system has, or measured on another system",
+    entries: {
+      server: report({
+        [a]: [
+          "passed",
+          skippedFor({ need: "fifo", system: "linux" }),
+          skippedFor({ need: "fifo", system: "windows" }),
+        ],
+      }),
+    },
+    lines: ["server: 1 files, 3 tests, 1 passed, 2 skipped, 0 todo, 0 failed"],
+    problems: [
+      {
+        code: "SKIP_NOT_ALLOWED",
+        record: { need: "fifo", system: "linux" },
+        suite: "server",
+        file: a,
+        test: "group case 1",
+      },
+      {
+        code: "SKIP_NOT_ALLOWED",
+        record: { need: "fifo", system: "windows" },
+        suite: "server",
+        file: a,
+        test: "group case 2",
+      },
+    ],
+  },
+  {
+    name: "a skip record nobody defined, and one on a test that passed",
+    entries: {
+      server: report({
+        [a]: [
+          skippedFor("later"),
+          { status: "passed", meta: { missingNeed: jobOnLinux } },
+        ],
+      }),
+    },
+    lines: ["server: 1 files, 2 tests, 1 passed, 1 skipped, 0 todo, 0 failed"],
+    problems: [
+      {
+        code: "SKIP_RECORD_INVALID",
+        record: "later",
+        suite: "server",
+        file: a,
+        test: "group case 0",
+      },
+      {
+        code: "SKIP_RECORD_INVALID",
+        record: jobOnLinux,
+        suite: "server",
+        file: a,
+        test: "group case 1",
+      },
+    ],
+  },
+  // 환경별 결과표를 만들지 않는 보통 job도 준비하지 못한 사례를 통과로 세지 않는다.
+  {
+    name: "a file boundary case that could not be prepared",
+    entries: { server: report({ [a]: ["passed", skippedCase("unverified")] }) },
+    lines: ["server: 1 files, 2 tests, 1 passed, 1 skipped, 0 todo, 0 failed"],
+    problems: [
+      {
+        code: "SKIP_UNDECLARED",
+        suite: "server",
+        file: a,
+        test: "group case 1",
+      },
+      {
+        code: "CASE_UNVERIFIED",
+        id: "C17",
+        detail: "FAT",
+        suite: "server",
+        file: a,
+        test: "group case 1",
       },
     ],
   },
@@ -340,93 +347,6 @@ const rejected = [
         test: "group case 1",
         status: "disabled",
       },
-    ],
-  },
-  {
-    name: "the Windows-only launcher test skipped on Windows",
-    entries: { runtime: report({ [jobObject]: ["skipped"] }) },
-    os: "windows",
-    lines: ["runtime: 1 files, 1 tests, 0 passed, 1 skipped, 0 todo, 0 failed"],
-    problems: [
-      {
-        code: "PASSED_NO_TEST",
-        suite: "runtime",
-        file: jobObject,
-        os: "windows",
-        tests: 1,
-        statuses: ["skipped"],
-      },
-      ...exclusionsNotRun("windows", [jobObject]),
-    ],
-  },
-  {
-    name: "a listed file skipped in another suite",
-    entries: { server: report({ [jobObject]: ["skipped"] }) },
-    lines: ["server: 1 files, 1 tests, 0 passed, 1 skipped, 0 todo, 0 failed"],
-    problems: [
-      { code: "UNSELECTED_FILE_RAN", suite: "server", file: jobObject },
-      {
-        code: "PASSED_NO_TEST",
-        suite: "server",
-        file: jobObject,
-        os: "linux",
-        tests: 1,
-        statuses: ["skipped"],
-      },
-    ],
-  },
-  {
-    name: "the Docker test skipped on Linux, where CI requires Docker",
-    entries: {
-      runtime: report({ [docker]: ["skipped"], [jobObject]: ["skipped"] }),
-    },
-    lines: ["runtime: 2 files, 2 tests, 0 passed, 2 skipped, 0 todo, 0 failed"],
-    problems: [
-      {
-        code: "PASSED_NO_TEST",
-        suite: "runtime",
-        file: docker,
-        os: "linux",
-        tests: 1,
-        statuses: ["skipped"],
-      },
-      ...exclusionsNotRun("linux", [docker, jobObject]),
-    ],
-  },
-  {
-    name: "a listed file that now passes on its system",
-    entries: {
-      runtime: report({
-        [jobObject]: ["passed"],
-        "packages/runtime/src/a.test.ts": ["passed"],
-      }),
-    },
-    lines: ["runtime: 2 files, 2 tests, 2 passed, 0 skipped, 0 todo, 0 failed"],
-    problems: [
-      {
-        code: "EXCLUDED_BUT_PASSED",
-        suite: "runtime",
-        file: jobObject,
-        os: "linux",
-        reason: exclusionReason(jobObject),
-      },
-      ...exclusionsNotRun("linux", [jobObject]),
-    ],
-  },
-  {
-    name: "a listed file missing from its suite",
-    entries: {
-      runtime: report({ "packages/runtime/src/a.test.ts": ["passed"] }),
-    },
-    lines: ["runtime: 1 files, 1 tests, 1 passed, 0 skipped, 0 todo, 0 failed"],
-    problems: [
-      {
-        code: "EXCLUDED_DID_NOT_RUN",
-        suite: "runtime",
-        file: jobObject,
-        os: "linux",
-      },
-      ...exclusionsNotRun("linux", [jobObject]),
     ],
   },
   {
@@ -519,50 +439,6 @@ test("rejects a report that ran a test file its suite does not select", () => {
   );
 });
 
-test("rejects an intended exclusion that ran no test at all", () => {
-  const relay = "packages/runtime/src/providers/relay.test.ts";
-  const skippedOnWindows = Object.fromEntries(
-    intendedExclusions
-      .filter(
-        (e) =>
-          e.report === "runtime" &&
-          e.systems.includes("windows") &&
-          e.file !== relay
-      )
-      .map((e) => [e.file, ["skipped"]])
-  );
-  const skipped = Object.keys(skippedOnWindows).length;
-  // 이 장면은 모든 Windows 제외 목록을 나열해야 하므로 목록의 크기는 검사 대상이 아니다.
-  const runtime = {
-    "packages/runtime/src/a.test.ts": ["passed"],
-    [jobObject]: ["passed"],
-    ...skippedOnWindows,
-    [relay]: [],
-  };
-  const files = Object.keys(runtime);
-  assert.ok(skipped > 0);
-  assert.deepEqual(
-    judgeReports(reportsOf({ runtime: report(runtime) }), {
-      os: "windows",
-      expected: ["runtime"],
-      files,
-    }),
-    {
-      lines: [
-        `runtime: ${skipped + 3} files, ${skipped + 2} tests, 2 passed, ${skipped} skipped, 0 todo, 0 failed`,
-      ],
-      problems: [
-        {
-          code: "EXCLUDED_NO_TEST",
-          suite: "runtime",
-          file: relay,
-          os: "windows",
-        },
-      ],
-    }
-  );
-});
-
 test("rejects an unknown system and names the system of this computer", () => {
   assert.throws(
     () => judgeReports(reportsOf({}), { os: "aix", expected: [], files: [] }),
@@ -624,24 +500,45 @@ const problemLines = {
     },
     text: "server: unknown status disabled: apps/server/test/a.test.ts › group case",
   },
-  EXCLUDED_BUT_PASSED: {
+  SKIP_UNDECLARED: {
     problem: {
-      code: "EXCLUDED_BUT_PASSED",
+      code: "SKIP_UNDECLARED",
       suite: "server",
       file: a,
-      os: "linux",
-      reason: "no Docker",
+      test: "group case",
     },
-    text: "server: apps/server/test/a.test.ts passed on linux but is listed as skipped there (no Docker); remove it from the list",
+    text: "server: apps/server/test/a.test.ts › group case: skipped without declaring what it needs",
   },
-  EXCLUDED_NO_TEST: {
+  SKIP_RECORD_INVALID: {
     problem: {
-      code: "EXCLUDED_NO_TEST",
+      code: "SKIP_RECORD_INVALID",
+      record: { need: "luck" },
       suite: "server",
       file: a,
-      os: "linux",
+      test: "group case",
     },
-    text: "server: apps/server/test/a.test.ts is listed as skipped on linux but recorded no test; a skipped file still reports its skipped tests",
+    text: 'server: apps/server/test/a.test.ts › group case: carries a skip record that says nothing: {"need":"luck"}',
+  },
+  SKIP_NOT_ALLOWED: {
+    problem: {
+      code: "SKIP_NOT_ALLOWED",
+      record: { need: "fifo", system: "linux" },
+      suite: "server",
+      file: a,
+      test: "group case",
+    },
+    text: "server: apps/server/test/a.test.ts › group case: skipped for want of fifo on linux, which this system does not lack",
+  },
+  CASE_UNVERIFIED: {
+    problem: {
+      code: "CASE_UNVERIFIED",
+      id: "C17",
+      detail: "FAT",
+      suite: "server",
+      file: a,
+      test: "group case",
+    },
+    text: "server: apps/server/test/a.test.ts › group case: could not check case C17: FAT",
   },
   PASSED_NO_TEST: {
     problem: {
@@ -653,15 +550,6 @@ const problemLines = {
       statuses: ["skipped", "todo"],
     },
     text: "server: apps/server/test/a.test.ts passed no test on linux (2 tests: skipped, todo)",
-  },
-  EXCLUDED_DID_NOT_RUN: {
-    problem: {
-      code: "EXCLUDED_DID_NOT_RUN",
-      suite: "server",
-      file: a,
-      os: "linux",
-    },
-    text: "server: apps/server/test/a.test.ts is listed as skipped on linux but did not run; update the list",
   },
   NO_REPORT: {
     problem: { code: "NO_REPORT", suite: "server" },
@@ -863,12 +751,6 @@ ownedTest(
       path.join(dir, "core.json"),
       JSON.stringify(fullReport("core", ["skipped"]))
     );
-    const os = systemOf(process.platform);
-    const coreSkips = new Set(
-      intendedExclusions
-        .filter((e) => e.report === "core" && e.systems.includes(os))
-        .map((e) => e.file)
-    );
     const coreFiles = suiteFiles(suiteNamed("core"), repositoryFiles);
     assert.ok(coreFiles.length > 0);
     const skippedOnly = await run("--expect", "contracts,core");
@@ -877,16 +759,12 @@ ownedTest(
       signal: null,
       stdout: `${contractsLine}core: ${coreFiles.length} files, ${coreFiles.length} tests, 0 passed, ${coreFiles.length} skipped, 0 todo, 0 failed\n`,
       stderr: renderCheck(
-        coreFiles
-          .filter((file) => !coreSkips.has(file))
-          .map((file) => ({
-            code: "PASSED_NO_TEST",
-            suite: "core",
-            file,
-            os,
-            tests: 1,
-            statuses: ["skipped"],
-          }))
+        coreFiles.map((file) => ({
+          code: "SKIP_UNDECLARED",
+          suite: "core",
+          file,
+          test: "group case 0",
+        }))
       ),
     });
     writeFileSync(path.join(dir, "core.json"), "not json");
@@ -1075,7 +953,7 @@ ownedTest(
         },
       ],
     });
-    // 시험이 모두 건너뛰어져도 node:test는 0으로 끝난다. 그런 보고서의 판정(PASSED_NO_TEST)은 위 판정 표가 본다.
+    // 시험이 모두 건너뛰어져도 node:test는 0으로 끝난다. 건너뛴 까닭의 판정은 위 판정 표가 본다.
     const skipped = await run("fixture-skip", "skips.test.mjs");
     assert.deepEqual(
       {

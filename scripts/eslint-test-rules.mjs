@@ -1565,6 +1565,18 @@ const noHistoryTitle = {
   },
 };
 
+/** 시험 본문이 받은 시험 문맥(첫 매개변수)인가. */
+function isTestContext(sourceCode, identifier) {
+  if (identifier?.type !== "Identifier") return false;
+  const def = bindingOf(sourceCode, identifier)?.defs[0];
+  return (
+    def?.type === "Parameter" &&
+    def.node.params[0] === def.name &&
+    def.node.parent?.type === "CallExpression" &&
+    testBody(def.node.parent, sourceCode) === def.node
+  );
+}
+
 const noExpectedFailure = {
   meta: {
     /** @type {"problem"} */
@@ -1576,7 +1588,7 @@ const noExpectedFailure = {
     schema: [],
     messages: {
       unfinished:
-        "시험을 미완성으로 표시합니다(node:test의 todo, Vitest의 todo, Playwright의 fixme). node:test의 todo 시험은 실패해도 실행이 통과하고, Vitest todo·Playwright fixme는 시험을 돌리지 않고 지나가 결함이 있어도 아무것도 드러나지 않습니다. 시험을 끝까지 써서 넣고, 아직 쓰지 않은 시험은 이슈에 남기세요. 운영체제 등 이유가 있는 건너뜀은 그 조건과 이유를 적은 skip으로 씁니다.",
+        "시험을 미완성으로 표시합니다(node:test의 todo, Vitest의 todo, Playwright의 fixme). node:test의 todo 시험은 실패해도 실행이 통과하고, Vitest todo·Playwright fixme는 시험을 돌리지 않고 지나가 결함이 있어도 아무것도 드러나지 않습니다. 시험을 끝까지 써서 넣고, 아직 쓰지 않은 시험은 이슈에 남기세요. 운영체제 등에 없는 동작이 필요한 시험은 `needs`로 그 동작을 선언합니다.",
       expected:
         "시험을 실패할 것으로 표시합니다(test.fail·it.fails). 어떤 이유로 실패해도 기대한 실패로 통과해, 준비가 앞서 실패하거나 정리가 실패해도 드러나지 않습니다. 의도된 실패는 그 실패를 내는 실행을 따로 돌려 종료 코드와 고유한 오류 문구만 실패로 인정하세요(Playwright는 apps/web/e2e/support/playwright-run.ts의 runPlaywright, 거절은 expect(…).rejects.toThrow(문구)).",
     },
@@ -1605,20 +1617,10 @@ const noExpectedFailure = {
           isTestOrGroup({ ...origin, path: origin.path.slice(0, marked) })
         )
           return report();
-        const testContext = (identifier) => {
-          if (identifier?.type !== "Identifier") return false;
-          const def = bindingOf(sourceCode, identifier)?.defs[0];
-          return (
-            def?.type === "Parameter" &&
-            def.node.params[0] === def.name &&
-            def.node.parent?.type === "CallExpression" &&
-            testBody(def.node.parent, sourceCode) === def.node
-          );
-        };
         if (
           (isTestOrGroup(origin) ||
             (propertyName(node.callee) === "test" &&
-              testContext(node.callee.object))) &&
+              isTestContext(sourceCode, node.callee.object))) &&
           node.arguments.some((argument) =>
             optionsObjectOf(sourceCode, argument)?.properties.some(
               (property) =>
@@ -1634,9 +1636,72 @@ const noExpectedFailure = {
           return report();
         if (
           propertyName(node.callee) === "todo" &&
-          testContext(node.callee.object)
+          isTestContext(sourceCode, node.callee.object)
         )
           report();
+      },
+    };
+  },
+};
+
+const skipMembers = /^(skip|skipIf|runIf)$/;
+
+const noUndeclaredSkip = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "allow a test to be skipped only by declaring the behaviour it needs",
+    },
+    schema: [],
+    messages: {
+      undeclared:
+        "시험을 건너뛰면서 무엇이 없어서인지 선언하지 않습니다. 조건이 틀려 돌 수 있는 시험이 빠져도 보고서에서 알 수 없습니다. 시험이나 묶음의 옵션 자리에 `needs(필요조건)`을 두세요(Vitest는 @babojubot/process/testing, node:test는 @babojubot/process/owned-test, Playwright는 본문 첫 줄의 `requires`). 필요조건의 이름은 packages/process/src/test-needs-support.ts의 표에 있고, 이 컴퓨터에서 재야 아는 것은 `probeEnvironment`로 잽니다. 파일 경계 사례의 결과는 `endCase`로 끝냅니다.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const report = (node) => context.report({ node, messageId: "undeclared" });
+    const origin = (node) => originOf(sourceCode.getScope(node), node);
+    return {
+      // 부르지 않고 이름만 옮겨도(`const posix = it.skip`) 그 자리에서 본다.
+      MemberExpression(node) {
+        if (!skipMembers.test(propertyName(node) ?? "")) return;
+        if (
+          isTestOrGroup(origin(node.object)) ||
+          isTestContext(sourceCode, node.object)
+        )
+          report(node);
+      },
+      VariableDeclarator(node) {
+        if (node.id.type !== "ObjectPattern" || !node.init) return;
+        if (
+          !isTestOrGroup(origin(node.init)) &&
+          !isTestContext(sourceCode, node.init)
+        )
+          return;
+        for (const property of node.id.properties)
+          if (
+            property.type === "Property" &&
+            skipMembers.test(keyName(property) ?? "")
+          )
+            report(property);
+      },
+      CallExpression(node) {
+        if (
+          !isTestOrGroup(origin(node.callee)) &&
+          !(
+            propertyName(node.callee) === "test" &&
+            isTestContext(sourceCode, node.callee.object)
+          )
+        )
+          return;
+        for (const argument of node.arguments)
+          for (const property of optionsObjectOf(sourceCode, argument)
+            ?.properties ?? [])
+            if (property.type === "Property" && keyName(property) === "skip")
+              report(property);
       },
     };
   },
@@ -5542,6 +5607,7 @@ export default {
     "no-elapsed-time-assertion": noElapsedTimeAssertion,
     "no-monkey-patch": noMonkeyPatch,
     "no-expected-failure": noExpectedFailure,
+    "no-undeclared-skip": noUndeclaredSkip,
     "no-history-title": noHistoryTitle,
     "no-fixed-time-wait": noFixedTimeWait,
     "hoisted-state-at-call": hoistedStateAtCall,

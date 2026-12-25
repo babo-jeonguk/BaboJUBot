@@ -1,6 +1,11 @@
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import {
+  missingOn,
+  readSkipText,
+  testSystem,
+} from "@babojubot/process/test-needs";
 import { runnerTestMs } from "@babojubot/process/test-support";
 import { test } from "./owner.ts";
 import { resultsOf, runPlaywright } from "./playwright-run.ts";
@@ -153,4 +158,50 @@ test("refuses before its body a test whose suite declares no context or a smalle
       ],
     }))
   );
+});
+
+test("leaves the need a test lacks in the report, and runs on when it has it", async ({
+  owner,
+}) => {
+  const { code, output, report } = await runPlaywright(owner, {
+    config: childConfig,
+    prefix: "TIERED_OWNER_RUN_",
+    env: () => ({
+      TIERED_OWNER_RUN_SUITE: JSON.stringify(suiteMetadata("e2e").testSuite),
+    }),
+    args: ["needs.check.ts"],
+  });
+  const tests = report.suites.flatMap(({ specs }) =>
+    specs.flatMap((spec) =>
+      spec.tests.map(({ status, expectedStatus, annotations }) => ({
+        title: spec.title,
+        status,
+        expectedStatus,
+        skips: annotations
+          .filter(({ type }) => type === "skip")
+          .map(({ description }) => readSkipText(description)),
+      }))
+    )
+  );
+  const system = testSystem();
+  const need = missingOn("windows-job", system)
+    ? "windows-job"
+    : "posix-tree-cleanup";
+  expect({ code, tests }, output).toEqual({
+    code: 0,
+    tests: [
+      {
+        title: "needs what this system lacks",
+        status: "skipped",
+        expectedStatus: "skipped",
+        skips: [{ need, system }],
+      },
+      {
+        title: "needs what this system has",
+        status: "expected",
+        expectedStatus: "passed",
+        skips: [],
+      },
+    ],
+  });
 });

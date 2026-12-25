@@ -76,7 +76,9 @@ function report(tests, { errors = [], shard } = {}) {
 const helper = "support/server-process.spec.ts";
 const helperTitle =
   "a server that ends before it is ready and whose folder cannot be removed reports both failures";
-const helperReason = "Windows에서는 폴더 권한으로 삭제를 막을 수 없다";
+/** @type {import("@babojubot/process/test-needs").SkipRecord} */
+const helperRecord = { need: "unreadable-by-mode", system: "windows" };
+const helperReason = JSON.stringify(helperRecord);
 // 판정이 예상하는 spec. 실제 목록(expectedSpecs)과 따로 두어 시험이 디스크의 spec 수에 묶이지 않게 한다.
 const specs = ["home.spec.ts", helper, "support/shared-settings.spec.ts"];
 const allPassing = () => [
@@ -120,7 +122,7 @@ test("keeps a run error record in the verdict", () => {
   );
 });
 
-test("accepts the helper's folder permission check skipped on Windows for its stated reason", () => {
+test("accepts a check skipped on Windows for a declared need that Windows lacks", () => {
   const tests = allPassing().map((t) =>
     t.title === helperTitle ? skipped(helper, helperTitle, helperReason) : t
   );
@@ -178,38 +180,48 @@ const rejected = [
     problems: [{ code: "TEST_FLAKY", file: "home.spec.ts", title: "b" }],
   },
   {
-    name: "a skip without the stated reason",
+    name: "a skip for a reason written by hand",
     tests: [...allPassing(), skipped("home.spec.ts", "b", "later")],
     summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
     skips: ["home.spec.ts › b: later"],
+    problems: [{ code: "SKIP_UNDECLARED", file: "home.spec.ts", title: "b" }],
+  },
+  {
+    name: "a skip record nobody defined",
+    tests: [...allPassing(), skipped("home.spec.ts", "b", '{"need":"luck"}')],
+    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
+    skips: ['home.spec.ts › b: {"need":"luck"}'],
     problems: [
       {
-        code: "UNEXPECTED_SKIP",
+        code: "SKIP_RECORD_INVALID",
+        record: { need: "luck" },
         file: "home.spec.ts",
         title: "b",
-        os: "linux",
-        reasons: ["later"],
       },
     ],
   },
+  // 돌 것으로 남은 채 끝난 시험은 고른 건너뜀이 아니다. 멈춘 실행이 시작하지 못한 시험이 이렇게 남는다.
   {
-    name: "the Windows-only skip for another reason",
-    tests: replace(helperTitle, skipped(helper, helperTitle, "flaky")),
+    name: "a test the run never started, whatever its annotation says",
+    tests: replace(helperTitle, {
+      ...skipped(helper, helperTitle, helperReason),
+      expectedStatus: "passed",
+    }),
     os: "windows",
     summary: { total: 4, passed: 3, failed: 0, flaky: 0, skipped: 1 },
-    skips: [`${helper} › ${helperTitle}: flaky`],
+    skips: [`${helper} › ${helperTitle}: ${helperReason}`],
     problems: [
       {
         code: "UNEXPECTED_SKIP",
         file: helper,
         title: helperTitle,
         os: "windows",
-        reasons: ["flaky"],
+        reasons: [helperReason],
       },
     ],
   },
   {
-    name: "a spec with nothing but its allowed skip",
+    name: "a spec with nothing but a declared skip",
     tests: replace(
       helperTitle,
       skipped(helper, helperTitle, helperReason)
@@ -309,55 +321,18 @@ const rejected = [
     ],
   },
   {
-    name: "the Windows-only skip on Linux",
+    name: "a skip measured on Windows in a Linux report",
     tests: replace(helperTitle, skipped(helper, helperTitle, helperReason)),
     os: "linux",
     summary: { total: 4, passed: 3, failed: 0, flaky: 0, skipped: 1 },
     skips: [`${helper} › ${helperTitle}: ${helperReason}`],
     problems: [
       {
-        code: "UNEXPECTED_SKIP",
+        code: "SKIP_NOT_ALLOWED",
+        record: helperRecord,
         file: helper,
         title: helperTitle,
-        os: "linux",
-        reasons: [helperReason],
       },
-    ],
-  },
-  {
-    name: "the Windows reason on another test of the same file",
-    tests: [...allPassing(), skipped(helper, "another check", helperReason)],
-    os: "windows",
-    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
-    skips: [`${helper} › another check: ${helperReason}`],
-    problems: [
-      {
-        code: "UNEXPECTED_SKIP",
-        file: helper,
-        title: "another check",
-        os: "windows",
-        reasons: [helperReason],
-      },
-    ],
-  },
-  {
-    name: "the Windows reason on a file that only ends with the same path",
-    tests: [
-      ...allPassing(),
-      skipped(`other/${helper}`, helperTitle, helperReason),
-    ],
-    os: "windows",
-    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
-    skips: [`other/${helper} › ${helperTitle}: ${helperReason}`],
-    problems: [
-      {
-        code: "UNEXPECTED_SKIP",
-        file: `other/${helper}`,
-        title: helperTitle,
-        os: "windows",
-        reasons: [helperReason],
-      },
-      { code: "SPEC_OUTSIDE", file: `other/${helper}` },
     ],
   },
   {
@@ -384,11 +359,10 @@ const rejected = [
     skips: [`home.spec.ts › works: ${helperReason}`],
     problems: [
       {
-        code: "UNEXPECTED_SKIP",
+        code: "SKIP_NOT_ALLOWED",
+        record: helperRecord,
         file: "home.spec.ts",
         title: "works",
-        os: "linux",
-        reasons: [helperReason],
       },
       { code: "SPEC_PASSED_NO_TEST", spec: "home.spec.ts" },
     ],
@@ -616,6 +590,38 @@ const problemLines = {
       reasons: ["later"],
     },
     text: "unexpected skip on linux: home.spec.ts › b (later)",
+  },
+  SKIP_UNDECLARED: {
+    problem: { code: "SKIP_UNDECLARED", file: "home.spec.ts", title: "b" },
+    text: "home.spec.ts › b: skipped without declaring what it needs",
+  },
+  SKIP_RECORD_INVALID: {
+    problem: {
+      code: "SKIP_RECORD_INVALID",
+      record: "luck",
+      file: "home.spec.ts",
+      title: "b",
+    },
+    text: 'home.spec.ts › b: carries a skip record that says nothing: "luck"',
+  },
+  SKIP_NOT_ALLOWED: {
+    problem: {
+      code: "SKIP_NOT_ALLOWED",
+      record: { need: "fifo", system: "linux" },
+      file: "home.spec.ts",
+      title: "b",
+    },
+    text: "home.spec.ts › b: skipped for want of fifo on linux, which this system does not lack",
+  },
+  CASE_UNVERIFIED: {
+    problem: {
+      code: "CASE_UNVERIFIED",
+      id: "C17",
+      detail: "FAT",
+      file: "home.spec.ts",
+      title: "b",
+    },
+    text: "home.spec.ts › b: could not check case C17: FAT",
   },
   STATUS_UNKNOWN: {
     problem: {

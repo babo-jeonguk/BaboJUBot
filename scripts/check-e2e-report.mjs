@@ -2,23 +2,17 @@
 import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { failureMessage } from "@babojubot/contracts";
+import {
+  readSkipText,
+  skipProblemText,
+  skipProblems,
+} from "@babojubot/process/test-needs";
 import { codeFormats } from "./test-files.mjs";
 import { afterOutput } from "./exit-after-output.ts";
 import { textField } from "../.agents/scripts/json-field.ts";
 
 /** CI는 Linux job과 Windows shard job에서 E2E를 돈다. */
 const systems = ["linux", "windows"];
-
-/** `file`은 E2E 폴더 기준 `/` 경로다. */
-export const allowedSkips = [
-  {
-    systems: ["windows"],
-    file: "support/server-process.spec.ts",
-    title:
-      "a server that ends before it is ready and whose folder cannot be removed reports both failures",
-    reason: "Windows에서는 폴더 권한으로 삭제를 막을 수 없다",
-  },
-];
 
 const e2eFolder = fileURLToPath(new URL("../apps/web/e2e/", import.meta.url));
 
@@ -32,17 +26,6 @@ export function expectedSpecs() {
 
 /** 보고서의 파일 경로(testDir 기준, Windows는 `\\`일 수 있음)를 `/`로 맞춘다. */
 const normalized = (file) => (file ?? "").replaceAll("\\", "/");
-
-const allowedSkip = (t, os) =>
-  t.status === "skipped" &&
-  t.expectedStatus === "skipped" &&
-  allowedSkips.some(
-    (skip) =>
-      skip.systems.includes(os) &&
-      t.file === skip.file &&
-      t.title === skip.title &&
-      t.skipReasons.includes(skip.reason)
-  );
 
 /** 실패 예정(test.fail) 시험은 실패해도 결과 상태가 expected라서 기대 상태와 주석을 함께 본다. */
 const passed = (t) =>
@@ -98,6 +81,8 @@ function specKeys(suites, out = new Set()) {
 
 /** @typedef {{ code: "UNEXPECTED_SKIP", file: string, title: string, os: string, reasons: string[] }} E2eUnexpectedSkip */
 
+/** @typedef {import("@babojubot/process/test-needs").SkipProblem & { file: string, title: string }} E2eSkipProblem */
+
 /** @typedef {{ code: "STATUS_UNKNOWN", file: string, title: string, status: unknown }} E2eStatusUnknown */
 
 /** @typedef {{ code: "EXPECTED_STATUS", file: string, title: string, expectedStatus: string, testFail: boolean }} E2eExpectedStatus */
@@ -108,7 +93,7 @@ function specKeys(suites, out = new Set()) {
 
 /** @typedef {{ code: "SPEC_OUTSIDE", file: string }} E2eSpecOutside */
 
-/** @typedef {E2eRunError | E2eSplitMismatch | E2ePassedNoTest | E2eOverlap | E2eNoTestRan | E2eTestFailed | E2eTestFlaky | E2eUnexpectedSkip | E2eStatusUnknown | E2eExpectedStatus | E2eSpecDidNotRun | E2eSpecPassedNoTest | E2eSpecOutside} E2eProblem */
+/** @typedef {E2eRunError | E2eSplitMismatch | E2ePassedNoTest | E2eOverlap | E2eNoTestRan | E2eTestFailed | E2eTestFlaky | E2eUnexpectedSkip | E2eSkipProblem | E2eStatusUnknown | E2eExpectedStatus | E2eSpecDidNotRun | E2eSpecPassedNoTest | E2eSpecOutside} E2eProblem */
 
 /** @param {E2eProblem} problem */
 function problemText(problem) {
@@ -132,6 +117,11 @@ function problemText(problem) {
       return `flaky: ${problem.file} › ${problem.title}`;
     case "UNEXPECTED_SKIP":
       return `unexpected skip on ${problem.os}: ${problem.file} › ${problem.title} (${problem.reasons.join("; ") || "no reason"})`;
+    case "SKIP_UNDECLARED":
+    case "SKIP_RECORD_INVALID":
+    case "SKIP_NOT_ALLOWED":
+    case "CASE_UNVERIFIED":
+      return `${problem.file} › ${problem.title}: ${skipProblemText(problem)}`;
     case "STATUS_UNKNOWN":
       return `unknown status ${String(problem.status)}: ${problem.file} › ${problem.title}`;
     case "EXPECTED_STATUS":
@@ -196,38 +186,41 @@ export class E2eReportRefused extends Error {
   }
 }
 
-/** @returns {E2eProblem | undefined} */
-function problemOf(t, os) {
-  if (t.status === "unexpected")
-    return { code: "TEST_FAILED", file: t.file, title: t.title };
-  if (t.status === "flaky")
-    return { code: "TEST_FLAKY", file: t.file, title: t.title };
-  if (t.status === "skipped")
-    return allowedSkip(t, os)
-      ? undefined
-      : {
-          code: "UNEXPECTED_SKIP",
-          file: t.file,
-          title: t.title,
-          os,
-          reasons: t.skipReasons,
-        };
+/** 건너뛴 시험의 까닭(주석 `skip`)마다의 문제. @returns {E2eProblem[]} */
+function skipProblemsOf(t, os) {
+  const { file, title } = t;
+  // 돌 것으로 남은 채 끝난 시험은 고른 건너뜀이 아니다: 멈춘 실행이 시작하지 못했다.
+  if (t.expectedStatus !== "skipped")
+    return [
+      { code: "UNEXPECTED_SKIP", file, title, os, reasons: t.skipReasons },
+    ];
+  const reasons = t.skipReasons.length === 0 ? [undefined] : t.skipReasons;
+  return reasons
+    .flatMap((reason) =>
+      skipProblems({ skipped: true, record: readSkipText(reason) }, os)
+    )
+    .map((problem) => ({ ...problem, file, title }));
+}
+
+/** @returns {E2eProblem[]} */
+function problemsOf(t, os) {
+  const { file, title } = t;
+  if (t.status === "unexpected") return [{ code: "TEST_FAILED", file, title }];
+  if (t.status === "flaky") return [{ code: "TEST_FLAKY", file, title }];
+  if (t.status === "skipped") return skipProblemsOf(t, os);
   if (t.status !== "expected")
-    return {
-      code: "STATUS_UNKNOWN",
-      file: t.file,
-      title: t.title,
-      status: t.status,
-    };
+    return [{ code: "STATUS_UNKNOWN", file, title, status: t.status }];
   if (t.expectedStatus !== "passed" || t.annotationTypes.includes("fail"))
-    return {
-      code: "EXPECTED_STATUS",
-      file: t.file,
-      title: t.title,
-      expectedStatus: t.expectedStatus,
-      testFail: t.annotationTypes.includes("fail"),
-    };
-  return undefined;
+    return [
+      {
+        code: "EXPECTED_STATUS",
+        file,
+        title,
+        expectedStatus: t.expectedStatus,
+        testFail: t.annotationTypes.includes("fail"),
+      },
+    ];
+  return [];
 }
 
 export function judge(report, { os, specs }) {
@@ -248,10 +241,7 @@ export function judge(report, { os, specs }) {
     problems.push({ code: "RUN_ERROR", error });
   problems.push(...(report.problems ?? []));
   if (tests.length === 0) problems.push({ code: "NO_TEST_RAN" });
-  for (const t of tests) {
-    const problem = problemOf(t, os);
-    if (problem) problems.push(problem);
-  }
+  for (const t of tests) problems.push(...problemsOf(t, os));
   for (const spec of specs) {
     const own = tests.filter((t) => t.file === spec);
     if (!own.some(passed))
@@ -271,7 +261,7 @@ export function judge(report, { os, specs }) {
 
 /**
  * shard 번호·겹친 spec·통과 없는 shard를 실행 오류로 본다: 같은 보고서를 두 번 넘기거나 두 job이 같은 절반을 돌면
- * 나머지 절반이 빠지고, 허용된 건너뜀만 있는 shard는 아무것도 확인하지 않았다.
+ * 나머지 절반이 빠지고, 선언한 건너뜀만 있는 shard는 아무것도 확인하지 않았다.
  */
 export function combine(reports) {
   const errors = reports.flatMap((report) => report.errors ?? []);

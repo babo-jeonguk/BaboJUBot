@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { isAlias, isSeq, parse, parseDocument } from "yaml";
 import { ownedTest } from "@babojubot/process/owned-test";
+import { requiredVariables } from "@babojubot/process/test-needs";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import {
   ciStepMs,
@@ -292,6 +293,21 @@ test("runs the macOS and Windows suites on their own systems", () => {
     "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
   ])
     assert.equal(workflow.jobs["test-windows"].env[required], undefined);
+});
+
+// 재어 보고 없으면 건너뛰는 시험은 선언한 건너뜀이라 판정기를 지난다. 어느 job도 필수로 두지 않으면 어디서도 돌지 않을 수 있다.
+test("requires every measured need in at least one job", () => {
+  const required = new Set(
+    Object.values(workflow.jobs).flatMap((job) =>
+      [job, ...(job.steps ?? [])].flatMap(({ env = {} }) =>
+        Object.keys(env).filter((name) => env[name] === "1")
+      )
+    )
+  );
+  assert.deepEqual(
+    requiredVariables.filter((variable) => !required.has(variable)),
+    []
+  );
 });
 
 // 단계를 복사해 두면 한쪽만 고쳐져 한 판에서만 시험이 빠지거나 건너뛸 수 있어 anchor의 alias로 같은 단계를 쓴다.
@@ -2311,6 +2327,7 @@ test("keeps the Linux E2E a job of its own that reports its required status even
   );
   assert.deepEqual(job.env, {
     RUN: "${{ needs.changes.outputs.code == 'true' }}",
+    BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1",
   });
   const [skipped, ...working] = steps;
   assert.equal(skipped.if, "env.RUN != 'true'");

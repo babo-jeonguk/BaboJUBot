@@ -471,6 +471,17 @@ export default defineConfig([
     rules: { "tests/no-static-import-in-setup": "error" },
   },
   {
+    // 건너뛰기는 필요조건의 기록을 러너의 말로 옮기는 입구만 쓴다. 기록이 없는 건너뜀은 보고서 판정기가 거절한다.
+    files: [...testFiles, ...webSupport],
+    ignores: [
+      "packages/process/src/vitest-needs-support.ts",
+      "packages/process/src/owned-test-support.ts",
+      "apps/web/e2e/support/needs.ts",
+    ],
+    plugins: { tests: testRules },
+    rules: { "tests/no-undeclared-skip": "error" },
+  },
+  {
     // 러너의 정리 hook은 소유자의 회차를 닫는 이 어댑터만 등록한다.
     files: testFiles,
     ignores: ["packages/process/src/test-folders.ts"],

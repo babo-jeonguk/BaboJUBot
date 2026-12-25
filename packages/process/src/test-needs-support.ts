@@ -158,6 +158,10 @@ const definitions = {
   ...probed,
 } as const satisfies Record<Need, Definition>;
 export const probedNeed = (need: ProbedNeed): ProbedDefinition => probed[need];
+/** CI가 필수로 둘 수 있는 필요조건의 변수. */
+export const requiredVariables = Object.values(probed).map(
+  ({ variable }) => variable
+);
 export const osBehaviourNames = Object.keys(
   osBehaviours
 ) as (keyof typeof osBehaviours)[];
