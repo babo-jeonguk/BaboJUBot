@@ -121,6 +121,7 @@ test("the owner sees what is left with what to do, and only a check takes it awa
 });
 
 test("nothing is shown when nothing is left", async ({ page, owner }) => {
+  await withNotices(page, []);
   await openWithLiveEvents(owner, page, "/settings");
   await expect(page.getByRole("switch", { name: "격리 실행" })).toBeVisible();
   await expect(list(page)).toHaveCount(0);
