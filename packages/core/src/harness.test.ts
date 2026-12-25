@@ -1,4 +1,5 @@
 import {
+  instructionMaxBytes,
   type InstructionCopy,
   type LifecycleStage,
 } from "@babojubot/contracts";
@@ -96,6 +97,17 @@ describe("decodeInstructionText", () => {
         decodeInstructionText(new Uint8Array([0x61, 0xff, 0x62]))
       )
     ).toEqual({ code: "ERR_ENCODING_INVALID_ENCODED_DATA" });
+  });
+
+  it("refuses a file over 1 MiB", () => {
+    expect(() =>
+      decodeInstructionText(new Uint8Array(instructionMaxBytes + 1))
+    ).toThrow(
+      expect.objectContaining({
+        name: "InstructionTooLarge",
+        code: "INSTRUCTION_TOO_LARGE",
+      })
+    );
   });
 
   it("keeps a byte order mark as content, so it counts toward the bundle version", () => {

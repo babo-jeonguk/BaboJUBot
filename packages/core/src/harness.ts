@@ -65,9 +65,16 @@ export function instructionsBundleVersion(
   return `sha256:${hash.digest("hex")}`;
 }
 
+export class InstructionTooLarge extends Error {
+  override readonly name = "InstructionTooLarge";
+  readonly code = "INSTRUCTION_TOO_LARGE";
+  constructor() {
+    super("지침 파일이 1 MiB를 넘습니다");
+  }
+}
+
 export function decodeInstructionText(bytes: Uint8Array): string {
-  if (bytes.byteLength > instructionMaxBytes)
-    throw new Error("지침 파일이 1 MiB를 넘습니다");
+  if (bytes.byteLength > instructionMaxBytes) throw new InstructionTooLarge();
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
     bytes
   );

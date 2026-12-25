@@ -535,7 +535,7 @@ it.each(["-1", "0", "1.5", "Infinity", "2147483648", "soon"])(
     expect(code, child.stderrText()).toBe(1);
     expect(child.stdoutText()).not.toContain("BaboJUBot server on");
     expect(stderrLines(child)).toContain(
-      `Error: BABOJUBOT_SHUTDOWN_TIMEOUT_MS must be a whole number of milliseconds from 1 to 2147483647, got "${value}"`
+      `ServerStartRefused: BABOJUBOT_SHUTDOWN_TIMEOUT_MS must be a whole number of milliseconds from 1 to 2147483647, got "${value}"`
     );
   }
 );

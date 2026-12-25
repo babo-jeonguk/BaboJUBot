@@ -146,6 +146,7 @@ import { IsolationGate } from "./isolation.ts";
 import { NotificationRelay } from "./notifications.ts";
 import { ownerRefusalResponses, type OwnerRefusal } from "./problems.ts";
 import { createProviderRegistry } from "./providers.ts";
+import { ServerStartRefused } from "./server-start-refused.ts";
 import { ReadinessMonitor } from "./readiness.ts";
 import { RefusalLog } from "./refusal-log.ts";
 import { createRunRequestAssembler } from "./run-request.ts";
@@ -188,27 +189,6 @@ export class FailedStartCleanup extends Error {
       { cause: startFailure }
     );
     this.stopFailure = stopFailure;
-  }
-}
-
-/** 시작 선택의 모양이 받을 수 없어 아무것도 열기 전에 거절한 까닭. */
-export type ServerStartRefusal =
-  | { code: "NOTIFICATION_CHANNEL_COUNT"; count: number }
-  | { code: "PROVIDERS_AND_RUNTIME" };
-
-const startRefusalMessage = (detail: ServerStartRefusal) =>
-  detail.code === "NOTIFICATION_CHANNEL_COUNT"
-    ? `exactly one notification channel is supported, got ${detail.count}`
-    : "pass either providers or runtime, not both";
-
-export class ServerStartRefused extends Error {
-  override readonly name = "ServerStartRefused";
-  readonly code: ServerStartRefusal["code"];
-  readonly detail: ServerStartRefusal;
-  constructor(detail: ServerStartRefusal) {
-    super(startRefusalMessage(detail));
-    this.code = detail.code;
-    this.detail = detail;
   }
 }
 

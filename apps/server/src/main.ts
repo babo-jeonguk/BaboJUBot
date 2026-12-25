@@ -24,6 +24,7 @@ import {
 import { z } from "zod";
 import { FailedStartCleanup, startServer } from "./app.ts";
 import { containerOwner } from "./isolation.ts";
+import { ServerStartRefused } from "./server-start-refused.ts";
 import {
   defaultShutdownDeadlineMs,
   shutdownBudget,
@@ -194,8 +195,6 @@ function readShutdownDeadline(value: string | undefined): number {
   if (value === undefined || value === "") return defaultShutdownDeadlineMs;
   const ms = Number(value);
   if (!Number.isInteger(ms) || ms < 1 || ms > 2_147_483_647)
-    throw new Error(
-      `BABOJUBOT_SHUTDOWN_TIMEOUT_MS must be a whole number of milliseconds from 1 to 2147483647, got "${value}"`
-    );
+    throw new ServerStartRefused({ code: "SHUTDOWN_DEADLINE_INVALID", value });
   return ms;
 }

@@ -19,6 +19,7 @@ import {
   type ProviderModels,
 } from "@babojubot/core";
 import { listProviderModels } from "@babojubot/runtime";
+import { ServerStartRefused } from "./server-start-refused.ts";
 
 export type { ProviderChoiceProblem };
 
@@ -48,24 +49,33 @@ async function shownModels(connection: ProviderConnection) {
   }
 }
 
+function refuseConnections(reason: string, options?: ErrorOptions): never {
+  throw new ServerStartRefused(
+    { code: "PROVIDER_CONNECTIONS_INVALID", reason },
+    options
+  );
+}
+
 /** `checking`은 지금 준비 확인 중인 연결이다(`ReadinessMonitor`). */
 export function createProviderRegistry(
   connections: readonly ProviderConnection[],
   { checking = () => false }: { checking?: (id: string) => boolean } = {}
 ): ProviderRegistry {
   if (!connections.length)
-    throw new Error("at least one provider connection is required");
+    refuseConnections("at least one provider connection is required");
   const byId = new Map(connections.map((c) => [c.id, c]));
   if (byId.size !== connections.length)
-    throw new Error("provider connection IDs must be unique");
+    refuseConnections("provider connection IDs must be unique");
   for (const { id, adapter } of connections) {
     const declared = providerCapabilitiesSchema.safeParse(adapter.capabilities);
     if (!declared.success)
-      throw new Error(`provider ${id} must declare every capability`, {
+      refuseConnections(`provider ${id} must declare every capability`, {
         cause: declared.error,
       });
     if (declared.data.steer !== (typeof adapter.steer === "function"))
-      throw new Error(`provider ${id} declares steer without a steer channel`);
+      refuseConnections(
+        `provider ${id} declares steer without a steer channel`
+      );
   }
   const readiness = async (db: Database) => {
     const saved = await readProviderReadiness(db);
