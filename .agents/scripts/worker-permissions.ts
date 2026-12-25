@@ -1,5 +1,30 @@
 import { parse } from "yaml";
 
+type UnreadableDetail =
+  | { code: "PERMISSIONS_MISSING" }
+  | { code: "PERMISSION_MALFORMED"; rule: unknown };
+
+function unreadableText(detail: UnreadableDetail): string {
+  switch (detail.code) {
+    case "PERMISSIONS_MISSING":
+      return "the worker definition has no permissions list";
+    case "PERMISSION_MALFORMED":
+      return `a permission of the worker definition is not action, resource and effect text: ${JSON.stringify(detail.rule)}`;
+  }
+}
+
+export class WorkerDefinitionUnreadable extends Error {
+  override readonly name = "WorkerDefinitionUnreadable";
+  readonly code: UnreadableDetail["code"];
+  readonly detail: UnreadableDetail;
+
+  constructor(detail: UnreadableDetail) {
+    super(unreadableText(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 export interface EditRule {
   action: "edit";
   resource: string;
@@ -23,7 +48,7 @@ function permissions(frontmatter: unknown) {
     !("permissions" in frontmatter) ||
     !Array.isArray(frontmatter.permissions)
   )
-    throw new Error("the worker definition has no permissions list");
+    throw new WorkerDefinitionUnreadable({ code: "PERMISSIONS_MISSING" });
   return frontmatter.permissions.map((rule: unknown) => {
     if (
       typeof rule !== "object" ||
@@ -35,9 +60,10 @@ function permissions(frontmatter: unknown) {
       typeof rule.resource !== "string" ||
       typeof rule.effect !== "string"
     )
-      throw new Error(
-        `a permission of the worker definition is not action, resource and effect text: ${JSON.stringify(rule)}`
-      );
+      throw new WorkerDefinitionUnreadable({
+        code: "PERMISSION_MALFORMED",
+        rule,
+      });
     return {
       action: rule.action,
       resource: rule.resource,

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { GitFailure } from "./git-failure.ts";
 
 // .gitignore의 점 폴더(로컬 조사 캐시·실행 데이터 등)는 checkout에 없으므로 문서·게시문이 경로로 가리키지 않는다.
 export function loadIgnoredDotFolders(root) {
@@ -40,7 +41,11 @@ export function gitIgnores(root, location) {
   if (result.error) throw result.error;
   if (result.status === 0) return true;
   if (result.status === 1) return false;
-  throw new Error(
-    `git check-ignore failed for ${location} (exit ${result.status ?? result.signal}): ${result.stderr.trim()}`
-  );
+  throw new GitFailure({
+    code: "GIT_FAILED",
+    args: ["check-ignore", "--no-index", "-q", location],
+    status: result.status,
+    signal: result.signal,
+    stderr: result.stderr.trim(),
+  });
 }

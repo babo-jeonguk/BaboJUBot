@@ -207,6 +207,7 @@ export const testSuites: TestSuite[] = [
     files: [
       "scripts/check-project.test.mjs",
       "scripts/check-code-map.test.mjs",
+      "scripts/package-exports.test.ts",
       "scripts/markdown.test.ts",
       "scripts/boot-check-overview.test.ts",
       "scripts/boot-check-output.test.ts",
@@ -286,12 +287,12 @@ export const unknownSuiteMessage = ({ suite }: UnknownSuiteDetail): string =>
 
 /** 이 정의에 없는 스위트 이름. 글은 사람에게 보이는 안내이고, 시험은 `detail`로 가린다. */
 export class UnknownSuite extends Error {
+  override readonly name = "UnknownSuite";
   readonly code: UnknownSuiteDetail["code"];
   readonly detail: UnknownSuiteDetail;
 
   constructor(detail: UnknownSuiteDetail) {
     super(unknownSuiteMessage(detail));
-    this.name = "UnknownSuite";
     this.code = detail.code;
     this.detail = detail;
   }
@@ -373,12 +374,12 @@ export const renderRefusal = (detail: ReportRefusal): string =>
 
 /** 스위트가 보고서 규칙에 맞지 않아 시작하지 않는다. 글은 사람에게 보이는 안내이고, 시험은 `code`로 가린다. */
 export class ReportRefused extends Error {
+  override readonly name = "ReportRefused";
   readonly code: ReportRefusal["code"];
   readonly detail: ReportRefusal;
 
   constructor(detail: ReportRefusal) {
     super(refusalMessage(detail));
-    this.name = "ReportRefused";
     this.code = detail.code;
     this.detail = detail;
   }

@@ -598,3 +598,18 @@ test("renders each protected reason, unresolved setting import and unfollowable 
   const unfollowableTexts = unfollowable.map(({ text }) => text);
   assert.equal(new Set(unfollowableTexts).size, unfollowableTexts.length);
 });
+
+test("a worker definition whose permissions cannot be read is refused by its code", () => {
+  const refusals = [
+    { frontmatter: "steps: 3", code: "PERMISSIONS_MISSING" },
+    {
+      frontmatter: "permissions:\n  - action: edit\n    resource: 1",
+      code: "PERMISSION_MALFORMED",
+    },
+  ];
+  for (const { frontmatter, code } of refusals)
+    assert.throws(() => editRules(`---\n${frontmatter}\n---\n`), {
+      name: "WorkerDefinitionUnreadable",
+      code,
+    });
+});

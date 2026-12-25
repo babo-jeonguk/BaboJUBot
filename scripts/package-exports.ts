@@ -4,6 +4,7 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { invariantBroken } from "@babojubot/contracts/failure";
 
 /** `file`은 대상 파일의 절대 경로, `refused`는 Node가 거부한 오류 코드다. */
 export type EntryResolution = { file: string } | { refused: string };
@@ -18,6 +19,71 @@ const results = process.argv.slice(1).map((specifier) => {
 });
 process.stdout.write(JSON.stringify(results));
 `;
+
+export type EntriesUnresolvedDetail =
+  | {
+      code: "RESOLVER_FAILED";
+      name: string;
+      folder: string;
+      status: number | null;
+      signal: NodeJS.Signals | null;
+      stderr: string;
+    }
+  | { code: "ANSWER_UNREADABLE"; name: string; stdout: string };
+
+function unresolvedText(detail: EntriesUnresolvedDetail): string {
+  switch (detail.code) {
+    case "RESOLVER_FAILED":
+      return `could not resolve the entries of ${detail.name} in ${detail.folder} (exit ${detail.status ?? detail.signal ?? "unknown"}): ${detail.stderr}`;
+    case "ANSWER_UNREADABLE":
+      return `could not read the entries of ${detail.name}: ${detail.stdout}`;
+  }
+}
+
+/** 입구를 푸는 Node가 답을 주지 못한 것이다. Node가 거부한 입구는 답(`refused`)이라 실패가 아니다. */
+export class EntriesUnresolved extends Error {
+  override readonly name = "EntriesUnresolved";
+  readonly code: EntriesUnresolvedDetail["code"];
+  readonly detail: EntriesUnresolvedDetail;
+
+  constructor(detail: EntriesUnresolvedDetail, options?: ErrorOptions) {
+    super(unresolvedText(detail), options);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+function answerOf(answer: unknown): EntryResolution | undefined {
+  if (!answer || typeof answer !== "object") return undefined;
+  if ("url" in answer && typeof answer.url === "string")
+    return { file: fileURLToPath(answer.url) };
+  if ("refused" in answer && typeof answer.refused === "string")
+    return { refused: answer.refused };
+  return undefined;
+}
+
+/** `stdout`은 `resolver`의 출력이고, 답은 `entries`와 같은 차례다. */
+export function readAnswers(
+  name: string,
+  entries: string[],
+  stdout: string
+): EntryResolution[] {
+  const unreadable = (options?: ErrorOptions) =>
+    new EntriesUnresolved({ code: "ANSWER_UNREADABLE", name, stdout }, options);
+  let answers: unknown;
+  try {
+    answers = JSON.parse(stdout);
+  } catch (error) {
+    throw unreadable({ cause: error });
+  }
+  if (!Array.isArray(answers) || answers.length !== entries.length)
+    throw unreadable();
+  return answers.map((answer: unknown) => {
+    const resolution = answerOf(answer);
+    if (!resolution) throw unreadable();
+    return resolution;
+  });
+}
 
 const cache = new Map<string, EntryResolution>();
 
@@ -54,40 +120,27 @@ export function resolvePackageEntries(
       }
     );
     if (result.error || result.status !== 0)
-      throw new Error(
-        `could not resolve the entries of ${name} in ${folder}: ${result.error?.message ?? `exit ${result.status ?? result.signal}`} ${result.stderr}`
+      throw new EntriesUnresolved(
+        {
+          code: "RESOLVER_FAILED",
+          name,
+          folder,
+          status: result.status,
+          signal: result.signal,
+          stderr: result.stderr ?? "",
+        },
+        result.error && { cause: result.error }
       );
-    const answers: unknown = JSON.parse(result.stdout);
-    if (!Array.isArray(answers) || answers.length !== missing.length)
-      throw new Error(
-        `could not read the entries of ${name}: ${result.stdout}`
-      );
+    const answers = readAnswers(name, missing, result.stdout);
     missing.forEach((entry, index) => {
-      const answer: unknown = answers[index];
-      if (
-        answer &&
-        typeof answer === "object" &&
-        "url" in answer &&
-        typeof answer.url === "string"
-      )
-        cache.set(key(entry), { file: fileURLToPath(answer.url) });
-      else if (
-        answer &&
-        typeof answer === "object" &&
-        "refused" in answer &&
-        typeof answer.refused === "string"
-      )
-        cache.set(key(entry), { refused: answer.refused });
-      else
-        throw new Error(
-          `could not read the entry ${entry} of ${name}: ${JSON.stringify(answer)}`
-        );
+      const answer = answers[index];
+      if (answer) cache.set(key(entry), answer);
     });
   }
   return new Map(
     entries.map((entry) => {
       const found = cache.get(key(entry));
-      if (!found) throw new Error(`entry ${entry} of ${name} was not resolved`);
+      if (!found) invariantBroken(`entry ${entry} of ${name} was not resolved`);
       return [entry, found];
     })
   );
@@ -99,7 +152,7 @@ export function resolvePackageEntry(
   entry: string
 ): EntryResolution {
   const found = resolvePackageEntries(folder, name, [entry]).get(entry);
-  if (!found) throw new Error(`entry ${entry} of ${name} was not resolved`);
+  if (!found) invariantBroken(`entry ${entry} of ${name} was not resolved`);
   return found;
 }
 
