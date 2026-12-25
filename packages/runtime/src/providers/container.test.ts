@@ -2236,6 +2236,9 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("fails the run and the connection when the refresh fails, and nothing reaches the model", async () => {
+      const warned = ownedSpy(folders, () =>
+        vi.spyOn(console, "warn")
+      ).mockImplementation(() => {});
       const t = await refreshSetup("fail");
 
       const result = await folders.within(
@@ -2252,6 +2255,9 @@ describe.skipIf(process.platform === "win32")(
       );
       expect(again.stopReason).toBe("failed");
       expect(t.network.urls).toHaveLength(0);
+      expect(warned).toHaveBeenCalledWith(
+        expect.stringContaining("(LOGIN_STILL_NEEDS_REFRESH)")
+      );
     });
 
     it.each([

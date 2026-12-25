@@ -304,8 +304,8 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     const refreshed = await login.read();
     if (needsRefresh(refreshed))
       throw new RuntimeFailure(
-        "LOGIN_REFRESH_STILL_EXPIRED",
-        "login refresh failed"
+        "LOGIN_STILL_NEEDS_REFRESH",
+        "the login still needs a refresh after one was tried"
       );
     return refreshed;
   };

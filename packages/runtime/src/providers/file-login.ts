@@ -12,23 +12,45 @@ import {
   removeConfirmed,
   type Kept,
   type Removal,
+  type Unverifiable,
 } from "@babojubot/files";
 import { failureCode, unreachable } from "@babojubot/contracts";
 
 export type LoginPlaceStage = "stand-in" | "run";
+export type LoginPlaceCode =
+  "LOGIN_PLACE_NOT_FOLDER" | "LOGIN_PLACE_CHANGED" | "LOGIN_PLACE_GONE";
 
 export class LoginPlaceRefusal extends Error {
   override readonly name = "LoginPlaceRefusal";
-  readonly code: "LOGIN_PLACE_NOT_FOLDER" | "LOGIN_PLACE_GONE";
+  readonly code: LoginPlaceCode;
   readonly stage: LoginPlaceStage;
-  constructor(
-    stage: LoginPlaceStage,
-    code: "LOGIN_PLACE_NOT_FOLDER" | "LOGIN_PLACE_GONE",
-    message: string
-  ) {
+  constructor(stage: LoginPlaceStage, code: LoginPlaceCode, message: string) {
     super(message);
     this.code = code;
     this.stage = stage;
+  }
+}
+
+function unusablePlace(
+  stage: LoginPlaceStage,
+  found: Unverifiable,
+  outcome: string
+): LoginPlaceRefusal {
+  const place = "the login place in the organization folder";
+  switch (found) {
+    case "link":
+    case "not_folder":
+      return new LoginPlaceRefusal(
+        stage,
+        "LOGIN_PLACE_NOT_FOLDER",
+        `${place} is not a folder; ${outcome}`
+      );
+    case "changed":
+      return new LoginPlaceRefusal(
+        stage,
+        "LOGIN_PLACE_CHANGED",
+        `${place} changed while it was checked; ${outcome}`
+      );
   }
 }
 
@@ -102,10 +124,10 @@ export function fileLogin(
             "the login place in the organization folder disappeared while it was prepared; the stand-in was not placed"
           );
         case "unverifiable":
-          throw new LoginPlaceRefusal(
+          throw unusablePlace(
             "stand-in",
-            "LOGIN_PLACE_NOT_FOLDER",
-            "the login place in the organization folder is not a folder; the stand-in was not placed"
+            placed.found,
+            "the stand-in was not placed"
           );
         default: {
           unreachable(placed, "an unhandled folder state");
@@ -215,11 +237,7 @@ export function fileLogin(
             "the login place in the organization folder disappeared while it was prepared; the run was not started"
           );
         case "unverifiable":
-          throw new LoginPlaceRefusal(
-            "run",
-            "LOGIN_PLACE_NOT_FOLDER",
-            "the login place in the organization folder is not a folder; the run was not started"
-          );
+          throw unusablePlace("run", placed.found, "the run was not started");
         default: {
           unreachable(placed, "an unhandled folder state");
         }

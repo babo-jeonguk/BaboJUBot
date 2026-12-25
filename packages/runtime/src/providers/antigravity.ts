@@ -259,8 +259,8 @@ export function createAntigravityProvider(options: {
       current = accessOf(await login.read());
       if (current.expiring)
         throw new RuntimeFailure(
-          "LOGIN_REFRESH_STILL_EXPIRED",
-          "login refresh failed"
+          "LOGIN_STILL_NEEDS_REFRESH",
+          "the login still needs a refresh after one was tried"
         );
     }
     return current.token;
