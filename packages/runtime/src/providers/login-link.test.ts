@@ -16,6 +16,7 @@ import { loginLink } from "./login-link.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import {
+  fileLinks,
   insideFolder,
   loggedDiagnostics,
   realPlace,
@@ -538,9 +539,9 @@ describe("a machine that stops being able to create links", () => {
   });
 });
 
-// Windows에서 링크를 만들려면 권한이 필요하다. 링크를 만들지 못하면 이 길을 타지 않는다.
-it.skipIf(process.platform === "win32")(
+it(
   "throws the failure to place the link, not the failure to remove the temporary link",
+  needs(fileLinks()),
   async () => {
     const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
     const made = await folders.within(

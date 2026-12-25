@@ -273,53 +273,48 @@ describe("a Codex app-server connection", () => {
     expect(order).toEqual(["request", "cleanup"]);
   });
 
-  // On windows-latest CI the request did not end within 15 s with this program; closing fd 0 most likely does not break the pipe there.
-  // Windows write failures stay unchecked here; the rest of the connection runs on every platform.
-  it.skipIf(process.platform === "win32")(
-    "ends a request as soon as its write fails, while the program is still running, and the connection with it",
-    async () => {
-      const lifelines = await acquireLifelines(owner);
-      // The program closes its input but keeps running, so writing to it fails (EPIPE).
-      const root = await owner.within(
-        owner.make("codex-connection-"),
-        "CODEX_CONNECTION_FOLDER"
-      );
-      const closedInput = owner.signal();
-      // 입력이 깨져 연결의 끝은 `broken`이라(제품이 끝을 확인했다는 증거가 없다) `ownBrokenRun`에 맡긴다.
-      // 트리와 감독 실행기의 끝은 경계 대역의 실제 끄기가, 프로그램의 끝은 그 프로그램이 쥔 연결의 닫힘이 확인한다.
-      const name = `write-fails-${++leftCount}`;
-      const held = lifelineHolder(
-        lifelines,
-        name,
-        path.join(root, `${name}.pid`),
-        'console.log(JSON.stringify({ method: "ready", params: {} }));'
-      );
-      owner.own(async (deadline) => {
-        await held.end(deadline);
-      }, name);
-      const connection = openOwned(
-        {
-          command: [process.execPath],
-          args: [
-            "-e",
-            `require("fs").closeSync(0); ${held.code} setInterval(() => {}, 1000)`,
-          ],
-          cwd: root,
-          env: { PATH: process.env.PATH },
-          onNotification: () => closedInput.fire(),
-        },
-        providers.ownBrokenRun
-      );
-      await owner.wait(closedInput.arrived, "CODEX_CONNECTION_READY");
-      // 요청 상한은 보고하는 기다림이다: 쓰기 실패가 요청을 끝내지 않는 회귀는 이 상한에 ProtocolTimeout으로 드러난다.
-      expect(await refused(connection, "lost")).toBeInstanceOf(ProtocolClosed);
-      // The failed write ends the wait at once, not when the program has been stopped about two seconds later.
-      expect(lifelines.open(name)).toBe(true);
-      expect(connection.closed).toBe(true);
-      expect(await refused(connection, "after")).toBeInstanceOf(ProtocolClosed);
-      await ended(connection);
-    }
-  );
+  it("ends a request as soon as its write fails, while the program is still running, and the connection with it", async () => {
+    const lifelines = await acquireLifelines(owner);
+    // The program closes its input but keeps running, so writing to it fails (EPIPE).
+    const root = await owner.within(
+      owner.make("codex-connection-"),
+      "CODEX_CONNECTION_FOLDER"
+    );
+    const closedInput = owner.signal();
+    // 입력이 깨져 연결의 끝은 `broken`이라(제품이 끝을 확인했다는 증거가 없다) `ownBrokenRun`에 맡긴다.
+    // 트리와 감독 실행기의 끝은 경계 대역의 실제 끄기가, 프로그램의 끝은 그 프로그램이 쥔 연결의 닫힘이 확인한다.
+    const name = `write-fails-${++leftCount}`;
+    const held = lifelineHolder(
+      lifelines,
+      name,
+      path.join(root, `${name}.pid`),
+      'console.log(JSON.stringify({ method: "ready", params: {} }));'
+    );
+    owner.own(async (deadline) => {
+      await held.end(deadline);
+    }, name);
+    const connection = openOwned(
+      {
+        command: [process.execPath],
+        args: [
+          "-e",
+          `require("fs").closeSync(0); ${held.code} setInterval(() => {}, 1000)`,
+        ],
+        cwd: root,
+        env: { PATH: process.env.PATH },
+        onNotification: () => closedInput.fire(),
+      },
+      providers.ownBrokenRun
+    );
+    await owner.wait(closedInput.arrived, "CODEX_CONNECTION_READY");
+    // 요청 상한은 보고하는 기다림이다: 쓰기 실패가 요청을 끝내지 않는 회귀는 이 상한에 ProtocolTimeout으로 드러난다.
+    expect(await refused(connection, "lost")).toBeInstanceOf(ProtocolClosed);
+    // The failed write ends the wait at once, not when the program has been stopped about two seconds later.
+    expect(lifelines.open(name)).toBe(true);
+    expect(connection.closed).toBe(true);
+    expect(await refused(connection, "after")).toBeInstanceOf(ProtocolClosed);
+    await ended(connection);
+  });
 
   // Windows cannot find the children of a program that has already ended, so they are only stopped with the whole tree on cancel.
   it(

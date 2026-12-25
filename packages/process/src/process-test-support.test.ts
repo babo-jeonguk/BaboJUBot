@@ -141,66 +141,60 @@ async function endProgram(child: ChildProcess, deadline: StageDeadline) {
 }
 
 // 준비 줄 없이 끝난 프로그램을 전체 시한까지 기다리지 않는다. 출력을 물려받은 자손이 남으면 출력 끝 상한(여기서는 500ms)에서 끝을 확인하지 못했다고 실패한다.
-it.skipIf(process.platform === "win32")(
-  "fails soon after the program exits without its ready line, even while a descendant holds its output",
-  async () => {
-    // 자손 번호는 오류 출력으로 받아, 시험이 끝나면 끄고 끝날 때까지 기다린다.
-    const { child } = owner.acquire(
-      () => {
-        const child = spawn(
-          process.execPath,
-          [
-            "-e",
-            `const d = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "ignore"] }); d.unref(); process.stderr.write(d.pid + "\\n");`,
-          ],
-          { stdio: ["ignore", "pipe", "pipe"] }
+it("fails soon after the program exits without its ready line, even while a descendant holds its output", async () => {
+  // 자손 번호는 오류 출력으로 받아, 시험이 끝나면 끄고 끝날 때까지 기다린다.
+  const { child } = owner.acquire(
+    () => {
+      const child = spawn(
+        process.execPath,
+        [
+          "-e",
+          `const d = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "ignore"] }); d.unref(); process.stderr.write(d.pid + "\\n");`,
+        ],
+        { stdio: ["ignore", "pipe", "pipe"] }
+      );
+      // stderr 듣기는 spawn과 같은 동기 구간에서 붙인다. 자손 번호를 다 받은 뒤에 읽는다.
+      const descendant = { text: "" };
+      child.stderr!.on(
+        "data",
+        (chunk: Buffer) => (descendant.text += String(chunk))
+      );
+      const errorsEnded = awaitedLater(finished(child.stderr!));
+      // 자손은 출력을 물려받아 쥔다. 정리는 프로그램을 끝낸 뒤, 출력이 열려 있을 때만 자손의 번호로 끄고 출력의 끝으로 확인한다.
+      return {
+        child,
+        holder: outputHolder(child),
+        descendant,
+        errorsEnded,
+      };
+    },
+    async ({ child, holder, descendant, errorsEnded }, deadline) => {
+      await endProgram(child, deadline);
+      // 자손은 오류 출력을 물려받지 않으므로 그 출력은 프로그램이 끝나면 닫힌다. 닫힌 뒤에 읽어야 번호를 다 받았다.
+      await holder.end(async () => {
+        await deadline.within(errorsEnded, "PROCESS_SUPPORT_ERROR_OUTPUT_END");
+        return reportedPid(
+          descendant.text,
+          "the descendant the program reported"
         );
-        // stderr 듣기는 spawn과 같은 동기 구간에서 붙인다. 자손 번호를 다 받은 뒤에 읽는다.
-        const descendant = { text: "" };
-        child.stderr!.on(
-          "data",
-          (chunk: Buffer) => (descendant.text += String(chunk))
-        );
-        const errorsEnded = awaitedLater(finished(child.stderr!));
-        // 자손은 출력을 물려받아 쥔다. 정리는 프로그램을 끝낸 뒤, 출력이 열려 있을 때만 자손의 번호로 끄고 출력의 끝으로 확인한다.
-        return {
-          child,
-          holder: outputHolder(child),
-          descendant,
-          errorsEnded,
-        };
-      },
-      async ({ child, holder, descendant, errorsEnded }, deadline) => {
-        await endProgram(child, deadline);
-        // 자손은 오류 출력을 물려받지 않으므로 그 출력은 프로그램이 끝나면 닫힌다. 닫힌 뒤에 읽어야 번호를 다 받았다.
-        await holder.end(async () => {
-          await deadline.within(
-            errorsEnded,
-            "PROCESS_SUPPORT_ERROR_OUTPUT_END"
-          );
-          return reportedPid(
-            descendant.text,
-            "the descendant the program reported"
-          );
-        }, deadline);
-      },
-      "the program and its descendant"
-    );
-    const reason = await owner.rejection(
-      owner.acquire(
-        () => readyLine(child, "ready", 10_000, 500),
-        "ends by itself",
-        "the ready line"
-      ),
-      "PROCESS_SUPPORT_READY_LINE"
-    );
-    expect(reason).toEqual(
-      failureOf(ReadyLineFailure, {
-        detail: { code: "OUTPUT_OPEN", shown: "ready", outputEndMs: 500 },
-      })
-    );
-  }
-);
+      }, deadline);
+    },
+    "the program and its descendant"
+  );
+  const reason = await owner.rejection(
+    owner.acquire(
+      () => readyLine(child, "ready", 10_000, 500),
+      "ends by itself",
+      "the ready line"
+    ),
+    "PROCESS_SUPPORT_READY_LINE"
+  );
+  expect(reason).toEqual(
+    failureOf(ReadyLineFailure, {
+      detail: { code: "OUTPUT_OPEN", shown: "ready", outputEndMs: 500 },
+    })
+  );
+});
 
 /** 줄 대상 위에서 맞는 줄을 기다린다. 출력이 그 줄 없이 먼저 끝나면 그 끝으로 바로 실패한다. 띄운 바로 그 차례에 부른다. */
 async function lineFrom(source: ReadySource, line: string | RegExp) {
