@@ -129,25 +129,29 @@ async function heldProgram(label: string, body = keep) {
 }
 
 /**
- * 끄기 요청에는 `reply`(기본은 그룹이 끝나지 않았다는 답)로 답하고 아무것도 끄지 않으며 프로그램의 끝도 알리지 않는 가짜 실행기.
+ * 끄기 요청에는 `replies`(기본은 그룹이 끝나지 않았다는 답)로 답하고 아무것도 끄지 않으며 프로그램의 끝도 알리지 않는 가짜 실행기.
  * SIGTERM을 받으면 `termLog`에 남긴다(서버가 관리자인 실행기에 TERM을 보냈는지 본다).
  */
 const stubbornSupervisor =
   ({
     lingerMs = 0,
-    reply = "left TREE_NOT_ENDED: 1 (the process group did not end)",
+    replies = [
+      "left-program group 41 node",
+      "left-program outside 52",
+      "left TREE_NOT_ENDED 1 1 2: 2 (the tree did not end)",
+    ],
     exitCode = 1,
     termLog,
   }: {
     lingerMs?: number;
-    reply?: string;
+    replies?: readonly [string, ...string[]];
     exitCode?: number;
     termLog?: string;
   } = {}) =>
   (command: readonly string[]): FakeSupervisor => ({
     leader: { command, stdout: "ignore", detached: true, reportsExit: false },
     answers: ["ok PID"],
-    stop: { reply, exitCode, lingerMs },
+    stop: { replies, exitCode, lingerMs },
     ...(termLog === undefined ? {} : { termLog }),
   });
 
@@ -155,8 +159,24 @@ const stubbornSupervisor =
 const leakySupervisor = (command: readonly string[]): FakeSupervisor => ({
   leader: { command, stdout: "inherit", detached: false, reportsExit: true },
   answers: ["ok PID"],
-  stop: { reply: "ended", exitCode: 0, lingerMs: 0 },
+  stop: { replies: ["ended"], exitCode: 0, lingerMs: 0 },
 });
+
+/** `stubbornSupervisor`의 기본 답이 서버에 남기는 실패. */
+const treeLeft = {
+  code: "TREE_LEFT",
+  left: "2 (the tree did not end)",
+  leftReason: "TREE_NOT_ENDED",
+  programs: {
+    group: 1,
+    outside: 1,
+    listed: [
+      { place: "group", pid: 41, name: "node" },
+      { place: "outside", pid: 52 },
+    ],
+  },
+  unchecked: 2,
+} as const;
 
 /** 약속을 말하지 않는 프로그램을 실행기 자리에 둔다. */
 async function silentSupervisor(body: string) {
@@ -222,13 +242,7 @@ describe.skipIf(process.platform === "win32")(
       await lifelines.connected(moved.name);
       // 진단은 문구가 아니라 원인 코드와 실행기의 답(그대로)으로 남는다.
       const reason = await refusedStop(tree);
-      expect(reason).toEqual(
-        failureOf(TreeStopFailure, {
-          code: "TREE_LEFT",
-          left: "1 (the process group did not end)",
-          leftReason: "TREE_NOT_ENDED",
-        })
-      );
+      expect(reason).toEqual(failureOf(TreeStopFailure, treeLeft));
       expect(lifelines.open(moved.name)).toBe(true);
       expect(lifelines.open(leader.name)).toBe(true);
       expect(fault.replaced).toEqual([command]);
@@ -264,13 +278,7 @@ describe.skipIf(process.platform === "win32")(
       );
       await lifelines.connected(leader.name);
       const reason = await refusedStop(tree);
-      expect(reason).toEqual(
-        failureOf(TreeStopFailure, {
-          code: "TREE_LEFT",
-          left: "1 (the process group did not end)",
-          leftReason: "TREE_NOT_ENDED",
-        })
-      );
+      expect(reason).toEqual(failureOf(TreeStopFailure, treeLeft));
       expect(fault.replaced).toEqual([command]);
       expect(entryState(termLog)).toBe("absent");
     });
@@ -304,7 +312,7 @@ describe.skipIf(process.platform === "win32")(
           leader.script,
         ];
         const fault: SupervisorFault = {
-          supervisor: stubbornSupervisor({ reply, exitCode }),
+          supervisor: stubbornSupervisor({ replies: [reply], exitCode }),
           replaced: [],
         };
         const tree = launchFaulted(
@@ -354,13 +362,7 @@ describe.skipIf(process.platform === "win32")(
       );
       await lifelines.connected(leader.name);
       const reason = await refusedStop(tree);
-      expect(reason).toEqual(
-        failureOf(TreeStopFailure, {
-          code: "TREE_LEFT",
-          left: "1 (the process group did not end)",
-          leftReason: "TREE_NOT_ENDED",
-        })
-      );
+      expect(reason).toEqual(failureOf(TreeStopFailure, treeLeft));
       expect(
         await owner.wait(
           owner.observe(tree.exited, "the tree's exit"),
@@ -414,13 +416,7 @@ describe.skipIf(process.platform === "win32")(
         ),
         "LAUNCH_STOP_RUN_LIMIT"
       );
-      expect(reason).toEqual(
-        failureOf(TreeStopFailure, {
-          code: "TREE_LEFT",
-          left: "1 (the process group did not end)",
-          leftReason: "TREE_NOT_ENDED",
-        })
-      );
+      expect(reason).toEqual(failureOf(TreeStopFailure, treeLeft));
       expect(fault.replaced).toEqual([command]);
     });
 

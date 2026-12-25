@@ -1,6 +1,7 @@
 # Control channel order: the messages each phase accepts, the phase after them, and whole sequences both readers check.
 # Line kinds: docs/providers.md › Supervisor.
 transition hello hello starting
+transition hello other-protocol done
 transition starting ok running
 transition starting failed done
 transition starting not-started done
@@ -11,9 +12,16 @@ transition stopping exit stopping-exited
 transition stopping left done
 transition stopping-exited ended done
 transition stopping-exited left done
+transition stopping left-program leaving
+transition stopping-exited left-program leaving
 transition starting clean cleaning
 transition cleaning ended done
 transition cleaning left done
+transition cleaning left-program leaving
+transition cleaning failed done
+transition leaving left-program leaving
+transition leaving left done
+accept other-protocol
 accept hello ok exit stop ended
 accept hello ok stop exit ended
 accept hello ok stop left
@@ -23,6 +31,9 @@ accept hello failed
 accept hello not-started
 accept hello clean ended
 accept hello clean left
+accept hello clean failed
+accept hello ok exit stop left-program left-program left
+accept hello clean left-program left
 reject ok
 reject hello hello
 reject hello exit
@@ -35,3 +46,5 @@ reject hello failed ok
 reject hello clean ok
 reject hello clean exit
 reject hello clean ended ended
+reject hello ok left-program
+reject hello ok exit stop left-program ended

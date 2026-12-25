@@ -23,17 +23,10 @@ import {
   treeStopMs,
   type Clock,
 } from "@babojubot/process";
-import {
-  groupAlive,
-  holdsLease,
-  identity,
-  members,
-  cleanThroughSupervisor,
-} from "@babojubot/process/recovery";
+import { cleanThroughSupervisor, identity } from "@babojubot/process/recovery";
 import { RuntimeFailure } from "./runtime-failure.ts";
 const boot = () =>
   readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 // Windows는 다른 프로그램이 파일을 열어 둔 동안 덮어쓰기를 거절한다. 잠깐이므로 약 5초 동안 다시 시도한다.
 export const startSaveTries = 20;
 const startSaveRetryMs = 250;
@@ -106,24 +99,8 @@ export function recordProcess(
     rmSync(file, { force: true });
   };
 }
-/** 번호로 프로세스가 있는지 본다. 권한이 없어 거절돼도 있는 것이다. Windows에서도 동작한다. */
-function processAlive(pid: number) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
-type Recorded = {
-  ours?: { pid: number; start: string };
-  settle: () => Promise<void>;
-};
-const nothingLeft: Recorded = { settle: async () => {} };
-/** 살아 있는 실행기의 끄기(유예 2초, 마지막 확인 10초, 확인하지 못한 것 2초)보다 길다. */
-export const recordedEndLimitMs = 20_000;
-/** 기록 하나를 복구하는 정리: 실행기 정리의 답과 기록한 프로세스의 끝. */
-export const recordRecoveryMs = cleanupAnswerMs + recordedEndLimitMs;
+/** 기록 하나를 복구하는 데 드는 가장 긴 길: 실행기 정리의 답. */
+const recordRecoveryMs = cleanupAnswerMs;
 /** 복구 정리를 기다리는 시험의 기록 하나: 위 길에 실행기의 끝을 더한다. */
 export const recoveryRecordMs = recordRecoveryMs + endLimitMs;
 export const recoveryMs = (records: number) =>
@@ -136,64 +113,6 @@ export const recordedTreeCleanupMs = (records: number) => {
     );
   return reportAfter(records * recoveryRecordMs + treeStopMs);
 };
-const leftoverTexts = {
-  RECORDED_GROUP_STILL_RUNNING: "Recorded process group did not stop",
-  REMAINING_GROUP_UNIDENTIFIED: "Cannot identify the remaining process group",
-  REMAINING_PROCESS_UNIDENTIFIED: "Cannot identify a remaining process",
-  RECORDED_START_TOO_COARSE:
-    "The recorded start is too coarse to identify a remaining process",
-  ORPHAN_GROUP_UNAUTHENTICATED:
-    "Cannot authenticate an orphaned provider process group",
-};
-/** 우리 것인지, 끝났는지 확인하지 못해 기록을 남기는 까닭. */
-const leftover = (code: keyof typeof leftoverTexts) =>
-  new RuntimeFailure(code, `${leftoverTexts[code]}; manual cleanup required`);
-const untilEnded = (
-  running: () => boolean,
-  ours?: Recorded["ours"]
-): Recorded => ({
-  ours,
-  settle: async () => {
-    const deadline = Date.now() + recordedEndLimitMs;
-    while (running()) {
-      if (Date.now() >= deadline)
-        throw leftover("RECORDED_GROUP_STILL_RUNNING");
-      await delay(250);
-    }
-  },
-});
-const unidentified = (
-  remains: () => boolean,
-  code: keyof typeof leftoverTexts
-): Recorded => ({
-  settle: async () => {
-    if (remains()) throw leftover(code);
-  },
-});
-function recordedWithoutProc(
-  saved: { pid: number; start?: string; started?: number },
-  platform: NodeJS.Platform
-): Recorded {
-  if (saved.start !== undefined && /^\d+$/.test(saved.start))
-    return {
-      ours: { pid: saved.pid, start: saved.start },
-      settle: async () => {},
-    };
-  if (!processAlive(saved.pid))
-    // 대표는 끝났는데 자식이 남았으면 번호만으로 우리 것인지 알 수 없다. 표식으로 확인되는 것만 끈다.
-    return platform !== "win32" && groupAlive(saved.pid)
-      ? unidentified(
-          () => groupAlive(saved.pid),
-          "REMAINING_GROUP_UNIDENTIFIED"
-        )
-      : nothingLeft;
-  return unidentified(
-    () => processAlive(saved.pid),
-    saved.started === undefined
-      ? "REMAINING_PROCESS_UNIDENTIFIED"
-      : "RECORDED_START_TOO_COARSE"
-  );
-}
 /** `providers`가 없으면 빈 목록이고, 그 밖의 읽기 실패는 던진다. */
 function recordFolders(dataDir: string) {
   const providers = path.join(dataDir, "providers");
@@ -291,62 +210,15 @@ function readRecord(file: string) {
     ? record.data
     : undefined;
 }
+/** 끝났음을 확인하지 못하면 까닭과 함께 던진다. 번호만으로는 아무것도 확인하지 않는다: 그 번호는 다시 주어졌을 수 있다. */
 async function recoverRecord(saved: ProcessRecord, platform: NodeJS.Platform) {
   // 다른 부팅의 기록이 가리키는 프로세스는 이미 없다.
   if (platform === "linux" && saved.boot !== boot()) return;
-  // 우리 것인지는 정리 전에 본다(표식 정리가 표식을 가진 구성원을 끈 뒤에는 그것으로 확인할 수 없다).
-  const recorded =
-    platform === "linux"
-      ? await recordedLinuxGroup(saved)
-      : recordedWithoutProc(saved, platform);
-  // 그룹 밖(새 세션)으로 나간 자손도 이 실행 시도의 표식을 가지므로 감독 실행기에 정리만 청한다. 신호는 확인한 바로 그 프로세스에만 간다.
-  const lease = platform === "win32" ? undefined : saved.lease;
-  if (lease || recorded.ours)
-    // 기록한 실행기의 시작 시각 뒤에 생긴, 환경을 읽을 수 없는 이 사용자의 프로그램은 우리 것일 수 있어 확인하지 못한 것으로 남는다.
-    await cleanThroughSupervisor({
-      lease,
-      since: runStart(saved, platform),
-      recorded: recorded.ours,
-    });
-  await recorded.settle();
-}
-/** 실행기가 견주는 단위다(Linux 부팅 뒤 clock tick, macOS epoch 뒤 마이크로초). 모르면(예전 기록) 확인하지 못한 것을 찾지 않는다. */
-function runStart(saved: ProcessRecord, platform: NodeJS.Platform) {
-  return platform !== "win32" &&
-    saved.start !== undefined &&
-    /^\d+$/.test(saved.start)
-    ? saved.start
-    : undefined;
-}
-async function recordedLinuxGroup(saved: ProcessRecord): Promise<Recorded> {
-  let leader: ReturnType<typeof identity> | undefined;
-  try {
-    leader = identity(saved.pid);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-  }
-  const remaining = members(saved.pid);
-  let memberHoldsLease = false;
-  for (const member of remaining)
-    if (saved.lease && (await holdsLease(member.pid, saved.lease))) {
-      memberHoldsLease = true;
-      break;
-    }
-  const ours =
-    leader !== undefined &&
-    leader.start === saved.start &&
-    leader.group === saved.pid;
-  if (ours || memberHoldsLease)
-    return untilEnded(
-      () => members(saved.pid).length > 0,
-      ours && saved.start !== undefined
-        ? { pid: saved.pid, start: saved.start }
-        : undefined
+  const { pid, lease, start } = saved;
+  if (!lease || start === undefined || !/^\d+$/.test(start))
+    throw new RuntimeFailure(
+      "RECORD_WITHOUT_IDENTITY",
+      `the record of process ${pid} does not hold its marker and exact start, so what the run left cannot be checked`
     );
-  if (!leader && remaining.length)
-    return unidentified(
-      () => members(saved.pid).length > 0,
-      "ORPHAN_GROUP_UNAUTHENTICATED"
-    );
-  return nothingLeft;
+  await cleanThroughSupervisor({ lease, recorded: { pid, start } });
 }

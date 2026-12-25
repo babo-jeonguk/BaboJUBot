@@ -40,34 +40,31 @@ impl<F: PartialEq> Failures<F> {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Left<F> {
-    Count(usize),
+pub enum Left<L, F> {
+    Nothing,
+    Some(L),
     Unknown(F),
 }
 
-impl<F: PartialEq> Left<F> {
-    pub fn is_empty(&self) -> bool {
-        *self == Left::Count(0)
-    }
-}
-
 /// A failed look is tried again until the limit: it tells nothing about whether the tree ended. It stays among the failures.
-pub fn wait_until_empty<F: Clone + PartialEq>(
+/// `look` gives `None` when nothing is left.
+pub fn wait_until_empty<L, F: Clone + PartialEq>(
     limit: Duration,
-    mut look: impl FnMut() -> Result<usize, F>,
+    mut look: impl FnMut() -> Result<Option<L>, F>,
     mut between: impl FnMut() -> Result<(), Vec<F>>,
     failures: &mut Failures<F>,
-) -> Left<F> {
+) -> Left<L, F> {
     let deadline = Instant::now() + limit;
     loop {
         let left = match look() {
-            Ok(count) => Left::Count(count),
+            Ok(None) => return Left::Nothing,
+            Ok(Some(left)) => Left::Some(left),
             Err(why) => {
                 failures.add(why.clone());
                 Left::Unknown(why)
             }
         };
-        if left.is_empty() || Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             return left;
         }
         failures.note(between());
@@ -122,17 +119,17 @@ mod tests {
                 if looks.get() == 1 {
                     Err(TestFailure::CouldNotLook)
                 } else {
-                    Ok(0)
+                    Ok(None::<()>)
                 }
             },
             || Ok(()),
             &mut failures,
         );
-        assert_eq!(left, Left::Count(0));
+        assert_eq!(left, Left::Nothing);
         assert_eq!(failures.0, vec![TestFailure::CouldNotLook]);
         let left = wait_until_empty(
             Duration::ZERO,
-            || Err(TestFailure::CouldNotLook),
+            || Err::<Option<()>, _>(TestFailure::CouldNotLook),
             || Ok(()),
             &mut failures,
         );

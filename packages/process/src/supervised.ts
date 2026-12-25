@@ -30,7 +30,6 @@ export type TreeLaunch = {
 /** 실행기가 어긴 약속. `reason` 문구와 함께 남는다. */
 export type ProtocolBreak =
   | { code: "OTHER_PROTOCOL"; protocol: number }
-  | { code: "NO_START" } // 첫 메시지에 시작 시각 칸이 없다
   | { code: "MALFORMED"; malformed: MalformedCode }
   | { code: "UNKNOWN_MESSAGE"; message: string } // 읽을 수 없는 메시지(모르는 이유의 답 포함)
   | { code: "OUT_OF_PHASE"; phase: string; message: string };
@@ -74,13 +73,12 @@ export type TreeStopCode =
   | "SUPERVISOR_START_UNREPORTED"
   | "SUPERVISOR_NOT_ENDED"
   | "PROGRAM_END_UNREPORTED"
-  | "MARKER_CLEANUP_UNSUPPORTED"
   | "SUPERVISOR_UNAVAILABLE";
 /** 끄기 뒤 프로그램이 남은 이유. 실행기 `protocol.rs`의 `LeftReason`과 시험 벡터로 맞춘다. */
 export const leftReasons = [
   "TREE_NOT_ENDED",
   "UNCOUNTED",
-  "UNCHECKED", // 확인하지 못해 신호를 받지 않은 프로그램(`unchecked`)
+  "UNCHECKED", // 우리 것일 수 있는 프로그램을 확인하지 못해 신호하지 않았다(`unchecked`)
   "PROGRAM_NOT_ENDED",
   "PROGRAM_END_UNREAD",
   "JOB_NOT_EMPTIED",
@@ -97,10 +95,26 @@ export const stepFailures = [
 ] as const;
 export type StepFailure = (typeof stepFailures)[number];
 
+/** 이 트리의 것으로 확인된 남은 프로그램. `name`은 실행 파일 이름이고 읽지 못했으면 없다. */
+export type LeftProgram = {
+  place: "group" | "outside";
+  pid: number;
+  name?: string;
+};
+
+/** 대표의 그룹 안과 밖에 남은 수. `listed`에는 그 앞쪽 몇 개만 있다(실행기의 `PROGRAMS_LISTED`). */
+export type ProgramsLeft = {
+  group: number;
+  outside: number;
+  listed: readonly LeftProgram[];
+};
+
 type TreeStopDetails = {
   left?: string;
   leftReason?: LeftReason;
-  unchecked?: readonly number[];
+  programs?: ProgramsLeft;
+  /** 우리 것일 수 있지만 확인하지 못한 프로그램의 수. */
+  unchecked?: number;
   protocolFailure?: string;
   protocolBreak?: ProtocolBreak;
   supervisorProblem?: SupervisorProblem;
@@ -119,7 +133,8 @@ export class TreeStopFailure extends Error {
   readonly code: TreeStopCode;
   declare readonly left?: string;
   declare readonly leftReason?: LeftReason;
-  declare readonly unchecked?: readonly number[];
+  declare readonly programs?: ProgramsLeft;
+  declare readonly unchecked?: number;
   declare readonly protocolFailure?: string;
   declare readonly protocolBreak?: ProtocolBreak;
   declare readonly supervisorProblem?: SupervisorProblem;
@@ -147,6 +162,7 @@ export function stopProblemOf(failure: TreeStopFailure): TreeStopProblem {
   const problem: EveryField<TreeStopProblem> = {
     code: failure.code,
     leftReason: failure.leftReason,
+    programs: failure.programs,
     unchecked: failure.unchecked,
     protocolBreak: failure.protocolBreak,
     supervisorProblem: failure.supervisorProblem,
@@ -245,18 +261,22 @@ export function windowsLaunch(
   };
 }
 
+/** 실행기가 첫 메시지로 알리는 값 하나: 값, 읽지 못한 까닭, 그 체제에는 없음. */
+export type Told =
+  | { kind: "value"; value: string }
+  | { kind: "unread"; code: string }
+  | { kind: "nothing" };
+
 export type SupervisorMessage =
-  | {
-      kind: "hello";
-      protocol: number;
-      start?: string;
-      withoutStart?: true;
-    }
+  | { kind: "hello"; start: Told; boot: Told }
+  /** 다른 판의 첫 메시지. 판 번호 뒤는 그 판의 것이라 읽지 않는다. */
+  | { kind: "other-protocol"; protocol: number }
   | { kind: "ok"; pid: number }
   | { kind: "failed"; reason: string }
   | { kind: "not-started"; code: string; reason: string }
   | { kind: "exit"; code: number | null; signal: NodeJS.Signals | null }
   | EndedMessage
+  | ({ kind: "left-program" } & LeftProgram)
   | LeftMessage;
 
 type EndedMessage = {
@@ -265,36 +285,76 @@ type EndedMessage = {
 };
 
 type LeftMessage = { kind: "left"; detail: string } & (
-  | { reason: Exclude<LeftReason, "UNCHECKED"> }
-  | { reason: "UNCHECKED"; unchecked: number[] }
+  | { reason: Exclude<LeftReason, "TREE_NOT_ENDED" | "UNCHECKED"> }
+  | {
+      reason: "TREE_NOT_ENDED";
+      group: number;
+      outside: number;
+      unchecked: number;
+    }
+  | { reason: "UNCHECKED"; unchecked: number }
 );
 
-/** 확인하지 못한 프로그램 번호는 그 이유에만, 그리고 반드시 붙는다. */
+/** 수는 그 이유에 정해진 개수만큼, 그리고 반드시 붙는다. */
 function leftAnswer(
   reason: string,
-  pids: string | undefined,
+  counts: readonly number[],
   detail: string
 ): LeftMessage | undefined {
+  if (!counts.every(Number.isSafeInteger)) return undefined;
   const known = leftReasons.find((each) => each === reason);
   switch (known) {
     case undefined:
       return undefined;
+    case "TREE_NOT_ENDED": {
+      const [group, outside, unchecked, ...more] = counts;
+      return group !== undefined &&
+        outside !== undefined &&
+        unchecked !== undefined &&
+        more.length === 0
+        ? { kind: "left", reason: known, group, outside, unchecked, detail }
+        : undefined;
+    }
     case "UNCHECKED": {
-      const unchecked = pids?.split(",").map(Number);
-      return unchecked?.every(Number.isSafeInteger)
+      const [unchecked, ...more] = counts;
+      return unchecked !== undefined && more.length === 0
         ? { kind: "left", reason: known, unchecked, detail }
         : undefined;
     }
-    case "TREE_NOT_ENDED":
     case "UNCOUNTED":
     case "PROGRAM_NOT_ENDED":
     case "PROGRAM_END_UNREAD":
     case "JOB_NOT_EMPTIED":
     case "RECORDED_NOT_ENDED":
-      return pids === undefined
+      return counts.length === 0
         ? { kind: "left", reason: known, detail }
         : undefined;
   }
+}
+
+const valueOf = (told: Told) =>
+  told.kind === "value" ? told.value : undefined;
+
+function told(text: string): Told {
+  if (text === "-") return { kind: "nothing" };
+  return text.startsWith("-:")
+    ? { kind: "unread", code: text.slice(2) }
+    : { kind: "value", value: text };
+}
+
+function firstMessage(
+  protocol: number,
+  rest: string
+): SupervisorMessage | undefined {
+  if (protocol !== supervisorProtocol)
+    return { kind: "other-protocol", protocol };
+  const cells =
+    /^ (\d+|-(?::[A-Z0-9_]+)?) ([0-9A-Fa-f-]{36}|-(?::[A-Z0-9_]+)?)$/.exec(
+      rest
+    );
+  return cells
+    ? { kind: "hello", start: told(cells[1]!), boot: told(cells[2]!) }
+    : undefined;
 }
 
 function endedAnswer(steps: string): EndedMessage | undefined {
@@ -314,14 +374,8 @@ export function readSupervisorLine(
 ): SupervisorMessage | undefined {
   const line = text.trimEnd();
   let match: RegExpExecArray | null;
-  if ((match = /^babojubot-supervisor (\d+)(?: (\d+|-))?$/.exec(line)))
-    return match[2] === undefined
-      ? { kind: "hello", protocol: Number(match[1]), withoutStart: true }
-      : {
-          kind: "hello",
-          protocol: Number(match[1]),
-          ...(match[2] !== "-" && { start: match[2] }),
-        };
+  if ((match = /^babojubot-supervisor (\d+)( .*)?$/.exec(line)))
+    return firstMessage(Number(match[1]), match[2] ?? "");
   if ((match = /^ok (\d+)$/.exec(line)))
     return { kind: "ok", pid: Number(match[1]) };
   if ((match = /^failed: (.*)$/.exec(line)))
@@ -335,8 +389,19 @@ export function readSupervisorLine(
   if (line === "ended") return { kind: "ended" };
   if ((match = /^ended ([A-Z_]+(?:,[A-Z_]+)*): .*$/.exec(line)))
     return endedAnswer(match[1]!);
-  if ((match = /^left ([A-Z_]+)(?: (\d+(?:,\d+)*))?: (.*)$/.exec(line)))
-    return leftAnswer(match[1]!, match[2], match[3]!);
+  if ((match = /^left-program (group|outside) (\d+)(?: (.+))?$/s.exec(line)))
+    return {
+      kind: "left-program",
+      place: match[1] === "group" ? "group" : "outside",
+      pid: Number(match[2]),
+      ...(match[3] !== undefined && { name: match[3] }),
+    };
+  if ((match = /^left ([A-Z_]+)((?: \d+)*): (.*)$/.exec(line)))
+    return leftAnswer(
+      match[1]!,
+      match[2]!.split(" ").slice(1).map(Number),
+      match[3]!
+    );
   return undefined;
 }
 
@@ -474,6 +539,9 @@ export function nextPhase(phase: string, event: string): string | undefined {
   return transitions.get(`${phase} ${event}`);
 }
 
+/** 기록된 실행기의 번호와, 그 실행기가 스스로 알린 시작 시각. */
+export type RecordedSupervisor = { pid: number; start: string };
+
 /** `abandon`은 실행기를 강제로 끝내고 그 끝만 확인한다(트리의 끝은 확인하지 않는다). 준비의 시험 실행이 시한을 넘겼을 때 쓴다. */
 export function superviseTree(
   command: SupervisorCommand,
@@ -484,10 +552,13 @@ export function superviseTree(
     clean,
   }: {
     inherited?: NodeJS.ProcessEnv;
-    clean?: { since?: string; recorded?: { pid: number; start: string } };
+    /** 프로그램을 띄우지 않고, 서버와 함께 죽은 이 실행기의 실행이 남긴 것만 정리한다. */
+    clean?: RecordedSupervisor;
   } = {}
 ): {
   tree: LaunchedTree;
+  /** 실행기가 알린 이 부팅의 식별자. 없거나 읽지 못한 체제면 `undefined`다. */
+  boot: Promise<string | undefined>;
   abandon: () => Promise<void>;
   answered: (limitMs: number) => Promise<void>;
 } {
@@ -525,6 +596,11 @@ export function superviseTree(
   const supervisorStart = new Promise<string | undefined>((resolve) => {
     reportSupervisorStart = resolve;
   });
+  let reportBoot!: (boot: string | undefined) => void;
+  const boot = new Promise<string | undefined>((resolve) => {
+    reportBoot = resolve;
+  });
+  const programsLeft: LeftProgram[] = [];
   let leaderDone = false;
   let reportExit!: (exit: TreeExit) => void;
   const exited = new Promise<TreeExit>((resolve) => {
@@ -568,6 +644,8 @@ export function superviseTree(
   let controlFailure: string | undefined;
   let protocolFailure: string | undefined;
   let protocolBreak: ProtocolBreak | undefined;
+  /** 실행기가 청을 거절한 까닭(`failed:`). */
+  let refusal: string | undefined;
   const supervisorGone = Promise.all([
     new Promise<void>((resolve) => {
       if (control) control.once("close", () => resolve());
@@ -667,23 +745,26 @@ export function superviseTree(
       }
       phase = next;
       switch (message.kind) {
+        case "other-protocol":
+          breakProtocol(
+            { code: "OTHER_PROTOCOL", protocol: message.protocol },
+            `the supervisor speaks protocol ${message.protocol}, this server needs ${supervisorProtocol}; build it again ("pnpm --filter @babojubot/process run build") or install the matching package`
+          );
+          return;
         case "hello": {
-          if (message.protocol !== supervisorProtocol) {
-            breakProtocol(
-              { code: "OTHER_PROTOCOL", protocol: message.protocol },
-              `the supervisor speaks protocol ${message.protocol}, this server needs ${supervisorProtocol}; build it again ("pnpm --filter @babojubot/process run build") or install the matching package`
+          const unread = [message.start, message.boot].flatMap((told) =>
+            told.kind === "unread" ? [told.code] : []
+          );
+          // 읽지 못한 값은 기록에 없어서, 그 기록은 다음 시작의 복구가 확인하지 못하고 남긴다.
+          if (unread.length > 0)
+            diagnostic(
+              "warn",
+              "process.supervisor-identity-unread",
+              "a supervisor could not read its start or this boot's id, which a restart needs to check what the run left",
+              { fields: { unread } }
             );
-            return;
-          }
-          // 시작 시각을 알리지 않는 실행기를 쓰면 기록이 시작 시각 없이 남아 복구가 그 프로세스를 확인하지 못한다.
-          if (message.withoutStart) {
-            breakProtocol(
-              { code: "NO_START" },
-              `the supervisor does not report its start, which this server records; build it again ("pnpm --filter @babojubot/process run build") or install the matching package`
-            );
-            return;
-          }
-          reportSupervisorStart(message.start);
+          reportSupervisorStart(valueOf(message.start));
+          reportBoot(valueOf(message.boot));
           // 정리만 청한 실행기는 판 다음에 정리의 답만 쓴다. 정리 요청도 표의 사건이다(끄기와 같다).
           if (clean) phase = nextPhase(phase, "clean")!;
           break;
@@ -692,6 +773,7 @@ export function superviseTree(
           reportStart({ kind: "running" });
           break;
         case "failed":
+          refusal = message.reason;
           reportStart({
             kind: "not-started",
             reason: message.reason,
@@ -718,6 +800,13 @@ export function superviseTree(
         case "ended":
           reportEnd(message);
           break;
+        case "left-program":
+          programsLeft.push({
+            place: message.place,
+            pid: message.pid,
+            ...(message.name !== undefined && { name: message.name }),
+          });
+          break;
         case "left":
           reportEnd(message);
           break;
@@ -730,6 +819,7 @@ export function superviseTree(
   });
   void supervisorGone.then(() => {
     reportSupervisorStart(undefined);
+    reportBoot(undefined);
     reportStart({
       kind: "start-unknown",
       reason: protocolFailure ?? "the supervisor ended before it reported",
@@ -746,9 +836,7 @@ export function superviseTree(
   };
   if (!clean) for (const [name, value] of leases) send(`env ${name}=${value}`);
   if (lease) send(`marker ${lease}`);
-  if (clean?.since !== undefined) send(`since ${clean.since}`);
-  if (clean?.recorded)
-    send(`recorded ${clean.recorded.pid} ${clean.recorded.start}`);
+  if (clean) send(`recorded ${clean.pid} ${clean.start}`);
   send(clean ? "clean" : "start");
 
   const settleSupervisor = async () => {
@@ -785,7 +873,7 @@ export function superviseTree(
     if (answer === undefined)
       throw new TreeStopFailure(
         "TREE_END_UNCONFIRMED",
-        `the supervisor ended without confirming that its programs ended${protocolFailure ? ` (${protocolFailure})` : ""}${controlFailure ? ` (control channel: ${controlFailure})` : ""}`,
+        `the supervisor ended without confirming that its programs ended${refusal ? ` (${refusal})` : ""}${protocolFailure ? ` (${protocolFailure})` : ""}${controlFailure ? ` (control channel: ${controlFailure})` : ""}`,
         { protocolFailure, protocolBreak, controlFailure, supervisorExit }
       );
     if (answer.kind === "left")
@@ -796,6 +884,14 @@ export function superviseTree(
           left: answer.detail,
           leftReason: answer.reason,
           ...(answer.reason === "UNCHECKED" && { unchecked: answer.unchecked }),
+          ...(answer.reason === "TREE_NOT_ENDED" && {
+            programs: {
+              group: answer.group,
+              outside: answer.outside,
+              listed: programsLeft,
+            },
+            unchecked: answer.unchecked,
+          }),
         }
       );
     if (supervisorExit?.code !== 0)
@@ -895,5 +991,5 @@ export function superviseTree(
       return stopping;
     },
   };
-  return { tree, abandon: forceEnd, answered };
+  return { tree, boot, abandon: forceEnd, answered };
 }

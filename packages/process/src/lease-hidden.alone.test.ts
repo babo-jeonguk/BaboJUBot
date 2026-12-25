@@ -30,6 +30,9 @@ declare module "./within-support.ts" {
 // 이 시험이 띄운 프로그램은 같은 시각의 다른 시험 실행 시도에도 그렇게 보이므로 이 파일은 따로 돈다.
 const owner = testFolders({ tier: "process" });
 
+/** 어느 OS도 내주지 않는 큰 번호라, 기록된 실행기는 이미 없다. */
+const goneFrom = (start: string) => ({ pid: 2 ** 31 - 2, start });
+
 const hide =
   'import ctypes, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); print("ready", flush=True); time.sleep(60)';
 async function hidden(lease: string, prefix: string[] = []) {
@@ -76,18 +79,18 @@ describe.runIf(process.platform === "linux")(
       const pid = await hidden(lease);
       const refused = await owner.rejection(
         owner.acquire(
-          () => cleanThroughSupervisor({ lease, since }),
+          () => cleanThroughSupervisor({ lease, recorded: goneFrom(since) }),
           "ends by itself",
           "the marker cleanup"
         ),
         "LEASE_HIDDEN_CLEAN"
       );
-      // 같은 사용자의 다른 프로그램도 함께 확인되지 못할 수 있다.
+      // 같은 사용자의 다른 프로그램도 함께 확인되지 못할 수 있다. 이 프로그램이 그 까닭인 것은 아래 정리가 성공하는 것으로 안다.
       expect(refused).toEqual(
         failureOf(TreeStopFailure, {
           code: "TREE_LEFT",
           leftReason: "UNCHECKED",
-          unchecked: expect.arrayContaining([pid]),
+          unchecked: expect.toSatisfy((count: number) => count >= 1),
         })
       );
       expect(exited(pid)).toBe(false);
@@ -95,7 +98,7 @@ describe.runIf(process.platform === "linux")(
       await owner.step("LEASE_HIDDEN_CLEAN", () =>
         cleanThroughSupervisor({
           lease,
-          since: String(processStartTicks(pid)! + 1),
+          recorded: goneFrom(String(processStartTicks(pid)! + 1)),
         })
       );
       expect(exited(pid)).toBe(false);
@@ -114,7 +117,7 @@ describe.runIf(process.platform === "linux")(
           "--quiet",
         ]);
         await owner.step("LEASE_HIDDEN_CLEAN", () =>
-          cleanThroughSupervisor({ lease, since })
+          cleanThroughSupervisor({ lease, recorded: goneFrom(since) })
         );
         expect(exited(pid)).toBe(false);
       }
@@ -148,7 +151,10 @@ describe.runIf(process.platform === "linux")(
       expect(processAlive(zombie)).toBe(true);
       expect(exited(zombie)).toBe(true);
       await owner.step("LEASE_HIDDEN_CLEAN", () =>
-        cleanThroughSupervisor({ lease: randomUUID(), since })
+        cleanThroughSupervisor({
+          lease: randomUUID(),
+          recorded: goneFrom(since),
+        })
       );
     });
   }

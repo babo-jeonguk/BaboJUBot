@@ -1,6 +1,7 @@
 use crate::attempt;
 use crate::leftover::{
-    Cause, Ended, Leftover, OsFailure, StopFailure, StopResult, after_failures, end_message,
+    Cause, Ended, LeftProgram, Leftover, OsFailure, PROGRAMS_LISTED, Place, ProgramsLeft,
+    StopFailure, StopResult, after_failures,
 };
 use crate::marked::{self, Holder};
 use crate::protocol::{self, Channel, Exit, Read, Termination, Tree};
@@ -348,13 +349,14 @@ impl Leader {
 
 trait Reach {
     type Held: Holder;
-    fn group_live(&self) -> Result<usize, StopFailure>;
+    fn group_live(&self) -> Result<Vec<libc::pid_t>, StopFailure>;
     fn orphans(&self) -> Result<Vec<libc::pid_t>, StopFailure>;
     /// Leaves out the group's members, which the group signals and count already cover.
     fn marked(&self) -> Result<marked::Found<Self::Held>, StopFailure>;
     fn signal_group(&self, signal: libc::c_int) -> Result<(), StopFailure>;
     fn signal_orphan(&self, orphan: libc::pid_t, signal: libc::c_int) -> Result<(), StopFailure>;
     fn signal_marked(&self, held: &Self::Held, signal: libc::c_int) -> Result<(), StopFailure>;
+    fn name(&self, pid: libc::pid_t) -> Option<String>;
 }
 
 fn marked_outside(
@@ -391,7 +393,11 @@ impl Reach for Leader {
         marked::signal(held, signal)
     }
 
-    fn group_live(&self) -> Result<usize, StopFailure> {
+    fn name(&self, pid: libc::pid_t) -> Option<String> {
+        marked::name(pid)
+    }
+
+    fn group_live(&self) -> Result<Vec<libc::pid_t>, StopFailure> {
         live_group_members(self.pid).map_err(|error| StopFailure::ProcessGroupListed { error })
     }
 
@@ -408,7 +414,7 @@ impl Reach for Leader {
         match code {
             libc::ESRCH => Ok(()),
             // Darwin answers EPERM when the group's only members are zombies (the unreaped program): nothing is left to signal.
-            libc::EPERM if live_group_members(self.pid).is_ok_and(|live| live == 0) => Ok(()),
+            libc::EPERM if live_group_members(self.pid).is_ok_and(|live| live.is_empty()) => Ok(()),
             _ => Err(StopFailure::ProcessGroupSignalled { errno: code }),
         }
     }
@@ -430,14 +436,18 @@ impl Reach for Leader {
 
 struct Stray {
     marked: Marked,
-    recorded: Option<(libc::pid_t, u64)>,
+    recorded: (libc::pid_t, u64),
 }
 
 impl Reach for Stray {
     type Held = std::rc::Rc<marked::Held>;
 
-    fn group_live(&self) -> Result<usize, StopFailure> {
-        Ok(0)
+    fn name(&self, pid: libc::pid_t) -> Option<String> {
+        marked::name(pid)
+    }
+
+    fn group_live(&self) -> Result<Vec<libc::pid_t>, StopFailure> {
+        Ok(Vec::new())
     }
 
     fn orphans(&self) -> Result<Vec<libc::pid_t>, StopFailure> {
@@ -446,8 +456,8 @@ impl Reach for Stray {
 
     fn marked(&self) -> Result<marked::Found<Self::Held>, StopFailure> {
         let mut found = marked_outside(self.marked.search.as_ref(), None)?;
-        if let Some((pid, start)) = self.recorded
-            && !found.holders.iter().any(|held| held.pid() == pid)
+        let (pid, start) = self.recorded;
+        if !found.holders.iter().any(|held| held.pid() == pid)
             && let Some(held) = marked::hold(pid, start)?
         {
             found.holders.push(held);
@@ -468,15 +478,63 @@ impl Reach for Stray {
     }
 }
 
-fn live_members(reach: &impl Reach) -> Result<usize, StopFailure> {
-    let orphans = reach.orphans()?;
+/// The tree's programs that still run, and those that may be the tree's but could not be checked.
+struct Living {
+    group: Vec<libc::pid_t>,
+    outside: Vec<libc::pid_t>,
+    unchecked: Vec<libc::pid_t>,
+}
+
+impl Living {
+    fn named(self, reach: &impl Reach) -> ProgramsLeft {
+        let at = |place, pids: &[libc::pid_t]| -> Vec<(Place, libc::pid_t)> {
+            pids.iter().map(|&pid| (place, pid)).collect()
+        };
+        let programs = [
+            at(Place::Group, &self.group),
+            at(Place::Outside, &self.outside),
+        ];
+        ProgramsLeft {
+            listed: programs
+                .concat()
+                .into_iter()
+                .take(PROGRAMS_LISTED)
+                .map(|(place, pid)| LeftProgram {
+                    place,
+                    pid,
+                    name: reach.name(pid),
+                })
+                .collect(),
+            group: self.group.len(),
+            outside: self.outside.len(),
+            unchecked: self.unchecked.len(),
+        }
+    }
+}
+
+/// `None` when no program known to be the tree's still runs.
+fn living(reach: &impl Reach) -> Result<Option<Living>, StopFailure> {
+    let mut outside = reach.orphans()?;
     let marked = reach.marked()?;
-    let outside = marked
-        .holders
-        .iter()
-        .filter(|held| !orphans.contains(&held.pid()))
-        .count();
-    Ok(reach.group_live()? + orphans.len() + outside)
+    for held in &marked.holders {
+        if !outside.contains(&held.pid()) {
+            outside.push(held.pid());
+        }
+    }
+    let group = reach.group_live()?;
+    if group.is_empty() && outside.is_empty() {
+        return Ok(None);
+    }
+    let unchecked = marked
+        .unverified
+        .into_iter()
+        .filter(|pid| !group.contains(pid) && !outside.contains(pid))
+        .collect();
+    Ok(Some(Living {
+        group,
+        outside,
+        unchecked,
+    }))
 }
 
 fn all_groups(
@@ -525,13 +583,13 @@ fn signal_orphans(reach: &impl Reach, signal: libc::c_int) -> Result<(), Vec<Sto
 /// (a program's children are taken in when it ends); a group being killed cannot grow.
 fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult {
     let mut failures: attempt::Failures<StopFailure> = attempt::Failures::default();
-    let look = || live_members(reach);
+    let look = || living(reach);
     let mut left = attempt::wait_until_empty(Duration::ZERO, look, || Ok(()), &mut failures);
-    if !left.is_empty() {
+    if !matches!(left, attempt::Left::Nothing) {
         failures.note(signal_tree(reach, libc::SIGTERM));
         left = attempt::wait_until_empty(grace, look, || Ok(()), &mut failures);
     }
-    if !left.is_empty() {
+    if !matches!(left, attempt::Left::Nothing) {
         failures.note(signal_tree(reach, libc::SIGKILL));
         left = attempt::wait_until_empty(
             limit,
@@ -546,9 +604,9 @@ fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult 
         );
     }
     match left {
-        attempt::Left::Count(0) => settle_unverified(reach, failures),
-        attempt::Left::Count(left) => Err(Leftover {
-            cause: Cause::TreeNotEnded { left },
+        attempt::Left::Nothing => settle_unverified(reach, failures),
+        attempt::Left::Some(left) => Err(Leftover {
+            cause: Cause::TreeNotEnded(left.named(reach)),
             failures: failures.into_vec(),
         }),
         attempt::Left::Unknown(why) => Err(Leftover::uncounted(why, failures.into_vec())),
@@ -579,13 +637,17 @@ fn settle_unverified(
                 .map(|held| reach.signal_marked(held, libc::SIGKILL)),
         ));
         if std::time::Instant::now() >= deadline {
-            let left = found.unverified.len() + found.holders.len();
-            let pids = found.unverified;
-            // With every program checked, the marked ones left are the tree's, as `live_members` counts them.
-            let cause = if pids.is_empty() {
-                Cause::TreeNotEnded { left }
+            let cause = if found.holders.is_empty() {
+                Cause::Unchecked {
+                    left: found.unverified.len(),
+                }
             } else {
-                Cause::Unchecked { pids, left }
+                let left = Living {
+                    group: Vec::new(),
+                    outside: found.holders.iter().map(Holder::pid).collect(),
+                    unchecked: found.unverified,
+                };
+                Cause::TreeNotEnded(left.named(reach))
             };
             return Err(Leftover {
                 cause,
@@ -647,8 +709,8 @@ impl Tree for Leader {
 }
 
 #[cfg(target_os = "linux")]
-fn live_group_members(group: libc::pid_t) -> Result<usize, OsFailure> {
-    let mut count = 0;
+fn live_group_members(group: libc::pid_t) -> Result<Vec<libc::pid_t>, OsFailure> {
+    let mut members = Vec::new();
     let entries = std::fs::read_dir("/proc").map_err(OsFailure::from_io)?;
     for entry in entries {
         let name = entry.map_err(OsFailure::from_io)?.file_name();
@@ -664,10 +726,10 @@ fn live_group_members(group: libc::pid_t) -> Result<usize, OsFailure> {
         if let Some(stat) = member_stat(stat, group_of, group)?
             && group_member_runs(&stat, group)
         {
-            count += 1;
+            members.push(pid);
         }
     }
-    Ok(count)
+    Ok(members)
 }
 
 /// `None` for a process that ended in the meantime or that `/proc` hides (`hidepid`) and is of another group.
@@ -703,7 +765,7 @@ fn group_member_runs(stat: &str, group: libc::pid_t) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn live_group_members(group: libc::pid_t) -> Result<usize, OsFailure> {
+fn live_group_members(group: libc::pid_t) -> Result<Vec<libc::pid_t>, OsFailure> {
     /// `PROC_PGRP_ONLY` from XNU's libproc.h (`proc_listpids` type: processes of one process group).
     const PROC_PGRP_ONLY: u32 = 2;
     let size = std::mem::size_of::<libc::pid_t>();
@@ -728,7 +790,7 @@ fn live_group_members(group: libc::pid_t) -> Result<usize, OsFailure> {
     if filled < 0 {
         return Err(OsFailure::from_io(io::Error::last_os_error()));
     }
-    let mut count = 0;
+    let mut members = Vec::new();
     for &pid in &pids[..filled as usize / size] {
         if pid == 0 {
             continue;
@@ -736,11 +798,11 @@ fn live_group_members(group: libc::pid_t) -> Result<usize, OsFailure> {
         // The kernel's record is given also for a set-id member whose `proc_pidinfo` is refused.
         // One that ended in the meantime has none; one that cannot be read fails the look.
         match marked::record(pid)? {
-            Some(seen) if seen.group == group && !seen.zombie => count += 1,
+            Some(seen) if seen.group == group && !seen.zombie => members.push(pid),
             Some(_) | None => {}
         }
     }
-    Ok(count)
+    Ok(members)
 }
 
 #[cfg(target_os = "linux")]
@@ -904,7 +966,7 @@ enum StartFailure {
     NotStarted(&'static str, String),
 }
 
-fn start(arguments: &[OsString], env: &[(String, String)]) -> Result<Leader, StartFailure> {
+fn start_program(arguments: &[OsString], env: &[(String, String)]) -> Result<Leader, StartFailure> {
     let Some((program, rest)) = arguments.split_first() else {
         return Err(StartFailure::Failed(
             "the supervisor was not given a program".to_owned(),
@@ -960,7 +1022,11 @@ pub fn run() -> i32 {
             return 1;
         }
     };
-    control.write_message(&protocol::hello(marked::start_of_self()));
+    let start = marked::start_of_self();
+    control.write_message(&protocol::hello(
+        &start.clone().map(|start| start.to_string()).into(),
+        &marked::boot().into(),
+    ));
     if let Err(error) = catch_termination() {
         control.write_message(&format!(
             "failed: the supervisor could not catch termination signals: {error}"
@@ -970,15 +1036,16 @@ pub fn run() -> i32 {
     let start_request = match protocol::read_start(&mut control, &Signals) {
         protocol::StartRequest::Start(start) => start,
         protocol::StartRequest::Clean(clean) => {
+            let (_, since) = clean.recorded;
             let stray = Stray {
-                marked: Marked::new(clean.marker.map(|marker| marked::Search {
-                    marker,
-                    since: clean.since,
+                marked: Marked::new(Some(marked::Search {
+                    marker: clean.marker,
+                    since,
                 })),
                 recorded: clean.recorded,
             };
             let result = end_tree(&stray, protocol::DEFAULT_GRACE, protocol::END_LIMIT);
-            control.write_message(&end_message(&result));
+            protocol::write_end(&mut control, &result);
             return protocol::leave(&control, 0);
         }
         protocol::StartRequest::Ended => return protocol::leave(&control, 1),
@@ -988,7 +1055,7 @@ pub fn run() -> i32 {
         }
     };
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let mut leader = match start(&arguments, &start_request.env) {
+    let mut leader = match start_program(&arguments, &start_request.env) {
         Ok(leader) => leader,
         Err(StartFailure::Failed(why)) => {
             control.write_message(&format!("failed: {why}"));
@@ -1002,7 +1069,7 @@ pub fn run() -> i32 {
     // Without the supervisor's own start, the widest beginning: every unreadable program of this user may be the run's.
     leader.marked = Marked::new(start_request.marker.clone().map(|marker| marked::Search {
         marker,
-        since: Some(marked::start_of_self().unwrap_or(0)),
+        since: start.clone().unwrap_or(0),
     }));
     control.write_message(&format!("ok {}", leader.pid));
     release_standard_streams();
@@ -1114,7 +1181,8 @@ mod control_tests {
 mod stop_tests {
     use super::{Reach, end_tree};
     use crate::leftover::{
-        Cause, Ended, Leftover, OsFailure, StopFailure, StopResult, end_message,
+        Cause, Ended, LeftProgram, Leftover, OsFailure, Place, ProgramsLeft, StopFailure,
+        StopResult, end_messages,
     };
     use crate::marked::{Found, Holder};
     use std::cell::{Cell, RefCell};
@@ -1233,14 +1301,19 @@ mod stop_tests {
             )
         }
 
-        fn group_live(&self) -> Result<usize, StopFailure> {
+        fn name(&self, pid: libc::pid_t) -> Option<String> {
+            Some(format!("program{pid}"))
+        }
+
+        /// The group's members are 101 and up.
+        fn group_live(&self) -> Result<Vec<libc::pid_t>, StopFailure> {
             if self.group_look_fails.get() > 0 {
                 self.group_look_fails.set(self.group_look_fails.get() - 1);
                 return Err(StopFailure::ProcessGroupListed {
                     error: OsFailure::Errno(libc::EACCES),
                 });
             }
-            Ok(self.group.get())
+            Ok((101..).take(self.group.get()).collect())
         }
 
         fn orphans(&self) -> Result<Vec<libc::pid_t>, StopFailure> {
@@ -1277,6 +1350,29 @@ mod stop_tests {
         }
     }
 
+    fn left(group: &[libc::pid_t], outside: &[libc::pid_t], unchecked: usize) -> Cause {
+        let at = |place, pids: &[libc::pid_t]| -> Vec<LeftProgram> {
+            pids.iter()
+                .map(|&pid| LeftProgram {
+                    place,
+                    pid,
+                    name: Some(format!("program{pid}")),
+                })
+                .collect()
+        };
+        Cause::TreeNotEnded(ProgramsLeft {
+            listed: [at(Place::Group, group), at(Place::Outside, outside)].concat(),
+            group: group.len(),
+            outside: outside.len(),
+            unchecked,
+        })
+    }
+
+    /// The last message of the stop's answer.
+    fn told(result: &StopResult) -> String {
+        end_messages(result).pop().unwrap()
+    }
+
     fn stop(tree: &Fake) -> StopResult {
         end_tree(tree, Duration::ZERO, Duration::from_millis(200))
     }
@@ -1287,11 +1383,11 @@ mod stop_tests {
         let result = stop(&tree);
         assert!(tree.got(12, libc::SIGTERM));
         assert!(tree.got(12, libc::SIGKILL));
-        let left = result.expect_err("orphan 11 still runs");
+        let kept = result.expect_err("orphan 11 still runs");
         assert_eq!(
-            left,
+            kept,
             Leftover {
-                cause: Cause::TreeNotEnded { left: 1 },
+                cause: left(&[], &[11], 0),
                 failures: vec![StopFailure::OrphanSignalled {
                     pid: 11,
                     errno: libc::EPERM,
@@ -1306,11 +1402,11 @@ mod stop_tests {
         let result = stop(&tree);
         assert!(tree.got(12, libc::SIGTERM));
         assert!(tree.got(12, libc::SIGKILL));
-        let left = result.expect_err("the group still runs");
+        let kept = result.expect_err("the group still runs");
         assert_eq!(
-            left,
+            kept,
             Leftover {
-                cause: Cause::TreeNotEnded { left: 1 },
+                cause: left(&[101], &[], 0),
                 failures: vec![StopFailure::ProcessGroupSignalled { errno: libc::EPERM }],
             }
         );
@@ -1365,13 +1461,13 @@ mod stop_tests {
     fn a_marked_program_that_refuses_its_signals_does_not_keep_the_tree_from_theirs() {
         let tree = Fake::new(1, &[12], &[(31, libc::SIGTERM), (31, libc::SIGKILL)]);
         tree.marked.borrow_mut().insert(31);
-        let left = stop(&tree).expect_err("program 31 still runs");
+        let kept = stop(&tree).expect_err("program 31 still runs");
         assert!(tree.got(0, libc::SIGKILL));
         assert!(tree.got(12, libc::SIGKILL));
         assert_eq!(
-            left,
+            kept,
             Leftover {
-                cause: Cause::TreeNotEnded { left: 1 },
+                cause: left(&[], &[31], 0),
                 failures: vec![StopFailure::MarkedSignalled {
                     pid: 31,
                     error: OsFailure::Errno(libc::EPERM),
@@ -1389,10 +1485,7 @@ mod stop_tests {
         assert_eq!(
             left,
             Leftover {
-                cause: Cause::Unchecked {
-                    pids: vec![41],
-                    left: 1,
-                },
+                cause: Cause::Unchecked { left: 1 },
                 failures: Vec::new(),
             }
         );
@@ -1403,11 +1496,11 @@ mod stop_tests {
         let tree = Fake::new(0, &[], &[(31, libc::SIGKILL)]);
         tree.marked.borrow_mut().insert(31);
         tree.marked_hidden_for.set(1);
-        let left = stop(&tree).expect_err("program 31 still runs");
+        let kept = stop(&tree).expect_err("program 31 still runs");
         assert_eq!(
-            left,
+            kept,
             Leftover {
-                cause: Cause::TreeNotEnded { left: 1 },
+                cause: left(&[], &[31], 0),
                 failures: vec![StopFailure::MarkedSignalled {
                     pid: 31,
                     error: OsFailure::Errno(libc::EPERM),
@@ -1417,19 +1510,16 @@ mod stop_tests {
     }
 
     #[test]
-    fn programs_that_could_not_be_checked_name_the_stop_even_when_a_marked_one_is_left_too() {
+    fn a_marked_program_left_names_the_stop_even_when_others_could_not_be_checked() {
         let mut tree = Fake::new(0, &[], &[(31, libc::SIGKILL)]);
         tree.marked.borrow_mut().insert(31);
         tree.marked_hidden_for.set(1);
         tree.unverified = vec![41];
-        let left = stop(&tree).expect_err("program 31 still runs and 41 could not be checked");
+        let kept = stop(&tree).expect_err("program 31 still runs and 41 could not be checked");
         assert_eq!(
-            left,
+            kept,
             Leftover {
-                cause: Cause::Unchecked {
-                    pids: vec![41],
-                    left: 2,
-                },
+                cause: left(&[], &[31], 1),
                 failures: vec![StopFailure::MarkedSignalled {
                     pid: 31,
                     error: OsFailure::Errno(libc::EPERM),
@@ -1447,15 +1537,14 @@ mod stop_tests {
         assert!(tree.sent.borrow().iter().all(|&(target, _)| target != 41));
     }
 
-    /// Without a beginning (a clean request whose record has no start) the search does not count an unreadable
-    /// program as unverified, so only this hold keeps a later look from answering that nothing is left.
+    /// A dying program shows no environment, so only this hold keeps a later look from answering that nothing is left.
     #[test]
     fn a_held_program_whose_state_cannot_be_told_stays_held_until_it_has_ended() {
         use super::Marked;
         use crate::marked::{Running, Search};
         let marked: Marked<FakeHeld> = Marked::new(Some(Search {
             marker: "6f1c2a3e-1111-4222-8333-944455556666".to_owned(),
-            since: None,
+            since: 0,
         }));
         let nothing = || Found {
             holders: Vec::new(),
@@ -1508,8 +1597,8 @@ mod stop_tests {
         tree.stubborn.set(true);
         let result = stop(&tree);
         assert_eq!(
-            end_message(&result),
-            "left TREE_NOT_ENDED: 1 (the tree did not end)"
+            told(&result),
+            "left TREE_NOT_ENDED 1 0 0: 1 (the tree did not end: 1 in the process group, 0 outside it, 0 that could not be checked)"
         );
     }
 
@@ -1519,7 +1608,7 @@ mod stop_tests {
         tree.group_look_fails.set(usize::MAX);
         let result = stop(&tree);
         assert_eq!(
-            end_message(&result),
+            told(&result),
             "left UNCOUNTED: unknown (the process group could not be listed: Permission denied (os error 13))"
         );
     }
@@ -1530,8 +1619,8 @@ mod stop_tests {
         tree.unverified = vec![41];
         let result = stop(&tree);
         assert_eq!(
-            end_message(&result),
-            "left UNCHECKED 41: 1 (programs of this user that may carry the run's marker could not be checked, so they got no signal: 41)"
+            told(&result),
+            "left UNCHECKED 1: 1 (programs of this user that may carry the run's marker could not be checked, so they got no signal)"
         );
     }
 
@@ -1542,8 +1631,8 @@ mod stop_tests {
         tree.marked_hidden_for.set(1);
         let result = stop(&tree);
         assert_eq!(
-            end_message(&result),
-            "left TREE_NOT_ENDED: 1 (the tree did not end; program 31, which carries this run's marker, could not be signalled: Operation not permitted (os error 1))"
+            told(&result),
+            "left TREE_NOT_ENDED 0 1 0: 1 (the tree did not end: 0 in the process group, 1 outside it, 0 that could not be checked; program 31, which carries this run's marker, could not be signalled: Operation not permitted (os error 1))"
         );
     }
 
@@ -1557,8 +1646,8 @@ mod stop_tests {
         tree.marked.borrow_mut().insert(31);
         let result = stop(&tree);
         assert_eq!(
-            end_message(&result),
-            "left TREE_NOT_ENDED: 2 (the tree did not end; the process group could not be signalled: Operation not permitted (os error 1); program 11, which left the process group, could not be signalled: Operation not permitted (os error 1); program 31, which carries this run's marker, could not be signalled: Operation not permitted (os error 1))"
+            told(&result),
+            "left TREE_NOT_ENDED 0 2 0: 2 (the tree did not end: 0 in the process group, 2 outside it, 0 that could not be checked; the process group could not be signalled: Operation not permitted (os error 1); program 11, which left the process group, could not be signalled: Operation not permitted (os error 1); program 31, which carries this run's marker, could not be signalled: Operation not permitted (os error 1))"
         );
     }
 
@@ -1567,8 +1656,29 @@ mod stop_tests {
         let tree = Fake::new(1, &[11], &[(0, libc::SIGKILL), (11, libc::SIGKILL)]);
         let result = stop(&tree);
         assert_eq!(
-            end_message(&result),
-            "left TREE_NOT_ENDED: 2 (the tree did not end; the process group could not be signalled: Operation not permitted (os error 1); program 11, which left the process group, could not be signalled: Operation not permitted (os error 1))"
+            told(&result),
+            "left TREE_NOT_ENDED 1 1 0: 2 (the tree did not end: 1 in the process group, 1 outside it, 0 that could not be checked; the process group could not be signalled: Operation not permitted (os error 1); program 11, which left the process group, could not be signalled: Operation not permitted (os error 1))"
         );
+    }
+
+    #[test]
+    fn the_programs_left_are_listed_up_to_a_limit_and_all_counted() {
+        let tree = Fake::new(12, &[31, 32, 33, 34, 35, 36], &[]);
+        tree.stubborn.set(true);
+        let messages = end_messages(&stop(&tree));
+        assert_eq!(messages.len(), 17);
+        assert_eq!(messages[0], "left-program group 101 program101");
+        assert_eq!(messages[15], "left-program outside 34 program34");
+        assert!(messages[16].starts_with("left TREE_NOT_ENDED 12 6 0: 18 "));
+    }
+
+    /// A member whose environment cannot be read is the tree's: it is counted once, in the group.
+    #[test]
+    fn a_member_of_the_group_is_not_counted_again_as_unchecked() {
+        let mut tree = Fake::new(1, &[], &[]);
+        tree.stubborn.set(true);
+        tree.unverified = vec![41, 101];
+        let kept = stop(&tree).expect_err("the group still runs");
+        assert_eq!(kept.cause, left(&[101], &[], 1));
     }
 }

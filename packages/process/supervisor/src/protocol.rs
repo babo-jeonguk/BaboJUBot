@@ -4,7 +4,7 @@
 
 use crate::attempt::Failures;
 use crate::leftover::{
-    Cause, Leftover, OsFailure, StopFailure, StopResult, after_failures, end_message,
+    Cause, Leftover, OsFailure, StopFailure, StopResult, after_failures, end_messages,
 };
 use std::io::Write;
 use std::time::Duration;
@@ -17,9 +17,33 @@ pub const MESSAGE_LIMIT: usize = 1024 * 1024;
 /// The exit code after the control channel failed or the server broke the protocol: this supervisor's answers may not have arrived.
 pub const FAULT: i32 = 3;
 
-pub fn hello(start: Option<u64>) -> String {
-    let start = start.map_or("-".to_owned(), |start| start.to_string());
-    format!("babojubot-supervisor {PROTOCOL} {start}")
+/// What the first message tells about this supervisor: a value, why it could not be read, or that this system has none.
+pub enum Told {
+    Value(String),
+    Unread(OsFailure),
+    #[cfg_attr(unix, allow(dead_code))]
+    Nothing,
+}
+
+impl From<Result<String, OsFailure>> for Told {
+    fn from(read: Result<String, OsFailure>) -> Self {
+        read.map_or_else(Told::Unread, Told::Value)
+    }
+}
+
+impl std::fmt::Display for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Told::Value(value) => f.write_str(value),
+            Told::Unread(why) => write!(f, "-:{}", why.code()),
+            Told::Nothing => f.write_str("-"),
+        }
+    }
+}
+
+/// `start` is when this supervisor started, `boot` the system's own id of this boot.
+pub fn hello(start: &Told, boot: &Told) -> String {
+    format!("babojubot-supervisor {PROTOCOL} {start} {boot}")
 }
 
 pub fn frame(text: &str) -> Vec<u8> {
@@ -161,16 +185,17 @@ pub struct Start {
     pub waiting: Vec<String>,
 }
 
-#[cfg_attr(windows, allow(dead_code))]
+/// What a run left when its server and its supervisor ended: the run's marker, and that supervisor by its id and its start.
+/// The run's programs started after its supervisor.
 pub struct Clean {
-    pub marker: Option<String>,
-    pub since: Option<u64>,
-    pub recorded: Option<(i32, u64)>,
+    #[cfg_attr(windows, allow(dead_code))]
+    pub marker: String,
+    pub recorded: (i32, u64),
 }
 
 pub enum StartRequest {
     Start(Start),
-    Clean(#[cfg_attr(windows, allow(dead_code))] Clean),
+    Clean(Clean),
     Ended,
     Refused(String),
 }
@@ -204,7 +229,6 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
     let mut messages = Messages::default();
     let mut env = Vec::new();
     let mut marker = None;
-    let mut since = None;
     let mut recorded = None;
     loop {
         if termination.requested() {
@@ -230,16 +254,12 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
                 });
             }
             if message == "clean" {
-                if marker.is_none() && recorded.is_none() {
+                let Some((marker, recorded)) = marker.zip(recorded) else {
                     return StartRequest::Refused(
-                        "clean came without the run's marker or a recorded process".to_owned(),
+                        "clean came without the run's marker or its recorded supervisor".to_owned(),
                     );
-                }
-                return StartRequest::Clean(Clean {
-                    marker,
-                    since,
-                    recorded,
-                });
+                };
+                return StartRequest::Clean(Clean { marker, recorded });
             }
             let read = match message.split_once(' ') {
                 Some(("env", entry)) => environment_entry(entry).map(|pair| env.push(pair)),
@@ -247,13 +267,6 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
                 Some(("recorded", value)) => {
                     recorded_process(value).map(|pair| recorded = Some(pair))
                 }
-                Some(("since", value)) => match value.parse::<u64>() {
-                    Ok(value) => {
-                        since = Some(value);
-                        Ok(())
-                    }
-                    Err(_) => Err(format!("\"since {value}\" is not a start time")),
-                },
                 _ => Err(refused(&message)),
             };
             if let Err(why) = read {
@@ -309,6 +322,12 @@ pub trait Tree {
 
 pub trait Termination {
     fn requested(&self) -> bool;
+}
+
+pub fn write_end(channel: &mut impl Channel, result: &StopResult) {
+    for message in end_messages(result) {
+        channel.write_message(&message);
+    }
 }
 
 pub fn supervise(
@@ -391,7 +410,7 @@ pub fn supervise(
         }
     }
     let result = after_failures(result, failures.into_vec());
-    channel.write_message(&end_message(&result));
+    write_end(channel, &result);
     if fault || channel.failure().is_some() {
         FAULT
     } else {
@@ -403,7 +422,8 @@ pub fn supervise(
 mod tests {
     use super::*;
     use crate::leftover::{
-        Cause, Ended, Leftover, OsFailure, Step, StopFailure, StopResult, end_message,
+        Cause, Ended, LeftProgram, Leftover, OsFailure, Place, ProgramsLeft, Step, StopFailure,
+        StopResult, end_messages,
     };
     use std::collections::{HashMap, VecDeque};
 
@@ -435,10 +455,11 @@ mod tests {
     const VECTORS: &Shape = &[
         ("ok", |fields| fields == 2),
         ("bad", |fields| fields == 2),
-        ("hello", |fields| fields == 2),
+        ("hello", |fields| fields == 3),
         ("old-hello", |fields| fields == 1),
         ("ended", |fields| fields == 2),
         ("left", |fields| fields == 2),
+        ("left-program", |fields| fields == 4),
     ];
 
     const TRANSITIONS: &Shape = &[
@@ -481,7 +502,9 @@ mod tests {
     fn the_shape_check_finds_a_kind_without_rows_and_rows_of_another_shape() {
         assert_eq!(
             off_shape(
-                &rows("ok - 303a2c\nhello - 00\nold-hello 00\nended - 00\nleft X 00"),
+                &rows(
+                    "ok - 303a2c\nhello - - 00\nold-hello 00\nended - 00\nleft X 00\nleft-program group 1 - 00"
+                ),
                 VECTORS
             ),
             (vec![], vec!["bad"])
@@ -489,7 +512,7 @@ mod tests {
         assert_eq!(
             off_shape(
                 &rows(
-                    "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nended - 00\nleft X 00"
+                    "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nended - 00\nleft X 00\nleft-program group 1 - 00\nhello - - 00"
                 ),
                 VECTORS
             ),
@@ -519,12 +542,14 @@ mod tests {
 
     fn representative(code: &str) -> Option<Leftover> {
         let cause = match code {
-            "TREE_NOT_ENDED" => Cause::TreeNotEnded { left: 1 },
+            "TREE_NOT_ENDED" => Cause::TreeNotEnded(ProgramsLeft {
+                listed: Vec::new(),
+                group: 1,
+                outside: 2,
+                unchecked: 3,
+            }),
             "UNCOUNTED" => Cause::Uncounted(StopFailure::JobRead { error: 6 }),
-            "UNCHECKED" => Cause::Unchecked {
-                pids: vec![41, 52],
-                left: 2,
-            },
+            "UNCHECKED" => Cause::Unchecked { left: 2 },
             "PROGRAM_NOT_ENDED" => Cause::ProgramNotEnded,
             "PROGRAM_END_UNREAD" => Cause::ProgramEndUnread(None),
             "JOB_NOT_EMPTIED" => Cause::JobNotEmptied { left: 1 },
@@ -571,11 +596,8 @@ mod tests {
     /// Every cause, so the shared vectors can be checked to name each one.
     fn every_cause() -> Vec<Cause> {
         let all = vec![
-            Cause::TreeNotEnded { left: 1 },
-            Cause::Unchecked {
-                pids: vec![41, 52],
-                left: 2,
-            },
+            Cause::TreeNotEnded(ProgramsLeft::default()),
+            Cause::Unchecked { left: 2 },
             Cause::ProgramNotEnded,
             Cause::ProgramEndUnread(None),
             Cause::Uncounted(StopFailure::JobRead { error: 6 }),
@@ -586,7 +608,7 @@ mod tests {
         // A new cause does not compile here until it is listed above.
         for cause in &all {
             let _ = match cause {
-                Cause::TreeNotEnded { .. } => 0,
+                Cause::TreeNotEnded(_) => 0,
                 Cause::Unchecked { .. } => 1,
                 Cause::ProgramNotEnded => 2,
                 Cause::ProgramEndUnread(_) => 3,
@@ -635,29 +657,62 @@ mod tests {
                     assert_eq!(error.code(), row[1], "{error}");
                 }
                 "hello" => {
-                    let start = (row[1] != "-").then(|| row[1].parse::<u64>().unwrap());
-                    let line = String::from_utf8(bytes(row[2])).unwrap();
-                    assert_eq!(hello(start), line);
+                    let line = String::from_utf8(bytes(row[3])).unwrap();
+                    assert_eq!(hello(&told(row[1]), &told(row[2])), line);
                 }
                 "old-hello" => {
                     let line = String::from_utf8(bytes(row[1])).unwrap();
-                    assert_ne!(hello(None), line);
-                    assert_ne!(hello(Some(1)), line);
+                    let ours = hello(&Told::Nothing, &Told::Nothing);
+                    let version = |line: &str| line.split(' ').nth(1).map(str::to_owned);
+                    assert_ne!(version(&ours), version(&line));
                 }
                 "ended" => {
                     let failures = match row[1] {
                         "-" => Vec::new(),
                         steps => steps.split(',').map(failed_step).collect(),
                     };
-                    let line = end_message(&Ok(Ended { failures }));
-                    assert_eq!(line.into_bytes(), bytes(row[2]));
+                    let lines = end_messages(&Ok(Ended { failures }));
+                    assert_eq!(lines, [String::from_utf8(bytes(row[2])).unwrap()]);
                 }
                 "left" => {
                     let leftover = representative(row[1])
                         .unwrap_or_else(|| panic!("no representative for {}", row[1]));
-                    assert_eq!(end_message(&Err(leftover)).into_bytes(), bytes(row[2]));
+                    let lines = end_messages(&Err(leftover));
+                    assert_eq!(lines, [String::from_utf8(bytes(row[2])).unwrap()]);
+                }
+                "left-program" => {
+                    let program = LeftProgram {
+                        place: match row[1] {
+                            "group" => Place::Group,
+                            "outside" => Place::Outside,
+                            other => panic!("no place {other}"),
+                        },
+                        pid: row[2].parse().unwrap(),
+                        name: (row[3] != "-").then(|| String::from_utf8(bytes(row[3])).unwrap()),
+                    };
+                    let left = Leftover {
+                        cause: Cause::TreeNotEnded(ProgramsLeft {
+                            listed: vec![program],
+                            ..Default::default()
+                        }),
+                        failures: Vec::new(),
+                    };
+                    let line = end_messages(&Err(left)).swap_remove(0);
+                    assert_eq!(line.into_bytes(), bytes(row[4]));
                 }
                 other => unreachable!("shaped_rows refuses the kind {other}"),
+            }
+        }
+    }
+
+    fn told(cell: &str) -> Told {
+        match cell.split_once(':') {
+            None if cell == "-" => Told::Nothing,
+            None => Told::Value(cell.to_owned()),
+            Some((_, "MALFORMED")) => Told::Unread(OsFailure::Malformed),
+            Some((_, code)) => {
+                let errno = code.strip_prefix("OS_").and_then(|code| code.parse().ok());
+                Told::Unread(OsFailure::Errno(errno.unwrap()))
             }
         }
     }
@@ -938,7 +993,18 @@ mod tests {
                     (
                         None,
                         Err(Leftover {
-                            cause: Cause::TreeNotEnded { left: 1 },
+                            cause: Cause::TreeNotEnded(ProgramsLeft {
+                                listed: [Place::Group, Place::Outside]
+                                    .map(|place| LeftProgram {
+                                        place,
+                                        pid: 9,
+                                        name: None,
+                                    })
+                                    .into(),
+                                group: 1,
+                                outside: 1,
+                                unchecked: 0,
+                            }),
                             failures: Vec::new(),
                         }),
                     ),
@@ -1020,18 +1086,10 @@ mod tests {
             };
             read_start(&mut channel, &Never)
         };
-        match read(&["marker abc", "since 12", "clean"]) {
+        match read(&["marker abc", "recorded 4242 77", "clean"]) {
             StartRequest::Clean(clean) => {
-                assert_eq!(clean.marker.as_deref(), Some("abc"));
-                assert_eq!(clean.since, Some(12));
-                assert_eq!(clean.recorded, None);
-            }
-            _ => panic!("the clean request was not read"),
-        }
-        match read(&["recorded 4242 77", "clean"]) {
-            StartRequest::Clean(clean) => {
-                assert_eq!(clean.marker, None);
-                assert_eq!(clean.recorded, Some((4242, 77)));
+                assert_eq!(clean.marker, "abc");
+                assert_eq!(clean.recorded, (4242, 77));
             }
             _ => panic!("the clean request was not read"),
         }
@@ -1041,10 +1099,12 @@ mod tests {
         }
         for refused in [
             &["clean"][..],
-            &["marker ", "clean"],
-            &["since soon", "marker abc", "clean"],
-            &["recorded 1 5", "clean"],
-            &["recorded 42", "clean"],
+            &["marker abc", "clean"],
+            &["recorded 4242 77", "clean"],
+            &["marker ", "recorded 4242 77", "clean"],
+            &["marker abc", "recorded 1 5", "clean"],
+            &["marker abc", "recorded 42", "clean"],
+            &["marker abc", "since 12", "recorded 4242 77", "clean"],
         ] {
             assert!(
                 matches!(read(refused), StartRequest::Refused(_)),

@@ -683,7 +683,6 @@ export const processNonLaunchers = [
   "groupAlive",
   "identity",
   "members",
-  "holdsLease",
   "processStartTicks",
   "cleanThroughSupervisor",
   "removeFolder",

@@ -62,8 +62,12 @@ it.skipIf(process.platform === "win32")(
       await program({ env: { OTHER: `x ${entry}` } }),
       await program(),
     ];
+    // 기록된 실행기는 이미 없다. 시작 시각을 먼 뒤로 두어 이 컴퓨터의 확인할 수 없는 다른 프로그램이 답에 섞이지 않게 한다.
     await owner.step("CLEAN_SUPERVISOR", () =>
-      cleanThroughSupervisor({ lease })
+      cleanThroughSupervisor({
+        lease,
+        recorded: { pid: 2 ** 31 - 2, start: String(Number.MAX_SAFE_INTEGER) },
+      })
     );
     expect(exited(holder)).toBe(true);
     expect(exited(nested)).toBe(true);

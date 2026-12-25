@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import {
   hasErrorCode,
   orIfMissing,
@@ -12,14 +11,6 @@ export const leaseVariable = "BABOJUBOT_PROCESS_LEASE";
 const leaseName = (index: number) =>
   index === 0 ? leaseVariable : `${leaseVariable}_${index}`;
 const leaseNamePattern = new RegExp(`^${leaseVariable}(?:_\\d+)?$`);
-export function isLeaseEntry(entry: string, lease: string) {
-  const equals = entry.indexOf("=");
-  return (
-    equals > 0 &&
-    leaseNamePattern.test(entry.slice(0, equals)) &&
-    entry.slice(equals + 1) === lease
-  );
-}
 const leasesIn = (env: NodeJS.ProcessEnv) =>
   Object.entries(env).flatMap(([name, value]) =>
     leaseNamePattern.test(name) && value ? [value] : []
@@ -75,9 +66,6 @@ export function leaseEnvironment(
   return { env: rest, leases };
 }
 
-/** 끝났거나(ENOENT·ESRCH) 다른 사용자의 것이라 읽을 수 없는(EACCES·EPERM) 프로세스의 /proc 읽기 오류. */
-const unreadable = hasErrorCode("ENOENT", "ESRCH", "EACCES", "EPERM");
-
 export function processStartTicks(pid: number): number | undefined {
   if (process.platform !== "linux") return undefined;
   const stat = orIfProbeFailed(
@@ -99,16 +87,4 @@ export function processStartTicks(pid: number): number | undefined {
   if (stat === undefined) return undefined;
   const start = Number(statFields(stat)[19]);
   return Number.isFinite(start) ? start : undefined;
-}
-
-export async function holdsLease(pid: number, lease: string) {
-  let environment: string;
-  try {
-    // 환경 변수에는 UTF-8이 아닌 바이트도 올 수 있다. 바이트를 그대로 옮기는 latin1로 읽는다(표식은 ASCII다).
-    environment = await readFile(`/proc/${pid}/environ`, "latin1");
-  } catch (e) {
-    if (unreadable(e)) return false;
-    throw e;
-  }
-  return environment.split("\0").some((entry) => isLeaseEntry(entry, lease));
 }

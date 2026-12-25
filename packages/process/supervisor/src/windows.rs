@@ -1,9 +1,7 @@
 //! Windows has no process groups (nothing finds what an ended program left), so the program runs in a job object.
 
 use crate::attempt;
-use crate::leftover::{
-    Cause, Ended, Leftover, OsFailure, StopFailure, StopResult, after_failures, end_message,
-};
+use crate::leftover::{Cause, Ended, Leftover, OsFailure, StopFailure, StopResult, after_failures};
 use crate::protocol::{self, Channel, Exit, Read, Termination, Tree};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -496,9 +494,10 @@ impl JobReach for Job {
 fn end_job(reach: &impl JobReach, limit: Duration) -> StopResult {
     let mut failures: attempt::Failures<StopFailure> = attempt::Failures::default();
     failures.note(reach.terminate().map_err(|failure| vec![failure]));
-    let left = attempt::wait_until_empty(limit, || reach.active(), || Ok(()), &mut failures);
+    let look = || reach.active().map(|left| (left > 0).then_some(left));
+    let left = attempt::wait_until_empty(limit, look, || Ok(()), &mut failures);
     match left {
-        attempt::Left::Count(0) => {
+        attempt::Left::Nothing => {
             let ended = reach.wait_for_program().unwrap_or_else(|unread| {
                 failures.add(unread);
                 false
@@ -513,7 +512,7 @@ fn end_job(reach: &impl JobReach, limit: Duration) -> StopResult {
                 })
             }
         }
-        attempt::Left::Count(left) => Err(Leftover {
+        attempt::Left::Some(left) => Err(Leftover {
             cause: Cause::JobNotEmptied { left },
             failures: failures.into_vec(),
         }),
@@ -551,19 +550,19 @@ impl Drop for Recorded {
     }
 }
 
-/// A process's creation time in 100-nanosecond intervals since 1601 (the finest Windows gives), or `None` when it cannot be read.
-fn creation_time(process: HANDLE) -> Option<u64> {
+/// A process's creation time in 100-nanosecond intervals since 1601 (the finest Windows gives), or the error that kept it from being read.
+fn creation_time(process: HANDLE) -> Result<u64, u32> {
     // SAFETY: zeroed FILETIMEs are valid; GetProcessTimes fills them.
     let mut times: [FILETIME; 4] = unsafe { zeroed() };
     let [creation, exit, kernel, user] = &mut times;
     // SAFETY: valid handle and pointers.
     if unsafe { GetProcessTimes(process, creation, exit, kernel, user) } == 0 {
-        return None;
+        return Err(last_error());
     }
-    Some((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+    Ok((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
 }
 
-fn own_start() -> Option<u64> {
+fn own_start() -> Result<u64, u32> {
     // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
     creation_time(unsafe { GetCurrentProcess() })
 }
@@ -576,9 +575,7 @@ trait RecordedReach {
 
 impl RecordedReach for Recorded {
     fn created(&self) -> Result<u64, StopFailure> {
-        creation_time(self.process).ok_or_else(|| StopFailure::RecordedCreation {
-            error: last_error(),
-        })
+        creation_time(self.process).map_err(|error| StopFailure::RecordedCreation { error })
     }
 
     fn ended_within(&self, limit: Duration) -> Result<bool, StopFailure> {
@@ -650,7 +647,7 @@ impl Tree for Job {
     }
 }
 
-fn start() -> Result<Job, StartFailure> {
+fn start_program() -> Result<Job, StartFailure> {
     let (application, mut command_line) = arguments()?;
     let job = kill_on_close_job()?;
     let handles = standard_handles();
@@ -744,25 +741,22 @@ pub fn run() -> i32 {
             return 1;
         }
     };
-    control.write_message(&protocol::hello(own_start()));
+    // A recorded creation time names one process across boots too, so no boot id is told.
+    let start = own_start()
+        .map(|start| start.to_string())
+        .map_err(|error| OsFailure::Errno(error.cast_signed()));
+    control.write_message(&protocol::hello(&start.into(), &protocol::Told::Nothing));
     let start_request = match protocol::read_start(&mut control, &NoTermination) {
         protocol::StartRequest::Start(start) => start,
         protocol::StartRequest::Clean(clean) => {
-            if clean.marker.is_some() {
-                control.write_message(
-                    "failed: Windows has no marker cleanup; the job object ends the tree",
-                );
-                return protocol::leave(&control, 1);
-            }
-            let result = match clean.recorded {
-                Some((pid, start)) => match Recorded::open(pid) {
-                    Ok(Some(recorded)) => end_recorded(&recorded, start, protocol::END_LIMIT),
-                    Ok(None) => Ok(Ended::default()),
-                    Err(why) => Err(Leftover::uncounted(why, Vec::new())),
-                },
-                None => Ok(Ended::default()),
+            // The job object ends the run's tree with its supervisor, so the marker is not looked for.
+            let (pid, start) = clean.recorded;
+            let result = match Recorded::open(pid) {
+                Ok(Some(recorded)) => end_recorded(&recorded, start, protocol::END_LIMIT),
+                Ok(None) => Ok(Ended::default()),
+                Err(why) => Err(Leftover::uncounted(why, Vec::new())),
             };
-            control.write_message(&end_message(&result));
+            protocol::write_end(&mut control, &result);
             return protocol::leave(&control, 0);
         }
         protocol::StartRequest::Ended => return protocol::leave(&control, 1),
@@ -783,7 +777,7 @@ pub fn run() -> i32 {
             return protocol::leave(&control, 1);
         }
     }
-    let mut job = match start() {
+    let mut job = match start_program() {
         Ok(job) => job,
         Err(StartFailure::Failed(why)) => {
             control.write_message(&format!("failed: {why}"));
@@ -802,7 +796,7 @@ pub fn run() -> i32 {
 #[cfg(test)]
 mod stop_tests {
     use super::{JobReach, end_job};
-    use crate::leftover::{Cause, Ended, Leftover, StopFailure, StopResult, end_message};
+    use crate::leftover::{Cause, Ended, Leftover, StopFailure, StopResult, end_messages};
     use std::cell::Cell;
     use std::time::Duration;
 
@@ -914,7 +908,7 @@ mod stop_tests {
         let job = Fake::new(false, usize::MAX, 0);
         let result = stop(&job);
         assert_eq!(
-            end_message(&result),
+            end_messages(&result).pop().unwrap(),
             "left JOB_NOT_EMPTIED: 1 (the job object did not empty; the job object could not be ended: error 5)"
         );
     }
@@ -924,7 +918,7 @@ mod stop_tests {
         let job = Fake::new(true, 0, usize::MAX);
         let result = stop(&job);
         assert_eq!(
-            end_message(&result),
+            end_messages(&result).pop().unwrap(),
             "left UNCOUNTED: unknown (the job object could not be read: error 6)"
         );
     }
@@ -948,7 +942,7 @@ mod stop_tests {
         job.program_ended = Ok(false);
         let result = stop(&job);
         assert_eq!(
-            end_message(&result),
+            end_messages(&result).pop().unwrap(),
             "left PROGRAM_END_UNREAD: unknown (the job object emptied, but the program's end could not be read)"
         );
     }
@@ -957,7 +951,7 @@ mod stop_tests {
 #[cfg(test)]
 mod recorded_tests {
     use super::{RecordedReach, end_recorded};
-    use crate::leftover::{Cause, Ended, Leftover, StopFailure, end_message};
+    use crate::leftover::{Cause, Ended, Leftover, StopFailure, end_messages};
     use std::cell::Cell;
     use std::time::Duration;
 
@@ -1052,7 +1046,7 @@ mod recorded_tests {
         let stuck = fake(1_000, false);
         let result = end_recorded(&stuck, 1_000, Duration::ZERO);
         assert_eq!(
-            end_message(&result),
+            end_messages(&result).pop().unwrap(),
             "left RECORDED_NOT_ENDED: 1 (the recorded process did not end)"
         );
     }
@@ -1063,7 +1057,7 @@ mod recorded_tests {
         recorded.created = Err(StopFailure::RecordedCreation { error: 5 });
         let result = end_recorded(&recorded, 1_000, Duration::ZERO);
         assert_eq!(
-            end_message(&result),
+            end_messages(&result).pop().unwrap(),
             "left UNCOUNTED: unknown (the recorded process's creation time could not be read: error 5)"
         );
     }

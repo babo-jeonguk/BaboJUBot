@@ -28,11 +28,7 @@ export type RuntimeFailureCode =
   | "folder_absent"
   | "changed"
   | "output_not_closed"
-  | "RECORDED_GROUP_STILL_RUNNING"
-  | "REMAINING_GROUP_UNIDENTIFIED"
-  | "REMAINING_PROCESS_UNIDENTIFIED"
-  | "RECORDED_START_TOO_COARSE"
-  | "ORPHAN_GROUP_UNAUTHENTICATED"
+  | "RECORD_WITHOUT_IDENTITY"
   | `folder_${Unverifiable}`;
 
 export class RuntimeFailure extends Error {

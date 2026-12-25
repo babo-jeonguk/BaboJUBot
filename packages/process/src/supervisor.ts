@@ -18,6 +18,7 @@ import {
   TreeStopFailure,
   windowsLaunch,
   type NotStarted,
+  type RecordedSupervisor,
   type StartUnknown,
   type SupervisorCommand,
   type TreeExit,
@@ -120,20 +121,14 @@ export function supervisorUnavailable() {
 
 export const cleanupAnswerMs = stopGraceMs + supervisorStopLimitMs;
 
+/** 서버와 실행기가 함께 죽은 실행이 남긴 것을 끝낸다. 끝을 확인하지 못하면 까닭과 함께 던진다. */
 export async function cleanThroughSupervisor({
   lease,
-  since,
   recorded,
 }: {
-  lease?: string;
-  since?: string;
-  recorded?: { pid: number; start: string };
+  lease: string;
+  recorded: RecordedSupervisor;
 }) {
-  if (windows() && lease !== undefined)
-    throw new TreeStopFailure(
-      "MARKER_CLEANUP_UNSUPPORTED",
-      "Windows has no marker cleanup; the job object ends a run's tree"
-    );
   if (!supervisor?.ok) {
     const { reason, problem } = unavailableOf(supervisor);
     throw new TreeStopFailure(
@@ -151,8 +146,8 @@ export async function cleanThroughSupervisor({
       env: { PATH: process.env.PATH },
       stdio: ["ignore", "ignore", "ignore"],
     },
-    lease ?? "",
-    { inherited: {}, clean: { since, recorded } }
+    lease,
+    { inherited: {}, clean: recorded }
   );
   await answered(cleanupAnswerMs);
 }

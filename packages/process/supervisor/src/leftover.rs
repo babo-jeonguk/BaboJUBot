@@ -17,6 +17,9 @@ pub enum OsFailure {
     Errno(Errno),
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     NotUtf8,
+    /// The system answered with something else than the value asked for.
+    #[cfg_attr(windows, allow(dead_code))]
+    Malformed,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     KernelRecordSize { bytes: usize, expected: usize },
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -34,6 +37,7 @@ impl fmt::Display for OsFailure {
                 write!(f, "{error}")
             }
             OsFailure::NotUtf8 => f.write_str("stream did not contain valid UTF-8"),
+            OsFailure::Malformed => f.write_str("the answer does not have its shape"),
             OsFailure::Kind(kind) => write!(f, "{kind}"),
             OsFailure::KernelRecordSize { bytes, expected } => {
                 write!(
@@ -55,6 +59,18 @@ impl fmt::Display for OsFailure {
 }
 
 impl OsFailure {
+    /// The failure without its text, for a message that names it by a code.
+    pub fn code(&self) -> String {
+        match self {
+            OsFailure::Errno(errno) => format!("OS_{errno}"),
+            OsFailure::NotUtf8 => "NOT_UTF8".to_owned(),
+            OsFailure::Malformed
+            | OsFailure::KernelRecordSize { .. }
+            | OsFailure::KernelRecordStart { .. } => "MALFORMED".to_owned(),
+            OsFailure::Kind(_) => "IO".to_owned(),
+        }
+    }
+
     #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn from_io(error: std::io::Error) -> Self {
         match error.raw_os_error() {
@@ -322,15 +338,60 @@ impl fmt::Display for StopFailure {
     }
 }
 
+/// Where a program of the tree runs. One outside the leader's group left it, so the program the run asked for may have ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(windows, allow(dead_code))]
+pub enum Place {
+    Group,
+    Outside,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftProgram {
+    pub place: Place,
+    pub pid: i32,
+    /// The name of its executable file, when it could be read.
+    pub name: Option<String>,
+}
+
+/// The programs known to be the tree's: `listed` holds the first `PROGRAMS_LISTED` of them.
+/// `unchecked` counts those that may be the tree's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProgramsLeft {
+    pub listed: Vec<LeftProgram>,
+    pub group: usize,
+    pub outside: usize,
+    pub unchecked: usize,
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+pub const PROGRAMS_LISTED: usize = 16;
+const NAME_LIMIT: usize = 64;
+
+/// The file name in a program's path, short and on one line. `None` when nothing of it can be shown.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn shown_name(path: &[u8]) -> Option<String> {
+    let file = path.rsplit(|&byte| byte == b'/').next()?;
+    let mut name = String::new();
+    for char in String::from_utf8_lossy(file)
+        .chars()
+        .filter(|char| !char.is_control())
+    {
+        if name.len() + char.len_utf8() > NAME_LIMIT {
+            break;
+        }
+        name.push(char);
+    }
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cause {
     #[cfg_attr(windows, allow(dead_code))]
-    TreeNotEnded {
-        left: usize,
-    },
+    TreeNotEnded(ProgramsLeft),
     #[cfg_attr(windows, allow(dead_code))]
     Unchecked {
-        pids: Vec<i32>,
         left: usize,
     },
     #[cfg_attr(windows, allow(dead_code))]
@@ -350,7 +411,7 @@ pub enum Cause {
 impl Cause {
     pub fn code(&self) -> &'static str {
         match self {
-            Cause::TreeNotEnded { .. } => "TREE_NOT_ENDED",
+            Cause::TreeNotEnded(_) => "TREE_NOT_ENDED",
             Cause::Unchecked { .. } => "UNCHECKED",
             Cause::ProgramNotEnded => "PROGRAM_NOT_ENDED",
             Cause::ProgramEndUnread(_) => "PROGRAM_END_UNREAD",
@@ -365,15 +426,14 @@ impl Cause {
 impl fmt::Display for Cause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Cause::TreeNotEnded { .. } => f.write_str("the tree did not end"),
-            Cause::Unchecked { pids, .. } => {
-                let pids: Vec<String> = pids.iter().map(ToString::to_string).collect();
-                write!(
-                    f,
-                    "programs of this user that may carry the run's marker could not be checked, so they got no signal: {}",
-                    pids.join(", ")
-                )
-            }
+            Cause::TreeNotEnded(left) => write!(
+                f,
+                "the tree did not end: {} in the process group, {} outside it, {} that could not be checked",
+                left.group, left.outside, left.unchecked
+            ),
+            Cause::Unchecked { .. } => f.write_str(
+                "programs of this user that may carry the run's marker could not be checked, so they got no signal",
+            ),
             Cause::ProgramNotEnded => f.write_str("the program did not end"),
             Cause::ProgramEndUnread(Some(errno)) => write!(
                 f,
@@ -432,8 +492,8 @@ pub fn after_failures(result: StopResult, before: Vec<StopFailure>) -> StopResul
 impl fmt::Display for Leftover {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let head = match &self.cause {
-            Cause::TreeNotEnded { left } => left.to_string(),
-            Cause::Unchecked { left, .. } => left.to_string(),
+            Cause::TreeNotEnded(left) => (left.group + left.outside).to_string(),
+            Cause::Unchecked { left } => left.to_string(),
             Cause::JobNotEmptied { left } => left.to_string(),
             Cause::ProgramNotEnded => "1".to_owned(),
             Cause::RecordedNotEnded => "1".to_owned(),
@@ -447,7 +507,36 @@ impl fmt::Display for Leftover {
     }
 }
 
-pub fn end_message(result: &StopResult) -> String {
+fn program_message(program: &LeftProgram) -> String {
+    let place = match program.place {
+        Place::Group => "group",
+        Place::Outside => "outside",
+    };
+    let name = program.name.as_ref().map(|name| format!(" {name}"));
+    format!(
+        "left-program {place} {}{}",
+        program.pid,
+        name.unwrap_or_default()
+    )
+}
+
+/// The programs left come first, one message each: a name may hold any character.
+pub fn end_messages(result: &StopResult) -> Vec<String> {
+    let programs = match result {
+        Err(Leftover {
+            cause: Cause::TreeNotEnded(left),
+            ..
+        }) => left.listed.as_slice(),
+        _ => &[],
+    };
+    programs
+        .iter()
+        .map(program_message)
+        .chain([end_message(result)])
+        .collect()
+}
+
+fn end_message(result: &StopResult) -> String {
     match result {
         Ok(ended) if ended.failures.is_empty() => "ended".to_owned(),
         Ok(ended) => {
@@ -464,10 +553,11 @@ pub fn end_message(result: &StopResult) -> String {
         Err(leftover) => {
             let code = leftover.cause.code();
             match &leftover.cause {
-                Cause::Unchecked { pids, .. } => {
-                    let pids: Vec<String> = pids.iter().map(ToString::to_string).collect();
-                    format!("left {code} {}: {leftover}", pids.join(","))
-                }
+                Cause::TreeNotEnded(left) => format!(
+                    "left {code} {} {} {}: {leftover}",
+                    left.group, left.outside, left.unchecked
+                ),
+                Cause::Unchecked { left } => format!("left {code} {left}: {leftover}"),
                 _ => format!("left {code}: {leftover}"),
             }
         }
@@ -476,7 +566,10 @@ pub fn end_message(result: &StopResult) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cause, Ended, Leftover, OsFailure, StopFailure, after_failures, end_message};
+    use super::{
+        Cause, Ended, LeftProgram, Leftover, OsFailure, Place, ProgramsLeft, StopFailure,
+        after_failures, end_message, end_messages, shown_name,
+    };
 
     fn all_os_failures() -> Vec<(OsFailure, String)> {
         let permission = std::io::Error::from_raw_os_error(1).to_string();
@@ -487,6 +580,10 @@ mod tests {
             (
                 OsFailure::NotUtf8,
                 "stream did not contain valid UTF-8".to_owned(),
+            ),
+            (
+                OsFailure::Malformed,
+                "the answer does not have its shape".to_owned(),
             ),
             (
                 OsFailure::Kind(std::io::ErrorKind::InvalidData),
@@ -511,6 +608,7 @@ mod tests {
             match failure {
                 OsFailure::Errno(_)
                 | OsFailure::NotUtf8
+                | OsFailure::Malformed
                 | OsFailure::Kind(_)
                 | OsFailure::KernelRecordSize { .. }
                 | OsFailure::KernelRecordStart { .. } => {}
@@ -738,15 +836,17 @@ mod tests {
         let permission = std::io::Error::from_raw_os_error(1).to_string();
         let causes = vec![
             (
-                Cause::TreeNotEnded { left: 2 },
-                "the tree did not end".to_owned(),
+                Cause::TreeNotEnded(ProgramsLeft {
+                    listed: Vec::new(),
+                    group: 2,
+                    outside: 1,
+                    unchecked: 3,
+                }),
+                "the tree did not end: 2 in the process group, 1 outside it, 3 that could not be checked".to_owned(),
             ),
             (
-                Cause::Unchecked {
-                    pids: vec![41, 52],
-                    left: 2,
-                },
-                "programs of this user that may carry the run's marker could not be checked, so they got no signal: 41, 52".to_owned(),
+                Cause::Unchecked { left: 2 },
+                "programs of this user that may carry the run's marker could not be checked, so they got no signal".to_owned(),
             ),
             (
                 Cause::ProgramNotEnded,
@@ -779,7 +879,7 @@ mod tests {
         ];
         for (cause, _) in &causes {
             match cause {
-                Cause::TreeNotEnded { .. }
+                Cause::TreeNotEnded(_)
                 | Cause::Unchecked { .. }
                 | Cause::ProgramNotEnded
                 | Cause::ProgramEndUnread(_)
@@ -842,32 +942,63 @@ mod tests {
     fn leftover_text_puts_the_cause_and_failures_in_order() {
         let permission = std::io::Error::from_raw_os_error(1).to_string();
         let leftover = Leftover {
-            cause: Cause::TreeNotEnded { left: 2 },
+            cause: Cause::TreeNotEnded(ProgramsLeft {
+                listed: vec![
+                    LeftProgram {
+                        place: Place::Group,
+                        pid: 7,
+                        name: Some("my tool: 2".to_owned()),
+                    },
+                    LeftProgram {
+                        place: Place::Outside,
+                        pid: 11,
+                        name: None,
+                    },
+                ],
+                group: 1,
+                outside: 1,
+                unchecked: 0,
+            }),
             failures: vec![
                 StopFailure::ProcessGroupSignalled { errno: 1 },
                 StopFailure::OrphanSignalled { pid: 11, errno: 1 },
             ],
         };
         let text = format!(
-            "2 (the tree did not end; the process group could not be signalled: {permission}; program 11, which left the process group, could not be signalled: {permission})"
+            "2 (the tree did not end: 1 in the process group, 1 outside it, 0 that could not be checked; the process group could not be signalled: {permission}; program 11, which left the process group, could not be signalled: {permission})"
         );
         assert_eq!(leftover.to_string(), text);
-        let result: super::StopResult = Err(leftover);
-        assert_eq!(end_message(&result), format!("left TREE_NOT_ENDED: {text}"));
+        assert_eq!(
+            end_messages(&Err(leftover)),
+            [
+                "left-program group 7 my tool: 2".to_owned(),
+                "left-program outside 11".to_owned(),
+                format!("left TREE_NOT_ENDED 1 1 0: {text}"),
+            ]
+        );
 
         let unchecked = Leftover {
-            cause: Cause::Unchecked {
-                pids: vec![41, 52],
-                left: 2,
-            },
+            cause: Cause::Unchecked { left: 2 },
             failures: Vec::new(),
         };
-        let text = "2 (programs of this user that may carry the run's marker could not be checked, so they got no signal: 41, 52)";
+        let text = "2 (programs of this user that may carry the run's marker could not be checked, so they got no signal)";
         assert_eq!(unchecked.to_string(), text);
-        let result: super::StopResult = Err(unchecked);
         assert_eq!(
-            end_message(&result),
-            format!("left UNCHECKED 41,52: {text}")
+            end_messages(&Err(unchecked)),
+            [format!("left UNCHECKED 2: {text}")]
         );
+    }
+
+    #[test]
+    fn a_shown_name_is_the_file_name_short_and_without_control_characters() {
+        let shown = |path: &str| shown_name(path.as_bytes());
+        assert_eq!(shown("/usr/bin/node"), Some("node".to_owned()));
+        assert_eq!(shown("codex"), Some("codex".to_owned()));
+        assert_eq!(shown("/tmp/a\n\x1b[31mb "), Some("a[31mb".to_owned()));
+        assert_eq!(shown("/tmp/\n"), None);
+        assert_eq!(shown(""), None);
+        // Cut at a whole character: 64 bytes hold 21 of three bytes each.
+        assert_eq!(shown(&"한".repeat(30)), Some("한".repeat(21)));
+        assert_eq!(shown_name(b"/x/\xff"), Some("\u{fffd}".to_owned()));
     }
 }

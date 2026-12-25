@@ -24,10 +24,10 @@ const owner = testFolders({ tier: "process" });
 const program = fileURLToPath(
   new URL("./fake-supervisor-support.ts", import.meta.url)
 );
-const hello = `babojubot-supervisor ${supervisorProtocol} -`;
+const hello = `babojubot-supervisor ${supervisorProtocol} - -`;
 const answering: FakeSupervisor = {
   answers: ["ok PID"],
-  stop: { reply: "ended", exitCode: 0, lingerMs: 0 },
+  stop: { replies: ["ended"], exitCode: 0, lingerMs: 0 },
 };
 
 /** 가짜 실행기를 띄워 `sent`를 통로에 쓰고, 끝난 뒤 그 끝과 들은 메시지를 돌려준다. */
@@ -55,14 +55,7 @@ it.skipIf(process.platform === "win32")(
   async () => {
     const { code, heard, pid } = await talk(
       answering,
-      framed(
-        "env A=1=2",
-        "marker m",
-        "since 12",
-        "recorded 7 99",
-        "start",
-        "stop 100"
-      )
+      framed("env A=1=2", "marker m", "recorded 7 99", "start", "stop 100")
     );
     expect({ code, heard }).toEqual({
       code: 0,

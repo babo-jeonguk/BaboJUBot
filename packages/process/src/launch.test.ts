@@ -595,7 +595,7 @@ describe("launchTree without a supervisor", () => {
     async () => {
       const file = await answeringSupervisor("mimic-supervisor", {
         answers: ["exit 7"],
-        stop: { reply: "ended", exitCode: 0, lingerMs: 0 },
+        stop: { replies: ["ended"], exitCode: 0, lingerMs: 0 },
       });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(
@@ -620,7 +620,7 @@ describe("launchTree without a supervisor", () => {
       const holder = await shellHolder("channel-holder");
       const file = await fakeSupervisor(
         "leaky-supervisor",
-        `${say(`babojubot-supervisor ${supervisorProtocol} -`)}\n${holder} &\nexit 0\n`
+        `${say(`babojubot-supervisor ${supervisorProtocol} - -`)}\n${holder} &\nexit 0\n`
       );
       const [prepared] = tryPrepare(file);
       // 실행기 자신은 이미 끝나 그 끝은 확인된다.
@@ -641,7 +641,7 @@ describe("launchTree without a supervisor", () => {
     async () => {
       const file = await answeringSupervisor("endless-supervisor", {
         answers: ["ok PID"],
-        stop: { reply: "ended", exitCode: 0, lingerMs: 0 },
+        stop: { replies: ["ended"], exitCode: 0, lingerMs: 0 },
       });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(
@@ -664,7 +664,7 @@ describe("launchTree without a supervisor", () => {
       const supervisor = await shellHolder("stuck-supervisor");
       const file = await fakeSupervisor(
         "stuck-supervisor",
-        `${say(`babojubot-supervisor ${supervisorProtocol} -`)}\n${child} &\nexec ${supervisor}\n`
+        `${say(`babojubot-supervisor ${supervisorProtocol} - -`)}\n${child} &\nexec ${supervisor}\n`
       );
       owner.acquire(
         () => undefined,
@@ -745,9 +745,9 @@ describe("launchTree without a supervisor", () => {
     }
   );
 
-  // 같은 판이라도 첫 메시지에 시작 시각 칸이 없는 실행기는 기록이 시작 시각 없이 남지 않게 준비에서 거절한다.
+  // 같은 판이라도 첫 메시지에 시작 시각과 부팅 식별자의 칸이 없는 실행기는 준비에서 거절한다. 기록이 그 값 없이 남지 않게 한다.
   it.skipIf(windows)(
-    "refuses a supervisor of this protocol whose first message has no start",
+    "refuses a supervisor of this protocol whose first message does not name its start and boot",
     async () => {
       const old = await answeringSupervisor("old-supervisor", {
         hello: `babojubot-supervisor ${supervisorProtocol}`,
@@ -760,7 +760,10 @@ describe("launchTree without a supervisor", () => {
       );
       const problem = startUnknown({
         code: "PROTOCOL_BROKEN",
-        protocol: { code: "NO_START" },
+        protocol: {
+          code: "UNKNOWN_MESSAGE",
+          message: `babojubot-supervisor ${supervisorProtocol}`,
+        },
       });
       expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
       expect(JSON.parse(launched!)).toEqual(unavailable(problem));
@@ -799,8 +802,9 @@ describe("launchTree without a supervisor", () => {
       const file = await answeringSupervisor("refused-signal-supervisor", {
         answers: ["ok PID", "exit 7"],
         stop: {
-          reply:
+          replies: [
             "ended SIGNAL_REFUSED,LOOK_FAILED: the program could not be signalled; the processes could not be listed",
+          ],
           exitCode: 0,
           lingerMs: 0,
         },
@@ -877,11 +881,16 @@ describe("launchTree without a supervisor", () => {
     {
       shape: "programs left after an exit other than 7",
       answers: ["ok PID", "exit 3"],
-      stopReply: "left TREE_NOT_ENDED: 1 (the tree did not end)",
+      stopReply: "left TREE_NOT_ENDED 1 0 0: 1 (the tree did not end)",
       problem: {
         code: "TRIAL_STOP_FAILED",
         after: { stage: "EXIT", exit: { code: 3, signal: null } },
-        stop: { code: "TREE_LEFT", leftReason: "TREE_NOT_ENDED" },
+        stop: {
+          code: "TREE_LEFT",
+          leftReason: "TREE_NOT_ENDED",
+          programs: { group: 1, outside: 0, listed: [] },
+          unchecked: 0,
+        },
       },
     },
     {
@@ -902,11 +911,16 @@ describe("launchTree without a supervisor", () => {
     {
       shape: "programs left after a passed trial",
       answers: ["ok PID", "exit 7"],
-      stopReply: "left TREE_NOT_ENDED: 1 (the tree did not end)",
+      stopReply: "left TREE_NOT_ENDED 1 0 0: 1 (the tree did not end)",
       problem: {
         code: "TRIAL_STOP_FAILED",
         after: { stage: "PASSED" },
-        stop: { code: "TREE_LEFT", leftReason: "TREE_NOT_ENDED" },
+        stop: {
+          code: "TREE_LEFT",
+          leftReason: "TREE_NOT_ENDED",
+          programs: { group: 1, outside: 0, listed: [] },
+          unchecked: 0,
+        },
       },
     },
   ] satisfies {
@@ -923,7 +937,11 @@ describe("launchTree without a supervisor", () => {
         ...(stopReply === undefined
           ? {}
           : {
-              stop: { reply: stopReply, exitCode: stopExit ?? 0, lingerMs: 0 },
+              stop: {
+                replies: [stopReply],
+                exitCode: stopExit ?? 0,
+                lingerMs: 0,
+              },
             }),
       });
       const [prepared] = tryPrepare(file);
@@ -944,7 +962,7 @@ describe("launchTree without a supervisor", () => {
     const [refused] = separately(
       `import { cleanThroughSupervisor } from ${supervisorModule};
        try {
-         await cleanThroughSupervisor({ recorded: { pid: 1, start: "1" } });
+         await cleanThroughSupervisor({ lease: "marker", recorded: { pid: 2, start: "1" } });
          console.log(JSON.stringify("cleaned"));
        } catch (error) {
          console.log(JSON.stringify({ name: error.name, code: error.code, supervisorProblem: error.supervisorProblem }));

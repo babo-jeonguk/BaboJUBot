@@ -35,16 +35,13 @@ import {
   awaitedLater,
   killUnlessGone,
   lifelineHolder,
-  ownedTreeRun,
 } from "@babojubot/process/test-cleanup";
 import {
-  groupExited,
   lineMatching,
   loggedDiagnostics,
   OutputLines,
   reportedPid,
 } from "@babojubot/process/test-support";
-import { stageTierMs } from "@babojubot/process/test-tiers";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -60,8 +57,6 @@ declare module "@babojubot/process/test-support" {
     RECOVERY_PID_EXIT: Record<string, never>;
     /** 기록된 자식 프로세스가 띄워지기까지. */
     RECOVERY_CHILD_SPAWN: Record<string, never>;
-    /** 거둔 프로세스 그룹이 사라지기까지. */
-    RECOVERY_GROUP_GONE: Record<string, never>;
     /** 대표 프로그램이 끝나기까지. */
     RECOVERY_LEADER_END: Record<string, never>;
     /** 표식이 있는 프로그램이 준비 줄을 알리기까지. */
@@ -228,8 +223,6 @@ async function records() {
 }
 const write = (file: string, text: string) =>
   folders.step("RECOVERY_IO", () => writeFile(file, text));
-const readText = (file: string) =>
-  folders.step("RECOVERY_IO", () => readFile(file, "utf8"));
 const list = (directory: string) =>
   folders.step("RECOVERY_IO", () => readdir(directory));
 const makeDir = (directory: string) =>
@@ -240,12 +233,6 @@ async function spawned(child: ChildProcess) {
   await folders.wait(folders.observe(child, "spawn"), "RECOVERY_CHILD_SPAWN");
   return child;
 }
-// 실제 복구와 파일 확인은 기다림 밖에서 한 번만 한다: 이 기다림은 거둬지는지(그룹이 사라지는지)만 본다. 사라짐에는 사건이 없어 단계 안에서 묻는다.
-const recheckGone = (group: number) =>
-  folders.step("RECOVERY_GROUP_GONE", (signal) => groupExited(group, signal), {
-    cancel: { endMs: stageTierMs.step },
-  });
-
 // 기록한 트리의 정리는 그 기록들의 복구를 기다린 뒤 트리를 끈다: 보고 여유는 그 합에 한 번만 붙는다.
 it("bounds the cleanup of a recorded tree by the recovery of its records and one tree stop", () => {
   for (const records of [0, 1, 3])
@@ -290,32 +277,16 @@ const kept = (record: string, cause: string) => ({
   cause,
 });
 
-it.runIf(process.platform === "linux")(
-  "leaves a process group it cannot identify alone and still starts",
+// 실행기는 자기 그룹에 혼자다(프로그램은 자기 그룹에 띄운다). 실행기가 끝난 뒤 그 번호의 그룹에 있는 것은 번호가 다시 주어진 남이다.
+it.skipIf(process.platform === "win32")(
+  "leaves a group alone that has the number of a supervisor that is gone",
   async () => {
-    const warned = quietWarnings();
     const lifelines = await acquireLifelines(folders);
     const { root, directory } = await records();
     const left = await leftGroup(lifelines);
-    const { group } = left;
-    const boot = await readText("/proc/sys/kernel/random/boot_id");
-    await writeJson(path.join(directory, `${group}.json`), {
-      pid: group,
-      start: testStart(),
-      group,
-      boot: boot.trim(),
-      lease: "not-the-real-lease",
-    });
-    expect(await recover(1, root)).toBeUndefined();
+    await recordFor(directory, left.group, crypto.randomUUID());
+    await recover(1, root);
     expect(lifelines.open(left.name)).toBe(true);
-    // 끝났음을 확인하지 못했으니 기록을 남겨 다음 시작 때 다시 본다.
-    expect(await list(directory)).toEqual([`${group}.json`]);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
-      kept(`${group}.json`, "ORPHAN_GROUP_UNAUTHENTICATED"),
-    ]);
-    await left.end();
-    await recheckGone(group);
-    expect(await recover(1, root)).toBeUndefined();
     expect(await list(directory)).toEqual([]);
   }
 );
@@ -352,84 +323,14 @@ it("leaves a process whose start differs from the recorded one", async () => {
   expect(await list(directory)).toEqual([]);
 });
 
-// 이전 판이 남긴 초 단위 시작 시각(`ps -o lstart`)은 같은 초 안에 번호가 다시 주어진 남일 수 있어 신원으로 쓰지 않는다.
-// 그 번호를 정리 요청에 넣지 않고(신호 없음) 기록을 남겨 경고한다.
-it.skipIf(process.platform === "win32")(
-  "does not take a recorded start kept only to the second as the process's identity",
-  async () => {
-    const warned = quietWarnings();
-    const { root, directory } = await records();
-    const child = await spawned(
-      folders.ownChild(() =>
-        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-          detached: true,
-          stdio: "ignore",
-        })
-      )
-    );
-    const file = `${child.pid}.json`;
-    // 이전 서버가 남긴 모양 그대로 ps의 초 단위 시작 시각을 밀리초로 쓴다.
-    // ps가 실패하거나 시각을 읽지 못하면 여기서 멈춰, 틀린 기록이 다른 단언에서 원인 없이 실패하지 않게 한다.
-    const ps = await ownedTreeRun(
-      folders,
-      {
-        command: ["ps"],
-        args: ["-o", "lstart=", "-p", String(child.pid)],
-        cwd: process.cwd(),
-        env: { ...process.env, LC_ALL: "C" },
-        limitMs: stageTierMs.step,
-      },
-      "the ps start time"
-    );
-    expect({
-      code: ps.code,
-      signal: ps.signal,
-      stderr: ps.stderr,
-    }).toEqual({ code: 0, signal: null, stderr: "" });
-    const lstart = ps.stdout;
-    const started = Date.parse(lstart.trim());
-    expect(
-      started,
-      `ps -o lstart= -p ${child.pid} gave no readable start: ${JSON.stringify(lstart)}`
-    ).not.toBeNaN();
-    await writeJson(path.join(directory, file), {
-      pid: child.pid,
-      lease: crypto.randomUUID(),
-      started,
-    });
-    await recover(1, root, { platform: withoutProc });
-    expect(lease.requests.map((request) => request.recorded)).toEqual([
-      undefined,
-    ]);
-    expect(gone(child)).toBe(false);
-    expect(await list(directory)).toEqual([file]);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
-      kept(file, "RECORDED_START_TOO_COARSE"),
-    ]);
-  }
-);
-
-it.skipIf(process.platform === "win32")(
-  "keeps the record of a group whose leader ended, when only its number says it is ours",
-  async () => {
-    const warned = quietWarnings();
-    const lifelines = await acquireLifelines(folders);
-    const { root, directory } = await records();
-    const left = await leftGroup(lifelines);
-    await writeJson(path.join(directory, `${left.group}.json`), {
-      pid: left.group,
-    });
-    await recover(1, root, { platform: withoutProc });
-    expect(lifelines.open(left.name)).toBe(true);
-    expect(await list(directory)).toEqual([`${left.group}.json`]);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
-      kept(`${left.group}.json`, "REMAINING_GROUP_UNIDENTIFIED"),
-    ]);
-  }
-);
-
-// 시작 시각을 남기기 전에 서버가 죽은 기록이라 우리 것인지 모른다.
-it("keeps a record without a start and leaves the process alone", async () => {
+// 번호만으로는 그 프로세스가 우리 실행기였는지, 그 번호가 다시 주어졌는지 모른다. 표식이나 정확한 시작 시각이 없는 기록으로는 아무것도
+// 묻지 않고 남긴다. `started`는 이전 판이 남긴 초 단위 시작 시각이라 같은 초 안에 다시 주어진 번호를 가리지 못한다.
+it.each([
+  ["nothing but its number", {}],
+  ["no start", { lease: "lease" }],
+  ["a start kept only to the second", { lease: "lease", started: 1.7e12 }],
+  ["no marker", { start: "1700000000123456" }],
+])("keeps a record that holds %s", async (_shape, fields) => {
   const warned = quietWarnings();
   const { root, directory } = await records();
   const child = await spawned(
@@ -440,18 +341,20 @@ it("keeps a record without a start and leaves the process alone", async () => {
       })
     )
   );
-  const file = `${child.pid}.json`;
-
-  await writeJson(path.join(directory, file), {
-    pid: child.pid,
-    lease: "lease",
-  });
-  await recover(1, root, { platform: withoutProc });
+  const files = [`${child.pid}.json`, `${await finishedPid()}.json`].sort();
+  for (const file of files)
+    await writeJson(path.join(directory, file), {
+      pid: Number.parseInt(file, 10),
+      boot: await currentBoot(),
+      ...fields,
+    });
+  await recover(2, root);
+  expect(lease.requests).toEqual([]);
   expect(gone(child)).toBe(false);
-  expect(await list(directory)).toEqual([file]);
-  expect(loggedDiagnostics(warned.mock.calls)).toEqual([
-    kept(file, "REMAINING_PROCESS_UNIDENTIFIED"),
-  ]);
+  expect((await list(directory)).sort()).toEqual(files);
+  expect(loggedDiagnostics(warned.mock.calls)).toEqual(
+    files.map((file) => kept(file, "RECORD_WITHOUT_IDENTITY"))
+  );
 });
 
 // 이 시스템의 실제 경로: 복구가 감독 실행기에 정리를 청해 실행기(기록한 프로세스)와 표식을 가진 프로그램을 끈다.
@@ -563,56 +466,6 @@ it("does not act on a record that does not match its name", async () => {
   });
   await recover(2, root, { platform: withoutProc });
   expect(gone(child)).toBe(false);
-  expect(await list(directory)).toEqual([]);
-});
-
-it.skipIf(process.platform === "win32")(
-  "keeps the record while children outlive their leader on systems without /proc",
-  async () => {
-    const lifelines = await acquireLifelines(folders);
-    const { root, directory } = await records();
-    const left = await leftGroup(lifelines);
-    const { group } = left;
-    await writeJson(path.join(directory, `${group}.json`), {
-      pid: group,
-      lease: "lease",
-    });
-    await recover(1, root, { platform: withoutProc });
-    expect(lifelines.open(left.name)).toBe(true);
-    expect(await list(directory)).toEqual([`${group}.json`]);
-    await left.end();
-    await recheckGone(group);
-    expect(await recover(1, root, { platform: withoutProc })).toBeUndefined();
-    expect(await list(directory)).toEqual([]);
-  }
-);
-
-it("keeps the record of a live process whose start cannot be read", async () => {
-  const { root, directory } = await records();
-  const child = await spawned(
-    folders.ownChild(() =>
-      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-        stdio: "ignore",
-      })
-    )
-  );
-  const file = `${child.pid}.json`;
-  folders.own(async () => {
-    vi.unstubAllEnvs();
-  }, "restoring the environment");
-  await writeJson(
-    path.join(directory, file),
-    // 시작 시각은 이 시험의 뜻과 상관없다. 지금 시각으로 두어, 정리를 청받은 실행기가 그 뒤에 생긴 이 컴퓨터의 다른 프로그램을
-    // "확인하지 못함"으로 세지 않게 한다(1970년이면 거의 모든 프로그램이 그 뒤에 생겼다).
-    { pid: child.pid, lease: "lease", started: Date.now() }
-  );
-  vi.stubEnv("PATH", "");
-  await recover(1, root, { platform: withoutProc });
-  vi.unstubAllEnvs();
-  expect(gone(child)).toBe(false);
-  expect(await list(directory)).toEqual([file]);
-  await folders.end(child);
-  await recover(1, root, { platform: withoutProc });
   expect(await list(directory)).toEqual([]);
 });
 
@@ -767,38 +620,6 @@ it.each([
   expect(await list(directory)).toEqual([]);
 });
 
-// 지원하는 예전 형식: /proc가 없는 시스템의 기록에는 시작 시각·부팅 식별자가 없을 수 있고, 표식이 없는 기록도 읽는다.
-// Windows는 표식으로 프로그램을 찾아 끄지 않고 감독 실행기의 묶음이 끄므로, 표식 정리를 보는 이 시험을 건너뛴다.
-it.skipIf(process.platform === "win32")(
-  "still recovers the record shapes it has written before",
-  async () => {
-    // 시작 시각은 지금 시각으로 둔다(위 시험과 같은 까닭).
-    for (const fields of [{}, { started: Date.now() }]) {
-      const { root, directory } = await records();
-      const finished = await finishedPid();
-      const value = crypto.randomUUID();
-      await writeJson(path.join(directory, `${finished}.json`), {
-        pid: finished,
-        lease: value,
-        ...fields,
-      });
-      lease.stopped = [];
-      await recover(1, root, { platform: withoutProc });
-      expect(lease.stopped).toEqual([value]);
-      expect(await list(directory)).toEqual([]);
-    }
-    const { root, directory } = await records();
-    const finished = await finishedPid();
-    await writeJson(path.join(directory, `${finished}.json`), {
-      pid: finished,
-    });
-    lease.stopped = [];
-    await recover(1, root, { platform: withoutProc });
-    expect(lease.stopped).toEqual([]);
-    expect(await list(directory)).toEqual([]);
-  }
-);
-
 // Windows는 표식 정리를 하지 않아 건너뛴다.
 it.skipIf(process.platform === "win32")(
   "reads a complete record with the fields it does not use",
@@ -811,24 +632,6 @@ it.skipIf(process.platform === "win32")(
       start: testStart(),
       group: finished,
       state: "S",
-      boot: await currentBoot(),
-      lease: value,
-    });
-    await recover(1, root);
-    expect(lease.stopped).toEqual([value]);
-    expect(await list(directory)).toEqual([]);
-  }
-);
-
-// 시작 시각이 없는 Linux 기록은 대표를 확인할 수 없다. 대표도 그룹도 없으면 남은 것이 없으므로 표식만 정리하고 기록을 지운다.
-it.skipIf(process.platform !== "linux")(
-  "finishes a Linux record without a leader start once nothing is left",
-  async () => {
-    const { root, directory } = await records();
-    const finished = await finishedPid();
-    const value = crypto.randomUUID();
-    await writeJson(path.join(directory, `${finished}.json`), {
-      pid: finished,
       boot: await currentBoot(),
       lease: value,
     });
