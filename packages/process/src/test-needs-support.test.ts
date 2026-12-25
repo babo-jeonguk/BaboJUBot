@@ -62,8 +62,10 @@ const answer = (work: () => Promise<unknown>, ...codes: string[]) =>
       }
     )
   );
-/** 프로그램 하나의 끝을 글로. 그 프로그램이 없으면 `no such command`다. */
-const ended = (command: string, args: string[]) =>
+/** 프로그램 하나의 끝과 두 출력. 그 프로그램이 없으면 끝은 `no such command`다. */
+type Ended = { end: string; stdout: string; stderr: string };
+const noCommand = "no such command";
+const run = (command: string, args: string[]): Promise<Ended> =>
   owner.step(
     "NEED_BEHAVIOUR",
     (signal) =>
@@ -72,20 +74,43 @@ const ended = (command: string, args: string[]) =>
         maxOutputBytes: 4096,
         signal,
       }).then(
-        (end) =>
-          [end.signal ?? `exit ${end.code}`, end.stdout, end.stderr]
-            .map((text) => text.trim())
-            .filter((text) => text !== "")
-            .join(" | "),
+        ({ code, signal: endedBy, stdout, stderr }) => ({
+          end: endedBy ?? `exit ${code}`,
+          stdout: stdout.trim(),
+          stderr: stderr.trim(),
+        }),
         (error: unknown) => {
-          if (hasErrorCode("ENOENT")(error)) return noCommand;
+          if (hasErrorCode("ENOENT")(error))
+            return { end: noCommand, stdout: "", stderr: "" };
           throw error;
         }
       ),
     { cancel: { endMs: stageTierMs.step } }
   );
-const noCommand = "no such command";
+/** 오류 출력이 답으로 읽히지 않게 출력마다 이름을 붙인 글. */
+const told = ({ end, stdout, stderr }: Ended) =>
+  [
+    end,
+    ...(stdout === "" ? [] : [`stdout: ${stdout}`]),
+    ...(stderr === "" ? [] : [`stderr: ${stderr}`]),
+  ].join(" | ");
+const ended = async (command: string, args: string[]) =>
+  told(await run(command, args));
 const node = (script: string) => ended(process.execPath, ["-e", script]);
+
+/** pgrep이 없는 것만 아는 없음이다. 있으면 둘 다 표준 출력에 번호로 답해야 한다. macOS의 pgrep은 조상을 빼므로 자기 번호는 찾지 않는다. */
+async function processListing(ask: typeof run): Promise<string> {
+  const found = await ask("pgrep", ["-f", "."]);
+  if (found.end === noCommand) return noCommand;
+  const pid = String(process.pid);
+  const asked = await ask("ps", ["-o", "pid=", "-p", pid]);
+  return found.end === "exit 0" &&
+    found.stdout.split("\n").every((line) => /^\d+$/.test(line)) &&
+    asked.end === "exit 0" &&
+    asked.stdout === pid
+    ? "both answer"
+    : `pgrep: ${told(found)}; ps: ${told(asked)}`;
+}
 
 /** 동작 하나를 실제로 해 본 것. OS의 이름은 보지 않는다. */
 type Witness = {
@@ -221,15 +246,7 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
   "process-listing-commands": {
     has: "both answer",
     lacks: [noCommand],
-    seen: async () => {
-      const pid = String(process.pid);
-      const asked = await ended("ps", ["-o", "pid=", "-p", pid]);
-      const found = await ended("pgrep", ["-f", "."]);
-      if ([asked, found].includes(noCommand)) return noCommand;
-      return asked === `exit 0 | ${pid}` && found.startsWith("exit 0 | ")
-        ? "both answer"
-        : `ps: ${asked}; pgrep: ${found}`;
-    },
+    seen: () => processListing(run),
   },
   "posix-open-errors": {
     has: "ENOTDIR, ELOOP",
@@ -323,8 +340,8 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
   },
   // Windows의 Node는 번호 0~2를 닫지 않고 닫았다고 답한다(libuv `fs__close`).
   "closing-standard-input": {
-    has: "exit 0 | EBADF",
-    lacks: ["exit 0 | open"],
+    has: "exit 0 | stdout: EBADF",
+    lacks: ["exit 0 | stdout: open"],
     seen: () =>
       node(
         `const fs = require("node:fs"); fs.closeSync(0); try { fs.fstatSync(0); console.log("open"); } catch (error) { console.log(error.code); }`
@@ -365,6 +382,62 @@ it("does not take a witness that saw something else for a missing behaviour", ()
     expect(() => present(seen, known)).toThrow(
       failureOf(BehaviourUnclear, { seen })
     );
+});
+
+describe("telling whether ps and pgrep are there", () => {
+  const { has, lacks } = witnesses["process-listing-commands"];
+  const said = (end: string, stdout = "", stderr = ""): Ended => ({
+    end,
+    stdout,
+    stderr,
+  });
+  const none = said(noCommand);
+  const self = said("exit 0", String(process.pid));
+  const some = said("exit 0", "1\n4321");
+  /** 두 명령이 이렇게 끝났을 때의 판정과, 띄운 명령. */
+  const judged = async (ends: { pgrep: Ended; ps: Ended }) => {
+    const asked: string[] = [];
+    const seen = await processListing((command) => {
+      asked.push(command);
+      return Promise.resolve(ends[command as keyof typeof ends]);
+    });
+    return { asked, seen };
+  };
+
+  it("takes only a pgrep that is not there for the behaviour missing, without asking ps", async () => {
+    const { asked, seen } = await judged({ pgrep: none, ps: said("SIGKILL") });
+    expect(asked).toEqual(["pgrep"]);
+    expect(present(seen, { has, lacks })).toBe(false);
+  });
+
+  it("takes both answers for the behaviour", async () => {
+    const { seen } = await judged({ pgrep: some, ps: self });
+    expect(present(seen, { has, lacks })).toBe(true);
+  });
+
+  it.each([
+    ["pgrep that found nobody", { pgrep: said("exit 1"), ps: self }],
+    ["pgrep a signal ended", { pgrep: said("SIGKILL"), ps: none }],
+    [
+      "pgrep that wrote only to stderr",
+      { pgrep: said("exit 0", "", "1"), ps: self },
+    ],
+    [
+      "pgrep whose output is not numbers",
+      { pgrep: said("exit 0", "1 node"), ps: self },
+    ],
+    ["ps that is not there", { pgrep: some, ps: none }],
+    ["ps a signal ended", { pgrep: some, ps: said("SIGKILL") }],
+    [
+      "ps that wrote the number to stderr",
+      { pgrep: some, ps: said("exit 0", "", String(process.pid)) },
+    ],
+  ])("does not answer from a %s", async (_what, ends) => {
+    const { seen } = await judged(ends);
+    expect(() => present(seen, { has, lacks })).toThrow(
+      failureOf(BehaviourUnclear, { seen })
+    );
+  });
 });
 
 describe("judging a reported skip", () => {
