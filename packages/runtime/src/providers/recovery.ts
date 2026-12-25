@@ -12,17 +12,20 @@ import {
   continueAfterFailure,
   hasErrorCode,
   orIfMissing,
+  type CleanupNotice,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   cleanupAnswerMs,
   endLimitMs,
+  onlyOutsideLeft,
   realClock,
   reportAfter,
   stopProblemOf,
-  treeStopMs,
   TreeStopFailure,
   type Clock,
+  type LeftRun,
+  type ProgramsLeft,
 } from "@babojubot/process";
 import {
   cleanThroughSupervisor,
@@ -30,7 +33,10 @@ import {
   recordFile,
   supervisorBoot,
 } from "@babojubot/process/recovery";
+import { cleanupList, type CleanupSubject } from "./cleanup-list.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
+/** 이 서버가 적은 실행의 표식. 그 기록은 도는 실행의 것일 수 있어 지난 실행의 것으로 읽지 않는다. */
+const recordedHere = new Set<string>();
 /** 이 연결 폴더의 실행 기록이 있는 자리. */
 export const recordFolder = (home: string) => path.join(home, "processes");
 // Windows는 다른 프로그램이 파일을 열어 둔 동안 덮어쓰기를 거절한다. 잠깐이므로 약 5초 동안 다시 시도한다.
@@ -49,6 +55,7 @@ export function recordProcess(
   }: { platform?: NodeJS.Platform; clock?: Clock } = {}
 ) {
   const { pid, lease } = tree;
+  recordedHere.add(lease);
   const boot = supervisorBoot();
   const directory = recordFolder(home);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -75,7 +82,10 @@ export function recordProcess(
   };
   if (platform === "linux") {
     write({ ...identity(pid), boot, lease });
-    return () => rmSync(file, { force: true });
+    return () => {
+      rmSync(file, { force: true });
+      recordedHere.delete(lease);
+    };
   }
   write({ pid, boot, lease });
   let forgotten = false;
@@ -104,16 +114,16 @@ export function recordProcess(
   return () => {
     forgotten = true;
     rmSync(file, { force: true });
+    recordedHere.delete(lease);
   };
 }
 /** 복구의 가장 긴 길: 기록들은 나란히 다루므로 실행기 정리의 답 하나와 그 실행기의 끝이다. */
 const recoveryEndMs = cleanupAnswerMs + endLimitMs;
 export const recoveryMs = reportAfter(recoveryEndMs);
-/** 기록한 트리의 정리: 복구를 기다린 뒤 그 트리를 끈다. 보고 여유는 그 합에 한 번만 붙는다. */
-export const recordedTreeCleanupMs = reportAfter(recoveryEndMs + treeStopMs);
+const connectionFolders = (dataDir: string) => path.join(dataDir, "providers");
 /** `providers`가 없으면 빈 목록이고, 그 밖의 읽기 실패는 던진다. */
 function recordFolders(dataDir: string) {
-  const providers = path.join(dataDir, "providers");
+  const providers = connectionFolders(dataDir);
   return orIfMissing(
     () => readdirSync(providers),
     hasErrorCode("ENOENT"),
@@ -137,71 +147,112 @@ export function processRecordPids(dataDir: string): number[] {
     recordNames(directory).map((name) => Number.parseInt(name, 10))
   );
 }
-/** 폴더를 읽지 못해도 서버는 뜬다. 읽지 못한 자리는 경고하고 넘기며, 그 기록은 다음 시작 때 다시 본다. */
-function readableRecords(dataDir: string) {
-  const folders =
-    continueAfterFailure(
-      () => recordFolders(dataDir),
-      (error) =>
-        diagnostic(
-          "warn",
-          "recovery.records-unlisted",
-          "the provider process records could not be listed; leftover processes are not recovered at this start",
-          { cause: error }
-        )
-    ) ?? [];
-  return folders.flatMap(({ provider, directory }) => {
-    const names = continueAfterFailure(
-      () => recordNames(directory),
-      (error) =>
-        diagnostic(
-          "warn",
-          "recovery.provider-records-unread",
-          "a provider's process records could not be read; they are not recovered at this start",
-          { fields: { provider }, cause: error }
-        )
-    );
-    return (names ?? []).map((name) => ({
-      provider,
-      name,
-      file: path.join(directory, name),
-    }));
-  });
-}
-/** 기록 하나 때문에 서버가 뜨지 못하면 안 된다. 끝났음을 확인하지 못한 기록은 남겨 다음 시작 때 다시 본다. */
+/** 폴더나 기록 하나 때문에 서버가 뜨지 못하면 안 된다. 끝났음을 확인하지 못한 기록은 남기고, 사람이 할 일이 있으면 안내한다. */
 export async function recoverProviderProcesses(dataDir: string) {
-  await Promise.all(
-    readableRecords(dataDir).map(async ({ provider, name, file }) => {
-      const verdict = await recoverRecord(file);
-      switch (verdict.kind) {
-        case "closed":
-          return;
-        case "unconfirmed":
-          diagnostic(
-            "warn",
-            "recovery.record-unconfirmed",
-            "what a run left could not be confirmed to have ended; its record stays for the next start",
-            {
-              fields: {
-                provider,
-                record: name,
-                problem: stopProblemOf(verdict.failure),
-              },
-              cause: verdict.failure,
-            }
-          );
-          return;
-        case "failed":
-          diagnostic(
-            "warn",
-            "recovery.record-kept",
-            "a process record could not be recovered; it stays for the next start",
-            { fields: { provider, record: name }, cause: verdict.cause }
-          );
-          return;
-      }
-    })
+  for (const subject of await leftIn(dataDir)) cleanupList.accept(subject);
+}
+/** 풀리지 않은 것만 돌려준다. */
+async function leftIn(dataDir: string): Promise<CleanupSubject[]> {
+  let folders: ReturnType<typeof recordFolders>;
+  try {
+    folders = recordFolders(dataDir);
+  } catch (cause) {
+    diagnostic(
+      "warn",
+      "recovery.records-unlisted",
+      "the provider process records could not be listed; what earlier runs left is not recovered",
+      { cause }
+    );
+    return [
+      recordNotice(connectionFolders(dataDir), "inaccessible", () =>
+        leftIn(dataDir)
+      ),
+    ];
+  }
+  return (await Promise.all(folders.map(leftInFolder))).flat();
+}
+type RecordFolder = ReturnType<typeof recordFolders>[number];
+async function leftInFolder(folder: RecordFolder): Promise<CleanupSubject[]> {
+  const { provider, directory } = folder;
+  let names: string[];
+  try {
+    names = recordNames(directory);
+  } catch (cause) {
+    diagnostic(
+      "warn",
+      "recovery.provider-records-unread",
+      "a provider's process records could not be read; what its earlier runs left is not recovered",
+      { fields: { provider }, cause }
+    );
+    return [
+      recordNotice(directory, "inaccessible", () => leftInFolder(folder)),
+    ];
+  }
+  const left = await Promise.all(
+    names.map((name) => leftOfRecord(path.join(directory, name)))
   );
+  return left.flat();
+}
+async function leftOfRecord(file: string): Promise<CleanupSubject[]> {
+  const verdict = await judgeRecord(file);
+  const fields = {
+    provider: path.basename(path.dirname(path.dirname(file))),
+    record: path.basename(file),
+  };
+  switch (verdict.kind) {
+    case "closed":
+      return [];
+    case "unconfirmed": {
+      const { run, cause } = verdict;
+      const stopped = cause instanceof TreeStopFailure;
+      diagnostic(
+        "warn",
+        "recovery.record-unconfirmed",
+        "what a run left could not be confirmed to have ended; its record stays",
+        {
+          fields: {
+            ...fields,
+            ...(stopped && { problem: stopProblemOf(cause) }),
+          },
+          cause,
+        }
+      );
+      return [endedRunSubject(run, stopped ? cause.programs : undefined, file)];
+    }
+    case "unusable":
+      diagnostic(
+        "warn",
+        "recovery.record-kept",
+        "a process record could not be read or removed; it stays",
+        { fields, cause: verdict.cause }
+      );
+      return [unusableRecord(file, verdict.cause)];
+  }
+}
+const unusableRecord = (file: string, cause: unknown) =>
+  recordNotice(
+    file,
+    cause instanceof RuntimeFailure ? "invalid" : "inaccessible",
+    () => leftOfRecord(file)
+  );
+/** 그 자리를 다시 보아 같은 까닭이 없으면 풀렸다. 그때 새로 알게 된 것은 따로 알린다. */
+function recordNotice(
+  place: string,
+  problem: Extract<CleanupNotice, { kind: "record" }>["problem"],
+  look: () => Promise<CleanupSubject[]>
+): CleanupSubject {
+  const key = `record:${place}`;
+  return {
+    key,
+    target: { kind: "record", path: place, problem },
+    async recheck() {
+      const found = await look();
+      const same = found.find((subject) => subject.key === key);
+      return same
+        ? { kind: "still-left", subject: same }
+        : { kind: "resolved", found };
+    },
+  };
 }
 const processRecordSchema = z.object({
   pid: z.number(),
@@ -238,36 +289,143 @@ function readRecord(file: string): ProcessRecord | undefined {
   return record;
 }
 /** 끝났음을 확인했을 때만 `closed`이고 그때만 기록이 지워진다. */
-type RecordVerdict =
+type RunVerdict =
   | { kind: "closed" }
-  /** 정리를 청했지만 끝을 확인하지 못했다. 까닭과 남은 프로그램은 실패가 갖는다. */
-  | { kind: "unconfirmed"; failure: TreeStopFailure }
-  /** 기록으로 아무것도 확인할 수 없거나, 확인한 기록을 지우지 못했다. */
-  | { kind: "failed"; cause: unknown };
-async function recoverRecord(file: string): Promise<RecordVerdict> {
+  /** 정리를 청했지만 끝을 확인하지 못했다. 까닭과 남은 프로그램은 `TreeStopFailure`가 갖는다. */
+  | { kind: "unconfirmed"; run: EndedRun; cause: unknown };
+type RecordVerdict =
+  | RunVerdict
+  /** 기록으로 아무것도 확인할 수 없거나, 끝을 확인한 기록을 지우지 못했다. */
+  | { kind: "unusable"; cause: unknown };
+async function judgeRecord(file: string): Promise<RecordVerdict> {
   try {
     const record = readRecord(file);
-    if (record !== undefined) {
-      await confirmEnded(record);
+    if (record === undefined) return { kind: "closed" };
+    if (ofAnotherBoot(record)) {
       rmSync(file, { force: true });
+      return { kind: "closed" };
     }
-    return { kind: "closed" };
-  } catch (error) {
-    return error instanceof TreeStopFailure
-      ? { kind: "unconfirmed", failure: error }
-      : { kind: "failed", cause: error };
+    const run = EarlierRun.of(record);
+    return run ? await judgeRun(run, file) : { kind: "closed" };
+  } catch (cause) {
+    return { kind: "unusable", cause };
   }
 }
-/** 번호만으로는 아무것도 확인하지 않는다: 그 번호는 다시 주어졌을 수 있다. */
-async function confirmEnded({ pid, lease, start, boot }: ProcessRecord) {
+/** 다른 부팅의 기록이 가리키는 프로세스는 이미 없다. */
+function ofAnotherBoot({ boot }: ProcessRecord) {
   const current = supervisorBoot();
-  // 다른 부팅의 기록이 가리키는 프로세스는 이미 없다.
-  if (boot !== undefined && current !== undefined && boot !== current) return;
-  const bootUnknown = boot === undefined && process.platform !== "win32";
-  if (lease === undefined || start === undefined || bootUnknown)
-    throw new RuntimeFailure(
-      "RECORD_WITHOUT_IDENTITY",
-      `the record of process ${pid} does not hold its marker, exact start and boot, so what the run left cannot be checked`
-    );
-  await cleanThroughSupervisor({ lease, recorded: { pid, start } });
+  return boot !== undefined && current !== undefined && boot !== current;
+}
+/** 기록에서만 만드는, 이 서버가 시작하지 않은 실행. */
+class EarlierRun {
+  readonly #lease: string;
+  readonly supervisor: { pid: number; start: string };
+  private constructor(lease: string, supervisor: EarlierRun["supervisor"]) {
+    this.#lease = lease;
+    this.supervisor = supervisor;
+  }
+  get lease() {
+    return this.#lease;
+  }
+  /** 이 서버가 적은 기록이면 `undefined`다. 번호만으로는 아무것도 확인하지 않는다: 그 번호는 다시 주어졌을 수 있다. */
+  static of({ pid, lease, start, boot }: ProcessRecord) {
+    if (lease !== undefined && recordedHere.has(lease)) return undefined;
+    const bootUnknown = boot === undefined && process.platform !== "win32";
+    if (lease === undefined || start === undefined || bootUnknown)
+      throw withoutIdentity(
+        `the record of process ${pid} does not hold its marker, exact start and boot`
+      );
+    return new EarlierRun(lease, { pid, start });
+  }
+}
+const withoutIdentity = (missing: string) =>
+  new RuntimeFailure(
+    "RECORD_WITHOUT_IDENTITY",
+    `${missing}, so what the run left cannot be checked`
+  );
+/** 다시 확인은 남은 것을 끄므로 도는 실행은 받지 않는다: 끄기가 거절된 실행과 지난 서버의 실행뿐이다. */
+type EndedRun = LeftRun | EarlierRun;
+/** 확인한 기록을 지우지 못하면 던진다. */
+async function judgeRun(run: EndedRun, file?: string): Promise<RunVerdict> {
+  const { lease, supervisor: recorded } = run;
+  try {
+    if (recorded === undefined)
+      throw withoutIdentity("the run's supervisor did not tell its start");
+    await cleanThroughSupervisor({ lease, recorded });
+  } catch (cause) {
+    return { kind: "unconfirmed", run, cause };
+  }
+  recordedHere.delete(lease);
+  // 번호는 다시 주어진다. 그 사이 다른 실행이 같은 이름으로 적었으면 지우지 않는다.
+  if (file !== undefined && readRecord(file)?.lease === lease)
+    rmSync(file, { force: true });
+  return { kind: "closed" };
+}
+/** `home`은 그 실행을 기록한 연결 폴더다. */
+export const leftRunSubject = (
+  run: LeftRun,
+  programs: ProgramsLeft,
+  home?: string
+) =>
+  endedRunSubject(
+    run,
+    programs,
+    home !== undefined && run.supervisor
+      ? recordFile(recordFolder(home), run.supervisor.pid)
+      : undefined
+  );
+/** 실행의 표식이 열쇠라, 남은 기록과 이 서버가 남긴 것이 같은 실행이면 하나다. */
+function endedRunSubject(
+  run: EndedRun,
+  programs: ProgramsLeft | undefined,
+  file: string | undefined
+): CleanupSubject {
+  return {
+    key: `run:${run.lease}`,
+    ...(programs && {
+      target: {
+        kind: "programs",
+        total: programs.group + programs.outside,
+        programs: programs.listed.map(({ pid, name }) => ({
+          pid,
+          ...(name !== undefined && { name }),
+        })),
+      },
+    }),
+    async recheck() {
+      let verdict: RunVerdict;
+      try {
+        verdict = await judgeRun(run, file);
+      } catch (cause) {
+        return {
+          kind: "resolved",
+          found: file === undefined ? [] : [unusableRecord(file, cause)],
+        };
+      }
+      if (verdict.kind === "closed") return { kind: "resolved" };
+      const { cause } = verdict;
+      if (!(cause instanceof TreeStopFailure))
+        return { kind: "unconfirmed", cause };
+      if (cause.programs)
+        return {
+          kind: "still-left",
+          subject: endedRunSubject(run, cause.programs, file),
+        };
+      // 우리 것인지 모르는 프로그램만 남았다. 알린 프로그램이 모두 없어졌으면 사람이 할 일은 끝났다.
+      return onlyOutsideLeft(cause) && programs && allGone(programs)
+        ? { kind: "resolved" }
+        : { kind: "unconfirmed", cause };
+    },
+  };
+}
+const allGone = ({ group, outside, listed }: ProgramsLeft) =>
+  listed.length === group + outside && listed.every(({ pid }) => unused(pid));
+/** 그 번호의 프로세스가 없다. 다시 주어졌으면 없다고 하지 않는다. */
+function unused(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return hasErrorCode("ESRCH")(error);
+  }
 }

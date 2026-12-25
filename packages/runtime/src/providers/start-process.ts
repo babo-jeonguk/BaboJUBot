@@ -10,11 +10,10 @@ import {
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   launchTree,
-  leftRun,
   onlyOutsideLeft,
   realClock,
   requireSupervisor,
-  TreeStopFailure,
+  unconfirmedEnd,
   type Clock,
   type StartFailure,
 } from "@babojubot/process";
@@ -307,12 +306,13 @@ export function startProcess(options: {
               ),
             async () => {
               try {
-                await tree.stop();
-              } catch (error) {
-                if (error instanceof TreeStopFailure) {
-                  leftOutside = onlyOutsideLeft(error);
-                  acceptLeftRun(await leftRun(tree, error));
+                const left = await unconfirmedEnd(tree);
+                if (left) {
+                  leftOutside = onlyOutsideLeft(left.failure);
+                  acceptLeftRun(left, options.stateDir);
+                  throw left.failure;
                 }
+              } catch (error) {
                 // 끄기를 확인하지 못한 만드는 명령은 아직 컨테이너를 만들 수 있다: 컨테이너는 지우지 않고 다음 서버 시작에 맡긴다.
                 if (lease) creationClosed.reject(error);
                 throw error;

@@ -528,7 +528,13 @@ describe(
         const answer = await owner.within(run, "LAUNCH_STOP_RUN_OUTPUT");
         expect(answer).toMatchObject({ started: true, code: 0 });
         expect(answer.started && answer.stdout.toString()).toBe("answer");
-        expect(left).toEqual([
+        expect(
+          left.map(({ lease, supervisor, failure }) => ({
+            lease,
+            supervisor,
+            failure,
+          }))
+        ).toEqual([
           {
             lease: expect.any(String),
             supervisor: { pid: expect.any(Number), start: "77" },

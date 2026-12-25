@@ -26,7 +26,7 @@ import {
   processRuns,
   type ObservedProcess,
 } from "@babojubot/process/test-support";
-import { leftRuns } from "./left-runs.ts";
+import { cleanupList } from "./cleanup-list.ts";
 import { probeEndMs, probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
@@ -328,7 +328,7 @@ setInterval(() => {}, 1000);
         cause: "TREE_LEFT",
       },
     ]);
-    expect(leftRuns()).toEqual([]);
+    expect(cleanupList.notices()).toEqual([]);
     expect(hidden.exitCode ?? hidden.signalCode).toBeNull();
   });
 });

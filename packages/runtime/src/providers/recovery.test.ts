@@ -2,17 +2,18 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import {
-  launchTree,
   reportAfter,
   TreeStopFailure,
+  unconfirmedEnd,
   type stopProblemOf,
 } from "@babojubot/process";
+import { removeFolder } from "@babojubot/process/remove-folder";
+import { cleanupList } from "./cleanup-list.ts";
+import { acceptLeftRun } from "./left-runs.ts";
 import {
   processRecordPids,
   recordProcess,
-  recordedTreeCleanupMs,
   recoverProviderProcesses,
   recoveryMs,
 } from "./recovery.ts";
@@ -33,7 +34,6 @@ import {
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
 import {
-  awaitedLater,
   killUnlessGone,
   lifelineHolder,
 } from "@babojubot/process/test-cleanup";
@@ -65,16 +65,10 @@ declare module "@babojubot/process/test-support" {
     RECOVERY_MARKED_READY: Record<string, never>;
     /** 표식이 있는 프로그램이 끝나기까지. */
     RECOVERY_MARKED_END: Record<string, never>;
-    /** 기록한 트리가 시작하기까지. */
-    RECOVERY_TREE_START: Record<string, never>;
-    /** 기록한 트리를 끄기까지. */
-    RECOVERY_TREE_STOP: Record<string, never>;
     /** 실행을 기록한 서버의 프로그램이 준비 줄을 알리기까지. */
     RECOVERY_SERVER_READY: Record<string, never>;
     /** 서버를 잃은 실행기가 끝나기까지. */
     RECOVERY_SUPERVISOR_ENDS: Record<string, never>;
-    /** 감독 실행기가 시작 시각을 알리기까지. */
-    RECOVERY_SUPERVISOR_START: Record<string, never>;
   }
 }
 
@@ -126,10 +120,10 @@ type CleanRequest = Parameters<typeof cleanThroughSupervisor>[0];
 // 시험이 시한을 넘겨 본문이 afterEach 뒤에도 돌면, 그 뒤에 불린 호출은 다음 시험의 기록 칸을 잡는다.
 // 정리 실패(`fails`)는 그 시험이 기록에 쓴 무작위 표식을 실은 요청만 고르므로 다른 시험의 늦은 요청은 걸리지 않는다.
 const lease = vi.hoisted(() => ({
-  fails: undefined as { lease: string; failedAt: string[] } | undefined,
+  fails: undefined as
+    | { lease: string; failedAt: string[]; failure?: TreeStopFailure }
+    | undefined,
   stopped: [] as unknown[],
-  /** 실제 실행기 정리가 성공한(남은 것 없음을 실행기가 확인한) 요청. */
-  cleaned: [] as CleanRequest[],
   requests: [] as CleanRequest[],
   /** 정리의 답을 이 약속 뒤로 미룬다. 받는 값은 지금까지 온 정리 요청의 수다. */
   arrived: undefined as ((count: number) => Promise<void>) | undefined,
@@ -139,20 +133,21 @@ vi.mock("@babojubot/process/recovery", async (original) => {
   return {
     ...real,
     cleanThroughSupervisor: async (request: CleanRequest) => {
-      const { requests, stopped, cleaned, fails, arrived } = lease;
+      const { requests, stopped, fails, arrived } = lease;
       requests.push(request);
       await arrived?.(requests.length);
       stopped.push(request.lease);
       if (fails !== undefined && request.lease === fails.lease) {
         fails.failedAt.push(request.lease);
-        throw new TreeStopFailure(
-          "SUPERVISOR_UNAVAILABLE",
-          "the supervisor's cleanup failed"
+        throw (
+          fails.failure ??
+          new TreeStopFailure(
+            "SUPERVISOR_UNAVAILABLE",
+            "the supervisor's cleanup failed"
+          )
         );
       }
-      const result = await real.cleanThroughSupervisor(request);
-      cleaned.push(request);
-      return result;
+      return real.cleanThroughSupervisor(request);
     },
   };
 });
@@ -163,7 +158,6 @@ beforeEach(() => {
   folders.restore(() => {
     lease.fails = undefined;
     lease.stopped = [];
-    lease.cleaned = [];
     lease.requests = [];
     lease.arrived = undefined;
   }, "the recovery double reset");
@@ -353,132 +347,11 @@ async function keepsRecordsWith(fields: Record<string, unknown>) {
   );
 }
 
-// 이 시스템의 실제 경로: 복구가 감독 실행기에 정리를 청해 실행기(기록한 프로세스)와 표식을 가진 프로그램을 끈다.
-// Windows는 실행기를 끄면 그 묶음이 닫혀 트리가 끝난다.
-it(
-  "stops a process it recorded itself",
-  needs("ending-found-programs"),
-  async () => {
-    const { recovered, records } = await recoveredWhileRunning();
-    expect(recovered).toBe(true);
-    expect(await records()).toEqual([]);
-  }
-);
-
-// macOS의 번호로는 멈춘 실행기에 안전하게 신호할 수 없다. 제 트리를 끝낼 상한까지 끝나지 않으면 남은 것으로 알리고 기록을 남긴다.
-it(
-  "tells of a recorded supervisor that does not end, and leaves it and its tree running",
-  needs("telling-found-programs"),
-  async () => {
-    const warned = quietWarnings();
-    const { recovered, records, tree } = await recoveredWhileRunning();
-    expect(recovered).toBe(false);
-    expect(await records()).toEqual([`${tree.pid}.json`]);
-    const [told] = loggedDiagnostics(warned.mock.calls);
-    expect(told).toMatchObject({
-      event: "recovery.record-unconfirmed",
-      cause: "TREE_LEFT",
-      fields: { problem: { programs: { group: 0, outside: 2 } } },
-    });
-    const { problem } = told!.fields as {
-      problem: ReturnType<typeof stopProblemOf>;
-    };
-    expect(problem.programs!.listed.map(({ pid }) => pid)).toContain(tree.pid);
-  }
-);
-
-/** 서버(이 시험)가 살아 있어 스스로 끝나지 않는 실행기와 그 트리를 기록하고 복구를 돌린다. */
-async function recoveredWhileRunning() {
-  const { root } = await records();
-  const home = path.join(root, "providers/claude");
-  // 시험이 어디서 끝나든 트리를 끄되, 복구의 실행기 정리가 이 트리의 실행기에 성공했으면 부르지 않는다: 밖에서 끝난 실행기에 stop()을 부르면 던진다.
-  // 그 정리의 성공은 실행기와, Linux에서는 표식을 가진 프로그램(대표 포함)이 남지 않았음을 확인한 것이다. `tree.exited`는 끝의 증거가 아니다.
-  // 복구 판정을 Promise로 남겨 복구와 stop()이 같은 실행기를 함께 끄지 않는다. 복구가 실패했거나 확인되지 않았으면 stop()이 끝을 확인하고, 그것도 실패하면 폴더를 남긴다.
-  const recovery: { recovered?: Promise<boolean> } = {};
-  const tree = folders.acquire(
-    () =>
-      launchTree({
-        command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
-        stdio: ["ignore", "ignore", "ignore"],
-      }),
-    async (launched, deadline) => {
-      const stop = () => deadline.within(launched.stop(), "RECOVERY_TREE_STOP");
-      const recovered = await deadline
-        .within(recovery.recovered ?? Promise.resolve(false), "RECOVERY_RUN")
-        .catch(async (error: unknown) => {
-          throw combinedFailure(
-            [error, ...(await attemptEach([stop]))],
-            "복구를 기다리다 실패했고 기록된 트리 정리에도 실패했다",
-            { cause: error }
-          );
-        });
-      if (!recovered) await stop();
-    },
-    "the recorded tree",
-    // 놓기는 진행 중인 복구(기록 하나)의 끝을 받은 뒤 트리를 끈다. 시작(`launchTree`)은 동기라 끝을 확인할 것이 없다.
-    { releaseCap: recordedTreeCleanupMs }
-  );
-  expect(
-    (
-      await folders.wait(
-        folders.observe(tree.started, "the recorded tree's start"),
-        "RECOVERY_TREE_START"
-      )
-    ).kind
-  ).toBe("running");
-  const file = path.join(home, "processes", `${tree.pid}.json`);
-  recordProcess(home, {
-    pid: tree.pid!,
-    lease: tree.lease,
-    supervisorStart: tree.supervisorStart,
-  });
-  // 기록의 시작 시각은 이미 쓰였다: Linux는 `recordProcess`가 그 자리에서, 그 밖의 OS는 그것이 `tree.supervisorStart`에 먼저 건 이행 반응 안에서 동기로 쓴다.
-  // 같은 Promise의 반응은 건 차례로 돈다. 쓰기가 실패해 타이머로 미뤄졌으면 여기서 실패한다.
-  const supervisorStart = await folders.wait(
-    folders.observe(
-      tree.supervisorStart,
-      "the supervisor's report of the start"
-    ),
-    "RECOVERY_SUPERVISOR_START"
-  );
-  const written = await folders.step("RECOVERY_IO", () =>
-    readFile(file, "utf8")
-  );
-  const record = JSON.parse(written) as { pid?: unknown; start?: unknown };
-  expect({ pid: record.pid, start: record.start }).toEqual({
-    pid: tree.pid,
-    start: supervisorStart,
-  });
-  // 대상은 요청의 기록한 프로세스가 이 트리의 실행기(번호와 실행기가 알린 시작 시각)인 정리다. 표식 정리가 없는 Windows에서는
-  // 실행기를 끄면 묶음이 닫혀 트리가 끝나는 것이 공용 실행(`launchTree`)의 계약이다.
-  const cleaned = lease.cleaned;
-  const recovering = awaitedLater(
-    recover(root).then(() =>
-      cleaned.some(
-        (request) =>
-          request.recorded.pid === tree.pid &&
-          request.recorded.start === supervisorStart &&
-          // Linux에서는 표식 정리가 대표를 포함한 프로그램을 끈다. 실행기만 끈 정리로는 트리의 끝이 아니다.
-          (process.platform === "win32" || request.lease === tree.lease)
-      )
-    )
-  );
-  recovery.recovered = recovering;
-  return {
-    recovered: await recovering,
-    tree,
-    records: () => list(path.dirname(file)),
-  };
-}
-
 /**
- * 서버 하나가 실행 하나를 띄우고 기록한 뒤 강제로 끝난다. 프로그램은 SIGTERM을 받을 때마다 `terms`에 한 줄을 적고 끝나지 않는다:
+ * 이 시험과 다른 서버가 실행 하나를 띄우고 기록한다. `lose`는 그 서버를 강제로 끝낸다. 프로그램은 SIGTERM을 받을 때마다 `terms`에 한 줄을 적고 끝나지 않는다:
  * 그 실행기는 유예가 지나야 끝난다.
  */
-async function lostServer(lifelines: TieredLifelineWatch) {
+async function recordingServer(lifelines: TieredLifelineWatch) {
   const { root } = await records();
   const home = path.join(root, "providers/claude");
   const terms = path.join(root, "terms");
@@ -504,7 +377,7 @@ async function lostServer(lifelines: TieredLifelineWatch) {
        command: [process.execPath, "-e", ${JSON.stringify(script)}],
        args: [],
        cwd: process.cwd(),
-       env: { PATH: process.env.PATH },
+       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
        stdio: ["ignore", "pipe", "ignore"],
        recordFolder: ${JSON.stringify(path.join(home, "processes"))},
      });
@@ -515,7 +388,11 @@ async function lostServer(lifelines: TieredLifelineWatch) {
   const server = folders.ownChild(() =>
     spawn(process.execPath, [serverFile], {
       stdio: ["ignore", "pipe", "inherit"],
-      env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR },
+      env: {
+        PATH: process.env.PATH,
+        TMPDIR: process.env.TMPDIR,
+        SystemRoot: process.env.SystemRoot,
+      },
     })
   );
   const lines = new OutputLines(server);
@@ -541,9 +418,47 @@ async function lostServer(lifelines: TieredLifelineWatch) {
     terms: () => folders.step("RECOVERY_IO", () => readFile(terms, "utf8")),
     termed: () => lifelines.connected(termed),
     lose: () => server.kill("SIGKILL"),
+    running: () => lifelines.open(program),
     ended: () => lifelines.closed(program),
   };
 }
+
+// 그 서버가 살아 있어 실행기는 스스로 끝나지 않는다: 복구가 실행기와 그 트리를 끈다. Windows는 실행기를 끄면 그 묶음이 닫혀 트리가 끝난다.
+it(
+  "stops a process another server recorded",
+  needs("ending-found-programs"),
+  async () => {
+    const run = await recordingServer(await acquireLifelines(folders));
+    await recover(run.root);
+    await run.ended();
+    expect(await list(run.directory)).toEqual([]);
+  }
+);
+
+// macOS의 번호로는 멈춘 실행기에 안전하게 신호할 수 없다. 제 트리를 끝낼 상한까지 끝나지 않으면 남은 것으로 알리고 기록을 남긴다.
+it(
+  "tells of a recorded supervisor that does not end, and leaves it and its tree running",
+  needs("telling-found-programs"),
+  async () => {
+    const warned = quietWarnings();
+    const run = await recordingServer(await acquireLifelines(folders));
+    await recover(run.root);
+    expect(run.running()).toBe(true);
+    expect(await list(run.directory)).toEqual([`${run.saved.pid}.json`]);
+    const [told] = loggedDiagnostics(warned.mock.calls);
+    expect(told).toMatchObject({
+      event: "recovery.record-unconfirmed",
+      cause: "TREE_LEFT",
+      fields: { problem: { programs: { group: 0, outside: 2 } } },
+    });
+    const { problem } = told!.fields as {
+      problem: ReturnType<typeof stopProblemOf>;
+    };
+    expect(problem.programs!.listed.map(({ pid }) => pid)).toContain(
+      run.saved.pid
+    );
+  }
+);
 
 // Windows의 실행기는 서버와 함께 끝나 제 트리를 따로 끄지 않는다.
 describe(
@@ -551,7 +466,7 @@ describe(
   needs("posix-tree-cleanup"),
   () => {
     it("removes its record once its tree has ended", async () => {
-      const run = await lostServer(await acquireLifelines(folders));
+      const run = await recordingServer(await acquireLifelines(folders));
       run.lose();
       const { lease, pid, start } = run.saved;
       // 이 정리는 그 실행기의 끝을 기다리기만 하고 기록은 건드리지 않는다.
@@ -563,7 +478,7 @@ describe(
     });
 
     it("is waited for, not signalled, while it ends its tree", async () => {
-      const run = await lostServer(await acquireLifelines(folders));
+      const run = await recordingServer(await acquireLifelines(folders));
       run.lose();
       await run.termed();
       await recover(run.root);
@@ -826,6 +741,265 @@ it("keeps a record whose file cannot be read", async () => {
   expect(loggedDiagnostics(warned.mock.calls)).toEqual([
     kept("123.json", "EISDIR"),
   ]);
+});
+
+/** 목록은 이 시험 프로세스에 하나라, 이 시험이 만든 것만 가려 본다. */
+const recordNotices = (root: string) =>
+  cleanupList
+    .notices()
+    .filter((notice) => notice.kind === "record")
+    .filter((notice) => notice.path.startsWith(root));
+const programsNotice = (pid: number) =>
+  cleanupList
+    .notices()
+    .find(
+      (notice) =>
+        notice.kind === "programs" &&
+        notice.programs.some((program) => program.pid === pid)
+    );
+const recheck = () =>
+  folders.step("RECOVERY_RUN", () => cleanupList.recheck(), {
+    cap: reportAfter(recoveryMs),
+  });
+const remove = (file: string) =>
+  folders.step("RECOVERY_IO", () => removeFolder(file));
+const leaves = (pid: number, name?: string) =>
+  new TreeStopFailure("TREE_LEFT", "a program did not end", {
+    leftReason: "TREE_NOT_ENDED",
+    programs: {
+      group: 0,
+      outside: 20,
+      listed: [{ place: "outside", pid, ...(name !== undefined && { name }) }],
+    },
+    unchecked: 0,
+  });
+const uncheckedOnly = new TreeStopFailure("TREE_LEFT", "one is unknown", {
+  leftReason: "UNCHECKED",
+  unchecked: 1,
+});
+
+describe("what recovery could not settle", () => {
+  it.each<
+    [string, "invalid" | "inaccessible", (file: string) => Promise<unknown>]
+  >([
+    ["is broken", "invalid", (file) => write(file, "{")],
+    ["cannot be read", "inaccessible", (file) => makeDir(file)],
+  ])(
+    "is told of when a record %s, until the record is gone",
+    async (_what, problem, leave) => {
+      quietWarnings();
+      const { root, directory } = await records();
+      const file = path.join(directory, "123.json");
+      await leave(file);
+      await recover(root);
+      const told = recordNotices(root);
+      expect(told).toEqual([
+        { id: expect.any(String), kind: "record", path: file, problem },
+      ]);
+      expect((await recheck()).unconfirmed).not.toContain(told[0]!.id);
+      expect(recordNotices(root)).toEqual(told);
+      await remove(file);
+      await recheck();
+      expect(recordNotices(root)).toEqual([]);
+    }
+  );
+
+  it.each([
+    ["the provider folder", ["providers"], ["codex", "processes"]],
+    ["a connection's record folder", ["providers", "codex", "processes"], []],
+  ])(
+    "is told of when %s cannot be listed, until its records were looked at",
+    async (_what, place, inside) => {
+      quietWarnings();
+      const root = await folders.within(
+        folders.make("babojubot-recovery-"),
+        "RECOVERY_FOLDER"
+      );
+      const unread = path.join(root, ...place);
+      await makeDir(path.dirname(unread));
+      await write(unread, "");
+      await recover(root);
+      expect(recordNotices(root)).toEqual([
+        {
+          id: expect.any(String),
+          kind: "record",
+          path: unread,
+          problem: "inaccessible",
+        },
+      ]);
+      await remove(unread);
+      const directory = path.join(unread, ...inside);
+      await makeDir(directory);
+      await writeEndedRecord(directory);
+      const broken = path.join(directory, "123.json");
+      await write(broken, "{");
+      await recheck();
+      expect(recordNotices(root)).toEqual([
+        {
+          id: expect.any(String),
+          kind: "record",
+          path: broken,
+          problem: "invalid",
+        },
+      ]);
+      expect(await list(directory)).toEqual(["123.json"]);
+    }
+  );
+
+  // 다시 확인은 표식을 가진 프로그램을 끈다. 도는 실행의 기록을 지난 실행의 것으로 읽으면 그 실행을 끈다.
+  it("never takes the record of a run this server started for one of an earlier run", async () => {
+    quietWarnings();
+    const { root, directory } = await records();
+    const value = crypto.randomUUID();
+    const running = await marked(value);
+    const pid = running.child.pid!;
+    const file = path.join(directory, `${pid}.json`);
+    await write(file, "{");
+    const other = path.join(root, "providers/codex/processes");
+    await makeDir(path.dirname(other));
+    await write(other, "");
+    await recover(root);
+    expect(recordNotices(root)).toHaveLength(2);
+    await remove(other);
+    const run = {
+      pid,
+      lease: value,
+      supervisorStart: Promise.resolve(testStart()),
+    };
+    recordProcess(path.join(root, "providers/claude"), run);
+    // 실행기가 시작 시각을 알리기 전이다.
+    recordProcess(
+      path.join(root, "providers/codex"),
+      { ...run, supervisorStart: Promise.withResolvers<undefined>().promise },
+      { platform: "darwin" }
+    );
+    await recheck();
+    expect(recordNotices(root)).toEqual([]);
+    expect(lease.requests).toEqual([]);
+    expect(gone(running.child)).toBe(false);
+    for (const folder of [directory, other])
+      expect(await list(folder)).toEqual([`${pid}.json`]);
+  });
+
+  it("is told of as programs until their end is confirmed, and then the record goes", async () => {
+    quietWarnings();
+    const { root, directory } = await records();
+    const pid = await finishedPid();
+    const marker = crypto.randomUUID();
+    await recordFor(directory, pid, marker);
+    const fails = {
+      lease: marker,
+      failedAt: [] as string[],
+      failure: undefined as TreeStopFailure | undefined,
+    };
+    lease.fails = fails;
+    await recover(root);
+    expect(programsNotice(process.pid)).toBeUndefined();
+
+    fails.failure = leaves(process.pid, "node");
+    await recheck();
+    const told = programsNotice(process.pid);
+    expect(told).toEqual({
+      id: expect.any(String),
+      kind: "programs",
+      total: 20,
+      programs: [{ pid: process.pid, name: "node" }],
+    });
+
+    fails.failure = undefined;
+    expect((await recheck()).unconfirmed).toContain(told!.id);
+    expect(programsNotice(process.pid)).toEqual(told);
+    expect(await list(directory)).toEqual([`${pid}.json`]);
+
+    lease.fails = undefined;
+    await recheck();
+    expect(programsNotice(process.pid)).toBeUndefined();
+    expect(await list(directory)).toEqual([]);
+  });
+
+  /** 끄기가 거절된 실행이다. 도는 실행으로는 만들 수 없다. */
+  const leftRun = async (
+    { pid, lease: value }: { pid: number; lease: string },
+    failure: TreeStopFailure
+  ) =>
+    (await unconfirmedEnd({
+      pid,
+      lease: value,
+      supervisorStart: Promise.resolve(testStart()),
+      stop: () => Promise.reject(failure),
+    }))!;
+
+  it("is one notice for a run this server left, and only that run's record goes with it", async () => {
+    quietWarnings();
+    const { root, directory } = await records();
+    const home = path.join(root, "providers/claude");
+    const programs = [
+      await marked(crypto.randomUUID()),
+      await marked(crypto.randomUUID()),
+    ];
+    const runs = programs.map(({ child }) => ({
+      pid: child.pid!,
+      lease: crypto.randomUUID(),
+      supervisorStart: Promise.resolve(testStart()),
+    }));
+    for (const run of runs) {
+      recordProcess(home, run);
+      acceptLeftRun(await leftRun(run, leaves(run.pid)), home);
+      acceptLeftRun(await leftRun(run, leaves(run.pid)), home);
+    }
+    const mine = () =>
+      cleanupList
+        .notices()
+        .filter(
+          (notice) =>
+            notice.kind === "programs" &&
+            notice.programs.some(({ pid }) => runs.some((r) => r.pid === pid))
+        );
+    expect(mine()).toHaveLength(2);
+    // 둘째 실행의 번호가 다시 주어져 도는 실행이 같은 이름으로 적었다.
+    const reused = { ...runs[1]!, lease: crypto.randomUUID() };
+    recordProcess(home, reused);
+    await recheck();
+    expect(mine()).toEqual([]);
+    expect(lease.requests.map((request) => request.lease)).toEqual(
+      runs.map((run) => run.lease)
+    );
+    expect(await list(directory)).toEqual([`${reused.pid}.json`]);
+  });
+
+  it("is not told of when nothing is known to be this product's", async () => {
+    const before = cleanupList.notices();
+    acceptLeftRun(
+      await leftRun(
+        { pid: process.pid, lease: crypto.randomUUID() },
+        uncheckedOnly
+      )
+    );
+    expect(cleanupList.notices()).toEqual(before);
+  });
+
+  // 확인할 수 없는 프로그램은 늘 있을 수 있다. 알린 프로그램이 모두 없어졌으면 사람이 할 일은 끝났다.
+  it("is no longer told of once every program told is gone, though others stay unknown", async () => {
+    quietWarnings();
+    const program = await marked(crypto.randomUUID());
+    const pid = program.child.pid!;
+    const value = crypto.randomUUID();
+    const one = new TreeStopFailure("TREE_LEFT", "a program did not end", {
+      leftReason: "TREE_NOT_ENDED",
+      programs: { group: 0, outside: 1, listed: [{ place: "outside", pid }] },
+      unchecked: 1,
+    });
+    acceptLeftRun(
+      await leftRun({ pid: await finishedPid(), lease: value }, one)
+    );
+    lease.fails = { lease: value, failedAt: [], failure: uncheckedOnly };
+    const told = programsNotice(pid);
+    expect((await recheck()).unconfirmed).toContain(told!.id);
+    program.child.kill("SIGKILL");
+    await program.closed();
+    await recheck();
+    expect(programsNotice(pid)).toBeUndefined();
+  });
 });
 
 it("cleans what several records left side by side", async () => {

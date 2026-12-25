@@ -152,30 +152,29 @@ export type TreeRunOptions = Omit<TreeLaunch, "stdio"> & {
   clock?: Clock;
 };
 
-/** 끝을 확인하지 못한 실행. 표식과 실행기로 나중에 다시 확인한다. */
-export type LeftRun = {
-  lease: string;
+/**
+ * 끄기가 끝을 확인하지 못한 실행. 표식과 실행기로 나중에 다시 확인한다. 다시 확인은 남은 것을 끄므로 도는 실행으로는 만들 수 없다:
+ * 끄기가 거절됐을 때 `unconfirmedEnd`만 만든다.
+ */
+class LeftRun {
+  readonly #lease: string;
   /** 실행기가 제 시작 시각을 알리지 못했으면 없다. */
-  supervisor?: RecordedSupervisor;
-  failure: TreeStopFailure;
-};
-
-export async function leftRun(
-  { lease, pid, supervisorStart }: LaunchedTree,
-  failure: TreeStopFailure
-): Promise<LeftRun> {
-  // 이미 알린 값만 쓴다. 인사 없이 멈춰 끝나지도 않는 실행기는 영영 알리지 않는다.
-  const start = await Promise.race([
-    supervisorStart,
-    Promise.resolve(undefined),
-  ]);
-  return {
-    lease,
-    ...(pid !== undefined &&
-      start !== undefined && { supervisor: { pid, start } }),
-    failure,
-  };
+  readonly supervisor: RecordedSupervisor | undefined;
+  readonly failure: TreeStopFailure;
+  constructor(
+    lease: string,
+    supervisor: RecordedSupervisor | undefined,
+    failure: TreeStopFailure
+  ) {
+    this.#lease = lease;
+    this.supervisor = supervisor;
+    this.failure = failure;
+  }
+  get lease() {
+    return this.#lease;
+  }
 }
+export type { LeftRun };
 
 /** 답과 정리는 따로 정해진다. 정리를 확인하지 못했으면 온전한 답만 싣는다. */
 type TreeOutcome =
@@ -207,13 +206,26 @@ export async function runForAnswer(
   return outcome.answer;
 }
 
-async function unconfirmedEnd(tree: LaunchedTree) {
+/** 트리를 끈다. 끝을 확인했으면 `undefined`다. */
+export async function unconfirmedEnd(
+  tree: Pick<LaunchedTree, "lease" | "pid" | "supervisorStart" | "stop">
+): Promise<LeftRun | undefined> {
   try {
     await tree.stop();
     return undefined;
   } catch (error) {
-    if (error instanceof TreeStopFailure) return await leftRun(tree, error);
-    throw error;
+    if (!(error instanceof TreeStopFailure)) throw error;
+    const { lease, pid, supervisorStart } = tree;
+    // 이미 알린 값만 쓴다. 인사 없이 멈춰 끝나지도 않는 실행기는 영영 알리지 않는다.
+    const start = await Promise.race([
+      supervisorStart,
+      Promise.resolve(undefined),
+    ]);
+    return new LeftRun(
+      lease,
+      pid === undefined || start === undefined ? undefined : { pid, start },
+      error
+    );
   }
 }
 

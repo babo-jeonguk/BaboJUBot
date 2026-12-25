@@ -129,6 +129,7 @@ import {
   sharedRelayHub,
   sharedRelayHubWithoutToolsEnd,
 } from "./shared-relay-hub-support.ts";
+import { cleanupList } from "./cleanup-list.ts";
 import { callUsersEnded, usersEndedOf } from "./users-ended.ts";
 
 /** 그 시험이 부른 호출의 문맥(`treeCalls`)에서만 갈음하고, 문맥 밖이면 실제로 돈다. */
@@ -4033,7 +4034,7 @@ describe("docker failures during container cleanup", () => {
         ),
         "CONTAINER_DOCKER"
       )
-    ).toBe(false);
+    ).toBe("unknown");
     expect(loggedDiagnostics(warned.mock.calls)).toEqual([
       {
         event: "provider.container-kept",
@@ -4062,7 +4063,7 @@ describe("docker failures during container cleanup", () => {
         ),
         "CONTAINER_DOCKER"
       )
-    ).toBe(false);
+    ).toBe("unknown");
     expect(loggedDiagnostics(warned.mock.calls)).toEqual([
       {
         event: "provider.container-kept",
@@ -4074,6 +4075,87 @@ describe("docker failures during container cleanup", () => {
         cause: "ENOENT",
       },
     ]);
+  });
+});
+
+describe("a leftover container that cannot be removed", () => {
+  it("stays listed until docker confirms that it is gone, and only it is asked about", async () => {
+    ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
+      () => {}
+    );
+    const kept = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+    const answer = (code: number, stdout: string, stderr = "") => ({
+      started: true,
+      code,
+      signal: null,
+      stdout: Buffer.from(stdout),
+      stderr: Buffer.from(stderr),
+      excess: { stdout: false, stderr: false },
+    });
+    let daemon: "refuses" | "unreachable" | "removed" = "refuses";
+    const stub: TreeStub = {
+      ran: [],
+      result: () => {
+        const [{ args }] = stub.ran.at(-1) as [{ args: string[] }];
+        if (args[0] === "ps") return answer(0, `${kept}\n`);
+        switch (daemon) {
+          case "refuses":
+            return args[0] === "rm"
+              ? answer(1, "", "removal is already in progress")
+              : answer(0, "[]");
+          case "unreachable":
+            return answer(1, "", "Cannot connect to the Docker daemon");
+          case "removed":
+            return answer(1, "", `Error: No such container: ${kept}`);
+        }
+      },
+    };
+    const environment = createDockerEnvironment({
+      docker: ["docker"],
+      image,
+      owner: "owner-test",
+      relay: relayHub,
+    });
+    const own = <T>(call: () => Promise<T>) =>
+      providers.ownCall(
+        neverAborted,
+        () => treeCalls.run(stub, call, folders),
+        orphansRemoveMs(1)
+      );
+    const notice = () =>
+      cleanupList
+        .notices()
+        .find((each) => each.kind === "container" && each.container === kept);
+    const recheck = () =>
+      folders.within(
+        own(() => cleanupList.recheck()),
+        "CONTAINER_DOCKER"
+      );
+
+    expect(
+      await folders.rejection(
+        own(() => environment.removeOrphans()),
+        "CONTAINER_DOCKER"
+      )
+    ).toMatchObject({ code: "LEFTOVER_CONTAINERS_NOT_REMOVED" });
+    const listed = notice();
+    expect(listed).toMatchObject({ kind: "container", container: kept });
+    stub.ran = [];
+
+    expect((await recheck()).unconfirmed).not.toContain(listed!.id);
+    expect(notice()).toEqual(listed);
+
+    daemon = "unreachable";
+    expect((await recheck()).unconfirmed).toContain(listed!.id);
+    expect(notice()).toEqual(listed);
+
+    daemon = "removed";
+    await recheck();
+    expect(notice()).toBeUndefined();
+    const asked = stub.ran.map(
+      ([options]) => (options as { args: string[] }).args
+    );
+    expect(asked.every((args) => args.at(-1) === kept)).toBe(true);
   });
 });
 
