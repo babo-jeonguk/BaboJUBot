@@ -19,6 +19,7 @@ import {
   workspacePackages,
 } from "./eslint-imports.mjs";
 import {
+  NeedsTypeInformation,
   contains,
   delayWaits,
   isFunction,
@@ -861,7 +862,7 @@ const noBareError = {
     },
     schema: [],
     messages: {
-      bare: "제품 코드가 내장 오류를 바로 만듭니다. 받는 쪽과 로그·시험이 글로만 구별하게 됩니다. 이름(`name`)과 `code`를 가진 실패 class로 던지세요: 그 파일이나 패키지에 뜻이 맞는 class가 있으면 거기에 code를 더하고, 일어날 수 없는 자리와 잘못 부른 것은 invariantBroken·unreachable(@babojubot/contracts/failure)로 보냅니다. 원래 오류는 `cause`로 남깁니다.",
+      bare: "내장 오류를 바로 만듭니다. 받는 쪽과 로그·시험이 글로만 구별하게 됩니다. 이름(`name`)과 `code`를 가진 실패 class로 던지세요: 그 파일이나 패키지에 뜻이 맞는 class가 있으면 거기에 code를 더하고, 일어날 수 없는 자리와 잘못 부른 것은 invariantBroken·unreachable(@babojubot/contracts/failure)로 보냅니다. 원래 오류는 `cause`로 남깁니다.",
     },
   },
   create(context) {
@@ -891,9 +892,7 @@ const namedFailure = {
   create(context) {
     const services = context.sourceCode.parserServices;
     if (!services?.program)
-      throw new Error(
-        "product/named-failure needs type information (parserOptions.projectService)"
-      );
+      throw new NeedsTypeInformation("product/named-failure");
     const { program } = services;
     const checker = program.getTypeChecker();
     const builtInError = (type) =>
@@ -925,6 +924,43 @@ const namedFailure = {
         context.report({ node: node.id ?? node, messageId: "unnamed" });
     };
     return { ClassDeclaration: check, ClassExpression: check };
+  },
+};
+
+/** 같은 값 하나를 묻고 꺼내는 식만 본다. 갈래를 나눠 쓰거나 다른 글로 갈음하는 것은 사본이 아니다. */
+const failureMessageOnly = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description: "take a failure's text only through failureMessage",
+    },
+    schema: [],
+    messages: {
+      copied:
+        "실패의 글을 꺼내는 식을 다시 적었습니다. 이 식이 퍼지면 원인을 버리고 글만 옮기는 모양도 함께 퍼집니다. 사람에게 보일 글은 failureMessage(@babojubot/contracts/failure)로 꺼내고, 실패를 새로 만들 때는 원래 오류를 `cause`로 넘깁니다. 패키지를 설치하기 전에 도는 스크립트는 String(…)을 씁니다.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const text = (node) => sourceCode.getText(node);
+    return {
+      ConditionalExpression(node) {
+        const { test, consequent, alternate } = node;
+        if (
+          test.type === "BinaryExpression" &&
+          test.operator === "instanceof" &&
+          originName(sourceCode, test.right) === "global:Error" &&
+          propertyName(consequent) === "message" &&
+          text(consequent.object) === text(test.left) &&
+          alternate.type === "CallExpression" &&
+          originName(sourceCode, alternate.callee) === "global:String" &&
+          alternate.arguments.length === 1 &&
+          text(alternate.arguments[0]) === text(test.left)
+        )
+          context.report({ node, messageId: "copied" });
+      },
+    };
   },
 };
 
@@ -2568,9 +2604,7 @@ const noFoldedUnionBranch = {
     const { sourceCode } = context;
     const services = sourceCode.parserServices;
     if (!services?.program)
-      throw new Error(
-        "product/no-folded-union-branch needs type information (parserOptions.projectService)"
-      );
+      throw new NeedsTypeInformation("product/no-folded-union-branch");
     const checker = services.program.getTypeChecker();
     const typeOf = (node) => services.getTypeAtLocation(node);
     const nameOf = (type) => checker.typeToString(type);
@@ -3363,6 +3397,7 @@ export default {
     "no-number-signal": noNumberSignal,
     "no-bare-error": noBareError,
     "named-failure": namedFailure,
+    "failure-message": failureMessageOnly,
     "no-check-then-reopen": noCheckThenReopen,
     "no-own-untrusted-open": noOwnUntrustedOpen,
     "nul-free-file-shape": nulFreeFileShape,

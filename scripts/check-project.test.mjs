@@ -58,6 +58,7 @@ async function createFixture(owner) {
   for (const relative of [
     "scripts/check-project.mjs",
     "scripts/exit-after-output.ts",
+    "scripts/git-failure.ts",
     "scripts/ignored-dot-folders.mjs",
     "scripts/markdown.mjs",
     ".agents/scripts/run-worker.ts",

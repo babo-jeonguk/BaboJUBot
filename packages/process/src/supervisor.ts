@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { failureCode } from "@babojubot/contracts";
+import { failureCode, failureMessage } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -250,7 +250,7 @@ async function trial(file: string): Promise<Supervisor> {
     return await Promise.race([
       run().catch((error: unknown): Supervisor => ({
         ok: false,
-        reason: `the supervisor's trial did not end as it should: ${error instanceof Error ? error.message : String(error)}`,
+        reason: `the supervisor's trial did not end as it should: ${failureMessage(error)}`,
         problem: thrownProblem(error),
       })),
       new Promise<void>((resolve) => {
@@ -267,7 +267,7 @@ async function trial(file: string): Promise<Supervisor> {
           reason: `the supervisor's trial did not finish within ${trialLimitMs} ms; ${
             unconfirmed === undefined
               ? "the supervisor was ended"
-              : `and the supervisor's end could not be confirmed: ${unconfirmed instanceof Error ? unconfirmed.message : String(unconfirmed)}`
+              : `and the supervisor's end could not be confirmed: ${failureMessage(unconfirmed)}`
           }`,
           problem: {
             code: "TRIAL_TIMEOUT",
@@ -302,7 +302,7 @@ export async function prepareSupervisor(
   } catch (error) {
     supervisor = {
       ok: false,
-      reason: `the supervisor could not be prepared: ${error instanceof Error ? error.message : String(error)}`,
+      reason: `the supervisor could not be prepared: ${failureMessage(error)}`,
       problem: { code: "PREPARE_THREW", failure: failureCode(error) },
     };
   }

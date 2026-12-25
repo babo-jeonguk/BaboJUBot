@@ -22,6 +22,7 @@ import {
   commentsIn,
   fileFormat,
 } from "./comment-scanners.ts";
+import { githubRepository } from "./comment-judgment.ts";
 
 const repository = "babo-jeonguk/BaboJUBot";
 
@@ -979,6 +980,39 @@ test("files deleted from the work tree leave the listing", () => {
       "b c.sh\0d.sh\0"
     ),
     listing(["100644", "a.sh"])
+  );
+});
+
+test("the check reports a listing entry it cannot read instead of skipping it", () => {
+  assert.deepEqual(
+    checkComments(
+      `100644 a.sh\0${listing(["100644", "b.sh"])}`,
+      () => "# ok\n",
+      repository
+    ),
+    {
+      checked: 1,
+      problems: [],
+      failures: [
+        { path: "100644 a.sh", line: 1, code: "LISTING_ENTRY_UNREAD" },
+      ],
+    }
+  );
+});
+
+test("a manifest without this repository's GitHub address is refused by its code", () => {
+  for (const manifest of [
+    undefined,
+    "git+https://github.com/o/r.git",
+    { url: "https://github.com/o/r" },
+  ])
+    assert.throws(() => githubRepository(manifest), {
+      name: "RepositoryUnnamed",
+      code: "REPOSITORY_UNNAMED",
+    });
+  assert.equal(
+    githubRepository({ url: "git+https://github.com/o/r.git" }),
+    "o/r"
   );
 });
 

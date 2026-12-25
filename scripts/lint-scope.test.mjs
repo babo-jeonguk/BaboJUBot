@@ -136,9 +136,45 @@ test("every development script format gets the script rules", async () => {
     await missing(scriptPlaces, [
       "product/no-ignored-error",
       "product/no-silent-exit-status",
+      "product/no-bare-error",
     ]),
     []
   );
+});
+
+/** 타입 정보는 디스크에 있는 파일만 받으므로 설정의 스크립트 glob마다 실제 파일 하나씩 본다. */
+const scriptsOnDisk = [
+  ".agents/scripts/worker-run.ts",
+  "scripts/test-suites.ts",
+  "scripts/provider-smoke.mjs",
+  "scripts/live/chaos-interrupt.ts",
+  "scripts/live/chaos-run.mjs",
+  ".agents/skills/reference-first/scripts/mock-llm.ts",
+];
+async function missingOnDisk(rules) {
+  const gaps = [];
+  for (const file of scriptsOnDisk) {
+    const set = await rulesOf(file);
+    for (const rule of rules)
+      if (!isError(set[rule])) gaps.push(`${file} ${rule}`);
+  }
+  return gaps;
+}
+
+test("every development script names its failures, and tests may make bare ones", async () => {
+  const rules = ["product/no-bare-error", "product/named-failure"];
+  assert.deepEqual(await missingOnDisk(rules), []);
+  for (const file of [
+    "scripts/lint-scope.test.mjs",
+    "scripts/live/chaos-interrupt.test.ts",
+  ]) {
+    const set = await rulesOf(file);
+    assert.deepEqual(
+      rules.filter((rule) => isError(set[rule])),
+      [],
+      file
+    );
+  }
 });
 
 test("product code in every format and development scripts get the union rules", async () => {
@@ -155,21 +191,7 @@ test("product code in every format and development scripts get the union rules",
     ),
     []
   );
-  // 개발 스크립트는 디스크에 있는 파일만 타입 정보를 받으므로 설정의 스크립트 glob마다 실제 파일 하나씩 본다.
-  const gaps = [];
-  for (const file of [
-    ".agents/scripts/worker-run.ts",
-    "scripts/test-suites.ts",
-    "scripts/provider-smoke.mjs",
-    "scripts/live/chaos-interrupt.ts",
-    "scripts/live/chaos-run.mjs",
-    ".agents/skills/reference-first/scripts/mock-llm.ts",
-  ]) {
-    const set = await rulesOf(file);
-    for (const rule of rules)
-      if (!isError(set[rule])) gaps.push(`${file} ${rule}`);
-  }
-  assert.deepEqual(gaps, []);
+  assert.deepEqual(await missingOnDisk(rules), []);
 });
 
 test("only the diagnostics entry of the product may write to the console", async () => {
@@ -180,6 +202,18 @@ test("only the diagnostics entry of the product may write to the console", async
   const entry = await rulesOf("packages/contracts/src/diagnostic.ts");
   assert.ok(!isError(entry["no-console"]));
   assert.ok(isError(entry["product/no-bare-error"]));
+});
+
+test("only the definition of failureMessage may spell it out", async () => {
+  assert.deepEqual(
+    await missing(
+      [...productPlaces, ...scriptPlaces, ...testPlaces, "docker/sample"],
+      ["product/failure-message"]
+    ),
+    []
+  );
+  const definition = await rulesOf("packages/contracts/src/failure.ts");
+  assert.ok(!isError(definition["product/failure-message"]));
 });
 
 test("runner configs get the test rules", async () => {

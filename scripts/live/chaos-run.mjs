@@ -9,6 +9,7 @@ import {
   continueAfterFailure,
   distinctParts,
   failureCode,
+  failureMessage,
   settled,
 } from "@babojubot/contracts";
 import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
@@ -33,12 +34,14 @@ import {
   reportedStep,
 } from "./chaos-server.mjs";
 import { failurePart } from "./failure-parts.ts";
+import { readAnswer } from "./live-check-failure.ts";
 import { endCommands } from "./processes.mjs";
+import { SceneDeadlineFailure } from "./provider-scenes.mjs";
 import {
   brief,
   busyPids,
   check,
-  InvariantBroken,
+  ProductInvariantBroken,
   NotRun,
   sceneOutcome,
 } from "./chaos-scenes.mjs";
@@ -267,6 +270,7 @@ async function runScene({
     get liveId() {
       return server.info.liveProviderId;
     },
+    /** @returns {Promise<{ status: number, body: any }>} */
     api: async (method, route, body, stop = sceneSignal) => {
       const response = await fetch(server.info.url + route, {
         method,
@@ -274,8 +278,7 @@ async function runScene({
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.any([sceneSignal, stop]),
       });
-      const text = await response.text();
-      return { status: response.status, body: text ? JSON.parse(text) : null };
+      return readAnswer(`${method} ${route}`, response);
     },
     /** 장면 본문과 함께 돌리는 일을 맡긴다. 일은 장면 신호를 따라야 하고(그 끝의 상한은 장면 시한), 맡긴 일의 실패는 목록으로 모아 본문이 끝난 뒤 장면 실패에 더하며, 본문이 어떻게 끝나든 정리 전에 그 끝을 기다린다. */
     alongside: (work) => {
@@ -343,15 +346,10 @@ async function runScene({
     observations = {},
     failures = [];
   // 타이머는 프로세스를 붙든다: 건 바로 뒤가 `try`라 어느 길로 끝나든 `finally`가 푼다. 재는 구간은 `sceneDeadlineAt`이 정한다.
+  const sceneTimeMs = Math.max(0, sceneDeadlineAt - timers.now());
   const sceneTimer = timers.setTimeout(
-    () =>
-      timeout.abort(
-        new DOMException(
-          "The operation was aborted due to timeout",
-          "TimeoutError"
-        )
-      ),
-    Math.max(0, sceneDeadlineAt - timers.now())
+    () => timeout.abort(new SceneDeadlineFailure(scene.id, sceneTimeMs)),
+    sceneTimeMs
   );
   try {
     await server.start(sceneSignal);
@@ -431,7 +429,7 @@ export function sceneFailure(
       reason: error.message,
       failures: [],
     };
-  if (error instanceof InvariantBroken)
+  if (error instanceof ProductInvariantBroken)
     return {
       outcome: "failed",
       code: error.code,
@@ -460,11 +458,7 @@ export function sceneFailure(
     outcome: "failed",
     code: "SCENE_ERROR",
     what: null,
-    reason:
-      `오류: ${error instanceof Error ? error.message : String(error)}`.slice(
-        0,
-        300
-      ),
+    reason: `오류: ${failureMessage(error)}`.slice(0, 300),
     failures,
   };
 }
@@ -602,7 +596,7 @@ export async function cleanupScene({ server, harnessDir, marker }) {
   /** @type {(step: string, failure: unknown) => void} */
   const commandFailed = (step, failure) => {
     console.error(
-      `[chaos] ${failure instanceof Error ? failure.message : String(failure)} (${failureCode(failure instanceof Error && failure.cause !== undefined ? failure.cause : failure)})`
+      `[chaos] ${failureMessage(failure)} (${failureCode(failure instanceof Error && failure.cause !== undefined ? failure.cause : failure)})`
     );
     unconfirmed(step, failure);
   };

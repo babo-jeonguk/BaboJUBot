@@ -9,6 +9,8 @@ import {
   attemptEach,
   continueAfterFailure,
   failureCode,
+  invariantBroken,
+  unreachable,
 } from "@babojubot/contracts";
 import {
   endLimitMs,
@@ -50,7 +52,7 @@ const outputTailChars = 3000;
 /** @typedef {ChaosNotReadyDetail | { code: "NOT_KILLED", pid: number | undefined, ms: number } | { code: "ENDED_BEFORE_WRITE" | "ENDED_BEFORE_KILL", pid: number | undefined }} ChaosServerFailureDetail */
 
 /** @param {ChaosServerFailureDetail} detail */
-function failureMessage(detail) {
+function serverFailureText(detail) {
   switch (detail.code) {
     case "NOT_STARTED":
       return "chaos server did not start";
@@ -102,7 +104,7 @@ export class ChaosServerFailure extends Error {
   name = "ChaosServerFailure";
   /** @param {ChaosServerFailureDetail} detail @param {ErrorOptions} [options] */
   constructor(detail, options) {
-    super(failureMessage(detail), options);
+    super(serverFailureText(detail), options);
     this.code = detail.code;
     this.detail = detail;
   }
@@ -156,7 +158,7 @@ export function chaosServer({
   launch,
 }) {
   if (!Number.isFinite(readyMs) || readyMs <= 0)
-    throw new RangeError(
+    invariantBroken(
       `chaos server: readyMs must be a positive number, got ${readyMs}`
     );
   const files = {
@@ -178,7 +180,7 @@ export function chaosServer({
   async function start(signal) {
     if (signal.aborted) throw signal.reason;
     if (starts >= maxServerStarts)
-      throw new Error(
+      invariantBroken(
         `chaos server: start ${starts + 1} exceeds the ${maxServerStarts} starts a scene may make`
       );
     await mkdir(files.tokens, { recursive: true, mode: 0o700 });
@@ -206,7 +208,7 @@ export function chaosServer({
     // 출력을 pipe로 띄웠으므로 둘 다 있다. 없으면 시작이 설정과 다르게 된 것이다(트리는 trees에 있어 정리가 끈다).
     const { stdout, stderr } = child;
     if (!stdout || !stderr)
-      throw new Error("chaos server: the server started without piped output");
+      invariantBroken("chaos server: the server started without piped output");
     const output = watchOutput(child, {
       tailChars: outputTailChars,
       readyPattern: /^chaos server ready \(pid \d+\)$/,
@@ -259,11 +261,8 @@ export function chaosServer({
           );
         case "stopped":
           return fact.reason;
-        default: {
-          /** @type {never} */
-          const unknown = fact;
-          throw new Error(`unknown server failure ${String(unknown)}`);
-        }
+        default:
+          return unreachable(fact, "unknown server failure");
       }
     });
     const mayStillRun = !outcome.failures.some(
@@ -278,14 +277,14 @@ export function chaosServer({
         throw failure;
       }),
     ]);
-    throw new Error("a failed chaos server start must have thrown");
+    invariantBroken("a failed chaos server start must have thrown");
   }
 
   /** 관문이 썼다고 알릴 때마다 `read`를 불러, 참인 값을 낼 때까지 기다린다. 서버가 끝나거나 출력을 닫으면 더 들을 것이 없어 실패다. */
   async function readOnWrite(read, signal) {
     const channel = current;
     if (channel === undefined)
-      throw new Error("chaos server: no server was started to hear from");
+      invariantBroken("chaos server: no server was started to hear from");
     signal.addEventListener("abort", channel.wake, { once: true });
     try {
       for (;;) {
@@ -483,11 +482,8 @@ export function folderOutcome(end) {
       return { removed: false, problem: 0 };
     case "unconfirmed":
       return { removed: false, problem: 1 };
-    default: {
-      /** @type {never} */
-      const unknown = end;
-      throw new Error(`unknown folder end ${String(unknown)}`);
-    }
+    default:
+      return unreachable(end, "unknown folder end");
   }
 }
 
@@ -679,7 +675,7 @@ if (import.meta.main) {
     process.exit(await afterOutput(2));
   }
   await runChild(configFile).catch(async (error) => {
-    console.error("[chaos-server] start failed", error?.message ?? error);
+    console.error("[chaos-server] start failed", error);
     process.exit(await afterOutput(1));
   });
 }

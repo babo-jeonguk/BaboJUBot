@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { invariantBroken } from "@babojubot/contracts/failure";
 import ts from "typescript";
 import { isJavaScript } from "./javascript-files.ts";
 
@@ -31,7 +33,7 @@ export function readConfig(file) {
       throw new ConfigUnreadable(file, diagnostic);
     },
   });
-  if (!parsed) throw new Error(`${file}: not read`);
+  if (!parsed) invariantBroken(`${file}: not read`);
   return parsed;
 }
 
@@ -74,8 +76,9 @@ export function javaScriptConfigs(root = repository) {
       file,
       parsed: {
         ...parsed,
-        fileNames: parsed.fileNames.filter((name) =>
-          visible.has(relative(root, name))
+        // 없는 파일은 무시하는 파일이 아니다. 남겨 두어 컴파일러가 없다고 알리게 한다.
+        fileNames: parsed.fileNames.filter(
+          (name) => visible.has(relative(root, name)) || !existsSync(name)
         ),
       },
     }));
@@ -160,13 +163,18 @@ export function diagnosticsOf(root = repository) {
       options: { ...parsed.options, incremental: false },
       configFileParsingDiagnostics: parsed.errors,
     });
-    const diagnostics = [
+    const programWide = [
       ...program.getConfigFileParsingDiagnostics(),
       ...program.getOptionsDiagnostics(),
       ...program.getGlobalDiagnostics(),
+    ];
+    const diagnostics = [
+      ...programWide,
       ...parsed.fileNames.filter(isJavaScript).flatMap((name) => {
         const source = program.getSourceFile(name);
-        if (!source) throw new Error(`${name}: not in the program of ${file}`);
+        // 읽지 못한 파일은 앞의 진단에 적혀 있다.
+        if (!source && programWide.length > 0) return [];
+        if (!source) invariantBroken(`${name}: not in the program of ${file}`);
         return [
           ...program.getSyntacticDiagnostics(source),
           ...program.getSemanticDiagnostics(source),

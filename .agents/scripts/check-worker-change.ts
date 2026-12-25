@@ -3,7 +3,7 @@
 // OpenCode permissions: OpenCode's `*` crosses `/`, and a check that read the same rules would miss what they let through.
 import { execFileSync, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { failureMessage } from "@babojubot/contracts";
+import { failureMessage, invariantBroken } from "@babojubot/contracts";
 import {
   protectedReason,
   protectedReasonText,
@@ -182,7 +182,7 @@ function runTest(root: string, command: string) {
     ending = { code: "EXIT", status: result.status };
   else if (result.signal !== null)
     ending = { code: "SIGNAL", signal: result.signal };
-  else throw new Error("spawnSync ended with no error, exit status or signal");
+  else invariantBroken("spawnSync ended with no error, exit status or signal");
   fail([{ code: "TEST_FAILED", command, ending, output }]);
 }
 

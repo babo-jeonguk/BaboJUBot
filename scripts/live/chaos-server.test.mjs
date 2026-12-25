@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -12,7 +13,7 @@ import {
   neverAborted,
   supervisorStartLimitMs,
 } from "@babojubot/process/test-cleanup";
-import { manualClock } from "@babojubot/process/test-support";
+import { manualClock, stageTierMs } from "@babojubot/process/test-support";
 import {
   chaosServer,
   ChaosServerFailure,
@@ -590,3 +591,25 @@ test("stops every server tree when the server does not stop, without touching wh
   );
   assert.deepEqual(done, ["stop server", "stop trees"]);
 });
+
+ownedTest(
+  "a chaos server that cannot start prints the whole error and ends with 1",
+  "quick",
+  async (owner) => {
+    const folder = await owner.within(
+      owner.make("chaos-server-start-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    const missing = path.join(folder, "missing.json");
+    const result = spawnSync(
+      process.execPath,
+      [path.join(import.meta.dirname, "chaos-server.mjs"), missing],
+      { encoding: "utf8", timeout: stageTierMs.step, killSignal: "SIGKILL" }
+    );
+    assert.deepEqual(
+      { status: result.status, signal: result.signal, stdout: result.stdout },
+      { status: 1, signal: null, stdout: "" }
+    );
+    assert.match(result.stderr, /^ {2}code: 'ENOENT',$/m);
+  }
+);

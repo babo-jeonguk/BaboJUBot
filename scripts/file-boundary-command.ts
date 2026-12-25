@@ -102,10 +102,10 @@ const parseArgsRefusal = (error: TypeError) =>
 
 /** 볼륨 시험 나무가 시작하지 못함. `failure`가 어느 단계에서 왜 못 띄웠는지 가린다. */
 export class VolumeNotStarted extends Error {
+  override readonly name = "VolumeNotStarted";
   readonly failure: StartFailure;
   constructor(reason: string, failure: StartFailure, cause: unknown) {
     super(reason, { cause });
-    this.name = "VolumeNotStarted";
     this.failure = failure;
   }
 }

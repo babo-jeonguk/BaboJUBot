@@ -1,5 +1,5 @@
 import type { Readable } from "node:stream";
-import { distinctParts } from "@babojubot/contracts";
+import { distinctParts, invariantBroken } from "@babojubot/contracts";
 import type {
   Clock,
   LaunchedTree,
@@ -19,14 +19,14 @@ export type ExitFact = { value: TreeExit; output: ExitOutput };
 export type Facts = {
   match?: RegExpExecArray;
   startFailure?: FailedStart;
-  outputFailures: Error[];
+  outputFailures: unknown[];
   exit?: ExitFact;
 };
 
 export type FailureFact =
   | { kind: "not-started"; start: FailedStart }
   | { kind: "start-unreported"; ms: number }
-  | { kind: "output-failed"; error: Error }
+  | { kind: "output-failed"; error: unknown }
   | { kind: "exited"; exit: ExitFact; afterReadyLine: boolean }
   | { kind: "stopped"; reason: unknown }
   | { kind: "late" };
@@ -56,14 +56,6 @@ export type OutputWatch = {
   ready(options: ReadyOptions): Promise<ReadyOutcome>;
 };
 
-// 출력 실패를 합쳐 겹친 것을 추리고 Error가 아닌 값은 거절한다.
-function errorsOf(failures: readonly unknown[]): Error[] {
-  return distinctParts(failures).map((failure) => {
-    if (failure instanceof Error) return failure;
-    throw new Error("an output failure is not an Error", { cause: failure });
-  });
-}
-
 export function failuresOf(
   facts: Facts,
   at: { signal?: AbortSignal; late?: boolean }
@@ -71,7 +63,7 @@ export function failuresOf(
   const failures: FailureFact[] = [];
   if (facts.startFailure !== undefined)
     failures.push({ kind: "not-started", start: facts.startFailure });
-  for (const error of errorsOf(facts.outputFailures))
+  for (const error of distinctParts(facts.outputFailures))
     failures.push({ kind: "output-failed", error });
   if (facts.startFailure === undefined && facts.exit !== undefined)
     failures.push({
@@ -114,7 +106,7 @@ function isDrainingExit(exit: ExitFact): boolean {
 function streamsOf(tree: OutputTree): { stdout: Readable; stderr: Readable } {
   const { stdout, stderr } = tree;
   if (stdout === null || stderr === null)
-    throw new Error("watchOutput requires piped stdout and stderr");
+    invariantBroken("watchOutput requires piped stdout and stderr");
   return { stdout, stderr };
 }
 
@@ -141,7 +133,7 @@ export function watchOutput(
   // 시작 보고는 트리의 첫 사실이고 감독 실행기가 늘 보낸다. 멈춤·시한 뒤에는 startReportMs까지만 기다린다.
   let startKnown = false;
   let startFailure: FailedStart | undefined;
-  let outputFailures: readonly Error[] = [];
+  let outputFailures: readonly unknown[] = [];
   let exit: ExitFact | undefined;
   let drainTimer: unknown;
   let drainTimerArmed = false;
@@ -160,7 +152,7 @@ export function watchOutput(
     drainTimerArmed = false;
     timers.clearTimeout(drainTimer);
   };
-  const recordFailure = (error: Error): void => {
+  const recordFailure = (error: unknown): void => {
     if (outputFailures.some((seen) => seen === error)) return;
     outputFailures = [...outputFailures, error];
     notify();
@@ -281,7 +273,7 @@ export function watchOutput(
     if (stdout.errored !== null) streamErrors.push(stdout.errored);
     if (stderr.errored !== null) streamErrors.push(stderr.errored);
     const snapshot: Facts = {
-      outputFailures: errorsOf([...outputFailures, ...streamErrors]),
+      outputFailures: distinctParts([...outputFailures, ...streamErrors]),
     };
     if (match !== undefined) snapshot.match = match;
     if (startFailure !== undefined) snapshot.startFailure = startFailure;
@@ -351,10 +343,8 @@ export function watchOutput(
           !late
         )
           return;
-        if (failures.length > 0) {
-          const [first, ...rest] = failures;
-          if (first === undefined)
-            throw new Error("a non-empty failure list has no first failure");
+        const [first, ...rest] = failures;
+        if (first !== undefined) {
           settle({ kind: "failed", failures: [first, ...rest] });
           return;
         }

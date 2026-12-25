@@ -1,6 +1,7 @@
-import { failureCode } from "@babojubot/contracts";
+import { failureCode, unreachable } from "@babojubot/contracts";
 import { ProcessCheckFailure } from "@babojubot/process/test-cleanup";
 import { ChaosServerFailure } from "./chaos-server.mjs";
+import { LiveCheckFailure } from "./live-check-failure.ts";
 
 export type FailurePart = {
   code: string;
@@ -25,10 +26,8 @@ function startDetail(
     case "SUPERVISOR_FAILED":
     case "SUPERVISOR_ENDED":
       return base;
-    default: {
-      const unknown: never = failure;
-      throw new Error(`unknown start failure ${String(unknown)}`);
-    }
+    default:
+      return unreachable(failure, "unknown start failure");
   }
 }
 
@@ -56,10 +55,8 @@ function detailFields(
     case "ENDED_BEFORE_WRITE":
     case "ENDED_BEFORE_KILL":
       return detail.pid === undefined ? {} : { pid: detail.pid };
-    default: {
-      const unknown: never = detail;
-      throw new Error(`unknown chaos server failure ${String(unknown)}`);
-    }
+    default:
+      return unreachable(detail, "unknown chaos server failure");
   }
 }
 
@@ -70,5 +67,9 @@ export function failurePart(part: unknown): FailurePart {
   if (part instanceof ProcessCheckFailure) result.pid = part.detail.pid;
   if (part instanceof ChaosServerFailure)
     result.detail = detailFields(part.detail);
+  if (part instanceof LiveCheckFailure) {
+    const { code: _code, ...fields } = part.detail;
+    result.detail = fields;
+  }
   return result;
 }

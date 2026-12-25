@@ -12,6 +12,11 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { limits, maxOverlap } from "./chaos-budget.mjs";
+import {
+  acceptedBody,
+  readAnswer,
+  unexpectedStatus,
+} from "./live-check-failure.ts";
 import { organizationState } from "./organization-state.ts";
 import { lookEvidence, lookOnce, matchingPids } from "./processes.mjs";
 
@@ -20,6 +25,8 @@ export const busyScript = path.join(here, "busy.mjs");
 
 /** 모델이 지시를 따르지 않거나 예산·시간이 모자라 불변 조건을 확인하지 못했다. `code`는 그 까닭, `what`은 기다린 것이다. */
 export class NotRun extends Error {
+  /** @type {string} */
+  name = "NotRun";
   /**
    * @param {string} message
    * @param {{ code: string, what?: string | null }} detail
@@ -31,6 +38,7 @@ export class NotRun extends Error {
   }
 }
 class WaitTimeout extends NotRun {
+  name = "WaitTimeout";
   /** @param {string} what */
   constructor(what) {
     super(`${what}: 제한 시간 안에 관찰하지 못함`, {
@@ -40,8 +48,9 @@ class WaitTimeout extends NotRun {
   }
 }
 /** 제품이 지켜야 할 일(`what`)이 오지 않았다. */
-export class InvariantBroken extends Error {
-  code = "INVARIANT_BROKEN";
+export class ProductInvariantBroken extends Error {
+  name = "ProductInvariantBroken";
+  code = "PRODUCT_INVARIANT_BROKEN";
   /** @param {string} what */
   constructor(what) {
     super(`불변 조건 위반: ${what}`);
@@ -227,7 +236,7 @@ const expectState = (ctx, org, what, read, options) =>
     ctx,
     (signal) => stateOf(ctx, org, read, signal),
     options,
-    () => new InvariantBroken(what)
+    () => new ProductInvariantBroken(what)
   );
 /** 실행 관문이 쓰는 기록과 토큰을 관문이 썼다고 알릴 때마다 다시 읽는다. */
 const waitForWrite = (ctx, what, read, options) =>
@@ -242,7 +251,7 @@ const waitForWrite = (ctx, what, read, options) =>
     () => new WaitTimeout(what)
   );
 const unlessBroken = (fallback) => (error) => {
-  if (error instanceof InvariantBroken) return fallback;
+  if (error instanceof ProductInvariantBroken) return fallback;
   throw error;
 };
 /** 강제 종료가 진행 중 요청에 낼 수 있는 연결 끝(머리 전·본문 중 끊김, 연결 전 사라짐). code는 fetch 실패의 원인에 있다. */
@@ -268,16 +277,36 @@ export const busyPids = (marker) =>
   matchingPids(`busy\\.mjs [0-9]+ ${marker}$`);
 
 const runsOf = async (ctx, org) =>
-  (await ctx.api("GET", `/api/organizations/${org.id}/runs`)).body;
+  acceptedBody(
+    "runs",
+    await ctx.api("GET", `/api/organizations/${org.id}/runs`)
+  );
 const runOf = async (ctx, org, id) =>
-  (await ctx.api("GET", `/api/organizations/${org.id}/runs/${id}`)).body;
+  acceptedBody(
+    "run",
+    await ctx.api("GET", `/api/organizations/${org.id}/runs/${id}`)
+  );
 const eventsOf = async (ctx, org) =>
-  (await ctx.api("GET", `/api/organizations/${org.id}/events`)).body;
+  acceptedBody(
+    "events",
+    await ctx.api("GET", `/api/organizations/${org.id}/events`)
+  );
+/** 돌던 실행을 끝낸다. 도는 실행이 없어도 서버는 받아들인다. */
+const interruptLead = async (ctx, org) =>
+  acceptedBody(
+    "interrupt",
+    await ctx.api(
+      "POST",
+      `/api/organizations/${org.id}/agents/${org.leadId}/interrupt`,
+      {}
+    )
+  );
 /** 본문(에이전트 답장 포함)은 모두 비밀값으로 등록해 증거에 섞이면 가린다. */
 async function messagesOf(ctx, org) {
-  const { messages } = (
+  const { messages } = acceptedBody(
+    "messages",
     await ctx.api("GET", `/api/organizations/${org.id}/messages`)
-  ).body;
+  );
   for (const m of messages) ctx.secrets.add(m.body);
   return messages;
 }
@@ -291,9 +320,7 @@ async function say(ctx, org, body, delivery = "next_run", stop) {
     { body, delivery },
     stop
   );
-  if (sent.status >= 300)
-    throw new Error(`message (${delivery}) refused with ${sent.status}`);
-  return sent.body;
+  return acceptedBody(`message (${delivery})`, sent);
 }
 
 function tokenOf(ctx, runId) {
@@ -311,6 +338,7 @@ function tokenOf(ctx, runId) {
   return token;
 }
 
+/** @returns {Promise<{ status: number, body: any }>} */
 async function tool(ctx, token, method, route, body, key) {
   const response = await fetch(`${ctx.server.info.url}/api/tools${route}`, {
     method,
@@ -322,8 +350,7 @@ async function tool(ctx, token, method, route, body, key) {
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: ctx.signal,
   });
-  const text = await response.text();
-  return { status: response.status, body: text ? JSON.parse(text) : null };
+  return readAnswer(`${method} /api/tools${route}`, response);
 }
 
 async function setupOrg(ctx, name) {
@@ -333,23 +360,26 @@ async function setupOrg(ctx, name) {
     completionCriteria: "Short replies.",
     lead: { provider: "fake", model: "fake-mini" },
   });
-  if (created.status !== 201)
-    throw new Error(`organization refused with ${created.status}`);
+  if (created.status !== 201) throw unexpectedStatus("organization", created);
   const org = {
     id: created.body.id,
     leadId: created.body.agents.find((a) => a.role === "lead").id,
   };
   await settled(ctx, org);
-  const lead = (
+  const lead = acceptedBody(
+    "lead",
     await ctx.api("GET", `/api/organizations/${org.id}/agents/${org.leadId}`)
-  ).body;
-  await ctx.api(
-    "PUT",
-    `/api/organizations/${org.id}/agents/${org.leadId}/heartbeat`,
-    {
-      enabled: false,
-      intervalMinutes: lead.heartbeat.intervalMinutes,
-    }
+  );
+  acceptedBody(
+    "heartbeat",
+    await ctx.api(
+      "PUT",
+      `/api/organizations/${org.id}/agents/${org.leadId}/heartbeat`,
+      {
+        enabled: false,
+        intervalMinutes: lead.heartbeat.intervalMinutes,
+      }
+    )
   );
   const switched = await ctx.api(
     "PUT",
@@ -360,7 +390,7 @@ async function setupOrg(ctx, name) {
     }
   );
   if (switched.status >= 300)
-    throw new Error(`provider change refused with ${switched.status}`);
+    throw unexpectedStatus("provider change", switched);
   return org;
 }
 
@@ -606,11 +636,7 @@ async function restartScene(ctx) {
   // 멈추기 전에 새 실행이 실행기에 닿을 때까지 기다린다. 그래야 이 장면의 실제 실행 수가 정해진다.
   await reachedProvider(ctx, next.id);
   // 다시 대기한 깨우기를 받은 실행은 확인했으니 긴 명령을 기다리지 않고 끝낸다.
-  await ctx.api(
-    "POST",
-    `/api/organizations/${org.id}/agents/${org.leadId}/interrupt`,
-    {}
-  );
+  await interruptLead(ctx, org);
   await settled(ctx, org);
   const events = await eventsOf(ctx, org);
   const judged = judgeRestart({
@@ -673,7 +699,7 @@ async function idempotencyScene(ctx) {
   ctx.secrets.add(input.body);
   const original = await tool(ctx, oldToken, "POST", "/messages", input, key);
   if (original.status !== 201)
-    throw new Error(`first tool call returned ${original.status}`);
+    throw unexpectedStatus("first tool call", original);
   const counts = async () => {
     const events = await eventsOf(ctx, org);
     return {
@@ -730,11 +756,7 @@ async function idempotencyScene(ctx) {
     input,
     key
   );
-  await ctx.api(
-    "POST",
-    `/api/organizations/${org.id}/agents/${org.leadId}/interrupt`,
-    {}
-  );
+  await interruptLead(ctx, org);
   await settled(ctx, org);
   const source = fakeOr(ctx);
   const conflict = (r) =>
@@ -782,7 +804,7 @@ async function concurrencyScene(ctx) {
   const set = await ctx.api("PUT", `/api/providers/${ctx.liveId}/limit`, {
     maxConcurrentRuns: limit,
   });
-  if (set.status >= 300) throw new Error(`limit refused with ${set.status}`);
+  if (set.status >= 300) throw unexpectedStatus("run limit", set);
   const known = new Map();
   for (const org of orgs)
     known.set(
@@ -1053,9 +1075,9 @@ async function sessionScene(ctx) {
       { provider, model }
     );
   const changeTo = async (provider, model) => {
-    const { status } = await askChange(provider, model);
-    if (status >= 300)
-      throw new Error(`provider change refused with ${status}`);
+    const changed = await askChange(provider, model);
+    if (changed.status >= 300)
+      throw unexpectedStatus("provider change", changed);
   };
   const live = fakeOr(ctx);
 
@@ -1303,11 +1325,7 @@ async function steerKillScene(ctx) {
         reason: "남은 예산 부족",
       }),
     ];
-  await ctx.api(
-    "POST",
-    `/api/organizations/${org.id}/agents/${org.leadId}/interrupt`,
-    {}
-  );
+  await interruptLead(ctx, org);
   await settled(ctx, org);
   return { checks, observations };
 }

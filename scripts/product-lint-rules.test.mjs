@@ -29,6 +29,10 @@ const productPlaces = [
   "packages/db/src/approvals.ts",
   "packages/runtime/src/providers/claude.ts",
 ];
+const toolPlaces = [
+  "scripts/live/chaos-interrupt.ts",
+  ".agents/scripts/worker-run.ts",
+];
 const testPlaces = [
   "packages/db/src/client.test.ts",
   "packages/runtime/src/providers/test-support.ts",
@@ -1592,7 +1596,7 @@ test("a switch over a union in tests and scripts handles every member", async ()
 const bareErrorRules = ["product/no-bare-error"];
 const bareError = diagnostic("product/no-bare-error", "bare");
 
-test("product code makes no built-in error itself, whatever name it reaches it by", async () => {
+test("product code and tools make no built-in error themselves, whatever name they reach it by", async () => {
   const wrong = [];
   const check = async (code, place, expected, what) => {
     const found = await idsOf(code, place, bareErrorRules);
@@ -1624,7 +1628,11 @@ test("product code makes no built-in error itself, whatever name it reaches it b
           same ? [bareError] : [],
           `${name} ${shape}`
         );
-  for (const place of productPlaces)
+  for (const place of [
+    ...productPlaces,
+    ...toolPlaces,
+    "scripts/live/chaos-run.mjs",
+  ])
     await check(`throw new Error("x");\n`, place, [bareError], "a bare error");
   for (const place of testPlaces)
     await check(`throw new Error("x");\n`, place, [], "a bare error in a test");
@@ -1633,7 +1641,7 @@ test("product code makes no built-in error itself, whatever name it reaches it b
 
 const failureNameRules = ["product/named-failure"];
 
-test("product code gives every failure class its own name, however it inherits", async () => {
+test("product code and tools give every failure class its own name, however it inherits", async () => {
   const named = `class Gone extends Error {\n  override readonly name: string = "Gone";\n}\n`;
   const unnamed = {
     "no name": `export class Gone extends Error {}\n`,
@@ -1661,9 +1669,18 @@ test("product code gives every failure class its own name, however it inherits",
       wrong.push(`${place}: ${what} (${JSON.stringify(found)})`);
   };
   const report = [diagnostic("product/named-failure", "unnamed")];
-  for (const place of productPlaces)
+  for (const place of [...productPlaces, ...toolPlaces])
     for (const [what, code] of Object.entries(unnamed))
       await check(code, place, report, what);
+  const javaScript = "scripts/live/chaos-run.mjs";
+  for (const what of ["no name", "a name set in the constructor"])
+    await check(unnamed[what], javaScript, report, what);
+  await check(
+    `export class Gone extends Error {\n  name = "Gone";\n}\n`,
+    javaScript,
+    [],
+    "its own name in JavaScript"
+  );
   const kept = {
     "its own name": `export ${named}`,
     "its own name under a named parent": `${named}export class Left extends Gone {\n  override readonly name = "Left";\n}\n`,

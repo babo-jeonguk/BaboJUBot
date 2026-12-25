@@ -2,6 +2,7 @@
 // 그 규칙 중 하나라도 타입 정보를 쓸 때(`meta.docs.requiresTypeChecking`)만 타입 정보를 만든다.
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
+import { invariantBroken } from "@babojubot/contracts/failure";
 import { ESLint } from "eslint";
 
 const withoutTypes = {
@@ -27,10 +28,10 @@ async function configuredRules(repository) {
 
 /** 규칙이 돌지 않은 검사다: "잡지 않음"으로 읽히지 않게 멈춘다. 줄은 parser가 알릴 때만 있다. */
 export class LintParseFailure extends Error {
+  name = "LintParseFailure";
   /** @param {string} filePath @param {import("eslint").Linter.LintMessage} original */
   constructor(filePath, original) {
     super(`${filePath}: parsing failed: ${original.message}`);
-    this.name = "LintParseFailure";
     this.filePath = filePath;
     this.line = original.line;
     this.column = original.column;
@@ -89,7 +90,7 @@ export function ruleLinter(repository) {
           const typed = rules.some((id) => {
             const meta = configured.get(id);
             // 설정이 걸지 않는 규칙을 고르면 아무것도 잡지 않아 "잡지 않는다"는 확인이 저절로 통과한다.
-            if (!meta) throw new Error(`eslint.config.js sets no rule ${id}`);
+            if (!meta) invariantBroken(`eslint.config.js sets no rule ${id}`);
             return meta.docs?.requiresTypeChecking === true;
           });
           return new ESLint({

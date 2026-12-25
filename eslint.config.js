@@ -771,12 +771,14 @@ export default defineConfig([
       "product/no-ignored-error": "error",
       "product/no-io-in-unreadable": "error",
       "product/no-silent-exit-status": "error",
+      "product/no-bare-error": "error",
       eqeqeq: ["error", "always", { null: "ignore" }],
     },
   },
   {
     files: scriptsOnDisk,
     ignores: scriptIgnores,
+    plugins: { product: productRules },
     languageOptions: {
       parserOptions: {
         projectService,
@@ -787,6 +789,7 @@ export default defineConfig([
       "@typescript-eslint/no-floating-promises": "error",
       "@typescript-eslint/no-misused-promises": "error",
       "@typescript-eslint/no-deprecated": "error",
+      "product/named-failure": "error",
     },
   },
   {
@@ -967,6 +970,12 @@ export default defineConfig([
     ignores: ["packages/contracts/src/failure.ts"],
     plugins: { product: productRules },
     rules: { "product/no-failure-collecting": "error" },
+  },
+  {
+    files: [`**/*.${codeFormats}`],
+    ignores: ["packages/contracts/src/failure.ts"],
+    plugins: { product: productRules },
+    rules: { "product/failure-message": "error" },
   },
   {
     files: launchOwners,

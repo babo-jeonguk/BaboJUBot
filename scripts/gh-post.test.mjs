@@ -9,12 +9,12 @@ import {
   exitCodeOf,
   findLocalOnlyReferences,
   ghOutcome,
-  GhPostGitFailure,
   loadContext,
   postToGitHub,
   renderOutcome,
   undecidableText,
 } from "./gh-post.mjs";
+import { GitFailure } from "./git-failure.ts";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { stageTierMs } from "@babojubot/process/test-support";
 
@@ -45,6 +45,7 @@ async function createFixture(owner) {
   for (const relative of [
     ".gitignore",
     "scripts/gh-post.mjs",
+    "scripts/git-failure.ts",
     "scripts/ignored-dot-folders.mjs",
     "scripts/markdown.mjs",
   ]) {
@@ -870,11 +871,11 @@ ownedTest("names a .git file without a gitdir line", "quick", async (owner) => {
   assert.throws(
     () => loadContext(dir),
     (error) => {
-      assert.ok(error instanceof GhPostGitFailure);
+      assert.ok(error instanceof GitFailure);
       assert.deepEqual(
         { name: error.name, code: error.code, detail: error.detail },
         {
-          name: "GhPostGitFailure",
+          name: "GitFailure",
           code: "GITDIR_UNNAMED",
           detail: { code: "GITDIR_UNNAMED", file: path.join(dir, ".git") },
         }
@@ -917,17 +918,67 @@ ownedTest(
     assert.throws(
       () => loadContext(dir).knownRef("main"),
       (error) => {
-        assert.ok(error instanceof GhPostGitFailure);
+        assert.ok(error instanceof GitFailure);
         assert.deepEqual(
           { name: error.name, code: error.code, detail: error.detail },
           {
-            name: "GhPostGitFailure",
+            name: "GitFailure",
             code: "GIT_FAILED",
             detail: {
               code: "GIT_FAILED",
               args: gitArgs,
               status: direct.status,
               signal: direct.signal,
+              stderr: direct.stderr.trim(),
+            },
+          }
+        );
+        return true;
+      }
+    );
+  }
+);
+
+ownedTest(
+  "keeps the exit and output of a git that could not judge an ignored path",
+  "quick",
+  async (owner) => {
+    const dir = await owner.within(
+      owner.make("babojubot-gh-post-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    fs.writeFileSync(path.join(dir, ".gitignore"), "");
+    fs.mkdirSync(path.join(dir, ".git"));
+    const args = ["check-ignore", "--no-index", "-q", "docs"];
+    const direct = spawnSync(
+      "git",
+      ["check-ignore", "--no-index", "-q", "docs"],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        timeout: stageTierMs.step,
+        killSignal: "SIGKILL",
+      }
+    );
+    assert.deepEqual(
+      { error: direct.error, signal: direct.signal },
+      { error: undefined, signal: null }
+    );
+    assert.ok(direct.status !== 0 && direct.status !== 1, `${direct.status}`);
+    assert.throws(
+      () => loadContext(dir).isIgnored("docs"),
+      (error) => {
+        assert.ok(error instanceof GitFailure);
+        assert.deepEqual(
+          { name: error.name, code: error.code, detail: error.detail },
+          {
+            name: "GitFailure",
+            code: "GIT_FAILED",
+            detail: {
+              code: "GIT_FAILED",
+              args,
+              status: direct.status,
+              signal: null,
               stderr: direct.stderr.trim(),
             },
           }

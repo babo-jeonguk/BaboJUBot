@@ -62,6 +62,7 @@ export type BootCheckDiagnosis = {
 };
 
 export class BootCheckFailure extends Error {
+  override readonly name = "BootCheckFailure";
   readonly code: BootCheckFailureResult["code"];
   readonly result: BootCheckFailureResult;
   readonly detail: string | undefined;
@@ -74,7 +75,6 @@ export class BootCheckFailure extends Error {
       line(result),
       "cause" in diagnosis ? { cause: diagnosis.cause } : undefined
     );
-    this.name = "BootCheckFailure";
     this.code = result.code;
     this.result = result;
     this.detail = diagnosis.detail;

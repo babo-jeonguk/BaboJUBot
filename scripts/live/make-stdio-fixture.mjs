@@ -4,6 +4,7 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { orIfUnreadable } from "@babojubot/contracts";
 import { afterOutput } from "../exit-after-output.ts";
+import { LiveCheckFailure } from "./live-check-failure.ts";
 
 const [provider, output, ...directories] = process.argv.slice(2);
 const versions = {
@@ -89,7 +90,12 @@ if (provider === "claude-background") {
       (f) => f.subtype === "background_tasks_changed" && f.tasks?.length
     )
   );
-  if (!chosen) throw new Error("No recorded run with a background task");
+  if (!chosen)
+    throw new LiveCheckFailure({
+      code: "NO_USABLE_RECORDING",
+      provider,
+      needed: "started a background task",
+    });
   const first = chosen.findIndex((f) => f.type === "result");
   const steps = [
     { input: { type: "user", message: { role: "user" } } },
@@ -131,7 +137,12 @@ const pick = {
     frames.some((f) => f.event === "result" && f.result?.status === "SUCCESS"),
 }[provider];
 const chosen = all.find(pick);
-if (!chosen) throw new Error("No suitable recorded run");
+if (!chosen)
+  throw new LiveCheckFailure({
+    code: "NO_USABLE_RECORDING",
+    provider,
+    needed: "completed in the shape the fixture needs",
+  });
 const fixture = {
   provenance: `Reviewed recording of real ${provider} protocol output (2026-11-04). Every string outside a short allowlist is masked; numbers and structure are real. Behaviour around it is scripted by the simulator.`,
   version: versions[provider],

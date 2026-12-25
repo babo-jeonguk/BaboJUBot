@@ -2137,7 +2137,7 @@ const causeLines = {
   },
   JOB_LIST_UNREAD: {
     cause: { code: "JOB_LIST_UNREAD", failure: httpFailure(502) },
-    text: "job 목록 조회 실패: HTTP 502",
+    text: "job 목록 조회 실패: LookupFailure: HTTP 502",
   },
   JOB_RECORD_COUNT: {
     cause: { code: "JOB_RECORD_COUNT", attempt: 2, count: 0 },
@@ -2165,7 +2165,7 @@ const causeLines = {
   },
   CLASSIFY_FAILED: {
     cause: { code: "CLASSIFY_FAILED", failure: new TypeError("boom") },
-    text: "분류 실패: boom",
+    text: "분류 실패: TypeError: boom",
   },
 };
 
@@ -2222,7 +2222,7 @@ const retryFailureLines = {
   },
   LOOKUP_FAILED: {
     detail: { code: "LOOKUP_FAILED", what: "RUN", cause: httpFailure(500) },
-    text: "실행 조회 실패: HTTP 500",
+    text: "실행 조회 실패: LookupFailure: HTTP 500",
   },
   RESPONSE_SHAPE: {
     detail: { code: "RESPONSE_SHAPE", what: "RECENT_RUNS" },
@@ -2315,7 +2315,7 @@ const unwrittenLines = {
   },
   SUMMARY_WRITE_FAILED: {
     unwritten: { code: "SUMMARY_WRITE_FAILED", cause: new Error("disk full") },
-    text: "job summary를 쓰지 못함: disk full",
+    text: "job summary를 쓰지 못함: Error: disk full",
   },
 };
 

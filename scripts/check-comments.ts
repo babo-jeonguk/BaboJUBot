@@ -23,7 +23,7 @@ type Problem =
 type Failure = {
   path: string;
   line: number;
-  code: ScanFailureCode | "NO_FILES";
+  code: ScanFailureCode | "NO_FILES" | "LISTING_ENTRY_UNREAD";
 };
 export type CommentCheck = {
   checked: number;
@@ -99,7 +99,10 @@ export function checkComments(
   for (const entry of entries) {
     const [, mode = "", path = ""] =
       /^(\d+) \S+ \d+\t(.+)$/su.exec(entry) ?? [];
-    if (!path) throw new Error(`not a git ls-files -s entry: ${entry}`);
+    if (!path) {
+      failures.push({ path: entry, line: 1, code: "LISTING_ENTRY_UNREAD" });
+      continue;
+    }
     const format = fileFormat(path);
     if (linkModes.has(mode) || format === "code" || format === "no-comments")
       continue;

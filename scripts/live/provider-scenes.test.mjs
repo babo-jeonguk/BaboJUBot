@@ -9,7 +9,6 @@ import {
   parseScenes,
   sameSession,
   sceneRunner,
-  ScenesRefused,
   usageFacts,
   verdict,
 } from "./provider-scenes.mjs";
@@ -30,7 +29,10 @@ test("runs every scene the connection can do when none is chosen", () => {
 
 test("checks only the arguments before the connection exists", () => {
   assert.deepEqual(parseScenes(["--scenes=steer"], null).scenes, ["steer"]);
-  assert.throws(() => parseScenes(["--scenes=finsh"], null), ScenesRefused);
+  assert.throws(() => parseScenes(["--scenes=finsh"], null), {
+    name: "ScenesRefused",
+    code: "UNKNOWN_SCENE",
+  });
 });
 
 test("runs only the chosen scenes", () => {
@@ -41,16 +43,28 @@ test("runs only the chosen scenes", () => {
 });
 
 // 오타 하나로 아무 장면도 돌지 않고 "모두 성공"을 보거나, 고르려던 장면 대신 모든 장면이 돌아 사용량을 쓰지 않는다.
-for (const [name, flags, capabilities = all] of [
-  ["an unknown scene", ["--scenes=finsh"]],
-  ["an empty choice", ["--scenes="]],
-  ["a choice of commas only", ["--scenes=,,"]],
-  ["two choices", ["--scenes=finish", "--scenes=cancel"]],
-  ["an unknown argument such as a misspelled choice", ["--scene=finish"]],
-  ["a scene the connection cannot do", ["--scenes=steer"], none],
+for (const [name, code, flags, capabilities = all] of [
+  ["an unknown scene", "UNKNOWN_SCENE", ["--scenes=finsh"]],
+  ["an empty choice", "NO_SCENE_CHOSEN", ["--scenes="]],
+  ["a choice of commas only", "NO_SCENE_CHOSEN", ["--scenes=,,"]],
+  ["two choices", "SCENES_GIVEN_TWICE", ["--scenes=finish", "--scenes=cancel"]],
+  [
+    "an unknown argument such as a misspelled choice",
+    "UNKNOWN_ARGUMENT",
+    ["--scene=finish"],
+  ],
+  [
+    "a scene the connection cannot do",
+    "CAPABILITY_MISSING",
+    ["--scenes=steer"],
+    none,
+  ],
 ]) {
   test(`refuses ${name} before any call`, () => {
-    assert.throws(() => parseScenes(flags, capabilities), ScenesRefused);
+    assert.throws(() => parseScenes(flags, capabilities), {
+      name: "ScenesRefused",
+      code,
+    });
   });
 }
 

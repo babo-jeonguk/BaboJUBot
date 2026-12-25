@@ -11,6 +11,8 @@ declare module "@babojubot/process/test-support" {
     CHAOS_INTERRUPT_READY: Record<string, never>;
     /** 첫 Ctrl-C 뒤 프로그램이 멈춤을 알릴 때까지. */
     CHAOS_INTERRUPT_STOPPING: Record<string, never>;
+    /** 첫 Ctrl-C 뒤 프로그램이 멈춘 이유를 낼 때까지. */
+    CHAOS_INTERRUPT_REASON: Record<string, never>;
   }
 }
 
@@ -63,5 +65,55 @@ setInterval(() => undefined, 1000);
     child.kill("SIGINT");
     const [code] = await owner.wait(exited, "SCRIPT_CHILD_EXIT");
     assert.equal(code, 130);
+  }
+);
+
+ownedTest(
+  "the first Ctrl-C stops the work with the signal as its reason",
+  "quick",
+  async (owner) => {
+    const folder = await owner.within(
+      owner.make("chaos-interrupt-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    const driver = path.join(folder, "driver.mjs");
+    writeFileSync(
+      driver,
+      `import { installUserInterrupt } from ${JSON.stringify(handler)};
+const stop = new AbortController();
+installUserInterrupt(stop);
+const waiting = setInterval(() => undefined, 1000);
+stop.signal.addEventListener("abort", () => {
+  clearInterval(waiting);
+  const { name, code, detail } = stop.signal.reason;
+  process.stdout.write(JSON.stringify({ name, code, detail }) + "\\n");
+});
+process.stdout.write("ready\\n");
+`
+    );
+    const child = owner.ownChild(() =>
+      spawn(process.execPath, [driver], { stdio: ["ignore", "pipe", "ignore"] })
+    );
+    const output = new OutputLines({ child, output: "stdout" });
+    const ended = owner.observe(output, "end");
+    const closed = owner.observe(child, "close");
+    await owner.wait(
+      owner.observe(output, "line", { until: lineMatching("ready") }),
+      "CHAOS_INTERRUPT_READY",
+      { unless: ended }
+    );
+    const reason = owner.observe(output, "line", {
+      until: lineMatching(/^\{/),
+    });
+    child.kill("SIGINT");
+    const [line] = await owner.wait(reason, "CHAOS_INTERRUPT_REASON", {
+      unless: ended,
+    });
+    assert.deepEqual(JSON.parse(String(line)), {
+      name: "StoppedBySignal",
+      code: "STOPPED_BY_SIGNAL",
+      detail: { signal: "SIGINT" },
+    });
+    assert.deepEqual(await owner.wait(closed, "SCRIPT_CHILD_EXIT"), [0, null]);
   }
 );

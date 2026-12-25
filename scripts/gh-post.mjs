@@ -10,6 +10,7 @@ import {
   orIfUnreadable,
 } from "@babojubot/contracts";
 
+import { GitFailure } from "./git-failure.ts";
 import {
   gitIgnores,
   ignoredDotFolderPattern,
@@ -25,33 +26,6 @@ const scriptRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
 );
-
-/** @typedef {{ code: "GIT_FAILED", args: string[], status: number | null, signal: string | null, stderr: string } | { code: "GITDIR_UNNAMED", file: string }} GitFailure */
-
-/** @param {GitFailure} detail */
-function gitFailureText(detail) {
-  switch (detail.code) {
-    case "GIT_FAILED":
-      return `git ${detail.args.join(" ")} failed (exit ${detail.status ?? detail.signal}): ${detail.stderr}`;
-    case "GITDIR_UNNAMED":
-      return `${detail.file} does not name a gitdir`;
-    default: {
-      /** @type {never} */
-      const unknown = detail;
-      return unknown;
-    }
-  }
-}
-
-export class GhPostGitFailure extends Error {
-  name = "GhPostGitFailure";
-  /** @param {GitFailure} detail */
-  constructor(detail) {
-    super(gitFailureText(detail));
-    this.code = detail.code;
-    this.detail = detail;
-  }
-}
 
 /**
  * @param {string} root
@@ -69,7 +43,7 @@ function gitOutput(root, args, { absent = [] } = {}) {
   if (result.error) throw result.error;
   if (result.status === 0) return result.stdout.trim();
   if (result.status !== null && absent.includes(result.status)) return "";
-  throw new GhPostGitFailure({
+  throw new GitFailure({
     code: "GIT_FAILED",
     args,
     status: result.status,
@@ -96,8 +70,7 @@ function mainCheckout(root) {
   if (stat.isDirectory()) return root;
   const pointer = fs.readFileSync(dotGit, "utf8");
   const gitDir = /^gitdir:\s*(.+?)\s*$/m.exec(pointer)?.[1];
-  if (!gitDir)
-    throw new GhPostGitFailure({ code: "GITDIR_UNNAMED", file: dotGit });
+  if (!gitDir) throw new GitFailure({ code: "GITDIR_UNNAMED", file: dotGit });
   const worktreeDir = path.resolve(root, gitDir);
   // 없으면 commondir가 없는 worktree다. 그 밖의 읽기 오류는 드러낸다.
   const common = orIfMissing(

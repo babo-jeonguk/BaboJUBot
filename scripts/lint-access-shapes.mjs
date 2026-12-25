@@ -4,6 +4,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import path from "node:path";
+import { invariantBroken } from "@babojubot/contracts/failure";
 
 const repository = path.resolve(import.meta.dirname, "..");
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
@@ -66,7 +67,7 @@ function moduleFacts(specifier) {
           (each) => each === true || (each && Object.hasOwn(each, name))
         )
       ) ?? manifests[0];
-    if (!home) throw new Error("저장소에서 package.json을 찾지 못했다");
+    if (!home) invariantBroken("저장소에서 package.json을 찾지 못했다");
     const load = createRequire(path.join(repository, home.dir, "package.json"));
     found = {};
     try {
@@ -235,7 +236,7 @@ export function accessShapes({
   localSkipped,
 }) {
   if (local === false && !localSkipped)
-    throw new Error("a case that skips the same-named local needs the reason");
+    invariantBroken("a case that skips the same-named local needs the reason");
   return plan(value, local).shapes.map(({ shape, lines, ref, same }) => ({
     shape,
     code: `${lines}${head}${use(ref)}`,

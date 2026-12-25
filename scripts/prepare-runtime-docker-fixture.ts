@@ -13,9 +13,16 @@ import {
   removeDockerFixture,
 } from "@babojubot/runtime/docker-fixture";
 import { afterOutput } from "./exit-after-output.ts";
+import { StoppedBySignal } from "./stopped-by-signal.ts";
 
 const usage =
   "usage: prepare-runtime-docker-fixture.ts prepare --invocation <id> --out <file> | remove --invocation <id>";
+
+class FixtureUsage extends Error {
+  override readonly name = "FixtureUsage";
+  readonly code = "USAGE";
+}
+
 const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: { invocation: { type: "string" }, out: { type: "string" } },
@@ -25,11 +32,11 @@ const { invocation, out } = values;
 const docker = ["docker"];
 const stop = new AbortController();
 for (const signal of ["SIGINT", "SIGTERM"] as const)
-  process.once(signal, () => stop.abort(new Error(`stopped by ${signal}`)));
+  process.once(signal, () => stop.abort(new StoppedBySignal(signal)));
 
 async function main() {
   if (invocation === undefined || positionals.length !== 1)
-    throw new Error(usage);
+    throw new FixtureUsage(usage);
   if (mode === "remove") {
     const removed = await removeDockerFixture({
       docker,
@@ -39,7 +46,7 @@ async function main() {
     console.log(`removed ${removed.length} image(s) of ${invocation}`);
     return;
   }
-  if (mode !== "prepare" || out === undefined) throw new Error(usage);
+  if (mode !== "prepare" || out === undefined) throw new FixtureUsage(usage);
   const workDir = await mkdtemp(path.join(tmpdir(), "babojubot-fixture-"));
   // 준비가 실패해도 임시 폴더를 지우고, 두 실패를 함께 알린다.
   await attemptAll(

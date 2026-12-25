@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { invariantBroken } from "@babojubot/contracts/failure";
 import ts from "typescript";
 import { parseAllDocuments } from "yaml";
 import { parseMarkdown, SKIP, visit } from "./markdown.mjs";
@@ -614,7 +615,7 @@ export function findCodeMapProblems({ root, files }) {
   /** @returns {SpecifierProblem | undefined} */
   const specifierProblem = (specifier) => {
     const match = packageSpecifier.exec(specifier);
-    if (!match) throw new Error(`패키지 표기가 아니다: ${specifier}`);
+    if (!match) invariantBroken(`패키지 표기가 아니다: ${specifier}`);
     const [, name, subpath] = match;
     const manifest = manifests.byName.get(name);
     if (!manifest)
