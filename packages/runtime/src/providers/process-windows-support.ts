@@ -53,7 +53,7 @@ export function windowsSupervisorHelpers(
       { cap: options.preparingProcessMs }
     );
     if (!prepared.ok) throw prepared;
-    expect(prepared).toEqual({ ok: true, file: prepared.file });
+    expect(prepared).toMatchObject({ ok: true });
     return prepared.file;
   };
 
@@ -62,7 +62,7 @@ export function windowsSupervisorHelpers(
     file: string
   ) => {
     if (!prepared.ok) throw prepared;
-    expect(prepared).toEqual({ ok: true, file });
+    expect(prepared).toMatchObject({ ok: true, file });
   };
 
   /** 감독 실행기 준비를 바꾸기 전에 정상 file로의 복원을 먼저 맡긴다. */

@@ -3,6 +3,7 @@
 use crate::attempt;
 use crate::leftover::{Cause, Ended, Leftover, OsFailure, StopFailure, StopResult, after_failures};
 use crate::protocol::{self, Channel, Exit, Read, Termination, Tree};
+use crate::recorded::{self, Recorded};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -522,13 +523,13 @@ fn end_job(reach: &impl JobReach, limit: Duration) -> StopResult {
 
 /// The run's recorded process, held by a handle so the process checked is the one ended.
 /// Ending it closes the job it holds, and the job ends the run's tree.
-struct Recorded {
+struct Held {
     process: HANDLE,
 }
 
-impl Recorded {
-    /// The process with this id, or `None` when there is none.
-    fn open(pid: i32) -> Result<Option<Recorded>, StopFailure> {
+impl Held {
+    /// The process with this id and creation time, or `None` when it is gone.
+    fn open(pid: i32, start: u64) -> Result<Option<Held>, StopFailure> {
         let access = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
         // SAFETY: OpenProcess takes integers and returns a new handle or null.
         let process = unsafe { OpenProcess(access, 0, pid as u32) };
@@ -539,11 +540,14 @@ impl Recorded {
             }
             return Err(StopFailure::RecordedOpen { pid, error });
         }
-        Ok(Some(Recorded { process }))
+        let held = Held { process };
+        let created =
+            creation_time(process).map_err(|error| StopFailure::RecordedCreation { error })?;
+        Ok((created == start).then_some(held))
     }
 }
 
-impl Drop for Recorded {
+impl Drop for Held {
     fn drop(&mut self) {
         // SAFETY: the handle is this value's own.
         unsafe { CloseHandle(self.process) };
@@ -567,50 +571,19 @@ fn own_start() -> Result<u64, u32> {
     creation_time(unsafe { GetCurrentProcess() })
 }
 
-trait RecordedReach {
-    fn created(&self) -> Result<u64, StopFailure>;
-    fn ended_within(&self, limit: Duration) -> Result<bool, StopFailure>;
-    fn terminate(&self) -> Result<(), StopFailure>;
-}
-
-impl RecordedReach for Recorded {
-    fn created(&self) -> Result<u64, StopFailure> {
-        creation_time(self.process).map_err(|error| StopFailure::RecordedCreation { error })
-    }
-
+impl Recorded for Held {
     fn ended_within(&self, limit: Duration) -> Result<bool, StopFailure> {
         ended_within(self.process, limit).map_err(|error| StopFailure::RecordedWait { error })
     }
 
-    fn terminate(&self) -> Result<(), StopFailure> {
+    fn end(&self) -> Option<Result<(), StopFailure>> {
         // SAFETY: valid handle.
         if unsafe { TerminateProcess(self.process, 1) } == 0 {
-            return Err(StopFailure::RecordedEnd {
+            return Some(Err(StopFailure::RecordedEnd {
                 error: last_error(),
-            });
+            }));
         }
-        Ok(())
-    }
-}
-
-fn end_recorded(reach: &impl RecordedReach, start: u64, limit: Duration) -> StopResult {
-    let unread = |why| Leftover::uncounted(why, Vec::new());
-    if reach.created().map_err(unread)? != start
-        || reach.ended_within(Duration::ZERO).map_err(unread)?
-    {
-        return Ok(Ended::default());
-    }
-    let mut failures: attempt::Failures<StopFailure> = attempt::Failures::default();
-    failures.note(reach.terminate().map_err(|failure| vec![failure]));
-    let waited = reach.ended_within(limit);
-    let failures = failures.into_vec();
-    match waited {
-        Ok(true) => Ok(Ended { failures }),
-        Ok(false) => Err(Leftover {
-            cause: Cause::RecordedNotEnded,
-            failures,
-        }),
-        Err(why) => Err(Leftover::uncounted(why, failures)),
+        Some(Ok(()))
     }
 }
 
@@ -746,13 +719,16 @@ pub fn run() -> i32 {
         .map(|start| start.to_string())
         .map_err(|error| OsFailure::Errno(error.cast_signed()));
     control.write_message(&protocol::hello(&start.into(), &protocol::Told::Nothing));
-    let start_request = match protocol::read_start(&mut control, &NoTermination) {
+    let start_request = match protocol::read_start(&mut control, &NoTermination, std::process::id())
+    {
         protocol::StartRequest::Start(start) => start,
         protocol::StartRequest::Clean(clean) => {
             // The job object ends the run's tree with its supervisor, so the marker is not looked for.
             let (pid, start) = clean.recorded;
-            let result = match Recorded::open(pid) {
-                Ok(Some(recorded)) => end_recorded(&recorded, start, protocol::END_LIMIT),
+            let result = match Held::open(pid, start) {
+                Ok(Some(held)) => {
+                    recorded::await_end(&held, protocol::OWN_END_LIMIT, protocol::END_LIMIT)
+                }
                 Ok(None) => Ok(Ended::default()),
                 Err(why) => Err(Leftover::uncounted(why, Vec::new())),
             };
@@ -944,121 +920,6 @@ mod stop_tests {
         assert_eq!(
             end_messages(&result).pop().unwrap(),
             "left PROGRAM_END_UNREAD: unknown (the job object emptied, but the program's end could not be read)"
-        );
-    }
-}
-
-#[cfg(test)]
-mod recorded_tests {
-    use super::{RecordedReach, end_recorded};
-    use crate::leftover::{Cause, Ended, Leftover, StopFailure, end_messages};
-    use std::cell::Cell;
-    use std::time::Duration;
-
-    struct Fake {
-        created: Result<u64, StopFailure>,
-        wait_fails: bool,
-        ended: Cell<bool>,
-        ends_when_terminated: bool,
-        terminated: Cell<bool>,
-    }
-
-    impl RecordedReach for Fake {
-        fn created(&self) -> Result<u64, StopFailure> {
-            self.created.clone()
-        }
-
-        fn ended_within(&self, _limit: Duration) -> Result<bool, StopFailure> {
-            if self.wait_fails {
-                return Err(StopFailure::RecordedWait { error: 6 });
-            }
-            Ok(self.ended.get())
-        }
-
-        fn terminate(&self) -> Result<(), StopFailure> {
-            self.terminated.set(true);
-            if self.ends_when_terminated {
-                self.ended.set(true);
-            }
-            Ok(())
-        }
-    }
-
-    fn fake(created: u64, ends_when_terminated: bool) -> Fake {
-        Fake {
-            created: Ok(created),
-            wait_fails: false,
-            ended: Cell::new(false),
-            ends_when_terminated,
-            terminated: Cell::new(false),
-        }
-    }
-
-    #[test]
-    fn the_recorded_process_is_ended_and_its_end_checked() {
-        let recorded = fake(1_000, true);
-        assert_eq!(
-            end_recorded(&recorded, 1_000, Duration::ZERO),
-            Ok(Ended::default())
-        );
-        assert!(recorded.terminated.get());
-    }
-
-    #[test]
-    fn another_process_with_the_same_id_is_left_alone() {
-        let other = fake(2_000, true);
-        assert_eq!(
-            end_recorded(&other, 1_000, Duration::ZERO),
-            Ok(Ended::default())
-        );
-        assert!(!other.terminated.get());
-    }
-
-    #[test]
-    fn a_recorded_process_that_does_not_end_is_reported() {
-        let stuck = fake(1_000, false);
-        let left = end_recorded(&stuck, 1_000, Duration::ZERO).expect_err("it still runs");
-        assert_eq!(
-            left,
-            Leftover {
-                cause: Cause::RecordedNotEnded,
-                failures: Vec::new(),
-            }
-        );
-    }
-
-    #[test]
-    fn a_wait_that_fails_does_not_tell_that_the_recorded_process_still_runs() {
-        let mut recorded = fake(1_000, true);
-        recorded.wait_fails = true;
-        assert_eq!(
-            end_recorded(&recorded, 1_000, Duration::ZERO),
-            Err(Leftover {
-                cause: Cause::Uncounted(StopFailure::RecordedWait { error: 6 }),
-                failures: Vec::new(),
-            })
-        );
-        assert!(!recorded.terminated.get());
-    }
-
-    #[test]
-    fn the_recorded_not_ended_text_is_pinned() {
-        let stuck = fake(1_000, false);
-        let result = end_recorded(&stuck, 1_000, Duration::ZERO);
-        assert_eq!(
-            end_messages(&result).pop().unwrap(),
-            "left RECORDED_NOT_ENDED: 1 (the recorded process did not end)"
-        );
-    }
-
-    #[test]
-    fn the_recorded_creation_time_failure_text_is_pinned() {
-        let mut recorded = fake(1_000, false);
-        recorded.created = Err(StopFailure::RecordedCreation { error: 5 });
-        let result = end_recorded(&recorded, 1_000, Duration::ZERO);
-        assert_eq!(
-            end_messages(&result).pop().unwrap(),
-            "left UNCOUNTED: unknown (the recorded process's creation time could not be read: error 5)"
         );
     }
 }

@@ -3,6 +3,7 @@ mod leftover;
 #[cfg(unix)]
 mod marked;
 mod protocol;
+mod recorded;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

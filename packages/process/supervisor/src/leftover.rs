@@ -139,6 +139,8 @@ pub enum StopFailure {
     RecordedEnd { error: u32 },
     #[cfg_attr(unix, allow(dead_code))]
     RecordedWait { error: u32 },
+    #[cfg_attr(windows, allow(dead_code))]
+    RecordedWatched { pid: i32, error: OsFailure },
     #[cfg_attr(unix, allow(dead_code))]
     ProgramEnd { error: u32 },
     #[cfg_attr(unix, allow(dead_code))]
@@ -199,6 +201,7 @@ impl StopFailure {
             | StopFailure::RecordedOpen { .. }
             | StopFailure::RecordedCreation { .. }
             | StopFailure::RecordedWait { .. }
+            | StopFailure::RecordedWatched { .. }
             | StopFailure::ProgramWait { .. }
             | StopFailure::ProgramExitRead { .. } => Step::Look,
         }
@@ -317,6 +320,12 @@ impl fmt::Display for StopFailure {
                 write!(
                     f,
                     "the recorded process's end could not be waited for: error {error}"
+                )
+            }
+            StopFailure::RecordedWatched { pid, error } => {
+                write!(
+                    f,
+                    "the end of the recorded process {pid} could not be watched for: {error}"
                 )
             }
             StopFailure::ProgramEnd { error } => {
@@ -782,6 +791,13 @@ mod tests {
                 "the recorded process's end could not be waited for: error 5".to_owned(),
             ),
             (
+                StopFailure::RecordedWatched {
+                    pid: 31,
+                    error: OsFailure::Errno(13),
+                },
+                format!("the end of the recorded process 31 could not be watched for: {denied}"),
+            ),
+            (
                 StopFailure::ProgramEnd { error: 5 },
                 "the program could not be ended: error 5".to_owned(),
             ),
@@ -801,6 +817,7 @@ mod tests {
                 | StopFailure::ProgramSignalled { .. }
                 | StopFailure::ProgramStateRead { .. }
                 | StopFailure::RecordedWait { .. }
+                | StopFailure::RecordedWatched { .. }
                 | StopFailure::ProgramEnd { .. }
                 | StopFailure::ProgramWait { .. }
                 | StopFailure::ProgramExitRead { .. }

@@ -11,7 +11,9 @@ import { fileURLToPath } from "node:url";
 import {
   resolvedCommand,
   superviseTree,
+  endLimitMs,
   stopGraceMs,
+  supervisorOwnEndMs,
   supervisorStopLimitMs,
   stopProblemOf,
   trialLimitMs,
@@ -94,7 +96,8 @@ export function supervisorBuild(
 }
 
 export type Supervisor =
-  { ok: true; file: string } | ({ ok: false } & SupervisorUnavailable);
+  | { ok: true; file: string; boot?: string }
+  | ({ ok: false } & SupervisorUnavailable);
 let supervisor: Supervisor | undefined;
 
 export type SupervisorLaunch =
@@ -119,7 +122,13 @@ export function supervisorUnavailable() {
   return supervisor?.ok ? undefined : unavailableOf(supervisor);
 }
 
-export const cleanupAnswerMs = stopGraceMs + supervisorStopLimitMs;
+/** 이 부팅의 식별자. 식별자가 없는 체제(Windows)이거나 준비·읽기에 실패했으면 `undefined`다. */
+export const supervisorBoot = () =>
+  supervisor?.ok ? supervisor.boot : undefined;
+
+/** 가장 긴 길: 기록된 실행기의 끝(제 상한을 넘기면 끝낸 뒤 다시) → 표식을 가진 프로그램의 끄기. */
+export const cleanupAnswerMs =
+  supervisorOwnEndMs + endLimitMs + stopGraceMs + supervisorStopLimitMs;
 
 /** 서버와 실행기가 함께 죽은 실행이 남긴 것을 끝낸다. 끝을 확인하지 못하면 까닭과 함께 던진다. */
 export async function cleanThroughSupervisor({
@@ -187,7 +196,7 @@ async function trial(file: string): Promise<Supervisor> {
         "cmd.exe /d /c exit 7"
       )
     : { file, args: ["/bin/sh", "-c", "exit 7"], options: {} };
-  const { tree, abandon } = superviseTree(
+  const { tree, boot, abandon } = superviseTree(
     command,
     {
       command: windows() ? ["cmd.exe"] : ["/bin/sh"],
@@ -253,7 +262,8 @@ async function trial(file: string): Promise<Supervisor> {
     }
     stopAfter({ stage: "PASSED" });
     await tree.stop({ graceMs: 0 });
-    return { ok: true, file };
+    const known = await boot;
+    return { ok: true, file, ...(known !== undefined && { boot: known }) };
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

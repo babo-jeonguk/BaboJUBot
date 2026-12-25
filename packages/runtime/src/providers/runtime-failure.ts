@@ -28,6 +28,7 @@ export type RuntimeFailureCode =
   | "folder_absent"
   | "changed"
   | "output_not_closed"
+  | "RECORD_UNREADABLE"
   | "RECORD_WITHOUT_IDENTITY"
   | `folder_${Unverifiable}`;
 

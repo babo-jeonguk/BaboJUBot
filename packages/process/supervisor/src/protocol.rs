@@ -7,11 +7,16 @@ use crate::leftover::{
     Cause, Leftover, OsFailure, StopFailure, StopResult, after_failures, end_messages,
 };
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const PROTOCOL: u32 = 6;
 pub const DEFAULT_GRACE: Duration = Duration::from_millis(2000);
 pub const END_LIMIT: Duration = Duration::from_secs(10);
+/// How long a supervisor that lost its server may take to end its tree: the grace, the last wait and the recheck of unchecked programs.
+pub const OWN_END_LIMIT: Duration = DEFAULT_GRACE
+    .saturating_add(END_LIMIT)
+    .saturating_add(DEFAULT_GRACE);
 pub const POLL: Duration = Duration::from_millis(20);
 pub const MESSAGE_LIMIT: usize = 1024 * 1024;
 /// The exit code after the control channel failed or the server broke the protocol: this supervisor's answers may not have arrived.
@@ -181,6 +186,8 @@ pub struct Start {
     pub env: Vec<(String, String)>,
     #[cfg_attr(windows, allow(dead_code))]
     pub marker: Option<String>,
+    /// The server's record of this supervisor. Nobody but this supervisor knows of its tree's end once the server is gone.
+    pub record: Option<PathBuf>,
     pub rest: Messages,
     pub waiting: Vec<String>,
 }
@@ -217,6 +224,16 @@ fn marker_value(value: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
+/// Only the record named after this supervisor (`own_id`) is its own to remove.
+fn own_record(value: &str, own_id: u32) -> Result<PathBuf, String> {
+    let record = PathBuf::from(value);
+    let own = format!("{own_id}.json");
+    if !record.is_absolute() || record.file_name() != Some(own.as_ref()) {
+        return Err("the record is not this supervisor's own".to_owned());
+    }
+    Ok(record)
+}
+
 fn recorded_process(value: &str) -> Result<(i32, u64), String> {
     value
         .split_once(' ')
@@ -225,11 +242,16 @@ fn recorded_process(value: &str) -> Result<(i32, u64), String> {
         .ok_or_else(|| format!("\"recorded {value}\" is not a process id above 1 and a start time"))
 }
 
-pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) -> StartRequest {
+pub fn read_start(
+    channel: &mut impl Channel,
+    termination: &impl Termination,
+    own_id: u32,
+) -> StartRequest {
     let mut messages = Messages::default();
     let mut env = Vec::new();
     let mut marker = None;
     let mut recorded = None;
+    let mut record = None;
     loop {
         if termination.requested() {
             return StartRequest::Ended;
@@ -249,6 +271,7 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
                 return StartRequest::Start(Start {
                     env,
                     marker,
+                    record,
                     rest: messages,
                     waiting: complete.collect(),
                 });
@@ -264,6 +287,9 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
             let read = match message.split_once(' ') {
                 Some(("env", entry)) => environment_entry(entry).map(|pair| env.push(pair)),
                 Some(("marker", value)) => marker_value(value).map(|value| marker = Some(value)),
+                Some(("record", value)) => {
+                    own_record(value, own_id).map(|path| record = Some(path))
+                }
                 Some(("recorded", value)) => {
                     recorded_process(value).map(|pair| recorded = Some(pair))
                 }
@@ -330,6 +356,21 @@ pub fn write_end(channel: &mut impl Channel, result: &StopResult) {
     }
 }
 
+/// Why the tree is stopped.
+enum Over {
+    Asked,
+    ServerGone,
+    Terminated,
+    Fault,
+}
+
+fn remove_record(record: &Path) -> bool {
+    match std::fs::remove_file(record) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 pub fn supervise(
     channel: &mut impl Channel,
     tree: &mut impl Tree,
@@ -339,22 +380,23 @@ pub fn supervise(
     let Start {
         rest: mut messages,
         waiting,
+        record,
         ..
     } = start;
     let mut exited = false;
     let mut waiting = waiting;
     let mut failures: Failures<StopFailure> = Failures::default();
     // What fails here does not end the program: it is told with the stop's answer.
-    let (grace, fault) = 'run: loop {
+    let (grace, over) = 'run: loop {
         for message in waiting.drain(..) {
             let done = match parse(&message) {
-                Ok(Command::Stop(grace)) => break 'run (grace, false),
+                Ok(Command::Stop(grace)) => break 'run (grace, Over::Asked),
                 Ok(Command::KillLeader) if !exited => tree.kill_leader(),
                 Ok(Command::Interrupt) if !exited => tree.interrupt(),
                 Ok(Command::KillLeader | Command::Interrupt) => Ok(()),
                 Err(why) => {
                     failures.add(StopFailure::MessageRefused { why });
-                    break 'run (DEFAULT_GRACE, true);
+                    break 'run (DEFAULT_GRACE, Over::Fault);
                 }
             };
             if let Err(failure) = done {
@@ -375,13 +417,13 @@ pub fn supervise(
             }
         }
         if termination.requested() {
-            break (DEFAULT_GRACE, false);
+            break (DEFAULT_GRACE, Over::Terminated);
         }
         match channel.read(POLL) {
-            Read::Closed => break (DEFAULT_GRACE, false),
+            Read::Closed => break (DEFAULT_GRACE, Over::ServerGone),
             Read::Failed(error) => {
                 failures.add(StopFailure::ControlChannel { error });
-                break (DEFAULT_GRACE, true);
+                break (DEFAULT_GRACE, Over::Fault);
             }
             Read::Nothing => {}
             Read::Bytes(bytes) => match messages.push(&bytes) {
@@ -390,7 +432,7 @@ pub fn supervise(
                     failures.add(StopFailure::MessageRefused {
                         why: why.to_string(),
                     });
-                    break (DEFAULT_GRACE, true);
+                    break (DEFAULT_GRACE, Over::Fault);
                 }
             },
         }
@@ -411,11 +453,16 @@ pub fn supervise(
     }
     let result = after_failures(result, failures.into_vec());
     write_end(channel, &result);
-    if fault || channel.failure().is_some() {
-        FAULT
-    } else {
-        i32::from(result.is_err())
+    if matches!(over, Over::Fault) || channel.failure().is_some() {
+        return FAULT;
     }
+    // A record that could not be removed is judged again at the next start; the exit code is all that is left to tell it by.
+    let settled = result.is_ok()
+        && match (over, record) {
+            (Over::ServerGone, Some(record)) => remove_record(&record),
+            _ => true,
+        };
+    i32::from(!settled)
 }
 
 #[cfg(test)]
@@ -828,6 +875,9 @@ mod tests {
         }
     }
 
+    /// This supervisor's own id in these tests.
+    const OWN_ID: u32 = 4711;
+
     struct Never;
     impl Termination for Never {
         fn requested(&self) -> bool {
@@ -839,6 +889,7 @@ mod tests {
         Start {
             env: Vec::new(),
             marker: None,
+            record: None,
             rest: Messages::default(),
             waiting: waiting.iter().map(|&message| message.to_owned()).collect(),
         }
@@ -865,6 +916,71 @@ mod tests {
         };
         let code = supervise(&mut channel, &mut tree, &Never, started(waiting));
         (channel.written, code)
+    }
+
+    #[test]
+    fn the_record_named_after_this_supervisor_is_kept_for_its_end() {
+        let record = std::env::temp_dir().join(format!("{OWN_ID}.json"));
+        let mut bytes = frame(&format!("record {}", record.display()));
+        bytes.extend(frame("start"));
+        let mut channel = Script {
+            reads: VecDeque::from([Read::Bytes(bytes)]),
+            ..Default::default()
+        };
+        match read_start(&mut channel, &Never, OWN_ID) {
+            StartRequest::Start(start) => assert_eq!(start.record, Some(record)),
+            _ => panic!("the request starts a program"),
+        }
+    }
+
+    /// Whether the record is left after the tree is stopped for this reason, and the exit code.
+    fn record_after(
+        name: &str,
+        termination: &impl Termination,
+        reads: Vec<Read>,
+        stop: (Option<i32>, StopResult),
+    ) -> (bool, i32) {
+        let folder = std::env::temp_dir().join(format!("supervisor-{name}-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let record = folder.join("4711.json");
+        std::fs::write(&record, "{}").unwrap();
+        let start = Start {
+            record: Some(record.clone()),
+            ..started(&[])
+        };
+        let mut channel = Script {
+            reads: reads.into(),
+            ..Default::default()
+        };
+        let code = supervise(&mut channel, &mut Fake::stopping(stop), termination, start);
+        let left = record.exists();
+        std::fs::remove_dir_all(&folder).unwrap();
+        (left, code)
+    }
+
+    struct Always;
+    impl Termination for Always {
+        fn requested(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_supervisor_removes_its_record_only_when_its_server_is_gone_and_its_tree_ended() {
+        let ends = || (Some(0), ended());
+        let leaves = || {
+            let cause = Cause::Unchecked { left: 1 };
+            let failures = Vec::new();
+            (Some(0), Err(Leftover { cause, failures }))
+        };
+        let gone = || vec![Read::Closed];
+        assert_eq!(record_after("gone", &Never, gone(), ends()), (false, 0));
+        assert_eq!(record_after("left", &Never, gone(), leaves()), (true, 1));
+        let asked = vec![Read::Bytes(frame("stop 0"))];
+        assert_eq!(record_after("asked", &Never, asked, ends()), (true, 0));
+        assert_eq!(record_after("term", &Always, gone(), ends()), (true, 0));
+        let broken = vec![Read::Failed(OsFailure::NotUtf8)];
+        assert_eq!(record_after("fault", &Never, broken, ends()), (true, FAULT));
     }
 
     #[test]
@@ -1047,13 +1163,19 @@ mod tests {
             "halt",
             "clean up",
             "stop 5",
+            "record 4711.json",
+            "record /records/4712.json",
+            "record /records/4711.json.tmp",
         ] {
             let mut channel = Script {
                 reads: VecDeque::from([Read::Bytes(frame(entry))]),
                 ..Default::default()
             };
             assert!(
-                matches!(read_start(&mut channel, &Never), StartRequest::Refused(_)),
+                matches!(
+                    read_start(&mut channel, &Never, OWN_ID),
+                    StartRequest::Refused(_)
+                ),
                 "{entry:?}"
             );
         }
@@ -1064,7 +1186,7 @@ mod tests {
             reads: VecDeque::from([Read::Bytes(bytes)]),
             ..Default::default()
         };
-        match read_start(&mut channel, &Never) {
+        match read_start(&mut channel, &Never, OWN_ID) {
             StartRequest::Start(start) => {
                 assert_eq!(start.env, vec![("A".to_owned(), "one\ntwo".to_owned())]);
                 assert_eq!(start.waiting, vec!["stop 5".to_owned()]);
@@ -1084,7 +1206,7 @@ mod tests {
                 reads: VecDeque::from([Read::Bytes(bytes)]),
                 ..Default::default()
             };
-            read_start(&mut channel, &Never)
+            read_start(&mut channel, &Never, OWN_ID)
         };
         match read(&["marker abc", "recorded 4242 77", "clean"]) {
             StartRequest::Clean(clean) => {

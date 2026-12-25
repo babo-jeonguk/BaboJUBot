@@ -12,7 +12,6 @@ import {
   continueAfterFailure,
   hasErrorCode,
   orIfMissing,
-  invariantBroken,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
@@ -20,13 +19,20 @@ import {
   endLimitMs,
   realClock,
   reportAfter,
+  stopProblemOf,
   treeStopMs,
+  TreeStopFailure,
   type Clock,
 } from "@babojubot/process";
-import { cleanThroughSupervisor, identity } from "@babojubot/process/recovery";
+import {
+  cleanThroughSupervisor,
+  identity,
+  recordFile,
+  supervisorBoot,
+} from "@babojubot/process/recovery";
 import { RuntimeFailure } from "./runtime-failure.ts";
-const boot = () =>
-  readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+/** 이 연결 폴더의 실행 기록이 있는 자리. */
+export const recordFolder = (home: string) => path.join(home, "processes");
 // Windows는 다른 프로그램이 파일을 열어 둔 동안 덮어쓰기를 거절한다. 잠깐이므로 약 5초 동안 다시 시도한다.
 export const startSaveTries = 20;
 const startSaveRetryMs = 250;
@@ -43,9 +49,10 @@ export function recordProcess(
   }: { platform?: NodeJS.Platform; clock?: Clock } = {}
 ) {
   const { pid, lease } = tree;
-  const directory = path.join(home, "processes");
+  const boot = supervisorBoot();
+  const directory = recordFolder(home);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const file = path.join(directory, `${pid}.json`);
+  const file = recordFile(directory, pid);
   const temp = `${file}.tmp`;
   // recordProcess는 실행 직후에 돌아 동기여야 하므로 publishFile 대신 자기 임시 이름·이름 바꾸기를 둔다.
   const write = (record: object) => {
@@ -67,15 +74,15 @@ export function recordProcess(
     }
   };
   if (platform === "linux") {
-    write({ ...identity(pid), boot: boot(), lease });
+    write({ ...identity(pid), boot, lease });
     return () => rmSync(file, { force: true });
   }
-  write({ pid, lease });
+  write({ pid, boot, lease });
   let forgotten = false;
   const saveStart = (start: string, tries: number) => {
     if (forgotten) return;
     try {
-      write({ pid, lease, start });
+      write({ pid, boot, lease, start });
     } catch (error) {
       if (tries <= 1) {
         diagnostic(
@@ -99,20 +106,11 @@ export function recordProcess(
     rmSync(file, { force: true });
   };
 }
-/** 기록 하나를 복구하는 데 드는 가장 긴 길: 실행기 정리의 답. */
-const recordRecoveryMs = cleanupAnswerMs;
-/** 복구 정리를 기다리는 시험의 기록 하나: 위 길에 실행기의 끝을 더한다. */
-export const recoveryRecordMs = recordRecoveryMs + endLimitMs;
-export const recoveryMs = (records: number) =>
-  reportAfter(records * recoveryRecordMs);
-/** 기록한 트리의 정리: 그 기록들의 복구를 기다린 뒤 그 트리를 끈다. 보고 여유는 그 합에 한 번만 붙는다. */
-export const recordedTreeCleanupMs = (records: number) => {
-  if (!Number.isSafeInteger(records) || records < 0)
-    invariantBroken(
-      `records must be a whole number of 0 or more, got ${records}`
-    );
-  return reportAfter(records * recoveryRecordMs + treeStopMs);
-};
+/** 복구의 가장 긴 길: 기록들은 나란히 다루므로 실행기 정리의 답 하나와 그 실행기의 끝이다. */
+const recoveryEndMs = cleanupAnswerMs + endLimitMs;
+export const recoveryMs = reportAfter(recoveryEndMs);
+/** 기록한 트리의 정리: 복구를 기다린 뒤 그 트리를 끈다. 보고 여유는 그 합에 한 번만 붙는다. */
+export const recordedTreeCleanupMs = reportAfter(recoveryEndMs + treeStopMs);
 /** `providers`가 없으면 빈 목록이고, 그 밖의 읽기 실패는 던진다. */
 function recordFolders(dataDir: string) {
   const providers = path.join(dataDir, "providers");
@@ -139,11 +137,8 @@ export function processRecordPids(dataDir: string): number[] {
     recordNames(directory).map((name) => Number.parseInt(name, 10))
   );
 }
-export async function recoverProviderProcesses(
-  dataDir: string,
-  { platform = process.platform }: { platform?: NodeJS.Platform } = {}
-) {
-  // 기록 폴더를 읽지 못해도 서버는 뜬다. 읽지 못한 자리는 경고하고 넘기며, 그 기록은 다음 시작 때 다시 본다.
+/** 폴더를 읽지 못해도 서버는 뜬다. 읽지 못한 자리는 경고하고 넘기며, 그 기록은 다음 시작 때 다시 본다. */
+function readableRecords(dataDir: string) {
   const folders =
     continueAfterFailure(
       () => recordFolders(dataDir),
@@ -155,8 +150,8 @@ export async function recoverProviderProcesses(
           { cause: error }
         )
     ) ?? [];
-  for (const { provider, directory } of folders) {
-    const files = continueAfterFailure(
+  return folders.flatMap(({ provider, directory }) => {
+    const names = continueAfterFailure(
       () => recordNames(directory),
       (error) =>
         diagnostic(
@@ -166,59 +161,113 @@ export async function recoverProviderProcesses(
           { fields: { provider }, cause: error }
         )
     );
-    if (files === undefined) continue;
-    for (const name of files) {
-      const file = path.join(directory, name);
-      // 기록 하나 때문에 서버가 뜨지 못하면 안 된다. 끝났음을 확인하지 못한 기록은 남겨 다음 시작 때 다시 본다.
-      try {
-        const saved = readRecord(file);
-        if (saved) await recoverRecord(saved, platform);
-        rmSync(file, { force: true });
-      } catch (error) {
-        diagnostic(
-          "warn",
-          "recovery.record-kept",
-          "a process record could not be recovered; it stays for the next start",
-          { fields: { provider, record: name }, cause: error }
-        );
-      }
-    }
-  }
+    return (names ?? []).map((name) => ({
+      provider,
+      name,
+      file: path.join(directory, name),
+    }));
+  });
 }
-/** 번호 말고는 없어도 된다: /proc가 없는 시스템의 기록에는 시작 시각·부팅 식별자가 없고 `started`는 나중에 채워진다. */
-// 1번은 신호를 보내면 모든 프로세스에 간다. 이 번호는 명령에도 쓰이니 숫자인지 꼭 본다.
+/** 기록 하나 때문에 서버가 뜨지 못하면 안 된다. 끝났음을 확인하지 못한 기록은 남겨 다음 시작 때 다시 본다. */
+export async function recoverProviderProcesses(dataDir: string) {
+  await Promise.all(
+    readableRecords(dataDir).map(async ({ provider, name, file }) => {
+      const verdict = await recoverRecord(file);
+      switch (verdict.kind) {
+        case "closed":
+          return;
+        case "unconfirmed":
+          diagnostic(
+            "warn",
+            "recovery.record-unconfirmed",
+            "what a run left could not be confirmed to have ended; its record stays for the next start",
+            {
+              fields: {
+                provider,
+                record: name,
+                problem: stopProblemOf(verdict.failure),
+              },
+              cause: verdict.failure,
+            }
+          );
+          return;
+        case "failed":
+          diagnostic(
+            "warn",
+            "recovery.record-kept",
+            "a process record could not be recovered; it stays for the next start",
+            { fields: { provider, record: name }, cause: verdict.cause }
+          );
+          return;
+      }
+    })
+  );
+}
 const processRecordSchema = z.object({
-  pid: z.number().int().gt(1),
-  start: z.string().optional(),
+  pid: z.number(),
+  /** 실행기가 읽는 정수 그대로다. 시작을 알리기 전에 서버가 죽었거나 예전 판의 기록이면 없다. */
+  start: z.string().regex(/^\d+$/).optional(),
+  /** Windows에는 없다. */
   boot: z.string().optional(),
-  lease: z.string().optional(),
-  started: z.number().optional(),
+  lease: z.string().min(1).optional(),
 });
 type ProcessRecord = z.infer<typeof processRecordSchema>;
-/** 파일을 읽지 못한 오류는 그대로 던져 기록을 남긴다. */
-function readRecord(file: string) {
-  let saved: unknown;
+/** 기록이 없으면 `undefined`다: 서버를 잃은 실행기는 제 트리의 끝을 확인하면 제 기록을 지운다. */
+function readRecord(file: string): ProcessRecord | undefined {
+  const text = orIfMissing(
+    () => readFileSync(file, "utf8"),
+    hasErrorCode("ENOENT"),
+    undefined
+  );
+  if (text === undefined) return undefined;
+  const name = path.basename(file);
+  const refused = (why: string, options?: ErrorOptions) =>
+    new RuntimeFailure(
+      "RECORD_UNREADABLE",
+      `the process record ${name} ${why}`,
+      options
+    );
+  let record: ProcessRecord;
   try {
-    saved = JSON.parse(readFileSync(file, "utf8"));
-  } catch (e) {
-    if (e instanceof SyntaxError) return undefined;
-    throw e;
+    record = processRecordSchema.parse(JSON.parse(text));
+  } catch (cause) {
+    throw refused("is not in the form this product writes", { cause });
   }
-  const record = processRecordSchema.safeParse(saved);
-  return record.success &&
-    record.data.pid === Number(path.basename(file, ".json"))
-    ? record.data
-    : undefined;
+  if (`${record.pid}.json` !== name)
+    throw refused(`is of another process, ${record.pid}`);
+  return record;
 }
-/** 끝났음을 확인하지 못하면 까닭과 함께 던진다. 번호만으로는 아무것도 확인하지 않는다: 그 번호는 다시 주어졌을 수 있다. */
-async function recoverRecord(saved: ProcessRecord, platform: NodeJS.Platform) {
+/** 끝났음을 확인했을 때만 `closed`이고 그때만 기록이 지워진다. */
+type RecordVerdict =
+  | { kind: "closed" }
+  /** 정리를 청했지만 끝을 확인하지 못했다. 까닭과 남은 프로그램은 실패가 갖는다. */
+  | { kind: "unconfirmed"; failure: TreeStopFailure }
+  /** 기록으로 아무것도 확인할 수 없거나, 확인한 기록을 지우지 못했다. */
+  | { kind: "failed"; cause: unknown };
+async function recoverRecord(file: string): Promise<RecordVerdict> {
+  try {
+    const record = readRecord(file);
+    if (record !== undefined) {
+      await confirmEnded(record);
+      rmSync(file, { force: true });
+    }
+    return { kind: "closed" };
+  } catch (error) {
+    return error instanceof TreeStopFailure
+      ? { kind: "unconfirmed", failure: error }
+      : { kind: "failed", cause: error };
+  }
+}
+/** 번호만으로는 아무것도 확인하지 않는다: 그 번호는 다시 주어졌을 수 있다. */
+async function confirmEnded({ pid, lease, start, boot }: ProcessRecord) {
+  const current = supervisorBoot();
   // 다른 부팅의 기록이 가리키는 프로세스는 이미 없다.
-  if (platform === "linux" && saved.boot !== boot()) return;
-  const { pid, lease, start } = saved;
-  if (!lease || start === undefined || !/^\d+$/.test(start))
+  if (boot !== undefined && current !== undefined && boot !== current) return;
+  const bootUnknown = boot === undefined && process.platform !== "win32";
+  if (lease === undefined || start === undefined || bootUnknown)
     throw new RuntimeFailure(
       "RECORD_WITHOUT_IDENTITY",
-      `the record of process ${pid} does not hold its marker and exact start, so what the run left cannot be checked`
+      `the record of process ${pid} does not hold its marker, exact start and boot, so what the run left cannot be checked`
     );
   await cleanThroughSupervisor({ lease, recorded: { pid, start } });
 }

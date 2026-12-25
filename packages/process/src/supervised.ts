@@ -1,6 +1,7 @@
 import spawn from "cross-spawn";
 import { spawn as spawnChild } from "node:child_process";
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import type { Readable, Writable, Duplex } from "node:stream";
 import { failureCode, failureMessage, settled } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
@@ -25,7 +26,13 @@ export type TreeLaunch = {
   cwd: string;
   env: NodeJS.ProcessEnv;
   stdio: TreeStdio;
+  /** 서버가 이 실행을 기록하는 폴더(`recordFile`). 서버를 잃은 실행기는 제 트리의 끝을 확인하면 그 기록을 지운다. */
+  recordFolder?: string;
 };
+
+/** 실행기는 이 이름의 기록만 제 것으로 보고 지운다. */
+export const recordFile = (folder: string, supervisorPid: number) =>
+  path.resolve(folder, `${supervisorPid}.json`);
 
 /** 실행기가 어긴 약속. `reason` 문구와 함께 남는다. */
 export type ProtocolBreak =
@@ -412,6 +419,8 @@ export const supervisorStopLimitMs = 20_000;
 export const endLimitMs = 10_000;
 /** 실행기 `protocol.rs`의 `DEFAULT_GRACE`와 같다. */
 export const stopGraceMs = 2000;
+/** 실행기 `protocol.rs`의 `OWN_END_LIMIT`과 같다: 서버를 잃은 실행기가 제 트리를 끝내는 상한. */
+export const supervisorOwnEndMs = 14_000;
 export const trialLimitMs = 15_000;
 
 /** 가장 긴 길: 시작 응답 → 끄기의 답(유예 + `supervisorStopLimitMs`) → 실행기의 끝(스스로 끝나지 않으면 강제로 끝낸 뒤 다시 `endLimitMs`) → 대표의 끝. */
@@ -837,6 +846,8 @@ export function superviseTree(
   if (!clean) for (const [name, value] of leases) send(`env ${name}=${value}`);
   if (lease) send(`marker ${lease}`);
   if (clean) send(`recorded ${clean.pid} ${clean.start}`);
+  if (options.recordFolder !== undefined && pid !== undefined)
+    send(`record ${recordFile(options.recordFolder, pid)}`);
   send(clean ? "clean" : "start");
 
   const settleSupervisor = async () => {

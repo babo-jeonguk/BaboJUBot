@@ -813,7 +813,10 @@ describe("launchTree without a supervisor", () => {
         separately(`import { prepareSupervisor } from ${launchModule};
          console.warn = console.log;
          console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(file)} })));`);
-      expect(JSON.parse(lines.at(-1)!)).toEqual({ ok: true, file });
+      expect(JSON.parse(lines.at(-1)!)).toMatchObject({
+        ok: true,
+        file,
+      });
       expect(diagnosticsIn(lines.slice(0, -1).join("\n"))).toEqual([
         {
           event: "process.tree-ended-after-failures",

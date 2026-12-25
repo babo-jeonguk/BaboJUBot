@@ -394,7 +394,9 @@ fn stat_fields(stat: &str) -> Vec<&str> {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::{Held, boot, find, hold, name, signal, start_of_self, still_runs};
+pub use linux::{
+    Held, boot, end, ended_within, find, hold, name, signal, start_of_self, still_runs,
+};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -406,6 +408,7 @@ mod linux {
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStringExt;
+    use std::time::{Duration, Instant};
 
     pub struct Held {
         pid: libc::pid_t,
@@ -623,6 +626,37 @@ mod linux {
         running_from_handle(send(&held.handle, 0), stat(held.pid))
     }
 
+    /// The handle becomes readable when its process ends, also when it is not this process's child (pidfd_open(2)).
+    pub fn ended_within(held: &Held, limit: Duration) -> Result<bool, StopFailure> {
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let mut ended = libc::pollfd {
+                fd: held.handle.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let wait = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+            // SAFETY: one valid pollfd.
+            match unsafe { libc::poll(&mut ended, 1, wait) } {
+                0 => return Ok(false),
+                n if n > 0 => return Ok(true),
+                _ => {}
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EINTR) {
+                return Err(StopFailure::RecordedWatched {
+                    pid: held.pid,
+                    error: OsFailure::from_io(error),
+                });
+            }
+        }
+    }
+
+    pub fn end(held: &Held) -> Option<Result<(), StopFailure>> {
+        Some(signal(held, libc::SIGKILL))
+    }
+
     #[cfg(test)]
     pub fn reaches(held: &Held) -> bool {
         handle_state(&held.handle) == Running::Yes
@@ -730,7 +764,9 @@ mod linux {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{Held, boot, find, hold, name, record, signal, start_of_self, still_runs};
+pub use macos::{
+    Held, boot, end, ended_within, find, hold, name, record, signal, start_of_self, still_runs,
+};
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -740,6 +776,8 @@ mod macos {
     };
     use crate::leftover::{OsFailure, StopFailure, shown_name};
     use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::time::{Duration, Instant};
 
     pub struct Held {
         pid: libc::pid_t,
@@ -949,6 +987,77 @@ mod macos {
 
     pub fn still_runs(held: &Held) -> Running {
         running_from(record(held.pid), held.start)
+    }
+
+    /// `NOTE_EXIT` tells the end of any process, not only of a child (XNU `bsd/kern/kern_event.c`, `filt_procattach`),
+    /// but only of ends after it was asked for, so the process is checked again once it is watched.
+    pub fn ended_within(held: &Held, limit: Duration) -> Result<bool, StopFailure> {
+        let unwatched = |error| StopFailure::RecordedWatched {
+            pid: held.pid,
+            error: OsFailure::from_io(error),
+        };
+        // SAFETY: kqueue returns a new descriptor, or -1.
+        let queue = unsafe { libc::kqueue() };
+        if queue < 0 {
+            return Err(unwatched(io::Error::last_os_error()));
+        }
+        // SAFETY: the descriptor is new and this process owns it.
+        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+        // SAFETY: a zeroed kevent is valid.
+        let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+        event.ident = held.pid.cast_unsigned() as libc::uintptr_t;
+        event.filter = libc::EVFILT_PROC;
+        event.flags = libc::EV_ADD | libc::EV_ONESHOT;
+        event.fflags = libc::NOTE_EXIT;
+        // SAFETY: one valid change, and no room for events, so the call only registers it.
+        let watched = unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                &event,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        if watched < 0 {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(libc::ESRCH) {
+                Ok(true)
+            } else {
+                Err(unwatched(error))
+            };
+        }
+        match still_runs(held) {
+            Running::Ended => return Ok(true),
+            Running::Yes => {}
+            Running::Unknown => return Err(StopFailure::ProcessRunsUnknown { pid: held.pid }),
+        }
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let wait = libc::timespec {
+                tv_sec: libc::time_t::try_from(left.as_secs()).unwrap_or(libc::time_t::MAX),
+                tv_nsec: libc::c_long::from(left.subsec_nanos()),
+            };
+            // SAFETY: room for one event, and a valid timespec.
+            match unsafe {
+                libc::kevent(queue.as_raw_fd(), std::ptr::null(), 0, &mut event, 1, &wait)
+            } {
+                0 => return Ok(false),
+                n if n > 0 => return Ok(true),
+                _ => {}
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EINTR) {
+                return Err(unwatched(error));
+            }
+        }
+    }
+
+    /// macOS has no process handle: between a check and a signal the number may go to another program.
+    pub fn end(_held: &Held) -> Option<Result<(), StopFailure>> {
+        None
     }
 
     pub fn signal(held: &Held, signal: libc::c_int) -> Result<(), StopFailure> {
@@ -1529,6 +1638,35 @@ fn ended_unreaped(child: &std::process::Child) {
 /// The system's own answers have the shapes this module takes them for.
 #[cfg(test)]
 mod system_tests {
+    use super::{ended_within, hold};
+    use std::process::Command;
+    use std::time::Duration;
+
+    #[cfg(target_os = "linux")]
+    fn start_of(pid: libc::pid_t) -> u64 {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        super::stat_fields(&stat)[19].parse().unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_of(pid: libc::pid_t) -> u64 {
+        super::record(pid).unwrap().expect("it runs").start
+    }
+
+    #[test]
+    fn a_held_process_is_told_to_have_ended_only_once_it_has() {
+        let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let pid = child.id().cast_signed();
+        let start = start_of(pid);
+        let held = hold(pid, start).unwrap().expect("it runs");
+        assert_eq!(ended_within(&held, Duration::from_millis(50)), Ok(false));
+        let watching = std::thread::spawn(move || ended_within(&held, Duration::from_secs(10)));
+        child.kill().unwrap();
+        assert_eq!(watching.join().unwrap(), Ok(true));
+        child.wait().unwrap();
+        assert!(hold(pid, start).unwrap().is_none());
+    }
+
     #[test]
     fn this_boot_and_this_program_s_name_and_start_are_read() {
         // SAFETY: getpid has no memory effects.

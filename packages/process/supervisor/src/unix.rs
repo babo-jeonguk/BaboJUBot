@@ -5,6 +5,7 @@ use crate::leftover::{
 };
 use crate::marked::{self, Holder};
 use crate::protocol::{self, Channel, Exit, Read, Termination, Tree};
+use crate::recorded::{self, Recorded};
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -434,9 +435,9 @@ impl Reach for Leader {
     }
 }
 
+/// What a run left when its supervisor is gone: only the marker reaches it.
 struct Stray {
     marked: Marked,
-    recorded: (libc::pid_t, u64),
 }
 
 impl Reach for Stray {
@@ -455,14 +456,10 @@ impl Reach for Stray {
     }
 
     fn marked(&self) -> Result<marked::Found<Self::Held>, StopFailure> {
-        let mut found = marked_outside(self.marked.search.as_ref(), None)?;
-        let (pid, start) = self.recorded;
-        if !found.holders.iter().any(|held| held.pid() == pid)
-            && let Some(held) = marked::hold(pid, start)?
-        {
-            found.holders.push(held);
-        }
-        Ok(self.marked.keep(found, marked::still_runs))
+        Ok(self.marked.keep(
+            marked_outside(self.marked.search.as_ref(), None)?,
+            marked::still_runs,
+        ))
     }
 
     fn signal_group(&self, _signal: libc::c_int) -> Result<(), StopFailure> {
@@ -581,7 +578,7 @@ fn signal_orphans(reach: &impl Reach, signal: libc::c_int) -> Result<(), Vec<Sto
 
 /// During the last wait SIGKILL goes again to what is outside the group, so it reaches orphans taken in meanwhile
 /// (a program's children are taken in when it ends); a group being killed cannot grow.
-fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult {
+fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration, settle: Duration) -> StopResult {
     let mut failures: attempt::Failures<StopFailure> = attempt::Failures::default();
     let look = || living(reach);
     let mut left = attempt::wait_until_empty(Duration::ZERO, look, || Ok(()), &mut failures);
@@ -604,7 +601,7 @@ fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult 
         );
     }
     match left {
-        attempt::Left::Nothing => settle_unverified(reach, failures),
+        attempt::Left::Nothing => settle_unverified(reach, failures, settle),
         attempt::Left::Some(left) => Err(Leftover {
             cause: Cause::TreeNotEnded(left.named(reach)),
             failures: failures.into_vec(),
@@ -613,13 +610,13 @@ fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult 
     }
 }
 
-/// An unverified program is rechecked for the default grace: short-lived ones that hide their environment (`ssh`)
-/// come and go.
+/// An unverified program is rechecked for `limit`: short-lived ones that hide their environment (`ssh`) come and go.
 fn settle_unverified(
     reach: &impl Reach,
     mut failures: attempt::Failures<StopFailure>,
+    limit: Duration,
 ) -> StopResult {
-    let deadline = std::time::Instant::now() + protocol::DEFAULT_GRACE;
+    let deadline = std::time::Instant::now() + limit;
     loop {
         let found = match reach.marked() {
             Ok(found) => found,
@@ -684,7 +681,7 @@ impl Tree for Leader {
     }
 
     fn stop(&mut self, grace: Duration) -> (Option<Exit>, StopResult) {
-        let ended = match end_tree(self, grace, protocol::END_LIMIT) {
+        let ended = match end_tree(self, grace, protocol::END_LIMIT, protocol::DEFAULT_GRACE) {
             Ok(ended) => ended,
             Err(left) => {
                 // The program stays unreaped so its ids stay taken.
@@ -1014,6 +1011,40 @@ fn release_standard_streams() {
     }
 }
 
+impl Recorded for marked::Held {
+    fn ended_within(&self, limit: Duration) -> Result<bool, StopFailure> {
+        marked::ended_within(self, limit)
+    }
+
+    fn end(&self) -> Option<Result<(), StopFailure>> {
+        marked::end(self)
+    }
+}
+
+/// The recorded supervisor comes first: while it runs, it ends its tree with means this one does not have (Linux: the programs it took in).
+/// The answer does not wait for unchecked programs to go: the server waits for it to start, and looks again later.
+fn end_left(clean: protocol::Clean) -> StopResult {
+    let (pid, start) = clean.recorded;
+    let held = marked::hold(pid, start).map_err(|why| Leftover::uncounted(why, Vec::new()))?;
+    let ended = match held {
+        Some(held) => recorded::await_end(&held, protocol::OWN_END_LIMIT, protocol::END_LIMIT)?,
+        None => Ended::default(),
+    };
+    let stray = Stray {
+        marked: Marked::new(Some(marked::Search {
+            marker: clean.marker,
+            since: start,
+        })),
+    };
+    let result = end_tree(
+        &stray,
+        protocol::DEFAULT_GRACE,
+        protocol::END_LIMIT,
+        Duration::ZERO,
+    );
+    after_failures(result, ended.failures)
+}
+
 pub fn run() -> i32 {
     let mut control = match Control::open() {
         Ok(control) => control,
@@ -1033,19 +1064,10 @@ pub fn run() -> i32 {
         ));
         return protocol::leave(&control, 1);
     }
-    let start_request = match protocol::read_start(&mut control, &Signals) {
+    let start_request = match protocol::read_start(&mut control, &Signals, std::process::id()) {
         protocol::StartRequest::Start(start) => start,
         protocol::StartRequest::Clean(clean) => {
-            let (_, since) = clean.recorded;
-            let stray = Stray {
-                marked: Marked::new(Some(marked::Search {
-                    marker: clean.marker,
-                    since,
-                })),
-                recorded: clean.recorded,
-            };
-            let result = end_tree(&stray, protocol::DEFAULT_GRACE, protocol::END_LIMIT);
-            protocol::write_end(&mut control, &result);
+            protocol::write_end(&mut control, &end_left(clean));
             return protocol::leave(&control, 0);
         }
         protocol::StartRequest::Ended => return protocol::leave(&control, 1),
@@ -1185,6 +1207,7 @@ mod stop_tests {
         StopResult, end_messages,
     };
     use crate::marked::{Found, Holder};
+    use crate::protocol;
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
     use std::time::Duration;
@@ -1374,7 +1397,12 @@ mod stop_tests {
     }
 
     fn stop(tree: &Fake) -> StopResult {
-        end_tree(tree, Duration::ZERO, Duration::from_millis(200))
+        end_tree(
+            tree,
+            Duration::ZERO,
+            Duration::from_millis(200),
+            protocol::DEFAULT_GRACE,
+        )
     }
 
     #[test]

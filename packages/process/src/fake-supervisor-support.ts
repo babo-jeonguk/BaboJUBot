@@ -50,6 +50,8 @@ function requestEntry(message: string): "env" | "known" | undefined {
       return value.indexOf("=") > 0 && !value.includes("\0")
         ? "env"
         : undefined;
+    case "record":
+      return value !== "" ? "known" : undefined;
     case "marker":
       return value !== "" && !value.includes(" ") ? "known" : undefined;
     case "recorded":

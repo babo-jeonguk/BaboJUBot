@@ -15,6 +15,7 @@ export {
 export {
   endLimitMs,
   preparingProcessMs,
+  stopProblemOf,
   TreeStopFailure,
   treeRunEndMs,
   treeStopMs,

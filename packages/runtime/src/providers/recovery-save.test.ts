@@ -11,6 +11,7 @@ import {
   loggedDiagnostics,
   manualClock,
 } from "@babojubot/process/test-support";
+import { supervisorBoot } from "@babojubot/process/recovery";
 import { recordProcess, startSaveTries } from "./recovery.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -164,6 +165,7 @@ it("saves the start time once the record stops being held", async () => {
   ]);
   expect(saved).toEqual({
     pid,
+    boot: supervisorBoot(),
     lease: "lease",
     start: "1700000000123456",
   });
@@ -248,7 +250,7 @@ it("warns and keeps the first record when the file stays held", async () => {
     JSON.parse(await readFile(file, "utf8")),
     await readdir(directory),
   ]);
-  expect(record).toEqual({ pid, lease: "lease" });
+  expect(record).toEqual({ pid, boot: supervisorBoot(), lease: "lease" });
   expect(names).toEqual([path.basename(file)]);
 });
 
