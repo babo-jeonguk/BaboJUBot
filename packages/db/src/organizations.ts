@@ -89,11 +89,18 @@ export async function updateApprovalPolicy(
   });
 }
 
-/** 저장한 허용 목록. 계약 밖의 값(손으로 고친 행 등)은 버리고 빈 목록으로 본다(연구 목적지 거부). */
-const storedDestinations = (value: unknown): NetworkPolicy["destinations"] => {
+/** 저장한 허용 목록. 계약 밖의 값(손으로 고친 행 등)은 알리고 빈 목록으로 본다(연구 목적지 거부). */
+function storedDestinations(
+  organizationId: string,
+  value: unknown
+): NetworkPolicy & { unreadable: boolean } {
   const parsed = networkPolicySchema.safeParse({ destinations: value });
-  return parsed.success ? parsed.data.destinations : [];
-};
+  if (parsed.success) return { ...parsed.data, unreadable: false };
+  console.warn(
+    `[organizations] the stored allow list of organization ${organizationId} could not be read; nothing is allowed until it is saved again (NETWORK_POLICY_UNREADABLE)`
+  );
+  return { destinations: [], unreadable: true };
+}
 
 export async function readNetworkPolicy(
   db: Database,
@@ -104,7 +111,9 @@ export async function readNetworkPolicy(
     .select({ destinations: organizations.networkDestinations })
     .from(organizations)
     .where(eq(organizations.id, organizationId));
-  return row && { destinations: storedDestinations(row.destinations) };
+  if (!row) return undefined;
+  const { destinations } = storedDestinations(organizationId, row.destinations);
+  return { destinations };
 }
 
 export async function updateNetworkPolicy(
@@ -116,12 +125,12 @@ export async function updateNetworkPolicy(
   return db.transaction(async (tx) => {
     const row = await lockOrganization(tx, organizationId);
     if (!row) return refused("not_found");
-    const current = storedDestinations(row.networkDestinations);
+    const current = storedDestinations(organizationId, row.networkDestinations);
     const change = planNetworkPolicyChange(
-      { id: organizationId, destinations: current },
+      { id: organizationId, ...current },
       input
     );
-    if (!change) return stored({ destinations: current });
+    if (!change) return stored({ destinations: current.destinations });
     await tx
       .update(organizations)
       .set({ networkDestinations: change.destinations })
@@ -162,7 +171,7 @@ export async function loadResearchDestinations(
   if (!row) return undefined;
   const stage = isPausedStage(row.stage) ? row.pausedFrom : row.stage;
   return stage !== null && relaysDestinations(stage)
-    ? storedDestinations(row.destinations)
+    ? storedDestinations(organizationId, row.destinations).destinations
     : [];
 }
 

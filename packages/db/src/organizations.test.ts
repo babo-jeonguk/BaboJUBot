@@ -8,15 +8,21 @@ import {
   instructionsBundleVersion,
   planOrganizationCreation,
 } from "@babojubot/core";
-import { neverAborted, testFolders } from "@babojubot/process/testing";
-import { sql } from "drizzle-orm";
+import {
+  neverAborted,
+  ownedSpy,
+  testFolders,
+} from "@babojubot/process/testing";
+import { eq, sql } from "drizzle-orm";
 import pg from "pg";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   findOrganization,
   insertOrganizationCreation,
   listOrganizationEvents,
   listOrganizations,
+  readNetworkPolicy,
+  updateNetworkPolicy,
 } from "./organizations.ts";
 import { migrateDatabase } from "./client.ts";
 import { updateAgentProfile } from "./agents.ts";
@@ -672,5 +678,51 @@ describe("agent names", () => {
       table: "agents",
       column: undefined,
     });
+  });
+});
+
+describe("an allow list that cannot be read back", () => {
+  /** 저장한 값이 계약 밖인 조직 하나(손으로 고친 행 등). */
+  async function corrupted() {
+    const creation = plan("깨진 허용 목록");
+    const { id } = creation.organization;
+    const stored = () =>
+      owner.step("DATABASE_QUERY", async () => {
+        const [row] = await t.db
+          .select({ destinations: organizations.networkDestinations })
+          .from(organizations)
+          .where(eq(organizations.id, id));
+        return row!.destinations;
+      });
+    await owner.step("DATABASE_QUERY", async () => {
+      await insertOrganizationCreation(t.db, creation);
+      await t.db
+        .update(organizations)
+        .set({ networkDestinations: sql`'[{"host":"*.com"}]'::jsonb` })
+        .where(eq(organizations.id, id));
+    });
+    const warned = ownedSpy(owner, () =>
+      vi.spyOn(console, "warn").mockImplementation(() => {})
+    );
+    return { id, stored, warned };
+  }
+
+  it("allows nothing and leaves a line that names the trouble", async () => {
+    const { id, warned } = await corrupted();
+    expect(
+      await owner.step("DATABASE_QUERY", () => readNetworkPolicy(t.db, id))
+    ).toEqual({ destinations: [] });
+    expect(warned.mock.calls).toEqual([
+      [expect.stringContaining("(NETWORK_POLICY_UNREADABLE)")],
+    ]);
+  });
+
+  it("is replaced even when the owner saves an empty list", async () => {
+    const { id, stored } = await corrupted();
+    const saved = await owner.step("DATABASE_QUERY", () =>
+      updateNetworkPolicy(t.db, id, { destinations: [] })
+    );
+    expect(saved).toMatchObject({ kind: "ok", value: { destinations: [] } });
+    expect(await stored()).toEqual([]);
   });
 });

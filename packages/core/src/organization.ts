@@ -117,8 +117,13 @@ export function planApprovalPolicyChange(
   };
 }
 
+/** `unreadable`은 저장된 목록을 읽지 못해 빈 목록으로 본 경우다. 그때는 빈 목록도 바꾸는 값이다. */
 export function planNetworkPolicyChange(
-  organization: { id: string; destinations: readonly Destination[] },
+  organization: {
+    id: string;
+    destinations: readonly Destination[];
+    unreadable: boolean;
+  },
   input: UpdateNetworkPolicyInput
 ): { destinations: Destination[]; event: NewEvent } | undefined {
   const seen = new Set<string>();
@@ -137,7 +142,10 @@ export function planNetworkPolicyChange(
     destinations.push(normalized);
   }
   const previous = [...organization.destinations];
-  if (JSON.stringify(previous) === JSON.stringify(destinations))
+  if (
+    !organization.unreadable &&
+    JSON.stringify(previous) === JSON.stringify(destinations)
+  )
     return undefined;
   return {
     destinations,
