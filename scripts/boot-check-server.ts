@@ -1,4 +1,9 @@
-import { attemptAll, attemptEach } from "@babojubot/contracts";
+import {
+  attemptAll,
+  attemptEach,
+  InvariantBroken,
+  invariantBroken,
+} from "@babojubot/contracts";
 import type {
   Clock,
   LaunchedTree,
@@ -152,7 +157,7 @@ export function serverCheck({
           const url = match[1];
           if (url === undefined) {
             failures.push(
-              new Error("the ready line has no URL capture", { cause: match })
+              new InvariantBroken("the ready line has no URL capture")
             );
           } else {
             let text: string | undefined;
@@ -181,7 +186,7 @@ export function serverCheck({
               });
             } else if (failures.length === 0) {
               failures.push(
-                new Error(
+                new InvariantBroken(
                   "the overview check ended on a failure the final verdict does not hold"
                 )
               );
@@ -209,7 +214,7 @@ export function serverCheck({
     const stoppedReason = (): StopReason => {
       const reason = stop.reason;
       if (reason === undefined)
-        throw new Error("the stop signal has no stop reason");
+        invariantBroken("the stop signal has no stop reason");
       return reason;
     };
     let server: ServerTree;
@@ -283,7 +288,7 @@ export function serverCheck({
         case "stopped":
           return stepStopped(stoppedReason(), overviewWaiting);
         case "late":
-          throw new Error(`${label}: a ready check has no late outcome`);
+          invariantBroken(`${label}: a ready check has no late outcome`);
       }
     };
 

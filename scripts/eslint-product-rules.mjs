@@ -19,6 +19,7 @@ import {
   workspacePackages,
 } from "./eslint-imports.mjs";
 import {
+  NeedsTypeInformation,
   contains,
   delayWaits,
   isFunction,
@@ -891,9 +892,7 @@ const namedFailure = {
   create(context) {
     const services = context.sourceCode.parserServices;
     if (!services?.program)
-      throw new Error(
-        "product/named-failure needs type information (parserOptions.projectService)"
-      );
+      throw new NeedsTypeInformation("product/named-failure");
     const { program } = services;
     const checker = program.getTypeChecker();
     const builtInError = (type) =>
@@ -2605,9 +2604,7 @@ const noFoldedUnionBranch = {
     const { sourceCode } = context;
     const services = sourceCode.parserServices;
     if (!services?.program)
-      throw new Error(
-        "product/no-folded-union-branch needs type information (parserOptions.projectService)"
-      );
+      throw new NeedsTypeInformation("product/no-folded-union-branch");
     const checker = services.program.getTypeChecker();
     const typeOf = (node) => services.getTypeAtLocation(node);
     const nameOf = (type) => checker.typeToString(type);

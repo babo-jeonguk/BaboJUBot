@@ -20,10 +20,10 @@ import { repositoryOption, workHistoryIn } from "./comment-judgment.ts";
 
 /** 형으로 판정하는 규칙이 형 정보 없이 불렸다: 판정하지 않고 통과시키지 않고 lint를 멈춘다. */
 export class NeedsTypeInformation extends Error {
+  name = "NeedsTypeInformation";
   /** @param {string} rule */
   constructor(rule) {
     super(`${rule} needs type information (parserOptions.projectService)`);
-    this.name = "NeedsTypeInformation";
     this.rule = rule;
   }
 }

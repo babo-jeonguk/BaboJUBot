@@ -26,13 +26,13 @@ export type ScanFailureCode =
   "UNCLOSED" | "UNSUPPORTED_SHAPE" | "UNPARSABLE" | "UNKNOWN_FORMAT";
 
 export class CommentScanFailure extends Error {
+  override readonly name = "CommentScanFailure";
   readonly code: ScanFailureCode;
   readonly path: string;
   readonly line: number;
 
   constructor(code: ScanFailureCode, file: string, line: number) {
     super(`${file}:${line}: ${code}`);
-    this.name = "CommentScanFailure";
     this.code = code;
     this.path = file;
     this.line = line;

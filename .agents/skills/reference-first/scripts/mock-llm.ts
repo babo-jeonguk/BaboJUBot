@@ -5,7 +5,11 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { failureMessage, orIfUnreadable } from "@babojubot/contracts";
+import {
+  failureMessage,
+  invariantBroken,
+  orIfUnreadable,
+} from "@babojubot/contracts";
 import { field, isObject, listField } from "../../../scripts/json-field.ts";
 
 const USAGE =
@@ -447,6 +451,6 @@ server.listen(port, "127.0.0.1", () => {
   // Listening on TCP gives an address with a port (a string is a pipe path). With port 0 it is the port the system picked.
   const address = server.address();
   if (address === null || typeof address === "string")
-    throw new Error(`mock-llm is not on a TCP port (${address})`);
+    invariantBroken(`mock-llm is not on a TCP port (${address})`);
   console.log(`mock-llm on http://127.0.0.1:${address.port}/v1`);
 });

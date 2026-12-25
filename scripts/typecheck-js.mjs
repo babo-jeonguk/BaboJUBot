@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { invariantBroken } from "@babojubot/contracts/failure";
 import ts from "typescript";
 import { isJavaScript } from "./javascript-files.ts";
 
@@ -31,7 +32,7 @@ export function readConfig(file) {
       throw new ConfigUnreadable(file, diagnostic);
     },
   });
-  if (!parsed) throw new Error(`${file}: not read`);
+  if (!parsed) invariantBroken(`${file}: not read`);
   return parsed;
 }
 
@@ -166,7 +167,7 @@ export function diagnosticsOf(root = repository) {
       ...program.getGlobalDiagnostics(),
       ...parsed.fileNames.filter(isJavaScript).flatMap((name) => {
         const source = program.getSourceFile(name);
-        if (!source) throw new Error(`${name}: not in the program of ${file}`);
+        if (!source) invariantBroken(`${name}: not in the program of ${file}`);
         return [
           ...program.getSyntacticDiagnostics(source),
           ...program.getSemanticDiagnostics(source),
