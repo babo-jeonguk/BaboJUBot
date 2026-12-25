@@ -19,6 +19,8 @@ export type ProbeFailureDetail =
   | { code: "PROGRAM_MISSING" }
   | { code: "NOT_STARTED" }
   | { code: "NOT_CONFIRMED_STOPPED" }
+  /** 프로그램은 모두 끝났고 출력만 열려 있었다. 받은 글은 끝을 알 수 없어 주지 않는다. */
+  | { code: "OUTPUT_OPEN_AFTER_END" }
   /** 잘린 글로는 아무것도 판단할 수 없으므로 글을 함께 주지 않는다. */
   | { code: "OUTPUT_OVER_LIMIT"; end: ProbeEnd }
   | ProbeEnd;
@@ -81,6 +83,7 @@ export function probeEnding(error: unknown): string {
     case "PROGRAM_MISSING":
     case "NOT_STARTED":
     case "NOT_CONFIRMED_STOPPED":
+    case "OUTPUT_OPEN_AFTER_END":
       return failureCode(error.cause);
   }
 }

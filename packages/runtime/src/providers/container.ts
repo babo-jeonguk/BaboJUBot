@@ -12,6 +12,7 @@ import {
 import {
   folderHolds,
   reportAfter,
+  OutputOpenAfterEnd,
   runTree,
   treeRunEndMs,
   TreeLaunchRefused,
@@ -454,7 +455,7 @@ type DockerResult = {
   stderr: string;
   stopped?: Extract<TreeRun, { started: true }>["stopped"];
   signal?: NodeJS.Signals;
-  failure?: "not-started" | "not-confirmed-stopped";
+  failure?: "not-started" | "not-confirmed-stopped" | "output-open";
 };
 
 export const dockerCommandLimitMs = 30_000;
@@ -481,18 +482,7 @@ export async function runDocker(
       overflow: "stop",
     });
   } catch (error) {
-    return {
-      code: null,
-      stdout: "",
-      failure:
-        error instanceof TreeLaunchRefused
-          ? "not-started"
-          : "not-confirmed-stopped",
-      stderr:
-        error instanceof TreeLaunchRefused
-          ? error.message
-          : `the docker client could not be confirmed stopped (${failureCode(error)})`,
-    };
+    return { code: null, stdout: "", ...withoutResult(error) };
   }
   if (!run.started)
     return {
@@ -519,14 +509,45 @@ export async function runDocker(
   };
 }
 
+/** 끝났다고 보는 거절은 트리의 끝을 확인하고 난 것뿐이다. 그 밖의 거절은 모두 확인하지 못한 것이다. */
+function withoutResult(
+  error: unknown
+): Required<Pick<DockerResult, "failure" | "stderr">> {
+  if (error instanceof TreeLaunchRefused)
+    return { failure: "not-started", stderr: error.message };
+  if (error instanceof OutputOpenAfterEnd)
+    return {
+      failure: "output-open",
+      stderr: `the docker client ended, but its output stayed open (${failureCode(error)})`,
+    };
+  return {
+    failure: "not-confirmed-stopped",
+    stderr: `the docker client could not be confirmed stopped (${failureCode(error)})`,
+  };
+}
+
 function failureEnding(failure: DockerResult["failure"]): string {
   switch (failure) {
     case "not-started":
       return "not started";
     case "not-confirmed-stopped":
       return "not confirmed stopped";
+    case "output-open":
+      return "ended with its output open";
     case undefined:
       return "no exit code or signal";
+  }
+}
+
+/** docker 클라이언트가 더 돌지 않음을 확인했는지. 아니면 아직 컨테이너를 만들 수 있다. */
+function clientEnded(failure: DockerResult["failure"]): boolean {
+  switch (failure) {
+    case "not-confirmed-stopped":
+      return false;
+    case "not-started":
+    case "output-open":
+    case undefined:
+      return true;
   }
 }
 
@@ -1140,7 +1161,7 @@ async function probeIsolation(
             // 끄기를 확인하지 못한 docker 클라이언트는 아직 컨테이너를 만들 수 있다: 닫힘을 확인하지 못한 것이다.
             (running) =>
               running.then((ended) => {
-                if (ended.failure === "not-confirmed-stopped")
+                if (!clientEnded(ended.failure))
                   throw new DockerCommandFailure(
                     "CLIENT_NOT_CONFIRMED_STOPPED",
                     "the isolation probe's docker client was not confirmed stopped",
@@ -1148,7 +1169,7 @@ async function probeIsolation(
                   );
               })
           );
-          stopped.resolve(finished.failure !== "not-confirmed-stopped");
+          stopped.resolve(clientEnded(finished.failure));
           // 정리 단계가 먼저 던지면 이 실패의 끝남 코드·오류 출력이 사라진다. 본문에서 바로 검사한다.
           if (finished.code !== 0)
             throw new DockerCommandFailure(

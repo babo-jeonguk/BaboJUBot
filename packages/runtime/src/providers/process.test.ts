@@ -5,11 +5,21 @@ import { probeEndMs, probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
 import { probeEnding, probeExitCode, ProbeFailure } from "./probe-failure.ts";
 import { startProcess } from "./start-process.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
-import { reportAfter, type Clock } from "@babojubot/process";
+import {
+  endLimitMs,
+  OutputOpenAfterEnd,
+  reportAfter,
+  type Clock,
+} from "@babojubot/process";
 import { lifelineHolder, neverAborted } from "@babojubot/process/test-cleanup";
 import { loggedCodes, manualClock } from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  ownedSpy,
+  sameAs,
+  testFolders,
+} from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -425,6 +435,36 @@ describe("runProbe", () => {
         },
       })
     );
+  });
+
+  it("tells a program that ended with its output held open from one not confirmed stopped", async () => {
+    const open = new OutputOpenAfterEnd(endLimitMs);
+    const lost = new Error("the tree was left");
+    const failures: unknown[] = [];
+    for (const refused of [open, lost]) {
+      const faked: TreeFake = {
+        get result() {
+          return Promise.reject(refused);
+        },
+        ran: [],
+      };
+      failures.push(
+        await folders.rejection(
+          treeCalls.run(faked, () => probeCall(""), folders),
+          "PROVIDER_EXECUTE"
+        )
+      );
+    }
+    expect(failures).toEqual([
+      failureOf(ProbeFailure, {
+        code: "OUTPUT_OPEN_AFTER_END",
+        cause: sameAs(open),
+      }),
+      failureOf(ProbeFailure, {
+        code: "NOT_CONFIRMED_STOPPED",
+        cause: sameAs(lost),
+      }),
+    ]);
   });
 
   it("names both why a program was stopped and the signal that ended it", async () => {

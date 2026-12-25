@@ -2,6 +2,7 @@ import path from "node:path";
 import { hasErrorCode } from "@babojubot/contracts";
 import {
   reportAfter,
+  OutputOpenAfterEnd,
   runTree,
   treeRunEndMs,
   treeStopMs,
@@ -150,6 +151,11 @@ export async function runProbe(
     });
   } catch (error) {
     if (error instanceof TreeLaunchRefused) throw error;
+    if (error instanceof OutputOpenAfterEnd)
+      throw new ProbeFailure(
+        { code: "OUTPUT_OPEN_AFTER_END" },
+        { cause: error }
+      );
     // 끝났음을 확인하지 못했다. 그 트리는 남았을 수 있다.
     throw new ProbeFailure({ code: "NOT_CONFIRMED_STOPPED" }, { cause: error });
   }

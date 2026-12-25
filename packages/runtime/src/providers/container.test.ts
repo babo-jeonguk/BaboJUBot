@@ -16,7 +16,13 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { folderHolds, reportAfter, runCommand } from "@babojubot/process";
+import {
+  endLimitMs,
+  folderHolds,
+  OutputOpenAfterEnd,
+  reportAfter,
+  runCommand,
+} from "@babojubot/process";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import http from "node:http";
@@ -4142,6 +4148,51 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     );
     await folders.wait(users, "CONTAINER_USERS_ENDED");
     expect(seen.endedAfterSettled).toBe(true);
+  });
+
+  // 트리가 끝난 것은 확인했고 출력만 열려 있다. 컨테이너를 더 만들 수 없으므로 다음 서버 시작까지 남기지 않고 바로 지운다.
+  it("removes the probe's container and still fails when its docker client ended with its output held open", async () => {
+    const stub: TreeStub = {
+      result: () => {
+        const [{ args }] = stub.ran.at(-1) as [{ args: string[] }];
+        if (args[0] === "run")
+          return Promise.reject(new OutputOpenAfterEnd(endLimitMs));
+        return {
+          started: true,
+          code: args[0] === "rm" ? 0 : 1,
+          signal: null,
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.from(args[0] === "rm" ? "" : "No such container"),
+        };
+      },
+      ran: [],
+    };
+    const environment = createDockerEnvironment({
+      docker: ["docker"],
+      image,
+      owner: "owner-test",
+      relay: relayHub,
+    });
+    const probed = providers.ownCall(
+      neverAborted,
+      (signal) =>
+        treeCalls.run(
+          stub,
+          () => environment.probe({ blocked: [], forbidden: [] }, signal),
+          folders
+        ),
+      isolationProbeMs
+    );
+    expect(await folders.rejection(probed, "CONTAINER_PROBE")).toEqual(
+      failureOf(DockerCommandFailure, {
+        code: "PROBE_CONTAINER_FAILED",
+        failure: "output-open",
+      })
+    );
+    const commands = (stub.ran as [{ args: string[] }][]).map(
+      ([{ args }]) => args[0]
+    );
+    expect(commands).toEqual(["run", "rm", "container"]);
   });
 
   it("waits for the relay's held tools work before telling the isolation probe's users ended, when the relay closed", async () => {
