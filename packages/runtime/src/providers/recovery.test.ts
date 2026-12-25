@@ -111,6 +111,7 @@ function testStart(): string {
   }
 }
 
+type CleanRequest = Parameters<typeof cleanThroughSupervisor>[0];
 // 감독 실행기의 표식 정리 실패를 주입하고 정리를 청한 표식을 기록한다. 대역은 불린 순간(첫 `await` 전)의 기록 칸에만 쓴다.
 // 시험이 시한을 넘겨 본문이 afterEach 뒤에도 돌면, 그 뒤에 불린 호출은 다음 시험의 기록 칸을 잡는다.
 // 정리 실패(`fails`)는 그 시험이 기록에 쓴 무작위 표식을 실은 요청만 고르므로 다른 시험의 늦은 요청은 걸리지 않는다.
@@ -118,11 +119,8 @@ const lease = vi.hoisted(() => ({
   fails: undefined as { lease: string; failedAt: string[] } | undefined,
   stopped: [] as unknown[],
   /** 실제 실행기 정리가 성공한(남은 것 없음을 실행기가 확인한) 요청. */
-  cleaned: [] as {
-    lease?: string;
-    recorded?: { pid: number; start: string };
-  }[],
-  requests: [] as { recorded?: unknown }[],
+  cleaned: [] as CleanRequest[],
+  requests: [] as CleanRequest[],
   /** 정리의 답을 이 약속 뒤로 미룬다. 받는 값은 지금까지 온 정리 요청의 수다. */
   arrived: undefined as ((count: number) => Promise<void>) | undefined,
 }));
@@ -130,13 +128,11 @@ vi.mock("@babojubot/process/recovery", async (original) => {
   const real = await original<typeof import("@babojubot/process/recovery")>();
   return {
     ...real,
-    cleanThroughSupervisor: async (
-      request: Parameters<typeof real.cleanThroughSupervisor>[0]
-    ) => {
+    cleanThroughSupervisor: async (request: CleanRequest) => {
       const { requests, stopped, cleaned, fails, arrived } = lease;
       requests.push(request);
       await arrived?.(requests.length);
-      if (request.lease !== undefined) stopped.push(request.lease);
+      stopped.push(request.lease);
       if (fails !== undefined && request.lease === fails.lease) {
         fails.failedAt.push(request.lease);
         throw new TreeStopFailure(
@@ -411,8 +407,8 @@ it("stops a process it recorded itself", async () => {
     recover(root).then(() =>
       cleaned.some(
         (request) =>
-          request.recorded?.pid === tree.pid &&
-          request.recorded?.start === supervisorStart &&
+          request.recorded.pid === tree.pid &&
+          request.recorded.start === supervisorStart &&
           // Linux·macOS에서는 표식 정리가 대표를 포함한 프로그램을 끈다. 실행기만 끈 정리로는 트리의 끝이 아니다.
           (process.platform === "win32" || request.lease === tree.lease)
       )
@@ -593,7 +589,6 @@ async function recordFor(directory: string, pid: number, value: string) {
   await writeJson(path.join(directory, `${pid}.json`), {
     pid,
     start: testStart(),
-    group: pid,
     boot: supervisorBoot(),
     lease: value,
   });
@@ -806,7 +801,6 @@ it("warns with the failure code and goes on when one connection's record folder 
     await writeJson(path.join(directory, `${finished}.json`), {
       pid: finished,
       start: testStart(),
-      group: finished,
       boot: anotherBoot,
       lease: "x",
     });

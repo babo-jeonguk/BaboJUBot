@@ -263,7 +263,7 @@ test("signalling a process group is left to the product's process group stop", a
         `${place}: ${code}`
       );
   }
-  for (const place of ["packages/process/src/group.ts", ...chainTestPlaces])
+  for (const place of chainTestPlaces)
     for (const code of Object.values(groupSignals))
       assert.deepEqual(
         await lint(code, place, groupRule),
@@ -617,7 +617,7 @@ test("signalling a process by its number is left to the supervisor", async () =>
   for (const place of [
     "apps/server/src/app.ts",
     "packages/runtime/src/providers/recovery.ts",
-    "packages/process/src/group.ts",
+    "packages/process/src/identity.ts",
   ]) {
     for (const [shape, code] of Object.entries(numberSignals))
       assert.deepEqual(
@@ -937,7 +937,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/process/src/clock.ts",
-      `import { processStartTicks } from "./lease.ts";\nimport { identity } from "./group.ts";\nvoid [processStartTicks, identity];\n`,
+      `import { processStartTicks } from "./lease.ts";\nimport { identity } from "./identity.ts";\nvoid [processStartTicks, identity];\n`,
     ],
     [
       "packages/process/src/clock.ts",
@@ -1065,7 +1065,7 @@ test("other workspace packages are imported only through their exported entries"
     ],
     [
       "packages/process/src/lease.ts",
-      `import { identity } from "@babojubot/process/src/group.ts";\nvoid identity;\n`,
+      `import { identity } from "@babojubot/process/src/identity.ts";\nvoid identity;\n`,
       "unexported",
     ],
   ];

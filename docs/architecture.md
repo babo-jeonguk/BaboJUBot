@@ -96,7 +96,7 @@ apps/server ──> @babojubot/db ─────────┐
 | `/call-arming`, `/fs-swap` | Product-call fault injection and Run attribution: `callArming` (scoped to test cleanup), `callAttribution` (unbounded), `armSwap` (scoped to test cleanup), `swapAfter` | Tests |
 | `/run-folder` | The test run folder for folders a test keeps on purpose (`acquireRunFolder`, `testRunFolder`, `refuseRealUserInRunFolder`) and the Vitest globalSetup `setup` that creates and removes it | Tests |
 | `/separate-cleanup`, `/staged-call` | A cleanup chain kept apart from the round's other resources (`separateCleanup`), and a stoppable call whose cleanup releases other resources once the call stops using them and then confirms the call's end (`stagedCall`) | Test helper files that own one run's resources (test files outside `db` and `process` cannot import them) |
-| `/recovery` | Supervisor cleanup (`cleanThroughSupervisor` for tagged processes and recorded PIDs), non-signaling identity and liveness checks for recorded processes and groups | Runtime restart recovery (`providers/recovery.ts`) and tests only |
+| `/recovery` | Supervisor cleanup (`cleanThroughSupervisor` for tagged processes and recorded PIDs), reads of a recorded supervisor's identity (start time, boot) | Runtime restart recovery (`providers/recovery.ts`) and tests only |
 
 All other callers terminate spawned process trees solely through the `stop()` handle returned at launch.
 

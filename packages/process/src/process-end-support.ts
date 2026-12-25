@@ -1,6 +1,6 @@
+import { readFileSync, readdirSync } from "node:fs";
 import { realClock } from "./clock.ts";
-import { groupAlive } from "./group.ts";
-import { statFields } from "./proc-stat.ts";
+import { statFields, statRuns } from "./proc-stat.ts";
 import { exited, readStat } from "./process-test-support.ts";
 import { psField } from "./ps.ts";
 import { pollFor } from "./script-wait.ts";
@@ -92,6 +92,38 @@ export const processStopped = (pid: number, signal: AbortSignal) =>
 /** 그룹에 프로세스가 하나도 남지 않기까지. */
 export const groupGone = (group: number, signal: AbortSignal) =>
   until(() => !groupHasMembers(group), signal);
+
+function groupMembers(group: number) {
+  return readdirSync("/proc")
+    .filter((name) => /^\d+$/.test(name))
+    .flatMap((name) => {
+      try {
+        const pid = Number(name);
+        const fields = statFields(readFileSync(`/proc/${pid}/stat`, "utf8"));
+        return Number(fields[2]) === group && statRuns(fields) ? [pid] : [];
+      } catch (e) {
+        if (
+          (e as NodeJS.ErrnoException).code === "ENOENT" ||
+          (e as NodeJS.ErrnoException).code === "ESRCH" ||
+          (e as NodeJS.ErrnoException).code === "EACCES" ||
+          (e as NodeJS.ErrnoException).code === "EPERM"
+        )
+          return [];
+        throw e;
+      }
+    });
+}
+/** 그룹에 살아 있는 프로세스가 있는가. Linux는 끝난 프로세스(마지막 스레드까지 끝난 좀비)를 빼고 세고, 그 밖의 POSIX는 신호 0으로 확인한다. */
+function groupAlive(group: number) {
+  if (process.platform === "win32") return false;
+  if (process.platform === "linux") return groupMembers(group).length > 0;
+  try {
+    process.kill(-group, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
 
 /** 그룹의 프로세스가 모두 끝나기까지. 거두어지지 않은 좀비도 끝난 것이다. */
 export const groupExited = (group: number, signal: AbortSignal) =>
