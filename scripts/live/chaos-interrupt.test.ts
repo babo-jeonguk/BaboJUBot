@@ -96,6 +96,7 @@ process.stdout.write("ready\\n");
     );
     const output = new OutputLines({ child, output: "stdout" });
     const ended = owner.observe(output, "end");
+    const closed = owner.observe(child, "close");
     await owner.wait(
       owner.observe(output, "line", { until: lineMatching("ready") }),
       "CHAOS_INTERRUPT_READY",
@@ -113,5 +114,6 @@ process.stdout.write("ready\\n");
       code: "STOPPED_BY_SIGNAL",
       detail: { signal: "SIGINT" },
     });
+    assert.deepEqual(await owner.wait(closed, "SCRIPT_CHILD_EXIT"), [0, null]);
   }
 );
