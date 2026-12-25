@@ -152,9 +152,9 @@ describe("opening a file in a place others can change, only if it is a regular f
     }
   );
 
-  // Windows는 링크 순환을 POSIX의 ELOOP으로 알리지 않는다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "throws the open error when a link loop above the path stops it being opened",
+    needs("posix-open-errors"),
     async () => {
       const root = await owner.within(
         owner.make("babojubot-files-"),
@@ -171,9 +171,9 @@ describe("opening a file in a place others can change, only if it is a regular f
     }
   );
 
-  // Windows는 위 칸이 폴더가 아닐 때 ENOENT를 낸다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "throws the open error when a file sits where a folder above should be",
+    needs("posix-open-errors"),
     async () => {
       const root = await owner.within(
         owner.make("babojubot-files-"),
@@ -281,9 +281,9 @@ describe("opening a file in a place others can change, only if it is a regular f
     }
   );
 
-  // Windows는 열린 파일의 자리에 다른 파일을 옮길 수 없어 이 사이가 생기지 않는다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "keeps the file it opened even when the path is replaced right after",
+    needs("replacing-an-open-file"),
     async () => {
       const root = await owner.within(
         owner.make("babojubot-files-"),

@@ -160,9 +160,9 @@ describe("reading a file only if it is a regular file", () => {
   );
 
   // 위 폴더의 링크 순환은 그 경로의 링크·폴더·없음이 아니라 읽지 못한 것이다. 링크를 따라가지 않는 열기도 같은 ELOOP을 낸다.
-  // Windows는 링크 순환을 POSIX의 ELOOP 규칙으로 알리지 않는다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "throws when a link loop above the path stops it being read",
+    needs("posix-open-errors"),
     async () => {
       const root = await folders.within(
         folders.make("babojubot-regular-"),
@@ -179,9 +179,9 @@ describe("reading a file only if it is a regular file", () => {
     }
   );
 
-  // Windows는 열린 파일의 자리에 다른 파일을 옮길 수 없어 이 사이가 생기지 않는다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "reads the file it opened even when the path is replaced right after",
+    needs("replacing-an-open-file"),
     async () => {
       const root = await folders.within(
         folders.make("babojubot-regular-"),
@@ -201,8 +201,9 @@ describe("reading a file only if it is a regular file", () => {
 
   // 다른 쪽(격리 실행의 에이전트)이 쓸 수 있는 자리에 FIFO를 두면, 쓰는 쪽 없이 읽기로 여는 열기는 끝나지 않는다(POSIX open()).
   // 열어서 종류를 확인하더라도 기다리지 않고 일반 파일이 아니라고 답해야 한다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "returns nothing for a FIFO without waiting for a writer",
+    needs("fifo"),
     async () => {
       const root = await folders.within(
         folders.make("babojubot-regular-"),

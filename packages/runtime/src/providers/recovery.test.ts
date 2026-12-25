@@ -26,6 +26,7 @@ import {
   failureOf,
   ownedSpy,
   testFolders,
+  needs,
 } from "@babojubot/process/testing";
 import {
   acquireLifelines,
@@ -290,8 +291,9 @@ const kept = (record: string, cause: string) => ({
   cause,
 });
 
-it.runIf(process.platform === "linux")(
+it(
   "leaves a process group it cannot identify alone and still starts",
+  needs("procfs"),
   async () => {
     const warned = quietWarnings();
     const lifelines = await acquireLifelines(folders);
@@ -354,8 +356,9 @@ it("leaves a process whose start differs from the recorded one", async () => {
 
 // 이전 판이 남긴 초 단위 시작 시각(`ps -o lstart`)은 같은 초 안에 번호가 다시 주어진 남일 수 있어 신원으로 쓰지 않는다.
 // 그 번호를 정리 요청에 넣지 않고(신호 없음) 기록을 남겨 경고한다.
-it.skipIf(process.platform === "win32")(
+it(
   "does not take a recorded start kept only to the second as the process's identity",
+  needs("process-listing-commands"),
   async () => {
     const warned = quietWarnings();
     const { root, directory } = await records();
@@ -409,8 +412,9 @@ it.skipIf(process.platform === "win32")(
   }
 );
 
-it.skipIf(process.platform === "win32")(
+it(
   "keeps the record of a group whose leader ended, when only its number says it is ours",
+  needs("process-groups"),
   async () => {
     const warned = quietWarnings();
     const lifelines = await acquireLifelines(folders);
@@ -566,8 +570,9 @@ it("does not act on a record that does not match its name", async () => {
   expect(await list(directory)).toEqual([]);
 });
 
-it.skipIf(process.platform === "win32")(
+it(
   "keeps the record while children outlive their leader on systems without /proc",
+  needs("process-groups"),
   async () => {
     const lifelines = await acquireLifelines(folders);
     const { root, directory } = await records();
@@ -768,7 +773,6 @@ it.each([
 });
 
 // 지원하는 예전 형식: /proc가 없는 시스템의 기록에는 시작 시각·부팅 식별자가 없을 수 있고, 표식이 없는 기록도 읽는다.
-// Windows는 표식으로 프로그램을 찾아 끄지 않고 감독 실행기의 묶음이 끄므로, 표식 정리를 보는 이 시험을 건너뛴다.
 it.skipIf(process.platform === "win32")(
   "still recovers the record shapes it has written before",
   async () => {
@@ -799,7 +803,6 @@ it.skipIf(process.platform === "win32")(
   }
 );
 
-// Windows는 표식 정리를 하지 않아 건너뛴다.
 it.skipIf(process.platform === "win32")(
   "reads a complete record with the fields it does not use",
   async () => {
@@ -821,8 +824,9 @@ it.skipIf(process.platform === "win32")(
 );
 
 // 시작 시각이 없는 Linux 기록은 대표를 확인할 수 없다. 대표도 그룹도 없으면 남은 것이 없으므로 표식만 정리하고 기록을 지운다.
-it.skipIf(process.platform !== "linux")(
+it(
   "finishes a Linux record without a leader start once nothing is left",
+  needs("procfs"),
   async () => {
     const { root, directory } = await records();
     const finished = await finishedPid();

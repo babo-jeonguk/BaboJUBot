@@ -3861,9 +3861,9 @@ describe("docker failures during container cleanup", () => {
     );
   });
 
-  // Windows에는 프로세스를 끝내는 신호가 없어(끝남 코드로만 끝난다) 이 갈래가 생기지 않는다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "keeps the signal that ended a docker command, and fails leftover cleanup with it",
+    needs("end-by-signal"),
     async () => {
       const failing = failingSettings();
       const signalled = {

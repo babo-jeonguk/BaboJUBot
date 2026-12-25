@@ -318,11 +318,12 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
   });
 
   // 폴더가 아니라고 연 뒤 확인하기 전에 그 자리가 사라졌다. 무엇이었는지 모르므로 폴더가 아니라고 하지 않는다.
-  it.runIf(process.platform === "linux").each([
+  it.each([
     { stage: "stand-in", isolated: true },
     { stage: "run", isolated: false },
   ] as const)(
     "says that the login place changed when it vanishes while it is checked ($stage)",
+    needs("procfs"),
     async ({ stage, isolated }) => {
       const root = await folders.within(
         folders.make("babojubot-file-login-"),

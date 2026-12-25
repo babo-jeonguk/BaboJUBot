@@ -59,6 +59,7 @@ import {
   neverAborted,
   ownedSpy,
   testFolders,
+  needs,
 } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
@@ -808,8 +809,9 @@ describe("a Postgres left by a killed process", () => {
 
   // 주인 연결의 소켓 경로는 OS 한도(Linux 107, macOS 103) 안이어야 한다. 임시 폴더를 깊게 바꿔도(boot-check처럼) 이 사용자 전용
   // 폴더로 옮겨 시작한다. Windows는 named pipe라 경로 한도가 없다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "keeps its owner connection under the socket path limit when the temporary folder has a long path",
+    needs("file-path-socket"),
     async () => {
       const dataDir = await acquireClusterFolder(owner);
       const long = await owner.within(

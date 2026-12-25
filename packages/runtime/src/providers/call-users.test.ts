@@ -1,7 +1,7 @@
 import { assert, expect, it } from "vitest";
 import { InvariantBroken } from "@babojubot/contracts";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import {
   callUsers,
   callUsersEnded,
@@ -117,9 +117,9 @@ it("fails a call's users' end with the cause when a user it added fails", async 
   expect(await folders.rejection(ending, "CALL_USERS_END")).toBe(broken);
 });
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행): 격리 검사와 그 중계는 Linux·macOS에서만 연다.
-it.skipIf(process.platform === "win32")(
+it(
   "refuses a second registration of the probe's relay, and the first evidence still decides the end",
+  needs("file-path-socket"),
   async () => {
     const relay = relayHub.open({ identity, required: [] });
     await folders.step("CALL_USERS_RELAY_CLOSE", () => relay.close());
@@ -156,9 +156,9 @@ it.skipIf(process.platform === "win32")(
   }
 );
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행): 격리 검사와 그 중계는 Linux·macOS에서만 연다.
-it.skipIf(process.platform === "win32")(
+it(
   "refuses a registration after the probe ended, and the end is the probe's end",
+  needs("file-path-socket"),
   async () => {
     const relay = relayHub.open({ identity, required: [] });
     await folders.step("CALL_USERS_RELAY_CLOSE", () => relay.close());

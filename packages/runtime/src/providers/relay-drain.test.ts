@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { ownedSocket, testFolders } from "@babojubot/process/testing";
+import { ownedSocket, testFolders, needs } from "@babojubot/process/testing";
 import { createRelayHub, type OpenRelay, type RelayHooks } from "./relay.ts";
 import { relayDrained, type RelayEnd } from "./users-ended.ts";
 
@@ -106,9 +106,9 @@ function toolsAnswer(relay: OpenRelay) {
   );
 }
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
-describe.skipIf(process.platform === "win32")(
+describe(
   "when an isolated run relay's users have ended",
+  needs("file-path-socket"),
   () => {
     it("does not tell its users ended early when its tools hook returns no promise", async () => {
       const relay = await opened(hub({}));

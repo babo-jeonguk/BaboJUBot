@@ -78,8 +78,6 @@ test("a lookup that fails is an error with its cause, not an empty list", () => 
   );
 });
 
-const noPgrep =
-  process.platform === "win32" ? "pgrep does not exist on Windows" : false;
 const marker = `babojubot-pgrep-${process.pid}-${Date.now()}`;
 
 ownedTest(
@@ -94,12 +92,12 @@ ownedTest(
     await owner.wait(owner.observe(child, "spawn"), "SCRIPT_CHILD_SPAWN");
     assert.deepEqual(matchingPids(`${marker}$`), [child.pid]);
   },
-  { skip: noPgrep }
+  needs("process-listing-commands")
 );
 
 test(
   "the real pgrep tells no match apart from a failing lookup",
-  { skip: noPgrep },
+  needs("process-listing-commands"),
   () => {
     assert.deepEqual(matchingPids(`${marker}-none$`), []);
     assert.throws(() => matchingPids("["), {

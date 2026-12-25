@@ -1,6 +1,6 @@
 import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import {
   SharedRelayHubFailure,
@@ -26,9 +26,9 @@ async function prepared() {
   return share;
 }
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
-it.skipIf(process.platform === "win32")(
+it(
   "lends a test the shared hub and passes its end when every relay it opened was closed",
+  needs("file-path-socket"),
   async () => {
     const share = await prepared();
     const first = testedRoundsOn(folders, manualClock(), "quick");
@@ -46,9 +46,9 @@ it.skipIf(process.platform === "win32")(
   }
 );
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
-it.skipIf(process.platform === "win32")(
+it(
   "fails the test that leaves a relay open and refuses every later test the shared hub",
+  needs("file-path-socket"),
   async () => {
     const share = await prepared();
     const leaving = testedRoundsOn(folders, manualClock(), "quick");
@@ -66,9 +66,9 @@ it.skipIf(process.platform === "win32")(
   }
 );
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
-it.skipIf(process.platform === "win32")(
+it(
   "counts a relay still closing when its test ends as left open",
+  needs("file-path-socket"),
   async () => {
     const share = await prepared();
     const failing = testedRoundsOn(folders, manualClock(), "quick");

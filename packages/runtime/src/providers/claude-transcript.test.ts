@@ -49,7 +49,6 @@ beforeEach(() => {
     missing = undefined;
   }, "the missing transcript double reset");
 });
-const windows = process.platform === "win32";
 const session = "3f8a2c1e-0000-4000-8000-000000000001";
 const transcript = [
   JSON.stringify({
@@ -225,10 +224,9 @@ describe.each(readers)(
       ]);
     });
 
-    // Windows에는 FIFO가 없다. FIFO 경우는 POSIX에서 본다.
-
-    it.skipIf(windows)(
+    it(
       "answers nothing for a FIFO in place of the transcript without waiting for a writer",
+      needs("fifo"),
       async () => {
         const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
         const home = await folders.within(

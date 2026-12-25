@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { testFolders } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import { openRegularFile } from "./regular-file.ts";
 
@@ -75,8 +75,9 @@ async function opened(file: string) {
 }
 
 // Windows는 권한 없이 파일 링크를 만들 수 없어, 그 실제 길은 권한이 있을 때 regular-file.test.ts가 본다.
-describe.skipIf(process.platform === "win32")(
+describe(
   "opening only a regular file where opening follows links, as on Windows",
+  needs("no-follow-open"),
   () => {
     it("opens a regular file", async () => {
       const root = await owner.within(

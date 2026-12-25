@@ -7,7 +7,7 @@ import {
 } from "@babojubot/db/testing";
 import { describe, expect, it, vi } from "vitest";
 import { WorkspaceIdentityError, Workspaces } from "../src/workspace.ts";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -100,8 +100,9 @@ async function organization() {
 const readOnly = constants.O_RDONLY;
 
 // 실제 Windows에서는 링크를 만들려면 관리자 권한이나 개발자 모드가 필요하다. 서버 시험은 Windows CI에서 돌지 않는다.
-describe.skipIf(process.platform === "win32")(
+describe(
   "judging the folder mark when opening follows links, as on Windows",
+  needs("no-follow-open"),
   () => {
     it("accepts its own mark", async () => {
       const org = await organization();

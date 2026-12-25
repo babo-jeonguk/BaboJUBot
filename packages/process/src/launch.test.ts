@@ -26,6 +26,7 @@ import { failureOf } from "./failure-of-support.ts";
 import { manualClock, reportedPid } from "./test-support.ts";
 import type { Clock } from "./clock.ts";
 import { callArming } from "./call-arming-support.ts";
+import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -574,8 +575,9 @@ describe("launchTree without a supervisor", () => {
        console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(file)} })));`);
 
   // 약속 판을 알리고 끝 답을 흉내 내도, 프로그램을 띄웠다는 답(`ok`) 없이 프로그램의 끝을 알리는 파일은 실행기로 쓰지 않는다.
-  it.skipIf(windows)(
+  it(
     "refuses a file that answers like a supervisor but starts nothing",
+    needs("posix-shell"),
     async () => {
       const file = await answeringSupervisor("mimic-supervisor", {
         answers: ["exit 7"],
@@ -599,8 +601,9 @@ describe("launchTree without a supervisor", () => {
   );
 
   // 잘못 만든 실행기가 제어 통로를 자손에게 넘기고 끝나 통로가 닫히지 않아도 준비는 시한 안에 원인과 함께 실패한다.
-  it.skipIf(windows)(
+  it(
     "gives up a trial at its time limit when a child keeps the control channel open",
+    needs("posix-shell"),
     async () => {
       const holder = await shellHolder("channel-holder");
       const file = await fakeSupervisor(
@@ -621,8 +624,9 @@ describe("launchTree without a supervisor", () => {
   );
 
   // 시작한 시험 프로그램이 끝을 알리지 않으면 시한 초과가 무엇을 기다렸는지 남긴다.
-  it.skipIf(windows)(
+  it(
     "gives up a trial at its time limit while it waits for the program's end",
+    needs("posix-shell"),
     async () => {
       const file = await answeringSupervisor("endless-supervisor", {
         answers: ["ok PID"],
@@ -641,8 +645,9 @@ describe("launchTree without a supervisor", () => {
   );
 
   // 실행기의 끝을 확인하지 못하면 "시한 초과"와 "끝 확인 실패"를 둘 다 알려야 한다.
-  it.skipIf(windows)(
+  it(
     "confirms the supervisor's end after the trial's time limit, and says when it cannot",
+    needs("posix-shell"),
     async () => {
       // 실행기의 자식과, 끝나지 않는 실행기 자신(셸이 그 프로그램으로 바뀐다). 둘 다 연결을 쥐어 정리가 신원을 보고 끈다.
       const child = await shellHolder("stuck-supervisor-child");
@@ -705,8 +710,9 @@ describe("launchTree without a supervisor", () => {
 
   // 다른 판의 실행기(예전에 빌드한 것, 다른 판의 패키지)는 약속이 달라 쓰지 않는다. 실행기가 첫 줄로 알리는 약속 판으로 가린다.
   // 그 판만 알리는 가짜 실행기는 셸 스크립트로 만든다(Windows에는 넷째 핸들에 쓰는 셸 스크립트가 없다).
-  it.skipIf(windows)(
+  it(
     "refuses a supervisor that speaks another protocol",
+    needs("posix-shell"),
     async () => {
       const other = path.join(dataDir, "other-supervisor");
       await owner.step("LAUNCH_SCRIPT_WRITE", () =>
@@ -734,8 +740,9 @@ describe("launchTree without a supervisor", () => {
   );
 
   // 같은 판이라도 첫 메시지에 시작 시각 칸이 없는 실행기는 기록이 시작 시각 없이 남지 않게 준비에서 거절한다.
-  it.skipIf(windows)(
+  it(
     "refuses a supervisor of this protocol whose first message has no start",
+    needs("posix-shell"),
     async () => {
       const old = await answeringSupervisor("old-supervisor", {
         hello: `babojubot-supervisor ${supervisorProtocol}`,
@@ -756,7 +763,7 @@ describe("launchTree without a supervisor", () => {
   );
 
   // 시작하지 못한 시험 실행은 그 까닭(틀 위반·UTF-8 아님·보고 없는 끝)을 남긴다.
-  it.skipIf(windows).each([
+  it.each([
     {
       script: `printf '05:hello,' >&3\nexec cat <&3 >/dev/null`,
       start: {
@@ -774,6 +781,7 @@ describe("launchTree without a supervisor", () => {
     { script: "exit 0", start: { code: "SUPERVISOR_ENDED" } },
   ] as const)(
     "names why a trial did not start: $start.code",
+    needs("posix-shell"),
     async ({ script, start }) => {
       const file = await fakeSupervisor(unique("unstarted"), script);
       const [prepared] = tryPrepare(file);
@@ -783,8 +791,9 @@ describe("launchTree without a supervisor", () => {
     }
   );
 
-  it.skipIf(windows)(
+  it(
     "names a supervisor that could not be spawned",
+    needs("execute-permission"),
     async () => {
       const file = path.join(dataDir, unique("not-executable"));
       await owner.step("LAUNCH_SCRIPT_WRITE", () =>
@@ -802,7 +811,7 @@ describe("launchTree without a supervisor", () => {
 
   // 실행기가 시작을 거절하거나 프로그램을 띄우지 못했으면 그 까닭을, 시험 실행이 약속한 7로 끝나지 않으면 그 끝을,
   // 그 뒤 끄기가 실패하면 끄기 전에 본 것과 끄기 실패의 종류를 남긴다.
-  it.skipIf(windows).each([
+  it.each([
     {
       shape: "a refused start",
       answers: ["failed: no job object"],
@@ -868,6 +877,7 @@ describe("launchTree without a supervisor", () => {
     problem: SupervisorProblem;
   }[])(
     "names a trial that ended with $shape: $problem.code",
+    needs("posix-shell"),
     async ({ answers, stopReply, stopExit, problem }) => {
       const file = await answeringSupervisor(unique("answering-supervisor"), {
         answers,

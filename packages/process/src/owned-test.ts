@@ -21,5 +21,5 @@ export const ownedTest = (
   name: string,
   tier: TierName,
   body: (owner: TieredOwner) => Promise<void> | void,
-  options?: { skip?: string | false }
+  options?: { skip?: SkipText }
 ): void => ownedTestOn(realMonotonicClock, name, tier, body, options);

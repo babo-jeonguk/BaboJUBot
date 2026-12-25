@@ -152,8 +152,6 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...real, linkSync, default: { ...real, linkSync } };
 });
 
-const posix = process.platform !== "win32";
-
 const owner = testFolders({ tier: "process" });
 
 beforeEach(() => {
@@ -324,8 +322,9 @@ async function ownerConnectionsClosed(deadline: StageDeadline) {
 
 const privateFolder = (base: string) =>
   path.join(base, `babojubot-${process.getuid!()}`);
-describe.runIf(posix)(
+describe(
   "the owner connection of an embedded Postgres folder",
+  needs("file-path-socket"),
   () => {
     // 주인 연결을 연 뒤 기록을 쓰지 못하면, 이번에 연 연결을 닫고 실패한다. 연결이 남으면 주인이 아닌 프로세스가 주인처럼 보인다.
     it("closes the connection it opened when its owner record cannot be written", async () => {

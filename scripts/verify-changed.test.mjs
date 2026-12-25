@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
-import { ownedTest } from "@babojubot/process/owned-test";
+import { needs, ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import { testSuites } from "./test-suites.ts";
@@ -435,11 +435,6 @@ ownedTest(
 
 // Git은 줄바꿈·따옴표·탭이 든 이름을 줄 단위 출력에서 따옴표로 감싸 이스케이프한다(core.quotePath를 꺼도).
 // 그런 이름을 줄 단위로 읽으면 확장자가 `.mjs"`가 되어 새 JS를 놓치고, 검사 계획에 없는 경로를 넣는다.
-const quotedNames =
-  process.platform === "win32"
-    ? "Windows file names cannot hold these characters"
-    : false;
-
 ownedTest(
   "refuses new JavaScript whose name Git would quote, committed or not",
   "process",
@@ -459,7 +454,7 @@ ownedTest(
       ]),
     });
   },
-  { skip: quotedNames }
+  needs("quotes-in-file-names")
 );
 
 ownedTest(
@@ -494,7 +489,7 @@ ownedTest(
       stderr: "",
     });
   },
-  { skip: quotedNames }
+  needs("quotes-in-file-names")
 );
 
 ownedTest(

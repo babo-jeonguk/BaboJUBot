@@ -30,6 +30,7 @@ import { stageTierMs } from "./test-tiers.ts";
 import { testFolders } from "./test-folders.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 import type { StageDeadline } from "./within-support.ts";
+import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -676,9 +677,9 @@ describe("exited", () => {
     expect(fault.failedAt).toEqual([[pid, 0]]);
   });
 
-  // `/proc`는 Linux에만 있다.
-  it.runIf(process.platform === "linux")(
+  it(
     "fails with the pid, the file and the cause when /proc cannot be read",
+    needs("procfs"),
     () => {
       const pid = running();
       const fault = {
@@ -703,7 +704,7 @@ describe("exited", () => {
   );
 
   // /proc가 없는 시스템(macOS)의 경로를 Linux에서도 돌린다. Windows에는 ps가 없고 그 경로도 쓰지 않는다.
-  describe.skipIf(process.platform === "win32")("without /proc", () => {
+  describe("without /proc", needs("process-listing-commands"), () => {
     it("asks ps whether the program runs", async () => {
       const child = owner.ownChild(() =>
         spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
