@@ -77,7 +77,8 @@ export async function loadHarnessLibrary(
         if (!parsed.success)
           throw new HarnessInvalid(
             `${sub}/${d.name}`,
-            "이름 규칙에 맞지 않습니다"
+            "이름 규칙에 맞지 않습니다",
+            { cause: parsed.error }
           );
         return parsed.data;
       })
@@ -87,7 +88,9 @@ export async function loadHarnessLibrary(
     const content = usable(relative, () => JSON.parse(file.content) as unknown);
     const parsed = schema.safeParse(content);
     if (!parsed.success)
-      throw new HarnessInvalid(relative, z.prettifyError(parsed.error));
+      throw new HarnessInvalid(relative, z.prettifyError(parsed.error), {
+        cause: parsed.error,
+      });
     return { ...file, value: parsed.data };
   };
 

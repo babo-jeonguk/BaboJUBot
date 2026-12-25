@@ -3,6 +3,7 @@ import path from "node:path";
 import { SkillFrontmatterRefused } from "@babojubot/core";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
+import { z } from "zod";
 import { HarnessInvalid, leadRoleOf, loadHarnessLibrary } from "./harness.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -42,11 +43,27 @@ const loading = (dir: string) =>
     "reading the harness"
   );
 
-it.each<{ what: string; files: Record<string, string>; at: string }>([
+/** 어느 자리가 틀렸는지 남긴 스키마의 거절. */
+const schemaRefusal = (at: string[]) =>
+  failureOf(z.ZodError, { issues: [expect.objectContaining({ path: at })] });
+
+it.each<{
+  what: string;
+  files: Record<string, string>;
+  at: string;
+  cause?: unknown;
+}>([
   {
     what: "a directory name outside the naming rule",
     files: { "skills/Bad_Name/SKILL.md": skill("bad") },
     at: "skills/Bad_Name",
+    cause: schemaRefusal([]),
+  },
+  {
+    what: "a role whose field has a wrong value",
+    files: { "roles/one/role.json": role([], "boss") },
+    at: "roles/one/role.json",
+    cause: schemaRefusal(["agent"]),
   },
   {
     what: "a skill that names itself something else",
@@ -62,11 +79,15 @@ it.each<{ what: string; files: Record<string, string>; at: string }>([
     },
     at: "roles/one/role.json",
   },
-])("refuses a harness with $what", async ({ files, at }) => {
+])("refuses a harness with $what", async ({ files, at, cause }) => {
   const dir = await harness(files);
   const refused = await owner.rejection(loading(dir), "HARNESS_LOAD");
   expect(refused).toEqual(
-    failureOf(HarnessInvalid, { code: "HARNESS_INVALID", at })
+    failureOf(HarnessInvalid, {
+      code: "HARNESS_INVALID",
+      at,
+      ...(cause !== undefined && { cause }),
+    })
   );
 });
 
