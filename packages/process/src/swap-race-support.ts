@@ -68,7 +68,10 @@ export class SwapRaceFailure extends Error {
   }
 }
 
-/** Windows는 다른 프로그램이 쥔 폴더·파일을 옮기지 못하게 한다. 첫 작업이 그렇게 거절되면 그 순간에는 이 경쟁이 일어날 수 없다. */
+/**
+ * Windows는 다른 프로그램이 쥔 폴더·파일을 옮기지 못하게 한다. 바꿔치기의 첫 작업이 그렇게 거절되면 그 순간에는 이 경쟁이 일어날 수 없다.
+ * 되돌리기의 첫 작업이 거절되면 바꾼 자리가 끝까지 남는다: 바꿔치기는 일어났고 제품에 더 불리한 장면이라 회차로 받는다.
+ */
 function heldOnWindows(code: string | undefined) {
   switch (code) {
     case "EACCES":

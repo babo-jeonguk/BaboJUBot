@@ -11,7 +11,9 @@ import {
   type SwapRaceStep,
 } from "./swap-race-support.ts";
 import { testFolders } from "./test-folders.ts";
+import { fileLinks } from "./test-support.ts";
 import { reportAfter, stageTierMs } from "./test-tiers.ts";
+import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -76,29 +78,35 @@ const race = (plan: SwapRacePlan) =>
     { cap: reportAfter(stageTierMs.step) }
   );
 
-it.each(["dir", "move"] as const)(
-  "swaps and restores at the planned steps and records both (%s)",
-  async (kind) => {
-    const { from, to, record } = await scene();
-    const { code, stdout } = await race({
-      ...{ from, to, record, kind },
-      ...{ swapAt: 2, restoreAt: 3, watched: ["stat"] },
-    });
-    expect({ code, read: stdout.split("\n") }).toEqual({
-      code: 0,
-      read: ["FROM", "TO", "FROM", ""],
-    });
-    expect(await judged(() => swapRaceRounds([record]))).toEqual([
-      { steps: 3, swap: { state: "done" }, restore: { state: "done" } },
-    ]);
-    // 되돌린 뒤에는 두 폴더가 처음 자리에 있다.
-    expect(
-      await owner.step("SWAP_RACE_FILES", () =>
-        readFile(path.join(to, "a"), "utf8")
-      )
-    ).toBe("TO");
-  }
-);
+// 링크를 두는 바꿔치기만 링크 권한이 필요하다.
+for (const [kind, options] of [
+  ["dir", needs(fileLinks())],
+  ["move", {}],
+] as const)
+  it(
+    `swaps and restores at the planned steps and records both (${kind})`,
+    options,
+    async () => {
+      const { from, to, record } = await scene();
+      const { code, stdout } = await race({
+        ...{ from, to, record, kind },
+        ...{ swapAt: 2, restoreAt: 3, watched: ["stat"] },
+      });
+      expect({ code, read: stdout.split("\n") }).toEqual({
+        code: 0,
+        read: ["FROM", "TO", "FROM", ""],
+      });
+      expect(await judged(() => swapRaceRounds([record]))).toEqual([
+        { steps: 3, swap: { state: "done" }, restore: { state: "done" } },
+      ]);
+      // 되돌린 뒤에는 두 폴더가 처음 자리에 있다.
+      expect(
+        await owner.step("SWAP_RACE_FILES", () =>
+          readFile(path.join(to, "a"), "utf8")
+        )
+      ).toBe("TO");
+    }
+  );
 
 it("fails a round whose swap did not work", async () => {
   const { root, from, record } = await scene();

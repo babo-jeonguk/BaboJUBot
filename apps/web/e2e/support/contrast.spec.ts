@@ -16,14 +16,18 @@ test("text is measured only while no animation runs, even when one starts right 
       const running = real();
       if (!started) {
         started = true;
-        queueMicrotask(() =>
-          document
-            .querySelector("#text")!
-            .animate([{ opacity: 0.1 }, { opacity: 0.1 }], { duration: 1_000 })
-        );
+        queueMicrotask(() => {
+          const text = document.querySelector<HTMLElement>("#text")!;
+          text.animate([{ opacity: 0.1 }, { opacity: 0.1 }], {
+            duration: 1_000,
+          });
+          text.dataset.effect = "started";
+        });
       }
       return running;
     };
   });
   expect(await lowContrastTexts(page)).toEqual([]);
+  // 움직임을 보지 않고 재면 효과가 시작하지도 않아 위 단언만으로는 갈리지 않는다.
+  await expect(page.locator("#text")).toHaveAttribute("data-effect", "started");
 });

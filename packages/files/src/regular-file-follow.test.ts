@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileLinks } from "@babojubot/process/test-support";
 import { testFolders, needs } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import { openRegularFile } from "./regular-file.ts";
@@ -74,50 +75,51 @@ async function opened(file: string) {
   return { result: content, flags };
 }
 
-// Windows는 권한 없이 파일 링크를 만들 수 없어, 그 실제 길은 권한이 있을 때 regular-file.test.ts가 본다.
-describe(
-  "opening only a regular file where opening follows links, as on Windows",
-  needs("no-follow-open"),
-  () => {
-    it("opens a regular file", async () => {
-      const root = await owner.within(
-        owner.make("babojubot-files-"),
-        "FILES_FOLLOW_FOLDER"
-      );
-      const file = path.join(root, "mark.json");
-      await owner.step("FILES_FOLLOW_WRITE", () => writeFile(file, "content"));
-      expect(await opened(file)).toEqual({
-        result: "content",
-        flags: [readOnly],
-      });
-    });
+const links = fileLinks();
 
-    it("calls a missing path missing", async () => {
-      const root = await owner.within(
-        owner.make("babojubot-files-"),
-        "FILES_FOLLOW_FOLDER"
-      );
-      expect(await opened(path.join(root, "missing"))).toEqual({
-        result: "missing",
-        flags: [readOnly],
-      });
+describe("opening only a regular file where opening follows links, as on Windows", () => {
+  it("opens a regular file", async () => {
+    const root = await owner.within(
+      owner.make("babojubot-files-"),
+      "FILES_FOLLOW_FOLDER"
+    );
+    const file = path.join(root, "mark.json");
+    await owner.step("FILES_FOLLOW_WRITE", () => writeFile(file, "content"));
+    expect(await opened(file)).toEqual({
+      result: "content",
+      flags: [readOnly],
     });
+  });
 
-    it("calls a folder not a regular file", async () => {
-      const root = await owner.within(
-        owner.make("babojubot-files-"),
-        "FILES_FOLLOW_FOLDER"
-      );
-      await owner.step("FILES_FOLLOW_MKDIR", () =>
-        mkdir(path.join(root, "folder"))
-      );
-      expect(await opened(path.join(root, "folder"))).toEqual({
-        result: "not-regular",
-        flags: [readOnly],
-      });
+  it("calls a missing path missing", async () => {
+    const root = await owner.within(
+      owner.make("babojubot-files-"),
+      "FILES_FOLLOW_FOLDER"
+    );
+    expect(await opened(path.join(root, "missing"))).toEqual({
+      result: "missing",
+      flags: [readOnly],
     });
+  });
 
-    it("calls a link to a regular file not a regular file", async () => {
+  it("calls a folder not a regular file", async () => {
+    const root = await owner.within(
+      owner.make("babojubot-files-"),
+      "FILES_FOLLOW_FOLDER"
+    );
+    await owner.step("FILES_FOLLOW_MKDIR", () =>
+      mkdir(path.join(root, "folder"))
+    );
+    expect(await opened(path.join(root, "folder"))).toEqual({
+      result: "not-regular",
+      flags: [readOnly],
+    });
+  });
+
+  it(
+    "calls a link to a regular file not a regular file",
+    needs(links),
+    async () => {
       const root = await owner.within(
         owner.make("babojubot-files-"),
         "FILES_FOLLOW_FOLDER"
@@ -133,9 +135,13 @@ describe(
         result: "not-regular",
         flags: [readOnly],
       });
-    });
+    }
+  );
 
-    it("calls a link whose target is missing not a regular file, not missing", async () => {
+  it(
+    "calls a link whose target is missing not a regular file, not missing",
+    needs(links),
+    async () => {
       const root = await owner.within(
         owner.make("babojubot-files-"),
         "FILES_FOLLOW_FOLDER"
@@ -147,6 +153,6 @@ describe(
         result: "not-regular",
         flags: [readOnly],
       });
-    });
-  }
-);
+    }
+  );
+});

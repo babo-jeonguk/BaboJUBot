@@ -38,6 +38,7 @@ import {
   loggedDiagnostics,
   unreadableByMode,
   stageTierMs,
+  fileLinks,
 } from "@babojubot/process/test-support";
 import { request, antigravityCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
@@ -207,42 +208,48 @@ const moments = (last: number) => {
 /** 바꿔치기 시험이 도는 마지막 작업 번호. */
 const lastMoment = 10;
 
-it("never removes another organization's file when .agents is swapped at any moment", async () => {
-  const results: number[] = [];
-  const records: string[] = [];
-  // 순간마다 새 작업 폴더를 쓰되 한 소유 폴더 아래에 두어, 정리에서 그 폴더 하나만 지운다.
-  const base = await ownedFolder();
-  for (const plan of moments(lastMoment)) {
-    const { root, cwd, agents, config, otherAgents, otherConfig } =
-      await workspace(
+it(
+  "never removes another organization's file when .agents is swapped at any moment",
+  needs(fileLinks()),
+  async () => {
+    const results: number[] = [];
+    const records: string[] = [];
+    // 순간마다 새 작업 폴더를 쓰되 한 소유 폴더 아래에 두어, 정리에서 그 폴더 하나만 지운다.
+    const base = await ownedFolder();
+    for (const plan of moments(lastMoment)) {
+      const { root, cwd, agents, config, otherAgents, otherConfig } =
+        await workspace(
+          await folders.step("AGY_CONFIG_READ", () =>
+            mkdtemp(path.join(base, "moment-"))
+          )
+        );
+      await folders.step("AGY_CONFIG_READ", async () => {
+        await writeFile(config, ownedLeftover);
+        await writeFile(otherConfig, ownedLeftover);
+      });
+      const record = path.join(root, "race.json");
+      records.push(record);
+      const race: SwapRacePlan = {
+        ...plan,
+        from: agents,
+        to: otherAgents,
+        kind: "dir",
+        watched: ["lstat", "stat", "open", "readdir", "unlink"],
+        record,
+      };
+      const { status } = await script(cwd, race, interrupt);
+      expect(
         await folders.step("AGY_CONFIG_READ", () =>
-          mkdtemp(path.join(base, "moment-"))
+          readFile(otherConfig, "utf8")
         )
-      );
-    await folders.step("AGY_CONFIG_READ", async () => {
-      await writeFile(config, ownedLeftover);
-      await writeFile(otherConfig, ownedLeftover);
-    });
-    const record = path.join(root, "race.json");
-    records.push(record);
-    const race: SwapRacePlan = {
-      ...plan,
-      from: agents,
-      to: otherAgents,
-      kind: "dir",
-      watched: ["lstat", "stat", "open", "readdir", "unlink"],
-      record,
-    };
-    const { status } = await script(cwd, race, interrupt);
-    expect(
-      await folders.step("AGY_CONFIG_READ", () => readFile(otherConfig, "utf8"))
-    ).toBe(ownedLeftover);
-    results.push(status);
+      ).toBe(ownedLeftover);
+      results.push(status);
+    }
+    await folders.step("AGY_CONFIG_READ", () => swapRaceRounds(records));
+    expect(results).toContain(0);
+    expect(results.some((status) => status !== 0)).toBe(true);
   }
-  await folders.step("AGY_CONFIG_READ", () => swapRaceRounds(records));
-  expect(results).toContain(0);
-  expect(results.some((status) => status !== 0)).toBe(true);
-});
+);
 
 // 사용자(이 컴퓨터의 Antigravity 실행)가 편집기처럼 다 쓴 임시 파일을 같은 이름으로 옮겨 새 설정을 저장하는 장면을 끼운다.
 // `plan.at`이 "removal"이면 처음 지우는 작업 앞, "name"이면 설정 이름을 옮기거나 지우는 처음 작업 앞이다.
