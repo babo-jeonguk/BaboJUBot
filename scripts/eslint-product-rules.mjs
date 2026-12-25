@@ -862,7 +862,7 @@ const noBareError = {
     },
     schema: [],
     messages: {
-      bare: "제품 코드가 내장 오류를 바로 만듭니다. 받는 쪽과 로그·시험이 글로만 구별하게 됩니다. 이름(`name`)과 `code`를 가진 실패 class로 던지세요: 그 파일이나 패키지에 뜻이 맞는 class가 있으면 거기에 code를 더하고, 일어날 수 없는 자리와 잘못 부른 것은 invariantBroken·unreachable(@babojubot/contracts/failure)로 보냅니다. 원래 오류는 `cause`로 남깁니다.",
+      bare: "내장 오류를 바로 만듭니다. 받는 쪽과 로그·시험이 글로만 구별하게 됩니다. 이름(`name`)과 `code`를 가진 실패 class로 던지세요: 그 파일이나 패키지에 뜻이 맞는 class가 있으면 거기에 code를 더하고, 일어날 수 없는 자리와 잘못 부른 것은 invariantBroken·unreachable(@babojubot/contracts/failure)로 보냅니다. 원래 오류는 `cause`로 남깁니다.",
     },
   },
   create(context) {
