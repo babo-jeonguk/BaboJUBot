@@ -10,6 +10,7 @@ import {
   containerToolsOrigin,
   type DockerEnvironment,
 } from "@babojubot/runtime";
+import { ServerOperationFailure } from "./server-operation-failure.ts";
 
 /** 같은 Docker를 쓰는 다른 제품 폴더의 컨테이너는 이 값이 달라 건드리지 않는다. */
 export function containerOwner(productHome: string): string {
@@ -186,9 +187,20 @@ export class IsolationGate {
       };
       timer = setTimeout(() => {
         console.error("[isolation] safety check did not finish in time");
-        end(new Error("isolation safety check timed out"));
+        end(
+          new ServerOperationFailure(
+            "ISOLATION_CHECK_TIMED_OUT",
+            "isolation safety check timed out"
+          )
+        );
       }, this.#timeoutMs);
-      closed = () => end(new Error("isolation gate closed"));
+      closed = () =>
+        end(
+          new ServerOperationFailure(
+            "ISOLATION_GATE_CLOSED",
+            "isolation gate closed"
+          )
+        );
       this.#lifetime.signal.addEventListener("abort", closed, { once: true });
     });
     try {
@@ -220,7 +232,8 @@ export class IsolationGate {
           ["127.0.0.1", ...addresses].map((address) => {
             const host = normalizeHost(address);
             if (host === null)
-              throw new Error(
+              throw new ServerOperationFailure(
+                "ISOLATION_ADDRESS_NOT_HOST",
                 "a network interface address is not a destination host"
               );
             return host;

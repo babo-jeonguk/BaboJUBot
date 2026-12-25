@@ -12,6 +12,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
 import { containerOwner, IsolationError, IsolationGate } from "./isolation.ts";
+import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { insideFolder, stageTierMs } from "@babojubot/process/test-support";
 import { failureOf, testFolders } from "@babojubot/process/testing";
@@ -319,8 +320,15 @@ describe("IsolationGate", () => {
   });
 
   it("decides that the environment is unavailable when the safety check does not finish within its time", async () => {
+    let stopped: AbortSignal | undefined;
     const gate = ownedGate({
-      docker: unresponsive,
+      docker: {
+        ...unresponsive,
+        checkDaemon(signal) {
+          stopped = signal;
+          return new Promise(() => {});
+        },
+      },
       protectedPorts: () => [5432],
       readIsolated: async () => true,
       hostUrl: () => "http://127.0.0.1:1",
@@ -332,6 +340,9 @@ describe("IsolationGate", () => {
       status: "not_ready",
       reason: "isolation_unavailable",
     });
+    expect(stopped?.reason).toEqual(
+      failureOf(ServerOperationFailure, { code: "ISOLATION_CHECK_TIMED_OUT" })
+    );
     const refused = await owner.step("ISOLATION_PLACE", () =>
       refusalFrom(() => gate.place(verified))
     );
@@ -345,11 +356,13 @@ describe("IsolationGate", () => {
     const finished = owner.gate();
     const calledCheck = owner.signal();
     const checkEnded = owner.signal();
+    let stopped: AbortSignal | undefined;
     // 받은 중단 신호를 따르지 않고 늦게 끝나는 Docker.
     const slow: DockerEnvironment = {
       ...unresponsive,
-      async checkDaemon() {
+      async checkDaemon(signal) {
         asked++;
+        stopped = signal;
         calledCheck.fire();
         await finished.wait(neverAborted);
         checkEnded.fire();
@@ -384,6 +397,9 @@ describe("IsolationGate", () => {
         status: "not_ready",
         reason: "isolation_unavailable",
       }
+    );
+    expect(stopped?.reason).toEqual(
+      failureOf(ServerOperationFailure, { code: "ISOLATION_GATE_CLOSED" })
     );
     finished.open();
     await owner.wait(checkEnded.arrived, "ISOLATION_DAEMON_CHECK_ENDED");

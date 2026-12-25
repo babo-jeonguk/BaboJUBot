@@ -41,6 +41,7 @@ import type { RunRequestAssembler } from "./run-request.ts";
 import { RerunLoops } from "./rerun-loop.ts";
 import { issueRunToken } from "./run-token.ts";
 import type { IntentSettler } from "./tools.ts";
+import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { WorkspaceIdentityError } from "./workspace.ts";
 
 const failed = (error: string): RunResult => ({
@@ -447,7 +448,11 @@ export class RunDispatcher {
           token,
           progress
         );
-        if (!adapter) throw new Error("provider connection is missing");
+        if (!adapter)
+          throw new ServerOperationFailure(
+            "PROVIDER_CONNECTION_MISSING",
+            "provider connection is missing"
+          );
         await this.#afterCommit(await resolveAgentRecovery(this.#db, run));
         if (signal.aborted) return { kind: "run_finished" };
         return { kind: "ok", request };
