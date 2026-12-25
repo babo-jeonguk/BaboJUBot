@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./failure": "./src/failure.ts"
+    "./failure": "./src/failure.ts",
+    "./diagnostic": "./src/diagnostic.ts"
   },
   "scripts": {
     "test": "vitest run",
