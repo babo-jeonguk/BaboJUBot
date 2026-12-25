@@ -9,7 +9,7 @@ import {
   type PeerMessage,
 } from "./json-rpc-connection.ts";
 import { defaultTimeouts } from "./codex.ts";
-import { testFolders } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { awaitedLater, lifelineHolder } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
@@ -322,8 +322,9 @@ describe("a Codex app-server connection", () => {
   );
 
   // Windows cannot find the children of a program that has already ended, so they are only stopped with the whole tree on cancel.
-  it.skipIf(process.platform === "win32")(
+  it(
     "fails waiting requests when the program dies even if a child it left behind keeps its output open, and keeps its last answer",
+    needs("posix-tree-cleanup"),
     async () => {
       const lifelines = await acquireLifelines(owner);
       const root = await owner.within(

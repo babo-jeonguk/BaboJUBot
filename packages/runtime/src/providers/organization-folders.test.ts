@@ -254,9 +254,6 @@ async function setup() {
 const inside = (folder: string, file: string | undefined) =>
   file !== undefined && file !== "" && folderHolds(folder, file);
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행). 중계의 파일 소켓·폴더 자리 확인은 Linux·macOS에서 본다.
-const noIsolation = process.platform === "win32";
-
 async function missingAt(read: () => Promise<unknown>) {
   return read().then(
     () => undefined,
@@ -308,8 +305,9 @@ describe.each(connections)(
       });
     });
 
-    it.skipIf(noIsolation)(
+    it(
       "puts only that organization's product folder into its container, never the connection folder",
+      needs("docker-isolation"),
       async () => {
         const env = await setup();
         const provider = containerProvider({
@@ -350,8 +348,9 @@ describe.each(connections)(
       }
     );
 
-    it.skipIf(noIsolation)(
+    it(
       "passes the variables named for the connection to its program on this machine but never into a container",
+      needs("docker-isolation"),
       async () => {
         folders.restore(() => {
           vi.unstubAllEnvs();
@@ -661,8 +660,9 @@ describe("OpenCode", () => {
     ).toEqual([own]);
   });
 
-  it.skipIf(noIsolation)(
+  it(
     "still runs in a container when the connection's login cannot be read on this machine",
+    needs("docker-isolation"),
     async () => {
       const env = await setup();
       // 컨테이너 안 프로그램은 있지만 이 컴퓨터에는 그 프로그램이 없다. 로그인 옮기기는 건너뛰고 실행은 그대로 한다(무료 모델은 로그인 없이 돈다).

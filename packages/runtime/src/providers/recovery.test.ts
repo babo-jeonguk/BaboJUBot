@@ -713,8 +713,9 @@ it.each(platforms)(
   }
 );
 
-it.skipIf(process.platform === "win32")(
+it(
   "keeps the record when programs with the run marker could not be looked up",
+  needs("posix-tree-cleanup"),
   async () => {
     const warn = ownedSpy(folders, () =>
       vi.spyOn(console, "warn")
@@ -773,8 +774,9 @@ it.each([
 });
 
 // 지원하는 예전 형식: /proc가 없는 시스템의 기록에는 시작 시각·부팅 식별자가 없을 수 있고, 표식이 없는 기록도 읽는다.
-it.skipIf(process.platform === "win32")(
+it(
   "still recovers the record shapes it has written before",
+  needs("posix-tree-cleanup"),
   async () => {
     // 시작 시각은 지금 시각으로 둔다(위 시험과 같은 까닭).
     for (const fields of [{}, { started: Date.now() }]) {
@@ -803,8 +805,9 @@ it.skipIf(process.platform === "win32")(
   }
 );
 
-it.skipIf(process.platform === "win32")(
+it(
   "reads a complete record with the fields it does not use",
+  needs("posix-tree-cleanup"),
   async () => {
     const { root, directory } = await records();
     const finished = await finishedPid();

@@ -7,7 +7,7 @@ import {
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
 import { lifelineHolder } from "@babojubot/process/test-cleanup";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
 import { runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
@@ -120,10 +120,10 @@ describe("stopping a tree", () => {
     ]);
   });
 
-  // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
   // 끄기를 확인하지 못한 docker 클라이언트는 아직 컨테이너를 만들 수 있어, 그 컨테이너는 지우지 않고 다음 서버 시작에 맡긴다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "keeps the container of an attempt whose docker client it could not confirm stopped",
+    needs("docker-isolation"),
     async () => {
       const error = ownedSpy(folders, () => vi.spyOn(console, "error"));
       error.mockImplementation(() => {});

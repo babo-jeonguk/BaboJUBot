@@ -86,7 +86,6 @@ vi.mock("node:child_process", async (original) => {
   return { ...real, spawn };
 });
 
-const windows = process.platform === "win32";
 const launchModule = JSON.stringify(
   pathToFileURL(path.join(import.meta.dirname, "launch.ts")).href
 );
@@ -364,8 +363,9 @@ describe("launchTree", () => {
   });
 
   // 서버가 죽으면 서버 쪽 정리는 돌지 못한다. 트리 밖으로 나가 이 실행 시도의 표식만 지닌 프로그램도 감독 실행기가 표식으로 찾아 끈다.
-  it.skipIf(windows)(
+  it(
     "stops what carries the run's marker outside the tree when the process that launched it is killed",
+    needs("posix-tree-cleanup"),
     async () => {
       const leader = unique("leader");
       const outside = unique("outside");
@@ -423,24 +423,30 @@ describe("launchTree", () => {
   );
 
   // 실행기 자신은 표식을 지니지 않는다: 그래야 표식 정리가 트리를 끄는 중인 실행기에 신호를 보내지 않는다. Windows는 표식 정리가 없다.
-  it.skipIf(windows)("keeps the run's marker off its supervisor", async () => {
-    const leader = unique("leader");
-    const pidFile = path.join(dataDir, `${leader}.pid`);
-    const tree = launch(
-      `process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); ${lifelines.hold(leader)} ${keep}`
-    );
-    await lifelines.connected(leader);
-    const marked = (pid: number) => carriesLease(pid, tree.lease);
-    expect(
-      marked(
-        reportedPid(
-          await owner.step("LAUNCH_PID_READ", () => readFile(pidFile, "utf8")),
-          `the pid file of ${leader}`
+  it(
+    "keeps the run's marker off its supervisor",
+    needs("posix-tree-cleanup"),
+    async () => {
+      const leader = unique("leader");
+      const pidFile = path.join(dataDir, `${leader}.pid`);
+      const tree = launch(
+        `process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); ${lifelines.hold(leader)} ${keep}`
+      );
+      await lifelines.connected(leader);
+      const marked = (pid: number) => carriesLease(pid, tree.lease);
+      expect(
+        marked(
+          reportedPid(
+            await owner.step("LAUNCH_PID_READ", () =>
+              readFile(pidFile, "utf8")
+            ),
+            `the pid file of ${leader}`
+          )
         )
-      )
-    ).toBe(true);
-    expect(marked(tree.pid!)).toBe(false);
-  });
+      ).toBe(true);
+      expect(marked(tree.pid!)).toBe(false);
+    }
+  );
 
   // 실행기는 물려준 표준 입력·출력·오류의 자기 사본을 쥐지 않으므로 프로그램이 끝나면 실행기가 살아 있어도 출력이 닫힌다. 닫힘을 시간으로 기다리지 않는다.
   it("closes the output when the program ends, while its supervisor still runs", async () => {

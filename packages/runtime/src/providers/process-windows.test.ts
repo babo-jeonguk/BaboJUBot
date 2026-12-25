@@ -21,7 +21,7 @@ import {
   lineMatching,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 import { runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
@@ -54,7 +54,6 @@ declare module "@babojubot/process/test-support" {
 }
 
 // Windows에는 프로세스 그룹이 없어, 실행 시도의 프로그램이 남긴 프로그램을 감독 실행기의 묶음(Job Object)이 끄는지를 본다.
-const windows = process.platform === "win32";
 const owner = testFolders({ tier: "process" });
 const providers = providerOwnership(owner);
 const {
@@ -210,7 +209,7 @@ const leaveChild = (
   };
 };
 
-describe.runIf(windows)("startProcess on Windows", () => {
+describe("startProcess on Windows", needs("windows-job"), () => {
   it("stops a child that holds the output after the program ends, and keeps the last output and exit code", async () => {
     const { lifelines, descendants, unique } = await observedScene();
     await prepareSupervisorForTest();

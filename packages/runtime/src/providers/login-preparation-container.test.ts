@@ -17,7 +17,7 @@ import {
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { callArming } from "@babojubot/process/call-arming";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
 import { insideFolder, stageTierMs } from "@babojubot/process/test-support";
 import { providerOwnership } from "./test-folders.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
@@ -269,12 +269,10 @@ async function relayedSetup(connection: (typeof connections)[number]) {
  */
 const runCalls = callArming<{ test: string }>();
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
-const noIsolation = process.platform === "win32";
-
 describe.each(connections)("$name", (connection) => {
-  it.skipIf(noIsolation)(
+  it(
     "does not start the container when cancelled while the run's own login file is being written, takes the grant back and deletes the run's folder",
+    needs("docker-isolation"),
     async () => {
       const env = await relayedSetup(connection);
       const a = crypto.randomUUID();
@@ -341,8 +339,9 @@ describe.each(connections)("$name", (connection) => {
     }
   );
 
-  it.skipIf(noIsolation)(
+  it(
     "runs an isolated attempt in the organization's product folder on a machine that cannot create links, with no connection folder, login folder or login in any mount",
+    needs("docker-isolation"),
     async () => {
       const env = await isolatedSetup(connection);
       const refuse = { in: env.folder, code: "EPERM", refused: [] as string[] };
