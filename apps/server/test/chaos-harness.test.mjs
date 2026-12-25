@@ -1348,7 +1348,6 @@ describe("chaos harness on a fake connection", () => {
     },
   });
 
-  // 판정 창(`ms`)이 지나면 제품이 지켜야 할 일은 실패, 전제는 미실행이다. 장면 둘을 한 시험에서 차례로 돌리면 러너가 두 장면 몫이라 나눈다.
   it("keeps the status and none of the text of an answer that is not JSON", async () => {
     const listener = await acquireListener(
       owner,
@@ -1415,6 +1414,7 @@ describe("chaos harness on a fake connection", () => {
     expect(JSON.stringify(summary)).not.toContain("PRIVATE");
   });
 
+  // 판정 창(`ms`)이 지나면 제품이 지켜야 할 일은 실패, 전제는 미실행이다. 장면 둘을 한 시험에서 차례로 돌리면 러너가 두 장면 몫이라 나눈다.
   it("reports a product invariant that times out as failed", async () => {
     const { summary } = await ranChaos({
       launch: { ...launchAll, scenes: ["a"] },
