@@ -9,11 +9,14 @@ import {
   failureCode,
   failureMessage,
   hasErrorCode,
+  invariantBroken,
+  InvariantBroken,
   isDisconnect,
   orIfMissing,
   orIfProbeFailed,
   orIfUnreadable,
   settled,
+  unreachable,
 } from "./failure.ts";
 
 const coded = (code: string) =>
@@ -402,5 +405,40 @@ describe("attemptAll", () => {
     await expect(
       attemptAll([() => Promise.reject(only), () => undefined], "x")
     ).rejects.toBe(only);
+  });
+});
+
+describe("invariantBroken and unreachable", () => {
+  const thrownBy = (work: () => unknown): unknown => {
+    try {
+      return work();
+    } catch (error) {
+      return error;
+    }
+  };
+  const read = (state: "known") => {
+    switch (state) {
+      case "known":
+        return "read";
+      default:
+        return unreachable(state, "an unhandled state");
+    }
+  };
+
+  it("throw one kind of failure that is told apart by its code", () => {
+    expect(read("known")).toBe("read");
+    for (const thrown of [
+      thrownBy(() => invariantBroken("the row changed under the lock")),
+      thrownBy(() => read(JSON.parse('"later"'))),
+    ]) {
+      expect(thrown).toBeInstanceOf(InvariantBroken);
+      expect(failureCode(thrown)).toBe("INVARIANT_BROKEN");
+    }
+  });
+
+  it("leaves the unhandled value out of the text", () => {
+    expect(
+      failureMessage(thrownBy(() => read(JSON.parse('"from-outside"'))))
+    ).toBe("an unhandled state");
   });
 });
