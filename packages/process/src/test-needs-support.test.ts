@@ -243,6 +243,13 @@ const performed = {
     );
     return refused === "EACCES";
   },
+  // Windows의 Node는 번호 0~2를 닫지 않고 닫았다고 답한다(libuv `fs__close`).
+  "closing-standard-input": async () => {
+    const end = await node(
+      `const fs = require("node:fs"); fs.closeSync(0); try { fs.fstatSync(0); console.log("open"); } catch (error) { console.log(error.code); }`
+    );
+    return end !== "absent" && end.stdout.trim() === "EBADF";
+  },
   "quotes-in-file-names": async () => {
     const root = await folder();
     const name = 'a"b\tc\nd';

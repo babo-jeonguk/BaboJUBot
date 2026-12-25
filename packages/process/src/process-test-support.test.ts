@@ -142,14 +142,15 @@ async function endProgram(child: ChildProcess, deadline: StageDeadline) {
 
 // 준비 줄 없이 끝난 프로그램을 전체 시한까지 기다리지 않는다. 출력을 물려받은 자손이 남으면 출력 끝 상한(여기서는 500ms)에서 끝을 확인하지 못했다고 실패한다.
 it("fails soon after the program exits without its ready line, even while a descendant holds its output", async () => {
-  // 자손 번호는 오류 출력으로 받아, 시험이 끝나면 끄고 끝날 때까지 기다린다.
+  // 자손 번호는 오류 출력으로 받아, 시험이 끝나면 끄고 끝날 때까지 기다린다. Windows의 Node는 `detached`가 아닌 자식을 자기 job에 넣어
+  // 함께 끝내므로, 세 OS에서 자손이 남도록 떼어 띄운다.
   const { child } = owner.acquire(
     () => {
       const child = spawn(
         process.execPath,
         [
           "-e",
-          `const d = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "ignore"] }); d.unref(); process.stderr.write(d.pid + "\\n");`,
+          `const d = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: ["ignore", "inherit", "ignore"] }); d.unref(); process.stderr.write(d.pid + "\\n");`,
         ],
         { stdio: ["ignore", "pipe", "pipe"] }
       );

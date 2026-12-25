@@ -574,79 +574,86 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
   );
 
   // 옮긴 자리 표시를 다시 확인하는 사이 원래 이름에 다른 파일이 저장돼 되돌리지 못하면 옮긴 이름에 남긴다.
-  it("records where it kept an unconfirmed file relative to the organization folder, so it can be found after the folder is let go", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-    const root = await folders.within(
-      folders.make("babojubot-file-login-"),
-      "FILE_LOGIN_FOLDER"
-    );
-    let hostRun = false;
-    const login = fileLogin(root, "nested", {
-      ...nested,
-      isStandIn: async (file) => {
-        // 옮긴 이름의 확인: 그 사이 원래 이름에 다른 파일이 저장되고, 옮긴 것은 자리 표시가 아니라고 답한다.
-        if (hostRun && file.endsWith(".removing")) {
-          await writeFile(path.join(path.dirname(file), "token"), "agent file");
-          return false;
-        }
-        return nested.isStandIn(file);
-      },
-    });
-    const original = path.join(root, "providers", "nested", "login", "token");
-    await folders.step("FILE_LOGIN_FS", async () => {
-      await mkdir(path.dirname(original), { recursive: true });
-      await writeFile(original, "REAL LOGIN");
-    });
-    const isolated = await folders.step("FILE_LOGIN_PREPARE", () =>
-      login.prepare(organizationId, true)
-    );
-    if (isolated.refusal !== undefined || !isolated.attemptLogin)
-      throw new Error(`no isolated login: ${isolated.refusal}`);
-    const attempt = await folders.within(
-      folders.make("babojubot-attempt-"),
-      "FILE_LOGIN_FOLDER"
-    );
-    await folders.step("FILE_LOGIN_PLACE", () =>
-      isolated.attemptLogin!(attemptAt(attempt), "grant")
-    );
-
-    hostRun = true;
-    warned.mockClear().mockImplementation(() => {});
-    await folders.step("FILE_LOGIN_PREPARE", () =>
-      login.prepare(organizationId, false)
-    );
-    const keptLines = loggedDiagnostics(warned.mock.calls);
-    expect(keptLines).toEqual([
-      {
-        event: "login.stand-in-replacement-kept",
-        fields: {
-          provider: "Nested",
-          keptAs: expect.any(String),
+  it(
+    "records where it kept an unconfirmed file relative to the organization folder, so it can be found after the folder is let go",
+    needs(fileLinks()),
+    async () => {
+      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const root = await folders.within(
+        folders.make("babojubot-file-login-"),
+        "FILE_LOGIN_FOLDER"
+      );
+      let hostRun = false;
+      const login = fileLogin(root, "nested", {
+        ...nested,
+        isStandIn: async (file) => {
+          // 옮긴 이름의 확인: 그 사이 원래 이름에 다른 파일이 저장되고, 옮긴 것은 자리 표시가 아니라고 답한다.
+          if (hostRun && file.endsWith(".removing")) {
+            await writeFile(
+              path.join(path.dirname(file), "token"),
+              "agent file"
+            );
+            return false;
+          }
+          return nested.isStandIn(file);
         },
-      },
-      {
-        event: "login.organization-login-set-aside",
-        fields: { provider: "Nested" },
-      },
-    ]);
-    const kept = String(keptLines[0]?.fields?.keptAs);
-    expect(path.dirname(kept)).toBe(path.join(".gemini", "antigravity-cli"));
-    expect(path.basename(kept)).toMatch(
-      /^\.token\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.removing$/
-    );
-    const organizationFolder = path.join(
-      root,
-      "providers",
-      "nested",
-      "organizations",
-      organizationId
-    );
-    expect(
-      await folders.step("FILE_LOGIN_FS", () =>
-        readFile(path.join(organizationFolder, kept), "utf8")
-      )
-    ).toBe(JSON.stringify({ token: "" }));
-  });
+      });
+      const original = path.join(root, "providers", "nested", "login", "token");
+      await folders.step("FILE_LOGIN_FS", async () => {
+        await mkdir(path.dirname(original), { recursive: true });
+        await writeFile(original, "REAL LOGIN");
+      });
+      const isolated = await folders.step("FILE_LOGIN_PREPARE", () =>
+        login.prepare(organizationId, true)
+      );
+      if (isolated.refusal !== undefined || !isolated.attemptLogin)
+        throw new Error(`no isolated login: ${isolated.refusal}`);
+      const attempt = await folders.within(
+        folders.make("babojubot-attempt-"),
+        "FILE_LOGIN_FOLDER"
+      );
+      await folders.step("FILE_LOGIN_PLACE", () =>
+        isolated.attemptLogin!(attemptAt(attempt), "grant")
+      );
+
+      hostRun = true;
+      warned.mockClear().mockImplementation(() => {});
+      await folders.step("FILE_LOGIN_PREPARE", () =>
+        login.prepare(organizationId, false)
+      );
+      const keptLines = loggedDiagnostics(warned.mock.calls);
+      expect(keptLines).toEqual([
+        {
+          event: "login.stand-in-replacement-kept",
+          fields: {
+            provider: "Nested",
+            keptAs: expect.any(String),
+          },
+        },
+        {
+          event: "login.organization-login-set-aside",
+          fields: { provider: "Nested" },
+        },
+      ]);
+      const kept = String(keptLines[0]?.fields?.keptAs);
+      expect(path.dirname(kept)).toBe(path.join(".gemini", "antigravity-cli"));
+      expect(path.basename(kept)).toMatch(
+        /^\.token\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.removing$/
+      );
+      const organizationFolder = path.join(
+        root,
+        "providers",
+        "nested",
+        "organizations",
+        organizationId
+      );
+      expect(
+        await folders.step("FILE_LOGIN_FS", () =>
+          readFile(path.join(organizationFolder, kept), "utf8")
+        )
+      ).toBe(JSON.stringify({ token: "" }));
+    }
+  );
 
   it("leaves no temporary file in the organization folder when writing the stand-in fails", async () => {
     const root = await folders.within(

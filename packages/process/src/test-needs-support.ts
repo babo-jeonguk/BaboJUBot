@@ -58,6 +58,10 @@ const osBehaviours = {
     what: "실행 권한이 없는 파일을 띄우지 않는 것",
     missingOn: ["windows"],
   },
+  "closing-standard-input": {
+    what: "프로그램이 자기 표준 입력을 닫는 것",
+    missingOn: ["windows"],
+  },
   "quotes-in-file-names": {
     what: "따옴표와 탭·줄바꿈이 든 파일 이름",
     missingOn: ["windows"],
