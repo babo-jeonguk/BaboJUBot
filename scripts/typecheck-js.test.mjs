@@ -5,6 +5,7 @@ import {
   globSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -233,6 +234,36 @@ ownedTest(
         diagnostic.code,
       ]),
       [["caller.mjs", 2554]]
+    );
+  }
+);
+
+ownedTest(
+  "a listed JS file that is not there fails with the compiler's own diagnostic",
+  "quick",
+  async (owner) => {
+    const folder = await owner.within(
+      owner.make("typecheck-js-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    git(folder, "init", "-q");
+    writeFileSync(
+      path.join(folder, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: { checkJs: true, noEmit: true, types: [] },
+        files: ["never.mjs", "deleted.mjs", "here.mjs"],
+      })
+    );
+    for (const name of ["deleted.mjs", "here.mjs"])
+      writeFileSync(path.join(folder, name), "export const a = 1;\n");
+    git(folder, "add", ".");
+    rmSync(path.join(folder, "deleted.mjs"));
+    assert.deepEqual(
+      diagnosticsOf(folder).map(({ file, diagnostics }) => [
+        file,
+        diagnostics.map(({ code }) => code),
+      ]),
+      [["tsconfig.json", [6053, 6053]]]
     );
   }
 );
