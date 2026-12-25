@@ -866,6 +866,61 @@ const noBareError = {
   },
 };
 
+/** 실패 class는 간접으로 물려받은 것까지 자기 이름을 가진다: 없으면 `failureCode`와 로그가 부모의 이름을 낸다. */
+const namedFailure = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description: "every failure class carries its own name as a literal",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      unnamed:
+        '실패 class에 자기 이름이 없습니다. `failureCode`와 로그가 부모의 이름("Error" 등)을 내어 글로만 구별됩니다. class에 이름을 붙이고 같은 글자를 필드로 두세요: `override readonly name = "그 class 이름"`. 부모의 `name`이 글자 형이라 바꿀 수 없으면 부모의 필드에 `: string`을 붙입니다.',
+    },
+  },
+  create(context) {
+    const services = context.sourceCode.parserServices;
+    if (!services?.program)
+      throw new Error(
+        "product/named-failure needs type information (parserOptions.projectService)"
+      );
+    const { program } = services;
+    const checker = program.getTypeChecker();
+    const builtInError = (type) =>
+      type.symbol?.name === "Error" &&
+      (type.symbol.declarations ?? []).some((declaration) =>
+        program.isSourceFileDefaultLibrary(declaration.getSourceFile())
+      );
+    /** 부모의 형을 모르면(any) 실패일 수 있다고 본다. */
+    const failure = (type) =>
+      (type.flags & ts.TypeFlags.Any) !== 0 ||
+      builtInError(type) ||
+      (type.isIntersection()
+        ? type.types
+        : (checker.getBaseTypes(type.target ?? type) ?? [])
+      ).some(failure);
+    const ownName = (node) =>
+      node.body.body.some(
+        (member) =>
+          member.type === "PropertyDefinition" &&
+          !member.static &&
+          keyName(member) === "name" &&
+          member.value?.type === "Literal" &&
+          member.value.value === node.id?.name
+      );
+    const check = (node) => {
+      if (!node.superClass || ownName(node)) return;
+      const { symbol } = services.esTreeNodeToTSNodeMap.get(node);
+      if (failure(checker.getDeclaredTypeOfSymbol(symbol)))
+        context.report({ node: node.id ?? node, messageId: "unnamed" });
+    };
+    return { ClassDeclaration: check, ClassExpression: check };
+  },
+};
+
 const crossSpawn = "cross-spawn";
 const launchAlternatives =
   "오래 도는 자식은 공용 실행으로 띄우세요: launchTree(@babojubot/process, 그 패키지 안은 launch.ts)가 띄우면서 그 트리를 끄는 stop()을 함께 돌려줍니다(Linux·macOS는 프로세스 그룹과 표식, Windows는 묶음). 끝까지 돌릴 짧은 명령은 runTree가 상한·취소에서 트리를 끄고 확인합니다. 결과를 기다려도 되는 짧은 명령은 timeout을 둔 동기 실행(execFileSync·spawnSync)을 씁니다. 트리를 끄면 안 되는 실행(그 자체가 데몬을 띄움)만 eslint.config.js의 launchOwners에 이유와 함께 올립니다.";
@@ -3300,6 +3355,7 @@ export default {
     "no-failure-collecting": noFailureCollecting,
     "no-number-signal": noNumberSignal,
     "no-bare-error": noBareError,
+    "named-failure": namedFailure,
     "no-check-then-reopen": noCheckThenReopen,
     "no-own-untrusted-open": noOwnUntrustedOpen,
     "nul-free-file-shape": nulFreeFileShape,

@@ -1622,6 +1622,52 @@ test("product code makes no built-in error itself, whatever name it reaches it b
   assert.deepEqual(wrong, []);
 });
 
+const failureNameRules = ["product/named-failure"];
+
+test("product code gives every failure class its own name, however it inherits", async () => {
+  const named = `class Gone extends Error {\n  override readonly name: string = "Gone";\n}\n`;
+  const unnamed = {
+    "no name": `export class Gone extends Error {}\n`,
+    "a code and no name": `export class Gone extends Error {\n  readonly code = "GONE";\n}\n`,
+    "another class's name": `export class Gone extends Error {\n  override readonly name = "AbortError";\n}\n`,
+    "a name set in the constructor": `export class Gone extends Error {\n  constructor() {\n    super("gone");\n    this.name = "Gone";\n  }\n}\n`,
+    "a computed name": `const own = "Gone";\nexport class Gone extends Error {\n  override readonly name = own;\n}\n`,
+    "a declared name without a value": `export class Gone extends Error {\n  declare readonly name: "Gone";\n}\n`,
+    "a static name": `export class Gone extends Error {\n  static override readonly name = "Gone";\n}\n`,
+    "the parent's name": `${named}export class Left extends Gone {}\n`,
+    "another built-in failure": `export class Gone extends TypeError {}\n`,
+    "a generic parent": `class Base<T> extends Error {\n  override readonly name: string = "Base";\n  readonly value?: T;\n}\nexport class Gone extends Base<number> {}\n`,
+    "a parent in another package": `import { InvariantBroken } from "@babojubot/contracts";\nexport class Gone extends InvariantBroken {}\n`,
+    "a parent under another name": `const Base = Error;\nexport class Gone extends Base {}\n`,
+    "a parent the types do not know": `declare const Base: any;\nexport class Gone extends Base {}\n`,
+    "an anonymous class": `export const Gone = class extends Error {};\n`,
+    "an anonymous class with a name": `export const Gone = class extends Error {\n  override readonly name = "Gone";\n};\n`,
+    "an anonymous class thrown in place": `throw new (class extends Error {})("x");\n`,
+    "a class expression": `export const Left = class Gone extends Error {};\n`,
+  };
+  const wrong = [];
+  const check = async (code, place, expected, what) => {
+    const found = await idsOf(code, place, failureNameRules);
+    if (!isDeepStrictEqual(found, expected))
+      wrong.push(`${place}: ${what} (${JSON.stringify(found)})`);
+  };
+  const report = [diagnostic("product/named-failure", "unnamed")];
+  for (const place of productPlaces)
+    for (const [what, code] of Object.entries(unnamed))
+      await check(code, place, report, what);
+  const kept = {
+    "its own name": `export ${named}`,
+    "its own name under a named parent": `${named}export class Left extends Gone {\n  override readonly name = "Left";\n}\n`,
+    "a named class expression": `export const make = () => class Gone extends Error {\n  override readonly name = "Gone";\n};\n`,
+    "a class that is not a failure": `class Base {}\nexport class Gone extends Base {}\nexport class Files extends Map<string, string> {}\nexport class Alone {}\n`,
+  };
+  for (const [what, code] of Object.entries(kept))
+    await check(code, "packages/db/src/approvals.ts", [], what);
+  for (const place of testPlaces)
+    await check(unnamed["no name"], place, [], "a failure class in a test");
+  assert.deepEqual(wrong, []);
+});
+
 test("product code may define failures of its own and gather them", async () => {
   const kept = {
     "a class of its own": `export class Gone extends Error {\n  override readonly name = "Gone";\n  readonly code = "GONE";\n  constructor() {\n    super("gone");\n  }\n}\nthrow new Gone();\n`,
