@@ -332,7 +332,7 @@ impl Leader {
                 if Instant::now() >= deadline {
                     return Err(Cause::ProgramNotEnded);
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                attempt::pause(deadline);
             }
         }
         let mut status = 0;
@@ -653,7 +653,7 @@ fn settle(
                 failures: failures.into_vec(),
             });
         }
-        std::thread::sleep(protocol::POLL);
+        attempt::pause(until);
     }
 }
 

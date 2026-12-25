@@ -240,7 +240,7 @@ const quietWarnings = () =>
   ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
     () => {}
   );
-/** 다른 부팅에서 남은 것은 이미 없어, 그 기록은 아무것도 묻지 않고 지워진다. */
+/** 다른 부팅에서 남은 것은 이미 없다. 이 부팅을 아는 체제에서는 그 기록을 아무것도 묻지 않고 지운다(`askedOf`). */
 async function writeEndedRecord(directory: string) {
   const value = crypto.randomUUID();
   await writeJson(path.join(directory, `${value}.json`), {
@@ -251,6 +251,10 @@ async function writeEndedRecord(directory: string) {
   });
   return value;
 }
+/** `writeEndedRecord`의 기록 때문에 실행기에 청하는 정리. 부팅을 모르는 체제(Windows)는 다른 부팅의 것임을 알 수 없어 한 번 묻는다. */
+const askedOf = (ended: string) =>
+  supervisorBoot() === undefined ? [ended] : [];
+const askedLeases = () => lease.requests.map((request) => request.lease);
 const kept = (record: string, cause: string) => ({
   event: "recovery.record-kept",
   fields: { provider: "claude", record },
@@ -539,8 +543,9 @@ it("recovers every connection folder, including named ones", async () => {
   );
   const directory = path.join(root, "providers/claude-work/processes");
   await makeDir(directory);
-  await writeEndedRecord(directory);
+  const ended = await writeEndedRecord(directory);
   await recover(root);
+  expect(askedLeases()).toEqual(askedOf(ended));
   expect(await list(directory)).toEqual([]);
 });
 
@@ -745,9 +750,7 @@ it.each<[string, (record: Record<string, unknown>) => string]>([
   );
   const whole = await writeEndedRecord(directory);
   await recover(root);
-  // 부팅 식별자가 없는 체제(Windows)는 온전한 기록의 실행을 실행기에 묻는다.
-  const asked = lease.requests.map((request) => request.lease);
-  expect(asked.filter((each) => each !== whole)).toEqual([]);
+  expect(askedLeases()).toEqual(askedOf(whole));
   expect(await list(directory)).toEqual([name]);
   expect(loggedDiagnostics(warned.mock.calls)).toEqual([
     kept(name, "RECORD_UNREADABLE"),
@@ -852,10 +855,12 @@ describe("what recovery could not settle", () => {
       await remove(unread);
       const directory = path.join(unread, ...inside);
       await makeDir(directory);
-      await writeEndedRecord(directory);
+      const ended = await writeEndedRecord(directory);
       const broken = path.join(directory, "123.json");
       await write(broken, "{");
+      lease.requests = [];
       await recheck();
+      expect(askedLeases()).toEqual(askedOf(ended));
       expect(recordNotices(root)).toEqual([
         {
           id: expect.any(String),
@@ -989,9 +994,7 @@ describe("what recovery could not settle", () => {
     recordProcess(home, reused);
     await recheck();
     expect(mine()).toEqual([]);
-    expect(lease.requests.map((request) => request.lease)).toEqual(
-      runs.map((run) => run.lease)
-    );
+    expect(askedLeases()).toEqual(runs.map((run) => run.lease));
     expect(await list(directory)).toEqual([`${reused.lease}.json`]);
   });
 

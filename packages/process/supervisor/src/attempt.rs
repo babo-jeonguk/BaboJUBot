@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 pub fn all_of<F>(results: impl IntoIterator<Item = Result<(), F>>) -> Result<(), Vec<F>> {
@@ -46,6 +46,13 @@ pub enum Left<L, F> {
     Unknown(F),
 }
 
+/// Sleeps before the next look, but never past `until`. Gives how long it slept.
+pub fn pause(until: Instant) -> Duration {
+    let rest = crate::protocol::POLL.min(until.saturating_duration_since(Instant::now()));
+    std::thread::sleep(rest);
+    rest
+}
+
 /// A failed look is tried again until then: it tells nothing about whether the tree ended. It stays among the failures.
 /// `look` gives `None` when nothing is left.
 pub fn wait_until_empty<L, F: Clone + PartialEq>(
@@ -67,13 +74,14 @@ pub fn wait_until_empty<L, F: Clone + PartialEq>(
             return left;
         }
         failures.note(between());
-        std::thread::sleep(crate::protocol::POLL);
+        pause(until);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Failures, Left, wait_until_empty};
+    use super::{Failures, Left, pause, wait_until_empty};
+    use crate::protocol::POLL;
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
@@ -133,6 +141,28 @@ mod tests {
             &mut failures,
         );
         assert_eq!(left, Left::Unknown(TestFailure::CouldNotLook));
+    }
+
+    #[test]
+    fn work_that_used_up_the_time_is_followed_by_one_last_look_without_a_sleep() {
+        let until = Instant::now() + Duration::from_secs(1);
+        let looks = Cell::new(0);
+        let left = wait_until_empty(
+            until,
+            || {
+                looks.set(looks.get() + 1);
+                Ok::<_, TestFailure>(Some(()))
+            },
+            || {
+                std::thread::sleep(until.saturating_duration_since(Instant::now()));
+                Ok(())
+            },
+            &mut Failures::default(),
+        );
+        assert_eq!(left, Left::Some(()));
+        assert_eq!(looks.get(), 2);
+        assert_eq!(pause(until), Duration::ZERO);
+        assert_eq!(pause(Instant::now() + Duration::from_secs(60)), POLL);
     }
 
     #[test]

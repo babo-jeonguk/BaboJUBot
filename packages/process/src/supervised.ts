@@ -948,12 +948,7 @@ export function superviseTree(
         "warn",
         "process.tree-ended-after-failures",
         "a tree ended, but steps on the way to its end failed",
-        {
-          fields: {
-            failed: answer.failed.steps,
-            detail: answer.failed.detail,
-          },
-        }
+        { fields: { failed: answer.failed.steps } }
       );
   };
   const stopThroughSupervisor = async (graceMs: number) => {

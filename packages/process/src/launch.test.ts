@@ -842,11 +842,7 @@ describe("launchTree without a supervisor", () => {
       expect(diagnosticsIn(lines.slice(0, -1).join("\n"))).toEqual([
         {
           event: "process.tree-ended-after-failures",
-          fields: {
-            failed: ["SIGNAL_REFUSED", "LOOK_FAILED"],
-            detail:
-              "the program could not be signalled; the processes could not be listed",
-          },
+          fields: { failed: ["SIGNAL_REFUSED", "LOOK_FAILED"] },
         },
       ]);
     }

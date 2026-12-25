@@ -185,8 +185,8 @@ async function killServerAndExit(reason) {
     note(inspect(failure));
   }
   report({ code: "FOLDER_LEFT", folder: home });
-  // 비상 종료: 출력이 다 닿기를 기다리지 않는다(afterOutput을 쓰지 않는다). 멈춤 시한이 지나 자기 시한 + 유예 안에 끝나는 것을
-  // 지키는 자리라, 표준 출력을 아무도 읽지 않을 때 출력을 기다리면 그 시한을 넘긴다.
+  // 유예는 이 비상 정리가 시작되는 때다. 끝은 Postgres 멈춤과 트리 끄기의 제 상한이 정한다. 출력이 다 닿기는 기다리지 않는다
+  // (afterOutput을 쓰지 않는다): 표준 출력을 아무도 읽지 않으면 끝나지 않는다.
   process.exit(1);
 }
 
