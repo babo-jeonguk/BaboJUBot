@@ -402,7 +402,6 @@ it.skipIf(process.platform === "win32")(
   }
 );
 
-// 시작 시각을 남기기 전에 서버가 죽은 기록이라 우리 것인지 모른다.
 it.skipIf(process.platform === "win32")(
   "keeps the record of a group whose leader ended, when only its number says it is ours",
   async () => {
@@ -420,6 +419,7 @@ it.skipIf(process.platform === "win32")(
   }
 );
 
+// 시작 시각을 남기기 전에 서버가 죽은 기록이라 우리 것인지 모른다.
 it("keeps a record without a start and leaves the process alone", async () => {
   const warned = quietWarnings();
   const { root, directory } = await records();
