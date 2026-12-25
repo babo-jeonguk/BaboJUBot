@@ -76,6 +76,7 @@ import { providerDestinations } from "./destinations.ts";
 import { connectionFolders } from "./folders.ts";
 import { record } from "./record.ts";
 import { attemptFolder } from "./attempt-folder.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 const failure = (): RunResult => ({
   stopReason: "failed",
   error: "프로바이더 실행이 실패했습니다.",
@@ -781,7 +782,10 @@ export function createOpenCodeProvider(options: {
       await Promise.race([
         previous,
         new Promise<never>((_, reject) => {
-          onAbort = () => reject(new Error("Provider stopped"));
+          onAbort = () =>
+            reject(
+              new RuntimeFailure("START_QUEUE_ABORTED", "Provider stopped")
+            );
           if (signal.aborted) onAbort();
           else signal.addEventListener("abort", onAbort, { once: true });
         }),

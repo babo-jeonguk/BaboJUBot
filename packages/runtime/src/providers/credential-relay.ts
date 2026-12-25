@@ -19,6 +19,7 @@ import { inFolder, type Folder } from "@babojubot/files";
 import { relayIdentityHeaders } from "./relay.ts";
 import { passAnswer } from "./answer-flow.ts";
 import { recordGrantDrained } from "./users-ended.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 export type RelayInjection = {
   headers: Record<string, string>;
@@ -180,11 +181,7 @@ function echoGuard(secrets: readonly string[]): Transform {
     transform(chunk, _encoding, callback) {
       const buffer = Buffer.concat([held, chunk]);
       if (secretBytes.some((secret) => buffer.includes(secret))) {
-        callback(
-          Object.assign(new Error("credential echoed"), {
-            code: "credential_echoed",
-          })
-        );
+        callback(new RuntimeFailure("credential_echoed", "credential echoed"));
         return;
       }
       let keep = 0;
@@ -270,7 +267,13 @@ export function createCredentialRelay(options: {
     if (!state) return;
     grants.delete(token);
     state.release();
-    if (failure) state.failure.abort(new Error("credential relay failed"));
+    if (failure)
+      state.failure.abort(
+        new RuntimeFailure(
+          "CREDENTIAL_RELAY_REVOKED",
+          "credential relay failed"
+        )
+      );
     for (const request of state.inflight) request.destroy();
     state.inflight.clear();
     state.work.revoke();
@@ -313,7 +316,11 @@ export function createCredentialRelay(options: {
       return () => listeners.delete(listener);
     },
     grant({ signal, organizationId, runId }) {
-      if (failed) throw new Error("credential relay is not available");
+      if (failed)
+        throw new RuntimeFailure(
+          "CREDENTIAL_GRANT_REFUSED",
+          "credential relay is not available"
+        );
       // 거두지 못하고 만료된 권한을 정리한다.
       for (const [token, state] of grants)
         if (state.expiresAt <= now()) revoke(token, false);
@@ -409,7 +416,11 @@ export function createCredentialRelay(options: {
               credential!
             );
             secrets = injection.secrets.filter((secret) => secret.length > 0);
-            if (secrets.length === 0) throw new Error("no secret to inject");
+            if (secrets.length === 0)
+              throw new RuntimeFailure(
+                "CREDENTIAL_INJECTION_EMPTY",
+                "no secret to inject"
+              );
             headers = {
               ...keep(req.headers, dropped),
               ...injection.headers,

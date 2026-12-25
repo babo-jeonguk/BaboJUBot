@@ -7,6 +7,7 @@ import { createKiroProvider } from "./providers/kiro.ts";
 import { createGrokProvider } from "./providers/grok.ts";
 import { createCursorProvider } from "./providers/cursor.ts";
 import type { ContainerSettings } from "./providers/container.ts";
+import { RuntimeFailure } from "./providers/runtime-failure.ts";
 
 export * from "./scripted.ts";
 export * from "./providers.ts";
@@ -60,7 +61,11 @@ export function createConnection(
 ) {
   const [kind = "", account] = name.split(":");
   const create = kinds.get(kind);
-  if (!create) throw new Error(`Unknown provider connection: ${name}`);
+  if (!create)
+    throw new RuntimeFailure(
+      "UNKNOWN_PROVIDER_CONNECTION",
+      `Unknown provider connection: ${name}`
+    );
   const base = create({
     dataDir: options.dataDir,
     mode: options.mode,

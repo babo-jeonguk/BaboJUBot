@@ -19,10 +19,15 @@ export type LoginPlaceStage = "stand-in" | "run";
 
 export class LoginPlaceRefusal extends Error {
   override readonly name = "LoginPlaceRefusal";
-  readonly code = "LOGIN_PLACE_NOT_FOLDER";
+  readonly code: "LOGIN_PLACE_NOT_FOLDER" | "LOGIN_PLACE_GONE";
   readonly stage: LoginPlaceStage;
-  constructor(stage: LoginPlaceStage, message: string) {
+  constructor(
+    stage: LoginPlaceStage,
+    code: "LOGIN_PLACE_NOT_FOLDER" | "LOGIN_PLACE_GONE",
+    message: string
+  ) {
     super(message);
+    this.code = code;
     this.stage = stage;
   }
 }
@@ -91,12 +96,15 @@ export function fileLogin(
         case "reached":
           break;
         case "absent":
-          throw new Error(
+          throw new LoginPlaceRefusal(
+            "stand-in",
+            "LOGIN_PLACE_GONE",
             "the login place in the organization folder disappeared while it was prepared; the stand-in was not placed"
           );
         case "unverifiable":
           throw new LoginPlaceRefusal(
             "stand-in",
+            "LOGIN_PLACE_NOT_FOLDER",
             "the login place in the organization folder is not a folder; the stand-in was not placed"
           );
         default: {
@@ -201,12 +209,15 @@ export function fileLogin(
         case "reached":
           break;
         case "absent":
-          throw new Error(
+          throw new LoginPlaceRefusal(
+            "run",
+            "LOGIN_PLACE_GONE",
             "the login place in the organization folder disappeared while it was prepared; the run was not started"
           );
         case "unverifiable":
           throw new LoginPlaceRefusal(
             "run",
+            "LOGIN_PLACE_NOT_FOLDER",
             "the login place in the organization folder is not a folder; the run was not started"
           );
         default: {

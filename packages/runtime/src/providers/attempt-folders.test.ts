@@ -9,6 +9,7 @@ import { failureOf, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { attemptFolder } from "./attempt-folder.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import {
@@ -477,8 +478,9 @@ describe("an attempt whose programs were not confirmed ended", () => {
 // 얻은 뒤에 정리에 등록받으면 지우기가 시작된 뒤의 등록이 정리 밖에 남으므로, 실행 시도 폴더가 프로그램 띄우기와 자격 증명 사본 쓰기를 스스로 한다.
 describe("an attempt folder being removed", () => {
   const expectRemovingError = (reason: unknown) => {
-    expect(reason).toEqual(failureOf(Error));
-    expect(reason).toMatchObject({ code: "attempt_folder_removing" });
+    expect(reason).toEqual(
+      failureOf(RuntimeFailure, { code: "attempt_folder_removing" })
+    );
   };
   /** 끝을 확인한 프로그램 하나(지우기가 폴더를 통째로 지우는 길). */
   const endedProgram = () => ({

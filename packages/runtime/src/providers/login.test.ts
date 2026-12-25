@@ -9,10 +9,10 @@ import {
   type Acquiring,
   type Observation,
 } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
-import { runLogin } from "./login.ts";
+import { LoginInputCancelled, runLogin } from "./login.ts";
 import {
   commandFailure,
   probeEnvironment,
@@ -254,12 +254,10 @@ it("cancels on Ctrl-C without saving and restores the terminal", async () => {
   );
   await typeAfterPrompt({ done }, prompt, input, ["partial-secret", "\x03"]);
   const reason = await folders.rejection(done, "LOGIN_END");
-  expect(reason).toBeInstanceOf(DOMException);
-  const cancelled = reason as DOMException;
-  expect({ name: cancelled.name, code: cancelled.code }).toEqual({
-    name: "AbortError",
-    code: DOMException.ABORT_ERR,
-  });
+  expect(reason).toEqual(
+    failureOf(LoginInputCancelled, { code: "LOGIN_INPUT_CANCELLED" })
+  );
+  expect((reason as LoginInputCancelled).name).toBe("AbortError");
   expect(text()).not.toContain("partial-secret");
   expect(modes).toContain(true);
   expect(input.isRaw).toBe(false);

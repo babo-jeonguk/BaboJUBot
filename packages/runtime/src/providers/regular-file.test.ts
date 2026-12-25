@@ -6,9 +6,10 @@ import path from "node:path";
 import { armSwap } from "@babojubot/process/fs-swap";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readRegularFile } from "./regular-file.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -119,11 +120,7 @@ describe("reading a file only if it is a regular file", () => {
     };
     swap.failing = failing;
     const changed = await refusedRead(file);
-    expect(changed).toBeInstanceOf(Error);
-    expect((changed as Error).constructor).toBe(Error);
-    expect({ code: (changed as { code?: unknown }).code }).toEqual({
-      code: "changed",
-    });
+    expect(changed).toEqual(failureOf(RuntimeFailure, { code: "changed" }));
     expect(failing.failedAt).toEqual([file]);
   });
 

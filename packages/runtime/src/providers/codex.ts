@@ -68,6 +68,7 @@ import {
   startIn,
   type AttemptFolder,
 } from "./attempt-folder.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 export type CodexOptions = {
   dataDir: string;
@@ -92,7 +93,7 @@ export const codexRelayProfile: RelayProfile = {
     const tokens = record(login.tokens);
     const access = tokens.access_token;
     if (typeof access !== "string" || !access)
-      throw new Error("no access token");
+      throw new RuntimeFailure("LOGIN_TOKEN_MISSING", "no access token");
     let account =
       typeof tokens.account_id === "string" && tokens.account_id
         ? tokens.account_id
@@ -113,7 +114,8 @@ export const codexRelayProfile: RelayProfile = {
       )
         account = auth.chatgpt_account_id;
     }
-    if (!account) throw new Error("no account id");
+    if (!account)
+      throw new RuntimeFailure("LOGIN_ACCOUNT_MISSING", "no account id");
     return {
       headers: {
         authorization: `Bearer ${access}`,
@@ -300,7 +302,11 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     if (!needsRefresh(current)) return current;
     await refreshLogin();
     const refreshed = await login.read();
-    if (needsRefresh(refreshed)) throw new Error("login refresh failed");
+    if (needsRefresh(refreshed))
+      throw new RuntimeFailure(
+        "LOGIN_REFRESH_STILL_EXPIRED",
+        "login refresh failed"
+      );
     return refreshed;
   };
   const relay = createCredentialRelay({

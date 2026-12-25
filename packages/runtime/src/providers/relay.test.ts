@@ -56,6 +56,7 @@ import {
   type RelayHooks,
 } from "./relay.ts";
 import { relayDrained } from "./users-ended.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 // 대역은 시험이 무장한 목적지 연결과 중계 서버의 듣기·닫기에만 끼어들고(실패·붙잡기), 나머지는 실제 모듈로 넘긴다.
 vi.mock("node:net", async (importOriginal) =>
@@ -2379,6 +2380,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
 
   it("does not open a relay before the server attached its policy", () => {
     const relays = createRelayHub();
-    expect(() => relays.open({ identity, required: [] })).toThrow();
+    expect(() => relays.open({ identity, required: [] })).toThrow(
+      failureOf(RuntimeFailure, { code: "relay_not_ready" })
+    );
   });
 });

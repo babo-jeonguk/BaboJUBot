@@ -11,6 +11,7 @@ import {
 } from "@babojubot/process";
 import { dockerCommandLimitMs, withContainerRemoval } from "./container.ts";
 import { ProbeFailure, type ProbeEnd } from "./probe-failure.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 /** 바쁜 컴퓨터에서도 넘지 않을 만큼 넉넉하게 둔다. */
 export const probeTimeoutMs = 15_000;
@@ -159,7 +160,11 @@ export async function runProbe(
           ? "PROGRAM_MISSING"
           : "NOT_STARTED",
       },
-      { cause: run.error ?? new Error(run.reason) }
+      {
+        cause:
+          run.error ??
+          new RuntimeFailure("LAUNCH_ERROR_NOT_REPORTED", run.reason),
+      }
     );
   const end = probeEnd(run);
   if (run.excess.stdout || run.excess.stderr)

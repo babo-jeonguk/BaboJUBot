@@ -60,6 +60,7 @@ import { ProbeFailure, programMissing } from "./probe-failure.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { record } from "./record.ts";
 import { attemptFolder, type AttemptFolder } from "./attempt-folder.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 const relayFailure =
   "인증 중계가 연결의 로그인을 쓰지 못해 실행을 끝냈습니다. 로그인을 확인한 뒤 다시 실행하세요.";
 export const antigravityRelayProfile: RelayProfile = {
@@ -256,7 +257,11 @@ export function createAntigravityProvider(options: {
     if (current.expiring) {
       await refreshLogin();
       current = accessOf(await login.read());
-      if (current.expiring) throw new Error("login refresh failed");
+      if (current.expiring)
+        throw new RuntimeFailure(
+          "LOGIN_REFRESH_STILL_EXPIRED",
+          "login refresh failed"
+        );
     }
     return current.token;
   };

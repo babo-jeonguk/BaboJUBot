@@ -204,7 +204,7 @@ export function openJsonRpcConnection({
     {
       method: string;
       resolve: (value: Record<string, unknown>) => void;
-      reject: (error: Error) => void;
+      reject: (error: unknown) => void;
       timer: unknown;
     }
   >();
@@ -322,11 +322,7 @@ export function openJsonRpcConnection({
           write({ id, method, params }, id);
         } catch (error) {
           // 직렬화할 수 없는 값은 프로그램에 닿지 않았다. 연결은 그대로 두고 그 원인으로 이 요청만 실패시킨다.
-          take(id)?.reject(
-            error instanceof Error
-              ? error
-              : new Error("the request could not be written", { cause: error })
-          );
+          take(id)?.reject(error);
         }
       });
     },

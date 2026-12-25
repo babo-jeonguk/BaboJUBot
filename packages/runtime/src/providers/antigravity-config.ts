@@ -5,6 +5,7 @@ import {
   cleanupReasons,
   type ScriptCleanupReason,
 } from "./antigravity-config-reasons.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 export const ownerMark = "babojubot-antigravity-v1";
 
@@ -145,7 +146,8 @@ async function run(cwd: string) {
     overflow: "truncate",
   });
   if (!result.started)
-    throw new Error(
+    throw new RuntimeFailure(
+      "CONFIG_SCRIPT_NOT_STARTED",
       `the configuration script could not start: ${result.reason}`,
       {
         cause: result.error,

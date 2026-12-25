@@ -11,6 +11,7 @@ import {
   type RelayGrant,
   type RelayProfile,
 } from "./credential-relay.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 import { failingConnectsDuring } from "./connect-failure-support.ts";
 import { relayIdentityHeaders } from "./relay.ts";
 import { grantDrained } from "./users-ended.ts";
@@ -1006,7 +1007,9 @@ describe("the credential relay", () => {
     expect(one.failed.aborted).toBe(true);
     expect(two.failed.aborted).toBe(true);
     expect((await answered(url, two.token)).status).toBe(401);
-    expect(() => relay.grant(scope())).toThrow();
+    expect(() => relay.grant(scope())).toThrow(
+      failureOf(RuntimeFailure, { code: "CREDENTIAL_GRANT_REFUSED" })
+    );
     await relay.recover();
     expect(relay.failed()).toBe(true);
     login = "real-account-secret";
@@ -1083,7 +1086,9 @@ describe("the credential relay", () => {
     expect(one.failed.aborted).toBe(true);
     expect(two.failed.aborted).toBe(true);
     expect((await answered(url, two.token)).status).toBe(401);
-    expect(() => relay.grant(scope())).toThrow();
+    expect(() => relay.grant(scope())).toThrow(
+      failureOf(RuntimeFailure, { code: "CREDENTIAL_GRANT_REFUSED" })
+    );
     await relay.recover();
     expect(relay.failed()).toBe(true);
     available = true;
@@ -1626,7 +1631,9 @@ describe("the credential relay with runs that overlap", () => {
         (await answered(url, grant.token, "/v1/messages", tag(`retry-${n}`)))
           .status
       ).toBe(401);
-    expect(() => relay.grant(scope())).toThrow();
+    expect(() => relay.grant(scope())).toThrow(
+      failureOf(RuntimeFailure, { code: "CREDENTIAL_GRANT_REFUSED" })
+    );
     await relay.recover();
     expect(relay.failed()).toBe(true);
     await probeAfterNewLogin(relay, url, () => {
@@ -1679,7 +1686,9 @@ describe("the credential relay with runs that overlap", () => {
     expect(notified).toEqual([true]);
     expect(a.failed.aborted).toBe(true);
     expect(b.failed.aborted).toBe(true);
-    expect(() => relay.grant(scope())).toThrow();
+    expect(() => relay.grant(scope())).toThrow(
+      failureOf(RuntimeFailure, { code: "CREDENTIAL_GRANT_REFUSED" })
+    );
     expect(await statusOf(url, a.token, "retry-a")).toBe(401);
     expect(await statusOf(url, b.token, "retry-b")).toBe(401);
 

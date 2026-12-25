@@ -8,6 +8,7 @@ import {
 } from "@babojubot/contracts/failure";
 import { inFolder } from "@babojubot/files";
 import { removeFolder } from "@babojubot/process/remove-folder";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 type Program = {
   end(): void;
@@ -27,11 +28,9 @@ export function attemptFolder(folder: string, about: About) {
   let removal: Promise<void> | undefined;
   let removing = false;
   const refused = () =>
-    Object.assign(
-      new Error(
-        `the ${about.kind} of run ${about.runId ?? "(none)"} is being removed; nothing new is started or written in it`
-      ),
-      { code: "attempt_folder_removing" }
+    new RuntimeFailure(
+      "attempt_folder_removing",
+      `the ${about.kind} of run ${about.runId ?? "(none)"} is being removed; nothing new is started or written in it`
     );
   const removeCredentials = async () =>
     (
@@ -45,13 +44,14 @@ export function attemptFolder(folder: string, about: About) {
             case "reached":
               return;
             case "absent":
-              throw Object.assign(new Error("the attempt folder is gone"), {
-                code: "folder_absent",
-              });
+              throw new RuntimeFailure(
+                "folder_absent",
+                "the attempt folder is gone"
+              );
             case "unverifiable":
-              throw Object.assign(
-                new Error(`the attempt folder could not be checked`),
-                { code: `folder_${removed.found}` }
+              throw new RuntimeFailure(
+                `folder_${removed.found}`,
+                `the attempt folder could not be checked`
               );
           }
         })

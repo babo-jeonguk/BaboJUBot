@@ -23,6 +23,7 @@ import {
 import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
 import { recordProcess } from "./recovery.ts";
 import { recordProcessUsers, type ProcessUse } from "./users-ended.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 /** 메모리를 지키려고 이보다 긴 줄은 그 줄만 버린다. */
 const defaultMaxLineLength = 64 * 1024 * 1024;
@@ -277,11 +278,9 @@ export function startProcess(options: {
                     limit = clock.setTimeout(
                       () =>
                         reject(
-                          Object.assign(
-                            new Error(
-                              `the output did not close within ${outputCloseLimitMs} ms`
-                            ),
-                            { code: "output_not_closed" }
+                          new RuntimeFailure(
+                            "output_not_closed",
+                            `the output did not close within ${outputCloseLimitMs} ms`
                           )
                         ),
                       outputCloseLimitMs

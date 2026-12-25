@@ -19,6 +19,7 @@ import {
 } from "@babojubot/process";
 import type { OpenRelay, RelayHub, RelayIdentity } from "./relay.ts";
 import { trackProbeUsers } from "./users-ended.ts";
+import { RuntimeFailure } from "./runtime-failure.ts";
 
 export type ContainerSettings = {
   docker: readonly [string, ...string[]];
@@ -379,7 +380,10 @@ export function dockerRunArgs(
     options.relay,
   ])
     if (value.includes(","))
-      throw new Error("container mount path must not contain a comma");
+      throw new RuntimeFailure(
+        "CONTAINER_MOUNT_PATH_COMMA",
+        "container mount path must not contain a comma"
+      );
   const args = [
     "run",
     "-i",
@@ -919,9 +923,7 @@ function probeFailureText(failure: ProbeFailure): string {
   if ("timeoutMs" in failure) return `no answer within ${failure.timeoutMs} ms`;
   if ("status" in failure)
     return `answered ${failure.status}${failure.refusal ? ` ${failure.refusal}` : ""}`;
-  return failureCode(
-    Object.assign(new Error(), { name: failure.name, code: failure.code })
-  );
+  return typeof failure.code === "string" ? failure.code : failure.name;
 }
 
 export function createDockerEnvironment(
@@ -1075,7 +1077,8 @@ export function createDockerEnvironment(
         .filter(Boolean))
         if (!(await removeContainer(settings, id))) failed.push(id);
       if (failed.length)
-        throw new Error(
+        throw new RuntimeFailure(
+          "LEFTOVER_CONTAINERS_NOT_REMOVED",
           `leftover containers could not be removed: ${failed.join(", ")}`
         );
     },
