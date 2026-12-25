@@ -680,7 +680,8 @@ export const processLaunchers = new Map([
 ]);
 export const processNonLaunchers = [
   "prepareSupervisor",
-  "leftRun",
+  "unconfirmedEnd",
+  "LeftRun",
   "recordFile",
   "supervisorBoot",
   "onlyOutsideLeft",

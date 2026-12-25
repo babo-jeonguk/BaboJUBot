@@ -607,9 +607,8 @@ fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult 
     }
 }
 
-/// What got no signal is looked at again for a while. A marked program without a handle may end by itself once the tree is gone.
-/// An unverified one may only have hidden its environment for a moment, as any program does when it starts or ends,
-/// and short-lived ones that always hide it (`ssh`) come and go.
+/// What got no signal is looked at again for a while: a marked program without a handle may end by itself, and an unverified
+/// one may have hidden its environment only for a moment (any program that starts or ends) or be short-lived (`ssh`).
 fn settle(reach: &impl Reach, mut failures: attempt::Failures<StopFailure>) -> StopResult {
     let deadline = std::time::Instant::now() + protocol::DEFAULT_GRACE;
     loop {
