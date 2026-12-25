@@ -885,7 +885,7 @@ const namedFailure = {
     schema: [],
     messages: {
       unnamed:
-        '실패 class에 자기 이름이 없습니다. `failureCode`와 로그가 부모의 이름("Error" 등)을 내어 글로만 구별됩니다. class에 이름을 붙이고 같은 글자를 필드로 두세요: `override readonly name = "그 class 이름"`. 부모의 `name`이 글자 형이라 바꿀 수 없으면 부모의 필드에 `: string`을 붙입니다.',
+        '실패 class에 자기 이름이 없습니다(부모의 형을 알 수 없으면 실패일 수 있다고 봅니다). `failureCode`와 로그가 부모의 이름("Error" 등)을 내어 글로만 구별됩니다. class에 이름을 붙이고 같은 글자를 필드로 두세요: `override readonly name = "그 class 이름"`. 부모의 `name`이 글자 형이라 바꿀 수 없으면 부모의 필드에 `: string`을 붙입니다.',
     },
   },
   create(context) {
