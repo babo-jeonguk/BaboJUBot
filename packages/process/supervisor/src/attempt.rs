@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[cfg(unix)]
 pub fn all_of<F>(results: impl IntoIterator<Item = Result<(), F>>) -> Result<(), Vec<F>> {
@@ -46,15 +46,14 @@ pub enum Left<L, F> {
     Unknown(F),
 }
 
-/// A failed look is tried again until the limit: it tells nothing about whether the tree ended. It stays among the failures.
+/// A failed look is tried again until then: it tells nothing about whether the tree ended. It stays among the failures.
 /// `look` gives `None` when nothing is left.
 pub fn wait_until_empty<L, F: Clone + PartialEq>(
-    limit: Duration,
+    until: Instant,
     mut look: impl FnMut() -> Result<Option<L>, F>,
     mut between: impl FnMut() -> Result<(), Vec<F>>,
     failures: &mut Failures<F>,
 ) -> Left<L, F> {
-    let deadline = Instant::now() + limit;
     loop {
         let left = match look() {
             Ok(None) => return Left::Nothing,
@@ -64,7 +63,7 @@ pub fn wait_until_empty<L, F: Clone + PartialEq>(
                 Left::Unknown(why)
             }
         };
-        if Instant::now() >= deadline {
+        if Instant::now() >= until {
             return left;
         }
         failures.note(between());
@@ -76,7 +75,7 @@ pub fn wait_until_empty<L, F: Clone + PartialEq>(
 mod tests {
     use super::{Failures, Left, wait_until_empty};
     use std::cell::Cell;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     enum TestFailure {
@@ -113,7 +112,7 @@ mod tests {
         let looks = Cell::new(0);
         let mut failures: Failures<TestFailure> = Failures::default();
         let left = wait_until_empty(
-            Duration::from_secs(5),
+            Instant::now() + Duration::from_secs(5),
             || {
                 looks.set(looks.get() + 1);
                 if looks.get() == 1 {
@@ -128,7 +127,7 @@ mod tests {
         assert_eq!(left, Left::Nothing);
         assert_eq!(failures.0, vec![TestFailure::CouldNotLook]);
         let left = wait_until_empty(
-            Duration::ZERO,
+            Instant::now(),
             || Err::<Option<()>, _>(TestFailure::CouldNotLook),
             || Ok(()),
             &mut failures,

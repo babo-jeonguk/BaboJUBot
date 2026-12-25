@@ -13,10 +13,15 @@ use std::time::Duration;
 pub const PROTOCOL: u32 = 6;
 pub const DEFAULT_GRACE: Duration = Duration::from_millis(2000);
 pub const END_LIMIT: Duration = Duration::from_secs(10);
-/// How long a supervisor that lost its server may take to end its tree: the grace, the last wait and the recheck of unchecked programs.
-pub const OWN_END_LIMIT: Duration = DEFAULT_GRACE
-    .saturating_add(END_LIMIT)
-    .saturating_add(DEFAULT_GRACE);
+/// How long one stop may take. Its steps share this one deadline: the grace, the last wait, the recheck of unchecked programs
+/// and the program's own end. Past it, a step looks once and waits for nothing.
+pub const fn stop_limit(grace: Duration) -> Duration {
+    grace
+        .saturating_add(END_LIMIT)
+        .saturating_add(DEFAULT_GRACE)
+}
+/// How long a supervisor that lost its server may take to end its tree.
+pub const OWN_END_LIMIT: Duration = stop_limit(DEFAULT_GRACE);
 pub const POLL: Duration = Duration::from_millis(20);
 pub const MESSAGE_LIMIT: usize = 1024 * 1024;
 /// The exit code after the control channel failed or the server broke the protocol: this supervisor's answers may not have arrived.
@@ -224,12 +229,12 @@ fn marker_value(value: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
-/// Only the record named after this supervisor (`own_id`) is its own to remove.
-fn own_record(value: &str, own_id: u32) -> Result<PathBuf, String> {
+/// Only the record named after this run's marker is this supervisor's own to remove. No other run has the same name.
+fn own_record(value: &str, marker: Option<&str>) -> Result<PathBuf, String> {
+    let marker = marker.ok_or("the record came before the run's marker")?;
     let record = PathBuf::from(value);
-    let own = format!("{own_id}.json");
-    if !record.is_absolute() || record.file_name() != Some(own.as_ref()) {
-        return Err("the record is not this supervisor's own".to_owned());
+    if !record.is_absolute() || record.file_name() != Some(format!("{marker}.json").as_ref()) {
+        return Err("the record is not named after this run's marker".to_owned());
     }
     Ok(record)
 }
@@ -242,11 +247,7 @@ fn recorded_process(value: &str) -> Result<(i32, u64), String> {
         .ok_or_else(|| format!("\"recorded {value}\" is not a process id above 1 and a start time"))
 }
 
-pub fn read_start(
-    channel: &mut impl Channel,
-    termination: &impl Termination,
-    own_id: u32,
-) -> StartRequest {
+pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) -> StartRequest {
     let mut messages = Messages::default();
     let mut env = Vec::new();
     let mut marker = None;
@@ -288,7 +289,7 @@ pub fn read_start(
                 Some(("env", entry)) => environment_entry(entry).map(|pair| env.push(pair)),
                 Some(("marker", value)) => marker_value(value).map(|value| marker = Some(value)),
                 Some(("record", value)) => {
-                    own_record(value, own_id).map(|path| record = Some(path))
+                    own_record(value, marker.as_deref()).map(|path| record = Some(path))
                 }
                 Some(("recorded", value)) => {
                     recorded_process(value).map(|pair| recorded = Some(pair))
@@ -872,9 +873,6 @@ mod tests {
         }
     }
 
-    /// This supervisor's own id in these tests.
-    const OWN_ID: u32 = 4711;
-
     struct Never;
     impl Termination for Never {
         fn requested(&self) -> bool {
@@ -916,15 +914,16 @@ mod tests {
     }
 
     #[test]
-    fn the_record_named_after_this_supervisor_is_kept_for_its_end() {
-        let record = std::env::temp_dir().join(format!("{OWN_ID}.json"));
-        let mut bytes = frame(&format!("record {}", record.display()));
+    fn the_record_named_after_the_run_s_marker_is_kept_for_its_end() {
+        let record = std::env::temp_dir().join("abc.json");
+        let mut bytes = frame("marker abc");
+        bytes.extend(frame(&format!("record {}", record.display())));
         bytes.extend(frame("start"));
         let mut channel = Script {
             reads: VecDeque::from([Read::Bytes(bytes)]),
             ..Default::default()
         };
-        match read_start(&mut channel, &Never, OWN_ID) {
+        match read_start(&mut channel, &Never) {
             StartRequest::Start(start) => assert_eq!(start.record, Some(record)),
             _ => panic!("the request starts a program"),
         }
@@ -939,7 +938,7 @@ mod tests {
     ) -> (bool, i32) {
         let folder = std::env::temp_dir().join(format!("supervisor-{name}-{}", std::process::id()));
         std::fs::create_dir(&folder).unwrap();
-        let record = folder.join("4711.json");
+        let record = folder.join("abc.json");
         std::fs::write(&record, "{}").unwrap();
         let start = Start {
             record: Some(record.clone()),
@@ -1160,19 +1159,13 @@ mod tests {
             "halt",
             "clean up",
             "stop 5",
-            "record 4711.json",
-            "record /records/4712.json",
-            "record /records/4711.json.tmp",
         ] {
             let mut channel = Script {
                 reads: VecDeque::from([Read::Bytes(frame(entry))]),
                 ..Default::default()
             };
             assert!(
-                matches!(
-                    read_start(&mut channel, &Never, OWN_ID),
-                    StartRequest::Refused(_)
-                ),
+                matches!(read_start(&mut channel, &Never), StartRequest::Refused(_)),
                 "{entry:?}"
             );
         }
@@ -1183,7 +1176,7 @@ mod tests {
             reads: VecDeque::from([Read::Bytes(bytes)]),
             ..Default::default()
         };
-        match read_start(&mut channel, &Never, OWN_ID) {
+        match read_start(&mut channel, &Never) {
             StartRequest::Start(start) => {
                 assert_eq!(start.env, vec![("A".to_owned(), "one\ntwo".to_owned())]);
                 assert_eq!(start.waiting, vec!["stop 5".to_owned()]);
@@ -1203,7 +1196,7 @@ mod tests {
                 reads: VecDeque::from([Read::Bytes(bytes)]),
                 ..Default::default()
             };
-            read_start(&mut channel, &Never, OWN_ID)
+            read_start(&mut channel, &Never)
         };
         match read(&["marker abc", "recorded 4242 77", "clean"]) {
             StartRequest::Clean(clean) => {
@@ -1224,6 +1217,11 @@ mod tests {
             &["marker abc", "recorded 1 5", "clean"],
             &["marker abc", "recorded 42", "clean"],
             &["marker abc", "since 12", "recorded 4242 77", "clean"],
+            &["record /records/abc.json", "marker abc", "start"],
+            &["record /records/4711.json", "start"],
+            &["marker abc", "record abc.json", "start"],
+            &["marker abc", "record /records/4711.json", "start"],
+            &["marker abc", "record /records/abc.json.tmp", "start"],
         ] {
             assert!(
                 matches!(read(refused), StartRequest::Refused(_)),

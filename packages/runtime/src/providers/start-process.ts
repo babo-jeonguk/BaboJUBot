@@ -382,19 +382,11 @@ export function startProcess(options: {
               containerGone = true;
             }
           ),
-          reported(
-            (error) =>
-              diagnostic(
-                "error",
-                "provider.process-record-kept",
-                "the process ended but its recovery record could not be removed",
-                { cause: error }
-              ),
-            async () => {
-              await queue;
-              if (stopped) forget();
-            }
-          ),
+          // 대기하던 요청은 정리의 끝(`done`)보다 먼저 끝난다.
+          async () => {
+            await exited;
+            if (stopped) forget();
+          },
         ]);
         if (failures.length > 0) broken = true;
         const causes = [

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import {
+  neverAborted,
+  ownedSpy,
+  testFolders,
+} from "@babojubot/process/testing";
 import { loggedDiagnostics } from "@babojubot/process/test-support";
 import {
   CleanupList,
@@ -32,6 +36,14 @@ function listOf(...subjects: CleanupSubject[]) {
   const changed = vi.fn();
   list.subscribe(changed);
   return { list, changed };
+}
+/** `answer()`가 불릴 때까지 답하지 않는 다시 확인이다. */
+function laterFinding(finding: () => Finding) {
+  const gate = owner.gate();
+  return {
+    answer: () => gate.open(),
+    finding: () => gate.wait(neverAborted).then(finding),
+  };
 }
 const targets = (list: CleanupList) =>
   list.notices().map(({ id: _id, ...target }) => target);
@@ -82,14 +94,14 @@ describe("the cleanup list", () => {
   });
 
   it("joins the checks asked for at the same time and starts a new one afterwards", async () => {
-    const answer = Promise.withResolvers<Finding>();
-    const kept = subject("a", [() => answer.promise, { kind: "resolved" }]);
+    const later = laterFinding(() => ({ kind: "still-left", subject: kept }));
+    const kept: ReturnType<typeof subject> = subject("a", [
+      later.finding,
+      { kind: "resolved" },
+    ]);
     const { list } = listOf(kept);
     const both = [list.recheck(), list.recheck()];
-    answer.resolve({
-      kind: "still-left",
-      subject: kept,
-    });
+    later.answer();
     await Promise.all(both);
     expect(kept.recheck).toHaveBeenCalledTimes(1);
     await list.recheck();
@@ -98,8 +110,8 @@ describe("the cleanup list", () => {
   });
 
   it("checks the supervisor before what is checked with it", async () => {
-    const answer = Promise.withResolvers<Finding>();
-    const supervisor = subject("supervisor", [() => answer.promise], {
+    const later = laterFinding(() => ({ kind: "resolved" }));
+    const supervisor = subject("supervisor", [later.finding], {
       kind: "supervisor",
       problem: "not_built",
     });
@@ -108,7 +120,7 @@ describe("the cleanup list", () => {
     const checking = list.recheck();
     expect(supervisor.recheck).toHaveBeenCalledTimes(1);
     expect(run.recheck).not.toHaveBeenCalled();
-    answer.resolve({ kind: "resolved" });
+    later.answer();
     await checking;
     expect(supervisor.recheck).toHaveBeenCalledBefore(run.recheck);
     expect(list.notices()).toEqual([]);
@@ -145,11 +157,11 @@ describe("the cleanup list", () => {
   });
 
   it("keeps what was told during a check, not the older answer", async () => {
-    const answer = Promise.withResolvers<Finding>();
-    const { list } = listOf(subject("a", [() => answer.promise]));
+    const later = laterFinding(() => ({ kind: "resolved" }));
+    const { list } = listOf(subject("a", [later.finding]));
     const checking = list.recheck();
     list.accept(subject("a", [], container("newer")));
-    answer.resolve({ kind: "resolved" });
+    later.answer();
     await checking;
     expect(targets(list)).toEqual([container("newer")]);
   });

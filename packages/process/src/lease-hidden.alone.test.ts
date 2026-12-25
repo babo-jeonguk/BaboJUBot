@@ -70,17 +70,21 @@ const scopes = probeEnvironment({
 describe("programs that hide their environment", needs("procfs"), () => {
   it("are unverified only when they started during the run", async () => {
     const lease = randomUUID();
-    const since = String(processStartTicks(process.pid)!);
     const pid = await hidden(lease);
+    const started = processStartTicks(pid)!;
     const refused = await owner.rejection(
       owner.acquire(
-        () => cleanThroughSupervisor({ lease, recorded: goneFrom(since) }),
+        () =>
+          cleanThroughSupervisor({
+            lease,
+            recorded: goneFrom(String(started)),
+          }),
         "ends by itself",
         "the marker cleanup"
       ),
       "LEASE_HIDDEN_CLEAN"
     );
-    // 같은 사용자의 다른 프로그램도 함께 확인되지 못할 수 있다. 이 프로그램이 그 까닭인 것은 아래 정리가 성공하는 것으로 안다.
+    // 같은 사용자의 다른 프로그램도 함께 확인되지 못할 수 있다. 아래 정리는 이 프로그램이 시작한 틱만 빼므로, 그 성공이 이 프로그램이 그 까닭임을 보인다.
     expect(refused).toEqual(
       failureOf(TreeStopFailure, {
         code: "TREE_LEFT",
@@ -93,7 +97,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
     await owner.step("LEASE_HIDDEN_CLEAN", () =>
       cleanThroughSupervisor({
         lease,
-        recorded: goneFrom(String(processStartTicks(pid)! + 1)),
+        recorded: goneFrom(String(started + 1)),
       })
     );
     expect(exited(pid)).toBe(false);

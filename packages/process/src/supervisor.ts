@@ -315,9 +315,9 @@ async function trial(file: string): Promise<Supervisor> {
 export async function prepareSupervisor(
   options: { file?: string } = {}
 ): Promise<Supervisor> {
-  const build =
-    options.file === undefined ? supervisorBuild() : { file: options.file };
   try {
+    const build =
+      options.file === undefined ? supervisorBuild() : { file: options.file };
     supervisor =
       "problem" in build
         ? { ok: false, ...build }

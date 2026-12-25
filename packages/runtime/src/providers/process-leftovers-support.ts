@@ -83,6 +83,7 @@ lines.on("line", (line) => {
 ${keep};
 `;
       const reported = folders.signal();
+      const pids: number[] = [];
       // 정리는 늦게 맡긴 것부터 하므로 자식·손자를 실행 시도 뒤에 맡겨 먼저 끈다. 그래야 실행 시도의 정리가 그것에 매이지 않는다.
       const run = own(() =>
         startProcess({
@@ -90,7 +91,9 @@ ${keep};
           args: [],
           cwd: process.cwd(),
           env: { PATH: process.env.PATH },
-          onFrame: async () => {
+          onFrame: async (frame) => {
+            const { child, grandchild } = frame as Record<string, number>;
+            pids.push(child!, grandchild!);
             reported.fire();
           },
         })
@@ -107,7 +110,7 @@ ${keep};
           ),
         }
       );
-      return { run, left, names, lifelines };
+      return { run, left, names, pids, lifelines };
     });
   };
   return {

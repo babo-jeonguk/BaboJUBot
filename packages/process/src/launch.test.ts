@@ -842,7 +842,11 @@ describe("launchTree without a supervisor", () => {
       expect(diagnosticsIn(lines.slice(0, -1).join("\n"))).toEqual([
         {
           event: "process.tree-ended-after-failures",
-          fields: { failed: ["SIGNAL_REFUSED", "LOOK_FAILED"] },
+          fields: {
+            failed: ["SIGNAL_REFUSED", "LOOK_FAILED"],
+            detail:
+              "the program could not be signalled; the processes could not be listed",
+          },
         },
       ]);
     }
@@ -941,7 +945,7 @@ describe("launchTree without a supervisor", () => {
     {
       shape: "a failing supervisor exit after an exit other than 7",
       answers: ["ok PID", "exit 3"],
-      stopReply: "ended",
+      stopReply: 'ended MESSAGE_REFUSED: the message "halt" is not allowed',
       // 가짜가 스스로 실패할 때의 끝(1·86)과 다른 값이라야 이 줄이 그 실패로 통과하지 않는다.
       stopExit: 4,
       problem: {
@@ -949,6 +953,7 @@ describe("launchTree without a supervisor", () => {
         after: { stage: "EXIT", exit: { code: 3, signal: null } },
         stop: {
           code: "SUPERVISOR_EXIT",
+          failed: ["MESSAGE_REFUSED"],
           supervisorExit: { code: 4, signal: null },
         },
       },
@@ -1001,6 +1006,23 @@ describe("launchTree without a supervisor", () => {
       reason: expect.any(String),
       problem: { code: "NO_BUILD", platform: "aix", arch: process.arch },
     });
+  });
+
+  // 빌드가 어디 있는지 정하는 파일을 읽지 못해도 던지지 않는다: 던지면 서버가 뜨지 못한다.
+  it("names what kept it from telling where the supervisor's build is", () => {
+    const [prepared] = separately(
+      `import { syncBuiltinESMExports } from "node:module";
+       const fs = process.getBuiltinModule("node:fs");
+       const read = fs.readFileSync;
+       fs.readFileSync = (file, ...rest) =>
+         String(file).endsWith("/targets.json") ? "{" : read(file, ...rest);
+       syncBuiltinESMExports();
+       const { prepareSupervisor } = await import(${supervisorModule});
+       console.log(JSON.stringify(await prepareSupervisor()));`
+    );
+    expect(JSON.parse(prepared!)).toEqual(
+      notPrepared({ code: "PREPARE_THREW", failure: "SyntaxError" })
+    );
   });
 
   // 준비하지 않은 프로세스의 정리 요청은 거절되고, 그 까닭은 실행 거절과 같은 구조로 남는다.

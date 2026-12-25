@@ -206,7 +206,12 @@ describe("control channel framing", () => {
     it(`reads the stop's answer ${JSON.stringify(text)}`, () => {
       expect(readSupervisorLine(text)).toEqual({
         kind: "ended",
-        ...(steps !== "-" && { failed: steps!.split(",") }),
+        ...(steps !== "-" && {
+          failed: {
+            steps: steps!.split(","),
+            detail: text.slice(text.indexOf(": ") + 2),
+          },
+        }),
       });
     });
   }

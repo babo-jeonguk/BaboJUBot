@@ -102,7 +102,7 @@ function groupMembers(group: number) {
         const fields = statFields(readFileSync(`/proc/${pid}/stat`, "utf8"));
         return Number(fields[2]) === group && statRuns(fields) ? [pid] : [];
       } catch (e) {
-        if (hasErrorCode("ENOENT", "ESRCH", "EACCES", "EPERM")(e)) return [];
+        if (hasErrorCode("ENOENT", "ESRCH")(e)) return [];
         throw e;
       }
     });

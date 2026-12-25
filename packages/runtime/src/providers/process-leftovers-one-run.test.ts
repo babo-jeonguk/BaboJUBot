@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { testFolders, needs } from "@babojubot/process/testing";
+import { cleanupList } from "./cleanup-list.ts";
 import { leftoverRuns } from "./process-leftovers-support.ts";
 
 // Claude Code·Codex·Antigravity는 셸 명령을 새 세션에 띄우므로 그 명령과 그것이 띄운 프로그램은 표식으로 찾는다.
@@ -60,6 +61,18 @@ describe(
       "are left running and told of",
       needs("telling-found-programs"),
       () => {
+        /** 그 실행이 알린 안내 하나에 두 프로그램이 함께 있다. */
+        const expectTold = (pids: number[]) => {
+          const told = cleanupList
+            .notices()
+            .flatMap((notice) =>
+              notice.kind === "programs" ? [notice.programs] : []
+            )
+            .map((programs) => programs.map(({ pid }) => pid).toSorted())
+            .filter((listed) => listed.some((pid) => pids.includes(pid)));
+          expect(pids).toHaveLength(2);
+          expect(told).toEqual([pids.toSorted()]);
+        };
         const told = {
           broken: true,
           ended: false,
@@ -69,20 +82,22 @@ describe(
         };
 
         it.each(endings)("when the program %s", async (_how, then, exit) => {
-          const { run, left, names, lifelines } =
+          const { run, left, names, pids, lifelines } =
             await leftovers.startLeaving(then);
           await left;
           expect(await leftovers.finished(run)).toEqual({ ...exit, ...told });
+          expectTold(pids);
           expect(lifelines.open(names.child)).toBe(true);
           expect(lifelines.open(names.grandchild)).toBe(true);
         });
 
         it("when the run is cancelled", async () => {
-          const { run, left, names, lifelines } =
+          const { run, left, names, pids, lifelines } =
             await leftovers.startLeaving("");
           await left;
           run.end();
           expect(await leftovers.finished(run)).toMatchObject(told);
+          expectTold(pids);
           expect(lifelines.open(names.child)).toBe(true);
           expect(lifelines.open(names.grandchild)).toBe(true);
         });

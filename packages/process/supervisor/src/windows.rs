@@ -10,7 +10,7 @@ use crate::recorded::{self, Recorded};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
     ERROR_INVALID_PARAMETER, ERROR_NO_DATA, ERROR_PATH_NOT_FOUND, ERROR_PIPE_NOT_CONNECTED,
@@ -452,9 +452,9 @@ impl Job {
 
     /// The job counts a process out before the process's handle is signalled, so an emptied job does not yet mean the
     /// program's end can be read.
-    fn wait_for_program(&self) -> Result<bool, StopFailure> {
-        ended_within(self.process, protocol::END_LIMIT)
-            .map_err(|error| StopFailure::ProgramWait { error })
+    fn wait_for_program(&self, deadline: Instant) -> Result<bool, StopFailure> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        ended_within(self.process, left).map_err(|error| StopFailure::ProgramWait { error })
     }
 }
 
@@ -472,7 +472,7 @@ fn ended_within(process: HANDLE, limit: Duration) -> Result<bool, u32> {
 trait JobReach {
     fn terminate(&self) -> Result<(), StopFailure>;
     fn active(&self) -> Result<usize, StopFailure>;
-    fn wait_for_program(&self) -> Result<bool, StopFailure>;
+    fn wait_for_program(&self, deadline: Instant) -> Result<bool, StopFailure>;
 }
 
 impl JobReach for Job {
@@ -490,19 +490,19 @@ impl JobReach for Job {
         Job::active(self).map(|active| active as usize)
     }
 
-    fn wait_for_program(&self) -> Result<bool, StopFailure> {
-        Job::wait_for_program(self)
+    fn wait_for_program(&self, deadline: Instant) -> Result<bool, StopFailure> {
+        Job::wait_for_program(self, deadline)
     }
 }
 
-fn end_job(reach: &impl JobReach, limit: Duration) -> StopResult {
+fn end_job(reach: &impl JobReach, deadline: Instant) -> StopResult {
     let mut failures: attempt::Failures<StopFailure> = attempt::Failures::default();
     failures.note(reach.terminate().map_err(|failure| vec![failure]));
     let look = || reach.active().map(|left| (left > 0).then_some(left));
-    let left = attempt::wait_until_empty(limit, look, || Ok(()), &mut failures);
+    let left = attempt::wait_until_empty(deadline, look, || Ok(()), &mut failures);
     match left {
         attempt::Left::Nothing => {
-            let ended = reach.wait_for_program().unwrap_or_else(|unread| {
+            let ended = reach.wait_for_program(deadline).unwrap_or_else(|unread| {
                 failures.add(unread);
                 false
             });
@@ -637,7 +637,7 @@ impl Tree for Job {
 
     /// Windows ends the job at once; there is no grace.
     fn stop(&mut self, _grace: Duration) -> (Option<Exit>, StopResult) {
-        let result = end_job(self, protocol::END_LIMIT);
+        let result = end_job(self, Instant::now() + protocol::END_LIMIT);
         match self.exit() {
             Ok(exit) => (exit, result),
             Err(unread) => (None, after_failures(result, vec![unread])),
@@ -744,8 +744,7 @@ pub fn run() -> i32 {
         .map(|start| start.to_string())
         .map_err(|error| OsFailure::Errno(error.cast_signed()));
     control.write_message(&protocol::hello(&start.into(), &protocol::Told::Nothing));
-    let start_request = match protocol::read_start(&mut control, &NoTermination, std::process::id())
-    {
+    let start_request = match protocol::read_start(&mut control, &NoTermination) {
         protocol::StartRequest::Start(start) => start,
         protocol::StartRequest::Clean(clean) => {
             let (pid, start) = clean.recorded;
@@ -796,13 +795,13 @@ mod stop_tests {
     use super::{JobReach, end_job};
     use crate::leftover::{Cause, Ended, Leftover, StopFailure, StopResult, end_messages};
     use std::cell::Cell;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     struct Fake {
         end_works: bool,
         runs_for: Cell<usize>,
         failed_reads: Cell<usize>,
-        waited_for_program: Cell<bool>,
+        waited_for_program: Cell<Option<Instant>>,
         program_ended: Result<bool, StopFailure>,
     }
 
@@ -812,7 +811,7 @@ mod stop_tests {
                 end_works,
                 runs_for: Cell::new(runs_for),
                 failed_reads: Cell::new(failed_reads),
-                waited_for_program: Cell::new(false),
+                waited_for_program: Cell::new(None),
                 program_ended: Ok(true),
             }
         }
@@ -840,14 +839,14 @@ mod stop_tests {
             Ok(usize::from(runs_for > 0))
         }
 
-        fn wait_for_program(&self) -> Result<bool, StopFailure> {
-            self.waited_for_program.set(true);
+        fn wait_for_program(&self, deadline: Instant) -> Result<bool, StopFailure> {
+            self.waited_for_program.set(Some(deadline));
             self.program_ended.clone()
         }
     }
 
     fn stop(job: &Fake) -> StopResult {
-        end_job(job, Duration::from_millis(200))
+        end_job(job, Instant::now() + Duration::from_millis(200))
     }
 
     #[test]
@@ -859,7 +858,7 @@ mod stop_tests {
                 failures: vec![StopFailure::JobEnd { error: 5 }],
             })
         );
-        assert!(job.waited_for_program.get());
+        assert!(job.waited_for_program.get().is_some());
     }
 
     #[test]
@@ -873,7 +872,15 @@ mod stop_tests {
                 failures: vec![StopFailure::JobEnd { error: 5 }],
             }
         );
-        assert!(!job.waited_for_program.get());
+        assert_eq!(job.waited_for_program.get(), None);
+    }
+
+    #[test]
+    fn the_program_s_end_is_waited_for_until_the_deadline_of_the_whole_stop() {
+        let job = Fake::new(true, 0, 0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert_eq!(end_job(&job, deadline), Ok(Ended::default()));
+        assert_eq!(job.waited_for_program.get(), Some(deadline));
     }
 
     #[test]
@@ -885,7 +892,7 @@ mod stop_tests {
                 failures: vec![StopFailure::JobRead { error: 6 }],
             })
         );
-        assert!(job.waited_for_program.get());
+        assert!(job.waited_for_program.get().is_some());
     }
 
     #[test]

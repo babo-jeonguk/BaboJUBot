@@ -262,16 +262,23 @@ describe("a Codex app-server connection", () => {
       { input: { id: 1, method: "waiting" } },
       { exit: 3 },
     ]);
+    // 도우미가 거치는 약속의 수가 차례에 섞이지 않게 제품이 준 두 약속을 바로 듣는다.
     const order: string[] = [];
-    const waiting = refused(connection, "waiting").then((error) => {
-      order.push("request");
-      return error;
-    });
+    const waiting = owner.rejection(
+      owner.acquire(
+        () =>
+          connection
+            .request("waiting", {}, { timeoutMs: defaultTimeouts.request })
+            .finally(() => order.push("request")),
+        "ends by itself",
+        "the waiting request"
+      ),
+      "CODEX_CONNECTION_REQUEST"
+    );
     const cleaned = awaitedLater(
-      ended(connection).then((exit) => {
-        order.push("cleanup");
-        return exit;
-      })
+      owner.step("CODEX_CONNECTION_END", () =>
+        connection.done.finally(() => order.push("cleanup"))
+      )
     );
     expect(await waiting).toBeInstanceOf(ProtocolClosed);
     expect(connection.closed).toBe(true);

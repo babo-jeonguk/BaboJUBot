@@ -18,7 +18,6 @@ import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   cleanupAnswerMs,
   endLimitMs,
-  onlyOutsideLeft,
   realClock,
   reportAfter,
   stopProblemOf,
@@ -28,20 +27,26 @@ import {
   type ProgramsLeft,
 } from "@babojubot/process";
 import {
+  bootIdPattern,
   cleanThroughSupervisor,
   identity,
   recordFile,
   supervisorBoot,
 } from "@babojubot/process/recovery";
-import { cleanupList, type CleanupSubject } from "./cleanup-list.ts";
+import {
+  cleanupList,
+  type CleanupSubject,
+  type Finding,
+} from "./cleanup-list.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
-/** 이 서버가 적은 실행의 표식. 그 기록은 도는 실행의 것일 수 있어 지난 실행의 것으로 읽지 않는다. */
+/** 이 서버가 적었고 끝을 확인하지 못한 실행의 표식. 그 기록은 도는 실행의 것일 수 있어 지난 실행의 것으로 읽지 않는다. */
 const recordedHere = new Set<string>();
 /** 이 연결 폴더의 실행 기록이 있는 자리. */
 export const recordFolder = (home: string) => path.join(home, "processes");
 // Windows는 다른 프로그램이 파일을 열어 둔 동안 덮어쓰기를 거절한다. 잠깐이므로 약 5초 동안 다시 시도한다.
 export const startSaveTries = 20;
 const startSaveRetryMs = 250;
+/** 돌려주는 함수는 실행의 끝을 확인한 뒤 부른다. */
 export function recordProcess(
   home: string,
   tree: {
@@ -59,7 +64,7 @@ export function recordProcess(
   const boot = supervisorBoot();
   const directory = recordFolder(home);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const file = recordFile(directory, pid);
+  const file = recordFile(directory, lease);
   const temp = `${file}.tmp`;
   // recordProcess는 실행 직후에 돌아 동기여야 하므로 publishFile 대신 자기 임시 이름·이름 바꾸기를 둔다.
   const write = (record: object) => {
@@ -80,19 +85,12 @@ export function recordProcess(
       throw e;
     }
   };
-  if (platform === "linux") {
-    write({ ...identity(pid), boot, lease });
-    return () => {
-      rmSync(file, { force: true });
-      recordedHere.delete(lease);
-    };
-  }
-  write({ pid, boot, lease });
-  let forgotten = false;
+  const written = { pid, boot, lease };
+  write(platform === "linux" ? { ...written, ...identity(pid) } : written);
   const saveStart = (start: string, tries: number) => {
-    if (forgotten) return;
+    if (!recordedHere.has(lease)) return;
     try {
-      write({ pid, boot, lease, start });
+      write({ ...written, start });
     } catch (error) {
       if (tries <= 1) {
         diagnostic(
@@ -108,14 +106,28 @@ export function recordProcess(
       });
     }
   };
-  void tree.supervisorStart.then((start) => {
-    if (start !== undefined) saveStart(start, startSaveTries);
-  });
+  if (platform !== "linux")
+    void tree.supervisorStart.then((start) => {
+      if (start !== undefined) saveStart(start, startSaveTries);
+    });
   return () => {
-    forgotten = true;
-    rmSync(file, { force: true });
-    recordedHere.delete(lease);
+    for (const subject of closeOwnRecord(lease, file))
+      cleanupList.accept(subject);
   };
+}
+/** 이 서버가 적은 실행의 끝을 확인한 뒤의 `closeRecord`다. */
+function closeOwnRecord(lease: string, file: string) {
+  recordedHere.delete(lease);
+  return closeRecord(file);
+}
+/** 끝을 확인한 실행의 기록을 지운다. 지우지 못하면 그 기록이 남은 것이고, 다시 확인은 지우기만 한다. */
+function closeRecord(file: string): CleanupSubject[] {
+  try {
+    rmSync(file, { force: true });
+    return [];
+  } catch (cause) {
+    return [keptRecord(file, cause, async () => closeRecord(file))];
+  }
 }
 /** 복구의 가장 긴 길: 기록들은 나란히 다루므로 실행기 정리의 답 하나와 그 실행기의 끝이다. */
 const recoveryEndMs = cleanupAnswerMs + endLimitMs;
@@ -133,18 +145,21 @@ function recordFolders(dataDir: string) {
     directory: path.join(providers, provider, "processes"),
   }));
 }
-/** 쓰다 만 임시 파일 등 다른 이름은 기록이 아니다. */
+/** 쓰다 만 임시 파일(`.json.tmp`)은 기록이 아니다. */
 function recordNames(directory: string) {
   return orIfMissing(
     () => readdirSync(directory),
     hasErrorCode("ENOENT"),
     []
-  ).filter((name) => /^\d+\.json$/.test(name));
+  ).filter((name) => name.endsWith(".json"));
 }
-/** 복구와 달리 읽지 못한 자리를 넘기지 않고 던진다: 부르는 쪽은 빈 목록을 "남은 기록 없음"으로 쓴다. */
+/** 기록된 실행기의 번호들. 복구와 달리 읽지 못한 것을 넘기지 않고 던진다: 부르는 쪽은 빈 목록을 "남은 기록 없음"으로 쓴다. */
 export function processRecordPids(dataDir: string): number[] {
   return recordFolders(dataDir).flatMap(({ directory }) =>
-    recordNames(directory).map((name) => Number.parseInt(name, 10))
+    recordNames(directory).flatMap((name) => {
+      const record = readRecord(path.join(directory, name));
+      return record ? [record.pid] : [];
+    })
   );
 }
 /** 폴더나 기록 하나 때문에 서버가 뜨지 못하면 안 된다. 끝났음을 확인하지 못한 기록은 남기고, 사람이 할 일이 있으면 안내한다. */
@@ -193,19 +208,16 @@ async function leftInFolder(folder: RecordFolder): Promise<CleanupSubject[]> {
   );
   return left.flat();
 }
-async function leftOfRecord(file: string): Promise<CleanupSubject[]> {
-  const verdict = await judgeRecord(file);
-  const fields = {
-    provider: path.basename(path.dirname(path.dirname(file))),
-    record: path.basename(file),
-  };
+const leftOfRecord = async (file: string) =>
+  leftBy(file, await judgeRecord(file));
+function leftBy(file: string, verdict: RecordVerdict): CleanupSubject[] {
   switch (verdict.kind) {
-    case "closed":
-      return [];
+    case "ended":
+      return closeRecord(file);
     case "of-this-server":
       return [];
     case "unconfirmed": {
-      const { run, cause } = verdict;
+      const { lease, cause } = verdict;
       const stopped = cause instanceof TreeStopFailure;
       diagnostic(
         "warn",
@@ -213,30 +225,41 @@ async function leftOfRecord(file: string): Promise<CleanupSubject[]> {
         "what a run left could not be confirmed to have ended; its record stays",
         {
           fields: {
-            ...fields,
+            ...recordFields(file),
             ...(stopped && { problem: stopProblemOf(cause) }),
           },
           cause,
         }
       );
-      return [endedRunSubject(run, stopped ? cause.programs : undefined, file)];
+      return [
+        recordedRunSubject(file, lease, stopped ? cause.programs : undefined),
+      ];
     }
     case "unusable":
-      diagnostic(
-        "warn",
-        "recovery.record-kept",
-        "a process record could not be read or removed; it stays",
-        { fields, cause: verdict.cause }
-      );
-      return [unusableRecord(file, verdict.cause)];
+      return [keptRecord(file, verdict.cause, () => leftOfRecord(file))];
   }
 }
-const unusableRecord = (file: string, cause: unknown) =>
-  recordNotice(
+const recordFields = (file: string) => ({
+  provider: path.basename(path.dirname(path.dirname(file))),
+  record: path.basename(file),
+});
+function keptRecord(
+  file: string,
+  cause: unknown,
+  look: () => Promise<CleanupSubject[]>
+) {
+  diagnostic(
+    "warn",
+    "recovery.record-kept",
+    "a process record could not be read or removed; it stays",
+    { fields: recordFields(file), cause }
+  );
+  return recordNotice(
     file,
     cause instanceof RuntimeFailure ? "invalid" : "inaccessible",
-    () => leftOfRecord(file)
+    look
   );
+}
 /** 그 자리를 다시 보아 같은 까닭이 없으면 풀렸다. 그때 새로 알게 된 것은 따로 알린다. */
 function recordNotice(
   place: string,
@@ -261,7 +284,7 @@ const processRecordSchema = z.object({
   /** 실행기가 읽는 정수 그대로다. 시작을 알리기 전에 서버가 죽었거나 예전 판의 기록이면 없다. */
   start: z.string().regex(/^\d+$/).optional(),
   /** Windows에는 없다. */
-  boot: z.string().optional(),
+  boot: z.string().regex(bootIdPattern).optional(),
   lease: z.string().min(1).optional(),
 });
 type ProcessRecord = z.infer<typeof processRecordSchema>;
@@ -286,34 +309,32 @@ function readRecord(file: string): ProcessRecord | undefined {
   } catch (cause) {
     throw refused("is not in the form this product writes", { cause });
   }
-  if (`${record.pid}.json` !== name)
-    throw refused(`is of another process, ${record.pid}`);
+  // 앞 판은 실행기의 번호로 이름 지었다.
+  if (![record.lease, record.pid].some((own) => `${own}.json` === name))
+    throw refused("is named after neither its marker nor its process");
   return record;
 }
-/** 끝났음을 확인했을 때만 `closed`이고 그때만 기록이 지워진다. */
 type RunVerdict =
-  | { kind: "closed" }
+  | { kind: "ended" }
   /** 정리를 청했지만 끝을 확인하지 못했다. 까닭과 남은 프로그램은 `TreeStopFailure`가 갖는다. */
-  | { kind: "unconfirmed"; run: EndedRun; cause: unknown };
+  | { kind: "unconfirmed"; lease: string; cause: unknown };
 type RecordVerdict =
+  /** 기록이 없는 것도 끝난 것이다. */
   | RunVerdict
   /** 이 서버가 적은 기록이라 아무것도 판정하지 않았다. 도는 실행의 것일 수 있고, 그 끝은 실행 쪽이 다룬다. */
   | { kind: "of-this-server" }
-  /** 기록으로 아무것도 확인할 수 없거나, 끝을 확인한 기록을 지우지 못했다. */
+  /** 기록으로 아무것도 확인할 수 없다. */
   | { kind: "unusable"; cause: unknown };
 async function judgeRecord(file: string): Promise<RecordVerdict> {
+  let run: EarlierRun | undefined;
   try {
     const record = readRecord(file);
-    if (record === undefined) return { kind: "closed" };
-    if (ofAnotherBoot(record)) {
-      rmSync(file, { force: true });
-      return { kind: "closed" };
-    }
-    const run = EarlierRun.of(record);
-    return run ? await judgeRun(run, file) : { kind: "of-this-server" };
+    if (record === undefined || ofAnotherBoot(record)) return { kind: "ended" };
+    run = EarlierRun.of(record);
   } catch (cause) {
     return { kind: "unusable", cause };
   }
+  return run ? judgeRun(run) : { kind: "of-this-server" };
 }
 /** 다른 부팅의 기록이 가리키는 프로세스는 이미 없다. */
 function ofAnotherBoot({ boot }: ProcessRecord) {
@@ -349,87 +370,104 @@ const withoutIdentity = (missing: string) =>
   );
 /** 다시 확인은 남은 것을 끄므로 도는 실행은 받지 않는다: 끄기가 거절된 실행과 지난 서버의 실행뿐이다. */
 type EndedRun = LeftRun | EarlierRun;
-/** 확인한 기록을 지우지 못하면 던진다. */
-async function judgeRun(run: EndedRun, file?: string): Promise<RunVerdict> {
-  const { lease, supervisor: recorded } = run;
+async function judgeRun({
+  lease,
+  supervisor: recorded,
+}: EndedRun): Promise<RunVerdict> {
   try {
     if (recorded === undefined)
       throw withoutIdentity("the run's supervisor did not tell its start");
     await cleanThroughSupervisor({ lease, recorded });
+    return { kind: "ended" };
   } catch (cause) {
-    return { kind: "unconfirmed", run, cause };
+    return { kind: "unconfirmed", lease, cause };
   }
-  recordedHere.delete(lease);
-  // 번호는 다시 주어진다. 그 사이 다른 실행이 같은 이름으로 적었으면 지우지 않는다.
-  if (file !== undefined && readRecord(file)?.lease === lease)
-    rmSync(file, { force: true });
-  return { kind: "closed" };
 }
-/** `home`은 그 실행을 기록한 연결 폴더다. */
+/** 이 서버의 실행이 남긴 것. `home`은 그 실행을 기록한 연결 폴더다. */
 export const leftRunSubject = (
   run: LeftRun,
-  programs: ProgramsLeft,
-  home?: string
-) =>
-  endedRunSubject(
-    run,
-    programs,
-    home !== undefined && run.supervisor
-      ? recordFile(recordFolder(home), run.supervisor.pid)
-      : undefined
-  );
-/** 실행의 표식이 열쇠라, 남은 기록과 이 서버가 남긴 것이 같은 실행이면 하나다. */
-function endedRunSubject(
-  run: EndedRun,
   programs: ProgramsLeft | undefined,
-  file: string | undefined
-): CleanupSubject {
-  return {
-    key: `run:${run.lease}`,
-    ...(programs && {
-      target: {
-        kind: "programs",
-        total: programs.group + programs.outside,
-        programs: programs.listed.map(({ pid, name }) => ({
-          pid,
-          ...(name !== undefined && { name }),
-        })),
-      },
-    }),
-    async recheck() {
-      let verdict: RunVerdict;
-      try {
-        verdict = await judgeRun(run, file);
-      } catch (cause) {
-        return {
-          kind: "resolved",
-          found: file === undefined ? [] : [unusableRecord(file, cause)],
-        };
-      }
-      if (verdict.kind === "closed") return { kind: "resolved" };
-      const { cause } = verdict;
-      if (!(cause instanceof TreeStopFailure))
-        return { kind: "unconfirmed", cause };
-      if (cause.programs)
-        return {
-          kind: "still-left",
-          subject: endedRunSubject(run, cause.programs, file),
-        };
-      // 우리 것인지 모르는 프로그램만 남았다. 알린 프로그램이 모두 없어졌으면 사람이 할 일은 끝났다.
-      return onlyOutsideLeft(cause) && programs && allGone(programs)
-        ? { kind: "resolved" }
-        : { kind: "unconfirmed", cause };
+  home?: string
+): CleanupSubject => ({
+  ...programsSubject(run.lease, programs),
+  async recheck() {
+    const verdict = await judgeRun(run);
+    if (verdict.kind === "unconfirmed")
+      return stillLeft(verdict.cause, (now) => leftRunSubject(run, now, home));
+    return {
+      kind: "resolved",
+      found:
+        home === undefined
+          ? []
+          : closeOwnRecord(
+              run.lease,
+              recordFile(recordFolder(home), run.lease)
+            ),
+    };
+  },
+});
+/** 지난 실행의 기록이 가리키는 것. 다시 확인은 그 기록을 처음부터 판정한다. */
+const recordedRunSubject = (
+  file: string,
+  lease: string,
+  programs: ProgramsLeft | undefined
+): CleanupSubject => ({
+  ...programsSubject(lease, programs),
+  async recheck() {
+    const verdict = await judgeRecord(file);
+    switch (verdict.kind) {
+      case "unconfirmed":
+        return stillLeft(verdict.cause, (now) =>
+          recordedRunSubject(file, lease, now)
+        );
+      case "ended":
+      case "of-this-server":
+      case "unusable":
+        return { kind: "resolved", found: leftBy(file, verdict) };
+    }
+  },
+});
+/** 우리 것으로 확인된 프로그램이 없으면 사람이 할 일이 없어 안내하지 않는다. */
+const programsSubject = (
+  lease: string,
+  programs: ProgramsLeft | undefined
+): Pick<CleanupSubject, "key" | "target"> => ({
+  key: `run:${lease}`,
+  ...(programs && {
+    target: {
+      kind: "programs",
+      total: programs.group + programs.outside,
+      programs: programs.listed.map(({ pid, name }) => ({
+        pid,
+        ...(name !== undefined && { name }),
+      })),
     },
-  };
-}
-const allGone = ({ group, outside, listed }: ProgramsLeft) =>
-  listed.length === group + outside && listed.every(({ pid }) => unused(pid));
-/** 그 번호의 프로세스가 없다. 다시 주어졌으면 없다고 하지 않는다. */
-function unused(pid: number) {
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return hasErrorCode("ESRCH")(error);
+  }),
+});
+/** 남은 것을 세었으면 그 답으로 바꾸고, 세지 못했으면 앞서 알린 것을 둔다. 우리 것인지 모르는 것만 남았으면 로그에만 남긴다. */
+function stillLeft(
+  cause: unknown,
+  subjectOf: (programs: ProgramsLeft | undefined) => CleanupSubject
+): Finding {
+  if (!(cause instanceof TreeStopFailure))
+    return { kind: "unconfirmed", cause };
+  if (cause.programs)
+    return { kind: "still-left", subject: subjectOf(cause.programs) };
+  switch (cause.leftReason) {
+    case "UNCHECKED":
+      diagnostic(
+        "warn",
+        "recovery.only-unknown-left",
+        "programs that may be an ended run's could not be checked; none is known to be its own",
+        { fields: { problem: stopProblemOf(cause) }, cause }
+      );
+      return { kind: "still-left", subject: subjectOf(undefined) };
+    case undefined:
+    case "TREE_NOT_ENDED":
+    case "UNCOUNTED":
+    case "PROGRAM_NOT_ENDED":
+    case "PROGRAM_END_UNREAD":
+    case "JOB_NOT_EMPTIED":
+      return { kind: "unconfirmed", cause };
   }
 }

@@ -30,9 +30,13 @@ export type TreeLaunch = {
   recordFolder?: string;
 };
 
-/** 실행기는 이 이름의 기록만 제 것으로 보고 지운다. */
-export const recordFile = (folder: string, supervisorPid: number) =>
-  path.resolve(folder, `${supervisorPid}.json`);
+/** 실행마다 다른 표식이 이름이라, 다른 실행의 기록을 덮거나 지울 수 없다. 실행기는 제 표식의 기록만 지운다. */
+export const recordFile = (folder: string, lease: string) =>
+  path.resolve(folder, `${lease}.json`);
+
+/** 실행기가 알리는 부팅 식별자의 모양(UUID). */
+const bootId = "[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}";
+export const bootIdPattern = new RegExp(`^${bootId}$`);
 
 /** 실행기가 어긴 약속. `reason` 문구와 함께 남는다. */
 export type ProtocolBreak =
@@ -121,6 +125,9 @@ type TreeStopDetails = {
   programs?: ProgramsLeft;
   /** 우리 것일 수 있지만 확인하지 못한 프로그램의 수. */
   unchecked?: number;
+  /** 트리는 끝났지만 그 길에서 실패한 일과, 그 까닭을 적은 실행기의 글. */
+  failed?: readonly StepFailure[];
+  failedDetail?: string;
   protocolFailure?: string;
   protocolBreak?: ProtocolBreak;
   supervisorProblem?: SupervisorProblem;
@@ -128,10 +135,10 @@ type TreeStopDetails = {
   supervisorExit?: TreeExit;
 };
 
-/** 끄기 실패의 식별 값. 사람용 글(`left`·`protocolFailure`)을 빼서 JSON으로 다닌다. */
+/** 끄기 실패의 식별 값. 사람용 글(`left`·`failedDetail`·`protocolFailure`)을 빼서 JSON으로 다닌다. */
 export type TreeStopProblem = { code: TreeStopCode } & Omit<
   TreeStopDetails,
-  "left" | "protocolFailure"
+  "left" | "failedDetail" | "protocolFailure"
 >;
 
 export class TreeStopFailure extends Error {
@@ -141,6 +148,8 @@ export class TreeStopFailure extends Error {
   declare readonly leftReason?: LeftReason;
   declare readonly programs?: ProgramsLeft;
   declare readonly unchecked?: number;
+  declare readonly failed?: readonly StepFailure[];
+  declare readonly failedDetail?: string;
   declare readonly protocolFailure?: string;
   declare readonly protocolBreak?: ProtocolBreak;
   declare readonly supervisorProblem?: SupervisorProblem;
@@ -186,6 +195,7 @@ export function stopProblemOf(failure: TreeStopFailure): TreeStopProblem {
     leftReason: failure.leftReason,
     programs: failure.programs,
     unchecked: failure.unchecked,
+    failed: failure.failed,
     protocolBreak: failure.protocolBreak,
     supervisorProblem: failure.supervisorProblem,
     controlFailure: failure.controlFailure,
@@ -303,7 +313,10 @@ export type SupervisorMessage =
 
 type EndedMessage = {
   kind: "ended";
-  failed?: readonly [StepFailure, ...StepFailure[]];
+  failed?: {
+    steps: readonly [StepFailure, ...StepFailure[]];
+    detail: string;
+  };
 };
 
 type LeftMessage = { kind: "left"; detail: string } & (
@@ -363,27 +376,28 @@ function told(text: string): Told {
     : { kind: "value", value: text };
 }
 
+const helloCells = new RegExp(
+  `^ (\\d+|-(?::[A-Z0-9_]+)?) (${bootId}|-(?::[A-Z0-9_]+)?)$`
+);
+
 function firstMessage(
   protocol: number,
   rest: string
 ): SupervisorMessage | undefined {
   if (protocol !== supervisorProtocol)
     return { kind: "other-protocol", protocol };
-  const cells =
-    /^ (\d+|-(?::[A-Z0-9_]+)?) ([0-9A-Fa-f-]{36}|-(?::[A-Z0-9_]+)?)$/.exec(
-      rest
-    );
+  const cells = helloCells.exec(rest);
   return cells
     ? { kind: "hello", start: told(cells[1]!), boot: told(cells[2]!) }
     : undefined;
 }
 
-function endedAnswer(steps: string): EndedMessage | undefined {
-  const [first, ...rest] = steps
+function endedAnswer(named: string, detail: string): EndedMessage | undefined {
+  const [first, ...rest] = named
     .split(",")
     .map((step) => stepFailures.find((each) => each === step));
   return first !== undefined && rest.every((step) => step !== undefined)
-    ? { kind: "ended", failed: [first, ...rest] }
+    ? { kind: "ended", failed: { steps: [first, ...rest], detail } }
     : undefined;
 }
 
@@ -408,8 +422,8 @@ export function readSupervisorLine(
   if ((match = /^exit-signal (SIG[A-Z0-9]+)$/.exec(line)))
     return { kind: "exit", code: null, signal: match[1] as NodeJS.Signals };
   if (line === "ended") return { kind: "ended" };
-  if ((match = /^ended ([A-Z_]+(?:,[A-Z_]+)*): .*$/.exec(line)))
-    return endedAnswer(match[1]!);
+  if ((match = /^ended ([A-Z_]+(?:,[A-Z_]+)*): (.*)$/.exec(line)))
+    return endedAnswer(match[1]!, match[2]!);
   if ((match = /^left-program (group|outside) (\d+)(?: (.+))?$/s.exec(line)))
     return {
       kind: "left-program",
@@ -428,12 +442,12 @@ export function readSupervisorLine(
 
 /** 실행기는 프로그램을 띄운 직후 시작 응답을 쓴다. */
 export const supervisorStartLimitMs = 10_000;
-/** 실행기가 마지막 신호 뒤 끝을 기다리는 10초에 여유를 둔 값이다. */
+/** 실행기가 유예 뒤 끝을 기다리는 10초와 다시 보는 2초(`protocol.rs`의 `stop_limit`)에 여유를 둔 값이다. */
 export const supervisorStopLimitMs = 20_000;
 export const endLimitMs = 10_000;
 /** 실행기 `protocol.rs`의 `DEFAULT_GRACE`와 같다. */
 export const stopGraceMs = 2000;
-/** 실행기 `protocol.rs`의 `OWN_END_LIMIT`과 같다: 서버를 잃은 실행기가 제 트리를 끝내는 상한. */
+/** 실행기 `protocol.rs`의 `OWN_END_LIMIT`과 같다. 끄기의 모든 단계가 이 마감 하나를 함께 쓴다: 서버를 잃은 실행기가 제 트리를 끝내는 상한. */
 export const supervisorOwnEndMs = 14_000;
 export const trialLimitMs = 15_000;
 
@@ -860,8 +874,8 @@ export function superviseTree(
   if (!clean) for (const [name, value] of leases) send(`env ${name}=${value}`);
   if (lease) send(`marker ${lease}`);
   if (clean) send(`recorded ${clean.pid} ${clean.start}`);
-  if (options.recordFolder !== undefined && pid !== undefined)
-    send(`record ${recordFile(options.recordFolder, pid)}`);
+  if (options.recordFolder !== undefined)
+    send(`record ${recordFile(options.recordFolder, lease)}`);
   send(clean ? "clean" : "start");
 
   const settleSupervisor = async () => {
@@ -922,15 +936,24 @@ export function superviseTree(
     if (supervisorExit?.code !== 0)
       throw new TreeStopFailure(
         "SUPERVISOR_EXIT",
-        `the supervisor confirmed the end but exited with ${supervisorExit?.signal ?? `code ${supervisorExit?.code}`}`,
-        { supervisorExit }
+        `the supervisor confirmed the end but exited with ${supervisorExit?.signal ?? `code ${supervisorExit?.code}`}${answer.failed ? ` (${answer.failed.detail})` : ""}`,
+        {
+          supervisorExit,
+          failed: answer.failed?.steps,
+          failedDetail: answer.failed?.detail,
+        }
       );
     if (answer.failed !== undefined)
       diagnostic(
         "warn",
         "process.tree-ended-after-failures",
         "a tree ended, but steps on the way to its end failed",
-        { fields: { failed: answer.failed } }
+        {
+          fields: {
+            failed: answer.failed.steps,
+            detail: answer.failed.detail,
+          },
+        }
       );
   };
   const stopThroughSupervisor = async (graceMs: number) => {
