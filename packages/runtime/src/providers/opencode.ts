@@ -450,6 +450,26 @@ function goKey(dataHome: string): string | undefined {
 }
 /** 이보다 크면 확인하지 않고 확인하지 못한 것(`too_large`)으로 본다. */
 const residueCopyMaxBytes = 512 * 1024 * 1024;
+
+type StoreFile = "opencode.db" | "opencode.db-wal";
+
+function reportStoreMoved(file: StoreFile) {
+  diagnostic(
+    "warn",
+    "opencode.login-store-moved",
+    "the OpenCode login store changed place while it was opened; the remaining login could not be checked",
+    { fields: { file } }
+  );
+}
+
+function reportStoreNotClosed(file: StoreFile, error: unknown) {
+  diagnostic(
+    "warn",
+    "opencode.login-store-handle-close-failed",
+    "a login store handle could not be closed",
+    { fields: { file }, cause: error }
+  );
+}
 const residueChunkBytes = 1024 * 1024;
 /** `destination` handle은 이 함수가 닫고, `from`은 부르는 쪽이 닫는다. */
 async function copyOpened(
@@ -561,12 +581,7 @@ async function openCodeLoginResidue(
             const openedMain = await openRegularFile(folder.at("opencode.db"));
             if (openedMain === "missing") return { state: "none" };
             if (openedMain === "changed") {
-              diagnostic(
-                "warn",
-                "opencode.login-store-moved",
-                "the OpenCode login store changed place while it was opened; the remaining login could not be checked",
-                { fields: { file: "opencode.db" } }
-              );
+              reportStoreMoved("opencode.db");
               return { state: "unverified", reason: "changed_while_checked" };
             }
             if (openedMain === "not-regular")
@@ -580,12 +595,7 @@ async function openCodeLoginResidue(
               folder.at("opencode.db-wal")
             );
             if (openedWal === "changed") {
-              diagnostic(
-                "warn",
-                "opencode.login-store-moved",
-                "the OpenCode login store changed place while it was opened; the remaining login could not be checked",
-                { fields: { file: "opencode.db-wal" } }
-              );
+              reportStoreMoved("opencode.db-wal");
               return { state: "unverified", reason: "changed_while_checked" };
             }
             if (openedWal === "not-regular")
@@ -691,25 +701,13 @@ async function openCodeLoginResidue(
                 ? undefined
                 : continueAfterFailure(
                     () => closedMain.handle.close(),
-                    (error) =>
-                      diagnostic(
-                        "warn",
-                        "opencode.login-store-handle-close-failed",
-                        "a login store handle could not be closed",
-                        { fields: { file: "opencode.db" }, cause: error }
-                      )
+                    (error) => reportStoreNotClosed("opencode.db", error)
                   ),
               closedWal === undefined
                 ? undefined
                 : continueAfterFailure(
                     () => closedWal.handle.close(),
-                    (error) =>
-                      diagnostic(
-                        "warn",
-                        "opencode.login-store-handle-close-failed",
-                        "a login store handle could not be closed",
-                        { fields: { file: "opencode.db-wal" }, cause: error }
-                      )
+                    (error) => reportStoreNotClosed("opencode.db-wal", error)
                   ),
             ]);
           }
