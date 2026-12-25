@@ -333,6 +333,24 @@ describe("local SQL on the embedded cluster", () => {
     );
   });
 
+  it("refuses an answer that names no data directory", async () => {
+    const { url } = await fakePostgres({
+      startup: "answer",
+      queries: [{ ...dataDirectory, rows: [] }],
+      terminate: "close",
+    });
+    const asked = owner.acquire(
+      () => showDataDirectory(url, manualClock()),
+      "ends by itself",
+      "asking for the data directory"
+    );
+    expect(await owner.rejection(asked, "LOCAL_SQL_CALL")).toEqual(
+      failureOf(EmbeddedPostgresFailure, {
+        code: "EMBEDDED_DATA_DIRECTORY_NO_ANSWER",
+      })
+    );
+  });
+
   it.each([
     {
       phase: "connect",

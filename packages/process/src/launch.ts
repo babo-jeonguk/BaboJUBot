@@ -3,7 +3,7 @@ import { Readable, Writable } from "node:stream";
 import { settled } from "@babojubot/contracts";
 import {
   endLimitMs,
-  startError,
+  SpawnStartFailure,
   superviseTree,
   type LaunchedTree,
   type TreeLaunch,
@@ -63,7 +63,7 @@ const refusedFor = ({ reason, problem }: SupervisorUnavailable) =>
   new TreeLaunchRefused({ code: "SUPERVISOR_UNAVAILABLE", problem, reason });
 
 function missingProgram(options: TreeLaunch, lease: string): LaunchedTree {
-  const error = startError(options, "ENOENT");
+  const error = new SpawnStartFailure(options, "ENOENT");
   const stdio =
     options.stdio === "pipe" ? ["pipe", "pipe", "pipe"] : options.stdio;
   const closedOutput = (kind: unknown) =>

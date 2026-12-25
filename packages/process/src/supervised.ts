@@ -317,19 +317,23 @@ export const preparingProcessMs = trialLimitMs + treeStopMs;
 
 const windows = () => process.platform === "win32";
 
-/** 프로그램이 시작하지 못한 오류. Node.js의 spawn 시작 오류와 같은 모양(`code`·`syscall`·`path`)이다. */
-export function startError(options: TreeLaunch, code: string, reason?: string) {
-  const [command] = options.command;
-  return Object.assign(
-    new Error(`spawn ${command} ${code}${reason ? ` (${reason})` : ""}`),
-    {
-      code,
-      errno: code,
-      syscall: `spawn ${command}`,
-      path: command,
-      spawnargs: [...options.command.slice(1), ...options.args],
-    }
-  );
+/** 프로그램이 시작하지 못한 오류. Node.js의 spawn 시작 오류와 같은 필드(`code`·`syscall`·`path`)를 갖는다. */
+export class SpawnStartFailure extends Error {
+  override readonly name = "SpawnStartFailure";
+  readonly code: string;
+  readonly errno: string;
+  readonly syscall: string;
+  readonly path: string;
+  readonly spawnargs: readonly string[];
+  constructor(options: TreeLaunch, code: string, reason?: string) {
+    const [command] = options.command;
+    super(`spawn ${command} ${code}${reason ? ` (${reason})` : ""}`);
+    this.code = code;
+    this.errno = code;
+    this.syscall = `spawn ${command}`;
+    this.path = command;
+    this.spawnargs = [...options.command.slice(1), ...options.args];
+  }
 }
 
 /** 실행기 `protocol.rs`의 `MESSAGE_LIMIT`과 같다. */
@@ -649,7 +653,11 @@ export function superviseTree(
           });
           break;
         case "not-started": {
-          const error = startError(options, message.code, message.reason);
+          const error = new SpawnStartFailure(
+            options,
+            message.code,
+            message.reason
+          );
           reportStart({
             kind: "failed",
             reason: error.message,

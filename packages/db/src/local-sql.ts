@@ -53,7 +53,11 @@ export function showDataDirectory(
         "show data_directory"
       );
       const [row] = rows;
-      if (!row) throw new Error("Postgres answered no data directory to show");
+      if (!row)
+        throw new EmbeddedPostgresFailure(
+          { code: "EMBEDDED_DATA_DIRECTORY_NO_ANSWER" },
+          "Postgres answered no data directory to show"
+        );
       return row.data_directory;
     }
   );
