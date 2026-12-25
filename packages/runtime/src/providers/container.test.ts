@@ -20,6 +20,7 @@ import {
   endLimitMs,
   folderHolds,
   OutputOpenAfterEnd,
+  TreeLaunchRefused,
   reportAfter,
   runCommand,
 } from "@babojubot/process";
@@ -105,7 +106,12 @@ import { containerRunEndMs, dockerCommandEndMs, runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import type { RelayHub } from "./relay.ts";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  ownedSpy,
+  sameAs,
+  testFolders,
+} from "@babojubot/process/testing";
 import {
   providerOwnership,
   type CallLimits,
@@ -139,6 +145,14 @@ vi.mock("@babojubot/process", async (importOriginal) => {
   };
 });
 /** 상한에 닿아 끈 명령은 끈 이유와 트리를 끝낸 신호를 함께 가질 수 있어, 둘 다 남는지 본다. */
+const refusedLaunch = new TreeLaunchRefused({
+  code: "FOREIGN_MARKER",
+  variable: "X",
+  reason: "the marker is not ours",
+});
+const missingDocker = Object.assign(new Error("spawn docker ENOENT"), {
+  code: "ENOENT",
+});
 const stoppedBySignal = () => ({
   started: true,
   code: null,
@@ -3869,6 +3883,41 @@ describe("docker failures during container cleanup", () => {
     }
   );
 
+  it.each<{ what: string; result: TreeStub["result"]; cause: unknown }>([
+    {
+      what: "was refused",
+      result: () => Promise.reject(refusedLaunch),
+      cause: sameAs(refusedLaunch),
+    },
+    {
+      what: "could not start",
+      result: () => ({
+        started: false,
+        error: missingDocker,
+        reason: "spawn docker ENOENT",
+      }),
+      cause: sameAs(missingDocker),
+    },
+  ])(
+    "keeps the original failure of a docker command that $what",
+    async ({ result, cause }) => {
+      const failing = failingSettings();
+      await expect(
+        treeCalls.run(
+          { result, ran: [] },
+          () => createDockerEnvironment(failing).removeOrphans(),
+          folders
+        )
+      ).rejects.toEqual(
+        failureOf(DockerCommandFailure, {
+          code: "LEFTOVER_LIST_FAILED",
+          failure: "not-started",
+          cause,
+        })
+      );
+    }
+  );
+
   it("keeps both why a docker command was stopped and the signal that ended it", async () => {
     const failing = failingSettings();
     const stub: TreeStub = { result: stoppedBySignal, ran: [] };
@@ -4152,18 +4201,29 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
 
   // 트리가 끝난 것은 확인했고 출력만 열려 있다. 컨테이너를 더 만들 수 없으므로 다음 서버 시작까지 남기지 않고 바로 지운다.
   it("removes the probe's container and still fails when its docker client ended with its output held open", async () => {
+    // docker처럼 `run`이 만든 이름만 알고, 그 이름을 지운 뒤에만 없다고 답한다.
+    const container = { name: "", removed: false };
     const stub: TreeStub = {
       result: () => {
         const [{ args }] = stub.ran.at(-1) as [{ args: string[] }];
-        if (args[0] === "run")
-          return Promise.reject(new OutputOpenAfterEnd(endLimitMs));
-        return {
-          started: true,
-          code: args[0] === "rm" ? 0 : 1,
+        const known = args.at(-1) === container.name && !container.removed;
+        const answered = (code: number, stderr = "") => ({
+          started: true as const,
+          code,
           signal: null,
           stdout: Buffer.alloc(0),
-          stderr: Buffer.from(args[0] === "rm" ? "" : "No such container"),
-        };
+          stderr: Buffer.from(stderr),
+        });
+        switch (args[0]) {
+          case "run":
+            container.name = args[args.indexOf("--name") + 1]!;
+            return Promise.reject(new OutputOpenAfterEnd(endLimitMs));
+          case "rm":
+            if (known) container.removed = true;
+            return known ? answered(0) : answered(1, "No such container");
+          default:
+            return known ? answered(0) : answered(1, "No such container");
+        }
       },
       ran: [],
     };
@@ -4187,12 +4247,21 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       failureOf(DockerCommandFailure, {
         code: "PROBE_CONTAINER_FAILED",
         failure: "output-open",
+        cause: failureOf(OutputOpenAfterEnd, { ms: endLimitMs }),
       })
     );
-    const commands = (stub.ran as [{ args: string[] }][]).map(
-      ([{ args }]) => args[0]
+    const [ran, ...after] = (stub.ran as [{ args: string[] }][]).map(
+      ([{ args }]) => args
     );
-    expect(commands).toEqual(["run", "rm", "container"]);
+    expect(ran?.[0]).toBe("run");
+    expect(container).toEqual({
+      name: expect.stringMatching(/^babojubot-probe-/),
+      removed: true,
+    });
+    expect(after).toEqual([
+      ["rm", "-f", container.name],
+      ["container", "inspect", container.name],
+    ]);
   });
 
   it("waits for the relay's held tools work before telling the isolation probe's users ended, when the relay closed", async () => {
@@ -4259,6 +4328,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       toolsOpened: false,
       usersAfterTools: false,
     };
+    const left = new Error("the docker client was left");
     const stub: TreeStub = {
       ran: [],
       result: async () => {
@@ -4302,7 +4372,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
             }),
           { cancel: { endMs: stageTierMs.step } }
         );
-        throw new Error("the docker client was left");
+        throw left;
       },
     };
     const environment = createDockerEnvironment({
@@ -4339,12 +4409,14 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
           failureOf(DockerCommandFailure, {
             code: "PROBE_CONTAINER_FAILED",
             failure: "not-confirmed-stopped",
+            cause: sameAs(left),
           }),
           failureOf(ContainerLeaseFailure, {
             code: "CREATION_UNCONFIRMED",
             cause: failureOf(DockerCommandFailure, {
               code: "CLIENT_NOT_CONFIRMED_STOPPED",
               failure: "not-confirmed-stopped",
+              cause: sameAs(left),
             }),
           }),
         ],

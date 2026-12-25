@@ -457,6 +457,8 @@ type DockerResult = {
   stopped?: Extract<TreeRun, { started: true }>["stopped"];
   signal?: NodeJS.Signals;
   failure?: "not-started" | "not-confirmed-stopped" | "output-open";
+  /** `failure`가 있을 때 받은 원래 오류. 글과 로그에는 싣지 않는다. */
+  cause?: unknown;
 };
 
 export const dockerCommandLimitMs = 30_000;
@@ -491,6 +493,7 @@ export async function runDocker(
       stdout: "",
       stderr: run.reason,
       failure: "not-started",
+      cause: run.error,
     };
   const stdout = run.stdout.toString(),
     stderr = run.stderr.toString();
@@ -513,17 +516,20 @@ export async function runDocker(
 /** 끝났다고 보는 거절은 트리의 끝을 확인하고 난 것뿐이다. 그 밖의 거절은 모두 확인하지 못한 것이다. */
 function withoutResult(
   error: unknown
-): Required<Pick<DockerResult, "failure" | "stderr">> {
+): Required<Pick<DockerResult, "failure" | "stderr">> &
+  Pick<DockerResult, "cause"> {
   if (error instanceof TreeLaunchRefused)
-    return { failure: "not-started", stderr: error.message };
+    return { failure: "not-started", stderr: error.message, cause: error };
   if (error instanceof OutputOpenAfterEnd)
     return {
       failure: "output-open",
       stderr: `the docker client ended, but its output stayed open (${failureCode(error)})`,
+      cause: error,
     };
   return {
     failure: "not-confirmed-stopped",
     stderr: `the docker client could not be confirmed stopped (${failureCode(error)})`,
+    cause: error,
   };
 }
 
@@ -589,11 +595,13 @@ export class DockerCommandFailure extends Error {
     message: string,
     result: Pick<
       DockerResult,
-      "code" | "stderr" | "stopped" | "signal" | "failure"
-    >,
-    options?: ErrorOptions
+      "code" | "stderr" | "stopped" | "signal" | "failure" | "cause"
+    >
   ) {
-    super(message, options);
+    super(
+      message,
+      result.cause === undefined ? undefined : { cause: result.cause }
+    );
     this.code = code;
     this.exitCode = result.code;
     this.stopped = result.stopped;
