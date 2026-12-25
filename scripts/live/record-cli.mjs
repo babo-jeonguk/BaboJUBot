@@ -7,6 +7,7 @@ import { buffer } from "node:stream/consumers";
 import { launchTree, prepareSupervisor } from "@babojubot/process";
 import {
   failureCode,
+  InvariantBroken,
   isDisconnect,
   orIfUnreadable,
 } from "@babojubot/contracts";
@@ -144,7 +145,9 @@ function proxy(target) {
       const address = server.address();
       if (address === null || typeof address === "string")
         reject(
-          new Error(`record-cli: the proxy is not on a TCP port (${address})`)
+          new InvariantBroken(
+            `record-cli: the proxy is not on a TCP port (${address})`
+          )
         );
       else resolve(`http://127.0.0.1:${address.port}`);
     });

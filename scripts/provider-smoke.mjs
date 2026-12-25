@@ -11,12 +11,17 @@ import {
 import {
   conversationPageSchema,
   organizationDetailSchema,
+  orIfUnreadable,
   runDetailSchema,
   runSummaryListSchema,
 } from "@babojubot/contracts";
 import { openEphemeralDatabase } from "@babojubot/db";
 import { startServer } from "@babojubot/server";
 import { withCheckServer } from "./live/check-server.mjs";
+import {
+  LiveCheckFailure,
+  unexpectedStatus,
+} from "./live/live-check-failure.ts";
 import { afterOutput } from "./exit-after-output.ts";
 const [provider, consent] = process.argv.slice(2);
 const factories = {
@@ -118,8 +123,13 @@ async function check(server) {
       lead: { provider: connection.id, model },
     }),
   });
-  if (!created.ok)
-    throw new Error("Could not create isolated smoke organization");
+  if (!created.ok) {
+    const text = await created.text();
+    throw unexpectedStatus("organization", {
+      status: created.status,
+      body: orIfUnreadable(() => JSON.parse(text), null),
+    });
+  }
   const organization = organizationDetailSchema.parse(await created.json());
   await server.drain();
   const runs = runSummaryListSchema.parse(
@@ -133,7 +143,7 @@ async function check(server) {
     ).json()
   );
   const run = runs[0];
-  if (!run) throw new Error("The smoke organization has no run");
+  if (!run) throw new LiveCheckFailure({ code: "NO_RUN" });
   const detail = runDetailSchema.parse(
     await (
       await fetch(

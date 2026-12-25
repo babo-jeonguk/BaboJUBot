@@ -2,7 +2,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { failureCode } from "@babojubot/contracts";
+import { failureCode, unreachable } from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
 import {
   createOpenCodeProvider,
@@ -69,11 +69,8 @@ function readinessOf(readiness) {
     case "credential_relay_unverified":
     case "credential_relay_failed":
       return { probe: "unconfirmed", free: false };
-    default: {
-      /** @type {never} */
-      const unknown = reason;
-      throw new Error(`unknown readiness reason ${String(unknown)}`);
-    }
+    default:
+      return unreachable(reason, "unknown readiness reason");
   }
 }
 

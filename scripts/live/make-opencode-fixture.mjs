@@ -3,6 +3,7 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { orIfUnreadable } from "@babojubot/contracts";
 import { afterOutput } from "../exit-after-output.ts";
+import { LiveCheckFailure } from "./live-check-failure.ts";
 
 const [directory, output] = process.argv.slice(2);
 if (!directory || !output) {
@@ -80,7 +81,12 @@ for (const name of (await readdir(directory)).sort()) {
   };
   break;
 }
-if (!best) throw new Error("No completed run with a tool call was recorded");
+if (!best)
+  throw new LiveCheckFailure({
+    code: "NO_USABLE_RECORDING",
+    provider: "opencode",
+    needed: "completed with a tool call",
+  });
 const usable = best.models.filter((m) => m.cost?.[0]?.input === 0).slice(0, 1);
 const fixture = {
   provenance:
