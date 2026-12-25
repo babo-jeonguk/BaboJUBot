@@ -59,6 +59,7 @@ import {
   type StreamScope,
   attemptAll,
   attemptEach,
+  invariantBroken,
 } from "@babojubot/contracts";
 import {
   controlAgent,
@@ -1338,7 +1339,7 @@ function fakeChannelResponse(
     case "refused": {
       const response = ownerRefusalResponses[result.reason as OwnerRefusal];
       if (!response)
-        throw new Error(
+        invariantBroken(
           `no response code for channel refusal ${result.reason}`
         );
       const [code, status] = response;

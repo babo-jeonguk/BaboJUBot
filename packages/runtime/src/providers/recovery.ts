@@ -13,6 +13,7 @@ import {
   failureCode,
   hasErrorCode,
   orIfMissing,
+  invariantBroken,
 } from "@babojubot/contracts";
 import {
   cleanupAnswerMs,
@@ -123,7 +124,7 @@ export const recoveryMs = (records: number) =>
 /** 기록한 트리의 정리: 그 기록들의 복구를 기다린 뒤 그 트리를 끈다. 보고 여유는 그 합에 한 번만 붙는다. */
 export const recordedTreeCleanupMs = (records: number) => {
   if (!Number.isSafeInteger(records) || records < 0)
-    throw new RangeError(
+    invariantBroken(
       `records must be a whole number of 0 or more, got ${records}`
     );
   return reportAfter(records * recoveryRecordMs + treeStopMs);

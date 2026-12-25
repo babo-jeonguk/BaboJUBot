@@ -2,7 +2,11 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
-import { attemptEach, combinedFailure } from "@babojubot/contracts";
+import {
+  attemptEach,
+  combinedFailure,
+  InvariantBroken,
+} from "@babojubot/contracts";
 import {
   launchTree,
   reportAfter,
@@ -250,7 +254,7 @@ it("bounds the cleanup of a recorded tree by the recovery of its records and one
     );
   for (const records of [-1, 0.5, Number.POSITIVE_INFINITY, Number.NaN])
     expect(() => recordedTreeCleanupMs(records)).toThrow(
-      failureOf(RangeError, {})
+      failureOf(InvariantBroken, { code: "INVARIANT_BROKEN" })
     );
 });
 

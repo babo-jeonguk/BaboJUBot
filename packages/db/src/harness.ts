@@ -7,6 +7,7 @@ import type {
   InstructionRevision,
   InstructionRevisionSummary,
 } from "@babojubot/contracts";
+import { invariantBroken } from "@babojubot/contracts";
 import {
   findLead,
   instructionsBundleVersion,
@@ -116,7 +117,7 @@ export async function editInstructionCopy(
         .from(agents)
         .where(eq(agents.organizationId, organizationId))
     );
-    if (!lead) throw new Error(`organization ${organizationId} has no Lead`);
+    if (!lead) invariantBroken(`organization ${organizationId} has no Lead`);
     const plan = planInstructionEdit(
       { copy: toInstructionCopy(row), stage: org.stage, leadAgentId: lead.id },
       input,
@@ -134,7 +135,7 @@ export async function editInstructionCopy(
       )
       .returning({ id: instructionCopies.id });
     if (!updated)
-      throw new Error(`instruction copy ${copyId} changed under the lock`);
+      invariantBroken(`instruction copy ${copyId} changed under the lock`);
     const { revision } = plan;
     await tx.insert(instructionRevisions).values({
       id: revision.id,

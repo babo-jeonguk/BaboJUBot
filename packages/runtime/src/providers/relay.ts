@@ -20,6 +20,8 @@ import {
   type Destination,
   type EgressRefusal,
   type IpAddress,
+  invariantBroken,
+  unreachable,
 } from "@babojubot/contracts";
 import { listenAttempt } from "@babojubot/process";
 import { recordRelayDrained, type RelayEnd } from "./users-ended.ts";
@@ -566,10 +568,7 @@ export function createRelayHub({
               badGateway();
               return;
             default: {
-              const unhandled: never = end;
-              throw new Error(
-                `unhandled answer end ${JSON.stringify(unhandled)}`
-              );
+              unreachable(end, "an unhandled answer end");
             }
           }
         });
@@ -862,8 +861,8 @@ export function createRelayHub({
       const opened: OpenRelay = {
         directory,
         ready,
-        inboundOrigin() {
-          if (!inbound) return Promise.reject(new Error("no inbound relay"));
+        async inboundOrigin() {
+          if (!inbound) invariantBroken("no inbound relay");
           return (local ??= (async () => {
             await ready;
             const server = await own(

@@ -13,7 +13,7 @@ import {
   type Kept,
   type Removal,
 } from "@babojubot/files";
-import { failureCode } from "@babojubot/contracts";
+import { failureCode, unreachable } from "@babojubot/contracts";
 
 export type LoginPlaceStage = "stand-in" | "run";
 
@@ -100,8 +100,7 @@ export function fileLogin(
             "the login place in the organization folder is not a folder; the stand-in was not placed"
           );
         default: {
-          const unhandled: never = placed;
-          throw new Error(`unhandled folder state ${String(unhandled)}`);
+          unreachable(placed, "an unhandled folder state");
         }
       }
     });
@@ -118,8 +117,7 @@ export function fileLogin(
         // 확인한 흔적만 면제한다. 확인할 수 없으면 자리 표시가 아니라는 fail-closed 답이다.
         return false;
       default: {
-        const unhandled: never = checked;
-        throw new Error(`unhandled folder state ${String(unhandled)}`);
+        unreachable(checked, "an unhandled folder state");
       }
     }
   };
@@ -191,8 +189,7 @@ export function fileLogin(
                   );
                   break;
                 default: {
-                  const unhandled: never = removal;
-                  throw new Error(`unhandled removal ${String(unhandled)}`);
+                  unreachable(removal, "an unhandled removal");
                 }
               }
           }
@@ -213,8 +210,7 @@ export function fileLogin(
             "the login place in the organization folder is not a folder; the run was not started"
           );
         default: {
-          const unhandled: never = placed;
-          throw new Error(`unhandled folder state ${String(unhandled)}`);
+          unreachable(placed, "an unhandled folder state");
         }
       }
       return placed.value;

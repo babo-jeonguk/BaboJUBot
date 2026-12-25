@@ -10,6 +10,7 @@ import {
   hasErrorCode,
   orIfProbeFailed,
   orIfUnreadable,
+  invariantBroken,
 } from "@babojubot/contracts/failure";
 import { enterFolder, openRegularFile, sameEntry } from "@babojubot/files";
 import {
@@ -29,7 +30,7 @@ if (
   typeof working !== "string" ||
   typeof real !== "string"
 )
-  throw new Error("the file reader was started with invalid arguments");
+  invariantBroken("the file reader was started with invalid arguments");
 
 const windows = path.sep === "\\";
 /** Windows는 경로의 ".."를 글자로 줄여 연다(Win32). 링크 대상은 이것만 따른다. */

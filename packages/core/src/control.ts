@@ -9,6 +9,7 @@ import {
   type NewEvent,
   type OrganizationCommand,
   type RunCancelReason,
+  invariantBroken,
 } from "@babojubot/contracts";
 
 export type RunCancellation = { reason: RunCancelReason; runIds: string[] };
@@ -252,7 +253,7 @@ function closedOrganizationControl(
 
 const resumeStageOf = (org: OrganizationState) => {
   if (!org.pausedFrom)
-    throw new Error(`paused organization ${org.id} has no stage to resume`);
+    invariantBroken(`paused organization ${org.id} has no stage to resume`);
   return org.pausedFrom;
 };
 

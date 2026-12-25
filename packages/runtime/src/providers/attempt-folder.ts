@@ -4,6 +4,7 @@ import {
   attemptEach,
   failureCode,
   settled,
+  invariantBroken,
 } from "@babojubot/contracts/failure";
 import { inFolder } from "@babojubot/files";
 import { removeFolder } from "@babojubot/process/remove-folder";
@@ -73,7 +74,7 @@ export function attemptFolder(folder: string, about: About) {
     async credential(name: string, contents: string): Promise<string> {
       if (removing) throw refused();
       if (path.basename(name) !== name)
-        throw new Error(`a credential copy is one name in the folder: ${name}`);
+        invariantBroken(`a credential copy is one name in the folder: ${name}`);
       credentials.push(name);
       const at = path.join(folder, name);
       const writing = writeFile(at, contents, { mode: 0o600, flag: "wx" });

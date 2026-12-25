@@ -12,6 +12,7 @@ import {
   usageAmount,
   type SessionMaintenance,
   type UsageAmount,
+  unreachable,
 } from "@babojubot/contracts";
 import {
   inFolder,
@@ -65,8 +66,7 @@ async function sessionTranscripts<T>(
       );
       return;
     default: {
-      const unhandled: never = listed;
-      throw new Error(`unhandled folder state ${String(unhandled)}`);
+      unreachable(listed, "an unhandled folder state");
     }
   }
   const folders = listed.value;
@@ -98,8 +98,7 @@ async function sessionTranscripts<T>(
                 );
                 return;
               default: {
-                const unhandled: never = opened;
-                throw new Error(`unhandled opened result ${String(unhandled)}`);
+                unreachable(opened, "an unhandled opened result");
               }
             }
           } catch (error) {
@@ -136,8 +135,7 @@ async function sessionTranscripts<T>(
         );
         break;
       default: {
-        const unhandled: never = found;
-        throw new Error(`unhandled folder state ${String(unhandled)}`);
+        unreachable(found, "an unhandled folder state");
       }
     }
   }

@@ -9,6 +9,7 @@ import {
   type Destination,
   type EgressRefusal,
   type IpAddress,
+  invariantBroken,
 } from "@babojubot/contracts";
 
 export type EgressRules = {
@@ -26,7 +27,7 @@ export type EgressDecision =
 const ranges = (values: string[]) =>
   values.map((value) => {
     const parsed = parseCidr(value);
-    if (!parsed) throw new Error(`invalid built-in range ${value}`);
+    if (!parsed) invariantBroken(`invalid built-in range ${value}`);
     return parsed;
   });
 

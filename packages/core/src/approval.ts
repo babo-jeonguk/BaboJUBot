@@ -22,6 +22,7 @@ import {
   type RecordGoalInput,
   type RequestInitialApprovalInput,
   type ToolRefusalReason,
+  invariantBroken,
 } from "@babojubot/contracts";
 import type { HarnessLibraryContents } from "./harness.ts";
 import type { NewAgent, RecordSource } from "./organization.ts";
@@ -195,7 +196,7 @@ export function decisionOfStatus(status: ApprovalStatus): ApprovalDecision {
   const found = (
     Object.entries(decisionStatus) as [ApprovalDecision, ApprovalStatus][]
   ).find(([, s]) => s === status);
-  if (!found) throw new Error(`approval status ${status} has no decision`);
+  if (!found) invariantBroken(`approval status ${status} has no decision`);
   return found[0];
 }
 

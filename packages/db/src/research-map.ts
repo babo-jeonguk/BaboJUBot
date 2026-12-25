@@ -11,6 +11,7 @@ import {
   type ResearchNodeDetail,
   type Task,
   type UpdateResearchNodeInput,
+  invariantBroken,
 } from "@babojubot/contracts";
 import {
   findLead,
@@ -125,7 +126,7 @@ export function writeResearchMap<C extends MapCommand>(
       const map = await loadMap(tx, locked.organizationId);
       // 연구 진행 단계의 조직은 초기 연구 승인으로 템플릿 사본을 갖는다.
       if (!map)
-        throw new Error(
+        invariantBroken(
           `organization ${locked.organizationId} has no template`
         );
       const result = await apply(
@@ -165,7 +166,7 @@ export async function editResearchMap<C extends MapCommand>(
         .from(agents)
         .where(eq(agents.organizationId, organizationId))
     );
-    if (!lead) throw new Error(`organization ${organizationId} has no Lead`);
+    if (!lead) invariantBroken(`organization ${organizationId} has no Lead`);
     const applied = await apply(
       tx,
       map,
@@ -391,7 +392,7 @@ export async function linkCreatedTask(
       source
     ));
   if (result?.kind !== "ok")
-    throw new Error(`task ${taskId} could not be linked to ${researchNodeId}`);
+    invariantBroken(`task ${taskId} could not be linked to ${researchNodeId}`);
   return result.event;
 }
 
@@ -424,7 +425,7 @@ async function store(
         )
         .returning({ id: researchNodes.id });
       if (!row)
-        throw new Error(`research node ${n.id} vanished under the lock`);
+        invariantBroken(`research node ${n.id} vanished under the lock`);
       break;
     }
     case "insert_link":

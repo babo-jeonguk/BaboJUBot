@@ -13,6 +13,7 @@ import {
   orIfProbeFailed,
   orIfUnreadable,
   type CredentialRelayEndpoint,
+  unreachable,
 } from "@babojubot/contracts";
 import { inFolder, type Folder } from "@babojubot/files";
 import { relayIdentityHeaders } from "./relay.ts";
@@ -464,10 +465,7 @@ export function createCredentialRelay(options: {
               );
               return;
             default: {
-              const unhandled: never = end;
-              throw new Error(
-                `unhandled answer end ${JSON.stringify(unhandled)}`
-              );
+              unreachable(end, "an unhandled answer end");
             }
           }
         });

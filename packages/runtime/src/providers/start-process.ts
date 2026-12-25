@@ -5,6 +5,7 @@ import {
   isDisconnect,
   orIfUnreadable,
   settled,
+  invariantBroken,
 } from "@babojubot/contracts";
 import {
   launchTree,
@@ -358,10 +359,8 @@ export function startProcess(options: {
     done,
     interrupt: () => tree.interrupt(),
     endInput: () => tree.stdin.end(),
-    inboundOrigin: () =>
-      relay
-        ? relay.inboundOrigin()
-        : Promise.reject(new Error("not a container")),
+    inboundOrigin: async () =>
+      relay ? relay.inboundOrigin() : invariantBroken("not a container"),
     get closed() {
       return closed;
     },

@@ -1,4 +1,8 @@
-import { runEnded, type OrgToolName } from "@babojubot/contracts";
+import {
+  runEnded,
+  type OrgToolName,
+  invariantBroken,
+} from "@babojubot/contracts";
 import {
   hasRunningMaintenance,
   cancelSessionMaintenance,
@@ -146,7 +150,7 @@ export async function claimNextRun(
       .where(and(inArray(wakes.id, ids), isNull(wakes.runId)))
       .returning({ id: wakes.id });
     if (claimed.length !== ids.length)
-      throw new Error("wake bundle changed while claiming a run");
+      invariantBroken("wake bundle changed while claiming a run");
     await markDelivered(tx, plan.run, ids);
     await tx.insert(runWakes).values(
       ids.map((wakeId) => ({

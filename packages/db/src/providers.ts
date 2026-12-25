@@ -7,6 +7,7 @@ import {
   type ProviderChoice,
   type ProviderReadinessCheck,
   type UpdateProviderDefaultsInput,
+  invariantBroken,
 } from "@babojubot/contracts";
 import { planAgentProviderChange } from "@babojubot/core";
 import { and, eq, sql } from "drizzle-orm";
@@ -49,7 +50,7 @@ export async function readProviderDefaults(
   const rows = await db.select().from(providerDefaults);
   const of = (role: AgentRole): ProviderChoice => {
     const row = rows.find((r) => r.role === role);
-    if (!row) throw new Error(`provider default for ${role} is missing`);
+    if (!row) invariantBroken(`provider default for ${role} is missing`);
     return { provider: row.provider, model: row.model };
   };
   const [compact] = await db.select().from(compactionSettings);

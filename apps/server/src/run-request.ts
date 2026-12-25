@@ -1,5 +1,6 @@
 import type { Workspaces } from "./workspace.ts";
 import type { RunRequest } from "@babojubot/contracts";
+import { invariantBroken } from "@babojubot/contracts";
 import type { Placement } from "./isolation.ts";
 import { loadRunContext, type ClaimedRun, type Database } from "@babojubot/db";
 
@@ -22,7 +23,7 @@ export function createRunRequestAssembler({
 }): RunRequestAssembler {
   return async ({ run, wakeReasons, instructions }, token, progress) => {
     const loaded = await loadRunContext(db, run.id);
-    if (!loaded) throw new Error(`run ${run.id} disappeared`);
+    if (!loaded) invariantBroken(`run ${run.id} disappeared`);
     const placement = await place(run.provider, () =>
       progress?.("격리 실행 환경이 안전한지 확인하고 있습니다.")
     );

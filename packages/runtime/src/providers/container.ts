@@ -7,6 +7,7 @@ import {
   hasErrorCode,
   type Destination,
   type RunRequest,
+  invariantBroken,
 } from "@babojubot/contracts";
 import {
   folderHolds,
@@ -1160,7 +1161,7 @@ async function probeIsolation(
       "the isolation probe could not finish"
     );
     if (output === undefined)
-      throw new Error("the isolation probe container did not run");
+      invariantBroken("the isolation probe container did not run");
     const line = output
       .split("\n")
       .map((value) => value.trim())

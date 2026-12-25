@@ -6,6 +6,7 @@ import type {
   ResultSubmissionStatus,
   SubmitResultInput,
 } from "@babojubot/contracts";
+import { invariantBroken } from "@babojubot/contracts";
 import type { RecordSource } from "./organization.ts";
 import type { Wake } from "./run.ts";
 
@@ -34,7 +35,7 @@ export function planResultSubmission(
   const { goal, completionCriteria } = organization;
   // 초기 연구 승인을 거친 조직에는 목표·완료 기준이 있다. 없으면 기록이 어긋난 것이다.
   if (!goal || !completionCriteria)
-    throw new Error(`organization ${run.organizationId} has no recorded goal`);
+    invariantBroken(`organization ${run.organizationId} has no recorded goal`);
   const stage: LifecycleStage = "result_review";
   const submission: NewResultSubmission = {
     id: newId(),

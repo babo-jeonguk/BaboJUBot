@@ -9,6 +9,7 @@ import {
   type ArtifactFileRefusal,
   type ArtifactSnapshot,
   type RunRequest,
+  invariantBroken,
 } from "@babojubot/contracts";
 import {
   findOrganization,
@@ -204,7 +205,7 @@ export class Workspaces {
   }
   async ensure(orgId: string) {
     const org = await findOrganization(this.db, orgId);
-    if (!org) throw new Error("workspace organization missing");
+    if (!org) invariantBroken("workspace organization missing");
     await this.confirmIdentity(orgId);
     await mkdir(this.organization(orgId), { recursive: true });
     for (const agent of org.agents)
