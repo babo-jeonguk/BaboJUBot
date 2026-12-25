@@ -4,14 +4,38 @@ import {
   unlimitedConcurrentRuns,
   type Agent,
   type LifecycleStage,
+  type ModelOption,
   type NewEvent,
   type ProviderChoice,
-  type ProviderSummary,
 } from "@babojubot/contracts";
 
 export type ProviderChoiceProblem = "unknown_provider" | "unknown_model";
 
-export type ProviderModels = readonly Pick<ProviderSummary, "id" | "models">[];
+/** `empty`는 비었음을 확인한 목록, `unavailable`은 받아 오지 못한 목록, `open`은 목록 밖의 모델도 받는 연결이다. */
+export type ProviderModelList =
+  | { kind: "listed"; models: readonly ModelOption[] }
+  | { kind: "empty" }
+  | { kind: "unavailable" }
+  | { kind: "open" };
+
+export type ProviderModels = readonly {
+  id: string;
+  list: ProviderModelList;
+}[];
+
+function admitsModel(list: ProviderModelList, model: string): boolean {
+  switch (list.kind) {
+    case "listed":
+      return list.models.some((m) => m.id === model);
+    // 견줄 목록이 없으면 틀렸다고 단정하지 않는다. 틀린 모델은 실행에서 드러난다.
+    case "empty":
+      return true;
+    case "unavailable":
+      return true;
+    case "open":
+      return true;
+  }
+}
 
 export function checkProviderChoices(
   connections: ProviderModels,
@@ -20,12 +44,7 @@ export function checkProviderChoices(
   for (const { provider, model } of choices) {
     const connection = connections.find((c) => c.id === provider);
     if (!connection) return "unknown_provider";
-    // 목록이 비었으면(받아 오지 못한 때 포함) 틀렸다고 단정하지 않는다. 틀린 모델은 실행에서 드러난다.
-    if (
-      model !== null &&
-      connection.models.length > 0 &&
-      !connection.models.some((m) => m.id === model)
-    )
+    if (model !== null && !admitsModel(connection.list, model))
       return "unknown_model";
   }
   return undefined;

@@ -1,3 +1,4 @@
+import type { Clock } from "@babojubot/process";
 import os from "node:os";
 import { z } from "zod";
 import { orIfUnreadable } from "@babojubot/contracts";
@@ -5,14 +6,15 @@ import type {
   ProviderConnection,
   ProviderReadinessCheck,
 } from "@babojubot/contracts";
-import {
-  commandFor,
-  probeEnding,
-  probeTimeoutMs,
-  runProbe,
-} from "./process.ts";
-import { hostProviderEnvironment, probeErrorFields } from "./host-cli.ts";
+import { commandFor, probeTimeoutMs, runProbe } from "./process.ts";
+import { hostProviderEnvironment } from "./host-cli.ts";
 import { probeAcpModels, runAcpSession } from "./acp-session.ts";
+import {
+  probeEnding,
+  probeExitCode,
+  ProbeFailure,
+  programMissing,
+} from "./probe-failure.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 
 /** 이를 보내야 Cursor ACP가 `default[]`·`gpt-5.4[...]` 대신 `default`·`composer-2.5` 같은 일반 ACP 모델 ID를 돌려준다. */
@@ -71,6 +73,7 @@ export function createCursorProvider(options: {
   command?: readonly [string, ...string[]];
   id?: string;
   label?: string;
+  clock?: Clock;
 }): ProviderConnection {
   const connectionId = options.id ?? "cursor";
   const command = options.command ?? commandFor(connectionId, "agent");
@@ -105,18 +108,19 @@ export function createCursorProvider(options: {
           connectionId,
         });
       } catch (error) {
-        const detail = probeErrorFields(error);
-        if (detail.code === "ENOENT")
+        if (programMissing(error))
           return { status: "not_ready", reason: "program_missing" };
-        // 취소·시한·신호·끝 확인 실패로 끊긴 실행의 출력은 끝까지 낸 응답이 아니다. 그 끝난 이유를 상태보다 앞세운다.
-        if (typeof detail.code !== "number") {
+        // 취소·시한·신호·끝 확인 실패로 끊겼거나 상한에서 잘린 출력은 끝까지 낸 응답이 아니다. 그 끝난 이유를 상태보다 앞세운다.
+        const exitCode = probeExitCode(error);
+        if (exitCode === undefined) {
           console.warn(
             `[provider] the ${connectionId} readiness check failed (${probeEnding(error)})`
           );
           return { status: "not_ready", reason: "check_failed" };
         }
-        return decideCursorReadiness(detail.stdout, detail.stderr, {
-          exitCode: detail.code,
+        const { stdout, stderr } = ProbeFailure.printedBy(error);
+        return decideCursorReadiness(stdout, stderr, {
+          exitCode,
           connectionId,
         });
       }
@@ -132,6 +136,7 @@ export function createCursorProvider(options: {
           args: ["acp"],
           env: env(),
           clientCapabilityMeta: cursorClientCapabilityMeta,
+          ...(options.clock && { clock: options.clock }),
         },
         model === request.model ? request : { ...request, model },
         control
@@ -156,6 +161,7 @@ export function createCursorProvider(options: {
           env: env(),
           clientCapabilityMeta: cursorClientCapabilityMeta,
           catalogExtensionMethod: "cursor/list_available_models",
+          ...(options.clock && { clock: options.clock }),
         },
         signal
       );

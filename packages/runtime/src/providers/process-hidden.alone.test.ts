@@ -20,7 +20,8 @@ import {
   processRuns,
   type ObservedProcess,
 } from "@babojubot/process/test-support";
-import { runEndMs, startProcess } from "./process.ts";
+import { runEndMs } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -136,7 +137,6 @@ setInterval(() => {}, 1000);
       expect(exit).toEqual({
         code: null,
         signal: "SIGKILL",
-        stoppedAfterInputClosed: false,
         broken: false,
         ended: true,
         causes: [],
@@ -234,7 +234,6 @@ setInterval(() => {}, 1000);
       expect(exit).toEqual({
         code: 0,
         signal: null,
-        stoppedAfterInputClosed: false,
         broken: true,
         ended: false,
         causes: ["TREE_LEFT"],

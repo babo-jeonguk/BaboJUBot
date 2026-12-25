@@ -12,12 +12,12 @@ import { createScriptedRuntime, expiredFakeSession } from "./scripted.ts";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { type CallLimits } from "./providers/test-folders.ts";
-// 계약 검사가 실행 시도가 띄운 프로그램을 보도록 경계 대역을 먼저 읽는다(scripted는 스스로 ./providers/process.ts를 읽지 않는다).
-import "./providers/process.ts";
+// 계약 검사가 실행 시도가 띄운 프로그램을 보도록 경계 대역을 먼저 읽는다(scripted는 스스로 ./providers/start-process.ts를 읽지 않는다).
+import "./providers/start-process.ts";
 
 // 실행 시도가 띄운 프로그램의 끝을 계약 시험이 신호로 본다(runtime-contract.ts 약속 2). 실행 시도의 프로그램(`startProcess`)과
 // 공용 실행(`launchTree`·`runTree`)을 모두 본다.
-vi.mock("./providers/process.ts", async (importOriginal) =>
+vi.mock("./providers/start-process.ts", async (importOriginal) =>
   (await import("./providers/program-watch-support.ts")).watchPrograms(
     await importOriginal()
   )

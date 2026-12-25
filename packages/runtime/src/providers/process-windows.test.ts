@@ -22,7 +22,8 @@ import {
   stageTierMs,
 } from "@babojubot/process/test-support";
 import { failureOf, testFolders } from "@babojubot/process/testing";
-import { runEndMs, startProcess } from "./process.ts";
+import { runEndMs } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
 import {
   windowsSupervisorHelpers,
@@ -385,7 +386,7 @@ describe.runIf(windows)("startProcess on Windows", () => {
       writeFile(
         serverFile,
         `import { prepareSupervisor } from ${JSON.stringify(import.meta.resolve("@babojubot/process"))};
-       import { startProcess } from ${JSON.stringify(url("process.ts"))};
+       import { startProcess } from ${JSON.stringify(url("start-process.ts"))};
        const supervisor = await prepareSupervisor();
        if (!supervisor.ok) throw supervisor;
        const program = ${JSON.stringify(

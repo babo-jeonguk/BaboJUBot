@@ -236,7 +236,7 @@ export function describeRuntimeContract(
 ): void {
   if (!watchingPrograms())
     throw new Error(
-      `${name}: watch the programs runs start, so that "no program" is seen and not assumed: wrap ./providers/process.ts with ` +
+      `${name}: watch the programs runs start, so that "no program" is seen and not assumed: wrap ./providers/start-process.ts with ` +
         "watchPrograms and @babojubot/process with watchProcessPackage (providers/program-watch-support.ts) through vi.mock"
     );
   const newAgent = (): RuntimeContractAgent => ({

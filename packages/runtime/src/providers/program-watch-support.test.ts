@@ -198,6 +198,16 @@ describe("judging a run when it returns", () => {
   });
 });
 
+describe("what is watched", () => {
+  it("refuses a module that has no startProcess, so no run goes unwatched", async () => {
+    // `importOriginal()`처럼 모듈의 모양을 형 검사가 모르는 자리다.
+    const imported: Parameters<typeof watchPrograms>[0] = JSON.parse("{}");
+    await expect(async () => watchPrograms(imported)).rejects.toEqual(
+      failureOf(ProgramWatchFailure, { detail: { code: "NO_START_PROCESS" } })
+    );
+  });
+});
+
 describe("counting the programs a run actually started", () => {
   it("counts a run's program once, though startProcess launches its tree through the shared runner", async () => {
     const owner = newOwner("adapter");

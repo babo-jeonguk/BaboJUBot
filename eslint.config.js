@@ -135,6 +135,13 @@ const processOwners = [
   "recovery.ts", // 서버 재시작 뒤 남은 프로그램 조회·정리
   "login.ts", // 사용자 터미널을 그대로 넘기는 대화형 로그인
 ].map((name) => `packages/runtime/src/providers/${name}`);
+// JSON-RPC로 말하는 프로그램은 모두 공용 연결을 거친다. 나머지 셋은 저마다 다른 줄 출력을 읽는다.
+const startProcessCallers = [
+  "json-rpc-connection.ts",
+  "claude.ts",
+  "opencode.ts",
+  "codex-exec.ts",
+].map((name) => `packages/runtime/src/providers/${name}`);
 const processPackageOwners = [
   "supervised.ts", // 감독 실행기 아래의 트리: 실행 시도(launch.ts)와 준비의 시험 실행(supervisor.ts)이 같이 띄우고 끈다
   "bounded-command.ts", // 공용 실행 위에 놓을 수 없는 짧은 명령: 시한에 SIGKILL과 끝 보장
@@ -149,7 +156,7 @@ const launchOwners = [
   "packages/db/src/embedded.ts",
 ];
 const runtimeLaunchMessage =
-  "runtime의 프로그램 실행은 providers/process.ts의 startProcess(실행 시도)·runProbe(확인 명령)로 합니다. 호출자는 providerEnvironment로 격리 실행의 환경을 만들고, 이 함수들이 공용 실행(@babojubot/process의 launchTree·runTree)으로 띄워 입력·시작 오류와 종료를 처리하고 트리 전체를 끈 것을 확인합니다. 전용 실행이 꼭 필요하면 eslint.config.js의 processOwners에 이유와 함께 올립니다.";
+  "runtime의 프로그램 실행은 JSON-RPC 프로그램이면 providers/json-rpc-connection.ts의 openJsonRpcConnection(ACP는 acp-connection.ts)으로, 확인 명령이면 process.ts의 runProbe로 합니다. 다른 규약을 말하는 실행 시도만 start-process.ts의 startProcess를 쓰고, 그 파일은 eslint.config.js의 startProcessCallers에 이유와 함께 올립니다. 호출자는 providerEnvironment로 격리 실행의 환경을 만들고, 이 함수들이 공용 실행(@babojubot/process의 launchTree·runTree)으로 띄워 입력·시작 오류와 종료를 처리하고 트리 전체를 끈 것을 확인합니다. 전용 실행이 꼭 필요하면 eslint.config.js의 processOwners에 이유와 함께 올립니다.";
 const processPackageLaunchMessage =
   "@babojubot/process 안의 프로그램 실행은 launch.ts의 launchTree·runTree(띄우기와 그 트리의 끄기를 한 쌍으로)나, 공용 실행 위에 놓을 수 없는 짧은 명령이면 bounded-command.ts의 runCommand·boundChild(시한에 SIGKILL과 끝 보장)로 합니다. 전용 실행이 꼭 필요하면 eslint.config.js의 processPackageOwners에 이유와 함께 올립니다.";
 
@@ -180,14 +187,22 @@ const launchSyntax = (launchMessage) => ({
   },
 });
 
-/** @returns {import("eslint").Linter.Config} */
-function launchBoundary(files, owners, launchMessage, syntax) {
+const runtimeLaunchOptions = {
+  message: runtimeLaunchMessage,
+  ownLauncher: "packages/runtime/src/providers/start-process",
+};
+
+/**
+ * 알려진 한계: 소유 모듈이 실행 인자를 그대로 넘기는 함수를 내보내는 것은 문법으로 가를 수 없어 리뷰가 본다.
+ * @returns {import("eslint").Linter.Config}
+ */
+function launchBoundary(files, owners, options, syntax) {
   return {
     files,
     ignores: [...testFiles, ...owners],
     plugins: { product: productRules },
     rules: {
-      "product/launch-boundary": ["error", { message: launchMessage }],
+      "product/launch-boundary": ["error", options],
       "no-restricted-syntax": ["error", ...Object.values(syntax)],
     },
   };
@@ -921,14 +936,32 @@ export default defineConfig([
   },
   launchBoundary(
     [`packages/runtime/src/**/*.${codeFormats}`],
-    processOwners,
-    launchMessages.runtime,
+    [],
+    runtimeLaunchOptions,
     restrictedSyntax.runtimeLaunch
   ),
+  {
+    files: processOwners,
+    rules: {
+      "product/launch-boundary": [
+        "error",
+        { ...runtimeLaunchOptions, allows: "programs" },
+      ],
+    },
+  },
+  {
+    files: startProcessCallers,
+    rules: {
+      "product/launch-boundary": [
+        "error",
+        { ...runtimeLaunchOptions, allows: "ownLauncher" },
+      ],
+    },
+  },
   launchBoundary(
     [`packages/process/src/**/*.${codeFormats}`],
     processPackageOwners,
-    launchMessages.processPackage,
+    { message: launchMessages.processPackage },
     restrictedSyntax.processPackageLaunch
   ),
   {

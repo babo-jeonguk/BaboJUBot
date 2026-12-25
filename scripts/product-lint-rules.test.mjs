@@ -140,21 +140,30 @@ test("process package code launches programs only through its launch owners", as
 test("launch-boundary checks the launch messages the config exports, only at the runtime and process package places", async () => {
   const configured = new ESLint({ cwd: repository });
   assert.notEqual(launchMessages.runtime, launchMessages.processPackage);
-  for (const place of [
-    "packages/runtime/src/providers/claude.ts",
-    "packages/runtime/src/providers/codex-connection.ts",
-    "packages/runtime/src/index.ts",
-  ]) {
-    const setting = (await configured.calculateConfigForFile(place)).rules?.[
-      "product/launch-boundary"
-    ];
-    assert.ok(setting, `${place}: product/launch-boundary is not set`);
-    assert.deepEqual(
-      setting.slice(1),
-      [{ message: launchMessages.runtime }],
-      place
-    );
-  }
+  const ownLauncher = "packages/runtime/src/providers/start-process";
+  const runtimePlaces = async (places, allowed) => {
+    for (const place of places) {
+      const setting = (await configured.calculateConfigForFile(place)).rules?.[
+        "product/launch-boundary"
+      ];
+      assert.ok(setting, `${place}: product/launch-boundary is not set`);
+      assert.deepEqual(
+        setting.slice(1),
+        [{ message: launchMessages.runtime, ownLauncher, ...allowed }],
+        place
+      );
+    }
+  };
+  await runtimePlaces(
+    [
+      "packages/runtime/src/providers/codex-connection.ts",
+      "packages/runtime/src/providers/start-process.ts",
+      "packages/runtime/src/index.ts",
+    ],
+    {}
+  );
+  await runtimePlaces(startProcessCallers, { allows: "ownLauncher" });
+  await runtimePlaces(processOwners, { allows: "programs" });
   for (const place of [
     "packages/process/src/launch.ts",
     "packages/process/src/supervisor.ts",
@@ -173,9 +182,6 @@ test("launch-boundary checks the launch messages the config exports, only at the
     );
   }
   for (const place of [
-    "packages/runtime/src/providers/container.ts",
-    "packages/runtime/src/providers/recovery.ts",
-    "packages/runtime/src/providers/login.ts",
     "packages/process/src/supervised.ts",
     "packages/process/src/bounded-command.ts",
     "packages/process/src/ps.ts",
@@ -189,6 +195,116 @@ test("launch-boundary checks the launch messages the config exports, only at the
       undefined,
       place
     );
+});
+
+const startProcessCallers = [
+  "packages/runtime/src/providers/json-rpc-connection.ts",
+  "packages/runtime/src/providers/claude.ts",
+  "packages/runtime/src/providers/opencode.ts",
+  "packages/runtime/src/providers/codex-exec.ts",
+];
+const processOwners = [
+  "packages/runtime/src/providers/container.ts",
+  "packages/runtime/src/providers/recovery.ts",
+  "packages/runtime/src/providers/login.ts",
+];
+const startProcessLoads = {
+  "a named import": `import { startProcess } from "./start-process.ts";\nstartProcess(options);\n`,
+  "a renamed import": `import { startProcess as start } from "./start-process.ts";\nstart(options);\n`,
+  "another spelling of the path": `import { startProcess } from "../providers/start-process.ts";\nstartProcess(options);\n`,
+  "a namespace import": `import * as own from "./start-process.ts";\nown.startProcess(options);\n`,
+  "a dynamic import": `const own = await import("./start-process.ts");\nown.startProcess(options);\n`,
+  "a require": `const own = require("./start-process.ts");\nown.startProcess(options);\n`,
+  "an import-equals require": `import own = require("./start-process.ts");\nown.startProcess(options);\n`,
+  "a re-export": `export { startProcess } from "./start-process.ts";\n`,
+  "a re-export of everything": `export * from "./start-process.ts";\n`,
+};
+
+test("only the listed runtime files load startProcess, whatever way they load it", async () => {
+  for (const place of [
+    "packages/runtime/src/providers/codex-connection.ts",
+    "packages/runtime/src/providers/codex.ts",
+    "packages/runtime/src/providers/acp-session.ts",
+    ...processOwners,
+  ])
+    for (const [shape, code] of Object.entries(startProcessLoads))
+      await reportedAs(
+        code,
+        place,
+        launchRules,
+        [diagnostic("product/launch-boundary", "ownLauncher")],
+        `${place}: ${shape}`
+      );
+});
+
+test("the files that may load startProcess only call it, and hand it to no other file", async () => {
+  const handsOver = {
+    ...startProcessLoads,
+    "an export of the import": `import { startProcess } from "./start-process.ts";\nexport { startProcess };\n`,
+    "a default export": `import { startProcess } from "./start-process.ts";\nexport default startProcess;\n`,
+    "another name": `import { startProcess } from "./start-process.ts";\nexport const start = startProcess;\n`,
+    "an argument": `import { startProcess } from "./start-process.ts";\nregister(startProcess);\n`,
+    "a property": `import { startProcess } from "./start-process.ts";\nexport const launchers = { startProcess };\n`,
+    "a bound copy": `import { startProcess } from "./start-process.ts";\nexport const start = startProcess.bind(undefined);\n`,
+  };
+  const calls = new Set([
+    "a named import",
+    "a renamed import",
+    "another spelling of the path",
+  ]);
+  for (const place of startProcessCallers)
+    for (const [shape, code] of Object.entries(handsOver))
+      await reportedAs(
+        code,
+        place,
+        launchRules,
+        calls.has(shape)
+          ? []
+          : [diagnostic("product/launch-boundary", "handedOver")],
+        `${place}: ${shape}`
+      );
+});
+
+test("a type of startProcess may be read anywhere, and tests may start programs", async () => {
+  const typed = `import type { startProcess } from "./start-process.ts";\nexport type Attempt = ReturnType<typeof startProcess>;\n`;
+  for (const place of [
+    "packages/runtime/src/providers/codex-connection.ts",
+    ...startProcessCallers,
+    ...processOwners,
+  ])
+    assert.deepEqual(await lint(typed, place, launchRules), [], place);
+  assert.deepEqual(
+    await lint(
+      `import { startProcess } from "./start-process.ts";\nstartProcess(options);\nexport type Attempt = ReturnType<typeof startProcess>;\n`,
+      "packages/runtime/src/providers/claude.ts",
+      launchRules
+    ),
+    []
+  );
+  for (const [shape, code] of Object.entries(startProcessLoads))
+    assert.deepEqual(
+      await lint(
+        code,
+        "packages/runtime/src/providers/process.test.ts",
+        launchRules
+      ),
+      [],
+      shape
+    );
+});
+
+test("the process owners cannot reach a module the import check does not see", async () => {
+  for (const place of processOwners)
+    for (const [shape, code] of Object.entries(launches)) {
+      const report = runtimeLaunchReports[shape];
+      await reportedAs(
+        code,
+        place,
+        launchRules,
+        report === boundary ? [] : [report],
+        `${place}: ${shape}`
+      );
+    }
 });
 
 test("process owners, type imports and code outside runtime may use child_process", async () => {

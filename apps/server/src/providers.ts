@@ -36,6 +36,18 @@ export type ProviderRegistry = {
   settings: (db: Database) => Promise<ProviderSettings>;
 };
 
+/** 화면에는 고를 수 있는 모델만 보낸다. 없는 까닭은 보내지 않는다. */
+async function shownModels(connection: ProviderConnection) {
+  const list = await listProviderModels(connection);
+  switch (list.kind) {
+    case "listed":
+      return [...list.models];
+    case "empty":
+    case "unavailable":
+      return [];
+  }
+}
+
 /** `checking`은 지금 준비 확인 중인 연결이다(`ReadinessMonitor`). */
 export function createProviderRegistry(
   connections: readonly ProviderConnection[],
@@ -74,9 +86,9 @@ export function createProviderRegistry(
         return connection
           ? [
               connection.openModels
-                ? Promise.resolve({ id, models: [] })
+                ? Promise.resolve({ id, list: { kind: "open" as const } })
                 : listProviderModels(connection, { fresh: true }).then(
-                    (models) => ({ id, models })
+                    (list) => ({ id, list })
                   ),
             ]
           : [];
@@ -100,7 +112,7 @@ export function createProviderRegistry(
             return {
               id: c.id,
               label: c.label,
-              models: await listProviderModels(c),
+              models: await shownModels(c),
               readiness: { status, reason },
             };
           })
@@ -117,7 +129,7 @@ export function createProviderRegistry(
           connections.map(async (c) => ({
             id: c.id,
             label: c.label,
-            models: await listProviderModels(c),
+            models: await shownModels(c),
             maxConcurrentRuns: limits.get(c.id)!,
             capabilities: providerCapabilitiesSchema.parse(
               c.adapter.capabilities

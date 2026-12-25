@@ -4,13 +4,9 @@ import type {
   ProviderConnection,
   ProviderReadinessCheck,
 } from "@babojubot/contracts";
+import type { Clock } from "@babojubot/process";
 import { record } from "./record.ts";
-import {
-  commandFor,
-  probeEnding,
-  probeTimeoutMs,
-  runProbe,
-} from "./process.ts";
+import { commandFor, probeTimeoutMs, runProbe } from "./process.ts";
 import {
   extractJsonObject,
   hasPositiveLoginLine,
@@ -18,15 +14,14 @@ import {
   isAuthProblem,
   isExplicitlySignedOut,
   parseCliModels,
-  probeErrorFields,
 } from "./host-cli.ts";
 import { runAcpSession } from "./acp-session.ts";
+import { probeEnding, ProbeFailure, programMissing } from "./probe-failure.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 
 const rejectedFormatFlag = (error: unknown): boolean => {
-  const detail = probeErrorFields(error);
-  if (detail.code === "ENOENT") return false;
-  const clean = stripVTControlCharacters(`${detail.stdout}\n${detail.stderr}`);
+  const { stdout, stderr } = ProbeFailure.printedBy(error);
+  const clean = stripVTControlCharacters(`${stdout}\n${stderr}`);
   return (
     /--format\b/i.test(clean) &&
     /unexpected|unknown|unrecognized|invalid/i.test(clean)
@@ -85,11 +80,10 @@ function classifyProbeFailure(
   error: unknown,
   connectionId: string
 ): ProviderReadinessCheck {
-  const detail = probeErrorFields(error);
-  if (detail.code === "ENOENT")
+  if (programMissing(error))
     return { status: "not_ready", reason: "program_missing" };
-  const parsed =
-    extractJsonObject(detail.stdout) ?? extractJsonObject(detail.stderr);
+  const { stdout, stderr } = ProbeFailure.printedBy(error);
+  const parsed = extractJsonObject(stdout) ?? extractJsonObject(stderr);
   if (parsed) {
     switch (classifyWhoamiJson(parsed)) {
       case "signed_out":
@@ -99,7 +93,7 @@ function classifyProbeFailure(
         break;
     }
   }
-  const text = `${detail.stdout}\n${detail.stderr}`;
+  const text = `${stdout}\n${stderr}`;
   if (isAuthProblem(text))
     return { status: "not_ready", reason: "product_login_missing" };
   console.warn(
@@ -113,6 +107,7 @@ export function createKiroProvider(options: {
   command?: readonly [string, ...string[]];
   id?: string;
   label?: string;
+  clock?: Clock;
 }): ProviderConnection {
   const connectionId = options.id ?? "kiro";
   const command = options.command ?? commandFor(connectionId, "kiro-cli");
@@ -194,6 +189,7 @@ export function createKiroProvider(options: {
           // `--agent-engine`과 `--auth-method`는 Kiro CLI 기본값(v3·cli)을 그대로 따라 특정 버전에 묶지 않는다.
           args: ["acp"],
           env: env(),
+          ...(options.clock && { clock: options.clock }),
         },
         request,
         control

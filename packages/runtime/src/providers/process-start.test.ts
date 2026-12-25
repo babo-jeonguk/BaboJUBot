@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { runEndMs, startProcess } from "./process.ts";
+import { runEndMs } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import { testFolders } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -38,7 +39,6 @@ it("keeps why a program could not start next to the short cause", async () => {
   ).toEqual({
     code: null,
     signal: null,
-    stoppedAfterInputClosed: false,
     broken: true,
     ended: true,
     causes: ["ENOENT"],

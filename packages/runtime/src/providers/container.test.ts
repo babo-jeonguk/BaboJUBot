@@ -95,12 +95,8 @@ import {
   failingConnectsDuring,
   failingRelayClosesDuring,
 } from "./connect-failure-support.ts";
-import {
-  containerRunEndMs,
-  dockerCommandEndMs,
-  runEndMs,
-  startProcess,
-} from "./process.ts";
+import { containerRunEndMs, dockerCommandEndMs, runEndMs } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import type { RelayHub } from "./relay.ts";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";

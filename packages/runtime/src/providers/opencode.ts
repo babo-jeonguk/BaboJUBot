@@ -41,15 +41,15 @@ import {
   type Clock,
 } from "@babojubot/process";
 import {
-  startProcess,
   probeTimeoutMs,
   runEndMs,
   startupLimitMs,
   commandFor,
   providerEnvironment,
-  probeEnding,
   runProbe,
 } from "./process.ts";
+import { probeEnding, programMissing } from "./probe-failure.ts";
+import { startProcess } from "./start-process.ts";
 import type { ContainerSettings } from "./container.ts";
 import {
   ContainerRefusal,
@@ -1219,11 +1219,11 @@ export function createOpenCodeProvider(options: {
         return listed.some(isFree)
           ? { status: "ready", reason: null }
           : { status: "unknown", reason: "credentials_unverified" };
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ENOENT")
+      } catch (error) {
+        if (programMissing(error))
           return { status: "not_ready", reason: "program_missing" };
         console.warn(
-          `[provider] the ${connectionId} readiness check failed (${probeEnding(e)})`
+          `[provider] the ${connectionId} readiness check failed (${probeEnding(error)})`
         );
         return { status: "not_ready", reason: "check_failed" };
       }

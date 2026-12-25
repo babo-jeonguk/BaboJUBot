@@ -12,7 +12,7 @@ import {
   quirky,
 } from "./cli-tolerance-support.ts";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
-import { ProtocolTimeout } from "./codex-connection.ts";
+import { ProtocolTimeout } from "./json-rpc-connection.ts";
 import { sharedFixturePoints } from "./fixture-points-support.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import {

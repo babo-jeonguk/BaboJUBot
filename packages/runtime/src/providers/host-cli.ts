@@ -47,24 +47,6 @@ export const isAuthProblem = (text: string): boolean => {
   return false;
 };
 
-export function probeErrorFields(error: unknown): {
-  code: string | number | undefined;
-  stdout: string;
-  stderr: string;
-} {
-  const fields = record(error);
-  const rawCode = fields.code;
-  const code =
-    typeof rawCode === "string" || typeof rawCode === "number"
-      ? rawCode
-      : undefined;
-  return {
-    code,
-    stdout: typeof fields.stdout === "string" ? fields.stdout : "",
-    stderr: typeof fields.stderr === "string" ? fields.stderr : "",
-  };
-}
-
 export function dedupeModelOptions(
   entries: Iterable<{ id: string; label?: string }>
 ): ModelOption[] {

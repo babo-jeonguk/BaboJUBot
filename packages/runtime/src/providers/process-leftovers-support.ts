@@ -10,7 +10,8 @@ import {
   lifelineHolder,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { runEndMs, startProcess } from "./process.ts";
+import { runEndMs } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {

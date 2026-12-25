@@ -134,6 +134,8 @@ export type TreeRun =
       signal: NodeJS.Signals | null;
       stdout: Buffer;
       stderr: Buffer;
+      /** 상한을 넘어 뒤를 버린 스트림. 정확히 상한이면 넘은 것이 아니다. */
+      excess: { stdout: boolean; stderr: boolean };
       stopped?: "limit" | "aborted" | "output";
     };
 
@@ -165,11 +167,13 @@ export async function runTree(
   const collect = (stream: Readable) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let excess = false;
     stream.on("data", (chunk: Buffer) => {
       const room = options.maxOutputBytes - size;
       if (chunk.length > room) {
         if (room > 0) chunks.push(chunk.subarray(0, room));
         size = options.maxOutputBytes;
+        excess = true;
         if (options.overflow === "stop") stopFor("output");
         return;
       }
@@ -179,7 +183,11 @@ export async function runTree(
     const closed = new Promise<void>((resolve) =>
       stream.once("close", resolve)
     );
-    return { closed, bytes: () => Buffer.concat(chunks) };
+    return {
+      closed,
+      bytes: () => Buffer.concat(chunks),
+      excess: () => excess,
+    };
   };
   const stdout = collect(tree.stdout!);
   const stderr = collect(tree.stderr!);
@@ -215,6 +223,7 @@ export async function runTree(
       signal: exit.signal,
       stdout: stdout.bytes(),
       stderr: stderr.bytes(),
+      excess: { stdout: stdout.excess(), stderr: stderr.excess() },
       ...(stopped ? { stopped } : {}),
     };
   } finally {

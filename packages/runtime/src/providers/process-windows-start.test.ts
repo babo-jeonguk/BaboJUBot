@@ -8,7 +8,8 @@ import {
 } from "@babojubot/process";
 import { testFolders } from "@babojubot/process/testing";
 import { entryState } from "@babojubot/process/test-support";
-import { runEndMs, startProcess } from "./process.ts";
+import { runEndMs } from "./process.ts";
+import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
 import {
   windowsSupervisorHelpers,
@@ -86,7 +87,6 @@ describe.runIf(windows)("startProcess start failures on Windows", () => {
     expect(await ended(attempt)).toEqual({
       code: null,
       signal: null,
-      stoppedAfterInputClosed: false,
       broken: true,
       ended: true,
       causes: ["ENOENT"],
@@ -123,7 +123,6 @@ describe.runIf(windows)("startProcess start failures on Windows", () => {
     expect(await ended(attempt)).toEqual({
       code: null,
       signal: null,
-      stoppedAfterInputClosed: false,
       broken: true,
       ended: true,
       causes: ["ENOENT"],

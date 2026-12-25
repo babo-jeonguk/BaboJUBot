@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -6,7 +6,8 @@ import {
   threadRecordUnreadWarning,
   type CodexOptions,
 } from "./codex.ts";
-import { ProtocolTimeout } from "./codex-connection.ts";
+import { ProtocolClosed, ProtocolTimeout } from "./json-rpc-connection.ts";
+import { ModelListFailure } from "./model-list-failure.ts";
 import type { Clock } from "@babojubot/process";
 import { manualClock, reportedPid } from "@babojubot/process/test-support";
 import { required, request, codexCallLimits } from "./test-support.ts";
@@ -655,21 +656,123 @@ describe("one app-server connection per call", () => {
       await t.allEnded();
     });
 
+    it("returns an empty list the program confirmed, and reads a last page without a mark", async () => {
+      const t = await scripted({ "model/list": [{ result: { data: [] } }] });
+      expect(
+        await folders.within(
+          required(t.provider, "listModels")(new AbortController().signal),
+          "CODEX_LIST_MODELS"
+        )
+      ).toEqual([]);
+      await t.allEnded();
+    });
+
+    it("keeps only the rows it can use", async () => {
+      const t = await scripted({
+        "model/list": [page(["", "one", "   ", "m".repeat(201), "two"], null)],
+      });
+      expect(
+        await folders.within(
+          required(t.provider, "listModels")(new AbortController().signal),
+          "CODEX_LIST_MODELS"
+        )
+      ).toEqual([
+        { id: "one", label: "ONE" },
+        { id: "two", label: "TWO" },
+      ]);
+      await t.allEnded();
+    });
+
+    it("fails without opening a connection when Codex is not ready", async () => {
+      const root = await folders.within(
+        folders.make("codex-not-ready-"),
+        "CODEX_FOLDER"
+      );
+      const provider = createCodexProvider({
+        dataDir: root,
+        command: [path.join(root, "missing-codex")],
+      });
+      expect(
+        await folders.rejection(
+          required(provider, "listModels")(new AbortController().signal),
+          "CODEX_LIST_MODELS"
+        )
+      ).toEqual(failureOf(ModelListFailure, { code: "NOT_READY" }));
+    });
+
+    it("prepares nothing and starts no program when already cancelled", async () => {
+      const root = await folders.within(
+        folders.make("codex-cancelled-"),
+        "CODEX_FOLDER"
+      );
+      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const provider = createCodexProvider({
+        dataDir: root,
+        command: [process.execPath, "-e", ""],
+      });
+      expect(
+        await folders.rejection(
+          required(provider, "listModels")(AbortSignal.abort()),
+          "CODEX_LIST_MODELS"
+        )
+      ).toEqual(failureOf(ModelListFailure, { code: "ABORTED" }));
+      // 준비 확인은 프로그램을 띄우기 전에 연결 폴더를 만들고, 취소로 끈 프로그램을 로그에 남긴다.
+      expect(
+        await folders.step("CODEX_FIXTURE_READ", () => readdir(root))
+      ).toEqual([]);
+      expect(warned).not.toHaveBeenCalled();
+    });
+
+    const outsidePage = failureOf(ModelListFailure, { code: "PAGE_SHAPE" });
     it.each([
-      ["an error", { error: { code: -32000, message: "no" } }],
-      ["the program ending", { silent: true, exit: 1 }],
+      [
+        "an error",
+        { error: { code: -32000, message: "no" } },
+        failureOf(ModelListFailure, { code: "REJECTED", rpcCode: -32000 }),
+      ],
+      [
+        "the program ending",
+        { silent: true, exit: 1 },
+        failureOf(ProtocolClosed, { by: "exited" }),
+      ],
+      ["no data", { result: { nextCursor: null } }, outsidePage],
+      [
+        "data that is not a list",
+        { result: { data: { model: "two" }, nextCursor: null } },
+        outsidePage,
+      ],
+      [
+        "rows without a usable model",
+        { result: { data: [{ displayName: "Two" }], nextCursor: null } },
+        outsidePage,
+      ],
+      [
+        "rows whose IDs the contract refuses",
+        {
+          result: {
+            data: ["", "   ", "m".repeat(201)].map((model) => ({ model })),
+            nextCursor: null,
+          },
+        },
+        outsidePage,
+      ],
+      [
+        "a next page mark that is not text",
+        { result: { data: [{ model: "two" }], nextCursor: 2 } },
+        outsidePage,
+      ],
     ])(
-      "returns nothing, not the pages it got, when the next page ends with %s",
-      async (_case, ending) => {
+      "fails instead of returning the pages it got when the next page ends with %s",
+      async (_case, ending, failure) => {
         const t = await scripted({
           "model/list": [page(["one"], "next"), ending],
         });
         expect(
-          await folders.within(
+          await folders.rejection(
             required(t.provider, "listModels")(new AbortController().signal),
             "CODEX_LIST_MODELS"
           )
-        ).toEqual([]);
+        ).toEqual(failure);
         expect(await t.methods()).toEqual([
           "initialize",
           "initialized",
@@ -708,7 +811,9 @@ describe("one app-server connection per call", () => {
       clock.advance(2_500);
       // A deadline started again for the second page would still have 1.5 s left and take this answer.
       t.release("second");
-      expect(await folders.within(listed, "CODEX_LIST_MODELS")).toEqual([]);
+      expect(await folders.rejection(listed, "CODEX_LIST_MODELS")).toEqual(
+        failureOf(ProtocolTimeout, { method: "model/list" })
+      );
       expect(await t.methods()).toEqual([
         "initialize",
         "initialized",
@@ -727,7 +832,9 @@ describe("one app-server connection per call", () => {
       await t.arrived("model/list", 2, { run: listed });
       cancel.abort();
       // The default limit (60 s) is past the test limit, so returning at all is returning at once.
-      expect(await folders.within(listed, "CODEX_LIST_MODELS")).toEqual([]);
+      expect(await folders.rejection(listed, "CODEX_LIST_MODELS")).toEqual(
+        failureOf(ModelListFailure, { code: "ABORTED" })
+      );
       await t.allEnded();
     });
   });
@@ -1032,7 +1139,7 @@ describe("one app-server connection per call", () => {
           (await folders.within(t.run, "PROVIDER_EXECUTE")).stopReason
         ).toBe("completed");
         expect(warned).toHaveBeenCalledWith(
-          `${threadRecordUnreadWarning} (ProtocolRejection)`
+          `${threadRecordUnreadWarning} (REQUEST_REJECTED)`
         );
       });
 
@@ -1132,6 +1239,73 @@ describe("one app-server connection per call", () => {
         "thread/start",
         "turn/start",
       ]);
+    });
+
+    describe.each([
+      ["no id", undefined],
+      ["an empty id", ""],
+      ["an id that is not a text", 7],
+    ])("when the program answers with %s", (_case, id) => {
+      it.each(["thread/start", "thread/resume"])(
+        "starts no turn after %s",
+        async (method) => {
+          const t = await scripted({
+            [method]: [{ result: { thread: { id } } }],
+            "turn/start": [turnThatCompletes(String(id))],
+          });
+          const w = watch();
+          const result = await folders.within(
+            t.provider.adapter.execute(
+              method === "thread/resume" ? resumed() : request(),
+              w.control()
+            ),
+            "PROVIDER_EXECUTE"
+          );
+          expect(result).toMatchObject({
+            stopReason: "failed",
+            nextSession: null,
+          });
+          expect(await t.methods()).toEqual([
+            "initialize",
+            "initialized",
+            method,
+          ]);
+        }
+      );
+
+      it("does not follow a turn it cannot name", async () => {
+        const t = await scripted({
+          "thread/start": [thread],
+          // 번호를 글로 바꿔 쓰면 이 끝을 그 턴의 완료로 읽는다.
+          "turn/start": [
+            {
+              result: { turn: { id } },
+              frames: [
+                {
+                  method: "turn/completed",
+                  params: {
+                    threadId: "thread-new",
+                    turn: { id: String(id), status: "completed" },
+                  },
+                },
+              ],
+            },
+          ],
+        });
+        const w = watch();
+        const result = await folders.within(
+          t.provider.adapter.execute(request(), w.control()),
+          "PROVIDER_EXECUTE"
+        );
+        expect(result.stopReason).toBe("failed");
+        expect(w.progress).toEqual([]);
+        expect(await t.methods()).toEqual([
+          "initialize",
+          "initialized",
+          "thread/start",
+          "turn/start",
+        ]);
+      });
     });
 
     it("tries the new thread only once when it is refused too", async () => {

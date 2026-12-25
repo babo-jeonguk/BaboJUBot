@@ -1,8 +1,11 @@
-import type {
-  ModelOption,
-  ProviderConnection,
-  RuntimeAdapter,
+import {
+  failureCode,
+  modelIdSchema,
+  type ModelOption,
+  type ProviderConnection,
+  type RuntimeAdapter,
 } from "@babojubot/contracts";
+import { ModelListFailure } from "./providers/model-list-failure.ts";
 import {
   createScriptedRuntime,
   type FakeProviderSettings,
@@ -55,25 +58,40 @@ export function createFakeProviders(
   });
 }
 
+type ListedModels = readonly [ModelOption, ...ModelOption[]];
+
+/** `listed`에는 새로 받은 목록, 앞서 받은 목록, 고정 목록이 모두 든다. `empty`는 비었음을 확인한 것이고 `unavailable`은 받지 못한 것이다. */
+export type ListedProviderModels =
+  | { kind: "listed"; models: ListedModels }
+  | { kind: "empty" }
+  | { kind: "unavailable" };
+
+const someModels = ([first, ...rest]: readonly ModelOption[]):
+  ListedModels | undefined =>
+  first === undefined ? undefined : [first, ...rest];
+
 type ModelListState = {
-  models?: ModelOption[];
+  models?: ListedModels;
   fetchedAt?: number;
-  refreshing?: Promise<void>;
+  refreshing?: Promise<ListedProviderModels>;
 };
 const modelLists = new WeakMap<ProviderConnection, ModelListState>();
 
-/** 한 줄 때문에 목록 응답 전체가 계약 검사에 막히지 않게 한다. */
-const withVisibleName = ({ id, label }: ModelOption): ModelOption => ({
-  id,
-  label: label.trim() || id,
-});
+/** 한 줄 때문에 목록 응답 전체가 계약 검사에 막히지 않게 한다. 쓸 수 없는 ID의 줄은 빼고, 이름이 없으면 ID로 보인다. */
+const readableModels = (rows: readonly ModelOption[]): ModelOption[] =>
+  rows.flatMap(({ id, label }) => {
+    const read = modelIdSchema.safeParse(id);
+    return read.success
+      ? [{ id: read.data, label: label.trim() || read.data }]
+      : [];
+  });
 
 async function refreshModels(
   connection: ProviderConnection,
   state: ModelListState,
   fetchLimitMs: number,
   clock: Clock
-) {
+): Promise<ListedProviderModels> {
   const controller = new AbortController();
   let timer: unknown;
   try {
@@ -83,7 +101,12 @@ async function refreshModels(
         // 뒤에서 받는 목록의 시한이 서버가 끝나는 것을 붙잡지 않게 한다.
         timer = clock.setTimeout(
           () => {
-            reject(new Error("model list timed out"));
+            reject(
+              new ModelListFailure(
+                { code: "TIMED_OUT" },
+                "model list timed out"
+              )
+            );
             controller.abort();
           },
           fetchLimitMs,
@@ -91,18 +114,27 @@ async function refreshModels(
         );
       }),
     ]);
-    if (fetched.length) {
-      state.models = fetched.map(withVisibleName);
-      state.fetchedAt = clock.now();
-    }
+    if (fetched.length === 0) return { kind: "empty" };
+    const models = someModels(readableModels(fetched));
+    if (!models)
+      throw new ModelListFailure(
+        { code: "NO_MODELS" },
+        "every listed model has an unusable ID"
+      );
+    state.models = models;
+    state.fetchedAt = clock.now();
+    return { kind: "listed", models };
   } catch (error) {
-    console.warn(`[providers] ${connection.id} model list unavailable`, error);
+    console.warn(
+      `[providers] ${connection.id} model list unavailable (${failureCode(error)})`
+    );
+    return { kind: "unavailable" };
   } finally {
     clock.clearTimeout(timer);
   }
 }
 
-/** 빈 목록은 일시 오류와 구별하지 않으므로 저장하지 않는다. */
+/** 빈 답은 저장하지 않는다. 앞서 받은 목록이나 고정 목록이 있으면 그것을 돌려준다. */
 export async function listProviderModels(
   connection: ProviderConnection,
   {
@@ -118,9 +150,11 @@ export async function listProviderModels(
     fresh?: boolean;
     clock?: Clock;
   } = {}
-): Promise<ModelOption[]> {
-  const fixed = [...connection.models];
-  if (!connection.listModels) return fixed;
+): Promise<ListedProviderModels> {
+  const fixed = someModels(connection.models);
+  // 물어볼 길이 없으면 비었는지 확인한 것이 아니다.
+  if (!connection.listModels)
+    return fixed ? { kind: "listed", models: fixed } : { kind: "unavailable" };
   let state = modelLists.get(connection);
   if (!state) {
     state = {};
@@ -134,8 +168,8 @@ export async function listProviderModels(
     clock.now() - current.fetchedAt < maxAgeMs &&
     maxAgeMs > 0
   )
-    return current.models;
-  const answer = fresh ? undefined : current.models;
+    return { kind: "listed", models: current.models };
+  const known = fresh ? undefined : current.models;
   current.refreshing ??= refreshModels(
     connection,
     current,
@@ -144,14 +178,18 @@ export async function listProviderModels(
   ).finally(() => {
     current.refreshing = undefined;
   });
-  if (answer) return answer;
+  if (known) return { kind: "listed", models: known };
   let timer: unknown;
-  await Promise.race([
+  const answer = await Promise.race([
     current.refreshing,
-    new Promise<void>((resolve) => {
-      timer = clock.setTimeout(resolve, timeoutMs);
+    new Promise<ListedProviderModels>((resolve) => {
+      timer = clock.setTimeout(
+        () => resolve({ kind: "unavailable" }),
+        timeoutMs
+      );
     }),
   ]);
   clock.clearTimeout(timer);
-  return current.models ?? fixed;
+  const kept = current.models ?? fixed;
+  return kept ? { kind: "listed", models: kept } : answer;
 }

@@ -1,7 +1,9 @@
 import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { z } from "zod";
 import type {
+  ModelOption,
   ProviderConnection,
   ProviderReadinessCheck,
   RunResult,
@@ -9,33 +11,40 @@ import type {
   RunRequest,
   SteerMessage,
   SteerOutcome,
-  UsageAmount,
-  UsageField,
 } from "@babojubot/contracts";
 import {
   continueAfterFailure,
   failureCode,
-  isUsageAnomaly,
+  modelIdSchema,
   orIfProbeFailed,
   orIfUnreadable,
-  subtractUsage,
-  usageAmount,
 } from "@babojubot/contracts";
 import { providerUsage } from "./usage.ts";
+import { executeExec } from "./codex-exec.ts";
 import {
-  openCodexConnection,
+  codexUsage,
+  type CodexTotals,
+  failed,
+  readTotals,
+  savedTotals,
+} from "./codex-usage.ts";
+import { openCodexConnection } from "./codex-connection.ts";
+import {
   ProtocolRejection,
   ProtocolTimeout,
-} from "./codex-connection.ts";
+  ProtocolViolation,
+  remainingOf,
+} from "./json-rpc-connection.ts";
+import { probeEnding, probeExitCode, programMissing } from "./probe-failure.ts";
+import { ModelListFailure } from "./model-list-failure.ts";
+import { readModelList, refuseCancelled } from "./read-model-list.ts";
 import { readRegularFile } from "./regular-file.ts";
 import { realClock, reportAfter, type Clock } from "@babojubot/process";
 import {
-  startProcess,
   probeTimeoutMs,
   saysLoginProblem,
   commandFor,
   providerEnvironment,
-  probeEnding,
   runProbe,
 } from "./process.ts";
 import type { ContainerSettings } from "./container.ts";
@@ -50,12 +59,7 @@ import {
   type RelayProfile,
 } from "./credential-relay.ts";
 import { publishCallPlans, type CallPlan } from "./call-plans.ts";
-import {
-  gatheringUsers,
-  grantDrained,
-  type CallUsers,
-  usersEnded,
-} from "./users-ended.ts";
+import { gatheringUsers, grantDrained, type CallUsers } from "./users-ended.ts";
 import { providerDestinations } from "./destinations.ts";
 import { type AttemptLoginFile, fileLogin } from "./file-login.ts";
 import { record } from "./record.ts";
@@ -176,13 +180,6 @@ function needsRefresh(text: string): boolean {
       : Number.NaN;
   return Number.isFinite(last) && Date.now() - last >= refreshIntervalMs;
 }
-const failed = (): RunResult => ({
-  stopReason: "failed",
-  error: "프로바이더 실행이 실패했습니다.",
-  summary: null,
-  usage: null,
-  nextSession: null,
-});
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 /** 같은 `clientId`의 메시지가 여럿이어도 있다고 본다. */
 const holdsClientMessage = (read: Record<string, unknown>, clientId: string) =>
@@ -192,70 +189,46 @@ const holdsClientMessage = (read: Record<string, unknown>, clientId: string) =>
       return item.type === "userMessage" && item.clientId === clientId;
     })
   );
-type CodexTotals = Record<
-  "input" | "cachedInput" | "cacheWrite" | "output",
-  UsageAmount
->;
-/** 키 이름은 경로(app-server·exec)마다 다르다. */
-const readTotals = (
-  value: unknown,
-  keys: Record<keyof CodexTotals, string>
-): CodexTotals => {
-  const saved = record(value);
-  return {
-    input: usageAmount("tokens", saved[keys.input]),
-    cachedInput: usageAmount("tokens", saved[keys.cachedInput]),
-    cacheWrite: usageAmount("tokens", saved[keys.cacheWrite]),
-    output: usageAmount("tokens", saved[keys.output]),
-  };
-};
-/** 숫자가 아니므로 다음 실행 시도가 읽으면 보고 안 됨(0)이 아니라 이상값이 된다. */
-const invalidSavedTotal = "invalid";
-const savedTotals = (
-  totals: CodexTotals,
-  keys: Record<keyof CodexTotals, string>
-) =>
-  Object.fromEntries(
-    (Object.keys(keys) as (keyof CodexTotals)[]).map((key) => {
-      const amount = totals[key];
-      return [keys[key], isUsageAnomaly(amount) ? invalidSavedTotal : amount];
-    })
-  );
-/**
- * 재개한 세션의 누계에서 이 실행 시도의 몫만 남긴다. 보고 안 된 baseline은 0으로 본다(새 세션·그 값을 받지 못한 세션).
- * Codex의 입력은 캐시 읽기를 포함하므로 캐시 읽기를 뺀 값을 입력으로 보고한다.
- */
-const codexUsage = (
-  totals: CodexTotals,
-  baseline: CodexTotals
-): Record<UsageField, UsageAmount> => {
-  const delta = (key: keyof CodexTotals) =>
-    subtractUsage("tokens", totals[key], baseline[key] ?? 0);
-  const cache = delta("cachedInput");
-  return {
-    inputTokens: subtractUsage("tokens", delta("input"), cache ?? 0),
-    outputTokens: delta("output"),
-    cacheReadTokens: cache,
-    cacheWriteTokens: delta("cacheWrite"),
-    costUsd: null,
-  };
-};
+/** 번호가 없으면 다음 요청이 가리킬 것이 없다. */
+function answeredId(
+  method: string,
+  fault: "thread_id" | "turn_id",
+  answered: unknown
+): string {
+  const { id } = record(answered);
+  if (typeof id !== "string" || !id) throw new ProtocolViolation(method, fault);
+  return id;
+}
+
 const appServerKeys = {
   input: "inputTokens",
   cachedInput: "cachedInputTokens",
   cacheWrite: "cacheWriteInputTokens",
   output: "outputTokens",
 };
-const execKeys = {
-  input: "input_tokens",
-  cachedInput: "cached_input_tokens",
-  cacheWrite: "cache_write_input_tokens",
-  output: "output_tokens",
-};
-const remainingOf = (clock: Clock, limitMs: number) => {
-  const deadline = clock.now() + limitMs;
-  return () => ({ timeoutMs: deadline - clock.now() });
-};
+const pageShape = () =>
+  new ModelListFailure(
+    { code: "PAGE_SHAPE" },
+    "Codex returned a model page of an unexpected shape"
+  );
+const nextCursorSchema = z.string().nullish();
+const pageRowSchema = z.object({
+  model: modelIdSchema,
+  displayName: z.string().optional().catch(undefined),
+});
+/** 쓰지 못할 행은 건너뛴다. 행이 있는데 하나도 쓰지 못하면 빈 목록이 아니라 모르는 모양이다. */
+function readModelPage({ data, nextCursor }: Record<string, unknown>) {
+  const next = nextCursorSchema.safeParse(nextCursor);
+  if (!Array.isArray(data) || !next.success) throw pageShape();
+  const models = data.flatMap((row): ModelOption[] => {
+    const read = pageRowSchema.safeParse(row);
+    if (!read.success) return [];
+    const { model, displayName } = read.data;
+    return [{ id: model, label: displayName ?? model }];
+  });
+  if (data.length > 0 && models.length === 0) throw pageShape();
+  return { models, next: next.data ?? undefined };
+}
 export const defaultTimeouts = {
   /** 큰 세션을 불러오면 오래 걸린다. 넘기면 실행 시도를 끝낸다. */
   request: 2 * 60 * 1000,
@@ -353,7 +326,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     try {
       await probe(["--version"]);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      if (programMissing(error))
         return { status: "not_ready", reason: "program_missing" };
       console.warn(
         `[provider] the ${id} readiness check failed (${probeEnding(error)})`
@@ -364,7 +337,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
       await probe(["login", "status"]);
       return { status: "unknown", reason: "credentials_unverified" };
     } catch (error) {
-      if ((error as { code?: number }).code === 1)
+      if (probeExitCode(error) === 1)
         return { status: "not_ready", reason: "product_login_missing" };
       console.warn(
         `[provider] the ${id} readiness check failed (${probeEnding(error)})`
@@ -384,62 +357,46 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     login: { command, args: ["login"], env: environment() },
     models: [],
     async listModels(signal) {
+      refuseCancelled("Codex", signal);
       const { status } = await readiness(signal);
+      refuseCancelled("Codex", signal);
       switch (status) {
         case "not_ready":
-          return [];
+          throw new ModelListFailure(
+            { code: "NOT_READY" },
+            "Codex is not ready to list models"
+          );
         case "ready":
         case "unknown":
           break;
       }
-      if (signal.aborted) return [];
-      const connection = openAppServer();
-      const stop = () => connection.close();
-      signal.addEventListener("abort", stop, { once: true });
       const left = remainingOf(clock, timeouts.modelList);
-      let models: { id: string; label: string }[] = [];
-      try {
-        await connection.initialize(left());
-        let cursor: string | undefined;
-        do {
-          const result = await connection.request(
-            "model/list",
-            {
-              limit: 100,
-              includeHidden: false,
-              ...(cursor === undefined ? {} : { cursor }),
-            },
-            left()
-          );
-          if (Array.isArray(result.data))
-            for (const rawModel of result.data) {
-              const model = record(rawModel);
-              if (typeof model.model === "string")
-                models.push({
-                  id: model.model,
-                  label:
-                    typeof model.displayName === "string"
-                      ? model.displayName
-                      : model.model,
-                });
-            }
-          cursor =
-            typeof result.nextCursor === "string"
-              ? result.nextCursor
-              : undefined;
-        } while (cursor !== undefined);
-      } catch (error) {
-        if (!signal.aborted)
-          console.warn(
-            `[provider] the Codex model list could not be read (${failureCode(error)})`
-          );
-        models = [];
-      } finally {
-        signal.removeEventListener("abort", stop);
-        connection.close();
-        await connection.done;
-      }
-      return signal.aborted ? [] : models;
+      return readModelList(
+        "Codex",
+        signal,
+        openAppServer,
+        async (connection) => {
+          await connection.initialize(left());
+          const models: ModelOption[] = [];
+          let cursor: string | undefined;
+          do {
+            const page = readModelPage(
+              await connection.request(
+                "model/list",
+                {
+                  limit: 100,
+                  includeHidden: false,
+                  ...(cursor === undefined ? {} : { cursor }),
+                },
+                left()
+              )
+            );
+            models.push(...page.models);
+            cursor = page.next;
+          } while (cursor !== undefined);
+          return () => models;
+        }
+      );
     },
     adapter: {
       capabilities: {
@@ -636,19 +593,19 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
             env,
             container,
             clock,
-            onNotification: (frame) => {
-              const params = record(frame.params);
-              if (params.threadId !== threadId) return;
-              if (frame.method === "thread/tokenUsage/updated") {
+            onNotification: ({ method, params }) => {
+              // 답에서 번호를 받기 전에는 어느 알림도 이 실행의 것이 아니다.
+              if (!threadId || params.threadId !== threadId) return;
+              if (method === "thread/tokenUsage/updated") {
                 // 합이 아니라 세션 누계이므로 새 누계가 앞의 누계(잘못된 것이었어도)를 대신한다.
                 totals = readTotals(
                   record(params.tokenUsage).total,
                   appServerKeys
                 );
               }
-              if (frame.method === "turn/completed") {
+              if (method === "turn/completed") {
                 const turn = record(params.turn);
-                if (turn.id !== turnId) return;
+                if (!turnId || turn.id !== turnId) return;
                 active.delete(request.identity.runId);
                 result = {
                   ...failed(),
@@ -708,16 +665,16 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               .join("\n\n"),
           };
           let started: Record<string, unknown>;
+          let opening = request.previousSession?.id
+            ? "thread/resume"
+            : "thread/start";
           try {
-            started = await rpc(
-              request.previousSession?.id ? "thread/resume" : "thread/start",
-              {
-                ...config,
-                ...(request.previousSession?.id
-                  ? { threadId: request.previousSession.id }
-                  : {}),
-              }
-            );
+            started = await rpc(opening, {
+              ...config,
+              ...(request.previousSession?.id
+                ? { threadId: request.previousSession.id }
+                : {}),
+            });
           } catch (error) {
             if (
               !request.previousSession ||
@@ -731,9 +688,10 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               type: "progress",
               text: "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
             });
-            started = await rpc("thread/start", config);
+            opening = "thread/start";
+            started = await rpc(opening, config);
           }
-          threadId = String(record(started.thread).id);
+          threadId = answeredId(opening, "thread_id", started.thread);
           const turn = await rpc("turn/start", {
             threadId,
             input: [
@@ -747,7 +705,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               },
             ],
           });
-          turnId = String(record(turn.turn).id);
+          turnId = answeredId("turn/start", "turn_id", turn.turn);
           const ended = () => runControl.signal.aborted || connection.closed;
           active.set(request.identity.runId, async (message) => {
             if (ended()) return "rejected";
@@ -829,130 +787,4 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
   }
   publishCallPlans(provider.adapter, prepareExecute);
   return provider;
-}
-
-async function executeExec(
-  request: RunRequest,
-  control: Parameters<RuntimeAdapter["execute"]>[1],
-  launch: {
-    provider: string;
-    command: readonly [string, ...string[]];
-    config: string[];
-    stateDir: string;
-    cwd: string;
-    env: NodeJS.ProcessEnv;
-    container?: ContainerLaunch;
-    attempt?: AttemptFolder;
-    users: CallUsers;
-  }
-): Promise<RunResult> {
-  const { command, config, stateDir, cwd, env, container } = launch;
-  let id: string | null = null,
-    result = failed(),
-    loginProblem = false;
-  const before = readTotals(request.previousSession?.tokens, execKeys);
-  const args = [
-    "exec",
-    ...config,
-    "--json",
-    "--skip-git-repo-check",
-    "--dangerously-bypass-approvals-and-sandbox",
-    "-c",
-    `developer_instructions=${JSON.stringify(request.instructions.map((f) => f.content).join("\n\n"))}`,
-  ];
-  if (request.model) args.push("--model", request.model);
-  if (typeof request.previousSession?.id === "string")
-    args.push("resume", request.previousSession.id);
-  args.push("-");
-  if (control.signal.aborted)
-    return { ...failed(), stopReason: "cancelled", error: null };
-  const child = startIn(
-    launch.attempt,
-    () =>
-      startProcess({
-        stateDir,
-        command,
-        args,
-        cwd,
-        env,
-        container,
-        onFrame: async (raw) => {
-          const frame = record(raw);
-          if (
-            (frame.type === "error" && saysLoginProblem(frame.message)) ||
-            (frame.type === "turn.failed" &&
-              saysLoginProblem(record(frame.error).message))
-          )
-            loginProblem = true;
-          if (
-            frame.type === "thread.started" &&
-            typeof frame.thread_id === "string"
-          ) {
-            id = frame.thread_id;
-            await control.emit({
-              type: "progress",
-              text: "프로바이더가 작업을 시작했습니다.",
-            });
-          }
-          if (frame.type === "turn.completed") {
-            const totals = readTotals(frame.usage, execKeys);
-            result = {
-              stopReason: "completed",
-              error: null,
-              summary: null,
-              nextSession: id
-                ? { id, tokens: savedTotals(totals, execKeys) }
-                : null,
-              usage: providerUsage(launch.provider, codexUsage(totals, before)),
-            };
-            child.end();
-          }
-        },
-      }),
-    (started) => started
-  );
-  launch.users.add(usersEnded(child));
-  // 이어 갈 세션이 없으면 다시 열지 않으므로 이것이 마지막 실행 시도다.
-  if (!request.previousSession) launch.users.close();
-  const cancel = () => {
-    child.interrupt();
-    child.end();
-  };
-  control.signal.addEventListener("abort", cancel, { once: true });
-  try {
-    if (control.signal.aborted) cancel();
-    else {
-      child.write({
-        identity: request.identity,
-        context: request.context,
-        wakeReasons: request.wakeReasons,
-      });
-      child.endInput();
-    }
-    await child.done;
-    // 취소 전에 받은 결과의 사용량은 남긴다.
-    if (control.signal.aborted)
-      return {
-        ...failed(),
-        stopReason: "cancelled",
-        error: null,
-        usage: result.usage,
-      };
-    if (!id && request.previousSession && !loginProblem) {
-      await control.emit({
-        type: "progress",
-        text: "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
-      });
-      return executeExec(
-        { ...request, previousSession: null },
-        control,
-        launch
-      );
-    }
-    return result.stopReason === "failed" && loginProblem
-      ? { ...result, errorCode: "login_required" as const }
-      : result;
-  } finally {
-    control.signal.removeEventListener("abort", cancel);
-  }
 }

@@ -6,8 +6,7 @@ import {
 } from "@babojubot/contracts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { acpRunEndMs } from "./acp-session.ts";
-import { antigravityRunEndMs } from "./antigravity.ts";
+import { acpRunEndMs } from "./acp-connection.ts";
 import { withContainerRemoval } from "./container.ts";
 import { codexSteerMs } from "./codex.ts";
 import { openCodeRunEndMs, openCodeSteerMs } from "./opencode.ts";
@@ -104,7 +103,7 @@ export const openCodeCallLimits = {
   steer: openCodeSteerMs,
 } satisfies CallLimits;
 export const antigravityCallLimits = {
-  execute: antigravityRunEndMs,
+  execute: acpRunEndMs,
   checkReadiness: probeEndMs,
   listModels: probeEndMs,
 } satisfies CallLimits;

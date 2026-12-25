@@ -2,8 +2,8 @@ import type { Readable } from "node:stream";
 import { callAttribution } from "@babojubot/process/call-arming";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 
-// runtime은 공용 실행 둘로만 프로그램을 띄우므로(`product/no-direct-launch`) `./providers/process.ts`와 `@babojubot/process`를 대역으로 감싼다.
-// `run`(`startProcess`)은 그 아래 `tree` 하나의 출력 처리 경계라 프로그램 수에 넣지 않고 끝만 본다.
+// runtime은 공용 실행 둘로만 프로그램을 띄우므로(`product/no-direct-launch`) `./providers/start-process.ts`와 `@babojubot/process`를
+// 대역으로 감싼다. `run`(`startProcess`)은 그 아래 `tree` 하나의 출력 처리 경계라 프로그램 수에 넣지 않고 끝만 본다.
 // 띄우는 순간 지금의 실행 시도 문맥에 귀속하며, 타이머·promise 이어짐·입출력 콜백은 그것을 일으킨 실행 시도의 문맥에서 돈다.
 
 /** 시작과 끝은 따로 들어 한쪽이 다른 쪽을 덮어쓰지 않는다. */
@@ -70,12 +70,15 @@ function problemCauses(problem: Problem) {
 }
 
 type ProgramWatchDetail =
+  | { code: "NO_START_PROCESS" }
   | { code: "NOT_RETURNED"; owner: string }
   | Extract<Problem, { code: "LATE_ACTIVITY" }>
   | { code: "RUN_PROBLEMS"; what: string; problems: Problem[] };
 
 function programWatchMessage(detail: ProgramWatchDetail) {
   switch (detail.code) {
+    case "NO_START_PROCESS":
+      return "the watched module has no startProcess, so the runs it starts would go unwatched";
     case "NOT_RETURNED":
       return `${detail.owner}: the run has not returned yet`;
     case "LATE_ACTIVITY":
@@ -85,7 +88,7 @@ function programWatchMessage(detail: ProgramWatchDetail) {
   }
 }
 
-/** 실행 시도 감시 도움의 실패: 돌아오기 전의 판정, 돌아온 뒤의 활동, 정리에서 판정한 문제. */
+/** 실행 시도 감시 도움의 실패: 감시할 것이 없는 모듈, 돌아오기 전의 판정, 돌아온 뒤의 활동, 정리에서 판정한 문제. */
 export class ProgramWatchFailure extends Error {
   override readonly name = "ProgramWatchFailure";
   readonly code: ProgramWatchDetail["code"];
@@ -213,6 +216,8 @@ function closed(stream: Readable | null): Promise<void> {
 export function watchPrograms<
   M extends { startProcess: (...args: never[]) => { done: Promise<unknown> } },
 >(real: M): M {
+  if (!("startProcess" in real))
+    throw new ProgramWatchFailure({ code: "NO_START_PROCESS" });
   watched.processModule = true;
   const startProcess = ((...args: Parameters<M["startProcess"]>) => {
     // 귀속 자리는 불린 순간(띄우기 전) 잡는다(tests/hoisted-state-at-call).
