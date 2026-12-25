@@ -2,7 +2,7 @@
 // 사용: node login-pty.mjs <제품 폴더> <토큰 파일>. 로그인 프로그램은 바로 끝나고, 토큰을 받은 뒤 터미널이
 // 원래대로 돌아왔는지 보이려고 `after:` 뒤에 echo가 켜진 보통 줄 하나를 더 읽는다.
 import { createInterface } from "node:readline";
-import { runLogin } from "../src/providers/login.ts";
+import { LoginInputCancelled, runLogin } from "../src/providers/login.ts";
 
 const [home, tokenFile] = process.argv.slice(2);
 try {
@@ -16,14 +16,8 @@ try {
     },
   });
 } catch (error) {
-  if (
-    typeof error !== "object" ||
-    error === null ||
-    !("name" in error) ||
-    error.name !== "AbortError"
-  )
-    throw error;
-  process.stdout.write(`cancelled:${error.name}\n`);
+  if (!(error instanceof LoginInputCancelled)) throw error;
+  process.stdout.write(`cancelled:${error.code}\n`);
 }
 process.stdout.write(`raw:${process.stdin.isRaw === true}\n`);
 process.stdout.write("after: ");

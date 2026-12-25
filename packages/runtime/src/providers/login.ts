@@ -6,9 +6,8 @@ import spawn from "cross-spawn";
 import type { ProviderConnection } from "@babojubot/contracts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
-/** `scripts/provider-login.mjs`는 이 이름으로 취소를 알아본다. */
 export class LoginInputCancelled extends Error {
-  override readonly name = "AbortError";
+  override readonly name = "LoginInputCancelled";
   readonly code = "LOGIN_INPUT_CANCELLED";
 }
 

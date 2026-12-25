@@ -1,6 +1,10 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createConnection, runLogin } from "@babojubot/runtime";
+import {
+  createConnection,
+  LoginInputCancelled,
+  runLogin,
+} from "@babojubot/runtime";
 import { afterOutput } from "./exit-after-output.ts";
 
 const [name, flag, value] = process.argv.slice(2);
@@ -17,7 +21,7 @@ if (!name) {
 try {
   await runLogin(createConnection(name, { dataDir }));
 } catch (error) {
-  if (error instanceof Error && error.name === "AbortError") {
+  if (error instanceof LoginInputCancelled) {
     console.error("Login cancelled.");
     process.exitCode = 130;
   } else {

@@ -257,7 +257,6 @@ it("cancels on Ctrl-C without saving and restores the terminal", async () => {
   expect(reason).toEqual(
     failureOf(LoginInputCancelled, { code: "LOGIN_INPUT_CANCELLED" })
   );
-  expect((reason as LoginInputCancelled).name).toBe("AbortError");
   expect(text()).not.toContain("partial-secret");
   expect(modes).toContain(true);
   expect(input.isRaw).toBe(false);
@@ -471,7 +470,7 @@ it.skipIf(!python)(
     const { transcript, code } = await runInPty(dir, cancelSends);
     expect(code, transcript).toBe(0);
     expect(transcript).not.toContain("partial-pty-secret");
-    expect(transcript).toContain("cancelled:AbortError");
+    expect(transcript).toContain("cancelled:LOGIN_INPUT_CANCELLED");
     expect(transcript.match(/visible-after/g)?.length, transcript).toBe(2);
     await missingTokenFile(path.join(dir, "home", "token"));
   }
