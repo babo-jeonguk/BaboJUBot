@@ -969,6 +969,12 @@ export default defineConfig([
     rules: { "product/no-failure-collecting": "error" },
   },
   {
+    files: [`**/*.${codeFormats}`],
+    ignores: ["packages/contracts/src/failure.ts"],
+    plugins: { product: productRules },
+    rules: { "product/failure-message": "error" },
+  },
+  {
     files: launchOwners,
     plugins: { product: productRules },
     rules: { "product/bounded-command": "error" },

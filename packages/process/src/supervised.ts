@@ -2,7 +2,7 @@ import spawn from "cross-spawn";
 import { spawn as spawnChild } from "node:child_process";
 import { readFileSync } from "node:fs";
 import type { Readable, Writable, Duplex } from "node:stream";
-import { failureCode, settled } from "@babojubot/contracts";
+import { failureCode, failureMessage, settled } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { leaseEnvironment } from "./lease.ts";
 import { within } from "./within.ts";
@@ -552,7 +552,7 @@ export function superviseTree(
     } catch (error) {
       throw new TreeStopFailure(
         "SUPERVISOR_NOT_ENDED",
-        error instanceof Error ? error.message : String(error),
+        failureMessage(error),
         {},
         { cause: error }
       );
@@ -605,7 +605,7 @@ export function superviseTree(
       if (!(error instanceof ControlMessageMalformed)) throw error;
       breakProtocol(
         { code: "MALFORMED", malformed: error.code },
-        `the supervisor broke the protocol: ${error instanceof Error ? error.message : String(error)}`
+        `the supervisor broke the protocol: ${error.message}`
       );
       return;
     }
@@ -736,7 +736,7 @@ export function superviseTree(
     if (unanswered)
       throw new TreeStopFailure(
         "SUPERVISOR_NO_ANSWER",
-        unanswered instanceof Error ? unanswered.message : String(unanswered),
+        failureMessage(unanswered),
         {},
         { cause: unanswered }
       );
@@ -778,7 +778,7 @@ export function superviseTree(
     } catch (error) {
       throw new TreeStopFailure(
         "PROGRAM_END_UNREPORTED",
-        error instanceof Error ? error.message : String(error),
+        failureMessage(error),
         {},
         { cause: error }
       );

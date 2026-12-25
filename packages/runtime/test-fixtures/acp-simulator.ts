@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import {
+  failureMessage,
   hasErrorCode,
   orIfMissing,
   orIfUnreadable,
@@ -273,7 +274,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     const first = asRecord(prompt[0]);
     const text = typeof first.text === "string" ? first.text : "";
     const task = handlePrompt(id, text).catch(async (error: unknown) => {
-      console.error(error instanceof Error ? error.message : String(error));
+      console.error(failureMessage(error));
       process.exit(await afterOutput(27));
     });
     activePrompt = task;

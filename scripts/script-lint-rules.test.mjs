@@ -1112,6 +1112,64 @@ test("other workspace packages are imported only through their exported entries"
     );
 });
 
+const failureMessageRule = ["product/failure-message"];
+
+test("a failure's text is taken only through failureMessage", async () => {
+  const report = [diagnostic("product/failure-message", "copied")];
+  const copies = {
+    "in a template": `export const text = (error) =>\n  \`failed: \${error instanceof Error ? error.message : String(error)}\`;\n`,
+    "of a member": `export const text = (failure) =>\n  failure.cause instanceof Error ? failure.cause.message : String(failure.cause);\n`,
+    "by a string key": `export const text = (error) =>\n  error instanceof Error ? error["message"] : String(error);\n`,
+  };
+  const places = [
+    "apps/web/src/api.ts",
+    "packages/process/src/supervisor.ts",
+    "packages/runtime/test-fixtures/acp-simulator.ts",
+    "packages/runtime/src/providers/process.test.ts",
+    "apps/server/test/support.ts",
+    "scripts/live/chaos-run.mjs",
+    "scripts/ci-job-failures.mjs",
+    ".agents/scripts/run-worker.ts",
+    "docker/runner/relay.mjs",
+  ];
+  for (const place of places)
+    for (const [shape, code] of Object.entries(copies))
+      assert.deepEqual(
+        await idsOf(code, place, failureMessageRule),
+        report,
+        `${place}: ${shape}`
+      );
+  const globals = {
+    Error: (ref) =>
+      `export const text = (error) =>\n  error instanceof ${ref} ? error.message : String(error);\n`,
+    String: (ref) =>
+      `export const text = (error) =>\n  error instanceof Error ? error.message : ${ref}(error);\n`,
+  };
+  for (const [global, use] of Object.entries(globals))
+    for (const { shape, code, same } of accessShapes({
+      value: { global, path: [] },
+      use,
+    }))
+      assert.deepEqual(
+        await idsOf(code, "scripts/live/chaos-run.mjs", failureMessageRule),
+        same ? report : [],
+        `${global} ${shape}`
+      );
+  const kept = {
+    "its own text for another value": `export const text = (error) =>\n  error instanceof Error ? error.message : "unknown";\n`,
+    "the text of another value": `export const text = (error, value) =>\n  error instanceof Error ? error.message : String(value);\n`,
+    "the message of another failure": `export const text = (error) =>\n  error instanceof Error ? error.cause.message : String(error);\n`,
+    "another field": `export const text = (error) =>\n  error instanceof Error ? error.name : String(error);\n`,
+    "a class of its own": `class Gone extends Error {}\nexport const text = (error) =>\n  error instanceof Gone ? error.message : String(error);\n`,
+  };
+  for (const [shape, code] of Object.entries(kept))
+    assert.deepEqual(
+      await idsOf(code, "scripts/live/chaos-run.mjs", failureMessageRule),
+      [],
+      shape
+    );
+});
+
 const collectingRule = ["product/no-failure-collecting"];
 
 test("failures are collected only through attemptAll, attemptEach and combinedFailure", async () => {

@@ -928,6 +928,43 @@ const namedFailure = {
   },
 };
 
+/** 같은 값 하나를 묻고 꺼내는 식만 본다. 갈래를 나눠 쓰거나 다른 글로 갈음하는 것은 사본이 아니다. */
+const failureMessageOnly = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description: "take a failure's text only through failureMessage",
+    },
+    schema: [],
+    messages: {
+      copied:
+        "실패의 글을 꺼내는 식을 다시 적었습니다. 이 식이 퍼지면 원인을 버리고 글만 옮기는 모양도 함께 퍼집니다. 사람에게 보일 글은 failureMessage(@babojubot/contracts/failure)로 꺼내고, 실패를 새로 만들 때는 원래 오류를 `cause`로 넘깁니다. 패키지를 설치하기 전에 도는 스크립트는 String(…)을 씁니다.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const text = (node) => sourceCode.getText(node);
+    return {
+      ConditionalExpression(node) {
+        const { test, consequent, alternate } = node;
+        if (
+          test.type === "BinaryExpression" &&
+          test.operator === "instanceof" &&
+          originName(sourceCode, test.right) === "global:Error" &&
+          propertyName(consequent) === "message" &&
+          text(consequent.object) === text(test.left) &&
+          alternate.type === "CallExpression" &&
+          originName(sourceCode, alternate.callee) === "global:String" &&
+          alternate.arguments.length === 1 &&
+          text(alternate.arguments[0]) === text(test.left)
+        )
+          context.report({ node, messageId: "copied" });
+      },
+    };
+  },
+};
+
 const crossSpawn = "cross-spawn";
 const launchAlternatives =
   "오래 도는 자식은 공용 실행으로 띄우세요: launchTree(@babojubot/process, 그 패키지 안은 launch.ts)가 띄우면서 그 트리를 끄는 stop()을 함께 돌려줍니다(Linux·macOS는 프로세스 그룹과 표식, Windows는 묶음). 끝까지 돌릴 짧은 명령은 runTree가 상한·취소에서 트리를 끄고 확인합니다. 결과를 기다려도 되는 짧은 명령은 timeout을 둔 동기 실행(execFileSync·spawnSync)을 씁니다. 트리를 끄면 안 되는 실행(그 자체가 데몬을 띄움)만 eslint.config.js의 launchOwners에 이유와 함께 올립니다.";
@@ -3363,6 +3400,7 @@ export default {
     "no-number-signal": noNumberSignal,
     "no-bare-error": noBareError,
     "named-failure": namedFailure,
+    "failure-message": failureMessageOnly,
     "no-check-then-reopen": noCheckThenReopen,
     "no-own-untrusted-open": noOwnUntrustedOpen,
     "nul-free-file-shape": nulFreeFileShape,

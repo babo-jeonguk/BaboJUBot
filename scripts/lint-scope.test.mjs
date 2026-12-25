@@ -182,6 +182,18 @@ test("only the diagnostics entry of the product may write to the console", async
   assert.ok(isError(entry["product/no-bare-error"]));
 });
 
+test("only the definition of failureMessage may spell it out", async () => {
+  assert.deepEqual(
+    await missing(
+      [...productPlaces, ...scriptPlaces, ...testPlaces, "docker/sample"],
+      ["product/failure-message"]
+    ),
+    []
+  );
+  const definition = await rulesOf("packages/contracts/src/failure.ts");
+  assert.ok(!isError(definition["product/failure-message"]));
+});
+
 test("runner configs get the test rules", async () => {
   const configs = [
     "packages/core/vitest.config.ts",

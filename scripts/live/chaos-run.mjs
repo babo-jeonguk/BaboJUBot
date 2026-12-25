@@ -9,6 +9,7 @@ import {
   continueAfterFailure,
   distinctParts,
   failureCode,
+  failureMessage,
   settled,
 } from "@babojubot/contracts";
 import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
@@ -460,11 +461,7 @@ export function sceneFailure(
     outcome: "failed",
     code: "SCENE_ERROR",
     what: null,
-    reason:
-      `오류: ${error instanceof Error ? error.message : String(error)}`.slice(
-        0,
-        300
-      ),
+    reason: `오류: ${failureMessage(error)}`.slice(0, 300),
     failures,
   };
 }
@@ -602,7 +599,7 @@ export async function cleanupScene({ server, harnessDir, marker }) {
   /** @type {(step: string, failure: unknown) => void} */
   const commandFailed = (step, failure) => {
     console.error(
-      `[chaos] ${failure instanceof Error ? failure.message : String(failure)} (${failureCode(failure instanceof Error && failure.cause !== undefined ? failure.cause : failure)})`
+      `[chaos] ${failureMessage(failure)} (${failureCode(failure instanceof Error && failure.cause !== undefined ? failure.cause : failure)})`
     );
     unconfirmed(step, failure);
   };

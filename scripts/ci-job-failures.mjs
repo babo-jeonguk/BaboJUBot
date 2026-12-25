@@ -323,9 +323,6 @@ async function lookup(what, work) {
 
 const base = (context) =>
   (context.apiUrl || "https://api.github.com").replace(/\/$/, "");
-// 설치 전에 도는 CI 단계가 이 파일을 불러, 공용 패키지의 failureMessage를 가져올 수 없다.
-const message = (error) =>
-  error instanceof Error ? error.message : String(error);
 
 const isUnassignedMacos = (row) =>
   macosJobs.includes(row.name) &&
@@ -584,7 +581,7 @@ function retryFailureText(detail) {
     case "MISSING_INPUT":
       return `${detail.key} 없음`;
     case "LOOKUP_FAILED":
-      return `${lookupLabels[detail.what]} 실패: ${message(detail.cause)}`;
+      return `${lookupLabels[detail.what]} 실패: ${String(detail.cause)}`;
     case "RESPONSE_SHAPE":
       return `${lookupLabels[detail.what]} 실패: 예상과 다른 응답`;
     default: {
@@ -606,7 +603,7 @@ export function causeText(cause) {
     case "NO_FAILED_STEP":
       return `결과 failure, 실패한 단계 ${cause.failed}개`;
     case "JOB_LIST_UNREAD":
-      return `job 목록 조회 실패: ${message(cause.failure)}`;
+      return `job 목록 조회 실패: ${String(cause.failure)}`;
     case "JOB_RECORD_COUNT":
       return `시도 ${cause.attempt}의 job 기록 ${cause.count}개`;
     case "JOB_RECORD_MALFORMED":
@@ -614,13 +611,13 @@ export function causeText(cause) {
     case "RESULT_MISMATCH":
       return `판정 입력 '${cause.input}', job 기록 '${String(cause.record)}'`;
     case "NOTES_UNREAD":
-      return `주석 조회 실패: ${message(cause.failure)}`;
+      return `주석 조회 실패: ${String(cause.failure)}`;
     case "NOTES_MALFORMED":
       return "주석 모양이 다름: 문구가 없는 주석";
     case "SIGNS":
       return `실행기 ${cause.runner === "none" ? "없음" : "있음"}, 단계 ${cause.steps}개, 미배정 주석 ${cause.notAcquiredNote ? "있음" : "없음"}`;
     case "CLASSIFY_FAILED":
-      return `분류 실패: ${message(cause.failure)}`;
+      return `분류 실패: ${String(cause.failure)}`;
     default: {
       /** @type {never} */
       const unknown = cause;
@@ -696,7 +693,7 @@ function unwrittenText(unwritten) {
     case "SUMMARY_PATH_MISSING":
       return "job summary 경로 없음";
     case "SUMMARY_WRITE_FAILED":
-      return `job summary를 쓰지 못함: ${message(unwritten.cause)}`;
+      return `job summary를 쓰지 못함: ${String(unwritten.cause)}`;
     default: {
       /** @type {never} */
       const unknown = unwritten;

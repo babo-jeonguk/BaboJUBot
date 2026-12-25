@@ -1,3 +1,4 @@
+import { failureMessage } from "@babojubot/contracts/failure";
 import { diagnosticLimits, type TierName } from "./test-tiers.ts";
 import type { StageCode, StageCodes } from "./within-support.ts";
 
@@ -67,7 +68,7 @@ const waitingNamed = (waiting: WaitingCoded) => {
   if ("doing" in waiting) return `${named}: ${waiting.doing}`;
   if ("progressFailure" in waiting) {
     const failure = waiting.progressFailure;
-    return `${named}: its progress could not be read: ${failure instanceof Error ? failure.message : String(failure)}`;
+    return `${named}: its progress could not be read: ${failureMessage(failure)}`;
   }
   return named;
 };
