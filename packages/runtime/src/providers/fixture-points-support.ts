@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
+import { isDisconnect } from "@babojubot/contracts/failure";
 import { beforeAll, beforeEach } from "vitest";
 import {
   acquireListener,
@@ -58,8 +59,10 @@ export function fixturePointsShare(): {
 
   const handle = (request: IncomingMessage, response: ServerResponse) => {
     // 프로그램이 스스로 끝나 자기 소켓이 끊긴 것은 서버 고장이 아니다.
-    request.on("error", () => {});
-    response.on("error", () => {});
+    for (const side of [request, response])
+      side.on("error", (error) => {
+        if (!isDisconnect(error)) throw error;
+      });
     const url = new URL(request.url ?? "", "http://127.0.0.1");
     const sceneId = url.searchParams.get("scene");
     const event = url.searchParams.get("event");

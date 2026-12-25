@@ -112,6 +112,7 @@ import {
   ownedSpy,
   sameAs,
   testFolders,
+  needs,
 } from "@babojubot/process/testing";
 import {
   providerOwnership,
@@ -569,7 +570,7 @@ type ContainerCallCase = {
   }) => ProviderConnection;
   limits: CallLimits;
 };
-describe.skipIf(process.platform === "win32")("a call's users", () => {
+describe("a call's users", needs("docker-isolation"), () => {
   it.each<ContainerCallCase>([
     {
       name: "Claude",
@@ -661,8 +662,7 @@ describe.skipIf(process.platform === "win32")("a call's users", () => {
   );
 });
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행). 실행 시도 중계의 파일 소켓은 Linux·macOS에서 본다.
-describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
+describe("an isolated attempt", needs("docker-isolation"), () => {
   it("runs the provider in one container with only the allowed folders, no privileges and no GitHub login, then removes it", async () => {
     const env = await setup({
       claude: [
@@ -1324,8 +1324,9 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
   });
 });
 
-describe.skipIf(process.platform === "win32")(
+describe(
   "an isolated attempt never receives the connection's login",
+  needs("docker-isolation"),
   () => {
     it("copies no OpenCode login into the organization's product folder, and does not start over one left there", async () => {
       const env = await setup({
@@ -1726,8 +1727,9 @@ const relayAnswer = (url: string, init: RequestInit) =>
     { cancel: { endMs: stageTierMs.step } }
   );
 
-describe.skipIf(process.platform === "win32")(
+describe(
   "an isolated Claude attempt through the credential relay",
+  needs("docker-isolation"),
   () => {
     const relayProgram = {
       claude: [process.execPath, fixture("claude-relay.mjs")],
@@ -1881,8 +1883,9 @@ describe.skipIf(process.platform === "win32")(
   }
 );
 
-describe.skipIf(process.platform === "win32")(
+describe(
   "an isolated Codex attempt through the credential relay",
+  needs("docker-isolation"),
   () => {
     const relayProgram = {
       codex: [process.execPath, fixture("codex-relay.mjs")],
@@ -2381,8 +2384,9 @@ describe.skipIf(process.platform === "win32")(
   }
 );
 
-describe.skipIf(process.platform === "win32")(
+describe(
   "an isolated OpenCode attempt through the credential relay",
+  needs("docker-isolation"),
   () => {
     const relayProgram = {
       opencode: [
@@ -2921,8 +2925,9 @@ describe.skipIf(process.platform === "win32")(
   }
 );
 
-describe.skipIf(process.platform === "win32")(
+describe(
   "an isolated Antigravity attempt through the credential relay",
+  needs("docker-isolation"),
   () => {
     const simulator = [process.execPath, fixture("antigravity-simulator.mjs")];
     /** 연결의 로그인 원본(합성 값). 키링 없는 agy의 로그인 파일 형식이다. */
@@ -3076,8 +3081,9 @@ describe.skipIf(process.platform === "win32")(
   }
 );
 
-describe.skipIf(process.platform === "win32")(
+describe(
   "connections behind the credential relay",
+  needs("docker-isolation"),
   () => {
     const connections = {
       claude: {
@@ -3300,8 +3306,9 @@ describe.skipIf(process.platform === "win32")(
 );
 
 // 링크를 만들 수 없는 컴퓨터에서는 연결의 로그인이 연결 폴더 자리에 있다. 중계는 이 컴퓨터의 실행이 읽는 그 로그인을 읽는다.
-describe.skipIf(process.platform === "win32")(
+describe(
   "an isolated attempt on a machine that cannot create links",
+  needs("docker-isolation"),
   () => {
     const codexLogin = (access: string, refresh = "real-codex-refresh") =>
       JSON.stringify({
@@ -3742,8 +3749,7 @@ describe.skipIf(process.platform === "win32")(
      */
     // Linux CI는 BABOJUBOT_REQUIRE_NO_LINK_DIR=1로 이 검사를 필수로 정해, 폴더가 없으면 건너뛰지 않고 실패한다.
     const volume = probeEnvironment({
-      variable: "BABOJUBOT_REQUIRE_NO_LINK_DIR",
-      what: "링크를 모르는 실제 디스크",
+      need: "linkless-disk",
       probe: () => {
         const folder = process.env.BABOJUBOT_TEST_NO_LINK_DIR ?? "";
         if (folder === "")
@@ -3753,10 +3759,10 @@ describe.skipIf(process.platform === "win32")(
           : { missing: `${folder}가 폴더가 아니다` };
       },
     });
-    describe.skipIf(!volume)("on a real disk that refuses links", () => {
+    describe("on a real disk that refuses links", needs(volume), () => {
       it("refuses a file link in that folder", async () => {
         const probe = await folders.within(
-          folders.make("babojubot-probe-", volume!),
+          folders.make("babojubot-probe-", volume.value!),
           "CONTAINER_FOLDER"
         );
         await io(() => writeFile(path.join(probe, "target"), ""));
@@ -3777,7 +3783,7 @@ describe.skipIf(process.platform === "win32")(
         "completes isolated $name runs with the connection's login, and the next one with a login made again",
         async (connection) => {
           const t = await noLinkSetup(connection, connection.login("disk-1"), {
-            base: volume!,
+            base: volume.value!,
           });
 
           const run = async () =>
@@ -3861,9 +3867,9 @@ describe("docker failures during container cleanup", () => {
     );
   });
 
-  // Windows에는 프로세스를 끝내는 신호가 없어(끝남 코드로만 끝난다) 이 갈래가 생기지 않는다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "keeps the signal that ended a docker command, and fails leftover cleanup with it",
+    needs("end-by-signal"),
     async () => {
       const failing = failingSettings();
       const signalled = {
@@ -4071,8 +4077,7 @@ describe("docker failures during container cleanup", () => {
   });
 });
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행). 확인이 여는 중계의 파일 소켓은 Linux·macOS에서 본다.
-describe.skipIf(process.platform === "win32")("the isolation probe", () => {
+describe("the isolation probe", needs("docker-isolation"), () => {
   type ProbeRun = ReturnType<
     ReturnType<typeof createDockerEnvironment>["probe"]
   >;
@@ -4773,8 +4778,9 @@ net.connect = connect;
 net.createConnection = connect;
 `;
 
-describe.skipIf(process.platform === "win32")(
+describe(
   "the isolation probe script against its relay",
+  needs("docker-isolation"),
   () => {
     /** `direct`는 직접 연결의 정한 결과(`host:port` → 결과), `answers`는 중계 포트 대신 답할 글자(포트 → 글자)다. */
     async function probeEnvironmentWith(

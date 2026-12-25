@@ -49,4 +49,7 @@ child.on("exit", (code, signal) => {
   if (signal) process.kill(process.pid, signal);
   else process.exit(code ?? 1);
 });
-child.on("error", () => process.exit(127));
+child.on("error", (error) => {
+  console.error("[opencode-local-model] OpenCode did not start", error);
+  process.exitCode = 127;
+});

@@ -1,6 +1,7 @@
 import { EventEmitter, once } from "node:events";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
+import { isDisconnect } from "@babojubot/contracts/failure";
 import {
   registerArrivals,
   type LifelineArrivals,
@@ -19,7 +20,9 @@ function watchLifelines(server: net.Server) {
   server.on("connection", (socket) => {
     let buffer = "";
     // 끝난 프로그램의 연결은 Windows에서 재설정(ECONNRESET)으로 끝난다. 닫힘으로 다루고 오류는 그 신호로만 본다.
-    socket.on("error", () => socket.destroy());
+    socket.on("error", (error) => {
+      if (!isDisconnect(error)) throw error;
+    });
     const read = (chunk: Buffer) => {
       buffer += chunk.toString();
       const newline = buffer.indexOf("\n");

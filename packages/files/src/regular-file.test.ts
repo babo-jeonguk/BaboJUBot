@@ -2,7 +2,7 @@ import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { armSwap } from "@babojubot/process/fs-swap";
 import { fileLinks } from "@babojubot/process/test-support";
-import { sameAs, testFolders } from "@babojubot/process/testing";
+import { sameAs, testFolders, needs } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { regularFileOpening } from "./fifo-test-support.ts";
 
@@ -52,7 +52,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 // Windows는 권한 없이 파일 링크를 만들 수 없다.
-const canLink = fileLinks();
+const links = fileLinks();
 
 const owner = testFolders({ tier: "quick" });
 // 결함 끄기를 맨 먼저 맡겨, 그 결함을 겪는 것을 놓은 뒤 맨 나중에 돈다.
@@ -118,8 +118,9 @@ describe("opening a file in a place others can change, only if it is a regular f
     expect(await opened(path.join(root, "folder"))).toBe("not-regular");
   });
 
-  it.skipIf(!canLink)(
+  it(
     "calls a link not a regular file, even a link to one",
+    needs(links),
     async () => {
       const root = await owner.within(
         owner.make("babojubot-files-"),
@@ -136,8 +137,9 @@ describe("opening a file in a place others can change, only if it is a regular f
     }
   );
 
-  it.skipIf(!canLink)(
+  it(
     "calls a link whose target is missing not a regular file, not missing",
+    needs(links),
     async () => {
       const root = await owner.within(
         owner.make("babojubot-files-"),
@@ -150,9 +152,9 @@ describe("opening a file in a place others can change, only if it is a regular f
     }
   );
 
-  // Windows는 링크 순환을 POSIX의 ELOOP으로 알리지 않는다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "throws the open error when a link loop above the path stops it being opened",
+    needs("posix-open-errors"),
     async () => {
       const root = await owner.within(
         owner.make("babojubot-files-"),
@@ -169,9 +171,9 @@ describe("opening a file in a place others can change, only if it is a regular f
     }
   );
 
-  // Windows는 위 칸이 폴더가 아닐 때 ENOENT를 낸다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "throws the open error when a file sits where a folder above should be",
+    needs("posix-open-errors"),
     async () => {
       const root = await owner.within(
         owner.make("babojubot-files-"),
@@ -279,9 +281,9 @@ describe("opening a file in a place others can change, only if it is a regular f
     }
   );
 
-  // Windows는 열린 파일의 자리에 다른 파일을 옮길 수 없어 이 사이가 생기지 않는다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "keeps the file it opened even when the path is replaced right after",
+    needs("replacing-an-open-file"),
     async () => {
       const root = await owner.within(
         owner.make("babojubot-files-"),

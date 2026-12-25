@@ -2,6 +2,7 @@ import { test } from "node:test";
 import { combinedFailure } from "@babojubot/contracts";
 import type { Clock } from "./clock.ts";
 import { roundRecord, suiteRefusal } from "./runner-adapter-support.ts";
+import type { SkipText } from "./test-needs-support.ts";
 import {
   nodeTestMs,
   suiteContextVariable,
@@ -19,9 +20,9 @@ export function ownedTestOn(
   tier: TierName,
   body: (owner: TieredOwner) => Promise<void> | void,
   {
-    skip = false,
+    skip,
     ...options
-  }: { lateFailure?: (failure: Error) => void; skip?: string | false } = {}
+  }: { lateFailure?: (failure: Error) => void; skip?: SkipText } = {}
 ): void {
   // 모르는 티어는 시험을 선언하기 전에 거절한다. 선언한 시험의 Promise는 node:test가 받는다.
   const rounds = tieredRoundsOn(clock, tier, options);
@@ -36,7 +37,8 @@ export function ownedTestOn(
     });
     return;
   }
-  test(name, { timeout: runnerMs, skip }, async (context) => {
+  const runner = { timeout: runnerMs, ...(skip === undefined ? {} : { skip }) };
+  test(name, runner, async (context) => {
     // 열기가 거절해도 회차는 열려 있어, 본문 없이 닫는다.
     const ended = await Promise.resolve()
       .then(() => rounds.open())

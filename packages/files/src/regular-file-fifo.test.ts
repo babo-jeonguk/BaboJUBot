@@ -3,7 +3,7 @@ import path from "node:path";
 import { hasErrorCode } from "@babojubot/contracts";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { regularFileOpening } from "./fifo-test-support.ts";
 
@@ -28,9 +28,9 @@ const { opened } = regularFileOpening(owner, {
 });
 
 describe("opening a file in a place others can change, only if it is a regular file", () => {
-  // Windows에는 FIFO가 없다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "calls a FIFO not a regular file without waiting for a writer",
+    needs("fifo"),
     async () => {
       const root = await owner.within(
         owner.make("babojubot-files-"),

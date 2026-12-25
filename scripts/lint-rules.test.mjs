@@ -2051,6 +2051,69 @@ test("code outside tests may chain cleanups and ignore kill and close errors", a
   }
 });
 
+const undeclaredSkipRules = ["tests/no-undeclared-skip"];
+
+test("test code may skip a test only by declaring what it needs", async () => {
+  const body = `async () => {\n  await save();\n}`;
+  const shapes = {
+    "Vitest it.skipIf": `import { it } from "vitest";\nit.skipIf(process.platform === "win32")("saves", ${body});\n`,
+    "Vitest describe.runIf": `import { describe } from "vitest";\ndescribe.runIf(linux)("saving", () => {});\n`,
+    "Vitest it.skipIf over cases": `import { it } from "vitest";\nit.skipIf(windows).each([1])("saves %i", ${body});\n`,
+    "a skipping test kept under a name": `import { it } from "vitest";\nconst posix = windows ? it.skip : it;\nposix("saves", ${body});\n`,
+    "a skip taken out of the test function": `import { it } from "vitest";\nconst { skip } = it;\nskip("saves", ${body});\n`,
+    "a Vitest skip option": `import { it } from "vitest";\nit("saves", { skip: windows }, ${body});\n`,
+    "a Vitest skip option kept in a const": `import { it } from "vitest";\nconst options = { skip: windows };\nit("saves", options, ${body});\n`,
+    "the Vitest context's skip": `import { it } from "vitest";\nit("saves", async (context) => {\n  if (windows) context.skip("later");\n  await save();\n});\n`,
+    "a node:test skip option": `import { test } from "node:test";\ntest("saves", { skip: "later" }, ${body});\n`,
+    "node:test describe.skip": `import { describe } from "node:test";\ndescribe.skip("saving", () => {});\n`,
+    "the node:test context's skip": `import { test } from "node:test";\ntest("saves", async (t) => {\n  t.skip("later");\n});\n`,
+    "a node:test subtest's skip option": `import { test } from "node:test";\ntest("saves", async (t) => {\n  await t.test("first", { skip: true }, ${body});\n});\n`,
+    "an owned test's skip option": `import { ownedTest } from "@babojubot/process/owned-test";\nownedTest("saves", "quick", ${body}, { skip: "later" });\n`,
+    "Playwright test.skip in the body": `import { test } from "@playwright/test";\ntest("saves", async () => {\n  test.skip(windows, "later");\n  await save();\n});\n`,
+    "Playwright test.describe.skip": `import { test } from "@playwright/test";\ntest.describe.skip("saving", () => {});\n`,
+  };
+  for (const [shape, code] of Object.entries(shapes))
+    for (const place of testPlaces)
+      await reportedAs(
+        code,
+        place,
+        undeclaredSkipRules,
+        [diagnostic("tests/no-undeclared-skip", "undeclared")],
+        `${place}: ${shape}`
+      );
+});
+
+test("test code may declare what a test needs and use other values named skip", async () => {
+  const allowed = [
+    `import { it } from "vitest";\nimport { needs } from "@babojubot/process/testing";\nit("saves", needs("fifo"), async () => {\n  await save();\n});\n`,
+    `const row = { skip: true };\nreader.skip(3);\nexpect(row.skip).toBe(true);\n`,
+    `import { it } from "vitest";\nit.each([{ skip: true }])("saves $skip", async ({ skip }) => {\n  await save(skip);\n});\n`,
+    `import { test } from "node:test";\ntest("saves", async () => {\n  await save({ skip: true });\n});\n`,
+  ];
+  for (const code of allowed)
+    for (const place of testPlaces)
+      assert.deepEqual(await lint(code, place, undeclaredSkipRules), [], code);
+});
+
+test("only the declaring entries of the runners may skip, and every Playwright support file is checked", async () => {
+  const code = `import { test } from "@playwright/test";\nexport const later = () => test.skip(true, "later");\n`;
+  const ids = [diagnostic("tests/no-undeclared-skip", "undeclared")];
+  assert.deepEqual(
+    await idsOf(
+      code,
+      "apps/web/e2e/support/lint-sample.ts",
+      undeclaredSkipRules
+    ),
+    ids
+  );
+  for (const entry of [
+    "apps/web/e2e/support/needs.ts",
+    "packages/process/src/vitest-needs-support.ts",
+    "packages/process/src/owned-test-support.ts",
+  ])
+    assert.deepEqual(await lint(code, entry, undeclaredSkipRules), [], entry);
+});
+
 const expectedFailureRules = ["tests/no-expected-failure"];
 
 test("test code may not mark a test as expected to fail", async () => {
@@ -4385,6 +4448,17 @@ const originCases = [
   ].map((value) => ({
     rule: "tests/no-expected-failure",
     id: diagnostic("tests/no-expected-failure", "expected"),
+    value,
+    use: (r) => `${r}("saves", async () => {\n  await save();\n});\n`,
+  })),
+  ...[
+    { global: "it", path: ["skip"] },
+    { module: "vitest", path: ["test", "skip"] },
+    { module: "node:test", path: ["describe", "skip"] },
+    { module: "@playwright/test", path: ["test", "skip"] },
+  ].map((value) => ({
+    rule: "tests/no-undeclared-skip",
+    id: diagnostic("tests/no-undeclared-skip", "undeclared"),
     value,
     use: (r) => `${r}("saves", async () => {\n  await save();\n});\n`,
   })),

@@ -33,8 +33,9 @@ const answering: FakeSupervisor = {
 /** 가짜 실행기를 띄워 `sent`를 통로에 쓰고, 끝난 뒤 그 끝과 들은 메시지를 돌려준다. */
 async function talk(config: FakeSupervisor, sent: readonly Buffer[]) {
   const child = owner.ownChild(() =>
+    // Windows의 "pipe"는 자식 쪽이 동기 핸들이라 가짜의 쓰기가 다음 입력이 올 때까지 끝나지 않는다. 다른 OS에서는 둘이 같다.
     spawn(process.execPath, [program, JSON.stringify(config)], {
-      stdio: ["ignore", "ignore", "inherit", "pipe"],
+      stdio: ["ignore", "ignore", "inherit", "overlapped"],
     })
   );
   const control = child.stdio[3] as Duplex;
@@ -50,29 +51,26 @@ async function talk(config: FakeSupervisor, sent: readonly Buffer[]) {
 const framed = (...texts: string[]) => texts.map(encodeMessage);
 
 // 서버가 실제로 보내는 요청을 같은 해석기로 읽어 답한다.
-it.skipIf(process.platform === "win32")(
-  "answers the start the server sends and its stop",
-  async () => {
-    const { code, heard, pid } = await talk(
-      answering,
-      framed(
-        "env A=1=2",
-        "marker m",
-        "since 12",
-        "recorded 7 99",
-        "start",
-        "stop 100"
-      )
-    );
-    expect({ code, heard }).toEqual({
-      code: 0,
-      heard: [hello, `ok ${pid}`, "ended"],
-    });
-  }
-);
+it("answers the start the server sends and its stop", async () => {
+  const { code, heard, pid } = await talk(
+    answering,
+    framed(
+      "env A=1=2",
+      "marker m",
+      "since 12",
+      "recorded 7 99",
+      "start",
+      "stop 100"
+    )
+  );
+  expect({ code, heard }).toEqual({
+    code: 0,
+    heard: [hello, `ok ${pid}`, "ended"],
+  });
+});
 
 // 아는 요청 밖의 메시지, 깨진 틀, 틀린 차례는 따로 정한 끝으로 알린다(시험이 그것을 약속 위반으로 본다).
-it.skipIf(process.platform === "win32").each([
+it.each([
   { shape: "an unknown request", sent: framed("hello there") },
   { shape: "an environment entry without a name", sent: framed("env =1") },
   { shape: "a stop before the start", sent: framed("stop 100") },

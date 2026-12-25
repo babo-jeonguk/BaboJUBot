@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import "@babojubot/process/launcher-setup-node";
-import { ownedTest } from "@babojubot/process/owned-test";
+import { needs, ownedTest } from "@babojubot/process/owned-test";
 import {
   ownedTreeRun,
   type TieredOwner,
@@ -249,9 +249,6 @@ async function runDiffStep(
   };
 }
 
-const bashOnly =
-  process.platform === "win32" ? "the CI step is a bash script" : false;
-
 ownedTest(
   "the changes step refuses new JavaScript against the base the event gives",
   "process",
@@ -281,7 +278,7 @@ ownedTest(
       outputs: "code=true\nfiles=false\n",
     });
   },
-  { skip: bashOnly }
+  needs("posix-shell")
 );
 
 ownedTest(
@@ -310,7 +307,7 @@ ownedTest(
       );
     }
   },
-  { skip: bashOnly }
+  needs("posix-shell")
 );
 
 ownedTest(
@@ -329,5 +326,5 @@ ownedTest(
       outputs: "code=true\nfiles=true\n",
     });
   },
-  { skip: bashOnly }
+  needs("posix-shell")
 );

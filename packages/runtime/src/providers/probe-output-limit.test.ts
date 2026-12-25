@@ -1,7 +1,8 @@
 import { mkdir, readFile, symlink } from "node:fs/promises";
 import path from "node:path";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { fileLinks } from "@babojubot/process/test-support";
+import { failureOf, needs, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider } from "./claude.ts";
@@ -142,9 +143,9 @@ describe("output over the limit of a short command", () => {
   });
 });
 
-// Windows에서는 링크를 만드는 데 권한이 필요하다.
-it.skipIf(process.platform === "win32")(
+it(
   "does not call the program missing when a folder is",
+  needs(fileLinks()),
   async () => {
     const dataDir = await root();
     await folders.step("PROBE_LIMIT_IO", async () => {

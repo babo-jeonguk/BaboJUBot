@@ -9,7 +9,7 @@ import {
   type PeerMessage,
 } from "./json-rpc-connection.ts";
 import { defaultTimeouts } from "./codex.ts";
-import { testFolders } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { awaitedLater, lifelineHolder } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
@@ -273,10 +273,9 @@ describe("a Codex app-server connection", () => {
     expect(order).toEqual(["request", "cleanup"]);
   });
 
-  // On windows-latest CI the request did not end within 15 s with this program; closing fd 0 most likely does not break the pipe there.
-  // Windows write failures stay unchecked here; the rest of the connection runs on every platform.
-  it.skipIf(process.platform === "win32")(
+  it(
     "ends a request as soon as its write fails, while the program is still running, and the connection with it",
+    needs("closing-standard-input"),
     async () => {
       const lifelines = await acquireLifelines(owner);
       // The program closes its input but keeps running, so writing to it fails (EPIPE).
@@ -322,8 +321,9 @@ describe("a Codex app-server connection", () => {
   );
 
   // Windows cannot find the children of a program that has already ended, so they are only stopped with the whole tree on cancel.
-  it.skipIf(process.platform === "win32")(
+  it(
     "fails waiting requests when the program dies even if a child it left behind keeps its output open, and keeps its last answer",
+    needs("posix-tree-cleanup"),
     async () => {
       const lifelines = await acquireLifelines(owner);
       const root = await owner.within(

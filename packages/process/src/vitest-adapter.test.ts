@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { testFolders } from "./test-folders.ts";
+import { missingOn, testSystem } from "./test-needs-support.ts";
 import { cleanupLimitMs, stageTierMs } from "./test-tiers.ts";
 import { bodyEndedLine, readyLine } from "./vitest-adapter-run/stage-lines.ts";
 
@@ -38,6 +39,7 @@ type ChildReport = {
   testResults: {
     assertionResults: {
       title: string;
+      fullName: string;
       status: string;
       failureMessages: string[];
       meta: Record<string, unknown>;
@@ -92,6 +94,14 @@ async function childRun(file: string) {
         failures: failureMessages.length,
         round: meta.testRound,
         received: meta.received,
+      }))
+    ),
+    skips: testResults.flatMap(({ assertionResults }) =>
+      assertionResults.map(({ fullName, status, meta }) => ({
+        test: fullName,
+        status,
+        record: meta.missingNeed,
+        cases: meta.cases,
       }))
     ),
   };
@@ -200,6 +210,44 @@ it("refuses every test of a file whose tier is larger than its suite's and recor
         status: "failed",
         failures: 1,
         round: { tier: "process", runnerMs: 305_000, failures: ["SUITE_TIER"] },
+      },
+    ],
+  });
+});
+
+it("records what a skipped test lacked, keeping the outer group's record when the test's own need is met", async () => {
+  const run = await childRun("needs.check.ts");
+  const system = testSystem();
+  const missing = {
+    need: missingOn("windows-job", system)
+      ? "windows-job"
+      : "posix-tree-cleanup",
+    system,
+  };
+  const ran = (test: string) => ({ test, status: "passed" });
+  const lacked = (test: string) => ({
+    test,
+    status: "skipped",
+    record: missing,
+  });
+  expect({ code: run.code, skips: run.skips }, run.output).toEqual({
+    code: 0,
+    skips: [
+      ran("outer present inner present"),
+      lacked("outer present inner absent"),
+      lacked("outer absent inner present"),
+      lacked("outer absent inner absent"),
+      lacked("outer absent row a"),
+      lacked("outer absent row b"),
+      lacked("row a"),
+      lacked("row b"),
+      {
+        test: "a case the volume lacks",
+        status: "skipped",
+        cases: [
+          { id: "C01", outcome: "pass", detail: "" },
+          { id: "C02", outcome: "n/a", detail: "no links" },
+        ],
       },
     ],
   });

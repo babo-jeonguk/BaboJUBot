@@ -11,7 +11,7 @@ import {
   realPlace,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
 import { claudeSessionCost, claudeSessionFacts } from "./claude-transcript.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -49,7 +49,6 @@ beforeEach(() => {
     missing = undefined;
   }, "the missing transcript double reset");
 });
-const windows = process.platform === "win32";
 const session = "3f8a2c1e-0000-4000-8000-000000000001";
 const transcript = [
   JSON.stringify({
@@ -115,8 +114,9 @@ describe.each(readers)(
     });
 
     // 파일 링크를 만들 권한이 없는 Windows에서는 이유와 함께 건너뛰고, CI는 `fileLinks`를 필수로 정한다.
-    it.skipIf(!fileLinks())(
+    it(
       "skips a link in place of the transcript, saying it is not a regular file",
+      needs(fileLinks()),
       async () => {
         const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
         const home = await folders.within(
@@ -224,10 +224,9 @@ describe.each(readers)(
       ]);
     });
 
-    // Windows에는 FIFO가 없다. FIFO 경우는 POSIX에서 본다.
-
-    it.skipIf(windows)(
+    it(
       "answers nothing for a FIFO in place of the transcript without waiting for a writer",
+      needs("fifo"),
       async () => {
         const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
         const home = await folders.within(

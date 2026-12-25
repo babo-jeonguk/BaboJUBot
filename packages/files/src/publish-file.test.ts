@@ -1,7 +1,12 @@
 import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileLinks, loggedDiagnostics } from "@babojubot/process/test-support";
-import { ownedSpy, sameAs, testFolders } from "@babojubot/process/testing";
+import {
+  ownedSpy,
+  sameAs,
+  testFolders,
+  needs,
+} from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { publishFile } from "./index.ts";
 
@@ -88,8 +93,9 @@ describe("publishing a file in one step", () => {
   });
 
   // Windows는 권한 없이 파일 링크를 만들 수 없다.
-  it.skipIf(!fileLinks())(
+  it(
     "replaces a link at the place without following it",
+    needs(fileLinks()),
     async () => {
       const root = await owner.within(
         owner.make("babojubot-publish-"),

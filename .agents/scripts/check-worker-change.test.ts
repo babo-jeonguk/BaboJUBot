@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
-import { ownedTest } from "@babojubot/process/owned-test";
+import { needs, ownedTest } from "@babojubot/process/owned-test";
 import {
   ownedTreeRun,
   type TieredOwner,
@@ -402,12 +402,7 @@ ownedTest(
       },
     ]);
   },
-  {
-    skip:
-      process.platform === "win32"
-        ? "Windows has no signal a shell sends itself"
-        : false,
-  }
+  needs("end-by-signal")
 );
 
 ownedTest(

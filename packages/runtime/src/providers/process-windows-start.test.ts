@@ -6,7 +6,7 @@ import {
   preparingProcessMs,
   reportAfter,
 } from "@babojubot/process";
-import { testFolders } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { entryState } from "@babojubot/process/test-support";
 import { runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
@@ -36,7 +36,6 @@ vi.mock("@babojubot/process", async (original) =>
   (await import("./test-folders.ts")).owningLaunchTree(await original())
 );
 
-const windows = process.platform === "win32";
 const owner = testFolders({ tier: "process" });
 const providers = providerOwnership(owner);
 const {
@@ -79,7 +78,7 @@ function run(
   return { attempt, frames };
 }
 
-describe.runIf(windows)("startProcess start failures on Windows", () => {
+describe("startProcess start failures on Windows", needs("windows-job"), () => {
   // 실행기가 cmd.exe를 거쳐도 찾지 못한 프로그램은 종료 코드 1이 아니라 시작 실패로 알린다.
   it("reports a program that is not found as a start failure", async () => {
     await prepareSupervisorForTest();

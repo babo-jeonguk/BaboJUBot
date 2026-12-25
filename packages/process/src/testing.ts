@@ -8,3 +8,9 @@ export {
   TestResourceMisuse,
 } from "./resource-owner-failure.ts";
 export { exited } from "./process-test-support.ts";
+export {
+  endCase,
+  needs,
+  noteCase,
+  type CaseNote,
+} from "./vitest-needs-support.ts";

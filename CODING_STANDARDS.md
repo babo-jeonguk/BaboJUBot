@@ -22,7 +22,7 @@ The following are **not** anti-patterns (do not flag as baseline smells):
 
 - Targeted module-boundary fault injection that verifies received arguments.
 - Observation-only spies that record calls without changing behavior and restore original state.
-- Documented OS-specific skips guarded by CI test-count gates.
+- Skips that declare a missing behaviour the report checkers accept on that system.
 - Fail-closed checks that reject or over-report when judgment is ambiguous.
 
 Apply these five questions to fixes as well, and remove even previously accepted "known limits" (such as local copies of shared `within`) whenever they trigger any question. Scope creep during an active PR is an operational issue rather than a code anti-pattern; log newly discovered sites as follow-ups.
@@ -144,7 +144,7 @@ Page-wide queries and one-shot reads make E2E tests brittle across layouts and r
 Local development runs on Linux, so macOS and Windows code paths often execute first in CI.
 
 - **Verify platform-specific branches on their target OS in CI:** A Linux pass is not evidence for macOS or Windows branches.
-- **Document every OS skip:** State explicitly what the OS lacks right next to the skip.
+- **Declare what a test cannot run without:** Declare the needed behaviour on that test or group, and let the same judgment decide both whether it runs and the reason its report records. Never count a result without a reason, or one that could not be checked, as a pass.
 - **Limit "this vs. rest" checks to platform and signal unions:** Checking `process.platform === "win32"` is appropriate for Node platform/signal sets; for repo-owned or library unions, branch exhaustively per [Product Code](#product-code).
 
 ---
@@ -153,7 +153,7 @@ Local development runs on Linux, so macOS and Windows code paths often execute f
 
 CI must fail loudly when tests are skipped, missing, or blocked by environment issues.
 
-- **Gate on executed and passed counts, not exit codes:** Register every test suite in `scripts/test-suites.ts` (`suiteTest` for Vitest, `run-node-tests.mjs` for `node:test`) and verify machine-readable reports (`check-test-reports.mjs`, `check-e2e-report.mjs`) with `BABOJUBOT_REQUIRE_TEST_REPORTS` in CI. List intentional exclusions and skips only in `intendedExclusions` and `allowedSkips`. Any selective runner must reject unknown names or empty selections.
+- **Gate on executed and passed counts, not exit codes:** Register every test suite in `scripts/test-suites.ts` (`suiteTest` for Vitest, `run-node-tests.mjs` for `node:test`) and verify machine-readable reports (`check-test-reports.mjs`, `check-e2e-report.mjs`) with `BABOJUBOT_REQUIRE_TEST_REPORTS` in CI. Any selective runner must reject unknown names or empty selections.
 - **Require external capabilities via explicit env flags:** Check optional host tools (Docker, python pty, systemd user scope, curl, disk mounts, Windows link privileges) with `probeEnvironment` (`@babojubot/process/test-support`). Set explicit `BABOJUBOT_REQUIRE_*` flags in CI jobs so missing capabilities fail with command, exit code, and stderr rather than skipping silently or inferring requirements from generic `CI`.
 - **Retry only transient download/install failures:** Retry timeouts, connection failures, and 5xx a bounded number of times within the step timeout; fail immediately on all other errors.
 

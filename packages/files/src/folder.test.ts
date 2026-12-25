@@ -2,7 +2,7 @@ import { readlinkSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 import { assert, describe, expect, it, vi } from "vitest";
 import { FolderAccessFailure, FolderStepRefused, inFolder } from "./index.ts";
 import { folderOpening } from "./fifo-test-support.ts";
@@ -199,8 +199,9 @@ describe("reaching a name inside folders others can change", () => {
   });
 
   // handle을 거쳐 여는 것은 Linux뿐이다. 다른 시스템은 격리 실행이 없어 경로로 확인한다.
-  it.skipIf(process.platform !== "linux")(
+  it(
     "keeps the folder it reached when the path is swapped for a link right after",
+    needs("procfs"),
     async () => {
       const root = await placed(["data"], "file.db", "reached");
       await owner.step("FOLDER_MKDIR", () => mkdir(path.join(root, "other")));
@@ -227,8 +228,9 @@ describe("reaching a name inside folders others can change", () => {
 });
 
 // /proc을 붙이지 않은 Linux(일부 컨테이너)다. 폴더는 열리지만 그 handle을 거쳐 갈 길이 없다.
-it.skipIf(process.platform !== "linux")(
+it(
   "refuses to use a folder it cannot reach through its handle",
+  needs("procfs"),
   async () => {
     const root = realpathSync(
       await owner.within(owner.make("babojubot-folder-"), "FOLDER_FOLDER")

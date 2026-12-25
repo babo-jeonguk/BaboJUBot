@@ -3,6 +3,7 @@
 import { createInterface } from "node:readline";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
 import { bind, recording } from "./recording.mjs";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
 const argv = process.argv
@@ -36,12 +37,12 @@ if (id === "expired") {
   });
   process.exit(await afterOutput(1));
 }
-let note = "";
-try {
-  note = await readFile(path.join(home(), id + ".note"), "utf8");
-} catch {
-  /* A fresh synthetic session has no note. */
-}
+// A fresh synthetic session has no note.
+let note = await orIfMissing(
+  () => readFile(path.join(home(), id + ".note"), "utf8"),
+  hasErrorCode("ENOENT"),
+  ""
+);
 const config = JSON.parse(await readFile(option("--mcp-config"), "utf8"))
   .mcpServers.organization;
 const base = config.url.replace(/\/mcp$/, "");

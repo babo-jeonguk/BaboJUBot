@@ -14,6 +14,7 @@ import {
 import { testFolders } from "./test-folders.ts";
 import { stageTierMs } from "./test-tiers.ts";
 import { processAlive } from "./test-cleanup.ts";
+import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -52,11 +53,7 @@ async function hidden(lease: string, prefix: string[] = []) {
 // 다른 cgroup에 띄울 수 있는가(systemd 사용자 관리자가 있는 Linux). 로컬에서 없으면 그 시험만 건너뛴다. Linux CI는
 // BABOJUBOT_REQUIRE_SYSTEMD_SCOPE=1로 필수로 정하며, 그때 띄울 수 없으면 원인과 함께 실패한다.
 const scopes = probeEnvironment({
-  variable: "BABOJUBOT_REQUIRE_SYSTEMD_SCOPE",
-  what: "systemd 사용자 scope",
-  ...(process.platform !== "linux" && {
-    unsupported: `${process.platform}에는 systemd가 없다`,
-  }),
+  need: "systemd-scope",
   probe: () => {
     const missing = commandFailure(
       "systemd-run",
@@ -67,89 +64,87 @@ const scopes = probeEnvironment({
   },
 });
 
-describe.runIf(process.platform === "linux")(
-  "programs that hide their environment",
-  () => {
-    it("are unverified only when they started during the run", async () => {
+describe("programs that hide their environment", needs("procfs"), () => {
+  it("are unverified only when they started during the run", async () => {
+    const lease = randomUUID();
+    const since = String(processStartTicks(process.pid)!);
+    const pid = await hidden(lease);
+    const refused = await owner.rejection(
+      owner.acquire(
+        () => cleanThroughSupervisor({ lease, since }),
+        "ends by itself",
+        "the marker cleanup"
+      ),
+      "LEASE_HIDDEN_CLEAN"
+    );
+    // 같은 사용자의 다른 프로그램도 함께 확인되지 못할 수 있다.
+    expect(refused).toEqual(
+      failureOf(TreeStopFailure, {
+        code: "TREE_LEFT",
+        leftReason: "UNCHECKED",
+        unchecked: expect.arrayContaining([pid]),
+      })
+    );
+    expect(exited(pid)).toBe(false);
+    // 실행 시도보다 먼저 있던 프로그램은 그 자손일 수 없다.
+    await owner.step("LEASE_HIDDEN_CLEAN", () =>
+      cleanThroughSupervisor({
+        lease,
+        since: String(processStartTicks(pid)! + 1),
+      })
+    );
+    expect(exited(pid)).toBe(false);
+  });
+
+  // 실행 시도의 자손은 실행기의 cgroup을 물려받는다. 다른 cgroup(데스크톱 앱·systemd 서비스)의 프로그램은 우리 것이 아니다.
+  it(
+    "are not ours when they run in another cgroup",
+    needs(scopes),
+    async () => {
       const lease = randomUUID();
       const since = String(processStartTicks(process.pid)!);
-      const pid = await hidden(lease);
-      const refused = await owner.rejection(
-        owner.acquire(
-          () => cleanThroughSupervisor({ lease, since }),
-          "ends by itself",
-          "the marker cleanup"
-        ),
-        "LEASE_HIDDEN_CLEAN"
-      );
-      // 같은 사용자의 다른 프로그램도 함께 확인되지 못할 수 있다.
-      expect(refused).toEqual(
-        failureOf(TreeStopFailure, {
-          code: "TREE_LEFT",
-          leftReason: "UNCHECKED",
-          unchecked: expect.arrayContaining([pid]),
-        })
-      );
-      expect(exited(pid)).toBe(false);
-      // 실행 시도보다 먼저 있던 프로그램은 그 자손일 수 없다.
+      const pid = await hidden(lease, [
+        "systemd-run",
+        "--user",
+        "--scope",
+        "--quiet",
+      ]);
       await owner.step("LEASE_HIDDEN_CLEAN", () =>
-        cleanThroughSupervisor({
-          lease,
-          since: String(processStartTicks(pid)! + 1),
-        })
+        cleanThroughSupervisor({ lease, since })
       );
       expect(exited(pid)).toBe(false);
-    });
+    }
+  );
 
-    // 실행 시도의 자손은 실행기의 cgroup을 물려받는다. 다른 cgroup(데스크톱 앱·systemd 서비스)의 프로그램은 우리 것이 아니다.
-    it.runIf(scopes === true)(
-      "are not ours when they run in another cgroup",
-      async () => {
-        const lease = randomUUID();
-        const since = String(processStartTicks(process.pid)!);
-        const pid = await hidden(lease, [
-          "systemd-run",
-          "--user",
-          "--scope",
-          "--quiet",
-        ]);
-        await owner.step("LEASE_HIDDEN_CLEAN", () =>
-          cleanThroughSupervisor({ lease, since })
-        );
-        expect(exited(pid)).toBe(false);
-      }
+  // 끝났지만 거두어지지 않은 프로그램(좀비)은 산 것이 아니다. 확인하지 못한 것으로 세지 않는다.
+  it("do not count a zombie as unverified", async () => {
+    const since = String(processStartTicks(process.pid)!);
+    const parent = owner.ownChild(() =>
+      spawn(
+        "python3",
+        [
+          "-c",
+          "import os, time\npid = os.fork()\nif pid == 0: os._exit(0)\nos.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)\nprint(pid, flush=True)\ntime.sleep(60)",
+        ],
+        { detached: true, stdio: ["ignore", "pipe", "ignore"] }
+      )
     );
-
-    // 끝났지만 거두어지지 않은 프로그램(좀비)은 산 것이 아니다. 확인하지 못한 것으로 세지 않는다.
-    it("do not count a zombie as unverified", async () => {
-      const since = String(processStartTicks(process.pid)!);
-      const parent = owner.ownChild(() =>
-        spawn(
-          "python3",
-          [
-            "-c",
-            "import os, time\npid = os.fork()\nif pid == 0: os._exit(0)\nos.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)\nprint(pid, flush=True)\ntime.sleep(60)",
-          ],
-          { detached: true, stdio: ["ignore", "pipe", "ignore"] }
-        )
-      );
-      const lines = new OutputLines(parent);
-      // 첫 줄을 기다린다. 출력이 그 전에 끝나면 그 끝으로 바로 실패한다.
-      const [line] = await owner.wait(
-        owner.observe(lines, "line", { until: lineMatching(/(?:)/) }),
-        "LEASE_HIDDEN_FIRST_LINE",
-        { unless: owner.observe(lines, "end") }
-      );
-      const zombie = reportedPid(
-        line,
-        "the pid Python reported for its forked child"
-      );
-      // 부모는 자식이 끝난 것을 거두지 않고 본 뒤에 번호를 알린다.
-      expect(processAlive(zombie)).toBe(true);
-      expect(exited(zombie)).toBe(true);
-      await owner.step("LEASE_HIDDEN_CLEAN", () =>
-        cleanThroughSupervisor({ lease: randomUUID(), since })
-      );
-    });
-  }
-);
+    const lines = new OutputLines(parent);
+    // 첫 줄을 기다린다. 출력이 그 전에 끝나면 그 끝으로 바로 실패한다.
+    const [line] = await owner.wait(
+      owner.observe(lines, "line", { until: lineMatching(/(?:)/) }),
+      "LEASE_HIDDEN_FIRST_LINE",
+      { unless: owner.observe(lines, "end") }
+    );
+    const zombie = reportedPid(
+      line,
+      "the pid Python reported for its forked child"
+    );
+    // 부모는 자식이 끝난 것을 거두지 않고 본 뒤에 번호를 알린다.
+    expect(processAlive(zombie)).toBe(true);
+    expect(exited(zombie)).toBe(true);
+    await owner.step("LEASE_HIDDEN_CLEAN", () =>
+      cleanThroughSupervisor({ lease: randomUUID(), since })
+    );
+  });
+});

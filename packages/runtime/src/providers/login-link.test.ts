@@ -10,16 +10,17 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import type { RunRequest } from "@babojubot/contracts";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loginLink } from "./login-link.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import {
+  fileLinks,
   insideFolder,
   loggedDiagnostics,
   realPlace,
-  permissionDenial,
+  unwritableByMode,
 } from "@babojubot/process/test-support";
 import {
   request,
@@ -273,8 +274,9 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
       ]);
     });
 
-    it.skipIf(!permissionDenial())(
+    it(
       "is not ready when the login that runs read cannot be rewritten",
+      needs(unwritableByMode()),
       async () => {
         const env = await setup();
         const connection = path.join(env.root, "providers/antigravity");
@@ -537,9 +539,9 @@ describe("a machine that stops being able to create links", () => {
   });
 });
 
-// Windows에서 링크를 만들려면 권한이 필요하다. 링크를 만들지 못하면 이 길을 타지 않는다.
-it.skipIf(process.platform === "win32")(
+it(
   "throws the failure to place the link, not the failure to remove the temporary link",
+  needs(fileLinks()),
   async () => {
     const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
     const made = await folders.within(

@@ -18,7 +18,12 @@ import {
   withRelayClosePlan,
 } from "./connect-failure-support.ts";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
-import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  sameAs,
+  testFolders,
+  needs,
+} from "@babojubot/process/testing";
 import { combinedFailure } from "@babojubot/contracts";
 
 declare module "@babojubot/process/test-support" {
@@ -163,9 +168,9 @@ it("hands a held connect to the owner of its arming, whose cleanup ends it and c
 });
 
 // 판정 단계는 받은 중계 닫기의 거절을 기한 안의 단계 실패로 남겨, 그 뒤 기한이 지나도 그 거절이 기한 실패와 함께 드러난다.
-// 이 중계(relay.ts의 파일 소켓)는 Docker 격리에만 있는데 Windows는 그 격리를 지원하지 않고, Node도 파일 소켓 경로로 듣지 않는다.
-it.skipIf(process.platform === "win32")(
+it(
   "reports the relays' close failure with the deadline when a close the double caught does not end",
+  needs("file-path-socket"),
   async () => {
     const clock = manualClock();
     const late: Error[] = [];

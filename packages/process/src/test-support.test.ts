@@ -6,11 +6,20 @@ import { testFolders } from "./test-folders.ts";
 import { callArming } from "./call-arming-support.ts";
 import {
   NotAProcessNumber,
+  CommandCheckFailure,
   RequiredTestFailure,
+  commandFailure,
+  entryState,
   fileLinks,
   manualClock,
+  probeEnvironment,
   reportedPid,
+  unreadableByMode,
+  unwritableByMode,
 } from "./test-support.ts";
+import { testSystem } from "./test-needs-support.ts";
+import { stageTierMs } from "./test-tiers.ts";
+import { needs } from "./vitest-needs-support.ts";
 import { realWithin } from "./within-support.ts";
 import { withinOn } from "./within.ts";
 import { awaitedLater } from "./test-cleanup.ts";
@@ -22,6 +31,14 @@ declare module "./within-support.ts" {
   }
 }
 
+/** 권한을 재는 확인 하나에 넣는 결함: 막지 않는 권한(`modes`), 다른 까닭으로 실패하는 읽기·쓰기(`uses`)와 지우기(`removes`). */
+const modeCalls = callArming<{
+  modes?: "ignored";
+  uses?: string;
+  removes?: string;
+  /** 그 확인이 만든 파일. */
+  made: string[];
+}>();
 // 파일 링크 만들기와 지우기를 대신한다(모듈 경계 대역). 실제 링크는 만들지 않아 권한 없는 Windows에서도 같은 결과다. 받은 인수를 남겨
 // 무엇을 만들고 지웠는지 본다. 실제 링크 만들기는 `fileLinks`를 쓰는 링크 시험(CI는 필수)이 본다.
 const linking = vi.hoisted(() => ({
@@ -39,6 +56,8 @@ vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const failure = (code: string) =>
     Object.assign(new Error(`${code}: refused`), { code });
+  // 모듈을 불러오는 동안에도 불리므로, 권한 확인이 만든 파일일 때만 결함을 찾는다.
+  const measures = (file: unknown) => String(file).includes("babojubot-mode-");
   const symlinkSync = ((...args: unknown[]) => {
     linking.made.push(args);
     const fault = linkCalls.current();
@@ -48,6 +67,13 @@ vi.mock("node:fs", async (importOriginal) => {
     }
   }) as typeof real.symlinkSync;
   const unlinkSync = ((...args: unknown[]) => {
+    const mode = measures(args[0]) ? modeCalls.current() : undefined;
+    if (mode !== undefined) {
+      real.unlinkSync(String(args[0]));
+      // 시험이 파일을 남기지 않도록 지운 뒤에 실패로 답한다.
+      if (mode.removes !== undefined) throw failure(mode.removes);
+      return;
+    }
     linking.removed.push(args);
     const fault = linkCalls.current();
     if (fault?.failRemove) {
@@ -55,12 +81,29 @@ vi.mock("node:fs", async (importOriginal) => {
       throw failure(fault.failRemove);
     }
   }) as typeof real.unlinkSync;
-  return {
-    ...real,
+  const openSync: typeof real.openSync = (file, flags, mode) => {
+    const fault = measures(file) ? modeCalls.current() : undefined;
+    fault?.made.push(String(file));
+    return real.openSync(file, flags, fault?.modes ? 0o600 : mode);
+  };
+  const appendFileSync: typeof real.appendFileSync = (...args) => {
+    const fault = measures(args[0]) ? modeCalls.current() : undefined;
+    if (fault?.uses !== undefined) throw failure(fault.uses);
+    real.appendFileSync(...args);
+  };
+  const readFileSync = ((...args: Parameters<typeof real.readFileSync>) => {
+    const fault = measures(args[0]) ? modeCalls.current() : undefined;
+    if (fault?.uses !== undefined) throw failure(fault.uses);
+    return real.readFileSync(...args);
+  }) as typeof real.readFileSync;
+  const doubles = {
     symlinkSync,
     unlinkSync,
-    default: { ...real, symlinkSync, unlinkSync },
+    openSync,
+    appendFileSync,
+    readFileSync,
   };
+  return { ...real, ...doubles, default: { ...real, ...doubles } };
 });
 beforeEach(() => {
   owner.own(async () => {
@@ -182,7 +225,7 @@ describe("reportedPid", () => {
 describe("fileLinks", () => {
   it("makes one file link in the temporary folder, removes that link and answers yes when links can be made", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "1");
-    expect(fileLinks()).toBe(true);
+    expect(fileLinks()).toEqual({ value: true });
     expect(linking.made).toHaveLength(1);
     const [target, link, type] = linking.made[0]!;
     expect(path.dirname(String(link))).toBe(tmpdir());
@@ -215,7 +258,14 @@ describe("fileLinks", () => {
         () => fileLinks({ say: (line) => said.push(line) }),
         owner
       )
-    ).toBe(false);
+    ).toEqual({
+      absent: {
+        need: "file-links",
+        system: testSystem(),
+        detail:
+          "파일 링크를 만들 권한이 없다(EPERM). Windows는 관리자 권한이나 개발자 모드에서만 만든다",
+      },
+    });
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
     expect(linking.made).toHaveLength(1);
     expect(refusal.failedAt).toEqual([String(linking.made[0]![1])]);
@@ -254,5 +304,154 @@ describe("fileLinks", () => {
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
     expect(linking.made).toHaveLength(1);
     expect(refusal.failedAt).toEqual([String(linking.made[0]![1])]);
+  });
+});
+
+// 필수가 아닌 실행에서 재지 못한 것을 "없음"으로 적으면 보고서 판정기가 그 건너뜀을 받아들인다.
+describe("commandFailure", () => {
+  const node = (script: string, limitMs: number = stageTierMs.step) =>
+    commandFailure(process.execPath, ["-e", script], limitMs);
+
+  it("answers why only when the command is not there or ends with a failure of its own", () => {
+    expect(node("")).toBeUndefined();
+    expect(node("process.exit(3)")).toEqual(expect.any(String));
+    expect(
+      commandFailure("babojubot-no-such-command", [], stageTierMs.step)
+    ).toEqual(expect.any(String));
+  });
+
+  it("throws when the command did not end in time", () => {
+    expect(() => node("setInterval(() => {}, 1000)", 200)).toThrow(
+      failureOf(CommandCheckFailure, {
+        code: "TIMED_OUT",
+        cause: expect.objectContaining({ code: "ETIMEDOUT" }),
+      })
+    );
+  });
+
+  it("throws when a signal ended the command", needs("end-by-signal"), () => {
+    expect(() =>
+      node(`process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);`)
+    ).toThrow(
+      failureOf(CommandCheckFailure, {
+        code: "SIGNALLED",
+        detail: expect.objectContaining({ signal: "SIGTERM" }),
+      })
+    );
+  });
+
+  it(
+    "throws when the command is there and could not be started",
+    needs("execute-permission"),
+    () => {
+      expect(() => commandFailure(tmpdir(), [], stageTierMs.step)).toThrow(
+        failureOf(CommandCheckFailure, {
+          code: "NOT_RUN",
+          cause: expect.objectContaining({ code: "EACCES" }),
+        })
+      );
+    }
+  );
+});
+
+describe.each([
+  { need: "unwritable-by-mode", probe: unwritableByMode },
+  { need: "unreadable-by-mode", probe: unreadableByMode },
+] as const)("measuring $need", ({ need, probe }) => {
+  type Fault = Omit<Parameters<typeof modeCalls.run>[0], "made">;
+  /** 두 가지를 모두 재는 OS로 잰다. 결함이 정한 결과라 실제 OS와 상관없다. */
+  const measured = (fault: Fault) => {
+    vi.stubEnv("BABOJUBOT_REQUIRE_PERMISSION_DENIAL", "");
+    const made: string[] = [];
+    const look = () =>
+      modeCalls.run(
+        { ...fault, made },
+        () => probe({ system: "linux" }),
+        owner
+      );
+    return { made, look };
+  };
+  const left = (made: string[]) => made.map((file) => entryState(file));
+
+  // 권한 비트를 넘는 것은 사용자 번호가 아니라 capability다. 번호가 아니라 해 본 결과로 답한다.
+  it("answers absent where the mode stops nothing", () => {
+    const { made, look } = measured({ modes: "ignored" });
+    expect(look()).toEqual({
+      absent: { need, system: "linux", detail: expect.any(String) },
+    });
+    expect(left(made)).toEqual(["absent"]);
+  });
+
+  it("throws another failure as it is, and leaves no file", () => {
+    const { made, look } = measured({ uses: "EIO" });
+    expect(look).toThrow(expect.objectContaining({ code: "EIO" }));
+    expect(left(made)).toEqual(["absent"]);
+  });
+
+  it("keeps both failures when the file cannot be removed either", () => {
+    const { look } = measured({ uses: "EIO", removes: "EBUSY" });
+    expect(look).toThrow(
+      expect.objectContaining({
+        errors: [
+          expect.objectContaining({ code: "EIO" }),
+          expect.objectContaining({ code: "EBUSY" }),
+        ],
+      })
+    );
+  });
+
+  it("does not answer when only the removal failed", () => {
+    const { look } = measured({ removes: "EBUSY" });
+    expect(look).toThrow(expect.objectContaining({ code: "EBUSY" }));
+  });
+});
+
+it("does not measure reading where the table says modes never stop it", () => {
+  vi.stubEnv("BABOJUBOT_REQUIRE_PERMISSION_DENIAL", "");
+  const fault = { uses: "EIO", made: [] as string[] };
+  expect(
+    modeCalls.run(fault, () => unreadableByMode({ system: "windows" }), owner)
+  ).toEqual({
+    absent: {
+      need: "unreadable-by-mode",
+      system: "windows",
+      detail: expect.any(String),
+    },
+  });
+  expect(fault.made).toEqual([]);
+});
+
+describe("probeEnvironment on a system that never has it", () => {
+  const variable = "BABOJUBOT_REQUIRE_PYTHON_PTY";
+  const probe = vi.fn(() => ({ value: "python3" }));
+  const check = () =>
+    probeEnvironment({
+      need: "python-pty",
+      system: "windows",
+      probe,
+      say: () => {},
+    });
+
+  it("answers absent without probing", () => {
+    vi.stubEnv(variable, "");
+    probe.mockClear();
+    expect(check()).toEqual({
+      absent: {
+        need: "python-pty",
+        system: "windows",
+        detail: "windows에는 없다",
+      },
+    });
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it("fails when CI requires it there", () => {
+    vi.stubEnv(variable, "1");
+    expect(check).toThrow(
+      failureOf(RequiredTestFailure, {
+        code: "UNAVAILABLE",
+        detail: expect.objectContaining({ variable }),
+      })
+    );
   });
 });

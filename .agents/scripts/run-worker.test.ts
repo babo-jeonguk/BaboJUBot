@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { failureCode } from "@babojubot/contracts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
-import { ownedTest } from "@babojubot/process/owned-test";
+import { needs, ownedTest } from "@babojubot/process/owned-test";
 import {
   lifelineHolder,
   type TieredOwner,
@@ -703,7 +703,6 @@ ownedTest(
   }
 );
 
-// Windows는 runner가 받아 처리할 수 있는 신호를 보낼 수 없다(신호는 곧 강제 종료다).
 ownedTest(
   "a runner stopped by a signal leaves no command that ignores SIGTERM",
   "process",
@@ -725,7 +724,7 @@ ownedTest(
     );
     await f.lifelines.closed("stubborn");
   },
-  { skip: windows ? "Windows cannot send a signal the runner handles" : false }
+  needs("signal-handling")
 );
 
 // runner가 강제로 끝나도 감독 실행기가 제어 통로의 끝을 보고 worker의 트리(Linux·macOS는 그룹, Windows는 묶음)를 끈다.

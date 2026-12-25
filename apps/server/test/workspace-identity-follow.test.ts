@@ -7,7 +7,8 @@ import {
 } from "@babojubot/db/testing";
 import { describe, expect, it, vi } from "vitest";
 import { WorkspaceIdentityError, Workspaces } from "../src/workspace.ts";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { fileLinks } from "@babojubot/process/test-support";
+import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -99,20 +100,22 @@ async function organization() {
 // 위 대역이 서버의 표식 열기에서 실제로 났다는 단언: 열기의 flags가 읽기 전용 하나뿐이다(`O_NOFOLLOW`·`O_NONBLOCK`이 붙지 않았다).
 const readOnly = constants.O_RDONLY;
 
-// 실제 Windows에서는 링크를 만들려면 관리자 권한이나 개발자 모드가 필요하다. 서버 시험은 Windows CI에서 돌지 않는다.
-describe.skipIf(process.platform === "win32")(
-  "judging the folder mark when opening follows links, as on Windows",
-  () => {
-    it("accepts its own mark", async () => {
-      const org = await organization();
-      await owner.step("IDENTITY_FOLLOW_PREPARE", () =>
-        writeFile(org.marker, markOf(org.id))
-      );
-      await expect(org.ensure()).resolves.toBeDefined();
-      expect(org.openFlags()).toEqual([readOnly]);
-    });
+const links = fileLinks();
 
-    it("refuses a link in the mark's place, even to this organization's mark", async () => {
+describe("judging the folder mark when opening follows links, as on Windows", () => {
+  it("accepts its own mark", async () => {
+    const org = await organization();
+    await owner.step("IDENTITY_FOLLOW_PREPARE", () =>
+      writeFile(org.marker, markOf(org.id))
+    );
+    await expect(org.ensure()).resolves.toBeDefined();
+    expect(org.openFlags()).toEqual([readOnly]);
+  });
+
+  it(
+    "refuses a link in the mark's place, even to this organization's mark",
+    needs(links),
+    async () => {
       const org = await organization();
       const elsewhere = path.join(org.root, "elsewhere.json");
       await owner.step("IDENTITY_FOLLOW_PREPARE", async () => {
@@ -125,10 +128,14 @@ describe.skipIf(process.platform === "win32")(
         })
       );
       expect(org.openFlags()).toEqual([readOnly]);
-    });
+    }
+  );
 
-    // 대상 없는 링크는 없는 표식이 아니다. 없다고 보면 표식이 아직 없는 조직은 그 자리에 새 표식을 쓴다.
-    it("refuses a link whose target is missing, and leaves it in place", async () => {
+  // 대상 없는 링크는 없는 표식이 아니다. 없다고 보면 표식이 아직 없는 조직은 그 자리에 새 표식을 쓴다.
+  it(
+    "refuses a link whose target is missing, and leaves it in place",
+    needs(links),
+    async () => {
       const org = await organization();
       const missing = path.join(org.root, "missing.json");
       await owner.step("IDENTITY_FOLLOW_PREPARE", () =>
@@ -144,10 +151,14 @@ describe.skipIf(process.platform === "win32")(
       );
       expect(target).toBe(missing);
       expect(org.openFlags()).toEqual([readOnly]);
-    });
+    }
+  );
 
-    // 표식을 적은 조직도 대상 없는 링크를 "표식 없음"이 아니라 알아볼 수 없는 표식으로 본다.
-    it("calls a link whose target is missing a corrupt mark once the mark was recorded", async () => {
+  // 표식을 적은 조직도 대상 없는 링크를 "표식 없음"이 아니라 알아볼 수 없는 표식으로 본다.
+  it(
+    "calls a link whose target is missing a corrupt mark once the mark was recorded",
+    needs(links),
+    async () => {
       const org = await organization();
       await org.ensure();
       await owner.step("IDENTITY_FOLLOW_PREPARE", async () => {
@@ -160,6 +171,6 @@ describe.skipIf(process.platform === "win32")(
         })
       );
       expect(org.openFlags()).toEqual([readOnly]);
-    });
-  }
-);
+    }
+  );
+});

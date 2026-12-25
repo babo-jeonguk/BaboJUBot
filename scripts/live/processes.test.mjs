@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { failureCode } from "@babojubot/contracts";
 import { realClock, reportAfter } from "@babojubot/process";
-import { ownedTest } from "@babojubot/process/owned-test";
+import { needs, ownedTest } from "@babojubot/process/owned-test";
 import {
   awaitedLater,
   processAlive,
@@ -78,8 +78,6 @@ test("a lookup that fails is an error with its cause, not an empty list", () => 
   );
 });
 
-const noPgrep =
-  process.platform === "win32" ? "pgrep does not exist on Windows" : false;
 const marker = `babojubot-pgrep-${process.pid}-${Date.now()}`;
 
 ownedTest(
@@ -94,12 +92,12 @@ ownedTest(
     await owner.wait(owner.observe(child, "spawn"), "SCRIPT_CHILD_SPAWN");
     assert.deepEqual(matchingPids(`${marker}$`), [child.pid]);
   },
-  { skip: noPgrep }
+  needs("process-listing-commands")
 );
 
 test(
   "the real pgrep tells no match apart from a failing lookup",
-  { skip: noPgrep },
+  needs("process-listing-commands"),
   () => {
     assert.deepEqual(matchingPids(`${marker}-none$`), []);
     assert.throws(() => matchingPids("["), {
@@ -164,14 +162,9 @@ ownedTest(
 );
 
 // 신호를 보내지 않는 조회(signal 0)가 EPERM으로 거절될 때만 pid 1에 실제 신호를 보낸다. CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로
-// 건너뛰지 않고, 그 밖의 조회 결과(신호를 받을 수 있음, 다른 실패)는 신호를 보내기 전에 원인과 함께 실패한다.
+// 건너뛰지 않는다. 다른 까닭으로 실패한 조회는 재지 못한 것이라, 신호를 보내기 전에 그 실패 그대로 나간다.
 const pid1Refuses = probeEnvironment({
-  variable: "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
-  what: "이 사용자의 신호를 거절하는 pid 1",
-  unsupported:
-    process.platform === "win32"
-      ? "Windows의 pid 1은 다른 사용자의 프로세스가 아니다"
-      : undefined,
+  need: "signal-refusing-pid-1",
   probe: () => {
     try {
       return {
@@ -180,25 +173,16 @@ const pid1Refuses = probeEnvironment({
           : "pid 1이 없다",
       };
     } catch (failure) {
-      if (failure instanceof ProcessCheckFailure)
-        switch (failure.detail.code) {
-          case "ALIVE_UNKNOWN":
-            if (failureCode(failure.cause) === "EPERM") return { value: true };
-            break;
-          case "SIGNAL_FAILED":
-          case "STAT_UNREADABLE":
-          case "NOT_ENDED":
-          case "START_UNREADABLE":
-          case "NOT_RUNNING":
-            break;
-        }
-      return { missing: "pid 1 조회가 예상 밖으로 실패했다", cause: failure };
+      if (
+        failure instanceof ProcessCheckFailure &&
+        failure.detail.code === "ALIVE_UNKNOWN" &&
+        failureCode(failure.cause) === "EPERM"
+      )
+        return { value: true };
+      throw failure;
     }
   },
 });
-const notOwnerOfPid1 = pid1Refuses
-  ? false
-  : "pid 1 does not refuse this user's signals";
 /** pid 상한(Linux 2^22, macOS 99999)보다 커서 어떤 프로세스도 갖지 못하는 번호: 실제 kill이 ESRCH로 답한다. */
 const noSuchPid = 2 ** 31 - 1;
 
@@ -231,7 +215,7 @@ ownedTest(
       }
     );
   },
-  { skip: notOwnerOfPid1 }
+  needs(pid1Refuses)
 );
 
 ownedTest(
@@ -266,7 +250,7 @@ ownedTest(
       }
     );
   },
-  { skip: notOwnerOfPid1 }
+  needs(pid1Refuses)
 );
 
 ownedTest(

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { exited, testFolders } from "@babojubot/process/testing";
+import { exited, testFolders, needs } from "@babojubot/process/testing";
 import { leftoverRuns } from "./process-leftovers-support.ts";
 
 // 실행 시도의 정리는 자기 표식의 프로그램만 끈다: 함께 도는 다른 실행 시도가 남긴 것, 무관한 프로그램, 서버(이 시험 프로세스)는 그대로다.
@@ -9,8 +9,9 @@ const folders = testFolders({ tier: "process" });
 const leftovers = leftoverRuns(folders);
 
 // Windows에는 새 세션(setsid)으로 나가는 명령이 없다. 그곳의 남은 프로그램은 감독 실행기의 묶음으로 띄운 실행 시도 시험(process-windows.test.ts)이 본다.
-describe.skipIf(process.platform === "win32")(
+describe(
   "programs a run leaves in another session",
+  needs("process-groups"),
   () => {
     it("leave another run's programs, unrelated programs and the server alone", async () => {
       const other = await leftovers.start("");

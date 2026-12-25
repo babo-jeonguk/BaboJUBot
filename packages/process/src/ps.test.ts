@@ -5,6 +5,7 @@ import { failureOf } from "./failure-of-support.ts";
 import { PsQueryFailure, psField } from "./ps.ts";
 import { testFolders } from "./test-folders.ts";
 import { stageTierMs } from "./test-tiers.ts";
+import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -36,7 +37,7 @@ async function fakePs(script: string) {
   vi.stubEnv("PATH", `${folder}${path.delimiter}${process.env.PATH}`);
 }
 
-describe.skipIf(process.platform === "win32")("a ps field query", () => {
+describe("a ps field query", needs("process-listing-commands"), () => {
   it("reads the field of a running process", () => {
     expect(psField(process.pid, "pid", stageTierMs.step)).toBe(
       String(process.pid)

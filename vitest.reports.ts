@@ -15,6 +15,13 @@ type Defaults<Reporter> = {
   reporters: readonly Reporter[];
 };
 
+/** Vitest는 닫기 시한을 넘기면 경고만 하고 `process.exit()`로 끝낸다. 그때 부르는 이 보고기가 종료 코드를 실패로 정한다. */
+const failsOnCloseTimeout = {
+  onProcessTimeout() {
+    process.exitCode = 1;
+  },
+};
+
 export function suiteTest<Reporter>(
   name: string,
   defaults: Defaults<Reporter>
@@ -41,6 +48,7 @@ export function suiteTest<Reporter>(
     exclude: [...defaults.exclude, ...(suite.exclude ?? [])],
     reporters: [
       ...defaults.reporters,
+      failsOnCloseTimeout,
       ...(folder
         ? [
             [
