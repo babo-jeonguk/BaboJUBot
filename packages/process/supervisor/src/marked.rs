@@ -1,4 +1,4 @@
-//! Programs that carry this run's marker, ended with the tree also after they left it (a new session, `systemd-run`).
+//! Programs that carry this run's marker, found also after they left its tree (a new session, `systemd-run`).
 //! Matching, safe signaling and unverified programs: docs/providers.md › Linux and macOS New-Session Cleanup.
 
 use crate::leftover::{OsFailure, StopFailure};
@@ -373,11 +373,22 @@ fn boot_id(text: &str) -> Result<String, OsFailure> {
 
 pub trait Holder {
     fn pid(&self) -> libc::pid_t;
+    /// `None` on a system that names a process only by its number (macOS): what is only looked at gets no signal.
+    fn handle(&self) -> Option<&dyn Handle>;
+}
+
+/// Names one process for as long as it is held, so its signals reach no other that got the number since.
+pub trait Handle {
+    fn signal(&self, signal: libc::c_int) -> Result<(), StopFailure>;
 }
 
 impl<H: Holder> Holder for std::rc::Rc<H> {
     fn pid(&self) -> libc::pid_t {
         (**self).pid()
+    }
+
+    fn handle(&self) -> Option<&dyn Handle> {
+        (**self).handle()
     }
 }
 
@@ -394,9 +405,7 @@ fn stat_fields(stat: &str) -> Vec<&str> {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::{
-    Held, boot, end, ended_within, find, hold, name, signal, start_of_self, still_runs,
-};
+pub use linux::{Held, boot, ended_within, find, hold, name, start_of_self, still_runs};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -418,6 +427,23 @@ mod linux {
     impl super::Holder for Held {
         fn pid(&self) -> libc::pid_t {
             self.pid
+        }
+
+        fn handle(&self) -> Option<&dyn super::Handle> {
+            Some(self)
+        }
+    }
+
+    impl super::Handle for Held {
+        fn signal(&self, signal: libc::c_int) -> Result<(), StopFailure> {
+            match send(&self.handle, signal) {
+                Ok(()) => Ok(()),
+                Err(error) if gone(&error) => Ok(()),
+                Err(error) => Err(StopFailure::MarkedSignalled {
+                    pid: self.pid,
+                    error: OsFailure::from_io(error),
+                }),
+            }
         }
     }
 
@@ -653,24 +679,9 @@ mod linux {
         }
     }
 
-    pub fn end(held: &Held) -> Option<Result<(), StopFailure>> {
-        Some(signal(held, libc::SIGKILL))
-    }
-
     #[cfg(test)]
     pub fn reaches(held: &Held) -> bool {
         handle_state(&held.handle) == Running::Yes
-    }
-
-    pub fn signal(held: &Held, signal: libc::c_int) -> Result<(), StopFailure> {
-        match send(&held.handle, signal) {
-            Ok(()) => Ok(()),
-            Err(error) if gone(&error) => Ok(()),
-            Err(error) => Err(StopFailure::MarkedSignalled {
-                pid: held.pid,
-                error: OsFailure::from_io(error),
-            }),
-        }
     }
 
     /// `None` on a kernel without cgroups; then no cgroup is compared.
@@ -764,9 +775,7 @@ mod linux {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{
-    Held, boot, end, ended_within, find, hold, name, record, signal, start_of_self, still_runs,
-};
+pub use macos::{Held, boot, ended_within, find, hold, name, record, start_of_self, still_runs};
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -787,6 +796,10 @@ mod macos {
     impl super::Holder for Held {
         fn pid(&self) -> libc::pid_t {
             self.pid
+        }
+
+        fn handle(&self) -> Option<&dyn super::Handle> {
+            None
         }
     }
 
@@ -1053,34 +1066,6 @@ mod macos {
                 return Err(unwatched(error));
             }
         }
-    }
-
-    /// macOS has no process handle: between a check and a signal the number may go to another program.
-    pub fn end(_held: &Held) -> Option<Result<(), StopFailure>> {
-        None
-    }
-
-    pub fn signal(held: &Held, signal: libc::c_int) -> Result<(), StopFailure> {
-        // No process handle on macOS: the start time read right before the signal must be the one read with the marker.
-        let now = record(held.pid).map_err(|error| StopFailure::MarkedReadBeforeSignal {
-            pid: held.pid,
-            error,
-        })?;
-        if now.is_none_or(|now| now.start != held.start || now.zombie) {
-            return Ok(());
-        }
-        // SAFETY: kill has no memory effects; the number was checked to still be that process just above.
-        if unsafe { libc::kill(held.pid, signal) } == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) {
-            return Ok(());
-        }
-        Err(StopFailure::MarkedSignalled {
-            pid: held.pid,
-            error: OsFailure::from_io(error),
-        })
     }
 }
 
@@ -1733,7 +1718,7 @@ mod macos_tests {
 mod linux_tests {
     use super::linux::reaches;
     use super::{
-        Holder, Running, Search, ended_unreaped, find, hold, signal, stat_fields, still_runs,
+        Handle, Holder, Running, Search, ended_unreaped, find, hold, stat_fields, still_runs,
     };
     use std::process::{Child, Command, Stdio};
 
@@ -1778,7 +1763,7 @@ mod linux_tests {
         marked.kill().expect("sh can be killed");
         marked.wait().expect("sh is reaped");
         assert!(!reaches(&found.holders[0]));
-        assert_eq!(signal(&found.holders[0], libc::SIGKILL), Ok(()));
+        assert_eq!(found.holders[0].signal(libc::SIGKILL), Ok(()));
         assert!(
             find(&search)
                 .expect("the processes can be searched")
@@ -1803,7 +1788,7 @@ mod linux_tests {
             .expect("it can be looked at")
             .expect("it is that process");
         assert_eq!(held.pid(), pid);
-        assert_eq!(signal(&held, libc::SIGKILL), Ok(()));
+        assert_eq!(held.signal(libc::SIGKILL), Ok(()));
         child.wait().expect("sh is reaped");
         assert!(hold(pid, start).expect("it can be looked at").is_none());
     }
@@ -1823,7 +1808,7 @@ mod linux_tests {
         .expect("the processes can be searched");
         let held = &found.holders[0];
         assert_eq!(still_runs(held), Running::Yes);
-        assert_eq!(signal(held, libc::SIGKILL), Ok(()));
+        assert_eq!(held.signal(libc::SIGKILL), Ok(()));
         // Ended but not reaped yet (a zombie of one thread): it no longer runs, though its number is still taken.
         ended_unreaped(&child);
         assert_eq!(still_runs(held), Running::Ended);

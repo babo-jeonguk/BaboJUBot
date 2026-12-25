@@ -199,14 +199,13 @@ async function silentSupervisor(body: string) {
   return file;
 }
 
-/** 정리의 끄기는 그 결함이 만드는 답(`expectStop`)으로만 끝날 수 있다: 그 답이면 실행기는 정리됐고 프로그램의 끝은 `holder`의 정리가 그 뒤에 확인한다. */
-function launchFaulted(
-  fault: SupervisorFault,
-  options: TreeLaunch,
+/** 정리의 끄기는 그 장면이 만드는 답(`expectStop`)으로만 끝날 수 있다: 그 답이면 실행기는 정리됐고 프로그램의 끝은 `holder`의 정리가 그 뒤에 확인한다. */
+function leavingTree(
+  launch: () => ReturnType<typeof launchTree>,
   expectStop: TreeStopCode
 ) {
   return owner.acquire(
-    () => supervisorCalls.run(fault, () => launchTree(options), owner),
+    launch,
     async (tree, deadline) => {
       try {
         await deadline.within(tree.stop(), "LAUNCH_STOP_TREE_RELEASE");
@@ -216,10 +215,19 @@ function launchFaulted(
         throw error;
       }
     },
-    "a tree under a faulty supervisor",
+    "a tree whose stop leaves something",
     { releaseCap: treeStopCapMs }
   );
 }
+const launchFaulted = (
+  fault: SupervisorFault,
+  options: TreeLaunch,
+  expectStop: TreeStopCode
+) =>
+  leavingTree(
+    () => supervisorCalls.run(fault, () => launchTree(options), owner),
+    expectStop
+  );
 
 describe(
   "stopping a tree on Linux and macOS",
@@ -612,7 +620,7 @@ describe(
 );
 
 // Linux의 감독 실행기는 트리의 고아를 거두는 부모(subreaper)다. 그룹을 끈 뒤 새 세션으로 나간 자손도 자기 자식이 되므로 직접 끄고
-// 끝까지 확인한다. 거두지 않은 자식이라 그 번호는 다른 프로세스에 가지 않는다. macOS에는 subreaper가 없어 실행기의 표식 정리가 맡는다.
+// 끝까지 확인한다. 거두지 않은 자식이라 그 번호는 다른 프로세스에 가지 않는다. macOS에는 subreaper가 없어 표식으로 찾기만 한다(아래).
 describe("stopping a tree on Linux", needs("orphan-adoption"), () => {
   it("ends what left for a new session through the supervisor alone", async () => {
     const leader = await holder("leader");
@@ -646,6 +654,58 @@ describe("stopping a tree on Linux", needs("orphan-adoption"), () => {
     });
     await lifelines.closed(leader.name);
     await lifelines.closed(moved.name);
+  });
+});
+
+// macOS의 번호는 신호하기 직전에 남에게 갈 수 있어, 표식으로만 찾은 프로그램은 끄지 않고 남았다고 답한다. 대표와 그 그룹은 끈다.
+describe("stopping a tree on macOS", needs("telling-found-programs"), () => {
+  it("ends the leader's group and tells of what left for a new session", async () => {
+    const leader = await holder("leader");
+    const stubborn = await holder(
+      "stubborn",
+      `process.on("SIGTERM", () => {}); ${keep}`
+    );
+    const moved = await holder("moved");
+    const spawned = (script: string, detached: boolean) =>
+      `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(script)}], { stdio: "ignore", detached: ${detached} });`;
+    const tree = leavingTree(
+      () =>
+        launchTree({
+          command: [
+            process.execPath,
+            "-e",
+            `${leader.script} ${spawned(stubborn.script, false)} ${spawned(moved.script, true)}`,
+          ],
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          stdio: ["ignore", "ignore", "ignore"],
+        }),
+      "TREE_LEFT"
+    );
+    await lifelines.connected(leader.name);
+    await lifelines.connected(stubborn.name);
+    await lifelines.connected(moved.name);
+    expect(await refusedStop(tree)).toEqual(
+      failureOf(TreeStopFailure, {
+        code: "TREE_LEFT",
+        leftReason: "TREE_NOT_ENDED",
+        programs: {
+          group: 0,
+          outside: 1,
+          listed: [
+            {
+              place: "outside",
+              pid: expect.any(Number),
+              name: path.basename(process.execPath),
+            },
+          ],
+        },
+      })
+    );
+    await lifelines.closed(leader.name);
+    await lifelines.closed(stubborn.name);
+    expect(lifelines.open(moved.name)).toBe(true);
   });
 });
 

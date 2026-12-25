@@ -3,7 +3,12 @@ import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
-import { launchTree, reportAfter, TreeStopFailure } from "@babojubot/process";
+import {
+  launchTree,
+  reportAfter,
+  TreeStopFailure,
+  type stopProblemOf,
+} from "@babojubot/process";
 import {
   processRecordPids,
   recordProcess,
@@ -350,11 +355,44 @@ async function keepsRecordsWith(fields: Record<string, unknown>) {
 
 // 이 시스템의 실제 경로: 복구가 감독 실행기에 정리를 청해 실행기(기록한 프로세스)와 표식을 가진 프로그램을 끈다.
 // Windows는 실행기를 끄면 그 묶음이 닫혀 트리가 끝난다.
-it("stops a process it recorded itself", async () => {
+it(
+  "stops a process it recorded itself",
+  needs("ending-found-programs"),
+  async () => {
+    const { recovered, records } = await recoveredWhileRunning();
+    expect(recovered).toBe(true);
+    expect(await records()).toEqual([]);
+  }
+);
+
+// macOS의 번호로는 멈춘 실행기에 안전하게 신호할 수 없다. 제 트리를 끝낼 상한까지 끝나지 않으면 남은 것으로 알리고 기록을 남긴다.
+it(
+  "tells of a recorded supervisor that does not end, and leaves it and its tree running",
+  needs("telling-found-programs"),
+  async () => {
+    const warned = quietWarnings();
+    const { recovered, records, tree } = await recoveredWhileRunning();
+    expect(recovered).toBe(false);
+    expect(await records()).toEqual([`${tree.pid}.json`]);
+    const [told] = loggedDiagnostics(warned.mock.calls);
+    expect(told).toMatchObject({
+      event: "recovery.record-unconfirmed",
+      cause: "TREE_LEFT",
+      fields: { problem: { programs: { group: 0, outside: 2 } } },
+    });
+    const { problem } = told!.fields as {
+      problem: ReturnType<typeof stopProblemOf>;
+    };
+    expect(problem.programs!.listed.map(({ pid }) => pid)).toContain(tree.pid);
+  }
+);
+
+/** 서버(이 시험)가 살아 있어 스스로 끝나지 않는 실행기와 그 트리를 기록하고 복구를 돌린다. */
+async function recoveredWhileRunning() {
   const { root } = await records();
   const home = path.join(root, "providers/claude");
   // 시험이 어디서 끝나든 트리를 끄되, 복구의 실행기 정리가 이 트리의 실행기에 성공했으면 부르지 않는다: 밖에서 끝난 실행기에 stop()을 부르면 던진다.
-  // 그 정리의 성공은 실행기와, Linux·macOS에서는 표식을 가진 프로그램(대표 포함)이 남지 않았음을 확인한 것이다. `tree.exited`는 끝의 증거가 아니다.
+  // 그 정리의 성공은 실행기와, Linux에서는 표식을 가진 프로그램(대표 포함)이 남지 않았음을 확인한 것이다. `tree.exited`는 끝의 증거가 아니다.
   // 복구 판정을 Promise로 남겨 복구와 stop()이 같은 실행기를 함께 끄지 않는다. 복구가 실패했거나 확인되지 않았으면 stop()이 끝을 확인하고, 그것도 실패하면 폴더를 남긴다.
   const recovery: { recovered?: Promise<boolean> } = {};
   const tree = folders.acquire(
@@ -417,23 +455,24 @@ it("stops a process it recorded itself", async () => {
   // 대상은 요청의 기록한 프로세스가 이 트리의 실행기(번호와 실행기가 알린 시작 시각)인 정리다. 표식 정리가 없는 Windows에서는
   // 실행기를 끄면 묶음이 닫혀 트리가 끝나는 것이 공용 실행(`launchTree`)의 계약이다.
   const cleaned = lease.cleaned;
-  const recovered = awaitedLater(
+  const recovering = awaitedLater(
     recover(root).then(() =>
       cleaned.some(
         (request) =>
           request.recorded.pid === tree.pid &&
           request.recorded.start === supervisorStart &&
-          // Linux·macOS에서는 표식 정리가 대표를 포함한 프로그램을 끈다. 실행기만 끈 정리로는 트리의 끝이 아니다.
+          // Linux에서는 표식 정리가 대표를 포함한 프로그램을 끈다. 실행기만 끈 정리로는 트리의 끝이 아니다.
           (process.platform === "win32" || request.lease === tree.lease)
       )
     )
   );
-  recovery.recovered = recovered;
-  expect(await recovered).toBe(true);
-  expect(
-    await folders.step("RECOVERY_IO", () => readdir(path.dirname(file)))
-  ).toEqual([]);
-});
+  recovery.recovered = recovering;
+  return {
+    recovered: await recovering,
+    tree,
+    records: () => list(path.dirname(file)),
+  };
+}
 
 /**
  * 서버 하나가 실행 하나를 띄우고 기록한 뒤 강제로 끝난다. 프로그램은 SIGTERM을 받을 때마다 `terms`에 한 줄을 적고 끝나지 않는다:
@@ -609,41 +648,93 @@ async function recordFor(directory: string, pid: number, value: string) {
   });
 }
 
-it(
-  "stops a marked program left in another session after the leader and its group are gone",
+describe(
+  "programs that carry the run marker",
   needs("posix-tree-cleanup"),
-  async () => {
-    const { root, directory } = await records();
-    const value = crypto.randomUUID();
-    const leftover = await marked(value);
-    const ignored = await marked(crypto.randomUUID());
-    const finished = await finishedPid();
-    await recordFor(directory, finished, value);
-    await recover(root);
-    await leftover.closed();
-    expect(gone(ignored.child)).toBe(false);
-    expect(await list(directory)).toEqual([]);
-  }
-);
+  () => {
+    it(
+      "are stopped in another session after the leader and its group are gone",
+      needs("ending-found-programs"),
+      async () => {
+        const { root, directory } = await records();
+        const value = crypto.randomUUID();
+        const leftover = await marked(value);
+        const ignored = await marked(crypto.randomUUID());
+        const finished = await finishedPid();
+        await recordFor(directory, finished, value);
+        await recover(root);
+        await leftover.closed();
+        expect(gone(ignored.child)).toBe(false);
+        expect(await list(directory)).toEqual([]);
+      }
+    );
 
-// /proc가 없으면 대표만 끝나고 남은 그룹이 우리 것인지 번호만으로는 모른다.
-it(
-  "stops a leftover group whose members carry the run marker",
-  needs("posix-tree-cleanup"),
-  async () => {
-    const lifelines = await acquireLifelines(folders);
-    const { root, directory } = await records();
-    const value = crypto.randomUUID();
-    // 구성원은 대표의 표식(환경)을 물려받는다.
-    const member = await leavingMember(lifelines);
-    const leader = await marked(value, member.leader);
-    await leader.closed();
-    const group = leader.child.pid!;
-    await recordFor(directory, group, value);
-    await recover(root);
-    // 남은 구성원이 꺼졌는지는 그 구성원이 쥔 연결의 닫힘으로 본다(거둔 대표의 그룹 번호로 보지 않는다).
-    await lifelines.closed(member.name);
-    expect(await list(directory)).toEqual([]);
+    // /proc가 없으면 대표만 끝나고 남은 그룹이 우리 것인지 번호만으로는 모른다.
+    it(
+      "are stopped with the leftover group they are in",
+      needs("ending-found-programs"),
+      async () => {
+        const lifelines = await acquireLifelines(folders);
+        const { root, directory } = await records();
+        const value = crypto.randomUUID();
+        // 구성원은 대표의 표식(환경)을 물려받는다.
+        const member = await leavingMember(lifelines);
+        const leader = await marked(value, member.leader);
+        await leader.closed();
+        const group = leader.child.pid!;
+        await recordFor(directory, group, value);
+        await recover(root);
+        // 남은 구성원이 꺼졌는지는 그 구성원이 쥔 연결의 닫힘으로 본다(거둔 대표의 그룹 번호로 보지 않는다).
+        await lifelines.closed(member.name);
+        expect(await list(directory)).toEqual([]);
+      }
+    );
+
+    // 기록은 남은 것이 끝났음을 확인할 때까지 남는다. 사람이 끄고 나면 다음 복구가 지운다.
+    it(
+      "are told of and left running, with the record, until they have ended",
+      needs("telling-found-programs"),
+      async () => {
+        const warned = quietWarnings();
+        const { root, directory } = await records();
+        const value = crypto.randomUUID();
+        const leftover = await marked(value);
+        const finished = await finishedPid();
+        await recordFor(directory, finished, value);
+        await recover(root);
+        expect(gone(leftover.child)).toBe(false);
+        expect(await list(directory)).toEqual([`${finished}.json`]);
+        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+          {
+            event: "recovery.record-unconfirmed",
+            fields: {
+              provider: "claude",
+              record: `${finished}.json`,
+              problem: expect.objectContaining({
+                code: "TREE_LEFT",
+                leftReason: "TREE_NOT_ENDED",
+                programs: {
+                  group: 0,
+                  outside: 1,
+                  listed: [
+                    {
+                      place: "outside",
+                      pid: leftover.child.pid,
+                      name: path.basename(process.execPath),
+                    },
+                  ],
+                },
+              }),
+            },
+            cause: "TREE_LEFT",
+          },
+        ]);
+        leftover.child.kill("SIGKILL");
+        await leftover.closed();
+        await recover(root);
+        expect(await list(directory)).toEqual([]);
+      }
+    );
   }
 );
 

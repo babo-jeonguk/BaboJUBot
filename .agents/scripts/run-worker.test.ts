@@ -700,7 +700,8 @@ ownedTest(
       run.output()
     );
     await f.lifelines.closed("moved");
-  }
+  },
+  needs("ending-found-programs")
 );
 
 ownedTest(

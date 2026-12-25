@@ -600,7 +600,6 @@ mod tests {
             "PROGRAM_NOT_ENDED" => Cause::ProgramNotEnded,
             "PROGRAM_END_UNREAD" => Cause::ProgramEndUnread(None),
             "JOB_NOT_EMPTIED" => Cause::JobNotEmptied { left: 1 },
-            "RECORDED_NOT_ENDED" => Cause::RecordedNotEnded,
             _ => return None,
         };
         Some(Leftover {
@@ -650,7 +649,6 @@ mod tests {
             Cause::Uncounted(StopFailure::JobRead { error: 6 }),
             Cause::JobNotEmptied { left: 1 },
             Cause::JobEmptiedEndUnread,
-            Cause::RecordedNotEnded,
         ];
         // A new cause does not compile here until it is listed above.
         for cause in &all {
@@ -662,7 +660,6 @@ mod tests {
                 Cause::Uncounted(_) => 4,
                 Cause::JobNotEmptied { .. } => 5,
                 Cause::JobEmptiedEndUnread => 6,
-                Cause::RecordedNotEnded => 7,
             };
         }
         all

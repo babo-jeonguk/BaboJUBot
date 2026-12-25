@@ -1,8 +1,7 @@
 //! The supervisor a server recorded and lost: it ends its own tree once its control channel closes, so it is waited for, not signalled.
 //! docs/providers.md › Isolated execution & recovery.
 
-use crate::attempt::Failures;
-use crate::leftover::{Cause, Ended, Leftover, StopFailure, StopResult};
+use crate::leftover::{Leftover, StopFailure};
 use std::time::Duration;
 
 /// Holds one process, checked to be the recorded one.
@@ -12,37 +11,44 @@ pub trait Recorded {
     fn end(&self) -> Option<Result<(), StopFailure>>;
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Waited {
+    pub ended: bool,
+    pub failures: Vec<StopFailure>,
+}
+
 /// `own_limit` is how long a supervisor may take to end its own tree. One that still runs then has stopped working.
-pub fn await_end(recorded: &impl Recorded, own_limit: Duration, limit: Duration) -> StopResult {
+pub fn await_end(
+    recorded: &impl Recorded,
+    own_limit: Duration,
+    limit: Duration,
+) -> Result<Waited, Leftover> {
     if recorded
         .ended_within(own_limit)
         .map_err(|why| Leftover::uncounted(why, Vec::new()))?
     {
-        return Ok(Ended::default());
+        return Ok(Waited {
+            ended: true,
+            failures: Vec::new(),
+        });
     }
-    let mut failures: Failures<StopFailure> = Failures::default();
-    let waited = match recorded.end() {
-        None => Ok(false),
-        Some(sent) => {
-            failures.note(sent.map_err(|failure| vec![failure]));
-            recorded.ended_within(limit)
-        }
+    let Some(sent) = recorded.end() else {
+        return Ok(Waited {
+            ended: false,
+            failures: Vec::new(),
+        });
     };
-    let failures = failures.into_vec();
-    match waited {
-        Ok(true) => Ok(Ended { failures }),
-        Ok(false) => Err(Leftover {
-            cause: Cause::RecordedNotEnded,
-            failures,
-        }),
+    let failures: Vec<StopFailure> = sent.err().into_iter().collect();
+    match recorded.ended_within(limit) {
+        Ok(ended) => Ok(Waited { ended, failures }),
         Err(why) => Err(Leftover::uncounted(why, failures)),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Recorded, await_end};
-    use crate::leftover::{Cause, Ended, Leftover, StopFailure, StopResult};
+    use super::{Recorded, Waited, await_end};
+    use crate::leftover::{Leftover, StopFailure};
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
 
@@ -83,8 +89,12 @@ mod tests {
         }
     }
 
-    fn judge(fake: &Fake) -> StopResult {
+    fn judge(fake: &Fake) -> Result<Waited, Leftover> {
         await_end(fake, OWN, LIMIT)
+    }
+
+    fn waited(ended: bool, failures: Vec<StopFailure>) -> Result<Waited, Leftover> {
+        Ok(Waited { ended, failures })
     }
 
     #[test]
@@ -93,7 +103,7 @@ mod tests {
             ends_itself: true,
             ..stuck()
         };
-        assert_eq!(judge(&ending), Ok(Ended::default()));
+        assert_eq!(judge(&ending), waited(true, Vec::new()));
         assert!(!ending.told.get());
         assert_eq!(*ending.waits.borrow(), [OWN]);
     }
@@ -101,7 +111,7 @@ mod tests {
     #[test]
     fn a_supervisor_past_its_own_limit_is_ended_and_its_end_checked() {
         let past = stuck();
-        assert_eq!(judge(&past), Ok(Ended::default()));
+        assert_eq!(judge(&past), waited(true, Vec::new()));
         assert!(past.told.get());
         assert_eq!(*past.waits.borrow(), [OWN, LIMIT]);
     }
@@ -114,13 +124,7 @@ mod tests {
             can_be_ended: Some(Err(refused.clone())),
             ..stuck()
         };
-        assert_eq!(
-            judge(&kept),
-            Err(Leftover {
-                cause: Cause::RecordedNotEnded,
-                failures: vec![refused],
-            })
-        );
+        assert_eq!(judge(&kept), waited(false, vec![refused]));
     }
 
     #[test]
@@ -129,13 +133,7 @@ mod tests {
             can_be_ended: None,
             ..stuck()
         };
-        assert_eq!(
-            judge(&numbered),
-            Err(Leftover {
-                cause: Cause::RecordedNotEnded,
-                failures: Vec::new(),
-            })
-        );
+        assert_eq!(judge(&numbered), waited(false, Vec::new()));
         assert_eq!(*numbered.waits.borrow(), [OWN]);
     }
 

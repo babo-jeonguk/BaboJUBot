@@ -248,9 +248,13 @@ impl<H: Holder> Default for Marked<H> {
 
 impl<H: Holder> Marked<H> {
     fn new(search: Option<marked::Search>) -> Self {
+        Marked::holding(search, None)
+    }
+
+    fn holding(search: Option<marked::Search>, held: Option<H>) -> Self {
         Marked {
             search,
-            seen: Default::default(),
+            seen: std::cell::RefCell::new(held.into_iter().map(std::rc::Rc::new).collect()),
         }
     }
 
@@ -356,7 +360,6 @@ trait Reach {
     fn marked(&self) -> Result<marked::Found<Self::Held>, StopFailure>;
     fn signal_group(&self, signal: libc::c_int) -> Result<(), StopFailure>;
     fn signal_orphan(&self, orphan: libc::pid_t, signal: libc::c_int) -> Result<(), StopFailure>;
-    fn signal_marked(&self, held: &Self::Held, signal: libc::c_int) -> Result<(), StopFailure>;
     fn name(&self, pid: libc::pid_t) -> Option<String>;
 }
 
@@ -388,10 +391,6 @@ impl Reach for Leader {
             marked_outside(self.marked.search.as_ref(), Some(self.pid))?,
             marked::still_runs,
         ))
-    }
-
-    fn signal_marked(&self, held: &Self::Held, signal: libc::c_int) -> Result<(), StopFailure> {
-        marked::signal(held, signal)
     }
 
     fn name(&self, pid: libc::pid_t) -> Option<String> {
@@ -469,10 +468,6 @@ impl Reach for Stray {
     fn signal_orphan(&self, _orphan: libc::pid_t, _signal: libc::c_int) -> Result<(), StopFailure> {
         Ok(())
     }
-
-    fn signal_marked(&self, held: &Self::Held, signal: libc::c_int) -> Result<(), StopFailure> {
-        marked::signal(held, signal)
-    }
 }
 
 /// The tree's programs that still run, and those that may be the tree's but could not be checked.
@@ -509,17 +504,18 @@ impl Living {
     }
 }
 
-/// `None` when no program known to be the tree's still runs.
+/// `None` when no program that a signal of this supervisor can end still runs. The rest is left to `settle`.
 fn living(reach: &impl Reach) -> Result<Option<Living>, StopFailure> {
     let mut outside = reach.orphans()?;
     let marked = reach.marked()?;
+    let reached = !outside.is_empty() || marked.holders.iter().any(|held| held.handle().is_some());
     for held in &marked.holders {
         if !outside.contains(&held.pid()) {
             outside.push(held.pid());
         }
     }
     let group = reach.group_live()?;
-    if group.is_empty() && outside.is_empty() {
+    if group.is_empty() && !reached {
         return Ok(None);
     }
     let unchecked = marked
@@ -563,7 +559,8 @@ fn signal_marked(reach: &impl Reach, signal: libc::c_int) -> Result<(), Vec<Stop
         found
             .holders
             .iter()
-            .map(|held| reach.signal_marked(held, signal)),
+            .filter_map(Holder::handle)
+            .map(|handle| handle.signal(signal)),
     )
 }
 
@@ -601,7 +598,7 @@ fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult 
         );
     }
     match left {
-        attempt::Left::Nothing => settle_unverified(reach, failures),
+        attempt::Left::Nothing => settle(reach, failures),
         attempt::Left::Some(left) => Err(Leftover {
             cause: Cause::TreeNotEnded(left.named(reach)),
             failures: failures.into_vec(),
@@ -610,12 +607,10 @@ fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult 
     }
 }
 
-/// Unverified programs are looked at again for a while: any program hides its environment for a moment as it starts or ends,
+/// What got no signal is looked at again for a while. A marked program without a handle may end by itself once the tree is gone.
+/// An unverified one may only have hidden its environment for a moment, as any program does when it starts or ends,
 /// and short-lived ones that always hide it (`ssh`) come and go.
-fn settle_unverified(
-    reach: &impl Reach,
-    mut failures: attempt::Failures<StopFailure>,
-) -> StopResult {
+fn settle(reach: &impl Reach, mut failures: attempt::Failures<StopFailure>) -> StopResult {
     let deadline = std::time::Instant::now() + protocol::DEFAULT_GRACE;
     loop {
         let found = match reach.marked() {
@@ -631,7 +626,8 @@ fn settle_unverified(
             found
                 .holders
                 .iter()
-                .map(|held| reach.signal_marked(held, libc::SIGKILL)),
+                .filter_map(Holder::handle)
+                .map(|handle| handle.signal(libc::SIGKILL)),
         ));
         if std::time::Instant::now() >= deadline {
             let cause = if found.holders.is_empty() {
@@ -930,7 +926,7 @@ fn reap_ended_orphans(_program: libc::pid_t) -> Result<(), StopFailure> {
     Ok(())
 }
 
-/// macOS: what left the group is not this supervisor's child; only the run's marker search reaches it.
+/// macOS: what left the group is not this supervisor's child. The run's marker search finds it.
 #[cfg(target_os = "macos")]
 fn orphans_outside(_program: libc::pid_t) -> Result<Vec<libc::pid_t>, StopFailure> {
     Ok(Vec::new())
@@ -1017,25 +1013,34 @@ impl Recorded for marked::Held {
     }
 
     fn end(&self) -> Option<Result<(), StopFailure>> {
-        marked::end(self)
+        self.handle().map(|handle| handle.signal(libc::SIGKILL))
     }
 }
 
-/// The recorded supervisor comes first: while it runs, it ends its tree with means this one does not have (Linux: the programs it took in).
 fn end_left(clean: protocol::Clean) -> StopResult {
     let (pid, start) = clean.recorded;
     let held = marked::hold(pid, start).map_err(|why| Leftover::uncounted(why, Vec::new()))?;
-    let ended = match held {
-        Some(held) => recorded::await_end(&held, protocol::OWN_END_LIMIT, protocol::END_LIMIT)?,
-        None => Ended::default(),
+    let search = marked::Search {
+        marker: clean.marker,
+        since: start,
     };
-    let stray = Stray {
-        marked: Marked::new(Some(marked::Search {
-            marker: clean.marker,
-            since: start,
-        })),
+    end_run_of(held, |still| Stray {
+        marked: Marked::holding(Some(search), still),
+    })
+}
+
+/// The recorded supervisor comes first: while it runs, it ends its tree with means this one does not have (Linux: the programs it took in).
+/// One that does not end is counted among the programs its run left.
+fn end_run_of<H: Recorded, R: Reach>(
+    supervisor: Option<H>,
+    left: impl FnOnce(Option<H>) -> R,
+) -> StopResult {
+    let Some(supervisor) = supervisor else {
+        return end_unled(&left(None));
     };
-    after_failures(end_unled(&stray), ended.failures)
+    let waited = recorded::await_end(&supervisor, protocol::OWN_END_LIMIT, protocol::END_LIMIT)?;
+    let still = (!waited.ended).then_some(supervisor);
+    after_failures(end_unled(&left(still)), waited.failures)
 }
 
 /// Ends what a run without its supervisor left.
@@ -1199,22 +1204,28 @@ mod control_tests {
 
 #[cfg(test)]
 mod stop_tests {
-    use super::{Reach, end_tree, end_unled};
+    use super::{Reach, end_run_of, end_tree, end_unled};
     use crate::leftover::{
         Cause, Ended, LeftProgram, Leftover, OsFailure, Place, ProgramsLeft, StopFailure,
         StopResult, end_messages,
     };
-    use crate::marked::{Found, Holder};
+    use crate::marked::{Found, Handle, Holder};
+    use crate::recorded::Recorded;
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
+    use std::rc::Rc;
     use std::time::Duration;
 
     /// Group members and orphans ignore SIGTERM and end on SIGKILL. The group is target 0.
-    struct Fake {
+    struct Scene {
         group: Cell<usize>,
         orphans: RefCell<BTreeSet<libc::pid_t>>,
         marked: RefCell<BTreeSet<libc::pid_t>>,
-        unverified: Vec<libc::pid_t>,
+        /// Marked programs this system can only name by their number (macOS).
+        numbered: RefCell<BTreeSet<libc::pid_t>>,
+        /// Looks after which the numbered programs have ended by themselves.
+        numbered_for: Cell<usize>,
+        unverified: RefCell<Vec<libc::pid_t>>,
         unverified_for: Cell<usize>,
         /// Looks at the marked programs that find none yet: one shows up after the tree's count reached zero.
         marked_hidden_for: Cell<usize>,
@@ -1225,11 +1236,48 @@ mod stop_tests {
         sent: RefCell<Vec<(libc::pid_t, libc::c_int)>>,
     }
 
-    struct FakeHeld(libc::pid_t);
+    #[derive(Clone)]
+    struct Fake(Rc<Scene>);
+
+    impl std::ops::Deref for Fake {
+        type Target = Scene;
+
+        fn deref(&self) -> &Scene {
+            &self.0
+        }
+    }
+
+    struct FakeHeld {
+        pid: libc::pid_t,
+        /// The scene its signals go to. `None` for a program known only by its number.
+        handle: Option<Fake>,
+    }
+
+    fn numbered(pid: libc::pid_t) -> FakeHeld {
+        FakeHeld { pid, handle: None }
+    }
 
     impl Holder for FakeHeld {
         fn pid(&self) -> libc::pid_t {
-            self.0
+            self.pid
+        }
+
+        fn handle(&self) -> Option<&dyn Handle> {
+            self.handle.as_ref().map(|_| self as &dyn Handle)
+        }
+    }
+
+    impl Handle for FakeHeld {
+        fn signal(&self, signal: libc::c_int) -> Result<(), StopFailure> {
+            let scene = self.handle.as_ref().expect("only a handle is signalled");
+            scene.refuse(
+                self.pid,
+                signal,
+                StopFailure::MarkedSignalled {
+                    pid: self.pid,
+                    error: OsFailure::Errno(libc::EPERM),
+                },
+            )
         }
     }
 
@@ -1239,11 +1287,13 @@ mod stop_tests {
             orphans: &[libc::pid_t],
             refuses: &[(libc::pid_t, libc::c_int)],
         ) -> Self {
-            Fake {
+            Fake(Rc::new(Scene {
                 group: Cell::new(group),
                 orphans: RefCell::new(orphans.iter().copied().collect()),
                 marked: RefCell::new(BTreeSet::new()),
-                unverified: Vec::new(),
+                numbered: RefCell::new(BTreeSet::new()),
+                numbered_for: Cell::new(usize::MAX),
+                unverified: RefCell::default(),
                 unverified_for: Cell::new(usize::MAX),
                 marked_hidden_for: Cell::new(0),
                 refuses: refuses.to_vec(),
@@ -1251,7 +1301,7 @@ mod stop_tests {
                 stubborn: Cell::new(false),
                 group_look_fails: Cell::new(0),
                 sent: RefCell::new(Vec::new()),
-            }
+            }))
         }
 
         fn got(&self, target: libc::pid_t, signal: libc::c_int) -> bool {
@@ -1296,29 +1346,35 @@ mod stop_tests {
             self.unverified_for.set(left.saturating_sub(1));
             let hidden = self.marked_hidden_for.get();
             self.marked_hidden_for.set(hidden.saturating_sub(1));
+            let runs = self.numbered_for.get();
+            self.numbered_for.set(runs.saturating_sub(1));
+            if runs == 0 {
+                self.numbered.borrow_mut().clear();
+            }
+            let without_handle: Vec<_> = self
+                .numbered
+                .borrow()
+                .iter()
+                .copied()
+                .map(numbered)
+                .collect();
             Ok(Found {
                 holders: if hidden > 0 {
-                    Vec::new()
+                    without_handle
                 } else {
-                    self.marked.borrow().iter().copied().map(FakeHeld).collect()
+                    let marked = self.marked.borrow();
+                    let held = marked.iter().map(|&pid| FakeHeld {
+                        pid,
+                        handle: Some(self.clone()),
+                    });
+                    held.chain(without_handle).collect()
                 },
                 unverified: if left > 0 {
-                    self.unverified.clone()
+                    self.unverified.borrow().clone()
                 } else {
                     Vec::new()
                 },
             })
-        }
-
-        fn signal_marked(&self, held: &FakeHeld, signal: libc::c_int) -> Result<(), StopFailure> {
-            self.refuse(
-                held.0,
-                signal,
-                StopFailure::MarkedSignalled {
-                    pid: held.0,
-                    error: OsFailure::Errno(libc::EPERM),
-                },
-            )
         }
 
         fn name(&self, pid: libc::pid_t) -> Option<String> {
@@ -1497,9 +1553,43 @@ mod stop_tests {
     }
 
     #[test]
+    fn a_program_known_only_by_its_number_gets_no_signal_and_is_told_as_left() {
+        let tree = Fake::new(1, &[], &[]);
+        tree.numbered.borrow_mut().insert(31);
+        let kept = stop(&tree).expect_err("program 31 still runs");
+        assert!(tree.got(0, libc::SIGKILL));
+        assert!(tree.sent.borrow().iter().all(|&(target, _)| target != 31));
+        assert_eq!(
+            kept,
+            Leftover {
+                cause: left(&[], &[31], 0),
+                failures: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_program_known_only_by_its_number_is_told_beside_the_group_that_does_not_end() {
+        let tree = Fake::new(1, &[], &[(0, libc::SIGKILL)]);
+        tree.numbered.borrow_mut().insert(31);
+        let kept = stop(&tree).expect_err("the group and program 31 still run");
+        assert_eq!(kept.cause, left(&[101], &[31], 0));
+        assert!(tree.sent.borrow().iter().all(|&(target, _)| target != 31));
+    }
+
+    #[test]
+    fn a_program_known_only_by_its_number_that_ends_by_itself_has_ended() {
+        let tree = Fake::new(1, &[], &[]);
+        tree.numbered.borrow_mut().insert(31);
+        tree.numbered_for.set(6);
+        assert_eq!(stop(&tree), Ok(Ended::default()));
+        assert!(tree.sent.borrow().iter().all(|&(target, _)| target != 31));
+    }
+
+    #[test]
     fn a_program_that_could_not_be_checked_gets_no_signal_and_the_stop_is_not_clean() {
-        let mut tree = Fake::new(1, &[], &[]);
-        tree.unverified = vec![41];
+        let tree = Fake::new(1, &[], &[]);
+        tree.unverified.replace(vec![41]);
         let left = stop(&tree).expect_err("program 41 could not be checked");
         assert!(tree.sent.borrow().iter().all(|&(target, _)| target != 41));
         assert_eq!(
@@ -1531,10 +1621,10 @@ mod stop_tests {
 
     #[test]
     fn a_marked_program_left_names_the_stop_even_when_others_could_not_be_checked() {
-        let mut tree = Fake::new(0, &[], &[(31, libc::SIGKILL)]);
+        let tree = Fake::new(0, &[], &[(31, libc::SIGKILL)]);
         tree.marked.borrow_mut().insert(31);
         tree.marked_hidden_for.set(1);
-        tree.unverified = vec![41];
+        tree.unverified.replace(vec![41]);
         let kept = stop(&tree).expect_err("program 31 still runs and 41 could not be checked");
         assert_eq!(
             kept,
@@ -1550,8 +1640,8 @@ mod stop_tests {
 
     #[test]
     fn a_short_lived_program_that_could_not_be_checked_does_not_make_the_stop_unclean() {
-        let mut tree = Fake::new(1, &[], &[]);
-        tree.unverified = vec![41];
+        let tree = Fake::new(1, &[], &[]);
+        tree.unverified.replace(vec![41]);
         tree.unverified_for.set(6);
         assert_eq!(stop(&tree), Ok(Ended::default()));
         assert!(tree.sent.borrow().iter().all(|&(target, _)| target != 41));
@@ -1559,10 +1649,41 @@ mod stop_tests {
 
     #[test]
     fn a_program_that_could_be_checked_only_later_does_not_keep_a_left_run_from_being_told_ended() {
-        let mut tree = Fake::new(0, &[], &[]);
-        tree.unverified = vec![41];
+        let tree = Fake::new(0, &[], &[]);
+        tree.unverified.replace(vec![41]);
         tree.unverified_for.set(6);
         assert_eq!(end_unled(&tree), Ok(Ended::default()));
+        assert!(tree.sent.borrow().is_empty());
+    }
+
+    impl Recorded for FakeHeld {
+        fn ended_within(&self, _limit: Duration) -> Result<bool, StopFailure> {
+            Ok(false)
+        }
+
+        fn end(&self) -> Option<Result<(), StopFailure>> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_recorded_supervisor_that_does_not_end_is_told_among_what_its_run_left() {
+        let tree = Fake::new(0, &[], &[]);
+        tree.numbered.borrow_mut().insert(31);
+        let kept = end_run_of(Some(numbered(21)), |still| {
+            tree.numbered
+                .borrow_mut()
+                .extend(still.map(|held| held.pid));
+            tree.clone()
+        })
+        .expect_err("supervisor 21 and program 31 still run");
+        assert_eq!(
+            kept,
+            Leftover {
+                cause: left(&[], &[21, 31], 0),
+                failures: Vec::new(),
+            }
+        );
         assert!(tree.sent.borrow().is_empty());
     }
 
@@ -1593,7 +1714,7 @@ mod stop_tests {
         };
         let found = marked.keep(
             Found {
-                holders: vec![FakeHeld(7)],
+                holders: vec![numbered(7)],
                 unverified: Vec::new(),
             },
             runs,
@@ -1644,8 +1765,8 @@ mod stop_tests {
 
     #[test]
     fn the_settle_with_unverified_pids_text_is_pinned() {
-        let mut tree = Fake::new(1, &[], &[]);
-        tree.unverified = vec![41];
+        let tree = Fake::new(1, &[], &[]);
+        tree.unverified.replace(vec![41]);
         let result = stop(&tree);
         assert_eq!(
             told(&result),
@@ -1704,9 +1825,9 @@ mod stop_tests {
     /// A member whose environment cannot be read is the tree's: it is counted once, in the group.
     #[test]
     fn a_member_of_the_group_is_not_counted_again_as_unchecked() {
-        let mut tree = Fake::new(1, &[], &[]);
+        let tree = Fake::new(1, &[], &[]);
         tree.stubborn.set(true);
-        tree.unverified = vec![41, 101];
+        tree.unverified.replace(vec![41, 101]);
         let kept = stop(&tree).expect_err("the group still runs");
         assert_eq!(kept.cause, left(&[101], &[], 1));
     }

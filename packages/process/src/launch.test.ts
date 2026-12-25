@@ -142,6 +142,11 @@ function carriesLease(pid: number, lease: string): boolean {
     `(^|\\s)BABOJUBOT_PROCESS_LEASE(_\\d+)?=${lease}(\\s|$)`
   ).test(listing);
 }
+/** 자식을 대표의 그룹 밖에 띄운다. macOS의 실행기는 그룹을 떠난 것을 끄지 않아(launch-stop.test.ts) 그룹 안에 둔다. */
+const apart = JSON.stringify({
+  stdio: "ignore",
+  detached: process.platform !== "darwin",
+});
 let count = 0;
 const unique = (label: string) => `${label}-${++count}`;
 
@@ -186,26 +191,30 @@ describe("launchTree", () => {
     await lifelines.closed(stubborn);
   });
 
-  it("stops a child that left for a new session", async () => {
-    const leader = unique("leader");
-    const moved = unique("moved");
-    const tree = launch(
-      `${lifelines.hold(leader)} ${child(moved, '{ stdio: "ignore", detached: true }', ignoreTerm)} ${keep}`
-    );
-    await lifelines.connected(moved);
-    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
-      cap: treeStopCapMs,
-    });
-    await lifelines.closed(leader);
-    await lifelines.closed(moved);
-  });
+  it(
+    "stops a child that left for a new session",
+    needs("ending-found-programs"),
+    async () => {
+      const leader = unique("leader");
+      const moved = unique("moved");
+      const tree = launch(
+        `${lifelines.hold(leader)} ${child(moved, '{ stdio: "ignore", detached: true }', ignoreTerm)} ${keep}`
+      );
+      await lifelines.connected(moved);
+      await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+        cap: treeStopCapMs,
+      });
+      await lifelines.closed(leader);
+      await lifelines.closed(moved);
+    }
+  );
 
   // 대표가 먼저 끝나도 그 자손은 stop()까지 돈다(모든 시스템이 같다). Windows에서 대표가 끝나며 남긴 자손도 stop()이 끈다.
   // Windows의 Node.js는 detached가 아닌 자식을 자기가 끝날 때 함께 끄므로, 대표보다 오래 남는 자식은 detached로 만든다.
   it("keeps what a leader left until stop, then stops it", async () => {
     const left = unique("left");
     const tree = launch(
-      `${child(left, '{ stdio: "ignore", detached: true }')} process.stdin.once("data", () => process.exit(3));`,
+      `${child(left, apart)} process.stdin.once("data", () => process.exit(3));`,
       "pipe"
     );
     await lifelines.connected(left);
@@ -227,7 +236,7 @@ describe("launchTree", () => {
     const leader = unique("leader");
     const left = unique("left");
     const tree = launch(
-      `${lifelines.hold(leader)} ${child(left, '{ stdio: "ignore", detached: true }')} ${keep}`
+      `${lifelines.hold(leader)} ${child(left, apart)} ${keep}`
     );
     await lifelines.connected(leader);
     await lifelines.connected(left);
@@ -247,12 +256,8 @@ describe("launchTree", () => {
   it("leaves other trees running", async () => {
     const ours = unique("ours");
     const theirs = unique("theirs");
-    const tree = launch(
-      `${child(ours, '{ stdio: "ignore", detached: true }')} ${keep}`
-    );
-    const other = launch(
-      `${child(theirs, '{ stdio: "ignore", detached: true }')} ${keep}`
-    );
+    const tree = launch(`${child(ours, apart)} ${keep}`);
+    const other = launch(`${child(theirs, apart)} ${keep}`);
     await lifelines.connected(ours);
     await lifelines.connected(theirs);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
@@ -364,20 +369,21 @@ describe("launchTree", () => {
   });
 
   // 서버가 죽으면 서버 쪽 정리는 돌지 못한다. 트리 밖으로 나가 이 실행 시도의 표식만 지닌 프로그램도 감독 실행기가 표식으로 찾아 끈다.
-  it(
-    "stops what carries the run's marker outside the tree when the process that launched it is killed",
-    needs("posix-tree-cleanup"),
-    async () => {
-      const leader = unique("leader");
-      const outside = unique("outside");
-      const markerFile = path.join(dataDir, `${leader}.marker`);
-      const script = path.join(dataDir, `${leader}.mjs`);
-      // 대표의 표식 가운데 번호가 가장 큰 것이 이 실행 시도의 것이다(앞 번호는 바깥 트리, 여기서는 서버를 띄운 트리의 것).
-      const writeOwnMarker = `{ const marks = Object.entries(process.env).filter(([name]) => /^BABOJUBOT_PROCESS_LEASE(_\\d+)?$/.test(name)).sort(([a], [b]) => Number(a.split("_").at(-1)) - Number(b.split("_").at(-1)) || a.length - b.length); process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(markerFile)}, marks.at(-1)[1]); }`;
-      await owner.step("LAUNCH_SCRIPT_WRITE", () =>
-        writeFile(
-          script,
-          `import { launchTree, prepareSupervisor } from ${launchModule};
+  describe("by its marker", needs("posix-tree-cleanup"), () => {
+    it(
+      "stops what carries the run's marker outside the tree when the process that launched it is killed",
+      needs("ending-found-programs"),
+      async () => {
+        const leader = unique("leader");
+        const outside = unique("outside");
+        const markerFile = path.join(dataDir, `${leader}.marker`);
+        const script = path.join(dataDir, `${leader}.mjs`);
+        // 대표의 표식 가운데 번호가 가장 큰 것이 이 실행 시도의 것이다(앞 번호는 바깥 트리, 여기서는 서버를 띄운 트리의 것).
+        const writeOwnMarker = `{ const marks = Object.entries(process.env).filter(([name]) => /^BABOJUBOT_PROCESS_LEASE(_\\d+)?$/.test(name)).sort(([a], [b]) => Number(a.split("_").at(-1)) - Number(b.split("_").at(-1)) || a.length - b.length); process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(markerFile)}, marks.at(-1)[1]); }`;
+        await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+          writeFile(
+            script,
+            `import { launchTree, prepareSupervisor } from ${launchModule};
          const supervisor = await prepareSupervisor();
          if (!supervisor.ok) throw new Error(supervisor.reason);
          launchTree({
@@ -388,40 +394,41 @@ describe("launchTree", () => {
            stdio: ["ignore", "ignore", "ignore"],
          });
          setInterval(() => {}, 1000);`
-        )
-      );
-      const server = ownedTree({
-        command: [process.execPath, script],
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH },
-        stdio: ["ignore", "ignore", 2],
-      });
-      await lifelines.connected(leader);
-      const marker = await owner.step("LAUNCH_MARKER_READ", () =>
-        readFile(markerFile, "utf8")
-      );
-      owner.ownChild(() =>
-        spawn(
-          process.execPath,
-          ["-e", `${lifelines.hold(outside)} ${ignoreTerm} ${keep}`],
-          {
-            detached: true,
-            stdio: "ignore",
-            env: { PATH: process.env.PATH, BABOJUBOT_PROCESS_LEASE: marker },
-          }
-        )
-      );
-      await lifelines.connected(outside);
-      server.killLeader();
-      await owner.wait(
-        owner.observe(server.exited, "the tree's exit"),
-        "LAUNCH_TREE_EXITED"
-      );
-      await lifelines.closed(leader);
-      await lifelines.closed(outside);
-    }
-  );
+          )
+        );
+        const server = ownedTree({
+          command: [process.execPath, script],
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          stdio: ["ignore", "ignore", 2],
+        });
+        await lifelines.connected(leader);
+        const marker = await owner.step("LAUNCH_MARKER_READ", () =>
+          readFile(markerFile, "utf8")
+        );
+        owner.ownChild(() =>
+          spawn(
+            process.execPath,
+            ["-e", `${lifelines.hold(outside)} ${ignoreTerm} ${keep}`],
+            {
+              detached: true,
+              stdio: "ignore",
+              env: { PATH: process.env.PATH, BABOJUBOT_PROCESS_LEASE: marker },
+            }
+          )
+        );
+        await lifelines.connected(outside);
+        server.killLeader();
+        await owner.wait(
+          owner.observe(server.exited, "the tree's exit"),
+          "LAUNCH_TREE_EXITED"
+        );
+        await lifelines.closed(leader);
+        await lifelines.closed(outside);
+      }
+    );
+  });
 
   // 실행기 자신은 표식을 지니지 않는다: 그래야 표식 정리가 트리를 끄는 중인 실행기에 신호를 보내지 않는다. Windows는 표식 정리가 없다.
   it(
@@ -1072,7 +1079,7 @@ lines.on("line", (line) => {
     const clock = manualClock();
     const running = awaitedLater(
       run(
-        `${lifelines.hold(leader)} ${child(stubborn, '{ stdio: "ignore", detached: true }', ignoreTerm)} ${ignoreTerm} ${keep}`,
+        `${lifelines.hold(leader)} ${child(stubborn, apart, ignoreTerm)} ${ignoreTerm} ${keep}`,
         { clock }
       )
     );

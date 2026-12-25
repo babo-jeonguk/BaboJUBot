@@ -182,9 +182,9 @@ it("reads a last line that has no newline", async () => {
 });
 
 // 프로그램이 남긴 자식이 출력을 쥐어 출력이 닫히지 않아도, 프로그램이 줄바꿈 없이 끝낸 마지막 줄은 그 프로그램의 출력이다.
-// Windows에서는 실행기가 끝날 때까지 출력의 닫힘이 늦게 올 수 있다. 남긴 자식은 실행 시도의 끄기가 끈다.
+// Windows에서는 실행기가 끝날 때까지 출력의 닫힘이 늦게 올 수 있다. 남긴 자식은 실행 시도의 끄기가 끈다(macOS는 그룹 안의 것만).
 it("reads a last line that has no newline when a child keeps the output open", async () => {
-  const keep = `require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "ignore"], detached: true }).unref();`;
+  const keep = `require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "ignore"], detached: ${process.platform !== "darwin"} }).unref();`;
   const { frames, exit } = await run(
     `${keep} process.stdout.write('{"n":1}');`
   );

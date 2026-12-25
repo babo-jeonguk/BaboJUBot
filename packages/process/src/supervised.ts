@@ -89,7 +89,6 @@ export const leftReasons = [
   "PROGRAM_NOT_ENDED",
   "PROGRAM_END_UNREAD",
   "JOB_NOT_EMPTIED",
-  "RECORDED_NOT_ENDED",
 ] as const;
 export type LeftReason = (typeof leftReasons)[number];
 
@@ -173,7 +172,6 @@ export function onlyOutsideLeft({ leftReason, programs }: TreeStopFailure) {
     case "PROGRAM_NOT_ENDED":
     case "PROGRAM_END_UNREAD":
     case "JOB_NOT_EMPTIED":
-    case "RECORDED_NOT_ENDED":
       return false;
   }
 }
@@ -349,7 +347,6 @@ function leftAnswer(
     case "PROGRAM_NOT_ENDED":
     case "PROGRAM_END_UNREAD":
     case "JOB_NOT_EMPTIED":
-    case "RECORDED_NOT_ENDED":
       return counts.length === 0
         ? { kind: "left", reason: known, detail }
         : undefined;

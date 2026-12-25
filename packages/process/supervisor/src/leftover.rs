@@ -101,7 +101,7 @@ pub enum StopFailure {
     ProcessGroupSignalled { errno: Errno },
     #[cfg_attr(windows, allow(dead_code))]
     OrphanSignalled { pid: i32, errno: Errno },
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     MarkedSignalled { pid: i32, error: OsFailure },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     ProcessHandleOpen { pid: i32, error: OsFailure },
@@ -125,8 +125,6 @@ pub enum StopFailure {
     SupervisorCgroupRead { error: OsFailure },
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     MarkedProcessRead { pid: i32, error: OsFailure },
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    MarkedReadBeforeSignal { pid: i32, error: OsFailure },
     #[cfg_attr(unix, allow(dead_code))]
     JobRead { error: u32 },
     #[cfg_attr(unix, allow(dead_code))]
@@ -196,7 +194,6 @@ impl StopFailure {
             | StopFailure::ProcessCgroupRead { .. }
             | StopFailure::SupervisorCgroupRead { .. }
             | StopFailure::MarkedProcessRead { .. }
-            | StopFailure::MarkedReadBeforeSignal { .. }
             | StopFailure::JobRead { .. }
             | StopFailure::RecordedOpen { .. }
             | StopFailure::RecordedCreation { .. }
@@ -291,12 +288,6 @@ impl fmt::Display for StopFailure {
             }
             StopFailure::MarkedProcessRead { pid, error } => {
                 write!(f, "process {pid} could not be read: {error}")
-            }
-            StopFailure::MarkedReadBeforeSignal { pid, error } => {
-                write!(
-                    f,
-                    "program {pid} could not be read before its signal: {error}"
-                )
             }
             StopFailure::JobRead { error } => {
                 write!(f, "the job object could not be read: error {error}")
@@ -397,7 +388,6 @@ pub fn shown_name(path: &[u8]) -> Option<String> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cause {
-    #[cfg_attr(windows, allow(dead_code))]
     TreeNotEnded(ProgramsLeft),
     #[cfg_attr(windows, allow(dead_code))]
     Unchecked {
@@ -413,8 +403,6 @@ pub enum Cause {
     },
     #[cfg_attr(unix, allow(dead_code))]
     JobEmptiedEndUnread,
-    #[cfg_attr(unix, allow(dead_code))]
-    RecordedNotEnded,
 }
 
 impl Cause {
@@ -427,7 +415,6 @@ impl Cause {
             Cause::Uncounted(_) => "UNCOUNTED",
             Cause::JobNotEmptied { .. } => "JOB_NOT_EMPTIED",
             Cause::JobEmptiedEndUnread => "PROGRAM_END_UNREAD",
-            Cause::RecordedNotEnded => "RECORDED_NOT_ENDED",
         }
     }
 }
@@ -455,7 +442,6 @@ impl fmt::Display for Cause {
             Cause::JobEmptiedEndUnread => {
                 f.write_str("the job object emptied, but the program's end could not be read")
             }
-            Cause::RecordedNotEnded => f.write_str("the recorded process did not end"),
         }
     }
 }
@@ -505,7 +491,6 @@ impl fmt::Display for Leftover {
             Cause::Unchecked { left } => left.to_string(),
             Cause::JobNotEmptied { left } => left.to_string(),
             Cause::ProgramNotEnded => "1".to_owned(),
-            Cause::RecordedNotEnded => "1".to_owned(),
             Cause::ProgramEndUnread(_) => "unknown".to_owned(),
             Cause::JobEmptiedEndUnread => "unknown".to_owned(),
             Cause::Uncounted(_) => "unknown".to_owned(),
@@ -757,13 +742,6 @@ mod tests {
                 format!("process 31 could not be read: {denied}"),
             ),
             (
-                StopFailure::MarkedReadBeforeSignal {
-                    pid: 31,
-                    error: OsFailure::Errno(13),
-                },
-                format!("program 31 could not be read before its signal: {denied}"),
-            ),
-            (
                 StopFailure::JobRead { error: 5 },
                 "the job object could not be read: error 5".to_owned(),
             ),
@@ -838,7 +816,6 @@ mod tests {
                 | StopFailure::ProcessCgroupRead { .. }
                 | StopFailure::SupervisorCgroupRead { .. }
                 | StopFailure::MarkedProcessRead { .. }
-                | StopFailure::MarkedReadBeforeSignal { .. }
                 | StopFailure::JobRead { .. }
                 | StopFailure::JobEnd { .. }
                 | StopFailure::RecordedOpen { .. }
@@ -889,10 +866,6 @@ mod tests {
                 Cause::JobEmptiedEndUnread,
                 "the job object emptied, but the program's end could not be read".to_owned(),
             ),
-            (
-                Cause::RecordedNotEnded,
-                "the recorded process did not end".to_owned(),
-            ),
         ];
         for (cause, _) in &causes {
             match cause {
@@ -902,8 +875,7 @@ mod tests {
                 | Cause::ProgramEndUnread(_)
                 | Cause::Uncounted(_)
                 | Cause::JobNotEmptied { .. }
-                | Cause::JobEmptiedEndUnread
-                | Cause::RecordedNotEnded => {}
+                | Cause::JobEmptiedEndUnread => {}
             }
         }
         causes

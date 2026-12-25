@@ -1,58 +1,92 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { testFolders, needs } from "@babojubot/process/testing";
 import { leftoverRuns } from "./process-leftovers-support.ts";
 
 // Claude Code·Codex·Antigravity는 셸 명령을 새 세션에 띄우므로 그 명령과 그것이 띄운 프로그램은 표식으로 찾는다.
-// 프로그램이 어떻게 끝나든 실행 시도의 정리가 끝나면(`done`) 그것들도 꺼져 있어야 한다.
 // 끝난 번호는 다른 프로그램에 다시 쓰일 수 있어 꺼짐은 번호가 아니라 그 프로그램이 쥔 연결의 닫힘으로 본다.
 
+vi.mock("@babojubot/process", async (original) =>
+  (await import("./test-folders.ts")).owningLaunchTree(await original())
+);
 const folders = testFolders({ tier: "process" });
 const leftovers = leftoverRuns(folders);
+
+const endings: [
+  string,
+  string,
+  { code: number | null; signal: string | null },
+][] = [
+  [
+    "is killed outright",
+    `process.kill(process.pid, "SIGKILL")`,
+    { code: null, signal: "SIGKILL" },
+  ],
+  ["exits on its own", `process.exit(0)`, { code: 0, signal: null }],
+];
 
 // Windows에는 새 세션(setsid)으로 나가는 명령이 없다. 그곳의 남은 프로그램은 감독 실행기의 묶음으로 띄운 실행 시도 시험(process-windows.test.ts)이 본다.
 describe(
   "programs a run leaves in another session",
   needs("process-groups"),
   () => {
-    it("are stopped when the program is killed outright", async () => {
-      const { run, left, names, lifelines } = await leftovers.start(
-        `process.kill(process.pid, "SIGKILL")`
-      );
-      await left;
-      const exit = await leftovers.finished(run);
-      expect(exit).toEqual({
-        code: null,
-        signal: "SIGKILL",
-        broken: false,
-        ended: true,
-        causes: [],
-        stderr: "",
-      });
-      await leftovers.stopped(lifelines, names.child, names.grandchild);
-    });
+    describe(
+      "are stopped by the time the run is done",
+      needs("ending-found-programs"),
+      () => {
+        it.each(endings)("when the program %s", async (_how, then, exit) => {
+          const { run, left, names, lifelines } = await leftovers.start(then);
+          await left;
+          expect(await leftovers.finished(run)).toEqual({
+            ...exit,
+            broken: false,
+            ended: true,
+            causes: [],
+            stderr: "",
+          });
+          await leftovers.stopped(lifelines, names.child, names.grandchild);
+        });
 
-    it("are stopped when the program exits on its own", async () => {
-      const { run, left, names, lifelines } =
-        await leftovers.start(`process.exit(0)`);
-      await left;
-      const exit = await leftovers.finished(run);
-      expect(exit).toEqual({
-        code: 0,
-        signal: null,
-        broken: false,
-        ended: true,
-        causes: [],
-        stderr: "",
-      });
-      await leftovers.stopped(lifelines, names.child, names.grandchild);
-    });
+        it("when the run is cancelled", async () => {
+          const { run, left, names, lifelines } = await leftovers.start("");
+          await left;
+          run.end();
+          await leftovers.finished(run);
+          await leftovers.stopped(lifelines, names.child, names.grandchild);
+        });
+      }
+    );
 
-    it("are stopped when the run is cancelled", async () => {
-      const { run, left, names, lifelines } = await leftovers.start("");
-      await left;
-      run.end();
-      await leftovers.finished(run);
-      await leftovers.stopped(lifelines, names.child, names.grandchild);
-    });
+    describe(
+      "are left running and told of",
+      needs("telling-found-programs"),
+      () => {
+        const told = {
+          broken: true,
+          ended: false,
+          leftOutside: true,
+          causes: ["TREE_LEFT"],
+          stderr: "",
+        };
+
+        it.each(endings)("when the program %s", async (_how, then, exit) => {
+          const { run, left, names, lifelines } =
+            await leftovers.startLeaving(then);
+          await left;
+          expect(await leftovers.finished(run)).toEqual({ ...exit, ...told });
+          expect(lifelines.open(names.child)).toBe(true);
+          expect(lifelines.open(names.grandchild)).toBe(true);
+        });
+
+        it("when the run is cancelled", async () => {
+          const { run, left, names, lifelines } =
+            await leftovers.startLeaving("");
+          await left;
+          run.end();
+          expect(await leftovers.finished(run)).toMatchObject(told);
+          expect(lifelines.open(names.child)).toBe(true);
+          expect(lifelines.open(names.grandchild)).toBe(true);
+        });
+      }
+    );
   }
 );

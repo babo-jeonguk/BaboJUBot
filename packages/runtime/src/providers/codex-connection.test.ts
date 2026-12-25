@@ -59,6 +59,13 @@ function openOwned(
     return { connection, end: () => connection.close(), done: connection.done };
   }, runEndMs).connection;
 }
+/** 그룹을 떠난 자식을 남기는 프로그램의 연결. macOS의 실행기는 그것을 끄지 않아 끄기가 남았다는 답으로 끝난다. */
+const openLeaving = (options: Parameters<typeof openCodexConnection>[0]) =>
+  process.platform === "darwin"
+    ? providers.treeScene({ expectStop: "TREE_LEFT" }, () =>
+        openOwned(options, providers.ownBrokenRun)
+      )
+    : openOwned(options);
 type Connection = ReturnType<typeof openOwned>;
 /** 기다림은 모두 소유 단계가 맡고, 실패는 그 단계 이름으로 드러난다. */
 function answered(
@@ -365,7 +372,7 @@ describe("a Codex app-server connection", () => {
     }
   );
 
-  // A child that left the program's process group cannot be stopped with it (on Windows no child can once the program has ended).
+  // A child that left the program's process group is not stopped with that group: the supervisor finds it, and on macOS only tells of it.
   // The waits still end when the program ends, and its last answer still arrives.
   it("fails waiting requests when the program dies even if a child it cannot stop keeps its output open", async () => {
     const lifelines = await acquireLifelines(owner);
@@ -384,7 +391,7 @@ describe("a Codex app-server connection", () => {
           process.stdout.write(JSON.stringify({ id: frame.id, result: { which: "answered" } }) + "\\n", () => process.exit(3));
       });`;
     const childStarted = owner.signal();
-    const connection = openOwned({
+    const connection = openLeaving({
       command: [process.execPath],
       args: ["-e", program],
       cwd: root,

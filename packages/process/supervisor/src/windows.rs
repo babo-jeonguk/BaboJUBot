@@ -1,7 +1,10 @@
 //! Windows has no process groups (nothing finds what an ended program left), so the program runs in a job object.
 
 use crate::attempt;
-use crate::leftover::{Cause, Ended, Leftover, OsFailure, StopFailure, StopResult, after_failures};
+use crate::leftover::{
+    Cause, Ended, LeftProgram, Leftover, OsFailure, Place, ProgramsLeft, StopFailure, StopResult,
+    after_failures,
+};
 use crate::protocol::{self, Channel, Exit, Read, Termination, Tree};
 use crate::recorded::{self, Recorded};
 use std::ffi::c_void;
@@ -587,6 +590,28 @@ impl Recorded for Held {
     }
 }
 
+/// The job object ends the run's tree with its supervisor, so the marker is not looked for.
+fn end_recorded(pid: i32, supervisor: &impl Recorded) -> StopResult {
+    let waited = recorded::await_end(supervisor, protocol::OWN_END_LIMIT, protocol::END_LIMIT)?;
+    if waited.ended {
+        return Ok(Ended {
+            failures: waited.failures,
+        });
+    }
+    Err(Leftover {
+        cause: Cause::TreeNotEnded(ProgramsLeft {
+            listed: vec![LeftProgram {
+                place: Place::Outside,
+                pid,
+                name: None,
+            }],
+            outside: 1,
+            ..ProgramsLeft::default()
+        }),
+        failures: waited.failures,
+    })
+}
+
 impl Tree for Job {
     fn leader_exit(&mut self) -> Result<Option<Exit>, StopFailure> {
         self.exit()
@@ -723,12 +748,9 @@ pub fn run() -> i32 {
     {
         protocol::StartRequest::Start(start) => start,
         protocol::StartRequest::Clean(clean) => {
-            // The job object ends the run's tree with its supervisor, so the marker is not looked for.
             let (pid, start) = clean.recorded;
             let result = match Held::open(pid, start) {
-                Ok(Some(held)) => {
-                    recorded::await_end(&held, protocol::OWN_END_LIMIT, protocol::END_LIMIT)
-                }
+                Ok(Some(held)) => end_recorded(pid, &held),
                 Ok(None) => Ok(Ended::default()),
                 Err(why) => Err(Leftover::uncounted(why, Vec::new())),
             };
