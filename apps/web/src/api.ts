@@ -23,6 +23,7 @@ import {
   networkPolicySchema,
   orIfUnreadable,
   overviewSchema,
+  cleanupRecheckSchema,
   providerSettingsSchema,
   researchLinkSchema,
   researchMapSchema,
@@ -808,6 +809,19 @@ export function useRecheckProvider() {
         { method: "POST" }
       ),
     onSuccess: (settings) =>
+      writeMutationResult(queryClient, queryKeys.providers, settings),
+  });
+}
+
+/** 넘기는 값은 누를 때 보이던 안내의 `id`다. 그 뒤에 생긴 안내에는 이 확인의 답이 없다. */
+export function useRecheckCleanup() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (_shown: string[]) =>
+      request(cleanupRecheckSchema, "/api/providers/cleanup/recheck", {
+        method: "POST",
+      }),
+    onSuccess: ({ settings }) =>
       writeMutationResult(queryClient, queryKeys.providers, settings),
   });
 }
