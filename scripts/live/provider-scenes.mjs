@@ -18,7 +18,16 @@ export const liveScenes = [
 export const onCommandShown = async (shown, act) =>
   shown > 0 ? act(shown) : { ok: false, commandNotShown: true };
 
-export class ScenesRefused extends Error {}
+/** @typedef {"UNKNOWN_ARGUMENT" | "SCENES_GIVEN_TWICE" | "NO_SCENE_CHOSEN" | "UNKNOWN_SCENE" | "CAPABILITY_MISSING"} ScenesRefusal */
+
+export class ScenesRefused extends Error {
+  name = "ScenesRefused";
+  /** @param {ScenesRefusal} code @param {string} message */
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
 
 // 장면의 절대 기한 하나가 넘었을 때의 실패.
 export class SceneDeadlineFailure extends Error {
@@ -36,8 +45,9 @@ export function parseScenes(flags, capabilities) {
   const sceneFlags = flags.filter((flag) => flag.startsWith("--scenes="));
   for (const flag of flags)
     if (flag !== "--record" && !flag.startsWith("--scenes="))
-      throw new ScenesRefused(`unknown argument ${flag}`);
-  if (sceneFlags.length > 1) throw new ScenesRefused("give --scenes= once");
+      throw new ScenesRefused("UNKNOWN_ARGUMENT", `unknown argument ${flag}`);
+  if (sceneFlags.length > 1)
+    throw new ScenesRefused("SCENES_GIVEN_TWICE", "give --scenes= once");
   const supported = (scene) =>
     !scene.needs || capabilities === null || !!capabilities[scene.needs];
   if (sceneFlags.length === 0)
@@ -50,15 +60,18 @@ export function parseScenes(flags, capabilities) {
     .split(",")
     .map((id) => id.trim())
     .filter(Boolean);
-  if (chosen.length === 0) throw new ScenesRefused("no scene selected");
+  if (chosen.length === 0)
+    throw new ScenesRefused("NO_SCENE_CHOSEN", "no scene selected");
   for (const id of chosen) {
     const scene = liveScenes.find((each) => each.id === id);
     if (!scene)
       throw new ScenesRefused(
+        "UNKNOWN_SCENE",
         `unknown scene "${id}" (one of ${liveScenes.map((each) => each.id).join(", ")})`
       );
     if (!supported(scene))
       throw new ScenesRefused(
+        "CAPABILITY_MISSING",
         `scene "${id}" needs the connection's ${scene.needs} capability`
       );
   }

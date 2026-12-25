@@ -17,6 +17,7 @@ import { compactionTimeLimitMs, startServer } from "@babojubot/server";
 import { realClock } from "@babojubot/process";
 import { ownedUntil, pollFor } from "@babojubot/process/test-cleanup";
 import { withCheckServer } from "./live/check-server.mjs";
+import { unexpectedStatus } from "./live/live-check-failure.ts";
 import { organizationState } from "./live/organization-state.ts";
 import { matchingPids } from "./live/processes.mjs";
 import {
@@ -231,7 +232,7 @@ async function scenes({ database, server }) {
     },
     stop.signal
   );
-  if (created.status >= 300) throw new Error(`organization: ${created.status}`);
+  if (created.status >= 300) throw unexpectedStatus("organization", created);
   const org = created.body.id;
   const runs = async (signal) =>
     (await api("GET", `/api/organizations/${org}/runs`, undefined, signal))

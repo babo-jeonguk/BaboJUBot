@@ -35,11 +35,12 @@ import {
 } from "./chaos-server.mjs";
 import { failurePart } from "./failure-parts.ts";
 import { endCommands } from "./processes.mjs";
+import { SceneDeadlineFailure } from "./provider-scenes.mjs";
 import {
   brief,
   busyPids,
   check,
-  InvariantBroken,
+  ProductInvariantBroken,
   NotRun,
   sceneOutcome,
 } from "./chaos-scenes.mjs";
@@ -344,15 +345,10 @@ async function runScene({
     observations = {},
     failures = [];
   // 타이머는 프로세스를 붙든다: 건 바로 뒤가 `try`라 어느 길로 끝나든 `finally`가 푼다. 재는 구간은 `sceneDeadlineAt`이 정한다.
+  const sceneTimeMs = Math.max(0, sceneDeadlineAt - timers.now());
   const sceneTimer = timers.setTimeout(
-    () =>
-      timeout.abort(
-        new DOMException(
-          "The operation was aborted due to timeout",
-          "TimeoutError"
-        )
-      ),
-    Math.max(0, sceneDeadlineAt - timers.now())
+    () => timeout.abort(new SceneDeadlineFailure(scene.id, sceneTimeMs)),
+    sceneTimeMs
   );
   try {
     await server.start(sceneSignal);
@@ -432,7 +428,7 @@ export function sceneFailure(
       reason: error.message,
       failures: [],
     };
-  if (error instanceof InvariantBroken)
+  if (error instanceof ProductInvariantBroken)
     return {
       outcome: "failed",
       code: error.code,

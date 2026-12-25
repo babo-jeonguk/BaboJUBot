@@ -1,3 +1,5 @@
+import { StoppedBySignal } from "../stopped-by-signal.ts";
+
 export function installUserInterrupt(stop: AbortController) {
   process.on("SIGINT", () => {
     if (stop.signal.aborted) {
@@ -8,6 +10,6 @@ export function installUserInterrupt(stop: AbortController) {
     console.error(
       "Stopping: cancelling runs and cleaning up. Press Ctrl-C again to quit now."
     );
-    stop.abort(new Error("user interrupt"));
+    stop.abort(new StoppedBySignal("SIGINT"));
   });
 }

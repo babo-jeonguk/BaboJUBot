@@ -12,6 +12,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { limits, maxOverlap } from "./chaos-budget.mjs";
+import { unexpectedStatus } from "./live-check-failure.ts";
 import { organizationState } from "./organization-state.ts";
 import { lookEvidence, lookOnce, matchingPids } from "./processes.mjs";
 
@@ -20,6 +21,8 @@ export const busyScript = path.join(here, "busy.mjs");
 
 /** 모델이 지시를 따르지 않거나 예산·시간이 모자라 불변 조건을 확인하지 못했다. `code`는 그 까닭, `what`은 기다린 것이다. */
 export class NotRun extends Error {
+  /** @type {string} */
+  name = "NotRun";
   /**
    * @param {string} message
    * @param {{ code: string, what?: string | null }} detail
@@ -31,6 +34,7 @@ export class NotRun extends Error {
   }
 }
 class WaitTimeout extends NotRun {
+  name = "WaitTimeout";
   /** @param {string} what */
   constructor(what) {
     super(`${what}: 제한 시간 안에 관찰하지 못함`, {
@@ -40,8 +44,9 @@ class WaitTimeout extends NotRun {
   }
 }
 /** 제품이 지켜야 할 일(`what`)이 오지 않았다. */
-export class InvariantBroken extends Error {
-  code = "INVARIANT_BROKEN";
+export class ProductInvariantBroken extends Error {
+  name = "ProductInvariantBroken";
+  code = "PRODUCT_INVARIANT_BROKEN";
   /** @param {string} what */
   constructor(what) {
     super(`불변 조건 위반: ${what}`);
@@ -227,7 +232,7 @@ const expectState = (ctx, org, what, read, options) =>
     ctx,
     (signal) => stateOf(ctx, org, read, signal),
     options,
-    () => new InvariantBroken(what)
+    () => new ProductInvariantBroken(what)
   );
 /** 실행 관문이 쓰는 기록과 토큰을 관문이 썼다고 알릴 때마다 다시 읽는다. */
 const waitForWrite = (ctx, what, read, options) =>
@@ -242,7 +247,7 @@ const waitForWrite = (ctx, what, read, options) =>
     () => new WaitTimeout(what)
   );
 const unlessBroken = (fallback) => (error) => {
-  if (error instanceof InvariantBroken) return fallback;
+  if (error instanceof ProductInvariantBroken) return fallback;
   throw error;
 };
 /** 강제 종료가 진행 중 요청에 낼 수 있는 연결 끝(머리 전·본문 중 끊김, 연결 전 사라짐). code는 fetch 실패의 원인에 있다. */
@@ -291,8 +296,7 @@ async function say(ctx, org, body, delivery = "next_run", stop) {
     { body, delivery },
     stop
   );
-  if (sent.status >= 300)
-    throw new Error(`message (${delivery}) refused with ${sent.status}`);
+  if (sent.status >= 300) throw unexpectedStatus(`message (${delivery})`, sent);
   return sent.body;
 }
 
@@ -333,8 +337,7 @@ async function setupOrg(ctx, name) {
     completionCriteria: "Short replies.",
     lead: { provider: "fake", model: "fake-mini" },
   });
-  if (created.status !== 201)
-    throw new Error(`organization refused with ${created.status}`);
+  if (created.status !== 201) throw unexpectedStatus("organization", created);
   const org = {
     id: created.body.id,
     leadId: created.body.agents.find((a) => a.role === "lead").id,
@@ -360,7 +363,7 @@ async function setupOrg(ctx, name) {
     }
   );
   if (switched.status >= 300)
-    throw new Error(`provider change refused with ${switched.status}`);
+    throw unexpectedStatus("provider change", switched);
   return org;
 }
 
@@ -673,7 +676,7 @@ async function idempotencyScene(ctx) {
   ctx.secrets.add(input.body);
   const original = await tool(ctx, oldToken, "POST", "/messages", input, key);
   if (original.status !== 201)
-    throw new Error(`first tool call returned ${original.status}`);
+    throw unexpectedStatus("first tool call", original);
   const counts = async () => {
     const events = await eventsOf(ctx, org);
     return {
@@ -782,7 +785,7 @@ async function concurrencyScene(ctx) {
   const set = await ctx.api("PUT", `/api/providers/${ctx.liveId}/limit`, {
     maxConcurrentRuns: limit,
   });
-  if (set.status >= 300) throw new Error(`limit refused with ${set.status}`);
+  if (set.status >= 300) throw unexpectedStatus("run limit", set);
   const known = new Map();
   for (const org of orgs)
     known.set(
@@ -1053,9 +1056,9 @@ async function sessionScene(ctx) {
       { provider, model }
     );
   const changeTo = async (provider, model) => {
-    const { status } = await askChange(provider, model);
-    if (status >= 300)
-      throw new Error(`provider change refused with ${status}`);
+    const changed = await askChange(provider, model);
+    if (changed.status >= 300)
+      throw unexpectedStatus("provider change", changed);
   };
   const live = fakeOr(ctx);
 

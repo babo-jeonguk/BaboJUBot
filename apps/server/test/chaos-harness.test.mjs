@@ -38,6 +38,7 @@ import {
   scrubEnvironment,
 } from "../../../scripts/live/chaos-server.mjs";
 import { matchingPids } from "../../../scripts/live/processes.mjs";
+import { StoppedBySignal } from "../../../scripts/stopped-by-signal.ts";
 import { attemptAll, settled } from "@babojubot/contracts";
 import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
 import { acquireLifelines } from "@babojubot/process/lifelines";
@@ -813,6 +814,7 @@ describe("chaos harness on a fake connection", () => {
       liveRuns: 1,
       refusedRuns: 0,
     });
+    expect(scene.failures).toEqual([{ code: "SCENE_DEADLINE" }]);
     expect(scene.cleanup).toEqual({
       serverStopped: true,
       home: "removed",
@@ -898,7 +900,7 @@ describe("chaos harness on a fake connection", () => {
       async run(ctx) {
         const org = await sceneTools.setupOrg(ctx, "Chaos interrupt");
         await sceneTools.startLongRun(ctx, org);
-        stop.abort(new Error("user interrupt"));
+        stop.abort(new StoppedBySignal("SIGINT"));
         await stopWait(ctx.signal);
       },
     };
@@ -928,9 +930,7 @@ describe("chaos harness on a fake connection", () => {
 
   it("waits for a stopped scene body to end before cleanup and records its late failure", async () => {
     const stop = new AbortController();
-    const reason = Object.assign(new Error("user interrupt"), {
-      code: "USER_STOPPED",
-    });
+    const reason = new StoppedBySignal("SIGINT");
     const bodyStarted = owner.signal();
     let bodyRunning;
     const late = {
@@ -979,7 +979,7 @@ describe("chaos harness on a fake connection", () => {
       refusedRuns: 0,
     });
     expect(scene.failures).toEqual([
-      { code: "USER_STOPPED" },
+      { code: "STOPPED_BY_SIGNAL" },
       { code: "SCENE_LATE_FAILURE" },
     ]);
     expect(bodyRunning).toBe(true);
@@ -987,9 +987,7 @@ describe("chaos harness on a fake connection", () => {
 
   it("waits for the steer sent across the kill when the scene stops and records its late failure", async () => {
     const stop = new AbortController();
-    const reason = Object.assign(new Error("user interrupt"), {
-      code: "USER_STOPPED",
-    });
+    const reason = new StoppedBySignal("SIGINT");
     let steerSeen = false;
     let steers = 0;
     const base = sceneById("g");
@@ -1025,7 +1023,7 @@ describe("chaos harness on a fake connection", () => {
     const [scene] = summary.scenes;
     expect(steerSeen).toBe(true);
     expect(scene.failures).toEqual([
-      { code: "USER_STOPPED" },
+      { code: "STOPPED_BY_SIGNAL" },
       { code: "STEER_LATE_FAILURE" },
     ]);
     expect(scene.outcome).toBe("not_run");
@@ -1220,16 +1218,23 @@ describe("chaos harness on a fake connection", () => {
       },
       around: (wait) => wait(),
     });
-    expect(scene.failures).toEqual([{ code: "Error" }]);
+    expect(scene.failures).toEqual([
+      {
+        code: "UNEXPECTED_STATUS",
+        detail: {
+          request: "message (steer)",
+          status: 422,
+          error: "invalid_input",
+        },
+      },
+    ]);
     expect(scene.observations?.steerAcrossKill ?? null).toBe(null);
     expect(scene.outcome).toBe("failed");
   });
 
   it("starts no database query after the scene stops", async () => {
     const stop = new AbortController();
-    const reason = Object.assign(new Error("user interrupt"), {
-      code: "USER_STOPPED",
-    });
+    const reason = new StoppedBySignal("SIGINT");
     const stopped = {
       id: "a",
       title: "멈춘 뒤 조회",
@@ -1248,7 +1253,7 @@ describe("chaos harness on a fake connection", () => {
       signal: stop.signal,
     });
     const [scene] = summary.scenes;
-    expect(scene.failures).toEqual([{ code: "USER_STOPPED" }]);
+    expect(scene.failures).toEqual([{ code: "STOPPED_BY_SIGNAL" }]);
     expect(scene.outcome).toBe("not_run");
   });
 
@@ -1359,7 +1364,7 @@ describe("chaos harness on a fake connection", () => {
       ],
     });
     expect(summary.scenes.map((s) => [s.outcome, s.code, s.what])).toEqual([
-      ["failed", "INVARIANT_BROKEN", "복구된 깨우기가 실행됨"],
+      ["failed", "PRODUCT_INVARIANT_BROKEN", "복구된 깨우기가 실행됨"],
     ]);
   });
 
