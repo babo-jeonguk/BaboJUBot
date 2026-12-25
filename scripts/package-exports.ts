@@ -53,6 +53,7 @@ export class EntriesUnresolved extends Error {
   }
 }
 
+/** 파일이 아닌 URL이면 던진다. */
 function answerOf(answer: unknown): EntryResolution | undefined {
   if (!answer || typeof answer !== "object") return undefined;
   if ("url" in answer && typeof answer.url === "string")
@@ -79,7 +80,12 @@ export function readAnswers(
   if (!Array.isArray(answers) || answers.length !== entries.length)
     throw unreadable();
   return answers.map((answer: unknown) => {
-    const resolution = answerOf(answer);
+    let resolution: EntryResolution | undefined;
+    try {
+      resolution = answerOf(answer);
+    } catch (error) {
+      throw unreadable({ cause: error });
+    }
     if (!resolution) throw unreadable();
     return resolution;
   });

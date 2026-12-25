@@ -29,6 +29,7 @@ ownedTest(
     const folder = path.join(made, "missing");
     const refused = refusalOf(() => resolvePackageEntries(folder, "x", ["."]));
     assert.equal(refused.name, "EntriesUnresolved");
+    assert.equal(refused.code, "RESOLVER_FAILED");
     assert.equal(refused.detail.code, "RESOLVER_FAILED");
     const { cause } = refused;
     assert.ok(cause instanceof Error && "code" in cause);
@@ -49,15 +50,24 @@ test("refuses an answer that is not one resolution for each entry", () => {
       { code: "ANSWER_UNREADABLE", name: "x", stdout },
       what
     );
+    assert.equal(refused.code, "ANSWER_UNREADABLE", what);
     assert.equal(refused.cause, undefined, what);
   }
-  const broken = refusalOf(() => readAnswers("x", ["."], "not json"));
-  assert.deepEqual(broken.detail, {
-    code: "ANSWER_UNREADABLE",
-    name: "x",
-    stdout: "not json",
-  });
-  assert.ok(broken.cause instanceof SyntaxError);
+  const unread = {
+    "not json": SyntaxError,
+    '[{"url":"node:fs"}]': TypeError,
+    '[{"url":"no url"}]': TypeError,
+  };
+  for (const [stdout, cause] of Object.entries(unread)) {
+    const refused = refusalOf(() => readAnswers("x", ["."], stdout));
+    assert.equal(refused.code, "ANSWER_UNREADABLE", stdout);
+    assert.deepEqual(
+      refused.detail,
+      { code: "ANSWER_UNREADABLE", name: "x", stdout },
+      stdout
+    );
+    assert.ok(refused.cause instanceof cause, stdout);
+  }
 });
 
 test("reads a resolved and a refused entry", () => {
