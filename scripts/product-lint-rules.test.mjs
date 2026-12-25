@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { ESLint } from "eslint";
 import { launchMessages, restrictedSyntax } from "../eslint.config.js";
+import { accessShapes } from "./lint-access-shapes.mjs";
 import {
   diagnostic,
   lintIdentifiers,
@@ -1584,5 +1586,52 @@ test("a switch over a union in tests and scripts handles every member", async ()
         ),
       ],
       place
+    );
+});
+
+const bareErrorRules = ["product/no-bare-error"];
+const bareError = diagnostic("product/no-bare-error", "bare");
+
+test("product code makes no built-in error itself, whatever name it reaches it by", async () => {
+  const wrong = [];
+  const check = async (code, place, expected, what) => {
+    const found = await idsOf(code, place, bareErrorRules);
+    if (!isDeepStrictEqual(found, expected))
+      wrong.push(`${place}: ${what} (${JSON.stringify(found)})`);
+  };
+  for (const name of ["Error", "TypeError", "RangeError", "DOMException"])
+    for (const use of [
+      (made) => `throw new ${made}("x");\n`,
+      (made) => `throw ${made}("x");\n`,
+      (made) => `Object.assign(new ${made}("x"), { code: "X" });\n`,
+    ])
+      for (const { shape, code, same } of accessShapes({
+        value: { global: name, path: [] },
+        use,
+      }))
+        await check(
+          code,
+          "packages/db/src/approvals.ts",
+          same ? [bareError] : [],
+          `${name} ${shape}`
+        );
+  for (const place of productPlaces)
+    await check(`throw new Error("x");\n`, place, [bareError], "a bare error");
+  for (const place of testPlaces)
+    await check(`throw new Error("x");\n`, place, [], "a bare error in a test");
+  assert.deepEqual(wrong, []);
+});
+
+test("product code may define failures of its own and gather them", async () => {
+  const kept = {
+    "a class of its own": `export class Gone extends Error {\n  override readonly name = "Gone";\n  readonly code = "GONE";\n  constructor() {\n    super("gone");\n  }\n}\nthrow new Gone();\n`,
+    "gathering failures": `throw new AggregateError([], "x");\n`,
+    "asking what a failure is": `export const known = (error: unknown) => error instanceof TypeError;\n`,
+  };
+  for (const [what, code] of Object.entries(kept))
+    assert.deepEqual(
+      await idsOf(code, "packages/db/src/approvals.ts", bareErrorRules),
+      [],
+      what
     );
 });

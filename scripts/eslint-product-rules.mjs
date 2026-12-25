@@ -838,6 +838,34 @@ const noNumberSignal = {
   },
 };
 
+const builtInErrors = new Set(
+  ["Error", "TypeError", "RangeError", "DOMException"].map(
+    (name) => `global:${name}`
+  )
+);
+
+/** `extends Error`와 `super()`, 실패를 모으는 `AggregateError`는 만드는 것으로 세지 않는다. */
+const noBareError = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description: "tell failures apart by a class and a code, not by text",
+    },
+    schema: [],
+    messages: {
+      bare: "제품 코드가 내장 오류를 바로 만듭니다. 받는 쪽과 로그·시험이 글로만 구별하게 됩니다. 이름(`name`)과 `code`를 가진 실패 class로 던지세요: 그 파일이나 패키지에 뜻이 맞는 class가 있으면 거기에 code를 더하고, 일어날 수 없는 자리와 잘못 부른 것은 invariantBroken·unreachable(@babojubot/contracts/failure)로 보냅니다. 원래 오류는 `cause`로 남깁니다.",
+    },
+  },
+  create(context) {
+    const check = (node) => {
+      if (builtInErrors.has(originName(context.sourceCode, node.callee) ?? ""))
+        context.report({ node, messageId: "bare" });
+    };
+    return { NewExpression: check, CallExpression: check };
+  },
+};
+
 const crossSpawn = "cross-spawn";
 const launchAlternatives =
   "오래 도는 자식은 공용 실행으로 띄우세요: launchTree(@babojubot/process, 그 패키지 안은 launch.ts)가 띄우면서 그 트리를 끄는 stop()을 함께 돌려줍니다(Linux·macOS는 프로세스 그룹과 표식, Windows는 묶음). 끝까지 돌릴 짧은 명령은 runTree가 상한·취소에서 트리를 끄고 확인합니다. 결과를 기다려도 되는 짧은 명령은 timeout을 둔 동기 실행(execFileSync·spawnSync)을 씁니다. 트리를 끄면 안 되는 실행(그 자체가 데몬을 띄움)만 eslint.config.js의 launchOwners에 이유와 함께 올립니다.";
@@ -3271,6 +3299,7 @@ export default {
     "package-entry-only": packageEntryOnly,
     "no-failure-collecting": noFailureCollecting,
     "no-number-signal": noNumberSignal,
+    "no-bare-error": noBareError,
     "no-check-then-reopen": noCheckThenReopen,
     "no-own-untrusted-open": noOwnUntrustedOpen,
     "nul-free-file-shape": nulFreeFileShape,

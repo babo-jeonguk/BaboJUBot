@@ -670,6 +670,12 @@ export default defineConfig([
     },
   },
   {
+    files: productFiles,
+    ignores: testFiles,
+    plugins: { product: productRules },
+    rules: { "product/no-bare-error": "error" },
+  },
+  {
     // 확인한 대상 그대로 여는 방식은 @babojubot/files가 정하는 곳이라 범위에서 뺀다.
     files: productFiles,
     ignores: [...testFiles, "packages/files/src/**"],
