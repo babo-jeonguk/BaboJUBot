@@ -28,16 +28,16 @@ declare module "./within-support.ts" {
   interface StageCodes {
     /** 수동 시계에 기다리던 타이머가 걸리기까지. */
     TEST_SUPPORT_SCHEDULED: Record<string, never>;
-    /** 권한 비트가 막는지 재기까지. */
-    TEST_SUPPORT_MODE: Record<string, never>;
   }
 }
 
-/** 권한을 재는 확인 하나에 넣는 결함: 권한을 빼지 못하는 자리(`modes`), 다른 까닭으로 실패하는 읽기·쓰기(`opens`). */
+/** 권한을 재는 확인 하나에 넣는 결함: 막지 않는 권한(`modes`), 다른 까닭으로 실패하는 읽기·쓰기(`uses`)와 지우기(`removes`). */
 const modeCalls = callArming<{
   modes?: "ignored";
-  opens?: string;
-  failed: string[];
+  uses?: string;
+  removes?: string;
+  /** 그 확인이 만든 파일. */
+  made: string[];
 }>();
 // 파일 링크 만들기와 지우기를 대신한다(모듈 경계 대역). 실제 링크는 만들지 않아 권한 없는 Windows에서도 같은 결과다. 받은 인수를 남겨
 // 무엇을 만들고 지웠는지 본다. 실제 링크 만들기는 `fileLinks`를 쓰는 링크 시험(CI는 필수)이 본다.
@@ -56,6 +56,8 @@ vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const failure = (code: string) =>
     Object.assign(new Error(`${code}: refused`), { code });
+  // 모듈을 불러오는 동안에도 불리므로, 권한 확인이 만든 파일일 때만 결함을 찾는다.
+  const measures = (file: unknown) => String(file).includes("babojubot-mode-");
   const symlinkSync = ((...args: unknown[]) => {
     linking.made.push(args);
     const fault = linkCalls.current();
@@ -65,6 +67,13 @@ vi.mock("node:fs", async (importOriginal) => {
     }
   }) as typeof real.symlinkSync;
   const unlinkSync = ((...args: unknown[]) => {
+    const mode = measures(args[0]) ? modeCalls.current() : undefined;
+    if (mode !== undefined) {
+      real.unlinkSync(String(args[0]));
+      // 시험이 파일을 남기지 않도록 지운 뒤에 실패로 답한다.
+      if (mode.removes !== undefined) throw failure(mode.removes);
+      return;
+    }
     linking.removed.push(args);
     const fault = linkCalls.current();
     if (fault?.failRemove) {
@@ -72,31 +81,28 @@ vi.mock("node:fs", async (importOriginal) => {
       throw failure(fault.failRemove);
     }
   }) as typeof real.unlinkSync;
-  const doubles = { symlinkSync, unlinkSync };
-  return { ...real, ...doubles, default: { ...real, ...doubles } };
-});
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:fs/promises")>();
-  const failing = (code: string) =>
-    Promise.reject(Object.assign(new Error(`${code}: refused`), { code }));
-  const chmod: typeof real.chmod = async (...args) => {
-    const fault = modeCalls.current();
-    if (fault?.modes === undefined) return real.chmod(...args);
-    fault.failed.push(String(args[0]));
+  const openSync: typeof real.openSync = (file, flags, mode) => {
+    const fault = measures(file) ? modeCalls.current() : undefined;
+    fault?.made.push(String(file));
+    return real.openSync(file, flags, fault?.modes ? 0o600 : mode);
   };
-  const appendFile: typeof real.appendFile = (...args) => {
-    const fault = modeCalls.current();
-    if (fault?.opens === undefined) return real.appendFile(...args);
-    fault.failed.push(String(args[0]));
-    return failing(fault.opens);
+  const appendFileSync: typeof real.appendFileSync = (...args) => {
+    const fault = measures(args[0]) ? modeCalls.current() : undefined;
+    if (fault?.uses !== undefined) throw failure(fault.uses);
+    real.appendFileSync(...args);
   };
-  const readFile = ((...args: Parameters<typeof real.readFile>) => {
-    const fault = modeCalls.current();
-    if (fault?.opens === undefined) return real.readFile(...args);
-    fault.failed.push(String(args[0]));
-    return failing(fault.opens);
-  }) as typeof real.readFile;
-  const doubles = { chmod, appendFile, readFile };
+  const readFileSync = ((...args: Parameters<typeof real.readFileSync>) => {
+    const fault = measures(args[0]) ? modeCalls.current() : undefined;
+    if (fault?.uses !== undefined) throw failure(fault.uses);
+    return real.readFileSync(...args);
+  }) as typeof real.readFileSync;
+  const doubles = {
+    symlinkSync,
+    unlinkSync,
+    openSync,
+    appendFileSync,
+    readFileSync,
+  };
   return { ...real, ...doubles, default: { ...real, ...doubles } };
 });
 beforeEach(() => {
@@ -352,43 +358,67 @@ describe.each([
   { need: "unwritable-by-mode", probe: unwritableByMode },
   { need: "unreadable-by-mode", probe: unreadableByMode },
 ] as const)("measuring $need", ({ need, probe }) => {
-  const optional = () => vi.stubEnv("BABOJUBOT_REQUIRE_PERMISSION_DENIAL", "");
+  type Fault = Omit<Parameters<typeof modeCalls.run>[0], "made">;
+  /** 두 가지를 모두 재는 OS로 잰다. 결함이 정한 결과라 실제 OS와 상관없다. */
+  const measured = (fault: Fault) => {
+    vi.stubEnv("BABOJUBOT_REQUIRE_PERMISSION_DENIAL", "");
+    const made: string[] = [];
+    const look = () =>
+      modeCalls.run(
+        { ...fault, made },
+        () => probe({ system: "linux" }),
+        owner
+      );
+    return { made, look };
+  };
+  const left = (made: string[]) => made.map((file) => entryState(file));
 
   // 권한 비트를 넘는 것은 사용자 번호가 아니라 capability다. 번호가 아니라 해 본 결과로 답한다.
-  it("answers absent where taking the permission away stops nothing", async () => {
-    optional();
-    const fault = { modes: "ignored" as const, failed: [] as string[] };
-    expect(
-      await owner.within(
-        owner.acquire(
-          () => modeCalls.run(fault, () => probe(), owner),
-          "ends by itself",
-          "the permission check"
-        ),
-        "TEST_SUPPORT_MODE"
-      )
-    ).toEqual({
-      absent: { need, system: testSystem(), detail: expect.any(String) },
+  it("answers absent where the mode stops nothing", () => {
+    const { made, look } = measured({ modes: "ignored" });
+    expect(look()).toEqual({
+      absent: { need, system: "linux", detail: expect.any(String) },
     });
-    expect(fault.failed).not.toEqual([]);
+    expect(left(made)).toEqual(["absent"]);
   });
 
-  it("throws another failure as it is, and leaves no folder", async () => {
-    optional();
-    const fault = { opens: "EIO", failed: [] as string[] };
-    expect(
-      await owner.rejection(
-        owner.acquire(
-          () => modeCalls.run(fault, () => probe(), owner),
-          "ends by itself",
-          "the permission check"
-        ),
-        "TEST_SUPPORT_MODE"
-      )
-    ).toMatchObject({ code: "EIO" });
-    expect(fault.failed).toHaveLength(1);
-    expect(entryState(path.dirname(fault.failed[0]!))).toBe("absent");
+  it("throws another failure as it is, and leaves no file", () => {
+    const { made, look } = measured({ uses: "EIO" });
+    expect(look).toThrow(expect.objectContaining({ code: "EIO" }));
+    expect(left(made)).toEqual(["absent"]);
   });
+
+  it("keeps both failures when the file cannot be removed either", () => {
+    const { look } = measured({ uses: "EIO", removes: "EBUSY" });
+    expect(look).toThrow(
+      expect.objectContaining({
+        errors: [
+          expect.objectContaining({ code: "EIO" }),
+          expect.objectContaining({ code: "EBUSY" }),
+        ],
+      })
+    );
+  });
+
+  it("does not answer when only the removal failed", () => {
+    const { look } = measured({ removes: "EBUSY" });
+    expect(look).toThrow(expect.objectContaining({ code: "EBUSY" }));
+  });
+});
+
+it("does not measure reading where the table says modes never stop it", () => {
+  vi.stubEnv("BABOJUBOT_REQUIRE_PERMISSION_DENIAL", "");
+  const fault = { uses: "EIO", made: [] as string[] };
+  expect(
+    modeCalls.run(fault, () => unreadableByMode({ system: "windows" }), owner)
+  ).toEqual({
+    absent: {
+      need: "unreadable-by-mode",
+      system: "windows",
+      detail: expect.any(String),
+    },
+  });
+  expect(fault.made).toEqual([]);
 });
 
 describe("probeEnvironment on a system that never has it", () => {

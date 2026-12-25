@@ -86,7 +86,6 @@ vi.mock("./regular-file.ts", async (importOriginal) => {
 // 한 조직이 써 둔 설정을 다른 조직의 프로그램이 읽어 그 조직의 실행 시도 토큰을 내보내지 못하게 조직마다 제품 폴더를 따로 쓴다.
 
 const folders = testFolders({ tier: "process" });
-const writesDenied = await unwritableByMode();
 const relayHub = sharedRelayHub(folders);
 const providers = providerOwnership(folders);
 const claudeLimits = claudeCallLimits;
@@ -913,7 +912,7 @@ describe("Antigravity", () => {
 
   it(
     "is not ready when the connection's login cannot be rewritten",
-    needs(writesDenied),
+    needs(unwritableByMode()),
     async () => {
       const env = await setup();
       const connection = path.join(env.root, "providers/antigravity");

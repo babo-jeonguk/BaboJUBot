@@ -14,7 +14,7 @@ type ProbedDefinition = Definition & {
   variable: `BABOJUBOT_REQUIRE_${string}`;
 };
 
-/** 운영체제의 동작. 없는 OS마다 실제로 해 보는 시험이 표와 견준다(test-needs.test.ts). */
+/** 운영체제의 동작. 없는 OS마다 실제로 해 보는 시험이 표와 견준다(test-needs-support.test.ts). */
 const osBehaviours = {
   "file-path-socket": {
     what: "파일 경로로 듣는 소켓",
@@ -111,7 +111,7 @@ const probed = {
     variable: "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
   },
   "unreadable-by-mode": {
-    what: "권한 비트로 읽기와 폴더 안 바꾸기를 막는 것",
+    what: "권한 비트로 파일 읽기를 막는 것",
     missingOn: ["windows"],
     variable: "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
   },

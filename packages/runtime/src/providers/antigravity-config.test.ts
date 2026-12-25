@@ -89,7 +89,6 @@ const stoppedBySignal = () => ({
   excess: { stdout: false, stderr: false },
 });
 const folders = testFolders({ tier: "process" });
-const readsDenied = await unreadableByMode();
 beforeEach(() => {
   folders.restore(() => {
     tree = undefined;
@@ -681,7 +680,7 @@ it("keeps the confirmation failure and the unexpected put-back failure apart", a
 // root는 권한을 무시하고, Windows는 chmod가 읽기 전용 표시만 바꿔 스크립트가 죽지 않으므로 건너뛴다.
 it(
   "keeps the reasons the cleanup script gave before it died, with how it ended",
-  needs(readsDenied),
+  needs(unreadableByMode()),
   async () => {
     const { cwd, agents, config } = await workspace();
     const temporary = path.join(agents, ".babojubot-left.tmp");

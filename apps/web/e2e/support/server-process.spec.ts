@@ -362,7 +362,7 @@ test("a Postgres whose state cannot be asked is not taken as ended and keeps the
 test("a server that ends before it is ready and whose folder cannot be removed reports both failures", async ({
   owner,
 }) => {
-  requires(await unreadableByMode());
+  requires(unreadableByMode());
   const fake = await misbehaving(owner, "exit-before-ready-undeletable");
   const { failure, cleanup, folder } = await fake.failedStart();
   expect(failure).toBeFailureOf(ServerProcessFailure, endedBeforeStart);

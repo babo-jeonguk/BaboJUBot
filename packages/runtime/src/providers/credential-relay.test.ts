@@ -80,7 +80,6 @@ declare module "@babojubot/process/test-support" {
 }
 // 연결 실패 무장은 이 파일의 시험 자원 소유자가 맡아, 시험마다 그 정리의 첫 동기 단계에서 끝낸다.
 const owner = testFolders({ tier: "quick" });
-const readsDenied = await unreadableByMode();
 
 type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders };
 async function listen(handler: http.RequestListener) {
@@ -1798,7 +1797,7 @@ describe("login residue in an organization's product folder", () => {
   // 폴더 권한으로 읽기를 막는다. root는 권한을 넘고, Windows는 POSIX 권한 비트로 읽기를 막지 않는다.
   it(
     "reports a path it cannot read as unverified, and leaves why",
-    needs(readsDenied),
+    needs(unreadableByMode()),
     async () => {
       const warned = ownedSpy(owner, () =>
         vi.spyOn(console, "warn")

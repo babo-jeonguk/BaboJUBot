@@ -1,19 +1,21 @@
 // node:net·node:http는 값으로 불러오지 않는다(runtime `connect-failure-support.ts` 머리의 대역 경로 제약).
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { symlinkSync, unlinkSync } from "node:fs";
 import {
-  appendFile,
-  chmod,
-  mkdir,
-  mkdtemp,
-  readFile,
-  writeFile,
-} from "node:fs/promises";
+  appendFileSync,
+  closeSync,
+  openSync,
+  readFileSync,
+  symlinkSync,
+  unlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { attemptAll, hasErrorCode } from "@babojubot/contracts";
-import { removeFolder } from "./remove-folder.ts";
+import {
+  combinedFailure,
+  hasErrorCode,
+  orIfMissing,
+} from "@babojubot/contracts";
 import {
   missingOn,
   probedNeed,
@@ -210,84 +212,56 @@ export function commandFailure(
   return `${line}, 종료 코드 ${result.status}, stderr: ${seen.stderr || "(없음)"}`;
 }
 
-/** 권한을 뺀 자리에 그 일을 해 본다. 거절되면 막히는 것이고 되면 막히지 않는 것이다. 다른 실패는 재지 못한 것이라 그대로 나간다. */
-async function stoppedByMode(
-  at: string,
-  mode: number,
-  work: () => Promise<unknown>
-): Promise<boolean> {
-  let stopped = false;
-  await attemptAll(
-    [
-      async () => {
-        await chmod(at, mode);
-        try {
-          await work();
-        } catch (error) {
-          if (!hasErrorCode("EACCES", "EPERM")(error)) throw error;
-          stopped = true;
-        }
+/** `mode`로 만든 파일에 그 일을 해 본다. 거절되면 막히는 것이다. 다른 실패는 재지 못한 것이라 파일을 치운 뒤 그대로 나간다. */
+function stoppedByMode(mode: number, work: (file: string) => void): boolean {
+  const file = path.join(tmpdir(), `babojubot-mode-${randomUUID()}`);
+  const opened = openSync(file, "wx", mode);
+  let stopped: boolean;
+  try {
+    closeSync(opened);
+    stopped = orIfMissing(
+      () => {
+        work(file);
+        return false;
       },
-      () => chmod(at, 0o700),
-    ],
-    "the permission check failed"
-  );
+      hasErrorCode("EACCES", "EPERM"),
+      true
+    );
+  } catch (failure) {
+    try {
+      unlinkSync(file);
+    } catch (left) {
+      throw combinedFailure([failure, left], "the permission check failed");
+    }
+    throw failure;
+  }
+  unlinkSync(file);
   return stopped;
 }
 
-/** 파일 하나가 든 임시 폴더에서 재고 그 자리에서 치운다. 시험 파일을 읽는 때 재므로 소유자가 없다. */
-async function inModeFolder<T>(
-  look: (folder: string, file: string) => Promise<T>
-): Promise<T> {
-  const folder = await mkdtemp(path.join(tmpdir(), "babojubot-mode-"));
-  let seen: { value: T } | undefined;
-  await attemptAll(
-    [
-      async () => {
-        const file = path.join(folder, "file");
-        await writeFile(file, "x");
-        seen = { value: await look(folder, file) };
-      },
-      () => removeFolder(folder),
-    ],
-    "the permission check failed"
-  );
-  return seen!.value;
-}
+type MeasuredOn = { system?: TestSystem };
 
 /** 쓰기 권한을 뺀 파일에 쓰지 못하는가. Windows의 읽기 전용 표시도 쓰기를 막는다. */
-export async function unwritableByMode(): Promise<Probed<true>> {
-  const stopped = await inModeFolder((_folder, file) =>
-    stoppedByMode(file, 0o400, () => appendFile(file, "y"))
-  );
-  return probeEnvironment<true>({
+export const unwritableByMode = (on: MeasuredOn = {}) =>
+  probeEnvironment({
+    ...on,
     need: "unwritable-by-mode",
     probe: () =>
-      stopped
-        ? { value: true }
+      stoppedByMode(0o400, (file) => appendFileSync(file, "x"))
+        ? { value: true as const }
         : { missing: "쓰기 권한을 뺀 파일에도 쓸 수 있다" },
   });
-}
 
-/** 권한 비트로 읽기와 폴더 안 바꾸기를 막을 수 있는가. */
-export async function unreadableByMode(): Promise<Probed<true>> {
-  const stopped = await inModeFolder(async (folder, file) => ({
-    read: await stoppedByMode(file, 0o000, () => readFile(file)),
-    change: await stoppedByMode(folder, 0o500, () =>
-      mkdir(path.join(folder, "added"))
-    ),
-  }));
-  return probeEnvironment<true>({
+/** 권한 비트로 파일 읽기를 막을 수 있는가. */
+export const unreadableByMode = (on: MeasuredOn = {}) =>
+  probeEnvironment({
+    ...on,
     need: "unreadable-by-mode",
-    probe: () => {
-      if (!stopped.read)
-        return { missing: "읽기 권한을 뺀 파일도 읽을 수 있다" };
-      return stopped.change
-        ? { value: true }
-        : { missing: "쓰기 권한을 뺀 폴더도 바꿀 수 있다" };
-    },
+    probe: () =>
+      stoppedByMode(0o000, (file) => readFileSync(file))
+        ? { value: true as const }
+        : { missing: "읽기 권한을 뺀 파일도 읽을 수 있다" },
   });
-}
 
 /** Windows는 링크 만들기 권한(관리자·개발자 모드)이 없으면 EPERM이다. 폴더 링크(junction)는 권한 없이 만들어 이 확인이 필요 없다. */
 export const fileLinks = ({ say }: { say?: (line: string) => void } = {}) =>

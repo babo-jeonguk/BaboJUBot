@@ -29,7 +29,6 @@ declare module "@babojubot/process/test-support" {
 }
 
 const owner = testFolders({ tier: "process" });
-const readsDenied = await unreadableByMode();
 
 // 조직 폴더는 자기 조직 ID를 안다. 경로 이름만으로는 다른 조직의 폴더를 구별할 수 없기 때문이다.
 async function server() {
@@ -238,7 +237,7 @@ it("names the mark when the file system stops it being read", async () => {
 // root는 권한을 넘어 쓰고, Windows는 POSIX 권한 비트로 쓰기를 막지 않는다. CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로 필수로 정한다.
 it(
   "names the mark when the file system stops it being written",
-  needs(readsDenied),
+  needs(unreadableByMode()),
   async () => {
     const { agents, say, folder, marker, latestRun, t } = await server();
     const org = await owner.step("IDENTITY_PREPARE", async () => {
