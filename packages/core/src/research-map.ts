@@ -231,6 +231,7 @@ export function planDiscard(
 }
 
 export class RestoreWithoutStatus extends Error {
+  override readonly name = "RestoreWithoutStatus";
   readonly nodeId: string;
   constructor(nodeId: string) {
     super(`discarded research node ${nodeId} has no status before discard`);

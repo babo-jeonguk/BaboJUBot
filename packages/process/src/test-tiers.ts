@@ -73,6 +73,7 @@ const unjudgedMessages = {
  * 식 하나로 셀 수 없는 step. 스위트 범위 소유자가 없는 Playwright 스위트의 정리 몫은 아직 정하지 않아 그 step도 셈하지 않는다.
  */
 export class UnjudgedStep extends Error {
+  override readonly name = "UnjudgedStep";
   readonly code: keyof typeof unjudgedMessages;
   readonly runners: readonly SuiteStep["runner"][];
   constructor(
@@ -80,7 +81,6 @@ export class UnjudgedStep extends Error {
     runners: readonly SuiteStep["runner"][]
   ) {
     super(unjudgedMessages[code](runners));
-    this.name = "UnjudgedStep";
     this.code = code;
     this.runners = runners;
   }

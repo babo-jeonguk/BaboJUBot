@@ -119,8 +119,9 @@ export function launchTree(options: TreeLaunch): LaunchedTree {
   }
 }
 
-/** 트리가 끝났는데 출력이 닫히지 않았다(트리 밖의 누군가가 쥠). 이름은 `TimeoutFailure` 그대로 두어 소비자가 남기는 글이 바뀌지 않는다. */
+/** 트리가 끝났는데 출력이 닫히지 않았다(트리 밖의 누군가가 쥠). */
 export class OutputOpenAfterEnd extends TimeoutFailure {
+  override readonly name = "OutputOpenAfterEnd";
   constructor(ms: number) {
     super("the output did not close after the tree ended", ms);
   }

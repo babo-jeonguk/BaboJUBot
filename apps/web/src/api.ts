@@ -158,6 +158,7 @@ export const notFoundIsFinal = (count: number, error: Error) =>
   !(error instanceof ApiError && error.status === 404) && count < 3;
 
 export class ApiError extends Error {
+  override readonly name = "ApiError";
   readonly status: number;
   readonly code: string | undefined;
   constructor(status: number, code?: string) {

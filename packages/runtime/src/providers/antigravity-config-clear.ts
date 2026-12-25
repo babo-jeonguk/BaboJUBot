@@ -60,6 +60,7 @@ async function owned(
 
 /** `removeConfirmed`는 되돌린 뒤 이 오류를 `ConfirmFailed`의 `cause`로 던진다. */
 class Unconfirmed extends Error {
+  override readonly name = "Unconfirmed";
   readonly reason: "changed" | "not_regular";
   constructor(reason: "changed" | "not_regular") {
     super(`the moved file could not be confirmed (${reason})`);

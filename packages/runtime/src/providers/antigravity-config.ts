@@ -44,6 +44,7 @@ const isReasonName = (value: unknown): value is ScriptCleanupReason =>
   typeof value === "string" && reasonNames.has(value);
 
 export class ConfigNotCleared extends Error {
+  override readonly name = "ConfigNotCleared";
   readonly reasons: CleanupReason[];
   constructor(reasons: CleanupReason[]) {
     super("configuration not cleared");

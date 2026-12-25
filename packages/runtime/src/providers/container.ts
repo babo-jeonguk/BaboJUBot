@@ -128,6 +128,7 @@ export type ContainerRefusalCode =
   | "cwd_outside";
 
 export class ContainerRefusal extends Error {
+  override readonly name = "ContainerRefusal";
   readonly code: ContainerRefusalCode;
   constructor(code: ContainerRefusalCode, options?: ErrorOptions) {
     super(
@@ -713,6 +714,7 @@ const leaseMessages: Record<ContainerLeaseDetail["code"], string> = {
 };
 
 export class ContainerLeaseFailure extends Error {
+  override readonly name = "ContainerLeaseFailure";
   readonly code: ContainerLeaseDetail["code"];
   readonly detail: ContainerLeaseDetail;
   constructor(detail: ContainerLeaseDetail, options?: ErrorOptions) {
@@ -720,7 +722,6 @@ export class ContainerLeaseFailure extends Error {
       `the container ${detail.container}: ${leaseMessages[detail.code]}`,
       options
     );
-    this.name = "ContainerLeaseFailure";
     this.code = detail.code;
     this.detail = detail;
   }

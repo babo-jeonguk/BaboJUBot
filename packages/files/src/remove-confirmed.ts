@@ -13,6 +13,7 @@ export type Removal = "removed" | "missing" | "restored" | Kept;
 
 /** `code`를 두어, 코드만 남기는 기록도 감싼 오류의 이름이 아니라 원래 원인을 남긴다. */
 export class ConfirmFailed extends Error {
+  override readonly name = "ConfirmFailed";
   readonly kept: "restored" | Kept;
   readonly code: string;
   constructor(cause: unknown, kept: "restored" | Kept) {

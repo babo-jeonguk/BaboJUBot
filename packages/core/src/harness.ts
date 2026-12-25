@@ -90,6 +90,7 @@ const skillFrontmatterMessages: Record<SkillFrontmatterProblem, string> = {
 };
 
 export class SkillFrontmatterRefused extends Error {
+  override readonly name = "SkillFrontmatterRefused";
   readonly code: SkillFrontmatterProblem;
   constructor(code: SkillFrontmatterProblem) {
     super(skillFrontmatterMessages[code]);

@@ -155,6 +155,7 @@ function failedExecution(error: unknown): RunResult {
   );
 }
 class HttpFailure extends Error {
+  override readonly name = "HttpFailure";
   readonly status: number;
   readonly code: string;
   readonly activating: boolean;
@@ -171,6 +172,7 @@ class HttpFailure extends Error {
 }
 /** 무엇의 답이었는지만 담고, 본문은 담지 않는다. */
 class UnreadableAnswer extends Error {
+  override readonly name = "UnreadableAnswer";
   readonly code = "unreadable_answer";
   constructor(what: string) {
     super(`OpenCode answered ${what} in a shape the product does not know`);
@@ -178,6 +180,7 @@ class UnreadableAnswer extends Error {
 }
 /** `plugins`는 첫 plugin 활성화 회차가 끝나지 않음, `models`는 활성화 뒤에도 모델 목록이 빔, `model`은 목록에 지정한 모델이 없음이다. */
 class CatalogNotSettled extends Error {
+  override readonly name = "CatalogNotSettled";
   readonly code: string;
   readonly stage: "plugins" | "models" | "model";
   readonly model: string;
@@ -193,12 +196,14 @@ class CatalogNotSettled extends Error {
   }
 }
 class RequestTimedOut extends Error {
+  override readonly name = "RequestTimedOut";
   readonly code = "request_timed_out";
   constructor(route: string) {
     super(`OpenCode did not answer ${route} in time`);
   }
 }
 class ConnectionLost extends Error {
+  override readonly name = "ConnectionLost";
   readonly code = "connection_lost";
   constructor(route: string, cause: unknown) {
     super(`The connection to OpenCode was lost during ${route}`, { cause });
@@ -215,6 +220,7 @@ async function parsedBody(response: Response, route: string) {
   return orIfUnreadable(() => JSON.parse(text) as unknown, undefined);
 }
 class ServerStartFailed extends Error {
+  override readonly name = "ServerStartFailed";
   readonly code: string;
   constructor(kind: "closed" | "timeout" | "relay") {
     super(`The OpenCode server did not start (${kind})`);
@@ -222,6 +228,7 @@ class ServerStartFailed extends Error {
   }
 }
 class EventStreamEnded extends Error {
+  override readonly name = "EventStreamEnded";
   readonly code = "event_stream_ended";
   constructor(cause?: unknown) {
     super(

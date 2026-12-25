@@ -38,6 +38,7 @@ export class FolderAccessFailure extends Error {
 }
 
 export class FolderStepRefused extends Error {
+  override readonly name = "FolderStepRefused";
   readonly step: string;
   constructor(step: string) {
     super("a folder step must be one name");
