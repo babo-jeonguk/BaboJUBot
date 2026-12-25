@@ -100,7 +100,7 @@ function storedDestinations(
   diagnostic(
     "warn",
     "organizations.allow-list-unreadable",
-    "the stored allow list could not be read; nothing is allowed until it is saved again",
+    "the stored allow list could not be read; research destinations are refused until it is saved again",
     { fields: { organizationId }, cause: parsed.error }
   );
   return { destinations: [], unreadable: true };
