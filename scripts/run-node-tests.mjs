@@ -5,6 +5,7 @@ import { finished } from "node:stream/promises";
 import { run } from "node:test";
 import { spec } from "node:test/reporters";
 import { pathToFileURL } from "node:url";
+import { readSkipText } from "@babojubot/process/test-needs";
 import {
   runnerTestMs,
   suiteContextVariable,
@@ -177,10 +178,13 @@ export async function runNodeTests(suite) {
         : marked(data.skip)
           ? "skipped"
           : "passed";
+    const missingNeed = readSkipText(data.skip);
     resultsOf(fileOf(data)).push({
       title: data.name,
       fullName: [...open.slice(0, data.nesting), data.name].join(" > "),
       status,
+      // vitest 보고서와 같은 자리에 남겨 판정기가 한 가지로 읽는다.
+      ...(missingNeed === undefined ? {} : { meta: { missingNeed } }),
     });
   };
 

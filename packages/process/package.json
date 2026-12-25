@@ -15,6 +15,7 @@
     "./testing": "./src/testing.ts",
     "./test-support": "./src/test-support.ts",
     "./test-runner-adapter": "./src/runner-adapter-support.ts",
+    "./test-needs": "./src/test-needs-support.ts",
     "./owned-test": "./src/owned-test.ts",
     "./test-tiers": "./src/test-tiers-entry.ts",
     "./separate-cleanup": "./src/separate-cleanup-support.ts",

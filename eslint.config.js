@@ -237,6 +237,7 @@ const processEntries = {
     "@babojubot/process",
     "@babojubot/process/remove-folder",
     "@babojubot/process/test-cleanup",
+    "@babojubot/process/test-needs",
     "@babojubot/process/test-tiers",
   ],
   tests: [
@@ -246,6 +247,7 @@ const processEntries = {
     "@babojubot/process/lifelines",
     "@babojubot/process/testing",
     "@babojubot/process/test-support",
+    "@babojubot/process/test-needs",
     "@babojubot/process/launcher-setup",
     "@babojubot/process/call-arming",
     "@babojubot/process/fs-swap",

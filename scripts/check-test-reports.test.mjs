@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
+import { missingOn, testSystem } from "@babojubot/process/test-needs";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import {
   ReportCheckRefused,
@@ -1005,6 +1006,13 @@ ownedTest(
     const run = (name, ...files) => runIn(childEnv(dir), name, ...files);
     const written = (name) =>
       JSON.parse(readFileSync(path.join(dir, `${name}.json`), "utf8"));
+    const system = testSystem();
+    const missingNeed = {
+      need: missingOn("windows-job", system)
+        ? "windows-job"
+        : "posix-tree-cleanup",
+      system,
+    };
     const passing = await run("fixture-pass", "passes.test.mjs");
     assert.deepEqual(
       {
@@ -1025,6 +1033,7 @@ ownedTest(
               title: "skipped on purpose",
               fullName: "skipped on purpose",
               status: "skipped",
+              meta: { missingNeed },
             },
           ],
         },
@@ -1081,7 +1090,12 @@ ownedTest(
         {
           name: path.join(fixtures, "skips.test.mjs"),
           assertionResults: [
-            { title: "never runs", fullName: "never runs", status: "skipped" },
+            {
+              title: "never runs",
+              fullName: "never runs",
+              status: "skipped",
+              meta: { missingNeed },
+            },
           ],
         },
       ],
