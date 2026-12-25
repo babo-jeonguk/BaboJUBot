@@ -56,8 +56,8 @@ ownedTest(
       "open:end",
       "check clean start:open after another killed server",
       "close:handle",
-      "stop servers",
       "stop left Postgres",
+      "stop servers",
       "removeFolder",
     ]);
   }
@@ -139,8 +139,8 @@ ownedTest(
     assert.deepEqual(after(events, "close:handle"), [
       "stop requested",
       "check closed",
-      "stop servers",
       "stop left Postgres",
+      "stop servers",
       "removeFolder",
     ]);
   }
@@ -167,8 +167,8 @@ ownedTest(
     assert.deepEqual(events, [
       "serve:first start",
       "stop requested",
-      "stop servers",
       "stop left Postgres",
+      "stop servers",
       "removeFolder",
     ]);
   }
@@ -194,8 +194,8 @@ ownedTest(
     assert.equal(code, 1);
     assert.deepEqual(after(events, "serve:start after a killed server"), [
       "stop requested",
-      "stop servers",
       "stop left Postgres",
+      "stop servers",
       "removeFolder",
     ]);
     assertFailures(failures, [stepStopped("start after a killed server")]);
@@ -334,8 +334,8 @@ ownedTest(
       "check clean start:open after another killed server",
       "close:handle",
       "check closed",
-      "stop servers",
       "stop left Postgres",
+      "stop servers",
       "removeFolder",
     ]);
   }
@@ -364,8 +364,8 @@ ownedTest(
       "serve:start after a killed server",
       "check clean start:start after a killed server",
       "open:start",
-      "stop servers",
       "stop left Postgres",
+      "stop servers",
       "removeFolder",
     ]);
   }
@@ -389,8 +389,8 @@ ownedTest(
     assert.deepEqual(events, [
       "serve:first start",
       "check leftover",
-      "stop servers",
       "stop left Postgres",
+      "stop servers",
       "removeFolder",
     ]);
   }
@@ -416,8 +416,8 @@ ownedTest(
     assert.deepEqual(after(events, "open:end"), [
       "check clean start:open after another killed server",
       "close:handle",
-      "stop servers",
       "stop left Postgres",
+      "stop servers",
     ]);
     const [stepFailure, cleanupFailure, ...rest] = failures;
     assert.equal(stepFailure, notClean);

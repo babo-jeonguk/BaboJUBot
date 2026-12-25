@@ -23,7 +23,7 @@ import {
 } from "./server-output.ts";
 import {
   BootCheckFailure,
-  serverNotStarted,
+  serverStartFailed,
   type BootCheckResult,
   type StopReason,
 } from "./boot-check-output.ts";
@@ -256,7 +256,7 @@ export function serverCheck({
     ): unknown => {
       switch (failure.kind) {
         case "not-started":
-          return serverNotStarted(label, failure.start, output.tail());
+          return serverStartFailed(label, failure.start, output.tail());
         case "start-unreported":
           return new BootCheckFailure(
             {

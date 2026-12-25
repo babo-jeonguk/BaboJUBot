@@ -14,6 +14,7 @@ export type BootCheckFailureResult =
   | { code: "STEP_STOPPED"; step: string; stop: StopReason }
   | { code: "STOPPED"; stop: StopReason }
   | { code: "SERVER_NOT_STARTED"; step: string; start: StartFailure }
+  | { code: "SERVER_START_UNKNOWN"; step: string; start: StartFailure }
   | { code: "SERVER_START_UNREPORTED"; step: string; ms: number }
   | {
       code: "SERVER_EXITED_BEFORE_READY";
@@ -91,14 +92,19 @@ export function noteOf(failure: BootCheckFailure): string | undefined {
   return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
+const startCodes = {
+  "not-started": "SERVER_NOT_STARTED",
+  "start-unknown": "SERVER_START_UNKNOWN",
+} as const;
+
 // launch 결과에 error가 있으면 reason은 그 message라 글은 한 번만 찍는다.
-export function serverNotStarted(
+export function serverStartFailed(
   step: string,
   started: Exclude<TreeStart, { kind: "running" }>,
   tail: string
 ): BootCheckFailure {
   return new BootCheckFailure(
-    { code: "SERVER_NOT_STARTED", step, start: started.failure },
+    { code: startCodes[started.kind], step, start: started.failure },
     started.error !== undefined
       ? { cause: started.error, detail: tail }
       : { detail: `${started.reason}\n${tail}` }
@@ -139,6 +145,8 @@ function line(result: BootCheckResult): string {
       return stopText(result.stop);
     case "SERVER_NOT_STARTED":
       return `${result.step}: could not start the server`;
+    case "SERVER_START_UNKNOWN":
+      return `${result.step}: it is not known whether the server started`;
     case "SERVER_START_UNREPORTED":
       return `${result.step}: the server tree did not report its start within ${result.ms} ms`;
     case "SERVER_EXITED_BEFORE_READY":
