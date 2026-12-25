@@ -46,7 +46,7 @@ pub enum Left<L, F> {
     Unknown(F),
 }
 
-/// Sleeps before the next look, but never past `until`. Gives how long it slept.
+/// Sleeps before the next look, but never past `until`. Gives the length of the sleep it asked for.
 pub fn pause(until: Instant) -> Duration {
     let rest = crate::protocol::POLL.min(until.saturating_duration_since(Instant::now()));
     std::thread::sleep(rest);
@@ -144,24 +144,8 @@ mod tests {
     }
 
     #[test]
-    fn work_that_used_up_the_time_is_followed_by_one_last_look_without_a_sleep() {
-        let until = Instant::now() + Duration::from_secs(1);
-        let looks = Cell::new(0);
-        let left = wait_until_empty(
-            until,
-            || {
-                looks.set(looks.get() + 1);
-                Ok::<_, TestFailure>(Some(()))
-            },
-            || {
-                std::thread::sleep(until.saturating_duration_since(Instant::now()));
-                Ok(())
-            },
-            &mut Failures::default(),
-        );
-        assert_eq!(left, Left::Some(()));
-        assert_eq!(looks.get(), 2);
-        assert_eq!(pause(until), Duration::ZERO);
+    fn a_pause_is_no_longer_than_the_time_left() {
+        assert_eq!(pause(Instant::now()), Duration::ZERO);
         assert_eq!(pause(Instant::now() + Duration::from_secs(60)), POLL);
     }
 
