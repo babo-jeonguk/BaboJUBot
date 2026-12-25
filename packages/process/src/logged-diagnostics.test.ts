@@ -25,8 +25,23 @@ it("finds the diagnostics among the other lines a program printed", () => {
 });
 
 it.each([
+  "[a.b] it failed (two causes) (E1) (E2) {",
+  '[a.b] it failed {"broken":}',
+  "[a.b]",
+  "[a.b.c] it failed",
+])(
+  "refuses a printed line that starts like a diagnostic but is not one: %j",
+  (line) => {
+    expect(() => diagnosticsIn(["ready", line].join("\n"))).toThrow();
+  }
+);
+
+it.each([
   [["[a.b] it failed", new Error("x")]],
   [["[group] it failed"]],
+  [["[a.b.c] it failed"]],
+  [["[a.b] it failed\n[a.c] so did this"]],
+  [["[a.b] it failed\r[a.c] so did this"]],
   [["it failed"]],
   [[]],
 ])("refuses a log call that is not one diagnostic line: %j", (call) => {

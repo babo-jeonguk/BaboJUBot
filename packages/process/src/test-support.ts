@@ -290,7 +290,7 @@ export type LoggedDiagnostic = {
 
 function readDiagnostic(line: string): LoggedDiagnostic | undefined {
   const [, event, fields, cause] =
-    /^\[([^\s[\]]+\.[^\s[\]]+)\] [^{}]+?(?: (\{.*\}))?(?: \(([^()\s]+)\))?$/.exec(
+    /^\[([^\s[\].]+\.[^\s[\].]+)\] [^{}\r\n]+?(?: (\{.*\}))?(?: \(([^()\s]+)\))?$/.exec(
       line
     ) ?? [];
   if (event === undefined) return undefined;
@@ -321,6 +321,11 @@ export function loggedDiagnostics(
   });
 }
 
-/** 다른 프로그램의 출력에 든 진단. 진단 줄이 아닌 줄(준비 줄, 다른 프로그램의 글)은 건너뛴다. */
+/** 다른 프로그램의 출력에 든 진단. `[묶음.사건]`으로 시작하지 않는 줄(준비 줄, 다른 프로그램의 글)은 건너뛰고, 그렇게 시작하면서 진단 모양이 아닌 줄은 던진다. */
 export const diagnosticsIn = (output: string): LoggedDiagnostic[] =>
-  output.split(/\r?\n/).flatMap((line) => readDiagnostic(line) ?? []);
+  output.split(/\r?\n/).flatMap((line) => {
+    const read = readDiagnostic(line);
+    if (!read && /^\[[^\s[\]]+\.[^\s[\]]+\]/.test(line))
+      throw new Error(`a printed line is not one diagnostic line: ${line}`);
+    return read ?? [];
+  });
