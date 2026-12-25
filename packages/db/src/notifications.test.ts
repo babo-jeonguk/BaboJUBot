@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { fakeChannelMessageSchema, type NewEvent } from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
-import { testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { and, eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   claimNotifications,
   findRepliedNotification,
@@ -293,7 +293,7 @@ describe("notification outbox", () => {
         settleNotification(
           t.db,
           claim,
-          { kind: "failed", error: "늦은 실패" },
+          { kind: "failed", cause: new Error("늦은 실패") },
           later
         )
       )
@@ -349,7 +349,12 @@ describe("notification outbox", () => {
         settleNotification(
           t.db,
           claim!,
-          { kind: "failed", error: "채널 꺼짐" },
+          {
+            kind: "failed",
+            cause: Object.assign(new Error("채널 꺼짐"), {
+              code: "ECONNRESET",
+            }),
+          },
           now
         )
       )
@@ -359,7 +364,7 @@ describe("notification outbox", () => {
       attempts: 1,
       nextAttemptAt: new Date(now.getTime() + 1_000).toISOString(),
       sentAt: null,
-      lastError: "채널 꺼짐",
+      lastError: "ECONNRESET",
     });
     expect(
       await owner.step("DATABASE_QUERY", () =>
@@ -412,6 +417,9 @@ describe("notification content", () => {
     expect(broken!.sourceId).toBe(brokenSourceId);
     const { messageId } = await org.leadMessage("정상 보고");
     const now = new Date();
+    const warned = ownedSpy(owner, () =>
+      vi.spyOn(console, "warn").mockImplementation(() => {})
+    );
 
     const claimed = await owner.step("DATABASE_QUERY", () =>
       claimNotifications(t.db, {
@@ -424,19 +432,22 @@ describe("notification content", () => {
     const entry = (await outboxOf(org.organizationId)).find(
       (e) => e.id === broken!.id
     )!;
+    expect(warned.mock.calls).toEqual([
+      [expect.stringContaining("(NOTIFICATION_SOURCE_MISSING)")],
+    ]);
     // 채널에 넘기지 못했어도 전송 시도 하나로 센다(contracts `attempts`).
     expect({
       status: entry.delivery.status,
       attempts: entry.delivery.attempts,
       nextAttemptAt: entry.delivery.nextAttemptAt,
       sentAt: entry.delivery.sentAt,
-      lastErrorRecorded: entry.delivery.lastError !== null,
+      lastError: entry.delivery.lastError,
     }).toEqual({
       status: "pending",
       attempts: 1,
       nextAttemptAt: new Date(now.getTime() + 1_000).toISOString(),
       sentAt: null,
-      lastErrorRecorded: true,
+      lastError: "NOTIFICATION_SOURCE_MISSING",
     });
   });
 });

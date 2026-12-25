@@ -266,7 +266,10 @@ describe("notification outbox and fake channel", () => {
     const flaky: NotificationChannel = {
       name: "flaky",
       async deliver(notification) {
-        if (down) throw new Error("채널 연결 끊김");
+        if (down)
+          throw Object.assign(new Error("채널 연결 끊김"), {
+            code: "ECONNRESET",
+          });
         delivered.push(notification);
       },
       // 보내기만 확인하는 채널이라 받을 답이 없다.
@@ -281,8 +284,15 @@ describe("notification outbox and fake channel", () => {
       notificationChannels: [flaky],
     });
     const { awaitingApproval, outboxOf } = helpers(t);
+    const warned = ownedSpy(owner, () =>
+      vi.spyOn(console, "warn").mockImplementation(() => {})
+    );
     const org = await awaitingApproval(agents, "재시도 조직");
     await t.deliverNotifications();
+    // 채널이 낸 글은 로그에도 남기지 않는다.
+    expect(warned.mock.calls).toEqual([
+      [expect.stringMatching(/^\[notifications\] .*\(ECONNRESET\)$/)],
+    ]);
     const [entry] = await outboxOf(org.id);
     expect(entry).toMatchObject({
       kind: "approval_request",
@@ -291,7 +301,7 @@ describe("notification outbox and fake channel", () => {
         status: "pending",
         attempts: 1,
         nextAttemptAt: new Date(now.getTime() + 1_000).toISOString(),
-        lastError: "채널 연결 끊김",
+        lastError: "ECONNRESET",
       },
     });
 

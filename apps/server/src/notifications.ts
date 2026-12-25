@@ -93,11 +93,11 @@ export class NotificationRelay {
             },
           }
         : { kind: "sent" };
-    } catch (error) {
-      outcome = {
-        kind: "failed",
-        error: error instanceof Error ? error.message : String(error),
-      };
+    } catch (cause) {
+      console.warn(
+        `[notifications] notification ${claim.id} could not be delivered; it is tried again later (${failureCode(cause)})`
+      );
+      outcome = { kind: "failed", cause };
     }
     await settleNotification(this.#db, claim, outcome, this.#now());
   }
