@@ -10,8 +10,11 @@ import {
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   launchTree,
+  leftRun,
+  onlyOutsideLeft,
   realClock,
   requireSupervisor,
+  TreeStopFailure,
   type Clock,
   type StartFailure,
 } from "@babojubot/process";
@@ -22,6 +25,7 @@ import {
   reserveContainer,
 } from "./container.ts";
 import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
+import { acceptLeftRun } from "./left-runs.ts";
 import { recordFolder, recordProcess } from "./recovery.ts";
 import { recordProcessUsers, type ProcessUse } from "./users-ended.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
@@ -250,6 +254,8 @@ export function startProcess(options: {
     broken: boolean;
     /** 시작 실패·입력 실패처럼 끝을 확인한 뒤의 `broken`과 다르다. 실행 시도 폴더는 이 값으로 지울지 정한다. */
     ended: boolean;
+    /** 끝을 확인하지 못한 것이 대표의 그룹 밖에만 있다. 이미 받은 답은 온전하다. */
+    leftOutside?: true;
     causes: readonly string[];
     /** 시작하지 못한 까닭. `causes`의 짧은 이름은 여러 까닭을 하나로 합친다. */
     startProblem?: StartFailure;
@@ -273,6 +279,7 @@ export function startProcess(options: {
           };
         /** 확인하기 전에는 기록을 지우지 않는다. */
         let stopped = false;
+        let leftOutside = false;
         /** 닫히지 않았으면 트리 밖의 누군가(물려받은 자손)가 출력을 쥐고 아직 돈다. */
         let outputClosed = false;
         /** 컨테이너로 돌지 않았으면 처음부터 참이다. */
@@ -302,6 +309,10 @@ export function startProcess(options: {
               try {
                 await tree.stop();
               } catch (error) {
+                if (error instanceof TreeStopFailure) {
+                  leftOutside = onlyOutsideLeft(error);
+                  acceptLeftRun(await leftRun(tree, error));
+                }
                 // 끄기를 확인하지 못한 만드는 명령은 아직 컨테이너를 만들 수 있다: 컨테이너는 지우지 않고 다음 서버 시작에 맡긴다.
                 if (lease) creationClosed.reject(error);
                 throw error;
@@ -404,6 +415,9 @@ export function startProcess(options: {
           signal,
           broken,
           ended: stopped && outputClosed && containerGone,
+          ...(leftOutside && outputClosed && containerGone
+            ? { leftOutside: true as const }
+            : {}),
           causes,
           ...(startProblem !== undefined && { startProblem }),
           stderr,

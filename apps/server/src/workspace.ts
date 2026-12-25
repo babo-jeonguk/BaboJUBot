@@ -18,7 +18,8 @@ import {
   type Database,
 } from "@babojubot/db";
 import { openRegularFile, publishFile } from "@babojubot/files";
-import { runTree } from "@babojubot/process";
+import { runForAnswer } from "@babojubot/process";
+import { acceptQueryLeft } from "@babojubot/runtime";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import {
   identityFile,
@@ -134,16 +135,19 @@ export class PinnedReaderFailure extends Error {
 export const pinnedReadLimitMs = 30_000;
 
 async function readPinned(start: string, args: string[]): Promise<PinnedRead> {
-  const run = await runTree({
-    command: [process.execPath],
-    args: [pinnedReaderFile, JSON.stringify([artifactFileMaxBytes, ...args])],
-    cwd: start,
-    // 서버의 실행 옵션(NODE_OPTIONS 등)을 넘기지 않는다. Windows는 시스템 폴더 위치만 있으면 된다.
-    env: process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {},
-    limitMs: pinnedReadLimitMs,
-    maxOutputBytes: artifactFileMaxBytes + 64 * 1024,
-    overflow: "stop",
-  });
+  const run = await runForAnswer(
+    {
+      command: [process.execPath],
+      args: [pinnedReaderFile, JSON.stringify([artifactFileMaxBytes, ...args])],
+      cwd: start,
+      // 서버의 실행 옵션(NODE_OPTIONS 등)을 넘기지 않는다. Windows는 시스템 폴더 위치만 있으면 된다.
+      env: process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {},
+      limitMs: pinnedReadLimitMs,
+      maxOutputBytes: artifactFileMaxBytes + 64 * 1024,
+      overflow: "stop",
+    },
+    acceptQueryLeft
+  );
   // 띄우지 못했거나 시간·출력 상한에 닿았으면 서버 쪽 문제다.
   if (!run.started)
     throw new PinnedReaderFailure(

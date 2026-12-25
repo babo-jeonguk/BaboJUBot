@@ -41,16 +41,16 @@ declare module "@babojubot/process/test-support" {
  */
 type TreeFake = { result: unknown; ran: string[][] };
 const treeCalls = callArming<TreeFake>();
-// 짧은 확인 명령(`runProbe`→`runTree`)의 트리는 대역을 거치지 않는다.
-// `runTree`가 트리 전체의 끝을 확인한 뒤에만 돌려주고 못 하면 던지므로, 시험은 그 결과(취소한 probe는 정리가 받는다)나 거절을 기다린다.
+// 짧은 확인 명령(`runProbe`→`runForAnswer`)의 트리는 대역을 거치지 않는다.
+// `runForAnswer`가 트리 전체의 끝을 확인한 뒤에만 돌려주고 못 하면 던지므로(그룹 밖에만 남으면 접수하고 돌려준다), 시험은 그 결과(취소한 probe는 정리가 받는다)나 거절을 기다린다.
 vi.mock("@babojubot/process", async (importOriginal) => {
   const real = await importOriginal<typeof import("@babojubot/process")>();
   return {
     ...(await import("./test-folders.ts")).owningLaunchTree(real),
-    runTree: (...args: Parameters<typeof real.runTree>) => {
+    runForAnswer: (...args: Parameters<typeof real.runForAnswer>) => {
       // 갈음은 불린 순간 그 호출의 무장으로 잡는다.
       const faking = treeCalls.current();
-      if (!faking) return real.runTree(...args);
+      if (!faking) return real.runForAnswer(...args);
       const [options] = args;
       faking.ran.push([...options.command, ...options.args]);
       return Promise.resolve(faking.result);

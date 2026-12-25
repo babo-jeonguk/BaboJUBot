@@ -231,6 +231,7 @@ export function watchPrograms<
   return { ...real, startProcess };
 }
 
+type Left = { failure: unknown };
 type Tree = {
   started: Promise<Pick<TreeStart, "kind">>;
   stop(...args: never[]): Promise<unknown>;
@@ -243,6 +244,10 @@ export function watchProcessPackage<
   M extends {
     launchTree: (...args: never[]) => Tree;
     runTree: (...args: never[]) => Promise<{ started: boolean }>;
+    runForAnswer: (
+      options: never,
+      onLeft: (left: Left) => void
+    ) => Promise<{ started: boolean }>;
   },
 >(real: M): M {
   watched.processPackage = true;
@@ -291,24 +296,47 @@ export function watchProcessPackage<
       }) as Tree["stop"],
     };
   }) as M["launchTree"];
-  const runTree = ((...args: Parameters<M["runTree"]>) => {
-    // 귀속 자리는 불린 순간(띄우기 전) 잡는다(tests/hoisted-state-at-call).
-    const { list } = unowned;
-    const at: Attribution = { owner: owners.current(), unowned: list };
-    const run = real.runTree(...args);
+  const watchedCommand = <R extends { started: boolean }>(
+    run: Promise<R>,
+    at: Attribution,
+    left: () => Left | undefined = () => undefined
+  ) => {
     // 결과 하나가 시작과 끝을 함께 알린다. 이행하면 시작했는지를 적고, 거절하면(끝을 확인하지 못함, 출력이 열린 채 끝남, 띄우기 전에 던짐) 그 원인은
     // 끝에만 담는다. 시작은 모름(`pending`)으로 남아 같은 원인을 두 번 보고하지 않는다.
     const launch: Launch = launched(
       "command",
       run.then((result) => {
         launch.started = result.started ? { kind: "yes" } : { kind: "no" };
+        // 답이 돌아왔어도 남은 프로그램이 있으면 끝난 것이 아니다.
+        const unconfirmed = left();
+        if (unconfirmed) throw unconfirmed.failure;
       }),
       { kind: "pending" },
       at
     );
     return run;
+  };
+  const runTree = ((...args: Parameters<M["runTree"]>) => {
+    // 귀속 자리는 불린 순간(띄우기 전) 잡는다(tests/hoisted-state-at-call).
+    const { list } = unowned;
+    const at: Attribution = { owner: owners.current(), unowned: list };
+    return watchedCommand(real.runTree(...args), at);
   }) as M["runTree"];
-  return { ...real, launchTree, runTree };
+  const runForAnswer = ((
+    options: Parameters<M["runForAnswer"]>[0],
+    onLeft: (left: Left) => void
+  ) => {
+    // 귀속 자리는 불린 순간(띄우기 전) 잡는다(tests/hoisted-state-at-call).
+    const { list } = unowned;
+    const at: Attribution = { owner: owners.current(), unowned: list };
+    let left: Left | undefined;
+    const run = real.runForAnswer(options, (found) => {
+      left = found;
+      onLeft(found);
+    });
+    return watchedCommand(run, at, () => left);
+  }) as M["runForAnswer"];
+  return { ...real, launchTree, runTree, runForAnswer };
 }
 
 /** 보지 않는 채로 "프로그램 없음"이라고 판정하지 않는다. */

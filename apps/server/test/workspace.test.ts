@@ -35,7 +35,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 /**
- * 정확히 그 폴더(`at`, 그 시험 root의 `organizations` 실제 경로)에서 도는 공용 실행(`runTree`)만 `result`로 갈음하고 그 폴더를 `ranAt`에 남긴다.
+ * 정확히 그 폴더(`at`, 그 시험 root의 `organizations` 실제 경로)에서 도는 공용 실행(`runForAnswer`)만 `result`로 갈음하고 그 폴더를 `ranAt`에 남긴다.
  * 비어 있거나 다른 폴더의 실행은 실제로 돈다.
  * 상한에 닿아 끈 명령은 끈 이유(`stopped`)와 그 트리를 끝낸 신호를 함께 가질 수 있어, 두 값을 함께 가진 결과를 주입해 둘 다 남는지 본다.
  */
@@ -47,10 +47,10 @@ vi.mock("@babojubot/process", async (importOriginal) => {
   const real = await importOriginal<typeof import("@babojubot/process")>();
   return {
     ...real,
-    runTree: (...args: Parameters<typeof real.runTree>) => {
+    runForAnswer: (...args: Parameters<typeof real.runForAnswer>) => {
       const { fault } = tree;
       const [{ cwd }] = args;
-      if (fault?.at !== cwd) return real.runTree(...args);
+      if (fault?.at !== cwd) return real.runForAnswer(...args);
       fault.ranAt.push(cwd);
       return Promise.resolve(fault.result());
     },

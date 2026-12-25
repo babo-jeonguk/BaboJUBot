@@ -3,9 +3,12 @@ export {
   OutputOpenAfterEnd,
   prepareSupervisor,
   requireSupervisor,
+  leftRun,
+  runForAnswer,
   runTree,
   TreeLaunchRefused,
   type LaunchedTree,
+  type LeftRun,
   type TreeExit,
   type TreeLaunch,
   type TreeRun,
@@ -14,6 +17,7 @@ export {
 } from "./launch.ts";
 export {
   endLimitMs,
+  onlyOutsideLeft,
   preparingProcessMs,
   stopProblemOf,
   TreeStopFailure,

@@ -261,7 +261,16 @@ async function trial(file: string): Promise<Supervisor> {
       };
     }
     stopAfter({ stage: "PASSED" });
-    await tree.stop({ graceMs: 0 });
+    try {
+      await tree.stop({ graceMs: 0 });
+    } catch (error) {
+      // 시험 프로그램은 아무것도 띄우지 않아, 확인하지 못한 프로그램은 이 시험의 것이 아니다.
+      if (
+        !(error instanceof TreeStopFailure) ||
+        error.leftReason !== "UNCHECKED"
+      )
+        throw error;
+    }
     const known = await boot;
     return { ok: true, file, ...(known !== undefined && { boot: known }) };
   };

@@ -62,9 +62,20 @@ function fakeTree(
 function processPackage(
   launch: () => ReturnType<typeof fakeTree>["tree"],
   run: () => Promise<{ started: boolean }> = () =>
-    Promise.resolve({ started: true })
+    Promise.resolve({ started: true }),
+  left?: { failure: unknown }
 ) {
-  return watchProcessPackage({ launchTree: launch, runTree: run });
+  return watchProcessPackage({
+    launchTree: launch,
+    runTree: run,
+    runForAnswer: (
+      _options: undefined,
+      onLeft: (found: { failure: unknown }) => void
+    ) => {
+      if (left) onLeft(left);
+      return run();
+    },
+  });
 }
 
 describe("judging a run when it returns", () => {
@@ -291,6 +302,26 @@ describe("counting the programs a run actually started", () => {
         total: 1,
         causes: [unconfirmed],
       },
+    ]);
+  });
+
+  it("does not count a command as ended when it answered but left programs", async () => {
+    const owner = newOwner("adapter");
+    const failure = new Error("a program is left");
+    const told: unknown[] = [];
+    const watched = processPackage(
+      () => fakeTree(Promise.resolve({ kind: "running" })).tree,
+      () => Promise.resolve({ started: true }),
+      { failure }
+    );
+    await runAs(owner, () =>
+      watched.runForAnswer(undefined, (left) => told.push(left.failure))
+    );
+    await Promise.allSettled(owner.launches.map((launch) => launch.end));
+    owner.markReturned();
+    expect(told).toEqual([failure]);
+    expect(settleProblems(owner, "programs")).toEqual([
+      expect.objectContaining({ causes: [failure] }),
     ]);
   });
 

@@ -826,6 +826,23 @@ describe("launchTree without a supervisor", () => {
     }
   );
 
+  // 시험 프로그램은 스스로 끝났고 아무것도 띄우지 않는다. 확인하지 못한 프로그램은 그것과 상관없으므로 모든 실행을 막는 까닭이 되지 않는다.
+  it.skipIf(windows)(
+    "takes a passed trial as passed when programs of the user could not be checked",
+    async () => {
+      const file = await answeringSupervisor("unchecked-supervisor", {
+        answers: ["ok PID", "exit 7"],
+        stop: {
+          replies: ["left UNCHECKED 1: 1 could not be checked"],
+          exitCode: 1,
+          lingerMs: 0,
+        },
+      });
+      const [prepared] = tryPrepare(file);
+      expect(JSON.parse(prepared!)).toEqual({ ok: true, file });
+    }
+  );
+
   it.skipIf(windows)(
     "names a trial whose supervisor ended before it reported",
     async () => {

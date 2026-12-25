@@ -161,6 +161,23 @@ export class TreeStopFailure extends Error {
   }
 }
 
+/** 대표와 그 그룹의 끝은 확인했고, 남았거나 확인하지 못한 것은 그룹 밖에만 있다. */
+export function onlyOutsideLeft({ leftReason, programs }: TreeStopFailure) {
+  switch (leftReason) {
+    case "UNCHECKED":
+      return true;
+    case "TREE_NOT_ENDED":
+      return programs?.group === 0;
+    case undefined:
+    case "UNCOUNTED":
+    case "PROGRAM_NOT_ENDED":
+    case "PROGRAM_END_UNREAD":
+    case "JOB_NOT_EMPTIED":
+    case "RECORDED_NOT_ENDED":
+      return false;
+  }
+}
+
 /** 모든 필드를 빠짐없이 적게 하는 형: 끄기 실패에 필드가 늘면 `stopProblemOf`가 형 검사에서 걸린다. */
 type EveryField<T> = { [K in keyof Required<T>]: T[K] };
 

@@ -19,7 +19,7 @@ const models = [{ id: "one", label: "One" }];
 
 /** `close`를 부르면 `closing`을 하고 끝나는 프로그램. */
 const programEnding = (
-  end: { ended: boolean; causes: string[] },
+  end: { ended: boolean; leftOutside?: true; causes: string[] },
   closing: () => void = () => {}
 ) => {
   const { promise, resolve } = Promise.withResolvers<typeof end>();
@@ -39,7 +39,10 @@ const outcomeOf = (listing: () => Promise<unknown>) =>
     )
   );
 const confirmed = { ended: true, causes: [] };
-const unconfirmed = { ended: false, causes: ["TREE_LEFT"] };
+const unconfirmed = {
+  ended: false,
+  causes: ["TREE_LEFT"],
+};
 const aborted = {
   error: failureOf(ModelListFailure, { code: "ABORTED" }),
 };
@@ -112,6 +115,19 @@ describe("reading a model list", () => {
         )
       )
     ).toEqual({ error: shape });
+  });
+
+  it("keeps the list when what is left is only outside the program's group", async () => {
+    expect(
+      await outcomeOf(() =>
+        readModelList(
+          "Test",
+          new AbortController().signal,
+          () => programEnding({ ...unconfirmed, leftOutside: true }),
+          async () => () => models
+        )
+      )
+    ).toEqual({ listed: models });
   });
 
   it("fails when the end of the program is not confirmed, and only logs it after another failure", async () => {

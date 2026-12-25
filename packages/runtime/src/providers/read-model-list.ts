@@ -5,7 +5,11 @@ import { ModelListFailure } from "./model-list-failure.ts";
 
 type Program = {
   close: () => void;
-  done: Promise<{ ended: boolean; causes: readonly string[] }>;
+  done: Promise<{
+    ended: boolean;
+    leftOutside?: true;
+    causes: readonly string[];
+  }>;
 };
 
 const cancelled = (name: string) =>
@@ -55,7 +59,7 @@ export async function readModelList<P extends Program>(
     return read();
   };
   const [listed] = await Promise.allSettled([list()]);
-  const { ended, causes } = await program.done;
+  const { ended, leftOutside, causes } = await program.done;
   const left = ended
     ? undefined
     : new ModelListFailure(
@@ -64,7 +68,8 @@ export async function readModelList<P extends Program>(
       );
   switch (listed.status) {
     case "fulfilled":
-      if (left) throw left;
+      // 실행이 이미 남은 것을 알리고 접수했다.
+      if (left && !leftOutside) throw left;
       return listed.value;
     case "rejected":
       if (left)

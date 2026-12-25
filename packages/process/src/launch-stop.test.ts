@@ -6,9 +6,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { callArming } from "./call-arming-support.ts";
 import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
 import type { FakeSupervisor } from "./fake-supervisor-support.ts";
-import { launchTree, OutputOpenAfterEnd, runTree } from "./launch.ts";
+import {
+  launchTree,
+  OutputOpenAfterEnd,
+  runForAnswer,
+  runTree,
+  type LeftRun,
+  type TreeRun,
+  type TreeRunOptions,
+} from "./launch.ts";
 import {
   endLimitMs,
+  supervisorProtocol,
   TreeStopFailure,
   treeRunEndMs,
   treeStopMs,
@@ -418,6 +427,124 @@ describe.skipIf(process.platform === "win32")(
       );
       expect(reason).toEqual(failureOf(TreeStopFailure, treeLeft));
       expect(fault.replaced).toEqual([command]);
+    });
+
+    /** 대표가 `answer`를 쓰고 스스로 끝난 뒤 끄기에 `replies`로 답하는 실행 하나. */
+    async function leavingRun(
+      replies: readonly [string, ...string[]],
+      start: (
+        options: TreeRunOptions,
+        onLeft: (left: LeftRun) => void
+      ) => Promise<TreeRun>
+    ) {
+      const name = unique("answering");
+      const folder = await owner.within(
+        owner.make("babojubot-launch-stop-"),
+        "LAUNCH_STOP_FOLDER"
+      );
+      const leader = lifelineHolder(
+        lifelines,
+        name,
+        path.join(folder, "pid"),
+        'process.getBuiltinModule("node:fs").writeSync(1, "answer"); process.exit(0);'
+      );
+      const command: [string, ...string[]] = [
+        process.execPath,
+        "-e",
+        leader.code,
+      ];
+      const fault: SupervisorFault = {
+        supervisor: (program) => ({
+          hello: `babojubot-supervisor ${supervisorProtocol} 77 -`,
+          leader: {
+            command: program,
+            stdout: "inherit",
+            detached: false,
+            reportsExit: true,
+          },
+          answers: ["ok PID"],
+          stop: { replies, exitCode: 1, lingerMs: 0 },
+        }),
+        replaced: [],
+      };
+      const left: LeftRun[] = [];
+      const run = acquireRun(
+        owner,
+        (signal) =>
+          supervisorCalls.run(
+            fault,
+            () =>
+              start(
+                {
+                  command,
+                  args: [],
+                  cwd: process.cwd(),
+                  env: { PATH: process.env.PATH },
+                  limitMs: stageTierMs.step,
+                  signal,
+                  maxOutputBytes: 1024,
+                  overflow: "stop",
+                },
+                (found) => left.push(found)
+              ),
+            owner
+          ),
+        "a tree run",
+        {
+          cap: stageTierMs.step + treeRunEndCapMs,
+          endMs: treeRunEndCapMs,
+          endConfirmedBy: leader.end,
+        }
+      );
+      return { run, left };
+    }
+    const outsideOnly = [
+      "left-program outside 52 node",
+      "left TREE_NOT_ENDED 0 1 0: 1 outside its group",
+    ] as const;
+    const groupLeft = [
+      "left-program group 41 node",
+      "left TREE_NOT_ENDED 1 0 0: 1 in its group",
+    ] as const;
+    const uncheckedOnly = ["left UNCHECKED 2: 2 could not be checked"] as const;
+
+    it.each([
+      ["programs outside its group", outsideOnly, "TREE_NOT_ENDED"],
+      ["programs that could not be checked", uncheckedOnly, "UNCHECKED"],
+    ] as const)(
+      "gives a query its answer and tells of what is left when only %s are left",
+      async (_what, replies, leftReason) => {
+        const { run, left } = await leavingRun(replies, runForAnswer);
+        const answer = await owner.within(run, "LAUNCH_STOP_RUN_OUTPUT");
+        expect(answer).toMatchObject({ started: true, code: 0 });
+        expect(answer.started && answer.stdout.toString()).toBe("answer");
+        expect(left).toEqual([
+          {
+            lease: expect.any(String),
+            supervisor: { pid: expect.any(Number), start: "77" },
+            failure: failureOf(TreeStopFailure, {
+              code: "TREE_LEFT",
+              leftReason,
+            }),
+          },
+        ]);
+      }
+    );
+
+    it("gives a query no answer while its program's group still runs, and tells of what is left", async () => {
+      const { run, left } = await leavingRun(groupLeft, runForAnswer);
+      const failure = await owner.rejection(run, "LAUNCH_STOP_RUN_OUTPUT");
+      expect(failure).toEqual(
+        failureOf(TreeStopFailure, { leftReason: "TREE_NOT_ENDED" })
+      );
+      expect(left.map((each) => each.failure)).toEqual([failure]);
+    });
+
+    it("fails a run that needs its programs' end even when only programs outside its group are left", async () => {
+      const { run } = await leavingRun(outsideOnly, runTree);
+      expect(await owner.rejection(run, "LAUNCH_STOP_RUN_OUTPUT")).toEqual(
+        failureOf(TreeStopFailure, { leftReason: "TREE_NOT_ENDED" })
+      );
     });
 
     // `OutputOpenAfterEnd`는 트리의 끝을 확인한 뒤에만 난다(`runTree`의 계약). 대표가 남긴 프로그램이 출력을 쥔 채 트리 밖의 누군가를 대신한다.

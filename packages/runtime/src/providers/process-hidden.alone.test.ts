@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { readdir } from "node:fs/promises";
+import { readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { attemptAll } from "@babojubot/contracts";
@@ -10,7 +10,12 @@ import {
   killUnlessGone,
   lifelineHolder,
 } from "@babojubot/process/test-cleanup";
-import { exited, ownedSpy, testFolders } from "@babojubot/process/testing";
+import {
+  exited,
+  neverAborted,
+  ownedSpy,
+  testFolders,
+} from "@babojubot/process/testing";
 import {
   lineMatching,
   loggedDiagnostics,
@@ -20,7 +25,8 @@ import {
   processRuns,
   type ObservedProcess,
 } from "@babojubot/process/test-support";
-import { runEndMs } from "./process.ts";
+import { leftRuns } from "./left-runs.ts";
+import { probeEndMs, probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -34,6 +40,10 @@ declare module "@babojubot/process/test-support" {
     PROCESS_HIDDEN_READY: Record<string, never>;
     /** The run's process records were listed. */
     PROCESS_HIDDEN_RECORDS: Record<string, never>;
+    /** The short command was told to answer. */
+    PROCESS_HIDDEN_GO: Record<string, never>;
+    /** The short command returned its answer. */
+    PROCESS_HIDDEN_PROBE: Record<string, never>;
     /** The hidden program's OS identity or end was read. */
     PROCESS_HIDDEN_PS: Record<string, never>;
   }
@@ -236,6 +246,7 @@ setInterval(() => {}, 1000);
         signal: null,
         broken: true,
         ended: false,
+        leftOutside: true,
         causes: ["TREE_LEFT"],
         stderr: "",
       });
@@ -253,6 +264,73 @@ setInterval(() => {}, 1000);
       expect(
         await folders.step("PROCESS_HIDDEN_PS", async () => exited(hiddenPid))
       ).toBe(false);
+    });
+
+    // 짧은 조회의 답은 대표가 끝나고 출력이 닫혔을 때 이미 온전하다. 상관없을 수 있는 프로그램 하나로 버리지 않는다.
+    it("do not take away the answer of a short command", async () => {
+      const warned = ownedSpy(folders, () =>
+        vi.spyOn(console, "warn")
+      ).mockImplementation(() => {});
+      const lifelines = await acquireLifelines(folders);
+      const go = path.join(
+        await folders.within(
+          folders.make("babojubot-hidden-"),
+          "PROCESS_HIDDEN_FOLDER"
+        ),
+        "go"
+      );
+      const probe = providers.ownCall(
+        neverAborted,
+        (signal) =>
+          runProbe(
+            [process.execPath],
+            [
+              "-e",
+              `${lifelines.hold("probe")} setInterval(() => { if (process.getBuiltinModule("node:fs").existsSync(${JSON.stringify(go)})) process.stdout.write("answer", () => process.exit(0)); }, 20);`,
+            ],
+            {
+              env: { PATH: process.env.PATH },
+              cwd: process.cwd(),
+              signal,
+              timeout: probeTimeoutMs,
+              maxBuffer: 1024,
+            }
+          ),
+        probeEndMs
+      );
+      await lifelines.connected("probe");
+      const hidden = folders.ownChild(() =>
+        spawn("python3", ["-c", hide], {
+          detached: true,
+          stdio: ["ignore", "pipe", "ignore"],
+        })
+      );
+      const lines = new OutputLines(hidden);
+      await folders.wait(
+        folders.observe(lines, "line", { until: lineMatching("ready") }),
+        "PROCESS_HIDDEN_READY",
+        { unless: folders.observe(lines, "end") }
+      );
+      await folders.step("PROCESS_HIDDEN_GO", () => writeFile(go, ""));
+      expect(await folders.within(probe, "PROCESS_HIDDEN_PROBE")).toEqual({
+        stdout: "answer",
+        stderr: "",
+      });
+      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        {
+          event: "provider.query-not-ended",
+          fields: {
+            problem: {
+              code: "TREE_LEFT",
+              leftReason: "UNCHECKED",
+              unchecked: expect.any(Number),
+            },
+          },
+          cause: "TREE_LEFT",
+        },
+      ]);
+      expect(leftRuns()).toEqual([]);
+      expect(hidden.exitCode ?? hidden.signalCode).toBeNull();
     });
   }
 );

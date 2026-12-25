@@ -650,6 +650,7 @@ const killCommands = new Set(["kill", "pkill", "killall", "taskkill"]);
 export const processLaunchers = new Map([
   ["launchTree", "option"],
   ["runTree", "option"],
+  ["runForAnswer", "option"],
   ["runCommand", "first"],
   // 시험 도움(`/test-support`): 확인 명령을 띄운다.
   ["commandFailure", "first"],
@@ -658,6 +659,11 @@ export const processLaunchers = new Map([
 ]);
 export const processNonLaunchers = [
   "prepareSupervisor",
+  "leftRun",
+  "recordFile",
+  "supervisorBoot",
+  "onlyOutsideLeft",
+  "stopProblemOf",
   "requireSupervisor",
   "TreeLaunchRefused",
   "TreeStopFailure",
