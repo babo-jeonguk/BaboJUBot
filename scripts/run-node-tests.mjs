@@ -5,6 +5,7 @@ import { finished } from "node:stream/promises";
 import { run } from "node:test";
 import { spec } from "node:test/reporters";
 import { pathToFileURL } from "node:url";
+import { readSkipText } from "@babojubot/process/test-needs";
 import {
   runnerTestMs,
   suiteContextVariable,
@@ -165,11 +166,11 @@ export async function runNodeTests(suite) {
   const marked = (flag) => flag !== undefined && flag !== false;
   const record = (data, failed) => {
     const open = openSuites(fileOf(data));
-    // 묶음은 세지 않는다. 묶음의 실패(hook 실패 등)는 안쪽 시험의 실패와 종료 코드로 드러난다.
-    if (data.details?.type === "suite") {
-      open.length = data.nesting;
-      return;
-    }
+    const suite = data.details?.type === "suite";
+    // 묶음은 세지 않는다. 묶음의 실패(hook 실패 등)는 안쪽 시험의 실패와 종료 코드로 드러난다. 건너뛰거나 미완성인 묶음은 안쪽 시험이
+    // 사건을 남기지 않을 수 있어 한 행으로 남기고 같은 판정을 받는다.
+    if (suite) open.length = data.nesting;
+    if (suite && !marked(data.skip) && !marked(data.todo)) return;
     const status = marked(data.todo)
       ? "todo"
       : failed
@@ -177,10 +178,13 @@ export async function runNodeTests(suite) {
         : marked(data.skip)
           ? "skipped"
           : "passed";
+    const missingNeed = readSkipText(data.skip);
     resultsOf(fileOf(data)).push({
       title: data.name,
       fullName: [...open.slice(0, data.nesting), data.name].join(" > "),
       status,
+      // vitest 보고서와 같은 자리에 남겨 판정기가 한 가지로 읽는다.
+      ...(missingNeed === undefined ? {} : { meta: { missingNeed } }),
     });
   };
 

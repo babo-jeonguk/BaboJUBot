@@ -10,7 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { keepAppending } from "./appending-writer.ts";
-import { filesBase, linkUse, remove, volumeFeatures } from "./files-volume.ts";
+import { filesBase, linkNeed, remove, volumeFeatures } from "./files-volume.ts";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import {
@@ -21,7 +21,12 @@ import {
 import { readerExit } from "../src/workspace-reader-contract.ts";
 import { unused } from "./stand-ins.ts";
 import { acquireTreeCall, allOwned } from "./support.ts";
-import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  needs,
+  sameAs,
+  testFolders,
+} from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -67,12 +72,10 @@ const stoppedBySignal = () => ({
 
 const folders = testFolders({ tier: "process" });
 
-// 링크를 만들 수 없는 파일 시스템(FAT32)에서는 링크가 필요한 시험을 건너뛴다. 그 볼륨의 링크 없는 경계 사례는
-// workspace-cases.test.ts가 같은 볼륨에서 돌고, 링크 사례는 적용 불가로 결과표에 남는다.
-const lacks = await volumeFeatures();
-// 없다는 근거가 있는 기능만 건너뛰고, 확인하지 못한 기능은 그 원래 오류로 이 파일을 실패시킨다.
-const withLinks = it.skipIf(linkUse(lacks.symlink) === "n/a");
-const withHardLinks = it.skipIf(linkUse(lacks.hardLink) === "n/a");
+// 링크 없는 볼륨(FAT32)의 경계 사례는 workspace-cases.test.ts가 같은 볼륨에서 확인한다.
+const volume = await volumeFeatures();
+const links = linkNeed("file-links", volume.symlink);
+const hardLinks = linkNeed("hard-links", volume.hardLink);
 const org = "organization-one";
 async function folder() {
   const root = await folders.within(
@@ -145,25 +148,30 @@ const content = async (root: string, relative: string) => {
 };
 const refusal = (refusal: string) => ({ ok: false, refusal });
 
-withLinks("accepts a data folder reached through a symbolic link", async () => {
-  const { root, shared } = await folder();
-  await folders.step("WORKSPACE_PREPARE", () =>
-    writeFile(path.join(shared, "a.md"), "내용")
-  );
-  const linked = await folders.within(
-    folders.acquire(
-      (): Promise<string> =>
-        symlink(root, `${root}-link`).then(() => `${root}-link`),
-      "remove folder",
-      "a link to the data folder"
-    ),
-    "WORKSPACE_PREPARE"
-  );
-  expect(await content(linked, "a.md")).toBe("내용");
-});
+it(
+  "accepts a data folder reached through a symbolic link",
+  needs(links),
+  async () => {
+    const { root, shared } = await folder();
+    await folders.step("WORKSPACE_PREPARE", () =>
+      writeFile(path.join(shared, "a.md"), "내용")
+    );
+    const linked = await folders.within(
+      folders.acquire(
+        (): Promise<string> =>
+          symlink(root, `${root}-link`).then(() => `${root}-link`),
+        "remove folder",
+        "a link to the data folder"
+      ),
+      "WORKSPACE_PREPARE"
+    );
+    expect(await content(linked, "a.md")).toBe("내용");
+  }
+);
 
-withLinks(
+it(
   "accepts an organizations folder kept on another disk through a link",
+  needs(links),
   async () => {
     const { root, shared } = await folder();
     await folders.step("WORKSPACE_PREPARE", () =>
@@ -189,8 +197,9 @@ withLinks(
 
 // 조직 폴더 자체가 다른 조직을 가리키면 그 안에서 경로를 비교해도 소용없다. 경계는 데이터 폴더에서 정한다.
 // 서버가 만든 폴더 배치가 어긋난 것이라 에이전트가 고칠 경로 문제가 아니다.
-withLinks.each(["shared", "."])(
+it.each(["shared", "."])(
   "refuses another organization's files when the organization's %s folder is replaced by a link",
+  needs(links),
   async (replaced) => {
     const { root, shared } = await folder();
     const other = path.join(
@@ -338,7 +347,7 @@ it.each([
   );
 });
 
-withLinks("refuses a mark reached through a link", async () => {
+it("refuses a mark reached through a link", needs(links), async () => {
   const { root, shared } = await folder();
   const marker = path.join(shared, "..", "workspace-identity.json");
   await folders.step("WORKSPACE_PREPARE", async () => {
@@ -380,8 +389,9 @@ it("accepts a folder restored by copying, and a data folder that moved", async (
   expect(await content(moved, "a.md")).toBe("내용");
 });
 
-withLinks(
+it(
   "accepts a link that stays inside the folder and refuses one that leaves",
+  needs(links),
   async () => {
     const { root, shared } = await folder();
     await folders.step("WORKSPACE_PREPARE", async () => {
@@ -401,8 +411,9 @@ withLinks(
   }
 );
 
-withHardLinks(
+it(
   "refuses a hard link because it can reach another organization's file",
+  needs(hardLinks),
   async () => {
     const { root, shared } = await folder();
     await folders.step("WORKSPACE_PREPARE", async () => {
@@ -462,8 +473,9 @@ it("tells why a path is refused", async () => {
   );
 });
 
-withLinks(
+it(
   "accepts an absolute path inside the working folder and refuses one outside",
+  needs(links),
   async () => {
     const { root, shared } = await folder();
     await folders.step("WORKSPACE_PREPARE", async () => {
@@ -497,8 +509,9 @@ withLinks(
 
 // 링크 뒤의 `..`는 운영체제가 여는 것과 같은 파일을 고른다. Linux·macOS는 링크를 따라간 자리에서 올라가고,
 // Windows는 경로의 `..`를 글자로 줄여 연다(Win32). 절대 경로를 서버가 글자로 먼저 줄이면 Linux·macOS에서 다른 파일이 된다.
-withLinks(
+it(
   "registers the file the operating system opens for `..` after a link, in relative and absolute paths and link targets",
+  needs(links),
   async () => {
     const { root, shared } = await folder();
     const relative = `link${path.sep}..${path.sep}target.md`;
@@ -541,8 +554,9 @@ withLinks(
 
 // Linux·macOS는 파일 뒤에 `/`나 `/.`가 남으면 폴더가 아니므로 열 수 없다(ENOTDIR).
 // Windows는 입력한 경로의 끝 구분자는 떼고 열지만, 끝이 구분자인 링크 대상은 열지 못한다.
-withLinks(
+it(
   "treats the spelling of a path the way the operating system does",
+  needs(links),
   async () => {
     const { root, shared } = await folder();
     const sep = path.sep;
@@ -622,8 +636,9 @@ withLinks(
 // Windows는 이름 하나를 다른 드라이브·장치·스트림으로 읽거나 끝의 점·공백을 떼어 읽으므로(Win32) 파일 시스템에 넘기기 전에 거부한다.
 // 다른 드라이브를 가리키는 이름은 폴더 밖이다(Go filepath.IsLocal·os.Root, cap-std, node-tar CVE-2021-37713).
 // 끝에 공백을 붙인 ".. "는 Windows에서 위 폴더로 올라가므로 이것도 막는다. Linux·macOS에서는 모두 보통 파일 이름이다.
-withLinks(
+it(
   "refuses names Windows reads as another drive, a device, a stream or a shortened name, and keeps them as plain names elsewhere",
+  needs(links),
   async () => {
     const { root, shared } = await folder();
     const sep = path.sep;
@@ -696,8 +711,9 @@ withLinks(
   }
 );
 
-withLinks(
+it(
   "refuses every path outside the working folder the same way, whether or not something is there",
+  needs(links),
   async () => {
     const { root, shared } = await folder();
     await folders.step("WORKSPACE_PREPARE", async () => {
@@ -744,8 +760,9 @@ withLinks(
   }
 );
 
-withLinks(
+it(
   "follows links that stay inside, including relative and chained ones",
+  needs(links),
   async () => {
     const { root, shared } = await folder();
     await folders.step("WORKSPACE_PREPARE", async () => {
@@ -772,18 +789,22 @@ withLinks(
   }
 );
 
-withLinks("names a link loop instead of reporting a missing file", async () => {
-  const { root, shared } = await folder();
-  await folders.step("WORKSPACE_PREPARE", async () => {
-    await symlink("b.md", path.join(shared, "a.md"));
-    await symlink("a.md", path.join(shared, "b.md"));
-  });
-  expect(await read(root, "a.md")).toEqual(refusal("link_loop"));
-  await folders.step("WORKSPACE_PREPARE", () =>
-    symlink(".", path.join(shared, "self"))
-  );
-  expect(await read(root, "self/self/a.md")).toEqual(refusal("link_loop"));
-});
+it(
+  "names a link loop instead of reporting a missing file",
+  needs(links),
+  async () => {
+    const { root, shared } = await folder();
+    await folders.step("WORKSPACE_PREPARE", async () => {
+      await symlink("b.md", path.join(shared, "a.md"));
+      await symlink("a.md", path.join(shared, "b.md"));
+    });
+    expect(await read(root, "a.md")).toEqual(refusal("link_loop"));
+    await folders.step("WORKSPACE_PREPARE", () =>
+      symlink(".", path.join(shared, "self"))
+    );
+    expect(await read(root, "self/self/a.md")).toEqual(refusal("link_loop"));
+  }
+);
 
 it("treats a name too long for the file system as no file", async () => {
   const { root } = await folder();

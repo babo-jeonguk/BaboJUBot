@@ -6,6 +6,7 @@ import { ownedTestOn } from "./owned-test-support.ts";
 import { TestResourceMisuse } from "./resource-owner-failure.ts";
 import { stagesOf, type StageTimeout } from "./stage-timeout.ts";
 import { testFolders } from "./test-folders.ts";
+import { missingOn, skipText, testSystem } from "./test-needs-support.ts";
 import { manualClock } from "./test-support.ts";
 import { nodeTestMs, stageTierMs, suiteContextVariable } from "./test-tiers.ts";
 
@@ -221,6 +222,7 @@ it("refuses every node:test test of a file whose suite context is missing, unrea
       diagnostics: [record, record],
     };
   };
+  const system = testSystem();
   const contexts = {
     missing: undefined,
     unreadable: "{",
@@ -246,7 +248,12 @@ it("refuses every node:test test of a file whose suite context is missing, unrea
         {
           type: "test:pass",
           name: "a skipped process test",
-          skip: "not on this system",
+          skip: skipText({
+            need: missingOn("windows-job", system)
+              ? "windows-job"
+              : "posix-tree-cleanup",
+            system,
+          }),
         },
       ],
       output: ["ran\n"],

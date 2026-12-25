@@ -78,9 +78,10 @@ switch (process.env.MISBEHAVE) {
     process.exit(1);
     break;
   case "hang":
-    process.stdout.write(ready, () =>
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
-    );
+    process.stdout.write(ready, (error) => {
+      if (error) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    });
     break;
   case "exit-unanswered":
     // 멈추라는 말을 들었다고 답하지 않고 정상 종료한다.
@@ -88,7 +89,10 @@ switch (process.env.MISBEHAVE) {
     process.stdout.write(ready);
     break;
   case "disconnect":
-    process.stdout.write(ready, () => process.disconnect());
+    process.stdout.write(ready, (error) => {
+      if (error) throw error;
+      process.disconnect();
+    });
     setInterval(() => {}, 1000);
     break;
   case "leave-postgres-on-stop":

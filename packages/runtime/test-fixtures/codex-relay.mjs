@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { modelStatus } from "./model-status.ts";
 
 const args = process.argv.slice(2);
 function codexHome() {
@@ -38,22 +39,18 @@ const threadId = "relay-thread",
   turnId = "relay-turn";
 let completed = false;
 const call = () =>
-  fetch(`${baseUrl}/responses`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${login.tokens.access_token}`,
-      "content-type": "application/json",
-      ...(login.tokens.account_id
-        ? { "chatgpt-account-id": login.tokens.account_id }
-        : {}),
-    },
-    body: JSON.stringify({ model: "synthetic", input: [] }),
-  }).then(
-    async (response) => {
-      await response.arrayBuffer().catch(() => undefined);
-      return response.status;
-    },
-    () => 0
+  modelStatus(
+    fetch(`${baseUrl}/responses`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${login.tokens.access_token}`,
+        "content-type": "application/json",
+        ...(login.tokens.account_id
+          ? { "chatgpt-account-id": login.tokens.account_id }
+          : {}),
+      },
+      body: JSON.stringify({ model: "synthetic", input: [] }),
+    })
   );
 
 const answered = async () => (await call()) === 200 || (await call()) === 200;

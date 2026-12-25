@@ -17,7 +17,12 @@ import {
   processStartTicks,
   supervisorBoot,
 } from "@babojubot/process/recovery";
-import { exited, ownedSpy, testFolders } from "@babojubot/process/testing";
+import {
+  exited,
+  needs,
+  ownedSpy,
+  testFolders,
+} from "@babojubot/process/testing";
 import {
   acquireLifelines,
   type TieredLifelineWatch,
@@ -247,8 +252,9 @@ const kept = (record: string, cause: string) => ({
 });
 
 // 실행기는 자기 그룹에 혼자다(프로그램은 자기 그룹에 띄운다). 실행기가 끝난 뒤 그 번호의 그룹에 있는 것은 번호가 다시 주어진 남이다.
-it.skipIf(process.platform === "win32")(
+it(
   "leaves a group alone that has the number of a supervisor that is gone",
+  needs("process-groups"),
   async () => {
     const lifelines = await acquireLifelines(folders);
     const { root, directory } = await records();
@@ -298,16 +304,24 @@ it.each<[string, Record<string, unknown>]>([
   ["no start", { lease: "lease" }],
   ["a start kept only to the second", { lease: "lease", started: 1.7e12 }],
   ["no marker", { start: "1700000000123456" }],
-  // 부팅 식별자가 없는 체제(Windows)의 온전한 기록은 이 모양이다.
-  ...(process.platform === "win32"
-    ? []
-    : [
-        [
-          "no boot",
-          { lease: "lease", start: "1700000000123456", boot: undefined },
-        ] satisfies [string, Record<string, unknown>],
-      ]),
 ])("keeps a record that holds %s", async (_shape, fields) => {
+  await keepsRecordsWith(fields);
+});
+
+// 부팅 식별자가 없는 체제(Windows)의 온전한 기록은 이 모양이다.
+it(
+  "keeps a record that holds no boot",
+  needs("posix-tree-cleanup"),
+  async () => {
+    await keepsRecordsWith({
+      lease: "lease",
+      start: "1700000000123456",
+      boot: undefined,
+    });
+  }
+);
+
+async function keepsRecordsWith(fields: Record<string, unknown>) {
   const warned = quietWarnings();
   const { root, directory } = await records();
   const child = await spawned(
@@ -332,7 +346,7 @@ it.each<[string, Record<string, unknown>]>([
   expect(loggedDiagnostics(warned.mock.calls)).toEqual(
     files.map((file) => kept(file, "RECORD_WITHOUT_IDENTITY"))
   );
-});
+}
 
 // 이 시스템의 실제 경로: 복구가 감독 실행기에 정리를 청해 실행기(기록한 프로세스)와 표식을 가진 프로그램을 끈다.
 // Windows는 실행기를 끄면 그 묶음이 닫혀 트리가 끝난다.
@@ -493,8 +507,9 @@ async function lostServer(lifelines: TieredLifelineWatch) {
 }
 
 // Windows의 실행기는 서버와 함께 끝나 제 트리를 따로 끄지 않는다.
-describe.skipIf(process.platform === "win32")(
+describe(
   "a supervisor that outlives its server",
+  needs("posix-tree-cleanup"),
   () => {
     it("removes its record once its tree has ended", async () => {
       const run = await lostServer(await acquireLifelines(folders));
@@ -594,8 +609,9 @@ async function recordFor(directory: string, pid: number, value: string) {
   });
 }
 
-it.skipIf(process.platform === "win32")(
+it(
   "stops a marked program left in another session after the leader and its group are gone",
+  needs("posix-tree-cleanup"),
   async () => {
     const { root, directory } = await records();
     const value = crypto.randomUUID();
@@ -611,8 +627,9 @@ it.skipIf(process.platform === "win32")(
 );
 
 // /proc가 없으면 대표만 끝나고 남은 그룹이 우리 것인지 번호만으로는 모른다.
-it.skipIf(process.platform === "win32")(
+it(
   "stops a leftover group whose members carry the run marker",
+  needs("posix-tree-cleanup"),
   async () => {
     const lifelines = await acquireLifelines(folders);
     const { root, directory } = await records();
@@ -630,8 +647,9 @@ it.skipIf(process.platform === "win32")(
   }
 );
 
-it.skipIf(process.platform === "win32")(
+it(
   "keeps the record when programs with the run marker could not be looked up",
+  needs("posix-tree-cleanup"),
   async () => {
     const warn = ownedSpy(folders, () =>
       vi.spyOn(console, "warn")
@@ -732,9 +750,9 @@ it("cleans what several records left side by side", async () => {
   expect(await list(directory)).toEqual([]);
 });
 
-// Windows는 표식 정리를 하지 않아 건너뛴다.
-it.skipIf(process.platform === "win32")(
+it(
   "reads a complete record with the fields it does not use",
+  needs("posix-tree-cleanup"),
   async () => {
     const { root, directory } = await records();
     const finished = await finishedPid();

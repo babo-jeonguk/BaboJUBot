@@ -5,6 +5,7 @@ import { leaseVariable } from "./lease.ts";
 import { exited, lineMatching, OutputLines } from "./process-test-support.ts";
 import { cleanThroughSupervisor } from "./supervisor.ts";
 import { testFolders } from "./test-folders.ts";
+import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -48,8 +49,9 @@ async function program(
 }
 
 // 표식은 환경 항목 하나가 표식 이름에 정확히 그 값일 때만이다. macOS도 커널이 주는 인자·환경 경계로 읽어 Linux와 같이 가린다.
-it.skipIf(process.platform === "win32")(
+it(
   "stops only programs whose environment holds this run's marker exactly",
+  needs("posix-tree-cleanup"),
   async () => {
     const lease = randomUUID();
     const entry = `${leaseVariable}=${lease}`;

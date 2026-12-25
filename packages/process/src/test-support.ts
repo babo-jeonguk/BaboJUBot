@@ -1,10 +1,29 @@
 // node:net·node:http는 값으로 불러오지 않는다(runtime `connect-failure-support.ts` 머리의 대역 경로 제약).
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { symlinkSync, unlinkSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  openSync,
+  readFileSync,
+  symlinkSync,
+  unlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { hasErrorCode } from "@babojubot/contracts";
+import {
+  combinedFailure,
+  hasErrorCode,
+  orIfMissing,
+} from "@babojubot/contracts";
+import {
+  missingOn,
+  probedNeed,
+  testSystem,
+  type Probed,
+  type ProbedNeed,
+  type TestSystem,
+} from "./test-needs-support.ts";
 
 export { entryState } from "./entry-state-support.ts";
 export { insideFolder, realPlace } from "./inside-folder.ts";
@@ -125,7 +144,42 @@ export function manualClock() {
   };
 }
 
-/** `limitMs`는 그 명령 한 번의 상한이다. 지나면 SIGKILL로 끝낸다. */
+type CommandCheckDetail = { command: string; stderr: string } & (
+  | { code: "TIMED_OUT"; limitMs: number }
+  | { code: "SIGNALLED"; signal: NodeJS.Signals }
+  | { code: "NOT_RUN" }
+);
+
+function commandCheckMessage(detail: CommandCheckDetail) {
+  switch (detail.code) {
+    case "TIMED_OUT":
+      return `${detail.command} did not end within ${detail.limitMs} ms`;
+    case "SIGNALLED":
+      return `${detail.command} was ended by ${detail.signal}`;
+    case "NOT_RUN":
+      return `${detail.command} could not be run`;
+  }
+}
+
+/** 쓸 수 있는지 보려고 띄운 명령이 스스로 답하지 못했다. 없다는 답이 아니다. */
+export class CommandCheckFailure extends Error {
+  override readonly name = "CommandCheckFailure";
+  readonly code: CommandCheckDetail["code"];
+  readonly detail: CommandCheckDetail;
+  constructor(detail: CommandCheckDetail, options?: ErrorOptions) {
+    super(
+      `${commandCheckMessage(detail)}; stderr: ${detail.stderr || "(none)"}`,
+      options
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+/**
+ * 확인 명령을 돌려, 쓸 수 없으면 그 까닭을 답한다: 명령이 없거나 스스로 실패로 끝났다. 시한을 넘기거나 신호로 끝나거나 띄우지 못한 것은
+ * 재지 못한 것이라 던진다. `limitMs`는 그 명령 한 번의 상한이고, 지나면 SIGKILL로 끝낸다.
+ */
 export function commandFailure(
   command: string,
   args: string[],
@@ -136,62 +190,101 @@ export function commandFailure(
     timeout: limitMs,
     killSignal: "SIGKILL",
   });
-  if (!result.error && result.status === 0) return undefined;
-  const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
-  return [
-    [command, ...args].join(" "),
-    `종료 코드 ${result.status ?? "없음"}`,
-    ...(result.signal ? [`신호 ${result.signal}`] : []),
-    ...(code ? [`오류 ${code}`] : []),
-    `stderr: ${result.stderr?.trim() || "(없음)"}`,
-  ].join(", ");
+  const line = [command, ...args].join(" ");
+  const seen = { command: line, stderr: result.stderr?.trim() ?? "" };
+  const { error } = result;
+  if (error !== undefined) {
+    if (hasErrorCode("ENOENT")(error)) return `${line}: 명령이 없다(ENOENT)`;
+    throw new CommandCheckFailure(
+      hasErrorCode("ETIMEDOUT")(error)
+        ? { code: "TIMED_OUT", limitMs, ...seen }
+        : { code: "NOT_RUN", ...seen },
+      { cause: error }
+    );
+  }
+  if (result.signal !== null)
+    throw new CommandCheckFailure({
+      code: "SIGNALLED",
+      signal: result.signal,
+      ...seen,
+    });
+  if (result.status === 0) return undefined;
+  return `${line}, 종료 코드 ${result.status}, stderr: ${seen.stderr || "(없음)"}`;
 }
 
-/**
- * root는 권한을 넘어 막은 파일도 읽고 쓰므로 root에서는 건너뛴다. CI는 `BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1`로 건너뛰지 않고 실패하게 한다.
- * Windows에서 POSIX 권한 비트를 쓰는 시험은 이 확인과 따로 그 시험 옆에서 OS 이유로 건너뛴다.
- */
-export function permissionDenial(): boolean {
-  return (
-    probeEnvironment({
-      variable: "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
-      what: "권한으로 막은 파일·폴더",
-      probe: () =>
-        process.getuid?.() === 0
-          ? { missing: "root는 파일 권한을 넘어 읽고 쓴다" }
-          : { value: true },
-    }) ?? false
-  );
+/** `mode`로 만든 파일에 그 일을 해 본다. 거절되면 막히는 것이다. 다른 실패는 재지 못한 것이라 파일을 치운 뒤 그대로 나간다. */
+function stoppedByMode(mode: number, work: (file: string) => void): boolean {
+  const file = path.join(tmpdir(), `babojubot-mode-${randomUUID()}`);
+  const opened = openSync(file, "wx", mode);
+  let stopped: boolean;
+  try {
+    closeSync(opened);
+    stopped = orIfMissing(
+      () => {
+        work(file);
+        return false;
+      },
+      hasErrorCode("EACCES", "EPERM"),
+      true
+    );
+  } catch (failure) {
+    try {
+      unlinkSync(file);
+    } catch (left) {
+      throw combinedFailure([failure, left], "the permission check failed");
+    }
+    throw failure;
+  }
+  unlinkSync(file);
+  return stopped;
 }
+
+type MeasuredOn = { system?: TestSystem };
+
+/** 쓰기 권한을 뺀 파일에 쓰지 못하는가. Windows의 읽기 전용 표시도 쓰기를 막는다. */
+export const unwritableByMode = (on: MeasuredOn = {}) =>
+  probeEnvironment({
+    ...on,
+    need: "unwritable-by-mode",
+    probe: () =>
+      stoppedByMode(0o400, (file) => appendFileSync(file, "x"))
+        ? { value: true as const }
+        : { missing: "쓰기 권한을 뺀 파일에도 쓸 수 있다" },
+  });
+
+/** 권한 비트로 파일 읽기를 막을 수 있는가. */
+export const unreadableByMode = (on: MeasuredOn = {}) =>
+  probeEnvironment({
+    ...on,
+    need: "unreadable-by-mode",
+    probe: () =>
+      stoppedByMode(0o000, (file) => readFileSync(file))
+        ? { value: true as const }
+        : { missing: "읽기 권한을 뺀 파일도 읽을 수 있다" },
+  });
 
 /** Windows는 링크 만들기 권한(관리자·개발자 모드)이 없으면 EPERM이다. 폴더 링크(junction)는 권한 없이 만들어 이 확인이 필요 없다. */
-export function fileLinks({
-  say,
-}: { say?: (line: string) => void } = {}): boolean {
-  return (
-    probeEnvironment({
-      ...(say === undefined ? {} : { say }),
-      variable: "BABOJUBOT_REQUIRE_FILE_LINKS",
-      what: "파일 링크",
-      probe: () => {
-        const link = path.join(tmpdir(), `babojubot-link-${randomUUID()}`);
-        try {
-          symlinkSync(`${link}.target`, link, "file");
-        } catch (error) {
-          if (hasErrorCode("EPERM")(error))
-            return {
-              missing:
-                "파일 링크를 만들 권한이 없다(EPERM). Windows는 관리자 권한이나 개발자 모드에서만 만든다",
-              cause: error,
-            };
-          throw error;
-        }
-        unlinkSync(link);
-        return { value: true };
-      },
-    }) ?? false
-  );
-}
+export const fileLinks = ({ say }: { say?: (line: string) => void } = {}) =>
+  probeEnvironment({
+    ...(say === undefined ? {} : { say }),
+    need: "file-links",
+    probe: () => {
+      const link = path.join(tmpdir(), `babojubot-link-${randomUUID()}`);
+      try {
+        symlinkSync(`${link}.target`, link, "file");
+      } catch (error) {
+        if (hasErrorCode("EPERM")(error))
+          return {
+            missing:
+              "파일 링크를 만들 권한이 없다(EPERM). Windows는 관리자 권한이나 개발자 모드에서만 만든다",
+            cause: error,
+          };
+        throw error;
+      }
+      unlinkSync(link);
+      return { value: true as const };
+    },
+  });
 
 type RequiredTestDetail =
   | { code: "BAD_SETTING"; variable: string; value: string }
@@ -231,23 +324,22 @@ export class NotAProcessNumber extends Error {
 }
 
 /**
- * CI가 그 단계에 `variable=1`을 두면 확인 실패를 결과와 함께 던져 시험 파일이 실패하고, 없으면(로컬) 이유를 출력하고 건너뛴다.
- * `unsupported`가 있으면 확인 없이 그 이유로 건너뛴다. `variable`의 `1`·빈 값 밖의 값은 던진다.
+ * 그 필요조건을 이 컴퓨터에서 잰다. CI가 그 단계에 필요조건의 변수를 `1`로 두면 없다는 결과를 던져 시험 파일이 실패하고, 없으면(로컬) 까닭을
+ * 출력하고 건너뛸 기록을 돌려준다. 표가 없다고 한 OS에서는 재지 않는다. 변수의 `1`·빈 값 밖의 값은 던진다.
  */
 export function probeEnvironment<T>({
-  variable,
-  what,
-  unsupported,
+  need,
   probe,
   say = console.log,
+  system = testSystem(),
 }: {
-  variable: string;
-  what: string;
-  unsupported?: string;
+  need: ProbedNeed;
   probe: () => { value: T } | { missing: string; cause?: unknown };
   /** 건너뛰는 까닭을 남기는 곳. */
   say?: (line: string) => void;
-}): T | undefined {
+  system?: TestSystem;
+}): Probed<T> {
+  const { what, variable } = probedNeed(need);
   const required = process.env[variable] ?? "";
   if (required !== "" && required !== "1")
     throw new RequiredTestFailure({
@@ -255,19 +347,18 @@ export function probeEnvironment<T>({
       variable,
       value: required,
     });
-  if (unsupported) {
-    say(`[${what}] ${unsupported}. 건너뜁니다.`);
-    return undefined;
-  }
-  const found = probe();
-  if ("value" in found) return found.value;
+  const found = missingOn(need, system)
+    ? { missing: `${system}에는 없다` }
+    : probe();
+  if ("value" in found) return { value: found.value };
+  const { missing } = found;
   if (required === "1")
     throw new RequiredTestFailure(
-      { code: "UNAVAILABLE", variable, what, missing: found.missing },
-      { cause: found.cause }
+      { code: "UNAVAILABLE", variable, what, missing },
+      "cause" in found ? { cause: found.cause } : undefined
     );
-  say(`[${what}] 쓸 수 없어 건너뜁니다: ${found.missing}`);
-  return undefined;
+  say(`[${what}] 쓸 수 없어 건너뜁니다: ${missing}`);
+  return { absent: { need, system, detail: missing } };
 }
 
 /** 그대로 `Number`로 바꾸면 빈 글자는 0(프로세스 그룹 전체에 가는 신호)이, 잘린 글자는 NaN(대상 없이 지나가는 확인)이 된다. 그래서 숫자이거나 숫자 글자인 양의 정수만 받는다. */

@@ -9,7 +9,18 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import { isDisconnect } from "@babojubot/contracts/failure";
+import {
+  swapRacePreload,
+  swapRaceRounds,
+  type SwapRacePlan,
+} from "@babojubot/process/swap-race";
+import {
+  failureOf,
+  ownedSpy,
+  testFolders,
+  needs,
+} from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   cleanupAntigravityWorkspaces,
@@ -25,8 +36,9 @@ import {
 } from "./antigravity-config.ts";
 import {
   loggedDiagnostics,
-  permissionDenial,
+  unreadableByMode,
   stageTierMs,
+  fileLinks,
 } from "@babojubot/process/test-support";
 import { request, antigravityCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
@@ -129,43 +141,11 @@ async function workspace(created?: string) {
 }
 
 // 스크립트의 파일 작업(작업 폴더 옮기기와 node:fs/promises의 확인·열기·지우기) 앞마다 끼어든다.
-// `syncBuiltinESMExports`는 바꾼 함수가 스크립트가 가져오는 ES module(@babojubot/files 포함)에도 보이게 한다.
-const interrupt = `{
-  const fs = process.getBuiltinModule("node:fs");
-  const plan = JSON.parse(process.env.PLAN);
-  let step = 0, busy = false;
-  const quietly = (work) => {
-    busy = true;
-    try { work(); } catch {}
-    busy = false;
-  };
-  const tick = () => {
-    if (busy) return;
-    step++;
-    if (step === plan.swapAt)
-      quietly(() => {
-        fs.renameSync(plan.from, plan.from + "-kept");
-        fs.symlinkSync(plan.to, plan.from, "dir");
-      });
-    if (step === plan.restoreAt)
-      quietly(() => {
-        fs.unlinkSync(plan.from);
-        fs.renameSync(plan.from + "-kept", plan.from);
-      });
-  };
-  for (const name of ["lstat", "stat", "open", "readdir", "unlink"]) {
-    const real = fs.promises[name];
-    fs.promises[name] = (...args) => { tick(); return real(...args); };
-  }
-  const chdir = process.chdir;
-  process.chdir = (directory) => { tick(); chdir(directory); };
-  process.getBuiltinModule("node:module").syncBuiltinESMExports();
-}
-`;
+const interrupt = `import ${JSON.stringify(swapRacePreload)};`;
 const script = (
   cwd: string,
   plan: Record<string, unknown> = {},
-  preload = interrupt
+  preload = ""
 ) =>
   folders.step(
     "AGY_CONFIG_RUN",
@@ -176,8 +156,12 @@ const script = (
         execFile(
           process.execPath,
           [
-            "--import",
-            `data:text/javascript,${encodeURIComponent(preload)}`,
+            ...(preload === ""
+              ? []
+              : [
+                  "--import",
+                  `data:text/javascript,${encodeURIComponent(preload)}`,
+                ]),
             configScriptFile,
             JSON.stringify([ownerMark]),
           ],
@@ -205,7 +189,9 @@ const script = (
       );
       endChild = () => folders.end(child);
       // 계획에 따라 자식은 입력을 읽기 전에 끝날 수 있다. 그때의 쓰기 오류(EPIPE)는 예상된 것이며 결과는 종료 코드로 본다.
-      child.stdin!.on("error", () => {});
+      child.stdin!.on("error", (error) => {
+        if (!isDisconnect(error)) throw error;
+      });
       child.stdin!.end();
       return done.promise;
     },
@@ -221,33 +207,48 @@ const moments = (last: number) => {
 /** 바꿔치기 시험이 도는 마지막 작업 번호. */
 const lastMoment = 10;
 
-it("never removes another organization's file when .agents is swapped at any moment", async () => {
-  const results: number[] = [];
-  // 순간마다 새 작업 폴더를 쓰되 한 소유 폴더 아래에 두어, 정리에서 그 폴더 하나만 지운다.
-  const base = await ownedFolder();
-  for (const plan of moments(lastMoment)) {
-    const { cwd, agents, config, otherAgents, otherConfig } = await workspace(
-      await folders.step("AGY_CONFIG_READ", () =>
-        mkdtemp(path.join(base, "moment-"))
-      )
-    );
-    await folders.step("AGY_CONFIG_READ", async () => {
-      await writeFile(config, ownedLeftover);
-      await writeFile(otherConfig, ownedLeftover);
-    });
-    const { status } = await script(cwd, {
-      ...plan,
-      from: agents,
-      to: otherAgents,
-    });
-    expect(
-      await folders.step("AGY_CONFIG_READ", () => readFile(otherConfig, "utf8"))
-    ).toBe(ownedLeftover);
-    results.push(status);
+it(
+  "never removes another organization's file when .agents is swapped at any moment",
+  needs(fileLinks()),
+  async () => {
+    const results: number[] = [];
+    const records: string[] = [];
+    // 순간마다 새 작업 폴더를 쓰되 한 소유 폴더 아래에 두어, 정리에서 그 폴더 하나만 지운다.
+    const base = await ownedFolder();
+    for (const plan of moments(lastMoment)) {
+      const { root, cwd, agents, config, otherAgents, otherConfig } =
+        await workspace(
+          await folders.step("AGY_CONFIG_READ", () =>
+            mkdtemp(path.join(base, "moment-"))
+          )
+        );
+      await folders.step("AGY_CONFIG_READ", async () => {
+        await writeFile(config, ownedLeftover);
+        await writeFile(otherConfig, ownedLeftover);
+      });
+      const record = path.join(root, "race.json");
+      records.push(record);
+      const race: SwapRacePlan = {
+        ...plan,
+        from: agents,
+        to: otherAgents,
+        kind: "dir",
+        watched: ["lstat", "stat", "open", "readdir", "unlink"],
+        record,
+      };
+      const { status } = await script(cwd, race, interrupt);
+      expect(
+        await folders.step("AGY_CONFIG_READ", () =>
+          readFile(otherConfig, "utf8")
+        )
+      ).toBe(ownedLeftover);
+      results.push(status);
+    }
+    await folders.step("AGY_CONFIG_READ", () => swapRaceRounds(records));
+    expect(results).toContain(0);
+    expect(results.some((status) => status !== 0)).toBe(true);
   }
-  expect(results).toContain(0);
-  expect(results.some((status) => status !== 0)).toBe(true);
-});
+);
 
 // 사용자(이 컴퓨터의 Antigravity 실행)가 편집기처럼 다 쓴 임시 파일을 같은 이름으로 옮겨 새 설정을 저장하는 장면을 끼운다.
 // `plan.at`이 "removal"이면 처음 지우는 작업 앞, "name"이면 설정 이름을 옮기거나 지우는 처음 작업 앞이다.
@@ -677,8 +678,9 @@ it("keeps the confirmation failure and the unexpected put-back failure apart", a
 
 // 설정 파일의 읽기 권한을 빼 스크립트를 죽인다.
 // root는 권한을 무시하고, Windows는 chmod가 읽기 전용 표시만 바꿔 스크립트가 죽지 않으므로 건너뛴다.
-it.skipIf(process.platform === "win32" || !permissionDenial())(
+it(
   "keeps the reasons the cleanup script gave before it died, with how it ended",
+  needs(unreadableByMode()),
   async () => {
     const { cwd, agents, config } = await workspace();
     const temporary = path.join(agents, ".babojubot-left.tmp");

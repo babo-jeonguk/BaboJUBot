@@ -2,7 +2,7 @@ import { readFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { required, request, claudeCallLimits } from "./test-support.ts";
-import { exited, testFolders } from "@babojubot/process/testing";
+import { exited, testFolders, needs } from "@babojubot/process/testing";
 import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { providerOwnership } from "./test-folders.ts";
@@ -576,8 +576,9 @@ it("charges a resumed run with several results its last total minus the saved co
   expect(result.usage?.costUsd).toBeCloseTo(0.03, 6);
 });
 // 합성 peer는 멈춤 신호를 받아 비용을 저장한다. Windows는 프로세스에 신호 처리기를 부르지 않는다.
-it.skipIf(process.platform === "win32")(
+it(
   "reports the cost Claude saved when a run waiting for background work is cancelled",
+  needs("signal-handling"),
   async () => {
     const root = await home();
     const input = await resumedFrom(

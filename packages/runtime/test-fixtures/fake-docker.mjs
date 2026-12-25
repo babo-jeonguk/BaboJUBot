@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { hasErrorCode, isDisconnect } from "@babojubot/contracts/failure";
 import { enterFixturePoint, isPointAddress } from "./fixture-point.ts";
 import {
   answerFakeDocker,
@@ -22,6 +23,9 @@ if (stateDir === undefined || programsJson === undefined)
     "usage: fake-docker <stateDir> <programs JSON> <docker args...>"
   );
 const programs = JSON.parse(programsJson);
+// The socket file may not be there yet, and either end may leave: both are answers. Anything else is a fault of this program.
+const socketAbsent = hasErrorCode("ENOENT", "ECONNREFUSED");
+const peerGone = (error) => socketAbsent(error) || isDisconnect(error);
 const missing = (error) =>
   error !== null &&
   typeof error === "object" &&
@@ -171,10 +175,15 @@ const runCase = {
           reverse.pipe(local).pipe(reverse);
           reverse.resume();
         });
-        local.on("error", () => reverse.destroy());
+        local.on("error", (error) => {
+          if (!peerGone(error)) throw error;
+          reverse.destroy();
+        });
         reverse.on("close", () => local.destroy());
       });
-      reverse.on("error", () => reverse.destroy());
+      reverse.on("error", (error) => {
+        if (!peerGone(error)) throw error;
+      });
       reverse.on("close", () => {
         if (!used) setTimeout(() => offer(folder, port), 100).unref();
       });

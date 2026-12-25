@@ -47,7 +47,7 @@ import {
   type StageDeadline,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -89,25 +89,20 @@ const failDatabaseClose = fileURLToPath(
   new URL("./fixtures/fail-database-close.ts", import.meta.url)
 );
 const notStopMessages = ["shutdown", { type: "stop" }, { id: 1 }];
-// Windows의 `kill(신호)`는 정리를 맡기지 않고 강제로 끝낸다. 신호·프로세스 그룹·SIGSTOP 시험은 POSIX에서만 돈다.
-// 모든 OS에서 같은 정리 경로는 부모의 멈춤 메시지(IPC) 시험이 확인한다.
-const posix = process.platform === "win32" ? it.skip : it;
 /** 신호는 POSIX에서만, 멈춤 메시지는 모든 OS에서 정리를 맡긴다. */
 const stopRequests = [
-  ...(process.platform === "win32"
-    ? []
-    : [
-        {
-          name: "SIGTERM",
-          reason: "SIGTERM",
-          ipc: false,
-          send: (child: MainProcess) => void child.kill("SIGTERM"),
-        },
-      ]),
+  {
+    name: "SIGTERM",
+    reason: "SIGTERM",
+    ipc: false,
+    options: needs("signal-handling"),
+    send: (child: MainProcess) => void child.kill("SIGTERM"),
+  },
   {
     name: "a stop request from the parent",
     reason: "stop request",
     ipc: true,
+    options: {},
     send: (child: MainProcess) => void child.send(stopRequest),
   },
 ];
@@ -166,8 +161,9 @@ it("lists only this product folder's leftover containers at startup", async () =
 });
 
 // 라이브러리가 같은 신호로 먼저 프로세스를 끝내면 서버 정리가 잘리고 종료 코드가 128+신호 번호가 된다.
-posix.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
+it.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
   "finishes its own shutdown on %s with an external Postgres",
+  needs("signal-handling"),
   async (signal) => {
     const external = await externalDatabase();
     const child = await startMain({ DATABASE_URL: external.url });
@@ -203,8 +199,9 @@ it("ends the wait for the start line as soon as the server's output ends without
 });
 
 // 출력을 물려받지 않은 자손은 출력 관을 쥐지 않아, 리더의 끝과 출력 닫힘만으로는 그룹에 남은 것을 보지 못한다.
-posix(
+it(
   "fails the cleanup while a process that does not hold the output stays in the group of its ended leader",
+  needs("process-groups"),
   async () => {
     // 남길 자손은 띄우기 전부터 이 시험이 쥔다: 열린 것이 lifeline 연결뿐이라, 정리가 lifeline 서버를 닫으면 스스로 끝난다. 그 뒤
     // 그룹이 빈 것을 정리가 확인한다(먼저 맡긴 단계가 나중에 놓인다).
@@ -264,8 +261,9 @@ posix(
 
 // 터미널의 Ctrl+C와 창 닫힘은 서버와 같은 프로세스 그룹 전체에 간다.
 // 내장 Postgres가 그 신호로 따로 멈추면 서버가 정리하는 동안 연결이 끊긴다.
-posix.each(["SIGINT", "SIGHUP"] as const)(
+it.each(["SIGINT", "SIGHUP"] as const)(
   "closes the embedded Postgres only after its own shutdown when the terminal sends %s to the whole group",
+  needs("process-groups"),
   async (signal) => {
     const temp = await temporaryFolder();
     const leftover = observedPostgres();
@@ -283,69 +281,73 @@ posix.each(["SIGINT", "SIGHUP"] as const)(
   }
 );
 
-it.each(stopRequests)(
-  "stops the embedded Postgres it was starting when $name arrives during startup",
-  async ({ ipc, send }) => {
-    const home = await testFolder();
-    const leftover = observedPostgres();
-    const pidFile = path.join(home, "postgres", "postmaster.pid");
-    const child = await startMain(
-      { BABOJUBOT_HOME: home, EMBEDDED_POSTGRES_PORT: "0" },
-      { ipc }
-    );
-    // 내장 Postgres의 시작은 제품 시작(불러오기·initdb)의 일이라 그 티어 값까지 본다.
-    const postgres = (leftover.postgres = await waitForPostmaster(
-      child,
-      pidFile,
-      { clock: realClock, limit: "boot", observe: observePostgres }
-    ));
-    send(child);
-    const { code } = await waitExit(child);
-    await outputClosed(child);
-    expect(code, child.stderrText()).toBe(0);
-    expect(child.stdoutText()).not.toContain("BaboJUBot server on");
-    await expectGone(postgres);
-    expect(entryState(pidFile)).toBe("absent");
-  }
-);
+for (const { name, ipc, options, send } of stopRequests)
+  it(
+    `stops the embedded Postgres it was starting when ${name} arrives during startup`,
+    options,
+    async () => {
+      const home = await testFolder();
+      const leftover = observedPostgres();
+      const pidFile = path.join(home, "postgres", "postmaster.pid");
+      const child = await startMain(
+        { BABOJUBOT_HOME: home, EMBEDDED_POSTGRES_PORT: "0" },
+        { ipc }
+      );
+      // 내장 Postgres의 시작은 제품 시작(불러오기·initdb)의 일이라 그 티어 값까지 본다.
+      const postgres = (leftover.postgres = await waitForPostmaster(
+        child,
+        pidFile,
+        { clock: realClock, limit: "boot", observe: observePostgres }
+      ));
+      send(child);
+      const { code } = await waitExit(child);
+      await outputClosed(child);
+      expect(code, child.stderrText()).toBe(0);
+      expect(child.stdoutText()).not.toContain("BaboJUBot server on");
+      await expectGone(postgres);
+      expect(entryState(pidFile)).toBe("absent");
+    }
+  );
 
 // Postgres port 범위(1..65535) 밖의 번호는 initdb 뒤 Postgres 시작에서 반드시 실패한다.
-it.each(stopRequests)(
-  "ends with a failure when the start fails after $name arrived during startup",
-  async ({ ipc, send }) => {
-    const home = await testFolder();
-    // 이 시험은 Postgres를 관찰하지 않는다. 그 끝의 증거는 서버 진단 전체다: 시작 실패 진단 하나뿐이면 제품이 시작 실패 뒤 Postgres를
-    // 멈췄다(멈추지 못하면 그 진단이 따로 남는다). 시험이 그 진단을 확인하기 전에 끝나면 끝을 확인할 수 없어 폴더를 남긴다(fail closed).
-    const postgresEnded = { seen: false };
-    owner.own(async () => {
-      if (!postgresEnded.seen)
-        throw new Error(
-          "the embedded Postgres was not seen ending, so its end cannot be confirmed; its folder is kept"
-        );
-    }, "the embedded Postgres's end");
-    const child = await startMain(
-      { BABOJUBOT_HOME: home, EMBEDDED_POSTGRES_PORT: "65536" },
-      { ipc }
-    );
-    await waitForPath(child, path.join(home, "postgres"));
-    send(child);
-    // 멈춤 요청은 시작이 끝나기를(initdb 뒤 실패) 기다려 정리한다: 제품 시작의 몫이라 그 티어 값까지 본다.
-    const { code } = await waitExit(child, stageTierMs.boot);
-    await outputClosed(child);
-    expect(code, child.stderrText()).toBe(1);
-    // 진단은 오류 문구(Postgres 로그가 섞임) 대신 원인 코드만 남긴다. 진단 전체가 이것뿐이면 시작 실패 뒤 Postgres 정리(`embedded.ts`가
-    // 시작에 실패하면 멈추기를 시도하고 실패하면 진단으로 남김)가 실패하지 않은 것이다(CODING_STANDARDS.md 「제품 코드」의 정리 규칙).
-    const lines = stderrLines(child);
-    expect(lines).toEqual([expect.any(String), ""]);
-    expect(diagnosticsIn(lines[0]!)).toEqual([
-      {
-        event: "server.start-failed",
-        cause: "EMBEDDED_EXITED_BEFORE_READY",
-      },
-    ]);
-    postgresEnded.seen = true;
-  }
-);
+for (const { name, ipc, options, send } of stopRequests)
+  it(
+    `ends with a failure when the start fails after ${name} arrived during startup`,
+    options,
+    async () => {
+      const home = await testFolder();
+      // 이 시험은 Postgres를 관찰하지 않는다. 그 끝의 증거는 서버 진단 전체다: 시작 실패 진단 하나뿐이면 제품이 시작 실패 뒤 Postgres를
+      // 멈췄다(멈추지 못하면 그 진단이 따로 남는다). 시험이 그 진단을 확인하기 전에 끝나면 끝을 확인할 수 없어 폴더를 남긴다(fail closed).
+      const postgresEnded = { seen: false };
+      owner.own(async () => {
+        if (!postgresEnded.seen)
+          throw new Error(
+            "the embedded Postgres was not seen ending, so its end cannot be confirmed; its folder is kept"
+          );
+      }, "the embedded Postgres's end");
+      const child = await startMain(
+        { BABOJUBOT_HOME: home, EMBEDDED_POSTGRES_PORT: "65536" },
+        { ipc }
+      );
+      await waitForPath(child, path.join(home, "postgres"));
+      send(child);
+      // 멈춤 요청은 시작이 끝나기를(initdb 뒤 실패) 기다려 정리한다: 제품 시작의 몫이라 그 티어 값까지 본다.
+      const { code } = await waitExit(child, stageTierMs.boot);
+      await outputClosed(child);
+      expect(code, child.stderrText()).toBe(1);
+      // 진단은 오류 문구(Postgres 로그가 섞임) 대신 원인 코드만 남긴다. 진단 전체가 이것뿐이면 시작 실패 뒤 Postgres 정리(`embedded.ts`가
+      // 시작에 실패하면 멈추기를 시도하고 실패하면 진단으로 남김)가 실패하지 않은 것이다(CODING_STANDARDS.md 「제품 코드」의 정리 규칙).
+      const lines = stderrLines(child);
+      expect(lines).toEqual([expect.any(String), ""]);
+      expect(diagnosticsIn(lines[0]!)).toEqual([
+        {
+          event: "server.start-failed",
+          cause: "EMBEDDED_EXITED_BEFORE_READY",
+        },
+      ]);
+      postgresEnded.seen = true;
+    }
+  );
 
 it("ends with the HTTP start error and records the database close failure when both fail", async () => {
   const external = await externalDatabase();
@@ -392,10 +394,9 @@ it("ends with the HTTP start error and records the database close failure when b
   );
 });
 
-// 멈춘 Postgres로 정리가 끝나지 않게 만든다. Postgres를 멈추는 SIGSTOP이 POSIX에만 있어 POSIX에서만 돈다.
-const posixStopRequests = process.platform === "win32" ? [] : stopRequests;
-posix.each(posixStopRequests)(
+it.each(stopRequests)(
   "ends with a failure at its configured shutdown deadline after $name and leaves no Postgres behind",
+  needs("signal-handling"),
   async ({ ipc, reason, send }) => {
     const home = await testFolder();
     const leftover = observedPostgres();

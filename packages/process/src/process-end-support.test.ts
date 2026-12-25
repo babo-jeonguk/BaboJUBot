@@ -17,6 +17,7 @@ import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 import { testFolders } from "./test-folders.ts";
 import { reportedPid } from "./test-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
+import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -67,8 +68,9 @@ it("sees a process until it is gone, and names what a cleanup's share left", asy
     );
 });
 
-it.skipIf(process.platform === "win32")(
+it(
   "does not take a process that started at another time for the one it saw",
+  needs("process-listing-commands"),
   async () => {
     const child = idle();
     const target = { pid: child.pid!, started: "another start" };
@@ -78,9 +80,9 @@ it.skipIf(process.platform === "win32")(
   }
 );
 
-// `/proc`는 Linux에만 있다.
-it.runIf(process.platform === "linux")(
+it(
   "does not take a living process whose start it cannot read for an ended one",
+  needs("procfs"),
   async () => {
     const pid = idle().pid!;
     const target = observedProcess(pid);
@@ -97,8 +99,9 @@ it.runIf(process.platform === "linux")(
   }
 );
 
-it.skipIf(process.platform === "win32")(
+it(
   "sees a stopped process, and a group until its last member is gone",
+  needs("process-groups"),
   async () => {
     const child = idle();
     const group = child.pid!;
@@ -113,8 +116,9 @@ it.skipIf(process.platform === "win32")(
 );
 
 // 거두어지지 않은 좀비: 끝났지만(`processExited`) 아직 사라지지 않았다(`processRuns`).
-it.runIf(process.platform === "linux")(
+it(
   "tells a process that ended from one that is gone while its parent has not reaped it",
+  needs("procfs"),
   async () => {
     const parent = owner.ownChild(() =>
       spawn(

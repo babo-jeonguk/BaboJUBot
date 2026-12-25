@@ -237,6 +237,7 @@ const processEntries = {
     "@babojubot/process",
     "@babojubot/process/remove-folder",
     "@babojubot/process/test-cleanup",
+    "@babojubot/process/test-needs",
     "@babojubot/process/test-tiers",
   ],
   tests: [
@@ -246,9 +247,11 @@ const processEntries = {
     "@babojubot/process/lifelines",
     "@babojubot/process/testing",
     "@babojubot/process/test-support",
+    "@babojubot/process/test-needs",
     "@babojubot/process/launcher-setup",
     "@babojubot/process/call-arming",
     "@babojubot/process/fs-swap",
+    "@babojubot/process/swap-race",
     "@babojubot/process/test-tiers",
     "@babojubot/process/run-folder",
   ],
@@ -440,6 +443,16 @@ export default defineConfig([
     },
   },
   {
+    // 오류를 버린 시험 도구는 일어나지 않은 장면을 일어난 것으로 보이게 한다.
+    files: [
+      ...testFiles,
+      `**/test-fixtures/**/*.${codeFormats}`,
+      `scripts/fixtures/**/*.${codeFormats}`,
+    ],
+    plugins: { product: productRules },
+    rules: { "product/no-ignored-error": "error" },
+  },
+  {
     // 가짜 프로그램(test-fixtures)은 시험 파일이 아니지만, 시험과 맞추는 쪽이라 같은 금지를 받는다.
     files: [
       ...testFiles,
@@ -456,6 +469,17 @@ export default defineConfig([
     files: setupFiles,
     plugins: { tests: testRules },
     rules: { "tests/no-static-import-in-setup": "error" },
+  },
+  {
+    // 건너뛰기는 필요조건의 기록을 러너의 말로 옮기는 입구만 쓴다. 기록이 없는 건너뜀은 보고서 판정기가 거절한다.
+    files: [...testFiles, ...webSupport],
+    ignores: [
+      "packages/process/src/vitest-needs-support.ts",
+      "packages/process/src/owned-test-support.ts",
+      "apps/web/e2e/support/needs.ts",
+    ],
+    plugins: { tests: testRules },
+    rules: { "tests/no-undeclared-skip": "error" },
   },
   {
     // 러너의 정리 hook은 소유자의 회차를 닫는 이 어댑터만 등록한다.

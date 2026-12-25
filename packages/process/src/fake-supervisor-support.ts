@@ -93,7 +93,11 @@ function run(config: FakeSupervisor) {
     }
     const pid = String(leader?.pid ?? process.pid);
     for (const answer of config.answers) say(answer.replaceAll("PID", pid));
-    if (!config.stop) control.end(() => process.exit(0));
+    if (!config.stop)
+      control.end((error?: Error | null) => {
+        if (error) throw error;
+        process.exit(0);
+      });
   };
   const requested = (message: string) => {
     if (message === "start") return start();

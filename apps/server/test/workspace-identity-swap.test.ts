@@ -9,8 +9,13 @@ import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
 import { runCommand } from "@babojubot/process";
 import { armSwap } from "@babojubot/process/fs-swap";
 import { removeFolder } from "@babojubot/process/remove-folder";
-import { stageTierMs } from "@babojubot/process/test-support";
-import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
+import { fileLinks, stageTierMs } from "@babojubot/process/test-support";
+import {
+  failureOf,
+  sameAs,
+  testFolders,
+  needs,
+} from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -103,8 +108,9 @@ async function organization() {
 }
 
 // Windows에서 링크를 만들려면 관리자 권한이나 개발자 모드가 필요하고, 열린 파일의 자리에 다른 파일을 옮기는 것도 막힐 수 있다.
-describe.skipIf(process.platform === "win32")(
+describe(
   "judging the folder mark by the one file it read",
+  needs("replacing-an-open-file"),
   () => {
     it("accepts its own mark even when the place turns into a link to another organization's mark right after", async () => {
       const org = await organization();
@@ -217,8 +223,9 @@ describe("refusing what is not a mark", () => {
     );
   });
 
-  it.skipIf(process.platform === "win32")(
+  it(
     "refuses a link in the mark's place, even to this organization's mark",
+    needs(fileLinks()),
     async () => {
       const org = await organization();
       const elsewhere = path.join(org.root, "elsewhere.json");
@@ -236,8 +243,9 @@ describe("refusing what is not a mark", () => {
 
   // 표식 위 폴더의 링크 순환은 표식이 아니라 경로의 문제다. 링크를 따라가지 않는 열기도 같은 ELOOP을 내지만, 표식이 다르다고
   // 하지 않고 읽지 못한 원인을 그대로 알린다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "names the cause when a link loop above the mark stops it being read",
+    needs("posix-open-errors"),
     async () => {
       const org = await organization();
       await owner.step("IDENTITY_SWAP_PREPARE", async () => {
@@ -257,8 +265,9 @@ describe("refusing what is not a mark", () => {
   );
 
   // FIFO는 쓰는 쪽이 나타날 때까지 열기가 끝나지 않는다. 열어서 확인하더라도 기다리지 않고 거부해야 한다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "refuses a FIFO in the mark's place without waiting for a writer",
+    needs("fifo"),
     async () => {
       const org = await organization();
       const made = await owner.step(

@@ -10,7 +10,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
 import { launchTree, listenAttempt } from "@babojubot/process";
-import { ownedTest } from "@babojubot/process/owned-test";
+import { needs, ownedTest } from "@babojubot/process/owned-test";
 import { processAlive } from "@babojubot/process/test-cleanup";
 import { StageTimeout } from "@babojubot/process/test-support";
 import { stageTierMs } from "@babojubot/process/test-tiers";
@@ -26,10 +26,6 @@ const bootCheck = fileURLToPath(new URL("./boot-check.mjs", import.meta.url));
 const oldDefaultPort = 38417;
 const overviewFieldCount = Object.keys(overviewSchema.shape).length;
 const platform = process.platform;
-const noInterrupt =
-  process.platform === "win32"
-    ? "Windows has no interrupt for a running tree"
-    : false;
 
 ownedTest(
   "boot check ignores inherited database, host, shutdown, and provider settings",
@@ -141,7 +137,7 @@ ownedTest(
     assert.equal(lines[0], ready.trimEnd());
     assert.ok(stoppedLines.some((line) => line === lines[1]));
   },
-  { skip: noInterrupt }
+  needs("signal-handling")
 );
 
 const noLeftovers = Object.freeze({

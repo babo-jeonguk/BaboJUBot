@@ -91,7 +91,7 @@ test("development scripts get the product rules", async () => {
         `${place}: ${kept}`
       );
     }
-  // Promise 규칙과 동기 실행의 상한은 시험 파일에도 건다.
+  // Promise 규칙과 동기 실행의 상한은 시험 파일에도, 오류를 버리지 않는 규칙은 시험이 쓰는 고정 파일에도 건다.
   const onTests = new Set([
     "@typescript-eslint/no-floating-promises",
     "@typescript-eslint/no-misused-promises",
@@ -103,7 +103,8 @@ test("development scripts get the product rules", async () => {
   for (const place of scriptTestPlaces)
     for (const [rule, { messageId, reported }] of Object.entries(scriptRules)) {
       const expected =
-        onTests.has(rule) && /\.test\.[cm]?[jt]s$/.test(place)
+        rule === "product/no-ignored-error" ||
+        (onTests.has(rule) && /\.test\.[cm]?[jt]s$/.test(place))
           ? [diagnostic(rule, testMessageIds[rule] ?? messageId)]
           : [];
       assert.deepEqual(
@@ -136,7 +137,7 @@ test("development scripts do not drop the error an error listener receives", asy
   const reported = `export const watch = (child) => child.stdin.on("error", () => {});\n`;
   const kept = `import { isDisconnect } from "@babojubot/contracts";\nexport const watch = (child, record) =>\n  child.stdin.on("error", (error) => {\n    if (!isDisconnect(error)) record("stdin-error", { code: error.code });\n  });\n`;
   const rule = ["product/no-ignored-error"];
-  for (const place of scriptPlaces) {
+  for (const place of [...scriptPlaces, ...scriptTestPlaces]) {
     assert.deepEqual(
       await idsOf(reported, place, rule),
       [diagnostic("product/no-ignored-error", "unnamed")],
@@ -144,8 +145,6 @@ test("development scripts do not drop the error an error listener receives", asy
     );
     assert.deepEqual(await lint(kept, place, rule), [], `${place}: ${kept}`);
   }
-  for (const place of scriptTestPlaces)
-    assert.deepEqual(await lint(reported, place, rule), [], place);
 });
 
 const chainRule = ["product/no-cleanup-chain"];

@@ -786,6 +786,12 @@ permissions:
     resource: "*/packages/process/src/test-folders.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/test-needs-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/test-needs-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/test-support.ts"
     effect: deny
   - action: edit
@@ -808,6 +814,12 @@ permissions:
     effect: deny
   - action: edit
     resource: "*/packages/process/src/vitest-adapter-run/stage-lines.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/vitest-needs-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/vitest-needs-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/within-support.ts"

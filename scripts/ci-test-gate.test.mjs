@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { isAlias, isSeq, parse, parseDocument } from "yaml";
 import { ownedTest } from "@babojubot/process/owned-test";
+import { requiredVariables } from "@babojubot/process/test-needs";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import {
   ciStepMs,
@@ -116,6 +117,11 @@ function runGate({
     // 실패 이유 조회용 토큰. 시험에서는 비워 조회 없이 판정만 본다.
     if (name === "GITHUB_TOKEN") {
       assert.equal(expression, "${{ github.token }}");
+      continue;
+    }
+    if (name === "NODE_OPTIONS") {
+      assert.equal(expression, "");
+      env[name] = expression;
       continue;
     }
     const match = expression.match(
@@ -273,9 +279,34 @@ test("runs the macOS and Windows suites on their own systems", () => {
     formulaLimitsDropped("test-windows", windows),
     formulaLimitsDropped("test-macos", workflow.jobs["test-macos"].steps)
   );
+  // pty와 권한 비트는 Windows에 없어 필수로 두면 시험 파일이 실패한다. 그 밖의 필수는 같다.
   assert.deepEqual(
-    workflow.jobs["test-windows"].env,
+    {
+      ...workflow.jobs["test-windows"].env,
+      BABOJUBOT_REQUIRE_PYTHON_PTY: "1",
+      BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1",
+    },
     workflow.jobs["test-macos"].env
+  );
+  for (const required of [
+    "BABOJUBOT_REQUIRE_PYTHON_PTY",
+    "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
+  ])
+    assert.equal(workflow.jobs["test-windows"].env[required], undefined);
+});
+
+// 재어 보고 없으면 건너뛰는 시험은 선언한 건너뜀이라 판정기를 지난다. 어느 job도 필수로 두지 않으면 어디서도 돌지 않을 수 있다.
+test("requires every measured need in at least one job", () => {
+  const required = new Set(
+    Object.values(workflow.jobs).flatMap((job) =>
+      [job, ...(job.steps ?? [])].flatMap(({ env = {} }) =>
+        Object.keys(env).filter((name) => env[name] === "1")
+      )
+    )
+  );
+  assert.deepEqual(
+    requiredVariables.filter((variable) => !required.has(variable)),
+    []
   );
 });
 
@@ -2296,6 +2327,7 @@ test("keeps the Linux E2E a job of its own that reports its required status even
   );
   assert.deepEqual(job.env, {
     RUN: "${{ needs.changes.outputs.code == 'true' }}",
+    BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1",
   });
   const [skipped, ...working] = steps;
   assert.equal(skipped.if, "env.RUN != 'true'");
@@ -2998,14 +3030,14 @@ function runnersIn(run, base) {
   return found;
 }
 
-/** @typedef {{ code: "ENVIRONMENT_UNKNOWN", job: string, reason: "node_options" | "github_env" } | { code: "RUNNER_UNREAD", job: string, run: string }} InstallUnread */
+/** @typedef {{ code: "ENVIRONMENT_UNKNOWN", job: string, reason: "node_options" | "github_env" | "action" } | { code: "RUNNER_UNREAD", job: string, run: string }} InstallUnread */
 
 /** @typedef {InstallUnread | { code: "IMPORTS_BEFORE_INSTALL", job: string, script: string, packages: string[] }} InstallProblem */
 
 /** @type {Record<InstallProblem["code"], string>} */
 const installGuide = {
   ENVIRONMENT_UNKNOWN:
-    "cannot tell what node loads, and no pnpm install comes before it",
+    "cannot tell what node loads, and no pnpm install comes before it (a step after an action must set NODE_OPTIONS to an empty string in its own env)",
   RUNNER_UNREAD:
     "cannot tell what the runner runs, and no pnpm install comes before it",
   IMPORTS_BEFORE_INSTALL:
@@ -3024,16 +3056,18 @@ function installProblems(workflow, base) {
       if (installed) return;
       const runners = runnersIn(each.run ?? "", base);
       if (runners.length > 0) {
+        const before = steps.slice(0, index);
+        const emptied = each.env?.NODE_OPTIONS === "";
         const reason =
-          [workflow.env, job.env, each.env].some(
+          [workflow.env, job.env, emptied ? undefined : each.env].some(
             (env) => env?.NODE_OPTIONS !== undefined
           ) || /NODE_OPTIONS/.test(each.run ?? "")
             ? "node_options"
-            : steps
-                  .slice(0, index)
-                  .some((before) => /GITHUB_ENV/.test(before.run ?? ""))
+            : before.some((earlier) => /GITHUB_ENV/.test(earlier.run ?? ""))
               ? "github_env"
-              : undefined;
+              : !emptied && before.some((earlier) => earlier.uses !== undefined)
+                ? "action"
+                : undefined;
         if (reason)
           problems.push({ code: "ENVIRONMENT_UNKNOWN", job: id, reason });
       }
@@ -3117,6 +3151,7 @@ test("reruns from a separate workflow that wakes when CI completes and runs only
           {
             name: "Rerun failed jobs when only macOS runners were missing",
             env: {
+              NODE_OPTIONS: "",
               RUN_ID: "${{ github.event.workflow_run.id }}",
               GITHUB_TOKEN: "${{ github.token }}",
             },
@@ -3267,6 +3302,51 @@ ownedTest(
         base
       ),
       []
+    );
+  }
+);
+
+// action은 뒤 단계의 환경을 바꿀 수 있고 무엇을 바꿨는지는 여기서 읽을 수 없다. 단계의 env는 그 뒤에 덮으므로 직접 비운 값만 믿는다.
+ownedTest(
+  "the install guard accepts a runner after an action only when its own env empties NODE_OPTIONS",
+  "quick",
+  async (owner) => {
+    const base = await owner.within(
+      owner.make("babojubot-install-guard-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    mkdirSync(path.join(base, "scripts"));
+    writeFileSync(
+      path.join(base, "scripts", "first.mjs"),
+      'import "node:path";\n'
+    );
+    const run = "node scripts/first.mjs";
+    const pinned = { run, env: { NODE_OPTIONS: "" } };
+    const after = (before, step, env) =>
+      installProblems(
+        { jobs: { judge: { ...(env && { env }), steps: [before, step] } } },
+        base
+      );
+    const unknown = (reason) => [
+      { code: "ENVIRONMENT_UNKNOWN", job: "judge", reason },
+    ];
+    const action = { uses: "actions/checkout@v7.0.1" };
+    const writes = { run: 'echo "PATH=/elsewhere" >> "$GITHUB_ENV"' };
+    assert.deepEqual(
+      {
+        unpinned: after(action, { run }),
+        pinned: after(action, pinned),
+        otherValue: after(action, { run, env: { NODE_OPTIONS: " " } }),
+        jobPin: after(action, { run }, { NODE_OPTIONS: "" }),
+        writtenThenPinned: after(writes, pinned),
+      },
+      {
+        unpinned: unknown("action"),
+        pinned: [],
+        otherValue: unknown("node_options"),
+        jobPin: unknown("node_options"),
+        writtenThenPinned: unknown("github_env"),
+      }
     );
   }
 );

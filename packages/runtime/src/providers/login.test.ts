@@ -9,7 +9,7 @@ import {
   type Acquiring,
   type Observation,
 } from "@babojubot/process/test-cleanup";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { LoginInputCancelled, runLogin } from "./login.ts";
@@ -310,11 +310,7 @@ const fixture = fileURLToPath(
 );
 // CI(Linux·macOS)는 BABOJUBOT_REQUIRE_PYTHON_PTY=1로 이 검사를 필수로 정한다. 그때 python pty가 없으면 원인과 함께 실패한다.
 const python = probeEnvironment({
-  variable: "BABOJUBOT_REQUIRE_PYTHON_PTY",
-  what: "python pty 실제 터미널",
-  ...(process.platform === "win32" && {
-    unsupported: "Windows에는 POSIX pty가 없다(ConPTY는 범위 밖)",
-  }),
+  need: "python-pty",
   probe: () => {
     const failures: string[] = [];
     for (const name of ["python3", "python"]) {
@@ -394,7 +390,7 @@ async function runInPty(dir: string, sends: Array<[string, string]>) {
     folders,
     {
       command: [
-        python!,
+        python.value!,
         "-c",
         driver,
         JSON.stringify([
@@ -427,8 +423,9 @@ async function runInPty(dir: string, sends: Array<[string, string]>) {
   return result as { transcript: string; code: number };
 }
 
-it.skipIf(!python)(
+it(
   "does not echo a pasted token on a real terminal and echoes again afterwards",
+  needs(python),
   async () => {
     const dir = await ptyDir();
     const { transcript, code } = await runInPty(dir, pastedSends);
@@ -445,8 +442,9 @@ it.skipIf(!python)(
 );
 
 // 프롬프트와 echo 끄기 사이에 틈이 있으면 바로 붙여 넣은 토큰이 대부분 보이므로, 여러 번 돌려 틈이 없음을 본다.
-it.skipIf(!python)(
+it(
   "does not echo a token pasted the moment the prompt appears on a real terminal",
+  needs(python),
   async () => {
     const root = await ptyDir();
     for (let attempt = 0; attempt < pasteAttempts; attempt++) {
@@ -463,15 +461,12 @@ it.skipIf(!python)(
   }
 );
 
-it.skipIf(!python)(
-  "restores echo on a real terminal after Ctrl-C",
-  async () => {
-    const dir = await ptyDir();
-    const { transcript, code } = await runInPty(dir, cancelSends);
-    expect(code, transcript).toBe(0);
-    expect(transcript).not.toContain("partial-pty-secret");
-    expect(transcript).toContain("cancelled:LOGIN_INPUT_CANCELLED");
-    expect(transcript.match(/visible-after/g)?.length, transcript).toBe(2);
-    await missingTokenFile(path.join(dir, "home", "token"));
-  }
-);
+it("restores echo on a real terminal after Ctrl-C", needs(python), async () => {
+  const dir = await ptyDir();
+  const { transcript, code } = await runInPty(dir, cancelSends);
+  expect(code, transcript).toBe(0);
+  expect(transcript).not.toContain("partial-pty-secret");
+  expect(transcript).toContain("cancelled:LOGIN_INPUT_CANCELLED");
+  expect(transcript.match(/visible-after/g)?.length, transcript).toBe(2);
+  await missingTokenFile(path.join(dir, "home", "token"));
+});

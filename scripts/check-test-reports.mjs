@@ -1,5 +1,5 @@
-// Vitest·node:test는 시험 파일의 시험이 모두 건너뛰어져도 0으로 끝나므로(Vitest의 passWithNoTests는 시험 파일이 없을 때만 본다)
-// 보고서를 읽어 실제로 돌아 통과했는지 판정한다.
+// Vitest·node:test는 시험이 건너뛰어져도 0으로 끝나므로(Vitest의 passWithNoTests는 시험 파일이 없을 때만 본다) 보고서의 시험마다
+// 돌아 통과했는지, 건너뛰었으면 그 시험이 이 시스템에 없는 것을 선언했는지(`@babojubot/process/test-needs`) 판정한다.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -10,6 +10,11 @@ import {
   orIfMissing,
 } from "@babojubot/contracts";
 import {
+  skipProblemText,
+  skipProblems,
+  testSystems,
+} from "@babojubot/process/test-needs";
+import {
   UnknownSuite,
   judgedMarker,
   suiteFiles,
@@ -19,137 +24,7 @@ import {
 import { afterOutput } from "./exit-after-output.ts";
 
 export const fileListMs = 60_000;
-const systems = ["linux", "macos", "windows"];
 const root = fileURLToPath(new URL("..", import.meta.url));
-
-/** 파일 안 일부 시험의 시스템별 건너뜀은 이 목록이 아니라 그 자리에 사유를 적는다. */
-export const intendedExclusions = [
-  {
-    report: "runtime",
-    file: "packages/runtime/src/providers/process-windows.test.ts",
-    systems: ["linux", "macos"],
-    reason:
-      "감독 실행기의 Windows 묶음(Job Object)과 Windows 명령줄(.cmd·경로 검색)의 시험이라 Windows에서만 돈다",
-  },
-  {
-    report: "runtime",
-    file: "packages/runtime/src/providers/process-windows-start.test.ts",
-    systems: ["linux", "macos"],
-    reason:
-      "감독 실행기의 Windows 묶음으로 띄우는 실행 시도의 시작 실패 시험이라 Windows에서만 돈다",
-  },
-  {
-    report: "runtime",
-    file: "packages/runtime/src/providers/container.docker.test.ts",
-    systems: ["macos", "windows"],
-    reason:
-      "macOS·Windows 실행기에는 Linux 컨테이너용 Docker가 없다(Linux는 BABOJUBOT_REQUIRE_DOCKER로 필수)",
-  },
-  {
-    report: "runtime",
-    file: "packages/runtime/src/providers/container-mounts.test.ts",
-    systems: ["windows"],
-    reason:
-      "Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행)",
-  },
-  {
-    report: "runtime",
-    file: "packages/runtime/src/providers/relay.test.ts",
-    systems: ["windows"],
-    reason:
-      "격리 실행의 중계라 Docker 격리를 지원하지 않는 Windows에서는 쓰지 않는다",
-  },
-  {
-    report: "process",
-    file: "packages/process/src/ps.test.ts",
-    systems: ["windows"],
-    reason:
-      "ps 한 칸 조회(psField)는 Linux·macOS의 프로세스 신원 조회라 Windows에서는 쓰지 않는다",
-  },
-  {
-    report: "process",
-    file: "packages/process/src/clean.test.ts",
-    systems: ["windows"],
-    reason:
-      "표식 정리는 Linux·macOS의 감독 실행기가 한다(Windows는 묶음이 트리를 끄고 표식 정리가 없다)",
-  },
-  {
-    report: "process",
-    file: "packages/process/src/fake-supervisor-support.test.ts",
-    systems: ["windows"],
-    reason:
-      "가짜 감독 실행기는 Linux·macOS의 넷째 핸들 통로를 흉내 내고, 그것을 쓰는 시험(launch·launch-stop)도 Linux·macOS에서만 돈다",
-  },
-  {
-    report: "runtime",
-    file: "packages/runtime/src/providers/process-leftovers.test.ts",
-    systems: ["windows"],
-    reason:
-      "Windows에는 새 세션으로 나가는 명령이 없다(남은 프로그램은 process-windows.test.ts가 본다)",
-  },
-  {
-    report: "runtime",
-    file: "packages/runtime/src/providers/process-leftovers-one-run.test.ts",
-    systems: ["windows"],
-    reason:
-      "Windows에는 새 세션으로 나가는 명령이 없다(남은 프로그램은 process-windows.test.ts가 본다)",
-  },
-  {
-    report: "runtime",
-    file: "packages/runtime/src/providers/relay-drain.test.ts",
-    systems: ["windows"],
-    reason:
-      "격리 실행의 중계가 쓰는 쪽의 끝을 알리는 시험이라, Docker 격리를 지원하지 않는 Windows에서는 쓰지 않는다",
-  },
-  {
-    report: "runtime",
-    file: "packages/runtime/src/providers/process-users.test.ts",
-    systems: ["windows"],
-    reason:
-      "컨테이너 실행의 쓰는 쪽의 끝을 보는 시험이라, Docker 격리를 지원하지 않는 Windows에서는 쓰지 않는다",
-  },
-  {
-    report: "runtime",
-    file: "packages/runtime/src/providers/login-preparation-container.test.ts",
-    systems: ["windows"],
-    reason:
-      "격리 실행의 로그인 준비만 모은 파일이라, Docker 격리를 지원하지 않는 Windows에서는 쓰지 않는다(나머지는 login-preparation.test.ts가 본다)",
-  },
-  {
-    report: "files",
-    file: "packages/files/src/folder-fifo.test.ts",
-    systems: ["windows"],
-    reason:
-      "FIFO 장면만 모은 파일이라 FIFO가 없는 Windows에서는 돌지 않는다(나머지 길은 folder.test.ts가 본다)",
-  },
-  {
-    report: "files",
-    file: "packages/files/src/regular-file-fifo.test.ts",
-    systems: ["windows"],
-    reason:
-      "FIFO 장면만 모은 파일이라 FIFO가 없는 Windows에서는 돌지 않는다(나머지 길은 regular-file.test.ts가 본다)",
-  },
-  {
-    report: "files",
-    file: "packages/files/src/regular-file-follow.test.ts",
-    systems: ["windows"],
-    reason:
-      "링크를 따라가는 Windows의 열기를 Linux·macOS에서 재현하는 시험이라, Windows에서는 regular-file.test.ts가 실제 길을 본다",
-  },
-  {
-    report: "process-alone",
-    file: "packages/process/src/lease-hidden.alone.test.ts",
-    systems: ["macos", "windows"],
-    reason: "systemd 사용자 scope는 Linux에만 있다",
-  },
-  {
-    report: "runtime-alone",
-    file: "packages/runtime/src/providers/process-hidden.alone.test.ts",
-    systems: ["macos", "windows"],
-    reason:
-      "환경을 읽을 수 없게 막은 프로그램(prctl)과 그 표식 확인은 Linux의 /proc에만 있다",
-  },
-];
 
 /** @typedef {{ code: "NO_TEST_FILE_RAN" | "NO_REPORT" | "UNEXPECTED_REPORT", suite: string }} SuiteProblem */
 
@@ -159,15 +34,13 @@ export const intendedExclusions = [
 
 /** @typedef {{ code: "TEST_STATUS_UNKNOWN", suite: string, file: string, test: string, status: unknown }} StatusProblem */
 
-/** @typedef {{ code: "EXCLUDED_NO_TEST" | "EXCLUDED_DID_NOT_RUN", suite: string, file: string, os: string }} ListedProblem */
-
-/** @typedef {{ code: "EXCLUDED_BUT_PASSED", suite: string, file: string, os: string, reason: string }} ListedPassProblem */
+/** @typedef {import("@babojubot/process/test-needs").SkipProblem & { suite: string, file: string, test: string }} SkippedProblem */
 
 /** @typedef {{ code: "PASSED_NO_TEST", suite: string, file: string, os: string, tests: number, statuses: unknown[] }} NoPassProblem */
 
 /**
  * 보고서 판정이 찾은 문제 하나. `suite`는 보고서(스위트) 이름이다.
- * @typedef {SuiteProblem | FileProblem | TestProblem | StatusProblem | ListedProblem | ListedPassProblem | NoPassProblem} ReportProblem
+ * @typedef {SuiteProblem | FileProblem | TestProblem | StatusProblem | SkippedProblem | NoPassProblem} ReportProblem
  */
 
 /** @param {ReportProblem} problem */
@@ -186,14 +59,13 @@ export function problemText(problem) {
       return `${suite}: unfinished (todo): ${problem.file} › ${problem.test}; write the test out or leave it in an issue`;
     case "TEST_STATUS_UNKNOWN":
       return `${suite}: unknown status ${String(problem.status)}: ${problem.file} › ${problem.test}`;
-    case "EXCLUDED_BUT_PASSED":
-      return `${suite}: ${problem.file} passed on ${problem.os} but is listed as skipped there (${problem.reason}); remove it from the list`;
-    case "EXCLUDED_NO_TEST":
-      return `${suite}: ${problem.file} is listed as skipped on ${problem.os} but recorded no test; a skipped file still reports its skipped tests`;
+    case "SKIP_UNDECLARED":
+    case "SKIP_RECORD_INVALID":
+    case "SKIP_NOT_ALLOWED":
+    case "CASE_UNVERIFIED":
+      return `${suite}: ${problem.file} › ${problem.test}: ${skipProblemText(problem)}`;
     case "PASSED_NO_TEST":
       return `${suite}: ${problem.file} passed no test on ${problem.os} (${problem.tests} tests: ${problem.statuses.join(", ") || "none"})`;
-    case "EXCLUDED_DID_NOT_RUN":
-      return `${suite}: ${problem.file} is listed as skipped on ${problem.os} but did not run; update the list`;
     case "NO_REPORT":
       return `${suite}: no test report`;
     case "UNEXPECTED_REPORT":
@@ -223,7 +95,7 @@ export const renderCheck = (problems) =>
 function refusalText(detail) {
   switch (detail.code) {
     case "UNKNOWN_SYSTEM":
-      return `unknown system "${detail.os}" (one of ${systems.join(", ")})`;
+      return `unknown system "${detail.os}" (one of ${testSystems.join(", ")})`;
     case "UNSUPPORTED_PLATFORM":
       return `unsupported platform "${detail.platform}"`;
     case "USAGE":
@@ -270,8 +142,12 @@ export function systemOf(platform) {
 const relative = (file) => path.relative(root, file).split(path.sep).join("/");
 
 const statuses = ["passed", "failed", "skipped", "pending", "todo"];
+const isSkipped = (t) => t.status === "skipped" || t.status === "pending";
 
-/** @returns {{ line: string, problems: ReportProblem[] }} */
+/**
+ * @param {import("@babojubot/process/test-needs").TestSystem} os
+ * @returns {{ line: string, problems: ReportProblem[] }}
+ */
 function judgeReport(name, report, os, selected) {
   /** @type {ReportProblem[]} */
   const problems = [];
@@ -291,9 +167,6 @@ function judgeReport(name, report, os, selected) {
   const line = `${name}: ${files.length} files, ${all.length} tests, ${count("passed")} passed, ${count("skipped") + count("pending")} skipped, ${count("todo")} todo, ${count("failed")} failed`;
   if (files.length === 0)
     problems.push({ code: "NO_TEST_FILE_RAN", suite: name });
-  const excluded = intendedExclusions.filter(
-    (e) => e.report === name && e.systems.includes(os)
-  );
   for (const { file, tests } of files) {
     for (const t of tests) {
       const test = t.fullName ?? t.title;
@@ -310,20 +183,22 @@ function judgeReport(name, report, os, selected) {
           test,
           status: t.status,
         });
+      problems.push(
+        ...skipProblems(
+          {
+            skipped: isSkipped(t),
+            record: t.meta?.missingNeed,
+            cases: t.meta?.cases,
+          },
+          os
+        ).map((problem) => ({ ...problem, suite: name, file, test }))
+      );
     }
-    const passed = tests.some((t) => t.status === "passed");
-    const exclusion = excluded.find((e) => e.file === file);
-    if (exclusion && passed)
-      problems.push({
-        code: "EXCLUDED_BUT_PASSED",
-        suite: name,
-        file,
-        os,
-        reason: exclusion.reason,
-      });
-    else if (exclusion && tests.length === 0)
-      problems.push({ code: "EXCLUDED_NO_TEST", suite: name, file, os });
-    else if (!exclusion && !passed)
+    // 모두 건너뛴 파일은 시험마다의 까닭이 판정한다. 시험이 하나도 없는 파일은 아무것도 말하지 않는다.
+    if (
+      !tests.some((t) => t.status === "passed") &&
+      (tests.length === 0 || !tests.every(isSkipped))
+    )
       problems.push({
         code: "PASSED_NO_TEST",
         suite: name,
@@ -333,14 +208,6 @@ function judgeReport(name, report, os, selected) {
         statuses: [...new Set(tests.map((t) => t.status))],
       });
   }
-  for (const exclusion of excluded)
-    if (!files.some((f) => f.file === exclusion.file))
-      problems.push({
-        code: "EXCLUDED_DID_NOT_RUN",
-        suite: name,
-        file: exclusion.file,
-        os,
-      });
   return { line, problems };
 }
 
@@ -349,7 +216,8 @@ function judgeReport(name, report, os, selected) {
  * @param {{ os: string, expected: string[], files: string[] }} options
  */
 export function judgeReports(reports, { os, expected, files }) {
-  if (!systems.includes(os))
+  const system = testSystems.find((each) => each === os);
+  if (system === undefined)
     throw new ReportCheckRefused({ code: "UNKNOWN_SYSTEM", os });
   const lines = [];
   /** @type {ReportProblem[]} */
@@ -364,7 +232,7 @@ export function judgeReports(reports, { os, expected, files }) {
     const judged = judgeReport(
       name,
       report,
-      os,
+      system,
       suiteFiles(suiteNamed(name), files)
     );
     lines.push(judged.line);

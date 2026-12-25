@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -11,7 +12,7 @@ import {
   createOpenCodeProvider,
 } from "@babojubot/runtime";
 import { intentsOf } from "@babojubot/db/testing";
-import { describe, expect, it, type TestContext } from "vitest";
+import { describe, expect, it } from "vitest";
 import { calls, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import {
   authMarker,
@@ -24,8 +25,8 @@ import {
 } from "./local-model.ts";
 import { allOwned, serveTest } from "./support.ts";
 import { runCommand } from "@babojubot/process";
-import { stageTierMs } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import { probeEnvironment, stageTierMs } from "@babojubot/process/test-support";
+import { needs, testFolders } from "@babojubot/process/testing";
 import { hasErrorCode } from "@babojubot/contracts";
 
 declare module "@babojubot/process/test-support" {
@@ -41,7 +42,7 @@ declare module "@babojubot/process/test-support" {
 
 // 실제 OpenCode CLI와 이 컴퓨터의 가짜 모델로 조직 도구 MCP → 모델에 보내는 도구 정의 → 실행 시도 종료·저장·API까지 본다. 실제 모델 호출·로그인은 없다.
 // BABOJUBOT_TEST_OPENCODE로 실행 파일을 정하면 그것만 쓰고, 실행되지 않으면 건너뛰지 않고 실패한다(CI는 이 값을 준다).
-// 정하지 않았으면 PATH와 기본 설치 위치에서 찾고, 띄울 파일이나 그 해석기가 없어 ENOENT일 때만 건너뛰며 그 사실을 출력한다.
+// 정하지 않았으면 PATH와 기본 설치 위치에서 찾고, 띄울 파일이나 그 해석기가 없어 ENOENT일 때만 없다고 본다.
 const owner = testFolders({ tier: "system" });
 
 /** 실행 파일 하나의 판. 띄우지 못하면 그 오류로, 0이 아닌 끝은 판을 읽지 못한 실패로 끝난다. */
@@ -63,32 +64,33 @@ async function versionOf(candidate: string) {
   return ran.stdout.trim();
 }
 
-async function opencodeProgram(context: TestContext) {
-  const named = process.env.BABOJUBOT_TEST_OPENCODE;
-  if (named) {
-    console.log(`[opencode] 실제 CLI 검사: ${named} ${await versionOf(named)}`);
-    return named;
-  }
-  for (const candidate of [
-    "opencode",
-    path.join(homedir(), ".opencode/bin/opencode"),
-  ]) {
-    try {
-      console.log(
-        `[opencode] 실제 CLI 검사: ${candidate} ${await versionOf(candidate)}`
-      );
-      return candidate;
-    } catch (error) {
-      if (hasErrorCode("ENOENT")(error)) continue;
-      throw error;
-    }
-  }
-  console.log(
-    "[opencode] OpenCode를 찾지 못해 실제 CLI + 가짜 모델 검사(도구 정의 전달·요청 거부 이유)를 건너뜁니다."
-  );
-  context.skip("OpenCode was not found");
-  throw new Error("unreachable");
+/** 띄울 수 있는 첫 후보. 없다는 답은 ENOENT뿐이고, 그 밖의 띄우기 실패는 던진다. */
+function firstInstalled(candidates: readonly string[]) {
+  return candidates.find((candidate) => {
+    const { error } = spawnSync(candidate, ["--version"], {
+      timeout: stageTierMs.step,
+      killSignal: "SIGKILL",
+    });
+    if (error === undefined) return true;
+    if (hasErrorCode("ENOENT")(error)) return false;
+    throw error;
+  });
 }
+
+const opencode = probeEnvironment({
+  need: "opencode",
+  probe: () => {
+    const program =
+      process.env.BABOJUBOT_TEST_OPENCODE ||
+      firstInstalled([
+        "opencode",
+        path.join(homedir(), ".opencode/bin/opencode"),
+      ]);
+    return program === undefined
+      ? { missing: "PATH와 기본 설치 위치에 OpenCode가 없다" }
+      : { value: program };
+  },
+});
 
 const toolNames = (request: ModelRequest) =>
   (request.body.tools ?? []).map((tool) => tool.function.name);
@@ -103,8 +105,11 @@ const mainRequests = (requests: ModelRequest[]) =>
 const userText = (request: ModelRequest) =>
   JSON.stringify(request.body.messages?.filter((m) => m.role === "user") ?? []);
 
-async function served(context: TestContext) {
-  const program = await opencodeProgram(context);
+async function served() {
+  const program = opencode.value!;
+  console.log(
+    `[opencode] 실제 CLI 검사: ${program} ${await versionOf(program)}`
+  );
   const agents = scriptedAgents();
   const model = await startLocalModel(owner);
   const dataDir = await owner.within(
@@ -173,8 +178,8 @@ async function served(context: TestContext) {
   };
 }
 
-describe("real OpenCode CLI with a local fake model", () => {
-  it("sends the planning tools without record_artifact and the research tools with the accepted NUL rule, resumes the session, and keeps organizations apart under concurrency", async (context) => {
+describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
+  it("sends the planning tools without record_artifact and the research tools with the accepted NUL rule, resumes the session, and keeps organizations apart under concurrency", async () => {
     const {
       t,
       agents,
@@ -186,7 +191,7 @@ describe("real OpenCode CLI with a local fake model", () => {
       runsOf,
       comment,
       requestsOf,
-    } = await served(context);
+    } = await served();
     // 연구 진행 전: 초기 연구 승인을 기다리는 조직의 Lead가 실제 OpenCode로 돈다.
     const planning = await create("계획 조직");
     const planningLead = planning.agents.find((a) => a.role === "lead")!;
@@ -307,9 +312,9 @@ describe("real OpenCode CLI with a local fake model", () => {
 
   // 실제 OpenCode가 이 제품의 plugin으로 조직 쓰기 도구 호출마다 같은 호출 키를 MCP `params._meta`에 넣는다.
   // 가짜 모델은 한 응답에 내용이 같은 send_message 두 개를 병렬로 내고, 다음 메시지에도 같은 호출 ID로 같은 내용을 낸다.
-  it("injects a separate call key into every organization write call without touching the tool input, also for parallel calls and a resumed session", async (context) => {
+  it("injects a separate call key into every organization write call without touching the tool input, also for parallel calls and a resumed session", async () => {
     const { t, model, agents, get, researching, say, useOpenCode, runsOf } =
-      await served(context);
+      await served();
     const org = await researching(agents, "호출 키 조직");
     await useOpenCode(org.id, org.lead.id);
     const marker = "#150-keys";
@@ -374,9 +379,9 @@ describe("real OpenCode CLI with a local fake model", () => {
       ).toBeGreaterThanOrEqual(2);
   });
 
-  it("ends a refused request as a failed attempt with a safe reason, once, and an authentication refusal as login required", async (context) => {
+  it("ends a refused request as a failed attempt with a safe reason, once, and an authentication refusal as login required", async () => {
     const { t, model, agents, get, researching, say, useOpenCode, runsOf } =
-      await served(context);
+      await served();
     const org = await researching(agents, "거부 조직");
     await useOpenCode(org.id, org.lead.id);
     const secretInput = "비공개 연구 입력";

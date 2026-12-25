@@ -5,6 +5,7 @@ import {
   failureOf,
   sameAs,
   testFolders,
+  needs,
 } from "@babojubot/process/testing";
 import {
   ProviderOwnershipFailure,
@@ -653,9 +654,9 @@ async function callInStages(records: boolean, ends: "users" | "whole") {
   expect(await settling).toEqual([]);
 }
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행): 격리 검사와 그 중계는 Linux·macOS에서만 연다.
-it.skipIf(process.platform === "win32")(
+it(
   "registers a call that returns its users' end in stages, so the releases wait for the users' end",
+  needs("file-path-socket"),
   () => callInStages(true, "users")
 );
 

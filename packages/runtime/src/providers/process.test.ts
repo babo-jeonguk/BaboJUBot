@@ -22,6 +22,7 @@ import {
   ownedSpy,
   sameAs,
   testFolders,
+  needs,
 } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -507,9 +508,9 @@ describe("runProbe", () => {
     expect(faked.ran).toEqual([[process.execPath, "-e", script]]);
   });
 
-  // Windows에는 신호로 끝나는 프로세스가 없다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "names the signal that ended a program",
+    needs("end-by-signal"),
     async () => {
       const error = await folders.rejection(
         probeCall(
@@ -529,8 +530,9 @@ describe("runProbe", () => {
   );
 
   // Windows의 종료는 프로그램이 거부할 수 없어 이 상황을 만들 수 없다.
-  it.skipIf(process.platform === "win32")(
+  it(
     "forces a cancelled program that ignores the stop signal to end",
+    needs("signal-handling"),
     async () => {
       const lifelines = await acquireLifelines(folders);
       const folder = await folders.within(

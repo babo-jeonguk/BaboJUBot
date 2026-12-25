@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
+import { missingOn, testSystem } from "@babojubot/process/test-needs";
 import {
   nodeTestMs,
   runnerTestMs,
@@ -377,6 +378,13 @@ ownedTest(
         ),
       };
     };
+    const system = testSystem();
+    const missingNeed = {
+      need: missingOn("windows-job", system)
+        ? "windows-job"
+        : "posix-tree-cleanup",
+      system,
+    };
     const refused = (code: string) => ({
       tier: "process",
       runnerMs: nodeTestMs("process"),
@@ -422,6 +430,7 @@ ownedTest(
                   title: "skipped on purpose",
                   fullName: "skipped on purpose",
                   status: "skipped",
+                  meta: { missingNeed },
                 },
               ],
             },

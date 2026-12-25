@@ -11,8 +11,8 @@ import {
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { RunRequest } from "@babojubot/contracts";
-import { testFolders } from "@babojubot/process/testing";
-import { permissionDenial } from "@babojubot/process/test-support";
+import { testFolders, needs } from "@babojubot/process/testing";
+import { unreadableByMode } from "@babojubot/process/test-support";
 import {
   ContainerRefusal,
   dockerRunArgs,
@@ -143,8 +143,7 @@ async function attemptDir() {
   return await fs(() => realpath(made));
 }
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
-describe.skipIf(process.platform === "win32")("container mount grants", () => {
+describe("container mount grants", needs("docker-isolation"), () => {
   it("mounts the organization folder and own folder writable, peers read-only and the product folder, nothing else", () => {
     // 연결의 로그인 원본 폴더는 제품 폴더 옆에 있어도 넣지 않는다.
     const { mounts } = launch();
@@ -232,8 +231,9 @@ describe.skipIf(process.platform === "win32")("container mount grants", () => {
   });
 
   // 없는 폴더와 읽지 못하는 폴더(권한)를 가른다: 읽지 못한 것을 없는 것으로 접지 않는다.
-  it.skipIf(!permissionDenial())(
+  it(
     "refuses a folder it may not read apart from a missing one",
+    needs(unreadableByMode()),
     async () => {
       const agents = path.join(data, "organizations", org, "agents");
       const { mode } = await fs(() => stat(agents));
@@ -295,76 +295,74 @@ describe.skipIf(process.platform === "win32")("container mount grants", () => {
   });
 });
 
-describe.skipIf(process.platform === "win32")(
-  "a data folder behind a link",
-  () => {
-    it("accepts a working folder opened by its real path and an attempt file placed there (Antigravity)", async () => {
-      const alias = path.join(root, "alias");
-      await fs(() => symlink(data, alias));
-      const attempt = await attemptDir();
-      await fs(() => writeFile(path.join(attempt, "mcp_config.json"), "{}"));
-      const real = path.join(data, "organizations", org, "shared");
-      const { mounts } = launch({
-        workspace: workspace(org, alias),
-        home: path.join(alias, "providers", "claude", "organizations", org),
-        cwd: real,
-        files: [
-          {
-            source: path.join(attempt, "mcp_config.json"),
-            target: path.join(real, ".agents", "mcp_config.json"),
-          },
-        ],
-      });
-      const base = path.join(data, "organizations", org);
-      const product = path.join(
-        data,
-        "providers",
-        "claude",
-        "organizations",
-        org
-      );
-      const targetHome = path.join(
-        alias,
-        "providers",
-        "claude",
-        "organizations",
-        org
-      );
-      const targetShared = path.join(alias, "organizations", org, "shared");
-      const targetPersonal = path.join(
-        alias,
-        "organizations",
-        org,
-        "agents",
-        agent
-      );
-      const targetPeer = path.join(alias, "organizations", org, "agents", peer);
-      expect(mounts).toEqual([
-        { source: product, path: targetHome, writable: true },
-        { source: real, path: targetShared, writable: true },
-        {
-          source: path.join(base, "agents", agent),
-          path: targetPersonal,
-          writable: true,
-        },
-        {
-          source: path.join(base, "agents", peer),
-          path: targetPeer,
-          writable: false,
-        },
-        { source: real, path: real, writable: true },
+describe("a data folder behind a link", needs("docker-isolation"), () => {
+  it("accepts a working folder opened by its real path and an attempt file placed there (Antigravity)", async () => {
+    const alias = path.join(root, "alias");
+    await fs(() => symlink(data, alias));
+    const attempt = await attemptDir();
+    await fs(() => writeFile(path.join(attempt, "mcp_config.json"), "{}"));
+    const real = path.join(data, "organizations", org, "shared");
+    const { mounts } = launch({
+      workspace: workspace(org, alias),
+      home: path.join(alias, "providers", "claude", "organizations", org),
+      cwd: real,
+      files: [
         {
           source: path.join(attempt, "mcp_config.json"),
-          path: path.join(real, ".agents", "mcp_config.json"),
-          writable: false,
+          target: path.join(real, ".agents", "mcp_config.json"),
         },
-      ]);
+      ],
     });
-  }
-);
+    const base = path.join(data, "organizations", org);
+    const product = path.join(
+      data,
+      "providers",
+      "claude",
+      "organizations",
+      org
+    );
+    const targetHome = path.join(
+      alias,
+      "providers",
+      "claude",
+      "organizations",
+      org
+    );
+    const targetShared = path.join(alias, "organizations", org, "shared");
+    const targetPersonal = path.join(
+      alias,
+      "organizations",
+      org,
+      "agents",
+      agent
+    );
+    const targetPeer = path.join(alias, "organizations", org, "agents", peer);
+    expect(mounts).toEqual([
+      { source: product, path: targetHome, writable: true },
+      { source: real, path: targetShared, writable: true },
+      {
+        source: path.join(base, "agents", agent),
+        path: targetPersonal,
+        writable: true,
+      },
+      {
+        source: path.join(base, "agents", peer),
+        path: targetPeer,
+        writable: false,
+      },
+      { source: real, path: real, writable: true },
+      {
+        source: path.join(attempt, "mcp_config.json"),
+        path: path.join(real, ".agents", "mcp_config.json"),
+        writable: false,
+      },
+    ]);
+  });
+});
 
-describe.skipIf(process.platform === "win32")(
+describe(
   "session maintenance (Claude pre-compaction) mounts",
+  needs("docker-isolation"),
   () => {
     const maintain = (cwd: string) =>
       placeAttempt(settings, home, {
@@ -390,7 +388,7 @@ describe.skipIf(process.platform === "win32")(
   }
 );
 
-describe.skipIf(process.platform === "win32")("container command", () => {
+describe("container command", needs("docker-isolation"), () => {
   const args = (env: NodeJS.ProcessEnv = {}) =>
     dockerRunArgs(launch(), {
       name: "babojubot-x",

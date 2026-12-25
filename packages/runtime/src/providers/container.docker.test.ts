@@ -45,7 +45,7 @@ import {
   probeEnvironment,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 import { acquireListener, neverAborted } from "@babojubot/process/test-cleanup";
 import {
   fixtureCheckMs,
@@ -84,12 +84,8 @@ const proxyAttemptMs = 8_000;
 const directAttemptMs = 4_000;
 /** 우회 시도들은 함께 시작해 가장 긴 시도 하나가 끝나면 모두 끝난다. UDP·DNS는 네트워크가 없어 곧 실패하므로 세지 않는다. */
 const bypassScriptMs = Math.max(proxyAttemptMs, directAttemptMs);
-const available = probeEnvironment({
-  variable: "BABOJUBOT_REQUIRE_DOCKER",
-  what: "Docker 격리 실행(폴더 권한·신뢰된 시작 환경·네트워크 없음·중계·컨테이너 제거)",
-  ...(process.platform !== "linux" && {
-    unsupported: `${process.platform} 실행기에는 Linux 컨테이너용 Docker가 없다`,
-  }),
+const engine = probeEnvironment({
+  need: "docker-engine",
   probe: () => {
     const missing = commandFailure(
       "docker",
@@ -126,7 +122,11 @@ async function dockerScene(relay: RelayHub = relayHub) {
     providers.ownCall(
       neverAborted,
       (signal) =>
-        verifyDockerFixture({ docker: ["docker"], signal, file: available! }),
+        verifyDockerFixture({
+          docker: ["docker"],
+          signal,
+          file: engine.value!,
+        }),
       fixtureCheckMs,
       fixtureCheckMs
     ),
@@ -291,7 +291,7 @@ async function inContainer(
   return { done, frame: frames.at(-1) as Record<string, unknown> };
 }
 
-describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
+describe("isolated runs on a real Docker engine", needs(engine), () => {
   it("lets an agent write only the organization folder, its own folder and its product folder, and read peers", async () => {
     const scene = await dockerScene();
     const root = await dockerFolder();

@@ -16,8 +16,10 @@ import {
   StageTimeout,
   testedRoundsOn,
   processGone,
+  unreadableByMode,
 } from "@babojubot/process/test-support";
 import { expect, SystemError } from "./failure-of.ts";
+import { requires } from "./needs.ts";
 import { test } from "./owner.ts";
 import {
   alive,
@@ -49,10 +51,6 @@ const label = "고장 난 시험 서버";
 /** 가짜 서버의 출력(`ServerProcessFailure`의 `output`): 아무것도 내지 않았을 때와 시작 줄만 냈을 때. */
 const noOutput = 'stdout="" stderr=""';
 const readyOutput = `stdout=${JSON.stringify("BaboJUBot server on http://127.0.0.1:9 (misbehaving)\n")} stderr=""`;
-
-/** 건너뜀 이유는 scripts/check-e2e-report.mjs의 허용 목록과 같다. */
-const noFolderPermissionsOnWindows =
-  "Windows에서는 폴더 권한으로 삭제를 막을 수 없다";
 
 const failureFrom = (work: Promise<unknown>): Promise<unknown> =>
   work.then(
@@ -364,7 +362,7 @@ test("a Postgres whose state cannot be asked is not taken as ended and keeps the
 test("a server that ends before it is ready and whose folder cannot be removed reports both failures", async ({
   owner,
 }) => {
-  test.skip(process.platform === "win32", noFolderPermissionsOnWindows);
+  requires(unreadableByMode());
   const fake = await misbehaving(owner, "exit-before-ready-undeletable");
   const { failure, cleanup, folder } = await fake.failedStart();
   expect(failure).toBeFailureOf(ServerProcessFailure, endedBeforeStart);

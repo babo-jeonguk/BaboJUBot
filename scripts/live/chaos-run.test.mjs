@@ -11,7 +11,7 @@ import {
   StageTimeout,
 } from "@babojubot/process/test-support";
 import { realClock, reportAfter } from "@babojubot/process";
-import { ownedTest } from "@babojubot/process/owned-test";
+import { needs, ownedTest } from "@babojubot/process/owned-test";
 import {
   cleanupScene,
   prepareScene,
@@ -259,9 +259,6 @@ ownedTest(
   }
 );
 
-const noPgrep =
-  process.platform === "win32" ? "pgrep does not exist on Windows" : false;
-
 ownedTest(
   "a scene whose command lookup failed records the lookup failure in its step and keeps the harness",
   "quick",
@@ -292,7 +289,7 @@ ownedTest(
       }
     );
   },
-  { skip: noPgrep }
+  needs("process-listing-commands")
 );
 
 ownedTest(
@@ -342,7 +339,7 @@ ownedTest(
     );
     assert.equal(entryState(harnessDir), "absent");
   },
-  { skip: noPgrep }
+  needs("process-listing-commands")
 );
 
 ownedTest(

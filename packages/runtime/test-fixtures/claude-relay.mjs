@@ -2,6 +2,7 @@
 // It calls the Messages API at ANTHROPIC_BASE_URL with the grant in CLAUDE_CODE_OAUTH_TOKEN; on 200 it finishes, otherwise it retries once, stays until its input closes, then exits 1.
 import { createInterface } from "node:readline";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { modelStatus } from "./model-status.ts";
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 await input.next();
 console.log(
@@ -12,19 +13,18 @@ console.log(
   })
 );
 const call = () =>
-  fetch(
-    new URL("v1/messages?beta=true", process.env.ANTHROPIC_BASE_URL + "/"),
-    {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${process.env.CLAUDE_CODE_OAUTH_TOKEN}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ model: "synthetic" }),
-    }
-  ).then(
-    (response) => response.status,
-    () => 0
+  modelStatus(
+    fetch(
+      new URL("v1/messages?beta=true", process.env.ANTHROPIC_BASE_URL + "/"),
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${process.env.CLAUDE_CODE_OAUTH_TOKEN}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ model: "synthetic" }),
+      }
+    )
   );
 const first = await call();
 if (first === 200) {

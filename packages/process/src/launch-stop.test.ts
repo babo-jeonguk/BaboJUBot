@@ -31,6 +31,7 @@ import {
 import { testFolders } from "./test-folders.ts";
 import { reportAfter, stageTierMs } from "./test-tiers.ts";
 import { entryState } from "./test-support.ts";
+import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -220,8 +221,9 @@ function launchFaulted(
   );
 }
 
-describe.skipIf(process.platform === "win32")(
+describe(
   "stopping a tree on Linux and macOS",
+  needs("posix-tree-cleanup"),
   () => {
     // 실행기가 트리를 끄지 못했다고 답하면 서버는 그 실패로 끝내고 번호로 따로 찾아 신호하지 않는다. 남은 것은 기록에 남아 다음 시작의 복구가 정리한다.
     it("fails with the supervisor's answer and signals nothing by number itself", async () => {
@@ -611,7 +613,7 @@ describe.skipIf(process.platform === "win32")(
 
 // Linux의 감독 실행기는 트리의 고아를 거두는 부모(subreaper)다. 그룹을 끈 뒤 새 세션으로 나간 자손도 자기 자식이 되므로 직접 끄고
 // 끝까지 확인한다. 거두지 않은 자식이라 그 번호는 다른 프로세스에 가지 않는다. macOS에는 subreaper가 없어 실행기의 표식 정리가 맡는다.
-describe.runIf(process.platform === "linux")("stopping a tree on Linux", () => {
+describe("stopping a tree on Linux", needs("orphan-adoption"), () => {
   it("ends what left for a new session through the supervisor alone", async () => {
     const leader = await holder("leader");
     const moved = await holder(
@@ -677,8 +679,9 @@ describe("stopping a tree whose supervisor never reports its start", () => {
 });
 
 // 띄운 뒤 알리기 전에 끝난 실행기는 프로그램을 남겼을 수 있다. Windows에서는 그 실행기의 job object가 닫히며 함께 끝나 이 장면이 없다.
-describe.skipIf(process.platform === "win32")(
+describe(
   "stopping a tree whose supervisor ended after launching and before reporting",
+  needs("posix-tree-cleanup"),
   () => {
     it.each([
       { shape: "ended without a word", answers: [] },

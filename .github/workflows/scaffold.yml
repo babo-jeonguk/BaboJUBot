@@ -43,8 +43,10 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: "24"
+      # 이 단계와 `ci / test`의 판정은 설치 전에 돈다. 앞 action이 바꾼 환경은 읽을 수 없어 NODE_OPTIONS를 직접 비운다.
       - id: diff
         env:
+          NODE_OPTIONS: ""
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -o pipefail
@@ -148,6 +150,7 @@ jobs:
     timeout-minutes: 41
     env:
       RUN: ${{ needs.changes.outputs.code == 'true' }}
+      BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
     steps:
       - if: env.RUN != 'true'
         run: echo "Markdown만 바뀌어 test:e2e를 건너뜁니다."
@@ -294,6 +297,7 @@ jobs:
     timeout-minutes: 36
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
+      BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -347,6 +351,8 @@ jobs:
         timeout-minutes: 20
         env:
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
+          BABOJUBOT_REQUIRE_FILE_LINKS: "1"
+          BABOJUBOT_REQUIRE_HARD_LINKS: "1"
         run: pnpm --filter @babojubot/server exec vitest run
       # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 115 s는 main run 51205130838·51205064481·51145003843
       # (114·113·115 s)의 최댓값이다.
@@ -366,6 +372,7 @@ jobs:
     timeout-minutes: 41
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
+      BABOJUBOT_REQUIRE_OPENCODE: "1"
       OPENCODE_VERSION: "2.2.6"
     # GitHub Actions는 anchor·alias를 받고 merge key `<<`는 받지 않아 다른 판의 job은 단계만 alias로 쓴다.
     steps: &opencode-steps
@@ -408,6 +415,7 @@ jobs:
     timeout-minutes: 41
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
+      BABOJUBOT_REQUIRE_OPENCODE: "1"
       OPENCODE_VERSION: "2.4.2"
     steps: *opencode-steps
   test:
@@ -448,6 +456,7 @@ jobs:
           node-version: "24"
       - name: Check test results
         env:
+          NODE_OPTIONS: ""
           CHANGES_RESULT: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
           FILES: ${{ needs.changes.outputs.files }}
@@ -474,12 +483,12 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
     timeout-minutes: 91
-    # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
       BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
       BABOJUBOT_REQUIRE_FILE_LINKS: "1"
+      BABOJUBOT_REQUIRE_HARD_LINKS: "1"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -528,12 +537,11 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 90
-    # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
+    # pty와 권한 비트는 필요조건 표(test-needs)가 Windows에 없다고 적어 필수로 둘 수 없다. 이 계정은 관리자라 파일 링크를 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
-      BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
-      BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
       BABOJUBOT_REQUIRE_FILE_LINKS: "1"
+      BABOJUBOT_REQUIRE_HARD_LINKS: "1"
     steps:
       - uses: actions/checkout@v7.0.1
         with:

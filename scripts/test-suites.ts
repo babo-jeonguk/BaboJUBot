@@ -220,6 +220,7 @@ export const testSuites: TestSuite[] = [
       "scripts/ci-downloads.test.mjs",
       "scripts/ci-changes.test.mjs",
       "scripts/file-boundary-report.test.mjs",
+      "scripts/files/cleanup-macos.test.ts",
       "scripts/typecheck-js.test.mjs",
       "scripts/javascript-files.test.ts",
       "scripts/check-comments.test.ts",

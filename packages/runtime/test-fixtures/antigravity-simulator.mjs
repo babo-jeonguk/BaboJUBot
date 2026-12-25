@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
+import { modelStatus } from "./model-status.ts";
 import { bind, recording } from "./recording.mjs";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
 const args = process.argv
@@ -80,22 +81,18 @@ const say = (text) =>
   });
 /** 실제 프로그램처럼 저장된 접근 토큰을 Bearer로 싣는다. */
 const callModel = () =>
-  fetch(
-    `${process.env.CLOUD_CODE_URL}/v1internal:streamGenerateContent?alt=sse`,
-    {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${login.token?.access_token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ model: session.model }),
-    }
-  ).then(
-    async (response) => {
-      await response.arrayBuffer().catch(() => undefined);
-      return response.status;
-    },
-    () => 0
+  modelStatus(
+    fetch(
+      `${process.env.CLOUD_CODE_URL}/v1internal:streamGenerateContent?alt=sse`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${login.token?.access_token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ model: session.model }),
+      }
+    )
   );
 async function prompt(id, text) {
   const context = JSON.parse(text.slice(text.indexOf('{"identity"'))),

@@ -22,6 +22,7 @@ import {
   neverAborted,
   ownedSpy,
   testFolders,
+  needs,
 } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -164,7 +165,6 @@ beforeEach(() => {
     race.turnRequested = undefined;
   }, "the file login double reset");
 });
-const windows = process.platform === "win32";
 const organizationId = "0b7f3c1e-0000-4000-8000-000000000002";
 
 /** 로그인 자리가 조직 폴더 안 폴더 두 칸 아래에 있는 연결(Antigravity와 같은 모양). */
@@ -317,11 +317,12 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
   });
 
   // 폴더가 아니라고 연 뒤 확인하기 전에 그 자리가 사라졌다. 무엇이었는지 모르므로 폴더가 아니라고 하지 않는다.
-  it.runIf(process.platform === "linux").each([
+  it.each([
     { stage: "stand-in", isolated: true },
     { stage: "run", isolated: false },
   ] as const)(
     "says that the login place changed when it vanishes while it is checked ($stage)",
+    needs("procfs"),
     async ({ stage, isolated }) => {
       const root = await folders.within(
         folders.make("babojubot-file-login-"),
@@ -496,8 +497,9 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
 
   // 격리를 끈 실행은 조직 자리의 자리 표시를 지우고 연결의 로그인 링크를 두며, 그 자리의 보통 파일은 연결 폴더의 set-aside로 옮긴다.
   // 링크를 만들 권한이 없는 Windows에서는 이유와 함께 건너뛴다. CI는 필수로 정한다(`fileLinks`).
-  it.skipIf(!fileLinks())(
+  it(
     "does not remove a file put in place of the stand-in after it was checked, when a host run links the login",
+    needs(fileLinks()),
     async () => {
       const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const root = await folders.within(
@@ -572,8 +574,9 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
   );
 
   // 옮긴 자리 표시를 다시 확인하는 사이 원래 이름에 다른 파일이 저장돼 되돌리지 못하면 옮긴 이름에 남긴다.
-  it.skipIf(windows)(
+  it(
     "records where it kept an unconfirmed file relative to the organization folder, so it can be found after the folder is let go",
+    needs(fileLinks()),
     async () => {
       const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const root = await folders.within(
@@ -624,9 +627,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
           event: "login.stand-in-replacement-kept",
           fields: {
             provider: "Nested",
-            keptAs: expect.stringMatching(
-              /^\.gemini\/antigravity-cli\/\.token\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.removing$/
-            ),
+            keptAs: expect.any(String),
           },
         },
         {
@@ -635,6 +636,10 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
         },
       ]);
       const kept = String(keptLines[0]?.fields?.keptAs);
+      expect(path.dirname(kept)).toBe(path.join(".gemini", "antigravity-cli"));
+      expect(path.basename(kept)).toMatch(
+        /^\.token\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.removing$/
+      );
       const organizationFolder = path.join(
         root,
         "providers",

@@ -10,7 +10,7 @@ import {
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { ownedTest } from "@babojubot/process/owned-test";
+import { needs, ownedTest } from "@babojubot/process/owned-test";
 import {
   createLedger,
   gateConnection,
@@ -23,16 +23,13 @@ import {
 import { scenes } from "./chaos-scenes.mjs";
 import {
   entryState,
-  permissionDenial,
+  unreadableByMode,
   stageTierMs,
 } from "@babojubot/process/test-support";
 import { failureCode } from "@babojubot/contracts";
 
 // CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로 권한 거부 시험을 필수로 정한다.
-const noPermissionDenial =
-  process.platform === "win32"
-    ? "file modes cannot make a file unreadable on Windows"
-    : !permissionDenial() && "root reads files regardless of their mode";
+const readsDenied = unreadableByMode();
 
 const budget = {
   scene: "a",
@@ -211,7 +208,7 @@ ownedTest(
       }
     );
   },
-  { skip: noPermissionDenial }
+  needs(readsDenied)
 );
 
 ownedTest(
@@ -231,7 +228,7 @@ ownedTest(
       }
     );
   },
-  { skip: noPermissionDenial }
+  needs(readsDenied)
 );
 
 ownedTest(

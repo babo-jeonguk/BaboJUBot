@@ -2,7 +2,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { neverAborted } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { containerRunEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { usersEnded } from "./users-ended.ts";
@@ -144,9 +144,9 @@ async function containerScene(relay: RelayHub) {
   };
 }
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
-it.skipIf(process.platform === "win32")(
+it(
   "tells that a container run's users ended after its frames are handled, without waiting for the container's removal",
+  needs("docker-isolation"),
   async () => {
     const scene = await containerScene(relayHub);
     const [done] = await Promise.all([
@@ -167,9 +167,9 @@ it.skipIf(process.platform === "win32")(
   }
 );
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
-it.skipIf(process.platform === "win32")(
+it(
   "tells that a container run's users ended only with the run's end when its relay's tools hook returns no promise",
+  needs("docker-isolation"),
   async () => {
     const scene = await containerScene(relayHubWithoutToolsEnd);
     const [done] = await Promise.all([
@@ -198,10 +198,10 @@ it.skipIf(process.platform === "win32")(
   }
 );
 
-// Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
 // 도구 hook이 돌려준 일이 끝나지 않았으면 중계를 쓴 일이 남았다: 실행 시도가 끝나도 쓰는 쪽의 끝을 알리지 않는다.
-it.skipIf(process.platform === "win32")(
+it(
   "does not tell that a container run's users ended while a tools request it started is still running",
+  needs("docker-isolation"),
   async () => {
     const scene = await containerScene(heldTools.hub);
     const [done] = await Promise.all([

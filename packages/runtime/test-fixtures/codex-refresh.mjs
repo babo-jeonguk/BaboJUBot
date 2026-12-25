@@ -86,9 +86,10 @@ input.on("line", async (line) => {
     if (mode === "fail-once") {
       const marker = `${log}.failed`;
       if (
-        !(await access(marker).then(
-          () => true,
-          () => false
+        !(await orIfMissing(
+          () => access(marker).then(() => true),
+          hasErrorCode("ENOENT"),
+          false
         ))
       ) {
         await writeFile(marker, "");
