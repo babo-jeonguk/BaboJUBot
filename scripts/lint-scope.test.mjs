@@ -17,7 +17,12 @@ import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import { ESLint } from "eslint";
 import { parseDocument } from "yaml";
 import { LintParseFailure } from "./lint-rule-testing.mjs";
-import { codeFormats, isTestFile } from "./test-files.mjs";
+import {
+  codeFormats,
+  fakePrograms,
+  fakeProgramsAmongTests,
+  isTestFile,
+} from "./test-files.mjs";
 
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -175,6 +180,65 @@ test("every development script names its failures, and tests may make bare ones"
       file
     );
   }
+});
+
+const matches = (file, patterns) =>
+  patterns.some((pattern) => path.matchesGlob(file, pattern));
+/** 제품이 아닌 파일: 시험과 시험이 띄우는 가짜. */
+const testSide = (file) => isTestFile(file) || matches(file, fakePrograms);
+/** 가짜 프로그램이 스크립트와 달리 받지 않는 규칙과 까닭. */
+const notForFakes = {
+  "product/no-direct-launch":
+    "a fake that launches a child does so as its job, and no owner lives in it",
+  "product/package-import-scope":
+    "a fake may use the test entries of the process package",
+  "product/no-bare-error": "how a fake reports its own breakage",
+  "@typescript-eslint/no-misused-promises":
+    "how a fake reports its own breakage",
+};
+
+test("every fake program gets the rules of the development scripts", async () => {
+  const fakes = execFileSync("git", ["ls-files", "-z"], {
+    timeout: stageTierMs.step,
+    killSignal: "SIGKILL",
+    cwd: repository,
+    encoding: "utf8",
+  })
+    .split("\0")
+    .filter(
+      (file) =>
+        matches(file, fakeProgramsAmongTests) ||
+        (matches(file, fakePrograms) && !isTestFile(file))
+    )
+    .filter((file) => !file.endsWith(".d.ts"));
+  for (const folder of [
+    ".agents/",
+    "apps/server/",
+    "apps/web/",
+    "packages/process/",
+    "packages/runtime/",
+    "scripts/",
+  ])
+    assert.ok(
+      fakes.some((file) => file.startsWith(folder)),
+      `no fake program found under ${folder}`
+    );
+  const gaps = [];
+  for (const file of fakes) {
+    const script = await rulesOf(
+      /\.[cm]?tsx?$/.test(file)
+        ? "scripts/test-suites.ts"
+        : "scripts/provider-smoke.mjs"
+    );
+    const set = await rulesOf(file);
+    for (const rule of [
+      ...Object.keys(script).filter((name) => isError(script[name])),
+      "tests/no-monkey-patch",
+    ])
+      if (!isError(set[rule]) && !Object.hasOwn(notForFakes, rule))
+        gaps.push(`${file} ${rule}`);
+  }
+  assert.deepEqual(gaps, []);
 });
 
 test("product code in every format and development scripts get the union rules", async () => {
@@ -462,11 +526,11 @@ function splitGaps(root, packages, files) {
     const candidates = new Set([
       ...project,
       ...files.filter(
-        (file) => file.startsWith(`${folder}/`) && isTestFile(file)
+        (file) => file.startsWith(`${folder}/`) && testSide(file)
       ),
     ]);
     for (const file of candidates) {
-      const test = isTestFile(file);
+      const test = testSide(file);
       if (test && !project.has(file))
         gaps.push({ code: "TEST_NOT_IN_PROJECT", file });
       if (test && !tests.has(file))

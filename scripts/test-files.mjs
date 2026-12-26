@@ -34,3 +34,14 @@ export const testFiles = [
 export function isTestFile(file) {
   return testFiles.some((pattern) => path.matchesGlob(file, pattern));
 }
+
+/** 시험이 자식으로 띄우거나 시험에 입력으로 주는 가짜 프로그램. */
+export const fakePrograms = [
+  `**/test-fixtures/**/*.${codeFormats}`,
+  `scripts/fixtures/**/*.${codeFormats}`,
+];
+/** 시험 폴더 안에 있어 시험 규칙도 함께 받는 가짜 프로그램. */
+export const fakeProgramsAmongTests = [
+  `apps/server/test/fixtures/**/*.${codeFormats}`,
+  `apps/web/e2e/support/misbehaving-server.${codeFormats}`,
+];
