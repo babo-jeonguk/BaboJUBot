@@ -667,21 +667,25 @@ ownedTest(
 );
 
 ownedTest(
-  "an attempt whose worker ended and was stopped fails with the cause when its brief's result is lost after that",
+  "an attempt whose worker ended first stops its tree once and fails with the cause when the brief's result is lost during that stop",
   "quick",
   async (owner) => {
     const cause = new Error("the supervisor channel broke");
-    const brief = Promise.withResolvers<SendFailure | undefined>();
+    const lost = owner.gate();
     const stopped: number[] = [];
-    const { launch } = launcher(owner, (tree) => {
+    const { launch } = launcher(owner, async (tree) => {
       stopped.push(tree.pid);
-      brief.reject(cause);
+      lost.open();
+      // 끄기는 전달 결과가 거절된 뒤에야 끝난다.
+      await Promise.allSettled([tree.delivered]);
       return treeGone();
     });
     const run = createWorkerRun({
       launch: () => {
         const tree = launch();
-        tree.delivered = awaitedLater(brief.promise);
+        tree.delivered = lost
+          .wait(neverAborted)
+          .then(() => Promise.reject(cause));
         tree.end(0);
         return tree;
       },
