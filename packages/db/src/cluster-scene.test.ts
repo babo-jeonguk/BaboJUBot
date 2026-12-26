@@ -15,6 +15,7 @@ import { startEmbeddedCluster } from "./client.ts";
 import {
   ClusterEndUnconfirmed,
   ClusterSceneFailure,
+  acquireClusterFolder,
   ownCluster,
   ownTemporaryClusters,
 } from "./testing.ts";
@@ -26,25 +27,39 @@ declare module "@babojubot/process/test-support" {
     CLUSTER_SCENE_FIXTURE: Record<string, never>;
     /** 실제 Postgres를 띄우는 단계. */
     CLUSTER_SCENE_START: Record<string, never>;
+    /** 실제 Postgres를 켠 쪽이 놓는 단계. */
+    CLUSTER_SCENE_STOP: Record<string, never>;
   }
 }
 
-const commands = vi.hoisted(() => [] as (readonly string[])[]);
+const ran = vi.hoisted(() => ({
+  commands: [] as (readonly string[])[],
+  /** 있으면 제품과 도움이 준 상한 대신 끝을 기다릴 짧은 상한. */
+  endLimitMs: undefined as number | undefined,
+}));
+vi.mock("./cluster-end.ts", async (original) => {
+  const real = await original<typeof import("./cluster-end.ts")>();
+  const awaitClusterEnd: typeof real.awaitClusterEnd = (dataDir, limitMs) => {
+    const { endLimitMs = limitMs } = ran;
+    return real.awaitClusterEnd(dataDir, Math.min(limitMs, endLimitMs));
+  };
+  return { ...real, awaitClusterEnd };
+});
 vi.mock("@babojubot/process", async (original) => {
   const real = await original<typeof import("@babojubot/process")>();
   const runCommand = ((...args: Parameters<typeof real.runCommand>) => {
-    commands.push(args[1]);
+    ran.commands.push(args[1]);
     return real.runCommand(...args);
   }) as typeof real.runCommand;
   return { ...real, runCommand };
 });
 beforeEach(() => {
-  commands.length = 0;
+  ran.commands = [];
 });
 
 /** 정지를 보낸 폴더들. */
 const stops = () =>
-  commands.flatMap(([verb, , dataDir]) =>
+  ran.commands.flatMap(([verb, , dataDir]) =>
     verb === "stop" && dataDir !== undefined ? [dataDir] : []
   );
 
@@ -71,7 +86,14 @@ const unconfirmed = (
 it("sends no stop to a folder whose Postgres it cannot see, and keeps the folder", async () => {
   const unrelated = await unrelatedProgram(owner);
   const rounds = testedRoundsOn(owner, realClock, "process");
-  const dataDir = path.join(await folder(), "data");
+  // 폴더를 지우는 것도 시험 대상 회차의 일이다. 바깥은 그 위 폴더만 갖는다.
+  const dataDir = await owner.wait(
+    owner.observe(
+      acquireClusterFolder(rounds.owner, await folder()),
+      "the cluster folder being made"
+    ),
+    "CLUSTER_SCENE_FIXTURE"
+  );
   ownCluster(rounds.owner, dataDir);
   await lookLikeCluster(dataDir);
   await fixture(() =>
@@ -178,6 +200,35 @@ it(
   }
 );
 
+// 잠금 파일이 없어 `pg_ctl`이 멈출 것을 찾지 못한다.
+it(
+  "tells both why the stop failed and that the folder is still held",
+  needs("fifo"),
+  async () => {
+    const rounds = testedRoundsOn(owner, realClock, "process");
+    const dataDir = path.join(await folder(), "data");
+    ownCluster(rounds.owner, dataDir);
+    await quietCluster(dataDir);
+    await holding(dataDir);
+    ran.endLimitMs = 100;
+    owner.atClose(() => {
+      ran.endLimitMs = undefined;
+    });
+    expect(await rounds.settle()).toEqual([
+      failureOf(AggregateError, {
+        errors: [
+          failureOf(ClusterSceneFailure, {
+            code: "CLUSTER_NOT_STOPPED",
+            dataDir,
+            pgCtl: { code: 1, signal: null },
+          }),
+          unconfirmed(dataDir, "held"),
+        ],
+      }),
+    ]);
+  }
+);
+
 it("claims only a folder that has no cluster yet", async () => {
   const temp = await folder();
   const dataDir = path.join(temp, "babojubot-pg-there");
@@ -197,11 +248,17 @@ it("stops the Postgres left in a temporary folder even when another one there ca
   const unseen = path.join(temp, "babojubot-pg-a");
   await lookLikeCluster(unseen);
   const dataDir = path.join(temp, "babojubot-pg-b");
-  const { port } = await owner.step("CLUSTER_SCENE_START", async () => {
-    fs.mkdirSync(dataDir);
-    return startEmbeddedCluster({ dataDir, persistent: true });
-  });
-  expect(port).toBeGreaterThan(0);
+  await fixture(() => fs.mkdirSync(dataDir));
+  const started = await owner.within(
+    owner.acquire(
+      () => startEmbeddedCluster({ dataDir, persistent: true }),
+      (cluster, deadline) =>
+        deadline.within(cluster.stop(), "CLUSTER_SCENE_STOP"),
+      "the Postgres the scene leaves"
+    ),
+    "CLUSTER_SCENE_START"
+  );
+  expect(started.port).toBeGreaterThan(0);
   const running = clusters.at(dataDir);
   expect(await fixture(running.look)).toMatchObject({ why: "held" });
   expect(await rounds.settle()).toEqual([unconfirmed(unseen, "no-evidence")]);

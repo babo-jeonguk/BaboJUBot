@@ -36,6 +36,7 @@ import {
   ownCluster,
   ownTemporaryClusters,
 } from "./testing.ts";
+import { unrelatedProgram } from "./unrelated-program-support.ts";
 import {
   ChildEndedBeforeLine,
   databaseChildren,
@@ -145,12 +146,14 @@ vi.mock("@babojubot/process", async (original) => {
   return { ...real, ensureSupervisor, launchTree };
 });
 /** 제품이 끝을 볼 때마다 본 폴더와 기다릴 상한. */
-const looks = vi.hoisted(() => [] as { dataDir: string; limitMs: number }[]);
+const seen = vi.hoisted(() => ({
+  looks: [] as { dataDir: string; limitMs: number }[],
+}));
 vi.mock("./cluster-end.ts", async (original) => {
   const real = await original<typeof import("./cluster-end.ts")>();
   const awaitClusterEnd: typeof real.awaitClusterEnd = (dataDir, limitMs) => {
     const { earlierLimitMs = limitMs } = holds;
-    looks.push({ dataDir, limitMs });
+    seen.looks.push({ dataDir, limitMs });
     const unknown = holds.unknownEnd;
     if (unknown?.dataDir === dataDir) {
       holds.unknownEnd = undefined;
@@ -166,7 +169,9 @@ vi.mock("./cluster-end.ts", async (original) => {
 });
 /** 그 폴더의 끝을 볼 때마다 준 상한. */
 const limitsGivenTo = (dataDir: string) =>
-  looks.filter((look) => look.dataDir === dataDir).map((look) => look.limitMs);
+  seen.looks
+    .filter((look) => look.dataDir === dataDir)
+    .map((look) => look.limitMs);
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
   const rm: typeof real.rm = async (target, options) => {
@@ -744,13 +749,7 @@ describe("a Postgres left by a killed process", () => {
     // 주인이 죽어 연결이 닫히고, 기록한 번호는 다른 프로그램에 다시 주어졌다(번호 재사용은 OS가 정해 시험이 일으킬 수 없어, 같은
     // 기록의 번호만 지금 도는 무관한 프로그램의 번호로 바꾼다). 주인 연결의 자리는 제품이 쓴 그대로다.
     await owner.end(holder);
-    const unrelated = owner.ownChild(() =>
-      spawn("sleep", ["60"], { stdio: "ignore" })
-    );
-    const unrelatedExit = owner.observe(
-      exitOf(unrelated),
-      "the unrelated program's exit"
-    );
+    const unrelated = await unrelatedProgram(owner);
     await fixture(() => {
       fs.writeFileSync(
         recordFile,
@@ -766,12 +765,7 @@ describe("a Postgres left by a killed process", () => {
     );
     expect(rows).toEqual([{ one: 1 }]);
     await owner.end(handle);
-    // 이 시험이 보낸 SIGTERM으로 끝났으면 그 전에 받은 신호가 없다.
-    unrelated.kill("SIGTERM");
-    expect(await owner.wait(unrelatedExit, "CLIENT_CHILD_EXIT")).toEqual({
-      code: null,
-      signal: "SIGTERM",
-    });
+    await unrelated.answers();
   });
 
   // 주인 연결의 소켓 경로는 OS 한도(Linux 107, macOS 103) 안이어야 한다. 임시 폴더를 깊게 바꿔도(boot-check처럼) 이 사용자 전용
@@ -808,27 +802,16 @@ describe("a Postgres left by a killed process", () => {
     const { dataDir } = cluster;
     const options = { dataDir, persistent: true };
     await owner.end(await acquireEmbeddedDatabase(owner, options));
-    const unrelated = owner.ownChild(() =>
-      spawn("sleep", ["60"], { stdio: "ignore" })
-    );
-    const unrelatedExit = owner.observe(
-      exitOf(unrelated),
-      "the unrelated program's exit"
-    );
+    const unrelated = await unrelatedProgram(owner);
     const port = await fixture(() => candidatePort());
-    await fixture(() => cluster.leaveLock({ pid: unrelated.pid!, port }));
+    await fixture(() => cluster.leaveLock({ pid: unrelated.pid, port }));
     const refusal = await acquireEmbeddedDatabase(owner, options, {
       refused: true,
     });
     expect(await embeddedFailure(Promise.reject(refusal))).toEqual({
       code: "EMBEDDED_POSTGRES_UNKNOWN",
     });
-    // 이 시험이 보낸 SIGTERM으로 끝났으면 그 전에 받은 신호가 없다.
-    unrelated.kill("SIGTERM");
-    expect(await owner.wait(unrelatedExit, "CLIENT_CHILD_EXIT")).toEqual({
-      code: null,
-      signal: "SIGTERM",
-    });
+    await unrelated.answers();
   });
 
   it(
@@ -839,7 +822,7 @@ describe("a Postgres left by a killed process", () => {
       const options = { dataDir, persistent: true };
       await owner.end(await acquireEmbeddedDatabase(owner, options));
       const holding = await holdingEnd(dataDir);
-      looks.length = 0;
+      seen.looks = [];
       holds.earlierLimitMs = 100;
       owner.atClose(() => {
         holds.earlierLimitMs = undefined;
@@ -926,7 +909,7 @@ describe("a Postgres left by a killed process", () => {
       const clusters = await temporaryClusters();
       const dataDir = await killedTemporary(clusters);
       const holding = await holdingEnd(dataDir);
-      looks.length = 0;
+      seen.looks = [];
       const left = () =>
         fixture(() => [entryState(dataDir), entryState(`${dataDir}.owner`)]);
       await nextTemporaryCluster();

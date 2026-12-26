@@ -30,6 +30,7 @@ import { failureOf } from "./failure-of-support.ts";
 import { diagnosticsIn, manualClock, reportedPid } from "./test-support.ts";
 import type { Clock } from "./clock.ts";
 import { callArming } from "./call-arming-support.ts";
+import { entryState } from "./entry-state-support.ts";
 import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
@@ -377,8 +378,11 @@ describe("launchTree", () => {
     await owner.step("LAUNCH_SCRIPT_WRITE", () =>
       Promise.all([writeFile(input, "given"), writeFile(output, "before\n")])
     );
-    const file = openSync(input, "r");
-    owner.own(async () => closeSync(file), "the input file");
+    const { file } = owner.acquire(
+      () => ({ file: openSync(input, "r") }),
+      async (opened) => closeSync(opened.file),
+      "the input file"
+    );
     const tree = ownedTree({
       command: [
         process.execPath,
@@ -411,9 +415,13 @@ describe("launchTree", () => {
   });
 
   it("does not start a program whose output file cannot be opened", async () => {
-    const leader = unique("leader");
+    const ran = path.join(dataDir, "ran");
     const tree = ownedTree({
-      command: [process.execPath, "-e", `${lifelines.hold(leader)} ${keep}`],
+      command: [
+        process.execPath,
+        "-e",
+        `process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(ran)}, "");`,
+      ],
       args: [],
       cwd: process.cwd(),
       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
@@ -429,6 +437,13 @@ describe("launchTree", () => {
       kind: "not-started",
       failure: { code: "SUPERVISOR_FAILED" },
     });
+    // 떴다가 거절된 프로그램이면 끝을 본 뒤에 표식이 남아 있다.
+    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+      cap: treeStopCapMs,
+    });
+    expect(
+      await owner.step("LAUNCH_MARKER_READ", async () => entryState(ran))
+    ).toBe("absent");
   });
 
   // 대표는 처음 받은 신호를 적고 끝난다. 트리 전체에 가는 SIGTERM이 먼저 왔다면 그것이 적힌다.

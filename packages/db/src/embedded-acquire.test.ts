@@ -10,6 +10,7 @@ import {
   testFolders,
 } from "@babojubot/process/testing";
 import { testRunFolder } from "@babojubot/process/run-folder";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
   entryState,
   manualClock,
@@ -41,9 +42,19 @@ declare module "@babojubot/process/test-support" {
 
 const outer = testFolders({ tier: "process" });
 
-/** Postgres의 프로세스가 남은 것처럼 이 시험이 통로를 쥔 폴더. */
-async function heldClusterFolder() {
-  const dataDir = await acquireClusterFolder(outer);
+/** Postgres의 프로세스가 남은 것처럼 이 시험이 통로를 쥔 폴더. 폴더는 시험 대상 회차가 갖고, 바깥은 그 위 폴더와 통로를 갖는다. */
+async function heldClusterFolder(test: TieredOwner) {
+  const base = await outer.within(
+    outer.make("babojubot-embedded-acquire-"),
+    "EMBEDDED_ACQUIRE_FOLDER"
+  );
+  const dataDir = await outer.wait(
+    outer.observe(
+      acquireClusterFolder(test, base),
+      "the cluster folder being made"
+    ),
+    "EMBEDDED_ACQUIRE_FOLDER"
+  );
   await outer.within(
     outer.acquire(
       async () => {
@@ -91,7 +102,7 @@ it(
   needs("fifo"),
   async () => {
     const rounds = testedRoundsOn(outer, manualClock(), "process");
-    const dataDir = await heldClusterFolder();
+    const dataDir = await heldClusterFolder(rounds.owner);
     const failure = new Error("injected: the start failed");
     const refused = await outer.wait(
       outer.observe(
@@ -134,7 +145,7 @@ it(
   needs("fifo"),
   async () => {
     const rounds = testedRoundsOn(outer, manualClock(), "process");
-    const dataDir = await heldClusterFolder();
+    const dataDir = await heldClusterFolder(rounds.owner);
     const failure = new Error("injected: the start failed");
     const refused = await outer.wait(
       outer.observe(

@@ -12,6 +12,7 @@ import {
   awaitClusterEnd,
   clusterEndMs,
   earlierEndMs,
+  lastRunLog,
 } from "@babojubot/db/admin";
 import {
   cleanupTimeoutMs,
@@ -81,11 +82,7 @@ function serverEnv() {
   };
 }
 
-/** 마지막으로 켠 Postgres의 로그. 앞의 로그를 지우지 못했으면 새 로그가 그 뒤에 이어진다. */
-function currentLog() {
-  const text = readFileSync(log, "utf8");
-  return text.slice(Math.max(0, text.lastIndexOf("starting PostgreSQL")));
-}
+const currentLog = () => lastRunLog(readFileSync(log, "utf8"));
 
 /**
  * 이번 Postgres가 정상 종료한 cluster에서 시작했는지. Windows는 서버를 강제로 끝내면 Postgres도 함께 끝나 복구를 거치므로, 다시 뜬 것만
@@ -254,6 +251,7 @@ const { code } = await runBootCheckFlow({
       throw new BootCheckFailure(
         { code: "RUNNING_NOT_SEEN" },
         {
+          ...("cause" in seen && { cause: seen.cause }),
           detail: `the end of Postgres: ${"why" in seen ? seen.why : seen.end}`,
         }
       );

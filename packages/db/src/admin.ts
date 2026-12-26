@@ -15,5 +15,6 @@ export {
   embeddedStopMs,
   startLimitMs,
 } from "./embedded.ts";
+export { lastRunLog } from "./postgres-log.ts";
 export { initdbLimitMs } from "./initdb.ts";
 export { ensureDatabaseMs } from "./local-sql.ts";

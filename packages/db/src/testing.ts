@@ -3,7 +3,7 @@ import type {
   TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { randomUUID } from "node:crypto";
-import { attemptAll, combinedFailure } from "@babojubot/contracts";
+import { attemptAll, attemptEach, combinedFailure } from "@babojubot/contracts";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import net from "node:net";
@@ -320,15 +320,22 @@ type ClusterMisuseCode =
   /** `pg_ctl stop`이 정지를 확인하지 못했다. */
   | "CLUSTER_NOT_STOPPED";
 
+type PgCtlExit = { code: number | null; signal: NodeJS.Signals | null };
+
 /** 시험이 맡지 않았거나 도는지 모르는 cluster를 정지하려 했거나, 그 정지가 확인되지 않았다. */
 export class ClusterSceneFailure extends Error {
   override readonly name = "ClusterSceneFailure";
   readonly code: ClusterMisuseCode;
   readonly dataDir: string;
-  constructor(code: ClusterMisuseCode, dataDir: string) {
-    super(`${dataDir}: ${code}`);
+  /** `CLUSTER_NOT_STOPPED`일 때 `pg_ctl`의 끝. */
+  readonly pgCtl: PgCtlExit | undefined;
+  constructor(code: ClusterMisuseCode, dataDir: string, pgCtl?: PgCtlExit) {
+    super(
+      `${dataDir}: ${code}${pgCtl ? ` (pg_ctl code ${pgCtl.code}, signal ${pgCtl.signal})` : ""}`
+    );
     this.code = code;
     this.dataDir = dataDir;
+    this.pgCtl = pgCtl;
   }
 }
 
@@ -358,7 +365,7 @@ type ClusterPlace = { dataDir: string; lockReplaced: boolean };
 /** 시험이 Postgres를 멈추는 유일한 길. `pg_ctl stop`은 잠금 파일의 번호로 신호하므로, 그 폴더를 쥔 프로세스가 있을 때만 부른다. */
 async function sendImmediateStop({ dataDir }: ClusterPlace) {
   const { pg_ctl: pgCtl } = await getBinaries();
-  return runCommand(
+  const { code, signal } = await runCommand(
     pgCtl,
     [
       "stop",
@@ -372,6 +379,11 @@ async function sendImmediateStop({ dataDir }: ClusterPlace) {
     ],
     { limitMs: immediateStopSeconds * 1_000 + pgCtlMarginMs }
   );
+  if (code !== 0)
+    throw new ClusterSceneFailure("CLUSTER_NOT_STOPPED", dataDir, {
+      code,
+      signal,
+    });
 }
 
 async function requireClusterEnd(dataDir: string, limitMs: number) {
@@ -380,7 +392,7 @@ async function requireClusterEnd(dataDir: string, limitMs: number) {
     throw new ClusterEndUnconfirmed(dataDir, seen);
 }
 
-/** 정리: 도는 것이 보일 때만 정지하고, 끝을 확인하지 못하면 실패해 폴더를 남긴다. */
+/** 정리: 도는 것이 보일 때만 정지하고, 끝을 확인하지 못하면 실패해 폴더를 남긴다. 정지가 실패했어도 끝을 보았으면 된다. */
 async function stopLeftCluster(place: ClusterPlace, deadline: StageDeadline) {
   const { dataDir, lockReplaced } = place;
   const seen = await deadline.within(
@@ -390,11 +402,23 @@ async function stopLeftCluster(place: ClusterPlace, deadline: StageDeadline) {
   if (seen.end === "ended") return;
   if (seen.why !== "held" || lockReplaced)
     throw new ClusterEndUnconfirmed(dataDir, seen);
-  await deadline.within(sendImmediateStop(place), "LEFTOVER_POSTGRES_STOP");
-  await deadline.within(
-    requireClusterEnd(dataDir, Math.min(clusterEndMs, deadline.remainingMs())),
-    "POSTGRES_STATUS"
-  );
+  let ended = false;
+  const failures = await attemptEach([
+    () => deadline.within(sendImmediateStop(place), "LEFTOVER_POSTGRES_STOP"),
+    async () => {
+      const limitMs = Math.min(clusterEndMs, deadline.remainingMs());
+      await deadline.within(
+        requireClusterEnd(dataDir, limitMs),
+        "POSTGRES_STATUS"
+      );
+      ended = true;
+    },
+  ]);
+  if (!ended)
+    throw combinedFailure(
+      failures,
+      "the Postgres left in the folder was not stopped, and its end was not seen"
+    );
 }
 
 function clusterAt(place: ClusterPlace): TestCluster {
@@ -415,9 +439,7 @@ function clusterAt(place: ClusterPlace): TestCluster {
       if (seen.end === "ended")
         throw new ClusterSceneFailure("CLUSTER_NOT_RUNNING", dataDir);
       if (seen.why !== "held") throw new ClusterEndUnconfirmed(dataDir, seen);
-      const { code } = await sendImmediateStop(place);
-      if (code !== 0)
-        throw new ClusterSceneFailure("CLUSTER_NOT_STOPPED", dataDir);
+      await sendImmediateStop(place);
     },
     leaveLock: async ({ pid, port }) => {
       await requireClusterEnd(dataDir, 0);

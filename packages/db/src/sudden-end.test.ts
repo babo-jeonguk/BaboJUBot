@@ -1,12 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { testFolders } from "@babojubot/process/testing";
+import pg from "pg";
 import { describe, expect, it } from "vitest";
 import {
   databaseChildren,
   exitOf,
   onlyDisconnect,
 } from "./database-child-support.ts";
+import { lastRunLog } from "./postgres-log.ts";
 import {
   acquireClusterFolder,
   acquireEmbeddedDatabase,
@@ -21,6 +23,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** Postgres가 남긴 로그를 읽는 단계. */
     SUDDEN_END_LOG: Record<string, never>;
+    /** Postgres가 끝나 다른 프로그램의 연결이 닫히기까지. */
+    CONNECTION_CUT: Record<string, never>;
   }
 }
 
@@ -47,9 +51,12 @@ const ends = [
     exit: { code: 1, signal: null },
   },
   {
-    // 풀에 돌려주지 않은 연결이 닫기를 붙잡고, 정리 시한이 지난 서버는 1로 끝난다.
+    // 풀에 돌려주지 않은 연결이 닫기를 붙잡고, 정리 시한이 지난 서버는 1로 끝난다. 닫기가 다르게 되면 다른 코드로 끝난다.
     end: "a shutdown past its deadline",
-    finish: `await handle.db.$client.connect(); void handle.close(); setTimeout(() => process.exit(1), 100);`,
+    finish: `const failed = (error) => { console.error(error); process.exit(3); };
+      await handle.db.$client.connect().catch(failed);
+      handle.close().then(() => process.exit(4), failed);
+      setTimeout(() => process.exit(handle.progress() === "closing connections" ? 1 : 5), 100);`,
     exit: { code: 1, signal: null },
   },
 ] as const;
@@ -82,7 +89,13 @@ async function openIn({ dataDir }: TestCluster, finish = "") {
   };
 }
 
-/** 서버가 아닌 프로그램의 연결 하나. 바쁘면 질의가 도는 것을 Postgres가 답할 때까지 기다린다. `cut`은 그 질의가 끊긴 것을 본다. */
+/** Postgres가 끝나며 끊은 질의의 거절. Postgres가 답한 오류면 관리자 종료(57P01)뿐이고, 아니면 연결이 답 없이 닫힌 것이다. */
+function expectCutByEnd(refusal: unknown) {
+  if (refusal instanceof pg.DatabaseError)
+    expect(refusal).toMatchObject({ code: "57P01" });
+}
+
+/** 서버가 아닌 프로그램의 연결 하나. 바쁘면 질의가 도는 것을 Postgres가 답할 때까지 기다린다. `cut`은 연결과 그 질의가 끊긴 것을 본다. */
 async function connectionOf(url: string, busy: boolean) {
   const connection = owner.acquire(
     () => {
@@ -94,7 +107,9 @@ async function connectionOf(url: string, busy: boolean) {
     "another program's connection"
   );
   await owner.step("DATABASE_QUERY", () => connection.client.connect());
-  if (!busy) return { cut: async () => {} };
+  const closed = owner.observe(connection.closed, "the connection's close");
+  const cutOff = () => owner.wait(closed, "CONNECTION_CUT");
+  if (!busy) return { cut: cutOff };
   const working = owner.acquire(
     () => connection.client.query("select pg_sleep(600) as working"),
     "ends by itself",
@@ -111,7 +126,10 @@ async function connectionOf(url: string, busy: boolean) {
     }
   });
   return {
-    cut: async () => void (await owner.rejection(working, "DATABASE_QUERY")),
+    cut: async () => {
+      expectCutByEnd(await owner.rejection(working, "DATABASE_QUERY"));
+      await cutOff();
+    },
   };
 }
 
@@ -129,7 +147,7 @@ async function openedAgain({ dataDir }: TestCluster) {
   );
   return {
     kept: rows.map(({ value }) => value),
-    shutDown: log.includes("database system was shut down at"),
+    shutDown: lastRunLog(log).includes("database system was shut down at"),
   };
 }
 
