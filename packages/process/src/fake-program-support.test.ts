@@ -1,13 +1,18 @@
 import { spawn } from "node:child_process";
-import { readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { combinedParts } from "@babojubot/contracts";
 import { expect, test } from "vitest";
+import { runCommand } from "./bounded-command.ts";
 import { realClock } from "./clock.ts";
 import { failureOf } from "./failure-of-support.ts";
-import { FakeProgramBroken, fakePrograms } from "./fake-program-support.ts";
+import {
+  FakeProgramBroken,
+  fakePrograms,
+  shellLauncher,
+} from "./fake-program-support.ts";
 import { testFolders } from "./test-folders.ts";
-import { lineMatching, OutputLines } from "./test-support.ts";
+import { lineMatching, OutputLines, stageTierMs } from "./test-support.ts";
 import { needs } from "./vitest-needs-support.ts";
 import { testedRoundsOn } from "./tiered-owner-support.ts";
 
@@ -339,6 +344,45 @@ test("fake programs that record into a shared folder fail only their own test", 
     [],
   ]);
 });
+
+test(
+  "a fake program launched through a shell file keeps every part of its command",
+  needs("posix-shell"),
+  async () => {
+    const root = await owner.within(
+      owner.make("babojubot-fake-shell-"),
+      "FAKE_PROGRAM_FOLDER"
+    );
+    const folder = path.join(root, `it's a "$HOME" folder`);
+    mkdirSync(folder);
+    const file = path.join(folder, "fake.mjs");
+    writeFileSync(file, "console.log(JSON.stringify(process.argv.slice(1)));");
+    const launcher = path.join(folder, "launcher");
+    writeFileSync(
+      launcher,
+      shellLauncher([process.execPath, file, "", "two  words"]),
+      { mode: 0o755 }
+    );
+    const run = await owner.step(
+      "FAKE_PROGRAM_END",
+      (signal) =>
+        runCommand(launcher, ["given", "it's"], {
+          limitMs: stageTierMs.step,
+          maxOutputBytes: 64 * 1024,
+          signal,
+        }),
+      { cancel: { endMs: stageTierMs.step } }
+    );
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(run.stdout)).toEqual([
+      file,
+      "",
+      "two  words",
+      "given",
+      "it's",
+    ]);
+  }
+);
 
 test("fake programs of one test share one record folder that its cleanup removes", async () => {
   const rounds = testedRoundsOn(owner, realClock, "process");

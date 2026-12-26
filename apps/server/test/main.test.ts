@@ -47,7 +47,7 @@ import {
   type StageDeadline,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { fakePrograms } from "@babojubot/process/fake-program";
+import { fakePrograms, shellLauncher } from "@babojubot/process/fake-program";
 import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
@@ -625,10 +625,7 @@ async function startMain(
   );
   // 서버는 docker 명령을 인자 없는 파일 하나로만 받으므로, 가짜를 띄우는 명령을 그 파일에 담는다.
   const docker = path.join(dockerConfig, "docker");
-  const quoted = fake(fakeDocker).map((part) => `'${part}'`);
-  writeFileSync(docker, `#!/bin/sh\nexec ${quoted.join(" ")} "$@"\n`, {
-    mode: 0o755,
-  });
+  writeFileSync(docker, shellLauncher(fake(fakeDocker)), { mode: 0o755 });
   const options = {
     env: {
       ...inherited,

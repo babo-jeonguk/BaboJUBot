@@ -1,10 +1,33 @@
-// 가짜 프로그램과 그것을 지켜보는 모듈이 함께 쓴다. 모든 가짜보다 먼저 불리므로 다른 모듈을 가져오지 않는다.
-type FakeFaultDetail =
+// 가짜 프로그램과 그것을 지켜보는 모듈, 기록을 읽는 시험의 소유자가 함께 쓴다. 모든 가짜보다 먼저 불리므로 다른 모듈을 가져오지 않는다.
+export type FakeFaultDetail =
   | { code: "BAD_USAGE"; usage: string }
   | { code: "SETTING_MISSING"; setting: string }
   | { code: "SCENE_INVALID"; scene: string }
+  | { code: "STATE_UNREADABLE"; entry: string }
   | { code: "UNEXPECTED_REQUEST"; request: string }
   | { code: "TOOL_REFUSED"; status: number };
+
+/** code마다 함께 오는 값 하나의 이름과 형. */
+const valueOf = {
+  BAD_USAGE: ["usage", "string"],
+  SETTING_MISSING: ["setting", "string"],
+  SCENE_INVALID: ["scene", "string"],
+  STATE_UNREADABLE: ["entry", "string"],
+  UNEXPECTED_REQUEST: ["request", "string"],
+  TOOL_REFUSED: ["status", "number"],
+} as const satisfies Record<
+  FakeFaultDetail["code"],
+  readonly [string, "string" | "number"]
+>;
+
+export function isFakeFaultDetail(value: unknown): value is FakeFaultDetail {
+  if (typeof value !== "object" || value === null) return false;
+  const given: Record<string, unknown> = { ...value };
+  return Object.entries(valueOf).some(
+    ([code, [field, type]]) =>
+      given.code === code && typeof given[field] === type
+  );
+}
 
 function faultMessage(detail: FakeFaultDetail): string {
   switch (detail.code) {
@@ -14,6 +37,8 @@ function faultMessage(detail: FakeFaultDetail): string {
       return `the test did not give ${detail.setting}`;
     case "SCENE_INVALID":
       return `the scene cannot be acted: ${detail.scene}`;
+    case "STATE_UNREADABLE":
+      return `the state ${detail.entry} cannot be read`;
     case "UNEXPECTED_REQUEST":
       return `the program was not expected to get ${detail.request}`;
     case "TOOL_REFUSED":
@@ -25,8 +50,10 @@ function faultMessage(detail: FakeFaultDetail): string {
 export class FakeFault extends Error {
   override readonly name = "FakeFault";
   readonly code: FakeFaultDetail["code"];
-  constructor(detail: FakeFaultDetail) {
-    super(faultMessage(detail));
+  readonly detail: FakeFaultDetail;
+  constructor(detail: FakeFaultDetail, options?: ErrorOptions) {
+    super(faultMessage(detail), options);
     this.code = detail.code;
+    this.detail = detail;
   }
 }

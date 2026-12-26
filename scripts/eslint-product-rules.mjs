@@ -710,6 +710,7 @@ export const processNonLaunchers = [
   "psField",
   "listenAttempt",
   "fakePrograms",
+  "shellLauncher",
   "FakeProgramBroken",
   "endActed",
   "breakFake",

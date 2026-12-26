@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { combinedFailure } from "@babojubot/contracts";
+import { FakeFault } from "../test-fixtures/fake-fault.ts";
 import {
   isFakeBreakage,
   type ThrownError,
@@ -13,7 +14,7 @@ type FakeProgramBrokenDetail = {
   program: string;
   args: readonly string[];
   exitCode: number;
-  /** 처리하지 않은 예외로 끝났을 때만 있다. */
+  /** 처리하지 않은 예외가 있었거나 가짜가 스스로 고장을 알렸을 때만 있다. */
   origin?: string;
 };
 
@@ -39,12 +40,14 @@ export class FakeProgramBroken extends Error {
   }
 }
 
-/** 가짜가 적은 예외를 원래의 이름·code·stack·원인을 가진 오류로 되살린다. */
-function revived({ message, cause, ...fields }: ThrownError): Error {
-  return Object.assign(
-    new Error(message, cause && { cause: revived(cause) }),
-    fields
-  );
+/** 가짜가 적은 예외를 원래의 이름·code·stack·원인을 가진 오류로 되살린다. `FakeFault`는 그 class로 되살린다. */
+function revived({ message, detail, cause, ...fields }: ThrownError): Error {
+  const options = cause && { cause: revived(cause) };
+  if (detail !== undefined)
+    return Object.assign(new FakeFault(detail, options), {
+      stack: fields.stack,
+    });
+  return Object.assign(new Error(message, options), fields);
 }
 
 function readBreakage(file: string): FakeProgramBroken {
@@ -66,6 +69,10 @@ function readBreakage(file: string): FakeProgramBroken {
 
 /** 가짜 프로그램 파일을 띄우는 명령을 돌려준다. 인자는 부르는 쪽이 뒤에 붙인다. */
 export type FakePrograms = (file: string) => [string, ...string[]];
+
+/** 명령을 파일 하나로만 받는 쪽에 줄 셸 스크립트. 받은 인자를 그 명령 뒤에 붙여 띄운다. */
+export const shellLauncher = (command: readonly string[]): string =>
+  `#!/bin/sh\nexec ${command.map((part) => `'${part.replaceAll("'", `'\\''`)}'`).join(" ")} "$@"\n`;
 
 /**
  * 가짜 프로그램을 띄우는 하나뿐인 입구. 가짜가 고장 나면 소유자의 정리가 그 시험을 실패시킨다. 정리는 늦게 얻은 것부터 놓으므로,
