@@ -32,7 +32,7 @@ import {
 } from "@babojubot/process/testing";
 import {
   activationPauseMs,
-  catalogPauseMs,
+  lastAskLeadMs,
   createOpenCodeProvider as unownedOpenCodeProvider,
   pluginActivationMs,
   requestTimeoutMs,
@@ -732,8 +732,10 @@ describe("plugins still activating", () => {
   );
 });
 
+const cutOff =
+  "실행이 끝났다는 알림을 받기 전에 OpenCode와의 연결이 끊겼습니다. 다시 실행해 주세요.";
 // OpenCode v2.4.0부터 모델 목록은 plugin 활성화를 기다리지 않고 그 순간의 목록(처음엔 비었거나 일부만 참)을 200으로 준다.
-// adapter는 같은 서버의 plugin 목록이 비지 않을 때(첫 활성화 회차가 끝남)까지 다시 묻고, 그 뒤 모델 목록을 다시 읽는다.
+// adapter는 이벤트 흐름을 먼저 열고 한 번 물은 뒤, 목록이 바뀌었다는 알림(`plugin.updated`·`model.updated`)이 올 때마다 다시 묻는다.
 // 시뮬레이터 `--catalog`는 활성화 전의 모델 요청에 `before`를, 뒤의 요청에 `after`를 차례로 답한다.
 describe("the model list while OpenCode activates", () => {
   type Body = unknown;
@@ -743,6 +745,9 @@ describe("the model list while OpenCode activates", () => {
     after?: Body[];
     pluginBody?: Body;
     activating?: "plugin" | "model";
+    quiet?: boolean;
+    streamEnds?: boolean;
+    told?: { on: "plugin" | "model"; notify: string };
     then?: {
       on: "plugin" | "model";
       answer: "hold" | "endless";
@@ -836,12 +841,12 @@ describe("the model list while OpenCode activates", () => {
   const ended = (running: Acquiring<RunResult>) =>
     folders.within(running, "PROVIDER_EXECUTE");
 
-  it("runs once the model list fills on the same server after the plugins activate", async () => {
-    const t = await start({
-      plugins: 2,
-      before: list(),
-      after: [list(), list(free)],
-    });
+  // 시계를 옮기지 않으므로 다시 묻기는 모두 알림이 부른 것이다.
+  it("asks again on each notice and runs once the model list fills on the same server", async () => {
+    const t = await start(
+      { plugins: 2, before: list(), after: [list(), list(free)] },
+      { clock: manualClock() }
+    );
     expect(await ended(t.running)).toMatchObject({ stopReason: "completed" });
     expect(await t.asked()).toEqual([
       "GET plugin",
@@ -854,6 +859,36 @@ describe("the model list while OpenCode activates", () => {
       providerID: "opencode",
       id: "synthetic-free",
     });
+  });
+
+  it("asks once more just before the deadline when no notice comes", async () => {
+    const clock = manualClock();
+    const notice = await notifying();
+    const t = await start(
+      {
+        plugins: 1,
+        quiet: true,
+        told: { on: "plugin", notify: notice.url },
+        after: [list(free)],
+      },
+      { clock }
+    );
+    await notice.arrived();
+    clock.advance(pluginActivationMs - lastAskLeadMs);
+    expect(await ended(t.running)).toMatchObject({ stopReason: "completed" });
+    expect(await t.asked()).toEqual(["GET plugin", "GET plugin", "GET model"]);
+  });
+
+  it("fails when the event stream ends while it waits for a notice", async () => {
+    const t = await start(
+      { plugins: 1, streamEnds: true, after: [list(free)] },
+      { clock: manualClock() }
+    );
+    expect(await ended(t.running)).toMatchObject({
+      stopReason: "failed",
+      error: cutOff,
+    });
+    expect(await t.asked()).toEqual(["GET plugin"]);
   });
 
   it("chooses the default model from the list after activation, not from a partial one before it", async () => {
@@ -1014,8 +1049,11 @@ describe("the model list while OpenCode activates", () => {
   ] as [string, Scene, string | undefined, string][])(
     "ends at the activation deadline when %s",
     async (_name, scene, model, reason) => {
-      const clock = pausingClock(catalogPauseMs);
-      const t = await start(scene, { clock, ...(model ? { model } : {}) });
+      const clock = pausingClock(pluginActivationMs);
+      const t = await start(
+        { ...scene, quiet: true },
+        { clock, ...(model ? { model } : {}) }
+      );
       await clock.pause(1);
       clock.advance(pluginActivationMs);
       const result = await ended(t.running);
@@ -1046,18 +1084,16 @@ describe("the model list while OpenCode activates", () => {
   ] as const)(
     "ends at the activation deadline when asking %s again gets %s",
     async (_name, _gets, on, answer, plugins, reason) => {
-      const clock = pausingClock(catalogPauseMs);
+      const clock = manualClock();
       const notice = await notifying();
       const t = await start(
         {
           plugins,
-          after: [list()],
+          after: [list(), list()],
           then: { on, answer, notify: notice.url },
         },
         { clock }
       );
-      await clock.pause(1);
-      clock.advance(catalogPauseMs);
       await notice.arrived();
       clock.advance(pluginActivationMs);
       expect(await ended(t.running)).toMatchObject({
@@ -1140,7 +1176,7 @@ describe("the model list while OpenCode activates", () => {
   // 앞 단계(연결의 로그인을 조직 서버로 옮기기)가 길어 활성화 시한이 첫 확인 전에 지나도, 첫 확인은 한 번 하고 준비됐으면 돈다.
   // 조직 서버가 로그인 넣기 요청을 붙잡아 둔 동안 시계를 옮긴다. 그 요청은 요청 상한에 끊기고 로그인 옮기기는 건너뛴다(최선의 단계).
   it("checks once more after the deadline passed before the first check, and runs when it is ready", async () => {
-    const clock = pausingClock(catalogPauseMs);
+    const clock = manualClock();
     const t = await connect({ plugins: 0, after: [list(free)] }, clock);
     const input = request();
     const connection = path.join(t.root, "providers", "opencode");
@@ -1185,14 +1221,18 @@ describe("the model list while OpenCode activates", () => {
     expect(await t.asked()).toEqual(["GET plugin", "GET model"]);
   });
 
-  it("stops waiting when cancelled during a pause", async () => {
-    const clock = pausingClock(catalogPauseMs);
+  it("stops waiting for a notice when cancelled", async () => {
+    const notice = await notifying();
     const controller = new AbortController();
     const t = await start(
-      { plugins: 0, after: [list()] },
-      { clock, signal: controller.signal }
+      {
+        plugins: 0,
+        told: { on: "model", notify: notice.url },
+        after: [list()],
+      },
+      { clock: manualClock(), signal: controller.signal }
     );
-    await clock.pause(1);
+    await notice.arrived();
     controller.abort();
     expect(await ended(t.running)).toMatchObject({
       stopReason: "cancelled",
@@ -1201,19 +1241,17 @@ describe("the model list while OpenCode activates", () => {
   });
 
   it("stops waiting when cancelled while asking again", async () => {
-    const clock = pausingClock(catalogPauseMs);
+    const clock = manualClock();
     const notice = await notifying();
     const controller = new AbortController();
     const t = await start(
       {
         plugins: 0,
-        after: [list()],
+        after: [list(), list()],
         then: { on: "model", answer: "hold", notify: notice.url },
       },
       { clock, signal: controller.signal }
     );
-    await clock.pause(1);
-    clock.advance(catalogPauseMs);
     await notice.arrived();
     controller.abort();
     expect(await ended(t.running)).toMatchObject({
@@ -1250,8 +1288,6 @@ describe("endings and answers the run cannot read", () => {
       "PROVIDER_EXECUTE"
     );
   }
-  const cutOff =
-    "실행이 끝났다는 알림을 받기 전에 OpenCode와의 연결이 끊겼습니다. 다시 실행해 주세요.";
 
   it.each([
     ["the event stream ends", "--stream-ends"],
