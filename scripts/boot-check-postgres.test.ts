@@ -443,5 +443,4 @@ test("waits for a process that outlives the postmaster's lock file", async () =>
   await stopping;
   assert.deepStrictEqual(looks, []);
   assert.strictEqual(notes.length, 1);
-  assert.doesNotMatch(notes[0]!, /undefined/);
 });

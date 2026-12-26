@@ -209,6 +209,9 @@ const run = async (
     throw error;
   }
   const output = `${result.stdout}${result.stderr}`.trim();
+  // 잘린 출력은 답이 아니다.
+  if (result.excess.stdout || result.excess.stderr)
+    return { ok: false, output: `cut off: ${output}` };
   if (result.code === 0) return { ok: true, output };
   return { ok: false, output: `${commandEnd(result)}: ${output}` };
 };

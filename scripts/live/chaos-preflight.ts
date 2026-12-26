@@ -64,7 +64,7 @@ export async function preflight({
       limitMs: programMs,
       signal,
       maxOutputBytes: 64 * 1024,
-      overflow: "truncate",
+      overflow: "stop",
     });
   } catch (error) {
     if (error instanceof TreeLaunchRefused) {

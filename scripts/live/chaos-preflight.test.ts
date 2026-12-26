@@ -78,6 +78,11 @@ for (const [what, code, why] of [
   ],
   ["an answer that cannot be read", answering("ready"), "읽을 수 없는 답"],
   ["a program that fails", "process.exit(7)", "끝: 7"],
+  [
+    "an answer with more output than is read",
+    `${answering({ status: "ready", reason: null })}; console.log(" ".repeat(64 * 1024))`,
+    "끊음: output",
+  ],
 ] as const)
   ownedTest(
     `${what} stops the scenes, and its home is removed because the program ended`,
