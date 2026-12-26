@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { FakeFault } from "@babojubot/process/fake-end";
 import {
   answerFakeDocker,
   FakeDockerStateUnreadable,
@@ -17,6 +18,8 @@ type State = {
   pull: Record<string, string>;
   dockerfile: string;
   fail?: Record<string, number>;
+  /** 정해 둔 실패가 표준 오류에 내는 글. */
+  failureOutput?: string;
   calls: string[][];
   moveBaseOnBuild?: string;
   keepOnRemove?: boolean;
@@ -45,6 +48,7 @@ function isState(value: unknown): value is State {
     isRecordOf(value.pull, isText) &&
     isText(value.dockerfile) &&
     (value.fail === undefined || isRecordOf(value.fail, isNumber)) &&
+    (value.failureOutput === undefined || isText(value.failureOutput)) &&
     Array.isArray(value.calls) &&
     value.calls.every(isCall) &&
     (value.moveBaseOnBuild === undefined || isText(value.moveBaseOnBuild)) &&
@@ -56,13 +60,19 @@ function isState(value: unknown): value is State {
 function readState(file: string): State {
   const value: unknown = JSON.parse(readFileSync(file, "utf8"));
   if (!isState(value))
-    throw new Error(`${file} is not a state of the fake docker`);
+    throw new FakeFault({
+      code: "SCENE_INVALID",
+      scene: `${file} is not a state of the fake docker`,
+    });
   return value;
 }
 
 const [stateFile, ...args] = process.argv.slice(2);
 if (stateFile === undefined)
-  throw new Error("usage: fake-docker-images <state.json> <docker args...>");
+  throw new FakeFault({
+    code: "BAD_USAGE",
+    usage: "fake-docker-images <state.json> <docker args...>",
+  });
 const state = readState(stateFile);
 const save = () => writeFileSync(stateFile, JSON.stringify(state, null, 2));
 state.calls.push(args);
@@ -290,5 +300,10 @@ await answerFakeDocker(
       },
     },
   ],
-  (kind) => state.fail?.[kind]
+  (kind) => {
+    const code = state.fail?.[kind];
+    if (code !== undefined && state.failureOutput !== undefined)
+      process.stderr.write(state.failureOutput);
+    return code;
+  }
 );

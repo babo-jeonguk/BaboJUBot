@@ -3,6 +3,7 @@ import path from "node:path";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import {
   cliAdapters,
@@ -30,6 +31,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
 const createClaudeProvider = providers.owning(
   unownedClaudeProvider,
@@ -39,7 +41,7 @@ const createOpenCodeProvider = providers.owning(
   unownedOpenCodeProvider,
   openCodeCallLimits
 );
-const adapters = cliAdapters(providers);
+const adapters = cliAdapters(providers, fake);
 const home = () => createCliHome(folders);
 
 /** Claude는 끄지 않고 프로그램이 스스로 끝나기를 기다린다: 그 늦은 끝은 시계를 옮기는 cli-slow-programs.test.ts가 본다. */
@@ -84,11 +86,7 @@ describe("unknown output", () => {
   it("reads an OpenCode event stream that ends lines with CRLF", async () => {
     const provider = createOpenCodeProvider({
       dataDir: await home(),
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-        "--sse-crlf",
-      ],
+      command: [...fake("opencode-simulator.mjs"), "--sse-crlf"],
     });
     const result = await folders.within(
       provider.adapter.execute(request(), control()),
@@ -100,11 +98,7 @@ describe("unknown output", () => {
   it("ignores an OpenCode event that is not JSON", async () => {
     const provider = createOpenCodeProvider({
       dataDir: await home(),
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-        "--sse-noise",
-      ],
+      command: [...fake("opencode-simulator.mjs"), "--sse-noise"],
     });
     const result = await folders.within(
       provider.adapter.execute(request(), control()),
@@ -415,10 +409,7 @@ describe("a session that cannot be resumed", () => {
   it("OpenCode starts a new one for any refused session", async () => {
     const provider = createOpenCodeProvider({
       dataDir: await home(),
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-      ],
+      command: fake("opencode-simulator.mjs"),
     });
     const result = await folders.within(
       provider.adapter.execute(withSession("bad-format"), control()),
@@ -512,11 +503,7 @@ describe("connections", () => {
   it("falls back to a listed model when OpenCode has no free one", async () => {
     const provider = createOpenCodeProvider({
       dataDir: await home(),
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-        "--no-free",
-      ],
+      command: [...fake("opencode-simulator.mjs"), "--no-free"],
     });
     const result = await folders.within(
       provider.adapter.execute(request(), control()),

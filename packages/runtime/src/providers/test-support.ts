@@ -21,17 +21,6 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
-/** 표준 오류의 빈 줄이 아닌 줄을 JSON으로 읽는다. JSON이 아닌 줄이 있으면 던진다. */
-export function stderrJsonLines(stderr: string): unknown[] {
-  return stderr
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => {
-      const parsed: unknown = JSON.parse(line);
-      return parsed;
-    });
-}
-
 /** 없는 칸은 그 이름과 함께 던진다. `!`로 감추면 이름 없는 TypeError가 되어 까닭이 흐려진다. */
 export const required = <T extends object, K extends keyof T>(
   holder: T,
@@ -210,7 +199,8 @@ export function request(): RunRequest {
   return {
     identity: { organizationId, agentId, runId: crypto.randomUUID() },
     access: {
-      toolsBaseUrl: "http://127.0.0.1:1/api/tools",
+      // 듣는 쪽이 없는 주소. 포트 1은 fetch가 연결하기 전에 거절해 닿지 않는 서버를 연기하지 못한다.
+      toolsBaseUrl: "http://127.0.0.1:2/api/tools",
       token: "private-run-token",
     },
     wakeReasons: [

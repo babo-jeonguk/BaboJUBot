@@ -4,11 +4,14 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import path from "node:path";
-import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { breakFake, endActed, FakeFault } from "@babojubot/process/fake-end";
 
 const sceneFile = process.argv[2];
 if (sceneFile === undefined)
-  throw new Error("usage: claude-cost-state.synthetic <scene file> <args...>");
+  throw new FakeFault({
+    code: "BAD_USAGE",
+    usage: "claude-cost-state.synthetic <scene file> <args...>",
+  });
 const scene = JSON.parse(await readFile(sceneFile, "utf8"));
 const args = process.argv.slice(3);
 const resume = args.indexOf("--resume");
@@ -17,7 +20,11 @@ const out = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function saveCost() {
   if (!scene.costState) return;
   const config = process.env.CLAUDE_CONFIG_DIR;
-  if (!config) throw new Error("synthetic: CLAUDE_CONFIG_DIR is not set");
+  if (!config)
+    throw new FakeFault({
+      code: "SETTING_MISSING",
+      setting: "CLAUDE_CONFIG_DIR",
+    });
   const folder = path.join(config, "projects/synthetic");
   await mkdir(folder, { recursive: true });
   await appendFile(
@@ -33,7 +40,7 @@ if (scene.mode === "cancel") {
   // Wait for the interrupt, then save the cost like the real program does on exit.
   await input.next();
   await saveCost();
-  process.exit(await afterOutput(0));
+  await endActed(0);
 }
 // Or { "mode": "script", "frames": [...frames, or "save" to append the cost row], "untilStopped"?: true }.
 // Script frames get the session id. With untilStopped it waits for the stop signal, saves and exits.
@@ -42,14 +49,15 @@ if (scene.mode === "script") {
     if (frame === "save") await saveCost();
     else out({ session_id: id, ...frame });
   }
-  if (!scene.untilStopped) process.exit(await afterOutput(0));
-  process.on("SIGTERM", async () => {
-    await saveCost();
-    process.exit(await afterOutput(0));
+  if (!scene.untilStopped) await endActed(0);
+  process.on("SIGTERM", () => {
+    saveCost()
+      .then(() => endActed(0))
+      .catch(breakFake);
   });
   setInterval(() => {}, 1000);
 } else {
   out({ type: "result", subtype: "success", session_id: id, ...scene.result });
   await saveCost();
-  process.exit(await afterOutput(0));
+  await endActed(0);
 }

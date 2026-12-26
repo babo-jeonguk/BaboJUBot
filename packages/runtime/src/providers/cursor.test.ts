@@ -29,6 +29,7 @@ import {
   runProviderAcpReplay,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
+import { actedEndImport, runtimeFakes } from "./fake-programs-support.ts";
 import { required, request, cursorCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -51,6 +52,7 @@ vi.mock("@babojubot/process", async (original) =>
 );
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
 const createCursorProvider = providers.owning(
   unownedCursorProvider,
@@ -173,6 +175,7 @@ async function createStatusFixture(
   await writeFile(
     program,
     [
+      actedEndImport,
       "import { appendFileSync } from 'node:fs';",
       `const answers = ${JSON.stringify(statusAnswers)};`,
       "const [mode, ...args] = process.argv.slice(2);",
@@ -181,7 +184,7 @@ async function createStatusFixture(
       "if (answer && JSON.stringify(args) === JSON.stringify(['status', '--format', 'json'])) {",
       "  if (answer.stdout) process.stdout.write(answer.stdout);",
       "  if (answer.stderr) process.stderr.write(answer.stderr);",
-      "  process.exitCode = answer.code ?? 0;",
+      "  await endActed(answer.code ?? 0);",
       "} else if (JSON.stringify(args) === JSON.stringify(['status', '--format', 'json'])) {",
       "  process.exitCode = 9;",
       "} else {",
@@ -248,7 +251,7 @@ describe("Cursor Agent ACP", () => {
     const result = await folders.within(
       createCursorProvider({
         dataDir: root,
-        command: [process.execPath, canary],
+        command: fake.written(canary),
       }).adapter.execute(
         {
           ...request(),
@@ -367,7 +370,7 @@ describe("Cursor Agent ACP", () => {
     const result = await folders.within(
       createCursorProvider({
         dataDir: root,
-        command: [process.execPath, script],
+        command: fake.written(script),
       }).adapter.execute(
         {
           ...request(),
@@ -424,7 +427,7 @@ describe("Cursor Agent ACP", () => {
     const result = await folders.within(
       createCursorProvider({
         dataDir: root,
-        command: [process.execPath, script],
+        command: fake.written(script),
       }).adapter.execute(
         {
           ...request(),
@@ -474,7 +477,7 @@ describe("Cursor readiness", () => {
           createCursorProvider({
             dataDir: root,
             id: `cursor-${mode}`,
-            command: [process.execPath, fixture.program, mode],
+            command: [...fake.written(fixture.program), mode],
           }).adapter.checkReadiness(new AbortController().signal),
           "CURSOR_READY"
         ),
@@ -630,7 +633,7 @@ describe("Cursor readiness that did not end on its own", () => {
         createCursorProvider({
           dataDir: root,
           id: "cursor-aborted",
-          command: [process.execPath, program],
+          command: fake.written(program),
         }).adapter.checkReadiness(controller.signal),
         "CURSOR_READY"
       )
@@ -669,7 +672,7 @@ describe("Cursor ACP model discovery", () => {
     });
     const provider = createCursorProvider({
       dataDir: root,
-      command: [process.execPath, script],
+      command: fake.written(script),
     });
     expect(await folders.within(listing(provider), "CURSOR_LIST")).toEqual([
       { id: "default", label: "Auto" },
@@ -719,7 +722,7 @@ describe("Cursor ACP model discovery", () => {
     });
     const provider = createCursorProvider({
       dataDir: root,
-      command: [process.execPath, script],
+      command: fake.written(script),
     });
     expect(await folders.within(listing(provider), "CURSOR_LIST")).toEqual([
       { id: "default", label: "Auto" },
@@ -749,7 +752,7 @@ describe("Cursor ACP model discovery", () => {
     });
     const provider = createCursorProvider({
       dataDir: root,
-      command: [process.execPath, script],
+      command: fake.written(script),
     });
     expect(await folders.within(listing(provider), "CURSOR_LIST")).toEqual([
       { id: "default", label: "Auto" },
@@ -1085,7 +1088,7 @@ describe("Cursor ACP model discovery", () => {
       const listModels = createCursorProvider({
         dataDir: root,
         id: `cursor-${label}`,
-        command: [process.execPath, script],
+        command: fake.written(script),
       }).listModels;
       if (!listModels) throw new Error("listModels missing");
       expect(await refusal(listModels(new AbortController().signal))).toEqual(
@@ -1110,7 +1113,7 @@ describe("Cursor ACP model discovery", () => {
     const listModels = createCursorProvider({
       dataDir: root,
       id: "cursor-rpc-err",
-      command: [process.execPath, script],
+      command: fake.written(script),
     }).listModels;
     if (!listModels) throw new Error("listModels missing");
     expect(await refusal(listModels(new AbortController().signal))).toEqual(
@@ -1175,7 +1178,7 @@ describe("Cursor ACP model discovery", () => {
             createCursorProvider({
               dataDir: root,
               id: `cursor-malformed-${label}`,
-              command: [process.execPath, malformed.script],
+              command: fake.written(malformed.script),
             })
           )
         )
@@ -1207,7 +1210,7 @@ describe("Cursor ACP model discovery", () => {
           createCursorProvider({
             dataDir: emptyRoot,
             id: "cursor-empty",
-            command: [process.execPath, empty.script],
+            command: fake.written(empty.script),
           })
         )
       )
@@ -1258,7 +1261,7 @@ describe("Cursor ACP model discovery", () => {
     const inFlightList = createCursorProvider({
       dataDir: inFlightRoot,
       id: "cursor-abort-inflight",
-      command: [process.execPath, inFlight.script],
+      command: fake.written(inFlight.script),
     }).listModels;
     if (!inFlightList) throw new Error("listModels missing");
     const pendingInFlight = inFlightList(inFlightController.signal);
@@ -1285,7 +1288,7 @@ describe("Cursor ACP model discovery", () => {
     const cleanupList = createCursorProvider({
       dataDir: cleanupRoot,
       id: "cursor-abort-cleanup",
-      command: [process.execPath, cleanup.script],
+      command: fake.written(cleanup.script),
     }).listModels;
     if (!cleanupList) throw new Error("listModels missing");
     expect(await refusal(cleanupList(cleanupController.signal))).toEqual(
@@ -1315,7 +1318,7 @@ describe("Cursor ACP model discovery", () => {
     const listModels = createCursorProvider({
       dataDir: root,
       id: "cursor-cleanup-fail",
-      command: [process.execPath, script],
+      command: fake.written(script),
     }).listModels;
     if (!listModels) throw new Error("listModels missing");
     // 같은 peer의 응답은 정리가 성공하면 목록이 된다. 그래서 아래 실패는 응답 해석이 아니라 정리 실패에서 온다.
@@ -1355,7 +1358,7 @@ describe("Cursor ACP model discovery", () => {
     const listModels = createCursorProvider({
       dataDir: root,
       id: "cursor-both-fail",
-      command: [process.execPath, script],
+      command: fake.written(script),
     }).listModels;
     if (!listModels) throw new Error("listModels missing");
     const warnSpy = ownedSpy(folders, () => vi.spyOn(console, "warn"));
@@ -1393,20 +1396,20 @@ describe("Cursor ACP model discovery", () => {
     it.each([
       {
         ending: "a failure code",
-        code: "process.exitCode = 3;",
+        end: (last: string) => `${last} await endActed(3);`,
         after: ["ending", "still running"],
         exitCode: 3,
       },
       {
         ending: "its own kill",
-        code: "process.kill(process.pid, 'SIGKILL');",
+        end: (last: string) => `process.kill(process.pid, 'SIGKILL'); ${last}`,
         after: ["ending"],
         // Windows에는 신호로 끝난 표시가 없고 종료 코드 1로 끝난다(Node `process.kill`).
         exitCode: process.platform === "win32" ? 1 : undefined,
       },
     ])(
       "stands when the program ends with $ending after sending it",
-      async ({ code, after, exitCode }) => {
+      async ({ end, after, exitCode }) => {
         const root = await folders.within(
           folders.make("cursor-models-ending-"),
           "CURSOR_FOLDER"
@@ -1418,7 +1421,7 @@ describe("Cursor ACP model discovery", () => {
             `  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-ending', configOptions: ${probeOptions} } });`,
             `  else if (msg.method === 'cursor/list_available_models') out(${answer});`,
           ].join("\n"),
-          afterClose: `${markLine("ending")} ${code} ${markLine("still running")}`,
+          afterClose: `${markLine("ending")} ${end(markLine("still running"))}`,
         });
         const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
         const models = await folders.within(
@@ -1426,7 +1429,7 @@ describe("Cursor ACP model discovery", () => {
             createCursorProvider({
               dataDir: root,
               id: "cursor-ending",
-              command: [process.execPath, script],
+              command: fake.written(script),
             })
           ),
           "CURSOR_LIST"
@@ -1471,7 +1474,7 @@ describe("Cursor ACP model discovery", () => {
           createCursorProvider({
             dataDir: root,
             id: "cursor-ask-after",
-            command: [process.execPath, script],
+            command: fake.written(script),
           })
         ),
         "CURSOR_LIST"
@@ -1498,7 +1501,7 @@ describe("Cursor ACP model discovery", () => {
           createCursorProvider({
             dataDir: root,
             id: "cursor-no-answer",
-            command: [process.execPath, script],
+            command: fake.written(script),
           })
         )
       )
@@ -1528,7 +1531,7 @@ describe("Cursor ACP model discovery", () => {
       return createCursorProvider({
         dataDir: root,
         id: `cursor-limit-${label}`,
-        command: [process.execPath, script],
+        command: fake.written(script),
         clock,
       });
     };
@@ -1619,7 +1622,7 @@ describe("Cursor ACP model discovery", () => {
             createCursorProvider({
               dataDir: root,
               id: `cursor-rpc-${label}`,
-              command: [process.execPath, script],
+              command: fake.written(script),
             })
           )
         )
@@ -1668,7 +1671,7 @@ describe("Cursor ACP model discovery", () => {
             createCursorProvider({
               dataDir: root,
               id: `cursor-error-${label}`,
-              command: [process.execPath, script],
+              command: fake.written(script),
             })
           )
         )
@@ -1701,7 +1704,7 @@ describe("Cursor ACP model discovery", () => {
           createCursorProvider({
             dataDir: root,
             id: "cursor-late-update",
-            command: [process.execPath, script],
+            command: fake.written(script),
           })
         ),
         "CURSOR_LIST"
@@ -1741,7 +1744,7 @@ describe("Cursor ACP model discovery", () => {
             createCursorProvider({
               dataDir: root,
               id: "cursor-outside-update",
-              command: [process.execPath, script],
+              command: fake.written(script),
             })
           ),
           "CURSOR_LIST"
@@ -1776,7 +1779,7 @@ describe("Cursor ACP model discovery", () => {
             createCursorProvider({
               dataDir: root,
               id: "cursor-late-answer",
-              command: [process.execPath, script],
+              command: fake.written(script),
             }),
             "listModels"
           )(controller.signal)
@@ -1809,7 +1812,7 @@ describe("Cursor ACP model discovery", () => {
           createCursorProvider({
             dataDir: root,
             id: "cursor-own-stop",
-            command: [process.execPath, script],
+            command: fake.written(script),
           })
         ),
         "CURSOR_LIST"
@@ -1841,7 +1844,7 @@ describe("Cursor ACP model discovery", () => {
           createCursorProvider({
             dataDir: root,
             id: "cursor-fail-abort",
-            command: [process.execPath, script],
+            command: fake.written(script),
           }),
           "listModels"
         )(controller.signal)

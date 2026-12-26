@@ -11,6 +11,7 @@ import {
 import net from "node:net";
 import path from "node:path";
 import { hasErrorCode, isDisconnect } from "@babojubot/contracts/failure";
+import { FakeFault } from "@babojubot/process/fake-end";
 import { enterFixturePoint, isPointAddress } from "./fixture-point.ts";
 import {
   answerFakeDocker,
@@ -19,9 +20,10 @@ import {
 
 const [stateDir, programsJson, ...args] = process.argv.slice(2);
 if (stateDir === undefined || programsJson === undefined)
-  throw new Error(
-    "usage: fake-docker <stateDir> <programs JSON> <docker args...>"
-  );
+  throw new FakeFault({
+    code: "BAD_USAGE",
+    usage: "fake-docker <stateDir> <programs JSON> <docker args...>",
+  });
 const programs = JSON.parse(programsJson);
 // The socket file may not be there yet, and either end may leave: both are answers. Anything else is a fault of this program.
 const socketAbsent = hasErrorCode("ENOENT", "ECONNREFUSED");
@@ -62,7 +64,10 @@ const pointsAt = async () => {
   if (!isPointAddress(value))
     throw new FakeDockerStateUnreadable(
       "fixture-points.json",
-      new Error("the fixture point address is malformed")
+      new FakeFault({
+        code: "SCENE_INVALID",
+        scene: "the fixture point address is malformed",
+      })
     );
   return value;
 };

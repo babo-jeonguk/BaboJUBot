@@ -8,6 +8,7 @@ import {
 } from "@babojubot/process/lifelines";
 import { lifelineHolder } from "@babojubot/process/test-cleanup";
 import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
@@ -33,7 +34,7 @@ vi.mock("@babojubot/process", async (original) =>
 const folders = testFolders({ tier: "process" });
 const providers = providerOwnership(folders);
 const relayHub = sharedRelayHub(folders);
-const fakeDocker = path.resolve("test-fixtures", "fake-docker.mjs");
+const fake = runtimeFakes(folders);
 let count = 0;
 const unique = (label: string) => `${label}-${++count}`;
 const keep = "setInterval(() => {}, 1000);";
@@ -147,8 +148,7 @@ describe("stopping a tree", () => {
                 container: {
                   settings: {
                     docker: [
-                      process.execPath,
-                      fakeDocker,
+                      ...fake("fake-docker.mjs"),
                       root,
                       JSON.stringify({ node: [process.execPath] }),
                     ],

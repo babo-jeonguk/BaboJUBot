@@ -4,19 +4,20 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
 import { bind, recording } from "./recording.mjs";
-import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { endActed, FakeFault } from "@babojubot/process/fake-end";
 const args = process.argv.slice(2),
   out = (x) => process.stdout.write(JSON.stringify(x) + "\n");
 if (args.includes("--version")) {
   console.log("codex-cli 9.9.9");
-  process.exit(await afterOutput(0));
+  await endActed(0);
 }
-if (args.includes("login")) process.exit(await afterOutput(0));
+if (args.includes("login")) await endActed(0);
 const exec = args.includes("exec");
 /** 시험이 이 프로그램에 주는 CODEX_HOME(세션 메모를 둔다). */
 function codexHome() {
   const folder = process.env.CODEX_HOME;
-  if (!folder) throw new Error("synthetic: CODEX_HOME is not set");
+  if (!folder)
+    throw new FakeFault({ code: "SETTING_MISSING", setting: "CODEX_HOME" });
   return folder;
 }
 /** @type {string} */
@@ -27,7 +28,10 @@ let turn = "turn-one",
   note = "";
 const address = args.find((x) => x.startsWith("mcp_servers.organization.url="));
 if (address === undefined)
-  throw new Error("synthetic: no mcp_servers.organization.url argument");
+  throw new FakeFault({
+    code: "SETTING_MISSING",
+    setting: "mcp_servers.organization.url",
+  });
 const base = JSON.parse(address.slice(address.indexOf("=") + 1)).replace(
   /\/mcp$/,
   ""
@@ -52,7 +56,8 @@ async function reply(body) {
       conversationId: context.context.conversations[0].id,
     }),
   });
-  if (!response.ok) throw new Error("synthetic tool rejected");
+  if (!response.ok)
+    throw new FakeFault({ code: "TOOL_REFUSED", status: response.status });
   if (recording && exec)
     out(
       bind(
@@ -124,7 +129,10 @@ async function begin(text) {
 if (exec && args.includes("resume")) {
   const resumed = args[args.indexOf("resume") + 1];
   if (resumed === undefined)
-    throw new Error("synthetic: resume needs a thread id");
+    throw new FakeFault({
+      code: "SETTING_MISSING",
+      setting: "the thread id of resume",
+    });
   id = resumed;
 }
 if (exec && id === "expired") {
@@ -132,7 +140,7 @@ if (exec && id === "expired") {
   console.error(
     "Error: thread/resume: thread/resume failed: no rollout found for thread id expired (code -32600)"
   );
-  process.exit(await afterOutput(1));
+  await endActed(1);
 }
 await load();
 const lines = createInterface({ input: process.stdin });

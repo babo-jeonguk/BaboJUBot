@@ -15,6 +15,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import { loginLink } from "./login-link.ts";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { request, codexCallLimits } from "./test-support.ts";
 import { testFolders } from "@babojubot/process/testing";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
@@ -83,6 +84,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 beforeEach(() => {
   folders.restore(() => {
     refusal = undefined;
@@ -126,7 +128,7 @@ async function setup() {
   });
   const provider = createCodexProvider({
     dataDir: root,
-    command: [process.execPath, script],
+    command: fake.written(script),
   });
   const requestFor = async (organizationId: string): Promise<RunRequest> => {
     const input = request();

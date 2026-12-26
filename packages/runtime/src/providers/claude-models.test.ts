@@ -3,6 +3,7 @@ import path from "node:path";
 import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { claudeModels, claudeModelsFor } from "./claude-models.ts";
 import { request, claudeCallLimits } from "./test-support.ts";
@@ -18,6 +19,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
 const createClaudeProvider = providers.owning(
   unownedClaudeProvider,
@@ -172,11 +174,7 @@ it("hands the chosen ID to Claude unchanged, including a context suffix", async 
   );
   const provider = createClaudeProvider({
     dataDir: root,
-    command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
-      fixture,
-    ],
+    command: [...fake("replay.mjs"), fixture],
   });
   const result = await folders.within(
     provider.adapter.execute(

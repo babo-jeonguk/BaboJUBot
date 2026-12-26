@@ -1,10 +1,15 @@
-import { afterOutput } from "../../../scripts/exit-after-output.ts";
-import {
-  refuseUnreadableState,
-  refuseUnsupported,
-} from "./fake-docker-diagnostics.ts";
+import { endActed } from "@babojubot/process/fake-end";
 
-/** 대역 엔진이 상태 파일·폴더를 읽지 못함. 요청을 읽거나 답하는 중에 던지면 65로 알린다. */
+/** 대역 엔진이 다루지 않는 요청이다. 제품이 부르는 명령이 달라졌거나 시험이 잘못 불렀다. */
+class FakeDockerUnsupported extends Error {
+  override readonly name = "FakeDockerUnsupported";
+  readonly code = "FAKE_DOCKER_UNSUPPORTED";
+  constructor(args: readonly string[]) {
+    super(`fake docker does not support ${JSON.stringify(args)}`);
+  }
+}
+
+/** 대역 엔진이 상태 파일·폴더를 읽지 못함. 없는 상태로 답하지 않고 던진다. */
 export class FakeDockerStateUnreadable extends Error {
   override readonly name = "FakeDockerStateUnreadable";
   readonly code = "FAKE_DOCKER_STATE_UNREADABLE";
@@ -23,27 +28,18 @@ export type FakeDockerCase<R> = {
 };
 
 /**
- * 받은 인수를 차례대로 판정하고 끝낸다: 읽음 → 아무 case도 받지 않으면 64 → 그때만 `failureFor(kind)`의 실패 → 답.
- * 읽기·답 중의 `FakeDockerStateUnreadable`은 65다. 모든 끝은 출력이 다 나간 뒤다.
+ * 받은 인수를 차례대로 판정하고 끝낸다: 읽음 → 아무 case도 받지 않으면 던짐 → 그때만 `failureFor(kind)`의 실패 → 답.
+ * 던진 것은 가짜의 고장이고, 돌려준 코드는 docker가 연기한 끝이다.
  */
 export async function answerFakeDocker(
   args: readonly string[],
   cases: readonly FakeDockerCase<unknown>[],
   failureFor?: (kind: string) => number | undefined
 ): Promise<never> {
-  try {
-    for (const each of cases) {
-      const request = await each.read(args);
-      if (request === undefined) continue;
-      const failure = failureFor?.(each.kind);
-      if (failure !== undefined) process.exit(await afterOutput(failure));
-      const code = await each.reply(request);
-      process.exit(await afterOutput(code));
-    }
-  } catch (error) {
-    if (error instanceof FakeDockerStateUnreadable)
-      return refuseUnreadableState(error.entry, error.cause);
-    throw error;
+  for (const each of cases) {
+    const request = await each.read(args);
+    if (request === undefined) continue;
+    return endActed(failureFor?.(each.kind) ?? (await each.reply(request)));
   }
-  return refuseUnsupported(args);
+  throw new FakeDockerUnsupported(args);
 }

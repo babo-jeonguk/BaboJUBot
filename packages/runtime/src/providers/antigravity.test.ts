@@ -9,6 +9,7 @@ import {
 } from "@babojubot/process/test-support";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import {
   acpWorkspace,
   readRecordedFrames,
@@ -33,6 +34,7 @@ declare module "@babojubot/process/test-support" {
 
 // 프레임 모양은 agy 1.5.4의 실제 출력을 따른다.
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
 const createAntigravityProvider = providers.owning(
   unownedAntigravityProvider,
@@ -95,11 +97,7 @@ async function run(
   const result = await folders.within(
     createAntigravityProvider({
       dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/replay.mjs"),
-        fixture,
-      ],
+      command: [...fake("replay.mjs"), fixture],
     }).adapter.execute(
       {
         ...request(),
@@ -138,7 +136,7 @@ async function runPeer(
   const result = await folders.within(
     createAntigravityProvider({
       dataDir: root,
-      command: [process.execPath, script],
+      command: fake.written(script),
       ...(clock && { clock }),
     }).adapter.execute(
       {
@@ -289,7 +287,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     return folders.within(
       createAntigravityProvider({
         dataDir: root,
-        command: [process.execPath, script],
+        command: fake.written(script),
       }).adapter.execute(
         {
           ...request(),
@@ -700,7 +698,7 @@ describe("the model list", () => {
     return required(
       createAntigravityProvider({
         dataDir: root,
-        command: [process.execPath, program],
+        command: fake.written(program),
       }),
       "listModels"
     );

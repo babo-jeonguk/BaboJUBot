@@ -1,4 +1,5 @@
 import http from "node:http";
+import { FakeFault } from "@babojubot/process/fake-end";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 export type PointAddress = { port: number; scene: string };
@@ -30,14 +31,20 @@ export function takePoints(args: readonly string[]): {
   if (given === undefined) return { points: undefined, rest: [...args] };
   const points: unknown = JSON.parse(given.slice(pointsFlag.length));
   if (!isPointAddress(points))
-    throw new Error("synthetic: the fixture point address is malformed");
+    throw new FakeFault({
+      code: "SCENE_INVALID",
+      scene: "the fixture point address is malformed",
+    });
   return { points, rest: args.filter((arg) => arg !== given) };
 }
 
 /** 느린 프로그램: 시험이 제품의 시계를 옮기고 보낼 때까지 답하지 않는다. */
 export async function answerLate(points: PointAddress | undefined) {
   if (points === undefined)
-    throw new Error("synthetic: a slow program needs the fixture points");
+    throw new FakeFault({
+      code: "SETTING_MISSING",
+      setting: "the fixture points of a slow program",
+    });
   await enterFixturePoint(points, "program:slow", "program:slow").released;
 }
 

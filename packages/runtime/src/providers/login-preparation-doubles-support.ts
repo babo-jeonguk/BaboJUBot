@@ -1,5 +1,4 @@
 import { insideFolder, realPlace } from "@babojubot/process/fs-swap";
-import path from "node:path";
 import type * as fsModule from "node:fs/promises";
 import type * as processModule from "@babojubot/process";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
@@ -119,7 +118,6 @@ export function holdAt(
   };
 }
 
-export const fixture = (name: string) => path.resolve("test-fixtures", name);
 export const control = (signal = new AbortController().signal) => ({
   signal,
   emit: async () => {},
