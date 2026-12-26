@@ -4,7 +4,7 @@ import path from "node:path";
 import { combinedFailure } from "@babojubot/contracts";
 import {
   isFakeBreakage,
-  type FakeBreakage,
+  type ThrownError,
 } from "../test-fixtures/fake-record.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 
@@ -39,10 +39,12 @@ export class FakeProgramBroken extends Error {
   }
 }
 
-/** 가짜가 적은 예외를 원래의 이름·code·stack을 가진 오류로 되살린다. */
-function revived(thrown: NonNullable<FakeBreakage["thrown"]>): Error {
-  const { origin: _origin, message, ...fields } = thrown;
-  return Object.assign(new Error(message), fields);
+/** 가짜가 적은 예외를 원래의 이름·code·stack·원인을 가진 오류로 되살린다. */
+function revived({ message, cause, ...fields }: ThrownError): Error {
+  return Object.assign(
+    new Error(message, cause && { cause: revived(cause) }),
+    fields
+  );
 }
 
 function readBreakage(file: string): FakeProgramBroken {
@@ -58,7 +60,7 @@ function readBreakage(file: string): FakeProgramBroken {
       exitCode,
       ...(thrown && { origin: thrown.origin }),
     },
-    thrown && revived(thrown)
+    thrown && revived(thrown.error)
   );
 }
 
@@ -67,20 +69,25 @@ export type FakePrograms = (file: string) => [string, ...string[]];
 
 /**
  * 가짜 프로그램을 띄우는 하나뿐인 입구. 가짜가 고장 나면 소유자의 정리가 그 시험을 실패시킨다. 정리는 늦게 얻은 것부터 놓으므로,
- * 명령은 가짜를 쓰는 설비를 얻기 전에 받는다.
+ * 명령은 가짜를 쓰는 설비를 얻기 전에 받는다. `parent`는 여러 시험이 함께 쥔 폴더다. 주면 기록 폴더를 그 아래에 두고 지우지 않는다.
  */
 export function fakePrograms(
-  owner: Pick<TieredOwner, "acquire" | "restore">
+  owner: Pick<TieredOwner, "acquire" | "restore">,
+  parent?: () => string
 ): FakePrograms {
-  /** 지금 열린 회차가 쓰는 기록 폴더. 그 회차의 정리가 지운다. */
+  const prefix = "babojubot-fake-programs-";
+  /** 지금 열린 회차가 쓰는 기록 폴더. */
   let open: string | undefined;
   const recordFolder = () => {
     if (open !== undefined) return open;
-    const folder = owner.acquire(
-      () => mkdtempSync(path.join(tmpdir(), "babojubot-fake-programs-")),
-      "remove folder",
-      "the record folder of the fake programs"
-    );
+    const folder =
+      parent === undefined
+        ? owner.acquire(
+            () => mkdtempSync(path.join(tmpdir(), prefix)),
+            "remove folder",
+            "the record folder of the fake programs"
+          )
+        : mkdtempSync(path.join(parent(), prefix));
     owner.restore(() => {
       open = undefined;
       const broken = readdirSync(folder).map((name) =>

@@ -119,6 +119,18 @@ const breakages: Record<
     origin: "unhandledRejection",
     cause: { name: "TypeError", message: "r" },
   },
+  "throws an error that has a cause": {
+    source: `throw new TypeError("outer", { cause: Object.assign(new Error("inner"), { code: "E_INNER" }) });`,
+    code: 1,
+    origin: "unhandledRejection",
+    cause: { message: "outer", cause: { message: "inner", code: "E_INNER" } },
+  },
+  "can no longer act": {
+    source: `import { FakeFault } from ${fakeEnd};\nthrow new FakeFault({ code: "TOOL_REFUSED", status: 403 });`,
+    code: 1,
+    origin: "unhandledRejection",
+    cause: { name: "FakeFault", code: "TOOL_REFUSED" },
+  },
   "never finishes a top-level await": {
     source: `await new Promise(() => {});`,
     code: 13,
@@ -160,6 +172,14 @@ test("a fake program whose output could not be delivered did not act its end", a
     { stdout: "closed" }
   );
   expect(end.failures).toEqual([broken(4)]);
+});
+
+test("a fake program that printed nothing acted its end even when nobody listens", async () => {
+  const end = await launched(
+    `import { endActed } from ${fakeEnd};\nawait endActed(4);`,
+    { stdout: "closed" }
+  );
+  expect(end).toEqual({ code: 4, signal: null, failures: [] });
 });
 
 test("a fake program that ends with 0, or acts another end, passes with all of its output", async () => {
@@ -215,6 +235,31 @@ spawnSync(process.execPath, [...process.execArgv, file], { timeout: 60_000, kill
         origin: "unhandledRejection",
       },
     }),
+  ]);
+});
+
+test("fake programs that record into a shared folder fail only their own test", async () => {
+  const shared = await owner.within(
+    owner.make("babojubot-fake-records-"),
+    "FAKE_PROGRAM_FOLDER"
+  );
+  const file = path.join(shared, "fake.mjs");
+  writeFileSync(file, "process.exit(Number(process.argv[2]))");
+  const rounds = testedRoundsOn(owner, realClock, "process");
+  const fake = fakePrograms(rounds.owner, () => shared);
+  const failures: unknown[][] = [];
+  for (const code of [3, 0]) {
+    if (code === 0) rounds.open();
+    const [command, ...args] = fake(file);
+    const child = owner.ownChild(() =>
+      spawn(command, [...args, String(code)], { stdio: "ignore" })
+    );
+    await owner.wait(owner.observe(child, "close"), "FAKE_PROGRAM_END");
+    failures.push((await rounds.settle()).flatMap(combinedParts));
+  }
+  expect(failures).toEqual([
+    [failureOf(FakeProgramBroken, { code: "FAKE_PROGRAM_BROKEN" })],
+    [],
   ]);
 });
 

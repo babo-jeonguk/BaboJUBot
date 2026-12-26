@@ -8,40 +8,50 @@ export const markActed = (code: number): void => {
 };
 export const actedCode = (): number | undefined => acted;
 
+export type ThrownError = {
+  name: string;
+  message: string;
+  code?: string;
+  stack?: string;
+  cause?: ThrownError;
+};
+
 export type FakeBreakage = {
   program: string;
   args: string[];
   exitCode: number;
   /** 처리하지 않은 예외로 끝났을 때만 있다. */
-  thrown?: {
-    origin: string;
-    name: string;
-    message: string;
-    code?: string;
-    stack?: string;
-  };
+  thrown?: { origin: string; error: ThrownError };
 };
 
 const isText = (value: unknown): value is string => typeof value === "string";
 const isOptionalText = (value: unknown) => value === undefined || isText(value);
+const isObject = (value: unknown): value is object =>
+  typeof value === "object" && value !== null;
+
+function isThrownError(value: unknown): value is ThrownError {
+  if (!isObject(value)) return false;
+  const { name, message, code, stack, cause }: Record<string, unknown> = {
+    ...value,
+  };
+  return (
+    isText(name) &&
+    isText(message) &&
+    isOptionalText(code) &&
+    isOptionalText(stack) &&
+    (cause === undefined || isThrownError(cause))
+  );
+}
 
 export function isFakeBreakage(value: unknown): value is FakeBreakage {
-  if (typeof value !== "object" || value === null) return false;
+  if (!isObject(value)) return false;
   const { program, args, exitCode, thrown }: Record<string, unknown> = {
     ...value,
   };
   if (!isText(program) || typeof exitCode !== "number") return false;
   if (!Array.isArray(args) || !args.every(isText)) return false;
   if (thrown === undefined) return true;
-  if (typeof thrown !== "object" || thrown === null) return false;
-  const { origin, name, message, code, stack }: Record<string, unknown> = {
-    ...thrown,
-  };
-  return (
-    isText(origin) &&
-    isText(name) &&
-    isText(message) &&
-    isOptionalText(code) &&
-    isOptionalText(stack)
-  );
+  if (!isObject(thrown)) return false;
+  const { origin, error }: Record<string, unknown> = { ...thrown };
+  return isText(origin) && isThrownError(error);
 }

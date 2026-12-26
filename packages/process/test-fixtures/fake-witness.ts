@@ -3,22 +3,32 @@
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { actedCode, type FakeBreakage } from "./fake-record.ts";
+import { FakeFault } from "./fake-fault.ts";
+import {
+  actedCode,
+  type FakeBreakage,
+  type ThrownError,
+} from "./fake-record.ts";
 
-function thrownBy(error: unknown, origin: string): FakeBreakage["thrown"] {
+function described(error: unknown): ThrownError {
   if (!(error instanceof Error))
-    return { origin, name: "Error", message: String(error) };
-  const { name, message, stack } = error;
-  const code = "code" in error ? { code: String(error.code) } : {};
-  return { origin, name, message, ...code, ...(stack && { stack }) };
+    return { name: "Error", message: String(error) };
+  const { name, message, stack, cause } = error;
+  return {
+    name,
+    message,
+    ...("code" in error && { code: String(error.code) }),
+    ...(stack !== undefined && { stack }),
+    ...(cause !== undefined && { cause: described(cause) }),
+  };
 }
 
 const folder = new URL(import.meta.url).searchParams.get("to");
 if (folder === null)
-  throw new TypeError("the watching module needs the folder it writes to");
+  throw new FakeFault({ code: "SETTING_MISSING", setting: "?to=<folder>" });
 let thrown: FakeBreakage["thrown"];
 process.on("uncaughtExceptionMonitor", (error, origin) => {
-  thrown ??= thrownBy(error, origin);
+  thrown ??= { origin, error: described(error) };
 });
 process.on("exit", (exitCode) => {
   if (thrown === undefined && (exitCode === 0 || exitCode === actedCode()))
