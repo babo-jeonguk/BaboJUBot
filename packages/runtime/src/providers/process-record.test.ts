@@ -1,5 +1,5 @@
 import { loggedDiagnostics } from "@babojubot/process/test-support";
-import { readdir } from "node:fs/promises";
+import { readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
@@ -13,6 +13,8 @@ declare module "@babojubot/process/test-support" {
     PROCESS_RECORD_FOLDER: Record<string, never>;
     /** The process record directory was listed. */
     PROCESS_RECORD_READ: Record<string, never>;
+    /** Something that is not a folder was put where the records go. */
+    PROCESS_RECORD_WRITE: Record<string, never>;
     /** The owned run attempt ended. */
     PROCESS_RECORD_DONE: Record<string, never>;
   }
@@ -88,5 +90,57 @@ it("reports the run as broken but keeps the record when it could not be stopped"
   expect(records).toHaveLength(1);
   expect(loggedDiagnostics(error.mock.calls)).toEqual([
     { event: "provider.tree-stop-failed", cause: "TREE_LEFT" },
+  ]);
+});
+
+it("does not start the program when its record cannot be saved", async () => {
+  const error = ownedSpy(folders, () =>
+    vi.spyOn(console, "error")
+  ).mockImplementation(() => {});
+  const stateDir = await folders.within(
+    folders.make("babojubot-record-"),
+    "PROCESS_RECORD_FOLDER"
+  );
+  await folders.step("PROCESS_RECORD_WRITE", () =>
+    writeFile(path.join(stateDir, "processes"), "")
+  );
+  const attempt = providers.ownBrokenRun(
+    () =>
+      startProcess({
+        stateDir,
+        command: [
+          process.execPath,
+          "-e",
+          'process.getBuiltinModule("node:fs").writeFileSync("ran", "")',
+        ],
+        args: [],
+        cwd: stateDir,
+        env: { PATH: process.env.PATH },
+        onFrame: async () => {},
+      }),
+    runEndMs
+  );
+  const exit = await folders.wait(
+    folders.observe(attempt.done, "the run did not finish"),
+    "PROCESS_RECORD_DONE"
+  );
+  expect(exit).toEqual({
+    code: null,
+    signal: null,
+    broken: true,
+    ended: true,
+    causes: ["RECORD_UNSAVED"],
+    startProblem: { code: "RECORD_UNSAVED", failure: "EEXIST" },
+    stderr: "",
+  });
+  expect(
+    await folders.step("PROCESS_RECORD_READ", () => readdir(stateDir))
+  ).toEqual(["processes"]);
+  expect(loggedDiagnostics(error.mock.calls)).toEqual([
+    {
+      event: "provider.program-not-started",
+      fields: { failure: { code: "RECORD_UNSAVED", failure: "EEXIST" } },
+      cause: "RECORD_UNSAVED",
+    },
   ]);
 });
