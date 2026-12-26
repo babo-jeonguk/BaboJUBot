@@ -110,7 +110,8 @@ export async function startEmbeddedCluster(
   } catch (error) {
     // 켜기 전이다. 영구 DB이거나 확인하지 못한 postgres가 있으면 지우지 않고, 다음 시작이 같은 판단을 하도록 치운 죽은 주인을 되돌린다.
     try {
-      if (!persistent && !readPidFile(dataDir)) await removeTemporary(dataDir);
+      if (!persistent && !readPidFile(dataDir))
+        await removeTemporary(dataDir, 0);
       else await releaseOwner(dataDir, lease, lease.previous);
     } catch (cleanupError) {
       diagnostic(
@@ -522,8 +523,8 @@ function readPidFile(
 // 다 쓴 임시 파일을 다음 번호로 hard link해 붙이므로 한 번호는 한 프로세스만 만들고, 남의 기록은 옮기거나 지우지 않는다.
 // 내려놓을 때도 다음 번호를 남겨 번호는 줄지 않는다. 지난 번호를 지운 자리를 늦게 만든 프로세스는 더 큰 번호를 보고 물러난다.
 
-/** 임시 cluster를 지우는 모든 길이 이것을 쓴다. 끝을 확인하지 못하면 둘 다 남긴다. 주인 기록은 dataDir를 지운 뒤에만 지운다: 다음 시작의 정리(`removeTemporaryLeftovers`)가 주인 기록으로 남은 dataDir를 찾는다. */
-async function removeTemporary(dataDir: string, endMs = clusterEndMs) {
+/** 임시 cluster를 지우는 모든 길이 이것을 쓴다. 끝을 `endMs`까지 보고(방금 멈춘 것이 아니면 0: 한 번만 본다) 확인하지 못하면 둘 다 남긴다. 주인 기록은 dataDir를 지운 뒤에만 지운다: 다음 시작의 정리(`removeTemporaryLeftovers`)가 주인 기록으로 남은 dataDir를 찾는다. */
+async function removeTemporary(dataDir: string, endMs: number) {
   const dir = ownerDir(dataDir);
   await attemptAll(
     [
@@ -939,7 +940,7 @@ export async function ephemeralCluster(): Promise<EmbeddedOptions> {
     await acquireOwner(dataDir, false);
     return { dataDir, persistent: false };
   } catch (error) {
-    await removeTemporary(dataDir).catch((removeError: unknown) =>
+    await removeTemporary(dataDir, 0).catch((removeError: unknown) =>
       diagnostic(
         "error",
         "db.temporary-folder-kept",
@@ -1039,6 +1040,7 @@ async function removeTemporaryLeftovers() {
     try {
       const { pg_ctl: pgCtl } = await getBinaries();
       const running = readPidFile(dataDir);
+      let endMs = 0;
       if (running && (await isRunning(pgCtl, dataDir))) {
         const check = await servesDataDir(running.port, dataDir);
         if (!check.serves) {
@@ -1055,8 +1057,9 @@ async function removeTemporaryLeftovers() {
           continue;
         }
         await stopCluster(pgCtl, dataDir, leftoverStopSeconds, true);
+        endMs = clusterEndMs;
       }
-      await removeTemporary(dataDir);
+      await removeTemporary(dataDir, endMs);
     } catch (error) {
       diagnostic(
         "warn",

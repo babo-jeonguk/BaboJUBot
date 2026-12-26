@@ -6,6 +6,7 @@ import {
   prepareSupervisor,
   reportAfter,
   runTree,
+  TreeLaunchRefused,
   treeRunEndMs,
 } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
@@ -20,18 +21,24 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
-/** `code`를 도는 가짜 확인 프로그램으로 사전 확인을 한다. */
-async function checked(
-  owner: TieredOwner,
-  code: string,
-  run: typeof runTree = runTree
-) {
+/** 사전 확인이 쓰고 지울 임시 홈. */
+async function madeHome(owner: TieredOwner) {
   const folder = await owner.within(
     owner.make("chaos-preflight-"),
     "SCRIPT_TEST_FOLDER"
   );
   const home = path.join(folder, "home");
   mkdirSync(home);
+  return home;
+}
+
+/** `code`를 도는 가짜 확인 프로그램으로 사전 확인을 한다. */
+async function checked(
+  owner: TieredOwner,
+  code: string,
+  run: typeof runTree = runTree
+) {
+  const home = await madeHome(owner);
   const result = await owner.step(
     "CHAOS_PREFLIGHT",
     async (signal) => {
@@ -95,5 +102,33 @@ ownedTest(
       problem: `확인이 띄운 프로그램의 끝을 확인하지 못함(OutputOpenAfterEnd), 임시 홈을 남김(${home})`,
     });
     assert.equal(homeIs, "present");
+  }
+);
+
+ownedTest(
+  "a refused launch is passed on as it is, and its home is removed because nothing was started",
+  "process",
+  async (owner) => {
+    const home = await madeHome(owner);
+    const refused = new TreeLaunchRefused({
+      code: "FOREIGN_MARKER",
+      variable: "FAKE",
+      reason: "the fake launcher refused",
+    });
+    await owner.step(
+      "CHAOS_PREFLIGHT",
+      (signal) =>
+        assert.rejects(
+          preflight({
+            home,
+            signal,
+            program: [process.execPath],
+            run: () => Promise.reject(refused),
+          }),
+          (error) => error === refused
+        ),
+      { cancel: { endMs: reportAfter(treeRunEndMs) } }
+    );
+    assert.equal(entryState(home), "absent");
   }
 );

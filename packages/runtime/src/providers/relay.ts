@@ -33,6 +33,7 @@ import {
 } from "./egress-policy.ts";
 import { passAnswer } from "./answer-flow.ts";
 import { makeFolder, type RecordedFolder } from "./owned-folder.ts";
+import { reverseConnectionLimitMs } from "./run-limits.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
 /**
@@ -197,6 +198,9 @@ function splitAuthority(value: string): { host: string; port: number } | null {
   return { host: (match[1] ?? match[2])!, port: Number(match[3]) };
 }
 
+/** 목적지 주소 하나에 붙기까지. 넘기면 다음 주소로 간다. */
+const connectLimitMs = 15_000;
+
 /** 주소마다 붙기 전에 중계의 수명 신호를 보고, 닫기가 시작됐으면 붙지 않는다. 그 시도의 오류는 다음 시도에 원인으로 넘긴다. */
 function dial(
   addresses: string[],
@@ -213,7 +217,7 @@ function dial(
         );
       const address = addresses[index]!;
       const socket = open(address);
-      socket.setTimeout(15_000, () =>
+      socket.setTimeout(connectLimitMs, () =>
         socket.destroy(new RuntimeFailure("RELAY_CONNECT_TIMEOUT", "timeout"))
       );
       let failure: Error | undefined;
@@ -942,7 +946,7 @@ export function createRelayHub({
                 "container did not offer a connection"
               )
             );
-          }, 15_000);
+          }, reverseConnectionLimitMs);
           life.signal.addEventListener("abort", stop, { once: true });
           waiting.push(give);
         });

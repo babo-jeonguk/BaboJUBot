@@ -59,6 +59,7 @@ import {
 } from "./relay.ts";
 import { relayRecords } from "./test-support.ts";
 import { relayDrained } from "./users-ended.ts";
+import { reverseConnectionLimitMs } from "./run-limits.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
 // 대역은 시험이 무장한 목적지 연결과 중계 서버의 듣기·닫기에만 끼어들고(실패·붙잡기), 나머지는 실제 모듈로 넘긴다.
@@ -1626,7 +1627,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       vi.spyOn(globalThis, "setTimeout")
     ).mockImplementation(((call: () => void, ms?: number) => {
       const timer = real(call, ms);
-      if (ms === 15_000) waiting.resolve(timer);
+      if (ms === reverseConnectionLimitMs) waiting.resolve(timer);
       return timer;
     }) as typeof setTimeout);
     const cleared = ownedSpy(folders, () =>

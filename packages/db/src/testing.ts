@@ -11,7 +11,6 @@ import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
-import { getBinaries } from "embedded-postgres";
 import {
   acquireRunFolder,
   refuseRealUserInRunFolder,
@@ -25,6 +24,7 @@ import {
   planOrganizationCreation,
   type AgentRoleSource,
 } from "@babojubot/core";
+import { awaitClusterEnd, type ClusterEnd } from "./cluster-end.ts";
 import {
   clusterUrl,
   ephemeralCluster,
@@ -35,13 +35,14 @@ import {
   type DatabaseHandle,
 } from "./client.ts";
 import {
+  clusterEndMs,
   embeddedReleaseMs,
-  isRunning,
   EmbeddedPostgresFailure,
   type EmbeddedCluster,
   type EmbeddedFailureDetail,
   type EmbeddedOptions,
 } from "./embedded.ts";
+import type { EndUnconfirmedReason } from "./embedded-failure.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import { databaseLimits } from "./local-sql.ts";
 import { conversationRow } from "./conversations.ts";
@@ -82,7 +83,7 @@ declare module "@babojubot/process/test-support" {
     EMBEDDED_START: Record<string, never>;
     /** 내장 Postgres를 멈추는 단계. 진행은 제품이 알린 정지의 상태다. */
     EMBEDDED_STOP: Record<string, never>;
-    /** 폴더에 Postgres가 도는지 `pg_ctl status`로 묻는 단계. */
+    /** 폴더를 쓰던 Postgres가 모두 끝났는지 보는 단계. */
     POSTGRES_STATUS: Record<string, never>;
   }
 }
@@ -112,13 +113,18 @@ function ownedOpening(open: () => Promise<DatabaseHandle>) {
   };
 }
 
-/** 시작이나 놓기가 실패한 뒤에도 `dataDir`에서 Postgres가 돈다. */
-export class PostgresStillRuns extends Error {
-  override readonly name = "PostgresStillRuns";
+/** 시작이나 놓기가 실패한 뒤 `dataDir`를 쓰던 Postgres가 모두 끝났는지 확인하지 못했다. 정리는 폴더를 남긴다. */
+export class ClusterEndUnconfirmed extends Error {
+  override readonly name = "ClusterEndUnconfirmed";
   readonly dataDir: string;
-  constructor(dataDir: string) {
-    super(`a Postgres still runs in ${dataDir}`);
+  readonly why: EndUnconfirmedReason;
+  constructor(
+    dataDir: string,
+    { why, cause }: Extract<ClusterEnd, { end: "unconfirmed" }>
+  ) {
+    super(`a Postgres may still use ${dataDir} (${why})`, { cause });
     this.dataDir = dataDir;
+    this.why = why;
   }
 }
 
@@ -164,8 +170,8 @@ type EmbeddedOwner = Pick<
   "acquire" | "within" | "rejection" | "end"
 >;
 /**
- * 시작의 놓기는 제품 정지 상한의 합(`embeddedReleaseMs`)을 받는다. 시작이 거절되면 같은 획득의 판정이 그 폴더에 Postgres가 돌지
- * 않음을 확인하고, 판정의 실패는 폴더를 남긴다. 결과는 한 번만 서서 정지와 판정 중 하나만 돈다(정리 길이에도 하나로 센다).
+ * 시작의 놓기는 제품 정지 상한의 합(`embeddedReleaseMs`)을 받는다. 시작이 거절되면 같은 획득의 판정이 그 폴더를 쓰던
+ * Postgres가 모두 끝났음을 확인하고, 판정의 실패는 폴더를 남긴다. 결과는 한 번만 서서 정지와 판정 중 하나만 돈다(정리 길이에도 하나로 센다).
  */
 async function acquireEmbedded<T, V>(
   owner: EmbeddedOwner,
@@ -177,19 +183,20 @@ async function acquireEmbedded<T, V>(
     release: (value: V, deadline: StageDeadline) => Promise<unknown>;
   }
 ): Promise<unknown> {
-  // 제품의 `pg_ctl status`로 Postgres가 돌지 않음을 본다. 돌거나 알 수 없으면 끝을 확인하지 못한 것이라 던진다.
+  // 제품과 같은 함수로 그 폴더를 쓰던 Postgres가 모두 끝났는지 본다. 확인하지 못하면 던진다.
   const judge = async (deadline: StageDeadline) => {
-    const running = await deadline.within(
-      getBinaries().then(({ pg_ctl }) => isRunning(pg_ctl, dataDir)),
+    const seen = await deadline.within(
+      awaitClusterEnd(dataDir, clusterEndMs),
       "POSTGRES_STATUS"
     );
-    if (running) throw new PostgresStillRuns(dataDir);
+    if (seen.end === "unconfirmed")
+      throw new ClusterEndUnconfirmed(dataDir, seen);
     await alsoConfirm?.(deadline);
   };
   const starting = owner.acquire(() => opening.start(), opening.release, what, {
     cap: stageTierMs.boot,
     releaseCap: embeddedReleaseMs(persistent),
-    // 거절된 시작의 판정은 그 폴더의 Postgres 상태를 한 번 보는 단계다.
+    // 거절된 시작의 판정은 그 폴더를 쓰던 Postgres의 끝을 보는 단계 하나다.
     judgementCap: stageTierMs.step,
     failedStart: (failure: unknown, deadline: StageDeadline) => {
       refuseUnconfirmedStartEnd(failure, dataDir);

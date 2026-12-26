@@ -417,6 +417,7 @@ test("only notes that Postgres already ended", async () => {
 // postmaster가 없어 잠금 파일이 지워졌어도 그것이 띄운 프로세스가 폴더를 쓸 수 있다.
 test("waits for a process that outlives the postmaster's lock file", async () => {
   const clock = manualClock();
+  const notes: string[] = [];
   const looks: ClusterEnd[] = [held, held, { end: "ended" }];
   const stopping = awaitedLater(
     stopLeftPostgres({
@@ -429,7 +430,7 @@ test("waits for a process that outlives the postmaster's lock file", async () =>
         stderr: "",
       }),
       lookAtEnd: async () => looks.shift() ?? { end: "ended" },
-      note: () => {},
+      note: (text) => notes.push(text),
       timers: clock,
       dataDir: "/data",
       stopSeconds: 5,
@@ -441,4 +442,6 @@ test("waits for a process that outlives the postmaster's lock file", async () =>
   clock.advance(10);
   await stopping;
   assert.deepStrictEqual(looks, []);
+  assert.strictEqual(notes.length, 1);
+  assert.doesNotMatch(notes[0]!, /undefined/);
 });

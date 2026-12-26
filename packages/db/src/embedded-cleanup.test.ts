@@ -5,6 +5,7 @@ import { callArming } from "@babojubot/process/call-arming";
 import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
 import { entryState, loggedDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
+import { prepareClusterEnd } from "./cluster-end.ts";
 import { EmbeddedPostgresFailure, ephemeralCluster } from "./embedded.ts";
 import { acquireEmbeddedCluster } from "./testing.ts";
 
@@ -118,6 +119,15 @@ function logged() {
 }
 
 const clusterFolders = (dataDir: string) => [dataDir, `${dataDir}.owner`];
+
+/** 아무도 쥐지 않은 통로를 둔다. 이 폴더에는 Postgres를 띄운 적이 없고, 통로가 없으면 끝을 확인하지 못한 폴더로 남는다. */
+const nobodyHolds = (dataDir: string) => prepareClusterEnd(dataDir);
+/** 주인 기록 폴더의 기록들(통로는 뺀다). */
+const recordsIn = (owners: string) =>
+  fs
+    .readdirSync(owners)
+    .filter((name) => name !== "alive")
+    .sort();
 
 /** 실패 주입은 소유자의 되돌리기로 건다(놓기가 끈다). 주입이 지우기를 막는 폴더는 이보다 먼저 얻어 끈 뒤에 지운다. */
 function injectUntilCleanup<K extends keyof typeof inject>(
@@ -238,6 +248,7 @@ describe("an owner record that cannot be read", () => {
         path.join(owners, "1"),
         JSON.stringify({ pid: process.pid, persistent: true })
       );
+      await nobodyHolds(dataDir);
     });
     const denied = Object.assign(
       new Error("injected: the owner record could not be read"),
@@ -268,9 +279,7 @@ describe("an owner record that cannot be read", () => {
     await owner.end(ownerReadFailsInjection);
     expect(ownerReadFails.failedAt).toEqual([path.join(owners, "1")]);
     expect(
-      await owner.step("OWNER_RECORD_IO", async () =>
-        fs.readdirSync(owners).sort()
-      )
+      await owner.step("OWNER_RECORD_IO", async () => recordsIn(owners))
     ).toEqual(["1"]);
   });
 });
@@ -304,6 +313,7 @@ describe("an owner record that names no owner connection", () => {
         path.join(owners, "1"),
         JSON.stringify({ pid: gonePid, persistent })
       );
+      await nobodyHolds(dataDir);
     });
     return owners;
   }
@@ -321,7 +331,7 @@ describe("an owner record that names no owner connection", () => {
       detail: { code: "EMBEDDED_OWNER_UNCHECKED" },
     });
     expect(
-      await owner.step("OWNER_RECORD_IO", async () => fs.readdirSync(owners))
+      await owner.step("OWNER_RECORD_IO", async () => recordsIn(owners))
     ).toEqual(["1"]);
   });
 
@@ -350,7 +360,7 @@ describe("an owner record that names no owner connection", () => {
     expect(
       await owner.step("OWNER_RECORD_IO", async () => ({
         dataDir: entryState(leftover),
-        records: fs.readdirSync(owners),
+        records: recordsIn(owners),
       }))
     ).toEqual({ dataDir: "present", records: ["1"] });
   });
@@ -404,7 +414,7 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
       )
     ).toBe("present");
     expect(
-      await owner.step("OWNER_RECORD_IO", async () => fs.readdirSync(owners))
+      await owner.step("OWNER_RECORD_IO", async () => recordsIn(owners))
     ).toEqual(["1"]);
     // 남긴 줄이 그 남은 cluster와 원인 코드를 함께 담는다.
     expect(loggedDiagnostics(logs())).toEqual([

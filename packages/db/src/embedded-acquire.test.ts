@@ -17,7 +17,7 @@ import {
 import { expect, it } from "vitest";
 import { EmbeddedPostgresFailure } from "./embedded.ts";
 import {
-  PostgresStillRuns,
+  ClusterEndUnconfirmed,
   acquireClusterFolder,
   acquireEmbeddedCluster,
   acquireEmbeddedDatabase,
@@ -100,7 +100,10 @@ it("keeps the folder and reports a refused start while Postgres still runs in it
         after: "start",
       },
       cause: failureOf(AggregateError, {
-        errors: [sameAs(refused), failureOf(PostgresStillRuns, { dataDir })],
+        errors: [
+          sameAs(refused),
+          failureOf(ClusterEndUnconfirmed, { dataDir, why: "held" }),
+        ],
       }),
     })
   );
@@ -140,7 +143,10 @@ it("keeps the folder and reports a refused database open while Postgres still ru
         after: "start",
       },
       cause: failureOf(AggregateError, {
-        errors: [sameAs(refused), failureOf(PostgresStillRuns, { dataDir })],
+        errors: [
+          sameAs(refused),
+          failureOf(ClusterEndUnconfirmed, { dataDir, why: "held" }),
+        ],
       }),
     })
   );

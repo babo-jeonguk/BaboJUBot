@@ -67,7 +67,15 @@ export async function preflight({
       overflow: "truncate",
     });
   } catch (error) {
-    if (error instanceof TreeLaunchRefused) throw error;
+    if (error instanceof TreeLaunchRefused) {
+      // 띄운 것이 없어 홈을 쓰는 것도 없다. 지우기의 실패는 알리기만 하고 거절을 그대로 던진다.
+      const removal = await removeEndedFolder(home).reported;
+      if (removal.end === "unconfirmed")
+        console.error(
+          `[chaos] could not confirm that the preflight home ${home} was removed (${failureCode(removal.failure)})`
+        );
+      throw error;
+    }
     const code = failureCode(error);
     console.error(
       `[chaos] the preflight could not confirm that the programs it started ended (${code}); kept ${home}`

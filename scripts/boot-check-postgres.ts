@@ -57,6 +57,7 @@ export async function stopLeftPostgres({
     return;
   }
   const pid = readPostmaster()?.pid;
+  const which = pid === undefined ? "with no known pid" : `pid ${pid}`;
   await boundedBy(
     async (signal: AbortSignal): Promise<void> => {
       const command = await pgCtl();
@@ -105,7 +106,7 @@ export async function stopLeftPostgres({
       }
       for (const failure of failures)
         note(
-          `pg_ctl stop of Postgres ${pid} failed (${failureCode(failure)}), but Postgres ended`
+          `pg_ctl stop of Postgres (${which}) failed (${failureCode(failure)}), but Postgres ended`
         );
     },
     {
@@ -115,7 +116,7 @@ export async function stopLeftPostgres({
           { code: "POSTGRES_NOT_STOPPED", ms: limitMs },
           {
             ...("cause" in seen && { cause: seen.cause }),
-            detail: `leftover embedded Postgres pid ${pid}: ${"why" in seen ? seen.why : seen.end}`,
+            detail: `leftover embedded Postgres ${which}: ${"why" in seen ? seen.why : seen.end}`,
           }
         ),
       timers,
