@@ -54,7 +54,7 @@ Live implementation details are documented in [current-implementation.md](curren
 | `packages/db` | Drizzle schema and migrations. | Control Plane |
 | `packages/runtime` | Provider adapters (starting with fake), job runner adapters, channel adapters, Run transcript/state persistence, and `Server Restart` recovery. | Agent Runtime, Surface |
 | `packages/files` | Safe file/folder access for untrusted mutable locations: `openRegularFile` (rejects symlinks/FIFOs/swaps, classifies open errors), `inFolder` (step-by-step verified traversal in-server; directory handles on Linux), `enterFolder` (pins working directory in a separate process), `sameEntry` (file identity check), `publishFile` (atomic temp-file write + rename with failure cleanup), and `removeConfirmed` (rename to private name, verify identity, restore on mismatch). Used by workspace identity markers, Artifact reads, runtime login files, per-organization product folders, and Antigravity config cleanup. | Foundation (all modules) |
-| `packages/process` | Process spawn and teardown foundation: `launchTree` and `runTree` (paired spawn + tree `stop()`), `runCommand` (bounded short commands), `psField` ("no target" contract for single-field `ps`), cross-OS per-run `Supervisor` (Rust, `packages/process/supervisor`), restart-recovery cleanup via Supervisor, `Clock`, and shared test-cleanup helpers. | Foundation (all modules) |
+| `packages/process` | Process spawn and teardown foundation: `launchTree` and `runTree` (paired spawn + tree `stop()`), `runCommand` and `readCommand` (bounded short commands: exit only, or an output that is an answer only once it closed), `psField` ("no target" contract for single-field `ps`), cross-OS per-run `Supervisor` (Rust, `packages/process/supervisor`), restart-recovery cleanup via Supervisor, `Clock`, and shared test-cleanup helpers. | Foundation (all modules) |
 | `harness/` | Role, Soul, Skill, `Research Flow Template`, and research philosophy assets. | Research Harness |
 
 Phase 1 Memory Port consists of a `core` interface and a minimal `db` implementation.
@@ -85,7 +85,7 @@ apps/server ──> @babojubot/db ─────────┐
 
 | `@babojubot/process` Entry Point | Exports | Allowed Consumers |
 | --- | --- | --- |
-| `@babojubot/process` | `launchTree`, `runTree`, `runForAnswer`, `unconfirmedEnd`, `TreeLaunchRefused`, `prepareSupervisor`, `requireSupervisor`, `runCommand`, `boundChild`, `psField`, `Clock`, `realClock` | Product code, dev scripts, tests |
+| `@babojubot/process` | `launchTree`, `runTree`, `runForAnswer`, `unconfirmedEnd`, `TreeLaunchRefused`, `prepareSupervisor`, `requireSupervisor`, `runCommand`, `readCommand`, `boundChild`, `psField`, `Clock`, `realClock` | Product code, dev scripts, tests |
 | `/remove-folder` | Folder deletion (retries transient Windows locks only) | Product code, dev scripts, tests |
 | `/test-cleanup` | Test process and folder cleanup (`folderRemoval`, `killUnlessGone`, `awaitedLater`, etc.), the wait for a server state through its organization Events (`readOnEvent`), and dev-script waits (`pollFor`, `boundedBy`, `ownedUntil`, `observeWithin`) | Dev scripts, tests |
 | `/owned-test` | `ownedTest`: one node:test test as one round of a tiered owner, refused (with the same `suiteRefusal` as Vitest) unless the node runner's suite context covers its tier | node:test tests |

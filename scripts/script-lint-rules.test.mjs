@@ -518,7 +518,8 @@ const numberSignals = {
   "process.kill through a computed name": `export function stop(pid) {\n  process["kill"](pid, "SIGKILL");\n}\n`,
   "taskkill by execFileSync": `import { execFileSync } from "node:child_process";\nexecFileSync("taskkill", ["/F", "/PID", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
   "kill by spawnSync": `import { spawnSync } from "node:child_process";\nspawnSync("kill", ["-9", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
-  "pkill by runCommand": `import { runCommand } from "@babojubot/process";\nawait runCommand("pkill", ["-f", "x"], { limitMs: 1000, maxOutputBytes: 10 });\n`,
+  "pkill by runCommand": `import { runCommand } from "@babojubot/process";\nawait runCommand("pkill", ["-f", "x"], { limitMs: 1000 });\n`,
+  "pkill by readCommand": `import { readCommand } from "@babojubot/process";\nawait readCommand("pkill", ["-f", "x"], { limitMs: 1000, maxOutputBytes: 10 });\n`,
   "kill in a command line": `import { execSync } from "node:child_process";\nexecSync("kill -9 42", { timeout: 1000, killSignal: "SIGKILL" });\n`,
   "kill through runForAnswer": `import { runForAnswer } from "@babojubot/process";\nawait runForAnswer({ command: ["kill", "-9", "42"], args: [], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" }, () => {});\n`,
   "kill through runTree": `import { runTree } from "@babojubot/process";\nawait runTree({ command: ["kill", "-9", "42"], args: [], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" });\n`,
@@ -527,7 +528,7 @@ const numberSignals = {
   "kill by an absolute path": `import { execFileSync } from "node:child_process";\nexecFileSync("/bin/kill", ["-9", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
   "taskkill.exe by a Windows path": `import { execFileSync } from "node:child_process";\nexecFileSync("C:\\\\Windows\\\\System32\\\\taskkill.exe", ["/F", "/PID", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
   "an absolute kill in a command line": `import { execSync } from "node:child_process";\nexecSync("/usr/bin/pkill -f x", { timeout: 1000, killSignal: "SIGKILL" });\n`,
-  "pkill through a renamed runCommand": `import { runCommand as run } from "@babojubot/process";\nawait run("pkill", ["-f", "x"], { limitMs: 1000, maxOutputBytes: 10 });\n`,
+  "pkill through a renamed runCommand": `import { runCommand as run } from "@babojubot/process";\nawait run("pkill", ["-f", "x"], { limitMs: 1000 });\n`,
   "process.kill through an alias": `const proc = process;\nexport function stop(pid) {\n  proc.kill(pid, "SIGTERM");\n}\n`,
 };
 const keptNumberCalls = [
@@ -669,7 +670,7 @@ const softCommandReports = {
 const boundedCommands = [
   `import { spawn } from "node:child_process";\nimport { boundChild } from "./bounded-command.ts";\nawait boundChild(spawn("csc", [], { stdio: "ignore" }), { limitMs: 1000 });\n`,
   `import { execFileSync } from "node:child_process";\nexecFileSync("ps", [], { timeout: 1000, killSignal: "SIGKILL" });\n`,
-  `import { runCommand } from "./bounded-command.ts";\nawait runCommand("ps", [], { limitMs: 1000, maxOutputBytes: 1024 });\n`,
+  `import { runCommand } from "./bounded-command.ts";\nawait runCommand("ps", [], { limitMs: 1000 });\n`,
   `import { execFile } from "node:child_process";\nvoid execFile;\nexport function run(execFile) {\n  execFile("ps", [], () => {});\n}\n`,
 ];
 

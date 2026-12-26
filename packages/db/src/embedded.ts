@@ -434,7 +434,7 @@ async function run(
   args: readonly [string, ...string[]],
   limitMs: number
 ) {
-  const result = await runCommand(file, args, { limitMs, maxOutputBytes: 0 });
+  const result = await runCommand(file, args, { limitMs });
   if (result.killed)
     throw new EmbeddedPostgresFailure(
       { code: "EMBEDDED_PG_CTL_TIMEOUT" },

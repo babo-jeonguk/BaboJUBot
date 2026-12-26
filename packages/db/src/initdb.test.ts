@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { BoundChildFailure, type BoundedRun } from "@babojubot/process";
+import {
+  BoundChildFailure,
+  CommandOutputOpen,
+  type BoundedRun,
+} from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { entryState } from "@babojubot/process/test-support";
@@ -33,11 +37,11 @@ vi.mock("@babojubot/process", async (importOriginal) => {
   const real = await importOriginal<typeof import("@babojubot/process")>();
   return {
     ...real,
-    runCommand: async (...args: Parameters<typeof real.runCommand>) => {
+    readCommand: async (...args: Parameters<typeof real.readCommand>) => {
       const arming = treeCalls.current();
-      if (!arming) return real.runCommand(...args);
+      if (!arming) return real.readCommand(...args);
       arming.ran.push(path.basename(args[0]));
-      const result = await (arming.result?.() ?? real.runCommand(...args));
+      const result = await (arming.result?.() ?? real.readCommand(...args));
       arming.afterRun?.();
       return result;
     },
@@ -102,6 +106,7 @@ const exited = (code: number): BoundedRun => ({
   killed: false,
   stdout: "",
   stderr: "",
+  excess: { stdout: false, stderr: false },
 });
 const killedAtLimit: BoundedRun = {
   code: null,
@@ -109,6 +114,7 @@ const killedAtLimit: BoundedRun = {
   killed: true,
   stdout: "",
   stderr: "",
+  excess: { stdout: false, stderr: false },
 };
 
 describe("creating a cluster beside its folder", () => {
@@ -242,6 +248,7 @@ describe("creating a cluster beside its folder", () => {
         killed: false,
         stdout: "",
         stderr: "",
+        excess: { stdout: false, stderr: false },
       };
       const refused = await refusal(
         { ran: [], result: async () => ended },
@@ -252,7 +259,9 @@ describe("creating a cluster beside its folder", () => {
         failureOf(EmbeddedPostgresFailure, {
           detail: {
             code: "EMBEDDED_INIT_END_UNCONFIRMED",
+            exitCode: null,
             signal,
+            outputOpen: false,
             treeEnd: "unconfirmed",
             stage: "kept",
             stagePath: stage,
@@ -263,6 +272,36 @@ describe("creating a cluster beside its folder", () => {
       expect(await exists(dataDir)).toBe("absent");
     }
   );
+
+  // 출력을 쥔 것이 남았으면 initdb가 0으로 끝났어도 그 cluster를 쓰는 것이 없다고 볼 수 없다.
+  it("keeps its folder and leaves the place alone when initdb ended but its output stayed open", async () => {
+    const { parent, dataDir } = await place();
+    const refused = await refusal(
+      {
+        ran: [],
+        result: async () => {
+          throw new CommandOutputOpen(exited(0));
+        },
+      },
+      dataDir
+    );
+    const stage = await onlyStage(parent);
+    expect(refused).toEqual(
+      failureOf(EmbeddedPostgresFailure, {
+        detail: {
+          code: "EMBEDDED_INIT_END_UNCONFIRMED",
+          exitCode: 0,
+          signal: null,
+          outputOpen: true,
+          treeEnd: "unconfirmed",
+          stage: "kept",
+          stagePath: stage,
+        },
+      })
+    );
+    expect(await exists(stage)).toBe("present");
+    expect(await exists(dataDir)).toBe("absent");
+  });
 
   it("removes its folder when initdb fails", async () => {
     const { parent, dataDir } = await place();

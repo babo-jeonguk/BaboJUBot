@@ -64,8 +64,10 @@ export type EmbeddedFailureDetail =
     }
   | {
       code: "EMBEDDED_INIT_END_UNCONFIRMED";
-      /** 시한이 아닌 신호(`null`이면 끝난 모양을 모름). initdb가 띄운 postgres를 기다렸는지 몰라 옆 폴더를 남긴다. */
+      /** 시한이 아닌 신호로 끝났거나(둘 다 `null`이면 끝난 모양을 모름) 끝난 뒤에도 출력이 닫히지 않았다. initdb가 띄운 postgres가 남았는지 몰라 옆 폴더를 남긴다. */
+      exitCode: number | null;
       signal: string | null;
+      outputOpen: boolean;
       treeEnd: "unconfirmed";
       stage: "kept";
       stagePath: string;

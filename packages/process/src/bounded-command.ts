@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { Readable } from "node:stream";
+import { collectOutput } from "./collect-output.ts";
 
 /**
  * Node.js `timeout`은 신호만 보내고 끝을 기다려, 신호를 무시하면 끝나지 않는다. 그래서 시한에 SIGKILL을 보내고 유예 뒤에도 끝나지 않으면 던진다.
@@ -9,7 +9,7 @@ import type { Readable } from "node:stream";
 const killGraceMs = 5_000;
 const drainMs = 1_000;
 
-/** `runCommand`가 신호나 상한 뒤 끝나기까지 걸릴 수 있는 최대: SIGKILL 유예와 출력 드레인을 더한 시간이다. */
+/** `runCommand`·`readCommand`가 신호나 상한 뒤 끝나기까지 걸릴 수 있는 최대: SIGKILL 유예와 출력이 닫히기를 기다리는 여유를 더한 시간이다. */
 export const commandEndMs = killGraceMs + drainMs;
 
 export type BoundedExit = {
@@ -101,54 +101,112 @@ export function boundChild(
   });
 }
 
-export type BoundedRun = BoundedExit & { stdout: string; stderr: string };
+type CommandOptions = {
+  limitMs: number;
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+};
 
+/** 출력을 받지 않는 짧은 명령. 답은 종료 code뿐이다. 데몬을 띄우는 명령(`pg_ctl start`)은 데몬이 출력을 물려받으므로 이것으로 돌린다. */
 export async function runCommand(
   file: string,
   args: readonly string[],
-  options: {
-    limitMs: number;
-    maxOutputBytes: number;
-    cwd?: string;
-    env?: NodeJS.ProcessEnv;
-    signal?: AbortSignal;
-  }
-): Promise<BoundedRun> {
-  const output = options.maxOutputBytes > 0 ? "pipe" : "ignore";
+  { cwd, env, ...bound }: CommandOptions
+): Promise<BoundedExit> {
   const child = spawn(file, [...args], {
-    cwd: options.cwd,
-    env: options.env,
-    stdio: ["ignore", output, output],
+    cwd,
+    env,
+    stdio: "ignore",
     windowsHide: true,
   });
-  const collect = (stream: Readable | null) => {
-    let text = "";
-    if (!stream) return { closed: Promise.resolve(), text: () => text };
-    stream.setEncoding("utf8");
-    stream.on("data", (chunk: string) => {
-      if (text.length < options.maxOutputBytes)
-        text = (text + chunk).slice(0, options.maxOutputBytes);
-    });
-    const closed = new Promise<void>((resolve) =>
-      stream.once("close", () => resolve())
-    );
-    return { closed, text: () => text };
-  };
-  const stdout = collect(child.stdout);
-  const stderr = collect(child.stderr);
+  return boundChild(child, bound);
+}
+
+export type BoundedRun = BoundedExit & {
+  stdout: string;
+  stderr: string;
+  /** 상한을 넘어 뒤를 버린 스트림. 정확히 상한이면 넘은 것이 아니다. */
+  excess: { stdout: boolean; stderr: boolean };
+};
+
+/** 명령은 끝났는데 출력이 닫히지 않았다: 자손이 쥐고 있어 출력이 다 왔는지 모른다. `run`은 그때까지의 끝과 출력이다. */
+export class CommandOutputOpen extends Error {
+  override readonly name = "CommandOutputOpen";
+  readonly code = "OUTPUT_OPEN_AFTER_END";
+  readonly run: BoundedRun;
+  constructor(run: BoundedRun) {
+    super("the output did not close after the command ended");
+    this.run = run;
+  }
+}
+
+/** 상한에 걸친 글자는 뺀다. */
+const textOf = (output: ReturnType<typeof collectOutput>) =>
+  new TextDecoder("utf-8", { ignoreBOM: true }).decode(output.bytes(), {
+    stream: output.excess(),
+  });
+
+/** 닫혔는지 답한다. 기다리는 중에 취소되면 더 기다리지 않는다. */
+async function closesWithin(
+  closed: Promise<unknown>,
+  ms: number,
+  signal: AbortSignal | undefined
+) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let giveUp = () => {};
   try {
-    const exit = await boundChild(child, options);
-    let drain: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      Promise.all([stdout.closed, stderr.closed]),
-      new Promise<void>((resolve) => {
-        drain = setTimeout(resolve, drainMs);
+    return await Promise.race([
+      closed.then(() => true),
+      new Promise<false>((resolve) => {
+        giveUp = () => resolve(false);
+        timer = setTimeout(giveUp, ms);
+        signal?.addEventListener("abort", giveUp, { once: true });
       }),
     ]);
-    clearTimeout(drain);
-    return { ...exit, stdout: stdout.text(), stderr: stderr.text() };
   } finally {
-    child.stdout?.destroy();
-    child.stderr?.destroy();
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", giveUp);
+  }
+}
+
+/** 출력을 받는 짧은 명령. 돌려주면 명령이 끝났고 두 출력이 닫혔다. 닫힘은 남은 시한 동안 기다린다(적어도 `drainMs`). */
+export async function readCommand(
+  file: string,
+  args: readonly string[],
+  {
+    cwd,
+    env,
+    maxOutputBytes,
+    ...bound
+  }: CommandOptions & { maxOutputBytes: number }
+): Promise<BoundedRun> {
+  const deadline = performance.now() + bound.limitMs;
+  const child = spawn(file, [...args], {
+    cwd,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const stdout = collectOutput(child.stdout, maxOutputBytes);
+  const stderr = collectOutput(child.stderr, maxOutputBytes);
+  try {
+    const exit = await boundChild(child, bound);
+    const closed = await closesWithin(
+      Promise.all([stdout.closed, stderr.closed]),
+      exit.killed ? drainMs : Math.max(drainMs, deadline - performance.now()),
+      bound.signal
+    );
+    const run: BoundedRun = {
+      ...exit,
+      stdout: textOf(stdout),
+      stderr: textOf(stderr),
+      excess: { stdout: stdout.excess(), stderr: stderr.excess() },
+    };
+    if (!closed) throw new CommandOutputOpen(run);
+    return run;
+  } finally {
+    child.stdout.destroy();
+    child.stderr.destroy();
   }
 }

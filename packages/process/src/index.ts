@@ -35,6 +35,8 @@ export {
   BoundChildFailure,
   boundChild,
   commandEndMs,
+  CommandOutputOpen,
+  readCommand,
   runCommand,
   type BoundedExit,
   type BoundedRun,

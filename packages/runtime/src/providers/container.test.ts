@@ -22,7 +22,7 @@ import {
   OutputOpenAfterEnd,
   TreeLaunchRefused,
   reportAfter,
-  runCommand,
+  readCommand,
 } from "@babojubot/process";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -5445,7 +5445,7 @@ describe("the Docker engine check", () => {
     const run = await folders.step(
       "CONTAINER_DOCKER",
       (signal) =>
-        runCommand(
+        readCommand(
           process.execPath,
           [
             fixture("fake-docker.mjs"),

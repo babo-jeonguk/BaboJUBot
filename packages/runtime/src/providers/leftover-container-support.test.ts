@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { runCommand } from "@babojubot/process";
+import { readCommand } from "@babojubot/process";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import {
   manualClock,
@@ -207,7 +207,7 @@ it("refuses a leftover list of another owner as an unsupported request", async (
   const run = await folders.step(
     "LEFTOVER_TEST_ARGUMENTS",
     (signal) =>
-      runCommand(
+      readCommand(
         process.execPath,
         [
           path.resolve("test-fixtures/fake-docker-leftover.ts"),

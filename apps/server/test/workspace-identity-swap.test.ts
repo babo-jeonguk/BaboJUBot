@@ -275,7 +275,6 @@ describe("refusing what is not a mark", () => {
         (signal) =>
           runCommand("mkfifo", [org.marker], {
             limitMs: stageTierMs.step,
-            maxOutputBytes: 64 * 1024,
             signal,
           }),
         { cancel: { endMs: stageTierMs.step } }

@@ -6,7 +6,7 @@ import {
   launchTree,
   prepareSupervisor,
   realClock,
-  runCommand,
+  readCommand,
 } from "@babojubot/process";
 import {
   endLimitMs,
@@ -148,7 +148,7 @@ const stopPostgres = () =>
     pgCtl,
     // 단계 신호가 pg_ctl을 끝내고, limitMs는 그것을 뒤에서 받친다.
     runPgCtl: (command, args, { limitMs, signal }) =>
-      runCommand(command, args, {
+      readCommand(command, args, {
         limitMs,
         signal,
         maxOutputBytes: 2_000,
