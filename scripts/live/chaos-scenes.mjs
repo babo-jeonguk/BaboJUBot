@@ -1,15 +1,10 @@
 // 장면은 제품 불변 조건만 검사(check)로 판정하고, 모델이 지시를 따랐는지는 관찰값으로만 남긴다. 장면은 사용자 API·조직 도구
 // HTTP·이 홈의 DB만 읽는다.
 import { readFileSync } from "node:fs";
-import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { realClock } from "@babojubot/process";
-import {
-  boundedBy,
-  pollFor,
-  processAlive,
-} from "@babojubot/process/test-cleanup";
+import { boundedBy, pollFor } from "@babojubot/process/test-cleanup";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { limits, maxOverlap } from "./chaos-budget.mjs";
 import {
@@ -18,10 +13,7 @@ import {
   unexpectedStatus,
 } from "./live-check-failure.ts";
 import { organizationState } from "./organization-state.ts";
-import { lookEvidence, lookOnce, matchingPids } from "./processes.mjs";
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-export const busyScript = path.join(here, "busy.mjs");
+import { commandsEnded, commandsEvidence } from "./scene-commands.ts";
 
 /** 모델이 지시를 따르지 않거나 예산·시간이 모자라 불변 조건을 확인하지 못했다. `code`는 그 까닭, `what`은 기다린 것이다. */
 export class NotRun extends Error {
@@ -270,11 +262,7 @@ const seconds = (ctx, n) =>
     ctx.fake ? Math.max(fakeRunMinSeconds, Math.round(n / fakeRunScale)) : n
   );
 
-const longCommand = (ctx, n) =>
-  `node ${busyScript} ${seconds(ctx, n)} ${ctx.marker}`;
-
-export const busyPids = (marker) =>
-  matchingPids(`busy\\.mjs [0-9]+ ${marker}$`);
+const longCommand = (ctx, n) => ctx.commands.ask(seconds(ctx, n));
 
 const runsOf = async (ctx, org) =>
   acceptedBody(
@@ -419,15 +407,13 @@ const newRun = (ctx, org, known) =>
     (await runsOf(ctx, org)).find((r) => !known.includes(r.id))
   );
 
-/** 가짜 연결은 프로세스를 띄우지 않으므로 바로 지나간다. */
-async function commandStarted(ctx) {
-  if (ctx.fake) return [];
-  // 모델이 띄운 프로세스는 OS가 알리지 않아 다시 본다.
-  return pollFor(
+/** 모델에게 시킨 명령이 이미 본 것(`known`)보다 더 이 장면에 연결할 때까지 기다린다. 가짜 연결은 명령을 띄우지 않으므로 바로 지나간다. */
+async function commandStarted(ctx, command, known = 0) {
+  if (ctx.fake) return;
+  await pollFor(
     () => {
       ctx.assertBudget();
-      const pids = busyPids(ctx.marker);
-      return pids.length ? pids : undefined;
+      return ctx.commands.runs(command).length > known || undefined;
     },
     {
       intervalMs: commandLookMs,
@@ -486,28 +472,36 @@ async function steerHeld(ctx, runId, answered) {
   }
 }
 
-/** 번호들을 지금 한 번 본다. 끝났다고 볼 근거가 있는 것은 `ended`뿐이다: 확인하지 못한 번호는 남은 번호와 따로 센다. */
-const lookNow = (pids) => lookOnce(pids, processAlive);
-const allEnded = ({ left, unconfirmed }) =>
-  left.length === 0 && unconfirmed.length === 0;
-const processCheck = (ctx, name, ok) =>
+/** @type {(ctx: any, name: string, ok: boolean | null, reason?: string | null) => ReturnType<typeof check>} */
+const processCheck = (ctx, name, ok, reason = null) =>
   ctx.fake
     ? check(name, null, {
         source: "fake",
         reason: "가짜 연결은 프로그램을 띄우지 않음",
       })
-    : check(name, ok);
+    : check(name, ok, { reason });
+/** 몇 번 띄울지는 모델이 정하므로, 한 번이 아니면 제품의 실패가 아니라 장면의 전제가 어긋난 것으로 알린다. */
+const startedOnce = (ctx, runs) =>
+  processCheck(
+    ctx,
+    "command_started_once",
+    runs.length === 1 || null,
+    runs.length === 1
+      ? null
+      : `모델이 명령을 한 번이 아니라 ${runs.length}번 띄움`
+  );
 
 async function cancelScene(ctx) {
   const org = await setupOrg(ctx, "Chaos cancel");
   const known = (await runsOf(ctx, org)).map((r) => r.id);
+  const command = longCommand(ctx, 85);
   await say(
     ctx,
     org,
-    `Run the shell command \`${longCommand(ctx, 85)}\` in the foreground and wait for it to finish. Then send_message with body "DONE" once.`
+    `Run the shell command \`${command.line}\` in the foreground and wait for it to finish. Then send_message with body "DONE" once.`
   );
   const run = await newRun(ctx, org, known);
-  const pids = await commandStarted(ctx);
+  await commandStarted(ctx, command);
   const token = await waitForWrite(
     ctx,
     "실행 시도 토큰",
@@ -533,7 +527,8 @@ async function cancelScene(ctx) {
     async () => (await runOf(ctx, org, run.id)).status !== "running",
     { ms: cancelEndWindowMs }
   );
-  const afterEnd = await lookNow(pids);
+  const commandRuns = ctx.commands.runs(command);
+  const afterEnd = await ctx.commands.look(commandRuns);
   const next = await newRun(ctx, org, [...known, run.id]).catch(
     unlessBroken(null)
   );
@@ -559,10 +554,11 @@ async function cancelScene(ctx) {
           finished.cancelReason === "owner_interrupt",
         { source }
       ),
+      startedOnce(ctx, commandRuns),
       processCheck(
         ctx,
         "command_process_gone_when_run_ended",
-        allEnded(afterEnd)
+        commandsEnded(afterEnd)
       ),
       check(
         "next_run_started_after_cleanup",
@@ -588,8 +584,7 @@ async function cancelScene(ctx) {
     observations: {
       interruptStatus: interrupted.status,
       refusedToolStatus: refused.status,
-      commandPidsBefore: pids.length,
-      commandPidsAfterEnd: lookEvidence(afterEnd),
+      commandsAfterEnd: commandsEvidence(afterEnd),
       cleanupToNextStartMs:
         next && end && nextClaim ? nextClaim.at - end.at : null,
       agentInterruptedEvents: events.filter(
@@ -604,18 +599,19 @@ async function cancelScene(ctx) {
 
 async function startLongRun(ctx, org, secondsWanted = 85, prefix = "") {
   const known = (await runsOf(ctx, org)).map((r) => r.id);
+  const command = longCommand(ctx, secondsWanted);
   await say(
     ctx,
     org,
-    `${prefix}Run the shell command \`${longCommand(ctx, secondsWanted)}\` in the foreground and wait for it to finish. Then send_message with body "DONE" once.`
+    `${prefix}Run the shell command \`${command.line}\` in the foreground and wait for it to finish. Then send_message with body "DONE" once.`
   );
   const run = await newRun(ctx, org, known);
   await reachedProvider(ctx, run.id);
-  const pids = await commandStarted(ctx);
+  await commandStarted(ctx, command);
   const events = await eventsOf(ctx, org);
   return {
     run,
-    pids,
+    command,
     wakeIds: startedEventOf(events, run.id).payload.wakeIds,
     known: [...known, run.id],
   };
@@ -630,7 +626,9 @@ async function killAndRestart(ctx) {
 async function restartScene(ctx) {
   const org = await setupOrg(ctx, "Chaos restart");
   const first = await startLongRun(ctx, org);
-  const recordsBefore = ctx.processRecordPids();
+  const recordsBefore = ctx.processRecords();
+  // 재시작 뒤의 새 실행도 같은 명령을 다시 띄우므로, 옛 실행의 것은 강제 종료 전에 온 것까지다.
+  const oldRuns = ctx.commands.runs(first.command);
   await killAndRestart(ctx);
   const next = await newRun(ctx, org, first.known);
   // 멈추기 전에 새 실행이 실행기에 닿을 때까지 기다린다. 그래야 이 장면의 실제 실행 수가 정해진다.
@@ -645,42 +643,35 @@ async function restartScene(ctx) {
     oldWakeIds: first.wakeIds,
     source: fakeOr(ctx),
   });
-  const oldPids = await lookNow(first.pids);
-  const recordsAfter = ctx.processRecordPids();
-  const recordsLooked = await lookNow(recordsBefore);
-  // 기록이 아직 남은 번호는 프로세스를 확인하지 못했어도 남은 것이다.
-  const oldRecords = {
-    left: recordsBefore.filter(
-      (pid) => recordsLooked.left.includes(pid) || recordsAfter.includes(pid)
-    ),
-    unconfirmed: recordsLooked.unconfirmed.filter(
-      (pid) => !recordsAfter.includes(pid)
-    ),
-    checkFailures: recordsLooked.checkFailures,
-  };
+  const oldCommands = await ctx.commands.look(oldRuns);
+  const recordsAfter = ctx.processRecords();
+  const oldRecordsLeft = recordsBefore.filter((record) =>
+    recordsAfter.includes(record)
+  );
   return {
     checks: [
       ...judged.checks,
       check("restart_receiver_is_the_new_run", judged.newRunId === next.id, {
         source: fakeOr(ctx),
       }),
+      startedOnce(ctx, oldRuns),
       processCheck(
         ctx,
-        "old_run_processes_cleaned_after_restart",
-        allEnded(oldPids)
+        "old_run_commands_ended_after_restart",
+        commandsEnded(oldCommands)
       ),
+      // 기록은 제품이 그 프로그램의 끝을 확인하고 지운다. 연결의 CLI 자체의 끝을 이 장면이 직접 보지는 않는다.
       processCheck(
         ctx,
-        "old_provider_process_and_record_cleaned_after_restart",
-        recordsBefore.length > 0 && allEnded(oldRecords)
+        "old_provider_record_cleared_after_restart",
+        recordsBefore.length > 0 && oldRecordsLeft.length === 0
       ),
     ],
     observations: {
       ...judged.observations,
       processRecordsBeforeKill: recordsBefore.length,
-      oldProcessRecordsLeft: lookEvidence(oldRecords),
-      oldCommandPids: first.pids.length,
-      oldCommandPidsLeft: lookEvidence(oldPids),
+      oldProcessRecordsLeft: oldRecordsLeft.length,
+      oldCommandsAfterRestart: commandsEvidence(oldCommands),
     },
   };
 }
@@ -817,7 +808,7 @@ async function concurrencyScene(ctx) {
     await say(
       ctx,
       org,
-      `Run the shell command \`${longCommand(ctx, 30)}\` in the foreground and wait for it to finish. Then send_message with body "DONE" once.`
+      `Run the shell command \`${longCommand(ctx, 30).line}\` in the foreground and wait for it to finish. Then send_message with body "DONE" once.`
     );
   }
   const ranAll = async (org) => {
@@ -969,14 +960,15 @@ async function steerScene(ctx) {
   const org = await setupOrg(ctx, "Chaos steer");
   const word = `W${ctx.marker.slice(-6).toUpperCase()}`;
   ctx.secrets.add(word);
-  const ask = (n) =>
-    `Run the shell command \`${longCommand(ctx, n)}\` in the foreground and wait for it to finish. Only after it finishes, send_message once: if I sent you another message meanwhile, the body must be exactly the word it gives; otherwise send NONE.`;
+  const ask = (command) =>
+    `Run the shell command \`${command.line}\` in the foreground and wait for it to finish. Only after it finishes, send_message once: if I sent you another message meanwhile, the body must be exactly the word it gives; otherwise send NONE.`;
 
   // 수락: 지금 실행으로 전달되고 새 실행을 만들지 않는다. 실제가 거절하면(줄 섬) 다음 실행으로 가야 한다.
   let known = (await runsOf(ctx, org)).map((r) => r.id);
-  await say(ctx, org, ask(25));
+  const firstCommand = longCommand(ctx, 25);
+  await say(ctx, org, ask(firstCommand));
   const first = await newRun(ctx, org, known);
-  await commandStarted(ctx);
+  await commandStarted(ctx, firstCommand);
   const steered = await say(ctx, org, `The word is ${word}.`, "steer");
   await waitForState(
     ctx,
@@ -1013,9 +1005,10 @@ async function steerScene(ctx) {
 
   // 거절 주입: 서버의 실행 관문이 끼워 넣기를 거절로 돌려준다.
   known = runs.map((r) => r.id);
-  await say(ctx, org, ask(20));
+  const secondCommand = longCommand(ctx, 20);
+  await say(ctx, org, ask(secondCommand));
   const second = await newRun(ctx, org, known);
-  await commandStarted(ctx);
+  await commandStarted(ctx, secondCommand);
   ctx.control({ injectSteerRejection: true });
   let injected;
   try {
@@ -1223,10 +1216,13 @@ async function steerKillScene(ctx) {
     'When the command finishes, send_message with body "AFTER" once.',
     "steer"
   );
+  const oldRuns = ctx.commands.runs(first.command);
   await killAndRestart(ctx);
   const second = await newRun(ctx, org, first.known);
   await reachedProvider(ctx, second.id);
-  await commandStarted(ctx).catch(unlessTimeout([]));
+  await commandStarted(ctx, first.command, oldRuns.length).catch(
+    unlessTimeout(undefined)
+  );
   // 메시지의 깨우기를 마지막으로 받은 실행. 재시작 전 실행이 아니면 복구 뒤 실행이 받은 것이다.
   const deliveredAfterRestart = async (id, known) => {
     const [wake] = await ctx.query(

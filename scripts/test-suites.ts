@@ -230,7 +230,7 @@ export const testSuites: TestSuite[] = [
       "scripts/verify-base.test.ts",
       "scripts/verify-changed.test.mjs",
       "scripts/live/check-server.test.mjs",
-      "scripts/live/processes.test.mjs",
+      "scripts/live/scene-commands.test.ts",
       "scripts/live/chaos-budget.test.mjs",
       "scripts/live/chaos-run.test.mjs",
       "scripts/live/chaos-server.test.mjs",

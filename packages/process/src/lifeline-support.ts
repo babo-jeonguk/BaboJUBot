@@ -82,7 +82,7 @@ type Line = {
  * 번호는 끝난 뒤 다른 프로그램에 다시 쓰일 수 있지만 연결은 그 프로그램에만 묶이고 끝나면 운영체제가 닫는다. Node.js의 연결은 자식에게
  * 물려주지 않는다. 상대가 닫은 것만 끝이다: 이 시험이 먼저 끊었거나 다른 오류로 끊긴 것은 끝을 말해 주지 않는다.
  */
-function watchLifelines(server: net.Server) {
+export function watchLifelines(server: net.Server) {
   const reserved = new Map<string, { each: boolean; arrived: string[] }>();
   const lines = new Map<string, Line>();
   const connections: { failure?: LifelineFailure }[] = [];

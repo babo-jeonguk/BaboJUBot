@@ -14,8 +14,14 @@ declare module "@babojubot/process/test-support" {
     SCRIPT_CHILD_SPAWN: Record<string, never>;
     /** 읽지 않고 끝난 자식에 쓴 입력이 실패하기까지. */
     SCRIPT_CHILD_INPUT_REFUSED: Record<string, never>;
-    /** 시험이 끈(또는 끄는) 명령의 끝을 확인하기까지. */
-    SCRIPT_COMMANDS_ENDED: Record<string, never>;
+    /** 장면이 명령의 연결을 듣기 시작할 때까지. */
+    SCENE_COMMANDS_READY: Record<string, never>;
+    /** 장면이 시킨 명령이 그 장면에 연결할 때까지. */
+    SCENE_COMMAND_CONNECTED: Record<string, never>;
+    /** 장면이 시킨 명령들을 한 번 볼 때까지. */
+    SCENE_COMMANDS_LOOKED: Record<string, never>;
+    /** 장면이 시킨 명령들의 끝을 확인하기까지. */
+    SCENE_COMMANDS_ENDED: Record<string, never>;
     /** 장면 준비가 끝나기를 기다리는 단계. */
     CHAOS_RUN_SCENE_PREPARED: Record<string, never>;
     /** 장면 준비의 거절을 받기까지. */
@@ -64,7 +70,7 @@ declare module "@babojubot/process/test-support" {
     BOOT_CHECK_START: Record<string, never>;
     /** 실제 boot-check 트리의 끝 관찰. */
     BOOT_CHECK_EXIT: Record<string, never>;
-    /** 끝난 boot-check가 끄기 전에 남긴 것 한 번 보기(POSIX는 ps의 끝 관찰). */
+    /** 끝난 boot-check가 끄기 전에 남긴 폴더와 Postgres 한 번 보기. */
     BOOT_CHECK_LEFTOVERS: Record<string, never>;
     /** boot-check 트리 끄기(그 획득의 놓기). */
     BOOT_CHECK_TREE_STOP: Record<string, never>;

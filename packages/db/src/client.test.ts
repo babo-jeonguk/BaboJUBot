@@ -923,12 +923,12 @@ describe("a Postgres left by a killed process", () => {
       `);
       const dataDir = held.line;
       // 폴더는 제품이 지우므로 그 끝을 볼 통로를 미리 쥔다.
-      const writers = watchClusterEnd(owner, clusters.at(dataDir));
+      const end = watchClusterEnd(owner, clusters.at(dataDir));
       await owner.end(held.child);
-      expect(writers()).toBe("held");
+      expect(end()).toMatchObject({ why: "held" });
 
       await nextTemporaryCluster();
-      expect(writers()).toBe("released");
+      expect(end()).toEqual({ end: "ended" });
       // 방금 멈춘 것은 그 프로세스들이 끝나기를 기다린다.
       expect(limitsGivenTo(dataDir)).toEqual([clusterEndMs]);
       expect(await fixture(() => entryState(dataDir))).toBe("absent");

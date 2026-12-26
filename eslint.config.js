@@ -248,6 +248,9 @@ const processEntries = {
     "@babojubot/process",
     "@babojubot/process/remove-folder",
     "@babojubot/process/test-cleanup",
+    // 모델이 띄운 명령은 장면의 자식이 아니어서, 장면은 그 명령이 쥔 연결로만 끝을 안다(scene-commands.ts).
+    "@babojubot/process/lifelines",
+    "@babojubot/process/lifeline-holder",
     "@babojubot/process/test-needs",
     "@babojubot/process/test-tiers",
   ],

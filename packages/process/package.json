@@ -9,6 +9,7 @@
     "./remove-folder": "./src/remove-folder.ts",
     "./test-cleanup": "./src/test-cleanup.ts",
     "./lifelines": "./src/lifeline-support.ts",
+    "./lifeline-holder": "./test-fixtures/lifeline.mjs",
     "./fs-swap": "./src/fs-swap-support.ts",
     "./swap-race": "./src/swap-race-support.ts",
     "./call-arming": "./src/call-arming-support.ts",

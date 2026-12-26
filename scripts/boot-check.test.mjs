@@ -1,18 +1,17 @@
 // 실제 boot-check를 감독 실행기 트리로 띄운다. 끝난 뒤 끄기 전에 남은 것을 한 번 보고, 끄기와 폴더 정리는 소유자가 맡는다.
 // Linux·macOS·Windows CI에서 돌아, Windows에서만 다른 정리 분기와 대소문자를 가리지 않는 환경 변수를 그곳에서 확인한다.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
+import { awaitClusterEnd, openClusterEnd } from "@babojubot/db/admin";
 import { launchTree, listenAttempt } from "@babojubot/process";
 import { needs, ownedTest } from "@babojubot/process/owned-test";
-import { processAlive } from "@babojubot/process/test-cleanup";
-import { StageTimeout } from "@babojubot/process/test-support";
+import { entryState, StageTimeout } from "@babojubot/process/test-support";
 import { stageTierMs } from "@babojubot/process/test-tiers";
 import {
   combinedFailure,
@@ -55,7 +54,7 @@ ownedTest(
           { code: "CLEAN_START", step: "open after another killed server" },
           { code: "CLOSED_NORMALLY" },
         ]),
-        left: noLeftovers,
+        left: nothingLeft,
       },
       run.stderr
     );
@@ -85,7 +84,7 @@ ownedTest(
             stop: { code: "DEADLINE", ms: deadlineMs },
           },
         ]),
-        left: noLeftovers,
+        left: { folders: [], postgres: [] },
       },
       run.stderr
     );
@@ -117,7 +116,7 @@ ownedTest(
       {
         start: { kind: "running" },
         exit: { code: 1, signal: null },
-        left: noLeftovers,
+        left: nothingLeft,
       },
       run.stderr
     );
@@ -140,12 +139,11 @@ ownedTest(
   needs("signal-handling")
 );
 
-const noLeftovers = Object.freeze({
-  folders: Object.freeze([]),
-  processes: Object.freeze([]),
-});
+/** 서버가 띄운 Postgres 하나가 끝났고 폴더가 남지 않았다. */
+const nothingLeft = { folders: [], postgres: [{ end: "ended" }] };
 
-/** @typedef {{ folders: string[], processes: string[] }} Leftovers */
+/** `postgres`는 서버가 띄운 Postgres마다 본 끝이다. 서버가 뜬 적이 없으면 비어 있고, 이것은 끝난 것을 본 것과 다르다. */
+/** @typedef {{ folders: string[], postgres: import("@babojubot/db/admin").ClusterEnd[] }} Leftovers */
 
 /** @typedef {{ code: number | null, signal: NodeJS.Signals | null }} Exit */
 
@@ -200,10 +198,14 @@ async function runBootCheck(owner, env, { onStdout } = {}) {
   const { stdout, stderr } = tree;
   assert.ok(stdout && stderr, "the boot check tree has no output pipes");
   const outputs = { stdout: "", stderr: "" };
+  /** @type {(() => Promise<import("@babojubot/db/admin").ClusterEnd>)[]} */
+  const postgres = [];
   stdout.setEncoding("utf8");
   stderr.setEncoding("utf8");
   stdout.on("data", (chunk) => {
     outputs.stdout += chunk;
+    if (postgres.length === 0 && outputs.stdout.includes("\n"))
+      postgres.push(...bootedPostgres(owner, scope));
     onStdout?.(outputs.stdout, tree);
   });
   stderr.on("data", (chunk) => {
@@ -215,7 +217,11 @@ async function runBootCheck(owner, env, { onStdout } = {}) {
   );
 
   const exit = await exitOf(owner, tree, outputs);
-  const left = await leftovers(owner, scope);
+  const left = await owner.step("BOOT_CHECK_LEFTOVERS", async () => ({
+    // 소유자가 만든 폴더라 늘 있다. 없으면 읽기가 실패해 시험이 실패한다.
+    folders: readdirSync(scope),
+    postgres: await Promise.all(postgres.map((look) => look())),
+  }));
   await owner.end(tree);
   return { start, exit, ...outputs, left };
 }
@@ -242,68 +248,21 @@ async function exitOf(owner, tree, outputs) {
 }
 
 /**
- * 폴더에 남은 항목과 그 폴더를 쓰는 프로세스를 한 번 본다. Windows는 명령줄을 싸게 볼 수 없어 그 폴더의 postmaster.pid가 가리키는
- * 살아 있는 프로세스로 본다.
- * @type {(owner: TieredOwner, scope: string) => Promise<Leftovers>}
+ * boot-check가 만든 홈마다 그 Postgres의 끝을 보는 함수. 첫 출력 줄(서버가 떴거나, 뜨기 전에 멈춤) 때 부른다. boot-check가 폴더를 지운 뒤에도
+ * 보도록 통로를 미리 쥔다. Windows는 쥔 채로는 폴더가 지워지지 않으므로 끝난 뒤에 폴더로 본다.
+ * @type {(owner: TieredOwner, scope: string) => (() => Promise<import("@babojubot/db/admin").ClusterEnd>)[]}
  */
-async function leftovers(owner, scope) {
-  // 소유자가 만든 폴더라 늘 있다. 없으면 읽기가 실패해 시험이 실패한다.
-  const folders = readdirSync(scope);
-  if (platform === "win32")
-    return {
-      folders,
-      processes: postmasterPids(scope)
-        .filter(processAlive)
-        .map((pid) => `postmaster ${pid}`),
-    };
-  const ps = owner.ownChild(() =>
-    spawn("ps", ["-A", "-o", "pid=,args="], {
-      stdio: ["ignore", "pipe", "pipe"],
-    })
-  );
-  const closed = owner.observe(ps, "close");
-  let stdout = "";
-  let stderr = "";
-  ps.stdout.setEncoding("utf8").on("data", (chunk) => {
-    stdout += chunk;
+function bootedPostgres(owner, scope) {
+  return readdirSync(scope).flatMap((home) => {
+    const dataDir = path.join(scope, home, "postgres");
+    if (entryState(dataDir) === "absent") return [];
+    const opened = owner.acquire(
+      () => openClusterEnd(dataDir),
+      async (end) => end?.close(),
+      "the opened end of the boot check's Postgres"
+    );
+    return [async () => opened?.look() ?? (await awaitClusterEnd(dataDir, 0))];
   });
-  ps.stderr.setEncoding("utf8").on("data", (chunk) => {
-    stderr += chunk;
-  });
-  const [code, signal] = await owner.wait(closed, "BOOT_CHECK_LEFTOVERS");
-  assert.deepEqual({ code, signal }, { code: 0, signal: null }, stderr);
-  return {
-    folders,
-    processes: stdout
-      .split("\n")
-      .filter((line) => line.includes(scope))
-      .map((line) => line.trim()),
-  };
-}
-
-/** @type {(scope: string) => number[]} */
-function postmasterPids(scope) {
-  const pids = [];
-  for (const entry of readdirSync(scope, {
-    withFileTypes: true,
-    recursive: true,
-  })) {
-    if (!entry.isFile() || entry.name !== "postmaster.pid") continue;
-    let pid;
-    try {
-      pid = Number(
-        readFileSync(path.join(entry.parentPath, entry.name), "utf8").split(
-          "\n"
-        )[0]
-      );
-    } catch (error) {
-      // Postgres가 멈추며 지운 파일이다.
-      if (hasErrorCode("ENOENT")(error)) continue;
-      throw error;
-    }
-    if (Number.isInteger(pid) && pid > 0) pids.push(pid);
-  }
-  return pids;
 }
 
 /** @type {() => NodeJS.ProcessEnv} */
