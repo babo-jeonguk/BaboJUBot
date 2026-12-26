@@ -20,6 +20,14 @@ import {
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { psField, reportAfter, runCommand } from "@babojubot/process";
+import {
+  awaitClusterEnd,
+  holdClusterEnd,
+  logName,
+  ownerDir,
+  ownerSuffix,
+  prepareClusterEnd,
+} from "./cluster-end.ts";
 import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
 import { initialiseDataDir } from "./initdb.ts";
 import { showDataDirectory } from "./local-sql.ts";
@@ -62,8 +70,6 @@ export const leftoverStopSeconds = 10;
 export const emergencyStopMs = 1_500;
 export const portAttempts = 5;
 const temporaryPrefix = "babojubot-pg-";
-const ownerSuffix = ".owner";
-const logName = "postgres.log";
 
 /** `handle`은 주인이 듣는 연결의 자리(Unix 소켓 파일, Windows named pipe)이고 `pid`는 안내 문구에만 쓴다. `handle`이 없는 예전 형식 기록은 주인을 확인할 수 없다. */
 type Owner = { pid: number; persistent: boolean; handle?: string };
@@ -96,8 +102,10 @@ export async function startEmbeddedCluster(
   const { pg_ctl: pgCtl } = await getBinaries();
   const lease = await acquireOwner(dataDir, persistent);
   try {
-    if (!fs.existsSync(path.join(dataDir, "PG_VERSION")))
+    if (!fs.existsSync(path.join(dataDir, "PG_VERSION"))) {
+      await prepareClusterEnd(dataDir);
       await initialiseDataDir(dataDir);
+    }
     await stopLeftover(pgCtl, dataDir, persistent, lease.previous);
   } catch (error) {
     // 켜기 전이다. 영구 DB이거나 확인하지 못한 postgres가 있으면 지우지 않고, 다음 시작이 같은 판단을 하도록 치운 죽은 주인을 되돌린다.
@@ -127,6 +135,9 @@ export async function startEmbeddedCluster(
   // 가져가 같은 Postgres 위에 켜지 않는다. 멈춘 것을 확인한 뒤의 정리 단계끼리는 서로 독립이다(removeTemporary).
   const stop = async () => {
     stopPhase = "stopping Postgres";
+    const deadline =
+      performance.now() +
+      stopClusterMs({ seconds: stopSeconds, escalate: !persistent });
     await stopCluster(
       pgCtl,
       dataDir,
@@ -138,7 +149,8 @@ export async function startEmbeddedCluster(
     if (persistent) await releaseOwner(dataDir, lease);
     else {
       stopPhase = "removing its temporary folder";
-      await removeTemporary(dataDir);
+      const left = Math.max(0, deadline - performance.now());
+      await removeTemporary(dataDir, Math.min(clusterEndMs, left));
     }
     stopPhase = "stopped";
   };
@@ -170,6 +182,7 @@ export async function startEmbeddedCluster(
           (setting) => ["-c", setting]
         ),
       ];
+      const held = await holdClusterEnd(dataDir);
       const code = await answer(
         pgCtl,
         [
@@ -184,8 +197,11 @@ export async function startEmbeddedCluster(
           "-o",
           options.join(" "),
         ],
-        startSeconds * 1000 + pgCtlMarginMs
-      );
+        startSeconds * 1000 + pgCtlMarginMs,
+        held
+      ).finally(() => {
+        if (held !== undefined) fs.closeSync(held);
+      });
       if (code === 0) {
         // 이 dataDir의 주인은 이 프로세스뿐이므로 잠금 파일의 postgres는 방금 켠 것이다.
         const running = readPidFile(dataDir);
@@ -418,6 +434,8 @@ export const stopClusterMs = ({
 }) =>
   (escalate ? 2 : 1) * (pgCtlQuickMs + seconds * 1_000 + pgCtlMarginMs) +
   pgCtlQuickMs;
+/** 정지한 cluster의 프로세스가 모두 끝나기를 기다리는 상한. `stop`은 이것을 정지의 상한(`stopClusterMs`) 안에서 쓴다. */
+export const clusterEndMs = 10_000;
 /** 시험이 내장 Postgres를 놓는 상한: 정지의 상한 합에 보고 여유를 더한다. 앞뒤의 연결 닫기·주인 기록 정리·폴더 지우기는 제품 상한이 없어 들지 않는다. */
 export const embeddedReleaseMs = (persistent: boolean) =>
   reportAfter(stopClusterMs({ seconds: stopSeconds, escalate: !persistent }));
@@ -432,9 +450,10 @@ export const pgCtlStartMs = startSeconds * 1_000 + pgCtlMarginMs;
 async function run(
   file: string,
   args: readonly [string, ...string[]],
-  limitMs: number
+  limitMs: number,
+  inherit?: number
 ) {
-  const result = await runCommand(file, args, { limitMs });
+  const result = await runCommand(file, args, { limitMs, inherit });
   if (result.killed)
     throw new EmbeddedPostgresFailure(
       { code: "EMBEDDED_PG_CTL_TIMEOUT" },
@@ -447,9 +466,10 @@ async function run(
 async function answer(
   file: string,
   args: readonly [string, ...string[]],
-  limitMs: number
+  limitMs: number,
+  inherit?: number
 ) {
-  const result = await run(file, args, limitMs);
+  const result = await run(file, args, limitMs, inherit);
   if (result.code === null || result.signal !== null)
     throw new EmbeddedPostgresFailure(
       {
@@ -501,19 +521,25 @@ function readPidFile(
 // 주인 기록은 `<dataDir>.owner/` 안의 세대 번호 파일(`1`, `2`, …)이며 가장 큰 번호가 지금 기록이다.
 // 다 쓴 임시 파일을 다음 번호로 hard link해 붙이므로 한 번호는 한 프로세스만 만들고, 남의 기록은 옮기거나 지우지 않는다.
 // 내려놓을 때도 다음 번호를 남겨 번호는 줄지 않는다. 지난 번호를 지운 자리를 늦게 만든 프로세스는 더 큰 번호를 보고 물러난다.
-const ownerDir = (dataDir: string) => `${path.resolve(dataDir)}${ownerSuffix}`;
 
-/** 임시 cluster를 지우는 모든 길이 이것을 쓴다. 주인 기록은 dataDir를 지운 뒤에만 지운다: 다음 시작의 정리(`removeTemporaryLeftovers`)가 주인 기록으로 남은 dataDir를 찾는다. */
-async function removeTemporary(dataDir: string) {
+/** 임시 cluster를 지우는 모든 길이 이것을 쓴다. 끝을 확인하지 못하면 둘 다 남긴다. 주인 기록은 dataDir를 지운 뒤에만 지운다: 다음 시작의 정리(`removeTemporaryLeftovers`)가 주인 기록으로 남은 dataDir를 찾는다. */
+async function removeTemporary(dataDir: string, endMs = clusterEndMs) {
   const dir = ownerDir(dataDir);
   await attemptAll(
     [
       async () => {
+        const seen = await awaitClusterEnd(dataDir, endMs);
+        if (seen.end === "unconfirmed")
+          throw new EmbeddedPostgresFailure(
+            { code: "EMBEDDED_END_UNCONFIRMED", why: seen.why },
+            `whether every process of the temporary Postgres in ${dataDir} ended could not be confirmed, so its folder was left`,
+            "cause" in seen ? { cause: seen.cause } : undefined
+          );
         await fsp.rm(dataDir, { recursive: true, force: true });
         await fsp.rm(dir, { recursive: true, force: true });
       },
-      // 폴더 지우기와 무관하게 주인 연결은 닫는다. 이 함수는 Postgres가 멈췄거나 켜지 않은 뒤에만 불리므로 붙잡을 것이 없고, 남은
-      // 폴더는 주인 없는 남은 cluster로 다음 시작의 정리(`removeTemporaryLeftovers`)가 가져가 지운다.
+      // 폴더 지우기와 무관하게 주인 연결은 닫는다. 남은 폴더는 주인 없는 남은 cluster로 다음 시작의 정리(`removeTemporaryLeftovers`)가
+      // 가져가고, 그 정리도 끝을 다시 확인한 뒤에만 지운다.
       () => dropConnection(dir),
     ],
     `the temporary cluster ${dataDir} could not be removed`

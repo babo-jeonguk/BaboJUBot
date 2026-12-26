@@ -3,16 +3,15 @@ import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { combinedParts } from "@babojubot/contracts";
+import type { ClusterEnd } from "@babojubot/db/admin";
 import { ownedTest } from "@babojubot/process/owned-test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import { BootCheckFailure } from "./boot-check-output.ts";
-import {
-  stopLeftPostgres,
-  type PgCtlResult,
-  type StopLeftPostgresOptions,
-} from "./boot-check-postgres.ts";
+import { stopLeftPostgres, type PgCtlResult } from "./boot-check-postgres.ts";
+
+const held: ClusterEnd = { end: "unconfirmed", why: "held" };
 
 const rejectionOf = (promise: Promise<unknown>): Promise<unknown> =>
   promise.then(
@@ -86,7 +85,7 @@ ownedTest(
             );
           });
         },
-        alive: () => true,
+        lookAtEnd: async () => held,
         note: (text) => notes.push(text),
         timers: clock,
         dataDir: "/data",
@@ -139,7 +138,7 @@ ownedTest(
           runCount++;
           return { code: 0, signal: null, killed: false, stderr: "" };
         },
-        alive: () => true,
+        lookAtEnd: async () => held,
         note: () => {},
         timers: clock,
         dataDir: "/data",
@@ -183,7 +182,7 @@ ownedTest(
           order.push("pg_ctl ended");
           return { code: null, signal: "SIGKILL", killed: true, stderr: "" };
         },
-        alive: () => true,
+        lookAtEnd: async () => held,
         note: () => {},
         timers: clock,
         dataDir: "/data",
@@ -206,7 +205,7 @@ ownedTest(
         class: "BootCheckFailure",
         code: "POSTGRES_NOT_STOPPED",
         result: { code: "POSTGRES_NOT_STOPPED", ms: limitMs },
-        detail: "leftover embedded Postgres pid 123",
+        detail: "leftover embedded Postgres pid 123: held",
       },
     ]);
     assert.deepStrictEqual(order, ["pg_ctl ended", "reported"]);
@@ -231,7 +230,7 @@ ownedTest(
           gate.mark();
           return pgCtlPromise;
         },
-        alive: () => true,
+        lookAtEnd: async () => held,
         note: () => {},
         timers: clock,
         dataDir: "/data",
@@ -253,7 +252,7 @@ ownedTest(
       class: "BootCheckFailure",
       code: "POSTGRES_NOT_STOPPED",
       result: { code: "POSTGRES_NOT_STOPPED", ms: limitMs },
-      detail: "leftover embedded Postgres pid 123",
+      detail: "leftover embedded Postgres pid 123: held",
     });
     assert.strictEqual(parts[1], late);
   }
@@ -281,7 +280,7 @@ ownedTest(
           runCount++;
           return { code: 0, signal: null, killed: false, stderr: "" };
         },
-        alive: () => true,
+        lookAtEnd: async () => held,
         note: () => {},
         timers: clock,
         dataDir: "/data",
@@ -303,7 +302,7 @@ ownedTest(
       class: "BootCheckFailure",
       code: "POSTGRES_NOT_STOPPED",
       result: { code: "POSTGRES_NOT_STOPPED", ms: limitMs },
-      detail: "leftover embedded Postgres pid 123",
+      detail: "leftover embedded Postgres pid 123: held",
     });
     assert.strictEqual(parts[1], lookup);
     assert.strictEqual(runCount, 0);
@@ -332,7 +331,7 @@ ownedTest(
             stderr: "boom\n",
           });
         },
-        alive: () => true,
+        lookAtEnd: async () => held,
         note: (text) => notes.push(text),
         timers: clock,
         dataDir: "/data",
@@ -353,7 +352,7 @@ ownedTest(
         class: "BootCheckFailure",
         code: "POSTGRES_NOT_STOPPED",
         result: { code: "POSTGRES_NOT_STOPPED", ms: limitMs },
-        detail: "leftover embedded Postgres pid 123",
+        detail: "leftover embedded Postgres pid 123: held",
       },
       {
         class: "BootCheckFailure",
@@ -374,15 +373,15 @@ ownedTest(
 test("notes a failed pg_ctl once and resolves when the process is gone", async () => {
   const clock = manualClock();
   const notes: string[] = [];
-  let aliveNow = true;
+  let now: ClusterEnd = held;
   await stopLeftPostgres({
     readPostmaster: () => ({ pid: 123, port: 5432 }),
     pgCtl: async () => "/bin/pg_ctl",
     runPgCtl: async () => {
-      aliveNow = false;
+      now = { end: "ended" };
       return { code: 1, signal: null, killed: false, stderr: "x" };
     },
-    alive: () => aliveNow,
+    lookAtEnd: async () => now,
     note: (text) => notes.push(text),
     timers: clock,
     dataDir: "/data",
@@ -393,32 +392,53 @@ test("notes a failed pg_ctl once and resolves when the process is gone", async (
   assert.strictEqual(notes.length, 1);
 });
 
-test("does nothing when there is no pid or the process is not alive", async () => {
-  const clock = manualClock();
+test("only notes that Postgres already ended", async () => {
   let runCount = 0;
   const notes: string[] = [];
-  const common: Omit<StopLeftPostgresOptions, "readPostmaster" | "alive"> = {
+  await stopLeftPostgres({
+    readPostmaster: () => ({ pid: 123, port: 5432 }),
     pgCtl: async () => "/bin/pg_ctl",
     runPgCtl: async () => {
       runCount++;
       return { code: 0, signal: null, killed: false, stderr: "" };
     },
+    lookAtEnd: async () => ({ end: "ended" }),
     note: (text) => notes.push(text),
-    timers: clock,
+    timers: manualClock(),
     dataDir: "/data",
     stopSeconds: 5,
     limitMs: 30,
     checkMs: 10,
-  };
-  await stopLeftPostgres({
-    ...common,
-    readPostmaster: () => undefined,
-    alive: () => true,
-  });
-  await stopLeftPostgres({
-    ...common,
-    readPostmaster: () => ({ pid: 123, port: 5432 }),
-    alive: () => false,
   });
   assert.strictEqual(runCount, 0);
+  assert.strictEqual(notes.length, 1);
+});
+
+// postmaster가 없어 잠금 파일이 지워졌어도 그것이 띄운 프로세스가 폴더를 쓸 수 있다.
+test("waits for a process that outlives the postmaster's lock file", async () => {
+  const clock = manualClock();
+  const looks: ClusterEnd[] = [held, held, { end: "ended" }];
+  const stopping = awaitedLater(
+    stopLeftPostgres({
+      readPostmaster: () => undefined,
+      pgCtl: async () => "/bin/pg_ctl",
+      runPgCtl: async () => ({
+        code: 1,
+        signal: null,
+        killed: false,
+        stderr: "",
+      }),
+      lookAtEnd: async () => looks.shift() ?? { end: "ended" },
+      note: () => {},
+      timers: clock,
+      dataDir: "/data",
+      stopSeconds: 5,
+      limitMs: 30,
+      checkMs: 10,
+    })
+  );
+  await clock.whenScheduled(10);
+  clock.advance(10);
+  await stopping;
+  assert.deepStrictEqual(looks, []);
 });

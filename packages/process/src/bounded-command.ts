@@ -108,16 +108,29 @@ type CommandOptions = {
   signal?: AbortSignal;
 };
 
-/** 출력을 받지 않는 짧은 명령. 답은 종료 code뿐이다. 데몬을 띄우는 명령(`pg_ctl start`)은 데몬이 출력을 물려받으므로 이것으로 돌린다. */
+/**
+ * 출력을 받지 않는 짧은 명령. 답은 종료 code뿐이다. 데몬을 띄우는 명령(`pg_ctl start`)은 데몬이 출력을 물려받으므로 이것으로 돌린다.
+ * `inherit`는 그 명령과 자손이 3번으로 물려받는 열린 파일이다. 닫기는 부른 쪽 몫이다.
+ */
 export async function runCommand(
   file: string,
   args: readonly string[],
-  { cwd, env, ...bound }: CommandOptions
+  {
+    cwd,
+    env,
+    inherit,
+    ...bound
+  }: CommandOptions & { inherit?: number | undefined }
 ): Promise<BoundedExit> {
   const child = spawn(file, [...args], {
     cwd,
     env,
-    stdio: "ignore",
+    stdio: [
+      "ignore",
+      "ignore",
+      "ignore",
+      ...(inherit === undefined ? [] : [inherit]),
+    ],
     windowsHide: true,
   });
   return boundChild(child, bound);

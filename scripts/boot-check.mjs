@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { inspect } from "node:util";
@@ -10,11 +10,14 @@ import {
 } from "@babojubot/process";
 import {
   endLimitMs,
-  processAlive,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
 import { attemptEach, hasErrorCode, orIfMissing } from "@babojubot/contracts";
-import { leftoverStopSeconds } from "@babojubot/db/admin";
+import {
+  awaitClusterEnd,
+  clusterEndMs,
+  leftoverStopSeconds,
+} from "@babojubot/db/admin";
 import {
   cleanupTimeoutMs,
   runTimeoutMs,
@@ -118,6 +121,20 @@ function readPostmaster() {
   };
 }
 
+/**
+ * @param {"POSTGRES_NOT_LEFT" | "STILL_RUNNING_AFTER_CLOSE"} code
+ * @param {import("@babojubot/db/admin").ClusterEnd} seen
+ */
+function notAsExpected(code, seen) {
+  return new BootCheckFailure(
+    { code },
+    {
+      ...("cause" in seen && { cause: seen.cause }),
+      detail: `the end of Postgres: ${"why" in seen ? seen.why : seen.end}`,
+    }
+  );
+}
+
 /** 제품(packages/db)이 쓰는 내장 Postgres의 pg_ctl. 루트도 db와 같은 판(같은 patch)을 선언해 같은 설치 폴더를 받는다. */
 async function pgCtl() {
   const { getBinaries } = await import("embedded-postgres");
@@ -153,7 +170,7 @@ const stopPostgres = () =>
         signal,
         maxOutputBytes: 2_000,
       }),
-    alive: processAlive,
+    lookAtEnd: () => awaitClusterEnd(dataDir, 0),
     note,
     timers: realClock,
     dataDir,
@@ -225,9 +242,11 @@ const { code } = await runBootCheckFlow({
   note,
   folder: home,
   serve: serveAndKill,
-  expectLeftover: () => {
-    if (!existsSync(pidFile))
-      throw new BootCheckFailure({ code: "POSTGRES_NOT_LEFT" });
+  // 도는 Postgres를 끝난 것으로 보지 않는지도 함께 본다: 끝을 보는 방법이 운영체제마다 다르다.
+  expectLeftover: async () => {
+    const seen = await awaitClusterEnd(dataDir, 0);
+    if (seen.end === "ended" || seen.why !== "held")
+      throw notAsExpected("POSTGRES_NOT_LEFT", seen);
   },
   expectCleanStart,
   open: async () => {
@@ -243,9 +262,10 @@ const { code } = await runBootCheckFlow({
     });
   },
   close: (handle) => handle.close(),
-  expectClosed: () => {
-    if (existsSync(pidFile))
-      throw new BootCheckFailure({ code: "STILL_RUNNING_AFTER_CLOSE" });
+  expectClosed: async () => {
+    const seen = await awaitClusterEnd(dataDir, clusterEndMs);
+    if (seen.end !== "ended")
+      throw notAsExpected("STILL_RUNNING_AFTER_CLOSE", seen);
     report({ code: "CLOSED_NORMALLY" });
   },
   stopServers: () => servers.map((tree) => () => tree.stop()),

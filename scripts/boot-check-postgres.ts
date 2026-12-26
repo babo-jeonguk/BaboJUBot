@@ -3,6 +3,7 @@ import {
   combinedFailure,
   failureCode,
 } from "@babojubot/contracts";
+import type { ClusterEnd } from "@babojubot/db/admin";
 import type { Clock } from "@babojubot/process";
 import { boundedBy, pollFor } from "@babojubot/process/test-cleanup";
 import { BootCheckFailure } from "./boot-check-output.ts";
@@ -24,7 +25,8 @@ export type StopLeftPostgresOptions = {
     args: readonly string[],
     options: { limitMs: number; signal: AbortSignal }
   ) => Promise<PgCtlResult>;
-  alive: (pid: number) => boolean;
+  /** 그 cluster의 끝을 지금 한 번 본다. */
+  lookAtEnd: () => Promise<ClusterEnd>;
   note: (text: string) => void;
   timers: Clock;
   dataDir: string;
@@ -34,14 +36,14 @@ export type StopLeftPostgresOptions = {
 };
 
 /**
- * 남은 내장 Postgres를 한 시한 안에서 즉시 정지하고 사라졌는지 묻는다. 이 단계가 pg_ctl을 가졌으므로 상한 뒤에도 그 끝을 기다린다.
+ * 남은 내장 Postgres를 한 시한 안에서 즉시 정지하고 그 프로세스가 모두 끝났는지 본다. 이 단계가 pg_ctl을 가졌으므로 상한 뒤에도 그 끝을 기다린다.
  * pg_ctl 실패는 단계 실패와 함께 남기고, pg_ctl과 기다림은 받은 어댑터와 `timers`로만 돌린다.
  */
 export async function stopLeftPostgres({
   readPostmaster,
   pgCtl,
   runPgCtl,
-  alive,
+  lookAtEnd,
   note,
   timers,
   dataDir,
@@ -49,10 +51,12 @@ export async function stopLeftPostgres({
   limitMs,
   checkMs,
 }: StopLeftPostgresOptions): Promise<void> {
-  const running = readPostmaster();
-  if (!running?.pid) return;
-  const pid = running.pid;
-  if (!alive(pid)) return;
+  let seen = await lookAtEnd();
+  if (seen.end === "ended") {
+    note(`no embedded Postgres process is left in ${dataDir}`);
+    return;
+  }
+  const pid = readPostmaster()?.pid;
   await boundedBy(
     async (signal: AbortSignal): Promise<void> => {
       const command = await pgCtl();
@@ -86,11 +90,13 @@ export async function stopLeftPostgres({
         },
       ]);
       try {
-        await pollFor(() => (alive(pid) ? undefined : true), {
-          intervalMs: checkMs,
-          signal,
-          timers,
-        });
+        await pollFor(
+          async () => {
+            seen = await lookAtEnd();
+            return seen.end === "ended" ? true : undefined;
+          },
+          { intervalMs: checkMs, signal, timers }
+        );
       } catch (stopped) {
         throw combinedFailure(
           [stopped, ...failures],
@@ -99,7 +105,7 @@ export async function stopLeftPostgres({
       }
       for (const failure of failures)
         note(
-          `pg_ctl stop of Postgres ${pid} failed (${failureCode(failure)}), but Postgres is gone`
+          `pg_ctl stop of Postgres ${pid} failed (${failureCode(failure)}), but Postgres ended`
         );
     },
     {
@@ -107,7 +113,10 @@ export async function stopLeftPostgres({
       expired: () =>
         new BootCheckFailure(
           { code: "POSTGRES_NOT_STOPPED", ms: limitMs },
-          { detail: `leftover embedded Postgres pid ${pid}` }
+          {
+            ...("cause" in seen && { cause: seen.cause }),
+            detail: `leftover embedded Postgres pid ${pid}: ${"why" in seen ? seen.why : seen.end}`,
+          }
         ),
       timers,
     }

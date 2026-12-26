@@ -230,6 +230,9 @@ importers:
       '@babojubot/core':
         specifier: workspace:*
         version: link:../core
+      '@babojubot/files':
+        specifier: workspace:*
+        version: link:../files
       '@babojubot/process':
         specifier: workspace:*
         version: link:../process

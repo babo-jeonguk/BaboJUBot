@@ -86,7 +86,7 @@ export async function runBootCheckFlow({
           step = serveStep.name;
           await serve(step);
           stop.throwIfStopped(step);
-          serveStep.after({ expectLeftover, expectCleanStart }, step);
+          await serveStep.after({ expectLeftover, expectCleanStart }, step);
         }
         step = "open after another killed server";
         stop.throwIfStopped(step);
@@ -95,7 +95,7 @@ export async function runBootCheckFlow({
         step = "close";
         stop.throwIfStopped(step);
         await closeOpened();
-        expectClosed();
+        await expectClosed();
         stop.throwIfStopped("after close");
       } catch (error) {
         reportFailure(error, step);

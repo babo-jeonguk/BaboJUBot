@@ -2,7 +2,9 @@
 export { withClient } from "./client.ts";
 export { agentSessions } from "./schema.ts";
 // 임베디드 Postgres를 기다리는 도구가 제품의 상한 식에서 기다림 시한을 센다.
+export { awaitClusterEnd, type ClusterEnd } from "./cluster-end.ts";
 export {
+  clusterEndMs,
   embeddedReleaseMs,
   leftoverStopSeconds,
   pgCtlMarginMs,
