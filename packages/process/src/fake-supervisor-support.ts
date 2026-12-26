@@ -10,6 +10,19 @@ import {
   supervisorProtocol,
 } from "./supervised.ts";
 
+/**
+ * 답한 뒤의 끝. 스스로 끝나는 가짜는 서버가 강제로 끝내는 일과 경합하므로, 스스로 끝나는 것이 그 장면일 때만 고른다.
+ * `when-stopped`는 끄기 요청에 답한 뒤에야 끝난다.
+ */
+export type FakeEnding =
+  | { kind: "after-answering" }
+  | {
+      kind: "when-stopped";
+      replies: readonly [string, ...string[]];
+      exitCode: number;
+      lingerMs: number;
+    };
+
 export type FakeSupervisor = {
   /** 첫 메시지. 없으면 이 판의 인사다. */
   hello?: string;
@@ -25,14 +38,21 @@ export type FakeSupervisor = {
   };
   /** 시작 요청을 다 읽은 뒤 쓰는 답. `PID`는 대표(없으면 이 프로그램)의 번호로 바뀐다. */
   answers: readonly string[];
-  /** 끄기 요청에 쓰는 답과 그 뒤의 끝. 없으면 답을 쓴 뒤 통로를 닫고 끝난다. */
-  stop?: {
-    replies: readonly [string, ...string[]];
-    exitCode: number;
-    lingerMs: number;
-  };
+  ending: FakeEnding;
   /** SIGTERM을 받으면 남길 파일. */
   termLog?: string;
+};
+
+/** 같은 약속 판이지만 첫 메시지에 시작 시각과 부팅의 칸이 없는 실행기. */
+export const unnamedStart: FakeSupervisor = {
+  hello: `babojubot-supervisor ${supervisorProtocol}`,
+  answers: [],
+  ending: {
+    kind: "when-stopped",
+    replies: ["ended"],
+    exitCode: 0,
+    lingerMs: 0,
+  },
 };
 
 /** 아는 요청 밖의 메시지를 받았다: 시험은 이 끝을 약속 위반으로 본다. */
@@ -93,7 +113,7 @@ function run(config: FakeSupervisor) {
     }
     const pid = String(leader?.pid ?? process.pid);
     for (const answer of config.answers) say(answer.replaceAll("PID", pid));
-    if (!config.stop)
+    if (config.ending.kind === "after-answering")
       control.end((error?: Error | null) => {
         if (error) throw error;
         process.exit(0);
@@ -113,13 +133,18 @@ function run(config: FakeSupervisor) {
     const grace = message.startsWith("stop ")
       ? message.slice("stop ".length)
       : undefined;
-    const { stop } = config;
-    if (grace === undefined || !isWholeNumber(grace) || !stop) return broke();
+    const { ending } = config;
+    if (
+      grace === undefined ||
+      !isWholeNumber(grace) ||
+      ending.kind !== "when-stopped"
+    )
+      return broke();
     phase = "stopping";
-    const [last, ...before] = stop.replies.toReversed();
+    const [last, ...before] = ending.replies.toReversed();
     for (const reply of before.toReversed()) say(reply);
     say(last!, () =>
-      setTimeout(() => process.exit(stop.exitCode), stop.lingerMs)
+      setTimeout(() => process.exit(ending.exitCode), ending.lingerMs)
     );
   };
   const take = (message: string) => {

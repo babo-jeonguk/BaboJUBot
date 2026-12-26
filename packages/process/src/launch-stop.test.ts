@@ -161,7 +161,7 @@ const stubbornSupervisor =
   (command: readonly string[]): FakeSupervisor => ({
     leader: { command, stdout: "ignore", detached: true, reportsExit: false },
     answers: ["ok PID"],
-    stop: { replies, exitCode, lingerMs },
+    ending: { kind: "when-stopped", replies, exitCode, lingerMs },
     ...(termLog === undefined ? {} : { termLog }),
   });
 
@@ -169,7 +169,12 @@ const stubbornSupervisor =
 const leakySupervisor = (command: readonly string[]): FakeSupervisor => ({
   leader: { command, stdout: "inherit", detached: false, reportsExit: true },
   answers: ["ok PID"],
-  stop: { replies: ["ended"], exitCode: 0, lingerMs: 0 },
+  ending: {
+    kind: "when-stopped",
+    replies: ["ended"],
+    exitCode: 0,
+    lingerMs: 0,
+  },
 });
 
 /** `stubbornSupervisor`의 기본 답이 서버에 남기는 실패. */
@@ -473,7 +478,7 @@ describe(
             reportsExit: true,
           },
           answers: ["ok PID"],
-          stop: { replies, exitCode: 1, lingerMs: 0 },
+          ending: { kind: "when-stopped", replies, exitCode: 1, lingerMs: 0 },
         }),
         replaced: [],
       };
@@ -750,11 +755,24 @@ describe(
   needs("posix-tree-cleanup"),
   () => {
     it.each([
-      { shape: "ended without a word", answers: [] },
-      { shape: "broke the protocol", answers: ["launched"] },
-    ])(
+      {
+        shape: "ended without a word",
+        answers: [],
+        ending: { kind: "after-answering" },
+      },
+      {
+        shape: "broke the protocol",
+        answers: ["launched"],
+        ending: {
+          kind: "when-stopped",
+          replies: ["ended"],
+          exitCode: 0,
+          lingerMs: 0,
+        },
+      },
+    ] as const)(
       "does not take the program as ended when it $shape",
-      async ({ answers }) => {
+      async ({ answers, ending }) => {
         const program = await holder("unreported-leader");
         const tree = launchFaulted(
           {
@@ -766,6 +784,7 @@ describe(
                 reportsExit: false,
               },
               answers,
+              ending,
             }),
             replaced: [],
           },

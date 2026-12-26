@@ -4,7 +4,10 @@ import { chmod, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { FakeSupervisor } from "./fake-supervisor-support.ts";
+import {
+  unnamedStart,
+  type FakeSupervisor,
+} from "./fake-supervisor-support.ts";
 import { launchTree, prepareSupervisor, runTree } from "./launch.ts";
 import { supervisorBuild } from "./supervisor.ts";
 import {
@@ -610,7 +613,12 @@ describe("launchTree without a supervisor", () => {
     async () => {
       const file = await answeringSupervisor("mimic-supervisor", {
         answers: ["exit 7"],
-        stop: { replies: ["ended"], exitCode: 0, lingerMs: 0 },
+        ending: {
+          kind: "when-stopped",
+          replies: ["ended"],
+          exitCode: 0,
+          lingerMs: 0,
+        },
       });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(
@@ -658,7 +666,12 @@ describe("launchTree without a supervisor", () => {
     async () => {
       const file = await answeringSupervisor("endless-supervisor", {
         answers: ["ok PID"],
-        stop: { replies: ["ended"], exitCode: 0, lingerMs: 0 },
+        ending: {
+          kind: "when-stopped",
+          replies: ["ended"],
+          exitCode: 0,
+          lingerMs: 0,
+        },
       });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(
@@ -769,10 +782,7 @@ describe("launchTree without a supervisor", () => {
     "refuses a supervisor of this protocol whose first message does not name its start and boot",
     needs("posix-shell"),
     async () => {
-      const old = await answeringSupervisor("old-supervisor", {
-        hello: `babojubot-supervisor ${supervisorProtocol}`,
-        answers: [],
-      });
+      const old = await answeringSupervisor("old-supervisor", unnamedStart);
       const [prepared, launched] = separately(
         `import { launchTree, prepareSupervisor } from ${launchModule};
          console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(old)} })));
@@ -782,7 +792,7 @@ describe("launchTree without a supervisor", () => {
         code: "PROTOCOL_BROKEN",
         protocol: {
           code: "UNKNOWN_MESSAGE",
-          message: `babojubot-supervisor ${supervisorProtocol}`,
+          message: unnamedStart.hello!,
         },
       });
       expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
@@ -823,7 +833,8 @@ describe("launchTree without a supervisor", () => {
     async () => {
       const file = await answeringSupervisor("refused-signal-supervisor", {
         answers: ["ok PID", "exit 7"],
-        stop: {
+        ending: {
+          kind: "when-stopped",
           replies: [
             "ended SIGNAL_REFUSED,LOOK_FAILED: the program could not be signalled; the processes could not be listed",
           ],
@@ -855,7 +866,8 @@ describe("launchTree without a supervisor", () => {
     async () => {
       const file = await answeringSupervisor("unchecked-supervisor", {
         answers: ["ok PID", "exit 7"],
-        stop: {
+        ending: {
+          kind: "when-stopped",
           replies: ["left UNCHECKED 1: 1 could not be checked"],
           exitCode: 1,
           lingerMs: 0,
@@ -872,6 +884,7 @@ describe("launchTree without a supervisor", () => {
     async () => {
       const file = await answeringSupervisor("wordless-supervisor", {
         answers: [],
+        ending: { kind: "after-answering" },
       });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(
@@ -981,15 +994,15 @@ describe("launchTree without a supervisor", () => {
     async ({ answers, stopReply, stopExit, problem }) => {
       const file = await answeringSupervisor(unique("answering-supervisor"), {
         answers,
-        ...(stopReply === undefined
-          ? {}
-          : {
-              stop: {
+        ending:
+          stopReply === undefined
+            ? { kind: "after-answering" }
+            : {
+                kind: "when-stopped",
                 replies: [stopReply],
                 exitCode: stopExit ?? 0,
                 lingerMs: 0,
               },
-            }),
       });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
