@@ -413,35 +413,30 @@ async function judgeRun({
     return { kind: "unconfirmed", lease, cause };
   }
 }
-/** 이 서버의 실행이 남긴 것. `home`은 그 실행을 기록한 연결 폴더다. */
+/** 이 서버가 `home`(연결 폴더)에 기록한 실행. `restEnded`는 트리 말고도 실행이 기록을 지우기 전에 볼 것을 지금까지 모두 보았는지 답한다. */
+export type RecordedRun = { home: string; restEnded: () => boolean };
+/** 이 서버의 실행이 남긴 것. 트리가 끝났어도 나머지를 다 보지 못한 실행의 기록과 폴더는 다음 시작에 맡긴다. */
 export const leftRunSubject = (
   run: LeftRun,
   programs: ProgramsLeft | undefined,
-  home?: string
+  recorded?: RecordedRun
 ): CleanupSubject => ({
   ...programsSubject(run.lease, programs),
-  recheck: thenCollect(
-    async () => {
-      const verdict = await judgeRun(run);
-      if (verdict.kind === "unconfirmed")
-        return stillLeft(verdict.cause, (now) =>
-          leftRunSubject(run, now, home)
-        );
-      return {
-        kind: "resolved",
-        found:
-          home === undefined
-            ? []
-            : closeOwnRecord(
-                run.lease,
-                recordFile(recordFolder(home), run.lease)
-              ),
-      };
-    },
-    async () => {
-      if (home !== undefined) await collectFolders(home, "unchecked");
-    }
-  ),
+  recheck: async () => {
+    const verdict = await judgeRun(run);
+    if (verdict.kind === "unconfirmed")
+      return stillLeft(verdict.cause, (now) =>
+        leftRunSubject(run, now, recorded)
+      );
+    if (!recorded?.restEnded()) return { kind: "resolved" };
+    const { home } = recorded;
+    const found = closeOwnRecord(
+      run.lease,
+      recordFile(recordFolder(home), run.lease)
+    );
+    await collectFolders(home, "unchecked");
+    return { kind: "resolved", found };
+  },
 });
 /** 지난 실행의 기록이 가리키는 것. 다시 확인은 그 기록을 처음부터 판정한다. */
 const recordedRunSubject = (

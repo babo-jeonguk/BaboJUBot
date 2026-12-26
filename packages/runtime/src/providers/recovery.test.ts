@@ -11,6 +11,7 @@ import {
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { cleanupList } from "./cleanup-list.ts";
 import { acceptLeftRun } from "./left-runs.ts";
+import { makeFolder } from "./owned-folder.ts";
 import {
   runsLeft,
   runRecord,
@@ -39,6 +40,7 @@ import {
   lifelineHolder,
 } from "@babojubot/process/test-cleanup";
 import {
+  entryState,
   lineMatching,
   loggedDiagnostics,
   OutputLines,
@@ -954,6 +956,9 @@ describe("what recovery could not settle", () => {
       stop: () => Promise.reject(failure),
     }))!;
 
+  /** 트리 말고는 모두 끝난 실행. */
+  const recorded = (home: string) => ({ home, restEnded: () => true });
+
   it("is one notice for a run this server left, and only that run's record goes with it", async () => {
     quietWarnings();
     const { root, directory } = await records();
@@ -970,8 +975,8 @@ describe("what recovery could not settle", () => {
     }));
     for (const run of runs) {
       runRecord(home, []).save(run);
-      acceptLeftRun(await leftRun(run, leaves(run.pid)), home);
-      acceptLeftRun(await leftRun(run, leaves(run.pid)), home);
+      acceptLeftRun(await leftRun(run, leaves(run.pid)), recorded(home));
+      acceptLeftRun(await leftRun(run, leaves(run.pid)), recorded(home));
     }
     const mine = () =>
       cleanupList
@@ -989,6 +994,42 @@ describe("what recovery could not settle", () => {
     expect(mine()).toEqual([]);
     expect(askedLeases()).toEqual(runs.map((run) => run.lease));
     expect(await list(directory)).toEqual([`${reused.lease}.json`]);
+  });
+
+  // 실행은 출력·컨테이너·프레임까지 끝나야 기록을 지운다. 트리의 끝은 그 가운데 하나다.
+  it("keeps the record and the folder of a run this server left while the rest of its end was not seen", async () => {
+    const { root, directory } = await records();
+    const home = path.join(root, "providers/claude");
+    const folder = makeFolder({
+      home,
+      parent: root,
+      name: "attempt",
+      container: false,
+    });
+    const run = {
+      pid: await finishedPid(),
+      lease: crypto.randomUUID(),
+      start: testStart(),
+      boot: supervisorBoot(),
+    };
+    runRecord(home, [folder]).save(run);
+    folder.abandon();
+    const left = await leftRun(run, leaves(process.pid));
+    let restEnded = false;
+    acceptLeftRun(left, { home, restEnded: () => restEnded });
+    await recheck();
+    expect(programsNotice(process.pid)).toBeUndefined();
+    expect((await list(directory)).sort()).toEqual(
+      [`${run.lease}.json`, `${folder.record}.folder`].sort()
+    );
+    expect(entryState(folder.path)).toBe("present");
+
+    // 같은 실행이 나머지까지 끝난 뒤에는 기록과 폴더가 함께 없어진다.
+    restEnded = true;
+    acceptLeftRun(left, { home, restEnded: () => restEnded });
+    await recheck();
+    expect(await list(directory)).toEqual([]);
+    expect(entryState(folder.path)).toBe("absent");
   });
 
   it("is not told of when nothing is known to be this product's", async () => {
@@ -1022,7 +1063,7 @@ describe("what recovery could not settle", () => {
       if (startedHere)
         acceptLeftRun(
           await leftRun(run, fails.failure),
-          path.join(root, "providers/claude")
+          recorded(path.join(root, "providers/claude"))
         );
       else await recover(root);
       const told = programsNotice(process.pid)!;

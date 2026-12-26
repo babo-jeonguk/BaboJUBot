@@ -52,6 +52,8 @@ export function startProcess(options: {
   record?: RunPlace;
   maxLineLength?: number;
   onFrame: (frame: unknown) => Promise<void>;
+  /** 프레임 말고 이 실행에서 받은 것의 처리. 프로그램이 끝난 뒤 한 번 묻고, 그 끝을 프레임의 처리와 같은 상한 안에서 함께 기다린다. */
+  alsoHandling?: () => Promise<unknown> | undefined;
   container?: ContainerLaunch;
   clock?: Clock;
 }) {
@@ -295,9 +297,9 @@ export function startProcess(options: {
         let containerGone = !options.container;
         /** 처리가 남았으면 그 처리가 실행의 폴더를 아직 쓸 수 있다. */
         let framesHandled = false;
-        let handling: Promise<void> = Promise.resolve();
-        const unused = () =>
-          stopped && outputClosed && containerGone && framesHandled;
+        let handling: Promise<unknown> = Promise.resolve();
+        const restEnded = () => outputClosed && containerGone && framesHandled;
+        const unused = () => stopped && restEnded();
         const failures = await attemptEach([
           // 중계 권한과 열린 연결을 먼저 회수한다. Docker가 컨테이너를 늦게 지우거나 못 지워도 그 사이 바깥·조직 도구에 닿지 못한다.
           reported(
@@ -327,7 +329,10 @@ export function startProcess(options: {
                 const left = await unconfirmedEnd(tree);
                 if (left) {
                   leftOutside = onlyOutsideLeft(left.failure);
-                  acceptLeftRun(left, options.record?.home);
+                  acceptLeftRun(
+                    left,
+                    options.record && { home: options.record.home, restEnded }
+                  );
                   throw left.failure;
                 }
               } catch (error) {
@@ -372,7 +377,11 @@ export function startProcess(options: {
           () => {
             deliverRest();
             finished = true;
-            handling = withinOn(clock, queue, frameHandlingLimitMs, () => {
+            const frames = Promise.all([
+              queue,
+              settled(Promise.resolve(options.alsoHandling?.())),
+            ]);
+            handling = withinOn(clock, frames, frameHandlingLimitMs, () => {
               framesLeft = true;
               return new RuntimeFailure(
                 "FRAMES_NOT_HANDLED",
@@ -382,7 +391,7 @@ export function startProcess(options: {
             // 대기하던 요청은 정리의 끝(`done`)보다 먼저 끝난다.
             void settled(handling).then(reportExit);
             // 컨테이너 지우기 전에 증거를 여기서 정한다.
-            finishing.resolve({ stopped, outputClosed, frames: queue });
+            finishing.resolve({ stopped, outputClosed, frames });
           },
           // docker 프로그램이 끝나도 컨테이너는 남을 수 있으므로 지우고 없어졌는지 확인한다. 만드는 명령의 닫힘을 확인하지 못했으면
           // 지우지 않는다. 어느 쪽이든 실패의 code(`ContainerLeaseFailure`)가 까닭을 가른다.
@@ -438,9 +447,7 @@ export function startProcess(options: {
           signal,
           broken,
           ended: unused(),
-          ...(leftOutside && outputClosed && containerGone && framesHandled
-            ? { leftOutside: true as const }
-            : {}),
+          ...(leftOutside && restEnded() ? { leftOutside: true as const } : {}),
           causes,
           ...(startProblem !== undefined && { startProblem }),
           stderr,

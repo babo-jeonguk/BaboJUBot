@@ -5,9 +5,13 @@ import {
 import { readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { reportAfter, TreeStopFailure, type Clock } from "@babojubot/process";
+import { callArming } from "@babojubot/process/call-arming";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
+import { cleanupList } from "./cleanup-list.ts";
 import { outputCloseLimitMs, runEndMs } from "./process.ts";
+import { recoveryMs } from "./recovery.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -23,6 +27,8 @@ declare module "@babojubot/process/test-support" {
     PROCESS_RECORD_DONE: Record<string, never>;
     /** The run began to wait for its output to close. */
     PROCESS_RECORD_OUTPUT_WAIT: Record<string, never>;
+    /** What the run left was checked again. */
+    PROCESS_RECORD_RECHECK: Record<string, never>;
   }
 }
 
@@ -30,18 +36,34 @@ declare module "@babojubot/process/test-support" {
 // 끄기의 실패는 공용 실행 경계 대역(`owningLaunchTree`)이 제품에 실제로 끈 뒤 실패로 답하는 끄기를 돌려줘 만든다.
 // 실행기의 답이 끄기의 실패가 되는 길은 @babojubot/process의 launch-stop.test.ts가 본다.
 
-/** 트리를 끈 뒤에도 출력이 닫히지 않게 한다. */
-const output = vi.hoisted(() => ({ heldOpen: false }));
+type Fault = {
+  /** 트리를 끈 뒤에도 출력이 닫히지 않는다. */
+  outputHeldOpen?: boolean;
+  /** 실제로 끈 뒤 이 실패로 답한다. */
+  stopFails?: TreeStopFailure;
+};
+const faults = callArming<Fault>();
 vi.mock("@babojubot/process", async (original) => {
   const owning = (await import("./test-folders.ts")).owningLaunchTree(
     await original<typeof import("@babojubot/process")>()
   );
   const launchTree = ((...args: Parameters<typeof owning.launchTree>) => {
     const tree = owning.launchTree(...args);
-    if (!output.heldOpen) return tree;
+    const fault = faults.current();
+    if (!fault) return tree;
+    const { outputHeldOpen, stopFails } = fault;
     // 실제 프로그램으로는 만들 수 없다: 트리 밖에서 출력을 쥔 프로그램은 끄기의 실패로도 보인다.
-    tree.stdout?.resume();
-    return { ...tree, stdout: new PassThrough() };
+    if (outputHeldOpen) tree.stdout?.resume();
+    return {
+      ...tree,
+      ...(outputHeldOpen && { stdout: new PassThrough() }),
+      ...(stopFails && {
+        stop: async () => {
+          await tree.stop();
+          throw stopFails;
+        },
+      }),
+    };
   }) as typeof owning.launchTree;
   return { ...owning, launchTree };
 });
@@ -112,6 +134,26 @@ it("reports the run as broken but keeps the record when it could not be stopped"
   ]);
 });
 
+const brokenRun = (home: string, fault: Fault, clock?: Clock) =>
+  faults.run(
+    fault,
+    () =>
+      providers.ownBrokenRun(
+        () =>
+          startProcess({
+            record: { home, folders: [] },
+            command: [process.execPath, "-e", ""],
+            args: [],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH },
+            onFrame: async () => {},
+            clock,
+          }),
+        runEndMs
+      ),
+    folders
+  );
+
 it("keeps the record of a run whose output did not close, though its tree was stopped", async () => {
   const error = ownedSpy(folders, () =>
     vi.spyOn(console, "error")
@@ -121,23 +163,7 @@ it("keeps the record of a run whose output did not close, though its tree was st
     "PROCESS_RECORD_FOLDER"
   );
   const clock = manualClock();
-  folders.restore(() => {
-    output.heldOpen = false;
-  }, "the output double's reset");
-  output.heldOpen = true;
-  const attempt = providers.ownBrokenRun(
-    () =>
-      startProcess({
-        record: { home: stateDir, folders: [] },
-        command: [process.execPath, "-e", ""],
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH },
-        onFrame: async () => {},
-        clock,
-      }),
-    runEndMs
-  );
+  const attempt = brokenRun(stateDir, { outputHeldOpen: true }, clock);
   await folders.step("PROCESS_RECORD_OUTPUT_WAIT", () =>
     clock.whenScheduled(outputCloseLimitMs)
   );
@@ -161,6 +187,59 @@ it("keeps the record of a run whose output did not close, though its tree was st
     { event: "provider.output-close-failed", cause: "output_not_closed" },
   ]);
 });
+
+// 끄기가 실패로 답했지만 트리는 끝나 있어, 다시 확인은 그 끝을 확인한다.
+it.each([
+  ["removes", "ended with it", false, 0],
+  ["keeps", "did not close", true, 1],
+] as const)(
+  "%s the record at a recheck that finds the tree ended when the output %s",
+  async (_does, _what, outputHeldOpen, left) => {
+    ownedSpy(folders, () => vi.spyOn(console, "error")).mockImplementation(
+      () => {}
+    );
+    const home = await folders.within(
+      folders.make("babojubot-record-"),
+      "PROCESS_RECORD_FOLDER"
+    );
+    const clock = manualClock();
+    const listed = { place: "group" as const, pid: process.pid };
+    const attempt = brokenRun(
+      home,
+      {
+        outputHeldOpen,
+        stopFails: new TreeStopFailure("TREE_LEFT", "a program did not end", {
+          leftReason: "TREE_NOT_ENDED",
+          programs: { group: 1, outside: 0, listed: [listed] },
+          unchecked: 0,
+        }),
+      },
+      clock
+    );
+    if (outputHeldOpen) {
+      await folders.step("PROCESS_RECORD_OUTPUT_WAIT", () =>
+        clock.whenScheduled(outputCloseLimitMs)
+      );
+      clock.advance(outputCloseLimitMs);
+    }
+    await folders.wait(
+      folders.observe(attempt.done, "the run did not finish"),
+      "PROCESS_RECORD_DONE"
+    );
+    const told = () =>
+      cleanupList.notices().filter(({ kind }) => kind === "programs");
+    expect(told()).toHaveLength(1);
+    await folders.step("PROCESS_RECORD_RECHECK", () => cleanupList.recheck(), {
+      cap: reportAfter(recoveryMs),
+    });
+    expect(told()).toEqual([]);
+    expect(
+      await folders.step("PROCESS_RECORD_READ", () =>
+        readdir(path.join(home, "processes"))
+      )
+    ).toHaveLength(left);
+  }
+);
 
 it("does not start the program when its record cannot be saved", async () => {
   const error = ownedSpy(folders, () =>

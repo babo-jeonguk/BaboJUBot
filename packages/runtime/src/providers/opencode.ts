@@ -21,7 +21,6 @@ import {
   orIfMissing,
   orIfProbeFailed,
   orIfUnreadable,
-  settled,
   subtractUsage,
   usageAmount,
 } from "@babojubot/contracts";
@@ -849,6 +848,7 @@ export function createOpenCodeProvider(options: {
     let timer: unknown;
     let listening = false;
     let cleaned = false;
+    let feed: EventFeed | undefined;
     const abort = () => {
       if (interrupt) interrupt();
       else lifetime.abort();
@@ -861,6 +861,7 @@ export function createOpenCodeProvider(options: {
       lifetime.abort();
       // 맡긴 서버를 끝내고 그 끝을 확인한 뒤에만 폴더를 지운다(`attemptFolder`의 `remove`).
       await attempt.remove();
+      feed?.letGo();
       if (listening) signal.removeEventListener("abort", abort);
     };
     const close = cleanup;
@@ -894,6 +895,8 @@ export function createOpenCodeProvider(options: {
             OPENCODE_SERVER_PASSWORD: password,
           },
           ...(container ? { container } : {}),
+          // 이벤트의 처리도 실행이 받은 것이라, 끝나기 전에는 서버를 다 쓴 것이 아니다.
+          alsoHandling: () => feed?.done,
           onFrame: async (raw) => {
             const url = record(raw).url;
             if (typeof url === "string") {
@@ -1083,7 +1086,7 @@ export function createOpenCodeProvider(options: {
             throw new UnreadableAnswer(`${options.method ?? "GET"} ${route}`);
           return value;
         });
-      /** 머리를 받을 때까지만 요청 상한에 묶인다. 흐름은 서버의 끝(lifetime)에 묶여 `closeThenDrain`이 서버를 닫으면 끝난다. */
+      /** 머리를 받을 때까지만 요청 상한에 묶인다. 흐름은 서버의 끝(lifetime)에 묶여 `close`가 서버를 닫으면 끝난다. */
       const openFeed = () =>
         exchange("/api/event", {}, async ({ body }) => {
           if (!body) throw new UnreadableAnswer("the event stream");
@@ -1146,7 +1149,6 @@ export function createOpenCodeProvider(options: {
               : new CatalogNotSettled("models")
         );
       };
-      let feed: EventFeed | undefined;
       const withFeed = async <T>(use: (events: EventFeed) => Promise<T>) => {
         const events = (feed ??= await openFeed());
         try {
@@ -1158,11 +1160,6 @@ export function createOpenCodeProvider(options: {
       return {
         request,
         close,
-        /** 이벤트 흐름은 서버가 닫혀야 끝나므로 닫기가 실패하면 기다리지 않는다. */
-        closeThenDrain: async () => {
-          await close();
-          if (feed) await settled(feed.done);
-        },
         setInterrupt: (callback: () => void) => {
           interrupt = callback;
         },
@@ -1215,7 +1212,7 @@ export function createOpenCodeProvider(options: {
     try {
       return await service.list();
     } finally {
-      await service.closeThenDrain();
+      await service.close();
     }
   };
   /** 실행 중인 서버는 넣은 로그인을 바로 쓴다(2.2.5 확인). */
@@ -1667,7 +1664,7 @@ export function createOpenCodeProvider(options: {
       grant?.revoke();
       active.delete(input.identity.runId);
       try {
-        await service?.closeThenDrain();
+        await service?.close();
       } finally {
         // 컨테이너를 지운 뒤에야 이 격리 실행을 센 것에서 뺀다.
         if (counted) {

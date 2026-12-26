@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -1432,6 +1432,70 @@ describe("cancelling a run", () => {
       { event: "opencode.interrupt-failed", cause: "HTTP_500" },
     ]);
   });
+});
+
+it("ends without the event that is never handled, and keeps the run's folder and record for the next start", async () => {
+  const spied = (["warn", "error"] as const).map((level) =>
+    ownedSpy(folders, () => vi.spyOn(console, level)).mockImplementation(
+      () => {}
+    )
+  );
+  const root = await folders.within(
+    folders.make("opencode-stuck-"),
+    "OPENCODE_FOLDER"
+  );
+  const input = request();
+  input.wakeReasons = saying("실행 유지 연습")(
+    input.access,
+    input.identity
+  ).wakeReasons;
+  const began = folders.signal();
+  const stuck = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  const running = createOpenCodeProvider({
+    dataDir: root,
+    command: [
+      process.execPath,
+      path.resolve("test-fixtures/opencode-simulator.mjs"),
+    ],
+  }).adapter.execute(input, {
+    signal: controller.signal,
+    emit: async () => {
+      began.fire();
+      await stuck.promise;
+    },
+  });
+  folders.own(async () => stuck.resolve(), "the stuck event");
+  await folders.wait(began.arrived, "OPENCODE_RUN_BEGAN", { unless: running });
+  controller.abort();
+  expect(await folders.within(running, "PROVIDER_EXECUTE")).toMatchObject({
+    stopReason: "cancelled",
+  });
+  const records = await folders.step("OPENCODE_FIXTURE_READ", () =>
+    readdir(path.join(root, "providers", "opencode", "processes"))
+  );
+  const runs = records.filter((name) => name.endsWith(".json"));
+  expect(runs).toHaveLength(1);
+  const { folders: used } = JSON.parse(
+    await folders.step("OPENCODE_FIXTURE_READ", () =>
+      readFile(
+        path.join(root, "providers", "opencode", "processes", runs[0]!),
+        "utf8"
+      )
+    )
+  ) as { folders: string[] };
+  expect(records.filter((name) => name.endsWith(".folder"))).toEqual(
+    used.map((record) => `${record}.folder`)
+  );
+  expect(used).toHaveLength(1);
+  expect(
+    loggedDiagnostics(spied.flatMap((spy) => spy.mock.calls)).map(
+      ({ event, cause }) => ({ event, cause })
+    )
+  ).toEqual([
+    { event: "provider.attempt-folder-retained", cause: undefined },
+    { event: "provider.frames-unhandled", cause: "FRAMES_NOT_HANDLED" },
+  ]);
 });
 
 // 시뮬레이터는 경로마다 이 연결이 쓰는 메서드만 받고 다른 메서드는 405로 거절한다.

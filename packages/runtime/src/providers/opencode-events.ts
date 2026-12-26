@@ -119,6 +119,10 @@ export class EventFeed {
     this.#handle = handle;
     return this.done;
   }
+  /** 그 뒤의 이벤트는 넘기지 않는다. 이미 넘긴 것의 처리는 `done`이 기다린다. */
+  letGo() {
+    this.#handle = undefined;
+  }
   async #read(body: ReadableStream<Uint8Array>, askAgain: AskAgain) {
     for await (const event of eventsOf(body)) {
       if (catalogEvents.has(event.type)) askAgain.now();
