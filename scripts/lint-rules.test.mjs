@@ -3282,8 +3282,8 @@ const jsPromisePlaces = [
   "scripts/gh-post.test.mjs",
   "scripts/live/processes.test.mjs",
   "apps/server/test/chaos-harness.test.mjs",
-  "apps/web/e2e/support/misbehaving-server.mjs",
 ];
+const jsFakePlace = "apps/web/e2e/support/misbehaving-server.mjs";
 const jsPromiseHead = `import assert from "node:assert/strict";\nimport { describe, test } from "node:test";\nasync function work() {}\n`;
 
 const markRules = ["tests/no-unmarked-later-await"];
@@ -3445,7 +3445,7 @@ test("JS tests may not leave a promise unawaited either, while node:test's own t
     ],
   ];
   for (const [code, id] of found)
-    for (const place of jsPromisePlaces) {
+    for (const place of [...jsPromisePlaces, jsFakePlace]) {
       await reportedAs(
         jsPromiseHead + code,
         place,
@@ -3454,7 +3454,13 @@ test("JS tests may not leave a promise unawaited either, while node:test's own t
         `${place}: ${code}`
       );
     }
-  const allowed = `await work();\nawait assert.rejects(work());\ntest("runs", async () => {\n  await work();\n});\ndescribe("group", () => {\n  test("inside", () => {});\n});\n`;
+  const awaited = `await work();\nawait assert.rejects(work());\n`;
+  assert.deepEqual(
+    await lint(jsPromiseHead + awaited, jsFakePlace, promiseRules),
+    [],
+    jsFakePlace
+  );
+  const allowed = `${awaited}test("runs", async () => {\n  await work();\n});\ndescribe("group", () => {\n  test("inside", () => {});\n});\n`;
   for (const place of jsPromisePlaces)
     assert.deepEqual(
       await lint(jsPromiseHead + allowed, place, promiseRules),

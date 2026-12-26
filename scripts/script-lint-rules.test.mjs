@@ -87,11 +87,6 @@ test("development scripts and fake programs get the product rules", async () => 
     for (const [rule, { messageId, reported, kept }] of Object.entries(
       scriptRules
     )) {
-      if (
-        fakePlaces.includes(place) &&
-        rule === "@typescript-eslint/no-misused-promises"
-      )
-        continue;
       assert.deepEqual(
         await idsOf(reported, place, [rule]),
         [diagnostic(rule, messageId)],

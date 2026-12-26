@@ -67,8 +67,6 @@ const scriptFiles = [
   `.agents/scripts/*.${codeFormats}`,
   `.agents/skills/*/scripts/*.${codeFormats}`,
 ];
-// 타입 정보는 디스크에 있는 파일에만 생긴다. lint 시험이 lintText로 넣는 없는 경로는 타입 정보 없는 규칙만 받는다.
-const scriptsOnDisk = globSync(scriptFiles, { cwd: import.meta.dirname });
 const scriptIgnores = [...testFiles, ...fakePrograms];
 // 가짜 프로그램은 시험이 아니라 프로그램이라 스크립트의 규칙을 받는다.
 const programFiles = [
@@ -76,6 +74,7 @@ const programFiles = [
   ...fakePrograms,
   ...fakeProgramsAmongTests,
 ];
+// 타입 정보는 디스크에 있는 파일에만 생긴다. lint 시험이 lintText로 넣는 없는 경로는 타입 정보 없는 규칙만 받는다.
 const programsOnDisk = globSync(programFiles, {
   cwd: import.meta.dirname,
   exclude: (entry) => /(^|[\\/])node_modules$/.test(entry),
@@ -801,14 +800,9 @@ export default defineConfig([
       "product/no-ignored-error": "error",
       "product/no-io-in-unreadable": "error",
       "product/no-silent-exit-status": "error",
+      "product/no-bare-error": "error",
       eqeqeq: ["error", "always", { null: "ignore" }],
     },
-  },
-  {
-    files: scriptFiles,
-    ignores: scriptIgnores,
-    plugins: { product: productRules },
-    rules: { "product/no-bare-error": "error" },
   },
   {
     files: programsOnDisk,
@@ -825,17 +819,13 @@ export default defineConfig([
         "error",
         { ignoreVoid: false },
       ],
+      "@typescript-eslint/no-misused-promises": "error",
       "@typescript-eslint/no-deprecated": "error",
       "product/named-failure": "error",
     },
   },
   {
-    files: scriptsOnDisk,
-    ignores: scriptIgnores,
-    rules: { "@typescript-eslint/no-misused-promises": "error" },
-  },
-  {
-    // 종료 코드를 남겨 두고 저절로 끝나기를 기다리면 아직 열린 것이 가짜를 붙잡는다. 가짜의 끝은 process.exit 하나다.
+    // 종료 코드를 남겨 두고 저절로 끝나기를 기다리면 아직 열린 것이 가짜를 붙잡는다. 가짜의 끝은 process.exit(그 앞의 `endActed`) 하나다.
     files: programsOnDisk.filter((file) =>
       [...fakePrograms, ...fakeProgramsAmongTests].some((pattern) =>
         path.matchesGlob(file, pattern)

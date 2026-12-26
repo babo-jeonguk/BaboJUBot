@@ -192,9 +192,6 @@ const notForFakes = {
     "a fake that launches a child does so as its job, and no owner lives in it",
   "product/package-import-scope":
     "a fake may use the test entries of the process package",
-  "product/no-bare-error": "how a fake reports its own breakage",
-  "@typescript-eslint/no-misused-promises":
-    "how a fake reports its own breakage",
 };
 
 test("every fake program gets the rules of the development scripts", async () => {
