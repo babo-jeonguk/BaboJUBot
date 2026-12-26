@@ -33,10 +33,6 @@ const osBehaviours = {
     what: "프로세스 그룹과 세션",
     missingOn: ["windows"],
   },
-  "process-field-command": {
-    what: "프로세스 하나의 칸을 답하는 ps",
-    missingOn: ["windows"],
-  },
   "posix-open-errors": {
     what: "위 칸의 링크 순환과 폴더 아님을 ELOOP·ENOTDIR로 알리는 열기",
     missingOn: ["windows"],

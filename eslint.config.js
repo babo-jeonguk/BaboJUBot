@@ -175,16 +175,8 @@ const startProcessCallers = [
 const processPackageOwners = [
   "supervised.ts", // 감독 실행기 아래의 트리: 실행 시도(launch.ts)와 준비의 시험 실행(supervisor.ts)이 같이 띄우고 끈다
   "bounded-command.ts", // 공용 실행 위에 놓을 수 없는 짧은 명령: 시한에 SIGKILL과 끝 보장
-  "ps.ts", // ps 한 칸 조회: "대상 없음" 계약(출력 없이 1)을 한곳에 둔다
 ].map((name) => `packages/process/src/${name}`);
-// 위 두 목록 밖에서는 공용 실행의 끄기가 맞지 않는 실행만 둔다.
-const launchOwners = [
-  ...processOwners,
-  ...processPackageOwners,
-  // 내장 Postgres는 pg_ctl이 띄운 데몬이 pg_ctl보다 오래 살아야 한다. 공용 실행의 끄기는 그 데몬까지 끄므로 맞지 않는다.
-  // 데몬의 끄기는 pg_ctl stop과 잠금 파일·생성 신원 확인이 맡는다. pg_ctl의 기다림은 -t로 끝을 둔다.
-  "packages/db/src/embedded.ts",
-];
+const launchOwners = [...processOwners, ...processPackageOwners];
 const runtimeLaunchMessage =
   "runtime의 프로그램 실행은 JSON-RPC 프로그램이면 providers/json-rpc-connection.ts의 openJsonRpcConnection(ACP는 acp-connection.ts)으로, 확인 명령이면 process.ts의 runProbe로 합니다. 다른 규약을 말하는 실행 시도만 start-process.ts의 startProcess를 쓰고, 그 파일은 eslint.config.js의 startProcessCallers에 이유와 함께 올립니다. 호출자는 providerEnvironment로 격리 실행의 환경을 만들고, 이 함수들이 공용 실행(@babojubot/process의 launchTree·runTree)으로 띄워 입력·시작 오류와 종료를 처리하고 트리 전체를 끈 것을 확인합니다. 전용 실행이 꼭 필요하면 eslint.config.js의 processOwners에 이유와 함께 올립니다.";
 const processPackageLaunchMessage =
@@ -1082,6 +1074,12 @@ export default defineConfig([
     files: [...productFiles, ...programFiles, ...testFiles],
     plugins: { product: productRules },
     rules: { "product/no-number-signal": "error" },
+  },
+  {
+    files: productFiles,
+    ignores: testFiles,
+    plugins: { product: productRules },
+    rules: { "product/no-pg-ctl-run": "error" },
   },
   launchBoundary(
     [`packages/runtime/src/**/*.${codeFormats}`],

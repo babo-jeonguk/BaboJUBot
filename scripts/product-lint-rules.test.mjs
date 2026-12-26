@@ -190,7 +190,6 @@ test("launch-boundary checks the launch messages the config exports, only at the
   for (const place of [
     "packages/process/src/supervised.ts",
     "packages/process/src/bounded-command.ts",
-    "packages/process/src/ps.ts",
     "packages/runtime/src/providers/process.test.ts",
     ...testPlaces,
   ])

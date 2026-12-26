@@ -218,7 +218,6 @@ test("every restricted syntax entry has its own message and is what the config a
     ...[
       "packages/process/src/supervised.ts",
       "packages/process/src/bounded-command.ts",
-      "packages/process/src/ps.ts",
     ].map(placeWith([])),
     ...[
       "packages/db/src/embedded.ts",

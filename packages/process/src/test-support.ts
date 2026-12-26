@@ -50,7 +50,6 @@ export {
   type FailureKind,
 } from "./failure-match.ts";
 
-export { nextStartSecond } from "./process-end-support.ts";
 export {
   lineMatching,
   OutputLines,

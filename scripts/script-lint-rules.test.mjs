@@ -329,7 +329,6 @@ test("long-running children are launched only through the shared launch", async 
     "packages/process/src/supervised.ts",
     "packages/process/src/bounded-command.ts",
     "packages/runtime/src/providers/container.ts",
-    "packages/db/src/embedded.ts",
     ...chainTestPlaces,
     ...fakePlaces,
   ])
@@ -689,11 +688,49 @@ const boundedCommands = [
   `import { execFile } from "node:child_process";\nvoid execFile;\nexport function run(execFile) {\n  execFile("ps", [], () => {});\n}\n`,
 ];
 
+const pgCtlRule = ["product/no-pg-ctl-run"];
+/** 제품에서 `pg_ctl`이 문구가 아닌 곳에 쓰인 모양. */
+const pgCtlRuns = [
+  `const { pg_ctl: pgCtl } = await getBinaries();\nawait runCommand(pgCtl, ["stop"], { limitMs: 1 });\n`,
+  `const { pg_ctl } = await getBinaries();\nlaunchTree({ command: [pg_ctl], args: [] });\n`,
+  `await runCommand((await getBinaries()).pg_ctl, ["status"], { limitMs: 1 });\n`,
+  `await runCommand((await getBinaries())["pg_ctl"], ["status"], { limitMs: 1 });\n`,
+  `const { pg_ctl: pgCtl } = await getBinaries();\nawait runCommand(\`\${pgCtl}\`, ["stop"], { limitMs: 1 });\n`,
+  `await runCommand("pg_ctl", ["stop"], { limitMs: 1 });\n`,
+  `await runCommand("/usr/lib/postgresql/bin/pg_ctl", ["stop"], { limitMs: 1 });\n`,
+];
+
+test("product code names pg_ctl only in the text it tells the user", async () => {
+  for (const code of pgCtlRuns) {
+    for (const place of [
+      "packages/db/src/embedded.ts",
+      "apps/server/src/main.ts",
+    ])
+      assert.deepEqual(
+        await idsOf(code, place, pgCtlRule),
+        [diagnostic("product/no-pg-ctl-run", "run")],
+        `${place}: ${code}`
+      );
+    assert.deepEqual(
+      await idsOf(code, "packages/db/src/testing.ts", pgCtlRule),
+      [],
+      code
+    );
+  }
+  assert.deepEqual(
+    await idsOf(
+      `const { postgres, pg_ctl: pgCtl } = await getBinaries();\nexport const manual = \`Stop it with: "\${pgCtl}" stop\`;\nlaunchTree({ command: [postgres], args: [] });\n`,
+      "packages/db/src/embedded.ts",
+      pgCtlRule
+    ),
+    []
+  );
+});
+
 test("launch owners end short commands at their time limit", async () => {
   for (const place of [
     "packages/process/src/supervised.ts",
     "packages/runtime/src/providers/recovery.ts",
-    "packages/db/src/embedded.ts",
   ]) {
     for (const [shape, code] of Object.entries(softCommands))
       assert.deepEqual(
@@ -1510,7 +1547,7 @@ const gitListPlaces = [
   ".agents/scripts/run-worker.ts",
   "scripts/gh-post.test.mjs",
   ".agents/scripts/worker-permissions.test.ts",
-  "packages/process/src/ps.ts",
+  "packages/process/src/bounded-command.ts",
   "packages/runtime/test-fixtures/replay.mjs",
 ];
 const childProcess = `import { execFileSync, execSync, spawnSync } from "node:child_process";\n`;

@@ -98,18 +98,6 @@ const ended = async (command: string, args: string[]) =>
   told(await run(command, args));
 const node = (script: string) => ended(process.execPath, ["-e", script]);
 
-/** 물음의 글자를 모르는 ps(Windows에 깐 Git의 것)는 오류 출력에만 쓰고 1로 끝난다. 그것과 ps가 없는 것만 아는 없음이다. */
-async function psField(ask: typeof run): Promise<string> {
-  const pid = String(process.pid);
-  const asked = await ask("ps", ["-o", "pid=", "-p", pid]);
-  if (asked.end === noCommand) return noCommand;
-  if (asked.end === "exit 1" && asked.stdout === "" && asked.stderr !== "")
-    return "ps cannot tell";
-  return asked.end === "exit 0" && asked.stdout === pid
-    ? "ps answers"
-    : `ps: ${told(asked)}`;
-}
-
 /** 동작 하나를 실제로 해 본 것. OS의 이름은 보지 않는다. */
 type Witness = {
   /** 이 동작이 있을 때 보는 것. */
@@ -249,11 +237,6 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
       return line;
     },
   },
-  "process-field-command": {
-    has: "ps answers",
-    lacks: [noCommand, "ps cannot tell"],
-    seen: () => psField(run),
-  },
   "posix-open-errors": {
     has: "ENOTDIR, ELOOP",
     lacks: ["ENOENT"],
@@ -384,42 +367,6 @@ it("does not take a witness that saw something else for a missing behaviour", ()
     expect(() => present(seen, known)).toThrow(
       failureOf(BehaviourUnclear, { seen })
     );
-});
-
-describe("telling whether ps answers for one process", () => {
-  const { has, lacks } = witnesses["process-field-command"];
-  const said = (end: string, stdout = "", stderr = ""): Ended => ({
-    end,
-    stdout,
-    stderr,
-  });
-  const self = String(process.pid);
-  const judged = (ended: Ended) => psField(() => Promise.resolve(ended));
-
-  it.each([
-    ["is not there", said(noCommand)],
-    ["does not know the question", said("exit 1", "", "unknown option -- o")],
-  ])("takes a ps that %s for the behaviour missing", async (_what, ended) => {
-    expect(present(await judged(ended), { has, lacks })).toBe(false);
-  });
-
-  it("takes its answer for the behaviour", async () => {
-    expect(present(await judged(said("exit 0", self)), { has, lacks })).toBe(
-      true
-    );
-  });
-
-  it.each([
-    ["found nobody", said("exit 1")],
-    ["a signal ended", said("SIGKILL")],
-    ["named another process", said("exit 0", "1")],
-    ["wrote the number to stderr", said("exit 0", "", self)],
-  ])("does not answer from a ps that %s", async (_what, ended) => {
-    const seen = await judged(ended);
-    expect(() => present(seen, { has, lacks })).toThrow(
-      failureOf(BehaviourUnclear, { seen })
-    );
-  });
 });
 
 describe("judging a reported skip", () => {

@@ -54,7 +54,7 @@ Live implementation details are documented in [current-implementation.md](curren
 | `packages/db` | Drizzle schema and migrations. | Control Plane |
 | `packages/runtime` | Provider adapters (starting with fake), job runner adapters, channel adapters, Run transcript/state persistence, and `Server Restart` recovery. | Agent Runtime, Surface |
 | `packages/files` | Safe file/folder access for untrusted mutable locations: `openRegularFile` (rejects symlinks/FIFOs/swaps, classifies open errors), `inFolder` (step-by-step verified traversal in-server; directory handles on Linux), `enterFolder` (pins working directory in a separate process), `sameEntry` (file identity check), `publishFile` (atomic temp-file write + rename with failure cleanup), `removeConfirmed` (rename to private name, verify identity, restore on mismatch), and `pipeWriters` (whether any process holds the writing end of a named pipe; `openPipeReader` with `openedPipeWriters` still tells after the pipe is removed). Used by workspace identity markers, Artifact reads, runtime login files, per-organization product folders, Antigravity config cleanup, and the end of embedded Postgres. | Foundation (all modules) |
-| `packages/process` | Process spawn and teardown foundation: `launchTree` and `runTree` (paired spawn + tree `stop()`), `runCommand` and `readCommand` (bounded short commands: exit only, or an output that is an answer only once it closed), `psField` ("no target" contract for single-field `ps`), cross-OS per-run `Supervisor` (Rust, `packages/process/supervisor`), restart-recovery cleanup via Supervisor, `Clock`, and shared test-cleanup helpers. | Foundation (all modules) |
+| `packages/process` | Process spawn and teardown foundation: `launchTree` and `runTree` (paired spawn + tree `stop()`), `runCommand` and `readCommand` (bounded short commands: exit only, or an output that is an answer only once it closed), cross-OS per-run `Supervisor` (Rust, `packages/process/supervisor`), restart-recovery cleanup via Supervisor, `Clock`, and shared test-cleanup helpers. | Foundation (all modules) |
 | `harness/` | Role, Soul, Skill, `Research Flow Template`, and research philosophy assets. | Research Harness |
 
 Phase 1 Memory Port consists of a `core` interface and a minimal `db` implementation.
@@ -65,7 +65,7 @@ Phase 1 Memory Port consists of a `core` interface and a minimal `db` implementa
 - **Layer import scoping (`product/package-import-scope`):** Restricts which entry points each layer may import, evaluated by resolved target file. A package's own product code importing its entry file by package name or relative path follows the same allowlist, while relative imports of internal modules re-exported by the entry point remain allowed.
 - **Lightweight failure entry point:** `@babojubot/contracts/failure` exports only failure-classification helpers so lightweight spawned test scripts avoid loading Zod schemas.
 - **Diagnostic entry point:** `@babojubot/contracts/diagnostic` writes one line per diagnostic, `[group.event] fixed text {fields} (cause code)`. It depends only on `failure.ts`, so helper processes can load it too.
-- **DB entry points:** `@babojubot/db` (product code), `/testing` and `/test-cluster` (tests), and `/admin` (`withClient`, `agentSessions` for incident reproduction and live-model test scripts; for tools that wait on embedded Postgres, its stop/start limits such as `stopClusterMs` and `pgCtlStartMs`, and `awaitClusterEnd` and `openClusterEnd`, which tell whether all of its processes ended; the web E2E tests take only these two). Product code may import only `@babojubot/db`.
+- **DB entry points:** `@babojubot/db` (product code), `/testing` and `/test-cluster` (tests), and `/admin` (`withClient`, `agentSessions` for incident reproduction and live-model test scripts; for tools that wait on embedded Postgres, its stop/start limits such as `embeddedStopMs` and `startLimitMs`, and `awaitClusterEnd` and `openClusterEnd`, which tell whether all of its processes ended; the web E2E tests take only these two). Product code may import only `@babojubot/db`.
 - **Runtime entry points:** `@babojubot/runtime` (product code), `/testing` and `/runtime-contract` (tests), and `/docker-fixture` (the script that prepares the Docker test image). `@babojubot/db` never imports `@babojubot/runtime`, even in tests.
 
 ### Process and Files Dependency Direction
@@ -87,7 +87,7 @@ apps/server ──> @babojubot/db ─────────┐
 
 | `@babojubot/process` Entry Point | Exports | Allowed Consumers |
 | --- | --- | --- |
-| `@babojubot/process` | `launchTree`, `runTree`, `runForAnswer`, `unconfirmedEnd`, `TreeLaunchRefused`, `prepareSupervisor`, `requireSupervisor`, `runCommand`, `readCommand`, `boundChild`, `psField`, `Clock`, `realClock` | Product code, dev scripts, tests |
+| `@babojubot/process` | `launchTree`, `runTree`, `runForAnswer`, `unconfirmedEnd`, `TreeLaunchRefused`, `prepareSupervisor`, `ensureSupervisor`, `requireSupervisor`, `runCommand`, `readCommand`, `boundChild`, `Clock`, `realClock` | Product code, dev scripts, tests |
 | `/remove-folder` | Folder deletion (retries transient Windows locks only) | Product code, dev scripts, tests |
 | `/test-cleanup` | Test process and folder cleanup (`folderRemoval`, `awaitedLater`, `endLifeline`, etc.), the wait for a server state through its organization Events (`readOnEvent`), and dev-script waits (`pollFor`, `boundedBy`, `ownedUntil`, `observeWithin`) | Dev scripts, tests |
 | `/owned-test` | `ownedTest`: one node:test test as one round of a tiered owner, refused (with the same `suiteRefusal` as Vitest) unless the node runner's suite context covers its tier | node:test tests |
@@ -107,7 +107,7 @@ All other callers terminate spawned process trees solely through the `stop()` ha
 
 A cleanup that ends what a Run left accepts only a Run that has ended: `LeftRun`, made by `unconfirmedEnd` when a stop is refused, or a record an earlier server wrote. A live Run of this server has neither, so a recheck cannot end it.
 
-The supervisor acts through the identity it owns. Test and development observers do not regain that authority from a record. The embedded database's synchronous exit fallback still signals through `pg_ctl` by number; this is a remaining limitation, not a pattern for cleanup code.
+The supervisor acts through the identity it owns. Test and development observers do not regain that authority from a record. Embedded Postgres follows the same rule: its supervisor is the only one that stops it, and a start that finds a Postgres still holding the data folder waits for its end and then refuses, without signalling it.
 
 ## Seams
 

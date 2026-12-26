@@ -677,7 +677,6 @@ export const processNonLaunchers = [
   "RequiredTestFailure",
   "CommandCheckFailure",
   "NotAProcessNumber",
-  "PsQueryFailure",
   "suiteRefusal",
   "vitestTeardownMs",
   "reportAfter",
@@ -686,7 +685,6 @@ export const processNonLaunchers = [
   "CallArmingEnded",
   "BoundChildFailure",
   "boundChild",
-  "psField",
   "listenAttempt",
   "fakePrograms",
   "shellLauncher",
@@ -728,7 +726,6 @@ export const processNonLaunchers = [
   "lineMatching",
   "OrganizationStreamFailure",
   "readOnEvent",
-  "nextStartSecond",
   "pollFor",
   "boundedBy",
   "ownedUntil",
@@ -963,6 +960,61 @@ const noNumberSignal = {
           args.some((argument) => signalsInText(sourceCode, argument))
         )
           signal(node);
+      },
+    };
+  },
+};
+
+const pgCtlFile = /(?:^|[\\/])pg_ctl(?:\.exe)?$/;
+/** 사용자에게 알리는 글에 끼운 자리. 그 값 하나뿐인 글은 값 그대로라 글이 아니다. */
+const insideText = ({ parent }) =>
+  parent.type === "TemplateLiteral" &&
+  parent.quasis.some(({ value }) => value.cooked !== "");
+
+/**
+ * 부르는 모양이 아니라 `pg_ctl`의 경로를 글이 아닌 곳에 쓰는 자리를 본다. 알려진 한계: 글로 이은 명령 줄은 따라가지 않으며 리뷰가 본다.
+ */
+const noPgCtlRun = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "start and stop embedded Postgres only through its supervised tree",
+    },
+    schema: [],
+    messages: {
+      run: "제품이 pg_ctl을 돌립니다. pg_ctl은 잠금 파일의 번호로 신호하므로 그 사이 번호가 다른 프로그램에 다시 주어질 수 있고, 서버가 갑자기 끝나면 Postgres를 끌 쪽이 남지 않습니다. 켜기는 launchTree(@babojubot/process), 끄기는 그 트리의 stop(), 끝의 확인은 awaitClusterEnd(cluster-end.ts)로 하세요. 경로는 사용자가 직접 끄는 명령을 알리는 글에만 씁니다.",
+    },
+  },
+  create(context) {
+    const report = (node) => context.report({ node, messageId: "run" });
+    const isPgCtl = ({ key, property }) => {
+      const name = key ?? property;
+      return (name.name ?? name.value) === "pg_ctl";
+    };
+    return {
+      VariableDeclarator(node) {
+        if (node.id.type !== "ObjectPattern") return;
+        for (const property of node.id.properties) {
+          if (property.type !== "Property" || !isPgCtl(property)) continue;
+          for (const variable of context.sourceCode.getDeclaredVariables(node))
+            if (property.value === variable.identifiers[0])
+              for (const { identifier, init } of variable.references)
+                if (!init && !insideText(identifier)) report(identifier);
+        }
+      },
+      MemberExpression(node) {
+        if (isPgCtl(node) && !insideText(node)) report(node);
+      },
+      Literal(node) {
+        if (
+          typeof node.value === "string" &&
+          pgCtlFile.test(node.value) &&
+          node.parent.type !== "MemberExpression" &&
+          node.parent.type !== "Property"
+        )
+          report(node);
       },
     };
   },
@@ -3523,6 +3575,7 @@ export default {
     "package-entry-only": packageEntryOnly,
     "no-failure-collecting": noFailureCollecting,
     "no-number-signal": noNumberSignal,
+    "no-pg-ctl-run": noPgCtlRun,
     "no-bare-error": noBareError,
     "named-failure": namedFailure,
     "failure-message": failureMessageOnly,
