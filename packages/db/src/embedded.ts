@@ -69,7 +69,7 @@ export const leftoverStopSeconds = 10;
 /** 서버는 정리 시한에서 이 몫을 남긴다(apps/server/src/shutdown-budget.ts). */
 export const emergencyStopMs = 1_500;
 export const portAttempts = 5;
-const temporaryPrefix = "babojubot-pg-";
+export const temporaryPrefix = "babojubot-pg-";
 
 /** `handle`은 주인이 듣는 연결의 자리(Unix 소켓 파일, Windows named pipe)이고 `pid`는 안내 문구에만 쓴다. `handle`이 없는 예전 형식 기록은 주인을 확인할 수 없다. */
 type Owner = { pid: number; persistent: boolean; handle?: string };

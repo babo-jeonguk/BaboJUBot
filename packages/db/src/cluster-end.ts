@@ -35,7 +35,9 @@ const lookAgainMs = 10;
 const makeLimitMs = 5_000;
 
 const windows = process.platform === "win32";
-const pipeOf = (dataDir: string) => path.join(ownerDir(dataDir), "alive");
+/** 그 cluster의 프로세스들이 쥐는 통로의 자리(POSIX). */
+export const pipeOf = (dataDir: string) =>
+  path.join(ownerDir(dataDir), "alive");
 const ended: ClusterEnd = { end: "ended" };
 
 /** 보기만 한다. 끝났으면 바로, 아니면 `limitMs`까지 다시 본 마지막 답을 돌려준다. 0이면 한 번만 본다. */
