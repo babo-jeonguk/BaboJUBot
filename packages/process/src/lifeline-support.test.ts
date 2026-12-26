@@ -4,12 +4,14 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import net from "node:net";
 import { createInterface } from "node:readline";
+import { Duplex } from "node:stream";
 import { isDisconnect } from "@babojubot/contracts";
 import { beforeEach, expect, test, vi } from "vitest";
 import type { Clock } from "./clock.ts";
 import {
   acquireLifelines,
   LifelineFailure,
+  watchLifelines,
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
 import { manualClock } from "./test-support.ts";
@@ -157,8 +159,8 @@ test("closing the lifelines also closes a connection that never sent its name", 
   await named.closed();
 });
 
-// 연결을 직접 쥔 프로그램은 살아 있는 채로 닫을 수 있다(이 시험 자신이 그 프로그램이다). 공용 holder의 인사가 아니면 끝의 증거가 되지 않는다.
-test("does not take a connection a running program made and closed itself as that program's end", async () => {
+// 연결을 직접 쥔 프로그램은 살아 있는 채로 닫을 수 있다. 공용 holder의 인사를 하지 않은 연결은 그 이름의 것이 되지 않는다.
+test("does not take a connection without the shared holder's greeting as the program's", async () => {
   const round = await watchedRound();
   round.lifelines.hold("program");
   const program = await peer(owner, round.port);
@@ -214,6 +216,17 @@ test("refuses to reserve one name twice", async () => {
   );
 });
 
+// `holdEach`가 온 차례를 붙여 만드는 이름을 따로 예약하면, 두 프로그램이 한 이름이 된다.
+test("refuses to reserve a name it gives to one of many, whichever comes first", async () => {
+  const lifelines = await acquireLifelines(owner);
+  const refused = failureOf(TestResourceMisuse, {
+    detail: { code: "LIFELINE_NAME_NUMBERED", name: "worker#1" },
+  });
+  expect(() => lifelines.hold("worker#1")).toThrow(refused);
+  lifelines.holdEach("worker");
+  expect(() => lifelines.hold("worker#1")).toThrow(refused);
+});
+
 // 제품이 몇 번이고 띄우는 프로그램은 온 것마다 따로 본다: 하나가 끝난 것이 다른 하나의 끝이 되지 않는다.
 test("follows each program that shares a name reserved for many", async () => {
   const lifelines = await acquireLifelines(owner);
@@ -233,22 +246,67 @@ test("follows each program that shares a name reserved for many", async () => {
   await answered;
 });
 
+// 실제 소켓은 두 번 쓴 것을 한 조각으로 전할 수 있어, 조각마다 따로 전하는 연결을 직접 준다.
 test("reads a name and an answer that arrive in pieces", async () => {
-  const lifelines = await acquireLifelines(owner);
-  lifelines.hold("구성원");
-  const { port } = lifelines.holdEach("the port");
-  const program = await peer(owner, port);
+  const server = net.createServer();
+  const watch = watchLifelines(server);
+  watch.reserve("구성원", false);
+  const said: string[] = [];
+  const socket = new Duplex({
+    read: () => {},
+    write: (chunk: Buffer, _encoding, written) => {
+      said.push(chunk.toString());
+      written();
+    },
+  });
+  server.emit("connection", socket);
+  let pieces = 0;
+  socket.on("data", () => (pieces += 1));
+  /** 조각 하나를 전하고 받는 쪽이 그것을 처리한 뒤 돌아온다. */
+  const send = async (piece: Buffer | string) => {
+    const taken = owner.observe(socket, "data");
+    socket.push(piece);
+    await owner.wait(taken, "LIFELINE_SOCKET_HEARD");
+  };
+  // 한글 한 글자의 바이트 가운데와 `pong` 가운데를 자른다.
   const hello = Buffer.from("hello 구성원\n");
-  program.socket.setNoDelay(true);
-  program.socket.write(hello.subarray(0, 8));
-  program.socket.write(hello.subarray(8));
-  await program.hears("ok");
-  const answered = awaitedLater(lifelines.answers("구성원"));
-  await program.hears("ping 1");
-  program.socket.write("po");
-  program.socket.write("ng 1\n");
-  await answered;
+  await send(hello.subarray(0, 8));
+  expect(said).toEqual([]);
+  await send(hello.subarray(8));
+  expect(said).toEqual(["ok\n"]);
+  const ask = watch.ask("구성원");
+  await send("po");
+  expect(watch.answered("구성원", ask)).toBe(false);
+  await send("ng 1\n");
+  expect(watch.answered("구성원", ask)).toBe(true);
+  expect(pieces).toBe(4);
+  expect(watch.faults()).toEqual([]);
 });
+
+// 줄을 마치지 못한 말도 깨진 말이다: 버리면 그 연결의 끝이 정상으로 읽힌다.
+test.each([
+  { when: "after its name", first: "hello program\n", name: "program" },
+  { when: "before its name", first: "", name: undefined },
+])(
+  "fails the round for a line a program left unfinished $when",
+  async ({ first, name }) => {
+    const round = await watchedRound();
+    round.lifelines.hold("program");
+    const program = await peer(owner, round.port);
+    program.socket.end(`${first}bogus`);
+    await program.closed();
+    const broken = failureOf(LifelineFailure, {
+      detail: {
+        code: "BROKEN_MESSAGE",
+        ...(name && { name }),
+        message: "bogus",
+      },
+    });
+    if (name !== undefined)
+      await expect(round.lifelines.closed(name)).rejects.toEqual(broken);
+    expect(await round.finish()).toEqual(broken);
+  }
+);
 
 // 살아 있음은 물은 뒤의 답으로만 안다: 앞 물음에 늦게 온 답이 새 물음의 답이 되지 않는다.
 test("does not take a late answer to an earlier question as the answer to a new one", async () => {
@@ -344,14 +402,14 @@ test("carries any other connection error to the one waiting for the end", async 
 });
 
 // 공용 holder는 연결을 돌려주지 않고, 시험 쪽이 끊으면 스스로 끝난다.
-test("tells a program that had ended when asked from one that ends only later", async () => {
+test("tells a program that ended by the time it was asked from one that still answers", async () => {
   const { lifelines, owner: resources } = await watchedRound();
   const program = resources.ownChild(() =>
     spawn(process.execPath, ["-e", lifelines.hold("program")], {
       stdio: "ignore",
     })
   );
-  await expect(lifelines.alreadyEnded("program")).rejects.toEqual(
+  await expect(lifelines.endedWhenAsked("program")).rejects.toEqual(
     failureOf(LifelineFailure, {
       detail: { code: "STILL_RUNNING", name: "program" },
     })
@@ -359,7 +417,7 @@ test("tells a program that had ended when asked from one that ends only later", 
   const exit = resources.observe(program, "exit");
   program.kill("SIGKILL");
   await resources.wait(exit, "LIFELINE_PROGRAM_EXIT");
-  await lifelines.alreadyEnded("program");
+  await lifelines.endedWhenAsked("program");
 });
 
 test("gives the program nothing to close, answers for it, and ends it when the test lets go", async () => {

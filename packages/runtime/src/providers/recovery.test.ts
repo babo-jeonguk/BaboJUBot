@@ -395,7 +395,7 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
     lose: () => server.kill("SIGKILL"),
     answers: () => lifelines.answers(program),
     ended: () => lifelines.closed(program),
-    alreadyEnded: () => lifelines.alreadyEnded(program),
+    endedWhenAsked: () => lifelines.endedWhenAsked(program),
   };
 }
 
@@ -466,7 +466,7 @@ describe(
       };
       await recover(run.root);
       expect(asked).toBe(1);
-      await run.alreadyEnded();
+      await run.endedWhenAsked();
       expect(await run.terms()).toBe("TERM\n");
       expect(await list(run.directory)).toEqual([]);
     });

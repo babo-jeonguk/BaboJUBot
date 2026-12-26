@@ -86,7 +86,7 @@ describe("cleaning by a run's marker", needs("posix-tree-cleanup"), () => {
     async () => {
       const { lifelines, holders, spared, clean } = await marked();
       await owner.step("CLEAN_SUPERVISOR", clean);
-      for (const { name } of holders) await lifelines.alreadyEnded(name);
+      for (const { name } of holders) await lifelines.endedWhenAsked(name);
       for (const { name } of spared) await lifelines.answers(name);
     }
   );

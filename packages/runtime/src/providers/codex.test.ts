@@ -615,7 +615,7 @@ describe("one app-server connection per call", () => {
       );
       throw combinedFailure(
         [...late, ...unended],
-        "scripted programs still ran after the provider's calls ended; ended them"
+        `scripted programs were not seen to end after the provider's calls${unended.length === 0 ? ", and ended when told to" : ""}`
       );
     }, "scripted programs");
     return { provider, sent, methods, allEnded, arrived, release };

@@ -824,7 +824,7 @@ it("waits for an orphaned child to exit before settling cancellation", async () 
     "PROVIDER_EXECUTE"
   );
   expect(result.stopReason).toBe("cancelled");
-  await lifelines.alreadyEnded("orphan");
+  await lifelines.endedWhenAsked("orphan");
 });
 
 it("compacts through the real compact protocol output", async () => {

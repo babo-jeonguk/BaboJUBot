@@ -156,6 +156,13 @@ export function watchLifelines(server: net.Server) {
         );
     });
     socket.once("close", () => {
+      // 상대가 줄을 마치지 못하고 끝났다.
+      if (peerClosed && buffer !== "")
+        connection.failure ??= new LifelineFailure({
+          code: "BROKEN_MESSAGE",
+          ...(name !== undefined && { name }),
+          message: buffer,
+        });
       if (!line || name === undefined) return;
       if (connection.failure)
         line.over = { ended: false, failure: connection.failure };
@@ -196,6 +203,9 @@ export function watchLifelines(server: net.Server) {
     if (over && !over.ended) throw over.failure;
   };
   const reserve = (name: string, each: boolean) => {
+    // `admit`이 온 차례를 붙여 만드는 이름의 모양이다.
+    if (/#\d+$/.test(name))
+      throw new TestResourceMisuse({ code: "LIFELINE_NAME_NUMBERED", name });
     if (reserved.has(name))
       throw new TestResourceMisuse({ code: "LIFELINE_NAME_TAKEN", name });
     reserved.set(name, { each, arrived: [] });
@@ -240,8 +250,8 @@ export type TieredLifelineWatch = {
   connected: (name: string) => Promise<void>;
   /** 지금 묻고 그 답을 받는다: 부른 뒤에도 그 프로그램이 살아 있었다. */
   answers: (name: string) => Promise<void>;
-  /** 부를 때 이미 끝나 있었다: 지금 물으면 답하지 못한다. 정리가 끝을 확인하고서 돌아왔는지 볼 때 쓴다. */
-  alreadyEnded: (name: string) => Promise<void>;
+  /** 물으니 답 없이 끝나 있다. 묻는 사이에 끝난 것도 받으므로, 부르기 전에 끝났다는 증거는 아니다. */
+  endedWhenAsked: (name: string) => Promise<void>;
   /** 그 프로그램이 끝나기를 기다린다. 연결이 온 적이 없으면 그것부터 기다리고, 끝을 알 수 없게 되면 거절한다. */
   closed: (name: string) => Promise<void>;
 };
@@ -313,7 +323,7 @@ export async function acquireLifelines(
       answers: async (name: string) => {
         watch.requireAnswer(name, await askNow(name));
       },
-      alreadyEnded: async (name: string) => {
+      endedWhenAsked: async (name: string) => {
         if (watch.answered(name, await askNow(name)))
           throw new LifelineFailure({ code: "STILL_RUNNING", name });
         watch.requireEnd(name);

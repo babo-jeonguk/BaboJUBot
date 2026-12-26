@@ -104,7 +104,8 @@ type Witness = {
   has: string;
   /** 이 동작이 없는 OS에서 본다고 아는 것. */
   lacks: readonly string[];
-  seen: () => Promise<string>;
+  /** `received`는 `seen`으로 줄이기 전에 받은 것이다. 판정이 어긋나면 함께 보인다. */
+  seen: () => Promise<string | { seen: string; received?: string }>;
 };
 
 /** 있을 때도 없을 때도 보지 않는 것을 봤다. 준비나 관찰이 실패한 것이라 없다는 답으로 읽지 않는다. */
@@ -124,15 +125,35 @@ function present(seen: string, known: Omit<Witness, "seen">): boolean {
   throw new BehaviourUnclear(seen, known);
 }
 
+/** 자기 프로세스의 그룹을 `ps`에 물은 결과. */
+type Asked = {
+  pid: number;
+  error?: string;
+  status: number | null;
+  signal: string | null;
+  stdout: string;
+  stderr: string;
+};
 const ownGroup = `
-const asked = require("node:child_process").spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" });
-if (asked.error && asked.error.code !== "ENOENT") throw asked.error;
-console.log(
-  asked.error ? ${JSON.stringify(noCommand)}
-  : asked.status !== 0 ? "ps cannot tell"
-  : Number(asked.stdout) === process.pid ? "leads its own group"
-  : "is in another group"
-);`;
+const { error, status, signal, stdout, stderr } = require("node:child_process").spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" });
+console.log(JSON.stringify({ pid: process.pid, error: error?.code, status, signal, stdout: stdout ?? "", stderr: stderr ?? "" }));`;
+const psRefused = "ps refused the question";
+/** `ps`가 스스로 답하지 못한다고 끝난 것만 모른다는 답이다. 신호로 끝났거나 띄우지 못한 것은 받은 그대로라 어느 답도 아니다. */
+function groupSeen({ pid, error, status, signal, stdout, stderr }: Asked) {
+  if (error === "ENOENT") return { seen: noCommand };
+  const received = told({
+    end: error ?? signal ?? `exit ${status}`,
+    stdout: stdout.trim(),
+    stderr: stderr.trim(),
+  });
+  if (error !== undefined || signal !== null) return { seen: received };
+  if (status !== 0) return { seen: psRefused, received };
+  return {
+    seen:
+      Number(stdout) === pid ? "leads its own group" : "is in another group",
+    received,
+  };
+}
 
 const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
   "file-path-socket": {
@@ -220,7 +241,7 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
   // 자기 세션으로 띄운 프로그램이 자기 그룹의 대표인가를 그 프로그램이 스스로 읽는다. Windows에 깐 Git의 ps는 이 물음을 모른다.
   "process-groups": {
     has: "leads its own group",
-    lacks: [noCommand, "ps cannot tell"],
+    lacks: [noCommand, psRefused],
     seen: async () => {
       const child = owner.ownChild(() =>
         spawn(process.execPath, ["-e", ownGroup], {
@@ -234,7 +255,7 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
         "NEED_CHILD_READY",
         { unless: owner.observe(lines, "end") }
       );
-      return line;
+      return groupSeen(JSON.parse(line) as Asked);
     },
   },
   "posix-open-errors": {
@@ -352,8 +373,13 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
 it.each(osBehaviourNames)(
   "this system has %s exactly when the table says so",
   async (name) => {
-    const { seen, ...known } = witnesses[name];
-    expect(present(await seen(), known)).toBe(!missingOn(name, testSystem()));
+    const { seen: look, ...known } = witnesses[name];
+    const looked = await look();
+    const saw = typeof looked === "string" ? { seen: looked } : looked;
+    expect({ ...saw, present: present(saw.seen, known) }).toEqual({
+      ...saw,
+      present: !missingOn(name, testSystem()),
+    });
   }
 );
 
@@ -367,6 +393,24 @@ it("does not take a witness that saw something else for a missing behaviour", ()
     expect(() => present(seen, known)).toThrow(
       failureOf(BehaviourUnclear, { seen })
     );
+});
+
+it("takes only ps's own refusal as not telling the group", () => {
+  const known = witnesses["process-groups"];
+  const asked = { pid: 7, status: 0, signal: null, stdout: "7", stderr: "" };
+  const judged = (seen: Partial<Asked>) =>
+    present(groupSeen({ ...asked, ...seen }).seen, known);
+  expect(judged({})).toBe(true);
+  expect(groupSeen({ ...asked, status: 1, stdout: "", stderr: "why" })).toEqual(
+    { seen: psRefused, received: "exit 1 | stderr: why" }
+  );
+  expect(judged({ status: 1 })).toBe(false);
+  for (const broken of [
+    { status: null, signal: "SIGKILL" },
+    { status: null, error: "EACCES" },
+    { stdout: "8" },
+  ])
+    expect(() => judged(broken)).toThrow(BehaviourUnclear);
 });
 
 describe("judging a reported skip", () => {

@@ -111,6 +111,7 @@ type TestResourceMisuseDetail =
   | { code: "UNKNOWN_TIER"; tier: string }
   | { code: "HOLDER_MISMATCH"; name: string }
   | { code: "LIFELINE_NAME_TAKEN"; name: string }
+  | { code: "LIFELINE_NAME_NUMBERED"; name: string }
   | { code: "SUITE_UNDECLARED" }
   | { code: "SUITE_UNREADABLE"; value: string }
   | { code: "SUITE_OWNERLESS"; suite: string }
@@ -217,6 +218,8 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return `${detail.tier} is not a test tier`;
     case "LIFELINE_NAME_TAKEN":
       return `${detail.name}: a lifeline name is reserved once`;
+    case "LIFELINE_NAME_NUMBERED":
+      return `${detail.name}: a name ending in # and a number is only given to the programs of a name reserved for many`;
     case "HOLDER_MISMATCH":
       return `${detail.name}: the lifeline watch is not one acquireLifelines gave back`;
     case "SUITE_UNDECLARED":

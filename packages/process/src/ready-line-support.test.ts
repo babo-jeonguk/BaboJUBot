@@ -65,15 +65,15 @@ function sharingOutput(
   lifelines: TieredLifelineWatch,
   { descendant, then }: { descendant: string; then: string }
 ) {
-  const held = lifelineHolder(lifelines, "descendant");
-  const script = `${held.code} ${descendant}`;
+  // 자손의 일은 생명선이 이름을 받은 뒤에 시작한다. 먼저 끝나면 그 끝을 볼 연결이 없다.
+  const held = lifelineHolder(lifelines, "descendant", descendant);
   return owner.acquire(
     () => {
       const child = spawn(
         process.execPath,
         [
           "-e",
-          `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(script)}], { stdio: ["ignore", "inherit", "ignore"], detached: true, windowsHide: true }).unref(); ${then}`,
+          `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(held.code)}], { stdio: ["ignore", "inherit", "ignore"], detached: true, windowsHide: true }).unref(); ${then}`,
         ],
         { stdio: ["pipe", "pipe", "ignore"] }
       );

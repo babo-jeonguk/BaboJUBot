@@ -144,7 +144,7 @@ async function misbehaving(
     start,
     asked,
     dataDir: () => path.join(state().temp, "babojubot-pg-fake"),
-    postgresEnded: () => lifelines.alreadyEnded("postgres"),
+    postgresEnded: () => lifelines.endedWhenAsked("postgres"),
     postgresRuns: () => lifelines.answers("postgres"),
     /** 시작의 실패와 그 회차의 정리가 낸 실패(없으면 `undefined`), 정리 뒤 서버 폴더. 남은 폴더는 시험의 소유자가 넘겨받는다. */
     failedStart: async () => {

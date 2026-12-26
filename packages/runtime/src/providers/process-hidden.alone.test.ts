@@ -25,6 +25,8 @@ declare module "@babojubot/process/test-support" {
     PROCESS_HIDDEN_FOLDER: Record<string, never>;
     /** The owned run attempt ended. */
     PROCESS_HIDDEN_RUN_DONE: Record<string, never>;
+    /** 대표가 돌기 시작했다는 첫 줄이 오기까지. */
+    PROCESS_HIDDEN_FRAME: Record<string, never>;
     /** The run's process records were listed. */
     PROCESS_HIDDEN_RECORDS: Record<string, never>;
     /** The short command was told to answer. */
@@ -103,7 +105,7 @@ setInterval(() => {}, 1000);
         readdir(path.join(stateDir, "processes"))
       )
     ).toEqual([]);
-    await lifelines.alreadyEnded("hidden");
+    await lifelines.endedWhenAsked("hidden");
   });
 
   // 실행 시도 중 서버와 같은 cgroup에 생겼지만 실행 시도의 트리 밖인 프로그램은 표식 정리만 본다.
@@ -126,6 +128,7 @@ setInterval(() => {}, 1000);
     );
     folders.own((deadline) => leader.end(deadline), "the run's leader");
     const hidden = hiddenProgram(lifelines);
+    const framed = folders.signal();
     // 트리 밖의 프로그램을 확인하지 못해 이 실행 시도의 끝은 `broken`이고, 실행기가 끝난 뒤 실제 끄기는 `TREE_LEFT`로 답한다.
     // 이 장면은 그 코드 하나만 받고, 그 밖의 실패(실행기의 끝을 확인하지 못함 등)는 정리 실패다.
     const run = providers.treeScene({ expectStop: "TREE_LEFT" }, () =>
@@ -145,24 +148,21 @@ setInterval(() => {}, 1000);
             cwd: process.cwd(),
             env: { PATH: process.env.PATH },
             record: { home: stateDir, folders: [] },
-            onFrame: async () => {
-              folders.ownChild(() =>
-                spawn("python3", ["-c", hidden], {
-                  detached: true,
-                  stdio: "ignore",
-                })
-              );
-              await lifelines.connected("hidden");
-              run.write({ go: true });
-            },
+            onFrame: async () => framed.fire(),
           }),
         runEndMs
       )
     );
-    const exit = await folders.wait(
-      folders.observe(run.done, "the run did not finish"),
-      "PROCESS_HIDDEN_RUN_DONE"
+    const done = folders.observe(run.done, "the run did not finish");
+    await folders.wait(framed.arrived, "PROCESS_HIDDEN_FRAME", {
+      unless: done,
+    });
+    folders.ownChild(() =>
+      spawn("python3", ["-c", hidden], { detached: true, stdio: "ignore" })
     );
+    await lifelines.connected("hidden");
+    run.write({ go: true });
+    const exit = await folders.wait(done, "PROCESS_HIDDEN_RUN_DONE");
     expect(exit).toEqual({
       code: 0,
       signal: null,
