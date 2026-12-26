@@ -6,10 +6,11 @@ import type {
   RunResult,
 } from "@babojubot/contracts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import { actedEndImport, ownedFakes } from "./fake-programs-support.ts";
 import { acpRunEndMs } from "./acp-connection.ts";
 import { runAcpSession, type AcpSessionOptions } from "./acp-session.ts";
 import { record } from "./record.ts";
-import { request } from "./test-support.ts";
+import { closedOrigin, request } from "./test-support.ts";
 import type { OwnedProvider } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -34,7 +35,7 @@ export const acpOrganizationMcp = {
     {
       type: "http",
       name: "organization",
-      url: "http://127.0.0.1:1/api/tools/mcp",
+      url: `${closedOrigin}/api/tools/mcp`,
       headers: [{ name: "Authorization", value: "Bearer private-run-token" }],
     },
   ],
@@ -109,12 +110,12 @@ function recordingAcpPeerFiles(root: string, options: RecordingAcpPeerOptions) {
   const argCheck = options.expectedArgs
     ? [
         `if (JSON.stringify(process.argv.slice(2)) !== ${JSON.stringify(JSON.stringify(options.expectedArgs))}) {`,
-        "  process.exitCode = 24;",
         "  throw new Error('unexpected argv');",
         "}",
       ]
     : [];
   const source = [
+    actedEndImport,
     "import { appendFileSync } from 'node:fs';",
     "import { createInterface } from 'node:readline';",
     ...argCheck,
@@ -197,7 +198,7 @@ type ProviderAcpReplayOptions = {
 
 /** 폴더는 `ACP_FOLDER`, 파일 쓰기·실제 경로 확인은 `ACP_FILE_IO` 단계가 맡는다. */
 export async function runAcpSessionReplay(
-  owner: Pick<TieredOwner, "make" | "step" | "within">,
+  owner: Pick<TieredOwner, "acquire" | "make" | "restore" | "step" | "within">,
   options: AcpReplayOptions
 ): Promise<AcpReplayResult> {
   const root = await owner.within(owner.make(options.prefix), "ACP_FOLDER");
@@ -217,11 +218,7 @@ export async function runAcpSessionReplay(
   );
   const { result, activity } = await runOwnedAcpSession(
     owner,
-    testAcpSessionOptions(root, [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
-      fixture,
-    ]),
+    testAcpSessionOptions(root, [...ownedFakes(owner)("replay.mjs"), fixture]),
     runRequest
   );
   return { result, activity, root, realRoot, runRequest };
@@ -229,7 +226,7 @@ export async function runAcpSessionReplay(
 
 /** 폴더는 `ACP_FOLDER`, 파일 쓰기는 `ACP_FILE_IO`, 맡긴 제공자 실행은 `PROVIDER_EXECUTE` 단계가 맡는다. */
 export async function runProviderAcpReplay(
-  owner: Pick<TieredOwner, "make" | "step" | "within">,
+  owner: Pick<TieredOwner, "acquire" | "make" | "restore" | "step" | "within">,
   createProvider: ProviderCreator,
   options: ProviderAcpReplayOptions
 ): Promise<AcpSessionRun> {
@@ -245,11 +242,7 @@ export async function runProviderAcpReplay(
   const result = await owner.within(
     createProvider({
       dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/replay.mjs"),
-        fixture,
-      ],
+      command: [...ownedFakes(owner)("replay.mjs"), fixture],
     }).adapter.execute(
       {
         ...request(),

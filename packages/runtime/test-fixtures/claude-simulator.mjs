@@ -5,7 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
 import { bind, recording } from "./recording.mjs";
-import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { endActed, FakeFault } from "@babojubot/process/fake-end";
 const argv = process.argv
   .slice(2)
   .filter(
@@ -13,21 +13,25 @@ const argv = process.argv
   );
 /** @param {string} name */
 const option = (name) => {
-  const value = argv[argv.indexOf(name) + 1];
-  if (value === undefined) throw new Error(`synthetic: ${name} needs a value`);
+  const at = argv.indexOf(name);
+  const value = at < 0 ? undefined : argv[at + 1];
+  if (value === undefined)
+    throw new FakeFault({ code: "SETTING_MISSING", setting: name });
   return value;
 };
 /** 시험이 이 프로그램에 주는 HOME(세션 메모를 둔다). */
 function home() {
   const folder = process.env.HOME;
-  if (!folder) throw new Error("synthetic: HOME is not set");
+  if (!folder)
+    throw new FakeFault({ code: "SETTING_MISSING", setting: "HOME" });
   return folder;
 }
 const out = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 if (argv.includes("--version")) {
   console.log("9.9.9 (Claude Code)");
-  process.exit(await afterOutput(0));
+  await endActed(0);
 }
+if (argv[0] === "auth") await endActed(0);
 let id = argv.includes("--resume") ? option("--resume") : crypto.randomUUID();
 if (id === "expired") {
   out({
@@ -35,7 +39,7 @@ if (id === "expired") {
     subtype: "error_during_execution",
     errors: ["No conversation found with session ID: expired"],
   });
-  process.exit(await afterOutput(1));
+  await endActed(1);
 }
 // A fresh synthetic session has no note.
 let note = await orIfMissing(
@@ -49,7 +53,7 @@ const base = config.url.replace(/\/mcp$/, "");
 let waiting = false;
 let context;
 async function reply(body) {
-  await fetch(base + "/messages", {
+  const response = await fetch(base + "/messages", {
     method: "POST",
     headers: { ...config.headers, "content-type": "application/json" },
     body: JSON.stringify({
@@ -57,6 +61,8 @@ async function reply(body) {
       conversationId: context.context.conversations[0].id,
     }),
   });
+  if (!response.ok)
+    throw new FakeFault({ code: "TOOL_REFUSED", status: response.status });
   out(
     recording
       ? bind(
@@ -75,8 +81,7 @@ async function reply(body) {
           total_cost_usd: 0.001,
         }
   );
-  process.stdin.pause();
-  process.exitCode = 0;
+  await endActed(0);
 }
 const lines = createInterface({ input: process.stdin });
 for await (const line of lines) {
@@ -85,11 +90,7 @@ for await (const line of lines) {
     lines.close();
     break;
   }
-  if (waiting) {
-    await reply(input.message.content);
-    lines.close();
-    break;
-  }
+  if (waiting) await reply(input.message.content);
   if (recording && input.message.content === "/compact") {
     for (const frame of recording.compact) out(bind(frame, id));
     process.stdin.pause();
@@ -118,6 +119,4 @@ for await (const line of lines) {
     await writeFile(path.join(home(), id + ".note"), note);
   }
   await reply(body === "세션 메모를 알려 주세요" ? note || "없음" : "완료");
-  lines.close();
-  break;
 }

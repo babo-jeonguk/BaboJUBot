@@ -6,7 +6,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { modelStatus } from "./model-status.ts";
 import { bind, recording } from "./recording.mjs";
-import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { endActed, FakeFault } from "@babojubot/process/fake-end";
 const args = process.argv
     .slice(2)
     .filter(
@@ -16,11 +16,12 @@ const args = process.argv
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
 if (args.includes("--version")) {
   console.log("9.9.9");
-  process.exit(await afterOutput(0));
+  await endActed(0);
 }
 function home() {
   const folder = process.env.HOME;
-  if (!folder) throw new Error("synthetic: HOME is not set");
+  if (!folder)
+    throw new FakeFault({ code: "SETTING_MISSING", setting: "HOME" });
   return folder;
 }
 // 실제 프로그램(키링 없는 컴퓨터)은 HOME의 이 파일로 로그인한다. 접근 토큰이 만료됐으면 `agy models`가 갱신해 같은 경로에 덮어쓴다
@@ -57,11 +58,11 @@ if (args[0] === "models") {
     console.error(
       "Error: Please sign in to view available models. Launch the CLI without arguments to sign in."
     );
-    process.exit(await afterOutput(1));
+    await endActed(1);
   }
   await refresh();
   console.log("simulated-model\tSimulated Model");
-  process.exit(await afterOutput(0));
+  await endActed(0);
 }
 const conversations = path.join(
   home(),
@@ -112,23 +113,22 @@ async function prompt(id, text) {
     await writeFile(session.file, session.note);
   }
   const server = mcp.find((entry) => entry.name === "organization");
-  const response = !context.context.conversations.length
-    ? { ok: true }
-    : await fetch(server.url.replace(/\/mcp$/, "/messages"), {
-        method: "POST",
-        headers: {
-          ...Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          body:
-            body === "세션 메모를 알려 주세요"
-              ? session.note || "없음"
-              : "완료",
-          conversationId: context.context.conversations[0].id,
-        }),
-      });
-  if (!response.ok) process.exit(await afterOutput(23));
+  if (context.context.conversations.length) {
+    const response = await fetch(server.url.replace(/\/mcp$/, "/messages"), {
+      method: "POST",
+      headers: {
+        ...Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        body:
+          body === "세션 메모를 알려 주세요" ? session.note || "없음" : "완료",
+        conversationId: context.context.conversations[0].id,
+      }),
+    });
+    if (!response.ok)
+      throw new FakeFault({ code: "TOOL_REFUSED", status: response.status });
+  }
   if (recording) {
     for (const frame of recording.updates) out(bind(frame, session.id));
     out({ id, result: recording.promptResult });
@@ -207,7 +207,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       out({ id, error: { code: -32602, message: "Unknown model ID" } });
     else {
       if (!session)
-        throw new Error("synthetic: session/set_model before session/new");
+        throw new FakeFault({
+          code: "UNEXPECTED_REQUEST",
+          request: "session/set_model before session/new",
+        });
       session.model = params.modelId;
       out({ id, result: {} });
     }

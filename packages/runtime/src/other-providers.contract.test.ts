@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { testFolders } from "@babojubot/process/testing";
 import { vi } from "vitest";
+import { runtimeFakes } from "./providers/fake-programs-support.ts";
 import { describeRuntimeContract } from "./runtime-contract.ts";
 import { createAntigravityProvider } from "./providers/antigravity.ts";
 import { createKiroProvider } from "./providers/kiro.ts";
@@ -30,6 +31,7 @@ vi.mock("@babojubot/process", async (importOriginal) =>
   )
 );
 const resources = testFolders({ tier: "process" });
+const fake = runtimeFakes(resources);
 /**
  * 로그인은 `pnpm provider:login antigravity`가 남기는 자리(연결 폴더)에만 있다.
  * 실행 시도는 조직 폴더로 돌므로 이 로그인이 조직 실행에서 보여야 공통 검사(녹화 재생 포함)가 통과한다.
@@ -56,10 +58,7 @@ for (const kind of ["antigravity", "opencode"] as const)
           ? createAntigravityProvider
           : createOpenCodeProvider)({
           dataDir,
-          command: [
-            process.execPath,
-            path.resolve(`test-fixtures/${kind}-simulator.mjs`),
-          ],
+          command: fake(`${kind}-simulator.mjs`),
         }).adapter,
       finishes: saying("진행 상황을 알려 주세요"),
       worksUntilCancelled: saying("실행 유지 연습"),
@@ -92,8 +91,7 @@ describeRuntimeContract(
       createAntigravityProvider({
         dataDir,
         command: [
-          process.execPath,
-          path.resolve("test-fixtures/antigravity-simulator.mjs"),
+          ...fake("antigravity-simulator.mjs"),
           "--recording",
           path.resolve("test-fixtures/antigravity-recorded.json"),
         ],
@@ -120,8 +118,7 @@ describeRuntimeContract(
       createOpenCodeProvider({
         dataDir,
         command: [
-          process.execPath,
-          path.resolve("test-fixtures/opencode-simulator.mjs"),
+          ...fake("opencode-simulator.mjs"),
           "--recording",
           path.resolve("test-fixtures/opencode-recorded.json"),
         ],
@@ -153,8 +150,7 @@ describeRuntimeContract(
       createKiroProvider({
         dataDir,
         command: [
-          process.execPath,
-          path.resolve("test-fixtures/acp-simulator.ts"),
+          ...fake("acp-simulator.ts"),
           "--acp-args",
           "acp",
           "--probe-args",
@@ -187,8 +183,7 @@ describeRuntimeContract(
       createGrokProvider({
         dataDir,
         command: [
-          process.execPath,
-          path.resolve("test-fixtures/acp-simulator.ts"),
+          ...fake("acp-simulator.ts"),
           "--acp-args",
           "agent,--no-leader,stdio",
           "--probe-args",
@@ -221,8 +216,7 @@ describeRuntimeContract(
       createCursorProvider({
         dataDir,
         command: [
-          process.execPath,
-          path.resolve("test-fixtures/acp-simulator.ts"),
+          ...fake("acp-simulator.ts"),
           "--acp-args",
           "acp",
           "--probe-args",

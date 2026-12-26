@@ -22,10 +22,12 @@ import {
   isPositiveLoginLine,
   parsePlainBulletModels,
 } from "./host-cli.ts";
+import { actedEndImport, runtimeFakes } from "./fake-programs-support.ts";
 import { request } from "./test-support.ts";
 import { testFolders } from "@babojubot/process/testing";
 
 const owner = testFolders({ tier: "process" });
+const fake = runtimeFakes(owner);
 
 async function markerAbsent(marker: string) {
   const failed = await owner.rejection(
@@ -176,12 +178,12 @@ describe("ACP session client", () => {
     await owner.step("ACP_FILE_IO", () =>
       writeFile(
         script,
-        "console.error('\\u001b[31mNot signed in. Run login first.\\u001b[0m');\nprocess.exitCode = 1;\n"
+        `${actedEndImport}\nconsole.error('\\u001b[31mNot signed in. Run login first.\\u001b[0m');\nawait endActed(1);\n`
       )
     );
     const { result } = await runOwnedAcpSession(
       owner,
-      testAcpSessionOptions(root, [process.execPath, script]),
+      testAcpSessionOptions(root, fake.written(script)),
       { ...request(), workspace: acpWorkspace(root) }
     );
     expect(result).toEqual({
@@ -214,7 +216,7 @@ describe("ACP session client", () => {
     });
     const { result } = await runOwnedAcpSession(
       owner,
-      testAcpSessionOptions(root, [process.execPath, script]),
+      testAcpSessionOptions(root, fake.written(script)),
       { ...request(), model: "bad-model", workspace: acpWorkspace(root) }
     );
     expect(result).toEqual({
@@ -256,7 +258,7 @@ describe("ACP session client", () => {
       });
       const { result } = await runOwnedAcpSession(
         owner,
-        testAcpSessionOptions(root, [process.execPath, script]),
+        testAcpSessionOptions(root, fake.written(script)),
         { ...request(), workspace: acpWorkspace(root) }
       );
       expect([label, result]).toEqual([
@@ -295,7 +297,7 @@ describe("ACP session client", () => {
     });
     const { result } = await runOwnedAcpSession(
       owner,
-      testAcpSessionOptions(root, [process.execPath, script]),
+      testAcpSessionOptions(root, fake.written(script)),
       { ...request(), workspace: acpWorkspace(root) }
     );
     expect(result).toEqual({
@@ -401,7 +403,7 @@ describe("ACP session client", () => {
     });
     const { result } = await runOwnedAcpSession(
       owner,
-      testAcpSessionOptions(root, [process.execPath, script]),
+      testAcpSessionOptions(root, fake.written(script)),
       { ...request(), workspace: acpWorkspace(root) },
       stop
     );
@@ -640,7 +642,7 @@ describe("ACP session client", () => {
     });
     const { result } = await runOwnedAcpSession(
       owner,
-      testAcpSessionOptions(root, [process.execPath, script]),
+      testAcpSessionOptions(root, fake.written(script)),
       { ...request(), model: "m1", workspace: acpWorkspace(root) }
     );
     expect(result).toEqual({

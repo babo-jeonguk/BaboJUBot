@@ -47,6 +47,7 @@ import {
   type StageDeadline,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
+import { fakePrograms, shellLauncher } from "@babojubot/process/fake-program";
 import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
@@ -108,6 +109,7 @@ const stopRequests = [
 ];
 
 const owner = testFolders({ tier: "process" });
+const fake = fakePrograms(owner);
 
 // 외부 DB는 그것을 쓰는 시험마다 새로 만든다. 같이 쓰면 앞 시험이 남긴 일(예: 조직 생성의 Lead 깨우기)을 뒤 시험의 서버가 이어받아
 // 그 시험의 결과가 실행 순서에 달린다.
@@ -373,11 +375,11 @@ it("ends with the HTTP start error and records the database close failure when b
   await outputClosed(child);
   expect(code, child.stderrText()).toBe(1);
   // 듣기 실패는 시작의 최상위에서 던져 Node가 그 오류를 찍는다: 그 줄들 가운데 원인 code와 이 시험이 잡은 port를 정확히 본다.
-  // 주입한 DB 닫기 실패는 code가 없는 Error라 그 진단이 먼저 한 번 남는다.
+  // 주입한 DB 닫기 실패의 진단이 먼저 한 번 남는다.
   const lines = stderrLines(child);
   const closeFailure = {
     event: "server.close-after-start-failed",
-    cause: "Error",
+    cause: "INJECTED_CLOSE_FAILURE",
   };
   expect(diagnosticsIn(lines[0]!)).toEqual([closeFailure]);
   expect(diagnosticsIn(child.stderrText())).toEqual([closeFailure]);
@@ -621,6 +623,9 @@ async function startMain(
     path.join(dockerConfig, "fake-docker.json"),
     JSON.stringify({ owner: containerOwner(path.resolve(home)) })
   );
+  // 서버는 docker 명령을 인자 없는 파일 하나로만 받으므로, 가짜를 띄우는 명령을 그 파일에 담는다.
+  const docker = path.join(dockerConfig, "docker");
+  writeFileSync(docker, shellLauncher(fake(fakeDocker)), { mode: 0o755 });
   const options = {
     env: {
       ...inherited,
@@ -629,7 +634,7 @@ async function startMain(
       BABOJUBOT_PROVIDERS: "",
       BABOJUBOT_FAKE_PROVIDERS: "1",
       BABOJUBOT_FAKE_PROVIDER_SETTINGS: "{}",
-      BABOJUBOT_DOCKER_COMMAND: fakeDocker,
+      BABOJUBOT_DOCKER_COMMAND: docker,
       DOCKER_CONFIG: dockerConfig,
       BABOJUBOT_HOME: home,
       ...env,

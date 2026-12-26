@@ -12,7 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { breakFake, endActed, FakeFault } from "@babojubot/process/fake-end";
 import { answerLate, enterFixturePoint, takePoints } from "./fixture-point.ts";
 
 const {
@@ -21,21 +21,28 @@ const {
 } = takePoints(process.argv.slice(2));
 if (rest.includes("--version")) {
   console.log("codex-cli 9.9.9");
-  process.exit(await afterOutput(0));
+  await endActed(0);
 }
-if (rest.includes("login")) process.exit(await afterOutput(0));
+if (rest.includes("login")) await endActed(0);
 if (logArgument === undefined)
-  throw new Error("usage: codex-refresh.mjs <log> [mode] ...");
+  throw new FakeFault({
+    code: "BAD_USAGE",
+    usage: "codex-refresh.mjs <log> [mode] ...",
+  });
 const log = logArgument;
 function codexHome() {
   const folder = process.env.CODEX_HOME;
-  if (!folder) throw new Error("synthetic: CODEX_HOME is not set");
+  if (!folder)
+    throw new FakeFault({ code: "SETTING_MISSING", setting: "CODEX_HOME" });
   return folder;
 }
 const out = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");
 const standAt = async (point) => {
   if (points === undefined)
-    throw new Error("synthetic: stall needs the fixture points");
+    throw new FakeFault({
+      code: "SETTING_MISSING",
+      setting: "the fixture points of stall",
+    });
   await enterFixturePoint(points, point, point).released;
 };
 const jwt = (claims) =>
@@ -67,7 +74,8 @@ async function refresh() {
 }
 
 const input = createInterface({ input: process.stdin });
-input.on("line", async (line) => {
+/** @param {string} line */
+async function take(line) {
   if (!line.trim()) return;
   const frame = JSON.parse(line);
   if (frame.method === "initialize") {
@@ -81,7 +89,7 @@ input.on("line", async (line) => {
     // silent never answers, exit ends (code 1) instead, and stall stands at a point of its own before each answer.
     // fail answers with an error and changes nothing; fail-once does so the first time (leaving `<log>.failed`).
     if (mode === "silent") return;
-    if (mode === "exit") process.exit(await afterOutput(1));
+    if (mode === "exit") await endActed(1);
     if (mode === "stall") await standAt("refresh:account");
     if (mode === "fail-once") {
       const marker = `${log}.failed`;
@@ -107,5 +115,10 @@ input.on("line", async (line) => {
     await refresh();
     out({ id: frame.id, result: { account: { type: "chatgpt" } } });
   } else if (typeof frame.id === "number") out({ id: frame.id, result: {} });
+}
+input.on("line", (line) => {
+  take(line).catch(breakFake);
 });
-input.on("close", async () => process.exit(await afterOutput(0)));
+input.on("close", () => {
+  endActed(0).catch(breakFake);
+});

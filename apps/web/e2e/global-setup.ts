@@ -17,7 +17,7 @@ export const sharedFakeProviders = 2;
 
 export const startSharedServer = (owner: TieredOwner, port = sharedApiPort) =>
   startServerProcess(owner, {
-    entry: main,
+    command: [process.execPath, main],
     label: "공용 E2E 서버",
     env: {
       PORT: String(port),

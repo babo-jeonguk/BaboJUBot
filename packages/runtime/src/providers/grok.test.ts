@@ -14,6 +14,7 @@ import {
   runProviderAcpReplay,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
+import { actedEndImport, runtimeFakes } from "./fake-programs-support.ts";
 import { required, request, grokCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -31,6 +32,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
 const modelRefusal = (listing: Acquiring<unknown>) =>
   folders.rejection(listing, "GROK_LIST");
@@ -68,12 +70,13 @@ async function createProbeFixture(root: string): Promise<string> {
   await writeFile(
     program,
     [
+      actedEndImport,
       "const [mode, ...args] = process.argv.slice(2);",
       "if (JSON.stringify(args) !== JSON.stringify(['models'])) {",
       "  process.exitCode = 9;",
       "} else if (mode === 'signed-out') {",
       "  console.error('\\u001b[31mNot signed in\\u001b[0m');",
-      "  process.exitCode = 1;",
+      "  await endActed(1);",
       "} else if (mode === 'signed-out-zero') {",
       "  console.log('Not authenticated. You must be logged in.');",
       "} else if (mode === 'signed-out-stderr') {",
@@ -93,7 +96,7 @@ async function createProbeFixture(root: string): Promise<string> {
       "  console.error('warning: telemetry failed');",
       "} else if (mode === 'broken') {",
       "  console.error('internal failure');",
-      "  process.exitCode = 2;",
+      "  await endActed(2);",
       "} else if (mode === 'models-only') {",
       "  console.log('Available models [2]:');",
       "  console.log('  * Grok-4.8 (default)');",
@@ -212,7 +215,7 @@ describe("Grok Build ACP", () => {
     const result = await folders.within(
       createGrokProvider({
         dataDir: root,
-        command: [process.execPath, script],
+        command: fake.written(script),
       }).adapter.execute(
         {
           ...request(),
@@ -251,7 +254,7 @@ describe("Grok readiness and models", () => {
     const signal = new AbortController().signal;
     const provider = createGrokProvider({
       dataDir: root,
-      command: [process.execPath, program, "ready"],
+      command: [...fake.written(program), "ready"],
     });
     expect(
       await folders.within(
@@ -286,7 +289,7 @@ describe("Grok readiness and models", () => {
     const modelsOnly = createGrokProvider({
       dataDir: root,
       id: "grok-models-only",
-      command: [process.execPath, program, "models-only"],
+      command: [...fake.written(program), "models-only"],
     });
     expect(
       await folders.within(
@@ -307,7 +310,7 @@ describe("Grok readiness and models", () => {
     const digitless = createGrokProvider({
       dataDir: root,
       id: "grok-digitless",
-      command: [process.execPath, program, "digitless-model"],
+      command: [...fake.written(program), "digitless-model"],
     });
     expect(
       await folders.within(
@@ -328,7 +331,7 @@ describe("Grok readiness and models", () => {
     const warned = createGrokProvider({
       dataDir: root,
       id: "grok-ready-warn",
-      command: [process.execPath, program, "ready-stderr-warn"],
+      command: [...fake.written(program), "ready-stderr-warn"],
     });
     expect(
       await folders.within(warned.adapter.checkReadiness(signal), "GROK_READY")
@@ -340,7 +343,7 @@ describe("Grok readiness and models", () => {
     const jsonArray = createGrokProvider({
       dataDir: root,
       id: "grok-json-array",
-      command: [process.execPath, program, "json-array"],
+      command: [...fake.written(program), "json-array"],
     });
     expect(
       await folders.within(
@@ -367,7 +370,7 @@ describe("Grok readiness and models", () => {
       const provider = createGrokProvider({
         dataDir: root,
         id,
-        command: [process.execPath, program, mode],
+        command: [...fake.written(program), mode],
       });
       expect(
         await folders.within(
@@ -398,7 +401,7 @@ describe("Grok readiness and models", () => {
       const provider = createGrokProvider({
         dataDir: root,
         id,
-        command: [process.execPath, program, mode],
+        command: [...fake.written(program), mode],
       });
       expect(
         await folders.within(
@@ -424,7 +427,7 @@ describe("Grok readiness and models", () => {
     const emptyModels = createGrokProvider({
       dataDir: root,
       id: "grok-empty",
-      command: [process.execPath, program, "empty-models"],
+      command: [...fake.written(program), "empty-models"],
     });
     expect(
       await modelRefusal(required(emptyModels, "listModels")(signal))

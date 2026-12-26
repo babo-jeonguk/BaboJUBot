@@ -12,6 +12,7 @@ import path from "node:path";
 import type { RunRequest } from "@babojubot/contracts";
 import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { loginLink } from "./login-link.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
@@ -94,6 +95,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
 const createCodexProvider = providers.owning(
   unownedCodexProvider,
@@ -115,7 +117,6 @@ const control = () => ({
   signal: new AbortController().signal,
   emit: async () => {},
 });
-const fixture = (name: string) => path.resolve("test-fixtures", name);
 
 async function setup() {
   // 제품이 확인한 폴더 handle로 다루는 경로도 이 폴더로 가를 수 있게 실제 경로로 둔다(`insideFolder`).
@@ -202,7 +203,7 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
       const refused = refuseLinks(env.root, code);
       const provider = createAntigravityProvider({
         dataDir: env.root,
-        command: [process.execPath, fixture("antigravity-simulator.mjs")],
+        command: fake("antigravity-simulator.mjs"),
       });
       expect(
         await folders.within(
@@ -255,7 +256,7 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
       const refused = refuseLinks(env.root, code);
       const provider = createCodexProvider({
         dataDir: env.root,
-        command: [process.execPath, script],
+        command: fake.written(script),
       });
       const input = await env.requestFor();
       await folders.within(
@@ -292,7 +293,7 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
           await folders.within(
             createAntigravityProvider({
               dataDir: env.root,
-              command: [process.execPath, fixture("antigravity-simulator.mjs")],
+              command: fake("antigravity-simulator.mjs"),
             }).adapter.checkReadiness(new AbortController().signal),
             "LOGIN_LINK_READINESS"
           )
@@ -343,7 +344,7 @@ describe("a file left at an organization's login place", () => {
             })
           : createAntigravityProvider({
               dataDir: env.root,
-              command: [process.execPath, fixture("antigravity-simulator.mjs")],
+              command: fake("antigravity-simulator.mjs"),
             });
       await folders.within(
         provider.adapter.execute(input, control()),
@@ -420,7 +421,7 @@ describe("a machine that stops being able to create links", () => {
         .trim()
         .split("\n")
         .at(-1);
-    return { command: [process.execPath, script] as [string, string], last };
+    return { command: fake.written(script), last };
   };
 
   it("keeps every Antigravity organization on the one login, including those that already had a link", async () => {
@@ -434,7 +435,7 @@ describe("a machine that stops being able to create links", () => {
     });
     const provider = createAntigravityProvider({
       dataDir: env.root,
-      command: [process.execPath, fixture("antigravity-simulator.mjs")],
+      command: fake("antigravity-simulator.mjs"),
     });
     const a = crypto.randomUUID(),
       b = crypto.randomUUID();

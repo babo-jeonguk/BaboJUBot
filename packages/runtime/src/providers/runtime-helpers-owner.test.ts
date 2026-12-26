@@ -14,6 +14,7 @@ import {
   testAcpSessionOptions,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { attachedRelayHub, request } from "./test-support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -28,6 +29,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const owner = testFolders({ tier: "process" });
+const fake = runtimeFakes(owner);
 
 it("closes the relay hub the tiered face acquired before the round ends", async () => {
   const rounds = testedRoundsOn(owner, manualClock(), "process");
@@ -91,7 +93,7 @@ it("stops an ACP session left running and confirms its end before the round clos
   const run = awaitedLater(
     runOwnedAcpSession(
       rounds.owner,
-      testAcpSessionOptions(root, [process.execPath, script]),
+      testAcpSessionOptions(root, fake.written(script)),
       { ...request(), workspace: acpWorkspace(root) }
     ).then((value) => {
       ended = true;
@@ -136,7 +138,7 @@ it("fails waiting for the peer by name when the session ends before the peer ent
   const run = awaitedLater(
     runOwnedAcpSession(
       rounds.owner,
-      testAcpSessionOptions(root, [process.execPath, script]),
+      testAcpSessionOptions(root, fake.written(script)),
       { ...request(), workspace: acpWorkspace(root) }
     )
   );

@@ -150,6 +150,35 @@ export function leftoverContainer(
   );
 }
 
+/** 그 주인 표식(`owner`)이 붙은 컨테이너의 목록. 목록을 읽지 못하면 비었다고 하지 않는다. */
+export const leftoverList = (
+  folders: TieredOwner,
+  settings: ContainerSettings,
+  owner: string
+) =>
+  separateCleanup(folders, `the containers labelled ${owner}`, async () => {
+    const result = await folders.step(
+      "LEFTOVER_CONTAINER_LIST",
+      (signal) =>
+        runDocker(
+          settings,
+          ["ps", "-aq", "--filter", `label=babojubot.owner=${owner}`],
+          dockerCommandLimitMs,
+          signal
+        ),
+      { cap: dockerCommandEndMs(), cancel: { endMs: probeEndMs } }
+    );
+    if (result.code !== 0)
+      throw new LeftoverContainerFailure({
+        code: "NOT_LISTED",
+        container: owner,
+        exitCode: result.code,
+        signal: result.signal ?? null,
+        stderr: result.stderr,
+      });
+    return result.stdout.trim();
+  });
+
 /**
  * 남은 컨테이너 지우기 장면: 이 제품 폴더의 것과 다른 제품 폴더의 것을 함께 띄운다. 이 제품 폴더의 것을 놓는 길(`removeOurs`)이
  * 시험 대상이고, 그 뒤의 목록 확인도 따로 정리하는 사슬에서 돈다: 사슬 뒤에 얻은 공용 자원은 모든 사슬 뒤에 놓여 차례가 어긋난다.
@@ -171,33 +200,10 @@ export async function leftoverContainers(
     leftoverContainer(folders, settings, named("theirs"), "another folder"),
     "LEFTOVER_CONTAINER_START"
   );
-  const listed = (owner: string) =>
-    separateCleanup(folders, `the containers labelled ${owner}`, async () => {
-      const result = await folders.step(
-        "LEFTOVER_CONTAINER_LIST",
-        (signal) =>
-          runDocker(
-            settings,
-            ["ps", "-aq", "--filter", `label=babojubot.owner=${owner}`],
-            dockerCommandLimitMs,
-            signal
-          ),
-        { cap: dockerCommandEndMs(), cancel: { endMs: probeEndMs } }
-      );
-      if (result.code !== 0)
-        throw new LeftoverContainerFailure({
-          code: "NOT_LISTED",
-          container: owner,
-          exitCode: result.code,
-          signal: result.signal ?? null,
-          stderr: result.stderr,
-        });
-      return result.stdout.trim();
-    });
   return {
     theirs,
     removeOurs: () => folders.end(ours),
-    ours: () => listed(settings.owner),
-    others: () => listed(`${settings.owner}-other`),
+    ours: () => leftoverList(folders, settings, settings.owner),
+    others: () => leftoverList(folders, settings, `${settings.owner}-other`),
   };
 }

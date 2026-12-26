@@ -13,6 +13,8 @@ import { githubRepository } from "./scripts/comment-judgment.ts";
 import {
   codeFormatPattern,
   codeFormats,
+  fakePrograms,
+  fakeProgramsAmongTests,
   testFiles,
   typeScriptFormatNames,
 } from "./scripts/test-files.mjs";
@@ -65,12 +67,21 @@ const scriptFiles = [
   `.agents/scripts/*.${codeFormats}`,
   `.agents/skills/*/scripts/*.${codeFormats}`,
 ];
+const scriptIgnores = [...testFiles, ...fakePrograms];
+// 가짜 프로그램은 시험이 아니라 프로그램이라 스크립트의 규칙을 받는다.
+const programFiles = [
+  ...scriptFiles,
+  ...fakePrograms,
+  ...fakeProgramsAmongTests,
+];
 // 타입 정보는 디스크에 있는 파일에만 생긴다. lint 시험이 lintText로 넣는 없는 경로는 타입 정보 없는 규칙만 받는다.
-const scriptsOnDisk = globSync(scriptFiles, { cwd: import.meta.dirname });
-const scriptIgnores = [
+const programsOnDisk = globSync(programFiles, {
+  cwd: import.meta.dirname,
+  exclude: (entry) => /(^|[\\/])node_modules$/.test(entry),
+});
+const programIgnores = [
   ...testFiles,
-  "**/test-fixtures/**",
-  "scripts/fixtures/**",
+  ...fakeProgramsAmongTests.map((pattern) => `!${pattern}`),
 ];
 
 // 타입 정보로 검사하는 시험 코드: 디스크에 있는 시험 파일(폴더 glob이 잡는 폴더는 뺀다). 모든 형식이 그 폴더의 가장 가까운
@@ -250,6 +261,8 @@ const processEntries = {
     "@babojubot/process/test-needs",
     "@babojubot/process/launcher-setup",
     "@babojubot/process/call-arming",
+    "@babojubot/process/fake-program",
+    "@babojubot/process/fake-end",
     "@babojubot/process/fs-swap",
     "@babojubot/process/swap-race",
     "@babojubot/process/test-tiers",
@@ -405,7 +418,7 @@ export default defineConfig([
   {
     files: [
       ...productFiles,
-      ...scriptFiles,
+      ...programFiles,
       ...testFiles,
       `.agents/**/*.${codeFormats}`,
     ],
@@ -444,21 +457,13 @@ export default defineConfig([
   },
   {
     // 오류를 버린 시험 도구는 일어나지 않은 장면을 일어난 것으로 보이게 한다.
-    files: [
-      ...testFiles,
-      `**/test-fixtures/**/*.${codeFormats}`,
-      `scripts/fixtures/**/*.${codeFormats}`,
-    ],
+    files: [...testFiles, ...fakePrograms],
     plugins: { product: productRules },
     rules: { "product/no-ignored-error": "error" },
   },
   {
     // 가짜 프로그램(test-fixtures)은 시험 파일이 아니지만, 시험과 맞추는 쪽이라 같은 금지를 받는다.
-    files: [
-      ...testFiles,
-      `**/test-fixtures/**/*.${codeFormats}`,
-      `scripts/fixtures/**/*.${codeFormats}`,
-    ],
+    files: [...testFiles, ...fakePrograms],
     plugins: { tests: testRules },
     rules: {
       "tests/no-file-watch": "error",
@@ -672,8 +677,8 @@ export default defineConfig([
     },
   },
   {
-    files: [...productFiles, ...scriptsOnDisk],
-    ignores: scriptIgnores,
+    files: [...productFiles, ...programsOnDisk],
+    ignores: programIgnores,
     plugins: { product: productRules },
     languageOptions: {
       parserOptions: {
@@ -686,7 +691,7 @@ export default defineConfig([
   {
     // 시험 코드는 디스크에 있는 파일만 타입 정보를 받아(typedTestFiles) 무시 목록이 제품 블록과 달라 블록을 따로 둔다.
     files: typedTestFiles,
-    ignores: scriptIgnores.filter((ignore) => !testFiles.includes(ignore)),
+    ignores: fakePrograms,
     plugins: { product: productRules },
     languageOptions: {
       parserOptions: {
@@ -776,8 +781,8 @@ export default defineConfig([
     },
   },
   {
-    files: scriptFiles,
-    ignores: scriptIgnores,
+    files: [...scriptFiles, ...fakePrograms],
+    ignores: testFiles,
     rules: {
       "no-restricted-syntax": [
         "error",
@@ -787,8 +792,8 @@ export default defineConfig([
   },
   {
     // 타입 표기가 없는 JS는 값이 모두 any라 no-unsafe-*는 뜻이 없고 JS에는 단언 문법이 없어, 그 규칙들은 아래 TypeScript 스크립트 설정에만 건다.
-    files: scriptFiles,
-    ignores: scriptIgnores,
+    files: programFiles,
+    ignores: programIgnores,
     plugins: { product: productRules },
     rules: {
       "product/sync-command-timeout": "error",
@@ -800,8 +805,8 @@ export default defineConfig([
     },
   },
   {
-    files: scriptsOnDisk,
-    ignores: scriptIgnores,
+    files: programsOnDisk,
+    ignores: programIgnores,
     plugins: { product: productRules },
     languageOptions: {
       parserOptions: {
@@ -810,17 +815,37 @@ export default defineConfig([
       },
     },
     rules: {
-      "@typescript-eslint/no-floating-promises": "error",
+      "@typescript-eslint/no-floating-promises": [
+        "error",
+        { ignoreVoid: false },
+      ],
       "@typescript-eslint/no-misused-promises": "error",
       "@typescript-eslint/no-deprecated": "error",
       "product/named-failure": "error",
     },
   },
   {
-    files: scriptsOnDisk.filter((file) =>
+    // 종료 코드를 남겨 두고 저절로 끝나기를 기다리면 아직 열린 것이 가짜를 붙잡는다. 가짜의 끝은 process.exit(그 앞의 `endActed`) 하나다.
+    files: programsOnDisk.filter((file) =>
+      [...fakePrograms, ...fakeProgramsAmongTests].some((pattern) =>
+        path.matchesGlob(file, pattern)
+      )
+    ),
+    ignores: programIgnores,
+    plugins: { tests: testRules },
+    languageOptions: {
+      parserOptions: {
+        projectService,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: { "tests/no-monkey-patch": "error" },
+  },
+  {
+    files: programsOnDisk.filter((file) =>
       typeScriptFormatNames.some((name) => file.endsWith(`.${name}`))
     ),
-    ignores: scriptIgnores,
+    ignores: programIgnores,
     plugins: { product: productRules },
     languageOptions: {
       parserOptions: {
@@ -848,27 +873,26 @@ export default defineConfig([
     rules: { "product/no-undeclared-import": "error" },
   },
   {
-    files: [...scriptFiles, ...testFiles],
-    ignores: ["**/test-fixtures/**", "scripts/fixtures/**"],
+    files: [...programFiles, ...testFiles],
     plugins: { product: productRules },
     rules: { "product/no-undeclared-import": ["error", { allowDev: true }] },
   },
   {
     // 시험 코드는 시험 전용 정리 규칙이 본다.
-    files: [...productFiles, ...scriptFiles],
-    ignores: scriptIgnores,
+    files: [...productFiles, ...programFiles],
+    ignores: programIgnores,
     plugins: { product: productRules },
     rules: { "product/no-cleanup-chain": "error" },
   },
   {
     // 시험 코드는 이 범위에 아직 넣지 않았다.
-    files: [...productFiles, ...scriptFiles],
-    ignores: scriptIgnores,
+    files: [...productFiles, ...programFiles],
+    ignores: programIgnores,
     plugins: { product: productRules },
     rules: { "product/no-process-group-signal": "error" },
   },
   {
-    // 시험 코드는 이 범위에 아직 넣지 않았다.
+    // 시험 코드는 이 범위에 아직 넣지 않았다. 가짜는 자식을 띄우는 것이 제 일일 때만 띄우고, 그 안에는 자식을 맡길 공용 실행이 없다.
     files: [...productFiles, ...scriptFiles],
     ignores: [...scriptIgnores, ...launchOwners],
     plugins: { product: productRules },
@@ -984,13 +1008,13 @@ export default defineConfig([
   },
   {
     // 도구 스크립트의 손 폴링·손 시한.
-    files: scriptFiles,
-    ignores: scriptIgnores,
+    files: programFiles,
+    ignores: programIgnores,
     plugins: { product: productRules },
     rules: { "product/no-hand-poll": "error" },
   },
   {
-    files: [...productFiles, ...scriptFiles, ...testFiles],
+    files: [...productFiles, ...programFiles, ...testFiles],
     ignores: ["packages/contracts/src/failure.ts"],
     plugins: { product: productRules },
     rules: { "product/no-failure-collecting": "error" },
@@ -1045,6 +1069,7 @@ export default defineConfig([
   {
     // 테스트는 응답 JSON을 그대로 다룬다.
     files: ["**/test/**", `**/*.test.${codeFormats}`],
+    ignores: fakeProgramsAmongTests,
     rules: { "@typescript-eslint/no-explicit-any": "off" },
   },
   {

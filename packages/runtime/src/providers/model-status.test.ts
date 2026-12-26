@@ -4,6 +4,7 @@ import { acquireListener } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { expect, it } from "vitest";
 import { modelStatus } from "../../test-fixtures/model-status.ts";
+import { closedOrigin } from "./test-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -43,6 +44,19 @@ it("tells the answered status from an answer cut off in the middle", async () =>
     response.write("{", (error) => response.destroy(error ?? undefined));
   });
   expect([await statusOf(whole), await statusOf(cut)]).toEqual([429, 0]);
+});
+
+it("tells a refused connection, whatever the system calls it, as no answer", async () => {
+  expect(await statusOf(closedOrigin)).toBe(0);
+  // Windows가 포트 0으로의 연결에 주는 답.
+  const unavailable = Object.assign(new Error("connect EADDRNOTAVAIL"), {
+    code: "EADDRNOTAVAIL",
+  });
+  expect(
+    await modelStatus(
+      Promise.reject(new TypeError("fetch failed", { cause: unavailable }))
+    )
+  ).toBe(0);
 });
 
 it("throws a failure that is not a lost connection", async () => {

@@ -4,6 +4,7 @@ import type { Acquiring } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { pointsArgument } from "../../test-fixtures/fixture-point.ts";
 import {
   cliAdapters,
@@ -38,8 +39,9 @@ declare module "@babojubot/process/test-support" {
 // 프로그램은 실제 자식이고, 느린 시간은 제품의 타이머만 옮겨 만든다.
 // 시험은 차례로 돈다: 동시 시험에서는 정리를 거는 hook이 어느 시험의 것인지 소유자가 알 수 없다.
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
-const adapters = cliAdapters(providers);
+const adapters = cliAdapters(providers, fake);
 const createOpenCodeProvider = providers.owning(
   unownedOpenCodeProvider,
   openCodeCallLimits
@@ -120,7 +122,7 @@ describe("slow programs", () => {
     const { adapter } = providers.ownProvider(
       unownedCodexProvider({
         dataDir: await createCliHome(folders),
-        command: quirky("codex", "ignores-steer"),
+        command: quirky(fake, "codex", "ignores-steer"),
       }),
       codexCallLimits
     );
@@ -178,8 +180,7 @@ describe("slow programs", () => {
       clock,
       dataDir: await createCliHome(folders),
       command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
+        ...fake("opencode-simulator.mjs"),
         "--slow-model",
         pointsArgument(points.address),
       ],

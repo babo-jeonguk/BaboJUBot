@@ -4,11 +4,21 @@
 import { appendFileSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { FakeFault } from "@babojubot/process/fake-end";
+
+const isMount = (value: unknown): value is { source: string } =>
+  typeof value === "object" &&
+  value !== null &&
+  "source" in value &&
+  typeof value.source === "string";
 
 export function scanMounts(record: string, needle: string) {
-  const mounts = JSON.parse(process.env.FAKE_DOCKER_MOUNTS ?? "") as {
-    source: string;
-  }[];
+  const mounts: unknown = JSON.parse(process.env.FAKE_DOCKER_MOUNTS ?? "");
+  if (!Array.isArray(mounts) || !mounts.every(isMount))
+    throw new FakeFault({
+      code: "SCENE_INVALID",
+      scene: "FAKE_DOCKER_MOUNTS is not a list of mounts",
+    });
   const sources = mounts.map((mount) => mount.source);
   const holding: string[] = [];
   const look = (at: string) => {
@@ -25,6 +35,9 @@ export function scanMounts(record: string, needle: string) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [record, needle] = process.argv.slice(2);
   if (record === undefined || needle === undefined)
-    throw new Error("usage: mount-scan.ts <record file> <needle>");
+    throw new FakeFault({
+      code: "BAD_USAGE",
+      usage: "mount-scan.ts <record file> <needle>",
+    });
   scanMounts(record, needle);
 }

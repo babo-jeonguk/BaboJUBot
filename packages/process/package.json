@@ -12,6 +12,8 @@
     "./fs-swap": "./src/fs-swap-support.ts",
     "./swap-race": "./src/swap-race-support.ts",
     "./call-arming": "./src/call-arming-support.ts",
+    "./fake-program": "./src/fake-program-support.ts",
+    "./fake-end": "./test-fixtures/fake-end.ts",
     "./testing": "./src/testing.ts",
     "./test-support": "./src/test-support.ts",
     "./test-runner-adapter": "./src/runner-adapter-support.ts",

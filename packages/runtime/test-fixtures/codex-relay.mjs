@@ -4,13 +4,14 @@
 import { createInterface } from "node:readline";
 import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
-import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { breakFake, endActed, FakeFault } from "@babojubot/process/fake-end";
 import { modelStatus } from "./model-status.ts";
 
 const args = process.argv.slice(2);
 function codexHome() {
   const folder = process.env.CODEX_HOME;
-  if (!folder) throw new Error("synthetic: CODEX_HOME is not set");
+  if (!folder)
+    throw new FakeFault({ code: "SETTING_MISSING", setting: "CODEX_HOME" });
   return folder;
 }
 const out = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");
@@ -82,14 +83,15 @@ if (args[0] === "exec") {
       type: "turn.completed",
       usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 },
     });
-    process.exit(await afterOutput(0));
+    await endActed(0);
   }
   setInterval(() => {}, 1000);
   await new Promise(() => {});
 }
 
 const input = createInterface({ input: process.stdin });
-input.on("line", async (line) => {
+/** @param {string} line */
+async function take(line) {
   if (!line.trim()) return;
   const frame = JSON.parse(line);
   if (frame.method === "initialize") out({ id: frame.id, result: {} });
@@ -99,14 +101,17 @@ input.on("line", async (line) => {
   ) {
     // `--never-start-thread` leaves `thread/start` unanswered; `--die-on-thread` ends (code 1) instead of answering it.
     if (args.includes("--never-start-thread")) return;
-    if (args.includes("--die-on-thread")) process.exit(await afterOutput(1));
+    if (args.includes("--die-on-thread")) await endActed(1);
     out({ id: frame.id, result: { thread: { id: threadId } } });
   } else if (frame.method === "turn/start") {
     out({ id: frame.id, result: { turn: { id: turnId } } });
-    void runTurn();
+    await runTurn();
   } else if (typeof frame.id === "number") out({ id: frame.id, result: {} });
+}
+input.on("line", (line) => {
+  take(line).catch(breakFake);
 });
 // Whatever the relay answered, it stays until the input closes; then it exits 1 unless the turn completed.
-input.on("close", async () => {
-  process.exit(await afterOutput(completed ? 0 : 1));
+input.on("close", () => {
+  endActed(completed ? 0 : 1).catch(breakFake);
 });

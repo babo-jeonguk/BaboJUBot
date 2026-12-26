@@ -1,4 +1,5 @@
 import { testFolders } from "@babojubot/process/testing";
+import { runtimeFakes } from "./providers/fake-programs-support.ts";
 import { saying, claudeCallLimits } from "./providers/test-support.ts";
 import { describeRuntimeContract } from "./runtime-contract.ts";
 import { createClaudeProvider } from "./providers/claude.ts";
@@ -19,6 +20,7 @@ vi.mock("@babojubot/process", async (importOriginal) =>
   )
 );
 const resources = testFolders({ tier: "process" });
+const fake = runtimeFakes(resources);
 async function claudeLogin(dataDir: string) {
   await mkdir(path.join(dataDir, "providers/claude"), { recursive: true });
   await writeFile(
@@ -42,8 +44,7 @@ for (const recorded of [false, true])
         createClaudeProvider({
           dataDir,
           command: [
-            process.execPath,
-            path.resolve("test-fixtures/claude-simulator.mjs"),
+            ...fake("claude-simulator.mjs"),
             ...(recorded
               ? [
                   "--recording",

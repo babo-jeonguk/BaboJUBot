@@ -2,7 +2,6 @@ import { once } from "node:events";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { fileURLToPath } from "node:url";
 import type { ProviderConnection } from "@babojubot/contracts";
 import {
   ownedTreeRun,
@@ -11,6 +10,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { LoginInputCancelled, runLogin } from "./login.ts";
 import {
@@ -37,6 +37,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
 const createClaudeProvider = providers.owning(
   unownedClaudeProvider,
@@ -305,9 +306,6 @@ it("leaves a terminal that was already in raw mode in raw mode", async () => {
 // POSIX에서 python3 pty로 실제 터미널을 만들어 커널 line discipline의 echo까지 본다.
 // Windows ConPTY는 범위 밖이며 위의 크로스플랫폼 검사가 같은 계약을 본다.
 
-const fixture = fileURLToPath(
-  new URL("../../test-fixtures/login-pty.mjs", import.meta.url)
-);
 // CI(Linux·macOS)는 BABOJUBOT_REQUIRE_PYTHON_PTY=1로 이 검사를 필수로 정한다. 그때 python pty가 없으면 원인과 함께 실패한다.
 const python = probeEnvironment({
   need: "python-pty",
@@ -394,8 +392,7 @@ async function runInPty(dir: string, sends: Array<[string, string]>) {
         "-c",
         driver,
         JSON.stringify([
-          process.execPath,
-          fixture,
+          ...fake("login-pty.mjs"),
           path.join(dir, "home"),
           path.join(dir, "home", "token"),
         ]),

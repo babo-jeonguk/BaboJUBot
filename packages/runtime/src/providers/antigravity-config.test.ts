@@ -22,6 +22,7 @@ import {
   needs,
 } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import {
   cleanupAntigravityWorkspaces,
   createAntigravityProvider as unownedAntigravityProvider,
@@ -89,6 +90,7 @@ const stoppedBySignal = () => ({
   excess: { stdout: false, stderr: false },
 });
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 beforeEach(() => {
   folders.restore(() => {
     tree = undefined;
@@ -116,12 +118,7 @@ async function workspace(created?: string) {
   const execute = () =>
     createAntigravityProvider({
       dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/quirky-cli.synthetic.mjs"),
-        "antigravity",
-        "plain",
-      ],
+      command: [...fake("quirky-cli.synthetic.mjs"), "antigravity", "plain"],
     }).adapter.execute(
       {
         ...request(),

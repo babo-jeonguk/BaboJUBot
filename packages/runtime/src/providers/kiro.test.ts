@@ -14,6 +14,7 @@ import {
   runProviderAcpReplay,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
+import { actedEndImport, runtimeFakes } from "./fake-programs-support.ts";
 import { required, request, kiroCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -31,6 +32,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
 const modelRefusal = (listing: Acquiring<unknown>) =>
   folders.rejection(listing, "KIRO_MODELS");
@@ -68,18 +70,19 @@ async function createProbeFixture(root: string): Promise<string> {
   await writeFile(
     program,
     [
+      actedEndImport,
       "const [mode, ...args] = process.argv.slice(2);",
       "const key = JSON.stringify(args);",
       "if (key === JSON.stringify(['whoami', '--format', 'json'])) {",
       "  if (mode === 'ready') console.log(JSON.stringify({ account: { provider: 'iam' } }));",
-      "  else if (mode === 'signed-out-json') { console.log(JSON.stringify({ account: null })); process.exitCode = 1; }",
-      "  else if (mode === 'signed-out-json-stderr') { console.error(JSON.stringify({ account: null })); process.exitCode = 1; }",
+      "  else if (mode === 'signed-out-json') { console.log(JSON.stringify({ account: null })); await endActed(1); }",
+      "  else if (mode === 'signed-out-json-stderr') { console.error(JSON.stringify({ account: null })); await endActed(1); }",
       "  else if (mode === 'signed-out-stderr') console.error('Not logged in');",
       "  else if (mode === 'unknown-json') console.log(JSON.stringify({}));",
-      "  else if (mode === 'legacy-cli') { console.error(\"error: unexpected argument '--format' found\"); process.exitCode = 2; }",
-      "  else if (mode === 'legacy-stderr-warn') { console.error(\"error: unexpected argument '--format' found\"); process.exitCode = 2; }",
-      "  else if (mode === 'legacy-empty') { console.error(\"error: unexpected argument '--format' found\"); process.exitCode = 2; }",
-      "  else if (mode === 'broken') { console.error('internal failure'); process.exitCode = 2; }",
+      "  else if (mode === 'legacy-cli') { console.error(\"error: unexpected argument '--format' found\"); await endActed(2); }",
+      "  else if (mode === 'legacy-stderr-warn') { console.error(\"error: unexpected argument '--format' found\"); await endActed(2); }",
+      "  else if (mode === 'legacy-empty') { console.error(\"error: unexpected argument '--format' found\"); await endActed(2); }",
+      "  else if (mode === 'broken') { console.error('internal failure'); await endActed(2); }",
       "  else process.exitCode = 9;",
       "} else if (key === JSON.stringify(['whoami'])) {",
       "  if (mode === 'legacy-cli') console.log('Authenticated with IAM Identity Center');",
@@ -88,7 +91,7 @@ async function createProbeFixture(root: string): Promise<string> {
       "  else process.exitCode = 9;",
       "} else if (key === JSON.stringify(['chat', '--list-models', '--format', 'json'])) {",
       "  if (mode === 'ready') console.log(JSON.stringify({ models: [{ model_id: 'auto', model_name: 'auto' }, { model_id: 'model-a', model_name: 'Model A' }] }, null, 2));",
-      "  else if (mode === 'legacy-cli') { console.error(\"error: unexpected argument '--format' found\"); process.exitCode = 2; }",
+      "  else if (mode === 'legacy-cli') { console.error(\"error: unexpected argument '--format' found\"); await endActed(2); }",
       "  else if (mode === 'empty-models') console.log(JSON.stringify({ models: [] }));",
       "  else process.exitCode = 9;",
       "} else if (key === JSON.stringify(['chat', '--list-models'])) {",
@@ -197,7 +200,7 @@ describe("Kiro ACP", () => {
     const result = await folders.within(
       createKiroProvider({
         dataDir: root,
-        command: [process.execPath, script],
+        command: fake.written(script),
       }).adapter.execute(
         {
           ...request(),
@@ -236,7 +239,7 @@ describe("Kiro readiness and models", () => {
     const signal = new AbortController().signal;
     const provider = createKiroProvider({
       dataDir: root,
-      command: [process.execPath, program, "ready"],
+      command: [...fake.written(program), "ready"],
     });
     expect(
       await folders.within(
@@ -270,7 +273,7 @@ describe("Kiro readiness and models", () => {
     const provider = createKiroProvider({
       dataDir: root,
       id: "kiro-legacy",
-      command: [process.execPath, program, "legacy-cli"],
+      command: [...fake.written(program), "legacy-cli"],
     });
     expect(
       await folders.within(
@@ -293,7 +296,7 @@ describe("Kiro readiness and models", () => {
     const warned = createKiroProvider({
       dataDir: root,
       id: "kiro-legacy-warn",
-      command: [process.execPath, program, "legacy-stderr-warn"],
+      command: [...fake.written(program), "legacy-stderr-warn"],
     });
     expect(
       await folders.within(warned.adapter.checkReadiness(signal), "KIRO_READY")
@@ -320,7 +323,7 @@ describe("Kiro readiness and models", () => {
       const provider = createKiroProvider({
         dataDir: root,
         id,
-        command: [process.execPath, program, mode],
+        command: [...fake.written(program), mode],
       });
       expect(
         await folders.within(
@@ -351,7 +354,7 @@ describe("Kiro readiness and models", () => {
       const provider = createKiroProvider({
         dataDir: root,
         id,
-        command: [process.execPath, program, mode],
+        command: [...fake.written(program), mode],
       });
       expect(
         await folders.within(
@@ -377,7 +380,7 @@ describe("Kiro readiness and models", () => {
     const emptyModels = createKiroProvider({
       dataDir: root,
       id: "kiro-empty",
-      command: [process.execPath, program, "empty-models"],
+      command: [...fake.written(program), "empty-models"],
     });
     expect(
       await modelRefusal(required(emptyModels, "listModels")(signal))

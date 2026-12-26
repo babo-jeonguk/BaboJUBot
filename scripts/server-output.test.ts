@@ -246,6 +246,46 @@ ownedTest("reports the first output error as failed", "quick", async () => {
 });
 
 ownedTest(
+  "reports why the start or the exit could not be learned as failed",
+  "quick",
+  async () => {
+    const failure = new Error("the supervisor channel broke");
+    for (const unknown of ["started", "exited"] as const) {
+      const fake = fakeTree();
+      const output = watched(fake.tree, manualClock(), 50);
+      if (unknown === "exited") fake.started.resolve({ kind: "running" });
+      const waiting = output.ready({ signal: neverAborted });
+      fake[unknown].reject(failure);
+      assert.deepStrictEqual(
+        await waiting,
+        {
+          kind: "failed",
+          failures: [{ kind: "output-failed", error: failure }],
+        },
+        unknown
+      );
+    }
+  }
+);
+
+ownedTest(
+  "reports one failure behind both the exit and the start once",
+  "quick",
+  async () => {
+    const { tree, started, exited } = fakeTree();
+    const output = watched(tree, manualClock(), 50);
+    const failure = new Error("the supervisor channel broke");
+    const waiting = awaitedLater(output.ready({ signal: neverAborted }));
+    exited.reject(failure);
+    started.reject(failure);
+    assert.deepStrictEqual(await waiting, {
+      kind: "failed",
+      failures: [{ kind: "output-failed", error: failure }],
+    });
+  }
+);
+
+ownedTest(
   "stops at once for a signal that was already aborted",
   "quick",
   async () => {

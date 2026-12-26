@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { neverAborted } from "@babojubot/process/test-cleanup";
 import { testFolders, needs } from "@babojubot/process/testing";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { containerRunEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { usersEnded } from "./users-ended.ts";
@@ -36,7 +37,7 @@ const fixturePoints = sharedFixturePoints(folders);
 const relayHub = sharedRelayHub(folders);
 const relayHubWithoutToolsEnd = sharedRelayHubWithoutToolsEnd(folders);
 const heldTools = sharedRelayHubWithHeldTools(folders);
-const fakeDocker = path.resolve("test-fixtures", "fake-docker.mjs");
+const fake = runtimeFakes(folders);
 
 // 프로그램은 중계의 도구 경로에 한 번 묻고 나서 프레임을 낸다.
 const askingTools = [
@@ -84,8 +85,7 @@ async function containerScene(relay: RelayHub) {
         container: {
           settings: {
             docker: [
-              process.execPath,
-              fakeDocker,
+              ...fake("fake-docker.mjs"),
               root,
               JSON.stringify({ node: [process.execPath] }),
             ],

@@ -18,6 +18,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { folderHolds } from "@babojubot/process";
 import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
@@ -86,6 +87,7 @@ vi.mock("./regular-file.ts", async (importOriginal) => {
 // 한 조직이 써 둔 설정을 다른 조직의 프로그램이 읽어 그 조직의 실행 시도 토큰을 내보내지 못하게 조직마다 제품 폴더를 따로 쓴다.
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const relayHub = sharedRelayHub(folders);
 const providers = providerOwnership(folders);
 const claudeLimits = claudeCallLimits;
@@ -109,7 +111,6 @@ const createAntigravityProvider = providers.owning(
   unownedAntigravityProvider,
   antigravityLimits
 );
-const fixture = (name: string) => path.resolve("test-fixtures", name);
 const control = () => ({
   signal: new AbortController().signal,
   emit: async () => {},
@@ -188,11 +189,10 @@ async function setup() {
     );
     await mkdir(state);
   });
-  const dumper: [string, ...string[]] = [process.execPath, script];
+  const dumper: [string, ...string[]] = fake.written(script);
   const container: ContainerSettings = {
     docker: [
-      process.execPath,
-      fixture("fake-docker.mjs"),
+      ...fake("fake-docker.mjs"),
       state,
       JSON.stringify({
         claude: dumper,
@@ -595,7 +595,7 @@ describe("OpenCode", () => {
     });
     const provider = createOpenCodeProvider({
       dataDir: env.root,
-      command: [process.execPath, fixture("opencode-simulator.mjs")],
+      command: fake("opencode-simulator.mjs"),
     });
     const result = await folders.within(
       provider.adapter.execute(await env.requestFor(organizationId), control()),
@@ -644,7 +644,7 @@ describe("OpenCode", () => {
     });
     const provider = createOpenCodeProvider({
       dataDir: env.root,
-      command: [process.execPath, fixture("opencode-simulator.mjs")],
+      command: fake("opencode-simulator.mjs"),
     });
     const result = await folders.within(
       provider.adapter.execute(await env.requestFor(organizationId), control()),
@@ -668,9 +668,9 @@ describe("OpenCode", () => {
       // 컨테이너 안 프로그램은 있지만 이 컴퓨터에는 그 프로그램이 없다. 로그인 옮기기는 건너뛰고 실행은 그대로 한다(무료 모델은 로그인 없이 돈다).
       env.container.docker = [
         env.container.docker[0],
-        ...env.container.docker.slice(1, 3),
+        ...env.container.docker.slice(1, -1),
         JSON.stringify({
-          opencode: [process.execPath, fixture("opencode-simulator.mjs")],
+          opencode: fake("opencode-simulator.mjs"),
         }),
       ];
       const provider = providers.owning(
@@ -700,7 +700,7 @@ describe("Antigravity", () => {
   const simulator = (root: string) =>
     createAntigravityProvider({
       dataDir: root,
-      command: [process.execPath, fixture("antigravity-simulator.mjs")],
+      command: fake("antigravity-simulator.mjs"),
     });
 
   it("links every organization's login file to the connection's one login and moves an older login there", async () => {

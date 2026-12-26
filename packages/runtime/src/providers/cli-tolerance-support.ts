@@ -8,6 +8,7 @@ import {
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider } from "./claude.ts";
 import { createCodexProvider } from "./codex.ts";
+import type { LaunchFake } from "./fake-programs-support.ts";
 import type { providerOwnership } from "./test-folders.ts";
 import {
   antigravityCallLimits,
@@ -25,12 +26,12 @@ declare module "@babojubot/process/test-support" {
 }
 
 export const quirky = (
+  fake: LaunchFake,
   kind: string,
   variant: string,
   points?: PointAddress
 ): [string, ...string[]] => [
-  process.execPath,
-  path.resolve("test-fixtures/quirky-cli.synthetic.mjs"),
+  ...fake("quirky-cli.synthetic.mjs"),
   kind,
   variant,
   ...(points === undefined ? [] : [pointsArgument(points)]),
@@ -44,13 +45,14 @@ export const control = (
 });
 
 export const cliAdapters = (
-  providers: ReturnType<typeof providerOwnership>
+  providers: ReturnType<typeof providerOwnership>,
+  fake: LaunchFake
 ) => ({
   claude: providers.owning(
     (dataDir: string, variant: string, points?: PointAddress) =>
       createClaudeProvider({
         dataDir,
-        command: quirky("claude", variant, points),
+        command: quirky(fake, "claude", variant, points),
       }),
     claudeCallLimits
   ),
@@ -58,7 +60,7 @@ export const cliAdapters = (
     (dataDir: string, variant: string, points?: PointAddress) =>
       createCodexProvider({
         dataDir,
-        command: quirky("codex", variant, points),
+        command: quirky(fake, "codex", variant, points),
       }),
     codexCallLimits
   ),
@@ -67,7 +69,7 @@ export const cliAdapters = (
       createCodexProvider({
         dataDir,
         mode: "exec",
-        command: quirky("codex", variant),
+        command: quirky(fake, "codex", variant),
       }),
     codexCallLimits
   ),
@@ -75,7 +77,7 @@ export const cliAdapters = (
     (dataDir: string, variant: string, points?: PointAddress) =>
       createAntigravityProvider({
         dataDir,
-        command: quirky("antigravity", variant, points),
+        command: quirky(fake, "antigravity", variant, points),
       }),
     antigravityCallLimits
   ),

@@ -139,21 +139,15 @@ test("test code may remove files, use recursive elsewhere and call removeFolder"
       assert.deepEqual(await lint(code, place, removalRules), [], code);
 });
 
-test("a fake program outside tests may remove a folder directly", async () => {
-  assert.deepEqual(
-    await lint(
-      folderRemovals["rm with recursive"],
-      "packages/runtime/test-fixtures/lint-sample.mjs",
-      removalRules
-    ),
-    []
-  );
-});
-
+const fakePlaces = [
+  "packages/runtime/test-fixtures/lint-sample.mjs",
+  "scripts/fixtures/test-exit-code/broken-setup.mjs",
+];
 const scriptPlaces = [
   "scripts/lint-sample.mjs",
   "scripts/live/lint-sample.mjs",
   ".agents/scripts/lint-sample.mjs",
+  ...fakePlaces,
 ];
 
 const entriesOfSetting = (setting) => (setting ?? []).slice(1);
@@ -231,8 +225,6 @@ test("every restricted syntax entry has its own message and is what the config a
       "packages/db/src/approvals.ts",
       "packages/core/src/lint-sample.ts",
       "apps/web/src/api.ts",
-      "packages/runtime/test-fixtures/lint-sample.mjs",
-      "scripts/fixtures/test-exit-code/broken-setup.mjs",
       "docker/runner/sample.mjs",
       "eslint.config.js",
     ].map(placeWith([])),
@@ -3290,8 +3282,8 @@ const jsPromisePlaces = [
   "scripts/gh-post.test.mjs",
   "scripts/live/processes.test.mjs",
   "apps/server/test/chaos-harness.test.mjs",
-  "apps/web/e2e/support/misbehaving-server.mjs",
 ];
+const jsFakePlace = "apps/web/e2e/support/misbehaving-server.mjs";
 const jsPromiseHead = `import assert from "node:assert/strict";\nimport { describe, test } from "node:test";\nasync function work() {}\n`;
 
 const markRules = ["tests/no-unmarked-later-await"];
@@ -3453,7 +3445,7 @@ test("JS tests may not leave a promise unawaited either, while node:test's own t
     ],
   ];
   for (const [code, id] of found)
-    for (const place of jsPromisePlaces) {
+    for (const place of [...jsPromisePlaces, jsFakePlace]) {
       await reportedAs(
         jsPromiseHead + code,
         place,
@@ -3462,7 +3454,13 @@ test("JS tests may not leave a promise unawaited either, while node:test's own t
         `${place}: ${code}`
       );
     }
-  const allowed = `await work();\nawait assert.rejects(work());\ntest("runs", async () => {\n  await work();\n});\ndescribe("group", () => {\n  test("inside", () => {});\n});\n`;
+  const awaited = `await work();\nawait assert.rejects(work());\n`;
+  assert.deepEqual(
+    await lint(jsPromiseHead + awaited, jsFakePlace, promiseRules),
+    [],
+    jsFakePlace
+  );
+  const allowed = `${awaited}test("runs", async () => {\n  await work();\n});\ndescribe("group", () => {\n  test("inside", () => {});\n});\n`;
   for (const place of jsPromisePlaces)
     assert.deepEqual(
       await lint(jsPromiseHead + allowed, place, promiseRules),
@@ -6206,6 +6204,21 @@ test("the monkey-patch rule judges the node:test files of the scripts and the ag
     assert.deepEqual(
       await idsOf(code, place, patchRules),
       [diagnostic("tests/no-monkey-patch", "nodeMock")],
+      place
+    );
+});
+
+test("a fake program ends through process.exit, not by leaving an exit code behind", async () => {
+  for (const place of [
+    "packages/runtime/test-fixtures/claude-simulator.mjs",
+    "packages/process/test-fixtures/lifeline.mjs",
+    "apps/server/test/fixtures/fake-docker.ts",
+    "apps/web/e2e/support/misbehaving-server.mjs",
+    ".agents/scripts/test-fixtures/run-worker-clock.ts",
+  ])
+    assert.deepEqual(
+      await idsOf(`process.exitCode = 1;\n`, place, patchRules),
+      [diagnostic("tests/no-monkey-patch", "shared")],
       place
     );
 });

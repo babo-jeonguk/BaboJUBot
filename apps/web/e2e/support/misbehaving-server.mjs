@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { breakFake, endActed, FakeFault } from "@babojubot/process/fake-end";
 import { removeFolder } from "@babojubot/process/remove-folder";
 
 const temp = os.tmpdir();
@@ -41,7 +42,7 @@ const outputHolder =
 outputHolder?.unref();
 const stateFile = process.env.MISBEHAVE_STATE;
 if (!stateFile)
-  throw new Error("misbehaving server: MISBEHAVE_STATE is not set");
+  throw new FakeFault({ code: "SETTING_MISSING", setting: "MISBEHAVE_STATE" });
 writeFileSync(
   stateFile,
   JSON.stringify({
@@ -70,12 +71,17 @@ const onStop = (stop, { answers = true } = {}) =>
     else stop();
   });
 
+/** @param {number} code */
+const end = (code) => () => {
+  endActed(code).catch(breakFake);
+};
+
 const ready = "BaboJUBot server on http://127.0.0.1:9 (misbehaving)\n";
 switch (process.env.MISBEHAVE) {
   case "exit-before-ready":
   case "exit-before-ready-output-held":
   case "exit-before-ready-output-held-by-another":
-    process.exit(1);
+    await endActed(1);
     break;
   case "hang":
     process.stdout.write(ready, (error) => {
@@ -85,7 +91,7 @@ switch (process.env.MISBEHAVE) {
     break;
   case "exit-unanswered":
     // 멈추라는 말을 들었다고 답하지 않고 정상 종료한다.
-    onStop(() => process.exit(0), { answers: false });
+    onStop(end(0), { answers: false });
     process.stdout.write(ready);
     break;
   case "disconnect":
@@ -98,43 +104,42 @@ switch (process.env.MISBEHAVE) {
   case "leave-postgres-on-stop":
   case "unanswerable-postgres":
     onStop(() => {
-      removeFolder(dataDir).then(
-        () => process.exit(0),
-        (error) => {
-          console.error("[misbehaving-server] data folder not removed", error);
-          process.exit(1);
-        }
-      );
+      removeFolder(dataDir)
+        .then(() => endActed(0))
+        .catch(breakFake);
     });
     process.stdout.write(ready);
     break;
   case "leave-locked-postgres-on-stop":
-    onStop(() => process.exit(0));
+    onStop(end(0));
     process.stdout.write(ready);
     break;
   case "fail-on-stop":
-    onStop(() => process.exit(3));
+    onStop(end(3));
     process.stdout.write(ready);
     break;
   case "exit-before-ready-without-temp":
     await removeFolder(temp);
-    process.exit(1);
+    await endActed(1);
     break;
   case "exit-before-ready-unreadable-lock":
     // 파일 대신 폴더라 읽으면 EISDIR로 실패한다(모든 OS). 잠금 파일이 없는 것(ENOENT)과 다르다.
     mkdirSync(path.join(temp, "babojubot-pg-unreadable", "postmaster.pid"), {
       recursive: true,
     });
-    process.exit(1);
+    await endActed(1);
     break;
   case "exit-before-ready-undeletable": {
     const locked = path.join(temp, "undeletable");
     mkdirSync(locked);
     writeFileSync(path.join(locked, "file"), "");
     chmodSync(locked, 0o500);
-    process.exit(1);
+    await endActed(1);
     break;
   }
   default:
-    throw new Error(`unknown MISBEHAVE ${process.env.MISBEHAVE}`);
+    throw new FakeFault({
+      code: "SCENE_INVALID",
+      scene: `MISBEHAVE ${process.env.MISBEHAVE}`,
+    });
 }

@@ -134,6 +134,7 @@ export function watchOutput(
   let startKnown = false;
   let startFailure: FailedStart | undefined;
   let outputFailures: readonly unknown[] = [];
+  let lostFacts: readonly unknown[] = [];
   let exit: ExitFact | undefined;
   let drainTimer: unknown;
   let drainTimerArmed = false;
@@ -240,7 +241,7 @@ export function watchOutput(
   stderr.on("end", onStderrEnd);
   stderr.on("close", onStderrClose);
 
-  void tree.started.then((start) => {
+  const onStarted = (start: TreeStart): void => {
     startKnown = true;
     switch (start.kind) {
       case "running":
@@ -251,8 +252,8 @@ export function watchOutput(
         break;
     }
     notify();
-  });
-  void tree.exited.then((value) => {
+  };
+  const onExited = (value: TreeExit): void => {
     if (exit !== undefined) return;
     if (stdoutDone && stderrDone) {
       exit = { value, output: "closed" };
@@ -269,7 +270,17 @@ export function watchOutput(
       notify();
     }, endLimitMs);
     notify();
-  });
+  };
+  // 트리의 두 사실은 거절하지 않는다(LaunchedTree). 거절되면 더 기다릴 것이 없으므로 그 원인을 실패로 남긴다.
+  for (const learned of [
+    tree.started.then(onStarted),
+    tree.exited.then(onExited),
+  ])
+    learned.catch((error: unknown) => {
+      startKnown = true;
+      lostFacts = [...lostFacts, error];
+      notify();
+    });
 
   const tail = (): string => {
     const output = [stdoutTail, stderrTail].filter(Boolean).join("\n").trim();
@@ -280,7 +291,11 @@ export function watchOutput(
     if (stdout.errored !== null) streamErrors.push(stdout.errored);
     if (stderr.errored !== null) streamErrors.push(stderr.errored);
     const snapshot: Facts = {
-      outputFailures: distinctParts([...outputFailures, ...streamErrors]),
+      outputFailures: distinctParts([
+        ...outputFailures,
+        ...streamErrors,
+        ...lostFacts,
+      ]),
     };
     if (match !== undefined) snapshot.match = match;
     if (startFailure !== undefined) snapshot.startFailure = startFailure;

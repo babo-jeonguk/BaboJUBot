@@ -3,7 +3,7 @@ import http from "node:http";
 import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
-import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { breakFake, endActed, FakeFault } from "@babojubot/process/fake-end";
 import { modelStatus } from "./model-status.ts";
 import {
   answerLate,
@@ -13,11 +13,10 @@ import {
 } from "./fixture-point.ts";
 if (process.argv.includes("--version")) {
   console.log("opencode v9.9.9");
-  process.exit(await afterOutput(0));
+  await endActed(0);
 }
 // --exit-before-ready면 서버 주소를 알리기 전에 실패 코드로 끝난다(서버 시작 실패).
-if (process.argv.includes("--exit-before-ready"))
-  process.exit(await afterOutput(1));
+if (process.argv.includes("--exit-before-ready")) await endActed(1);
 /**
  * 옵션 뒤의 값. 옵션이 없으면 null이고, 값 없이 끝나면 실행을 멈춘다.
  * @param {string} name
@@ -26,36 +25,25 @@ function optionValue(name) {
   const at = process.argv.indexOf(name);
   if (at < 0) return null;
   const value = process.argv[at + 1];
-  if (value === undefined) throw new Error(`synthetic: ${name} needs a value`);
+  if (value === undefined)
+    throw new FakeFault({ code: "SETTING_MISSING", setting: name });
   return value;
 }
 function dataHome() {
   const folder = process.env.XDG_DATA_HOME;
-  if (!folder) throw new Error("synthetic: XDG_DATA_HOME is not set");
+  if (!folder)
+    throw new FakeFault({ code: "SETTING_MISSING", setting: "XDG_DATA_HOME" });
   return folder;
-}
-/**
- * @param {unknown} error
- * @returns {Promise<never>}
- */
-async function fixtureFault(error) {
-  process.stderr.write(String(error) + "\n");
-  return process.exit(await afterOutput(70));
 }
 /** @param {string} file */
 async function pointAddress(file) {
   const value = JSON.parse(await readFile(file, "utf8"));
   if (!isPointAddress(value))
-    throw new Error("synthetic: the fixture point address is malformed");
+    throw new FakeFault({
+      code: "SCENE_INVALID",
+      scene: "the fixture point address is malformed",
+    });
   return value;
-}
-/** @param {string} file */
-async function startupPoint(file) {
-  try {
-    return await pointAddress(file);
-  } catch (error) {
-    return fixtureFault(error);
-  }
 }
 /** @param {string} file */
 async function optionalPointAddress(file) {
@@ -131,7 +119,10 @@ async function heldAnswer(route, res) {
     res.writeHead(200, { "content-type": "application/json" });
     await new Promise((resolve) => res.write('{"data":[', resolve));
   } else if (then.answer !== "hold")
-    throw new Error(`synthetic: unknown answer ${then.answer}`);
+    throw new FakeFault({
+      code: "SCENE_INVALID",
+      scene: `answer ${then.answer}`,
+    });
   await fetch(then.notify, { method: "POST" });
   return true;
 }
@@ -168,9 +159,10 @@ async function catalogAnswer(method, route, res) {
   }
   const after = catalog.after ?? [];
   if (after.length === 0)
-    throw new Error(
-      "synthetic: the catalog scene has no answer after activation"
-    );
+    throw new FakeFault({
+      code: "SCENE_INVALID",
+      scene: "no answer after activation",
+    });
   answerWith(res, after[Math.min(modelAnswers, after.length - 1)]);
   modelAnswers += 1;
 }
@@ -199,7 +191,10 @@ function shapedSession(kind, value) {
   if (kind === "list") return { data: [value] };
   if (kind === "another") return { data: { ...value, id: "ses_another" } };
   if (kind === "no-id") return { data: { ...value, id: undefined } };
-  throw new Error(`synthetic: unknown session answer ${kind}`);
+  throw new FakeFault({
+    code: "SCENE_INVALID",
+    scene: `session answer ${kind}`,
+  });
 }
 const failing = failFile ? JSON.parse(await readFile(failFile, "utf8")) : null;
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? "{}"),
@@ -265,7 +260,8 @@ async function finish(body) {
         conversationId: context.context.conversations[0].id,
       }),
     });
-    if (!res.ok) throw new Error("synthetic tool rejected");
+    if (!res.ok)
+      throw new FakeFault({ code: "TOOL_REFUSED", status: res.status });
   }
   session.tokens = usage
     ? usage.after.tokens
@@ -290,365 +286,367 @@ const routes = [
     methods: ["PUT"],
   },
 ];
-const server = http.createServer(async (req, res) => {
-  try {
-    if (
-      req.headers.authorization !==
-      "Basic " +
-        Buffer.from(
-          "opencode:" + process.env.OPENCODE_SERVER_PASSWORD
-        ).toString("base64")
-    ) {
-      res.writeHead(401).end();
-      return;
-    }
-    if (req.url === undefined)
-      throw new Error("synthetic: request without a URL");
-    if (req.method === undefined)
-      throw new Error("synthetic: request without a method");
-    const pathname = new URL(req.url, "http://localhost").pathname;
-    const route = routes.find((entry) => entry.path.test(pathname));
-    if (!route) {
-      res.writeHead(404).end("{}");
-      return;
-    }
-    if (!route.methods.includes(req.method)) {
-      if (catalog && route.name) await recordAsked(req.method, route.name);
-      res.writeHead(405, { allow: route.methods.join(", ") }).end("{}");
-      return;
-    }
-    const json = (data) => {
-      res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(data));
-    };
-    let raw = "";
-    for await (const chunk of req) raw += chunk;
-    const input = raw ? JSON.parse(raw) : {};
-    if (pathname === "/api/plugin") {
-      if (catalog) await catalogAnswer(req.method, "plugin", res);
-      else json(activePlugins);
-      return;
-    }
-    if (pathname === "/api/model" && catalog) {
-      await catalogAnswer(req.method, "model", res);
-      return;
-    }
-    if (pathname === "/api/model") {
-      if (activatingFile !== null) {
-        await writeFile(activatingFile + ".asked", "asked\n", { flag: "a" });
-        if (busyAnswers > 0) {
-          busyAnswers -= 1;
-          res.writeHead(503, { "content-type": "application/json" });
-          res.end(JSON.stringify(activating.body ?? pluginsActivatingAnswer));
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+async function respond(req, res) {
+  if (
+    req.headers.authorization !==
+    "Basic " +
+      Buffer.from("opencode:" + process.env.OPENCODE_SERVER_PASSWORD).toString(
+        "base64"
+      )
+  ) {
+    res.writeHead(401).end();
+    return;
+  }
+  if (req.url === undefined)
+    throw new FakeFault({
+      code: "UNEXPECTED_REQUEST",
+      request: "a request without a URL",
+    });
+  if (req.method === undefined)
+    throw new FakeFault({
+      code: "UNEXPECTED_REQUEST",
+      request: "a request without a method",
+    });
+  const pathname = new URL(req.url, "http://localhost").pathname;
+  const route = routes.find((entry) => entry.path.test(pathname));
+  if (!route) {
+    res.writeHead(404).end("{}");
+    return;
+  }
+  if (!route.methods.includes(req.method)) {
+    if (catalog && route.name) await recordAsked(req.method, route.name);
+    res.writeHead(405, { allow: route.methods.join(", ") }).end("{}");
+    return;
+  }
+  const json = (data) => {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(data));
+  };
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  const input = raw ? JSON.parse(raw) : {};
+  if (pathname === "/api/plugin") {
+    if (catalog) await catalogAnswer(req.method, "plugin", res);
+    else json(activePlugins);
+    return;
+  }
+  if (pathname === "/api/model" && catalog) {
+    await catalogAnswer(req.method, "model", res);
+    return;
+  }
+  if (pathname === "/api/model") {
+    if (activatingFile !== null) {
+      await writeFile(activatingFile + ".asked", "asked\n", { flag: "a" });
+      if (busyAnswers > 0) {
+        busyAnswers -= 1;
+        res.writeHead(503, { "content-type": "application/json" });
+        res.end(JSON.stringify(activating.body ?? pluginsActivatingAnswer));
+        return;
+      }
+      if (activating.then !== undefined) {
+        const then = activating.then;
+        activating.then = undefined;
+        const notify = () => fetch(activating.notify, { method: "POST" });
+        if (then === "hold") {
+          await notify();
           return;
         }
-        if (activating.then !== undefined) {
-          const then = activating.then;
-          activating.then = undefined;
-          const notify = () => fetch(activating.notify, { method: "POST" });
-          if (then === "hold") {
-            await notify();
-            return;
-          }
-          if (then === "endless-503") {
-            res.writeHead(503, { "content-type": "application/json" });
-            await new Promise((resolve) =>
-              res.write('{"_tag":"ServiceUnavailableError"', resolve)
-            );
-            await notify();
-            return;
-          }
-          throw new Error(`synthetic: unknown answer ${then}`);
+        if (then === "endless-503") {
+          res.writeHead(503, { "content-type": "application/json" });
+          await new Promise((resolve) =>
+            res.write('{"_tag":"ServiceUnavailableError"', resolve)
+          );
+          await notify();
+          return;
         }
+        throw new FakeFault({ code: "SCENE_INVALID", scene: `answer ${then}` });
       }
-      // --relay면 설정의 제공자(인증 중계 주소)대로 Go 구독 모델과 Zen 무료 모델을 보인다.
-      if (relayMode) {
-        json({
-          data: [
-            ...(config.providers?.opencode
-              ? [
-                  {
-                    id: "crouton-alpha-free",
-                    providerID: "opencode",
-                    name: "Free",
-                    cost: [{ input: 0, output: 0 }],
-                  },
-                ]
-              : []),
-            ...(config.providers?.["opencode-go"]
-              ? ["glm-5.3", "qwen3.8-flash", "gemini-4-argon"].map((id) => ({
-                  id,
-                  providerID: "opencode-go",
-                  name: id,
-                  cost: [{ input: 1, output: 1 }],
-                }))
-              : []),
-          ],
-        });
-        return;
-      }
-      if (process.argv.includes("--slow-model"))
-        await answerLate(takePoints(process.argv).points);
-      if (recording) {
-        json({ data: recording.models });
-        return;
-      }
-      if (process.argv.includes("--no-free")) {
-        json({
-          data: [
-            {
-              id: "paid",
-              providerID: "someone",
-              name: "Paid",
-              cost: [{ input: 1, output: 1 }],
-            },
-          ],
-        });
-        return;
-      }
+    }
+    // --relay면 설정의 제공자(인증 중계 주소)대로 Go 구독 모델과 Zen 무료 모델을 보인다.
+    if (relayMode) {
+      json({
+        data: [
+          ...(config.providers?.opencode
+            ? [
+                {
+                  id: "crouton-alpha-free",
+                  providerID: "opencode",
+                  name: "Free",
+                  cost: [{ input: 0, output: 0 }],
+                },
+              ]
+            : []),
+          ...(config.providers?.["opencode-go"]
+            ? ["glm-5.3", "qwen3.8-flash", "gemini-4-argon"].map((id) => ({
+                id,
+                providerID: "opencode-go",
+                name: id,
+                cost: [{ input: 1, output: 1 }],
+              }))
+            : []),
+        ],
+      });
+      return;
+    }
+    if (process.argv.includes("--slow-model"))
+      await answerLate(takePoints(process.argv).points);
+    if (recording) {
+      json({ data: recording.models });
+      return;
+    }
+    if (process.argv.includes("--no-free")) {
       json({
         data: [
           {
-            id: "synthetic-free",
-            providerID: "opencode",
-            name: "Synthetic Free",
-            cost: [{ input: 0, output: 0 }],
+            id: "paid",
+            providerID: "someone",
+            name: "Paid",
+            cost: [{ input: 1, output: 1 }],
           },
         ],
       });
       return;
     }
-    if (pathname === "/api/event") {
-      res.writeHead(200, { "content-type": "text/event-stream" });
+    json({
+      data: [
+        {
+          id: "synthetic-free",
+          providerID: "opencode",
+          name: "Synthetic Free",
+          cost: [{ input: 0, output: 0 }],
+        },
+      ],
+    });
+    return;
+  }
+  if (pathname === "/api/event") {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(
+      "data: " +
+        JSON.stringify({ type: "server.connected", data: {} }) +
+        eventEnd
+    );
+    if (process.argv.includes("--sse-noise"))
+      res.write(": keep-alive\n\ndata: not json\n\n");
+    for (const event of recording?.connected ?? [])
       res.write(
         "data: " +
-          JSON.stringify({ type: "server.connected", data: {} }) +
-          eventEnd
+          JSON.stringify(event).replaceAll("<session>", "ses_other") +
+          "\n\n"
       );
-      if (process.argv.includes("--sse-noise"))
-        res.write(": keep-alive\n\ndata: not json\n\n");
-      for (const event of recording?.connected ?? [])
-        res.write(
-          "data: " +
-            JSON.stringify(event).replaceAll("<session>", "ses_other") +
-            "\n\n"
-        );
-      subscribers.add(res);
-      res.on("close", () => subscribers.delete(res));
+    subscribers.add(res);
+    res.on("close", () => subscribers.delete(res));
+    return;
+  }
+  // 2.2.5의 `GET`/`POST /api/credential`(Credential.Entry·CreateInput). 로그인은 그 실행의 데이터 폴더에 둔다.
+  if (pathname === "/api/credential") {
+    const store = path.join(dataHome(), "synthetic-credentials.json");
+    const stored = JSON.parse(
+      await orIfMissing(
+        () => readFile(store, "utf8"),
+        hasErrorCode("ENOENT"),
+        "[]"
+      )
+    );
+    if (req.method === "GET") {
+      json({ data: stored });
       return;
     }
-    // 2.2.5의 `GET`/`POST /api/credential`(Credential.Entry·CreateInput). 로그인은 그 실행의 데이터 폴더에 둔다.
-    if (pathname === "/api/credential") {
-      const store = path.join(dataHome(), "synthetic-credentials.json");
-      let stored;
-      try {
-        stored = JSON.parse(
-          await orIfMissing(
-            () => readFile(store, "utf8"),
-            hasErrorCode("ENOENT"),
-            "[]"
-          )
-        );
-      } catch (error) {
-        await fixtureFault(error);
-      }
-      if (req.method === "GET") {
-        json({ data: stored });
-        return;
-      }
-      if (req.method === "POST") {
-        if (stored.some((entry) => entry.id === input.id)) {
-          res.writeHead(409).end("{}");
-          return;
-        }
-        // 데이터 폴더에 지점 설정이 있으면 로그인 저장 전에 그 지점에서 기다린다.
-        try {
-          const points = await optionalPointAddress(
-            path.join(dataHome(), "fixture-points.json")
-          );
-          if (points !== undefined)
-            await enterFixturePoint(points, "opencode:credential", "credential")
-              .released;
-        } catch (error) {
-          await fixtureFault(error);
-        }
-        const entry = {
-          id: input.id ?? "cred_" + crypto.randomUUID(),
-          integrationID: input.integrationID,
-          label: input.label ?? "",
-          active: input.activate ?? false,
-          value: input.value,
-        };
-        await mkdir(dataHome(), { recursive: true });
-        await writeFile(store, JSON.stringify([...stored, entry]));
-        json({ data: entry });
-        return;
-      }
-    }
-    if (pathname === "/api/session" && req.method === "POST") {
-      if (holdSession !== null) {
-        await fetch(holdSession, { method: "POST" });
-        return;
-      }
-      if (dropSession === "before") {
-        req.socket.destroy();
-        return;
-      }
-      if (dropSession === "middle") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.write('{"data":', (error) =>
-          res.socket?.destroy(error ?? undefined)
-        );
-        return;
-      }
-      if (dropSession !== null)
-        throw new Error(`synthetic: unknown drop ${dropSession}`);
-      model = input.model;
-      if (catalog)
-        await writeFile(catalogFile + ".model", JSON.stringify(model));
-      session = {
-        ...recording?.session,
-        id: "ses_" + crypto.randomUUID(),
-        tokens: usage?.before.tokens ?? zero,
-        cost: usage ? usage.before.cost : 0,
-      };
-      json(
-        sessionAnswer === null
-          ? { data: session }
-          : shapedSession(sessionAnswer, session)
-      );
-      return;
-    }
-    const id = pathname.split("/")[3];
-    if (id === "expired") {
-      res.writeHead(404).end("{}");
-      return;
-    }
-    if (id === "bad-format") {
-      res.writeHead(400).end("{}");
-      return;
-    }
-    // 이전 세션 읽기의 답 모양을 시험한다: 객체가 아닌 data, 다른 세션의 data, 서버 오류.
-    if (id === "not-an-object" && req.method === "GET") {
-      json({ data: "not a session" });
-      return;
-    }
-    if (id === "another-session" && req.method === "GET") {
-      json({ data: { id: "ses_another", tokens: zero, cost: 0 } });
-      return;
-    }
-    if (id === "server-error") {
-      res.writeHead(500).end("{}");
-      return;
-    }
-    if (!session)
-      session = { ...recording?.session, id, tokens: zero, cost: 0 };
-    if (pathname.endsWith("/instructions/entries/babojubot")) {
-      if (req.method !== "PUT" || typeof input.value !== "string") {
-        res.writeHead(400).end();
-        return;
-      }
-      instructions = input.value;
-      res.writeHead(204).end();
-      return;
-    }
-    if (pathname.endsWith("/prompt")) {
-      if (instructions === undefined) {
+    if (req.method === "POST") {
+      if (stored.some((entry) => entry.id === input.id)) {
         res.writeHead(409).end("{}");
         return;
       }
-      json(recording?.prompt ?? { data: { id: "inbox-one" } });
-      if (input.delivery === "steer") {
-        await finish(input.text);
-        return;
-      }
-      context = JSON.parse(input.text);
-      emit("session.execution.started");
-      if (streamEnds) {
-        for (const subscriber of subscribers) subscriber.end();
-        return;
-      }
-      if (exitAfterPrompt) {
-        if (res.writableFinished) process.exit(0);
-        res.on("finish", () => process.exit(0));
-        return;
-      }
-      if (failing) {
-        await writeFile(failFile + ".prompts", "prompt\n", { flag: "a" });
-        if (failing.foreign)
-          write({
-            type: "session.execution.failed",
-            data: {
-              sessionID: "ses_other",
-              error: { type: "provider.auth", message: "other", status: 401 },
-            },
-          });
+      // 데이터 폴더에 지점 설정이 있으면 로그인 저장 전에 그 지점에서 기다린다.
+      const points = await optionalPointAddress(
+        path.join(dataHome(), "fixture-points.json")
+      );
+      if (points !== undefined)
+        await enterFixturePoint(points, "opencode:credential", "credential")
+          .released;
+      const entry = {
+        id: input.id ?? "cred_" + crypto.randomUUID(),
+        integrationID: input.integrationID,
+        label: input.label ?? "",
+        active: input.activate ?? false,
+        value: input.value,
+      };
+      await mkdir(dataHome(), { recursive: true });
+      await writeFile(store, JSON.stringify([...stored, entry]));
+      json({ data: entry });
+      return;
+    }
+  }
+  if (pathname === "/api/session" && req.method === "POST") {
+    if (holdSession !== null) {
+      await fetch(holdSession, { method: "POST" });
+      return;
+    }
+    if (dropSession === "before") {
+      req.socket.destroy();
+      return;
+    }
+    if (dropSession === "middle") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write('{"data":', (error) => res.socket?.destroy(error ?? undefined));
+      return;
+    }
+    if (dropSession !== null)
+      throw new FakeFault({
+        code: "SCENE_INVALID",
+        scene: `drop ${dropSession}`,
+      });
+    model = input.model;
+    if (catalog) await writeFile(catalogFile + ".model", JSON.stringify(model));
+    session = {
+      ...recording?.session,
+      id: "ses_" + crypto.randomUUID(),
+      tokens: usage?.before.tokens ?? zero,
+      cost: usage ? usage.before.cost : 0,
+    };
+    json(
+      sessionAnswer === null
+        ? { data: session }
+        : shapedSession(sessionAnswer, session)
+    );
+    return;
+  }
+  const id = pathname.split("/")[3];
+  if (id === "expired") {
+    res.writeHead(404).end("{}");
+    return;
+  }
+  if (id === "bad-format") {
+    res.writeHead(400).end("{}");
+    return;
+  }
+  // 이전 세션 읽기의 답 모양을 시험한다: 객체가 아닌 data, 다른 세션의 data, 서버 오류.
+  if (id === "not-an-object" && req.method === "GET") {
+    json({ data: "not a session" });
+    return;
+  }
+  if (id === "another-session" && req.method === "GET") {
+    json({ data: { id: "ses_another", tokens: zero, cost: 0 } });
+    return;
+  }
+  if (id === "server-error") {
+    res.writeHead(500).end("{}");
+    return;
+  }
+  if (!session) session = { ...recording?.session, id, tokens: zero, cost: 0 };
+  if (pathname.endsWith("/instructions/entries/babojubot")) {
+    if (req.method !== "PUT" || typeof input.value !== "string") {
+      res.writeHead(400).end();
+      return;
+    }
+    instructions = input.value;
+    res.writeHead(204).end();
+    return;
+  }
+  if (pathname.endsWith("/prompt")) {
+    if (instructions === undefined) {
+      res.writeHead(409).end("{}");
+      return;
+    }
+    json(recording?.prompt ?? { data: { id: "inbox-one" } });
+    if (input.delivery === "steer") {
+      await finish(input.text);
+      return;
+    }
+    context = JSON.parse(input.text);
+    emit("session.execution.started");
+    if (streamEnds) {
+      for (const subscriber of subscribers) subscriber.end();
+      return;
+    }
+    if (exitAfterPrompt) {
+      if (res.writableFinished) await endActed(0);
+      res.on("finish", () => {
+        endActed(0).catch(breakFake);
+      });
+      return;
+    }
+    if (failing) {
+      await writeFile(failFile + ".prompts", "prompt\n", { flag: "a" });
+      if (failing.foreign)
         write({
           type: "session.execution.failed",
-          data: { sessionID: session.id, error: failing.error },
+          data: {
+            sessionID: "ses_other",
+            error: { type: "provider.auth", message: "other", status: 401 },
+          },
+        });
+      write({
+        type: "session.execution.failed",
+        data: { sessionID: session.id, error: failing.error },
+      });
+      return;
+    }
+    if (relayMode) {
+      const status = await callModel();
+      if (status !== 200) {
+        write({
+          type: "session.execution.failed",
+          data: {
+            sessionID: session.id,
+            error: { type: "provider.error", message: `status ${status}` },
+          },
         });
         return;
       }
-      if (relayMode) {
-        const status = await callModel();
-        if (status !== 200) {
-          write({
-            type: "session.execution.failed",
-            data: {
-              sessionID: session.id,
-              error: { type: "provider.error", message: `status ${status}` },
-            },
-          });
-          return;
-        }
-      }
-      const body = context.wakeReasons[0]?.body ?? "";
-      if (body === "실행 유지 연습" || body === "끼워 넣기 연습") return;
-      if (body === "느린 작업")
-        await answerLate(takePoints(process.argv).points);
-      const noteFile = path.join(dataHome(), session.id + ".note");
-      await mkdir(dataHome(), { recursive: true });
-      if (body.startsWith("메모해 주세요: "))
-        await writeFile(noteFile, body.slice("메모해 주세요: ".length));
-      await finish(
-        body === "세션 메모를 알려 주세요"
-          ? await readFile(noteFile, "utf8")
-          : "완료"
-      );
-      return;
     }
-    if (pathname.endsWith("/interrupt")) {
-      if (refuseInterrupt) {
-        res.writeHead(500).end("{}");
-        return;
-      }
-      json({ interrupted: true });
-      emit("session.execution.interrupted");
-      return;
-    }
-    if (pathname.endsWith("/model")) {
-      model = input.model;
-      if (catalog)
-        await writeFile(catalogFile + ".model", JSON.stringify(model));
-      res.writeHead(204).end();
-      return;
-    }
-    // 실행이 끝난 뒤 그 세션을 다시 읽는 요청(사용량 누계).
-    if (rereadAnswer !== null && req.method === "GET" && id === session.id) {
-      json(shapedSession(rereadAnswer, session));
-      return;
-    }
-    json({ data: session });
-  } catch (error) {
-    console.error("[opencode-simulator] the request failed", error);
-    res.writeHead(500).end("{}");
+    const body = context.wakeReasons[0]?.body ?? "";
+    if (body === "실행 유지 연습" || body === "끼워 넣기 연습") return;
+    if (body === "느린 작업") await answerLate(takePoints(process.argv).points);
+    const noteFile = path.join(dataHome(), session.id + ".note");
+    await mkdir(dataHome(), { recursive: true });
+    if (body.startsWith("메모해 주세요: "))
+      await writeFile(noteFile, body.slice("메모해 주세요: ".length));
+    await finish(
+      body === "세션 메모를 알려 주세요"
+        ? await orIfMissing(
+            () => readFile(noteFile, "utf8"),
+            hasErrorCode("ENOENT"),
+            "없음"
+          )
+        : "완료"
+    );
+    return;
   }
+  if (pathname.endsWith("/interrupt")) {
+    if (refuseInterrupt) {
+      res.writeHead(500).end("{}");
+      return;
+    }
+    json({ interrupted: true });
+    emit("session.execution.interrupted");
+    return;
+  }
+  if (pathname.endsWith("/model")) {
+    model = input.model;
+    if (catalog) await writeFile(catalogFile + ".model", JSON.stringify(model));
+    res.writeHead(204).end();
+    return;
+  }
+  // 실행이 끝난 뒤 그 세션을 다시 읽는 요청(사용량 누계).
+  if (rereadAnswer !== null && req.method === "GET" && id === session.id) {
+    json(shapedSession(rereadAnswer, session));
+    return;
+  }
+  json({ data: session });
+}
+const server = http.createServer((req, res) => {
+  respond(req, res).catch(breakFake);
 });
 // --startup-race <file> reads the fixture point address; the server that claims `starting` waits at the startup point
 // until the test releases it, then removes `starting`. A second server fails with "table already exists".
 const startupRace = optionValue("--startup-race");
 if (startupRace !== null) {
-  const points = await startupPoint(startupRace);
+  const points = await pointAddress(startupRace);
   await mkdir(dataHome(), { recursive: true });
   const starting = path.join(dataHome(), "starting");
   try {
@@ -656,19 +654,18 @@ if (startupRace !== null) {
   } catch (error) {
     if (!hasErrorCode("EEXIST")(error)) throw error;
     console.error("synthetic: table already exists");
-    process.exit(await afterOutput(1));
+    await endActed(1);
   }
-  try {
-    await enterFixturePoint(points, "opencode:startup", "startup").released;
-  } catch (error) {
-    await fixtureFault(error);
-  }
+  await enterFixturePoint(points, "opencode:startup", "startup").released;
   await rm(starting);
 }
 server.listen(0, "127.0.0.1", () => {
   const address = server.address();
   if (address === null || typeof address === "string")
-    throw new Error("synthetic: the server has no TCP address");
+    throw new FakeFault({
+      code: "SCENE_INVALID",
+      scene: "the server has no TCP address",
+    });
   console.log(JSON.stringify({ url: "http://127.0.0.1:" + address.port }));
 });
 process.stdin.resume();

@@ -1,21 +1,16 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { runCommand } from "@babojubot/process";
 import { failureOf, testFolders } from "@babojubot/process/testing";
-import {
-  manualClock,
-  stageTierMs,
-  testedRoundsOn,
-} from "@babojubot/process/test-support";
+import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
+import { brokenRun, faultOf, runtimeFakes } from "./fake-programs-support.ts";
 import type { ContainerSettings } from "./container.ts";
 import {
   LeftoverContainerFailure,
   leftoverContainer,
-  leftoverContainers,
+  leftoverList,
 } from "./leftover-container-support.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
-import { stderrJsonLines } from "./test-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -27,12 +22,11 @@ declare module "@babojubot/process/test-support" {
     LEFTOVER_TEST_CONTAINER: Record<string, never>;
     /** 남은 컨테이너 목록 확인의 실패를 받는 단계. */
     LEFTOVER_TEST_LIST: Record<string, never>;
-    /** 남은 컨테이너 대역 docker를 직접 부르는 단계. */
-    LEFTOVER_TEST_ARGUMENTS: Record<string, never>;
   }
 }
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const relay = sharedRelayHub(folders);
 
 /** 가짜 docker는 `run`의 마지막 인수(`sleep`의 `300`)를 프로그램 이름으로 받는다. 그 이름이 없으면 띄우지 못한다. */
@@ -56,12 +50,7 @@ async function fakeDocker(
         ? { "300": [process.execPath, "-e", 'console.log("started")'] }
         : {};
   const settings: ContainerSettings = {
-    docker: [
-      process.execPath,
-      path.resolve("test-fixtures/fake-docker.mjs"),
-      state,
-      JSON.stringify(programs),
-    ],
+    docker: [...fake("fake-docker.mjs"), state, JSON.stringify(programs)],
     image: "babojubot-runner-test",
     owner: "owner-test",
     relay,
@@ -163,19 +152,17 @@ it("keeps the docker result of a start that failed", async () => {
 it("keeps the docker result of a listing that failed", async () => {
   const owner = "leftover-list-owner";
   const settings: ContainerSettings = {
-    docker: [
-      process.execPath,
-      path.resolve("test-fixtures/fake-docker-leftover.ts"),
-      owner,
-    ],
+    docker: [...fake("fake-docker-leftover.ts"), owner],
     image: "babojubot-runner-test",
     owner,
     relay,
   };
-  const leftovers = await leftoverContainers(folders, settings);
   const listed = await folders
     .wait(
-      folders.observe(leftovers.others(), "the other leftover list"),
+      folders.observe(
+        leftoverList(folders, settings, `${owner}-other`),
+        "the other leftover list"
+      ),
       "LEFTOVER_TEST_LIST"
     )
     .then(
@@ -204,26 +191,11 @@ it("refuses a leftover list of another owner as an unsupported request", async (
     "--filter",
     "label=babojubot.owner=another-owner",
   ];
-  const run = await folders.step(
-    "LEFTOVER_TEST_ARGUMENTS",
-    (signal) =>
-      runCommand(
-        process.execPath,
-        [
-          path.resolve("test-fixtures/fake-docker-leftover.ts"),
-          "leftover-list-owner",
-          ...command,
-        ],
-        {
-          limitMs: stageTierMs.step,
-          maxOutputBytes: 64 * 1024,
-          signal,
-        }
-      ),
-    { cancel: { endMs: stageTierMs.step } }
+  const given = ["leftover-list-owner", ...command];
+  expect(await brokenRun(folders, "fake-docker-leftover.ts", given)).toEqual(
+    faultOf("fake-docker-leftover.ts", given, {
+      code: "UNEXPECTED_REQUEST",
+      request: JSON.stringify(command),
+    })
   );
-  expect(run.code).toBe(64);
-  expect(stderrJsonLines(run.stderr)).toEqual([
-    { code: "FAKE_DOCKER_UNSUPPORTED", args: command },
-  ]);
 });
