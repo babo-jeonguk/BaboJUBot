@@ -3,11 +3,14 @@ import type {
   TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { randomUUID } from "node:crypto";
-import { combinedFailure } from "@babojubot/contracts";
+import { attemptAll, attemptEach, combinedFailure } from "@babojubot/contracts";
+import fs from "node:fs";
 import fsp from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { getBinaries } from "embedded-postgres";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
@@ -17,14 +20,20 @@ import {
 } from "@babojubot/process/run-folder";
 import { ownedSpy, runSuiteSetup } from "@babojubot/process/testing";
 import { pollFor } from "@babojubot/process/test-cleanup";
-import { realClock, reportAfter } from "@babojubot/process";
+import { realClock, reportAfter, runCommand } from "@babojubot/process";
 import { inject, vi } from "vitest";
 import type { TestProject } from "vitest/node";
 import {
   planOrganizationCreation,
   type AgentRoleSource,
 } from "@babojubot/core";
-import { awaitClusterEnd, type ClusterEnd } from "./cluster-end.ts";
+import {
+  awaitClusterEnd,
+  openClusterEnd,
+  ownerDir,
+  ownerSuffix,
+  type ClusterEnd,
+} from "./cluster-end.ts";
 import {
   clusterUrl,
   ephemeralCluster,
@@ -38,6 +47,7 @@ import {
   clusterEndMs,
   embeddedReleaseMs,
   EmbeddedPostgresFailure,
+  temporaryPrefix,
   type EmbeddedCluster,
   type EmbeddedFailureDetail,
   type EmbeddedOptions,
@@ -61,7 +71,7 @@ import {
   toolOperations,
 } from "./schema.ts";
 import { failureCode } from "@babojubot/contracts";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { entryState, stageTierMs } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -85,6 +95,12 @@ declare module "@babojubot/process/test-support" {
     EMBEDDED_STOP: Record<string, never>;
     /** 폴더를 쓰던 Postgres가 모두 끝났는지 보는 단계. */
     POSTGRES_STATUS: Record<string, never>;
+    /** 시험이 맡은 자리에 남은 Postgres를 즉시 정지하는 단계. */
+    LEFTOVER_POSTGRES_STOP: Record<string, never>;
+    /** 빠른 정지를 막을 복제 연결이 이어지기까지. */
+    FAST_STOP_HELD: Record<string, never>;
+    /** 시험용 Postgres 연결을 닫는 단계. */
+    CLIENT_CLOSE: Record<string, never>;
   }
 }
 
@@ -175,7 +191,7 @@ type EmbeddedOwner = Pick<
  */
 async function acquireEmbedded<T, V>(
   owner: EmbeddedOwner,
-  { dataDir, persistent }: EmbeddedOptions,
+  { dataDir }: EmbeddedOptions,
   { failedStop, alsoConfirm, refused }: EmbeddedScene<T> & { refused?: true },
   what: string,
   opening: {
@@ -195,7 +211,7 @@ async function acquireEmbedded<T, V>(
   };
   const starting = owner.acquire(() => opening.start(), opening.release, what, {
     cap: stageTierMs.boot,
-    releaseCap: embeddedReleaseMs(persistent),
+    releaseCap: embeddedReleaseMs,
     // 거절된 시작의 판정은 그 폴더를 쓰던 Postgres의 끝을 보는 단계 하나다.
     judgementCap: stageTierMs.step,
     failedStart: (failure: unknown, deadline: StageDeadline) => {
@@ -285,11 +301,318 @@ export function acquireClusterFolder(
   return owner.within(
     owner.acquire(
       () => fsp.mkdtemp(path.join(base, "babojubot-pg-")),
-      { removeFolders: (dataDir) => [dataDir, `${dataDir}.owner`] },
+      { removeFolders: (dataDir) => [dataDir, ownerDir(dataDir)] },
       "a cluster folder"
     ),
     "CLUSTER_FOLDER"
   );
+}
+
+type ClusterMisuseCode =
+  /** 맡기 전에 이미 cluster가 있었다. */
+  | "CLUSTER_ALREADY_THERE"
+  /** 맡은 자리의 것이 아니거나, 잠금 파일이 이제 남의 번호를 가리킨다. */
+  | "CLUSTER_NOT_OWNED"
+  /** 도는 Postgres가 없어 정지할 것이 없다. */
+  | "CLUSTER_NOT_RUNNING"
+  /** 잠금 파일이 아직 있어 postmaster가 끝났다고 볼 수 없다. */
+  | "CLUSTER_STILL_LOCKED"
+  /** `pg_ctl stop`이 정지를 확인하지 못했다. */
+  | "CLUSTER_NOT_STOPPED";
+
+type PgCtlExit = { code: number | null; signal: NodeJS.Signals | null };
+
+/** 시험이 맡지 않았거나 도는지 모르는 cluster를 정지하려 했거나, 그 정지가 확인되지 않았다. */
+export class ClusterSceneFailure extends Error {
+  override readonly name = "ClusterSceneFailure";
+  readonly code: ClusterMisuseCode;
+  readonly dataDir: string;
+  /** `CLUSTER_NOT_STOPPED`일 때 `pg_ctl`의 끝. */
+  readonly pgCtl: PgCtlExit | undefined;
+  constructor(code: ClusterMisuseCode, dataDir: string, pgCtl?: PgCtlExit) {
+    super(
+      `${dataDir}: ${code}${pgCtl ? ` (pg_ctl code ${pgCtl.code}, signal ${pgCtl.signal})` : ""}`
+    );
+    this.code = code;
+    this.dataDir = dataDir;
+    this.pgCtl = pgCtl;
+  }
+}
+
+/** 시험이 맡은 자리에서 뜬 Postgres. 제품이 멈추지 않고 남긴 것도 이 시험의 정리가 정지한다. 함수는 본문의 단계 안에서 부른다. */
+export type TestCluster = {
+  readonly dataDir: string;
+  /** 지금 그 폴더를 쥔 프로세스가 있는지 한 번 본다. */
+  look: () => Promise<ClusterEnd>;
+  /** 모두 끝나기를 기다린다. 확인하지 못하면 `ClusterEndUnconfirmed`다. */
+  ended: () => Promise<void>;
+  /** 즉시 정지하고 postmaster가 끝났음을 본다. 그것이 띄운 프로그램은 남을 수 있다(`look`). */
+  stopNow: () => Promise<void>;
+  /** 모두 끝난 것을 본 뒤 잠금 파일을 둔다. 적은 번호는 남의 것이라 그 뒤로 이 자리에는 정지를 보내지 않는다. */
+  leaveLock: (lock: { pid: number; port: number }) => Promise<void>;
+  /** 정지로 지워진 잠금 파일을 스스로 죽은 postmaster가 남긴 것처럼 둔다. 띄운 프로그램은 남아 있을 수 있어 아무도 가질 수 없는 번호만 적는다. */
+  leaveDeadLock: (lock: { port: number }) => Promise<void>;
+};
+
+/** 어느 프로세스에도 주어지지 않는 번호(Linux의 상한 2^22, macOS의 상한 99999보다 크다). */
+const neverAPid = 2 ** 31 - 1;
+/** 남은 Postgres가 즉시 정지로 끝나기를 `pg_ctl`이 기다리는 시간과, `pg_ctl` 자체의 끝을 기다리는 여유. */
+const immediateStopSeconds = 10;
+const pgCtlMarginMs = 15_000;
+
+type ClusterPlace = { dataDir: string; lockReplaced: boolean };
+
+/** 시험이 Postgres를 멈추는 유일한 길. `pg_ctl stop`은 잠금 파일의 번호로 신호하므로, 그 폴더를 쥔 프로세스가 있을 때만 부른다. */
+async function sendImmediateStop({ dataDir }: ClusterPlace) {
+  const { pg_ctl: pgCtl } = await getBinaries();
+  const { code, signal } = await runCommand(
+    pgCtl,
+    [
+      "stop",
+      "-D",
+      dataDir,
+      "-m",
+      "immediate",
+      "-w",
+      "-t",
+      String(immediateStopSeconds),
+    ],
+    { limitMs: immediateStopSeconds * 1_000 + pgCtlMarginMs }
+  );
+  if (code !== 0)
+    throw new ClusterSceneFailure("CLUSTER_NOT_STOPPED", dataDir, {
+      code,
+      signal,
+    });
+}
+
+async function requireClusterEnd(dataDir: string, limitMs: number) {
+  const seen = await awaitClusterEnd(dataDir, limitMs);
+  if (seen.end === "unconfirmed")
+    throw new ClusterEndUnconfirmed(dataDir, seen);
+}
+
+/** 정리: 도는 것이 보일 때만 정지하고, 끝을 확인하지 못하면 실패해 폴더를 남긴다. 정지가 실패했어도 끝을 보았으면 된다. */
+async function stopLeftCluster(place: ClusterPlace, deadline: StageDeadline) {
+  const { dataDir, lockReplaced } = place;
+  const seen = await deadline.within(
+    awaitClusterEnd(dataDir, 0),
+    "POSTGRES_STATUS"
+  );
+  if (seen.end === "ended") return;
+  if (seen.why !== "held" || lockReplaced)
+    throw new ClusterEndUnconfirmed(dataDir, seen);
+  let ended = false;
+  const failures = await attemptEach([
+    () => deadline.within(sendImmediateStop(place), "LEFTOVER_POSTGRES_STOP"),
+    async () => {
+      const limitMs = Math.min(clusterEndMs, deadline.remainingMs());
+      await deadline.within(
+        requireClusterEnd(dataDir, limitMs),
+        "POSTGRES_STATUS"
+      );
+      ended = true;
+    },
+  ]);
+  if (!ended)
+    throw combinedFailure(
+      failures,
+      "the Postgres left in the folder was not stopped, and its end was not seen"
+    );
+}
+
+function clusterAt(place: ClusterPlace): TestCluster {
+  const { dataDir } = place;
+  const lockFile = path.join(dataDir, "postmaster.pid");
+  const writeLock = (pid: number, port: number) => {
+    place.lockReplaced = true;
+    fs.writeFileSync(lockFile, `${pid}\n${dataDir}\n0\n${port}\n`);
+  };
+  return {
+    dataDir,
+    look: () => awaitClusterEnd(dataDir, 0),
+    ended: () => requireClusterEnd(dataDir, clusterEndMs),
+    stopNow: async () => {
+      if (place.lockReplaced)
+        throw new ClusterSceneFailure("CLUSTER_NOT_OWNED", dataDir);
+      const seen = await awaitClusterEnd(dataDir, 0);
+      if (seen.end === "ended")
+        throw new ClusterSceneFailure("CLUSTER_NOT_RUNNING", dataDir);
+      if (seen.why !== "held") throw new ClusterEndUnconfirmed(dataDir, seen);
+      await sendImmediateStop(place);
+    },
+    leaveLock: async ({ pid, port }) => {
+      await requireClusterEnd(dataDir, 0);
+      writeLock(pid, port);
+    },
+    leaveDeadLock: async ({ port }) => {
+      if (entryState(lockFile) !== "absent")
+        throw new ClusterSceneFailure("CLUSTER_STILL_LOCKED", dataDir);
+      writeLock(neverAPid, port);
+    },
+  };
+}
+
+const hasCluster = (dataDir: string) =>
+  entryState(path.join(dataDir, "PG_VERSION")) === "present";
+
+/** `dataDir`에서 뜰 Postgres를 맡는다. 거기에 아직 cluster가 없을 때, 그것을 띄울 프로그램보다 먼저 부른다: 정리가 그 프로그램의 끝 뒤에 돈다. */
+export function ownCluster(
+  owner: Pick<TieredOwner, "own">,
+  dataDir: string
+): TestCluster {
+  if (hasCluster(dataDir))
+    throw new ClusterSceneFailure("CLUSTER_ALREADY_THERE", dataDir);
+  const place: ClusterPlace = { dataDir, lockReplaced: false };
+  owner.own(
+    (deadline) => stopLeftCluster(place, deadline),
+    "the Postgres left in the folder"
+  );
+  return clusterAt(place);
+}
+
+/** 임시 폴더 `temp`에 있는 임시 cluster의 폴더들. */
+const temporaryClustersIn = (temp: string) =>
+  fs
+    .readdirSync(temp)
+    .filter(
+      (name) => name.startsWith(temporaryPrefix) && !name.endsWith(ownerSuffix)
+    )
+    .map((name) => path.join(temp, name));
+
+/** 임시 폴더 `temp`에서 뜰 임시 cluster를 모두 맡는다. 부르는 때는 `ownCluster`와 같다. `at`은 그 가운데 하나다. */
+export function ownTemporaryClusters(
+  owner: Pick<TieredOwner, "own">,
+  temp: string
+) {
+  const [there] = temporaryClustersIn(temp);
+  if (there !== undefined)
+    throw new ClusterSceneFailure("CLUSTER_ALREADY_THERE", there);
+  const places = new Map<string, ClusterPlace>();
+  const placeOf = (dataDir: string) => {
+    const place = places.get(dataDir) ?? { dataDir, lockReplaced: false };
+    places.set(dataDir, place);
+    return place;
+  };
+  owner.own(async (deadline) => {
+    await attemptAll(
+      temporaryClustersIn(temp).map(
+        (dataDir) => () => stopLeftCluster(placeOf(dataDir), deadline)
+      ),
+      "the Postgres left in the temporary folder"
+    );
+  }, "the Postgres left in the temporary folder");
+  return {
+    at: (dataDir: string): TestCluster => {
+      if (!temporaryClustersIn(temp).includes(dataDir))
+        throw new ClusterSceneFailure("CLUSTER_NOT_OWNED", dataDir);
+      return clusterAt(placeOf(dataDir));
+    },
+    /** 지금 있는 임시 cluster의 폴더들. */
+    dataDirs: () => temporaryClustersIn(temp),
+  };
+}
+
+/** `openClusterEnd`를 시험이 맡는다: 그 뒤에 지워질 폴더의 끝도 본다. */
+export function watchClusterEnd(
+  owner: Pick<TieredOwner, "acquire">,
+  { dataDir }: Pick<TestCluster, "dataDir">
+): () => ClusterEnd {
+  const watched = owner.acquire(
+    () => openClusterEnd(dataDir),
+    async (opened) => opened.close(),
+    "the opened end of the cluster"
+  );
+  return watched.look;
+}
+
+export type TestConnection = {
+  client: pg.Client;
+  socket: net.Socket;
+  closed: Promise<void>;
+};
+
+/**
+ * 연결의 소켓은 시험이 만든다(pg 설정 `stream`). 닫기는 `end()`를 불러 pg가 이 끝을 예상한 끝으로 다루게 하고(오류 이벤트 없음) 소켓을 늘 끊는다.
+ * 제품 `withClient`는 시한을 두지 않으므로 시험의 연결에 쓰지 않는다.
+ */
+export function testConnection(
+  url: string,
+  more: { replication?: "true"; options?: string } = {}
+): TestConnection {
+  const socket = new net.Socket();
+  const closed = Promise.withResolvers<void>();
+  socket.once("close", () => closed.resolve());
+  const client = new pg.Client({
+    connectionString: url,
+    stream: () => socket,
+    ...more,
+  });
+  return { client, socket, closed: closed.promise };
+}
+
+/** Postgres의 끝이 그 연결을 끊는 장면이다: 끊김은 한 줄로 남기고 시험을 끝내지 않는다. */
+export function cutWithPostgres({ client }: TestConnection, what: string) {
+  client.on("error", (error) =>
+    console.error(`[db test] ${what} was cut (${failureCode(error)})`)
+  );
+}
+
+/** 그 소켓의 닫힘과 `end()`의 Promise를 함께 확인하고 양쪽 실패를 보존한다. */
+export async function closingConnection(
+  opened: TestConnection,
+  deadline: StageDeadline
+) {
+  await attemptAll(
+    [
+      () => {
+        const ended = opened.client.end();
+        opened.socket.destroy();
+        return deadline.within(ended, "CLIENT_CLOSE");
+      },
+      () => deadline.within(opened.closed, "CLIENT_CLOSE"),
+    ],
+    "the test's connection did not close"
+  );
+}
+
+/**
+ * 빠른 정지를 막는다: Postgres는 복제 연결이 마지막 기록을 받았다고 확인해야 끝나는데 이 연결은 확인하지 않는다. 즉시 정지는 막지 않는다.
+ * 돌려준 것을 `owner.end`로 놓으면 받아 둔 정지가 이어진다.
+ */
+export async function holdFastStop(
+  owner: Pick<TieredOwner, "acquire" | "step">,
+  url: string
+): Promise<object> {
+  const held = owner.acquire(
+    () => {
+      const connection = testConnection(url, {
+        replication: "true",
+        options: "-c wal_sender_timeout=0",
+      });
+      cutWithPostgres(connection, "the replication connection");
+      return connection;
+    },
+    closingConnection,
+    "the replication connection that confirms nothing"
+  );
+  await owner.step("FAST_STOP_HELD", async () => {
+    const { client } = held;
+    await client.connect();
+    const { rows } = await client.query<{ xlogpos: string }>("IDENTIFY_SYSTEM");
+    const streaming = new Promise<void>((resolve) => {
+      client.connection.once("replicationStart", () => resolve());
+    });
+    await Promise.race([
+      streaming,
+      client
+        .query(`START_REPLICATION PHYSICAL ${rows[0]!.xlogpos}`)
+        .then(() => {
+          throw new Error("the replication ended before it started");
+        }),
+    ]);
+  });
+  return held;
 }
 
 declare module "vitest" {

@@ -29,6 +29,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   EmbeddedPostgresFailure,
   ephemeralCluster,
+  startEmbeddedCluster,
+  type EmbeddedCluster,
   type EmbeddedOptions,
 } from "./embedded.ts";
 import { acquireEmbeddedCluster } from "./testing.ts";
@@ -349,27 +351,42 @@ describe(
     it("keeps a single owner connection when one process opens the same folder twice at once", async () => {
       const { base } = await ownTemporaryFolder();
       const dataDir = await folderIn(base);
-      const stops: (() => Promise<void>)[] = [];
-      const opened = await Promise.allSettled(
-        [0, 1].map(async () => {
-          const { stop } = await startOwned({
-            dataDir,
-            persistent: true,
-          });
-          stops.push(stop);
-        })
-      );
-      const refused = opened.flatMap((each) =>
-        each.status === "rejected" ? [each.reason] : []
-      );
-      expect(stops).toHaveLength(1);
+      const options = { dataDir, persistent: true };
+      const refused: unknown[] = [];
+      // 두 시작이 한 획득이라 정리도 켜진 것 하나만 멈춘다.
+      const cluster = await acquireEmbeddedCluster(owner, options, {
+        start: async () => {
+          const opened = await Promise.allSettled(
+            [0, 1].map(() => startEmbeddedCluster(options))
+          );
+          const started: EmbeddedCluster[] = [];
+          for (const each of opened)
+            if (each.status === "rejected") refused.push(each.reason);
+            else started.push(each.value);
+          const [first, ...more] = started;
+          if (!first) throw refused[0];
+          return {
+            ...first,
+            stop: () =>
+              attemptAll(
+                [first, ...more].map(
+                  ({ stop }) =>
+                    () =>
+                      stop()
+                ),
+                "the clusters of both starts"
+              ),
+          };
+        },
+        alsoConfirm: ownerConnectionsClosed,
+      });
       expect(refused).toEqual([
         failureOf(EmbeddedPostgresFailure, {
           detail: { code: "EMBEDDED_IN_USE", ownerPid: process.pid },
         }),
       ]);
       expect(await ownedStates()).toEqual(["open"]);
-      await stops[0]!();
+      await owner.end(cluster);
       expect(await ownedStates()).toEqual(["closed"]);
     });
 

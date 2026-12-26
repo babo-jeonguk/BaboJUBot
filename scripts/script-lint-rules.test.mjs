@@ -250,42 +250,6 @@ test("the cleanup chain rule does not see cleanups in a row outside a finally or
     );
 });
 
-const groupRule = ["product/no-process-group-signal"];
-const groupSignals = {
-  "process.kill on a negative pid": `export function stop(group) {\n  process.kill(-group, "SIGTERM");\n}\n`,
-  "killUnlessGone on a negative pid": `export function stop(killUnlessGone, group) {\n  return killUnlessGone(-group, "SIGKILL");\n}\n`,
-  "processAlive on a negative pid": `export function alive(processAlive, group) {\n  return processAlive(-group);\n}\n`,
-};
-const keptGroupCalls = [
-  `export function alive(pid) {\n  process.kill(pid, 0);\n}\n`,
-  `export function stop(child) {\n  child.kill("SIGTERM");\n}\n`,
-  `export async function stop(tree) {\n  await tree.stop();\n}\n`,
-];
-
-test("signalling a process group is left to the product's process group stop", async () => {
-  for (const place of chainPlaces) {
-    for (const [shape, code] of Object.entries(groupSignals))
-      assert.deepEqual(
-        await idsOf(code, place, groupRule),
-        [diagnostic("product/no-process-group-signal", "group")],
-        `${place}: ${shape}`
-      );
-    for (const code of keptGroupCalls)
-      assert.deepEqual(
-        await lint(code, place, groupRule),
-        [],
-        `${place}: ${code}`
-      );
-  }
-  for (const place of chainTestPlaces)
-    for (const code of Object.values(groupSignals))
-      assert.deepEqual(
-        await lint(code, place, groupRule),
-        [],
-        `${place}: ${code}`
-      );
-});
-
 const launchRule = ["product/no-direct-launch"];
 const directLaunches = {
   "spawn imported by name": `import { spawn } from "node:child_process";\nspawn("x", []);\n`,
@@ -365,7 +329,6 @@ test("long-running children are launched only through the shared launch", async 
     "packages/process/src/supervised.ts",
     "packages/process/src/bounded-command.ts",
     "packages/runtime/src/providers/container.ts",
-    "packages/db/src/embedded.ts",
     ...chainTestPlaces,
     ...fakePlaces,
   ])
@@ -547,14 +510,51 @@ const numberSignals = {
   "an absolute kill in a command line": `import { execSync } from "node:child_process";\nexecSync("/usr/bin/pkill -f x", { timeout: 1000, killSignal: "SIGKILL" });\n`,
   "pkill through a renamed runCommand": `import { runCommand as run } from "@babojubot/process";\nawait run("pkill", ["-f", "x"], { limitMs: 1000 });\n`,
   "process.kill through an alias": `const proc = process;\nexport function stop(pid) {\n  proc.kill(pid, "SIGTERM");\n}\n`,
+  "signal 0": `export function alive(pid) {\n  process.kill(pid, 0);\n}\n`,
+  "a signal to itself": `process.kill(process.pid, "SIGTERM");\n`,
+  "a signal to a group": `export function stop(group) {\n  process.kill(-group, "SIGTERM");\n}\n`,
+  "a caught signal": `export function alive(pid) {\n  try {\n    process.kill(pid, 0);\n    return true;\n  } catch {\n    return false;\n  }\n}\n`,
+  "process.kill handed over": `export const stopAll = (pids) => pids.map(process.kill);\n`,
+  "process.kill bound": `export const stop = process.kill.bind(process);\n`,
+  "process.kill under another name": `const end = process.kill;\nexport const stop = (pid) => end(pid);\n`,
+  "process.kill through an optional access": `export const stop = (pid) => process?.kill?.(pid);\n`,
+  "process.kill through the global object": `export const stop = (pid) => globalThis.process.kill(pid);\n`,
+  "kill taken out of process": `const { kill } = process;\nexport const stop = (pid) => kill(pid);\n`,
+  "kill imported": `import { kill } from "node:process";\nexport const stop = (pid) => kill(pid);\n`,
+  "kill imported under another name": `import { kill as end } from "process";\nexport const stop = (pid) => end(pid);\n`,
+  "kill passed on": `export { kill } from "node:process";\n`,
+  "kill of the default import": `import proc from "node:process";\nexport const stop = (pid) => proc.kill(pid);\n`,
+  "kill of the namespace import": `import * as proc from "node:process";\nexport const stop = (pid) => proc.kill(pid);\n`,
+  "kill taken from a dynamic import": `const { kill: end } = await import("node:process");\nexport const stop = (pid) => end(pid);\n`,
+  "kill later in a command line": `import { execSync } from "node:child_process";\nexecSync("sleep 1; kill -9 42", { timeout: 2000, killSignal: "SIGKILL" });\n`,
+  "kill through a shell": `import { runCommand } from "@babojubot/process";\nawait runCommand("/bin/sh", ["-c", "test -d x && kill -9 42"], { limitMs: 1000 });\n`,
+  "kill through a shell whose options are written together": `import { runCommand } from "@babojubot/process";\nawait runCommand("bash", ["-lc", "kill -9 42"], { limitMs: 1000 });\n`,
+  "a program text that signals": `import { runCommand } from "@babojubot/process";\nawait runCommand(process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"], { limitMs: 1000 });\n`,
+  "a program text in a constant":
+    'import { launchTree } from "@babojubot/process";\nconst name = String(Date.now());\nconst program = `console.log(${name}); process.kill(process.ppid);`;\nconst tree = launchTree({ command: [process.execPath, "-e", program], args: [], cwd: ".", env: {}, stdio: "pipe" });\nawait tree.stop();\n',
+  "a program file that signals": `import { writeFile } from "node:fs/promises";\nawait writeFile("fake.mjs", "process.kill(process.pid);");\n`,
+  "what a held program does": `export const code = (lifelines) => lifelines.hold("child", "process.kill(process.pid);");\n`,
+};
+const numberSearches = {
+  "pgrep by readCommand": `import { readCommand } from "@babojubot/process";\nawait readCommand("pgrep", ["-f", "x"], { limitMs: 1000, maxOutputBytes: 10 });\n`,
+  "tasklist by execFileSync": `import { execFileSync } from "node:child_process";\nexecFileSync("tasklist.exe", [], { timeout: 1000, killSignal: "SIGKILL" });\n`,
+  "a ps of every process": `import { runTree } from "@babojubot/process";\nawait runTree({ command: ["/usr/bin/ps", "-A"], args: [], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" });\n`,
+  "a ps whose arguments follow the command": `import { runTree } from "@babojubot/process";\nawait runTree({ command: ["ps"], args: ["-eo", "pid,args"], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" });\n`,
+  "a ps whose arguments are not shown": `import { readCommand } from "@babojubot/process";\nexport const ask = (args) => readCommand("ps", args, { limitMs: 1000, maxOutputBytes: 10 });\n`,
+  "a ps in a command line": `import { execSync } from "node:child_process";\nexecSync("ps aux | grep x", { timeout: 1000, killSignal: "SIGKILL" });\n`,
 };
 const keptNumberCalls = [
-  `export function alive(pid) {\n  process.kill(pid, 0);\n}\n`,
   `export function stop(child) {\n  child.kill("SIGTERM");\n}\n`,
   `export async function stop(tree) {\n  await tree.stop();\n}\n`,
   `import { cleanThroughSupervisor } from "@babojubot/process/recovery";\nawait cleanThroughSupervisor({ lease: "x" });\n`,
   `import { execFileSync } from "node:child_process";\nexecFileSync("ps", ["-o", "lstart=", "-p", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
-  `import { runTree } from "@babojubot/process";\nawait runTree({ command: ["/usr/bin/ps", "-A"], args: [], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" });\n`,
+  `import { runTree } from "@babojubot/process";\nawait runTree({ command: ["ps"], args: ["-o", "lstart=", "-p", "42"], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" });\n`,
+  `import { runCommand } from "@babojubot/process";\nawait runCommand("docker", ["ps", "-aq"], { limitMs: 1000 });\n`,
+  `import { runCommand } from "@babojubot/process";\nawait runCommand("/bin/sh", ["-c", "echo kill pgrep"], { limitMs: 1000 });\n`,
+  // 띄우지 않는 글과 이름이 같은 다른 것.
+  `export const title = "process.kill and pgrep are not used";\n`,
+  `export function stop(process) {\n  process.kill();\n}\n`,
+  `import { pid } from "node:process";\nexport const own = () => pid;\n`,
   `import { launchTree } from "@babojubot/process";\nconst tree = launchTree({ command: [process.execPath, "-e", "1"], args: [], cwd: ".", env: {}, stdio: "pipe" });\nawait tree.stop();\n`,
   `export function run(spawn) {\n  spawn("kill", ["-9", "42"]);\n}\n`,
 ];
@@ -630,18 +630,27 @@ test("every function the process package exports is classified as a launcher or 
     );
 });
 
-test("signalling a process by its number is left to the supervisor", async () => {
+test("signalling a process by its number and searching for one are left to the supervisor", async () => {
   for (const place of [
     "apps/server/src/app.ts",
     "packages/runtime/src/providers/recovery.ts",
     "packages/process/src/lease.ts",
+    ...scriptPlaces,
+    ...fakePlaces,
+    ...chainTestPlaces,
+    "apps/web/e2e/support/server-process.ts",
+    "packages/process/src/test-cleanup.ts",
   ]) {
-    for (const [shape, code] of Object.entries(numberSignals))
-      assert.deepEqual(
-        await idsOf(code, place, numberRule),
-        [diagnostic("product/no-number-signal", "signal")],
-        `${place}: ${shape}`
-      );
+    for (const [messageId, shapes] of Object.entries({
+      signal: numberSignals,
+      search: numberSearches,
+    }))
+      for (const [shape, code] of Object.entries(shapes))
+        assert.deepEqual(
+          await idsOf(code, place, numberRule),
+          [diagnostic("product/no-number-signal", messageId)],
+          `${place}: ${shape}`
+        );
     for (const code of keptNumberCalls)
       assert.deepEqual(
         await lint(code, place, numberRule),
@@ -649,17 +658,6 @@ test("signalling a process by its number is left to the supervisor", async () =>
         `${place}: ${code}`
       );
   }
-  for (const place of [
-    ...chainTestPlaces,
-    ...scriptPlaces,
-    "scripts/live/chaos-run.mjs",
-  ])
-    for (const code of Object.values(numberSignals))
-      assert.deepEqual(
-        await lint(code, place, numberRule),
-        [],
-        `${place}: ${code}`
-      );
 });
 
 const boundedRule = ["product/bounded-command"];
@@ -691,11 +689,52 @@ const boundedCommands = [
   `import { execFile } from "node:child_process";\nvoid execFile;\nexport function run(execFile) {\n  execFile("ps", [], () => {});\n}\n`,
 ];
 
+const pgCtlRule = ["product/no-pg-ctl-run"];
+/** 제품에서 `pg_ctl`이 문구가 아닌 곳에 쓰인 모양. */
+const pgCtlRuns = [
+  `const { pg_ctl: pgCtl } = await getBinaries();\nawait runCommand(pgCtl, ["stop"], { limitMs: 1 });\n`,
+  `const { pg_ctl } = await getBinaries();\nlaunchTree({ command: [pg_ctl], args: [] });\n`,
+  `await runCommand((await getBinaries()).pg_ctl, ["status"], { limitMs: 1 });\n`,
+  `await runCommand((await getBinaries())["pg_ctl"], ["status"], { limitMs: 1 });\n`,
+  `const { pg_ctl: pgCtl } = await getBinaries();\nawait runCommand(\`\${pgCtl}\`, ["stop"], { limitMs: 1 });\n`,
+  `await runCommand("pg_ctl", ["stop"], { limitMs: 1 });\n`,
+  `await runCommand("/usr/lib/postgresql/bin/pg_ctl", ["stop"], { limitMs: 1 });\n`,
+  `await runCommand(\`/usr/lib/postgresql/bin/pg_ctl\`, ["stop"], { limitMs: 1 });\n`,
+  `await runCommand((await getBinaries())[\`pg_ctl\`], ["status"], { limitMs: 1 });\n`,
+  `await runCommand("C:\\\\pgsql\\\\bin\\\\PG_CTL.EXE", ["stop"], { limitMs: 1 });\n`,
+];
+
+test("product code names pg_ctl only in the text it tells the user", async () => {
+  for (const code of pgCtlRuns) {
+    for (const place of [
+      "packages/db/src/embedded.ts",
+      "apps/server/src/main.ts",
+    ])
+      assert.deepEqual(
+        await idsOf(code, place, pgCtlRule),
+        [diagnostic("product/no-pg-ctl-run", "run")],
+        `${place}: ${code}`
+      );
+    assert.deepEqual(
+      await idsOf(code, "packages/db/src/testing.ts", pgCtlRule),
+      [],
+      code
+    );
+  }
+  assert.deepEqual(
+    await idsOf(
+      `const { postgres, pg_ctl: pgCtl } = await getBinaries();\nexport const manual = \`Stop it with: "\${pgCtl}" stop\`;\nlaunchTree({ command: [postgres], args: [] });\n`,
+      "packages/db/src/embedded.ts",
+      pgCtlRule
+    ),
+    []
+  );
+});
+
 test("launch owners end short commands at their time limit", async () => {
   for (const place of [
     "packages/process/src/supervised.ts",
     "packages/runtime/src/providers/recovery.ts",
-    "packages/db/src/embedded.ts",
   ]) {
     for (const [shape, code] of Object.entries(softCommands))
       assert.deepEqual(
@@ -741,7 +780,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/db/src/client.ts",
-      `import { killUnlessGone } from "@babojubot/process/test-cleanup";\nvoid killUnlessGone;\n`,
+      `import { lifelineHolder } from "@babojubot/process/test-cleanup";\nvoid lifelineHolder;\n`,
       "outside",
     ],
     [
@@ -836,7 +875,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/process/src/clock.ts",
-      `import { killUnlessGone } from "./test-cleanup";\nvoid killUnlessGone;\n`,
+      `import { lifelineHolder } from "./test-cleanup";\nvoid lifelineHolder;\n`,
       "outside",
     ],
     [
@@ -889,6 +928,24 @@ test("other modules reach runtime and the process package only through their lis
       `const { stagedCall } = await import("@babojubot/process/staged-call");\nvoid stagedCall;\n`,
       "outside",
     ],
+    // 화면 제품 코드는 DB·runtime·프로세스 바탕의 타입도 가져오지 않는다. 화면 시험은 DB 패키지에서 끝 확인의 입구만 쓴다.
+    ...[
+      `import type { Database } from "@babojubot/db";\nexport type Shown = Database;\n`,
+      `import type { ClusterEnd } from "@babojubot/db/admin";\nexport type Shown = ClusterEnd;\n`,
+      `const db = await import("@babojubot/db");\nvoid db;\n`,
+      `import type { Clock } from "@babojubot/process";\nexport type Shown = Clock;\n`,
+      `import type { AgentRuntime } from "@babojubot/runtime";\nexport type Shown = AgentRuntime;\n`,
+    ].map((code) => ["apps/web/src/api.ts", code, "none"]),
+    ...[
+      "apps/web/e2e/support/server-process.ts",
+      "apps/web/e2e/home.spec.ts",
+    ].flatMap((place) =>
+      ["@babojubot/db", "@babojubot/db/testing"].map((entry) => [
+        place,
+        `import * as db from "${entry}";\nvoid db;\n`,
+        "outside",
+      ])
+    ),
     // 소유자의 회차를 열고 닫는 것은 러너 어댑터 모듈의 일이다.
     ...[
       "apps/web/e2e/home.spec.ts",
@@ -908,6 +965,13 @@ test("other modules reach runtime and the process package only through their lis
       `${place}: ${code}`
     );
   const kept = [
+    ...[
+      "apps/web/e2e/support/server-process.ts",
+      "apps/web/e2e/home.spec.ts",
+    ].map((place) => [
+      place,
+      `import { openClusterEnd } from "@babojubot/db/admin";\nimport { entryState } from "@babojubot/process/test-support";\nvoid [openClusterEnd, entryState];\n`,
+    ]),
     [
       "packages/db/src/embedded.ts",
       `import { runCommand } from "@babojubot/process";\nvoid runCommand;\n`,
@@ -918,11 +982,11 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/db/src/client.test.ts",
-      `import { removeFolder } from "@babojubot/process/remove-folder";\nimport { killUnlessGone } from "@babojubot/process/test-cleanup";\nimport { testFolders } from "@babojubot/process/testing";\nvoid [removeFolder, killUnlessGone, testFolders];\n`,
+      `import { removeFolder } from "@babojubot/process/remove-folder";\nimport { lifelineHolder } from "@babojubot/process/test-cleanup";\nimport { testFolders } from "@babojubot/process/testing";\nvoid [removeFolder, lifelineHolder, testFolders];\n`,
     ],
     [
       "scripts/live/chaos-run.mjs",
-      `import { sharedVariables } from "@babojubot/runtime";\nimport { launchTree, runCommand } from "@babojubot/process";\nimport { killUnlessGone } from "@babojubot/process/test-cleanup";\nvoid [sharedVariables, launchTree, runCommand, killUnlessGone];\n`,
+      `import { sharedVariables } from "@babojubot/runtime";\nimport { launchTree, runCommand } from "@babojubot/process";\nimport { lifelineHolder } from "@babojubot/process/test-cleanup";\nvoid [sharedVariables, launchTree, runCommand, lifelineHolder];\n`,
     ],
     [
       "apps/server/src/app.ts",
@@ -1338,6 +1402,16 @@ const spawnLaunchCases = [
  *   path: string[] }, use: (ref: string) => string, head?: string, local?: boolean, localSkipped?: string }>}
  */
 const productOriginCases = [
+  ...[
+    { global: "process", path: ["kill"] },
+    { module: "node:process", path: ["kill"] },
+  ].map((value) => ({
+    rule: "product/no-number-signal",
+    id: diagnostic("product/no-number-signal", "signal"),
+    place: "packages/db/src/client.test.ts",
+    value,
+    use: (r) => `try {\n  ${r}(42, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
+  })),
   {
     rule: "product/sync-command-timeout",
     id: diagnostic("product/sync-command-timeout", "missing"),
@@ -1477,7 +1551,7 @@ const gitListPlaces = [
   ".agents/scripts/run-worker.ts",
   "scripts/gh-post.test.mjs",
   ".agents/scripts/worker-permissions.test.ts",
-  "packages/process/src/ps.ts",
+  "packages/process/src/bounded-command.ts",
   "packages/runtime/test-fixtures/replay.mjs",
 ];
 const childProcess = `import { execFileSync, execSync, spawnSync } from "node:child_process";\n`;

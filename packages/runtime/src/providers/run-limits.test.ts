@@ -141,7 +141,6 @@ it(
     const held = lifelineHolder(
       lifelines,
       child,
-      path.join(root, "child.pid"),
       'require("node:fs").writeSync(3, "connected\\n");'
     );
     folders.own(held.end, child);
@@ -156,7 +155,7 @@ it(
     await folders.step("RUN_LIMITS_TIMER", () =>
       clock.whenScheduled(relayCloseLimitMs)
     );
-    expect(lifelines.open(child)).toBe(true);
+    await lifelines.answers(child);
     clock.advance(relayCloseLimitMs);
     await lifelines.closed(child);
     expect(

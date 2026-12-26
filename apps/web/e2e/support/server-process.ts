@@ -1,24 +1,20 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import {
-  attemptEach,
-  combinedFailure,
-  hasErrorCode,
-} from "@babojubot/contracts";
+  awaitClusterEnd,
+  openClusterEnd,
+  type ClusterEnd,
+  type OpenClusterEnd,
+} from "@babojubot/db/admin";
 import { realClock, reportAfter } from "@babojubot/process";
 import {
-  killUnlessGone,
   observeWithin,
-  processAlive,
   type StageDeadline,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import {
-  OutputLines,
-  stageTierMs,
-  processesLeft,
-} from "@babojubot/process/test-support";
+import { OutputLines, stageTierMs } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -28,7 +24,7 @@ declare module "@babojubot/process/test-support" {
     WEB_SERVER_READY: Record<string, never>;
     /** 서버 프로세스의 종료. */
     WEB_SERVER_EXIT: Record<string, never>;
-    /** 서버의 내장 Postgres가 사라지기까지. */
+    /** 서버의 내장 Postgres가 끝나기까지. */
     WEB_SERVER_POSTGRES_END: Record<string, never>;
   }
 }
@@ -52,17 +48,26 @@ export const stopWaitMs = reportAfter(serverShutdownMs);
 
 type Exit = { code: number | null; signal: string | null };
 
-/** 폴더를 남긴 까닭: 남은 Postgres를 확인하지 못함, 남은 프로세스를 확인하지 못함, 남은 프로세스가 있음. */
+/** 내장 Postgres의 끝은 DB 패키지의 답으로만 본다. 실제 Postgres를 띄우지 않는 가짜 서버의 시험만 다른 답을 준다. */
+export type PostgresEnds = {
+  awaitEnd: (dataDir: string, limitMs: number) => Promise<ClusterEnd>;
+  open: (dataDir: string) => OpenClusterEnd;
+};
+
+/** 폴더를 남긴 까닭: 어떤 Postgres가 있는지 보지 못함, 그 폴더의 Postgres가 끝났음을 확인하지 못함. */
 type FolderKeptReason =
   | { kind: "postgres_unchecked" }
-  | { kind: "processes_unchecked" }
-  | { kind: "processes_left"; pids: number[] };
+  | {
+      kind: "postgres_unconfirmed";
+      dataDir: string;
+      why: Extract<ClusterEnd, { end: "unconfirmed" }>["why"];
+    };
 
 /** `output`은 그때까지 받은 서버의 stdout·stderr다. */
 export type ServerProcessFailureDetail =
   | { code: "ENDED_BEFORE_START"; label: string; exit: Exit; output: string }
   | { code: "NOT_STARTED"; label: string; output: string }
-  | { code: "POSTGRES_LEFT"; label: string; pid: number; output: string }
+  | { code: "POSTGRES_LEFT"; label: string; dataDir: string; output: string }
   | {
       code: "TEMP_POSTGRES_LEFT";
       label: string;
@@ -75,7 +80,6 @@ export type ServerProcessFailureDetail =
       folder: string;
       reason: FolderKeptReason;
     }
-  | { code: "LOCK_UNREADABLE"; file: string; osCode: string | undefined }
   | { code: "STOP_TIMEOUT"; label: string; ms: number; output: string }
   /** 살아 있는 서버에 보내지 못했다. `cause`는 보내기의 오류다. */
   | { code: "STOP_UNSENT"; label: string; output: string }
@@ -89,10 +93,8 @@ function folderKeptMessage(label: string, reason: FolderKeptReason) {
   switch (reason.kind) {
     case "postgres_unchecked":
       return `남은 Postgres를 확인하지 못해 ${label}의 폴더를 지우지 않았다`;
-    case "processes_unchecked":
-      return `남은 프로세스를 확인하지 못해 ${label}의 폴더를 지우지 않았다`;
-    case "processes_left":
-      return `남은 프로세스(pid ${reason.pids.join(", ")})가 있어 ${label}의 폴더를 지우지 않았다`;
+    case "postgres_unconfirmed":
+      return `내장 Postgres(${reason.dataDir})가 끝났음을 확인하지 못해(${reason.why}) ${label}의 폴더를 지우지 않았다`;
   }
 }
 
@@ -103,13 +105,11 @@ function serverProcessMessage(detail: ServerProcessFailureDetail) {
     case "NOT_STARTED":
       return `${detail.label}가 시작하지 않았다: ${detail.output}`;
     case "POSTGRES_LEFT":
-      return `${detail.label}가 끝났지만 내장 Postgres(pid ${detail.pid})가 남았다: ${detail.output}`;
+      return `${detail.label}가 끝났지만 내장 Postgres(${detail.dataDir})가 남았다: ${detail.output}`;
     case "TEMP_POSTGRES_LEFT":
       return `${detail.label}가 끝났지만 임시 내장 Postgres 폴더가 남았다(${detail.entries.join(", ")}): ${detail.output}`;
     case "FOLDER_KEPT":
       return `${folderKeptMessage(detail.label, detail.reason)}: ${detail.folder}`;
-    case "LOCK_UNREADABLE":
-      return `잠금 파일을 읽지 못했다(${detail.osCode}): ${detail.file}`;
     case "STOP_TIMEOUT":
       return `${detail.label}가 멈춤 요청 뒤 ${detail.ms}ms 안에 끝나지 않아 강제로 끝냈다: ${detail.output}`;
     case "STOP_UNSENT":
@@ -135,8 +135,8 @@ export class ServerProcessFailure extends Error {
 
 export type ServerProcess = {
   url: string;
-  pid: number;
-  postgresPid: number;
+  /** 내장 Postgres의 폴더. */
+  dataDir: string;
   /** 제품 폴더와 임시 폴더를 담은 폴더. */
   folder: string;
   /** 시험 중간에 서버를 정리와 같은 차례로 끝낸다. 하나가 실패해도 모두 해 보고, 정리도 같은 끝의 결과를 받는다. */
@@ -186,11 +186,13 @@ export async function startServerProcess(
     env,
     label,
     stopFailureExpected = false,
+    postgresEnds = { awaitEnd: awaitClusterEnd, open: openClusterEnd },
   }: {
     command: readonly [string, ...string[]];
     env: Record<string, string>;
     label: string;
     stopFailureExpected?: boolean;
+    postgresEnds?: PostgresEnds;
   }
 ): Promise<ServerProcess> {
   const folder = await owner.within(
@@ -205,8 +207,18 @@ export async function startServerProcess(
   let stderr = "";
   const output = () =>
     `stdout=${JSON.stringify(stdout)} stderr=${JSON.stringify(stderr)}`;
-  const state: { postgresPid?: number; exit?: Exit; stopped?: true } = {};
+  const state: {
+    ready?: true;
+    exit?: Exit;
+    stopped?: true;
+    /** 뜬 Postgres의 폴더와 그 끝. 폴더가 지워진 뒤에도 답한다. */
+    postgres?: OpenClusterEnd & { dataDir: string };
+  } = {};
   const heardExit = () => state.exit;
+  owner.own(
+    async () => state.postgres?.close(),
+    `${label}의 내장 Postgres의 끝`
+  );
 
   // 정리는 맡긴 차례의 거꾸로 돈다. 사이에 기다림을 두지 않아, 띄운 서버가 맡기지 않은 채 남는 때가 없다.
   const child = owner.ownChild(() =>
@@ -256,7 +268,7 @@ export async function startServerProcess(
     {
       ...(stopFailureExpected && {
         failedRelease: async () => {
-          if (state.postgresPid === undefined || !state.exit)
+          if (!state.ready || !state.exit)
             throw new Error(
               `${label}(pid ${child.pid})의 끝을 확인하지 못했다`
             );
@@ -275,7 +287,7 @@ export async function startServerProcess(
    * 시작하지 못했거나 멈추지 못한 서버는 강제로 끝낸 뒤 나간다: 그 뒤 Postgres를 볼 때 서버가 새로 띄우지 못한다.
    */
   async function stopServer(deadline: StageDeadline) {
-    if (state.postgresPid === undefined) return kill(deadline);
+    if (!state.ready) return kill(deadline);
     const request: { received?: true; refused?: Error } = {};
     child.on("message", (message) => {
       if (isStopReceived(message)) request.received = true;
@@ -350,8 +362,8 @@ export async function startServerProcess(
   }
 
   /**
-   * 잠금 파일이 가리키는 Postgres를 끝내고, 준비 때 읽은 것까지 사라지기를 한 번 기다린다. 잠금 파일이 없는 pid는 이 서버의
-   * Postgres인지 확인할 수 없어 끝내지 않는다. 이 서버가 띄우지 않은 후손이라 종료를 알릴 수단이 없어 상태를 다시 읽는다.
+   * 서버가 끝난 뒤 그 Postgres도 끝났는지 본다. 신호하지 않는다: 정상으로 멈춘 서버는 끝나기 전에 멈췄어야 하므로 한 번만 보고, 그 밖의
+   * 서버가 띄운 것은 끝나기를 기다린다. 끝을 확인하지 못하면 폴더를 남긴다.
    */
   async function endPostgres(deadline: StageDeadline) {
     const kept = (reason: FolderKeptReason, options?: ErrorOptions) =>
@@ -359,69 +371,58 @@ export async function startServerProcess(
         { code: "FOLDER_KEPT", label, folder, reason },
         options
       );
-    // 정상 멈춤 뒤에 남은 Postgres는 서버가 멈추지 않은 것이다.
-    const refuseLeft = (pid: number) => {
-      if (state.stopped)
-        throw new ServerProcessFailure({
-          code: "POSTGRES_LEFT",
-          label,
-          pid,
-          output: output(),
-        });
-    };
-    let locked: number[] = [];
-    const unread = await attemptEach([
-      () => {
+    const ends = new Map<string, ClusterEnd>();
+    const unseen = await attemptEach([
+      async () => {
+        let dataDirs: string[];
         try {
-          locked = lockedPostgresPids(temp);
+          dataDirs = temporaryClusters(temp);
         } catch (cause) {
           throw kept({ kind: "postgres_unchecked" }, { cause });
         }
+        const limitMs = state.stopped ? 0 : stageTierMs.step;
+        const answers = await deadline.within(
+          Promise.all(
+            dataDirs.map((dataDir) => postgresEnds.awaitEnd(dataDir, limitMs))
+          ),
+          "WEB_SERVER_POSTGRES_END"
+        );
+        dataDirs.forEach((dataDir, at) => ends.set(dataDir, answers[at]!));
       },
-    ]);
-    const unkilled = await attemptEach(
-      locked.map((pid) => () => {
-        if (killUnlessGone(pid)) refuseLeft(pid);
-      })
-    );
-    const known = [
-      ...new Set([
-        ...locked,
-        ...(state.postgresPid === undefined ? [] : [state.postgresPid]),
-      ]),
-    ];
-    let remaining: number[] = [];
-    const unended = await attemptEach([
-      async () => {
-        try {
-          const left = await deadline.within(
-            processesLeft(
-              known.map((pid) => ({ pid })),
-              stageTierMs.step
-            ),
-            "WEB_SERVER_POSTGRES_END"
-          );
-          remaining = left.map(({ pid }) => pid);
-        } catch (cause) {
-          // 조회하지 못한 대상(권한·I/O 오류)은 끝났다고 보지 않는다.
-          throw kept({ kind: "processes_unchecked" }, { cause });
-        }
-      },
-    ]);
-    const left = await attemptEach([
-      ...remaining
-        .filter((pid) => !locked.includes(pid))
-        .map((pid) => () => refuseLeft(pid)),
       () => {
-        if (remaining.length > 0)
-          throw kept({ kind: "processes_left", pids: remaining });
+        if (!state.postgres) return;
+        const { dataDir, look } = state.postgres;
+        if (ends.get(dataDir)?.end !== "unconfirmed") ends.set(dataDir, look());
       },
     ]);
-    const failures = [...unread, ...unkilled, ...unended, ...left];
+    const unended = await attemptEach(
+      [...ends].flatMap(([dataDir, seen]) =>
+        seen.end === "ended"
+          ? []
+          : [
+              () => {
+                if (state.stopped && seen.why === "held")
+                  throw new ServerProcessFailure({
+                    code: "POSTGRES_LEFT",
+                    label,
+                    dataDir,
+                    output: output(),
+                  });
+              },
+              () => {
+                throw kept(
+                  { kind: "postgres_unconfirmed", dataDir, why: seen.why },
+                  { cause: seen.cause }
+                );
+              },
+            ]
+      )
+    );
+    const failures = [...unseen, ...unended];
     if (failures.length > 0)
       throw combinedFailure(
         failures,
-        `${label}의 Postgres could not be cleaned up`
+        `the Postgres of ${label} could not be confirmed as ended`
       );
   }
 
@@ -453,11 +454,16 @@ export async function startServerProcess(
       { cause: error }
     );
   }
-  state.postgresPid = readPostgresPid(temp);
+  state.ready = true;
+  const [dataDir, ...others] = temporaryClusters(temp);
+  if (dataDir === undefined || others.length > 0)
+    throw new Error(
+      `임시 내장 Postgres 폴더가 하나가 아니다: ${[dataDir, ...others].join(", ")}`
+    );
+  state.postgres = { dataDir, ...postgresEnds.open(dataDir) };
   return {
     url: readyUrl(line)!,
-    pid: child.pid!,
-    postgresPid: state.postgresPid,
+    dataDir,
     folder,
     stop: async () => {
       const failures = await endAll();
@@ -468,58 +474,16 @@ export async function startServerProcess(
   };
 }
 
-export const alive = processAlive;
-
 /** 임시 내장 Postgres가 임시 폴더에 남기는 항목(dataDir와 그 주인 기록 `.owner`). */
 function temporaryPostgresEntries(temp: string) {
   return readdirSync(temp).filter((name) => name.startsWith("babojubot-pg-"));
 }
 
-/**
- * Postgres는 정상 정지할 때 postmaster.pid를 지우므로, 잠금 파일이 이 서버의 임시 폴더에 남아 있으면 그 Postgres는 이 서버가 띄운 것이다.
- * 이미 정상 정지한 Postgres는 pid가 다시 쓰였어도 대상이 되지 않는다.
- */
-function lockedPostgresPids(temp: string) {
-  const pids: number[] = [];
-  for (const entry of temporaryPostgresEntries(temp)) {
-    if (entry.endsWith(".owner")) continue;
-    const file = path.join(temp, entry, "postmaster.pid");
-    let pid: number;
-    try {
-      pid = Number(readFileSync(file, "utf8").split(/\r?\n/)[0]);
-    } catch (error) {
-      // 잠금 파일이 없다: 정상 정지했거나 아직 쓰지 않았다. 읽지 못한 것은 남은 Postgres를 모르는 것이라 알린다.
-      if (hasErrorCode("ENOENT")(error)) continue;
-      throw new ServerProcessFailure(
-        {
-          code: "LOCK_UNREADABLE",
-          file,
-          osCode:
-            error instanceof Error &&
-            "code" in error &&
-            typeof error.code === "string"
-              ? error.code
-              : undefined,
-        },
-        { cause: error }
-      );
-    }
-    if (pid > 0) pids.push(pid);
-  }
-  return pids;
-}
-
-function readPostgresPid(temp: string) {
-  const dirs = temporaryPostgresEntries(temp).filter(
-    (name) => !name.endsWith(".owner")
-  );
-  if (dirs.length !== 1)
-    throw new Error(
-      `임시 내장 Postgres 폴더가 하나가 아니다: ${dirs.join(", ")}`
-    );
-  const pids = lockedPostgresPids(temp);
-  const pid = pids[0];
-  if (pids.length !== 1 || pid === undefined)
-    throw new Error(`내장 Postgres의 pid를 읽지 못했다: ${pid}`);
-  return pid;
-}
+/** 임시 폴더에 있는 내장 Postgres의 폴더. dataDir가 지워지고 주인 기록만 남은 것도 센다. */
+const temporaryClusters = (temp: string) => [
+  ...new Set(
+    temporaryPostgresEntries(temp).map((name) =>
+      path.join(temp, name.replace(/\.owner$/, ""))
+    )
+  ),
+];

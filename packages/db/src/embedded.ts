@@ -1,10 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { getBinaries } from "embedded-postgres";
 import {
   attemptAll,
@@ -15,11 +15,19 @@ import {
   settled,
   hasErrorCode,
   orIfMissing,
-  orIfProbeFailed,
   orIfUnreadable,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import { psField, reportAfter, runCommand } from "@babojubot/process";
+import {
+  ensureSupervisor,
+  launchTree,
+  reportAfter,
+  supervisorEndMs,
+  treeStopLimitMs,
+  type InterruptFirst,
+  type LaunchedTree,
+  type TreeStart,
+} from "@babojubot/process";
 import {
   awaitClusterEnd,
   holdClusterEnd,
@@ -27,10 +35,10 @@ import {
   ownerDir,
   ownerSuffix,
   prepareClusterEnd,
+  type ClusterEnd,
 } from "./cluster-end.ts";
 import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
 import { initialiseDataDir } from "./initdb.ts";
-import { showDataDirectory } from "./local-sql.ts";
 import { candidatePort } from "./ports.ts";
 
 /** `persistent: false`면 디스크 확정 기록 없이 띄우고 정지 때 dataDir를 지운다. */
@@ -39,8 +47,6 @@ export type EmbeddedOptions = {
   /** 없으면 켤 때 빈 port 후보를 골라 Postgres가 실제로 잡은 번호를 쓴다. */
   port?: number;
   persistent: boolean;
-  /** 프로세스 종료 때 즉시 정지에 쓸 수 있는 시간이다. 0이면 보내지 않고 다음 시작에 맡긴다. */
-  emergencyStopMs?: number;
 };
 
 export const clusterUrl = (port: number, database: string) =>
@@ -61,20 +67,36 @@ const temporarySettings = [
   "synchronous_commit=off",
   "full_page_writes=off",
 ];
-// port 시도 하나마다의 `pg_ctl start -t` 시한이다.
-export const startSeconds = 60;
-// 서버 정리 시한(main.ts)이 먼저 지나면 프로세스 종료 때 즉시 정지가 따른다.
-export const stopSeconds = 30;
-export const leftoverStopSeconds = 10;
-/** 서버는 정리 시한에서 이 몫을 남긴다(apps/server/src/shutdown-budget.ts). */
-export const emergencyStopMs = 1_500;
+/** 켜기 한 번이 준비되기까지의 상한. 앞의 기록을 복구하는 시간이 든다. */
+export const startLimitMs = 60_000;
+/** 정지를 청한 뒤 Postgres가 스스로 끝날 때까지 기다리는 유예. 지나면 실행기가 강제로 끝내고, 다음 시작이 기록으로 복구한다. */
+const fastStopGraceMs = 30_000;
+/** 이 프로세스가 정지하지 못하고 끝났을 때 실행기가 주는 유예. Windows의 실행기는 함께 끝나 주지 못한다. */
+const lostGraceMs = 10_000;
+/** 앞 프로세스가 켠 Postgres가 끝나기를 기다리는 상한: 그 실행기가 시작한 끄기의 가장 긴 상한이다. */
+export const earlierEndMs = supervisorEndMs(
+  Math.max(fastStopGraceMs, lostGraceMs)
+);
+/** 정지한 cluster의 프로세스가 모두 끝나기를 기다리는 상한. */
+export const clusterEndMs = 10_000;
+/** 정지 한 번의 상한. 앞뒤의 연결 닫기·주인 기록 정리·폴더 지우기는 제품 상한이 없어 들지 않는다. */
+export const embeddedStopMs = treeStopLimitMs(fastStopGraceMs) + clusterEndMs;
+/** 시험이 내장 Postgres를 놓는 상한: 정지의 상한에 보고 여유를 더한다. */
+export const embeddedReleaseMs = reportAfter(embeddedStopMs);
+/** 준비를 다시 보는 간격. */
+const lookAgainMs = 10;
+
+/** Postgres의 빠른 정지는 postmaster에게 보내는 SIGINT다. Windows의 Postgres는 이 이름의 pipe로 신호를 듣는다(`src/port/kill.c`). */
+const fastStop: InterruptFirst = {
+  lostGraceMs,
+  windowsPipe: { prefix: "\\\\.\\pipe\\pgsignal_", byte: 2 },
+};
 export const portAttempts = 5;
-const temporaryPrefix = "babojubot-pg-";
+export const temporaryPrefix = "babojubot-pg-";
 
 /** `handle`은 주인이 듣는 연결의 자리(Unix 소켓 파일, Windows named pipe)이고 `pid`는 안내 문구에만 쓴다. `handle`이 없는 예전 형식 기록은 주인을 확인할 수 없다. */
 type Owner = { pid: number; persistent: boolean; handle?: string };
 type Lease = { generation: number; previous: Owner | undefined };
-type Started = { pid: number; identity: string | undefined };
 
 /** `stop`이 돌아오면 postgres는 끝났다. `stopping`은 정리 시한이 지났을 때 어디서 멈췄는지 알린다. */
 export type EmbeddedCluster = {
@@ -83,38 +105,34 @@ export type EmbeddedCluster = {
   stopping: () => string;
 };
 
+/** 켜는 데 드는 프로그램. 없으면 켜지 못하므로 폴더를 만들거나 남은 것을 치우기 전에 부른다. */
+async function startPrograms() {
+  await ensureSupervisor();
+  return getBinaries();
+}
+
 export async function startEmbeddedCluster(
-  {
-    dataDir,
-    port,
-    persistent,
-    emergencyStopMs: emergencyBudgetMs = emergencyStopMs,
-  }: EmbeddedOptions,
+  { dataDir, port, persistent }: EmbeddedOptions,
   settings: string[] = []
 ): Promise<EmbeddedCluster> {
-  // 설정은 pg_ctl을 거쳐 shell 명령줄에 들어가므로 따옴표가 필요 없는 값만 받는다.
-  for (const setting of settings)
-    if (!/^[A-Za-z_][A-Za-z0-9_.]*=[A-Za-z0-9_.:/-]+$/.test(setting))
-      throw new EmbeddedPostgresFailure(
-        { code: "EMBEDDED_SETTING_UNSUPPORTED" },
-        `unsupported Postgres setting "${setting}"`
-      );
-  const { pg_ctl: pgCtl } = await getBinaries();
+  const { postgres, pg_ctl: pgCtl } = await startPrograms();
+  const manual = `Stop it with: "${pgCtl}" stop -D "${dataDir}" -m fast`;
   const lease = await acquireOwner(dataDir, persistent);
   try {
-    if (!fs.existsSync(path.join(dataDir, "PG_VERSION"))) {
+    if (fs.existsSync(path.join(dataDir, "PG_VERSION"))) {
+      if (!persistent) throw temporaryOverCluster(dataDir);
+      await awaitEarlierEnd(dataDir, manual);
+    } else {
       await prepareClusterEnd(dataDir);
       await initialiseDataDir(dataDir);
     }
-    await stopLeftover(pgCtl, dataDir, persistent, lease.previous);
   } catch (error) {
-    // 켜기 전이다. 영구 DB이거나 확인하지 못한 postgres가 있으면 지우지 않고, 다음 시작이 같은 판단을 하도록 치운 죽은 주인을 되돌린다.
+    // 켜기 전이다. 영구 DB는 지우지 않고, 다음 시작이 같은 판단을 하도록 치운 죽은 주인을 되돌린다.
     // 내용이 있어 거절한 임시 폴더는 우리 것이 아니므로 지우지 않고, 다음 시작의 정리도 지우지 않도록 주인 없이 내려놓는다.
     try {
-      if (!persistent && hadContent(error)) await releaseOwner(dataDir, lease);
-      else if (!persistent && !readPidFile(dataDir))
-        await removeTemporary(dataDir, 0);
-      else await releaseOwner(dataDir, lease, lease.previous);
+      if (persistent) await releaseOwner(dataDir, lease, lease.previous);
+      else if (hadContent(error)) await releaseOwner(dataDir, lease);
+      else await removeTemporary(dataDir, 0);
     } catch (cleanupError) {
       diagnostic(
         "error",
@@ -126,38 +144,20 @@ export async function startEmbeddedCluster(
     throw error;
   }
 
-  // `stop`을 마치지 못하고 끝나면(process.exit, 처리되지 않은 오류, 정리 시한 초과) postgres를 챙길 쪽이 없으므로 기다리지 않는 즉시 정지를 보낸다.
-  // `exit`에서는 동기 작업만 할 수 있다. 켜는 중에 끝나면 보내지 않으며, 이 프로세스를 주인으로 기록한 그 postgres는 다음 시작이 멈춘다.
-  let started: Started | undefined;
+  let postmaster: LaunchedTree | undefined;
   let stopPhase = "not stopping";
-  const stopOnExit = () => {
-    if (started) stopNow(pgCtl, dataDir, started, emergencyBudgetMs);
-  };
-  // 비상 정지는 정지가 끝난 뒤에야 내려놓는다. 이 순서는 일부러 의존한다: Postgres가 멈춘 것을 확인하지 못하면(stopCluster가 던짐)
-  // 비상 정지와 주인 자격(기록·주인 연결)을 그대로 둔다. 아직 돌 수 있는 Postgres의 주인이 살아 있어야 다른 프로세스가 그 폴더를
-  // 가져가 같은 Postgres 위에 켜지 않는다. 멈춘 것을 확인한 뒤의 정리 단계끼리는 서로 독립이다(removeTemporary).
+  // Postgres의 끝을 확인하지 못하면(`endPostmaster`가 던짐) 주인 자격(기록·주인 연결)을 그대로 둔다. 아직 돌 수 있는 Postgres의 주인이
+  // 살아 있어야 다른 프로세스가 그 폴더를 가져가 같은 Postgres 위에 켜지 않는다. 멈춘 것을 확인한 뒤의 정리 단계끼리는 서로 독립이다(removeTemporary).
   const stop = async () => {
     stopPhase = "stopping Postgres";
-    const deadline =
-      performance.now() +
-      stopClusterMs({ seconds: stopSeconds, escalate: !persistent });
-    await stopCluster(
-      pgCtl,
-      dataDir,
-      stopSeconds,
-      !persistent,
-      (mode) => (stopPhase = `stopping Postgres (${mode})`)
-    );
-    process.off("exit", stopOnExit);
+    if (postmaster) await endPostmaster(postmaster, dataDir);
     if (persistent) await releaseOwner(dataDir, lease);
     else {
       stopPhase = "removing its temporary folder";
-      const left = Math.max(0, deadline - performance.now());
-      await removeTemporary(dataDir, Math.min(clusterEndMs, left));
+      await removeTemporary(dataDir, clusterEndMs);
     }
     stopPhase = "stopped";
   };
-  process.on("exit", stopOnExit);
   const log = path.join(dataDir, logName);
   // port를 고르는 경우(`port` 없음) 그 후보를 127.0.0.1에서 잡지 못했으면(남이 먼저 잡았거나 그 port만 막힘) 다른 후보로 다시 켠다(`portAttempts`). 그 밖의 실패는 다시 하지 않는다.
   try {
@@ -173,10 +173,13 @@ export async function startEmbeddedCluster(
             { cause: error }
           )
       );
-      // 접속하는 주소(clusterUrl의 127.0.0.1)에서만 듣는다. localhost로 두면 127.0.0.1을 남이 잡았을 때 ::1에서만 듣고 성공으로 켜져, 접속이 그 port를 잡은 다른 프로그램으로 간다.
-      const options = [
+      const earlierLock = readLockFile(dataDir);
+      const tree = await launchPostmaster(postgres, dataDir, log, [
+        "-D",
+        dataDir,
         "-p",
         String(chosen),
+        // 접속하는 주소(clusterUrl의 127.0.0.1)에서만 듣는다. localhost로 두면 127.0.0.1을 남이 잡았을 때 ::1에서만 듣고 성공으로 켜져, 접속이 그 port를 잡은 다른 프로그램으로 간다.
         "-c",
         "listen_addresses=127.0.0.1",
         "-c",
@@ -184,45 +187,43 @@ export async function startEmbeddedCluster(
         ...[...(persistent ? [] : temporarySettings), ...settings].flatMap(
           (setting) => ["-c", setting]
         ),
-      ];
-      const held = await holdClusterEnd(dataDir);
-      const code = await answer(
-        pgCtl,
-        [
-          "start",
-          "-D",
-          dataDir,
-          "-w",
-          "-t",
-          String(startSeconds),
-          "-l",
-          log,
-          "-o",
-          options.join(" "),
-        ],
-        startSeconds * 1000 + pgCtlMarginMs,
-        held
-      ).finally(() => {
-        if (held !== undefined) fs.closeSync(held);
-      });
-      if (code === 0) {
-        // 이 dataDir의 주인은 이 프로세스뿐이므로 잠금 파일의 postgres는 방금 켠 것이다.
-        const running = readPidFile(dataDir);
-        if (running)
-          started = {
-            pid: running.pid,
-            identity: processIdentity(running.pid),
-          };
+      ]);
+      postmaster = tree;
+      if ((await untilReady(tree, dataDir, earlierLock)) === "ready") {
+        void tree.exited.then((exit) => {
+          if (exit.code === null && exit.signal === null)
+            diagnostic(
+              "error",
+              "db.postgres-end-unknown",
+              "the supervisor of embedded Postgres ended without telling how Postgres ended; Postgres may still run",
+              { fields: { dataDir } }
+            );
+          else if (stopPhase === "not stopping")
+            diagnostic(
+              "error",
+              "db.postgres-ended",
+              "embedded Postgres ended by itself; start the server again",
+              { fields: { dataDir, ...exit } }
+            );
+          else if (persistent && exit.code !== 0)
+            diagnostic(
+              "warn",
+              "db.postgres-stop-forced",
+              "embedded Postgres did not shut down by itself; the next start recovers its data and may take longer",
+              { fields: { dataDir, ...exit } }
+            );
+        });
         return { port: chosen, stop, stopping: () => stopPhase };
       }
+      await endPostmaster(tree, dataDir);
       const tail = await logTail(log);
       if (
         port === undefined &&
         attempt < portAttempts &&
-        couldNotBindPort(tail) &&
-        !(await isRunning(pgCtl, dataDir))
+        couldNotBindPort(tail)
       )
         continue;
+      if (foundAnotherPostgres(tail)) throw anotherPostgres(dataDir, manual);
       throw new EmbeddedPostgresFailure(
         {
           code: "EMBEDDED_EXITED_BEFORE_READY",
@@ -233,7 +234,6 @@ export async function startEmbeddedCluster(
       );
     }
   } catch (error) {
-    // 이 dataDir의 주인은 이 프로세스뿐이므로 여기서 도는 postgres는 이번에 켜다 만 것이다.
     await stop().catch((stopError: unknown) =>
       diagnostic(
         "error",
@@ -246,248 +246,183 @@ export async function startEmbeddedCluster(
   }
 }
 
+/** 임시 cluster는 정지 때 폴더째 지우므로 이미 있는 cluster 위에 켜지 않는다. */
+const temporaryOverCluster = (dataDir: string) =>
+  new EmbeddedPostgresFailure(
+    {
+      code: "EMBEDDED_INIT_TARGET_CONFLICT",
+      phase: "prepare",
+      target: "nonempty",
+      stage: "not-created",
+    },
+    `${dataDir} already has a database, so a temporary one was not started there`
+  );
+
 const hadContent = (error: unknown) =>
   error instanceof EmbeddedPostgresFailure &&
   error.detail.code === "EMBEDDED_INIT_TARGET_CONFLICT";
 
-/**
- * `previous`(이 dataDir를 쓰다 죽은 주인)가 없거나 그 서버가 이 dataDir를 쓰는지 확인할 수 없으면 손대지 않고 시작을 멈춘다.
- * 잠금 파일(postmaster.pid)만으로는 무관한 프로세스와 구별할 수 없다.
- */
-async function stopLeftover(
-  pgCtl: string,
+/** 띄운 프로그램이 postmaster다. 이 프로세스가 끝나면 실행기가 끈다. 끝을 알릴 통로는 표준 입력으로 물려준다. */
+async function launchPostmaster(
+  postgres: string,
   dataDir: string,
-  persistent: boolean,
-  previous: Owner | undefined
-) {
-  const running = readPidFile(dataDir);
-  if (!running || !(await isRunning(pgCtl, dataDir))) return;
-  const manual = `Stop it with: ${stopCommand(pgCtl, dataDir)}`;
-  if (!previous)
-    throw new EmbeddedPostgresFailure(
-      { code: "EMBEDDED_POSTGRES_UNKNOWN", postgresPid: running.pid },
-      `Postgres (pid ${running.pid}) is already running in ${dataDir} and BaboJUBot has no record of starting it. ${manual}`
-    );
-  const check = await servesDataDir(running.port, dataDir);
-  if (!check.serves)
-    throw new EmbeddedPostgresFailure(
-      { code: "EMBEDDED_POSTGRES_UNCONFIRMED", postgresPid: running.pid },
-      `Postgres (pid ${running.pid}) holds ${dataDir} but could not be confirmed as its server. ${manual}`,
-      { cause: check.cause }
-    );
-  diagnostic(
-    "warn",
-    "db.leftover-embedded-stopping",
-    "stopping embedded Postgres left running by an earlier process",
-    { fields: { dataDir, pid: previous.pid } }
-  );
-  await stopCluster(pgCtl, dataDir, leftoverStopSeconds, !persistent);
-}
-
-async function stopCluster(
-  pgCtl: string,
-  dataDir: string,
-  seconds: number,
-  escalate: boolean,
-  onMode: (mode: string) => void = () => {}
-) {
-  for (const mode of escalate ? ["fast", "immediate"] : ["fast"]) {
-    if (!(await isRunning(pgCtl, dataDir))) return;
-    onMode(mode);
-    // 멈춤은 다음 상태 묻기로 확인하므로 stop의 종료 결과는 읽지 않는다.
-    await run(
-      pgCtl,
-      ["stop", "-D", dataDir, "-m", mode, "-w", "-t", String(seconds)],
-      seconds * 1000 + pgCtlMarginMs
-    );
+  log: string,
+  args: readonly string[]
+): Promise<LaunchedTree> {
+  const held = await holdClusterEnd(dataDir);
+  try {
+    return launchTree({
+      command: [postgres],
+      args,
+      // 그 폴더를 지울 수 있도록 dataDir에서 띄우지 않는다. Postgres는 스스로 dataDir로 옮겨 간다.
+      cwd: path.dirname(postgres),
+      // 재부팅 뒤 남은 잠금 파일의 번호가 이 프로세스에 다시 주어졌으면 Postgres는 그것을 도는 Postgres로 본다(`miscinit.c`). `pg_ctl`처럼 알려 준다.
+      env: { ...process.env, PG_GRANDPARENT_PID: String(process.pid) },
+      stdio: [held ?? "ignore", "ignore", "ignore"],
+      output: log,
+      interruptFirst: fastStop,
+      withoutAdministrator: true,
+    });
+  } finally {
+    if (held !== undefined) fs.closeSync(held);
   }
-  if (await isRunning(pgCtl, dataDir))
-    throw new EmbeddedPostgresFailure(
-      { code: "EMBEDDED_STOP_TIMEOUT", stopSeconds: seconds },
-      `embedded Postgres in ${dataDir} did not stop in ${seconds}s. Stop it with: ${stopCommand(pgCtl, dataDir)}`
-    );
 }
 
+/** 뜬 프로그램의 번호. 뜨지 않았거나 떴는지 모르면 그 까닭으로 던진다. */
+function leaderOf(start: TreeStart): number {
+  switch (start.kind) {
+    case "running":
+      return start.leaderPid;
+    case "not-started":
+      throw notStarted(start, { cause: start.error });
+    case "start-unknown":
+      throw notStarted(start);
+  }
+}
+
+const notStarted = (
+  { failure, reason }: Exclude<TreeStart, { kind: "running" }>,
+  options?: ErrorOptions
+) =>
+  new EmbeddedPostgresFailure(
+    { code: "EMBEDDED_NOT_STARTED", start: failure },
+    `embedded Postgres could not be started: ${reason}`,
+    options
+  );
+
 /**
- * POSIX에서는 잠금 파일의 pid의 OS 생성 신원이 켤 때와 같을 때만 보낸다(pid 재사용).
- * Windows의 pg_ctl kill은 그 pid의 Postgres만 여는 신호 통로로 보내므로 Postgres가 아닌 프로세스에는 닿지 않는다.
+ * 잠금 파일의 번호가 띄운 프로그램이고 준비됐다고 적혀 있으면 준비다. 앞 Postgres가 남긴 파일(`earlierLock`)은 읽지 않은 것으로 본다.
+ * 그 번호는 견주기만 한다.
  */
-function stopNow(
-  pgCtl: string,
+async function untilReady(
+  tree: LaunchedTree,
   dataDir: string,
-  started: Started,
-  budgetMs: number
-) {
-  if (budgetMs < 1) return;
-  const deadline = Date.now() + budgetMs;
-  if (readPidFile(dataDir)?.pid !== started.pid) return;
-  if (
-    process.platform !== "win32" &&
-    (!started.identity ||
-      processIdentity(started.pid, budgetMs) !== started.identity)
-  )
-    return;
-  const left = deadline - Date.now();
-  if (left < 1) return;
-  const result = spawnSync(pgCtl, ["kill", "QUIT", String(started.pid)], {
-    stdio: "ignore",
-    timeout: left,
-    killSignal: "SIGKILL",
-    windowsHide: true,
-  });
-  if (result.error || result.status !== 0)
+  earlierLock: string | undefined
+): Promise<"ready" | "ended"> {
+  let start: TreeStart | undefined;
+  let ended = false;
+  const started = tree.started.then((told) => void (start = told));
+  const exited = tree.exited.then(() => void (ended = true));
+  const deadline = performance.now() + startLimitMs;
+  for (;;) {
+    const leaderPid = start === undefined ? undefined : leaderOf(start);
+    if (ended) return "ended";
+    if (leaderPid !== undefined) {
+      const lock = readLockFile(dataDir);
+      if (
+        lock !== undefined &&
+        lock !== earlierLock &&
+        isReadyLock(lock, leaderPid)
+      )
+        return "ready";
+    }
+    const left = deadline - performance.now();
+    if (left <= 0)
+      throw new EmbeddedPostgresFailure(
+        { code: "EMBEDDED_START_TIMEOUT", limitMs: startLimitMs },
+        `embedded Postgres in ${dataDir} was not ready within ${startLimitMs / 1000}s`
+      );
+    await Promise.race([
+      start === undefined ? started : exited,
+      delay(Math.min(lookAgainMs, left)),
+    ]);
+  }
+}
+
+/** 빠른 정지로 시작해 트리의 끝까지 본다. 실행기가 끝을 확인하지 못했으면 그 폴더를 쥔 프로세스가 남았는지가 답이다. */
+async function endPostmaster(tree: LaunchedTree, dataDir: string) {
+  try {
+    await tree.stop({ graceMs: fastStopGraceMs });
+  } catch (error) {
+    const seen = await awaitClusterEnd(dataDir, clusterEndMs);
+    if (seen.end === "unconfirmed")
+      throw new EmbeddedPostgresFailure(
+        { code: "EMBEDDED_END_UNCONFIRMED", why: seen.why },
+        `whether every process of embedded Postgres in ${dataDir} ended could not be confirmed`,
+        {
+          cause: combinedFailure(
+            "cause" in seen ? [error, seen.cause] : [error],
+            "embedded Postgres could not be stopped, and its folder could not be read"
+          ),
+        }
+      );
     diagnostic(
       "warn",
-      "db.exit-stop-failed",
-      "could not ask Postgres to stop as this process exits",
-      {
-        fields: {
-          pid: started.pid,
-          exitCode: result.status,
-          signal: result.signal,
-        },
-        ...(result.error && { cause: result.error }),
-      }
+      "db.stop-confirmed-by-folder",
+      "the supervisor could not confirm that embedded Postgres ended, but nothing holds its folder any more",
+      { fields: { dataDir }, cause: error }
     );
-}
-
-/** 모르는 신원은 같은 프로세스로 보지 않는다(손대지 않는다). */
-const unknownIdentity = (pid: number) => (error: unknown) =>
-  diagnostic(
-    "warn",
-    "db.process-identity-unread",
-    "could not read the identity of a process; it is not taken as the same process",
-    { fields: { pid }, cause: error }
-  );
-
-/** Linux는 /proc의 시작 tick, 그 밖의 POSIX는 ps의 시작 시각이다. Windows는 쓰지 않는다(`stopNow`). */
-export function processIdentity(
-  pid: number,
-  timeoutMs = 5_000
-): string | undefined {
-  if (process.platform === "win32") return undefined;
-  if (process.platform === "linux") {
-    // 끝난 프로세스는 신원이 없다(답이다). 그 밖의 읽기 실패는 원인을 남기고 모르는 것으로 본다.
-    const stat = orIfProbeFailed(
-      () =>
-        orIfMissing(
-          () => fs.readFileSync(`/proc/${pid}/stat`, "utf8"),
-          hasErrorCode("ENOENT", "ESRCH"),
-          undefined
-        ),
-      undefined,
-      unknownIdentity(pid)
-    );
-    return stat?.split(") ").at(-1)!.split(" ")[19];
   }
-  if (timeoutMs < 1) return undefined;
-  return orIfProbeFailed(
-    () => psField(pid, "lstart", timeoutMs),
-    undefined,
-    unknownIdentity(pid)
-  );
 }
-
-export async function isRunning(pgCtl: string, dataDir: string) {
-  const code = await answer(pgCtl, ["status", "-D", dataDir], pgCtlQuickMs);
-  if (code === 0) return true;
-  if (code === 3 || code === 4) return false;
-  throw new EmbeddedPostgresFailure(
-    { code: "EMBEDDED_STATUS_UNKNOWN" },
-    `pg_ctl status could not tell whether Postgres runs in ${dataDir} (exit ${code})`
-  );
-}
-
-/** 묻지 못했거나(그 원인이 `cause`) 다른 폴더를 쓰면 확인하지 못한 것이다. */
-async function servesDataDir(
-  port: number,
-  dataDir: string
-): Promise<{ serves: boolean; cause?: unknown }> {
-  let unread: { cause: unknown } | undefined;
-  const serves = await orIfProbeFailed(
-    async () =>
-      samePath(await showDataDirectory(clusterUrl(port, "postgres")), dataDir),
-    false,
-    (error) => {
-      unread = { cause: error };
-      diagnostic(
-        "warn",
-        "db.served-folder-unread",
-        "could not ask Postgres which data directory it serves",
-        { fields: { port }, cause: error }
-      );
-    }
-  );
-  return { serves, ...unread };
-}
-
-function samePath(a: string, b: string) {
-  return fs.realpathSync.native(a) === fs.realpathSync.native(b);
-}
-
-const stopCommand = (pgCtl: string, dataDir: string) =>
-  `"${pgCtl}" stop -D "${dataDir}" -m fast`;
-
-/** `pg_ctl`이 `-t`로 기다리는 시간에 더해, 이 프로세스가 `pg_ctl` 자체의 끝을 기다리는 여유. */
-export const pgCtlMarginMs = 15_000;
-export const pgCtlQuickMs = 15_000;
-/** `stopCluster` 한 번의 상한: 방식마다 돌고 있는지 묻기(`pgCtlQuickMs`)와 정지 시한(`seconds` + `pgCtlMarginMs`), 끝에 한 번 더 묻기. 정지 차례를 바꾸면 이 식도 고친다. */
-export const stopClusterMs = ({
-  seconds,
-  escalate,
-}: {
-  seconds: number;
-  escalate: boolean;
-}) =>
-  (escalate ? 2 : 1) * (pgCtlQuickMs + seconds * 1_000 + pgCtlMarginMs) +
-  pgCtlQuickMs;
-/** 정지한 cluster의 프로세스가 모두 끝나기를 기다리는 상한. `stop`은 이것을 정지의 상한(`stopClusterMs`) 안에서 쓴다. */
-export const clusterEndMs = 10_000;
-/** 시험이 내장 Postgres를 놓는 상한: 정지의 상한 합에 보고 여유를 더한다. 앞뒤의 연결 닫기·주인 기록 정리·폴더 지우기는 제품 상한이 없어 들지 않는다. */
-export const embeddedReleaseMs = (persistent: boolean) =>
-  reportAfter(stopClusterMs({ seconds: stopSeconds, escalate: !persistent }));
-/** `pg_ctl start` 한 번의 상한(`-t startSeconds`에 `pgCtlMarginMs`). */
-export const pgCtlStartMs = startSeconds * 1_000 + pgCtlMarginMs;
 
 /**
- * Postgres는 pg_ctl로 켠다: 새 session(Windows는 관리자 권한을 내려놓은 숨은 콘솔)에서 돌아 Ctrl+C·창 닫기가 닿지 않고 Windows 관리자 계정에서도 켜진다.
- * pg_ctl은 띄운 데몬이 자기보다 오래 살아야 해서 공용 트리 끄기 대신 시한에 pg_ctl만 SIGKILL로 끝낸다.
- * Windows에서 출력 통로를 주면 Postgres가 물려받아 닫히지 않으므로 출력은 버리고 실패 이유는 Postgres 로그에서 읽는다.
+ * 앞 프로세스가 켠 Postgres가 아직 그 폴더를 쥐고 있으면 끝나기를 기다린다: 서버를 잃은 실행기가 끄는 중일 수 있다.
+ * 끝까지 쥐고 있으면 끄지 않고 알린다. 볼 통로가 없는 예전 폴더는 켜 보고, 도는 Postgres가 있으면 새 Postgres가 스스로 거절한다.
  */
-async function run(
-  file: string,
-  args: readonly [string, ...string[]],
-  limitMs: number,
-  inherit?: number
-) {
-  const result = await runCommand(file, args, { limitMs, inherit });
-  if (result.killed)
-    throw new EmbeddedPostgresFailure(
-      { code: "EMBEDDED_PG_CTL_TIMEOUT" },
-      `pg_ctl ${args[0]} did not finish within ${limitMs / 1000}s and was ended`
+async function awaitEarlierEnd(dataDir: string, manual: string) {
+  let seen = await awaitClusterEnd(dataDir, 0);
+  if (mayYetEnd(seen)) {
+    diagnostic(
+      "warn",
+      "db.earlier-postgres-awaited",
+      "waiting for the Postgres of an earlier process to end",
+      { fields: { dataDir, limitMs: earlierEndMs } }
     );
-  return result;
+    seen = await awaitClusterEnd(dataDir, earlierEndMs);
+  }
+  if (seen.end === "ended") return;
+  if (mayYetEnd(seen))
+    throw new EmbeddedPostgresFailure(
+      { code: "EMBEDDED_POSTGRES_UNCONFIRMED", why: seen.why },
+      `an earlier Postgres may still use ${dataDir}, so it was not started there. ${manual}`,
+      "cause" in seen ? { cause: seen.cause } : undefined
+    );
+  // 정상 종료한 Postgres는 잠금 파일을 지운다. 그때만 통로를 새로 두어 이 다음부터는 끝을 볼 수 있게 한다.
+  if (readLockFile(dataDir) === undefined) await prepareClusterEnd(dataDir);
 }
 
-/** 답(종료 code)을 읽는 명령: 신호로 끝났거나 끝난 모양을 모르면 답한 것이 아니다. */
-async function answer(
-  file: string,
-  args: readonly [string, ...string[]],
-  limitMs: number,
-  inherit?: number
-) {
-  const result = await run(file, args, limitMs, inherit);
-  if (result.code === null || result.signal !== null)
-    throw new EmbeddedPostgresFailure(
-      {
-        code: "EMBEDDED_PG_CTL_NO_EXIT",
-        command: args[0],
-        signal: result.signal,
-      },
-      `pg_ctl ${args[0]} ended by ${result.signal ?? "an unknown end"} without an exit code`
-    );
-  return result.code;
+/** 볼 것이 있는데 아직 놓이지 않았거나 읽지 못했다. */
+function mayYetEnd(seen: ClusterEnd): seen is Extract<
+  ClusterEnd,
+  { end: "unconfirmed" }
+> & {
+  why: "held" | "unreadable";
+} {
+  if (seen.end === "ended") return false;
+  switch (seen.why) {
+    case "held":
+    case "unreadable":
+      return true;
+    case "no-evidence":
+      return false;
+  }
 }
+
+const anotherPostgres = (dataDir: string, manual: string) =>
+  new EmbeddedPostgresFailure(
+    { code: "EMBEDDED_POSTGRES_UNKNOWN" },
+    `Postgres did not start in ${dataDir} because its lock file says another one runs there. If that program is Postgres: ${manual}`
+  );
 
 async function logTail(log: string) {
   const text = await orIfMissing(
@@ -511,18 +446,22 @@ function couldNotBindPort(log: string) {
   );
 }
 
-/** 잠금 파일의 첫 줄은 postgres pid, 넷째 줄은 port다. */
-function readPidFile(
-  dataDir: string
-): { pid: number; port: number } | undefined {
-  const text = orIfMissing(
+/** 새 Postgres가 도는 Postgres를 보고 스스로 거절했다(`miscinit.c`, `sysv_shmem.c`, `win32_shmem.c`). */
+const foundAnotherPostgres = (log: string) =>
+  log.includes('lock file "postmaster.pid" already exists') ||
+  log.includes("pre-existing shared memory block");
+
+const readLockFile = (dataDir: string): string | undefined =>
+  orIfMissing(
     () => fs.readFileSync(path.join(dataDir, "postmaster.pid"), "utf8"),
     hasErrorCode("ENOENT"),
     undefined
   );
-  if (text === undefined) return undefined;
-  const [pid, , , port] = text.split("\n");
-  return Number(pid) > 0 ? { pid: Number(pid), port: Number(port) } : undefined;
+
+/** 첫 줄은 postmaster의 번호, 여덟째 줄은 상태다(`pidfile.h`). */
+function isReadyLock(text: string, pid: number) {
+  const lines = text.split("\n");
+  return Number(lines[0]) === pid && lines[7]?.trim() === "ready";
 }
 
 // 주인 기록은 `<dataDir>.owner/` 안의 세대 번호 파일(`1`, `2`, …)이며 가장 큰 번호가 지금 기록이다.
@@ -940,6 +879,7 @@ function readOwnerFile(file: string): Owner | undefined {
 }
 
 export async function ephemeralCluster(): Promise<EmbeddedOptions> {
+  await startPrograms();
   await removeTemporaryLeftovers();
   const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), temporaryPrefix));
   try {
@@ -1044,28 +984,7 @@ async function removeTemporaryLeftovers() {
           )
       );
     try {
-      const { pg_ctl: pgCtl } = await getBinaries();
-      const running = readPidFile(dataDir);
-      let endMs = 0;
-      if (running && (await isRunning(pgCtl, dataDir))) {
-        const check = await servesDataDir(running.port, dataDir);
-        if (!check.serves) {
-          diagnostic(
-            "warn",
-            "db.temporary-cluster-unconfirmed",
-            "left temporary Postgres: could not confirm that it serves its folder",
-            {
-              fields: { dataDir },
-              ...("cause" in check && { cause: check.cause }),
-            }
-          );
-          await release();
-          continue;
-        }
-        await stopCluster(pgCtl, dataDir, leftoverStopSeconds, true);
-        endMs = clusterEndMs;
-      }
-      await removeTemporary(dataDir, endMs);
+      await removeTemporary(dataDir, 0);
     } catch (error) {
       diagnostic(
         "warn",

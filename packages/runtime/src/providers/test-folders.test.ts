@@ -669,7 +669,7 @@ const treeStop = { stopMs: treeStopLimitMs, TreeStopFailure };
 it("does not launch a tree once its cleanup has begun", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "quick");
   const owned = providerOwnership(rounds.owner);
-  const launch = vi.fn(() => ({ stop: async () => {} }));
+  const launch = vi.fn(() => ({ stop: async () => {}, killLeader() {} }));
   const cleaning = rounds.settle();
   expect(() => owned.ownLaunchedTree(launch, treeStop, {})).toThrow(
     failureOf(TestResourceFailure, { code: "CLOSED" })
@@ -746,6 +746,7 @@ it.each([
     const stops: string[] = [];
     const stopFailure = failure ? stopFailureFor(failure, by) : undefined;
     const tree = {
+      killLeader() {},
       stop: async () => {
         stops.push("real stop");
         if (stopFailure) throw stopFailure;
@@ -765,7 +766,10 @@ it.each([
 );
 
 const boundaryReal = {
-  launchTree: () => ({ stop: async (..._received: unknown[]) => {} }),
+  launchTree: () => ({
+    stop: async (..._received: unknown[]) => {},
+    killLeader() {},
+  }),
   treeStopMs,
   reportAfter,
   TreeStopFailure,

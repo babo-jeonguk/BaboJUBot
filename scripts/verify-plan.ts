@@ -26,6 +26,7 @@ export type VerifyPlan = {
 
 /** 같은 시험을 다른 운영체제에서 다시 돌리거나 실제 CLI가 있어야 하는 묶음이라 로컬에서는 돌리지 않는다. */
 export const ciOnlySuites: ReadonlySet<string> = new Set([
+  "db-sudden-end",
   "server-opencode",
   "server-files",
   "server-stop",

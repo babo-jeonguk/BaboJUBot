@@ -10,12 +10,12 @@ import { within } from "./within.ts";
 import type { SupervisorProblem } from "./supervisor.ts";
 
 /** 실행기 `protocol.rs`의 `PROTOCOL`과 같아야 한다. */
-export const supervisorProtocol = 6;
+export const supervisorProtocol = 7;
 
 export type TreeStdio =
   | "pipe"
   | readonly [
-      "ignore" | "pipe",
+      "ignore" | "pipe" | number,
       "ignore" | "pipe" | number,
       "ignore" | "pipe" | number,
     ];
@@ -27,6 +27,23 @@ export type TreeLaunch = {
   env: NodeJS.ProcessEnv;
   stdio: TreeStdio;
   record?: TreeRecord;
+  /** 없으면 끄기는 트리 전체의 SIGTERM으로 시작한다. */
+  interruptFirst?: InterruptFirst;
+  /** 표준 출력과 표준 오류를 실행기가 연 이 파일(절대 경로) 끝에 잇는다. Windows에서는 쥔 프로그램이 있는 동안 파일의 이름이 바뀌지 않는다. */
+  output?: string;
+  /** Windows에서 관리자 권한을 뺀 토큰으로 띄운다. 토큰을 만들지 못하면 띄우지 않는다. */
+  withoutAdministrator?: boolean;
+};
+
+/**
+ * 제 자식을 스스로 차례로 끝내는 프로그램의 끄기: 대표의 그룹에만 중단(SIGINT)을 보내고, 유예가 지나면 트리를 강제로 끝낸다.
+ * 이 트리의 실행기는 SIGTERM을 받아도 서버가 있는 동안 끄지 않는다.
+ */
+export type InterruptFirst = {
+  /** 서버를 잃은 실행기의 유예. 서버가 청한 끄기는 `stop`의 유예를 쓴다. */
+  lostGraceMs: number;
+  /** Windows에는 SIGINT가 없어, 이름이 `prefix`와 대표의 번호인 pipe에 이 바이트를 쓴다. */
+  windowsPipe: { prefix: string; byte: number };
 };
 
 /** 읽지 못했거나 그 체제에 없는 값은 `undefined`다. */
@@ -81,7 +98,11 @@ export type StartFailure = NotStarted | StartUnknown;
 
 /** `start-unknown`이면 프로그램이 남았을 수 있어 `stop()`이 거절한다. */
 export type TreeStart =
-  | { kind: "running" }
+  | {
+      kind: "running";
+      /** 띄운 프로그램의 번호. 프로그램이 스스로 적은 번호와 견주기만 한다. 신호에 쓰지 않는다. */
+      leaderPid: number;
+    }
   | {
       kind: "not-started";
       reason: string;
@@ -244,7 +265,7 @@ export type LaunchedTree<In = Writable | null, Out = Readable | null> = {
   interrupt(): void;
   /** 사고 재현용: 대표만 강제로 끝낸다. 자손은 남고 `stop()`이 끈다. 끄기 대신 쓰지 않는다. */
   killLeader(): void;
-  /** `graceMs`는 SIGTERM 뒤 유예이고 첫 부름의 값만 쓴다(Windows는 바로 끈다). */
+  /** `graceMs`는 첫 신호 뒤 유예이고 첫 부름의 값만 쓴다(Windows는 `interruptFirst`가 없으면 바로 끈다). */
   stop(options?: { graceMs?: number }): Promise<void>;
 };
 
@@ -468,13 +489,16 @@ export const supervisorStopLimitMs = 20_000;
 export const endLimitMs = 10_000;
 /** 실행기 `protocol.rs`의 `DEFAULT_GRACE`와 같다. */
 export const stopGraceMs = 2000;
-/** 실행기 `protocol.rs`의 `OWN_END_LIMIT`과 같다. 끄기의 모든 단계가 이 마감 하나를 함께 쓴다: 서버를 잃은 실행기가 제 트리를 끝내는 상한. */
-export const supervisorOwnEndMs = 14_000;
+/** 실행기 `protocol.rs`의 `stop_limit`과 같다. 끄기의 모든 단계가 이 마감 하나를 함께 쓴다: 시작한 끄기는 서버를 잃어도 이 안에 끝난다. */
+export const supervisorEndMs = (graceMs: number) => graceMs + 12_000;
+/** 실행기 `protocol.rs`의 `OWN_END_LIMIT`과 같다: 서버를 잃은 실행기가 제 트리를 끝내는 상한. */
+export const supervisorOwnEndMs = supervisorEndMs(stopGraceMs);
 export const trialLimitMs = 15_000;
 
 /** 가장 긴 길: 시작 응답 → 끄기의 답(유예 + `supervisorStopLimitMs`) → 실행기의 끝(스스로 끝나지 않으면 강제로 끝낸 뒤 다시 `endLimitMs`) → 대표의 끝. */
-export const treeStopMs =
-  supervisorStartLimitMs + stopGraceMs + supervisorStopLimitMs + 3 * endLimitMs;
+export const treeStopLimitMs = (graceMs: number) =>
+  supervisorStartLimitMs + graceMs + supervisorStopLimitMs + 3 * endLimitMs;
+export const treeStopMs = treeStopLimitMs(stopGraceMs);
 
 export const treeRunEndMs = treeStopMs + endLimitMs;
 
@@ -652,7 +676,7 @@ export function superviseTree(
       ? (["pipe", "pipe", "pipe"] as const)
       : options.stdio;
   // Linux·macOS의 실행기는 자기 세션에서 돌아 터미널의 중단(Ctrl-C)을 받지 않고 통로가 끝날 때 트리를 끈다.
-  // Windows의 실행기는 Node.js의 묶음 안에 두어 서버가 강제로 끝나면 함께 끝난다.
+  // Windows의 실행기는 Node.js의 묶음 안에 두어 서버 프로세스가 어떻게 끝나든 함께 끝난다.
   const child = spawnChild(command.file, command.args, {
     ...command.options,
     cwd: options.cwd,
@@ -880,7 +904,7 @@ export function superviseTree(
           break;
         }
         case "ok":
-          reportStart({ kind: "running" });
+          reportStart({ kind: "running", leaderPid: message.pid });
           break;
         case "failed":
           refusal = message.reason;
@@ -947,6 +971,14 @@ export function superviseTree(
   if (!clean) for (const [name, value] of leases) send(`env ${name}=${value}`);
   if (lease) send(`marker ${lease}`);
   if (clean) send(`recorded ${clean.pid} ${clean.start}`);
+  if (options.interruptFirst) {
+    const { lostGraceMs, windowsPipe } = options.interruptFirst;
+    send(`stop-by interrupt ${lostGraceMs}`);
+    if (windows())
+      send(`interrupt-pipe ${windowsPipe.byte} ${windowsPipe.prefix}`);
+  }
+  if (options.output !== undefined) send(`output ${options.output}`);
+  if (options.withoutAdministrator && windows()) send("restricted");
   if (options.record)
     send(`record ${recordFile(options.record.folder, lease)}`);
   else send(clean ? "clean" : "start");

@@ -29,16 +29,8 @@ const osBehaviours = {
     what: "받은 신호를 프로그램이 처리·무시하거나 멈추는 것",
     missingOn: ["windows"],
   },
-  "end-by-signal": {
-    what: "자기를 신호로 끝낸 프로그램의 끝을 그 신호로 알리는 것",
-    missingOn: ["windows"],
-  },
   "process-groups": {
     what: "프로세스 그룹과 세션",
-    missingOn: ["windows"],
-  },
-  "process-listing-commands": {
-    what: "프로세스를 조회하는 ps·pgrep",
     missingOn: ["windows"],
   },
   "posix-open-errors": {
@@ -123,15 +115,10 @@ const probed = {
     missingOn: ["windows"],
     variable: "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
   },
-  "signal-refusing-pid-1": {
-    what: "이 사용자의 신호를 거절하는 pid 1",
+  python: {
+    what: "python3 명령(실제 터미널 pty와 자기 신호 raise_signal)",
     missingOn: ["windows"],
-    variable: "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
-  },
-  "python-pty": {
-    what: "python pty 실제 터미널",
-    missingOn: ["windows"],
-    variable: "BABOJUBOT_REQUIRE_PYTHON_PTY",
+    variable: "BABOJUBOT_REQUIRE_PYTHON",
   },
   "docker-engine": {
     what: "Linux 컨테이너를 돌리는 Docker 엔진과 시험 이미지",

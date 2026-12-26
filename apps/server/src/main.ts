@@ -26,11 +26,8 @@ import { FailedStartCleanup, startServer } from "./app.ts";
 import { containerOwner } from "./isolation.ts";
 import { ServerStartRefused } from "./server-start-refused.ts";
 import {
-  defaultShutdownDeadlineMs,
-  shutdownBudget,
-} from "./shutdown-budget.ts";
-import {
   closeStarted,
+  defaultShutdownDeadlineMs,
   reportFailedStep,
   type ClosingPlace,
 } from "./shutdown.ts";
@@ -81,9 +78,7 @@ async function openConfiguredDatabase(): Promise<{
     };
   if (env.BABOJUBOT_EPHEMERAL_DB === "1")
     return {
-      handle: await openEphemeralDatabase({
-        emergencyStopMs: budget.emergencyMs,
-      }),
+      handle: await openEphemeralDatabase(),
       label: "ephemeral embedded Postgres",
     };
   const dataDir = path.join(productHome, "postgres");
@@ -94,7 +89,6 @@ async function openConfiguredDatabase(): Promise<{
         dataDir,
         port: configuredPort === 0 ? undefined : configuredPort,
         persistent: true,
-        emergencyStopMs: budget.emergencyMs,
       },
     }),
     label: `embedded Postgres ${dataDir}`,
@@ -116,11 +110,10 @@ const fakeProviderSettings = fakeProviderSettingsSchema.parse(
 );
 
 // 요청이 여러 번 와도 정리는 한 번이다. 시작하는 동안 온 요청은 시작을 마친 뒤 같은 순서로 정리한다(서버는 띄우지 않는다).
-// 정리가 시한 안에 끝나지 않으면 1로 끝내고, 그때 내장 Postgres는 DB 패키지가 프로세스 종료 때 멈춘다.
+// 정리가 시한 안에 끝나지 않으면 1로 끝낸다.
 const shutdownDeadlineMs = readShutdownDeadline(
   env.BABOJUBOT_SHUTDOWN_TIMEOUT_MS
 );
-const budget = shutdownBudget(shutdownDeadlineMs, !env.DATABASE_URL);
 let stopping: Promise<void> | undefined;
 onStopRequest(process, (reason) => {
   stopping ??= shutdown(reason);
@@ -174,7 +167,6 @@ async function start() {
 
 async function shutdown(reason: string) {
   let closing: (() => ClosingPlace) | undefined;
-  // 시한이 지나 끝낼 때도 DB 패키지가 프로세스 종료 때 내장 Postgres에 즉시 정지를 보낸다. 그 몫까지 시한 안에 들게 먼저 끊는다.
   setTimeout(() => {
     diagnostic(
       "error",
@@ -189,7 +181,7 @@ async function shutdown(reason: string) {
       }
     );
     process.exit(1);
-  }, budget.cleanupMs).unref();
+  }, shutdownDeadlineMs).unref();
   const ok = await closeStarted(
     startup,
     // 진단에는 오류 문구 대신 원인 코드를 남긴다. 문구에는 바깥 출력(내장 Postgres가 시작 전에 끝나면 그 로그 끝)이 섞인다.

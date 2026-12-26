@@ -218,7 +218,6 @@ test("every restricted syntax entry has its own message and is what the config a
     ...[
       "packages/process/src/supervised.ts",
       "packages/process/src/bounded-command.ts",
-      "packages/process/src/ps.ts",
     ].map(placeWith([])),
     ...[
       "packages/db/src/embedded.ts",
@@ -1832,133 +1831,6 @@ test("cleanup goes through the owner, and a fixture may try every step or chain 
       );
 });
 
-const killErrorRules = ["tests/no-ignored-kill-error"];
-
-test("test code may not ignore the error of process.kill", async () => {
-  const shapes = {
-    // 권한 오류도 "끝났다"가 된다.
-    "a liveness check answering false": [
-      `function alive(pid) {\n  try {\n    process.kill(pid, 0);\n    return true;\n  } catch {\n    return false;\n  }\n}\n`,
-      "probe",
-    ],
-    "a liveness check with an unread error": [
-      `const gone = (pid) => {\n  try {\n    process.kill(pid, 0);\n    return false;\n  } catch (error) {\n    return true;\n  }\n};\n`,
-      "probe",
-    ],
-    "a swallowed kill": [
-      `try {\n  process.kill(pid, "SIGKILL");\n} catch {\n  /* Already gone. */\n}\n`,
-      "signal",
-    ],
-    "a swallowed group kill after a check": [
-      `for (const group of groups)\n  try {\n    if (alive(group)) process.kill(-group, "SIGCONT");\n    process.kill(-group, "SIGKILL");\n  } catch {\n    // 이미 끝났다.\n  }\n`,
-      "signal",
-    ],
-    // 오류를 읽어도 로그만 남기고 같은 답을 내면 넘긴 것과 같다.
-    "a logged liveness check": [
-      "function alive(pid) {\n  try {\n    process.kill(pid, 0);\n    return true;\n  } catch (error) {\n    console.warn(`확인하지 못했다: ${error.message}`);\n    return false;\n  }\n}\n",
-      "probe",
-    ],
-    "an error dropped with void": [
-      `try {\n  process.kill(pid, "SIGKILL");\n} catch (error) {\n  void error;\n}\n`,
-      "signal",
-    ],
-    "kill imported under another name": [
-      `import { kill as signal } from "node:process";\ntry {\n  signal(pid, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
-      "signal",
-    ],
-    "process imported from node:process": [
-      `import proc from "node:process";\nfunction alive(pid) {\n  try {\n    proc.kill(pid, 0);\n    return true;\n  } catch {\n    return false;\n  }\n}\n`,
-      "probe",
-    ],
-    "kill taken from a dynamic import": [
-      `const { kill } = await import("node:process");\ntry {\n  kill(pid, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
-      "signal",
-    ],
-    "kill taken from require": [
-      `const { kill: signal } = require("process");\ntry {\n  signal(pid, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
-      "signal",
-    ],
-    // 안쪽 catch가 ESRCH 밖의 실패를 다시 던져도 바깥 catch가 삼킨다.
-    "an outer catch swallowing what an inner catch rethrows": [
-      `try {\n  try {\n    process.kill(pid, "SIGKILL");\n  } catch (error) {\n    if (error.code !== "ESRCH") throw error;\n  }\n} catch {\n  /* ignore */\n}\n`,
-      "signal",
-    ],
-    // 물은 종류 밖의 실패도 정상으로 끝난다.
-    "a swallowed kill that only asks the code": [
-      `try {\n  process.kill(pid, "SIGKILL");\n} catch (error) {\n  if (error.code === "ESRCH") return;\n}\n`,
-      "signal",
-    ],
-    "a liveness check answering by the code without rethrowing": [
-      `function alive(pid) {\n  try {\n    process.kill(pid, 0);\n    return true;\n  } catch (error) {\n    if (error.code === "ESRCH") return false;\n    return true;\n  }\n}\n`,
-      "probe",
-    ],
-    "a kill rethrowing only one kind": [
-      `try {\n  process.kill(pid, "SIGKILL");\n} catch (error) {\n  if (error.code === "EPERM") throw error;\n}\n`,
-      "signal",
-    ],
-    "a kill replacing its error": [
-      `try {\n  process.kill(pid, "SIGKILL");\n} catch {\n  throw new Error("could not stop it");\n}\n`,
-      "signal",
-    ],
-  };
-  for (const [shape, [code, kind]] of Object.entries(shapes))
-    for (const place of testPlaces)
-      await reportedAs(
-        code,
-        place,
-        killErrorRules,
-        [diagnostic("tests/no-ignored-kill-error", kind)],
-        `${place}: ${shape}`
-      );
-});
-
-test("one lost failure of a kill is told once, by the rule that knows what to use instead", async () => {
-  const both = [...killErrorRules, "tests/no-dropped-rejection"];
-  /** @type {[string, ReturnType<typeof diagnostic>][]} */
-  const told = [
-    [
-      `try {\n  process.kill(pid, 0);\n} catch {\n  throw new Error("probe failed");\n}\n`,
-      diagnostic("tests/no-ignored-kill-error", "probe"),
-    ],
-    [
-      `try {\n  process.kill(pid, "SIGKILL");\n} catch {\n  /* gone */\n}\n`,
-      diagnostic("tests/no-ignored-kill-error", "signal"),
-    ],
-    [
-      `try {\n  await work;\n} catch {\n  throw new Error("failed");\n}\n`,
-      diagnostic("tests/no-dropped-rejection", "replaced"),
-    ],
-  ];
-  for (const [code, only] of told)
-    for (const place of testPlaces)
-      assert.deepEqual(await idsOf(code, place, both), [only], code);
-});
-
-test("test code may pass over a finished process by its error code", async () => {
-  const allowed = [
-    `function alive(pid) {\n  try {\n    process.kill(pid, 0);\n    return true;\n  } catch (error) {\n    if (error.code === "ESRCH") return false;\n    throw error;\n  }\n}\n`,
-    `import { killUnlessGone, processAlive } from "@babojubot/process/test-cleanup";\nif (processAlive(pid)) killUnlessGone(pid);\n`,
-    `expect(() => process.kill(pid, 0)).not.toThrow();\n`,
-    // 끄기가 아닌 조회의 실패는 이 규칙이 보지 않는다.
-    `try {\n  parse(text);\n} catch {\n  return undefined;\n}\n`,
-    `function stop(process) {\n  try {\n    process.kill();\n  } catch {\n    /* the fake has no process */\n  }\n}\n`,
-    // 안쪽 catch가 오류 코드를 보고 처리한 kill은 바깥 catch 탓이 아니다.
-    `try {\n  try {\n    process.kill(pid, "SIGKILL");\n  } catch (error) {\n    if (error.code !== "ESRCH") failures.push(error);\n  }\n  await removeFolder(root);\n} catch {\n  /* the folder was already gone */\n}\n`,
-    // 로그를 남기고 모으거나 다른 도움 함수에 넘기면 나중에 실패시킬 수 있다.
-    `try {\n  process.kill(pid, "SIGKILL");\n} catch (error) {\n  console.warn(error);\n  failures.push(error);\n}\n`,
-    `function alive(pid) {\n  try {\n    process.kill(pid, 0);\n    return true;\n  } catch (error) {\n    log.warn(error);\n    return false;\n  }\n}\n`,
-    // 코드를 보고 ESRCH 밖은 "아직 있음"으로 답해 다시 확인한다(packages/runtime/src/providers/recovery.test.ts의 groupGone).
-    `const groupGone = (group) => {\n  try {\n    process.kill(-group, 0);\n    return false;\n  } catch (e) {\n    return e.code === "ESRCH";\n  }\n};\n`,
-  ];
-  for (const code of allowed)
-    for (const place of testPlaces)
-      assert.deepEqual(
-        await lint(code, place, killErrorRules),
-        [],
-        `${place}: ${code}`
-      );
-});
-
 const closeErrorRules = ["tests/no-ignored-close-error"];
 
 test("test code may not fulfil a Promise with the error of a Node server's close", async () => {
@@ -2028,16 +1900,16 @@ test("test code may reject with a close error and leave other close callbacks al
       );
 });
 
-test("code outside tests may chain cleanups and ignore kill and close errors", async () => {
+test("code outside tests may chain cleanups and ignore close errors", async () => {
   for (const place of [
     "scripts/lint-sample.mjs",
     "scripts/live/lint-sample.mjs",
     "packages/runtime/test-fixtures/lint-sample.mjs",
   ]) {
     const messages = await lint(
-      `import http from "node:http";\nafterEach(async () => {\n  await a.close();\n  await b.close();\n});\ntry {\n  process.kill(pid, 0);\n} catch {\n  /* gone */\n}\nconst server = http.createServer();\nawait new Promise((resolve) => server.close(resolve));\n`,
+      `import http from "node:http";\nafterEach(async () => {\n  await a.close();\n  await b.close();\n});\nconst server = http.createServer();\nawait new Promise((resolve) => server.close(resolve));\n`,
       place,
-      [...skippedCleanupRules, ...killErrorRules, ...closeErrorRules]
+      [...skippedCleanupRules, ...closeErrorRules]
     );
     assert.deepEqual(messages, [], place);
   }
@@ -3280,7 +3152,7 @@ test("test code may bound a wait with a timed signal, or expect another failure 
 // agent 도구의 시험은 TypeScript라 scripts/script-lint-rules.test.mjs가 Promise 규칙을 본다.
 const jsPromisePlaces = [
   "scripts/gh-post.test.mjs",
-  "scripts/live/processes.test.mjs",
+  "scripts/live/provider-scenes.test.mjs",
   "apps/server/test/chaos-harness.test.mjs",
 ];
 const jsFakePlace = "apps/web/e2e/support/misbehaving-server.mjs";
@@ -3348,7 +3220,7 @@ test("tests may not make a promise, wait for something else and only then wait f
   assert.deepEqual(
     await idsOf(
       `import { once } from "node:events";\nimport { spawn } from "node:child_process";\nconst child = spawn("node");\nconst exited = once(child, "exit");\nawait once(child, "spawn");\nawait exited;\n`,
-      "scripts/live/processes.test.mjs",
+      "scripts/live/provider-scenes.test.mjs",
       markRules
     ),
     [diagnostic("tests/no-unmarked-later-await", "unmarked")]
@@ -3979,11 +3851,6 @@ test("test rules tell globals and test tools by origin, not by name", async () =
       "fixed",
       `const P = Promise;\nawait new P((resolve) => setTimeout(resolve, 50));\n`,
     ],
-    [
-      "tests/no-ignored-kill-error",
-      "signal",
-      `const proc = process;\ntry {\n  proc.kill(pid, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
-    ],
   ];
   for (const [rule, messageId, code] of reported)
     for (const place of testPlaces)
@@ -4008,10 +3875,6 @@ test("test rules tell globals and test tools by origin, not by name", async () =
       "tests/no-fixed-time-wait",
       `const Promise = FakePromise;\nawait new Promise((resolve) => setTimeout(resolve, 50));\n`,
     ],
-    [
-      "tests/no-ignored-kill-error",
-      `const process = fakeProcess;\ntry {\n  process.kill(pid, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
-    ],
   ];
   for (const [rule, code] of kept)
     for (const place of testPlaces)
@@ -4025,8 +3888,8 @@ test("test rules tell globals and test tools by origin, not by name", async () =
 // 같은 값을 다른 이름으로도 내놓는 곳(vitest의 assert = chai.assert, Playwright의 test.expect = expect, node:test의 기본 내보내기 = test,
 // node:timers의 promises = timers/promises, node:console = 전역 console)은 공용 판정이 한 출처로 맞춘다.
 test("test rules see a tool under every name its module exports it", async () => {
-  const kill = (log) =>
-    `try {\n  process.kill(pid, "SIGKILL");\n} catch (error) {\n  ${log}(error);\n}\n`;
+  const logged = (log) =>
+    `try {\n  await work;\n} catch (error) {\n  ${log}(error);\n}\n`;
   const shared = (runner) =>
     `let before;\n${runner}("changes", async () => {\n  before = await read();\n});\n${runner}("restores", async () => {\n  assert.equal(await read(), before);\n});\n`;
   const reported = [
@@ -4097,14 +3960,14 @@ test("test rules see a tool under every name its module exports it", async () =>
       `import nodeTest from "node:test";\nconst { it: check } = nodeTest;\n${shared("check")}`,
     ],
     [
-      "tests/no-ignored-kill-error",
-      "signal",
-      `import { warn } from "node:console";\n${kill("warn")}`,
+      "tests/no-dropped-rejection",
+      "dropped",
+      `import { warn } from "node:console";\n${logged("warn")}`,
     ],
     [
-      "tests/no-ignored-kill-error",
-      "signal",
-      `import logger from "node:console";\n${kill("logger.warn")}`,
+      "tests/no-dropped-rejection",
+      "dropped",
+      `import logger from "node:console";\n${logged("logger.warn")}`,
     ],
   ];
   for (const [rule, messageId, code] of reported)
@@ -4141,7 +4004,7 @@ test("test rules see a tool under every name its module exports it", async () =>
       "tests/no-state-between-tests",
       `const check = (name, fn) => fn();\n${shared("check")}`,
     ],
-    ["tests/no-ignored-kill-error", `const warn = record;\n${kill("warn")}`],
+    ["tests/no-dropped-rejection", `const warn = record;\n${logged("warn")}`],
   ];
   for (const [rule, code] of kept)
     for (const place of testPlaces)
@@ -4360,31 +4223,20 @@ const originCases = [
   ...[
     { global: "process", path: ["kill"] },
     { module: "node:process", path: ["kill"] },
-  ].flatMap((value) => [
-    {
-      rule: "tests/no-ignored-kill-error",
-      id: diagnostic("tests/no-ignored-kill-error", "signal"),
-      value,
-      use: (r) =>
-        `try {\n  ${r}(pid, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
-    },
-    {
-      rule: "tests/no-cleanup-in-finally",
-      id: diagnostic("tests/no-cleanup-in-finally", "thrown"),
-      value,
-      use: (r) =>
-        `try {\n  check();\n} finally {\n  ${r}(pid, "SIGKILL");\n}\n`,
-    },
-  ]),
+  ].map((value) => ({
+    rule: "tests/no-cleanup-in-finally",
+    id: diagnostic("tests/no-cleanup-in-finally", "thrown"),
+    value,
+    use: (r) => `try {\n  check();\n} finally {\n  ${r}(pid, "SIGKILL");\n}\n`,
+  })),
   ...[
     { global: "console", path: ["warn"] },
     { module: "node:console", path: ["warn"] },
   ].map((value) => ({
-    rule: "tests/no-ignored-kill-error",
-    id: diagnostic("tests/no-ignored-kill-error", "signal"),
+    rule: "tests/no-dropped-rejection",
+    id: diagnostic("tests/no-dropped-rejection", "dropped"),
     value,
-    use: (r) =>
-      `try {\n  process.kill(pid, "SIGKILL");\n} catch (error) {\n  ${r}(error);\n}\n`,
+    use: (r) => `try {\n  await work;\n} catch (error) {\n  ${r}(error);\n}\n`,
   })),
   ...[
     { module: "vitest", path: ["afterAll"] },

@@ -106,22 +106,17 @@ function initialized(
 function ended(connection: Connection) {
   return owner.step("CODEX_CONNECTION_END", () => connection.done);
 }
-// 프로그램이 남긴 자식은 연결을 쥐고 돈다. 끝은 번호가 아니라 연결의 닫힘으로 보고, 시험이 끄지 못한 것은 정리가 연결이 열려 있음을
-// 본 직후에만 그 번호로 끈다(`lifelineHolder`). 끝난 번호는 다른 프로그램에 다시 쓰일 수 있다.
+// 프로그램이 남긴 자식은 연결을 쥐고 돈다. 시험이 끄지 못한 것은 정리가 그 연결로 끝낸다(`lifelineHolder`).
 let leftCount = 0;
 /**
  * 자식은 연결을 쥔 뒤 넷째 핸들에 한 줄을 쓰고, 프로그램은 그 줄을 받은 뒤에 자식을 알린다.
  * 그래야 프로그램이 곧 끝나 자식이 함께 꺼져도 그 끝이 연결 닫힘으로 보인다.
  */
-function leftChild(
-  root: string,
-  lifelines: Awaited<ReturnType<typeof acquireLifelines>>
-) {
+function leftChild(lifelines: Awaited<ReturnType<typeof acquireLifelines>>) {
   const name = `left-child-${++leftCount}`;
   const held = lifelineHolder(
     lifelines,
     name,
-    path.join(root, `${name}.pid`),
     'require("node:fs").writeSync(3, "connected\\n");'
   );
   return {
@@ -306,7 +301,6 @@ describe("a Codex app-server connection", () => {
       const held = lifelineHolder(
         lifelines,
         name,
-        path.join(root, `${name}.pid`),
         'console.log(JSON.stringify({ method: "ready", params: {} }));'
       );
       owner.own(async (deadline) => {
@@ -329,7 +323,7 @@ describe("a Codex app-server connection", () => {
       // 요청 상한은 보고하는 기다림이다: 쓰기 실패가 요청을 끝내지 않는 회귀는 이 상한에 ProtocolTimeout으로 드러난다.
       expect(await refused(connection, "lost")).toBeInstanceOf(ProtocolClosed);
       // The failed write ends the wait at once, not when the program has been stopped about two seconds later.
-      expect(lifelines.open(name)).toBe(true);
+      await lifelines.answers(name);
       expect(connection.closed).toBe(true);
       expect(await refused(connection, "after")).toBeInstanceOf(ProtocolClosed);
       await ended(connection);
@@ -347,7 +341,7 @@ describe("a Codex app-server connection", () => {
         "CODEX_CONNECTION_FOLDER"
       );
       // The program starts a child that shares its output and never ends, answers one request, then exits with the other unanswered.
-      const left = leftChild(root, lifelines);
+      const left = leftChild(lifelines);
       const program = `
         const child = require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(left.script)}], { stdio: ["ignore", "inherit", "ignore", "pipe"] });
         child.stdio[3].once("data", () => console.log(JSON.stringify({ method: "child", params: {} })));
@@ -390,7 +384,7 @@ describe("a Codex app-server connection", () => {
       "CODEX_CONNECTION_FOLDER"
     );
     // The child runs outside the test folder: on Windows a just-killed process can still hold its folder, which blocks removing it.
-    const left = leftChild(root, lifelines);
+    const left = leftChild(lifelines);
     const program = `
       const child = require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(left.script)}], { stdio: ["ignore", "inherit", "ignore", "pipe"], detached: true, cwd: require("os").tmpdir() });
       child.stdio[3].once("data", () => console.log(JSON.stringify({ method: "child", params: {} })));

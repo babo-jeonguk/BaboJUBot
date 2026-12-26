@@ -116,7 +116,7 @@ BABOJUBOT_PROVIDERS=claude,codex pnpm start
 
 ## 문제 해결
 
-- **감독 실행기 누락으로 실행 시도가 시작되지 않을 때**: Rust(`rustup`)와 시스템 C 링커가 설치되어 있는지 확인한 뒤 `pnpm build`(또는 `pnpm --filter @babojubot/process run build`)를 실행하세요.
+- **감독 실행기 누락으로 (내장 Postgres를 쓰는) 서버나 실행 시도가 시작되지 않을 때**: Rust(`rustup`)와 시스템 C 링커가 설치되어 있는지 확인한 뒤 `pnpm build`(또는 `pnpm --filter @babojubot/process run build`)를 실행하세요.
 - **격리 실행을 켰을 때 프로바이더가 준비 안 됨으로 표시될 때**: `kiro`, `grok`, `cursor`는 호스트 로그인을 사용하므로 Docker 격리 실행 시 의도적으로 거부됩니다. 격리 실행을 끄거나 `claude`, `codex`, `opencode`, `antigravity`를 사용하세요.
 - **진행 중인 실행 시도가 `server_restart`로 끊길 때**: hot reload 모드(`pnpm dev`)에서 `git pull` 등으로 불러온 파일이 바뀌면 서버가 재시작됩니다. 실제 연구 실행에는 `pnpm build` 후 `pnpm start`를 사용하세요.
 - **로컬 데이터 초기화**: 서버를 중지하고 `BABOJUBOT_HOME`을 새 경로로 지정하거나 기존 `BABOJUBOT_HOME` 데이터 폴더를 삭제하세요.

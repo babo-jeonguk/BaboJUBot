@@ -1,4 +1,5 @@
 export {
+  ensureSupervisor,
   launchTree,
   OutputOpenAfterEnd,
   prepareSupervisor,
@@ -22,10 +23,13 @@ export {
   onlyOutsideLeft,
   preparingProcessMs,
   stopProblemOf,
+  supervisorEndMs,
   TreeStopFailure,
   treeRunEndMs,
+  treeStopLimitMs,
   treeStopMs,
   type ProgramsLeft,
+  type InterruptFirst,
   type StartFailure,
   type TreeStopCode,
 } from "./supervised.ts";
@@ -42,7 +46,6 @@ export {
   type BoundedRun,
   type WatchedChild,
 } from "./bounded-command.ts";
-export { PsQueryFailure, psField } from "./ps.ts";
 export { realClock, type Clock } from "./clock.ts";
 export { folderHolds } from "./folder-holds.ts";
 export { TimeoutFailure, withinOn } from "./within.ts";

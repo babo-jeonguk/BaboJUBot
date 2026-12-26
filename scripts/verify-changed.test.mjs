@@ -183,7 +183,7 @@ for (const file of [
   "packages/process/src/test-support.ts",
   "packages/process/src/test-folders.ts",
   "packages/process/src/lifeline-support.ts",
-  "packages/process/src/process-test-support.ts",
+  "packages/process/src/ready-line-support.ts",
   "packages/process/src/launcher-setup-support.ts",
   "packages/db/src/testing.ts",
   "packages/db/src/test-cluster.ts",

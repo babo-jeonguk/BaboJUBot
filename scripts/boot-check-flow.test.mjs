@@ -11,15 +11,12 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import {
-  dataDirProbeMs,
+  clusterEndMs,
+  earlierEndMs,
+  embeddedStopMs,
   ensureDatabaseMs,
   initdbLimitMs,
-  leftoverStopSeconds,
-  pgCtlMarginMs,
-  pgCtlQuickMs,
-  pgCtlStartMs,
-  stopClusterMs,
-  stopSeconds,
+  startLimitMs,
 } from "@babojubot/db/admin";
 import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
 import { stopGraceMs } from "./boot-check-limits.mjs";
@@ -54,10 +51,11 @@ ownedTest(
     assert.deepEqual(after(events, "open:start"), [
       "stop requested",
       "open:end",
+      "check held",
       "check clean start:open after another killed server",
       "close:handle",
-      "stop left Postgres",
       "stop servers",
+      "check Postgres end",
       "removeFolder",
     ]);
   }
@@ -79,25 +77,20 @@ ownedTest(
       open: async () => {
         await opening.wait(neverAborted);
         clock.advance(
-          Math.max(
-            initdbLimitMs,
-            pgCtlQuickMs +
-              dataDirProbeMs +
-              stopClusterMs({ seconds: leftoverStopSeconds, escalate: false })
-          ) +
-            pgCtlStartMs +
+          Math.max(initdbLimitMs, earlierEndMs) +
+            startLimitMs +
             ensureDatabaseMs
         );
         return "handle";
       },
       close: () => {
-        clock.advance(stopClusterMs({ seconds: stopSeconds, escalate: false }));
+        clock.advance(embeddedStopMs + clusterEndMs);
       },
       stopServers: () => {
         clock.advance(served * treeStopMs);
       },
-      stopLeftPostgres: () => {
-        clock.advance(leftoverStopSeconds * 1_000 + pgCtlMarginMs);
+      expectPostgresEnd: () => {
+        clock.advance(earlierEndMs);
       },
       removeFolder: () => {
         clock.advance(folderRemoveMs);
@@ -139,8 +132,8 @@ ownedTest(
     assert.deepEqual(after(events, "close:handle"), [
       "stop requested",
       "check closed",
-      "stop left Postgres",
       "stop servers",
+      "check Postgres end",
       "removeFolder",
     ]);
   }
@@ -167,8 +160,8 @@ ownedTest(
     assert.deepEqual(events, [
       "serve:first start",
       "stop requested",
-      "stop left Postgres",
       "stop servers",
+      "check Postgres end",
       "removeFolder",
     ]);
   }
@@ -194,8 +187,8 @@ ownedTest(
     assert.equal(code, 1);
     assert.deepEqual(after(events, "serve:start after a killed server"), [
       "stop requested",
-      "stop left Postgres",
       "stop servers",
+      "check Postgres end",
       "removeFolder",
     ]);
     assertFailures(failures, [stepStopped("start after a killed server")]);
@@ -326,16 +319,17 @@ ownedTest(
     assert.deepEqual(reports, []);
     assert.deepEqual(events, [
       "serve:first start",
-      "check leftover",
+      "check self end",
       "serve:start after a killed server",
       "check clean start:start after a killed server",
       "open:start",
       "open:end",
+      "check held",
       "check clean start:open after another killed server",
       "close:handle",
       "check closed",
-      "stop left Postgres",
       "stop servers",
+      "check Postgres end",
       "removeFolder",
     ]);
   }
@@ -360,44 +354,47 @@ ownedTest(
     assert.deepEqual(notes, [inspect(openFailure)]);
     assert.deepEqual(events, [
       "serve:first start",
-      "check leftover",
+      "check self end",
       "serve:start after a killed server",
       "check clean start:start after a killed server",
       "open:start",
-      "stop left Postgres",
       "stop servers",
+      "check Postgres end",
       "removeFolder",
     ]);
   }
 );
 
 ownedTest(
-  "stops after the first start when no Postgres was left, cleans up, and reports it",
+  "stops after the first start when Postgres outlived its killed server, cleans up, and reports it",
   "quick",
   async (owner) => {
-    const notLeft = new BootCheckFailure({ code: "POSTGRES_NOT_LEFT" });
+    const outlived = new BootCheckFailure({
+      code: "POSTGRES_OUTLIVED_SERVER",
+      ms: 10,
+    });
     const { events, ops, reports, notes } = fakeRun(owner, {
-      expectLeftover: () => {
-        throw notLeft;
+      expectSelfEnded: () => {
+        throw outlived;
       },
     });
     const { code, failures } = await flow(owner, ops);
     assert.equal(code, 1);
-    assert.deepEqual(failures, [notLeft]);
-    assert.deepEqual(reports, [notLeft.result]);
+    assert.deepEqual(failures, [outlived]);
+    assert.deepEqual(reports, [outlived.result]);
     assert.deepEqual(notes, []);
     assert.deepEqual(events, [
       "serve:first start",
-      "check leftover",
-      "stop left Postgres",
+      "check self end",
       "stop servers",
+      "check Postgres end",
       "removeFolder",
     ]);
   }
 );
 
 ownedTest(
-  "still stops the left Postgres and the servers when closing the database fails, and reports both",
+  "still stops the servers and checks the end of Postgres when closing the database fails, and reports both",
   "quick",
   async (owner) => {
     const closeFailure = new Error("could not close");
@@ -414,10 +411,11 @@ ownedTest(
     const { code, failures } = await flow(owner, ops);
     assert.equal(code, 1);
     assert.deepEqual(after(events, "open:end"), [
+      "check held",
       "check clean start:open after another killed server",
       "close:handle",
-      "stop left Postgres",
       "stop servers",
+      "check Postgres end",
     ]);
     const [stepFailure, cleanupFailure, ...rest] = failures;
     assert.equal(stepFailure, notClean);
@@ -464,7 +462,7 @@ ownedTest(
   "quick",
   async (owner) => {
     const { ops, requestStop, reports } = fakeRun(owner, {
-      stopLeftPostgres: () => requestStop(sigterm),
+      expectPostgresEnd: () => requestStop(sigterm),
     });
     const { code, failures } = await flow(owner, ops);
     assert.equal(code, 1);
@@ -568,9 +566,9 @@ function fakeRun(owner, overrides = {}) {
       record(`serve:${label}`);
       await overrides.serve?.(label);
     },
-    expectLeftover: () => {
-      record("check leftover");
-      overrides.expectLeftover?.();
+    expectSelfEnded: () => {
+      record("check self end");
+      overrides.expectSelfEnded?.();
     },
     expectCleanStart: (step) => {
       record("check clean start:" + step);
@@ -581,6 +579,10 @@ function fakeRun(owner, overrides = {}) {
       const handle = overrides.open ? await overrides.open() : "handle";
       record("open:end");
       return handle;
+    },
+    expectHeld: () => {
+      record("check held");
+      overrides.expectHeld?.();
     },
     async close(handle) {
       record(`close:${handle}`);
@@ -596,9 +598,9 @@ function fakeRun(owner, overrides = {}) {
         await overrides.stopServers?.();
       },
     ],
-    stopPostgres: async () => {
-      record("stop left Postgres");
-      await overrides.stopLeftPostgres?.();
+    expectPostgresEnd: async () => {
+      record("check Postgres end");
+      await overrides.expectPostgresEnd?.();
     },
     async removeFolder() {
       record("removeFolder");

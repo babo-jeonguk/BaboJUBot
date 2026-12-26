@@ -38,12 +38,18 @@ import {
   folderOutcome,
   scrubEnvironment,
 } from "../../../scripts/live/chaos-server.mjs";
-import { matchingPids } from "../../../scripts/live/processes.mjs";
 import { StoppedBySignal } from "../../../scripts/stopped-by-signal.ts";
-import { attemptAll, settled } from "@babojubot/contracts";
+import {
+  attemptAll,
+  hasErrorCode,
+  orIfMissing,
+  settled,
+} from "@babojubot/contracts";
+import { awaitClusterEnd, openClusterEnd } from "@babojubot/db/admin";
 import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
+import { watchClusterEnd } from "@babojubot/db/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, needs, testFolders } from "@babojubot/process/testing";
 import { entryState, manualClock } from "@babojubot/process/test-support";
 import {
   acquireListener,
@@ -87,7 +93,7 @@ const ranChaos = (options) => owner.within(chaosRun(options), "CHAOS_RUN");
  * @typedef {Pick<import("@babojubot/process/test-cleanup").TieredOwner, "acquire">} SceneOwner
  */
 
-/** @typedef {{ code: "HOME_NOT_REMOVED", home: string, end: FolderEnd } | { code: "HOME_STILL_THERE", home: string } | { code: "HOME_POSTGRES_REMAINS", home: string, pids: number[] }} SceneHomeDetail */
+/** @typedef {{ code: "HOME_NOT_REMOVED", home: string, end: FolderEnd } | { code: "HOME_STILL_THERE", home: string } | { code: "HOME_POSTGRES_REMAINS", home: string, why: string }} SceneHomeDetail */
 
 /** @param {SceneHomeDetail} detail */
 function sceneHomeMessage(detail) {
@@ -97,36 +103,44 @@ function sceneHomeMessage(detail) {
     case "HOME_STILL_THERE":
       return `the scene home ${detail.home} is still there although the scene server removed it`;
     case "HOME_POSTGRES_REMAINS":
-      return `Postgres of ${detail.home} is still running (${detail.pids.join(", ")})`;
+      return `Postgres of ${detail.home} was not seen to end (${detail.why})`;
   }
 }
 
 /** 장면 서버의 놓기(`acquireSceneServer`)가 홈 지우기를 확인하지 못했다. */
 class SceneHomeFailure extends Error {
   name = "SceneHomeFailure";
-  /** @param {SceneHomeDetail} detail */
-  constructor(detail) {
-    super(sceneHomeMessage(detail));
+  /** @param {SceneHomeDetail} detail @param {ErrorOptions} [options] */
+  constructor(detail, options) {
+    super(sceneHomeMessage(detail), options);
     this.code = detail.code;
     this.detail = detail;
   }
 }
 
+const homePostgres = (/** @type {string} */ home) =>
+  path.join(home, "postgres");
+
+/** @param {string} home @param {import("@babojubot/db/admin").ClusterEnd} seen */
+const requireHomePostgresEnded = (home, seen) => {
+  if (seen.end === "unconfirmed")
+    throw new SceneHomeFailure(
+      { code: "HOME_POSTGRES_REMAINS", home, why: seen.why },
+      { cause: seen.cause }
+    );
+};
+
 /**
- * 홈을 지운 뒤에도 쓴다: `pg_ctl status`는 데이터 폴더가 없으면 "돌지 않음"으로 답해 지운 폴더를 쥔 채 도는 postmaster를 놓친다.
+ * 지워질 홈의 Postgres의 끝을 보도록 그 통로를 미리 연다. 제품은 cluster를 만들기 전에 통로를 만들므로, 서버가 끝난 뒤에 통로가 없으면 그
+ * 홈에서 Postgres를 띄운 적이 없다.
  * @param {string} home
  */
-const confirmHomePostgresEnded = (home) => {
-  const left = matchingPids(
-    path.join(home, "postgres").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+const openHomePostgresEnd = (home) =>
+  orIfMissing(
+    () => openClusterEnd(homePostgres(home)),
+    hasErrorCode("ENOENT"),
+    undefined
   );
-  if (left.length)
-    throw new SceneHomeFailure({
-      code: "HOME_POSTGRES_REMAINS",
-      home,
-      pids: left,
-    });
-};
 
 /**
  * `create`는 서버를 만들기만 한다. 놓기는 dispose가 돌려준 홈의 끝과 그 홈의 Postgres를 함께 보고, 확인하지 못하면 소유자가 폴더를 하나도 지우지 않는다.
@@ -136,18 +150,26 @@ function acquireSceneServer(by, home, create, releaseCap = limits.cleanupMs) {
   return by.acquire(
     async () => create(),
     async (server, deadline) => {
-      const { home: end } = await deadline.within(
-        server.dispose(),
-        "CHAOS_SCENE_DISPOSE"
-      );
+      /** @type {ReturnType<typeof openHomePostgresEnd>} */
+      let postgres;
       await attemptAll([
         () => {
+          postgres = openHomePostgresEnd(home);
+        },
+        async () => {
+          const { home: end } = await deadline.within(
+            server.dispose(),
+            "CHAOS_SCENE_DISPOSE"
+          );
           if (!folderOutcome(end).removed)
             throw new SceneHomeFailure({ code: "HOME_NOT_REMOVED", home, end });
           if (entryState(home) === "present")
             throw new SceneHomeFailure({ code: "HOME_STILL_THERE", home });
         },
-        () => confirmHomePostgresEnded(home),
+        () => {
+          if (postgres) requireHomePostgresEnded(home, postgres.look());
+        },
+        () => postgres?.close(),
       ]);
     },
     "the scene server",
@@ -675,12 +697,9 @@ describe("chaos harness on a fake connection", () => {
       serverStarts: 2,
       liveRuns: 2,
       notPassed: [
-        ["old_run_processes_cleaned_after_restart", "not_run", "fake"],
-        [
-          "old_provider_process_and_record_cleaned_after_restart",
-          "not_run",
-          "fake",
-        ],
+        ["command_started_once", "not_run", "fake"],
+        ["old_run_commands_ended_after_restart", "not_run", "fake"],
+        ["old_provider_record_cleared_after_restart", "not_run", "fake"],
       ],
       passed: [],
       outcome: "partial",
@@ -749,7 +768,8 @@ describe("chaos harness on a fake connection", () => {
         postgresLeft: false,
         providerRecordsFound: 0,
         providerRecordsLeft: 0,
-        commandPidsLeft: 0,
+        commandsSeen: 0,
+        commandsLeft: 0,
         problems: 0,
         failures: [],
       });
@@ -771,6 +791,8 @@ describe("chaos harness on a fake connection", () => {
   it("stops a scene at its time limit after a forced kill and cleans the server, database, and home", async () => {
     /** @type {string | undefined} */
     let home;
+    /** @type {ReturnType<typeof watchClusterEnd> | undefined} */
+    let postgresEnd;
     // 실행의 시한은 시험 시계로 잰다: 본문이 멈춤을 기다리기 시작한 뒤 장면 시한만큼 민다.
     const clock = manualClock();
     const held = owner.signal();
@@ -785,6 +807,10 @@ describe("chaos harness on a fake connection", () => {
         await sceneTools.startLongRun(ctx, org);
         // 서버만 강제로 끝낸다. 내장 DB는 남는다.
         await ctx.server.kill();
+        postgresEnd = watchClusterEnd(owner, {
+          dataDir: homePostgres(ctx.home),
+        });
+        expect(postgresEnd()).toMatchObject({ why: "held" });
         held.fire();
         await stopWait(ctx.signal);
       },
@@ -801,7 +827,8 @@ describe("chaos harness on a fake connection", () => {
     });
     clock.advance(limits.sceneMs);
     const { summary } = await owner.within(run, "CHAOS_RUN");
-    if (home === undefined) throw new Error("the scene did not run");
+    if (home === undefined || postgresEnd === undefined)
+      throw new Error("the scene did not run");
     const [scene] = summary.scenes;
     expect({
       outcome: scene.outcome,
@@ -824,11 +851,12 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: true,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
-      commandPidsLeft: 0,
+      commandsSeen: 0,
+      commandsLeft: 0,
       problems: 0,
       failures: [],
     });
-    confirmHomePostgresEnded(home);
+    expect(postgresEnd()).toEqual({ end: "ended" });
     expect(entryState(home)).toBe("absent");
   });
 
@@ -885,7 +913,8 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
-      commandPidsLeft: 0,
+      commandsSeen: 0,
+      commandsLeft: 0,
       problems: 0,
       failures: [],
     });
@@ -923,7 +952,8 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
-      commandPidsLeft: 0,
+      commandsSeen: 0,
+      commandsLeft: 0,
       problems: 0,
       failures: [],
     });
@@ -1036,7 +1066,8 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
-      commandPidsLeft: 0,
+      commandsSeen: 0,
+      commandsLeft: 0,
       problems: 0,
       failures: [],
     });
@@ -1108,7 +1139,8 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
-      commandPidsLeft: 0,
+      commandsSeen: 0,
+      commandsLeft: 0,
       problems: 0,
       failures: [],
     });
@@ -1290,7 +1322,8 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
-      commandPidsLeft: 0,
+      commandsSeen: 0,
+      commandsLeft: 0,
       problems: 0,
       failures: [],
     });
@@ -1328,7 +1361,8 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
-      commandPidsLeft: 0,
+      commandsSeen: 0,
+      commandsLeft: 0,
       problems: 0,
       failures: [],
     });
@@ -1483,18 +1517,9 @@ describe("chaos harness on a fake connection", () => {
 
   it("keeps the home and fails the scene when a provider process record cannot be recovered", async () => {
     // 대표는 끝나고 그룹의 구성원 하나만 남았다. 제품 복구는 우리 것인지 확인할 수 없어 기록을 남긴다.
-    // 정리는 구성원이 쥔 연결이 열려 있음을 본 직후에만 구성원 자신의 번호로 끄고 끝은 연결의 닫힘으로 본다.
-    // 그룹 번호로는 신호하지 않는다: 대표가 거두어지고 구성원이 끝난 뒤에는 그 번호가 다른 그룹에 쓰였을 수 있다.
+    // 정리는 구성원이 쥔 연결로 끝내라고 말하고 끝도 그 연결의 닫힘으로 본다.
     const lifelines = await acquireLifelines(owner);
-    const memberFolder = await owner.within(
-      owner.make("chaos-member-"),
-      "CHAOS_FOLDER"
-    );
-    const member = lifelineHolder(
-      lifelines,
-      "member",
-      path.join(memberFolder, "pid")
-    );
+    const member = lifelineHolder(lifelines, "member");
     owner.own(member.end, "the group member");
     const leader = owner.ownChild(() =>
       spawn(
@@ -1546,7 +1571,7 @@ describe("chaos harness on a fake connection", () => {
     if (home === undefined) throw new Error("the scene did not run");
     const [scene] = summary.scenes;
     // harness는 장면 서버의 정리(`dispose`)가 거절해도 이행하고 그 결과를 장면의 정리 칸에 적는다. 그래서 홈은 그 칸이 장면 서버의 정지와
-    // harness 폴더 지우기(서버·시험용 명령의 끝을 모두 확인했을 때만 지운다)를 보이고, 홈의 Postgres가 없음을 다른 길(프로세스 목록)로도
+    // harness 폴더 지우기(서버·시험용 명령의 끝을 모두 확인했을 때만 지운다)를 보이고, 홈에서 Postgres가 돌지 않음을 그 끝의 증거로도
     // 확인한 뒤에만 넘겨받는다. 확인하지 못하면 홈을 남긴다.
     if (
       scene.cleanup.serverStopped !== true ||
@@ -1555,7 +1580,12 @@ describe("chaos harness on a fake connection", () => {
       throw new Error(
         `the scene server using ${home} was not confirmed ended (${JSON.stringify(scene.cleanup)}), so its home is kept`
       );
-    confirmHomePostgresEnded(home);
+    requireHomePostgresEnded(
+      home,
+      await owner.step("CHAOS_HOME_POSTGRES", () =>
+        awaitClusterEnd(homePostgres(home), 0)
+      )
+    );
     owner.adopt(home);
     expect(scene.outcome).toBe("failed");
     expect(scene.cleanup).toEqual({
@@ -1565,7 +1595,8 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 1,
       providerRecordsLeft: 1,
-      commandPidsLeft: 0,
+      commandsSeen: 0,
+      commandsLeft: 0,
       problems: 0,
       failures: [],
     });
@@ -1669,6 +1700,34 @@ describe("scene server cleanup", () => {
     await expect(cleanup("passed")()).rejects.toBe(disposeFailure);
     expect(entryState(harnessDir)).toBe("present");
   });
+
+  it(
+    "still disposes of the scene server when it cannot open what tells the end of its Postgres",
+    needs("fifo"),
+    async () => {
+      let disposed = 0;
+      const { cleanup, harnessDir, home } = await testedScene(async () => {
+        disposed += 1;
+        return { home: /** @type {FolderEnd} */ ("kept") };
+      });
+      // 통로가 있을 폴더의 자리에 파일이 있어 "없음"이 아닌 오류로 열리지 않는다.
+      await owner.step("CHAOS_FOLDER", () =>
+        writeFile(path.join(home, "postgres.owner"), "")
+      );
+      await expect(cleanup("passed")()).rejects.toEqual(
+        failureOf(AggregateError, {
+          errors: [
+            expect.objectContaining({ code: "ENOTDIR" }),
+            failureOf(SceneHomeFailure, {
+              detail: { code: "HOME_NOT_REMOVED", home, end: "kept" },
+            }),
+          ],
+        })
+      );
+      expect(disposed).toBe(1);
+      expect(entryState(harnessDir)).toBe("present");
+    }
+  );
 
   it("removes the folders once the scene server removed its home", async () => {
     /** @type {string | undefined} */

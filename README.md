@@ -116,7 +116,7 @@ The **Isolated execution** switch (off by default) runs each real-model run insi
 
 ## Troubleshooting
 
-- **Runs fail to start because the native supervisor is missing**: Verify Rust (`rustup`) and a system C linker are installed, then run `pnpm build` (or `pnpm --filter @babojubot/process run build`).
+- **The server (with embedded Postgres) or a Run fails to start because the native supervisor is missing**: Verify Rust (`rustup`) and a system C linker are installed, then run `pnpm build` (or `pnpm --filter @babojubot/process run build`).
 - **A provider shows not ready when Isolated execution is on**: `kiro`, `grok`, and `cursor` use host logins and are intentionally refused under Docker isolation. Either turn off **Isolated execution** or use `claude`, `codex`, `opencode`, or `antigravity`.
 - **Active runs stop with `server_restart`**: This occurs under hot-reload mode (`pnpm dev`) whenever loaded files change (for example on `git pull`). Use `pnpm build` and `pnpm start` for real research sessions.
 - **Resetting local data**: Stop the server and point `BABOJUBOT_HOME` to a fresh directory (or remove your existing `BABOJUBOT_HOME` data folder).

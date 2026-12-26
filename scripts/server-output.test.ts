@@ -100,7 +100,7 @@ ownedTest("finds the ready URL across two stdout chunks", "quick", async () => {
   const { tree, stdout, started } = fakeTree();
   const clock = manualClock();
   const output = watched(tree, clock, 50);
-  started.resolve({ kind: "running" });
+  started.resolve({ kind: "running", leaderPid: 1 });
   const waiting = awaitedLater(output.ready({ signal: neverAborted }));
   stdout.write("BaboJUBot server on http://127.0.0.1:");
   stdout.write("3000 (embedded Postgres 18)\n");
@@ -141,7 +141,7 @@ ownedTest(
     const output = watched(tree, clock, endLimitMs);
     const waiting = awaitedLater(output.ready({ signal: neverAborted }));
     stdout.write("first output");
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
@@ -175,7 +175,7 @@ ownedTest(
     const endLimitMs = 30;
     const output = watched(tree, clock, endLimitMs);
     const waiting = awaitedLater(output.ready({ signal: neverAborted }));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
@@ -205,7 +205,7 @@ ownedTest(
     const endLimitMs = 30;
     const output = watched(tree, clock, endLimitMs);
     const waiting = awaitedLater(output.ready({ signal: neverAborted }));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
@@ -233,7 +233,7 @@ ownedTest("reports the first output error as failed", "quick", async () => {
   const clock = manualClock();
   const output = watched(tree, clock, 50);
   const failure = new Error("stdout failed");
-  started.resolve({ kind: "running" });
+  started.resolve({ kind: "running", leaderPid: 1 });
   const waiting = awaitedLater(output.ready({ signal: neverAborted }));
   stdout.destroy(failure);
   const outcome = await waiting;
@@ -253,7 +253,8 @@ ownedTest(
     for (const unknown of ["started", "exited"] as const) {
       const fake = fakeTree();
       const output = watched(fake.tree, manualClock(), 50);
-      if (unknown === "exited") fake.started.resolve({ kind: "running" });
+      if (unknown === "exited")
+        fake.started.resolve({ kind: "running", leaderPid: 1 });
       const waiting = output.ready({ signal: neverAborted });
       fake[unknown].reject(failure);
       assert.deepStrictEqual(
@@ -294,7 +295,7 @@ ownedTest(
     const output = watched(tree, clock, 50);
     const stop = new AbortController();
     const reason = new Error("stopped");
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     stop.abort(reason);
     const outcome = await output.ready({ signal: stop.signal });
     assert.deepStrictEqual(outcome, {
@@ -312,7 +313,7 @@ ownedTest(
     const clock = manualClock();
     const output = watched(tree, clock, 50);
     const stop = new AbortController();
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     const waiting = awaitedLater(output.ready({ signal: stop.signal }));
     const reason = new Error("stopped");
     stop.abort(reason);
@@ -334,7 +335,7 @@ ownedTest(
     const output = watched(tree, clock, endLimitMs);
     const stop = new AbortController();
     const waiting = awaitedLater(output.ready({ signal: stop.signal }));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
@@ -365,7 +366,7 @@ ownedTest(
     const clock = manualClock();
     const output = watched(tree, clock, 50);
     const stop = new AbortController();
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     const waiting = awaitedLater(output.ready({ signal: stop.signal }));
     await received(owner, stdout, readyLine(url));
     const reason = new Error("stopped");
@@ -445,7 +446,7 @@ ownedTest(
     const clock = manualClock();
     const output = watched(tree, clock, 50);
     const limitMs = 20;
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     const waiting = awaitedLater(
       output.ready({ signal: neverAborted, limitMs })
     );
@@ -506,7 +507,7 @@ ownedTest(
       const clock = manualClock();
       const output = watched(tree, clock, 50);
       const error = new Error("stdout failed");
-      started.resolve({ kind: "running" });
+      started.resolve({ kind: "running", leaderPid: 1 });
       await received(owner, stdout, readyLine(url));
       stdout.destroy(error);
       const outcome = await output.ready({ signal: neverAborted });
@@ -519,7 +520,7 @@ ownedTest(
       const { tree, stdout, started } = fakeTree();
       const clock = manualClock();
       const output = watched(tree, clock, 50);
-      started.resolve({ kind: "running" });
+      started.resolve({ kind: "running", leaderPid: 1 });
       await received(owner, stdout, readyLine(url));
       const stop = new AbortController();
       const reason = new Error("stopped");
@@ -535,7 +536,7 @@ ownedTest(
       const clock = manualClock();
       const output = watched(tree, clock, 50);
       await received(owner, stdout, readyLine(url));
-      started.resolve({ kind: "running" });
+      started.resolve({ kind: "running", leaderPid: 1 });
       exited.resolve(exit);
       const stdoutClosed = owner.observe(once(stdout, "close"), "stdout close");
       const stderrClosed = owner.observe(once(stderr, "close"), "stderr close");
@@ -586,7 +587,7 @@ ownedTest(
       const clock = manualClock();
       const output = watched(tree, clock, 50);
       const limitMs = 20;
-      started.resolve({ kind: "running" });
+      started.resolve({ kind: "running", leaderPid: 1 });
       stdout.write(incomplete);
       const waiting = awaitedLater(
         output.ready({ signal: neverAborted, limitMs })
@@ -606,7 +607,7 @@ ownedTest(
       const { tree, stdout, started } = fakeTree();
       const clock = manualClock();
       const output = watched(tree, clock, 50);
-      started.resolve({ kind: "running" });
+      started.resolve({ kind: "running", leaderPid: 1 });
       await received(owner, stdout, incomplete);
       await received(owner, stdout, "\n");
       const outcome = await output.ready({ signal: neverAborted });
@@ -628,7 +629,7 @@ ownedTest(
     const before = listenerCounts(stdout, stderr);
     const output = watched(tree, clock, 30);
     const waiting = awaitedLater(output.ready({ signal: neverAborted }));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     exited.resolve(exit);
     const stdoutClosed = owner.observe(once(stdout, "close"), "stdout close");
     const stderrClosed = owner.observe(once(stderr, "close"), "stderr close");
@@ -662,7 +663,7 @@ ownedTest(
     const before = listenerCounts(stdout, stderr);
     const output = watched(tree, clock, endLimitMs);
     const waiting = awaitedLater(output.ready({ signal: neverAborted }));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
@@ -716,7 +717,7 @@ ownedTest(
     const { tree, stdout, started } = fakeTree();
     const clock = manualClock();
     const output = watched(tree, clock, 50);
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     await received(owner, stdout, readyLine(url));
     const outcome = await output.ready({ signal: neverAborted });
     const match = readyMatch(outcome);
@@ -792,7 +793,7 @@ ownedTest(
   async () => {
     const { tree, stdout, started } = fakeTree();
     const output = watched(tree, manualClock(), 50);
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     const waiting = awaitedLater(output.ready({ signal: neverAborted }));
     stdout.emit("error", "the pipe broke");
     assert.deepStrictEqual(await waiting, {

@@ -231,7 +231,7 @@ ownedTest(
   async (owner) => {
     const { clock, started, exited, server } = harness(owner);
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
@@ -259,7 +259,7 @@ ownedTest(
       fetchOverview: () => asked,
     });
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     stdout.write(readyLine(url));
     await calls.reached("fetch:1");
     exited.resolve(exit);
@@ -289,7 +289,7 @@ ownedTest(
   async (owner) => {
     const { stdout, started, exited, server, calls, fetches } = harness(owner);
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     stdout.write(readyLine(url));
     await calls.reached("killLeader");
     exited.resolve(exit);
@@ -316,7 +316,7 @@ ownedTest(
         }),
     });
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     stdout.write(readyLine(url));
     await owner.wait(
       owner.observe(clock.whenScheduled(stopWaitMs), "the kill-wait timer"),
@@ -338,7 +338,7 @@ ownedTest(
   async (owner) => {
     const { started, exited, server, stop, calls } = harness(owner);
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     await calls.reached("launch");
     stop.request(sigterm);
     exited.resolve(exit);
@@ -424,7 +424,7 @@ ownedTest(
       fetchOverview: () => asked,
     });
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     stdout.write(readyLine(url));
     await calls.reached("fetch:1");
     stdout.destroy(outputFailure);
@@ -461,7 +461,7 @@ ownedTest(
       if (event === "error") attached.fire();
     });
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     await owner.wait(attached.arrived, "BOOT_CHECK_SERVER_CALL");
     stdout.destroy(outputFailure);
     await calls.reached("killLeader");
@@ -483,7 +483,7 @@ ownedTest(
       if (event === "error") attached.fire();
     });
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     await owner.wait(attached.arrived, "BOOT_CHECK_SERVER_CALL");
     stdout.destroy(first);
     stderr.destroy(second);
@@ -546,7 +546,7 @@ ownedTest(
   async (owner) => {
     const { clock, started, exited, server, stop } = harness(owner);
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
@@ -574,7 +574,7 @@ ownedTest(
     const outputFailure = new Error("stdout failed");
     const { clock, stdout, stderr, started, exited, server } = harness(owner);
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     exited.resolve(exit);
     await owner.wait(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
@@ -608,7 +608,7 @@ ownedTest(
       fetchOverview: () => asked,
     });
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     stdout.write(readyLine(url));
     await calls.reached("fetch:1");
     stderr.emit("error", stderrFailure);
@@ -647,7 +647,7 @@ ownedTest(
       }
     );
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     stdout.write(readyLine(url));
     await calls.reached("fetch:1");
     exited.resolve(exit);
@@ -696,7 +696,7 @@ ownedTest(
       }
     );
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     stdout.write(readyLine(url));
     await calls.reached("fetch:1");
     stop.request(sigterm);
@@ -741,7 +741,7 @@ ownedTest(
       }
     );
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     stdout.write(readyLine(url));
     await calls.reached("text:1");
     stop.request(sigterm);
@@ -771,7 +771,7 @@ ownedTest(
       fetchOverview: () => asked,
     });
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     stdout.write(readyLine(url));
     await calls.reached("fetch:1");
     exited.resolve(exit);
@@ -810,7 +810,7 @@ ownedTest(
       }
     );
     const running = awaitedLater(server.serveAndKill(label));
-    started.resolve({ kind: "running" });
+    started.resolve({ kind: "running", leaderPid: 1 });
     stdout.write(readyLine(url));
     await calls.reached("killLeader");
     exited.resolve(exit);

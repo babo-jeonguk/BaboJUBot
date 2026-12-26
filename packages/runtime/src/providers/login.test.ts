@@ -13,11 +13,7 @@ import { expect, it } from "vitest";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { LoginInputCancelled, runLogin } from "./login.ts";
-import {
-  commandFailure,
-  probeEnvironment,
-  stageTierMs,
-} from "@babojubot/process/test-support";
+import { python3, stageTierMs } from "@babojubot/process/test-support";
 import { claudeCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -306,23 +302,8 @@ it("leaves a terminal that was already in raw mode in raw mode", async () => {
 // POSIX에서 python3 pty로 실제 터미널을 만들어 커널 line discipline의 echo까지 본다.
 // Windows ConPTY는 범위 밖이며 위의 크로스플랫폼 검사가 같은 계약을 본다.
 
-// CI(Linux·macOS)는 BABOJUBOT_REQUIRE_PYTHON_PTY=1로 이 검사를 필수로 정한다. 그때 python pty가 없으면 원인과 함께 실패한다.
-const python = probeEnvironment({
-  need: "python-pty",
-  probe: () => {
-    const failures: string[] = [];
-    for (const name of ["python3", "python"]) {
-      const missing = commandFailure(
-        name,
-        ["-c", "import pty"],
-        stageTierMs.step
-      );
-      if (missing === undefined) return { value: name };
-      failures.push(missing);
-    }
-    return { missing: failures.join(" / ") };
-  },
-});
+// CI(Linux·macOS)는 BABOJUBOT_REQUIRE_PYTHON=1로 이 검사를 필수로 정한다. 그때 Python이 없으면 원인과 함께 실패한다.
+const python = python3();
 
 const driver = String.raw`
 import json, os, pty, select, sys, time

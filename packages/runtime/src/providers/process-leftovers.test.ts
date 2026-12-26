@@ -1,10 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { exited, testFolders, needs } from "@babojubot/process/testing";
+import { describe, it, vi } from "vitest";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { leftoverRuns } from "./process-leftovers-support.ts";
 
-// 실행 시도의 정리는 자기 표식의 프로그램만 끈다: 함께 도는 다른 실행 시도가 남긴 것, 무관한 프로그램, 서버(이 시험 프로세스)는 그대로다.
+// 실행 시도의 정리는 자기 표식의 프로그램만 끈다: 함께 도는 다른 실행 시도가 남긴 것, 무관한 프로그램은 그대로다.
 // 끝난 번호는 다른 프로그램에 다시 쓰일 수 있어 살아 있음은 번호가 아니라 그 프로그램이 쥔 연결로 본다.
 
+vi.mock("@babojubot/process", async (original) =>
+  (await import("./test-folders.ts")).owningLaunchTree(await original())
+);
 const folders = testFolders({ tier: "process" });
 const leftovers = leftoverRuns(folders);
 
@@ -15,25 +18,21 @@ describe(
   () => {
     // 표식의 프로그램에 신호하지 않는 체제에는 남을 끌 길이 없다(process-leftovers-one-run.test.ts).
     it(
-      "leave another run's programs, unrelated programs and the server alone",
+      "leave another run's programs and unrelated programs alone",
       needs("ending-found-programs"),
       async () => {
         const other = await leftovers.start("");
         await other.left;
-        const unrelated = leftovers.unrelated();
-        const { run, left, names, lifelines } = await leftovers.start(
-          `process.kill(process.pid, "SIGKILL")`
-        );
+        const unrelated = await leftovers.unrelated();
+        const { run, left, names, lifelines, killLeader } =
+          await leftovers.start("");
         await left;
+        killLeader();
         await leftovers.finished(run);
         await leftovers.stopped(lifelines, names.child, names.grandchild);
-        expect(other.lifelines.open(other.names.child)).toBe(true);
-        expect(other.lifelines.open(other.names.grandchild)).toBe(true);
-        // 시험이 띄운 자식은 Node가 끝을 보기 전에는 거두어지지 않아, 그 번호는 아직 그 프로그램이다.
-        expect(unrelated.exitCode).toBeNull();
-        expect(unrelated.signalCode).toBeNull();
-        expect(exited(unrelated.pid!)).toBe(false);
-        expect(exited(process.pid)).toBe(false);
+        await other.lifelines.answers(other.names.child);
+        await other.lifelines.answers(other.names.grandchild);
+        await unrelated.answers();
         other.run.end();
         await leftovers.finished(other.run);
         await leftovers.stopped(

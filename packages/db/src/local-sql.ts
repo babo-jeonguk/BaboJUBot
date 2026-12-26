@@ -6,27 +6,16 @@ import { realClock, type Clock } from "@babojubot/process";
 import {
   EmbeddedPostgresFailure,
   type LocalSqlCommandOutcome,
-  type LocalSqlOperation,
   type LocalSqlPhase,
 } from "./embedded-failure.ts";
 
 // 같은 컴퓨터의 내장 Postgres에 한 번 묻는 연결이다. 단계마다 상한은 멈춘 길만 끊는 값이며 정상 길은 이보다 훨씬 짧다.
-export const dataDirectoryLimits = {
-  connect: 5_000,
-  show: 5_000,
-  end: 5_000,
-} as const;
 export const databaseLimits = {
   connect: 5_000,
   catalog: 5_000,
   create: 60_000,
   end: 5_000,
 } as const;
-/** 한 번의 data_directory 확인이 쓰는 시간의 상한(단계 상한의 합). */
-export const dataDirProbeMs =
-  dataDirectoryLimits.connect +
-  dataDirectoryLimits.show +
-  dataDirectoryLimits.end;
 /** 한 번의 DB 준비가 쓰는 시간의 상한(단계 상한의 합). */
 export const ensureDatabaseMs =
   databaseLimits.connect +
@@ -37,40 +26,13 @@ export const ensureDatabaseMs =
 /** 앱이 쓰는 DB 이름. */
 export const applicationDatabase = "babojubot";
 
-/** 그 cluster가 쓰는 data_directory를 묻는다. */
-export function showDataDirectory(
-  url: string,
-  clock: Clock = realClock
-): Promise<string> {
-  return session(
-    url,
-    "data-directory",
-    { ...dataDirectoryLimits, statement: dataDirectoryLimits.show },
-    clock,
-    async (run) => {
-      const { rows } = await run<{ data_directory: string }>(
-        "show",
-        dataDirectoryLimits.show,
-        "show data_directory"
-      );
-      const [row] = rows;
-      if (!row)
-        throw new EmbeddedPostgresFailure(
-          { code: "EMBEDDED_DATA_DIRECTORY_NO_ANSWER" },
-          "Postgres answered no data directory to show"
-        );
-      return row.data_directory;
-    }
-  );
-}
-
 /** 앱 DB가 없으면 만든다. */
 export function ensureApplicationDatabase(
   url: string,
   clock: Clock = realClock
 ): Promise<void> {
   const limits = { ...databaseLimits, statement: databaseLimits.create };
-  return session(url, "ensure-database", limits, clock, async (run) => {
+  return session(url, limits, clock, async (run) => {
     const { rowCount } = await run(
       "catalog",
       databaseLimits.catalog,
@@ -116,7 +78,6 @@ class PhaseTimeout extends Error {
  */
 async function session<T>(
   url: string,
-  operation: LocalSqlOperation,
   limits: Limits,
   clock: Clock,
   use: (run: Run) => Promise<T>
@@ -179,13 +140,12 @@ async function session<T>(
     new EmbeddedPostgresFailure(
       {
         code: "EMBEDDED_LOCAL_SQL_TIMEOUT",
-        operation,
         phase: timeout.phase,
         limitMs: timeout.limitMs,
         connectionEnd: end,
         commandOutcome: timeout.commandOutcome,
       },
-      `the local Postgres ${operation} check did not finish ${timeout.phase} within ${timeout.limitMs / 1000}s`
+      `the local Postgres check did not finish ${timeout.phase} within ${timeout.limitMs / 1000}s`
     );
   /** 소켓을 끊고 끝내기 몫 안에서 닫힘을 본다. */
   const cut = async () => {
@@ -218,7 +178,7 @@ async function session<T>(
       ? error
       : combinedFailure(
           [error, ending],
-          `the local Postgres ${operation} check failed and its connection did not close`
+          `the local Postgres check failed and its connection did not close`
         );
   }
   // 끝내기 몫을 다 쓴 뒤에는 닫힘을 기다릴 몫이 남지 않아 끊고 확인하지 못한 것으로 둔다.

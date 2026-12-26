@@ -10,7 +10,12 @@ import {
   ownedTreeRun,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { entryState, stageTierMs } from "@babojubot/process/test-support";
+import {
+  endsItselfBy,
+  entryState,
+  python3,
+  stageTierMs,
+} from "@babojubot/process/test-support";
 import {
   renderOk,
   renderProblems,
@@ -383,7 +388,10 @@ ownedTest(
   }
 );
 
-// 셸이 자기 자신을 끝내는 명령이라 POSIX만이다(check:agents는 Linux에서 돈다).
+const python = python3();
+const [killed, ...killedBy] = endsItselfBy(python.value ?? "", "SIGKILL");
+// 셸이 그 명령으로 바뀌므로 신호는 시험 명령 자체의 끝이다.
+const endedByKill = `exec ${killed} ${killedBy.map((arg) => `'${arg}'`).join(" ")}`;
 ownedTest(
   "names the signal that ended a test command",
   "process",
@@ -391,18 +399,18 @@ ownedTest(
     const repo = await repository(owner);
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
     const result = await check(owner, repo, {
-      tests: ["kill -KILL $$"],
+      tests: [endedByKill],
     });
     assertProblem(result, [
       {
         code: "TEST_FAILED",
-        command: "kill -KILL $$",
+        command: endedByKill,
         ending: { code: "SIGNAL", signal: "SIGKILL" },
         output: "",
       },
     ]);
   },
-  needs("end-by-signal")
+  needs(python)
 );
 
 ownedTest(
