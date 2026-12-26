@@ -109,8 +109,10 @@ export async function startEmbeddedCluster(
     await stopLeftover(pgCtl, dataDir, persistent, lease.previous);
   } catch (error) {
     // 켜기 전이다. 영구 DB이거나 확인하지 못한 postgres가 있으면 지우지 않고, 다음 시작이 같은 판단을 하도록 치운 죽은 주인을 되돌린다.
+    // 내용이 있어 거절한 임시 폴더는 우리 것이 아니므로 지우지 않고, 다음 시작의 정리도 지우지 않도록 주인 없이 내려놓는다.
     try {
-      if (!persistent && !readPidFile(dataDir))
+      if (!persistent && hadContent(error)) await releaseOwner(dataDir, lease);
+      else if (!persistent && !readPidFile(dataDir))
         await removeTemporary(dataDir, 0);
       else await releaseOwner(dataDir, lease, lease.previous);
     } catch (cleanupError) {
@@ -243,6 +245,10 @@ export async function startEmbeddedCluster(
     throw error;
   }
 }
+
+const hadContent = (error: unknown) =>
+  error instanceof EmbeddedPostgresFailure &&
+  error.detail.code === "EMBEDDED_INIT_TARGET_CONFLICT";
 
 /**
  * `previous`(이 dataDir를 쓰다 죽은 주인)가 없거나 그 서버가 이 dataDir를 쓰는지 확인할 수 없으면 손대지 않고 시작을 멈춘다.

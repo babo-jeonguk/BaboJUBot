@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  combinedFailure,
   continueAfterFailure,
   hasErrorCode,
   orIfMissing,
@@ -67,7 +68,7 @@ function lookAtPipe(dataDir: string): ClusterEnd {
     case "held":
       return { end: "unconfirmed", why: "held" };
     case "missing":
-      return lookWithoutPipe(dataDir);
+      return lookWithoutEvidence(dataDir);
     case "not-a-pipe":
       return { end: "unconfirmed", why: "no-evidence" };
     case "unreadable":
@@ -76,7 +77,7 @@ function lookAtPipe(dataDir: string): ClusterEnd {
 }
 
 /** Postgres는 `PG_VERSION`이 없는 폴더에서 뜨지 않으므로, 그 파일도 없으면 그 폴더를 쥔 적이 없다. */
-function lookWithoutPipe(dataDir: string): ClusterEnd {
+function lookWithoutEvidence(dataDir: string): ClusterEnd {
   try {
     return fs.lstatSync(path.join(dataDir, "PG_VERSION"), {
       throwIfNoEntry: false,
@@ -88,14 +89,14 @@ function lookWithoutPipe(dataDir: string): ClusterEnd {
   }
 }
 
-/** Windows는 누가 연 로그의 이름을 바꾸지 못한다. 로그가 없으면 쥔 프로세스도 없다: 쥔 파일은 지워지지 않는다. */
+/** Windows는 누가 연 로그의 이름을 바꾸지 못한다. */
 function lookAtLog(dataDir: string): ClusterEnd {
   const log = path.join(dataDir, logName);
   const aside = `${log}.looked`;
   try {
     fs.renameSync(log, aside);
   } catch (cause) {
-    if (hasErrorCode("ENOENT")(cause)) return ended;
+    if (hasErrorCode("ENOENT")(cause)) return lookWithoutEvidence(dataDir);
     return {
       end: "unconfirmed",
       why: hasErrorCode("EBUSY")(cause) ? "held" : "unreadable",
@@ -115,7 +116,7 @@ function lookAtLog(dataDir: string): ClusterEnd {
   return ended;
 }
 
-/** 통로를 만든다(있으면 그대로). 이 폴더를 쥔 Postgres가 없을 때만 부른다: 돌던 것은 새 통로를 쥐지 않아 끝난 것으로 보인다. */
+/** 통로를 만든다(있으면 그대로). cluster를 만들기 전에만 부른다: 이미 있던 cluster를 쥔 Postgres는 새 통로를 쥐지 않아 끝난 것으로 보인다. */
 export async function prepareClusterEnd(dataDir: string): Promise<void> {
   if (windows) return;
   const pipe = pipeOf(dataDir);
@@ -136,12 +137,11 @@ export async function prepareClusterEnd(dataDir: string): Promise<void> {
   });
 }
 
-/** 새 Postgres에 물려줄 통로의 쓰는 쪽. 부른 쪽이 `pg_ctl start`가 끝난 뒤 닫는다. 없으면 그 cluster의 끝은 확인할 수 없다. */
+/** 새 Postgres에 물려줄 통로의 쓰는 쪽. 부른 쪽이 `pg_ctl start`가 끝난 뒤 닫는다. 통로가 없으면 만들지 않으며, 그 cluster의 끝은 확인할 수 없다. */
 export async function holdClusterEnd(
   dataDir: string
 ): Promise<number | undefined> {
   if (windows) return undefined;
-  await prepareClusterEnd(dataDir);
   return orWithoutPipe(dataDir, () =>
     orIfMissing(
       () => fs.openSync(pipeOf(dataDir), fs.constants.O_RDWR),
@@ -151,7 +151,7 @@ export async function holdClusterEnd(
   );
 }
 
-/** 통로를 쓰지 못해도 시작은 막지 않는다. 다만 쥐지 않은 통로가 남으면 끝난 것으로 보이므로 치우고, 치우지 못하면 던진다. */
+/** 통로를 쓰지 못해도 시작은 막지 않는다. 다만 쥐지 않은 통로가 남으면 끝난 것으로 보이므로 치우고, 치우지 못하면 두 원인을 함께 던진다. */
 function orWithoutPipe<T>(
   dataDir: string,
   work: () => T | Promise<T>
@@ -159,7 +159,14 @@ function orWithoutPipe<T>(
   return continueAfterFailure(
     async () => work(),
     (error) => {
-      fs.rmSync(pipeOf(dataDir), { force: true });
+      try {
+        fs.rmSync(pipeOf(dataDir), { force: true });
+      } catch (removeError) {
+        throw combinedFailure(
+          [error, removeError],
+          `the pipe of ${dataDir} could be neither used nor removed`
+        );
+      }
       diagnostic(
         "error",
         "db.cluster-end-unwatched",

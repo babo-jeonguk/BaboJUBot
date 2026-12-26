@@ -381,14 +381,12 @@ describe("embedded Postgres lifetime", () => {
           entryState(`${dataDir}.owner`),
         ])
       ).toEqual(["present", "present"]);
-      const unwatched = {
-        event: "db.cluster-end-unwatched",
-        fields: { dataDir },
-        cause: "ENOENT",
-      };
       expect(loggedDiagnostics(warned.mock.calls)).toEqual([
-        unwatched,
-        unwatched,
+        {
+          event: "db.cluster-end-unwatched",
+          fields: { dataDir },
+          cause: "ENOENT",
+        },
       ]);
       // 모두 끝난 것을 이 시험이 따로 본 뒤 아무도 쥐지 않은 통로를 두어, 정리의 정지가 폴더를 지우게 한다.
       await processState("POSTGRES_STATUS", async (signal) => {
@@ -1165,80 +1163,82 @@ describe("a Postgres left by a killed process", () => {
   });
 
   // postmaster가 죽어도 그것이 띄운 프로세스는 남아 폴더를 쓸 수 있다. 멈춘(SIGSTOP) 프로세스 하나로 그 상황을 만든다.
-  it(
-    "is kept while one of its processes is still there, and removed once that one ended",
-    needs("signal-handling"),
-    async () => {
-      const base = await owner.within(
-        owner.make("babojubot-ephemeral-"),
-        "CLIENT_FIXTURE_IO"
-      );
-      owner.own(async () => {
-        vi.unstubAllEnvs();
-      }, "restoring the environment");
-      for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, base);
-      const seen: { postgres?: Postgres; child?: Postgres } = {};
-      let dataDir = "";
-      const leftover = ownLeftoverStop(async (deadline) => {
-        await attemptAll(
-          [seen.child, seen.postgres].map((target) => async () => {
-            if (target) await killPostgres(deadline, target);
-          })
+  describe("whose postmaster died", needs("fifo"), () => {
+    it(
+      "is kept while one of its processes is still there, and removed once that one ended",
+      needs("signal-handling"),
+      async () => {
+        const base = await owner.within(
+          owner.make("babojubot-ephemeral-"),
+          "CLIENT_FIXTURE_IO"
         );
-      });
-      const held = await holdDatabase(`
+        owner.restore(() => {
+          vi.unstubAllEnvs();
+        }, "restoring the environment");
+        for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, base);
+        const seen: { postgres?: Postgres; child?: Postgres } = {};
+        let dataDir = "";
+        const leftover = ownLeftoverStop(async (deadline) => {
+          await attemptAll(
+            [seen.child, seen.postgres].map((target) => async () => {
+              if (target) await killPostgres(deadline, target);
+            })
+          );
+        });
+        const held = await holdDatabase(`
         const options = await db.ephemeralCluster();
         const handle = await db.openDatabase({ embedded: options });
         console.log(JSON.stringify([options.dataDir, handle.url]));
       `);
-      const [folder, url] = JSON.parse(held.line) as [string, string];
-      dataDir = folder;
-      const postgres = await postmasterIdentity(dataDir);
-      seen.postgres = postgres;
-      const childPid = await askServer(url, async (client) => {
-        const { rows } = await client.query<{ pid: number }>(
-          "select pid from pg_stat_activity where backend_type = 'checkpointer'"
+        const [folder, url] = JSON.parse(held.line) as [string, string];
+        dataDir = folder;
+        const postgres = await postmasterIdentity(dataDir);
+        seen.postgres = postgres;
+        const childPid = await askServer(url, async (client) => {
+          const { rows } = await client.query<{ pid: number }>(
+            "select pid from pg_stat_activity where backend_type = 'checkpointer'"
+          );
+          return rows[0]!.pid;
+        });
+        const child = await status(() => identified(childPid));
+        seen.child = child;
+        await status(() => {
+          process.kill(child.pid, "SIGSTOP");
+        });
+        await processState("POSTGRES_STATUS", (signal) =>
+          processStopped(child.pid, signal)
         );
-        return rows[0]!.pid;
-      });
-      const child = await status(() => identified(childPid));
-      seen.child = child;
-      await status(() => {
-        process.kill(child.pid, "SIGSTOP");
-      });
-      await processState("POSTGRES_STATUS", (signal) =>
-        processStopped(child.pid, signal)
-      );
-      await owner.end(held.child);
-      await status(() => {
-        process.kill(postgres.pid, "SIGKILL");
-      });
-      await processState("POSTGRES_STATUS", (signal) =>
-        processGone(postgres, signal)
-      );
-
-      const collect = () =>
-        owner.within(
-          owner.acquire(
-            () => ephemeralCluster(),
-            { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
-            "the next temporary cluster folder",
-            { cap: stageTierMs.boot }
-          ),
-          "CLUSTER_FOLDER"
+        await owner.end(held.child);
+        await status(() => {
+          process.kill(postgres.pid, "SIGKILL");
+        });
+        await processState("POSTGRES_STATUS", (signal) =>
+          processGone(postgres, signal)
         );
-      const left = () =>
-        fixture(() => [entryState(dataDir), entryState(`${dataDir}.owner`)]);
-      await collect();
-      expect(await left()).toEqual(["present", "present"]);
-      // 이 시작이 멈춘 것이 아니라 한 번만 본다: 남은 폴더마다 기다리면 새 시작이 그만큼 늦는다.
-      expect(limitsGivenTo(dataDir)).toEqual([0]);
 
-      await owner.end(leftover);
-      await collect();
-      expect(await left()).toEqual(["absent", "absent"]);
-    }
-  );
+        const collect = () =>
+          owner.within(
+            owner.acquire(
+              () => ephemeralCluster(),
+              { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
+              "the next temporary cluster folder",
+              { cap: stageTierMs.boot }
+            ),
+            "CLUSTER_FOLDER"
+          );
+        const left = () =>
+          fixture(() => [entryState(dataDir), entryState(`${dataDir}.owner`)]);
+        await collect();
+        expect(await left()).toEqual(["present", "present"]);
+        // 이 시작이 멈춘 것이 아니라 한 번만 본다: 남은 폴더마다 기다리면 새 시작이 그만큼 늦는다.
+        expect(limitsGivenTo(dataDir)).toEqual([0]);
+
+        await owner.end(leftover);
+        await collect();
+        expect(await left()).toEqual(["absent", "absent"]);
+      }
+    );
+  });
 
   // 같은 dataDir에 여러 프로세스가 동시에 시작하면 하나만 쓴다. 죽은 주인의 기록을 여럿이 동시에 넘겨받으려 해도 마찬가지다.
   // 진 쪽은 시작 실패를 정리하며 이긴 쪽의 Postgres를 멈추면 안 된다.
@@ -1426,8 +1426,16 @@ describe("a Postgres left by a killed process", () => {
     expect(await status(() => processIdentity(first.pid!))).toBeUndefined();
   });
 
-  // 임시 cluster는 dataDir와 주인 기록을 함께 가진다. 켜기 전에 실패하면(initdb 실패 등) 둘 다 남지 않아야 한다.
-  it("removes a temporary cluster with its owner record when it cannot be created", async () => {
+  // 끝을 확인한 것은 지울 권한이 아니다. 내용이 있어 거절한 폴더는 누구의 것인지 모르므로 다음 시작도 지우지 않는다.
+  it("leaves the content of a temporary folder it refused, at this start and the next", async () => {
+    const base = await owner.within(
+      owner.make("babojubot-ephemeral-"),
+      "CLIENT_FIXTURE_IO"
+    );
+    owner.restore(() => {
+      vi.unstubAllEnvs();
+    }, "restoring the environment");
+    for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, base);
     const options = await owner.within(
       owner.acquire(
         () => ephemeralCluster(),
@@ -1439,7 +1447,7 @@ describe("a Postgres left by a killed process", () => {
     );
     // 내용이 있는 폴더에는 initdb를 돌리기 전에 만들기를 거절한다.
     await fixture(() => {
-      fs.writeFileSync(path.join(options.dataDir, "unrelated"), "");
+      fs.writeFileSync(path.join(options.dataDir, "unrelated"), "kept");
     });
     const refusal = await acquireEmbeddedCluster(owner, options, {
       refused: true,
@@ -1450,10 +1458,21 @@ describe("a Postgres left by a killed process", () => {
       target: "nonempty",
       stage: "not-created",
     });
-    expect(await fixture(() => entryState(options.dataDir))).toBe("absent");
-    expect(await fixture(() => entryState(`${options.dataDir}.owner`))).toBe(
-      "absent"
+    const content = () =>
+      fixture(() =>
+        fs.readFileSync(path.join(options.dataDir, "unrelated"), "utf8")
+      );
+    expect(await content()).toBe("kept");
+    await owner.within(
+      owner.acquire(
+        () => ephemeralCluster(),
+        { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
+        "the next temporary cluster folder",
+        { cap: stageTierMs.boot }
+      ),
+      "CLUSTER_FOLDER"
     );
+    expect(await content()).toBe("kept");
   });
 
   it("removes a temporary owner record left without its folder", async () => {
