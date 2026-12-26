@@ -26,8 +26,23 @@ export type TreeLaunch = {
   cwd: string;
   env: NodeJS.ProcessEnv;
   stdio: TreeStdio;
-  /** 서버가 이 실행을 기록하는 폴더(`recordFile`). 서버를 잃은 실행기는 제 트리의 끝을 확인하면 그 기록을 지운다. */
-  recordFolder?: string;
+  record?: TreeRecord;
+};
+
+/** 읽지 못했거나 그 체제에 없는 값은 `undefined`다. */
+export type TreeIdentity = {
+  /** 감독 실행기의 번호. */
+  pid: number;
+  lease: string;
+  start: string | undefined;
+  boot: string | undefined;
+};
+
+/** 기록하는 실행은 `save`가 돌아온 뒤에만 프로그램을 띄운다. `save`가 던지면 띄우지 않고 `RECORD_UNSAVED`로 끝낸다. */
+export type TreeRecord = {
+  /** 기록이 있는 폴더(`recordFile`). 서버를 잃은 실행기는 제 트리의 끝을 확인하면 그 기록을 지운다. */
+  folder: string;
+  save: (identity: TreeIdentity) => void;
 };
 
 /** 실행마다 다른 표식이 이름이라, 다른 실행의 기록을 덮거나 지울 수 없다. 실행기는 제 표식의 기록만 지운다. */
@@ -45,11 +60,17 @@ export type ProtocolBreak =
   | { code: "UNKNOWN_MESSAGE"; message: string } // 읽을 수 없는 메시지(모르는 이유의 답 포함)
   | { code: "OUT_OF_PHASE"; phase: string; message: string };
 
-/** 프로그램을 띄우지 않았음이 확인된 까닭. `NOT_STARTED`는 프로그램이, 나머지는 실행기가 시작하지 못했다. */
+/** 프로그램을 띄우지 않았음이 확인된 까닭. */
 export type NotStarted =
-  | { code: "NOT_STARTED"; errno: string }
+  | { code: "NOT_STARTED"; errno: string } // 프로그램이 시작하지 못했다
   | { code: "SUPERVISOR_SPAWN_FAILED"; failure: string } // 띄우기 오류의 code나 class 이름
-  | { code: "SUPERVISOR_FAILED" }; // 실행기가 `failed:`로 답했다
+  | { code: "SUPERVISOR_FAILED" } // 실행기가 `failed:`로 답했다
+  | StartWithheld;
+
+/** 기록하는 실행에 서버가 시작을 청하지 않은 까닭. */
+type StartWithheld =
+  | { code: "RECORD_UNSAVED"; failure: string } // 기록 쓰기 오류의 code나 class 이름
+  | { code: "STOPPED_BEFORE_START" };
 
 /** 프로그램을 띄웠는지 모르는 까닭. */
 export type StartUnknown =
@@ -481,6 +502,29 @@ export class SpawnStartFailure extends Error {
   }
 }
 
+const withheldReasons: Record<StartWithheld["code"], string> = {
+  RECORD_UNSAVED: "its record could not be saved",
+  STOPPED_BEFORE_START: "it was stopped before it started",
+};
+
+export class StartWithheldFailure extends Error {
+  override readonly name = "StartWithheldFailure";
+  readonly code: StartWithheld["code"];
+  constructor(code: StartWithheld["code"], options?: ErrorOptions) {
+    super(`the program was not started: ${withheldReasons[code]}`, options);
+    this.code = code;
+  }
+}
+
+function savingFailure(record: TreeRecord, identity: TreeIdentity) {
+  try {
+    record.save(identity);
+    return undefined;
+  } catch (cause) {
+    return new StartWithheldFailure("RECORD_UNSAVED", { cause });
+  }
+}
+
 /** 실행기 `protocol.rs`의 `MESSAGE_LIMIT`과 같다. */
 const messageLimit = 1024 * 1024;
 
@@ -729,6 +773,31 @@ export function superviseTree(
     child.kill("SIGKILL");
     control?.destroy();
   };
+  /** 실행기는 시작을 청하기 전에 통로가 닫히면 아무것도 띄우지 않고 끝난다. */
+  const withholdStart = (failure: StartWithheld, error: Error) => {
+    phase = "done";
+    reportStart({
+      kind: "not-started",
+      reason: error.message,
+      error,
+      failure,
+    });
+    control?.destroy();
+  };
+  /** 기록하는 실행은 실행기의 첫 메시지를 받아야 기록할 수 있다. 그 전에는 시작을 청하지 않는다. */
+  const startAfterRecord = (
+    record: TreeRecord,
+    supervisor: number,
+    told: Pick<TreeIdentity, "start" | "boot">
+  ) => {
+    const unsaved = savingFailure(record, { pid: supervisor, lease, ...told });
+    if (unsaved)
+      withholdStart(
+        { code: "RECORD_UNSAVED", failure: failureCode(unsaved.cause) },
+        unsaved
+      );
+    else send("start");
+  };
   let phase = "hello";
   const reader = new MessageReader();
   /** 틀 없이 한 줄로 판을 알리는 예전 실행기(판 1·2)를 알아보려고 첫 줄까지만 모은다. */
@@ -800,8 +869,12 @@ export function superviseTree(
               "a supervisor could not read its start or this boot's id, which a restart needs to check what the run left",
               { fields: { unread } }
             );
-          reportSupervisorStart(valueOf(message.start));
-          reportBoot(valueOf(message.boot));
+          const start = valueOf(message.start);
+          const boot = valueOf(message.boot);
+          reportSupervisorStart(start);
+          reportBoot(boot);
+          if (options.record && pid !== undefined)
+            startAfterRecord(options.record, pid, { start, boot });
           // 정리만 청한 실행기는 판 다음에 정리의 답만 쓴다. 정리 요청도 표의 사건이다(끄기와 같다).
           if (clean) phase = nextPhase(phase, "clean")!;
           break;
@@ -874,9 +947,9 @@ export function superviseTree(
   if (!clean) for (const [name, value] of leases) send(`env ${name}=${value}`);
   if (lease) send(`marker ${lease}`);
   if (clean) send(`recorded ${clean.pid} ${clean.start}`);
-  if (options.recordFolder !== undefined)
-    send(`record ${recordFile(options.recordFolder, lease)}`);
-  send(clean ? "clean" : "start");
+  if (options.record)
+    send(`record ${recordFile(options.record.folder, lease)}`);
+  else send(clean ? "clean" : "start");
 
   const settleSupervisor = async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -977,6 +1050,11 @@ export function superviseTree(
       await programEnd("a program that did not start did not end");
       return;
     }
+    if (options.record && phase === "hello")
+      withholdStart(
+        { code: "STOPPED_BEFORE_START" },
+        new StartWithheldFailure("STOPPED_BEFORE_START")
+      );
     let start: TreeStart;
     try {
       start = await within(

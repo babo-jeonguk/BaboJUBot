@@ -25,7 +25,9 @@ export { prepareSupervisor } from "./supervisor.ts";
 export type {
   LaunchedTree,
   TreeExit,
+  TreeIdentity,
   TreeLaunch,
+  TreeRecord,
   TreeStart,
   TreeStdio,
 } from "./supervised.ts";

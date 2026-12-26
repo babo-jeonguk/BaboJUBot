@@ -13,7 +13,7 @@ import { cleanupList } from "./cleanup-list.ts";
 import { acceptLeftRun } from "./left-runs.ts";
 import {
   processRecordPids,
-  recordProcess,
+  runRecord,
   recoverProviderProcesses,
   recoveryMs,
 } from "./recovery.ts";
@@ -380,7 +380,7 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
   await write(
     serverFile,
     `import { launchTree, prepareSupervisor } from ${JSON.stringify(import.meta.resolve("@babojubot/process"))};
-     import { recordProcess } from ${JSON.stringify(new URL("./recovery.ts", import.meta.url).href)};
+     import { runRecord } from ${JSON.stringify(new URL("./recovery.ts", import.meta.url).href)};
      const supervisor = await prepareSupervisor();
      if (!supervisor.ok) throw supervisor;
      const home = ${JSON.stringify(home)};
@@ -390,10 +390,8 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
        cwd: process.cwd(),
        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
        stdio: ["ignore", "pipe", "ignore"],
-       recordFolder: ${JSON.stringify(path.join(home, "processes"))},
+       record: runRecord(home),
      });
-     recordProcess(home, tree);
-     await tree.supervisorStart;
      tree.stdout.pipe(process.stdout);`
   );
   const server = folders.ownChild(() =>
@@ -891,21 +889,15 @@ describe("what recovery could not settle", () => {
     const run = {
       pid,
       lease: value,
-      supervisorStart: Promise.resolve(testStart()),
+      start: testStart(),
+      boot: supervisorBoot(),
     };
-    recordProcess(path.join(root, "providers/claude"), run);
-    // 실행기가 시작 시각을 알리기 전이다.
-    recordProcess(
-      path.join(root, "providers/codex"),
-      {
-        ...run,
-        supervisorStart: folders
-          .gate()
-          .wait(neverAborted)
-          .then(() => undefined),
-      },
-      { platform: "darwin" }
-    );
+    runRecord(path.join(root, "providers/claude")).save(run);
+    // 실행기가 시작 시각을 읽지 못했다.
+    runRecord(path.join(root, "providers/codex")).save({
+      ...run,
+      start: undefined,
+    });
     await recheck();
     expect(recordNotices(root)).toEqual([]);
     expect(lease.requests).toEqual([]);
@@ -973,10 +965,11 @@ describe("what recovery could not settle", () => {
     const runs = programs.map(({ child }) => ({
       pid: child.pid!,
       lease: crypto.randomUUID(),
-      supervisorStart: Promise.resolve(testStart()),
+      start: testStart(),
+      boot: supervisorBoot(),
     }));
     for (const run of runs) {
-      recordProcess(home, run);
+      runRecord(home).save(run);
       acceptLeftRun(await leftRun(run, leaves(run.pid)), home);
       acceptLeftRun(await leftRun(run, leaves(run.pid)), home);
     }
@@ -991,7 +984,7 @@ describe("what recovery could not settle", () => {
     expect(mine()).toHaveLength(2);
     // 둘째 실행의 번호가 다시 주어져 도는 실행이 그 번호로 적었다.
     const reused = { ...runs[1]!, lease: crypto.randomUUID() };
-    recordProcess(home, reused);
+    runRecord(home).save(reused);
     await recheck();
     expect(mine()).toEqual([]);
     expect(askedLeases()).toEqual(runs.map((run) => run.lease));

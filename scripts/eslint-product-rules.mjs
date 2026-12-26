@@ -709,7 +709,6 @@ export const processNonLaunchers = [
   "boundChild",
   "psField",
   "listenAttempt",
-  "identity",
   "processStartTicks",
   "cleanThroughSupervisor",
   "removeFolder",
@@ -1255,7 +1254,7 @@ const boundedCommand = {
  * 입구가 아닌 안쪽 파일은 이 규칙이 보지 않는다(다른 패키지 안쪽과 내보내지 않은 하위 경로는 product/package-entry-only가 본다).
  */
 const importScopeAlternatives =
-  "프로세스 띄우기·끄기와 짧은 명령은 @babojubot/process(launchTree·runTree·runCommand), 시험의 정리 도움은 @babojubot/process/test-cleanup·/remove-folder·/lifelines·/testing에 있습니다. 서버와 함께 죽은 실행의 정리와 실행기의 신원을 읽는 입구(@babojubot/process/recovery)는 runtime의 재시작 복구만 씁니다. 다른 곳은 띄울 때 launchTree가 돌려준 stop()으로 끕니다(docs/architecture.md 패키지 구성).";
+  "프로세스 띄우기·끄기와 짧은 명령은 @babojubot/process(launchTree·runTree·runCommand), 시험의 정리 도움은 @babojubot/process/test-cleanup·/remove-folder·/lifelines·/testing에 있습니다. 서버와 함께 죽은 실행의 정리와 부팅을 읽는 입구(@babojubot/process/recovery)는 runtime의 재시작 복구만 씁니다. 다른 곳은 띄울 때 launchTree가 돌려준 stop()으로 끕니다(docs/architecture.md 패키지 구성).";
 const packageImportScope = {
   meta: {
     /** @type {"problem"} */

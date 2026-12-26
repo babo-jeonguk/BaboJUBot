@@ -25,7 +25,7 @@ import {
 } from "./container.ts";
 import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
 import { acceptLeftRun } from "./left-runs.ts";
-import { recordFolder, recordProcess } from "./recovery.ts";
+import { runRecord } from "./recovery.ts";
 import { recordProcessUsers, type ProcessUse } from "./users-ended.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
@@ -57,9 +57,8 @@ export function startProcess(options: {
     required: options.container.relay.required,
     inbound: options.container.relay.inbound !== undefined,
   });
-  const recorded = options.stateDir && {
-    recordFolder: recordFolder(options.stateDir),
-  };
+  const record =
+    options.stateDir === undefined ? undefined : runRecord(options.stateDir);
   const tree =
     container && lease
       ? lease.launch(
@@ -76,7 +75,7 @@ export function startProcess(options: {
               env: dockerClientEnv({ ...options.env, ...container.env }),
               cwd: options.cwd,
               stdio: "pipe",
-              ...recorded,
+              record,
             }),
           () => creationClosed.promise
         )
@@ -86,7 +85,7 @@ export function startProcess(options: {
           env: options.env,
           cwd: options.cwd,
           stdio: "pipe",
-          ...recorded,
+          record,
         });
   let finishWithoutLeader = () => {};
   /** 대표가 SIGKILL 뒤에도 끝나지 않아 끄기가 실패하면 대표의 끝을 기다리지 않고 그 실패로 정리한다. */
@@ -138,27 +137,6 @@ export function startProcess(options: {
     );
     stopTree();
   });
-  let forget = () => {};
-  if (options.stateDir && tree.pid)
-    try {
-      forget = recordProcess(
-        options.stateDir,
-        {
-          pid: tree.pid,
-          lease: tree.lease,
-          supervisorStart: tree.supervisorStart,
-        },
-        { clock }
-      );
-    } catch (error) {
-      diagnostic(
-        "error",
-        "provider.process-record-unsaved",
-        "the process record could not be saved; stopping the program",
-        { cause: error }
-      );
-      stopTree();
-    }
   let closed = false,
     finished = false,
     skipping = false,
@@ -385,7 +363,7 @@ export function startProcess(options: {
           // 대기하던 요청은 정리의 끝(`done`)보다 먼저 끝난다.
           async () => {
             await exited;
-            if (stopped) forget();
+            if (stopped) record?.forget();
           },
         ]);
         if (failures.length > 0) broken = true;

@@ -616,7 +616,7 @@ test("signalling a process by its number is left to the supervisor", async () =>
   for (const place of [
     "apps/server/src/app.ts",
     "packages/runtime/src/providers/recovery.ts",
-    "packages/process/src/identity.ts",
+    "packages/process/src/lease.ts",
   ]) {
     for (const [shape, code] of Object.entries(numberSignals))
       assert.deepEqual(
@@ -778,7 +778,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "apps/server/src/app.ts",
-      `import { createRequire } from "node:module";\nconst load = createRequire(import.meta.url);\nconst { identity } = load("@babojubot/process/recovery");\nvoid identity;\n`,
+      `import { createRequire } from "node:module";\nconst load = createRequire(import.meta.url);\nconst { supervisorBoot } = load("@babojubot/process/recovery");\nvoid supervisorBoot;\n`,
       "outside",
     ],
     [
@@ -788,7 +788,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "apps/server/src/app.ts",
-      `import { createRequire as make } from "node:module";\nconst load = make(import.meta.url);\nconst { identity } = load("@babojubot/process/recovery");\nvoid identity;\n`,
+      `import { createRequire as make } from "node:module";\nconst load = make(import.meta.url);\nconst { supervisorBoot } = load("@babojubot/process/recovery");\nvoid supervisorBoot;\n`,
       "outside",
     ],
     [
@@ -808,12 +808,12 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/process/src/clock.ts",
-      `import { identity } from "@babojubot/process/recovery";\nvoid identity;\n`,
+      `import { supervisorBoot } from "@babojubot/process/recovery";\nvoid supervisorBoot;\n`,
       "outside",
     ],
     [
       "packages/process/src/clock.ts",
-      `import { identity } from "./recovery.ts";\nvoid identity;\n`,
+      `import { supervisorBoot } from "./recovery.ts";\nvoid supervisorBoot;\n`,
       "outside",
     ],
     [
@@ -843,7 +843,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/runtime/src/providers/claude.ts",
-      `import { identity } from "../../../process/src/recovery.ts";\nvoid identity;\n`,
+      `import { supervisorBoot } from "../../../process/src/recovery.ts";\nvoid supervisorBoot;\n`,
       "outside",
     ],
     [
@@ -928,7 +928,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/runtime/src/providers/recovery.ts",
-      `import { processStartTicks, identity } from "@babojubot/process/recovery";\nvoid [processStartTicks, identity];\n`,
+      `import { processStartTicks, supervisorBoot } from "@babojubot/process/recovery";\nvoid [processStartTicks, supervisorBoot];\n`,
     ],
     [
       "packages/process/src/index.ts",
@@ -936,7 +936,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/process/src/clock.ts",
-      `import { processStartTicks } from "./lease.ts";\nimport { identity } from "./identity.ts";\nvoid [processStartTicks, identity];\n`,
+      `import { processStartTicks } from "./lease.ts";\nimport { statFields } from "./proc-stat.ts";\nvoid [processStartTicks, statFields];\n`,
     ],
     [
       "packages/process/src/clock.ts",
@@ -1004,7 +1004,7 @@ test("other workspace packages are imported only through their exported entries"
     ],
     [
       "packages/db/src/client.ts",
-      `import { recordProcess } from "../../runtime/src/providers/recovery.ts";\nvoid recordProcess;\n`,
+      `import { runRecord } from "../../runtime/src/providers/recovery.ts";\nvoid runRecord;\n`,
       "relative",
     ],
     [
@@ -1064,7 +1064,7 @@ test("other workspace packages are imported only through their exported entries"
     ],
     [
       "packages/process/src/lease.ts",
-      `import { identity } from "@babojubot/process/src/identity.ts";\nvoid identity;\n`,
+      `import { statFields } from "@babojubot/process/src/proc-stat.ts";\nvoid statFields;\n`,
       "unexported",
     ],
   ];

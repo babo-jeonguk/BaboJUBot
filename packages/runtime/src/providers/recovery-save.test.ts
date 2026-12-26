@@ -1,20 +1,13 @@
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { readFileSync, readdirSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import path from "node:path";
-import {
-  neverAborted,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
-import {
-  loggedDiagnostics,
-  manualClock,
-} from "@babojubot/process/test-support";
+import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { supervisorBoot } from "@babojubot/process/recovery";
 import { cleanupList } from "./cleanup-list.ts";
-import { recordProcess, startSaveTries } from "./recovery.ts";
+import { runRecord } from "./recovery.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -26,17 +19,14 @@ declare module "@babojubot/process/test-support" {
     RECOVERY_SAVE_RECORD: Record<string, never>;
     /** 맡긴 기록 잊기가 끝나기까지. */
     RECOVERY_SAVE_FORGET: Record<string, never>;
-    /** 기록된 자식 프로세스가 띄워지기까지. */
-    RECOVERY_SAVE_SPAWN: Record<string, never>;
   }
 }
 
-// Windows에서는 다른 프로그램이 기록을 읽는 동안 덮어쓰기가 EPERM으로 잠깐 실패한다. 그 순간을 그대로 만든다.
+// 실제 파일로는 이름 바꾸기와 지우기를 그 순간에만 실패하게 할 수 없다.
 const rename = vi.hoisted(() => ({
   blocked: undefined as
     | {
         in: string;
-        times: number;
         failedAt: { from: string; to: string }[];
         error: Error;
       }
@@ -50,12 +40,7 @@ vi.mock("node:fs", async (original) => {
     ...actual,
     renameSync: (...args: Parameters<typeof actual.renameSync>) => {
       const { blocked } = rename;
-      if (
-        blocked &&
-        blocked.times > 0 &&
-        blocked.in === path.dirname(String(args[0]))
-      ) {
-        blocked.times--;
+      if (blocked?.in === path.dirname(String(args[0]))) {
         blocked.failedAt.push({ from: String(args[0]), to: String(args[1]) });
         throw blocked.error;
       }
@@ -72,38 +57,21 @@ vi.mock("node:fs", async (original) => {
   };
 });
 
-function blockRenames(directory: string, times: number) {
+function blockRenames(directory: string) {
   const blocked = {
     in: directory,
-    times,
     failedAt: [] as { from: string; to: string }[],
     error: Object.assign(new Error("in use"), { code: "EPERM" }),
   };
   rename.blocked = blocked;
   return blocked;
 }
-const blockedPlaces = (blocked: ReturnType<typeof blockRenames>) =>
-  blocked.failedAt.map(({ to }) => to);
+const savedIn = (directory: string) =>
+  readdirSync(directory).map((name) => ({
+    name,
+    ...JSON.parse(readFileSync(path.join(directory, name), "utf8")),
+  }));
 
-/**
- * 시험이 알리지 못한 채 끝나도(본문 실패) 소유자 gate가 정리의 첫 단계에서 열려 제품은 시작 시각 없음(`undefined`)을 받는다.
- * `tell()`이 돌려주는 약속은 기록 쪽이 그 값을 받은 뒤에 이행한다.
- */
-function startLater() {
-  const reported = folders.gate();
-  let start: string | undefined;
-  const supervisorStart = reported.wait(neverAborted).then(() => start);
-  return {
-    supervisorStart,
-    tell: (value: string | undefined) => {
-      start = value;
-      reported.open();
-      return supervisorStart.then(() => undefined);
-    },
-  };
-}
-
-const withoutProc = process.platform === "linux" ? "darwin" : process.platform;
 const folders = testFolders({ tier: "process" });
 beforeEach(() => {
   folders.restore(() => {
@@ -111,159 +79,39 @@ beforeEach(() => {
     rename.removal = undefined;
   }, "the recovery save double reset");
 });
-/**
- * 다시 쓰기 타이머를 걸린 차례대로 돌린다(돌다가 건 타이머도). 제품이 약속한 시도 수까지만 돌리고 남은 예약이 없음을 본다:
- * 다시 쓰기가 멈추지 않으면 시험이 멈추지 않고 그 자리에서 실패한다.
- */
-function runEveryTimer(clock: ReturnType<typeof manualClock>) {
-  for (let turn = 0; turn < startSaveTries; turn++) {
-    const next = clock.untilNext();
-    if (next === undefined) return;
-    clock.advance(next);
-  }
-  expect(clock.untilNext()).toBeUndefined();
-}
-async function running() {
+async function connectionHome() {
   const home = await folders.within(
     folders.make("babojubot-save-"),
     "RECOVERY_SAVE_FOLDER"
   );
-  const child = folders.ownChild(() =>
-    spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-      stdio: "ignore",
-    })
-  );
-  await folders.wait(folders.observe(child, "spawn"), "RECOVERY_SAVE_SPAWN");
-  const directory = path.join(home, "processes");
-  const lease = randomUUID();
-  return {
-    home,
-    pid: child.pid!,
-    lease,
-    directory,
-    file: path.join(directory, `${lease}.json`),
-  };
+  return { home, directory: path.join(home, "processes") };
 }
-
-it("saves the start time once the record stops being held", async () => {
-  const warn = ownedSpy(folders, () =>
-    vi.spyOn(console, "warn")
-  ).mockImplementation(() => {});
-  const { home, pid, lease, file, directory } = await running();
-  // 막힌 세 번의 다시 시도가 주입한 시계로 그 자리에서 돌고 네 번째가 쓴다.
-  const clock = manualClock();
-  const start = startLater();
-  await folders.step("RECOVERY_SAVE_RECORD", async () => {
-    recordProcess(
-      home,
-      { pid, lease, supervisorStart: start.supervisorStart },
-      { platform: withoutProc, clock }
-    );
-  });
-  const blocked = blockRenames(directory, 3);
-  await start.tell("1700000000123456");
-  runEveryTimer(clock);
-  const [saved, names] = await folders.step("RECOVERY_SAVE_READ", async () => [
-    JSON.parse(await readFile(file, "utf8")),
-    await readdir(directory),
-  ]);
-  expect(saved).toEqual({
-    pid,
-    boot: supervisorBoot(),
-    lease,
-    start: "1700000000123456",
-  });
-  expect(blockedPlaces(blocked)).toEqual([file, file, file]);
-  expect(warn).not.toHaveBeenCalled();
-  expect(names).toEqual([path.basename(file)]);
+/** 실행기가 알린 값. 번호로는 아무것도 하지 않아 프로세스가 없어도 된다. */
+const told = (lease = randomUUID(), start = "1700000000123456") => ({
+  pid: process.pid,
+  lease,
+  start,
+  boot: supervisorBoot(),
 });
 
-it("does not save the start time after forgetting a held record", async () => {
-  const { home, pid, lease, file, directory } = await running();
-  // 시작 시각 알림과 다시 쓰기 타이머가 둘 다 그 자리에서 끝나므로 돌린 직후에 본다.
-  const start = startLater();
-  const clock = manualClock();
-  const forget = await folders.step("RECOVERY_SAVE_RECORD", async () =>
-    recordProcess(
-      home,
-      { pid, lease, supervisorStart: start.supervisorStart },
-      { platform: withoutProc, clock }
-    )
-  );
-  // 기록은 내내 막혀 있다. 잊은 뒤 다시 쓰기를 시도했다면 그것도 막혀 기록에 남는다.
-  const blocked = blockRenames(directory, Number.POSITIVE_INFINITY);
-  await start.tell("1700000000123456");
-  expect(blockedPlaces(blocked)).toEqual([file]);
-  await folders.step("RECOVERY_SAVE_FORGET", async () => {
-    forget();
+it("saves everything a restart needs in one write, before it returns", async () => {
+  const { home, directory } = await connectionHome();
+  const run = told();
+  const saved = await folders.step("RECOVERY_SAVE_RECORD", async () => {
+    runRecord(home).save(run);
+    return savedIn(directory);
   });
-  runEveryTimer(clock);
-  expect(blockedPlaces(blocked)).toEqual([file]);
-  expect(
-    await folders.step("RECOVERY_SAVE_READ", () => readdir(directory))
-  ).toEqual([]);
-});
-
-it("does not save the start time when the supervisor reports it after the record was forgotten", async () => {
-  const { home, pid, lease, directory } = await running();
-  const start = startLater();
-  const forget = await folders.step("RECOVERY_SAVE_RECORD", async () =>
-    recordProcess(
-      home,
-      { pid, lease, supervisorStart: start.supervisorStart },
-      { platform: withoutProc }
-    )
-  );
-  expect(
-    await folders.step("RECOVERY_SAVE_READ", () => readdir(directory))
-  ).toHaveLength(1);
-  await folders.step("RECOVERY_SAVE_FORGET", async () => {
-    forget();
-  });
-  await start.tell("1700000000123456");
-  expect(
-    await folders.step("RECOVERY_SAVE_READ", () => readdir(directory))
-  ).toEqual([]);
-});
-
-// 시작 시각이 없는 첫 기록의 프로세스는 복구가 건드리지 않고 경고한다.
-it("warns and keeps the first record when the file stays held", async () => {
-  const warn = ownedSpy(folders, () =>
-    vi.spyOn(console, "warn")
-  ).mockImplementation(() => {});
-  const { home, pid, lease, file, directory } = await running();
-  const clock = manualClock();
-  const start = startLater();
-  await folders.step("RECOVERY_SAVE_RECORD", async () => {
-    recordProcess(
-      home,
-      { pid, lease, supervisorStart: start.supervisorStart },
-      { platform: withoutProc, clock }
-    );
-  });
-  const blocked = blockRenames(directory, Number.POSITIVE_INFINITY);
-  await start.tell("1700000000123456");
-  runEveryTimer(clock);
-  expect(warn).toHaveBeenCalled();
-  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
-    { event: "recovery.start-time-unsaved", cause: "EPERM" },
-  ]);
-  expect(blocked.failedAt.length).toBeGreaterThan(1);
-  expect(new Set(blockedPlaces(blocked))).toEqual(new Set([file]));
-  const [record, names] = await folders.step("RECOVERY_SAVE_READ", async () => [
-    JSON.parse(await readFile(file, "utf8")),
-    await readdir(directory),
-  ]);
-  expect(record).toEqual({ pid, boot: supervisorBoot(), lease });
-  expect(names).toEqual([path.basename(file)]);
+  expect(saved).toEqual([{ name: `${run.lease}.json`, ...run }]);
 });
 
 it("throws the failure to place the record, not the failure to remove its temporary file", async () => {
   const warn = ownedSpy(folders, () =>
     vi.spyOn(console, "warn")
   ).mockImplementation(() => {});
-  const { home, pid, lease, file, directory } = await running();
-  const blocked = blockRenames(directory, Number.POSITIVE_INFINITY);
+  const { home, directory } = await connectionHome();
+  const run = told();
+  const file = path.join(directory, `${run.lease}.json`);
+  const blocked = blockRenames(directory);
   const removal = {
     in: directory,
     error: Object.assign(new Error("io"), { code: "EIO" }),
@@ -272,16 +120,7 @@ it("throws the failure to place the record, not the failure to remove its tempor
   rename.removal = removal;
   const failed = await folders.rejection(
     folders.acquire(
-      async () =>
-        recordProcess(
-          home,
-          {
-            pid,
-            lease,
-            supervisorStart: startLater().supervisorStart,
-          },
-          { platform: withoutProc }
-        ),
+      async () => runRecord(home).save(run),
       "ends by itself",
       "recording the process"
     ),
@@ -297,61 +136,38 @@ it("throws the failure to place the record, not the failure to remove its tempor
 
 // 번호는 다시 주어진다. 뒤 실행이 앞 실행의 번호를 받아도 두 기록은 서로를 덮지도 지우지도 않는다.
 it("keeps the records of two runs apart whose supervisors had the same number", async () => {
-  const { home, pid, lease, directory } = await running();
-  const later = randomUUID();
-  const starts = [startLater(), startLater()];
-  const [forgetFirst] = await folders.step("RECOVERY_SAVE_RECORD", async () =>
-    [lease, later].map((each, at) =>
-      recordProcess(
-        home,
-        { pid, lease: each, supervisorStart: starts[at]!.supervisorStart },
-        { platform: withoutProc }
-      )
-    )
+  const { home, directory } = await connectionHome();
+  const runs = [told(), told(randomUUID(), "1700000000999999")] as const;
+  const named = runs.map((run) => ({ name: `${run.lease}.json`, ...run }));
+  const [first] = await folders.step("RECOVERY_SAVE_RECORD", async () =>
+    runs.map((run) => {
+      const record = runRecord(home);
+      record.save(run);
+      return record;
+    })
   );
-  await starts[1]!.tell("1700000000999999");
-  await starts[0]!.tell("1700000000123456");
   const read = () =>
-    folders.step("RECOVERY_SAVE_READ", async () => {
-      const names = await readdir(directory);
-      return Promise.all(
-        names.map(async (name) => ({
-          name,
-          ...JSON.parse(await readFile(path.join(directory, name), "utf8")),
-        }))
-      );
-    });
-  const record = (value: string, start: string) => ({
-    name: `${value}.json`,
-    pid,
-    boot: supervisorBoot(),
-    lease: value,
-    start,
-  });
-  const second = record(later, "1700000000999999");
+    folders.step("RECOVERY_SAVE_READ", async () => savedIn(directory));
   const both = await read();
   expect(both).toHaveLength(2);
-  expect(both).toEqual(
-    expect.arrayContaining([record(lease, "1700000000123456"), second])
-  );
+  expect(both).toEqual(expect.arrayContaining(named));
   await folders.step("RECOVERY_SAVE_FORGET", async () => {
-    forgetFirst!();
+    first!.forget();
   });
-  expect(await read()).toEqual([second]);
+  expect(await read()).toEqual([named[1]]);
 });
 
 it("tells of the record of an ended run that could not be removed, until it is removed", async () => {
   const warn = ownedSpy(folders, () =>
     vi.spyOn(console, "warn")
   ).mockImplementation(() => {});
-  const { home, pid, lease, file, directory } = await running();
-  const forget = await folders.step("RECOVERY_SAVE_RECORD", async () =>
-    recordProcess(home, {
-      pid,
-      lease,
-      supervisorStart: startLater().supervisorStart,
-    })
-  );
+  const { home, directory } = await connectionHome();
+  const run = told();
+  const file = path.join(directory, `${run.lease}.json`);
+  const record = runRecord(home);
+  await folders.step("RECOVERY_SAVE_RECORD", async () => {
+    record.save(run);
+  });
   const removal = {
     in: directory,
     error: Object.assign(new Error("in use"), { code: "EPERM" }),
@@ -359,10 +175,10 @@ it("tells of the record of an ended run that could not be removed, until it is r
   };
   rename.removal = removal;
   await folders.step("RECOVERY_SAVE_FORGET", async () => {
-    forget();
+    record.forget();
   });
-  const told = cleanupList.notices();
-  expect(told).toEqual([
+  const notices = cleanupList.notices();
+  expect(notices).toEqual([
     {
       id: expect.any(String),
       kind: "record",
@@ -380,7 +196,7 @@ it("tells of the record of an ended run that could not be removed, until it is r
   const recheck = () =>
     folders.step("RECOVERY_SAVE_FORGET", () => cleanupList.recheck());
   await recheck();
-  expect(cleanupList.notices()).toEqual(told);
+  expect(cleanupList.notices()).toEqual(notices);
   expect(removal.failedAt).toEqual([file, file]);
   rename.removal = undefined;
   await recheck();

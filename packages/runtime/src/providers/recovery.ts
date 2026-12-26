@@ -18,18 +18,16 @@ import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   cleanupAnswerMs,
   endLimitMs,
-  realClock,
   reportAfter,
   stopProblemOf,
   TreeStopFailure,
-  type Clock,
   type LeftRun,
   type ProgramsLeft,
+  type TreeRecord,
 } from "@babojubot/process";
 import {
   bootIdPattern,
   cleanThroughSupervisor,
-  identity,
   recordFile,
   supervisorBoot,
 } from "@babojubot/process/recovery";
@@ -43,77 +41,44 @@ import { RuntimeFailure } from "./runtime-failure.ts";
 const recordedHere = new Set<string>();
 /** 이 연결 폴더의 실행 기록이 있는 자리. */
 export const recordFolder = (home: string) => path.join(home, "processes");
-// Windows는 다른 프로그램이 파일을 열어 둔 동안 덮어쓰기를 거절한다. 잠깐이므로 약 5초 동안 다시 시도한다.
-export const startSaveTries = 20;
-const startSaveRetryMs = 250;
-/** 돌려주는 함수는 실행의 끝을 확인한 뒤 부른다. */
-export function recordProcess(
-  home: string,
-  tree: {
-    pid: number;
-    lease: string;
-    supervisorStart: Promise<string | undefined>;
-  },
-  {
-    platform = process.platform,
-    clock = realClock,
-  }: { platform?: NodeJS.Platform; clock?: Clock } = {}
-) {
-  const { pid, lease } = tree;
-  recordedHere.add(lease);
-  const boot = supervisorBoot();
-  const directory = recordFolder(home);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const file = recordFile(directory, lease);
-  const temp = `${file}.tmp`;
-  // recordProcess는 실행 직후에 돌아 동기여야 하므로 publishFile 대신 자기 임시 이름·이름 바꾸기를 둔다.
-  const write = (record: object) => {
-    try {
-      writeFileSync(temp, JSON.stringify(record), { mode: 0o600 });
-      renameSync(temp, file);
-    } catch (e) {
-      continueAfterFailure(
-        () => rmSync(temp, { force: true }),
-        (cleanup) =>
-          diagnostic(
-            "warn",
-            "recovery.temporary-record-kept",
-            "a temporary process record could not be removed",
-            { cause: cleanup }
-          )
-      );
-      throw e;
-    }
+/** 실행 하나의 기록. `forget`은 실행의 끝을 확인한 뒤 부른다. */
+export function runRecord(home: string): TreeRecord & { forget: () => void } {
+  const folder = recordFolder(home);
+  let forget = () => {};
+  return {
+    folder,
+    save(identity) {
+      const file = recordFile(folder, identity.lease);
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      placeRecord(file, identity);
+      recordedHere.add(identity.lease);
+      forget = () => {
+        for (const subject of closeOwnRecord(identity.lease, file))
+          cleanupList.accept(subject);
+      };
+    },
+    forget: () => forget(),
   };
-  const written = { pid, boot, lease };
-  write(platform === "linux" ? { ...written, ...identity(pid) } : written);
-  const saveStart = (start: string, tries: number) => {
-    if (!recordedHere.has(lease)) return;
-    try {
-      write({ ...written, start });
-    } catch (error) {
-      if (tries <= 1) {
+}
+/** 쓰다 만 기록이 제 이름으로 보이지 않게 임시 이름으로 쓴 뒤 바꾼다. 프로그램을 띄우기 직전에 쓰여 동기다. */
+function placeRecord(file: string, record: object) {
+  const temp = `${file}.tmp`;
+  try {
+    writeFileSync(temp, JSON.stringify(record), { mode: 0o600 });
+    renameSync(temp, file);
+  } catch (e) {
+    continueAfterFailure(
+      () => rmSync(temp, { force: true }),
+      (cleanup) =>
         diagnostic(
           "warn",
-          "recovery.start-time-unsaved",
-          "could not save a process start time",
-          { cause: error }
-        );
-        return;
-      }
-      clock.setTimeout(() => saveStart(start, tries - 1), startSaveRetryMs, {
-        holdsProcess: false,
-      });
-    }
-  };
-  if (platform !== "linux")
-    void tree.supervisorStart.then((start) => {
-      if (start !== undefined) saveStart(start, startSaveTries);
-    });
-  return () => {
-    for (const subject of closeOwnRecord(lease, file))
-      cleanupList.accept(subject);
-  };
+          "recovery.temporary-record-kept",
+          "a temporary process record could not be removed",
+          { cause: cleanup }
+        )
+    );
+    throw e;
+  }
 }
 /** 이 서버가 적은 실행의 끝을 확인한 뒤의 `closeRecord`다. */
 function closeOwnRecord(lease: string, file: string) {
@@ -281,9 +246,9 @@ function recordNotice(
 }
 const processRecordSchema = z.object({
   pid: z.number(),
-  /** 실행기가 읽는 정수 그대로다. 시작을 알리기 전에 서버가 죽었거나 예전 판의 기록이면 없다. */
+  /** 실행기가 읽는 정수 그대로다. 실행기가 읽지 못했거나 예전 판의 기록이면 없다. */
   start: z.string().regex(/^\d+$/).optional(),
-  /** Windows에는 없다. */
+  /** Windows에는 없고, 실행기가 읽지 못했으면 없다. */
   boot: z.string().regex(bootIdPattern).optional(),
   lease: z.string().min(1).optional(),
 });
