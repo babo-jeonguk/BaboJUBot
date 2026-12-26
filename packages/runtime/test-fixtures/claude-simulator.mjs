@@ -75,8 +75,7 @@ async function reply(body) {
           total_cost_usd: 0.001,
         }
   );
-  process.stdin.pause();
-  process.exitCode = 0;
+  process.exit(await afterOutput(0));
 }
 const lines = createInterface({ input: process.stdin });
 for await (const line of lines) {
@@ -85,11 +84,7 @@ for await (const line of lines) {
     lines.close();
     break;
   }
-  if (waiting) {
-    await reply(input.message.content);
-    lines.close();
-    break;
-  }
+  if (waiting) await reply(input.message.content);
   if (recording && input.message.content === "/compact") {
     for (const frame of recording.compact) out(bind(frame, id));
     process.stdin.pause();
@@ -118,6 +113,4 @@ for await (const line of lines) {
     await writeFile(path.join(home(), id + ".note"), note);
   }
   await reply(body === "세션 메모를 알려 주세요" ? note || "없음" : "완료");
-  lines.close();
-  break;
 }

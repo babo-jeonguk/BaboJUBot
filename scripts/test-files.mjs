@@ -35,8 +35,9 @@ export function isTestFile(file) {
   return testFiles.some((pattern) => path.matchesGlob(file, pattern));
 }
 
-/** 시험이 자식으로 띄우거나 시험에 입력으로 주는 가짜 프로그램. */
+/** 시험이 자식으로 띄우거나 시험에 입력으로 주는 가짜 프로그램. Node의 glob은 `**`로 점으로 시작하는 폴더를 찾지 않아 .agents를 따로 적는다. */
 export const fakePrograms = [
+  `.agents/**/test-fixtures/**/*.${codeFormats}`,
   `**/test-fixtures/**/*.${codeFormats}`,
   `scripts/fixtures/**/*.${codeFormats}`,
 ];

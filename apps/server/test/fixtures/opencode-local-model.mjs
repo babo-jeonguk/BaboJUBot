@@ -2,6 +2,7 @@
 // 사용: node opencode-local-model.mjs <opencode 실행 파일> <가짜 모델 주소(/v1까지)> <opencode 인자...>
 // 제품 adapter가 준 설정(OPENCODE_CONFIG_CONTENT: 조직 도구 MCP·권한)은 그대로 두고, 모델 공급자를 가짜 하나로 제한하는 설정만 더한다.
 import { spawn } from "node:child_process";
+import { afterOutput } from "../../../../scripts/exit-after-output.ts";
 
 const [program, baseURL, ...args] = process.argv.slice(2);
 if (program === undefined || baseURL === undefined)
@@ -45,11 +46,13 @@ const child = spawn(program, args, {
 /** @type {NodeJS.Signals[]} */
 const forwarded = ["SIGTERM", "SIGINT", "SIGHUP"];
 for (const signal of forwarded) process.on(signal, () => child.kill(signal));
-child.on("exit", (code, signal) => {
-  if (signal) process.kill(process.pid, signal);
-  else process.exit(code ?? 1);
+/** @type {{ code: number | null; signal: NodeJS.Signals | null }} */
+const end = await new Promise((resolve) => {
+  child.on("exit", (code, signal) => resolve({ code, signal }));
+  child.on("error", (error) => {
+    console.error("[opencode-local-model] OpenCode failed", error);
+    if (child.pid === undefined) resolve({ code: 127, signal: null });
+  });
 });
-child.on("error", (error) => {
-  console.error("[opencode-local-model] OpenCode did not start", error);
-  process.exitCode = 127;
-});
+if (end.signal) process.kill(process.pid, end.signal);
+else process.exit(await afterOutput(end.code ?? 1));

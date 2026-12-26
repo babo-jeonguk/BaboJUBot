@@ -22,10 +22,48 @@ type State = {
   keepOnRemove?: boolean;
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isRecordOf = <T>(
+  value: unknown,
+  each: (item: unknown) => item is T
+): value is Record<string, T> =>
+  isRecord(value) && Object.values(value).every(each);
+const isText = (value: unknown): value is string => typeof value === "string";
+const isNumber = (value: unknown): value is number => typeof value === "number";
+const isImage = (value: unknown): value is { labels: Labels } =>
+  isRecord(value) && isRecordOf(value.labels, isText);
+const isCall = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(isText);
+
+function isState(value: unknown): value is State {
+  return (
+    isRecord(value) &&
+    "engine" in value &&
+    isRecordOf(value.tags, isText) &&
+    isRecordOf(value.images, isImage) &&
+    isRecordOf(value.pull, isText) &&
+    isText(value.dockerfile) &&
+    (value.fail === undefined || isRecordOf(value.fail, isNumber)) &&
+    Array.isArray(value.calls) &&
+    value.calls.every(isCall) &&
+    (value.moveBaseOnBuild === undefined || isText(value.moveBaseOnBuild)) &&
+    (value.keepOnRemove === undefined ||
+      typeof value.keepOnRemove === "boolean")
+  );
+}
+
+function readState(file: string): State {
+  const value: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (!isState(value))
+    throw new Error(`${file} is not a state of the fake docker`);
+  return value;
+}
+
 const [stateFile, ...args] = process.argv.slice(2);
 if (stateFile === undefined)
   throw new Error("usage: fake-docker-images <state.json> <docker args...>");
-const state = JSON.parse(readFileSync(stateFile, "utf8")) as State;
+const state = readState(stateFile);
 const save = () => writeFileSync(stateFile, JSON.stringify(state, null, 2));
 state.calls.push(args);
 save();

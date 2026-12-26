@@ -13,7 +13,7 @@ import { afterOutput } from "../../../scripts/exit-after-output.ts";
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? Object.assign({}, value)
+    ? { ...value }
     : {};
 }
 

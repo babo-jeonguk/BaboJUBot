@@ -4,12 +4,13 @@
 // 기대와 다른 명령이나 기대를 적은 파일이 없는 폴더면 실패한다. 실제 Docker는 runtime의 실제 Docker 묶음만 쓴다.
 import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { afterOutput } from "../../../../scripts/exit-after-output.ts";
 
 const args = process.argv.slice(2);
 const folder = process.env.DOCKER_CONFIG;
 if (folder === undefined) {
   process.stderr.write("fake docker: DOCKER_CONFIG is not set\n");
-  process.exitCode = 2;
+  process.exit(await afterOutput(2));
 } else {
   const expected: unknown = JSON.parse(
     readFileSync(path.join(folder, "fake-docker.json"), "utf8")
@@ -29,6 +30,6 @@ if (folder === undefined) {
     process.stderr.write(
       `fake docker: ${JSON.stringify(args)} is not expected in server tests (expected ${JSON.stringify(listing)})\n`
     );
-    process.exitCode = 1;
+    process.exit(await afterOutput(1));
   }
 }

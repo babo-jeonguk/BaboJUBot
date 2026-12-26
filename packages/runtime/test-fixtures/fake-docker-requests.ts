@@ -6,6 +6,8 @@ import {
 
 /** 대역 엔진이 상태 파일·폴더를 읽지 못함. 요청을 읽거나 답하는 중에 던지면 65로 알린다. */
 export class FakeDockerStateUnreadable extends Error {
+  override readonly name = "FakeDockerStateUnreadable";
+  readonly code = "FAKE_DOCKER_STATE_UNREADABLE";
   readonly entry: string;
   constructor(entry: string, cause: unknown) {
     super(`fake docker cannot read ${entry}`, { cause });

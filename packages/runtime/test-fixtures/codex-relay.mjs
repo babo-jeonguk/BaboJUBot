@@ -103,7 +103,7 @@ input.on("line", async (line) => {
     out({ id: frame.id, result: { thread: { id: threadId } } });
   } else if (frame.method === "turn/start") {
     out({ id: frame.id, result: { turn: { id: turnId } } });
-    void runTurn();
+    await runTurn();
   } else if (typeof frame.id === "number") out({ id: frame.id, result: {} });
 });
 // Whatever the relay answered, it stays until the input closes; then it exits 1 unless the turn completed.
