@@ -25,7 +25,6 @@ import {
   supervisorBoot,
 } from "@babojubot/process/recovery";
 import {
-  exited,
   needs,
   neverAborted,
   ownedSpy,
@@ -396,6 +395,7 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
     lose: () => server.kill("SIGKILL"),
     answers: () => lifelines.answers(program),
     ended: () => lifelines.closed(program),
+    alreadyEnded: () => lifelines.alreadyEnded(program),
   };
 }
 
@@ -458,15 +458,15 @@ describe(
       const run = await recordingServer(await acquireLifelines(folders));
       run.lose();
       await run.termed();
-      const supervisorEnded = () => exited(run.saved.pid);
-      const endedWhenAsked: boolean[] = [];
+      // 물을 때 그 실행기는 아직 이 프로그램을 끝내는 중이다. 기다리지 않은 복구는 자기 실행기로 TERM을 하나 더 보낸다.
+      let asked = 0;
       lease.arrived = async () => {
-        endedWhenAsked.push(supervisorEnded());
+        await run.answers();
+        asked += 1;
       };
       await recover(run.root);
-      expect(endedWhenAsked).toEqual([false]);
-      expect(supervisorEnded()).toBe(true);
-      await run.ended();
+      expect(asked).toBe(1);
+      await run.alreadyEnded();
       expect(await run.terms()).toBe("TERM\n");
       expect(await list(run.directory)).toEqual([]);
     });

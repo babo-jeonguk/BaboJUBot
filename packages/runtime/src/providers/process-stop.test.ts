@@ -39,10 +39,7 @@ let count = 0;
 const unique = (label: string) => `${label}-${++count}`;
 const keep = "setInterval(() => {}, 1000);";
 
-/**
- * 번호를 연결보다 먼저 파일에 남겨야 연결이 보일 때 정리가 그 번호를 읽을 수 있다.
- * 트리의 실제 끄기 뒤에도 남은 대표는 정리가 그 번호로 끈다. 연결이 열려 있으면 그 번호는 아직 그 프로그램이다.
- */
+/** 트리의 실제 끄기 뒤에도 남은 대표는 정리가 그 연결로 끝낸다. */
 function holder(lifelines: TieredLifelineWatch, label: string, body = keep) {
   const name = unique(label);
   const held = lifelineHolder(lifelines, name);

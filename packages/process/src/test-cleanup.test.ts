@@ -45,8 +45,6 @@ const signals = vi.hoisted(() => ({
    */
   fault: undefined as
     { pid: number; signal: Signal; cause: Error; failedAt: Sent[] } | undefined,
-  /** 그 시험이 듣는 보낸 신호(실패시키지 않고 실제로 보낸 것). */
-  heard: undefined as ((...sent: Sent) => void) | undefined,
 }));
 vi.mock("node:process", async (original) => {
   const real = await original<typeof import("node:process")>();
@@ -56,7 +54,6 @@ vi.mock("node:process", async (original) => {
       fault.failedAt.push([pid, signal]);
       throw fault.cause;
     }
-    signals.heard?.(pid, signal);
     return real.kill(pid, signal);
   }) as typeof real.kill;
   return { ...real, kill };
@@ -233,8 +230,6 @@ describe("killUnlessGone", () => {
   );
 });
 
-// 연결이 열려 있음은 본 순간에만 그 번호가 아직 그 프로그램이라는 근거다.
-// 대역 연결은 열림을 알린 직후 다음 기다림에서 닫히게 해, 신호가 그보다 먼저(열린 동안) 갔는지 본다.
 // 본문의 `closed`는 소유자의 관찰이라 닫힌 소유자에서 쓸 수 없다. 정리는 정리 기한의 단계로 닫힘을 기다린다.
 describe("lifelineClosed", () => {
   it("waits in a release for the program's lifeline to close under the release deadline", async () => {
