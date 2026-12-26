@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 pub const DEFAULT_GRACE: Duration = Duration::from_millis(2000);
 pub const END_LIMIT: Duration = Duration::from_secs(10);
 /// How long one stop may take. Its steps share this one deadline: the grace, the last wait, the recheck of unchecked programs
@@ -187,8 +187,50 @@ fn parse(message: &str) -> Result<Command, String> {
     }
 }
 
+/// The first signal of a stop. The last one always goes to the whole tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum First {
+    /// SIGTERM to every program of the tree.
+    #[default]
+    TerminateTree,
+    /// SIGINT to the program's group alone, for a program that ends its own programs in order.
+    InterruptProgram,
+}
+
+/// How the tree is stopped, told before it starts: once the server is gone, nobody is left to ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stopping {
+    pub first: First,
+    /// The grace of a stop the server did not ask for.
+    pub grace: Duration,
+}
+
+impl Default for Stopping {
+    fn default() -> Self {
+        Stopping {
+            first: First::default(),
+            grace: DEFAULT_GRACE,
+        }
+    }
+}
+
+/// Windows has no SIGINT: the program listens on the pipe named by this prefix and its own process id, and this byte is its interrupt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InterruptPipe {
+    pub prefix: String,
+    pub byte: u8,
+}
+
 pub struct Start {
     pub env: Vec<(String, String)>,
+    pub stopping: Stopping,
+    #[cfg_attr(unix, allow(dead_code))]
+    pub interrupt_pipe: Option<InterruptPipe>,
+    /// The program runs without the rights of an administrator.
+    #[cfg_attr(unix, allow(dead_code))]
+    pub restricted: bool,
+    /// Gets the program's output and error output, after what it already holds.
+    pub output: Option<PathBuf>,
     #[cfg_attr(windows, allow(dead_code))]
     pub marker: Option<String>,
     /// The server's record of this supervisor. Nobody but this supervisor knows of its tree's end once the server is gone.
@@ -239,6 +281,59 @@ fn own_record(value: &str, marker: Option<&str>) -> Result<PathBuf, String> {
     Ok(record)
 }
 
+fn stopping(value: &str) -> Result<Stopping, String> {
+    value
+        .strip_prefix("interrupt ")
+        .and_then(|grace| grace.parse::<u64>().ok())
+        .map(|grace| Stopping {
+            first: First::InterruptProgram,
+            grace: Duration::from_millis(grace),
+        })
+        .ok_or_else(|| {
+            "\"stop-by\" came without \"interrupt\" and a whole number of milliseconds".to_owned()
+        })
+}
+
+/// Only a pipe of this computer: the prefix has no part that could lead to another place.
+fn interrupt_pipe(value: &str) -> Result<InterruptPipe, String> {
+    value
+        .split_once(' ')
+        .and_then(|(byte, prefix)| {
+            let name = prefix.strip_prefix(r"\\.\pipe\")?;
+            let plain = !name.is_empty() && !name.contains(['\\', '\0']);
+            Some(InterruptPipe {
+                prefix: plain.then(|| prefix.to_owned())?,
+                byte: byte.parse().ok()?,
+            })
+        })
+        .ok_or_else(|| {
+            "\"interrupt-pipe\" came without a byte and the start of a local pipe's name".to_owned()
+        })
+}
+
+fn output_file(value: &str) -> Result<PathBuf, String> {
+    let file = PathBuf::from(value);
+    if value.contains('\0') || !file.is_absolute() {
+        return Err("the output file is not an absolute path".to_owned());
+    }
+    Ok(file)
+}
+
+/// The file stays shared for reading and writing only: while a program holds it, Windows gives it no other name and does not delete it.
+pub fn open_output(file: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(
+        &mut options,
+        windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ
+            | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE,
+    );
+    options.open(file)
+}
+
 fn recorded_process(value: &str) -> Result<(i32, u64), String> {
     value
         .split_once(' ')
@@ -253,6 +348,10 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
     let mut marker = None;
     let mut recorded = None;
     let mut record = None;
+    let mut stopped_by = Stopping::default();
+    let mut pipe = None;
+    let mut restricted = false;
+    let mut output = None;
     loop {
         if termination.requested() {
             return StartRequest::Ended;
@@ -271,6 +370,10 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
             if message == "start" {
                 return StartRequest::Start(Start {
                     env,
+                    stopping: stopped_by,
+                    interrupt_pipe: pipe,
+                    restricted,
+                    output,
                     marker,
                     record,
                     rest: messages,
@@ -293,6 +396,15 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
                 }
                 Some(("recorded", value)) => {
                     recorded_process(value).map(|pair| recorded = Some(pair))
+                }
+                Some(("stop-by", value)) => stopping(value).map(|told| stopped_by = told),
+                Some(("output", value)) => output_file(value).map(|file| output = Some(file)),
+                Some(("interrupt-pipe", value)) if cfg!(windows) => {
+                    interrupt_pipe(value).map(|told| pipe = Some(told))
+                }
+                None if message == "restricted" && cfg!(windows) => {
+                    restricted = true;
+                    Ok(())
                 }
                 _ => Err(refused(&message)),
             };
@@ -382,6 +494,7 @@ pub fn supervise(
         rest: mut messages,
         waiting,
         record,
+        stopping,
         ..
     } = start;
     let mut exited = false;
@@ -397,7 +510,7 @@ pub fn supervise(
                 Ok(Command::KillLeader | Command::Interrupt) => Ok(()),
                 Err(why) => {
                     failures.add(StopFailure::MessageRefused { why });
-                    break 'run (DEFAULT_GRACE, Over::Fault);
+                    break 'run (stopping.grace, Over::Fault);
                 }
             };
             if let Err(failure) = done {
@@ -417,14 +530,16 @@ pub fn supervise(
                 Err(failure) => failures.add(failure),
             }
         }
-        if termination.requested() {
-            break (DEFAULT_GRACE, Over::Terminated);
+        // The signal may have reached every program of this service at once: the server still writes its last records through
+        // a program stopped by an interrupt, so that one ends once the server is gone.
+        if termination.requested() && stopping.first == First::TerminateTree {
+            break (stopping.grace, Over::Terminated);
         }
         match channel.read(POLL) {
-            Read::Closed => break (DEFAULT_GRACE, Over::ServerGone),
+            Read::Closed => break (stopping.grace, Over::ServerGone),
             Read::Failed(error) => {
                 failures.add(StopFailure::ControlChannel { error });
-                break (DEFAULT_GRACE, Over::Fault);
+                break (stopping.grace, Over::Fault);
             }
             Read::Nothing => {}
             Read::Bytes(bytes) => match messages.push(&bytes) {
@@ -433,7 +548,7 @@ pub fn supervise(
                     failures.add(StopFailure::MessageRefused {
                         why: why.to_string(),
                     });
-                    break (DEFAULT_GRACE, Over::Fault);
+                    break (stopping.grace, Over::Fault);
                 }
             },
         }
@@ -833,6 +948,7 @@ mod tests {
         stop: (Option<i32>, StopResult),
         /// Every step before the stop fails.
         refuses: bool,
+        stopped_with: Option<Duration>,
     }
 
     impl Fake {
@@ -842,6 +958,7 @@ mod tests {
                 exits_after: None,
                 stop,
                 refuses: false,
+                stopped_with: None,
             }
         }
 
@@ -868,7 +985,8 @@ mod tests {
         fn kill_leader(&mut self) -> Result<(), StopFailure> {
             self.step(StopFailure::JobEnd { error: 4 })
         }
-        fn stop(&mut self, _grace: Duration) -> (Option<Exit>, StopResult) {
+        fn stop(&mut self, grace: Duration) -> (Option<Exit>, StopResult) {
+            self.stopped_with = Some(grace);
             (self.stop.0.map(Exit::Code), self.stop.1.clone())
         }
     }
@@ -883,6 +1001,10 @@ mod tests {
     fn started(waiting: &[&str]) -> Start {
         Start {
             env: Vec::new(),
+            stopping: Stopping::default(),
+            interrupt_pipe: None,
+            restricted: false,
+            output: None,
             marker: None,
             record: None,
             rest: Messages::default(),
@@ -977,6 +1099,51 @@ mod tests {
         assert_eq!(record_after("term", &Always, gone(), ends()), (true, 0));
         let broken = vec![Read::Failed(OsFailure::NotUtf8)];
         assert_eq!(record_after("fault", &Never, broken, ends()), (true, FAULT));
+    }
+
+    /// The grace the tree is stopped with, and how many of these reads the supervisor made before.
+    fn stopped(
+        stopping: Stopping,
+        termination: &impl Termination,
+        reads: Vec<Read>,
+    ) -> (Option<Duration>, usize) {
+        let given = reads.len();
+        let mut channel = Script {
+            reads: reads.into(),
+            ..Default::default()
+        };
+        let mut tree = Fake::stopping((Some(0), ended()));
+        let start = Start {
+            stopping,
+            ..started(&[])
+        };
+        supervise(&mut channel, &mut tree, termination, start);
+        (tree.stopped_with, given - channel.reads.len())
+    }
+
+    #[test]
+    fn a_tree_stopped_by_an_interrupt_waits_out_a_termination_signal_until_its_server_is_gone() {
+        let own = Duration::from_secs(10);
+        let by_interrupt = Stopping {
+            first: First::InterruptProgram,
+            grace: own,
+        };
+        let then = |last| vec![Read::Nothing, Read::Nothing, last];
+        assert_eq!(
+            stopped(by_interrupt, &Always, then(Read::Closed)),
+            (Some(own), 3)
+        );
+        let broken = Read::Failed(OsFailure::NotUtf8);
+        assert_eq!(stopped(by_interrupt, &Always, then(broken)), (Some(own), 3));
+        let asked = Read::Bytes(frame("stop 30000"));
+        assert_eq!(
+            stopped(by_interrupt, &Always, then(asked)),
+            (Some(Duration::from_secs(30)), 3)
+        );
+        assert_eq!(
+            stopped(Stopping::default(), &Always, then(Read::Closed)),
+            (Some(DEFAULT_GRACE), 0)
+        );
     }
 
     #[test]
@@ -1183,6 +1350,115 @@ mod tests {
             }
             _ => panic!("the start request was not read"),
         }
+    }
+
+    fn request(messages: &[&str]) -> StartRequest {
+        let bytes = messages.iter().flat_map(|message| frame(message)).collect();
+        let mut channel = Script {
+            reads: VecDeque::from([Read::Bytes(bytes)]),
+            ..Default::default()
+        };
+        read_start(&mut channel, &Never)
+    }
+
+    #[test]
+    fn the_start_request_tells_how_the_tree_is_stopped_and_where_its_output_goes() {
+        let file = std::env::temp_dir().join("output.log");
+        let output = format!("output {}", file.display());
+        match request(&["stop-by interrupt 10000", &output, "start"]) {
+            StartRequest::Start(start) => {
+                assert_eq!(
+                    start.stopping,
+                    Stopping {
+                        first: First::InterruptProgram,
+                        grace: Duration::from_secs(10),
+                    }
+                );
+                assert_eq!(start.output, Some(file));
+            }
+            _ => panic!("the start request was not read"),
+        }
+        match request(&["start"]) {
+            StartRequest::Start(start) => {
+                assert_eq!(start.stopping, Stopping::default());
+                assert_eq!(start.output, None);
+            }
+            _ => panic!("the start request was not read"),
+        }
+        for wrong in [
+            "stop-by interrupt",
+            "stop-by interrupt soon",
+            "stop-by interrupt -1",
+            "stop-by terminate 5",
+            "stop-by",
+            "output output.log",
+            "output",
+            "restricted now",
+        ] {
+            assert!(
+                matches!(request(&[wrong, "start"]), StartRequest::Refused(_)),
+                "{wrong}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_windows_start_names_an_interrupt_pipe_or_restricted_rights() {
+        let messages = [
+            r"interrupt-pipe 2 \\.\pipe\pgsignal_",
+            "restricted",
+            "start",
+        ];
+        match request(&messages) {
+            StartRequest::Start(start) if cfg!(windows) => {
+                assert!(start.restricted);
+                assert_eq!(
+                    start.interrupt_pipe,
+                    Some(InterruptPipe {
+                        prefix: r"\\.\pipe\pgsignal_".to_owned(),
+                        byte: 2,
+                    })
+                );
+            }
+            StartRequest::Refused(_) if cfg!(unix) => {}
+            _ => panic!("the request was not read as this system's"),
+        }
+        assert!(
+            matches!(request(&["restricted", "start"]), StartRequest::Refused(_)) == cfg!(unix)
+        );
+    }
+
+    #[test]
+    fn an_interrupt_pipe_is_a_byte_and_the_start_of_a_local_pipe_s_name() {
+        assert!(interrupt_pipe(r"2 \\.\pipe\pgsignal_").is_ok());
+        for wrong in [
+            r"\\.\pipe\pgsignal_",
+            r"256 \\.\pipe\pgsignal_",
+            r"2 \\other\pipe\pgsignal_",
+            r"2 \\.\pipe\",
+            r"2 \\.\pipe\a\b",
+            "2 pgsignal_",
+        ] {
+            assert!(interrupt_pipe(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_output_goes_after_what_the_file_holds() {
+        let file = std::env::temp_dir().join(format!("supervisor-output-{}", std::process::id()));
+        std::fs::write(&file, "before ").unwrap();
+        open_output(&file).unwrap().write_all(b"after").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "before after");
+        std::fs::remove_file(&file).unwrap();
+        drop(open_output(&file).unwrap());
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(
+                &std::fs::metadata(&file).unwrap().permissions()
+            ) & 0o777,
+            0o600
+        );
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

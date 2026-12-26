@@ -5,17 +5,25 @@ use crate::leftover::{
     Cause, Ended, LeftProgram, Leftover, OsFailure, Place, ProgramsLeft, StopFailure, StopResult,
     after_failures,
 };
-use crate::protocol::{self, Channel, Exit, Read, Termination, Tree};
+use crate::protocol::{self, Channel, Exit, InterruptPipe, Read, Termination, Tree};
 use crate::recorded::{self, Recorded};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
+use std::os::windows::io::IntoRawHandle;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
-    ERROR_INVALID_PARAMETER, ERROR_NO_DATA, ERROR_PATH_NOT_FOUND, ERROR_PIPE_NOT_CONNECTED,
-    FILETIME, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
-    INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_BAD_PIPE, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
+    ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER, ERROR_NO_DATA, ERROR_PATH_NOT_FOUND,
+    ERROR_PIPE_NOT_CONNECTED, FILETIME, GENERIC_ALL, GetHandleInformation, GetLastError, HANDLE,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::{
+    ACL, ACL_REVISION, AddAccessAllowedAce, CreateRestrictedToken, CreateWellKnownSid,
+    DISABLE_MAX_PRIVILEGE, GetTokenInformation, InitializeAcl, PSID, SID_AND_ATTRIBUTES,
+    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL,
+    TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl, TokenUser, WELL_KNOWN_SID_TYPE,
+    WinBuiltinAdministratorsSid, WinBuiltinPowerUsersSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::Console::{
@@ -28,13 +36,13 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
     TerminateJobObject,
 };
-use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+use windows_sys::Win32::System::Pipes::{CallNamedPipeW, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, GetStartupInfoW,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    CREATE_NO_WINDOW, CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
+    GetStartupInfoW, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+    OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, Sleep,
     TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
@@ -408,6 +416,44 @@ struct Job {
     job: HANDLE,
     process: HANDLE,
     pid: u32,
+    interrupt: Option<InterruptPipe>,
+}
+
+/// How long an interrupt may wait for the program to take it.
+const INTERRUPT_WAIT_MS: u32 = 1000;
+
+/// Writes one byte to the pipe and reads the same byte back.
+fn send_interrupt(pipe: &InterruptPipe, pid: u32) -> Result<(), u32> {
+    let name: Vec<u16> = format!("{}{pid}", pipe.prefix)
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut answer = 0u8;
+    let mut read = 0;
+    // SAFETY: a NUL-terminated name, and buffers valid for the one byte each is said to hold.
+    let sent = unsafe {
+        CallNamedPipeW(
+            name.as_ptr(),
+            (&raw const pipe.byte).cast(),
+            1,
+            (&raw mut answer).cast(),
+            1,
+            &mut read,
+            INTERRUPT_WAIT_MS,
+        )
+    };
+    if sent == 0 {
+        return match last_error() {
+            // The pipe closes under the call while the program is ending.
+            ERROR_BROKEN_PIPE | ERROR_BAD_PIPE => Ok(()),
+            error => Err(error),
+        };
+    }
+    if read == 1 && answer == pipe.byte {
+        Ok(())
+    } else {
+        Err(ERROR_INVALID_DATA)
+    }
 }
 
 impl Job {
@@ -470,12 +516,27 @@ fn ended_within(process: HANDLE, limit: Duration) -> Result<bool, u32> {
 }
 
 trait JobReach {
+    /// `None` when the program takes no interrupt.
+    fn interrupt(&self) -> Option<Result<(), StopFailure>>;
     fn terminate(&self) -> Result<(), StopFailure>;
     fn active(&self) -> Result<usize, StopFailure>;
     fn wait_for_program(&self, deadline: Instant) -> Result<bool, StopFailure>;
 }
 
 impl JobReach for Job {
+    /// The process handle is held, so Windows gives the id in the pipe's name to no other program.
+    fn interrupt(&self) -> Option<Result<(), StopFailure>> {
+        let pipe = self.interrupt.as_ref()?;
+        let sent = send_interrupt(pipe, self.pid);
+        Some(sent.or_else(|error| {
+            // An ended program has no pipe any more; that end is what was asked for.
+            match ended_within(self.process, Duration::ZERO) {
+                Ok(true) => Ok(()),
+                Ok(false) | Err(_) => Err(StopFailure::ProgramInterrupted { error }),
+            }
+        }))
+    }
+
     fn terminate(&self) -> Result<(), StopFailure> {
         // SAFETY: valid handle.
         if unsafe { TerminateJobObject(self.job, 1) } == 0 {
@@ -493,6 +554,20 @@ impl JobReach for Job {
     fn wait_for_program(&self, deadline: Instant) -> Result<bool, StopFailure> {
         Job::wait_for_program(self, deadline)
     }
+}
+
+/// A program that takes an interrupt gets the grace to end by itself. One that could not be interrupted is not waited for.
+fn interrupt_then_end(reach: &impl JobReach, grace: Duration) -> StopResult {
+    let mut failures = Vec::new();
+    match reach.interrupt() {
+        None => {}
+        Some(Err(refused)) => failures.push(refused),
+        Some(Ok(())) => failures.extend(reach.wait_for_program(Instant::now() + grace).err()),
+    }
+    after_failures(
+        end_job(reach, Instant::now() + protocol::END_LIMIT),
+        failures,
+    )
 }
 
 fn end_job(reach: &impl JobReach, deadline: Instant) -> StopResult {
@@ -635,9 +710,9 @@ impl Tree for Job {
         }
     }
 
-    /// Windows ends the job at once; there is no grace.
-    fn stop(&mut self, _grace: Duration) -> (Option<Exit>, StopResult) {
-        let result = end_job(self, Instant::now() + protocol::END_LIMIT);
+    /// Windows ends the job at once, unless the program takes an interrupt: without one, nothing tells it to end by itself.
+    fn stop(&mut self, grace: Duration) -> (Option<Exit>, StopResult) {
+        let result = interrupt_then_end(self, grace);
         match self.exit() {
             Ok(exit) => (exit, result),
             Err(unread) => (None, after_failures(result, vec![unread])),
@@ -645,8 +720,140 @@ impl Tree for Job {
     }
 }
 
-fn start_program() -> Result<Job, StartFailure> {
+struct Token(HANDLE);
+
+impl Drop for Token {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this value's own.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn rights_failure(what: &str) -> StartFailure {
+    StartFailure::Failed(format!(
+        "the program's rights could not be restricted: {what} (error {})",
+        last_error()
+    ))
+}
+
+/// Room for the longest SID (`SECURITY_MAX_SID_SIZE`, 68 bytes), aligned for one.
+type SidBuffer = [u32; 17];
+
+fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> Result<SidBuffer, StartFailure> {
+    let mut sid: SidBuffer = [0; 17];
+    let mut size = size_of::<SidBuffer>() as u32;
+    // SAFETY: the buffer is valid for `size` bytes.
+    if unsafe { CreateWellKnownSid(kind, null_mut(), sid.as_mut_ptr().cast(), &mut size) } == 0 {
+        return Err(rights_failure("a group could not be named"));
+    }
+    Ok(sid)
+}
+
+/// This user's own rights without an administrator's, as `pg_ctl` gives them (its `CreateRestrictedProcess`): the groups of
+/// administrators only deny, and every privilege but the one to pass through folders is gone. What the program makes is open
+/// to this user and the system: without its administrators, the default would keep even the program itself out.
+fn restricted_token() -> Result<Token, StartFailure> {
+    let access = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
+    let mut own = null_mut();
+    // SAFETY: GetCurrentProcess returns a pseudo handle, and `own` is valid to write.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut own) } == 0 {
+        return Err(rights_failure("this program's own could not be read"));
+    }
+    let own = Token(own);
+    let mut administrators = well_known_sid(WinBuiltinAdministratorsSid)?;
+    let mut power_users = well_known_sid(WinBuiltinPowerUsersSid)?;
+    let denied = [&mut administrators, &mut power_users].map(|sid| SID_AND_ATTRIBUTES {
+        Sid: sid.as_mut_ptr().cast(),
+        Attributes: 0,
+    });
+    let mut restricted = null_mut();
+    // SAFETY: the groups outlive the call, and `restricted` is valid to write.
+    let made = unsafe {
+        CreateRestrictedToken(
+            own.0,
+            DISABLE_MAX_PRIVILEGE,
+            denied.len() as u32,
+            denied.as_ptr(),
+            0,
+            null(),
+            0,
+            null(),
+            &mut restricted,
+        )
+    };
+    if made == 0 {
+        return Err(rights_failure(
+            "the administrators' could not be taken away",
+        ));
+    }
+    let restricted = Token(restricted);
+
+    let mut size = 0;
+    // SAFETY: a null buffer asks for the size needed.
+    unsafe { GetTokenInformation(own.0, TokenUser, null_mut(), 0, &mut size) };
+    // usize elements keep the structure pointer-aligned.
+    let mut user = vec![0usize; (size as usize).div_ceil(size_of::<usize>()).max(1)];
+    let room = (user.len() * size_of::<usize>()) as u32;
+    // SAFETY: the buffer is valid for `room` bytes.
+    let read =
+        unsafe { GetTokenInformation(own.0, TokenUser, user.as_mut_ptr().cast(), room, &mut size) };
+    if read == 0 {
+        return Err(rights_failure("this user could not be read"));
+    }
+    // SAFETY: the call filled the buffer with a TOKEN_USER, whose SID lies in the same buffer.
+    let user_sid: PSID = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    let mut system = well_known_sid(WinLocalSystemSid)?;
+    // Room for the list's head and two entries, each a head of 8 bytes and a SID.
+    let mut list = [0u32; 48];
+    let acl = list.as_mut_ptr().cast::<ACL>();
+    // SAFETY: the list has room for both entries (above), and both SIDs are valid.
+    let filled = unsafe {
+        InitializeAcl(acl, size_of_val(&list) as u32, ACL_REVISION) != 0
+            && AddAccessAllowedAce(acl, ACL_REVISION, GENERIC_ALL, user_sid) != 0
+            && AddAccessAllowedAce(acl, ACL_REVISION, GENERIC_ALL, system.as_mut_ptr().cast()) != 0
+    };
+    if !filled {
+        return Err(rights_failure("the default access could not be listed"));
+    }
+    let default = TOKEN_DEFAULT_DACL { DefaultDacl: acl };
+    // SAFETY: the structure and the list it points to are valid; the call copies them.
+    let set = unsafe {
+        SetTokenInformation(
+            restricted.0,
+            TokenDefaultDacl,
+            (&raw const default).cast(),
+            size_of::<TOKEN_DEFAULT_DACL>() as u32,
+        )
+    };
+    if set == 0 {
+        return Err(rights_failure("the default access could not be set"));
+    }
+    Ok(restricted)
+}
+
+/// Opened here and not by the server: Node.js shares every file it opens for deletion, and a holder of such a file is not seen.
+fn give_output(file: &std::path::Path) -> Result<(), StartFailure> {
+    let failed = |error: std::io::Error| {
+        StartFailure::Failed(format!("the output file could not be opened: {error}"))
+    };
+    let output = protocol::open_output(file)
+        .map_err(failed)?
+        .into_raw_handle();
+    for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: a valid handle, which stays open until the program has it (`release_standard_handles`).
+        if unsafe { SetStdHandle(which, output) } == 0 {
+            return Err(failed(std::io::Error::last_os_error()));
+        }
+    }
+    Ok(())
+}
+
+fn start_program(request: &protocol::Start) -> Result<Job, StartFailure> {
     let (application, mut command_line) = arguments()?;
+    let token = request.restricted.then(restricted_token).transpose()?;
+    if let Some(file) = &request.output {
+        give_output(file)?;
+    }
     let job = kill_on_close_job()?;
     let handles = standard_handles();
     let mut attributes = Attributes::new(&job, &handles)?;
@@ -666,18 +873,35 @@ fn start_program() -> Result<Job, StartFailure> {
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: NUL-terminated strings; the attribute list and the values it points to are alive.
     let started = unsafe {
-        CreateProcessW(
-            application.as_ptr(),
-            command_line.as_mut_ptr(),
-            null(),
-            null(),
-            i32::from(!handles.is_empty()),
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
-            null(),
-            null(),
-            &raw const startup.StartupInfo,
-            &mut info,
-        )
+        let flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+        let inherits = i32::from(!handles.is_empty());
+        match &token {
+            None => CreateProcessW(
+                application.as_ptr(),
+                command_line.as_mut_ptr(),
+                null(),
+                null(),
+                inherits,
+                flags,
+                null(),
+                null(),
+                &raw const startup.StartupInfo,
+                &mut info,
+            ),
+            Some(token) => CreateProcessAsUserW(
+                token.0,
+                application.as_ptr(),
+                command_line.as_mut_ptr(),
+                null(),
+                null(),
+                inherits,
+                flags,
+                null(),
+                null(),
+                &raw const startup.StartupInfo,
+                &mut info,
+            ),
+        }
     };
     drop(attributes);
     if started == 0 {
@@ -705,6 +929,7 @@ fn start_program() -> Result<Job, StartFailure> {
         job,
         process: info.hProcess,
         pid: info.dwProcessId,
+        interrupt: request.interrupt_pipe.clone(),
     })
 }
 
@@ -774,7 +999,7 @@ pub fn run() -> i32 {
             return protocol::leave(&control, 1);
         }
     }
-    let mut job = match start_program() {
+    let mut job = match start_program(&start_request) {
         Ok(job) => job,
         Err(StartFailure::Failed(why)) => {
             control.write_message(&format!("failed: {why}"));
@@ -792,9 +1017,9 @@ pub fn run() -> i32 {
 
 #[cfg(test)]
 mod stop_tests {
-    use super::{JobReach, end_job};
+    use super::{JobReach, end_job, interrupt_then_end};
     use crate::leftover::{Cause, Ended, Leftover, StopFailure, StopResult, end_messages};
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::time::{Duration, Instant};
 
     struct Fake {
@@ -803,6 +1028,9 @@ mod stop_tests {
         failed_reads: Cell<usize>,
         waited_for_program: Cell<Option<Instant>>,
         program_ended: Result<bool, StopFailure>,
+        interrupted: Option<Result<(), StopFailure>>,
+        /// The interrupt, each wait for the program and the job's end, in the order they came.
+        steps: RefCell<Vec<&'static str>>,
     }
 
     impl Fake {
@@ -813,12 +1041,20 @@ mod stop_tests {
                 failed_reads: Cell::new(failed_reads),
                 waited_for_program: Cell::new(None),
                 program_ended: Ok(true),
+                interrupted: None,
+                steps: RefCell::default(),
             }
         }
     }
 
     impl JobReach for Fake {
+        fn interrupt(&self) -> Option<Result<(), StopFailure>> {
+            self.steps.borrow_mut().push("interrupt");
+            self.interrupted.clone()
+        }
+
         fn terminate(&self) -> Result<(), StopFailure> {
+            self.steps.borrow_mut().push("end");
             if !self.end_works {
                 return Err(StopFailure::JobEnd { error: 5 });
             }
@@ -840,6 +1076,7 @@ mod stop_tests {
         }
 
         fn wait_for_program(&self, deadline: Instant) -> Result<bool, StopFailure> {
+            self.steps.borrow_mut().push("wait");
             self.waited_for_program.set(Some(deadline));
             self.program_ended.clone()
         }
@@ -847,6 +1084,41 @@ mod stop_tests {
 
     fn stop(job: &Fake) -> StopResult {
         end_job(job, Instant::now() + Duration::from_millis(200))
+    }
+
+    #[test]
+    fn an_interrupted_program_gets_the_grace_before_the_job_ends() {
+        let mut job = Fake::new(true, 1, 0);
+        job.interrupted = Some(Ok(()));
+        assert_eq!(
+            interrupt_then_end(&job, Duration::from_secs(30)),
+            Ok(Ended::default())
+        );
+        assert_eq!(*job.steps.borrow(), ["interrupt", "wait", "end", "wait"]);
+    }
+
+    #[test]
+    fn a_program_that_could_not_be_interrupted_is_ended_at_once_and_the_failure_is_told() {
+        let mut job = Fake::new(true, 1, 0);
+        let refused = StopFailure::ProgramInterrupted { error: 2 };
+        job.interrupted = Some(Err(refused.clone()));
+        assert_eq!(
+            interrupt_then_end(&job, Duration::from_secs(30)),
+            Ok(Ended {
+                failures: vec![refused],
+            })
+        );
+        assert_eq!(*job.steps.borrow(), ["interrupt", "end", "wait"]);
+    }
+
+    #[test]
+    fn a_program_that_takes_no_interrupt_is_ended_at_once() {
+        let job = Fake::new(true, 1, 0);
+        assert_eq!(
+            interrupt_then_end(&job, Duration::from_secs(30)),
+            Ok(Ended::default())
+        );
+        assert_eq!(*job.steps.borrow(), ["interrupt", "end", "wait"]);
     }
 
     #[test]

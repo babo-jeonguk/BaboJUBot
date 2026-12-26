@@ -33,9 +33,14 @@ ownedTest(
     const listener = await occupyOldDefaultPort(owner);
     const run = await runBootCheck(owner, pollutedEnv());
     assert.deepEqual(
-      { start: run.start, exit: run.exit, stdout: run.stdout, left: run.left },
       {
-        start: { kind: "running" },
+        start: run.start.kind,
+        exit: run.exit,
+        stdout: run.stdout,
+        left: run.left,
+      },
+      {
+        start: "running",
         exit: { code: 0, signal: null },
         stdout: render([
           {
@@ -73,9 +78,14 @@ ownedTest(
       BOOT_CHECK_TIMEOUT_MS: String(deadlineMs),
     });
     assert.deepEqual(
-      { start: run.start, exit: run.exit, stdout: run.stdout, left: run.left },
       {
-        start: { kind: "running" },
+        start: run.start.kind,
+        exit: run.exit,
+        stdout: run.stdout,
+        left: run.left,
+      },
+      {
+        start: "running",
         exit: { code: 1, signal: null },
         stdout: render([
           {
@@ -112,9 +122,9 @@ ownedTest(
       },
     });
     assert.deepEqual(
-      { start: run.start, exit: run.exit, left: run.left },
+      { start: run.start.kind, exit: run.exit, left: run.left },
       {
-        start: { kind: "running" },
+        start: "running",
         exit: { code: 1, signal: null },
         left: nothingLeft,
       },

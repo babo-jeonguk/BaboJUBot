@@ -22,10 +22,13 @@ export {
   onlyOutsideLeft,
   preparingProcessMs,
   stopProblemOf,
+  supervisorEndMs,
   TreeStopFailure,
   treeRunEndMs,
+  treeStopLimitMs,
   treeStopMs,
   type ProgramsLeft,
+  type InterruptFirst,
   type StartFailure,
   type TreeStopCode,
 } from "./supervised.ts";

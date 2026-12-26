@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -184,7 +184,7 @@ describe("launchTree", () => {
         owner.observe(tree.started, "the tree's start"),
         "LAUNCH_TREE_STARTED"
       )
-    ).toEqual({ kind: "running" });
+    ).toEqual({ kind: "running", leaderPid: expect.any(Number) });
     await lifelines.connected(leader);
     await lifelines.connected(stubborn);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
@@ -370,6 +370,133 @@ describe("launchTree", () => {
     await lifelines.closed(leader);
     await lifelines.closed(stubborn);
   });
+
+  it("gives the program its input file, puts its output after what the file held, and tells its number", async () => {
+    const input = path.join(dataDir, "input");
+    const output = path.join(dataDir, "output");
+    await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+      Promise.all([writeFile(input, "given"), writeFile(output, "before\n")])
+    );
+    const file = openSync(input, "r");
+    owner.own(async () => closeSync(file), "the input file");
+    const tree = ownedTree({
+      command: [
+        process.execPath,
+        "-e",
+        `const fs = process.getBuiltinModule("node:fs"); fs.writeSync(1, fs.readFileSync(0, "utf8") + "\\n"); fs.writeSync(2, String(process.pid));`,
+      ],
+      args: [],
+      cwd: process.cwd(),
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      stdio: [file, "ignore", "ignore"],
+      output,
+    });
+    const started = await owner.wait(
+      owner.observe(tree.started, "the tree's start"),
+      "LAUNCH_TREE_STARTED"
+    );
+    await owner.wait(
+      owner.observe(tree.exited, "the tree's exit"),
+      "LAUNCH_TREE_EXITED"
+    );
+    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+      cap: treeStopCapMs,
+    });
+    const written = await owner.step("LAUNCH_MARKER_READ", () =>
+      readFile(output, "utf8")
+    );
+    const [held, given, pid] = written.split("\n");
+    expect([held, given]).toEqual(["before", "given"]);
+    expect(started).toEqual({ kind: "running", leaderPid: Number(pid) });
+  });
+
+  it("does not start a program whose output file cannot be opened", async () => {
+    const leader = unique("leader");
+    const tree = ownedTree({
+      command: [process.execPath, "-e", `${lifelines.hold(leader)} ${keep}`],
+      args: [],
+      cwd: process.cwd(),
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      stdio: ["ignore", "ignore", "ignore"],
+      output: dataDir,
+    });
+    expect(
+      await owner.wait(
+        owner.observe(tree.started, "the tree's start"),
+        "LAUNCH_TREE_STARTED"
+      )
+    ).toMatchObject({
+      kind: "not-started",
+      failure: { code: "SUPERVISOR_FAILED" },
+    });
+  });
+
+  // 대표는 처음 받은 신호를 적고 끝난다. 트리 전체에 가는 SIGTERM이 먼저 왔다면 그것이 적힌다.
+  describe(
+    "of a program stopped by an interrupt",
+    needs("signal-handling"),
+    () => {
+      const interruptFirst = {
+        lostGraceMs: treeStopCapMs,
+        windowsPipe: { prefix: "\\\\.\\pipe\\unused_", byte: 2 },
+      };
+      const told = (name: string) => path.join(dataDir, `${name}.signal`);
+      const tellsSignal = (name: string) =>
+        `for (const each of ["SIGINT", "SIGTERM"]) process.on(each, () => { process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(told(name))}, each); process.exit(0); }); ${lifelines.hold(name)} ${keep}`;
+      const signalTold = (name: string) =>
+        owner.step("LAUNCH_MARKER_READ", () => readFile(told(name), "utf8"));
+
+      it("sends the interrupt first when asked to stop", async () => {
+        const leader = unique("leader");
+        const tree = ownedTree({
+          command: [process.execPath, "-e", tellsSignal(leader)],
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          stdio: ["ignore", "ignore", "ignore"],
+          interruptFirst,
+        });
+        await lifelines.connected(leader);
+        await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+          cap: treeStopCapMs,
+        });
+        expect(await signalTold(leader)).toBe("SIGINT");
+      });
+
+      it("sends the interrupt first when the process that launched it is killed", async () => {
+        const leader = unique("leader");
+        const script = path.join(dataDir, `${leader}.mjs`);
+        await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+          writeFile(
+            script,
+            `import { launchTree, prepareSupervisor } from ${launchModule};
+           const supervisor = await prepareSupervisor();
+           if (!supervisor.ok) throw new Error(supervisor.reason);
+           launchTree({
+             command: [process.execPath, "-e", ${JSON.stringify(tellsSignal(leader))}],
+             args: [],
+             cwd: process.cwd(),
+             env: { PATH: process.env.PATH },
+             stdio: ["ignore", "ignore", "ignore"],
+             interruptFirst: ${JSON.stringify(interruptFirst)},
+           });
+           setInterval(() => {}, 1000);`
+          )
+        );
+        const server = ownedTree({
+          command: [process.execPath, script],
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          stdio: ["ignore", "ignore", 2],
+        });
+        await lifelines.connected(leader);
+        server.killLeader();
+        await lifelines.closed(leader);
+        expect(await signalTold(leader)).toBe("SIGINT");
+      });
+    }
+  );
 
   // 서버가 죽으면 서버 쪽 정리는 돌지 못한다. 트리 밖으로 나가 이 실행 시도의 표식만 지닌 프로그램도 감독 실행기가 표식으로 찾아 끈다.
   describe("by its marker", needs("posix-tree-cleanup"), () => {

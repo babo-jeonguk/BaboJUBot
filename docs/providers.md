@@ -222,7 +222,9 @@ All three OSes launch Run processes (plus Docker CLI and probes) through a per-r
 ```text
 Server (Node.js)
    │  4th handle: netstring control protocol ([len]:[bytes],)
-   │    -> env <NAME>=<VALUE> / marker <value> / record <path> / start
+   │    -> env <NAME>=<VALUE> / marker <value> / record <path>
+   │       stop-by interrupt <grace ms> / output <path>
+   │       interrupt-pipe <byte> <prefix> / restricted (Windows) / start
    │       marker <value> / recorded <pid> <start> / clean
    │       stop <grace ms>
    │    <- babojubot-supervisor <v> <start> <boot>
@@ -251,9 +253,9 @@ Rust Supervisor (own session; does NOT carry BABOJUBOT_PROCESS_LEASE)
     - `left-program <group|outside> <pid>[ <name>]`: comes before `left TREE_NOT_ENDED`, one per program confirmed to be the Run's, for the first `16`. `<name>` is the file name of its executable, up to `64` bytes.
     - The server treats an unknown reason or step as a protocol violation. The Supervisor exits right after its reply, with code `3` when the control channel failed or the server broke the protocol.
   - **Server → supervisor:**
-    - Before launch: `env <NAME>=<VALUE>`, `marker <VALUE>`, `record <PATH>` (this Run's record, which must come after `marker` and be named after it; the Supervisor removes it only when the server is gone and the tree ended), and `start`. Restart recovery sends `clean` in place of `start`, preceded by both `marker <VALUE>` and `recorded <PID> <START>`.
+    - Before launch: `env <NAME>=<VALUE>`, `marker <VALUE>`, `record <PATH>` (this Run's record, which must come after `marker` and be named after it; the Supervisor removes it only when the server is gone and the tree ended), and `start`. A program that is not an AI Run may add how it is stopped and started (see **Trees stopped by an interrupt** below). Restart recovery sends `clean` in place of `start`, preceded by both `marker <VALUE>` and `recorded <PID> <START>`.
     - After launch: `stop <grace ms>` (end the tree, report, and exit), `kill-leader` (end only the program itself, as in a crash), and `interrupt` (`SIGINT` to the program's process group; no-op on Windows).
-    - Channel EOF (server gone) and malformed messages (server protocol violation) perform the same teardown as `stop` with the default grace (`2s`).
+    - Channel EOF (server gone) and malformed messages (server protocol violation) perform the same teardown as `stop` with the grace told by `stop-by`, or the default one (`2s`).
 - **Shared protocol test files:** Both the TypeScript reader (`packages/process/src/supervised.ts`) and the Rust reader (`packages/process/supervisor/src/protocol.rs`) read `protocol-vectors.txt` and `protocol-transitions.txt` in tests. Blank lines and `#` lines are skipped; any unrecognized line kind fails the test.
   - **`protocol-vectors.txt`:**
     - `ok <message hex, or - when empty> <encoded hex>`: the message encodes to these bytes and decodes back from them.
@@ -268,6 +270,11 @@ Rust Supervisor (own session; does NOT carry BABOJUBOT_PROCESS_LEASE)
     - At runtime, the product TypeScript reader follows only this table; Rust tests check that Supervisor output conforms to it, and both sides verify the sequence lines.
 - **Pre-launch markers:** Server sends `env NAME=VALUE`, `marker <lease>`, and `start` over the pipe. Inherited leases not matching `randomUUID` format are refused; Supervisor rejects blank/NUL entries and injects markers into the child only—never itself, so marker sweeps never hit the Supervisor.
 - **Stop & clean-only modes:** `stop` (or broken control pipe, or `SIGTERM`/`SIGINT`/`SIGHUP` on Linux/macOS) tears down the tree and reports `ended` strictly after child exit, or `left` with what remains; Supervisor runs in its own session so terminal `Ctrl-C` to the server group does not kill it. Restart recovery sends `clean` instead of `start` to settle what an earlier Run left without launching a process. A Supervisor whose program's start is unknown is never reported as ended. All steps of one stop share a single deadline: its grace, plus `10s` for the tree's end, plus `2s` for the recheck of programs that could not be checked (`14s` with the default grace). A step reached after it looks once and waits for nothing.
+- **Trees stopped by an interrupt:** `stop-by interrupt <grace ms>` is for a program that ends its own programs in order, such as a database server. It is told before the start, because nobody is left to tell it once the server is gone.
+  - **Stop:** The first signal is `SIGINT`, to the program's process group alone. Programs outside the group get nothing until the grace is over, and then the whole tree is ended as usual. The grace in `stop-by` is for a stop the server did not ask for; `stop` carries its own. A stop that has begun keeps its deadline when the server goes away.
+  - **Termination signals:** The Supervisor of such a tree does not stop it on `SIGTERM`/`SIGINT`/`SIGHUP`. The server may have been sent the same signal and still need the program for its own cleanup; the tree ends once the server is gone.
+  - **Windows:** There is no `SIGINT`. The program listens on a named pipe, and `interrupt-pipe` tells its name up to the program's process ID and the byte that is its interrupt. The Supervisor writes it once, waiting up to `1s` for an answer, and then gives the program the grace. A program that cannot be interrupted is ended with its Job at once.
+  - **Rights and output:** `restricted` starts the program on Windows without an administrator's rights, or not at all. `output <path>` sends its output to the end of this file, which the Supervisor opens: on Windows no other program can rename or delete the file while the tree holds it, which a file opened by Node.js does not guarantee.
 - **OS tree ownership:**
   - **Linux & macOS:** Spawns child in a new process group and delays reaping the leader until the final kill signal so PID/PGID cannot be recycled (Buck2/Bazel pattern). Sends `TERM` → grace (`2s`) → `KILL`, polling up to `10s` until empty (treating Linux processes with zombie main thread + live worker threads as still alive).
   - **Linux subreaper:** Supervisor acts as subreaper (`PR_SET_PDEATHSIG` on child), reaping exited orphans immediately while holding live orphans (including new-session descendants) and killing them repeatedly during `KILL`, preventing PID reuse even if marker sweep misses. Marker sweep remains a second layer for subreaper/PID-namespace escapes.
