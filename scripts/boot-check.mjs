@@ -182,7 +182,11 @@ const stopPostgres = () =>
 const servers = [];
 const stop = createStop({
   graceMs: stopGraceMs,
-  onGraceExpired: (reason) => void killServerAndExit(reason),
+  onGraceExpired: (reason) =>
+    killServerAndExit(reason).catch((error) => {
+      note(inspect(error));
+      process.exit(1);
+    }),
   clock: { setTimeout: (callback, ms) => setTimeout(callback, ms).unref() },
 });
 async function killServerAndExit(reason) {

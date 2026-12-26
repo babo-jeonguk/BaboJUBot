@@ -1,4 +1,5 @@
 import { testFolders } from "@babojubot/process/testing";
+import { runtimeFakes } from "./providers/fake-programs-support.ts";
 import { saying, codexCallLimits } from "./providers/test-support.ts";
 import { describeRuntimeContract } from "./runtime-contract.ts";
 import { createCodexProvider } from "./providers/codex.ts";
@@ -18,6 +19,7 @@ vi.mock("@babojubot/process", async (importOriginal) =>
   )
 );
 const resources = testFolders({ tier: "process" });
+const fake = runtimeFakes(resources);
 for (const [mode, recorded] of [
   ["app-server", false],
   ["exec", false],
@@ -37,8 +39,7 @@ for (const [mode, recorded] of [
           dataDir,
           mode,
           command: [
-            process.execPath,
-            path.resolve("test-fixtures/codex-simulator.mjs"),
+            ...fake("codex-simulator.mjs"),
             ...(recorded
               ? [
                   "--recording",

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
+import { combinedParts } from "@babojubot/contracts";
 import type { TreeExit, TreeStart } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
@@ -634,6 +635,99 @@ ownedTest(
   }
 );
 
+// 공용 실행의 이 약속들은 거절하지 않는다. 그 약속이 깨져도 띄운 트리를 끄고 원인으로 끝난다.
+ownedTest(
+  "an attempt that cannot learn its worker's start or exit stops the tree and fails with the cause",
+  "quick",
+  async (owner) => {
+    const cause = new Error("the supervisor channel broke");
+    for (const unknown of ["started", "exited"] as const) {
+      const stopped: number[] = [];
+      const { launch } = launcher(owner, (tree) => {
+        stopped.push(tree.pid);
+        return treeGone();
+      });
+      const run = createWorkerRun({
+        launch: () => {
+          const tree = launch();
+          tree[unknown] = Promise.reject<never>(cause);
+          return tree;
+        },
+        hasSession: () => false,
+        startCheckMs: 60_000,
+        limitMs: 60_000,
+        clock: manualClock(),
+      });
+      await owner.step("WORKER_RUN_CALL", () =>
+        assert.rejects(run.run(), (error) => error === cause, unknown)
+      );
+      assert.deepEqual(stopped, [100], unknown);
+    }
+  }
+);
+
+ownedTest(
+  "an attempt whose worker ended first stops its tree once and fails with the cause when the brief's result is lost during that stop",
+  "quick",
+  async (owner) => {
+    const cause = new Error("the supervisor channel broke");
+    const lost = owner.gate();
+    const stopped: number[] = [];
+    const { launch } = launcher(owner, async (tree) => {
+      stopped.push(tree.pid);
+      lost.open();
+      // 끄기는 전달 결과가 거절된 뒤에야 끝난다.
+      await Promise.allSettled([tree.delivered]);
+      return treeGone();
+    });
+    const run = createWorkerRun({
+      launch: () => {
+        const tree = launch();
+        tree.delivered = lost
+          .wait(neverAborted)
+          .then(() => Promise.reject(cause));
+        tree.end(0);
+        return tree;
+      },
+      hasSession: () => false,
+      startCheckMs: 60_000,
+      limitMs: 60_000,
+      clock: manualClock(),
+    });
+    await owner.step("WORKER_RUN_CALL", () =>
+      assert.rejects(run.run(), (error) => error === cause)
+    );
+    assert.deepEqual(stopped, [100]);
+  }
+);
+
+ownedTest(
+  "an attempt that cannot learn its worker's exit also keeps the failure of the stop",
+  "quick",
+  async (owner) => {
+    const cause = new Error("the supervisor channel broke");
+    const { failure: stopFailure, stop } = treeStuck();
+    const { launch } = launcher(owner, stop);
+    const run = createWorkerRun({
+      launch: () => {
+        const tree = launch();
+        tree.exited = Promise.reject(cause);
+        return tree;
+      },
+      hasSession: () => false,
+      startCheckMs: 60_000,
+      limitMs: 60_000,
+      clock: manualClock(),
+    });
+    await owner.step("WORKER_RUN_CALL", () =>
+      assert.rejects(run.run(), (error) => {
+        assert.deepEqual(combinedParts(error), [cause, stopFailure]);
+        return true;
+      })
+    );
+  }
+);
+
 /** 시도가 지침 쓰기의 결과를 기다리기 시작한 것을 `then`이 불린 것으로 본다(`await`도 `then`을 부른다). */
 class WatchedWrite extends Promise<SendFailure | undefined> {
   onWait: () => void = () => {};
@@ -665,6 +759,7 @@ ownedTest(
     const stopDone = owner.gate();
     const chosen = owner.signal();
     const choice: { made?: "waits" | "abandons" } = {};
+    let abandoned = 0;
     const choose = (made: "waits" | "abandons") => {
       choice.made ??= made;
       chosen.fire();
@@ -684,6 +779,7 @@ ownedTest(
           () => choose("waits")
         );
         tree.abandonBrief = () => {
+          abandoned += 1;
           choose("abandons");
           return { code: "UNFINISHED" };
         };
@@ -715,6 +811,7 @@ ownedTest(
     written.sent = sendFailure;
     writeDone.open();
     const ended = await running;
+    assert.equal(abandoned, 0);
     assert.deepEqual(ended.result.sendFailure, sendFailure);
     assert.deepEqual(ended.outcome, {
       detail: { code: "BRIEF_UNSENT", send: sendFailure },

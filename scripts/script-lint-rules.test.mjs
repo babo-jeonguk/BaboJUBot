@@ -28,13 +28,20 @@ const scriptPlaces = [
 ];
 const scriptTestPlaces = Object.freeze([
   "scripts/gh-post.test.mjs",
-  "scripts/fixtures/test-exit-code/broken-setup.mjs",
   ".agents/scripts/check-worker-change.test.ts",
+]);
+const fakePlaces = Object.freeze([
+  "packages/runtime/test-fixtures/replay.mjs",
+  "packages/process/test-fixtures/lifeline.mjs",
+  ".agents/scripts/test-fixtures/run-worker-clock.ts",
+  "scripts/fixtures/test-exit-code/broken-setup.mjs",
+  "apps/server/test/fixtures/fake-docker.ts",
+  "apps/web/e2e/support/misbehaving-server.mjs",
 ]);
 
 const scriptRules = {
   "@typescript-eslint/no-floating-promises": {
-    messageId: "floatingVoid",
+    messageId: "floating",
     reported: `import { readFile } from "node:fs/promises";\nreadFile("x");\n`,
     kept: `import { readFile } from "node:fs/promises";\nawait readFile("x");\n`,
   },
@@ -75,8 +82,8 @@ const scriptRules = {
   },
 };
 
-test("development scripts get the product rules", async () => {
-  for (const place of scriptPlaces)
+test("development scripts and fake programs get the product rules", async () => {
+  for (const place of [...scriptPlaces, ...fakePlaces])
     for (const [rule, { messageId, reported, kept }] of Object.entries(
       scriptRules
     )) {
@@ -91,21 +98,17 @@ test("development scripts get the product rules", async () => {
         `${place}: ${kept}`
       );
     }
-  // Promise 규칙과 동기 실행의 상한은 시험 파일에도, 오류를 버리지 않는 규칙은 시험이 쓰는 고정 파일에도 건다.
+  // Promise 규칙과 동기 실행의 상한, 오류를 버리지 않는 규칙은 시험 파일에도 건다.
   const onTests = new Set([
     "@typescript-eslint/no-floating-promises",
     "@typescript-eslint/no-misused-promises",
     "product/sync-command-timeout",
   ]);
-  const testMessageIds = {
-    "@typescript-eslint/no-floating-promises": "floating",
-  };
   for (const place of scriptTestPlaces)
     for (const [rule, { messageId, reported }] of Object.entries(scriptRules)) {
       const expected =
-        rule === "product/no-ignored-error" ||
-        (onTests.has(rule) && /\.test\.[cm]?[jt]s$/.test(place))
-          ? [diagnostic(rule, testMessageIds[rule] ?? messageId)]
+        rule === "product/no-ignored-error" || onTests.has(rule)
+          ? [diagnostic(rule, messageId)]
           : [];
       assert.deepEqual(
         await idsOf(reported, place, [rule]),
@@ -115,15 +118,26 @@ test("development scripts get the product rules", async () => {
     }
 });
 
+test("development scripts and their tests may not drop a promise with void", async () => {
+  const reported = `import { readFile } from "node:fs/promises";\nvoid readFile("x");\nvoid readFile("x").then((text) => console.log(text));\n`;
+  const kept = `import { readFile } from "node:fs/promises";\nreadFile("x").then(\n  (text) => console.log(text),\n  (error) => console.error(error)\n);\n`;
+  const rule = ["@typescript-eslint/no-floating-promises"];
+  for (const place of [...scriptPlaces, ...scriptTestPlaces, ...fakePlaces]) {
+    assert.deepEqual(
+      await idsOf(reported, place, rule),
+      [diagnostic(rule[0], "floating"), diagnostic(rule[0], "floating")],
+      place
+    );
+    assert.deepEqual(await lint(kept, place, rule), [], place);
+  }
+});
+
 // yaml은 루트 package.json의 devDependencies에 있고, left-pad는 선언되지 않았다.
 test("development scripts and their tests import only declared packages", async () => {
   const reported = `import pad from "left-pad";\nexport const padded = pad("1", 3);\n`;
   const kept = `import { parse } from "yaml";\nexport const read = (text) => parse(text);\n`;
   const rule = ["product/no-undeclared-import"];
-  for (const place of [
-    ...scriptPlaces,
-    ...scriptTestPlaces.filter((p) => !p.includes("fixtures")),
-  ]) {
+  for (const place of [...scriptPlaces, ...scriptTestPlaces]) {
     assert.deepEqual(
       await idsOf(reported, place, rule),
       [diagnostic("product/no-undeclared-import", "undeclared")],
@@ -137,7 +151,7 @@ test("development scripts do not drop the error an error listener receives", asy
   const reported = `export const watch = (child) => child.stdin.on("error", () => {});\n`;
   const kept = `import { isDisconnect } from "@babojubot/contracts";\nexport const watch = (child, record) =>\n  child.stdin.on("error", (error) => {\n    if (!isDisconnect(error)) record("stdin-error", { code: error.code });\n  });\n`;
   const rule = ["product/no-ignored-error"];
-  for (const place of [...scriptPlaces, ...scriptTestPlaces]) {
+  for (const place of [...scriptPlaces, ...scriptTestPlaces, ...fakePlaces]) {
     assert.deepEqual(
       await idsOf(reported, place, rule),
       [diagnostic("product/no-ignored-error", "unnamed")],
@@ -153,6 +167,7 @@ const chainPlaces = [
   "apps/server/src/app.ts",
   "packages/runtime/src/providers/claude.ts",
   ...scriptPlaces,
+  ...fakePlaces,
 ];
 const chainTestPlaces = [
   "packages/db/src/client.test.ts",
@@ -352,6 +367,7 @@ test("long-running children are launched only through the shared launch", async 
     "packages/runtime/src/providers/container.ts",
     "packages/db/src/embedded.ts",
     ...chainTestPlaces,
+    ...fakePlaces,
   ])
     for (const code of Object.values(directLaunches).filter(
       (code) => !code.includes("getBuiltinModule")
@@ -499,15 +515,16 @@ test("hand-written polling loops and timer races are refused in tool scripts", a
       handPollReports[shape],
       `${place}: ${shape}`
     );
-  assert.deepEqual(
-    await idsOf(
-      handPolls["a Date.now deadline checked in a loop body that throws"],
-      "scripts/live/chaos-scenes.mjs",
-      handPollRule
-    ),
-    handPollReports["a Date.now deadline checked in a loop body that throws"],
-    "scripts/live/chaos-scenes.mjs: a Date.now deadline checked in a loop body that throws"
-  );
+  for (const other of ["scripts/live/chaos-scenes.mjs", ...fakePlaces])
+    assert.deepEqual(
+      await idsOf(
+        handPolls["a Date.now deadline checked in a loop body that throws"],
+        other,
+        handPollRule
+      ),
+      handPollReports["a Date.now deadline checked in a loop body that throws"],
+      `${other}: a Date.now deadline checked in a loop body that throws`
+    );
 });
 
 const numberRule = ["product/no-number-signal"];
@@ -1234,6 +1251,7 @@ test("failures are collected only through attemptAll, attemptEach and combinedFa
     "apps/server/src/app.ts",
     "packages/runtime/src/providers/claude.ts",
     "scripts/live/chaos-run.mjs",
+    "packages/runtime/test-fixtures/replay.mjs",
     "packages/runtime/src/providers/process.test.ts",
     "apps/server/test/support.ts",
   ];
@@ -1460,6 +1478,7 @@ const gitListPlaces = [
   "scripts/gh-post.test.mjs",
   ".agents/scripts/worker-permissions.test.ts",
   "packages/process/src/ps.ts",
+  "packages/runtime/test-fixtures/replay.mjs",
 ];
 const childProcess = `import { execFileSync, execSync, spawnSync } from "node:child_process";\n`;
 /** 경로 목록을 -z 없이 읽는 모양과 -z를 하위 명령 바로 다음에 둔 같은 모양의 짝이다. 옵션을 git처럼 해석하지 않아 하위 명령 바로 다음의 `-z`만 NUL 목록으로 인정한다. */

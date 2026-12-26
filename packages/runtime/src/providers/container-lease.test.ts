@@ -7,6 +7,7 @@ import {
   sameAs,
   testFolders,
 } from "@babojubot/process/testing";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import {
   ContainerLeaseFailure,
   reserveContainer,
@@ -27,7 +28,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const folders = testFolders({ tier: "process" });
-const fakeDocker = path.resolve("test-fixtures", "fake-docker.mjs");
+const fake = runtimeFakes(folders);
 
 /** 가짜 docker는 부른 명령을 모두 기록한다. `rm-fails`가 있으면 지우기가 실패하고 컨테이너가 남는다. */
 async function fakeEngine(files: Record<string, string> = {}) {
@@ -41,7 +42,7 @@ async function fakeEngine(files: Record<string, string> = {}) {
       await writeFile(path.join(root, name), content);
   });
   const settings: ContainerSettings = {
-    docker: [process.execPath, fakeDocker, root, "{}"],
+    docker: [...fake("fake-docker.mjs"), root, "{}"],
     image: "babojubot-runner",
     owner: "owner-test",
     relay: attachedRelayHub(folders),

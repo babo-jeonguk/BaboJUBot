@@ -50,7 +50,7 @@ export async function startIsolatedServer(
   }: { clock?: string; stopFailureExpected?: boolean } = {}
 ): Promise<ServerProcess & ServerClock> {
   const server = await startServerProcess(owner, {
-    entry: clock ? clockMain : main,
+    command: [process.execPath, clock ? clockMain : main],
     label: "격리 E2E 서버",
     env: {
       // 조직 생성만 보므로 기본 가짜 프로바이더 하나면 된다. 공용 서버의 프로바이더 고르기용 설정은 넘기지 않는다.

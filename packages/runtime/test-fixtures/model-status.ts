@@ -2,6 +2,7 @@ import { hasErrorCode } from "@babojubot/contracts/failure";
 
 const connectionLost = hasErrorCode(
   "ECONNREFUSED",
+  "EADDRNOTAVAIL",
   "ECONNRESET",
   "EPIPE",
   "UND_ERR_SOCKET"

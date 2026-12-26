@@ -4,6 +4,7 @@ import type net from "node:net";
 import path from "node:path";
 import type { RunRequest } from "@babojubot/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fixtureFile, runtimeFakes } from "./fake-programs-support.ts";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider } from "./codex.ts";
 import type { ContainerSettings } from "./container.ts";
@@ -24,7 +25,6 @@ import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import {
   connectionsFor,
   control,
-  fixture,
   holdAt,
   resetDoubles,
   resetGate,
@@ -59,6 +59,7 @@ vi.mock("node:fs/promises", async (original) =>
  * 실행이 돌아온 것은 그 프로그램이 끝났다는 증거가 아니다: 제품 프로바이더는 프로그램의 끝을 확인하지 못해도 정상으로 돌아온다.
  */
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const relayHub = sharedRelayHub(folders);
 const providers = providerOwnership(folders);
 // 대역 칸 되돌리기는 시험마다 맨 먼저 맡겨 맨 나중에 놓는다(실행이 돌아온 뒤). gate는 정리의 첫 동기 단계에서 끈다(붙잡힌 작업 풀기와
@@ -102,17 +103,16 @@ async function prepare(connection: (typeof connections)[number]) {
       script,
       `require("node:fs").appendFileSync(${JSON.stringify(dump)}, JSON.stringify(process.env) + "\\n");
 if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
-  require(${JSON.stringify(fixture("mount-scan.ts"))}).scanMounts(${JSON.stringify(scans)}, "synthetic-login");`
+  require(${JSON.stringify(fixtureFile("mount-scan.ts"))}).scanMounts(${JSON.stringify(scans)}, "synthetic-login");`
     );
     await mkdir(state);
     await mkdir(path.dirname(original), { recursive: true });
     await writeFile(original, '{"synthetic-login":1}', { mode: 0o600 });
   });
-  const dumper: [string, ...string[]] = [process.execPath, script];
+  const dumper: [string, ...string[]] = fake.written(script);
   const container: ContainerSettings = {
     docker: [
-      process.execPath,
-      fixture("fake-docker.mjs"),
+      ...fake("fake-docker.mjs"),
       state,
       JSON.stringify({ codex: dumper, agy: dumper }),
     ],

@@ -1,6 +1,7 @@
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { required, request, claudeCallLimits } from "./test-support.ts";
 import { exited, testFolders, needs } from "@babojubot/process/testing";
 import { loggedDiagnostics } from "@babojubot/process/test-support";
@@ -25,6 +26,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
 const createClaudeProvider = providers.owning(
   unownedClaudeProvider,
@@ -71,8 +73,7 @@ it("finishes a duplex stream, normalizes missing usage and publishes no raw cont
   const provider = createClaudeProvider({
     dataDir: root,
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-finish.synthetic.json"),
     ],
   });
@@ -104,8 +105,7 @@ it("interrupts through the protocol and deletes attempt credentials after proces
   const provider = createClaudeProvider({
     dataDir: root,
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-cancel.synthetic.json"),
     ],
   });
@@ -135,8 +135,7 @@ it("delivers steering to the active stream and rejects unknown and finished runs
   const provider = createClaudeProvider({
     dataDir: await home(),
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-steer.synthetic.json"),
     ],
   });
@@ -236,11 +235,7 @@ async function costPeer(root: string, scene: unknown) {
   );
   return createClaudeProvider({
     dataDir: root,
-    command: [
-      process.execPath,
-      path.resolve("test-fixtures/claude-cost-state.synthetic.mjs"),
-      file,
-    ],
+    command: [...fake("claude-cost-state.synthetic.mjs"), file],
   });
 }
 it("resumes the requested session and subtracts the cost Claude saved for it", async () => {
@@ -248,8 +243,7 @@ it("resumes the requested session and subtracts the cost Claude saved for it", a
   const provider = createClaudeProvider({
     dataDir: root,
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-resume.synthetic.json"),
     ],
   });
@@ -276,8 +270,7 @@ it("does not guess a resumed session's cost when Claude's saved cost cannot be r
   const provider = createClaudeProvider({
     dataDir: await home(),
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-resume.synthetic.json"),
     ],
   });
@@ -689,8 +682,7 @@ it("records the latest primary-session token size, request timestamp and cache T
   const provider = createClaudeProvider({
     dataDir: root,
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-finish.synthetic.json"),
     ],
   });
@@ -750,11 +742,7 @@ it("compacts the saved launch with the same session and requires a compact bound
   );
   const provider = createClaudeProvider({
     dataDir: root,
-    command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
-      fixture,
-    ],
+    command: [...fake("replay.mjs"), fixture],
   });
   expect(provider.adapter.capabilities.precompact).toBe(true);
   const session = {
@@ -818,10 +806,7 @@ it("waits for an orphaned child to exit before settling cancellation", async () 
     controller = new AbortController();
   const provider = createClaudeProvider({
     dataDir: root,
-    command: [
-      process.execPath,
-      path.resolve("test-fixtures/claude-orphan.synthetic.mjs"),
-    ],
+    command: fake("claude-orphan.synthetic.mjs"),
   });
   const input = request();
   const result = await folders.within(
@@ -855,8 +840,7 @@ it("compacts through the real compact protocol output", async () => {
   const provider = createClaudeProvider({
     dataDir: root,
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/claude-simulator.mjs"),
+      ...fake("claude-simulator.mjs"),
       "--recording",
       path.resolve("test-fixtures/claude-recorded.json"),
     ],
@@ -887,8 +871,7 @@ it("keeps the run open for a background command and finishes with the turn that 
   const provider = createClaudeProvider({
     dataDir: await home(),
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-background-recorded.json"),
     ],
   });
@@ -944,8 +927,7 @@ it("finishes with its result when a foreground task never reports back", async (
   const provider = createClaudeProvider({
     dataDir: await home(),
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-foreground-task.synthetic.json"),
     ],
   });
@@ -970,8 +952,7 @@ it("cancels a run that is waiting for a background command", async () => {
   const provider = createClaudeProvider({
     dataDir: await home(),
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-background-hang.synthetic.json"),
     ],
   });
@@ -1019,7 +1000,7 @@ async function runBackgroundLost(
   );
   const provider = createClaudeProvider({
     dataDir: root,
-    command: [process.execPath, path.resolve("test-fixtures/replay.mjs"), file],
+    command: [...fake("replay.mjs"), file],
   });
   return folders.within(
     provider.adapter.execute(request(), {

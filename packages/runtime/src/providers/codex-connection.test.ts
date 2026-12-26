@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { openCodexConnection } from "./codex-connection.ts";
 import {
   ProtocolClosed,
@@ -45,6 +46,7 @@ vi.mock("@babojubot/process", async (original) =>
   (await import("./test-folders.ts")).owningLaunchTree(await original())
 );
 const owner = testFolders({ tier: "process" });
+const fake = runtimeFakes(owner);
 const providers = providerOwnership(owner);
 /**
  * 연결의 끝은 `ownRun`이 판정한다(`broken`이면 정리 실패).
@@ -142,7 +144,7 @@ async function peer(
     writeFile(file, JSON.stringify({ steps }))
   );
   return openOwned({
-    command: [process.execPath, path.resolve("test-fixtures/replay.mjs")],
+    command: fake("replay.mjs"),
     args: [file],
     cwd: root,
     env: { PATH: process.env.PATH },
@@ -455,7 +457,7 @@ describe("a Codex app-server connection", () => {
       )
     );
     const connection = openOwned({
-      command: [process.execPath, path.resolve("test-fixtures/replay.mjs")],
+      command: fake("replay.mjs"),
       args: [file],
       cwd: root,
       env: { PATH: process.env.PATH },

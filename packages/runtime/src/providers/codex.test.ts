@@ -1,6 +1,7 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import {
   createCodexProvider as unownedCodexProvider,
   type CodexOptions,
@@ -54,6 +55,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const fixturePoints = sharedFixturePoints(folders);
 const providers = providerOwnership(folders);
 const createCodexProvider = providers.owning(
@@ -68,8 +70,7 @@ it("initializes an app-server, runs a turn, and keeps unreported usage null", as
   const provider = createCodexProvider({
     dataDir,
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/codex-finish.synthetic.json"),
     ],
   });
@@ -98,8 +99,7 @@ it("accepts steering only after the expected turn acknowledgment", async () => {
   const provider = createCodexProvider({
     dataDir,
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/codex-steer.synthetic.json"),
     ],
   });
@@ -141,8 +141,7 @@ it("resumes the requested thread and reports only this attempt usage", async () 
   const provider = createCodexProvider({
     dataDir,
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/codex-resume.synthetic.json"),
     ],
   });
@@ -175,8 +174,7 @@ it("checks version and product login without starting a model turn", async () =>
   const provider = createCodexProvider({
     dataDir,
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/codex-finish.synthetic.json"),
     ],
   });
@@ -196,8 +194,7 @@ it("runs the exec alternative with steering explicitly unsupported", async () =>
     dataDir,
     mode: "exec",
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/codex-exec.synthetic.json"),
     ],
   });
@@ -258,11 +255,7 @@ it("reads the app-server model catalog without starting a model turn", async () 
   );
   const provider = createCodexProvider({
     dataDir: root,
-    command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
-      fixture,
-    ],
+    command: [...fake("replay.mjs"), fixture],
   });
   expect(
     await folders.within(
@@ -307,11 +300,7 @@ describe("usage numbers outside the contract", () => {
       createCodexProvider({
         dataDir: root,
         mode,
-        command: [
-          process.execPath,
-          path.resolve("test-fixtures/replay.mjs"),
-          file,
-        ],
+        command: [...fake("replay.mjs"), file],
       }).adapter.execute(input, {
         signal: new AbortController().signal,
         emit: async () => {},
@@ -491,11 +480,7 @@ describe("usage numbers outside the contract", () => {
     return folders.within(
       createCodexProvider({
         dataDir: root,
-        command: [
-          process.execPath,
-          path.resolve("test-fixtures/replay.mjs"),
-          file,
-        ],
+        command: [...fake("replay.mjs"), file],
       }).adapter.execute(input, {
         signal: controller.signal,
         emit: async () => {
@@ -581,11 +566,7 @@ describe("one app-server connection per call", () => {
     const provider = providers.ownProvider(
       unownedCodexProvider({
         dataDir: root,
-        command: [
-          process.execPath,
-          path.resolve("test-fixtures/codex-peer.synthetic.mjs"),
-          script,
-        ],
+        command: [...fake("codex-peer.synthetic.mjs"), script],
         ...(timeouts ? { timeouts } : {}),
         ...(clock ? { clock } : {}),
       }),

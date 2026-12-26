@@ -15,6 +15,7 @@ import {
   testFolders,
 } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { AskAgain, EventFeed, EventStreamEnded } from "./opencode-events.ts";
 import { containerRunUsersMs, runEndMs } from "./process.ts";
 import type { OpenRelay, RelayHub } from "./relay.ts";
@@ -61,6 +62,7 @@ vi.mock("./users-ended.ts", async (original) => {
 });
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
 const relayHub = sharedRelayHub(folders);
 
@@ -91,8 +93,7 @@ async function container(
   };
   const settings = {
     docker: [
-      process.execPath,
-      path.resolve("test-fixtures", "fake-docker.mjs"),
+      ...fake("fake-docker.mjs"),
       root,
       JSON.stringify({ node: [process.execPath] }),
     ] as [string, ...string[]],

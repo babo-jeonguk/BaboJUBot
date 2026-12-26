@@ -15,6 +15,7 @@ import type net from "node:net";
 import path from "node:path";
 import type { RunRequest } from "@babojubot/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fixtureFile, runtimeFakes } from "./fake-programs-support.ts";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider } from "./codex.ts";
 import type { ContainerSettings } from "./container.ts";
@@ -34,7 +35,6 @@ import { providerOwnership } from "./test-folders.ts";
 import {
   connectionsFor,
   control,
-  fixture,
   holdAt,
   resetDoubles,
   resetGate,
@@ -80,6 +80,7 @@ vi.mock("node:fs/promises", async (original) =>
  * 실행이 돌아온 것은 그 프로그램이 끝났다는 증거가 아니다: 제품 프로바이더는 프로그램의 끝을 확인하지 못해도 정상으로 돌아온다.
  */
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
 /** 거절은 실행을 시작하기 전의 확인에서 나므로 그 획득의 상한(기본 `step`)으로 기다린다. */
 const runRefusal = (running: Acquiring<unknown>) =>
@@ -136,17 +137,16 @@ async function setup(connection: (typeof connections)[number]) {
       script,
       `require("node:fs").appendFileSync(${JSON.stringify(dump)}, JSON.stringify(process.env) + "\\n");
 if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
-  require(${JSON.stringify(fixture("mount-scan.ts"))}).scanMounts(${JSON.stringify(scans)}, "synthetic-login");`
+  require(${JSON.stringify(fixtureFile("mount-scan.ts"))}).scanMounts(${JSON.stringify(scans)}, "synthetic-login");`
     );
     await mkdir(state);
     await mkdir(path.dirname(original), { recursive: true });
     await writeFile(original, '{"synthetic-login":1}', { mode: 0o600 });
   });
-  const dumper: [string, ...string[]] = [process.execPath, script];
+  const dumper: [string, ...string[]] = fake.written(script);
   const container: ContainerSettings = {
     docker: [
-      process.execPath,
-      fixture("fake-docker.mjs"),
+      ...fake("fake-docker.mjs"),
       state,
       JSON.stringify({ codex: dumper, agy: dumper }),
     ],

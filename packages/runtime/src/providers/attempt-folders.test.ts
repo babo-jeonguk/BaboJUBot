@@ -6,6 +6,7 @@ import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { entryState, loggedDiagnostics } from "@babojubot/process/test-support";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { attemptFolder } from "./attempt-folder.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
@@ -141,6 +142,7 @@ vi.mock("./owned-folder.ts", async (importOriginal) => {
 });
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
 const createClaudeProvider = providers.owning(
   unownedClaudeProvider,
@@ -292,11 +294,7 @@ async function antigravity(root: string) {
   );
   const provider = createAntigravityProvider({
     dataDir: root,
-    command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
-      fixture,
-    ],
+    command: [...fake("replay.mjs"), fixture],
   });
   const input = {
     ...request(),
@@ -322,8 +320,7 @@ describe("an attempt folder that cannot be removed", () => {
     const provider = createClaudeProvider({
       dataDir: root,
       command: [
-        process.execPath,
-        path.resolve("test-fixtures/replay.mjs"),
+        ...fake("replay.mjs"),
         path.resolve("test-fixtures/claude-finish.synthetic.json"),
       ],
     });
@@ -367,10 +364,7 @@ describe("an attempt folder that cannot be removed", () => {
     );
     const provider = createOpenCodeProvider({
       dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-      ],
+      command: fake("opencode-simulator.mjs"),
     });
     const input = request();
     const { calls: loggedCalls } = diagnostics();
@@ -448,10 +442,7 @@ describe("an OpenCode server that cannot be prepared", () => {
     );
     const provider = createOpenCodeProvider({
       dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-      ],
+      command: fake("opencode-simulator.mjs"),
     });
     const input = request();
     const fault: Fault = {
@@ -506,8 +497,7 @@ describe("an attempt whose programs were not confirmed ended", () => {
 
   it("keeps the Claude Code attempt folder without its credential copy, and says where and why", async () => {
     const { root, provider } = await claude([
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+      ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-finish.synthetic.json"),
     ]);
     const input = request();
@@ -554,10 +544,7 @@ describe("an attempt whose programs were not confirmed ended", () => {
     );
     const provider = createOpenCodeProvider({
       dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-      ],
+      command: fake("opencode-simulator.mjs"),
     });
     diagnostics();
     // 서버마다 자기에게 준 설정 폴더와, 그 실행의 기록 이름.

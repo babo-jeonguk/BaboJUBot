@@ -4,8 +4,8 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { stageTierMs } from "@babojubot/process/test-support";
+import { brokenRun, faultOf, runtimeFakes } from "./fake-programs-support.ts";
 import { runnerVersion } from "./container.ts";
-import { stderrJsonLines } from "./test-support.ts";
 import {
   DockerFixtureFailure,
   fixtureRecipe,
@@ -22,14 +22,13 @@ declare module "@babojubot/process/test-support" {
     DOCKER_FIXTURE: Record<string, never>;
     /** 대역 엔진의 상태·인계물 파일을 읽고 쓰는 단계. */
     DOCKER_FIXTURE_FILE: Record<string, never>;
-    /** 대역 이미지 엔진이 미지원 요청을 거절하는지 직접 부르는 단계. */
+    /** 대역 이미지 엔진을 직접 부르는 단계. */
     DOCKER_FIXTURE_ARGUMENTS: Record<string, never>;
-    /** 가짜 docker가 지원하지 않는 요청을 거절하는지 직접 부르는 단계. */
-    FAKE_DOCKER_ARGUMENTS: Record<string, never>;
   }
 }
 
 const folders = testFolders({ tier: "quick" });
+const fake = runtimeFakes(folders);
 
 const base = "node:24-bookworm-slim";
 const baseId = `sha256:${"a".repeat(64)}`;
@@ -43,6 +42,7 @@ type EngineState = {
   pull: Record<string, string>;
   dockerfile: string;
   fail?: Record<string, number>;
+  failureOutput?: string;
   moveBaseOnBuild?: string;
   keepOnRemove?: boolean;
   calls: string[][];
@@ -80,11 +80,8 @@ async function fakeEngine(start: Partial<EngineState> = {}) {
     "DOCKER_FIXTURE_FILE"
   );
   return {
-    docker: [
-      process.execPath,
-      path.resolve("test-fixtures", "fake-docker-images.ts"),
-      stateFile,
-    ],
+    docker: [...fake("fake-docker-images.ts"), stateFile],
+    stateFile,
     out: path.join(folder, "fixture.json"),
     folder,
     workDir,
@@ -223,28 +220,23 @@ it("fails a build the engine refuses by its operation and hands over nothing", a
 });
 
 it("keeps the end of the engine's error output in a failed build's detail", async () => {
-  const engine = await fakeEngine({ dockerfile: "FROM other\n" });
+  const engine = await fakeEngine({
+    fail: { build: 1 },
+    failureOutput: "building\nno space left on device\n",
+  });
   const failure = await refusal(preparing(engine), "the fixture preparation");
   expect(failure).toEqual(
     failureOf(DockerFixtureFailure, {
       detail: {
         code: "COMMAND_FAILED",
         operation: "build",
-        exitCode: 64,
+        exitCode: 1,
         signal: null,
         killed: false,
-        stderrTail: expect.any(String),
+        stderrTail: "building\nno space left on device\n",
       },
     })
   );
-  if (
-    !(failure instanceof DockerFixtureFailure) ||
-    failure.detail.code !== "COMMAND_FAILED"
-  )
-    throw new Error("expected the docker build command failure");
-  const tail = stderrJsonLines(failure.detail.stderrTail);
-  expect(tail).toHaveLength(1);
-  expect(tail[0]).toMatchObject({ code: "FAKE_DOCKER_UNSUPPORTED" });
 });
 
 const mismatch = (
@@ -375,33 +367,9 @@ async function runFake(engine: Engine, args: string[]) {
   );
 }
 
-async function fakeDocker(programs: Record<string, string[]> = {}) {
-  const root = await folders.within(
-    folders.make("babojubot-fake-docker-"),
-    "DOCKER_FIXTURE_FILE"
-  );
-  const run = (args: string[]) =>
-    folders.step(
-      "FAKE_DOCKER_ARGUMENTS",
-      (signal) =>
-        readCommand(
-          process.execPath,
-          [
-            path.resolve("test-fixtures", "fake-docker.mjs"),
-            root,
-            JSON.stringify(programs),
-            ...args,
-          ],
-          {
-            limitMs: stageTierMs.step,
-            maxOutputBytes: 64 * 1024,
-            signal,
-          }
-        ),
-      { cancel: { endMs: stageTierMs.step } }
-    );
-  return { root, run };
-}
+/** 가짜 docker가 다루지 않는다고 알린 고장. 거절한 docker 인수를 그대로 담는다. */
+const refused = (args: readonly string[]) =>
+  ({ code: "UNEXPECTED_REQUEST", request: JSON.stringify(args) }) as const;
 
 it.each([
   ["an unknown verb", ["version"]],
@@ -416,18 +384,18 @@ it.each([
 ] as const)(
   "refuses %s with its own diagnostic from the fake docker",
   async (_what, args) => {
-    const docker = await fakeDocker({
-      node: [process.execPath, "-e", ""],
-    });
-    const command = [...args];
-    const run = await docker.run(command);
-    expect(run.code).toBe(64);
-    expect(stderrJsonLines(run.stderr)).toEqual([
-      {
-        code: "FAKE_DOCKER_UNSUPPORTED",
-        args: command,
-      },
-    ]);
+    const root = await folders.within(
+      folders.make("babojubot-fake-docker-"),
+      "DOCKER_FIXTURE_FILE"
+    );
+    const given = [
+      root,
+      JSON.stringify({ node: [process.execPath, "-e", ""] }),
+      ...args,
+    ];
+    expect(await brokenRun(folders, "fake-docker.mjs", given)).toEqual(
+      faultOf("fake-docker.mjs", given, refused(args))
+    );
   }
 );
 
@@ -451,15 +419,10 @@ it.each([
   "refuses %s with its own diagnostic from the fake image engine",
   async (_what, args) => {
     const engine = await fakeEngine();
-    const command = [...args];
-    const run = await runFake(engine, command);
-    expect(run.code).toBe(64);
-    const lines = run.stderr.trim().split("\n");
-    expect(lines).toHaveLength(1);
-    expect(JSON.parse(lines[0]!)).toEqual({
-      code: "FAKE_DOCKER_UNSUPPORTED",
-      args: command,
-    });
+    const given = [engine.stateFile, ...args];
+    expect(await brokenRun(folders, "fake-docker-images.ts", given)).toEqual(
+      faultOf("fake-docker-images.ts", given, refused(args))
+    );
   }
 );
 
@@ -471,14 +434,10 @@ it("refuses a wrong request with its own diagnostic even when the engine would f
     "[{{json .ID}},{{json .Name}},{{json .OSType}},{{json .Architecture}}]",
     "--debug",
   ];
-  const run = await runFake(engine, command);
-  expect(run.code).toBe(64);
-  const lines = run.stderr.trim().split("\n");
-  expect(lines).toHaveLength(1);
-  expect(JSON.parse(lines[0]!)).toEqual({
-    code: "FAKE_DOCKER_UNSUPPORTED",
-    args: command,
-  });
+  const given = [engine.stateFile, ...command];
+  expect(await brokenRun(folders, "fake-docker-images.ts", given)).toEqual(
+    faultOf("fake-docker-images.ts", given, refused(command))
+  );
 });
 
 it("fails an image inspect of a missing image with the planned failure before answering missing", async () => {
@@ -505,14 +464,10 @@ it("refuses an invocation filter with no value", async () => {
     "--filter",
     "label=babojubot.fixture.invocation=",
   ];
-  const run = await runFake(engine, command);
-  expect(run.code).toBe(64);
-  const lines = run.stderr.trim().split("\n");
-  expect(lines).toHaveLength(1);
-  expect(JSON.parse(lines[0]!)).toEqual({
-    code: "FAKE_DOCKER_UNSUPPORTED",
-    args: command,
-  });
+  const given = [engine.stateFile, ...command];
+  expect(await brokenRun(folders, "fake-docker-images.ts", given)).toEqual(
+    faultOf("fake-docker-images.ts", given, refused(command))
+  );
 });
 
 it("fails a build whose Dockerfile cannot be read as a failed command, not an unsupported request", async () => {
@@ -530,13 +485,13 @@ it("fails a build whose Dockerfile cannot be read as a failed command, not an un
     "babojubot.fixture.invocation=test-invocation",
     engine.folder,
   ];
-  const run = await runFake(engine, command);
-  expect(run.code).toBe(65);
-  expect(stderrJsonLines(run.stderr)).toEqual([
-    {
-      code: "FAKE_DOCKER_STATE_UNREADABLE",
-      entry: "Dockerfile",
-      cause: "EISDIR",
-    },
-  ]);
+  const given = [engine.stateFile, ...command];
+  expect(await brokenRun(folders, "fake-docker-images.ts", given)).toEqual(
+    faultOf(
+      "fake-docker-images.ts",
+      given,
+      { code: "STATE_UNREADABLE", entry: "Dockerfile" },
+      "EISDIR"
+    )
+  );
 });

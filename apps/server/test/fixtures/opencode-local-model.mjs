@@ -2,12 +2,15 @@
 // 사용: node opencode-local-model.mjs <opencode 실행 파일> <가짜 모델 주소(/v1까지)> <opencode 인자...>
 // 제품 adapter가 준 설정(OPENCODE_CONFIG_CONTENT: 조직 도구 MCP·권한)은 그대로 두고, 모델 공급자를 가짜 하나로 제한하는 설정만 더한다.
 import { spawn } from "node:child_process";
+import { endActed, FakeFault } from "@babojubot/process/fake-end";
 
 const [program, baseURL, ...args] = process.argv.slice(2);
 if (program === undefined || baseURL === undefined)
-  throw new Error(
-    "usage: node opencode-local-model.mjs <opencode program> <model address> <opencode arguments...>"
-  );
+  throw new FakeFault({
+    code: "BAD_USAGE",
+    usage:
+      "opencode-local-model.mjs <opencode program> <model address> <opencode arguments...>",
+  });
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || "{}");
 config.enabled_providers = ["fixture"];
 config.providers = {
@@ -45,11 +48,13 @@ const child = spawn(program, args, {
 /** @type {NodeJS.Signals[]} */
 const forwarded = ["SIGTERM", "SIGINT", "SIGHUP"];
 for (const signal of forwarded) process.on(signal, () => child.kill(signal));
-child.on("exit", (code, signal) => {
-  if (signal) process.kill(process.pid, signal);
-  else process.exit(code ?? 1);
+/** @type {{ code: number | null; signal: NodeJS.Signals | null }} */
+const end = await new Promise((resolve, reject) => {
+  child.on("exit", (code, signal) => resolve({ code, signal }));
+  child.on("error", reject);
 });
-child.on("error", (error) => {
-  console.error("[opencode-local-model] OpenCode did not start", error);
-  process.exitCode = 127;
-});
+if (end.signal) {
+  // 넘겨주던 처리기가 남아 있으면 이 프로그램은 그 신호로 끝나지 않는다.
+  process.removeAllListeners(end.signal);
+  process.kill(process.pid, end.signal);
+} else await endActed(end.code ?? 1);

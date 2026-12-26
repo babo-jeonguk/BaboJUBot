@@ -3,16 +3,18 @@ import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { cliAdapters, createCliHome, quirky } from "./cli-tolerance-support.ts";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import { claudeCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 const folders = testFolders({ tier: "quick" });
+const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
 const createClaudeProvider = providers.owning(
   unownedClaudeProvider,
   claudeCallLimits
 );
-const adapters = cliAdapters(providers);
+const adapters = cliAdapters(providers, fake);
 const home = () => createCliHome(folders);
 
 describe("connections", () => {
@@ -22,7 +24,7 @@ describe("connections", () => {
       dataDir,
       id: "claude-work",
       label: "Claude Code (work)",
-      command: quirky("claude", "plain"),
+      command: quirky(fake, "claude", "plain"),
     });
     expect([provider.id, provider.label]).toEqual([
       "claude-work",

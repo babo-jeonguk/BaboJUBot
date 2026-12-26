@@ -22,7 +22,6 @@ import {
   OutputOpenAfterEnd,
   TreeLaunchRefused,
   reportAfter,
-  readCommand,
 } from "@babojubot/process";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -45,6 +44,13 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
+import {
+  actedEndImport,
+  brokenRun,
+  faultOf,
+  fixtureFile,
+  runtimeFakes,
+} from "./fake-programs-support.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import {
   createCodexProvider as unownedCodexProvider,
@@ -89,6 +95,7 @@ import {
 } from "@babojubot/process/test-support";
 import { relaySockets } from "./relay.ts";
 import {
+  closedOrigin,
   required,
   attachedRelayHub,
   request,
@@ -97,7 +104,6 @@ import {
   codexCallLimits,
   openCodeCallLimits,
   containerCallLimits,
-  stderrJsonLines,
 } from "./test-support.ts";
 import {
   failingConnectsDuring,
@@ -350,6 +356,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const relayHub = sharedRelayHub(folders);
 const relayHubWithoutToolsEnd = sharedRelayHubWithoutToolsEnd(folders);
 const fixturePoints = sharedFixturePoints(folders);
@@ -458,7 +465,6 @@ function expectUnverified(
   expect(error).toContain(unverifiedBecause[because]);
   expect(error).not.toContain(leftLogin);
 }
-const fixture = (name: string) => path.resolve("test-fixtures", name);
 async function setup(programs: Record<string, string[]>, base = tmpdir()) {
   // 임시 폴더가 링크 뒤에 있으면(macOS) 그 실제 경로로 둔다. 링크 뒤 데이터 폴더는 container-mounts 시험이 본다.
   const made = await folders.within(
@@ -479,12 +485,7 @@ async function setup(programs: Record<string, string[]>, base = tmpdir()) {
       await mkdir(folder, { recursive: true });
   });
   const container: ContainerSettings = {
-    docker: [
-      process.execPath,
-      fixture("fake-docker.mjs"),
-      state,
-      JSON.stringify(programs),
-    ],
+    docker: [...fake("fake-docker.mjs"), state, JSON.stringify(programs)],
     image,
     owner: "owner-test",
     relay: relayHub,
@@ -527,7 +528,7 @@ async function setup(programs: Record<string, string[]>, base = tmpdir()) {
  */
 const leftBehind = (held: string) => {
   const points = JSON.stringify(
-    pathToFileURL(fixture("fixture-point.ts")).href
+    pathToFileURL(fixtureFile("fixture-point.ts")).href
   );
   return `
   const fs = require("node:fs"), path = require("node:path");
@@ -570,17 +571,15 @@ const control = (signal = new AbortController().signal) => ({
   emit: async () => {},
 });
 
-const replaying = (record: string) => [
-  process.execPath,
-  fixture("replay.mjs"),
-  fixture(record),
+const replaying = (record: `${string}.json`) => [
+  ...fake("replay.mjs"),
+  fixtureFile(record),
 ];
-const openCodeSimulator = [process.execPath, fixture("opencode-simulator.mjs")];
 
 // 정리는 이 신호로 컨테이너 지우기를 기다리지 않고 그 호출이 쓰던 설비를 놓는다. 가짜 docker의 지우기는 시험이 놓아 줄 때까지 붙잡힌다.
 type ContainerCallCase = {
   name: string;
-  programs: Record<string, string[]>;
+  programs: () => Record<string, string[]>;
   create: (options: {
     dataDir: string;
     container: ContainerSettings;
@@ -591,44 +590,42 @@ describe("a call's users", needs("docker-isolation"), () => {
   it.each<ContainerCallCase>([
     {
       name: "Claude",
-      programs: { claude: replaying("claude-finish.synthetic.json") },
+      programs: () => ({ claude: replaying("claude-finish.synthetic.json") }),
       create: (options) => unownedClaudeProvider(options),
       limits: claudeLimits,
     },
     {
       name: "Codex (app-server)",
-      programs: { codex: replaying("codex-finish.synthetic.json") },
+      programs: () => ({ codex: replaying("codex-finish.synthetic.json") }),
       create: (options) => unownedCodexProvider(options),
       limits: codexLimits,
     },
     {
       name: "Codex (exec)",
-      programs: { codex: replaying("codex-exec.synthetic.json") },
+      programs: () => ({ codex: replaying("codex-exec.synthetic.json") }),
       create: (options) => unownedCodexProvider({ ...options, mode: "exec" }),
       limits: codexLimits,
     },
     {
       name: "OpenCode",
-      programs: { opencode: openCodeSimulator },
+      programs: () => ({ opencode: fake("opencode-simulator.mjs") }),
       create: (options) =>
         unownedOpenCodeProvider({
           ...options,
-          command: [openCodeSimulator[0]!, openCodeSimulator[1]!],
+          command: fake("opencode-simulator.mjs"),
         }),
       limits: openCodeLimits,
     },
     {
       name: "Antigravity",
-      programs: {
-        agy: [process.execPath, fixture("antigravity-simulator.mjs")],
-      },
+      programs: () => ({ agy: fake("antigravity-simulator.mjs") }),
       create: (options) => unownedAntigravityProvider(options),
       limits: antigravityLimits,
     },
   ])(
     "tells that the $name call stopped using its fixtures while its container's removal is still held",
     async ({ programs, create, limits }) => {
-      const env = await setup(programs);
+      const env = await setup(programs());
       const p = fixturePoints.scene();
       await pointsFor(env.state, p);
       const provider = create({ dataDir: env.root, container: env.container });
@@ -683,9 +680,8 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
   it("runs the provider in one container with only the allowed folders, no privileges and no GitHub login, then removes it", async () => {
     const env = await setup({
       claude: [
-        process.execPath,
-        fixture("replay.mjs"),
-        fixture("claude-finish.synthetic.json"),
+        ...fake("replay.mjs"),
+        fixtureFile("claude-finish.synthetic.json"),
       ],
     });
     await folders.step("CONTAINER_IO", async () => {
@@ -773,7 +769,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     expect(run.env).toMatchObject({
       HOME: home,
       CLAUDE_CONFIG_DIR: path.join(home, "config"),
-      ANTHROPIC_BASE_URL: "http://127.0.0.1:1/api/relay/claude",
+      ANTHROPIC_BASE_URL: `${closedOrigin}/api/relay/claude`,
       BABOJUBOT_PERSONAL: env.personal,
     });
     expect(run.env!.CLAUDE_CODE_OAUTH_TOKEN).toMatch(/^[\w-]{43}$/);
@@ -796,9 +792,8 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
   it("keeps the run token file out of the product folder that every agent container of the organization shares", async () => {
     const env = await setup({
       claude: [
-        process.execPath,
-        fixture("replay.mjs"),
-        fixture("claude-finish.synthetic.json"),
+        ...fake("replay.mjs"),
+        fixtureFile("claude-finish.synthetic.json"),
       ],
     });
     const provider = createClaudeProvider({
@@ -884,11 +879,10 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
       )
     );
     env.container.docker = [
-      process.execPath,
-      fixture("fake-docker.mjs"),
-      env.container.docker[2]!,
+      ...fake("fake-docker.mjs"),
+      env.state,
       JSON.stringify({
-        agy: [process.execPath, fixture("replay.mjs"), recording],
+        agy: [...fake("replay.mjs"), recording],
       }),
     ];
     const provider = createAntigravityProvider({
@@ -916,7 +910,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
 
   it("leaves a user's own Antigravity configuration in the workspace alone, and still runs in a container", async () => {
     const env = await setup({
-      agy: [process.execPath, fixture("antigravity-simulator.mjs")],
+      agy: fake("antigravity-simulator.mjs"),
     });
     const config = path.join(env.shared, ".agents/mcp_config.json");
     await folders.step("CONTAINER_IO", async () => {
@@ -940,9 +934,8 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
   it("removes the container as the last step of cancellation", async () => {
     const env = await setup({
       claude: [
-        process.execPath,
-        fixture("replay.mjs"),
-        fixture("claude-cancel.synthetic.json"),
+        ...fake("replay.mjs"),
+        fixtureFile("claude-cancel.synthetic.json"),
       ],
     });
     const provider = createClaudeProvider({
@@ -1057,9 +1050,8 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
   it("takes the relay back before removing the container, even when Docker cannot remove it", async () => {
     const env = await setup({
       claude: [
-        process.execPath,
-        fixture("replay.mjs"),
-        fixture("claude-cancel.synthetic.json"),
+        ...fake("replay.mjs"),
+        fixtureFile("claude-cancel.synthetic.json"),
       ],
     });
     await folders.step("CONTAINER_IO", () =>
@@ -1147,9 +1139,8 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
       dataDir: env.root,
       container: env.container,
       command: [
-        process.execPath,
-        fixture("replay.mjs"),
-        fixture("claude-finish.synthetic.json"),
+        ...fake("replay.mjs"),
+        fixtureFile("claude-finish.synthetic.json"),
       ],
     });
     const input = env.isolated();
@@ -1201,10 +1192,10 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
       )
     );
     env.container.docker = [
-      env.container.docker[0],
-      ...env.container.docker.slice(1, 3),
+      ...fake("fake-docker.mjs"),
+      env.state,
       JSON.stringify({
-        claude: [process.execPath, fixture("replay.mjs"), compact],
+        claude: [...fake("replay.mjs"), compact],
       }),
     ];
     const provider = createClaudeProvider({
@@ -1239,9 +1230,8 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
   it("runs Codex in a container", async () => {
     const env = await setup({
       codex: [
-        process.execPath,
-        fixture("replay.mjs"),
-        fixture("codex-finish.synthetic.json"),
+        ...fake("replay.mjs"),
+        fixtureFile("codex-finish.synthetic.json"),
       ],
     });
     const provider = createCodexProvider({
@@ -1274,9 +1264,8 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     ];
     const env = await setup({
       codex: [
-        process.execPath,
-        fixture("replay.mjs"),
-        fixture("codex-finish.synthetic.json"),
+        ...fake("replay.mjs"),
+        fixtureFile("codex-finish.synthetic.json"),
       ],
     });
     const provider = createCodexProvider({
@@ -1324,12 +1313,12 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
 
   it("controls OpenCode in a container with no network through connections the container offers to its relay", async () => {
     const env = await setup({
-      opencode: [process.execPath, fixture("opencode-simulator.mjs")],
+      opencode: fake("opencode-simulator.mjs"),
     });
     const provider = createOpenCodeProvider({
       dataDir: env.root,
       // 연결 폴더의 로그인을 읽는 이 컴퓨터의 프로그램도 가짜로 둔다.
-      command: [process.execPath, fixture("opencode-simulator.mjs")],
+      command: fake("opencode-simulator.mjs"),
       container: env.container,
     });
     expect(provider.isolatable).toBe(true);
@@ -1362,7 +1351,7 @@ describe(
   () => {
     it("copies no OpenCode login into the organization's product folder, and does not start over one left there", async () => {
       const env = await setup({
-        opencode: [process.execPath, fixture("opencode-simulator.mjs")],
+        opencode: fake("opencode-simulator.mjs"),
       });
       const connection = path.join(env.root, "providers/opencode");
       const login = {
@@ -1381,7 +1370,7 @@ describe(
       });
       const provider = createOpenCodeProvider({
         dataDir: env.root,
-        command: [process.execPath, fixture("opencode-simulator.mjs")],
+        command: fake("opencode-simulator.mjs"),
         container: env.container,
       });
       const result = await folders.within(
@@ -1416,7 +1405,7 @@ describe(
 
     it("does not start an isolated OpenCode attempt over a login list it cannot read", async () => {
       const env = await setup({
-        opencode: [process.execPath, fixture("opencode-simulator.mjs")],
+        opencode: fake("opencode-simulator.mjs"),
       });
       const data = path.join(
         env.root,
@@ -1433,7 +1422,7 @@ describe(
       });
       const provider = createOpenCodeProvider({
         dataDir: env.root,
-        command: [process.execPath, fixture("opencode-simulator.mjs")],
+        command: fake("opencode-simulator.mjs"),
         container: env.container,
       });
       expect(
@@ -1527,7 +1516,7 @@ describe(
         createCodexProvider,
         ["auth.json"],
         "auth.json",
-        [process.execPath, "-e", ""],
+        (): [string, ...string[]] => [process.execPath, "-e", ""],
         codexLimits,
       ],
       [
@@ -1536,7 +1525,7 @@ describe(
         createAntigravityProvider,
         [".gemini", "antigravity-cli", "antigravity-oauth-token"],
         "antigravity-oauth-token",
-        [process.execPath, fixture("antigravity-simulator.mjs")],
+        () => fake("antigravity-simulator.mjs"),
         antigravityLimits,
       ],
     ] as const)(
@@ -1553,8 +1542,7 @@ describe(
           "scans.jsonl"
         );
         const scanner = [
-          process.execPath,
-          fixture("mount-scan.ts"),
+          ...fake("mount-scan.ts"),
           scans,
           "left-in-organization",
         ];
@@ -1575,7 +1563,7 @@ describe(
         const provider = create({
           dataDir: env.root,
           container: env.container,
-          command: [...program],
+          command: program(),
         });
         await folders.within(
           provider.adapter.execute(
@@ -1763,12 +1751,10 @@ describe(
   "an isolated Claude attempt through the credential relay",
   needs("docker-isolation"),
   () => {
-    const relayProgram = {
-      claude: [process.execPath, fixture("claude-relay.mjs")],
-    };
+    const relayProgram = () => ({ claude: fake("claude-relay.mjs") });
 
     it("lets the program reach the model only through the relay, which puts the connection's login in place of the run's grant", async () => {
-      const env = await setup(relayProgram);
+      const env = await setup(relayProgram());
       await putFixtureFile(
         path.join(env.root, "providers/claude/setup-token"),
         "synthetic-login",
@@ -1814,7 +1800,7 @@ describe(
     });
 
     it("ends the run as failed with the reason when the relay cannot read the login, and the program's own retries never reach the model", async () => {
-      const env = await setup(relayProgram);
+      const env = await setup(relayProgram());
       let provider!: ReturnType<typeof createClaudeProvider>;
       const network = await relayed("claude", (upstream) => {
         provider = providerOwnership(folders).owning(
@@ -1894,7 +1880,7 @@ describe(
         "path",
       ],
     ] as const)("does not start over %s", async (_case, leave, because) => {
-      const env = await setup(relayProgram);
+      const env = await setup(relayProgram());
       await leave(
         path.join(env.root, "providers/claude/organizations", env.org, "config")
       );
@@ -1919,9 +1905,7 @@ describe(
   "an isolated Codex attempt through the credential relay",
   needs("docker-isolation"),
   () => {
-    const relayProgram = {
-      codex: [process.execPath, fixture("codex-relay.mjs")],
-    };
+    const relayProgram = () => fake("codex-relay.mjs");
     /** 연결의 로그인 원본(합성 값). 실제 Codex의 ChatGPT 로그인 파일 형식이다. */
     const realLogin = {
       tokens: {
@@ -1936,7 +1920,7 @@ describe(
       login: string | null = JSON.stringify(realLogin),
       command?: [string, ...string[]],
       limits: Pick<CodexOptions, "timeouts" | "clock"> = {},
-      program: string[] = relayProgram.codex
+      program: string[] = relayProgram()
     ) {
       const env = await setup({ codex: program });
       const loginFolder = path.join(env.root, "providers/codex/login");
@@ -1955,9 +1939,8 @@ describe(
           relay: { upstream, verified: true },
           // 격리를 끈 실행과 로그인 갱신은 이 컴퓨터의 프로그램으로 돈다.
           command: command ?? [
-            process.execPath,
-            fixture("replay.mjs"),
-            fixture("codex-finish.synthetic.json"),
+            ...fake("replay.mjs"),
+            fixtureFile("codex-finish.synthetic.json"),
           ],
           ...limits,
         });
@@ -2057,7 +2040,7 @@ describe(
           undefined,
           undefined,
           { timeouts: { request: 2_000 } },
-          [process.execPath, fixture("codex-relay.mjs"), flag]
+          [...fake("codex-relay.mjs"), flag]
         );
 
         const result = await folders.within(
@@ -2207,8 +2190,7 @@ describe(
       const t = await codexSetup(
         expiringLogin(),
         [
-          process.execPath,
-          fixture("codex-refresh.mjs"),
+          ...fake("codex-refresh.mjs"),
           log,
           mode,
           pointsArgument(points.address),
@@ -2420,13 +2402,9 @@ describe(
   "an isolated OpenCode attempt through the credential relay",
   needs("docker-isolation"),
   () => {
-    const relayProgram = {
-      opencode: [
-        process.execPath,
-        fixture("opencode-simulator.mjs"),
-        "--relay",
-      ],
-    };
+    const relayProgram = () => ({
+      opencode: [...fake("opencode-simulator.mjs"), "--relay"],
+    });
     /** OpenCode 2.2.6의 로그인 저장소(`<XDG_DATA_HOME>/opencode/opencode.db`의 `credential` 표)를 합성한다. */
     async function storeLogins(
       dataHome: string,
@@ -2448,7 +2426,7 @@ describe(
       db.close();
     }
     async function openCodeSetup(login = true, hold = false) {
-      const env = await setup(relayProgram);
+      const env = await setup(relayProgram());
       const connection = path.join(env.root, "providers/opencode");
       if (login)
         await storeLogins(path.join(connection, "data"), [
@@ -2466,7 +2444,7 @@ describe(
             openCodeLimits
           )({
             dataDir: env.root,
-            command: [process.execPath, fixture("opencode-simulator.mjs")],
+            command: fake("opencode-simulator.mjs"),
             container: env.container,
             relay: { upstream, verified: true },
           });
@@ -2961,7 +2939,6 @@ describe(
   "an isolated Antigravity attempt through the credential relay",
   needs("docker-isolation"),
   () => {
-    const simulator = [process.execPath, fixture("antigravity-simulator.mjs")];
     /** 연결의 로그인 원본(합성 값). 키링 없는 agy의 로그인 파일 형식이다. */
     const realLogin = (fields: Record<string, unknown> = {}) => ({
       token: {
@@ -2974,7 +2951,7 @@ describe(
       ...fields,
     });
     async function agySetup(login: unknown = realLogin()) {
-      const env = await setup({ agy: simulator });
+      const env = await setup({ agy: fake("antigravity-simulator.mjs") });
       const loginFolder = path.join(env.root, "providers/antigravity/login");
       const original = path.join(loginFolder, "antigravity-oauth-token");
       if (login === null)
@@ -2990,7 +2967,7 @@ describe(
           container: env.container,
           relay: { upstream, verified: true },
           // 격리를 끈 실행과 로그인 갱신(`agy models`)은 이 컴퓨터의 프로그램으로 돈다.
-          command: [process.execPath, fixture("antigravity-simulator.mjs")],
+          command: fake("antigravity-simulator.mjs"),
         });
         return required(provider, "credentialRelay");
       });
@@ -3207,8 +3184,7 @@ describe(
         const connection = connections[id];
         const env = await setup({
           [containerProgram[id]]: [
-            process.execPath,
-            fixture(connection.program),
+            ...fake(connection.program),
             ...("args" in connection ? connection.args : []),
           ],
         });
@@ -3228,7 +3204,7 @@ describe(
               dataDir: env.root,
               container: env.container,
               relay: { upstream, verified: true },
-              command: [process.execPath, fixture(connection.program)],
+              command: fake(connection.program),
             });
             const relay = provider.credentialRelay as CredentialRelay;
             // 엿볼 중계는 제품 factory가 만든 뒤에만 있어 만든 자리에서 엿보기를 맡긴다.
@@ -3304,7 +3280,7 @@ describe(
       "give an isolated %s run no direct way to the provider's model service: its model traffic leaves only through the credential relay",
       async (_name, id, program, create, _limits) => {
         const env = await setup({
-          [id]: [process.execPath, fixture(program)],
+          [id]: fake(program),
         });
         const hub = env.container.relay;
         const opened: string[][] = [];
@@ -3363,12 +3339,10 @@ describe(
         auth_method: "consumer",
         ...fields,
       });
-    const codexRelay = [process.execPath, fixture("codex-relay.mjs")];
-    const agy = [process.execPath, fixture("antigravity-simulator.mjs")];
     const connections: {
       name: string;
       id: string;
-      programs: Record<string, string[]>;
+      programs: () => Record<string, string[]>;
       place: string[];
       login: (access: string) => string;
       create: (
@@ -3379,7 +3353,7 @@ describe(
       {
         name: "Codex (app-server)",
         id: "codex",
-        programs: { codex: codexRelay },
+        programs: () => ({ codex: fake("codex-relay.mjs") }),
         place: ["auth.json"],
         login: (access: string) => codexLogin(access),
         limits: codexLimits,
@@ -3390,16 +3364,15 @@ describe(
           )({
             ...options,
             command: [
-              process.execPath,
-              fixture("replay.mjs"),
-              fixture("codex-finish.synthetic.json"),
+              ...fake("replay.mjs"),
+              fixtureFile("codex-finish.synthetic.json"),
             ],
           }),
       },
       {
         name: "Codex (exec)",
         id: "codex",
-        programs: { codex: codexRelay },
+        programs: () => ({ codex: fake("codex-relay.mjs") }),
         place: ["auth.json"],
         login: (access: string) => codexLogin(access),
         limits: codexLimits,
@@ -3411,16 +3384,15 @@ describe(
             ...options,
             mode: "exec",
             command: [
-              process.execPath,
-              fixture("replay.mjs"),
-              fixture("codex-exec.synthetic.json"),
+              ...fake("replay.mjs"),
+              fixtureFile("codex-exec.synthetic.json"),
             ],
           }),
       },
       {
         name: "Antigravity",
         id: "antigravity",
-        programs: { agy },
+        programs: () => ({ agy: fake("antigravity-simulator.mjs") }),
         place: [".gemini", "antigravity-cli", "antigravity-oauth-token"],
         login: (access: string) => agyLogin(access),
         limits: antigravityLimits,
@@ -3430,7 +3402,7 @@ describe(
             antigravityLimits
           )({
             ...options,
-            command: agy as [string, ...string[]],
+            command: fake("antigravity-simulator.mjs"),
           }),
       },
     ];
@@ -3449,7 +3421,7 @@ describe(
       } = {}
     ) {
       const create = options.create ?? connection.create;
-      const env = await setup(connection.programs, options.base);
+      const env = await setup(connection.programs(), options.base);
       const folder = path.join(env.root, "providers", connection.id);
       const original = path.join(folder, "login", connection.place.at(-1)!);
       /** 연결 폴더의 로그인 자리. 링크를 만들 수 없으면 이 컴퓨터의 실행·로그인 명령·갱신이 여기의 로그인을 읽고 쓴다. */
@@ -3679,12 +3651,7 @@ describe(
             codexLimits
           )({
             ...options,
-            command: [
-              process.execPath,
-              fixture("codex-refresh.mjs"),
-              log,
-              "ok",
-            ],
+            command: [...fake("codex-refresh.mjs"), log, "ok"],
           }),
       });
       const refuse = refuseLinksIn(t.folder, "EPERM");
@@ -4233,10 +4200,9 @@ describe("the isolation probe", needs("docker-isolation"), () => {
     });
     const environment = createDockerEnvironment({
       docker: [
-        process.execPath,
-        fixture("fake-docker.mjs"),
+        ...fake("fake-docker.mjs"),
         root,
-        JSON.stringify({ node: [process.execPath, answer] }),
+        JSON.stringify({ node: fake.written(answer) }),
       ],
       image,
       owner: "owner-test",
@@ -4638,10 +4604,9 @@ describe("the isolation probe", needs("docker-isolation"), () => {
     warned.mockClear().mockImplementation(() => {});
     const environment = createDockerEnvironment({
       docker: [
-        process.execPath,
-        fixture("fake-docker.mjs"),
+        ...fake("fake-docker.mjs"),
         root,
-        JSON.stringify({ node: [process.execPath, answer] }),
+        JSON.stringify({ node: fake.written(answer) }),
       ],
       image,
       owner: "owner-test",
@@ -4705,10 +4670,9 @@ describe("the isolation probe", needs("docker-isolation"), () => {
     });
     const environment = createDockerEnvironment({
       docker: [
-        process.execPath,
-        fixture("fake-docker.mjs"),
+        ...fake("fake-docker.mjs"),
         root,
-        JSON.stringify({ node: [process.execPath, answer] }),
+        JSON.stringify({ node: fake.written(answer) }),
       ],
       image,
       owner: "owner-test",
@@ -4787,16 +4751,15 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       await writeFile(path.join(root, "rm-fails"), "");
       await writeFile(
         broken,
-        `process.stderr.write("probe broke"); process.exitCode = 3;\n`
+        `${actedEndImport}\nprocess.stderr.write("probe broke"); await endActed(3);\n`
       );
     });
     warned.mockClear().mockImplementation(() => {});
     const environment = createDockerEnvironment({
       docker: [
-        process.execPath,
-        fixture("fake-docker.mjs"),
+        ...fake("fake-docker.mjs"),
         root,
-        JSON.stringify({ node: [process.execPath, broken] }),
+        JSON.stringify({ node: fake.written(broken) }),
       ],
       image,
       owner: "owner-test",
@@ -4945,8 +4908,7 @@ describe(
       });
       const environment = createDockerEnvironment({
         docker: [
-          process.execPath,
-          fixture("fake-docker.mjs"),
+          ...fake("fake-docker.mjs"),
           root,
           JSON.stringify({ node: [process.execPath, "--import", network] }),
         ],
@@ -4985,8 +4947,7 @@ describe(
         );
         const environment = createDockerEnvironment({
           docker: [
-            process.execPath,
-            fixture("fake-docker.mjs"),
+            ...fake("fake-docker.mjs"),
             root,
             JSON.stringify({ node: [process.execPath, "--import", printer] }),
           ],
@@ -5253,7 +5214,7 @@ describe("the Docker engine check", () => {
         await writeFile(path.join(root, name), value);
     });
     const environment = createDockerEnvironment({
-      docker: [process.execPath, fixture("fake-docker.mjs"), root, "{}"],
+      docker: [...fake("fake-docker.mjs"), root, "{}"],
       image,
       owner: "owner-test",
       relay: relayHub,
@@ -5388,91 +5349,29 @@ describe("the Docker engine check", () => {
     );
   });
 
-  it("fails instead of answering the default engine when its info state is a folder", async () => {
-    const root = await folders.within(
-      folders.make("babojubot-engine-"),
-      "CONTAINER_FOLDER"
-    );
-    await folders.step("CONTAINER_IO", () =>
-      mkdir(path.join(root, "info.json"))
-    );
-    const environment = createDockerEnvironment({
-      docker: [process.execPath, fixture("fake-docker.mjs"), root, "{}"],
-      image,
-      owner: "owner-test",
-      relay: relayHub,
-    });
-    const failure = await folders.rejection(
-      providers.ownCall(
-        neverAborted,
-        (signal) => environment.checkDaemon(signal),
-        daemonCheckMs
-      ),
-      "CONTAINER_PROBE"
-    );
-    expect(failure).toEqual(
-      failureOf(DockerEngineRefusal, {
-        code: "DOCKER_UNAVAILABLE",
-        cause: failureOf(DockerCommandFailure, {
-          code: "DAEMON_COMMAND_FAILED",
-          exitCode: 65,
-        }),
-      })
-    );
-    if (
-      !(failure instanceof DockerEngineRefusal) ||
-      !(failure.cause instanceof DockerCommandFailure)
-    )
-      throw new Error("expected the docker command failure");
-    expect(stderrJsonLines(failure.cause.stderr)).toEqual([
-      {
-        code: "FAKE_DOCKER_STATE_UNREADABLE",
-        entry: "info.json",
-        cause: "EISDIR",
-      },
-    ]);
-  });
-
-  it("fails the fake's removal instead of recording it when its relay state is a folder", async () => {
-    const root = await folders.within(
-      folders.make("babojubot-engine-"),
-      "CONTAINER_FOLDER"
-    );
-    await folders.step("CONTAINER_IO", async () => {
-      await mkdir(path.join(root, "relay-dir"));
-      await writeFile(path.join(root, "calls.jsonl"), "");
-    });
-    const run = await folders.step(
-      "CONTAINER_DOCKER",
-      (signal) =>
-        readCommand(
-          process.execPath,
-          [
-            fixture("fake-docker.mjs"),
-            root,
-            "{}",
-            "rm",
-            "-f",
-            "babojubot-test",
-          ],
-          { limitMs: stageTierMs.step, maxOutputBytes: 64 * 1024, signal }
-        ),
-      { cancel: { endMs: stageTierMs.step } }
-    );
-    expect(run.code).toBe(65);
-    expect(stderrJsonLines(run.stderr)).toEqual([
-      {
-        code: "FAKE_DOCKER_STATE_UNREADABLE",
-        entry: "relay-dir",
-        cause: "EISDIR",
-      },
-    ]);
-    expect(
-      await folders.step("CONTAINER_IO", () =>
-        readFile(path.join(root, "calls.jsonl"), "utf8")
-      )
-    ).toBe("");
-  });
+  it.each([
+    ["info", "info.json", ["info", "--format", "{{json .}}"], 1],
+    ["rm", "relay-dir", ["rm", "-f", "babojubot-test"], 0],
+  ])(
+    "breaks the fake docker instead of answering %s when its state file %s is a folder",
+    async (_command, entry, command, recorded) => {
+      const root = await folders.within(
+        folders.make("babojubot-engine-"),
+        "CONTAINER_FOLDER"
+      );
+      await folders.step("CONTAINER_IO", () => mkdir(path.join(root, entry)));
+      const given = [root, "{}", ...command];
+      expect(await brokenRun(folders, "fake-docker.mjs", given)).toEqual(
+        faultOf(
+          "fake-docker.mjs",
+          given,
+          { code: "STATE_UNREADABLE", entry },
+          "EISDIR"
+        )
+      );
+      expect(await dockerCalls(root)).toHaveLength(recorded);
+    }
+  );
 
   it("refuses a daemon on another computer, whose folders this computer cannot check", async () => {
     vi.stubEnv("DOCKER_HOST", "tcp://10.0.0.9:2375");

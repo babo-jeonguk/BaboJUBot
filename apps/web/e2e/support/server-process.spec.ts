@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
+import { fakePrograms } from "@babojubot/process/fake-program";
 import {
   killUnlessGone,
   ProcessCheckFailure,
@@ -122,10 +123,11 @@ async function misbehaving(
         "the misbehaving server's leftovers could not be ended"
       );
   }, "the misbehaving server's leftovers");
+  const command = fakePrograms(owner)(entry);
   const rounds = testedRoundsOn(owner, realClock, "process");
   const start = (stopFailureExpected = false) =>
     startServerProcess(rounds.owner, {
-      entry,
+      command,
       env: { MISBEHAVE: mode, MISBEHAVE_STATE: file },
       label,
       stopFailureExpected,

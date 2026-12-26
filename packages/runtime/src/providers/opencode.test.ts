@@ -32,6 +32,7 @@ import {
   testFolders,
   TestResourceFailure,
 } from "@babojubot/process/testing";
+import { runtimeFakes } from "./fake-programs-support.ts";
 import {
   activationPauseMs,
   lastAskLeadMs,
@@ -84,6 +85,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 const folders = testFolders({ tier: "process" });
+const fake = runtimeFakes(folders);
 const fixturePoints = sharedFixturePoints(folders);
 /** 조회는 가짜 프로그램 하나의 시작부터 끝까지라 그 연결의 모델 목록 상한으로 기다린다. */
 const modelRefusal = (listing: Acquiring<unknown>) =>
@@ -100,10 +102,7 @@ it("runs an isolated v2 server per attempt, uses a free model, and stops it afte
   );
   const provider = createOpenCodeProvider({
     dataDir: root,
-    command: [
-      process.execPath,
-      path.resolve("test-fixtures/opencode-simulator.mjs"),
-    ],
+    command: fake("opencode-simulator.mjs"),
   });
   expect(
     await folders.within(
@@ -142,8 +141,7 @@ it("keeps its SSE stream alive beyond the startup timeout", async () => {
     clock,
     dataDir: root,
     command: [
-      process.execPath,
-      path.resolve("test-fixtures/opencode-simulator.mjs"),
+      ...fake("opencode-simulator.mjs"),
       pointsArgument(points.address),
     ],
   });
@@ -178,12 +176,7 @@ describe("usage numbers outside the contract", () => {
     return await folders.within(
       createOpenCodeProvider({
         dataDir: root,
-        command: [
-          process.execPath,
-          path.resolve("test-fixtures/opencode-simulator.mjs"),
-          "--usage",
-          file,
-        ],
+        command: [...fake("opencode-simulator.mjs"), "--usage", file],
       }).adapter.execute(request(), {
         signal: new AbortController().signal,
         emit: async () => {},
@@ -287,12 +280,7 @@ describe("failed executions", () => {
     const result = await folders.within(
       createOpenCodeProvider({
         dataDir: root,
-        command: [
-          process.execPath,
-          path.resolve("test-fixtures/opencode-simulator.mjs"),
-          "--fail",
-          file,
-        ],
+        command: [...fake("opencode-simulator.mjs"), "--fail", file],
       }).adapter.execute(input, {
         signal: new AbortController().signal,
         emit: async (activity) => {
@@ -443,8 +431,7 @@ describe("one organization folder", () => {
     const adapter = createOpenCodeProvider({
       dataDir: root,
       command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
+        ...fake("opencode-simulator.mjs"),
         "--startup-race",
         pointsFile,
       ],
@@ -637,8 +624,7 @@ describe("plugins still activating", () => {
     const running = createOpenCodeProvider({
       dataDir: root,
       command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
+        ...fake("opencode-simulator.mjs"),
         "--plugins-activating",
         file,
       ],
@@ -800,12 +786,7 @@ describe("the model list while OpenCode activates", () => {
     );
     const provider = createOpenCodeProvider({
       dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-        "--catalog",
-        file,
-      ],
+      command: [...fake("opencode-simulator.mjs"), "--catalog", file],
       ...(clock ? { clock } : {}),
     });
     return {
@@ -1277,11 +1258,7 @@ describe("endings and answers the run cannot read", () => {
     return await folders.within(
       createOpenCodeProvider({
         dataDir: root,
-        command: [
-          process.execPath,
-          path.resolve("test-fixtures/opencode-simulator.mjs"),
-          ...args,
-        ],
+        command: [...fake("opencode-simulator.mjs"), ...args],
         ...(clock ? { clock } : {}),
       }).adapter.execute(input, {
         signal: new AbortController().signal,
@@ -1406,11 +1383,7 @@ describe("cancelling a run", () => {
     const controller = new AbortController();
     const running = createOpenCodeProvider({
       dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-        "--refuse-interrupt",
-      ],
+      command: [...fake("opencode-simulator.mjs"), "--refuse-interrupt"],
     }).adapter.execute(input, {
       signal: controller.signal,
       emit: async (activity) => {
@@ -1456,10 +1429,7 @@ it("ends without the event that is never handled, and keeps the run's folder and
   const controller = new AbortController();
   const running = createOpenCodeProvider({
     dataDir: root,
-    command: [
-      process.execPath,
-      path.resolve("test-fixtures/opencode-simulator.mjs"),
-    ],
+    command: fake("opencode-simulator.mjs"),
   }).adapter.execute(input, {
     signal: controller.signal,
     emit: async () => {
@@ -1524,19 +1494,16 @@ describe("the OpenCode simulator's request contract", () => {
       folders.make("opencode-contract-"),
       "OPENCODE_FOLDER"
     );
+    const [command, ...watched] = fake("opencode-simulator.mjs");
     const child = folders.ownChild(() =>
-      spawn(
-        process.execPath,
-        [path.resolve("test-fixtures/opencode-simulator.mjs"), ...args],
-        {
-          env: {
-            ...process.env,
-            OPENCODE_SERVER_PASSWORD: password,
-            XDG_DATA_HOME: root,
-          },
-          stdio: ["pipe", "pipe", "inherit"],
-        }
-      )
+      spawn(command, [...watched, ...args], {
+        env: {
+          ...process.env,
+          OPENCODE_SERVER_PASSWORD: password,
+          XDG_DATA_HOME: root,
+        },
+        stdio: ["pipe", "pipe", "inherit"],
+      })
     );
     const lines = new OutputLines(child);
     const line = await folders

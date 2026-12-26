@@ -5,43 +5,38 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { breakFake, endActed, FakeFault } from "@babojubot/process/fake-end";
 import { enterFixturePoint, isPointAddress } from "./fixture-point.ts";
 
-const usage = "usage: codex-peer.synthetic.mjs <script.json> [arguments...]";
+const badUsage = () =>
+  new FakeFault({
+    code: "BAD_USAGE",
+    usage: "codex-peer.synthetic.mjs <script.json> [arguments...]",
+  });
 const args = process.argv.slice(2);
 if (args.includes("--version")) {
   console.log("codex-cli 9.9.9");
-  process.exit(await afterOutput(0));
+  await endActed(0);
 }
-if (args.includes("login")) process.exit(await afterOutput(0));
+if (args.includes("login")) await endActed(0);
 const [scriptFile] = args;
-if (scriptFile === undefined) throw new Error(usage);
+if (scriptFile === undefined) throw badUsage();
 const script = JSON.parse(readFileSync(scriptFile, "utf8"));
 if (
   !isPointAddress(script.points) ||
   typeof script.prefix !== "string" ||
   script.prefix === ""
 )
-  throw new Error(usage);
+  throw badUsage();
 const out = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");
 /** 이름은 상대가 보낸 프레임에서 오므로 일반 객체 대신 Map에 센다. */
 const seen = new Map();
 /** 받은 요청의 기록을 이어 가는 약속. 프로그램이 끝나기 전에 모두 세어지기를 기다린다. */
 const pending = { recorded: Promise.resolve() };
 
-async function failed(error) {
-  process.stderr.write(String(error) + "\n");
-  process.exit(await afterOutput(70));
-}
-
 async function exitAfterRecorded(code) {
-  try {
-    await pending.recorded;
-  } catch (error) {
-    return failed(error);
-  }
-  process.exit(await afterOutput(code));
+  await pending.recorded;
+  await endActed(code);
 }
 
 function answer(frame, step) {
@@ -83,10 +78,10 @@ function serve() {
     pending.recorded = awaitedLater(
       Promise.all([pending.recorded, pass.recorded]).then(() => {})
     );
-    pass.released.then(() => answer(frame, step)).catch(failed);
+    pass.released.then(() => answer(frame, step)).catch(breakFake);
   });
   input.on("close", () => {
-    exitAfterRecorded(0).catch(failed);
+    exitAfterRecorded(0).catch(breakFake);
   });
 }
 // With `lifeline: { module, port, prefix }` it holds a connection named `<prefix><pid>` to the test's lifeline server and logs its pid only

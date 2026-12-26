@@ -4,16 +4,15 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import {
-  failureMessage,
   hasErrorCode,
   orIfMissing,
   orIfUnreadable,
 } from "@babojubot/contracts/failure";
-import { afterOutput } from "../../../scripts/exit-after-output.ts";
+import { breakFake, endActed, FakeFault } from "@babojubot/process/fake-end";
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? Object.assign({}, value)
+    ? { ...value }
     : {};
 }
 
@@ -51,10 +50,15 @@ const sameArgs = (actual: readonly string[], expected: readonly string[]) =>
 
 if (sameArgs(cliArgs, expectedProbeArgs)) {
   console.log(probeStdout);
-  process.exit(await afterOutput(0));
+  await endActed(0);
 }
-if (!sameArgs(cliArgs, expectedAcpArgs)) process.exit(await afterOutput(24));
-if (!storeDir) throw new Error("acp-simulator: --store is required");
+if (!sameArgs(cliArgs, expectedAcpArgs))
+  throw new FakeFault({
+    code: "UNEXPECTED_REQUEST",
+    request: cliArgs.join(" "),
+  });
+if (!storeDir)
+  throw new FakeFault({ code: "SETTING_MISSING", setting: "--store" });
 
 const sessionsDir = path.join(storeDir, "acp-sessions");
 const out = (value: Record<string, unknown>) =>
@@ -179,7 +183,8 @@ async function handlePrompt(id: number, text: string): Promise<void> {
         conversationId: firstConversationId,
       }),
     });
-    if (!response.ok) process.exit(await afterOutput(23));
+    if (!response.ok)
+      throw new FakeFault({ code: "TOOL_REFUSED", status: response.status });
   }
   out({ id, result: { stopReason: "end_turn" } });
 }
@@ -192,10 +197,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     parsedLine === null ||
     typeof parsedLine !== "object" ||
     Array.isArray(parsedLine)
-  ) {
-    console.error(`acp-simulator: malformed JSON-RPC frame: ${line}`);
-    process.exit(await afterOutput(23));
-  }
+  )
+    throw new FakeFault({ code: "UNEXPECTED_REQUEST", request: line });
   const frame = asRecord(parsedLine);
   if (typeof frame.id === "string" && typeof frame.method !== "string") {
     const waiter = pendingPermissions.get(frame.id);
@@ -210,7 +213,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         waiter.resolve();
       else
         waiter.reject(
-          new Error("acp-simulator: expected allow-once permission selection")
+          new FakeFault({
+            code: "UNEXPECTED_REQUEST",
+            request: "a permission answer other than allow-once",
+          })
         );
     }
     continue;
@@ -273,11 +279,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     const prompt = Array.isArray(params.prompt) ? params.prompt : [];
     const first = asRecord(prompt[0]);
     const text = typeof first.text === "string" ? first.text : "";
-    const task = handlePrompt(id, text).catch(async (error: unknown) => {
-      console.error(failureMessage(error));
-      process.exit(await afterOutput(27));
-    });
-    activePrompt = task;
+    activePrompt = handlePrompt(id, text).catch(breakFake);
   } else if (method === "session/cancel") {
     if (waitingPromptId !== undefined) {
       const pendingId = waitingPromptId;
@@ -293,6 +295,11 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 
 for (const waiter of pendingPermissions.values())
-  waiter.reject(new Error("acp-simulator: stdin closed before permission"));
+  waiter.reject(
+    new FakeFault({
+      code: "UNEXPECTED_REQUEST",
+      request: "the end of input before a permission answer",
+    })
+  );
 pendingPermissions.clear();
 if (activePrompt) await activePrompt;
