@@ -31,6 +31,7 @@ import {
 } from "./cleanup-list.ts";
 import {
   collectUnheld,
+  folderRecordNames,
   recordsOf,
   type ContainersCleared,
   type RecordedFolder,
@@ -149,14 +150,35 @@ export async function collectRunFolders(
       )
   );
 }
-/** 기록된 실행기의 번호들. 복구와 달리 읽지 못한 것을 넘기지 않고 던진다: 부르는 쪽은 빈 목록을 "남은 기록 없음"으로 쓴다. */
-export function processRecordPids(dataDir: string): number[] {
-  return recordFolders(dataDir).flatMap(({ directory }) =>
-    recordNames(directory).flatMap((name) => {
-      const record = readRecord(path.join(directory, name));
-      return record ? [record.pid] : [];
-    })
-  );
+/** 이 제품 폴더에 실행들이 남긴 것. 다 읽지 못했으면 `unconfirmed`다: "남은 것 없음"으로 읽지 않는다. */
+export type RunsLeft =
+  | { state: "clear" }
+  | {
+      state: "left";
+      /** 끝을 확인하지 못한 실행 기록에 적힌 실행기의 번호들. */
+      pids: readonly number[];
+      /** 남은 폴더 기록의 수. */
+      folders: number;
+    }
+  | { state: "unconfirmed"; cause: unknown };
+export function runsLeft(dataDir: string): RunsLeft {
+  try {
+    const homes = recordFolders(dataDir);
+    const pids = homes
+      .flatMap(({ directory }) =>
+        recordNames(directory).flatMap((name) => {
+          const record = readRecord(path.join(directory, name));
+          return record ? [record.pid] : [];
+        })
+      )
+      .toSorted((a, b) => a - b);
+    const folders = homes.flatMap(({ home }) => folderRecordNames(home)).length;
+    return pids.length === 0 && folders === 0
+      ? { state: "clear" }
+      : { state: "left", pids, folders };
+  } catch (cause) {
+    return { state: "unconfirmed", cause };
+  }
 }
 /** 폴더나 기록 하나 때문에 서버가 뜨지 못하면 안 된다. 끝났음을 확인하지 못한 기록은 남기고, 사람이 할 일이 있으면 안내한다. */
 export async function recoverProviderProcesses(dataDir: string) {

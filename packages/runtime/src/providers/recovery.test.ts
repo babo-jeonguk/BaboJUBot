@@ -12,7 +12,7 @@ import { removeFolder } from "@babojubot/process/remove-folder";
 import { cleanupList } from "./cleanup-list.ts";
 import { acceptLeftRun } from "./left-runs.ts";
 import {
-  processRecordPids,
+  runsLeft,
   runRecord,
   recoverProviderProcesses,
   recoveryMs,
@@ -1193,42 +1193,37 @@ it("lists the supervisor numbers of the process records of every connection", as
   await write(path.join(recordsOf("codex"), "one.json.tmp"), "{}");
 
   expect(
-    (
-      await folders.step("RECOVERY_LIST", async () => processRecordPids(root))
-    ).toSorted((a, b) => a - b)
-  ).toEqual([123, 456]);
+    await folders.step("RECOVERY_LIST", async () => runsLeft(root))
+  ).toEqual({ state: "left", pids: [123, 456], folders: 0 });
 });
 
-it("throws instead of leaving out a process record that cannot be read", async () => {
+it("does not call the runs clear while a process record cannot be read", async () => {
   const { root, directory } = await records();
   await write(path.join(directory, "one.json"), "{");
-  const failed = await folders.rejection(
-    folders.acquire(
-      async () => processRecordPids(root),
-      "ends by itself",
-      "listing the process records"
-    ),
-    "RECOVERY_LIST"
-  );
-  expect(failed).toMatchObject({ code: "RECORD_UNREADABLE" });
+  expect(
+    await folders.step("RECOVERY_LIST", async () => runsLeft(root))
+  ).toMatchObject({
+    state: "unconfirmed",
+    cause: { code: "RECORD_UNREADABLE" },
+  });
 });
 
-it("lists no records when the data folder has no provider folder", async () => {
+it("calls the runs clear when the data folder has no provider folder", async () => {
   const root = await folders.within(
     folders.make("babojubot-records-"),
     "RECOVERY_FOLDER"
   );
 
   expect(
-    await folders.step("RECOVERY_LIST", async () => processRecordPids(root))
-  ).toEqual([]);
+    await folders.step("RECOVERY_LIST", async () => runsLeft(root))
+  ).toEqual({ state: "clear" });
 });
 
 it.each([
   ["the provider folder", ["providers"]],
   ["a connection's record folder", ["providers", "codex", "processes"]],
 ])(
-  "throws instead of listing no records when %s cannot be listed",
+  "does not call the runs clear when %s cannot be listed",
   async (_what, place) => {
     const root = await folders.within(
       folders.make("babojubot-records-"),
@@ -1238,17 +1233,11 @@ it.each([
     // 목록을 읽을 수 없는 자리: 폴더 자리에 파일이 있다(ENOTDIR). 없음과 다른 오류다.
     await write(path.join(root, ...place), "");
 
-    const failed = await folders.rejection(
-      folders.acquire(
-        async () => processRecordPids(root),
-        "ends by itself",
-        "listing the process records"
-      ),
-      "RECOVERY_LIST"
-    );
-    expect({
-      code: (failed as NodeJS.ErrnoException).code,
-      path: (failed as NodeJS.ErrnoException).path,
-    }).toEqual({ code: "ENOTDIR", path: path.join(root, ...place) });
+    expect(
+      await folders.step("RECOVERY_LIST", async () => runsLeft(root))
+    ).toMatchObject({
+      state: "unconfirmed",
+      cause: { code: "ENOTDIR", path: path.join(root, ...place) },
+    });
   }
 );

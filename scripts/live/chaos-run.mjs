@@ -19,7 +19,6 @@ import {
   ownedUntil,
   ProcessCheckFailure,
 } from "@babojubot/process/test-cleanup";
-import { processRecordPids } from "@babojubot/runtime";
 import {
   createLedger,
   limits,
@@ -30,6 +29,7 @@ import {
 import {
   chaosServer,
   folderOutcome,
+  recordsLeft,
   removeEndedFolder,
   reportedStep,
 } from "./chaos-server.mjs";
@@ -300,7 +300,7 @@ async function runScene({
       writeSecretFile(server.files.control, JSON.stringify(settings), {
         replace: true,
       }),
-    processRecordPids: () => processRecordPids(home),
+    processRecordPids: () => recordsLeft(home).pids,
     remainingSceneRuns: () =>
       Math.min(
         sceneRunCap(scene.id) - sceneClaims(),

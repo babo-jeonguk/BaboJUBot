@@ -23,7 +23,7 @@ export * from "./providers/cursor.ts";
 export type { ContainersCleared } from "./providers/owned-folder.ts";
 export {
   collectRunFolders,
-  processRecordPids,
+  runsLeft,
   recoverProviderProcesses,
 } from "./providers/recovery.ts";
 export { cleanupList, type CleanupSubject } from "./providers/cleanup-list.ts";

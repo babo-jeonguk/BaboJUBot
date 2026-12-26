@@ -20,8 +20,9 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { gateConnection, writeSecretFile } from "./chaos-budget.mjs";
 import {
-  processRecordPids,
+  collectRunFolders,
   recoverProviderProcesses,
+  runsLeft,
   sharedVariables,
 } from "@babojubot/runtime";
 import { afterOutput } from "../exit-after-output.ts";
@@ -388,9 +389,12 @@ export function chaosServer({
           (error) =>
             `recovering the scene's provider process records failed (${failureCode(error)})`,
           async () => {
-            leftovers.providerRecordsFound = processRecordPids(home).length;
+            leftovers.providerRecordsFound = recordsLeft(home).pids.length;
             await recoverProviderProcesses(home);
-            leftovers.providerRecordsLeft = processRecordPids(home).length;
+            // 장면은 컨테이너를 쓰지 않는다.
+            await collectRunFolders(home, "unchecked");
+            const { pids, folders } = recordsLeft(home);
+            leftovers.providerRecordsLeft = pids.length + folders;
           }
         ),
       ],
@@ -411,7 +415,7 @@ export function chaosServer({
     if (leftovers.providerRecordsLeft > 0) {
       // 우리 것인지 확인하지 못한 기록은 지우지 않는다. 사람이 정리할 수 있게 홈을 남긴다.
       console.error(
-        `[chaos] ${leftovers.providerRecordsLeft} provider process record(s) could not be recovered; kept ${home} for manual cleanup`
+        `[chaos] ${leftovers.providerRecordsLeft} provider process or folder record(s) could not be recovered; kept ${home} for manual cleanup`
       );
     } else {
       const removal = await removeEndedFolder(home).reported;
@@ -446,6 +450,25 @@ export function chaosServer({
       return current !== undefined && !current.leaderGone;
     },
   };
+}
+
+/**
+ * 남은 실행 기록의 번호와 폴더 기록의 수. 확인하지 못했으면 그 원인을 던진다.
+ * @param {string} home
+ * @returns {{ pids: readonly number[], folders: number }}
+ */
+export function recordsLeft(home) {
+  const left = runsLeft(home);
+  switch (left.state) {
+    case "clear":
+      return { pids: [], folders: 0 };
+    case "left":
+      return left;
+    case "unconfirmed":
+      throw left.cause;
+    default:
+      return unreachable(left, "unknown state of the runs left");
+  }
 }
 
 /**

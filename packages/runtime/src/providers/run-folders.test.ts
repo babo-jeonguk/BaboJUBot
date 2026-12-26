@@ -30,7 +30,7 @@ import { expect, it, vi } from "vitest";
 import { makeFolder } from "./owned-folder.ts";
 import {
   collectRunFolders,
-  processRecordPids,
+  runsLeft,
   recoverProviderProcesses,
   recoveryMs,
   runRecord,
@@ -278,7 +278,7 @@ it.each<[string, (named: Named) => unknown]>([
 it("does not read a folder record as a run's", async () => {
   const { root, make } = await connection();
   const folder = make();
-  expect(processRecordPids(root)).toEqual([]);
+  expect(runsLeft(root)).toEqual({ state: "left", pids: [], folders: 1 });
   await folders.step("RUN_FOLDERS_RECOVER", () =>
     recoverProviderProcesses(root)
   );

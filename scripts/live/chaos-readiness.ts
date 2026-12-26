@@ -1,0 +1,13 @@
+// 사전 확인의 자식 프로그램: `node chaos-readiness.ts <임시 홈> <시한(ms)>`. 실제 OpenCode의 준비를 확인해 표준 출력에 JSON 한 줄로 답한다.
+import { invariantBroken } from "@babojubot/contracts";
+import { createOpenCodeProvider } from "@babojubot/runtime";
+import { afterOutput } from "../exit-after-output.ts";
+
+const [home, limitMs] = process.argv.slice(2);
+if (home === undefined || limitMs === undefined)
+  invariantBroken("usage: chaos-readiness <home> <limit in ms>");
+const readiness = await createOpenCodeProvider({
+  dataDir: home,
+}).adapter.checkReadiness(AbortSignal.timeout(Number(limitMs)));
+console.log(JSON.stringify(readiness));
+process.exit(await afterOutput(0));

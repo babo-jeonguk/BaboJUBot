@@ -155,7 +155,9 @@ export async function collectUnheld(
   held: () => ReadonlySet<string>
 ) {
   // 두 목록은 한 동기 구간에서 읽는다: 그 사이에 실행이 폴더를 놓으며 제 기록을 남길 수 없다.
-  const unused = recordNames(home).filter((record) => !usedHere.has(record));
+  const unused = folderRecordNames(home).filter(
+    (record) => !usedHere.has(record)
+  );
   if (unused.length === 0) return;
   const holding = held();
   await Promise.all(
@@ -165,7 +167,8 @@ export async function collectUnheld(
   );
 }
 
-const recordNames = (home: string) =>
+/** 이 연결에 남은 폴더 기록의 이름들. */
+export const folderRecordNames = (home: string) =>
   orIfMissing(() => readdirSync(recordFolder(home)), hasErrorCode("ENOENT"), [])
     .filter((name) => name.endsWith(extension))
     .map((name) => name.slice(0, -extension.length));
