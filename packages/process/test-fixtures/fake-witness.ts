@@ -1,0 +1,39 @@
+// 가짜 프로그램보다 먼저 불려(`node --import <이 파일의 URL>?to=<폴더>`) 그 가짜의 고장을 폴더에 적는다: 처리하지 않은 예외가 있었거나,
+// 0이 아닌 코드로 끝났는데 연기한 끝(fake-end.ts)이 아니다. 신호로 죽은 프로그램은 `exit`을 내지 않아 적히지 않는다.
+import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { actedCode, type FakeBreakage } from "./fake-record.ts";
+
+function thrownBy(error: unknown, origin: string): FakeBreakage["thrown"] {
+  if (!(error instanceof Error))
+    return { origin, name: "Error", message: String(error) };
+  const { name, message, stack } = error;
+  const code = "code" in error ? { code: String(error.code) } : {};
+  return { origin, name, message, ...code, ...(stack && { stack }) };
+}
+
+const folder = new URL(import.meta.url).searchParams.get("to");
+if (folder === null)
+  throw new TypeError("the watching module needs the folder it writes to");
+let thrown: FakeBreakage["thrown"];
+process.on("uncaughtExceptionMonitor", (error, origin) => {
+  thrown ??= thrownBy(error, origin);
+});
+process.on("exit", (exitCode) => {
+  if (thrown === undefined && (exitCode === 0 || exitCode === actedCode()))
+    return;
+  const [, program = "", ...args] = process.argv;
+  const breakage: FakeBreakage = {
+    program: path.basename(program),
+    args,
+    exitCode,
+    ...(thrown && { thrown }),
+  };
+  // 죽는 순간이라 동기로만 쓸 수 있다.
+  writeFileSync(
+    path.join(folder, `${process.pid}-${randomUUID()}.json`),
+    JSON.stringify(breakage),
+    { flag: "wx" }
+  );
+});
