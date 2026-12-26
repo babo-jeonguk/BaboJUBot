@@ -57,6 +57,7 @@ import {
   type OpenRelay,
   type RelayHooks,
 } from "./relay.ts";
+import { relayRecords } from "./test-support.ts";
 import { relayDrained } from "./users-ended.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
@@ -176,7 +177,7 @@ function hub(
   let research: Destination[] = [];
   // hub 닫기는 연 중계들의 닫기를 함께 기다리므로 놓기 기한은 중계 닫기 하나의 상한이다.
   const relays = owner.acquire(
-    () => createRelayHub({ folderBase }),
+    () => createRelayHub({ recordHome: relayRecords(), folderBase }),
     (made, deadline) => deadline.within(made.close(), "RELAY_HUB_CLOSE"),
     "the relay hub"
   );
@@ -2386,7 +2387,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   );
 
   it("does not open a relay before the server attached its policy", () => {
-    const relays = createRelayHub();
+    const relays = createRelayHub({ recordHome: relayRecords() });
     expect(() => relays.open({ identity, required: [] })).toThrow(
       failureOf(RuntimeFailure, { code: "relay_not_ready" })
     );

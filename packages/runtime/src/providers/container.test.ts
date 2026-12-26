@@ -204,17 +204,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    mkdtemp: ((...args: Parameters<typeof actual.mkdtemp>) =>
-      // "remove folder"는 경로를 얻는 획득만 받으므로 형 인수로 정해 감싼 대역의 형이 겹친 형으로 추론되지 않게 한다.
-      lockCalls.acquire<Promise<string>>(
-        async (fault) => {
-          const made = String(await actual.mkdtemp(...args));
-          fault.made.push(made);
-          return made;
-        },
-        "remove folder",
-        "a folder the armed run made"
-      ) ?? actual.mkdtemp(...args)) as typeof actual.mkdtemp,
     rm: (...args: Parameters<typeof actual.rm>) => {
       const fault = lockCalls.current();
       if (!fault?.made.includes(String(args[0]))) return actual.rm(...args);
@@ -258,6 +247,26 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
       return actual.open(...args);
     },
+  };
+});
+
+vi.mock("./owned-folder.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./owned-folder.ts")>();
+  type Options = Parameters<typeof actual.makeFolder>[0];
+  return {
+    ...actual,
+    makeFolder: (options: Options) =>
+      (options.name === "babojubot-attempt"
+        ? lockCalls.acquire(
+            (fault) => {
+              const made = actual.makeFolder(options);
+              fault.made.push(made.path);
+              return made;
+            },
+            { removeFolders: (made) => [made.path] },
+            "a folder the armed run made"
+          )
+        : undefined) ?? actual.makeFolder(options),
   };
 });
 
@@ -1069,6 +1078,21 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     );
     expect(removals.length).toBeGreaterThan(0);
     expect(removals.map((c) => c.relayOpen)).toEqual(removals.map(() => false));
+
+    // 남은 컨테이너가 실행 시도 폴더를 아직 쓴다. 중계 폴더는 중계를 닫으며 지웠다.
+    const records = path.join(env.root, "providers", "claude", "processes");
+    const names = await folders.step("CONTAINER_IO", () => readdir(records));
+    const runs = names.filter((file) => file.endsWith(".json"));
+    expect(runs).toHaveLength(1);
+    const { folders: used } = JSON.parse(
+      await folders.step("CONTAINER_IO", () =>
+        readFile(path.join(records, runs[0]!), "utf8")
+      )
+    ) as { folders: string[] };
+    expect(used).toHaveLength(2);
+    expect(names.filter((file) => file.endsWith(".folder")).sort()).toEqual([
+      `${used[0]}.folder`,
+    ]);
   });
 
   it.each([

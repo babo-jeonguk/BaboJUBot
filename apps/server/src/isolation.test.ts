@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
 import { containerOwner, IsolationError, IsolationGate } from "./isolation.ts";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
+import { testRunFolder } from "@babojubot/process/run-folder";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import {
   insideFolder,
@@ -103,7 +104,9 @@ const unresponsive: DockerEnvironment = {
     docker: ["docker"],
     image: "babojubot-runner-test",
     owner: "owner-test",
-    relay: createRelayHub(),
+    relay: createRelayHub({
+      recordHome: path.join(testRunFolder(), "relay-records"),
+    }),
   },
   checkDaemon: () => new Promise(() => {}),
   probe: () => new Promise(() => {}),
@@ -207,14 +210,38 @@ describe("IsolationGate", () => {
     await owner.end(off);
   });
 
-  // Windows에서는 격리 실행이 컨테이너를 띄우지 않으므로 지울 남은 컨테이너도 없다(docs/providers.md 격리 실행).
+  // 남은 폴더를 지울지는 이 답이 정한다. Windows에서는 격리 실행이 컨테이너를 띄우지 않으므로 묻지 않는다(docs/providers.md 격리 실행).
   it.each([
-    ["win32", 0],
-    ["linux", 1],
+    {
+      platform: "win32",
+      answer: async () => {},
+      cleared: "unchecked",
+      logged: [],
+      times: 0,
+    },
+    {
+      platform: "linux",
+      answer: async () => {},
+      cleared: "confirmed",
+      logged: [],
+      times: 1,
+    },
+    {
+      platform: "linux",
+      answer: async () => {
+        throw new Error("docker does not answer");
+      },
+      cleared: "failed",
+      logged: ["isolation.leftover-containers-kept"],
+      times: 1,
+    },
   ] as const)(
-    "on %s asks Docker to remove leftover containers %i time(s) at start",
-    async (platform, times) => {
-      const removeOrphans = vi.fn(async () => {});
+    "on $platform tells the start that leftover containers are $cleared",
+    async ({ platform, answer, cleared, logged, times }) => {
+      const warned = ownedSpy(owner, () =>
+        vi.spyOn(console, "warn")
+      ).mockImplementation(() => {});
+      const removeOrphans = vi.fn(answer);
       const gate = ownedGate({
         docker: { ...unresponsive, removeOrphans },
         protectedPorts: () => [5432],
@@ -222,8 +249,13 @@ describe("IsolationGate", () => {
         hostUrl: () => "http://127.0.0.1:1",
         platform,
       });
-      await owner.step("ISOLATION_REMOVE_ORPHANS", () => gate.removeOrphans());
+      expect(
+        await owner.step("ISOLATION_REMOVE_ORPHANS", () => gate.removeOrphans())
+      ).toBe(cleared);
       expect(removeOrphans).toHaveBeenCalledTimes(times);
+      expect(
+        loggedDiagnostics(warned.mock.calls).map(({ event }) => event)
+      ).toEqual(logged);
     }
   );
 

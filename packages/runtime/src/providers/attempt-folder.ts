@@ -8,7 +8,11 @@ import {
 } from "@babojubot/contracts/failure";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { inFolder } from "@babojubot/files";
-import { removeFolder } from "@babojubot/process/remove-folder";
+import {
+  makeFolder,
+  type OwnedFolder,
+  type RecordedFolder,
+} from "./owned-folder.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
 type Program = {
@@ -20,9 +24,13 @@ type About = {
   connection: string;
   runId?: string;
 };
+type Place = Parameters<typeof makeFolder>[0];
 
 /** 이 컴퓨터의 같은 사용자 프로그램은 폴더 안을 바꿀 수 있어, 자격 증명 사본은 확인한 폴더를 거쳐 기록한 이름으로 지운다(`inFolder`). */
-export function attemptFolder(folder: string, about: About) {
+export function attemptFolder(place: Place, about: About) {
+  const owned = makeFolder(place);
+  const { path: folder } = owned;
+  const recorded: RecordedFolder = owned;
   const credentials: string[] = [];
   const programs: Program[] = [];
   const writes: Promise<void>[] = [];
@@ -71,6 +79,8 @@ export function attemptFolder(folder: string, about: About) {
   }
   return {
     path: folder,
+    /** 이 폴더를 쓰는 프로그램의 실행 기록이 싣는다. */
+    recorded,
     /** 이름을 먼저 기록해, 쓰기가 실패해도 지우기가 그 이름을 지운다. */
     async credential(name: string, contents: string): Promise<string> {
       if (removing) throw refused();
@@ -101,10 +111,11 @@ export function attemptFolder(folder: string, about: About) {
     await Promise.all(writes);
     const causes = ended.flatMap((end) => (end.ended ? [] : end.causes));
     if (ended.every((end) => end.ended)) {
-      await removeWhole(folder, about);
+      await removeWhole(owned, about);
       return;
     }
     const failed = await removeCredentials();
+    owned.abandon();
     diagnostic(
       "warn",
       "provider.attempt-folder-retained",
@@ -130,15 +141,15 @@ export function startIn<T>(
 }
 export type AttemptFolder = ReturnType<typeof attemptFolder>;
 
-async function removeWhole(folder: string, about: About): Promise<void> {
+async function removeWhole(folder: OwnedFolder, about: About): Promise<void> {
   try {
-    await removeFolder(folder);
+    await folder.remove();
   } catch (error) {
     diagnostic(
       "warn",
       "provider.attempt-folder-kept",
       "the folder of a run could not be removed",
-      { fields: { ...about, folder }, cause: error }
+      { fields: { ...about, folder: folder.path }, cause: error }
     );
   }
 }

@@ -51,7 +51,10 @@ declare module "@babojubot/process/test-support" {
 }
 
 const attemptAt = (folder: string) =>
-  attemptFolder(folder, { kind: "attempt folder", connection: "test" });
+  attemptFolder(
+    { home: folder, parent: folder, name: "attempt", container: false },
+    { kind: "attempt folder", connection: "test" }
+  );
 
 // 결함·붙잡기는 그 시험이 고른 폴더(`in`, 실제 경로)에서만 건다.
 // 제품은 그 폴더를 handle을 거친 경로(Linux `/proc/self/fd/<n>/…`)로 다루므로 대역은 쓰는 자리의 폴더를 실제 경로로 풀어 비교한다.

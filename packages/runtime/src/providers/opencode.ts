@@ -1,6 +1,6 @@
 import { lstatSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, lstat, open, rm, writeFile } from "node:fs/promises";
+import { mkdir, lstat, open, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -76,6 +76,7 @@ import { providerDestinations } from "./destinations.ts";
 import { connectionFolders } from "./folders.ts";
 import { record } from "./record.ts";
 import { attemptFolder } from "./attempt-folder.ts";
+import { makeFolder } from "./owned-folder.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 const failure = (): RunResult => ({
   stopReason: "failed",
@@ -551,6 +552,7 @@ async function writeAll(file: FileHandle, buffer: Buffer): Promise<void> {
  * 둘 중 하나라도 다르거나 그 사이 이름이 다른 파일로 바뀌었으면 확인하지 못한 것이다(fail closed).
  */
 async function openCodeLoginResidue(
+  home: string,
   organization: string
 ): Promise<ResidueCheck> {
   return orIfProbeFailed(
@@ -570,14 +572,18 @@ async function openCodeLoginResidue(
             )
           )
             return { state: "left" };
-          const copyFolder = await mkdtemp(
-            path.join(os.tmpdir(), "babojubot-opencode-residue-")
-          );
+          // 사본에는 로그인 정보가 들 수 있다.
+          const copyFolder = makeFolder({
+            home,
+            parent: os.tmpdir(),
+            name: "babojubot-opencode-residue",
+            container: false,
+          });
           let db: DatabaseSync | undefined;
           let main: OpenedRegularFile | undefined;
           let wal: OpenedRegularFile | undefined;
           try {
-            const copy = path.join(copyFolder, "opencode.db");
+            const copy = path.join(copyFolder.path, "opencode.db");
             const openedMain = await openRegularFile(folder.at("opencode.db"));
             if (openedMain === "missing") return { state: "none" };
             if (openedMain === "changed") {
@@ -680,18 +686,18 @@ async function openCodeLoginResidue(
                     "warn",
                     "opencode.store-copy-close-failed",
                     "the copied OpenCode store could not be closed; its folder is kept",
-                    { fields: { folder: copyFolder }, cause: error }
+                    { fields: { folder: copyFolder.path }, cause: error }
                   )
               );
-              if (!closed) return;
+              if (!closed) return copyFolder.abandon();
               await continueAfterFailure(
-                () => rm(copyFolder, { recursive: true, force: true }),
+                () => copyFolder.remove(),
                 (error) =>
                   diagnostic(
                     "warn",
                     "opencode.store-copy-kept",
                     "the copied OpenCode store folder could not be removed",
-                    { fields: { folder: copyFolder }, cause: error }
+                    { fields: { folder: copyFolder.path }, cause: error }
                   )
               );
             };
@@ -857,7 +863,12 @@ export function createOpenCodeProvider(options: {
     users?: CallUsers
   ) {
     const attempt = attemptFolder(
-        await mkdtemp(path.join(productHome, "attempt-")),
+        {
+          home,
+          parent: productHome,
+          name: "attempt",
+          container: container !== undefined,
+        },
         { kind: "attempt folder", connection: connectionId, runId }
       ),
       directory = attempt.path,
@@ -899,7 +910,7 @@ export function createOpenCodeProvider(options: {
       });
       const started = attempt.usedBy(() =>
         startProcess({
-          stateDir: home,
+          record: { home, folders: [attempt.recorded] },
           command,
           args: container
             ? ["serve", "--stdio", "--hostname", "0.0.0.0", "--port", "4096"]
@@ -1328,7 +1339,7 @@ export function createOpenCodeProvider(options: {
       }
       if (placement.container) {
         const refusal = residueRefusalFor(
-          await openCodeLoginResidue(organization)
+          await openCodeLoginResidue(home, organization)
         );
         if (refusal !== undefined) return { ...failure(), error: refusal };
       }

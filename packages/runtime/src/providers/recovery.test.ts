@@ -390,7 +390,7 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
        cwd: process.cwd(),
        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
        stdio: ["ignore", "pipe", "ignore"],
-       record: runRecord(home),
+       record: runRecord(home, []),
      });
      tree.stdout.pipe(process.stdout);`
   );
@@ -892,9 +892,9 @@ describe("what recovery could not settle", () => {
       start: testStart(),
       boot: supervisorBoot(),
     };
-    runRecord(path.join(root, "providers/claude")).save(run);
+    runRecord(path.join(root, "providers/claude"), []).save(run);
     // 실행기가 시작 시각을 읽지 못했다.
-    runRecord(path.join(root, "providers/codex")).save({
+    runRecord(path.join(root, "providers/codex"), []).save({
       ...run,
       start: undefined,
     });
@@ -969,7 +969,7 @@ describe("what recovery could not settle", () => {
       boot: supervisorBoot(),
     }));
     for (const run of runs) {
-      runRecord(home).save(run);
+      runRecord(home, []).save(run);
       acceptLeftRun(await leftRun(run, leaves(run.pid)), home);
       acceptLeftRun(await leftRun(run, leaves(run.pid)), home);
     }
@@ -984,7 +984,7 @@ describe("what recovery could not settle", () => {
     expect(mine()).toHaveLength(2);
     // 둘째 실행의 번호가 다시 주어져 도는 실행이 그 번호로 적었다.
     const reused = { ...runs[1]!, lease: crypto.randomUUID() };
-    runRecord(home).save(reused);
+    runRecord(home, []).save(reused);
     await recheck();
     expect(mine()).toEqual([]);
     expect(askedLeases()).toEqual(runs.map((run) => run.lease));

@@ -98,10 +98,10 @@ it("saves everything a restart needs in one write, before it returns", async () 
   const { home, directory } = await connectionHome();
   const run = told();
   const saved = await folders.step("RECOVERY_SAVE_RECORD", async () => {
-    runRecord(home).save(run);
+    runRecord(home, []).save(run);
     return savedIn(directory);
   });
-  expect(saved).toEqual([{ name: `${run.lease}.json`, ...run }]);
+  expect(saved).toEqual([{ name: `${run.lease}.json`, ...run, folders: [] }]);
 });
 
 it("throws the failure to place the record, not the failure to remove its temporary file", async () => {
@@ -120,7 +120,7 @@ it("throws the failure to place the record, not the failure to remove its tempor
   rename.removal = removal;
   const failed = await folders.rejection(
     folders.acquire(
-      async () => runRecord(home).save(run),
+      async () => runRecord(home, []).save(run),
       "ends by itself",
       "recording the process"
     ),
@@ -138,10 +138,14 @@ it("throws the failure to place the record, not the failure to remove its tempor
 it("keeps the records of two runs apart whose supervisors had the same number", async () => {
   const { home, directory } = await connectionHome();
   const runs = [told(), told(randomUUID(), "1700000000999999")] as const;
-  const named = runs.map((run) => ({ name: `${run.lease}.json`, ...run }));
+  const named = runs.map((run) => ({
+    name: `${run.lease}.json`,
+    ...run,
+    folders: [],
+  }));
   const [first] = await folders.step("RECOVERY_SAVE_RECORD", async () =>
     runs.map((run) => {
-      const record = runRecord(home);
+      const record = runRecord(home, []);
       record.save(run);
       return record;
     })
@@ -164,7 +168,7 @@ it("tells of the record of an ended run that could not be removed, until it is r
   const { home, directory } = await connectionHome();
   const run = told();
   const file = path.join(directory, `${run.lease}.json`);
-  const record = runRecord(home);
+  const record = runRecord(home, []);
   await folders.step("RECOVERY_SAVE_RECORD", async () => {
     record.save(run);
   });

@@ -1,12 +1,5 @@
 import { constants } from "node:fs";
-import {
-  access,
-  lstat,
-  mkdtemp,
-  readFile,
-  realpath,
-  readdir,
-} from "node:fs/promises";
+import { access, lstat, readFile, realpath, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type {
@@ -386,7 +379,12 @@ export function createAntigravityProvider(options: {
         if (!grant) return failure(relayFailure);
         users.add(grantDrained(grant));
         const attempt = attemptFolder(
-          await mkdtemp(path.join(os.tmpdir(), "babojubot-attempt-")),
+          {
+            home,
+            parent: os.tmpdir(),
+            name: "babojubot-attempt",
+            container: true,
+          },
           {
             kind: "attempt folder",
             connection: connectionId,
@@ -408,7 +406,12 @@ export function createAntigravityProvider(options: {
         }
       } else {
         const logs = attemptFolder(
-          await mkdtemp(path.join(os.tmpdir(), "babojubot-agy-log-")),
+          {
+            home,
+            parent: os.tmpdir(),
+            name: "babojubot-agy-log",
+            container: false,
+          },
           {
             kind: "log folder",
             connection: connectionId,
@@ -458,10 +461,11 @@ export function createAntigravityProvider(options: {
       if (control.signal.aborted)
         return { ...failure(), stopReason: "cancelled", error: null };
       if (grant?.failed.aborted) return failure(relayFailure);
-      const connection = folder.usedBy(
+      const used = folder;
+      const connection = used.usedBy(
         () =>
           openAcpConnection({
-            stateDir: home,
+            record: { home, folders: [used.recorded] },
             command,
             args,
             cwd,

@@ -25,6 +25,7 @@ import {
 } from "./container.ts";
 import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
 import { acceptLeftRun } from "./left-runs.ts";
+import type { RecordedFolder } from "./owned-folder.ts";
 import { runRecord } from "./recovery.ts";
 import { recordProcessUsers, type ProcessUse } from "./users-ended.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
@@ -33,12 +34,18 @@ import { RuntimeFailure } from "./runtime-failure.ts";
 const defaultMaxLineLength = 64 * 1024 * 1024;
 const unreadable = Symbol("unreadable");
 
+/** 실행을 기록하는 연결 폴더와, 그 실행이 쓰는 폴더 모두. 빠뜨린 폴더는 실행이 남아 있어도 다음 시작이 지운다. */
+export type RunPlace = {
+  home: string;
+  folders: readonly RecordedFolder[];
+};
+
 export function startProcess(options: {
   command: readonly [string, ...string[]];
   args: string[];
   cwd: string;
   env: NodeJS.ProcessEnv;
-  stateDir?: string;
+  record?: RunPlace;
   maxLineLength?: number;
   onFrame: (frame: unknown) => Promise<void>;
   container?: ContainerLaunch;
@@ -56,9 +63,14 @@ export function startProcess(options: {
     identity: options.container.relay.identity,
     required: options.container.relay.required,
     inbound: options.container.relay.inbound !== undefined,
+    recordHome: options.record?.home,
   });
   const record =
-    options.stateDir === undefined ? undefined : runRecord(options.stateDir);
+    options.record &&
+    runRecord(options.record.home, [
+      ...options.record.folders,
+      ...(relay ? [relay.recorded] : []),
+    ]);
   const tree =
     container && lease
       ? lease.launch(
@@ -287,7 +299,7 @@ export function startProcess(options: {
                 const left = await unconfirmedEnd(tree);
                 if (left) {
                   leftOutside = onlyOutsideLeft(left.failure);
-                  acceptLeftRun(left, options.stateDir);
+                  acceptLeftRun(left, options.record?.home);
                   throw left.failure;
                 }
               } catch (error) {
@@ -363,7 +375,8 @@ export function startProcess(options: {
           // 대기하던 요청은 정리의 끝(`done`)보다 먼저 끝난다.
           async () => {
             await exited;
-            if (stopped) record?.forget();
+            // 기록이 남아야 다음 시작이 그 폴더를 둘지 정한다.
+            if (stopped && outputClosed && containerGone) record?.forget();
           },
         ]);
         if (failures.length > 0) broken = true;

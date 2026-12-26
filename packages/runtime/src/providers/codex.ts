@@ -1,6 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
-import path from "node:path";
 import { z } from "zod";
 import type {
   ModelOption,
@@ -264,7 +262,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
   const clock = options.clock ?? realClock;
   const openAppServer = () =>
     openCodexConnection({
-      stateDir: home,
+      record: { home, folders: [] },
       command,
       args: ["app-server"],
       cwd: home,
@@ -481,7 +479,12 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
         if (!grant) return { ...failed(), error: relayFailure };
         users.add(grantDrained(grant));
         attempt = attemptFolder(
-          await mkdtemp(path.join(os.tmpdir(), "babojubot-attempt-")),
+          {
+            home,
+            parent: os.tmpdir(),
+            name: "babojubot-attempt",
+            container: true,
+          },
           {
             kind: "attempt folder",
             connection: id,
@@ -569,7 +572,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
           provider: id,
           command,
           config: args,
-          stateDir: home,
+          home,
           cwd,
           env,
           container,
@@ -595,7 +598,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
         attempt,
         () =>
           openCodexConnection({
-            stateDir: home,
+            record: { home, folders: attempt ? [attempt.recorded] : [] },
             command,
             args,
             cwd,

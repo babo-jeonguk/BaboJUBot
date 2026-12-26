@@ -26,6 +26,8 @@ export type RuntimeFailureCode =
   | "closed_without_answer"
   | "attempt_folder_removing"
   | "folder_absent"
+  | "FOLDER_NAME_TAKEN"
+  | "FOLDER_NOT_MADE"
   | "changed"
   | "output_not_closed"
   | "RECORD_UNREADABLE"

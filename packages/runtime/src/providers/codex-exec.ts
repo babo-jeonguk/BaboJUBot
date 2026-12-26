@@ -26,7 +26,7 @@ export async function executeExec(
     provider: string;
     command: readonly [string, ...string[]];
     config: string[];
-    stateDir: string;
+    home: string;
     cwd: string;
     env: NodeJS.ProcessEnv;
     container?: ContainerLaunch;
@@ -34,7 +34,7 @@ export async function executeExec(
     users: CallUsers;
   }
 ): Promise<RunResult> {
-  const { command, config, stateDir, cwd, env, container } = launch;
+  const { command, config, home, cwd, env, container, attempt } = launch;
   let id: string | null = null,
     result = failed(),
     loginProblem = false;
@@ -55,10 +55,10 @@ export async function executeExec(
   if (control.signal.aborted)
     return { ...failed(), stopReason: "cancelled", error: null };
   const child = startIn(
-    launch.attempt,
+    attempt,
     () =>
       startProcess({
-        stateDir,
+        record: { home, folders: attempt ? [attempt.recorded] : [] },
         command,
         args,
         cwd,

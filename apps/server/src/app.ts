@@ -1,6 +1,7 @@
 import {
   cleanupList,
   prepareRunSupervisor,
+  collectRunFolders,
   recoverProviderProcesses,
   cleanupAntigravityWorkspaces,
   type DockerEnvironment,
@@ -1277,16 +1278,9 @@ export async function startServer({
     // 결과를 받지 못한 끼워 넣기를 줄 세운 메시지로 되돌리고 남은 실행 시도를 복구한다. 그 뒤에 heartbeat가 새 깨우기를 만든다.
     await recoverProviderProcesses(dataDir);
     // 지난 실행이 남긴 이 제품 폴더의 컨테이너를 실행 시도를 시작하기 전에 지운다. Docker 환경이 없으면 건너뛴다.
-    await gate
-      .removeOrphans()
-      .catch((error: unknown) =>
-        diagnostic(
-          "warn",
-          "isolation.leftover-containers-kept",
-          "leftover containers were not removed",
-          { cause: error }
-        )
-      );
+    const containers = await gate.removeOrphans();
+    // 남은 폴더는 그 폴더를 쓰던 프로그램과 컨테이너의 끝을 위에서 확인한 뒤에 지운다.
+    await collectRunFolders(dataDir, containers);
     await cleanupAntigravityWorkspaces(dataDir);
     await recoverInterruptedSteers(db);
     await compactions.recover();

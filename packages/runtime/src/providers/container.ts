@@ -1313,5 +1313,6 @@ export type DockerEnvironment = {
     input: IsolationProbe,
     signal: AbortSignal
   ): Promise<IsolationProbeResult>;
+  /** 돌아오면 이 제품 폴더의 컨테이너가 하나도 남지 않았음을 확인한 것이다. */
   removeOrphans(): Promise<void>;
 };
