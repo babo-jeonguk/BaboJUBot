@@ -32,10 +32,30 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
+/** 띄운 실행의 표식(기록의 이름)과 그 프로그램에 준 환경을 받는다. */
+const launches = callArming<(run: string, env: NodeJS.ProcessEnv) => void>();
 // 이 파일이 띄우는 트리는 공용 실행 경계 대역이 띄운 직후 정리에 맡긴다. 장면(`treeScene`)으로 제품의 끄기를 실패로 답하게 한다.
-vi.mock("@babojubot/process", async (original) =>
-  (await import("./test-folders.ts")).owningLaunchTree(await original())
-);
+vi.mock("@babojubot/process", async (original) => {
+  const owning = (await import("./test-folders.ts")).owningLaunchTree(
+    await original<typeof import("@babojubot/process")>()
+  );
+  const launchTree = ((options: Parameters<typeof owning.launchTree>[0]) => {
+    const told = launches.current();
+    const { record, env } = options;
+    if (!told || !record) return owning.launchTree(options);
+    return owning.launchTree({
+      ...options,
+      record: {
+        ...record,
+        save(identity) {
+          told(identity.lease, env ?? {});
+          record.save(identity);
+        },
+      },
+    });
+  }) as typeof owning.launchTree;
+  return { ...owning, launchTree };
+});
 // 실행 시도 폴더와 Antigravity 기록 폴더의 지우기를 Windows에서 파일이 잠깐 잠겼을 때와 같은 EBUSY로, 다시 시도해도 계속 실패하게 한다.
 // 설정 파일 쓰기 실패도 같은 방법으로 만든다.
 // 결함은 그 시험이 고른 폴더(`in`)에서 제품이 `makeFolder`로 만든 정확한 경로에만 걸고, 이름으로 고르지 않는다.
@@ -200,7 +220,7 @@ async function attemptFolders(root: string): Promise<string[]> {
 }
 
 /** 연결에 남은 실행 기록이 적은 폴더 기록과, 남은 폴더 기록 모두. */
-async function leftRecords(root: string, connection: string) {
+async function recordsLeft(root: string, connection: string) {
   const directory = path.join(root, "providers", connection, "processes");
   const names = await folders.step("ATTEMPT_FOLDERS_IO", () =>
     readdir(directory)
@@ -222,11 +242,20 @@ async function leftRecords(root: string, connection: string) {
   const runs = await read(".json");
   return {
     folders: recorded.map(({ written }) => written),
-    usedByRuns: runs.map(({ written }) =>
-      recorded
-        .filter(({ name }) => (written.folders as string[]).includes(name))
-        .map((folder) => folder.written.path)
-    ),
+    /** 실행 기록마다 그 이름과, 그 기록이 적은 폴더. */
+    runs: runs.map(({ name, written }) => ({
+      run: name,
+      folders: recorded
+        .filter((folder) => (written.folders as string[]).includes(folder.name))
+        .map((folder) => folder.written.path),
+    })),
+  };
+}
+async function leftRecords(root: string, connection: string) {
+  const left = await recordsLeft(root, connection);
+  return {
+    folders: left.folders,
+    usedByRuns: left.runs.map((run) => run.folders),
   };
 }
 
@@ -530,21 +559,33 @@ describe("an attempt whose programs were not confirmed ended", () => {
       ],
     });
     diagnostics();
-    await folders.within(
-      providers.treeScene({ failProductStop: "after-stopping" }, () =>
-        provider.adapter.execute(request(), control())
-      ),
-      "PROVIDER_EXECUTE"
+    // 서버마다 자기에게 준 설정 폴더와, 그 실행의 기록 이름.
+    const given: { run: string; folder: string }[] = [];
+    const execute = () =>
+      folders.within(
+        launches.run(
+          (run, env) => given.push({ run, folder: env.OPENCODE_CONFIG_DIR! }),
+          () => provider.adapter.execute(request(), control()),
+          folders
+        ),
+        "PROVIDER_EXECUTE"
+      );
+    await providers.treeScene(
+      { failProductStop: "after-stopping" },
+      async () => {
+        await execute();
+        await execute();
+      }
     );
-    // OpenCode는 서버마다 제 폴더를 쓴다.
-    const kept = (await attemptFolders(root)).sort();
-    const left = await leftRecords(root, "opencode");
-    expect(kept.length).toBeGreaterThan(0);
-    expect(left.folders.map((folder) => folder.path).sort()).toEqual(kept);
-    expect(left.usedByRuns.map((used) => used.length)).toEqual(
-      kept.map(() => 1)
+    expect(given).toHaveLength(2);
+    expect(new Set(given.map(({ folder }) => folder)).size).toBe(2);
+    const { runs } = await recordsLeft(root, "opencode");
+    expect(runs).toHaveLength(2);
+    expect(runs).toEqual(
+      expect.arrayContaining(
+        given.map(({ run, folder }) => ({ run, folders: [folder] }))
+      )
     );
-    expect(left.usedByRuns.flat().sort()).toEqual(kept);
   });
 
   it("names the Antigravity log folder in the run's record", async () => {

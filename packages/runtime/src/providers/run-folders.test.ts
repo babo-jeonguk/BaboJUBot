@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { callArming } from "@babojubot/process/call-arming";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { supervisorBoot } from "@babojubot/process/recovery";
@@ -53,15 +54,15 @@ declare module "@babojubot/process/test-support" {
 }
 
 // 이름은 무작위라 이미 있는 이름을 고르게 할 수 없다.
-const taken = vi.hoisted(() => ({ name: undefined as string | undefined }));
+const names = callArming<{ name: string }>();
 vi.mock("node:crypto", async (original) => {
   const real = await original<typeof import("node:crypto")>();
   return {
     ...real,
-    randomBytes: (size: number) =>
-      taken.name === undefined
-        ? real.randomBytes(size)
-        : Buffer.from(taken.name, "hex"),
+    randomBytes: (size: number) => {
+      const taken = names.current();
+      return taken ? Buffer.from(taken.name, "hex") : real.randomBytes(size);
+    },
   };
 });
 
@@ -120,7 +121,7 @@ it("writes where the folder is before it makes it, and takes the record away wit
 
   await folders.step("RUN_FOLDERS_REMOVE", () => removeFolder(records));
   writeFileSync(records, "");
-  expect(() => make()).toThrow();
+  expect(() => make()).toThrow(expect.objectContaining({ code: "EEXIST" }));
   expect(readdirSync(path.dirname(path.dirname(home)))).toEqual(["providers"]);
 });
 
@@ -129,11 +130,7 @@ it("does not take a folder that is already there for its own", async () => {
   const name = "0123456789ab";
   const there = path.join(root, `attempt-${name}`);
   mkdirSync(there);
-  folders.restore(() => {
-    taken.name = undefined;
-  }, "the random name double's reset");
-  taken.name = name;
-  expect(() => make()).toThrow(
+  expect(() => names.run({ name }, () => make(), folders)).toThrow(
     failureOf(RuntimeFailure, { code: "FOLDER_NAME_TAKEN" })
   );
   expect(entryState(there)).toBe("present");

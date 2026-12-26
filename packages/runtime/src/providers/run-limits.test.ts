@@ -1,5 +1,7 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { acquireLifelines } from "@babojubot/process/lifelines";
+import { lifelineHolder } from "@babojubot/process/test-cleanup";
 import {
   entryState,
   loggedDiagnostics,
@@ -19,7 +21,7 @@ import { RuntimeFailure } from "./runtime-failure.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { relayDrained, usersEnded } from "./users-ended.ts";
+import { relayDrained, usersEnded, type ProcessUse } from "./users-ended.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -39,6 +41,20 @@ declare module "@babojubot/process/test-support" {
 vi.mock("@babojubot/process", async (original) =>
   (await import("./test-folders.ts")).owningLaunchTree(await original())
 );
+/** 실행마다, 출력이 닫힌 뒤 프레임의 처리를 기다리기 시작하면 서는 약속. */
+const finishings = vi.hoisted(() => new WeakMap<object, Promise<ProcessUse>>());
+vi.mock("./users-ended.ts", async (original) => {
+  const real = await original<typeof import("./users-ended.ts")>();
+  return {
+    ...real,
+    recordProcessUsers: (
+      ...args: Parameters<typeof real.recordProcessUsers>
+    ) => {
+      finishings.set(args[0], args[2]);
+      real.recordProcessUsers(...args);
+    },
+  };
+});
 
 const folders = testFolders({ tier: "process" });
 const providers = providerOwnership(folders);
@@ -107,6 +123,8 @@ it(
   async () => {
     const logged = quietErrors();
     const clock = manualClock();
+    const lifelines = await acquireLifelines(folders);
+    const child = "run-limits-child";
     const { root, options } = await container((relay) => {
       const close = relay.close;
       // 실제 닫기는 시험의 정리가 한다.
@@ -115,15 +133,27 @@ it(
         return new Promise(() => {});
       };
     });
+    const held = lifelineHolder(
+      lifelines,
+      child,
+      path.join(root, "child.pid"),
+      'require("node:fs").writeSync(3, "connected\\n");'
+    );
+    folders.own(held.end, child);
+    // 자식이 연결을 쥔 뒤에 대표만 끝난다.
+    const leader = `const child = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(`${held.code} setInterval(() => {}, 1000);`)}], { stdio: ["ignore", "ignore", "ignore", "pipe"] });
+      child.stdio[3].once("data", () => process.exit(0));`;
     const run = providers.ownBrokenRun(
-      () => startProcess({ ...options, clock }),
+      () => startProcess({ ...options, args: ["-e", leader], clock }),
       // 가짜 docker는 컨테이너를 바로 지운다.
       containerRunUsersMs
     );
     await folders.step("RUN_LIMITS_TIMER", () =>
       clock.whenScheduled(relayCloseLimitMs)
     );
+    expect(lifelines.open(child)).toBe(true);
     clock.advance(relayCloseLimitMs);
+    await lifelines.closed(child);
     expect(
       await folders.wait(
         folders.observe(run.done, "the run did not finish"),
@@ -197,9 +227,10 @@ it("ends without the frame that is never handled, hands on no later one, and kee
   );
   // 늦은 처리가 끝나야 실행의 쓰는 쪽이 끝난다.
   folders.own(async () => stuck.resolve(), "the stuck frame");
-  await folders.step("RUN_LIMITS_TIMER", () =>
-    clock.whenScheduled(frameHandlingLimitMs)
-  );
+  // 출력 닫기의 시한도 10초라, 타이머만 보면 그것과 가리지 못한다.
+  expect(
+    await folders.step("RUN_LIMITS_TIMER", () => finishings.get(run)!)
+  ).toMatchObject({ stopped: true, outputClosed: true });
   clock.advance(frameHandlingLimitMs);
   await folders.wait(
     folders.observe(run.exited, "the run did not tell of its exit"),

@@ -31,6 +31,8 @@ const rename = vi.hoisted(() => ({
         error: Error;
       }
     | undefined,
+  /** 제 자리에 놓인 파일. */
+  placed: [] as { from: string; to: string }[],
   removal: undefined as
     { in: string; error: Error; failedAt: string[] } | undefined,
 }));
@@ -44,7 +46,8 @@ vi.mock("node:fs", async (original) => {
         blocked.failedAt.push({ from: String(args[0]), to: String(args[1]) });
         throw blocked.error;
       }
-      return actual.renameSync(...args);
+      actual.renameSync(...args);
+      rename.placed.push({ from: String(args[0]), to: String(args[1]) });
     },
     rmSync: (...args: Parameters<typeof actual.rmSync>) => {
       const { removal } = rename;
@@ -76,6 +79,7 @@ const folders = testFolders({ tier: "process" });
 beforeEach(() => {
   folders.restore(() => {
     rename.blocked = undefined;
+    rename.placed = [];
     rename.removal = undefined;
   }, "the recovery save double reset");
 });
@@ -102,6 +106,8 @@ it("saves everything a restart needs in one write, before it returns", async () 
     return savedIn(directory);
   });
   expect(saved).toEqual([{ name: `${run.lease}.json`, ...run, folders: [] }]);
+  const file = path.join(directory, `${run.lease}.json`);
+  expect(rename.placed).toEqual([{ from: `${file}.tmp`, to: file }]);
 });
 
 it("throws the failure to place the record, not the failure to remove its temporary file", async () => {

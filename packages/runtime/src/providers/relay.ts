@@ -36,11 +36,6 @@ import { makeFolder, type RecordedFolder } from "./owned-folder.ts";
 import { reverseConnectionLimitMs } from "./run-limits.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
-/**
- * 역방향 연결 기다림(`take`)은 중계의 수명 신호를 받지 않는다: 기다리는 손님 연결은 닫기가 끊지만 그 기다림은 15초 타이머나 다음 역방향 연결로 끝나고,
- * 닫기 뒤 받은 손님 연결도 기다림을 시작한다(닫기 뒤 남을 수 있다).
- */
-
 /** 세션 정비(미리 압축)는 실행 시도가 없다. */
 export type RelayIdentity = {
   organizationId: string;
