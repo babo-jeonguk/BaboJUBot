@@ -34,17 +34,11 @@ export type BootCheckFailureResult =
   | { code: "OVERVIEW_NOT_JSON"; step: string }
   | { code: "OVERVIEW_CONTRACT"; step: string }
   | { code: "SERVER_NOT_KILLED"; step: string; ms: number }
-  | { code: "POSTGRES_NOT_LEFT" }
+  | { code: "POSTGRES_OUTLIVED_SERVER"; ms: number }
   | { code: "NOT_CLEAN_START"; step: string }
-  | { code: "NO_POSTGRES_PORT" }
+  | { code: "RUNNING_NOT_SEEN" }
   | { code: "STILL_RUNNING_AFTER_CLOSE" }
   | { code: "POSTGRES_NOT_STOPPED"; ms: number }
-  | {
-      code: "PG_CTL_FAILED";
-      exitCode: number | null;
-      signal: string | null;
-      killed: boolean;
-    }
   | { code: "STEP_FAILED"; step: string }
   | { code: "FOLDER_LEFT"; folder: string }
   | { code: "TREE_MAY_REMAIN" }
@@ -54,6 +48,7 @@ export type BootCheckFailureResult =
 export type BootCheckResult =
   | { code: "SERVER_READY"; step: string; platform: string; fields: number }
   | { code: "CLEAN_START"; step: string }
+  | { code: "STARTED_AFTER_KILL"; step: string }
   | { code: "CLOSED_NORMALLY" }
   | BootCheckFailureResult;
 
@@ -133,6 +128,8 @@ function line(result: BootCheckResult): string {
       return `${result.step}: server ready on ${result.platform}: ${result.fields} overview fields`;
     case "CLEAN_START":
       return `${result.step}: Postgres started from a normal stop`;
+    case "STARTED_AFTER_KILL":
+      return `${result.step}: Postgres started after a killed server`;
     case "CLOSED_NORMALLY":
       return "embedded Postgres stopped normally on close";
     case "BAD_PORT":
@@ -163,18 +160,16 @@ function line(result: BootCheckResult): string {
       return `${result.step}: /api/overview answered a body that breaks the overview contract`;
     case "SERVER_NOT_KILLED":
       return `${result.step}: the killed server did not exit within ${result.ms}ms`;
-    case "POSTGRES_NOT_LEFT":
-      return "the embedded Postgres did not outlive the killed server";
+    case "POSTGRES_OUTLIVED_SERVER":
+      return `the embedded Postgres did not end within ${result.ms}ms after its server was killed`;
     case "NOT_CLEAN_START":
       return `${result.step}: Postgres did not start from a normal stop`;
-    case "NO_POSTGRES_PORT":
-      return "could not read the embedded Postgres port from postmaster.pid";
+    case "RUNNING_NOT_SEEN":
+      return "the running embedded Postgres was not seen as running";
     case "STILL_RUNNING_AFTER_CLOSE":
       return "the embedded Postgres was still running after close";
     case "POSTGRES_NOT_STOPPED":
-      return `leftover embedded Postgres did not stop in ${result.ms}ms`;
-    case "PG_CTL_FAILED":
-      return `pg_ctl failed with exit code ${result.exitCode}, signal ${result.signal}, killed ${result.killed}`;
+      return `the embedded Postgres did not end within ${result.ms}ms of stopping its servers`;
     case "STEP_FAILED":
       return `${result.step}: failed with an unexpected error (details on stderr)`;
     case "FOLDER_LEFT":

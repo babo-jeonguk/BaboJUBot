@@ -657,6 +657,7 @@ export const processNonLaunchers = [
   "prepareSupervisor",
   "supervisorEndMs",
   "treeStopLimitMs",
+  "ensureSupervisor",
   "unconfirmedEnd",
   "LeftRun",
   "recordFile",

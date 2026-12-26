@@ -1,16 +1,15 @@
+import type { StartFailure } from "@babojubot/process";
+
 /** 진단은 문구 대신 이 code로 남기고(`failureCode`), 문구는 사용자가 읽고 고치도록 그대로 둔다. */
 export type EmbeddedFailureCode =
-  | "EMBEDDED_SETTING_UNSUPPORTED"
+  | "EMBEDDED_NOT_STARTED"
+  | "EMBEDDED_START_TIMEOUT"
   | "EMBEDDED_EXITED_BEFORE_READY"
   | "EMBEDDED_CREATE_FAILED"
   | "EMBEDDED_POSTGRES_UNKNOWN"
   | "EMBEDDED_POSTGRES_UNCONFIRMED"
-  | "EMBEDDED_STOP_TIMEOUT"
   | "EMBEDDED_END_UNCONFIRMED"
   | "EMBEDDED_PIPE_NOT_MADE"
-  | "EMBEDDED_STATUS_UNKNOWN"
-  | "EMBEDDED_PG_CTL_TIMEOUT"
-  | "EMBEDDED_PG_CTL_NO_EXIT"
   | "EMBEDDED_SOCKET_PATH_TOO_LONG"
   | "EMBEDDED_FOLDER_NOT_PRIVATE"
   | "EMBEDDED_NO_OWNER_FOLDER"
@@ -20,7 +19,6 @@ export type EmbeddedFailureCode =
   | "EMBEDDED_OWNER_CLOSE_FAILED"
   | "EMBEDDED_OWNERSHIP_CONTESTED"
   | "EMBEDDED_LOCAL_SQL_TIMEOUT"
-  | "EMBEDDED_DATA_DIRECTORY_NO_ANSWER"
   | "EMBEDDED_INIT_TIMEOUT"
   | "EMBEDDED_INIT_END_UNCONFIRMED"
   | "EMBEDDED_INIT_TARGET_CONFLICT"
@@ -36,17 +34,18 @@ export type InitStage =
 
 /** 시한에 끊은 단계에서 보낸 명령의 처리 여부: 보내기 전, 답을 받음, 보냈으나 모름. */
 export type LocalSqlCommandOutcome = "not-sent" | "acknowledged" | "unknown";
-export type LocalSqlOperation = "data-directory" | "ensure-database";
-export type LocalSqlPhase = "connect" | "show" | "catalog" | "create" | "end";
+export type LocalSqlPhase = "connect" | "catalog" | "create" | "end";
 
 /** code마다 문구에 든 값 가운데 부르는 쪽이 가르는 것을 함께 싣는다. code로 좁히면 그 값이 정해진다. */
 export type EmbeddedFailureDetail =
   | { code: "EMBEDDED_IN_USE"; ownerPid: number }
   | {
-      code: "EMBEDDED_POSTGRES_UNKNOWN" | "EMBEDDED_POSTGRES_UNCONFIRMED";
-      postgresPid: number;
+      /** 앞 Postgres가 그 폴더를 쥐고 있거나 쥐었는지 볼 수 없다. */
+      code: "EMBEDDED_POSTGRES_UNCONFIRMED";
+      why: Exclude<EndUnconfirmedReason, "no-evidence">;
     }
-  | { code: "EMBEDDED_STOP_TIMEOUT"; stopSeconds: number }
+  | { code: "EMBEDDED_NOT_STARTED"; start: StartFailure }
+  | { code: "EMBEDDED_START_TIMEOUT"; limitMs: number }
   | {
       code: "EMBEDDED_END_UNCONFIRMED";
       why: EndUnconfirmedReason;
@@ -55,13 +54,6 @@ export type EmbeddedFailureDetail =
       /** Postgres의 끝을 알릴 통로를 만들지 못했다. */
       code: "EMBEDDED_PIPE_NOT_MADE";
       exitCode: number | null;
-      signal: string | null;
-    }
-  | {
-      code: "EMBEDDED_PG_CTL_NO_EXIT";
-      /** pg_ctl의 첫 인수(`start`·`status`·`stop`). */
-      command: string;
-      /** 끝낸 신호(`null`이면 끝난 모양을 모름). 종료 code가 없어 답으로 읽지 않는다. */
       signal: string | null;
     }
   | ({
@@ -107,7 +99,6 @@ export type EmbeddedFailureDetail =
     }
   | {
       code: "EMBEDDED_LOCAL_SQL_TIMEOUT";
-      operation: LocalSqlOperation;
       phase: LocalSqlPhase;
       limitMs: number;
       /** 이쪽 연결이 닫힌 것을 보았는지. 서버의 명령이 끝났다는 뜻은 아니다. */
@@ -118,12 +109,11 @@ export type EmbeddedFailureDetail =
       code: Exclude<
         EmbeddedFailureCode,
         | "EMBEDDED_IN_USE"
-        | "EMBEDDED_POSTGRES_UNKNOWN"
         | "EMBEDDED_POSTGRES_UNCONFIRMED"
-        | "EMBEDDED_STOP_TIMEOUT"
+        | "EMBEDDED_NOT_STARTED"
+        | "EMBEDDED_START_TIMEOUT"
         | "EMBEDDED_END_UNCONFIRMED"
         | "EMBEDDED_PIPE_NOT_MADE"
-        | "EMBEDDED_PG_CTL_NO_EXIT"
         | "EMBEDDED_EXITED_BEFORE_READY"
         | "EMBEDDED_LOCAL_SQL_TIMEOUT"
         | "EMBEDDED_CREATE_FAILED"

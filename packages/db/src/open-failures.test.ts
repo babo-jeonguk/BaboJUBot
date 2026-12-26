@@ -220,7 +220,7 @@ describe("opening a database that fails", () => {
   it("keeps the connection error and records the stop failure when stopping Postgres also fails", async () => {
     const stopError = Object.assign(
       new Error("injected: Postgres did not stop"),
-      { code: "EMBEDDED_STOP_TIMEOUT" }
+      { code: "EMBEDDED_END_UNCONFIRMED" }
     );
     const failedAt: unknown[] = [];
     const listener = await droppingListener();
@@ -234,7 +234,10 @@ describe("opening a database that fails", () => {
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual([`stop ${cluster.port}`]);
     expect(loggedDiagnostics(logs())).toEqual([
-      { event: "db.stop-after-start-failed", cause: "EMBEDDED_STOP_TIMEOUT" },
+      {
+        event: "db.stop-after-start-failed",
+        cause: "EMBEDDED_END_UNCONFIRMED",
+      },
     ]);
   });
 
@@ -254,7 +257,7 @@ describe("opening a database that fails", () => {
     const migrationError = new Error("injected: migration failed");
     const stopError = Object.assign(
       new Error("injected: Postgres did not stop"),
-      { code: "EMBEDDED_STOP_TIMEOUT" }
+      { code: "EMBEDDED_END_UNCONFIRMED" }
     );
     const failedAt: unknown[] = [];
     const cluster = fakeCluster(failedAt, testClusterPort(), stopError);
@@ -268,7 +271,7 @@ describe("opening a database that fails", () => {
     expect(loggedDiagnostics(logs())).toEqual([
       {
         event: "db.close-after-migration-failed",
-        cause: "EMBEDDED_STOP_TIMEOUT",
+        cause: "EMBEDDED_END_UNCONFIRMED",
       },
     ]);
   });
@@ -278,7 +281,7 @@ describe("closing a database that fails", () => {
   it("still stops Postgres when closing the connections fails, and reports both failures", async () => {
     const stopError = Object.assign(
       new Error("injected: Postgres did not stop"),
-      { code: "EMBEDDED_STOP_TIMEOUT" }
+      { code: "EMBEDDED_END_UNCONFIRMED" }
     );
     const poolError = new Error("injected: closing the connections failed");
     const failedAt: unknown[] = [];

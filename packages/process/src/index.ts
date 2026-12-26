@@ -1,4 +1,5 @@
 export {
+  ensureSupervisor,
   launchTree,
   OutputOpenAfterEnd,
   prepareSupervisor,

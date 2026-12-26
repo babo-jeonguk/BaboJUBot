@@ -40,9 +40,6 @@ importers:
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
-      embedded-postgres:
-        specifier: 18.6.0-beta.19
-        version: 18.6.0-beta.19(patch_hash=23fca3fdc5edac867e32f440fb861f4d3957407ba54e1a05abcd714d8686789a)
       eslint:
         specifier: 10.12.0
         version: 10.12.0(jiti@2.7.0)

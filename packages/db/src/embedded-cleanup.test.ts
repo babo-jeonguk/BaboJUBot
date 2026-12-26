@@ -261,8 +261,7 @@ describe("an owner record that cannot be read", () => {
       "remove folder",
       "the test folder"
     );
-    // dataDir에 cluster가 아닌 폴더(PG_VERSION만 있음)를 두어, 주인을 잘못 가져가더라도 Postgres가 준비 전에 끝나게 한다. 파일을
-    // 두면 Postgres는 뜨지 않지만 그 폴더에 Postgres가 없는지를 `pg_ctl status`가 답하지 못해(exit 1) 거절된 시작의 끝을 확인할 수 없다.
+    // dataDir에 cluster가 아닌 폴더(PG_VERSION만 있음)를 두어, 주인을 잘못 가져가더라도 Postgres가 준비 전에 끝나게 한다.
     const dataDir = path.join(root, "data");
     const owners = `${dataDir}.owner`;
     await owner.step("OWNER_RECORD_IO", async () => {

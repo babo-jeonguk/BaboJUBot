@@ -5,7 +5,6 @@ import { openEphemeralDatabase } from "@babojubot/db";
 import { createFakeProviders } from "@babojubot/runtime";
 import { startServer } from "../src/app.ts";
 import { closeStarted, reportFailedStep } from "../src/shutdown.ts";
-import { shutdownBudget } from "../src/shutdown-budget.ts";
 import { onStopRequest } from "../src/stop-request.ts";
 
 // 시각을 테스트가 정하는 E2E 서버(apps/web/e2e/support/isolated-server.ts의 `clock` 서버). 제품 진입점에는 시계를 바꾸는 길을 두지 않고,
@@ -27,7 +26,6 @@ if (!Number.isInteger(deadlineMs) || deadlineMs < 1)
   throw new Error(
     `BABOJUBOT_SHUTDOWN_TIMEOUT_MS가 양의 정수가 아니다: ${deadlineMs}`
   );
-const budget = shutdownBudget(deadlineMs, true);
 
 /**
  * 부모가 보낸 시각으로 옮기고 같은 id로 답한다. 답을 받은 뒤의 요청은 새 시각으로 기록·집계된다. 멈춤 메시지는 시각이 아니다.
@@ -53,11 +51,11 @@ let stopping = false;
 const stop = () => {
   if (stopping) return;
   stopping = true;
-  // 정리가 시한을 넘기면 끝낸다. 그때 내장 Postgres는 DB 패키지가 프로세스 종료 때 즉시 멈춘다.
+  // 정리가 시한을 넘기면 끝낸다. 내장 Postgres는 그 뒤에도 실행기가 마저 끈다.
   setTimeout(() => {
     console.error(`[clock-server] shutdown did not finish in ${deadlineMs}ms`);
     process.exit(1);
-  }, budget.cleanupMs).unref();
+  }, deadlineMs).unref();
   // 서버와 DB를 제품 진입점과 같은 순서로 닫는다. 하나가 실패해도 나머지를 닫고, 실패는 알린 뒤 실패 코드로 끝낸다.
   void closeStarted(startup, reportFailedStep).then(
     (ok) => process.exit(ok ? 0 : 1),
@@ -70,9 +68,7 @@ const stop = () => {
 onStopRequest(process, stop);
 
 const startup = (async () => {
-  const handle = await openEphemeralDatabase({
-    emergencyStopMs: budget.emergencyMs,
-  });
+  const handle = await openEphemeralDatabase();
   if (stopping) return { handle, server: undefined };
   try {
     const server = await startServer({

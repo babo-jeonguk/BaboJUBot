@@ -47,8 +47,6 @@ import {
   clusterEndMs,
   embeddedReleaseMs,
   EmbeddedPostgresFailure,
-  leftoverStopSeconds,
-  pgCtlMarginMs,
   temporaryPrefix,
   type EmbeddedCluster,
   type EmbeddedFailureDetail,
@@ -193,7 +191,7 @@ type EmbeddedOwner = Pick<
  */
 async function acquireEmbedded<T, V>(
   owner: EmbeddedOwner,
-  { dataDir, persistent }: EmbeddedOptions,
+  { dataDir }: EmbeddedOptions,
   { failedStop, alsoConfirm, refused }: EmbeddedScene<T> & { refused?: true },
   what: string,
   opening: {
@@ -213,7 +211,7 @@ async function acquireEmbedded<T, V>(
   };
   const starting = owner.acquire(() => opening.start(), opening.release, what, {
     cap: stageTierMs.boot,
-    releaseCap: embeddedReleaseMs(persistent),
+    releaseCap: embeddedReleaseMs,
     // 거절된 시작의 판정은 그 폴더를 쓰던 Postgres의 끝을 보는 단계 하나다.
     judgementCap: stageTierMs.step,
     failedStart: (failure: unknown, deadline: StageDeadline) => {
@@ -351,6 +349,9 @@ export type TestCluster = {
 
 /** 어느 프로세스에도 주어지지 않는 번호(Linux의 상한 2^22, macOS의 상한 99999보다 크다). */
 const neverAPid = 2 ** 31 - 1;
+/** 남은 Postgres가 즉시 정지로 끝나기를 `pg_ctl`이 기다리는 시간과, `pg_ctl` 자체의 끝을 기다리는 여유. */
+const immediateStopSeconds = 10;
+const pgCtlMarginMs = 15_000;
 
 type ClusterPlace = { dataDir: string; lockReplaced: boolean };
 
@@ -367,9 +368,9 @@ async function sendImmediateStop({ dataDir }: ClusterPlace) {
       "immediate",
       "-w",
       "-t",
-      String(leftoverStopSeconds),
+      String(immediateStopSeconds),
     ],
-    { limitMs: leftoverStopSeconds * 1_000 + pgCtlMarginMs }
+    { limitMs: immediateStopSeconds * 1_000 + pgCtlMarginMs }
   );
 }
 

@@ -650,12 +650,13 @@ const unavailable = (problem: SupervisorProblem) => ({
     reason: expect.any(String),
   },
 });
-/** 준비가 돌려준 실패: 사람이 읽는 이유와 그 문제의 구조. */
-const notPrepared = (problem: SupervisorProblem) => ({
-  ok: false,
-  reason: expect.any(String),
-  problem,
-});
+/** 준비가 돌려준 실패: 사람이 읽는 이유와 그 문제의 구조. 던져진 것이 있었으면 원래 오류(`cause`)도 함께 온다. */
+const notPrepared = (problem: SupervisorProblem): unknown =>
+  expect.objectContaining({
+    ok: false,
+    reason: expect.any(String),
+    problem,
+  });
 
 describe("launchTree without a supervisor", () => {
   it("refuses to start when no supervisor was prepared", () => {
@@ -678,6 +679,43 @@ describe("launchTree without a supervisor", () => {
     expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
     expect(JSON.parse(launched!)).toEqual(unavailable(problem));
   });
+
+  // 부르는 프로그램이 따로 준비하지 않아도 쓰는 쪽이 준비한다.
+  it("prepares the supervisor for a caller that asks for one", () => {
+    const [exit] = separately(
+      `import { ensureSupervisor, launchTree } from ${launchModule};
+       await ensureSupervisor();
+       const tree = launchTree({ command: [process.execPath, "-e", ""], args: [], cwd: process.cwd(), env: process.env, stdio: "pipe" });
+       const exit = await tree.exited;
+       await tree.stop();
+       console.log(JSON.stringify(exit));`
+    );
+    expect(JSON.parse(exit!)).toEqual({ code: 0, signal: null });
+  });
+
+  it(
+    "keeps the original error of a preparation that failed as the cause of its refusal",
+    needs("posix-shell"),
+    async () => {
+      const file = path.join(dataDir, "not-executable-supervisor");
+      await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+        writeFile(file, "#!/bin/sh\n", { mode: 0o600 })
+      );
+      const [refused] = separately(
+        `import { prepareSupervisor, requireSupervisor } from ${launchModule};
+         await prepareSupervisor({ file: ${JSON.stringify(file)} });
+         try {
+           requireSupervisor();
+         } catch (error) {
+           console.log(JSON.stringify({ code: error.code, cause: error.cause?.code }));
+         }`
+      );
+      expect(JSON.parse(refused!)).toEqual({
+        code: "SUPERVISOR_UNAVAILABLE",
+        cause: "EACCES",
+      });
+    }
+  );
 
   /** 가짜 실행기가 제어 통로에 메시지 하나(netstring 하나)를 쓰는 셸 명령. 통로를 읽지 않는 가짜만 쓴다. */
   const say = (text: string) =>

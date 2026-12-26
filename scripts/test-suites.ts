@@ -252,7 +252,6 @@ export const testSuites: TestSuite[] = [
       "scripts/server-output.test.ts",
       "scripts/server-launch.test.ts",
       "scripts/boot-check-server.test.ts",
-      "scripts/boot-check-postgres.test.ts",
       "scripts/boot-check.test.mjs",
     ],
   },

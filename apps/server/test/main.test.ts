@@ -366,13 +366,12 @@ it.each(stopRequests)(
       )
     );
     await owner.end(stream);
-    await holdFastStop(owner, postgresUrl(cluster.dataDir));
+    const stopHeld = await holdFastStop(owner, postgresUrl(cluster.dataDir));
     send(child);
     const { code } = await waitExit(child);
     await outputClosed(child);
     expect(code, child.stderrText()).toBe(1);
     // 시한 타이머의 진단 한 줄이 출력 전부다. 걸린 초만 빼고 받은 정지 요청·시한·닫던 단계를 견준다(CODING_STANDARDS.md#시간).
-    // 막아 둔 정지는 상태 묻기 전후로 단계 이름이 바뀌고, 그 몫(30s)이 정리 몫(1s)보다 길어 둘 중 하나에서 시한이 온다.
     expect(stderrLines(child)).toEqual([expect.any(String), ""]);
     const ms: unknown = expect.toSatisfy(
       (value) => Number.isFinite(value) && Number(value) >= 0,
@@ -386,10 +385,7 @@ it.each(stopRequests)(
           deadlineMs: 2000,
           closing: {
             step: "database",
-            progress: expect.toBeOneOf([
-              "stopping Postgres",
-              "stopping Postgres (fast)",
-            ]),
+            progress: "stopping Postgres",
             ms,
             before: [
               { step: "start", ms },
@@ -400,7 +396,8 @@ it.each(stopRequests)(
       },
     ]);
 
-    // 시한에 끝나는 서버가 보내는 즉시 정지는 복제 연결이 막지 않는다.
+    // 서버가 청한 정지는 서버가 끝난 뒤에도 이어진다. 막은 것을 놓으면 다음 시작 없이 끝난다.
+    await owner.end(stopHeld);
     await owner.step("MAIN_POSTGRES_GONE", cluster.ended);
   }
 );
@@ -424,7 +421,7 @@ it("finishes its own shutdown on a stop request from the parent and leaves no te
   expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
 });
 
-// 부모와 서버가 함께 강제로 끝나는 경우는 정리할 기회가 없어 다음 시작이 남은 Postgres를 멈춘다(db/embedded.ts).
+// 부모와 서버가 함께 강제로 끝나는 경우는 정리할 기회가 없어 실행기가 Postgres를 끈다(packages/db/src/sudden-end.test.ts).
 it("finishes its own shutdown when the parent's channel closes", async () => {
   const temp = await temporaryFolder();
   const clusters = ownTemporaryClusters(owner, temp.dir);

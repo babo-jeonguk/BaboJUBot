@@ -1,9 +1,11 @@
+import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import {
   TestResourceFailure,
   TestResourceMisuse,
   failureOf,
+  needs,
   sameAs,
   testFolders,
 } from "@babojubot/process/testing";
@@ -15,7 +17,7 @@ import {
   testedRoundsOn,
 } from "@babojubot/process/test-support";
 import { expect, it } from "vitest";
-import { ownerDir, prepareClusterEnd } from "./cluster-end.ts";
+import { holdClusterEnd, ownerDir, prepareClusterEnd } from "./cluster-end.ts";
 import { EmbeddedPostgresFailure } from "./embedded.ts";
 import {
   ClusterEndUnconfirmed,
@@ -26,7 +28,7 @@ import {
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
-    /** 잘못된 PG_VERSION 파일을 두는 단계. */
+    /** 폴더에 PG_VERSION이나 쥔 통로를 두는 단계. */
     EMBEDDED_ACQUIRE_VERSION: Record<string, never>;
     /** 거절된 시작 뒤 폴더가 남았는지 보는 단계. */
     EMBEDDED_ACQUIRE_EXISTS: Record<string, never>;
@@ -39,8 +41,23 @@ declare module "@babojubot/process/test-support" {
 
 const outer = testFolders({ tier: "process" });
 
-// 두 소유자가 쓰는 폴더는 그 안의 Postgres를 맡은 파일 소유자의 폴더 단계가 지운다: 그 Postgres의 끝을 확인하지 못하면 남는다.
-const sharedClusterFolder = () => acquireClusterFolder(outer);
+/** Postgres의 프로세스가 남은 것처럼 이 시험이 통로를 쥔 폴더. */
+async function heldClusterFolder() {
+  const dataDir = await acquireClusterFolder(outer);
+  await outer.within(
+    outer.acquire(
+      async () => {
+        await fsp.mkdir(ownerDir(dataDir));
+        await prepareClusterEnd(dataDir);
+        return { held: (await holdClusterEnd(dataDir))! };
+      },
+      async ({ held }) => fs.closeSync(held),
+      "the held pipe"
+    ),
+    "EMBEDDED_ACQUIRE_VERSION"
+  );
+  return dataDir;
+}
 
 // 실행 단위 폴더는 끝을 확인하지 않고 통째로 지우므로 실제 Postgres의 폴더는 그 아래에 둘 수 없다. 거절은 시작하기 전이다.
 it("refuses to start a real Postgres in a folder under the run folder", () => {
@@ -69,92 +86,91 @@ it("refuses to start a real Postgres in a folder under the run folder", () => {
   );
 });
 
-it("keeps the folder and reports a refused start while Postgres still runs in it", async () => {
-  const rounds = testedRoundsOn(outer, manualClock(), "process");
-  const test = rounds.owner;
-  // 폴더는 만들기만 한다. 앞 시작(같은 폴더에서 도는 Postgres)은 파일 소유자가 맡는다.
-  const dataDir = await sharedClusterFolder();
-  await acquireEmbeddedCluster(outer, { dataDir, persistent: true });
-  // 같은 폴더의 둘째 시작은 앞 시작이 도는 동안 거절된다. 그 폴더에는 Postgres가 돌아 거절된 시작의 끝을 확인하지 못한다.
-  const refused = await outer.wait(
-    outer.observe(
-      acquireEmbeddedCluster(
-        test,
-        { dataDir, persistent: true },
-        { refused: true }
+it(
+  "keeps the folder and reports a refused start while something still holds it",
+  needs("fifo"),
+  async () => {
+    const rounds = testedRoundsOn(outer, manualClock(), "process");
+    const dataDir = await heldClusterFolder();
+    const failure = new Error("injected: the start failed");
+    const refused = await outer.wait(
+      outer.observe(
+        acquireEmbeddedCluster(
+          rounds.owner,
+          { dataDir, persistent: true },
+          { refused: true, start: () => Promise.reject(failure) }
+        ),
+        "the embedded cluster start refusal"
       ),
-      "the embedded cluster start refusal"
-    ),
-    "EMBEDDED_ACQUIRE_START",
-    { cap: stageTierMs.boot }
-  );
-  expect(refused).toEqual(
-    failureOf(EmbeddedPostgresFailure, {
-      detail: { code: "EMBEDDED_IN_USE", ownerPid: process.pid },
-    })
-  );
-  await expect(rounds.finish("passed")).rejects.toEqual(
-    failureOf(TestResourceFailure, {
-      detail: {
-        code: "END_UNCONFIRMED",
-        what: "an embedded cluster",
-        after: "start",
-      },
-      cause: failureOf(AggregateError, {
-        errors: [
-          sameAs(refused),
-          failureOf(ClusterEndUnconfirmed, { dataDir, why: "held" }),
-        ],
-      }),
-    })
-  );
-  expect(
-    await outer.step("EMBEDDED_ACQUIRE_EXISTS", async () => entryState(dataDir))
-  ).toBe("present");
-});
+      "EMBEDDED_ACQUIRE_START",
+      { cap: stageTierMs.boot }
+    );
+    expect(refused).toBe(failure);
+    await expect(rounds.finish("passed")).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "END_UNCONFIRMED",
+          what: "an embedded cluster",
+          after: "start",
+        },
+        cause: failureOf(AggregateError, {
+          errors: [
+            sameAs(refused),
+            failureOf(ClusterEndUnconfirmed, { dataDir, why: "held" }),
+          ],
+        }),
+      })
+    );
+    expect(
+      await outer.step("EMBEDDED_ACQUIRE_EXISTS", async () =>
+        entryState(dataDir)
+      )
+    ).toBe("present");
+  }
+);
 
-it("keeps the folder and reports a refused database open while Postgres still runs in it", async () => {
-  const rounds = testedRoundsOn(outer, manualClock(), "process");
-  const test = rounds.owner;
-  // 폴더는 만들기만 한다. 앞 시작(같은 폴더에서 도는 Postgres)은 파일 소유자가 맡는다.
-  const dataDir = await sharedClusterFolder();
-  await acquireEmbeddedCluster(outer, { dataDir, persistent: true });
-  const refused = await outer.wait(
-    outer.observe(
-      acquireEmbeddedDatabase(
-        test,
-        { dataDir, persistent: true },
-        { refused: true }
+it(
+  "keeps the folder and reports a refused database open while something still holds it",
+  needs("fifo"),
+  async () => {
+    const rounds = testedRoundsOn(outer, manualClock(), "process");
+    const dataDir = await heldClusterFolder();
+    const failure = new Error("injected: the start failed");
+    const refused = await outer.wait(
+      outer.observe(
+        acquireEmbeddedDatabase(
+          rounds.owner,
+          { dataDir, persistent: true },
+          { refused: true, start: () => Promise.reject(failure) }
+        ),
+        "the embedded database start refusal"
       ),
-      "the embedded database start refusal"
-    ),
-    "EMBEDDED_ACQUIRE_START",
-    { cap: stageTierMs.boot }
-  );
-  expect(refused).toEqual(
-    failureOf(EmbeddedPostgresFailure, {
-      detail: { code: "EMBEDDED_IN_USE", ownerPid: process.pid },
-    })
-  );
-  await expect(rounds.finish("passed")).rejects.toEqual(
-    failureOf(TestResourceFailure, {
-      detail: {
-        code: "END_UNCONFIRMED",
-        what: "an embedded database",
-        after: "start",
-      },
-      cause: failureOf(AggregateError, {
-        errors: [
-          sameAs(refused),
-          failureOf(ClusterEndUnconfirmed, { dataDir, why: "held" }),
-        ],
-      }),
-    })
-  );
-  expect(
-    await outer.step("EMBEDDED_ACQUIRE_EXISTS", async () => entryState(dataDir))
-  ).toBe("present");
-});
+      "EMBEDDED_ACQUIRE_START",
+      { cap: stageTierMs.boot }
+    );
+    expect(refused).toBe(failure);
+    await expect(rounds.finish("passed")).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "END_UNCONFIRMED",
+          what: "an embedded database",
+          after: "start",
+        },
+        cause: failureOf(AggregateError, {
+          errors: [
+            sameAs(refused),
+            failureOf(ClusterEndUnconfirmed, { dataDir, why: "held" }),
+          ],
+        }),
+      })
+    );
+    expect(
+      await outer.step("EMBEDDED_ACQUIRE_EXISTS", async () =>
+        entryState(dataDir)
+      )
+    ).toBe("present");
+  }
+);
 
 it("removes the folder of a refused start after confirming no Postgres runs in it", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "process");

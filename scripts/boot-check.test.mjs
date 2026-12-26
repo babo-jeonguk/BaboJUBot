@@ -25,6 +25,9 @@ const bootCheck = fileURLToPath(new URL("./boot-check.mjs", import.meta.url));
 const oldDefaultPort = 38417;
 const overviewFieldCount = Object.keys(overviewSchema.shape).length;
 const platform = process.platform;
+// Windows는 서버를 강제로 끝내면 Postgres도 함께 끝나, 다음 시작이 복구를 거친다.
+const startedAgain =
+  platform === "win32" ? "STARTED_AFTER_KILL" : "CLEAN_START";
 
 ownedTest(
   "boot check ignores inherited database, host, shutdown, and provider settings",
@@ -55,8 +58,8 @@ ownedTest(
             platform,
             fields: overviewFieldCount,
           },
-          { code: "CLEAN_START", step: "start after a killed server" },
-          { code: "CLEAN_START", step: "open after another killed server" },
+          { code: startedAgain, step: "start after a killed server" },
+          { code: startedAgain, step: "open after another killed server" },
           { code: "CLOSED_NORMALLY" },
         ]),
         left: nothingLeft,

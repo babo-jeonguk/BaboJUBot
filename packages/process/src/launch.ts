@@ -16,13 +16,14 @@ import { ForeignMarker } from "./lease.ts";
 import { realClock, type Clock } from "./clock.ts";
 import { TimeoutFailure, withinOn } from "./within.ts";
 import {
+  prepareSupervisor,
   supervisorLaunch,
   supervisorUnavailable,
   type SupervisorProblem,
   type SupervisorUnavailable,
 } from "./supervisor.ts";
 
-export { prepareSupervisor } from "./supervisor.ts";
+export { prepareSupervisor };
 export type {
   LaunchedTree,
   TreeExit,
@@ -65,8 +66,17 @@ export function requireSupervisor() {
   if (unavailable !== undefined) throw refusedFor(unavailable);
 }
 
-const refusedFor = ({ reason, problem }: SupervisorUnavailable) =>
-  new TreeLaunchRefused({ code: "SUPERVISOR_UNAVAILABLE", problem, reason });
+/** 이 프로세스가 아직 준비하지 못했으면 준비한다. 이미 준비했으면 다시 시험하지 않는다. */
+export async function ensureSupervisor() {
+  if (supervisorUnavailable() !== undefined) await prepareSupervisor();
+  requireSupervisor();
+}
+
+const refusedFor = ({ reason, problem, ...thrown }: SupervisorUnavailable) =>
+  new TreeLaunchRefused(
+    { code: "SUPERVISOR_UNAVAILABLE", problem, reason },
+    thrown
+  );
 
 function missingProgram(options: TreeLaunch, lease: string): LaunchedTree {
   const error = new SpawnStartFailure(options, "ENOENT");

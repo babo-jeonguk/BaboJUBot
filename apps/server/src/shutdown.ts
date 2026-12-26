@@ -1,6 +1,9 @@
 import { attemptEach } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 
+/** 끄기를 시작한 때부터 프로세스가 끝날 때까지의 시한. 지나도 내장 Postgres는 실행기가 마저 끈다. */
+export const defaultShutdownDeadlineMs = 30_000;
+
 /** 서버는 시작 중에 멈추라고 했으면 없다. */
 export type Started = {
   server?: { close(): Promise<void>; progress?(): string };

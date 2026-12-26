@@ -24,6 +24,10 @@ const lines: {
     result: { code: "CLEAN_START", step },
     text: "first start: Postgres started from a normal stop",
   },
+  STARTED_AFTER_KILL: {
+    result: { code: "STARTED_AFTER_KILL", step },
+    text: "first start: Postgres started after a killed server",
+  },
   CLOSED_NORMALLY: {
     result: { code: "CLOSED_NORMALLY" },
     text: "embedded Postgres stopped normally on close",
@@ -100,17 +104,17 @@ const lines: {
     result: { code: "SERVER_NOT_KILLED", step, ms: 10 },
     text: "first start: the killed server did not exit within 10ms",
   },
-  POSTGRES_NOT_LEFT: {
-    result: { code: "POSTGRES_NOT_LEFT" },
-    text: "the embedded Postgres did not outlive the killed server",
+  POSTGRES_OUTLIVED_SERVER: {
+    result: { code: "POSTGRES_OUTLIVED_SERVER", ms: 10 },
+    text: "the embedded Postgres did not end within 10ms after its server was killed",
   },
   NOT_CLEAN_START: {
     result: { code: "NOT_CLEAN_START", step },
     text: "first start: Postgres did not start from a normal stop",
   },
-  NO_POSTGRES_PORT: {
-    result: { code: "NO_POSTGRES_PORT" },
-    text: "could not read the embedded Postgres port from postmaster.pid",
+  RUNNING_NOT_SEEN: {
+    result: { code: "RUNNING_NOT_SEEN" },
+    text: "the running embedded Postgres was not seen as running",
   },
   STILL_RUNNING_AFTER_CLOSE: {
     result: { code: "STILL_RUNNING_AFTER_CLOSE" },
@@ -118,16 +122,7 @@ const lines: {
   },
   POSTGRES_NOT_STOPPED: {
     result: { code: "POSTGRES_NOT_STOPPED", ms: 10 },
-    text: "leftover embedded Postgres did not stop in 10ms",
-  },
-  PG_CTL_FAILED: {
-    result: {
-      code: "PG_CTL_FAILED",
-      exitCode: 1,
-      signal: null,
-      killed: false,
-    },
-    text: "pg_ctl failed with exit code 1, signal null, killed false",
+    text: "the embedded Postgres did not end within 10ms of stopping its servers",
   },
   STEP_FAILED: {
     result: { code: "STEP_FAILED", step },
