@@ -119,22 +119,17 @@ const refusedStop = (tree: { stop: () => Promise<void> }) =>
     "LAUNCH_STOP_TREE_STOP"
   );
 
-/** 번호를 먼저 남기고 연결을 쥐어, 연결이 보이면 정리가 그 번호를 읽을 수 있다. 대역 때문에 시험이 끄지 못한 프로그램은 정리가 그 번호로 끈다. */
-async function holder(label: string, body = keep) {
-  const held = await heldProgram(label, body);
+/** 대역 때문에 시험이 끄지 못한 프로그램은 정리가 그 연결로 끝낸다. */
+function holder(label: string, body = keep) {
+  const held = heldProgram(label, body);
   owner.own(held.end, held.name);
   return held;
 }
 
 /** `holder`와 같은 프로그램이지만 그 정리(`end`)를 맡기지 않고 돌려준다: 그 끝을 확인하는 단계로 다른 획득에 넘길 때 쓴다. */
-async function heldProgram(label: string, body = keep) {
+function heldProgram(label: string, body = keep) {
   const name = unique(label);
-  const folder = await owner.within(
-    owner.make("babojubot-launch-stop-"),
-    "LAUNCH_STOP_FOLDER"
-  );
-  const pidFile = path.join(folder, "pid");
-  const held = lifelineHolder(lifelines, name, pidFile);
+  const held = lifelineHolder(lifelines, name);
   return { name, script: `${held.code} ${body}`, end: held.end };
 }
 
@@ -240,8 +235,8 @@ describe(
   () => {
     // 실행기가 트리를 끄지 못했다고 답하면 서버는 그 실패로 끝내고 번호로 따로 찾아 신호하지 않는다. 남은 것은 기록에 남아 다음 시작의 복구가 정리한다.
     it("fails with the supervisor's answer and signals nothing by number itself", async () => {
-      const leader = await holder("leader");
-      const moved = await holder("moved");
+      const leader = holder("leader");
+      const moved = holder("moved");
       const command: [string, ...string[]] = [
         process.execPath,
         "-e",
@@ -267,14 +262,14 @@ describe(
       // 진단은 문구가 아니라 원인 코드와 실행기의 답(그대로)으로 남는다.
       const reason = await refusedStop(tree);
       expect(reason).toEqual(failureOf(TreeStopFailure, treeLeft));
-      expect(lifelines.open(moved.name)).toBe(true);
-      expect(lifelines.open(leader.name)).toBe(true);
+      await lifelines.answers(moved.name);
+      await lifelines.answers(leader.name);
       expect(fault.replaced).toEqual([command]);
     });
 
     // 실행기가 트리의 끝을 확인하지 못했다고 답하고 아직 끝나지 않았어도 서버의 끄기는 실행기에 TERM을 보내지 않는다(끝을 기다리고 상한을 넘기면 강제로 끝낸다).
     it("never signals the supervisor with SIGTERM while it answers the stop", async () => {
-      const leader = await holder("leader");
+      const leader = holder("leader");
       const folder = await owner.within(
         owner.make("babojubot-launch-stop-term-"),
         "LAUNCH_STOP_FOLDER"
@@ -329,7 +324,7 @@ describe(
     ] as const)(
       "refuses the end reply $reply",
       async ({ reply, exitCode, protocolBreak }) => {
-        const leader = await holder("leader");
+        const leader = holder("leader");
         const command: [string, ...string[]] = [
           process.execPath,
           "-e",
@@ -363,7 +358,7 @@ describe(
     );
 
     it("does not report the supervisor's own exit code as the program's end", async () => {
-      const leader = await holder("leader");
+      const leader = holder("leader");
       const command: [string, ...string[]] = [
         process.execPath,
         "-e",
@@ -400,7 +395,7 @@ describe(
     it("ends a run at its limit with the stop failure when the leader does not end", async () => {
       // 가짜 실행기는 끄지 않고 "끝나지 않았다"고 답하므로 실행은 끝을 확인하지 못하고 거절한다. 그 프로그램의 끝은 holder의 정리가
       // 확인한다: 그 정리를 실행의 끝을 확인하는 단계로 넘겨, 정리가 실행의 거절 대신 그 확인으로 끝을 정한다(`acquireRun`).
-      const leader = await heldProgram("stuck-run");
+      const leader = heldProgram("stuck-run");
       const command: [string, ...string[]] = [
         process.execPath,
         "-e",
@@ -453,14 +448,9 @@ describe(
       ) => Promise<TreeRun>
     ) {
       const name = unique("answering");
-      const folder = await owner.within(
-        owner.make("babojubot-launch-stop-"),
-        "LAUNCH_STOP_FOLDER"
-      );
       const leader = lifelineHolder(
         lifelines,
         name,
-        path.join(folder, "pid"),
         'process.getBuiltinModule("node:fs").writeSync(1, "answer"); process.exit(0);'
       );
       const command: [string, ...string[]] = [
@@ -570,17 +560,12 @@ describe(
 
     // `OutputOpenAfterEnd`는 트리의 끝을 확인한 뒤에만 난다(`runTree`의 계약). 대표가 남긴 프로그램이 출력을 쥔 채 트리 밖의 누군가를 대신한다.
     it("rejects an output left open only after the tree's end was confirmed", async () => {
-      const outside = await holder("outside-output");
+      const outside = holder("outside-output");
       const leaderName = unique("leaky-leader");
-      const folder = await owner.within(
-        owner.make("babojubot-launch-stop-"),
-        "LAUNCH_STOP_FOLDER"
-      );
       // 대표는 연결을 쥔 뒤(그 끝이 보이게) 출력을 물려준 프로그램을 띄우고 바로 끝난다.
       const leader = lifelineHolder(
         lifelines,
         leaderName,
-        path.join(folder, "pid"),
         `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(outside.script)}], { stdio: ["ignore", "inherit", "ignore"], detached: true }).unref(); process.exit(0);`
       );
       const command: [string, ...string[]] = [
@@ -623,8 +608,8 @@ describe(
       expect(failure).toEqual(
         failureOf(OutputOpenAfterEnd, { ms: endLimitMs })
       );
-      expect(lifelines.open(leaderName)).toBe(false);
-      expect(lifelines.open(outside.name)).toBe(true);
+      await lifelines.closed(leaderName);
+      await lifelines.answers(outside.name);
       expect(fault.replaced).toEqual([command]);
     });
   }
@@ -634,8 +619,8 @@ describe(
 // 끝까지 확인한다. 거두지 않은 자식이라 그 번호는 다른 프로세스에 가지 않는다. macOS에는 subreaper가 없어 표식으로 찾기만 한다(아래).
 describe("stopping a tree on Linux", needs("orphan-adoption"), () => {
   it("ends what left for a new session through the supervisor alone", async () => {
-    const leader = await holder("leader");
-    const moved = await holder(
+    const leader = holder("leader");
+    const moved = holder(
       "moved",
       `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`
     );
@@ -671,12 +656,12 @@ describe("stopping a tree on Linux", needs("orphan-adoption"), () => {
 // macOS의 번호는 신호하기 직전에 남에게 갈 수 있어, 표식으로만 찾은 프로그램은 끄지 않고 남았다고 답한다. 대표와 그 그룹은 끈다.
 describe("stopping a tree on macOS", needs("telling-found-programs"), () => {
   it("ends the leader's group and tells of what left for a new session", async () => {
-    const leader = await holder("leader");
-    const stubborn = await holder(
+    const leader = holder("leader");
+    const stubborn = holder(
       "stubborn",
       `process.on("SIGTERM", () => {}); ${keep}`
     );
-    const moved = await holder("moved");
+    const moved = holder("moved");
     const spawned = (script: string, detached: boolean) =>
       `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(script)}], { stdio: "ignore", detached: ${detached} });`;
     const tree = leavingTree(
@@ -716,14 +701,14 @@ describe("stopping a tree on macOS", needs("telling-found-programs"), () => {
     );
     await lifelines.closed(leader.name);
     await lifelines.closed(stubborn.name);
-    expect(lifelines.open(moved.name)).toBe(true);
+    await lifelines.answers(moved.name);
   });
 });
 
 // 시작 응답 전에 멈춘 실행기는 그 프로세스를 끄고 끝을 확인한 뒤, 트리의 끝을 확인하지 못했다는 원인과 함께 실패한다. 세 OS가 같은 길이다.
 describe("stopping a tree whose supervisor never reports its start", () => {
   it("ends the supervisor and fails with the cause within its limit", async () => {
-    const silent = await holder("silent-supervisor");
+    const silent = holder("silent-supervisor");
     const fault: SupervisorFault = {
       supervisor: { silent: await silentSupervisor(silent.script) },
       replaced: [],
@@ -773,7 +758,7 @@ describe(
     ] as const)(
       "does not take the program as ended when it $shape",
       async ({ answers, ending }) => {
-        const program = await holder("unreported-leader");
+        const program = holder("unreported-leader");
         const tree = launchFaulted(
           {
             supervisor: (command) => ({

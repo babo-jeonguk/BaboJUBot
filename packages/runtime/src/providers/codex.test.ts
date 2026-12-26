@@ -11,7 +11,6 @@ import { ModelListFailure } from "./model-list-failure.ts";
 import type { Clock } from "@babojubot/process";
 import {
   manualClock,
-  reportedPid,
   loggedDiagnostics,
 } from "@babojubot/process/test-support";
 import { required, request, codexCallLimits } from "./test-support.ts";
@@ -24,7 +23,7 @@ import {
 } from "@babojubot/contracts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
-  killUnlessGone,
+  endLifeline,
   lifelineClosed,
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
@@ -550,6 +549,7 @@ describe("one app-server connection per call", () => {
     const log = path.join(root, "received.jsonl");
     const script = path.join(root, "script.json");
     const prefix = `codex-peer-${++setups}-`;
+    const program = `${prefix}program`;
     const p = fixturePoints.scene();
     await folders.step("CODEX_FIXTURE_WRITE", () =>
       writeFile(
@@ -557,7 +557,7 @@ describe("one app-server connection per call", () => {
         JSON.stringify({
           log,
           steps,
-          lifeline: { module: lifelines.module, port: lifelines.port, prefix },
+          lifeline: lifelines.holdEach(program),
           points: p.address,
           prefix,
         })
@@ -585,8 +585,7 @@ describe("one app-server connection per call", () => {
     const sent = async () =>
       (await lines()).filter((line) => line.pid === undefined);
     const methods = async () => (await sent()).map((line) => line.method);
-    const programs = () =>
-      lifelines.names().filter((name) => name.startsWith(prefix));
+    const programs = () => lifelines.arrivedAs(program);
     const allEnded = async () => {
       for (const name of programs()) await lifelines.closed(name);
     };
@@ -610,23 +609,13 @@ describe("one app-server connection per call", () => {
         mine.map((name) => () => lifelineClosed(lifelines, name, deadline))
       );
       if (late.length === 0) return;
-      // 끝나지 않은 프로그램은 그 연결이 열려 있음을 본 직후(사이에 기다림 없이)에만 그 이름의 번호로 끈다. 하나를 끄지 못해도 나머지를
-      // 끄고, 끝은 연결의 닫힘으로 본다.
-      const left = mine.filter((name) => lifelines.open(name));
-      const stopping = await attemptEach(
-        left.map((name) => () => {
-          if (lifelines.open(name))
-            killUnlessGone(
-              reportedPid(name.slice(prefix.length), `lifeline ${name}`)
-            );
-        })
-      );
-      const unclosed = await attemptEach(
-        left.map((name) => () => lifelineClosed(lifelines, name, deadline))
+      // 하나를 끝내지 못해도 나머지를 끝낸다. 이미 끝난 것에는 아무것도 보내지 않는다.
+      const unended = await attemptEach(
+        mine.map((name) => () => endLifeline(lifelines, name, deadline))
       );
       throw combinedFailure(
-        [...late, ...stopping, ...unclosed],
-        `scripted programs ${left.join(", ")} still ran after the provider's calls ended; stopped them`
+        [...late, ...unended],
+        "scripted programs still ran after the provider's calls ended; ended them"
       );
     }, "scripted programs");
     return { provider, sent, methods, allEnded, arrived, release };

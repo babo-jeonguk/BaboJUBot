@@ -35,16 +35,12 @@ import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
-import {
-  killUnlessGone,
-  lifelineHolder,
-} from "@babojubot/process/test-cleanup";
+import { lifelineHolder } from "@babojubot/process/test-cleanup";
 import {
   entryState,
   lineMatching,
   loggedDiagnostics,
   OutputLines,
-  reportedPid,
   stageTierMs,
 } from "@babojubot/process/test-support";
 
@@ -160,7 +156,7 @@ vi.mock("@babojubot/process/recovery", async (original) => {
 });
 
 const folders = testFolders({ tier: "process" });
-// 남은 구성원은 연결이 열려 있음을 본 직후에만 그 번호로 끄고(`leavingMember`), 거둔 대표의 번호(그룹 번호)로는 신호하지도 판정하지도 않는다.
+// 남은 구성원은 그 연결로 끝낸다(`leavingMember`). 거둔 대표의 번호(그룹 번호)로는 신호하지도 판정하지도 않는다.
 beforeEach(() => {
   folders.restore(() => {
     lease.fails = undefined;
@@ -177,36 +173,22 @@ const recover = (dataDir: string) =>
   });
 let members = 0;
 /** `leader`는 구성원을 자기 그룹에 띄우고, 구성원이 연결을 쥐었다고 알린 뒤 끝나는 대표의 문장이다. */
-async function leavingMember(lifelines: TieredLifelineWatch) {
-  const folder = await folders.within(
-    folders.make("babojubot-member-"),
-    "RECOVERY_FOLDER"
-  );
+function leavingMember(lifelines: TieredLifelineWatch) {
   const name = `member-${++members}`;
-  const pidFile = path.join(folder, "pid");
   const member = lifelineHolder(
     lifelines,
     name,
-    pidFile,
     'require("node:fs").writeSync(3, "connected\\n");'
   );
   folders.own(member.end, name);
   return {
     name,
-    end: async () => {
-      const pid = reportedPid(
-        await folders.step("RECOVERY_IO", () => readFile(pidFile, "utf8")),
-        `the pid file of ${name}`
-      );
-      killUnlessGone(pid);
-      await lifelines.closed(name);
-    },
     leader: `const m = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(`${member.code} setInterval(() => {}, 1000);`)}], { stdio: ["ignore", "ignore", "ignore", "pipe"] }); m.stdio[3].once("data", () => process.exit(0));`,
   };
 }
 /** 대표가 끝나고 연결을 쥔 구성원만 남은 새 세션 그룹이다. */
 async function leftGroup(lifelines: TieredLifelineWatch) {
-  const member = await leavingMember(lifelines);
+  const member = leavingMember(lifelines);
   const leader = folders.ownChild(() =>
     spawn(process.execPath, ["-e", member.leader], {
       detached: true,
@@ -214,7 +196,7 @@ async function leftGroup(lifelines: TieredLifelineWatch) {
     })
   );
   await folders.wait(folders.observe(leader, "close"), "RECOVERY_LEADER_END");
-  return { group: leader.pid!, name: member.name, end: member.end };
+  return { group: leader.pid!, name: member.name };
 }
 async function records() {
   const root = await folders.within(
@@ -273,7 +255,7 @@ it(
     const left = await leftGroup(lifelines);
     await recordFor(directory, left.group, crypto.randomUUID());
     await recover(root);
-    expect(lifelines.open(left.name)).toBe(true);
+    await lifelines.answers(left.name);
     expect(await list(directory)).toEqual([]);
   }
 );
@@ -370,12 +352,7 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
   const terms = path.join(root, "terms");
   const program = "recorded-program";
   const termed = "recorded-program-termed";
-  const held = lifelineHolder(
-    lifelines,
-    program,
-    path.join(root, "program.pid"),
-    'console.log("ready");'
-  );
+  const held = lifelineHolder(lifelines, program, 'console.log("ready");');
   folders.own(held.end, program);
   const script = `process.on("SIGTERM", () => process.getBuiltinModule("node:fs").appendFileSync(${JSON.stringify(terms)}, "TERM\\n")); process.once("SIGTERM", () => ${lifelines.hold(termed)}); ${held.code} setInterval(() => {}, 1000);`;
   const serverFile = path.join(root, "server.mjs");
@@ -429,7 +406,7 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
     terms: () => folders.step("RECOVERY_IO", () => readFile(terms, "utf8")),
     termed: () => lifelines.connected(termed),
     lose: () => server.kill("SIGKILL"),
-    running: () => lifelines.open(program),
+    answers: () => lifelines.answers(program),
     ended: () => lifelines.closed(program),
   };
 }
@@ -454,7 +431,7 @@ it(
     const warned = quietWarnings();
     const run = await recordingServer(await acquireLifelines(folders));
     await recover(run.root);
-    expect(run.running()).toBe(true);
+    await run.answers();
     expect(await list(run.directory)).toEqual([`${run.saved.lease}.json`]);
     const [told] = loggedDiagnostics(warned.mock.calls);
     expect(programsNotice(run.saved.pid)).toMatchObject({ total: 2 });
@@ -613,7 +590,7 @@ describe(
         const { root, directory } = await records();
         const value = crypto.randomUUID();
         // 구성원은 대표의 표식(환경)을 물려받는다.
-        const member = await leavingMember(lifelines);
+        const member = leavingMember(lifelines);
         const leader = await marked(value, member.leader);
         await leader.closed();
         const group = leader.child.pid!;

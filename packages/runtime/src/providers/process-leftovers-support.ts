@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import path from "node:path";
 import {
   acquireLifelines,
   type TieredLifelineWatch,
@@ -16,8 +15,6 @@ import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
-    /** 남긴 프로그램이 자기 번호를 알릴 폴더를 만드는 단계. */
-    PROCESS_LEFTOVERS_FOLDER: Record<string, never>;
     /** 남긴 프로그램들이 번호를 알리기까지. */
     PROCESS_LEFTOVERS_REPORTED: Record<string, never>;
   }
@@ -40,23 +37,17 @@ export function leftoverRuns(folders: TieredOwner) {
     const id = randomUUID();
     return separateCleanup(folders, `the leftovers run ${id}`, async () => {
       const lifelines = await acquireLifelines(folders);
-      const folder = await folders.within(
-        folders.make("babojubot-leftovers-"),
-        "PROCESS_LEFTOVERS_FOLDER"
-      );
       const names = { child: `child-${id}`, grandchild: `grandchild-${id}` };
       // 손자는 연결을 쥔 뒤 자식에게 알리고, 자식은 그 뒤 자기 연결을 쥔 다음에 손자의 번호를 알린다. 그래서 번호가 알려지면 둘 다
       // 연결을 쥐고 있다(대표가 그 직후 끝나 실행 시도가 둘을 꺼도 그 끝은 연결 닫힘으로 보인다).
       const grandchild = lifelineHolder(
         lifelines,
         names.grandchild,
-        path.join(folder, "grandchild"),
         'process.stdout.write("connected\\n");'
       );
       const child = lifelineHolder(
         lifelines,
         names.child,
-        path.join(folder, "child"),
         'process.stdout.write(grandchild.pid + "\\n");'
       );
       const program = `

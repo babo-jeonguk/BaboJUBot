@@ -27,8 +27,8 @@ describe(
         await left;
         await leftovers.finished(run);
         await leftovers.stopped(lifelines, names.child, names.grandchild);
-        expect(other.lifelines.open(other.names.child)).toBe(true);
-        expect(other.lifelines.open(other.names.grandchild)).toBe(true);
+        await other.lifelines.answers(other.names.child);
+        await other.lifelines.answers(other.names.grandchild);
         // 시험이 띄운 자식은 Node가 끝을 보기 전에는 거두어지지 않아, 그 번호는 아직 그 프로그램이다.
         expect(unrelated.exitCode).toBeNull();
         expect(unrelated.signalCode).toBeNull();

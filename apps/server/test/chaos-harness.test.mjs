@@ -1483,18 +1483,9 @@ describe("chaos harness on a fake connection", () => {
 
   it("keeps the home and fails the scene when a provider process record cannot be recovered", async () => {
     // 대표는 끝나고 그룹의 구성원 하나만 남았다. 제품 복구는 우리 것인지 확인할 수 없어 기록을 남긴다.
-    // 정리는 구성원이 쥔 연결이 열려 있음을 본 직후에만 구성원 자신의 번호로 끄고 끝은 연결의 닫힘으로 본다.
-    // 그룹 번호로는 신호하지 않는다: 대표가 거두어지고 구성원이 끝난 뒤에는 그 번호가 다른 그룹에 쓰였을 수 있다.
+    // 정리는 구성원이 쥔 연결로 끝내라고 말하고 끝도 그 연결의 닫힘으로 본다.
     const lifelines = await acquireLifelines(owner);
-    const memberFolder = await owner.within(
-      owner.make("chaos-member-"),
-      "CHAOS_FOLDER"
-    );
-    const member = lifelineHolder(
-      lifelines,
-      "member",
-      path.join(memberFolder, "pid")
-    );
+    const member = lifelineHolder(lifelines, "member");
     owner.own(member.end, "the group member");
     const leader = owner.ownChild(() =>
       spawn(

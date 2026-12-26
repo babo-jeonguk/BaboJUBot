@@ -24,7 +24,6 @@ import {
   lifelineHolder,
   ownedTreeRun,
   ownedTreeRunCapMs,
-  processAlive,
 } from "./test-cleanup.ts";
 import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
 import { ownedConnect } from "./test-connect.ts";
@@ -58,7 +57,7 @@ declare module "./within-support.ts" {
     /** 실제 생명선 서버가 듣기 시작하기까지. */
     TIERED_HELPERS_LIFELINES_READY: Record<string, never>;
     /** 실제 생명선 프로그램이 연결하기까지. */
-    TIERED_HELPERS_LIFELINE_CONNECTED: Record<string, never>;
+    TIERED_HELPERS_LIFELINE_ANSWERED: Record<string, never>;
     /** 실제 생명선 프로그램의 연결이 닫히기까지. */
     TIERED_HELPERS_LIFELINE_CLOSED: Record<string, never>;
     /** 듣는 서버가 시험의 연결을 받기까지. */
@@ -449,12 +448,11 @@ it("waits for a tiered lifeline to connect and close, and fails one that never c
   );
   await outer.wait(
     outer.observe(
-      lifelines.connected("a held program"),
-      "the held lifeline program connecting"
+      lifelines.answers("a held program"),
+      "the held lifeline program answering"
     ),
-    "TIERED_HELPERS_LIFELINE_CONNECTED"
+    "TIERED_HELPERS_LIFELINE_ANSWERED"
   );
-  expect(lifelines.open("a held program")).toBe(true);
   child.kill();
   await outer.wait(
     outer.observe(
@@ -472,14 +470,9 @@ it("waits for a tiered lifeline to connect and close, and fails one that never c
 it("ends a holder's program at a tiered owner's cleanup", async () => {
   const rounds = opened(realMonotonicClock);
   const lifelines = await acquireLifelines(rounds.owner);
-  const folder = await outer.within(
-    outer.make("tiered-holder-"),
-    "TIERED_HELPERS_FOLDER"
-  );
   const holder = lifelineHolder(
     lifelines,
     "a holder",
-    path.join(folder, "pid"),
     "setInterval(() => {}, 1000);"
   );
   const child = outer.ownChild(() =>
@@ -488,8 +481,7 @@ it("ends a holder's program at a tiered owner's cleanup", async () => {
   const exited = outer.observe(child, "exit");
   rounds.owner.own(holder.end, "the holder's program");
   await rounds.finish("passed");
-  await outer.wait(exited, "TIERED_HELPERS_EXIT");
-  expect(child.pid !== undefined && processAlive(child.pid)).toBe(false);
+  expect(await outer.wait(exited, "TIERED_HELPERS_EXIT")).toEqual([0, null]);
 });
 
 it("arms a call with a tiered owner and releases what it acquired with that owner's staged release", async () => {
@@ -574,13 +566,13 @@ it("opens no tiered connection once its owner's cleanup ended", async () => {
   expect(connect).not.toHaveBeenCalled();
 });
 
-// 등록되지 않은 감시로는 그 이름의 연결이 끝났는지 알 수 없다. 번호 파일을 읽거나 신호를 보내기 전에 거절한다.
+// 등록되지 않은 감시로는 그 이름의 연결이 끝났는지 알 수 없다. 끝내라고 말하기 전에 거절한다.
 it("refuses a copy of the watch that was not registered as one, at a holder's end and at a wait for its line to close", async () => {
   const lifelines = await acquireLifelines(outer);
   const rounds = opened(realMonotonicClock);
   const checked: string[] = [];
   const copied = { ...lifelines };
-  const holder = lifelineHolder(copied, "a holder", path.join("never", "read"));
+  const holder = lifelineHolder(copied, "a holder");
   const unregistered = failureOf(TestResourceMisuse, {
     detail: { code: "HOLDER_MISMATCH", name: "a holder" },
   });

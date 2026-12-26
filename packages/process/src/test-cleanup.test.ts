@@ -1,24 +1,21 @@
 import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { spawn } from "node:child_process";
-import path from "node:path";
-import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   awaitedLater,
   folderRemoval,
   killUnlessGone,
   lifelineClosed,
-  lifelineHolder,
   processAlive,
   removeFolderWithin,
 } from "./test-cleanup.ts";
 import { acquireLifelines } from "./lifeline-support.ts";
-import { arrivalsFor, registerArrivals } from "./lifeline-arrivals.ts";
 import { testFolders } from "./test-folders.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 import { attemptAll } from "@babojubot/contracts";
 import { testedRoundsOn } from "./tiered-owner-support.ts";
-import { realMonotonicClock, type StageDeadline } from "./within-support.ts";
+import { realMonotonicClock } from "./within-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -26,8 +23,6 @@ declare module "./within-support.ts" {
     TEST_CLEANUP_PROGRAM_EXIT: Record<string, never>;
     /** 신호를 보낸 프로그램이 끝나기를 기다리는 단계. */
     TEST_CLEANUP_SIGNALLED_EXIT: Record<string, never>;
-    /** 생명선 소지자의 번호 파일을 둘 폴더를 만드는 단계. */
-    TEST_CLEANUP_HOLDER_FOLDER: Record<string, never>;
     /** 시한 안에 끝나지 않는 폴더 지우기를 기다리는 단계. */
     TEST_CLEANUP_REMOVE_FOLDER: Record<string, never>;
     /** 상한에서 보고한 폴더 지우기의 진짜 끝을 기다리는 단계. */
@@ -240,50 +235,6 @@ describe("killUnlessGone", () => {
 
 // 연결이 열려 있음은 본 순간에만 그 번호가 아직 그 프로그램이라는 근거다.
 // 대역 연결은 열림을 알린 직후 다음 기다림에서 닫히게 해, 신호가 그보다 먼저(열린 동안) 갔는지 본다.
-describe("lifelineHolder", () => {
-  it("signals the holder right after it sees the connection open, with nothing awaited in between", async () => {
-    // 정리를 시험이 직접 불러 그 뒤의 신호를 본다: 러너의 정리 차례에 기대지 않는다.
-    const rounds = testedRoundsOn(owner, realMonotonicClock, "process");
-    const folder = await rounds.owner.within(
-      rounds.owner.make("babojubot-holder-"),
-      "TEST_CLEANUP_HOLDER_FOLDER"
-    );
-    const lifelines = await acquireLifelines(rounds.owner);
-    // 열림은 대역으로 본다: 첫 호출 뒤 다음 차례에 닫히게 해, 신호가 그보다 먼저(열린 동안) 갔는지 본다.
-    // 대역은 감시의 사본이라, 진짜 감시의 도착을 그 사본에 등록해 둔다.
-    let open = true;
-    const watched = registerArrivals(
-      {
-        ...lifelines,
-        open: () => {
-          const seen = open;
-          queueMicrotask(() => (open = false));
-          return seen;
-        },
-      },
-      arrivalsFor(lifelines, "holder")
-    );
-    const holder = lifelineHolder(watched, "holder", path.join(folder, "pid"));
-    expectTypeOf(holder.end).parameters.toEqualTypeOf<[StageDeadline]>();
-    const program = rounds.owner.ownChild(() =>
-      spawn(process.execPath, ["-e", holder.code], { stdio: "ignore" })
-    );
-    // 그 프로그램에 보낸 신호마다 그 순간 연결이 열려 있었는지 남긴다.
-    const sentToProgram: [...Sent, boolean][] = [];
-    rounds.owner.own(async () => {
-      signals.heard = undefined;
-    }, "restoring the signal listener");
-    signals.heard = (pid, signal) => {
-      if (pid === program.pid) sentToProgram.push([pid, signal, open]);
-    };
-
-    rounds.owner.own(holder.end, "the holder's program");
-    await rounds.finish("passed");
-
-    expect(sentToProgram).toEqual([[program.pid, "SIGKILL", true]]);
-  });
-});
-
 // 본문의 `closed`는 소유자의 관찰이라 닫힌 소유자에서 쓸 수 없다. 정리는 정리 기한의 단계로 닫힘을 기다린다.
 describe("lifelineClosed", () => {
   it("waits in a release for the program's lifeline to close under the release deadline", async () => {
@@ -296,13 +247,13 @@ describe("lifelineClosed", () => {
         { stdio: "ignore" }
       )
     );
-    const seen: boolean[] = [];
+    const seen: string[] = [];
     rounds.owner.own(async (deadline) => {
       await lifelineClosed(lifelines, "program", deadline);
-      seen.push(lifelines.open("program"));
+      seen.push("closed");
     }, "the program's lifeline");
     await rounds.finish("passed");
-    expect(seen).toEqual([false]);
+    expect(seen).toEqual(["closed"]);
   });
 });
 

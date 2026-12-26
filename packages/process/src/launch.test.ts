@@ -228,7 +228,7 @@ describe("launchTree", () => {
         "LAUNCH_TREE_EXITED"
       )
     ).toMatchObject({ code: 3 });
-    expect(lifelines.open(left)).toBe(true);
+    await lifelines.answers(left);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
       cap: treeStopCapMs,
     });
@@ -249,7 +249,7 @@ describe("launchTree", () => {
       "LAUNCH_TREE_EXITED"
     );
     await lifelines.closed(leader);
-    expect(lifelines.open(left)).toBe(true);
+    await lifelines.answers(left);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
       cap: treeStopCapMs,
     });
@@ -267,7 +267,7 @@ describe("launchTree", () => {
       cap: treeStopCapMs,
     });
     await lifelines.closed(ours);
-    expect(lifelines.open(theirs)).toBe(true);
+    await lifelines.answers(theirs);
     await owner.step("LAUNCH_TREE_STOP", () => other.stop(), {
       cap: treeStopCapMs,
     });
@@ -574,12 +574,11 @@ describe("launchTree without a supervisor", () => {
       name,
       `exec ${quote(process.execPath)} ${quote(fakeProgram)} ${quote(JSON.stringify(config))}\n`
     );
-  /** `sleep`처럼 번호만 남기면 그 번호가 아직 그 프로그램인지 볼 수단이 없어, 번호를 남긴 뒤 연결을 쥐는 Node 프로그램을 띄운다. */
+  /** 셸이 띄울, 연결을 쥐는 Node 프로그램. */
   async function shellHolder(label: string) {
     const name = unique(label);
-    const pidFile = path.join(dataDir, `${name}.pid`);
     const file = path.join(dataDir, `${name}.cjs`);
-    const held = lifelineHolder(lifelines, name, pidFile);
+    const held = lifelineHolder(lifelines, name);
     await owner.step("LAUNCH_SCRIPT_WRITE", () =>
       writeFile(file, `${held.code} ${keep}`)
     );

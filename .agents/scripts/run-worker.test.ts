@@ -131,17 +131,13 @@ async function fixture(
   };
   for (const [name, wanted] of Object.entries(commands)) {
     if (!wanted) continue;
-    const holder = lifelineHolder(
-      lifelines,
-      name,
-      path.join(dir, `${name}.pid`)
-    );
+    const holder = lifelineHolder(lifelines, name);
     env[`FAKE_${name.toUpperCase()}`] = holder.code;
-    // 연결이 열려 있을 때만 그 번호의 프로세스가 아직 그 명령이라 끈다. 끈 명령의 끝은 그 연결의 닫힘으로 확인한다.
+    // 뜨지 않은 명령은 기다릴 것이 없다.
     owner.acquire(
       () => holder,
       async (held, deadline) => {
-        if (!(lifelines.names().includes(name) && lifelines.open(name))) return;
+        if (lifelines.arrivedAs(name).length === 0) return;
         await held.end(deadline);
       },
       `the leftover ${name} command`

@@ -727,6 +727,8 @@ export const processNonLaunchers = [
   "killUnlessGone",
   "lifelineHolder",
   "lifelineClosed",
+  "endLifeline",
+  "LifelineFailure",
   "ownedConnect",
   "ownedSocket",
   "acquireListener",

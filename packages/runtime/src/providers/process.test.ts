@@ -1,4 +1,3 @@
-import path from "node:path";
 import { inspect, isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { probeEndMs, probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
@@ -28,8 +27,6 @@ import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
-    /** A process test folder was made. */
-    PROCESS_FOLDER: Record<string, never>;
     /** The owned run attempt ended. */
     PROCESS_RUN_DONE: Record<string, never>;
   }
@@ -535,15 +532,7 @@ describe("runProbe", () => {
     needs("signal-handling"),
     async () => {
       const lifelines = await acquireLifelines(folders);
-      const folder = await folders.within(
-        folders.make("babojubot-probe-"),
-        "PROCESS_FOLDER"
-      );
-      const held = lifelineHolder(
-        lifelines,
-        "check program",
-        path.join(folder, "pid")
-      );
+      const held = lifelineHolder(lifelines, "check program");
       folders.own(held.end, "the check program");
       const controller = new AbortController();
       // 취소로 멈춘 거절은 공용 실행이 트리 전체의 끝을 확인한 뒤의 거절이라 끝난 것이다.
@@ -603,16 +592,10 @@ describe("runProbe", () => {
   // `node:timers/promises`의 기다림은 가짜 시계가 덮지 않아, 그것으로 시간을 기다리는 회귀는 이 시험이 잡지 못한다.
   it("stops what the program left holding its output as soon as the program ends, and returns the program's result", async () => {
     const lifelines = await acquireLifelines(folders);
-    const folder = await folders.within(
-      folders.make("babojubot-probe-"),
-      "PROCESS_FOLDER"
-    );
-    const holderFile = path.join(folder, "holder");
     // 출력을 쥔 프로그램이 연결을 쥐었다고 알린 뒤에(넷째 핸들) 프로그램이 끝난다.
     const held = lifelineHolder(
       lifelines,
       "holder",
-      holderFile,
       'require("node:fs").writeSync(3, "ready\\n");'
     );
     folders.own(held.end, "the program holding the output");

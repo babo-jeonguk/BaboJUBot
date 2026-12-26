@@ -43,18 +43,9 @@ const keep = "setInterval(() => {}, 1000);";
  * 번호를 연결보다 먼저 파일에 남겨야 연결이 보일 때 정리가 그 번호를 읽을 수 있다.
  * 트리의 실제 끄기 뒤에도 남은 대표는 정리가 그 번호로 끈다. 연결이 열려 있으면 그 번호는 아직 그 프로그램이다.
  */
-async function holder(
-  lifelines: TieredLifelineWatch,
-  label: string,
-  body = keep
-) {
+function holder(lifelines: TieredLifelineWatch, label: string, body = keep) {
   const name = unique(label);
-  const folder = await folders.within(
-    folders.make("babojubot-launch-stop-"),
-    "PROCESS_STOP_FOLDER"
-  );
-  const pidFile = path.join(folder, "pid");
-  const held = lifelineHolder(lifelines, name, pidFile);
+  const held = lifelineHolder(lifelines, name);
   folders.own(held.end, name);
   return { name, script: `${held.code} ${body}` };
 }
@@ -63,7 +54,7 @@ describe("stopping a tree", () => {
   it("ends an attempt as broken when its stop fails and the leader does not end", async () => {
     const error = ownedSpy(folders, () => vi.spyOn(console, "error"));
     const lifelines = await acquireLifelines(folders);
-    const leader = await holder(lifelines, "stuck-attempt");
+    const leader = holder(lifelines, "stuck-attempt");
     error.mockClear().mockImplementation(() => {});
     // 끄기가 일부러 실패하는 실행 시도라 그 끝은 `broken`이므로 `ownBrokenRun`에 맡긴다.
     const attempt = providers.treeScene(

@@ -87,8 +87,8 @@ describe(
           await left;
           expect(await leftovers.finished(run)).toEqual({ ...exit, ...told });
           expectTold(pids);
-          expect(lifelines.open(names.child)).toBe(true);
-          expect(lifelines.open(names.grandchild)).toBe(true);
+          await lifelines.answers(names.child);
+          await lifelines.answers(names.grandchild);
         });
 
         it("when the run is cancelled", async () => {
@@ -98,8 +98,8 @@ describe(
           run.end();
           expect(await leftovers.finished(run)).toMatchObject(told);
           expectTold(pids);
-          expect(lifelines.open(names.child)).toBe(true);
-          expect(lifelines.open(names.grandchild)).toBe(true);
+          await lifelines.answers(names.child);
+          await lifelines.answers(names.grandchild);
         });
       }
     );

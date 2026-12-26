@@ -21,10 +21,13 @@ import { StageTimeout } from "./stage-timeout.ts";
 import {
   acquireListener,
   awaitedLater,
-  killUnlessGone,
+  lifelineHolder,
 } from "./test-cleanup.ts";
 import { TestResourceFailure } from "./resource-owner-failure.ts";
-import { NotAProcessNumber, reportedPid } from "./test-support.ts";
+import {
+  acquireLifelines,
+  type TieredLifelineWatch,
+} from "./lifeline-support.ts";
 import { exited, readyLine } from "./process-test-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
 import { testFolders } from "./test-folders.ts";
@@ -36,16 +39,8 @@ declare module "./within-support.ts" {
   interface StageCodes {
     /** 시험이 띄운 프로그램이 끝나기를 기다리는 단계. */
     PROCESS_SUPPORT_END_CHILD: Record<string, never>;
-    /** 프로그램의 오류 출력이 끝나기를 기다리는 단계. */
-    PROCESS_SUPPORT_ERROR_OUTPUT_END: Record<string, never>;
-    /** 프로그램이 자손의 번호를 알리기를 기다리는 단계. */
-    PROCESS_SUPPORT_DESCENDANT_REPORT: Record<string, never>;
     /** 자손이 쥔 출력이 끝나기를 기다리는 단계. */
     PROCESS_SUPPORT_DESCENDANT_OUTPUT_END: Record<string, never>;
-    /** 프로그램이 알린 자손의 번호를 기다리는 단계. */
-    PROCESS_SUPPORT_DESCENDANT_PID: Record<string, never>;
-    /** 자손의 번호 대신 온 값을 받는 단계. */
-    PROCESS_SUPPORT_DESCENDANT_NUMBER: Record<string, never>;
     /** 자손이 시험의 서버에 연결하기를 기다리는 단계. */
     PROCESS_SUPPORT_DESCENDANT_CONNECT: Record<string, never>;
     /** 늦은 준비 줄을 기다리는 단계. */
@@ -81,8 +76,6 @@ const injected = vi.hoisted(() => ({
    */
   kill: undefined as
     { pid: number; signal: Signal; cause: Error; failedAt: Sent[] } | undefined,
-  /** 그 시험이 듣는 보낸 신호(실패시키지 않고 실제로 보낸 것). */
-  heard: undefined as ((...sent: Sent) => void) | undefined,
 }));
 type Signal = string | number | undefined;
 type Sent = [number, Signal];
@@ -107,7 +100,6 @@ vi.mock("node:process", async (original) => {
       fault.failedAt.push([pid, signal]);
       throw fault.cause;
     }
-    injected.heard?.(pid, signal);
     return real.kill(pid, signal);
   }) as typeof real.kill;
   return { ...real, kill };
@@ -140,48 +132,50 @@ async function endProgram(child: ChildProcess, deadline: StageDeadline) {
   await deadline.within(once(child, "exit"), "PROCESS_SUPPORT_END_CHILD");
 }
 
-// 준비 줄 없이 끝난 프로그램을 전체 시한까지 기다리지 않는다. 출력을 물려받은 자손이 남으면 출력 끝 상한(여기서는 500ms)에서 끝을 확인하지 못했다고 실패한다.
-it("fails soon after the program exits without its ready line, even while a descendant holds its output", async () => {
-  // 자손 번호는 오류 출력으로 받아, 시험이 끝나면 끄고 끝날 때까지 기다린다. Windows의 Node는 `detached`가 아닌 자식을 자기 job에 넣어
-  // 함께 끝내므로, 세 OS에서 자손이 남도록 떼어 띄운다.
-  const { child } = owner.acquire(
+/**
+ * 출력을 자손에게 물려주고 그 뒤 `then`을 하는 프로그램. 자손의 끝은 생명선으로, 그 뒤 출력의 끝으로 본다.
+ * 자손은 떼어 띄운다: Windows의 libuv는 떼지 않은 자식을 부모와 함께 끝나는 묶음에 넣는다.
+ */
+function sharingOutput(
+  owner: TieredOwner,
+  lifelines: TieredLifelineWatch,
+  { descendant, then }: { descendant: string; then: string }
+) {
+  const held = lifelineHolder(lifelines, "descendant");
+  const script = `${held.code} ${descendant}`;
+  return owner.acquire(
     () => {
       const child = spawn(
         process.execPath,
         [
           "-e",
-          `const d = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: ["ignore", "inherit", "ignore"] }); d.unref(); process.stderr.write(d.pid + "\\n");`,
+          `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(script)}], { stdio: ["ignore", "inherit", "ignore"], detached: true, windowsHide: true }).unref(); ${then}`,
         ],
-        { stdio: ["ignore", "pipe", "pipe"] }
+        { stdio: ["pipe", "pipe", "ignore"] }
       );
-      // stderr 듣기는 spawn과 같은 동기 구간에서 붙인다. 자손 번호를 다 받은 뒤에 읽는다.
-      const descendant = { text: "" };
-      child.stderr!.on(
-        "data",
-        (chunk: Buffer) => (descendant.text += String(chunk))
-      );
-      const errorsEnded = awaitedLater(finished(child.stderr!));
-      // 자손은 출력을 물려받아 쥔다. 정리는 프로그램을 끝낸 뒤, 출력이 열려 있을 때만 자손의 번호로 끄고 출력의 끝으로 확인한다.
-      return {
-        child,
-        holder: outputHolder(child),
-        descendant,
-        errorsEnded,
-      };
+      const outputEnded = awaitedLater(finished(child.stdout));
+      // 읽는 쪽이 없어도 출력의 끝이 알려지게 한다.
+      child.stdout.resume();
+      return { child, outputEnded };
     },
-    async ({ child, holder, descendant, errorsEnded }, deadline) => {
+    async ({ child, outputEnded }, deadline) => {
       await endProgram(child, deadline);
-      // 자손은 오류 출력을 물려받지 않으므로 그 출력은 프로그램이 끝나면 닫힌다. 닫힌 뒤에 읽어야 번호를 다 받았다.
-      await holder.end(async () => {
-        await deadline.within(errorsEnded, "PROCESS_SUPPORT_ERROR_OUTPUT_END");
-        return reportedPid(
-          descendant.text,
-          "the descendant the program reported"
-        );
-      }, deadline);
+      await held.end(deadline);
+      await deadline.within(
+        outputEnded,
+        "PROCESS_SUPPORT_DESCENDANT_OUTPUT_END"
+      );
     },
     "the program and its descendant"
   );
+}
+
+// 준비 줄 없이 끝난 프로그램을 전체 시한까지 기다리지 않는다. 출력을 물려받은 자손이 남으면 출력 끝 상한(여기서는 500ms)에서 끝을 확인하지 못했다고 실패한다.
+it("fails soon after the program exits without its ready line, even while a descendant holds its output", async () => {
+  const { child } = sharingOutput(owner, await acquireLifelines(owner), {
+    descendant: "setInterval(() => {}, 1000);",
+    then: "process.exit(0);",
+  });
   const reason = await owner.rejection(
     owner.acquire(
       () => readyLine(child, "ready", 10_000, 500),
@@ -398,59 +392,15 @@ it("fails when the output ends without a line the pattern matches", async () => 
   await expect(lineFrom(child, /^\{"url":/)).rejects.toEqual(endedFirst);
 });
 
-/**
- * `end`는 프로그램이 끝난 것을 Node가 본 뒤에 부른다: 그때 출력이 열려 있으면 출력을 쥔 쪽은 그 자손뿐이라 그것을 본 직후에만 그 번호로 끈다.
- * 띄운 직후 불러 출력을 곧바로 흐르게 해(읽는 쪽이 없어도) 끝이 늦지 않게 알려지게 한다: 이 장면의 프로그램은 준비 줄을 읽기 전에는 출력에 쓰지 않는다.
- */
-function outputHolder(child: ChildProcess) {
-  const output = child.stdout!;
-  let open = true;
-  output.once("end", () => (open = false));
-  const ended = awaitedLater(finished(output));
-  output.resume();
-  return {
-    /** 자손이 스스로 끝나 출력이 끝나기를 기다린다. */
-    ended: () => ended,
-    /** 정리의 놓기 단계. 기다림마다 그 놓기의 기한을 나눠 쓴다. */
-    end: async (descendant: () => Promise<number>, deadline: StageDeadline) => {
-      if (child.exitCode === null && child.signalCode === null)
-        throw new Error("the program has not ended, so its output cannot tell");
-      if (open) {
-        const pid = await deadline.within(
-          descendant(),
-          "PROCESS_SUPPORT_DESCENDANT_REPORT"
-        );
-        if (open) killUnlessGone(pid);
-      }
-      await deadline.within(ended, "PROCESS_SUPPORT_DESCENDANT_OUTPUT_END");
-    },
-  };
-}
-
-/** 시험이 시킬 때 준비 줄을 쓰고, 연결을 닫고 스스로 끝나는 자손. */
+/** 시험이 시킬 때 준비 줄을 쓰고 스스로 끝나는 자손. */
 const answering = (port: number) =>
-  `const s = require("node:net").connect(${port}, "127.0.0.1"); s.once("data", () => { console.log("ready"); s.destroy(); }); s.once("error", () => s.destroy());`;
+  `const s = require("node:net").connect(${port}, "127.0.0.1"); s.once("data", () => process.stdout.write("ready\\n", () => process.exit(0)));`;
 
 it("keeps reading after the program exits until its output ends", async () => {
   await lateReadyLine(owner, answering);
 });
 
-// 자손이 준비 줄을 쓰고 스스로 끝났으면 정리는 그 번호에 신호하지 않는다: 끝난 프로세스의 번호는 다른 프로그램이 받을 수 있다.
-it("does not signal the descendant after it ended by itself", async () => {
-  const sent: Sent[] = [];
-  owner.own(async () => {
-    injected.heard = undefined;
-  }, "restoring the signal listener");
-  injected.heard = (...signal) => {
-    sent.push(signal);
-  };
-  const descendant = await lateReadyLine(owner, answering);
-  expect(
-    sent.filter(([pid, signal]) => pid === descendant && signal !== 0)
-  ).toEqual([]);
-});
-
-// 자손이 연결만 하고 답하지 않아도 정리는 받은 연결을 닫고 자손과 프로그램의 끝을 확인한다. 시험은 준비 줄이 오지 않은 실패(기다림의 시한)로만
+// 자손이 연결만 하고 답하지 않아도 정리는 자손과 프로그램을 끝내고 그 끝을 확인한다. 시험은 준비 줄이 오지 않은 실패(기다림의 시한)로만
 // 끝난다.
 it("cleans up a descendant that connects and never answers, and fails only for the missing line", async () => {
   const failure: unknown = await lateReadyLine(
@@ -467,40 +417,6 @@ it("cleans up a descendant that connects and never answers, and fails only for t
       budget: "stage",
       stage: "PROCESS_SUPPORT_READY_LINE",
       ms: 2_000,
-    })
-  );
-});
-
-/** 프로그램이 오류 출력의 첫 줄로 알린 자손의 번호. 띄운 바로 그 차례에 불러 줄을 놓치지 않는다. */
-function reportedDescendant(child: ChildProcess) {
-  const errors = new OutputLines({ child, output: "stderr" });
-  return new Promise<string>((resolve, reject) => {
-    errors.once("line", resolve);
-    errors.once("end", () =>
-      reject(new Error("the program ended without reporting its descendant"))
-    );
-  }).then((line) => reportedPid(line, "the descendant the program reported"));
-}
-
-// 프로그램이 번호 아닌 것을 알리면 그 번호를 기다리는 쪽이 받은 값과 함께 거절된다.
-it("rejects the wait for a descendant's number with what the program reported instead", async () => {
-  const child = owner.ownChild(() =>
-    spawn(process.execPath, ["-e", `process.stderr.write("undefined\\n");`], {
-      stdio: ["ignore", "ignore", "pipe"],
-    })
-  );
-  const reason = await owner.rejection(
-    owner.acquire(
-      () => reportedDescendant(child),
-      "ends by itself",
-      "the descendant's number"
-    ),
-    "PROCESS_SUPPORT_DESCENDANT_NUMBER"
-  );
-  expect(reason).toEqual(
-    failureOf(NotAProcessNumber, {
-      what: "the descendant the program reported",
-      value: "undefined",
     })
   );
 });
@@ -544,32 +460,12 @@ async function lateReadyLine(
     until: (args): args is [Socket] => args[0] instanceof Socket,
   });
   const { port } = server.address() as AddressInfo;
-  // (c) 프로그램은 자손을 띄운 즉시 그 번호를 오류 출력에 한 줄로 남긴다. 자손의 끝은 띄운 쪽이 알린 이 번호로 확인한다(연결과 무관).
-  const started = owner.acquire(
-    () => {
-      // 자손은 떼어 띄운다: Windows의 libuv는 떼지 않은 자식을 부모와 함께 끝나는 묶음에 넣는다.
-      const child = spawn(
-        process.execPath,
-        [
-          "-e",
-          `const d = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(descendant(port))}], { stdio: ["ignore", "inherit", "ignore"], detached: true, windowsHide: true }); d.unref(); process.stderr.write(d.pid + "\\n"); process.stdin.once("data", () => process.exit(0));`,
-        ],
-        { stdio: ["pipe", "pipe", "pipe"] }
-      );
-      // stderr 듣기는 spawn과 같은 동기 구간에서 붙인다.
-      const descendantPid = awaitedLater(reportedDescendant(child));
-      return { child, holder: outputHolder(child), descendantPid };
-    },
-    async ({ child, holder, descendantPid }, deadline) => {
-      // 프로그램은 성공·실패 어디서든 끝낸다(Node 자식 객체로: 끝을 본 자식에는 신호하지 않는다). 띄우지 못했으면 그 오류로 실패한다.
-      await endProgram(child, deadline);
-      // 자손은 띄운 즉시 정리 대상이다. 정리는 프로그램의 끝을 본 뒤(위 단계가 먼저 돈다) 출력이 열려 있을 때만 그 번호로 끄고,
-      // 끝은 출력의 끝으로 본다. 번호를 받지 못했는데 출력이 열려 있으면 그 이유로 실패한다.
-      await holder.end(() => descendantPid, deadline);
-    },
-    "the program and its descendant"
-  );
-  const { child, holder } = started;
+  // (c) 자손의 끝은 시키는 연결과 별개인 생명선으로 본다.
+  const lifelines = await acquireLifelines(owner);
+  const { child } = sharingOutput(owner, lifelines, {
+    descendant: descendant(port),
+    then: 'process.stdin.once("data", () => process.exit(0));',
+  });
   const [output] = await owner.wait(
     connected,
     "PROCESS_SUPPORT_DESCENDANT_CONNECT"
@@ -587,19 +483,8 @@ async function lateReadyLine(
     cap: readyCapMs,
     unless: outputEnded,
   });
-  // 답한 자손은 연결을 닫고 스스로 끝난다. 그 끝을 본 뒤에 정리로 넘어간다.
-  await owner.wait(
-    owner.observe(holder.ended(), "the descendant's output end"),
-    "PROCESS_SUPPORT_DESCENDANT_OUTPUT_END"
-  );
-  const descendantPid = await owner.wait(
-    owner.observe(started.descendantPid, "the descendant's number"),
-    "PROCESS_SUPPORT_DESCENDANT_PID"
-  );
-  // 자손을 끄는 정리가 끝난 자손에 신호하지 않는지가 이 도움을 쓰는 시험의 대상이다. 돌려주기 전에 그 놓기를 지금 돌려, 시험이 그
-  // 정리가 보낸 신호까지 보고 단언한다(정리는 같은 놓기의 결과를 받는다).
-  await owner.end(started);
-  return descendantPid;
+  // 답한 자손은 스스로 끝난다.
+  await lifelines.closed("descendant");
 }
 
 // 프로그램이 끝나고 출력도 끝났는데 준비 줄이 없으면, 그때 바로 준비 전에 끝난 것으로 실패한다.

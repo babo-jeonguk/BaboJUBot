@@ -362,17 +362,11 @@ const relayHubWithoutToolsEnd = sharedRelayHubWithoutToolsEnd(folders);
 const fixturePoints = sharedFixturePoints(folders);
 const providers = providerOwnership(folders);
 let leftCount = 0;
-/** 정리는 연결이 열려 있음을 본 직후에만 그 번호로 끄고(이미 끝났으면 신호하지 않는다) 닫힘을 기다린 뒤 폴더를 지운다. */
-async function leftChild(lifelines: TieredLifelineWatch) {
-  const folder = await folders.within(
-    folders.make("babojubot-left-child-"),
-    "CONTAINER_FOLDER"
-  );
+function leftChild(lifelines: TieredLifelineWatch) {
   const name = `left-child-${++leftCount}`;
   const held = lifelineHolder(
     lifelines,
     name,
-    path.join(folder, "pid"),
     "console.log(JSON.stringify({ ready: true }));"
   );
   folders.own(held.end, "the child the program left");
@@ -957,7 +951,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
 
   it("takes the relay back before stopping what a finished program left running, even when that keeps its output open", async () => {
     const lifelines = await acquireLifelines(folders);
-    const left = await leftChild(lifelines);
+    const left = leftChild(lifelines);
     const env = await setup({
       codex: [process.execPath, "-e", leftBehind(left.code)],
     });
@@ -996,7 +990,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
 
   it("takes the relay back before stopping what a cancelled program left running, when the program ends before its stop timer", async () => {
     const lifelines = await acquireLifelines(folders);
-    const left = await leftChild(lifelines);
+    const left = leftChild(lifelines);
     const env = await setup({
       codex: [process.execPath, "-e", leftBehind(left.code)],
     });
