@@ -138,7 +138,10 @@ const ownGroup = `
 const { error, status, signal, stdout, stderr } = require("node:child_process").spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" });
 console.log(JSON.stringify({ pid: process.pid, error: error?.code, status, signal, stdout: stdout ?? "", stderr: stderr ?? "" }));`;
 const psRefused = "ps refused the question";
-/** `ps`가 스스로 답하지 못한다고 끝난 것만 모른다는 답이다. 신호로 끝났거나 띄우지 못한 것은 받은 그대로라 어느 답도 아니다. */
+/**
+ * Windows에 깐 Git의 `ps`는 `-o`를 몰라 stderr에만 안내를 쓰고 1로 끝난다(Cygwin `winsup/utils/ps.cc`). 그 끝만 모른다는 답이다. 다른 code,
+ * 신호, 띄우지 못한 것은 받은 그대로라 어느 답도 아니다.
+ */
 function groupSeen({ pid, error, status, signal, stdout, stderr }: Asked) {
   if (error === "ENOENT") return { seen: noCommand };
   const received = told({
@@ -147,7 +150,8 @@ function groupSeen({ pid, error, status, signal, stdout, stderr }: Asked) {
     stderr: stderr.trim(),
   });
   if (error !== undefined || signal !== null) return { seen: received };
-  if (status !== 0) return { seen: psRefused, received };
+  if (status === 1 && stdout === "") return { seen: psRefused, received };
+  if (status !== 0) return { seen: received };
   return {
     seen:
       Number(stdout) === pid ? "leads its own group" : "is in another group",
@@ -404,13 +408,18 @@ it("takes only ps's own refusal as not telling the group", () => {
   expect(groupSeen({ ...asked, status: 1, stdout: "", stderr: "why" })).toEqual(
     { seen: psRefused, received: "exit 1 | stderr: why" }
   );
-  expect(judged({ status: 1 })).toBe(false);
+  expect(judged({ status: 1, stdout: "" })).toBe(false);
   for (const broken of [
+    { status: 1 },
+    { status: 2, stdout: "" },
+    { status: 127, stdout: "" },
     { status: null, signal: "SIGKILL" },
     { status: null, error: "EACCES" },
     { stdout: "8" },
   ])
-    expect(() => judged(broken)).toThrow(BehaviourUnclear);
+    expect(() => judged(broken), JSON.stringify(broken)).toThrow(
+      BehaviourUnclear
+    );
 });
 
 describe("judging a reported skip", () => {
