@@ -44,7 +44,7 @@ const program = fileURLToPath(
 async function run(
   owner: TieredOwner,
   { line }: SceneCommand,
-  kind: "obeys" | "quiet" | "deaf" = "obeys"
+  kind: "obeys" | "deaf" = "obeys"
 ) {
   const child = owner.ownChild(() =>
     spawn(process.execPath, [program, kind, ...line.split(" ").slice(-2)], {
@@ -132,10 +132,7 @@ ownedTest(
       seen: 2,
       ended: 1,
       left: 1,
-      failures: [
-        { code: "COMMAND_SILENT", cause: null },
-        { code: "COMMAND_NOT_ENDED", cause: null },
-      ],
+      failures: [{ code: "COMMAND_NOT_ENDED", cause: null }],
     });
     assert.deepEqual(await owner.wait(otherExit, "SCRIPT_CHILD_EXIT"), [
       0,
@@ -144,23 +141,42 @@ ownedTest(
   }
 );
 
+/** 명령 대신 이 시험이 직접 여는 연결. 아직 이름을 대지 않았다. */
+async function rawCommand(owner: TieredOwner, { line }: SceneCommand) {
+  const [port, name] = line.split(" ").slice(-2);
+  const socket = acquireClosable(
+    owner,
+    () => net.connect(Number(port), "127.0.0.1"),
+    "a command's connection"
+  );
+  socket.on("error", (error) => {
+    if (!isDisconnect(error)) throw error;
+  });
+  await owner.wait(owner.observe(socket, "connect"), "SCENE_COMMAND_CONNECTED");
+  return {
+    socket,
+    /** 이름을 대고, 장면이 그것을 안 뒤에 돌아온다. */
+    greet: async () => {
+      const known = owner.observe(socket, "data");
+      socket.write(`hello ${name}\n`);
+      await owner.wait(known, "SCENE_COMMAND_CONNECTED");
+    },
+  };
+}
+
+// 서버와 함께 막 끝난 명령이다. 끊은 뒤 틈 없이 `end`를 불러, 장면은 그 닫힘을 아직 처리하지 못한 채 묻는다.
 ownedTest(
-  "a command that ends when told but never answered counts as ended and keeps that it was silent",
+  "a command that ended just before the end was asked for is ended, not a failure",
   "quick",
   async (owner) => {
     const commands = await listening(owner);
-    const child = await run(owner, commands.ask(60), "quiet");
-    const exit = owner.observe(child, "exit");
-    assert.deepEqual(
-      commandsEvidence(await owner.step("SCENE_COMMANDS_ENDED", commands.end)),
-      {
-        seen: 1,
-        ended: 1,
-        left: 0,
-        failures: [{ code: "COMMAND_SILENT", cause: null }],
-      }
-    );
-    assert.deepEqual(await owner.wait(exit, "SCRIPT_CHILD_EXIT"), [0, null]);
+    const { socket, greet } = await rawCommand(owner, commands.ask(60));
+    await greet();
+    const ends = await owner.step("SCENE_COMMANDS_ENDED", () => {
+      socket.destroy();
+      return commands.end();
+    });
+    assert.deepEqual(ends, { seen: 1, ended: 1, left: 0, failures: [] });
   }
 );
 
@@ -173,25 +189,11 @@ ownedTest(
     const commands = await listening(owner, clock);
     const late = commands.ask(60);
     const seen = commands.ask(60);
-    const [port, name] = late.line.split(" ").slice(-2);
     // 서버는 연결을 온 차례대로 받으므로, 뒤에 온 명령의 이름을 알았으면 이 연결도 이미 받았다.
-    const socket = acquireClosable(
-      owner,
-      () => net.connect(Number(port), "127.0.0.1"),
-      "the late command's connection"
-    );
-    socket.on("error", (error) => {
-      if (!isDisconnect(error)) throw error;
-    });
-    await owner.wait(
-      owner.observe(socket, "connect"),
-      "SCENE_COMMAND_CONNECTED"
-    );
+    const { greet } = await rawCommand(owner, late);
     await run(owner, seen, "deaf");
     const ending = owner.observe(commands.end(), "the end of the commands");
-    const known = owner.observe(socket, "data");
-    socket.write(`hello ${name}\n`);
-    await owner.wait(known, "SCENE_COMMAND_CONNECTED");
+    await greet();
     clock.advance(commandLimitMs);
     const ends = await owner.wait(ending, "SCENE_COMMANDS_ENDED");
     assert.equal(ends.seen, 2);

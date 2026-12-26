@@ -24,7 +24,7 @@ export class SceneCommandFailure extends Error {
   constructor(code: CommandProblem, command: string) {
     super(
       code === "COMMAND_SILENT"
-        ? `${command} did not answer when asked`
+        ? `${command} neither answered nor ended within ${commandLimitMs / 1000}s`
         : `${command} did not end within ${commandLimitMs / 1000}s after it was told to`
     );
     this.code = code;
@@ -32,7 +32,7 @@ export class SceneCommandFailure extends Error {
   }
 }
 
-/** 본 명령(`seen`) 가운데 끝을 본 수(`ended`)와 물음에 답한 수(`left`). 답하지 않았거나 끝을 보지 못한 까닭은 `failures`에 있다. */
+/** 본 명령(`seen`) 가운데 끝을 본 수(`ended`)와 물음에 답한 수(`left`). 어느 쪽인지 모르거나 끝을 보지 못한 까닭은 `failures`에 있다. */
 export type CommandsLook = {
   seen: number;
   ended: number;
@@ -96,26 +96,17 @@ export function sceneCommands(timers: Clock): SceneCommands {
     }
   }
 
-  /** 묻고 바로 끝내라고 한다: 명령은 온 차례대로 하므로 돌고 있으면 답한 뒤에 끝난다. 이미 끝난 것은 묻지 않은 것과 같다. */
-  const finish = async (run: string) => {
-    let over = false;
-    const ending = inTime((fire) =>
-      lines.whenOver(run, () => {
-        over = true;
-        fire();
-      })
-    );
-    const wasOver = over;
+  /**
+   * 묻고 바로 끝내라고 한다. 명령은 온 차례대로 하므로, 답 없이 끝난 것은 물음을 읽기 전에 이미 끝난 것이다. 서버와 함께 막 끝난 명령은
+   * 그 닫힘이 아직 여기 닿지 않았을 수 있어 묻기 전에 가리지 않는다.
+   */
+  const finish = async (run: string): Promise<CommandState[]> => {
     const ask = lines.ask(run);
     lines.stop(run);
-    const end: CommandState = (await ending)
+    const end = (await inTime((fire) => lines.whenOver(run, fire)))
       ? endOf(run)
       : { failure: new SceneCommandFailure("COMMAND_NOT_ENDED", run) };
-    if (wasOver) return [end];
-    const answer: CommandState = lines.answered(run, ask)
-      ? "left"
-      : { failure: new SceneCommandFailure("COMMAND_SILENT", run) };
-    return [answer, end];
+    return lines.answered(run, ask) ? ["left", end] : [end];
   };
 
   const allRuns = () => names.flatMap(lines.arrivedAs);

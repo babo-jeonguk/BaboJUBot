@@ -24,6 +24,7 @@ import { limits } from "./chaos-budget.mjs";
 import { ProductInvariantBroken, NotRun } from "./chaos-scenes.mjs";
 import { ChaosServerFailure, removeEndedFolder } from "./chaos-server.mjs";
 import { failurePart } from "./failure-parts.ts";
+import { LifelineFailure } from "@babojubot/process/lifelines";
 import { SceneCommandFailure, sceneCommands } from "./scene-commands.ts";
 import {
   acceptedBody,
@@ -303,7 +304,7 @@ ownedTest(
           left: 2,
           failures: [
             new SceneCommandFailure("COMMAND_NOT_ENDED", "command-1#1"),
-            new SceneCommandFailure("COMMAND_SILENT", "command-1#2"),
+            new LifelineFailure({ code: "CUT_BY_TEST", name: "command-1#2" }),
           ],
         }),
       },
@@ -311,7 +312,7 @@ ownedTest(
     assert.deepEqual(commandCleanup(cleanup), {
       failures: [
         { step: "command end", code: "COMMAND_NOT_ENDED" },
-        { step: "command end", code: "COMMAND_SILENT" },
+        { step: "command end", code: "CUT_BY_TEST" },
       ],
       problems: 2,
       commandsSeen: 3,
