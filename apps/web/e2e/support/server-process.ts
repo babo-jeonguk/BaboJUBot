@@ -182,12 +182,12 @@ const readyUrl = (line: unknown) =>
 export async function startServerProcess(
   owner: TieredOwner,
   {
-    entry,
+    command: [program, ...args],
     env,
     label,
     stopFailureExpected = false,
   }: {
-    entry: string;
+    command: readonly [string, ...string[]];
     env: Record<string, string>;
     label: string;
     stopFailureExpected?: boolean;
@@ -210,7 +210,7 @@ export async function startServerProcess(
 
   // 정리는 맡긴 차례의 거꾸로 돈다. 사이에 기다림을 두지 않아, 띄운 서버가 맡기지 않은 채 남는 때가 없다.
   const child = owner.ownChild(() =>
-    spawn(process.execPath, [entry], {
+    spawn(program, args, {
       env: {
         ...inheritedEnv(),
         HOST: "127.0.0.1",
