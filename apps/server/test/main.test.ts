@@ -396,7 +396,7 @@ it.each(stopRequests)(
       },
     ]);
 
-    // 서버가 청한 정지는 서버가 끝난 뒤에도 이어진다. 막은 것을 놓으면 다음 시작 없이 끝난다.
+    // 서버가 정지를 마치지 못한 Postgres도, 막은 것을 놓으면 다음 시작 없이 끝난다.
     await owner.end(stopHeld);
     await owner.step("MAIN_POSTGRES_GONE", cluster.ended);
   }
@@ -421,7 +421,7 @@ it("finishes its own shutdown on a stop request from the parent and leaves no te
   expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
 });
 
-// 부모와 서버가 함께 강제로 끝나는 경우는 정리할 기회가 없어 실행기가 Postgres를 끈다(packages/db/src/sudden-end.test.ts).
+// 부모와 서버가 함께 강제로 끝나는 경우는 서버가 정리하지 못한다. 그때의 Postgres는 packages/db/src/sudden-end.test.ts가 본다.
 it("finishes its own shutdown when the parent's channel closes", async () => {
   const temp = await temporaryFolder();
   const clusters = ownTemporaryClusters(owner, temp.dir);

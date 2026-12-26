@@ -94,6 +94,16 @@ export const testSuites: TestSuite[] = [
       ...aloneLimits,
     },
   ]),
+  // 서버가 DB를 닫지 못하고 끝난 뒤의 Postgres를 macOS에서도 본다(Linux는 db 묶음이 같은 파일을 돈다).
+  {
+    name: "db-sudden-end",
+    runner: "vitest",
+    folder: "packages/db",
+    config: "vitest.sudden-end.config.ts",
+    include: ["src/sudden-end.test.ts"],
+    tier: "process",
+    owner: { test: true, suite: true },
+  },
   {
     name: "server",
     runner: "vitest",

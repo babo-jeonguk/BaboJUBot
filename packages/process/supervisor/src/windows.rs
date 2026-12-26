@@ -749,9 +749,8 @@ fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> Result<SidBuffer, StartFailure> 
     Ok(sid)
 }
 
-/// This user's own rights without an administrator's, as `pg_ctl` gives them (its `CreateRestrictedProcess`): the groups of
-/// administrators only deny, and every privilege but the one to pass through folders is gone. What the program makes is open
-/// to this user and the system: without its administrators, the default would keep even the program itself out.
+/// This user's rights without an administrator's, as `pg_ctl` gives them (`CreateRestrictedProcess`). What the program makes is
+/// open to this user and the system: the default, without its administrators, would keep the program itself out.
 fn restricted_token() -> Result<Token, StartFailure> {
     let access = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
     let mut own = null_mut();

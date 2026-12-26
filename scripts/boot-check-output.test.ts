@@ -120,6 +120,10 @@ const lines: {
     result: { code: "STILL_RUNNING_AFTER_CLOSE" },
     text: "the embedded Postgres was still running after close",
   },
+  NOT_CLOSED_NORMALLY: {
+    result: { code: "NOT_CLOSED_NORMALLY" },
+    text: "the embedded Postgres did not shut down normally on close",
+  },
   POSTGRES_NOT_STOPPED: {
     result: { code: "POSTGRES_NOT_STOPPED", ms: 10 },
     text: "the embedded Postgres did not end within 10ms of stopping its servers",

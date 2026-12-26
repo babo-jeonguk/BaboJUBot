@@ -484,7 +484,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
-    timeout-minutes: 91
+    timeout-minutes: 107
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       BABOJUBOT_REQUIRE_PYTHON: "1"
@@ -527,12 +527,16 @@ jobs:
       - name: Check boot script on this system
         timeout-minutes: 11
         run: node scripts/run-node-tests.mjs boot-check
+      # DB 패키지 시험은 Linux job만 돈다. 서버가 갑자기 끝난 뒤의 Postgres는 운영체제마다 다른 길이라 여기서도 본다.
+      - name: Check the database after a sudden server end
+        timeout-minutes: 16
+        run: pnpm --filter @babojubot/db exec vitest run --config vitest.sudden-end.config.ts
       - name: Check worker runner on this system
         timeout-minutes: 11
         run: node scripts/run-node-tests.mjs worker-runner
       - name: Check test counts
         if: ${{ !cancelled() }}
-        run: node scripts/check-test-reports.mjs --expect ci-gate,process,process-alone,files,runtime,runtime-alone,boot-check,worker-runner${{ needs.changes.outputs.files != 'true' && ',server-files' || '' }}
+        run: node scripts/check-test-reports.mjs --expect ci-gate,process,process-alone,files,runtime,runtime-alone,boot-check,db-sudden-end,worker-runner${{ needs.changes.outputs.files != 'true' && ',server-files' || '' }}
   test-windows:
     name: runtime on windows-latest
     needs: changes

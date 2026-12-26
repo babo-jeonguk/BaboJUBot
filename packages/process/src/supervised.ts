@@ -676,7 +676,7 @@ export function superviseTree(
       ? (["pipe", "pipe", "pipe"] as const)
       : options.stdio;
   // Linux·macOS의 실행기는 자기 세션에서 돌아 터미널의 중단(Ctrl-C)을 받지 않고 통로가 끝날 때 트리를 끈다.
-  // Windows의 실행기는 Node.js의 묶음 안에 두어 서버가 강제로 끝나면 함께 끝난다.
+  // Windows의 실행기는 Node.js의 묶음 안에 두어 서버 프로세스가 어떻게 끝나든 함께 끝난다.
   const child = spawnChild(command.file, command.args, {
     ...command.options,
     cwd: options.cwd,

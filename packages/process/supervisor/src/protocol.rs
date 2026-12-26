@@ -1461,6 +1461,27 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
     }
 
+    // The end of embedded Postgres is seen by this (`packages/db/src/cluster-end.ts`).
+    #[cfg(windows)]
+    #[test]
+    fn an_open_output_keeps_its_name_unlike_a_file_opened_with_shared_delete() {
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+        let file = std::env::temp_dir().join(format!("supervisor-held-{}", std::process::id()));
+        let aside = file.with_extension("aside");
+
+        let output = open_output(&file).unwrap();
+        let refused = std::fs::rename(&file, &aside).unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+        drop(output);
+        std::fs::rename(&file, &aside).unwrap();
+
+        let shared = std::fs::File::open(&aside).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        drop(shared);
+        std::fs::remove_file(&file).unwrap();
+    }
+
     #[test]
     fn the_restart_recovery_asks_for_a_clean_with_the_run_s_marker() {
         let read = |messages: &[&str]| {

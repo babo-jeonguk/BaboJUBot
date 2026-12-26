@@ -110,7 +110,7 @@ const fakeProviderSettings = fakeProviderSettingsSchema.parse(
 );
 
 // 요청이 여러 번 와도 정리는 한 번이다. 시작하는 동안 온 요청은 시작을 마친 뒤 같은 순서로 정리한다(서버는 띄우지 않는다).
-// 정리가 시한 안에 끝나지 않으면 1로 끝내고, 내장 Postgres는 이 프로세스가 끝난 뒤에도 실행기가 마저 끈다.
+// 정리가 시한 안에 끝나지 않으면 1로 끝낸다.
 const shutdownDeadlineMs = readShutdownDeadline(
   env.BABOJUBOT_SHUTDOWN_TIMEOUT_MS
 );

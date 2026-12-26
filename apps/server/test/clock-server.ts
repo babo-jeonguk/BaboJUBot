@@ -51,7 +51,7 @@ let stopping = false;
 const stop = () => {
   if (stopping) return;
   stopping = true;
-  // 정리가 시한을 넘기면 끝낸다. 내장 Postgres는 그 뒤에도 실행기가 마저 끈다.
+  // 정리가 시한을 넘기면 끝낸다.
   setTimeout(() => {
     console.error(`[clock-server] shutdown did not finish in ${deadlineMs}ms`);
     process.exit(1);

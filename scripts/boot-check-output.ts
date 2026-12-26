@@ -38,6 +38,7 @@ export type BootCheckFailureResult =
   | { code: "NOT_CLEAN_START"; step: string }
   | { code: "RUNNING_NOT_SEEN" }
   | { code: "STILL_RUNNING_AFTER_CLOSE" }
+  | { code: "NOT_CLOSED_NORMALLY" }
   | { code: "POSTGRES_NOT_STOPPED"; ms: number }
   | { code: "STEP_FAILED"; step: string }
   | { code: "FOLDER_LEFT"; folder: string }
@@ -168,6 +169,8 @@ function line(result: BootCheckResult): string {
       return "the running embedded Postgres was not seen as running";
     case "STILL_RUNNING_AFTER_CLOSE":
       return "the embedded Postgres was still running after close";
+    case "NOT_CLOSED_NORMALLY":
+      return "the embedded Postgres did not shut down normally on close";
     case "POSTGRES_NOT_STOPPED":
       return `the embedded Postgres did not end within ${result.ms}ms of stopping its servers`;
     case "STEP_FAILED":

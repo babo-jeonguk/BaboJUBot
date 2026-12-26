@@ -71,7 +71,7 @@ const temporarySettings = [
 export const startLimitMs = 60_000;
 /** 정지를 청한 뒤 Postgres가 스스로 끝날 때까지 기다리는 유예. 지나면 실행기가 강제로 끝내고, 다음 시작이 기록으로 복구한다. */
 const fastStopGraceMs = 30_000;
-/** 이 프로세스가 정지하지 못하고 끝났을 때 실행기가 주는 유예. */
+/** 이 프로세스가 정지하지 못하고 끝났을 때 실행기가 주는 유예. Windows의 실행기는 함께 끝나 주지 못한다. */
 const lostGraceMs = 10_000;
 /** 앞 프로세스가 켠 Postgres가 끝나기를 기다리는 상한: 그 실행기가 시작한 끄기의 가장 긴 상한이다. */
 export const earlierEndMs = supervisorEndMs(

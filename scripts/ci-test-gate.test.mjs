@@ -242,6 +242,12 @@ test("each mandatory suite has its own job result and direct gate dependency", (
   }
 });
 
+/** Windows job에는 없는 macOS job의 step. Windows에서는 boot-check가 강제로 끝난 서버 뒤의 다시 켜기를 본다. */
+const macosDatabaseEnd = {
+  name: "Check the database after a sudden server end",
+  suites: ["db-sudden-end"],
+};
+
 /** 기록표에 적은 step의 시한은 job마다의 평소 몫으로 티어 식이 정하므로, 같은 모양의 job끼리도 다를 수 있다. */
 const formulaLimitsDropped = (
   /** @type {string} */ id,
@@ -275,9 +281,17 @@ test("runs the macOS and Windows suites on their own systems", () => {
   const { env, ...fileStep } = windows[fileStepIndex];
   assert.deepEqual(env, { BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES: "1" });
   windows[fileStepIndex] = fileStep;
+  const [ownSuite] = macosDatabaseEnd.suites;
+  const macos = workflow.jobs["test-macos"].steps
+    .filter((step) => step.name !== macosDatabaseEnd.name)
+    .map((step) =>
+      step.name === "Check test counts"
+        ? { ...step, run: step.run.replace(`,${ownSuite}`, "") }
+        : step
+    );
   assert.deepEqual(
     formulaLimitsDropped("test-windows", windows),
-    formulaLimitsDropped("test-macos", workflow.jobs["test-macos"].steps)
+    formulaLimitsDropped("test-macos", macos)
   );
   // Python과 권한 비트는 Windows에 없어 필수로 두면 시험 파일이 실패한다. 그 밖의 필수는 같다.
   assert.deepEqual(
@@ -1284,6 +1298,8 @@ const timedJobs = Object.freeze([
         filesRuntime: 284_000,
         serverFiles: 144_000,
       },
+      // macOS에서 아직 재지 못했다: Linux의 38초에 다른 묶음의 macOS·Linux 비(1.3배)를 곱한 어림값이다.
+      ownSteps: [{ ...macosDatabaseEnd, usualMs: 50_000 }],
     },
     {
       id: "test-windows",
@@ -1295,11 +1311,13 @@ const timedJobs = Object.freeze([
         filesRuntime: 171_000,
         serverFiles: 192_000,
       },
+      ownSteps: [],
     },
-  ].map(({ id, usualMs }) => ({
+  ].map(({ id, usualMs, ownSteps }) => ({
     id,
     reserveMinutes: 5,
     steps: [
+      ...ownSteps,
       {
         name: "Check CI gate portability",
         suites: ["ci-gate"],

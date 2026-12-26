@@ -81,12 +81,18 @@ function serverEnv() {
   };
 }
 
+/** 마지막으로 켠 Postgres의 로그. 앞의 로그를 지우지 못했으면 새 로그가 그 뒤에 이어진다. */
+function currentLog() {
+  const text = readFileSync(log, "utf8");
+  return text.slice(Math.max(0, text.lastIndexOf("starting PostgreSQL")));
+}
+
 /**
  * 이번 Postgres가 정상 종료한 cluster에서 시작했는지. Windows는 서버를 강제로 끝내면 Postgres도 함께 끝나 복구를 거치므로, 다시 뜬 것만
  * 본다.
  */
 function expectCleanStart(label) {
-  const text = readFileSync(log, "utf8");
+  const text = currentLog();
   const clean =
     text.includes("database system was shut down") &&
     !text.includes("not properly shut down");
@@ -117,6 +123,23 @@ async function expectEnd(limitMs, result) {
     ...("cause" in seen && { cause: seen.cause }),
     detail: `the end of Postgres: ${seen.why}`,
   });
+}
+
+/**
+ * 닫은 Postgres가 스스로 정상 종료했는지. 강제로 끝나면 끝의 줄을 적지 못하고, 비정상 종료는 그 줄 앞에 따로 적는다(PostgreSQL
+ * `miscinit.c`의 `UnlinkLockFiles`, `postmaster.c`).
+ */
+function expectNormalStop() {
+  const text = currentLog();
+  if (
+    text.includes("database system is shut down") &&
+    !text.includes("abnormal database system shutdown")
+  )
+    return;
+  throw new BootCheckFailure(
+    { code: "NOT_CLOSED_NORMALLY" },
+    { detail: `close: Postgres log tail\n${text.slice(-2000)}` }
+  );
 }
 
 /** 다 끈 뒤의 확인: 서버를 잃은 실행기가 Postgres를 끄는 중일 수 있어 그 상한까지 기다린다. */
@@ -238,6 +261,7 @@ const { code } = await runBootCheckFlow({
   close: (handle) => handle.close(),
   expectClosed: async () => {
     await expectEnd(clusterEndMs, { code: "STILL_RUNNING_AFTER_CLOSE" });
+    expectNormalStop();
     report({ code: "CLOSED_NORMALLY" });
   },
   stopServers: () => servers.map((tree) => () => tree.stop()),

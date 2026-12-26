@@ -115,7 +115,7 @@ function lookWithoutEvidence(dataDir: string): ClusterEnd {
   }
 }
 
-/** Windows는 누가 연 로그의 이름을 바꾸지 못한다. */
+/** 이 로그는 감독 실행기가 삭제를 공유하지 않고 연 것(`protocol.rs`의 `open_output`)이라, 쥔 프로그램이 있으면 Windows가 이름을 바꾸지 않는다. */
 function lookAtLog(dataDir: string): ClusterEnd {
   const log = path.join(dataDir, logName);
   const aside = `${log}.looked`;
