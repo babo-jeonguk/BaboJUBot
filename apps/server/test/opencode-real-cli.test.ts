@@ -26,6 +26,7 @@ import {
 import { allOwned, serveTest } from "./support.ts";
 import { runCommand } from "@babojubot/process";
 import { probeEnvironment, stageTierMs } from "@babojubot/process/test-support";
+import { fakePrograms } from "@babojubot/process/fake-program";
 import { needs, testFolders } from "@babojubot/process/testing";
 import { hasErrorCode } from "@babojubot/contracts";
 
@@ -44,6 +45,7 @@ declare module "@babojubot/process/test-support" {
 // BABOJUBOT_TEST_OPENCODE로 실행 파일을 정하면 그것만 쓰고, 실행되지 않으면 건너뛰지 않고 실패한다(CI는 이 값을 준다).
 // 정하지 않았으면 PATH와 기본 설치 위치에서 찾고, 띄울 파일이나 그 해석기가 없어 ENOENT일 때만 없다고 본다.
 const owner = testFolders({ tier: "system" });
+const launchFake = fakePrograms(owner);
 
 /** 실행 파일 하나의 판. 띄우지 못하면 그 오류로, 0이 아닌 끝은 판을 읽지 못한 실패로 끝난다. */
 async function versionOf(candidate: string) {
@@ -125,8 +127,7 @@ async function served() {
       createOpenCodeProvider({
         dataDir,
         command: [
-          process.execPath,
-          path.resolve("test/fixtures/opencode-local-model.mjs"),
+          ...launchFake(path.resolve("test/fixtures/opencode-local-model.mjs")),
           program,
           model.url,
         ],

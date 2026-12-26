@@ -3,14 +3,24 @@
 // 실패시킨 닫기는 그 pool의 연결 주소로 `FAIL_DATABASE_CLOSE_RECORD`(그 시험 폴더의 파일)에 한 줄씩 남는다.
 import { appendFileSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { FakeFault } from "@babojubot/process/fake-end";
 import pg from "pg";
 
 const configured = process.env.FAIL_DATABASE_CLOSE_RECORD;
 if (!configured)
-  throw new Error(
-    "FAIL_DATABASE_CLOSE_RECORD (the test's record file) is not set"
-  );
+  throw new FakeFault({
+    code: "SETTING_MISSING",
+    setting: "FAIL_DATABASE_CLOSE_RECORD",
+  });
 const record: string = configured;
+
+class InjectedCloseFailure extends Error {
+  override readonly name = "InjectedCloseFailure";
+  readonly code = "INJECTED_CLOSE_FAILURE";
+  constructor() {
+    super("injected: closing the database failed");
+  }
+}
 
 class Pool extends pg.Pool {
   override end(): Promise<void>;
@@ -21,7 +31,7 @@ class Pool extends pg.Pool {
     const target = `pool end ${String(this.options.connectionString)}`;
     return super.end().then(() => {
       appendFileSync(record, `${target}\n`);
-      throw new Error("injected: closing the database failed");
+      throw new InjectedCloseFailure();
     });
   }
 }
