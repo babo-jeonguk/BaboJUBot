@@ -142,7 +142,7 @@ export function createWorkerRun({
           done(withSend(tree.abandonBrief()));
         else tree.delivered.then((sent) => done(withSend(sent)), fail);
       };
-      // A tree's facts never reject. If one does, the attempt cannot go on: it stops the tree and fails with the cause.
+      // A tree's start and exit never reject. If one does, the attempt cannot go on: it stops the tree and fails with the cause.
       const lose = (cause: unknown) => {
         if (finished) return;
         end();
@@ -203,7 +203,6 @@ export function createWorkerRun({
             })
         );
       }, lose);
-      tree.delivered.catch(lose);
       if (requested) stopFor(requested);
     });
   }

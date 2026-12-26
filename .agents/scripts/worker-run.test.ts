@@ -681,7 +681,7 @@ ownedTest(
     const run = createWorkerRun({
       launch: () => {
         const tree = launch();
-        tree.delivered = brief.promise;
+        tree.delivered = awaitedLater(brief.promise);
         tree.end(0);
         return tree;
       },
