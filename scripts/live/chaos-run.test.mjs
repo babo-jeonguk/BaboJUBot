@@ -268,7 +268,7 @@ ownedTest(
 );
 
 const sceneCommandProgram = fileURLToPath(
-  new URL("./test-fixtures/scene-command.mjs", import.meta.url)
+  new URL("./test-fixtures/scene-command.ts", import.meta.url)
 );
 /** 남은 것 없이 끝난 서버 정리. */
 const cleanServer = async () => ({

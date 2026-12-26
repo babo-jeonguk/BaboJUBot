@@ -31,7 +31,7 @@ async function listening(owner: TieredOwner, timers: Clock = realClock) {
 }
 
 const program = fileURLToPath(
-  new URL("./test-fixtures/scene-command.mjs", import.meta.url)
+  new URL("./test-fixtures/scene-command.ts", import.meta.url)
 );
 
 /** 그 명령을 모델 대신 한 번 띄우고, 장면이 그것을 안 뒤에 돌려준다. */
