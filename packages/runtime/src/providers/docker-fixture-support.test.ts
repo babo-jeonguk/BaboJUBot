@@ -1,4 +1,4 @@
-import { readCommand } from "@babojubot/process";
+import { runCommand } from "@babojubot/process";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -357,10 +357,9 @@ async function runFake(engine: Engine, args: string[]) {
   return folders.step(
     "DOCKER_FIXTURE_ARGUMENTS",
     (signal) =>
-      readCommand(engine.docker[0]!, [...engine.docker.slice(1), ...args], {
+      runCommand(engine.docker[0]!, [...engine.docker.slice(1), ...args], {
         // 가짜 엔진 부르기는 짧은 한 단계라 그 단계 상한으로 묶는다.
         limitMs: stageTierMs.step,
-        maxOutputBytes: 64 * 1024,
         signal,
       }),
     { cancel: { endMs: stageTierMs.step } }
