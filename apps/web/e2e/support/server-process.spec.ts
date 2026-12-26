@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { chmodSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { attemptEach, combinedFailure } from "@babojubot/contracts";
+import { attemptAll } from "@babojubot/contracts";
+import type { ClusterEnd } from "@babojubot/db/admin";
 import { realClock } from "@babojubot/process";
 import { fakePrograms } from "@babojubot/process/fake-program";
+import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
-  killUnlessGone,
-  ProcessCheckFailure,
+  lifelineHolder,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import {
@@ -16,17 +17,16 @@ import {
   stageTierMs,
   StageTimeout,
   testedRoundsOn,
-  processGone,
   unreadableByMode,
 } from "@babojubot/process/test-support";
 import { expect, SystemError } from "./failure-of.ts";
 import { requires } from "./needs.ts";
 import { test } from "./owner.ts";
 import {
-  alive,
   ServerProcessFailure,
   startServerProcess,
   stopWaitMs,
+  type PostgresEnds,
 } from "./server-process.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -35,19 +35,16 @@ declare module "@babojubot/process/test-support" {
     FAKE_SERVER_FOLDER: Record<string, never>;
     /** 시작 줄을 낸 가짜 서버가 채널을 닫기까지. */
     FAKE_SERVER_DISCONNECTED: Record<string, never>;
-    /** 가짜 서버가 남긴 프로세스가 끝나기까지. */
-    FAKE_SERVER_LEFTOVERS_END: Record<string, never>;
   }
 }
 
 const entry = fileURLToPath(
   new URL("./misbehaving-server.mjs", import.meta.url)
 );
-type FakeState = {
-  postgresPid: number;
-  outputHolderPid?: number;
-  temp: string;
-};
+/** `outputHeld`면 출력을 쥔 자손도 띄웠다. */
+type FakeState = { temp: string; outputHeld: boolean };
+type UnconfirmedEnd = Extract<ClusterEnd, { end: "unconfirmed" }>;
+const held: UnconfirmedEnd = { end: "unconfirmed", why: "held" };
 const label = "고장 난 시험 서버";
 /** 가짜 서버의 출력(`ServerProcessFailure`의 `output`): 아무것도 내지 않았을 때와 시작 줄만 냈을 때. */
 const noOutput = 'stdout="" stderr=""';
@@ -60,8 +57,10 @@ const failureFrom = (work: Promise<unknown>): Promise<unknown> =>
   );
 
 /**
- * 가짜 서버의 상태 폴더와 도움이 남긴 것은 시험의 소유자(`owner`)가 맡는다: 가짜 서버가 띄운 것을 끝내고 그 끝을 확인한 뒤 폴더를 지운다.
- * 도움은 시험 대상 회차(`rounds`)의 소유자로 부르고, 본문이 그 정리를 `rounds.finish`로 기다려 정리의 실패를 받는다.
+ * 가짜 서버와 그것이 띄운 프로그램. 프로그램은 시험의 연결을 쥐고, 시험의 소유자(`owner`)가 그 연결로 끝낸다. 도움은 시험 대상
+ * 회차(`rounds`)의 소유자로 부르고, 본문이 그 정리를 `rounds.finish`로 기다려 정리의 실패를 받는다.
+ *
+ * 가짜 Postgres는 서버와 함께 끝난다. `left`를 주면 서버보다 오래 살고, DB 패키지는 그 끝을 물을 때마다 그렇게 답한다.
  */
 async function misbehaving(
   owner: TieredOwner,
@@ -73,12 +72,11 @@ async function misbehaving(
     | "exit-unanswered"
     | "disconnect"
     | "fail-on-stop"
-    | "leave-postgres-on-stop"
-    | "leave-locked-postgres-on-stop"
-    | "unanswerable-postgres"
+    | "remove-data-on-stop"
+    | "leave-data-on-stop"
     | "exit-before-ready-undeletable"
-    | "exit-before-ready-without-temp"
-    | "exit-before-ready-unreadable-lock"
+    | "exit-before-ready-without-temp",
+  left?: UnconfirmedEnd
 ) {
   const dir = await owner.within(
     owner.make("babojubot-misbehave-"),
@@ -86,55 +84,68 @@ async function misbehaving(
   );
   const file = path.join(dir, "state.json");
   const state = () => JSON.parse(readFileSync(file, "utf8")) as FakeState;
+  const lifelines = await acquireLifelines(owner);
+  const postgres = lifelineHolder(
+    lifelines,
+    "postgres",
+    left
+      ? ""
+      : 'process.stdin.on("end", () => process.exit(0)); process.stdin.resume();'
+  );
+  const holder = lifelineHolder(lifelines, "holder");
   owner.own(async (deadline) => {
     if (entryState(file) === "absent") return;
-    const { postgresPid, outputHolderPid, temp } = state();
-    const pids = [
-      postgresPid,
-      ...(outputHolderPid === undefined ? [] : [outputHolderPid]),
-    ];
-    const ended = new AbortController();
-    const endOf = async (pid: number) => {
-      const unkilled = await attemptEach([() => killUnlessGone(pid)]);
-      const unended = await attemptEach([
-        () =>
-          deadline.within(
-            processGone({ pid }, ended.signal),
-            "FAKE_SERVER_LEFTOVERS_END"
-          ),
-      ]);
-      return [...unkilled, ...unended];
-    };
-    // 하나의 실패가 나머지를 끝내고 확인하는 일을 막지 않는다.
-    const failures = (await Promise.all(pids.map(endOf))).flat();
-    ended.abort();
-    const undeletable = path.join(temp, "undeletable");
-    failures.push(
-      ...(await attemptEach([
+    const undeletable = path.join(state().temp, "undeletable");
+    await attemptAll(
+      [
+        () => postgres.end(deadline),
+        ...(state().outputHeld ? [() => holder.end(deadline)] : []),
         () => {
           if (entryState(undeletable) === "present")
             chmodSync(undeletable, 0o700);
         },
-      ]))
+      ],
+      "the misbehaving server's leftovers could not be ended"
     );
-    if (failures.length > 0)
-      throw combinedFailure(
-        failures,
-        "the misbehaving server's leftovers could not be ended"
-      );
   }, "the misbehaving server's leftovers");
+  /** 도움이 Postgres의 끝을 물은 폴더와 기다린 상한. */
+  const asked: { dataDir: string; limitMs: number }[] = [];
+  let postgresOver = false;
+  const postgresEnds: PostgresEnds = {
+    awaitEnd: async (dataDir, limitMs) => {
+      asked.push({ dataDir, limitMs });
+      if (left) return left;
+      await lifelines.closed("postgres");
+      postgresOver = true;
+      return { end: "ended" };
+    },
+    open: () => ({
+      look: () => left ?? (postgresOver ? { end: "ended" } : held),
+      close: () => {},
+    }),
+  };
   const command = fakePrograms(owner)(entry);
   const rounds = testedRoundsOn(owner, realClock, "process");
   const start = (stopFailureExpected = false) =>
     startServerProcess(rounds.owner, {
       command,
-      env: { MISBEHAVE: mode, MISBEHAVE_STATE: file },
+      env: {
+        MISBEHAVE: mode,
+        MISBEHAVE_STATE: file,
+        MISBEHAVE_POSTGRES: postgres.code,
+        MISBEHAVE_HOLDER: holder.code,
+      },
       label,
       stopFailureExpected,
+      postgresEnds,
     });
   return {
     state,
     start,
+    asked,
+    dataDir: () => path.join(state().temp, "babojubot-pg-fake"),
+    postgresEnded: () => lifelines.alreadyEnded("postgres"),
+    postgresRuns: () => lifelines.answers("postgres"),
     /** 시작의 실패와 그 회차의 정리가 낸 실패(없으면 `undefined`), 정리 뒤 서버 폴더. 남은 폴더는 시험의 소유자가 넘겨받는다. */
     failedStart: async () => {
       const failure = await failureFrom(start());
@@ -179,7 +190,7 @@ for (const mode of [
     const { failure, cleanup, kept } = await fake.failedStart();
     expect(failure).toBeFailureOf(ServerProcessFailure, endedBeforeStart);
     expect(cleanup).toBeUndefined();
-    expect(alive(fake.state().postgresPid)).toBe(false);
+    await fake.postgresEnded();
     expect(kept).toBe("absent");
   });
 
@@ -199,7 +210,7 @@ test("a descendant that is not the server's Postgres and holds its output fails 
     ms: stageTierMs.step,
     waiting: [],
   });
-  expect(alive(fake.state().postgresPid)).toBe(false);
+  await fake.postgresEnded();
   expect(kept).toBe("present");
 });
 
@@ -208,7 +219,7 @@ test("a server that stopped answering is killed with its Postgres within the dea
 }) => {
   const fake = await misbehaving(owner, "hang");
   const server = await fake.start(true);
-  expect(alive(server.postgresPid)).toBe(true);
+  await fake.postgresRuns();
   await expect(server.stop()).rejects.toBeFailureOf(ServerProcessFailure, {
     detail: {
       code: "STOP_TIMEOUT",
@@ -217,8 +228,8 @@ test("a server that stopped answering is killed with its Postgres within the dea
       output: readyOutput,
     },
   });
-  expect(alive(server.pid)).toBe(false);
-  expect(alive(server.postgresPid)).toBe(false);
+  expect(server.child.signalCode).toBe("SIGKILL");
+  await fake.postgresEnded();
   const { cleanup, kept } = await fake.cleanedUp();
   expect(cleanup).toBeUndefined();
   expect(kept).toBe("absent");
@@ -242,8 +253,8 @@ test("a server that closed its channel is reported and killed with its Postgres"
   expect(failure).toContainFailureOf(SystemError, {
     code: "ERR_IPC_CHANNEL_CLOSED",
   });
-  expect(alive(server.pid)).toBe(false);
-  expect(alive(server.postgresPid)).toBe(false);
+  expect(server.child.signalCode).toBe("SIGKILL");
+  await fake.postgresEnded();
   const { cleanup, kept } = await fake.cleanedUp();
   expect(cleanup).toBeUndefined();
   expect(kept).toBe("absent");
@@ -262,7 +273,7 @@ test("a clean exit of a server that did not answer the stop request is not a cle
       output: readyOutput,
     },
   });
-  expect(alive(server.postgresPid)).toBe(false);
+  await fake.postgresEnded();
   const { cleanup, kept } = await fake.cleanedUp();
   expect(cleanup).toBeUndefined();
   expect(kept).toBe("absent");
@@ -284,16 +295,16 @@ test("a server that fails its own cleanup keeps the folder, and its Postgres is 
         output: readyOutput,
       },
     });
-  expect(alive(server.postgresPid)).toBe(false);
+  await fake.postgresEnded();
   expect(kept).toBe("present");
 });
 
-test("a Postgres the server left running with its data is named and ended, and the folder is kept", async ({
+test("a Postgres the server left running with its data is named and not signalled, and the folder is kept", async ({
   owner,
 }) => {
-  const fake = await misbehaving(owner, "leave-locked-postgres-on-stop");
-  const server = await fake.start();
-  const failure = await failureFrom(server.stop());
+  const fake = await misbehaving(owner, "leave-data-on-stop", held);
+  const { folder, dataDir, stop } = await fake.start();
+  const failure = await failureFrom(stop());
   const { kept } = await fake.cleanedUp();
   expect(failure).toContainFailureOf(ServerProcessFailure, {
     detail: {
@@ -304,60 +315,86 @@ test("a Postgres the server left running with its data is named and ended, and t
     },
   });
   expect(failure).toContainFailureOf(ServerProcessFailure, {
-    detail: {
-      code: "POSTGRES_LEFT",
-      label,
-      pid: server.postgresPid,
-      output: readyOutput,
-    },
+    detail: { code: "POSTGRES_LEFT", label, dataDir, output: readyOutput },
   });
-  expect(alive(server.postgresPid)).toBe(false);
+  expect(failure).toContainFailureOf(
+    ServerProcessFailure,
+    folderKept(folder, { kind: "postgres_unconfirmed", dataDir, why: "held" })
+  );
+  // 정상으로 멈춘 서버는 끝나기 전에 Postgres를 멈췄어야 하므로 기다려 주지 않는다.
+  expect(fake.asked).toEqual([{ dataDir, limitMs: 0 }]);
+  await fake.postgresRuns();
   expect(kept).toBe("present");
 });
 
-test("a Postgres that outlives its removed lock file is not killed and keeps the folder, and the failure names it", async ({
+test("a Postgres that outlives its removed data is still named and keeps the folder", async ({
   owner,
 }) => {
-  const fake = await misbehaving(owner, "leave-postgres-on-stop");
-  const { postgresPid, folder, stop } = await fake.start();
+  const fake = await misbehaving(owner, "remove-data-on-stop", held);
+  const { folder, dataDir, stop } = await fake.start();
   const failure = await failureFrom(stop());
   assert(failure instanceof AggregateError);
   const [postgresLeft, kept, ...more] = failure.errors;
   expect(more).toEqual([]);
   expect(postgresLeft).toBeFailureOf(ServerProcessFailure, {
-    detail: {
-      code: "POSTGRES_LEFT",
-      label,
-      pid: postgresPid,
-      output: readyOutput,
-    },
+    detail: { code: "POSTGRES_LEFT", label, dataDir, output: readyOutput },
   });
   expect(kept).toBeFailureOf(
     ServerProcessFailure,
-    folderKept(folder, { kind: "processes_left", pids: [postgresPid] })
+    folderKept(folder, { kind: "postgres_unconfirmed", dataDir, why: "held" })
   );
   // 정리도 같은 끝의 실패를 모두 받는다(놓기는 한 번이다).
   const cleaned = await fake.cleanedUp();
   expect(failureNodes(cleaned.cleanup)).toEqual(
     expect.arrayContaining([postgresLeft, kept])
   );
-  expect(alive(postgresPid)).toBe(true);
+  await fake.postgresRuns();
   expect(cleaned.kept).toBe("present");
 });
 
-test("a Postgres whose state cannot be asked is not taken as ended and keeps the folder", async ({
+const unread = new Error("the evidence could not be read");
+for (const left of [
+  held,
+  { end: "unconfirmed", why: "no-evidence" },
+  { end: "unconfirmed", why: "unreadable", cause: unread },
+] as const)
+  test(`a Postgres whose end is not confirmed after its server failed is waited for, not signalled, and keeps the folder (${left.why})`, async ({
+    owner,
+  }) => {
+    const fake = await misbehaving(owner, "exit-before-ready", left);
+    const { failure, cleanup, folder, kept } = await fake.failedStart();
+    const dataDir = fake.dataDir();
+    expect(failure).toBeFailureOf(ServerProcessFailure, endedBeforeStart);
+    expect(cleanup).toBeFailureOf(ServerProcessFailure, {
+      ...folderKept(folder, {
+        kind: "postgres_unconfirmed",
+        dataDir,
+        why: left.why,
+      }),
+      cause: "cause" in left ? left.cause : undefined,
+    });
+    expect(fake.asked).toEqual([{ dataDir, limitMs: stageTierMs.step }]);
+    await fake.postgresRuns();
+    expect(kept).toBe("present");
+  });
+
+test("an end that cannot be read after a clean stop is not told as a Postgres left running", async ({
   owner,
 }) => {
-  const fake = await misbehaving(owner, "unanswerable-postgres");
-  const { postgresPid, folder, stop } = await fake.start();
-  const failure = await failureFrom(stop());
-  expect(failure).toContainFailureOf(ProcessCheckFailure, {
-    detail: { code: "ALIVE_UNKNOWN", pid: postgresPid },
+  const fake = await misbehaving(owner, "remove-data-on-stop", {
+    end: "unconfirmed",
+    why: "unreadable",
+    cause: unread,
   });
-  expect(failure).toContainFailureOf(
-    ServerProcessFailure,
-    folderKept(folder, { kind: "processes_unchecked" })
-  );
+  const { folder, dataDir, stop } = await fake.start();
+  expect(await failureFrom(stop())).toBeFailureOf(ServerProcessFailure, {
+    ...folderKept(folder, {
+      kind: "postgres_unconfirmed",
+      dataDir,
+      why: "unreadable",
+    }),
+    cause: unread,
+  });
   expect((await fake.cleanedUp()).kept).toBe("present");
 });
 
@@ -372,7 +409,7 @@ test("a server that ends before it is ready and whose folder cannot be removed r
     code: "EACCES",
     path: path.join(folder, "tmp", "undeletable", "file"),
   });
-  expect(alive(fake.state().postgresPid)).toBe(false);
+  await fake.postgresEnded();
 });
 
 test("a cleanup step that fails does not hide the start failure, and an unchecked folder is kept and named", async ({
@@ -384,27 +421,6 @@ test("a cleanup step that fails does not hide the start failure, and an unchecke
   expect(cleanup).toContainFailureOf(SystemError, {
     code: "ENOENT",
     path: fake.state().temp,
-  });
-  expect(cleanup).toContainFailureOf(
-    ServerProcessFailure,
-    folderKept(folder, { kind: "postgres_unchecked" })
-  );
-  expect(kept).toBe("present");
-});
-
-test("a lock file that cannot be read is reported with its path, and the folder is kept", async ({
-  owner,
-}) => {
-  const fake = await misbehaving(owner, "exit-before-ready-unreadable-lock");
-  const { failure, cleanup, folder, kept } = await fake.failedStart();
-  const lock = path.join(
-    fake.state().temp,
-    "babojubot-pg-unreadable",
-    "postmaster.pid"
-  );
-  expect(failure).toBeFailureOf(ServerProcessFailure, endedBeforeStart);
-  expect(cleanup).toContainFailureOf(ServerProcessFailure, {
-    detail: { code: "LOCK_UNREADABLE", file: lock, osCode: "EISDIR" },
   });
   expect(cleanup).toContainFailureOf(
     ServerProcessFailure,

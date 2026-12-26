@@ -1,3 +1,4 @@
+import { openClusterEnd } from "@babojubot/db/admin";
 import { runSuiteSetup } from "@babojubot/process/test-runner-adapter";
 import { startSharedServer } from "../../global-setup.ts";
 import {
@@ -5,23 +6,26 @@ import {
   failOnPurpose,
   recordCleanup,
   writeState,
+  type SharedServerAfter,
 } from "./state.ts";
 
-// 공용 서버가 뜨면 바깥 시험이 정리를 확인하고 안쪽 시험이 서버에 닿을 수 있게 주소·서버·Postgres·폴더를 적고, 정리가 끝나면 그 결과를 적는다.
+// 공용 서버가 뜨면 안쪽 시험이 서버에 닿을 주소와 바깥 시험이 볼 폴더를 적고, 정리가 끝나면 그 결과와 그때 본 서버·Postgres의 끝을 적는다.
 // SHARED_SERVER_RUN_FAIL_SETUP이면 준비를 마치기 전에(자원을 얻은 뒤) 실패한다.
 export default async function setup() {
   // 상태 파일은 공용 서버가 뜬 뒤에 생기므로 그 전의 실패는 적을 곳이 없다.
-  let started = false;
+  let lookAfter: (() => SharedServerAfter) | undefined;
   let intended: unknown;
   let teardown: () => Promise<void>;
   try {
     teardown = await runSuiteSetup(async (owner) => {
-      const { url, pid, postgresPid, folder } = await startSharedServer(
-        owner,
-        0
-      );
-      writeState({ url, pid, postgresPid, folder, failures: [] });
-      started = true;
+      const { url, folder, dataDir, child } = await startSharedServer(owner, 0);
+      // 정리의 판정과 따로 보려고 소유자에 맡기지 않는다. 이 프로세스는 본 뒤 곧 끝난다.
+      const postgres = openClusterEnd(dataDir);
+      writeState({ url, folder, failures: [] });
+      lookAfter = () => ({
+        serverExit: child.exitCode,
+        postgres: postgres.look().end,
+      });
       if (process.env.SHARED_SERVER_RUN_FAIL_SETUP) {
         intended = failOnPurpose("SETUP_FAILED");
         throw intended;
@@ -29,19 +33,21 @@ export default async function setup() {
     });
   } catch (error) {
     // 스위트 준비는 정리가 끝나면 setup의 실패를 그대로, 정리도 실패하면 둘을 묶어 거절한다.
-    if (started)
+    if (lookAfter)
       recordCleanup(
-        error === intended ? { ended: true } : failedCleanup(error, intended)
+        error === intended ? { ended: true } : failedCleanup(error, intended),
+        lookAfter()
       );
     throw error;
   }
+  const look = lookAfter!;
   return async () => {
     try {
       await teardown();
     } catch (error) {
-      recordCleanup(failedCleanup(error));
+      recordCleanup(failedCleanup(error), look());
       throw error;
     }
-    recordCleanup({ ended: true });
+    recordCleanup({ ended: true }, look());
   };
 }

@@ -50,13 +50,7 @@ export {
   type FailureKind,
 } from "./failure-match.ts";
 
-// 자식이 아닌 프로세스의 상태.
-export {
-  nextStartSecond,
-  processesLeft,
-  processGone,
-  type ObservedProcess,
-} from "./process-end-support.ts";
+export { nextStartSecond } from "./process-end-support.ts";
 export {
   lineMatching,
   OutputLines,

@@ -280,6 +280,12 @@ const processTestBodyEntries = [
   "@babojubot/process/owned-test",
   "@babojubot/process/launcher-setup-node",
 ];
+const separateCleanupWhy =
+  "따로 정리하는 사슬을 시험이 고르면 정리 셈을 피하는 길이 됩니다. 사슬은 실행 하나의 자원을 맡는 도움 파일이 만듭니다.";
+/** 화면 시험은 제품 서버를 띄워 보고, DB 패키지에서는 내장 Postgres의 끝 확인만 쓴다. */
+const webTestDbEntries = ["@babojubot/db/admin"];
+const webTestDbWhy =
+  "화면 시험이 DB를 직접 열거나 채우면 서버를 거치지 않은 상태로 화면을 봅니다.";
 
 // rm·rmSync는 recursive일 때만 폴더를 지운다(파일 지우기는 허용). rmdir·rmdirSync는 옵션 없이도 빈 폴더를 지운다.
 const removers = "/^(rm|rmSync|rmdir|rmdirSync)$/";
@@ -446,7 +452,6 @@ export default defineConfig([
       "tests/no-history-title": ["error", { repository: ownRepository }],
       "tests/hoisted-state-at-call": "error",
       "tests/no-ignored-close-error": "error",
-      "tests/no-ignored-kill-error": "error",
       "tests/no-process-env-change": "error",
       "tests/no-state-between-tests": "error",
       "tests/no-exists-sync": "error",
@@ -888,13 +893,6 @@ export default defineConfig([
     rules: { "product/no-cleanup-chain": "error" },
   },
   {
-    // 시험 코드는 이 범위에 아직 넣지 않았다.
-    files: [...productFiles, ...programFiles],
-    ignores: programIgnores,
-    plugins: { product: productRules },
-    rules: { "product/no-process-group-signal": "error" },
-  },
-  {
     // 시험 코드는 이 범위에 아직 넣지 않았다. 가짜는 자식을 띄우는 것이 제 일일 때만 띄우고, 그 안에는 자식을 맡길 공용 실행이 없다.
     files: [...productFiles, ...scriptFiles],
     ignores: [...scriptIgnores, ...launchOwners],
@@ -981,7 +979,54 @@ export default defineConfig([
         "error",
         {
           packages: { "@babojubot/process": processTestBodyEntries },
-          why: "따로 정리하는 사슬을 시험이 고르면 정리 셈을 피하는 길이 됩니다. 사슬은 실행 하나의 자원을 맡는 도움 파일이 만듭니다.",
+          why: separateCleanupWhy,
+        },
+      ],
+    },
+  },
+  {
+    // 화면 제품 코드는 서버와 API로만 만난다. 타입만 가져오는 것은 의존 선언 규칙(no-undeclared-import)이 통과시킨다.
+    files: [`apps/web/src/**/*.${codeFormats}`],
+    ignores: testFiles,
+    plugins: { product: productRules },
+    rules: {
+      "product/package-import-scope": [
+        "error",
+        {
+          packages: {
+            "@babojubot/runtime": [],
+            "@babojubot/process": [],
+            "@babojubot/db": [],
+            "@babojubot/files": [],
+          },
+          why: "화면은 브라우저에서 돌아 서버 쪽 패키지를 쓸 수 없습니다.",
+        },
+      ],
+    },
+  },
+  {
+    files: [`apps/web/{e2e,bench,test}/**/*.${codeFormats}`],
+    ignores: [`**/*.{test,spec}.${codeFormats}`],
+    plugins: { product: productRules },
+    rules: {
+      "product/package-import-scope": [
+        "error",
+        { packages: { "@babojubot/db": webTestDbEntries }, why: webTestDbWhy },
+      ],
+    },
+  },
+  {
+    files: [`apps/web/**/*.{test,spec}.${codeFormats}`],
+    plugins: { product: productRules },
+    rules: {
+      "product/package-import-scope": [
+        "error",
+        {
+          packages: {
+            "@babojubot/process": processTestBodyEntries,
+            "@babojubot/db": webTestDbEntries,
+          },
+          why: `${separateCleanupWhy} ${webTestDbWhy}`,
         },
       ],
     },
@@ -1034,8 +1079,7 @@ export default defineConfig([
     rules: { "product/bounded-command": "error" },
   },
   {
-    files: [...productFiles, ...programFiles],
-    ignores: programIgnores,
+    files: [...productFiles, ...programFiles, ...testFiles],
     plugins: { product: productRules },
     rules: { "product/no-number-signal": "error" },
   },

@@ -250,42 +250,6 @@ test("the cleanup chain rule does not see cleanups in a row outside a finally or
     );
 });
 
-const groupRule = ["product/no-process-group-signal"];
-const groupSignals = {
-  "process.kill on a negative pid": `export function stop(group) {\n  process.kill(-group, "SIGTERM");\n}\n`,
-  "killUnlessGone on a negative pid": `export function stop(killUnlessGone, group) {\n  return killUnlessGone(-group, "SIGKILL");\n}\n`,
-  "processAlive on a negative pid": `export function alive(processAlive, group) {\n  return processAlive(-group);\n}\n`,
-};
-const keptGroupCalls = [
-  `export function alive(pid) {\n  process.kill(pid, 0);\n}\n`,
-  `export function stop(child) {\n  child.kill("SIGTERM");\n}\n`,
-  `export async function stop(tree) {\n  await tree.stop();\n}\n`,
-];
-
-test("signalling a process group is left to the product's process group stop", async () => {
-  for (const place of chainPlaces) {
-    for (const [shape, code] of Object.entries(groupSignals))
-      assert.deepEqual(
-        await idsOf(code, place, groupRule),
-        [diagnostic("product/no-process-group-signal", "group")],
-        `${place}: ${shape}`
-      );
-    for (const code of keptGroupCalls)
-      assert.deepEqual(
-        await lint(code, place, groupRule),
-        [],
-        `${place}: ${code}`
-      );
-  }
-  for (const place of chainTestPlaces)
-    for (const code of Object.values(groupSignals))
-      assert.deepEqual(
-        await lint(code, place, groupRule),
-        [],
-        `${place}: ${code}`
-      );
-});
-
 const launchRule = ["product/no-direct-launch"];
 const directLaunches = {
   "spawn imported by name": `import { spawn } from "node:child_process";\nspawn("x", []);\n`,
@@ -673,6 +637,9 @@ test("signalling a process by its number and searching for one are left to the s
     "packages/process/src/lease.ts",
     ...scriptPlaces,
     ...fakePlaces,
+    ...chainTestPlaces,
+    "apps/web/e2e/support/server-process.ts",
+    "packages/process/src/test-cleanup.ts",
   ]) {
     for (const [messageId, shapes] of Object.entries({
       signal: numberSignals,
@@ -772,7 +739,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/db/src/client.ts",
-      `import { killUnlessGone } from "@babojubot/process/test-cleanup";\nvoid killUnlessGone;\n`,
+      `import { lifelineHolder } from "@babojubot/process/test-cleanup";\nvoid lifelineHolder;\n`,
       "outside",
     ],
     [
@@ -867,7 +834,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/process/src/clock.ts",
-      `import { killUnlessGone } from "./test-cleanup";\nvoid killUnlessGone;\n`,
+      `import { lifelineHolder } from "./test-cleanup";\nvoid lifelineHolder;\n`,
       "outside",
     ],
     [
@@ -920,6 +887,24 @@ test("other modules reach runtime and the process package only through their lis
       `const { stagedCall } = await import("@babojubot/process/staged-call");\nvoid stagedCall;\n`,
       "outside",
     ],
+    // 화면 제품 코드는 DB·runtime·프로세스 바탕의 타입도 가져오지 않는다. 화면 시험은 DB 패키지에서 끝 확인의 입구만 쓴다.
+    ...[
+      `import type { Database } from "@babojubot/db";\nexport type Shown = Database;\n`,
+      `import type { ClusterEnd } from "@babojubot/db/admin";\nexport type Shown = ClusterEnd;\n`,
+      `const db = await import("@babojubot/db");\nvoid db;\n`,
+      `import type { Clock } from "@babojubot/process";\nexport type Shown = Clock;\n`,
+      `import type { AgentRuntime } from "@babojubot/runtime";\nexport type Shown = AgentRuntime;\n`,
+    ].map((code) => ["apps/web/src/api.ts", code, "none"]),
+    ...[
+      "apps/web/e2e/support/server-process.ts",
+      "apps/web/e2e/home.spec.ts",
+    ].flatMap((place) =>
+      ["@babojubot/db", "@babojubot/db/testing"].map((entry) => [
+        place,
+        `import * as db from "${entry}";\nvoid db;\n`,
+        "outside",
+      ])
+    ),
     // 소유자의 회차를 열고 닫는 것은 러너 어댑터 모듈의 일이다.
     ...[
       "apps/web/e2e/home.spec.ts",
@@ -939,6 +924,13 @@ test("other modules reach runtime and the process package only through their lis
       `${place}: ${code}`
     );
   const kept = [
+    ...[
+      "apps/web/e2e/support/server-process.ts",
+      "apps/web/e2e/home.spec.ts",
+    ].map((place) => [
+      place,
+      `import { openClusterEnd } from "@babojubot/db/admin";\nimport { entryState } from "@babojubot/process/test-support";\nvoid [openClusterEnd, entryState];\n`,
+    ]),
     [
       "packages/db/src/embedded.ts",
       `import { runCommand } from "@babojubot/process";\nvoid runCommand;\n`,
@@ -949,11 +941,11 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/db/src/client.test.ts",
-      `import { removeFolder } from "@babojubot/process/remove-folder";\nimport { killUnlessGone } from "@babojubot/process/test-cleanup";\nimport { testFolders } from "@babojubot/process/testing";\nvoid [removeFolder, killUnlessGone, testFolders];\n`,
+      `import { removeFolder } from "@babojubot/process/remove-folder";\nimport { lifelineHolder } from "@babojubot/process/test-cleanup";\nimport { testFolders } from "@babojubot/process/testing";\nvoid [removeFolder, lifelineHolder, testFolders];\n`,
     ],
     [
       "scripts/live/chaos-run.mjs",
-      `import { sharedVariables } from "@babojubot/runtime";\nimport { launchTree, runCommand } from "@babojubot/process";\nimport { killUnlessGone } from "@babojubot/process/test-cleanup";\nvoid [sharedVariables, launchTree, runCommand, killUnlessGone];\n`,
+      `import { sharedVariables } from "@babojubot/runtime";\nimport { launchTree, runCommand } from "@babojubot/process";\nimport { lifelineHolder } from "@babojubot/process/test-cleanup";\nvoid [sharedVariables, launchTree, runCommand, lifelineHolder];\n`,
     ],
     [
       "apps/server/src/app.ts",
@@ -1369,6 +1361,16 @@ const spawnLaunchCases = [
  *   path: string[] }, use: (ref: string) => string, head?: string, local?: boolean, localSkipped?: string }>}
  */
 const productOriginCases = [
+  ...[
+    { global: "process", path: ["kill"] },
+    { module: "node:process", path: ["kill"] },
+  ].map((value) => ({
+    rule: "product/no-number-signal",
+    id: diagnostic("product/no-number-signal", "signal"),
+    place: "packages/db/src/client.test.ts",
+    value,
+    use: (r) => `try {\n  ${r}(42, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
+  })),
   {
     rule: "product/sync-command-timeout",
     id: diagnostic("product/sync-command-timeout", "missing"),

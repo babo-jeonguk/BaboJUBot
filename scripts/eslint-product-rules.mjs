@@ -631,41 +631,6 @@ const noCleanupChain = {
   },
 };
 
-const groupSignalers = new Set(["kill", "killUnlessGone", "processAlive"]);
-
-/** 알려진 한계: 음수 값을 변수에 담아 넘기는 호출은 따라가지 않으며 리뷰가 본다. */
-const noProcessGroupSignal = {
-  meta: {
-    /** @type {"problem"} */
-    type: "problem",
-    docs: {
-      description:
-        "allow signalling a process group (a negative pid) only in the product's process group stop",
-    },
-    schema: [],
-    messages: {
-      group:
-        "프로세스 그룹(음수 pid)에 직접 신호를 보냅니다. 그룹을 끄는 일은 감독 실행기(packages/process/supervisor)가 그룹을 쥔 채 생존 확인·SIGTERM·유예·SIGKILL·상한 있는 확인까지 합니다. 그룹이 살아 있는지 신호 0으로 보는 일도 제품은 하지 않습니다: 그룹 번호는 다시 주어질 수 있습니다. 프로그램은 launchTree(@babojubot/process)로 띄우고 그 stop()으로 끄세요. 트리 전체가 끝난 것을 확인하지 못하면 던지므로 그 실패를 결과로 다루세요.",
-    },
-  },
-  create(context) {
-    return {
-      CallExpression(node) {
-        const name =
-          calledMethod(node.callee) ??
-          (node.callee.type === "Identifier" ? node.callee.name : undefined);
-        const [target] = node.arguments;
-        if (
-          groupSignalers.has(name) &&
-          target?.type === "UnaryExpression" &&
-          target.operator === "-"
-        )
-          context.report({ node, messageId: "group" });
-      },
-    };
-  },
-};
-
 /** 번호나 이름으로 프로세스를 끄거나 찾는 명령(경로를 떼고 소문자로, `.exe` 없이). `ps`는 대상(`-p`)이 보이지 않으면 찾는 것이다. */
 const numberCommands = new Map([
   ["kill", "signal"],
@@ -709,7 +674,6 @@ export const processNonLaunchers = [
   "RequiredTestFailure",
   "CommandCheckFailure",
   "NotAProcessNumber",
-  "ProcessCheckFailure",
   "PsQueryFailure",
   "suiteRefusal",
   "vitestTeardownMs",
@@ -732,8 +696,6 @@ export const processNonLaunchers = [
   "removeFolder",
   "folderRemoval",
   "removeFolderWithin",
-  "processAlive",
-  "killUnlessGone",
   "lifelineHolder",
   "lifelineClosed",
   "endLifeline",
@@ -764,8 +726,6 @@ export const processNonLaunchers = [
   "OrganizationStreamFailure",
   "readOnEvent",
   "nextStartSecond",
-  "processGone",
-  "processesLeft",
   "pollFor",
   "boundedBy",
   "ownedUntil",
@@ -3553,7 +3513,6 @@ export default {
     "no-silent-exit-status": noSilentExitStatus,
     "no-undeclared-import": noUndeclaredImport,
     "no-cleanup-chain": noCleanupChain,
-    "no-process-group-signal": noProcessGroupSignal,
     "no-direct-launch": noDirectLaunch,
     "launch-boundary": launchBoundary,
     "bounded-command": boundedCommand,

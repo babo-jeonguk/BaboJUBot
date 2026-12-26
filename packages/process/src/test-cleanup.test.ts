@@ -1,13 +1,10 @@
-import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { spawn } from "node:child_process";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   awaitedLater,
   folderRemoval,
-  killUnlessGone,
   lifelineClosed,
-  processAlive,
   removeFolderWithin,
 } from "./test-cleanup.ts";
 import { acquireLifelines } from "./lifeline-support.ts";
@@ -21,8 +18,6 @@ declare module "./within-support.ts" {
   interface StageCodes {
     /** 시험이 띄운 프로그램이 끝나기를 기다리는 단계. */
     TEST_CLEANUP_PROGRAM_EXIT: Record<string, never>;
-    /** 신호를 보낸 프로그램이 끝나기를 기다리는 단계. */
-    TEST_CLEANUP_SIGNALLED_EXIT: Record<string, never>;
     /** 시한 안에 끝나지 않는 폴더 지우기를 기다리는 단계. */
     TEST_CLEANUP_REMOVE_FOLDER: Record<string, never>;
     /** 상한에서 보고한 폴더 지우기의 진짜 끝을 기다리는 단계. */
@@ -34,30 +29,6 @@ declare module "./within-support.ts" {
 
 /** 시험이 띄운 프로그램의 소유자. 띄우기 전에 등록하고, 시험이 끝나면 끄고 닫힐 때까지 기다린다. */
 const owner = testFolders({ tier: "process" });
-
-type Signal = string | number | undefined;
-type Sent = [number, Signal];
-// 이 모듈은 신호를 `node:process`의 `kill`로 보낸다: 그 모듈 경계에서 대역하고 전역 `process.kill`은 바꾸지 않는다.
-const signals = vi.hoisted(() => ({
-  /**
-   * 정확히 이 번호(`pid`, 그 시험이 띄운 프로그램)에 이 신호(`signal`)를 보내면 `cause`로 실패하고 그 `[번호, 신호]`를 `failedAt`에
-   * 남긴다.
-   */
-  fault: undefined as
-    { pid: number; signal: Signal; cause: Error; failedAt: Sent[] } | undefined,
-}));
-vi.mock("node:process", async (original) => {
-  const real = await original<typeof import("node:process")>();
-  const kill = ((pid: number, signal?: string | number) => {
-    const fault = signals.fault;
-    if (fault?.pid === pid && fault.signal === signal) {
-      fault.failedAt.push([pid, signal]);
-      throw fault.cause;
-    }
-    return real.kill(pid, signal);
-  }) as typeof real.kill;
-  return { ...real, kill };
-});
 
 // 한 단계가 실패해도 나머지 단계를 시도하고, 실패를 모아 알린다.
 describe("attemptAll", () => {
@@ -97,68 +68,6 @@ describe("attemptAll", () => {
   });
 });
 
-/** 시험이 끝날 때까지 도는 프로그램의 번호. */
-function running() {
-  const child = owner.ownChild(() =>
-    spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-      stdio: "ignore",
-    })
-  );
-  return child.pid!;
-}
-
-/** 그 시험의 프로그램(`pid`)에 보내는 신호 `signal`이 `code` 오류로 실패하게 한다. 시험이 끝나면 푼다. */
-function failKill(pid: number, signal: Signal, code: string) {
-  const fault = {
-    pid,
-    signal,
-    cause: Object.assign(new Error(`kill ${code}`), { code }),
-    failedAt: [] as Sent[],
-  };
-  owner.own(async () => {
-    signals.fault = undefined;
-  }, "restoring the signal failure");
-  signals.fault = fault;
-  return fault;
-}
-
-// 종료 확인은 "프로세스 없음"(ESRCH)만 끝난 것으로 본다. 권한·I/O 오류를 끝남으로 보면 남은 프로그램의 폴더를 지운다.
-describe("processAlive", () => {
-  it("answers true for a running process and false for a finished one", async () => {
-    expect(processAlive(process.pid)).toBe(true);
-    const child = owner.ownChild(() =>
-      spawn(process.execPath, ["-e", ""], { stdio: "ignore" })
-    );
-    const exited = owner.observe(child, "exit");
-    const [code] = await owner.wait(exited, "TEST_CLEANUP_PROGRAM_EXIT");
-    expect(code).toBe(0);
-    expect(processAlive(child.pid!)).toBe(false);
-  });
-
-  it.each(["EPERM", "EIO"])(
-    "fails with the pid and the cause when the lookup fails with %s",
-    (code) => {
-      const pid = running();
-      const fault = failKill(pid, 0, code);
-      let error: unknown;
-      try {
-        processAlive(pid);
-      } catch (thrown) {
-        error = thrown;
-      }
-      expect(error).toBeInstanceOf(Error);
-      expect(error).toEqual(
-        failureOf(ProcessCheckFailure, {
-          detail: { code: "ALIVE_UNKNOWN", pid },
-        })
-      );
-      expect((error as Error).cause).toBe(fault.cause);
-      // 실패는 그 시험의 프로그램에 보낸 신호 0 하나에서 났다.
-      expect(fault.failedAt).toEqual([[pid, 0]]);
-    }
-  );
-});
-
 // Node는 메시지 채널을 부모가 끊은 자식에 `close`를 내지 않는다: 정리는 끝남과 출력의 닫힘으로 그 끝을 확인한다.
 it("confirms the end of a program whose message channel the test closed", async () => {
   const rounds = testedRoundsOn(owner, realMonotonicClock, "quick");
@@ -184,50 +93,6 @@ it("confirms the end of a program whose message channel the test closed", async 
   ]);
   await rounds.finish("passed");
   expect(rounds.ended().failures).toEqual([]);
-});
-
-describe("killUnlessGone", () => {
-  it("signals a running process", async () => {
-    const running = owner.ownChild(() =>
-      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-        stdio: "ignore",
-      })
-    );
-    const exited = owner.observe(running, "exit");
-    expect(killUnlessGone(running.pid!)).toBe(true);
-    await owner.wait(exited, "TEST_CLEANUP_SIGNALLED_EXIT");
-  });
-
-  // 끝난 대상(ESRCH)은 넘어간다. 끝난 프로세스의 번호에 실제로 신호하면 그 번호를 받은 다른 프로그램에 갈 수 있어 "없음" 답을 주입해 본다.
-  it("passes over a finished process", () => {
-    const pid = running();
-    const fault = failKill(pid, "SIGKILL", "ESRCH");
-    expect(killUnlessGone(pid)).toBe(false);
-    // "없음" 답은 그 시험의 프로그램에 보낸 SIGKILL 하나에서 났다.
-    expect(fault.failedAt).toEqual([[pid, "SIGKILL"]]);
-  });
-
-  it.each(["EPERM", "EIO"])(
-    "fails with the pid, the signal and the cause when the signal fails with %s",
-    (code) => {
-      const pid = running();
-      const fault = failKill(pid, "SIGTERM", code);
-      let error: unknown;
-      try {
-        killUnlessGone(pid, "SIGTERM");
-      } catch (thrown) {
-        error = thrown;
-      }
-      expect(error).toEqual(
-        failureOf(ProcessCheckFailure, {
-          detail: { code: "SIGNAL_FAILED", pid, signal: "SIGTERM" },
-        })
-      );
-      expect((error as Error).cause).toBe(fault.cause);
-      // 실패는 그 시험의 프로그램에 보낸 SIGTERM 하나에서 났다.
-      expect(fault.failedAt).toEqual([[pid, "SIGTERM"]]);
-    }
-  );
 });
 
 // 본문의 `closed`는 소유자의 관찰이라 닫힌 소유자에서 쓸 수 없다. 정리는 정리 기한의 단계로 닫힘을 기다린다.

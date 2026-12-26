@@ -3,8 +3,6 @@
 
 // node:net·node:http는 형으로만 불러온다(runtime `connect-failure-support.ts` 머리의 대역 경로 제약).
 import type net from "node:net";
-// 신호는 `node:process`의 `kill`로 보낸다: 시험이 이 모듈 경계에서 대역하고 전역 `process.kill`을 바꾸지 않는다.
-import { kill } from "node:process";
 import { hasErrorCode } from "@babojubot/contracts";
 import type { TieredLifelineWatch } from "./lifeline-support.ts";
 import type { Acquiring } from "./acquire-types.ts";
@@ -16,11 +14,7 @@ import { listenAttempt } from "./listen-attempt.ts";
 import { runTree } from "./launch.ts";
 import { realWithin, type StageDeadline } from "./within-support.ts";
 import { folderRemoveTimeout } from "./stage-timeout.ts";
-import {
-  ProcessCheckFailure,
-  TestAcquireFailure,
-  TreeRunFailure,
-} from "./test-cleanup-failure.ts";
+import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
 import { treeRunEndMs, type TreeLaunch } from "./supervised.ts";
 import { reportAfter } from "./test-tiers.ts";
 
@@ -28,7 +22,6 @@ export { neverAborted } from "./resource-owner-support.ts";
 export type { Acquiring, Observation } from "./acquire-types.ts";
 export type { TieredOwner } from "./tiered-owner-support.ts";
 export type { StageDeadline } from "./within-support.ts";
-export { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 // 도구 스크립트의 기다림: 남이 끝을 소유한 약속은 상한까지만 보고(`observeWithin`), 소유한 일은 상한·멈춤 뒤 끝까지 기다린다(`boundedBy`·`pollFor`).
 // 모두 주입 시계로 재고, 제품 트리·명령의 끝 상한으로 기다림의 몫을 센다.
 export { boundedBy, ownedUntil, pollFor } from "./script-wait.ts";
@@ -84,42 +77,6 @@ export function removeFolderWithin(
   options: Parameters<typeof folderRemoval>[1] = {}
 ) {
   return folderRemoval(folder, options).reported;
-}
-
-const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
-
-/**
- * EPERM은 그 번호의 프로세스가 있다는 뜻이지만 시험이 띄운 것인지 알 수 없어(다른 사용자가 번호를 다시 씀) 원인과 함께 던진다.
- * Windows도 libuv `uv_kill`이 같은 코드를 낸다. 거두어지기 전의 좀비는 있는 것으로 답한다.
- */
-export function processAlive(pid: number) {
-  try {
-    kill(pid, 0);
-    return true;
-  } catch (error) {
-    if (errorCode(error) === "ESRCH") return false;
-    throw new ProcessCheckFailure(
-      { code: "ALIVE_UNKNOWN", pid },
-      { cause: error }
-    );
-  }
-}
-
-/** 프로세스 그룹은 음수 번호로 준다. Windows는 SIGKILL·SIGTERM·SIGINT를 강제 종료로 보내고 이미 끝난 대상은 ESRCH로 답한다(libuv `uv_kill`). */
-export function killUnlessGone(
-  pid: number,
-  signal: NodeJS.Signals = "SIGKILL"
-) {
-  try {
-    kill(pid, signal);
-    return true;
-  } catch (error) {
-    if (errorCode(error) === "ESRCH") return false;
-    throw new ProcessCheckFailure(
-      { code: "SIGNAL_FAILED", pid, signal },
-      { cause: error }
-    );
-  }
 }
 
 export function awaitedLater<P extends Promise<unknown>>(promise: P): P {
