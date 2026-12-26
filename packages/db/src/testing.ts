@@ -317,6 +317,8 @@ type ClusterMisuseCode =
   | "CLUSTER_NOT_OWNED"
   /** 도는 Postgres가 없어 정지할 것이 없다. */
   | "CLUSTER_NOT_RUNNING"
+  /** 잠금 파일이 아직 있어 postmaster가 끝났다고 볼 수 없다. */
+  | "CLUSTER_STILL_LOCKED"
   /** `pg_ctl stop`이 정지를 확인하지 못했다. */
   | "CLUSTER_NOT_STOPPED";
 
@@ -343,7 +345,12 @@ export type TestCluster = {
   stopNow: () => Promise<void>;
   /** 모두 끝난 것을 본 뒤 잠금 파일을 둔다. 적은 번호는 남의 것이라 그 뒤로 이 자리에는 정지를 보내지 않는다. */
   leaveLock: (lock: { pid: number; port: number }) => Promise<void>;
+  /** 정지로 지워진 잠금 파일을 스스로 죽은 postmaster가 남긴 것처럼 둔다. 띄운 프로그램은 남아 있을 수 있어 아무도 가질 수 없는 번호만 적는다. */
+  leaveDeadLock: (lock: { port: number }) => Promise<void>;
 };
+
+/** 어느 프로세스에도 주어지지 않는 번호(Linux의 상한 2^22, macOS의 상한 99999보다 크다). */
+const neverAPid = 2 ** 31 - 1;
 
 type ClusterPlace = { dataDir: string; lockReplaced: boolean };
 
@@ -391,6 +398,11 @@ async function stopLeftCluster(place: ClusterPlace, deadline: StageDeadline) {
 
 function clusterAt(place: ClusterPlace): TestCluster {
   const { dataDir } = place;
+  const lockFile = path.join(dataDir, "postmaster.pid");
+  const writeLock = (pid: number, port: number) => {
+    place.lockReplaced = true;
+    fs.writeFileSync(lockFile, `${pid}\n${dataDir}\n0\n${port}\n`);
+  };
   return {
     dataDir,
     look: () => awaitClusterEnd(dataDir, 0),
@@ -408,11 +420,12 @@ function clusterAt(place: ClusterPlace): TestCluster {
     },
     leaveLock: async ({ pid, port }) => {
       await requireClusterEnd(dataDir, 0);
-      place.lockReplaced = true;
-      fs.writeFileSync(
-        path.join(dataDir, "postmaster.pid"),
-        `${pid}\n${dataDir}\n0\n${port}\n`
-      );
+      writeLock(pid, port);
+    },
+    leaveDeadLock: async ({ port }) => {
+      if (entryState(lockFile) !== "absent")
+        throw new ClusterSceneFailure("CLUSTER_STILL_LOCKED", dataDir);
+      writeLock(neverAPid, port);
     },
   };
 }

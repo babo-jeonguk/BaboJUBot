@@ -155,6 +155,29 @@ it(
   }
 );
 
+it(
+  "leaves a dead postmaster's lock only once its own is gone, and sends no stop there while someone still holds the folder",
+  needs("fifo"),
+  async () => {
+    const rounds = testedRoundsOn(owner, realClock, "process");
+    const dataDir = path.join(await folder(), "data");
+    const cluster = ownCluster(rounds.owner, dataDir);
+    await quietCluster(dataDir);
+    await holding(dataDir);
+    await fixture(() => cluster.leaveDeadLock({ port: 1 }));
+    const again = owner.acquire(
+      () => cluster.leaveDeadLock({ port: 1 }),
+      "ends by itself",
+      "the refused lock"
+    );
+    expect(await owner.rejection(again, "CLUSTER_SCENE_FIXTURE")).toEqual(
+      failureOf(ClusterSceneFailure, { code: "CLUSTER_STILL_LOCKED", dataDir })
+    );
+    expect(await rounds.settle()).toEqual([unconfirmed(dataDir, "held")]);
+    expect(stops()).toEqual([]);
+  }
+);
+
 it("claims only a folder that has no cluster yet", async () => {
   const temp = await folder();
   const dataDir = path.join(temp, "babojubot-pg-there");

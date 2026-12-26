@@ -277,9 +277,7 @@ describe("embedded Postgres lifetime", () => {
     await status(cluster.stopNow);
     await status(cluster.ended);
     // 스스로 죽은 Postgres는 잠금 파일을 지우지 못한다.
-    await fixture(() =>
-      cluster.leaveLock({ pid: neverAPid, port: portOf(handle.url) })
-    );
+    await fixture(() => cluster.leaveDeadLock({ port: portOf(handle.url) }));
 
     await owner.end(handle);
     expect(await fixture(() => entryState(dataDir))).toBe("absent");
@@ -993,12 +991,7 @@ describe("a Postgres left by a killed process", () => {
       await status(cluster.stopNow);
       await owner.rejection(copying, "DATABASE_QUERY");
       // 스스로 죽은 postmaster는 잠금 파일을 지우지 못한다.
-      await fixture(() =>
-        fs.writeFileSync(
-          path.join(dataDir, "postmaster.pid"),
-          `${neverAPid}\n${dataDir}\n0\n${portOf(url)}\n`
-        )
-      );
+      await fixture(() => cluster.leaveDeadLock({ port: portOf(url) }));
       expect(await status(cluster.look)).toMatchObject({ why: "held" });
       looks.length = 0;
 
@@ -1339,9 +1332,6 @@ async function recordOwner(
     fs.writeFileSync(path.join(dir, "1"), JSON.stringify(record));
   });
 }
-
-/** 어느 프로세스에도 주어지지 않는 번호(Linux의 상한 2^22, macOS의 상한 99999보다 크다). */
-const neverAPid = 2 ** 31 - 1;
 
 const portOf = (url: string) => Number(new URL(url).port);
 
