@@ -12,8 +12,10 @@ import {
 } from "@babojubot/process";
 import { lifelineHolder, neverAborted } from "@babojubot/process/test-cleanup";
 import {
+  endsItselfBy,
   loggedDiagnostics,
   manualClock,
+  python3,
 } from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
 import {
@@ -258,24 +260,32 @@ it("keeps the end of the error output for the caller", async () => {
 describe("runProbe", () => {
   const probeArgTimeoutMs = 5_000;
   const shortProbeTimeoutMs = 100;
+  const python = python3();
   const probe = (
-    script: string,
+    program: string | readonly [string, ...string[]],
     timeout = probeArgTimeoutMs,
     signal = neverAborted,
     clock?: Clock
   ) =>
-    runProbe([process.execPath, "-e", script], [], {
-      env: { PATH: process.env.PATH },
-      cwd: process.cwd(),
-      signal,
-      timeout,
-      maxBuffer: 1024 * 1024,
-      clock,
-    });
-  const probeCall = (script: string, timeout = probeArgTimeoutMs) =>
+    runProbe(
+      typeof program === "string" ? [process.execPath, "-e", program] : program,
+      [],
+      {
+        env: { PATH: process.env.PATH },
+        cwd: process.cwd(),
+        signal,
+        timeout,
+        maxBuffer: 1024 * 1024,
+        clock,
+      }
+    );
+  const probeCall = (
+    program: Parameters<typeof probe>[0],
+    timeout = probeArgTimeoutMs
+  ) =>
     providers.ownCall(
       neverAborted,
-      (signal) => probe(script, timeout, signal),
+      (signal) => probe(program, timeout, signal),
       probeEndMs
     );
 
@@ -505,26 +515,20 @@ describe("runProbe", () => {
     expect(faked.ran).toEqual([[process.execPath, "-e", script]]);
   });
 
-  it(
-    "names the signal that ended a program",
-    needs("end-by-signal"),
-    async () => {
-      const error = await folders.rejection(
-        probeCall(
-          `process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);`
-        ),
-        "PROVIDER_EXECUTE"
-      );
-      expect(error).toEqual(
-        failureOf(ProbeFailure, {
-          detail: {
-            code: "SIGNALLED",
-            signal: "SIGTERM",
-          },
-        })
-      );
-    }
-  );
+  it("names the signal that ended a program", needs(python), async () => {
+    const error = await folders.rejection(
+      probeCall(endsItselfBy(python.value!, "SIGTERM")),
+      "PROVIDER_EXECUTE"
+    );
+    expect(error).toEqual(
+      failureOf(ProbeFailure, {
+        detail: {
+          code: "SIGNALLED",
+          signal: "SIGTERM",
+        },
+      })
+    );
+  });
 
   // Windows의 종료는 프로그램이 거부할 수 없어 이 상황을 만들 수 없다.
   it(

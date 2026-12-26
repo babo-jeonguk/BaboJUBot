@@ -95,6 +95,7 @@ jobs:
         env:
           BABOJUBOT_REQUIRE_CURL: "1"
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
+          BABOJUBOT_REQUIRE_PYTHON: "1"
         run: node scripts/run-node-tests.mjs check-rules,check-agents,check-scripts
       - name: Check test counts
         if: ${{ !cancelled() }}
@@ -237,7 +238,7 @@ jobs:
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       BABOJUBOT_REQUIRE_DOCKER: "1"
-      BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
+      BABOJUBOT_REQUIRE_PYTHON: "1"
       BABOJUBOT_REQUIRE_SYSTEMD_SCOPE: "1"
       BABOJUBOT_REQUIRE_NO_LINK_DIR: "1"
       BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
@@ -353,6 +354,7 @@ jobs:
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
           BABOJUBOT_REQUIRE_FILE_LINKS: "1"
           BABOJUBOT_REQUIRE_HARD_LINKS: "1"
+          BABOJUBOT_REQUIRE_PYTHON: "1"
         run: pnpm --filter @babojubot/server exec vitest run
       # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 115 s는 main run 51205130838·51205064481·51145003843
       # (114·113·115 s)의 최댓값이다.
@@ -485,7 +487,7 @@ jobs:
     timeout-minutes: 91
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
-      BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
+      BABOJUBOT_REQUIRE_PYTHON: "1"
       BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
       BABOJUBOT_REQUIRE_FILE_LINKS: "1"
       BABOJUBOT_REQUIRE_HARD_LINKS: "1"
@@ -537,7 +539,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 90
-    # pty와 권한 비트는 필요조건 표(test-needs)가 Windows에 없다고 적어 필수로 둘 수 없다. 이 계정은 관리자라 파일 링크를 만들 수 있다.
+    # Python과 권한 비트는 필요조건 표(test-needs)가 Windows에 없다고 적어 필수로 둘 수 없다. 이 계정은 관리자라 파일 링크를 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       BABOJUBOT_REQUIRE_FILE_LINKS: "1"

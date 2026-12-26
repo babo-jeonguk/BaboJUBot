@@ -31,7 +31,8 @@ import {
 } from "./acp-test-support.ts";
 import { actedEndImport, runtimeFakes } from "./fake-programs-support.ts";
 import { required, request, cursorCallLimits } from "./test-support.ts";
-import { providerOwnership } from "./test-folders.ts";
+import { acquireLifelines } from "@babojubot/process/lifelines";
+import { providerOwnership, type LaunchedLeader } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -1398,20 +1399,25 @@ describe("Cursor ACP model discovery", () => {
     it.each([
       {
         ending: "a failure code",
+        killed: false,
         end: (last: string) => `${last} await endActed(3);`,
         after: ["ending", "still running"],
         exitCode: 3,
       },
       {
-        ending: "its own kill",
-        end: (last: string) => `process.kill(process.pid, 'SIGKILL'); ${last}`,
+        // 끝을 적은 뒤에도 살아 있던 프로그램을 시험이 그 트리의 핸들로 끝낸다.
+        ending: "a kill",
+        killed: true,
+        end: (_last: string, hold: string) => hold,
         after: ["ending"],
-        // Windows에는 신호로 끝난 표시가 없고 종료 코드 1로 끝난다(Node `process.kill`).
+        // Windows에는 신호로 끝난 표시가 없고 종료 코드 1로 끝난다(감독 실행기의 `kill-leader`).
         exitCode: process.platform === "win32" ? 1 : undefined,
       },
     ])(
       "stands when the program ends with $ending after sending it",
-      async ({ end, after, exitCode }) => {
+      async ({ killed, end, after, exitCode }) => {
+        const lifelines = await acquireLifelines(folders);
+        const hold = lifelines.hold("ending");
         const root = await folders.within(
           folders.make("cursor-models-ending-"),
           "CURSOR_FOLDER"
@@ -1423,20 +1429,27 @@ describe("Cursor ACP model discovery", () => {
             `  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-ending', configOptions: ${probeOptions} } });`,
             `  else if (msg.method === 'cursor/list_available_models') out(${answer});`,
           ].join("\n"),
-          afterClose: `${markLine("ending")} ${end(markLine("still running"))}`,
+          afterClose: `${markLine("ending")} ${end(markLine("still running"), hold)}`,
         });
         const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-        const models = await folders.within(
-          listing(
-            createCursorProvider({
-              dataDir: root,
-              id: "cursor-ending",
-              command: fake.written(script),
-            })
-          ),
-          "CURSOR_LIST"
+        let tree: LaunchedLeader;
+        const listed = providers.treeScene(
+          { launched: (launched) => (tree = launched) },
+          () =>
+            listing(
+              createCursorProvider({
+                dataDir: root,
+                id: "cursor-ending",
+                command: fake.written(script),
+              })
+            )
         );
-        // 프로그램이 그 끝을 실제로 겪었다. 스스로를 끈 프로그램은 다음 줄에 닿지 못한다.
+        if (killed) {
+          await lifelines.connected("ending");
+          tree!.killLeader();
+        }
+        const models = await folders.within(listed, "CURSOR_LIST");
+        // 프로그램이 그 끝을 실제로 겪었다.
         const received = await readRecordedFrames(folders, logFile);
         expect(received.map((frame) => frame.method)).toEqual([
           "initialize",

@@ -2,24 +2,18 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { leaseVariable, processStartTicks } from "./lease.ts";
-import { exited, lineMatching, OutputLines } from "./process-test-support.ts";
+import { acquireLifelines } from "./lifeline-support.ts";
+import { lineMatching, OutputLines } from "./process-test-support.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { TreeStopFailure } from "./supervised.ts";
 import { cleanThroughSupervisor } from "./supervisor.ts";
-import {
-  commandFailure,
-  probeEnvironment,
-  reportedPid,
-} from "./test-support.ts";
+import { commandFailure, probeEnvironment } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { stageTierMs } from "./test-tiers.ts";
-import { processAlive } from "./test-cleanup.ts";
 import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
-    /** 숨은 환경의 프로그램이 준비 줄을 낼 때까지. */
-    LEASE_HIDDEN_READY: Record<string, never>;
     /** 실행기가 표식 정리를 답할 때까지. */
     LEASE_HIDDEN_CLEAN: Record<string, never>;
     /** 좀비를 낳은 프로그램이 첫 줄을 낼 때까지. */
@@ -34,24 +28,20 @@ const owner = testFolders({ tier: "process" });
 /** 어느 OS도 내주지 않는 큰 번호라, 기록된 실행기는 이미 없다. */
 const goneFrom = (start: string) => ({ pid: 2 ** 31 - 2, start });
 
-const hide =
-  'import ctypes, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); print("ready", flush=True); time.sleep(60)';
+/** 환경을 숨긴 뒤에 연결을 쥔다. 그래서 연결이 왔으면 이미 숨겼다. */
 async function hidden(lease: string, prefix: string[] = []) {
-  const [command, ...args] = [...prefix, "python3", "-c", hide];
+  const lifelines = await acquireLifelines(owner);
+  const program = `import ctypes; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)\n${lifelines.holdInPython("hidden")}`;
+  const [command, ...args] = [...prefix, "python3", "-c", program];
   const child = owner.ownChild(() =>
     spawn(command!, args, {
       detached: true,
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: "ignore",
       env: { ...process.env, [leaseVariable]: lease },
     })
   );
-  const lines = new OutputLines(child);
-  await owner.wait(
-    owner.observe(lines, "line", { until: lineMatching("ready") }),
-    "LEASE_HIDDEN_READY",
-    { unless: owner.observe(lines, "end") }
-  );
-  return child.pid!;
+  await lifelines.connected("hidden");
+  return { pid: child.pid!, answers: () => lifelines.answers("hidden") };
 }
 // 다른 cgroup에 띄울 수 있는가(systemd 사용자 관리자가 있는 Linux). 로컬에서 없으면 그 시험만 건너뛴다. Linux CI는
 // BABOJUBOT_REQUIRE_SYSTEMD_SCOPE=1로 필수로 정하며, 그때 띄울 수 없으면 원인과 함께 실패한다.
@@ -70,7 +60,7 @@ const scopes = probeEnvironment({
 describe("programs that hide their environment", needs("procfs"), () => {
   it("are unverified only when they started during the run", async () => {
     const lease = randomUUID();
-    const pid = await hidden(lease);
+    const { pid, answers } = await hidden(lease);
     const started = processStartTicks(pid)!;
     const refused = await owner.rejection(
       owner.acquire(
@@ -92,7 +82,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
         unchecked: expect.toSatisfy((count: number) => count >= 1),
       })
     );
-    expect(exited(pid)).toBe(false);
+    await answers();
     // 실행 시도보다 먼저 있던 프로그램은 그 자손일 수 없다.
     await owner.step("LEASE_HIDDEN_CLEAN", () =>
       cleanThroughSupervisor({
@@ -100,7 +90,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
         recorded: goneFrom(String(started + 1)),
       })
     );
-    expect(exited(pid)).toBe(false);
+    await answers();
   });
 
   // 실행 시도의 자손은 실행기의 cgroup을 물려받는다. 다른 cgroup(데스크톱 앱·systemd 서비스)의 프로그램은 우리 것이 아니다.
@@ -110,7 +100,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
     async () => {
       const lease = randomUUID();
       const since = String(processStartTicks(process.pid)!);
-      const pid = await hidden(lease, [
+      const { answers } = await hidden(lease, [
         "systemd-run",
         "--user",
         "--scope",
@@ -119,7 +109,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
       await owner.step("LEASE_HIDDEN_CLEAN", () =>
         cleanThroughSupervisor({ lease, recorded: goneFrom(since) })
       );
-      expect(exited(pid)).toBe(false);
+      await answers();
     }
   );
 
@@ -131,25 +121,18 @@ describe("programs that hide their environment", needs("procfs"), () => {
         "python3",
         [
           "-c",
-          "import os, time\npid = os.fork()\nif pid == 0: os._exit(0)\nos.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)\nprint(pid, flush=True)\ntime.sleep(60)",
+          'import os, time\npid = os.fork()\nif pid == 0: os._exit(0)\nos.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)\nprint("ready", flush=True)\ntime.sleep(60)',
         ],
         { detached: true, stdio: ["ignore", "pipe", "ignore"] }
       )
     );
     const lines = new OutputLines(parent);
-    // 첫 줄을 기다린다. 출력이 그 전에 끝나면 그 끝으로 바로 실패한다.
-    const [line] = await owner.wait(
-      owner.observe(lines, "line", { until: lineMatching(/(?:)/) }),
+    // 부모는 자식이 끝난 것을 거두지 않고 본 뒤에 알린다.
+    await owner.wait(
+      owner.observe(lines, "line", { until: lineMatching("ready") }),
       "LEASE_HIDDEN_FIRST_LINE",
       { unless: owner.observe(lines, "end") }
     );
-    const zombie = reportedPid(
-      line,
-      "the pid Python reported for its forked child"
-    );
-    // 부모는 자식이 끝난 것을 거두지 않고 본 뒤에 번호를 알린다.
-    expect(processAlive(zombie)).toBe(true);
-    expect(exited(zombie)).toBe(true);
     await owner.step("LEASE_HIDDEN_CLEAN", () =>
       cleanThroughSupervisor({
         lease: randomUUID(),

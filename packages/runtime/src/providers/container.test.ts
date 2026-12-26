@@ -85,10 +85,12 @@ import {
   ownedTreeRun,
 } from "@babojubot/process/test-cleanup";
 import {
+  endsItselfBy,
   entryState,
   insideFolder,
   manualClock,
   probeEnvironment,
+  python3,
   realPlace,
   stageTierMs,
   loggedDiagnostics,
@@ -361,6 +363,7 @@ const relayHub = sharedRelayHub(folders);
 const relayHubWithoutToolsEnd = sharedRelayHubWithoutToolsEnd(folders);
 const fixturePoints = sharedFixturePoints(folders);
 const providers = providerOwnership(folders);
+const python = python3();
 let leftCount = 0;
 function leftChild(lifelines: TieredLifelineWatch) {
   const name = `left-child-${++leftCount}`;
@@ -3862,16 +3865,12 @@ describe("docker failures during container cleanup", () => {
 
   it(
     "keeps the signal that ended a docker command, and fails leftover cleanup with it",
-    needs("end-by-signal"),
+    needs(python),
     async () => {
       const failing = failingSettings();
       const signalled = {
         ...failing,
-        docker: [
-          process.execPath,
-          "-e",
-          `process.kill(process.pid, "SIGTERM");`,
-        ] as const,
+        docker: endsItselfBy(python.value!, "SIGTERM"),
       };
       expect(
         await folders.within(

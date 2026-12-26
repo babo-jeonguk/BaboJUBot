@@ -279,17 +279,17 @@ test("runs the macOS and Windows suites on their own systems", () => {
     formulaLimitsDropped("test-windows", windows),
     formulaLimitsDropped("test-macos", workflow.jobs["test-macos"].steps)
   );
-  // pty와 권한 비트는 Windows에 없어 필수로 두면 시험 파일이 실패한다. 그 밖의 필수는 같다.
+  // Python과 권한 비트는 Windows에 없어 필수로 두면 시험 파일이 실패한다. 그 밖의 필수는 같다.
   assert.deepEqual(
     {
       ...workflow.jobs["test-windows"].env,
-      BABOJUBOT_REQUIRE_PYTHON_PTY: "1",
+      BABOJUBOT_REQUIRE_PYTHON: "1",
       BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1",
     },
     workflow.jobs["test-macos"].env
   );
   for (const required of [
-    "BABOJUBOT_REQUIRE_PYTHON_PTY",
+    "BABOJUBOT_REQUIRE_PYTHON",
     "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
   ])
     assert.equal(workflow.jobs["test-windows"].env[required], undefined);
@@ -2484,6 +2484,7 @@ const checkStepKeys = new Set([
 const checkTestEnv = {
   BABOJUBOT_REQUIRE_CURL: "1",
   BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1",
+  BABOJUBOT_REQUIRE_PYTHON: "1",
 };
 const stepLabel = (each) => each.name ?? each.run ?? each.uses;
 

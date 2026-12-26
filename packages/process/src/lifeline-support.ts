@@ -29,6 +29,8 @@ sys.exit(1)
 type LifelineDetail =
   /** 물은 프로그램이 답하기 전에 끝났다. */
   | { code: "PEER_ENDED"; name: string }
+  /** 이미 끝났어야 할 프로그램이 답했다. */
+  | { code: "STILL_RUNNING"; name: string }
   /** 상대보다 이 시험이 먼저 연결을 끊었다. 그 프로그램이 끝났는지는 모른다. */
   | { code: "CUT_BY_TEST"; name: string }
   | { code: "CONNECTION_FAILED"; name?: string }
@@ -41,6 +43,8 @@ function lifelineMessage(detail: LifelineDetail) {
   switch (detail.code) {
     case "PEER_ENDED":
       return `${who} ended before it answered`;
+    case "STILL_RUNNING":
+      return `${who} answered, though it should have ended by then`;
     case "CUT_BY_TEST":
       return `the test cut the lifeline of ${who} first, so its end is unknown`;
     case "CONNECTION_FAILED":
@@ -211,6 +215,7 @@ function watchLifelines(server: net.Server) {
       if (!line.over) line.say(`ping ${line.asked}`);
       return line.asked;
     },
+    answered: (name: string, ask: number) => lines.get(name)!.answered.has(ask),
     requireAnswer: (name: string, ask: number) => {
       if (lines.get(name)!.answered.has(ask)) return;
       requireEnd(name);
@@ -235,6 +240,8 @@ export type TieredLifelineWatch = {
   connected: (name: string) => Promise<void>;
   /** 지금 묻고 그 답을 받는다: 부른 뒤에도 그 프로그램이 살아 있었다. */
   answers: (name: string) => Promise<void>;
+  /** 부를 때 이미 끝나 있었다: 지금 물으면 답하지 못한다. 정리가 끝을 확인하고서 돌아왔는지 볼 때 쓴다. */
+  alreadyEnded: (name: string) => Promise<void>;
   /** 그 프로그램이 끝나기를 기다린다. 연결이 온 적이 없으면 그것부터 기다리고, 끝을 알 수 없게 되면 거절한다. */
   closed: (name: string) => Promise<void>;
 };
@@ -277,6 +284,16 @@ export async function acquireLifelines(
   };
   const connected = (name: string) =>
     awaited((fire) => watch.whenConnected(name, fire), "LIFELINE_CONNECT");
+  /** 묻고, 답이 오거나 연결이 끝날 때까지 기다린다. */
+  const askNow = async (name: string) => {
+    await connected(name);
+    const ask = watch.ask(name);
+    await awaited(
+      (fire) => watch.whenAnswered(name, ask, fire),
+      "LIFELINE_ANSWER"
+    );
+    return ask;
+  };
   return registerArrivals(
     {
       hold: (name: string, then = "") => {
@@ -294,13 +311,12 @@ export async function acquireLifelines(
       arrivedAs: watch.arrivedAs,
       connected,
       answers: async (name: string) => {
-        await connected(name);
-        const ask = watch.ask(name);
-        await awaited(
-          (fire) => watch.whenAnswered(name, ask, fire),
-          "LIFELINE_ANSWER"
-        );
-        watch.requireAnswer(name, ask);
+        watch.requireAnswer(name, await askNow(name));
+      },
+      alreadyEnded: async (name: string) => {
+        if (watch.answered(name, await askNow(name)))
+          throw new LifelineFailure({ code: "STILL_RUNNING", name });
+        watch.requireEnd(name);
       },
       closed: async (name: string) => {
         await awaited((fire) => watch.whenOver(name, fire), "LIFELINE_CLOSE");

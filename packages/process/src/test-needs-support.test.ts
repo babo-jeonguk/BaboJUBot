@@ -138,6 +138,16 @@ function present(seen: string, known: Omit<Witness, "seen">): boolean {
   throw new BehaviourUnclear(seen, known);
 }
 
+const ownGroup = `
+const asked = require("node:child_process").spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" });
+if (asked.error && asked.error.code !== "ENOENT") throw asked.error;
+console.log(
+  asked.error ? ${JSON.stringify(noCommand)}
+  : asked.status !== 0 ? "ps cannot tell"
+  : Number(asked.stdout) === process.pid ? "leads its own group"
+  : "is in another group"
+);`;
+
 const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
   "file-path-socket": {
     has: "socket",
@@ -221,26 +231,24 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
       return String(signal ?? `exit ${code}`);
     },
   },
-  // Windows에서 자기를 끝낸 프로그램은 신호 없이 1로 끝난 것으로 보인다. 다른 실패로 1이 되면 오류 출력이 있다.
-  "end-by-signal": {
-    has: "SIGTERM",
-    lacks: ["exit 1"],
-    seen: () =>
-      node(
-        `process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);`
-      ),
-  },
+  // 자기 세션으로 띄운 프로그램이 자기 그룹의 대표인가를 그 프로그램이 스스로 읽는다. Windows에 깐 Git의 ps는 이 물음을 모른다.
   "process-groups": {
-    has: "done",
-    lacks: ["ESRCH"],
+    has: "leads its own group",
+    lacks: [noCommand, "ps cannot tell"],
     seen: async () => {
       const child = owner.ownChild(() =>
-        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        spawn(process.execPath, ["-e", ownGroup], {
           detached: true,
-          stdio: "ignore",
+          stdio: ["ignore", "pipe", "ignore"],
         })
       );
-      return answer(async () => process.kill(-child.pid!, 0), "ESRCH");
+      const lines = new OutputLines(child);
+      const [line] = await owner.wait(
+        owner.observe(lines, "line", { until: lineMatching(/./) }),
+        "NEED_CHILD_READY",
+        { unless: owner.observe(lines, "end") }
+      );
+      return line;
     },
   },
   "process-listing-commands": {

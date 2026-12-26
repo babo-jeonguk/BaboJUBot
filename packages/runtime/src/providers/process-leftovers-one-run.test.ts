@@ -12,17 +12,20 @@ vi.mock("@babojubot/process", async (original) =>
 const folders = testFolders({ tier: "process" });
 const leftovers = leftoverRuns(folders);
 
-const endings: [
-  string,
-  string,
-  { code: number | null; signal: string | null },
-][] = [
-  [
-    "is killed outright",
-    `process.kill(process.pid, "SIGKILL")`,
-    { code: null, signal: "SIGKILL" },
-  ],
-  ["exits on its own", `process.exit(0)`, { code: 0, signal: null }],
+/** `then`은 둘을 남긴 대표가 이어 할 일이다. `killed`면 시험이 그 뒤 대표만 강제로 끝낸다. */
+const endings = [
+  {
+    how: "is killed outright",
+    then: "",
+    killed: true,
+    exit: { code: null, signal: "SIGKILL" },
+  },
+  {
+    how: "exits on its own",
+    then: "process.exit(0)",
+    killed: false,
+    exit: { code: 0, signal: null },
+  },
 ];
 
 // Windows에는 새 세션(setsid)으로 나가는 명령이 없다. 그곳의 남은 프로그램은 감독 실행기의 묶음으로 띄운 실행 시도 시험(process-windows.test.ts)이 본다.
@@ -34,18 +37,23 @@ describe(
       "are stopped by the time the run is done",
       needs("ending-found-programs"),
       () => {
-        it.each(endings)("when the program %s", async (_how, then, exit) => {
-          const { run, left, names, lifelines } = await leftovers.start(then);
-          await left;
-          expect(await leftovers.finished(run)).toEqual({
-            ...exit,
-            broken: false,
-            ended: true,
-            causes: [],
-            stderr: "",
-          });
-          await leftovers.stopped(lifelines, names.child, names.grandchild);
-        });
+        it.each(endings)(
+          "when the program $how",
+          async ({ then, killed, exit }) => {
+            const { run, left, names, lifelines, killLeader } =
+              await leftovers.start(then);
+            await left;
+            if (killed) killLeader();
+            expect(await leftovers.finished(run)).toEqual({
+              ...exit,
+              broken: false,
+              ended: true,
+              causes: [],
+              stderr: "",
+            });
+            await leftovers.stopped(lifelines, names.child, names.grandchild);
+          }
+        );
 
         it("when the run is cancelled", async () => {
           const { run, left, names, lifelines } = await leftovers.start("");
@@ -81,15 +89,19 @@ describe(
           stderr: "",
         };
 
-        it.each(endings)("when the program %s", async (_how, then, exit) => {
-          const { run, left, names, pids, lifelines } =
-            await leftovers.startLeaving(then);
-          await left;
-          expect(await leftovers.finished(run)).toEqual({ ...exit, ...told });
-          expectTold(pids);
-          await lifelines.answers(names.child);
-          await lifelines.answers(names.grandchild);
-        });
+        it.each(endings)(
+          "when the program $how",
+          async ({ then, killed, exit }) => {
+            const { run, left, names, pids, lifelines, killLeader } =
+              await leftovers.startLeaving(then);
+            await left;
+            if (killed) killLeader();
+            expect(await leftovers.finished(run)).toEqual({ ...exit, ...told });
+            expectTold(pids);
+            await lifelines.answers(names.child);
+            await lifelines.answers(names.grandchild);
+          }
+        );
 
         it("when the run is cancelled", async () => {
           const { run, left, names, pids, lifelines } =

@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { stageTierMs } from "./test-tiers.ts";
 import {
   combinedFailure,
   hasErrorCode,
@@ -285,6 +286,35 @@ export const fileLinks = ({ say }: { say?: (line: string) => void } = {}) =>
       return { value: true as const };
     },
   });
+
+/** 이 컴퓨터의 Python 3 실행 파일 이름. */
+export const python3 = () =>
+  probeEnvironment({
+    need: "python",
+    probe: () => {
+      const failures: string[] = [];
+      for (const name of ["python3", "python"]) {
+        const missing = commandFailure(
+          name,
+          ["-c", "import pty, signal; signal.raise_signal"],
+          stageTierMs.step
+        );
+        if (missing === undefined) return { value: name };
+        failures.push(missing);
+      }
+      return { missing: failures.join(" / ") };
+    },
+  });
+
+/** 자기를 그 신호로 끝내는 명령. 번호를 쓰지 않으므로 다른 프로그램에 닿지 않는다. 띄운 쪽이 핸들을 쥐지 못하는 실행에만 쓴다. */
+export const endsItselfBy = (
+  python: string,
+  signal: NodeJS.Signals
+): [string, ...string[]] => [
+  python,
+  "-c",
+  `import signal; signal.raise_signal(signal.${signal})`,
+];
 
 type RequiredTestDetail =
   | { code: "BAD_SETTING"; variable: string; value: string }

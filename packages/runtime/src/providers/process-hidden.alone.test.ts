@@ -17,7 +17,7 @@ import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { cleanupList } from "./cleanup-list.ts";
 import { probeEndMs, probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
 import { startProcess } from "./start-process.ts";
-import { providerOwnership } from "./test-folders.ts";
+import { providerOwnership, type LaunchedLeader } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -60,28 +60,32 @@ describe("programs that hide their environment", needs("procfs"), () => {
       (deadline) => endLifeline(lifelines, "hidden", deadline),
       "the hidden program the run left"
     );
-    const run = providers.ownRun(
+    let leader!: LaunchedLeader;
+    const run = providers.treeScene(
+      { launched: (tree) => (leader = tree) },
       () =>
-        startProcess({
-          command: [
-            process.execPath,
-            "-e",
-            `
+        providers.ownRun(
+          () =>
+            startProcess({
+              command: [
+                process.execPath,
+                "-e",
+                `
 require("node:child_process").spawn("python3", ["-c", ${JSON.stringify(hidden)}], { detached: true, stdio: "ignore" });
-process.stdin.once("data", () => process.kill(process.pid, "SIGKILL"));
 setInterval(() => {}, 1000);
 `,
-          ],
-          args: [],
-          cwd: process.cwd(),
-          env: { PATH: process.env.PATH },
-          record: { home: stateDir, folders: [] },
-          onFrame: async () => {},
-        }),
-      runEndMs
+              ],
+              args: [],
+              cwd: process.cwd(),
+              env: { PATH: process.env.PATH },
+              record: { home: stateDir, folders: [] },
+              onFrame: async () => {},
+            }),
+          runEndMs
+        )
     );
     await lifelines.connected("hidden");
-    run.write({ go: true });
+    leader.killLeader();
     const exit = await folders.wait(
       folders.observe(run.done, "the run did not finish"),
       "PROCESS_HIDDEN_RUN_DONE"
@@ -99,7 +103,7 @@ setInterval(() => {}, 1000);
         readdir(path.join(stateDir, "processes"))
       )
     ).toEqual([]);
-    await lifelines.closed("hidden");
+    await lifelines.alreadyEnded("hidden");
   });
 
   // 실행 시도 중 서버와 같은 cgroup에 생겼지만 실행 시도의 트리 밖인 프로그램은 표식 정리만 본다.

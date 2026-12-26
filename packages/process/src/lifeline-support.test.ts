@@ -344,6 +344,24 @@ test("carries any other connection error to the one waiting for the end", async 
 });
 
 // 공용 holder는 연결을 돌려주지 않고, 시험 쪽이 끊으면 스스로 끝난다.
+test("tells a program that had ended when asked from one that ends only later", async () => {
+  const { lifelines, owner: resources } = await watchedRound();
+  const program = resources.ownChild(() =>
+    spawn(process.execPath, ["-e", lifelines.hold("program")], {
+      stdio: "ignore",
+    })
+  );
+  await expect(lifelines.alreadyEnded("program")).rejects.toEqual(
+    failureOf(LifelineFailure, {
+      detail: { code: "STILL_RUNNING", name: "program" },
+    })
+  );
+  const exit = resources.observe(program, "exit");
+  program.kill("SIGKILL");
+  await resources.wait(exit, "LIFELINE_PROGRAM_EXIT");
+  await lifelines.alreadyEnded("program");
+});
+
 test("gives the program nothing to close, answers for it, and ends it when the test lets go", async () => {
   const round = await watchedRound();
   const program = owner.ownChild(() =>

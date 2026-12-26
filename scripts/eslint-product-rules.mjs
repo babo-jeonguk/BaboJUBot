@@ -771,6 +771,8 @@ export const processNonLaunchers = [
   "unwritableByMode",
   "fileLinks",
   "probeEnvironment",
+  "python3",
+  "endsItselfBy",
   "needs",
   "noteCase",
   "endCase",

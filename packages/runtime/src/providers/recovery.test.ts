@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -56,12 +56,8 @@ declare module "@babojubot/process/test-support" {
     RECOVERY_LIST: Record<string, never>;
     /** 끝난 번호를 얻으려 띄운 프로그램이 닫히기까지. */
     RECOVERY_PID_EXIT: Record<string, never>;
-    /** 기록된 자식 프로세스가 띄워지기까지. */
-    RECOVERY_CHILD_SPAWN: Record<string, never>;
     /** 대표 프로그램이 끝나기까지. */
     RECOVERY_LEADER_END: Record<string, never>;
-    /** 표식이 있는 프로그램이 준비 줄을 알리기까지. */
-    RECOVERY_MARKED_READY: Record<string, never>;
     /** 표식이 있는 프로그램이 끝나기까지. */
     RECOVERY_MARKED_END: Record<string, never>;
     /** 실행을 기록한 서버의 프로그램이 준비 줄을 알리기까지. */
@@ -215,10 +211,6 @@ const makeDir = (directory: string) =>
   folders.step("RECOVERY_IO", () => mkdir(directory, { recursive: true }));
 const writeJson = (file: string, record: Record<string, unknown>) =>
   write(file, JSON.stringify(record));
-async function spawned(child: ChildProcess) {
-  await folders.wait(folders.observe(child, "spawn"), "RECOVERY_CHILD_SPAWN");
-  return child;
-}
 const anotherBoot = "00000000-0000-4000-8000-000000000000";
 const quietWarnings = () =>
   ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
@@ -260,21 +252,24 @@ it(
   }
 );
 
-/** Node가 끝을 보기 전에는 거두어지지 않아 그 번호는 아직 그 자식이다. 거두어지기 전의 좀비도 끝난 것으로 본다. */
-const gone = (child: ChildProcess) =>
-  child.exitCode !== null || child.signalCode !== null || exited(child.pid!);
+/** 기록이 가리키지만 복구가 건드리지 않을 새 세션의 프로그램. */
+async function bystander() {
+  const lifelines = await acquireLifelines(folders);
+  const program = lifelines.hold("bystander");
+  const child = folders.ownChild(() =>
+    spawn(process.execPath, ["-e", program], {
+      detached: true,
+      stdio: "ignore",
+    })
+  );
+  await lifelines.connected("bystander");
+  return { pid: child.pid!, answers: () => lifelines.answers("bystander") };
+}
 
 // 시작 시각은 언제 물어도 같으므로 비교에 여유를 두지 않는다.
 it("leaves a process whose start differs from the recorded one", async () => {
   const { root, directory } = await records();
-  const child = await spawned(
-    folders.ownChild(() =>
-      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-        detached: true,
-        stdio: "ignore",
-      })
-    )
-  );
+  const child = await bystander();
 
   await writeJson(
     path.join(directory, `${child.pid}.json`),
@@ -287,7 +282,7 @@ it("leaves a process whose start differs from the recorded one", async () => {
     }
   );
   await recover(root);
-  expect(gone(child)).toBe(false);
+  await child.answers();
   expect(await list(directory)).toEqual([]);
 });
 
@@ -318,14 +313,7 @@ it(
 async function keepsRecordsWith(fields: Record<string, unknown>) {
   const warned = quietWarnings();
   const { root, directory } = await records();
-  const child = await spawned(
-    folders.ownChild(() =>
-      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-        detached: true,
-        stdio: "ignore",
-      })
-    )
-  );
+  const child = await bystander();
   const files = [`${child.pid}.json`, `${await finishedPid()}.json`].sort();
   for (const file of files)
     await writeJson(path.join(directory, file), {
@@ -335,7 +323,7 @@ async function keepsRecordsWith(fields: Record<string, unknown>) {
     });
   await recover(root);
   expect(lease.requests).toEqual([]);
-  expect(gone(child)).toBe(false);
+  await child.answers();
   expect((await list(directory)).sort()).toEqual(files);
   expect(loggedDiagnostics(warned.mock.calls)).toEqual(
     files.map((file) => kept(file, "RECORD_WITHOUT_IDENTITY"))
@@ -489,14 +477,7 @@ describe(
 it("does not act on a record that does not match its name", async () => {
   const warned = quietWarnings();
   const { root, directory } = await records();
-  const child = await spawned(
-    folders.ownChild(() =>
-      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-        detached: true,
-        stdio: "ignore",
-      })
-    )
-  );
+  const child = await bystander();
 
   await writeJson(path.join(directory, "123.json"), {
     pid: child.pid,
@@ -506,7 +487,7 @@ it("does not act on a record that does not match its name", async () => {
   });
   await recover(root);
   expect(lease.requests).toEqual([]);
-  expect(gone(child)).toBe(false);
+  await child.answers();
   expect(await list(directory)).toEqual(["123.json"]);
   expect(loggedDiagnostics(warned.mock.calls)).toEqual([
     kept("123.json", "RECORD_UNREADABLE"),
@@ -528,27 +509,22 @@ it("recovers every connection folder, including named ones", async () => {
 
 // 서버가 강제로 끝난 뒤 에이전트까지 죽으면 대표와 그룹은 사라지고 새 세션의 명령만 남는다.
 /** 표식은 exec 뒤에 보이므로 준비 줄을 낸 뒤에 돌려준다. */
-const marked = async (
-  value: string,
-  script = "setInterval(() => {}, 1000)"
-) => {
+const marked = async (value: string, script?: string) => {
+  const lifelines = await acquireLifelines(folders);
+  const held = lifelines.hold("marked", script);
   const child = folders.ownChild(() =>
-    spawn(process.execPath, ["-e", `console.log("ready"); ${script}`], {
+    spawn(process.execPath, ["-e", held], {
       detached: true,
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: "ignore",
       env: { PATH: process.env.PATH, [leaseVariable]: value },
     })
   );
-  const outLines = new OutputLines(child);
   const ended = folders.observe(child, "close");
-  await folders.wait(
-    folders.observe(outLines, "line", { until: lineMatching("ready") }),
-    "RECOVERY_MARKED_READY"
-  );
+  await lifelines.connected("marked");
   return {
     child,
-    closed: async () =>
-      (await folders.wait(ended, "RECOVERY_MARKED_END"))[0] as number | null,
+    answers: () => lifelines.answers("marked"),
+    closed: () => folders.wait(ended, "RECOVERY_MARKED_END"),
   };
 };
 async function recordFor(directory: string, pid: number, value: string) {
@@ -576,7 +552,7 @@ describe(
         await recordFor(directory, finished, value);
         await recover(root);
         await leftover.closed();
-        expect(gone(ignored.child)).toBe(false);
+        await ignored.answers();
         expect(await list(directory)).toEqual([]);
       }
     );
@@ -614,7 +590,7 @@ describe(
         const finished = await finishedPid();
         await recordFor(directory, finished, value);
         await recover(root);
-        expect(gone(leftover.child)).toBe(false);
+        await leftover.answers();
         expect(await list(directory)).toEqual([`${value}.json`]);
         expect(programsNotice(leftover.child.pid!)).toMatchObject({ total: 1 });
         expect(loggedDiagnostics(warned.mock.calls)).toEqual([
@@ -880,7 +856,7 @@ describe("what recovery could not settle", () => {
     await recheck();
     expect(recordNotices(root)).toEqual([]);
     expect(lease.requests).toEqual([]);
-    expect(gone(running.child)).toBe(false);
+    await running.answers();
     for (const folder of [directory, other])
       expect(await list(folder)).toEqual([`${value}.json`]);
   });

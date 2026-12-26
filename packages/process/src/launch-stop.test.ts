@@ -608,7 +608,7 @@ describe(
       expect(failure).toEqual(
         failureOf(OutputOpenAfterEnd, { ms: endLimitMs })
       );
-      await lifelines.closed(leaderName);
+      await lifelines.alreadyEnded(leaderName);
       await lifelines.answers(outside.name);
       expect(fault.replaced).toEqual([command]);
     });
