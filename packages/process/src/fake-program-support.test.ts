@@ -1,0 +1,237 @@
+import { spawn } from "node:child_process";
+import { readdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { combinedParts } from "@babojubot/contracts";
+import { expect, test } from "vitest";
+import { realClock } from "./clock.ts";
+import { failureOf } from "./failure-of-support.ts";
+import { FakeProgramBroken, fakePrograms } from "./fake-program-support.ts";
+import { testFolders } from "./test-folders.ts";
+import { lineMatching, OutputLines } from "./test-support.ts";
+import { needs } from "./vitest-needs-support.ts";
+import { testedRoundsOn } from "./tiered-owner-support.ts";
+
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 가짜 프로그램을 적을 폴더가 만들어지기까지. */
+    FAKE_PROGRAM_FOLDER: Record<string, never>;
+    /** 띄운 가짜 프로그램이 끝나고 출력이 닫히기까지. */
+    FAKE_PROGRAM_END: Record<string, never>;
+    /** 가짜 프로그램이 신호를 받을 준비를 알리기까지. */
+    FAKE_PROGRAM_READY: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "process" });
+
+const fakeEnd = JSON.stringify(
+  new URL("../test-fixtures/fake-end.ts", import.meta.url).href
+);
+
+type Launched = {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  failures: unknown[];
+};
+
+/** 소스 하나를 가짜 프로그램으로 띄워 끝까지 본 뒤 그 회차를 닫는다. `signal`이면 준비 줄 뒤에 그 신호를 보낸다. */
+async function launched(
+  source: string,
+  {
+    signal,
+    stdout = "pipe",
+  }: { signal?: NodeJS.Signals; stdout?: "pipe" | "closed" } = {}
+): Promise<Launched> {
+  const folder = await owner.within(
+    owner.make("babojubot-fake-program-"),
+    "FAKE_PROGRAM_FOLDER"
+  );
+  const file = path.join(folder, "fake.mjs");
+  writeFileSync(file, source);
+  const rounds = testedRoundsOn(owner, realClock, "process");
+  const [command, ...args] = fakePrograms(rounds.owner)(file);
+  const child = owner.ownChild(() =>
+    spawn(command, [...args, "given"], { stdio: ["ignore", "pipe", "pipe"] })
+  );
+  const closed = owner.observe(child, "close");
+  child.stderr.resume();
+  if (stdout === "closed") child.stdout.destroy();
+  else if (signal === undefined) child.stdout.resume();
+  else {
+    const ready = owner.observe(new OutputLines(child), "line", {
+      until: lineMatching("ready"),
+    });
+    await owner.wait(ready, "FAKE_PROGRAM_READY");
+    child.kill(signal);
+  }
+  await owner.wait(closed, "FAKE_PROGRAM_END");
+  const failures = await rounds.settle();
+  return {
+    code: child.exitCode,
+    signal: child.signalCode,
+    failures: failures.flatMap(combinedParts),
+  };
+}
+
+const broken = (code: number, origin?: string) =>
+  failureOf(FakeProgramBroken, {
+    code: "FAKE_PROGRAM_BROKEN",
+    detail: {
+      code: "FAKE_PROGRAM_BROKEN",
+      program: "fake.mjs",
+      args: ["given"],
+      exitCode: code,
+      ...(origin === undefined ? {} : { origin }),
+    },
+  });
+
+const breakages: Record<
+  string,
+  { source: string; code: number; origin?: string; cause?: object }
+> = {
+  "throws while it loads": {
+    source: `throw Object.assign(new RangeError("x"), { code: "E_X" });`,
+    code: 1,
+    origin: "unhandledRejection",
+    cause: { name: "RangeError", message: "x", code: "E_X" },
+  },
+  "throws a value that is not an error": {
+    source: `throw "just text";`,
+    code: 1,
+    origin: "unhandledRejection",
+    cause: { name: "Error", message: "just text" },
+  },
+  "cannot be parsed": {
+    source: `const = 1`,
+    code: 1,
+    origin: "unhandledRejection",
+    cause: { name: "SyntaxError" },
+  },
+  "imports a missing module": {
+    source: `import "./missing.mjs";`,
+    code: 1,
+    origin: "unhandledRejection",
+    cause: { code: "ERR_MODULE_NOT_FOUND" },
+  },
+  "leaves a rejection unhandled": {
+    source: `Promise.reject(new TypeError("r"));`,
+    code: 1,
+    origin: "unhandledRejection",
+    cause: { name: "TypeError", message: "r" },
+  },
+  "never finishes a top-level await": {
+    source: `await new Promise(() => {});`,
+    code: 13,
+  },
+  "ends with a code it did not act": {
+    source: `process.exit(3);`,
+    code: 3,
+  },
+  "breaks through its own entry": {
+    source: `import { breakFake } from ${fakeEnd};\nsetInterval(() => {}, 1000);\nbreakFake(new TypeError("b"));`,
+    code: 1,
+    origin: "uncaughtException",
+    cause: { name: "TypeError", message: "b" },
+  },
+  "throws after it began an acted end": {
+    source: `import { endActed } from ${fakeEnd};\nvoid endActed(0);\nthrow new TypeError("late");`,
+    code: 1,
+    origin: "unhandledRejection",
+    cause: { name: "TypeError", message: "late" },
+  },
+};
+
+for (const [shape, { source, code, origin, cause }] of Object.entries(
+  breakages
+))
+  test(`a fake program that ${shape} fails the test that launched it`, async () => {
+    const end = await launched(source);
+    expect(end.code).toBe(code);
+    expect(end.failures).toEqual([broken(code, origin)]);
+    const [failure] = end.failures;
+    if (!(failure instanceof FakeProgramBroken)) throw new Error("no failure");
+    if (cause === undefined) expect(failure.cause).toBeUndefined();
+    else expect(failure.cause).toMatchObject(cause);
+  });
+
+test("a fake program whose output could not be delivered did not act its end", async () => {
+  const end = await launched(
+    `import { endActed } from ${fakeEnd};\nprocess.stdout.write("x".repeat(1 << 20));\nawait endActed(4);`,
+    { stdout: "closed" }
+  );
+  expect(end.failures).toEqual([broken(4)]);
+});
+
+test("a fake program that ends with 0, or acts another end, passes with all of its output", async () => {
+  for (const [source, code] of [
+    [`process.exit(0);`, 0],
+    [``, 0],
+    [`import { endActed } from ${fakeEnd};\nawait endActed(0);`, 0],
+    [`import { endActed } from ${fakeEnd};\nawait endActed(70);`, 70],
+  ] as const)
+    expect(await launched(source)).toEqual({
+      code,
+      signal: null,
+      failures: [],
+    });
+});
+
+// Windows에서 신호로 끄기는 강제 종료라 처리기가 불리지 않는다.
+test("a fake program that a signal ended did not break", async () => {
+  const waiting = `setInterval(() => {}, 1000);\nconsole.log("ready");`;
+  for (const signal of ["SIGTERM", "SIGKILL"] as const)
+    expect(await launched(waiting, { signal })).toMatchObject({ failures: [] });
+});
+
+test(
+  "a fake program that throws in its signal handler broke",
+  needs("signal-handling"),
+  async () => {
+    const end = await launched(
+      `process.on("SIGTERM", () => { throw new Error("late"); });\nsetInterval(() => {}, 1000);\nconsole.log("ready");`,
+      { signal: "SIGTERM" }
+    );
+    expect(end.failures).toEqual([broken(1, "uncaughtException")]);
+  }
+);
+
+test("a fake program launched by another fake is watched as well", async () => {
+  const end = await launched(
+    `import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+const file = fileURLToPath(new URL("inner.mjs", import.meta.url));
+writeFileSync(file, "throw new Error('inner')");
+spawnSync(process.execPath, [...process.execArgv, file], { timeout: 60_000, killSignal: "SIGKILL" });`
+  );
+  expect(end.code).toBe(0);
+  expect(end.failures).toEqual([
+    failureOf(FakeProgramBroken, {
+      detail: {
+        code: "FAKE_PROGRAM_BROKEN",
+        program: "inner.mjs",
+        args: [],
+        exitCode: 1,
+        origin: "unhandledRejection",
+      },
+    }),
+  ]);
+});
+
+test("fake programs of one test share one record folder that its cleanup removes", async () => {
+  const rounds = testedRoundsOn(owner, realClock, "process");
+  const watched = (command: readonly string[]) => {
+    const url = command[2];
+    if (url === undefined) throw new Error("no watching module");
+    return new URL(url).searchParams.get("to");
+  };
+  const fake = fakePrograms(rounds.owner);
+  const first = watched(fake("a.mjs"));
+  const second = watched(fake("b.mjs"));
+  expect(first).toBeTruthy();
+  expect(second).toBe(first);
+  expect(await rounds.settle()).toEqual([]);
+  expect(() => readdirSync(first ?? "")).toThrow(
+    expect.objectContaining({ code: "ENOENT" })
+  );
+});
