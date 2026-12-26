@@ -157,7 +157,18 @@ const breakages: Record<
     source: `const error = new TypeError("loop");\nerror.cause = error;\nthrow error;`,
     code: 1,
     origin: "unhandledRejection",
-    cause: { name: "Error" },
+    cause: { name: "TypeError", message: "loop", cause: { name: "Error" } },
+  },
+  "can no longer act, for a cause that cannot be described": {
+    source: `import { FakeFault } from ${fakeEnd};\nthrow new FakeFault({ code: "STATE_UNREADABLE", entry: "e" }, { cause: Object.create(null) });`,
+    code: 1,
+    origin: "unhandledRejection",
+    cause: {
+      name: "FakeFault",
+      code: "STATE_UNREADABLE",
+      detail: { code: "STATE_UNREADABLE", entry: "e" },
+      cause: { name: "Error" },
+    },
   },
   "throws a value that has no text": {
     source: `throw Object.create(null);`,

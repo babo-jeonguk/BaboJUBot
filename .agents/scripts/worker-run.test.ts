@@ -637,11 +637,11 @@ ownedTest(
 
 // 공용 실행의 이 약속들은 거절하지 않는다. 그 약속이 깨져도 띄운 트리를 끄고 원인으로 끝난다.
 ownedTest(
-  "an attempt that cannot learn its worker's start, exit or brief stops the tree and fails with the cause",
+  "an attempt that cannot learn its worker's start or exit stops the tree and fails with the cause",
   "quick",
   async (owner) => {
     const cause = new Error("the supervisor channel broke");
-    for (const unknown of ["started", "exited", "delivered"] as const) {
+    for (const unknown of ["started", "exited"] as const) {
       const stopped: number[] = [];
       const { launch } = launcher(owner, (tree) => {
         stopped.push(tree.pid);
@@ -663,6 +663,37 @@ ownedTest(
       );
       assert.deepEqual(stopped, [100], unknown);
     }
+  }
+);
+
+ownedTest(
+  "an attempt whose worker ended and was stopped fails with the cause when its brief's result is lost after that",
+  "quick",
+  async (owner) => {
+    const cause = new Error("the supervisor channel broke");
+    const brief = Promise.withResolvers<SendFailure | undefined>();
+    const stopped: number[] = [];
+    const { launch } = launcher(owner, (tree) => {
+      stopped.push(tree.pid);
+      brief.reject(cause);
+      return treeGone();
+    });
+    const run = createWorkerRun({
+      launch: () => {
+        const tree = launch();
+        tree.delivered = brief.promise;
+        tree.end(0);
+        return tree;
+      },
+      hasSession: () => false,
+      startCheckMs: 60_000,
+      limitMs: 60_000,
+      clock: manualClock(),
+    });
+    await owner.step("WORKER_RUN_CALL", () =>
+      assert.rejects(run.run(), (error) => error === cause)
+    );
+    assert.deepEqual(stopped, [100]);
   }
 );
 
@@ -724,6 +755,7 @@ ownedTest(
     const stopDone = owner.gate();
     const chosen = owner.signal();
     const choice: { made?: "waits" | "abandons" } = {};
+    let abandoned = 0;
     const choose = (made: "waits" | "abandons") => {
       choice.made ??= made;
       chosen.fire();
@@ -743,6 +775,7 @@ ownedTest(
           () => choose("waits")
         );
         tree.abandonBrief = () => {
+          abandoned += 1;
           choose("abandons");
           return { code: "UNFINISHED" };
         };
@@ -774,6 +807,7 @@ ownedTest(
     written.sent = sendFailure;
     writeDone.open();
     const ended = await running;
+    assert.equal(abandoned, 0);
     assert.deepEqual(ended.result.sendFailure, sendFailure);
     assert.deepEqual(ended.outcome, {
       detail: { code: "BRIEF_UNSENT", send: sendFailure },
