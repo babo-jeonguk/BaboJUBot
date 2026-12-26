@@ -1,24 +1,8 @@
-import { endActed } from "@babojubot/process/fake-end";
-
-/** 대역 엔진이 다루지 않는 요청이다. 제품이 부르는 명령이 달라졌거나 시험이 잘못 불렀다. */
-class FakeDockerUnsupported extends Error {
-  override readonly name = "FakeDockerUnsupported";
-  readonly code = "FAKE_DOCKER_UNSUPPORTED";
-  constructor(args: readonly string[]) {
-    super(`fake docker does not support ${JSON.stringify(args)}`);
-  }
-}
+import { endActed, FakeFault } from "@babojubot/process/fake-end";
 
 /** 대역 엔진이 상태 파일·폴더를 읽지 못함. 없는 상태로 답하지 않고 던진다. */
-export class FakeDockerStateUnreadable extends Error {
-  override readonly name = "FakeDockerStateUnreadable";
-  readonly code = "FAKE_DOCKER_STATE_UNREADABLE";
-  readonly entry: string;
-  constructor(entry: string, cause: unknown) {
-    super(`fake docker cannot read ${entry}`, { cause });
-    this.entry = entry;
-  }
-}
+export const stateUnreadable = (entry: string, cause: unknown) =>
+  new FakeFault({ code: "STATE_UNREADABLE", entry }, { cause });
 
 /** 요청 모양 하나. `read`는 값 조건(owner 일치, 아는 image·pull 등)까지 보고 받으면 요청을, 아니면 undefined를 돌려준다. */
 export type FakeDockerCase<R> = {
@@ -41,5 +25,9 @@ export async function answerFakeDocker(
     if (request === undefined) continue;
     return endActed(failureFor?.(each.kind) ?? (await each.reply(request)));
   }
-  throw new FakeDockerUnsupported(args);
+  // 제품이 부르는 명령이 달라졌거나 시험이 잘못 불렀다.
+  throw new FakeFault({
+    code: "UNEXPECTED_REQUEST",
+    request: JSON.stringify(args),
+  });
 }

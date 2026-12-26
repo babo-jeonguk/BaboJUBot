@@ -1,11 +1,10 @@
 import { runCommand } from "@babojubot/process";
-import { FakeProgramBroken } from "@babojubot/process/fake-program";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { fakeBreakages, runtimeFakes } from "./fake-programs-support.ts";
+import { brokenRun, faultOf, runtimeFakes } from "./fake-programs-support.ts";
 import { runnerVersion } from "./container.ts";
 import {
   DockerFixtureFailure,
@@ -368,10 +367,9 @@ async function runFake(engine: Engine, args: string[]) {
   );
 }
 
-const refusedAs = (code: string, cause?: object) =>
-  failureOf(FakeProgramBroken, {
-    cause: expect.objectContaining({ code, ...cause }),
-  });
+/** 가짜 docker가 다루지 않는다고 알린 고장. 거절한 docker 인수를 그대로 담는다. */
+const refused = (args: readonly string[]) =>
+  ({ code: "UNEXPECTED_REQUEST", request: JSON.stringify(args) }) as const;
 
 it.each([
   ["an unknown verb", ["version"]],
@@ -390,13 +388,14 @@ it.each([
       folders.make("babojubot-fake-docker-"),
       "DOCKER_FIXTURE_FILE"
     );
-    expect(
-      await fakeBreakages(folders, "fake-docker.mjs", [
-        root,
-        JSON.stringify({ node: [process.execPath, "-e", ""] }),
-        ...args,
-      ])
-    ).toEqual([refusedAs("FAKE_DOCKER_UNSUPPORTED")]);
+    const given = [
+      root,
+      JSON.stringify({ node: [process.execPath, "-e", ""] }),
+      ...args,
+    ];
+    expect(await brokenRun(folders, "fake-docker.mjs", given)).toEqual(
+      faultOf("fake-docker.mjs", given, refused(args))
+    );
   }
 );
 
@@ -420,12 +419,10 @@ it.each([
   "refuses %s with its own diagnostic from the fake image engine",
   async (_what, args) => {
     const engine = await fakeEngine();
-    expect(
-      await fakeBreakages(folders, "fake-docker-images.ts", [
-        engine.stateFile,
-        ...args,
-      ])
-    ).toEqual([refusedAs("FAKE_DOCKER_UNSUPPORTED")]);
+    const given = [engine.stateFile, ...args];
+    expect(await brokenRun(folders, "fake-docker-images.ts", given)).toEqual(
+      faultOf("fake-docker-images.ts", given, refused(args))
+    );
   }
 );
 
@@ -437,12 +434,10 @@ it("refuses a wrong request with its own diagnostic even when the engine would f
     "[{{json .ID}},{{json .Name}},{{json .OSType}},{{json .Architecture}}]",
     "--debug",
   ];
-  expect(
-    await fakeBreakages(folders, "fake-docker-images.ts", [
-      engine.stateFile,
-      ...command,
-    ])
-  ).toEqual([refusedAs("FAKE_DOCKER_UNSUPPORTED")]);
+  const given = [engine.stateFile, ...command];
+  expect(await brokenRun(folders, "fake-docker-images.ts", given)).toEqual(
+    faultOf("fake-docker-images.ts", given, refused(command))
+  );
 });
 
 it("fails an image inspect of a missing image with the planned failure before answering missing", async () => {
@@ -469,12 +464,10 @@ it("refuses an invocation filter with no value", async () => {
     "--filter",
     "label=babojubot.fixture.invocation=",
   ];
-  expect(
-    await fakeBreakages(folders, "fake-docker-images.ts", [
-      engine.stateFile,
-      ...command,
-    ])
-  ).toEqual([refusedAs("FAKE_DOCKER_UNSUPPORTED")]);
+  const given = [engine.stateFile, ...command];
+  expect(await brokenRun(folders, "fake-docker-images.ts", given)).toEqual(
+    faultOf("fake-docker-images.ts", given, refused(command))
+  );
 });
 
 it("fails a build whose Dockerfile cannot be read as a failed command, not an unsupported request", async () => {
@@ -492,15 +485,13 @@ it("fails a build whose Dockerfile cannot be read as a failed command, not an un
     "babojubot.fixture.invocation=test-invocation",
     engine.folder,
   ];
-  expect(
-    await fakeBreakages(folders, "fake-docker-images.ts", [
-      engine.stateFile,
-      ...command,
-    ])
-  ).toEqual([
-    refusedAs("FAKE_DOCKER_STATE_UNREADABLE", {
-      message: expect.stringContaining("Dockerfile"),
-      cause: expect.objectContaining({ code: "EISDIR" }),
-    }),
-  ]);
+  const given = [engine.stateFile, ...command];
+  expect(await brokenRun(folders, "fake-docker-images.ts", given)).toEqual(
+    faultOf(
+      "fake-docker-images.ts",
+      given,
+      { code: "STATE_UNREADABLE", entry: "Dockerfile" },
+      "EISDIR"
+    )
+  );
 });

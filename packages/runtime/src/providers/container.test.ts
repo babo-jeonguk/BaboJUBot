@@ -1,4 +1,3 @@
-import { FakeProgramBroken } from "@babojubot/process/fake-program";
 import {
   lstat,
   mkdir,
@@ -47,7 +46,8 @@ import {
 } from "vitest";
 import {
   actedEndImport,
-  fakeBreakages,
+  brokenRun,
+  faultOf,
   fixtureFile,
   runtimeFakes,
 } from "./fake-programs-support.ts";
@@ -95,6 +95,7 @@ import {
 } from "@babojubot/process/test-support";
 import { relaySockets } from "./relay.ts";
 import {
+  closedOrigin,
   required,
   attachedRelayHub,
   request,
@@ -752,7 +753,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     expect(run.env).toMatchObject({
       HOME: home,
       CLAUDE_CONFIG_DIR: path.join(home, "config"),
-      ANTHROPIC_BASE_URL: "http://127.0.0.1:2/api/relay/claude",
+      ANTHROPIC_BASE_URL: `${closedOrigin}/api/relay/claude`,
       BABOJUBOT_PERSONAL: env.personal,
     });
     expect(run.env!.CLAUDE_CODE_OAUTH_TOKEN).toMatch(/^[\w-]{43}$/);
@@ -5328,21 +5329,15 @@ describe("the Docker engine check", () => {
         "CONTAINER_FOLDER"
       );
       await folders.step("CONTAINER_IO", () => mkdir(path.join(root, entry)));
-      expect(
-        await fakeBreakages(folders, "fake-docker.mjs", [
-          root,
-          "{}",
-          ...command,
-        ])
-      ).toEqual([
-        failureOf(FakeProgramBroken, {
-          cause: expect.objectContaining({
-            code: "FAKE_DOCKER_STATE_UNREADABLE",
-            message: expect.stringContaining(entry),
-            cause: expect.objectContaining({ code: "EISDIR" }),
-          }),
-        }),
-      ]);
+      const given = [root, "{}", ...command];
+      expect(await brokenRun(folders, "fake-docker.mjs", given)).toEqual(
+        faultOf(
+          "fake-docker.mjs",
+          given,
+          { code: "STATE_UNREADABLE", entry },
+          "EISDIR"
+        )
+      );
       expect(await dockerCalls(root)).toHaveLength(recorded);
     }
   );

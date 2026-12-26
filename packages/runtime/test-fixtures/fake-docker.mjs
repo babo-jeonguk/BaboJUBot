@@ -13,10 +13,7 @@ import path from "node:path";
 import { hasErrorCode, isDisconnect } from "@babojubot/contracts/failure";
 import { FakeFault } from "@babojubot/process/fake-end";
 import { enterFixturePoint, isPointAddress } from "./fixture-point.ts";
-import {
-  answerFakeDocker,
-  FakeDockerStateUnreadable,
-} from "./fake-docker-requests.ts";
+import { answerFakeDocker, stateUnreadable } from "./fake-docker-requests.ts";
 
 const [stateDir, programsJson, ...args] = process.argv.slice(2);
 if (stateDir === undefined || programsJson === undefined)
@@ -40,7 +37,7 @@ const present = async (file, entry) => {
     return true;
   } catch (error) {
     if (missing(error)) return false;
-    throw new FakeDockerStateUnreadable(entry, error);
+    throw stateUnreadable(entry, error);
   }
 };
 const stored = async (file, fallback) => {
@@ -48,7 +45,7 @@ const stored = async (file, fallback) => {
     return readFileSync(path.join(stateDir, file), "utf8").trim();
   } catch (error) {
     if (missing(error)) return fallback;
-    throw new FakeDockerStateUnreadable(file, error);
+    throw stateUnreadable(file, error);
   }
 };
 // fixture-points.json is the point address the test writes before its first docker call, not a signal.
@@ -59,10 +56,10 @@ const pointsAt = async () => {
   try {
     value = JSON.parse(text);
   } catch (error) {
-    throw new FakeDockerStateUnreadable("fixture-points.json", error);
+    throw stateUnreadable("fixture-points.json", error);
   }
   if (!isPointAddress(value))
-    throw new FakeDockerStateUnreadable(
+    throw stateUnreadable(
       "fixture-points.json",
       new FakeFault({
         code: "SCENE_INVALID",

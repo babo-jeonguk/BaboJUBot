@@ -5,10 +5,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { FakeFault } from "@babojubot/process/fake-end";
-import {
-  answerFakeDocker,
-  FakeDockerStateUnreadable,
-} from "./fake-docker-requests.ts";
+import { answerFakeDocker, stateUnreadable } from "./fake-docker-requests.ts";
 
 type Labels = Record<string, string>;
 type State = {
@@ -242,7 +239,7 @@ await answerFakeDocker(
             error.code === "ENOENT"
           )
             return undefined;
-          throw new FakeDockerStateUnreadable("Dockerfile", error);
+          throw stateUnreadable("Dockerfile", error);
         }
         if (
           typeof state.dockerfile !== "string" ||

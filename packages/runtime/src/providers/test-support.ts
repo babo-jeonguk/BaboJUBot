@@ -192,6 +192,12 @@ export function attachedRelayHub(
   return fixedPolicyRelayHub(owner, { toolsEnd });
 }
 
+/**
+ * 아무도 들을 수 없는 주소라 연결이 늘 거절된다. `fetch`로 부르는 쪽에만 준다: `http.request`는 포트 0을 80으로 바꾸고, 포트 1은
+ * `fetch`가 연결하기 전에 거절한다.
+ */
+export const closedOrigin = "http://127.0.0.1:0";
+
 export function request(): RunRequest {
   const organizationId = crypto.randomUUID(),
     agentId = crypto.randomUUID();
@@ -199,8 +205,7 @@ export function request(): RunRequest {
   return {
     identity: { organizationId, agentId, runId: crypto.randomUUID() },
     access: {
-      // 듣는 쪽이 없는 주소. 포트 1은 fetch가 연결하기 전에 거절해 닿지 않는 서버를 연기하지 못한다.
-      toolsBaseUrl: "http://127.0.0.1:2/api/tools",
+      toolsBaseUrl: `${closedOrigin}/api/tools`,
       token: "private-run-token",
     },
     wakeReasons: [

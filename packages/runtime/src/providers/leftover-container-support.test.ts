@@ -1,10 +1,9 @@
-import { FakeProgramBroken } from "@babojubot/process/fake-program";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
-import { fakeBreakages, runtimeFakes } from "./fake-programs-support.ts";
+import { brokenRun, faultOf, runtimeFakes } from "./fake-programs-support.ts";
 import type { ContainerSettings } from "./container.ts";
 import {
   LeftoverContainerFailure,
@@ -192,14 +191,11 @@ it("refuses a leftover list of another owner as an unsupported request", async (
     "--filter",
     "label=babojubot.owner=another-owner",
   ];
-  expect(
-    await fakeBreakages(folders, "fake-docker-leftover.ts", [
-      "leftover-list-owner",
-      ...command,
-    ])
-  ).toEqual([
-    failureOf(FakeProgramBroken, {
-      cause: expect.objectContaining({ code: "FAKE_DOCKER_UNSUPPORTED" }),
-    }),
-  ]);
+  const given = ["leftover-list-owner", ...command];
+  expect(await brokenRun(folders, "fake-docker-leftover.ts", given)).toEqual(
+    faultOf("fake-docker-leftover.ts", given, {
+      code: "UNEXPECTED_REQUEST",
+      request: JSON.stringify(command),
+    })
+  );
 });

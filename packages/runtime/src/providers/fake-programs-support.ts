@@ -3,14 +3,16 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { combinedParts } from "@babojubot/contracts";
 import { realClock, runCommand } from "@babojubot/process";
+import { FakeFault, type FakeFaultDetail } from "@babojubot/process/fake-end";
 import {
+  FakeProgramBroken,
   fakePrograms,
   type FakePrograms,
 } from "@babojubot/process/fake-program";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
-import { runSuiteSetup } from "@babojubot/process/testing";
+import { failureOf, runSuiteSetup } from "@babojubot/process/testing";
 import { stageTierMs, testedRoundsOn } from "@babojubot/process/test-support";
-import { beforeAll } from "vitest";
+import { beforeAll, expect } from "vitest";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -97,23 +99,61 @@ export const fixtureFile = (
   name: `${string}.json` | "fixture-point.ts" | "mount-scan.ts"
 ) => path.resolve("test-fixtures", name);
 
-/** 가짜 하나를 시험 대상 회차에서 한 번 띄우고 그 회차의 실패를 받는다. 가짜가 받지 않을 일을 고장으로 알리는지 볼 때만 쓴다. */
-export async function fakeBreakages(
+type BrokenRun = {
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  failures: unknown[];
+};
+
+/**
+ * 가짜 하나를 시험 대상 회차에서 한 번 띄우고 그 끝과 그 회차의 실패를 받는다. 가짜가 받지 않을 일을 고장으로 알리는지 볼 때만 쓰고,
+ * `faultOf`로 견준다.
+ */
+export async function brokenRun(
   outer: Pick<TieredOwner, "nest">,
   name: FakeProgram,
   args: readonly string[]
-): Promise<unknown[]> {
+): Promise<BrokenRun> {
   const rounds = testedRoundsOn(outer, realClock, "process");
   const [command, ...watched] = ownedFakes(rounds.owner)(name);
-  await rounds.owner.step(
+  const { code, signal } = await rounds.owner.step(
     "BROKEN_FAKE_RUN",
-    (signal) =>
+    (stopped) =>
       runCommand(command, [...watched, ...args], {
         limitMs: stageTierMs.step,
         maxOutputBytes: 64 * 1024,
-        signal,
+        signal: stopped,
       }),
     { cancel: { endMs: stageTierMs.step } }
   );
-  return (await rounds.settle()).flatMap(combinedParts);
+  const failures = (await rounds.settle()).flatMap(combinedParts);
+  return { exitCode: code, signal, failures };
 }
+
+/** 가짜가 이 고장 하나를 던져 끝난 `brokenRun`인지 보는 비교 값. `causeCode`는 그 고장이 품은 원인의 code다. */
+export const faultOf = (
+  program: FakeProgram,
+  args: readonly string[],
+  detail: FakeFaultDetail,
+  causeCode?: string
+) => ({
+  exitCode: 1,
+  signal: null,
+  failures: [
+    failureOf(FakeProgramBroken, {
+      detail: {
+        code: "FAKE_PROGRAM_BROKEN",
+        program,
+        args,
+        exitCode: 1,
+        origin: "unhandledRejection",
+      },
+      cause: failureOf(FakeFault, {
+        detail,
+        ...(causeCode !== undefined && {
+          cause: expect.objectContaining({ code: causeCode }),
+        }),
+      }),
+    }),
+  ],
+});

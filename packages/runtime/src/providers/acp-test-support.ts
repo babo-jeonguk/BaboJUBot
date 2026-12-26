@@ -10,7 +10,7 @@ import { actedEndImport, ownedFakes } from "./fake-programs-support.ts";
 import { acpRunEndMs } from "./acp-connection.ts";
 import { runAcpSession, type AcpSessionOptions } from "./acp-session.ts";
 import { record } from "./record.ts";
-import { request } from "./test-support.ts";
+import { closedOrigin, request } from "./test-support.ts";
 import type { OwnedProvider } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -35,7 +35,7 @@ export const acpOrganizationMcp = {
     {
       type: "http",
       name: "organization",
-      url: "http://127.0.0.1:2/api/tools/mcp",
+      url: `${closedOrigin}/api/tools/mcp`,
       headers: [{ name: "Authorization", value: "Bearer private-run-token" }],
     },
   ],
