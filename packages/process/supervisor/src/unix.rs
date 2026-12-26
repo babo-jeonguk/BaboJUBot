@@ -1279,7 +1279,8 @@ mod stop_tests {
         stubborn: Cell<bool>,
         group_look_fails: Cell<usize>,
         sent: RefCell<Vec<(libc::pid_t, libc::c_int)>>,
-        /// When SIGKILL first went out.
+        /// When the first SIGINT and the first SIGKILL went out.
+        interrupted_at: Cell<Option<Instant>>,
         killed_at: Cell<Option<Instant>>,
     }
 
@@ -1349,6 +1350,7 @@ mod stop_tests {
                 stubborn: Cell::new(false),
                 group_look_fails: Cell::new(0),
                 sent: RefCell::new(Vec::new()),
+                interrupted_at: Cell::new(None),
                 killed_at: Cell::new(None),
             }))
         }
@@ -1359,8 +1361,15 @@ mod stop_tests {
 
         fn deliver(&self, target: libc::pid_t, signal: libc::c_int) -> Result<(), StopFailure> {
             self.sent.borrow_mut().push((target, signal));
-            if signal == libc::SIGKILL && self.killed_at.get().is_none() {
-                self.killed_at.set(Some(Instant::now()));
+            let first = match signal {
+                libc::SIGINT => Some(&self.interrupted_at),
+                libc::SIGKILL => Some(&self.killed_at),
+                _ => None,
+            };
+            if let Some(first) = first
+                && first.get().is_none()
+            {
+                first.set(Some(Instant::now()));
             }
             if self.stubborn.get() {
                 return Ok(());
@@ -1581,12 +1590,11 @@ mod stop_tests {
         let tree = Fake::new(1, &[12], &[]);
         tree.marked.borrow_mut().insert(31);
         let grace = Duration::from_millis(80);
-        let began = Instant::now();
         let ended = end_tree(
             &tree,
             First::InterruptProgram,
             grace,
-            began + Duration::from_secs(10),
+            Instant::now() + Duration::from_secs(10),
         );
         assert_eq!(ended, Ok(Ended::default()));
         let sent = tree.sent.borrow();
@@ -1598,7 +1606,8 @@ mod stop_tests {
         for target in [0, 12, 31] {
             assert!(tree.got(target, libc::SIGKILL), "{target}");
         }
-        assert!(tree.killed_at.get().unwrap() - began >= grace);
+        let interrupted = tree.interrupted_at.get().unwrap();
+        assert!(tree.killed_at.get().unwrap() - interrupted >= grace);
     }
 
     #[test]

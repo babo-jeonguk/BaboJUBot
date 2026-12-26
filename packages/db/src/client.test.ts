@@ -18,6 +18,7 @@ import {
 import {
   clusterEndMs,
   earlierEndMs,
+  EmbeddedPostgresFailure,
   startEmbeddedCluster,
   type EmbeddedCluster,
 } from "./embedded.ts";
@@ -53,6 +54,7 @@ import {
   failureOf,
   neverAborted,
   ownedSpy,
+  sameAs,
   testFolders,
   needs,
 } from "@babojubot/process/testing";
@@ -96,6 +98,11 @@ const holds = vi.hoisted(() => ({
   given: undefined as { dataDir: string; held: number } | undefined,
   stop: undefined as Hold | undefined,
   remove: undefined as Hold | undefined,
+  /** 있으면 그 폴더의 Postgres를 맡은 실행기가 `gone`에 끝을 알리지 않고 끝난 것으로 보인다. */
+  lost: undefined as { dataDir: string; gone: Promise<void> } | undefined,
+  /** 있으면 그 뒤 그 폴더에서 뜬 Postgres의 정지는 `stop`으로 실패하고, 이어서 한 번 보는 끝은 `look` 때문에 읽지 못한다. */
+  unknownEnd: undefined as
+    { dataDir: string; stop: Error; look: Error } | undefined,
 }));
 vi.mock("@babojubot/process", async (original) => {
   const real = await original<typeof import("@babojubot/process")>();
@@ -104,7 +111,7 @@ vi.mock("@babojubot/process", async (original) => {
     await real.ensureSupervisor();
   };
   const launchTree = (options: TreeLaunch) => {
-    const { stop: hold, graceMs, given: witness } = holds;
+    const { stop: hold, graceMs, given: witness, lost, unknownEnd } = holds;
     const args = options.args ?? [];
     const dataDir = args[args.indexOf("-D") + 1];
     if (!options.interruptFirst || dataDir === undefined)
@@ -123,9 +130,17 @@ vi.mock("@babojubot/process", async (original) => {
         hold.reached();
         await hold.released;
       }
-      return tree.stop(graceMs === undefined ? given : { ...given, graceMs });
+      await tree.stop(graceMs === undefined ? given : { ...given, graceMs });
+      if (unknownEnd?.dataDir === dataDir) throw unknownEnd.stop;
     };
-    return { ...tree, stop };
+    const exited =
+      lost?.dataDir === dataDir
+        ? Promise.race([
+            tree.exited,
+            lost.gone.then(() => ({ code: null, signal: null })),
+          ])
+        : tree.exited;
+    return { ...tree, exited, stop };
   };
   return { ...real, ensureSupervisor, launchTree };
 });
@@ -136,6 +151,15 @@ vi.mock("./cluster-end.ts", async (original) => {
   const awaitClusterEnd: typeof real.awaitClusterEnd = (dataDir, limitMs) => {
     const { earlierLimitMs = limitMs } = holds;
     looks.push({ dataDir, limitMs });
+    const unknown = holds.unknownEnd;
+    if (unknown?.dataDir === dataDir) {
+      holds.unknownEnd = undefined;
+      return Promise.resolve({
+        end: "unconfirmed",
+        why: "unreadable",
+        cause: unknown.look,
+      });
+    }
     return real.awaitClusterEnd(dataDir, Math.min(limitMs, earlierLimitMs));
   };
   return { ...real, awaitClusterEnd };
@@ -308,6 +332,143 @@ describe("embedded Postgres lifetime", () => {
       )
     ).toBe(refused);
     expect(await fixture(() => fs.readdirSync(root))).toEqual([]);
+  });
+
+  it("makes no temporary folder, owner record or owner connection without the supervisor", async () => {
+    const root = await owner.within(
+      owner.make("babojubot-unsupervised-"),
+      "CLIENT_FIXTURE_IO"
+    );
+    owner.restore(() => {
+      vi.unstubAllEnvs();
+    }, "restoring the environment");
+    // 주인 연결의 소켓 폴더도 이 가운데 하나 아래에 생긴다.
+    for (const name of ["TMPDIR", "TEMP", "TMP", "XDG_RUNTIME_DIR"])
+      vi.stubEnv(name, root);
+    const refused = new Error("no supervisor");
+    holds.noSupervisor = refused;
+    owner.atClose(() => {
+      holds.noSupervisor = undefined;
+    });
+    expect(
+      await owner.rejection(
+        owner.acquire(
+          () => ephemeralCluster(),
+          { removeFolders: ({ dataDir }) => [dataDir, ownerDir(dataDir)] },
+          "a temporary cluster that should be refused"
+        ),
+        "CLUSTER_FOLDER"
+      )
+    ).toBe(refused);
+    expect(await fixture(() => fs.readdirSync(root))).toEqual([]);
+  });
+
+  // 임시 cluster는 멈출 때 폴더째 지운다. 이미 있는 cluster를 그렇게 열면 남의 데이터를 지운다.
+  it("refuses a temporary start in a folder that already has a cluster, and leaves that cluster to its next owner", async () => {
+    const { dataDir } = await clusterFolder();
+    const kept = await acquireEmbeddedDatabase(owner, {
+      dataDir,
+      persistent: true,
+    });
+    await askServer(kept.url, (client) =>
+      client.query("create table kept (value int); insert into kept values (7)")
+    );
+    await owner.end(kept);
+    expect(
+      await acquireEmbeddedDatabase(
+        owner,
+        { dataDir, persistent: false },
+        { refused: true }
+      )
+    ).toEqual(
+      failureOf(EmbeddedPostgresFailure, {
+        detail: {
+          code: "EMBEDDED_INIT_TARGET_CONFLICT",
+          phase: "prepare",
+          target: "nonempty",
+          stage: "not-created",
+        },
+      })
+    );
+    const again = await acquireEmbeddedDatabase(owner, {
+      dataDir,
+      persistent: true,
+    });
+    const { rows } = await askServer(again.url, (client) =>
+      client.query<{ value: number }>("select value from kept")
+    );
+    expect(rows).toEqual([{ value: 7 }]);
+  });
+
+  // 실행기를 잃으면 대표의 끝을 듣지 못한다. Postgres가 끝났다고도, 강제로 끝났다고도 말할 수 없다.
+  it.each([{ when: "while the database is open" }, { when: "during a close" }])(
+    "says that it does not know whether Postgres runs once its supervisor is gone $when",
+    async ({ when }) => {
+      const { dataDir } = await clusterFolder();
+      const gone = owner.gate();
+      holds.lost = { dataDir, gone: gone.wait(neverAborted) };
+      owner.atClose(() => {
+        holds.lost = undefined;
+      });
+      const stop = holdNext("stop", dataDir);
+      const handle = await acquireEmbeddedDatabase(owner, {
+        dataDir,
+        persistent: true,
+      });
+      const logged = ownedSpy(owner, () => {
+        const calls: unknown[][] = [];
+        const keep = (...args: unknown[]) => void calls.push(args);
+        const error = vi.spyOn(console, "error").mockImplementation(keep);
+        const warn = vi.spyOn(console, "warn").mockImplementation(keep);
+        return {
+          mockRestore: () => {
+            error.mockRestore();
+            warn.mockRestore();
+          },
+          calls,
+        };
+      });
+      const lose = async () => {
+        gone.open();
+        await holds.lost!.gone;
+      };
+      if (when === "while the database is open") await lose();
+      const closed = awaitedLater(owner.end(handle));
+      const closing = owner.observe(closed, "the database closing");
+      if (when === "during a close") {
+        await owner.wait(stop.reached, "STOP_ENTERED", { unless: closing });
+        await lose();
+      }
+      stop.release();
+      await closed;
+      expect(loggedDiagnostics(logged.calls)).toEqual([
+        { event: "db.postgres-end-unknown", fields: { dataDir } },
+      ]);
+    }
+  );
+
+  it("keeps both why Postgres could not be stopped and why its folder could not be seen", async () => {
+    const { dataDir } = await clusterFolder();
+    const options = { dataDir, persistent: true };
+    const stop = new Error("injected: the stop failed");
+    const look = new Error("injected: the folder could not be read");
+    holds.unknownEnd = { dataDir, stop, look };
+    owner.atClose(() => {
+      holds.unknownEnd = undefined;
+    });
+    let cluster: EmbeddedCluster | undefined;
+    const owned = await acquireEmbeddedCluster(owner, options, {
+      start: async () => (cluster = await startEmbeddedCluster(options)),
+    });
+    await expect(cluster!.stop()).rejects.toEqual(
+      failureOf(EmbeddedPostgresFailure, {
+        detail: { code: "EMBEDDED_END_UNCONFIRMED", why: "unreadable" },
+        cause: failureOf(AggregateError, {
+          errors: [sameAs(stop), sameAs(look)],
+        }),
+      })
+    );
+    await owner.end(owned);
   });
 
   // 복제 연결 하나가 정상 종료를 막는다. 유예가 지나면 강제로 끝내고 알리며, 다음 시작이 기록으로 복구한다.

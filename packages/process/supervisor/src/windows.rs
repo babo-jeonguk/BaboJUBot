@@ -419,7 +419,8 @@ struct Job {
     interrupt: Option<InterruptPipe>,
 }
 
-/// How long an interrupt may wait for the program to take it.
+/// How long an interrupt waits for a free instance of the program's pipe. The answer has no limit here: a program that took the
+/// byte and gives no answer is ended with this program, once the server's own limit for the stop is over.
 const INTERRUPT_WAIT_MS: u32 = 1000;
 
 /// Writes one byte to the pipe and reads the same byte back.
@@ -1025,7 +1026,8 @@ mod stop_tests {
         end_works: bool,
         runs_for: Cell<usize>,
         failed_reads: Cell<usize>,
-        waited_for_program: Cell<Option<Instant>>,
+        /// The deadline of each wait for the program, in order.
+        waited_until: RefCell<Vec<Instant>>,
         program_ended: Result<bool, StopFailure>,
         interrupted: Option<Result<(), StopFailure>>,
         /// The interrupt, each wait for the program and the job's end, in the order they came.
@@ -1038,7 +1040,7 @@ mod stop_tests {
                 end_works,
                 runs_for: Cell::new(runs_for),
                 failed_reads: Cell::new(failed_reads),
-                waited_for_program: Cell::new(None),
+                waited_until: RefCell::default(),
                 program_ended: Ok(true),
                 interrupted: None,
                 steps: RefCell::default(),
@@ -1076,7 +1078,7 @@ mod stop_tests {
 
         fn wait_for_program(&self, deadline: Instant) -> Result<bool, StopFailure> {
             self.steps.borrow_mut().push("wait");
-            self.waited_for_program.set(Some(deadline));
+            self.waited_until.borrow_mut().push(deadline);
             self.program_ended.clone()
         }
     }
@@ -1089,11 +1091,11 @@ mod stop_tests {
     fn an_interrupted_program_gets_the_grace_before_the_job_ends() {
         let mut job = Fake::new(true, 1, 0);
         job.interrupted = Some(Ok(()));
-        assert_eq!(
-            interrupt_then_end(&job, Duration::from_secs(30)),
-            Ok(Ended::default())
-        );
+        let grace = Duration::from_secs(30);
+        let asked = Instant::now();
+        assert_eq!(interrupt_then_end(&job, grace), Ok(Ended::default()));
         assert_eq!(*job.steps.borrow(), ["interrupt", "wait", "end", "wait"]);
+        assert!(job.waited_until.borrow()[0] >= asked + grace);
     }
 
     #[test]
@@ -1129,7 +1131,7 @@ mod stop_tests {
                 failures: vec![StopFailure::JobEnd { error: 5 }],
             })
         );
-        assert!(job.waited_for_program.get().is_some());
+        assert!(!job.waited_until.borrow().is_empty());
     }
 
     #[test]
@@ -1143,7 +1145,7 @@ mod stop_tests {
                 failures: vec![StopFailure::JobEnd { error: 5 }],
             }
         );
-        assert_eq!(job.waited_for_program.get(), None);
+        assert!(job.waited_until.borrow().is_empty());
     }
 
     #[test]
@@ -1151,7 +1153,7 @@ mod stop_tests {
         let job = Fake::new(true, 0, 0);
         let deadline = Instant::now() + Duration::from_secs(10);
         assert_eq!(end_job(&job, deadline), Ok(Ended::default()));
-        assert_eq!(job.waited_for_program.get(), Some(deadline));
+        assert_eq!(*job.waited_until.borrow(), [deadline]);
     }
 
     #[test]
@@ -1163,7 +1165,7 @@ mod stop_tests {
                 failures: vec![StopFailure::JobRead { error: 6 }],
             })
         );
-        assert!(job.waited_for_program.get().is_some());
+        assert!(!job.waited_until.borrow().is_empty());
     }
 
     #[test]

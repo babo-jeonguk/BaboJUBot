@@ -105,19 +105,24 @@ export type EmbeddedCluster = {
   stopping: () => string;
 };
 
+/** 켜는 데 드는 프로그램. 없으면 켜지 못하므로 폴더를 만들거나 남은 것을 치우기 전에 부른다. */
+async function startPrograms() {
+  await ensureSupervisor();
+  return getBinaries();
+}
+
 export async function startEmbeddedCluster(
   { dataDir, port, persistent }: EmbeddedOptions,
   settings: string[] = []
 ): Promise<EmbeddedCluster> {
-  // 실행기가 없으면 켜지 못하므로 폴더를 만들거나 남은 것을 치우기 전에 본다.
-  await ensureSupervisor();
-  const { postgres, pg_ctl: pgCtl } = await getBinaries();
+  const { postgres, pg_ctl: pgCtl } = await startPrograms();
   const manual = `Stop it with: "${pgCtl}" stop -D "${dataDir}" -m fast`;
   const lease = await acquireOwner(dataDir, persistent);
   try {
-    if (fs.existsSync(path.join(dataDir, "PG_VERSION")))
+    if (fs.existsSync(path.join(dataDir, "PG_VERSION"))) {
+      if (!persistent) throw temporaryOverCluster(dataDir);
       await awaitEarlierEnd(dataDir, manual);
-    else {
+    } else {
       await prepareClusterEnd(dataDir);
       await initialiseDataDir(dataDir);
     }
@@ -186,7 +191,14 @@ export async function startEmbeddedCluster(
       postmaster = tree;
       if ((await untilReady(tree, dataDir, earlierLock)) === "ready") {
         void tree.exited.then((exit) => {
-          if (stopPhase === "not stopping")
+          if (exit.code === null && exit.signal === null)
+            diagnostic(
+              "error",
+              "db.postgres-end-unknown",
+              "the supervisor of embedded Postgres ended without telling how Postgres ended; Postgres may still run",
+              { fields: { dataDir } }
+            );
+          else if (stopPhase === "not stopping")
             diagnostic(
               "error",
               "db.postgres-ended",
@@ -233,6 +245,18 @@ export async function startEmbeddedCluster(
     throw error;
   }
 }
+
+/** 임시 cluster는 정지 때 폴더째 지우므로 이미 있는 cluster 위에 켜지 않는다. */
+const temporaryOverCluster = (dataDir: string) =>
+  new EmbeddedPostgresFailure(
+    {
+      code: "EMBEDDED_INIT_TARGET_CONFLICT",
+      phase: "prepare",
+      target: "nonempty",
+      stage: "not-created",
+    },
+    `${dataDir} already has a database, so a temporary one was not started there`
+  );
 
 const hadContent = (error: unknown) =>
   error instanceof EmbeddedPostgresFailure &&
@@ -335,7 +359,12 @@ async function endPostmaster(tree: LaunchedTree, dataDir: string) {
       throw new EmbeddedPostgresFailure(
         { code: "EMBEDDED_END_UNCONFIRMED", why: seen.why },
         `whether every process of embedded Postgres in ${dataDir} ended could not be confirmed`,
-        { cause: error }
+        {
+          cause: combinedFailure(
+            "cause" in seen ? [error, seen.cause] : [error],
+            "embedded Postgres could not be stopped, and its folder could not be read"
+          ),
+        }
       );
     diagnostic(
       "warn",
@@ -850,6 +879,7 @@ function readOwnerFile(file: string): Owner | undefined {
 }
 
 export async function ephemeralCluster(): Promise<EmbeddedOptions> {
+  await startPrograms();
   await removeTemporaryLeftovers();
   const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), temporaryPrefix));
   try {
