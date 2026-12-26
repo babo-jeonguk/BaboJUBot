@@ -42,16 +42,16 @@ declare module "@babojubot/process/test-support" {
  */
 type TreeFake = { result: unknown; ran: string[][] };
 const treeCalls = callArming<TreeFake>();
-// 짧은 확인 명령(`runProbe`→`runTree`)의 트리는 대역을 거치지 않는다.
-// `runTree`가 트리 전체의 끝을 확인한 뒤에만 돌려주고 못 하면 던지므로, 시험은 그 결과(취소한 probe는 정리가 받는다)나 거절을 기다린다.
+// 짧은 확인 명령(`runProbe`→`runForAnswer`)의 트리는 대역을 거치지 않는다.
+// `runForAnswer`가 트리 전체의 끝을 확인한 뒤에만 돌려주고 못 하면 던지므로(그룹 밖에만 남으면 접수하고 돌려준다), 시험은 그 결과(취소한 probe는 정리가 받는다)나 거절을 기다린다.
 vi.mock("@babojubot/process", async (importOriginal) => {
   const real = await importOriginal<typeof import("@babojubot/process")>();
   return {
     ...(await import("./test-folders.ts")).owningLaunchTree(real),
-    runTree: (...args: Parameters<typeof real.runTree>) => {
+    runForAnswer: (...args: Parameters<typeof real.runForAnswer>) => {
       // 갈음은 불린 순간 그 호출의 무장으로 잡는다.
       const faking = treeCalls.current();
-      if (!faking) return real.runTree(...args);
+      if (!faking) return real.runForAnswer(...args);
       const [options] = args;
       faking.ran.push([...options.command, ...options.args]);
       return Promise.resolve(faking.result);
@@ -182,9 +182,9 @@ it("reads a last line that has no newline", async () => {
 });
 
 // 프로그램이 남긴 자식이 출력을 쥐어 출력이 닫히지 않아도, 프로그램이 줄바꿈 없이 끝낸 마지막 줄은 그 프로그램의 출력이다.
-// Windows에서는 실행기가 끝날 때까지 출력의 닫힘이 늦게 올 수 있다. 남긴 자식은 실행 시도의 끄기가 끈다.
+// Windows에서는 실행기가 끝날 때까지 출력의 닫힘이 늦게 올 수 있다. 남긴 자식은 실행 시도의 끄기가 끈다(macOS는 그룹 안의 것만).
 it("reads a last line that has no newline when a child keeps the output open", async () => {
-  const keep = `require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "ignore"], detached: true }).unref();`;
+  const keep = `require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "ignore"], detached: ${process.platform !== "darwin"} }).unref();`;
   const { frames, exit } = await run(
     `${keep} process.stdout.write('{"n":1}');`
   );

@@ -129,7 +129,7 @@ export async function volumeRunEnd(
     async () => {
       const start = await tree.started;
       exit = await tree.exited;
-      if (start.kind === "failed")
+      if (start.kind !== "running")
         throw new VolumeNotStarted(start.reason, start.failure, start.error);
     },
     () => tree.stop(),

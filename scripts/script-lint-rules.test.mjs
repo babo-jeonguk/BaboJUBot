@@ -262,7 +262,7 @@ test("signalling a process group is left to the product's process group stop", a
         `${place}: ${code}`
       );
   }
-  for (const place of ["packages/process/src/group.ts", ...chainTestPlaces])
+  for (const place of chainTestPlaces)
     for (const code of Object.values(groupSignals))
       assert.deepEqual(
         await lint(code, place, groupRule),
@@ -520,6 +520,7 @@ const numberSignals = {
   "kill by spawnSync": `import { spawnSync } from "node:child_process";\nspawnSync("kill", ["-9", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
   "pkill by runCommand": `import { runCommand } from "@babojubot/process";\nawait runCommand("pkill", ["-f", "x"], { limitMs: 1000, maxOutputBytes: 10 });\n`,
   "kill in a command line": `import { execSync } from "node:child_process";\nexecSync("kill -9 42", { timeout: 1000, killSignal: "SIGKILL" });\n`,
+  "kill through runForAnswer": `import { runForAnswer } from "@babojubot/process";\nawait runForAnswer({ command: ["kill", "-9", "42"], args: [], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" }, () => {});\n`,
   "kill through runTree": `import { runTree } from "@babojubot/process";\nawait runTree({ command: ["kill", "-9", "42"], args: [], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" });\n`,
   "kill through ownedTreeRun": `import { ownedTreeRun } from "@babojubot/process/test-cleanup";\nawait ownedTreeRun(owner, { command: ["kill", "-9", "42"], args: [], cwd: ".", env: {}, limitMs: 1000 }, "a kill");\n`,
   "taskkill through launchTree": `import { launchTree } from "@babojubot/process";\nconst tree = launchTree({ command: ["taskkill", "/F", "/PID", "42"], args: [], cwd: ".", env: {}, stdio: "pipe" });\nawait tree.stop();\n`,
@@ -615,7 +616,7 @@ test("signalling a process by its number is left to the supervisor", async () =>
   for (const place of [
     "apps/server/src/app.ts",
     "packages/runtime/src/providers/recovery.ts",
-    "packages/process/src/group.ts",
+    "packages/process/src/identity.ts",
   ]) {
     for (const [shape, code] of Object.entries(numberSignals))
       assert.deepEqual(
@@ -742,7 +743,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       ".agents/scripts/run-worker.ts",
-      `import { holdsLease } from "@babojubot/process/recovery";\nvoid holdsLease;\n`,
+      `import { processStartTicks } from "@babojubot/process/recovery";\nvoid processStartTicks;\n`,
       "outside",
     ],
     [
@@ -802,7 +803,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/runtime/src/providers/process.ts",
-      `import { holdsLease } from "@babojubot/process/recovery";\nvoid holdsLease;\n`,
+      `import { processStartTicks } from "@babojubot/process/recovery";\nvoid processStartTicks;\n`,
       "outside",
     ],
     [
@@ -927,7 +928,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/runtime/src/providers/recovery.ts",
-      `import { holdsLease, identity } from "@babojubot/process/recovery";\nvoid [holdsLease, identity];\n`,
+      `import { processStartTicks, identity } from "@babojubot/process/recovery";\nvoid [processStartTicks, identity];\n`,
     ],
     [
       "packages/process/src/index.ts",
@@ -935,7 +936,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/process/src/clock.ts",
-      `import { holdsLease } from "./lease.ts";\nimport { identity } from "./group.ts";\nvoid [holdsLease, identity];\n`,
+      `import { processStartTicks } from "./lease.ts";\nimport { identity } from "./identity.ts";\nvoid [processStartTicks, identity];\n`,
     ],
     [
       "packages/process/src/clock.ts",
@@ -998,7 +999,7 @@ test("other workspace packages are imported only through their exported entries"
     ],
     [
       "packages/runtime/src/providers/process.ts",
-      `import { holdsLease } from "../../../process/src/lease.ts";\nvoid holdsLease;\n`,
+      `import { processStartTicks } from "../../../process/src/lease.ts";\nvoid processStartTicks;\n`,
       "relative",
     ],
     [
@@ -1063,7 +1064,7 @@ test("other workspace packages are imported only through their exported entries"
     ],
     [
       "packages/process/src/lease.ts",
-      `import { identity } from "@babojubot/process/src/group.ts";\nvoid identity;\n`,
+      `import { identity } from "@babojubot/process/src/identity.ts";\nvoid identity;\n`,
       "unexported",
     ],
   ];

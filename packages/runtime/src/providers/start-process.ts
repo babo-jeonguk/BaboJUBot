@@ -10,8 +10,10 @@ import {
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   launchTree,
+  onlyOutsideLeft,
   realClock,
   requireSupervisor,
+  unconfirmedEnd,
   type Clock,
   type StartFailure,
 } from "@babojubot/process";
@@ -22,7 +24,8 @@ import {
   reserveContainer,
 } from "./container.ts";
 import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
-import { recordProcess } from "./recovery.ts";
+import { acceptLeftRun } from "./left-runs.ts";
+import { recordFolder, recordProcess } from "./recovery.ts";
 import { recordProcessUsers, type ProcessUse } from "./users-ended.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
@@ -54,6 +57,9 @@ export function startProcess(options: {
     required: options.container.relay.required,
     inbound: options.container.relay.inbound !== undefined,
   });
+  const recorded = options.stateDir && {
+    recordFolder: recordFolder(options.stateDir),
+  };
   const tree =
     container && lease
       ? lease.launch(
@@ -70,6 +76,7 @@ export function startProcess(options: {
               env: dockerClientEnv({ ...options.env, ...container.env }),
               cwd: options.cwd,
               stdio: "pipe",
+              ...recorded,
             }),
           () => creationClosed.promise
         )
@@ -79,6 +86,7 @@ export function startProcess(options: {
           env: options.env,
           cwd: options.cwd,
           stdio: "pipe",
+          ...recorded,
         });
   let finishWithoutLeader = () => {};
   /** 대표가 SIGKILL 뒤에도 끝나지 않아 끄기가 실패하면 대표의 끝을 기다리지 않고 그 실패로 정리한다. */
@@ -91,22 +99,35 @@ export function startProcess(options: {
   let startFailure: string | undefined, inputFailure: string | undefined;
   let startProblem: StartFailure | undefined;
   void tree.started.then((start) => {
-    if (start.kind === "failed") {
-      broken = true;
-      startProblem = start.failure;
-      startFailure =
-        start.error === undefined ? "start_failed" : failureCode(start.error);
-      // 시작 오류(ENOENT 등)는 경로·로그인 내용이 섞일 수 있어 문구 대신 짧은 이름만 남긴다.
-      diagnostic(
-        "error",
-        "provider.program-not-started",
-        "the program could not start",
-        {
-          fields: { failure: start.failure },
-          ...(start.error !== undefined && { cause: start.error }),
-        }
-      );
+    switch (start.kind) {
+      case "running":
+        return;
+      case "not-started":
+        // 시작 오류(ENOENT 등)는 경로·로그인 내용이 섞일 수 있어 문구 대신 짧은 이름만 남긴다.
+        startFailure =
+          start.error === undefined ? "start_failed" : failureCode(start.error);
+        diagnostic(
+          "error",
+          "provider.program-not-started",
+          "the program could not start",
+          {
+            fields: { failure: start.failure },
+            ...(start.error !== undefined && { cause: start.error }),
+          }
+        );
+        break;
+      case "start-unknown":
+        startFailure = "start_unknown";
+        diagnostic(
+          "error",
+          "provider.program-start-unknown",
+          "the supervisor ended without reporting whether the program started",
+          { fields: { failure: start.failure } }
+        );
+        break;
     }
+    broken = true;
+    startProblem = start.failure;
   });
   relay?.ready.catch((error: unknown) => {
     diagnostic(
@@ -232,6 +253,8 @@ export function startProcess(options: {
     broken: boolean;
     /** 시작 실패·입력 실패처럼 끝을 확인한 뒤의 `broken`과 다르다. 실행 시도 폴더는 이 값으로 지울지 정한다. */
     ended: boolean;
+    /** 끝을 확인하지 못한 것이 대표의 그룹 밖에만 있다. 이미 받은 답은 온전하다. */
+    leftOutside?: true;
     causes: readonly string[];
     /** 시작하지 못한 까닭. `causes`의 짧은 이름은 여러 까닭을 하나로 합친다. */
     startProblem?: StartFailure;
@@ -255,6 +278,7 @@ export function startProcess(options: {
           };
         /** 확인하기 전에는 기록을 지우지 않는다. */
         let stopped = false;
+        let leftOutside = false;
         /** 닫히지 않았으면 트리 밖의 누군가(물려받은 자손)가 출력을 쥐고 아직 돈다. */
         let outputClosed = false;
         /** 컨테이너로 돌지 않았으면 처음부터 참이다. */
@@ -282,7 +306,12 @@ export function startProcess(options: {
               ),
             async () => {
               try {
-                await tree.stop();
+                const left = await unconfirmedEnd(tree);
+                if (left) {
+                  leftOutside = onlyOutsideLeft(left.failure);
+                  acceptLeftRun(left, options.stateDir);
+                  throw left.failure;
+                }
               } catch (error) {
                 // 끄기를 확인하지 못한 만드는 명령은 아직 컨테이너를 만들 수 있다: 컨테이너는 지우지 않고 다음 서버 시작에 맡긴다.
                 if (lease) creationClosed.reject(error);
@@ -353,19 +382,11 @@ export function startProcess(options: {
               containerGone = true;
             }
           ),
-          reported(
-            (error) =>
-              diagnostic(
-                "error",
-                "provider.process-record-kept",
-                "the process ended but its recovery record could not be removed",
-                { cause: error }
-              ),
-            async () => {
-              await queue;
-              if (stopped) forget();
-            }
-          ),
+          // 대기하던 요청은 정리의 끝(`done`)보다 먼저 끝난다.
+          async () => {
+            await exited;
+            if (stopped) forget();
+          },
         ]);
         if (failures.length > 0) broken = true;
         const causes = [
@@ -386,6 +407,9 @@ export function startProcess(options: {
           signal,
           broken,
           ended: stopped && outputClosed && containerGone,
+          ...(leftOutside && outputClosed && containerGone
+            ? { leftOutside: true as const }
+            : {}),
           causes,
           ...(startProblem !== undefined && { startProblem }),
           stderr,

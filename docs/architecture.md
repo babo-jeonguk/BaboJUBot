@@ -85,7 +85,7 @@ apps/server ──> @babojubot/db ─────────┐
 
 | `@babojubot/process` Entry Point | Exports | Allowed Consumers |
 | --- | --- | --- |
-| `@babojubot/process` | `launchTree`, `runTree`, `TreeLaunchRefused`, `prepareSupervisor`, `requireSupervisor`, `runCommand`, `boundChild`, `psField`, `Clock`, `realClock` | Product code, dev scripts, tests |
+| `@babojubot/process` | `launchTree`, `runTree`, `runForAnswer`, `unconfirmedEnd`, `TreeLaunchRefused`, `prepareSupervisor`, `requireSupervisor`, `runCommand`, `boundChild`, `psField`, `Clock`, `realClock` | Product code, dev scripts, tests |
 | `/remove-folder` | Folder deletion (retries transient Windows locks only) | Product code, dev scripts, tests |
 | `/test-cleanup` | Test process and folder cleanup (`folderRemoval`, `killUnlessGone`, `awaitedLater`, etc.), the wait for a server state through its organization Events (`readOnEvent`), and dev-script waits (`pollFor`, `boundedBy`, `ownedUntil`, `observeWithin`) | Dev scripts, tests |
 | `/owned-test` | `ownedTest`: one node:test test as one round of a tiered owner, refused (with the same `suiteRefusal` as Vitest) unless the node runner's suite context covers its tier | node:test tests |
@@ -98,9 +98,11 @@ apps/server ──> @babojubot/db ─────────┐
 | `/test-needs` | The closed table of behaviours a test may need, the record a skipped test leaves (`absenceOf`, `skipText`), and the verdict on a reported skip (`skipProblems`) | Runner entries (`needs` of `/testing` and `/owned-test`, the web `requires`), the report checkers, tests |
 | `/run-folder` | The test run folder for folders a test keeps on purpose (`acquireRunFolder`, `testRunFolder`, `refuseRealUserInRunFolder`) and the Vitest globalSetup `setup` that creates and removes it | Tests |
 | `/separate-cleanup`, `/staged-call` | A cleanup chain kept apart from the round's other resources (`separateCleanup`), and a stoppable call whose cleanup releases other resources once the call stops using them and then confirms the call's end (`stagedCall`) | Test helper files that own one run's resources (test files outside `db` and `process` cannot import them) |
-| `/recovery` | Supervisor cleanup (`cleanThroughSupervisor` for tagged processes and recorded PIDs), non-signaling identity and liveness checks for recorded processes and groups | Runtime restart recovery (`providers/recovery.ts`) and tests only |
+| `/recovery` | Supervisor cleanup of what an ended Run left (`cleanThroughSupervisor`, by the Run's marker and recorded Supervisor), and the identity a record holds (start time, boot) | Runtime restart recovery (`providers/recovery.ts`) and tests only |
 
 All other callers terminate spawned process trees solely through the `stop()` handle returned at launch.
+
+A cleanup that ends what a Run left accepts only a Run that has ended: `LeftRun`, made by `unconfirmedEnd` when a stop is refused, or a record an earlier server wrote. A live Run of this server has neither, so a recheck cannot end it.
 
 ## Seams
 

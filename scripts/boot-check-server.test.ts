@@ -210,8 +210,8 @@ ownedTest(
   "quick",
   async (owner) => {
     const { started, exited, server } = harness(owner);
-    const start: Extract<TreeStart, { kind: "failed" }> = {
-      kind: "failed",
+    const start: Extract<TreeStart, { kind: "not-started" }> = {
+      kind: "not-started",
       reason: "the program did not start",
       failure: { code: "NOT_STARTED", errno: "ENOENT" },
     };
@@ -395,8 +395,8 @@ ownedTest(
   "quick",
   async (owner) => {
     const { started, exited, server, stop, calls } = harness(owner);
-    const start: Extract<TreeStart, { kind: "failed" }> = {
-      kind: "failed",
+    const start: Extract<TreeStart, { kind: "not-started" }> = {
+      kind: "not-started",
       reason: "the program did not start",
       failure: { code: "NOT_STARTED", errno: "ENOENT" },
     };

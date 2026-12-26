@@ -103,10 +103,11 @@ export async function runBootCheckFlow({
       }
     },
     // 끄기가 모두 성공해야 폴더를 지운다: 끄지 못한 프로세스가 쓰는 폴더는 남긴다.
+    // Postgres는 서버 트리의 그룹 밖에 있어 트리 끄기에 맡기지 않고 먼저 멈춘다.
     async () => {
       try {
         await attemptAll(
-          [closeOpened, ...stopServers(), stopPostgres],
+          [closeOpened, stopPostgres, ...stopServers()],
           "the boot check could not stop everything it started"
         );
         await removeFolder();

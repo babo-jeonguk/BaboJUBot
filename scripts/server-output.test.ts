@@ -116,8 +116,8 @@ ownedTest("reports a failed start with the start object", "quick", async () => {
   const { tree, started, exited } = fakeTree();
   const clock = manualClock();
   const output = watched(tree, clock, 50);
-  const start: Extract<TreeStart, { kind: "failed" }> = {
-    kind: "failed",
+  const start: Extract<TreeStart, { kind: "not-started" }> = {
+    kind: "not-started",
     reason: "the program did not start",
     failure: { code: "NOT_STARTED", errno: "ENOENT" },
   };
@@ -350,8 +350,8 @@ ownedTest(
     const reason = new Error("stopped");
     const waiting = awaitedLater(output.ready({ signal: stop.signal }));
     stop.abort(reason);
-    const start: Extract<TreeStart, { kind: "failed" }> = {
-      kind: "failed",
+    const start: Extract<TreeStart, { kind: "not-started" }> = {
+      kind: "not-started",
       reason: "the program did not start",
       failure: { code: "NOT_STARTED", errno: "ENOENT" },
     };
@@ -519,8 +519,8 @@ ownedTest(
       const { tree, stdout, started } = fakeTree();
       const clock = manualClock();
       const output = watched(tree, clock, 50);
-      const start: Extract<TreeStart, { kind: "failed" }> = {
-        kind: "failed",
+      const start: Extract<TreeStart, { kind: "not-started" }> = {
+        kind: "not-started",
         reason: "the program did not start",
         failure: { code: "NOT_STARTED", errno: "ENOENT" },
       };
@@ -691,8 +691,8 @@ ownedTest("carries a start failure and a stop together", "quick", async () => {
   const { tree, started, exited } = fakeTree();
   const clock = manualClock();
   const output = watched(tree, clock, 50);
-  const start: Extract<TreeStart, { kind: "failed" }> = {
-    kind: "failed",
+  const start: Extract<TreeStart, { kind: "not-started" }> = {
+    kind: "not-started",
     reason: "the program did not start",
     failure: { code: "NOT_STARTED", errno: "ENOENT" },
   };
@@ -778,8 +778,8 @@ ownedTest(
   "failuresOf lists every independent failure once in a fixed order",
   "quick",
   () => {
-    const start: Extract<TreeStart, { kind: "failed" }> = {
-      kind: "failed",
+    const start: Extract<TreeStart, { kind: "not-started" }> = {
+      kind: "not-started",
       reason: "the program did not start",
       failure: { code: "NOT_STARTED", errno: "ENOENT" },
     };

@@ -31,6 +31,9 @@ declare module "./within-support.ts" {
 // 이 시험이 띄운 프로그램은 같은 시각의 다른 시험 실행 시도에도 그렇게 보이므로 이 파일은 따로 돈다.
 const owner = testFolders({ tier: "process" });
 
+/** 어느 OS도 내주지 않는 큰 번호라, 기록된 실행기는 이미 없다. */
+const goneFrom = (start: string) => ({ pid: 2 ** 31 - 2, start });
+
 const hide =
   'import ctypes, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); print("ready", flush=True); time.sleep(60)';
 async function hidden(lease: string, prefix: string[] = []) {
@@ -67,22 +70,26 @@ const scopes = probeEnvironment({
 describe("programs that hide their environment", needs("procfs"), () => {
   it("are unverified only when they started during the run", async () => {
     const lease = randomUUID();
-    const since = String(processStartTicks(process.pid)!);
     const pid = await hidden(lease);
+    const started = processStartTicks(pid)!;
     const refused = await owner.rejection(
       owner.acquire(
-        () => cleanThroughSupervisor({ lease, since }),
+        () =>
+          cleanThroughSupervisor({
+            lease,
+            recorded: goneFrom(String(started)),
+          }),
         "ends by itself",
         "the marker cleanup"
       ),
       "LEASE_HIDDEN_CLEAN"
     );
-    // 같은 사용자의 다른 프로그램도 함께 확인되지 못할 수 있다.
+    // 같은 사용자의 다른 프로그램도 함께 확인되지 못할 수 있다. 아래 정리는 이 프로그램이 시작한 틱만 빼므로, 그 성공이 이 프로그램이 그 까닭임을 보인다.
     expect(refused).toEqual(
       failureOf(TreeStopFailure, {
         code: "TREE_LEFT",
         leftReason: "UNCHECKED",
-        unchecked: expect.arrayContaining([pid]),
+        unchecked: expect.toSatisfy((count: number) => count >= 1),
       })
     );
     expect(exited(pid)).toBe(false);
@@ -90,7 +97,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
     await owner.step("LEASE_HIDDEN_CLEAN", () =>
       cleanThroughSupervisor({
         lease,
-        since: String(processStartTicks(pid)! + 1),
+        recorded: goneFrom(String(started + 1)),
       })
     );
     expect(exited(pid)).toBe(false);
@@ -110,7 +117,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
         "--quiet",
       ]);
       await owner.step("LEASE_HIDDEN_CLEAN", () =>
-        cleanThroughSupervisor({ lease, since })
+        cleanThroughSupervisor({ lease, recorded: goneFrom(since) })
       );
       expect(exited(pid)).toBe(false);
     }
@@ -144,7 +151,10 @@ describe("programs that hide their environment", needs("procfs"), () => {
     expect(processAlive(zombie)).toBe(true);
     expect(exited(zombie)).toBe(true);
     await owner.step("LEASE_HIDDEN_CLEAN", () =>
-      cleanThroughSupervisor({ lease: randomUUID(), since })
+      cleanThroughSupervisor({
+        lease: randomUUID(),
+        recorded: goneFrom(since),
+      })
     );
   });
 });

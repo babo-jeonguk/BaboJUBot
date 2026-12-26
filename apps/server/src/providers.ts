@@ -18,7 +18,7 @@ import {
   type ProviderChoiceProblem,
   type ProviderModels,
 } from "@babojubot/core";
-import { listProviderModels } from "@babojubot/runtime";
+import { cleanupList, listProviderModels } from "@babojubot/runtime";
 import { ServerStartRefused } from "./server-start-refused.ts";
 
 export type { ProviderChoiceProblem };
@@ -148,6 +148,7 @@ export function createProviderRegistry(
             loginCommand: c.adapter.loginCommand,
           }))
         ),
+        cleanup: cleanupList.notices(),
       };
     },
   };

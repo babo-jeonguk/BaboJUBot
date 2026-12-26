@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { failureCode, failureMessage } from "@babojubot/contracts";
+import {
+  failureCode,
+  failureMessage,
+  invariantBroken,
+} from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -7,13 +11,17 @@ import { fileURLToPath } from "node:url";
 import {
   resolvedCommand,
   superviseTree,
+  endLimitMs,
   stopGraceMs,
+  supervisorOwnEndMs,
   supervisorStopLimitMs,
   stopProblemOf,
   trialLimitMs,
   TreeStopFailure,
   windowsLaunch,
-  type StartFailure,
+  type NotStarted,
+  type RecordedSupervisor,
+  type StartUnknown,
   type SupervisorCommand,
   type TreeExit,
   type TreeStopProblem,
@@ -36,7 +44,8 @@ function buildTarget({ platform, arch }: System) {
 
 /** 시험 실행을 끄기 전에 본 것. */
 export type TrialStage =
-  | { stage: "NOT_STARTED"; start: StartFailure }
+  | { stage: "NOT_STARTED"; start: NotStarted }
+  | { stage: "START_UNKNOWN"; start: StartUnknown }
   | { stage: "EXIT"; exit: TreeExit }
   | { stage: "PASSED" };
 
@@ -50,7 +59,7 @@ export type SupervisorProblem =
   | { code: "NO_BUILD"; platform: string; arch: string }
   | { code: "NOT_FOUND"; file: string }
   | { code: "PREPARE_THREW"; failure: string }
-  | { code: "TRIAL_NOT_STARTED"; start: StartFailure }
+  | { code: "TRIAL_NOT_STARTED"; start: NotStarted }
   | { code: "TRIAL_EXIT"; exit: TreeExit }
   | { code: "TRIAL_STOP_FAILED"; after: TrialStage; stop: TreeStopProblem }
   | { code: "TRIAL_THREW"; failure: string }
@@ -87,7 +96,8 @@ export function supervisorBuild(
 }
 
 export type Supervisor =
-  { ok: true; file: string } | ({ ok: false } & SupervisorUnavailable);
+  | { ok: true; file: string; boot?: string }
+  | ({ ok: false } & SupervisorUnavailable);
 let supervisor: Supervisor | undefined;
 
 export type SupervisorLaunch =
@@ -112,22 +122,22 @@ export function supervisorUnavailable() {
   return supervisor?.ok ? undefined : unavailableOf(supervisor);
 }
 
-export const cleanupAnswerMs = stopGraceMs + supervisorStopLimitMs;
+/** 이 부팅의 식별자. 식별자가 없는 체제(Windows)이거나 준비·읽기에 실패했으면 `undefined`다. */
+export const supervisorBoot = () =>
+  supervisor?.ok ? supervisor.boot : undefined;
 
+/** 가장 긴 길: 기록된 실행기의 끝(제 상한을 넘기면 끝낸 뒤 다시) → 표식을 가진 프로그램의 끄기(확인할 수 없는 것의 다시 보기까지). */
+export const cleanupAnswerMs =
+  supervisorOwnEndMs + endLimitMs + stopGraceMs + supervisorStopLimitMs;
+
+/** 서버와 실행기가 함께 죽은 실행이 남긴 것을 끝낸다. 끝을 확인하지 못하면 까닭과 함께 던진다. */
 export async function cleanThroughSupervisor({
   lease,
-  since,
   recorded,
 }: {
-  lease?: string;
-  since?: string;
-  recorded?: { pid: number; start: string };
+  lease: string;
+  recorded: RecordedSupervisor;
 }) {
-  if (windows() && lease !== undefined)
-    throw new TreeStopFailure(
-      "MARKER_CLEANUP_UNSUPPORTED",
-      "Windows has no marker cleanup; the job object ends a run's tree"
-    );
   if (!supervisor?.ok) {
     const { reason, problem } = unavailableOf(supervisor);
     throw new TreeStopFailure(
@@ -145,8 +155,8 @@ export async function cleanThroughSupervisor({
       env: { PATH: process.env.PATH },
       stdio: ["ignore", "ignore", "ignore"],
     },
-    lease ?? "",
-    { inherited: {}, clean: { since, recorded } }
+    lease,
+    { inherited: {}, clean: recorded }
   );
   await answered(cleanupAnswerMs);
 }
@@ -186,7 +196,7 @@ async function trial(file: string): Promise<Supervisor> {
         "cmd.exe /d /c exit 7"
       )
     : { file, args: ["/bin/sh", "-c", "exit 7"], options: {} };
-  const { tree, abandon } = superviseTree(
+  const { tree, boot, abandon } = superviseTree(
     command,
     {
       command: windows() ? ["cmd.exe"] : ["/bin/sh"],
@@ -221,14 +231,23 @@ async function trial(file: string): Promise<Supervisor> {
   };
   const run = async (): Promise<Supervisor> => {
     const start = await tree.started;
-    if (start.kind === "failed") {
-      stopAfter({ stage: "NOT_STARTED", start: start.failure });
-      await tree.stop();
-      return {
-        ok: false,
-        reason: start.reason,
-        problem: { code: "TRIAL_NOT_STARTED", start: start.failure },
-      };
+    switch (start.kind) {
+      case "not-started":
+        stopAfter({ stage: "NOT_STARTED", start: start.failure });
+        await tree.stop();
+        return {
+          ok: false,
+          reason: start.reason,
+          problem: { code: "TRIAL_NOT_STARTED", start: start.failure },
+        };
+      case "start-unknown":
+        stopAfter({ stage: "START_UNKNOWN", start: start.failure });
+        await tree.stop();
+        return invariantBroken(
+          "a trial whose start is unknown was stopped as if it had ended"
+        );
+      case "running":
+        break;
     }
     waiting = { for: "EXIT" };
     const exit = await tree.exited;
@@ -242,8 +261,18 @@ async function trial(file: string): Promise<Supervisor> {
       };
     }
     stopAfter({ stage: "PASSED" });
-    await tree.stop({ graceMs: 0 });
-    return { ok: true, file };
+    try {
+      await tree.stop({ graceMs: 0 });
+    } catch (error) {
+      // 시험 프로그램은 아무것도 띄우지 않아, 확인하지 못한 프로그램은 이 시험의 것이 아니다.
+      if (
+        !(error instanceof TreeStopFailure) ||
+        error.leftReason !== "UNCHECKED"
+      )
+        throw error;
+    }
+    const known = await boot;
+    return { ok: true, file, ...(known !== undefined && { boot: known }) };
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -286,9 +315,9 @@ async function trial(file: string): Promise<Supervisor> {
 export async function prepareSupervisor(
   options: { file?: string } = {}
 ): Promise<Supervisor> {
-  const build =
-    options.file === undefined ? supervisorBuild() : { file: options.file };
   try {
+    const build =
+      options.file === undefined ? supervisorBuild() : { file: options.file };
     supervisor =
       "problem" in build
         ? { ok: false, ...build }

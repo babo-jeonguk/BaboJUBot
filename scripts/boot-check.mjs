@@ -13,7 +13,7 @@ import {
   processAlive,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
-import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import { attemptEach, hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { leftoverStopSeconds } from "@babojubot/db/admin";
 import {
   cleanupTimeoutMs,
@@ -142,6 +142,26 @@ function readTimeout(name) {
   return ms;
 }
 
+const stopPostgres = () =>
+  stopLeftPostgres({
+    readPostmaster,
+    pgCtl,
+    // 단계 신호가 pg_ctl을 끝내고, limitMs는 그것을 뒤에서 받친다.
+    runPgCtl: (command, args, { limitMs, signal }) =>
+      runCommand(command, args, {
+        limitMs,
+        signal,
+        maxOutputBytes: 2_000,
+      }),
+    alive: processAlive,
+    note,
+    timers: realClock,
+    dataDir,
+    stopSeconds: leftoverStopSeconds,
+    limitMs: cleanupTimeoutMs,
+    checkMs: postgresCheckMs,
+  });
+
 const servers = [];
 const stop = createStop({
   graceMs: stopGraceMs,
@@ -151,15 +171,22 @@ const stop = createStop({
 async function killServerAndExit(reason) {
   report({ code: "STOPPED", stop: reason });
   report({ code: "GRACE_EXPIRED", ms: stopGraceMs });
-  const results = await Promise.allSettled(servers.map((tree) => tree.stop()));
-  for (const result of results)
-    if (result.status === "rejected") {
-      report({ code: "TREE_MAY_REMAIN" });
-      note(inspect(result.reason));
-    }
+  // 정리와 같은 차례다(boot-check-flow.mjs).
+  const failures = await attemptEach([stopPostgres]);
+  const stops = await Promise.allSettled(servers.map((tree) => tree.stop()));
+  for (const result of stops)
+    if (result.status === "rejected") failures.push(result.reason);
+  for (const failure of failures) {
+    report(
+      failure instanceof BootCheckFailure
+        ? failure.result
+        : { code: "TREE_MAY_REMAIN" }
+    );
+    note(inspect(failure));
+  }
   report({ code: "FOLDER_LEFT", folder: home });
-  // 비상 종료: 출력이 다 닿기를 기다리지 않는다(afterOutput을 쓰지 않는다). 멈춤 시한이 지나 자기 시한 + 유예 안에 끝나는 것을
-  // 지키는 자리라, 표준 출력을 아무도 읽지 않을 때 출력을 기다리면 그 시한을 넘긴다.
+  // 유예는 이 비상 정리가 시작되는 때다. 끝은 Postgres 멈춤과 트리 끄기의 제 상한이 정한다. 출력이 다 닿기는 기다리지 않는다
+  // (afterOutput을 쓰지 않는다): 표준 출력을 아무도 읽지 않으면 끝나지 않는다.
   process.exit(1);
 }
 
@@ -222,25 +249,7 @@ const { code } = await runBootCheckFlow({
     report({ code: "CLOSED_NORMALLY" });
   },
   stopServers: () => servers.map((tree) => () => tree.stop()),
-  stopPostgres: () =>
-    stopLeftPostgres({
-      readPostmaster,
-      pgCtl,
-      // 단계 신호가 pg_ctl을 끝내고, limitMs는 그것을 뒤에서 받친다.
-      runPgCtl: (command, args, { limitMs, signal }) =>
-        runCommand(command, args, {
-          limitMs,
-          signal,
-          maxOutputBytes: 2_000,
-        }),
-      alive: processAlive,
-      note,
-      timers: realClock,
-      dataDir,
-      stopSeconds: leftoverStopSeconds,
-      limitMs: cleanupTimeoutMs,
-      checkMs: postgresCheckMs,
-    }),
+  stopPostgres,
   // 내장 Postgres를 멈춘 직후 Windows가 잠깐 쥐는 파일을 기다리려고 다시 시도를 5번으로 둔다.
   // 이 서버는 실제 프로바이더 연결 없이 뜨므로(BABOJUBOT_PROVIDERS 빈 값) 프로바이더 프로그램과 그 복구 기록은 생기지 않는다.
   removeFolder: () => removeFolderWithin(home, { retries: 5 }),

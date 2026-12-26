@@ -6,9 +6,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { callArming } from "./call-arming-support.ts";
 import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
 import type { FakeSupervisor } from "./fake-supervisor-support.ts";
-import { launchTree, OutputOpenAfterEnd, runTree } from "./launch.ts";
+import {
+  launchTree,
+  OutputOpenAfterEnd,
+  runForAnswer,
+  runTree,
+  type LeftRun,
+  type TreeRun,
+  type TreeRunOptions,
+} from "./launch.ts";
 import {
   endLimitMs,
+  supervisorProtocol,
   TreeStopFailure,
   treeRunEndMs,
   treeStopMs,
@@ -130,25 +139,29 @@ async function heldProgram(label: string, body = keep) {
 }
 
 /**
- * 끄기 요청에는 `reply`(기본은 그룹이 끝나지 않았다는 답)로 답하고 아무것도 끄지 않으며 프로그램의 끝도 알리지 않는 가짜 실행기.
+ * 끄기 요청에는 `replies`(기본은 그룹이 끝나지 않았다는 답)로 답하고 아무것도 끄지 않으며 프로그램의 끝도 알리지 않는 가짜 실행기.
  * SIGTERM을 받으면 `termLog`에 남긴다(서버가 관리자인 실행기에 TERM을 보냈는지 본다).
  */
 const stubbornSupervisor =
   ({
     lingerMs = 0,
-    reply = "left TREE_NOT_ENDED: 1 (the process group did not end)",
+    replies = [
+      "left-program group 41 node",
+      "left-program outside 52",
+      "left TREE_NOT_ENDED 1 1 2: 2 (the tree did not end)",
+    ],
     exitCode = 1,
     termLog,
   }: {
     lingerMs?: number;
-    reply?: string;
+    replies?: readonly [string, ...string[]];
     exitCode?: number;
     termLog?: string;
   } = {}) =>
   (command: readonly string[]): FakeSupervisor => ({
     leader: { command, stdout: "ignore", detached: true, reportsExit: false },
     answers: ["ok PID"],
-    stop: { reply, exitCode, lingerMs },
+    stop: { replies, exitCode, lingerMs },
     ...(termLog === undefined ? {} : { termLog }),
   });
 
@@ -156,8 +169,24 @@ const stubbornSupervisor =
 const leakySupervisor = (command: readonly string[]): FakeSupervisor => ({
   leader: { command, stdout: "inherit", detached: false, reportsExit: true },
   answers: ["ok PID"],
-  stop: { reply: "ended", exitCode: 0, lingerMs: 0 },
+  stop: { replies: ["ended"], exitCode: 0, lingerMs: 0 },
 });
+
+/** `stubbornSupervisor`의 기본 답이 서버에 남기는 실패. */
+const treeLeft = {
+  code: "TREE_LEFT",
+  left: "2 (the tree did not end)",
+  leftReason: "TREE_NOT_ENDED",
+  programs: {
+    group: 1,
+    outside: 1,
+    listed: [
+      { place: "group", pid: 41, name: "node" },
+      { place: "outside", pid: 52 },
+    ],
+  },
+  unchecked: 2,
+} as const;
 
 /** 약속을 말하지 않는 프로그램을 실행기 자리에 둔다. */
 async function silentSupervisor(body: string) {
@@ -170,14 +199,13 @@ async function silentSupervisor(body: string) {
   return file;
 }
 
-/** 정리의 끄기는 그 결함이 만드는 답(`expectStop`)으로만 끝날 수 있다: 그 답이면 실행기는 정리됐고 프로그램의 끝은 `holder`의 정리가 그 뒤에 확인한다. */
-function launchFaulted(
-  fault: SupervisorFault,
-  options: TreeLaunch,
+/** 정리의 끄기는 그 장면이 만드는 답(`expectStop`)으로만 끝날 수 있다: 그 답이면 실행기는 정리됐고 프로그램의 끝은 `holder`의 정리가 그 뒤에 확인한다. */
+function leavingTree(
+  launch: () => ReturnType<typeof launchTree>,
   expectStop: TreeStopCode
 ) {
   return owner.acquire(
-    () => supervisorCalls.run(fault, () => launchTree(options), owner),
+    launch,
     async (tree, deadline) => {
       try {
         await deadline.within(tree.stop(), "LAUNCH_STOP_TREE_RELEASE");
@@ -187,10 +215,19 @@ function launchFaulted(
         throw error;
       }
     },
-    "a tree under a faulty supervisor",
+    "a tree whose stop leaves something",
     { releaseCap: treeStopCapMs }
   );
 }
+const launchFaulted = (
+  fault: SupervisorFault,
+  options: TreeLaunch,
+  expectStop: TreeStopCode
+) =>
+  leavingTree(
+    () => supervisorCalls.run(fault, () => launchTree(options), owner),
+    expectStop
+  );
 
 describe(
   "stopping a tree on Linux and macOS",
@@ -224,13 +261,7 @@ describe(
       await lifelines.connected(moved.name);
       // 진단은 문구가 아니라 원인 코드와 실행기의 답(그대로)으로 남는다.
       const reason = await refusedStop(tree);
-      expect(reason).toEqual(
-        failureOf(TreeStopFailure, {
-          code: "TREE_LEFT",
-          left: "1 (the process group did not end)",
-          leftReason: "TREE_NOT_ENDED",
-        })
-      );
+      expect(reason).toEqual(failureOf(TreeStopFailure, treeLeft));
       expect(lifelines.open(moved.name)).toBe(true);
       expect(lifelines.open(leader.name)).toBe(true);
       expect(fault.replaced).toEqual([command]);
@@ -266,13 +297,7 @@ describe(
       );
       await lifelines.connected(leader.name);
       const reason = await refusedStop(tree);
-      expect(reason).toEqual(
-        failureOf(TreeStopFailure, {
-          code: "TREE_LEFT",
-          left: "1 (the process group did not end)",
-          leftReason: "TREE_NOT_ENDED",
-        })
-      );
+      expect(reason).toEqual(failureOf(TreeStopFailure, treeLeft));
       expect(fault.replaced).toEqual([command]);
       expect(entryState(termLog)).toBe("absent");
     });
@@ -306,7 +331,7 @@ describe(
           leader.script,
         ];
         const fault: SupervisorFault = {
-          supervisor: stubbornSupervisor({ reply, exitCode }),
+          supervisor: stubbornSupervisor({ replies: [reply], exitCode }),
           replaced: [],
         };
         const tree = launchFaulted(
@@ -356,13 +381,7 @@ describe(
       );
       await lifelines.connected(leader.name);
       const reason = await refusedStop(tree);
-      expect(reason).toEqual(
-        failureOf(TreeStopFailure, {
-          code: "TREE_LEFT",
-          left: "1 (the process group did not end)",
-          leftReason: "TREE_NOT_ENDED",
-        })
-      );
+      expect(reason).toEqual(failureOf(TreeStopFailure, treeLeft));
       expect(
         await owner.wait(
           owner.observe(tree.exited, "the tree's exit"),
@@ -416,14 +435,132 @@ describe(
         ),
         "LAUNCH_STOP_RUN_LIMIT"
       );
-      expect(reason).toEqual(
-        failureOf(TreeStopFailure, {
-          code: "TREE_LEFT",
-          left: "1 (the process group did not end)",
-          leftReason: "TREE_NOT_ENDED",
-        })
-      );
+      expect(reason).toEqual(failureOf(TreeStopFailure, treeLeft));
       expect(fault.replaced).toEqual([command]);
+    });
+
+    /** 대표가 `answer`를 쓰고 스스로 끝난 뒤 끄기에 `replies`로 답하는 실행 하나. */
+    async function leavingRun(
+      replies: readonly [string, ...string[]],
+      start: (
+        options: TreeRunOptions,
+        onLeft: (left: LeftRun) => void
+      ) => Promise<TreeRun>
+    ) {
+      const name = unique("answering");
+      const folder = await owner.within(
+        owner.make("babojubot-launch-stop-"),
+        "LAUNCH_STOP_FOLDER"
+      );
+      const leader = lifelineHolder(
+        lifelines,
+        name,
+        path.join(folder, "pid"),
+        'process.getBuiltinModule("node:fs").writeSync(1, "answer"); process.exit(0);'
+      );
+      const command: [string, ...string[]] = [
+        process.execPath,
+        "-e",
+        leader.code,
+      ];
+      const fault: SupervisorFault = {
+        supervisor: (program) => ({
+          hello: `babojubot-supervisor ${supervisorProtocol} 77 -`,
+          leader: {
+            command: program,
+            stdout: "inherit",
+            detached: false,
+            reportsExit: true,
+          },
+          answers: ["ok PID"],
+          stop: { replies, exitCode: 1, lingerMs: 0 },
+        }),
+        replaced: [],
+      };
+      const left: LeftRun[] = [];
+      const run = acquireRun(
+        owner,
+        (signal) =>
+          supervisorCalls.run(
+            fault,
+            () =>
+              start(
+                {
+                  command,
+                  args: [],
+                  cwd: process.cwd(),
+                  env: { PATH: process.env.PATH },
+                  limitMs: stageTierMs.step,
+                  signal,
+                  maxOutputBytes: 1024,
+                  overflow: "stop",
+                },
+                (found) => left.push(found)
+              ),
+            owner
+          ),
+        "a tree run",
+        {
+          cap: stageTierMs.step + treeRunEndCapMs,
+          endMs: treeRunEndCapMs,
+          endConfirmedBy: leader.end,
+        }
+      );
+      return { run, left };
+    }
+    const outsideOnly = [
+      "left-program outside 52 node",
+      "left TREE_NOT_ENDED 0 1 0: 1 outside its group",
+    ] as const;
+    const groupLeft = [
+      "left-program group 41 node",
+      "left TREE_NOT_ENDED 1 0 0: 1 in its group",
+    ] as const;
+    const uncheckedOnly = ["left UNCHECKED 2: 2 could not be checked"] as const;
+
+    it.each([
+      ["programs outside its group", outsideOnly, "TREE_NOT_ENDED"],
+      ["programs that could not be checked", uncheckedOnly, "UNCHECKED"],
+    ] as const)(
+      "gives a query its answer and tells of what is left when only %s are left",
+      async (_what, replies, leftReason) => {
+        const { run, left } = await leavingRun(replies, runForAnswer);
+        const answer = await owner.within(run, "LAUNCH_STOP_RUN_OUTPUT");
+        expect(answer).toMatchObject({ started: true, code: 0 });
+        expect(answer.started && answer.stdout.toString()).toBe("answer");
+        expect(
+          left.map(({ lease, supervisor, failure }) => ({
+            lease,
+            supervisor,
+            failure,
+          }))
+        ).toEqual([
+          {
+            lease: expect.any(String),
+            supervisor: { pid: expect.any(Number), start: "77" },
+            failure: failureOf(TreeStopFailure, {
+              code: "TREE_LEFT",
+              leftReason,
+            }),
+          },
+        ]);
+      }
+    );
+
+    it("gives a query no answer while its program's group still runs, and tells of what is left", async () => {
+      const { run, left } = await leavingRun(groupLeft, runForAnswer);
+      const failure = await owner.rejection(run, "LAUNCH_STOP_RUN_OUTPUT");
+      expect(failure).toEqual(
+        failureOf(TreeStopFailure, { leftReason: "TREE_NOT_ENDED" })
+      );
+      expect(left.map((each) => each.failure)).toEqual([failure]);
+    });
+
+    it("fails a run that needs its programs' end even when only programs outside its group are left", async () => {
+      const { run } = await leavingRun(outsideOnly, runTree);
+      expect(await owner.rejection(run, "LAUNCH_STOP_RUN_OUTPUT")).toEqual(
+        failureOf(TreeStopFailure, { leftReason: "TREE_NOT_ENDED" })
+      );
     });
 
     // `OutputOpenAfterEnd`는 트리의 끝을 확인한 뒤에만 난다(`runTree`의 계약). 대표가 남긴 프로그램이 출력을 쥔 채 트리 밖의 누군가를 대신한다.
@@ -489,7 +626,7 @@ describe(
 );
 
 // Linux의 감독 실행기는 트리의 고아를 거두는 부모(subreaper)다. 그룹을 끈 뒤 새 세션으로 나간 자손도 자기 자식이 되므로 직접 끄고
-// 끝까지 확인한다. 거두지 않은 자식이라 그 번호는 다른 프로세스에 가지 않는다. macOS에는 subreaper가 없어 실행기의 표식 정리가 맡는다.
+// 끝까지 확인한다. 거두지 않은 자식이라 그 번호는 다른 프로세스에 가지 않는다. macOS에는 subreaper가 없어 표식으로 찾기만 한다(아래).
 describe("stopping a tree on Linux", needs("orphan-adoption"), () => {
   it("ends what left for a new session through the supervisor alone", async () => {
     const leader = await holder("leader");
@@ -526,6 +663,58 @@ describe("stopping a tree on Linux", needs("orphan-adoption"), () => {
   });
 });
 
+// macOS의 번호는 신호하기 직전에 남에게 갈 수 있어, 표식으로만 찾은 프로그램은 끄지 않고 남았다고 답한다. 대표와 그 그룹은 끈다.
+describe("stopping a tree on macOS", needs("telling-found-programs"), () => {
+  it("ends the leader's group and tells of what left for a new session", async () => {
+    const leader = await holder("leader");
+    const stubborn = await holder(
+      "stubborn",
+      `process.on("SIGTERM", () => {}); ${keep}`
+    );
+    const moved = await holder("moved");
+    const spawned = (script: string, detached: boolean) =>
+      `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(script)}], { stdio: "ignore", detached: ${detached} });`;
+    const tree = leavingTree(
+      () =>
+        launchTree({
+          command: [
+            process.execPath,
+            "-e",
+            `${leader.script} ${spawned(stubborn.script, false)} ${spawned(moved.script, true)}`,
+          ],
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          stdio: ["ignore", "ignore", "ignore"],
+        }),
+      "TREE_LEFT"
+    );
+    await lifelines.connected(leader.name);
+    await lifelines.connected(stubborn.name);
+    await lifelines.connected(moved.name);
+    expect(await refusedStop(tree)).toEqual(
+      failureOf(TreeStopFailure, {
+        code: "TREE_LEFT",
+        leftReason: "TREE_NOT_ENDED",
+        programs: {
+          group: 0,
+          outside: 1,
+          listed: [
+            {
+              place: "outside",
+              pid: expect.any(Number),
+              name: path.basename(process.execPath),
+            },
+          ],
+        },
+      })
+    );
+    await lifelines.closed(leader.name);
+    await lifelines.closed(stubborn.name);
+    expect(lifelines.open(moved.name)).toBe(true);
+  });
+});
+
 // 시작 응답 전에 멈춘 실행기는 그 프로세스를 끄고 끝을 확인한 뒤, 트리의 끝을 확인하지 못했다는 원인과 함께 실패한다. 세 OS가 같은 길이다.
 describe("stopping a tree whose supervisor never reports its start", () => {
   it("ends the supervisor and fails with the cause within its limit", async () => {
@@ -554,3 +743,46 @@ describe("stopping a tree whose supervisor never reports its start", () => {
     expect(fault.replaced).toEqual([[process.execPath]]);
   });
 });
+
+// 띄운 뒤 알리기 전에 끝난 실행기는 프로그램을 남겼을 수 있다. Windows에서는 그 실행기의 job object가 닫히며 함께 끝나 이 장면이 없다.
+describe(
+  "stopping a tree whose supervisor ended after launching and before reporting",
+  needs("posix-tree-cleanup"),
+  () => {
+    it.each([
+      { shape: "ended without a word", answers: [] },
+      { shape: "broke the protocol", answers: ["launched"] },
+    ])(
+      "does not take the program as ended when it $shape",
+      async ({ answers }) => {
+        const program = await holder("unreported-leader");
+        const tree = launchFaulted(
+          {
+            supervisor: (command) => ({
+              leader: {
+                command,
+                stdout: "ignore",
+                detached: true,
+                reportsExit: false,
+              },
+              answers,
+            }),
+            replaced: [],
+          },
+          {
+            command: [process.execPath],
+            args: ["-e", program.script],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH },
+            stdio: ["ignore", "ignore", "ignore"],
+          },
+          "TREE_END_UNCONFIRMED"
+        );
+        await lifelines.connected(program.name);
+        expect(await refusedStop(tree)).toEqual(
+          failureOf(TreeStopFailure, { code: "TREE_END_UNCONFIRMED" })
+        );
+      }
+    );
+  }
+);

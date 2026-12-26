@@ -19,9 +19,11 @@ import {
   useArtifact,
   useOrganization,
   useOrganizations,
+  useProviderSettings,
   useRun,
   useTask,
 } from "./api.ts";
+import { cleanupCountText } from "./cleanup-notices.tsx";
 import { useOpenCreateOrganization } from "./create-organization.tsx";
 import {
   InboxPanel,
@@ -342,6 +344,16 @@ function Rail() {
   const panel = useInboxPanel();
   const attention = useAttention();
   const openCreate = useOpenCreateOrganization();
+  const { data: saved, isError } = useProviderSettings();
+  const toSettle = {
+    count: saved?.cleanup.length,
+    isError: isError && saved === undefined,
+  };
+  const settingsText = toSettle.isError
+    ? "전역 설정 · 상태를 불러오지 못함"
+    : toSettle.count
+      ? `전역 설정 · ${cleanupCountText(toSettle.count)}`
+      : "전역 설정";
   return (
     <nav
       aria-label="연구 조직"
@@ -402,16 +414,17 @@ function Rail() {
         </button>
       </Tip>
       <div className="flex-1" />
-      <Tip side="right" content="전역 설정">
+      <Tip side="right" content={settingsText}>
         <Link
           to="/settings"
           className={railItem(settings)}
           aria-current={settings ? "page" : undefined}
-          aria-label="전역 설정"
+          aria-label={settingsText}
         >
           <ActiveBar on={settings} />
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl text-lg">
+          <span className="relative flex h-9 w-9 items-center justify-center rounded-xl text-lg">
             ⚙
+            <AttentionBadge {...toSettle} className={badgeClass} />
           </span>
           <span className="text-[10px] text-white/60">설정</span>
         </Link>

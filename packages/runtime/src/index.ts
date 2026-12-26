@@ -24,6 +24,9 @@ export {
   processRecordPids,
   recoverProviderProcesses,
 } from "./providers/recovery.ts";
+export { cleanupList, type CleanupSubject } from "./providers/cleanup-list.ts";
+export { prepareRunSupervisor } from "./providers/supervisor-notice.ts";
+export { acceptQueryLeft } from "./providers/left-runs.ts";
 export { sharedVariables } from "./providers/process.ts";
 export * from "./providers/login.ts";
 export * from "./providers/container.ts";

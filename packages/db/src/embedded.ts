@@ -65,7 +65,7 @@ const temporaryPrefix = "babojubot-pg-";
 const ownerSuffix = ".owner";
 const logName = "postgres.log";
 
-/** `handle`은 주인이 듣는 연결의 자리(Unix 소켓 파일, Windows named pipe)이고 `pid`는 안내 문구에만 쓴다. `handle`이 없으면 연결 없이 번호만 적은 예전 형식 기록이다. */
+/** `handle`은 주인이 듣는 연결의 자리(Unix 소켓 파일, Windows named pipe)이고 `pid`는 안내 문구에만 쓴다. `handle`이 없는 예전 형식 기록은 주인을 확인할 수 없다. */
 type Owner = { pid: number; persistent: boolean; handle?: string };
 type Lease = { generation: number; previous: Owner | undefined };
 type Started = { pid: number; identity: string | undefined };
@@ -761,9 +761,13 @@ function connectsTo(handle: string): Promise<boolean> {
   });
 }
 
-/** 확인하지 못하면 원인과 함께 던진다. 연결 없는 예전 형식 기록은 번호로만 본다(`legacyOwnerAlive`). */
+/** 확인하지 못하면 던진다. 연결 없는 예전 형식 기록은 번호로 짐작하지 않고 확인하지 못한 것으로 둔다. */
 async function ownerAlive(dir: string, owner: Owner): Promise<boolean> {
-  if (owner.handle === undefined) return legacyOwnerAlive(owner.pid);
+  if (owner.handle === undefined)
+    throw new EmbeddedPostgresFailure(
+      { code: "EMBEDDED_OWNER_UNCHECKED" },
+      `the owner record in ${dir} comes from an earlier version and does not say how to check whether its owner (pid ${owner.pid}) runs. Stop that BaboJUBot process if it still runs. If no BaboJUBot process uses the folder, delete ${dir}.`
+    );
   if (held.get(dir)?.handle === owner.handle) return true;
   try {
     return await connectsTo(owner.handle);
@@ -773,19 +777,6 @@ async function ownerAlive(dir: string, owner: Owner): Promise<boolean> {
       `whether the owner of ${dir} runs could not be checked`,
       { cause: error }
     );
-  }
-}
-
-/**
- * 예전 형식 기록(연결 없이 번호만 적음)의 주인이 살아 있는가. 다른 사용자의 프로세스면 EPERM이며 살아 있다. 번호가 재사용됐으면
- * 살아 있다고 보아 손대지 않는다(이전 판과 같은 판단). 이 판부터 쓰는 기록에는 연결이 있어 이 길을 지나지 않는다.
- */
-function legacyOwnerAlive(pid: number) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 

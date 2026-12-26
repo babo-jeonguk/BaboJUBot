@@ -2,18 +2,58 @@
 //! (<https://cr.yp.to/proto/netstrings.txt>), so no value inside a message can split or forge another.
 //! Messages, their order and the shared test files: docs/providers.md › Supervisor.
 
-use crate::leftover::{Cause, Leftover, StopResult, end_message};
+use crate::attempt::Failures;
+use crate::leftover::{
+    Cause, Leftover, OsFailure, StopFailure, StopResult, after_failures, end_messages,
+};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 pub const DEFAULT_GRACE: Duration = Duration::from_millis(2000);
 pub const END_LIMIT: Duration = Duration::from_secs(10);
+/// How long one stop may take. Its steps share this one deadline: the grace, the last wait, the recheck of unchecked programs
+/// and the program's own end. Past it, a step looks once and waits for nothing.
+pub const fn stop_limit(grace: Duration) -> Duration {
+    grace
+        .saturating_add(END_LIMIT)
+        .saturating_add(DEFAULT_GRACE)
+}
+/// How long a supervisor that lost its server may take to end its tree.
+pub const OWN_END_LIMIT: Duration = stop_limit(DEFAULT_GRACE);
 pub const POLL: Duration = Duration::from_millis(20);
 pub const MESSAGE_LIMIT: usize = 1024 * 1024;
+/// The exit code after the control channel failed or the server broke the protocol: this supervisor's answers may not have arrived.
+pub const FAULT: i32 = 3;
 
-pub fn hello(start: Option<u64>) -> String {
-    let start = start.map_or("-".to_owned(), |start| start.to_string());
-    format!("babojubot-supervisor {PROTOCOL} {start}")
+/// What the first message tells about this supervisor: a value, why it could not be read, or that this system has none.
+pub enum Told {
+    Value(String),
+    Unread(OsFailure),
+    #[cfg_attr(unix, allow(dead_code))]
+    Nothing,
+}
+
+impl From<Result<String, OsFailure>> for Told {
+    fn from(read: Result<String, OsFailure>) -> Self {
+        read.map_or_else(Told::Unread, Told::Value)
+    }
+}
+
+impl std::fmt::Display for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Told::Value(value) => f.write_str(value),
+            Told::Unread(why) => write!(f, "-:{}", why.code()),
+            Told::Nothing => f.write_str("-"),
+        }
+    }
+}
+
+/// `start` is when this supervisor started, `boot` the system's own id of this boot.
+pub fn hello(start: &Told, boot: &Told) -> String {
+    format!("babojubot-supervisor {PROTOCOL} {start} {boot}")
 }
 
 pub fn frame(text: &str) -> Vec<u8> {
@@ -123,36 +163,51 @@ pub enum Command {
     Interrupt,
 }
 
-/// Any other message, including `stop` without a whole number of ms, is None and the control loop drops it.
-fn parse(message: &str) -> Option<Command> {
-    if message == "kill-leader" {
-        return Some(Command::KillLeader);
+/// Only the first word of a message goes into a text: what follows it may be a value the server keeps to itself.
+fn refused(message: &str) -> String {
+    let word: String = message
+        .split(' ')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(32)
+        .collect();
+    format!("the message {word:?} is not allowed here")
+}
+
+fn parse(message: &str) -> Result<Command, String> {
+    match message.split_once(' ') {
+        None if message == "kill-leader" => Ok(Command::KillLeader),
+        None if message == "interrupt" => Ok(Command::Interrupt),
+        Some(("stop", grace)) => match grace.parse::<u64>() {
+            Ok(grace) => Ok(Command::Stop(Duration::from_millis(grace))),
+            Err(_) => Err("\"stop\" came without a whole number of milliseconds".to_owned()),
+        },
+        _ => Err(refused(message)),
     }
-    if message == "interrupt" {
-        return Some(Command::Interrupt);
-    }
-    let grace = message.strip_prefix("stop ")?.parse::<u64>().ok()?;
-    Some(Command::Stop(Duration::from_millis(grace)))
 }
 
 pub struct Start {
     pub env: Vec<(String, String)>,
     #[cfg_attr(windows, allow(dead_code))]
     pub marker: Option<String>,
+    /// The server's record of this supervisor. Nobody but this supervisor knows of its tree's end once the server is gone.
+    pub record: Option<PathBuf>,
     pub rest: Messages,
     pub waiting: Vec<String>,
 }
 
-#[cfg_attr(windows, allow(dead_code))]
+/// What a run left when its server and its supervisor ended: the run's marker, and that supervisor by its id and its start.
+/// The run's programs started after its supervisor.
 pub struct Clean {
-    pub marker: Option<String>,
-    pub since: Option<u64>,
-    pub recorded: Option<(i32, u64)>,
+    #[cfg_attr(windows, allow(dead_code))]
+    pub marker: String,
+    pub recorded: (i32, u64),
 }
 
 pub enum StartRequest {
     Start(Start),
-    Clean(#[cfg_attr(windows, allow(dead_code))] Clean),
+    Clean(Clean),
     Ended,
     Refused(String),
 }
@@ -174,18 +229,36 @@ fn marker_value(value: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
+/// Only the record named after this run's marker is this supervisor's own to remove. No other run has the same name.
+fn own_record(value: &str, marker: Option<&str>) -> Result<PathBuf, String> {
+    let marker = marker.ok_or("the record came before the run's marker")?;
+    let record = PathBuf::from(value);
+    if !record.is_absolute() || record.file_name() != Some(format!("{marker}.json").as_ref()) {
+        return Err("the record is not named after this run's marker".to_owned());
+    }
+    Ok(record)
+}
+
+fn recorded_process(value: &str) -> Result<(i32, u64), String> {
+    value
+        .split_once(' ')
+        .and_then(|(pid, start)| Some((pid.parse::<i32>().ok()?, start.parse::<u64>().ok()?)))
+        .filter(|&(pid, _)| pid > 1)
+        .ok_or_else(|| format!("\"recorded {value}\" is not a process id above 1 and a start time"))
+}
+
 pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) -> StartRequest {
     let mut messages = Messages::default();
     let mut env = Vec::new();
     let mut marker = None;
-    let mut since = None;
     let mut recorded = None;
+    let mut record = None;
     loop {
         if termination.requested() {
             return StartRequest::Ended;
         }
         let bytes = match channel.read(POLL) {
-            Read::Closed => return StartRequest::Ended,
+            Read::Closed | Read::Failed(_) => return StartRequest::Ended,
             Read::Nothing => continue,
             Read::Bytes(bytes) => bytes,
         };
@@ -199,56 +272,32 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
                 return StartRequest::Start(Start {
                     env,
                     marker,
+                    record,
                     rest: messages,
                     waiting: complete.collect(),
                 });
             }
             if message == "clean" {
-                if marker.is_none() && recorded.is_none() {
+                let Some((marker, recorded)) = marker.zip(recorded) else {
                     return StartRequest::Refused(
-                        "clean came without the run's marker or a recorded process".to_owned(),
+                        "clean came without the run's marker or its recorded supervisor".to_owned(),
                     );
-                }
-                return StartRequest::Clean(Clean {
-                    marker,
-                    since,
-                    recorded,
-                });
+                };
+                return StartRequest::Clean(Clean { marker, recorded });
             }
-            if let Some(entry) = message.strip_prefix("env ") {
-                match environment_entry(entry) {
-                    Ok(pair) => env.push(pair),
-                    Err(why) => return StartRequest::Refused(why),
+            let read = match message.split_once(' ') {
+                Some(("env", entry)) => environment_entry(entry).map(|pair| env.push(pair)),
+                Some(("marker", value)) => marker_value(value).map(|value| marker = Some(value)),
+                Some(("record", value)) => {
+                    own_record(value, marker.as_deref()).map(|path| record = Some(path))
                 }
-            } else if let Some(value) = message.strip_prefix("marker ") {
-                match marker_value(value) {
-                    Ok(value) => marker = Some(value),
-                    Err(why) => return StartRequest::Refused(why),
+                Some(("recorded", value)) => {
+                    recorded_process(value).map(|pair| recorded = Some(pair))
                 }
-            } else if let Some(value) = message.strip_prefix("recorded ") {
-                let parsed = value
-                    .split_once(' ')
-                    .and_then(|(pid, start)| {
-                        Some((pid.parse::<i32>().ok()?, start.parse::<u64>().ok()?))
-                    })
-                    .filter(|&(pid, _)| pid > 1);
-                match parsed {
-                    Some(pair) => recorded = Some(pair),
-                    None => {
-                        return StartRequest::Refused(format!(
-                            "\"recorded {value}\" is not a process id above 1 and a start time"
-                        ));
-                    }
-                }
-            } else if let Some(value) = message.strip_prefix("since ") {
-                match value.parse::<u64>() {
-                    Ok(value) => since = Some(value),
-                    Err(_) => {
-                        return StartRequest::Refused(format!(
-                            "\"since {value}\" is not a start time"
-                        ));
-                    }
-                }
+                _ => Err(refused(&message)),
+            };
+            if let Err(why) = read {
+                return StartRequest::Refused(why);
             }
         }
     }
@@ -257,27 +306,70 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
 pub enum Read {
     Bytes(Vec<u8>),
     Nothing,
-    /// The channel ended or failed: the server is gone.
+    /// The server is gone.
     Closed,
+    /// The channel broke in another way, now or in an earlier write: whether the server is gone is not known.
+    Failed(OsFailure),
 }
 
 pub trait Channel {
     fn read(&mut self, wait: Duration) -> Read;
-    /// Writes one message, framed. A failure means the server is gone; the next read reports the end.
+    /// Writes one message, framed. When it could not be sent, the next read says why: the server's end or a failure.
     fn write_message(&mut self, message: &str);
+    /// How the channel failed, when it did.
+    fn failure(&self) -> Option<&OsFailure>;
+}
+
+/// The exit code of a supervisor that leaves without a program. A failed channel is told on the standard error the server gave:
+/// the server's own end needs no word.
+pub fn leave(channel: &impl Channel, code: i32) -> i32 {
+    match channel.failure() {
+        None => code,
+        Some(error) => {
+            // No place is left to tell a failure of this write.
+            let _ = writeln!(
+                std::io::stderr(),
+                "[babojubot-supervisor] the control channel failed: {error}"
+            );
+            FAULT
+        }
+    }
 }
 
 pub trait Tree {
-    fn tend(&mut self) {}
+    fn tend(&mut self) -> Result<(), StopFailure> {
+        Ok(())
+    }
     /// The program's end, without releasing its process id: the id is not reused until the stop's last signal.
-    fn leader_exit(&mut self) -> Option<Exit>;
-    fn interrupt(&mut self);
-    fn kill_leader(&mut self);
+    fn leader_exit(&mut self) -> Result<Option<Exit>, StopFailure>;
+    fn interrupt(&mut self) -> Result<(), StopFailure>;
+    fn kill_leader(&mut self) -> Result<(), StopFailure>;
     fn stop(&mut self, grace: Duration) -> (Option<Exit>, StopResult);
 }
 
 pub trait Termination {
     fn requested(&self) -> bool;
+}
+
+pub fn write_end(channel: &mut impl Channel, result: &StopResult) {
+    for message in end_messages(result) {
+        channel.write_message(&message);
+    }
+}
+
+/// Why the tree is stopped.
+enum Over {
+    Asked,
+    ServerGone,
+    Terminated,
+    Fault,
+}
+
+fn remove_record(record: &Path) -> bool {
+    match std::fs::remove_file(record) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 pub fn supervise(
@@ -289,41 +381,60 @@ pub fn supervise(
     let Start {
         rest: mut messages,
         waiting,
+        record,
         ..
     } = start;
     let mut exited = false;
-    let mut waiting: Vec<Command> = waiting
-        .iter()
-        .filter_map(|message| parse(message))
-        .collect();
-    let grace = 'run: loop {
-        for command in waiting.drain(..) {
-            match command {
-                Command::Stop(grace) => break 'run grace,
-                Command::KillLeader if !exited => tree.kill_leader(),
-                Command::Interrupt if !exited => tree.interrupt(),
-                Command::KillLeader | Command::Interrupt => {}
+    let mut waiting = waiting;
+    let mut failures: Failures<StopFailure> = Failures::default();
+    // What fails here does not end the program: it is told with the stop's answer.
+    let (grace, over) = 'run: loop {
+        for message in waiting.drain(..) {
+            let done = match parse(&message) {
+                Ok(Command::Stop(grace)) => break 'run (grace, Over::Asked),
+                Ok(Command::KillLeader) if !exited => tree.kill_leader(),
+                Ok(Command::Interrupt) if !exited => tree.interrupt(),
+                Ok(Command::KillLeader | Command::Interrupt) => Ok(()),
+                Err(why) => {
+                    failures.add(StopFailure::MessageRefused { why });
+                    break 'run (DEFAULT_GRACE, Over::Fault);
+                }
+            };
+            if let Err(failure) = done {
+                failures.add(failure);
             }
         }
-        tree.tend();
-        if !exited && let Some(exit) = tree.leader_exit() {
-            channel.write_message(&exit_message(&exit));
-            exited = true;
+        if let Err(failure) = tree.tend() {
+            failures.add(failure);
+        }
+        if !exited {
+            match tree.leader_exit() {
+                Ok(Some(exit)) => {
+                    channel.write_message(&exit_message(&exit));
+                    exited = true;
+                }
+                Ok(None) => {}
+                Err(failure) => failures.add(failure),
+            }
         }
         if termination.requested() {
-            break DEFAULT_GRACE;
+            break (DEFAULT_GRACE, Over::Terminated);
         }
         match channel.read(POLL) {
-            Read::Closed => break DEFAULT_GRACE,
+            Read::Closed => break (DEFAULT_GRACE, Over::ServerGone),
+            Read::Failed(error) => {
+                failures.add(StopFailure::ControlChannel { error });
+                break (DEFAULT_GRACE, Over::Fault);
+            }
             Read::Nothing => {}
             Read::Bytes(bytes) => match messages.push(&bytes) {
-                Ok(complete) => {
-                    waiting = complete
-                        .iter()
-                        .filter_map(|message| parse(message))
-                        .collect()
+                Ok(complete) => waiting = complete,
+                Err(why) => {
+                    failures.add(StopFailure::MessageRefused {
+                        why: why.to_string(),
+                    });
+                    break (DEFAULT_GRACE, Over::Fault);
                 }
-                Err(_) => break DEFAULT_GRACE,
             },
         }
     };
@@ -331,23 +442,37 @@ pub fn supervise(
     if !exited {
         match exit {
             Some(exit) => channel.write_message(&exit_message(&exit)),
-            None if result.is_ok() => {
-                result = Err(Leftover {
-                    cause: Cause::ProgramEndUnread(None),
-                    failures: Vec::new(),
-                })
+            None => {
+                if let Ok(ended) = result {
+                    result = Err(Leftover {
+                        cause: Cause::ProgramEndUnread(None),
+                        failures: ended.failures,
+                    });
+                }
             }
-            None => {}
         }
     }
-    channel.write_message(&end_message(&result));
-    i32::from(result.is_err())
+    let result = after_failures(result, failures.into_vec());
+    write_end(channel, &result);
+    if matches!(over, Over::Fault) || channel.failure().is_some() {
+        return FAULT;
+    }
+    // A record that could not be removed is judged again at the next start; the exit code is all that is left to tell it by.
+    let settled = result.is_ok()
+        && match (over, record) {
+            (Over::ServerGone, Some(record)) => remove_record(&record),
+            _ => true,
+        };
+    i32::from(!settled)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::leftover::{Cause, Leftover, StopFailure, StopResult, end_message};
+    use crate::leftover::{
+        Cause, Ended, LeftProgram, Leftover, OsFailure, Place, ProgramsLeft, Step, StopFailure,
+        StopResult, end_messages,
+    };
     use std::collections::{HashMap, VecDeque};
 
     // The codes the shared vectors name; the server's reader has every one but NOT_A_NUMBER, which it cannot reach.
@@ -378,9 +503,11 @@ mod tests {
     const VECTORS: &Shape = &[
         ("ok", |fields| fields == 2),
         ("bad", |fields| fields == 2),
-        ("hello", |fields| fields == 2),
+        ("hello", |fields| fields == 3),
         ("old-hello", |fields| fields == 1),
+        ("ended", |fields| fields == 2),
         ("left", |fields| fields == 2),
+        ("left-program", |fields| fields == 4),
     ];
 
     const TRANSITIONS: &Shape = &[
@@ -423,14 +550,18 @@ mod tests {
     fn the_shape_check_finds_a_kind_without_rows_and_rows_of_another_shape() {
         assert_eq!(
             off_shape(
-                &rows("ok - 303a2c\nhello - 00\nold-hello 00\nleft X 00"),
+                &rows(
+                    "ok - 303a2c\nhello - - 00\nold-hello 00\nended - 00\nleft X 00\nleft-program group 1 - 00"
+                ),
                 VECTORS
             ),
             (vec![], vec!["bad"])
         );
         assert_eq!(
             off_shape(
-                &rows("ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nleft X 00"),
+                &rows(
+                    "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nended - 00\nleft X 00\nleft-program group 1 - 00\nhello - - 00"
+                ),
                 VECTORS
             ),
             (vec!["bda 00".to_owned(), "hello 00".to_owned()], vec![])
@@ -459,16 +590,17 @@ mod tests {
 
     fn representative(code: &str) -> Option<Leftover> {
         let cause = match code {
-            "TREE_NOT_ENDED" => Cause::TreeNotEnded { left: 1 },
+            "TREE_NOT_ENDED" => Cause::TreeNotEnded(ProgramsLeft {
+                listed: Vec::new(),
+                group: 1,
+                outside: 2,
+                unchecked: 3,
+            }),
             "UNCOUNTED" => Cause::Uncounted(StopFailure::JobRead { error: 6 }),
-            "UNCHECKED" => Cause::Unchecked {
-                pids: vec![41, 52],
-                left: 2,
-            },
+            "UNCHECKED" => Cause::Unchecked { left: 2 },
             "PROGRAM_NOT_ENDED" => Cause::ProgramNotEnded,
             "PROGRAM_END_UNREAD" => Cause::ProgramEndUnread(None),
             "JOB_NOT_EMPTIED" => Cause::JobNotEmptied { left: 1 },
-            "RECORDED_NOT_ENDED" => Cause::RecordedNotEnded,
             _ => return None,
         };
         Some(Leftover {
@@ -477,32 +609,58 @@ mod tests {
         })
     }
 
+    fn failed_step(code: &str) -> StopFailure {
+        match code {
+            "CHANNEL_FAILED" => StopFailure::ControlChannel {
+                error: OsFailure::NotUtf8,
+            },
+            "MESSAGE_REFUSED" => StopFailure::MessageRefused {
+                why: refused("halt now"),
+            },
+            "SIGNAL_REFUSED" => StopFailure::ProgramEnd { error: 5 },
+            "LOOK_FAILED" => StopFailure::JobRead { error: 6 },
+            other => panic!("no failure for the step {other}"),
+        }
+    }
+
+    #[test]
+    fn every_failed_step_has_a_shared_vector() {
+        let rows = shaped_rows(include_str!("../protocol-vectors.txt"), VECTORS);
+        let shared: Vec<&str> = rows
+            .iter()
+            .filter(|row| row[0] == "ended")
+            .flat_map(|row| row[1].split(','))
+            .collect();
+        for step in [Step::Channel, Step::Message, Step::Signal, Step::Look] {
+            // A new step does not compile here until it is listed above.
+            match step {
+                Step::Channel | Step::Message | Step::Signal | Step::Look => {}
+            }
+            assert!(shared.contains(&step.code()), "{}", step.code());
+        }
+    }
+
     /// Every cause, so the shared vectors can be checked to name each one.
     fn every_cause() -> Vec<Cause> {
         let all = vec![
-            Cause::TreeNotEnded { left: 1 },
-            Cause::Unchecked {
-                pids: vec![41, 52],
-                left: 2,
-            },
+            Cause::TreeNotEnded(ProgramsLeft::default()),
+            Cause::Unchecked { left: 2 },
             Cause::ProgramNotEnded,
             Cause::ProgramEndUnread(None),
             Cause::Uncounted(StopFailure::JobRead { error: 6 }),
             Cause::JobNotEmptied { left: 1 },
             Cause::JobEmptiedEndUnread,
-            Cause::RecordedNotEnded,
         ];
         // A new cause does not compile here until it is listed above.
         for cause in &all {
             let _ = match cause {
-                Cause::TreeNotEnded { .. } => 0,
+                Cause::TreeNotEnded(_) => 0,
                 Cause::Unchecked { .. } => 1,
                 Cause::ProgramNotEnded => 2,
                 Cause::ProgramEndUnread(_) => 3,
                 Cause::Uncounted(_) => 4,
                 Cause::JobNotEmptied { .. } => 5,
                 Cause::JobEmptiedEndUnread => 6,
-                Cause::RecordedNotEnded => 7,
             };
         }
         all
@@ -544,21 +702,62 @@ mod tests {
                     assert_eq!(error.code(), row[1], "{error}");
                 }
                 "hello" => {
-                    let start = (row[1] != "-").then(|| row[1].parse::<u64>().unwrap());
-                    let line = String::from_utf8(bytes(row[2])).unwrap();
-                    assert_eq!(hello(start), line);
+                    let line = String::from_utf8(bytes(row[3])).unwrap();
+                    assert_eq!(hello(&told(row[1]), &told(row[2])), line);
                 }
                 "old-hello" => {
                     let line = String::from_utf8(bytes(row[1])).unwrap();
-                    assert_ne!(hello(None), line);
-                    assert_ne!(hello(Some(1)), line);
+                    let ours = hello(&Told::Nothing, &Told::Nothing);
+                    let version = |line: &str| line.split(' ').nth(1).map(str::to_owned);
+                    assert_ne!(version(&ours), version(&line));
+                }
+                "ended" => {
+                    let failures = match row[1] {
+                        "-" => Vec::new(),
+                        steps => steps.split(',').map(failed_step).collect(),
+                    };
+                    let lines = end_messages(&Ok(Ended { failures }));
+                    assert_eq!(lines, [String::from_utf8(bytes(row[2])).unwrap()]);
                 }
                 "left" => {
                     let leftover = representative(row[1])
                         .unwrap_or_else(|| panic!("no representative for {}", row[1]));
-                    assert_eq!(end_message(&Err(leftover)).into_bytes(), bytes(row[2]));
+                    let lines = end_messages(&Err(leftover));
+                    assert_eq!(lines, [String::from_utf8(bytes(row[2])).unwrap()]);
+                }
+                "left-program" => {
+                    let program = LeftProgram {
+                        place: match row[1] {
+                            "group" => Place::Group,
+                            "outside" => Place::Outside,
+                            other => panic!("no place {other}"),
+                        },
+                        pid: row[2].parse().unwrap(),
+                        name: (row[3] != "-").then(|| String::from_utf8(bytes(row[3])).unwrap()),
+                    };
+                    let left = Leftover {
+                        cause: Cause::TreeNotEnded(ProgramsLeft {
+                            listed: vec![program],
+                            ..Default::default()
+                        }),
+                        failures: Vec::new(),
+                    };
+                    let line = end_messages(&Err(left)).swap_remove(0);
+                    assert_eq!(line.into_bytes(), bytes(row[4]));
                 }
                 other => unreachable!("shaped_rows refuses the kind {other}"),
+            }
+        }
+    }
+
+    fn told(cell: &str) -> Told {
+        match cell.split_once(':') {
+            None if cell == "-" => Told::Nothing,
+            None => Told::Value(cell.to_owned()),
+            Some((_, "MALFORMED")) => Told::Unread(OsFailure::Malformed),
+            Some((_, code)) => {
+                let errno = code.strip_prefix("OS_").and_then(|code| code.parse().ok());
+                Told::Unread(OsFailure::Errno(errno.unwrap()))
             }
         }
     }
@@ -601,19 +800,26 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct Script {
         reads: VecDeque<Read>,
         written: Vec<String>,
+        failed: Option<OsFailure>,
     }
 
     impl Channel for Script {
         /// Records the moment the server's stop is handed over, so the order of events is what the server sees.
         fn read(&mut self, _wait: Duration) -> Read {
             let next = self.reads.pop_front().unwrap_or(Read::Nothing);
-            if matches!(next, Read::Bytes(_)) {
-                self.written.push("stop".to_owned());
+            match &next {
+                Read::Bytes(_) => self.written.push("stop".to_owned()),
+                Read::Failed(error) => self.failed = Some(error.clone()),
+                Read::Closed | Read::Nothing => {}
             }
             next
+        }
+        fn failure(&self) -> Option<&OsFailure> {
+            self.failed.as_ref()
         }
         fn write_message(&mut self, message: &str) {
             let mut reader = Messages::default();
@@ -625,18 +831,43 @@ mod tests {
         turns: u32,
         exits_after: Option<u32>,
         stop: (Option<i32>, StopResult),
+        /// Every step before the stop fails.
+        refuses: bool,
+    }
+
+    impl Fake {
+        fn stopping(stop: (Option<i32>, StopResult)) -> Self {
+            Fake {
+                turns: 0,
+                exits_after: None,
+                stop,
+                refuses: false,
+            }
+        }
+
+        fn step(&self, failure: StopFailure) -> Result<(), StopFailure> {
+            if self.refuses { Err(failure) } else { Ok(()) }
+        }
     }
 
     impl Tree for Fake {
-        fn leader_exit(&mut self) -> Option<Exit> {
+        fn tend(&mut self) -> Result<(), StopFailure> {
+            self.step(StopFailure::JobRead { error: 1 })
+        }
+        fn leader_exit(&mut self) -> Result<Option<Exit>, StopFailure> {
+            self.step(StopFailure::JobRead { error: 2 })?;
             self.turns += 1;
-            match self.exits_after {
+            Ok(match self.exits_after {
                 Some(after) if self.turns > after => Some(Exit::Code(0)),
                 _ => None,
-            }
+            })
         }
-        fn interrupt(&mut self) {}
-        fn kill_leader(&mut self) {}
+        fn interrupt(&mut self) -> Result<(), StopFailure> {
+            self.step(StopFailure::JobEnd { error: 3 })
+        }
+        fn kill_leader(&mut self) -> Result<(), StopFailure> {
+            self.step(StopFailure::JobEnd { error: 4 })
+        }
         fn stop(&mut self, _grace: Duration) -> (Option<Exit>, StopResult) {
             (self.stop.0.map(Exit::Code), self.stop.1.clone())
         }
@@ -649,6 +880,181 @@ mod tests {
         }
     }
 
+    fn started(waiting: &[&str]) -> Start {
+        Start {
+            env: Vec::new(),
+            marker: None,
+            record: None,
+            rest: Messages::default(),
+            waiting: waiting.iter().map(|&message| message.to_owned()).collect(),
+        }
+    }
+
+    fn ended() -> StopResult {
+        Ok(Ended::default())
+    }
+
+    /// The answers after `waiting`, sent with the start, and `reads`, with the exit code.
+    fn answers(
+        waiting: &[&str],
+        reads: Vec<Read>,
+        refuses: bool,
+        stop: (Option<i32>, StopResult),
+    ) -> (Vec<String>, i32) {
+        let mut channel = Script {
+            reads: reads.into(),
+            ..Default::default()
+        };
+        let mut tree = Fake {
+            refuses,
+            ..Fake::stopping(stop)
+        };
+        let code = supervise(&mut channel, &mut tree, &Never, started(waiting));
+        (channel.written, code)
+    }
+
+    #[test]
+    fn the_record_named_after_the_run_s_marker_is_kept_for_its_end() {
+        let record = std::env::temp_dir().join("abc.json");
+        let mut bytes = frame("marker abc");
+        bytes.extend(frame(&format!("record {}", record.display())));
+        bytes.extend(frame("start"));
+        let mut channel = Script {
+            reads: VecDeque::from([Read::Bytes(bytes)]),
+            ..Default::default()
+        };
+        match read_start(&mut channel, &Never) {
+            StartRequest::Start(start) => assert_eq!(start.record, Some(record)),
+            _ => panic!("the request starts a program"),
+        }
+    }
+
+    /// Whether the record is left after the tree is stopped for this reason, and the exit code.
+    fn record_after(
+        name: &str,
+        termination: &impl Termination,
+        reads: Vec<Read>,
+        stop: (Option<i32>, StopResult),
+    ) -> (bool, i32) {
+        let folder = std::env::temp_dir().join(format!("supervisor-{name}-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let record = folder.join("abc.json");
+        std::fs::write(&record, "{}").unwrap();
+        let start = Start {
+            record: Some(record.clone()),
+            ..started(&[])
+        };
+        let mut channel = Script {
+            reads: reads.into(),
+            ..Default::default()
+        };
+        let code = supervise(&mut channel, &mut Fake::stopping(stop), termination, start);
+        let left = record.exists();
+        std::fs::remove_dir_all(&folder).unwrap();
+        (left, code)
+    }
+
+    struct Always;
+    impl Termination for Always {
+        fn requested(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_supervisor_removes_its_record_only_when_its_server_is_gone_and_its_tree_ended() {
+        let ends = || (Some(0), ended());
+        let leaves = || {
+            let cause = Cause::Unchecked { left: 1 };
+            let failures = Vec::new();
+            (Some(0), Err(Leftover { cause, failures }))
+        };
+        let gone = || vec![Read::Closed];
+        assert_eq!(record_after("gone", &Never, gone(), ends()), (false, 0));
+        assert_eq!(record_after("left", &Never, gone(), leaves()), (true, 1));
+        let asked = vec![Read::Bytes(frame("stop 0"))];
+        assert_eq!(record_after("asked", &Never, asked, ends()), (true, 0));
+        assert_eq!(record_after("term", &Always, gone(), ends()), (true, 0));
+        let broken = vec![Read::Failed(OsFailure::NotUtf8)];
+        assert_eq!(record_after("fault", &Never, broken, ends()), (true, FAULT));
+    }
+
+    #[test]
+    fn a_message_this_protocol_does_not_have_ends_the_tree_and_is_told() {
+        for (message, why) in [
+            ("halt SECRET=1", "the message \"halt\" is not allowed here"),
+            ("stop", "the message \"stop\" is not allowed here"),
+            (
+                "stop soon",
+                "\"stop\" came without a whole number of milliseconds",
+            ),
+            (
+                "interrupt now",
+                "the message \"interrupt\" is not allowed here",
+            ),
+        ] {
+            let told = vec![
+                "exit 0".to_owned(),
+                format!("ended MESSAGE_REFUSED: the server broke the protocol: {why}"),
+            ];
+            assert_eq!(
+                answers(&[message], Vec::new(), false, (Some(0), ended())),
+                (told, FAULT),
+                "{message}"
+            );
+        }
+        let (written, code) = answers(
+            &[],
+            vec![Read::Bytes(b"halt".to_vec())],
+            false,
+            (Some(0), ended()),
+        );
+        assert_eq!(
+            written.last().map(String::as_str),
+            Some(
+                "ended MESSAGE_REFUSED: the server broke the protocol: malformed control message: it does not start with its length"
+            )
+        );
+        assert_eq!(code, FAULT);
+    }
+
+    #[test]
+    fn a_channel_that_fails_is_told_apart_from_the_server_s_end() {
+        let stop = || (Some(0), ended());
+        assert_eq!(
+            answers(&[], vec![Read::Closed], false, stop()),
+            (vec!["exit 0".to_owned(), "ended".to_owned()], 0)
+        );
+        assert_eq!(
+            answers(&[], vec![Read::Failed(OsFailure::NotUtf8)], false, stop()),
+            (
+                vec![
+                    "exit 0".to_owned(),
+                    "ended CHANNEL_FAILED: the control channel failed: stream did not contain valid UTF-8"
+                        .to_owned()
+                ],
+                FAULT
+            )
+        );
+    }
+
+    #[test]
+    fn what_failed_before_the_stop_is_told_with_its_answer() {
+        let (written, code) = answers(
+            &["interrupt", "kill-leader"],
+            vec![Read::Bytes(frame("stop 0"))],
+            true,
+            (Some(0), ended()),
+        );
+        assert_eq!(
+            written.last().map(String::as_str),
+            Some(
+                "ended SIGNAL_REFUSED,LOOK_FAILED: the job object could not be ended: error 3; the job object could not be ended: error 4; the job object could not be read: error 1; the job object could not be read: error 2"
+            )
+        );
+        assert_eq!(code, 0);
+    }
+
     /// The events the server sees, in order; hello and ok come before `supervise`.
     fn events(
         stop_after_reads: usize,
@@ -659,20 +1065,13 @@ mod tests {
         reads.push_back(Read::Bytes(frame("stop 0")));
         let mut channel = Script {
             reads,
-            written: Vec::new(),
+            ..Default::default()
         };
         let mut tree = Fake {
-            turns: 0,
             exits_after,
-            stop,
+            ..Fake::stopping(stop)
         };
-        let start = Start {
-            env: Vec::new(),
-            marker: None,
-            rest: Messages::default(),
-            waiting: Vec::new(),
-        };
-        supervise(&mut channel, &mut tree, &Never, start);
+        supervise(&mut channel, &mut tree, &Never, started(&[]));
         let kind = |message: &String| {
             if message.starts_with("exit") {
                 "exit".to_owned()
@@ -692,11 +1091,11 @@ mod tests {
         for (case, written) in [
             (
                 "the program ends, then the stop",
-                events(3, Some(0), (None, Ok(()))),
+                events(3, Some(0), (None, ended())),
             ),
             (
                 "the stop, then the program's end",
-                events(0, None, (Some(0), Ok(()))),
+                events(0, None, (Some(0), ended())),
             ),
             (
                 "the stop leaves programs",
@@ -706,7 +1105,18 @@ mod tests {
                     (
                         None,
                         Err(Leftover {
-                            cause: Cause::TreeNotEnded { left: 1 },
+                            cause: Cause::TreeNotEnded(ProgramsLeft {
+                                listed: [Place::Group, Place::Outside]
+                                    .map(|place| LeftProgram {
+                                        place,
+                                        pid: 9,
+                                        name: None,
+                                    })
+                                    .into(),
+                                group: 1,
+                                outside: 1,
+                                unchecked: 0,
+                            }),
                             failures: Vec::new(),
                         }),
                     ),
@@ -714,13 +1124,13 @@ mod tests {
             ),
             (
                 "the stop ends the tree but cannot read the program's end",
-                events(0, None, (None, Ok(()))),
+                events(0, None, (None, ended())),
             ),
         ] {
             assert!(accepts(&table, &written), "{case}: {written:?}");
         }
         assert_eq!(
-            events(0, None, (None, Ok(()))).last().unwrap(),
+            events(0, None, (None, ended())).last().unwrap(),
             "left",
             "no `ended` without the program's end"
         );
@@ -730,20 +1140,10 @@ mod tests {
     fn the_stop_without_the_program_s_end_is_pinned() {
         let mut channel = Script {
             reads: VecDeque::from([Read::Bytes(frame("stop 0"))]),
-            written: Vec::new(),
+            ..Default::default()
         };
-        let mut tree = Fake {
-            turns: 0,
-            exits_after: None,
-            stop: (None, Ok(())),
-        };
-        let start = Start {
-            env: Vec::new(),
-            marker: None,
-            rest: Messages::default(),
-            waiting: Vec::new(),
-        };
-        supervise(&mut channel, &mut tree, &Never, start);
+        let mut tree = Fake::stopping((None, ended()));
+        supervise(&mut channel, &mut tree, &Never, started(&[]));
         assert_eq!(
             channel.written.last().map(String::as_str),
             Some("left PROGRAM_END_UNREAD: unknown (the program's end could not be read)")
@@ -752,10 +1152,17 @@ mod tests {
 
     #[test]
     fn the_start_request_refuses_entries_the_program_cannot_get() {
-        for entry in ["env A", "env =x", "env A=x\0y"] {
+        for entry in [
+            "env A",
+            "env =x",
+            "env A=x\0y",
+            "halt",
+            "clean up",
+            "stop 5",
+        ] {
             let mut channel = Script {
                 reads: VecDeque::from([Read::Bytes(frame(entry))]),
-                written: Vec::new(),
+                ..Default::default()
             };
             assert!(
                 matches!(read_start(&mut channel, &Never), StartRequest::Refused(_)),
@@ -767,7 +1174,7 @@ mod tests {
         bytes.extend(frame("stop 5"));
         let mut channel = Script {
             reads: VecDeque::from([Read::Bytes(bytes)]),
-            written: Vec::new(),
+            ..Default::default()
         };
         match read_start(&mut channel, &Never) {
             StartRequest::Start(start) => {
@@ -787,22 +1194,14 @@ mod tests {
             }
             let mut channel = Script {
                 reads: VecDeque::from([Read::Bytes(bytes)]),
-                written: Vec::new(),
+                ..Default::default()
             };
             read_start(&mut channel, &Never)
         };
-        match read(&["marker abc", "since 12", "clean"]) {
+        match read(&["marker abc", "recorded 4242 77", "clean"]) {
             StartRequest::Clean(clean) => {
-                assert_eq!(clean.marker.as_deref(), Some("abc"));
-                assert_eq!(clean.since, Some(12));
-                assert_eq!(clean.recorded, None);
-            }
-            _ => panic!("the clean request was not read"),
-        }
-        match read(&["recorded 4242 77", "clean"]) {
-            StartRequest::Clean(clean) => {
-                assert_eq!(clean.marker, None);
-                assert_eq!(clean.recorded, Some((4242, 77)));
+                assert_eq!(clean.marker, "abc");
+                assert_eq!(clean.recorded, (4242, 77));
             }
             _ => panic!("the clean request was not read"),
         }
@@ -812,10 +1211,17 @@ mod tests {
         }
         for refused in [
             &["clean"][..],
-            &["marker ", "clean"],
-            &["since soon", "marker abc", "clean"],
-            &["recorded 1 5", "clean"],
-            &["recorded 42", "clean"],
+            &["marker abc", "clean"],
+            &["recorded 4242 77", "clean"],
+            &["marker ", "recorded 4242 77", "clean"],
+            &["marker abc", "recorded 1 5", "clean"],
+            &["marker abc", "recorded 42", "clean"],
+            &["marker abc", "since 12", "recorded 4242 77", "clean"],
+            &["record /records/abc.json", "marker abc", "start"],
+            &["record /records/4711.json", "start"],
+            &["marker abc", "record abc.json", "start"],
+            &["marker abc", "record /records/4711.json", "start"],
+            &["marker abc", "record /records/abc.json.tmp", "start"],
         ] {
             assert!(
                 matches!(read(refused), StartRequest::Refused(_)),

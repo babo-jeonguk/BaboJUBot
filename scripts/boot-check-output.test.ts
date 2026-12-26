@@ -4,7 +4,7 @@ import {
   BootCheckFailure,
   noteOf,
   render,
-  serverNotStarted,
+  serverStartFailed,
   type BootCheckResult,
 } from "./boot-check-output.ts";
 
@@ -51,6 +51,14 @@ const lines: {
       start: { code: "NOT_STARTED", errno: "ENOENT" },
     },
     text: "first start: could not start the server",
+  },
+  SERVER_START_UNKNOWN: {
+    result: {
+      code: "SERVER_START_UNKNOWN",
+      step,
+      start: { code: "SUPERVISOR_ENDED" },
+    },
+    text: "first start: it is not known whether the server started",
   },
   SERVER_START_UNREPORTED: {
     result: { code: "SERVER_START_UNREPORTED", step, ms: 10 },
@@ -188,12 +196,12 @@ test("builds a server that did not start from the launch result", () => {
     code: "ENOENT",
   });
   const started = {
-    kind: "failed" as const,
+    kind: "not-started" as const,
     reason: "spawn node ENOENT",
     error,
     failure: { code: "NOT_STARTED" as const, errno: "ENOENT" as const },
   };
-  const failure = serverNotStarted("first start", started, "out");
+  const failure = serverStartFailed("first start", started, "out");
   assert.equal(failure.name, "BootCheckFailure");
   assert.equal(failure.code, "SERVER_NOT_STARTED");
   assert.deepEqual(failure.result, {
@@ -205,19 +213,19 @@ test("builds a server that did not start from the launch result", () => {
   assert.equal(failure.detail, "out");
   assert.equal(noteOf(failure), "spawn node ENOENT\nout");
 
-  const ended = serverNotStarted(
+  const ended = serverStartFailed(
     "first start",
     {
-      kind: "failed",
+      kind: "start-unknown",
       reason: "the supervisor ended without a report",
       failure: { code: "SUPERVISOR_ENDED" },
     },
     "out"
   );
   assert.equal(ended.name, "BootCheckFailure");
-  assert.equal(ended.code, "SERVER_NOT_STARTED");
+  assert.equal(ended.code, "SERVER_START_UNKNOWN");
   assert.deepEqual(ended.result, {
-    code: "SERVER_NOT_STARTED",
+    code: "SERVER_START_UNKNOWN",
     step: "first start",
     start: { code: "SUPERVISOR_ENDED" },
   });

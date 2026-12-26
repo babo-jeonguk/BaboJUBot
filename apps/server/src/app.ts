@@ -1,9 +1,10 @@
 import {
+  cleanupList,
+  prepareRunSupervisor,
   recoverProviderProcesses,
   cleanupAntigravityWorkspaces,
   type DockerEnvironment,
 } from "@babojubot/runtime";
-import { prepareSupervisor } from "@babojubot/process";
 import { CompactionScheduler } from "./compaction.ts";
 import { Workspaces } from "./workspace.ts";
 import { InFlight, trackHandlers } from "./in-flight.ts";
@@ -496,6 +497,12 @@ export async function startServer({
     gate.invalidate();
     await readiness.check(req.params.providerId);
     res.json(await registry.settings(db));
+  });
+
+  /** 확인하는 일은 목록이 정한다: 요청은 무엇을 확인할지 고르지 못한다. */
+  app.post("/api/providers/cleanup/recheck", async (_req, res) => {
+    const { unconfirmed } = await cleanupList.recheck();
+    res.json({ settings: await registry.settings(db), unconfirmed });
   });
 
   app.put("/api/providers/defaults", async (req, res) => {
@@ -1178,12 +1185,13 @@ export async function startServer({
     const unsubscribeEvents = hub.subscribe(scope, (event) =>
       send({ type: "event", event })
     );
-    const unsubscribeSettings = hub.subscribeSettings(() =>
-      send({ type: "settings_changed" })
-    );
+    const settingsChanged = () => send({ type: "settings_changed" });
+    const unsubscribeSettings = hub.subscribeSettings(settingsChanged);
+    const unsubscribeCleanup = cleanupList.subscribe(settingsChanged);
     const unsubscribe = () => {
       unsubscribeEvents();
       unsubscribeSettings();
+      unsubscribeCleanup();
     };
     ws.on("close", unsubscribe);
     ws.on("error", unsubscribe);
@@ -1265,7 +1273,7 @@ export async function startServer({
     onListening?.(url);
     // 감독 실행기를 준비하지 못해도 서버는 뜨고, 실행 시도는 띄우지 않고 그 이유로 실패한다.
     // 남은 실행 시도의 복구도 표식 정리를 실행기로 하므로 먼저 준비한다.
-    await prepareSupervisor();
+    await prepareRunSupervisor();
     // 결과를 받지 못한 끼워 넣기를 줄 세운 메시지로 되돌리고 남은 실행 시도를 복구한다. 그 뒤에 heartbeat가 새 깨우기를 만든다.
     await recoverProviderProcesses(dataDir);
     // 지난 실행이 남긴 이 제품 폴더의 컨테이너를 실행 시도를 시작하기 전에 지운다. Docker 환경이 없으면 건너뛴다.

@@ -3,7 +3,7 @@ import { hasErrorCode } from "@babojubot/contracts";
 import {
   reportAfter,
   OutputOpenAfterEnd,
-  runTree,
+  runForAnswer,
   treeRunEndMs,
   treeStopMs,
   TreeLaunchRefused,
@@ -11,6 +11,7 @@ import {
   type TreeRun,
 } from "@babojubot/process";
 import { dockerCommandLimitMs, withContainerRemoval } from "./container.ts";
+import { acceptQueryLeft } from "./left-runs.ts";
 import { ProbeFailure, type ProbeEnd } from "./probe-failure.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
@@ -26,7 +27,7 @@ export const inputCloseGraceMs = 2000;
 export const runEndMs = reportAfter(
   inputCloseGraceMs + treeStopMs + outputCloseLimitMs
 );
-/** 짧은 확인 명령 하나(`runProbe`·`runTree`)가 멈춘 뒤 돌아오기까지. */
+/** 짧은 확인 명령 하나(`runProbe`·`runForAnswer`)가 멈춘 뒤 돌아오기까지. */
 export const probeEndMs = reportAfter(treeRunEndMs);
 export const dockerCommandEndMs = (limitMs: number = dockerCommandLimitMs) =>
   limitMs + probeEndMs;
@@ -136,19 +137,22 @@ export async function runProbe(
     clock?: Clock;
   }
 ): Promise<{ stdout: string; stderr: string }> {
-  let run: Awaited<ReturnType<typeof runTree>>;
+  let run: Awaited<ReturnType<typeof runForAnswer>>;
   try {
-    run = await runTree({
-      command,
-      args,
-      cwd: options.cwd,
-      env: options.env,
-      limitMs: options.timeout,
-      signal: options.signal,
-      maxOutputBytes: options.maxBuffer,
-      overflow: "truncate",
-      clock: options.clock,
-    });
+    run = await runForAnswer(
+      {
+        command,
+        args,
+        cwd: options.cwd,
+        env: options.env,
+        limitMs: options.timeout,
+        signal: options.signal,
+        maxOutputBytes: options.maxBuffer,
+        overflow: "truncate",
+        clock: options.clock,
+      },
+      acceptQueryLeft
+    );
   } catch (error) {
     if (error instanceof TreeLaunchRefused) throw error;
     if (error instanceof OutputOpenAfterEnd)

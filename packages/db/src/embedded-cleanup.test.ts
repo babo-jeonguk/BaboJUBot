@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -276,11 +275,91 @@ describe("an owner record that cannot be read", () => {
   });
 });
 
+/** 임시 폴더를 이 시험만 쓰는 곳으로 바꾼다. 동시에 도는 다른 시험 프로세스는 여기 둔 남은 cluster를 보지 않는다. */
+async function ownTemporaryFolder() {
+  owner.restore(() => {
+    vi.unstubAllEnvs();
+  }, "restoring the environment");
+  const base = owner.acquire(
+    () => fs.mkdtempSync(path.join(os.tmpdir(), "babojubot-left-")),
+    "remove folder",
+    "the test folder"
+  );
+  for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, base);
+  return base;
+}
+
+// 번호만 적은 예전 형식 기록은 주인이 끝났는지 알려 주지 않는다. 그 번호의 프로세스가 없어도 주인 자리를 가져가지 않는다.
+describe("an owner record that names no owner connection", () => {
+  /** 어느 OS도 내주지 않는 큰 번호라 살아 있는 프로세스를 가리키지 않는다. */
+  const gonePid = 2 ** 31 - 2;
+
+  async function recordWithoutConnection(dataDir: string, persistent: boolean) {
+    const owners = `${dataDir}.owner`;
+    await owner.step("OWNER_RECORD_IO", async () => {
+      fs.mkdirSync(dataDir);
+      fs.writeFileSync(path.join(dataDir, "PG_VERSION"), "0\n");
+      fs.mkdirSync(owners);
+      fs.writeFileSync(
+        path.join(owners, "1"),
+        JSON.stringify({ pid: gonePid, persistent })
+      );
+    });
+    return owners;
+  }
+
+  it("refuses the start and keeps the record", async () => {
+    const dataDir = path.join(await ownTemporaryFolder(), "data");
+    const owners = await recordWithoutConnection(dataDir, true);
+    const refusal = await acquireEmbeddedCluster(
+      owner,
+      { dataDir, persistent: true },
+      { what: "a cluster start that should fail", refused: true }
+    );
+    expect(refusal).toBeInstanceOf(EmbeddedPostgresFailure);
+    expect(refusal).toMatchObject({
+      detail: { code: "EMBEDDED_OWNER_UNCHECKED" },
+    });
+    expect(
+      await owner.step("OWNER_RECORD_IO", async () => fs.readdirSync(owners))
+    ).toEqual(["1"]);
+  });
+
+  it("leaves a leftover temporary cluster with a warning", async () => {
+    const leftover = path.join(
+      await ownTemporaryFolder(),
+      "babojubot-pg-without-connection"
+    );
+    const owners = await recordWithoutConnection(leftover, false);
+    const logs = logged();
+    await owner.within(
+      owner.acquire(
+        () => ephemeralCluster(),
+        { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
+        "a new temporary cluster folder"
+      ),
+      "EPHEMERAL_OPTIONS"
+    );
+    expect(loggedDiagnostics(logs())).toEqual([
+      {
+        event: "db.temporary-cluster-owner-unverified",
+        fields: { dataDir: leftover },
+        cause: "EMBEDDED_OWNER_UNCHECKED",
+      },
+    ]);
+    expect(
+      await owner.step("OWNER_RECORD_IO", async () => ({
+        dataDir: entryState(leftover),
+        records: fs.readdirSync(owners),
+      }))
+    ).toEqual({ dataDir: "present", records: ["1"] });
+  });
+});
+
 // 남은 임시 cluster를 치우는 것은 덤이다. 그중 하나의 주인 기록을 읽지 못해도 새 임시 cluster는 뜨고, 그 항목은 손대지 않고 남긴다.
 describe("a leftover temporary cluster whose owner record cannot be read", () => {
   it("is left with a warning while a new temporary cluster still starts", async () => {
-    // 기록만 남은 남은 cluster. 주인은 살아 있는 이 시험 프로세스라 동시에 도는 다른 시험 프로세스는 치우지 않는다.
-    const leftover = path.join(os.tmpdir(), `babojubot-pg-${randomUUID()}`);
+    const leftover = path.join(await ownTemporaryFolder(), "babojubot-pg-left");
     const owners = owner.acquire(
       () => `${leftover}.owner`,
       "remove folder",

@@ -861,9 +861,9 @@ export default defineConfig([
     rules: { "product/no-cleanup-chain": "error" },
   },
   {
-    // 생존 확인(신호 0)은 group.ts가 맡아 범위에서 뺀다. 시험 코드는 이 범위에 아직 넣지 않았다.
+    // 시험 코드는 이 범위에 아직 넣지 않았다.
     files: [...productFiles, ...scriptFiles],
-    ignores: [...scriptIgnores, "packages/process/src/group.ts"],
+    ignores: scriptIgnores,
     plugins: { product: productRules },
     rules: { "product/no-process-group-signal": "error" },
   },

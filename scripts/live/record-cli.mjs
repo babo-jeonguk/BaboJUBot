@@ -226,11 +226,17 @@ void (async () => {
     }
   );
   const started = await child.started;
-  if (stopped && started.kind === "failed") {
-    record("spawn-error", { code: failureCode(started.error) });
-    exitAfterLog(127);
-    return;
-  }
+  if (stopped)
+    switch (started.kind) {
+      case "not-started":
+        record("spawn-error", { code: failureCode(started.error) });
+        exitAfterLog(127);
+        return;
+      // 시작했는지 모르면 끄기가 거절한다. 그 실패는 위에서 적었다.
+      case "start-unknown":
+      case "running":
+        break;
+    }
   const { code, signal } = stopped
     ? await child.exited
     : { code: null, signal: null };

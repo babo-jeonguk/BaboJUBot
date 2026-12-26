@@ -3,9 +3,12 @@ export {
   OutputOpenAfterEnd,
   prepareSupervisor,
   requireSupervisor,
+  runForAnswer,
   runTree,
   TreeLaunchRefused,
+  unconfirmedEnd,
   type LaunchedTree,
+  type LeftRun,
   type TreeExit,
   type TreeLaunch,
   type TreeRun,
@@ -14,14 +17,17 @@ export {
 } from "./launch.ts";
 export {
   endLimitMs,
+  onlyOutsideLeft,
   preparingProcessMs,
+  stopProblemOf,
   TreeStopFailure,
   treeRunEndMs,
   treeStopMs,
+  type ProgramsLeft,
   type StartFailure,
   type TreeStopCode,
 } from "./supervised.ts";
-export { cleanupAnswerMs } from "./supervisor.ts";
+export { cleanupAnswerMs, type SupervisorProblem } from "./supervisor.ts";
 export { reportAfter } from "./test-tiers.ts";
 export {
   BoundChildFailure,

@@ -41,7 +41,10 @@ function deferred<T = void>() {
 }
 
 function fakeTree(
-  start: Promise<{ kind: "running" } | { kind: "failed"; reason: string }>
+  start: Promise<
+    | { kind: "running" | "start-unknown" }
+    | { kind: "not-started"; reason: string }
+  >
 ) {
   const stopped = deferred();
   const stdout = new PassThrough();
@@ -59,9 +62,20 @@ function fakeTree(
 function processPackage(
   launch: () => ReturnType<typeof fakeTree>["tree"],
   run: () => Promise<{ started: boolean }> = () =>
-    Promise.resolve({ started: true })
+    Promise.resolve({ started: true }),
+  left?: { failure: unknown }
 ) {
-  return watchProcessPackage({ launchTree: launch, runTree: run });
+  return watchProcessPackage({
+    launchTree: launch,
+    runTree: run,
+    runForAnswer: (
+      _options: undefined,
+      onLeft: (found: { failure: unknown }) => void
+    ) => {
+      if (left) onLeft(left);
+      return run();
+    },
+  });
 }
 
 describe("judging a run when it returns", () => {
@@ -239,7 +253,7 @@ describe("counting the programs a run actually started", () => {
   it("does not count a tree that failed to start or a command that did not start as a started program", async () => {
     const owner = newOwner("adapter");
     const fake = fakeTree(
-      Promise.resolve({ kind: "failed", reason: "spawn ENOENT" })
+      Promise.resolve({ kind: "not-started", reason: "spawn ENOENT" })
     );
     const watched = processPackage(
       () => fake.tree,
@@ -263,6 +277,52 @@ describe("counting the programs a run actually started", () => {
       { code: "NO_PROGRAM_STARTED" },
     ]);
     expect(settleProblems(owner, "nothing")).toEqual([]);
+  });
+
+  it("leaves a tree whose supervisor did not say whether it started as unknown, with the cause from its stop", async () => {
+    const owner = newOwner("adapter");
+    const fake = fakeTree(Promise.resolve({ kind: "start-unknown" }));
+    const watched = processPackage(() => fake.tree);
+    const tree = runAs(owner, () => watched.launchTree());
+    await tree.started;
+    const stopping = awaitedLater(tree.stop());
+    const unconfirmed = new Error("the end is unknown");
+    fake.stopped.reject(unconfirmed);
+    await expect(stopping).rejects.toBe(unconfirmed);
+    fake.close();
+    await Promise.all(owner.launches.map((launch) => launch.end));
+    owner.markReturned();
+    expect(owner.launches.map((launch) => launch.started)).toEqual([
+      { kind: "pending" },
+    ]);
+    expect(settleProblems(owner, "nothing")).toEqual([
+      {
+        code: "NOT_ENDED_AT_RETURN",
+        notEnded: 1,
+        total: 1,
+        causes: [unconfirmed],
+      },
+    ]);
+  });
+
+  it("does not count a command as ended when it answered but left programs", async () => {
+    const owner = newOwner("adapter");
+    const failure = new Error("a program is left");
+    const told: unknown[] = [];
+    const watched = processPackage(
+      () => fakeTree(Promise.resolve({ kind: "running" })).tree,
+      () => Promise.resolve({ started: true }),
+      { failure }
+    );
+    await runAs(owner, () =>
+      watched.runForAnswer(undefined, (left) => told.push(left.failure))
+    );
+    await Promise.allSettled(owner.launches.map((launch) => launch.end));
+    owner.markReturned();
+    expect(told).toEqual([failure]);
+    expect(settleProblems(owner, "programs")).toEqual([
+      expect.objectContaining({ causes: [failure] }),
+    ]);
   });
 
   it("counts a short command that started", async () => {

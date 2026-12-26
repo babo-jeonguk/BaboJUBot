@@ -645,7 +645,7 @@ const noProcessGroupSignal = {
     schema: [],
     messages: {
       group:
-        "프로세스 그룹(음수 pid)에 직접 신호를 보냅니다. 그룹을 끄는 일은 감독 실행기(packages/process/supervisor)가 그룹을 쥔 채 생존 확인·SIGTERM·유예·SIGKILL·상한 있는 확인까지 합니다. 그룹이 살아 있는지 보는 일(신호 0)은 packages/process/src/group.ts 한곳이 합니다. 프로그램은 launchTree(@babojubot/process)로 띄우고 그 stop()으로 끄세요. 트리 전체가 끝난 것을 확인하지 못하면 던지므로 그 실패를 결과로 다루세요.",
+        "프로세스 그룹(음수 pid)에 직접 신호를 보냅니다. 그룹을 끄는 일은 감독 실행기(packages/process/supervisor)가 그룹을 쥔 채 생존 확인·SIGTERM·유예·SIGKILL·상한 있는 확인까지 합니다. 그룹이 살아 있는지 신호 0으로 보는 일도 제품은 하지 않습니다: 그룹 번호는 다시 주어질 수 있습니다. 프로그램은 launchTree(@babojubot/process)로 띄우고 그 stop()으로 끄세요. 트리 전체가 끝난 것을 확인하지 못하면 던지므로 그 실패를 결과로 다루세요.",
     },
   },
   create(context) {
@@ -671,6 +671,7 @@ const killCommands = new Set(["kill", "pkill", "killall", "taskkill"]);
 export const processLaunchers = new Map([
   ["launchTree", "option"],
   ["runTree", "option"],
+  ["runForAnswer", "option"],
   ["runCommand", "first"],
   // 시험 도움(`/test-support`): 확인 명령을 띄운다.
   ["commandFailure", "first"],
@@ -679,6 +680,12 @@ export const processLaunchers = new Map([
 ]);
 export const processNonLaunchers = [
   "prepareSupervisor",
+  "unconfirmedEnd",
+  "LeftRun",
+  "recordFile",
+  "supervisorBoot",
+  "onlyOutsideLeft",
+  "stopProblemOf",
   "requireSupervisor",
   "TreeLaunchRefused",
   "TreeStopFailure",
@@ -702,10 +709,7 @@ export const processNonLaunchers = [
   "boundChild",
   "psField",
   "listenAttempt",
-  "groupAlive",
   "identity",
-  "members",
-  "holdsLease",
   "processStartTicks",
   "cleanThroughSupervisor",
   "removeFolder",
@@ -1251,7 +1255,7 @@ const boundedCommand = {
  * 입구가 아닌 안쪽 파일은 이 규칙이 보지 않는다(다른 패키지 안쪽과 내보내지 않은 하위 경로는 product/package-entry-only가 본다).
  */
 const importScopeAlternatives =
-  "프로세스 띄우기·끄기와 짧은 명령은 @babojubot/process(launchTree·runTree·runCommand), 시험의 정리 도움은 @babojubot/process/test-cleanup·/remove-folder·/lifelines·/testing에 있습니다. 그룹 끄기·표식 정리 입구(@babojubot/process/recovery)는 runtime의 재시작 복구만 씁니다. 다른 곳은 띄울 때 launchTree가 돌려준 stop()으로 끕니다(docs/architecture.md 패키지 구성).";
+  "프로세스 띄우기·끄기와 짧은 명령은 @babojubot/process(launchTree·runTree·runCommand), 시험의 정리 도움은 @babojubot/process/test-cleanup·/remove-folder·/lifelines·/testing에 있습니다. 서버와 함께 죽은 실행의 정리와 실행기의 신원을 읽는 입구(@babojubot/process/recovery)는 runtime의 재시작 복구만 씁니다. 다른 곳은 띄울 때 launchTree가 돌려준 stop()으로 끕니다(docs/architecture.md 패키지 구성).";
 const packageImportScope = {
   meta: {
     /** @type {"problem"} */

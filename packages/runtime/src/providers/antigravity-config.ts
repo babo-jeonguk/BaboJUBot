@@ -1,10 +1,11 @@
 import { fileURLToPath } from "node:url";
 import { orIfUnreadable } from "@babojubot/contracts";
-import { runTree } from "@babojubot/process";
+import { runForAnswer } from "@babojubot/process";
 import {
   cleanupReasons,
   type ScriptCleanupReason,
 } from "./antigravity-config-reasons.ts";
+import { acceptQueryLeft } from "./left-runs.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
 export const ownerMark = "babojubot-antigravity-v1";
@@ -99,16 +100,19 @@ export function readCleanupReasons(
 const outputLimit = 64 * 1024;
 
 async function run(cwd: string) {
-  const result = await runTree({
-    command: [process.execPath],
-    args: [configScriptFile, JSON.stringify([ownerMark])],
-    cwd,
-    // 서버의 실행 옵션(NODE_OPTIONS 등)을 넘기지 않는다. Windows는 시스템 폴더 위치만 있으면 된다.
-    env: process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {},
-    limitMs: 30_000,
-    maxOutputBytes: outputLimit,
-    overflow: "truncate",
-  });
+  const result = await runForAnswer(
+    {
+      command: [process.execPath],
+      args: [configScriptFile, JSON.stringify([ownerMark])],
+      cwd,
+      // 서버의 실행 옵션(NODE_OPTIONS 등)을 넘기지 않는다. Windows는 시스템 폴더 위치만 있으면 된다.
+      env: process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {},
+      limitMs: 30_000,
+      maxOutputBytes: outputLimit,
+      overflow: "truncate",
+    },
+    acceptQueryLeft
+  );
   if (!result.started)
     throw new RuntimeFailure(
       "CONFIG_SCRIPT_NOT_STARTED",

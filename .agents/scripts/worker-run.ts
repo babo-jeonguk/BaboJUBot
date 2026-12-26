@@ -50,7 +50,7 @@ function stoppedAtLimit(stopped: StopReason | undefined): boolean {
   }
 }
 
-type StartFailure = Extract<TreeStart, { kind: "failed" }>["failure"];
+type StartFailure = Extract<TreeStart, { kind: "not-started" }>["failure"];
 
 export type SpawnFailure =
   | { code: "LAUNCH_REFUSED"; cause: unknown }
@@ -165,7 +165,7 @@ export function createWorkerRun({
         )
       );
       void tree.started.then((started) => {
-        if (started.kind === "failed" && !stopping)
+        if (started.kind === "not-started" && !stopping)
           finish({
             spawnFailure: {
               code: "NOT_STARTED",

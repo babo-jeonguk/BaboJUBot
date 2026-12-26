@@ -367,7 +367,7 @@ test("keeps the start or exit result beside a failed stop, and stops the tree on
   const leftOver = new Error("a process was left");
   const failedStart = fakeTree({
     started: Promise.resolve({
-      kind: "failed",
+      kind: "not-started",
       reason: "pnpm was not found",
       error: notFound,
       failure: { code: "NOT_STARTED", errno: "ENOENT" },

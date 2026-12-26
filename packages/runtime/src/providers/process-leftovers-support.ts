@@ -31,8 +31,12 @@ const keep = "setInterval(() => {}, 1000)";
  */
 export function leftoverRuns(folders: TieredOwner) {
   const providers = providerOwnership(folders);
+  type OwnRun = (
+    start: () => ReturnType<typeof startProcess>
+  ) => ReturnType<typeof startProcess>;
+  const ending: OwnRun = (run) => providers.ownRun(run, runEndMs);
   /** 새 세션의 자식이 다시 새 세션의 손자를 띄우고, 둘 다 연결을 쥔 뒤 둘의 번호를 프레임으로 알리고 `then`을 한다. */
-  const start = (then: string) => {
+  const start = (then: string, own = ending) => {
     const id = randomUUID();
     return separateCleanup(folders, `the leftovers run ${id}`, async () => {
       const lifelines = await acquireLifelines(folders);
@@ -79,19 +83,20 @@ lines.on("line", (line) => {
 ${keep};
 `;
       const reported = folders.signal();
+      const pids: number[] = [];
       // 정리는 늦게 맡긴 것부터 하므로 자식·손자를 실행 시도 뒤에 맡겨 먼저 끈다. 그래야 실행 시도의 정리가 그것에 매이지 않는다.
-      const run = providers.ownRun(
-        () =>
-          startProcess({
-            command: [process.execPath, "-e", program],
-            args: [],
-            cwd: process.cwd(),
-            env: { PATH: process.env.PATH },
-            onFrame: async () => {
-              reported.fire();
-            },
-          }),
-        runEndMs
+      const run = own(() =>
+        startProcess({
+          command: [process.execPath, "-e", program],
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          onFrame: async (frame) => {
+            const { child, grandchild } = frame as Record<string, number>;
+            pids.push(child!, grandchild!);
+            reported.fire();
+          },
+        })
       );
       folders.own(child.end, names.child);
       folders.own(grandchild.end, names.grandchild);
@@ -105,11 +110,18 @@ ${keep};
           ),
         }
       );
-      return { run, left, names, lifelines };
+      return { run, left, names, pids, lifelines };
     });
   };
   return {
     start,
+    /** 실행기가 남긴 프로그램을 끄지 않는 체제의 실행이다. 쓰는 시험 파일은 `launchTree`에 경계 대역을 단다. */
+    startLeaving: (then: string) =>
+      start(then, (run) =>
+        providers.treeScene({ expectStop: "TREE_LEFT" }, () =>
+          providers.ownBrokenRun(run, runEndMs)
+        )
+      ),
     /** 어느 실행 시도와도 무관한 새 세션의 프로그램. */
     unrelated: () =>
       separateCleanup(folders, "an unrelated program", () =>

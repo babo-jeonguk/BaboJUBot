@@ -79,8 +79,16 @@ const productRoutes = {
     missingOn: ["linux", "macos"],
   },
   "posix-tree-cleanup": {
-    what: "프로세스 그룹과 실행 표식으로 트리를 끄는 실행기",
+    what: "프로세스 그룹으로 트리를 끄고 실행 표식으로 남은 것을 찾는 실행기",
     missingOn: ["windows"],
+  },
+  "ending-found-programs": {
+    what: "기록이나 표식으로만 찾은 프로그램도 끄는 실행기",
+    missingOn: ["macos"],
+  },
+  "telling-found-programs": {
+    what: "기록이나 표식으로만 찾은 프로그램은 끄지 않고 남았다고 답하는 실행기",
+    missingOn: ["linux", "windows"],
   },
   "orphan-adoption": {
     what: "트리의 고아를 거두는 실행기(subreaper)",

@@ -1,4 +1,4 @@
-//! Programs that carry this run's marker, ended with the tree also after they left it (a new session, `systemd-run`).
+//! Programs that carry this run's marker, found also after they left its tree (a new session, `systemd-run`).
 //! Matching, safe signaling and unverified programs: docs/providers.md › Linux and macOS New-Session Cleanup.
 
 use crate::leftover::{OsFailure, StopFailure};
@@ -253,15 +253,13 @@ pub enum Candidate {
 fn candidate(
     first: Result<Option<Seen>, OsFailure>,
     user: libc::uid_t,
-    since: Option<u64>,
+    since: u64,
     reading: impl FnOnce() -> Reading,
     second: impl FnOnce() -> Result<Option<Seen>, OsFailure>,
 ) -> Candidate {
     let before = match first {
         Ok(Some(before)) => before,
         Ok(None) => return Candidate::Pass,
-        // Without a beginning nothing is unverified (a clean request for a record kept without a start).
-        Err(_) if since.is_none() => return Candidate::Pass,
         Err(_) => return Candidate::Unverified,
     };
     if before.user != user || before.zombie {
@@ -274,7 +272,7 @@ fn candidate(
         // What was read a moment ago cannot be told to be this process's.
         Err(_) => return Candidate::Unverified,
     };
-    let after_run = same && since.is_some_and(|since| before.start >= since);
+    let after_run = same && before.start >= since;
     match reading {
         Reading::Carries if same => Candidate::Hold {
             start: before.start,
@@ -353,19 +351,44 @@ fn running_from_handle(handle: std::io::Result<()>, stat: std::io::Result<String
 }
 
 /// What to look for: this run's marker, and when the run began, in the system's own measure of a start time (Linux: clock ticks
-/// after boot; macOS: microseconds since the epoch). Without a beginning nothing is taken as unverified.
+/// after boot; macOS: microseconds since the epoch).
 pub struct Search {
     pub marker: String,
-    pub since: Option<u64>,
+    pub since: u64,
+}
+
+/// A boot's id, as Linux and macOS both write it (a UUID).
+fn boot_id(text: &str) -> Result<String, OsFailure> {
+    let shaped = text.len() == 36
+        && text.bytes().enumerate().all(|(at, byte)| match at {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        });
+    if shaped {
+        Ok(text.to_owned())
+    } else {
+        Err(OsFailure::Malformed)
+    }
 }
 
 pub trait Holder {
     fn pid(&self) -> libc::pid_t;
+    /// `None` on a system that names a process only by its number (macOS): what is only looked at gets no signal.
+    fn handle(&self) -> Option<&dyn Handle>;
+}
+
+/// Names one process for as long as it is held, so its signals reach no other that got the number since.
+pub trait Handle {
+    fn signal(&self, signal: libc::c_int) -> Result<(), StopFailure>;
 }
 
 impl<H: Holder> Holder for std::rc::Rc<H> {
     fn pid(&self) -> libc::pid_t {
         (**self).pid()
+    }
+
+    fn handle(&self) -> Option<&dyn Handle> {
+        (**self).handle()
     }
 }
 
@@ -382,17 +405,19 @@ fn stat_fields(stat: &str) -> Vec<&str> {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::{Held, find, hold, signal, start_of_self, still_runs};
+pub use linux::{Held, boot, ended_within, find, hold, name, start_of_self, still_runs};
 
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{
-        Confirmed, Found, Reading, Running, Search, confirm, environ_reading, running_from_handle,
-        stat_fields,
+        Confirmed, Found, Reading, Running, Search, boot_id, confirm, environ_reading,
+        running_from_handle, stat_fields,
     };
-    use crate::leftover::{OsFailure, StopFailure};
+    use crate::leftover::{OsFailure, StopFailure, shown_name};
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStringExt;
+    use std::time::{Duration, Instant};
 
     pub struct Held {
         pid: libc::pid_t,
@@ -402,6 +427,23 @@ mod linux {
     impl super::Holder for Held {
         fn pid(&self) -> libc::pid_t {
             self.pid
+        }
+
+        fn handle(&self) -> Option<&dyn super::Handle> {
+            Some(self)
+        }
+    }
+
+    impl super::Handle for Held {
+        fn signal(&self, signal: libc::c_int) -> Result<(), StopFailure> {
+            match send(&self.handle, signal) {
+                Ok(()) => Ok(()),
+                Err(error) if gone(&error) => Ok(()),
+                Err(error) => Err(StopFailure::MarkedSignalled {
+                    pid: self.pid,
+                    error: OsFailure::from_io(error),
+                }),
+            }
         }
     }
 
@@ -459,9 +501,29 @@ mod linux {
     }
 
     /// When this supervisor started (clock ticks after boot).
-    pub fn start_of_self() -> Option<u64> {
-        let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
-        stat_fields(&stat).get(19)?.parse().ok()
+    pub fn start_of_self() -> Result<u64, OsFailure> {
+        let stat = std::fs::read_to_string("/proc/self/stat").map_err(OsFailure::from_io)?;
+        stat_fields(&stat)
+            .get(19)
+            .and_then(|start| start.parse().ok())
+            .ok_or(OsFailure::Malformed)
+    }
+
+    pub fn boot() -> Result<String, OsFailure> {
+        let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .map_err(OsFailure::from_io)?;
+        boot_id(id.trim())
+    }
+
+    /// Of the executable file, or the name the program gave itself when the file cannot be read. Only to show.
+    pub fn name(pid: libc::pid_t) -> Option<String> {
+        let file = std::fs::read_link(format!("/proc/{pid}/exe")).map(|file| {
+            let file = file.into_os_string().into_vec();
+            file.strip_suffix(b" (deleted)")
+                .map_or(file.clone(), <[u8]>::to_vec)
+        });
+        let read = file.or_else(|_| std::fs::read(format!("/proc/{pid}/comm")));
+        shown_name(&read.ok()?)
     }
 
     pub fn find(search: &Search) -> Result<Found<Held>, StopFailure> {
@@ -494,7 +556,6 @@ mod linux {
                 Ok(Reading::Clear | Reading::Gone) => continue,
                 Ok(Reading::Carries) => {}
                 Ok(Reading::Unreadable) => {
-                    let Some(since) = search.since else { continue };
                     let own = match &cgroup {
                         Some(own) => own.clone(),
                         None => {
@@ -513,7 +574,7 @@ mod linux {
                             });
                         }
                     };
-                    if may_be_ours(pid, since, own.as_deref())?
+                    if may_be_ours(pid, search.since, own.as_deref())?
                         && handle_state(&handle) != Running::Ended
                     {
                         found.unverified.push(pid);
@@ -591,20 +652,36 @@ mod linux {
         running_from_handle(send(&held.handle, 0), stat(held.pid))
     }
 
+    /// The handle becomes readable when its process ends, also when it is not this process's child (pidfd_open(2)).
+    pub fn ended_within(held: &Held, limit: Duration) -> Result<bool, StopFailure> {
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let mut ended = libc::pollfd {
+                fd: held.handle.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let wait = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+            // SAFETY: one valid pollfd.
+            match unsafe { libc::poll(&mut ended, 1, wait) } {
+                0 => return Ok(false),
+                n if n > 0 => return Ok(true),
+                _ => {}
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EINTR) {
+                return Err(StopFailure::RecordedWatched {
+                    pid: held.pid,
+                    error: OsFailure::from_io(error),
+                });
+            }
+        }
+    }
+
     #[cfg(test)]
     pub fn reaches(held: &Held) -> bool {
         handle_state(&held.handle) == Running::Yes
-    }
-
-    pub fn signal(held: &Held, signal: libc::c_int) -> Result<(), StopFailure> {
-        match send(&held.handle, signal) {
-            Ok(()) => Ok(()),
-            Err(error) if gone(&error) => Ok(()),
-            Err(error) => Err(StopFailure::MarkedSignalled {
-                pid: held.pid,
-                error: OsFailure::from_io(error),
-            }),
-        }
     }
 
     /// `None` on a kernel without cgroups; then no cgroup is compared.
@@ -698,16 +775,18 @@ mod linux {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{Held, find, hold, record, signal, start_of_self, still_runs};
+pub use macos::{Held, boot, ended_within, find, hold, name, record, start_of_self, still_runs};
 
 #[cfg(target_os = "macos")]
 mod macos {
     use super::{
-        Candidate, Found, KINFO_PROC_SIZE, Running, Search, Seen, candidate, procargs_reading,
-        running_from, same_start, seen_in_record,
+        Candidate, Found, KINFO_PROC_SIZE, Running, Search, Seen, boot_id, candidate,
+        procargs_reading, running_from, same_start, seen_in_record,
     };
-    use crate::leftover::{OsFailure, StopFailure};
+    use crate::leftover::{OsFailure, StopFailure, shown_name};
     use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::time::{Duration, Instant};
 
     pub struct Held {
         pid: libc::pid_t,
@@ -717,6 +796,10 @@ mod macos {
     impl super::Holder for Held {
         fn pid(&self) -> libc::pid_t {
             self.pid
+        }
+
+        fn handle(&self) -> Option<&dyn super::Handle> {
+            None
         }
     }
 
@@ -774,10 +857,44 @@ mod macos {
     }
 
     /// When this supervisor started (microseconds since the epoch).
-    pub fn start_of_self() -> Option<u64> {
+    pub fn start_of_self() -> Result<u64, OsFailure> {
         // SAFETY: getpid has no memory effects.
         let me = unsafe { libc::getpid() };
-        record(me).ok().flatten().map(|seen| seen.start)
+        record(me)?
+            .map(|seen| seen.start)
+            .ok_or(OsFailure::Malformed)
+    }
+
+    /// `kern.bootsessionuuid` (XNU `bsd/kern/kern_sysctl.c`): a new one is made at each boot.
+    pub fn boot() -> Result<String, OsFailure> {
+        // The id and the byte that ends it.
+        let mut buffer = [0u8; 37];
+        let mut size = buffer.len();
+        // SAFETY: the name ends with a NUL byte and the buffer is valid for `size` bytes.
+        if unsafe {
+            libc::sysctlbyname(
+                c"kern.bootsessionuuid".as_ptr(),
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+        {
+            return Err(OsFailure::from_io(io::Error::last_os_error()));
+        }
+        let id = buffer[..size].split(|&byte| byte == 0).next();
+        id.and_then(|id| std::str::from_utf8(id).ok())
+            .map_or(Err(OsFailure::Malformed), boot_id)
+    }
+
+    /// Of the executable file. Only to show.
+    pub fn name(pid: libc::pid_t) -> Option<String> {
+        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: the buffer is valid for the size given.
+        let length =
+            unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        shown_name(path.get(..usize::try_from(length).ok()?)?)
     }
 
     /// `PROC_RUID_ONLY` from XNU's libproc.h (`proc_listpids` type: processes of one real user).
@@ -885,27 +1002,70 @@ mod macos {
         running_from(record(held.pid), held.start)
     }
 
-    pub fn signal(held: &Held, signal: libc::c_int) -> Result<(), StopFailure> {
-        // No process handle on macOS: the start time read right before the signal must be the one read with the marker.
-        let now = record(held.pid).map_err(|error| StopFailure::MarkedReadBeforeSignal {
-            pid: held.pid,
-            error,
-        })?;
-        if now.is_none_or(|now| now.start != held.start || now.zombie) {
-            return Ok(());
-        }
-        // SAFETY: kill has no memory effects; the number was checked to still be that process just above.
-        if unsafe { libc::kill(held.pid, signal) } == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) {
-            return Ok(());
-        }
-        Err(StopFailure::MarkedSignalled {
+    /// `NOTE_EXIT` tells the end of any process, not only of a child (XNU `bsd/kern/kern_event.c`, `filt_procattach`),
+    /// but only of ends after it was asked for, so the process is checked again once it is watched.
+    pub fn ended_within(held: &Held, limit: Duration) -> Result<bool, StopFailure> {
+        let unwatched = |error| StopFailure::RecordedWatched {
             pid: held.pid,
             error: OsFailure::from_io(error),
-        })
+        };
+        // SAFETY: kqueue returns a new descriptor, or -1.
+        let queue = unsafe { libc::kqueue() };
+        if queue < 0 {
+            return Err(unwatched(io::Error::last_os_error()));
+        }
+        // SAFETY: the descriptor is new and this process owns it.
+        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+        // SAFETY: a zeroed kevent is valid.
+        let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+        event.ident = held.pid.cast_unsigned() as libc::uintptr_t;
+        event.filter = libc::EVFILT_PROC;
+        event.flags = libc::EV_ADD | libc::EV_ONESHOT;
+        event.fflags = libc::NOTE_EXIT;
+        // SAFETY: one valid change, and no room for events, so the call only registers it.
+        let watched = unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                &event,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        if watched < 0 {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(libc::ESRCH) {
+                Ok(true)
+            } else {
+                Err(unwatched(error))
+            };
+        }
+        match still_runs(held) {
+            Running::Ended => return Ok(true),
+            Running::Yes => {}
+            Running::Unknown => return Err(StopFailure::ProcessRunsUnknown { pid: held.pid }),
+        }
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let wait = libc::timespec {
+                tv_sec: libc::time_t::try_from(left.as_secs()).unwrap_or(libc::time_t::MAX),
+                tv_nsec: libc::c_long::from(left.subsec_nanos()),
+            };
+            // SAFETY: room for one event, and a valid timespec.
+            match unsafe {
+                libc::kevent(queue.as_raw_fd(), std::ptr::null(), 0, &mut event, 1, &wait)
+            } {
+                0 => return Ok(false),
+                n if n > 0 => return Ok(true),
+                _ => {}
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EINTR) {
+                return Err(unwatched(error));
+            }
+        }
     }
 }
 
@@ -930,7 +1090,7 @@ fn environment(buffer: &[u8]) -> Option<impl Iterator<Item = &[u8]>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Candidate, Confirmed, Reading, Running, Seen, candidate, confirm, environ_reading,
+        Candidate, Confirmed, Reading, Running, Seen, boot_id, candidate, confirm, environ_reading,
         environment, is_marker_entry, procargs_reading, running_from, running_from_handle,
         same_start, seen_in_record,
     };
@@ -1084,7 +1244,7 @@ mod tests {
         let decide = |first, since, reading: Reading, second| {
             Some(candidate(first, 501, since, || reading, || second))
         };
-        let since = Some(100);
+        let since = 100;
         let unreadable = Reading::Unreadable;
         assert_eq!(
             decide(
@@ -1120,11 +1280,6 @@ mod tests {
                 error(libc::EIO)
             ),
             Some(Candidate::Unverified)
-        );
-        // Without a beginning nothing is unverified.
-        assert_eq!(
-            decide(error(libc::EPERM), None, unreadable, Ok(None)),
-            Some(Candidate::Pass)
         );
         assert_eq!(
             decide(
@@ -1170,6 +1325,21 @@ mod tests {
             decide(Ok(None), since, unreadable, Ok(None)),
             Some(Candidate::Pass)
         );
+    }
+
+    #[test]
+    fn a_boot_id_is_taken_only_in_its_shape() {
+        let id = "6b1f0c1e-3F0A-4c58-9d0e-0123456789ab";
+        assert_eq!(boot_id(id), Ok(id.to_owned()));
+        for other in [
+            "",
+            &id[1..],
+            &id.replace('-', "0"),
+            &id.replace("6b", "6 "),
+            &format!("{id}\n"),
+        ] {
+            assert_eq!(boot_id(other), Err(OsFailure::Malformed), "{other:?}");
+        }
     }
 
     #[test]
@@ -1450,6 +1620,52 @@ fn ended_unreaped(child: &std::process::Child) {
     }
 }
 
+/// The system's own answers have the shapes this module takes them for.
+#[cfg(test)]
+mod system_tests {
+    use super::{ended_within, hold};
+    use std::process::Command;
+    use std::time::Duration;
+
+    #[cfg(target_os = "linux")]
+    fn start_of(pid: libc::pid_t) -> u64 {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        super::stat_fields(&stat)[19].parse().unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_of(pid: libc::pid_t) -> u64 {
+        super::record(pid).unwrap().expect("it runs").start
+    }
+
+    #[test]
+    fn a_held_process_is_told_to_have_ended_only_once_it_has() {
+        let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let pid = child.id().cast_signed();
+        let start = start_of(pid);
+        let held = hold(pid, start).unwrap().expect("it runs");
+        assert_eq!(ended_within(&held, Duration::from_millis(50)), Ok(false));
+        let watching = std::thread::spawn(move || ended_within(&held, Duration::from_secs(10)));
+        child.kill().unwrap();
+        assert_eq!(watching.join().unwrap(), Ok(true));
+        child.wait().unwrap();
+        assert!(hold(pid, start).unwrap().is_none());
+    }
+
+    #[test]
+    fn this_boot_and_this_program_s_name_and_start_are_read() {
+        // SAFETY: getpid has no memory effects.
+        let me = unsafe { libc::getpid() };
+        let program = std::env::current_exe().expect("this program's file");
+        let expected = crate::leftover::shown_name(program.as_os_str().as_encoded_bytes());
+        assert!(expected.is_some());
+        assert_eq!(super::name(me), expected);
+        assert_eq!(super::boot().map(|id| id.len()), Ok(36));
+        assert_eq!(super::boot(), super::boot());
+        assert!(super::start_of_self().is_ok_and(|start| start > 0));
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod macos_tests {
     use super::ended_unreaped;
@@ -1502,7 +1718,7 @@ mod macos_tests {
 mod linux_tests {
     use super::linux::reaches;
     use super::{
-        Holder, Running, Search, ended_unreaped, find, hold, signal, stat_fields, still_runs,
+        Handle, Holder, Running, Search, ended_unreaped, find, hold, stat_fields, still_runs,
     };
     use std::process::{Child, Command, Stdio};
 
@@ -1537,7 +1753,7 @@ mod linux_tests {
         let mut other = Command::new("sleep").arg("30").spawn().expect("sleep runs");
         let search = Search {
             marker: marker.clone(),
-            since: None,
+            since: u64::MAX,
         };
         let found = find(&search).expect("the processes can be searched");
         let pids: Vec<_> = found.holders.iter().map(Holder::pid).collect();
@@ -1547,7 +1763,7 @@ mod linux_tests {
         marked.kill().expect("sh can be killed");
         marked.wait().expect("sh is reaped");
         assert!(!reaches(&found.holders[0]));
-        assert_eq!(signal(&found.holders[0], libc::SIGKILL), Ok(()));
+        assert_eq!(found.holders[0].signal(libc::SIGKILL), Ok(()));
         assert!(
             find(&search)
                 .expect("the processes can be searched")
@@ -1572,7 +1788,7 @@ mod linux_tests {
             .expect("it can be looked at")
             .expect("it is that process");
         assert_eq!(held.pid(), pid);
-        assert_eq!(signal(&held, libc::SIGKILL), Ok(()));
+        assert_eq!(held.signal(libc::SIGKILL), Ok(()));
         child.wait().expect("sh is reaped");
         assert!(hold(pid, start).expect("it can be looked at").is_none());
     }
@@ -1587,12 +1803,12 @@ mod linux_tests {
         let mut child = running_with("BABOJUBOT_PROCESS_LEASE", &marker);
         let found = find(&Search {
             marker: marker.clone(),
-            since: None,
+            since: u64::MAX,
         })
         .expect("the processes can be searched");
         let held = &found.holders[0];
         assert_eq!(still_runs(held), Running::Yes);
-        assert_eq!(signal(held, libc::SIGKILL), Ok(()));
+        assert_eq!(held.signal(libc::SIGKILL), Ok(()));
         // Ended but not reaped yet (a zombie of one thread): it no longer runs, though its number is still taken.
         ended_unreaped(&child);
         assert_eq!(still_runs(held), Running::Ended);

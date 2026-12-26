@@ -19,6 +19,7 @@ import {
   TreeLaunchRefused,
   type TreeRun,
 } from "@babojubot/process";
+import { cleanupList, type CleanupSubject } from "./cleanup-list.ts";
 import type { OpenRelay, RelayHub, RelayIdentity } from "./relay.ts";
 import { trackProbeUsers } from "./users-ended.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
@@ -674,10 +675,13 @@ export const isolationProbeUsersMs = reportAfter(
 export const orphansRemoveMs = (containers: number) =>
   reportAfter(dockerCommandLimitMs + containers * containerRemoveMs);
 
+/** `kept`는 지운 뒤에도 있음을, `gone`은 없음을 Docker가 답했다. `unknown`은 그 답을 받지 못했다. */
+export type ContainerRemoval = "gone" | "kept" | "unknown";
+
 export async function removeContainer(
   settings: ContainerSettings,
   name: string
-): Promise<boolean> {
+): Promise<ContainerRemoval> {
   let lastFailure: DockerResult | undefined;
   let lastInspected: DockerResult | undefined;
   for (let attempt = 0; attempt < removeContainerAttempts; attempt++) {
@@ -689,7 +693,7 @@ export async function removeContainer(
       inspected.code !== 0 &&
       /no such (container|object)/i.test(inspected.stderr)
     )
-      return true;
+      return "gone";
     await new Promise((resolve) => setTimeout(resolve, removeContainerPauseMs));
   }
   const reported = lastFailure ?? lastInspected;
@@ -709,7 +713,36 @@ export async function removeContainer(
         ...(reported.cause !== undefined && { cause: reported.cause }),
       }
     );
-  return false;
+  return lastInspected?.code === 0 ? "kept" : "unknown";
+}
+
+const notRemoved = (ids: readonly string[]) =>
+  new RuntimeFailure(
+    "LEFTOVER_CONTAINERS_NOT_REMOVED",
+    `leftover containers could not be removed: ${ids.join(", ")}`
+  );
+
+/** 지난 실행의 컨테이너 하나. 다시 확인은 그 ID만 묻는다: 그 사이 시작한 실행의 컨테이너를 지우지 않는다. */
+function leftoverContainer(
+  settings: ContainerSettings,
+  id: string
+): CleanupSubject {
+  const subject: CleanupSubject = {
+    key: `container:${id}`,
+    target: { kind: "container", container: id },
+    async recheck() {
+      const removal = await removeContainer(settings, id);
+      switch (removal) {
+        case "gone":
+          return { kind: "resolved" };
+        case "kept":
+          return { kind: "still-left", subject };
+        case "unknown":
+          return { kind: "unconfirmed", cause: notRemoved([id]) };
+      }
+    },
+  };
+  return subject;
 }
 
 export type ContainerLeaseDetail = {
@@ -804,7 +837,7 @@ export function reserveContainer(
         const created = await creation;
         if (!created.closed)
           throw refuse("CREATION_UNCONFIRMED", { cause: created.cause });
-        if (!(await removeContainer(settings, name)))
+        if ((await removeContainer(settings, name)) !== "gone")
           throw refuse("REMOVE_UNCONFIRMED");
       })();
       return ending;
@@ -1118,12 +1151,16 @@ export function createDockerEnvironment(
         .split("\n")
         .map((line) => line.trim())
         .filter(Boolean))
-        if (!(await removeContainer(settings, id))) failed.push(id);
-      if (failed.length)
-        throw new RuntimeFailure(
-          "LEFTOVER_CONTAINERS_NOT_REMOVED",
-          `leftover containers could not be removed: ${failed.join(", ")}`
-        );
+        switch (await removeContainer(settings, id)) {
+          case "gone":
+            break;
+          case "kept":
+          case "unknown":
+            failed.push(id);
+            cleanupList.accept(leftoverContainer(settings, id));
+            break;
+        }
+      if (failed.length) throw notRemoved(failed);
     },
   };
 }

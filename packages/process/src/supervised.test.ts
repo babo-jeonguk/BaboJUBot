@@ -8,7 +8,9 @@ import {
   MessageReader,
   nextPhase,
   readSupervisorLine,
+  stepFailures,
   supervisorProtocol,
+  type Told,
 } from "./supervised.ts";
 
 // 실행기의 Rust 시험과 같은 자료(`supervisor/protocol-*.txt`)를 읽어 두 쪽이 같은 인코딩과 전이 표를 지키는지 본다.
@@ -28,9 +30,11 @@ type Shape = Record<string, (fields: number) => boolean>;
 const vectorShape: Shape = {
   ok: (fields) => fields === 2,
   bad: (fields) => fields === 2,
-  hello: (fields) => fields === 2,
+  hello: (fields) => fields === 3,
   "old-hello": (fields) => fields === 1,
+  ended: (fields) => fields === 2,
   left: (fields) => fields === 2,
+  "left-program": (fields) => fields === 4,
 };
 const transitionShape: Shape = {
   transition: (fields) => fields === 3,
@@ -56,14 +60,16 @@ const offShape = (rows: string[][], shape: Shape) => ({
 it("finds a kind with no rows and rows of an unknown kind or shape", () => {
   expect(
     offShape(
-      parse("ok - 303a2c\nhello - 00\nold-hello 00\nleft X 00"),
+      parse(
+        "ok - 303a2c\nhello - - 00\nold-hello 00\nended - 00\nleft X 00\nleft-program group 1 - 00"
+      ),
       vectorShape
     )
   ).toEqual({ rows: [], emptyKinds: ["bad"] });
   expect(
     offShape(
       parse(
-        "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nleft X 00"
+        "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nended - 00\nleft X 00\nleft-program group 1 - 00\nhello - - 00"
       ),
       vectorShape
     )
@@ -111,27 +117,42 @@ describe("control channel framing", () => {
       );
     });
 
-  // 실행기의 첫 메시지: 시작 시각 칸은 반드시 있다(값 또는 -).
-  for (const [, start, line] of vectors.filter(([kind]) => kind === "hello")) {
+  // 실행기의 첫 메시지: 시작 시각과 부팅 식별자의 칸은 반드시 있다(값, 그 체제에 없음 `-`, 읽지 못한 까닭 `-:CODE`).
+  const told = (cell: string): Told => {
+    if (cell === "-") return { kind: "nothing" };
+    return cell.startsWith("-:")
+      ? { kind: "unread", code: cell.slice(2) }
+      : { kind: "value", value: cell };
+  };
+  for (const [, start, boot, line] of vectors.filter(
+    ([kind]) => kind === "hello"
+  )) {
     const text = bytes(line!).toString("utf8");
     it(`reads the first message ${JSON.stringify(text)}`, () => {
       expect(readSupervisorLine(text)).toEqual({
         kind: "hello",
-        protocol: supervisorProtocol,
-        ...(start !== "-" && { start }),
+        start: told(start!),
+        boot: told(boot!),
       });
     });
   }
   for (const [, line] of vectors.filter(([kind]) => kind === "old-hello")) {
     const text = bytes(line!).toString("utf8");
-    it(`reads ${JSON.stringify(text)} as a first message without its start`, () => {
+    it(`reads ${JSON.stringify(text)} as another protocol's first message`, () => {
       expect(readSupervisorLine(text)).toEqual({
-        kind: "hello",
-        protocol: supervisorProtocol,
-        withoutStart: true,
+        kind: "other-protocol",
+        protocol: Number(text.split(" ")[1]),
       });
     });
   }
+  it.each(["", " 5", " soon -", " 5 not-a-boot", " 5 - more"])(
+    "refuses a first message of this protocol that goes on with %j",
+    (rest) => {
+      expect(
+        readSupervisorLine(`babojubot-supervisor ${supervisorProtocol}${rest}`)
+      ).toBeUndefined();
+    }
+  );
 
   // 끄기의 답 `left`: 이유 코드는 두 쪽이 이 벡터로 맞춘다.
   const leftRows = vectors.filter(([kind]) => kind === "left");
@@ -150,20 +171,75 @@ describe("control channel framing", () => {
       new Set(leftReasons)
     );
   });
-  it("reads the programs that could not be checked", () => {
-    expect(readSupervisorLine("left UNCHECKED 41,52: 2 (x)")).toEqual({
+  it("reads how many programs are left, and how many could not be checked", () => {
+    expect(readSupervisorLine("left TREE_NOT_ENDED 1 2 3: 3 (x)")).toEqual({
+      kind: "left",
+      reason: "TREE_NOT_ENDED",
+      group: 1,
+      outside: 2,
+      unchecked: 3,
+      detail: "3 (x)",
+    });
+    expect(readSupervisorLine("left UNCHECKED 2: 2 (x)")).toEqual({
       kind: "left",
       reason: "UNCHECKED",
-      unchecked: [41, 52],
+      unchecked: 2,
       detail: "2 (x)",
     });
+  });
+  for (const [, place, pid, name, line] of vectors.filter(
+    ([kind]) => kind === "left-program"
+  )) {
+    const text = bytes(line!).toString("utf8");
+    it(`reads the program left ${JSON.stringify(text)}`, () => {
+      expect(readSupervisorLine(text)).toEqual({
+        kind: "left-program",
+        place,
+        pid: Number(pid),
+        ...(name !== "-" && { name: bytes(name!).toString("utf8") }),
+      });
+    });
+  }
+  const endedRows = vectors.filter(([kind]) => kind === "ended");
+  for (const [, steps, line] of endedRows) {
+    const text = bytes(line!).toString("utf8");
+    it(`reads the stop's answer ${JSON.stringify(text)}`, () => {
+      expect(readSupervisorLine(text)).toEqual({
+        kind: "ended",
+        ...(steps !== "-" && {
+          failed: {
+            steps: steps!.split(","),
+            detail: text.slice(text.indexOf(": ") + 2),
+          },
+        }),
+      });
+    });
+  }
+  it("knows every failed step the supervisor writes, and only those", () => {
+    expect(
+      new Set(
+        endedRows.flatMap(([, steps]) =>
+          steps === "-" ? [] : steps!.split(",")
+        )
+      )
+    ).toEqual(new Set(stepFailures));
   });
   // 모르는 이유·모양의 답은 읽지 않는다: 읽지 못한 메시지는 규약 위반이다.
   it.each([
     "left: 1 (x)",
     "left SOMETHING_NEW: 1 (x)",
     "left UNCHECKED: 1 (x)",
-    "left TREE_NOT_ENDED 41: 1 (x)",
+    "left TREE_NOT_ENDED: 1 (x)",
+    "left TREE_NOT_ENDED 1 0: 1 (x)",
+    "left TREE_NOT_ENDED 1 0 0 0: 1 (x)",
+    "left UNCHECKED 1 1: 1 (x)",
+    "left UNCOUNTED 1: unknown (x)",
+    "left-program group",
+    "left-program elsewhere 41",
+    "ended SOMETHING_NEW: x",
+    "ended LOOK_FAILED,SOMETHING_NEW: x",
+    "ended LOOK_FAILED",
+    "ended: x",
     "left UNCHECKED 9007199254740993: 1 (x)",
   ])("refuses the stop's answer %j", (line) => {
     expect(readSupervisorLine(line)).toBeUndefined();

@@ -26,7 +26,11 @@ export type FakeSupervisor = {
   /** 시작 요청을 다 읽은 뒤 쓰는 답. `PID`는 대표(없으면 이 프로그램)의 번호로 바뀐다. */
   answers: readonly string[];
   /** 끄기 요청에 쓰는 답과 그 뒤의 끝. 없으면 답을 쓴 뒤 통로를 닫고 끝난다. */
-  stop?: { reply: string; exitCode: number; lingerMs: number };
+  stop?: {
+    replies: readonly [string, ...string[]];
+    exitCode: number;
+    lingerMs: number;
+  };
   /** SIGTERM을 받으면 남길 파일. */
   termLog?: string;
 };
@@ -46,10 +50,10 @@ function requestEntry(message: string): "env" | "known" | undefined {
       return value.indexOf("=") > 0 && !value.includes("\0")
         ? "env"
         : undefined;
+    case "record":
+      return value !== "" ? "known" : undefined;
     case "marker":
       return value !== "" && !value.includes(" ") ? "known" : undefined;
-    case "since":
-      return isWholeNumber(value) ? "known" : undefined;
     case "recorded":
       return rest.length === 2 && rest.every(isWholeNumber)
         ? "known"
@@ -67,7 +71,7 @@ function run(config: FakeSupervisor) {
   const broke = () => process.exit(protocolBreakExit);
   const { termLog } = config;
   if (termLog) process.on("SIGTERM", () => appendFileSync(termLog, "TERM\n"));
-  say(config.hello ?? `babojubot-supervisor ${supervisorProtocol} -`);
+  say(config.hello ?? `babojubot-supervisor ${supervisorProtocol} - -`);
   const env = { ...process.env };
   let phase: "requesting" | "started" | "stopping" = "requesting";
   const start = () => {
@@ -112,7 +116,9 @@ function run(config: FakeSupervisor) {
     const { stop } = config;
     if (grace === undefined || !isWholeNumber(grace) || !stop) return broke();
     phase = "stopping";
-    say(stop.reply, () =>
+    const [last, ...before] = stop.replies.toReversed();
+    for (const reply of before.toReversed()) say(reply);
+    say(last!, () =>
       setTimeout(() => process.exit(stop.exitCode), stop.lingerMs)
     );
   };

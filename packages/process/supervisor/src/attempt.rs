@@ -23,10 +23,14 @@ impl<F: PartialEq> Failures<F> {
     pub fn note(&mut self, result: Result<(), Vec<F>>) {
         if let Err(failures) = result {
             for failure in failures {
-                if !self.0.contains(&failure) {
-                    self.0.push(failure);
-                }
+                self.add(failure);
             }
+        }
+    }
+
+    pub fn add(&mut self, failure: F) {
+        if !self.0.contains(&failure) {
+            self.0.push(failure);
         }
     }
 
@@ -36,43 +40,50 @@ impl<F: PartialEq> Failures<F> {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Left<F> {
-    Count(usize),
+pub enum Left<L, F> {
+    Nothing,
+    Some(L),
     Unknown(F),
 }
 
-impl<F: PartialEq> Left<F> {
-    pub fn is_empty(&self) -> bool {
-        *self == Left::Count(0)
-    }
+/// Sleeps before the next look, but never past `until`. Gives the length of the sleep it asked for.
+pub fn pause(until: Instant) -> Duration {
+    let rest = crate::protocol::POLL.min(until.saturating_duration_since(Instant::now()));
+    std::thread::sleep(rest);
+    rest
 }
 
-/// A failed look is tried again until the limit: it tells nothing about whether the tree ended.
-pub fn wait_until_empty<F: PartialEq>(
-    limit: Duration,
-    mut look: impl FnMut() -> Result<usize, F>,
+/// A failed look is tried again until then: it tells nothing about whether the tree ended. It stays among the failures.
+/// `look` gives `None` when nothing is left.
+pub fn wait_until_empty<L, F: Clone + PartialEq>(
+    until: Instant,
+    mut look: impl FnMut() -> Result<Option<L>, F>,
     mut between: impl FnMut() -> Result<(), Vec<F>>,
     failures: &mut Failures<F>,
-) -> Left<F> {
-    let deadline = Instant::now() + limit;
+) -> Left<L, F> {
     loop {
         let left = match look() {
-            Ok(count) => Left::Count(count),
-            Err(why) => Left::Unknown(why),
+            Ok(None) => return Left::Nothing,
+            Ok(Some(left)) => Left::Some(left),
+            Err(why) => {
+                failures.add(why.clone());
+                Left::Unknown(why)
+            }
         };
-        if left.is_empty() || Instant::now() >= deadline {
+        if Instant::now() >= until {
             return left;
         }
         failures.note(between());
-        std::thread::sleep(crate::protocol::POLL);
+        pause(until);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Failures, Left, wait_until_empty};
+    use super::{Failures, Left, pause, wait_until_empty};
+    use crate::protocol::POLL;
     use std::cell::Cell;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     enum TestFailure {
@@ -109,26 +120,33 @@ mod tests {
         let looks = Cell::new(0);
         let mut failures: Failures<TestFailure> = Failures::default();
         let left = wait_until_empty(
-            Duration::from_secs(5),
+            Instant::now() + Duration::from_secs(5),
             || {
                 looks.set(looks.get() + 1);
                 if looks.get() == 1 {
                     Err(TestFailure::CouldNotLook)
                 } else {
-                    Ok(0)
+                    Ok(None::<()>)
                 }
             },
             || Ok(()),
             &mut failures,
         );
-        assert_eq!(left, Left::Count(0));
+        assert_eq!(left, Left::Nothing);
+        assert_eq!(failures.0, vec![TestFailure::CouldNotLook]);
         let left = wait_until_empty(
-            Duration::ZERO,
-            || Err(TestFailure::CouldNotLook),
+            Instant::now(),
+            || Err::<Option<()>, _>(TestFailure::CouldNotLook),
             || Ok(()),
             &mut failures,
         );
         assert_eq!(left, Left::Unknown(TestFailure::CouldNotLook));
+    }
+
+    #[test]
+    fn a_pause_is_no_longer_than_the_time_left() {
+        assert_eq!(pause(Instant::now()), Duration::ZERO);
+        assert_eq!(pause(Instant::now() + Duration::from_secs(60)), POLL);
     }
 
     #[test]

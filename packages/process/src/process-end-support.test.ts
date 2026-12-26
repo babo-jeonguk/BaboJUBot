@@ -28,13 +28,16 @@ declare module "./within-support.ts" {
   }
 }
 
-// 숨긴 `/proc`(hidepid)처럼, 정확히 이 파일을 읽으면 없다고 답한다.
-const hidden = vi.hoisted(() => ({ file: undefined as string | undefined }));
+// 숨긴 `/proc`(hidepid)처럼, 정확히 이 파일을 읽으면 이 code로 거절한다.
+const hidden = vi.hoisted(() => ({
+  file: undefined as string | undefined,
+  code: "ENOENT",
+}));
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
   const readFileSync = ((...args: Parameters<typeof fs.readFileSync>) => {
     if (hidden.file !== undefined && hidden.file === args[0])
-      throw Object.assign(new Error("hidden"), { code: "ENOENT" });
+      throw Object.assign(new Error("hidden"), { code: hidden.code });
     return fs.readFileSync(...args);
   }) as typeof fs.readFileSync;
   return { ...fs, readFileSync };
@@ -89,6 +92,7 @@ it(
     owner.own(async () => {
       hidden.file = undefined;
     }, "showing the process again");
+    hidden.code = "ENOENT";
     hidden.file = `/proc/${pid}/stat`;
     const unreadable = failureOf(ProcessCheckFailure, {
       detail: { code: "START_UNREADABLE", pid },
@@ -112,6 +116,22 @@ it(
     await state((signal) => groupExited(group, signal));
     await state((signal) => groupGone(group, signal));
     expect(groupHasMembers(group)).toBe(false);
+  }
+);
+
+it.each(["EACCES", "EPERM"])(
+  "does not take a group for ended when a member's state is refused with %s",
+  needs("procfs"),
+  async (code) => {
+    const group = idle().pid!;
+    owner.own(async () => {
+      hidden.file = undefined;
+    }, "showing the process again");
+    hidden.code = code;
+    hidden.file = `/proc/${group}/stat`;
+    await expect(
+      groupExited(group, AbortSignal.timeout(stageTierMs.step))
+    ).rejects.toMatchObject({ code });
   }
 );
 

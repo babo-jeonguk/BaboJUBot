@@ -15,6 +15,7 @@ import {
   useUpdateProviderLimit,
   useUpdateIsolation,
 } from "./api.ts";
+import { CleanupNotices } from "./cleanup-notices.tsx";
 import {
   focusFirstChoiceProblem,
   isChoiceRefusal,
@@ -62,8 +63,9 @@ function Providers() {
           <Defaults settings={settings.data} />
           <ul
             aria-label="실행 환경"
-            className="mt-4 border-t border-slate-100 pt-1"
+            className="mt-4 divide-y divide-slate-100 border-t border-slate-100 pt-1"
           >
+            <CleanupNotices notices={settings.data.cleanup} />
             <IsolationSwitch isolated={settings.data.isolated} />
           </ul>
           <div className="mt-4 flex border-t border-slate-100 pt-3 text-xs text-slate-500">

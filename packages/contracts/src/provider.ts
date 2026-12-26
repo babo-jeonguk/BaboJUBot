@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { cleanupNoticeSchema } from "./cleanup.ts";
 
 export const providerIdSchema = z
   .string()
@@ -113,8 +114,16 @@ export const providerSettingsSchema = z.object({
   providers: z.array(providerSummarySchema),
   compaction: compactionSettingsSchema.optional(),
   isolated: z.boolean(),
+  cleanup: z.array(cleanupNoticeSchema),
 });
 export type ProviderSettings = z.infer<typeof providerSettingsSchema>;
+
+export const cleanupRecheckSchema = z.object({
+  settings: providerSettingsSchema,
+  /** 남은 안내 가운데 이번에 확인하지 못한 것의 `id`. 나머지는 아직 남아 있음을 확인했다. */
+  unconfirmed: z.array(z.string()),
+});
+export type CleanupRecheck = z.infer<typeof cleanupRecheckSchema>;
 
 export const providerCatalogSchema = z.object({
   workerDefault: providerChoiceSchema,

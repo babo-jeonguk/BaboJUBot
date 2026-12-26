@@ -1,16 +1,21 @@
 //! Windows has no process groups (nothing finds what an ended program left), so the program runs in a job object.
 
 use crate::attempt;
-use crate::leftover::{Cause, Leftover, StopFailure, StopResult};
+use crate::leftover::{
+    Cause, Ended, LeftProgram, Leftover, OsFailure, Place, ProgramsLeft, StopFailure, StopResult,
+    after_failures,
+};
 use crate::protocol::{self, Channel, Exit, Read, Termination, Tree};
+use crate::recorded::{self, Recorded};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER,
-    ERROR_PATH_NOT_FOUND, FILETIME, GetHandleInformation, GetLastError, HANDLE,
-    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
+    ERROR_INVALID_PARAMETER, ERROR_NO_DATA, ERROR_PATH_NOT_FOUND, ERROR_PIPE_NOT_CONNECTED,
+    FILETIME, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
+    INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::Console::{
@@ -72,9 +77,36 @@ fn runtime_handle(index: usize) -> Option<HANDLE> {
 
 struct Control {
     handle: HANDLE,
+    failed: Option<OsFailure>,
+}
+
+fn server_gone(error: &std::io::Error) -> bool {
+    let code = error
+        .raw_os_error()
+        .and_then(|code| u32::try_from(code).ok());
+    matches!(
+        code,
+        Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED)
+    )
 }
 
 impl Control {
+    fn on(handle: HANDLE) -> Self {
+        Self {
+            handle,
+            failed: None,
+        }
+    }
+
+    fn broke(&mut self, error: std::io::Error) -> Read {
+        if server_gone(&error) {
+            return Read::Closed;
+        }
+        let failure = OsFailure::from_io(error);
+        self.failed = Some(failure.clone());
+        Read::Failed(failure)
+    }
+
     /// The channel must be there, and it must not reach the program: its end is how the supervisor learns that the server is gone.
     fn open() -> Result<Self, &'static str> {
         let handle = runtime_handle(3).ok_or("the supervisor was not given a control channel")?;
@@ -88,12 +120,15 @@ impl Control {
         if !kept {
             return Err("the control channel could not be kept from the program");
         }
-        Ok(Self { handle })
+        Ok(Self::on(handle))
     }
 }
 
 impl Channel for Control {
     fn read(&mut self, wait: Duration) -> Read {
+        if let Some(failure) = &self.failed {
+            return Read::Failed(failure.clone());
+        }
         let mut available = 0;
         // SAFETY: valid handle and pointer; no buffer is read.
         if unsafe {
@@ -107,7 +142,7 @@ impl Channel for Control {
             )
         } == 0
         {
-            return Read::Closed;
+            return self.broke(std::io::Error::last_os_error());
         }
         if available == 0 {
             // SAFETY: Sleep has no memory effects.
@@ -127,10 +162,14 @@ impl Channel for Control {
             )
         } == 0
         {
-            return Read::Closed;
+            return self.broke(std::io::Error::last_os_error());
         }
         buffer.truncate(read as usize);
         Read::Bytes(buffer)
+    }
+
+    fn failure(&self) -> Option<&OsFailure> {
+        self.failed.as_ref()
     }
 
     fn write_message(&mut self, message: &str) {
@@ -140,7 +179,7 @@ impl Channel for Control {
             let mut count = 0;
             let rest = &bytes[written..];
             // SAFETY: the range is inside the buffer.
-            if unsafe {
+            let sent = unsafe {
                 WriteFile(
                     self.handle,
                     rest.as_ptr(),
@@ -148,10 +187,13 @@ impl Channel for Control {
                     &mut count,
                     null_mut(),
                 )
-            } == 0
-                || count == 0
-            {
-                // The server is gone. The next read reports the end of the channel.
+            };
+            if sent == 0 || count == 0 {
+                self.broke(if sent == 0 {
+                    std::io::Error::last_os_error()
+                } else {
+                    std::io::ErrorKind::WriteZero.into()
+                });
                 return;
             }
             written += count as usize;
@@ -369,18 +411,21 @@ struct Job {
 }
 
 impl Job {
-    fn exit(&self) -> Option<Exit> {
-        // SAFETY: valid handle.
-        if unsafe { WaitForSingleObject(self.process, 0) } != WAIT_OBJECT_0 {
-            return None;
+    fn exit(&self) -> Result<Option<Exit>, StopFailure> {
+        let ended = ended_within(self.process, Duration::ZERO)
+            .map_err(|error| StopFailure::ProgramWait { error })?;
+        if !ended {
+            return Ok(None);
         }
         let mut code = 1;
         // SAFETY: valid handle and pointer.
         if unsafe { GetExitCodeProcess(self.process, &mut code) } == 0 {
             // The end could not be read: it is not taken as a code (a stop then answers that the end is unknown).
-            return None;
+            return Err(StopFailure::ProgramExitRead {
+                error: last_error(),
+            });
         }
-        Some(Exit::Code(code as i32))
+        Ok(Some(Exit::Code(code as i32)))
     }
 
     fn active(&self) -> Result<u32, StopFailure> {
@@ -407,23 +452,27 @@ impl Job {
 
     /// The job counts a process out before the process's handle is signalled, so an emptied job does not yet mean the
     /// program's end can be read.
-    fn wait_for_program(&self) -> StopResult {
-        let limit = protocol::END_LIMIT.as_millis() as u32;
-        // SAFETY: valid handle.
-        if unsafe { WaitForSingleObject(self.process, limit) } != WAIT_OBJECT_0 {
-            return Err(Leftover {
-                cause: Cause::JobEmptiedEndUnread,
-                failures: Vec::new(),
-            });
-        }
-        Ok(())
+    fn wait_for_program(&self, deadline: Instant) -> Result<bool, StopFailure> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        ended_within(self.process, left).map_err(|error| StopFailure::ProgramWait { error })
+    }
+}
+
+/// Whether the process ended within the limit, or the error of a wait that failed: that one tells neither.
+fn ended_within(process: HANDLE, limit: Duration) -> Result<bool, u32> {
+    let limit = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX);
+    // SAFETY: valid handle.
+    match unsafe { WaitForSingleObject(process, limit) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        _ => Err(last_error()),
     }
 }
 
 trait JobReach {
     fn terminate(&self) -> Result<(), StopFailure>;
     fn active(&self) -> Result<usize, StopFailure>;
-    fn wait_for_program(&self) -> StopResult;
+    fn wait_for_program(&self, deadline: Instant) -> Result<bool, StopFailure>;
 }
 
 impl JobReach for Job {
@@ -441,37 +490,49 @@ impl JobReach for Job {
         Job::active(self).map(|active| active as usize)
     }
 
-    fn wait_for_program(&self) -> StopResult {
-        Job::wait_for_program(self)
+    fn wait_for_program(&self, deadline: Instant) -> Result<bool, StopFailure> {
+        Job::wait_for_program(self, deadline)
     }
 }
 
-fn end_job(reach: &impl JobReach, limit: Duration) -> StopResult {
+fn end_job(reach: &impl JobReach, deadline: Instant) -> StopResult {
     let mut failures: attempt::Failures<StopFailure> = attempt::Failures::default();
     failures.note(reach.terminate().map_err(|failure| vec![failure]));
-    let left = attempt::wait_until_empty(limit, || reach.active(), || Ok(()), &mut failures);
+    let look = || reach.active().map(|left| (left > 0).then_some(left));
+    let left = attempt::wait_until_empty(deadline, look, || Ok(()), &mut failures);
     match left {
-        attempt::Left::Count(0) => reach.wait_for_program(),
-        attempt::Left::Count(left) => Err(Leftover {
+        attempt::Left::Nothing => {
+            let ended = reach.wait_for_program(deadline).unwrap_or_else(|unread| {
+                failures.add(unread);
+                false
+            });
+            let failures = failures.into_vec();
+            if ended {
+                Ok(Ended { failures })
+            } else {
+                Err(Leftover {
+                    cause: Cause::JobEmptiedEndUnread,
+                    failures,
+                })
+            }
+        }
+        attempt::Left::Some(left) => Err(Leftover {
             cause: Cause::JobNotEmptied { left },
             failures: failures.into_vec(),
         }),
-        attempt::Left::Unknown(why) => Err(Leftover {
-            cause: Cause::Uncounted(why),
-            failures: failures.into_vec(),
-        }),
+        attempt::Left::Unknown(why) => Err(Leftover::uncounted(why, failures.into_vec())),
     }
 }
 
 /// The run's recorded process, held by a handle so the process checked is the one ended.
 /// Ending it closes the job it holds, and the job ends the run's tree.
-struct Recorded {
+struct Held {
     process: HANDLE,
 }
 
-impl Recorded {
-    /// The process with this id, or `None` when there is none.
-    fn open(pid: i32) -> Result<Option<Recorded>, StopFailure> {
+impl Held {
+    /// The process with this id and creation time, or `None` when it is gone.
+    fn open(pid: i32, start: u64) -> Result<Option<Held>, StopFailure> {
         let access = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
         // SAFETY: OpenProcess takes integers and returns a new handle or null.
         let process = unsafe { OpenProcess(access, 0, pid as u32) };
@@ -482,110 +543,109 @@ impl Recorded {
             }
             return Err(StopFailure::RecordedOpen { pid, error });
         }
-        Ok(Some(Recorded { process }))
+        let held = Held { process };
+        let created =
+            creation_time(process).map_err(|error| StopFailure::RecordedCreation { error })?;
+        Ok((created == start).then_some(held))
     }
 }
 
-impl Drop for Recorded {
+impl Drop for Held {
     fn drop(&mut self) {
         // SAFETY: the handle is this value's own.
         unsafe { CloseHandle(self.process) };
     }
 }
 
-/// A process's creation time in 100-nanosecond intervals since 1601 (the finest Windows gives), or `None` when it cannot be read.
-fn creation_time(process: HANDLE) -> Option<u64> {
+/// A process's creation time in 100-nanosecond intervals since 1601 (the finest Windows gives), or the error that kept it from being read.
+fn creation_time(process: HANDLE) -> Result<u64, u32> {
     // SAFETY: zeroed FILETIMEs are valid; GetProcessTimes fills them.
     let mut times: [FILETIME; 4] = unsafe { zeroed() };
     let [creation, exit, kernel, user] = &mut times;
     // SAFETY: valid handle and pointers.
     if unsafe { GetProcessTimes(process, creation, exit, kernel, user) } == 0 {
-        return None;
+        return Err(last_error());
     }
-    Some((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+    Ok((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
 }
 
-fn own_start() -> Option<u64> {
+fn own_start() -> Result<u64, u32> {
     // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
     creation_time(unsafe { GetCurrentProcess() })
 }
 
-trait RecordedReach {
-    fn created(&self) -> Result<u64, StopFailure>;
-    fn ended_within(&self, limit: Duration) -> bool;
-    fn terminate(&self) -> Result<(), StopFailure>;
-}
-
-impl RecordedReach for Recorded {
-    fn created(&self) -> Result<u64, StopFailure> {
-        creation_time(self.process).ok_or_else(|| StopFailure::RecordedCreation {
-            error: last_error(),
-        })
+impl Recorded for Held {
+    fn ended_within(&self, limit: Duration) -> Result<bool, StopFailure> {
+        ended_within(self.process, limit).map_err(|error| StopFailure::RecordedWait { error })
     }
 
-    fn ended_within(&self, limit: Duration) -> bool {
-        let limit = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX);
-        // SAFETY: valid handle.
-        let waited = unsafe { WaitForSingleObject(self.process, limit) };
-        waited == WAIT_OBJECT_0
-    }
-
-    fn terminate(&self) -> Result<(), StopFailure> {
+    fn end(&self) -> Option<Result<(), StopFailure>> {
         // SAFETY: valid handle.
         if unsafe { TerminateProcess(self.process, 1) } == 0 {
-            return Err(StopFailure::RecordedEnd {
+            return Some(Err(StopFailure::RecordedEnd {
                 error: last_error(),
-            });
+            }));
         }
-        Ok(())
+        Some(Ok(()))
     }
 }
 
-fn end_recorded(reach: &impl RecordedReach, start: u64, limit: Duration) -> StopResult {
-    let created = match reach.created() {
-        Ok(created) => created,
-        Err(why) => {
-            return Err(Leftover {
-                cause: Cause::Uncounted(why),
-                failures: Vec::new(),
-            });
-        }
-    };
-    if created != start || reach.ended_within(Duration::ZERO) {
-        return Ok(());
-    }
-    let mut failures: attempt::Failures<StopFailure> = attempt::Failures::default();
-    failures.note(reach.terminate().map_err(|failure| vec![failure]));
-    if reach.ended_within(limit) {
-        return Ok(());
+/// The job object ends the run's tree with its supervisor, so the marker is not looked for.
+fn end_recorded(pid: i32, supervisor: &impl Recorded) -> StopResult {
+    let waited = recorded::await_end(supervisor, protocol::OWN_END_LIMIT, protocol::END_LIMIT)?;
+    if waited.ended {
+        return Ok(Ended {
+            failures: waited.failures,
+        });
     }
     Err(Leftover {
-        cause: Cause::RecordedNotEnded,
-        failures: failures.into_vec(),
+        cause: Cause::TreeNotEnded(ProgramsLeft {
+            listed: vec![LeftProgram {
+                place: Place::Outside,
+                pid,
+                name: None,
+            }],
+            outside: 1,
+            ..ProgramsLeft::default()
+        }),
+        failures: waited.failures,
     })
 }
 
 impl Tree for Job {
-    fn leader_exit(&mut self) -> Option<Exit> {
+    fn leader_exit(&mut self) -> Result<Option<Exit>, StopFailure> {
         self.exit()
     }
 
     /// Windows has no process groups, and a program without a window gets no interrupt.
-    fn interrupt(&mut self) {}
+    fn interrupt(&mut self) -> Result<(), StopFailure> {
+        Ok(())
+    }
 
-    fn kill_leader(&mut self) {
+    fn kill_leader(&mut self) -> Result<(), StopFailure> {
         // SAFETY: valid handle.
-        unsafe { TerminateProcess(self.process, 1) };
+        if unsafe { TerminateProcess(self.process, 1) } != 0 {
+            return Ok(());
+        }
+        let error = last_error();
+        // An ended program refuses its end; that one is what was asked for.
+        match ended_within(self.process, Duration::ZERO) {
+            Ok(true) => Ok(()),
+            Ok(false) | Err(_) => Err(StopFailure::ProgramEnd { error }),
+        }
     }
 
     /// Windows ends the job at once; there is no grace.
     fn stop(&mut self, _grace: Duration) -> (Option<Exit>, StopResult) {
-        let result = end_job(self, protocol::END_LIMIT);
-        (self.exit(), result)
+        let result = end_job(self, Instant::now() + protocol::END_LIMIT);
+        match self.exit() {
+            Ok(exit) => (exit, result),
+            Err(unread) => (None, after_failures(result, vec![unread])),
+        }
     }
 }
 
-fn start() -> Result<Job, StartFailure> {
+fn start_program() -> Result<Job, StartFailure> {
     let (application, mut command_line) = arguments()?;
     let job = kill_on_close_job()?;
     let handles = standard_handles();
@@ -679,34 +739,27 @@ pub fn run() -> i32 {
             return 1;
         }
     };
-    control.write_message(&protocol::hello(own_start()));
+    // A recorded creation time names one process across boots too, so no boot id is told.
+    let start = own_start()
+        .map(|start| start.to_string())
+        .map_err(|error| OsFailure::Errno(error.cast_signed()));
+    control.write_message(&protocol::hello(&start.into(), &protocol::Told::Nothing));
     let start_request = match protocol::read_start(&mut control, &NoTermination) {
         protocol::StartRequest::Start(start) => start,
         protocol::StartRequest::Clean(clean) => {
-            if clean.marker.is_some() {
-                control.write_message(
-                    "failed: Windows has no marker cleanup; the job object ends the tree",
-                );
-                return 1;
-            }
-            let result = match clean.recorded {
-                Some((pid, start)) => match Recorded::open(pid) {
-                    Ok(Some(recorded)) => end_recorded(&recorded, start, protocol::END_LIMIT),
-                    Ok(None) => Ok(()),
-                    Err(why) => Err(Leftover {
-                        cause: Cause::Uncounted(why),
-                        failures: Vec::new(),
-                    }),
-                },
-                None => Ok(()),
+            let (pid, start) = clean.recorded;
+            let result = match Held::open(pid, start) {
+                Ok(Some(held)) => end_recorded(pid, &held),
+                Ok(None) => Ok(Ended::default()),
+                Err(why) => Err(Leftover::uncounted(why, Vec::new())),
             };
-            control.write_message(&crate::leftover::end_message(&result));
-            return 0;
+            protocol::write_end(&mut control, &result);
+            return protocol::leave(&control, 0);
         }
-        protocol::StartRequest::Ended => return 1,
+        protocol::StartRequest::Ended => return protocol::leave(&control, 1),
         protocol::StartRequest::Refused(why) => {
             control.write_message(&format!("failed: {why}"));
-            return 1;
+            return protocol::leave(&control, 1);
         }
     };
     // The program inherits this environment. Windows has no marker cleanup, so the supervisor may carry the entries itself.
@@ -718,18 +771,18 @@ pub fn run() -> i32 {
                 "failed: the program's environment could not be set (error {})",
                 last_error()
             ));
-            return 1;
+            return protocol::leave(&control, 1);
         }
     }
-    let mut job = match start() {
+    let mut job = match start_program() {
         Ok(job) => job,
         Err(StartFailure::Failed(why)) => {
             control.write_message(&format!("failed: {why}"));
-            return 1;
+            return protocol::leave(&control, 1);
         }
         Err(StartFailure::NotStarted(code, why)) => {
             control.write_message(&format!("not-started {code}: {why}"));
-            return 1;
+            return protocol::leave(&control, 1);
         }
     };
     control.write_message(&format!("ok {}", job.pid));
@@ -740,16 +793,16 @@ pub fn run() -> i32 {
 #[cfg(test)]
 mod stop_tests {
     use super::{JobReach, end_job};
-    use crate::leftover::{Cause, Leftover, StopFailure, StopResult, end_message};
+    use crate::leftover::{Cause, Ended, Leftover, StopFailure, StopResult, end_messages};
     use std::cell::Cell;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     struct Fake {
         end_works: bool,
         runs_for: Cell<usize>,
         failed_reads: Cell<usize>,
-        waited_for_program: Cell<bool>,
-        end_unread: bool,
+        waited_for_program: Cell<Option<Instant>>,
+        program_ended: Result<bool, StopFailure>,
     }
 
     impl Fake {
@@ -758,8 +811,8 @@ mod stop_tests {
                 end_works,
                 runs_for: Cell::new(runs_for),
                 failed_reads: Cell::new(failed_reads),
-                waited_for_program: Cell::new(false),
-                end_unread: false,
+                waited_for_program: Cell::new(None),
+                program_ended: Ok(true),
             }
         }
     }
@@ -786,27 +839,26 @@ mod stop_tests {
             Ok(usize::from(runs_for > 0))
         }
 
-        fn wait_for_program(&self) -> StopResult {
-            self.waited_for_program.set(true);
-            if self.end_unread {
-                return Err(Leftover {
-                    cause: Cause::JobEmptiedEndUnread,
-                    failures: Vec::new(),
-                });
-            }
-            Ok(())
+        fn wait_for_program(&self, deadline: Instant) -> Result<bool, StopFailure> {
+            self.waited_for_program.set(Some(deadline));
+            self.program_ended.clone()
         }
     }
 
     fn stop(job: &Fake) -> StopResult {
-        end_job(job, Duration::from_millis(200))
+        end_job(job, Instant::now() + Duration::from_millis(200))
     }
 
     #[test]
     fn a_failed_end_still_waits_for_the_job_to_empty() {
         let job = Fake::new(false, 2, 0);
-        assert_eq!(stop(&job), Ok(()));
-        assert!(job.waited_for_program.get());
+        assert_eq!(
+            stop(&job),
+            Ok(Ended {
+                failures: vec![StopFailure::JobEnd { error: 5 }],
+            })
+        );
+        assert!(job.waited_for_program.get().is_some());
     }
 
     #[test]
@@ -820,14 +872,27 @@ mod stop_tests {
                 failures: vec![StopFailure::JobEnd { error: 5 }],
             }
         );
-        assert!(!job.waited_for_program.get());
+        assert_eq!(job.waited_for_program.get(), None);
+    }
+
+    #[test]
+    fn the_program_s_end_is_waited_for_until_the_deadline_of_the_whole_stop() {
+        let job = Fake::new(true, 0, 0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert_eq!(end_job(&job, deadline), Ok(Ended::default()));
+        assert_eq!(job.waited_for_program.get(), Some(deadline));
     }
 
     #[test]
     fn a_failed_read_is_tried_again() {
         let job = Fake::new(true, 1, 2);
-        assert_eq!(stop(&job), Ok(()));
-        assert!(job.waited_for_program.get());
+        assert_eq!(
+            stop(&job),
+            Ok(Ended {
+                failures: vec![StopFailure::JobRead { error: 6 }],
+            })
+        );
+        assert!(job.waited_for_program.get().is_some());
     }
 
     #[test]
@@ -848,7 +913,7 @@ mod stop_tests {
         let job = Fake::new(false, usize::MAX, 0);
         let result = stop(&job);
         assert_eq!(
-            end_message(&result),
+            end_messages(&result).pop().unwrap(),
             "left JOB_NOT_EMPTIED: 1 (the job object did not empty; the job object could not be ended: error 5)"
         );
     }
@@ -858,109 +923,32 @@ mod stop_tests {
         let job = Fake::new(true, 0, usize::MAX);
         let result = stop(&job);
         assert_eq!(
-            end_message(&result),
+            end_messages(&result).pop().unwrap(),
             "left UNCOUNTED: unknown (the job object could not be read: error 6)"
+        );
+    }
+
+    #[test]
+    fn a_wait_for_the_program_that_fails_keeps_its_error() {
+        let mut job = Fake::new(true, 0, 0);
+        job.program_ended = Err(StopFailure::ProgramWait { error: 6 });
+        assert_eq!(
+            stop(&job),
+            Err(Leftover {
+                cause: Cause::JobEmptiedEndUnread,
+                failures: vec![StopFailure::ProgramWait { error: 6 }],
+            })
         );
     }
 
     #[test]
     fn the_emptied_job_end_unread_text_is_pinned() {
         let mut job = Fake::new(true, 0, 0);
-        job.end_unread = true;
+        job.program_ended = Ok(false);
         let result = stop(&job);
         assert_eq!(
-            end_message(&result),
+            end_messages(&result).pop().unwrap(),
             "left PROGRAM_END_UNREAD: unknown (the job object emptied, but the program's end could not be read)"
-        );
-    }
-}
-
-#[cfg(test)]
-mod recorded_tests {
-    use super::{RecordedReach, end_recorded};
-    use crate::leftover::{Cause, Leftover, StopFailure, end_message};
-    use std::cell::Cell;
-    use std::time::Duration;
-
-    struct Fake {
-        created: Result<u64, StopFailure>,
-        ended: Cell<bool>,
-        ends_when_terminated: bool,
-        terminated: Cell<bool>,
-    }
-
-    impl RecordedReach for Fake {
-        fn created(&self) -> Result<u64, StopFailure> {
-            self.created.clone()
-        }
-
-        fn ended_within(&self, _limit: Duration) -> bool {
-            self.ended.get()
-        }
-
-        fn terminate(&self) -> Result<(), StopFailure> {
-            self.terminated.set(true);
-            if self.ends_when_terminated {
-                self.ended.set(true);
-            }
-            Ok(())
-        }
-    }
-
-    fn fake(created: u64, ends_when_terminated: bool) -> Fake {
-        Fake {
-            created: Ok(created),
-            ended: Cell::new(false),
-            ends_when_terminated,
-            terminated: Cell::new(false),
-        }
-    }
-
-    #[test]
-    fn the_recorded_process_is_ended_and_its_end_checked() {
-        let recorded = fake(1_000, true);
-        assert_eq!(end_recorded(&recorded, 1_000, Duration::ZERO), Ok(()));
-        assert!(recorded.terminated.get());
-    }
-
-    #[test]
-    fn another_process_with_the_same_id_is_left_alone() {
-        let other = fake(2_000, true);
-        assert_eq!(end_recorded(&other, 1_000, Duration::ZERO), Ok(()));
-        assert!(!other.terminated.get());
-    }
-
-    #[test]
-    fn a_recorded_process_that_does_not_end_is_reported() {
-        let stuck = fake(1_000, false);
-        let left = end_recorded(&stuck, 1_000, Duration::ZERO).expect_err("it still runs");
-        assert_eq!(
-            left,
-            Leftover {
-                cause: Cause::RecordedNotEnded,
-                failures: Vec::new(),
-            }
-        );
-    }
-
-    #[test]
-    fn the_recorded_not_ended_text_is_pinned() {
-        let stuck = fake(1_000, false);
-        let result = end_recorded(&stuck, 1_000, Duration::ZERO);
-        assert_eq!(
-            end_message(&result),
-            "left RECORDED_NOT_ENDED: 1 (the recorded process did not end)"
-        );
-    }
-
-    #[test]
-    fn the_recorded_creation_time_failure_text_is_pinned() {
-        let mut recorded = fake(1_000, false);
-        recorded.created = Err(StopFailure::RecordedCreation { error: 5 });
-        let result = end_recorded(&recorded, 1_000, Duration::ZERO);
-        assert_eq!(
-            end_message(&result),
-            "left UNCOUNTED: unknown (the recorded process's creation time could not be read: error 5)"
         );
     }
 }

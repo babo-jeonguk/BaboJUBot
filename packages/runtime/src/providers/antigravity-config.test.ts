@@ -55,7 +55,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 /**
- * 그 시험의 작업 폴더에서 도는 설정 스크립트의 `runTree` 결과만 `result`로 갈음하고, 그 밖의 실행은 실제로 돈다.
+ * 그 시험의 작업 폴더에서 도는 설정 스크립트의 `runForAnswer` 결과만 `result`로 갈음하고, 그 밖의 실행은 실제로 돈다.
  * `ran`은 시험이 그 실행에서 실제로 갈음했는지 보려고 남긴다.
  */
 let tree:
@@ -64,7 +64,7 @@ vi.mock("@babojubot/process", async (importOriginal) => {
   const real = await importOriginal<typeof import("@babojubot/process")>();
   return {
     ...real,
-    runTree: (...args: Parameters<typeof real.runTree>) => {
+    runForAnswer: (...args: Parameters<typeof real.runForAnswer>) => {
       // 갈음은 불린 순간(대역 몸 안) 읽는다.
       const [options] = args;
       if (
@@ -72,7 +72,7 @@ vi.mock("@babojubot/process", async (importOriginal) => {
         options.cwd !== tree.cwd ||
         options.args?.[0] !== tree.script
       )
-        return real.runTree(...args);
+        return real.runForAnswer(...args);
       tree.ran.push(options.cwd);
       return Promise.resolve(tree.result);
     },
@@ -92,7 +92,7 @@ const folders = testFolders({ tier: "process" });
 beforeEach(() => {
   folders.restore(() => {
     tree = undefined;
-  }, "the runTree double reset");
+  }, "the runForAnswer double reset");
 });
 const providers = providerOwnership(folders);
 const createAntigravityProvider = providers.owning(

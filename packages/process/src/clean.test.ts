@@ -1,8 +1,11 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { expect, it } from "vitest";
+import { isDeepStrictEqual } from "node:util";
+import { describe, expect, it } from "vitest";
+import { failureOf } from "./failure-of-support.ts";
 import { leaseVariable } from "./lease.ts";
 import { exited, lineMatching, OutputLines } from "./process-test-support.ts";
+import { TreeStopFailure, type LeftProgram } from "./supervised.ts";
 import { cleanThroughSupervisor } from "./supervisor.ts";
 import { testFolders } from "./test-folders.ts";
 import { needs } from "./vitest-needs-support.ts";
@@ -48,27 +51,74 @@ async function program(
   return child.pid!;
 }
 
+/** 표식을 지닌 프로그램 둘과, 비슷하지만 지니지 않은 프로그램들. */
+async function marked() {
+  const lease = randomUUID();
+  const entry = `${leaseVariable}=${lease}`;
+  const holders = [
+    await program({ env: { [leaseVariable]: lease } }),
+    await program({ env: { [`${leaseVariable}_2`]: lease } }),
+  ];
+  const spared = [
+    await program({ args: [entry] }),
+    await program({ env: { [leaseVariable]: randomUUID() } }),
+    await program({ env: { OTHER: entry } }),
+    await program({ env: { OTHER: `x ${entry}` } }),
+    await program(),
+  ];
+  return {
+    holders,
+    spared,
+    // 기록된 실행기는 이미 없다. 시작 시각을 먼 뒤로 두어 이 컴퓨터의 확인할 수 없는 다른 프로그램이 답에 섞이지 않게 한다.
+    clean: () =>
+      cleanThroughSupervisor({
+        lease,
+        recorded: { pid: 2 ** 31 - 2, start: String(Number.MAX_SAFE_INTEGER) },
+      }),
+  };
+}
+
 // 표식은 환경 항목 하나가 표식 이름에 정확히 그 값일 때만이다. macOS도 커널이 주는 인자·환경 경계로 읽어 Linux와 같이 가린다.
-it(
-  "stops only programs whose environment holds this run's marker exactly",
-  needs("posix-tree-cleanup"),
-  async () => {
-    const lease = randomUUID();
-    const entry = `${leaseVariable}=${lease}`;
-    const holder = await program({ env: { [leaseVariable]: lease } });
-    const nested = await program({ env: { [`${leaseVariable}_2`]: lease } });
-    const spared = [
-      await program({ args: [entry] }),
-      await program({ env: { [leaseVariable]: randomUUID() } }),
-      await program({ env: { OTHER: entry } }),
-      await program({ env: { OTHER: `x ${entry}` } }),
-      await program(),
-    ];
-    await owner.step("CLEAN_SUPERVISOR", () =>
-      cleanThroughSupervisor({ lease })
-    );
-    expect(exited(holder)).toBe(true);
-    expect(exited(nested)).toBe(true);
-    for (const pid of spared) expect(exited(pid)).toBe(false);
-  }
-);
+describe("cleaning by a run's marker", needs("posix-tree-cleanup"), () => {
+  it(
+    "stops only programs whose environment holds it exactly",
+    needs("ending-found-programs"),
+    async () => {
+      const { holders, spared, clean } = await marked();
+      await owner.step("CLEAN_SUPERVISOR", clean);
+      for (const pid of holders) expect(exited(pid)).toBe(true);
+      for (const pid of spared) expect(exited(pid)).toBe(false);
+    }
+  );
+
+  it(
+    "tells of only programs whose environment holds it exactly, and leaves them running",
+    needs("telling-found-programs"),
+    async () => {
+      const { holders, spared, clean } = await marked();
+      const refused = await owner.rejection(
+        owner.acquire(clean, "ends by itself", "the marker cleanup"),
+        "CLEAN_SUPERVISOR"
+      );
+      expect(refused).toEqual(
+        failureOf(TreeStopFailure, {
+          code: "TREE_LEFT",
+          leftReason: "TREE_NOT_ENDED",
+          programs: {
+            group: 0,
+            outside: holders.length,
+            listed: expect.toSatisfy(
+              (listed: readonly LeftProgram[]) =>
+                isDeepStrictEqual(
+                  new Set(listed.map(({ pid }) => pid)),
+                  new Set(holders)
+                ) && listed.length === holders.length
+            ),
+          },
+        })
+      );
+      for (const pid of [...holders, ...spared])
+        expect(exited(pid)).toBe(false);
+    }
+  );
+});
