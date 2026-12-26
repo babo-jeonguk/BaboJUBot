@@ -11,7 +11,8 @@ import {
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   BoundChildFailure,
-  runCommand,
+  CommandOutputOpen,
+  readCommand,
   type BoundedRun,
 } from "@babojubot/process";
 import {
@@ -90,7 +91,7 @@ async function create(target: string) {
   try {
     const passwordFile = path.join(stage, "password");
     await fsp.writeFile(passwordFile, "postgres\n", { mode: 0o600 });
-    run = await runCommand(
+    run = await readCommand(
       initdb,
       [
         `--pgdata=${data}`,
@@ -112,6 +113,11 @@ async function create(target: string) {
     // 시한에 끊은 initdb의 끝조차 보지 못했다.
     if (error instanceof BoundChildFailure)
       throw timedOut(target, stage, error);
+    // initdb가 띄운 무엇이 출력을 쥐고 남아 옆 폴더에 쓰고 있을 수 있다.
+    if (error instanceof CommandOutputOpen)
+      throw error.run.killed
+        ? timedOut(target, stage, error)
+        : endUnconfirmed(target, stage, error.run, error);
     throw await failedIn(
       stage,
       createFailed,
@@ -123,7 +129,7 @@ async function create(target: string) {
   if (run.killed) throw timedOut(target, stage);
   // 스스로 낸 종료 code만 initdb가 띄운 postgres를 기다리고 끝났다는 근거다. 다른 끝은 옆 폴더를 남긴다.
   if (run.code === null || run.signal !== null)
-    throw endUnconfirmed(target, stage, run.signal);
+    throw endUnconfirmed(target, stage, run);
   if (run.code !== 0)
     throw await failedIn(
       stage,
@@ -153,16 +159,24 @@ const timedOut = (target: string, stage: string, cause?: unknown) =>
     cause === undefined ? undefined : { cause }
   );
 
-const endUnconfirmed = (target: string, stage: string, signal: string | null) =>
+const endUnconfirmed = (
+  target: string,
+  stage: string,
+  { code, signal }: BoundedRun,
+  outputOpen?: CommandOutputOpen
+) =>
   new EmbeddedPostgresFailure(
     {
       code: "EMBEDDED_INIT_END_UNCONFIRMED",
+      exitCode: code,
       signal,
+      outputOpen: outputOpen !== undefined,
       treeEnd: "unconfirmed",
       stage: "kept",
       stagePath: stage,
     },
-    `initdb for ${target} ended by ${signal ?? "an unknown end"} instead of exiting by itself; its folder ${stage} was left`
+    `initdb for ${target} ended by ${signal ?? (code === null ? "an unknown end" : `code ${code}`)}${outputOpen ? " but its output stayed open" : " instead of exiting by itself"}; its folder ${stage} was left`,
+    outputOpen === undefined ? undefined : { cause: outputOpen }
   );
 
 function outputTail(run: BoundedRun) {

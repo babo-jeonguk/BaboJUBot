@@ -20,8 +20,10 @@ export * from "./providers/antigravity.ts";
 export * from "./providers/kiro.ts";
 export * from "./providers/grok.ts";
 export * from "./providers/cursor.ts";
+export type { ContainersCleared } from "./providers/owned-folder.ts";
 export {
-  processRecordPids,
+  collectRunFolders,
+  runsLeft,
   recoverProviderProcesses,
 } from "./providers/recovery.ts";
 export { cleanupList, type CleanupSubject } from "./providers/cleanup-list.ts";

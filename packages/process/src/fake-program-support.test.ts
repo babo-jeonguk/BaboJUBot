@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { combinedParts } from "@babojubot/contracts";
 import { expect, test } from "vitest";
-import { runCommand } from "./bounded-command.ts";
+import { readCommand } from "./bounded-command.ts";
 import { realClock } from "./clock.ts";
 import { failureOf } from "./failure-of-support.ts";
 import {
@@ -377,7 +377,7 @@ test(
     const run = await owner.step(
       "FAKE_PROGRAM_END",
       (signal) =>
-        runCommand(launcher, ["given", "it's"], {
+        readCommand(launcher, ["given", "it's"], {
           limitMs: stageTierMs.step,
           maxOutputBytes: 64 * 1024,
           signal,

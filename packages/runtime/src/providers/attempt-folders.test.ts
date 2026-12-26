@@ -1,5 +1,4 @@
-import { mkdtempSync } from "node:fs";
-import { readdir, writeFile, mkdir } from "node:fs/promises";
+import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
@@ -34,15 +33,35 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
+/** 띄운 실행의 표식(기록의 이름)과 그 프로그램에 준 환경을 받는다. */
+const launches = callArming<(run: string, env: NodeJS.ProcessEnv) => void>();
 // 이 파일이 띄우는 트리는 공용 실행 경계 대역이 띄운 직후 정리에 맡긴다. 장면(`treeScene`)으로 제품의 끄기를 실패로 답하게 한다.
-vi.mock("@babojubot/process", async (original) =>
-  (await import("./test-folders.ts")).owningLaunchTree(await original())
-);
+vi.mock("@babojubot/process", async (original) => {
+  const owning = (await import("./test-folders.ts")).owningLaunchTree(
+    await original<typeof import("@babojubot/process")>()
+  );
+  const launchTree = ((options: Parameters<typeof owning.launchTree>[0]) => {
+    const told = launches.current();
+    const { record, env } = options;
+    if (!told || !record) return owning.launchTree(options);
+    return owning.launchTree({
+      ...options,
+      record: {
+        ...record,
+        save(identity) {
+          told(identity.lease, env ?? {});
+          record.save(identity);
+        },
+      },
+    });
+  }) as typeof owning.launchTree;
+  return { ...owning, launchTree };
+});
 // 실행 시도 폴더와 Antigravity 기록 폴더의 지우기를 Windows에서 파일이 잠깐 잠겼을 때와 같은 EBUSY로, 다시 시도해도 계속 실패하게 한다.
 // 설정 파일 쓰기 실패도 같은 방법으로 만든다.
-// 결함은 그 시험이 고른 폴더(`in`)에서 제품이 `mkdtemp`로 만든 정확한 경로에만 걸고, 이름으로 고르지 않는다.
+// 결함은 그 시험이 고른 폴더(`in`)에서 제품이 `makeFolder`로 만든 정확한 경로에만 걸고, 이름으로 고르지 않는다.
 type Fault = {
-  /** 제품이 이 폴더 바로 아래에 `mkdtemp`로 만든 폴더에 건다. */
+  /** 제품이 이 폴더 바로 아래에 `makeFolder`로 만든 폴더에 건다. */
   in: string;
   /** 그 폴더의 지우기가 실패하거나(`remove`), 그 폴더 안의 이 상대 경로 쓰기가 실패한다. */
   fails: "remove" | { write: string };
@@ -96,32 +115,30 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     await real.writeFile(target, ...rest);
     written.push(path.basename(String(target)));
   };
-  // 만들기와 결함의 기록을 한 동기 구간에서 한다. 경로로 고른 결함(`inject.fault`)의 폴더는 그 시험의 폴더(`root`) 아래에 생겨 그
-  // 폴더의 정리가 지운다. 무장의 문맥에서 만드는 폴더는 만들기 전에 그 무장을 맡은 폴더 정리에 등록하고(끝난 무장이나 닫힌 정리면
-  // 만들지 않고 던진다), 그 정리가 쓰는 것을 모두 놓은 뒤에 지운다.
-  const mkdtemp = (async (prefix: string) => {
+  return { ...real, rm, writeFile, default: { ...real, rm, writeFile } };
+});
+// 만들기와 결함의 기록을 한 동기 구간에서 한다. 경로로 고른 결함(`inject.fault`)의 폴더는 그 시험의 폴더(`root`) 아래에 생겨 그
+// 폴더의 정리가 지운다. 무장의 문맥에서 만드는 폴더는 만들기 전에 그 무장을 맡은 폴더 정리에 등록하고(끝난 무장이나 닫힌 정리면
+// 만들지 않고 던진다), 그 정리가 쓰는 것을 모두 놓은 뒤에 지운다.
+vi.mock("./owned-folder.ts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./owned-folder.ts")>();
+  const makeFolder: typeof real.makeFolder = (options) => {
     const record = (fault: Fault | undefined) => {
-      const made = mkdtempSync(prefix);
-      if (fault && path.dirname(prefix) === fault.in) fault.made.push(made);
+      const made = real.makeFolder(options);
+      if (fault && options.parent === fault.in) fault.made.push(made.path);
       return made;
     };
     const { fault } = inject;
     if (fault) return record(fault);
     return (
       faultCalls.acquire(
-        async (armed) => record(armed),
-        "remove folder",
+        record,
+        { removeFolders: (made) => [made.path] },
         "a folder the armed call made"
       ) ?? record(undefined)
     );
-  }) as typeof real.mkdtemp;
-  return {
-    ...real,
-    rm,
-    writeFile,
-    mkdtemp,
-    default: { ...real, rm, writeFile, mkdtemp },
   };
+  return { ...real, makeFolder };
 });
 
 const folders = testFolders({ tier: "process" });
@@ -204,6 +221,88 @@ async function attemptFolders(root: string): Promise<string[]> {
   return found;
 }
 
+/** 연결에 남은 실행 기록이 적은 폴더 기록과, 남은 폴더 기록 모두. */
+async function recordsLeft(root: string, connection: string) {
+  const directory = path.join(root, "providers", connection, "processes");
+  const names = await folders.step("ATTEMPT_FOLDERS_IO", () =>
+    readdir(directory)
+  );
+  const read = (extension: string) =>
+    Promise.all(
+      names
+        .filter((name) => name.endsWith(extension))
+        .map(async (name) => ({
+          name: path.basename(name, extension),
+          written: JSON.parse(
+            await folders.step("ATTEMPT_FOLDERS_IO", () =>
+              readFile(path.join(directory, name), "utf8")
+            )
+          ) as Record<string, unknown>,
+        }))
+    );
+  const recorded = await read(".folder");
+  const runs = await read(".json");
+  return {
+    folders: recorded.map(({ written }) => written),
+    /** 실행 기록마다 그 이름과, 그 기록이 적은 폴더의 경로. 폴더 기록이 없는 이름은 그대로 둔다. */
+    runs: runs.map(({ name, written }) => ({
+      run: name,
+      folders: (written.folders as string[]).map(
+        (name) =>
+          recorded.find((folder) => folder.name === name)?.written.path ?? name
+      ),
+    })),
+  };
+}
+async function leftRecords(root: string, connection: string) {
+  const left = await recordsLeft(root, connection);
+  return {
+    folders: left.folders,
+    usedByRuns: left.runs.map((run) => run.folders),
+  };
+}
+
+/** 답 하나를 내고 끝나는 Antigravity 실행 시도. */
+async function antigravity(root: string) {
+  const fixture = path.join(root, "fixture.json");
+  const rpc = (id: number, body: Record<string, unknown>) => ({
+    frame: { jsonrpc: "2.0", id, ...body },
+  });
+  await folders.step("ATTEMPT_FOLDERS_IO", () =>
+    writeFile(
+      fixture,
+      JSON.stringify({
+        version: "9.9.9",
+        argv: { acp: true, "--dangerously-skip-permissions": true },
+        steps: [
+          { input: { method: "initialize" } },
+          rpc(1, { result: { protocolVersion: 1 } }),
+          { input: { method: "session/new" } },
+          rpc(2, { result: { sessionId: "saved" } }),
+          {
+            input: {
+              method: "session/prompt",
+              params: { sessionId: "saved" },
+            },
+          },
+          rpc(3, { result: { stopReason: "end_turn" } }),
+          { inputEnd: true },
+          { exit: 0 },
+        ],
+      })
+    )
+  );
+  const provider = createAntigravityProvider({
+    dataDir: root,
+    command: [...fake("replay.mjs"), fixture],
+  });
+  const input = {
+    ...request(),
+    workspace: { cwd: root, organization: root, personal: root, peers: [] },
+  };
+  return { provider, input };
+}
+
 describe("an attempt folder that cannot be removed", () => {
   it("keeps a finished Claude Code run's result and records the folder", async () => {
     const root = await folders.within(
@@ -252,6 +351,10 @@ describe("an attempt folder that cannot be removed", () => {
       connection: "claude",
       runId: input.identity.runId,
     });
+    expect(await leftRecords(root, "claude")).toEqual({
+      folders: [{ path: fault.made[0], container: false }],
+      usedByRuns: [],
+    });
   });
 
   it("keeps a finished OpenCode run's result and records the folder", async () => {
@@ -291,6 +394,10 @@ describe("an attempt folder that cannot be removed", () => {
       connection: "opencode",
       runId: input.identity.runId,
     });
+    expect(await leftRecords(root, "opencode")).toEqual({
+      folders: [{ path: fault.made[0], container: false }],
+      usedByRuns: [],
+    });
   });
 
   it("keeps a finished Antigravity run's result and records its log folder", async () => {
@@ -298,42 +405,7 @@ describe("an attempt folder that cannot be removed", () => {
       folders.make("agy-acp-"),
       "ATTEMPT_FOLDERS_FOLDER"
     );
-    const fixture = path.join(root, "fixture.json");
-    const rpc = (id: number, body: Record<string, unknown>) => ({
-      frame: { jsonrpc: "2.0", id, ...body },
-    });
-    await folders.step("ATTEMPT_FOLDERS_IO", () =>
-      writeFile(
-        fixture,
-        JSON.stringify({
-          version: "9.9.9",
-          argv: { acp: true, "--dangerously-skip-permissions": true },
-          steps: [
-            { input: { method: "initialize" } },
-            rpc(1, { result: { protocolVersion: 1 } }),
-            { input: { method: "session/new" } },
-            rpc(2, { result: { sessionId: "saved" } }),
-            {
-              input: {
-                method: "session/prompt",
-                params: { sessionId: "saved" },
-              },
-            },
-            rpc(3, { result: { stopReason: "end_turn" } }),
-            { inputEnd: true },
-            { exit: 0 },
-          ],
-        })
-      )
-    );
-    const provider = createAntigravityProvider({
-      dataDir: root,
-      command: [...fake("replay.mjs"), fixture],
-    });
-    const input = {
-      ...request(),
-      workspace: { cwd: root, organization: root, personal: root, peers: [] },
-    };
+    const { provider, input } = await antigravity(root);
     const { calls: loggedCalls } = diagnostics();
     // Antigravity의 기록 폴더는 이 컴퓨터의 임시 폴더 바로 아래에 생긴다. 그 폴더는 시험끼리 같아 경로로 가를 수 없으므로, 결함을 이
     // 시험이 부른 제품 호출에 묶는다(앞 시험의 늦은 만들기는 그 호출의 문맥이 아니라 걸리지 않는다).
@@ -354,6 +426,10 @@ describe("an attempt folder that cannot be removed", () => {
       kind: "log folder",
       connection: "antigravity",
       runId: input.identity.runId,
+    });
+    expect(await leftRecords(root, "antigravity")).toEqual({
+      folders: [{ path: fault.made[0], container: false }],
+      usedByRuns: [],
     });
   });
 });
@@ -455,6 +531,79 @@ describe("an attempt whose programs were not confirmed ended", () => {
       { event: "provider.tree-stop-failed", cause: "TREE_LEFT" },
     ]);
     expect(logged().join("\n")).not.toContain("private-run-token");
+    expect(await leftRecords(root, "claude")).toEqual({
+      folders: [{ path: kept[0], container: false }],
+      usedByRuns: [kept],
+    });
+  });
+
+  it("names each OpenCode server's attempt folder in the record of that server", async () => {
+    const root = await folders.within(
+      folders.make("opencode-test-"),
+      "ATTEMPT_FOLDERS_FOLDER"
+    );
+    const provider = createOpenCodeProvider({
+      dataDir: root,
+      command: fake("opencode-simulator.mjs"),
+    });
+    diagnostics();
+    // 서버마다 자기에게 준 설정 폴더와, 그 실행의 기록 이름.
+    const given: { run: string; folder: string }[] = [];
+    const execute = () =>
+      folders.within(
+        launches.run(
+          (run, env) => given.push({ run, folder: env.OPENCODE_CONFIG_DIR! }),
+          () => provider.adapter.execute(request(), control()),
+          folders
+        ),
+        "PROVIDER_EXECUTE"
+      );
+    await providers.treeScene(
+      { failProductStop: "after-stopping" },
+      async () => {
+        await execute();
+        await execute();
+      }
+    );
+    expect(given).toHaveLength(2);
+    expect(new Set(given.map(({ folder }) => folder)).size).toBe(2);
+    const { runs } = await recordsLeft(root, "opencode");
+    expect(runs).toHaveLength(2);
+    expect(runs).toEqual(
+      expect.arrayContaining(
+        given.map(({ run, folder }) => ({ run, folders: [folder] }))
+      )
+    );
+    expect(given.map(({ folder }) => entryState(folder))).toEqual([
+      "present",
+      "present",
+    ]);
+  });
+
+  it("names the Antigravity log folder in the run's record", async () => {
+    const root = await folders.within(
+      folders.make("agy-acp-"),
+      "ATTEMPT_FOLDERS_FOLDER"
+    );
+    const { provider, input } = await antigravity(root);
+    diagnostics();
+    const watched: Fault = {
+      in: tmpdir(),
+      fails: { write: "nothing" },
+      made: [],
+      failedAt: [],
+    };
+    await folders.within(
+      providers.treeScene({ failProductStop: "after-stopping" }, () =>
+        armedRun(watched, () => provider.adapter.execute(input, control()))
+      ),
+      "PROVIDER_EXECUTE"
+    );
+    expect(watched.made).toHaveLength(1);
+    expect(await leftRecords(root, "antigravity")).toEqual({
+      folders: [{ path: watched.made[0], container: false }],
+      usedByRuns: [watched.made],
+    });
   });
 
   it("removes the folder of an attempt whose program could not start, since nothing is left to use it", async () => {
@@ -494,17 +643,15 @@ describe("an attempt folder being removed", () => {
     done: Promise.resolve({ ended: true, causes: [] as string[] }),
   });
   const made = async () => {
-    const folder = await folders.within(
+    const home = await folders.within(
       folders.make("attempt-removing-"),
       "ATTEMPT_FOLDERS_FOLDER"
     );
-    return {
-      folder,
-      attempt: attemptFolder(folder, {
-        kind: "attempt folder",
-        connection: "test",
-      }),
-    };
+    const attempt = attemptFolder(
+      { home, parent: home, name: "attempt", container: false },
+      { kind: "attempt folder", connection: "test" }
+    );
+    return { folder: attempt.path, attempt };
   };
 
   it("starts no program and writes no credential copy once its removal began", async () => {

@@ -57,7 +57,9 @@ import {
   type OpenRelay,
   type RelayHooks,
 } from "./relay.ts";
+import { relayRecords } from "./test-support.ts";
 import { relayDrained } from "./users-ended.ts";
+import { reverseConnectionLimitMs } from "./run-limits.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
 // 대역은 시험이 무장한 목적지 연결과 중계 서버의 듣기·닫기에만 끼어들고(실패·붙잡기), 나머지는 실제 모듈로 넘긴다.
@@ -102,6 +104,8 @@ declare module "@babojubot/process/test-support" {
     RELAY_USERS_END: Record<string, never>;
     /** 중계의 역방향 주소를 얻기까지. */
     RELAY_ORIGIN: Record<string, never>;
+    /** 중계가 컨테이너의 역방향 연결을 기다리기 시작하기까지. */
+    RELAY_TAKE_WAIT: Record<string, never>;
     /** 정책 다시 보기가 끝나기까지. */
     RELAY_REVALIDATE: Record<string, never>;
     /** hook이 시작한 일이나 그 기다림이 끝나기까지. */
@@ -176,7 +180,7 @@ function hub(
   let research: Destination[] = [];
   // hub 닫기는 연 중계들의 닫기를 함께 기다리므로 놓기 기한은 중계 닫기 하나의 상한이다.
   const relays = owner.acquire(
-    () => createRelayHub({ folderBase }),
+    () => createRelayHub({ recordHome: relayRecords(), folderBase }),
     (made, deadline) => deadline.within(made.close(), "RELAY_HUB_CLOSE"),
     "the relay hub"
   );
@@ -1614,6 +1618,40 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     ]);
   });
 
+  it("stops waiting for a connection from the container when it closes, without calling it missing", async () => {
+    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    warned.mockImplementation(() => {});
+    const real = globalThis.setTimeout;
+    const waiting = Promise.withResolvers<unknown>();
+    ownedSpy(folders, () =>
+      vi.spyOn(globalThis, "setTimeout")
+    ).mockImplementation(((call: () => void, ms?: number) => {
+      const timer = real(call, ms);
+      if (ms === reverseConnectionLimitMs) waiting.resolve(timer);
+      return timer;
+    }) as typeof setTimeout);
+    const cleared = ownedSpy(folders, () =>
+      vi.spyOn(globalThis, "clearTimeout")
+    );
+    const { relays } = hub();
+    const relay = relays.open({ identity, required: [], inbound: true });
+    await ready(relay);
+    const origin = await folders.within(originOf(relay), "RELAY_ORIGIN");
+    ownedSocket(
+      folders,
+      () => net.connect(Number(new URL(origin).port), "127.0.0.1"),
+      "a connection no container answers"
+    );
+    // 기다림은 중계가 그 연결을 받은 때 시작한다.
+    const timer = await folders.wait(
+      folders.observe(waiting.promise, "the relay did not wait"),
+      "RELAY_TAKE_WAIT"
+    );
+    await folders.within(closingOf(relay, "the relay's close"), "RELAY_CLOSE");
+    expect(cleared.mock.calls.map(([each]) => each)).toContain(timer);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([]);
+  });
+
   /** 판정은 호출 전에 소유자에 맡긴다: hub 닫기가 끝난 뒤에도 듣는 서버가 있으면 그 서버를 닫고 "중계가 놓친 서버"로 실패한다. */
   const watchLoopback = <T>(
     relays: { close(): Promise<void> },
@@ -2386,7 +2424,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   );
 
   it("does not open a relay before the server attached its policy", () => {
-    const relays = createRelayHub();
+    const relays = createRelayHub({ recordHome: relayRecords() });
     expect(() => relays.open({ identity, required: [] })).toThrow(
       failureOf(RuntimeFailure, { code: "relay_not_ready" })
     );

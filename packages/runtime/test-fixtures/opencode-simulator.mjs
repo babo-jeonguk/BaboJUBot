@@ -133,6 +133,18 @@ async function heldAnswer(route, res) {
  */
 const recordAsked = (method, route) =>
   writeFile(catalogFile + ".asked", `${method} ${route}\n`, { flag: "a" });
+/**
+ * 다음 답이 다르면(`changes`) 실제처럼 이벤트 `<route>.updated`를 낸다(`quiet`면 안 내고, `streamEnds`면 흐름을 끝낸다). `told`면 첫 답 뒤 POST한다.
+ * @param {"plugin" | "model"} route
+ * @param {boolean} changes
+ */
+async function afterAnswer(route, changes) {
+  if (changes && catalog.streamEnds) for (const res of subscribers) res.end();
+  else if (changes && !catalog.quiet)
+    write({ type: `${route}.updated`, data: {} });
+  if (catalog.told?.on === route && asked[route] === 1)
+    await fetch(catalog.told.notify, { method: "POST" });
+}
 // 처음 `plugins`번의 plugin 요청은 빈 목록(활성화 중), 그 뒤는 `pluginBody`(없으면 활성화가 끝난 목록)다. 그동안 model 요청은 `before`(없으면 `{ data: [] }`)를 받는다.
 // 활성화 뒤 model 요청은 `after`를 차례로 받고 마지막을 되풀이한다. 본문이 `{ "raw": 문자열 }`이면 그 글자를 그대로 보낸다.
 async function catalogAnswer(method, route, res) {
@@ -148,6 +160,7 @@ async function catalogAnswer(method, route, res) {
     if (emptyPlugins > 0) {
       emptyPlugins -= 1;
       answerWith(res, { data: [] });
+      await afterAnswer(route, true);
       return;
     }
     answerWith(res, catalog.pluginBody ?? activePlugins);
@@ -165,6 +178,7 @@ async function catalogAnswer(method, route, res) {
     });
   answerWith(res, after[Math.min(modelAnswers, after.length - 1)]);
   modelAnswers += 1;
+  await afterAnswer(route, modelAnswers < after.length);
 }
 // --stream-ends면 본 실행 요청을 받은 뒤 종료 이벤트 없이 이벤트 흐름을 끝낸다(서버는 그대로 산다).
 // --exit-after-prompt면 본 실행 요청에 답한 뒤 종료 이벤트 없이 서버가 끝난다.

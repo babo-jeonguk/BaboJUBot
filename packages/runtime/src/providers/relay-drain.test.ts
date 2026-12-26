@@ -6,6 +6,7 @@ import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { ownedSocket, testFolders, needs } from "@babojubot/process/testing";
 import { createRelayHub, type OpenRelay, type RelayHooks } from "./relay.ts";
+import { relayRecords } from "./test-support.ts";
 import { relayDrained, type RelayEnd } from "./users-ended.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -31,7 +32,7 @@ const folders = testFolders({ tier: "quick" });
 
 function hub(hooks: Partial<RelayHooks>) {
   const relays = folders.acquire(
-    () => createRelayHub(),
+    () => createRelayHub({ recordHome: relayRecords() }),
     (made, deadline) => deadline.within(made.close(), "RELAY_DRAIN_HUB_CLOSE"),
     "the relay hub"
   );

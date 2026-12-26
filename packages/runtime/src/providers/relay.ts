@@ -1,4 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import { setMaxListeners } from "node:events";
 import http from "node:http";
@@ -33,12 +32,9 @@ import {
   type EgressRules,
 } from "./egress-policy.ts";
 import { passAnswer } from "./answer-flow.ts";
+import { makeFolder, type RecordedFolder } from "./owned-folder.ts";
+import { reverseConnectionLimitMs } from "./run-limits.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
-
-/**
- * 역방향 연결 기다림(`take`)은 중계의 수명 신호를 받지 않는다: 기다리는 손님 연결은 닫기가 끊지만 그 기다림은 15초 타이머나 다음 역방향 연결로 끝나고,
- * 닫기 뒤 받은 손님 연결도 기다림을 시작한다(닫기 뒤 남을 수 있다).
- */
 
 /** 세션 정비(미리 압축)는 실행 시도가 없다. */
 export type RelayIdentity = {
@@ -49,8 +45,10 @@ export type RelayIdentity = {
 
 /** 붙이기 전에는 중계를 열지 않는다(실행 시작 거부). */
 export type RelayHooks = {
-  /** 초기 연구 승인 전이면 빈 목록이다. 읽지 못하면 던진다(거부). 연결마다 부른다. */
-  research(identity: RelayIdentity): Promise<readonly Destination[]>;
+  /** 초기 연구 승인 전이면 빈 목록이다. 읽지 못했으면 원인을 남기고 `unreadable`로 답한다(거부). 연결마다 부른다. */
+  research(
+    identity: RelayIdentity
+  ): Promise<readonly Destination[] | "unreadable">;
   /** 돌려준 Promise가 끝나야 그 요청의 일이 끝난 것으로 본다. 돌려주지 않으면 그 중계의 끝을 알 수 없다. */
   tools: (
     req: http.IncomingMessage,
@@ -65,7 +63,10 @@ export type RelayHooks = {
 };
 
 export type OpenRelay = {
+  /** 소켓이 드는 폴더의 경로. */
   directory: string;
+  /** 그 폴더의 기록 이름. 이 중계를 쓰는 실행의 기록이 싣는다. */
+  recorded: RecordedFolder;
   /** 실패하면(듣기 오류, 듣는 사이 닫기가 시작되면 `relay_closed`) 거부된다. */
   ready: Promise<void>;
   /**
@@ -83,6 +84,8 @@ export type RelayHub = {
     identity: RelayIdentity;
     required: readonly Destination[];
     inbound?: boolean;
+    /** 실행이면 그 실행을 기록하는 연결 폴더다. 없으면 hub의 자리(`recordHome`)에 적는다. */
+    recordHome?: string;
   }): OpenRelay;
   revalidate(organizationId?: string): Promise<void>;
   /** 다시 붙이기 전에는 열지 않는다(서버 재시작 때 정책이 준비되기 전 실행 시작 거부). */
@@ -190,6 +193,9 @@ function splitAuthority(value: string): { host: string; port: number } | null {
   return { host: (match[1] ?? match[2])!, port: Number(match[3]) };
 }
 
+/** 목적지 주소 하나에 붙기까지. 넘기면 다음 주소로 간다. */
+const connectLimitMs = 15_000;
+
 /** 주소마다 붙기 전에 중계의 수명 신호를 보고, 닫기가 시작됐으면 붙지 않는다. 그 시도의 오류는 다음 시도에 원인으로 넘긴다. */
 function dial(
   addresses: string[],
@@ -206,7 +212,7 @@ function dial(
         );
       const address = addresses[index]!;
       const socket = open(address);
-      socket.setTimeout(15_000, () =>
+      socket.setTimeout(connectLimitMs, () =>
         socket.destroy(new RuntimeFailure("RELAY_CONNECT_TIMEOUT", "timeout"))
       );
       let failure: Error | undefined;
@@ -272,10 +278,17 @@ class RelayServerCloseFailure extends Error {
   }
 }
 
-/** `folderBase`는 중계마다 소켓 폴더를 만들 곳이다. 닫지 못한 중계의 폴더는 그 자리에 남는다. */
+/**
+ * `recordHome`은 실행이 아닌 중계(격리 안전 확인)의 폴더를 적는 자리다. 서버의 제품 폴더 안이어야 다음 시작이 거둔다.
+ * `folderBase`는 중계마다 소켓 폴더를 만들 곳이다.
+ */
 export function createRelayHub({
+  recordHome: ownHome,
   folderBase = os.tmpdir(),
-}: { folderBase?: string } = {}): RelayHub {
+}: {
+  recordHome: string;
+  folderBase?: string;
+}): RelayHub {
   let hooks: RelayHooks | undefined;
   const relays = new Set<Relay>();
 
@@ -650,13 +663,19 @@ export function createRelayHub({
     attach(value) {
       hooks = value;
     },
-    open({ identity, required, inbound }) {
+    open({ identity, required, inbound, recordHome = ownHome }) {
       if (!hooks)
         throw new RuntimeFailure(
           "relay_not_ready",
           "isolated run relay is not ready"
         );
-      const directory = mkdtempSync(path.join(folderBase, "babojubot-relay-"));
+      const folder = makeFolder({
+        home: recordHome,
+        parent: folderBase,
+        name: "babojubot-relay",
+        container: true,
+      });
+      const directory = folder.path;
       /** 이 중계의 수명. 닫기의 첫 동기 구간에서 끝나고, 그 뒤 획득은 시작하지 않으며 진행 중인 기다림은 끝난다. */
       const life = new AbortController();
       // 연결마다 기다림 하나가 이 신호를 듣는다(조회·판정). 동시 연결 수가 EventTarget 경고 기본값(10)을 넘을 수
@@ -806,6 +825,7 @@ export function createRelayHub({
               relays.delete(relay);
               // 거절을 받는 쪽은 코드만 기록하므로(process.ts), 남긴 폴더의 위치는 여기서 경고로도 남긴다.
               if (failures.length > 0) {
+                folder.abandon();
                 diagnostic(
                   "warn",
                   "relay.folder-kept",
@@ -829,7 +849,7 @@ export function createRelayHub({
                   }
                 );
               }
-              rmSync(directory, { recursive: true, force: true });
+              await folder.remove();
               closedAll.resolve(true);
             })()
           )),
@@ -896,26 +916,38 @@ export function createRelayHub({
       );
       const take = () =>
         new Promise<net.Socket>((resolve, reject) => {
+          if (life.signal.aborted) return reject(reason());
           const socket = idle.shift();
           if (socket) return resolve(socket);
-          const timer = setTimeout(() => {
+          const settle = () => {
+            clearTimeout(timer);
+            life.signal.removeEventListener("abort", stop);
             const at = waiting.indexOf(give);
             if (at >= 0) waiting.splice(at, 1);
+          };
+          const stop = () => {
+            settle();
+            reject(reason());
+          };
+          const give = (value: net.Socket) => {
+            settle();
+            resolve(value);
+          };
+          const timer = setTimeout(() => {
+            settle();
             reject(
               new RuntimeFailure(
                 "RELAY_REVERSE_CONNECTION_TIMEOUT",
                 "container did not offer a connection"
               )
             );
-          }, 15_000);
-          const give = (value: net.Socket) => {
-            clearTimeout(timer);
-            resolve(value);
-          };
+          }, reverseConnectionLimitMs);
+          life.signal.addEventListener("abort", stop, { once: true });
           waiting.push(give);
         });
       const opened: OpenRelay = {
         directory,
+        recorded: folder,
         ready,
         async inboundOrigin() {
           if (!inbound) invariantBroken("no inbound relay");
@@ -935,13 +967,14 @@ export function createRelayHub({
                       client.resume();
                     },
                     (error: unknown) => {
+                      client.destroy();
+                      if (relay.closedBy(error)) return;
                       diagnostic(
                         "warn",
                         "relay.no-reverse-connection",
                         "no reverse relay connection was free; closing the inbound connection",
                         { cause: error }
                       );
-                      client.destroy();
                     }
                   );
                 }),

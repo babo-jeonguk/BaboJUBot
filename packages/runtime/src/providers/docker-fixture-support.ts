@@ -5,8 +5,9 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   commandEndMs,
+  CommandOutputOpen,
   reportAfter,
-  runCommand,
+  readCommand,
   type BoundedRun,
 } from "@babojubot/process";
 import { dockerCommandLimitMs, runnerVersion } from "./container.ts";
@@ -171,7 +172,7 @@ async function docker(
   operation: DockerFixtureOperation,
   args: readonly string[],
   limitMs: number = dockerCommandLimitMs
-): Promise<BoundedRun> {
+): Promise<{ answer: () => string }> {
   if (signal.aborted)
     throw new DockerFixtureFailure(
       { code: "STOPPED", operation },
@@ -180,22 +181,43 @@ async function docker(
   const [file, ...prefix] = command;
   if (file === undefined)
     throw new DockerFixtureFailure({ code: "OUTPUT_INVALID", operation });
-  const run = await runCommand(file, [...prefix, ...args], {
+  const run = await readCommand(file, [...prefix, ...args], {
     limitMs,
     maxOutputBytes: 64 * 1024,
     signal,
+  }).catch((error: unknown) => {
+    if (!(error instanceof CommandOutputOpen)) throw error;
+    throw refusedRun(error.run, operation, error);
   });
-  if (run.code !== 0)
-    throw new DockerFixtureFailure({
-      code: "COMMAND_FAILED",
-      operation,
-      exitCode: run.code,
-      signal: run.signal,
-      killed: run.killed,
-      stderrTail: run.stderr.slice(-commandStderrTailChars),
-    });
-  return run;
+  if (run.code !== 0) throw refusedRun(run, operation);
+  return {
+    /** 표준 출력을 답으로 읽는다. 잘린 출력은 답이 아니다. */
+    answer: () => {
+      if (run.excess.stdout) throw refusedRun(run, operation);
+      return run.stdout;
+    },
+  };
 }
+
+/** 0으로 끝났어도 표준 출력이 다 왔는지 모르거나 잘렸으면 읽을 수 없는 답이다. */
+const refusedRun = (
+  run: BoundedRun,
+  operation: DockerFixtureOperation,
+  cause?: CommandOutputOpen
+) =>
+  new DockerFixtureFailure(
+    run.code === 0
+      ? { code: "OUTPUT_INVALID", operation }
+      : {
+          code: "COMMAND_FAILED",
+          operation,
+          exitCode: run.code,
+          signal: run.signal,
+          killed: run.killed,
+          stderrTail: run.stderr.slice(-commandStderrTailChars),
+        },
+    cause === undefined ? undefined : { cause }
+  );
 
 const lines = (text: string) =>
   text
@@ -250,7 +272,7 @@ async function engineOf(run: Docker) {
     "[{{json .ID}},{{json .Name}},{{json .OSType}},{{json .Architecture}}]",
   ]);
   const [id, name, os, architecture] = printed(
-    info.stdout,
+    info.answer(),
     z.tuple([
       z.string(),
       z.string().min(1),
@@ -271,7 +293,7 @@ async function inspectImage(run: Docker, id: string) {
     id,
   ]);
   const [actualId, imageLabels] = printed(
-    inspected.stdout,
+    inspected.answer(),
     z.tuple([imageIdSchema(), z.record(z.string(), z.string()).nullable()]),
     "image inspect"
   );
@@ -300,7 +322,7 @@ async function baseImageId(run: Docker, base: string) {
     "{{.Id}}",
     base,
   ]);
-  return oneImageId(inspected.stdout, "base inspect");
+  return oneImageId(inspected.answer(), "base inspect");
 }
 
 /**
@@ -331,7 +353,7 @@ export async function prepareDockerFixture({
     "--no-trunc",
     base,
   ]);
-  if (lines(present.stdout).length === 0)
+  if (lines(present.answer()).length === 0)
     await docker(run, "base pull", ["pull", base], fixturePullMs);
   const before = await baseImageId(run, base);
   const recipe = await fixtureRecipe(base);
@@ -352,7 +374,7 @@ export async function prepareDockerFixture({
     ],
     fixtureBuildMs
   );
-  const id = oneImageId(built.stdout, "build");
+  const id = oneImageId(built.answer(), "build");
   const after = await baseImageId(run, base);
   if (after !== before)
     throw new DockerFixtureFailure({ code: "BASE_MOVED", base, before, after });
@@ -439,7 +461,7 @@ export async function removeDockerFixture({
           "--filter",
           `label=${labels.invocation}=${invocation}`,
         ])
-      ).stdout
+      ).answer()
     ).map((line) => oneImageId(line, "image list"));
   const made = [...new Set(await listed())];
   if (made.length > 0)

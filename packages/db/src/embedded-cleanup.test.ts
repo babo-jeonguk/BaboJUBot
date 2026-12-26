@@ -2,18 +2,22 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { entryState, loggedDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
-import { EmbeddedPostgresFailure, ephemeralCluster } from "./embedded.ts";
+import { prepareClusterEnd } from "./cluster-end.ts";
+import {
+  EmbeddedPostgresFailure,
+  ephemeralCluster,
+  startEmbeddedCluster,
+} from "./embedded.ts";
+import { stagePrefix } from "./initdb.ts";
 import { acquireEmbeddedCluster } from "./testing.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 제품이 안에서 만드는 임시 cluster 폴더와 옵션을 얻는 단계. */
     EPHEMERAL_OPTIONS: Record<string, never>;
-    /** 실패할 임시 cluster 폴더에 cluster가 아닌 파일을 두는 단계. */
-    EPHEMERAL_FIXTURE_WRITE: Record<string, never>;
     /** 주인 기록 폴더와 기록 파일을 만들고 읽고 보는 단계. */
     OWNER_RECORD_IO: Record<string, never>;
   }
@@ -36,6 +40,8 @@ const madeCalls = callArming<{
   made: string[];
   removeFails?: Error;
   ownerFolderFails?: Error;
+  /** 새 cluster를 만들 옆 폴더를 만들지 못한다. */
+  stageFails?: Error;
   failedAt: string[];
 }>();
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -55,16 +61,24 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
   // 무장의 문맥에서 만드는 폴더는 무장을 맡은 소유자에 등록한 뒤 만든다(끝난 무장이면 만들지 않고 던진다). 소유자의 정리가 그
   // 만들기의 끝을 확인한 뒤, 그 폴더를 쓰는 호출이 끝난 것을 확인하고 그 폴더와 주인 기록 폴더를 지운다.
-  const mkdtemp = (async (prefix: string) =>
-    madeCalls.acquire(
-      async (arming) => {
-        const made = await real.mkdtemp(prefix);
-        arming.made.push(made);
-        return made;
-      },
-      { removeFolders: (made) => clusterFolders(made) },
-      "a temporary cluster folder the armed call made"
-    ) ?? real.mkdtemp(prefix)) as typeof real.mkdtemp;
+  const mkdtemp = (async (prefix: string) => {
+    const armed = madeCalls.current();
+    if (armed?.stageFails && path.basename(prefix) === stagePrefix) {
+      armed.failedAt.push(prefix);
+      throw armed.stageFails;
+    }
+    return (
+      madeCalls.acquire(
+        async (arming) => {
+          const made = await real.mkdtemp(prefix);
+          arming.made.push(made);
+          return made;
+        },
+        { removeFolders: (made) => clusterFolders(made) },
+        "a temporary cluster folder the armed call made"
+      ) ?? real.mkdtemp(prefix)
+    );
+  }) as typeof real.mkdtemp;
   return {
     ...real,
     rm,
@@ -119,6 +133,15 @@ function logged() {
 
 const clusterFolders = (dataDir: string) => [dataDir, `${dataDir}.owner`];
 
+/** 아무도 쥐지 않은 통로를 둔다. 이 폴더에는 Postgres를 띄운 적이 없고, 통로가 없으면 끝을 확인하지 못한 폴더로 남는다. */
+const nobodyHolds = (dataDir: string) => prepareClusterEnd(dataDir);
+/** 주인 기록 폴더의 기록들(통로는 뺀다). */
+const recordsIn = (owners: string) =>
+  fs
+    .readdirSync(owners)
+    .filter((name) => name !== "alive")
+    .sort();
+
 /** 실패 주입은 소유자의 되돌리기로 건다(놓기가 끈다). 주입이 지우기를 막는 폴더는 이보다 먼저 얻어 끈 뒤에 지운다. */
 function injectUntilCleanup<K extends keyof typeof inject>(
   key: K,
@@ -131,48 +154,59 @@ function injectUntilCleanup<K extends keyof typeof inject>(
   return token;
 }
 
+/** 임시 cluster를 만들지 못하게 한다. 돌려준 `failure`는 그 시작의 거절이다. */
+async function refusedCreation(arming: { removeFails?: Error } = {}) {
+  await ownTemporaryFolder();
+  // 지우기를 실패시킨 폴더는 시험 정리가 지운다. 정리는 그 폴더를 쓰는 시작 호출의 끝을 확인한 뒤에 지운다.
+  const options = await owner.within(
+    owner.acquire(
+      () => ephemeralCluster(),
+      { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
+      "a temporary cluster folder"
+    ),
+    "EPHEMERAL_OPTIONS"
+  );
+  const stageFails = Object.assign(
+    new Error("injected: the folder of the new cluster could not be made"),
+    { code: "ENOSPC" }
+  );
+  const armed = {
+    ...arming,
+    made: [options.dataDir],
+    stageFails,
+    failedAt: [] as string[],
+  };
+  const failure = await acquireEmbeddedCluster(owner, options, {
+    start: () =>
+      madeCalls.run(armed, () => startEmbeddedCluster(options), owner),
+    what: "a cluster start that should fail",
+    refused: true,
+  });
+  expect(failure).toBe(stageFails);
+  return { dataDir: options.dataDir, failedAt: armed.failedAt.slice(1) };
+}
+
+// 임시 cluster는 dataDir와 주인 기록을 함께 가진다. 켜기 전에 실패하면 둘 다 남지 않아야 한다.
+it("removes a temporary cluster with its owner record when it cannot be created", async () => {
+  const { dataDir } = await refusedCreation();
+  expect(
+    await owner.step("OWNER_RECORD_IO", async () =>
+      clusterFolders(dataDir).map((folder) => entryState(folder))
+    )
+  ).toEqual(["absent", "absent"]);
+});
+
 describe("a temporary cluster whose cleanup fails after a failed start", () => {
   it("keeps the creation error and records the removal failure", async () => {
-    // 지우기를 실패시킨 폴더는 시험 정리가 지운다. 정리는 그 폴더를 쓰는 시작 호출의 끝을 확인하고 실패 주입을 끈 뒤에 지운다.
-    const options = await owner.within(
-      owner.acquire(
-        () => ephemeralCluster(),
-        { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
-        "a temporary cluster folder"
-      ),
-      "EPHEMERAL_OPTIONS"
-    );
-    // 내용이 있는 폴더에는 initdb를 돌리기 전에 만들기를 거절한다.
-    await owner.step("EPHEMERAL_FIXTURE_WRITE", async () =>
-      fs.writeFileSync(path.join(options.dataDir, "unrelated"), "")
-    );
-    const removeError = Object.assign(
-      new Error("injected: removing the folder failed"),
-      { code: "EACCES" }
-    );
     const logs = logged();
-    const removeFails = {
-      at: options.dataDir,
-      error: removeError,
-      failedAt: [] as string[],
-    };
-    injectUntilCleanup("removeFails", removeFails);
-    const refused = await acquireEmbeddedCluster(owner, options, {
-      what: "a cluster start that should fail",
-      refused: true,
+    const { dataDir, failedAt } = await refusedCreation({
+      removeFails: Object.assign(
+        new Error("injected: removing the folder failed"),
+        { code: "EACCES" }
+      ),
     });
-    expect(refused).toEqual(
-      failureOf(EmbeddedPostgresFailure, {
-        detail: {
-          code: "EMBEDDED_INIT_TARGET_CONFLICT",
-          phase: "prepare",
-          target: "nonempty",
-          stage: "not-created",
-        },
-      })
-    );
     // 지우기 실패는 그 시험의 cluster 폴더에서 났다.
-    expect(removeFails.failedAt).toEqual([options.dataDir]);
+    expect(failedAt).toEqual([dataDir]);
     expect(loggedDiagnostics(logs())).toEqual([
       { event: "db.start-cleanup-failed", cause: "EACCES" },
     ]);
@@ -193,6 +227,7 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
       removeFails: removeError,
       failedAt: [] as string[],
     };
+    await ownTemporaryFolder();
     const logs = logged();
     // 호출을 소유자에 등록한 뒤 무장의 문맥에서 시작한다. 정리는 무장을 끝내고, 이 호출과 그 안의 폴더 만들기가 끝난 것을 확인한 뒤
     // 만든 폴더를 지운다(같은 사슬).
@@ -238,6 +273,7 @@ describe("an owner record that cannot be read", () => {
         path.join(owners, "1"),
         JSON.stringify({ pid: process.pid, persistent: true })
       );
+      await nobodyHolds(dataDir);
     });
     const denied = Object.assign(
       new Error("injected: the owner record could not be read"),
@@ -268,9 +304,7 @@ describe("an owner record that cannot be read", () => {
     await owner.end(ownerReadFailsInjection);
     expect(ownerReadFails.failedAt).toEqual([path.join(owners, "1")]);
     expect(
-      await owner.step("OWNER_RECORD_IO", async () =>
-        fs.readdirSync(owners).sort()
-      )
+      await owner.step("OWNER_RECORD_IO", async () => recordsIn(owners))
     ).toEqual(["1"]);
   });
 });
@@ -304,6 +338,7 @@ describe("an owner record that names no owner connection", () => {
         path.join(owners, "1"),
         JSON.stringify({ pid: gonePid, persistent })
       );
+      await nobodyHolds(dataDir);
     });
     return owners;
   }
@@ -321,7 +356,7 @@ describe("an owner record that names no owner connection", () => {
       detail: { code: "EMBEDDED_OWNER_UNCHECKED" },
     });
     expect(
-      await owner.step("OWNER_RECORD_IO", async () => fs.readdirSync(owners))
+      await owner.step("OWNER_RECORD_IO", async () => recordsIn(owners))
     ).toEqual(["1"]);
   });
 
@@ -350,7 +385,7 @@ describe("an owner record that names no owner connection", () => {
     expect(
       await owner.step("OWNER_RECORD_IO", async () => ({
         dataDir: entryState(leftover),
-        records: fs.readdirSync(owners),
+        records: recordsIn(owners),
       }))
     ).toEqual({ dataDir: "present", records: ["1"] });
   });
@@ -404,7 +439,7 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
       )
     ).toBe("present");
     expect(
-      await owner.step("OWNER_RECORD_IO", async () => fs.readdirSync(owners))
+      await owner.step("OWNER_RECORD_IO", async () => recordsIn(owners))
     ).toEqual(["1"]);
     // 남긴 줄이 그 남은 cluster와 원인 코드를 함께 담는다.
     expect(loggedDiagnostics(logs())).toEqual([

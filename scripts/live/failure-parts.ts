@@ -21,10 +21,13 @@ function startDetail(
       return { ...base, errno: failure.errno };
     case "SUPERVISOR_SPAWN_FAILED":
       return { ...base, spawnFailure: failure.failure };
+    case "RECORD_UNSAVED":
+      return { ...base, recordFailure: failure.failure };
     case "PROTOCOL_BROKEN":
       return { ...base, protocol: failure.protocol.code };
     case "SUPERVISOR_FAILED":
     case "SUPERVISOR_ENDED":
+    case "STOPPED_BEFORE_START":
       return base;
     default:
       return unreachable(failure, "unknown start failure");

@@ -24,7 +24,7 @@ import {
   type ModelRequest,
 } from "./local-model.ts";
 import { allOwned, serveTest } from "./support.ts";
-import { runCommand } from "@babojubot/process";
+import { readCommand } from "@babojubot/process";
 import { probeEnvironment, stageTierMs } from "@babojubot/process/test-support";
 import { fakePrograms } from "@babojubot/process/fake-program";
 import { needs, testFolders } from "@babojubot/process/testing";
@@ -52,7 +52,7 @@ async function versionOf(candidate: string) {
   const ran = await owner.step(
     "OPENCODE_VERSION",
     (signal) =>
-      runCommand(candidate, ["--version"], {
+      readCommand(candidate, ["--version"], {
         limitMs: stageTierMs.step,
         maxOutputBytes: 64 * 1024,
         signal,

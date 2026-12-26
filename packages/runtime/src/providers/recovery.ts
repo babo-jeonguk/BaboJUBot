@@ -1,11 +1,4 @@
-import {
-  mkdirSync,
-  writeFileSync,
-  readFileSync,
-  rmSync,
-  readdirSync,
-  renameSync,
-} from "node:fs";
+import { readFileSync, rmSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -18,18 +11,16 @@ import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   cleanupAnswerMs,
   endLimitMs,
-  realClock,
   reportAfter,
   stopProblemOf,
   TreeStopFailure,
-  type Clock,
   type LeftRun,
   type ProgramsLeft,
+  type TreeRecord,
 } from "@babojubot/process";
 import {
   bootIdPattern,
   cleanThroughSupervisor,
-  identity,
   recordFile,
   supervisorBoot,
 } from "@babojubot/process/recovery";
@@ -38,81 +29,37 @@ import {
   type CleanupSubject,
   type Finding,
 } from "./cleanup-list.ts";
+import {
+  collectUnheld,
+  folderRecordNames,
+  recordsOf,
+  type ContainersCleared,
+  type RecordedFolder,
+} from "./owned-folder.ts";
+import { placeRecord, recordFolder } from "./place-record.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 /** 이 서버가 적었고 끝을 확인하지 못한 실행의 표식. 그 기록은 도는 실행의 것일 수 있어 지난 실행의 것으로 읽지 않는다. */
 const recordedHere = new Set<string>();
-/** 이 연결 폴더의 실행 기록이 있는 자리. */
-export const recordFolder = (home: string) => path.join(home, "processes");
-// Windows는 다른 프로그램이 파일을 열어 둔 동안 덮어쓰기를 거절한다. 잠깐이므로 약 5초 동안 다시 시도한다.
-export const startSaveTries = 20;
-const startSaveRetryMs = 250;
-/** 돌려주는 함수는 실행의 끝을 확인한 뒤 부른다. */
-export function recordProcess(
+/** 실행 하나의 기록. `folders`는 그 실행이 쓰는 폴더이고, `forget`은 실행의 끝을 확인한 뒤 부른다. */
+export function runRecord(
   home: string,
-  tree: {
-    pid: number;
-    lease: string;
-    supervisorStart: Promise<string | undefined>;
-  },
-  {
-    platform = process.platform,
-    clock = realClock,
-  }: { platform?: NodeJS.Platform; clock?: Clock } = {}
-) {
-  const { pid, lease } = tree;
-  recordedHere.add(lease);
-  const boot = supervisorBoot();
-  const directory = recordFolder(home);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const file = recordFile(directory, lease);
-  const temp = `${file}.tmp`;
-  // recordProcess는 실행 직후에 돌아 동기여야 하므로 publishFile 대신 자기 임시 이름·이름 바꾸기를 둔다.
-  const write = (record: object) => {
-    try {
-      writeFileSync(temp, JSON.stringify(record), { mode: 0o600 });
-      renameSync(temp, file);
-    } catch (e) {
-      continueAfterFailure(
-        () => rmSync(temp, { force: true }),
-        (cleanup) =>
-          diagnostic(
-            "warn",
-            "recovery.temporary-record-kept",
-            "a temporary process record could not be removed",
-            { cause: cleanup }
-          )
-      );
-      throw e;
-    }
-  };
-  const written = { pid, boot, lease };
-  write(platform === "linux" ? { ...written, ...identity(pid) } : written);
-  const saveStart = (start: string, tries: number) => {
-    if (!recordedHere.has(lease)) return;
-    try {
-      write({ ...written, start });
-    } catch (error) {
-      if (tries <= 1) {
-        diagnostic(
-          "warn",
-          "recovery.start-time-unsaved",
-          "could not save a process start time",
-          { cause: error }
-        );
-        return;
-      }
-      clock.setTimeout(() => saveStart(start, tries - 1), startSaveRetryMs, {
-        holdsProcess: false,
-      });
-    }
-  };
-  if (platform !== "linux")
-    void tree.supervisorStart.then((start) => {
-      if (start !== undefined) saveStart(start, startSaveTries);
-    });
-  return () => {
-    for (const subject of closeOwnRecord(lease, file))
-      cleanupList.accept(subject);
+  folders: readonly RecordedFolder[]
+): TreeRecord & { forget: () => void } {
+  const folder = recordFolder(home);
+  const uses = recordsOf(home, folders);
+  let forget = () => {};
+  return {
+    folder,
+    save(identity) {
+      const file = recordFile(folder, identity.lease);
+      placeRecord(file, { ...identity, folders: uses });
+      recordedHere.add(identity.lease);
+      forget = () => {
+        for (const subject of closeOwnRecord(identity.lease, file))
+          cleanupList.accept(subject);
+      };
+    },
+    forget: () => forget(),
   };
 }
 /** 이 서버가 적은 실행의 끝을 확인한 뒤의 `closeRecord`다. */
@@ -140,10 +87,10 @@ function recordFolders(dataDir: string) {
     () => readdirSync(providers),
     hasErrorCode("ENOENT"),
     []
-  ).map((provider) => ({
-    provider,
-    directory: path.join(providers, provider, "processes"),
-  }));
+  ).map((provider) => {
+    const home = path.join(providers, provider);
+    return { provider, home, directory: recordFolder(home) };
+  });
 }
 /** 쓰다 만 임시 파일(`.json.tmp`)은 기록이 아니다. */
 function recordNames(directory: string) {
@@ -153,14 +100,85 @@ function recordNames(directory: string) {
     []
   ).filter((name) => name.endsWith(".json"));
 }
-/** 기록된 실행기의 번호들. 복구와 달리 읽지 못한 것을 넘기지 않고 던진다: 부르는 쪽은 빈 목록을 "남은 기록 없음"으로 쓴다. */
-export function processRecordPids(dataDir: string): number[] {
-  return recordFolders(dataDir).flatMap(({ directory }) =>
-    recordNames(directory).flatMap((name) => {
-      const record = readRecord(path.join(directory, name));
-      return record ? [record.pid] : [];
-    })
+/** 이 연결에 남은 실행 기록이 적은 폴더들. 읽지 못한 기록이 하나라도 있으면 던진다. */
+const heldFolders = (home: string) =>
+  new Set(
+    recordNames(recordFolder(home)).flatMap(
+      (name) => readRecord(path.join(recordFolder(home), name))?.folders ?? []
+    )
   );
+/** 실행 기록을 판정한 뒤 부른다. */
+async function collectFolders(home: string, containers: ContainersCleared) {
+  await continueAfterFailure(
+    () => collectUnheld(home, containers, () => heldFolders(home)),
+    (cause) =>
+      diagnostic(
+        "warn",
+        "recovery.folders-kept",
+        "which folders a run still uses could not be read; all of them stay",
+        { fields: { provider: path.basename(home) }, cause }
+      )
+  );
+}
+/** 풀린 실행만 적던 폴더도 그때 거둔다. 그 사이의 컨테이너는 묻지 않아, 컨테이너에 연결한 폴더는 다음 시작이 거둔다. */
+const thenCollect =
+  (recheck: () => Promise<Finding>, collect: () => Promise<void>) =>
+  async () => {
+    const finding = await recheck();
+    if (finding.kind === "resolved") await collect();
+    return finding;
+  };
+const homeOf = (file: string) => path.dirname(path.dirname(file));
+/** 지난 실행이 남긴 폴더를 거둔다. 실행 기록의 복구와 남은 컨테이너의 정리 뒤, 새 실행을 시작하기 전에 부른다. */
+export async function collectRunFolders(
+  dataDir: string,
+  containers: ContainersCleared
+) {
+  await continueAfterFailure(
+    () =>
+      Promise.all(
+        recordFolders(dataDir).map(({ home }) =>
+          collectFolders(home, containers)
+        )
+      ),
+    (cause) =>
+      diagnostic(
+        "warn",
+        "recovery.folders-unlisted",
+        "the folders of earlier runs could not be listed; they stay",
+        { cause }
+      )
+  );
+}
+/** 이 제품 폴더에 실행들이 남긴 것. 다 읽지 못했으면 `unconfirmed`다: "남은 것 없음"으로 읽지 않는다. */
+export type RunsLeft =
+  | { state: "clear" }
+  | {
+      state: "left";
+      /** 끝을 확인하지 못한 실행 기록에 적힌 실행기의 번호들. */
+      pids: readonly number[];
+      /** 남은 폴더 기록의 수. */
+      folders: number;
+    }
+  | { state: "unconfirmed"; cause: unknown };
+export function runsLeft(dataDir: string): RunsLeft {
+  try {
+    const homes = recordFolders(dataDir);
+    const pids = homes
+      .flatMap(({ directory }) =>
+        recordNames(directory).flatMap((name) => {
+          const record = readRecord(path.join(directory, name));
+          return record ? [record.pid] : [];
+        })
+      )
+      .toSorted((a, b) => a - b);
+    const folders = homes.flatMap(({ home }) => folderRecordNames(home)).length;
+    return pids.length === 0 && folders === 0
+      ? { state: "clear" }
+      : { state: "left", pids, folders };
+  } catch (cause) {
+    return { state: "unconfirmed", cause };
+  }
 }
 /** 폴더나 기록 하나 때문에 서버가 뜨지 못하면 안 된다. 끝났음을 확인하지 못한 기록은 남기고, 사람이 할 일이 있으면 안내한다. */
 export async function recoverProviderProcesses(dataDir: string) {
@@ -179,8 +197,11 @@ async function leftIn(dataDir: string): Promise<CleanupSubject[]> {
       { cause }
     );
     return [
-      recordNotice(connectionFolders(dataDir), "inaccessible", () =>
-        leftIn(dataDir)
+      recordNotice(
+        connectionFolders(dataDir),
+        "inaccessible",
+        () => leftIn(dataDir),
+        () => collectRunFolders(dataDir, "unchecked")
       ),
     ];
   }
@@ -188,7 +209,7 @@ async function leftIn(dataDir: string): Promise<CleanupSubject[]> {
 }
 type RecordFolder = ReturnType<typeof recordFolders>[number];
 async function leftInFolder(folder: RecordFolder): Promise<CleanupSubject[]> {
-  const { provider, directory } = folder;
+  const { provider, home, directory } = folder;
   let names: string[];
   try {
     names = recordNames(directory);
@@ -200,7 +221,12 @@ async function leftInFolder(folder: RecordFolder): Promise<CleanupSubject[]> {
       { fields: { provider }, cause }
     );
     return [
-      recordNotice(directory, "inaccessible", () => leftInFolder(folder)),
+      recordNotice(
+        directory,
+        "inaccessible",
+        () => leftInFolder(folder),
+        () => collectFolders(home, "unchecked")
+      ),
     ];
   }
   const left = await Promise.all(
@@ -257,35 +283,39 @@ function keptRecord(
   return recordNotice(
     file,
     cause instanceof RuntimeFailure ? "invalid" : "inaccessible",
-    look
+    look,
+    () => collectFolders(homeOf(file), "unchecked")
   );
 }
 /** 그 자리를 다시 보아 같은 까닭이 없으면 풀렸다. 그때 새로 알게 된 것은 따로 알린다. */
 function recordNotice(
   place: string,
   problem: Extract<CleanupNotice, { kind: "record" }>["problem"],
-  look: () => Promise<CleanupSubject[]>
+  look: () => Promise<CleanupSubject[]>,
+  collect: () => Promise<void>
 ): CleanupSubject {
   const key = `record:${place}`;
   return {
     key,
     target: { kind: "record", path: place, problem },
-    async recheck() {
+    recheck: thenCollect(async () => {
       const found = await look();
       const same = found.find((subject) => subject.key === key);
       return same
         ? { kind: "still-left", subject: same }
         : { kind: "resolved", found };
-    },
+    }, collect),
   };
 }
 const processRecordSchema = z.object({
   pid: z.number(),
-  /** 실행기가 읽는 정수 그대로다. 시작을 알리기 전에 서버가 죽었거나 예전 판의 기록이면 없다. */
+  /** 실행기가 읽는 정수 그대로다. 실행기가 읽지 못했거나 예전 판의 기록이면 없다. */
   start: z.string().regex(/^\d+$/).optional(),
-  /** Windows에는 없다. */
+  /** Windows에는 없고, 실행기가 읽지 못했으면 없다. */
   boot: z.string().regex(bootIdPattern).optional(),
   lease: z.string().min(1).optional(),
+  /** 이 실행이 쓰는 폴더의 기록 이름. 폴더를 기록하지 않던 앞 판의 기록에는 없다. */
+  folders: z.array(z.string()).optional(),
 });
 type ProcessRecord = z.infer<typeof processRecordSchema>;
 /** 기록이 없으면 `undefined`다: 서버를 잃은 실행기는 제 트리의 끝을 확인하면 제 기록을 지운다. */
@@ -383,27 +413,29 @@ async function judgeRun({
     return { kind: "unconfirmed", lease, cause };
   }
 }
-/** 이 서버의 실행이 남긴 것. `home`은 그 실행을 기록한 연결 폴더다. */
+/** 이 서버가 `home`(연결 폴더)에 기록한 실행. `restEnded`는 트리 말고도 실행이 기록을 지우기 전에 볼 것을 지금까지 모두 보았는지 답한다. */
+export type RecordedRun = { home: string; restEnded: () => boolean };
+/** 이 서버의 실행이 남긴 것. 트리가 끝났어도 나머지를 다 보지 못한 실행의 기록과 폴더는 다음 시작에 맡긴다. */
 export const leftRunSubject = (
   run: LeftRun,
   programs: ProgramsLeft | undefined,
-  home?: string
+  recorded?: RecordedRun
 ): CleanupSubject => ({
   ...programsSubject(run.lease, programs),
-  async recheck() {
+  recheck: async () => {
     const verdict = await judgeRun(run);
     if (verdict.kind === "unconfirmed")
-      return stillLeft(verdict.cause, (now) => leftRunSubject(run, now, home));
-    return {
-      kind: "resolved",
-      found:
-        home === undefined
-          ? []
-          : closeOwnRecord(
-              run.lease,
-              recordFile(recordFolder(home), run.lease)
-            ),
-    };
+      return stillLeft(verdict.cause, (now) =>
+        leftRunSubject(run, now, recorded)
+      );
+    if (!recorded?.restEnded()) return { kind: "resolved" };
+    const { home } = recorded;
+    const found = closeOwnRecord(
+      run.lease,
+      recordFile(recordFolder(home), run.lease)
+    );
+    await collectFolders(home, "unchecked");
+    return { kind: "resolved", found };
   },
 });
 /** 지난 실행의 기록이 가리키는 것. 다시 확인은 그 기록을 처음부터 판정한다. */
@@ -413,19 +445,22 @@ const recordedRunSubject = (
   programs: ProgramsLeft | undefined
 ): CleanupSubject => ({
   ...programsSubject(lease, programs),
-  async recheck() {
-    const verdict = await judgeRecord(file);
-    switch (verdict.kind) {
-      case "unconfirmed":
-        return stillLeft(verdict.cause, (now) =>
-          recordedRunSubject(file, lease, now)
-        );
-      case "ended":
-      case "of-this-server":
-      case "unusable":
-        return { kind: "resolved", found: leftBy(file, verdict) };
-    }
-  },
+  recheck: thenCollect(
+    async () => {
+      const verdict = await judgeRecord(file);
+      switch (verdict.kind) {
+        case "unconfirmed":
+          return stillLeft(verdict.cause, (now) =>
+            recordedRunSubject(file, lease, now)
+          );
+        case "ended":
+        case "of-this-server":
+        case "unusable":
+          return { kind: "resolved", found: leftBy(file, verdict) };
+      }
+    },
+    () => collectFolders(homeOf(file), "unchecked")
+  ),
 });
 /** 우리 것으로 확인된 프로그램이 없으면 사람이 할 일이 없어 안내하지 않는다. */
 const programsSubject = (

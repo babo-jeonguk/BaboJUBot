@@ -1,9 +1,12 @@
 import type http from "node:http";
+import path from "node:path";
 import {
   defaultApprovalPolicy,
   type Destination,
   type RunRequest,
 } from "@babojubot/contracts";
+import { reportAfter } from "@babojubot/process";
+import { testRunFolder } from "@babojubot/process/run-folder";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { acpRunEndMs } from "./acp-connection.ts";
@@ -11,6 +14,7 @@ import { withContainerRemoval } from "./container.ts";
 import { codexSteerMs } from "./codex.ts";
 import { openCodeRunEndMs, openCodeSteerMs } from "./opencode.ts";
 import { probeEndMs, runEndMs } from "./process.ts";
+import { relayCloseLimitMs } from "./run-limits.ts";
 import type { CallLimits } from "./test-folders.ts";
 import { createRelayHub, type RelayHooks, type RelayHub } from "./relay.ts";
 
@@ -107,12 +111,12 @@ export const kiroCallLimits = {
   listModels: probeEndMs,
 } satisfies CallLimits;
 export const grokCallLimits = kiroCallLimits;
-/** 실행·압축이 컨테이너로 돌면 그 끝에 컨테이너 지우기가 더해진다. 실행이 설비를 쓰는 것은 지우기 전까지다. */
+/** 실행·압축이 컨테이너로 돌면 그 끝에 중계 닫기와 컨테이너 지우기가 더해진다. 실행이 설비를 쓰는 것은 지우기 전까지다. */
 export const containerCallLimits = <L extends CallLimits>(limits: L) =>
   ({
     ...limits,
     execute: withContainerRemoval(limits.execute),
-    executeUsers: limits.execute,
+    executeUsers: limits.execute + relayCloseLimitMs,
     ...(limits.precompact !== undefined && {
       precompact: withContainerRemoval(limits.precompact),
     }),
@@ -168,6 +172,9 @@ const fixedHooks = ({
   protectedPorts: () => [...protectedPorts],
 });
 
+/** 실행이 아닌 중계의 폴더 기록을 두는 자리. 시험 실행의 폴더와 함께 지워진다. */
+export const relayRecords = () => path.join(testRunFolder(), "relay-records");
+
 /** 시험이 정한 고정 정책의 hub. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
 export function fixedPolicyRelayHub(
   owner: Pick<TieredOwner, "acquire" | "within">,
@@ -175,12 +182,13 @@ export function fixedPolicyRelayHub(
 ): RelayHub {
   return owner.acquire(
     () => {
-      const hub = createRelayHub();
+      const hub = createRelayHub({ recordHome: relayRecords() });
       hub.attach(fixedHooks(policy));
       return hub;
     },
     (hub, deadline) => deadline.within(hub.close(), "RELAY_HUB_CLOSE"),
-    "the relay hub"
+    "the relay hub",
+    { releaseCap: reportAfter(relayCloseLimitMs) }
   );
 }
 

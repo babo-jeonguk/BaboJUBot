@@ -14,6 +14,7 @@ import {
   folderHolds,
   reportAfter,
   OutputOpenAfterEnd,
+  realClock,
   runTree,
   treeRunEndMs,
   TreeLaunchRefused,
@@ -21,6 +22,11 @@ import {
 } from "@babojubot/process";
 import { cleanupList, type CleanupSubject } from "./cleanup-list.ts";
 import type { OpenRelay, RelayHub, RelayIdentity } from "./relay.ts";
+import {
+  frameHandlingLimitMs,
+  relayClosed,
+  relayCloseLimitMs,
+} from "./run-limits.ts";
 import { trackProbeUsers } from "./users-ended.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
@@ -655,17 +661,21 @@ export const removeContainerPauseMs = 1000;
 /** 시도마다 docker 명령 둘과 쉼을 시도 수만큼 더한다. `--rm` 자동 지우기와 겹치면 지운 뒤에도 잠시 보여 다시 시도가 그것을 성공으로 끝내므로 정상 길이다. */
 export const containerRemoveMs =
   removeContainerAttempts * (2 * dockerCommandLimitMs + removeContainerPauseMs);
-/** 컨테이너로 도는 실행의 끝에 컨테이너 지우기가 더해진다. */
+/** 컨테이너로 도는 실행의 끝에는 중계 닫기와 컨테이너 지우기가 더해진다. 프레임 처리(`endMs`에 듦)는 지우기와 함께 잰다. */
 export const withContainerRemoval = (endMs: number) =>
-  endMs + containerRemoveMs;
+  endMs +
+  relayCloseLimitMs +
+  Math.max(0, containerRemoveMs - frameHandlingLimitMs);
 /** 명령 셋(DOCKER_HOST가 없을 때의 context inspect, info, image inspect)이 저마다 `daemonCommandLimitMs` 안에 끝나는 길이다. 멈춤 신호로 명령 하나를 끄는 길은 이보다 짧다. */
 export const daemonCheckMs = reportAfter(3 * daemonCommandLimitMs);
 /**
- * 검사 컨테이너 실행의 끝과 멈춤 신호로 끄는 길 가운데 긴 쪽에 컨테이너 지우기와 여유를 더한다.
- * 중계 열기·닫기는 제품 상한이 없어 여유 몫에 든다.
+ * 검사 컨테이너 실행의 끝과 멈춤 신호로 끄는 길 가운데 긴 쪽에 중계 닫기, 컨테이너 지우기, 여유를 더한다.
+ * 중계 열기는 제품 상한이 없어 여유 몫에 든다.
  */
 export const isolationProbeMs = reportAfter(
-  Math.max(probeRunLimitMs, treeRunEndMs) + containerRemoveMs
+  Math.max(probeRunLimitMs, treeRunEndMs) +
+    relayCloseLimitMs +
+    containerRemoveMs
 );
 /** 검사 컨테이너 실행이 끝나고 중계가 빌 때까지. 그 뒤에는 컨테이너 지우기만 남는다. */
 export const isolationProbeUsersMs = reportAfter(
@@ -1238,7 +1248,7 @@ async function probeIsolation(
             );
           output = finished.stdout;
         },
-        () => relay.close(),
+        () => relayClosed(relay, realClock),
         () => lease.end(),
       ],
       "the isolation probe could not finish"
@@ -1313,5 +1323,6 @@ export type DockerEnvironment = {
     input: IsolationProbe,
     signal: AbortSignal
   ): Promise<IsolationProbeResult>;
+  /** 돌아오면 이 제품 폴더의 컨테이너가 하나도 남지 않았음을 확인한 것이다. */
   removeOrphans(): Promise<void>;
 };

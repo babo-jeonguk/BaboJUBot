@@ -121,7 +121,7 @@ setInterval(() => {}, 1000);
           args: [],
           cwd: process.cwd(),
           env: { PATH: process.env.PATH },
-          stateDir,
+          record: { home: stateDir, folders: [] },
           // 대표는 시험이 남긴 것의 시작 시각을 읽은 뒤에야 끝난다(입력의 진행 신호).
           // 대표가 먼저 끝나면 감독 실행기가 남긴 것을 그 전에 끌 수 있어 시작 시각을 읽지 못한다.
           onFrame: async (frame) => {
@@ -209,7 +209,7 @@ setInterval(() => {}, 1000);
             args: [],
             cwd: process.cwd(),
             env: { PATH: process.env.PATH },
-            stateDir,
+            record: { home: stateDir, folders: [] },
             onFrame: async () => {
               const child = folders.ownChild(() =>
                 spawn("python3", ["-c", hide], {

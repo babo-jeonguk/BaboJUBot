@@ -10,7 +10,9 @@ export {
   type LaunchedTree,
   type LeftRun,
   type TreeExit,
+  type TreeIdentity,
   type TreeLaunch,
+  type TreeRecord,
   type TreeRun,
   type TreeStart,
   type TreeStdio,
@@ -33,6 +35,8 @@ export {
   BoundChildFailure,
   boundChild,
   commandEndMs,
+  CommandOutputOpen,
+  readCommand,
   runCommand,
   type BoundedExit,
   type BoundedRun,
@@ -41,5 +45,5 @@ export {
 export { PsQueryFailure, psField } from "./ps.ts";
 export { realClock, type Clock } from "./clock.ts";
 export { folderHolds } from "./folder-holds.ts";
-export { TimeoutFailure } from "./within.ts";
+export { TimeoutFailure, withinOn } from "./within.ts";
 export { listenAttempt } from "./listen-attempt.ts";

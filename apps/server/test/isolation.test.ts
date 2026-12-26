@@ -3,6 +3,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { realClock } from "@babojubot/process";
+import { testRunFolder } from "@babojubot/process/run-folder";
 import {
   awaitedLater,
   acquireListener,
@@ -203,7 +204,12 @@ function doubleParts(on: Pick<TieredOwner, "acquire"> = owner) {
   };
   const what = "the doubles' work and relay hub";
   return on.acquire(
-    () => ({ hub: createRelayHub(), works: record }),
+    () => ({
+      hub: createRelayHub({
+        recordHome: path.join(testRunFolder(), "relay-records"),
+      }),
+      works: record,
+    }),
     ({ hub }, deadline) =>
       attemptAll(
         [

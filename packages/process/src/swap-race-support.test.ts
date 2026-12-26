@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { runCommand } from "./bounded-command.ts";
+import { readCommand } from "./bounded-command.ts";
 import { failureOf } from "./failure-of-support.ts";
 import {
   SwapRaceFailure,
@@ -62,7 +62,7 @@ const race = (plan: SwapRacePlan) =>
   owner.step(
     "SWAP_RACE_RUN",
     () =>
-      runCommand(
+      readCommand(
         process.execPath,
         ["--import", swapRacePreload, "--input-type=module", "-e", reads],
         {

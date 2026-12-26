@@ -11,9 +11,10 @@ import {
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { cleanupList } from "./cleanup-list.ts";
 import { acceptLeftRun } from "./left-runs.ts";
+import { makeFolder } from "./owned-folder.ts";
 import {
-  processRecordPids,
-  recordProcess,
+  runsLeft,
+  runRecord,
   recoverProviderProcesses,
   recoveryMs,
 } from "./recovery.ts";
@@ -39,6 +40,7 @@ import {
   lifelineHolder,
 } from "@babojubot/process/test-cleanup";
 import {
+  entryState,
   lineMatching,
   loggedDiagnostics,
   OutputLines,
@@ -380,7 +382,7 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
   await write(
     serverFile,
     `import { launchTree, prepareSupervisor } from ${JSON.stringify(import.meta.resolve("@babojubot/process"))};
-     import { recordProcess } from ${JSON.stringify(new URL("./recovery.ts", import.meta.url).href)};
+     import { runRecord } from ${JSON.stringify(new URL("./recovery.ts", import.meta.url).href)};
      const supervisor = await prepareSupervisor();
      if (!supervisor.ok) throw supervisor;
      const home = ${JSON.stringify(home)};
@@ -390,10 +392,8 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
        cwd: process.cwd(),
        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
        stdio: ["ignore", "pipe", "ignore"],
-       recordFolder: ${JSON.stringify(path.join(home, "processes"))},
+       record: runRecord(home, []),
      });
-     recordProcess(home, tree);
-     await tree.supervisorStart;
      tree.stdout.pipe(process.stdout);`
   );
   const server = folders.ownChild(() =>
@@ -891,21 +891,15 @@ describe("what recovery could not settle", () => {
     const run = {
       pid,
       lease: value,
-      supervisorStart: Promise.resolve(testStart()),
+      start: testStart(),
+      boot: supervisorBoot(),
     };
-    recordProcess(path.join(root, "providers/claude"), run);
-    // 실행기가 시작 시각을 알리기 전이다.
-    recordProcess(
-      path.join(root, "providers/codex"),
-      {
-        ...run,
-        supervisorStart: folders
-          .gate()
-          .wait(neverAborted)
-          .then(() => undefined),
-      },
-      { platform: "darwin" }
-    );
+    runRecord(path.join(root, "providers/claude"), []).save(run);
+    // 실행기가 시작 시각을 읽지 못했다.
+    runRecord(path.join(root, "providers/codex"), []).save({
+      ...run,
+      start: undefined,
+    });
     await recheck();
     expect(recordNotices(root)).toEqual([]);
     expect(lease.requests).toEqual([]);
@@ -962,6 +956,9 @@ describe("what recovery could not settle", () => {
       stop: () => Promise.reject(failure),
     }))!;
 
+  /** 트리 말고는 모두 끝난 실행. */
+  const recorded = (home: string) => ({ home, restEnded: () => true });
+
   it("is one notice for a run this server left, and only that run's record goes with it", async () => {
     quietWarnings();
     const { root, directory } = await records();
@@ -973,12 +970,13 @@ describe("what recovery could not settle", () => {
     const runs = programs.map(({ child }) => ({
       pid: child.pid!,
       lease: crypto.randomUUID(),
-      supervisorStart: Promise.resolve(testStart()),
+      start: testStart(),
+      boot: supervisorBoot(),
     }));
     for (const run of runs) {
-      recordProcess(home, run);
-      acceptLeftRun(await leftRun(run, leaves(run.pid)), home);
-      acceptLeftRun(await leftRun(run, leaves(run.pid)), home);
+      runRecord(home, []).save(run);
+      acceptLeftRun(await leftRun(run, leaves(run.pid)), recorded(home));
+      acceptLeftRun(await leftRun(run, leaves(run.pid)), recorded(home));
     }
     const mine = () =>
       cleanupList
@@ -991,11 +989,47 @@ describe("what recovery could not settle", () => {
     expect(mine()).toHaveLength(2);
     // 둘째 실행의 번호가 다시 주어져 도는 실행이 그 번호로 적었다.
     const reused = { ...runs[1]!, lease: crypto.randomUUID() };
-    recordProcess(home, reused);
+    runRecord(home, []).save(reused);
     await recheck();
     expect(mine()).toEqual([]);
     expect(askedLeases()).toEqual(runs.map((run) => run.lease));
     expect(await list(directory)).toEqual([`${reused.lease}.json`]);
+  });
+
+  // 실행은 출력·컨테이너·프레임까지 끝나야 기록을 지운다. 트리의 끝은 그 가운데 하나다.
+  it("keeps the record and the folder of a run this server left while the rest of its end was not seen", async () => {
+    const { root, directory } = await records();
+    const home = path.join(root, "providers/claude");
+    const folder = makeFolder({
+      home,
+      parent: root,
+      name: "attempt",
+      container: false,
+    });
+    const run = {
+      pid: await finishedPid(),
+      lease: crypto.randomUUID(),
+      start: testStart(),
+      boot: supervisorBoot(),
+    };
+    runRecord(home, [folder]).save(run);
+    folder.abandon();
+    const left = await leftRun(run, leaves(process.pid));
+    let restEnded = false;
+    acceptLeftRun(left, { home, restEnded: () => restEnded });
+    await recheck();
+    expect(programsNotice(process.pid)).toBeUndefined();
+    expect((await list(directory)).sort()).toEqual(
+      [`${run.lease}.json`, `${folder.record}.folder`].sort()
+    );
+    expect(entryState(folder.path)).toBe("present");
+
+    // 같은 실행이 나머지까지 끝난 뒤에는 기록과 폴더가 함께 없어진다.
+    restEnded = true;
+    acceptLeftRun(left, { home, restEnded: () => restEnded });
+    await recheck();
+    expect(await list(directory)).toEqual([]);
+    expect(entryState(folder.path)).toBe("absent");
   });
 
   it("is not told of when nothing is known to be this product's", async () => {
@@ -1029,7 +1063,7 @@ describe("what recovery could not settle", () => {
       if (startedHere)
         acceptLeftRun(
           await leftRun(run, fails.failure),
-          path.join(root, "providers/claude")
+          recorded(path.join(root, "providers/claude"))
         );
       else await recover(root);
       const told = programsNotice(process.pid)!;
@@ -1200,42 +1234,37 @@ it("lists the supervisor numbers of the process records of every connection", as
   await write(path.join(recordsOf("codex"), "one.json.tmp"), "{}");
 
   expect(
-    (
-      await folders.step("RECOVERY_LIST", async () => processRecordPids(root))
-    ).toSorted((a, b) => a - b)
-  ).toEqual([123, 456]);
+    await folders.step("RECOVERY_LIST", async () => runsLeft(root))
+  ).toEqual({ state: "left", pids: [123, 456], folders: 0 });
 });
 
-it("throws instead of leaving out a process record that cannot be read", async () => {
+it("does not call the runs clear while a process record cannot be read", async () => {
   const { root, directory } = await records();
   await write(path.join(directory, "one.json"), "{");
-  const failed = await folders.rejection(
-    folders.acquire(
-      async () => processRecordPids(root),
-      "ends by itself",
-      "listing the process records"
-    ),
-    "RECOVERY_LIST"
-  );
-  expect(failed).toMatchObject({ code: "RECORD_UNREADABLE" });
+  expect(
+    await folders.step("RECOVERY_LIST", async () => runsLeft(root))
+  ).toMatchObject({
+    state: "unconfirmed",
+    cause: { code: "RECORD_UNREADABLE" },
+  });
 });
 
-it("lists no records when the data folder has no provider folder", async () => {
+it("calls the runs clear when the data folder has no provider folder", async () => {
   const root = await folders.within(
     folders.make("babojubot-records-"),
     "RECOVERY_FOLDER"
   );
 
   expect(
-    await folders.step("RECOVERY_LIST", async () => processRecordPids(root))
-  ).toEqual([]);
+    await folders.step("RECOVERY_LIST", async () => runsLeft(root))
+  ).toEqual({ state: "clear" });
 });
 
 it.each([
   ["the provider folder", ["providers"]],
   ["a connection's record folder", ["providers", "codex", "processes"]],
 ])(
-  "throws instead of listing no records when %s cannot be listed",
+  "does not call the runs clear when %s cannot be listed",
   async (_what, place) => {
     const root = await folders.within(
       folders.make("babojubot-records-"),
@@ -1245,17 +1274,11 @@ it.each([
     // 목록을 읽을 수 없는 자리: 폴더 자리에 파일이 있다(ENOTDIR). 없음과 다른 오류다.
     await write(path.join(root, ...place), "");
 
-    const failed = await folders.rejection(
-      folders.acquire(
-        async () => processRecordPids(root),
-        "ends by itself",
-        "listing the process records"
-      ),
-      "RECOVERY_LIST"
-    );
-    expect({
-      code: (failed as NodeJS.ErrnoException).code,
-      path: (failed as NodeJS.ErrnoException).path,
-    }).toEqual({ code: "ENOTDIR", path: path.join(root, ...place) });
+    expect(
+      await folders.step("RECOVERY_LIST", async () => runsLeft(root))
+    ).toMatchObject({
+      state: "unconfirmed",
+      cause: { code: "ENOTDIR", path: path.join(root, ...place) },
+    });
   }
 );

@@ -15,9 +15,10 @@ import {
   testedRoundsOn,
 } from "@babojubot/process/test-support";
 import { expect, it } from "vitest";
+import { ownerDir, prepareClusterEnd } from "./cluster-end.ts";
 import { EmbeddedPostgresFailure } from "./embedded.ts";
 import {
-  PostgresStillRuns,
+  ClusterEndUnconfirmed,
   acquireClusterFolder,
   acquireEmbeddedCluster,
   acquireEmbeddedDatabase,
@@ -100,7 +101,10 @@ it("keeps the folder and reports a refused start while Postgres still runs in it
         after: "start",
       },
       cause: failureOf(AggregateError, {
-        errors: [sameAs(refused), failureOf(PostgresStillRuns, { dataDir })],
+        errors: [
+          sameAs(refused),
+          failureOf(ClusterEndUnconfirmed, { dataDir, why: "held" }),
+        ],
       }),
     })
   );
@@ -140,7 +144,10 @@ it("keeps the folder and reports a refused database open while Postgres still ru
         after: "start",
       },
       cause: failureOf(AggregateError, {
-        errors: [sameAs(refused), failureOf(PostgresStillRuns, { dataDir })],
+        errors: [
+          sameAs(refused),
+          failureOf(ClusterEndUnconfirmed, { dataDir, why: "held" }),
+        ],
       }),
     })
   );
@@ -157,8 +164,12 @@ it("removes the folder of a refused start after confirming no Postgres runs in i
     "EMBEDDED_ACQUIRE_FOLDER"
   );
   // PG_VERSION이 있어 initdb를 건너뛰지만 cluster가 아니므로 Postgres가 준비 전에 끝난다.
-  await test.step("EMBEDDED_ACQUIRE_VERSION", () =>
-    fsp.writeFile(path.join(dataDir, "PG_VERSION"), "0\n"));
+  // 끝을 볼 통로는 cluster를 만들기 전에만 생기므로 만든 것처럼 먼저 둔다.
+  await test.step("EMBEDDED_ACQUIRE_VERSION", async () => {
+    await fsp.mkdir(ownerDir(dataDir));
+    await prepareClusterEnd(dataDir);
+    await fsp.writeFile(path.join(dataDir, "PG_VERSION"), "0\n");
+  });
   const refusal = await outer.wait(
     outer.observe(
       acquireEmbeddedCluster(

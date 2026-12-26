@@ -1,7 +1,7 @@
 import { claudeSessionCost, claudeSessionFacts } from "./claude-transcript.ts";
 import type { ClaudeSessionCost } from "./claude-transcript.ts";
 import { claudeModelsFor } from "./claude-models.ts";
-import { mkdir, readFile, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type {
@@ -365,9 +365,12 @@ async function executeClaude(
     if (refusal !== undefined) return { ...failed(), error: refusal };
   }
   const attempt = attemptFolder(
-    placement.container
-      ? await mkdtemp(path.join(os.tmpdir(), "babojubot-attempt-"))
-      : await mkdtemp(path.join(home, "attempt-")),
+    {
+      home: folders.connection,
+      ...(placement.container
+        ? { parent: os.tmpdir(), name: "babojubot-attempt", container: true }
+        : { parent: home, name: "attempt", container: false }),
+    },
     { kind: "attempt folder", connection: connection.id, runId: request.runId }
   );
   const temp = attempt.path;
@@ -482,7 +485,7 @@ async function executeClaude(
       : await withLogin(folders.connection, env);
     const process = attempt.usedBy(() =>
       startProcess({
-        stateDir: folders.connection,
+        record: { home: folders.connection, folders: [attempt.recorded] },
         command,
         args,
         cwd: request.cwd,

@@ -104,7 +104,7 @@ it("admits one pending temporary cluster start with its folder and refuses a sec
   );
 });
 
-// 거절을 기다린 시작은 정리가 다시 알리지 않는다. 정리는 놓기를 모두 한 뒤 그 폴더에 Postgres가 돌지 않음을 판정하고서야 폴더를 지운다.
+// 거절을 기다린 시작은 정리가 다시 알리지 않는다. 정리는 놓기를 모두 한 뒤 그 폴더를 쓰던 Postgres가 모두 끝났음을 판정하고서야 폴더를 지운다.
 it("receives a refused start and removes its folder only after judging no Postgres runs in it", async () => {
   const rounds = testedRoundsOn(owner, manualClock(), "process");
   const test = rounds.owner;

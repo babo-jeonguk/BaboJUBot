@@ -11,6 +11,7 @@ import {
   type RecordedSupervisor,
   type TreeLaunch,
 } from "./supervised.ts";
+import { collectOutput } from "./collect-output.ts";
 import { ForeignMarker } from "./lease.ts";
 import { realClock, type Clock } from "./clock.ts";
 import { TimeoutFailure, withinOn } from "./within.ts";
@@ -25,7 +26,9 @@ export { prepareSupervisor } from "./supervisor.ts";
 export type {
   LaunchedTree,
   TreeExit,
+  TreeIdentity,
   TreeLaunch,
+  TreeRecord,
   TreeStart,
   TreeStdio,
 } from "./supervised.ts";
@@ -244,33 +247,11 @@ async function collectRun(options: TreeRunOptions): Promise<TreeOutcome> {
     // 결과는 아래에서 같은 stop()을 기다려 받는다.
     void settled(tree.stop());
   };
-  const collect = (stream: Readable) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    let excess = false;
-    stream.on("data", (chunk: Buffer) => {
-      const room = options.maxOutputBytes - size;
-      if (chunk.length > room) {
-        if (room > 0) chunks.push(chunk.subarray(0, room));
-        size = options.maxOutputBytes;
-        excess = true;
-        if (options.overflow === "stop") stopFor("output");
-        return;
-      }
-      chunks.push(chunk);
-      size += chunk.length;
-    });
-    const closed = new Promise<void>((resolve) =>
-      stream.once("close", resolve)
-    );
-    return {
-      closed,
-      bytes: () => Buffer.concat(chunks),
-      excess: () => excess,
-    };
+  const onExcess = () => {
+    if (options.overflow === "stop") stopFor("output");
   };
-  const stdout = collect(tree.stdout!);
-  const stderr = collect(tree.stderr!);
+  const stdout = collectOutput(tree.stdout!, options.maxOutputBytes, onExcess);
+  const stderr = collectOutput(tree.stderr!, options.maxOutputBytes, onExcess);
   const timer = clock.setTimeout(() => stopFor("limit"), options.limitMs);
   const abort = () => stopFor("aborted");
   options.signal?.addEventListener("abort", abort, { once: true });

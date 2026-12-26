@@ -535,7 +535,8 @@ const numberSignals = {
   "process.kill through a computed name": `export function stop(pid) {\n  process["kill"](pid, "SIGKILL");\n}\n`,
   "taskkill by execFileSync": `import { execFileSync } from "node:child_process";\nexecFileSync("taskkill", ["/F", "/PID", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
   "kill by spawnSync": `import { spawnSync } from "node:child_process";\nspawnSync("kill", ["-9", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
-  "pkill by runCommand": `import { runCommand } from "@babojubot/process";\nawait runCommand("pkill", ["-f", "x"], { limitMs: 1000, maxOutputBytes: 10 });\n`,
+  "pkill by runCommand": `import { runCommand } from "@babojubot/process";\nawait runCommand("pkill", ["-f", "x"], { limitMs: 1000 });\n`,
+  "pkill by readCommand": `import { readCommand } from "@babojubot/process";\nawait readCommand("pkill", ["-f", "x"], { limitMs: 1000, maxOutputBytes: 10 });\n`,
   "kill in a command line": `import { execSync } from "node:child_process";\nexecSync("kill -9 42", { timeout: 1000, killSignal: "SIGKILL" });\n`,
   "kill through runForAnswer": `import { runForAnswer } from "@babojubot/process";\nawait runForAnswer({ command: ["kill", "-9", "42"], args: [], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" }, () => {});\n`,
   "kill through runTree": `import { runTree } from "@babojubot/process";\nawait runTree({ command: ["kill", "-9", "42"], args: [], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" });\n`,
@@ -544,7 +545,7 @@ const numberSignals = {
   "kill by an absolute path": `import { execFileSync } from "node:child_process";\nexecFileSync("/bin/kill", ["-9", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
   "taskkill.exe by a Windows path": `import { execFileSync } from "node:child_process";\nexecFileSync("C:\\\\Windows\\\\System32\\\\taskkill.exe", ["/F", "/PID", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
   "an absolute kill in a command line": `import { execSync } from "node:child_process";\nexecSync("/usr/bin/pkill -f x", { timeout: 1000, killSignal: "SIGKILL" });\n`,
-  "pkill through a renamed runCommand": `import { runCommand as run } from "@babojubot/process";\nawait run("pkill", ["-f", "x"], { limitMs: 1000, maxOutputBytes: 10 });\n`,
+  "pkill through a renamed runCommand": `import { runCommand as run } from "@babojubot/process";\nawait run("pkill", ["-f", "x"], { limitMs: 1000 });\n`,
   "process.kill through an alias": `const proc = process;\nexport function stop(pid) {\n  proc.kill(pid, "SIGTERM");\n}\n`,
 };
 const keptNumberCalls = [
@@ -633,7 +634,7 @@ test("signalling a process by its number is left to the supervisor", async () =>
   for (const place of [
     "apps/server/src/app.ts",
     "packages/runtime/src/providers/recovery.ts",
-    "packages/process/src/identity.ts",
+    "packages/process/src/lease.ts",
   ]) {
     for (const [shape, code] of Object.entries(numberSignals))
       assert.deepEqual(
@@ -686,7 +687,7 @@ const softCommandReports = {
 const boundedCommands = [
   `import { spawn } from "node:child_process";\nimport { boundChild } from "./bounded-command.ts";\nawait boundChild(spawn("csc", [], { stdio: "ignore" }), { limitMs: 1000 });\n`,
   `import { execFileSync } from "node:child_process";\nexecFileSync("ps", [], { timeout: 1000, killSignal: "SIGKILL" });\n`,
-  `import { runCommand } from "./bounded-command.ts";\nawait runCommand("ps", [], { limitMs: 1000, maxOutputBytes: 1024 });\n`,
+  `import { runCommand } from "./bounded-command.ts";\nawait runCommand("ps", [], { limitMs: 1000 });\n`,
   `import { execFile } from "node:child_process";\nvoid execFile;\nexport function run(execFile) {\n  execFile("ps", [], () => {});\n}\n`,
 ];
 
@@ -795,7 +796,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "apps/server/src/app.ts",
-      `import { createRequire } from "node:module";\nconst load = createRequire(import.meta.url);\nconst { identity } = load("@babojubot/process/recovery");\nvoid identity;\n`,
+      `import { createRequire } from "node:module";\nconst load = createRequire(import.meta.url);\nconst { supervisorBoot } = load("@babojubot/process/recovery");\nvoid supervisorBoot;\n`,
       "outside",
     ],
     [
@@ -805,7 +806,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "apps/server/src/app.ts",
-      `import { createRequire as make } from "node:module";\nconst load = make(import.meta.url);\nconst { identity } = load("@babojubot/process/recovery");\nvoid identity;\n`,
+      `import { createRequire as make } from "node:module";\nconst load = make(import.meta.url);\nconst { supervisorBoot } = load("@babojubot/process/recovery");\nvoid supervisorBoot;\n`,
       "outside",
     ],
     [
@@ -825,12 +826,12 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/process/src/clock.ts",
-      `import { identity } from "@babojubot/process/recovery";\nvoid identity;\n`,
+      `import { supervisorBoot } from "@babojubot/process/recovery";\nvoid supervisorBoot;\n`,
       "outside",
     ],
     [
       "packages/process/src/clock.ts",
-      `import { identity } from "./recovery.ts";\nvoid identity;\n`,
+      `import { supervisorBoot } from "./recovery.ts";\nvoid supervisorBoot;\n`,
       "outside",
     ],
     [
@@ -860,7 +861,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/runtime/src/providers/claude.ts",
-      `import { identity } from "../../../process/src/recovery.ts";\nvoid identity;\n`,
+      `import { supervisorBoot } from "../../../process/src/recovery.ts";\nvoid supervisorBoot;\n`,
       "outside",
     ],
     [
@@ -945,7 +946,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/runtime/src/providers/recovery.ts",
-      `import { processStartTicks, identity } from "@babojubot/process/recovery";\nvoid [processStartTicks, identity];\n`,
+      `import { processStartTicks, supervisorBoot } from "@babojubot/process/recovery";\nvoid [processStartTicks, supervisorBoot];\n`,
     ],
     [
       "packages/process/src/index.ts",
@@ -953,7 +954,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/process/src/clock.ts",
-      `import { processStartTicks } from "./lease.ts";\nimport { identity } from "./identity.ts";\nvoid [processStartTicks, identity];\n`,
+      `import { processStartTicks } from "./lease.ts";\nimport { statFields } from "./proc-stat.ts";\nvoid [processStartTicks, statFields];\n`,
     ],
     [
       "packages/process/src/clock.ts",
@@ -1021,7 +1022,7 @@ test("other workspace packages are imported only through their exported entries"
     ],
     [
       "packages/db/src/client.ts",
-      `import { recordProcess } from "../../runtime/src/providers/recovery.ts";\nvoid recordProcess;\n`,
+      `import { runRecord } from "../../runtime/src/providers/recovery.ts";\nvoid runRecord;\n`,
       "relative",
     ],
     [
@@ -1081,7 +1082,7 @@ test("other workspace packages are imported only through their exported entries"
     ],
     [
       "packages/process/src/lease.ts",
-      `import { identity } from "@babojubot/process/src/identity.ts";\nvoid identity;\n`,
+      `import { statFields } from "@babojubot/process/src/proc-stat.ts";\nvoid statFields;\n`,
       "unexported",
     ],
   ];

@@ -13,7 +13,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
-import { runCommand } from "./bounded-command.ts";
+import { readCommand, runCommand } from "./bounded-command.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { listenAttempt } from "./listen-attempt.ts";
 import { OutputLines, lineMatching } from "./ready-line-support.ts";
@@ -69,7 +69,7 @@ const run = (command: string, args: string[]): Promise<Ended> =>
   owner.step(
     "NEED_BEHAVIOUR",
     (signal) =>
-      runCommand(command, args, {
+      readCommand(command, args, {
         limitMs: stageTierMs.step,
         maxOutputBytes: 4096,
         signal,
@@ -328,11 +328,7 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
       const file = path.join(await folder(), "program");
       await done(() => writeFile(file, "#!/bin/sh\n", { mode: 0o600 }));
       return answer(
-        () =>
-          runCommand(file, [], {
-            limitMs: stageTierMs.step,
-            maxOutputBytes: 4096,
-          }),
+        () => runCommand(file, [], { limitMs: stageTierMs.step }),
         "EACCES",
         "ENOENT"
       );

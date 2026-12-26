@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { BoundedRun } from "@babojubot/process";
+import type { BoundedExit } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
@@ -13,7 +13,7 @@ declare module "@babojubot/process/test-support" {
 }
 
 /** `result`를 pg_ctl의 결과로 낸다. 무장하지 않은 호출은 실제 명령을 돌린다. */
-type RunArming = { result: BoundedRun };
+type RunArming = { result: BoundedExit };
 const runs = callArming<RunArming>();
 
 vi.mock("@babojubot/process", async (importOriginal) => {
@@ -36,12 +36,10 @@ it.each<{ case: string; signal: NodeJS.Signals | null }>([
 ])(
   "refuses to read a pg_ctl that ended by $case as an answer",
   async ({ signal }) => {
-    const result: BoundedRun = {
+    const result: BoundedExit = {
       code: null,
       signal,
       killed: false,
-      stdout: "",
-      stderr: "",
     };
     const refused = await owner.step("PG_CTL_STATUS", () =>
       runs

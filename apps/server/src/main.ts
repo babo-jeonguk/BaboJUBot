@@ -47,7 +47,10 @@ const productHome = path.resolve(
 const containerSettings: ContainerSettings = {
   docker: [env.BABOJUBOT_DOCKER_COMMAND || "docker"],
   image: env.BABOJUBOT_CONTAINER_IMAGE || "babojubot-runner",
-  relay: createRelayHub(),
+  // 연결이 없는 격리 안전 확인의 폴더도 다음 시작이 거두게 제품 폴더에 적는다.
+  relay: createRelayHub({
+    recordHome: path.join(productHome, "providers", "isolation-probe"),
+  }),
   destinations: z
     .array(destinationSchema)
     .parse(JSON.parse(env.BABOJUBOT_MODEL_DESTINATIONS || "[]")),

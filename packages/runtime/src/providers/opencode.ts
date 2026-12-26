@@ -1,6 +1,6 @@
 import { lstatSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, lstat, open, rm, writeFile } from "node:fs/promises";
+import { mkdir, lstat, open, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +21,6 @@ import {
   orIfMissing,
   orIfProbeFailed,
   orIfUnreadable,
-  settled,
   subtractUsage,
   usageAmount,
 } from "@babojubot/contracts";
@@ -76,6 +75,8 @@ import { providerDestinations } from "./destinations.ts";
 import { connectionFolders } from "./folders.ts";
 import { record } from "./record.ts";
 import { attemptFolder } from "./attempt-folder.ts";
+import { AskAgain, EventFeed, EventStreamEnded } from "./opencode-events.ts";
+import { makeFolder } from "./owned-folder.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 const failure = (): RunResult => ({
   stopReason: "failed",
@@ -227,34 +228,6 @@ class ServerStartFailed extends Error {
     this.code = `server_start_${kind}`;
   }
 }
-class EventStreamEnded extends Error {
-  override readonly name = "EventStreamEnded";
-  readonly code = "event_stream_ended";
-  constructor(cause?: unknown) {
-    super(
-      "The OpenCode event stream ended before the run ended",
-      cause === undefined ? undefined : { cause }
-    );
-  }
-}
-/** 읽다가 끊기면 끝난 흐름과 같은 원인(`EventStreamEnded`)으로 실패한다. */
-async function* chunksOf(body: ReadableStream<Uint8Array>) {
-  const iterator = body[Symbol.asyncIterator]();
-  try {
-    for (;;) {
-      let next: IteratorResult<Uint8Array>;
-      try {
-        next = await iterator.next();
-      } catch (cause) {
-        throw new EventStreamEnded(cause);
-      }
-      if (next.done) return;
-      yield next.value;
-    }
-  } finally {
-    await iterator.return?.();
-  }
-}
 /** 취소와 인증 중계 실패는 부르는 쪽이 먼저 가린다. */
 function failureFor(error: unknown): RunResult {
   if (error instanceof CatalogNotSettled)
@@ -355,8 +328,8 @@ export const interruptRequestMs = 1500;
 export const openCodeRunEndMs = interruptRequestMs + runEndMs;
 /** 서버가 답하기 전에 이미 5초 기다리므로, 곧바로 답한 경우에도 연달아 묻지 않게만 한다. */
 export const activationPauseMs = 1_000;
-/** v2.4는 목록을 기다리지 않고 바로 답하므로 짧게 둔다(v2.4.2 실제 CLI에서 목록이 차기까지 0.97–1.95초). */
-export const catalogPauseMs = 250;
+/** 목록이 바뀌었다는 알림이 오지 않아도 활성화 시한보다 이만큼 앞서 한 번 더 묻는다. */
+export const lastAskLeadMs = 5_000;
 function pauseOn(clock: Clock, ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
     if (signal.aborted) return reject(signal.reason as Error);
@@ -375,8 +348,6 @@ function pauseOn(clock: Clock, ms: number, signal: AbortSignal) {
 export const requestTimeoutMs = 60_000;
 export const steerTimeoutMs = 10_000;
 export const openCodeSteerMs = reportAfter(steerTimeoutMs);
-/** 이보다 큰 이벤트는 메모리를 지키려고 버린다. */
-const maxEventLength = 64 * 1024 * 1024;
 export const opencodeRelayProfile: RelayProfile = {
   upstream: "https://opencode.ai/inference",
   routes: [
@@ -551,6 +522,7 @@ async function writeAll(file: FileHandle, buffer: Buffer): Promise<void> {
  * 둘 중 하나라도 다르거나 그 사이 이름이 다른 파일로 바뀌었으면 확인하지 못한 것이다(fail closed).
  */
 async function openCodeLoginResidue(
+  home: string,
   organization: string
 ): Promise<ResidueCheck> {
   return orIfProbeFailed(
@@ -570,14 +542,18 @@ async function openCodeLoginResidue(
             )
           )
             return { state: "left" };
-          const copyFolder = await mkdtemp(
-            path.join(os.tmpdir(), "babojubot-opencode-residue-")
-          );
+          // 사본에는 로그인 정보가 들 수 있다.
+          const copyFolder = makeFolder({
+            home,
+            parent: os.tmpdir(),
+            name: "babojubot-opencode-residue",
+            container: false,
+          });
           let db: DatabaseSync | undefined;
           let main: OpenedRegularFile | undefined;
           let wal: OpenedRegularFile | undefined;
           try {
-            const copy = path.join(copyFolder, "opencode.db");
+            const copy = path.join(copyFolder.path, "opencode.db");
             const openedMain = await openRegularFile(folder.at("opencode.db"));
             if (openedMain === "missing") return { state: "none" };
             if (openedMain === "changed") {
@@ -680,18 +656,18 @@ async function openCodeLoginResidue(
                     "warn",
                     "opencode.store-copy-close-failed",
                     "the copied OpenCode store could not be closed; its folder is kept",
-                    { fields: { folder: copyFolder }, cause: error }
+                    { fields: { folder: copyFolder.path }, cause: error }
                   )
               );
-              if (!closed) return;
+              if (!closed) return copyFolder.abandon();
               await continueAfterFailure(
-                () => rm(copyFolder, { recursive: true, force: true }),
+                () => copyFolder.remove(),
                 (error) =>
                   diagnostic(
                     "warn",
                     "opencode.store-copy-kept",
                     "the copied OpenCode store folder could not be removed",
-                    { fields: { folder: copyFolder }, cause: error }
+                    { fields: { folder: copyFolder.path }, cause: error }
                   )
               );
             };
@@ -857,7 +833,12 @@ export function createOpenCodeProvider(options: {
     users?: CallUsers
   ) {
     const attempt = attemptFolder(
-        await mkdtemp(path.join(productHome, "attempt-")),
+        {
+          home,
+          parent: productHome,
+          name: "attempt",
+          container: container !== undefined,
+        },
         { kind: "attempt folder", connection: connectionId, runId }
       ),
       directory = attempt.path,
@@ -867,6 +848,7 @@ export function createOpenCodeProvider(options: {
     let timer: unknown;
     let listening = false;
     let cleaned = false;
+    let feed: EventFeed | undefined;
     const abort = () => {
       if (interrupt) interrupt();
       else lifetime.abort();
@@ -878,8 +860,11 @@ export function createOpenCodeProvider(options: {
       if (timer) clock.clearTimeout(timer);
       lifetime.abort();
       // 맡긴 서버를 끝내고 그 끝을 확인한 뒤에만 폴더를 지운다(`attemptFolder`의 `remove`).
-      await attempt.remove();
-      if (listening) signal.removeEventListener("abort", abort);
+      try {
+        await attempt.remove();
+      } finally {
+        if (listening) signal.removeEventListener("abort", abort);
+      }
     };
     const close = cleanup;
     try {
@@ -899,7 +884,7 @@ export function createOpenCodeProvider(options: {
       });
       const started = attempt.usedBy(() =>
         startProcess({
-          stateDir: home,
+          record: { home, folders: [attempt.recorded] },
           command,
           args: container
             ? ["serve", "--stdio", "--hostname", "0.0.0.0", "--port", "4096"]
@@ -912,6 +897,8 @@ export function createOpenCodeProvider(options: {
             OPENCODE_SERVER_PASSWORD: password,
           },
           ...(container ? { container } : {}),
+          // 이벤트의 처리도 실행이 받은 것이라, 끝나기 전에는 서버를 다 쓴 것이 아니다.
+          alsoHandling: () => feed,
           onFrame: async (raw) => {
             const url = record(raw).url;
             if (typeof url === "string") {
@@ -976,7 +963,16 @@ export function createOpenCodeProvider(options: {
         () => activation.abort(),
         pluginActivationMs
       );
-      const clearDeadline = () => clock.clearTimeout(deadline);
+      const askAgain = new AskAgain();
+      const lastAsk = clock.setTimeout(
+        () => askAgain.now(),
+        pluginActivationMs - lastAskLeadMs
+      );
+      const clearLastAsk = () => clock.clearTimeout(lastAsk);
+      const clearDeadline = () => {
+        clearLastAsk();
+        clock.clearTimeout(deadline);
+      };
       if (lifetime.signal.aborted) clearDeadline();
       else
         lifetime.signal.addEventListener("abort", clearDeadline, {
@@ -1010,10 +1006,10 @@ export function createOpenCodeProvider(options: {
         method?: string;
         body?: unknown;
         timeout?: number;
-        /** 모델 목록 기다림이 다시 묻기를 활성화 시한에 묶는다. */
+        /** 모델 목록 기다림이 다시 묻기를 활성화 시한과 이벤트 흐름에 묶는다. */
         signal?: AbortSignal;
       };
-      /** 요청부터 `take`가 답 본문을 다 받을 때까지가 한 시도이고, 그 시도의 시한은 시도가 끝나면 푼다. `timeout`이 0이면 상한이 없다(이벤트 흐름만). */
+      /** 요청부터 `take`가 답 본문을 다 받을 때까지가 한 시도이고, 그 시도의 시한은 시도가 끝나면 푼다. */
       const exchange = async <T>(
         route: string,
         {
@@ -1039,12 +1035,12 @@ export function createOpenCodeProvider(options: {
           try {
             if (waiting) await pauseOn(clock, activationPauseMs, signal);
             // 요청 상한은 쉼 뒤에 건다(쉼은 활성화 시한에만 묶인다).
-            limit = timeout === 0 ? undefined : limitOf(route, timeout);
+            limit = limitOf(route, timeout);
             const response = await fetch(base + route, {
               method,
               headers,
               body: body === undefined ? undefined : JSON.stringify(body),
-              signal: limit ? AbortSignal.any([signal, limit.signal]) : signal,
+              signal: AbortSignal.any([signal, limit.signal]),
             }).catch((error: unknown) => {
               throw lostConnectionOr(error, route);
             });
@@ -1092,30 +1088,35 @@ export function createOpenCodeProvider(options: {
             throw new UnreadableAnswer(`${options.method ?? "GET"} ${route}`);
           return value;
         });
-      /** 본문은 서버의 끝(lifetime)에 묶이고, 실행이 끝나면 `closeServiceThenDrainEvents`가 서버를 닫아 흐름이 끝난다. */
-      const events = (route: string) =>
-        exchange(route, { timeout: 0 }, async (response) => response);
+      /** 머리를 받을 때까지만 요청 상한에 묶인다. 흐름은 서버의 끝(lifetime)에 묶여 `close`가 서버를 닫으면 끝난다. */
+      const openFeed = () =>
+        exchange("/api/event", {}, async ({ body }) => {
+          if (!body) throw new UnreadableAnswer("the event stream");
+          return new EventFeed(body, askAgain);
+        });
       /**
-       * 첫 확인은 요청 상한에만 묶여, 앞 단계가 길어 활성화 시한이 이미 지났어도 한 번은 본다.
+       * 물은 답이 비었으면 목록이 바뀌었다는 알림을 기다려 다시 묻는다. 첫 확인은 요청 상한과 이벤트 흐름에만 묶여, 앞 단계가 길어 활성화 시한이 이미 지났어도 한 번은 본다.
        * 답의 모양이 맞지 않으면(`read`가 던짐) 다시 묻지 않는다.
        */
       const askUntil = async <T>(
+        events: EventFeed,
         route: string,
         read: (answer: Record<string, unknown>) => T | undefined,
         reason: () => Error
       ): Promise<T> => {
         for (let first = true; ; first = false) {
           const step = new AbortController();
-          const release = first ? () => {} : untilActivationEnds(step, reason);
+          let release = first ? () => {} : untilActivationEnds(step, reason);
           try {
-            if (!first)
-              await pauseOn(
-                clock,
-                catalogPauseMs,
-                AbortSignal.any([lifetime.signal, step.signal])
-              );
-            const value = read(await json(route, { signal: step.signal }));
+            const seen = askAgain.count;
+            const signal = AbortSignal.any([step.signal, events.failed]);
+            const value = read(await json(route, { signal }));
             if (value !== undefined) return value;
+            if (first) release = untilActivationEnds(step, reason);
+            await askAgain.after(
+              seen,
+              AbortSignal.any([lifetime.signal, signal])
+            );
           } finally {
             release();
           }
@@ -1126,16 +1127,19 @@ export function createOpenCodeProvider(options: {
        * 이 서버의 plugin 목록은 늘 채워진다: 내장 plugin이 들고, 이 연결은 서버마다 조직 도구 plugin을 써 넣는다.
        */
       const settledModels = async <T>(
+        events: EventFeed,
         pick: (models: ListedModel[]) => T | undefined,
         model = ""
       ): Promise<T> => {
         await askUntil(
+          events,
           "/api/plugin",
           (answer) => (pluginsIn(answer).length ? true : undefined),
           () => new CatalogNotSettled("plugins")
         );
         let last: ListedModel[] = [];
         return await askUntil(
+          events,
           "/api/model",
           (answer) => {
             last = modelsIn(answer);
@@ -1147,9 +1151,16 @@ export function createOpenCodeProvider(options: {
               : new CatalogNotSettled("models")
         );
       };
+      const withFeed = async <T>(use: (events: EventFeed) => Promise<T>) => {
+        const events = (feed ??= await openFeed());
+        try {
+          return await use(events);
+        } finally {
+          clearLastAsk();
+        }
+      };
       return {
         request,
-        events,
         close,
         setInterrupt: (callback: () => void) => {
           interrupt = callback;
@@ -1157,16 +1168,22 @@ export function createOpenCodeProvider(options: {
         closed: started.done,
         lifetime,
         json,
+        /** 고른 모델과, 실행이 따를 이벤트 흐름. */
         choose: (model: string | null) =>
-          settledModels(
-            model
-              ? (models) =>
-                  models.find((m) => `${m.providerID}/${m.id}` === model)
-              : (models) => models.find(isFree) ?? models[0],
-            model ?? ""
-          ),
+          withFeed(async (events) => ({
+            events,
+            selected: await settledModels(
+              events,
+              model
+                ? (models) =>
+                    models.find((m) => `${m.providerID}/${m.id}` === model)
+                : (models) => models.find(isFree) ?? models[0],
+              model ?? ""
+            ),
+          })),
         /** 빈 목록도 확인된 답이다(모델이 없는 설치가 시한까지 기다리지 않는다). */
-        list: () => settledModels((models) => models),
+        list: () =>
+          withFeed((events) => settledModels(events, (models) => models)),
       };
     } catch (error) {
       try {
@@ -1296,15 +1313,9 @@ export function createOpenCodeProvider(options: {
     users: CallUsers
   ): Promise<RunResult> {
     let service: Awaited<ReturnType<typeof server>> | undefined,
-      grant: RelayGrant | undefined,
-      events: Promise<void> | undefined;
+      grant: RelayGrant | undefined;
     const organizationId = input.identity.organizationId;
     let counted = false;
-    /** 이벤트 흐름은 서비스가 닫혀야 끝나므로 닫기가 실패하면 기다리지 않는다. */
-    const closeServiceThenDrainEvents = async () => {
-      await service?.close();
-      if (events) await settled(events);
-    };
     try {
       const organization = folders.organization(input.identity.organizationId);
       const placement = placeAttempt(options.container, organization, input);
@@ -1328,7 +1339,7 @@ export function createOpenCodeProvider(options: {
       }
       if (placement.container) {
         const refusal = residueRefusalFor(
-          await openCodeLoginResidue(organization)
+          await openCodeLoginResidue(home, organization)
         );
         if (refusal !== undefined) return { ...failure(), error: refusal };
       }
@@ -1464,7 +1475,7 @@ export function createOpenCodeProvider(options: {
       }
       // 서버가 이 호출의 마지막 실행 시도다. 아래에서는 더 띄우지 않는다.
       users.close();
-      const selected = await api.choose(input.model);
+      const { selected, events: feed } = await api.choose(input.model);
       let session: ListedSession | undefined;
       if (typeof input.previousSession?.id === "string") {
         try {
@@ -1533,57 +1544,32 @@ export function createOpenCodeProvider(options: {
       const ended = new Promise<void>((resolve) => {
         end = resolve;
       });
-      const stream = await api.events("/api/event");
-      if (!stream.body) throw new UnreadableAnswer("the event stream");
-      events = (async () => {
-        const decoder = new TextDecoder();
-        let buffer = "";
-        for await (const chunk of chunksOf(stream.body!)) {
-          buffer += decoder.decode(chunk, { stream: true });
-          if (buffer.length > maxEventLength) buffer = "";
-          let boundary: RegExpExecArray | null;
-          while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
-            const block = buffer.slice(0, boundary.index);
-            buffer = buffer.slice(boundary.index + boundary[0].length);
-            const data = block
-              .split(/\r?\n/)
-              .filter((line) => line.startsWith("data:"))
-              .map((line) => line.slice(5).trimStart())
-              .join("\n");
-            if (!data) continue;
-            const event = orIfUnreadable(
-              () => record(JSON.parse(data)),
-              undefined
-            );
-            if (!event) continue;
-            const payload = record(event.data);
-            if (payload.sessionID !== id) continue;
-            if (event.type === "session.execution.started") {
-              began = true;
-              await runControl.emit({
-                type: "progress",
-                text: "프로바이더가 작업을 시작했습니다.",
-              });
-            }
-            if (
-              began &&
-              [
-                "session.execution.succeeded",
-                "session.execution.failed",
-                "session.execution.interrupted",
-              ].includes(String(event.type))
-            ) {
-              finished = true;
-              success = event.type === "session.execution.succeeded";
-              if (event.type === "session.execution.failed")
-                failedError = payload.error;
-              end();
-              return;
-            }
-          }
+      const events = feed.follow(async (event) => {
+        const payload = record(event.data);
+        if (payload.sessionID !== id) return "more";
+        if (event.type === "session.execution.started") {
+          began = true;
+          await runControl.emit({
+            type: "progress",
+            text: "프로바이더가 작업을 시작했습니다.",
+          });
         }
-        throw new EventStreamEnded();
-      })();
+        if (
+          !began ||
+          ![
+            "session.execution.succeeded",
+            "session.execution.failed",
+            "session.execution.interrupted",
+          ].includes(String(event.type))
+        )
+          return "more";
+        finished = true;
+        success = event.type === "session.execution.succeeded";
+        if (event.type === "session.execution.failed")
+          failedError = payload.error;
+        end();
+        return "done";
+      });
       // Attach a handler immediately: a disconnected stream is a failed attempt, never a false success.
       void events.catch((error: unknown) => {
         if (!runControl.signal.aborted)
@@ -1680,7 +1666,7 @@ export function createOpenCodeProvider(options: {
       grant?.revoke();
       active.delete(input.identity.runId);
       try {
-        await closeServiceThenDrainEvents();
+        await service?.close();
       } finally {
         // 컨테이너를 지운 뒤에야 이 격리 실행을 센 것에서 뺀다.
         if (counted) {

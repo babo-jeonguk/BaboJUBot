@@ -14,7 +14,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { hasErrorCode, type ArtifactFileRead } from "@babojubot/contracts";
-import { runCommand } from "@babojubot/process";
+import { readCommand } from "@babojubot/process";
 import { insideStepMs } from "@babojubot/process/test-tiers";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import {
@@ -190,12 +190,12 @@ const run = async (
   args: string[],
   env: Record<string, string> = {}
 ): Promise<{ ok: boolean; output: string }> => {
-  let result: Awaited<ReturnType<typeof runCommand>>;
+  let result: Awaited<ReturnType<typeof readCommand>>;
   try {
     result = await folders.step(
       "WORKSPACE_CASES_COMMAND",
       (signal) =>
-        runCommand(file, args, {
+        readCommand(file, args, {
           limitMs: stageTierMs.step,
           maxOutputBytes: 64 * 1024,
           env: { ...process.env, ...env },
@@ -209,11 +209,14 @@ const run = async (
     throw error;
   }
   const output = `${result.stdout}${result.stderr}`.trim();
+  // 잘린 출력은 답이 아니다.
+  if (result.excess.stdout || result.excess.stderr)
+    return { ok: false, output: `cut off: ${output}` };
   if (result.code === 0) return { ok: true, output };
   return { ok: false, output: `${commandEnd(result)}: ${output}` };
 };
 /** 실패한 명령이 어떻게 끝났는가: 강제 종료, 신호, 종료 코드. */
-const commandEnd = (result: Awaited<ReturnType<typeof runCommand>>) =>
+const commandEnd = (result: Awaited<ReturnType<typeof readCommand>>) =>
   result.killed
     ? "killed with SIGKILL"
     : result.signal
@@ -1285,7 +1288,7 @@ class RestoreCommandFailure extends Error {
 const allow = async (target: string, folder: boolean) => {
   if (!windows) return chmod(target, folder ? 0o755 : 0o644);
   const args = [target, "/remove:d", "*S-1-1-0"];
-  const result = await runCommand("icacls", args, {
+  const result = await readCommand("icacls", args, {
     limitMs: insideStepMs,
     maxOutputBytes: 64 * 1024,
   });

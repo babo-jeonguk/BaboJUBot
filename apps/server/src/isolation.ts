@@ -2,14 +2,19 @@ import { createHash } from "node:crypto";
 import os from "node:os";
 import {
   normalizeHost,
+  orIfProbeFailed,
+  type Destination,
   type ProviderConnection,
   type ProviderReadinessCheck,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   containerToolsOrigin,
+  type ContainersCleared,
   type DockerEnvironment,
+  type RelayHooks,
 } from "@babojubot/runtime";
+import type { InFlight } from "./in-flight.ts";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 
 /** 같은 Docker를 쓰는 다른 제품 폴더의 컨테이너는 이 값이 달라 건드리지 않는다. */
@@ -313,13 +318,52 @@ export class IsolationGate {
     }
   }
 
-  /** Windows는 격리 실행이 컨테이너를 띄우지 않으므로 Docker를 부르지 않는다. */
-  async removeOrphans(): Promise<void> {
-    if (this.#windows) return;
-    await this.#docker?.removeOrphans();
+  /** Windows는 격리 실행이 컨테이너를 띄우지 않으므로 Docker를 부르지 않는다. 지우지 못해도 서버는 뜬다. */
+  async removeOrphans(): Promise<ContainersCleared> {
+    const docker = this.#docker;
+    if (!docker || this.#windows) return "unchecked";
+    return orIfProbeFailed(
+      async () => {
+        await docker.removeOrphans();
+        return "confirmed" as const;
+      },
+      "failed" as const,
+      (error) =>
+        diagnostic(
+          "warn",
+          "isolation.leftover-containers-kept",
+          "leftover containers were not removed",
+          { cause: error }
+        )
+    );
   }
 
   async close(): Promise<void> {
     this.#lifetime.abort();
   }
 }
+
+/** 중계의 정책 조회. 실패를 남기는 일까지 서버가 센 일 안에서 끝나, 서버를 닫은 뒤에는 아무것도 하지 않는다. */
+export const relayResearch =
+  (
+    inFlight: InFlight,
+    load: (
+      organizationId: string
+    ) => Promise<readonly Destination[] | undefined>
+  ): RelayHooks["research"] =>
+  ({ organizationId }) =>
+    inFlight.track(
+      () =>
+        orIfProbeFailed(
+          async () => (await load(organizationId)) ?? [],
+          "unreadable" as const,
+          (error) =>
+            diagnostic(
+              "warn",
+              "isolation.destinations-unread",
+              "the research destinations could not be read",
+              { fields: { organizationId }, cause: error }
+            )
+        ),
+      "isolation relay policy lookup"
+    );

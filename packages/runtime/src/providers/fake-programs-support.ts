@@ -121,7 +121,6 @@ export async function brokenRun(
     (stopped) =>
       runCommand(command, [...watched, ...args], {
         limitMs: stageTierMs.step,
-        maxOutputBytes: 64 * 1024,
         signal: stopped,
       }),
     { cancel: { endMs: stageTierMs.step } }

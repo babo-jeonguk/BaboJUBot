@@ -269,7 +269,7 @@ export async function runAcpSession(
     let startup: ReturnType<typeof setTimeout> | undefined;
 
     const conn = openAcpConnection({
-      stateDir: folders.connection,
+      record: { home: folders.connection, folders: [] },
       command: options.command,
       args: [...options.args],
       cwd,
@@ -479,7 +479,7 @@ export async function probeAcpModels(
     signal,
     () =>
       openAcpConnection({
-        stateDir: folders.connection,
+        record: { home: folders.connection, folders: [] },
         command: options.command,
         args: [...options.args],
         cwd,

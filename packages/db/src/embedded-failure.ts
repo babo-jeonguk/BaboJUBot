@@ -6,6 +6,8 @@ export type EmbeddedFailureCode =
   | "EMBEDDED_POSTGRES_UNKNOWN"
   | "EMBEDDED_POSTGRES_UNCONFIRMED"
   | "EMBEDDED_STOP_TIMEOUT"
+  | "EMBEDDED_END_UNCONFIRMED"
+  | "EMBEDDED_PIPE_NOT_MADE"
   | "EMBEDDED_STATUS_UNKNOWN"
   | "EMBEDDED_PG_CTL_TIMEOUT"
   | "EMBEDDED_PG_CTL_NO_EXIT"
@@ -23,6 +25,9 @@ export type EmbeddedFailureCode =
   | "EMBEDDED_INIT_END_UNCONFIRMED"
   | "EMBEDDED_INIT_TARGET_CONFLICT"
   | "EMBEDDED_INIT_PUBLISH_FAILED";
+
+/** 정지한 Postgres의 끝을 확인하지 못한 까닭: `held`는 아직 쥔 프로세스가 있고, `no-evidence`는 볼 통로가 없고, `unreadable`은 보지 못했다. */
+export type EndUnconfirmedReason = "held" | "no-evidence" | "unreadable";
 
 /** initdb를 돌린 옆 폴더의 끝: 만들지 않음, 지움, 남김(끝을 확인하지 못했거나 옮기지 못한 cluster), 지우지 못함. */
 export type InitStage =
@@ -42,6 +47,16 @@ export type EmbeddedFailureDetail =
       postgresPid: number;
     }
   | { code: "EMBEDDED_STOP_TIMEOUT"; stopSeconds: number }
+  | {
+      code: "EMBEDDED_END_UNCONFIRMED";
+      why: EndUnconfirmedReason;
+    }
+  | {
+      /** Postgres의 끝을 알릴 통로를 만들지 못했다. */
+      code: "EMBEDDED_PIPE_NOT_MADE";
+      exitCode: number | null;
+      signal: string | null;
+    }
   | {
       code: "EMBEDDED_PG_CTL_NO_EXIT";
       /** pg_ctl의 첫 인수(`start`·`status`·`stop`). */
@@ -64,8 +79,10 @@ export type EmbeddedFailureDetail =
     }
   | {
       code: "EMBEDDED_INIT_END_UNCONFIRMED";
-      /** 시한이 아닌 신호(`null`이면 끝난 모양을 모름). initdb가 띄운 postgres를 기다렸는지 몰라 옆 폴더를 남긴다. */
+      /** 시한이 아닌 신호로 끝났거나(둘 다 `null`이면 끝난 모양을 모름) 끝난 뒤에도 출력이 닫히지 않았다. initdb가 띄운 postgres가 남았는지 몰라 옆 폴더를 남긴다. */
+      exitCode: number | null;
       signal: string | null;
+      outputOpen: boolean;
       treeEnd: "unconfirmed";
       stage: "kept";
       stagePath: string;
@@ -104,6 +121,8 @@ export type EmbeddedFailureDetail =
         | "EMBEDDED_POSTGRES_UNKNOWN"
         | "EMBEDDED_POSTGRES_UNCONFIRMED"
         | "EMBEDDED_STOP_TIMEOUT"
+        | "EMBEDDED_END_UNCONFIRMED"
+        | "EMBEDDED_PIPE_NOT_MADE"
         | "EMBEDDED_PG_CTL_NO_EXIT"
         | "EMBEDDED_EXITED_BEFORE_READY"
         | "EMBEDDED_LOCAL_SQL_TIMEOUT"

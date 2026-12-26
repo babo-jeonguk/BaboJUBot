@@ -1,4 +1,5 @@
 import {
+  clusterEndMs,
   dataDirProbeMs,
   ensureDatabaseMs,
   initdbLimitMs,
@@ -31,11 +32,9 @@ export const openStepMs =
   ) +
   pgCtlStartMs +
   ensureDatabaseMs;
-// 닫을 때 영구 cluster의 정상 정지 한 번.
-export const closeStepMs = stopClusterMs({
-  seconds: stopSeconds,
-  escalate: false,
-});
+// 닫을 때 영구 cluster의 정상 정지 한 번과 그 프로세스가 모두 끝나기까지.
+export const closeStepMs =
+  stopClusterMs({ seconds: stopSeconds, escalate: false }) + clusterEndMs;
 
 // 남은 내장 Postgres를 멈추기까지의 상한. 제품이 한 번의 `pg_ctl stop`에 주는 합
 // (`-t` 시한과 pg_ctl 자체가 끝나기를 기다리는 여유)과 같다.
