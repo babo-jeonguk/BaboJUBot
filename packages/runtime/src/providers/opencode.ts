@@ -860,9 +860,11 @@ export function createOpenCodeProvider(options: {
       if (timer) clock.clearTimeout(timer);
       lifetime.abort();
       // 맡긴 서버를 끝내고 그 끝을 확인한 뒤에만 폴더를 지운다(`attemptFolder`의 `remove`).
-      await attempt.remove();
-      feed?.letGo();
-      if (listening) signal.removeEventListener("abort", abort);
+      try {
+        await attempt.remove();
+      } finally {
+        if (listening) signal.removeEventListener("abort", abort);
+      }
     };
     const close = cleanup;
     try {
@@ -896,7 +898,7 @@ export function createOpenCodeProvider(options: {
           },
           ...(container ? { container } : {}),
           // 이벤트의 처리도 실행이 받은 것이라, 끝나기 전에는 서버를 다 쓴 것이 아니다.
-          alsoHandling: () => feed?.done,
+          alsoHandling: () => feed,
           onFrame: async (raw) => {
             const url = record(raw).url;
             if (typeof url === "string") {

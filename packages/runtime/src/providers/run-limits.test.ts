@@ -10,10 +10,12 @@ import {
 import {
   failureOf,
   needs,
+  neverAborted,
   ownedSpy,
   testFolders,
 } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
+import { AskAgain, EventFeed, EventStreamEnded } from "./opencode-events.ts";
 import { containerRunUsersMs, runEndMs } from "./process.ts";
 import type { OpenRelay, RelayHub } from "./relay.ts";
 import { frameHandlingLimitMs, relayCloseLimitMs } from "./run-limits.ts";
@@ -33,6 +35,8 @@ declare module "@babojubot/process/test-support" {
     RUN_LIMITS_TIMER: Record<string, never>;
     /** 실행이 끝나기까지. */
     RUN_LIMITS_DONE: Record<string, never>;
+    /** 첫 이벤트의 처리가 시작되기까지, 또는 이벤트 흐름이 끝나기까지. */
+    RUN_LIMITS_EVENT: Record<string, never>;
     /** 중계가 닫히기까지. */
     RUN_LIMITS_RELAY: Record<string, never>;
   }
@@ -254,4 +258,62 @@ it("ends without the frame that is never handled, hands on no later one, and kee
   stuck.resolve();
   await folders.step("RUN_LIMITS_DONE", () => usersEnded(run));
   expect(handed).toEqual([1]);
+});
+
+it("hands on no event it already received once the limit for handling them passed", async () => {
+  const logged = quietErrors();
+  const clock = manualClock();
+  const home = await place();
+  // 한 조각에 함께 온 두 이벤트: 둘째는 더 읽지 않아도 넘어갈 수 있다.
+  const events = [1, 2].map((id) => `data: ${JSON.stringify({ id })}\n\n`);
+  const feed = new EventFeed(
+    new Blob([events.join("")]).stream(),
+    new AskAgain()
+  );
+  const first = folders.gate();
+  const handed: unknown[] = [];
+  const ended = folders.acquire(
+    () =>
+      feed.follow(async (event) => {
+        handed.push(event);
+        await first.wait(neverAborted);
+        return "more";
+      }),
+    "ends by itself",
+    "the event feed"
+  );
+  await folders.wait(first.arrived, "RUN_LIMITS_EVENT");
+  const run = providers.ownBrokenRun(
+    () =>
+      startProcess({
+        record: { home, folders: [] },
+        command: [process.execPath, "-e", ""],
+        args: [],
+        cwd: home,
+        env: { PATH: process.env.PATH },
+        onFrame: async () => {},
+        alsoHandling: () => feed,
+        clock,
+      }),
+    runEndMs
+  );
+  expect(
+    await folders.step("RUN_LIMITS_TIMER", () => finishings.get(run)!)
+  ).toMatchObject({ stopped: true, outputClosed: true });
+  clock.advance(frameHandlingLimitMs);
+  expect(
+    await folders.wait(
+      folders.observe(run.done, "the run did not finish"),
+      "RUN_LIMITS_DONE"
+    )
+  ).toMatchObject({ ended: false, causes: ["FRAMES_NOT_HANDLED"] });
+  first.open();
+  await folders.step("RUN_LIMITS_DONE", () => usersEnded(run));
+  expect(await folders.rejection(ended, "RUN_LIMITS_EVENT")).toBeInstanceOf(
+    EventStreamEnded
+  );
+  expect(handed).toEqual([{ id: 1 }]);
+  expect(logged()).toEqual([
+    { event: "provider.frames-unhandled", cause: "FRAMES_NOT_HANDLED" },
+  ]);
 });

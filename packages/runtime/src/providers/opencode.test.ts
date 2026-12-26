@@ -11,6 +11,7 @@ import {
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
 import {
+  entryState,
   lineMatching,
   loggedDiagnostics,
   manualClock,
@@ -26,6 +27,7 @@ import {
 } from "@babojubot/contracts";
 import {
   failureOf,
+  neverAborted,
   ownedSpy,
   testFolders,
   TestResourceFailure,
@@ -1450,7 +1452,7 @@ it("ends without the event that is never handled, and keeps the run's folder and
     input.identity
   ).wakeReasons;
   const began = folders.signal();
-  const stuck = Promise.withResolvers<void>();
+  const stuck = folders.gate();
   const controller = new AbortController();
   const running = createOpenCodeProvider({
     dataDir: root,
@@ -1462,10 +1464,9 @@ it("ends without the event that is never handled, and keeps the run's folder and
     signal: controller.signal,
     emit: async () => {
       began.fire();
-      await stuck.promise;
+      await stuck.wait(neverAborted);
     },
   });
-  folders.own(async () => stuck.resolve(), "the stuck event");
   await folders.wait(began.arrived, "OPENCODE_RUN_BEGAN", { unless: running });
   controller.abort();
   expect(await folders.within(running, "PROVIDER_EXECUTE")).toMatchObject({
@@ -1488,6 +1489,21 @@ it("ends without the event that is never handled, and keeps the run's folder and
     used.map((record) => `${record}.folder`)
   );
   expect(used).toHaveLength(1);
+  const { path: kept } = JSON.parse(
+    await folders.step("OPENCODE_FIXTURE_READ", () =>
+      readFile(
+        path.join(
+          root,
+          "providers",
+          "opencode",
+          "processes",
+          `${used[0]!}.folder`
+        ),
+        "utf8"
+      )
+    )
+  ) as { path: string };
+  expect(entryState(kept)).toBe("present");
   expect(
     loggedDiagnostics(spied.flatMap((spy) => spy.mock.calls)).map(
       ({ event, cause }) => ({ event, cause })

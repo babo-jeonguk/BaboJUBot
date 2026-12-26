@@ -242,12 +242,13 @@ async function recordsLeft(root: string, connection: string) {
   const runs = await read(".json");
   return {
     folders: recorded.map(({ written }) => written),
-    /** 실행 기록마다 그 이름과, 그 기록이 적은 폴더. */
+    /** 실행 기록마다 그 이름과, 그 기록이 적은 폴더의 경로. 폴더 기록이 없는 이름은 그대로 둔다. */
     runs: runs.map(({ name, written }) => ({
       run: name,
-      folders: recorded
-        .filter((folder) => (written.folders as string[]).includes(folder.name))
-        .map((folder) => folder.written.path),
+      folders: (written.folders as string[]).map(
+        (name) =>
+          recorded.find((folder) => folder.name === name)?.written.path ?? name
+      ),
     })),
   };
 }
@@ -586,6 +587,10 @@ describe("an attempt whose programs were not confirmed ended", () => {
         given.map(({ run, folder }) => ({ run, folders: [folder] }))
       )
     );
+    expect(given.map(({ folder }) => entryState(folder))).toEqual([
+      "present",
+      "present",
+    ]);
   });
 
   it("names the Antigravity log folder in the run's record", async () => {

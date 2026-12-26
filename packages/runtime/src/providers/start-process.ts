@@ -52,8 +52,11 @@ export function startProcess(options: {
   record?: RunPlace;
   maxLineLength?: number;
   onFrame: (frame: unknown) => Promise<void>;
-  /** 프레임 말고 이 실행에서 받은 것의 처리. 프로그램이 끝난 뒤 한 번 묻고, 그 끝을 프레임의 처리와 같은 상한 안에서 함께 기다린다. */
-  alsoHandling?: () => Promise<unknown> | undefined;
+  /**
+   * 프레임 말고 이 실행에서 받은 것의 처리. 프로그램이 끝난 뒤 한 번 묻고, `done`을 프레임의 처리와 같은 상한 안에서 함께 기다린다.
+   * 상한이 지나면 프레임과 함께 `letGo`로 끊는다: 그 뒤에는 새로 넘기지 않고, 이미 넘긴 것의 처리는 `done`이 계속 기다린다.
+   */
+  alsoHandling?: () => { done: Promise<unknown>; letGo(): void } | undefined;
   container?: ContainerLaunch;
   clock?: Clock;
 }) {
@@ -377,12 +380,14 @@ export function startProcess(options: {
           () => {
             deliverRest();
             finished = true;
+            const also = options.alsoHandling?.();
             const frames = Promise.all([
               queue,
-              settled(Promise.resolve(options.alsoHandling?.())),
+              settled(Promise.resolve(also?.done)),
             ]);
             handling = withinOn(clock, frames, frameHandlingLimitMs, () => {
               framesLeft = true;
+              also?.letGo();
               return new RuntimeFailure(
                 "FRAMES_NOT_HANDLED",
                 `the received frames were not handled within ${frameHandlingLimitMs} ms`
