@@ -12,32 +12,48 @@ import {
   type ThrownError,
 } from "./fake-record.ts";
 
-function described(error: unknown): ThrownError {
-  if (!(error instanceof Error))
-    return { name: "Error", message: String(error) };
-  const { name, message, stack, cause } = error;
-  return {
-    name,
-    message,
-    ...("code" in error && { code: String(error.code) }),
-    ...(error instanceof FakeFault && { detail: error.detail }),
-    ...(stack !== undefined && { stack }),
-    ...(cause !== undefined && { cause: described(cause) }),
-  };
+/** 적을 수 없는 오류 하나의 자리에 남기는 값. */
+const undescribed = (failure: unknown): ThrownError => ({
+  name: "Error",
+  message: "this value cannot be described",
+  ...(failure instanceof Error && {
+    cause: { name: failure.name, message: failure.message },
+  }),
+});
+
+/** 원인은 따로 읽는다: 읽을 수 없거나 이미 지나온 원인은 그 자리만 대신 적고, 그것을 품은 고장은 그대로 남긴다. */
+function described(
+  error: unknown,
+  passed: ReadonlySet<unknown> = new Set()
+): ThrownError {
+  if (passed.has(error))
+    return { name: "Error", message: "this cause leads back to itself" };
+  try {
+    if (!(error instanceof Error))
+      return { name: "Error", message: String(error) };
+    const { name, message, stack } = error;
+    return {
+      name,
+      message,
+      ...("code" in error && { code: String(error.code) }),
+      ...(error instanceof FakeFault && { detail: error.detail }),
+      ...(stack !== undefined && { stack }),
+      ...causeOf(error, new Set([...passed, error])),
+    };
+  } catch (failure) {
+    return undescribed(failure);
+  }
 }
 
-/** 읽다가 다시 던지는 오류(자기를 원인으로 가진 것, 글로 바꿀 수 없는 값)도 고장의 기록은 남긴다. */
-function readable(error: unknown): ThrownError {
+function causeOf(
+  error: Error,
+  passed: ReadonlySet<unknown>
+): Pick<ThrownError, "cause"> {
   try {
-    return described(error);
+    const { cause } = error;
+    return cause === undefined ? {} : { cause: described(cause, passed) };
   } catch (failure) {
-    return {
-      name: "Error",
-      message: "the thrown value cannot be described",
-      ...(failure instanceof Error && {
-        cause: { name: failure.name, message: failure.message },
-      }),
-    };
+    return { cause: undescribed(failure) };
   }
 }
 
@@ -57,7 +73,7 @@ process.on("exit", (exitCode) => {
     args,
     exitCode,
     ...(fault && {
-      thrown: { origin: fault.origin, error: readable(fault.error) },
+      thrown: { origin: fault.origin, error: described(fault.error) },
     }),
   };
   // 죽는 순간이라 동기로만 쓸 수 있다.
