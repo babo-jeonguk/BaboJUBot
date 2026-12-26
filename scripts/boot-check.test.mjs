@@ -8,7 +8,7 @@ import path from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
-import { awaitClusterEnd, openClusterEnd } from "@babojubot/db/admin";
+import { openClusterEnd } from "@babojubot/db/admin";
 import { launchTree, listenAttempt } from "@babojubot/process";
 import { needs, ownedTest } from "@babojubot/process/owned-test";
 import { entryState, StageTimeout } from "@babojubot/process/test-support";
@@ -198,7 +198,7 @@ async function runBootCheck(owner, env, { onStdout } = {}) {
   const { stdout, stderr } = tree;
   assert.ok(stdout && stderr, "the boot check tree has no output pipes");
   const outputs = { stdout: "", stderr: "" };
-  /** @type {(() => Promise<import("@babojubot/db/admin").ClusterEnd>)[]} */
+  /** @type {import("@babojubot/db/admin").OpenClusterEnd[]} */
   const postgres = [];
   stdout.setEncoding("utf8");
   stderr.setEncoding("utf8");
@@ -220,7 +220,7 @@ async function runBootCheck(owner, env, { onStdout } = {}) {
   const left = await owner.step("BOOT_CHECK_LEFTOVERS", async () => ({
     // 소유자가 만든 폴더라 늘 있다. 없으면 읽기가 실패해 시험이 실패한다.
     folders: readdirSync(scope),
-    postgres: await Promise.all(postgres.map((look) => look())),
+    postgres: postgres.map((end) => end.look()),
   }));
   await owner.end(tree);
   return { start, exit, ...outputs, left };
@@ -248,20 +248,21 @@ async function exitOf(owner, tree, outputs) {
 }
 
 /**
- * boot-check가 만든 홈마다 그 Postgres의 끝을 보는 함수. 첫 출력 줄(서버가 떴거나, 뜨기 전에 멈춤) 때 부른다. boot-check가 폴더를 지운 뒤에도
- * 보도록 통로를 미리 쥔다. Windows는 쥔 채로는 폴더가 지워지지 않으므로 끝난 뒤에 폴더로 본다.
- * @type {(owner: TieredOwner, scope: string) => (() => Promise<import("@babojubot/db/admin").ClusterEnd>)[]}
+ * boot-check가 만든 홈마다 그 Postgres의 끝을 볼 것을 연다. 첫 출력 줄(서버가 떴거나, 뜨기 전에 멈춤) 때 부른다: 그 뒤에는 boot-check가
+ * 폴더를 지운다.
+ * @type {(owner: TieredOwner, scope: string) => import("@babojubot/db/admin").OpenClusterEnd[]}
  */
 function bootedPostgres(owner, scope) {
   return readdirSync(scope).flatMap((home) => {
     const dataDir = path.join(scope, home, "postgres");
     if (entryState(dataDir) === "absent") return [];
-    const opened = owner.acquire(
-      () => openClusterEnd(dataDir),
-      async (end) => end?.close(),
-      "the opened end of the boot check's Postgres"
-    );
-    return [async () => opened?.look() ?? (await awaitClusterEnd(dataDir, 0))];
+    return [
+      owner.acquire(
+        () => openClusterEnd(dataDir),
+        async (end) => end.close(),
+        "the opened end of the boot check's Postgres"
+      ),
+    ];
   });
 }
 

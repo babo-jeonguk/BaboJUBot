@@ -315,8 +315,6 @@ type ClusterMisuseCode =
   | "CLUSTER_ALREADY_THERE"
   /** 맡은 자리의 것이 아니거나, 잠금 파일이 이제 남의 번호를 가리킨다. */
   | "CLUSTER_NOT_OWNED"
-  /** 이 시스템에서는 지워질 폴더의 끝을 미리 쥘 수 없다. */
-  | "CLUSTER_END_UNWATCHABLE"
   /** 도는 Postgres가 없어 정지할 것이 없다. */
   | "CLUSTER_NOT_RUNNING"
   /** `pg_ctl stop`이 정지를 확인하지 못했다. */
@@ -479,18 +477,13 @@ export function ownTemporaryClusters(
   };
 }
 
-/** `openClusterEnd`를 시험이 맡는다. Windows에서는 쓰지 못한다. */
+/** `openClusterEnd`를 시험이 맡는다: 그 뒤에 지워질 폴더의 끝도 본다. */
 export function watchClusterEnd(
   owner: Pick<TieredOwner, "acquire">,
   { dataDir }: Pick<TestCluster, "dataDir">
 ): () => ClusterEnd {
   const watched = owner.acquire(
-    () => {
-      const opened = openClusterEnd(dataDir);
-      if (opened === undefined)
-        throw new ClusterSceneFailure("CLUSTER_END_UNWATCHABLE", dataDir);
-      return opened;
-    },
+    () => openClusterEnd(dataDir),
     async (opened) => opened.close(),
     "the opened end of the cluster"
   );

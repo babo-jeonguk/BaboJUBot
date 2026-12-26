@@ -484,6 +484,57 @@ it("ends a holder's program at a tiered owner's cleanup", async () => {
   expect(await outer.wait(exited, "TIERED_HELPERS_EXIT")).toEqual([0, null]);
 });
 
+// 리더의 끝과 출력의 닫힘은 그것이 띄운 프로그램의 끝을 말해 주지 않는다.
+it("fails the cleanup and keeps the folder while a program started by an ended leader still runs", async () => {
+  const clock = manualClock();
+  const rounds = opened(clock);
+  // 남긴 폴더는 바깥 소유자의 폴더 안이라, 그 프로그램이 끝난 뒤 바깥 정리가 지운다.
+  const base = await outer.within(
+    outer.make("babojubot-kept-base-"),
+    "TIERED_HELPERS_FOLDER"
+  );
+  const lifelines = await acquireLifelines(outer);
+  const member = lifelineHolder(lifelines, "a member");
+  outer.own(member.end, "the member's program");
+  const folder = await outer.wait(
+    outer.observe(
+      rounds.owner.make("babojubot-kept-", base),
+      "the tested round's folder"
+    ),
+    "TIERED_HELPERS_FOLDER"
+  );
+  const releasing = outer.signal();
+  rounds.owner.own((deadline) => {
+    releasing.fire();
+    return lifelineClosed(lifelines, "a member", deadline);
+  }, "the member's end");
+  const leader = outer.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(member.code)}], { detached: true, stdio: "ignore" }).unref();`,
+      ],
+      { stdio: ["ignore", "pipe", "ignore"] }
+    )
+  );
+  leader.stdout.resume();
+  await outer.wait(outer.observe(leader, "close"), "TIERED_HELPERS_EXIT");
+  await lifelines.answers("a member");
+  const cleaning = awaitedLater(rounds.finish("passed"));
+  await outer.wait(releasing.arrived, "TIERED_HELPERS_RELEASED");
+  clock.advance(stageTierMs.step);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "RELEASE",
+      waiting: [{ code: "LIFELINE_CLOSE", what: "a member" }],
+    })
+  );
+  expect(entryState(folder)).toBe("present");
+  await lifelines.answers("a member");
+});
+
 it("arms a call with a tiered owner and releases what it acquired with that owner's staged release", async () => {
   const rounds = opened(realMonotonicClock);
   const calls = callArming<{ name: string }>();

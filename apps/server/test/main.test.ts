@@ -1,13 +1,21 @@
 import {
   spawn,
   type ChildProcess,
-  type SpawnOptions,
+  type StdioOptions,
 } from "node:child_process";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { Readable } from "node:stream";
+import { text } from "node:stream/consumers";
 import { createServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { acquireTestDatabase } from "@babojubot/db/testing";
+import {
+  acquireTestDatabase,
+  holdFastStop,
+  ownCluster,
+  ownTemporaryClusters,
+  watchClusterEnd,
+} from "@babojubot/db/testing";
 import { listOrganizations } from "@babojubot/db";
 import {
   eventStreamPath,
@@ -24,30 +32,21 @@ import {
   openEventStream,
   readinessSettled,
   serverCalls,
-  testedRound,
 } from "./support.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
-import { realClock, TimeoutFailure } from "@babojubot/process";
+import { realClock } from "@babojubot/process";
 import {
   diagnosticsIn,
   entryState,
-  groupGone,
-  manualClock,
-  observedProcess,
-  processesLeft,
-  processRuns,
-  reportedPid,
-  StageTimeout,
+  python3,
   stageTierMs,
-  type ObservedProcess,
 } from "@babojubot/process/test-support";
 import {
   acquireListener,
-  killUnlessGone,
-  type StageDeadline,
-  type TieredOwner,
+  lifelineHolder,
 } from "@babojubot/process/test-cleanup";
 import { fakePrograms, shellLauncher } from "@babojubot/process/fake-program";
+import { terminalProgram } from "./terminal.ts";
 import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
@@ -64,13 +63,9 @@ declare module "@babojubot/process/test-support" {
     MAIN_DB_READ: Record<string, never>;
     /** 부모 채널로 보낸 메시지 하나의 전달 확인(send 콜백)까지. */
     MAIN_IPC_SEND: Record<string, never>;
-    /** 그룹으로 띄운 자식의 리더가 끝난 뒤 그 그룹이 비기까지. */
-    MAIN_GROUP_EMPTY: Record<string, never>;
-    /** 시험 대상 회차의 정리가 그룹이 비기를 기다리기 시작하기까지. */
-    MAIN_GROUP_EMPTYING: Record<string, never>;
-    /** 그룹 단계의 기한 타이머가 걸리기까지(수동 시계를 돌리기 전). */
-    MAIN_GROUP_TIMER_SCHEDULED: Record<string, never>;
-    /** 정리가 남은 Postgres의 끝을 다시 보기까지. */
+    /** 터미널의 신호를 받은 그룹 구성원의 보고가 닫히기까지. */
+    MAIN_MEMBER_REPORT: Record<string, never>;
+    /** 서버가 멈춘 Postgres의 끝을 보기까지. */
     MAIN_POSTGRES_GONE: Record<string, never>;
   }
 }
@@ -200,86 +195,44 @@ it("ends the wait for the start line as soon as the server's output ends without
   );
 });
 
-// 출력을 물려받지 않은 자손은 출력 관을 쥐지 않아, 리더의 끝과 출력 닫힘만으로는 그룹에 남은 것을 보지 못한다.
-it(
-  "fails the cleanup while a process that does not hold the output stays in the group of its ended leader",
-  needs("process-groups"),
-  async () => {
-    // 남길 자손은 띄우기 전부터 이 시험이 쥔다: 열린 것이 lifeline 연결뿐이라, 정리가 lifeline 서버를 닫으면 스스로 끝난다. 그 뒤
-    // 그룹이 빈 것을 정리가 확인한다(먼저 맡긴 단계가 나중에 놓인다).
-    const group: { pid?: number } = {};
-    owner.own(async (deadline) => {
-      if (group.pid !== undefined) await groupEmptied(group.pid, deadline);
-    }, "the stray's group to empty");
-    const lifelines = await acquireLifelines(owner);
-    const clock = manualClock();
-    const round = testedRound(owner, clock, "quick");
-    const emptying = owner.signal();
-    const leader = ownGroupLeader(
-      round.owner,
-      process.execPath,
-      [
-        "-e",
-        `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(lifelines.hold("stray"))}], { stdio: "ignore" }).unref();`,
-      ],
-      { stdio: ["ignore", "pipe", "pipe"] },
-      emptying.fire
-    );
-    group.pid = leader.pid;
-    // 리더는 시험 대상 회차에 맡기되, 그 끝은 실제 시계의 바깥 소유자가 기다린다(멈춘 시계의 단계는 스스로 끝나지 않는다).
-    const leaderEnded = owner.observe(
-      new Promise<void>((resolve) => leader.once("close", () => resolve())),
-      "the leader's end and output"
-    );
-    await lifelines.connected("stray");
-    await owner.wait(leaderEnded, "MAIN_CHILD_EXIT");
-    const cleaned = round.cleanup("passed");
-    // 그룹 단계가 기다리기 시작한 뒤에는 리더 단계의 기한이 이미 지워졌다. 남은 단계 기한은 그룹 단계의 것이다.
-    await owner.wait(emptying.arrived, "MAIN_GROUP_EMPTYING");
-    await owner.step("MAIN_GROUP_TIMER_SCHEDULED", () =>
-      clock.whenOnlyScheduled(stageTierMs.step)
-    );
-    clock.advance(stageTierMs.step);
-    const cleanup = await cleaned().then(
-      () => "passed",
-      (failure: unknown) => failure
-    );
-    // 남은 자손이 끝날 때까지 기다리는 놓기 단계가 그 기한으로 실패한다.
-    expect(cleanup).toEqual(
-      failureOf(StageTimeout, {
-        budget: "stage",
-        stage: "RELEASE",
-        ms: stageTierMs.step,
-        waiting: [
-          {
-            code: "MAIN_GROUP_EMPTY",
-            what: `the process group of ${leader.pid} to empty`,
-          },
-        ],
-      })
-    );
-  }
-);
+const python = python3();
 
 // 터미널의 Ctrl+C와 창 닫힘은 서버와 같은 프로세스 그룹 전체에 간다.
 // 내장 Postgres가 그 신호로 따로 멈추면 서버가 정리하는 동안 연결이 끊긴다.
-it.each(["SIGINT", "SIGHUP"] as const)(
-  "closes the embedded Postgres only after its own shutdown when the terminal sends %s to the whole group",
-  needs("process-groups"),
-  async (signal) => {
+it.each([
+  { what: "Ctrl+C is typed", ask: "ctrl-c", signal: "SIGINT" },
+  { what: "the terminal closes", ask: "close", signal: "SIGHUP" },
+] as const)(
+  "closes the embedded Postgres only after its own shutdown when $what in its terminal",
+  needs(python),
+  async ({ ask, signal }) => {
     const temp = await temporaryFolder();
-    const leftover = observedPostgres();
+    const clusters = ownTemporaryClusters(owner, temp.dir);
+    const lifelines = await acquireLifelines(owner);
+    // 서버와 같은 그룹의 프로그램이 받은 신호를 알려, 신호가 그룹 전체에 간 것을 보인다.
+    const member = lifelineHolder(lifelines, "the group member");
+    owner.own(member.end, "the group member");
     const child = await startMain(
       { BABOJUBOT_EPHEMERAL_DB: "1", ...temp.env },
-      { group: true }
+      {
+        terminal: `for (const signal of ["SIGINT", "SIGHUP"]) process.once(signal, () => { require("node:fs").writeSync(3, signal); process.exit(0); });
+${member.code}`,
+      }
+    );
+    const heard = owner.observe(
+      text(child.stdio[3] as Readable),
+      "the group member's report"
     );
     await child.ready();
-    leftover.postgres = temporaryPostgres(temp.dir);
-    signalGroup(child, signal);
+    await lifelines.connected("the group member");
+    const postgresEnd = watchClusterEnd(owner, onlyCluster(clusters));
+    child.stdin!.write(`${ask}\n`);
     const { code } = await waitExit(child);
     await outputClosed(child);
     expect(code, child.stderrText()).toBe(0);
     expect(child.stderrText()).toBe("");
+    expect(await owner.wait(heard, "MAIN_MEMBER_REPORT")).toBe(signal);
+    expect(postgresEnd()).toEqual({ end: "ended" });
   }
 );
 
@@ -289,24 +242,23 @@ for (const { name, ipc, options, send } of stopRequests)
     options,
     async () => {
       const home = await testFolder();
-      const leftover = observedPostgres();
+      const cluster = ownCluster(owner, path.join(home, "postgres"));
       const pidFile = path.join(home, "postgres", "postmaster.pid");
       const child = await startMain(
         { BABOJUBOT_HOME: home, EMBEDDED_POSTGRES_PORT: "0" },
         { ipc }
       );
       // 내장 Postgres의 시작은 제품 시작(불러오기·initdb)의 일이라 그 티어 값까지 본다.
-      const postgres = (leftover.postgres = await waitForPostmaster(
-        child,
-        pidFile,
-        { clock: realClock, limit: "boot", observe: observePostgres }
-      ));
+      await waitForPostmaster(child, pidFile, {
+        clock: realClock,
+        limit: "boot",
+      });
       send(child);
       const { code } = await waitExit(child);
       await outputClosed(child);
       expect(code, child.stderrText()).toBe(0);
       expect(child.stdoutText()).not.toContain("BaboJUBot server on");
-      await expectGone(postgres);
+      await owner.step("MAIN_POSTGRES_GONE", cluster.ended);
       expect(entryState(pidFile)).toBe("absent");
     }
   );
@@ -318,15 +270,7 @@ for (const { name, ipc, options, send } of stopRequests)
     options,
     async () => {
       const home = await testFolder();
-      // 이 시험은 Postgres를 관찰하지 않는다. 그 끝의 증거는 서버 진단 전체다: 시작 실패 진단 하나뿐이면 제품이 시작 실패 뒤 Postgres를
-      // 멈췄다(멈추지 못하면 그 진단이 따로 남는다). 시험이 그 진단을 확인하기 전에 끝나면 끝을 확인할 수 없어 폴더를 남긴다(fail closed).
-      const postgresEnded = { seen: false };
-      owner.own(async () => {
-        if (!postgresEnded.seen)
-          throw new Error(
-            "the embedded Postgres was not seen ending, so its end cannot be confirmed; its folder is kept"
-          );
-      }, "the embedded Postgres's end");
+      const cluster = ownCluster(owner, path.join(home, "postgres"));
       const child = await startMain(
         { BABOJUBOT_HOME: home, EMBEDDED_POSTGRES_PORT: "65536" },
         { ipc }
@@ -337,8 +281,7 @@ for (const { name, ipc, options, send } of stopRequests)
       const { code } = await waitExit(child, stageTierMs.boot);
       await outputClosed(child);
       expect(code, child.stderrText()).toBe(1);
-      // 진단은 오류 문구(Postgres 로그가 섞임) 대신 원인 코드만 남긴다. 진단 전체가 이것뿐이면 시작 실패 뒤 Postgres 정리(`embedded.ts`가
-      // 시작에 실패하면 멈추기를 시도하고 실패하면 진단으로 남김)가 실패하지 않은 것이다(CODING_STANDARDS.md 「제품 코드」의 정리 규칙).
+      // 진단은 오류 문구(Postgres 로그가 섞임) 대신 원인 코드만 남긴다.
       const lines = stderrLines(child);
       expect(lines).toEqual([expect.any(String), ""]);
       expect(diagnosticsIn(lines[0]!)).toEqual([
@@ -347,7 +290,7 @@ for (const { name, ipc, options, send } of stopRequests)
           cause: "EMBEDDED_EXITED_BEFORE_READY",
         },
       ]);
-      postgresEnded.seen = true;
+      await owner.step("MAIN_POSTGRES_GONE", cluster.ended);
     }
   );
 
@@ -401,7 +344,7 @@ it.each(stopRequests)(
   needs("signal-handling"),
   async ({ ipc, reason, send }) => {
     const home = await testFolder();
-    const leftover = observedPostgres();
+    const cluster = ownCluster(owner, path.join(home, "postgres"));
     const child = await startMain(
       {
         BABOJUBOT_HOME: home,
@@ -423,16 +366,13 @@ it.each(stopRequests)(
       )
     );
     await owner.end(stream);
-    const postgres = (leftover.postgres = lockedPostgres(
-      path.join(home, "postgres")
-    ));
-    expect(signalPostgres(postgres, "SIGSTOP")).toBe(true);
+    await holdFastStop(owner, postgresUrl(cluster.dataDir));
     send(child);
     const { code } = await waitExit(child);
     await outputClosed(child);
     expect(code, child.stderrText()).toBe(1);
     // 시한 타이머의 진단 한 줄이 출력 전부다. 걸린 초만 빼고 받은 정지 요청·시한·닫던 단계를 견준다(CODING_STANDARDS.md#시간).
-    // 멈춘 Postgres의 정지는 상태 묻기 전후로 단계 이름이 바뀌고, 그 몫(30s)이 정리 몫(1s)보다 길어 둘 중 하나에서 시한이 온다.
+    // 막아 둔 정지는 상태 묻기 전후로 단계 이름이 바뀌고, 그 몫(30s)이 정리 몫(1s)보다 길어 둘 중 하나에서 시한이 온다.
     expect(stderrLines(child)).toEqual([expect.any(String), ""]);
     const ms: unknown = expect.toSatisfy(
       (value) => Number.isFinite(value) && Number(value) >= 0,
@@ -460,47 +400,46 @@ it.each(stopRequests)(
       },
     ]);
 
-    // 멈춰 둔 Postgres는 끝날 수 없으므로 그대로 그 프로세스다. 다시 움직이면 받아 둔 정지 신호로 끝난다.
-    expect(signalPostgres(postgres, "SIGCONT")).toBe(true);
-    await expectGone(postgres);
+    // 시한에 끝나는 서버가 보내는 즉시 정지는 복제 연결이 막지 않는다.
+    await owner.step("MAIN_POSTGRES_GONE", cluster.ended);
   }
 );
 
 it("finishes its own shutdown on a stop request from the parent and leaves no temporary Postgres behind", async () => {
   const temp = await temporaryFolder();
-  const leftover = observedPostgres();
+  const clusters = ownTemporaryClusters(owner, temp.dir);
   const child = await startMain(
     { BABOJUBOT_EPHEMERAL_DB: "1", ...temp.env },
     { ipc: true }
   );
   await child.ready();
-  const postgres = (leftover.postgres = temporaryPostgres(temp.dir));
-  expect(processRuns(postgres)).toBe(true);
+  const postgresEnd = watchClusterEnd(owner, onlyCluster(clusters));
+  expect(postgresEnd()).toMatchObject({ why: "held" });
   child.send(stopRequest);
   const { code } = await waitExit(child);
   await outputClosed(child);
   expect(code, child.stderrText()).toBe(0);
   expect(child.stderrText()).toBe("");
-  await expectGone(postgres);
+  expect(postgresEnd()).toEqual({ end: "ended" });
   expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
 });
 
 // 부모와 서버가 함께 강제로 끝나는 경우는 정리할 기회가 없어 다음 시작이 남은 Postgres를 멈춘다(db/embedded.ts).
 it("finishes its own shutdown when the parent's channel closes", async () => {
   const temp = await temporaryFolder();
-  const leftover = observedPostgres();
+  const clusters = ownTemporaryClusters(owner, temp.dir);
   const child = await startMain(
     { BABOJUBOT_EPHEMERAL_DB: "1", ...temp.env },
     { ipc: true }
   );
   await child.ready();
-  const postgres = (leftover.postgres = temporaryPostgres(temp.dir));
+  const postgresEnd = watchClusterEnd(owner, onlyCluster(clusters));
   child.disconnect();
   const { code } = await waitExit(child);
   await outputClosed(child);
   expect(code, child.stderrText()).toBe(0);
   expect(child.stderrText()).toBe("");
-  await expectGone(postgres);
+  expect(postgresEnd()).toEqual({ end: "ended" });
   expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
 });
 
@@ -606,10 +545,15 @@ function inheritedEnv() {
 async function startMain(
   env: Record<string, string>,
   {
-    group = false,
     ipc = false,
     preload,
-  }: { group?: boolean; ipc?: boolean; preload?: string } = {}
+    terminal,
+  }: {
+    ipc?: boolean;
+    preload?: string;
+    /** 서버를 터미널의 앞 그룹으로 띄운다. 값은 그 그룹에 함께 띄울 Node 프로그램이다. */
+    terminal?: string;
+  } = {}
 ): Promise<MainProcess> {
   const args = preload
     ? ["--import", pathToFileURL(preload).href, main]
@@ -639,11 +583,21 @@ async function startMain(
       BABOJUBOT_HOME: home,
       ...env,
     },
-    stdio: ipc ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
-  } satisfies SpawnOptions;
-  const spawned = group
-    ? ownGroupLeader(owner, process.execPath, args, options)
-    : owner.ownChild(() => spawn(process.execPath, args, options));
+  };
+  const [command, commandArgs]: [string, string[]] =
+    terminal === undefined
+      ? [process.execPath, args]
+      : [
+          python.value!,
+          ["-c", terminalProgram, terminal, process.execPath, ...args],
+        ];
+  const stdio: StdioOptions =
+    terminal === undefined
+      ? ["ignore", "pipe", "pipe", ...(ipc ? (["ipc"] as const) : [])]
+      : ["pipe", "pipe", "pipe", "pipe"];
+  const spawned = owner.ownChild(() =>
+    spawn(command, commandArgs, { ...options, stdio })
+  );
   let stdout = "";
   let stderr = "";
   const readySeen = owner.signal();
@@ -738,67 +692,6 @@ const outputClosed = (child: MainProcess) =>
     "MAIN_CHILD_OUTPUT_CLOSED"
   );
 
-/**
- * 그룹 리더로 띄운 자식을 `by`에 맡긴다. 소유자의 놓기는 리더 하나만 끄고 그 끝과 출력 닫힘을 본 뒤 그룹이 비었음을 본다(그 기다림을
- * 시작할 때 `emptying`을 부른다). 그 앞에 맡긴 폴더는 그 뒤에 지운다. 정리가 무엇을 기다리기 전에, 리더를 아직 거두지 않았을 때만 그룹 전체를 끈다.
- */
-function ownGroupLeader(
-  by: Pick<TieredOwner, "own" | "ownChild" | "atClose">,
-  command: string,
-  args: string[],
-  options: Omit<SpawnOptions, "detached">,
-  emptying: () => void = () => {}
-) {
-  const group: { pid?: number } = {};
-  by.own(async (deadline) => {
-    emptying();
-    if (group.pid !== undefined) await groupEmptied(group.pid, deadline);
-  }, "the process group to empty");
-  const leader = by.ownChild(() =>
-    spawn(command, args, { ...options, detached: true })
-  );
-  group.pid = leader.pid;
-  by.atClose(() => {
-    if (leader.exitCode === null && leader.signalCode === null)
-      signalGroup(leader, "SIGKILL");
-  });
-  return leader;
-}
-
-/**
- * 리더를 거둔 그룹에 남은 프로세스가 없음을 본다. 거둔 리더의 번호로는 신호 0(있는지 보기)만 보내고 끄는 신호는 보내지 않는다:
- * 구성원이 남아 있으면 그 번호는 이 그룹이고, 번호가 다시 쓰였으면 시한 실패로 드러난다.
- */
-async function groupEmptied(pid: number, deadline: StageDeadline) {
-  const stop = new AbortController();
-  try {
-    await deadline.within(
-      groupGone(pid, stop.signal).catch((error: unknown) => {
-        // 기한이 먼저 끝나 멈춘 묻기는 그 기한의 실패로 이미 알렸다.
-        if (stop.signal.aborted && error === stop.signal.reason)
-          return undefined;
-        throw error;
-      }),
-      "MAIN_GROUP_EMPTY",
-      { what: `the process group of ${pid} to empty` }
-    );
-  } finally {
-    stop.abort();
-  }
-}
-
-/**
- * 그룹으로 띄운 서버(그룹 번호 = 서버 번호)의 그룹 전체에 신호한다. Node가 서버를 아직 거두지 않았으면 그 번호는 이 그룹이다(거두기 전의
- * 프로세스는 번호를 쥐고 있다). 거둔 뒤에는 그 번호가 다른 그룹에 쓰였을 수 있어 보내지 않고 실패한다.
- */
-function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
-  if (child.exitCode !== null || child.signalCode !== null)
-    throw new Error(
-      `server ${child.pid} already ended (code ${child.exitCode}, signal ${child.signalCode}); its group number is not signalled`
-    );
-  killUnlessGone(-child.pid!, signal);
-}
-
 const testFolder = (prefix = "babojubot-main-test-") =>
   owner.within(owner.make(prefix), "MAIN_FOLDER");
 
@@ -809,89 +702,20 @@ async function temporaryFolder() {
   return { dir, env: { TMPDIR: dir, TEMP: dir, TMP: dir } };
 }
 
-function temporaryPostgres(temp: string): ObservedPostgres {
-  const dirs = temporaryPostgresEntries(temp).filter(
-    (name) => !name.endsWith(".owner")
-  );
-  expect(dirs).toHaveLength(1);
-  return lockedPostgres(path.join(temp, dirs[0]!));
+/** 그 임시 폴더에 뜬 임시 cluster 하나. */
+function onlyCluster(clusters: ReturnType<typeof ownTemporaryClusters>) {
+  const dataDirs = clusters.dataDirs();
+  expect(dataDirs).toHaveLength(1);
+  return clusters.at(dataDirs[0]!);
 }
 
-/**
- * 서버가 띄운 Postgres 하나. 잠금 파일(postmaster.pid)의 번호와, 그 번호를 읽은 같은 동기 단계에서 읽은 시작 시각이다.
- * 번호는 그 프로세스가 끝나면 다른 프로세스에 다시 쓰이므로, 신호하거나 끝났다고 볼 때마다 시작 시각을 다시 읽어 같은 프로세스인지
- * 본다. Windows는 시작 시각을 읽지 못해 `started`가 없고, 번호로 신호하지 않는다. `ended`는 시험이 끝남을 확인했는지다.
- */
-type ObservedPostgres = ObservedProcess & { ended: boolean };
-
-const observePostgres = (pid: number): ObservedPostgres => ({
-  ...observedProcess(pid),
-  ended: false,
-});
-
-/** 잠금 파일 읽기와 관찰 사이에 기다림이 없다. */
-function lockedPostgres(dataDir: string): ObservedPostgres {
-  return observePostgres(
-    reportedPid(
-      readFileSync(path.join(dataDir, "postmaster.pid"), "utf8").split("\n")[0],
-      `the lock file of ${dataDir}`
-    )
-  );
-}
-
-/**
- * 그 Postgres에 신호한다. 같은 프로세스임을 본 직후(사이에 기다림 없이)에만 보내고, 이미 끝났으면 보내지 않고 false다. 시작 시각을
- * 읽을 수 없는 시스템(Windows)에서는 그 번호가 아직 그 Postgres인지 알 수 없어 보내지 않고 실패한다.
- */
-function signalPostgres(postgres: ObservedPostgres, signal: NodeJS.Signals) {
-  if (postgres.started === undefined)
-    throw new Error(
-      `Postgres ${postgres.pid} cannot be identified on this system; it is not signalled by number`
-    );
-  if (!processRuns(postgres)) return false;
-  return killUnlessGone(postgres.pid, signal);
+/** 잠금 파일의 넷째 줄이 도는 Postgres의 port다. */
+function postgresUrl(dataDir: string) {
+  const lock = readFileSync(path.join(dataDir, "postmaster.pid"), "utf8");
+  return `postgres://postgres:postgres@127.0.0.1:${lock.split("\n")[3]!.trim()}/postgres`;
 }
 
 /** 임시 내장 Postgres가 임시 폴더에 남기는 항목: dataDir와 그 주인 기록 `.owner`. */
 function temporaryPostgresEntries(temp: string) {
   return readdirSync(temp).filter((name) => name.startsWith("babojubot-pg-"));
-}
-
-/**
- * 서버가 멈춘 Postgres 프로세스가 사라졌다. pg_ctl의 정지 대기는 postmaster.pid가 지워지면 끝나고
- * 프로세스는 그 뒤 잠시 남을 수 있다(Windows는 완전히 끝날 때까지 살아 있다고 답함).
- */
-async function expectGone(postgres: ObservedPostgres) {
-  const ms = stageTierMs.step;
-  const left = await processesLeft([postgres], ms);
-  if (left.length > 0)
-    throw new TimeoutFailure(`Postgres ${postgres.pid} did not end`, ms);
-  postgres.ended = true;
-}
-
-/** 서버보다 먼저 맡겨 정리가 서버의 끝 뒤에 돌도록 서버를 띄우기 전에 부른다. 관찰한 Postgres는 `leftover.postgres`에 넣는다. */
-function observedPostgres() {
-  const leftover: { postgres?: ObservedPostgres } = {};
-  owner.own(
-    (deadline) => stopLeftover(leftover.postgres, deadline),
-    "the observed Postgres"
-  );
-  return leftover;
-}
-
-/** 시험이 끝남을 확인한 뒤에는 그 번호를 다시 보지 않는다(다른 프로세스가 썼을 수 있다). */
-async function stopLeftover(
-  postgres: ObservedPostgres | undefined,
-  deadline: StageDeadline
-) {
-  // 관찰하지 못한 Postgres는 같은 프로세스인지 알 근거가 없어 끄지도, 끝났다고 보지도 않는다. 폴더를 남기고 실패한다(fail closed).
-  if (!postgres)
-    throw new Error(
-      "the embedded Postgres was not observed, so its end cannot be confirmed; its folder is kept"
-    );
-  if (postgres.ended || !processRuns(postgres)) return;
-  // 멈춰 둔 Postgres는 다시 움직여야 끝난다. 그사이 끝났으면 보내지 않는다.
-  signalPostgres(postgres, "SIGCONT");
-  signalPostgres(postgres, "SIGKILL");
-  await deadline.within(expectGone(postgres), "MAIN_POSTGRES_GONE");
 }
