@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import net from "node:net";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { isDisconnect } from "@babojubot/contracts";
 import { realClock, type Clock } from "@babojubot/process";
+import { LifelineFailure } from "@babojubot/process/lifelines";
 import { ownedTest } from "@babojubot/process/owned-test";
-import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import {
+  acquireClosable,
+  type TieredOwner,
+} from "@babojubot/process/test-cleanup";
 import {
   lineMatching,
   manualClock,
@@ -38,7 +44,7 @@ const program = fileURLToPath(
 async function run(
   owner: TieredOwner,
   { line }: SceneCommand,
-  kind: "obeys" | "deaf" = "obeys"
+  kind: "obeys" | "quiet" | "deaf" = "obeys"
 ) {
   const child = owner.ownChild(() =>
     spawn(process.execPath, [program, kind, ...line.split(" ").slice(-2)], {
@@ -114,26 +120,87 @@ ownedTest(
     const other = await run(owner, obeys);
     const otherExit = owner.observe(other, "exit");
     const ending = owner.observe(commands.end(), "the end of the commands");
-    // 먼저 묻고(답하지 않는 명령의 상한), 그다음 끝내라고 한다(끝나지 않는 명령의 상한). 말을 듣는 명령의 타이머는 그 사이에 지워진다.
-    for (const _limit of ["the answer", "the end"]) {
-      for (const limits of [[commandLimitMs, commandLimitMs], [commandLimitMs]])
-        await owner.wait(
-          owner.observe(clock.whenOnlyScheduled(...limits), "the limit timers"),
-          "FAKE_TIMER_SET"
-        );
-      clock.advance(commandLimitMs);
-    }
+    // 답과 끝을 상한 하나 안에서 기다린다. 말을 듣는 명령의 타이머는 먼저 지워진다.
+    for (const limits of [[commandLimitMs, commandLimitMs], [commandLimitMs]])
+      await owner.wait(
+        owner.observe(clock.whenOnlyScheduled(...limits), "the limit timers"),
+        "FAKE_TIMER_SET"
+      );
+    clock.advance(commandLimitMs);
     const ends = await owner.wait(ending, "SCENE_COMMANDS_ENDED");
     assert.deepEqual(commandsEvidence(ends), {
       seen: 2,
       ended: 1,
       left: 1,
-      failures: [{ code: "COMMAND_NOT_ENDED", cause: null }],
+      failures: [
+        { code: "COMMAND_SILENT", cause: null },
+        { code: "COMMAND_NOT_ENDED", cause: null },
+      ],
     });
     assert.deepEqual(await owner.wait(otherExit, "SCRIPT_CHILD_EXIT"), [
       0,
       null,
     ]);
+  }
+);
+
+ownedTest(
+  "a command that ends when told but never answered counts as ended and keeps that it was silent",
+  "quick",
+  async (owner) => {
+    const commands = await listening(owner);
+    const child = await run(owner, commands.ask(60), "quiet");
+    const exit = owner.observe(child, "exit");
+    assert.deepEqual(
+      commandsEvidence(await owner.step("SCENE_COMMANDS_ENDED", commands.end)),
+      {
+        seen: 1,
+        ended: 1,
+        left: 0,
+        failures: [{ code: "COMMAND_SILENT", cause: null }],
+      }
+    );
+    assert.deepEqual(await owner.wait(exit, "SCRIPT_CHILD_EXIT"), [0, null]);
+  }
+);
+
+// 먼저 시킨 명령이 정리하는 사이에 이름을 대면, 그 이름은 이미 본 명령의 앞에 놓인다.
+ownedTest(
+  "a command that comes in during the end is the one told as unknown, not one already seen",
+  "quick",
+  async (owner) => {
+    const clock = manualClock();
+    const commands = await listening(owner, clock);
+    const late = commands.ask(60);
+    const seen = commands.ask(60);
+    const [port, name] = late.line.split(" ").slice(-2);
+    // 서버는 연결을 온 차례대로 받으므로, 뒤에 온 명령의 이름을 알았으면 이 연결도 이미 받았다.
+    const socket = acquireClosable(
+      owner,
+      () => net.connect(Number(port), "127.0.0.1"),
+      "the late command's connection"
+    );
+    socket.on("error", (error) => {
+      if (!isDisconnect(error)) throw error;
+    });
+    await owner.wait(
+      owner.observe(socket, "connect"),
+      "SCENE_COMMAND_CONNECTED"
+    );
+    await run(owner, seen, "deaf");
+    const ending = owner.observe(commands.end(), "the end of the commands");
+    const known = owner.observe(socket, "data");
+    socket.write(`hello ${name}\n`);
+    await owner.wait(known, "SCENE_COMMAND_CONNECTED");
+    clock.advance(commandLimitMs);
+    const ends = await owner.wait(ending, "SCENE_COMMANDS_ENDED");
+    assert.equal(ends.seen, 2);
+    assert.deepEqual(
+      ends.failures.flatMap((failure) =>
+        failure instanceof LifelineFailure ? [failure.detail] : []
+      ),
+      [{ code: "CUT_BY_TEST", name: `${late.name}#1` }]
+    );
   }
 );
 

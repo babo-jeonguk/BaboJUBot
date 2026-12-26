@@ -528,6 +528,7 @@ const numberSignals = {
   "kill taken from a dynamic import": `const { kill: end } = await import("node:process");\nexport const stop = (pid) => end(pid);\n`,
   "kill later in a command line": `import { execSync } from "node:child_process";\nexecSync("sleep 1; kill -9 42", { timeout: 2000, killSignal: "SIGKILL" });\n`,
   "kill through a shell": `import { runCommand } from "@babojubot/process";\nawait runCommand("/bin/sh", ["-c", "test -d x && kill -9 42"], { limitMs: 1000 });\n`,
+  "kill through a shell whose options are written together": `import { runCommand } from "@babojubot/process";\nawait runCommand("bash", ["-lc", "kill -9 42"], { limitMs: 1000 });\n`,
   "a program text that signals": `import { runCommand } from "@babojubot/process";\nawait runCommand(process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"], { limitMs: 1000 });\n`,
   "a program text in a constant":
     'import { launchTree } from "@babojubot/process";\nconst name = String(Date.now());\nconst program = `console.log(${name}); process.kill(process.ppid);`;\nconst tree = launchTree({ command: [process.execPath, "-e", program], args: [], cwd: ".", env: {}, stdio: "pipe" });\nawait tree.stop();\n',
@@ -698,6 +699,9 @@ const pgCtlRuns = [
   `const { pg_ctl: pgCtl } = await getBinaries();\nawait runCommand(\`\${pgCtl}\`, ["stop"], { limitMs: 1 });\n`,
   `await runCommand("pg_ctl", ["stop"], { limitMs: 1 });\n`,
   `await runCommand("/usr/lib/postgresql/bin/pg_ctl", ["stop"], { limitMs: 1 });\n`,
+  `await runCommand(\`/usr/lib/postgresql/bin/pg_ctl\`, ["stop"], { limitMs: 1 });\n`,
+  `await runCommand((await getBinaries())[\`pg_ctl\`], ["status"], { limitMs: 1 });\n`,
+  `await runCommand("C:\\\\pgsql\\\\bin\\\\PG_CTL.EXE", ["stop"], { limitMs: 1 });\n`,
 ];
 
 test("product code names pg_ctl only in the text it tells the user", async () => {

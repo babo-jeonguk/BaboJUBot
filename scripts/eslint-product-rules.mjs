@@ -819,10 +819,12 @@ function numberCommandIn(words) {
   if (file === undefined) return undefined;
   const name = commandName(file);
   if (shells.has(name)) {
-    const line = args[args.indexOf("-c") + 1];
-    return args.includes("-c") && line !== undefined
-      ? firstNumberCommand(commandsInLine(line))
-      : undefined;
+    // 한 글자 옵션은 묶어 쓸 수 있다(`-lc`).
+    const at = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/i.test(arg ?? ""));
+    const line = at === -1 ? undefined : args[at + 1];
+    return line === undefined
+      ? undefined
+      : firstNumberCommand(commandsInLine(line));
   }
   if (name === "ps") return args.includes("-p") ? undefined : "search";
   return numberCommands.get(name);
@@ -965,7 +967,7 @@ const noNumberSignal = {
   },
 };
 
-const pgCtlFile = /(?:^|[\\/])pg_ctl(?:\.exe)?$/;
+const pgCtlFile = /(?:^|[\\/])pg_ctl(?:\.exe)?$/i;
 /** 사용자에게 알리는 글에 끼운 자리. 그 값 하나뿐인 글은 값 그대로라 글이 아니다. */
 const insideText = ({ parent }) =>
   parent.type === "TemplateLiteral" &&
@@ -991,7 +993,15 @@ const noPgCtlRun = {
     const report = (node) => context.report({ node, messageId: "run" });
     const isPgCtl = ({ key, property }) => {
       const name = key ?? property;
-      return (name.name ?? name.value) === "pg_ctl";
+      return (name.name ?? stringOf(name)) === "pg_ctl";
+    };
+    const pathText = (node) => {
+      if (
+        pgCtlFile.test(stringOf(node) ?? "") &&
+        node.parent.type !== "MemberExpression" &&
+        node.parent.type !== "Property"
+      )
+        report(node);
     };
     return {
       VariableDeclarator(node) {
@@ -1007,15 +1017,8 @@ const noPgCtlRun = {
       MemberExpression(node) {
         if (isPgCtl(node) && !insideText(node)) report(node);
       },
-      Literal(node) {
-        if (
-          typeof node.value === "string" &&
-          pgCtlFile.test(node.value) &&
-          node.parent.type !== "MemberExpression" &&
-          node.parent.type !== "Property"
-        )
-          report(node);
-      },
+      Literal: pathText,
+      TemplateLiteral: pathText,
     };
   },
 };

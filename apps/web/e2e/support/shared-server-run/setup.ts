@@ -19,13 +19,14 @@ export default async function setup() {
   try {
     teardown = await runSuiteSetup(async (owner) => {
       const { url, folder, dataDir, child } = await startSharedServer(owner, 0);
-      // 정리의 판정과 따로 보려고 소유자에 맡기지 않는다. 이 프로세스는 본 뒤 곧 끝난다.
+      // 정리의 판정과 따로 보려고 소유자에 맡기지 않는다. 정리 뒤에 한 번 보고 닫는다.
       const postgres = openClusterEnd(dataDir);
       writeState({ url, folder, failures: [] });
-      lookAfter = () => ({
-        serverExit: child.exitCode,
-        postgres: postgres.look().end,
-      });
+      lookAfter = () => {
+        const seen = postgres.look().end;
+        postgres.close();
+        return { serverExit: child.exitCode, postgres: seen };
+      };
       if (process.env.SHARED_SERVER_RUN_FAIL_SETUP) {
         intended = failOnPurpose("SETUP_FAILED");
         throw intended;

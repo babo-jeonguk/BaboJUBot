@@ -615,6 +615,8 @@ export async function cleanupScene({ server, harnessDir, commands }) {
       providerRecordsLeft: leftovers?.providerRecordsLeft ?? null,
       // 서버 정리 뒤에도 시험용 명령이 남아 있었다는 것 자체가 정리 실패의 신호다. 끈 뒤에 끝났는지와 상관없이 그 수를 센다.
       commandsLeft: ends?.left ?? null,
+      // 본 명령이 없어 0인 것과 본 명령이 모두 끝나 0인 것을 가른다.
+      commandsSeen: ends?.seen ?? null,
       // 끝을 확인하지 못한 정리 단계의 실패(`SceneFailure`, 차례대로). 터미널 알림이 사라진 뒤에도 기록에서 원인을 읽는다.
       failures,
       harness,

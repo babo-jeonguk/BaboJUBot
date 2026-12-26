@@ -49,7 +49,7 @@ import { awaitClusterEnd, openClusterEnd } from "@babojubot/db/admin";
 import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
 import { watchClusterEnd } from "@babojubot/db/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { failureOf, needs, testFolders } from "@babojubot/process/testing";
 import { entryState, manualClock } from "@babojubot/process/test-support";
 import {
   acquireListener,
@@ -150,8 +150,12 @@ function acquireSceneServer(by, home, create, releaseCap = limits.cleanupMs) {
   return by.acquire(
     async () => create(),
     async (server, deadline) => {
-      const postgres = openHomePostgresEnd(home);
+      /** @type {ReturnType<typeof openHomePostgresEnd>} */
+      let postgres;
       await attemptAll([
+        () => {
+          postgres = openHomePostgresEnd(home);
+        },
         async () => {
           const { home: end } = await deadline.within(
             server.dispose(),
@@ -764,6 +768,7 @@ describe("chaos harness on a fake connection", () => {
         postgresLeft: false,
         providerRecordsFound: 0,
         providerRecordsLeft: 0,
+        commandsSeen: 0,
         commandsLeft: 0,
         problems: 0,
         failures: [],
@@ -846,6 +851,7 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: true,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
+      commandsSeen: 0,
       commandsLeft: 0,
       problems: 0,
       failures: [],
@@ -907,6 +913,7 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
+      commandsSeen: 0,
       commandsLeft: 0,
       problems: 0,
       failures: [],
@@ -945,6 +952,7 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
+      commandsSeen: 0,
       commandsLeft: 0,
       problems: 0,
       failures: [],
@@ -1058,6 +1066,7 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
+      commandsSeen: 0,
       commandsLeft: 0,
       problems: 0,
       failures: [],
@@ -1130,6 +1139,7 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
+      commandsSeen: 0,
       commandsLeft: 0,
       problems: 0,
       failures: [],
@@ -1312,6 +1322,7 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
+      commandsSeen: 0,
       commandsLeft: 0,
       problems: 0,
       failures: [],
@@ -1350,6 +1361,7 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
+      commandsSeen: 0,
       commandsLeft: 0,
       problems: 0,
       failures: [],
@@ -1583,6 +1595,7 @@ describe("chaos harness on a fake connection", () => {
       postgresLeft: false,
       providerRecordsFound: 1,
       providerRecordsLeft: 1,
+      commandsSeen: 0,
       commandsLeft: 0,
       problems: 0,
       failures: [],
@@ -1687,6 +1700,34 @@ describe("scene server cleanup", () => {
     await expect(cleanup("passed")()).rejects.toBe(disposeFailure);
     expect(entryState(harnessDir)).toBe("present");
   });
+
+  it(
+    "still disposes of the scene server when it cannot open what tells the end of its Postgres",
+    needs("fifo"),
+    async () => {
+      let disposed = 0;
+      const { cleanup, harnessDir, home } = await testedScene(async () => {
+        disposed += 1;
+        return { home: /** @type {FolderEnd} */ ("kept") };
+      });
+      // 통로가 있을 폴더의 자리에 파일이 있어 "없음"이 아닌 오류로 열리지 않는다.
+      await owner.step("CHAOS_FOLDER", () =>
+        writeFile(path.join(home, "postgres.owner"), "")
+      );
+      await expect(cleanup("passed")()).rejects.toEqual(
+        failureOf(AggregateError, {
+          errors: [
+            expect.objectContaining({ code: "ENOTDIR" }),
+            failureOf(SceneHomeFailure, {
+              detail: { code: "HOME_NOT_REMOVED", home, end: "kept" },
+            }),
+          ],
+        })
+      );
+      expect(disposed).toBe(1);
+      expect(entryState(harnessDir)).toBe("present");
+    }
+  );
 
   it("removes the folders once the scene server removed its home", async () => {
     /** @type {string | undefined} */

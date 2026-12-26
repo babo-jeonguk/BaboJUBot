@@ -24,7 +24,7 @@ export class SceneCommandFailure extends Error {
   constructor(code: CommandProblem, command: string) {
     super(
       code === "COMMAND_SILENT"
-        ? `${command} neither answered nor ended within ${commandLimitMs / 1000}s`
+        ? `${command} did not answer when asked`
         : `${command} did not end within ${commandLimitMs / 1000}s after it was told to`
     );
     this.code = code;
@@ -32,7 +32,7 @@ export class SceneCommandFailure extends Error {
   }
 }
 
-/** 본 명령(`seen`) 가운데 끝난 수와 아직 도는 수. 어느 쪽인지 모르는 것은 그 까닭이 `failures`에 있다. */
+/** 본 명령(`seen`) 가운데 끝을 본 수(`ended`)와 물음에 답한 수(`left`). 답하지 않았거나 끝을 보지 못한 까닭은 `failures`에 있다. */
 export type CommandsLook = {
   seen: number;
   ended: number;
@@ -53,7 +53,7 @@ export type SceneCommands = {
   runs: (command: SceneCommand) => string[];
   /** 지금 묻고 답을 받는다. */
   look: (runs: readonly string[]) => Promise<CommandsLook>;
-  /** 남은 명령에 끝내라고 하고 끝을 본 뒤 듣기를 그친다. `left`는 들어올 때 돌던 수다. */
+  /** 지금 묻고 이어서 끝내라고 한 뒤 듣기를 그친다. 돌던 명령은 답하고 끝나므로 `left`와 `ended`에 모두 든다. */
   end: () => Promise<CommandsLook>;
 };
 
@@ -96,11 +96,26 @@ export function sceneCommands(timers: Clock): SceneCommands {
     }
   }
 
-  const stop = async (run: string): Promise<CommandState> => {
+  /** 묻고 바로 끝내라고 한다: 명령은 온 차례대로 하므로 돌고 있으면 답한 뒤에 끝난다. 이미 끝난 것은 묻지 않은 것과 같다. */
+  const finish = async (run: string) => {
+    let over = false;
+    const ending = inTime((fire) =>
+      lines.whenOver(run, () => {
+        over = true;
+        fire();
+      })
+    );
+    const wasOver = over;
+    const ask = lines.ask(run);
     lines.stop(run);
-    return (await inTime((fire) => lines.whenOver(run, fire)))
+    const end: CommandState = (await ending)
       ? endOf(run)
       : { failure: new SceneCommandFailure("COMMAND_NOT_ENDED", run) };
+    if (wasOver) return [end];
+    const answer: CommandState = lines.answered(run, ask)
+      ? "left"
+      : { failure: new SceneCommandFailure("COMMAND_SILENT", run) };
+    return [answer, end];
   };
 
   const allRuns = () => names.flatMap(lines.arrivedAs);
@@ -128,23 +143,28 @@ export function sceneCommands(timers: Clock): SceneCommands {
       const closed = server.listening ? once(server, "close") : undefined;
       if (closed) server.close();
       const runs = allRuns();
-      const before = await statesOf(runs);
-      const ends = await Promise.all(runs.map(stop));
-      for (const socket of sockets) socket.destroy();
+      const finished = await Promise.all(runs.map(finish));
+      // 서버의 닫힘은 연결마다의 닫힘보다 먼저 올 수 있고, 연결의 끝은 그 연결이 닫혀야 정해진다.
+      await Promise.all(
+        [...sockets].map(
+          (socket) =>
+            new Promise<void>((resolve) => {
+              socket.once("close", () => resolve());
+              socket.destroy();
+            })
+        )
+      );
       await closed;
       // 정리하는 사이에 들어온 명령은 여기서 연결이 끊겼으므로 끝을 모른다.
-      const late = allRuns().slice(runs.length).map(endOf);
-      const { ended, failures } = counted([
-        // 끝은 봤어도 들어올 때 답하지 않은 명령은 돌고 있었는지 모른다.
-        ...ends.map((end, at) =>
-          end === "ended" && before[at] !== "left" ? before[at]! : end
-        ),
-        ...late,
+      const late = allRuns().filter((run) => !runs.includes(run));
+      const { ended, left, failures } = counted([
+        ...finished.flat(),
+        ...late.map(endOf),
       ]);
       return {
         seen: runs.length + late.length,
         ended,
-        left: counted(before).left,
+        left,
         failures: [...failures, ...lines.faults()],
       };
     },

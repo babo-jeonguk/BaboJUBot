@@ -277,9 +277,16 @@ const cleanServer = async () => ({
   providerRecordsLeft: 0,
   home: "removed",
 });
-const commandCleanup = ({ failures, problems, commandsLeft, harness }) => ({
+const commandCleanup = ({
   failures,
   problems,
+  commandsSeen,
+  commandsLeft,
+  harness,
+}) => ({
+  failures,
+  problems,
+  commandsSeen,
   commandsLeft,
   harness,
 });
@@ -307,6 +314,7 @@ ownedTest(
         { step: "command end", code: "COMMAND_SILENT" },
       ],
       problems: 2,
+      commandsSeen: 3,
       commandsLeft: 2,
       harness: "kept",
     });
@@ -329,6 +337,7 @@ ownedTest(
     assert.deepEqual(commandCleanup(cleanup), {
       failures: [{ step: "command end", code: "EBUSY" }],
       problems: 1,
+      commandsSeen: null,
       commandsLeft: null,
       harness: "kept",
     });
@@ -371,6 +380,7 @@ ownedTest(
     assert.deepEqual(commandCleanup(cleanup), {
       failures: [],
       problems: 0,
+      commandsSeen: 2,
       commandsLeft: 2,
       harness: "removed",
     });

@@ -1298,8 +1298,8 @@ const timedJobs = Object.freeze([
         filesRuntime: 284_000,
         serverFiles: 144_000,
       },
-      // macOS에서 아직 재지 못했다: Linux의 38초에 다른 묶음의 macOS·Linux 비(1.3배)를 곱한 어림값이다.
-      ownSteps: [{ ...macosDatabaseEnd, usualMs: 50_000 }],
+      // 이 step은 새것이라 main의 값이 아직 없다: PR run 51984228057 한 번의 값이다.
+      ownSteps: [{ ...macosDatabaseEnd, usualMs: 27_000 }],
     },
     {
       id: "test-windows",
