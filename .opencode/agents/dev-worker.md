@@ -732,12 +732,6 @@ permissions:
     resource: "*/packages/process/src/organization-events-support.ts"
     effect: deny
   - action: edit
-    resource: "packages/process/src/process-end-support.ts"
-    effect: deny
-  - action: edit
-    resource: "*/packages/process/src/process-end-support.ts"
-    effect: deny
-  - action: edit
     resource: "packages/process/src/ready-line-support.ts"
     effect: deny
   - action: edit
