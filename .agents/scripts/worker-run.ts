@@ -203,6 +203,7 @@ export function createWorkerRun({
             })
         );
       }, lose);
+      tree.delivered.catch(lose);
       if (requested) stopFor(requested);
     });
   }
