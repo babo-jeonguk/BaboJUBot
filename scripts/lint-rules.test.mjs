@@ -3280,7 +3280,7 @@ test("test code may bound a wait with a timed signal, or expect another failure 
 // agent 도구의 시험은 TypeScript라 scripts/script-lint-rules.test.mjs가 Promise 규칙을 본다.
 const jsPromisePlaces = [
   "scripts/gh-post.test.mjs",
-  "scripts/live/processes.test.mjs",
+  "scripts/live/provider-scenes.test.mjs",
   "apps/server/test/chaos-harness.test.mjs",
 ];
 const jsFakePlace = "apps/web/e2e/support/misbehaving-server.mjs";
@@ -3348,7 +3348,7 @@ test("tests may not make a promise, wait for something else and only then wait f
   assert.deepEqual(
     await idsOf(
       `import { once } from "node:events";\nimport { spawn } from "node:child_process";\nconst child = spawn("node");\nconst exited = once(child, "exit");\nawait once(child, "spawn");\nawait exited;\n`,
-      "scripts/live/processes.test.mjs",
+      "scripts/live/provider-scenes.test.mjs",
       markRules
     ),
     [diagnostic("tests/no-unmarked-later-await", "unmarked")]

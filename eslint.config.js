@@ -1034,8 +1034,8 @@ export default defineConfig([
     rules: { "product/bounded-command": "error" },
   },
   {
-    files: productFiles,
-    ignores: testFiles,
+    files: [...productFiles, ...programFiles],
+    ignores: programIgnores,
     plugins: { product: productRules },
     rules: { "product/no-number-signal": "error" },
   },

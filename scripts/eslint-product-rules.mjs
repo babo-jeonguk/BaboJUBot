@@ -666,8 +666,17 @@ const noProcessGroupSignal = {
   },
 };
 
-/** 번호로 프로세스를 끄는 명령(경로를 떼고 소문자로, `.exe` 없이). */
-const killCommands = new Set(["kill", "pkill", "killall", "taskkill"]);
+/** 번호나 이름으로 프로세스를 끄거나 찾는 명령(경로를 떼고 소문자로, `.exe` 없이). `ps`는 대상(`-p`)이 보이지 않으면 찾는 것이다. */
+const numberCommands = new Map([
+  ["kill", "signal"],
+  ["pkill", "signal"],
+  ["killall", "signal"],
+  ["taskkill", "signal"],
+  ["pgrep", "search"],
+  ["pidof", "search"],
+  ["tasklist", "search"],
+]);
+const shells = new Set(["sh", "bash", "dash", "zsh"]);
 export const processLaunchers = new Map([
   ["launchTree", "option"],
   ["runTree", "option"],
@@ -739,6 +748,8 @@ export const processNonLaunchers = [
   "ownedTreeRunCapMs",
   "awaitedLater",
   "acquireLifelines",
+  "watchLifelines",
+  "hold",
   "testFolders",
   "testedRoundsOn",
   "runSuiteSetup",
@@ -748,20 +759,13 @@ export const processNonLaunchers = [
   "setup",
   "testRunFolder",
   "ownedSpy",
-  "exited",
   "OutputLines",
   "lineMatching",
   "OrganizationStreamFailure",
   "readOnEvent",
-  "processRuns",
-  "observedProcess",
   "nextStartSecond",
   "processGone",
-  "processExited",
-  "processStopped",
   "processesLeft",
-  "groupGone",
-  "groupExited",
   "pollFor",
   "boundedBy",
   "ownedUntil",
@@ -832,18 +836,43 @@ const commandName = (file) =>
     .at(-1)
     .toLowerCase()
     .replace(/\.exe$/, "");
-function launchedCommand(kind, args) {
-  if (kind === "first") return stringOf(args[0]);
-  if (kind === "line") return stringOf(args[0])?.trim().split(/\s+/)[0];
+/** 명령과 인자의 글자들. 글자로 적지 않은 자리는 undefined이고, 인자를 목록으로 적지 않았으면 명령만 돌려준다. */
+function launchedWords(kind, args) {
+  const words = (node) =>
+    node?.type === "ArrayExpression" ? node.elements.map(stringOf) : [];
+  if (kind === "first") return [stringOf(args[0]), ...words(args[1])];
   const options = kind === "ownerOption" ? args[1] : args[0];
-  if (options?.type !== "ObjectExpression") return undefined;
-  const command = options.properties.find(
-    (property) =>
-      property.type === "Property" && keyName(property) === "command"
-  );
-  return command?.value.type === "ArrayExpression"
-    ? stringOf(command.value.elements[0])
-    : undefined;
+  if (options?.type !== "ObjectExpression") return [];
+  const listed = (key) =>
+    words(
+      options.properties.find(
+        (property) => property.type === "Property" && keyName(property) === key
+      )?.value
+    );
+  return [...listed("command"), ...listed("args")];
+}
+/** 명령 줄을 셸의 구분자로 나눈 명령마다의 낱말. */
+const commandsInLine = (line) =>
+  line.split(/[;&|()`{}\n]+/).map((command) => command.trim().split(/\s+/));
+function numberCommandIn(words) {
+  const [file, ...args] = words;
+  if (file === undefined) return undefined;
+  const name = commandName(file);
+  if (shells.has(name)) {
+    const line = args[args.indexOf("-c") + 1];
+    return args.includes("-c") && line !== undefined
+      ? firstNumberCommand(commandsInLine(line))
+      : undefined;
+  }
+  if (name === "ps") return args.includes("-p") ? undefined : "search";
+  return numberCommands.get(name);
+}
+function firstNumberCommand(commands) {
+  for (const words of commands) {
+    const found = numberCommandIn(words);
+    if (found) return found;
+  }
+  return undefined;
 }
 function launcherKind(context, callee) {
   const origin = originOf(context.sourceCode.getScope(callee), callee);
@@ -859,34 +888,118 @@ function launcherKind(context, callee) {
     return undefined;
   return processLaunchers.get(origin.path[0]);
 }
+/** 넘긴 글이 프로그램이 되어 도는 자리: 띄우는 호출, 연결을 쥐는 프로그램의 문장(`hold`·`lifelineHolder`), 파일로 쓰는 글. */
+const programWriters = new Set(
+  ["fs", "fs/promises"].flatMap((module) =>
+    ["writeFile", "writeFileSync"].map((name) => `module:${module}:${name}`)
+  )
+);
+function runsItsText(context, callee) {
+  const name = originName(context.sourceCode, callee) ?? "";
+  return (
+    programWriters.has(name) ||
+    calledMethod(callee) === "hold" ||
+    name.split(":").at(-1) === "lifelineHolder"
+  );
+}
+const signalText = /\bprocess\s*(?:\?\.|\.)\s*kill\b/;
+/** 인자 안의 글과, 그 인자가 이름으로 가리키는 상수의 글에 `process.kill`이 있는가. 함수 안과 다른 값의 흐름은 따라가지 않는다. */
+function signalsInText(sourceCode, node, seen = new Set()) {
+  if (!node || seen.has(node) || isFunction(node)) return false;
+  seen.add(node);
+  const inside = (child) => signalsInText(sourceCode, child, seen);
+  switch (node.type) {
+    case "Literal":
+      return typeof node.value === "string" && signalText.test(node.value);
+    case "TemplateLiteral":
+      return (
+        node.quasis.some(({ value }) => signalText.test(value.cooked ?? "")) ||
+        node.expressions.some(inside)
+      );
+    case "Identifier": {
+      const def = variableIn(sourceCode.getScope(node), node.name)?.defs[0];
+      return (
+        def?.type === "Variable" &&
+        def.parent.kind === "const" &&
+        def.node.id.type === "Identifier" &&
+        inside(def.node.init)
+      );
+    }
+    case "ArrayExpression":
+      return node.elements.some(inside);
+    case "ObjectExpression":
+      return node.properties.some((property) => inside(property.value));
+    case "BinaryExpression":
+      return inside(node.left) || inside(node.right);
+    case "CallExpression":
+      return node.arguments.some(inside);
+    default:
+      return false;
+  }
+}
+
+/**
+ * 부르는 모양이 아니라 `kill`을 얻는 자리를 본다: 신호 0, 자기 자신, 이름을 바꾸거나 넘긴 것도 같다. 알려진 한계: 실행하며 만든 글, 변수로
+ * 받은 명령, 지역 도움에 넘긴 글은 따라가지 않으며 리뷰가 본다.
+ */
 const noNumberSignal = {
   meta: {
     /** @type {"problem"} */
     type: "problem",
     docs: {
       description:
-        "leave signalling a process by its number to the supervisor, which holds the process it checked",
+        "leave signalling and searching for processes by number to the supervisor, which holds the process it checked",
     },
     schema: [],
     messages: {
       signal:
-        "번호(pid)로 프로세스에 신호를 보냅니다. 찾은 번호에 나중에 신호하면 그 사이 번호가 다른 프로그램에 다시 주어질 수 있습니다. 번호로 끄는 일은 감독 실행기가 표식이나 시작 시각을 확인한 바로 그 프로세스에만 합니다(Linux pidfd, Windows 프로세스 핸들). 띄운 트리는 launchTree(@babojubot/process)가 돌려준 stop()으로, 서버와 실행기가 함께 죽은 뒤의 남은 프로그램은 재시작 복구의 cleanThroughSupervisor(@babojubot/process/recovery)로 끄세요. 살아 있는지만 볼 때는 신호 0을 씁니다.",
+        "번호(pid)로 프로세스에 신호를 보내거나 살아 있는지 묻습니다. 그 사이 번호가 다른 프로그램에 다시 주어질 수 있습니다. 번호는 기록과 진단 값이지 제어 핸들이 아닙니다. 직접 띄운 자식·트리(launchTree의 stop(), @babojubot/process) 또는 등록된 상대의 연결(acquireLifelines, @babojubot/process/lifelines)을 사용하고, 서버와 실행기가 함께 죽은 뒤의 남은 프로그램은 재시작 복구의 cleanThroughSupervisor(@babojubot/process/recovery)로 끄세요. 끝을 확인하지 못하면 원인과 폴더를 남기세요.",
+      search:
+        "이름이나 명령 줄로 프로세스를 찾습니다. 같은 글을 가진 다른 프로그램이 걸리고, 찾은 번호는 그 사이 다른 프로그램에 다시 주어질 수 있으며, 아무도 찾지 못한 것은 끝났다는 증거가 아닙니다. 직접 띄운 자식·트리 또는 등록된 상대의 연결(acquireLifelines, @babojubot/process/lifelines)로 보고, 끝을 확인하지 못하면 원인과 폴더를 남기세요.",
     },
   },
   create(context) {
+    const { sourceCode } = context;
+    const kill = (node) =>
+      originName(sourceCode, node) === "global:process.kill";
+    const signal = (node) => context.report({ node, messageId: "signal" });
     return {
+      MemberExpression(node) {
+        if (kill(node)) signal(node);
+      },
+      ImportSpecifier(node) {
+        if (kill(node.local)) signal(node);
+      },
+      ExportSpecifier(node) {
+        const { source } = node.parent;
+        if (
+          source &&
+          (node.local.name ?? node.local.value) === "kill" &&
+          /^(?:node:)?process$/.test(source.value)
+        )
+          signal(node);
+      },
+      VariableDeclarator(node) {
+        if (node.id.type !== "ObjectPattern") return;
+        for (const variable of sourceCode.getDeclaredVariables(node))
+          if (kill(variable.identifiers[0])) signal(node);
+      },
       CallExpression(node) {
         const { callee, arguments: args } = node;
-        if (originName(context.sourceCode, callee) === "global:process.kill") {
-          const signal = args[1];
-          const probe = signal?.type === "Literal" && signal.value === 0;
-          if (!probe) context.report({ node, messageId: "signal" });
-          return;
-        }
         const kind = launcherKind(context, callee);
-        const command = kind && launchedCommand(kind, args);
-        if (command !== undefined && killCommands.has(commandName(command)))
-          context.report({ node, messageId: "signal" });
+        if (kind) {
+          const found = firstNumberCommand(
+            kind === "line"
+              ? commandsInLine(stringOf(args[0]) ?? "")
+              : [launchedWords(kind, args)]
+          );
+          if (found) context.report({ node, messageId: found });
+        }
+        if (
+          (kind || runsItsText(context, callee)) &&
+          args.some((argument) => signalsInText(sourceCode, argument))
+        )
+          signal(node);
       },
     };
   },

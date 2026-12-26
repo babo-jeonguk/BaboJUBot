@@ -33,8 +33,8 @@ const osBehaviours = {
     what: "프로세스 그룹과 세션",
     missingOn: ["windows"],
   },
-  "process-listing-commands": {
-    what: "프로세스를 조회하는 ps·pgrep",
+  "process-field-command": {
+    what: "프로세스 하나의 칸을 답하는 ps",
     missingOn: ["windows"],
   },
   "posix-open-errors": {
@@ -116,11 +116,6 @@ const probed = {
   },
   "unreadable-by-mode": {
     what: "권한 비트로 파일 읽기를 막는 것",
-    missingOn: ["windows"],
-    variable: "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
-  },
-  "signal-refusing-pid-1": {
-    what: "이 사용자의 신호를 거절하는 pid 1",
     missingOn: ["windows"],
     variable: "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
   },

@@ -89,7 +89,7 @@ apps/server ──> @babojubot/db ─────────┐
 | --- | --- | --- |
 | `@babojubot/process` | `launchTree`, `runTree`, `runForAnswer`, `unconfirmedEnd`, `TreeLaunchRefused`, `prepareSupervisor`, `requireSupervisor`, `runCommand`, `readCommand`, `boundChild`, `psField`, `Clock`, `realClock` | Product code, dev scripts, tests |
 | `/remove-folder` | Folder deletion (retries transient Windows locks only) | Product code, dev scripts, tests |
-| `/test-cleanup` | Test process and folder cleanup (`folderRemoval`, `killUnlessGone`, `awaitedLater`, etc.), the wait for a server state through its organization Events (`readOnEvent`), and dev-script waits (`pollFor`, `boundedBy`, `ownedUntil`, `observeWithin`) | Dev scripts, tests |
+| `/test-cleanup` | Test process and folder cleanup (`folderRemoval`, `awaitedLater`, `endLifeline`, etc.), the wait for a server state through its organization Events (`readOnEvent`), and dev-script waits (`pollFor`, `boundedBy`, `ownedUntil`, `observeWithin`) | Dev scripts, tests |
 | `/owned-test` | `ownedTest`: one node:test test as one round of a tiered owner, refused (with the same `suiteRefusal` as Vitest) unless the node runner's suite context covers its tier | node:test tests |
 | `/launcher-setup-node` | Per-file Supervisor setup for node:test files (a `before` hook bounded by `suiteSetupMs`) | node:test tests |
 | `/test-tiers` | Derived test time limits and the CI step formula (`ciStepMs`, `suiteSetupMs`, tier values), the node runner's suite context variable (`suiteContextVariable`); not the margin | Test configs, suite definitions, the node runner, the CI gate |
@@ -106,6 +106,8 @@ apps/server ──> @babojubot/db ─────────┐
 All other callers terminate spawned process trees solely through the `stop()` handle returned at launch.
 
 A cleanup that ends what a Run left accepts only a Run that has ended: `LeftRun`, made by `unconfirmedEnd` when a stop is refused, or a record an earlier server wrote. A live Run of this server has neither, so a recheck cannot end it.
+
+The supervisor acts through the identity it owns. Test and development observers do not regain that authority from a record. The embedded database's synchronous exit fallback still signals through `pg_ctl` by number; this is a remaining limitation, not a pattern for cleanup code.
 
 ## Seams
 

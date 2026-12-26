@@ -90,7 +90,7 @@ const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
 
 /**
  * EPERM은 그 번호의 프로세스가 있다는 뜻이지만 시험이 띄운 것인지 알 수 없어(다른 사용자가 번호를 다시 씀) 원인과 함께 던진다.
- * Windows도 libuv `uv_kill`이 같은 코드를 낸다. 거두어지기 전의 좀비는 있는 것으로 답한다(좀비를 끝난 것으로 볼 곳은 `exited`).
+ * Windows도 libuv `uv_kill`이 같은 코드를 낸다. 거두어지기 전의 좀비는 있는 것으로 답한다.
  */
 export function processAlive(pid: number) {
   try {

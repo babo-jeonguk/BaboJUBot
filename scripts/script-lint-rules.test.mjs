@@ -547,14 +547,50 @@ const numberSignals = {
   "an absolute kill in a command line": `import { execSync } from "node:child_process";\nexecSync("/usr/bin/pkill -f x", { timeout: 1000, killSignal: "SIGKILL" });\n`,
   "pkill through a renamed runCommand": `import { runCommand as run } from "@babojubot/process";\nawait run("pkill", ["-f", "x"], { limitMs: 1000 });\n`,
   "process.kill through an alias": `const proc = process;\nexport function stop(pid) {\n  proc.kill(pid, "SIGTERM");\n}\n`,
+  "signal 0": `export function alive(pid) {\n  process.kill(pid, 0);\n}\n`,
+  "a signal to itself": `process.kill(process.pid, "SIGTERM");\n`,
+  "a signal to a group": `export function stop(group) {\n  process.kill(-group, "SIGTERM");\n}\n`,
+  "a caught signal": `export function alive(pid) {\n  try {\n    process.kill(pid, 0);\n    return true;\n  } catch {\n    return false;\n  }\n}\n`,
+  "process.kill handed over": `export const stopAll = (pids) => pids.map(process.kill);\n`,
+  "process.kill bound": `export const stop = process.kill.bind(process);\n`,
+  "process.kill under another name": `const end = process.kill;\nexport const stop = (pid) => end(pid);\n`,
+  "process.kill through an optional access": `export const stop = (pid) => process?.kill?.(pid);\n`,
+  "process.kill through the global object": `export const stop = (pid) => globalThis.process.kill(pid);\n`,
+  "kill taken out of process": `const { kill } = process;\nexport const stop = (pid) => kill(pid);\n`,
+  "kill imported": `import { kill } from "node:process";\nexport const stop = (pid) => kill(pid);\n`,
+  "kill imported under another name": `import { kill as end } from "process";\nexport const stop = (pid) => end(pid);\n`,
+  "kill passed on": `export { kill } from "node:process";\n`,
+  "kill of the default import": `import proc from "node:process";\nexport const stop = (pid) => proc.kill(pid);\n`,
+  "kill of the namespace import": `import * as proc from "node:process";\nexport const stop = (pid) => proc.kill(pid);\n`,
+  "kill taken from a dynamic import": `const { kill: end } = await import("node:process");\nexport const stop = (pid) => end(pid);\n`,
+  "kill later in a command line": `import { execSync } from "node:child_process";\nexecSync("sleep 1; kill -9 42", { timeout: 2000, killSignal: "SIGKILL" });\n`,
+  "kill through a shell": `import { runCommand } from "@babojubot/process";\nawait runCommand("/bin/sh", ["-c", "test -d x && kill -9 42"], { limitMs: 1000 });\n`,
+  "a program text that signals": `import { runCommand } from "@babojubot/process";\nawait runCommand(process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"], { limitMs: 1000 });\n`,
+  "a program text in a constant":
+    'import { launchTree } from "@babojubot/process";\nconst name = String(Date.now());\nconst program = `console.log(${name}); process.kill(process.ppid);`;\nconst tree = launchTree({ command: [process.execPath, "-e", program], args: [], cwd: ".", env: {}, stdio: "pipe" });\nawait tree.stop();\n',
+  "a program file that signals": `import { writeFile } from "node:fs/promises";\nawait writeFile("fake.mjs", "process.kill(process.pid);");\n`,
+  "what a held program does": `export const code = (lifelines) => lifelines.hold("child", "process.kill(process.pid);");\n`,
+};
+const numberSearches = {
+  "pgrep by readCommand": `import { readCommand } from "@babojubot/process";\nawait readCommand("pgrep", ["-f", "x"], { limitMs: 1000, maxOutputBytes: 10 });\n`,
+  "tasklist by execFileSync": `import { execFileSync } from "node:child_process";\nexecFileSync("tasklist.exe", [], { timeout: 1000, killSignal: "SIGKILL" });\n`,
+  "a ps of every process": `import { runTree } from "@babojubot/process";\nawait runTree({ command: ["/usr/bin/ps", "-A"], args: [], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" });\n`,
+  "a ps whose arguments follow the command": `import { runTree } from "@babojubot/process";\nawait runTree({ command: ["ps"], args: ["-eo", "pid,args"], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" });\n`,
+  "a ps whose arguments are not shown": `import { readCommand } from "@babojubot/process";\nexport const ask = (args) => readCommand("ps", args, { limitMs: 1000, maxOutputBytes: 10 });\n`,
+  "a ps in a command line": `import { execSync } from "node:child_process";\nexecSync("ps aux | grep x", { timeout: 1000, killSignal: "SIGKILL" });\n`,
 };
 const keptNumberCalls = [
-  `export function alive(pid) {\n  process.kill(pid, 0);\n}\n`,
   `export function stop(child) {\n  child.kill("SIGTERM");\n}\n`,
   `export async function stop(tree) {\n  await tree.stop();\n}\n`,
   `import { cleanThroughSupervisor } from "@babojubot/process/recovery";\nawait cleanThroughSupervisor({ lease: "x" });\n`,
   `import { execFileSync } from "node:child_process";\nexecFileSync("ps", ["-o", "lstart=", "-p", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
-  `import { runTree } from "@babojubot/process";\nawait runTree({ command: ["/usr/bin/ps", "-A"], args: [], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" });\n`,
+  `import { runTree } from "@babojubot/process";\nawait runTree({ command: ["ps"], args: ["-o", "lstart=", "-p", "42"], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" });\n`,
+  `import { runCommand } from "@babojubot/process";\nawait runCommand("docker", ["ps", "-aq"], { limitMs: 1000 });\n`,
+  `import { runCommand } from "@babojubot/process";\nawait runCommand("/bin/sh", ["-c", "echo kill pgrep"], { limitMs: 1000 });\n`,
+  // 띄우지 않는 글과 이름이 같은 다른 것.
+  `export const title = "process.kill and pgrep are not used";\n`,
+  `export function stop(process) {\n  process.kill();\n}\n`,
+  `import { pid } from "node:process";\nexport const own = () => pid;\n`,
   `import { launchTree } from "@babojubot/process";\nconst tree = launchTree({ command: [process.execPath, "-e", "1"], args: [], cwd: ".", env: {}, stdio: "pipe" });\nawait tree.stop();\n`,
   `export function run(spawn) {\n  spawn("kill", ["-9", "42"]);\n}\n`,
 ];
@@ -630,18 +666,24 @@ test("every function the process package exports is classified as a launcher or 
     );
 });
 
-test("signalling a process by its number is left to the supervisor", async () => {
+test("signalling a process by its number and searching for one are left to the supervisor", async () => {
   for (const place of [
     "apps/server/src/app.ts",
     "packages/runtime/src/providers/recovery.ts",
     "packages/process/src/lease.ts",
+    ...scriptPlaces,
+    ...fakePlaces,
   ]) {
-    for (const [shape, code] of Object.entries(numberSignals))
-      assert.deepEqual(
-        await idsOf(code, place, numberRule),
-        [diagnostic("product/no-number-signal", "signal")],
-        `${place}: ${shape}`
-      );
+    for (const [messageId, shapes] of Object.entries({
+      signal: numberSignals,
+      search: numberSearches,
+    }))
+      for (const [shape, code] of Object.entries(shapes))
+        assert.deepEqual(
+          await idsOf(code, place, numberRule),
+          [diagnostic("product/no-number-signal", messageId)],
+          `${place}: ${shape}`
+        );
     for (const code of keptNumberCalls)
       assert.deepEqual(
         await lint(code, place, numberRule),
@@ -649,17 +691,6 @@ test("signalling a process by its number is left to the supervisor", async () =>
         `${place}: ${code}`
       );
   }
-  for (const place of [
-    ...chainTestPlaces,
-    ...scriptPlaces,
-    "scripts/live/chaos-run.mjs",
-  ])
-    for (const code of Object.values(numberSignals))
-      assert.deepEqual(
-        await lint(code, place, numberRule),
-        [],
-        `${place}: ${code}`
-      );
 });
 
 const boundedRule = ["product/bounded-command"];

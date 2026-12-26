@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { leaseVariable, processStartTicks } from "./lease.ts";
 import { acquireLifelines } from "./lifeline-support.ts";
-import { lineMatching, OutputLines } from "./process-test-support.ts";
+import { lineMatching, OutputLines } from "./ready-line-support.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { TreeStopFailure } from "./supervised.ts";
 import { cleanThroughSupervisor } from "./supervisor.ts";

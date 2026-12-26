@@ -37,7 +37,7 @@ async function fakePs(script: string) {
   vi.stubEnv("PATH", `${folder}${path.delimiter}${process.env.PATH}`);
 }
 
-describe("a ps field query", needs("process-listing-commands"), () => {
+describe("a ps field query", needs("process-field-command"), () => {
   it("reads the field of a running process", () => {
     expect(psField(process.pid, "pid", stageTierMs.step)).toBe(
       String(process.pid)

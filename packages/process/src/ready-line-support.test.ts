@@ -1,22 +1,17 @@
-import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 import {
   lineMatching,
   OutputLines,
   ReadyLineFailure,
+  readyLine,
   type ReadySource,
 } from "./ready-line-support.ts";
-import { failureOf, sameAs } from "./failure-of-support.ts";
-import { PsQueryFailure } from "./ps.ts";
-import {
-  spawn,
-  type ChildProcess,
-  type SpawnSyncReturns,
-} from "node:child_process";
+import { failureOf } from "./failure-of-support.ts";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, Socket, type AddressInfo } from "node:net";
 import { isDisconnect } from "@babojubot/contracts";
 import { once } from "node:events";
 import { finished } from "node:stream/promises";
-import { describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { StageTimeout } from "./stage-timeout.ts";
 import {
   acquireListener,
@@ -28,12 +23,10 @@ import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
-import { exited, readyLine } from "./process-test-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
 import { testFolders } from "./test-folders.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 import type { StageDeadline } from "./within-support.ts";
-import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -53,75 +46,6 @@ declare module "./within-support.ts" {
     PROCESS_SUPPORT_PROGRAM_END: Record<string, never>;
   }
 }
-
-// 종료 확인에 조회 실패를 넣는 자리. 시험마다 그 시험이 띄운 프로그램의 번호·상태 파일로 고르고, 그 밖의 호출은 실제 함수를 부른다.
-const injected = vi.hoisted(() => ({
-  /** 정확히 이 파일(`at`, 그 시험이 띄운 프로그램의 `/proc/<pid>/stat`)을 읽으면 `cause`로 실패하고 그 파일을 `failedAt`에 남긴다. */
-  read: undefined as
-    { at: string; cause: Error; failedAt: string[] } | undefined,
-  /**
-   * 이 번호(`pid`, 그 시험이 띄운 프로그램)를 묻는 `ps` 실행의 명령·인수를 `asked`에 남긴다. `reply`가 있으면 띄우지 않고 그 답을
-   * 준다.
-   */
-  ps: undefined as
-    | {
-        pid: number;
-        reply?: Partial<SpawnSyncReturns<string>>;
-        asked: unknown[][];
-      }
-    | undefined,
-  /**
-   * 정확히 이 번호(`pid`, 그 시험이 띄운 프로그램)에 이 신호(`signal`)를 보내면 `cause`로 실패하고 그 `[번호, 신호]`를 `failedAt`에
-   * 남긴다.
-   */
-  kill: undefined as
-    { pid: number; signal: Signal; cause: Error; failedAt: Sent[] } | undefined,
-}));
-type Signal = string | number | undefined;
-type Sent = [number, Signal];
-vi.mock("node:fs", async (original) => {
-  const fs = await original<typeof import("node:fs")>();
-  const readFileSync = ((...args: Parameters<typeof fs.readFileSync>) => {
-    const fault = injected.read;
-    if (fault?.at === String(args[0])) {
-      fault.failedAt.push(String(args[0]));
-      throw fault.cause;
-    }
-    return fs.readFileSync(...args);
-  }) as typeof fs.readFileSync;
-  return { ...fs, readFileSync };
-});
-// 시험 지원 모듈은 신호를 `node:process`의 `kill`로 보낸다: 그 모듈 경계에서 대역하고 전역 `process.kill`은 바꾸지 않는다.
-vi.mock("node:process", async (original) => {
-  const real = await original<typeof import("node:process")>();
-  const kill = ((pid: number, signal?: string | number) => {
-    const fault = injected.kill;
-    if (fault?.pid === pid && fault.signal === signal) {
-      fault.failedAt.push([pid, signal]);
-      throw fault.cause;
-    }
-    return real.kill(pid, signal);
-  }) as typeof real.kill;
-  return { ...real, kill };
-});
-vi.mock("node:child_process", async (original) => {
-  const cp = await original<typeof import("node:child_process")>();
-  const spawnSync = ((...args: Parameters<typeof cp.spawnSync>) => {
-    const asking = injected.ps;
-    const [command, argv] = args;
-    if (
-      asking &&
-      command === "ps" &&
-      Array.isArray(argv) &&
-      argv.includes(String(asking.pid))
-    ) {
-      asking.asked.push([command, [...argv]]);
-      if (asking.reply) return asking.reply;
-    }
-    return cp.spawnSync(...args);
-  }) as typeof cp.spawnSync;
-  return { ...cp, spawnSync };
-});
 
 const owner = testFolders({ tier: "process" });
 
@@ -495,186 +419,4 @@ it("fails when the program's output ends without its ready line", async () => {
     })
   );
   await expect(lineFrom(child, "ready")).rejects.toEqual(endedFirst);
-});
-
-/** 시험이 끝날 때까지 도는 프로그램. 시험이 끝나면 끄고 끝날 때까지 기다린다. */
-function running() {
-  const child = owner.ownChild(() =>
-    spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-      stdio: "ignore",
-    })
-  );
-  return child.pid!;
-}
-
-/** `code` 오류. */
-const failure = (code: string) =>
-  Object.assign(new Error(`injected ${code}`), { code });
-
-/** `run`이 던진 오류. 던지지 않으면 실패한다. */
-function thrown(run: () => unknown) {
-  try {
-    run();
-  } catch (error) {
-    return error as Error;
-  }
-  throw new Error("expected a failure");
-}
-
-// 종료 확인은 "없음"만 끝난 것으로 본다. 조회가 실패하면 끝났다고 답하지 않고 pid·원인과 함께 실패한다.
-describe("exited", () => {
-  it("answers false for a running program and true once it has exited", async () => {
-    const child = owner.ownChild(() =>
-      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-        stdio: "ignore",
-      })
-    );
-    const exit = owner.observe(child, "exit");
-    expect(exited(child.pid!)).toBe(false);
-    child.kill("SIGKILL");
-    await owner.wait(exit, "PROCESS_SUPPORT_PROGRAM_EXIT");
-    expect(exited(child.pid!)).toBe(true);
-  });
-
-  it("fails with the pid and the cause when signal 0 is refused", () => {
-    const pid = running();
-    const fault = {
-      pid,
-      signal: 0,
-      cause: failure("EPERM"),
-      failedAt: [] as Sent[],
-    };
-    owner.own(async () => {
-      injected.kill = undefined;
-    }, "restoring the signal failure");
-    injected.kill = fault;
-    const error = thrown(() => exited(pid));
-    expect(error).toEqual(
-      failureOf(ProcessCheckFailure, { detail: { code: "ALIVE_UNKNOWN", pid } })
-    );
-    expect(error.cause).toBe(fault.cause);
-    // 거절은 그 시험이 띄운 프로그램에 보낸 신호 0 하나에서 났다.
-    expect(fault.failedAt).toEqual([[pid, 0]]);
-  });
-
-  it(
-    "fails with the pid, the file and the cause when /proc cannot be read",
-    needs("procfs"),
-    () => {
-      const pid = running();
-      const fault = {
-        at: `/proc/${pid}/stat`,
-        cause: failure("EACCES"),
-        failedAt: [] as string[],
-      };
-      owner.own(async () => {
-        injected.read = undefined;
-      }, "restoring the status read");
-      injected.read = fault;
-      const error = thrown(() => exited(pid));
-      expect(error).toEqual(
-        failureOf(ProcessCheckFailure, {
-          detail: { code: "STAT_UNREADABLE", pid, file: `/proc/${pid}/stat` },
-        })
-      );
-      expect(error.cause).toBe(fault.cause);
-      // 읽기 실패는 그 시험이 띄운 프로그램의 상태 파일 하나에서 났다.
-      expect(fault.failedAt).toEqual([`/proc/${pid}/stat`]);
-    }
-  );
-
-  // /proc가 없는 시스템(macOS)의 경로를 Linux에서도 돌린다. Windows에는 ps가 없고 그 경로도 쓰지 않는다.
-  describe("without /proc", needs("process-listing-commands"), () => {
-    it("asks ps whether the program runs", async () => {
-      const child = owner.ownChild(() =>
-        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-          stdio: "ignore",
-        })
-      );
-      const exit = owner.observe(child, "exit");
-      const asking = { pid: child.pid!, asked: [] as unknown[][] };
-      owner.own(async () => {
-        injected.ps = undefined;
-      }, "restoring the ps query");
-      injected.ps = asking;
-      expect(exited(child.pid!, "darwin")).toBe(false);
-      // 살아 있는 동안의 답은 그 프로그램을 물은 ps에서 왔다.
-      expect(asking.asked).toEqual([
-        ["ps", ["-o", "stat=", "-p", String(child.pid)]],
-      ]);
-      child.kill("SIGKILL");
-      await owner.wait(exit, "PROCESS_SUPPORT_PROGRAM_EXIT");
-      expect(exited(child.pid!, "darwin")).toBe(true);
-    });
-
-    it("fails with the pid and what ps reported when ps fails", () => {
-      const pid = running();
-      const asking = {
-        pid,
-        reply: {
-          status: 1,
-          stdout: "",
-          stderr: "ps: injected failure",
-          signal: null,
-        },
-        asked: [] as unknown[][],
-      };
-      owner.own(async () => {
-        injected.ps = undefined;
-      }, "restoring the ps query");
-      injected.ps = asking;
-      expect(thrown(() => exited(pid, "darwin"))).toEqual(
-        failureOf(PsQueryFailure, {
-          detail: {
-            code: "EXIT",
-            pid,
-            field: "stat",
-            status: 1,
-            signal: null,
-            reported: "ps: injected failure",
-          },
-        })
-      );
-      // 가짜 답은 그 시험이 띄운 프로그램을 물은 ps 한 번에 갔다.
-      expect(asking.asked).toEqual([
-        ["ps", ["-o", "stat=", "-p", String(pid)]],
-      ]);
-    });
-
-    it("fails with the pid and the cause when ps cannot start", () => {
-      const pid = running();
-      const cause = failure("ENOENT");
-      const asking = {
-        pid,
-        reply: {
-          status: null,
-          stdout: undefined,
-          stderr: undefined,
-          signal: null,
-          error: cause,
-        },
-        asked: [] as unknown[][],
-      };
-      owner.own(async () => {
-        injected.ps = undefined;
-      }, "restoring the ps query");
-      injected.ps = asking;
-      expect(thrown(() => exited(pid, "darwin"))).toEqual(
-        failureOf(PsQueryFailure, {
-          detail: {
-            code: "NOT_STARTED",
-            pid,
-            field: "stat",
-            error: "ENOENT",
-            reported: "",
-          },
-          cause: sameAs(cause),
-        })
-      );
-      // 띄우지 못한 답은 그 시험이 띄운 프로그램을 물은 ps 한 번에 갔다.
-      expect(asking.asked).toEqual([
-        ["ps", ["-o", "stat=", "-p", String(pid)]],
-      ]);
-    });
-  });
 });
