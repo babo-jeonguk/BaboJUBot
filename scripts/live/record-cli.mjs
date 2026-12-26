@@ -189,16 +189,17 @@ const flushed = () =>
         new Promise((resolve) => stream.write("", (error) => resolve(!error)))
     )
   ).then((results) => results.every(Boolean));
-const exitAfterLog = (code) =>
-  log.end((error) => {
-    if (error)
-      process.stderr.write(
-        `[record-cli] the recording could not be written (${failureCode(error)})\n`
-      );
-    void flushed().then((written) =>
-      process.exit(error || !written ? 1 : code)
+const logEnded = () =>
+  new Promise((resolve) => log.end((error) => resolve(error ?? undefined)));
+async function exitAfterLog(code) {
+  const error = await logEnded();
+  if (error)
+    process.stderr.write(
+      `[record-cli] the recording could not be written (${failureCode(error)})\n`
     );
-  });
+  const written = await flushed();
+  process.exit(error || !written ? 1 : code);
+}
 const outputCloseMs = 10_000;
 /** 트리가 끝났으니 출력을 쥔 프로그램은 없어 곧 닫힌다(공용 실행 `runTree`와 같은 판단). */
 const outputClosed = () =>
@@ -215,7 +216,7 @@ const outputClosed = () =>
       return false;
     }
   );
-void (async () => {
+async function relay() {
   // 프로그램이 스스로 끝나도 트리를 끈다(프로그램이 남긴 것까지).
   await Promise.race([child.exited, stopRequested]);
   const stopped = await child.stop().then(
@@ -230,8 +231,7 @@ void (async () => {
     switch (started.kind) {
       case "not-started":
         record("spawn-error", { code: failureCode(started.error) });
-        exitAfterLog(127);
-        return;
+        return 127;
       // 시작했는지 모르면 끄기가 거절한다. 그 실패는 위에서 적었다.
       case "start-unknown":
       case "running":
@@ -246,5 +246,6 @@ void (async () => {
   const complete = stopped && (await outputClosed());
   await queue;
   if (pending) process.stdout.write(pending);
-  exitAfterLog(complete ? (code ?? 1) : 1);
-})();
+  return complete ? (code ?? 1) : 1;
+}
+await exitAfterLog(await relay());

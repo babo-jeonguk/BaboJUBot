@@ -1,4 +1,4 @@
-import { failureMessage } from "@babojubot/contracts";
+import { attemptAll, failureMessage } from "@babojubot/contracts";
 import type { Clock, TreeExit, TreeStart } from "@babojubot/process";
 
 export type SendFailure =
@@ -120,7 +120,7 @@ export function createWorkerRun({
         spawnFailure: launched.spawnFailure,
       });
     const { tree } = launched;
-    return new Promise<AttemptResult>((done) => {
+    return new Promise<AttemptResult>((done, fail) => {
       let stopping: StopReason | undefined;
       let exit: TreeExit | undefined;
       let finished = false;
@@ -128,16 +128,28 @@ export function createWorkerRun({
       // The attempt's result also says whether its brief reached the worker. A tree confirmed stopped has no reader left, so
       // its write ends (sent, or failed because the worker's input closed) and the attempt waits for that. A failed stop or
       // start leaves that unknown: a live worker that never reads would hold the write forever, so the attempt ends it now.
-      const finish = (result: AttemptResult) => {
-        if (finished) return;
+      const end = () => {
         finished = true;
         for (const timer of timers) clock.clearTimeout(timer);
         stopCurrent = undefined;
+      };
+      const finish = (result: AttemptResult) => {
+        if (finished) return;
+        end();
         const withSend = (sendFailure: SendFailure | undefined) =>
           sendFailure === undefined ? result : { ...result, sendFailure };
         if (result.stopFailure || result.spawnFailure)
           done(withSend(tree.abandonBrief()));
-        else void tree.delivered.then((sent) => done(withSend(sent)));
+        else tree.delivered.then((sent) => done(withSend(sent)), fail);
+      };
+      // A tree's facts never reject. If one does, the attempt cannot go on: it stops the tree and fails with the cause.
+      const lose = (cause: unknown) => {
+        if (finished) return;
+        end();
+        attemptAll(
+          [() => Promise.reject(cause), () => tree.stop()],
+          "the worker's state was lost"
+        ).catch(fail);
       };
       // From here on the attempt waits for the stop only: its leader may end long before the rest of its tree.
       const stopFor = (reason: StopReason) => {
@@ -164,7 +176,7 @@ export function createWorkerRun({
           Math.max(0, deadlineAt - clock.now())
         )
       );
-      void tree.started.then((started) => {
+      tree.started.then((started) => {
         if (started.kind === "not-started" && !stopping)
           finish({
             spawnFailure: {
@@ -174,8 +186,8 @@ export function createWorkerRun({
               ...(started.error === undefined ? {} : { cause: started.error }),
             },
           });
-      });
-      void tree.exited.then((ended) => {
+      }, lose);
+      tree.exited.then((ended) => {
         exit = ended;
         if (stopping || finished) return;
         // The worker ended on its own. Stop what it left running; the attempt ends with that stop.
@@ -190,7 +202,7 @@ export function createWorkerRun({
               stopFailure: { when: "exit", failure: error },
             })
         );
-      });
+      }, lose);
       if (requested) stopFor(requested);
     });
   }

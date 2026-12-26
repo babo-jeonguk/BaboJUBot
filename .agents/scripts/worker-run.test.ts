@@ -650,7 +650,7 @@ ownedTest(
       const run = createWorkerRun({
         launch: () => {
           const tree = launch();
-          tree[unknown] = Promise.reject(cause);
+          tree[unknown] = Promise.reject<never>(cause);
           if (unknown === "delivered") tree.end(0);
           return tree;
         },
@@ -659,10 +659,8 @@ ownedTest(
         limitMs: 60_000,
         clock: manualClock(),
       });
-      await assert.rejects(
-        owner.step("WORKER_RUN_CALL", () => run.run()),
-        (error) => error === cause,
-        unknown
+      await owner.step("WORKER_RUN_CALL", () =>
+        assert.rejects(run.run(), (error) => error === cause, unknown)
       );
       assert.deepEqual(stopped, [100], unknown);
     }
@@ -687,12 +685,11 @@ ownedTest(
       limitMs: 60_000,
       clock: manualClock(),
     });
-    await assert.rejects(
-      owner.step("WORKER_RUN_CALL", () => run.run()),
-      (error) => {
+    await owner.step("WORKER_RUN_CALL", () =>
+      assert.rejects(run.run(), (error) => {
         assert.deepEqual(combinedParts(error), [cause, stopFailure]);
         return true;
-      }
+      })
     );
   }
 );

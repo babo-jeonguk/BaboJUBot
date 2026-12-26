@@ -254,7 +254,7 @@ ownedTest(
       const fake = fakeTree();
       const output = watched(fake.tree, manualClock(), 50);
       if (unknown === "exited") fake.started.resolve({ kind: "running" });
-      const waiting = awaitedLater(output.ready({ signal: neverAborted }));
+      const waiting = output.ready({ signal: neverAborted });
       fake[unknown].reject(failure);
       assert.deepStrictEqual(
         await waiting,
