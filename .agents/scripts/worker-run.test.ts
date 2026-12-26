@@ -651,7 +651,6 @@ ownedTest(
         launch: () => {
           const tree = launch();
           tree[unknown] = Promise.reject<never>(cause);
-          if (unknown === "delivered") tree.end(0);
           return tree;
         },
         hasSession: () => false,

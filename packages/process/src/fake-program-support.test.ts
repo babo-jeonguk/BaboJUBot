@@ -31,6 +31,9 @@ const fakeEnd = JSON.stringify(
 type Launched = {
   code: number | null;
   signal: NodeJS.Signals | null;
+  /** 닫지 않은 출력으로 받은 글 전체. */
+  stdout: string;
+  stderr: string;
   failures: unknown[];
 };
 
@@ -54,10 +57,13 @@ async function launched(
     spawn(command, [...args, "given"], { stdio: ["ignore", "pipe", "pipe"] })
   );
   const closed = owner.observe(child, "close");
-  child.stderr.resume();
+  const received = { stdout: "", stderr: "" };
+  for (const output of ["stdout", "stderr"] as const)
+    child[output]
+      .setEncoding("utf8")
+      .on("data", (text: string) => (received[output] += text));
   if (stdout === "closed") child.stdout.destroy();
-  else if (signal === undefined) child.stdout.resume();
-  else {
+  if (signal !== undefined) {
     const ready = owner.observe(new OutputLines(child), "line", {
       until: lineMatching("ready"),
     });
@@ -69,6 +75,7 @@ async function launched(
   return {
     code: child.exitCode,
     signal: child.signalCode,
+    ...received,
     failures: failures.flatMap(combinedParts),
   };
 }
@@ -129,7 +136,29 @@ const breakages: Record<
     source: `import { FakeFault } from ${fakeEnd};\nthrow new FakeFault({ code: "TOOL_REFUSED", status: 403 });`,
     code: 1,
     origin: "unhandledRejection",
-    cause: { name: "FakeFault", code: "TOOL_REFUSED" },
+    cause: {
+      name: "FakeFault",
+      code: "TOOL_REFUSED",
+      detail: { code: "TOOL_REFUSED", status: 403 },
+    },
+  },
+  "throws an error whose detail cannot be written": {
+    source: `const error = new TypeError("d");\nerror.detail = { error };\nthrow error;`,
+    code: 1,
+    origin: "unhandledRejection",
+    cause: { name: "TypeError", message: "d" },
+  },
+  "throws an error that is its own cause": {
+    source: `const error = new TypeError("loop");\nerror.cause = error;\nthrow error;`,
+    code: 1,
+    origin: "unhandledRejection",
+    cause: { name: "Error" },
+  },
+  "throws a value that has no text": {
+    source: `throw Object.create(null);`,
+    code: 1,
+    origin: "unhandledRejection",
+    cause: { name: "Error" },
   },
   "never finishes a top-level await": {
     source: `await new Promise(() => {});`,
@@ -142,8 +171,20 @@ const breakages: Record<
   "breaks through its own entry": {
     source: `import { breakFake } from ${fakeEnd};\nsetInterval(() => {}, 1000);\nbreakFake(new TypeError("b"));`,
     code: 1,
-    origin: "uncaughtException",
+    origin: "breakFake",
     cause: { name: "TypeError", message: "b" },
+  },
+  "breaks and then ends with 0": {
+    source: `import { breakFake } from ${fakeEnd};\nbreakFake(new TypeError("b"));\nprocess.exit(0);`,
+    code: 0,
+    origin: "breakFake",
+    cause: { name: "TypeError", message: "b" },
+  },
+  "breaks and then throws": {
+    source: `import { breakFake } from ${fakeEnd};\nbreakFake(new TypeError("first"));\nthrow new TypeError("second");`,
+    code: 1,
+    origin: "breakFake",
+    cause: { name: "TypeError", message: "first" },
   },
   "throws after it began an acted end": {
     source: `import { endActed } from ${fakeEnd};\nvoid endActed(0);\nthrow new TypeError("late");`,
@@ -166,6 +207,17 @@ for (const [shape, { source, code, origin, cause }] of Object.entries(
     else expect(failure.cause).toMatchObject(cause);
   });
 
+// 던지기와 연기한 끝 가운데 무엇이 먼저 오는지는 정해져 있지 않다.
+test("a fake program that breaks and then acts its end fails the test that launched it", async () => {
+  for (const code of [0, 4]) {
+    const end = await launched(
+      `import { breakFake, endActed } from ${fakeEnd};\nbreakFake(new TypeError("b"));\nawait endActed(${code});`
+    );
+    expect([1, code]).toContain(end.code);
+    expect(end.failures).toEqual([broken(end.code ?? -1, "breakFake")]);
+  }
+});
+
 test("a fake program whose output could not be delivered did not act its end", async () => {
   const end = await launched(
     `import { endActed } from ${fakeEnd};\nprocess.stdout.write("x".repeat(1 << 20));\nawait endActed(4);`,
@@ -179,19 +231,44 @@ test("a fake program that printed nothing acted its end even when nobody listens
     `import { endActed } from ${fakeEnd};\nawait endActed(4);`,
     { stdout: "closed" }
   );
-  expect(end).toEqual({ code: 4, signal: null, failures: [] });
+  expect(end).toEqual({
+    code: 4,
+    signal: null,
+    stdout: "",
+    stderr: "",
+    failures: [],
+  });
 });
 
-test("a fake program that ends with 0, or acts another end, passes with all of its output", async () => {
-  for (const [source, code] of [
-    [`process.exit(0);`, 0],
-    [``, 0],
-    [`import { endActed } from ${fakeEnd};\nawait endActed(0);`, 0],
-    [`import { endActed } from ${fakeEnd};\nawait endActed(70);`, 70],
-  ] as const)
+test("a fake program that ends with 0 passes without an acted end", async () => {
+  for (const source of [`process.exit(0);`, ``])
     expect(await launched(source)).toEqual({
+      code: 0,
+      signal: null,
+      stdout: "",
+      stderr: "",
+      failures: [],
+    });
+});
+
+test("a fake program that acts its end passes with all of its output", async () => {
+  // 파이프 버퍼(64 KiB)보다 커서, 다 내보내기 전에 끝나면 뒤가 잘린다.
+  const long = (name: string) =>
+    Array.from({ length: 50_000 }, (_, line) => `${name} ${line}\n`).join("");
+  for (const code of [0, 70])
+    expect(
+      await launched(
+        `import { endActed } from ${fakeEnd};
+const long = ${String(long)};
+process.stdout.write(long("out"));
+process.stderr.write(long("err"));
+await endActed(${code});`
+      )
+    ).toEqual({
       code,
       signal: null,
+      stdout: long("out"),
+      stderr: long("err"),
       failures: [],
     });
 });
