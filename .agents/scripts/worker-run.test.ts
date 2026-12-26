@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
+import { combinedParts } from "@babojubot/contracts";
 import type { TreeExit, TreeStart } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
@@ -631,6 +632,68 @@ ownedTest(
       },
       exitCode: 4,
     });
+  }
+);
+
+// 공용 실행의 이 약속들은 거절하지 않는다. 그 약속이 깨져도 띄운 트리를 끄고 원인으로 끝난다.
+ownedTest(
+  "an attempt that cannot learn its worker's start, exit or brief stops the tree and fails with the cause",
+  "quick",
+  async (owner) => {
+    const cause = new Error("the supervisor channel broke");
+    for (const unknown of ["started", "exited", "delivered"] as const) {
+      const stopped: number[] = [];
+      const { launch } = launcher(owner, (tree) => {
+        stopped.push(tree.pid);
+        return treeGone();
+      });
+      const run = createWorkerRun({
+        launch: () => {
+          const tree = launch();
+          tree[unknown] = Promise.reject(cause);
+          if (unknown === "delivered") tree.end(0);
+          return tree;
+        },
+        hasSession: () => false,
+        startCheckMs: 60_000,
+        limitMs: 60_000,
+        clock: manualClock(),
+      });
+      await assert.rejects(
+        owner.step("WORKER_RUN_CALL", () => run.run()),
+        (error) => error === cause,
+        unknown
+      );
+      assert.deepEqual(stopped, [100], unknown);
+    }
+  }
+);
+
+ownedTest(
+  "an attempt that cannot learn its worker's exit also keeps the failure of the stop",
+  "quick",
+  async (owner) => {
+    const cause = new Error("the supervisor channel broke");
+    const { failure: stopFailure, stop } = treeStuck();
+    const { launch } = launcher(owner, stop);
+    const run = createWorkerRun({
+      launch: () => {
+        const tree = launch();
+        tree.exited = Promise.reject(cause);
+        return tree;
+      },
+      hasSession: () => false,
+      startCheckMs: 60_000,
+      limitMs: 60_000,
+      clock: manualClock(),
+    });
+    await assert.rejects(
+      owner.step("WORKER_RUN_CALL", () => run.run()),
+      (error) => {
+        assert.deepEqual(combinedParts(error), [cause, stopFailure]);
+        return true;
+      }
+    );
   }
 );
 

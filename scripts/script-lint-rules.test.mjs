@@ -34,7 +34,7 @@ const scriptTestPlaces = Object.freeze([
 
 const scriptRules = {
   "@typescript-eslint/no-floating-promises": {
-    messageId: "floatingVoid",
+    messageId: "floating",
     reported: `import { readFile } from "node:fs/promises";\nreadFile("x");\n`,
     kept: `import { readFile } from "node:fs/promises";\nawait readFile("x");\n`,
   },
@@ -97,15 +97,12 @@ test("development scripts get the product rules", async () => {
     "@typescript-eslint/no-misused-promises",
     "product/sync-command-timeout",
   ]);
-  const testMessageIds = {
-    "@typescript-eslint/no-floating-promises": "floating",
-  };
   for (const place of scriptTestPlaces)
     for (const [rule, { messageId, reported }] of Object.entries(scriptRules)) {
       const expected =
         rule === "product/no-ignored-error" ||
         (onTests.has(rule) && /\.test\.[cm]?[jt]s$/.test(place))
-          ? [diagnostic(rule, testMessageIds[rule] ?? messageId)]
+          ? [diagnostic(rule, messageId)]
           : [];
       assert.deepEqual(
         await idsOf(reported, place, [rule]),
@@ -113,6 +110,23 @@ test("development scripts get the product rules", async () => {
         `${place}: ${rule}`
       );
     }
+});
+
+test("development scripts and their tests may not drop a promise with void", async () => {
+  const reported = `import { readFile } from "node:fs/promises";\nvoid readFile("x");\nvoid readFile("x").then((text) => console.log(text));\n`;
+  const kept = `import { readFile } from "node:fs/promises";\nreadFile("x").then(\n  (text) => console.log(text),\n  (error) => console.error(error)\n);\n`;
+  const rule = ["@typescript-eslint/no-floating-promises"];
+  for (const place of [
+    ...scriptPlaces,
+    ...scriptTestPlaces.filter((p) => !p.includes("fixtures")),
+  ]) {
+    assert.deepEqual(
+      await idsOf(reported, place, rule),
+      [diagnostic(rule[0], "floating"), diagnostic(rule[0], "floating")],
+      place
+    );
+    assert.deepEqual(await lint(kept, place, rule), [], place);
+  }
 });
 
 // yaml은 루트 package.json의 devDependencies에 있고, left-pad는 선언되지 않았다.
